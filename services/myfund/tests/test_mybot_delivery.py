@@ -14,14 +14,18 @@ from app.db import get_conn, init_db
 from app.main import app
 from app.mybot_delivery import (
     AGENT_KIND_MYFUND_EXPERT,
+    AGENT_KIND_PEER_BOT,
     DEFAULT_AGENT_NAME,
     DEFAULT_AGENT_OPEN_URL,
+    DEFAULT_PEER_BOT_OPEN_ORIGIN,
     STATUS_FAILED,
     STATUS_IN_PROGRESS,
     STATUS_RECEIVED,
     delivery_for_run,
     ensure_mybot_delivery_schema,
     load_deliveries_for_messages,
+    peer_agent_kind,
+    peer_bot_open_url,
     record_expert_delivery,
     record_message_delivery,
     workbench_open_url,
@@ -134,6 +138,7 @@ class DeliveryStoreTests(unittest.TestCase):
         self.assertEqual(in_flight["status"], STATUS_IN_PROGRESS)
         self.assertEqual(in_flight["call_id"], call_id)
         self.assertEqual(in_flight["agent"]["name"], DEFAULT_AGENT_NAME)
+        self.assertEqual(in_flight["agent"]["kind"], AGENT_KIND_MYFUND_EXPERT)
         self.assertEqual(
             in_flight["agent"]["open_url"],
             workbench_open_url(DEFAULT_AGENT_OPEN_URL, expert_call_id=call_id),
@@ -211,6 +216,40 @@ class DeliveryStoreTests(unittest.TestCase):
         self.assertIn("expert_call_id=exp_delivery_fail_1", failed["agent"]["open_url"])
         self.assertIn("session_id=mybot%3A8%3A9003", failed["agent"]["open_url"])
         self.assertTrue(failed["agent"]["open_url"].startswith(DEFAULT_AGENT_OPEN_URL))
+
+    def test_peer_bot_fixture_drives_name_icon_and_bot_page_url(self):
+        ensure_mybot_delivery_schema()
+        with get_conn() as conn:
+            conn.execute(
+                "INSERT OR IGNORE INTO mybot_agent "
+                "(kind, display_name, icon_url, open_url, enabled, owner_user_id, ref_bot_id) "
+                "VALUES (?, ?, ?, ?, 1, ?, ?)",
+                (
+                    AGENT_KIND_PEER_BOT,
+                    "研究助手",
+                    "https://bot.myfund.work/favicon.svg",
+                    "https://bot.myfund.work/42",
+                    7,
+                    42,
+                ),
+            )
+        record_message_delivery(
+            message_id=9101,
+            direction="to",
+            expert_call_id="exp_peer_fix_1",
+            agent_kind=AGENT_KIND_PEER_BOT,
+        )
+        payload = delivery_for_run(9101, "running")
+        self.assertEqual(payload["direction"], "to")
+        self.assertEqual(payload["agent"]["kind"], AGENT_KIND_PEER_BOT)
+        self.assertEqual(payload["agent"]["name"], "研究助手")
+        self.assertEqual(payload["agent"]["icon"], "https://bot.myfund.work/favicon.svg")
+        self.assertEqual(payload["agent"]["open_url"], "https://bot.myfund.work/42")
+        self.assertNotIn("expert_call_id", payload["agent"]["open_url"])
+        hidden = load_deliveries_for_messages([9101], viewer_user_id=8)
+        self.assertEqual(hidden.get(9101), None)
+        same = load_deliveries_for_messages([9101], viewer_user_id=7)
+        self.assertEqual(same[9101][0]["display_name"], "研究助手")
 
 
 class DeliveryApiTests(unittest.TestCase):
@@ -298,6 +337,7 @@ class DeliveryApiTests(unittest.TestCase):
         self.assertFalse(delivery["selected"])
         self.assertEqual(delivery["status"], STATUS_RECEIVED)
         self.assertEqual(delivery["agent"]["name"], DEFAULT_AGENT_NAME)
+        self.assertEqual(delivery["agent"]["kind"], AGENT_KIND_MYFUND_EXPERT)
         self.assertEqual(
             delivery["agent"]["open_url"],
             workbench_open_url(
@@ -411,3 +451,111 @@ class DeliveryApiTests(unittest.TestCase):
                 (call_id,),
             ).fetchall()
         self.assertEqual(len(rows), 0)
+
+    def test_peer_bot_config_reuses_pills_with_that_bot_identity(self):
+        peer = self.client.post(
+            "/api/mybots",
+            headers=self.alice,
+            json={"name": "研究助手", "persona": "只看研报"},
+        )
+        self.assertEqual(peer.status_code, 201, peer.text)
+        peer_id = int(peer.json()["id"])
+        self.assertIsNone(peer.json().get("delivery_peer_bot_id"))
+        source = self.client.post(
+            "/api/mybots",
+            headers=self.alice,
+            json={
+                "name": "投递给研究助手",
+                "persona": "测试",
+                "delivery_peer_bot_id": peer_id,
+            },
+        )
+        self.assertEqual(source.status_code, 201, source.text)
+        bot_id = int(source.json()["id"])
+        self.assertEqual(source.json()["delivery_peer_bot_id"], peer_id)
+
+        async def fake_agent(*_args, **_kwargs):
+            return AgentResult(answer="这是一份深度研报摘要。")
+
+        light = AsyncMock(side_effect=AssertionError("expert must not local"))
+        with (
+            patch("app.expert.run_agent", new=AsyncMock(side_effect=fake_agent)),
+            patch("app.agent_runtime.run_agent", new=light),
+            patch("app.mybot.spawn_background_task", side_effect=_run_spawn),
+        ):
+            sent = self.client.post(
+                f"/api/mybots/{bot_id}/messages",
+                headers=self.alice,
+                json={"text": "帮我写一份茅台深度研报"},
+            )
+        self.assertEqual(sent.status_code, 202, sent.text)
+        run_id = int(sent.json()["run_id"])
+        listed = self.client.get(f"/api/mybots/{bot_id}/runs", headers=self.alice)
+        delivery = listed.json()["runs"][-1]["delivery"]
+        self.assertEqual(delivery["direction"], "from")
+        self.assertEqual(delivery["agent"]["kind"], AGENT_KIND_PEER_BOT)
+        self.assertEqual(delivery["agent"]["name"], "研究助手")
+        self.assertEqual(delivery["agent"]["icon"], "")
+        self.assertEqual(delivery["agent"]["open_url"], peer_bot_open_url(peer_id))
+        self.assertTrue(
+            delivery["agent"]["open_url"].startswith(DEFAULT_PEER_BOT_OPEN_ORIGIN)
+        )
+        self.assertNotIn("expert_call_id", delivery["agent"]["open_url"])
+        with get_conn() as conn:
+            agent = conn.execute(
+                "SELECT kind, owner_user_id, ref_bot_id FROM mybot_agent WHERE kind = ?",
+                (peer_agent_kind(peer_id),),
+            ).fetchone()
+        self.assertIsNotNone(agent)
+        self.assertEqual(int(agent["ref_bot_id"]), peer_id)
+        self.assertEqual(int(agent["owner_user_id"]), _user_id(self.alice, bot_id))
+
+    def test_foreign_peer_bot_is_rejected_and_unconfigured_stays_expert(self):
+        bob = _register(self.client, "delivery_bob")
+        foreign = self.client.post(
+            "/api/mybots",
+            headers=bob,
+            json={"name": "Bob的助手", "persona": "别人的"},
+        )
+        self.assertEqual(foreign.status_code, 201, foreign.text)
+        rejected = self.client.post(
+            "/api/mybots",
+            headers=self.alice,
+            json={
+                "name": "不该看见",
+                "persona": "测试",
+                "delivery_peer_bot_id": int(foreign.json()["id"]),
+            },
+        )
+        self.assertEqual(rejected.status_code, 400, rejected.text)
+        defaulted = self._create_bot("默认专家")
+        light = AsyncMock(side_effect=AssertionError("expert must not local"))
+        with (
+            patch(
+                "app.expert.run_agent",
+                new=AsyncMock(return_value=AgentResult(answer="这是一份深度研报摘要。")),
+            ),
+            patch("app.agent_runtime.run_agent", new=light),
+            patch("app.mybot.spawn_background_task", side_effect=_run_spawn),
+        ):
+            sent = self.client.post(
+                f"/api/mybots/{defaulted}/messages",
+                headers=self.alice,
+                json={"text": "帮我写一份茅台深度研报"},
+            )
+        self.assertEqual(sent.status_code, 202, sent.text)
+        listed = self.client.get(f"/api/mybots/{defaulted}/runs", headers=self.alice)
+        delivery = listed.json()["runs"][-1]["delivery"]
+        self.assertEqual(delivery["agent"]["name"], DEFAULT_AGENT_NAME)
+        self.assertEqual(delivery["agent"]["kind"], AGENT_KIND_MYFUND_EXPERT)
+        self.assertIn("expert_call_id=", delivery["agent"]["open_url"])
+
+
+def _user_id(headers: dict, bot_id: int) -> int:
+    with get_conn() as conn:
+        return int(
+            conn.execute(
+                "SELECT user_id FROM mybot WHERE id = ?",
+                (bot_id,),
+            ).fetchone()["user_id"]
+        )

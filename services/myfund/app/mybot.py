@@ -48,6 +48,7 @@ class BotIn(BaseModel):
     persona: str = Field(default="", max_length=4000)
     enabled: bool = True
     expert_mounted: bool = True
+    delivery_peer_bot_id: int | None = Field(default=None, ge=1)
 
 
 class MessageIn(BaseModel):
@@ -80,6 +81,7 @@ def _bot_dict(row) -> dict:
         "persona": row["persona"] or "",
         "enabled": _row_bool(row, "enabled", True),
         "expert_mounted": _row_bool(row, "expert_mounted", True),
+        "delivery_peer_bot_id": _optional_int(_row_get(row, "delivery_peer_bot_id")),
         "created_at": row["created_at"],
     }
 
@@ -216,23 +218,35 @@ def create_bot(body: BotIn, user: dict = Depends(get_current_user)):
     if not name:
         raise HTTPException(status_code=400, detail="名称不能为空")
     with get_conn() as conn:
-        if "expert_mounted" in table_columns(conn, "mybot"):
-            cur = conn.execute(
-                "INSERT INTO mybot (user_id, name, persona, enabled, expert_mounted) "
-                "VALUES (?, ?, ?, ?, ?)",
-                (
-                    uid,
-                    name,
-                    body.persona.strip(),
-                    1 if body.enabled else 0,
-                    1 if body.expert_mounted else 0,
-                ),
-            )
-        else:
-            cur = conn.execute(
-                "INSERT INTO mybot (user_id, name, persona, enabled) VALUES (?, ?, ?, ?)",
-                (uid, name, body.persona.strip(), 1 if body.enabled else 0),
-            )
+        cols = table_columns(conn, "mybot") or set()
+        peer_id = None
+        if "delivery_peer_bot_id" in cols:
+            peer_id = _optional_int(body.delivery_peer_bot_id)
+            if peer_id is not None:
+                peer = conn.execute(
+                    "SELECT id FROM mybot WHERE id = ? AND user_id = ?",
+                    (peer_id, uid),
+                ).fetchone()
+                if peer is None:
+                    raise HTTPException(status_code=400, detail="投递目标 bot 不存在")
+        fields = ["user_id", "name", "persona", "enabled"]
+        values: list = [
+            uid,
+            name,
+            body.persona.strip(),
+            1 if body.enabled else 0,
+        ]
+        if "expert_mounted" in cols:
+            fields.append("expert_mounted")
+            values.append(1 if body.expert_mounted else 0)
+        if "delivery_peer_bot_id" in cols:
+            fields.append("delivery_peer_bot_id")
+            values.append(peer_id)
+        placeholders = ", ".join("?" for _ in fields)
+        cur = conn.execute(
+            "INSERT INTO mybot (" + ", ".join(fields) + ") VALUES (" + placeholders + ")",
+            values,
+        )
         bot_id = int(cur.lastrowid)
         row = conn.execute(
             "SELECT * FROM mybot WHERE id = ? AND user_id = ?",
@@ -313,7 +327,10 @@ def list_runs(bot_id: int, user: dict = Depends(get_current_user)):
             pending_ids.append(proposal_id)
     with get_conn() as conn:
         tasks = _tasks_by_id(conn, uid, pending_ids)
-    deliveries = load_deliveries_for_messages(int(row["id"]) for row, _ in bound)
+    deliveries = load_deliveries_for_messages(
+        (int(row["id"]) for row, _ in bound),
+        viewer_user_id=uid,
+    )
     expert_ids = _expert_run_ids(uid, (row for row, _ in bound))
     return {
         "runs": [

@@ -65,9 +65,18 @@ test('a running turn is only the user line and 正在思考', () => {
 
 const EXPERT_AGENT = {
   id: 1,
+  kind: 'myfund_expert',
   name: '麦复AI专家',
   icon: 'https://myfund.work/favicon.svg',
   open_url: 'https://myfund.work/',
+};
+
+const PEER_AGENT = {
+  id: 9,
+  kind: 'peer_bot',
+  name: '研究助手',
+  icon: 'https://bot.myfund.work/favicon.svg',
+  open_url: 'https://bot.myfund.work/42',
 };
 
 test('local answers do not invent a delivery pill', () => {
@@ -162,6 +171,54 @@ test('deliveryOpenUrl keeps workbench query context', () => {
     agent: { open_url: 'https://myfund.work/' },
   });
   assert.equal(url, 'https://myfund.work/?expert_call_id=exp_open');
+});
+
+test('peer_bot pills reuse the same verbs and the agent fixture fields', () => {
+  const delivery = {
+    direction: 'to',
+    selected: true,
+    status: 'in_progress',
+    call_id: 'exp_peer',
+    agent: PEER_AGENT,
+  };
+  const items = threadItems([
+    {
+      status: 'running',
+      user_message: '帮我写一份茅台深度研报',
+      answer: '',
+      delivery,
+    },
+  ]);
+  assert.equal(items[1].role, 'delivery');
+  assert.equal(items[1].delivery.agent.kind, 'peer_bot');
+  assert.equal(items[1].delivery.agent.name, '研究助手');
+  assert.equal(items[1].delivery.agent.icon, PEER_AGENT.icon);
+  assert.equal(items[1].delivery.agent.open_url, 'https://bot.myfund.work/42');
+  assert.equal(deliveryVerb(items[1].delivery.direction, items[1].delivery.status), '已发消息给');
+  const opened = deliveryOpenUrl(items[1].delivery);
+  assert.equal(opened, 'https://bot.myfund.work/42');
+  assert.equal(new URL(opened).searchParams.get('expert_call_id'), null);
+});
+
+test('peer_bot failed pill still says 投递未完成 and does not invent a workbench', () => {
+  const delivery = {
+    direction: 'to',
+    selected: false,
+    status: 'failed',
+    call_id: 'exp_peer_fail',
+    agent: PEER_AGENT,
+  };
+  const items = threadItems([
+    {
+      status: 'failed',
+      user_message: '帮我写一份茅台深度研报',
+      answer: '',
+      error: '专家内部错误',
+      delivery,
+    },
+  ]);
+  assert.equal(deliveryVerb(items[1].delivery.direction, items[1].delivery.status), '投递未完成');
+  assert.equal(deliveryOpenUrl(items[1].delivery), 'https://bot.myfund.work/42');
 });
 
 test('a finished turn is a normal bot bubble', () => {

@@ -9,10 +9,17 @@ P2 出站字段沿用 status / selected / open_url，不新增列：
 - ``open_url``：落在真实工作台 ``https://myfund.work/``，带
   ``expert_call_id`` / ``session_id`` 查询参数（不用 ``session``，避免撞
   myfund 聊天 UUID）。
+
+P3：``kind=peer_bot`` 复用同一套 to/from pill。目标由 bot 级
+``mybot.delivery_peer_bot_id`` 指向同用户另一个 mybot；未配置则仍是
+麦复AI专家。peer 的 ``open_url`` 指向 mybot-web 真实对话页
+``{MYBOT_WEB_PUBLIC_ORIGIN}/{bot_id}``（默认 ``https://bot.myfund.work/{id}``），
+不发明工作台，也不带 ``expert_call_id``。
 """
 from __future__ import annotations
 
 import logging
+import os
 from typing import Any, Iterable, Mapping, Sequence
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
@@ -21,9 +28,12 @@ from .db import _is_mysql_conn, get_conn, table_columns
 logger = logging.getLogger(__name__)
 
 AGENT_KIND_MYFUND_EXPERT = "myfund_expert"
+AGENT_KIND_PEER_BOT = "peer_bot"
 DEFAULT_AGENT_NAME = "麦复AI专家"
 DEFAULT_AGENT_OPEN_URL = "https://myfund.work/"
 DEFAULT_AGENT_ICON_URL = "https://myfund.work/favicon.svg"
+DEFAULT_PEER_BOT_OPEN_ORIGIN = "https://bot.myfund.work"
+DEFAULT_PEER_AGENT_NAME = "助手"
 DIRECTIONS = ("to", "from")
 FROM_STATUSES = {"succeeded", "partial"}
 FAILED_ENVELOPE_STATUSES = {
@@ -39,6 +49,7 @@ STATUS_SENT = "sent"
 STATUS_RECEIVED = "received"
 OPEN_URL_CALL_PARAM = "expert_call_id"
 OPEN_URL_SESSION_PARAM = "session_id"
+_PEER_KIND_PREFIX = f"{AGENT_KIND_PEER_BOT}:"
 
 _SQLITE_DDL = """
 CREATE TABLE IF NOT EXISTS mybot_agent (
@@ -48,6 +59,8 @@ CREATE TABLE IF NOT EXISTS mybot_agent (
     icon_url        TEXT,
     open_url        TEXT NOT NULL,
     enabled         INTEGER NOT NULL DEFAULT 1,
+    owner_user_id   INTEGER,
+    ref_bot_id      INTEGER,
     created_at      TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at      TEXT NOT NULL DEFAULT (datetime('now'))
 );
@@ -74,6 +87,8 @@ _MYSQL_AGENT_DDL = (
     "icon_url VARCHAR(512) NULL, "
     "open_url VARCHAR(512) NOT NULL, "
     "enabled TINYINT(1) NOT NULL DEFAULT 1, "
+    "owner_user_id BIGINT NULL, "
+    "ref_bot_id BIGINT NULL, "
     "created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, "
     "updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP, "
     "PRIMARY KEY (id), "
@@ -127,6 +142,57 @@ def mybot_session_id(bot_id: int | None, run_id: int | None) -> str:
     return f"mybot:{int(bot_id)}:{int(run_id)}"
 
 
+def _optional_int(value) -> int | None:
+    if value in (None, ""):
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def is_peer_bot_kind(kind: str | None) -> bool:
+    value = str(kind or "").strip()
+    return value == AGENT_KIND_PEER_BOT or value.startswith(_PEER_KIND_PREFIX)
+
+
+def public_agent_kind(kind: str | None) -> str:
+    """API 出站 kind：peer 行统一成 ``peer_bot``，平台专家保持 ``myfund_expert``。"""
+
+    if is_peer_bot_kind(kind):
+        return AGENT_KIND_PEER_BOT
+    return str(kind or "").strip() or AGENT_KIND_MYFUND_EXPERT
+
+
+def peer_agent_kind(bot_id: int) -> str:
+    """名录唯一键。``kind`` 列仍 UNIQUE，所以每个 peer bot 一行 ``peer_bot:{id}``。"""
+
+    return f"{_PEER_KIND_PREFIX}{int(bot_id)}"
+
+
+def peer_bot_open_origin() -> str:
+    """mybot-web 对外 origin；peer pill 只链到该站 ``/:id``，不发明工作台。"""
+
+    raw = ""
+    try:
+        from . import config
+
+        raw = str(getattr(config, "MYBOT_WEB_PUBLIC_ORIGIN", "") or "").strip()
+    except Exception:  # noqa: BLE001 - 配置缺失时退回 env / 默认
+        raw = ""
+    if not raw:
+        raw = (os.getenv("MYBOT_WEB_PUBLIC_ORIGIN") or "").strip()
+    raw = raw.rstrip("/")
+    parsed = urlparse(raw)
+    if not parsed.scheme or not parsed.netloc:
+        return DEFAULT_PEER_BOT_OPEN_ORIGIN
+    return raw
+
+
+def peer_bot_open_url(bot_id: int) -> str:
+    return f"{peer_bot_open_origin()}/{int(bot_id)}"
+
+
 def workbench_open_url(
     base: str | None,
     *,
@@ -171,6 +237,7 @@ def ensure_mybot_delivery_schema(conn=None) -> None:
             except Exception as exc:  # noqa: BLE001
                 logger.warning("mybot_message_delivery table unavailable: %s", exc)
                 return
+        _ensure_delivery_columns(owned)
         _seed_default_agent(owned)
 
     if conn is not None:
@@ -178,6 +245,37 @@ def ensure_mybot_delivery_schema(conn=None) -> None:
         return
     with get_conn() as owned:
         apply(owned)
+
+
+def _add_column_if_missing(
+    conn,
+    table: str,
+    column: str,
+    sqlite_decl: str,
+    mysql_decl: str,
+) -> None:
+    cols = table_columns(conn, table)
+    if not cols or column in cols:
+        return
+    try:
+        if _is_mysql_conn(conn):
+            conn.execute(f"ALTER TABLE `{table}` ADD COLUMN `{column}` {mysql_decl}")
+        else:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {sqlite_decl}")
+    except Exception as exc:  # noqa: BLE001 - 缺列则跳过，投递仍可用默认专家
+        logger.warning("add %s.%s failed: %s", table, column, exc)
+
+
+def _ensure_delivery_columns(conn) -> None:
+    _add_column_if_missing(
+        conn, "mybot", "delivery_peer_bot_id", "INTEGER", "BIGINT NULL"
+    )
+    _add_column_if_missing(
+        conn, "mybot_agent", "owner_user_id", "INTEGER", "BIGINT NULL"
+    )
+    _add_column_if_missing(
+        conn, "mybot_agent", "ref_bot_id", "INTEGER", "BIGINT NULL"
+    )
 
 
 def _seed_default_agent(conn) -> None:
@@ -189,16 +287,42 @@ def _seed_default_agent(conn) -> None:
     ).fetchone()
     if row is not None:
         return
+    _insert_agent(
+        conn,
+        kind=AGENT_KIND_MYFUND_EXPERT,
+        display_name=DEFAULT_AGENT_NAME,
+        icon_url=DEFAULT_AGENT_ICON_URL,
+        open_url=DEFAULT_AGENT_OPEN_URL,
+    )
+
+
+def _insert_agent(
+    conn,
+    *,
+    kind: str,
+    display_name: str,
+    icon_url: str,
+    open_url: str,
+    owner_user_id: int | None = None,
+    ref_bot_id: int | None = None,
+) -> None:
+    cols = table_columns(conn, "mybot_agent") or set()
+    fields = ["kind", "display_name", "icon_url", "open_url", "enabled"]
+    values: list[Any] = [kind, display_name, icon_url, open_url, 1]
+    if "owner_user_id" in cols:
+        fields.append("owner_user_id")
+        values.append(owner_user_id)
+    if "ref_bot_id" in cols:
+        fields.append("ref_bot_id")
+        values.append(ref_bot_id)
+    placeholders = ", ".join("?" for _ in fields)
     conn.execute(
-        "INSERT OR IGNORE INTO mybot_agent "
-        "(kind, display_name, icon_url, open_url, enabled) "
-        "VALUES (?, ?, ?, ?, 1)",
-        (
-            AGENT_KIND_MYFUND_EXPERT,
-            DEFAULT_AGENT_NAME,
-            DEFAULT_AGENT_ICON_URL,
-            DEFAULT_AGENT_OPEN_URL,
-        ),
+        "INSERT OR IGNORE INTO mybot_agent ("
+        + ", ".join(fields)
+        + ") VALUES ("
+        + placeholders
+        + ")",
+        values,
     )
 
 
@@ -206,10 +330,126 @@ def _load_enabled_agent(conn, kind: str = AGENT_KIND_MYFUND_EXPERT):
     if not table_columns(conn, "mybot_agent"):
         return None
     return conn.execute(
-        "SELECT id, kind, display_name, icon_url, open_url, enabled "
-        "FROM mybot_agent WHERE kind = ? AND enabled = 1 LIMIT 1",
+        "SELECT * FROM mybot_agent WHERE kind = ? AND enabled = 1 LIMIT 1",
         (str(kind),),
     ).fetchone()
+
+
+def _load_peer_agent(conn, bot_id: int):
+    stored = peer_agent_kind(bot_id)
+    row = _load_enabled_agent(conn, stored)
+    if row is not None:
+        return row
+    cols = table_columns(conn, "mybot_agent") or set()
+    if "ref_bot_id" not in cols:
+        return None
+    return conn.execute(
+        "SELECT * FROM mybot_agent WHERE kind = ? AND ref_bot_id = ? "
+        "AND enabled = 1 LIMIT 1",
+        (AGENT_KIND_PEER_BOT, int(bot_id)),
+    ).fetchone()
+
+
+def ensure_peer_bot_agent(
+    conn,
+    *,
+    user_id: int,
+    bot_id: int,
+    display_name: str,
+    icon_url: str = "",
+    open_url: str | None = None,
+):
+    """为同用户目标 bot upsert 一行 peer_bot（名录按 ``peer_bot:{bot_id}`` 去重）。"""
+
+    if not table_columns(conn, "mybot_agent"):
+        return None
+    name = str(display_name or "").strip() or DEFAULT_PEER_AGENT_NAME
+    url = str(open_url or "").strip() or peer_bot_open_url(bot_id)
+    icon = str(icon_url or "").strip()
+    stored_kind = peer_agent_kind(bot_id)
+    existing = _load_peer_agent(conn, bot_id)
+    cols = table_columns(conn, "mybot_agent") or set()
+    if existing is not None:
+        sets = ["display_name = ?", "open_url = ?", "icon_url = ?"]
+        params: list[Any] = [name, url, icon]
+        if "owner_user_id" in cols:
+            sets.append("owner_user_id = ?")
+            params.append(int(user_id))
+        if "ref_bot_id" in cols:
+            sets.append("ref_bot_id = ?")
+            params.append(int(bot_id))
+        params.append(int(existing["id"]))
+        conn.execute(
+            "UPDATE mybot_agent SET " + ", ".join(sets) + " WHERE id = ?",
+            params,
+        )
+        return conn.execute(
+            "SELECT * FROM mybot_agent WHERE id = ?",
+            (int(existing["id"]),),
+        ).fetchone()
+    _insert_agent(
+        conn,
+        kind=stored_kind,
+        display_name=name,
+        icon_url=icon,
+        open_url=url,
+        owner_user_id=int(user_id),
+        ref_bot_id=int(bot_id),
+    )
+    return _load_enabled_agent(conn, stored_kind)
+
+
+def _lookup_run_owner(conn, message_id: int | None):
+    if message_id is None or not table_columns(conn, "mybot_run"):
+        return None, None
+    row = conn.execute(
+        "SELECT user_id, bot_id FROM mybot_run WHERE id = ?",
+        (int(message_id),),
+    ).fetchone()
+    if row is None:
+        return None, None
+    return _optional_int(row["user_id"]), _optional_int(row["bot_id"])
+
+
+def resolve_delivery_agent(
+    conn,
+    *,
+    user_id: int | None = None,
+    bot_id: int | None = None,
+):
+    """按 bot 配置选投递 agent；peer 必须同用户，否则回退麦复AI专家。"""
+
+    peer_id = None
+    if user_id and bot_id and table_columns(conn, "mybot"):
+        cols = table_columns(conn, "mybot") or set()
+        if "delivery_peer_bot_id" in cols:
+            source = conn.execute(
+                "SELECT delivery_peer_bot_id FROM mybot WHERE id = ? AND user_id = ?",
+                (int(bot_id), int(user_id)),
+            ).fetchone()
+            if source is not None:
+                peer_id = _optional_int(source["delivery_peer_bot_id"])
+    if peer_id and user_id:
+        peer = conn.execute(
+            "SELECT * FROM mybot WHERE id = ? AND user_id = ?",
+            (int(peer_id), int(user_id)),
+        ).fetchone()
+        if peer is None:
+            logger.warning(
+                "delivery_peer_bot_id=%s not owned by user_id=%s; default expert",
+                peer_id,
+                user_id,
+            )
+        else:
+            agent = ensure_peer_bot_agent(
+                conn,
+                user_id=int(user_id),
+                bot_id=int(peer["id"]),
+                display_name=str(peer["name"] or ""),
+            )
+            if agent is not None:
+                return agent
+    return _load_enabled_agent(conn, AGENT_KIND_MYFUND_EXPERT)
 
 
 def record_message_delivery(
@@ -218,8 +458,11 @@ def record_message_delivery(
     direction: str,
     expert_call_id: str,
     status: str | None = None,
-    agent_kind: str = AGENT_KIND_MYFUND_EXPERT,
+    agent_kind: str | None = None,
     session_id: str | None = None,
+    user_id: int | None = None,
+    bot_id: int | None = None,
+    agent_id: int | None = None,
 ) -> bool:
     """按 ``(expert_call_id, direction)`` 幂等写入。缺 message_id / agent 则跳过。"""
 
@@ -234,9 +477,32 @@ def record_message_delivery(
         with get_conn() as conn:
             if not table_columns(conn, "mybot_message_delivery"):
                 return False
-            agent = _load_enabled_agent(conn, agent_kind)
+            owner_id = _optional_int(user_id)
+            source_bot_id = _optional_int(bot_id)
+            if owner_id is None or source_bot_id is None:
+                looked_user, looked_bot = _lookup_run_owner(conn, resolved)
+                owner_id = owner_id or looked_user
+                source_bot_id = source_bot_id or looked_bot
+            agent = None
+            pinned = _optional_int(agent_id)
+            if pinned:
+                agent = conn.execute(
+                    "SELECT * FROM mybot_agent WHERE id = ? AND enabled = 1",
+                    (pinned,),
+                ).fetchone()
+            elif owner_id and source_bot_id:
+                agent = resolve_delivery_agent(
+                    conn, user_id=owner_id, bot_id=source_bot_id
+                )
+            else:
+                agent = _load_enabled_agent(
+                    conn, str(agent_kind or AGENT_KIND_MYFUND_EXPERT)
+                )
             if agent is None:
-                logger.warning("mybot agent kind=%s missing; skip delivery", agent_kind)
+                logger.warning(
+                    "mybot agent kind=%s missing; skip delivery",
+                    agent_kind or AGENT_KIND_MYFUND_EXPERT,
+                )
                 return False
             conn.execute(
                 "INSERT OR IGNORE INTO mybot_message_delivery "
@@ -331,6 +597,29 @@ def record_expert_delivery(
     )
 
 
+def _agent_open_url(
+    row: Mapping[str, Any],
+    *,
+    call_id: str,
+    session_id: str | None,
+) -> str:
+    kind = public_agent_kind(row.get("kind"))
+    if kind == AGENT_KIND_PEER_BOT:
+        raw = str(row.get("open_url") or "").strip()
+        parsed = urlparse(raw)
+        if parsed.scheme and parsed.netloc:
+            return raw
+        ref = _optional_int(row.get("ref_bot_id"))
+        if ref:
+            return peer_bot_open_url(ref)
+        return raw
+    return workbench_open_url(
+        row.get("open_url") or DEFAULT_AGENT_OPEN_URL,
+        expert_call_id=call_id,
+        session_id=session_id or "",
+    )
+
+
 def serialize_delivery(
     row: Mapping[str, Any],
     *,
@@ -340,15 +629,19 @@ def serialize_delivery(
 ) -> dict[str, Any]:
     call_id = str(row.get("expert_call_id") or row.get("call_id") or "")
     resolved_status = str(status or row.get("status") or "")
+    kind = public_agent_kind(row.get("kind"))
+    if kind == AGENT_KIND_PEER_BOT:
+        name = str(row.get("display_name") or "").strip() or DEFAULT_PEER_AGENT_NAME
+        icon = str(row.get("icon_url") or "").strip()
+    else:
+        name = str(row.get("display_name") or DEFAULT_AGENT_NAME)
+        icon = str(row.get("icon_url") or DEFAULT_AGENT_ICON_URL)
     agent = {
         "id": int(row["agent_id"]),
-        "name": str(row.get("display_name") or DEFAULT_AGENT_NAME),
-        "icon": str(row.get("icon_url") or DEFAULT_AGENT_ICON_URL),
-        "open_url": workbench_open_url(
-            row.get("open_url") or DEFAULT_AGENT_OPEN_URL,
-            expert_call_id=call_id,
-            session_id=session_id or "",
-        ),
+        "kind": kind,
+        "name": name,
+        "icon": icon,
+        "open_url": _agent_open_url(row, call_id=call_id, session_id=session_id),
     }
     return {
         "direction": str(row["direction"]),
@@ -359,8 +652,20 @@ def serialize_delivery(
     }
 
 
+def _delivery_visible(row: Mapping[str, Any], viewer_user_id: int | None) -> bool:
+    """peer_bot 默认不跨用户：有 owner 则必须与浏览者相同。"""
+
+    if viewer_user_id is None or not is_peer_bot_kind(row.get("kind")):
+        return True
+    owner = _optional_int(row.get("owner_user_id"))
+    if owner is None:
+        return True
+    return owner == int(viewer_user_id)
+
+
 def load_deliveries_for_messages(
     message_ids: Iterable[int],
+    viewer_user_id: int | None = None,
 ) -> dict[int, list[dict[str, Any]]]:
     ids = []
     seen: set[int] = set()
@@ -382,10 +687,22 @@ def load_deliveries_for_messages(
             return {}
         if not table_columns(conn, "mybot_agent"):
             return {}
+        agent_cols = table_columns(conn, "mybot_agent") or set()
+        extra = []
+        extra.append("a.kind" if "kind" in agent_cols else "NULL AS kind")
+        extra.append(
+            "a.owner_user_id"
+            if "owner_user_id" in agent_cols
+            else "NULL AS owner_user_id"
+        )
+        extra.append(
+            "a.ref_bot_id" if "ref_bot_id" in agent_cols else "NULL AS ref_bot_id"
+        )
         rows = conn.execute(
             "SELECT d.message_id, d.direction, d.expert_call_id, d.status, "
-            "d.created_at, a.id AS agent_id, a.display_name, a.icon_url, a.open_url "
-            "FROM mybot_message_delivery d "
+            "d.created_at, a.id AS agent_id, a.display_name, a.icon_url, a.open_url, "
+            + ", ".join(extra)
+            + " FROM mybot_message_delivery d "
             "JOIN mybot_agent a ON a.id = d.agent_id "
             "WHERE d.message_id IN (" + placeholders + ") "
             "ORDER BY d.id",
@@ -393,16 +710,29 @@ def load_deliveries_for_messages(
         ).fetchall()
     bundled: dict[int, list[dict[str, Any]]] = {}
     for row in rows:
+        kind = public_agent_kind(row["kind"] if "kind" in row.keys() else None)
         item = {
             "message_id": int(row["message_id"]),
             "direction": str(row["direction"]),
             "expert_call_id": str(row["expert_call_id"]),
             "status": str(row["status"] or ""),
             "agent_id": int(row["agent_id"]),
-            "display_name": str(row["display_name"] or DEFAULT_AGENT_NAME),
-            "icon_url": str(row["icon_url"] or DEFAULT_AGENT_ICON_URL),
-            "open_url": str(row["open_url"] or DEFAULT_AGENT_OPEN_URL),
+            "kind": kind,
+            "display_name": str(row["display_name"] or "")
+            or (DEFAULT_AGENT_NAME if kind != AGENT_KIND_PEER_BOT else DEFAULT_PEER_AGENT_NAME),
+            "icon_url": str(row["icon_url"] or "")
+            or (DEFAULT_AGENT_ICON_URL if kind != AGENT_KIND_PEER_BOT else ""),
+            "open_url": str(row["open_url"] or "")
+            or (DEFAULT_AGENT_OPEN_URL if kind != AGENT_KIND_PEER_BOT else ""),
+            "owner_user_id": _optional_int(
+                row["owner_user_id"] if "owner_user_id" in row.keys() else None
+            ),
+            "ref_bot_id": _optional_int(
+                row["ref_bot_id"] if "ref_bot_id" in row.keys() else None
+            ),
         }
+        if not _delivery_visible(item, viewer_user_id):
+            continue
         bundled.setdefault(item["message_id"], []).append(item)
     return bundled
 

@@ -15,11 +15,14 @@ test('expert delivery pills render from API delivery, not cloud-agent titles', (
   assert.match(chat, /classes\.push\('selected'\)/);
   assert.match(chat, /classes\.push\('failed'\)/);
   assert.match(chat, /aria-pressed=\{selected\}/);
+  assert.match(chat, /agent\.name/);
+  assert.equal(chat.includes('麦复AI专家'), false);
   assert.match(thread, /已发消息给/);
   assert.match(thread, /消息来自/);
   assert.match(thread, /投递未完成/);
   assert.match(thread, /normalizeDelivery/);
   assert.match(thread, /expert_call_id/);
+  assert.match(thread, /peer_bot/);
   assert.match(css, /\.delivery-pill\s*\{/);
   assert.match(css, /\.delivery-pill\.selected/);
   assert.match(css, /\.delivery-pill\.failed/);

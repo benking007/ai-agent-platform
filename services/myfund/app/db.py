@@ -666,6 +666,11 @@ def _migrate_mysql(conn) -> None:
         },
         "mybot": {
             "expert_mounted": "TINYINT(1) NOT NULL DEFAULT 1",
+            "delivery_peer_bot_id": "BIGINT NULL",
+        },
+        "mybot_agent": {
+            "owner_user_id": "BIGINT NULL",
+            "ref_bot_id": "BIGINT NULL",
         },
         "mybot_run": {
             "proposal_id": "BIGINT NULL",
