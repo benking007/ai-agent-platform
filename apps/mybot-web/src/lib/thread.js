@@ -297,10 +297,12 @@ export function normalizeDelivery(raw) {
   const agent = raw.agent && typeof raw.agent === 'object' ? raw.agent : {};
   const name = String(agent.name || '').trim();
   if (!name) return null;
+  const status = String(raw.status || '').trim();
   return {
     direction,
     call_id: String(raw.call_id || ''),
     selected: Boolean(raw.selected),
+    status,
     agent: {
       id: agent.id ?? null,
       name,
@@ -310,8 +312,27 @@ export function normalizeDelivery(raw) {
   };
 }
 
-export function deliveryVerb(direction) {
+export function deliveryVerb(direction, status) {
+  if (String(status || '') === 'failed') return '投递未完成';
   return String(direction || '') === 'to' ? '已发消息给' : '消息来自';
+}
+
+export function deliveryOpenUrl(delivery) {
+  const agent = delivery && delivery.agent && typeof delivery.agent === 'object'
+    ? delivery.agent
+    : {};
+  const raw = String(agent.open_url || '').trim();
+  if (!raw) return '';
+  const callId = String(delivery?.call_id || '').trim();
+  try {
+    const url = new URL(raw);
+    if (callId && !url.searchParams.get('expert_call_id')) {
+      url.searchParams.set('expert_call_id', callId);
+    }
+    return url.toString();
+  } catch {
+    return raw;
+  }
 }
 
 function withDelivery(items, delivery) {

@@ -309,6 +309,9 @@ class MybotApiTests(unittest.TestCase):
         self.assertEqual(delivery["agent"]["name"], "麦复AI专家")
         self.assertTrue(str(delivery["call_id"]).startswith("exp_"))
         self.assertFalse(delivery["selected"])
+        self.assertEqual(delivery.get("status"), "received")
+        self.assertIn("expert_call_id=", delivery["agent"]["open_url"])
+        self.assertIn("session_id=mybot%", delivery["agent"]["open_url"])
         with get_conn() as conn:
             dirs = [
                 row["direction"]

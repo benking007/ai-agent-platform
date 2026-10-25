@@ -16,7 +16,11 @@ from .background_tasks import spawn_background_task
 from .chat_proposal import persist_proposal_from_answer, _proposal_view
 from .db import get_conn, table_columns
 from .expert import ExpertCallError, create_expert_call
-from .mybot_delivery import delivery_for_run, load_deliveries_for_messages
+from .mybot_delivery import (
+    delivery_for_run,
+    load_deliveries_for_messages,
+    mybot_session_id,
+)
 from .mybot_decision import maybe_record_shadow_decision
 from .mybot_local import execute_local_turn
 from .mybot_route import (
@@ -320,6 +324,7 @@ def list_runs(bot_id: int, user: dict = Depends(get_current_user)):
                     int(row["id"]),
                     row["status"],
                     bundled=deliveries.get(int(row["id"]), []),
+                    session_id=mybot_session_id(row["bot_id"], row["id"]),
                 ),
                 execution="expert" if int(row["id"]) in expert_ids else "local",
             )

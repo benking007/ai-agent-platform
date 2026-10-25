@@ -16,10 +16,15 @@ from app.mybot_delivery import (
     AGENT_KIND_MYFUND_EXPERT,
     DEFAULT_AGENT_NAME,
     DEFAULT_AGENT_OPEN_URL,
+    STATUS_FAILED,
+    STATUS_IN_PROGRESS,
+    STATUS_RECEIVED,
     delivery_for_run,
     ensure_mybot_delivery_schema,
     load_deliveries_for_messages,
+    record_expert_delivery,
     record_message_delivery,
+    workbench_open_url,
 )
 from app.schema_mysql import MYSQL_SCHEMA, MYSQL_TABLES
 from app.schema_sqlite import SCHEMA
@@ -126,18 +131,86 @@ class DeliveryStoreTests(unittest.TestCase):
         self.assertIsNotNone(in_flight)
         self.assertEqual(in_flight["direction"], "to")
         self.assertTrue(in_flight["selected"])
+        self.assertEqual(in_flight["status"], STATUS_IN_PROGRESS)
         self.assertEqual(in_flight["call_id"], call_id)
         self.assertEqual(in_flight["agent"]["name"], DEFAULT_AGENT_NAME)
-        self.assertEqual(in_flight["agent"]["open_url"], DEFAULT_AGENT_OPEN_URL)
+        self.assertEqual(
+            in_flight["agent"]["open_url"],
+            workbench_open_url(DEFAULT_AGENT_OPEN_URL, expert_call_id=call_id),
+        )
         self.assertIn("icon", in_flight["agent"])
         self.assertIn("id", in_flight["agent"])
         record_message_delivery(
             message_id=9002, direction="from", expert_call_id=call_id
         )
-        done = delivery_for_run(9002, "succeeded")
+        done = delivery_for_run(
+            9002,
+            "succeeded",
+            session_id="mybot:1:9002",
+        )
         self.assertEqual(done["direction"], "from")
         self.assertFalse(done["selected"])
+        self.assertEqual(done["status"], STATUS_RECEIVED)
         self.assertEqual(done["call_id"], call_id)
+        self.assertEqual(
+            done["agent"]["open_url"],
+            workbench_open_url(
+                DEFAULT_AGENT_OPEN_URL,
+                expert_call_id=call_id,
+                session_id="mybot:1:9002",
+            ),
+        )
+
+    def test_workbench_open_url_stays_on_home_with_call_and_session(self):
+        url = workbench_open_url(
+            DEFAULT_AGENT_OPEN_URL,
+            expert_call_id="exp_1",
+            session_id="mybot:2:3",
+        )
+        self.assertEqual(
+            url,
+            "https://myfund.work/?expert_call_id=exp_1&session_id=mybot%3A2%3A3",
+        )
+        from urllib.parse import parse_qs, urlparse
+
+        query = parse_qs(urlparse(url).query)
+        self.assertNotIn("session", query)
+        self.assertEqual(query["expert_call_id"], ["exp_1"])
+        self.assertEqual(query["session_id"], ["mybot:2:3"])
+
+    def test_failed_to_has_no_from_and_is_not_selected(self):
+        ensure_mybot_delivery_schema()
+        call_id = "exp_delivery_fail_1"
+        record_message_delivery(
+            message_id=9003,
+            direction="to",
+            expert_call_id=call_id,
+            status=STATUS_IN_PROGRESS,
+        )
+        self.assertFalse(
+            record_expert_delivery(
+                call_id=call_id,
+                direction="from",
+                envelope_status="failed",
+                message_id=9003,
+            )
+        )
+        record_expert_delivery(
+            call_id=call_id,
+            direction="to",
+            envelope_status="failed",
+            message_id=9003,
+        )
+        rows = _delivery_rows(9003)
+        self.assertEqual([row["direction"] for row in rows], ["to"])
+        self.assertEqual(rows[0]["status"], STATUS_FAILED)
+        failed = delivery_for_run(9003, "failed", session_id="mybot:8:9003")
+        self.assertEqual(failed["direction"], "to")
+        self.assertEqual(failed["status"], STATUS_FAILED)
+        self.assertFalse(failed["selected"])
+        self.assertIn("expert_call_id=exp_delivery_fail_1", failed["agent"]["open_url"])
+        self.assertIn("session_id=mybot%3A8%3A9003", failed["agent"]["open_url"])
+        self.assertTrue(failed["agent"]["open_url"].startswith(DEFAULT_AGENT_OPEN_URL))
 
 
 class DeliveryApiTests(unittest.TestCase):
@@ -181,7 +254,7 @@ class DeliveryApiTests(unittest.TestCase):
 
     def test_expert_path_writes_to_then_from_with_call_id(self):
         bot_id = self._create_bot("专家研报")
-        seen = {"to_before_return": False}
+        seen = {"to_before_return": False, "in_progress": False}
 
         async def fake_agent(*_args, **kwargs):
             with get_conn() as conn:
@@ -191,10 +264,12 @@ class DeliveryApiTests(unittest.TestCase):
                     (bot_id,),
                 ).fetchone()
                 rows = conn.execute(
-                    "SELECT direction FROM mybot_message_delivery WHERE message_id = ?",
+                    "SELECT direction, status FROM mybot_message_delivery "
+                    "WHERE message_id = ?",
                     (int(running["id"]),),
                 ).fetchall()
             seen["to_before_return"] = [row["direction"] for row in rows] == ["to"]
+            seen["in_progress"] = [row["status"] for row in rows] == [STATUS_IN_PROGRESS]
             return AgentResult(answer="这是一份深度研报摘要。")
 
         light = AsyncMock(side_effect=AssertionError("expert must not local"))
@@ -210,6 +285,7 @@ class DeliveryApiTests(unittest.TestCase):
             )
         self.assertEqual(sent.status_code, 202, sent.text)
         self.assertTrue(seen["to_before_return"])
+        self.assertTrue(seen["in_progress"])
         run_id = int(sent.json()["run_id"])
         rows = _delivery_rows(run_id)
         self.assertEqual([row["direction"] for row in rows], ["to", "from"])
@@ -220,12 +296,97 @@ class DeliveryApiTests(unittest.TestCase):
         self.assertEqual(delivery["direction"], "from")
         self.assertEqual(delivery["call_id"], rows[0]["expert_call_id"])
         self.assertFalse(delivery["selected"])
+        self.assertEqual(delivery["status"], STATUS_RECEIVED)
         self.assertEqual(delivery["agent"]["name"], DEFAULT_AGENT_NAME)
-        self.assertEqual(delivery["agent"]["open_url"], DEFAULT_AGENT_OPEN_URL)
+        self.assertEqual(
+            delivery["agent"]["open_url"],
+            workbench_open_url(
+                DEFAULT_AGENT_OPEN_URL,
+                expert_call_id=rows[0]["expert_call_id"],
+                session_id=f"mybot:{bot_id}:{run_id}",
+            ),
+        )
         self.assertIn("icon", delivery["agent"])
         self.assertIn("id", delivery["agent"])
         bundled = load_deliveries_for_messages([run_id])[run_id]
         self.assertEqual([item["direction"] for item in bundled], ["to", "from"])
+        self.assertEqual(rows[0]["status"], STATUS_IN_PROGRESS)
+        self.assertEqual(rows[1]["status"], "received")
+
+    def test_expert_failure_keeps_failed_to_without_from(self):
+        bot_id = self._create_bot("专家失败")
+        light = AsyncMock(side_effect=AssertionError("expert must not local"))
+        with (
+            patch(
+                "app.expert.run_agent",
+                new=AsyncMock(side_effect=RuntimeError("boom")),
+            ),
+            patch("app.agent_runtime.run_agent", new=light),
+            patch("app.mybot.spawn_background_task", side_effect=_run_spawn),
+        ):
+            sent = self.client.post(
+                f"/api/mybots/{bot_id}/messages",
+                headers=self.alice,
+                json={"text": "帮我写一份茅台深度研报"},
+            )
+        self.assertEqual(sent.status_code, 202, sent.text)
+        run_id = int(sent.json()["run_id"])
+        rows = _delivery_rows(run_id)
+        self.assertEqual([row["direction"] for row in rows], ["to"])
+        self.assertEqual(rows[0]["status"], STATUS_FAILED)
+        listed = self.client.get(f"/api/mybots/{bot_id}/runs", headers=self.alice)
+        payload = listed.json()["runs"][-1]
+        self.assertEqual(payload["status"], "failed")
+        delivery = payload["delivery"]
+        self.assertEqual(delivery["direction"], "to")
+        self.assertEqual(delivery["status"], STATUS_FAILED)
+        self.assertFalse(delivery["selected"])
+        self.assertEqual(
+            delivery["agent"]["open_url"],
+            workbench_open_url(
+                DEFAULT_AGENT_OPEN_URL,
+                expert_call_id=rows[0]["expert_call_id"],
+                session_id=f"mybot:{bot_id}:{run_id}",
+            ),
+        )
+        self.assertNotEqual(delivery["direction"], "from")
+
+    def test_insufficient_points_is_failed_to_without_from(self):
+        from app.tests import set_points_balance
+
+        bot_id = self._create_bot("专家欠费")
+        with get_conn() as conn:
+            user_id = int(
+                conn.execute(
+                    "SELECT user_id FROM mybot WHERE id = ?",
+                    (bot_id,),
+                ).fetchone()["user_id"]
+            )
+        set_points_balance(user_id, 0)
+        light = AsyncMock(side_effect=AssertionError("expert must not local"))
+        try:
+            with (
+                patch("app.expert.run_agent", new=AsyncMock(return_value=AgentResult(answer="不该跑"))),
+                patch("app.agent_runtime.run_agent", new=light),
+                patch("app.mybot.spawn_background_task", side_effect=_run_spawn),
+            ):
+                sent = self.client.post(
+                    f"/api/mybots/{bot_id}/messages",
+                    headers=self.alice,
+                    json={"text": "帮我写一份茅台深度研报"},
+                )
+            self.assertEqual(sent.status_code, 202, sent.text)
+            run_id = int(sent.json()["run_id"])
+            rows = _delivery_rows(run_id)
+            self.assertEqual([row["direction"] for row in rows], ["to"])
+            self.assertEqual(rows[0]["status"], STATUS_FAILED)
+            listed = self.client.get(f"/api/mybots/{bot_id}/runs", headers=self.alice)
+            delivery = listed.json()["runs"][-1]["delivery"]
+            self.assertEqual(delivery["status"], STATUS_FAILED)
+            self.assertEqual(delivery["direction"], "to")
+            self.assertFalse(delivery["selected"])
+        finally:
+            set_points_balance(user_id, 10_000)
 
     def test_http_expert_without_mybot_session_skips_delivery(self):
         bot_id = self._create_bot("HTTP专家")
