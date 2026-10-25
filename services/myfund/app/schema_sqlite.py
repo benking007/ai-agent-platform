@@ -1167,6 +1167,19 @@ CREATE TABLE IF NOT EXISTS mybot_message_delivery (
 );
 CREATE INDEX IF NOT EXISTS idx_mybot_delivery_message
     ON mybot_message_delivery(message_id);
+
+-- H1 HistoryPack：user×bot 一行滚动摘要，覆盖近窗之外的更早轮次。
+CREATE TABLE IF NOT EXISTS mybot_history_summary (
+    user_id INTEGER NOT NULL,
+    bot_id INTEGER NOT NULL,
+    summary_text TEXT NOT NULL DEFAULT '',
+    covered_run_id INTEGER NOT NULL DEFAULT 0,
+    summary_chars INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (user_id, bot_id)
+);
+CREATE INDEX IF NOT EXISTS idx_mybot_history_summary_bot
+    ON mybot_history_summary(bot_id, covered_run_id);
 """
 
 from .workflow_signal_schema import signal_ddl

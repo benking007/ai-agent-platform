@@ -1,19 +1,25 @@
 # -*- coding: utf-8 -*-
-"""H0 HistoryPack：同一 user×bot 的近窗原文 + 启发式焦点，注入 L1 ``run_agent``。
+"""HistoryPack：同一 user×bot 的近窗原文 + 启发式焦点 + H1 滚动摘要。
 
-不引入 Hindsight / 向量库 / 摘要表。历史只服务指代与连贯，不替用户下买卖结论。
+H0：近窗 N=8 + 焦点提示，注入 L1 ``run_agent``。
+H1：近窗装不下的更早轮次折进本地 ``mybot_history_summary``（user×bot 一行），
+异步刷新，失败则退回 H0。不引入 Hindsight / 向量库 / 外部记忆服务。
+历史只服务指代与连贯，不替用户下买卖结论。
 影子 classify / Jev 热路径不得加载整段近窗（见 ``classify_context``）。
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
+import os
 import re
+import sys
 from dataclasses import dataclass
 from typing import Any, Iterable, Mapping, Sequence
 
 from . import config
-from .db import get_conn
+from .db import _is_mysql_conn, get_conn, table_columns
 from .mybot_route import extract_symbols
 
 logger = logging.getLogger(__name__)
@@ -22,6 +28,11 @@ NEAR_WINDOW_TURNS = 8
 TOKEN_BUDGET = 3000
 FOCUS_MAX = 3
 _FETCH_RUN_LIMIT = 24
+_SUMMARY_FETCH_LIMIT = 48
+SUMMARY_TARGET_CHARS = 600
+SUMMARY_MAX_CHARS = 800
+SUMMARY_SNIPPET_CHARS = 160
+_SUMMARY_LLM_TIMEOUT_SEC = 8.0
 _CLEAR_FOCUS_PHRASES = ("忘掉刚才", "换个话题")
 _NAME_TO_CODE: dict[str, str] = {
     "恒生电子": "600570",
@@ -51,11 +62,54 @@ _TOOL_JSON_KEYS = frozenset(
         "output",
     }
 )
+_STALE_QUOTE_RE = re.compile(
+    r"(?:现价|价格|昨收|最新|报)\s*[:：]?\s*[-+]?\d+(?:\.\d+)?%?"
+    r"|[-+]?\d+\.\d+%?"
+    r"|[-+]?\d+(?:\.\d+)?%",
+)
+
+_SQLITE_SUMMARY_DDL = """
+CREATE TABLE IF NOT EXISTS mybot_history_summary (
+    user_id INTEGER NOT NULL,
+    bot_id INTEGER NOT NULL,
+    summary_text TEXT NOT NULL DEFAULT '',
+    covered_run_id INTEGER NOT NULL DEFAULT 0,
+    summary_chars INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (user_id, bot_id)
+);
+CREATE INDEX IF NOT EXISTS idx_mybot_history_summary_bot
+    ON mybot_history_summary(bot_id, covered_run_id);
+"""
+
+_MYSQL_SUMMARY_DDL = (
+    "CREATE TABLE IF NOT EXISTS mybot_history_summary ("
+    "user_id BIGINT NOT NULL, "
+    "bot_id BIGINT NOT NULL, "
+    "summary_text TEXT NOT NULL, "
+    "covered_run_id BIGINT NOT NULL DEFAULT 0, "
+    "summary_chars INT NOT NULL DEFAULT 0, "
+    "updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP "
+    "ON UPDATE CURRENT_TIMESTAMP, "
+    "PRIMARY KEY (user_id, bot_id), "
+    "KEY idx_mybot_history_summary_bot (bot_id, covered_run_id)"
+    ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
+)
+
+
+@dataclass(frozen=True)
+class SessionSummary:
+    """user×bot 一行滚动摘要。H2 可换存储，调用方只认这个形状。"""
+
+    summary_text: str = ""
+    covered_run_id: int = 0
+    summary_chars: int = 0
+    updated_at: str = ""
 
 
 @dataclass(frozen=True)
 class HistoryPack:
-    """近窗 messages + 焦点提示 + 审计字段。``summary_used`` 在 H0 恒为 False。"""
+    """近窗 messages + 焦点提示 + 可选滚动摘要 + 审计字段。"""
 
     messages: tuple[dict[str, str], ...]
     focus_symbols: tuple[str, ...]
@@ -63,6 +117,9 @@ class HistoryPack:
     focus_cleared: bool = False
     history_turns: int = 0
     summary_used: bool = False
+    summary_text: str = ""
+    summary_chars: int = 0
+    summary_watermark: int = 0
     approx_tokens: int = 0
 
     def as_audit(self) -> dict[str, Any]:
@@ -70,6 +127,8 @@ class HistoryPack:
             "history_turns": int(self.history_turns),
             "focus": list(self.focus_symbols) if self.focus_hint else [],
             "summary_used": bool(self.summary_used),
+            "summary_chars": int(self.summary_chars),
+            "summary_watermark": int(self.summary_watermark),
             "approx_tokens": int(self.approx_tokens),
             "focus_cleared": bool(self.focus_cleared),
         }
@@ -83,8 +142,11 @@ class HistoryPack:
         )
 
     def expert_brief_context(self, *, turns: int = 2) -> tuple[str, ...]:
-        """ExpertCall brief：焦点一行 + 最近 1～2 轮，不塞整窗。"""
+        """ExpertCall brief：短摘要 + 焦点 + 最近 1～2 轮，不塞整窗。"""
         lines: list[str] = []
+        snippet = self.summary_snippet()
+        if snippet:
+            lines.append(f"摘要：{snippet}")
         if self.focus_hint:
             lines.append(f"焦点：{self.focus_hint}")
         cap = max(0, int(turns))
@@ -96,15 +158,40 @@ class HistoryPack:
         return tuple(lines)
 
     def classify_context(self) -> tuple[str, ...]:
-        """影子 classify 最多一行焦点；禁止整段近窗。"""
+        """影子 classify 最多一行焦点；禁止整段近窗与摘要正文。"""
         if self.focus_hint:
             return (f"焦点：{self.focus_hint}",)
         return ()
 
+    def summary_snippet(self, *, limit: int = SUMMARY_SNIPPET_CHARS) -> str:
+        text = (self.summary_text or "").strip()
+        if not text:
+            return ""
+        return _clip_chars(text, max(0, int(limit)))
+
 
 def history_pack_enabled() -> bool:
-    """``MYBOT_HISTORY_PACK`` 默认开；``0/false/off`` 关闭注入。"""
+    """``MYBOT_HISTORY_PACK`` 默认开；``0/false/off`` 关闭整包注入。"""
     return config._env_bool("MYBOT_HISTORY_PACK", True)
+
+
+def history_summary_enabled() -> bool:
+    """H1 滚动摘要。主开关仍是 ``MYBOT_HISTORY_PACK``；本旗默认开。"""
+    if not history_pack_enabled():
+        return False
+    return config._env_bool("MYBOT_HISTORY_SUMMARY", True)
+
+
+def history_summary_llm_enabled() -> bool:
+    """摘要 LLM 润色。默认开；失败回退抽取折叠。单测未显式打开则跳过，避免挂网。"""
+    if not history_summary_enabled():
+        return False
+    raw = os.getenv("MYBOT_HISTORY_SUMMARY_LLM")
+    if raw is None or not str(raw).strip():
+        if "unittest" in sys.modules:
+            return False
+        return True
+    return config._env_bool("MYBOT_HISTORY_SUMMARY_LLM", True)
 
 
 def clears_focus_hint(text: str) -> bool:
@@ -121,11 +208,14 @@ def assemble_history_pack(
     near_window: int = NEAR_WINDOW_TURNS,
     token_budget: int = TOKEN_BUDGET,
     turns: Sequence[Mapping[str, Any]] | None = None,
+    summary_text: str | None = None,
+    summary_watermark: int | None = None,
 ) -> HistoryPack:
     """从同一 user×bot 已成功时间线组装 HistoryPack。
 
     失败 run / 空答 / 纯系统不进窗。超预算先砍更早轮次。
-    「忘掉刚才 / 换个话题」只清焦点提示，不截断已存历史。
+    「忘掉刚才 / 换个话题」只清焦点提示，不截断已存历史，也不擦摘要。
+    摘要缺失/过期时仍返回近窗 + 焦点（H0 安全）。
     """
     raw_turns = (
         list(turns)
@@ -146,14 +236,25 @@ def assemble_history_pack(
     focus = extract_focus_symbols(texts)
     cleared = clears_focus_hint(current_text)
     hint = "" if cleared else _format_focus_hint(focus)
-    approx = sum(len(item["content"]) for item in messages)
+    stored = _resolve_summary_for_pack(
+        user_id=int(user_id),
+        bot_id=int(bot_id),
+        turns_provided=turns is not None,
+        summary_text=summary_text,
+        summary_watermark=summary_watermark,
+    )
+    used = bool(stored.summary_text)
+    approx = sum(len(item["content"]) for item in messages) + stored.summary_chars
     return HistoryPack(
         messages=messages,
         focus_symbols=focus,
         focus_hint=hint,
         focus_cleared=cleared,
         history_turns=len(messages),
-        summary_used=False,
+        summary_used=used,
+        summary_text=stored.summary_text,
+        summary_chars=stored.summary_chars,
+        summary_watermark=stored.covered_run_id,
         approx_tokens=approx,
     )
 
@@ -196,12 +297,355 @@ def merge_history_pack_audit(run_id: int, pack: HistoryPack) -> None:
         logger.exception("history_pack audit merge failed run_id=%s", run_id)
 
 
+def ensure_history_summary_schema(conn=None) -> None:
+    """幂等创建 ``mybot_history_summary``。缺表不得挡应答。"""
+
+    def apply(owned) -> None:
+        cols = table_columns(owned, "mybot_history_summary")
+        if cols:
+            return
+        try:
+            if _is_mysql_conn(owned):
+                owned.execute(_MYSQL_SUMMARY_DDL)
+            else:
+                owned.executescript(_SQLITE_SUMMARY_DDL)
+        except Exception as exc:  # noqa: BLE001 - 摘要缺表退回 H0
+            logger.warning("mybot_history_summary table unavailable: %s", exc)
+
+    if conn is not None:
+        apply(conn)
+        return
+    try:
+        with get_conn() as owned:
+            apply(owned)
+    except Exception:  # noqa: BLE001
+        logger.warning("mybot_history_summary schema ensure failed", exc_info=True)
+
+
+def load_session_summary(*, user_id: int, bot_id: int) -> SessionSummary:
+    """读 user×bot 摘要。H2 可换此后端。缺表/失败返回空。"""
+    try:
+        with get_conn() as conn:
+            if not table_columns(conn, "mybot_history_summary"):
+                return SessionSummary()
+            row = conn.execute(
+                "SELECT summary_text, covered_run_id, summary_chars, updated_at "
+                "FROM mybot_history_summary WHERE user_id = ? AND bot_id = ?",
+                (int(user_id), int(bot_id)),
+            ).fetchone()
+    except Exception:  # noqa: BLE001 - 摘要失败退回 H0
+        logger.exception(
+            "load history summary failed bot_id=%s user_id=%s", bot_id, user_id
+        )
+        return SessionSummary()
+    if row is None:
+        return SessionSummary()
+    text = str(row["summary_text"] or "").strip()
+    return SessionSummary(
+        summary_text=text,
+        covered_run_id=int(row["covered_run_id"] or 0),
+        summary_chars=int(row["summary_chars"] or len(text)),
+        updated_at=str(row["updated_at"] or ""),
+    )
+
+
+def save_session_summary(
+    *,
+    user_id: int,
+    bot_id: int,
+    summary_text: str,
+    covered_run_id: int,
+) -> SessionSummary:
+    """写入 user×bot 摘要。H2 可换此后端。"""
+    text = _clip_chars((summary_text or "").strip(), SUMMARY_MAX_CHARS)
+    chars = len(text)
+    watermark = max(0, int(covered_run_id))
+    try:
+        with get_conn() as conn:
+            if not table_columns(conn, "mybot_history_summary"):
+                ensure_history_summary_schema(conn)
+            if not table_columns(conn, "mybot_history_summary"):
+                return SessionSummary()
+            conn.execute(
+                "INSERT INTO mybot_history_summary "
+                "(user_id, bot_id, summary_text, covered_run_id, summary_chars, "
+                "updated_at) VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP) "
+                "ON CONFLICT(user_id, bot_id) DO UPDATE SET "
+                "summary_text = excluded.summary_text, "
+                "covered_run_id = excluded.covered_run_id, "
+                "summary_chars = excluded.summary_chars, "
+                "updated_at = CURRENT_TIMESTAMP",
+                (int(user_id), int(bot_id), text, watermark, chars),
+            )
+    except Exception:  # noqa: BLE001 - 写失败不影响本轮
+        logger.exception(
+            "save history summary failed bot_id=%s user_id=%s", bot_id, user_id
+        )
+        return SessionSummary(
+            summary_text=text,
+            covered_run_id=watermark,
+            summary_chars=chars,
+        )
+    return SessionSummary(
+        summary_text=text,
+        covered_run_id=watermark,
+        summary_chars=chars,
+    )
+
+
+def schedule_history_summary_refresh(
+    *,
+    user_id: int,
+    bot_id: int,
+    after_run_id: int,
+) -> bool:
+    """成功轮之后异步折更早轮次。不阻塞 light chat；热路径不得调用。"""
+    if not history_summary_enabled():
+        return False
+    try:
+        if not _needs_summary_refresh(
+            user_id=int(user_id),
+            bot_id=int(bot_id),
+            after_run_id=int(after_run_id),
+        ):
+            return False
+    except Exception:  # noqa: BLE001
+        logger.exception(
+            "history summary refresh check failed bot_id=%s run_id=%s",
+            bot_id,
+            after_run_id,
+        )
+        return False
+
+    async def _run() -> None:
+        try:
+            await refresh_history_summary(
+                user_id=int(user_id),
+                bot_id=int(bot_id),
+                after_run_id=int(after_run_id),
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001
+            logger.exception(
+                "history summary refresh failed bot_id=%s run_id=%s",
+                bot_id,
+                after_run_id,
+            )
+
+    try:
+        from .background_tasks import spawn_background_task
+
+        spawn_background_task(
+            _run(),
+            name=f"mybot-hist-sum-{int(bot_id)}-{int(after_run_id)}",
+        )
+        return True
+    except Exception:  # noqa: BLE001 - 无 loop / 停机则放弃
+        logger.info(
+            "history summary refresh not scheduled bot_id=%s run_id=%s",
+            bot_id,
+            after_run_id,
+            exc_info=True,
+        )
+        return False
+
+
+async def refresh_history_summary(
+    *,
+    user_id: int,
+    bot_id: int,
+    after_run_id: int,
+) -> SessionSummary | None:
+    """把近窗之外、水位之后的成功轮折进摘要。失败返回 None，不抛给调用方。"""
+    if not history_summary_enabled():
+        return None
+    try:
+        older, watermark = _older_turns_to_fold(
+            user_id=int(user_id),
+            bot_id=int(bot_id),
+            after_run_id=int(after_run_id),
+        )
+        if not older or watermark <= 0:
+            return load_session_summary(user_id=int(user_id), bot_id=int(bot_id))
+        previous = load_session_summary(user_id=int(user_id), bot_id=int(bot_id))
+        if previous.covered_run_id >= watermark:
+            return previous
+        new_turns = [
+            item
+            for item in older
+            if int(item.get("run_id") or 0) > previous.covered_run_id
+        ]
+        if not new_turns:
+            return previous
+        text = await _compose_rolling_summary(previous.summary_text, new_turns)
+        if not text:
+            text = previous.summary_text
+        return save_session_summary(
+            user_id=int(user_id),
+            bot_id=int(bot_id),
+            summary_text=text,
+            covered_run_id=watermark,
+        )
+    except Exception:  # noqa: BLE001
+        logger.exception(
+            "refresh history summary crashed bot_id=%s run_id=%s",
+            bot_id,
+            after_run_id,
+        )
+        return None
+
+
+def _resolve_summary_for_pack(
+    *,
+    user_id: int,
+    bot_id: int,
+    turns_provided: bool,
+    summary_text: str | None,
+    summary_watermark: int | None,
+) -> SessionSummary:
+    if not history_summary_enabled():
+        return SessionSummary()
+    if summary_text is not None:
+        text = str(summary_text or "").strip()
+        return SessionSummary(
+            summary_text=text,
+            covered_run_id=max(0, int(summary_watermark or 0)),
+            summary_chars=len(text),
+        )
+    if turns_provided:
+        return SessionSummary()
+    return load_session_summary(user_id=user_id, bot_id=bot_id)
+
+
+def _needs_summary_refresh(*, user_id: int, bot_id: int, after_run_id: int) -> bool:
+    older, watermark = _older_turns_to_fold(
+        user_id=user_id, bot_id=bot_id, after_run_id=after_run_id
+    )
+    if not older or watermark <= 0:
+        return False
+    stored = load_session_summary(user_id=user_id, bot_id=bot_id)
+    return stored.covered_run_id < watermark
+
+
+def _older_turns_to_fold(
+    *,
+    user_id: int,
+    bot_id: int,
+    after_run_id: int,
+    near_window: int = NEAR_WINDOW_TURNS,
+) -> tuple[list[dict[str, Any]], int]:
+    turns = _load_succeeded_turns(
+        user_id=user_id,
+        bot_id=bot_id,
+        before_run_id=int(after_run_id) + 1,
+        fetch_limit=_SUMMARY_FETCH_LIMIT,
+        include_run_id=True,
+    )
+    if len(turns) <= near_window:
+        return [], 0
+    older = turns[:-near_window]
+    watermark = 0
+    for item in older:
+        watermark = max(watermark, int(item.get("run_id") or 0))
+    return older, watermark
+
+
+async def _compose_rolling_summary(
+    previous: str, new_turns: Sequence[Mapping[str, Any]]
+) -> str:
+    extractive = _extractive_fold(previous, new_turns)
+    if not history_summary_llm_enabled():
+        return extractive
+    try:
+        polished = await asyncio.wait_for(
+            _llm_summarize(previous, new_turns),
+            timeout=_SUMMARY_LLM_TIMEOUT_SEC,
+        )
+    except Exception:  # noqa: BLE001 - LLM 失败用抽取折叠
+        logger.info("history summary llm skipped; using extractive", exc_info=True)
+        return extractive
+    text = _clip_chars((polished or "").strip(), SUMMARY_MAX_CHARS)
+    return text or extractive
+
+
+def _extractive_fold(
+    previous: str, new_turns: Sequence[Mapping[str, Any]]
+) -> str:
+    parts: list[str] = []
+    prior = _strip_stale_quotes(previous).strip()
+    if prior:
+        parts.append(prior)
+    for item in new_turns:
+        role = "用户" if item.get("role") == "user" else "助手"
+        content = _strip_stale_quotes(str(item.get("content") or "")).strip()
+        if not content:
+            continue
+        parts.append(f"{role}：{_clip_chars(content, 80)}")
+    blob = "；".join(parts).strip()
+    if len(blob) > SUMMARY_MAX_CHARS:
+        blob = "…" + blob[-(SUMMARY_MAX_CHARS - 1) :]
+    return blob
+
+
+def _strip_stale_quotes(text: str) -> str:
+    cleaned = _STALE_QUOTE_RE.sub(" ", text or "")
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
+async def _llm_summarize(
+    previous: str, new_turns: Sequence[Mapping[str, Any]]
+) -> str:
+    """滚动摘要 LLM。不计费（不传 user_id，不走 consume_points）。"""
+    from .agent_runtime import run_agent
+
+    lines = []
+    if (previous or "").strip():
+        lines.append(f"已有摘要：\n{previous.strip()}")
+    folded = []
+    for item in new_turns:
+        role = "用户" if item.get("role") == "user" else "助手"
+        content = _strip_stale_quotes(str(item.get("content") or "")).strip()
+        if content:
+            folded.append(f"{role}：{content}")
+    if folded:
+        lines.append("待折入的更早对话：\n" + "\n".join(folded))
+    prompt = (
+        "请把下列材料压成一段中文滚动摘要，供后续指代，不要写成对用户的回复。\n"
+        f"目标长度约 {SUMMARY_TARGET_CHARS} 字，最多 {SUMMARY_MAX_CHARS} 字。\n"
+        "保留标的代码/简称、未决问题、用户偏好；不要保留具体价格或涨跌数字。"
+        "那些会过期，本轮工具新鲜数优先。\n\n" + "\n\n".join(lines)
+    )
+    writer = (
+        "你是会话摘要器，只输出一段中文摘要正文。"
+        "不要调用工具，不要输出 Markdown 标题，不要对用户说话。"
+        "不要写入具体价格。"
+    )
+    result = await run_agent(
+        "auto",
+        prompt,
+        role="invest",
+        context={
+            "surface": "mybot_history_summary",
+            "_accept_short_final": True,
+            "_agent_run": {"surface": "mybot_history_summary"},
+            "_input_gate_text": "滚动摘要",
+        },
+        system_extra=writer,
+        max_iter=1,
+        tools_allowlist=[],
+    )
+    return str(getattr(result, "answer", "") or "").strip()
+
+
 def _load_succeeded_turns(
     *,
     user_id: int,
     bot_id: int,
     before_run_id: int | None,
-) -> list[dict[str, str]]:
+    fetch_limit: int = _FETCH_RUN_LIMIT,
+    include_run_id: bool = False,
+) -> list[dict[str, Any]]:
     params: list[Any] = [int(bot_id), int(user_id)]
     sql = (
         "SELECT id, user_message, answer, status FROM mybot_run "
@@ -211,7 +655,7 @@ def _load_succeeded_turns(
         sql += "AND id < ? "
         params.append(int(before_run_id))
     sql += "ORDER BY id DESC LIMIT ?"
-    params.append(_FETCH_RUN_LIMIT)
+    params.append(max(1, int(fetch_limit)))
     try:
         with get_conn() as conn:
             rows = conn.execute(sql, tuple(params)).fetchall()
@@ -223,14 +667,21 @@ def _load_succeeded_turns(
             before_run_id,
         )
         return []
-    turns: list[dict[str, str]] = []
+    turns: list[dict[str, Any]] = []
     for row in reversed(list(rows or ())):
+        run_id = int(row["id"])
         user = clip_window_text(str(row["user_message"] or ""), role="user")
         if user:
-            turns.append({"role": "user", "content": user})
+            item: dict[str, Any] = {"role": "user", "content": user}
+            if include_run_id:
+                item["run_id"] = run_id
+            turns.append(item)
         answer = clip_window_text(str(row["answer"] or ""), role="assistant")
         if answer:
-            turns.append({"role": "assistant", "content": answer})
+            item = {"role": "assistant", "content": answer}
+            if include_run_id:
+                item["run_id"] = run_id
+            turns.append(item)
     return turns
 
 
