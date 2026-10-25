@@ -39,7 +39,6 @@ _REVIEW_TRANSITIONS = {
 _DOWNGRADE_TRIGGERS = (
     "不用专家",
     "本地查一下就行",
-    "别拉麦放",
     "这其实本地就行",
     "本地就行",
 )
@@ -49,8 +48,6 @@ _STRATEGY_TRIGGERS = (
 )
 _FACTOR_TRIGGERS = ("这个要做因子",)
 _RESEARCH_TRIGGERS = (
-    "这该麦放",
-    "该麦放",
     "找专家",
     "要深度分析",
     "这种该出研报",

@@ -86,17 +86,17 @@ def _keyword_snapshot() -> tuple[tuple[str, ...], tuple[str, ...]]:
 class DetectRouteCorrectionTests(unittest.TestCase):
     def test_upgrade_and_downgrade_triggers(self):
         cases = (
-            ("这该麦放", "expert_research", "user_correct"),
             ("找专家", "expert_research", "user_correct"),
             ("要深度分析", "expert_research", "user_correct"),
             ("这种该出研报", "expert_research", "user_correct"),
             ("这该专家处理", "expert_research", "user_correct"),
+            ("这该专家", "expert_research", "user_correct"),
             ("这种该走自动化", "expert_strategy", "user_correct"),
             ("帮我做成策略", "expert_strategy", "user_correct"),
             ("这个要做因子", "expert_factor", "user_correct"),
             ("不用专家", "local_chat", "user_correct"),
             ("本地查一下就行", "local_chat", "user_correct"),
-            ("别拉麦放", "local_chat", "user_correct"),
+            ("本地就行", "local_chat", "user_correct"),
             ("请专家", "expert_research", "explicit_expert"),
             ("请专家看看茅台", "expert_research", "explicit_expert"),
         )
@@ -168,7 +168,7 @@ class PersistRouteExampleTests(unittest.TestCase):
         self.assertEqual(after_deep, before_deep)
         self.assertEqual(mybot_route._EXPERT_EXPLICIT, before_explicit)
         self.assertEqual(classify_mybot_intent(quote).destination, "local")
-        self.assertNotIn("这该麦放", mybot_route._EXPERT_EXPLICIT)
+        self.assertNotIn("这该专家", mybot_route._EXPERT_EXPLICIT)
         self.assertNotIn("不用专家", mybot_route._EXPERT_EXPLICIT)
 
 
@@ -181,7 +181,7 @@ class ExecuteCorrectionTests(unittest.IsolatedAsyncioTestCase):
         prior_text = "600519 现在多少钱"
         prior_id, bot_id, user_id = _seed_run(prior_text)
         _finish_run(prior_id, "行情 1680")
-        run_id, _, _ = _seed_run("这该麦放", bot_id=bot_id, user_id=user_id)
+        run_id, _, _ = _seed_run("这该专家", bot_id=bot_id, user_id=user_id)
 
         class _Result:
             envelope = {
@@ -261,7 +261,7 @@ class ExecuteCorrectionTests(unittest.IsolatedAsyncioTestCase):
     async def test_on_mode_jev_cannot_override_correction(self):
         prior_id, bot_id, user_id = _seed_run("600519 行情纠偏测")
         _finish_run(prior_id)
-        run_id, _, _ = _seed_run("这该麦放", bot_id=bot_id, user_id=user_id)
+        run_id, _, _ = _seed_run("这该专家", bot_id=bot_id, user_id=user_id)
 
         class ForceLocal:
             name = "force_local"
@@ -330,9 +330,9 @@ class ExecuteCorrectionTests(unittest.IsolatedAsyncioTestCase):
     def test_resolve_uses_prior_text_as_sample(self):
         prior_id, bot_id, user_id = _seed_run("600519 查价给纠偏")
         _finish_run(prior_id)
-        run_id, _, _ = _seed_run("这该麦放", bot_id=bot_id, user_id=user_id)
+        run_id, _, _ = _seed_run("这该专家", bot_id=bot_id, user_id=user_id)
         correction = resolve_route_correction(
-            "这该麦放", bot_id=bot_id, user_id=user_id, run_id=run_id
+            "这该专家", bot_id=bot_id, user_id=user_id, run_id=run_id
         )
         self.assertIsNotNone(correction)
         self.assertEqual(correction.gold_route, "expert_research")
