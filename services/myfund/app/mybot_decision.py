@@ -8,6 +8,9 @@
 ``on`` 按置信度门控切流（代码已完整支持）：高置信且 ``needs_expert``
 一致才跟轻决策；中置信留 Bot；低置信 / clarify / 超时回退关键词。
 默认与文档保持 shadow/off，不要在本 PR 把 Tokyo / 生产改成 on。
+
+P2a：决策审计写入时并行 embedding shadow（见 ``mybot_embed``），只往
+``answers_json.embed_shadow`` 双写建议，不改 live dest。P2b/P2c 不在本模块。
 """
 from __future__ import annotations
 
@@ -373,6 +376,36 @@ def ensure_route_decision_schema(conn=None) -> None:
         apply(owned)
 
 
+def _persist_decision_audit(
+    *,
+    run_id: int,
+    bank_version: str,
+    answers: Mapping[str, Any],
+    confidence: float,
+    shadow_destination: str,
+    live_destination: str,
+    fallback: bool,
+    corrected: bool,
+    text: str,
+) -> int | None:
+    """写审计前并入 P2a embed_shadow。embed 失败不得挡 persist。"""
+    from .mybot_embed import attach_embed_shadow
+
+    payload = attach_embed_shadow(
+        answers, text, live_destination=live_destination
+    )
+    return persist_route_decision(
+        run_id=run_id,
+        bank_version=bank_version,
+        answers=payload,
+        confidence=confidence,
+        shadow_destination=shadow_destination,
+        live_destination=live_destination,
+        fallback=fallback,
+        corrected=corrected,
+    )
+
+
 def persist_route_decision(
     *,
     run_id: int,
@@ -465,7 +498,7 @@ def maybe_record_shadow_decision(
         if mode == "off" and corrected:
             shadow = str(gold_route or live_destination)
             answers = dict(extra_answers or {})
-            persist_route_decision(
+            _persist_decision_audit(
                 run_id=run_id,
                 bank_version=BANK_VERSION,
                 answers=answers or {"correction": True},
@@ -474,6 +507,7 @@ def maybe_record_shadow_decision(
                 live_destination=live_destination,
                 fallback=False,
                 corrected=True,
+                text=text,
             )
             return RoutedLive(destination=keyword_dest, reason="corrected")
         bank = load_online_question_bank()
@@ -499,7 +533,7 @@ def maybe_record_shadow_decision(
         except (TimeoutError, FuturesTimeoutError):
             if mode != "on" or corrected:
                 return RoutedLive(destination=keyword_dest, reason=mode)
-            persist_route_decision(
+            _persist_decision_audit(
                 run_id=run_id,
                 bank_version=str(bank.get("version") or BANK_VERSION),
                 answers={"error": "timeout"},
@@ -508,6 +542,7 @@ def maybe_record_shadow_decision(
                 live_destination=keyword_dest,
                 fallback=True,
                 corrected=False,
+                text=text,
             )
             return RoutedLive(
                 destination=keyword_dest, fallback=True, reason="timeout"
@@ -527,7 +562,7 @@ def maybe_record_shadow_decision(
                 "tip": chosen.tip,
                 "confidence": result.confidence,
             }
-        persist_route_decision(
+        _persist_decision_audit(
             run_id=run_id,
             bank_version=str(bank.get("version") or BANK_VERSION),
             answers=answers,
@@ -536,13 +571,14 @@ def maybe_record_shadow_decision(
             live_destination=chosen.destination,
             fallback=bool(chosen.fallback or result.fallback),
             corrected=corrected,
+            text=text,
         )
         return chosen
     except Exception:  # noqa: BLE001 - 决策失败不得挡用户应答
         logger.exception("mybot decision routing failed run_id=%s mode=%s", run_id, mode)
         if mode == "on" and not corrected:
             try:
-                persist_route_decision(
+                _persist_decision_audit(
                     run_id=run_id,
                     bank_version=BANK_VERSION,
                     answers={"error": "unavailable"},
@@ -551,6 +587,7 @@ def maybe_record_shadow_decision(
                     live_destination=keyword_dest,
                     fallback=True,
                     corrected=False,
+                    text=text,
                 )
             except Exception:  # noqa: BLE001 - 回退审计失败仍返回关键词 dest
                 logger.exception("fallback audit failed run_id=%s", run_id)
