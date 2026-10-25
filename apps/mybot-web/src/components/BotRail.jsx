@@ -1,0 +1,133 @@
+import { useState } from 'react';
+import { Link } from 'react-router-dom';
+import { botBlurb } from '../lib/botIcon.js';
+import BotFace from './BotFace.jsx';
+
+function GridIcon() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+      <rect x="3" y="3" width="7" height="7" rx="2" />
+      <rect x="14" y="3" width="7" height="7" rx="2" />
+      <rect x="3" y="14" width="7" height="7" rx="2" />
+      <rect x="14" y="14" width="7" height="7" rx="2" />
+    </svg>
+  );
+}
+
+function ProfileIcon() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+      <circle cx="12" cy="8.2" r="3.2" />
+      <path d="M5 19.2c1.4-3.2 3.8-4.6 7-4.6s5.6 1.4 7 4.6" />
+    </svg>
+  );
+}
+
+export default function BotRail({
+  bots,
+  activeId,
+  creating = false,
+  open = false,
+  onClose,
+  onLogout,
+}) {
+  const [intro, setIntro] = useState(null);
+  const [accountOpen, setAccountOpen] = useState(false);
+  const introBot = bots.find((item) => String(item.id) === String(intro?.id));
+
+  function showIntro(id, event) {
+    const rect = event.currentTarget.getBoundingClientRect();
+    setIntro({
+      id,
+      top: rect.top + rect.height / 2,
+      left: rect.right + 12,
+    });
+    setAccountOpen(false);
+  }
+
+  function hideIntro(id) {
+    setIntro((current) => (current && String(current.id) === String(id) ? null : current));
+  }
+
+  return (
+    <>
+      <aside className={`bot-rail${open ? ' open' : ''}`} aria-label="bot 列表">
+        <div className="rail-list">
+          {bots.map((item) => {
+            const active = String(item.id) === String(activeId);
+            const shown = String(intro?.id) === String(item.id);
+            return (
+              <div
+                key={item.id}
+                className={`rail-item${active ? ' on' : ''}`}
+                onMouseEnter={(event) => showIntro(item.id, event)}
+                onMouseLeave={() => hideIntro(item.id)}
+              >
+                <Link
+                  to={`/${item.id}`}
+                  className={`rail-icon${active ? ' on' : ''}`}
+                  aria-current={active ? 'page' : undefined}
+                  aria-label={item.name}
+                  aria-describedby={shown ? `bot-intro-${item.id}` : undefined}
+                  onFocus={(event) => showIntro(item.id, event)}
+                  onBlur={() => hideIntro(item.id)}
+                  onClick={() => onClose?.()}
+                >
+                  <BotFace bot={item} size="md" />
+                </Link>
+              </div>
+            );
+          })}
+        </div>
+        <div className="rail-foot">
+          <Link
+            to="/new"
+            className={`rail-btn add${creating ? ' on' : ''}`}
+            aria-label="新 bot"
+            title="新 bot"
+            onClick={() => onClose?.()}
+          >
+            +
+          </Link>
+          <button type="button" className="rail-btn" aria-label="应用" title="应用">
+            <GridIcon />
+          </button>
+          <div className="rail-account">
+            <button
+              type="button"
+              className={`rail-btn profile${accountOpen ? ' on' : ''}`}
+              aria-label="账户"
+              aria-expanded={accountOpen}
+              title="账户"
+              onClick={() => setAccountOpen((prev) => !prev)}
+            >
+              <ProfileIcon />
+            </button>
+            {accountOpen ? (
+              <div className="rail-menu" role="menu">
+                <button type="button" role="menuitem" onClick={onLogout}>
+                  退出登录
+                </button>
+              </div>
+            ) : null}
+          </div>
+        </div>
+      </aside>
+      {open ? <div className="rail-backdrop" onClick={() => onClose?.()} /> : null}
+      {intro && introBot ? (
+        <div
+          id={`bot-intro-${introBot.id}`}
+          className="bot-intro"
+          role="tooltip"
+          style={{ top: intro.top, left: intro.left }}
+        >
+          <BotFace bot={introBot} size="sm" />
+          <div className="bot-intro-copy">
+            <strong>{introBot.name}</strong>
+            <p>{botBlurb(introBot)}</p>
+          </div>
+        </div>
+      ) : null}
+    </>
+  );
+}

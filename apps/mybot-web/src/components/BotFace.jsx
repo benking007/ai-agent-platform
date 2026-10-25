@@ -1,0 +1,34 @@
+import { animationLean, animationOffset, resolveIcon } from '../lib/botIcon.js';
+
+export default function BotFace({
+  bot,
+  icon,
+  name,
+  size = 'md',
+  animated = true,
+  className = '',
+}) {
+  const source = bot || { icon, name };
+  const resolved = resolveIcon(source);
+  const classes = [
+    'bot-face',
+    `bot-face-${size}`,
+    animated ? 'anim' : '',
+    className,
+  ].filter(Boolean).join(' ');
+  return (
+    <span
+      className={classes}
+      data-shape={resolved.shape}
+      style={{
+        '--face': resolved.color,
+        '--face-delay': animationOffset(source),
+        '--face-lean': animationLean(source),
+      }}
+      aria-hidden="true"
+    >
+      <span className="eye left" />
+      <span className="eye right" />
+    </span>
+  );
+}

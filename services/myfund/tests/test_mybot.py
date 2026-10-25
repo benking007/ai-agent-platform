@@ -563,5 +563,47 @@ class MybotApiTests(unittest.TestCase):
         self.assertIn("任务契约质量检查失败", found.get("rejected_reason") or "")
 
 
+    def test_bot_icon_is_stored_and_can_be_patched(self):
+        created = self.client.post(
+            "/api/mybots",
+            headers=self.alice,
+            json={
+                "name": "工程师",
+                "persona": "写代码",
+                "icon": {"shape": "squircle", "color": "#f97316", "extra": True},
+            },
+        )
+        self.assertEqual(created.status_code, 201, created.text)
+        body = created.json()
+        self.assertEqual(body["icon"], {"shape": "squircle", "color": "#F97316"})
+
+        listed = self.client.get("/api/mybots", headers=self.alice)
+        found = next(item for item in listed.json()["bots"] if item["id"] == body["id"])
+        self.assertEqual(found["icon"]["shape"], "squircle")
+
+        patched = self.client.patch(
+            f"/api/mybots/{body['id']}",
+            headers=self.alice,
+            json={"icon": {"shape": "circle", "color": "#3B82F6"}},
+        )
+        self.assertEqual(patched.status_code, 200, patched.text)
+        self.assertEqual(patched.json()["icon"], {"shape": "circle", "color": "#3B82F6"})
+
+        foreign = self.client.patch(
+            f"/api/mybots/{body['id']}",
+            headers=self.bob,
+            json={"name": "抢"},
+        )
+        self.assertEqual(foreign.status_code, 404, foreign.text)
+
+        junk = self.client.post(
+            "/api/mybots",
+            headers=self.alice,
+            json={"name": "无脸", "icon": {"shape": "hexagon", "color": "orange"}},
+        )
+        self.assertEqual(junk.status_code, 201, junk.text)
+        self.assertEqual(junk.json()["icon"], {"shape": "circle"})
+
+
 if __name__ == "__main__":
     unittest.main()

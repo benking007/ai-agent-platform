@@ -1014,6 +1014,7 @@ CREATE TABLE IF NOT EXISTS mybot (
     enabled         INTEGER NOT NULL DEFAULT 1,
     expert_mounted  INTEGER NOT NULL DEFAULT 1,
     delivery_peer_bot_id INTEGER,
+    icon            TEXT,
     created_at      TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at      TEXT NOT NULL DEFAULT (datetime('now'))
 );

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { authApi, automationsApi } from './api.js';
+import { authApi, automationsApi, mybotsApi } from './api.js';
 
 function jsonResponse(body, status = 200) {
   return new Response(JSON.stringify(body), {
@@ -128,6 +128,25 @@ test('proposal confirm hits automations create then approve', async () => {
     const rejected = await automationsApi.reject(44);
     assert.equal(rejected.status, 'rejected');
     assert.equal(mock.calls[3].url, '/api/automations/44/reject');
+  } finally {
+    mock.restore();
+  }
+});
+
+test('mybots update patches icon config', async () => {
+  const mock = withFetch(() => jsonResponse({
+    id: 3,
+    name: '工程师',
+    icon: { shape: 'circle', color: '#F97316' },
+  }));
+  try {
+    const data = await mybotsApi.update(3, { icon: { shape: 'circle', color: '#F97316' } });
+    assert.equal(data.icon.shape, 'circle');
+    assert.equal(mock.calls[0].url, '/api/mybots/3');
+    assert.equal(mock.calls[0].options.method, 'PATCH');
+    assert.deepEqual(JSON.parse(mock.calls[0].options.body), {
+      icon: { shape: 'circle', color: '#F97316' },
+    });
   } finally {
     mock.restore();
   }
