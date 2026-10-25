@@ -37,6 +37,9 @@ from app.agent_runtime import (  # noqa: E402
     _is_retryable_workflow_llm_error,
     _manage_context,
     _messages_chars,
+    _expert_surface,
+    _has_usable_partial_material,
+    _invest_partial_enabled,
     _tool_timeout_policy_enabled,
     _workflow_countdown_instruction,
     _workflow_llm_retry_remaining,
@@ -794,6 +797,20 @@ class TestWorkflowRuntimeGuards(unittest.TestCase):
             )
         )
 
+    def test_expert_surface_enables_invest_partial_without_chat_gate(self):
+        self.assertTrue(_expert_surface({"surface": "expert"}))
+        self.assertTrue(_invest_partial_enabled({"surface": "expert"}))
+        self.assertFalse(
+            _invest_partial_enabled({"surface": "expert", "_workflow_runtime": True})
+        )
+        self.assertFalse(_invest_partial_enabled({"surface": "chat"}))
+        self.assertTrue(
+            _has_usable_partial_material(tool_names=["quote_daily"], events=[], texts=[])
+        )
+        self.assertFalse(
+            _has_usable_partial_material(tool_names=[], events=[], texts=["", None])
+        )
+
 
 class TestWorkflowFinalizationGuards(unittest.IsolatedAsyncioTestCase):
     async def _run(self, queue, handler, **kwargs):
@@ -1006,6 +1023,30 @@ class TestWorkflowFinalizationGuards(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.error, "轮次耗尽且未产出有效报告")
         self.assertEqual(result.answer, "")
         self.assertEqual(len(captured), 1)
+
+    async def test_expert_surface_max_iter_tool_only_returns_partial(self):
+        queue = [
+            _tool_resp("agim_now", "{}", "", "call_expert"),
+            _answer_resp("# 部分结论\n根据已取数据，估值偏高，建议观望。"),
+        ]
+
+        async def handler(*_args, **_kwargs):
+            return '{"ok":true,"pe":18.2,"name":"贵州茅台"}', None
+
+        result, captured = await self._run(
+            queue,
+            handler,
+            role="invest",
+            max_iter=1,
+            tools_allowlist=["agim_now"],
+            context={"surface": "expert"},
+        )
+        self.assertTrue(result.answer, result.error)
+        self.assertNotEqual(result.answer, "")
+        self.assertIsNone(result.error)
+        self.assertIn(result.finish_reason, {"max_iter_partial", "stop"})
+        self.assertGreaterEqual(len(captured), 1)
+        self.assertIn("agim_now", result.tool_calls)
 
 
 class TestWorkflowWrapupTimeout(unittest.TestCase):

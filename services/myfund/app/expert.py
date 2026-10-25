@@ -18,8 +18,11 @@ from fastapi import APIRouter, Depends, Header
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
+from . import config
 from .agent_runtime import run_agent
+from .agent_summary import build_deterministic_chat_summary
 from .answer_cards import build_answer_cards
+from .chat_gate_config import get_chat_gate_config
 from .auth import get_current_user
 from .db import _is_mysql_conn, get_conn, table_columns
 from .db_engine import IntegrityError
@@ -36,6 +39,14 @@ router = APIRouter(prefix="/api/v1/expert", tags=["expert"])
 
 EXPERT_SKILLS = ("quotes", "watch", "stock_pick", "review")
 DEFAULT_TOOL_SCOPE = list(EXPERT_SKILLS)
+PARTIAL_REPORT_TITLE = "部分报告（未完成）"
+PARTIAL_FINISH_REASONS = {
+    "max_iter_partial",
+    "wall_timeout_partial",
+    "graceful_partial",
+    "child_budget_partial",
+    "protocol_partial",
+}
 IDEMPOTENCY_KEY_MAX = 128
 VISIBLE_FACTS_MAX_BYTES = 4096
 VISIBLE_FACTS_MAX_KEYS = 32
@@ -417,19 +428,133 @@ def _reject_memory_dump(
             )
 
 
+def _expert_max_iter() -> int:
+    """Same resolved round budget ordinary chat uses before ``run_agent``.
+
+    Prefer ``get_chat_gate_config().max_rounds`` (env/process > DB > default).
+    Fall back to ``config.CHAT_MAX_ITER`` / ``MYFUND_CHAT_MAX_ITER`` if the
+    gate snapshot cannot be read. No separate expert-only knob.
+    """
+    try:
+        return max(1, int(get_chat_gate_config().max_rounds))
+    except Exception:
+        logger.warning(
+            "expert max_iter gate read failed; using CHAT_MAX_ITER",
+            exc_info=True,
+        )
+        try:
+            return max(1, int(config.CHAT_MAX_ITER))
+        except (TypeError, ValueError):
+            return max(1, int(config.CHAT_MAX_ITER_DEFAULT))
+
+
 def _answer_payload(text: str) -> dict[str, Any]:
     display, cards = build_answer_cards(text)
     return {"text": display, "cards": cards}
 
 
-def _tool_trace_from_result(result: Any) -> dict[str, Any] | None:
+def _event_field(event: Any, name: str) -> Any:
+    if isinstance(event, dict):
+        return event.get(name)
+    return getattr(event, name, None)
+
+
+def _is_partial_finish(result: Any) -> bool:
+    reason = str(getattr(result, "finish_reason", "") or "")
+    return reason in PARTIAL_FINISH_REASONS or reason.endswith("_partial")
+
+
+def _has_usable_partial(result: Any) -> bool:
+    if str(getattr(result, "answer", "") or "").strip():
+        return True
+    if any(str(item).strip() for item in (getattr(result, "tool_calls", None) or [])):
+        return True
+    for event in getattr(result, "events", None) or []:
+        kind = _event_field(event, "kind")
+        text = str(_event_field(event, "text") or "").strip()
+        if kind in {"tool", "answer"} and text:
+            return True
+    return False
+
+
+def _mark_partial_answer(text: str) -> str:
+    body = str(text or "").strip()
+    if not body:
+        return body
+    if body.lstrip().startswith(f"# {PARTIAL_REPORT_TITLE}"):
+        return body
+    return f"# {PARTIAL_REPORT_TITLE}\n\n{body}"
+
+
+def _partial_answer_from_result(prompt: str, result: Any) -> str:
+    existing = str(getattr(result, "answer", "") or "").strip()
+    if existing:
+        return existing
+    reason = str(
+        getattr(result, "error", "")
+        or getattr(result, "finish_reason", "")
+        or "执行未完整完成"
+    )
+    return build_deterministic_chat_summary(
+        prompt,
+        events=getattr(result, "events", None),
+        tool_calls=getattr(result, "tool_calls", None),
+        reason=reason,
+    )
+
+
+def _empty_tool_trace(
+    *,
+    finish_reason: str = "",
+    error: str = "",
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {"summary": [], "truncated": False}
+    if finish_reason:
+        payload["finish_reason"] = finish_reason
+    if error:
+        payload["error"] = str(error)[:300]
+    return payload
+
+
+def _tool_trace_from_result(
+    result: Any,
+    *,
+    required: bool = False,
+) -> dict[str, Any] | None:
     names = [str(item) for item in (getattr(result, "tool_calls", None) or []) if item]
-    if not names:
+    ok_by_name: dict[str, bool] = {}
+    for event in getattr(result, "events", None) or []:
+        if _event_field(event, "kind") != "tool":
+            continue
+        label = str(_event_field(event, "label") or "").strip()
+        if not label:
+            continue
+        status = str(_event_field(event, "status") or "").lower()
+        if status == "failed":
+            ok_by_name[label] = False
+        elif label not in ok_by_name:
+            ok_by_name[label] = True
+    if not names and not required:
         return None
-    return {
-        "summary": [{"skill": None, "name": name, "ok": True} for name in names[:20]],
+    payload: dict[str, Any] = {
+        "summary": [
+            {
+                "skill": None,
+                "name": name,
+                "ok": ok_by_name.get(name, True) if required else True,
+            }
+            for name in names[:20]
+        ],
         "truncated": len(names) > 20,
     }
+    if required:
+        finish = str(getattr(result, "finish_reason", "") or "")
+        if finish:
+            payload["finish_reason"] = finish
+        error = str(getattr(result, "error", "") or "")
+        if error:
+            payload["error"] = error[:300]
+    return payload
 
 
 def _looks_like_data_unavailable(error: str) -> bool:
@@ -626,6 +751,7 @@ async def create_expert_call(
                 },
             ),
             billing=_billing(charged=False),
+            tool_trace=_empty_tool_trace(finish_reason="insufficient_points"),
         )
         _persist_envelope(call_id, envelope)
         _notify_insufficient(user_id, str(_row_get(bot, "name") or ""), exc)
@@ -648,7 +774,7 @@ async def create_expert_call(
             symbols=symbol_list or None,
             context=context,
             system_extra=_system_extra(visible_facts=facts, extra=system_extra),
-            max_iter=8,
+            max_iter=_expert_max_iter(),
             tools_allowlist=allowlist,
         )
     except TimeoutError as exc:
@@ -659,6 +785,10 @@ async def create_expert_call(
             idempotency_key=key,
             status="timeout",
             error=_error_payload("upstream_timeout", str(exc) or "专家调用超时"),
+            tool_trace=_empty_tool_trace(
+                finish_reason="timeout",
+                error=str(exc) or "专家调用超时",
+            ),
         )
         _persist_envelope(call_id, envelope)
         return ExpertCallResult(envelope=envelope, http_status=504)
@@ -671,6 +801,10 @@ async def create_expert_call(
             idempotency_key=key,
             status="failed",
             error=_error_payload("expert_internal", str(exc) or "专家内部错误"),
+            tool_trace=_empty_tool_trace(
+                finish_reason="error",
+                error=str(exc) or "专家内部错误",
+            ),
         )
         _persist_envelope(call_id, envelope)
         return ExpertCallResult(envelope=envelope, http_status=500)
@@ -683,6 +817,10 @@ async def create_expert_call(
     except InsufficientPointsError as exc:
         logger.warning("expert consume skipped call_id=%s: %s", call_id, exc)
 
+    if not answer_text and error_text and _has_usable_partial(result):
+        answer_text = _partial_answer_from_result(prompt, result)
+
+    failure_trace = _tool_trace_from_result(result, required=True)
     if error_text and not answer_text:
         if _looks_like_data_unavailable(error_text):
             envelope = _envelope(
@@ -697,6 +835,7 @@ async def create_expert_call(
                     {"cause": error_text[:200]},
                 ),
                 billing=_billing(charged=charged),
+                tool_trace=failure_trace,
             )
             _persist_envelope(call_id, envelope)
             return ExpertCallResult(envelope=envelope, http_status=503)
@@ -708,11 +847,15 @@ async def create_expert_call(
             status="failed",
             error=_error_payload("expert_internal", error_text),
             billing=_billing(charged=charged),
+            tool_trace=failure_trace,
         )
         _persist_envelope(call_id, envelope)
         return ExpertCallResult(envelope=envelope, http_status=500)
 
-    status = "partial" if error_text and answer_text else "succeeded"
+    is_partial = bool(error_text and answer_text) or _is_partial_finish(result)
+    if is_partial:
+        answer_text = _mark_partial_answer(answer_text)
+    status = "partial" if is_partial else "succeeded"
     envelope = _envelope(
         call_id=call_id,
         bot_id=bot_id,
@@ -720,7 +863,11 @@ async def create_expert_call(
         idempotency_key=key,
         status=status,
         answer=_answer_payload(answer_text),
-        tool_trace=_tool_trace_from_result(result),
+        tool_trace=(
+            _tool_trace_from_result(result, required=True)
+            if is_partial
+            else _tool_trace_from_result(result)
+        ),
         billing=_billing(charged=charged),
     )
     _persist_envelope(call_id, envelope)

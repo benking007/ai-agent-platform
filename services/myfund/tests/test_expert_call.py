@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import threading
 import unittest
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 from fastapi.testclient import TestClient
 
-from app.agent_types import AgentResult
+from app import config
+from app.agent_types import AgentEvent, AgentResult
 from app.db import get_conn, init_db
+from app.expert import _expert_max_iter
 from app.main import app
 from app.points import InsufficientPointsError, ensure_points_for_run
 from app.tests import set_points_balance
@@ -142,6 +146,28 @@ class ExpertCallApiTests(unittest.TestCase):
         self.assertEqual(context["_user_id"], self.alice_id)
         self.assertEqual(context["_mybot_id"], bot_id)
         self.assertEqual(context["bot_id"], bot_id)
+
+    def test_success_path_still_writes_tool_trace_summary(self):
+        bot_id = _create_bot(self.client, self.alice, "成功轨迹")
+
+        async def fake_agent(*_args, **_kwargs):
+            return AgentResult(answer="盘面平稳。", tool_calls=["quote_daily"])
+
+        with patch("app.expert.run_agent", new=AsyncMock(side_effect=fake_agent)):
+            response = self._call(
+                self.alice,
+                self._text_payload(bot_id, "今天怎么走", "trace-ok-1"),
+            )
+        self.assertEqual(response.status_code, 200, response.text)
+        body = response.json()
+        self.assertEqual(body["status"], "succeeded")
+        self.assertEqual(
+            body["tool_trace"],
+            {
+                "summary": [{"skill": None, "name": "quote_daily", "ok": True}],
+                "truncated": False,
+            },
+        )
 
     def test_long_markdown_answer_emits_reader_card(self):
         bot_id = _create_bot(self.client, self.alice, "长文")
@@ -421,6 +447,174 @@ class ExpertCallApiTests(unittest.TestCase):
             self.assertEqual(gate.call_count, 1)
         finally:
             set_points_balance(self.alice_id, 10_000)
+
+    def test_expert_uses_chat_gate_max_rounds_not_hardcoded_eight(self):
+        self.assertNotEqual(config.CHAT_MAX_ITER, 8)
+        self.assertGreaterEqual(_expert_max_iter(), 1)
+        self.assertNotEqual(_expert_max_iter(), 8)
+        captured: list[dict] = []
+
+        async def fake_agent(*_args, **kwargs):
+            captured.append(kwargs)
+            return AgentResult(answer="预算来自 chat 门控。")
+
+        bot_id = _create_bot(self.client, self.alice, "预算")
+        with (
+            patch(
+                "app.expert.get_chat_gate_config",
+                return_value=SimpleNamespace(max_rounds=77),
+            ),
+            patch("app.expert.run_agent", new=AsyncMock(side_effect=fake_agent)),
+        ):
+            response = self._call(
+                self.alice,
+                self._text_payload(bot_id, "写一份研报", "max-iter-cfg-1"),
+            )
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(captured[0]["max_iter"], 77)
+        self.assertEqual(captured[0]["context"]["surface"], "expert")
+
+    def test_expert_max_iter_falls_back_to_chat_max_iter(self):
+        with (
+            patch("app.expert.get_chat_gate_config", side_effect=RuntimeError("no gate")),
+            patch("app.expert.config.CHAT_MAX_ITER", 55),
+        ):
+            self.assertEqual(_expert_max_iter(), 55)
+
+    def test_rounds_exhausted_with_partial_content_returns_nonempty_answer(self):
+        bot_id = _create_bot(self.client, self.alice, "轮次降级")
+        result = AgentResult(
+            answer="",
+            error="轮次耗尽且未产出有效报告",
+            finish_reason="max_iter",
+            tool_calls=["quote_daily", "flow_trade"],
+            events=[
+                AgentEvent(
+                    kind="tool",
+                    text="PE=18.2 收盘 1480 名称=贵州茅台",
+                    label="quote_daily",
+                    status="completed",
+                ),
+                AgentEvent(
+                    kind="tool",
+                    text="缺少必填参数 trade_date",
+                    label="flow_trade",
+                    status="failed",
+                ),
+            ],
+        )
+
+        with patch("app.expert.run_agent", new=AsyncMock(return_value=result)):
+            response = self._call(
+                self.alice,
+                self._text_payload(bot_id, "写一份茅台深度研报", "partial-1"),
+            )
+        self.assertEqual(response.status_code, 200, response.text)
+        body = response.json()
+        self.assertEqual(body["status"], "partial")
+        self.assertTrue(body["answer"]["text"])
+        self.assertNotEqual(body["answer"]["text"].strip(), "")
+        self.assertIsNone(body.get("error") or body.get("code"))
+        self.assertIn("部分报告", body["answer"]["text"] + str(body["answer"].get("cards")))
+        cards = body["answer"]["cards"]
+        if cards:
+            self.assertEqual(cards[0]["type"], "reader")
+        with get_conn() as conn:
+            row = conn.execute(
+                "SELECT status, answer_json, error_json, tool_trace_json FROM expert_call "
+                "WHERE id = ?",
+                (body["call_id"],),
+            ).fetchone()
+        self.assertEqual(row["status"], "partial")
+        self.assertTrue(row["answer_json"])
+        self.assertIsNone(row["error_json"])
+        trace = json.loads(row["tool_trace_json"])
+        names = [item["name"] for item in trace["summary"]]
+        self.assertIn("quote_daily", names)
+        self.assertIn("flow_trade", names)
+        self.assertEqual(trace["finish_reason"], "max_iter")
+
+    def test_failure_path_still_writes_tool_trace(self):
+        bot_id = _create_bot(self.client, self.alice, "失败轨迹")
+        result = AgentResult(
+            answer="",
+            error="轮次耗尽且未产出有效报告",
+            finish_reason="max_iter",
+            tool_calls=[],
+            events=[],
+        )
+
+        with patch("app.expert.run_agent", new=AsyncMock(return_value=result)):
+            response = self._call(
+                self.alice,
+                self._text_payload(bot_id, "写一份研报", "fail-trace-1"),
+            )
+        self.assertEqual(response.status_code, 500, response.text)
+        body = response.json()
+        self.assertEqual(body["status"], "failed")
+        self.assertEqual(body["code"], "expert_internal")
+        self.assertIsNone(body.get("answer"))
+        self.assertEqual(body["tool_trace"]["summary"], [])
+        self.assertEqual(body["tool_trace"]["finish_reason"], "max_iter")
+        self.assertIn("轮次耗尽", body["tool_trace"]["error"])
+        with get_conn() as conn:
+            row = conn.execute(
+                "SELECT status, tool_trace_json FROM expert_call WHERE id = ?",
+                (body["call_id"],),
+            ).fetchone()
+        self.assertEqual(row["status"], "failed")
+        stored = json.loads(row["tool_trace_json"])
+        self.assertEqual(stored["finish_reason"], "max_iter")
+        self.assertEqual(stored["summary"], [])
+
+    def test_exception_path_writes_empty_tool_trace(self):
+        bot_id = _create_bot(self.client, self.alice, "异常轨迹")
+        with patch(
+            "app.expert.run_agent",
+            new=AsyncMock(side_effect=RuntimeError("boom-internal")),
+        ):
+            response = self._call(
+                self.alice,
+                self._text_payload(bot_id, "再看一眼", "fail-trace-exc"),
+            )
+        self.assertEqual(response.status_code, 500, response.text)
+        body = response.json()
+        self.assertEqual(body["code"], "expert_internal")
+        self.assertEqual(body["tool_trace"]["summary"], [])
+        self.assertEqual(body["tool_trace"]["finish_reason"], "error")
+        self.assertIn("boom-internal", body["tool_trace"]["error"])
+
+    def test_mybot_partial_expert_answer_finishes_succeeded(self):
+        bot_id = _create_bot(self.client, self.alice, "部分收成")
+        report = (
+            "# 部分报告（未完成）\n\n"
+            "## 估值\nPE 18.2，短线观望。\n\n"
+            "## 资金\n主力净流入数据未取到。\n\n"
+            "## 结论\n已有估值材料，资金面待补。\n"
+        )
+        result = AgentResult(
+            answer=report,
+            finish_reason="max_iter_partial",
+            tool_calls=["quote_daily"],
+        )
+        with (
+            patch("app.expert.run_agent", new=AsyncMock(return_value=result)),
+            patch("app.mybot.spawn_background_task", side_effect=_run_spawn),
+        ):
+            sent = self.client.post(
+                f"/api/mybots/{bot_id}/messages",
+                headers=self.alice,
+                json={"text": "深度分析一下茅台基本面并写一份研报"},
+            )
+        self.assertEqual(sent.status_code, 202, sent.text)
+        with get_conn() as conn:
+            row = conn.execute(
+                "SELECT status, answer, error FROM mybot_run WHERE id = ?",
+                (sent.json()["run_id"],),
+            ).fetchone()
+        self.assertEqual(row["status"], "succeeded")
+        self.assertIn("部分报告", row["answer"])
+        self.assertFalse(row["error"])
 
 
 if __name__ == "__main__":

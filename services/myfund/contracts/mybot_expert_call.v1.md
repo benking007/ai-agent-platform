@@ -293,7 +293,7 @@ L1 若需要跨轮记忆，自己存；需要专家「知道」的事实，逐�
 |---|---|---|
 | 用户入口 | `mybotsApi.send` → `POST /api/mybots/{botId}/messages` body `{ text }`（`apps/mybot-web/src/api.js`） | L1 用户面保持；L1 再调 L2 `POST /api/v1/expert/calls` |
 | 落库 | `mybot` / `mybot_run`（`schema_*.py`）；202 `{ run_id, bot_id, status }`；前端 1s 轮询 `GET .../runs` | L1 继续拥有 run 卡；L2 另有 `call_id`，用幂等键对齐 |
-| 执行核 | `execute_mybot_run` **直接** `run_agent`（`app/mybot.py`），`role=invest`，`max_iter=8`，`backend=auto` | 同一核可以复用，但必须经专家入口：挂载检查、闸门、幂等、身份注入 |
+| 执行核 | `create_expert_call` → `run_agent`（`app/expert.py`），`role=invest`，`max_iter=get_chat_gate_config().max_rounds`（与普通 chat 同一套门控：`MYFUND_CHAT_MAX_ITER` / `chat_gate_config`，默认 100；不再写死 8） | 同一核可以复用，但必须经专家入口：挂载检查、闸门、幂等、身份注入 |
 | Harness | myfund 聊天走 `execute_async_agent_run` / AgentHarness（`app/chat.py`） | 专家内部可走 harness；**对 L1 不可见**。本 PR 不改 harness |
 | 身份注入 | `context={_user_id, _mybot_id}`；工具绑定只认 `context.user_id` | 专家入口写入 `user_id`（JWT）+ `bot_id`（已校验）。禁止正文冒充 |
 | 计费 | mybot **无** `ensure_points_for_run`；chat 入口有，surface=`chat` | 单闸门 surface=`expert`；L1 不扣点 |
