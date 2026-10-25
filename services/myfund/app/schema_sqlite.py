@@ -1026,6 +1026,7 @@ CREATE TABLE IF NOT EXISTS mybot_run (
     user_message TEXT NOT NULL,
     answer       TEXT,
     error        TEXT,
+    proposal_id  INTEGER,
     created_at   TEXT NOT NULL DEFAULT (datetime('now')),
     finished_at  TEXT
 );

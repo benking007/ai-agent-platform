@@ -6,6 +6,16 @@ const ASK = [
   '{"ask_user":{"question":"往哪个方向提醒？","choices":["跌破","涨到 20 元"],"allow_custom":true}}',
 ].join('\n');
 
+const PROPOSAL = [
+  '可以按这个盯盘规则跑：收盘价跌破 1300 时提醒你。',
+  '',
+  '请回复确认后开始运行。',
+  '',
+  '```json',
+  '{"proposal":{"name":"贵州茅台跌破1300提醒","task_type":"W3_CONDITION","schedule_type":"daily","schedule_value":"15:10","description":"收盘价跌破 1300 时提醒","symbols":["600519"],"timezone":"Asia/Shanghai"}}',
+  '```',
+].join('\n');
+
 function jsonResponse(body, status = 200) {
   return new Response(JSON.stringify(body), {
     status,
@@ -42,7 +52,15 @@ export function installDemoSession() {
         answer: ASK,
       },
     ],
-    2: [],
+    2: [
+      {
+        id: 21,
+        status: 'succeeded',
+        created_at: '09:20',
+        user_message: '帮我盯着贵州茅台，跌破1300提醒我',
+        answer: PROPOSAL,
+      },
+    ],
   };
 
   const original = window.fetch.bind(window);
@@ -80,6 +98,15 @@ export function installDemoSession() {
         answer: '',
       });
       return jsonResponse({ ok: true });
+    }
+    if (path === '/api/automations' && method === 'POST') {
+      return jsonResponse({ id: 44, status: 'pending_approval' }, 201);
+    }
+    if (path === '/api/automations/44/approve' && method === 'POST') {
+      return jsonResponse({ id: 44, status: 'building' });
+    }
+    if (path === '/api/automations/44/reject' && method === 'POST') {
+      return jsonResponse({ id: 44, status: 'rejected' });
     }
     return original(url, options);
   };

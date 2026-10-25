@@ -258,6 +258,56 @@ class MybotApiTests(unittest.TestCase):
         self.assertEqual(row["status"], "succeeded")
         self.assertIn("专家", row["answer"])
 
+    def test_proposal_answer_is_persisted_and_approvable(self):
+        created = self.client.post(
+            "/api/mybots",
+            headers=self.alice,
+            json={"name": "盯盘提案", "persona": "盯价格"},
+        )
+        self.assertEqual(created.status_code, 201, created.text)
+        bot_id = created.json()["id"]
+        answer = (
+            "可以按这个盯盘规则跑。\n\n请回复确认后开始运行。\n\n"
+            '{"proposal":{"name":"贵州茅台跌破1300提醒","task_type":"W3_CONDITION",'
+            '"schedule_type":"daily","schedule_value":"15:10",'
+            '"description":"跌破1300提醒","symbols":["600519"],'
+            '"timezone":"Asia/Shanghai"}}'
+        )
+
+        async def fake_agent(*_args, **kwargs):
+            return AgentResult(answer=answer)
+
+        with (
+            patch("app.expert.run_agent", new=AsyncMock(side_effect=fake_agent)),
+            patch("app.mybot.spawn_background_task", side_effect=_run_spawn),
+        ):
+            sent = self.client.post(
+                f"/api/mybots/{bot_id}/messages",
+                headers=self.alice,
+                json={"text": "帮我盯着贵州茅台，跌破1300提醒我"},
+            )
+        self.assertEqual(sent.status_code, 202, sent.text)
+
+        listed = self.client.get(f"/api/mybots/{bot_id}/runs", headers=self.alice)
+        self.assertEqual(listed.status_code, 200, listed.text)
+        run = listed.json()["runs"][-1]
+        self.assertTrue(run["proposal_id"])
+        self.assertEqual(run["proposal_status"], "pending_approval")
+        self.assertEqual(run["proposal"]["name"], "贵州茅台跌破1300提醒")
+        self.assertEqual(run["proposal"]["symbols"], ["600519"])
+
+        approved = self.client.post(
+            f"/api/automations/{run['proposal_id']}/approve",
+            headers=self.alice,
+            json={},
+        )
+        self.assertEqual(approved.status_code, 200, approved.text)
+        self.assertEqual(approved.json()["status"], "building")
+
+        listed = self.client.get(f"/api/mybots/{bot_id}/runs", headers=self.alice)
+        run = listed.json()["runs"][-1]
+        self.assertEqual(run["proposal_status"], "building")
+
 
 if __name__ == "__main__":
     unittest.main()

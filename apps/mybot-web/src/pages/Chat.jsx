@@ -2,10 +2,42 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { mybotsApi, setToken } from '../api.js';
-import { applyPendingChoice, splitAskUser, threadItems } from '../lib/thread.js';
+import { automationsApi, mybotsApi, setToken } from '../api.js';
+import {
+  applyPendingChoice,
+  formatScheduleLabel,
+  lastOpenProposal,
+  proposalCreatePayload,
+  proposalReply,
+  splitStructured,
+  threadItems,
+} from '../lib/thread.js';
 
 const LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+
+function proposalKey(item) {
+  const proposal = item?.proposal || {};
+  return `${proposal.id || ''}::${proposal.name || ''}::${proposal.schedule_value || ''}`;
+}
+
+function withProposalState(items, state) {
+  if (!state || !Object.keys(state).length) return items;
+  return items.map((item) => {
+    if (item.role !== 'bot' || !item.proposal) return item;
+    const saved = state[proposalKey(item)];
+    if (!saved) return item;
+    return {
+      ...item,
+      proposal: {
+        ...item.proposal,
+        id: saved.id ?? item.proposal.id,
+        status: saved.status || item.proposal.status,
+      },
+      proposalAnswered: true,
+      proposalChoice: saved.choice,
+    };
+  });
+}
 
 function initial(name) {
   const text = String(name || '').trim();
@@ -17,6 +49,28 @@ function BotMarkdown({ text }) {
   return (
     <div className="markdown-body">
       <ReactMarkdown remarkPlugins={[remarkGfm]}>{text}</ReactMarkdown>
+    </div>
+  );
+}
+
+function ChoiceButtons({ choices, disabled, answered, selected, onChoose }) {
+  return (
+    <div className="ask-choices">
+      {choices.map((choice, index) => {
+        const picked = answered && selected === choice;
+        return (
+          <button
+            key={choice}
+            type="button"
+            className={`ask-choice${picked ? ' picked' : ''}`}
+            disabled={disabled || answered}
+            onClick={() => onChoose(choice)}
+          >
+            <span className="ask-letter">{LETTERS[index] || String(index + 1)}</span>
+            <span>{choice}</span>
+          </button>
+        );
+      })}
     </div>
   );
 }
@@ -33,25 +87,54 @@ function AskCard({ ask, disabled, onChoose, onDismiss, answered, selected }) {
             </button>
           )}
         </div>
-        <div className="ask-choices">
-          {ask.choices.map((choice, index) => {
-            const picked = answered && selected === choice;
-            return (
-              <button
-                key={choice}
-                type="button"
-                className={`ask-choice${picked ? ' picked' : ''}`}
-                disabled={disabled || answered}
-                onClick={() => onChoose(choice)}
-              >
-                <span className="ask-letter">{LETTERS[index] || String(index + 1)}</span>
-                <span>{choice}</span>
-              </button>
-            );
-          })}
-        </div>
+        <ChoiceButtons
+          choices={ask.choices}
+          disabled={disabled}
+          answered={answered}
+          selected={selected}
+          onChoose={onChoose}
+        />
       </div>
       {answered ? null : <p className="ask-hint">也可以在下面直接回复</p>}
+    </div>
+  );
+}
+
+function ProposalCard({ proposal, disabled, onChoose, onDismiss, answered, selected }) {
+  const schedule = formatScheduleLabel(proposal);
+  const symbols = Array.isArray(proposal.symbols) ? proposal.symbols : [];
+  return (
+    <div className={`ask-block proposal-block${answered ? ' answered' : ''}`}>
+      <div className="ask-card">
+        <div className="ask-head">
+          <div className="ask-title-col">
+            <p className="ask-kicker">任务提案</p>
+            <p className="ask-question">{proposal.name}</p>
+          </div>
+          {answered ? null : (
+            <button type="button" className="ask-x" aria-label="关闭" onClick={onDismiss}>
+              ×
+            </button>
+          )}
+        </div>
+        {schedule ? <p className="ask-meta">{schedule}</p> : null}
+        {symbols.length ? (
+          <p className="ask-meta ask-symbols">{symbols.join(' · ')}</p>
+        ) : null}
+        {proposal.description ? <p className="ask-desc">{proposal.description}</p> : null}
+        <ChoiceButtons
+          choices={['确认', '取消']}
+          disabled={disabled}
+          answered={answered}
+          selected={selected}
+          onChoose={onChoose}
+        />
+      </div>
+      {answered ? (
+        <p className="ask-hint">{selected === '取消' ? '已取消' : '已确认，任务开始创建'}</p>
+      ) : (
+        <p className="ask-hint">确认后才会创建并启动任务</p>
+      )}
     </div>
   );
 }
@@ -94,6 +177,7 @@ export default function Chat() {
   const [sending, setSending] = useState(false);
   const [pendingText, setPendingText] = useState('');
   const [hiddenAsks, setHiddenAsks] = useState({});
+  const [proposalState, setProposalState] = useState({});
 
   const loadBots = useCallback(async () => {
     const data = await mybotsApi.list();
@@ -128,6 +212,7 @@ export default function Chat() {
     let cancelled = false;
     setRuns([]);
     setHiddenAsks({});
+    setProposalState({});
     setPendingText('');
     setDrawerOpen(false);
     loadRuns(id).catch((err) => {
@@ -140,7 +225,7 @@ export default function Chat() {
 
   const bot = bots.find((item) => String(item.id) === String(id));
   const running = runs.some((run) => run.status === 'running' || run.status === 'queued');
-  const items = applyPendingChoice(threadItems(runs), pendingText);
+  const items = withProposalState(applyPendingChoice(threadItems(runs), pendingText), proposalState);
   const lastUser = [...items].reverse().find((item) => item.role === 'user');
   const showPending = Boolean(pendingText) && lastUser?.text !== pendingText;
   const displayItems = showPending
@@ -165,9 +250,58 @@ export default function Chat() {
     stickRef.current = node.scrollHeight - node.scrollTop - node.clientHeight < 96;
   }
 
+  async function decideProposal(item, action) {
+    const label = action === 'cancel' ? '取消' : '确认';
+    const key = proposalKey(item);
+    if (!item?.proposal || sending) return;
+    setSending(true);
+    setError('');
+    stickRef.current = true;
+    setProposalState((prev) => ({
+      ...prev,
+      [key]: { id: item.proposal.id, choice: label, status: 'pending' },
+    }));
+    try {
+      let taskId = item.proposal.id;
+      if (taskId == null) {
+        const created = await automationsApi.create(proposalCreatePayload(item.proposal));
+        taskId = created?.id;
+      }
+      if (taskId == null) throw new Error('没有拿到任务编号');
+      const row = action === 'cancel'
+        ? await automationsApi.reject(taskId)
+        : await automationsApi.approve(taskId);
+      setProposalState((prev) => ({
+        ...prev,
+        [key]: {
+          id: taskId,
+          choice: label,
+          status: row?.status || (action === 'cancel' ? 'rejected' : 'building'),
+        },
+      }));
+    } catch (err) {
+      setError(err.message || '确认失败');
+      setProposalState((prev) => {
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
+    } finally {
+      setSending(false);
+    }
+  }
+
   async function sendText(text) {
     const value = String(text || '').trim();
     if (!value || !id || sending) return;
+    const open = lastOpenProposal(items);
+    const action = proposalReply(value);
+    if (open && action) {
+      setDraft('');
+      if (composerRef.current) composerRef.current.style.height = 'auto';
+      await decideProposal(open, action);
+      return;
+    }
     setSending(true);
     setError('');
     setDraft('');
@@ -291,7 +425,9 @@ export default function Chat() {
                 );
               }
               const askKey = `${index}:${item.ask?.question || ''}`;
+              const cardKey = `${index}:${proposalKey(item)}`;
               const showAsk = item.ask && (item.askAnswered || !hiddenAsks[askKey]);
+              const showProposal = item.proposal && (item.proposalAnswered || !hiddenAsks[cardKey]);
               return (
                 <div key={`bot-${index}`} className="bot-turn">
                   {item.text ? (
@@ -307,6 +443,16 @@ export default function Chat() {
                       selected={item.askChoice || ''}
                       onDismiss={() => setHiddenAsks((prev) => ({ ...prev, [askKey]: true }))}
                       onChoose={sendText}
+                    />
+                  ) : null}
+                  {showProposal ? (
+                    <ProposalCard
+                      proposal={item.proposal}
+                      disabled={sending}
+                      answered={Boolean(item.proposalAnswered)}
+                      selected={item.proposalChoice || ''}
+                      onDismiss={() => setHiddenAsks((prev) => ({ ...prev, [cardKey]: true }))}
+                      onChoose={(choice) => decideProposal(item, proposalReply(choice) || 'confirm')}
                     />
                   ) : null}
                 </div>
@@ -354,7 +500,7 @@ export default function Chat() {
             </div>
             <ul className="history">
               {[...runs].reverse().map((run) => {
-                const answer = splitAskUser(run.answer || '');
+                const answer = splitStructured(run.answer || '', run);
                 return (
                   <li key={run.id}>
                     <span>{run.created_at}</span>

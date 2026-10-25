@@ -20,13 +20,26 @@ test('bot bubbles use the markdown renderer and the ask card sits in the thread'
   assert.match(chat, /remarkGfm/);
   const streamAt = chat.indexOf('className="stream"');
   const cardAt = chat.indexOf('<AskCard');
+  const proposalAt = chat.indexOf('<ProposalCard');
   const composerAt = chat.indexOf('className="composer"');
   assert.ok(streamAt >= 0 && cardAt > streamAt && composerAt > cardAt);
+  assert.ok(proposalAt > streamAt && proposalAt < composerAt);
   assert.match(chat, /也可以在下面直接回复/);
+  assert.match(chat, /确认后才会创建并启动任务/);
   assert.equal(chat.includes('createPortal'), false);
   assert.match(css, /\.ask-card/);
   assert.doesNotMatch(css, /\.ask-card\s*\{[^}]*position\s*:\s*(fixed|sticky)/);
   assert.match(css, /\.ask-letter/);
+  assert.match(css, /\.ask-kicker/);
+});
+
+test('proposal confirm calls automations approve, not a chat message', () => {
+  assert.match(chat, /automationsApi\.create/);
+  assert.match(chat, /automationsApi\.approve/);
+  assert.match(chat, /automationsApi\.reject/);
+  assert.match(chat, /decideProposal/);
+  assert.match(chat, /proposalCreatePayload/);
+  assert.match(thread, /pending_approval/);
 });
 
 test('chat uses an app shell with a drawer, bottom composer and enter-to-send', () => {

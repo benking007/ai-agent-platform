@@ -356,6 +356,18 @@ button { -webkit-tap-highlight-color: transparent; }
   gap: 8px;
 }
 
+.ask-title-col {
+  flex: 1;
+  min-width: 0;
+}
+
+.ask-kicker {
+  margin: 0 0 2px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
 .ask-question {
   flex: 1;
   margin: 0;
@@ -363,6 +375,18 @@ button { -webkit-tap-highlight-color: transparent; }
   font-weight: 650;
   line-height: 1.45;
 }
+
+.ask-meta,
+.ask-desc {
+  margin: 6px 0 0;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.ask-desc { color: #3e4c5a; }
+
+.ask-symbols { font-variant-numeric: tabular-nums; }
 
 .ask-x {
   width: 32px;
