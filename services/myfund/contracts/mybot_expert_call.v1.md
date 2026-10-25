@@ -337,6 +337,7 @@ L1 若需要跨轮记忆，自己存；需要专家「知道」的事实，逐�
 | mybot 接线 | `POST /api/mybots/{id}/messages` 仍 202 + `mybot_run` 轮询；幂等键 `mybot:{bot_id}:{run_id}`；`GET .../runs` 现带 `cards`，长文 `answer` 为导语 |
 | 长文 reader 卡 | 超长专家 Markdown 抽成 `reader`（title / excerpt / toc / markdown）；mybot-web 流里是 Page card，点开进 Reader |
 | L1 本地分流 | 前闸：默认 / shadow 用 `classify_mybot_intent`；`MYBOT_DECISION_ROUTING=on` 时按置信度门控（≥0.75 且 `needs_expert` 一致才跟轻决策；0.55–0.75 留 Bot；低于 0.55 / clarify / 超时回退关键词）。`expert_*` → ExpertCall，`local_*` / 回退本地 → Bot。Bot 侧一律轻量 `run_agent` + 工具白名单，**不再**拼行情/持仓/身份 formatter。**不**打专家闸门。点名专家、研报/尽调、复盘、选股、因子、自动化/策略创建、盯盘提醒、长文才 `create_expert_call`。开关 `MYFUND_MYBOT_LOCAL_ROUTING`（默认 1；0 = 回退每条都专家） |
+| L1 派发简报（P1） | live dest=`expert` 时，`execute_mybot_run` 先用本 bot LLM `compose_dispatch_brief` 写结构化中文简报，再 `create_expert_call(input_text=brief)`。用户原话进 `expert_call.request_json`（`user_text` / `brief_version` / `brief_fallback`）。简报失败/超时用模板包装原话，`brief_fallback=1`，不阻断派发。幂等 hash 按简报正文。local 路径不写简报。P2 LLM DecisionBackend **不在本 slice**。前端不展示简报全文。 |
 
 | 延期 | 说明 |
 |---|---|

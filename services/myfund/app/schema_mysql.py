@@ -1190,6 +1190,7 @@ CREATE TABLE IF NOT EXISTS expert_call (
     error_json       TEXT NULL,
     billing_json     TEXT NULL,
     tool_trace_json  TEXT NULL,
+    request_json     MEDIUMTEXT NULL,
     created_at       DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at       DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     PRIMARY KEY (id),

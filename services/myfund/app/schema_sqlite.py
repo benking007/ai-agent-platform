@@ -1046,6 +1046,7 @@ CREATE TABLE IF NOT EXISTS expert_call (
     error_json       TEXT,
     billing_json     TEXT,
     tool_trace_json  TEXT,
+    request_json     TEXT,
     created_at       TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at       TEXT NOT NULL DEFAULT (datetime('now')),
     UNIQUE (user_id, idempotency_key)

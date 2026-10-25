@@ -22,6 +22,11 @@ from .mybot_delivery import (
     mybot_session_id,
 )
 from .mybot_decision import maybe_record_shadow_decision
+from .mybot_dispatch import (
+    brief_request_meta,
+    compose_dispatch_brief,
+    fallback_dispatch_brief,
+)
 from .mybot_local import execute_local_turn
 from .mybot_route import (
     RouteDecision,
@@ -508,20 +513,41 @@ async def execute_mybot_run(run_id: int) -> None:
             answer = f"{answer}\n\n{on_mode_tip}"
         _finish_run(run_id, status="succeeded", answer=answer)
         return
+    system_extra = (
+        "你是用户在 mybot 里创建的一个 bot，只服务当前这条对话。"
+        "解释和盯盘，不替用户下单，不承诺收益。"
+    )
+    try:
+        brief = await compose_dispatch_brief(
+            user_text=text,
+            exec_text=exec_text,
+            persona=persona,
+            bot_name=bot_name,
+            bot_id=bot_id,
+            user_id=user_id,
+            run_id=int(run_id),
+            system_extra=system_extra,
+        )
+    except Exception:  # noqa: BLE001 - 简报层异常仍用模板派发
+        logger.exception("mybot dispatch brief crashed run_id=%s", run_id)
+        brief = fallback_dispatch_brief(
+            user_text=text,
+            exec_text=exec_text,
+            persona=persona,
+            bot_name=bot_name,
+        )
     try:
         result = await create_expert_call(
             user_id=user_id,
             bot_id=bot_id,
             idempotency_key=f"mybot:{bot_id}:{int(run_id)}",
             input_kind="text",
-            input_text=exec_text,
-            session_id=f"mybot:{bot_id}:{int(run_id)}",
+            input_text=brief.text,
+            session_id=mybot_session_id(bot_id, run_id),
             message_id=int(run_id),
             persona=(row["persona"] or "").strip() or None,
-            system_extra=(
-                "你是用户在 mybot 里创建的一个 bot，只服务当前这条对话。"
-                "解释和盯盘，不替用户下单，不承诺收益。"
-            ),
+            system_extra=system_extra,
+            request_meta=brief_request_meta(brief),
         )
     except ExpertCallError as exc:
         _finish_run(run_id, status="failed", error=f"{exc.code}: {exc.detail}")
