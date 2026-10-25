@@ -218,7 +218,9 @@ SEED_ROUTE_KEYWORDS: tuple[dict[str, Any], ...] = (
         "local",
         "kline",
         "kline",
-        ("日线", "日k", "日K", "k线", "K线", "kline"),
+        # 仅保留大小写折叠后的一种写法。MySQL utf8mb4_unicode_ci + PADSPACE
+        # 下 (kline, 日k)/(kline, 日K) 会撞 UNIQUE，半截种子会丢掉后续组。
+        ("日线", "日k", "k线", "kline"),
     ),
     *_keyword_rows(
         "daily_basic",
@@ -441,22 +443,51 @@ def ensure_route_dicts_schema(conn=None) -> None:
         apply(owned)
 
 
-def _table_empty(conn, table: str) -> bool:
+def _mysql_ci_key(group_name: str, pattern: str) -> tuple[str, str]:
+    """utf8mb4_unicode_ci 大小写不敏感，PADSPACE 忽略尾随空格。"""
+    return (group_name.casefold(), pattern.casefold().rstrip(" "))
+
+
+def _unique_seed_items(items: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    seen: set[tuple[str, str]] = set()
+    unique: list[dict[str, Any]] = []
+    for item in items:
+        pattern = str(item.get("pattern") or "")
+        if "麦放" in pattern:
+            continue
+        key = _mysql_ci_key(str(item.get("group_name") or ""), pattern)
+        if not key[0] or not key[1] or key in seen:
+            continue
+        seen.add(key)
+        unique.append(dict(item))
+    return unique
+
+
+def _present_groups(conn, table: str) -> set[str]:
     if not table_columns(conn, table):
-        return True
-    row = conn.execute(f"SELECT COUNT(*) AS n FROM {table}").fetchone()
-    if row is None:
-        return True
-    return int(row["n"] if hasattr(row, "keys") else row[0]) == 0
+        return set()
+    rows = conn.execute(f"SELECT DISTINCT group_name FROM {table}").fetchall()
+    names: set[str] = set()
+    for row in rows:
+        name = row["group_name"] if hasattr(row, "keys") else row[0]
+        if name:
+            names.add(str(name))
+    return names
 
 
 def _seed_if_empty(conn) -> None:
-    if table_columns(conn, "route_keyword") and _table_empty(conn, "route_keyword"):
-        for item in SEED_ROUTE_KEYWORDS:
-            if "麦放" in str(item.get("pattern") or ""):
-                continue
+    """空表冷启动；已有部分组时只补缺失组。INSERT OR IGNORE 防止 UNIQUE 半截提交。"""
+    seeded = False
+    if table_columns(conn, "route_keyword"):
+        present = _present_groups(conn, "route_keyword")
+        missing = [
+            item
+            for item in _unique_seed_items(SEED_ROUTE_KEYWORDS)
+            if item["group_name"] not in present
+        ]
+        for item in missing:
             conn.execute(
-                "INSERT INTO route_keyword "
+                "INSERT OR IGNORE INTO route_keyword "
                 "(group_name, pattern, match_type, destination, intent, reason, "
                 "enabled, priority, source) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)",
                 (
@@ -470,13 +501,22 @@ def _seed_if_empty(conn) -> None:
                     item.get("source") or "seed",
                 ),
             )
-        logger.info("seeded route_keyword from former classify constants")
-    if table_columns(conn, "route_trigger") and _table_empty(conn, "route_trigger"):
-        for item in SEED_ROUTE_TRIGGERS:
-            if "麦放" in str(item.get("pattern") or ""):
-                continue
+        if missing:
+            seeded = True
+            logger.info(
+                "seeded route_keyword groups: %s",
+                sorted({item["group_name"] for item in missing}),
+            )
+    if table_columns(conn, "route_trigger"):
+        present = _present_groups(conn, "route_trigger")
+        missing = [
+            item
+            for item in _unique_seed_items(SEED_ROUTE_TRIGGERS)
+            if item["group_name"] not in present
+        ]
+        for item in missing:
             conn.execute(
-                "INSERT INTO route_trigger "
+                "INSERT OR IGNORE INTO route_trigger "
                 "(group_name, pattern, match_type, gold_route, source, "
                 "enabled, priority) VALUES (?, ?, ?, ?, ?, 1, ?)",
                 (
@@ -488,7 +528,14 @@ def _seed_if_empty(conn) -> None:
                     int(item.get("priority") or 0),
                 ),
             )
-        logger.info("seeded route_trigger from former correction/jev constants")
+        if missing:
+            seeded = True
+            logger.info(
+                "seeded route_trigger groups: %s",
+                sorted({item["group_name"] for item in missing}),
+            )
+    if seeded:
+        invalidate_route_dict_cache()
 
 
 def _compile_group(

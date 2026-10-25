@@ -12,6 +12,7 @@ from app.mybot_route_correction import detect_route_correction
 from app.mybot_route_dicts import (
     SEED_ROUTE_KEYWORDS,
     SEED_ROUTE_TRIGGERS,
+    _mysql_ci_key,
     create_route_keyword,
     create_route_trigger,
     ensure_route_dicts_schema,
@@ -37,6 +38,21 @@ class RouteDictSchemaTests(unittest.TestCase):
         self.assertFalse(any("麦放" in item["pattern"] for item in SEED_ROUTE_KEYWORDS))
         self.assertFalse(any("麦放" in item["pattern"] for item in SEED_ROUTE_TRIGGERS))
 
+    def test_seed_unique_under_mysql_ci_padspace(self):
+        seen: set[tuple[str, str]] = set()
+        for item in (*SEED_ROUTE_KEYWORDS, *SEED_ROUTE_TRIGGERS):
+            key = _mysql_ci_key(item["group_name"], item["pattern"])
+            self.assertNotIn(key, seen, key)
+            seen.add(key)
+        kline_patterns = {
+            item["pattern"]
+            for item in SEED_ROUTE_KEYWORDS
+            if item["group_name"] == "kline"
+        }
+        self.assertEqual(kline_patterns, {"日线", "日k", "k线", "kline"})
+        self.assertIn(("daily_basic", "估值"), {(i["group_name"], i["pattern"]) for i in SEED_ROUTE_KEYWORDS})
+        self.assertIn(("index", "上证"), {(i["group_name"], i["pattern"]) for i in SEED_ROUTE_KEYWORDS})
+
 
 class RouteDictLoaderTests(unittest.TestCase):
     @classmethod
@@ -54,9 +70,20 @@ class RouteDictLoaderTests(unittest.TestCase):
         self.assertGreater(len(triggers), 5)
         self.assertEqual(classify_mybot_intent("看仓位").intent, "holdings")
         self.assertEqual(classify_mybot_intent("帮我写一份茅台研报").destination, "expert")
+        self.assertEqual(classify_mybot_intent("上证").intent, "quote")
+        self.assertEqual(classify_mybot_intent("创业板指").intent, "quote")
+        self.assertEqual(classify_mybot_intent("600519 估值").intent, "daily_basic")
         self.assertEqual(detect_route_correction("找专家")[0], "expert_research")
         self.assertIsNone(detect_route_correction("这该麦放"))
         self.assertIsNone(detect_route_correction("别拉麦放"))
+
+    def test_seed_repairs_missing_groups(self):
+        with get_conn() as conn:
+            conn.execute("DELETE FROM route_keyword WHERE group_name IN ('index', 'daily_basic')")
+        invalidate_route_dict_cache()
+        ensure_route_dicts_schema()
+        self.assertEqual(classify_mybot_intent("上证").intent, "quote")
+        self.assertEqual(classify_mybot_intent("600519 估值").intent, "daily_basic")
 
     def test_disable_keyword_changes_live_classify(self):
         created = create_route_keyword(
