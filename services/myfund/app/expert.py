@@ -94,6 +94,7 @@ CREATE TABLE IF NOT EXISTS expert_call (
     error_json       TEXT,
     billing_json     TEXT,
     tool_trace_json  TEXT,
+    request_json     TEXT,
     created_at       TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at       TEXT NOT NULL DEFAULT (datetime('now')),
     UNIQUE (user_id, idempotency_key)
@@ -114,6 +115,7 @@ _MYSQL_EXPERT_CALL_DDL = (
     "error_json TEXT NULL, "
     "billing_json TEXT NULL, "
     "tool_trace_json TEXT NULL, "
+    "request_json MEDIUMTEXT NULL, "
     "created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, "
     "updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP, "
     "PRIMARY KEY (id), "
@@ -194,15 +196,28 @@ def ensure_expert_call_schema(conn=None) -> None:
                     )
             except Exception as exc:  # noqa: BLE001 - start-up must stay up
                 logger.warning("mybot.expert_mounted unavailable: %s", exc)
-        if table_columns(owned, "expert_call"):
-            return
-        try:
-            if _is_mysql_conn(owned):
-                owned.execute(_MYSQL_EXPERT_CALL_DDL)
-            else:
-                owned.executescript(_SQLITE_EXPERT_CALL_DDL)
-        except Exception as exc:  # noqa: BLE001 - start-up must stay up
-            logger.warning("expert_call table unavailable: %s", exc)
+        cols = table_columns(owned, "expert_call")
+        if not cols:
+            try:
+                if _is_mysql_conn(owned):
+                    owned.execute(_MYSQL_EXPERT_CALL_DDL)
+                else:
+                    owned.executescript(_SQLITE_EXPERT_CALL_DDL)
+            except Exception as exc:  # noqa: BLE001 - start-up must stay up
+                logger.warning("expert_call table unavailable: %s", exc)
+            cols = table_columns(owned, "expert_call")
+        if cols and "request_json" not in cols:
+            try:
+                if _is_mysql_conn(owned):
+                    owned.execute(
+                        "ALTER TABLE expert_call ADD COLUMN request_json MEDIUMTEXT NULL"
+                    )
+                else:
+                    owned.execute(
+                        "ALTER TABLE expert_call ADD COLUMN request_json TEXT"
+                    )
+            except Exception as exc:  # noqa: BLE001 - 缺列时仍可派发，只少审计旁路
+                logger.warning("expert_call.request_json unavailable: %s", exc)
 
     if conn is not None:
         apply(conn)
@@ -350,6 +365,45 @@ def _load_by_key(user_id: int, idempotency_key: str):
             "SELECT * FROM expert_call WHERE user_id = ? AND idempotency_key = ?",
             (int(user_id), idempotency_key),
         ).fetchone()
+
+
+def _insert_expert_call_row(
+    *,
+    call_id: str,
+    user_id: int,
+    bot_id: int,
+    session_id: str | None,
+    idempotency_key: str,
+    request_hash: str,
+    request_meta: dict[str, Any] | None,
+) -> None:
+    """Insert running row; persist request_json when the additive column exists."""
+
+    with get_conn() as conn:
+        cols = table_columns(conn, "expert_call")
+        if "request_json" in cols and request_meta:
+            conn.execute(
+                "INSERT INTO expert_call "
+                "(id, user_id, bot_id, session_id, idempotency_key, request_hash, "
+                "status, request_json) "
+                "VALUES (?, ?, ?, ?, ?, ?, 'running', ?)",
+                (
+                    call_id,
+                    user_id,
+                    bot_id,
+                    session_id,
+                    idempotency_key,
+                    request_hash,
+                    _json_dump(request_meta),
+                ),
+            )
+            return
+        conn.execute(
+            "INSERT INTO expert_call "
+            "(id, user_id, bot_id, session_id, idempotency_key, request_hash, status) "
+            "VALUES (?, ?, ?, ?, ?, ?, 'running')",
+            (call_id, user_id, bot_id, session_id, idempotency_key, request_hash),
+        )
 
 
 def _load_bot(user_id: int, bot_id: int):
@@ -638,6 +692,7 @@ async def create_expert_call(
     claimed_bot_id: int | None = None,
     persona: str | None = None,
     system_extra: str | None = None,
+    request_meta: dict[str, Any] | None = None,
 ) -> ExpertCallResult:
     """Single expert door: validate, mount, idempotency, gate, then ``run_agent``."""
 
@@ -706,13 +761,15 @@ async def create_expert_call(
 
     call_id = _new_call_id()
     try:
-        with get_conn() as conn:
-            conn.execute(
-                "INSERT INTO expert_call "
-                "(id, user_id, bot_id, session_id, idempotency_key, request_hash, status) "
-                "VALUES (?, ?, ?, ?, ?, ?, 'running')",
-                (call_id, user_id, bot_id, session_id, key, request_hash),
-            )
+        _insert_expert_call_row(
+            call_id=call_id,
+            user_id=user_id,
+            bot_id=bot_id,
+            session_id=session_id,
+            idempotency_key=key,
+            request_hash=request_hash,
+            request_meta=request_meta,
+        )
     except IntegrityError:
         raced = _load_by_key(user_id, key)
         if raced is None:

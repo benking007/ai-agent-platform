@@ -675,6 +675,9 @@ def _migrate_mysql(conn) -> None:
         "mybot_run": {
             "proposal_id": "BIGINT NULL",
         },
+        "expert_call": {
+            "request_json": "MEDIUMTEXT NULL",
+        },
     }
     for table, cols in extras.items():
         if not table_columns(conn, table):
