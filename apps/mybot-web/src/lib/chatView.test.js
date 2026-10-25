@@ -57,6 +57,8 @@ test('long expert reports render as a page card that opens the in-app reader', (
   assert.match(chat, /研报/);
   assert.match(chat, /role="dialog"/);
   assert.match(chat, /aria-label="关闭阅读"/);
+  assert.match(thread, /allowsPageCard/);
+  assert.match(thread, /execution/);
   assert.match(css, /\.page-card\s*\{/s);
   assert.match(css, /\.page-card-toc/);
   assert.match(css, /\.reader-shade/);

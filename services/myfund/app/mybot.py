@@ -111,7 +111,52 @@ def _proposal_preview(task: dict | None) -> dict | None:
     return view
 
 
-def _run_dict(row, task: dict | None = None, delivery: dict | None = None) -> dict:
+def _expert_run_ids(user_id: int, rows) -> set[int]:
+    """Runs that actually created an ExpertCall (``mybot:{bot_id}:{run_id}``)."""
+
+    keys: dict[str, int] = {}
+    for row in rows:
+        try:
+            run_id = int(row["id"])
+            bot_id = int(row["bot_id"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        keys[f"mybot:{bot_id}:{run_id}"] = run_id
+    if not keys:
+        return set()
+    placeholders = ",".join("?" for _ in keys)
+    try:
+        with get_conn() as conn:
+            if not table_columns(conn, "expert_call"):
+                return set()
+            found = conn.execute(
+                "SELECT idempotency_key FROM expert_call "
+                f"WHERE user_id = ? AND idempotency_key IN ({placeholders})",
+                (int(user_id), *keys.keys()),
+            ).fetchall()
+    except Exception:  # noqa: BLE001 - presentation lookup must not fail list
+        logger.exception("expert_call lookup for reader cards failed")
+        return set()
+    out: set[int] = set()
+    for row in found:
+        run_id = keys.get(str(row["idempotency_key"] or ""))
+        if run_id:
+            out.add(run_id)
+    return out
+
+
+def _is_expert_execution(delivery: dict | None, execution: str | None) -> bool:
+    if delivery:
+        return True
+    return str(execution or "").strip().lower() == "expert"
+
+
+def _run_dict(
+    row,
+    task: dict | None = None,
+    delivery: dict | None = None,
+    execution: str | None = None,
+) -> dict:
     proposal_id = _optional_int(_row_get(row, "proposal_id"))
     proposal = _proposal_preview(task) if task else None
     status = None
@@ -119,7 +164,8 @@ def _run_dict(row, task: dict | None = None, delivery: dict | None = None) -> di
         proposal_id = _optional_int(task.get("id")) or proposal_id
         status = task.get("status") or "pending_approval"
     stored = row["answer"] or ""
-    display, cards = build_answer_cards(stored)
+    is_expert = _is_expert_execution(delivery, execution)
+    display, cards = build_answer_cards(stored, allow_reader=is_expert)
     return {
         "id": int(row["id"]),
         "bot_id": int(row["bot_id"]),
@@ -133,6 +179,7 @@ def _run_dict(row, task: dict | None = None, delivery: dict | None = None) -> di
         "proposal_id": proposal_id,
         "proposal": proposal,
         "proposal_status": status,
+        "execution": "expert" if is_expert else "local",
         "delivery": delivery,
     }
 
@@ -263,6 +310,7 @@ def list_runs(bot_id: int, user: dict = Depends(get_current_user)):
     with get_conn() as conn:
         tasks = _tasks_by_id(conn, uid, pending_ids)
     deliveries = load_deliveries_for_messages(int(row["id"]) for row, _ in bound)
+    expert_ids = _expert_run_ids(uid, (row for row, _ in bound))
     return {
         "runs": [
             _run_dict(
@@ -273,6 +321,7 @@ def list_runs(bot_id: int, user: dict = Depends(get_current_user)):
                     row["status"],
                     bundled=deliveries.get(int(row["id"]), []),
                 ),
+                execution="expert" if int(row["id"]) in expert_ids else "local",
             )
             for row, proposal_id in bound
         ]

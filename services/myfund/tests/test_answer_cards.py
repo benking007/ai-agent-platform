@@ -55,6 +55,18 @@ class AnswerCardTests(unittest.TestCase):
         self.assertEqual(lead, reader["excerpt"])
         self.assertLess(len(lead), len(REPORT))
 
+    def test_local_path_does_not_mint_reader_card(self):
+        text, cards = build_answer_cards(REPORT, allow_reader=False)
+        self.assertEqual(text, REPORT)
+        self.assertEqual(cards, [])
+        raw = (
+            REPORT
+            + '\n\n{"ask_user":{"question":"先看估值还是资金？","choices":["估值","资金"]}}'
+        )
+        kept, ask_cards = build_answer_cards(raw, allow_reader=False)
+        self.assertEqual(kept, raw)
+        self.assertEqual([card["type"] for card in ask_cards], ["ask_user"])
+
     def test_ask_user_and_reader_can_coexist(self):
         raw = (
             REPORT

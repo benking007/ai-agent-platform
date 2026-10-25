@@ -88,11 +88,16 @@ def reader_card_from_markdown(markdown: str) -> dict[str, Any] | None:
     }
 
 
-def build_answer_cards(text: str) -> tuple[str, list[dict[str, Any]]]:
+def build_answer_cards(
+    text: str, *, allow_reader: bool = True
+) -> tuple[str, list[dict[str, Any]]]:
     """Return ``(display_text, cards)``.
 
     Short answers keep the original body. Long expert Markdown becomes a
     ``reader`` card; ``display_text`` is then a brief lead-in.
+
+    Local / light answers pass ``allow_reader=False`` so length or headings
+    never mint a research page-card.
     """
     raw = str(text or "").strip()
     cards: list[dict[str, Any]] = []
@@ -105,6 +110,8 @@ def build_answer_cards(text: str) -> tuple[str, list[dict[str, Any]]]:
                 "choices": list(parsed.get("choices") or []),
             }
         )
+    if not allow_reader:
+        return raw, cards
     body = strip_display_json(raw).strip()
     reader = reader_card_from_markdown(body)
     if reader:
