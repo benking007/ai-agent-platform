@@ -6,6 +6,20 @@ const chat = readFileSync(new URL('../pages/Chat.jsx', import.meta.url), 'utf8')
 const thread = readFileSync(new URL('./thread.js', import.meta.url), 'utf8');
 const css = readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
 
+test('expert delivery pills render from API delivery, not cloud-agent titles', () => {
+  assert.match(chat, /function DeliveryPill/);
+  assert.match(chat, /deliveryVerb/);
+  assert.match(chat, /item\.role === 'delivery'/);
+  assert.match(chat, /window\.open\(url, '_blank'/);
+  assert.match(chat, /delivery-pill\$\{delivery\?\.selected/);
+  assert.match(thread, /已发消息给/);
+  assert.match(thread, /消息来自/);
+  assert.match(thread, /normalizeDelivery/);
+  assert.match(css, /\.delivery-pill\s*\{/);
+  assert.match(css, /\.delivery-pill\.selected/);
+  assert.equal(chat.includes('Bot决策路由'), false);
+});
+
 test('the chat thread renders status text, not tool or step detail', () => {
   assert.match(chat, /threadItems/);
   assert.match(thread, /正在思考/);

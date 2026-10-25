@@ -618,6 +618,60 @@ button { -webkit-tap-highlight-color: transparent; }
 .reader-body .markdown-body ul,
 .reader-body .markdown-body ol { margin: 4px 0 12px; padding-left: 1.2em; }
 
+.delivery-pill {
+  align-self: center;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin: 2px 0;
+  padding: 6px 12px 6px 10px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: #eceef1;
+  color: #5b6570;
+  font-size: 13px;
+  line-height: 1.2;
+  cursor: pointer;
+}
+
+.delivery-pill:disabled {
+  cursor: default;
+}
+
+.delivery-pill.selected {
+  background: #fff;
+  border-color: #d0d5dd;
+  box-shadow: 0 0 0 2px var(--accent-soft);
+  color: var(--ink);
+}
+
+.delivery-verb {
+  color: #8b939c;
+  font-weight: 450;
+}
+
+.delivery-name {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.delivery-icon {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  object-fit: cover;
+  flex: none;
+}
+
+.delivery-icon.fallback {
+  display: grid;
+  place-items: center;
+  background: #111418;
+  color: #fff;
+  font-size: 10px;
+  font-weight: 700;
+}
+
 .status-row {
   align-self: flex-start;
   display: flex;

@@ -905,6 +905,15 @@ def init_db() -> None:
                     exc_info=True,
                 )
             try:
+                from .mybot_delivery import ensure_mybot_delivery_schema
+
+                ensure_mybot_delivery_schema(conn)
+            except Exception:
+                logger.warning(
+                    "mybot agent/delivery schema unavailable; expert pills are skipped",
+                    exc_info=True,
+                )
+            try:
                 from .points import ensure_user_point_reserved_column
 
                 ensure_user_point_reserved_column(conn)
@@ -1009,6 +1018,15 @@ def init_db() -> None:
         except Exception:
             logger.warning(
                 "route_model_release schema unavailable; light decision uses stub",
+                exc_info=True,
+            )
+        try:
+            from .mybot_delivery import ensure_mybot_delivery_schema
+
+            ensure_mybot_delivery_schema(conn)
+        except Exception:
+            logger.warning(
+                "mybot agent/delivery schema unavailable; expert pills are skipped",
                 exc_info=True,
             )
         try:

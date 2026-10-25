@@ -165,6 +165,14 @@ class MybotApiTests(unittest.TestCase):
         self.assertIn("1680", row["answer"])
         self.assertNotIn("行情\n", row["answer"])
         self.assertFalse(row["error"])
+        listed = self.client.get(f"/api/mybots/{bot_id}/runs", headers=self.alice)
+        self.assertIsNone(listed.json()["runs"][-1].get("delivery"))
+        with get_conn() as conn:
+            deliveries = conn.execute(
+                "SELECT id FROM mybot_message_delivery WHERE message_id = ?",
+                (sent.json()["run_id"],),
+            ).fetchall()
+        self.assertEqual(len(deliveries), 0)
 
     def test_holdings_stays_local_without_points_gate(self):
         created = self.client.post(
@@ -293,6 +301,22 @@ class MybotApiTests(unittest.TestCase):
             ).fetchone()
         self.assertEqual(row["status"], "succeeded")
         self.assertIn("研报", row["answer"])
+        listed = self.client.get(f"/api/mybots/{bot_id}/runs", headers=self.alice)
+        delivery = listed.json()["runs"][-1]["delivery"]
+        self.assertEqual(delivery["direction"], "from")
+        self.assertEqual(delivery["agent"]["name"], "麦复AI专家")
+        self.assertTrue(str(delivery["call_id"]).startswith("exp_"))
+        self.assertFalse(delivery["selected"])
+        with get_conn() as conn:
+            dirs = [
+                row["direction"]
+                for row in conn.execute(
+                    "SELECT direction FROM mybot_message_delivery WHERE message_id = ? "
+                    "ORDER BY id",
+                    (sent.json()["run_id"],),
+                ).fetchall()
+            ]
+        self.assertEqual(dirs, ["to", "from"])
 
     def test_long_expert_answer_is_exposed_as_reader_card(self):
         created = self.client.post(
