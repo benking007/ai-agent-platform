@@ -1511,6 +1511,15 @@ def _is_workflow_runtime(context: dict | None) -> bool:
     return bool(isinstance(context, dict) and context.get("_workflow_runtime"))
 
 
+def _accepts_short_final(context: dict | None) -> bool:
+    """mybot light path answers in short Chinese; skip invest long-report heuristics."""
+    if not isinstance(context, dict):
+        return False
+    return context.get("surface") == "mybot_local" or bool(
+        context.get("_accept_short_final")
+    )
+
+
 def _is_workflow_track(mode: str | None, context: dict | None) -> bool:
     return str(mode or "").strip().lower() == "workflow" or _is_workflow_runtime(
         context
@@ -2778,7 +2787,10 @@ async def run_agent(
         if (
             kind == FINAL
             and final_content
-            and not _is_plan_like_content(final_content)
+            and (
+                _accepts_short_final(context)
+                or not _is_plan_like_content(final_content)
+            )
         ):
             answer = _append_structured_emits(
                 _clean_runtime_answer(final_content),
@@ -3031,6 +3043,7 @@ async def run_agent(
                     False
                     if _bounded_child_runtime(role_key, context)
                     or isinstance((context or {}).get("_parent_supplement_token_budget"), dict)
+                    or _accepts_short_final(context)
                     else _is_plan_like_content(last_content)
                 )
                 if structured_emits and last_content:
@@ -3600,7 +3613,10 @@ async def run_agent(
                         or (
                             not _bounded_child_runtime(role_key, context)
                             and not workflow_runtime
-                            and not _is_plan_like_content(final_content)
+                            and (
+                                _accepts_short_final(context)
+                                or not _is_plan_like_content(final_content)
+                            )
                         )
                     )
                 )

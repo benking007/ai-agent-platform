@@ -2,7 +2,6 @@
 """mybot L1 分流：日常留本地，深度工作升专家。"""
 from __future__ import annotations
 
-import json
 import unittest
 from unittest.mock import AsyncMock, patch
 
@@ -20,8 +19,8 @@ from app.mybot_route import (
 class ClassifyMybotIntentTests(unittest.TestCase):
     def test_escalation_matrix_local(self):
         cases = (
-            ("你好", "identity", "identity"),
-            ("你是谁", "identity", "identity"),
+            ("你好", "chat", "unclassified"),
+            ("你是谁", "chat", "unclassified"),
             ("看仓位", "holdings", "holdings"),
             ("我的持仓怎么样", "holdings", "holdings"),
             ("持仓分析一下风险", "holdings", "holdings"),
@@ -120,150 +119,14 @@ class LocalRoutingFlagTests(unittest.TestCase):
 
 
 class ExecuteLocalTurnTests(unittest.IsolatedAsyncioTestCase):
-    async def test_identity_does_not_call_tools(self):
-        decision = classify_mybot_intent("你是谁")
-        with patch("app.mybot_local.invoke_tool", new=AsyncMock()) as tool:
-            answer = await execute_local_turn(
-                decision,
-                user_id=7,
-                bot_id=3,
-                text="你是谁",
-                persona="只看自选",
-                bot_name="盯盘",
-            )
-        tool.assert_not_called()
-        self.assertIn("盯盘", answer)
-        self.assertIn("只看自选", answer)
-        self.assertIn("专家", answer)
-
-    async def test_quote_invokes_realtime_with_user_context(self):
-        decision = classify_mybot_intent("600519 现在多少钱")
-        tool = AsyncMock(return_value=json.dumps({"ok": True, "price": 1400}))
-        with patch("app.mybot_local.invoke_tool", new=tool):
-            answer = await execute_local_turn(
-                decision, user_id=15, bot_id=2, text="600519 现在多少钱"
-            )
-        tool.assert_awaited_once()
-        name, args = tool.await_args.args[:2]
-        self.assertEqual(name, "quote_a_realtime")
-        self.assertEqual(args["symbol"], "600519")
-        self.assertEqual(tool.await_args.kwargs["context"]["user_id"], 15)
-        self.assertEqual(tool.await_args.kwargs["context"]["surface"], "mybot_local")
-        self.assertIn("行情", answer)
-        self.assertNotIn("```json", answer)
-        self.assertIn("1400", answer)
-
-    async def test_quote_items_are_spoken_not_dumped(self):
-        decision = classify_mybot_intent("600519")
-        payload = {
-            "source": "/api/v1/realtime/quotes",
-            "items": [
-                {
-                    "symbol": "sh600519",
-                    "name": "贵州茅台",
-                    "last": 1680.5,
-                    "change_percent": 1.25,
-                }
-            ],
-        }
-        tool = AsyncMock(return_value=json.dumps(payload, ensure_ascii=False))
-        with patch("app.mybot_local.invoke_tool", new=tool):
-            answer = await execute_local_turn(
-                decision, user_id=1, bot_id=1, text="600519"
-            )
-        self.assertIn("贵州茅台", answer)
-        self.assertIn("1680.5", answer)
-        self.assertIn("+1.25%", answer)
-        self.assertNotIn("```json", answer)
-
-    async def test_holdings_uses_myfunds_quotes(self):
-        decision = classify_mybot_intent("看仓位")
-        payload = {
-            "ok": True,
-            "count": 1,
-            "summary": {"market_value_cny": 1000, "pnl_cny": 12, "today_pnl_cny": 1},
-            "items": [{"symbol": "600519", "name": "贵州茅台", "price": 1400}],
-        }
-        tool = AsyncMock(return_value=json.dumps(payload, ensure_ascii=False))
-        with patch("app.mybot_local.invoke_tool", new=tool):
-            answer = await execute_local_turn(
-                decision, user_id=15, bot_id=2, text="看仓位"
-            )
-        self.assertEqual(tool.await_args.args[0], "myfunds_quotes")
-        self.assertIn("600519", answer)
-        self.assertIn("持仓", answer)
-
-    async def test_named_quote_uses_alias_without_expert(self):
-        decision = classify_mybot_intent("茅台现在多少钱")
-        self.assertEqual(decision.destination, "local")
-        symbols, market = await resolve_named_symbols("茅台现在多少钱")
-        self.assertEqual(symbols, ["600519"])
-        self.assertEqual(market, "a")
-
-    async def test_quote_without_symbol_asks_locally(self):
-        decision = classify_mybot_intent("查一下行情")
-        tool = AsyncMock(return_value="不应调用")
-        with patch("app.mybot_local.invoke_tool", new=tool):
-            answer = await execute_local_turn(
-                decision, user_id=1, bot_id=1, text="查一下行情"
-            )
-        tool.assert_not_called()
-        self.assertIn("600519", answer)
-
-    async def test_symbol_plus_question_uses_light_chat_not_quote_card(self):
-        cases = (
-            "600570 的趋势怎样",
-            "600570 怎么看",
-            "上证怎么看",
-            "创业板指趋势",
-        )
-        for text in cases:
-            with self.subTest(text=text):
-                decision = classify_mybot_intent(text)
-                self.assertEqual(decision.destination, "local", text)
-                self.assertEqual(decision.intent, "chat", text)
-                self.assertEqual(decision.reason, "unclassified", text)
-                tool = AsyncMock(
-                    side_effect=AssertionError("semi-analysis must not format quote")
-                )
-                light = AsyncMock(
-                    return_value=AgentResult(answer="短线偏震荡，要研报可以说请专家。")
-                )
-                with (
-                    patch("app.mybot_local.invoke_tool", new=tool),
-                    patch("app.agent_runtime.run_agent", new=light),
-                ):
-                    answer = await execute_local_turn(
-                        decision, user_id=9, bot_id=4, text=text
-                    )
-                tool.assert_not_called()
-                light.assert_awaited_once()
-                self.assertEqual(light.await_args.kwargs["max_iter"], 2)
-                self.assertEqual(light.await_args.kwargs["context"]["surface"], "mybot_local")
-                self.assertIn("短线偏震荡", answer)
-
-    async def test_unclassified_uses_light_chat_not_expert_tools(self):
-        decision = classify_mybot_intent("再看一眼")
-        self.assertEqual(decision.destination, "local")
-        self.assertEqual(decision.intent, "chat")
-        tool = AsyncMock(side_effect=AssertionError("chat should use light loop"))
-        light = AsyncMock(return_value=AgentResult(answer="还是那几只，没有新变化。"))
-        with (
-            patch("app.mybot_local.invoke_tool", new=tool),
-            patch("app.agent_runtime.run_agent", new=light),
-        ):
-            answer = await execute_local_turn(
-                decision,
-                user_id=9,
-                bot_id=4,
-                text="再看一眼",
-                persona="只看自选",
-                bot_name="盯盘",
-            )
-        tool.assert_not_called()
-        light.assert_awaited_once()
+    def _assert_light_runtime(self, light, *, user_id: int, symbols=None):
+        light.assert_awaited()
         kwargs = light.await_args.kwargs
-        self.assertEqual(kwargs["max_iter"], 2)
+        self.assertEqual(kwargs["role"], "invest")
+        self.assertEqual(kwargs["max_iter"], 6)
+        self.assertEqual(kwargs["context"]["surface"], "mybot_local")
+        self.assertTrue(kwargs["context"]["_accept_short_final"])
+        self.assertEqual(kwargs["context"]["user_id"], user_id)
         self.assertEqual(
             kwargs["tools_allowlist"],
             [
@@ -278,19 +141,158 @@ class ExecuteLocalTurnTests(unittest.IsolatedAsyncioTestCase):
                 "watchlist_list",
             ],
         )
-        self.assertEqual(kwargs["context"]["surface"], "mybot_local")
-        self.assertEqual(kwargs["context"]["user_id"], 9)
-        self.assertIn("没有新变化", answer)
+        if symbols is not None:
+            self.assertEqual(kwargs["symbols"], symbols)
 
-    async def test_light_chat_failure_stays_local(self):
-        decision = classify_mybot_intent("今天天气怎么样")
-        light = AsyncMock(side_effect=RuntimeError("provider down"))
+    async def test_identity_uses_light_chat(self):
+        decision = classify_mybot_intent("你是谁")
+        self.assertEqual(decision.destination, "local")
+        self.assertEqual(decision.intent, "chat")
+        light = AsyncMock(return_value=AgentResult(answer="我是盯盘，只看自选。"))
         with patch("app.agent_runtime.run_agent", new=light):
             answer = await execute_local_turn(
+                decision,
+                user_id=7,
+                bot_id=3,
+                text="你是谁",
+                persona="只看自选",
+                bot_name="盯盘",
+            )
+        self._assert_light_runtime(light, user_id=7)
+        self.assertIn("人设：只看自选", light.await_args.kwargs["system_extra"])
+        self.assertIn("盯盘", answer)
+        self.assertNotIn("日常查行情、日线、持仓和自选我直接办", answer)
+
+    async def test_quote_uses_light_chat_not_formatter(self):
+        decision = classify_mybot_intent("600519 现在多少钱")
+        light = AsyncMock(return_value=AgentResult(answer="600519 现价 1400。"))
+        with patch("app.agent_runtime.run_agent", new=light):
+            answer = await execute_local_turn(
+                decision, user_id=15, bot_id=2, text="600519 现在多少钱"
+            )
+        self._assert_light_runtime(light, user_id=15, symbols=["600519"])
+        self.assertIn("1400", answer)
+        self.assertNotIn("行情\n", answer)
+
+    async def test_bare_symbol_uses_light_chat(self):
+        decision = classify_mybot_intent("600519")
+        light = AsyncMock(
+            return_value=AgentResult(answer="贵州茅台 1680.5，+1.25%。")
+        )
+        with patch("app.agent_runtime.run_agent", new=light):
+            answer = await execute_local_turn(
+                decision, user_id=1, bot_id=1, text="600519"
+            )
+        self._assert_light_runtime(light, user_id=1, symbols=["600519"])
+        self.assertIn("贵州茅台", answer)
+        self.assertNotIn("行情\n", answer)
+
+    async def test_holdings_uses_light_chat(self):
+        decision = classify_mybot_intent("看仓位")
+        light = AsyncMock(
+            return_value=AgentResult(answer="持仓 1 条：600519 贵州茅台 1400。")
+        )
+        with patch("app.agent_runtime.run_agent", new=light):
+            answer = await execute_local_turn(
+                decision, user_id=15, bot_id=2, text="看仓位"
+            )
+        self._assert_light_runtime(light, user_id=15)
+        self.assertIn("600519", answer)
+
+    async def test_watchlist_uses_light_chat(self):
+        decision = classify_mybot_intent("我的自选")
+        light = AsyncMock(return_value=AgentResult(answer="自选里有 600519。"))
+        with patch("app.agent_runtime.run_agent", new=light):
+            answer = await execute_local_turn(
+                decision, user_id=4, bot_id=1, text="我的自选"
+            )
+        self._assert_light_runtime(light, user_id=4)
+        self.assertIn("600519", answer)
+
+    async def test_named_quote_uses_alias_without_expert(self):
+        decision = classify_mybot_intent("茅台现在多少钱")
+        self.assertEqual(decision.destination, "local")
+        symbols, market = await resolve_named_symbols("茅台现在多少钱")
+        self.assertEqual(symbols, ["600519"])
+        self.assertEqual(market, "a")
+        light = AsyncMock(return_value=AgentResult(answer="茅台现价已查到。"))
+        with patch("app.agent_runtime.run_agent", new=light):
+            await execute_local_turn(
+                decision, user_id=2, bot_id=1, text="茅台现在多少钱"
+            )
+        self._assert_light_runtime(light, user_id=2, symbols=["600519"])
+
+    async def test_quote_without_symbol_still_uses_light_chat(self):
+        decision = classify_mybot_intent("查一下行情")
+        light = AsyncMock(return_value=AgentResult(answer="告诉我代码就能查。"))
+        with patch("app.agent_runtime.run_agent", new=light):
+            answer = await execute_local_turn(
+                decision, user_id=1, bot_id=1, text="查一下行情"
+            )
+        self._assert_light_runtime(light, user_id=1)
+        self.assertIn("代码", answer)
+
+    async def test_symbol_plus_question_uses_light_chat_not_quote_card(self):
+        cases = (
+            "600570 的趋势怎样",
+            "600570 怎么看",
+            "上证怎么看",
+            "创业板指趋势",
+        )
+        for text in cases:
+            with self.subTest(text=text):
+                decision = classify_mybot_intent(text)
+                self.assertEqual(decision.destination, "local", text)
+                self.assertEqual(decision.intent, "chat", text)
+                self.assertEqual(decision.reason, "unclassified", text)
+                light = AsyncMock(
+                    return_value=AgentResult(answer="短线偏震荡，要研报可以说请专家。")
+                )
+                with patch("app.agent_runtime.run_agent", new=light):
+                    answer = await execute_local_turn(
+                        decision, user_id=9, bot_id=4, text=text
+                    )
+                self._assert_light_runtime(light, user_id=9)
+                self.assertIn("短线偏震荡", answer)
+
+    async def test_unclassified_uses_light_chat_not_expert_tools(self):
+        decision = classify_mybot_intent("再看一眼")
+        self.assertEqual(decision.destination, "local")
+        self.assertEqual(decision.intent, "chat")
+        light = AsyncMock(return_value=AgentResult(answer="还是那几只，没有新变化。"))
+        with patch("app.agent_runtime.run_agent", new=light):
+            answer = await execute_local_turn(
+                decision,
+                user_id=9,
+                bot_id=4,
+                text="再看一眼",
+                persona="只看自选",
+                bot_name="盯盘",
+            )
+        self._assert_light_runtime(light, user_id=9)
+        self.assertIn("没有新变化", answer)
+
+    async def test_light_chat_failure_surfaces_error(self):
+        decision = classify_mybot_intent("今天天气怎么样")
+        light = AsyncMock(side_effect=RuntimeError("provider down"))
+        with (
+            patch("app.agent_runtime.run_agent", new=light),
+            self.assertRaises(RuntimeError) as ctx,
+        ):
+            await execute_local_turn(
                 decision, user_id=1, bot_id=1, text="今天天气怎么样"
             )
-        self.assertIn("行情", answer)
-        self.assertIn("专家", answer)
+        self.assertIn("provider down", str(ctx.exception))
+
+    async def test_light_chat_empty_answer_surfaces_result_error(self):
+        decision = classify_mybot_intent("你好")
+        light = AsyncMock(return_value=AgentResult(answer="", error="gate denied"))
+        with (
+            patch("app.agent_runtime.run_agent", new=light),
+            self.assertRaises(RuntimeError) as ctx,
+        ):
+            await execute_local_turn(decision, user_id=1, bot_id=1, text="你好")
+        self.assertIn("gate denied", str(ctx.exception))
 
 
 if __name__ == "__main__":

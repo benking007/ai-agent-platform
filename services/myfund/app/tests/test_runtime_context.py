@@ -31,6 +31,7 @@ from app.agent_runtime import (  # noqa: E402
     TOOL_PREVIEW_CHARS,
     WORKFLOW_COUNTDOWN_FORCE,
     WORKFLOW_COUNTDOWN_PACE,
+    _accepts_short_final,
     _automation_context_limits,
     _finalization_timeout,
     _is_plan_like_content,
@@ -797,6 +798,12 @@ class TestWorkflowRuntimeGuards(unittest.TestCase):
             )
         )
 
+    def test_mybot_local_accepts_short_final(self):
+        self.assertTrue(_accepts_short_final({"surface": "mybot_local"}))
+        self.assertTrue(_accepts_short_final({"_accept_short_final": True}))
+        self.assertFalse(_accepts_short_final({"surface": "expert"}))
+        self.assertFalse(_accepts_short_final({}))
+
     def test_expert_surface_enables_invest_partial_without_chat_gate(self):
         self.assertTrue(_expert_surface({"surface": "expert"}))
         self.assertTrue(_invest_partial_enabled({"surface": "expert"}))
@@ -1022,6 +1029,27 @@ class TestWorkflowFinalizationGuards(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.finish_reason, "max_iter")
         self.assertEqual(result.error, "轮次耗尽且未产出有效报告")
         self.assertEqual(result.answer, "")
+        self.assertEqual(len(captured), 1)
+
+    async def test_mybot_local_surface_accepts_short_quote_answer(self):
+        short = "现价 1680。"
+        self.assertTrue(_is_plan_like_content(short))
+        queue = [_answer_resp(short)]
+
+        async def handler(*_args, **_kwargs):
+            return "ok", None
+
+        result, captured = await self._run(
+            queue,
+            handler,
+            role="invest",
+            max_iter=2,
+            tools_allowlist=["quote_a_realtime"],
+            context={"surface": "mybot_local", "_accept_short_final": True},
+        )
+        self.assertIsNone(result.error)
+        self.assertEqual(result.answer, short)
+        self.assertEqual(result.finish_reason, "stop")
         self.assertEqual(len(captured), 1)
 
     async def test_expert_surface_max_iter_tool_only_returns_partial(self):

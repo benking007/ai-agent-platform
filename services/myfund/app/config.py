@@ -410,8 +410,9 @@ PROPOSAL_ENABLED = _env_bool("MYFUND_PROPOSAL_ENABLED", True)
 # 明确专家活才走 ExpertCall。设 0 则回退 #106「每条消息都专家」。
 MYBOT_LOCAL_ROUTING = _env_bool("MYFUND_MYBOT_LOCAL_ROUTING", True)
 
-# mybot Jev 式题库分流。P0 只支持 off|shadow；on 尚未切流（警告后 no-op）。
-# 运行时由 mybot_decision.decision_routing_mode() 读取，便于测试覆盖。
+# mybot Jev 式题库分流。默认 off。shadow 只写审计，live 仍走关键词。
+# on 已接线（expert_* → ExpertCall，其余 → Bot LLM），但不要在本 PR
+# 把 Tokyo / 生产改成 on。运行时由 mybot_decision.decision_routing_mode() 读。
 # MYBOT_DECISION_ROUTING=off|shadow|on
 
 # SearXNG 聚合搜索（web_search 主路径；失败回退 DuckDuckGo lite）

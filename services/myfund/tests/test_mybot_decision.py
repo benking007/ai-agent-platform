@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""P0 题库分流：bank schema、影子审计、live destination 不变、后端失败不挡跑。"""
+"""题库分流：bank schema、影子审计、on 跟 Jev、后端失败不挡跑。"""
 from __future__ import annotations
 
 import json
@@ -15,6 +15,7 @@ from app.mybot_decision import (
     DecisionState,
     KeywordStubBackend,
     decision_routing_mode,
+    jev_to_live_destination,
     maybe_record_shadow_decision,
 )
 from app.mybot_route import RouteDecision, classify_mybot_intent
@@ -117,7 +118,7 @@ class KeywordStubBackendTests(unittest.TestCase):
             ("600519 现在多少钱", "local_lookup", "no", 0, False),
             ("600570", "local_lookup", "no", 0, False),
             ("看仓位", "local_lookup", "no", 0, False),
-            ("你好", "local_chat", "no", 1, False),
+            ("你好", "clarify", "no", 1, True),
             ("帮我写一份茅台研报", "expert_research", "yes", 3, False),
             ("帮我做一个自动化策略", "expert_strategy", "yes", 3, False),
             ("帮我选股", "expert_factor", "yes", 2, False),
@@ -161,6 +162,15 @@ class KeywordStubBackendTests(unittest.TestCase):
         self.assertEqual(forced.destination, "local_chat")
         self.assertNotEqual(forced.destination, "local_lookup")
 
+    def test_jev_to_live_destination(self):
+        self.assertEqual(jev_to_live_destination("local_lookup"), "local")
+        self.assertEqual(jev_to_live_destination("local_chat"), "local")
+        self.assertEqual(jev_to_live_destination("clarify"), "local")
+        self.assertEqual(jev_to_live_destination("expert_research"), "expert")
+        self.assertEqual(jev_to_live_destination("expert_strategy"), "expert")
+        self.assertEqual(jev_to_live_destination("expert_factor"), "expert")
+        self.assertEqual(jev_to_live_destination("expert_watch"), "expert")
+
 
 class DecisionRoutingModeTests(unittest.TestCase):
     def test_default_off(self):
@@ -192,11 +202,11 @@ class ShadowAuditTests(unittest.TestCase):
             )
         self.assertEqual(_audit_rows(run_id), [])
 
-    def test_on_is_noop_and_writes_nothing(self):
+    def test_on_writes_audit_and_returns_jev_live_dest(self):
         run_id, bot_id, user_id = _seed_run("600519 现在多少钱")
         live = classify_mybot_intent("600519 现在多少钱")
         with patch.dict("os.environ", {"MYBOT_DECISION_ROUTING": "on"}):
-            maybe_record_shadow_decision(
+            chosen = maybe_record_shadow_decision(
                 run_id=run_id,
                 text="600519 现在多少钱",
                 bot_id=bot_id,
@@ -204,7 +214,11 @@ class ShadowAuditTests(unittest.TestCase):
                 live_destination=live.destination,
                 live_decision=live,
             )
-        self.assertEqual(_audit_rows(run_id), [])
+        self.assertEqual(chosen, "local")
+        rows = _audit_rows(run_id)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["shadow_destination"], "local_lookup")
+        self.assertEqual(rows[0]["live_destination"], "local")
 
     def test_shadow_writes_audit_row(self):
         run_id, bot_id, user_id = _seed_run("600519 现在多少钱")
@@ -296,6 +310,71 @@ class ExecuteMybotRunShadowTests(unittest.IsolatedAsyncioTestCase):
             await execute_mybot_run(run_id)
         local.assert_awaited_once()
         self.assertEqual(_audit_rows(run_id), [])
+
+    async def test_on_live_follows_jev_expert_over_keyword_local(self):
+        run_id, _bot_id, _user_id = _seed_run("600519 现在多少钱")
+
+        class ForceExpert:
+            name = "force_expert"
+
+            def decide(self, state, questions):
+                return DecisionAnswers(
+                    answers={"route": {"type": "choice", "value": "expert_research"}},
+                    confidence=0.9,
+                    destination="expert_research",
+                )
+
+        class _Result:
+            envelope = {
+                "status": "succeeded",
+                "answer": {"text": "专家接管"},
+                "error": {},
+            }
+
+        local = AsyncMock(side_effect=AssertionError("on must follow Jev expert"))
+        expert = AsyncMock(return_value=_Result())
+        with (
+            patch.dict("os.environ", {"MYBOT_DECISION_ROUTING": "on"}),
+            patch("app.mybot_decision.get_decision_backend", return_value=ForceExpert()),
+            patch("app.mybot.execute_local_turn", new=local),
+            patch("app.mybot.create_expert_call", new=expert),
+        ):
+            await execute_mybot_run(run_id)
+        expert.assert_awaited_once()
+        local.assert_not_called()
+        rows = _audit_rows(run_id)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["live_destination"], "expert")
+        self.assertEqual(rows[0]["shadow_destination"], "expert_research")
+
+    async def test_on_live_follows_jev_local_over_keyword_expert(self):
+        run_id, _bot_id, _user_id = _seed_run("帮我写一份茅台研报")
+
+        class ForceLocal:
+            name = "force_local"
+
+            def decide(self, state, questions):
+                return DecisionAnswers(
+                    answers={"route": {"type": "choice", "value": "local_chat"}},
+                    confidence=0.7,
+                    destination="local_chat",
+                )
+
+        local = AsyncMock(return_value="Jev 判本地短答")
+        expert = AsyncMock(side_effect=AssertionError("on must follow Jev local"))
+        with (
+            patch.dict("os.environ", {"MYBOT_DECISION_ROUTING": "on"}),
+            patch("app.mybot_decision.get_decision_backend", return_value=ForceLocal()),
+            patch("app.mybot.execute_local_turn", new=local),
+            patch("app.mybot.create_expert_call", new=expert),
+        ):
+            await execute_mybot_run(run_id)
+        local.assert_awaited_once()
+        expert.assert_not_called()
+        rows = _audit_rows(run_id)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["live_destination"], "local")
+        self.assertEqual(rows[0]["shadow_destination"], "local_chat")
 
     async def test_backend_failure_does_not_fail_run(self):
         run_id, _bot_id, _user_id = _seed_run("600519 现在多少钱")

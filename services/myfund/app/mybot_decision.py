@@ -1,11 +1,13 @@
 # -*- coding: utf-8 -*-
-"""mybot Jev 式分流：题库决策接口 + 影子审计。
+"""mybot Jev 式分流：题库决策接口 + 影子 / 切流。
 
-P0 不改变线上 destination。``MYBOT_DECISION_ROUTING=shadow`` 时在关键词
-分类之后并行跑 ``DecisionBackend.decide``，写入 ``mybot_route_decision``。
-决策后端失败只打日志，绝不打断 ``execute_mybot_run``。
+默认 ``off``：live 仍走 ``classify_mybot_intent``，不写审计。
+``shadow``：关键词决定 live destination，并行跑 ``DecisionBackend.decide``
+写入 ``mybot_route_decision``。决策失败只打日志，不打断应答。
 
-``on`` 尚未切流：拒绝生效并打警告，live 路径仍走 ``classify_mybot_intent``。
+``on`` 已接线：live destination 跟 Jev（``expert_*`` → ExpertCall，
+``local_lookup`` / ``local_chat`` / ``clarify`` → Bot LLM）。默认不要打开；
+本模块不改 Tokyo / 生产环境变量。决策失败回退关键词 dest。
 """
 from __future__ import annotations
 
@@ -66,6 +68,14 @@ _MYSQL_ROUTE_DECISION_DDL = (
 _STRATEGY_HINTS = ("策略", "自动化", "做成策略")
 _FACTOR_HINTS = ("因子", "选股", "复盘", "stock_pick", "review")
 _WATCH_HINTS = ("盯盘", "盯着", "提醒我", "提醒", "定时")
+_JEV_EXPERT_ROUTES = frozenset(
+    {
+        "expert_research",
+        "expert_strategy",
+        "expert_factor",
+        "expert_watch",
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -231,6 +241,11 @@ def persist_route_decision(
         return int(cur.lastrowid) if cur.lastrowid else None
 
 
+def jev_to_live_destination(route: str) -> str:
+    """Jev 细类 → 执行面：专家子类升 ExpertCall，其余一律 Bot LLM。"""
+    return "expert" if str(route or "") in _JEV_EXPERT_ROUTES else "local"
+
+
 def maybe_record_shadow_decision(
     *,
     run_id: int,
@@ -242,19 +257,16 @@ def maybe_record_shadow_decision(
     persona: str = "",
     bot_name: str = "",
     backend: DecisionBackend | None = None,
-) -> None:
-    """按开关决定是否跑影子决策。异常全部吞掉。"""
+) -> str:
+    """按开关跑 Jev。返回调用方应使用的 live destination。
+
+    ``off``：原样返回关键词 dest，不写表。
+    ``shadow``：关键词 dest 不变，写审计。
+    ``on``：live 跟 Jev；写审计。决策失败回退关键词 dest。
+    """
     mode = decision_routing_mode()
     if mode == "off":
-        return
-    if mode == "on":
-        logger.warning(
-            "MYBOT_DECISION_ROUTING=on is not wired in P0; "
-            "live route unchanged run_id=%s dest=%s",
-            run_id,
-            live_destination,
-        )
-        return
+        return live_destination
     try:
         bank = load_route_question_bank()
         engine = backend or get_decision_backend()
@@ -269,17 +281,24 @@ def maybe_record_shadow_decision(
             ),
             bank["questions"],
         )
+        chosen = (
+            jev_to_live_destination(result.destination)
+            if mode == "on"
+            else live_destination
+        )
         persist_route_decision(
             run_id=run_id,
             bank_version=str(bank.get("version") or BANK_VERSION),
             answers=result.answers,
             confidence=result.confidence,
             shadow_destination=result.destination,
-            live_destination=live_destination,
+            live_destination=chosen,
             fallback=result.fallback,
         )
-    except Exception:  # noqa: BLE001 - 影子失败不得挡用户应答
-        logger.exception("mybot shadow decision failed run_id=%s", run_id)
+        return chosen
+    except Exception:  # noqa: BLE001 - 决策失败不得挡用户应答
+        logger.exception("mybot decision routing failed run_id=%s mode=%s", run_id, mode)
+        return live_destination
 
 
 def _map_keyword(
@@ -288,8 +307,6 @@ def _map_keyword(
     """keyword RouteDecision → (route, needs_expert, complexity, conf, fallback)."""
     lowered = (text or "").lower()
     if decision.destination == "local":
-        if decision.intent == "identity":
-            return "local_chat", False, 1, 0.92, False
         # Bot-first 把未分类留在 local；影子仍记 clarify，对照 live dest。
         if decision.reason == "unclassified" or decision.intent == "chat":
             # 代码/指数 + 剩余问句：题库半分析 → local_chat，不是意图不清。
