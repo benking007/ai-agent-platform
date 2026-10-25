@@ -196,13 +196,23 @@ async def _execute_light_chat(
     )
     if extra:
         system_extra = f"{system_extra}\n人设：{extra}"
+    summary_text = ""
+    if history_pack is not None:
+        summary_text = str(getattr(history_pack, "summary_text", "") or "").strip()
+    if summary_text:
+        system_extra = (
+            f"{system_extra}\n较早会话摘要（仅供指代，不是本轮行情）：\n{summary_text}"
+        )
     if history_pack is not None and getattr(history_pack, "focus_hint", ""):
         system_extra = (
             f"{system_extra}\n当前会话焦点：{history_pack.focus_hint}。"
             "省略主语或「这只/刚才那只/现在适合买吗」默认仍指该标的；"
             "猜不准就反问确认，不替用户下买卖结论。"
-            "历史里的旧行情不得压过本轮工具新鲜数。"
         )
+    if summary_text or (
+        history_pack is not None and getattr(history_pack, "focus_hint", "")
+    ):
+        system_extra = f"{system_extra}\n历史与摘要里的旧行情不得压过本轮工具新鲜数。"
     context = {
         "user_id": int(user_id),
         "bot_id": int(bot_id),

@@ -31,6 +31,7 @@ from .mybot_history import (
     assemble_history_pack,
     history_pack_enabled,
     merge_history_pack_audit,
+    schedule_history_summary_refresh,
 )
 from .mybot_local import execute_local_turn
 from .mybot_route import (
@@ -598,7 +599,7 @@ def _finish_run(
 ) -> None:
     with get_conn() as conn:
         row = conn.execute(
-            "SELECT user_id FROM mybot_run WHERE id = ?",
+            "SELECT user_id, bot_id FROM mybot_run WHERE id = ?",
             (int(run_id),),
         ).fetchone()
         conn.execute(
@@ -614,3 +615,13 @@ def _finish_run(
         )
     if status == "succeeded" and answer and row is not None:
         _persist_run_proposal(int(row["user_id"]), int(run_id), answer)
+        try:
+            schedule_history_summary_refresh(
+                user_id=int(row["user_id"]),
+                bot_id=int(row["bot_id"]),
+                after_run_id=int(run_id),
+            )
+        except Exception:  # noqa: BLE001 - 摘要刷新不得挡落库
+            logger.exception(
+                "history summary schedule failed run_id=%s", run_id
+            )
