@@ -1007,13 +1007,14 @@ CREATE TABLE IF NOT EXISTS gold_close_cache (
 
 SCHEMA += """
 CREATE TABLE IF NOT EXISTS mybot (
-    id         INTEGER PRIMARY KEY AUTOINCREMENT,
-    user_id    INTEGER NOT NULL,
-    name       TEXT NOT NULL,
-    persona    TEXT NOT NULL DEFAULT '',
-    enabled    INTEGER NOT NULL DEFAULT 1,
-    created_at TEXT NOT NULL DEFAULT (datetime('now')),
-    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id         INTEGER NOT NULL,
+    name            TEXT NOT NULL,
+    persona         TEXT NOT NULL DEFAULT '',
+    enabled         INTEGER NOT NULL DEFAULT 1,
+    expert_mounted  INTEGER NOT NULL DEFAULT 1,
+    created_at      TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at      TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_mybot_user ON mybot(user_id, id);
 
@@ -1030,6 +1031,24 @@ CREATE TABLE IF NOT EXISTS mybot_run (
 );
 CREATE INDEX IF NOT EXISTS idx_mybot_run_bot ON mybot_run(bot_id, id);
 CREATE INDEX IF NOT EXISTS idx_mybot_run_user ON mybot_run(user_id, id);
+
+CREATE TABLE IF NOT EXISTS expert_call (
+    id               TEXT PRIMARY KEY,
+    user_id          INTEGER NOT NULL,
+    bot_id           INTEGER NOT NULL,
+    session_id       TEXT,
+    idempotency_key  TEXT NOT NULL,
+    request_hash     TEXT NOT NULL,
+    status           TEXT NOT NULL,
+    answer_json      TEXT,
+    error_json       TEXT,
+    billing_json     TEXT,
+    tool_trace_json  TEXT,
+    created_at       TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at       TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (user_id, idempotency_key)
+);
+CREATE INDEX IF NOT EXISTS idx_expert_call_bot ON expert_call(bot_id, id);
 """
 
 from .workflow_signal_schema import signal_ddl

@@ -664,6 +664,9 @@ def _migrate_mysql(conn) -> None:
             "instrument_type": "VARCHAR(16) NULL",
             "governance_flag": "VARCHAR(16) NULL",
         },
+        "mybot": {
+            "expert_mounted": "TINYINT(1) NOT NULL DEFAULT 1",
+        },
     }
     for table, cols in extras.items():
         if not table_columns(conn, table):
@@ -845,6 +848,15 @@ def init_db() -> None:
                     exc_info=True,
                 )
             try:
+                from .expert import ensure_expert_call_schema
+
+                ensure_expert_call_schema(conn)
+            except Exception:
+                logger.warning(
+                    "expert_call schema unavailable; POST /api/v1/expert/calls will fail closed",
+                    exc_info=True,
+                )
+            try:
                 from .points import ensure_user_point_reserved_column
 
                 ensure_user_point_reserved_column(conn)
@@ -894,6 +906,15 @@ def init_db() -> None:
         except Exception:
             logger.warning(
                 "pending_point_charge table unavailable; replay after top-up is skipped",
+                exc_info=True,
+            )
+        try:
+            from .expert import ensure_expert_call_schema
+
+            ensure_expert_call_schema(conn)
+        except Exception:
+            logger.warning(
+                "expert_call schema unavailable; POST /api/v1/expert/calls will fail closed",
                 exc_info=True,
             )
         try:

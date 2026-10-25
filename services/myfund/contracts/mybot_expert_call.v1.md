@@ -1,6 +1,6 @@
 # mybot → myfund 专家调用契约 v1
 
-> 状态：**目标契约（draft）**。本文只定 L1 → L2 调用面，不改运行时、不部署、不改 UI。
+> 状态：**目标契约；v1 runtime slice 已落地**（`POST /api/v1/expert/calls` + mybot 接线）。本文仍是调用面的源。
 > 定调：myfund 是可挂载综合专家，不是 bot 运行时本体。
 > 对照：L5 数据主依赖见 [`services/fin_data/docs/l5-main-dependency-whitelist.md`](../../fin_data/docs/l5-main-dependency-whitelist.md)。计费闸门见 `app/points.py`。积分不足通知规则见 `notify_insufficient_points_run`。
 
@@ -317,6 +317,29 @@ L1 若需要跨轮记忆，自己存；需要专家「知道」的事实，逐�
 - 不把 `/api/chat` 改名为专家 API
 - 不让 L1 直连 `/api/v1/findata` 或 ifund
 - 不合并 SkillPay 订阅账本与站内点账
-- 不在本文实现 `POST /api/v1/expert/calls`
+- 不在本文展开 UI / harness / SkillPay / L1→L3
 
-实现 PR 另开。落地时以本文件为验收清单：身份、闸门、幂等、记忆红线、错误码、L3 硬失败。
+落地时以本文件为验收清单：身份、闸门、幂等、记忆红线、错误码、L3 硬失败。
+
+---
+
+## 11. v1 slice（已实现 / 仍延期）
+
+实现入口：`app/expert.py` 的 `create_expert_call`（HTTP `POST /api/v1/expert/calls` 与 `execute_mybot_run` 共用，无 HTTP 自环）。
+
+| 已落地 | 说明 |
+|---|---|
+| 信封 / 错误码 | 校验、稳定 `code`、`call_id` / `status` / `answer` / `error` / `billing` / 可选 `tool_trace` 摘要 |
+| 幂等 | `user_id` + `idempotency_key`（头或体）；规范化 payload 冲突 → `idempotency_conflict`；终态原样重放，不重入闸门 |
+| 入口闸门 | `ensure_points_for_run(..., surface="expert")`；不足 → `insufficient_points` / 402；L1 不再 ensure/consume |
+| 身份注入 | `context.user_id` 来自 JWT；`bot_id` 为已校验元数据；纠正 mybot 只传 `_user_id` |
+| 挂载开关 | `mybot.expert_mounted`，存量默认 1；未挂载 → `expert_not_mounted`，不落到全量 invest |
+| mybot 接线 | `POST /api/mybots/{id}/messages` 仍 202 + `mybot_run` 轮询；幂等键 `mybot:{bot_id}:{run_id}` |
+
+| 延期 | 说明 |
+|---|---|
+| `answer.cards` 全量技能卡 | v1 已抽出 `ask_user` 到 `cards`；正文仍可嵌 `ask_user` JSON，供现网 L1 `splitAskUser` |
+| `tool_scope` → 工具白名单细映射 | 空数组已禁工具；具名 skill 只做校验，不拆 invest 核 |
+| 异步 `GET` 协议 / 202 长任务 | HTTP 本 slice 同步完成；`GET /api/v1/expert/calls/{call_id}` 只读已落库信封 |
+| AgentHarness / `/api/chat` 产品路径 | 不改 |
+| SkillPay 账本 / L1 直连 L3 / UI | 不改 |

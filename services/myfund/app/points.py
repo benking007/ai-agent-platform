@@ -29,6 +29,7 @@ ESTIMATE_USER_SAMPLE_N = 20
 ESTIMATE_USER_MIN_SAMPLES = 3
 SURFACE_POINT_FLOOR = {
     "chat": 800,
+    "expert": 800,
     "automation": 400,
     "workflow": 400,
     "aux": 20,
@@ -489,6 +490,8 @@ def _surface_ref_clause(
     key = str(surface or "").strip().lower()
     if key == "chat":
         return "ref_id LIKE ?", ("myfund-dx-%",)
+    if key == "expert":
+        return "ref_id LIKE ?", ("exp_%",)
     if key in {"automation", "workflow"}:
         numeric = (
             "ref_id REGEXP '^[0-9]+$'"
