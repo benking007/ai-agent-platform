@@ -1028,6 +1028,7 @@ CREATE TABLE IF NOT EXISTS mybot_run (
     answer       TEXT,
     error        TEXT,
     proposal_id  INTEGER,
+    progress_json TEXT,
     created_at   TEXT NOT NULL DEFAULT (datetime('now')),
     finished_at  TEXT
 );

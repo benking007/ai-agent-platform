@@ -1171,6 +1171,7 @@ CREATE TABLE IF NOT EXISTS mybot_run (
     answer       MEDIUMTEXT NULL,
     error        TEXT NULL,
     proposal_id  BIGINT NULL,
+    progress_json TEXT NULL,
     created_at   DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     finished_at  DATETIME NULL,
     PRIMARY KEY (id),

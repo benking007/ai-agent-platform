@@ -27,6 +27,12 @@ from .mybot_dispatch import (
     compose_dispatch_brief,
     fallback_dispatch_brief,
 )
+from .mybot_progress import (
+    PHASE_COMPLETE,
+    PHASE_DISPATCH,
+    emit_progress_ack,
+    progress_notes_for_api,
+)
 from .mybot_history import (
     assemble_history_pack,
     history_pack_enabled,
@@ -198,6 +204,7 @@ def _run_dict(
         "proposal_status": status,
         "execution": "expert" if is_expert else "local",
         "delivery": delivery,
+        "progress_notes": progress_notes_for_api(_row_get(row, "progress_json")),
     }
 
 
@@ -567,6 +574,17 @@ async def execute_mybot_run(run_id: int) -> None:
             persona=persona,
             bot_name=bot_name,
         )
+    await emit_progress_ack(
+        run_id=int(run_id),
+        phase=PHASE_DISPATCH,
+        user_text=text,
+        exec_text=exec_text,
+        persona=persona,
+        bot_name=bot_name,
+        bot_id=bot_id,
+        user_id=user_id,
+        system_extra=system_extra,
+    )
     try:
         result = await create_expert_call(
             user_id=user_id,
@@ -587,6 +605,19 @@ async def execute_mybot_run(run_id: int) -> None:
         logger.exception("mybot run failed run_id=%s", run_id)
         _finish_run(run_id, status="failed", error=str(exc))
         return
+    envelope_status = str((result.envelope or {}).get("status") or "")
+    if envelope_status in {"succeeded", "partial"}:
+        await emit_progress_ack(
+            run_id=int(run_id),
+            phase=PHASE_COMPLETE,
+            user_text=text,
+            exec_text=exec_text,
+            persona=persona,
+            bot_name=bot_name,
+            bot_id=bot_id,
+            user_id=user_id,
+            system_extra=system_extra,
+        )
     _finish_from_expert(run_id, result.envelope)
 
 
