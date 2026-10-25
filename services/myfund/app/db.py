@@ -667,6 +667,9 @@ def _migrate_mysql(conn) -> None:
         "mybot": {
             "expert_mounted": "TINYINT(1) NOT NULL DEFAULT 1",
         },
+        "mybot_run": {
+            "proposal_id": "BIGINT NULL",
+        },
     }
     for table, cols in extras.items():
         if not table_columns(conn, table):
@@ -892,6 +895,7 @@ def init_db() -> None:
         _migrate_user_columns(conn)
         _migrate_model_columns(conn)
         conn.executescript(SCHEMA)
+        _ensure_mybot_run_proposal_column(conn)
         _migrate_security_profile_columns(conn)
         _ensure_user_memory_table(conn)
         ensure_chat_job_table(conn, _force=True)
@@ -1207,6 +1211,16 @@ def _rebuild_automation_task_if_type_stale(conn: sqlite3.Connection) -> None:
         "ON automation_task(strategy_id, strategy_revision_id)"
     )
     conn.execute("PRAGMA foreign_keys = ON")
+
+
+def _ensure_mybot_run_proposal_column(conn) -> None:
+    """旧库 mybot_run 补 proposal_id，把对话提案挂到已落库的 automation_task。"""
+    if _is_mysql_conn(conn):
+        _mysql_add_column_if_missing(conn, "mybot_run", "proposal_id", "BIGINT NULL")
+        return
+    cols = table_columns(conn, "mybot_run")
+    if cols and "proposal_id" not in cols:
+        conn.execute("ALTER TABLE mybot_run ADD COLUMN proposal_id INTEGER")
 
 
 def ensure_automation_run_warning_column(conn) -> bool:

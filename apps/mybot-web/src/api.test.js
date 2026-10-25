@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { authApi } from './api.js';
+import { authApi, automationsApi } from './api.js';
 
 function jsonResponse(body, status = 200) {
   return new Response(JSON.stringify(body), {
@@ -86,6 +86,31 @@ test('captcha, loginCode and loginCodeVerify hit the auth endpoints', async () =
       email: 'ben@example.com',
       code: '12345678',
     });
+  } finally {
+    mock.restore();
+  }
+});
+
+test('proposal confirm hits automations create then approve', async () => {
+  const mock = withFetch((url) => {
+    if (url === '/api/automations') return jsonResponse({ id: 44, status: 'pending_approval' }, 201);
+    if (url === '/api/automations/44/approve') return jsonResponse({ id: 44, status: 'building' });
+    if (url === '/api/automations/44/reject') return jsonResponse({ id: 44, status: 'rejected' });
+    return jsonResponse({ detail: 'unexpected' }, 500);
+  });
+  try {
+    const created = await automationsApi.create({ name: '茅台提醒', status: 'pending_approval' });
+    assert.equal(created.id, 44);
+    assert.equal(mock.calls[0].url, '/api/automations');
+    assert.equal(mock.calls[0].options.method, 'POST');
+
+    const approved = await automationsApi.approve(44);
+    assert.equal(approved.status, 'building');
+    assert.equal(mock.calls[1].url, '/api/automations/44/approve');
+
+    const rejected = await automationsApi.reject(44);
+    assert.equal(rejected.status, 'rejected');
+    assert.equal(mock.calls[2].url, '/api/automations/44/reject');
   } finally {
     mock.restore();
   }

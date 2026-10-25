@@ -1,7 +1,36 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { applyPendingChoice, threadItems } from './thread.js';
+import {
+  applyPendingChoice,
+  extractProposal,
+  lastOpenProposal,
+  proposalCreatePayload,
+  proposalReply,
+  splitAskUser,
+  splitStructured,
+  threadItems,
+} from './thread.js';
+
+const PROPOSAL = {
+  name: '贵州茅台跌破1300提醒',
+  task_type: 'W3_CONDITION',
+  schedule_type: 'daily',
+  schedule_value: '15:10',
+  description: '收盘价跌破 1300 时提醒',
+  symbols: ['600519'],
+  timezone: 'Asia/Shanghai',
+};
+
+const PROPOSAL_ANSWER = [
+  '可以按这个盯盘规则跑。',
+  '',
+  '请回复确认后开始运行。',
+  '',
+  '```json',
+  JSON.stringify({ proposal: PROPOSAL }),
+  '```',
+].join('\n');
 
 test('a running turn is only the user line and 正在思考', () => {
   const items = threadItems([
@@ -37,7 +66,7 @@ test('a finished turn is a normal bot bubble', () => {
   ]);
   assert.deepEqual(items, [
     { role: 'user', text: '今天有公告吗' },
-    { role: 'bot', text: '盘前没有新公告。', ask: null },
+    { role: 'bot', text: '盘前没有新公告。', ask: null, proposal: null },
   ]);
 });
 
@@ -83,4 +112,74 @@ test('applyPendingChoice marks the open ask with the chosen reply', () => {
   assert.equal(next[1].askAnswered, true);
   assert.equal(next[1].askChoice, '跌破');
   assert.equal(pending[1].askAnswered, false);
+});
+
+test('proposal json leaves the bubble and becomes an approval card', () => {
+  const pending = threadItems([
+    { status: 'succeeded', user_message: '帮我盯着贵州茅台，跌破1300提醒我', answer: PROPOSAL_ANSWER },
+  ]);
+  assert.equal(pending[1].text.includes('proposal'), false);
+  assert.equal(pending[1].text.includes('```'), false);
+  assert.equal(pending[1].text.includes('可以按这个盯盘规则跑'), true);
+  assert.equal(pending[1].proposalAnswered, false);
+  assert.deepEqual(pending[1].proposal, {
+    id: null,
+    name: '贵州茅台跌破1300提醒',
+    task_type: 'W3_CONDITION',
+    schedule_type: 'daily',
+    schedule_value: '15:10',
+    description: '收盘价跌破 1300 时提醒',
+    symbols: ['600519'],
+    timezone: 'Asia/Shanghai',
+    status: 'pending_approval',
+  });
+  assert.equal(lastOpenProposal(pending), pending[1]);
+});
+
+test('structured proposal fields on the run win over the leftover json', () => {
+  const split = splitStructured(PROPOSAL_ANSWER, {
+    proposal_id: 88,
+    proposal_status: 'pending_approval',
+    proposal: { ...PROPOSAL, id: 88 },
+  });
+  assert.equal(split.proposal.id, 88);
+  assert.equal(split.text.includes('proposal'), false);
+  assert.equal(extractProposal('前文 {"proposal": {broken'), null);
+});
+
+test('confirming 确认 marks the open proposal without treating other replies as approval', () => {
+  const pending = threadItems([
+    { status: 'succeeded', user_message: '帮我盯着贵州茅台，跌破1300提醒我', answer: PROPOSAL_ANSWER },
+  ]);
+  const next = applyPendingChoice(pending, '确认');
+  assert.equal(next[1].proposalAnswered, true);
+  assert.equal(next[1].proposalChoice, '确认');
+
+  const later = threadItems([
+    { status: 'succeeded', user_message: '帮我盯着贵州茅台，跌破1300提醒我', answer: PROPOSAL_ANSWER },
+    { status: 'succeeded', user_message: '再看看持仓', answer: '持仓 0 条。' },
+  ]);
+  assert.equal(later[1].proposalAnswered, false);
+  assert.equal(proposalReply('取消'), 'cancel');
+  assert.equal(proposalReply('再看看持仓'), '');
+});
+
+test('proposal create payload is the pending_approval automation body', () => {
+  const body = proposalCreatePayload(extractProposal(PROPOSAL_ANSWER));
+  assert.equal(body.status, 'pending_approval');
+  assert.equal(body.enabled, false);
+  assert.equal(body.task_type, 'W3_CONDITION');
+  assert.deepEqual(body.symbols, ['600519']);
+  assert.equal(body.proposal.name, '贵州茅台跌破1300提醒');
+});
+
+test('splitAskUser still drops leftover fences around the json', () => {
+  const split = splitAskUser([
+    '先确认方向。',
+    '```json',
+    '{"ask_user":{"question":"往哪个方向提醒？","choices":["跌破"]}}',
+    '```',
+  ].join('\n'));
+  assert.equal(split.text.includes('```'), false);
+  assert.equal(split.ask.question, '往哪个方向提醒？');
 });

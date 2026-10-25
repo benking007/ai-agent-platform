@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 
 from .auth import get_current_user
 from .background_tasks import spawn_background_task
+from .chat_proposal import persist_proposal_from_answer, _proposal_view
 from .db import get_conn, table_columns
 from .expert import ExpertCallError, create_expert_call
 from .mybot_local import execute_local_turn
@@ -66,7 +67,41 @@ def _bot_dict(row) -> dict:
     }
 
 
-def _run_dict(row) -> dict:
+def _row_get(row, key, default=None):
+    try:
+        value = row[key]
+    except (KeyError, IndexError, TypeError):
+        return default
+    return default if value is None else value
+
+
+def _optional_int(value):
+    if value in (None, ""):
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _proposal_preview(task: dict | None) -> dict | None:
+    if not task:
+        return None
+    view = _proposal_view(task)
+    view["id"] = task.get("id")
+    view["status"] = task.get("status") or "pending_approval"
+    if task.get("name") and not view.get("name"):
+        view["name"] = task["name"]
+    return view
+
+
+def _run_dict(row, task: dict | None = None) -> dict:
+    proposal_id = _optional_int(_row_get(row, "proposal_id"))
+    proposal = _proposal_preview(task) if task else None
+    status = None
+    if task:
+        proposal_id = _optional_int(task.get("id")) or proposal_id
+        status = task.get("status") or "pending_approval"
     return {
         "id": int(row["id"]),
         "bot_id": int(row["bot_id"]),
@@ -76,6 +111,9 @@ def _run_dict(row) -> dict:
         "error": row["error"] or "",
         "created_at": row["created_at"],
         "finished_at": row["finished_at"],
+        "proposal_id": proposal_id,
+        "proposal": proposal,
+        "proposal_status": status,
     }
 
 
@@ -140,6 +178,47 @@ def get_bot(bot_id: int, user: dict = Depends(get_current_user)):
     return _bot_dict(row)
 
 
+def _store_run_proposal_id(run_id: int, proposal_id: int) -> None:
+    with get_conn() as conn:
+        if "proposal_id" not in table_columns(conn, "mybot_run"):
+            return
+        conn.execute(
+            "UPDATE mybot_run SET proposal_id = ? WHERE id = ?",
+            (int(proposal_id), int(run_id)),
+        )
+
+
+def _persist_run_proposal(user_id: int, run_id: int, answer: str, existing_id=None):
+    proposal_id = _optional_int(existing_id)
+    if proposal_id:
+        return proposal_id
+    if not str(answer or "").strip():
+        return None
+    try:
+        persisted = persist_proposal_from_answer(int(user_id), answer)
+    except Exception:  # noqa: BLE001 - 提案落库失败不影响对话正文
+        logger.exception("mybot persist proposal failed run_id=%s", run_id)
+        return None
+    if not persisted or persisted.get("id") is None:
+        return None
+    proposal_id = int(persisted["id"])
+    _store_run_proposal_id(run_id, proposal_id)
+    return proposal_id
+
+
+def _tasks_by_id(conn, user_id: int, ids: list[int]) -> dict[int, dict]:
+    if not ids:
+        return {}
+    from .automation import _row_to_dict
+
+    placeholders = ",".join("?" for _ in ids)
+    rows = conn.execute(
+        f"SELECT * FROM automation_task WHERE user_id = ? AND id IN ({placeholders})",
+        (int(user_id), *[int(item) for item in ids]),
+    ).fetchall()
+    return {int(row["id"]): _row_to_dict(row) for row in rows}
+
+
 @router.get("/{bot_id}/runs")
 def list_runs(bot_id: int, user: dict = Depends(get_current_user)):
     uid = _user_id(user)
@@ -149,7 +228,26 @@ def list_runs(bot_id: int, user: dict = Depends(get_current_user)):
             "SELECT * FROM mybot_run WHERE bot_id = ? AND user_id = ? ORDER BY id",
             (int(bot_id), uid),
         ).fetchall()
-    return {"runs": [_run_dict(row) for row in rows]}
+    bound: list[tuple] = []
+    pending_ids: list[int] = []
+    for row in rows:
+        proposal_id = _persist_run_proposal(
+            uid,
+            int(row["id"]),
+            row["answer"] or "",
+            _row_get(row, "proposal_id"),
+        )
+        bound.append((row, proposal_id))
+        if proposal_id:
+            pending_ids.append(proposal_id)
+    with get_conn() as conn:
+        tasks = _tasks_by_id(conn, uid, pending_ids)
+    return {
+        "runs": [
+            _run_dict(row, tasks.get(proposal_id) if proposal_id else None)
+            for row, proposal_id in bound
+        ]
+    }
 
 
 @router.post("/{bot_id}/messages", status_code=202)
@@ -278,6 +376,10 @@ def _finish_run(
     error: str = "",
 ) -> None:
     with get_conn() as conn:
+        row = conn.execute(
+            "SELECT user_id FROM mybot_run WHERE id = ?",
+            (int(run_id),),
+        ).fetchone()
         conn.execute(
             "UPDATE mybot_run SET status = ?, answer = ?, error = ?, "
             "finished_at = CURRENT_TIMESTAMP "
@@ -289,3 +391,5 @@ def _finish_run(
                 int(run_id),
             ),
         )
+    if status == "succeeded" and answer and row is not None:
+        _persist_run_proposal(int(row["user_id"]), int(run_id), answer)

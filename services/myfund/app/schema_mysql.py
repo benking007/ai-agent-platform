@@ -1169,6 +1169,7 @@ CREATE TABLE IF NOT EXISTS mybot_run (
     user_message TEXT NOT NULL,
     answer       MEDIUMTEXT NULL,
     error        TEXT NULL,
+    proposal_id  BIGINT NULL,
     created_at   DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     finished_at  DATETIME NULL,
     PRIMARY KEY (id),
