@@ -70,6 +70,7 @@ export const mybotsApi = {
 
 /** 对话提案确认走 myfund 自动化任务：创建 pending_approval，再 approve / reject。 */
 export const automationsApi = {
+  list: () => request('/api/automations'),
   create: (body) => request('/api/automations', { method: 'POST', body }),
   approve: (id) => request(`/api/automations/${encodeURIComponent(id)}/approve`, {
     method: 'POST',

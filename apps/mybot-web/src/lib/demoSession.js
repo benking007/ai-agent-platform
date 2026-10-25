@@ -64,6 +64,7 @@ export function installDemoSession() {
   };
 
   const original = window.fetch.bind(window);
+  let demoTask = null;
   window.fetch = async (url, options = {}) => {
     const path = String(url);
     const method = String(options.method || 'GET').toUpperCase();
@@ -99,14 +100,20 @@ export function installDemoSession() {
       });
       return jsonResponse({ ok: true });
     }
+    if (path === '/api/automations' && method === 'GET') {
+      return jsonResponse(demoTask ? [demoTask] : []);
+    }
     if (path === '/api/automations' && method === 'POST') {
-      return jsonResponse({ id: 44, status: 'pending_approval' }, 201);
+      demoTask = { id: 44, status: 'pending_approval', rejected_reason: '' };
+      return jsonResponse(demoTask, 201);
     }
     if (path === '/api/automations/44/approve' && method === 'POST') {
-      return jsonResponse({ id: 44, status: 'building' });
+      demoTask = { id: 44, status: 'building', rejected_reason: '' };
+      return jsonResponse(demoTask);
     }
     if (path === '/api/automations/44/reject' && method === 'POST') {
-      return jsonResponse({ id: 44, status: 'rejected' });
+      demoTask = { id: 44, status: 'rejected', rejected_reason: '' };
+      return jsonResponse(demoTask);
     }
     return original(url, options);
   };

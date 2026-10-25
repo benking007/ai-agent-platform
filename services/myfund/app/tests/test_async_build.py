@@ -358,6 +358,103 @@ class AsyncBuildApiTests(unittest.TestCase):
         self.assertEqual(found["prompt"], "second valid")
         self.assertEqual(generated, [])
 
+    def test_run_build_regenerates_up_to_three_attempts(self):
+        from app.automation_creator import fallback_task_draft
+        from app.build_service import PLAN_LINT_GENERATE_ATTEMPTS
+
+        created = self._create_building(
+            name="第三次质量重生成",
+            description="跟踪茅台盈利变化",
+        )
+        invalid = fallback_task_draft(
+            {
+                "description": "跟踪茅台盈利变化",
+                "task_type": "W6_SCHEDULED_REPORT",
+                "symbols": ["600519"],
+                "schedule_type": "daily",
+                "schedule_value": "08:30",
+            }
+        )
+        invalid["dimensions"]["required"] = [
+            {
+                "question": "关于『跟踪茅台盈利变化』，当前证据支持的核心结论是什么？",
+                "source": "inferred",
+                "confidence": 0.7,
+            }
+        ]
+        valid = json.loads(json.dumps(invalid, ensure_ascii=False))
+        valid["dimensions"]["required"] = [
+            {
+                "question": "最新盈利预测及其变动依据是什么？",
+                "source": "inferred",
+                "confidence": 0.8,
+            }
+        ]
+        generated = [
+            {"prompt": "first invalid", "task_draft": invalid},
+            {"prompt": "second invalid", "task_draft": invalid},
+            {"prompt": "third valid", "task_draft": valid},
+        ]
+
+        def fake_gen(_task, **_kwargs):
+            return generated.pop(0)
+
+        with patch(
+            "app.build_service._load_planner",
+            return_value=(fake_gen, lambda _task: {"planned": True}),
+        ):
+            run_build(created["id"])
+
+        found = self.client.get(
+            f"/api/automations/{created['id']}", headers=self.headers
+        ).json()
+        self.assertEqual(found["status"], "active")
+        self.assertEqual(found["prompt"], "third valid")
+        self.assertEqual(generated, [])
+        self.assertEqual(PLAN_LINT_GENERATE_ATTEMPTS, 3)
+
+    def test_run_build_uses_local_fallback_after_last_lint_failure(self):
+        from app.automation_creator import fallback_task_draft
+
+        created = self._create_building(
+            name="本地模板兜底",
+            description="跟踪茅台盈利变化",
+        )
+        invalid = fallback_task_draft(
+            {
+                "description": "跟踪茅台盈利变化",
+                "task_type": "W6_SCHEDULED_REPORT",
+                "symbols": ["600519"],
+                "schedule_type": "daily",
+                "schedule_value": "08:30",
+            }
+        )
+        invalid["dimensions"]["required"] = [
+            {
+                "question": "关于『跟踪茅台盈利变化』，当前证据支持的核心结论是什么？",
+                "source": "inferred",
+                "confidence": 0.7,
+            }
+        ]
+        generate_calls = []
+
+        def fake_gen(_task, **_kwargs):
+            generate_calls.append(1)
+            return {"prompt": "still invalid", "task_draft": invalid}
+
+        with patch(
+            "app.build_service._load_planner",
+            return_value=(fake_gen, lambda _task: {"planned": True}),
+        ):
+            run_build(created["id"])
+
+        found = self.client.get(
+            f"/api/automations/{created['id']}", headers=self.headers
+        ).json()
+        self.assertEqual(found["status"], "active")
+        self.assertEqual(len(generate_calls), 3)
+        self.assertNotEqual(found["prompt"], "still invalid")
+
     def test_run_build_blocking_unresolved_fails_with_visible_reason(self):
         from app.automation_creator import fallback_task_draft
 
@@ -390,10 +487,24 @@ class AsyncBuildApiTests(unittest.TestCase):
             plan_calls.append(1)
             return {"planned": True}
 
+        def fake_fallback(task):
+            return (
+                "invalid",
+                draft,
+                {**task, "prompt": "invalid", "creator_task_draft": draft},
+                None,
+            )
+
         with patch(
             "app.build_service._load_planner",
             return_value=(fake_gen, fake_plan),
-        ):
+        ), patch(
+            "app.build_service._local_fallback_bundle",
+            side_effect=fake_fallback,
+        ), patch(
+            "app.notify.send_notification",
+            return_value={"ok": True, "sent": []},
+        ) as mock_send:
             run_build(created["id"])
 
         found = next(
@@ -404,8 +515,12 @@ class AsyncBuildApiTests(unittest.TestCase):
         self.assertEqual(found["status"], "failed")
         self.assertIn("任务契约质量检查失败", found["rejected_reason"])
         self.assertIn("blocking", found["rejected_reason"])
-        self.assertEqual(len(generate_calls), 2)
+        self.assertEqual(len(generate_calls), 3)
         self.assertEqual(plan_calls, [])
+        mock_send.assert_called()
+        self.assertEqual(mock_send.call_args[0][1], "run_failed")
+        self.assertIn("【失败】", mock_send.call_args[0][2]["title"])
+        self.assertIn("任务创建失败", mock_send.call_args[0][2]["body"])
 
     def test_run_build_generate_error_marks_failed(self):
         created = self._create_building(name="构建失败")

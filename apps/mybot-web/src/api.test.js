@@ -92,8 +92,20 @@ test('captcha, loginCode and loginCodeVerify hit the auth endpoints', async () =
 });
 
 test('proposal confirm hits automations create then approve', async () => {
-  const mock = withFetch((url) => {
-    if (url === '/api/automations') return jsonResponse({ id: 44, status: 'pending_approval' }, 201);
+  const mock = withFetch((url, options = {}) => {
+    const method = String(options.method || 'GET').toUpperCase();
+    if (url === '/api/automations' && method === 'POST') {
+      return jsonResponse({ id: 44, status: 'pending_approval' }, 201);
+    }
+    if (url === '/api/automations' && method === 'GET') {
+      return jsonResponse([
+        {
+          id: 44,
+          status: 'failed',
+          rejected_reason: '任务契约质量检查失败：required_dimensions: 必答问题须与目标相关且可验证',
+        },
+      ]);
+    }
     if (url === '/api/automations/44/approve') return jsonResponse({ id: 44, status: 'building' });
     if (url === '/api/automations/44/reject') return jsonResponse({ id: 44, status: 'rejected' });
     return jsonResponse({ detail: 'unexpected' }, 500);
@@ -108,9 +120,14 @@ test('proposal confirm hits automations create then approve', async () => {
     assert.equal(approved.status, 'building');
     assert.equal(mock.calls[1].url, '/api/automations/44/approve');
 
+    const listed = await automationsApi.list();
+    assert.equal(listed[0].status, 'failed');
+    assert.match(listed[0].rejected_reason, /任务契约质量检查失败/);
+    assert.equal(mock.calls[2].url, '/api/automations');
+
     const rejected = await automationsApi.reject(44);
     assert.equal(rejected.status, 'rejected');
-    assert.equal(mock.calls[2].url, '/api/automations/44/reject');
+    assert.equal(mock.calls[3].url, '/api/automations/44/reject');
   } finally {
     mock.restore();
   }
