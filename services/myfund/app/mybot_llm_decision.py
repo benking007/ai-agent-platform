@@ -2,7 +2,7 @@
 """P2b 灰区 LLM DecisionBackend：结构化分类，只写审计，不改 live dest。
 
 仅当 L1 embed 低置信 / 空弱索引 / 与 keyword dest 分歧时调用。
-超时 ~2s fail-closed 到 keyword 路径。词表只作 prompt hint。
+超时默认 6s（``MYBOT_LLM_SHADOW_TIMEOUT_SEC`` 可覆盖）fail-closed 到 keyword 路径。词表只作 prompt hint。
 ``MYBOT_LLM_SHADOW=off|shadow``（默认 shadow；``on`` 亦当 shadow）。
 **不改** ``MYBOT_DECISION_ROUTING`` 语义；即使 flag=on 也不得切 live。
 
@@ -26,7 +26,7 @@ from .route_question_bank import ROUTE_OPTIONS
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_TIMEOUT_SEC = 2.0
+DEFAULT_TIMEOUT_SEC = 6.0
 # 跳过 LLM 必须同时满足：分够高、索引够厚、且与 live keyword dest 一致。
 # Tokyo 现网 ~18 条 < 32，会落灰区（更多 LLM），避免薄索引假高置信。
 DEFAULT_SKIP_MIN_SCORE = 0.72
