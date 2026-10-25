@@ -430,7 +430,7 @@ MYBOT_LOCAL_ROUTING = _env_bool("MYFUND_MYBOT_LOCAL_ROUTING", True)
 # P2b 灰区 LLM shadow（默认 shadow：只写 answers_json.llm_shadow，不改 live；
 # on 亦当 shadow。不改 MYBOT_DECISION_ROUTING 语义。Tokyo 薄索引 <32 条会走 LLM。）
 # MYBOT_LLM_SHADOW=shadow
-# MYBOT_LLM_SHADOW_TIMEOUT_SEC=2
+# MYBOT_LLM_SHADOW_TIMEOUT_SEC=6
 # MYBOT_LLM_SKIP_MIN_SCORE=0.72
 # MYBOT_LLM_SKIP_MIN_INDEX=32
 
