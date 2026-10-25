@@ -88,6 +88,57 @@ test('local answers do not invent a delivery pill', () => {
   assert.equal(normalizeDelivery({ direction: 'to', agent: {} }), null);
 });
 
+test('in-flight expert run can show a dispatch progress bubble before 正在思考', () => {
+  const delivery = {
+    direction: 'to',
+    selected: true,
+    call_id: 'exp_note',
+    agent: EXPERT_AGENT,
+  };
+  const items = threadItems([
+    {
+      status: 'running',
+      user_message: '帮我写一份茅台深度研报',
+      answer: '',
+      delivery,
+      progress_notes: [
+        { phase: 'dispatch', text: '分析任务已经交给麦复AI专家，好了会回到这。' },
+      ],
+    },
+  ]);
+  assert.equal(items[0].role, 'user');
+  assert.equal(items[1].role, 'delivery');
+  assert.equal(items[2].role, 'bot');
+  assert.equal(items[2].text, '分析任务已经交给麦复AI专家，好了会回到这。');
+  assert.equal(items[2].reader, null);
+  assert.equal(items[3].role, 'status');
+  assert.equal(items[3].text, '正在思考');
+});
+
+test('completed expert run keeps progress bubbles next to the report card', () => {
+  const items = threadItems([
+    {
+      status: 'succeeded',
+      user_message: '帮我写一份茅台深度研报',
+      answer: '这是一份深度研报摘要。',
+      delivery: {
+        direction: 'from',
+        selected: false,
+        call_id: 'exp_done',
+        agent: EXPERT_AGENT,
+      },
+      progress_notes: [
+        { phase: 'dispatch', text: '已经发给麦复AI专家了。' },
+        { phase: 'complete', text: '麦复AI专家写完了，结果在下面。' },
+      ],
+    },
+  ]);
+  assert.deepEqual(items.map((item) => item.role), ['user', 'delivery', 'bot', 'bot', 'bot']);
+  assert.equal(items[2].text, '已经发给麦复AI专家了。');
+  assert.equal(items[3].text, '麦复AI专家写完了，结果在下面。');
+  assert.equal(items[4].text, '这是一份深度研报摘要。');
+});
+
 test('in-flight expert run shows selected 已发消息给 before 正在思考', () => {
   const delivery = {
     direction: 'to',

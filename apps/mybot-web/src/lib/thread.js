@@ -351,34 +351,62 @@ function withDelivery(items, delivery) {
   return next;
 }
 
+function progressNotes(run) {
+  const raw = Array.isArray(run?.progress_notes) ? run.progress_notes : [];
+  return raw
+    .filter((item) => item && typeof item === 'object' && String(item.text || '').trim())
+    .map((item) => ({
+      phase: String(item.phase || ''),
+      text: String(item.text).trim(),
+    }));
+}
+
+function progressBubble(note) {
+  return {
+    role: 'bot',
+    text: note.text,
+    ask: null,
+    proposal: null,
+    reader: null,
+  };
+}
+
 export function itemsForRun(run) {
   const user = { role: 'user', text: String(run?.user_message || '') };
   const delivery = normalizeDelivery(run?.delivery);
   const status = String(run?.status || '');
+  const notes = progressNotes(run);
+  const dispatch = notes.find((item) => item.phase === 'dispatch');
+  const complete = notes.find((item) => item.phase === 'complete');
+  const items = [user];
+  if (dispatch) items.push(progressBubble(dispatch));
   if (status === 'running' || status === 'queued') {
-    return withDelivery([user, { role: 'status', text: '正在思考' }], delivery);
+    items.push({ role: 'status', text: '正在思考' });
+    return withDelivery(items, delivery);
   }
+  if (complete) items.push(progressBubble(complete));
   const answer = String(run?.answer || '').trim();
   if (answer || (Array.isArray(run?.cards) && run.cards.length)) {
     const split = splitStructured(answer, run);
-    return withDelivery([user, {
+    items.push({
       role: 'bot',
       text: split.text,
       ask: split.ask,
       proposal: split.proposal,
       reader: split.reader,
-    }], delivery);
+    });
+    return withDelivery(items, delivery);
   }
   if (status === 'failed') {
-    return withDelivery([user, {
+    items.push({
       role: 'bot',
       text: String(run?.error || '这次没有完成。'),
       ask: null,
       proposal: null,
       reader: null,
-    }], delivery);
+    });
   }
-  return withDelivery([user], delivery);
+  return withDelivery(items, delivery);
 }
 
 function markBlock(item, laterUser, laterUserText) {

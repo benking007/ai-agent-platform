@@ -448,6 +448,11 @@ MYBOT_LOCAL_ROUTING = _env_bool("MYFUND_MYBOT_LOCAL_ROUTING", True)
 # MYBOT_HISTORY_PACK=1
 # MYBOT_HISTORY_SUMMARY=1
 # MYBOT_HISTORY_SUMMARY_LLM=1
+# Jev UX：ExpertCall / peer 派发与交付时发短进度气泡（LLM 按 bot 人设润色）。
+# 默认开（便宜且失败降级模板，不挡 create/delivery）。0/false/off 关闭。
+# 不改 DECISION_ROUTING / CUTOVER / compose_dispatch_brief / HistoryPack。
+# MYBOT_PROGRESS_ACK=1
+# MYBOT_PROGRESS_ACK_TIMEOUT_SEC=2.5
 
 # SearXNG 聚合搜索（web_search 主路径；失败回退 DuckDuckGo lite）
 SEARXNG_URL = os.getenv("SEARXNG_URL", "http://127.0.0.1:18080").rstrip("/")
