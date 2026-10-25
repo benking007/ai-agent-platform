@@ -427,6 +427,12 @@ MYBOT_LOCAL_ROUTING = _env_bool("MYFUND_MYBOT_LOCAL_ROUTING", True)
 # MYBOT_EMBED_ENCODER=hashed_char_ngram_v1
 # MYBOT_EMBED_TOP_K=5
 # MYBOT_EMBED_INDEX_SOURCES=route_example,question_bank
+# P2b 灰区 LLM shadow（默认 shadow：只写 answers_json.llm_shadow，不改 live；
+# on 亦当 shadow。不改 MYBOT_DECISION_ROUTING 语义。Tokyo 薄索引 <32 条会走 LLM。）
+# MYBOT_LLM_SHADOW=shadow
+# MYBOT_LLM_SHADOW_TIMEOUT_SEC=2
+# MYBOT_LLM_SKIP_MIN_SCORE=0.72
+# MYBOT_LLM_SKIP_MIN_INDEX=32
 
 # SearXNG 聚合搜索（web_search 主路径；失败回退 DuckDuckGo lite）
 SEARXNG_URL = os.getenv("SEARXNG_URL", "http://127.0.0.1:18080").rstrip("/")

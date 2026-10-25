@@ -172,6 +172,9 @@ class EmbedShadowAuditTests(unittest.TestCase):
 
     def setUp(self):
         reset_embed_index()
+        self._llm_off = patch.dict("os.environ", {"MYBOT_LLM_SHADOW": "off"})
+        self._llm_off.start()
+        self.addCleanup(self._llm_off.stop)
 
     def tearDown(self):
         reset_embed_index()
@@ -330,6 +333,9 @@ class ExecuteMybotRunEmbedShadowTests(unittest.IsolatedAsyncioTestCase):
 
     def setUp(self):
         reset_embed_index()
+        self._llm_off = patch.dict("os.environ", {"MYBOT_LLM_SHADOW": "off"})
+        self._llm_off.start()
+        self.addCleanup(self._llm_off.stop)
 
     def tearDown(self):
         reset_embed_index()

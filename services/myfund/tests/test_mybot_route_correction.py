@@ -183,6 +183,11 @@ class ExecuteCorrectionTests(unittest.IsolatedAsyncioTestCase):
     def setUpClass(cls):
         init_db()
 
+    def setUp(self):
+        self._llm_off = patch.dict("os.environ", {"MYBOT_LLM_SHADOW": "off"})
+        self._llm_off.start()
+        self.addCleanup(self._llm_off.stop)
+
     async def test_upgrade_nl_routes_expert_and_writes_sample(self):
         prior_text = "600519 现在多少钱"
         prior_id, bot_id, user_id = _seed_run(prior_text)

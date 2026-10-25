@@ -10,7 +10,10 @@
 默认与文档保持 shadow/off，不要在本 PR 把 Tokyo / 生产改成 on。
 
 P2a：决策审计写入时并行 embedding shadow（见 ``mybot_embed``），只往
-``answers_json.embed_shadow`` 双写建议，不改 live dest。P2b/P2c 不在本模块。
+``answers_json.embed_shadow`` 双写建议，不改 live dest。
+P2b：灰区再挂 LLM DecisionBackend（见 ``mybot_llm_decision``），只往
+``answers_json.llm_shadow`` 写建议；live dest 仍由 KeywordStub /
+``classify_mybot_intent`` 决定。P2c 校准切流不在本模块。
 """
 from __future__ import annotations
 
@@ -255,7 +258,11 @@ class TemperatureScaledBackend:
 
 
 def get_decision_backend() -> DecisionBackend:
-    """默认关键词 stub；若有激活的 temperature release 则包一层温度缩放。"""
+    """默认关键词 stub；若有激活的 temperature release 则包一层温度缩放。
+
+    P2b 的 ``LlmDecisionBackend`` 只给 ``answers_json.llm_shadow`` 用，
+    不得从这里返回——live dest 仍走 keyword / 已校准 temperature stub。
+    """
     release = None
     try:
         from .mybot_route_calibrate import load_active_route_model_release
@@ -387,12 +394,29 @@ def _persist_decision_audit(
     fallback: bool,
     corrected: bool,
     text: str,
+    keyword_destination: str | None = None,
+    persona: str = "",
+    bot_name: str = "",
+    bot_id: int | None = None,
+    user_id: int | None = None,
 ) -> int | None:
-    """写审计前并入 P2a embed_shadow。embed 失败不得挡 persist。"""
+    """写审计前并入 P2a embed_shadow 与 P2b llm_shadow。影子失败不得挡 persist。"""
     from .mybot_embed import attach_embed_shadow
+    from .mybot_llm_decision import attach_llm_shadow
 
     payload = attach_embed_shadow(
         answers, text, live_destination=live_destination
+    )
+    payload = attach_llm_shadow(
+        payload,
+        text,
+        live_destination=live_destination,
+        keyword_destination=keyword_destination or live_destination,
+        persona=persona,
+        bot_name=bot_name,
+        bot_id=bot_id,
+        user_id=user_id,
+        run_id=run_id,
     )
     return persist_route_decision(
         run_id=run_id,
@@ -492,6 +516,13 @@ def maybe_record_shadow_decision(
     """
     mode = decision_routing_mode()
     keyword_dest = live_destination
+    audit_ctx = {
+        "keyword_destination": keyword_dest,
+        "persona": persona,
+        "bot_name": bot_name,
+        "bot_id": bot_id,
+        "user_id": user_id,
+    }
     if mode == "off" and not corrected:
         return RoutedLive(destination=keyword_dest, reason="off")
     try:
@@ -508,6 +539,7 @@ def maybe_record_shadow_decision(
                 fallback=False,
                 corrected=True,
                 text=text,
+                **audit_ctx,
             )
             return RoutedLive(destination=keyword_dest, reason="corrected")
         bank = load_online_question_bank()
@@ -543,6 +575,7 @@ def maybe_record_shadow_decision(
                 fallback=True,
                 corrected=False,
                 text=text,
+                **audit_ctx,
             )
             return RoutedLive(
                 destination=keyword_dest, fallback=True, reason="timeout"
@@ -572,6 +605,7 @@ def maybe_record_shadow_decision(
             fallback=bool(chosen.fallback or result.fallback),
             corrected=corrected,
             text=text,
+            **audit_ctx,
         )
         return chosen
     except Exception:  # noqa: BLE001 - 决策失败不得挡用户应答
@@ -588,6 +622,7 @@ def maybe_record_shadow_decision(
                     fallback=True,
                     corrected=False,
                     text=text,
+                    **audit_ctx,
                 )
             except Exception:  # noqa: BLE001 - 回退审计失败仍返回关键词 dest
                 logger.exception("fallback audit failed run_id=%s", run_id)
