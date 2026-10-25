@@ -17,7 +17,7 @@ from app.mybot_decision import (
     decision_routing_mode,
     maybe_record_shadow_decision,
 )
-from app.mybot_route import classify_mybot_intent
+from app.mybot_route import RouteDecision, classify_mybot_intent
 from app.route_question_bank import (
     BANK_ID,
     BANK_VERSION,
@@ -115,6 +115,7 @@ class KeywordStubBackendTests(unittest.TestCase):
     def test_maps_keyword_intents_to_jev_answers(self):
         cases = (
             ("600519 现在多少钱", "local_lookup", "no", 0, False),
+            ("600570", "local_lookup", "no", 0, False),
             ("看仓位", "local_lookup", "no", 0, False),
             ("你好", "local_chat", "no", 1, False),
             ("帮我写一份茅台研报", "expert_research", "yes", 3, False),
@@ -122,6 +123,10 @@ class KeywordStubBackendTests(unittest.TestCase):
             ("帮我选股", "expert_factor", "yes", 2, False),
             ("盯着茅台跌破 1300 提醒我", "expert_watch", "yes", 3, False),
             ("再看一眼", "clarify", "no", 1, True),
+            ("600570 的趋势怎样", "local_chat", "no", 1, False),
+            ("600570 怎么看", "local_chat", "no", 1, False),
+            ("上证怎么看", "local_chat", "no", 1, False),
+            ("创业板指趋势", "local_chat", "no", 1, False),
         )
         for text, route, needs, score, fallback in cases:
             with self.subTest(text=text):
@@ -136,6 +141,25 @@ class KeywordStubBackendTests(unittest.TestCase):
                     1.0,
                     places=3,
                 )
+
+    def test_semi_analysis_shadow_is_not_local_lookup(self):
+        """截图类：代码 + 半分析不得记成查数成功，即使 live 仍误标 quote。"""
+        text = "600570 的趋势怎样"
+        live = classify_mybot_intent(text)
+        self.assertEqual(live.destination, "local")
+        self.assertEqual(live.intent, "chat")
+        result = self._decide(text)
+        self.assertEqual(result.destination, "local_chat")
+        self.assertNotEqual(result.destination, "local_lookup")
+        self.assertEqual(result.answers["needs_expert"]["value"], "no")
+
+        stale_quote = RouteDecision("local", "quote", "bare_symbol", ("600570",), "a")
+        forced = self.backend.decide(
+            DecisionState(text=text, live_decision=stale_quote),
+            self.bank["questions"],
+        )
+        self.assertEqual(forced.destination, "local_chat")
+        self.assertNotEqual(forced.destination, "local_lookup")
 
 
 class DecisionRoutingModeTests(unittest.TestCase):

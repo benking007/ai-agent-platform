@@ -316,6 +316,42 @@ class MybotApiTests(unittest.TestCase):
         self.assertLess(len(run["answer"]), len(report))
         self.assertIn("估值与资金面共振", run["answer"])
 
+    def test_symbol_plus_question_stays_local_light_chat(self):
+        created = self.client.post(
+            "/api/mybots",
+            headers=self.alice,
+            json={"name": "半分析", "persona": "短答"},
+        )
+        self.assertEqual(created.status_code, 201, created.text)
+        bot_id = created.json()["id"]
+        expert = AsyncMock(side_effect=AssertionError("semi-analysis must not create ExpertCall"))
+        quote_tool = AsyncMock(side_effect=AssertionError("must not format quote card"))
+        light = AsyncMock(return_value=AgentResult(answer="趋势还要结合量能，要研报可以说请专家。"))
+        with (
+            patch("app.mybot.create_expert_call", new=expert),
+            patch("app.mybot_local.invoke_tool", new=quote_tool),
+            patch("app.agent_runtime.run_agent", new=light),
+            patch("app.mybot.spawn_background_task", side_effect=_run_spawn),
+        ):
+            sent = self.client.post(
+                f"/api/mybots/{bot_id}/messages",
+                headers=self.alice,
+                json={"text": "600570 的趋势怎样"},
+            )
+        self.assertEqual(sent.status_code, 202, sent.text)
+        expert.assert_not_called()
+        quote_tool.assert_not_called()
+        light.assert_awaited()
+        self.assertEqual(light.await_args.kwargs["max_iter"], 2)
+        with get_conn() as conn:
+            row = conn.execute(
+                "SELECT status, answer FROM mybot_run WHERE id = ?",
+                (sent.json()["run_id"],),
+            ).fetchone()
+        self.assertEqual(row["status"], "succeeded")
+        self.assertIn("量能", row["answer"])
+        self.assertNotIn("行情\n", row["answer"])
+
     def test_flag_off_sends_quote_to_expert(self):
         created = self.client.post(
             "/api/mybots",
