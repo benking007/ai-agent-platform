@@ -79,6 +79,7 @@ def load_recent_turns(
             rows = conn.execute(
                 "SELECT user_message, answer FROM mybot_run "
                 "WHERE bot_id = ? AND user_id = ? AND id < ? "
+                "AND status = 'succeeded' "
                 "ORDER BY id DESC LIMIT ?",
                 (int(bot_id), int(user_id), int(before_run_id), cap),
             ).fetchall()

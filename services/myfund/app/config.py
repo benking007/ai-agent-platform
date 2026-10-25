@@ -437,6 +437,11 @@ MYBOT_LOCAL_ROUTING = _env_bool("MYFUND_MYBOT_LOCAL_ROUTING", True)
 # 建议：先把 MYBOT_LLM_SHADOW_TIMEOUT_SEC 调到 5–8 并抽查 shadow 周报，再显式 CUTOVER=on。
 # MYBOT_DECISION_CUTOVER=off
 # MYBOT_CUTOVER_LLM_MIN_CONF=0.75
+# H0 HistoryPack：同一 user×bot 近窗 + 启发式焦点注入 L1 run_agent。
+# 默认开（仅 mybot 面；测试覆盖）。0/false/off 关闭。不改 DECISION_ROUTING / CUTOVER。
+# 近窗 N=8，硬预算约 3000 字；「忘掉刚才 / 换个话题」只清焦点提示。
+# 历史 token 只写 answers_json.history_pack 审计，不计费。Hindsight 留 H2。
+# MYBOT_HISTORY_PACK=1
 
 # SearXNG 聚合搜索（web_search 主路径；失败回退 DuckDuckGo lite）
 SEARXNG_URL = os.getenv("SEARXNG_URL", "http://127.0.0.1:18080").rstrip("/")

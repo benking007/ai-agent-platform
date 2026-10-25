@@ -573,6 +573,7 @@ def _keyword_group_hints(text: str) -> tuple[str, ...]:
 
 
 def _load_recent_context(*, bot_id: int, user_id: int, run_id: int) -> tuple[str, ...]:
+    """短摘录最多 3 轮。禁止在此组装 / 注入整段近窗（影子超时约 300ms）。"""
     try:
         from .mybot_dispatch import load_recent_turns
 
