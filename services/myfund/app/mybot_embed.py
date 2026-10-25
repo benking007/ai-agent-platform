@@ -11,7 +11,8 @@ Encoder choice
 
 Live 路径仍是 KeywordStubBackend / ``classify_mybot_intent``。本模块只在
 决策审计 ``answers_json.embed_shadow`` 里双写建议 route / needs_expert /
-top-k 分数。P2b 灰区 LLM 见 ``mybot_llm_decision``；P2c 校准切流不在这里。
+top-k 分数。P2b 灰区 LLM 见 ``mybot_llm_decision``。P2c 切流见
+``mybot_cutover``（独立 ``MYBOT_DECISION_CUTOVER``，默认 off）。
 """
 from __future__ import annotations
 

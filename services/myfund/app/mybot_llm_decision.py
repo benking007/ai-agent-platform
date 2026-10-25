@@ -8,7 +8,7 @@
 
 Tokyo #126：现网索引偏薄（约 18 条、多为 question_bank）。
 灰区门槛偏保守——弱/空索引走更多 LLM，而不是假装高置信跳过。
-P2c 校准切流不在本模块。
+P2c 切流见 ``mybot_cutover``（独立开关，默认 off；本模块仍不改 live）。
 """
 from __future__ import annotations
 
