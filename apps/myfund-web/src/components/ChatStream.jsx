@@ -1032,6 +1032,8 @@ function ProposalCard({ proposalId, proposal = {}, initialStatus = 'pending_appr
   const pending = status === 'pending_approval';
   const enabled = status === 'active';
   const rejected = status === 'rejected';
+  const failed = status === 'failed';
+  const failReason = String(task.rejected_reason || '').trim();
   const tz = task.timezone || proposal.timezone || 'Asia/Shanghai';
   const name = task.name || proposal.name || t('chat.autoProposal');
   const description = task.description || proposal.description || '';
@@ -1054,14 +1056,14 @@ function ProposalCard({ proposalId, proposal = {}, initialStatus = 'pending_appr
 
   return (
     <>
-      <div className={`proposal-card${rejected ? ' rejected' : ''}${enabled ? ' enabled' : ''}`} data-testid="proposal-card">
+      <div className={`proposal-card${rejected || failed ? ' rejected' : ''}${enabled ? ' enabled' : ''}`} data-testid="proposal-card">
         <div className="proposal-card-head">
           <div className="proposal-card-title-row">
             <CardGlyph />
             <h4 className="proposal-card-title">{name}</h4>
           </div>
           <div className="proposal-card-meta">
-            <span className={`status-badge${pending || rejected ? ' pending muted' : ''}${enabled ? ' enabled' : ''}`}>
+            <span className={`status-badge${pending || rejected || failed ? ' pending muted' : ''}${enabled ? ' enabled' : ''}`}>
               {t(PROPOSAL_STATUS_LABEL[status] || 'common.unknown')}
             </span>
             {enabled && (
@@ -1074,6 +1076,9 @@ function ProposalCard({ proposalId, proposal = {}, initialStatus = 'pending_appr
         </div>
         <div className="proposal-card-plan">{t('chat.customPlan', { timezone: tz })}</div>
         {description && <p className="proposal-card-desc">{description}</p>}
+        {failed && (
+          <p className="proposal-card-desc">{failReason || t('automations.failed')}</p>
+        )}
         {copied && <div className="proposal-copied">{t('chat.copied')}</div>}
         {pending && (
           <div className="proposal-card-actions">

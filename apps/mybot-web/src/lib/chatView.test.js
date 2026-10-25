@@ -37,9 +37,14 @@ test('proposal confirm calls automations approve, not a chat message', () => {
   assert.match(chat, /automationsApi\.create/);
   assert.match(chat, /automationsApi\.approve/);
   assert.match(chat, /automationsApi\.reject/);
+  assert.match(chat, /automationsApi\.list/);
   assert.match(chat, /decideProposal/);
   assert.match(chat, /proposalCreatePayload/);
+  assert.match(chat, /proposalStatusHint/);
+  assert.match(chat, /buildingProposalIds/);
   assert.match(thread, /pending_approval/);
+  assert.match(thread, /创建失败/);
+  assert.match(thread, /已确认，任务开始创建/);
 });
 
 test('chat uses an app shell with a drawer, bottom composer and enter-to-send', () => {

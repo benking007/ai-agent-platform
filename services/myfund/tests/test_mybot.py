@@ -308,6 +308,26 @@ class MybotApiTests(unittest.TestCase):
         run = listed.json()["runs"][-1]
         self.assertEqual(run["proposal_status"], "building")
 
+        with get_conn() as conn:
+            conn.execute(
+                "UPDATE automation_task SET status = 'failed', enabled = 0, "
+                "rejected_reason = ? WHERE id = ?",
+                (
+                    "任务契约质量检查失败：required_dimensions: 必答问题须与目标相关且可验证",
+                    run["proposal_id"],
+                ),
+            )
+        listed = self.client.get(f"/api/mybots/{bot_id}/runs", headers=self.alice)
+        run = listed.json()["runs"][-1]
+        self.assertEqual(run["proposal_status"], "failed")
+        self.assertIn("任务契约质量检查失败", run["proposal"].get("rejected_reason") or "")
+        listed_task = self.client.get("/api/automations", headers=self.alice)
+        found = next(
+            item for item in listed_task.json() if item["id"] == run["proposal_id"]
+        )
+        self.assertEqual(found["status"], "failed")
+        self.assertIn("任务契约质量检查失败", found.get("rejected_reason") or "")
+
 
 if __name__ == "__main__":
     unittest.main()

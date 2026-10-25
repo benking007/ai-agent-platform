@@ -5,10 +5,12 @@ import remarkGfm from 'remark-gfm';
 import { automationsApi, mybotsApi, setToken } from '../api.js';
 import {
   applyPendingChoice,
+  buildingProposalIds,
   formatScheduleLabel,
   lastOpenProposal,
   proposalCreatePayload,
   proposalReply,
+  proposalStatusHint,
   splitStructured,
   threadItems,
 } from '../lib/thread.js';
@@ -32,6 +34,7 @@ function withProposalState(items, state) {
         ...item.proposal,
         id: saved.id ?? item.proposal.id,
         status: saved.status || item.proposal.status,
+        rejected_reason: saved.rejected_reason || item.proposal.rejected_reason || '',
       },
       proposalAnswered: true,
       proposalChoice: saved.choice,
@@ -131,7 +134,13 @@ function ProposalCard({ proposal, disabled, onChoose, onDismiss, answered, selec
         />
       </div>
       {answered ? (
-        <p className="ask-hint">{selected === '取消' ? '已取消' : '已确认，任务开始创建'}</p>
+        <p className="ask-hint">
+          {proposalStatusHint({
+            status: proposal.status,
+            selected,
+            rejectedReason: proposal.rejected_reason,
+          })}
+        </p>
       ) : (
         <p className="ask-hint">确认后才会创建并启动任务</p>
       )}
@@ -240,6 +249,41 @@ export default function Chat() {
     return () => clearInterval(timer);
   }, [id, running, loadRuns]);
 
+  const buildingIds = buildingProposalIds(proposalState);
+  useEffect(() => {
+    if (!buildingIds.length) return undefined;
+    let cancelled = false;
+    const refresh = () => {
+      automationsApi.list()
+        .then((list) => {
+          if (cancelled || !Array.isArray(list)) return;
+          setProposalState((prev) => {
+            let changed = false;
+            const next = { ...prev };
+            Object.entries(prev).forEach(([key, saved]) => {
+              if (String(saved?.status || '').toLowerCase() !== 'building') return;
+              const row = list.find((item) => Number(item.id) === Number(saved.id));
+              if (!row || String(row.status || '').toLowerCase() === 'building') return;
+              next[key] = {
+                ...saved,
+                status: row.status,
+                rejected_reason: row.rejected_reason || '',
+              };
+              changed = true;
+            });
+            return changed ? next : prev;
+          });
+        })
+        .catch(() => {});
+    };
+    refresh();
+    const timer = setInterval(refresh, 3000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [buildingIds.join(',')]);
+
   useEffect(() => {
     if (!stickRef.current) return;
     streamEndRef.current?.scrollIntoView({ behavior: displayItems.length > 2 ? 'smooth' : 'auto' });
@@ -277,6 +321,7 @@ export default function Chat() {
           id: taskId,
           choice: label,
           status: row?.status || (action === 'cancel' ? 'rejected' : 'building'),
+          rejected_reason: row?.rejected_reason || '',
         },
       }));
     } catch (err) {

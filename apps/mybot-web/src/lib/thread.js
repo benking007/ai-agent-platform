@@ -93,7 +93,29 @@ export function normalizeProposal(payload, proposalId, status) {
     symbols: symbols.slice(0, 200),
     timezone: String(payload.timezone || 'Asia/Shanghai').trim() || 'Asia/Shanghai',
     status: String(status || payload.status || 'pending_approval'),
+    rejected_reason: String(payload.rejected_reason || '').trim(),
   };
+}
+
+export function proposalStatusHint({ status, selected, rejectedReason } = {}) {
+  const value = String(status || '').toLowerCase();
+  if (selected === '取消' || value === 'rejected' || value === 'ignored') {
+    return '已取消';
+  }
+  if (value === 'failed') {
+    const reason = String(rejectedReason || '').trim();
+    const short = reason ? `：${reason.slice(0, 80)}` : '';
+    return `创建失败${short}。可稍后重试确认，或在自动化列表重新构建`;
+  }
+  if (value === 'active') return '任务已创建并启动';
+  return '已确认，任务开始创建';
+}
+
+export function buildingProposalIds(state) {
+  return Object.values(state || {})
+    .filter((item) => item?.id != null && String(item.status || '').toLowerCase() === 'building')
+    .map((item) => Number(item.id))
+    .filter((id) => Number.isFinite(id));
 }
 
 export function splitStructured(raw, run = null) {

@@ -90,6 +90,9 @@ def _proposal_preview(task: dict | None) -> dict | None:
     view = _proposal_view(task)
     view["id"] = task.get("id")
     view["status"] = task.get("status") or "pending_approval"
+    reason = str(task.get("rejected_reason") or "").strip()
+    if reason:
+        view["rejected_reason"] = reason
     if task.get("name") and not view.get("name"):
         view["name"] = task["name"]
     return view

@@ -15,6 +15,8 @@ from .time_semantics import ensure_utc, format_utc_storage, utc_now
 logger = logging.getLogger("myfund.build_service")
 
 BUILD_TIMEOUT = timedelta(minutes=10)
+# 首次生成 + 最多两次重生成；用尽后走本地 fallback，仍过 lint 才激活。
+PLAN_LINT_GENERATE_ATTEMPTS = 3
 
 _lock = threading.Lock()
 _started: dict[int, datetime] = {}
@@ -74,15 +76,64 @@ def _clear_started_sql(conn) -> str:
     return ", build_started_at = NULL" if _has_column(conn, "build_started_at") else ""
 
 
+def _lint_reason_text(lint_result: dict[str, Any] | None) -> str:
+    reasons = []
+    if isinstance(lint_result, dict):
+        reasons = [str(item) for item in lint_result.get("reasons") or [] if str(item)]
+    return "；".join(reasons)
+
+
+def _notify_build_failed(task_id: int, error: str) -> None:
+    """构建终态失败时走与 run_failed 相同的通道决策，不阻塞写库。"""
+    try:
+        with get_conn() as conn:
+            row = conn.execute(
+                "SELECT * FROM automation_task WHERE id = ?",
+                (int(task_id),),
+            ).fetchone()
+        if row is None:
+            return
+        keys = row.keys() if hasattr(row, "keys") else []
+        from .notify import send_notification
+        from .workflow_notifications import append_notification_footer
+
+        task_name = str(row["name"] or "").strip() or "任务"
+        detail = (error or "构建失败").strip()[:240]
+        body = append_notification_footer(f"任务创建失败：{detail}")
+        stamp = ""
+        if "build_started_at" in keys and row["build_started_at"]:
+            stamp = str(row["build_started_at"])
+        send_notification(
+            int(row["user_id"]),
+            "run_failed",
+            {
+                "title": f"【失败】{task_name}",
+                "body": body,
+                "link": "",
+                "task_name": task_name,
+                "summary": body,
+                "pending": False,
+            },
+            task_notify_channel=(
+                row["notify_channel"] if "notify_channel" in keys else None
+            ),
+            idempotency_key=f"build_failed:{int(task_id)}:{stamp or detail[:80]}",
+        )
+    except Exception:
+        logger.exception("notify build failed task_id=%s", task_id)
+
+
 def _write_failed(task_id: int, error: str) -> None:
     msg = (error or "构建失败")[:500]
     with get_conn() as conn:
         extra = _clear_started_sql(conn)
-        conn.execute(
+        changed = conn.execute(
             "UPDATE automation_task SET status = 'failed', enabled = 0, "
             f"rejected_reason = ?{extra} WHERE id = ? AND status = 'building'",
             (msg, int(task_id)),
         )
+    if int(changed.rowcount or 0) == 1:
+        _notify_build_failed(int(task_id), msg)
 
 
 def _write_active(
@@ -240,6 +291,25 @@ def _generated_parts(generated: Any) -> tuple[str, Any]:
     return "" if prompt is None else str(prompt), draft
 
 
+def _bundle_from_generated(task: dict, generated: Any) -> tuple[str, Any, dict, Optional[dict]]:
+    prompt, creator_draft = _generated_parts(generated)
+    enriched_task, enriched_definition = _merge_creator_metadata(task, creator_draft)
+    enriched_task["prompt"] = prompt
+    return prompt, creator_draft, enriched_task, enriched_definition
+
+
+def _local_fallback_bundle(task: dict) -> tuple[str, Any, dict, Optional[dict]]:
+    """与 generate_prompt 格式失败相同：确定性 TaskDraft + 编译 Markdown。"""
+    from .automation_creator import compile_task_prompt, fallback_task_draft
+    from .build_planner import _with_notify
+
+    draft = fallback_task_draft(task)
+    prompt = _with_notify(compile_task_prompt(draft, task), task)
+    enriched_task, enriched_definition = _merge_creator_metadata(task, draft)
+    enriched_task["prompt"] = prompt
+    return prompt, draft, enriched_task, enriched_definition
+
+
 def _resolve_template_prompt(task: dict) -> Optional[str]:
     from .automation import lookup_template_prompt
 
@@ -314,24 +384,27 @@ def run_build(task_id: int) -> None:
             logger.exception("generate_prompt failed task_id=%s", tid)
             _write_failed(tid, str(exc))
             return
-        prompt, creator_draft = _generated_parts(generated)
+        prompt, creator_draft, enriched_task, enriched_definition = (
+            _bundle_from_generated(task, generated)
+        )
         if not prompt.strip():
             _write_failed(tid, "generate_prompt 返回空 prompt")
             return
         from .automation_policy import plan_is_ready, plan_lint
 
-        enriched_task, enriched_definition = _merge_creator_metadata(
-            task, creator_draft
-        )
-        enriched_task["prompt"] = prompt
         lint_result = plan_lint(enriched_task)
-        if (
+        attempt = 1
+        while (
             not lint_result.get("ok")
             and isinstance(creator_draft, dict)
             and not template_prompt
+            and attempt < PLAN_LINT_GENERATE_ATTEMPTS
         ):
+            attempt += 1
             logger.warning(
-                "creator plan lint failed; regenerating once task_id=%s reasons=%s",
+                "creator plan lint failed; regenerating attempt=%s/%s task_id=%s reasons=%s",
+                attempt,
+                PLAN_LINT_GENERATE_ATTEMPTS,
                 tid,
                 lint_result.get("reasons"),
             )
@@ -342,25 +415,32 @@ def run_build(task_id: int) -> None:
                     template_prompt=template_prompt,
                 )
             except Exception as exc:
-                reasons = "；".join(
-                    str(item) for item in lint_result.get("reasons") or []
-                )
+                reasons = _lint_reason_text(lint_result)
                 _write_failed(
                     tid, f"任务契约质量检查失败：{reasons}；重生成失败：{exc}"
                 )
                 return
-            prompt, creator_draft = _generated_parts(regenerated)
+            prompt, creator_draft, enriched_task, enriched_definition = (
+                _bundle_from_generated(task, regenerated)
+            )
             if not prompt.strip():
                 _write_failed(tid, "任务契约质量检查失败：重生成返回空 prompt")
                 return
-            enriched_task, enriched_definition = _merge_creator_metadata(
-                task, creator_draft
+            lint_result = plan_lint(enriched_task)
+        if not lint_result.get("ok") and not template_prompt:
+            logger.warning(
+                "creator plan lint failed after %s attempts; using local fallback task_id=%s reasons=%s",
+                attempt,
+                tid,
+                lint_result.get("reasons"),
             )
-            enriched_task["prompt"] = prompt
+            prompt, creator_draft, enriched_task, enriched_definition = (
+                _local_fallback_bundle(task)
+            )
             lint_result = plan_lint(enriched_task)
         if not lint_result.get("ok"):
-            reasons = "；".join(str(item) for item in lint_result.get("reasons") or [])
-            _write_failed(tid, f"任务契约质量检查失败：{reasons or 'unknown'}")
+            reasons = _lint_reason_text(lint_result) or "unknown"
+            _write_failed(tid, f"任务契约质量检查失败：{reasons}")
             return
         task_type = str(task.get("task_type") or "")
         try:
@@ -405,6 +485,7 @@ def expire_stale_builds(now: Optional[datetime] = None) -> int:
     """building 超过 10 分钟 → failed（error=构建超时）。返回过期条数。"""
     now = ensure_utc(now or utc_now())
     expired = 0
+    expired_ids: list[int] = []
     with get_conn() as conn:
         has_started = _has_column(conn, "build_started_at")
         select = "id, created_at"
@@ -436,6 +517,9 @@ def expire_stale_builds(now: Optional[datetime] = None) -> int:
             )
             if cur.rowcount:
                 expired += 1
+                expired_ids.append(tid)
                 with _lock:
                     _started.pop(tid, None)
+    for tid in expired_ids:
+        _notify_build_failed(tid, "构建超时")
     return expired

@@ -3,10 +3,12 @@ import test from 'node:test';
 
 import {
   applyPendingChoice,
+  buildingProposalIds,
   extractProposal,
   lastOpenProposal,
   proposalCreatePayload,
   proposalReply,
+  proposalStatusHint,
   splitAskUser,
   splitStructured,
   threadItems,
@@ -132,6 +134,7 @@ test('proposal json leaves the bubble and becomes an approval card', () => {
     symbols: ['600519'],
     timezone: 'Asia/Shanghai',
     status: 'pending_approval',
+    rejected_reason: '',
   });
   assert.equal(lastOpenProposal(pending), pending[1]);
 });
@@ -162,6 +165,34 @@ test('confirming 确认 marks the open proposal without treating other replies a
   assert.equal(later[1].proposalAnswered, false);
   assert.equal(proposalReply('取消'), 'cancel');
   assert.equal(proposalReply('再看看持仓'), '');
+});
+
+test('proposal status hint leaves building copy then surfaces failed reason', () => {
+  assert.equal(
+    proposalStatusHint({ status: 'building', selected: '确认' }),
+    '已确认，任务开始创建',
+  );
+  assert.equal(
+    proposalStatusHint({ status: 'active', selected: '确认' }),
+    '任务已创建并启动',
+  );
+  assert.equal(
+    proposalStatusHint({
+      status: 'failed',
+      selected: '确认',
+      rejectedReason: '任务契约质量检查失败：required_dimensions: 必答问题须与目标相关且可验证',
+    }),
+    '创建失败：任务契约质量检查失败：required_dimensions: 必答问题须与目标相关且可验证。可稍后重试确认，或在自动化列表重新构建',
+  );
+  assert.equal(proposalStatusHint({ status: 'rejected', selected: '取消' }), '已取消');
+  assert.deepEqual(
+    buildingProposalIds({
+      a: { id: 145, status: 'building' },
+      b: { id: 9, status: 'failed' },
+      c: { id: 3, status: 'building' },
+    }),
+    [145, 3],
+  );
 });
 
 test('proposal create payload is the pending_approval automation body', () => {
