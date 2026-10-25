@@ -1149,13 +1149,14 @@ MYSQL_TABLES.extend(["ext_install_claim", "ext_claim_code", "ext_claim_rate"])
 # mybot 独立站点用的注册表和运行记录。无外键，避免打乱既有 TRUNCATE 顺序。
 MYSQL_SCHEMA += """
 CREATE TABLE IF NOT EXISTS mybot (
-    id         BIGINT NOT NULL AUTO_INCREMENT,
-    user_id    BIGINT NOT NULL,
-    name       VARCHAR(64) NOT NULL,
-    persona    TEXT NOT NULL,
-    enabled    TINYINT(1) NOT NULL DEFAULT 1,
-    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    id              BIGINT NOT NULL AUTO_INCREMENT,
+    user_id         BIGINT NOT NULL,
+    name            VARCHAR(64) NOT NULL,
+    persona         TEXT NOT NULL,
+    enabled         TINYINT(1) NOT NULL DEFAULT 1,
+    expert_mounted  TINYINT(1) NOT NULL DEFAULT 1,
+    created_at      DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at      DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     PRIMARY KEY (id),
     KEY idx_mybot_user (user_id, id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
@@ -1174,5 +1175,24 @@ CREATE TABLE IF NOT EXISTS mybot_run (
     KEY idx_mybot_run_bot (bot_id, id),
     KEY idx_mybot_run_user (user_id, id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS expert_call (
+    id               VARCHAR(64) NOT NULL,
+    user_id          BIGINT NOT NULL,
+    bot_id           BIGINT NOT NULL,
+    session_id       VARCHAR(128) NULL,
+    idempotency_key  VARCHAR(128) NOT NULL,
+    request_hash     CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    status           VARCHAR(32) NOT NULL,
+    answer_json      MEDIUMTEXT NULL,
+    error_json       TEXT NULL,
+    billing_json     TEXT NULL,
+    tool_trace_json  TEXT NULL,
+    created_at       DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at       DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    PRIMARY KEY (id),
+    UNIQUE KEY uq_expert_call_user_key (user_id, idempotency_key),
+    KEY idx_expert_call_bot (bot_id, id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 """
-MYSQL_TABLES[0:0] = ["mybot_run", "mybot"]
+MYSQL_TABLES[0:0] = ["expert_call", "mybot_run", "mybot"]

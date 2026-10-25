@@ -10,10 +10,10 @@ import logging
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
-from .agent_runtime import run_agent
 from .auth import get_current_user
 from .background_tasks import spawn_background_task
-from .db import get_conn
+from .db import get_conn, table_columns
+from .expert import ExpertCallError, create_expert_call
 
 logger = logging.getLogger(__name__)
 
@@ -27,6 +27,7 @@ class BotIn(BaseModel):
     name: str = Field(min_length=1, max_length=64)
     persona: str = Field(default="", max_length=4000)
     enabled: bool = True
+    expert_mounted: bool = True
 
 
 class MessageIn(BaseModel):
@@ -37,12 +38,28 @@ def _user_id(user: dict) -> int:
     return int(user["id"])
 
 
+def _row_bool(row, key: str, default: bool = True) -> bool:
+    try:
+        value = row[key]
+    except (KeyError, IndexError, TypeError):
+        return default
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    try:
+        return bool(int(value))
+    except (TypeError, ValueError):
+        return bool(value)
+
+
 def _bot_dict(row) -> dict:
     return {
         "id": int(row["id"]),
         "name": row["name"],
         "persona": row["persona"] or "",
-        "enabled": bool(row["enabled"]),
+        "enabled": _row_bool(row, "enabled", True),
+        "expert_mounted": _row_bool(row, "expert_mounted", True),
         "created_at": row["created_at"],
     }
 
@@ -88,10 +105,23 @@ def create_bot(body: BotIn, user: dict = Depends(get_current_user)):
     if not name:
         raise HTTPException(status_code=400, detail="名称不能为空")
     with get_conn() as conn:
-        cur = conn.execute(
-            "INSERT INTO mybot (user_id, name, persona, enabled) VALUES (?, ?, ?, ?)",
-            (uid, name, body.persona.strip(), 1 if body.enabled else 0),
-        )
+        if "expert_mounted" in table_columns(conn, "mybot"):
+            cur = conn.execute(
+                "INSERT INTO mybot (user_id, name, persona, enabled, expert_mounted) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (
+                    uid,
+                    name,
+                    body.persona.strip(),
+                    1 if body.enabled else 0,
+                    1 if body.expert_mounted else 0,
+                ),
+            )
+        else:
+            cur = conn.execute(
+                "INSERT INTO mybot (user_id, name, persona, enabled) VALUES (?, ?, ?, ?)",
+                (uid, name, body.persona.strip(), 1 if body.enabled else 0),
+            )
         bot_id = int(cur.lastrowid)
         row = conn.execute(
             "SELECT * FROM mybot WHERE id = ? AND user_id = ?",
@@ -132,8 +162,10 @@ async def post_message(
         raise HTTPException(status_code=400, detail="消息不能为空")
     with get_conn() as conn:
         bot = _own_bot(conn, uid, bot_id)
-        if not bool(bot["enabled"]):
+        if not _row_bool(bot, "enabled", True):
             raise HTTPException(status_code=409, detail="bot 已停用")
+        if not _row_bool(bot, "expert_mounted", True):
+            raise HTTPException(status_code=409, detail="未开通专家")
         cur = conn.execute(
             "INSERT INTO mybot_run (user_id, bot_id, status, user_message) "
             "VALUES (?, ?, 'running', ?)",
@@ -147,8 +179,29 @@ async def post_message(
     return {"run_id": run_id, "bot_id": int(bot["id"]), "status": "running"}
 
 
+def _finish_from_expert(run_id: int, envelope: dict) -> None:
+    status = str(envelope.get("status") or "")
+    answer = ""
+    payload = envelope.get("answer") or {}
+    if isinstance(payload, dict):
+        answer = str(payload.get("text") or "")
+    error = envelope.get("error") or {}
+    if isinstance(error, dict):
+        error_text = str(error.get("detail") or error.get("code") or "")
+        code = str(error.get("code") or "")
+    else:
+        error_text = str(error or "")
+        code = ""
+    if status in {"succeeded", "partial"} and answer:
+        _finish_run(run_id, status="succeeded", answer=answer)
+        return
+    if code:
+        error_text = f"{code}: {error_text}" if error_text and code not in error_text else (error_text or code)
+    _finish_run(run_id, status="failed", error=error_text or status or "expert_internal")
+
+
 async def execute_mybot_run(run_id: int) -> None:
-    """执行已落库的运行。bot_id 只从这一行读取。"""
+    """执行已落库的运行。bot_id 只从这一行读取。经 L2 专家门面，不直调 run_agent。"""
     with get_conn() as conn:
         row = conn.execute(
             "SELECT r.id, r.user_id, r.bot_id, r.user_message, r.status, "
@@ -162,28 +215,27 @@ async def execute_mybot_run(run_id: int) -> None:
     bot_id = int(row["bot_id"])
     user_id = int(row["user_id"])
     try:
-        result = await run_agent(
-            "auto",
-            str(row["user_message"]),
-            role="invest",
+        result = await create_expert_call(
+            user_id=user_id,
+            bot_id=bot_id,
+            idempotency_key=f"mybot:{bot_id}:{int(run_id)}",
+            input_kind="text",
+            input_text=str(row["user_message"]),
+            session_id=f"mybot:{bot_id}:{int(run_id)}",
             persona=(row["persona"] or "").strip() or None,
-            context={"_user_id": user_id, "_mybot_id": bot_id},
             system_extra=(
                 "你是用户在 mybot 里创建的一个 bot，只服务当前这条对话。"
                 "解释和盯盘，不替用户下单，不承诺收益。"
             ),
-            max_iter=8,
         )
+    except ExpertCallError as exc:
+        _finish_run(run_id, status="failed", error=f"{exc.code}: {exc.detail}")
+        return
     except Exception as exc:  # noqa: BLE001 - 运行失败要落成终态
         logger.exception("mybot run failed run_id=%s", run_id)
         _finish_run(run_id, status="failed", error=str(exc))
         return
-    answer = str(getattr(result, "answer", "") or "").strip()
-    error = str(getattr(result, "error", "") or "").strip()
-    if error and not answer:
-        _finish_run(run_id, status="failed", error=error)
-        return
-    _finish_run(run_id, status="succeeded", answer=answer)
+    _finish_from_expert(run_id, result.envelope)
 
 
 def _finish_run(

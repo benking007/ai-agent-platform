@@ -89,11 +89,12 @@ class MybotApiTests(unittest.TestCase):
 
         async def fake_agent(*_args, **kwargs):
             self.assertEqual(kwargs["context"]["_mybot_id"], bot_id)
+            self.assertEqual(kwargs["context"]["user_id"], kwargs["context"]["_user_id"])
             self.assertNotEqual(kwargs["context"]["_mybot_id"], other_id)
             return AgentResult(answer="盘前没有新公告。")
 
         with (
-            patch("app.mybot.run_agent", new=AsyncMock(side_effect=fake_agent)),
+            patch("app.expert.run_agent", new=AsyncMock(side_effect=fake_agent)),
             patch("app.mybot.spawn_background_task", side_effect=_run_spawn),
         ):
             sent = self.client.post(
