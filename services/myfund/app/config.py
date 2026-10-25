@@ -422,6 +422,11 @@ MYBOT_LOCAL_ROUTING = _env_bool("MYFUND_MYBOT_LOCAL_ROUTING", True)
 # MYBOT_DECISION_ROUTING=off|shadow|on
 # MYBOT_DECISION_TIMEOUT_SEC=2
 # MYBOT_ROUTE_AUTO_ACCEPT=0
+# P2a embedding shadow（默认 shadow：只写 answers_json.embed_shadow，不改 live）
+# MYBOT_EMBED_SHADOW=shadow
+# MYBOT_EMBED_ENCODER=hashed_char_ngram_v1
+# MYBOT_EMBED_TOP_K=5
+# MYBOT_EMBED_INDEX_SOURCES=route_example,question_bank
 
 # SearXNG 聚合搜索（web_search 主路径；失败回退 DuckDuckGo lite）
 SEARXNG_URL = os.getenv("SEARXNG_URL", "http://127.0.0.1:18080").rstrip("/")

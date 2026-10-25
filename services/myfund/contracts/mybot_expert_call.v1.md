@@ -337,7 +337,8 @@ L1 若需要跨轮记忆，自己存；需要专家「知道」的事实，逐�
 | mybot 接线 | `POST /api/mybots/{id}/messages` 仍 202 + `mybot_run` 轮询；幂等键 `mybot:{bot_id}:{run_id}`；`GET .../runs` 现带 `cards`，长文 `answer` 为导语 |
 | 长文 reader 卡 | 超长专家 Markdown 抽成 `reader`（title / excerpt / toc / markdown）；mybot-web 流里是 Page card，点开进 Reader |
 | L1 本地分流 | 前闸：默认 / shadow 用 `classify_mybot_intent`；`MYBOT_DECISION_ROUTING=on` 时按置信度门控（≥0.75 且 `needs_expert` 一致才跟轻决策；0.55–0.75 留 Bot；低于 0.55 / clarify / 超时回退关键词）。`expert_*` → ExpertCall，`local_*` / 回退本地 → Bot。Bot 侧一律轻量 `run_agent` + 工具白名单，**不再**拼行情/持仓/身份 formatter。**不**打专家闸门。点名专家、研报/尽调、复盘、选股、因子、自动化/策略创建、盯盘提醒、长文才 `create_expert_call`。开关 `MYFUND_MYBOT_LOCAL_ROUTING`（默认 1；0 = 回退每条都专家） |
-| L1 派发简报（P1） | live dest=`expert` 时，`execute_mybot_run` 先用本 bot LLM `compose_dispatch_brief` 写结构化中文简报，再 `create_expert_call(input_text=brief)`。用户原话进 `expert_call.request_json`（`user_text` / `brief_version` / `brief_fallback`）。简报失败/超时用模板包装原话，`brief_fallback=1`，不阻断派发。幂等 hash 按简报正文。local 路径不写简报。P2 LLM DecisionBackend **不在本 slice**。前端不展示简报全文。 |
+| L1 派发简报（P1） | live dest=`expert` 时，`execute_mybot_run` 先用本 bot LLM `compose_dispatch_brief` 写结构化中文简报，再 `create_expert_call(input_text=brief)`。用户原话进 `expert_call.request_json`（`user_text` / `brief_version` / `brief_fallback`）。简报失败/超时用模板包装原话，`brief_fallback=1`，不阻断派发。幂等 hash 按简报正文。local 路径不写简报。前端不展示简报全文。本 slice **不改** `compose_dispatch_brief`。 |
+| L1 embedding shadow（P2a） | 决策路由已是 shadow/on（或当轮纠偏写审计）时，并行用 `hashed_char_ngram_v1`（384-d 汉字 1–3 gram + 拉丁词，余弦）检索已批准 `route_example`（accepted/used_in_train）+ 题库 `examples`。**live dest 仍由 KeywordStub / `classify_mybot_intent` 决定**，shadow 不得改目的地。建议写入 `mybot_route_decision.answers_json.embed_shadow`（route / needs_expert / destination / score / top_k / agree_live / encoder / index_size / error）。空索引或编码器失败只记 error，不挡应答。开关 `MYBOT_EMBED_SHADOW=off\|shadow`（默认 shadow；`on` 亦当 shadow）。**不改** `MYBOT_DECISION_ROUTING` 语义。P2b 灰区 LLM DecisionBackend、P2c 校准切流 **不在本 slice**。 |
 
 | 延期 | 说明 |
 |---|---|
@@ -347,3 +348,5 @@ L1 若需要跨轮记忆，自己存；需要专家「知道」的事实，逐�
 | AgentHarness / `/api/chat` 产品路径 | 不改 |
 | SkillPay 账本 / L1 直连 L3 | 不改 |
 | 技能卡 `quote` / `watch` / `pick` / `review` | 不改（后续 PR） |
+| P2b 灰区 LLM DecisionBackend | 不在本 slice；仅 L1 低置信 / shadow 分歧时才考虑，超时回退 keyword |
+| P2c 校准 cutover | 不在本 slice；不得按 embed 分数改 live 阈值 |
