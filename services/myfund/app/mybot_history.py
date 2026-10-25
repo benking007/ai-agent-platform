@@ -1,9 +1,12 @@
 # -*- coding: utf-8 -*-
-"""HistoryPack：同一 user×bot 的近窗原文 + 启发式焦点 + H1 滚动摘要。
+"""HistoryPack：同一 user×bot 的近窗原文 + 焦点 + H1 滚动摘要。
 
-H0：近窗 N=8 + 焦点提示，注入 L1 ``run_agent``。
+H0：近窗 N=8 + 启发式焦点提示，注入 L1 ``run_agent``。
 H1：近窗装不下的更早轮次折进本地 ``mybot_history_summary``（user×bot 一行），
-异步刷新，失败则退回 H0。不引入 Hindsight / 向量库 / 外部记忆服务。
+异步刷新，失败则退回 H0。
+H2：结构化焦点落 ``mybot_history_focus``（user×bot 一行，代码 + 可选简称），
+成功轮后写入；近窗启发式优先接纳本轮新标的，否则回退已存焦点。
+不引入 Hindsight / 向量库 / 外部记忆服务。
 历史只服务指代与连贯，不替用户下买卖结论。
 影子 classify / Jev 热路径不得加载整段近窗（见 ``classify_context``）。
 """
@@ -42,6 +45,11 @@ _NAME_TO_CODE: dict[str, str] = {
     "宁德时代": "300750",
     "比亚迪": "002594",
 }
+_CODE_TO_NAME: dict[str, str] = {}
+for _name, _code in _NAME_TO_CODE.items():
+    prev = _CODE_TO_NAME.get(_code, "")
+    if len(_name) > len(prev):
+        _CODE_TO_NAME[_code] = _name
 _CODE_NAME_RE = re.compile(
     r"(?P<code>(?:sz|sh|bj)?\d{6}(?:\.(?:SH|SZ|BJ))?)\s*[（(]?\s*"
     r"(?P<name>[\u4e00-\u9fff]{2,8})"
@@ -67,6 +75,7 @@ _STALE_QUOTE_RE = re.compile(
     r"|[-+]?\d+\.\d+%?"
     r"|[-+]?\d+(?:\.\d+)?%",
 )
+_PRICE_TOKEN_RE = re.compile(r"^[-+]?\d+(?:\.\d+)?%?$")
 
 _SQLITE_SUMMARY_DDL = """
 CREATE TABLE IF NOT EXISTS mybot_history_summary (
@@ -96,6 +105,29 @@ _MYSQL_SUMMARY_DDL = (
     ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
 )
 
+_SQLITE_FOCUS_DDL = """
+CREATE TABLE IF NOT EXISTS mybot_history_focus (
+    user_id INTEGER NOT NULL,
+    bot_id INTEGER NOT NULL,
+    symbols_json TEXT NOT NULL DEFAULT '[]',
+    last_run_id INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (user_id, bot_id)
+);
+"""
+
+_MYSQL_FOCUS_DDL = (
+    "CREATE TABLE IF NOT EXISTS mybot_history_focus ("
+    "user_id BIGINT NOT NULL, "
+    "bot_id BIGINT NOT NULL, "
+    "symbols_json TEXT NOT NULL, "
+    "last_run_id BIGINT NOT NULL DEFAULT 0, "
+    "updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP "
+    "ON UPDATE CURRENT_TIMESTAMP, "
+    "PRIMARY KEY (user_id, bot_id)"
+    ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
+)
+
 
 @dataclass(frozen=True)
 class SessionSummary:
@@ -104,6 +136,36 @@ class SessionSummary:
     summary_text: str = ""
     covered_run_id: int = 0
     summary_chars: int = 0
+    updated_at: str = ""
+
+
+@dataclass(frozen=True)
+class FocusSymbol:
+    """结构化焦点：代码为规范键，简称为标签。不含价格。"""
+
+    code: str
+    name: str = ""
+
+    def tokens(self) -> tuple[str, ...]:
+        items: list[str] = []
+        if self.code:
+            items.append(self.code)
+        if self.name:
+            items.append(self.name)
+        return tuple(items)
+
+    def label(self) -> str:
+        if self.code and self.name:
+            return f"{self.code} {self.name}"
+        return self.code or self.name
+
+
+@dataclass(frozen=True)
+class SessionFocus:
+    """user×bot 一行结构化焦点。与 SessionSummary 并列，调用方只认这个形状。"""
+
+    items: tuple[FocusSymbol, ...] = ()
+    last_run_id: int = 0
     updated_at: str = ""
 
 
@@ -121,6 +183,9 @@ class HistoryPack:
     summary_chars: int = 0
     summary_watermark: int = 0
     approx_tokens: int = 0
+    focus_items: tuple[FocusSymbol, ...] = ()
+    focus_source: str = "near"
+    stored_focus_used: bool = False
 
     def as_audit(self) -> dict[str, Any]:
         return {
@@ -131,6 +196,8 @@ class HistoryPack:
             "summary_watermark": int(self.summary_watermark),
             "approx_tokens": int(self.approx_tokens),
             "focus_cleared": bool(self.focus_cleared),
+            "focus_source": str(self.focus_source or "near"),
+            "stored_focus_used": bool(self.stored_focus_used),
         }
 
     @property
@@ -142,13 +209,14 @@ class HistoryPack:
         )
 
     def expert_brief_context(self, *, turns: int = 2) -> tuple[str, ...]:
-        """ExpertCall brief：短摘要 + 焦点 + 最近 1～2 轮，不塞整窗。"""
+        """ExpertCall brief：短摘要 + 结构化焦点 + 最近 1～2 轮，不塞整窗。"""
         lines: list[str] = []
         snippet = self.summary_snippet()
         if snippet:
             lines.append(f"摘要：{snippet}")
-        if self.focus_hint:
-            lines.append(f"焦点：{self.focus_hint}")
+        hint = _format_focus_hint(self.focus_items) or self.focus_hint
+        if hint:
+            lines.append(f"焦点：{hint}")
         cap = max(0, int(turns))
         for item in self.messages[-cap:]:
             role = "用户" if item.get("role") == "user" else "助手"
@@ -194,6 +262,13 @@ def history_summary_llm_enabled() -> bool:
     return config._env_bool("MYBOT_HISTORY_SUMMARY_LLM", True)
 
 
+def history_focus_enabled() -> bool:
+    """H2 结构化焦点。主开关仍是 ``MYBOT_HISTORY_PACK``；本旗默认开。"""
+    if not history_pack_enabled():
+        return False
+    return config._env_bool("MYBOT_HISTORY_FOCUS", True)
+
+
 def clears_focus_hint(text: str) -> bool:
     message = text or ""
     return any(phrase in message for phrase in _CLEAR_FOCUS_PHRASES)
@@ -210,11 +285,12 @@ def assemble_history_pack(
     turns: Sequence[Mapping[str, Any]] | None = None,
     summary_text: str | None = None,
     summary_watermark: int | None = None,
+    stored_focus: Sequence[FocusSymbol] | Sequence[Mapping[str, Any]] | None = None,
 ) -> HistoryPack:
     """从同一 user×bot 已成功时间线组装 HistoryPack。
 
     失败 run / 空答 / 纯系统不进窗。超预算先砍更早轮次。
-    「忘掉刚才 / 换个话题」只清焦点提示，不截断已存历史，也不擦摘要。
+    「忘掉刚才 / 换个话题」只清焦点提示与已存焦点，不截断已存历史，也不擦摘要。
     摘要缺失/过期时仍返回近窗 + 焦点（H0 安全）。
     """
     raw_turns = (
@@ -233,9 +309,27 @@ def assemble_history_pack(
         {"role": str(item["role"]), "content": str(item["content"])} for item in window
     )
     texts = [str(item["content"]) for item in window]
-    focus = extract_focus_symbols(texts)
+    near_items = _structure_focus_tokens(extract_focus_symbols(texts, limit=FOCUS_MAX * 4))
+    current_items = ()
+    if history_focus_enabled() and (current_text or "").strip():
+        current_items = _structure_focus_tokens(
+            extract_focus_symbols((current_text,), limit=FOCUS_MAX * 4)
+        )
+    stored_items = _resolve_stored_focus(
+        user_id=int(user_id),
+        bot_id=int(bot_id),
+        turns_provided=turns is not None,
+        stored_focus=stored_focus,
+    )
     cleared = clears_focus_hint(current_text)
-    hint = "" if cleared else _format_focus_hint(focus)
+    focus_items, focus_source, stored_used = _merge_assembled_focus(
+        near_items=near_items,
+        current_items=current_items,
+        stored_items=stored_items,
+        cleared=cleared,
+    )
+    focus = _flatten_focus_tokens(focus_items)
+    hint = "" if cleared else _format_focus_hint(focus_items)
     stored = _resolve_summary_for_pack(
         user_id=int(user_id),
         bot_id=int(bot_id),
@@ -256,11 +350,14 @@ def assemble_history_pack(
         summary_chars=stored.summary_chars,
         summary_watermark=stored.covered_run_id,
         approx_tokens=approx,
+        focus_items=focus_items,
+        focus_source=focus_source,
+        stored_focus_used=stored_used,
     )
 
 
 def extract_focus_symbols(texts: Sequence[str], *, limit: int = FOCUS_MAX) -> tuple[str, ...]:
-    """近窗内最近 1～3 个 A 股代码 / 简称。不写焦点表。"""
+    """近窗内最近 1～3 个 A 股代码 / 简称。代码始终保留；口语噪声不进焦点。"""
     ordered: list[str] = []
     for text in texts:
         for token in _scan_focus_tokens(text):
@@ -320,6 +417,37 @@ def ensure_history_summary_schema(conn=None) -> None:
             apply(owned)
     except Exception:  # noqa: BLE001
         logger.warning("mybot_history_summary schema ensure failed", exc_info=True)
+
+
+def ensure_history_focus_schema(conn=None) -> None:
+    """幂等创建 ``mybot_history_focus``。缺表不得挡应答。"""
+
+    def apply(owned) -> None:
+        cols = table_columns(owned, "mybot_history_focus")
+        if cols:
+            return
+        try:
+            if _is_mysql_conn(owned):
+                owned.execute(_MYSQL_FOCUS_DDL)
+            else:
+                owned.executescript(_SQLITE_FOCUS_DDL)
+        except Exception as exc:  # noqa: BLE001 - 焦点缺表退回 H0 启发式
+            logger.warning("mybot_history_focus table unavailable: %s", exc)
+
+    if conn is not None:
+        apply(conn)
+        return
+    try:
+        with get_conn() as owned:
+            apply(owned)
+    except Exception:  # noqa: BLE001
+        logger.warning("mybot_history_focus schema ensure failed", exc_info=True)
+
+
+def ensure_history_pack_schema(conn=None) -> None:
+    """H1 摘要表 + H2 焦点表。缺任一表不得挡应答。"""
+    ensure_history_summary_schema(conn)
+    ensure_history_focus_schema(conn)
 
 
 def load_session_summary(*, user_id: int, bot_id: int) -> SessionSummary:
@@ -391,6 +519,126 @@ def save_session_summary(
         covered_run_id=watermark,
         summary_chars=chars,
     )
+
+
+def load_session_focus(*, user_id: int, bot_id: int) -> SessionFocus:
+    """读 user×bot 结构化焦点。缺表/失败返回空。"""
+    try:
+        with get_conn() as conn:
+            if not table_columns(conn, "mybot_history_focus"):
+                return SessionFocus()
+            row = conn.execute(
+                "SELECT symbols_json, last_run_id, updated_at "
+                "FROM mybot_history_focus WHERE user_id = ? AND bot_id = ?",
+                (int(user_id), int(bot_id)),
+            ).fetchone()
+    except Exception:  # noqa: BLE001 - 焦点失败退回启发式
+        logger.exception(
+            "load history focus failed bot_id=%s user_id=%s", bot_id, user_id
+        )
+        return SessionFocus()
+    if row is None:
+        return SessionFocus()
+    return SessionFocus(
+        items=_items_from_json(row["symbols_json"]),
+        last_run_id=int(row["last_run_id"] or 0),
+        updated_at=str(row["updated_at"] or ""),
+    )
+
+
+def save_session_focus(
+    *,
+    user_id: int,
+    bot_id: int,
+    items: Sequence[FocusSymbol],
+    last_run_id: int = 0,
+) -> SessionFocus:
+    """写入 user×bot 结构化焦点。不含价格。"""
+    cleaned = _cap_focus_items(items)
+    payload = _items_to_json(cleaned)
+    watermark = max(0, int(last_run_id))
+    try:
+        with get_conn() as conn:
+            if not table_columns(conn, "mybot_history_focus"):
+                ensure_history_focus_schema(conn)
+            if not table_columns(conn, "mybot_history_focus"):
+                return SessionFocus(items=cleaned, last_run_id=watermark)
+            conn.execute(
+                "INSERT INTO mybot_history_focus "
+                "(user_id, bot_id, symbols_json, last_run_id, updated_at) "
+                "VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP) "
+                "ON CONFLICT(user_id, bot_id) DO UPDATE SET "
+                "symbols_json = excluded.symbols_json, "
+                "last_run_id = excluded.last_run_id, "
+                "updated_at = CURRENT_TIMESTAMP",
+                (int(user_id), int(bot_id), payload, watermark),
+            )
+    except Exception:  # noqa: BLE001 - 写失败不影响本轮
+        logger.exception(
+            "save history focus failed bot_id=%s user_id=%s", bot_id, user_id
+        )
+        return SessionFocus(items=cleaned, last_run_id=watermark)
+    return SessionFocus(items=cleaned, last_run_id=watermark)
+
+
+def clear_session_focus(
+    *,
+    user_id: int,
+    bot_id: int,
+    last_run_id: int = 0,
+) -> SessionFocus:
+    """清空已存焦点，不截近窗、不擦摘要。"""
+    return save_session_focus(
+        user_id=int(user_id),
+        bot_id=int(bot_id),
+        items=(),
+        last_run_id=last_run_id,
+    )
+
+
+def persist_history_focus(
+    *,
+    user_id: int,
+    bot_id: int,
+    after_run_id: int,
+    user_text: str = "",
+    answer: str = "",
+) -> bool:
+    """成功轮之后写入/清空结构化焦点。失败不得挡用户应答。"""
+    if not history_focus_enabled():
+        return False
+    try:
+        if clears_focus_hint(user_text):
+            clear_session_focus(
+                user_id=int(user_id),
+                bot_id=int(bot_id),
+                last_run_id=int(after_run_id),
+            )
+            return True
+        new_items = _structure_focus_tokens(
+            extract_focus_symbols(
+                (user_text, answer),
+                limit=max(FOCUS_MAX * 4, 8),
+            )
+        )
+        if not new_items:
+            return True
+        stored = load_session_focus(user_id=int(user_id), bot_id=int(bot_id))
+        merged = _merge_focus_items(stored.items, new_items)
+        save_session_focus(
+            user_id=int(user_id),
+            bot_id=int(bot_id),
+            items=merged,
+            last_run_id=int(after_run_id),
+        )
+        return True
+    except Exception:  # noqa: BLE001
+        logger.exception(
+            "persist history focus failed bot_id=%s run_id=%s",
+            bot_id,
+            after_run_id,
+        )
+        return False
 
 
 def schedule_history_summary_refresh(
@@ -494,6 +742,66 @@ async def refresh_history_summary(
             after_run_id,
         )
         return None
+
+
+def _resolve_stored_focus(
+    *,
+    user_id: int,
+    bot_id: int,
+    turns_provided: bool,
+    stored_focus: Sequence[FocusSymbol] | Sequence[Mapping[str, Any]] | None,
+) -> tuple[FocusSymbol, ...]:
+    if not history_focus_enabled():
+        return ()
+    if stored_focus is not None:
+        return _coerce_focus_items(stored_focus)
+    if turns_provided:
+        return ()
+    return load_session_focus(user_id=user_id, bot_id=bot_id).items
+
+
+def _merge_assembled_focus(
+    *,
+    near_items: Sequence[FocusSymbol],
+    current_items: Sequence[FocusSymbol],
+    stored_items: Sequence[FocusSymbol],
+    cleared: bool,
+) -> tuple[tuple[FocusSymbol, ...], str, bool]:
+    if cleared:
+        return (), "cleared", False
+    heuristic = _merge_focus_items(near_items, current_items)
+    if heuristic:
+        items = _merge_focus_items(stored_items, heuristic)
+        source, used = _focus_source(
+            items=items,
+            heuristic=heuristic,
+            stored=stored_items,
+        )
+        return items, source, used
+    if stored_items:
+        items = _cap_focus_items(stored_items)
+        return items, "stored", True
+    return (), "near", False
+
+
+def _focus_source(
+    *,
+    items: Sequence[FocusSymbol],
+    heuristic: Sequence[FocusSymbol],
+    stored: Sequence[FocusSymbol],
+) -> tuple[str, bool]:
+    final_codes = {item.code for item in items if item.code}
+    heuristic_codes = {item.code for item in heuristic if item.code}
+    stored_codes = {item.code for item in stored if item.code}
+    if not final_codes:
+        return "near", False
+    used_stored = bool(final_codes & stored_codes)
+    extra_stored = bool(final_codes - heuristic_codes)
+    if extra_stored and used_stored and (final_codes & heuristic_codes):
+        return "mixed", True
+    if extra_stored and used_stored:
+        return "stored", True
+    return "near", used_stored
 
 
 def _resolve_summary_for_pack(
@@ -730,17 +1038,14 @@ def _select_near_window(
 def _scan_focus_tokens(text: str) -> list[str]:
     message = text or ""
     tokens: list[str] = []
-    symbols, market = extract_symbols(message)
-    if market == "a":
-        tokens.extend(symbols)
-    else:
-        tokens.extend(item for item in symbols if _A_DIGITS_RE.fullmatch(item or ""))
+    symbols, _market = extract_symbols(message)
+    tokens.extend(item for item in symbols if _A_DIGITS_RE.fullmatch(item or ""))
     for match in _CODE_NAME_RE.finditer(message):
         code = _norm_a_code(match.group("code") or match.group("code2") or "")
         name = (match.group("name") or match.group("name2") or "").strip()
         if code:
             tokens.append(code)
-        if name and name not in _FOCUS_NAME_STOP:
+        if name and not _is_noise_name(name):
             tokens.append(name)
     for name, code in _NAME_TO_CODE.items():
         if name in message:
@@ -749,11 +1054,167 @@ def _scan_focus_tokens(text: str) -> list[str]:
     return tokens
 
 
-def _format_focus_hint(symbols: Sequence[str]) -> str:
-    labels = [item.strip() for item in symbols if str(item).strip()]
+def _format_focus_hint(symbols: Sequence[Any]) -> str:
+    if symbols and isinstance(symbols[0], FocusSymbol):
+        labels = [item.label() for item in symbols if item.label()]
+    else:
+        labels = [str(item).strip() for item in symbols if str(item).strip()]
     if not labels:
         return ""
     return "、".join(labels)
+
+
+def _structure_focus_tokens(
+    tokens: Sequence[str], *, limit: int = FOCUS_MAX
+) -> tuple[FocusSymbol, ...]:
+    order: list[str] = []
+    names: dict[str, str] = {}
+    pending_name = ""
+    for token in tokens:
+        raw = str(token or "").strip()
+        if not raw or _looks_like_price(raw):
+            continue
+        code = raw if _A_DIGITS_RE.fullmatch(raw) else _NAME_TO_CODE.get(raw, "")
+        if code:
+            if code in order:
+                order.remove(code)
+            order.append(code)
+            label = raw if raw != code and not _is_noise_name(raw) else pending_name
+            if label and not _is_noise_name(label):
+                names[code] = label
+            elif code not in names:
+                names[code] = _CODE_TO_NAME.get(code, "")
+            pending_name = ""
+            continue
+        if _is_noise_name(raw):
+            pending_name = ""
+            continue
+        pending_name = raw
+        if order and not names.get(order[-1]):
+            names[order[-1]] = raw
+            pending_name = ""
+    items = [
+        FocusSymbol(code=code, name=names.get(code) or _CODE_TO_NAME.get(code, ""))
+        for code in order
+        if code
+    ]
+    return _cap_focus_items(items, limit=limit)
+
+
+def _merge_focus_items(
+    *groups: Sequence[FocusSymbol], limit: int = FOCUS_MAX
+) -> tuple[FocusSymbol, ...]:
+    """靠后的组更新顺序（本轮/近窗新标的在末尾）；先出现的名称可被后组补全。"""
+    order: list[str] = []
+    by_code: dict[str, FocusSymbol] = {}
+    for group in groups:
+        for item in group:
+            code = str(item.code or "").strip()
+            if not code or not _A_DIGITS_RE.fullmatch(code):
+                continue
+            name = str(item.name or "").strip()
+            if name and _is_noise_name(name):
+                name = ""
+            if code in order:
+                order.remove(code)
+            order.append(code)
+            prev = by_code.get(code)
+            by_code[code] = FocusSymbol(
+                code=code,
+                name=name or (prev.name if prev else "") or _CODE_TO_NAME.get(code, ""),
+            )
+    return _cap_focus_items((by_code[code] for code in order), limit=limit)
+
+
+def _cap_focus_items(
+    items: Iterable[FocusSymbol], *, limit: int = FOCUS_MAX
+) -> tuple[FocusSymbol, ...]:
+    cleaned: list[FocusSymbol] = []
+    seen: set[str] = set()
+    for item in items:
+        code = str(getattr(item, "code", "") or "").strip()
+        if not code or code in seen or not _A_DIGITS_RE.fullmatch(code):
+            continue
+        name = str(getattr(item, "name", "") or "").strip()
+        if name and (_is_noise_name(name) or _looks_like_price(name)):
+            name = ""
+        cleaned.append(FocusSymbol(code=code, name=name))
+        seen.add(code)
+    cap = max(0, int(limit))
+    return tuple(cleaned[-cap:])
+
+
+def _flatten_focus_tokens(items: Sequence[FocusSymbol]) -> tuple[str, ...]:
+    tokens: list[str] = []
+    for item in items:
+        for token in item.tokens():
+            if token not in tokens:
+                tokens.append(token)
+    return tuple(tokens)
+
+
+def _coerce_focus_items(
+    raw: Sequence[FocusSymbol] | Sequence[Mapping[str, Any]],
+) -> tuple[FocusSymbol, ...]:
+    items: list[FocusSymbol] = []
+    for row in raw:
+        if isinstance(row, FocusSymbol):
+            items.append(row)
+            continue
+        if isinstance(row, Mapping):
+            code = _norm_a_code(str(row.get("code") or ""))
+            name = str(row.get("name") or "").strip()
+            if code:
+                items.append(FocusSymbol(code=code, name=name))
+    return _cap_focus_items(items)
+
+
+def _items_to_json(items: Sequence[FocusSymbol]) -> str:
+    payload = [
+        {"code": item.code, "name": item.name}
+        for item in items
+        if item.code and not _looks_like_price(item.code)
+    ]
+    return json.dumps(payload, ensure_ascii=False)
+
+
+def _items_from_json(raw: Any) -> tuple[FocusSymbol, ...]:
+    try:
+        data = json.loads(raw or "[]")
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return ()
+    if not isinstance(data, list):
+        return ()
+    items: list[FocusSymbol] = []
+    for row in data:
+        if not isinstance(row, Mapping):
+            continue
+        code = _norm_a_code(str(row.get("code") or ""))
+        name = str(row.get("name") or "").strip()
+        if not code or _looks_like_price(code):
+            continue
+        if name and (_is_noise_name(name) or _looks_like_price(name)):
+            name = ""
+        items.append(FocusSymbol(code=code, name=name or _CODE_TO_NAME.get(code, "")))
+    return _cap_focus_items(items)
+
+
+def _is_noise_name(name: str) -> bool:
+    text = (name or "").strip()
+    if not text:
+        return True
+    if text in _FOCUS_NAME_STOP:
+        return True
+    if _looks_like_price(text):
+        return True
+    return any(part and part in text for part in _FOCUS_NAME_NOISE_PARTS)
+
+
+def _looks_like_price(text: str) -> bool:
+    body = (text or "").strip()
+    if not body or _A_DIGITS_RE.fullmatch(body):
+        return False
+    return bool(_PRICE_TOKEN_RE.fullmatch(body))
 
 
 def _norm_a_code(raw: str) -> str:
@@ -826,13 +1287,95 @@ _FOCUS_NAME_STOP = frozenset(
         "现价",
         "适合",
         "买入",
+        "卖出",
         "看看",
         "今天",
+        "昨天",
+        "明天",
         "这个",
         "那个",
+        "这只",
+        "那只",
+        "那支",
+        "这支",
+        "这票",
+        "那票",
         "价格",
         "多少钱",
         "请问",
         "可以",
+        "怎么",
+        "怎样",
+        "如何",
+        "为什么",
+        "刚才",
+        "之前",
+        "上次",
+        "然后",
+        "还是",
+        "或者",
+        "以及",
+        "分析",
+        "研报",
+        "深度",
+        "报告",
+        "走势",
+        "涨跌",
+        "涨幅",
+        "跌幅",
+        "成交",
+        "成交量",
+        "换手",
+        "市值",
+        "估值",
+        "开盘",
+        "收盘",
+        "最新",
+        "目前",
+        "当前",
+        "帮我",
+        "给我",
+        "麻烦",
+        "谢谢",
+        "你好",
+        "好的",
+        "知道了",
+        "股票",
+        "标的",
+        "自选",
+        "理财",
+        "投资",
+        "持有",
+        "加仓",
+        "减仓",
+        "一下",
+        "一点",
+        "一些",
+        "我们",
+        "你们",
+        "他们",
+        "闲聊",
+        "天气",
+        "适合买",
+        "适合买吗",
+        "现在适合",
+        "价格多少",
+        "价格多少钱",
     }
+)
+_FOCUS_NAME_NOISE_PARTS = (
+    "价格",
+    "现价",
+    "多少",
+    "适合",
+    "行情",
+    "买入",
+    "卖出",
+    "看看",
+    "请问",
+    "成交量",
+    "涨跌",
+    "研报",
+    "闲聊",
+    "天气",
 )

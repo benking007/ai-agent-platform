@@ -1181,6 +1181,16 @@ CREATE TABLE IF NOT EXISTS mybot_history_summary (
 );
 CREATE INDEX IF NOT EXISTS idx_mybot_history_summary_bot
     ON mybot_history_summary(bot_id, covered_run_id);
+
+-- H2 HistoryPack：user×bot 一行结构化焦点（代码 + 可选简称），不含价格。
+CREATE TABLE IF NOT EXISTS mybot_history_focus (
+    user_id INTEGER NOT NULL,
+    bot_id INTEGER NOT NULL,
+    symbols_json TEXT NOT NULL DEFAULT '[]',
+    last_run_id INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (user_id, bot_id)
+);
 """
 
 from .workflow_signal_schema import signal_ddl

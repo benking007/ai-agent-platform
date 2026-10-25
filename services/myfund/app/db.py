@@ -923,12 +923,12 @@ def init_db() -> None:
                     exc_info=True,
                 )
             try:
-                from .mybot_history import ensure_history_summary_schema
+                from .mybot_history import ensure_history_pack_schema
 
-                ensure_history_summary_schema(conn)
+                ensure_history_pack_schema(conn)
             except Exception:
                 logger.warning(
-                    "mybot_history_summary schema unavailable; HistoryPack stays H0",
+                    "mybot history schema unavailable; HistoryPack stays H0",
                     exc_info=True,
                 )
             try:
@@ -1049,12 +1049,12 @@ def init_db() -> None:
                 exc_info=True,
             )
         try:
-            from .mybot_history import ensure_history_summary_schema
+            from .mybot_history import ensure_history_pack_schema
 
-            ensure_history_summary_schema(conn)
+            ensure_history_pack_schema(conn)
         except Exception:
             logger.warning(
-                "mybot_history_summary schema unavailable; HistoryPack stays H0",
+                "mybot history schema unavailable; HistoryPack stays H0",
                 exc_info=True,
             )
         try:
