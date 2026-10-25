@@ -21,9 +21,11 @@ test('bot bubbles use the markdown renderer and the ask card sits in the thread'
   const streamAt = chat.indexOf('className="stream"');
   const cardAt = chat.indexOf('<AskCard');
   const proposalAt = chat.indexOf('<ProposalCard');
+  const pageAt = chat.indexOf('<PageCard');
   const composerAt = chat.indexOf('className="composer"');
   assert.ok(streamAt >= 0 && cardAt > streamAt && composerAt > cardAt);
   assert.ok(proposalAt > streamAt && proposalAt < composerAt);
+  assert.ok(pageAt > streamAt && pageAt < composerAt);
   assert.match(chat, /也可以在下面直接回复/);
   assert.match(chat, /确认后才会创建并启动任务/);
   assert.equal(chat.includes('createPortal'), false);
@@ -31,6 +33,21 @@ test('bot bubbles use the markdown renderer and the ask card sits in the thread'
   assert.doesNotMatch(css, /\.ask-card\s*\{[^}]*position\s*:\s*(fixed|sticky)/);
   assert.match(css, /\.ask-letter/);
   assert.match(css, /\.ask-kicker/);
+});
+
+test('long expert reports render as a page card that opens the in-app reader', () => {
+  assert.match(chat, /function PageCard/);
+  assert.match(chat, /function Reader/);
+  assert.match(chat, /setReader\(item\.reader\)/);
+  assert.match(chat, /On this page/);
+  assert.match(chat, /研报/);
+  assert.match(chat, /role="dialog"/);
+  assert.match(chat, /aria-label="关闭阅读"/);
+  assert.match(css, /\.page-card\s*\{/s);
+  assert.match(css, /\.page-card-toc/);
+  assert.match(css, /\.reader-shade/);
+  assert.match(css, /\.reader-sheet/);
+  assert.doesNotMatch(css, /\.page-card\s*\{[^}]*position\s*:\s*(fixed|sticky)/);
 });
 
 test('proposal confirm calls automations approve, not a chat message', () => {

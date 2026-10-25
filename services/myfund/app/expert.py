@@ -19,8 +19,8 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from .agent_runtime import run_agent
+from .answer_cards import build_answer_cards
 from .auth import get_current_user
-from .chat_ask_user import extract_ask_user
 from .db import _is_mysql_conn, get_conn, table_columns
 from .db_engine import IntegrityError
 from .points import (
@@ -417,17 +417,9 @@ def _reject_memory_dump(
             )
 
 
-def _cards_from_answer(text: str) -> list[dict[str, Any]]:
-    parsed = extract_ask_user(text)
-    if not parsed:
-        return []
-    return [
-        {
-            "type": "ask_user",
-            "question": parsed.get("question") or "",
-            "choices": list(parsed.get("choices") or []),
-        }
-    ]
+def _answer_payload(text: str) -> dict[str, Any]:
+    display, cards = build_answer_cards(text)
+    return {"text": display, "cards": cards}
 
 
 def _tool_trace_from_result(result: Any) -> dict[str, Any] | None:
@@ -727,7 +719,7 @@ async def create_expert_call(
         session_id=session_id,
         idempotency_key=key,
         status=status,
-        answer={"text": answer_text, "cards": _cards_from_answer(answer_text)},
+        answer=_answer_payload(answer_text),
         tool_trace=_tool_trace_from_result(result),
         billing=_billing(charged=charged),
     )

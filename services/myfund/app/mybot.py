@@ -10,6 +10,7 @@ import logging
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
+from .answer_cards import build_answer_cards, reader_markdown_from_cards
 from .auth import get_current_user
 from .background_tasks import spawn_background_task
 from .chat_proposal import persist_proposal_from_answer, _proposal_view
@@ -105,12 +106,15 @@ def _run_dict(row, task: dict | None = None) -> dict:
     if task:
         proposal_id = _optional_int(task.get("id")) or proposal_id
         status = task.get("status") or "pending_approval"
+    stored = row["answer"] or ""
+    display, cards = build_answer_cards(stored)
     return {
         "id": int(row["id"]),
         "bot_id": int(row["bot_id"]),
         "status": row["status"],
         "user_message": row["user_message"],
-        "answer": row["answer"] or "",
+        "answer": display,
+        "cards": cards,
         "error": row["error"] or "",
         "created_at": row["created_at"],
         "finished_at": row["finished_at"],
@@ -288,7 +292,8 @@ def _finish_from_expert(run_id: int, envelope: dict) -> None:
     answer = ""
     payload = envelope.get("answer") or {}
     if isinstance(payload, dict):
-        answer = str(payload.get("text") or "")
+        lead = str(payload.get("text") or "")
+        answer = reader_markdown_from_cards(payload.get("cards"), lead)
     error = envelope.get("error") or {}
     if isinstance(error, dict):
         error_text = str(error.get("detail") or error.get("code") or "")

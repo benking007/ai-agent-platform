@@ -134,6 +134,7 @@ class ExpertCallApiTests(unittest.TestCase):
         self.assertEqual(body["bot_id"], bot_id)
         self.assertTrue(body["call_id"].startswith("exp_"))
         self.assertEqual(body["answer"]["text"], "盘面平稳。")
+        self.assertEqual(body["answer"]["cards"], [])
         self.assertEqual(body["billing"]["surface"], "expert")
         self.assertEqual(len(captured), 1)
         context = captured[0]["context"]
@@ -141,6 +142,42 @@ class ExpertCallApiTests(unittest.TestCase):
         self.assertEqual(context["_user_id"], self.alice_id)
         self.assertEqual(context["_mybot_id"], bot_id)
         self.assertEqual(context["bot_id"], bot_id)
+
+    def test_long_markdown_answer_emits_reader_card(self):
+        bot_id = _create_bot(self.client, self.alice, "长文")
+        report = "\n".join(
+            [
+                "# 贵州茅台深度分析",
+                "",
+                "估值与资金面共振，短线观望为主，等待回调后再看多头接力。",
+                "",
+                "## 结论",
+                "",
+                "当前价位已经计入大部分乐观预期。量能没有同步放大，不宜追第一波。",
+                "",
+                "## 估值",
+                "",
+                "PE 仍在近三年中枢上沿。若盈利兑现不及预期，估值收缩会先于价格反映。",
+            ]
+        )
+
+        async def fake_agent(*_args, **kwargs):
+            return AgentResult(answer=report)
+
+        with patch("app.expert.run_agent", new=AsyncMock(side_effect=fake_agent)):
+            response = self._call(
+                self.alice,
+                self._text_payload(bot_id, "写一份茅台深度研报", "reader-1"),
+            )
+        self.assertEqual(response.status_code, 200, response.text)
+        body = response.json()
+        self.assertEqual(body["status"], "succeeded")
+        cards = body["answer"]["cards"]
+        self.assertEqual(cards[0]["type"], "reader")
+        self.assertEqual(cards[0]["title"], "贵州茅台深度分析")
+        self.assertEqual(cards[0]["markdown"], report)
+        self.assertLess(len(body["answer"]["text"]), len(report))
+        self.assertIn("估值与资金面共振", body["answer"]["text"])
 
     def test_idempotent_replay_same_payload_does_not_reenter_gate(self):
         bot_id = _create_bot(self.client, self.alice, "幂等")

@@ -8,4 +8,6 @@ test('demo session is development-only and does not add auth endpoints', () => {
   assert.match(demo, /import\.meta\.env\.DEV/);
   assert.match(demo, /params\.has\('demo'\)/);
   assert.equal(demo.includes('/api/auth'), false);
+  assert.match(demo, /贵州茅台深度分析/);
+  assert.match(demo, /## 结论/);
 });
