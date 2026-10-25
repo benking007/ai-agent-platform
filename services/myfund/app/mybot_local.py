@@ -88,13 +88,24 @@ async def execute_local_turn(
     text: str,
     persona: str = "",
     bot_name: str = "",
+    run_id: int | None = None,
+    history_pack: Any | None = None,
 ) -> str:
     """本地去向一律 ``run_agent``。intent 不再选择 formatter。"""
+    pack = _resolve_history_pack(
+        history_pack,
+        user_id=user_id,
+        bot_id=bot_id,
+        run_id=run_id,
+        text=text,
+    )
     symbols = list(decision.symbols)
     if not symbols:
         symbols, _market = await resolve_named_symbols(
             text, fallback_market=decision.market
         )
+    if not symbols and pack is not None and pack.focus_hint:
+        symbols = list(pack.focus_codes)
     return await _execute_light_chat(
         user_id=user_id,
         bot_id=bot_id,
@@ -102,6 +113,7 @@ async def execute_local_turn(
         persona=persona,
         bot_name=bot_name,
         symbols=symbols,
+        history_pack=pack,
     )
 
 
@@ -171,6 +183,7 @@ async def _execute_light_chat(
     persona: str,
     bot_name: str,
     symbols: list[str] | None = None,
+    history_pack: Any | None = None,
 ) -> str:
     """Bot 本地：短答 invest 循环 + 工具白名单。失败留在 Bot，露出真实错误。"""
     title = (bot_name or "").strip() or "Bot"
@@ -183,6 +196,13 @@ async def _execute_light_chat(
     )
     if extra:
         system_extra = f"{system_extra}\n人设：{extra}"
+    if history_pack is not None and getattr(history_pack, "focus_hint", ""):
+        system_extra = (
+            f"{system_extra}\n当前会话焦点：{history_pack.focus_hint}。"
+            "省略主语或「这只/刚才那只/现在适合买吗」默认仍指该标的；"
+            "猜不准就反问确认，不替用户下买卖结论。"
+            "历史里的旧行情不得压过本轮工具新鲜数。"
+        )
     context = {
         "user_id": int(user_id),
         "bot_id": int(bot_id),
@@ -191,6 +211,7 @@ async def _execute_light_chat(
         "_agent_run": {"surface": "mybot_local"},
     }
     cleaned_symbols = [item for item in (symbols or []) if str(item).strip()]
+    history = _history_messages(history_pack)
     try:
         from .agent_runtime import run_agent
 
@@ -200,6 +221,7 @@ async def _execute_light_chat(
             role="invest",
             persona=extra or None,
             symbols=cleaned_symbols or None,
+            history=history,
             context=context,
             system_extra=system_extra,
             max_iter=_LIGHT_MAX_ITER,
@@ -222,3 +244,43 @@ def _clip(text: str) -> str:
     if len(text) <= _ANSWER_SOFT_LIMIT:
         return text
     return text[: _ANSWER_SOFT_LIMIT - 12] + "\n…(已截断)"
+
+
+def _resolve_history_pack(
+    pack: Any | None,
+    *,
+    user_id: int,
+    bot_id: int,
+    run_id: int | None,
+    text: str,
+) -> Any | None:
+    if pack is not None:
+        return pack
+    try:
+        from .mybot_history import assemble_history_pack, history_pack_enabled
+
+        if not history_pack_enabled():
+            return None
+        return assemble_history_pack(
+            user_id=int(user_id),
+            bot_id=int(bot_id),
+            before_run_id=int(run_id) if run_id is not None else None,
+            current_text=text,
+        )
+    except Exception:  # noqa: BLE001 - 历史失败不得挡本轮
+        logger.warning("mybot history pack skipped", exc_info=True)
+        return None
+
+
+def _history_messages(pack: Any | None) -> list[dict[str, str]] | None:
+    if pack is None:
+        return None
+    messages = getattr(pack, "messages", ()) or ()
+    cleaned = [
+        {"role": str(item.get("role") or ""), "content": str(item.get("content") or "")}
+        for item in messages
+        if isinstance(item, dict)
+        and item.get("role") in {"user", "assistant"}
+        and str(item.get("content") or "").strip()
+    ]
+    return cleaned or None

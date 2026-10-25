@@ -1,0 +1,608 @@
+# -*- coding: utf-8 -*-
+"""H0 HistoryPack：近窗 + 启发式焦点注入 local run_agent。"""
+from __future__ import annotations
+
+import inspect
+import json
+import os
+import unittest
+import uuid
+from unittest.mock import AsyncMock, patch
+
+from app.agent_types import AgentResult
+from app.db import get_conn, init_db
+from app.mybot import execute_mybot_run
+from app.mybot_dispatch import compose_dispatch_brief, load_recent_turns
+from app.mybot_history import (
+    HistoryPack,
+    assemble_history_pack,
+    clip_window_text,
+    extract_focus_symbols,
+    history_pack_enabled,
+    merge_history_pack_audit,
+)
+from app.mybot_llm_decision import (
+    attach_llm_shadow,
+    _classify_user_prompt,
+    _load_recent_context,
+)
+from app.mybot_local import execute_local_turn
+from app.mybot_route import classify_mybot_intent
+from app.mybot_route_dicts import invalidate_route_dict_cache
+
+
+def _unique(prefix: str) -> str:
+    return f"{prefix}_{uuid.uuid4().hex[:10]}"
+
+
+def _seed_bot() -> tuple[int, int]:
+    username = _unique("hist_user")
+    with get_conn() as conn:
+        cur = conn.execute(
+            "INSERT INTO user (username, password_hash) VALUES (?, ?)",
+            (username, "unused"),
+        )
+        user_id = int(cur.lastrowid)
+        cur = conn.execute(
+            "INSERT INTO mybot (user_id, name, persona, enabled, expert_mounted) "
+            "VALUES (?, ?, ?, 1, 1)",
+            (user_id, "理财师", "稳健"),
+        )
+        bot_id = int(cur.lastrowid)
+    return bot_id, user_id
+
+
+def _seed_run(
+    text: str,
+    *,
+    bot_id: int | None = None,
+    user_id: int | None = None,
+    status: str = "running",
+    answer: str = "",
+) -> tuple[int, int, int]:
+    if bot_id is None or user_id is None:
+        bot_id, user_id = _seed_bot()
+    with get_conn() as conn:
+        cur = conn.execute(
+            "INSERT INTO mybot_run (user_id, bot_id, status, user_message, answer) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (user_id, bot_id, status, text, answer),
+        )
+        run_id = int(cur.lastrowid)
+    return run_id, bot_id, user_id
+
+
+def _finish_run(run_id: int, answer: str, *, status: str = "succeeded") -> None:
+    with get_conn() as conn:
+        conn.execute(
+            "UPDATE mybot_run SET status = ?, answer = ?, "
+            "finished_at = CURRENT_TIMESTAMP WHERE id = ?",
+            (status, answer, int(run_id)),
+        )
+
+
+def _audit_rows(run_id: int) -> list:
+    with get_conn() as conn:
+        return conn.execute(
+            "SELECT answers_json FROM mybot_route_decision WHERE run_id = ? ORDER BY id",
+            (int(run_id),),
+        ).fetchall()
+
+
+def _window_text(pack: HistoryPack) -> str:
+    return "\n".join(item["content"] for item in pack.messages)
+
+
+class HistoryPackFlagTests(unittest.TestCase):
+    def test_default_on(self):
+        with patch.dict("os.environ", {}, clear=False):
+            os.environ.pop("MYBOT_HISTORY_PACK", None)
+            self.assertTrue(history_pack_enabled())
+
+    def test_opt_out(self):
+        with patch.dict("os.environ", {"MYBOT_HISTORY_PACK": "0"}):
+            self.assertFalse(history_pack_enabled())
+
+
+class AssembleHistoryPackTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        init_db()
+
+    def test_quote_then_buy_keeps_600570_and_name(self):
+        prior_id, bot_id, user_id = _seed_run("600570 价格多少钱")
+        _finish_run(prior_id, "恒生电子现价 20.52")
+        current_id, _, _ = _seed_run(
+            "现在适合买吗", bot_id=bot_id, user_id=user_id
+        )
+        pack = assemble_history_pack(
+            user_id=user_id,
+            bot_id=bot_id,
+            before_run_id=current_id,
+            current_text="现在适合买吗",
+        )
+        blob = _window_text(pack)
+        self.assertIn("600570", blob)
+        self.assertIn("恒生电子", blob)
+        self.assertIn("600570", pack.focus_symbols)
+        self.assertIn("恒生电子", pack.focus_symbols)
+        self.assertIn("600570", pack.focus_hint)
+        self.assertIn("恒生电子", pack.focus_hint)
+        self.assertFalse(pack.focus_cleared)
+        self.assertFalse(pack.summary_used)
+        self.assertGreaterEqual(pack.history_turns, 2)
+        audit = pack.as_audit()
+        self.assertEqual(audit["summary_used"], False)
+        self.assertIn("600570", audit["focus"])
+
+    def test_failed_run_skipped(self):
+        bot_id, user_id = _seed_bot()
+        failed_id, _, _ = _seed_run(
+            "000001 价格多少钱", bot_id=bot_id, user_id=user_id
+        )
+        _finish_run(failed_id, "平安银行 12.3", status="failed")
+        ok_id, _, _ = _seed_run("600570 价格多少钱", bot_id=bot_id, user_id=user_id)
+        _finish_run(ok_id, "恒生电子现价 20.52")
+        current_id, _, _ = _seed_run(
+            "现在适合买吗", bot_id=bot_id, user_id=user_id
+        )
+        pack = assemble_history_pack(
+            user_id=user_id,
+            bot_id=bot_id,
+            before_run_id=current_id,
+            current_text="现在适合买吗",
+        )
+        blob = _window_text(pack)
+        self.assertNotIn("000001", blob)
+        self.assertNotIn("平安银行", blob)
+        self.assertIn("600570", blob)
+        self.assertIn("恒生电子", pack.focus_hint)
+
+    def test_over_budget_trims_older_turns(self):
+        older = {"role": "user", "content": "OLD_TURN " + ("甲" * 80)}
+        older_ans = {"role": "assistant", "content": "OLD_ANS " + ("乙" * 80)}
+        newer = {"role": "user", "content": "600570 价格多少钱"}
+        newer_ans = {"role": "assistant", "content": "恒生电子现价 20.52"}
+        pack = assemble_history_pack(
+            user_id=1,
+            bot_id=1,
+            current_text="现在适合买吗",
+            token_budget=80,
+            near_window=8,
+            turns=[older, older_ans, newer, newer_ans],
+        )
+        blob = _window_text(pack)
+        self.assertNotIn("OLD_TURN", blob)
+        self.assertIn("600570", blob)
+        self.assertLessEqual(pack.approx_tokens, 80)
+
+    def test_forget_phrase_clears_focus_hint_only(self):
+        prior_id, bot_id, user_id = _seed_run("600570 价格多少钱")
+        _finish_run(prior_id, "恒生电子现价 20.52")
+        current_id, _, _ = _seed_run(
+            "忘掉刚才，换个话题", bot_id=bot_id, user_id=user_id
+        )
+        pack = assemble_history_pack(
+            user_id=user_id,
+            bot_id=bot_id,
+            before_run_id=current_id,
+            current_text="忘掉刚才，换个话题",
+        )
+        blob = _window_text(pack)
+        self.assertIn("600570", blob)
+        self.assertIn("恒生电子", blob)
+        self.assertEqual(pack.focus_hint, "")
+        self.assertTrue(pack.focus_cleared)
+        self.assertEqual(pack.as_audit()["focus"], [])
+
+    def test_hello_without_window_has_no_stock_focus(self):
+        pack = assemble_history_pack(
+            user_id=1,
+            bot_id=1,
+            current_text="你好",
+            turns=(),
+        )
+        self.assertEqual(pack.messages, ())
+        self.assertEqual(pack.focus_hint, "")
+        self.assertEqual(pack.focus_symbols, ())
+
+    def test_expert_brief_is_focus_plus_last_two_turns(self):
+        turns = []
+        for index in range(1, 6):
+            turns.append({"role": "user", "content": f"MARKER_{index} 问"})
+            turns.append({"role": "assistant", "content": f"答 MARKER_{index}"})
+        pack = assemble_history_pack(
+            user_id=1,
+            bot_id=1,
+            current_text="还能买吗",
+            turns=turns,
+        )
+        brief = pack.expert_brief_context()
+        blob = "\n".join(brief)
+        self.assertTrue(any(item.startswith("焦点：") for item in brief) or pack.focus_hint == "")
+        self.assertIn("MARKER_5", blob)
+        self.assertNotIn("MARKER_1", blob)
+        self.assertLessEqual(len([item for item in brief if item.startswith(("用户：", "助手："))]), 2)
+
+    def test_classify_context_is_one_focus_line(self):
+        pack = assemble_history_pack(
+            user_id=1,
+            bot_id=1,
+            current_text="现在适合买吗",
+            turns=[
+                {"role": "user", "content": "600570 价格多少钱"},
+                {"role": "assistant", "content": "恒生电子现价 20.52"},
+            ],
+        )
+        hint = pack.classify_context()
+        self.assertLessEqual(len(hint), 1)
+        self.assertNotIn("现价 20.52", "\n".join(hint))
+
+    def test_clip_skips_tool_json_and_shortens_expert_report(self):
+        self.assertEqual(
+            clip_window_text(
+                json.dumps({"tool": "quote_a_realtime", "data": {"price": 20.5}}),
+                role="assistant",
+            ),
+            "",
+        )
+        long_report = (
+            "# 恒生电子深度研报\n\n"
+            "结论先行：短期震荡。\n\n"
+            + ("补充段落。\n" * 40)
+        )
+        clipped = clip_window_text(long_report, role="assistant")
+        self.assertIn("恒生电子", clipped)
+        self.assertLess(len(clipped), len(long_report))
+        self.assertNotIn("补充段落。\n补充段落。\n补充段落。", clipped)
+
+
+class ExtractFocusTests(unittest.TestCase):
+    def test_keeps_latest_a_share_code_and_name(self):
+        focus = extract_focus_symbols(
+            ("先看 600519 茅台", "再看 600570 恒生电子 20.52")
+        )
+        self.assertIn("600570", focus)
+        self.assertIn("恒生电子", focus)
+        self.assertLessEqual(len(focus), 3)
+
+
+class ExecuteLocalHistoryTests(unittest.IsolatedAsyncioTestCase):
+    @classmethod
+    def setUpClass(cls):
+        init_db()
+
+    def setUp(self):
+        invalidate_route_dict_cache()
+
+    async def test_local_run_agent_keeps_prior_symbol_for_coreference(self):
+        prior_id, bot_id, user_id = _seed_run("600570 价格多少钱")
+        _finish_run(prior_id, "恒生电子现价 20.52")
+        decision = classify_mybot_intent("现在适合买吗")
+        self.assertEqual(decision.destination, "local")
+        light = AsyncMock(return_value=AgentResult(answer="仍看恒生电子，不替你下单。"))
+        with patch("app.agent_runtime.run_agent", new=light):
+            answer = await execute_local_turn(
+                decision,
+                user_id=user_id,
+                bot_id=bot_id,
+                text="现在适合买吗",
+                bot_name="理财师",
+            )
+        self.assertIn("恒生电子", answer)
+        kwargs = light.await_args.kwargs
+        history = kwargs.get("history") or []
+        hist_text = "\n".join(str(item.get("content") or "") for item in history)
+        self.assertIn("600570", hist_text)
+        self.assertIn("恒生电子", hist_text)
+        self.assertIn("600570", kwargs["system_extra"])
+        self.assertIn("恒生电子", kwargs["system_extra"])
+        self.assertEqual(kwargs["symbols"], ["600570"])
+        self.assertEqual(kwargs["max_iter"], 6)
+        self.assertEqual(kwargs["context"]["surface"], "mybot_local")
+
+    async def test_forget_clears_focus_hint_on_run_agent(self):
+        prior_id, bot_id, user_id = _seed_run("600570 价格多少钱")
+        _finish_run(prior_id, "恒生电子现价 20.52")
+        decision = classify_mybot_intent("忘掉刚才")
+        light = AsyncMock(return_value=AgentResult(answer="好，换个话题。"))
+        with patch("app.agent_runtime.run_agent", new=light):
+            await execute_local_turn(
+                decision,
+                user_id=user_id,
+                bot_id=bot_id,
+                text="忘掉刚才",
+            )
+        kwargs = light.await_args.kwargs
+        history = kwargs.get("history") or []
+        self.assertTrue(any("600570" in str(item.get("content") or "") for item in history))
+        self.assertNotIn("当前会话焦点", kwargs["system_extra"])
+
+    async def test_flag_off_skips_history_injection(self):
+        prior_id, bot_id, user_id = _seed_run("600570 价格多少钱")
+        _finish_run(prior_id, "恒生电子现价 20.52")
+        decision = classify_mybot_intent("现在适合买吗")
+        light = AsyncMock(return_value=AgentResult(answer="想买哪一只？"))
+        with (
+            patch.dict("os.environ", {"MYBOT_HISTORY_PACK": "0"}),
+            patch("app.agent_runtime.run_agent", new=light),
+        ):
+            await execute_local_turn(
+                decision,
+                user_id=user_id,
+                bot_id=bot_id,
+                text="现在适合买吗",
+            )
+        kwargs = light.await_args.kwargs
+        self.assertIn(kwargs.get("history"), (None, []))
+        self.assertNotIn("当前会话焦点", kwargs["system_extra"])
+
+
+class ExecuteMybotRunHistoryTests(unittest.IsolatedAsyncioTestCase):
+    @classmethod
+    def setUpClass(cls):
+        init_db()
+
+    async def test_execute_run_injects_history_and_writes_audit_when_shadow(self):
+        prior_id, bot_id, user_id = _seed_run("600570 价格多少钱")
+        _finish_run(prior_id, "恒生电子现价 20.52")
+        run_id, _, _ = _seed_run("现在适合买吗", bot_id=bot_id, user_id=user_id)
+        light = AsyncMock(return_value=AgentResult(answer="仍锚定恒生电子。"))
+        with (
+            patch.dict(
+                "os.environ",
+                {
+                    "MYBOT_DECISION_ROUTING": "shadow",
+                    "MYBOT_LLM_SHADOW": "off",
+                    "MYBOT_EMBED_SHADOW": "off",
+                    "MYBOT_DECISION_CUTOVER": "off",
+                },
+            ),
+            patch("app.agent_runtime.run_agent", new=light),
+        ):
+            await execute_mybot_run(run_id)
+        kwargs = light.await_args.kwargs
+        hist_text = "\n".join(
+            str(item.get("content") or "") for item in (kwargs.get("history") or [])
+        )
+        self.assertIn("600570", hist_text)
+        self.assertIn("恒生电子", kwargs["system_extra"])
+        rows = _audit_rows(run_id)
+        self.assertEqual(len(rows), 1)
+        answers = json.loads(rows[0]["answers_json"])
+        self.assertIn("history_pack", answers)
+        self.assertGreaterEqual(answers["history_pack"]["history_turns"], 2)
+        self.assertIn("600570", answers["history_pack"]["focus"])
+        self.assertFalse(answers["history_pack"]["summary_used"])
+
+    async def test_expert_brief_gets_focus_and_last_turns_not_full_window(self):
+        bot_id, user_id = _seed_bot()
+        for index in range(1, 6):
+            prior_id, _, _ = _seed_run(
+                f"MARKER_{index} 闲聊", bot_id=bot_id, user_id=user_id
+            )
+            _finish_run(prior_id, f"答 MARKER_{index}")
+        quote_id, _, _ = _seed_run("600570 价格多少钱", bot_id=bot_id, user_id=user_id)
+        _finish_run(quote_id, "恒生电子现价 20.52")
+        run_id, _, _ = _seed_run(
+            "帮我写一份深度研报看看还能不能买", bot_id=bot_id, user_id=user_id
+        )
+        captured: dict[str, object] = {}
+
+        async def _compose(**kwargs):
+            captured.update(kwargs)
+            from app.mybot_dispatch import DispatchBrief
+
+            return DispatchBrief(
+                text=(
+                    "## 需求背景\n焦点 600570\n\n## 目标\n研报\n\n"
+                    "## 需求内容\n深度分析\n\n## 实现指引\n禁止编造。\n\n"
+                    "## 交付要求\n中文。"
+                ),
+                fallback=False,
+                user_text=str(kwargs.get("user_text") or ""),
+                exec_text=str(kwargs.get("exec_text") or ""),
+            )
+
+        class _Result:
+            envelope = {
+                "status": "succeeded",
+                "answer": {"text": "专家研报"},
+                "error": {},
+            }
+
+        with (
+            patch.dict("os.environ", {"MYBOT_DECISION_ROUTING": "off"}),
+            patch("app.mybot.compose_dispatch_brief", new=AsyncMock(side_effect=_compose)),
+            patch("app.mybot.create_expert_call", new=AsyncMock(return_value=_Result())),
+        ):
+            await execute_mybot_run(run_id)
+        recent = tuple(captured.get("recent_context") or ())
+        blob = "\n".join(recent)
+        self.assertTrue(any("600570" in item or "恒生电子" in item for item in recent))
+        self.assertNotIn("MARKER_1", blob)
+        self.assertLessEqual(len(recent), 4)
+
+    async def test_off_routing_still_does_not_create_decision_row(self):
+        run_id, _bot_id, _user_id = _seed_run("看仓位")
+        local = AsyncMock(return_value="持仓空")
+        with (
+            patch.dict("os.environ", {"MYBOT_DECISION_ROUTING": "off"}),
+            patch("app.mybot.execute_local_turn", new=local),
+        ):
+            await execute_mybot_run(run_id)
+        self.assertEqual(_audit_rows(run_id), [])
+
+
+class ShadowPathIsolationTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        init_db()
+
+    def test_llm_decision_module_does_not_import_history_pack(self):
+        import app.mybot_llm_decision as llm_mod
+
+        source = inspect.getsource(llm_mod)
+        self.assertNotIn("assemble_history_pack", source)
+        self.assertNotIn("mybot_history", source)
+        self.assertNotIn("from .mybot_history", source)
+
+    def test_classify_prompt_does_not_load_full_near_window(self):
+        bot_id, user_id = _seed_bot()
+        for index in range(1, 9):
+            prior_id, _, _ = _seed_run(
+                f"UNIQUE_TURN_{index:02d} 看一下 600570",
+                bot_id=bot_id,
+                user_id=user_id,
+            )
+            _finish_run(prior_id, f"UNIQUE_ANS_{index:02d} 恒生电子")
+        current_id, _, _ = _seed_run(
+            "现在适合买吗", bot_id=bot_id, user_id=user_id
+        )
+        pack = assemble_history_pack(
+            user_id=user_id,
+            bot_id=bot_id,
+            before_run_id=current_id,
+            current_text="现在适合买吗",
+        )
+        pack_blob = _window_text(pack)
+        self.assertIn("UNIQUE_TURN_05", pack_blob)
+        recent = _load_recent_context(
+            bot_id=bot_id, user_id=user_id, run_id=current_id
+        )
+        recent_blob = "\n".join(recent)
+        self.assertNotIn("UNIQUE_TURN_05", recent_blob)
+        self.assertLessEqual(len(recent), 8)
+        prompt = _classify_user_prompt(
+            text="现在适合买吗",
+            live_destination="local",
+            keyword_destination="local",
+            keyword_route="local_chat",
+            embed=None,
+            recent_context=recent,
+            bot_name="理财师",
+        )
+        self.assertNotIn("UNIQUE_TURN_05", prompt)
+        classify_hint = pack.classify_context()
+        self.assertLessEqual(len(classify_hint), 1)
+        self.assertNotIn("UNIQUE_TURN_01", "\n".join(classify_hint))
+
+    def test_attach_llm_shadow_does_not_receive_history_pack_window(self):
+        bot_id, user_id = _seed_bot()
+        for index in range(1, 9):
+            prior_id, _, _ = _seed_run(
+                f"UNIQUE_TURN_{index:02d} 看一下 600570",
+                bot_id=bot_id,
+                user_id=user_id,
+            )
+            _finish_run(prior_id, f"UNIQUE_ANS_{index:02d} 恒生电子")
+        current_id, _, _ = _seed_run(
+            "现在适合买吗", bot_id=bot_id, user_id=user_id
+        )
+        captured: dict[str, object] = {}
+
+        def _fake_classify(text, **kwargs):
+            captured["recent"] = kwargs.get("recent_context")
+            from app.mybot_llm_decision import LlmSuggestion
+
+            return LlmSuggestion(
+                route="local_chat",
+                needs_expert=False,
+                destination="local",
+                confidence=0.4,
+                rationale="短问",
+            )
+
+        with (
+            patch.dict("os.environ", {"MYBOT_LLM_SHADOW": "shadow"}),
+            patch(
+                "app.mybot_llm_decision.classify_llm_route",
+                side_effect=_fake_classify,
+            ),
+        ):
+            attach_llm_shadow(
+                {},
+                "现在适合买吗",
+                live_destination="local",
+                keyword_destination="local",
+                bot_id=bot_id,
+                user_id=user_id,
+                run_id=current_id,
+            )
+        recent_blob = "\n".join(tuple(captured.get("recent") or ()))
+        self.assertNotIn("UNIQUE_TURN_05", recent_blob)
+        self.assertNotIn("UNIQUE_TURN_01", recent_blob)
+
+
+class DispatchRecentTurnsFilterTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        init_db()
+
+    def test_load_recent_turns_skips_failed_run(self):
+        failed_id, bot_id, user_id = _seed_run("000001 价格多少钱")
+        _finish_run(failed_id, "失败气泡", status="failed")
+        ok_id, _, _ = _seed_run("600570 价格多少钱", bot_id=bot_id, user_id=user_id)
+        _finish_run(ok_id, "恒生电子 20.52")
+        current_id, _, _ = _seed_run(
+            "帮我写一份深度研报", bot_id=bot_id, user_id=user_id
+        )
+        recent = load_recent_turns(
+            bot_id=bot_id, user_id=user_id, before_run_id=current_id
+        )
+        blob = "\n".join(recent)
+        self.assertNotIn("000001", blob)
+        self.assertIn("600570", blob)
+
+
+class MergeAuditTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        init_db()
+
+    def test_merge_is_noop_without_decision_row(self):
+        run_id, _bot_id, _user_id = _seed_run("现在适合买吗")
+        pack = HistoryPack(
+            messages=(),
+            focus_symbols=("600570",),
+            focus_hint="600570",
+            history_turns=0,
+        )
+        merge_history_pack_audit(run_id, pack)
+        self.assertEqual(_audit_rows(run_id), [])
+
+
+class ComposeBriefUsesPackContextTests(unittest.IsolatedAsyncioTestCase):
+    async def test_compose_receives_focus_line_when_passed(self):
+        llm = AsyncMock(
+            return_value=AgentResult(
+                answer=(
+                    "## 需求背景\n焦点 600570 恒生电子\n\n## 目标\n研报\n\n"
+                    "## 需求内容\n还能买吗\n\n## 实现指引\n禁止编造。\n\n"
+                    "## 交付要求\n中文。"
+                )
+            )
+        )
+        pack = assemble_history_pack(
+            user_id=1,
+            bot_id=1,
+            current_text="帮我写一份深度研报看看还能不能买",
+            turns=[
+                {"role": "user", "content": "600570 价格多少钱"},
+                {"role": "assistant", "content": "恒生电子现价 20.52"},
+            ],
+        )
+        with patch("app.mybot_dispatch.run_agent", new=llm):
+            brief = await compose_dispatch_brief(
+                user_text="帮我写一份深度研报看看还能不能买",
+                recent_context=pack.expert_brief_context(),
+            )
+        self.assertFalse(brief.fallback)
+        prompt = llm.await_args.args[1]
+        self.assertIn("600570", prompt)
+        self.assertIn("恒生电子", prompt)
+        self.assertNotIn("MARKER_1", prompt)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -27,6 +27,11 @@ from .mybot_dispatch import (
     compose_dispatch_brief,
     fallback_dispatch_brief,
 )
+from .mybot_history import (
+    assemble_history_pack,
+    history_pack_enabled,
+    merge_history_pack_audit,
+)
 from .mybot_local import execute_local_turn
 from .mybot_route import (
     RouteDecision,
@@ -459,6 +464,22 @@ async def execute_mybot_run(run_id: int) -> None:
             correction.source,
             live_destination,
         )
+    history_pack = None
+    extra_answers = correction_answers(correction) if correction else None
+    if history_pack_enabled():
+        try:
+            history_pack = assemble_history_pack(
+                user_id=user_id,
+                bot_id=bot_id,
+                before_run_id=int(run_id),
+                current_text=text,
+            )
+        except Exception:  # noqa: BLE001 - 近窗失败不得挡分流
+            logger.exception("mybot history pack assemble failed run_id=%s", run_id)
+            history_pack = None
+        if history_pack is not None:
+            extra_answers = dict(extra_answers or {})
+            extra_answers["history_pack"] = history_pack.as_audit()
     routed = maybe_record_shadow_decision(
         run_id=run_id,
         text=text,
@@ -470,8 +491,10 @@ async def execute_mybot_run(run_id: int) -> None:
         bot_name=bot_name,
         corrected=correction is not None,
         gold_route=correction.gold_route if correction else None,
-        extra_answers=correction_answers(correction) if correction else None,
+        extra_answers=extra_answers,
     )
+    if history_pack is not None:
+        merge_history_pack_audit(int(run_id), history_pack)
     on_mode_tip = ""
     if correction is not None:
         live_destination = correction.live_destination
@@ -504,6 +527,8 @@ async def execute_mybot_run(run_id: int) -> None:
                 text=exec_text,
                 persona=persona,
                 bot_name=bot_name,
+                run_id=int(run_id),
+                history_pack=history_pack,
             )
         except Exception as exc:  # noqa: BLE001 - 运行失败要落成终态
             logger.exception("mybot local run failed run_id=%s", run_id)
@@ -526,6 +551,11 @@ async def execute_mybot_run(run_id: int) -> None:
             bot_id=bot_id,
             user_id=user_id,
             run_id=int(run_id),
+            recent_context=(
+                history_pack.expert_brief_context()
+                if history_pack is not None
+                else None
+            ),
             system_extra=system_extra,
         )
     except Exception:  # noqa: BLE001 - 简报层异常仍用模板派发
