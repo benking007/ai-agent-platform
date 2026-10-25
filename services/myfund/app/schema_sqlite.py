@@ -1013,6 +1013,7 @@ CREATE TABLE IF NOT EXISTS mybot (
     persona         TEXT NOT NULL DEFAULT '',
     enabled         INTEGER NOT NULL DEFAULT 1,
     expert_mounted  INTEGER NOT NULL DEFAULT 1,
+    delivery_peer_bot_id INTEGER,
     created_at      TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at      TEXT NOT NULL DEFAULT (datetime('now'))
 );
@@ -1147,6 +1148,8 @@ CREATE TABLE IF NOT EXISTS mybot_agent (
     icon_url        TEXT,
     open_url        TEXT NOT NULL,
     enabled         INTEGER NOT NULL DEFAULT 1,
+    owner_user_id   INTEGER,
+    ref_bot_id      INTEGER,
     created_at      TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at      TEXT NOT NULL DEFAULT (datetime('now'))
 );

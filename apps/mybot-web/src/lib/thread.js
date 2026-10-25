@@ -305,6 +305,7 @@ export function normalizeDelivery(raw) {
     status,
     agent: {
       id: agent.id ?? null,
+      kind: String(agent.kind || '').trim(),
       name,
       icon: String(agent.icon || '').trim(),
       open_url: String(agent.open_url || '').trim(),
@@ -317,16 +318,23 @@ export function deliveryVerb(direction, status) {
   return String(direction || '') === 'to' ? '已发消息给' : '消息来自';
 }
 
+function isWorkbenchHost(hostname) {
+  const host = String(hostname || '').toLowerCase();
+  return host === 'myfund.work' || host === 'www.myfund.work';
+}
+
 export function deliveryOpenUrl(delivery) {
   const agent = delivery && delivery.agent && typeof delivery.agent === 'object'
     ? delivery.agent
     : {};
   const raw = String(agent.open_url || '').trim();
   if (!raw) return '';
+  const kind = String(agent.kind || '').trim();
   const callId = String(delivery?.call_id || '').trim();
   try {
     const url = new URL(raw);
-    if (callId && !url.searchParams.get('expert_call_id')) {
+    const appendCall = kind !== 'peer_bot' && isWorkbenchHost(url.hostname);
+    if (appendCall && callId && !url.searchParams.get('expert_call_id')) {
       url.searchParams.set('expert_call_id', callId);
     }
     return url.toString();

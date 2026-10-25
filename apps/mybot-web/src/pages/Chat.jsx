@@ -210,7 +210,7 @@ function ProposalCard({ proposal, disabled, onChoose, onDismiss, answered, selec
 
 function DeliveryIcon({ icon, name }) {
   const [failed, setFailed] = useState(false);
-  const mark = String(name || '麦').slice(0, 1);
+  const mark = String(name || '?').slice(0, 1);
   if (icon && !failed) {
     return (
       <img
@@ -226,7 +226,7 @@ function DeliveryIcon({ icon, name }) {
 
 function DeliveryPill({ delivery }) {
   const agent = delivery?.agent || {};
-  const name = agent.name || '麦复AI专家';
+  const name = agent.name || '助手';
   const url = deliveryOpenUrl(delivery);
   const selected = Boolean(delivery?.selected);
   const failed = delivery?.status === 'failed';
