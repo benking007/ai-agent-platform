@@ -6,6 +6,7 @@ import asyncio
 import json
 import threading
 import unittest
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 from fastapi.testclient import TestClient
@@ -447,18 +448,22 @@ class ExpertCallApiTests(unittest.TestCase):
         finally:
             set_points_balance(self.alice_id, 10_000)
 
-    def test_expert_max_iter_reads_own_config_not_chat_gate(self):
-        self.assertEqual(config.EXPERT_MAX_ITER_DEFAULT, config.CHAT_MAX_ITER_DEFAULT)
+    def test_expert_uses_chat_gate_max_rounds_not_hardcoded_eight(self):
+        self.assertNotEqual(config.CHAT_MAX_ITER, 8)
         self.assertGreaterEqual(_expert_max_iter(), 1)
+        self.assertNotEqual(_expert_max_iter(), 8)
         captured: list[dict] = []
 
         async def fake_agent(*_args, **kwargs):
             captured.append(kwargs)
-            return AgentResult(answer="预算来自专家配置。")
+            return AgentResult(answer="预算来自 chat 门控。")
 
         bot_id = _create_bot(self.client, self.alice, "预算")
         with (
-            patch("app.expert.config.EXPERT_MAX_ITER", 42),
+            patch(
+                "app.expert.get_chat_gate_config",
+                return_value=SimpleNamespace(max_rounds=77),
+            ),
             patch("app.expert.run_agent", new=AsyncMock(side_effect=fake_agent)),
         ):
             response = self._call(
@@ -466,8 +471,15 @@ class ExpertCallApiTests(unittest.TestCase):
                 self._text_payload(bot_id, "写一份研报", "max-iter-cfg-1"),
             )
         self.assertEqual(response.status_code, 200, response.text)
-        self.assertEqual(captured[0]["max_iter"], 42)
+        self.assertEqual(captured[0]["max_iter"], 77)
         self.assertEqual(captured[0]["context"]["surface"], "expert")
+
+    def test_expert_max_iter_falls_back_to_chat_max_iter(self):
+        with (
+            patch("app.expert.get_chat_gate_config", side_effect=RuntimeError("no gate")),
+            patch("app.expert.config.CHAT_MAX_ITER", 55),
+        ):
+            self.assertEqual(_expert_max_iter(), 55)
 
     def test_rounds_exhausted_with_partial_content_returns_nonempty_answer(self):
         bot_id = _create_bot(self.client, self.alice, "轮次降级")

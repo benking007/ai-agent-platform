@@ -22,6 +22,7 @@ from . import config
 from .agent_runtime import run_agent
 from .agent_summary import build_deterministic_chat_summary
 from .answer_cards import build_answer_cards
+from .chat_gate_config import get_chat_gate_config
 from .auth import get_current_user
 from .db import _is_mysql_conn, get_conn, table_columns
 from .db_engine import IntegrityError
@@ -428,14 +429,23 @@ def _reject_memory_dump(
 
 
 def _expert_max_iter() -> int:
-    """ExpertCall 轮次：只读 MYFUND_EXPERT_MAX_ITER / config.EXPERT_MAX_ITER。
+    """Same resolved round budget ordinary chat uses before ``run_agent``.
 
-    不读 chat_gate_config.max_rounds，也不跟 MYFUND_CHAT_MAX_ITER 合并。
+    Prefer ``get_chat_gate_config().max_rounds`` (env/process > DB > default).
+    Fall back to ``config.CHAT_MAX_ITER`` / ``MYFUND_CHAT_MAX_ITER`` if the
+    gate snapshot cannot be read. No separate expert-only knob.
     """
     try:
-        return max(1, int(config.EXPERT_MAX_ITER))
-    except (TypeError, ValueError):
-        return max(1, int(config.EXPERT_MAX_ITER_DEFAULT))
+        return max(1, int(get_chat_gate_config().max_rounds))
+    except Exception:
+        logger.warning(
+            "expert max_iter gate read failed; using CHAT_MAX_ITER",
+            exc_info=True,
+        )
+        try:
+            return max(1, int(config.CHAT_MAX_ITER))
+        except (TypeError, ValueError):
+            return max(1, int(config.CHAT_MAX_ITER_DEFAULT))
 
 
 def _answer_payload(text: str) -> dict[str, Any]:
