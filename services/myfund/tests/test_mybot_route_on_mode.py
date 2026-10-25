@@ -90,6 +90,11 @@ class ExecuteOnModeGateTests(unittest.IsolatedAsyncioTestCase):
     def setUpClass(cls):
         init_db()
 
+    def setUp(self):
+        self._llm_off = patch.dict("os.environ", {"MYBOT_LLM_SHADOW": "off"})
+        self._llm_off.start()
+        self.addCleanup(self._llm_off.stop)
+
     async def test_on_high_confidence_expert_hits_expert_call(self):
         run_id, _bot_id, _user_id = _seed_run("600519 现在多少钱")
 

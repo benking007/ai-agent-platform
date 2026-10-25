@@ -274,6 +274,11 @@ class ShadowAuditTests(unittest.TestCase):
     def setUpClass(cls):
         init_db()
 
+    def setUp(self):
+        self._llm_off = patch.dict("os.environ", {"MYBOT_LLM_SHADOW": "off"})
+        self._llm_off.start()
+        self.addCleanup(self._llm_off.stop)
+
     def test_off_writes_nothing(self):
         run_id, bot_id, user_id = _seed_run("600519 现在多少钱")
         live = classify_mybot_intent("600519 现在多少钱")
@@ -337,6 +342,11 @@ class ExecuteMybotRunShadowTests(unittest.IsolatedAsyncioTestCase):
     @classmethod
     def setUpClass(cls):
         init_db()
+
+    def setUp(self):
+        self._llm_off = patch.dict("os.environ", {"MYBOT_LLM_SHADOW": "off"})
+        self._llm_off.start()
+        self.addCleanup(self._llm_off.stop)
 
     async def test_shadow_keeps_quote_on_local_and_writes_audit(self):
         run_id, _bot_id, _user_id = _seed_run("600519 现在多少钱")
