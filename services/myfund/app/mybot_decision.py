@@ -26,10 +26,10 @@ from .mybot_route import (
     classify_mybot_intent,
     is_quote_remainder_question,
 )
+from .mybot_route_dicts import trigger_group
 from .route_question_bank import (
     BANK_VERSION,
     ROUTE_OPTIONS,
-    load_route_question_bank,
 )
 
 logger = logging.getLogger(__name__)
@@ -70,9 +70,6 @@ _MYSQL_ROUTE_DECISION_DDL = (
     ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
 )
 
-_STRATEGY_HINTS = ("策略", "自动化", "做成策略")
-_FACTOR_HINTS = ("因子", "选股", "复盘", "stock_pick", "review")
-_WATCH_HINTS = ("盯盘", "盯着", "提醒我", "提醒", "定时")
 _JEV_EXPERT_ROUTES = frozenset(
     {
         "expert_research",
@@ -276,8 +273,8 @@ def get_decision_backend() -> DecisionBackend:
     return KeywordStubBackend()
 
 
-def load_online_question_bank() -> dict[str, Any]:
-    """在线决策加载已发布题库；草稿不可用。缺表时回退内置 v1。"""
+def load_online_question_bank() -> dict[str, Any] | None:
+    """在线决策只加载已发布 DB 行。缺失则 fail-closed，不回退内置大题库。"""
     try:
         from .mybot_route_bank import load_published_route_bank
 
@@ -285,8 +282,11 @@ def load_online_question_bank() -> dict[str, Any]:
         if published:
             return published
     except Exception:  # noqa: BLE001 - 发版表失败不得挡分流
-        logger.exception("load published route_question_bank failed; using builtin")
-    return load_route_question_bank()
+        logger.exception("load published route_question_bank failed")
+    logger.error(
+        "published route_question_bank missing; fail closed to keyword/fallback path"
+    )
+    return None
 
 
 def resolve_on_mode_destination(
@@ -477,6 +477,14 @@ def maybe_record_shadow_decision(
             )
             return RoutedLive(destination=keyword_dest, reason="corrected")
         bank = load_online_question_bank()
+        if bank is None:
+            logger.error(
+                "online question bank unavailable; using keyword dest run_id=%s",
+                run_id,
+            )
+            return RoutedLive(
+                destination=keyword_dest, fallback=True, reason="bank_missing"
+            )
         engine = backend or get_decision_backend()
         state = DecisionState(
             text=text,
@@ -570,11 +578,11 @@ def _map_keyword(
 
     # 先用话术提示细化专家子类，再回退 unclassified → clarify。
     # 「盯着…提醒我」当前关键词表是 unclassified，影子仍应对上 expert_watch。
-    if _contains_any(lowered, _STRATEGY_HINTS):
+    if trigger_group("jev_strategy").matches(lowered, text or ""):
         return "expert_strategy", True, 3, 0.86, False
-    if _contains_any(lowered, _FACTOR_HINTS):
+    if trigger_group("jev_factor").matches(lowered, text or ""):
         return "expert_factor", True, 2, 0.84, False
-    if _contains_any(lowered, _WATCH_HINTS):
+    if trigger_group("jev_watch").matches(lowered, text or ""):
         return "expert_watch", True, 3, 0.86, False
     if decision.reason == "unclassified":
         return "clarify", False, 1, 0.45, True
@@ -593,10 +601,6 @@ def _choice_probs(winner: str, mass: float) -> dict[str, float]:
     leftover = max(0.0, 1.0 - mass)
     each = leftover / len(rest) if rest else 0.0
     return {opt: (round(mass, 4) if opt == winner else round(each, 4)) for opt in ROUTE_OPTIONS}
-
-
-def _contains_any(text: str, needles: tuple[str, ...]) -> bool:
-    return any(needle and needle in text for needle in needles)
 
 
 def _needs_expert_consistent(result: DecisionAnswers) -> bool:

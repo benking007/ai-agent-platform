@@ -98,6 +98,8 @@ class RouteQuestionBankTests(unittest.TestCase):
         self.assertIn("route_example", MYSQL_TABLES)
         self.assertIn("route_question_bank", MYSQL_TABLES)
         self.assertIn("route_model_release", MYSQL_TABLES)
+        self.assertIn("route_keyword", MYSQL_TABLES)
+        self.assertIn("route_trigger", MYSQL_TABLES)
         self.assertIn("CREATE TABLE IF NOT EXISTS mybot_route_decision", MYSQL_SCHEMA)
         self.assertIn("CREATE TABLE IF NOT EXISTS mybot_route_decision", SCHEMA)
         self.assertIn("CREATE TABLE IF NOT EXISTS route_example", MYSQL_SCHEMA)
@@ -106,6 +108,8 @@ class RouteQuestionBankTests(unittest.TestCase):
         self.assertIn("CREATE TABLE IF NOT EXISTS route_question_bank", SCHEMA)
         self.assertIn("CREATE TABLE IF NOT EXISTS route_model_release", MYSQL_SCHEMA)
         self.assertIn("CREATE TABLE IF NOT EXISTS route_model_release", SCHEMA)
+        self.assertIn("CREATE TABLE IF NOT EXISTS route_keyword", MYSQL_SCHEMA)
+        self.assertIn("CREATE TABLE IF NOT EXISTS route_trigger", SCHEMA)
         self.assertLess(
             MYSQL_TABLES.index("route_example"),
             MYSQL_TABLES.index("mybot_route_decision"),
@@ -117,6 +121,10 @@ class RouteQuestionBankTests(unittest.TestCase):
 
 
 class KeywordStubBackendTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        init_db()
+
     def setUp(self):
         self.bank = load_route_question_bank()
         self.backend = KeywordStubBackend()

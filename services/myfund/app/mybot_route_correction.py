@@ -16,6 +16,7 @@ from typing import Any, Sequence
 from .db import _is_mysql_conn, get_conn, table_columns
 from .mybot_decision import jev_to_live_destination
 from .mybot_route import extract_symbols
+from .mybot_route_dicts import detect_trigger_hit, trigger_group
 from .route_question_bank import ROUTE_OPTIONS
 
 logger = logging.getLogger(__name__)
@@ -35,38 +36,8 @@ _REVIEW_TRANSITIONS = {
     "rejected": frozenset({"accepted"}),
 }
 
-# 先降后升：避免「不用专家」被「专家」升档。可扩展，勿写进关键词表。
-_DOWNGRADE_TRIGGERS = (
-    "不用专家",
-    "本地查一下就行",
-    "这其实本地就行",
-    "本地就行",
-)
-_STRATEGY_TRIGGERS = (
-    "这种该走自动化",
-    "帮我做成策略",
-)
-_FACTOR_TRIGGERS = ("这个要做因子",)
-_RESEARCH_TRIGGERS = (
-    "找专家",
-    "要深度分析",
-    "这种该出研报",
-    "这该专家处理",
-    "这该专家",
-)
-_EXPLICIT_EXPERT_TRIGGERS = ("请专家",)
-
-_LOOKUP_HINTS = (
-    "现价",
-    "行情",
-    "仓位",
-    "持仓",
-    "自选",
-    "日线",
-    "估值",
-    "多少钱",
-    "报价",
-)
+# 纠偏触发词已迁到 route_trigger；本模块只保留当轮重路由与样例写入。
+# #119 已从旧常量删除「麦放」；种子/DB 路径不得再引入。
 
 _SQLITE_ROUTE_EXAMPLE_DDL = """
 CREATE TABLE IF NOT EXISTS route_example (
@@ -127,26 +98,12 @@ class RouteCorrection:
 
 
 def detect_route_correction(text: str) -> tuple[str, str, str] | None:
-    """识别纠偏/显式专家触发。返回 (gold_route, source, trigger) 或 None。"""
-    message = (text or "").strip()
-    if not message:
-        return None
-    for trigger in _DOWNGRADE_TRIGGERS:
-        if trigger in message:
-            return "local_chat", "user_correct", trigger
-    for trigger in _STRATEGY_TRIGGERS:
-        if trigger in message:
-            return "expert_strategy", "user_correct", trigger
-    for trigger in _FACTOR_TRIGGERS:
-        if trigger in message:
-            return "expert_factor", "user_correct", trigger
-    for trigger in _RESEARCH_TRIGGERS:
-        if trigger in message:
-            return "expert_research", "user_correct", trigger
-    for trigger in _EXPLICIT_EXPERT_TRIGGERS:
-        if trigger in message:
-            return "expert_research", "explicit_expert", trigger
-    return None
+    """识别纠偏/显式专家触发。返回 (gold_route, source, trigger) 或 None。
+
+    触发词只读 ``route_trigger``。表空或缺失时 fail-closed 为 None，
+    不回退代码内置元组。
+    """
+    return detect_trigger_hit(text)
 
 
 def load_prior_turn(*, bot_id: int, user_id: int, before_run_id: int) -> PriorTurn | None:
@@ -477,7 +434,8 @@ def _choose_local_gold(text: str, prior_text: str) -> str:
     symbols, _market = extract_symbols(blob)
     if symbols:
         return "local_lookup"
-    if any(hint and hint in blob for hint in _LOOKUP_HINTS):
+    lookup = trigger_group("correction_lookup")
+    if lookup.matches((blob or "").lower(), blob):
         return "local_lookup"
     return "local_chat"
 
