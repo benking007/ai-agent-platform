@@ -1,0 +1,322 @@
+# mybot → myfund 专家调用契约 v1
+
+> 状态：**目标契约（draft）**。本文只定 L1 → L2 调用面，不改运行时、不部署、不改 UI。
+> 定调：myfund 是可挂载综合专家，不是 bot 运行时本体。
+> 对照：L5 数据主依赖见 [`services/fin_data/docs/l5-main-dependency-whitelist.md`](../../fin_data/docs/l5-main-dependency-whitelist.md)。计费闸门见 `app/points.py`。积分不足通知规则见 `notify_insufficient_points_run`。
+
+读完这一页应能实现「runtime 怎么叫专家、成功/失败怎么判、谁扣点、重试是否安全」，不必先改 harness。
+
+---
+
+## 结论
+
+| 问 | 答 |
+|---|---|
+| myfund 是什么？ | **L2 可选挂载专家**：行情 / 盯盘 / 选股 / 复盘，以及平台技能与积分闸门。 |
+| bot 运行时是什么？ | **L1 `mybot-runtime`**：人设、工具白名单、bot 私有记忆、会话策略、编排。 |
+| 数据中心呢？ | **L3**：fin-data（`/api/v1/findata`）+ ifund。专家内部消费，runtime **一般不直连**。 |
+| 今天差在哪？ | `POST /api/mybots/{id}/messages` 已在 myfund 进程内直接 `run_agent`，没有独立专家入口、入口计费、幂等键，也没有「未挂载」语义。 |
+
+---
+
+## 1. 定位
+
+三层不得互相吞并：
+
+| 层 | 名字 | 职责 | 不做什么 |
+|---|---|---|---|
+| L1 | `mybot-runtime` | 人设、工具白名单、bot 私有记忆、会话策略、编排、用户可见任务卡 | 不当行情权威；不直连 fin-data / ifund；不重复扣点 |
+| L2 | myfund expert（可选挂载） | 综合专家：quotes / watch / stock-pick / review；平台技能；**唯一积分闸门** | 不拥有 bot 人设记忆；不替代 runtime 会话 |
+| L3 | 数据中心 | fin-data 产品面 + ifund 公募权威 | 不被 L1 当聊天 API；不定义 bot 成功 |
+
+挂载语义：某个 bot **可以**把 myfund 专家挂上，从而获得平台技能。未挂载时 L1 必须得到稳定错误 `expert_not_mounted`，而不是静默落到全量 invest harness，也不是去打 L3。
+
+L2 对 L3 的主依赖仍受 L5 白名单约束：A 股日频三件套缺口是 503 硬失败；公募权威在 ifund，不在 `findata/fund/nav`。
+
+---
+
+## 2. 调用关系
+
+目标：
+
+```
+用户 / mybot-web
+    │  POST /api/mybots/{bot_id}/messages   （L1 用户面，本契约不改）
+    ▼
+L1 mybot-runtime
+    │  persona / tool whitelist / bot-private memory / session
+    │  POST /api/v1/expert/calls            （L2 专家面，本契约）
+    │  + Idempotency-Key
+    ▼
+L2 myfund expert   ← 单次积分闸门 ensure_points_for_run
+    │  quotes / watch / stock-pick / review
+    │  不接收 bot 私有记忆 dump
+    ▼
+L3 fin-data /api/v1/findata  +  ifund
+```
+
+现状（进程内塌缩，见 §9）：
+
+```
+mybot-web  POST /api/mybots/{id}/messages { text }
+    → app/mybot.py:post_message  落 mybot_run(status=running)
+    → execute_mybot_run
+    → run_agent("auto", role="invest", context={_user_id,_mybot_id})
+         同核、无 AgentHarness、无入口计费、无幂等
+    → mybot_run.answer | error
+```
+
+L1 用户面继续是 `/api/mybots/...`。L2 专家面是新的 `/api/v1/expert/calls`。二者不得再共用同一处理函数当「契约已落地」。
+
+---
+
+## 3. Request
+
+目标入口：`POST /api/v1/expert/calls`
+
+鉴权：站内 JWT（与现网 `get_current_user` 同锚：`user.id`）。**调用方身份只来自凭证 + runtime 已校验的 bot 归属，不接受请求体里的冒充 `user_id` / `bot_id`。** 这一点与现网 `app/mybot.py` 模块注释一致：`bot_id` 只来自路径和数据库。
+
+### 3.1 身份（服务端裁定）
+
+| 字段 | 来源 | 说明 |
+|---|---|---|
+| `user_id` | JWT | 计费账户、平台记忆、技能配额的锚 |
+| `bot_id` | L1 已校验的路径/库 | 专家只记「谁在调用」，不因此接管人设 |
+| `session_id` | L1 会话 | 可选；专家用来把同会话的多次调用对齐，不自建 bot 会话库 |
+
+### 3.2 正文
+
+```json
+{
+  "session_id": "sess_...",
+  "idempotency_key": "mybot:12:sess_...:k1",
+  "input": {
+    "kind": "text",
+    "text": "茅台今天怎么走",
+    "skill": null,
+    "skill_args": {}
+  },
+  "tool_scope": ["quotes", "watch", "stock_pick", "review"],
+  "context": {
+    "symbols": ["600519.SH"],
+    "locale": "zh-CN",
+    "visible_facts": {}
+  }
+}
+```
+
+也可用头 `Idempotency-Key` 代替正文键；两者都给时必须相同，否则 `invalid_request`。
+
+| 字段 | 必填 | 说明 |
+|---|---|---|
+| `input.kind` | 是 | `text`（自由文本）或 `skill`（点名技能） |
+| `input.text` | `text` 时必填 | 用户原话或 runtime 改写后的提问。计费/输入门禁扫描这段，不扫描 `visible_facts` |
+| `input.skill` | `skill` 时必填 | 见 §3.3 |
+| `input.skill_args` | 否 | 技能参数；不得带私有记忆 |
+| `tool_scope` | 否 | runtime 白名单 ∩ 专家能力。缺省 = 该 bot 已挂载技能。空数组 = 只问答、不调技能 |
+| `context.symbols` | 否 | 已解析标的 |
+| `context.visible_facts` | 否 | runtime **主动出示**的短事实（持仓摘要、用户已选范围）。有上限，不是记忆 dump |
+| `session_id` | 否 | L1 会话 id |
+| `idempotency_key` | 是 | 见 §7 |
+
+`bot_id` 若出现在正文，只能与 L1 已裁定值相同；不一致视为伪造，`auth_forbidden`。
+
+### 3.3 专家技能（L2 能力面）
+
+| skill | 含义 | 现网锚（能力在，入口未独立） |
+|---|---|---|
+| `quotes` | 行情 / 估值只读 | watchlist quotes、`myfunds_quotes`、fin-data 产品面行情 |
+| `watch` | 盯盘 | `myfund-watch`（`app/skillpay_registry.py`） |
+| `stock_pick` | 选股 | `myfund-stock-pick` |
+| `review` | 复盘 / 点评 | 股票分析 / `fin-data-fundamental-review` 一类能力，不是独立 mybot API |
+
+`tool_scope` 与 `input.skill` 冲突时（点名了未授权技能）→ `invalid_request`。未挂载专家 → `expert_not_mounted`，不要降级成「全工具 invest」。
+
+### 3.4 禁止发送
+
+L1 **不得**把下列内容放进 `context` / `text` / `skill_args`：
+
+- bot 私有记忆全文、向量库 dump、系统提示词原稿
+- 其它 bot 的 persona / 会话
+- 通知渠道 token、支付密钥、JWT
+- L3 原始表行或 mirror 水位（`mirror_*` / `cached_at` 不是产品成功标准）
+
+专家收到疑似记忆 dump（超长「以下是该 bot 的全部记忆」类附件）应拒绝：`invalid_request`，`code=memory_dump_forbidden`。
+
+---
+
+## 4. Response
+
+同步完成或异步落定时，信封相同。接受调用但未结束时 HTTP 202，之后用 `call_id` 查询（查询协议可与本信封共用，不在本文展开 UI）。
+
+```json
+{
+  "call_id": "exp_...",
+  "bot_id": 12,
+  "session_id": "sess_...",
+  "idempotency_key": "mybot:12:sess_...:k1",
+  "status": "succeeded",
+  "answer": {
+    "text": "……",
+    "cards": [
+      {
+        "type": "ask_user",
+        "question": "看日线还是估值？",
+        "choices": ["日线", "估值"]
+      }
+    ]
+  },
+  "tool_trace": {
+    "summary": [
+      {"skill": "quotes", "name": "quote_daily", "ok": true}
+    ],
+    "truncated": false
+  },
+  "error": null,
+  "billing": {
+    "surface": "expert",
+    "gate": "entry",
+    "charged": false
+  }
+}
+```
+
+### 4.1 `status`
+
+| 值 | 含义 | L1 任务卡 |
+|---|---|---|
+| `running` | 已接受，未终态 | 进行中 |
+| `succeeded` | 有可用正文或卡片 | 成功 |
+| `partial` | 有部分证据/正文，技能未齐 | 部分完成（勿当满成功） |
+| `failed` | 专家内部失败 | 失败 |
+| `insufficient_points` | 入口闸门未过，**未扣点** | 见 §5 / §6 |
+| `timeout` | 墙钟 / 工具超时 | 失败（可按幂等重试，见 §7） |
+| `cancelled` | 调用方取消 | 已取消 |
+
+终态：`succeeded` / `partial` / `failed` / `insufficient_points` / `timeout` / `cancelled`。同一 `idempotency_key` 到达终态后不得改写成另一种终态。
+
+### 4.2 `answer`
+
+| 字段 | 说明 |
+|---|---|
+| `text` | 对用户可展示的助手正文（Markdown 可）。禁止内部路径、表名、密钥 |
+| `cards` | 结构化卡。先支持现网已有的 `ask_user`（`question` + `choices`），以及技能卡：`quote` / `watch` / `pick` / `review` |
+
+现网 L1 前端从 `answer` 字符串里用 `splitAskUser` 抠 `"ask_user"` JSON（`apps/mybot-web/src/lib/thread.js`）。目标把卡片升为一级字段；过渡期专家仍可把 `ask_user` 嵌在正文，但 **新实现以 `cards` 为准**。
+
+### 4.3 `tool_trace`
+
+只给 **摘要**：技能名、工具名、成败。不回传原始行情 payload、不回传 L3 响应全文。L1 可记审计，不可当 bot 私有记忆写入。
+
+现网 `mybot_run` **不落** `events` / `tool_calls`（`tests/test_mybot.py` 明确断言）。目标摘要可选；默认仍应对 L1 用户面隐藏原始 tool 轨迹。
+
+---
+
+## 5. Errors
+
+稳定 `code`（snake_case）。HTTP 状态只作传输；产品分支认 `code`。
+
+| code | HTTP | 何时 | L1 怎么露 |
+|---|---|---|---|
+| `auth_required` | 401 | 无/坏 JWT | 登录 |
+| `auth_forbidden` | 403 | 用户不拥有该 bot，或正文冒充身份 | 当 404 也可，不得泄露他人 bot |
+| `bot_not_found` | 404 | bot 不存在或不属于当前用户 | 现网文案「bot 不存在」 |
+| `bot_disabled` | 409 | `mybot.enabled=0` | 现网「bot 已停用」 |
+| `expert_not_mounted` | 409 | 该 bot 未挂载 myfund 专家 | 任务卡：未开通专家 |
+| `invalid_request` | 400 | 空文本、skill 不在 scope、记忆 dump、幂等头/体不一致 | 校验错误 |
+| `insufficient_points` | 402 | 入口闸门：可用点 < 预估 | **只写任务卡**。没有启用中的 `notification_channel` 时 **不发通知**（与 `notify_insufficient_points_run` 现网规则相同：`reason=no_channel` 则 skip） |
+| `data_unavailable` | 503 | L3 产品面硬失败（如 `a_share_quote_daily_market_incomplete`） | 任务卡：数据未齐，可重试；**禁止**改打透传凑 200 |
+| `upstream_timeout` | 504 | 专家墙钟或工具超时（现网工具默认 `CHAT_TOOL_TIMEOUT_SEC=120`；chat 墙钟默认 600s，mybot 路径未单设） | `status=timeout` |
+| `idempotency_conflict` | 409 | 同 key、不同规范化请求 | 不要当成功 |
+| `memory_dump_forbidden` | 400 | 见 §3.4 | 让 runtime 收敛 context |
+| `expert_internal` | 500 | 未分类异常 | 任务卡失败；可重试若未落扣点 |
+
+`insufficient_points` 载荷沿用 `http_insufficient_points_body` 形状：`code` / `detail` / `estimated_points` / `balance` / `available` / `surface`。`surface` 固定为 `expert`（不要复用 `chat`，避免账本和预留对错入口）。
+
+数据 503 须带上 L3 原 `error_code`（例如 `a_share_*_market_incomplete`）作为 `cause`，但对外 `code` 仍是 `data_unavailable`。不得用 mirror 行数定义成功。
+
+---
+
+## 6. Billing
+
+**闸门只在 L2 专家入口打一次。** L1 禁止再调 `ensure_points_for_run` / `consume_points`。
+
+目标顺序：
+
+1. 鉴权、挂载、校验、幂等命中检查
+2. `ensure_points_for_run(user_id, surface="expert", ...)`  
+   - 不足 → `insufficient_points`，不跑技能、不扣点  
+   - 任务卡展示；通知仅当用户有启用中的 `notification_channel`（现网自动化已如此，专家调用沿用）
+3. 执行技能 / harness
+4. 实际用量仍走现网唯一扣点函数 `consume_points`（`docs/llm-billing-precheck-overdraft-design.md`）。同一 `call_id` / `ref_id` 重放不得双扣
+
+SkillPay 订阅（watch / stock-analysis / stock-pick）是另一条身份锚，不能和站内 `user_id` 点账混用（`docs/skillpay-integration.md`）。本契约的闸门是 **站内真人点账**。未挂载或技能未授权不是 402。
+
+现网缺口：`POST /api/chat` 在入口 `ensure_points_for_run(..., "chat", ...)`；`execute_mybot_run` **没有**入口闸门。`run_agent` 循环内用 `context.user_id` 看余额地板，但 mybot 传入的是 `_user_id`，这条中途检查对 mybot **不会触发**。目标纠正为入口单闸门，而不是在 L1 补一层。
+
+---
+
+## 7. Idempotency
+
+| 规则 | 说明 |
+|---|---|
+| 键空间 | 同一 `user_id` + `idempotency_key` |
+| 命中进行中 | 返回同一 `call_id`、`status=running`（或 202），不新开跑、不新扣点 |
+| 命中终态 | 原样返回当时信封（含当时的 `status` / `answer` / `error` / `billing`） |
+| 冲突 | 规范化请求（kind/text/skill/tool_scope/symbols）不同 → `idempotency_conflict` |
+| 重试 | 网络 5xx / `timeout` / 调用方超时后，用 **同一 key** 重放是安全的 |
+| 键格式 | 建议 `mybot:{bot_id}:{session_id}:{client_seq}`；服务端当不透明字符串，最长 128 |
+
+现网：`mybot_run` 无幂等列；每次 `POST .../messages` 都插入新行。通知 outbox 已有 `idempotency_key`，那是投递层，不是专家调用层。
+
+---
+
+## 8. Memory boundary
+
+| 记忆 | 所有者 | 专家 |
+|---|---|---|
+| bot persona、bot 私有笔记、L1 会话策略 | L1 | **只读短提示**（若 runtime 放进 `system` 等价物或 `visible_facts`）。禁止 `memory_save` 把人设写成平台记忆 |
+| 用户 / 平台记忆 `user_memory` | L2（现网 `app/memory.py`，按 `_user_id`） | 可 search/save **用户事实**（持仓偏好、关注标的），与具体 bot 脱钩 |
+| 技能状态（盯盘列表、选股任务） | L2 对应技能 | 按 user / install 既有锚，不挂到 bot persona |
+
+现网 mybot 表只有 `name` / `persona` / `enabled`，没有 bot 私有记忆表。`run_agent` 把 `context.user_id` 注入工具 `_user_id`；mybot 传 `_user_id` 而不是 `user_id`，因此 memory / watchlist 注入对 mybot **当前是空的**——这是 bug 形缺口，目标由专家入口按 JWT `user_id` 注入，**仍然不要**让专家写入 bot 人设库。
+
+L1 若需要跨轮记忆，自己存；需要专家「知道」的事实，逐条放进 `visible_facts`，不要整库上传。
+
+---
+
+## 9. As-is → to-be
+
+依据当前代码（2026-10-25 通读），不是愿望。
+
+| 维度 | As-is | To-be（本契约） |
+|---|---|---|
+| 用户入口 | `mybotsApi.send` → `POST /api/mybots/{botId}/messages` body `{ text }`（`apps/mybot-web/src/api.js`） | L1 用户面保持；L1 再调 L2 `POST /api/v1/expert/calls` |
+| 落库 | `mybot` / `mybot_run`（`schema_*.py`）；202 `{ run_id, bot_id, status }`；前端 1s 轮询 `GET .../runs` | L1 继续拥有 run 卡；L2 另有 `call_id`，用幂等键对齐 |
+| 执行核 | `execute_mybot_run` **直接** `run_agent`（`app/mybot.py`），`role=invest`，`max_iter=8`，`backend=auto` | 同一核可以复用，但必须经专家入口：挂载检查、闸门、幂等、身份注入 |
+| Harness | myfund 聊天走 `execute_async_agent_run` / AgentHarness（`app/chat.py`） | 专家内部可走 harness；**对 L1 不可见**。本 PR 不改 harness |
+| 身份注入 | `context={_user_id, _mybot_id}`；工具绑定只认 `context.user_id` | 专家入口写入 `user_id`（JWT）+ `bot_id`（已校验）。禁止正文冒充 |
+| 计费 | mybot **无** `ensure_points_for_run`；chat 入口有，surface=`chat` | 单闸门 surface=`expert`；L1 不扣点 |
+| 积分不足 | 聊天 402；自动化写 `insufficient_points` + 无渠道不通知；mybot 无此状态 | 专家返回 `insufficient_points`；L1 画在任务卡；无 `notification_channel` 不 notify |
+| 幂等 | 无 | 同 key 同结果 |
+| 卡片 | 正文里抠 `ask_user`（`thread.js`） | `answer.cards` 一级字段 |
+| 工具轨迹 | 不入库 | 可选摘要；默认不对用户面展开 |
+| 挂载 | 无；进程内必经 `run_agent` | 可选挂载；未挂载 `expert_not_mounted` |
+| 数据面 | 随 invest 工具 / ifund MCP / fin-data 走，L1 无隔离 | L3 只由 L2 消费；产品 503 硬失败上抛为 `data_unavailable` |
+| 记忆 | persona 在 `mybot.persona`；无 bot 私库；平台记忆未接通 | §8 边界 |
+
+假设已核实：今天 mybots 消息与 myfund ask **同核**（`run_agent`），但 **不是** 同一条 chat 产品路径（没有 job 日志、没有 harness 分派、没有 chat 入口计费）。缺口是「缺一层专家门面」，不是「换一个模型」。
+
+---
+
+## 10. Non-goals（本 PR / 本草案）
+
+- 不改 UI（`apps/mybot-web` 交互保持 as-is）
+- 不部署、不改环境变量、不做迁移
+- 不重写 `agent_harness` / `agent_runtime` / `chat.py`
+- 不把 `/api/chat` 改名为专家 API
+- 不让 L1 直连 `/api/v1/findata` 或 ifund
+- 不合并 SkillPay 订阅账本与站内点账
+- 不在本文实现 `POST /api/v1/expert/calls`
+
+实现 PR 另开。落地时以本文件为验收清单：身份、闸门、幂等、记忆红线、错误码、L3 硬失败。
