@@ -359,11 +359,11 @@ class ExpertCallApiTests(unittest.TestCase):
         bot_id = _create_bot(self.client, self.alice, "本地行情")
         agent = AsyncMock(return_value=AgentResult(answer="不该跑"))
         gate = Mock(wraps=ensure_points_for_run)
-        tool = AsyncMock(return_value='{"ok":true,"last":10}')
+        light = AsyncMock(return_value=AgentResult(answer="600519 现价 10。"))
         with (
             patch("app.expert.run_agent", new=agent),
             patch("app.expert.ensure_points_for_run", new=gate),
-            patch("app.mybot_local.invoke_tool", new=tool),
+            patch("app.agent_runtime.run_agent", new=light),
             patch("app.mybot.spawn_background_task", side_effect=_run_spawn),
         ):
             sent = self.client.post(
@@ -374,24 +374,24 @@ class ExpertCallApiTests(unittest.TestCase):
         self.assertEqual(sent.status_code, 202, sent.text)
         agent.assert_not_called()
         gate.assert_not_called()
-        tool.assert_awaited()
+        light.assert_awaited()
         with get_conn() as conn:
             row = conn.execute(
                 "SELECT status, answer FROM mybot_run WHERE id = ?",
                 (sent.json()["run_id"],),
             ).fetchone()
         self.assertEqual(row["status"], "succeeded")
-        self.assertIn("行情", row["answer"])
+        self.assertIn("现价", row["answer"])
 
     def test_unmounted_quote_stays_local(self):
         bot_id = _create_bot(
             self.client, self.alice, "未挂载行情", expert_mounted=False
         )
         agent = AsyncMock(return_value=AgentResult(answer="不该跑"))
-        tool = AsyncMock(return_value='{"ok":true,"last":10}')
+        light = AsyncMock(return_value=AgentResult(answer="600519 现价 10。"))
         with (
             patch("app.expert.run_agent", new=agent),
-            patch("app.mybot_local.invoke_tool", new=tool),
+            patch("app.agent_runtime.run_agent", new=light),
             patch("app.mybot.spawn_background_task", side_effect=_run_spawn),
         ):
             sent = self.client.post(
@@ -401,7 +401,7 @@ class ExpertCallApiTests(unittest.TestCase):
             )
         self.assertEqual(sent.status_code, 202, sent.text)
         agent.assert_not_called()
-        tool.assert_awaited()
+        light.assert_awaited()
         with get_conn() as conn:
             row = conn.execute(
                 "SELECT status FROM mybot_run WHERE id = ?",

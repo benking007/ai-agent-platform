@@ -18,7 +18,7 @@ from .db import get_conn, table_columns
 from .expert import ExpertCallError, create_expert_call
 from .mybot_decision import maybe_record_shadow_decision
 from .mybot_local import execute_local_turn
-from .mybot_route import classify_mybot_intent, local_routing_enabled
+from .mybot_route import RouteDecision, classify_mybot_intent, local_routing_enabled
 
 logger = logging.getLogger(__name__)
 
@@ -313,7 +313,7 @@ def _finish_from_expert(run_id: int, envelope: dict) -> None:
 async def execute_mybot_run(run_id: int) -> None:
     """执行已落库的运行。bot_id 只从这一行读取。
 
-    日常意图走 L1 本地工具（含未分类短问答）；明确专家活仍经 L2
+    非专家走 L1（一律轻量 ``run_agent`` + 工具白名单）；明确专家活仍经 L2
     ``create_expert_call``，不直调专家门面。
     """
     with get_conn() as conn:
@@ -343,7 +343,7 @@ async def execute_mybot_run(run_id: int) -> None:
             live_decision.intent,
             live_decision.reason,
         )
-    maybe_record_shadow_decision(
+    routed = maybe_record_shadow_decision(
         run_id=run_id,
         text=text,
         bot_id=bot_id,
@@ -353,10 +353,15 @@ async def execute_mybot_run(run_id: int) -> None:
         persona=persona,
         bot_name=bot_name,
     )
-    if live_destination == "local" and live_decision is not None:
+    if local_routing_enabled():
+        live_destination = routed
+    if live_destination == "local":
         try:
+            decision = live_decision or RouteDecision(
+                "local", "chat", "jev", (), None
+            )
             answer = await execute_local_turn(
-                live_decision,
+                decision,
                 user_id=user_id,
                 bot_id=bot_id,
                 text=text,
