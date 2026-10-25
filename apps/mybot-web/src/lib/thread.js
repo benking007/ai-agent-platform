@@ -118,6 +118,108 @@ export function buildingProposalIds(state) {
     .filter((id) => Number.isFinite(id));
 }
 
+const READER_MIN_CHARS = 360;
+const READER_HEADING_MIN_CHARS = 200;
+const READER_MIN_HEADINGS = 2;
+const TOC_LIMIT = 5;
+const EXCERPT_LIMIT = 96;
+const TITLE_LIMIT = 80;
+function clip(text, limit) {
+  const value = String(text || '').replace(/\s+/g, ' ').trim();
+  if (value.length <= limit) return value;
+  return `${value.slice(0, limit - 1).trimEnd()}…`;
+}
+
+function plain(text) {
+  return String(text || '').replace(/[*_`]+/g, '').trim();
+}
+
+function isHeadingLine(line) {
+  return /^#{1,6}\s+\S/.test(String(line || '').trim());
+}
+
+export function extractHeadings(markdown) {
+  const titles = [];
+  const raw = String(markdown || '');
+  const matcher = /^(#{1,6})\s+(.+?)\s*$/gm;
+  let match = matcher.exec(raw);
+  while (match) {
+    const cleaned = plain(match[2]);
+    if (cleaned) titles.push(cleaned);
+    match = matcher.exec(raw);
+  }
+  return titles;
+}
+
+export function isLongForm(markdown) {
+  const body = String(markdown || '').trim();
+  if (!body) return false;
+  const headings = extractHeadings(body);
+  if (body.length >= READER_MIN_CHARS) return true;
+  if (headings.length && body.length >= READER_HEADING_MIN_CHARS) return true;
+  return headings.length >= READER_MIN_HEADINGS;
+}
+
+function firstParagraph(markdown) {
+  for (const block of String(markdown || '').trim().split(/\n\s*\n/)) {
+    const line = block.trim();
+    if (!line || isHeadingLine(line.split('\n')[0] || '')) continue;
+    if (line.startsWith('```')) continue;
+    let first = line.split('\n')[0].trim();
+    if (/^[-*>]/.test(first)) first = first.replace(/^[-*>]\s*/, '');
+    const cleaned = plain(first);
+    if (cleaned) return cleaned;
+  }
+  return '';
+}
+
+export function readerFromMarkdown(markdown) {
+  const body = String(markdown || '').trim();
+  if (!isLongForm(body)) return null;
+  const headings = extractHeadings(body);
+  const title = headings[0] || clip(firstParagraph(body) || '分析报告', TITLE_LIMIT);
+  const excerpt = clip(firstParagraph(body), EXCERPT_LIMIT);
+  let toc = headings.slice(1).filter((item) => item !== title).slice(0, TOC_LIMIT);
+  if (!toc.length) {
+    toc = headings.filter((item) => item !== title).slice(0, TOC_LIMIT);
+  }
+  return {
+    type: 'reader',
+    kind: 'report',
+    title: clip(title, TITLE_LIMIT) || '分析报告',
+    excerpt,
+    toc,
+    markdown: body,
+  };
+}
+
+export function normalizeReader(card) {
+  if (!card || typeof card !== 'object') return null;
+  if (String(card.type || '') !== 'reader') return null;
+  const markdown = String(card.markdown || '').trim();
+  if (!markdown) return null;
+  const toc = Array.isArray(card.toc)
+    ? card.toc.map((item) => String(item).trim()).filter(Boolean).slice(0, TOC_LIMIT)
+    : [];
+  return {
+    type: 'reader',
+    kind: String(card.kind || 'report'),
+    title: clip(card.title || '分析报告', TITLE_LIMIT) || '分析报告',
+    excerpt: clip(card.excerpt || '', EXCERPT_LIMIT),
+    toc,
+    markdown,
+  };
+}
+
+export function readerFromCards(cards) {
+  if (!Array.isArray(cards)) return null;
+  for (const card of cards) {
+    const reader = normalizeReader(card);
+    if (reader) return reader;
+  }
+  return null;
+}
+
 export function splitStructured(raw, run = null) {
   const askSplit = splitAskUser(raw);
   const fromRun = normalizeProposal(run?.proposal, run?.proposal_id, run?.proposal_status);
@@ -127,7 +229,8 @@ export function splitStructured(raw, run = null) {
   const text = fromText && found
     ? stripJsonBlock(askSplit.text, found.start, found.blob)
     : askSplit.text;
-  return { text, ask: askSplit.ask, proposal };
+  const reader = readerFromCards(run?.cards) || readerFromMarkdown(text);
+  return { text: reader ? '' : text, ask: askSplit.ask, proposal, reader };
 }
 
 export function formatScheduleLabel(proposal = {}) {
@@ -186,13 +289,14 @@ export function itemsForRun(run) {
     return [user, { role: 'status', text: '正在思考' }];
   }
   const answer = String(run?.answer || '').trim();
-  if (answer) {
+  if (answer || (Array.isArray(run?.cards) && run.cards.length)) {
     const split = splitStructured(answer, run);
     return [user, {
       role: 'bot',
       text: split.text,
       ask: split.ask,
       proposal: split.proposal,
+      reader: split.reader,
     }];
   }
   if (status === 'failed') {
@@ -201,6 +305,7 @@ export function itemsForRun(run) {
       text: String(run?.error || '这次没有完成。'),
       ask: null,
       proposal: null,
+      reader: null,
     }];
   }
   return [user];

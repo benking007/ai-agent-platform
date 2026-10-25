@@ -5,10 +5,12 @@ import {
   applyPendingChoice,
   buildingProposalIds,
   extractProposal,
+  isLongForm,
   lastOpenProposal,
   proposalCreatePayload,
   proposalReply,
   proposalStatusHint,
+  readerFromMarkdown,
   splitAskUser,
   splitStructured,
   threadItems,
@@ -68,7 +70,7 @@ test('a finished turn is a normal bot bubble', () => {
   ]);
   assert.deepEqual(items, [
     { role: 'user', text: '今天有公告吗' },
-    { role: 'bot', text: '盘前没有新公告。', ask: null, proposal: null },
+    { role: 'bot', text: '盘前没有新公告。', ask: null, proposal: null, reader: null },
   ]);
 });
 
@@ -202,6 +204,52 @@ test('proposal create payload is the pending_approval automation body', () => {
   assert.equal(body.task_type, 'W3_CONDITION');
   assert.deepEqual(body.symbols, ['600519']);
   assert.equal(body.proposal.name, '贵州茅台跌破1300提醒');
+});
+
+const REPORT = [
+  '# 贵州茅台深度分析',
+  '',
+  '估值与资金面共振，短线观望为主，等待回调后再看多头接力。',
+  '',
+  '## 结论',
+  '',
+  '当前价位已经计入大部分乐观预期。量能没有同步放大，不宜追第一波。',
+  '',
+  '## 估值',
+  '',
+  'PE 仍在近三年中枢上沿。若盈利兑现不及预期，估值收缩会先于价格反映。',
+  '',
+  '## 资金',
+  '',
+  '北向与主力净流入转为震荡，短线更像是存量博弈，而不是新趋势启动。',
+].join('\n');
+
+test('long expert markdown becomes a reader card and leaves the bubble empty', () => {
+  assert.equal(isLongForm('盘前没有新公告。'), false);
+  const pending = threadItems([
+    { status: 'succeeded', user_message: '帮我写一份茅台深度研报', answer: REPORT },
+  ]);
+  assert.equal(pending[1].text, '');
+  assert.equal(pending[1].reader.title, '贵州茅台深度分析');
+  assert.match(pending[1].reader.excerpt, /估值与资金面共振/);
+  assert.deepEqual(pending[1].reader.toc.slice(0, 3), ['结论', '估值', '资金']);
+  assert.match(pending[1].reader.markdown, /不宜追第一波/);
+});
+
+test('structured reader cards win over leftover long answer text', () => {
+  const split = splitStructured('很长的旧正文'.repeat(40), {
+    cards: [{
+      type: 'reader',
+      title: '页面标题',
+      excerpt: '一句话摘要',
+      toc: ['定调', '对照关系'],
+      markdown: REPORT,
+    }],
+  });
+  assert.equal(split.text, '');
+  assert.equal(split.reader.title, '页面标题');
+  assert.deepEqual(split.reader.toc, ['定调', '对照关系']);
+  assert.equal(readerFromMarkdown('短答'), null);
 });
 
 test('splitAskUser still drops leftover fences around the json', () => {

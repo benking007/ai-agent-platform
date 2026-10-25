@@ -228,6 +228,62 @@ class MybotApiTests(unittest.TestCase):
         self.assertEqual(row["status"], "succeeded")
         self.assertIn("研报", row["answer"])
 
+    def test_long_expert_answer_is_exposed_as_reader_card(self):
+        created = self.client.post(
+            "/api/mybots",
+            headers=self.alice,
+            json={"name": "长文研究", "persona": "写研报"},
+        )
+        bot_id = created.json()["id"]
+        report = "\n".join(
+            [
+                "# 贵州茅台深度分析",
+                "",
+                "估值与资金面共振，短线观望为主，等待回调后再看多头接力。",
+                "",
+                "## 结论",
+                "",
+                "当前价位已经计入大部分乐观预期。量能没有同步放大，不宜追第一波。",
+                "",
+                "## 估值",
+                "",
+                "PE 仍在近三年中枢上沿。若盈利兑现不及预期，估值收缩会先于价格反映。",
+            ]
+        )
+
+        async def fake_agent(*_args, **kwargs):
+            return AgentResult(answer=report)
+
+        with (
+            patch("app.expert.run_agent", new=AsyncMock(side_effect=fake_agent)),
+            patch("app.mybot.spawn_background_task", side_effect=_run_spawn),
+        ):
+            sent = self.client.post(
+                f"/api/mybots/{bot_id}/messages",
+                headers=self.alice,
+                json={"text": "帮我写一份茅台深度研报"},
+            )
+        self.assertEqual(sent.status_code, 202, sent.text)
+        with get_conn() as conn:
+            row = conn.execute(
+                "SELECT status, answer FROM mybot_run WHERE id = ?",
+                (sent.json()["run_id"],),
+            ).fetchone()
+        self.assertEqual(row["status"], "succeeded")
+        self.assertIn("贵州茅台深度分析", row["answer"])
+
+        listed = self.client.get(f"/api/mybots/{bot_id}/runs", headers=self.alice)
+        self.assertEqual(listed.status_code, 200, listed.text)
+        run = listed.json()["runs"][-1]
+        self.assertNotIn("events", run)
+        self.assertNotIn("tool_calls", run)
+        cards = run["cards"]
+        self.assertEqual(cards[0]["type"], "reader")
+        self.assertEqual(cards[0]["title"], "贵州茅台深度分析")
+        self.assertEqual(cards[0]["markdown"], report)
+        self.assertLess(len(run["answer"]), len(report))
+        self.assertIn("估值与资金面共振", run["answer"])
+
     def test_flag_off_sends_quote_to_expert(self):
         created = self.client.post(
             "/api/mybots",

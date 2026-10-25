@@ -199,8 +199,8 @@ L1 **不得**把下列内容放进 `context` / `text` / `skill_args`：
 
 | 字段 | 说明 |
 |---|---|
-| `text` | 对用户可展示的助手正文（Markdown 可）。禁止内部路径、表名、密钥 |
-| `cards` | 结构化卡。先支持现网已有的 `ask_user`（`question` + `choices`），以及技能卡：`quote` / `watch` / `pick` / `review` |
+| `text` | 对用户可展示的助手正文（Markdown 可）。长文时是摘要/导语，完整报告在 `cards`。禁止内部路径、表名、密钥 |
+| `cards` | 结构化卡。已支持 `ask_user`（`question` + `choices`）和长文 `reader`（`title` / `excerpt` / `toc` / `markdown` / `kind=report`）。技能卡 `quote` / `watch` / `pick` / `review` 仍延期 |
 
 现网 L1 前端从 `answer` 字符串里用 `splitAskUser` 抠 `"ask_user"` JSON（`apps/mybot-web/src/lib/thread.js`）。目标把卡片升为一级字段；过渡期专家仍可把 `ask_user` 嵌在正文，但 **新实现以 `cards` 为准**。
 
@@ -334,14 +334,15 @@ L1 若需要跨轮记忆，自己存；需要专家「知道」的事实，逐�
 | 入口闸门 | `ensure_points_for_run(..., surface="expert")`；不足 → `insufficient_points` / 402；L1 不再 ensure/consume |
 | 身份注入 | `context.user_id` 来自 JWT；`bot_id` 为已校验元数据；纠正 mybot 只传 `_user_id` |
 | 挂载开关 | `mybot.expert_mounted`，存量默认 1；未挂载 → `expert_not_mounted`，不落到全量 invest |
-| mybot 接线 | `POST /api/mybots/{id}/messages` 仍 202 + `mybot_run` 轮询；幂等键 `mybot:{bot_id}:{run_id}` |
+| mybot 接线 | `POST /api/mybots/{id}/messages` 仍 202 + `mybot_run` 轮询；幂等键 `mybot:{bot_id}:{run_id}`；`GET .../runs` 现带 `cards`，长文 `answer` 为导语 |
+| 长文 reader 卡 | 超长专家 Markdown 抽成 `reader`（title / excerpt / toc / markdown）；mybot-web 流里是 Page card，点开进 Reader |
 | L1 本地分流 | `execute_mybot_run` 先 `classify_mybot_intent`：行情/日线/daily_basic/持仓/自选/身份走 `invoke_tool`，**不**打专家闸门。深度分析/复盘/选股/公告/长文/未识别仍走 `create_expert_call`。开关 `MYFUND_MYBOT_LOCAL_ROUTING`（默认 1；0 = 回退每条都专家） |
 
 | 延期 | 说明 |
 |---|---|
-| `answer.cards` 全量技能卡 | v1 已抽出 `ask_user` 到 `cards`；正文仍可嵌 `ask_user` JSON，供现网 L1 `splitAskUser` |
+| `answer.cards` 全量技能卡 | 已抽出 `ask_user` 与长文 `reader`；`quote` / `watch` / `pick` / `review` 仍延期。正文仍可嵌 `ask_user` JSON |
 | `tool_scope` → 工具白名单细映射 | 空数组已禁工具；具名 skill 只做校验，不拆 invest 核 |
 | 异步 `GET` 协议 / 202 长任务 | HTTP 本 slice 同步完成；`GET /api/v1/expert/calls/{call_id}` 只读已落库信封 |
 | AgentHarness / `/api/chat` 产品路径 | 不改 |
-| SkillPay 账本 / L1 直连 L3 / UI | 不改 |
-| 长 MD 卡 / Reader UI / ask 审批解析 | 不改（后续 PR） |
+| SkillPay 账本 / L1 直连 L3 | 不改 |
+| 技能卡 `quote` / `watch` / `pick` / `review` | 不改（后续 PR） |

@@ -103,6 +103,64 @@ function AskCard({ ask, disabled, onChoose, onDismiss, answered, selected }) {
   );
 }
 
+function DocIcon() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+      <path d="M7 3.8h7.2L19 8.6V20.2H7V3.8z" />
+      <path d="M14.2 3.8V8.6H19" />
+      <path d="M10 12.4h6M10 15.8h4.5" />
+    </svg>
+  );
+}
+
+function PageCard({ reader, onOpen }) {
+  const toc = Array.isArray(reader.toc) ? reader.toc : [];
+  return (
+    <button type="button" className="page-card" onClick={onOpen} aria-label={`打开${reader.title || '研报'}`}>
+      <h3 className="page-card-title">{reader.title}</h3>
+      {reader.excerpt ? <p className="page-card-excerpt">{reader.excerpt}</p> : null}
+      {toc.length ? (
+        <div className="page-card-toc">
+          <p className="page-card-toc-kicker">On this page</p>
+          <ul>
+            {toc.map((item) => (
+              <li key={item}>{item}</li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+      <div className="page-card-foot">
+        <span className="page-card-doc">
+          <DocIcon />
+        </span>
+        <span className="page-card-foot-copy">
+          <span className="page-card-foot-title">{reader.title}</span>
+          <span className="page-card-foot-sub">研报</span>
+        </span>
+      </div>
+    </button>
+  );
+}
+
+function Reader({ reader, onClose }) {
+  return (
+    <div className="reader-shade" role="dialog" aria-modal="true" aria-label={reader.title || '研报'}>
+      <div className="reader-sheet">
+        <div className="reader-top">
+          <button type="button" className="icon-btn reader-back" aria-label="关闭阅读" onClick={onClose}>
+            ×
+          </button>
+          <strong className="reader-title">{reader.title}</strong>
+          <span className="top-spacer" />
+        </div>
+        <div className="reader-body">
+          <BotMarkdown text={reader.markdown} />
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function ProposalCard({ proposal, disabled, onChoose, onDismiss, answered, selected }) {
   const schedule = formatScheduleLabel(proposal);
   const symbols = Array.isArray(proposal.symbols) ? proposal.symbols : [];
@@ -187,6 +245,7 @@ export default function Chat() {
   const [pendingText, setPendingText] = useState('');
   const [hiddenAsks, setHiddenAsks] = useState({});
   const [proposalState, setProposalState] = useState({});
+  const [reader, setReader] = useState(null);
 
   const loadBots = useCallback(async () => {
     const data = await mybotsApi.list();
@@ -224,6 +283,7 @@ export default function Chat() {
     setProposalState({});
     setPendingText('');
     setDrawerOpen(false);
+    setReader(null);
     loadRuns(id).catch((err) => {
       if (!cancelled) setError(err.message || '加载失败');
     });
@@ -288,6 +348,15 @@ export default function Chat() {
     if (!stickRef.current) return;
     streamEndRef.current?.scrollIntoView({ behavior: displayItems.length > 2 ? 'smooth' : 'auto' });
   }, [displayItems.length, pendingText, running, sending]);
+
+  useEffect(() => {
+    if (!reader) return undefined;
+    function onKey(event) {
+      if (event.key === 'Escape') setReader(null);
+    }
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [reader]);
 
   function onStreamScroll(event) {
     const node = event.currentTarget;
@@ -480,6 +549,9 @@ export default function Chat() {
                       <BotMarkdown text={item.text} />
                     </div>
                   ) : null}
+                  {item.reader ? (
+                    <PageCard reader={item.reader} onOpen={() => setReader(item.reader)} />
+                  ) : null}
                   {showAsk ? (
                     <AskCard
                       ask={item.ask}
@@ -536,6 +608,7 @@ export default function Chat() {
         </section>
         </div>
       </div>
+      {reader ? <Reader reader={reader} onClose={() => setReader(null)} /> : null}
       {manager && bot ? (
         <div className="shade" onClick={() => setManager(false)}>
           <div className="manager" onClick={(event) => event.stopPropagation()}>
@@ -551,6 +624,7 @@ export default function Chat() {
                     <span>{run.created_at}</span>
                     <span>{run.status}</span>
                     <p>{run.user_message}</p>
+                    {answer.reader ? <p>{answer.reader.title}</p> : null}
                     {answer.text ? <BotMarkdown text={answer.text} /> : null}
                   </li>
                 );
