@@ -286,6 +286,9 @@ def _map_keyword(
     if decision.destination == "local":
         if decision.intent == "identity":
             return "local_chat", False, 1, 0.92, False
+        # Bot-first 把未分类留在 local；影子仍记 clarify，对照 live dest。
+        if decision.reason == "unclassified" or decision.intent == "chat":
+            return "clarify", False, 1, 0.45, True
         return "local_lookup", False, 0, 0.90, False
 
     # 先用话术提示细化专家子类，再回退 unclassified → clarify。
