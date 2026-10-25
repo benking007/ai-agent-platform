@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
+  allowsPageCard,
   applyPendingChoice,
   buildingProposalIds,
   deliveryVerb,
@@ -287,16 +288,71 @@ const REPORT = [
   '北向与主力净流入转为震荡，短线更像是存量博弈，而不是新趋势启动。',
 ].join('\n');
 
+test('long local markdown stays a plain bubble without 研报 page-card or delivery', () => {
+  assert.equal(isLongForm(REPORT), true);
+  assert.equal(allowsPageCard({ answer: REPORT }), false);
+  assert.equal(allowsPageCard({ execution: 'local', cards: [] }), false);
+  const leftover = {
+    type: 'reader',
+    title: '误标研报',
+    excerpt: '本地长答不该进 Reader',
+    toc: ['结论'],
+    markdown: REPORT,
+  };
+  const items = threadItems([
+    {
+      status: 'succeeded',
+      user_message: '600519 趋势怎样',
+      answer: REPORT,
+      execution: 'local',
+      cards: [leftover],
+    },
+  ]);
+  assert.equal(items[1].role, 'bot');
+  assert.equal(items[1].text, REPORT);
+  assert.equal(items[1].reader, null);
+  assert.equal(items.some((item) => item.role === 'delivery'), false);
+  assert.equal(readerFromMarkdown('短答'), null);
+});
+
 test('long expert markdown becomes a reader card and leaves the bubble empty', () => {
   assert.equal(isLongForm('盘前没有新公告。'), false);
+  assert.equal(allowsPageCard({ execution: 'expert' }), true);
   const pending = threadItems([
-    { status: 'succeeded', user_message: '帮我写一份茅台深度研报', answer: REPORT },
+    {
+      status: 'succeeded',
+      user_message: '帮我写一份茅台深度研报',
+      answer: REPORT,
+      execution: 'expert',
+      delivery: {
+        direction: 'from',
+        selected: false,
+        call_id: 'exp_report',
+        agent: EXPERT_AGENT,
+      },
+    },
   ]);
-  assert.equal(pending[1].text, '');
-  assert.equal(pending[1].reader.title, '贵州茅台深度分析');
-  assert.match(pending[1].reader.excerpt, /估值与资金面共振/);
-  assert.deepEqual(pending[1].reader.toc.slice(0, 3), ['结论', '估值', '资金']);
-  assert.match(pending[1].reader.markdown, /不宜追第一波/);
+  assert.equal(pending[1].role, 'delivery');
+  assert.equal(pending[1].delivery.agent.name, '麦复AI专家');
+  assert.equal(pending[2].text, '');
+  assert.equal(pending[2].reader.title, '贵州茅台深度分析');
+  assert.match(pending[2].reader.excerpt, /估值与资金面共振/);
+  assert.deepEqual(pending[2].reader.toc.slice(0, 3), ['结论', '估值', '资金']);
+  assert.match(pending[2].reader.markdown, /不宜追第一波/);
+});
+
+test('expert execution still infers a page-card when delivery is missing', () => {
+  const items = threadItems([
+    {
+      status: 'succeeded',
+      user_message: '帮我写一份茅台深度研报',
+      answer: REPORT,
+      execution: 'expert',
+    },
+  ]);
+  assert.equal(items.some((item) => item.role === 'delivery'), false);
+  assert.equal(items[1].text, '');
+  assert.equal(items[1].reader.title, '贵州茅台深度分析');
 });
 
 test('structured reader cards win over leftover long answer text', () => {

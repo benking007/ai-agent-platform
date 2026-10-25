@@ -166,7 +166,9 @@ class MybotApiTests(unittest.TestCase):
         self.assertNotIn("行情\n", row["answer"])
         self.assertFalse(row["error"])
         listed = self.client.get(f"/api/mybots/{bot_id}/runs", headers=self.alice)
-        self.assertIsNone(listed.json()["runs"][-1].get("delivery"))
+        local_run = listed.json()["runs"][-1]
+        self.assertIsNone(local_run.get("delivery"))
+        self.assertEqual(local_run.get("execution"), "local")
         with get_conn() as conn:
             deliveries = conn.execute(
                 "SELECT id FROM mybot_message_delivery WHERE message_id = ?",
@@ -367,12 +369,62 @@ class MybotApiTests(unittest.TestCase):
         run = listed.json()["runs"][-1]
         self.assertNotIn("events", run)
         self.assertNotIn("tool_calls", run)
+        self.assertEqual(run.get("execution"), "expert")
+        self.assertEqual(run["delivery"]["direction"], "from")
         cards = run["cards"]
         self.assertEqual(cards[0]["type"], "reader")
         self.assertEqual(cards[0]["title"], "贵州茅台深度分析")
         self.assertEqual(cards[0]["markdown"], report)
         self.assertLess(len(run["answer"]), len(report))
         self.assertIn("估值与资金面共振", run["answer"])
+
+    def test_long_local_answer_stays_plain_without_reader_card(self):
+        created = self.client.post(
+            "/api/mybots",
+            headers=self.alice,
+            json={"name": "本地长答", "persona": "短答"},
+        )
+        self.assertEqual(created.status_code, 201, created.text)
+        bot_id = created.json()["id"]
+        report = "\n".join(
+            [
+                "# 贵州茅台深度分析",
+                "",
+                "估值与资金面共振，短线观望为主，等待回调后再看多头接力。",
+                "",
+                "## 结论",
+                "",
+                "当前价位已经计入大部分乐观预期。量能没有同步放大，不宜追第一波。",
+                "",
+                "## 估值",
+                "",
+                "PE 仍在近三年中枢上沿。若盈利兑现不及预期，估值收缩会先于价格反映。",
+            ]
+        )
+        expert = AsyncMock(side_effect=AssertionError("local long answer must not create ExpertCall"))
+        light = AsyncMock(return_value=AgentResult(answer=report))
+        with (
+            patch("app.mybot.create_expert_call", new=expert),
+            patch("app.agent_runtime.run_agent", new=light),
+            patch("app.mybot.spawn_background_task", side_effect=_run_spawn),
+        ):
+            sent = self.client.post(
+                f"/api/mybots/{bot_id}/messages",
+                headers=self.alice,
+                json={"text": "600519 趋势怎样"},
+            )
+        self.assertEqual(sent.status_code, 202, sent.text)
+        expert.assert_not_called()
+        light.assert_awaited()
+        listed = self.client.get(f"/api/mybots/{bot_id}/runs", headers=self.alice)
+        self.assertEqual(listed.status_code, 200, listed.text)
+        run = listed.json()["runs"][-1]
+        self.assertEqual(run.get("execution"), "local")
+        self.assertIsNone(run.get("delivery"))
+        self.assertEqual(run["answer"], report)
+        self.assertFalse(
+            any(card.get("type") == "reader" for card in (run.get("cards") or []))
+        )
 
     def test_symbol_plus_question_stays_local_light_chat(self):
         created = self.client.post(

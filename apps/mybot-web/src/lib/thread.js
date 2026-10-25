@@ -220,6 +220,12 @@ export function readerFromCards(cards) {
   return null;
 }
 
+export function allowsPageCard(run) {
+  if (!run || typeof run !== 'object') return false;
+  if (String(run.execution || '').toLowerCase() === 'expert') return true;
+  return Boolean(normalizeDelivery(run.delivery));
+}
+
 export function splitStructured(raw, run = null) {
   const askSplit = splitAskUser(raw);
   const fromRun = normalizeProposal(run?.proposal, run?.proposal_id, run?.proposal_status);
@@ -229,7 +235,9 @@ export function splitStructured(raw, run = null) {
   const text = fromText && found
     ? stripJsonBlock(askSplit.text, found.start, found.blob)
     : askSplit.text;
-  const reader = readerFromCards(run?.cards) || readerFromMarkdown(text);
+  const local = String(run?.execution || '').toLowerCase() === 'local';
+  const fromCards = local ? null : readerFromCards(run?.cards);
+  const reader = fromCards || (allowsPageCard(run) ? readerFromMarkdown(text) : null);
   return { text: reader ? '' : text, ask: askSplit.ask, proposal, reader };
 }
 
