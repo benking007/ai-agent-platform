@@ -1139,6 +1139,30 @@ CREATE TABLE IF NOT EXISTS route_trigger (
 );
 CREATE INDEX IF NOT EXISTS idx_route_trigger_group
     ON route_trigger(group_name, enabled, priority, id);
+
+CREATE TABLE IF NOT EXISTS mybot_agent (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind            TEXT NOT NULL UNIQUE,
+    display_name    TEXT NOT NULL,
+    icon_url        TEXT,
+    open_url        TEXT NOT NULL,
+    enabled         INTEGER NOT NULL DEFAULT 1,
+    created_at      TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at      TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS mybot_message_delivery (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    message_id      INTEGER NOT NULL,
+    direction       TEXT NOT NULL,
+    agent_id        INTEGER NOT NULL,
+    expert_call_id  TEXT NOT NULL,
+    status          TEXT NOT NULL DEFAULT 'sent',
+    created_at      TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (expert_call_id, direction)
+);
+CREATE INDEX IF NOT EXISTS idx_mybot_delivery_message
+    ON mybot_message_delivery(message_id);
 """
 
 from .workflow_signal_schema import signal_ddl

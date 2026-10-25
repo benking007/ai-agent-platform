@@ -6,6 +6,7 @@ import { automationsApi, mybotsApi, setToken } from '../api.js';
 import {
   applyPendingChoice,
   buildingProposalIds,
+  deliveryVerb,
   formatScheduleLabel,
   lastOpenProposal,
   proposalCreatePayload,
@@ -203,6 +204,44 @@ function ProposalCard({ proposal, disabled, onChoose, onDismiss, answered, selec
         <p className="ask-hint">确认后才会创建并启动任务</p>
       )}
     </div>
+  );
+}
+
+function DeliveryIcon({ icon, name }) {
+  const [failed, setFailed] = useState(false);
+  const mark = String(name || '麦').slice(0, 1);
+  if (icon && !failed) {
+    return (
+      <img
+        src={icon}
+        alt=""
+        className="delivery-icon"
+        onError={() => setFailed(true)}
+      />
+    );
+  }
+  return <span className="delivery-icon fallback" aria-hidden="true">{mark}</span>;
+}
+
+function DeliveryPill({ delivery }) {
+  const agent = delivery?.agent || {};
+  const name = agent.name || '麦复AI专家';
+  const url = String(agent.open_url || '').trim();
+  function open() {
+    if (!url) return;
+    window.open(url, '_blank', 'noopener,noreferrer');
+  }
+  return (
+    <button
+      type="button"
+      className={`delivery-pill${delivery?.selected ? ' selected' : ''}`}
+      onClick={open}
+      disabled={!url}
+    >
+      <span className="delivery-verb">{deliveryVerb(delivery?.direction)}</span>
+      <DeliveryIcon icon={agent.icon} name={name} />
+      <span className="delivery-name">{name}</span>
+    </button>
   );
 }
 
@@ -524,6 +563,9 @@ export default function Chat() {
               <div className="stream-spacer" aria-hidden="true" />
             )}
             {displayItems.map((item, index) => {
+              if (item.role === 'delivery' && item.delivery) {
+                return <DeliveryPill key={`delivery-${index}`} delivery={item.delivery} />;
+              }
               if (item.role === 'status') {
                 return (
                   <div key={`status-${index}`} className="status-row">

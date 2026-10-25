@@ -282,33 +282,66 @@ function proposalResolved(status) {
   return 'confirm';
 }
 
+export function normalizeDelivery(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const direction = String(raw.direction || '');
+  if (direction !== 'to' && direction !== 'from') return null;
+  const agent = raw.agent && typeof raw.agent === 'object' ? raw.agent : {};
+  const name = String(agent.name || '').trim();
+  if (!name) return null;
+  return {
+    direction,
+    call_id: String(raw.call_id || ''),
+    selected: Boolean(raw.selected),
+    agent: {
+      id: agent.id ?? null,
+      name,
+      icon: String(agent.icon || '').trim(),
+      open_url: String(agent.open_url || '').trim(),
+    },
+  };
+}
+
+export function deliveryVerb(direction) {
+  return String(direction || '') === 'to' ? '已发消息给' : '消息来自';
+}
+
+function withDelivery(items, delivery) {
+  if (!delivery) return items;
+  const next = items.slice();
+  const insertAt = next[0]?.role === 'user' ? 1 : 0;
+  next.splice(insertAt, 0, { role: 'delivery', delivery });
+  return next;
+}
+
 export function itemsForRun(run) {
   const user = { role: 'user', text: String(run?.user_message || '') };
+  const delivery = normalizeDelivery(run?.delivery);
   const status = String(run?.status || '');
   if (status === 'running' || status === 'queued') {
-    return [user, { role: 'status', text: '正在思考' }];
+    return withDelivery([user, { role: 'status', text: '正在思考' }], delivery);
   }
   const answer = String(run?.answer || '').trim();
   if (answer || (Array.isArray(run?.cards) && run.cards.length)) {
     const split = splitStructured(answer, run);
-    return [user, {
+    return withDelivery([user, {
       role: 'bot',
       text: split.text,
       ask: split.ask,
       proposal: split.proposal,
       reader: split.reader,
-    }];
+    }], delivery);
   }
   if (status === 'failed') {
-    return [user, {
+    return withDelivery([user, {
       role: 'bot',
       text: String(run?.error || '这次没有完成。'),
       ask: null,
       proposal: null,
       reader: null,
-    }];
+    }], delivery);
   }
-  return [user];
+  return withDelivery([user], delivery);
 }
 
 function markBlock(item, laterUser, laterUserText) {

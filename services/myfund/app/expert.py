@@ -26,6 +26,7 @@ from .chat_gate_config import get_chat_gate_config
 from .auth import get_current_user
 from .db import _is_mysql_conn, get_conn, table_columns
 from .db_engine import IntegrityError
+from .mybot_delivery import record_expert_delivery
 from .points import (
     InsufficientPointsError,
     consume_points,
@@ -632,6 +633,7 @@ async def create_expert_call(
     symbols: list[str] | None = None,
     visible_facts: dict[str, Any] | None = None,
     session_id: str | None = None,
+    message_id: int | None = None,
     claimed_user_id: int | None = None,
     claimed_bot_id: int | None = None,
     persona: str | None = None,
@@ -691,6 +693,11 @@ async def create_expert_call(
         if str(existing["request_hash"]) != request_hash:
             raise ExpertCallError("idempotency_conflict", "幂等键与请求内容不一致")
         envelope = _row_to_envelope(existing)
+        _sync_expert_delivery(
+            envelope,
+            message_id=message_id,
+            session_id=session_id,
+        )
         return ExpertCallResult(
             envelope=envelope,
             http_status=_http_status_for(envelope),
@@ -713,11 +720,23 @@ async def create_expert_call(
         if str(raced["request_hash"]) != request_hash:
             raise ExpertCallError("idempotency_conflict", "幂等键与请求内容不一致")
         envelope = _row_to_envelope(raced)
+        _sync_expert_delivery(
+            envelope,
+            message_id=message_id,
+            session_id=session_id,
+        )
         return ExpertCallResult(
             envelope=envelope,
             http_status=_http_status_for(envelope),
             replayed=True,
         )
+
+    record_expert_delivery(
+        call_id=call_id,
+        direction="to",
+        message_id=message_id,
+        session_id=session_id,
+    )
 
     prompt = text.strip() if kind == "text" else (skill or "skill")
     if kind == "skill" and skill_args:
@@ -871,7 +890,38 @@ async def create_expert_call(
         billing=_billing(charged=charged),
     )
     _persist_envelope(call_id, envelope)
+    _sync_expert_delivery(
+        envelope,
+        message_id=message_id,
+        session_id=session_id,
+    )
     return ExpertCallResult(envelope=envelope, http_status=_http_status_for(envelope))
+
+
+def _sync_expert_delivery(
+    envelope: dict[str, Any],
+    *,
+    message_id: int | None,
+    session_id: str | None,
+) -> None:
+    """to 在 ExpertCall 插入后写；from 仅 succeeded/partial。幂等。"""
+
+    call_id = str(envelope.get("call_id") or "")
+    if not call_id:
+        return
+    record_expert_delivery(
+        call_id=call_id,
+        direction="to",
+        message_id=message_id,
+        session_id=session_id,
+    )
+    record_expert_delivery(
+        call_id=call_id,
+        direction="from",
+        envelope_status=str(envelope.get("status") or ""),
+        message_id=message_id,
+        session_id=session_id,
+    )
 
 
 def _merge_idempotency_key(body_key: str | None, header_key: str | None) -> str:

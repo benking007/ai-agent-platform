@@ -4,9 +4,11 @@ import test from 'node:test';
 import {
   applyPendingChoice,
   buildingProposalIds,
+  deliveryVerb,
   extractProposal,
   isLongForm,
   lastOpenProposal,
+  normalizeDelivery,
   proposalCreatePayload,
   proposalReply,
   proposalStatusHint,
@@ -57,6 +59,67 @@ test('a running turn is only the user line and 正在思考', () => {
   assert.equal(packed.includes('quote'), false);
   assert.equal(packed.includes('步骤'), false);
   assert.equal(packed.includes('拉行情'), false);
+});
+
+const EXPERT_AGENT = {
+  id: 1,
+  name: '麦复AI专家',
+  icon: 'https://myfund.work/favicon.svg',
+  open_url: 'https://myfund.work/',
+};
+
+test('local answers do not invent a delivery pill', () => {
+  const items = threadItems([
+    { status: 'succeeded', user_message: '600519 现在多少钱', answer: '现价 10。' },
+  ]);
+  assert.equal(items.some((item) => item.role === 'delivery'), false);
+  assert.equal(normalizeDelivery(null), null);
+  assert.equal(normalizeDelivery({ direction: 'to', agent: {} }), null);
+});
+
+test('in-flight expert run shows selected 已发消息给 before 正在思考', () => {
+  const delivery = {
+    direction: 'to',
+    selected: true,
+    call_id: 'exp_1',
+    agent: EXPERT_AGENT,
+  };
+  const items = threadItems([
+    {
+      status: 'running',
+      user_message: '帮我写一份茅台深度研报',
+      answer: '',
+      delivery,
+    },
+  ]);
+  assert.equal(items[0].role, 'user');
+  assert.equal(items[1].role, 'delivery');
+  assert.equal(items[1].delivery.direction, 'to');
+  assert.equal(items[1].delivery.selected, true);
+  assert.equal(items[1].delivery.agent.name, '麦复AI专家');
+  assert.equal(items[2].role, 'status');
+  assert.equal(deliveryVerb('to'), '已发消息给');
+});
+
+test('expert reply shows 消息来自 without guessing the agent name', () => {
+  const items = threadItems([
+    {
+      status: 'succeeded',
+      user_message: '帮我写一份茅台深度研报',
+      answer: '这是一份深度研报摘要。',
+      delivery: {
+        direction: 'from',
+        selected: false,
+        call_id: 'exp_2',
+        agent: EXPERT_AGENT,
+      },
+    },
+  ]);
+  assert.equal(items[1].role, 'delivery');
+  assert.equal(items[1].delivery.direction, 'from');
+  assert.equal(items[1].delivery.agent.open_url, 'https://myfund.work/');
+  assert.equal(items[2].role, 'bot');
+  assert.equal(deliveryVerb('from'), '消息来自');
 });
 
 test('a finished turn is a normal bot bubble', () => {

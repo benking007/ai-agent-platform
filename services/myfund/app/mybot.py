@@ -16,6 +16,7 @@ from .background_tasks import spawn_background_task
 from .chat_proposal import persist_proposal_from_answer, _proposal_view
 from .db import get_conn, table_columns
 from .expert import ExpertCallError, create_expert_call
+from .mybot_delivery import delivery_for_run, load_deliveries_for_messages
 from .mybot_decision import maybe_record_shadow_decision
 from .mybot_local import execute_local_turn
 from .mybot_route import (
@@ -110,7 +111,7 @@ def _proposal_preview(task: dict | None) -> dict | None:
     return view
 
 
-def _run_dict(row, task: dict | None = None) -> dict:
+def _run_dict(row, task: dict | None = None, delivery: dict | None = None) -> dict:
     proposal_id = _optional_int(_row_get(row, "proposal_id"))
     proposal = _proposal_preview(task) if task else None
     status = None
@@ -132,6 +133,7 @@ def _run_dict(row, task: dict | None = None) -> dict:
         "proposal_id": proposal_id,
         "proposal": proposal,
         "proposal_status": status,
+        "delivery": delivery,
     }
 
 
@@ -260,9 +262,18 @@ def list_runs(bot_id: int, user: dict = Depends(get_current_user)):
             pending_ids.append(proposal_id)
     with get_conn() as conn:
         tasks = _tasks_by_id(conn, uid, pending_ids)
+    deliveries = load_deliveries_for_messages(int(row["id"]) for row, _ in bound)
     return {
         "runs": [
-            _run_dict(row, tasks.get(proposal_id) if proposal_id else None)
+            _run_dict(
+                row,
+                tasks.get(proposal_id) if proposal_id else None,
+                delivery=delivery_for_run(
+                    int(row["id"]),
+                    row["status"],
+                    bundled=deliveries.get(int(row["id"]), []),
+                ),
+            )
             for row, proposal_id in bound
         ]
     }
@@ -434,6 +445,7 @@ async def execute_mybot_run(run_id: int) -> None:
             input_kind="text",
             input_text=exec_text,
             session_id=f"mybot:{bot_id}:{int(run_id)}",
+            message_id=int(run_id),
             persona=(row["persona"] or "").strip() or None,
             system_extra=(
                 "你是用户在 mybot 里创建的一个 bot，只服务当前这条对话。"
