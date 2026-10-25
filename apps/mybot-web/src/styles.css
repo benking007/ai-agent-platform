@@ -364,32 +364,70 @@ button { -webkit-tap-highlight-color: transparent; }
   min-height: 8px;
   border-radius: 999px;
   background: #fff;
+  --eye-tilt: 1;
 }
 
+.bot-face .eye.left { --eye-tilt: -1; }
+
 .bot-face.anim {
-  animation: face-wobble 1.6s ease-in-out infinite;
+  animation: face-idle 3.1s cubic-bezier(0.34, 0.12, 0.2, 1.05) infinite;
   animation-delay: var(--face-delay);
 }
 
 .bot-face.anim .eye {
-  transform-origin: 50% 50%;
-  animation: face-blink 4.2s ease-in-out infinite;
+  transform-origin: 50% 42%;
+  animation: face-eye 3.6s ease-in-out infinite;
   animation-delay: var(--face-delay);
 }
 
-@keyframes face-wobble {
-  0%, 100% { transform: rotate(0deg); }
-  50% { transform: rotate(var(--face-lean)); }
+.bot-face.anim .eye.right {
+  animation-delay: calc(var(--face-delay) + 0.22s);
 }
 
-@keyframes face-blink {
-  0%, 88%, 100% { transform: scaleY(1); }
-  91% { transform: scaleY(0.14); }
+@keyframes face-idle {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) rotate(0deg) scale(1, 1);
+    gap: 14%;
+  }
+  22% {
+    transform: translate3d(-6%, -20%, 0) rotate(calc(var(--face-lean) * -0.4)) scale(1.1, 0.86);
+    gap: 6%;
+  }
+  50% {
+    transform: translate3d(7%, 12%, 0) rotate(var(--face-lean)) scale(0.9, 1.12);
+    gap: 32%;
+  }
+  74% {
+    transform: translate3d(-3%, -8%, 0) rotate(calc(var(--face-lean) * 0.22)) scale(1.04, 0.96);
+    gap: 18%;
+  }
+}
+
+@keyframes face-eye {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) rotate(0deg) scale(1, 1);
+  }
+  18% {
+    transform: translate3d(calc(var(--eye-tilt) * 35%), -18%, 0) rotate(calc(var(--eye-tilt) * 14deg)) scale(1, 1);
+  }
+  36% {
+    transform: translate3d(calc(var(--eye-tilt) * -28%), 14%, 0) rotate(calc(var(--eye-tilt) * -12deg)) scale(1, 1);
+  }
+  41%, 44% {
+    transform: translate3d(0, 0, 0) rotate(0deg) scale(1, 0.08);
+  }
+  50% {
+    transform: translate3d(calc(var(--eye-tilt) * 16%), -10%, 0) rotate(calc(var(--eye-tilt) * -7deg)) scale(1, 1);
+  }
+  72% {
+    transform: translate3d(calc(var(--eye-tilt) * 30%), 8%, 0) rotate(calc(var(--eye-tilt) * 10deg)) scale(1, 1);
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .bot-face.anim,
-  .bot-face.anim .eye {
+  .bot-face.anim .eye.left,
+  .bot-face.anim .eye.right {
     animation: none;
   }
 }
@@ -1325,7 +1363,12 @@ input:focus, textarea:focus {
 
   .rail-toggle { display: grid; }
 
-  .identity-chip { left: calc(50% + 16px); }
+  .identity-chip {
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 4;
+    max-width: calc(100% - 128px);
+  }
 }
 
 @media (min-width: 721px) {

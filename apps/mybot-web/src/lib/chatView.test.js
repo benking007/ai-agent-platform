@@ -108,9 +108,15 @@ test('chat uses an icon rail, floating glass chip/composer and enter-to-send', (
   assert.match(css, /\.composer[\s\S]*backdrop-filter/);
   assert.match(css, /\.bot-rail\s*\{/);
   assert.match(css, /\.bot-intro\s*\{/);
-  assert.match(css, /@keyframes face-wobble/);
-  assert.match(css, /@keyframes face-blink/);
-  assert.match(css, /transform:\s*rotate\(var\(--face-lean\)\)/);
+  assert.match(css, /@keyframes face-idle/);
+  assert.match(css, /@keyframes face-eye/);
+  assert.match(css, /rotate\(var\(--face-lean\)\)/);
+  assert.match(css, /translate3d\(-6%, -20%, 0\)/);
+  assert.match(css, /--eye-tilt/);
+  assert.match(css, /prefers-reduced-motion: reduce[\s\S]*\.bot-face\.anim[\s\S]*animation:\s*none/);
+  assert.match(css, /\.identity-chip\s*\{[^}]*left:\s*50%/);
+  assert.match(css, /\.identity-chip\s*\{[^}]*translateX\(-50%\)/);
+  assert.doesNotMatch(css, /50%\s*\+\s*16px/);
 });
 
 test('rail hover intro and create/edit icon picker stay in the product', () => {
