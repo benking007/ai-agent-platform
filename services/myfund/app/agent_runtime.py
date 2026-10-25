@@ -1455,6 +1455,36 @@ def _tool_timeout_policy_enabled(context: dict | None) -> bool:
     )
 
 
+def _expert_surface(context: dict | None) -> bool:
+    return isinstance(context, dict) and str(context.get("surface") or "") == "expert"
+
+
+def _invest_partial_enabled(context: dict | None) -> bool:
+    """Chat 工具超时策略或 ExpertCall 可在预算耗尽时降级为部分报告。"""
+    if _tool_timeout_policy_enabled(context):
+        return True
+    return _expert_surface(context) and not _is_workflow_runtime(context)
+
+
+def _has_usable_partial_material(
+    *,
+    tool_names: list[str] | None = None,
+    events: list[AgentEvent] | None = None,
+    texts: list[str] | None = None,
+) -> bool:
+    """True when a budget miss still has draft text, tool facts, or tool calls."""
+    if any(str(name or "").strip() for name in (tool_names or [])):
+        return True
+    if any(str(text or "").strip() for text in (texts or [])):
+        return True
+    for event in events or []:
+        kind = getattr(event, "kind", None)
+        text = str(getattr(event, "text", "") or "").strip()
+        if kind in {"tool", "answer"} and text:
+            return True
+    return False
+
+
 def _bounded_child_runtime(role_key: str, context: dict | None) -> bool:
     """Whether this invocation must obey child JSON, deadline and token rules."""
 
@@ -3531,10 +3561,22 @@ async def run_agent(
         # 没有任何合法 FINAL 时，最多补一轮最终化请求。该轮只采纳正文，
         # 即使模型再次返回 tool_calls 也不执行，避免把工具前言当产物。
         # workflow 模式不要求 last_content：纯工具轮耗尽也必须给收尾成稿机会。
+        # ExpertCall 同理：有工具材料时先收尾/降级，而不是空答案硬失败。
+        usable_partial = _has_usable_partial_material(
+            tool_names=tool_names,
+            events=events,
+            texts=[last_content, last_final_candidate],
+        )
         if not finalization_attempted and (
-            last_content or _is_workflow_runtime(context)
+            last_content
+            or _is_workflow_runtime(context)
+            or (_expert_surface(context) and usable_partial)
         ):
-            if role_key == "invest" and _tool_timeout_policy_enabled(context):
+            if (
+                role_key == "invest"
+                and _invest_partial_enabled(context)
+                and usable_partial
+            ):
                 return await _finish_invest(
                     "轮次耗尽且未产出有效报告",
                     finish_reason="max_iter_partial",
@@ -3578,7 +3620,7 @@ async def run_agent(
                 answer = _child_partial_answer(detail, final_content)
                 _emit(events, "answer", answer, on_event=on_event)
                 return _pack_result(answer, "max_iter_partial")
-            if _tool_timeout_policy_enabled(context):
+            if _invest_partial_enabled(context) and usable_partial:
                 answer = _invest_partial_answer(detail, final_content)
                 _emit(events, "answer", answer, on_event=on_event)
                 return _pack_result(answer, "max_iter_partial")
@@ -3588,7 +3630,7 @@ async def run_agent(
             answer = _child_partial_answer("轮次耗尽且未产出有效报告")
             _emit(events, "answer", answer, on_event=on_event)
             return _pack_result(answer, "max_iter_partial")
-        if _tool_timeout_policy_enabled(context):
+        if _invest_partial_enabled(context) and usable_partial:
             answer = _invest_partial_answer("轮次耗尽且未产出有效报告")
             _emit(events, "answer", answer, on_event=on_event)
             return _pack_result(answer, "max_iter_partial")

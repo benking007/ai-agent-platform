@@ -127,6 +127,13 @@ CHAT_MAX_CONCURRENT_JOBS = int(
     )
 )
 CHAT_MAX_ITER = int(os.getenv("MYFUND_CHAT_MAX_ITER", str(CHAT_MAX_ITER_DEFAULT)))
+# ExpertCall（bot.myfund.work / POST /api/v1/expert/calls）轮次预算。
+# 与普通对话独立：不读 chat_gate_config.max_rounds，也不复用 MYFUND_CHAT_MAX_ITER。
+# 未设置时默认对齐 CHAT_MAX_ITER_DEFAULT（100）。
+EXPERT_MAX_ITER_DEFAULT = CHAT_MAX_ITER_DEFAULT
+EXPERT_MAX_ITER = int(
+    os.getenv("MYFUND_EXPERT_MAX_ITER", str(EXPERT_MAX_ITER_DEFAULT))
+)
 # 所有 attempt 共享主执行墙钟；收尾不预留、不抢占主预算，最多额外调用一次。
 CHAT_AGENT_TIMEOUT_SEC = float(
     os.getenv("MYFUND_CHAT_AGENT_TIMEOUT_SEC", str(CHAT_AGENT_TIMEOUT_SEC_DEFAULT))
@@ -475,6 +482,8 @@ def validate_runtime_config() -> None:
     """
     if AUTOMATION_AGENT_MAX_ITER < 1:
         raise RuntimeError("AUTOMATION_AGENT_MAX_ITER 必须 >= 1")
+    if EXPERT_MAX_ITER < 1:
+        raise RuntimeError("EXPERT_MAX_ITER 必须 >= 1")
     if AUTOMATION_AGENT_TIMEOUT_SEC < 1:
         raise RuntimeError("AUTOMATION_AGENT_TIMEOUT_SEC 必须 >= 1")
     if AUTOMATION_LLM_TIMEOUT_FALLBACK_SEC < 1:

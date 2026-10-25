@@ -108,7 +108,8 @@ python3 -m venv .venv
 | `MYFUND_TEST_REMOTE` | 空 | `=1` 时全量套件改打远程 RDS `myfund_test`（上线前兼容验证，日常勿打） |
 | `DB_PATH` | `services/myfund/data/myfund.db` | 仅 `DB_ENGINE=sqlite` 回滚路径（备份为 `data/myfund.db.bak`） |
 | `MYFUND_CHAT_MAX_CONCURRENT_JOBS` | `10` | 单用户同时 running 的普通对话上限 |
-| `MYFUND_CHAT_MAX_ITER` | `100` | 普通对话 Agent 最大轮次 |
+| `MYFUND_CHAT_MAX_ITER` | `100` | 普通对话 Agent 最大轮次（可再被 `chat_gate_config.max_rounds` 覆盖） |
+| `MYFUND_EXPERT_MAX_ITER` | `100` | ExpertCall / bot 深度专家路径最大轮次。与 `MYFUND_CHAT_MAX_ITER` 及 `chat_gate_config` 独立，改聊天门控不会带动专家 |
 | `MYFUND_CHAT_AGENT_TIMEOUT_SEC` | `600` | 所有 attempt 共享的主执行墙钟（秒） |
 | `MYFUND_CHAT_TOOL_TIMEOUT_SEC` | `120` | 规划、普通工具、慢数据源统一的外层单工具超时；工具内部不再嵌套分档 |
 | `MYFUND_CHAT_FINALIZATION_TIMEOUT_SEC` | `300` | 主墙钟后最多一次独立收尾调用；不从 600s 主预算预留时间 |
