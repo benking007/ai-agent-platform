@@ -2,11 +2,19 @@
 """mybot 专家投递：agent 名录 + 消息 to/from 落库。
 
 不改 Jev 路由，不替代 ExpertCall。local/light 路径不写 delivery。
+
+P2 出站字段沿用 status / selected / open_url，不新增列：
+- ``status=in_progress`` + ``selected=true``：本轮正在投递给专家
+- ``status=failed``：专家终态失败，只保留 ``to``，不写假 ``from``
+- ``open_url``：落在真实工作台 ``https://myfund.work/``，带
+  ``expert_call_id`` / ``session_id`` 查询参数（不用 ``session``，避免撞
+  myfund 聊天 UUID）。
 """
 from __future__ import annotations
 
 import logging
 from typing import Any, Iterable, Mapping, Sequence
+from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
 from .db import _is_mysql_conn, get_conn, table_columns
 
@@ -18,7 +26,19 @@ DEFAULT_AGENT_OPEN_URL = "https://myfund.work/"
 DEFAULT_AGENT_ICON_URL = "https://myfund.work/favicon.svg"
 DIRECTIONS = ("to", "from")
 FROM_STATUSES = {"succeeded", "partial"}
+FAILED_ENVELOPE_STATUSES = {
+    "failed",
+    "timeout",
+    "insufficient_points",
+    "cancelled",
+}
 IN_FLIGHT_STATUSES = {"running", "queued"}
+STATUS_IN_PROGRESS = "in_progress"
+STATUS_FAILED = "failed"
+STATUS_SENT = "sent"
+STATUS_RECEIVED = "received"
+OPEN_URL_CALL_PARAM = "expert_call_id"
+OPEN_URL_SESSION_PARAM = "session_id"
 
 _SQLITE_DDL = """
 CREATE TABLE IF NOT EXISTS mybot_agent (
@@ -101,6 +121,32 @@ def resolve_message_id(
         if value:
             return value
     return message_id_from_session(session_id)
+
+
+def mybot_session_id(bot_id: int | None, run_id: int | None) -> str:
+    return f"mybot:{int(bot_id)}:{int(run_id)}"
+
+
+def workbench_open_url(
+    base: str | None,
+    *,
+    expert_call_id: str = "",
+    session_id: str = "",
+) -> str:
+    """把专家上下文接到真实工作台 URL 上，不发明 call-detail 页。"""
+
+    raw = str(base or "").strip() or DEFAULT_AGENT_OPEN_URL
+    parsed = urlparse(raw)
+    if not parsed.scheme or not parsed.netloc:
+        parsed = urlparse(DEFAULT_AGENT_OPEN_URL)
+    query = dict(parse_qsl(parsed.query, keep_blank_values=True))
+    call_id = str(expert_call_id or "").strip()
+    sid = str(session_id or "").strip()
+    if call_id:
+        query[OPEN_URL_CALL_PARAM] = call_id
+    if sid:
+        query[OPEN_URL_SESSION_PARAM] = sid
+    return urlunparse(parsed._replace(query=urlencode(query)))
 
 
 def ensure_mybot_delivery_schema(conn=None) -> None:
@@ -209,6 +255,39 @@ def record_message_delivery(
         return False
 
 
+def update_message_delivery_status(
+    expert_call_id: str,
+    direction: str,
+    status: str,
+) -> bool:
+    """更新已有边的 status。缺行则跳过（不补假 from）。"""
+
+    call_id = str(expert_call_id or "").strip()
+    dest = str(direction or "").strip()
+    row_status = str(status or "").strip()
+    if not call_id or dest not in DIRECTIONS or not row_status:
+        return False
+    try:
+        ensure_mybot_delivery_schema()
+        with get_conn() as conn:
+            if not table_columns(conn, "mybot_message_delivery"):
+                return False
+            cur = conn.execute(
+                "UPDATE mybot_message_delivery SET status = ? "
+                "WHERE expert_call_id = ? AND direction = ?",
+                (row_status, call_id, dest),
+            )
+            return int(getattr(cur, "rowcount", 0) or 0) > 0
+    except Exception:  # noqa: BLE001
+        logger.exception(
+            "mybot delivery status update failed dir=%s call_id=%s status=%s",
+            dest,
+            call_id,
+            row_status,
+        )
+        return False
+
+
 def record_expert_delivery(
     *,
     call_id: str,
@@ -216,18 +295,39 @@ def record_expert_delivery(
     envelope_status: str | None = None,
     message_id: int | None = None,
     session_id: str | None = None,
+    status: str | None = None,
 ) -> bool:
-    """ExpertCall 挂钩：start → to；succeeded/partial → from。"""
+    """ExpertCall 挂钩：start → to(in_progress)；succeeded/partial → from。
+
+    失败终态不写 ``from``，只把已有 ``to`` 标成 ``failed``。
+    """
 
     dest = str(direction or "").strip()
-    if dest == "from" and str(envelope_status or "") not in FROM_STATUSES:
+    env = str(envelope_status or "")
+    if dest == "from" and env not in FROM_STATUSES:
         return False
+    if dest == "to" and env in FAILED_ENVELOPE_STATUSES:
+        if update_message_delivery_status(call_id, "to", STATUS_FAILED):
+            return True
+        return record_message_delivery(
+            message_id=message_id,
+            session_id=session_id,
+            direction="to",
+            expert_call_id=call_id,
+            status=STATUS_FAILED,
+        )
+    row_status = status
+    if not row_status:
+        if dest == "from":
+            row_status = STATUS_RECEIVED
+        else:
+            row_status = STATUS_IN_PROGRESS
     return record_message_delivery(
         message_id=message_id,
         session_id=session_id,
         direction=dest,
         expert_call_id=call_id,
-        status="received" if dest == "from" else "sent",
+        status=row_status,
     )
 
 
@@ -235,18 +335,27 @@ def serialize_delivery(
     row: Mapping[str, Any],
     *,
     selected: bool = False,
+    status: str | None = None,
+    session_id: str | None = None,
 ) -> dict[str, Any]:
+    call_id = str(row.get("expert_call_id") or row.get("call_id") or "")
+    resolved_status = str(status or row.get("status") or "")
     agent = {
         "id": int(row["agent_id"]),
         "name": str(row.get("display_name") or DEFAULT_AGENT_NAME),
         "icon": str(row.get("icon_url") or DEFAULT_AGENT_ICON_URL),
-        "open_url": str(row.get("open_url") or DEFAULT_AGENT_OPEN_URL),
+        "open_url": workbench_open_url(
+            row.get("open_url") or DEFAULT_AGENT_OPEN_URL,
+            expert_call_id=call_id,
+            session_id=session_id or "",
+        ),
     }
     return {
         "direction": str(row["direction"]),
         "agent": agent,
-        "call_id": str(row.get("expert_call_id") or row.get("call_id") or ""),
+        "call_id": call_id,
         "selected": bool(selected),
+        "status": resolved_status,
     }
 
 
@@ -298,12 +407,30 @@ def load_deliveries_for_messages(
     return bundled
 
 
+def _public_delivery_status(
+    *,
+    direction: str,
+    run_status: str,
+    db_status: str,
+) -> tuple[str, bool]:
+    """(status, selected)。selected = 本轮正在投递给专家。"""
+
+    if direction == "from":
+        return (db_status or STATUS_RECEIVED, False)
+    if run_status in IN_FLIGHT_STATUSES:
+        return (STATUS_IN_PROGRESS, True)
+    if run_status == STATUS_FAILED or db_status == STATUS_FAILED:
+        return (STATUS_FAILED, False)
+    return (db_status or STATUS_SENT, False)
+
+
 def delivery_for_run(
     message_id: int | None,
     run_status: str | None,
     bundled: Sequence[Mapping[str, Any]] | None = None,
+    session_id: str | None = None,
 ) -> dict[str, Any] | None:
-    """出站字段：有 from 用 from，否则 to；in-flight/to 为 selected。"""
+    """出站字段：有 from 用 from，否则 to；进行中 to 为 selected。"""
 
     if bundled is None:
         if message_id is None:
@@ -313,10 +440,19 @@ def delivery_for_run(
     if not items:
         return None
     by_dir = {str(item.get("direction") or ""): item for item in items}
+    # 专家没返回正文时禁止用假 from；失败只露出 to。
     chosen = by_dir.get("from") or by_dir.get("to")
     if chosen is None:
         return None
-    selected = str(chosen.get("direction") or "") == "to" and str(
-        run_status or ""
-    ) in IN_FLIGHT_STATUSES
-    return serialize_delivery(chosen, selected=selected)
+    direction = str(chosen.get("direction") or "")
+    status, selected = _public_delivery_status(
+        direction=direction,
+        run_status=str(run_status or ""),
+        db_status=str(chosen.get("status") or ""),
+    )
+    return serialize_delivery(
+        chosen,
+        selected=selected,
+        status=status,
+        session_id=session_id,
+    )

@@ -220,6 +220,7 @@ export default function NewTask() {
     if (!shouldSync) return;
     const next = new URLSearchParams(searchParams);
     next.set('session', String(sessionId));
+    // 保留 mybot 专家 pill 深链：?expert_call_id=&session_id=（见 expertDeliveryLink.js）
     setSearchParams(next, { replace: true });
   }, [sessionId, searchParams, setSearchParams]);
 

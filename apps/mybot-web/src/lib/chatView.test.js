@@ -9,14 +9,20 @@ const css = readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
 test('expert delivery pills render from API delivery, not cloud-agent titles', () => {
   assert.match(chat, /function DeliveryPill/);
   assert.match(chat, /deliveryVerb/);
+  assert.match(chat, /deliveryOpenUrl/);
   assert.match(chat, /item\.role === 'delivery'/);
   assert.match(chat, /window\.open\(url, '_blank'/);
-  assert.match(chat, /delivery-pill\$\{delivery\?\.selected/);
+  assert.match(chat, /classes\.push\('selected'\)/);
+  assert.match(chat, /classes\.push\('failed'\)/);
+  assert.match(chat, /aria-pressed=\{selected\}/);
   assert.match(thread, /已发消息给/);
   assert.match(thread, /消息来自/);
+  assert.match(thread, /投递未完成/);
   assert.match(thread, /normalizeDelivery/);
+  assert.match(thread, /expert_call_id/);
   assert.match(css, /\.delivery-pill\s*\{/);
   assert.match(css, /\.delivery-pill\.selected/);
+  assert.match(css, /\.delivery-pill\.failed/);
   assert.equal(chat.includes('Bot决策路由'), false);
 });
 

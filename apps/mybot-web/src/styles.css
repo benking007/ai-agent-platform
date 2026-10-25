@@ -645,6 +645,17 @@ button { -webkit-tap-highlight-color: transparent; }
   color: var(--ink);
 }
 
+.delivery-pill.failed {
+  background: #f6ecec;
+  border-color: #e3c4c4;
+  color: #7a3f3f;
+}
+
+.delivery-pill.failed .delivery-verb,
+.delivery-pill.failed .delivery-name {
+  color: #8a4a4a;
+}
+
 .delivery-verb {
   color: #8b939c;
   font-weight: 450;

@@ -5,6 +5,7 @@ import {
   allowsPageCard,
   applyPendingChoice,
   buildingProposalIds,
+  deliveryOpenUrl,
   deliveryVerb,
   extractProposal,
   isLongForm,
@@ -99,7 +100,7 @@ test('in-flight expert run shows selected 已发消息给 before 正在思考', 
   assert.equal(items[1].delivery.selected, true);
   assert.equal(items[1].delivery.agent.name, '麦复AI专家');
   assert.equal(items[2].role, 'status');
-  assert.equal(deliveryVerb('to'), '已发消息给');
+  assert.equal(deliveryVerb('to', 'in_progress'), '已发消息给');
 });
 
 test('expert reply shows 消息来自 without guessing the agent name', () => {
@@ -121,6 +122,46 @@ test('expert reply shows 消息来自 without guessing the agent name', () => {
   assert.equal(items[1].delivery.agent.open_url, 'https://myfund.work/');
   assert.equal(items[2].role, 'bot');
   assert.equal(deliveryVerb('from'), '消息来自');
+});
+
+test('failed expert turn keeps to-pill 投递未完成 and never says 消息来自', () => {
+  const delivery = {
+    direction: 'to',
+    selected: false,
+    status: 'failed',
+    call_id: 'exp_fail',
+    agent: {
+      ...EXPERT_AGENT,
+      open_url: 'https://myfund.work/?expert_call_id=exp_fail&session_id=mybot:1:9',
+    },
+  };
+  const items = threadItems([
+    {
+      status: 'failed',
+      user_message: '帮我写一份茅台深度研报',
+      answer: '',
+      error: '专家内部错误',
+      delivery,
+    },
+  ]);
+  assert.equal(items[1].role, 'delivery');
+  assert.equal(items[1].delivery.direction, 'to');
+  assert.equal(items[1].delivery.status, 'failed');
+  assert.equal(items[1].delivery.selected, false);
+  assert.equal(deliveryVerb(items[1].delivery.direction, items[1].delivery.status), '投递未完成');
+  assert.notEqual(deliveryVerb('to', 'failed'), '消息来自');
+  const opened = new URL(deliveryOpenUrl(items[1].delivery));
+  assert.equal(opened.searchParams.get('expert_call_id'), 'exp_fail');
+  assert.equal(opened.searchParams.get('session_id'), 'mybot:1:9');
+  assert.equal(items[2].role, 'bot');
+});
+
+test('deliveryOpenUrl keeps workbench query context', () => {
+  const url = deliveryOpenUrl({
+    call_id: 'exp_open',
+    agent: { open_url: 'https://myfund.work/' },
+  });
+  assert.equal(url, 'https://myfund.work/?expert_call_id=exp_open');
 });
 
 test('a finished turn is a normal bot bubble', () => {

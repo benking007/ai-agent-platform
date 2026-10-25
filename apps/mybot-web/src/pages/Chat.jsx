@@ -6,6 +6,7 @@ import { automationsApi, mybotsApi, setToken } from '../api.js';
 import {
   applyPendingChoice,
   buildingProposalIds,
+  deliveryOpenUrl,
   deliveryVerb,
   formatScheduleLabel,
   lastOpenProposal,
@@ -226,19 +227,27 @@ function DeliveryIcon({ icon, name }) {
 function DeliveryPill({ delivery }) {
   const agent = delivery?.agent || {};
   const name = agent.name || '麦复AI专家';
-  const url = String(agent.open_url || '').trim();
+  const url = deliveryOpenUrl(delivery);
+  const selected = Boolean(delivery?.selected);
+  const failed = delivery?.status === 'failed';
   function open() {
     if (!url) return;
     window.open(url, '_blank', 'noopener,noreferrer');
   }
+  const classes = ['delivery-pill'];
+  if (selected) classes.push('selected');
+  if (failed) classes.push('failed');
+  const verb = deliveryVerb(delivery?.direction, delivery?.status);
   return (
     <button
       type="button"
-      className={`delivery-pill${delivery?.selected ? ' selected' : ''}`}
+      className={classes.join(' ')}
       onClick={open}
       disabled={!url}
+      aria-pressed={selected}
+      aria-label={`${verb} ${name}`}
     >
-      <span className="delivery-verb">{deliveryVerb(delivery?.direction)}</span>
+      <span className="delivery-verb">{verb}</span>
       <DeliveryIcon icon={agent.icon} name={name} />
       <span className="delivery-name">{name}</span>
     </button>

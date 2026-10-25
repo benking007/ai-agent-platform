@@ -773,6 +773,11 @@ async def create_expert_call(
             tool_trace=_empty_tool_trace(finish_reason="insufficient_points"),
         )
         _persist_envelope(call_id, envelope)
+        _sync_expert_delivery(
+            envelope,
+            message_id=message_id,
+            session_id=session_id,
+        )
         _notify_insufficient(user_id, str(_row_get(bot, "name") or ""), exc)
         return ExpertCallResult(envelope=envelope, http_status=402)
 
@@ -810,6 +815,11 @@ async def create_expert_call(
             ),
         )
         _persist_envelope(call_id, envelope)
+        _sync_expert_delivery(
+            envelope,
+            message_id=message_id,
+            session_id=session_id,
+        )
         return ExpertCallResult(envelope=envelope, http_status=504)
     except Exception as exc:  # noqa: BLE001 - expert door must return a terminal envelope
         logger.exception("expert call failed call_id=%s", call_id)
@@ -826,6 +836,11 @@ async def create_expert_call(
             ),
         )
         _persist_envelope(call_id, envelope)
+        _sync_expert_delivery(
+            envelope,
+            message_id=message_id,
+            session_id=session_id,
+        )
         return ExpertCallResult(envelope=envelope, http_status=500)
 
     answer_text = str(getattr(result, "answer", "") or "").strip()
@@ -857,6 +872,11 @@ async def create_expert_call(
                 tool_trace=failure_trace,
             )
             _persist_envelope(call_id, envelope)
+            _sync_expert_delivery(
+                envelope,
+                message_id=message_id,
+                session_id=session_id,
+            )
             return ExpertCallResult(envelope=envelope, http_status=503)
         envelope = _envelope(
             call_id=call_id,
@@ -869,6 +889,11 @@ async def create_expert_call(
             tool_trace=failure_trace,
         )
         _persist_envelope(call_id, envelope)
+        _sync_expert_delivery(
+            envelope,
+            message_id=message_id,
+            session_id=session_id,
+        )
         return ExpertCallResult(envelope=envelope, http_status=500)
 
     is_partial = bool(error_text and answer_text) or _is_partial_finish(result)
@@ -904,21 +929,23 @@ def _sync_expert_delivery(
     message_id: int | None,
     session_id: str | None,
 ) -> None:
-    """to 在 ExpertCall 插入后写；from 仅 succeeded/partial。幂等。"""
+    """to 在 ExpertCall 插入后写；from 仅 succeeded/partial。失败只标 to=failed。"""
 
     call_id = str(envelope.get("call_id") or "")
     if not call_id:
         return
+    env_status = str(envelope.get("status") or "")
     record_expert_delivery(
         call_id=call_id,
         direction="to",
+        envelope_status=env_status,
         message_id=message_id,
         session_id=session_id,
     )
     record_expert_delivery(
         call_id=call_id,
         direction="from",
-        envelope_status=str(envelope.get("status") or ""),
+        envelope_status=env_status,
         message_id=message_id,
         session_id=session_id,
     )
