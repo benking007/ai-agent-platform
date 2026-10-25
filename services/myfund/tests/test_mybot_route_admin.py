@@ -241,6 +241,49 @@ class RouteAdminApiTests(unittest.TestCase):
         self.assertEqual(activated.status_code, 200, activated.text)
         self.assertTrue(activated.json()["item"]["active"])
 
+    def test_keyword_and_trigger_crud_requires_admin(self):
+        self.assertEqual(self.client.get("/api/admin/route-keywords").status_code, 401)
+        self._use_role("user")
+        self.assertEqual(self.client.get("/api/admin/route-keywords").status_code, 403)
+        self._use_role("admin")
+        listed = self.client.get("/api/admin/route-keywords")
+        self.assertEqual(listed.status_code, 200, listed.text)
+        self.assertTrue(listed.json()["items"])
+        created = self.client.post(
+            "/api/admin/route-keywords",
+            json={
+                "group_name": "quote",
+                "pattern": f"专属报价口令_{_unique('kw')}",
+                "match_type": "contains",
+                "destination": "local",
+                "intent": "quote",
+                "reason": "quote",
+            },
+        )
+        self.assertEqual(created.status_code, 200, created.text)
+        item_id = created.json()["item"]["id"]
+        disabled = self.client.post(
+            f"/api/admin/route-keywords/{item_id}/enabled",
+            json={"enabled": False},
+        )
+        self.assertEqual(disabled.status_code, 200, disabled.text)
+        self.assertFalse(disabled.json()["item"]["enabled"])
+        blocked = self.client.post(
+            "/api/admin/route-triggers",
+            json={
+                "group_name": "correction_research",
+                "pattern": "这该麦放",
+                "gold_route": "expert_research",
+                "source": "user_correct",
+            },
+        )
+        self.assertEqual(blocked.status_code, 422, blocked.text)
+        saved = self.client.put(
+            f"/api/admin/route-bank/{BANK_VERSION}",
+            json={"bank": self.client.get("/api/admin/route-bank/published").json()["bank"]},
+        )
+        self.assertEqual(saved.status_code, 200, saved.text)
+
 
 if __name__ == "__main__":
     unittest.main()

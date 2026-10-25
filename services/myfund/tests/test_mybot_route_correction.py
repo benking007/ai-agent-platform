@@ -15,8 +15,8 @@ from app.mybot_route_correction import (
     persist_route_example,
     resolve_route_correction,
 )
+from app.mybot_route_dicts import invalidate_route_dict_cache, patterns_snapshot
 from app.route_question_bank import ROUTE_OPTIONS
-from app import mybot_route
 
 
 def _unique(prefix: str) -> str:
@@ -79,11 +79,18 @@ def _example_rows(*, text: str | None = None, bot_id: int | None = None) -> list
         return conn.execute(sql, params).fetchall()
 
 
-def _keyword_snapshot() -> tuple[tuple[str, ...], tuple[str, ...]]:
-    return tuple(mybot_route._EXPERT_EXPLICIT), tuple(mybot_route._EXPERT_DEEP)
+def _keyword_snapshot() -> tuple[str, ...]:
+    return patterns_snapshot("keyword")
 
 
 class DetectRouteCorrectionTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        init_db()
+
+    def setUp(self):
+        invalidate_route_dict_cache()
+
     def test_upgrade_and_downgrade_triggers(self):
         cases = (
             ("找专家", "expert_research", "user_correct"),
@@ -155,7 +162,7 @@ class PersistRouteExampleTests(unittest.TestCase):
         self.assertEqual({row["gold_route"] for row in rows}, {"expert_research", "local_chat"})
 
     def test_correction_does_not_mutate_keyword_tables(self):
-        before_explicit, before_deep = _keyword_snapshot()
+        before = _keyword_snapshot()
         quote = "600570 现价"
         self.assertEqual(classify_mybot_intent(quote).destination, "local")
         persist_route_example(
@@ -163,13 +170,12 @@ class PersistRouteExampleTests(unittest.TestCase):
             gold_route="expert_research",
             source="user_correct",
         )
-        after_explicit, after_deep = _keyword_snapshot()
-        self.assertEqual(after_explicit, before_explicit)
-        self.assertEqual(after_deep, before_deep)
-        self.assertEqual(mybot_route._EXPERT_EXPLICIT, before_explicit)
+        after = _keyword_snapshot()
+        self.assertEqual(after, before)
         self.assertEqual(classify_mybot_intent(quote).destination, "local")
-        self.assertNotIn("这该专家", mybot_route._EXPERT_EXPLICIT)
-        self.assertNotIn("不用专家", mybot_route._EXPERT_EXPLICIT)
+        self.assertFalse(any(item.endswith("|这该专家") for item in before))
+        self.assertFalse(any(item.endswith("|不用专家") for item in before))
+        self.assertFalse(any("麦放" in item for item in before))
 
 
 class ExecuteCorrectionTests(unittest.IsolatedAsyncioTestCase):

@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
 """mybot 路由题库：Jev 式并行三题（choice / noul / score）。
 
-题库是数据常量，不是运行时关键词表。P0 内置 v1；P1 把纠偏写入
-``route_example``，不静默改本题库或关键词表。P3 把人工确认的 criteria
-发成新的 ``bank_version``；在线决策只加载已发布版本。
+``ROUTE_QUESTION_BANK_V1`` 只是空表冷启动种子，不是在线真源。
+在线决策必须走已发布的 ``route_question_bank`` 行；缺失则 fail-closed
+到关键词/回退路径，不得静默使用本题库常量。
 """
 from __future__ import annotations
 
@@ -162,11 +162,7 @@ def next_bank_version(version: str) -> str:
 
 
 def load_route_question_bank(version: str = BANK_VERSION) -> dict[str, Any]:
-    """返回内置版本题库的深拷贝；未知内置版本抛 ValueError。
-
-    在线决策应走 ``mybot_route_bank.load_online_question_bank``，以便加载
-    已发布的 ``bank_version``，而不是未发布草稿。
-    """
+    """返回内置种子题库的深拷贝。仅供 ensure / 校验 / 测试，不是在线真源。"""
     if version != BANK_VERSION:
         raise ValueError(f"unsupported route_question_bank version: {version}")
     bank = json.loads(json.dumps(ROUTE_QUESTION_BANK_V1, ensure_ascii=False))

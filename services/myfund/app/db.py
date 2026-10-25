@@ -883,7 +883,16 @@ def init_db() -> None:
                 ensure_route_bank_schema(conn)
             except Exception:
                 logger.warning(
-                    "route_question_bank schema unavailable; online load uses builtin v1",
+                    "route_question_bank schema unavailable; online load fail-closed",
+                    exc_info=True,
+                )
+            try:
+                from .mybot_route_dicts import ensure_route_dicts_schema
+
+                ensure_route_dicts_schema(conn)
+            except Exception:
+                logger.warning(
+                    "route keyword/trigger schema unavailable; classify fail-closed",
                     exc_info=True,
                 )
             try:
@@ -981,7 +990,16 @@ def init_db() -> None:
             ensure_route_bank_schema(conn)
         except Exception:
             logger.warning(
-                "route_question_bank schema unavailable; online load uses builtin v1",
+                "route_question_bank schema unavailable; online load fail-closed",
+                exc_info=True,
+            )
+        try:
+            from .mybot_route_dicts import ensure_route_dicts_schema
+
+            ensure_route_dicts_schema(conn)
+        except Exception:
+            logger.warning(
+                "route keyword/trigger schema unavailable; classify fail-closed",
                 exc_info=True,
             )
         try:

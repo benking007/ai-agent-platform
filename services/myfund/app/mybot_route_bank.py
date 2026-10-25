@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
+import time
 from typing import Any, Mapping
 
 from .db import _is_mysql_conn, get_conn, table_columns
@@ -21,6 +23,10 @@ from .route_question_bank import (
 logger = logging.getLogger(__name__)
 
 CRITERIA_MIN_EXAMPLES = 2
+CACHE_TTL_SEC = 5.0
+
+_cache_lock = threading.Lock()
+_published_cache: dict[str, Any] = {"bank": None, "expires": 0.0, "missing": False}
 
 _SQLITE_BANK_DDL = """
 CREATE TABLE IF NOT EXISTS route_question_bank (
@@ -52,8 +58,15 @@ _MYSQL_BANK_DDL = (
 )
 
 
+def invalidate_route_bank_cache() -> None:
+    with _cache_lock:
+        _published_cache["bank"] = None
+        _published_cache["expires"] = 0.0
+        _published_cache["missing"] = False
+
+
 def ensure_route_bank_schema(conn=None) -> None:
-    """幂等建 ``route_question_bank`` 并在缺发布版时种入内置 v1。"""
+    """幂等建 ``route_question_bank``；仅空表时种入内置 v1 一次。"""
 
     def apply(owned) -> None:
         if not table_columns(owned, "route_question_bank"):
@@ -62,10 +75,10 @@ def ensure_route_bank_schema(conn=None) -> None:
                     owned.execute(_MYSQL_BANK_DDL)
                 else:
                     owned.executescript(_SQLITE_BANK_DDL)
-            except Exception as exc:  # noqa: BLE001 - 缺表回退内置 v1
+            except Exception as exc:  # noqa: BLE001 - 缺表则在线 fail-closed
                 logger.warning("route_question_bank table unavailable: %s", exc)
                 return
-        _seed_builtin_published(owned)
+        _seed_builtin_if_empty(owned)
 
     if conn is not None:
         apply(conn)
@@ -74,37 +87,44 @@ def ensure_route_bank_schema(conn=None) -> None:
         apply(owned)
 
 
-def _seed_builtin_published(conn) -> None:
+def _seed_builtin_if_empty(conn) -> None:
     if not table_columns(conn, "route_question_bank"):
         return
-    row = conn.execute(
-        "SELECT id FROM route_question_bank WHERE status = 'published' "
-        "ORDER BY id DESC LIMIT 1"
-    ).fetchone()
+    row = conn.execute("SELECT COUNT(*) AS n FROM route_question_bank").fetchone()
+    count = 0
     if row is not None:
+        count = int(row["n"] if hasattr(row, "keys") else row[0])
+    if count:
         return
     builtin = load_route_question_bank()
-    existing = conn.execute(
-        "SELECT id FROM route_question_bank WHERE version = ? LIMIT 1",
-        (BANK_VERSION,),
-    ).fetchone()
     payload = json.dumps(builtin, ensure_ascii=False)
-    if existing is None:
-        conn.execute(
-            "INSERT INTO route_question_bank "
-            "(version, status, questions_json, source) VALUES (?, ?, ?, ?)",
-            (BANK_VERSION, "published", payload, "builtin"),
-        )
-        return
     conn.execute(
-        "UPDATE route_question_bank SET status = 'published', "
-        "questions_json = ?, source = 'builtin' WHERE version = ?",
-        (payload, BANK_VERSION),
+        "INSERT INTO route_question_bank "
+        "(version, status, questions_json, source) VALUES (?, ?, ?, ?)",
+        (BANK_VERSION, "published", payload, "builtin"),
     )
+    logger.info("seeded route_question_bank v1 from builtin constant once")
+    invalidate_route_bank_cache()
 
 
 def load_published_route_bank() -> dict[str, Any] | None:
-    """最新已发布题库。草稿不会返回。"""
+    """最新已发布题库。草稿不会返回。缺发布行不回退内置常量。"""
+    now = time.monotonic()
+    with _cache_lock:
+        cached = _published_cache["bank"]
+        if cached is not None and now < float(_published_cache["expires"]):
+            return cached
+        if _published_cache["missing"] and now < float(_published_cache["expires"]):
+            return None
+    loaded = _read_published_route_bank()
+    with _cache_lock:
+        _published_cache["bank"] = loaded
+        _published_cache["missing"] = loaded is None
+        _published_cache["expires"] = time.monotonic() + CACHE_TTL_SEC
+    return loaded
+
+
+def _read_published_route_bank() -> dict[str, Any] | None:
     with get_conn() as conn:
         ensure_route_bank_schema(conn)
         if not table_columns(conn, "route_question_bank"):
@@ -250,6 +270,7 @@ def propose_bank_from_accepted(
     loaded = get_route_bank(version)
     if loaded is None:
         raise RuntimeError("proposed route_question_bank missing after write")
+    invalidate_route_bank_cache()
     return loaded
 
 
@@ -278,6 +299,41 @@ def publish_route_bank(version: str, *, created_by: int | None = None) -> dict[s
     loaded = get_route_bank(text)
     if loaded is None:
         raise RuntimeError("published route_question_bank missing after write")
+    invalidate_route_bank_cache()
+    return loaded
+
+
+def save_route_bank(
+    version: str,
+    bank: Mapping[str, Any],
+    *,
+    created_by: int | None = None,
+) -> dict[str, Any]:
+    """就地编辑草稿或已发布题库 JSON。改 published 会立刻影响在线加载。"""
+    text = str(version or "").strip()
+    current = get_route_bank(text)
+    if current is None:
+        raise KeyError(text)
+    payload_bank = dict(bank)
+    payload_bank["id"] = BANK_ID
+    payload_bank["version"] = text
+    payload_bank["status"] = current["status"]
+    validated = validate_route_question_bank(payload_bank)
+    payload = json.dumps(validated, ensure_ascii=False)
+    with get_conn() as conn:
+        conn.execute(
+            "UPDATE route_question_bank SET questions_json = ?, "
+            "created_by = COALESCE(?, created_by) WHERE version = ?",
+            (
+                payload,
+                int(created_by) if created_by is not None else None,
+                text,
+            ),
+        )
+    invalidate_route_bank_cache()
+    loaded = get_route_bank(text)
+    if loaded is None:
+        raise RuntimeError("saved route_question_bank missing after write")
     return loaded
 
 

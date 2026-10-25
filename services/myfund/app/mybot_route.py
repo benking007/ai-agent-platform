@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """mybot L1 分流：日常默认留在 Bot，只有明确专家活才升级 ExpertCall。
 
-分类是纯函数，不调工具、不碰计费。执行在 ``mybot_local`` / ``create_expert_call``。
+分类不调工具、不碰计费；关键词组从 ``route_keyword`` 读取。执行在 ``mybot_local`` / ``create_expert_call``。
 ``MYFUND_MYBOT_LOCAL_ROUTING=0`` 关闭分流，回退到每条消息都走专家。
 
 规则（先匹配先胜）：
@@ -24,6 +24,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from . import config
+from .mybot_route_dicts import keyword_group
 
 Destination = Literal["local", "expert"]
 Market = Literal["a", "hk", "us", "index"]
@@ -60,77 +61,8 @@ _US_TICKER_STOP = frozenset(
     }
 )
 
-_EXPERT_EXPLICIT = (
-    "专家",
-    "叫专家",
-    "请专家",
-    "expertcall",
-    "expert call",
-    "深度分析",
-    "深入研究",
-    "全面分析",
-    "详细分析",
-    "深度研报",
-    "写一份",
-    "出一份",
-    "研报",
-    "投资报告",
-    "尽调",
-)
-# 只保留明确专家活：复盘 / 选股 / 因子 / 自动化与盯盘创建。
-# 「怎么看 / 公告 / 风险 / 基本面 / 分析」等日常口令不再升级。
-_EXPERT_DEEP = (
-    "复盘",
-    "扫描全市场",
-    "多因子",
-    "因子",
-    "factor",
-    "自动化策略",
-    "自动化",
-    "automation",
-    "技术分析",
-    "stock_pick",
-    "review",
-    "盯盘",
-    "盯着",
-    "提醒",
-    "定时",
-)
-_EXPERT_STRATEGY = re.compile(
-    r"(做|建|创|写|定|配).{0,8}策略|策略.{0,6}(做|建|创|写|自动化)"
-)
-# 「自选股」含「选股」，不能当选股技能。
-_EXPERT_STOCK_PICK = re.compile(r"(?<!自)选股")
-
-_HOLDINGS = (
-    "持仓",
-    "仓位",
-    "我的持仓",
-    "我的仓位",
-    "看仓位",
-    "持仓怎么样",
-    "我的股票",
-    "我的基金",
-    "my holdings",
-)
-_WATCHLIST = ("自选", "关注列表", "自选股", "我的自选", "watchlist")
-_QUOTE = (
-    "行情",
-    "现价",
-    "多少钱",
-    "报价",
-    "涨跌",
-    "盘口",
-    "股价",
-    "最新价",
-    "现价多少",
-    "查个价",
-    "查一下价",
-)
-_KLINE = ("日线", "日k", "日K", "k线", "K线", "kline")
-_DAILY_BASIC = ("估值", "市盈率", "市净率", "换手", "总市值", "流通市值", " pe", " pb", "pe ", "pb ")
-_INDEX = ("大盘", "上证", "深成", "创业板指", "指数行情")
 # 剥代码 / 指数名之后剩下的标点空白；不把「的 / 趋势 / 怎么看」当停用词。
+# 关键词元组已迁到 route_keyword；本模块只保留代码形态解析。
 _LOOKUP_NOISE_RE = re.compile(
     r"[\s\u3000！!。.?？,~，、；;：:…·・\-—_（）()【】\[\]「」“”\"'`/\\|]+"
 )
@@ -198,61 +130,77 @@ def is_quote_remainder_question(text: str) -> bool:
     """代码或指数名之外还有问句，且不是显式行情口令。"""
     message = text or ""
     lowered = message.lower()
-    if _contains_any(lowered, _QUOTE):
+    quote = keyword_group("quote")
+    index = keyword_group("index")
+    if quote.matches(lowered, message):
         return False
-    leftover = lookup_text_remainder(message, extra_tokens=_INDEX)
+    leftover = lookup_text_remainder(message, extra_tokens=index.needles)
     if not leftover:
         return False
     symbols, _market = extract_symbols(message)
-    return bool(symbols) or _contains_any(lowered, _INDEX)
+    return bool(symbols) or index.matches(lowered, message)
 
 
 def classify_mybot_intent(text: str) -> RouteDecision:
-    """明确专家活 → expert；其余日常（含未分类）→ local。"""
+    """明确专家活 → expert；其余日常（含未分类）→ local。
+
+    关键词组从 ``route_keyword`` 加载。词表缺失时 fail-closed 到
+    local/unclassified，不回退代码内置元组。
+    """
     message = (text or "").strip()
     lowered = message.lower()
     symbols, market = extract_symbols(message)
+    explicit = keyword_group("expert_explicit")
+    deep = keyword_group("expert_deep")
+    strategy = keyword_group("expert_strategy")
+    stock_pick = keyword_group("expert_stock_pick")
+    holdings = keyword_group("holdings")
+    watchlist = keyword_group("watchlist")
+    kline = keyword_group("kline")
+    daily_basic = keyword_group("daily_basic")
+    quote = keyword_group("quote")
+    index = keyword_group("index")
 
     if len(message) > _LONG_TEXT_CHARS:
         return RouteDecision("expert", "expert", "long_text", symbols, market)
 
-    if _contains_any(lowered, _EXPERT_EXPLICIT):
+    if explicit.matches(lowered, message):
         return RouteDecision("expert", "expert", "explicit_expert", symbols, market)
 
     if (
-        _contains_any(lowered, _EXPERT_DEEP)
-        or _EXPERT_STRATEGY.search(message)
-        or _EXPERT_STOCK_PICK.search(message)
+        deep.matches(lowered, message)
+        or strategy.matches(lowered, message)
+        or stock_pick.matches(lowered, message)
     ):
         return RouteDecision("expert", "expert", "deep_work", symbols, market)
 
-    if _contains_any(lowered, _HOLDINGS):
+    if holdings.matches(lowered, message):
         return RouteDecision("local", "holdings", "holdings", symbols, market)
 
-    if _contains_any(lowered, _WATCHLIST):
+    if watchlist.matches(lowered, message):
         return RouteDecision("local", "watchlist", "watchlist", symbols, market)
 
-    if _contains_any(lowered, _KLINE):
+    if kline.matches(lowered, message):
         if market == "us":
             return RouteDecision("expert", "expert", "kline_us_unsupported", symbols, market)
         return RouteDecision("local", "kline", "kline", symbols, market or "a")
 
-    if _contains_any(lowered, _DAILY_BASIC):
+    if daily_basic.matches(lowered, message):
         if market in {"hk", "us"}:
             return RouteDecision(
                 "expert", "expert", "daily_basic_market_unsupported", symbols, market
             )
         return RouteDecision("local", "daily_basic", "daily_basic", symbols, market or "a")
 
-    if _contains_any(lowered, _QUOTE):
+    if quote.matches(lowered, message):
         resolved_market = market
-        if resolved_market is None and _contains_any(lowered, _INDEX):
+        if resolved_market is None and index.matches(lowered, message):
             resolved_market = "index"
         return RouteDecision("local", "quote", "quote", symbols, resolved_market)
 
     # 指数名本身可以当行情；「上证怎么看」这类剩余问句留给 light chat。
-    if _contains_any(lowered, _INDEX) and not lookup_text_remainder(
-        message, extra_tokens=_INDEX
+    if index.matches(lowered, message) and not lookup_text_remainder(
+        message, extra_tokens=index.needles
     ):
         return RouteDecision(
             "local", "quote", "quote", symbols, market or "index"
@@ -263,10 +211,6 @@ def classify_mybot_intent(text: str) -> RouteDecision:
         return RouteDecision("local", "quote", "bare_symbol", symbols, market)
 
     return RouteDecision("local", "chat", "unclassified", symbols, market)
-
-
-def _contains_any(text: str, needles: tuple[str, ...]) -> bool:
-    return any(needle and needle in text for needle in needles)
 
 
 def _norm_a(raw: str) -> str:

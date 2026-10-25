@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, patch
 
 from app.agent_types import AgentResult
 from app.mybot_local import execute_local_turn, resolve_named_symbols
+from app.db import init_db
 from app.mybot_route import (
     classify_mybot_intent,
     extract_symbols,
@@ -14,9 +15,16 @@ from app.mybot_route import (
     local_routing_enabled,
     lookup_text_remainder,
 )
+from app.mybot_route_dicts import invalidate_route_dict_cache
 
 
 class ClassifyMybotIntentTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        init_db()
+
+    def setUp(self):
+        invalidate_route_dict_cache()
     def test_escalation_matrix_local(self):
         cases = (
             ("你好", "chat", "unclassified"),
@@ -119,6 +127,13 @@ class LocalRoutingFlagTests(unittest.TestCase):
 
 
 class ExecuteLocalTurnTests(unittest.IsolatedAsyncioTestCase):
+    @classmethod
+    def setUpClass(cls):
+        init_db()
+
+    def setUp(self):
+        invalidate_route_dict_cache()
+
     def _assert_light_runtime(self, light, *, user_id: int, symbols=None):
         light.assert_awaited()
         kwargs = light.await_args.kwargs

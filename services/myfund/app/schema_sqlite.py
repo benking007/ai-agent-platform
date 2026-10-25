@@ -1105,6 +1105,40 @@ CREATE TABLE IF NOT EXISTS route_model_release (
 );
 CREATE INDEX IF NOT EXISTS idx_route_model_release_active
     ON route_model_release(active, id);
+
+CREATE TABLE IF NOT EXISTS route_keyword (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    group_name      TEXT NOT NULL,
+    pattern         TEXT NOT NULL,
+    match_type      TEXT NOT NULL DEFAULT 'contains',
+    destination     TEXT NOT NULL,
+    intent          TEXT NOT NULL,
+    reason          TEXT NOT NULL,
+    enabled         INTEGER NOT NULL DEFAULT 1,
+    priority        INTEGER NOT NULL DEFAULT 0,
+    source          TEXT NOT NULL DEFAULT 'seed',
+    created_at      TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at      TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (group_name, pattern)
+);
+CREATE INDEX IF NOT EXISTS idx_route_keyword_group
+    ON route_keyword(group_name, enabled, priority, id);
+
+CREATE TABLE IF NOT EXISTS route_trigger (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    group_name      TEXT NOT NULL,
+    pattern         TEXT NOT NULL,
+    match_type      TEXT NOT NULL DEFAULT 'contains',
+    gold_route      TEXT NOT NULL,
+    source          TEXT NOT NULL DEFAULT 'user_correct',
+    enabled         INTEGER NOT NULL DEFAULT 1,
+    priority        INTEGER NOT NULL DEFAULT 0,
+    created_at      TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at      TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (group_name, pattern)
+);
+CREATE INDEX IF NOT EXISTS idx_route_trigger_group
+    ON route_trigger(group_name, enabled, priority, id);
 """
 
 from .workflow_signal_schema import signal_ddl
