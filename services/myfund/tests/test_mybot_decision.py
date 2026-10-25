@@ -93,8 +93,15 @@ class RouteQuestionBankTests(unittest.TestCase):
 
     def test_schema_registered_for_mysql_and_sqlite(self):
         self.assertIn("mybot_route_decision", MYSQL_TABLES)
+        self.assertIn("route_example", MYSQL_TABLES)
         self.assertIn("CREATE TABLE IF NOT EXISTS mybot_route_decision", MYSQL_SCHEMA)
         self.assertIn("CREATE TABLE IF NOT EXISTS mybot_route_decision", SCHEMA)
+        self.assertIn("CREATE TABLE IF NOT EXISTS route_example", MYSQL_SCHEMA)
+        self.assertIn("CREATE TABLE IF NOT EXISTS route_example", SCHEMA)
+        self.assertLess(
+            MYSQL_TABLES.index("route_example"),
+            MYSQL_TABLES.index("mybot_route_decision"),
+        )
         self.assertLess(
             MYSQL_TABLES.index("mybot_route_decision"),
             MYSQL_TABLES.index("mybot_run"),

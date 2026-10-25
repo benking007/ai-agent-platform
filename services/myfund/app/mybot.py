@@ -18,7 +18,17 @@ from .db import get_conn, table_columns
 from .expert import ExpertCallError, create_expert_call
 from .mybot_decision import maybe_record_shadow_decision
 from .mybot_local import execute_local_turn
-from .mybot_route import RouteDecision, classify_mybot_intent, local_routing_enabled
+from .mybot_route import (
+    RouteDecision,
+    classify_mybot_intent,
+    extract_symbols,
+    local_routing_enabled,
+)
+from .mybot_route_correction import (
+    apply_route_example,
+    correction_answers,
+    resolve_route_correction,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -331,17 +341,36 @@ async def execute_mybot_run(run_id: int) -> None:
     text = str(row["user_message"] or "")
     persona = (row["persona"] or "").strip()
     bot_name = (row["name"] or "").strip()
-    live_decision = None
+    keyword_decision = None
     live_destination = "expert"
+    exec_text = text
+    correction = None
+    try:
+        correction = resolve_route_correction(
+            text, bot_id=bot_id, user_id=user_id, run_id=int(run_id)
+        )
+    except Exception:  # noqa: BLE001 - 纠偏识别失败回退关键词
+        logger.exception("mybot route correction detect failed run_id=%s", run_id)
+        correction = None
     if local_routing_enabled():
-        live_decision = classify_mybot_intent(text)
-        live_destination = live_decision.destination
+        keyword_decision = classify_mybot_intent(text)
+        live_destination = keyword_decision.destination
         logger.info(
             "mybot route run_id=%s dest=%s intent=%s reason=%s",
             run_id,
-            live_decision.destination,
-            live_decision.intent,
-            live_decision.reason,
+            keyword_decision.destination,
+            keyword_decision.intent,
+            keyword_decision.reason,
+        )
+    if correction is not None:
+        live_destination = correction.live_destination
+        exec_text = correction.execution_text
+        logger.info(
+            "mybot route correction run_id=%s gold=%s source=%s dest=%s",
+            run_id,
+            correction.gold_route,
+            correction.source,
+            live_destination,
         )
     routed = maybe_record_shadow_decision(
         run_id=run_id,
@@ -349,12 +378,31 @@ async def execute_mybot_run(run_id: int) -> None:
         bot_id=bot_id,
         user_id=user_id,
         live_destination=live_destination,
-        live_decision=live_decision,
+        live_decision=keyword_decision,
         persona=persona,
         bot_name=bot_name,
+        corrected=correction is not None,
+        gold_route=correction.gold_route if correction else None,
+        extra_answers=correction_answers(correction) if correction else None,
     )
-    if local_routing_enabled():
+    if correction is not None:
+        live_destination = correction.live_destination
+        apply_route_example(
+            correction, bot_id=bot_id, user_id=user_id, run_id=int(run_id)
+        )
+        symbols, market = extract_symbols(exec_text)
+        live_decision = RouteDecision(
+            correction.live_destination,
+            "correction",
+            correction.source,
+            symbols,
+            market,
+        )
+    elif local_routing_enabled():
         live_destination = routed
+        live_decision = keyword_decision
+    else:
+        live_decision = keyword_decision
     if live_destination == "local":
         try:
             decision = live_decision or RouteDecision(
@@ -364,7 +412,7 @@ async def execute_mybot_run(run_id: int) -> None:
                 decision,
                 user_id=user_id,
                 bot_id=bot_id,
-                text=text,
+                text=exec_text,
                 persona=persona,
                 bot_name=bot_name,
             )
@@ -380,7 +428,7 @@ async def execute_mybot_run(run_id: int) -> None:
             bot_id=bot_id,
             idempotency_key=f"mybot:{bot_id}:{int(run_id)}",
             input_kind="text",
-            input_text=text,
+            input_text=exec_text,
             session_id=f"mybot:{bot_id}:{int(run_id)}",
             persona=(row["persona"] or "").strip() or None,
             system_extra=(
