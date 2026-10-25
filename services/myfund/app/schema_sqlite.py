@@ -1050,6 +1050,20 @@ CREATE TABLE IF NOT EXISTS expert_call (
     UNIQUE (user_id, idempotency_key)
 );
 CREATE INDEX IF NOT EXISTS idx_expert_call_bot ON expert_call(bot_id, id);
+
+CREATE TABLE IF NOT EXISTS mybot_route_decision (
+    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id              INTEGER NOT NULL,
+    bank_version        TEXT NOT NULL,
+    answers_json        TEXT NOT NULL,
+    confidence          REAL NOT NULL,
+    shadow_destination  TEXT NOT NULL,
+    live_destination    TEXT NOT NULL,
+    fallback            INTEGER NOT NULL DEFAULT 0,
+    created_at          TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_mybot_route_decision_run
+    ON mybot_route_decision(run_id);
 """
 
 from .workflow_signal_schema import signal_ddl

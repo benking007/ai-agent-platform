@@ -16,6 +16,7 @@ from .background_tasks import spawn_background_task
 from .chat_proposal import persist_proposal_from_answer, _proposal_view
 from .db import get_conn, table_columns
 from .expert import ExpertCallError, create_expert_call
+from .mybot_decision import maybe_record_shadow_decision
 from .mybot_local import execute_local_turn
 from .mybot_route import classify_mybot_intent, local_routing_enabled
 
@@ -328,31 +329,46 @@ async def execute_mybot_run(run_id: int) -> None:
     bot_id = int(row["bot_id"])
     user_id = int(row["user_id"])
     text = str(row["user_message"] or "")
+    persona = (row["persona"] or "").strip()
+    bot_name = (row["name"] or "").strip()
+    live_decision = None
+    live_destination = "expert"
     if local_routing_enabled():
-        decision = classify_mybot_intent(text)
+        live_decision = classify_mybot_intent(text)
+        live_destination = live_decision.destination
         logger.info(
             "mybot route run_id=%s dest=%s intent=%s reason=%s",
             run_id,
-            decision.destination,
-            decision.intent,
-            decision.reason,
+            live_decision.destination,
+            live_decision.intent,
+            live_decision.reason,
         )
-        if decision.destination == "local":
-            try:
-                answer = await execute_local_turn(
-                    decision,
-                    user_id=user_id,
-                    bot_id=bot_id,
-                    text=text,
-                    persona=(row["persona"] or "").strip(),
-                    bot_name=(row["name"] or "").strip(),
-                )
-            except Exception as exc:  # noqa: BLE001 - 运行失败要落成终态
-                logger.exception("mybot local run failed run_id=%s", run_id)
-                _finish_run(run_id, status="failed", error=str(exc))
-                return
-            _finish_run(run_id, status="succeeded", answer=answer)
+    maybe_record_shadow_decision(
+        run_id=run_id,
+        text=text,
+        bot_id=bot_id,
+        user_id=user_id,
+        live_destination=live_destination,
+        live_decision=live_decision,
+        persona=persona,
+        bot_name=bot_name,
+    )
+    if live_destination == "local" and live_decision is not None:
+        try:
+            answer = await execute_local_turn(
+                live_decision,
+                user_id=user_id,
+                bot_id=bot_id,
+                text=text,
+                persona=persona,
+                bot_name=bot_name,
+            )
+        except Exception as exc:  # noqa: BLE001 - 运行失败要落成终态
+            logger.exception("mybot local run failed run_id=%s", run_id)
+            _finish_run(run_id, status="failed", error=str(exc))
             return
+        _finish_run(run_id, status="succeeded", answer=answer)
+        return
     try:
         result = await create_expert_call(
             user_id=user_id,
