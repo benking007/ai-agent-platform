@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""HistoryPack H0 近窗 + H1 滚动摘要注入 local run_agent。"""
+"""HistoryPack H0 近窗 + H1 滚动摘要 + H2 结构化焦点。"""
 from __future__ import annotations
 
 import asyncio
@@ -16,15 +16,20 @@ from app.db import get_conn, init_db
 from app.mybot import execute_mybot_run
 from app.mybot_dispatch import compose_dispatch_brief, load_recent_turns
 from app.mybot_history import (
+    FocusSymbol,
     HistoryPack,
     assemble_history_pack,
     clip_window_text,
     extract_focus_symbols,
+    history_focus_enabled,
     history_pack_enabled,
     history_summary_enabled,
+    load_session_focus,
     load_session_summary,
     merge_history_pack_audit,
+    persist_history_focus,
     refresh_history_summary,
+    save_session_focus,
     save_session_summary,
     schedule_history_summary_refresh,
     _compose_rolling_summary,
@@ -108,13 +113,16 @@ class HistoryPackFlagTests(unittest.TestCase):
         with patch.dict("os.environ", {}, clear=False):
             os.environ.pop("MYBOT_HISTORY_PACK", None)
             os.environ.pop("MYBOT_HISTORY_SUMMARY", None)
+            os.environ.pop("MYBOT_HISTORY_FOCUS", None)
             self.assertTrue(history_pack_enabled())
             self.assertTrue(history_summary_enabled())
+            self.assertTrue(history_focus_enabled())
 
     def test_opt_out(self):
         with patch.dict("os.environ", {"MYBOT_HISTORY_PACK": "0"}):
             self.assertFalse(history_pack_enabled())
             self.assertFalse(history_summary_enabled())
+            self.assertFalse(history_focus_enabled())
 
     def test_summary_opt_out_keeps_pack(self):
         with patch.dict(
@@ -123,13 +131,30 @@ class HistoryPackFlagTests(unittest.TestCase):
         ):
             self.assertTrue(history_pack_enabled())
             self.assertFalse(history_summary_enabled())
+            self.assertTrue(history_focus_enabled())
+
+    def test_focus_opt_out_keeps_pack(self):
+        with patch.dict(
+            "os.environ",
+            {"MYBOT_HISTORY_PACK": "1", "MYBOT_HISTORY_FOCUS": "0"},
+        ):
+            self.assertTrue(history_pack_enabled())
+            self.assertTrue(history_summary_enabled())
+            self.assertFalse(history_focus_enabled())
 
 
 class HistorySummarySchemaTests(unittest.TestCase):
     def test_schema_registered(self):
         self.assertIn("mybot_history_summary", MYSQL_TABLES)
+        self.assertIn("mybot_history_focus", MYSQL_TABLES)
         self.assertIn("CREATE TABLE IF NOT EXISTS mybot_history_summary", MYSQL_SCHEMA)
+        self.assertIn("CREATE TABLE IF NOT EXISTS mybot_history_focus", MYSQL_SCHEMA)
         self.assertIn("CREATE TABLE IF NOT EXISTS mybot_history_summary", SCHEMA)
+        self.assertIn("CREATE TABLE IF NOT EXISTS mybot_history_focus", SCHEMA)
+        self.assertLess(
+            MYSQL_TABLES.index("mybot_history_focus"),
+            MYSQL_TABLES.index("mybot"),
+        )
         self.assertLess(
             MYSQL_TABLES.index("mybot_history_summary"),
             MYSQL_TABLES.index("mybot"),
@@ -401,6 +426,14 @@ class ExtractFocusTests(unittest.TestCase):
         self.assertIn("600570", focus)
         self.assertIn("恒生电子", focus)
         self.assertLessEqual(len(focus), 3)
+
+    def test_casual_chinese_does_not_become_focus(self):
+        focus = extract_focus_symbols(
+            ("600570 现在适合买吗，看看行情多少钱",)
+        )
+        self.assertIn("600570", focus)
+        for noise in ("现在", "适合", "看看", "行情", "多少钱", "价格"):
+            self.assertNotIn(noise, focus)
 
 
 class ExecuteLocalHistoryTests(unittest.IsolatedAsyncioTestCase):
@@ -942,6 +975,217 @@ class HistorySummaryAsyncTests(unittest.IsolatedAsyncioTestCase):
                 [{"role": "user", "content": "600570 价格多少钱"}],
             )
         self.assertEqual(text, "润色后的恒生电子摘要")
+
+
+class HistoryFocusStoreTests(unittest.IsolatedAsyncioTestCase):
+    @classmethod
+    def setUpClass(cls):
+        init_db()
+
+    def test_stored_focus_survives_beyond_near_window(self):
+        quote_id, bot_id, user_id = _seed_run("600570 价格多少钱")
+        _finish_run(quote_id, "恒生电子现价 20.52")
+        self.assertTrue(
+            persist_history_focus(
+                user_id=user_id,
+                bot_id=bot_id,
+                after_run_id=quote_id,
+                user_text="600570 价格多少钱",
+                answer="恒生电子现价 20.52",
+            )
+        )
+        last_id = quote_id
+        for index in range(9):
+            last_id, _, _ = _seed_run(
+                f"闲聊_{index} 天气如何",
+                bot_id=bot_id,
+                user_id=user_id,
+            )
+            _finish_run(last_id, f"嗯，闲聊_{index} 先不谈票")
+            persist_history_focus(
+                user_id=user_id,
+                bot_id=bot_id,
+                after_run_id=last_id,
+                user_text=f"闲聊_{index} 天气如何",
+                answer=f"嗯，闲聊_{index} 先不谈票",
+            )
+        current_id, _, _ = _seed_run(
+            "现在适合买吗", bot_id=bot_id, user_id=user_id
+        )
+        pack = assemble_history_pack(
+            user_id=user_id,
+            bot_id=bot_id,
+            before_run_id=current_id,
+            current_text="现在适合买吗",
+        )
+        blob = _window_text(pack)
+        self.assertNotIn("600570", blob)
+        self.assertNotIn("恒生电子", blob)
+        self.assertIn("600570", pack.focus_hint)
+        self.assertIn("恒生电子", pack.focus_hint)
+        self.assertIn("600570", pack.focus_symbols)
+        self.assertEqual(pack.focus_source, "stored")
+        self.assertTrue(pack.stored_focus_used)
+        self.assertTrue(any(item.code == "600570" for item in pack.focus_items))
+        brief = pack.expert_brief_context()
+        brief_blob = "\n".join(brief)
+        self.assertTrue(any(item.startswith("焦点：") for item in brief))
+        self.assertIn("600570", brief_blob)
+        self.assertIn("恒生电子", brief_blob)
+        self.assertNotIn("闲聊_0", brief_blob)
+        classify = pack.classify_context()
+        self.assertLessEqual(len(classify), 1)
+        self.assertIn("600570", "\n".join(classify))
+        self.assertNotIn("闲聊_0", "\n".join(classify))
+        self.assertNotIn("天气如何", "\n".join(classify))
+        audit = pack.as_audit()
+        self.assertEqual(audit["focus_source"], "stored")
+        self.assertTrue(audit["stored_focus_used"])
+        stored = load_session_focus(user_id=user_id, bot_id=bot_id)
+        self.assertTrue(any(item.code == "600570" for item in stored.items))
+        self.assertFalse(any("20.52" in (item.name or "") for item in stored.items))
+
+    def test_clear_phrase_wipes_stored_focus_not_window(self):
+        quote_id, bot_id, user_id = _seed_run("600570 价格多少钱")
+        _finish_run(quote_id, "恒生电子现价 20.52")
+        persist_history_focus(
+            user_id=user_id,
+            bot_id=bot_id,
+            after_run_id=quote_id,
+            user_text="600570 价格多少钱",
+            answer="恒生电子现价 20.52",
+        )
+        current_id, _, _ = _seed_run(
+            "忘掉刚才，换个话题", bot_id=bot_id, user_id=user_id
+        )
+        pack = assemble_history_pack(
+            user_id=user_id,
+            bot_id=bot_id,
+            before_run_id=current_id,
+            current_text="忘掉刚才，换个话题",
+            summary_text="此前在看恒生电子。",
+            summary_watermark=quote_id,
+        )
+        self.assertIn("600570", _window_text(pack))
+        self.assertEqual(pack.focus_hint, "")
+        self.assertTrue(pack.focus_cleared)
+        self.assertEqual(pack.focus_source, "cleared")
+        self.assertTrue(pack.summary_used)
+        persist_history_focus(
+            user_id=user_id,
+            bot_id=bot_id,
+            after_run_id=current_id,
+            user_text="忘掉刚才，换个话题",
+            answer="好，换个话题。",
+        )
+        stored = load_session_focus(user_id=user_id, bot_id=bot_id)
+        self.assertEqual(stored.items, ())
+        later_id, _, _ = _seed_run("现在适合买吗", bot_id=bot_id, user_id=user_id)
+        later = assemble_history_pack(
+            user_id=user_id,
+            bot_id=bot_id,
+            before_run_id=later_id,
+            current_text="现在适合买吗",
+            turns=(
+                {"role": "user", "content": "闲聊天气"},
+                {"role": "assistant", "content": "今天不错"},
+            ),
+            stored_focus=stored.items,
+        )
+        self.assertEqual(later.focus_hint, "")
+        self.assertFalse(later.stored_focus_used)
+
+    def test_flag_off_is_heuristic_only_and_skips_writes(self):
+        quote_id, bot_id, user_id = _seed_run("600570 价格多少钱")
+        _finish_run(quote_id, "恒生电子现价 20.52")
+        save_session_focus(
+            user_id=user_id,
+            bot_id=bot_id,
+            items=(FocusSymbol(code="000001", name="平安银行"),),
+            last_run_id=quote_id,
+        )
+        with patch.dict("os.environ", {"MYBOT_HISTORY_FOCUS": "0"}):
+            self.assertFalse(
+                persist_history_focus(
+                    user_id=user_id,
+                    bot_id=bot_id,
+                    after_run_id=quote_id + 99,
+                    user_text="600519 茅台呢",
+                    answer="贵州茅台现价 1600",
+                )
+            )
+            current_id, _, _ = _seed_run(
+                "现在适合买吗", bot_id=bot_id, user_id=user_id
+            )
+            pack = assemble_history_pack(
+                user_id=user_id,
+                bot_id=bot_id,
+                before_run_id=current_id,
+                current_text="现在适合买吗",
+            )
+        self.assertIn("600570", pack.focus_hint)
+        self.assertNotIn("000001", pack.focus_hint)
+        self.assertEqual(pack.focus_source, "near")
+        self.assertFalse(pack.stored_focus_used)
+        stored = load_session_focus(user_id=user_id, bot_id=bot_id)
+        self.assertEqual(stored.items[0].code, "000001")
+        self.assertEqual(stored.last_run_id, quote_id)
+
+    def test_current_symbol_wins_over_stored(self):
+        pack = assemble_history_pack(
+            user_id=1,
+            bot_id=1,
+            current_text="那茅台呢",
+            turns=(
+                {"role": "user", "content": "闲聊天气"},
+                {"role": "assistant", "content": "今天不错"},
+            ),
+            stored_focus=(FocusSymbol(code="600570", name="恒生电子"),),
+        )
+        self.assertTrue(any(item.code == "600519" for item in pack.focus_items))
+        self.assertEqual(pack.focus_items[-1].code, "600519")
+        self.assertIn("茅台", pack.focus_hint)
+        self.assertIn(pack.focus_source, {"near", "mixed"})
+
+    def test_expert_brief_uses_structured_focus_classify_stays_short(self):
+        pack = assemble_history_pack(
+            user_id=1,
+            bot_id=1,
+            current_text="帮我写一份深度研报看看还能不能买",
+            turns=[
+                {"role": "user", "content": "MARKER_OLD 问"},
+                {"role": "assistant", "content": "答 MARKER_OLD"},
+                {"role": "user", "content": "600570 价格多少钱"},
+                {"role": "assistant", "content": "恒生电子现价 20.52"},
+            ],
+            stored_focus=(FocusSymbol(code="600570", name="恒生电子"),),
+        )
+        brief = pack.expert_brief_context()
+        blob = "\n".join(brief)
+        self.assertIn("焦点：600570 恒生电子", blob)
+        self.assertNotIn("MARKER_OLD", blob)
+        self.assertLessEqual(
+            len([item for item in brief if item.startswith(("用户：", "助手："))]),
+            2,
+        )
+        classify = pack.classify_context()
+        self.assertEqual(len(classify), 1)
+        self.assertTrue(classify[0].startswith("焦点："))
+        self.assertNotIn("MARKER_OLD", classify[0])
+        self.assertNotIn("现价 20.52", classify[0])
+
+    async def test_execute_run_persists_focus_row(self):
+        run_id, bot_id, user_id = _seed_run("600570 价格多少钱")
+        light = AsyncMock(return_value=AgentResult(answer="恒生电子现价 20.52"))
+        with (
+            patch.dict("os.environ", {"MYBOT_DECISION_ROUTING": "off"}),
+            patch("app.agent_runtime.run_agent", new=light),
+        ):
+            await execute_mybot_run(run_id)
+        stored = load_session_focus(user_id=user_id, bot_id=bot_id)
+        self.assertTrue(any(item.code == "600570" for item in stored.items))
+        self.assertTrue(any(item.name == "恒生电子" for item in stored.items))
+        self.assertEqual(stored.last_run_id, run_id)
 
 
 if __name__ == "__main__":

@@ -437,17 +437,20 @@ MYBOT_LOCAL_ROUTING = _env_bool("MYFUND_MYBOT_LOCAL_ROUTING", True)
 # 建议：先把 MYBOT_LLM_SHADOW_TIMEOUT_SEC 调到 5–8 并抽查 shadow 周报，再显式 CUTOVER=on。
 # MYBOT_DECISION_CUTOVER=off
 # MYBOT_CUTOVER_LLM_MIN_CONF=0.75
-# HistoryPack：同一 user×bot 近窗 + 启发式焦点 + H1 滚动摘要，注入 L1 run_agent。
-# MYBOT_HISTORY_PACK 主开关，默认开（仅 mybot 面）。0/false/off 关闭近窗与摘要。
+# HistoryPack：同一 user×bot 近窗 + 启发式/结构化焦点 + H1 滚动摘要。
+# MYBOT_HISTORY_PACK 主开关，默认开（仅 mybot 面）。0/false/off 关闭近窗、摘要与焦点表。
 # MYBOT_HISTORY_SUMMARY 默认开（需 PACK 开）；0 则退回纯 H0 近窗。
 # MYBOT_HISTORY_SUMMARY_LLM 默认开：异步润色摘要；失败用抽取折叠。不计费。
+# MYBOT_HISTORY_FOCUS 默认开（需 PACK 开）；0 则退回 H0 近窗启发式，不读写焦点表。
 # 近窗 N=8，硬预算约 3000 字；摘要约 400–800 字，存在 mybot_history_summary。
-# 「忘掉刚才 / 换个话题」只清焦点提示，不擦近窗或已存摘要。
-# 历史 / 摘要 token 只写 answers_json.history_pack 审计，不计费。
-# 不改 DECISION_ROUTING / CUTOVER。Hindsight / 向量库留 H2。
+# 焦点 1～3 个代码+简称，存在 mybot_history_focus；不含价格。
+# 「忘掉刚才 / 换个话题」只清焦点（提示 + 已存），不擦近窗或已存摘要。
+# 历史 / 摘要 / 焦点 token 只写 answers_json.history_pack 审计，不计费。
+# 不改 DECISION_ROUTING / CUTOVER / progress_ack。不上 Hindsight / 向量库。
 # MYBOT_HISTORY_PACK=1
 # MYBOT_HISTORY_SUMMARY=1
 # MYBOT_HISTORY_SUMMARY_LLM=1
+# MYBOT_HISTORY_FOCUS=1
 # Jev UX：ExpertCall / peer 派发与交付时发短进度气泡（LLM 按 bot 人设润色）。
 # 默认开（便宜且失败降级模板，不挡 create/delivery）。0/false/off 关闭。
 # 不改 DECISION_ROUTING / CUTOVER / compose_dispatch_brief / HistoryPack。
