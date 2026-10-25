@@ -8,7 +8,13 @@ from unittest.mock import AsyncMock, patch
 
 from app.agent_types import AgentResult
 from app.mybot_local import execute_local_turn, resolve_named_symbols
-from app.mybot_route import classify_mybot_intent, extract_symbols, local_routing_enabled
+from app.mybot_route import (
+    classify_mybot_intent,
+    extract_symbols,
+    is_quote_remainder_question,
+    local_routing_enabled,
+    lookup_text_remainder,
+)
 
 
 class ClassifyMybotIntentTests(unittest.TestCase):
@@ -22,12 +28,17 @@ class ClassifyMybotIntentTests(unittest.TestCase):
             ("自选股", "watchlist", "watchlist"),
             ("我的自选", "watchlist", "watchlist"),
             ("600519 现在多少钱", "quote", "quote"),
+            ("600570 现在多少钱", "quote", "quote"),
+            ("600570 行情", "quote", "quote"),
             ("茅台现在多少钱", "quote", "quote"),
             ("查一下行情", "quote", "quote"),
             ("00700 行情", "quote", "quote"),
             ("usAAPL 现价", "quote", "quote"),
             ("大盘行情", "quote", "quote"),
             ("600519", "quote", "bare_symbol"),
+            ("600570", "quote", "bare_symbol"),
+            ("上证", "quote", "quote"),
+            ("创业板指", "quote", "quote"),
             ("看一下 600519 日线", "kline", "kline"),
             ("600519 估值", "daily_basic", "daily_basic"),
             ("再看一眼", "chat", "unclassified"),
@@ -36,6 +47,11 @@ class ClassifyMybotIntentTests(unittest.TestCase):
             ("茅台今天怎么走", "chat", "unclassified"),
             ("茅台值不值得买", "chat", "unclassified"),
             ("对比茅台和五粮液的基本面", "chat", "unclassified"),
+            ("600570 的趋势怎样", "chat", "unclassified"),
+            ("600570 怎么看", "chat", "unclassified"),
+            ("600519 今天怎么走", "chat", "unclassified"),
+            ("上证怎么看", "chat", "unclassified"),
+            ("创业板指趋势", "chat", "unclassified"),
         )
         for text, intent, reason in cases:
             with self.subTest(text=text):
@@ -47,6 +63,7 @@ class ClassifyMybotIntentTests(unittest.TestCase):
     def test_escalation_matrix_expert(self):
         cases = (
             ("深度分析一下茅台基本面", "explicit_expert"),
+            ("深度分析 600570", "explicit_expert"),
             ("帮我写一份茅台研报", "explicit_expert"),
             ("帮我写一份深度研报", "explicit_expert"),
             ("请专家看看", "explicit_expert"),
@@ -75,6 +92,18 @@ class ClassifyMybotIntentTests(unittest.TestCase):
         self.assertEqual(extract_symbols("港股 00700.HK"), (("00700",), "hk"))
         self.assertEqual(extract_symbols("usAAPL 现价"), (("AAPL",), "us"))
         self.assertEqual(extract_symbols("没有代码"), ((), None))
+
+    def test_remainder_after_codes_is_structural(self):
+        self.assertEqual(lookup_text_remainder("600570"), "")
+        self.assertEqual(lookup_text_remainder("600570。"), "")
+        self.assertEqual(lookup_text_remainder("600570 的趋势怎样"), "的趋势怎样")
+        self.assertEqual(lookup_text_remainder("上证怎么看", extra_tokens=("上证",)), "怎么看")
+        self.assertTrue(is_quote_remainder_question("600570 的趋势怎样"))
+        self.assertTrue(is_quote_remainder_question("上证怎么看"))
+        self.assertFalse(is_quote_remainder_question("600570"))
+        self.assertFalse(is_quote_remainder_question("600570 现在多少钱"))
+        self.assertFalse(is_quote_remainder_question("大盘行情"))
+        self.assertFalse(is_quote_remainder_question("再看一眼"))
 
 
 class LocalRoutingFlagTests(unittest.TestCase):
@@ -180,6 +209,38 @@ class ExecuteLocalTurnTests(unittest.IsolatedAsyncioTestCase):
             )
         tool.assert_not_called()
         self.assertIn("600519", answer)
+
+    async def test_symbol_plus_question_uses_light_chat_not_quote_card(self):
+        cases = (
+            "600570 的趋势怎样",
+            "600570 怎么看",
+            "上证怎么看",
+            "创业板指趋势",
+        )
+        for text in cases:
+            with self.subTest(text=text):
+                decision = classify_mybot_intent(text)
+                self.assertEqual(decision.destination, "local", text)
+                self.assertEqual(decision.intent, "chat", text)
+                self.assertEqual(decision.reason, "unclassified", text)
+                tool = AsyncMock(
+                    side_effect=AssertionError("semi-analysis must not format quote")
+                )
+                light = AsyncMock(
+                    return_value=AgentResult(answer="短线偏震荡，要研报可以说请专家。")
+                )
+                with (
+                    patch("app.mybot_local.invoke_tool", new=tool),
+                    patch("app.agent_runtime.run_agent", new=light),
+                ):
+                    answer = await execute_local_turn(
+                        decision, user_id=9, bot_id=4, text=text
+                    )
+                tool.assert_not_called()
+                light.assert_awaited_once()
+                self.assertEqual(light.await_args.kwargs["max_iter"], 2)
+                self.assertEqual(light.await_args.kwargs["context"]["surface"], "mybot_local")
+                self.assertIn("短线偏震荡", answer)
 
     async def test_unclassified_uses_light_chat_not_expert_tools(self):
         decision = classify_mybot_intent("再看一眼")

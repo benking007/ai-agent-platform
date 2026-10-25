@@ -16,7 +16,11 @@ from dataclasses import dataclass
 from typing import Any, Mapping, Protocol, Sequence
 
 from .db import _is_mysql_conn, get_conn, table_columns
-from .mybot_route import RouteDecision, classify_mybot_intent
+from .mybot_route import (
+    RouteDecision,
+    classify_mybot_intent,
+    is_quote_remainder_question,
+)
 from .route_question_bank import (
     BANK_VERSION,
     ROUTE_OPTIONS,
@@ -288,7 +292,13 @@ def _map_keyword(
             return "local_chat", False, 1, 0.92, False
         # Bot-first 把未分类留在 local；影子仍记 clarify，对照 live dest。
         if decision.reason == "unclassified" or decision.intent == "chat":
+            # 代码/指数 + 剩余问句：题库半分析 → local_chat，不是意图不清。
+            if is_quote_remainder_question(text):
+                return "local_chat", False, 1, 0.80, False
             return "clarify", False, 1, 0.45, True
+        # live 若仍误标 bare_symbol/quote，影子不得记成查数成功。
+        if is_quote_remainder_question(text):
+            return "local_chat", False, 1, 0.80, False
         return "local_lookup", False, 0, 0.90, False
 
     # 先用话术提示细化专家子类，再回退 unclassified → clarify。

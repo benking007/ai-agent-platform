@@ -13,7 +13,9 @@
 | 复盘、选股、因子、自动化/策略创建、盯盘提醒 | expert | deep_work |
 | 美股日线 / 港美 daily_basic（本地没接） | expert | *_unsupported |
 | 招呼 / 你是谁 | local | identity |
-| 持仓 / 自选 / 行情 / 日线 / 估值 / 裸代码 | local | 对应 intent |
+| 持仓 / 自选 / 显式行情 / 日线 / 估值 | local | 对应 intent |
+| 仅代码或仅指数名（剥码后无剩余） | local | quote / bare_symbol |
+| 代码或指数名 + 剩余自然语言 | local | unclassified |
 | 其余未分类日常 | local | unclassified |
 """
 from __future__ import annotations
@@ -129,6 +131,10 @@ _QUOTE = (
 _KLINE = ("日线", "日k", "日K", "k线", "K线", "kline")
 _DAILY_BASIC = ("估值", "市盈率", "市净率", "换手", "总市值", "流通市值", " pe", " pb", "pe ", "pb ")
 _INDEX = ("大盘", "上证", "深成", "创业板指", "指数行情")
+# 剥代码 / 指数名之后剩下的标点空白；不把「的 / 趋势 / 怎么看」当停用词。
+_LOOKUP_NOISE_RE = re.compile(
+    r"[\s\u3000！!。.?？,~，、；;：:…·・\-—_（）()【】\[\]「」“”\"'`/\\|]+"
+)
 _IDENTITY = (
     "你好",
     "您好",
@@ -180,6 +186,40 @@ def extract_symbols(text: str) -> tuple[tuple[str, ...], Market | None]:
     return (), None
 
 
+def lookup_text_remainder(
+    text: str, *, extra_tokens: tuple[str, ...] = ()
+) -> str:
+    """去掉代码形态和可选指数名，再去掉标点空白。
+
+    剩余即自然语言。Wave A 用「剩余是否为空」决定能否走裸行情，
+    而不是再维护一张「趋势 / 怎么看」分析词表。
+    """
+    leftover = text or ""
+    leftover = _A_CODE_RE.sub(" ", leftover)
+    leftover = _HK_CODE_RE.sub(" ", leftover)
+    leftover = _US_PREFIX_RE.sub(" ", leftover)
+    leftover = _US_TICKER_RE.sub(" ", leftover)
+    for token in sorted((item for item in extra_tokens if item), key=len, reverse=True):
+        leftover = leftover.replace(token, " ")
+        lowered = token.lower()
+        if lowered != token:
+            leftover = leftover.replace(lowered, " ")
+    return _LOOKUP_NOISE_RE.sub("", leftover)
+
+
+def is_quote_remainder_question(text: str) -> bool:
+    """代码或指数名之外还有问句，且不是显式行情口令。"""
+    message = text or ""
+    lowered = message.lower()
+    if _contains_any(lowered, _QUOTE):
+        return False
+    leftover = lookup_text_remainder(message, extra_tokens=_INDEX)
+    if not leftover:
+        return False
+    symbols, _market = extract_symbols(message)
+    return bool(symbols) or _contains_any(lowered, _INDEX)
+
+
 def classify_mybot_intent(text: str) -> RouteDecision:
     """明确专家活 → expert；其余日常（含未分类）→ local。"""
     message = (text or "").strip()
@@ -220,13 +260,22 @@ def classify_mybot_intent(text: str) -> RouteDecision:
             )
         return RouteDecision("local", "daily_basic", "daily_basic", symbols, market or "a")
 
-    if _contains_any(lowered, _QUOTE) or _contains_any(lowered, _INDEX):
+    if _contains_any(lowered, _QUOTE):
         resolved_market = market
         if resolved_market is None and _contains_any(lowered, _INDEX):
             resolved_market = "index"
         return RouteDecision("local", "quote", "quote", symbols, resolved_market)
 
-    if symbols:
+    # 指数名本身可以当行情；「上证怎么看」这类剩余问句留给 light chat。
+    if _contains_any(lowered, _INDEX) and not lookup_text_remainder(
+        message, extra_tokens=_INDEX
+    ):
+        return RouteDecision(
+            "local", "quote", "quote", symbols, market or "index"
+        )
+
+    # 裸代码：剥掉代码和标点后必须几乎没剩。有「的趋势怎样」就不当行情卡。
+    if symbols and not lookup_text_remainder(message):
         return RouteDecision("local", "quote", "bare_symbol", symbols, market)
 
     return RouteDecision("local", "chat", "unclassified", symbols, market)
