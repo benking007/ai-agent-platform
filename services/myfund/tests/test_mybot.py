@@ -125,6 +125,139 @@ class MybotApiTests(unittest.TestCase):
         self.assertNotIn("tool_calls", payload[-1])
         self.assertEqual(payload[-1]["bot_id"], bot_id)
 
+    def test_everyday_quote_stays_local_and_skips_expert(self):
+        created = self.client.post(
+            "/api/mybots",
+            headers=self.alice,
+            json={"name": "行情助手", "persona": "只报价格"},
+        )
+        self.assertEqual(created.status_code, 201, created.text)
+        bot_id = created.json()["id"]
+        expert = AsyncMock(side_effect=AssertionError("should stay local"))
+        tool = AsyncMock(return_value='{"ok":true,"last":1680.0}')
+        with (
+            patch("app.mybot.create_expert_call", new=expert),
+            patch("app.mybot_local.invoke_tool", new=tool),
+            patch("app.mybot.spawn_background_task", side_effect=_run_spawn),
+        ):
+            sent = self.client.post(
+                f"/api/mybots/{bot_id}/messages",
+                headers=self.alice,
+                json={"text": "600519 现在多少钱"},
+            )
+        self.assertEqual(sent.status_code, 202, sent.text)
+        expert.assert_not_called()
+        tool.assert_awaited()
+        self.assertEqual(tool.await_args.args[0], "quote_a_realtime")
+        with get_conn() as conn:
+            owner = conn.execute(
+                "SELECT user_id FROM mybot WHERE id = ?", (bot_id,)
+            ).fetchone()
+            row = conn.execute(
+                "SELECT status, answer, error FROM mybot_run WHERE id = ?",
+                (sent.json()["run_id"],),
+            ).fetchone()
+        self.assertEqual(
+            tool.await_args.kwargs["context"]["user_id"], int(owner["user_id"])
+        )
+        self.assertEqual(row["status"], "succeeded")
+        self.assertIn("行情", row["answer"])
+        self.assertFalse(row["error"])
+
+    def test_holdings_stays_local_without_points_gate(self):
+        created = self.client.post(
+            "/api/mybots",
+            headers=self.alice,
+            json={"name": "仓位", "persona": "看持仓"},
+        )
+        bot_id = created.json()["id"]
+        expert = AsyncMock(side_effect=AssertionError("should stay local"))
+        tool = AsyncMock(
+            return_value='{"ok":true,"count":0,"items":[],"summary":{}}'
+        )
+        with (
+            patch("app.mybot.create_expert_call", new=expert),
+            patch("app.mybot_local.invoke_tool", new=tool),
+            patch("app.mybot.spawn_background_task", side_effect=_run_spawn),
+        ):
+            sent = self.client.post(
+                f"/api/mybots/{bot_id}/messages",
+                headers=self.alice,
+                json={"text": "看仓位"},
+            )
+        self.assertEqual(sent.status_code, 202, sent.text)
+        expert.assert_not_called()
+        self.assertEqual(tool.await_args.args[0], "myfunds_quotes")
+        with get_conn() as conn:
+            row = conn.execute(
+                "SELECT status, answer FROM mybot_run WHERE id = ?",
+                (sent.json()["run_id"],),
+            ).fetchone()
+        self.assertEqual(row["status"], "succeeded")
+        self.assertIn("持仓", row["answer"])
+
+    def test_deep_analysis_still_uses_expert_call(self):
+        created = self.client.post(
+            "/api/mybots",
+            headers=self.alice,
+            json={"name": "研究", "persona": "写研报"},
+        )
+        bot_id = created.json()["id"]
+
+        async def fake_agent(*_args, **kwargs):
+            return AgentResult(answer="这是一份深度研报摘要。")
+
+        tool = AsyncMock(side_effect=AssertionError("deep work must not use local tools"))
+        with (
+            patch("app.expert.run_agent", new=AsyncMock(side_effect=fake_agent)),
+            patch("app.mybot_local.invoke_tool", new=tool),
+            patch("app.mybot.spawn_background_task", side_effect=_run_spawn),
+        ):
+            sent = self.client.post(
+                f"/api/mybots/{bot_id}/messages",
+                headers=self.alice,
+                json={"text": "帮我写一份茅台深度研报"},
+            )
+        self.assertEqual(sent.status_code, 202, sent.text)
+        tool.assert_not_called()
+        with get_conn() as conn:
+            row = conn.execute(
+                "SELECT status, answer FROM mybot_run WHERE id = ?",
+                (sent.json()["run_id"],),
+            ).fetchone()
+        self.assertEqual(row["status"], "succeeded")
+        self.assertIn("研报", row["answer"])
+
+    def test_flag_off_sends_quote_to_expert(self):
+        created = self.client.post(
+            "/api/mybots",
+            headers=self.alice,
+            json={"name": "回退", "persona": "旧路径"},
+        )
+        bot_id = created.json()["id"]
+
+        async def fake_agent(*_args, **kwargs):
+            return AgentResult(answer="专家报了现价。")
+
+        with (
+            patch("app.mybot.local_routing_enabled", return_value=False),
+            patch("app.expert.run_agent", new=AsyncMock(side_effect=fake_agent)),
+            patch("app.mybot.spawn_background_task", side_effect=_run_spawn),
+        ):
+            sent = self.client.post(
+                f"/api/mybots/{bot_id}/messages",
+                headers=self.alice,
+                json={"text": "600519 现在多少钱"},
+            )
+        self.assertEqual(sent.status_code, 202, sent.text)
+        with get_conn() as conn:
+            row = conn.execute(
+                "SELECT status, answer FROM mybot_run WHERE id = ?",
+                (sent.json()["run_id"],),
+            ).fetchone()
+        self.assertEqual(row["status"], "succeeded")
+        self.assertIn("专家", row["answer"])
+
 
 if __name__ == "__main__":
     unittest.main()

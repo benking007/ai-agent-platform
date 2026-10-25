@@ -406,6 +406,10 @@ CHAT_GATE_DENIED = "该请求不在投资问询范围内，已拦截"
 # 对话式提案：chat 解析到 {"proposal":...} 后落库 pending_approval
 PROPOSAL_ENABLED = _env_bool("MYFUND_PROPOSAL_ENABLED", True)
 
+# mybot L1 本地工具分流。默认开：行情/持仓/自选/短问答留在 Bot，
+# 深度分析才走 ExpertCall。设 0 则回退 #106「每条消息都专家」。
+MYBOT_LOCAL_ROUTING = _env_bool("MYFUND_MYBOT_LOCAL_ROUTING", True)
+
 # SearXNG 聚合搜索（web_search 主路径；失败回退 DuckDuckGo lite）
 SEARXNG_URL = os.getenv("SEARXNG_URL", "http://127.0.0.1:18080").rstrip("/")
 

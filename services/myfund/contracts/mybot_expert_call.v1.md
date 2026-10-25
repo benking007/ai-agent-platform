@@ -15,7 +15,7 @@
 | myfund 是什么？ | **L2 可选挂载专家**：行情 / 盯盘 / 选股 / 复盘，以及平台技能与积分闸门。 |
 | bot 运行时是什么？ | **L1 `mybot-runtime`**：人设、工具白名单、bot 私有记忆、会话策略、编排。 |
 | 数据中心呢？ | **L3**：fin-data（`/api/v1/findata`）+ ifund。专家内部消费，runtime **一般不直连**。 |
-| 今天差在哪？ | `POST /api/mybots/{id}/messages` 已在 myfund 进程内直接 `run_agent`，没有独立专家入口、入口计费、幂等键，也没有「未挂载」语义。 |
+| 今天差在哪？ | L2 专家门面已落地。L1 仍曾把几乎所有消息升到 ExpertCall；现按意图分流：日常工具留在 Bot，深度工作才 `create_expert_call`。 |
 
 ---
 
@@ -335,6 +335,7 @@ L1 若需要跨轮记忆，自己存；需要专家「知道」的事实，逐�
 | 身份注入 | `context.user_id` 来自 JWT；`bot_id` 为已校验元数据；纠正 mybot 只传 `_user_id` |
 | 挂载开关 | `mybot.expert_mounted`，存量默认 1；未挂载 → `expert_not_mounted`，不落到全量 invest |
 | mybot 接线 | `POST /api/mybots/{id}/messages` 仍 202 + `mybot_run` 轮询；幂等键 `mybot:{bot_id}:{run_id}` |
+| L1 本地分流 | `execute_mybot_run` 先 `classify_mybot_intent`：行情/日线/daily_basic/持仓/自选/身份走 `invoke_tool`，**不**打专家闸门。深度分析/复盘/选股/公告/长文/未识别仍走 `create_expert_call`。开关 `MYFUND_MYBOT_LOCAL_ROUTING`（默认 1；0 = 回退每条都专家） |
 
 | 延期 | 说明 |
 |---|---|
@@ -343,3 +344,4 @@ L1 若需要跨轮记忆，自己存；需要专家「知道」的事实，逐�
 | 异步 `GET` 协议 / 202 长任务 | HTTP 本 slice 同步完成；`GET /api/v1/expert/calls/{call_id}` 只读已落库信封 |
 | AgentHarness / `/api/chat` 产品路径 | 不改 |
 | SkillPay 账本 / L1 直连 L3 / UI | 不改 |
+| 长 MD 卡 / Reader UI / ask 审批解析 | 不改（后续 PR） |
