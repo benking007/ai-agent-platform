@@ -1,8 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { useNavigate, useParams } from 'react-router-dom';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { automationsApi, mybotsApi, setToken } from '../api.js';
+import BotFace from '../components/BotFace.jsx';
+import BotRail from '../components/BotRail.jsx';
+import IconPicker from '../components/IconPicker.jsx';
+import { compactIcon, resolveIcon } from '../lib/botIcon.js';
 import {
   applyPendingChoice,
   buildingProposalIds,
@@ -47,6 +51,13 @@ function withProposalState(items, state) {
 function initial(name) {
   const text = String(name || '').trim();
   return text ? text.slice(0, 1) : '?';
+}
+
+function FaceOrLetter({ bot, size = 'sm' }) {
+  if (!bot) {
+    return <span className="chip-avatar">{initial('')}</span>;
+  }
+  return <BotFace bot={bot} size={size} />;
 }
 
 function BotMarkdown({ text }) {
@@ -294,6 +305,10 @@ export default function Chat() {
   const [hiddenAsks, setHiddenAsks] = useState({});
   const [proposalState, setProposalState] = useState({});
   const [reader, setReader] = useState(null);
+  const [editName, setEditName] = useState('');
+  const [editPersona, setEditPersona] = useState('');
+  const [editIcon, setEditIcon] = useState(null);
+  const [savingBot, setSavingBot] = useState(false);
 
   const loadBots = useCallback(async () => {
     const data = await mybotsApi.list();
@@ -341,6 +356,13 @@ export default function Chat() {
   }, [id, loadRuns]);
 
   const bot = bots.find((item) => String(item.id) === String(id));
+
+  useEffect(() => {
+    if (!manager || !bot) return;
+    setEditName(bot.name || '');
+    setEditPersona(bot.persona || '');
+    setEditIcon(resolveIcon(bot));
+  }, [manager, bot]);
   const running = runs.some((run) => run.status === 'running' || run.status === 'queued');
   const items = withProposalState(applyPendingChoice(threadItems(runs), pendingText), proposalState);
   const lastUser = [...items].reverse().find((item) => item.role === 'user');
@@ -501,70 +523,43 @@ export default function Chat() {
     navigate('/login', { replace: true });
   }
 
+  async function saveBot(event) {
+    event.preventDefault();
+    if (!bot || savingBot || !editName.trim()) return;
+    setSavingBot(true);
+    setError('');
+    try {
+      const updated = await mybotsApi.update(bot.id, {
+        name: editName.trim(),
+        persona: editPersona.trim(),
+        icon: compactIcon(editIcon),
+      });
+      setBots((prev) => prev.map((item) => (
+        String(item.id) === String(bot.id) ? { ...item, ...updated } : item
+      )));
+      setManager(false);
+    } catch (err) {
+      setError(err.message || '保存失败');
+    } finally {
+      setSavingBot(false);
+    }
+  }
+
   return (
     <div className="app-shell chat-shell">
       <div className="chat-body">
-        <aside className={`drawer${drawerOpen ? ' open' : ''}`} aria-label="bot 列表">
-          <div className="drawer-head">
-            <span className="mark">mybot</span>
-            <button type="button" className="icon-btn menu-close" aria-label="关闭" onClick={() => setDrawerOpen(false)}>
-              ×
-            </button>
-          </div>
-          <div className="drawer-list">
-            {bots.map((item) => (
-              <Link
-                key={item.id}
-                to={`/${item.id}`}
-                className={String(item.id) === String(id) ? 'bot-link on' : 'bot-link'}
-                title={item.name}
-                onClick={() => setDrawerOpen(false)}
-              >
-                <span className={String(item.id) === String(id) ? 'avatar on' : 'avatar'}>
-                  {initial(item.name)}
-                </span>
-                <span>{item.name}</span>
-              </Link>
-            ))}
-            <Link to="/new" className="drawer-new" onClick={() => setDrawerOpen(false)}>
-              <span className="avatar add">+</span>
-              <span>新 bot</span>
-            </Link>
-          </div>
-          <div className="drawer-foot">
-            <button type="button" className="text logout" onClick={logout}>
-              退出登录
-            </button>
-          </div>
-        </aside>
-        {drawerOpen ? (
-          <div className="drawer-backdrop" onClick={() => setDrawerOpen(false)} />
-        ) : null}
+        <BotRail
+          bots={bots}
+          activeId={id}
+          open={drawerOpen}
+          onClose={() => setDrawerOpen(false)}
+          onLogout={logout}
+        />
         <div className="chat-main">
-          <header className="app-top">
-            <button
-              type="button"
-              className="icon-btn menu"
-              aria-label="会话列表"
-              onClick={() => setDrawerOpen(true)}
-            >
-              <IconMenu />
-            </button>
-            {bot ? (
-              <button type="button" className="chat-title" onClick={() => setManager(true)}>
-                <span className="chip-avatar">{initial(bot.name)}</span>
-                <span>{bot.name}</span>
-              </button>
-            ) : (
-              <span className="mark">mybot</span>
-            )}
-            <span className="top-spacer" />
-          </header>
-          <section className="thread">
           <div className="stream" ref={streamRef} onScroll={onStreamScroll}>
             {bot && displayItems.length === 0 ? (
               <div className="empty-chat">
-                <div className="avatar">{initial(bot.name)}</div>
+                <FaceOrLetter bot={bot} size="lg" />
                 <h2>{bot.name}</h2>
                 <p>发一条消息，开始对话</p>
               </div>
@@ -578,7 +573,7 @@ export default function Chat() {
               if (item.role === 'status') {
                 return (
                   <div key={`status-${index}`} className="status-row">
-                    <span className="chip-avatar">{initial(bot?.name)}</span>
+                    <FaceOrLetter bot={bot} size="sm" />
                     <span>{item.text || '正在思考'}</span>
                     <span className="dots" aria-hidden="true"><i /><i /><i /></span>
                   </div>
@@ -629,14 +624,28 @@ export default function Chat() {
             {error ? <p className="error">{error}</p> : null}
             <div ref={streamEndRef} />
           </div>
-          <div className="composer-dock">
+          <button
+            type="button"
+            className="rail-toggle"
+            aria-label="会话列表"
+            onClick={() => setDrawerOpen(true)}
+          >
+            <IconMenu />
+          </button>
+          {bot ? (
+            <button type="button" className="identity-chip" onClick={() => setManager(true)}>
+              <FaceOrLetter bot={bot} size="sm" />
+              <span>{bot.name}</span>
+            </button>
+          ) : null}
+          <div className="composer-float">
             {!bot?.enabled && bot ? <p className="composer-hint">这个 bot 已停用</p> : null}
             <form className="composer" onSubmit={send}>
               <textarea
                 ref={composerRef}
                 rows={1}
                 value={draft}
-                placeholder="跟这个 bot 说一句"
+                placeholder={bot ? `给${bot.name}发消息` : '发一条消息'}
                 onChange={(event) => {
                   setDraft(event.target.value);
                   resizeComposer(event.target);
@@ -656,7 +665,6 @@ export default function Chat() {
               </button>
             </form>
           </div>
-        </section>
         </div>
       </div>
       {reader ? <Reader reader={reader} onClose={() => setReader(null)} /> : null}
@@ -667,6 +675,27 @@ export default function Chat() {
               <strong>详情</strong>
               <button type="button" className="text" onClick={() => setManager(false)}>关闭</button>
             </div>
+            <form className="manager-edit" onSubmit={saveBot}>
+              <IconPicker value={editIcon} name={editName} onChange={setEditIcon} />
+              <input
+                value={editName}
+                onChange={(event) => setEditName(event.target.value)}
+                placeholder="名称"
+                maxLength={64}
+                required
+              />
+              <textarea
+                value={editPersona}
+                onChange={(event) => setEditPersona(event.target.value)}
+                placeholder="人设 / 简介"
+                rows={3}
+              />
+              <div className="editor-actions">
+                <button type="submit" className="primary" disabled={savingBot || !editName.trim()}>
+                  保存
+                </button>
+              </div>
+            </form>
             <ul className="history">
               {[...runs].reverse().map((run) => {
                 const answer = splitStructured(run.answer || '', run);

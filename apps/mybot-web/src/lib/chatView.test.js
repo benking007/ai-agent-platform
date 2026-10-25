@@ -89,10 +89,13 @@ test('proposal confirm calls automations approve, not a chat message', () => {
   assert.match(thread, /已确认，任务开始创建/);
 });
 
-test('chat uses an app shell with a drawer, bottom composer and enter-to-send', () => {
+test('chat uses an icon rail, floating glass chip/composer and enter-to-send', () => {
   assert.match(chat, /app-shell chat-shell/);
-  assert.match(chat, /className=\{`drawer/);
-  assert.match(chat, /composer-dock/);
+  assert.match(chat, /<BotRail/);
+  assert.match(chat, /identity-chip/);
+  assert.match(chat, /composer-float/);
+  assert.equal(chat.includes('className="app-top"'), false);
+  assert.equal(chat.includes('composer-dock'), false);
   assert.match(chat, /<textarea/);
   assert.match(chat, /onComposerKeyDown/);
   assert.match(chat, /event\.key === 'Enter' && !event\.shiftKey/);
@@ -101,6 +104,32 @@ test('chat uses an app shell with a drawer, bottom composer and enter-to-send', 
   assert.match(css, /100dvh/);
   assert.match(css, /safe-area-inset/);
   assert.match(css, /overflow-x:\s*hidden/);
+  assert.match(css, /\.identity-chip[\s\S]*backdrop-filter/);
+  assert.match(css, /\.composer[\s\S]*backdrop-filter/);
+  assert.match(css, /\.bot-rail\s*\{/);
+  assert.match(css, /\.bot-intro\s*\{/);
+  assert.match(css, /@keyframes face-wobble/);
+  assert.match(css, /@keyframes face-blink/);
+  assert.match(css, /transform:\s*rotate\(var\(--face-lean\)\)/);
+});
+
+test('rail hover intro and create/edit icon picker stay in the product', () => {
+  const rail = readFileSync(new URL('../components/BotRail.jsx', import.meta.url), 'utf8');
+  const face = readFileSync(new URL('../components/BotFace.jsx', import.meta.url), 'utf8');
+  const created = readFileSync(new URL('../pages/NewBot.jsx', import.meta.url), 'utf8');
+  assert.match(rail, /bot-intro/);
+  assert.match(rail, /botBlurb/);
+  assert.match(rail, /onMouseEnter/);
+  assert.match(rail, /onFocus/);
+  assert.match(rail, /aria-label="新 bot"/);
+  assert.match(rail, /aria-label="应用"/);
+  assert.match(face, /bot-face/);
+  assert.match(face, /className="eye left"/);
+  assert.equal(face.includes('<i'), false);
+  assert.match(created, /<IconPicker/);
+  assert.match(created, /icon: compactIcon\(icon\)/);
+  assert.match(chat, /<IconPicker/);
+  assert.match(chat, /mybotsApi\.update/);
 });
 
 test('send has an accessible label and ask stays visible after it is answered', () => {

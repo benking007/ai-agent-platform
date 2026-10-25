@@ -5,7 +5,9 @@ bot_id 只来自路径和数据库，不接受请求体里的 bot 身份。
 """
 from __future__ import annotations
 
+import json
 import logging
+import re
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
@@ -59,6 +61,16 @@ router = APIRouter(prefix="/api/mybots", tags=["mybot"])
 
 _ANSWER_LIMIT = 200_000
 _ERROR_LIMIT = 800
+_ICON_SHAPES = frozenset({
+    "circle",
+    "rounded",
+    "pill",
+    "bean",
+    "squircle",
+    "soft-square",
+})
+_ICON_COLOR_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
+_ICON_JSON_MAX = 191
 
 
 class BotIn(BaseModel):
@@ -67,6 +79,14 @@ class BotIn(BaseModel):
     enabled: bool = True
     expert_mounted: bool = True
     delivery_peer_bot_id: int | None = Field(default=None, ge=1)
+    icon: dict | None = None
+
+
+class BotPatch(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=64)
+    persona: str | None = Field(default=None, max_length=4000)
+    enabled: bool | None = None
+    icon: dict | None = None
 
 
 class MessageIn(BaseModel):
@@ -92,6 +112,45 @@ def _row_bool(row, key: str, default: bool = True) -> bool:
         return bool(value)
 
 
+def _normalize_icon(value) -> str | None:
+    """Compact JSON for mybot.icon, or None when empty/invalid."""
+
+    if value in (None, "", {}, []):
+        return None
+    raw = value
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except (TypeError, ValueError):
+            return None
+    if not isinstance(raw, dict):
+        return None
+    shape = str(raw.get("shape") or "circle").strip().lower()
+    if shape not in _ICON_SHAPES:
+        shape = "circle"
+    color = str(raw.get("color") or "").strip()
+    if color and not _ICON_COLOR_RE.match(color):
+        color = ""
+    payload = {"shape": shape}
+    if color:
+        payload["color"] = color.upper()
+    text = json.dumps(payload, separators=(",", ":"))
+    if len(text) > _ICON_JSON_MAX:
+        return None
+    return text
+
+
+def _icon_view(raw) -> dict | None:
+    text = _normalize_icon(raw)
+    if not text:
+        return None
+    try:
+        parsed = json.loads(text)
+    except (TypeError, ValueError):
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
 def _bot_dict(row) -> dict:
     return {
         "id": int(row["id"]),
@@ -100,6 +159,7 @@ def _bot_dict(row) -> dict:
         "enabled": _row_bool(row, "enabled", True),
         "expert_mounted": _row_bool(row, "expert_mounted", True),
         "delivery_peer_bot_id": _optional_int(_row_get(row, "delivery_peer_bot_id")),
+        "icon": _icon_view(_row_get(row, "icon")),
         "created_at": row["created_at"],
     }
 
@@ -261,6 +321,9 @@ def create_bot(body: BotIn, user: dict = Depends(get_current_user)):
         if "delivery_peer_bot_id" in cols:
             fields.append("delivery_peer_bot_id")
             values.append(peer_id)
+        if "icon" in cols:
+            fields.append("icon")
+            values.append(_normalize_icon(body.icon))
         placeholders = ", ".join("?" for _ in fields)
         cur = conn.execute(
             "INSERT INTO mybot (" + ", ".join(fields) + ") VALUES (" + placeholders + ")",
@@ -278,6 +341,44 @@ def create_bot(body: BotIn, user: dict = Depends(get_current_user)):
 def get_bot(bot_id: int, user: dict = Depends(get_current_user)):
     uid = _user_id(user)
     with get_conn() as conn:
+        row = _own_bot(conn, uid, bot_id)
+    return _bot_dict(row)
+
+
+@router.patch("/{bot_id}")
+def update_bot(bot_id: int, body: BotPatch, user: dict = Depends(get_current_user)):
+    uid = _user_id(user)
+    updates = body.model_dump(exclude_unset=True)
+    if not updates:
+        with get_conn() as conn:
+            return _bot_dict(_own_bot(conn, uid, bot_id))
+    with get_conn() as conn:
+        _own_bot(conn, uid, bot_id)
+        cols = table_columns(conn, "mybot") or set()
+        assignments: list[str] = []
+        values: list = []
+        if "name" in updates:
+            name = str(updates["name"] or "").strip()
+            if not name:
+                raise HTTPException(status_code=400, detail="名称不能为空")
+            assignments.append("name = ?")
+            values.append(name)
+        if "persona" in updates:
+            assignments.append("persona = ?")
+            values.append(str(updates["persona"] or "").strip())
+        if "enabled" in updates:
+            assignments.append("enabled = ?")
+            values.append(1 if updates["enabled"] else 0)
+        if "icon" in updates and "icon" in cols:
+            assignments.append("icon = ?")
+            values.append(_normalize_icon(updates["icon"]))
+        if assignments:
+            if "updated_at" in cols:
+                assignments.append("updated_at = CURRENT_TIMESTAMP")
+            conn.execute(
+                "UPDATE mybot SET " + ", ".join(assignments) + " WHERE id = ? AND user_id = ?",
+                (*values, int(bot_id), uid),
+            )
         row = _own_bot(conn, uid, bot_id)
     return _bot_dict(row)
 

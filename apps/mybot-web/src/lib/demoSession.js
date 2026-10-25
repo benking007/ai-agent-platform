@@ -54,8 +54,27 @@ export function installDemoSession() {
   setToken('demo-token');
 
   const bots = [
-    { id: '1', name: '盘前助手', enabled: true, persona: '盘前看公告和量能' },
-    { id: '2', name: '持仓提醒', enabled: true, persona: '盯价格和提醒' },
+    {
+      id: '1',
+      name: '盘前助手',
+      enabled: true,
+      persona: '盘前看公告和量能',
+      icon: { shape: 'bean', color: '#EF4444' },
+    },
+    {
+      id: '2',
+      name: '持仓提醒',
+      enabled: true,
+      persona: '盯价格和提醒',
+      icon: { shape: 'pill', color: '#3B82F6' },
+    },
+    {
+      id: '3',
+      name: '答疑客服',
+      enabled: true,
+      persona: '你好！有白猪业务问题、或要把知识库发过来，直接说就行。',
+      icon: { shape: 'rounded', color: '#F97316' },
+    },
   ];
   const runs = {
     1: [
@@ -79,6 +98,7 @@ export function installDemoSession() {
         created_at: '09:18',
         user_message: '帮我写一份茅台深度研报',
         answer: REPORT,
+        execution: 'expert',
       },
     ],
     2: [
@@ -107,10 +127,19 @@ export function installDemoSession() {
         name: body.name || '未命名',
         enabled: body.enabled !== false,
         persona: body.persona || '',
+        icon: body.icon || null,
       };
       bots.push(bot);
       runs[bot.id] = [];
       return jsonResponse(bot);
+    }
+    const patchMatch = path.match(/^\/api\/mybots\/([^/]+)$/);
+    if (patchMatch && method === 'PATCH') {
+      const body = JSON.parse(options.body || '{}');
+      const index = bots.findIndex((item) => String(item.id) === String(patchMatch[1]));
+      if (index < 0) return jsonResponse({ detail: 'bot 不存在' }, 404);
+      bots[index] = { ...bots[index], ...body };
+      return jsonResponse(bots[index]);
     }
     const runsMatch = path.match(/^\/api\/mybots\/([^/]+)\/runs$/);
     if (runsMatch && method === 'GET') {

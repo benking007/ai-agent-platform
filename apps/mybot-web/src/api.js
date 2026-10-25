@@ -61,6 +61,10 @@ export const authApi = {
 export const mybotsApi = {
   list: () => request('/api/mybots'),
   create: (body) => request('/api/mybots', { method: 'POST', body }),
+  update: (botId, body) => request(`/api/mybots/${encodeURIComponent(botId)}`, {
+    method: 'PATCH',
+    body,
+  }),
   runs: (botId) => request(`/api/mybots/${encodeURIComponent(botId)}/runs`),
   send: (botId, text) => request(`/api/mybots/${encodeURIComponent(botId)}/messages`, {
     method: 'POST',
