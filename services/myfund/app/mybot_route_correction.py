@@ -8,9 +8,10 @@
 from __future__ import annotations
 
 import logging
+import os
 import re
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Sequence
 
 from .db import _is_mysql_conn, get_conn, table_columns
 from .mybot_decision import jev_to_live_destination
@@ -25,8 +26,14 @@ EXAMPLE_SOURCES = (
     "seed_keyword",
     "admin_label",
 )
-EXAMPLE_STATUSES = ("pending_review", "accepted", "used_in_train")
+EXAMPLE_STATUSES = ("pending_review", "accepted", "rejected", "used_in_train")
+REVIEWABLE_STATUSES = ("pending_review", "accepted", "rejected")
 DEFAULT_EXAMPLE_STATUS = "pending_review"
+_REVIEW_TRANSITIONS = {
+    "pending_review": frozenset({"accepted", "rejected"}),
+    "accepted": frozenset({"rejected"}),
+    "rejected": frozenset({"accepted"}),
+}
 
 # 先降后升：避免「不用专家」被「专家」升档。可扩展，勿写进关键词表。
 _DOWNGRADE_TRIGGERS = (
@@ -248,7 +255,7 @@ def persist_route_example(
     text: str,
     gold_route: str,
     source: str,
-    status: str = DEFAULT_EXAMPLE_STATUS,
+    status: str | None = None,
     bot_id: int | None = None,
     user_id: int | None = None,
     decision_id: int | None = None,
@@ -257,14 +264,16 @@ def persist_route_example(
     sample = _normalize_sample_text(text)
     route = str(gold_route or "").strip()
     src = str(source or "").strip()
-    st = str(status or DEFAULT_EXAMPLE_STATUS).strip() or DEFAULT_EXAMPLE_STATUS
+    st = str(status or default_example_status(source=src)).strip() or default_example_status(
+        source=src
+    )
     if not sample or route not in ROUTE_OPTIONS:
         logger.warning("skip route_example persist; text/gold_route invalid")
         return None
     if src not in EXAMPLE_SOURCES:
         src = "user_correct"
     if st not in EXAMPLE_STATUSES:
-        st = DEFAULT_EXAMPLE_STATUS
+        st = default_example_status(source=src)
     with get_conn() as conn:
         ensure_route_example_schema(conn)
         if not table_columns(conn, "route_example"):
@@ -292,6 +301,138 @@ def persist_route_example(
             ),
         )
         return int(cur.lastrowid) if cur.lastrowid else None
+
+
+def default_example_status(*, source: str = "") -> str:
+    """默认 pending_review。仅显式打开且 source=admin_label 才 auto_accept。"""
+    raw = (os.getenv("MYBOT_ROUTE_AUTO_ACCEPT") or "").strip().lower()
+    if raw in {"1", "true", "yes", "on"} and source == "admin_label":
+        return "accepted"
+    return DEFAULT_EXAMPLE_STATUS
+
+
+def _row_to_example(row) -> dict[str, Any]:
+    return {
+        "id": int(row["id"]),
+        "text": str(row["text"] or ""),
+        "gold_route": str(row["gold_route"] or ""),
+        "source": str(row["source"] or ""),
+        "status": str(row["status"] or ""),
+        "bot_id": int(row["bot_id"]) if row["bot_id"] is not None else None,
+        "user_id": int(row["user_id"]) if row["user_id"] is not None else None,
+        "decision_id": (
+            int(row["decision_id"]) if row["decision_id"] is not None else None
+        ),
+        "created_at": str(row["created_at"] or ""),
+    }
+
+
+def list_route_examples(
+    *,
+    status: str | None = "pending_review",
+    gold_route: str | None = None,
+    limit: int = 50,
+    offset: int = 0,
+) -> dict[str, Any]:
+    """列出样例。默认只看 pending_review。"""
+    cap = max(1, min(int(limit), 200))
+    skip = max(0, int(offset))
+    where = ["1=1"]
+    params: list[Any] = []
+    if status:
+        st = str(status).strip()
+        if st not in EXAMPLE_STATUSES:
+            raise ValueError(f"unsupported route_example status: {status}")
+        where.append("status = ?")
+        params.append(st)
+    if gold_route:
+        route = str(gold_route).strip()
+        if route not in ROUTE_OPTIONS:
+            raise ValueError(f"unsupported gold_route: {gold_route}")
+        where.append("gold_route = ?")
+        params.append(route)
+    clause = " AND ".join(where)
+    with get_conn() as conn:
+        ensure_route_example_schema(conn)
+        if not table_columns(conn, "route_example"):
+            return {"total": 0, "items": []}
+        total = conn.execute(
+            f"SELECT COUNT(*) AS n FROM route_example WHERE {clause}",
+            params,
+        ).fetchone()
+        rows = conn.execute(
+            "SELECT id, text, gold_route, source, status, bot_id, user_id, "
+            f"decision_id, created_at FROM route_example WHERE {clause} "
+            "ORDER BY id DESC LIMIT ? OFFSET ?",
+            [*params, cap, skip],
+        ).fetchall()
+    count = 0
+    if total is not None:
+        count = int(total["n"] if hasattr(total, "keys") else total[0])
+    return {"total": count, "items": [_row_to_example(row) for row in rows]}
+
+
+def get_route_example(example_id: int) -> dict[str, Any] | None:
+    with get_conn() as conn:
+        if not table_columns(conn, "route_example"):
+            return None
+        row = conn.execute(
+            "SELECT id, text, gold_route, source, status, bot_id, user_id, "
+            "decision_id, created_at FROM route_example WHERE id = ?",
+            (int(example_id),),
+        ).fetchone()
+    if row is None:
+        return None
+    return _row_to_example(row)
+
+
+def review_route_example(
+    example_id: int,
+    *,
+    status: str,
+) -> dict[str, Any] | None:
+    """接受或拒绝样例。used_in_train 不可回改。"""
+    target = str(status or "").strip()
+    if target not in {"accepted", "rejected"}:
+        raise ValueError("review status must be accepted or rejected")
+    current = get_route_example(example_id)
+    if current is None:
+        return None
+    allowed = _REVIEW_TRANSITIONS.get(current["status"], frozenset())
+    if target == current["status"]:
+        return current
+    if target not in allowed:
+        raise ValueError(
+            f"cannot transition route_example {example_id} "
+            f"from {current['status']} to {target}"
+        )
+    with get_conn() as conn:
+        conn.execute(
+            "UPDATE route_example SET status = ? WHERE id = ?",
+            (target, int(example_id)),
+        )
+    return get_route_example(example_id)
+
+
+def list_accepted_examples(*, limit: int = 500) -> list[dict[str, Any]]:
+    result = list_route_examples(status="accepted", limit=limit, offset=0)
+    return list(result.get("items") or [])
+
+
+def mark_examples_used_in_train(example_ids: Sequence[int]) -> int:
+    ids = [int(item) for item in example_ids if int(item) > 0]
+    if not ids:
+        return 0
+    placeholders = ",".join("?" for _ in ids)
+    with get_conn() as conn:
+        if not table_columns(conn, "route_example"):
+            return 0
+        cur = conn.execute(
+            f"UPDATE route_example SET status = 'used_in_train' "
+            f"WHERE status = 'accepted' AND id IN ({placeholders})",
+            ids,
+        )
+        return int(cur.rowcount or 0)
 
 
 def latest_decision_id(run_id: int) -> int | None:

@@ -411,9 +411,11 @@ PROPOSAL_ENABLED = _env_bool("MYFUND_PROPOSAL_ENABLED", True)
 MYBOT_LOCAL_ROUTING = _env_bool("MYFUND_MYBOT_LOCAL_ROUTING", True)
 
 # mybot Jev 式题库分流。默认 off。shadow 只写审计，live 仍走关键词。
-# on 已接线（expert_* → ExpertCall，其余 → Bot LLM），但不要在本 PR
-# 把 Tokyo / 生产改成 on。运行时由 mybot_decision.decision_routing_mode() 读。
+# on 已完整支持置信度门控 + 关键词回退，但部署可继续保持 shadow/off，
+# 等显式切换时再打开。不要在本 PR 把 Tokyo / 生产改成 on。
 # MYBOT_DECISION_ROUTING=off|shadow|on
+# MYBOT_DECISION_TIMEOUT_SEC=2
+# MYBOT_ROUTE_AUTO_ACCEPT=0
 
 # SearXNG 聚合搜索（web_search 主路径；失败回退 DuckDuckGo lite）
 SEARXNG_URL = os.getenv("SEARXNG_URL", "http://127.0.0.1:18080").rstrip("/")

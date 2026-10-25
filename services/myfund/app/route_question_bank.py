@@ -1,16 +1,19 @@
 # -*- coding: utf-8 -*-
-"""mybot 路由题库 v1：Jev 式并行三题（choice / noul / score）。
+"""mybot 路由题库：Jev 式并行三题（choice / noul / score）。
 
-题库是数据常量，不是运行时关键词表。P0 发布 v1；P1 把纠偏写入
-``route_example``，不静默改本题库或关键词表。criteria 发版属于 P3。
+题库是数据常量，不是运行时关键词表。P0 内置 v1；P1 把纠偏写入
+``route_example``，不静默改本题库或关键词表。P3 把人工确认的 criteria
+发成新的 ``bank_version``；在线决策只加载已发布版本。
 """
 from __future__ import annotations
 
 import json
+import re
 from typing import Any, Mapping
 
 BANK_ID = "route_question_bank"
 BANK_VERSION = "v1"
+_BANK_VERSION_RE = re.compile(r"^v[1-9]\d*$")
 
 ROUTE_OPTIONS = (
     "local_lookup",
@@ -143,8 +146,27 @@ ROUTE_QUESTION_BANK_V1: dict[str, Any] = {
 }
 
 
+def is_bank_version(version: str) -> bool:
+    return bool(_BANK_VERSION_RE.fullmatch(str(version or "").strip()))
+
+
+def parse_bank_version(version: str) -> int:
+    text = str(version or "").strip()
+    if not is_bank_version(text):
+        raise ValueError(f"unsupported route_question_bank version: {version}")
+    return int(text[1:])
+
+
+def next_bank_version(version: str) -> str:
+    return f"v{parse_bank_version(version) + 1}"
+
+
 def load_route_question_bank(version: str = BANK_VERSION) -> dict[str, Any]:
-    """返回指定版本题库的深拷贝；未知版本抛 ValueError。"""
+    """返回内置版本题库的深拷贝；未知内置版本抛 ValueError。
+
+    在线决策应走 ``mybot_route_bank.load_online_question_bank``，以便加载
+    已发布的 ``bank_version``，而不是未发布草稿。
+    """
     if version != BANK_VERSION:
         raise ValueError(f"unsupported route_question_bank version: {version}")
     bank = json.loads(json.dumps(ROUTE_QUESTION_BANK_V1, ensure_ascii=False))
@@ -152,13 +174,13 @@ def load_route_question_bank(version: str = BANK_VERSION) -> dict[str, Any]:
 
 
 def validate_route_question_bank(bank: Mapping[str, Any]) -> dict[str, Any]:
-    """校验 v1 题库结构：三道题、七个 route 选项、noul、0–3 分。"""
+    """校验题库结构：三道题、七个 route 选项、noul、0–3 分；version 为 vN。"""
     if not isinstance(bank, Mapping):
         raise ValueError("route_question_bank must be an object")
     if bank.get("id") != BANK_ID:
         raise ValueError("route_question_bank.id must be route_question_bank")
-    if bank.get("version") != BANK_VERSION:
-        raise ValueError(f"route_question_bank.version must be {BANK_VERSION}")
+    if not is_bank_version(str(bank.get("version") or "")):
+        raise ValueError("route_question_bank.version must be vN")
     questions = bank.get("questions")
     if not isinstance(questions, list) or len(questions) != 3:
         raise ValueError("route_question_bank.questions must have exactly 3 items")
