@@ -65,6 +65,7 @@ from .payment import router as payment_router
 from .proxy import close_http_client
 from .proxy import router as proxy_router
 from .scheduler import scheduler_loop
+from .mybot_route_admin import router as mybot_route_admin_router
 from .screen_badcase_admin import router as screen_badcase_admin_router
 from .share_routes import _active_share_title
 from .share_routes import router as share_router
@@ -510,6 +511,7 @@ app.include_router(guides_files_router)
 app.include_router(skills_files_router)
 app.include_router(hard_rules_router)
 app.include_router(screen_badcase_admin_router)
+app.include_router(mybot_route_admin_router)
 app.include_router(index_files_router)
 app.include_router(subagent_admin_router)
 app.include_router(knowledge_router)

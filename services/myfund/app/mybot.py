@@ -385,6 +385,7 @@ async def execute_mybot_run(run_id: int) -> None:
         gold_route=correction.gold_route if correction else None,
         extra_answers=correction_answers(correction) if correction else None,
     )
+    on_mode_tip = ""
     if correction is not None:
         live_destination = correction.live_destination
         apply_route_example(
@@ -399,8 +400,9 @@ async def execute_mybot_run(run_id: int) -> None:
             market,
         )
     elif local_routing_enabled():
-        live_destination = routed
+        live_destination = routed.destination
         live_decision = keyword_decision
+        on_mode_tip = routed.tip
     else:
         live_decision = keyword_decision
     if live_destination == "local":
@@ -420,6 +422,8 @@ async def execute_mybot_run(run_id: int) -> None:
             logger.exception("mybot local run failed run_id=%s", run_id)
             _finish_run(run_id, status="failed", error=str(exc))
             return
+        if on_mode_tip and on_mode_tip not in answer:
+            answer = f"{answer}\n\n{on_mode_tip}"
         _finish_run(run_id, status="succeeded", answer=answer)
         return
     try:

@@ -878,6 +878,24 @@ def init_db() -> None:
                     exc_info=True,
                 )
             try:
+                from .mybot_route_bank import ensure_route_bank_schema
+
+                ensure_route_bank_schema(conn)
+            except Exception:
+                logger.warning(
+                    "route_question_bank schema unavailable; online load uses builtin v1",
+                    exc_info=True,
+                )
+            try:
+                from .mybot_route_calibrate import ensure_route_model_release_schema
+
+                ensure_route_model_release_schema(conn)
+            except Exception:
+                logger.warning(
+                    "route_model_release schema unavailable; light decision uses stub",
+                    exc_info=True,
+                )
+            try:
                 from .points import ensure_user_point_reserved_column
 
                 ensure_user_point_reserved_column(conn)
@@ -955,6 +973,24 @@ def init_db() -> None:
         except Exception:
             logger.warning(
                 "route_example schema unavailable; correction samples are skipped",
+                exc_info=True,
+            )
+        try:
+            from .mybot_route_bank import ensure_route_bank_schema
+
+            ensure_route_bank_schema(conn)
+        except Exception:
+            logger.warning(
+                "route_question_bank schema unavailable; online load uses builtin v1",
+                exc_info=True,
+            )
+        try:
+            from .mybot_route_calibrate import ensure_route_model_release_schema
+
+            ensure_route_model_release_schema(conn)
+        except Exception:
+            logger.warning(
+                "route_model_release schema unavailable; light decision uses stub",
                 exc_info=True,
             )
         try:

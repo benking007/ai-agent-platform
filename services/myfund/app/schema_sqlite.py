@@ -1081,6 +1081,30 @@ CREATE INDEX IF NOT EXISTS idx_route_example_gold
     ON route_example(gold_route, status);
 CREATE INDEX IF NOT EXISTS idx_route_example_dedupe
     ON route_example(gold_route, text);
+
+CREATE TABLE IF NOT EXISTS route_question_bank (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    version         TEXT NOT NULL UNIQUE,
+    status          TEXT NOT NULL,
+    questions_json  TEXT NOT NULL,
+    source          TEXT NOT NULL DEFAULT 'builtin',
+    created_by      INTEGER,
+    created_at      TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_route_question_bank_status
+    ON route_question_bank(status, id);
+
+CREATE TABLE IF NOT EXISTS route_model_release (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    bank_version    TEXT NOT NULL,
+    backend         TEXT NOT NULL,
+    checkpoint      TEXT,
+    metrics_json    TEXT NOT NULL,
+    active          INTEGER NOT NULL DEFAULT 0,
+    created_at      TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_route_model_release_active
+    ON route_model_release(active, id);
 """
 
 from .workflow_signal_schema import signal_ddl

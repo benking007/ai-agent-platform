@@ -14,9 +14,11 @@ from app.mybot_decision import (
     DecisionAnswers,
     DecisionState,
     KeywordStubBackend,
+    RoutedLive,
     decision_routing_mode,
     jev_to_live_destination,
     maybe_record_shadow_decision,
+    resolve_on_mode_destination,
 )
 from app.mybot_route import RouteDecision, classify_mybot_intent
 from app.route_question_bank import (
@@ -94,10 +96,16 @@ class RouteQuestionBankTests(unittest.TestCase):
     def test_schema_registered_for_mysql_and_sqlite(self):
         self.assertIn("mybot_route_decision", MYSQL_TABLES)
         self.assertIn("route_example", MYSQL_TABLES)
+        self.assertIn("route_question_bank", MYSQL_TABLES)
+        self.assertIn("route_model_release", MYSQL_TABLES)
         self.assertIn("CREATE TABLE IF NOT EXISTS mybot_route_decision", MYSQL_SCHEMA)
         self.assertIn("CREATE TABLE IF NOT EXISTS mybot_route_decision", SCHEMA)
         self.assertIn("CREATE TABLE IF NOT EXISTS route_example", MYSQL_SCHEMA)
         self.assertIn("CREATE TABLE IF NOT EXISTS route_example", SCHEMA)
+        self.assertIn("CREATE TABLE IF NOT EXISTS route_question_bank", MYSQL_SCHEMA)
+        self.assertIn("CREATE TABLE IF NOT EXISTS route_question_bank", SCHEMA)
+        self.assertIn("CREATE TABLE IF NOT EXISTS route_model_release", MYSQL_SCHEMA)
+        self.assertIn("CREATE TABLE IF NOT EXISTS route_model_release", SCHEMA)
         self.assertLess(
             MYSQL_TABLES.index("route_example"),
             MYSQL_TABLES.index("mybot_route_decision"),
@@ -179,6 +187,69 @@ class KeywordStubBackendTests(unittest.TestCase):
         self.assertEqual(jev_to_live_destination("expert_watch"), "expert")
 
 
+class OnModeGateTests(unittest.TestCase):
+    def _answers(self, route: str, needs: str, confidence: float, fallback: bool = False):
+        return DecisionAnswers(
+            answers={
+                "route": {"type": "choice", "value": route, "confidence": confidence},
+                "needs_expert": {
+                    "type": "noul",
+                    "value": needs,
+                    "p_yes": 0.9 if needs == "yes" else 0.1,
+                },
+            },
+            confidence=confidence,
+            destination=route,
+            fallback=fallback,
+        )
+
+    def test_high_confidence_expert_follows_jev(self):
+        chosen = resolve_on_mode_destination(
+            self._answers("expert_research", "yes", 0.9), "local"
+        )
+        self.assertEqual(chosen.destination, "expert")
+        self.assertEqual(chosen.reason, "high_confidence")
+        self.assertFalse(chosen.fallback)
+
+    def test_high_confidence_expert_without_needs_expert_stays_local(self):
+        chosen = resolve_on_mode_destination(
+            self._answers("expert_research", "no", 0.92), "local"
+        )
+        self.assertEqual(chosen.destination, "local")
+        self.assertEqual(chosen.reason, "expert_gate")
+        self.assertTrue(chosen.tip)
+
+    def test_mid_confidence_prefers_bot_even_if_keyword_expert(self):
+        chosen = resolve_on_mode_destination(
+            self._answers("expert_research", "yes", 0.66), "expert"
+        )
+        self.assertEqual(chosen.destination, "local")
+        self.assertEqual(chosen.reason, "mid_prefer_bot")
+        self.assertIn("请专家", chosen.tip)
+
+    def test_low_confidence_falls_back_to_keyword(self):
+        chosen = resolve_on_mode_destination(
+            self._answers("local_chat", "no", 0.4), "expert"
+        )
+        self.assertEqual(chosen.destination, "expert")
+        self.assertEqual(chosen.reason, "low_confidence")
+        self.assertTrue(chosen.fallback)
+
+    def test_clarify_falls_back_to_keyword(self):
+        chosen = resolve_on_mode_destination(
+            self._answers("clarify", "no", 0.8), "expert"
+        )
+        self.assertEqual(chosen.destination, "expert")
+        self.assertEqual(chosen.reason, "clarify")
+
+    def test_unavailable_falls_back_to_keyword(self):
+        chosen = resolve_on_mode_destination(
+            self._answers("expert_research", "yes", 0.9, fallback=True), "local"
+        )
+        self.assertEqual(chosen.destination, "local")
+        self.assertEqual(chosen.reason, "unavailable")
+
+
 class DecisionRoutingModeTests(unittest.TestCase):
     def test_default_off(self):
         with patch.dict("os.environ", {}, clear=False):
@@ -221,7 +292,8 @@ class ShadowAuditTests(unittest.TestCase):
                 live_destination=live.destination,
                 live_decision=live,
             )
-        self.assertEqual(chosen, "local")
+        self.assertEqual(chosen.destination, "local")
+        self.assertIsInstance(chosen, RoutedLive)
         rows = _audit_rows(run_id)
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["shadow_destination"], "local_lookup")
@@ -326,7 +398,10 @@ class ExecuteMybotRunShadowTests(unittest.IsolatedAsyncioTestCase):
 
             def decide(self, state, questions):
                 return DecisionAnswers(
-                    answers={"route": {"type": "choice", "value": "expert_research"}},
+                    answers={
+                        "route": {"type": "choice", "value": "expert_research"},
+                        "needs_expert": {"type": "noul", "value": "yes", "p_yes": 0.9},
+                    },
                     confidence=0.9,
                     destination="expert_research",
                 )

@@ -5,15 +5,18 @@
 ``shadow``：关键词决定 live destination，并行跑 ``DecisionBackend.decide``
 写入 ``mybot_route_decision``。决策失败只打日志，不打断应答。
 
-``on`` 已接线：live destination 跟 Jev（``expert_*`` → ExpertCall，
-``local_lookup`` / ``local_chat`` / ``clarify`` → Bot LLM）。默认不要打开；
-本模块不改 Tokyo / 生产环境变量。决策失败回退关键词 dest。
+``on`` 按置信度门控切流（代码已完整支持）：高置信且 ``needs_expert``
+一致才跟轻决策；中置信留 Bot；低置信 / clarify / 超时回退关键词。
+默认与文档保持 shadow/off，不要在本 PR 把 Tokyo / 生产改成 on。
 """
 from __future__ import annotations
 
 import json
 import logging
+import math
 import os
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FuturesTimeoutError
 from dataclasses import dataclass
 from typing import Any, Mapping, Protocol, Sequence
 
@@ -78,6 +81,12 @@ _JEV_EXPERT_ROUTES = frozenset(
         "expert_watch",
     }
 )
+# P2 on 模式门控。专家升档比留本地更严：必须高置信且 needs_expert 一致。
+HIGH_CONFIDENCE = 0.75
+MID_CONFIDENCE = 0.55
+DEFAULT_DECISION_TIMEOUT_SEC = 2.0
+MID_PREFER_BOT_TIP = "如需深度研报或专家分析，可以说「请专家」。"
+EXPERT_GATE_TIP = "如需专家处理，可以说「请专家」。"
 
 
 @dataclass(frozen=True)
@@ -102,6 +111,16 @@ class DecisionAnswers:
     destination: str
     fallback: bool = False
     backend: str = "keyword_stub"
+
+
+@dataclass(frozen=True)
+class RoutedLive:
+    """调用方应使用的 live destination，以及 on 模式门控附注。"""
+
+    destination: str
+    fallback: bool = False
+    reason: str = ""
+    tip: str = ""
 
 
 class DecisionBackend(Protocol):
@@ -181,8 +200,139 @@ class KeywordStubBackend:
         )
 
 
+def decision_timeout_sec() -> float:
+    raw = os.getenv("MYBOT_DECISION_TIMEOUT_SEC")
+    if raw is None or not str(raw).strip():
+        return DEFAULT_DECISION_TIMEOUT_SEC
+    try:
+        return max(0.0, float(raw))
+    except (TypeError, ValueError):
+        logger.warning("invalid MYBOT_DECISION_TIMEOUT_SEC=%r; using default", raw)
+        return DEFAULT_DECISION_TIMEOUT_SEC
+
+
+class TemperatureScaledBackend:
+    """把内层概率按温度缩放。不引入新 ML 依赖。"""
+
+    name = "temperature"
+
+    def __init__(self, inner: DecisionBackend, temperature: float = 1.0) -> None:
+        self._inner = inner
+        self.temperature = max(0.05, float(temperature) or 1.0)
+
+    def decide(
+        self,
+        state: DecisionState,
+        questions: Sequence[Mapping[str, Any]],
+    ) -> DecisionAnswers:
+        result = self._inner.decide(state, questions)
+        answers = dict(result.answers)
+        route = answers.get("route")
+        if isinstance(route, Mapping):
+            route = dict(route)
+            probs = route.get("probabilities")
+            if isinstance(probs, Mapping) and probs:
+                scaled = _scale_probs(probs, self.temperature)
+                route["probabilities"] = scaled
+                winner = str(route.get("value") or result.destination)
+                if winner in scaled:
+                    route["confidence"] = scaled[winner]
+                answers["route"] = route
+        confidence = float(result.confidence)
+        route_ans = answers.get("route")
+        if isinstance(route_ans, Mapping) and route_ans.get("confidence") is not None:
+            try:
+                confidence = float(route_ans["confidence"])
+            except (TypeError, ValueError):
+                confidence = float(result.confidence)
+        return DecisionAnswers(
+            answers=answers,
+            confidence=confidence,
+            destination=result.destination,
+            fallback=result.fallback,
+            backend=self.name,
+        )
+
+
 def get_decision_backend() -> DecisionBackend:
+    """默认关键词 stub；若有激活的 temperature release 则包一层温度缩放。"""
+    release = None
+    try:
+        from .mybot_route_calibrate import load_active_route_model_release
+
+        release = load_active_route_model_release()
+    except Exception:  # noqa: BLE001 - release 读失败不得挡分流
+        logger.exception("active route_model_release unavailable")
+    if not release:
+        return KeywordStubBackend()
+    backend = str(release.get("backend") or "").strip() or "keyword_stub"
+    if backend == "temperature":
+        metrics = release.get("metrics") or {}
+        try:
+            temperature = float(metrics.get("temperature") or 1.0)
+        except (TypeError, ValueError):
+            temperature = 1.0
+        return TemperatureScaledBackend(KeywordStubBackend(), temperature)
     return KeywordStubBackend()
+
+
+def load_online_question_bank() -> dict[str, Any]:
+    """在线决策加载已发布题库；草稿不可用。缺表时回退内置 v1。"""
+    try:
+        from .mybot_route_bank import load_published_route_bank
+
+        published = load_published_route_bank()
+        if published:
+            return published
+    except Exception:  # noqa: BLE001 - 发版表失败不得挡分流
+        logger.exception("load published route_question_bank failed; using builtin")
+    return load_route_question_bank()
+
+
+def resolve_on_mode_destination(
+    result: DecisionAnswers,
+    keyword_destination: str,
+) -> RoutedLive:
+    """P2 on 模式：高置信跟轻决策，中置信留 Bot，低置信/clarify/不可用回退关键词。"""
+    route = str(result.destination or "")
+    try:
+        confidence = float(result.confidence)
+    except (TypeError, ValueError):
+        confidence = 0.0
+    keyword_dest = keyword_destination if keyword_destination in {"local", "expert"} else "local"
+
+    if result.fallback:
+        return RoutedLive(
+            destination=keyword_dest,
+            fallback=True,
+            reason="unavailable",
+        )
+    if route == "clarify" or confidence < MID_CONFIDENCE:
+        return RoutedLive(
+            destination=keyword_dest,
+            fallback=True,
+            reason="clarify" if route == "clarify" else "low_confidence",
+        )
+    if confidence < HIGH_CONFIDENCE:
+        return RoutedLive(
+            destination="local",
+            fallback=jev_to_live_destination(route) != "local",
+            reason="mid_prefer_bot",
+            tip=MID_PREFER_BOT_TIP,
+        )
+    if route in _JEV_EXPERT_ROUTES and not _needs_expert_consistent(result):
+        return RoutedLive(
+            destination="local",
+            fallback=True,
+            reason="expert_gate",
+            tip=EXPERT_GATE_TIP,
+        )
+    live = jev_to_live_destination(route)
+    return RoutedLive(
+        destination=live,
+        fallback=False,
+        reason="high_confidence",
+    )
 
 
 def ensure_route_decision_schema(conn=None) -> None:
@@ -299,17 +449,18 @@ def maybe_record_shadow_decision(
     corrected: bool = False,
     gold_route: str | None = None,
     extra_answers: Mapping[str, Any] | None = None,
-) -> str:
+) -> RoutedLive:
     """按开关跑 Jev。返回调用方应使用的 live destination。
 
     ``off``：原样返回关键词 dest，不写表（当轮纠偏除外：仍写审计并标 corrected）。
-    ``shadow``：关键词 dest 不变，写审计。
-    ``on``：live 跟 Jev；写审计。决策失败回退关键词 dest。
+    ``shadow``：关键词 dest 不变，写审计。决策失败不改 dest、不写审计。
+    ``on``：高置信跟轻决策；中置信留 Bot；低置信 / clarify / 超时回退关键词。
     当轮纠偏（``corrected=True``）覆盖 Jev/关键词，live 保持调用方传入的 gold dest。
     """
     mode = decision_routing_mode()
+    keyword_dest = live_destination
     if mode == "off" and not corrected:
-        return live_destination
+        return RoutedLive(destination=keyword_dest, reason="off")
     try:
         if mode == "off" and corrected:
             shadow = str(gold_route or live_destination)
@@ -324,42 +475,80 @@ def maybe_record_shadow_decision(
                 fallback=False,
                 corrected=True,
             )
-            return live_destination
-        bank = load_route_question_bank()
+            return RoutedLive(destination=keyword_dest, reason="corrected")
+        bank = load_online_question_bank()
         engine = backend or get_decision_backend()
-        result = engine.decide(
-            DecisionState(
-                text=text,
-                bot_id=int(bot_id),
-                user_id=int(user_id),
-                persona=persona,
-                bot_name=bot_name,
-                live_decision=live_decision,
-            ),
-            bank["questions"],
+        state = DecisionState(
+            text=text,
+            bot_id=int(bot_id),
+            user_id=int(user_id),
+            persona=persona,
+            bot_name=bot_name,
+            live_decision=live_decision,
         )
-        chosen = (
-            live_destination
-            if corrected or mode != "on"
-            else jev_to_live_destination(result.destination)
-        )
+        try:
+            result = _decide_or_timeout(engine, state, bank["questions"])
+        except (TimeoutError, FuturesTimeoutError):
+            if mode != "on" or corrected:
+                return RoutedLive(destination=keyword_dest, reason=mode)
+            persist_route_decision(
+                run_id=run_id,
+                bank_version=str(bank.get("version") or BANK_VERSION),
+                answers={"error": "timeout"},
+                confidence=0.0,
+                shadow_destination="unavailable",
+                live_destination=keyword_dest,
+                fallback=True,
+                corrected=False,
+            )
+            return RoutedLive(
+                destination=keyword_dest, fallback=True, reason="timeout"
+            )
+        if corrected:
+            chosen = RoutedLive(destination=keyword_dest, reason="corrected")
+        elif mode == "on":
+            chosen = resolve_on_mode_destination(result, keyword_dest)
+        else:
+            chosen = RoutedLive(destination=keyword_dest, reason="shadow")
         answers = dict(result.answers)
         if extra_answers:
             answers.update(dict(extra_answers))
+        if chosen.reason:
+            answers["on_mode"] = {
+                "reason": chosen.reason,
+                "tip": chosen.tip,
+                "confidence": result.confidence,
+            }
         persist_route_decision(
             run_id=run_id,
             bank_version=str(bank.get("version") or BANK_VERSION),
             answers=answers,
             confidence=result.confidence,
             shadow_destination=result.destination,
-            live_destination=chosen,
-            fallback=result.fallback,
+            live_destination=chosen.destination,
+            fallback=bool(chosen.fallback or result.fallback),
             corrected=corrected,
         )
         return chosen
     except Exception:  # noqa: BLE001 - 决策失败不得挡用户应答
         logger.exception("mybot decision routing failed run_id=%s mode=%s", run_id, mode)
-        return live_destination
+        if mode == "on" and not corrected:
+            try:
+                persist_route_decision(
+                    run_id=run_id,
+                    bank_version=BANK_VERSION,
+                    answers={"error": "unavailable"},
+                    confidence=0.0,
+                    shadow_destination="unavailable",
+                    live_destination=keyword_dest,
+                    fallback=True,
+                    corrected=False,
+                )
+            except Exception:  # noqa: BLE001 - 回退审计失败仍返回关键词 dest
+                logger.exception("fallback audit failed run_id=%s", run_id)
+        return RoutedLive(
+            destination=keyword_dest, fallback=True, reason="unavailable"
+        )
 
 
 def _map_keyword(
@@ -408,3 +597,48 @@ def _choice_probs(winner: str, mass: float) -> dict[str, float]:
 
 def _contains_any(text: str, needles: tuple[str, ...]) -> bool:
     return any(needle and needle in text for needle in needles)
+
+
+def _needs_expert_consistent(result: DecisionAnswers) -> bool:
+    """专家升档必须 needs_expert=yes（或 p_yes 达高置信）。缺答不当作一致。"""
+    answer = result.answers.get("needs_expert")
+    if not isinstance(answer, Mapping):
+        return False
+    value = str(answer.get("value") or "").strip().lower()
+    if value == "yes":
+        return True
+    try:
+        p_yes = float(answer.get("p_yes"))
+    except (TypeError, ValueError):
+        return False
+    return p_yes >= HIGH_CONFIDENCE
+
+
+def _decide_or_timeout(
+    engine: DecisionBackend,
+    state: DecisionState,
+    questions: Sequence[Mapping[str, Any]],
+) -> DecisionAnswers:
+    timeout = decision_timeout_sec()
+    if timeout <= 0:
+        return engine.decide(state, questions)
+    pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="jev-decide")
+    try:
+        return pool.submit(engine.decide, state, questions).result(timeout=timeout)
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+
+
+def _scale_probs(probs: Mapping[str, Any], temperature: float) -> dict[str, float]:
+    keys = [str(key) for key in probs]
+    logits: list[float] = []
+    for key in keys:
+        try:
+            mass = float(probs[key])
+        except (TypeError, ValueError):
+            mass = 0.0
+        logits.append(math.log(max(mass, 1e-9)) / max(float(temperature), 0.05))
+    peak = max(logits) if logits else 0.0
+    exps = [math.exp(item - peak) for item in logits]
+    total = sum(exps) or 1.0
+    return {key: round(exps[index] / total, 6) for index, key in enumerate(keys)}
