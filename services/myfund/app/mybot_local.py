@@ -2,6 +2,7 @@
 """mybot L1 本地工具面：行情 / 日线 / daily basic / 持仓 / 自选 / 短问答。
 
 不打 ``ensure_points_for_run``，不创建 ExpertCall。身份只认调用方传入的 user_id。
+未分类闲聊走小轮次 ``run_agent``（白名单工具），不是第二套专家栈。
 """
 from __future__ import annotations
 
@@ -75,6 +76,21 @@ _KLINE_TOOLS = {
     "a": "kline_a_daily",
     "hk": "kline_hk_daily",
 }
+_LIGHT_TOOLS = (
+    "quote_a_realtime",
+    "quote_hk_realtime",
+    "quote_us_realtime",
+    "quote_index_realtime",
+    "kline_a_daily",
+    "kline_hk_daily",
+    "stock_daily_basic",
+    "myfunds_quotes",
+    "watchlist_list",
+)
+_LIGHT_MAX_ITER = 2
+_LIGHT_FALLBACK = (
+    "我在。查行情、持仓或自选直接说；深度研报、自动化策略或因子再说一声，我会请专家。"
+)
 
 
 async def execute_local_turn(
@@ -89,6 +105,14 @@ async def execute_local_turn(
     """解析标的 → 调白名单工具 → 格式化。失败也返回可读文本，不抛给专家。"""
     if decision.intent == "identity":
         return _format_identity(bot_name, persona)
+    if decision.intent == "chat":
+        return await _execute_light_chat(
+            user_id=user_id,
+            bot_id=bot_id,
+            text=text,
+            persona=persona,
+            bot_name=bot_name,
+        )
 
     context = {
         "user_id": int(user_id),
@@ -216,6 +240,52 @@ def _pick_tool(
     return None, {}
 
 
+async def _execute_light_chat(
+    *,
+    user_id: int,
+    bot_id: int,
+    text: str,
+    persona: str,
+    bot_name: str,
+) -> str:
+    """未分类日常：小轮次 invest 循环 + 工具白名单。失败也留在 Bot。"""
+    title = (bot_name or "").strip() or "Bot"
+    extra = (persona or "").strip()
+    system_extra = (
+        f"你是用户的 Bot「{title}」。用一两段短中文直接回答。"
+        "可以查行情、持仓、自选。不要写研报，不要创建自动化，不要承诺收益。"
+        "做不到就说明，并提示用户可以说「请专家」。"
+    )
+    if extra:
+        system_extra = f"{system_extra}\n人设：{extra}"
+    context = {
+        "user_id": int(user_id),
+        "bot_id": int(bot_id),
+        "surface": "mybot_local",
+        "_agent_run": {"surface": "mybot_local"},
+    }
+    try:
+        from .agent_runtime import run_agent
+
+        result = await run_agent(
+            "auto",
+            text,
+            role="invest",
+            persona=extra or None,
+            context=context,
+            system_extra=system_extra,
+            max_iter=_LIGHT_MAX_ITER,
+            tools_allowlist=list(_LIGHT_TOOLS),
+        )
+    except Exception as exc:  # noqa: BLE001 - 轻量闲聊失败不得升专家
+        logger.warning("mybot local light chat failed: %s", exc)
+        return _LIGHT_FALLBACK
+    answer = str(getattr(result, "answer", "") or "").strip()
+    if answer:
+        return _clip(answer)
+    return _LIGHT_FALLBACK
+
+
 def _format_identity(bot_name: str, persona: str) -> str:
     title = (bot_name or "").strip() or "Bot"
     extra = (persona or "").strip()
@@ -242,8 +312,19 @@ def _format_local_answer(intent: str, raw: str, *, heading: str) -> str:
         return _clip(_format_holdings(data))
     if intent == "watchlist":
         return _clip(_format_watchlist(data))
-    pretty = json.dumps(data, ensure_ascii=False, indent=2)
-    return _clip(f"{heading}\n\n```json\n{pretty}\n```")
+    if intent == "quote":
+        rendered = _format_quote(data)
+        if rendered:
+            return _clip(rendered)
+    if intent == "kline":
+        rendered = _format_kline(data)
+        if rendered:
+            return _clip(rendered)
+    if intent == "daily_basic":
+        rendered = _format_daily_basic(data)
+        if rendered:
+            return _clip(rendered)
+    return _clip(_format_generic_dict(data, heading=heading))
 
 
 def _format_holdings(data: dict[str, Any]) -> str:
@@ -287,6 +368,138 @@ def _format_watchlist(data: dict[str, Any]) -> str:
     if not items:
         lines.append("自选是空的。")
     return "\n".join(lines)
+
+
+def _format_quote(data: dict[str, Any]) -> str:
+    items = _market_items(data)
+    if items:
+        lines = ["行情"]
+        for item in items[:12]:
+            line = _format_quote_item(item)
+            if line:
+                lines.append(line)
+        if len(lines) > 1:
+            return "\n".join(lines)
+    line = _format_quote_item(data)
+    if line:
+        return f"行情\n{line}"
+    return ""
+
+
+def _format_quote_item(item: dict[str, Any]) -> str:
+    symbol = item.get("symbol") or item.get("code") or item.get("ts_code") or ""
+    name = item.get("name") or ""
+    last = _first_present(item, ("last", "price", "close"))
+    pct = _first_present(item, ("change_percent", "change_pct"))
+    change = item.get("change")
+    bits = [str(part) for part in (symbol, name) if part]
+    if last is not None:
+        bits.append(str(last))
+    if pct is not None:
+        bits.append(_signed_number(pct, suffix="%"))
+    elif change is not None:
+        bits.append(_signed_number(change))
+    return ("- " + " ".join(bits)).strip() if bits else ""
+
+
+def _format_kline(data: dict[str, Any]) -> str:
+    rows = data.get("rows")
+    if not isinstance(rows, list):
+        rows = data.get("items")
+    if not isinstance(rows, list) or not rows:
+        return ""
+    symbol = data.get("symbol") or data.get("ts_code") or ""
+    lines = [f"日线 {symbol}".strip()]
+    usable = [row for row in rows if isinstance(row, dict)]
+    for row in usable[-8:]:
+        day = row.get("trade_date") or row.get("date") or ""
+        close = _first_present(row, ("close", "last", "price"))
+        bits = [str(part) for part in (day, f"收 {close}" if close is not None else "") if part]
+        if bits:
+            lines.append("- " + " ".join(bits))
+    return "\n".join(lines) if len(lines) > 1 else ""
+
+
+def _format_daily_basic(data: dict[str, Any]) -> str:
+    items = _market_items(data)
+    row = items[0] if items else data
+    if not isinstance(row, dict):
+        return ""
+    symbol = row.get("ts_code") or row.get("symbol") or data.get("ts_code") or ""
+    name = row.get("name") or ""
+    fields = (
+        ("pe_ttm", "PE(TTM)"),
+        ("pe", "PE"),
+        ("pb", "PB"),
+        ("turnover_rate_f", "换手"),
+        ("turnover_rate", "换手"),
+        ("total_mv", "总市值"),
+        ("circ_mv", "流通市值"),
+        ("close", "收盘"),
+    )
+    seen: set[str] = set()
+    bits: list[str] = []
+    for key, label in fields:
+        if label in seen or row.get(key) is None:
+            continue
+        seen.add(label)
+        bits.append(f"{label} {row[key]}")
+    if not bits:
+        return ""
+    title = " ".join(part for part in (symbol, name) if part) or "每日估值"
+    return f"每日估值 {title}\n" + "，".join(bits) + "。"
+
+
+def _format_generic_dict(data: dict[str, Any], *, heading: str) -> str:
+    skip = {
+        "ok",
+        "error",
+        "source",
+        "source_path",
+        "available",
+        "degraded",
+        "reason",
+        "note",
+        "fetched_at",
+    }
+    bits = [
+        f"{key} {value}"
+        for key, value in data.items()
+        if key not in skip and value not in (None, "", [], {})
+        and not isinstance(value, (dict, list))
+    ]
+    if bits:
+        return f"{heading}：" + "，".join(bits[:8]) + "。"
+    return f"{heading}：已查到，但没有可展示的字段。"
+
+
+def _market_items(data: dict[str, Any]) -> list[dict[str, Any]]:
+    items = data.get("items")
+    if isinstance(items, list):
+        return [item for item in items if isinstance(item, dict)]
+    if isinstance(items, dict):
+        return [item for item in items.values() if isinstance(item, dict)]
+    rows = data.get("rows")
+    if isinstance(rows, list):
+        return [item for item in rows if isinstance(item, dict)]
+    return []
+
+
+def _first_present(item: dict[str, Any], keys: tuple[str, ...]) -> Any:
+    for key in keys:
+        if item.get(key) is not None:
+            return item[key]
+    return None
+
+
+def _signed_number(value: Any, *, suffix: str = "") -> str:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return f"{value}{suffix}"
+    sign = "+" if number > 0 else ""
+    rendered = f"{number:g}"
+    return f"{sign}{rendered}{suffix}"
 
 
 def _clip(text: str) -> str:

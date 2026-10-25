@@ -100,7 +100,7 @@ class MybotApiTests(unittest.TestCase):
             sent = self.client.post(
                 f"/api/mybots/{bot_id}/messages",
                 headers=self.alice,
-                json={"text": "今天有公告吗", "bot_id": other_id},
+                json={"text": "帮我写一份深度研报", "bot_id": other_id},
             )
         self.assertEqual(sent.status_code, 202, sent.text)
         self.assertEqual(sent.json()["bot_id"], bot_id)
@@ -195,6 +195,38 @@ class MybotApiTests(unittest.TestCase):
             ).fetchone()
         self.assertEqual(row["status"], "succeeded")
         self.assertIn("持仓", row["answer"])
+
+    def test_unclassified_everyday_stays_local(self):
+        created = self.client.post(
+            "/api/mybots",
+            headers=self.alice,
+            json={"name": "闲聊", "persona": "短答"},
+        )
+        self.assertEqual(created.status_code, 201, created.text)
+        bot_id = created.json()["id"]
+        expert = AsyncMock(side_effect=AssertionError("should stay local"))
+        light = AsyncMock(return_value=AgentResult(answer="嗯，还是先看自选。"))
+        with (
+            patch("app.mybot.create_expert_call", new=expert),
+            patch("app.agent_runtime.run_agent", new=light),
+            patch("app.mybot.spawn_background_task", side_effect=_run_spawn),
+        ):
+            sent = self.client.post(
+                f"/api/mybots/{bot_id}/messages",
+                headers=self.alice,
+                json={"text": "再看一眼"},
+            )
+        self.assertEqual(sent.status_code, 202, sent.text)
+        expert.assert_not_called()
+        light.assert_awaited()
+        self.assertEqual(light.await_args.kwargs["max_iter"], 2)
+        with get_conn() as conn:
+            row = conn.execute(
+                "SELECT status, answer FROM mybot_run WHERE id = ?",
+                (sent.json()["run_id"],),
+            ).fetchone()
+        self.assertEqual(row["status"], "succeeded")
+        self.assertIn("自选", row["answer"])
 
     def test_deep_analysis_still_uses_expert_call(self):
         created = self.client.post(

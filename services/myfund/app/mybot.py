@@ -312,7 +312,8 @@ def _finish_from_expert(run_id: int, envelope: dict) -> None:
 async def execute_mybot_run(run_id: int) -> None:
     """执行已落库的运行。bot_id 只从这一行读取。
 
-    日常意图走 L1 本地工具；深度工作仍经 L2 ``create_expert_call``，不直调 run_agent。
+    日常意图走 L1 本地工具（含未分类短问答）；明确专家活仍经 L2
+    ``create_expert_call``，不直调专家门面。
     """
     with get_conn() as conn:
         row = conn.execute(

@@ -283,7 +283,7 @@ class ExpertCallApiTests(unittest.TestCase):
             sent = self.client.post(
                 f"/api/mybots/{bot_id}/messages",
                 headers=self.alice,
-                json={"text": "今天有公告吗"},
+                json={"text": "帮我写一份深度研报"},
             )
         self.assertEqual(sent.status_code, 202, sent.text)
         agent.assert_not_called()
@@ -294,6 +294,34 @@ class ExpertCallApiTests(unittest.TestCase):
             ).fetchone()
         self.assertEqual(row["status"], "failed")
         self.assertIn("expert_not_mounted", row["error"])
+
+    def test_unmounted_everyday_stays_local(self):
+        bot_id = _create_bot(
+            self.client, self.alice, "未挂载闲聊", expert_mounted=False
+        )
+        expert = AsyncMock(side_effect=AssertionError("should stay local"))
+        light = AsyncMock(return_value=AgentResult(answer="先看自选就行。"))
+        with (
+            patch("app.mybot.create_expert_call", new=expert),
+            patch("app.agent_runtime.run_agent", new=light),
+            patch("app.mybot.spawn_background_task", side_effect=_run_spawn),
+        ):
+            sent = self.client.post(
+                f"/api/mybots/{bot_id}/messages",
+                headers=self.alice,
+                json={"text": "再看一眼"},
+            )
+        self.assertEqual(sent.status_code, 202, sent.text)
+        expert.assert_not_called()
+        light.assert_awaited()
+        with get_conn() as conn:
+            row = conn.execute(
+                "SELECT status, answer, error FROM mybot_run WHERE id = ?",
+                (sent.json()["run_id"],),
+            ).fetchone()
+        self.assertEqual(row["status"], "succeeded")
+        self.assertIn("自选", row["answer"])
+        self.assertFalse(row["error"])
 
     def test_mybot_path_uses_expert_gate_and_identity(self):
         bot_id = _create_bot(self.client, self.alice, "L1接线")
@@ -409,7 +437,7 @@ class ExpertCallApiTests(unittest.TestCase):
                 sent = self.client.post(
                     f"/api/mybots/{bot_id}/messages",
                     headers=self.alice,
-                    json={"text": "再看一眼"},
+                    json={"text": "帮我写一份深度研报"},
                 )
             self.assertEqual(sent.status_code, 202, sent.text)
             agent.assert_not_called()
@@ -420,6 +448,35 @@ class ExpertCallApiTests(unittest.TestCase):
                 ).fetchone()
             self.assertEqual(row["status"], "failed")
             self.assertIn("insufficient_points", row["error"])
+        finally:
+            set_points_balance(self.alice_id, 10_000)
+
+    def test_unclassified_local_skips_expert_points_gate(self):
+        bot_id = _create_bot(self.client, self.alice, "日常零点")
+        set_points_balance(self.alice_id, 0)
+        expert = AsyncMock(side_effect=AssertionError("should stay local"))
+        light = AsyncMock(return_value=AgentResult(answer="先看自选。"))
+        try:
+            with (
+                patch("app.mybot.create_expert_call", new=expert),
+                patch("app.agent_runtime.run_agent", new=light),
+                patch("app.mybot.spawn_background_task", side_effect=_run_spawn),
+            ):
+                sent = self.client.post(
+                    f"/api/mybots/{bot_id}/messages",
+                    headers=self.alice,
+                    json={"text": "再看一眼"},
+                )
+            self.assertEqual(sent.status_code, 202, sent.text)
+            expert.assert_not_called()
+            with get_conn() as conn:
+                row = conn.execute(
+                    "SELECT status, answer, error FROM mybot_run WHERE id = ?",
+                    (sent.json()["run_id"],),
+                ).fetchone()
+            self.assertEqual(row["status"], "succeeded")
+            self.assertIn("自选", row["answer"])
+            self.assertFalse(row["error"])
         finally:
             set_points_balance(self.alice_id, 10_000)
 
