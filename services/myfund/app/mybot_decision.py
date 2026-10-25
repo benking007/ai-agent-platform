@@ -13,7 +13,9 @@ P2a：决策审计写入时并行 embedding shadow（见 ``mybot_embed``），�
 ``answers_json.embed_shadow`` 双写建议，不改 live dest。
 P2b：灰区再挂 LLM DecisionBackend（见 ``mybot_llm_decision``），只往
 ``answers_json.llm_shadow`` 写建议；live dest 仍由 KeywordStub /
-``classify_mybot_intent`` 决定。P2c 校准切流不在本模块。
+``classify_mybot_intent`` 决定。
+P2c：独立开关 ``MYBOT_DECISION_CUTOVER``（默认 off）才允许 embed / LLM
+在门控下改 live dest；见 ``mybot_cutover``。未设时不改现网。
 """
 from __future__ import annotations
 
@@ -124,6 +126,7 @@ class RoutedLive:
     fallback: bool = False
     reason: str = ""
     tip: str = ""
+    source: str = ""
 
 
 class DecisionBackend(Protocol):
@@ -399,35 +402,72 @@ def _persist_decision_audit(
     bot_name: str = "",
     bot_id: int | None = None,
     user_id: int | None = None,
-) -> int | None:
-    """写审计前并入 P2a embed_shadow 与 P2b llm_shadow。影子失败不得挡 persist。"""
+    prior: RoutedLive | None = None,
+) -> tuple[int | None, RoutedLive]:
+    """写审计前并入 P2a/P2b 影子与 P2c cutover。影子 / 切流失败不得挡 persist。
+
+    embed / llm 的 ``agree_live`` 对照 **keyword dest**（切流前基线），
+    最终 live 以返回的 ``RoutedLive`` 为准。``CUTOVER=off`` 不改 dest。
+    """
+    from .mybot_cutover import attach_decision_cutover
     from .mybot_embed import attach_embed_shadow
     from .mybot_llm_decision import attach_llm_shadow
 
+    keyword_dest = keyword_destination or live_destination
     payload = attach_embed_shadow(
-        answers, text, live_destination=live_destination
+        answers, text, live_destination=keyword_dest
     )
     payload = attach_llm_shadow(
         payload,
         text,
-        live_destination=live_destination,
-        keyword_destination=keyword_destination or live_destination,
+        live_destination=keyword_dest,
+        keyword_destination=keyword_dest,
         persona=persona,
         bot_name=bot_name,
         bot_id=bot_id,
         user_id=user_id,
         run_id=run_id,
     )
-    return persist_route_decision(
+    payload, cutover = attach_decision_cutover(
+        payload,
+        keyword_destination=keyword_dest,
+        current_destination=live_destination,
+        corrected=corrected,
+    )
+    if cutover.mode == "on" and not corrected:
+        chosen = RoutedLive(
+            destination=cutover.destination,
+            fallback=bool(cutover.fallback),
+            reason=cutover.reason,
+            tip=prior.tip if prior else "",
+            source=cutover.source,
+        )
+    else:
+        chosen = prior or RoutedLive(
+            destination=live_destination,
+            fallback=fallback,
+            reason="corrected" if corrected else (cutover.reason or "keyword"),
+            source=cutover.source if cutover.mode == "shadow" else "",
+        )
+        if cutover.mode == "shadow":
+            chosen = RoutedLive(
+                destination=chosen.destination,
+                fallback=chosen.fallback,
+                reason=chosen.reason,
+                tip=chosen.tip,
+                source="keyword",
+            )
+    row_id = persist_route_decision(
         run_id=run_id,
         bank_version=bank_version,
         answers=payload,
         confidence=confidence,
         shadow_destination=shadow_destination,
-        live_destination=live_destination,
-        fallback=fallback,
+        live_destination=chosen.destination,
+        fallback=chosen.fallback,
         corrected=corrected,
     )
+    return row_id, chosen
 
 
 def persist_route_decision(
@@ -513,8 +553,14 @@ def maybe_record_shadow_decision(
     ``shadow``：关键词 dest 不变，写审计。决策失败不改 dest、不写审计。
     ``on``：高置信跟轻决策；中置信留 Bot；低置信 / clarify / 超时回退关键词。
     当轮纠偏（``corrected=True``）覆盖 Jev/关键词，live 保持调用方传入的 gold dest。
+
+    P2c ``MYBOT_DECISION_CUTOVER``：默认 off，不改上述 dest。``on`` 时在
+    审计写入前按 embed → LLM → keyword 级联覆盖 live（纠偏除外）。
     """
+    from .mybot_cutover import decision_cutover_mode
+
     mode = decision_routing_mode()
+    cutover_mode = decision_cutover_mode()
     keyword_dest = live_destination
     audit_ctx = {
         "keyword_destination": keyword_dest,
@@ -523,31 +569,55 @@ def maybe_record_shadow_decision(
         "bot_id": bot_id,
         "user_id": user_id,
     }
-    if mode == "off" and not corrected:
+    if mode == "off" and not corrected and cutover_mode == "off":
         return RoutedLive(destination=keyword_dest, reason="off")
     try:
-        if mode == "off" and corrected:
+        if mode == "off" and (corrected or cutover_mode != "off"):
             shadow = str(gold_route or live_destination)
             answers = dict(extra_answers or {})
-            _persist_decision_audit(
+            prior = RoutedLive(
+                destination=keyword_dest,
+                reason="corrected" if corrected else "off",
+            )
+            _row_id, chosen = _persist_decision_audit(
                 run_id=run_id,
                 bank_version=BANK_VERSION,
-                answers=answers or {"correction": True},
+                answers=answers or ({"correction": True} if corrected else {}),
                 confidence=1.0,
                 shadow_destination=shadow,
                 live_destination=live_destination,
                 fallback=False,
-                corrected=True,
+                corrected=corrected,
                 text=text,
+                prior=prior,
                 **audit_ctx,
             )
-            return RoutedLive(destination=keyword_dest, reason="corrected")
+            return chosen
         bank = load_online_question_bank()
         if bank is None:
             logger.error(
                 "online question bank unavailable; using keyword dest run_id=%s",
                 run_id,
             )
+            if cutover_mode != "off" and not corrected:
+                _row_id, chosen = _persist_decision_audit(
+                    run_id=run_id,
+                    bank_version=BANK_VERSION,
+                    answers={"error": "bank_missing"},
+                    confidence=0.0,
+                    shadow_destination="unavailable",
+                    live_destination=keyword_dest,
+                    fallback=True,
+                    corrected=False,
+                    text=text,
+                    prior=RoutedLive(
+                        destination=keyword_dest,
+                        fallback=True,
+                        reason="bank_missing",
+                    ),
+                    **audit_ctx,
+                )
+                return chosen
             return RoutedLive(
                 destination=keyword_dest, fallback=True, reason="bank_missing"
             )
@@ -563,9 +633,9 @@ def maybe_record_shadow_decision(
         try:
             result = _decide_or_timeout(engine, state, bank["questions"])
         except (TimeoutError, FuturesTimeoutError):
-            if mode != "on" or corrected:
+            if (mode != "on" and cutover_mode == "off") or corrected:
                 return RoutedLive(destination=keyword_dest, reason=mode)
-            _persist_decision_audit(
+            _row_id, chosen = _persist_decision_audit(
                 run_id=run_id,
                 bank_version=str(bank.get("version") or BANK_VERSION),
                 answers={"error": "timeout"},
@@ -575,11 +645,12 @@ def maybe_record_shadow_decision(
                 fallback=True,
                 corrected=False,
                 text=text,
+                prior=RoutedLive(
+                    destination=keyword_dest, fallback=True, reason="timeout"
+                ),
                 **audit_ctx,
             )
-            return RoutedLive(
-                destination=keyword_dest, fallback=True, reason="timeout"
-            )
+            return chosen
         if corrected:
             chosen = RoutedLive(destination=keyword_dest, reason="corrected")
         elif mode == "on":
@@ -595,7 +666,7 @@ def maybe_record_shadow_decision(
                 "tip": chosen.tip,
                 "confidence": result.confidence,
             }
-        _persist_decision_audit(
+        _row_id, chosen = _persist_decision_audit(
             run_id=run_id,
             bank_version=str(bank.get("version") or BANK_VERSION),
             answers=answers,
@@ -605,14 +676,15 @@ def maybe_record_shadow_decision(
             fallback=bool(chosen.fallback or result.fallback),
             corrected=corrected,
             text=text,
+            prior=chosen,
             **audit_ctx,
         )
         return chosen
     except Exception:  # noqa: BLE001 - 决策失败不得挡用户应答
         logger.exception("mybot decision routing failed run_id=%s mode=%s", run_id, mode)
-        if mode == "on" and not corrected:
+        if (mode == "on" or cutover_mode == "on") and not corrected:
             try:
-                _persist_decision_audit(
+                _row_id, chosen = _persist_decision_audit(
                     run_id=run_id,
                     bank_version=BANK_VERSION,
                     answers={"error": "unavailable"},
@@ -622,8 +694,14 @@ def maybe_record_shadow_decision(
                     fallback=True,
                     corrected=False,
                     text=text,
+                    prior=RoutedLive(
+                        destination=keyword_dest,
+                        fallback=True,
+                        reason="unavailable",
+                    ),
                     **audit_ctx,
                 )
+                return chosen
             except Exception:  # noqa: BLE001 - 回退审计失败仍返回关键词 dest
                 logger.exception("fallback audit failed run_id=%s", run_id)
         return RoutedLive(

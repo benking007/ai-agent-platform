@@ -433,6 +433,10 @@ MYBOT_LOCAL_ROUTING = _env_bool("MYFUND_MYBOT_LOCAL_ROUTING", True)
 # MYBOT_LLM_SHADOW_TIMEOUT_SEC=6
 # MYBOT_LLM_SKIP_MIN_SCORE=0.72
 # MYBOT_LLM_SKIP_MIN_INDEX=32
+# P2c 校准切流（默认 off：live 仍 keyword / 既有 ROUTING 门控。Tokyo 勿默默打开。）
+# 建议：先把 MYBOT_LLM_SHADOW_TIMEOUT_SEC 调到 5–8 并抽查 shadow 周报，再显式 CUTOVER=on。
+# MYBOT_DECISION_CUTOVER=off
+# MYBOT_CUTOVER_LLM_MIN_CONF=0.75
 
 # SearXNG 聚合搜索（web_search 主路径；失败回退 DuckDuckGo lite）
 SEARXNG_URL = os.getenv("SEARXNG_URL", "http://127.0.0.1:18080").rstrip("/")
