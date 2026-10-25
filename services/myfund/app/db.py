@@ -860,6 +860,15 @@ def init_db() -> None:
                     exc_info=True,
                 )
             try:
+                from .mybot_decision import ensure_route_decision_schema
+
+                ensure_route_decision_schema(conn)
+            except Exception:
+                logger.warning(
+                    "mybot_route_decision schema unavailable; shadow audit is skipped",
+                    exc_info=True,
+                )
+            try:
                 from .points import ensure_user_point_reserved_column
 
                 ensure_user_point_reserved_column(conn)
@@ -919,6 +928,15 @@ def init_db() -> None:
         except Exception:
             logger.warning(
                 "expert_call schema unavailable; POST /api/v1/expert/calls will fail closed",
+                exc_info=True,
+            )
+        try:
+            from .mybot_decision import ensure_route_decision_schema
+
+            ensure_route_decision_schema(conn)
+        except Exception:
+            logger.warning(
+                "mybot_route_decision schema unavailable; shadow audit is skipped",
                 exc_info=True,
             )
         try:
