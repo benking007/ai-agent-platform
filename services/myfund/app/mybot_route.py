@@ -1,0 +1,240 @@
+# -*- coding: utf-8 -*-
+"""mybot L1 分流：日常留在 Bot，深度工作才升级 ExpertCall。
+
+分类是纯函数，不调工具、不碰计费。执行在 ``mybot_local`` / ``create_expert_call``。
+``MYFUND_MYBOT_LOCAL_ROUTING=0`` 关闭分流，回退到每条消息都走专家。
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from typing import Literal
+
+from . import config
+
+Destination = Literal["local", "expert"]
+Market = Literal["a", "hk", "us", "index"]
+
+_LONG_TEXT_CHARS = 240
+
+# A / 港股显式代码；美股只认 us 前缀或独立大写 ticker（避免误伤中文）。
+_A_CODE_RE = re.compile(
+    r"(?<![0-9A-Za-z])((?:sz|sh|bj)?\d{6}(?:\.(?:SH|SZ|BJ))?)(?![0-9A-Za-z])",
+    re.IGNORECASE,
+)
+_HK_CODE_RE = re.compile(
+    r"(?<![0-9A-Za-z])((?:hk)?\d{5}(?:\.HK)?)(?![0-9A-Za-z])",
+    re.IGNORECASE,
+)
+_US_PREFIX_RE = re.compile(r"(?<![0-9A-Za-z])us([A-Z]{1,5})(?![0-9A-Za-z])", re.I)
+_US_TICKER_RE = re.compile(r"(?<![0-9A-Za-z\u4e00-\u9fff])([A-Z]{2,5})(?![0-9A-Za-z])")
+_US_TICKER_STOP = frozenset(
+    {
+        "HTTP",
+        "HTTPS",
+        "JSON",
+        "PE",
+        "PB",
+        "ROE",
+        "ETF",
+        "USD",
+        "CNY",
+        "HKD",
+        "CEO",
+        "IPO",
+        "NAV",
+        "AI",
+    }
+)
+
+_EXPERT_EXPLICIT = (
+    "专家",
+    "叫专家",
+    "请专家",
+    "expertcall",
+    "expert call",
+    "深度分析",
+    "深入研究",
+    "全面分析",
+    "详细分析",
+    "写一份",
+    "出一份",
+    "研报",
+    "投资报告",
+    "尽调",
+)
+_EXPERT_DEEP = (
+    "复盘",
+    "筛选",
+    "扫描全市场",
+    "多因子",
+    "基本面",
+    "策略",
+    "值不值得",
+    "值得买",
+    "怎么看",
+    "怎么走",
+    "后市",
+    "机会",
+    "风险",
+    "对比",
+    "为什么跌",
+    "为什么涨",
+    "技术分析",
+    "公告",
+    "新闻",
+    "盯盘",
+    "stock_pick",
+    "review",
+)
+# 「自选股」含「选股」，不能当选股技能。
+_EXPERT_ANALYZE = re.compile(r"(?<![日kK])分析|(?<!自)选股")
+
+_HOLDINGS = (
+    "持仓",
+    "仓位",
+    "我的持仓",
+    "我的仓位",
+    "看仓位",
+    "持仓怎么样",
+    "我的股票",
+    "我的基金",
+    "my holdings",
+)
+_WATCHLIST = ("自选", "关注列表", "自选股", "我的自选", "watchlist")
+_QUOTE = (
+    "行情",
+    "现价",
+    "多少钱",
+    "报价",
+    "涨跌",
+    "盘口",
+    "股价",
+    "最新价",
+    "现价多少",
+    "查个价",
+    "查一下价",
+)
+_KLINE = ("日线", "日k", "日K", "k线", "K线", "kline")
+_DAILY_BASIC = ("估值", "市盈率", "市净率", "换手", "总市值", "流通市值", " pe", " pb", "pe ", "pb ")
+_INDEX = ("大盘", "上证", "深成", "创业板指", "指数行情")
+_IDENTITY = (
+    "你好",
+    "您好",
+    "hello",
+    "hi",
+    "你是谁",
+    "你能做什么",
+    "你会什么",
+    "帮助",
+    "help",
+    "能做什么",
+)
+
+
+@dataclass(frozen=True)
+class RouteDecision:
+    destination: Destination
+    intent: str
+    reason: str
+    symbols: tuple[str, ...] = ()
+    market: Market | None = None
+
+
+def local_routing_enabled() -> bool:
+    """运行时读环境，便于测试覆盖；默认开。"""
+    return config._env_bool("MYFUND_MYBOT_LOCAL_ROUTING", True)
+
+
+def extract_symbols(text: str) -> tuple[tuple[str, ...], Market | None]:
+    raw = text or ""
+    a_hits = [_norm_a(m.group(1)) for m in _A_CODE_RE.finditer(raw)]
+    a_hits = [x for x in a_hits if x]
+    if a_hits:
+        return tuple(dict.fromkeys(a_hits)), "a"
+    hk_hits = [_norm_hk(m.group(1)) for m in _HK_CODE_RE.finditer(raw)]
+    hk_hits = [x for x in hk_hits if x]
+    if hk_hits:
+        return tuple(dict.fromkeys(hk_hits)), "hk"
+    us_pref = [m.group(1).upper() for m in _US_PREFIX_RE.finditer(raw)]
+    if us_pref:
+        return tuple(dict.fromkeys(us_pref)), "us"
+    us_hits = [
+        m.group(1)
+        for m in _US_TICKER_RE.finditer(raw)
+        if m.group(1) not in _US_TICKER_STOP
+    ]
+    if us_hits:
+        return tuple(dict.fromkeys(us_hits)), "us"
+    return (), None
+
+
+def classify_mybot_intent(text: str) -> RouteDecision:
+    """日常工具面 → local；深度/多步/长文/未识别 → expert。"""
+    message = (text or "").strip()
+    lowered = message.lower()
+    symbols, market = extract_symbols(message)
+
+    if len(message) > _LONG_TEXT_CHARS:
+        return RouteDecision("expert", "expert", "long_text", symbols, market)
+
+    if _contains_any(lowered, _EXPERT_EXPLICIT):
+        return RouteDecision("expert", "expert", "explicit_expert", symbols, market)
+
+    if _contains_any(lowered, _EXPERT_DEEP) or _EXPERT_ANALYZE.search(message):
+        return RouteDecision("expert", "expert", "deep_work", symbols, market)
+
+    if _is_identity(message, lowered):
+        return RouteDecision("local", "identity", "identity", (), None)
+
+    if _contains_any(lowered, _HOLDINGS):
+        return RouteDecision("local", "holdings", "holdings", symbols, market)
+
+    if _contains_any(lowered, _WATCHLIST):
+        return RouteDecision("local", "watchlist", "watchlist", symbols, market)
+
+    if _contains_any(lowered, _KLINE):
+        if market == "us":
+            return RouteDecision("expert", "expert", "kline_us_unsupported", symbols, market)
+        return RouteDecision("local", "kline", "kline", symbols, market or "a")
+
+    if _contains_any(lowered, _DAILY_BASIC):
+        if market in {"hk", "us"}:
+            return RouteDecision(
+                "expert", "expert", "daily_basic_market_unsupported", symbols, market
+            )
+        return RouteDecision("local", "daily_basic", "daily_basic", symbols, market or "a")
+
+    if _contains_any(lowered, _QUOTE) or _contains_any(lowered, _INDEX):
+        resolved_market = market
+        if resolved_market is None and _contains_any(lowered, _INDEX):
+            resolved_market = "index"
+        return RouteDecision("local", "quote", "quote", symbols, resolved_market)
+
+    if symbols:
+        return RouteDecision("local", "quote", "bare_symbol", symbols, market)
+
+    return RouteDecision("expert", "expert", "unclassified", symbols, market)
+
+
+def _is_identity(message: str, lowered: str) -> bool:
+    compact = re.sub(r"[\s！!。.?？,~，、]+", "", lowered)
+    if compact in {"你好", "您好", "hello", "hi", "help", "帮助"}:
+        return True
+    return _contains_any(lowered, _IDENTITY) and len(message) <= 24
+
+
+def _contains_any(text: str, needles: tuple[str, ...]) -> bool:
+    return any(needle and needle in text for needle in needles)
+
+
+def _norm_a(raw: str) -> str:
+    digits = re.sub(r"(?i)[^0-9]", "", raw)
+    return digits if len(digits) == 6 else ""
+
+
+def _norm_hk(raw: str) -> str:
+    digits = re.sub(r"(?i)[^0-9]", "", raw)
+    if not digits:
+        return ""
+    return digits.zfill(5)

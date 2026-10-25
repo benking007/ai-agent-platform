@@ -14,6 +14,8 @@ from .auth import get_current_user
 from .background_tasks import spawn_background_task
 from .db import get_conn, table_columns
 from .expert import ExpertCallError, create_expert_call
+from .mybot_local import execute_local_turn
+from .mybot_route import classify_mybot_intent, local_routing_enabled
 
 logger = logging.getLogger(__name__)
 
@@ -164,7 +166,8 @@ async def post_message(
         bot = _own_bot(conn, uid, bot_id)
         if not _row_bool(bot, "enabled", True):
             raise HTTPException(status_code=409, detail="bot 已停用")
-        if not _row_bool(bot, "expert_mounted", True):
+        # 本地分流开启时，未挂载专家仍可走行情/持仓等日常路径。
+        if not _row_bool(bot, "expert_mounted", True) and not local_routing_enabled():
             raise HTTPException(status_code=409, detail="未开通专家")
         cur = conn.execute(
             "INSERT INTO mybot_run (user_id, bot_id, status, user_message) "
@@ -201,11 +204,14 @@ def _finish_from_expert(run_id: int, envelope: dict) -> None:
 
 
 async def execute_mybot_run(run_id: int) -> None:
-    """执行已落库的运行。bot_id 只从这一行读取。经 L2 专家门面，不直调 run_agent。"""
+    """执行已落库的运行。bot_id 只从这一行读取。
+
+    日常意图走 L1 本地工具；深度工作仍经 L2 ``create_expert_call``，不直调 run_agent。
+    """
     with get_conn() as conn:
         row = conn.execute(
             "SELECT r.id, r.user_id, r.bot_id, r.user_message, r.status, "
-            "b.persona, b.enabled "
+            "b.persona, b.enabled, b.name "
             "FROM mybot_run r JOIN mybot b ON b.id = r.bot_id AND b.user_id = r.user_id "
             "WHERE r.id = ?",
             (int(run_id),),
@@ -214,13 +220,39 @@ async def execute_mybot_run(run_id: int) -> None:
         return
     bot_id = int(row["bot_id"])
     user_id = int(row["user_id"])
+    text = str(row["user_message"] or "")
+    if local_routing_enabled():
+        decision = classify_mybot_intent(text)
+        logger.info(
+            "mybot route run_id=%s dest=%s intent=%s reason=%s",
+            run_id,
+            decision.destination,
+            decision.intent,
+            decision.reason,
+        )
+        if decision.destination == "local":
+            try:
+                answer = await execute_local_turn(
+                    decision,
+                    user_id=user_id,
+                    bot_id=bot_id,
+                    text=text,
+                    persona=(row["persona"] or "").strip(),
+                    bot_name=(row["name"] or "").strip(),
+                )
+            except Exception as exc:  # noqa: BLE001 - 运行失败要落成终态
+                logger.exception("mybot local run failed run_id=%s", run_id)
+                _finish_run(run_id, status="failed", error=str(exc))
+                return
+            _finish_run(run_id, status="succeeded", answer=answer)
+            return
     try:
         result = await create_expert_call(
             user_id=user_id,
             bot_id=bot_id,
             idempotency_key=f"mybot:{bot_id}:{int(run_id)}",
             input_kind="text",
-            input_text=str(row["user_message"]),
+            input_text=text,
             session_id=f"mybot:{bot_id}:{int(run_id)}",
             persona=(row["persona"] or "").strip() or None,
             system_extra=(

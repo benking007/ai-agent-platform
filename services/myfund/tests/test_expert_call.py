@@ -222,9 +222,15 @@ class ExpertCallApiTests(unittest.TestCase):
                 headers=self.alice,
                 json={"text": "今天有公告吗"},
             )
-        self.assertEqual(sent.status_code, 409, sent.text)
-        self.assertIn("专家", sent.json()["detail"])
+        self.assertEqual(sent.status_code, 202, sent.text)
         agent.assert_not_called()
+        with get_conn() as conn:
+            row = conn.execute(
+                "SELECT status, error FROM mybot_run WHERE id = ?",
+                (sent.json()["run_id"],),
+            ).fetchone()
+        self.assertEqual(row["status"], "failed")
+        self.assertIn("expert_not_mounted", row["error"])
 
     def test_mybot_path_uses_expert_gate_and_identity(self):
         bot_id = _create_bot(self.client, self.alice, "L1接线")
@@ -243,7 +249,7 @@ class ExpertCallApiTests(unittest.TestCase):
             sent = self.client.post(
                 f"/api/mybots/{bot_id}/messages",
                 headers=self.alice,
-                json={"text": "看仓位"},
+                json={"text": "深度分析一下茅台基本面并写一份研报"},
             )
         self.assertEqual(sent.status_code, 202, sent.text)
         self.assertTrue(gate.called)
@@ -257,6 +263,76 @@ class ExpertCallApiTests(unittest.TestCase):
             ).fetchone()
         self.assertEqual(row["status"], "succeeded")
         self.assertIn("专家", row["answer"])
+
+    def test_mybot_quote_skips_expert_gate(self):
+        bot_id = _create_bot(self.client, self.alice, "本地行情")
+        agent = AsyncMock(return_value=AgentResult(answer="不该跑"))
+        gate = Mock(wraps=ensure_points_for_run)
+        tool = AsyncMock(return_value='{"ok":true,"last":10}')
+        with (
+            patch("app.expert.run_agent", new=agent),
+            patch("app.expert.ensure_points_for_run", new=gate),
+            patch("app.mybot_local.invoke_tool", new=tool),
+            patch("app.mybot.spawn_background_task", side_effect=_run_spawn),
+        ):
+            sent = self.client.post(
+                f"/api/mybots/{bot_id}/messages",
+                headers=self.alice,
+                json={"text": "600519 现在多少钱"},
+            )
+        self.assertEqual(sent.status_code, 202, sent.text)
+        agent.assert_not_called()
+        gate.assert_not_called()
+        tool.assert_awaited()
+        with get_conn() as conn:
+            row = conn.execute(
+                "SELECT status, answer FROM mybot_run WHERE id = ?",
+                (sent.json()["run_id"],),
+            ).fetchone()
+        self.assertEqual(row["status"], "succeeded")
+        self.assertIn("行情", row["answer"])
+
+    def test_unmounted_quote_stays_local(self):
+        bot_id = _create_bot(
+            self.client, self.alice, "未挂载行情", expert_mounted=False
+        )
+        agent = AsyncMock(return_value=AgentResult(answer="不该跑"))
+        tool = AsyncMock(return_value='{"ok":true,"last":10}')
+        with (
+            patch("app.expert.run_agent", new=agent),
+            patch("app.mybot_local.invoke_tool", new=tool),
+            patch("app.mybot.spawn_background_task", side_effect=_run_spawn),
+        ):
+            sent = self.client.post(
+                f"/api/mybots/{bot_id}/messages",
+                headers=self.alice,
+                json={"text": "600519 现在多少钱"},
+            )
+        self.assertEqual(sent.status_code, 202, sent.text)
+        agent.assert_not_called()
+        tool.assert_awaited()
+        with get_conn() as conn:
+            row = conn.execute(
+                "SELECT status FROM mybot_run WHERE id = ?",
+                (sent.json()["run_id"],),
+            ).fetchone()
+        self.assertEqual(row["status"], "succeeded")
+
+    def test_flag_off_unmounted_still_409(self):
+        bot_id = _create_bot(
+            self.client, self.alice, "回退未挂载", expert_mounted=False
+        )
+        with (
+            patch("app.mybot.local_routing_enabled", return_value=False),
+            patch("app.mybot.spawn_background_task", side_effect=_run_spawn),
+        ):
+            sent = self.client.post(
+                f"/api/mybots/{bot_id}/messages",
+                headers=self.alice,
+                json={"text": "600519 现在多少钱"},
+            )
+        self.assertEqual(sent.status_code, 409, sent.text)
+        self.assertIn("专家", sent.json()["detail"])
 
     def test_mybot_insufficient_points_does_not_bypass_gate(self):
         bot_id = _create_bot(self.client, self.alice, "L1欠费")
