@@ -116,7 +116,7 @@ class KeywordStubBackendTests(unittest.TestCase):
         cases = (
             ("600519 现在多少钱", "local_lookup", "no", 0, False),
             ("看仓位", "local_lookup", "no", 0, False),
-            ("你好", "local_chat", "no", 1, False),
+            ("你好", "clarify", "no", 1, True),
             ("帮我写一份茅台研报", "expert_research", "yes", 3, False),
             ("帮我做一个自动化策略", "expert_strategy", "yes", 3, False),
             ("帮我选股", "expert_factor", "yes", 2, False),

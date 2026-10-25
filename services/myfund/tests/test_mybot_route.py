@@ -14,8 +14,8 @@ from app.mybot_route import classify_mybot_intent, extract_symbols, local_routin
 class ClassifyMybotIntentTests(unittest.TestCase):
     def test_escalation_matrix_local(self):
         cases = (
-            ("你好", "identity", "identity"),
-            ("你是谁", "identity", "identity"),
+            ("你好", "chat", "unclassified"),
+            ("你是谁", "chat", "unclassified"),
             ("看仓位", "holdings", "holdings"),
             ("我的持仓怎么样", "holdings", "holdings"),
             ("持仓分析一下风险", "holdings", "holdings"),
@@ -91,21 +91,42 @@ class LocalRoutingFlagTests(unittest.TestCase):
 
 
 class ExecuteLocalTurnTests(unittest.IsolatedAsyncioTestCase):
-    async def test_identity_does_not_call_tools(self):
-        decision = classify_mybot_intent("你是谁")
-        with patch("app.mybot_local.invoke_tool", new=AsyncMock()) as tool:
-            answer = await execute_local_turn(
-                decision,
-                user_id=7,
-                bot_id=3,
-                text="你是谁",
-                persona="只看自选",
-                bot_name="盯盘",
-            )
-        tool.assert_not_called()
-        self.assertIn("盯盘", answer)
-        self.assertIn("只看自选", answer)
-        self.assertIn("专家", answer)
+    async def test_greeting_uses_light_chat_not_canned_identity(self):
+        for text in ("你好", "你是谁"):
+            with self.subTest(text=text):
+                decision = classify_mybot_intent(text)
+                self.assertEqual(decision.destination, "local")
+                self.assertEqual(decision.intent, "chat")
+                self.assertEqual(decision.reason, "unclassified")
+                tool = AsyncMock(
+                    side_effect=AssertionError("greeting should use light loop")
+                )
+                light = AsyncMock(
+                    return_value=AgentResult(answer="你好，我是盯盘，只看自选。")
+                )
+                with (
+                    patch("app.mybot_local.invoke_tool", new=tool),
+                    patch("app.agent_runtime.run_agent", new=light),
+                ):
+                    answer = await execute_local_turn(
+                        decision,
+                        user_id=7,
+                        bot_id=3,
+                        text=text,
+                        persona="只看自选",
+                        bot_name="盯盘",
+                    )
+                tool.assert_not_called()
+                light.assert_awaited_once()
+                kwargs = light.await_args.kwargs
+                self.assertEqual(kwargs["max_iter"], 2)
+                self.assertEqual(kwargs["persona"], "只看自选")
+                self.assertIn("盯盘", kwargs["system_extra"])
+                self.assertIn("只看自选", kwargs["system_extra"])
+                self.assertEqual(kwargs["context"]["surface"], "mybot_local")
+                self.assertEqual(answer, "你好，我是盯盘，只看自选。")
+                self.assertNotIn("日常查行情", answer)
+                self.assertNotIn("MyFund 专家", answer)
 
     async def test_quote_invokes_realtime_with_user_context(self):
         decision = classify_mybot_intent("600519 现在多少钱")

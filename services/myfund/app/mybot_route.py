@@ -12,9 +12,8 @@
 | 点名专家 / 研报 / 尽调 / 深度分析 | expert | explicit_expert |
 | 复盘、选股、因子、自动化/策略创建、盯盘提醒 | expert | deep_work |
 | 美股日线 / 港美 daily_basic（本地没接） | expert | *_unsupported |
-| 招呼 / 你是谁 | local | identity |
 | 持仓 / 自选 / 行情 / 日线 / 估值 / 裸代码 | local | 对应 intent |
-| 其余未分类日常 | local | unclassified |
+| 其余未分类日常（含问候 / 你是谁） | local | unclassified |
 """
 from __future__ import annotations
 
@@ -129,18 +128,6 @@ _QUOTE = (
 _KLINE = ("日线", "日k", "日K", "k线", "K线", "kline")
 _DAILY_BASIC = ("估值", "市盈率", "市净率", "换手", "总市值", "流通市值", " pe", " pb", "pe ", "pb ")
 _INDEX = ("大盘", "上证", "深成", "创业板指", "指数行情")
-_IDENTITY = (
-    "你好",
-    "您好",
-    "hello",
-    "hi",
-    "你是谁",
-    "你能做什么",
-    "你会什么",
-    "帮助",
-    "help",
-    "能做什么",
-)
 
 
 @dataclass(frozen=True)
@@ -199,9 +186,6 @@ def classify_mybot_intent(text: str) -> RouteDecision:
     ):
         return RouteDecision("expert", "expert", "deep_work", symbols, market)
 
-    if _is_identity(message, lowered):
-        return RouteDecision("local", "identity", "identity", (), None)
-
     if _contains_any(lowered, _HOLDINGS):
         return RouteDecision("local", "holdings", "holdings", symbols, market)
 
@@ -230,13 +214,6 @@ def classify_mybot_intent(text: str) -> RouteDecision:
         return RouteDecision("local", "quote", "bare_symbol", symbols, market)
 
     return RouteDecision("local", "chat", "unclassified", symbols, market)
-
-
-def _is_identity(message: str, lowered: str) -> bool:
-    compact = re.sub(r"[\s！!。.?？,~，、]+", "", lowered)
-    if compact in {"你好", "您好", "hello", "hi", "help", "帮助"}:
-        return True
-    return _contains_any(lowered, _IDENTITY) and len(message) <= 24
 
 
 def _contains_any(text: str, needles: tuple[str, ...]) -> bool:

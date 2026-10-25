@@ -103,8 +103,6 @@ async def execute_local_turn(
     bot_name: str = "",
 ) -> str:
     """解析标的 → 调白名单工具 → 格式化。失败也返回可读文本，不抛给专家。"""
-    if decision.intent == "identity":
-        return _format_identity(bot_name, persona)
     if decision.intent == "chat":
         return await _execute_light_chat(
             user_id=user_id,
@@ -284,16 +282,6 @@ async def _execute_light_chat(
     if answer:
         return _clip(answer)
     return _LIGHT_FALLBACK
-
-
-def _format_identity(bot_name: str, persona: str) -> str:
-    title = (bot_name or "").strip() or "Bot"
-    extra = (persona or "").strip()
-    lines = [f"我是「{title}」。日常查行情、日线、持仓和自选我直接办。"]
-    if extra:
-        lines.append(extra)
-    lines.append("深度分析、复盘、选股或长报告会请 MyFund 专家，需要时直接说。")
-    return "\n".join(lines)
 
 
 def _format_local_answer(intent: str, raw: str, *, heading: str) -> str:

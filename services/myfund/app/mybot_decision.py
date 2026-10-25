@@ -284,9 +284,7 @@ def _map_keyword(
     """keyword RouteDecision → (route, needs_expert, complexity, conf, fallback)."""
     lowered = (text or "").lower()
     if decision.destination == "local":
-        if decision.intent == "identity":
-            return "local_chat", False, 1, 0.92, False
-        # Bot-first 把未分类留在 local；影子仍记 clarify，对照 live dest。
+        # Bot-first 把未分类（含问候 / 你是谁）留在 local chat；影子仍记 clarify。
         if decision.reason == "unclassified" or decision.intent == "chat":
             return "clarify", False, 1, 0.45, True
         return "local_lookup", False, 0, 0.90, False
