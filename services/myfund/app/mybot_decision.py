@@ -43,6 +43,7 @@ CREATE TABLE IF NOT EXISTS mybot_route_decision (
     shadow_destination  TEXT NOT NULL,
     live_destination    TEXT NOT NULL,
     fallback            INTEGER NOT NULL DEFAULT 0,
+    corrected           INTEGER NOT NULL DEFAULT 0,
     created_at          TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_mybot_route_decision_run
@@ -59,6 +60,7 @@ _MYSQL_ROUTE_DECISION_DDL = (
     "shadow_destination VARCHAR(32) NOT NULL, "
     "live_destination VARCHAR(16) NOT NULL, "
     "fallback TINYINT(1) NOT NULL DEFAULT 0, "
+    "corrected TINYINT(1) NOT NULL DEFAULT 0, "
     "created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, "
     "PRIMARY KEY (id), "
     "KEY idx_mybot_route_decision_run (run_id)"
@@ -184,18 +186,35 @@ def get_decision_backend() -> DecisionBackend:
 
 
 def ensure_route_decision_schema(conn=None) -> None:
-    """幂等创建 ``mybot_route_decision``。缺表时启动/影子写入都能自愈。"""
+    """幂等创建 ``mybot_route_decision``，并补 ``corrected`` 列。"""
 
     def apply(owned) -> None:
-        if table_columns(owned, "mybot_route_decision"):
-            return
-        try:
-            if _is_mysql_conn(owned):
-                owned.execute(_MYSQL_ROUTE_DECISION_DDL)
-            else:
-                owned.executescript(_SQLITE_ROUTE_DECISION_DDL)
-        except Exception as exc:  # noqa: BLE001 - 影子缺表不得挡应答
-            logger.warning("mybot_route_decision table unavailable: %s", exc)
+        cols = table_columns(owned, "mybot_route_decision")
+        if not cols:
+            try:
+                if _is_mysql_conn(owned):
+                    owned.execute(_MYSQL_ROUTE_DECISION_DDL)
+                else:
+                    owned.executescript(_SQLITE_ROUTE_DECISION_DDL)
+            except Exception as exc:  # noqa: BLE001 - 影子缺表不得挡应答
+                logger.warning("mybot_route_decision table unavailable: %s", exc)
+            cols = table_columns(owned, "mybot_route_decision")
+        if cols and "corrected" not in cols:
+            try:
+                if _is_mysql_conn(owned):
+                    owned.execute(
+                        "ALTER TABLE mybot_route_decision "
+                        "ADD COLUMN corrected TINYINT(1) NOT NULL DEFAULT 0"
+                    )
+                else:
+                    owned.execute(
+                        "ALTER TABLE mybot_route_decision "
+                        "ADD COLUMN corrected INTEGER NOT NULL DEFAULT 0"
+                    )
+            except Exception as exc:  # noqa: BLE001 - 缺列时纠偏仍可写样例
+                logger.warning(
+                    "mybot_route_decision.corrected unavailable: %s", exc
+                )
 
     if conn is not None:
         apply(conn)
@@ -213,31 +232,51 @@ def persist_route_decision(
     shadow_destination: str,
     live_destination: str,
     fallback: bool,
+    corrected: bool = False,
 ) -> int | None:
     """写入一条分流审计。表不存在时先 ensure。"""
     payload = json.dumps(dict(answers), ensure_ascii=False)
     with get_conn() as conn:
         ensure_route_decision_schema(conn)
-        if not table_columns(conn, "mybot_route_decision"):
+        cols = table_columns(conn, "mybot_route_decision")
+        if not cols:
             logger.warning(
                 "skip mybot_route_decision persist; table missing run_id=%s", run_id
             )
             return None
-        cur = conn.execute(
-            "INSERT INTO mybot_route_decision "
-            "(run_id, bank_version, answers_json, confidence, "
-            "shadow_destination, live_destination, fallback) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (
-                int(run_id),
-                str(bank_version),
-                payload,
-                float(confidence),
-                str(shadow_destination),
-                str(live_destination),
-                1 if fallback else 0,
-            ),
-        )
+        if "corrected" in cols:
+            cur = conn.execute(
+                "INSERT INTO mybot_route_decision "
+                "(run_id, bank_version, answers_json, confidence, "
+                "shadow_destination, live_destination, fallback, corrected) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    int(run_id),
+                    str(bank_version),
+                    payload,
+                    float(confidence),
+                    str(shadow_destination),
+                    str(live_destination),
+                    1 if fallback else 0,
+                    1 if corrected else 0,
+                ),
+            )
+        else:
+            cur = conn.execute(
+                "INSERT INTO mybot_route_decision "
+                "(run_id, bank_version, answers_json, confidence, "
+                "shadow_destination, live_destination, fallback) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    int(run_id),
+                    str(bank_version),
+                    payload,
+                    float(confidence),
+                    str(shadow_destination),
+                    str(live_destination),
+                    1 if fallback else 0,
+                ),
+            )
         return int(cur.lastrowid) if cur.lastrowid else None
 
 
@@ -257,17 +296,35 @@ def maybe_record_shadow_decision(
     persona: str = "",
     bot_name: str = "",
     backend: DecisionBackend | None = None,
+    corrected: bool = False,
+    gold_route: str | None = None,
+    extra_answers: Mapping[str, Any] | None = None,
 ) -> str:
     """按开关跑 Jev。返回调用方应使用的 live destination。
 
-    ``off``：原样返回关键词 dest，不写表。
+    ``off``：原样返回关键词 dest，不写表（当轮纠偏除外：仍写审计并标 corrected）。
     ``shadow``：关键词 dest 不变，写审计。
     ``on``：live 跟 Jev；写审计。决策失败回退关键词 dest。
+    当轮纠偏（``corrected=True``）覆盖 Jev/关键词，live 保持调用方传入的 gold dest。
     """
     mode = decision_routing_mode()
-    if mode == "off":
+    if mode == "off" and not corrected:
         return live_destination
     try:
+        if mode == "off" and corrected:
+            shadow = str(gold_route or live_destination)
+            answers = dict(extra_answers or {})
+            persist_route_decision(
+                run_id=run_id,
+                bank_version=BANK_VERSION,
+                answers=answers or {"correction": True},
+                confidence=1.0,
+                shadow_destination=shadow,
+                live_destination=live_destination,
+                fallback=False,
+                corrected=True,
+            )
+            return live_destination
         bank = load_route_question_bank()
         engine = backend or get_decision_backend()
         result = engine.decide(
@@ -282,18 +339,22 @@ def maybe_record_shadow_decision(
             bank["questions"],
         )
         chosen = (
-            jev_to_live_destination(result.destination)
-            if mode == "on"
-            else live_destination
+            live_destination
+            if corrected or mode != "on"
+            else jev_to_live_destination(result.destination)
         )
+        answers = dict(result.answers)
+        if extra_answers:
+            answers.update(dict(extra_answers))
         persist_route_decision(
             run_id=run_id,
             bank_version=str(bank.get("version") or BANK_VERSION),
-            answers=result.answers,
+            answers=answers,
             confidence=result.confidence,
             shadow_destination=result.destination,
             live_destination=chosen,
             fallback=result.fallback,
+            corrected=corrected,
         )
         return chosen
     except Exception:  # noqa: BLE001 - 决策失败不得挡用户应答

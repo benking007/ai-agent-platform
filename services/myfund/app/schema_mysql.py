@@ -1205,9 +1205,31 @@ CREATE TABLE IF NOT EXISTS mybot_route_decision (
     shadow_destination  VARCHAR(32) NOT NULL,
     live_destination    VARCHAR(16) NOT NULL,
     fallback            TINYINT(1) NOT NULL DEFAULT 0,
+    corrected           TINYINT(1) NOT NULL DEFAULT 0,
     created_at          DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (id),
     KEY idx_mybot_route_decision_run (run_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS route_example (
+    id              BIGINT NOT NULL AUTO_INCREMENT,
+    text            TEXT NOT NULL,
+    gold_route      VARCHAR(32) NOT NULL,
+    source          VARCHAR(32) NOT NULL,
+    status          VARCHAR(32) NOT NULL DEFAULT 'pending_review',
+    bot_id          BIGINT NULL,
+    user_id         BIGINT NULL,
+    decision_id     BIGINT NULL,
+    created_at      DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (id),
+    KEY idx_route_example_gold (gold_route, status),
+    KEY idx_route_example_dedupe (gold_route, text(191))
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 """
-MYSQL_TABLES[0:0] = ["mybot_route_decision", "expert_call", "mybot_run", "mybot"]
+MYSQL_TABLES[0:0] = [
+    "route_example",
+    "mybot_route_decision",
+    "expert_call",
+    "mybot_run",
+    "mybot",
+]

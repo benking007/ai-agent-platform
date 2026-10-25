@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """mybot 路由题库 v1：Jev 式并行三题（choice / noul / score）。
 
-题库是数据常量，不是运行时关键词表。P0 只发布 v1；纠偏样例与 criteria
-发版属于 P1/P3。选项判据写的是「什么情况选它」，便于日后换成 AnyJev/Kev。
+题库是数据常量，不是运行时关键词表。P0 发布 v1；P1 把纠偏写入
+``route_example``，不静默改本题库或关键词表。criteria 发版属于 P3。
 """
 from __future__ import annotations
 

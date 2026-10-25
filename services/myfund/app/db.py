@@ -869,6 +869,15 @@ def init_db() -> None:
                     exc_info=True,
                 )
             try:
+                from .mybot_route_correction import ensure_route_example_schema
+
+                ensure_route_example_schema(conn)
+            except Exception:
+                logger.warning(
+                    "route_example schema unavailable; correction samples are skipped",
+                    exc_info=True,
+                )
+            try:
                 from .points import ensure_user_point_reserved_column
 
                 ensure_user_point_reserved_column(conn)
@@ -937,6 +946,15 @@ def init_db() -> None:
         except Exception:
             logger.warning(
                 "mybot_route_decision schema unavailable; shadow audit is skipped",
+                exc_info=True,
+            )
+        try:
+            from .mybot_route_correction import ensure_route_example_schema
+
+            ensure_route_example_schema(conn)
+        except Exception:
+            logger.warning(
+                "route_example schema unavailable; correction samples are skipped",
                 exc_info=True,
             )
         try:

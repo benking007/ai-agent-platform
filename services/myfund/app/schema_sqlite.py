@@ -1060,10 +1060,27 @@ CREATE TABLE IF NOT EXISTS mybot_route_decision (
     shadow_destination  TEXT NOT NULL,
     live_destination    TEXT NOT NULL,
     fallback            INTEGER NOT NULL DEFAULT 0,
+    corrected           INTEGER NOT NULL DEFAULT 0,
     created_at          TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_mybot_route_decision_run
     ON mybot_route_decision(run_id);
+
+CREATE TABLE IF NOT EXISTS route_example (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    text            TEXT NOT NULL,
+    gold_route      TEXT NOT NULL,
+    source          TEXT NOT NULL,
+    status          TEXT NOT NULL DEFAULT 'pending_review',
+    bot_id          INTEGER,
+    user_id         INTEGER,
+    decision_id     INTEGER,
+    created_at      TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_route_example_gold
+    ON route_example(gold_route, status);
+CREATE INDEX IF NOT EXISTS idx_route_example_dedupe
+    ON route_example(gold_route, text);
 """
 
 from .workflow_signal_schema import signal_ddl
