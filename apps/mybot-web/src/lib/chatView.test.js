@@ -118,6 +118,10 @@ test('chat uses an icon rail, floating glass chip/composer and enter-to-send', (
   assert.match(css, /data-shape="circle"/);
   assert.match(css, /data-shape="capsule"/);
   assert.match(css, /clip-path:\s*polygon/);
+  assert.doesNotMatch(css, /polygon\(50% 0%, 100% 50%, 50% 100%, 0% 50%\)/);
+  assert.doesNotMatch(css, /polygon\(25% 0%, 75% 0%, 100% 50%, 75% 100%, 25% 100%, 0% 50%\)/);
+  assert.match(css, /data-shape="diamond"[\s\S]*?50\.00% 6\.63%/);
+  assert.match(css, /data-shape="hexagon"[\s\S]*?98\.11% 50\.00%/);
   const busyStart = css.indexOf('@keyframes face-busy');
   const busyEnd = css.indexOf('@keyframes', busyStart + 12);
   const busyFrames = css.slice(busyStart, busyEnd);
