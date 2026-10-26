@@ -216,6 +216,13 @@ test('rail hover intro and create/edit icon picker stay in the product', () => {
   assert.match(rail, /botBlurb/);
   assert.match(rail, /onMouseEnter/);
   assert.match(rail, /onFocus/);
+  assert.match(rail, /onTouchStart/);
+  assert.match(rail, /hoverFromTouch\(event, touchLock\.current\)/);
+  assert.match(rail, /applyRailIntro\(current, \{ type: 'route' \}\)/);
+  assert.match(rail, /applyRailIntro\(current, \{ type: 'drawer', open \}\)/);
+  assert.match(rail, /applyRailIntro\(current, \{ type: 'select', id \}\)/);
+  assert.match(rail, /\[activeId\]/);
+  assert.match(css, /\.bot-rail:not\(\.open\)\s*~\s*\.bot-intro\s*\{[^}]*display:\s*none/);
   assert.match(rail, /aria-label="新 bot"/);
   assert.match(rail, /aria-label="应用"/);
   assert.match(face, /bot-face/);

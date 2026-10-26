@@ -1365,6 +1365,10 @@ input:focus, textarea:focus {
     transform: translate3d(0, 0, 0);
   }
 
+  .bot-rail:not(.open) ~ .bot-intro {
+    display: none;
+  }
+
   .rail-toggle { display: grid; }
 
   .chat-body:has(.bot-rail.open) .rail-toggle {

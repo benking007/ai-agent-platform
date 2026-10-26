@@ -1,6 +1,7 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { botBlurb } from '../lib/botIcon.js';
+import { applyRailIntro, hoverFromTouch } from '../lib/railIntro.js';
 import BotFace from './BotFace.jsx';
 
 function GridIcon() {
@@ -32,22 +33,52 @@ export default function BotRail({
   onClose,
   onLogout,
 }) {
-  const [intro, setIntro] = useState(null);
+  const [introState, setIntroState] = useState({ intro: null, suppressId: null });
   const [accountOpen, setAccountOpen] = useState(false);
+  const touchLock = useRef(false);
+  const touchTimer = useRef(0);
+  const intro = introState.intro;
   const introBot = bots.find((item) => String(item.id) === String(intro?.id));
 
+  useEffect(() => {
+    setIntroState((current) => applyRailIntro(current, { type: 'route' }));
+  }, [activeId]);
+
+  useEffect(() => {
+    setIntroState((current) => applyRailIntro(current, { type: 'drawer', open }));
+  }, [open]);
+
+  useEffect(() => () => window.clearTimeout(touchTimer.current), []);
+
   function showIntro(id, event) {
-    const rect = event.currentTarget.getBoundingClientRect();
-    setIntro({
-      id,
-      top: rect.top + rect.height / 2,
-      left: rect.right + 12,
-    });
-    setAccountOpen(false);
+    const touch = hoverFromTouch(event, touchLock.current);
+    let top;
+    let left;
+    if (!touch) {
+      const rect = event.currentTarget.getBoundingClientRect();
+      top = rect.top + rect.height / 2;
+      left = rect.right + 12;
+    }
+    setIntroState((current) => applyRailIntro(current, { type: 'show', id, top, left, touch }));
+    if (!touch) setAccountOpen(false);
   }
 
   function hideIntro(id) {
-    setIntro((current) => (current && String(current.id) === String(id) ? null : current));
+    setIntroState((current) => applyRailIntro(current, { type: 'hide', id }));
+  }
+
+  function markTouch() {
+    touchLock.current = true;
+    window.clearTimeout(touchTimer.current);
+    touchTimer.current = window.setTimeout(() => {
+      touchLock.current = false;
+    }, 1200);
+    setIntroState((current) => applyRailIntro(current, { type: 'touch' }));
+  }
+
+  function chooseBot(id) {
+    setIntroState((current) => applyRailIntro(current, { type: 'select', id }));
+    onClose?.();
   }
 
   return (
@@ -63,6 +94,7 @@ export default function BotRail({
                 className={`rail-item${active ? ' on' : ''}`}
                 onMouseEnter={(event) => showIntro(item.id, event)}
                 onMouseLeave={() => hideIntro(item.id)}
+                onTouchStart={markTouch}
               >
                 <Link
                   to={`/${item.id}`}
@@ -72,7 +104,7 @@ export default function BotRail({
                   aria-describedby={shown ? `bot-intro-${item.id}` : undefined}
                   onFocus={(event) => showIntro(item.id, event)}
                   onBlur={() => hideIntro(item.id)}
-                  onClick={() => onClose?.()}
+                  onClick={() => chooseBot(item.id)}
                 >
                   <BotFace
                     bot={item}
@@ -90,7 +122,7 @@ export default function BotRail({
             className={`rail-btn add${creating ? ' on' : ''}`}
             aria-label="新 bot"
             title="新 bot"
-            onClick={() => onClose?.()}
+            onClick={() => chooseBot(null)}
           >
             +
           </Link>
