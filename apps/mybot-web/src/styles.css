@@ -946,6 +946,15 @@ button { -webkit-tap-highlight-color: transparent; }
   line-height: 1.4;
 }
 
+.composer textarea::placeholder {
+  color: #98a2b3;
+  opacity: 1;
+}
+
+.composer textarea.has-suggestion {
+  min-height: 68px;
+}
+
 .send {
   width: 40px;
   height: 40px;

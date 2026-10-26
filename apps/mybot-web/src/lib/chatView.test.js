@@ -242,6 +242,21 @@ test('rail hover intro and create/edit icon picker stay in the product', () => {
   assert.match(chat, /mybotsApi\.update/);
 });
 
+test('empty composer can send a follow-up placeholder without committing it', () => {
+  assert.match(chat, /activeFollowUp\(displayItems\)/);
+  assert.match(chat, /composerPlaceholder/);
+  assert.match(chat, /composerCanSend/);
+  assert.match(chat, /composerSendText\(\{ draft, suggestion \}\)/);
+  assert.match(chat, /placeholder=\{placeholder\}/);
+  assert.match(chat, /value=\{draft\}/);
+  assert.match(chat, /disabled=\{!canSend\}/);
+  assert.match(chat, /has-suggestion/);
+  assert.equal(chat.includes('setDraft(suggestion)'), false);
+  assert.equal(chat.includes('setDraft(placeholder)'), false);
+  assert.match(css, /\.composer textarea::placeholder/);
+  assert.match(css, /\.composer textarea\.has-suggestion/);
+});
+
 test('send has an accessible label and ask stays visible after it is answered', () => {
   assert.match(chat, /aria-label="发送"/);
   assert.match(chat, /applyPendingChoice/);

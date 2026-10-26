@@ -226,19 +226,138 @@ export function allowsPageCard(run) {
   return Boolean(normalizeDelivery(run.delivery));
 }
 
+// Composer watermark for the next question the user can send.
+// First match wins:
+// 1. run.follow_up / run.suggested_follow_up — string or {text|prompt|question}
+// 2. run.cards[] with type "follow_up" or "suggested_follow_up"
+// 3. trailing JSON {"follow_up":"..."} or {"follow_up":{"text":"..."}}
+//    (stripped from the bubble, same as ask_user)
+// 4. trailing prose 「你可以追问一句：…」 — the sentence stays in the bubble;
+//    only the question after the colon becomes the placeholder.
+// (1)–(3) are the structured hook. (4) covers the current free-text habit.
+const FOLLOW_UP_CUE = '你可以追问一句';
+const FOLLOW_UP_LIMIT = 200;
+const FOLLOW_UP_CARD_TYPES = new Set(['follow_up', 'suggested_follow_up']);
+
+function cleanFollowUpQuestion(raw) {
+  let value = String(raw || '').replace(/\s+/g, ' ').trim();
+  value = value.replace(/^(?:\*\*|__)+/, '').replace(/(?:\*\*|__)+$/, '').trim();
+  value = value.replace(/^[「“"'『]+/, '').replace(/[」”"'』]+$/, '').trim();
+  value = value.replace(/^(?:\*\*|__)+/, '').replace(/(?:\*\*|__)+$/, '').trim();
+  if (!value || value.length > FOLLOW_UP_LIMIT) return '';
+  if (!/[\p{L}\p{N}]/u.test(value)) return '';
+  return value;
+}
+
+export function followUpText(payload) {
+  if (typeof payload === 'string') return cleanFollowUpQuestion(payload);
+  if (!payload || typeof payload !== 'object') return '';
+  return cleanFollowUpQuestion(payload.text || payload.prompt || payload.question || '');
+}
+
+function questionFromCueLine(line) {
+  const trimmed = String(line || '').trim();
+  const idx = trimmed.lastIndexOf(FOLLOW_UP_CUE);
+  if (idx < 0) return '';
+  const before = trimmed.slice(0, idx).replace(/(?:\*\*|__)[ \t]*$/, '');
+  if (before !== '' && !/[。！？!?][ \t]*$/.test(before)) return '';
+  const after = trimmed.slice(idx + FOLLOW_UP_CUE.length).replace(/^(?:\*\*|__)/, '');
+  const match = after.match(/^[ \t]*[:：][ \t]*(.+)$/);
+  if (!match) return '';
+  return cleanFollowUpQuestion(match[1]);
+}
+
+function lineIsCueOnly(line) {
+  const trimmed = String(line || '').trim().replace(/^(?:\*\*|__)/, '').replace(/(?:\*\*|__)$/, '').trim();
+  return /^你可以追问一句[ \t]*[:：][ \t]*$/.test(trimmed);
+}
+
+export function proseFollowUp(raw) {
+  const text = String(raw || '').trim();
+  if (!text) return '';
+  const lines = text.split('\n');
+  while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
+  if (!lines.length) return '';
+  const onLast = questionFromCueLine(lines[lines.length - 1]);
+  if (onLast) return onLast;
+  if (lines.length >= 2 && lineIsCueOnly(lines[lines.length - 2])) {
+    return cleanFollowUpQuestion(lines[lines.length - 1]);
+  }
+  return '';
+}
+
+function lastFollowUpObject(text) {
+  const follow = lastMarkedObject(text, '"follow_up"');
+  const suggested = lastMarkedObject(text, '"suggested_follow_up"');
+  if (!follow) return suggested ? { found: suggested, key: 'suggested_follow_up' } : null;
+  if (!suggested) return { found: follow, key: 'follow_up' };
+  return follow.start >= suggested.start
+    ? { found: follow, key: 'follow_up' }
+    : { found: suggested, key: 'suggested_follow_up' };
+}
+
+export function splitFollowUp(raw) {
+  const text = String(raw || '');
+  const marked = lastFollowUpObject(text);
+  if (!marked) return { text: text.trim(), followUp: proseFollowUp(text) };
+  const stripped = stripJsonBlock(text, marked.found.start, marked.found.blob);
+  const fromJson = followUpText(marked.found.parsed && marked.found.parsed[marked.key]);
+  return { text: stripped, followUp: fromJson || proseFollowUp(stripped) };
+}
+
+export function followUpFromRun(run) {
+  if (!run || typeof run !== 'object') return '';
+  const explicit = run.follow_up != null && run.follow_up !== ''
+    ? run.follow_up
+    : run.suggested_follow_up;
+  const direct = followUpText(explicit);
+  if (direct) return direct;
+  const cards = Array.isArray(run.cards) ? run.cards : [];
+  for (let i = cards.length - 1; i >= 0; i -= 1) {
+    const card = cards[i];
+    if (!card || typeof card !== 'object') continue;
+    if (!FOLLOW_UP_CARD_TYPES.has(String(card.type || ''))) continue;
+    const question = followUpText(card.text || card.prompt || card.question || '');
+    if (question) return question;
+  }
+  return '';
+}
+
+export function activeFollowUp(items) {
+  const list = Array.isArray(items) ? items : [];
+  for (let i = list.length - 1; i >= 0; i -= 1) {
+    const item = list[i];
+    if (!item || item.role === 'status' || item.role === 'delivery') continue;
+    if (item.role === 'user') return '';
+    if (item.role !== 'bot') continue;
+    const value = String(item.followUp || '').trim();
+    if (value) return value;
+  }
+  return '';
+}
+
+function withFollowUp(item, followUp) {
+  const value = String(followUp || '').trim();
+  if (!value) return item;
+  return { ...item, followUp: value };
+}
+
 export function splitStructured(raw, run = null) {
   const askSplit = splitAskUser(raw);
   const fromRun = normalizeProposal(run?.proposal, run?.proposal_id, run?.proposal_status);
   const found = lastMarkedObject(askSplit.text, '"proposal"');
   const fromText = found ? normalizeProposal(found.parsed && found.parsed.proposal) : null;
   const proposal = fromRun || fromText;
-  const text = fromText && found
+  const afterProposal = fromText && found
     ? stripJsonBlock(askSplit.text, found.start, found.blob)
     : askSplit.text;
+  const followSplit = splitFollowUp(afterProposal);
+  const followUp = followUpFromRun(run) || followSplit.followUp;
+  const text = followSplit.text;
   const local = String(run?.execution || '').toLowerCase() === 'local';
   const fromCards = local ? null : readerFromCards(run?.cards);
   const reader = fromCards || (allowsPageCard(run) ? readerFromMarkdown(text) : null);
-  return { text: reader ? '' : text, ask: askSplit.ask, proposal, reader };
+  return { text: reader ? '' : text, ask: askSplit.ask, proposal, reader, followUp };
 }
 
 export function formatScheduleLabel(proposal = {}) {
@@ -364,13 +483,14 @@ function progressNotes(run) {
 }
 
 function progressBubble(note) {
-  return {
+  const split = splitFollowUp(note.text);
+  return withFollowUp({
     role: 'bot',
-    text: note.text,
+    text: split.text,
     ask: null,
     proposal: null,
     reader: null,
-  };
+  }, split.followUp);
 }
 
 export function itemsForRun(run) {
@@ -393,13 +513,13 @@ export function itemsForRun(run) {
   const answer = String(run?.answer || '').trim();
   if (answer || (Array.isArray(run?.cards) && run.cards.length)) {
     const split = splitStructured(answer, run);
-    items.push({
+    items.push(withFollowUp({
       role: 'bot',
       text: split.text,
       ask: split.ask,
       proposal: split.proposal,
       reader: split.reader,
-    });
+    }, split.followUp));
     if (readout) items.push(progressBubble(readout));
     return withDelivery(items, delivery);
   }

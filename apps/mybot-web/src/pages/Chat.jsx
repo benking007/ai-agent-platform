@@ -8,7 +8,9 @@ import BotRail from '../components/BotRail.jsx';
 import IconPicker from '../components/IconPicker.jsx';
 import PeerThread from '../components/PeerThread.jsx';
 import { compactIcon, inkOnColor, resolveIcon } from '../lib/botIcon.js';
+import { composerCanSend, composerPlaceholder, composerSendText } from '../lib/composer.js';
 import {
+  activeFollowUp,
   applyPendingChoice,
   buildingProposalIds,
   deliveryVerb,
@@ -370,6 +372,15 @@ export default function Chat() {
   const displayItems = showPending
     ? [...items, { role: 'user', text: pendingText }, { role: 'status', text: '正在思考' }]
     : items;
+  const suggestion = activeFollowUp(displayItems);
+  const placeholder = composerPlaceholder({ botName: bot?.name, suggestion });
+  const canSend = composerCanSend({
+    draft,
+    suggestion,
+    hasBot: Boolean(bot),
+    sending,
+    enabled: Boolean(bot?.enabled),
+  });
 
   useEffect(() => {
     if (!id || !running) return undefined;
@@ -510,13 +521,13 @@ export default function Chat() {
 
   function send(event) {
     event.preventDefault();
-    sendText(draft);
+    sendText(composerSendText({ draft, suggestion }));
   }
 
   function onComposerKeyDown(event) {
     if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault();
-      sendText(draft);
+      sendText(composerSendText({ draft, suggestion }));
     }
   }
 
@@ -678,7 +689,8 @@ export default function Chat() {
                 ref={composerRef}
                 rows={1}
                 value={draft}
-                placeholder={bot ? `给${bot.name}发消息` : '发一条消息'}
+                className={suggestion && !draft ? 'has-suggestion' : undefined}
+                placeholder={placeholder}
                 onChange={(event) => {
                   setDraft(event.target.value);
                   resizeComposer(event.target);
@@ -689,8 +701,8 @@ export default function Chat() {
               />
               <button
                 type="submit"
-                className={draft.trim() ? 'send on' : 'send'}
-                disabled={!draft.trim() || !bot || sending}
+                className={canSend ? 'send on' : 'send'}
+                disabled={!canSend}
                 aria-label="发送"
                 title="发送"
               >
