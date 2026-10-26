@@ -236,17 +236,15 @@ def _load_model(backend_key: str) -> dict[str, Any]:
     key = (backend_key or "").strip()
     if not key:
         raise LLMError("backend_key 不能为空")
+    from .model_routing import model_lookup_order_sql
+
     with get_conn() as conn:
         row = conn.execute(
-            """
-            SELECT key, name, backend, provider, base_url, api_key, timeout_sec,
-                   max_tokens, temperature, top_p, seed, extra_config, thinking_level,
-                   step_reflect, enabled, is_default
-            FROM model
-            WHERE key = ? OR backend = ?
-            ORDER BY CASE WHEN key = ? THEN 0 ELSE 1 END, is_default DESC, id
-            LIMIT 1
-            """,
+            "SELECT key, name, backend, provider, base_url, api_key, timeout_sec, "
+            "max_tokens, temperature, top_p, seed, extra_config, thinking_level, "
+            "step_reflect, enabled, is_default "
+            "FROM model WHERE key = ? OR backend = ? "
+            f"{model_lookup_order_sql(conn)} LIMIT 1",
             (key, key, key),
         ).fetchone()
     if row is None:
@@ -298,12 +296,13 @@ def resolve_model_timeout_sec(backend_key: str, fallback: float = 60.0) -> float
     if not key:
         return default
     try:
+        from .model_routing import model_lookup_order_sql
+
         with get_conn() as conn:
             row = conn.execute(
                 "SELECT timeout_sec FROM model "
                 "WHERE enabled = 1 AND (`key` = ? OR backend = ?) "
-                "ORDER BY CASE WHEN `key` = ? THEN 0 ELSE 1 END, "
-                "is_default DESC, id LIMIT 1",
+                f"{model_lookup_order_sql(conn)} LIMIT 1",
                 (key, key, key),
             ).fetchone()
         if row is not None and float(row["timeout_sec"] or 0) > 0:
@@ -598,6 +597,7 @@ async def _collect_stream(
     timeout: float,
     row: Mapping[str, Any],
     on_delta: Callable[[str], Any],
+    on_reasoning_delta: Callable[[str], Any] | None = None,
 ) -> dict[str, Any]:
     """Collect an SSE completion while forwarding content deltas immediately."""
 
@@ -655,6 +655,10 @@ async def _collect_stream(
                 reasoning_text = delta.get("reasoning_content")
                 if isinstance(reasoning_text, str) and reasoning_text:
                     reasoning.append(reasoning_text)
+                    if on_reasoning_delta is not None:
+                        callback_result = on_reasoning_delta(reasoning_text)
+                        if inspect.isawaitable(callback_result):
+                            await callback_result
                 _merge_stream_tool_calls(tool_calls, delta.get("tool_calls"))
     except LLMError:
         raise
@@ -691,6 +695,7 @@ async def chat_completion(
     role: str | None = None,
     thinking: Mapping[str, Any] | None = None,
     on_delta: Callable[[str], Any] | None = None,
+    on_reasoning_delta: Callable[[str], Any] | None = None,
 ) -> dict[str, Any] | AsyncIterator[str]:
     """openai-compat chat.completions。
 
@@ -729,7 +734,9 @@ async def chat_completion(
         # empty choices chunk. Providers rejecting the option are retried by the
         # runtime through the existing non-streaming terminal path.
         body.setdefault("stream_options", {"include_usage": True})
-        return await _collect_stream(url, body, headers, timeout, row, on_delta)
+        return await _collect_stream(
+            url, body, headers, timeout, row, on_delta, on_reasoning_delta
+        )
     if stream:
         return _iter_stream(url, body, headers, timeout)
     payload = await _post_json(url, body, headers, timeout)

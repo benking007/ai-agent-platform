@@ -1,0 +1,140 @@
+/** 把 MyBot SSE 收成步骤气泡和正在生长的回答。专家回合不在这里铺 token。 */
+
+export function emptyLive(runId) {
+  return {
+    runId: runId == null ? null : Number(runId),
+    execution: '',
+    steps: [],
+    answer: '',
+    done: false,
+    status: '',
+    lastSeq: 0,
+  };
+}
+
+export function reduceStreamEvent(state, event) {
+  const base = state || emptyLive(null);
+  const seq = Number(event?.seq) || 0;
+  if (seq && base.lastSeq && seq <= base.lastSeq) return base;
+  const next = {
+    ...base,
+    steps: Array.isArray(base.steps) ? base.steps.slice() : [],
+    lastSeq: seq || base.lastSeq || 0,
+  };
+  const kind = event?.kind;
+  if (kind === 'meta') {
+    next.execution = String(event.execution || next.execution || '');
+    return next;
+  }
+  if (kind === 'answer_reset') {
+    next.answer = '';
+    return next;
+  }
+  if (kind === 'answer_delta') {
+    next.answer = `${next.answer || ''}${String(event.text || '')}`;
+    return next;
+  }
+  if (kind === 'step') {
+    if (event.step === 'plan' && Array.isArray(event.items) && event.items.length) {
+      event.items.forEach((item) => {
+        const text = String(item || '').trim();
+        if (text) next.steps.push({ step: 'plan', text, partial: false, status: '' });
+      });
+      return next;
+    }
+    const raw = String(event.text || '');
+    const text = raw.trim();
+    if (!text) return next;
+    if (event.partial && event.step === 'think' && next.steps.length) {
+      const last = next.steps[next.steps.length - 1];
+      if (last && last.step === 'think' && last.partial) {
+        next.steps[next.steps.length - 1] = { ...last, text: `${last.text}${raw}` };
+        return next;
+      }
+    }
+    next.steps.push({
+      step: String(event.step || 'think'),
+      text: event.partial ? raw : text,
+      partial: Boolean(event.partial),
+      status: String(event.status || ''),
+    });
+    return next;
+  }
+  if (kind === 'done') {
+    next.done = true;
+    next.status = String(event.status || '');
+    if (event.answer) next.answer = String(event.answer);
+    return next;
+  }
+  return next;
+}
+
+export function applyLiveOverlay(items, live, runs) {
+  if (!live || !live.runId || live.execution === 'expert') return items;
+  const run = (Array.isArray(runs) ? runs : []).find(
+    (item) => Number(item?.id) === Number(live.runId),
+  );
+  const settled = run
+    && run.status !== 'running'
+    && run.status !== 'queued'
+    && String(run.answer || run.error || '').trim();
+  if (settled) return items;
+  const list = Array.isArray(items) ? items.slice() : [];
+  if (list.length && list[list.length - 1]?.role === 'status') list.pop();
+  (live.steps || []).forEach((step) => {
+    if (!step || !String(step.text || '').trim()) return;
+    list.push({
+      role: 'step',
+      step: step.step,
+      text: String(step.text),
+      status: step.status || '',
+    });
+  });
+  if (live.answer) {
+    list.push({
+      role: 'bot',
+      text: live.answer,
+      streaming: !live.done,
+      ask: null,
+      proposal: null,
+      reader: null,
+    });
+  } else if (!live.done) {
+    list.push({ role: 'status', text: '正在思考' });
+  }
+  return list;
+}
+
+export function parseSseBlock(block) {
+  const lines = String(block || '').split(/\r?\n/);
+  let eventName = 'message';
+  const data = [];
+  let id = '';
+  for (const line of lines) {
+    if (!line || line.startsWith(':')) continue;
+    if (line.startsWith('event:')) eventName = line.slice(6).trim();
+    else if (line.startsWith('data:')) data.push(line.slice(5).replace(/^ /, ''));
+    else if (line.startsWith('id:')) id = line.slice(3).trim();
+  }
+  if (!data.length) return null;
+  try {
+    const payload = JSON.parse(data.join('\n'));
+    if (!payload || typeof payload !== 'object') return null;
+    if (payload.seq == null && id) payload.seq = Number(id);
+    if (!payload.kind) payload.kind = eventName;
+    return payload;
+  } catch {
+    return null;
+  }
+}
+
+export function consumeSseBuffer(buffer) {
+  const parts = String(buffer || '').split(/\r?\n\r?\n/);
+  const rest = parts.pop() ?? '';
+  const events = [];
+  parts.forEach((part) => {
+    const event = parseSseBlock(part);
+    if (event) events.push(event);
+  });
+  return { events, rest };
+}

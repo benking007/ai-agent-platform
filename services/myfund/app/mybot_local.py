@@ -90,6 +90,7 @@ async def execute_local_turn(
     bot_name: str = "",
     run_id: int | None = None,
     history_pack: Any | None = None,
+    on_event: Any | None = None,
 ) -> str:
     """本地去向一律 ``run_agent``。intent 不再选择 formatter。"""
     pack = _resolve_history_pack(
@@ -114,6 +115,7 @@ async def execute_local_turn(
         bot_name=bot_name,
         symbols=symbols,
         history_pack=pack,
+        on_event=on_event,
     )
 
 
@@ -184,6 +186,7 @@ async def _execute_light_chat(
     bot_name: str,
     symbols: list[str] | None = None,
     history_pack: Any | None = None,
+    on_event: Any | None = None,
 ) -> str:
     """Bot 本地：短答 invest 循环 + 工具白名单。失败留在 Bot，露出真实错误。"""
     title = (bot_name or "").strip() or "Bot"
@@ -213,12 +216,19 @@ async def _execute_light_chat(
         history_pack is not None and getattr(history_pack, "focus_hint", "")
     ):
         system_extra = f"{system_extra}\n历史与摘要里的旧行情不得压过本轮工具新鲜数。"
+    from .mybot_models import resolve_mybot_model
+
+    route = resolve_mybot_model(None)
     context = {
         "user_id": int(user_id),
         "bot_id": int(bot_id),
         "surface": "mybot_local",
         "_accept_short_final": True,
         "_agent_run": {"surface": "mybot_local"},
+        "_answer_streaming_enabled": True,
+        "_reasoning_streaming_enabled": True,
+        "_todo_plan_model": route.key,
+        "_mybot_model": route.key,
     }
     cleaned_symbols = [item for item in (symbols or []) if str(item).strip()]
     history = _history_messages(history_pack)
@@ -226,7 +236,7 @@ async def _execute_light_chat(
         from .agent_runtime import run_agent
 
         result = await run_agent(
-            "auto",
+            route.key,
             text,
             role="invest",
             persona=extra or None,
@@ -236,6 +246,7 @@ async def _execute_light_chat(
             system_extra=system_extra,
             max_iter=_LIGHT_MAX_ITER,
             tools_allowlist=list(_LIGHT_TOOLS),
+            on_event=on_event,
         )
     except Exception:
         logger.warning("mybot local light chat failed", exc_info=True)

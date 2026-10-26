@@ -142,6 +142,7 @@ const NAV_ITEMS = [
   { to: '/admin/automations', labelKey: 'nav.automationAdmin', icon: <IconClock />, adminOnly: true, section: 'admin' },
   { to: '/admin/harness', labelKey: 'nav.harnessConfig', icon: <IconCpu />, adminOnly: true, section: 'admin' },
   { to: '/admin/models', labelKey: 'nav.models', icon: <IconCpu />, adminOnly: true, section: 'admin' },
+  { to: '/admin/mybot-models', labelKey: 'nav.mybotModels', icon: <IconCpu />, adminOnly: true, section: 'admin' },
   { to: '/admin/subagents', labelKey: 'nav.subagents', icon: <IconCpu />, adminOnly: true, section: 'admin' },
   { to: '/admin/factors', labelKey: 'nav.factors', icon: <IconFactors />, adminOnly: true, section: 'admin' },
   { to: '/admin/agents-files', labelKey: 'nav.agentsFiles', icon: <IconFileText />, adminOnly: true, section: 'admin' },

@@ -3,6 +3,7 @@ import { useNavigate, useParams } from 'react-router-dom';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { automationsApi, mybotsApi, setToken } from '../api.js';
+import { applyLiveOverlay, emptyLive, reduceStreamEvent } from '../lib/liveStream.js';
 import BotFace from '../components/BotFace.jsx';
 import BotRail from '../components/BotRail.jsx';
 import IconPicker from '../components/IconPicker.jsx';
@@ -306,6 +307,7 @@ export default function Chat() {
   const [editPersona, setEditPersona] = useState('');
   const [editIcon, setEditIcon] = useState(null);
   const [savingBot, setSavingBot] = useState(false);
+  const [live, setLive] = useState(null);
 
   const loadBots = useCallback(async () => {
     const data = await mybotsApi.list();
@@ -339,6 +341,7 @@ export default function Chat() {
     if (!id) return undefined;
     let cancelled = false;
     setRuns([]);
+    setLive(null);
     setHiddenAsks({});
     setProposalState({});
     setPendingText('');
@@ -365,13 +368,15 @@ export default function Chat() {
     setEditIcon(resolveIcon(bot));
   }, [manager, bot]);
   const running = runs.some((run) => run.status === 'running' || run.status === 'queued');
-  const working = sending || running;
+  const liveBusy = Boolean(live && !live.done && live.execution !== 'expert');
+  const working = sending || running || liveBusy;
   const items = withProposalState(applyPendingChoice(threadItems(runs), pendingText), proposalState);
   const lastUser = [...items].reverse().find((item) => item.role === 'user');
   const showPending = Boolean(pendingText) && lastUser?.text !== pendingText;
-  const displayItems = showPending
+  const baseItems = showPending
     ? [...items, { role: 'user', text: pendingText }, { role: 'status', text: '正在思考' }]
     : items;
+  const displayItems = applyLiveOverlay(baseItems, live, runs);
   const suggestion = activeFollowUp(displayItems);
   const placeholder = composerPlaceholder({ botName: bot?.name, suggestion });
   const canSend = composerCanSend({
@@ -425,10 +430,42 @@ export default function Chat() {
     };
   }, [buildingIds.join(',')]);
 
+  const liveRunId = live?.runId || 0;
+  const liveDone = Boolean(live?.done);
+  useEffect(() => {
+    if (!id || !liveRunId || liveDone) return undefined;
+    const controller = new AbortController();
+    mybotsApi.stream(id, liveRunId, {
+      signal: controller.signal,
+      onEvent: (event) => {
+        setLive((prev) => reduceStreamEvent(
+          prev && Number(prev.runId) === Number(liveRunId) ? prev : emptyLive(liveRunId),
+          event,
+        ));
+      },
+    }).catch((err) => {
+      if (controller.signal.aborted) return;
+      setError(err.message || '实时输出中断，结果出来后会刷新');
+    });
+    return () => controller.abort();
+  }, [id, liveRunId, liveDone]);
+
+  useEffect(() => {
+    if (!id || !liveDone || !liveRunId) return undefined;
+    let cancelled = false;
+    loadRuns(id).finally(() => {
+      if (cancelled) return;
+      setLive((prev) => (prev && Number(prev.runId) === Number(liveRunId) ? null : prev));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [id, liveDone, liveRunId, loadRuns]);
+
   useEffect(() => {
     if (!stickRef.current) return;
     streamEndRef.current?.scrollIntoView({ behavior: displayItems.length > 2 ? 'smooth' : 'auto' });
-  }, [displayItems.length, pendingText, running, sending]);
+  }, [displayItems.length, live?.answer, live?.steps?.length, pendingText, running, sending]);
 
   useEffect(() => {
     if (!reader && !peer) return undefined;
@@ -508,7 +545,9 @@ export default function Chat() {
       composerRef.current.style.height = 'auto';
     }
     try {
-      await mybotsApi.send(id, value);
+      const sent = await mybotsApi.send(id, value);
+      if (sent?.run_id) setLive(emptyLive(sent.run_id));
+      setPendingText('');
       await loadRuns(id);
     } catch (err) {
       setError(err.message || '发送失败');
@@ -613,6 +652,23 @@ export default function Chat() {
                   />
                 );
               }
+              if (item.role === 'step') {
+                const label = item.step === 'plan'
+                  ? '计划'
+                  : item.step === 'tool'
+                    ? '工具'
+                    : item.step === 'todo'
+                      ? '步骤'
+                      : item.step === 'error'
+                        ? '问题'
+                        : '思考';
+                return (
+                  <div key={`step-${index}`} className="step-note">
+                    <span className="step-kicker">{label}</span>
+                    <span>{item.text}</span>
+                  </div>
+                );
+              }
               if (item.role === 'status') {
                 return (
                   <div key={`status-${index}`} className="status-row">
@@ -634,8 +690,9 @@ export default function Chat() {
               return (
                 <div key={`bot-${index}`} className="bot-turn">
                   {item.text ? (
-                    <div className="bubble bot">
+                    <div className={`bubble bot${item.streaming ? ' is-streaming' : ''}`}>
                       <BotMarkdown text={item.text} />
+                      {item.streaming ? <span className="stream-caret" aria-hidden="true" /> : null}
                     </div>
                   ) : null}
                   {item.reader ? (

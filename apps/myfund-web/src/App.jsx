@@ -20,6 +20,7 @@ const AutomationEditor = lazy(() => import('./pages/AutomationEditor.jsx'));
 const Artifacts = lazy(() => import('./pages/Artifacts.jsx'));
 const TemplatesAdmin = lazy(() => import('./pages/TemplatesAdmin.jsx'));
 const ModelsAdmin = lazy(() => import('./pages/ModelsAdmin.jsx'));
+const MybotModelsAdmin = lazy(() => import('./pages/MybotModelsAdmin.jsx'));
 const SubagentsAdmin = lazy(() => import('./pages/SubagentsAdmin.jsx'));
 const FactorsAdmin = lazy(() => import('./pages/FactorsAdmin.jsx'));
 const AutomationAdmin = lazy(() => import('./pages/AutomationAdmin.jsx'));
@@ -200,6 +201,14 @@ export default function App() {
         element={
           <RequireAuth>
             <ModelsAdmin />
+          </RequireAuth>
+        }
+      />
+      <Route
+        path="/admin/mybot-models"
+        element={
+          <RequireAuth>
+            <MybotModelsAdmin />
           </RequireAuth>
         }
       />

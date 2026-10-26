@@ -1075,14 +1075,21 @@ def parse_todo_items(raw: str) -> list[str] | None:
     return None
 
 
-async def plan_todo_items(user_prompt: str) -> list[str] | None:
-    """flash 非流式规划；失败静默返回 None。"""
+async def plan_todo_items(
+    user_prompt: str,
+    model_key: str | None = None,
+) -> list[str] | None:
+    """非流式规划；失败静默返回 None。默认仍用 MyFund ``flash``。
+
+    MyBot 传入自己的 key，避免规划轮悄悄走 MyFund 默认模型。
+    """
     prompt = (user_prompt or "").strip()
     if not prompt:
         return None
+    plan_key = str(model_key or "").strip() or "flash"
     try:
         resp = await chat_completion(
-            "flash",
+            plan_key,
             [
                 {"role": "system", "content": TODO_PLAN_SYSTEM},
                 {"role": "user", "content": prompt[:2000]},
@@ -1113,7 +1120,8 @@ def _emit(
     metadata: dict[str, Any] | None = None,
     on_event: EventCallback | None = None,
 ) -> None:
-    if kind == "thinking":
+    partial_thinking = bool(metadata and metadata.get("partial"))
+    if kind == "thinking" and not partial_thinking:
         text = strip_unparsed_tool_call_xml(text) or "分析中"
     ev = AgentEvent(
         kind=kind,
@@ -2313,12 +2321,28 @@ async def run_agent(
             if delta:
                 _answer_stream_event("answer_delta", delta)
 
+        reasoning_stream = bool(
+            isinstance(context, dict)
+            and context.get("_reasoning_streaming_enabled") is True
+        )
+
+        def forward_reasoning(delta: str) -> None:
+            if delta:
+                _emit(
+                    events,
+                    "thinking",
+                    delta,
+                    metadata={"partial": True, "stream": "reasoning"},
+                    on_event=on_event,
+                )
+
         try:
             return await chat_completion(
                 effective_key,
                 messages,
                 **completion_kwargs,
                 on_delta=forward_delta,
+                on_reasoning_delta=forward_reasoning if reasoning_stream else None,
             )
         except LLMError as exc:
             # Streaming support differs between OpenAI-compatible providers.
@@ -2883,11 +2907,14 @@ async def run_agent(
             isinstance(context, dict) and context.get("_skip_todo_plan")
         )
         if role_key == "invest" and not skip_todo_plan:
+            plan_key = "flash"
+            if isinstance(context, dict):
+                plan_key = str(context.get("_todo_plan_model") or "").strip() or "flash"
             if _tool_timeout_policy_enabled(context):
                 planning_cap = _tool_timeout_cap(context, "planning")
                 try:
                     planned = await _await_registered(
-                        plan_todo_items(user_prompt),
+                        plan_todo_items(user_prompt, model_key=plan_key),
                         timeout=_tool_phase_timeout(context, planning_cap),
                         context=context,
                     )
@@ -2895,7 +2922,7 @@ async def run_agent(
                     logger.warning("todo planning timed out role=%s", role_key)
                     planned = None
             else:
-                planned = await plan_todo_items(user_prompt)
+                planned = await plan_todo_items(user_prompt, model_key=plan_key)
             if planned:
                 todo_items = planned
                 _emit(

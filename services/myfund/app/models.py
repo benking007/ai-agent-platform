@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field, StrictBool, field_validator
 
 from .auth import get_current_user
-from .db import get_conn
+from .db import get_conn, table_columns
 from .model_routing import default_model_catalog
 from .secret_store import encrypt_secret, is_encrypted, try_decrypt_secret
 from .templates import get_admin_user
@@ -166,15 +166,49 @@ def _select_model(conn: sqlite3.Connection, model_id: int) -> Optional[sqlite3.R
     ).fetchone()
 
 
+def _myfund_catalog_clause(conn) -> str:
+    """MyFund 列表不展示 MyBot catalog。缺列的旧库视为全部都是 MyFund。"""
+
+    if "catalog" not in (table_columns(conn, "model") or set()):
+        return ""
+    return " WHERE (catalog IS NULL OR catalog = '' OR catalog = 'myfund')"
+
+
+def _clear_myfund_default(conn) -> None:
+    if "catalog" in (table_columns(conn, "model") or set()):
+        conn.execute(
+            "UPDATE model SET is_default = 0 "
+            "WHERE catalog IS NULL OR catalog = '' OR catalog = 'myfund'"
+        )
+        return
+    conn.execute("UPDATE model SET is_default = 0")
+
+
+def _reject_mybot_catalog(conn, model_id: int) -> None:
+    if "catalog" not in (table_columns(conn, "model") or set()):
+        return
+    row = conn.execute(
+        "SELECT catalog FROM model WHERE id = ?",
+        (int(model_id),),
+    ).fetchone()
+    if row is not None and str(row["catalog"] or "") == "mybot":
+        raise HTTPException(status_code=404, detail="模型不存在")
+
+
 def list_model_items() -> list[dict[str, Any]]:
     with get_conn() as conn:
+        clause = _myfund_catalog_clause(conn)
         rows = conn.execute(
             "SELECT id, key, name, backend, provider, price_per_1k_input, "
             "base_url, api_key, timeout_sec, max_tokens, temperature, top_p, seed, extra_config, "
             "price_per_1k_output, thinking_level, step_reflect, enabled, "
-            "sort_order, is_default FROM model ORDER BY sort_order, id"
+            "sort_order, is_default FROM model"
+            f"{clause} ORDER BY sort_order, id"
         ).fetchall()
-    if rows:
+        populated = bool(
+            conn.execute("SELECT 1 FROM model LIMIT 1").fetchone()
+        )
+    if rows or populated:
         return [_api_row(row) for row in rows]
     return [dict(item) for item in DEFAULT_MODELS]
 
@@ -185,6 +219,8 @@ def seed_default_models(conn) -> None:
     对已存在但 max_tokens 为空的默认模型行，补上 DEFAULT_MODELS 预设值
     （admin 页展示与 llm 解析都以表字段为准，不允许留空）。
     """
+    from .mybot_models import seed_mybot_models
+
     count = conn.execute("SELECT COUNT(*) AS n FROM model").fetchone()["n"]
     if count:
         for item in DEFAULT_MODELS:
@@ -196,6 +232,7 @@ def seed_default_models(conn) -> None:
                     f"UPDATE model SET {col} = ? WHERE key = ? AND {col} IS NULL",
                     (default, item["key"]),
                 )
+        seed_mybot_models(conn)
         return
     rows = [
         (
@@ -228,6 +265,7 @@ def seed_default_models(conn) -> None:
         "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         rows,
     )
+    seed_mybot_models(conn)
 
 
 def _create_values(body: ModelCreate) -> dict[str, Any]:
@@ -259,7 +297,7 @@ def create_model(body: ModelCreate, _user: dict = Depends(get_admin_user)):
     try:
         with get_conn() as conn:
             if values["is_default"]:
-                conn.execute("UPDATE model SET is_default = 0")
+                _clear_myfund_default(conn)
             cur = conn.execute(
                 "INSERT INTO model (key, name, backend, provider, base_url, api_key, "
                 "timeout_sec, max_tokens, temperature, top_p, seed, extra_config, price_per_1k_input, "
@@ -302,6 +340,7 @@ def update_model(
     updates = body.model_dump(exclude_unset=True)
     try:
         with get_conn() as conn:
+            _reject_mybot_catalog(conn, model_id)
             row = _select_model(conn, model_id)
             if row is None:
                 raise HTTPException(status_code=404, detail="模型不存在")
@@ -337,7 +376,7 @@ def update_model(
             args.append(int(model_id))
 
             if updates.get("is_default"):
-                conn.execute("UPDATE model SET is_default = 0")
+                _clear_myfund_default(conn)
             conn.execute(
                 f"UPDATE model SET {', '.join(assignments)} WHERE id = ?", args
             )
@@ -350,6 +389,7 @@ def update_model(
 @router.delete("/{model_id}", status_code=204)
 def delete_model(model_id: int, _user: dict = Depends(get_admin_user)):
     with get_conn() as conn:
+        _reject_mybot_catalog(conn, model_id)
         if _select_model(conn, model_id) is None:
             raise HTTPException(status_code=404, detail="模型不存在")
         conn.execute("DELETE FROM model WHERE id = ?", (int(model_id),))

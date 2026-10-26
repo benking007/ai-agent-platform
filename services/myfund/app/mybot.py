@@ -9,7 +9,8 @@ import json
 import logging
 import re
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from .answer_cards import build_answer_cards, reader_markdown_from_cards
@@ -44,6 +45,7 @@ from .mybot_history import (
     schedule_history_summary_refresh,
 )
 from .mybot_local import execute_local_turn
+from .mybot_stream import RunEventSink, iter_run_sse
 from .mybot_route import (
     RouteDecision,
     classify_mybot_intent,
@@ -496,6 +498,43 @@ def get_peer_thread(
     return thread
 
 
+@router.get("/{bot_id}/runs/{run_id}/stream")
+async def stream_run(
+    bot_id: int,
+    run_id: int,
+    request: Request,
+    user: dict = Depends(get_current_user),
+):
+    """本地回合的 SSE。事件带 seq，可用 Last-Event-ID 或 after 续传。
+
+    专家路径只发 meta + done，研报 token 流不在这条通道里。
+    """
+
+    uid = _user_id(user)
+    with get_conn() as conn:
+        _own_bot(conn, uid, bot_id)
+        row = conn.execute(
+            "SELECT id FROM mybot_run WHERE id = ? AND bot_id = ? AND user_id = ?",
+            (int(run_id), int(bot_id), uid),
+        ).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="运行不存在")
+    raw_after = request.headers.get("last-event-id") or request.query_params.get("after") or "0"
+    try:
+        after = max(0, int(str(raw_after).strip() or "0"))
+    except (TypeError, ValueError):
+        after = 0
+    return StreamingResponse(
+        iter_run_sse(int(run_id), after),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
 @router.post("/{bot_id}/messages", status_code=202)
 async def post_message(
     bot_id: int,
@@ -570,6 +609,7 @@ async def execute_mybot_run(run_id: int) -> None:
         ).fetchone()
     if row is None or row["status"] != "running":
         return
+    sink = RunEventSink(int(run_id))
     bot_id = int(row["bot_id"])
     user_id = int(row["user_id"])
     text = str(row["user_message"] or "")
@@ -662,6 +702,8 @@ async def execute_mybot_run(run_id: int) -> None:
             decision = live_decision or RouteDecision(
                 "local", "chat", "jev", (), None
             )
+            # 本地回合把 runtime 的计划 / 工具 / 思考增量 / 正文增量推到 SSE。
+            sink.open(execution="local")
             answer = await execute_local_turn(
                 decision,
                 user_id=user_id,
@@ -671,14 +713,17 @@ async def execute_mybot_run(run_id: int) -> None:
                 bot_name=bot_name,
                 run_id=int(run_id),
                 history_pack=history_pack,
+                on_event=sink.handle,
             )
         except Exception as exc:  # noqa: BLE001 - 运行失败要落成终态
             logger.exception("mybot local run failed run_id=%s", run_id)
             _finish_run(run_id, status="failed", error=str(exc))
+            sink.close_from_row()
             return
         if on_mode_tip and on_mode_tip not in answer:
             answer = f"{answer}\n\n{on_mode_tip}"
         _finish_run(run_id, status="succeeded", answer=answer)
+        sink.close_from_row()
         return
     system_extra = (
         "你是用户在 mybot 里创建的一个 bot，只服务当前这条对话。"
@@ -719,6 +764,9 @@ async def execute_mybot_run(run_id: int) -> None:
         user_id=user_id,
         system_extra=system_extra,
     )
+    # 专家研报的 token 流本轮不做。这里只标记 execution=expert，
+    # 阶段气泡仍由 progress_json 轮询；SSE 在终态补一条 done。
+    sink.open(execution="expert")
     try:
         result = await create_expert_call(
             user_id=user_id,
@@ -734,10 +782,12 @@ async def execute_mybot_run(run_id: int) -> None:
         )
     except ExpertCallError as exc:
         _finish_run(run_id, status="failed", error=f"{exc.code}: {exc.detail}")
+        sink.close_from_row()
         return
     except Exception as exc:  # noqa: BLE001 - 运行失败要落成终态
         logger.exception("mybot run failed run_id=%s", run_id)
         _finish_run(run_id, status="failed", error=str(exc))
+        sink.close_from_row()
         return
     envelope = result.envelope or {}
     envelope_status = str(envelope.get("status") or "")
@@ -756,6 +806,7 @@ async def execute_mybot_run(run_id: int) -> None:
             system_extra=system_extra,
         )
     _finish_from_expert(run_id, envelope)
+    sink.close_from_row()
 
 
 def _finish_run(

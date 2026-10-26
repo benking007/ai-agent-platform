@@ -287,11 +287,20 @@ CREATE TABLE IF NOT EXISTS model (
     enabled               TINYINT(1) NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
     sort_order            INT NOT NULL DEFAULT 0,
     is_default            TINYINT(1) NOT NULL DEFAULT 0 CHECK (is_default IN (0, 1)),
+    catalog               VARCHAR(16) NOT NULL DEFAULT 'myfund',
     created_at            {TS},
     updated_at            {TS},
     PRIMARY KEY (id),
     UNIQUE KEY uq_model_key (`key`),
-    KEY idx_model_enabled_sort (enabled, sort_order, id)
+    KEY idx_model_enabled_sort (enabled, sort_order, id),
+    KEY idx_model_catalog (catalog, enabled, is_default)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS mybot_model_pref (
+    id            BIGINT NOT NULL,
+    selected_key  VARCHAR(64) NOT NULL,
+    updated_at    DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS user_point_account (
@@ -1173,6 +1182,7 @@ CREATE TABLE IF NOT EXISTS mybot_run (
     error        TEXT NULL,
     proposal_id  BIGINT NULL,
     progress_json TEXT NULL,
+    stream_json  MEDIUMTEXT NULL,
     created_at   DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     finished_at  DATETIME NULL,
     PRIMARY KEY (id),
@@ -1351,4 +1361,5 @@ MYSQL_TABLES[0:0] = [
     "expert_call",
     "mybot_run",
     "mybot",
+    "mybot_model_pref",
 ]

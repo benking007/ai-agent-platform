@@ -146,6 +146,7 @@ _MODEL_EXTRA_COLUMNS = {
     "top_p": "REAL NULL",
     "seed": "INTEGER NULL",
     "extra_config": "TEXT NOT NULL DEFAULT '{}'",
+    "catalog": "TEXT NOT NULL DEFAULT 'myfund'",
 }
 
 
@@ -579,6 +580,7 @@ def _migrate_mysql(conn) -> None:
             "top_p": "DOUBLE NULL",
             "seed": "BIGINT NULL",
             "extra_config": "VARCHAR(8192) NOT NULL DEFAULT '{}'",
+            "catalog": "VARCHAR(16) NOT NULL DEFAULT 'myfund'",
         },
         "task_template": {
             "card_config": "VARCHAR(8192) NOT NULL DEFAULT '{}'",
@@ -675,6 +677,7 @@ def _migrate_mysql(conn) -> None:
         "mybot_run": {
             "proposal_id": "BIGINT NULL",
             "progress_json": "TEXT NULL",
+            "stream_json": "MEDIUMTEXT NULL",
         },
         "expert_call": {
             "request_json": "MEDIUMTEXT NULL",
@@ -1367,6 +1370,8 @@ def _ensure_mybot_run_progress_column(conn) -> None:
     cols = table_columns(conn, "mybot_run")
     if cols and "progress_json" not in cols:
         conn.execute("ALTER TABLE mybot_run ADD COLUMN progress_json TEXT")
+    if cols and "stream_json" not in cols:
+        conn.execute("ALTER TABLE mybot_run ADD COLUMN stream_json TEXT")
 
 
 def ensure_automation_run_warning_column(conn) -> bool:
