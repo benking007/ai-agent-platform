@@ -460,12 +460,14 @@ class ExecuteLocalHistoryTests(unittest.IsolatedAsyncioTestCase):
             )
         self.assertIn("恒生电子", answer)
         kwargs = light.await_args.kwargs
-        history = kwargs.get("history") or []
-        hist_text = "\n".join(str(item.get("content") or "") for item in history)
-        self.assertIn("600570", hist_text)
-        self.assertIn("恒生电子", hist_text)
-        self.assertIn("600570", kwargs["system_extra"])
-        self.assertIn("恒生电子", kwargs["system_extra"])
+        self.assertIn(kwargs.get("history"), (None, []))
+        self.assertEqual(light.await_args.args[1], "现在适合买吗")
+        extra = kwargs["system_extra"]
+        self.assertIn("不是本轮", extra)
+        self.assertIn("价格多少钱", extra)
+        self.assertIn("20.52", extra)
+        self.assertIn("600570", extra)
+        self.assertIn("恒生电子", extra)
         self.assertEqual(kwargs["symbols"], ["600570"])
         self.assertEqual(kwargs["max_iter"], 6)
         self.assertEqual(kwargs["context"]["surface"], "mybot_local")
@@ -483,8 +485,9 @@ class ExecuteLocalHistoryTests(unittest.IsolatedAsyncioTestCase):
                 text="忘掉刚才",
             )
         kwargs = light.await_args.kwargs
-        history = kwargs.get("history") or []
-        self.assertTrue(any("600570" in str(item.get("content") or "") for item in history))
+        self.assertIn(kwargs.get("history"), (None, []))
+        self.assertIn("600570", kwargs["system_extra"])
+        self.assertIn("不是本轮", kwargs["system_extra"])
         self.assertNotIn("当前会话焦点", kwargs["system_extra"])
 
     async def test_flag_off_skips_history_injection(self):
@@ -506,6 +509,8 @@ class ExecuteLocalHistoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(kwargs.get("history"), (None, []))
         self.assertNotIn("当前会话焦点", kwargs["system_extra"])
         self.assertNotIn("较早会话摘要", kwargs["system_extra"])
+        self.assertNotIn("不是本轮", kwargs["system_extra"])
+        self.assertNotIn("价格多少钱", kwargs["system_extra"])
 
     async def test_local_run_agent_injects_summary_when_present(self):
         prior_id, bot_id, user_id = _seed_run("600570 价格多少钱")
@@ -532,10 +537,8 @@ class ExecuteLocalHistoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("跟踪恒生电子买点", extra)
         self.assertIn("旧行情不得压过本轮工具新鲜数", extra)
         self.assertIn("600570", extra)
-        hist_text = "\n".join(
-            str(item.get("content") or "") for item in (kwargs.get("history") or [])
-        )
-        self.assertIn("600570", hist_text)
+        self.assertIn("价格多少钱", extra)
+        self.assertIn(kwargs.get("history"), (None, []))
 
     async def test_missing_summary_keeps_h0_focus_and_window(self):
         prior_id, bot_id, user_id = _seed_run("600570 价格多少钱")
@@ -552,10 +555,43 @@ class ExecuteLocalHistoryTests(unittest.IsolatedAsyncioTestCase):
         kwargs = light.await_args.kwargs
         self.assertNotIn("较早会话摘要", kwargs["system_extra"])
         self.assertIn("当前会话焦点", kwargs["system_extra"])
-        hist_text = "\n".join(
-            str(item.get("content") or "") for item in (kwargs.get("history") or [])
+        self.assertIn("价格多少钱", kwargs["system_extra"])
+        self.assertIn(kwargs.get("history"), (None, []))
+
+    async def test_older_user_turn_is_not_the_answer_question(self):
+        """回答阶段不能把近窗里的旧用户原话再排成 user 问题。
+
+        生产 run125：计划仍是「解释市盈率」，思考却以 run119
+        「这五条里，合同负债…」开头。invest 带工具时，旧助手轮会被改写成
+        user，和本轮问题挤在同一角色里。近窗只留在系统摘录。
+        """
+        old_question = "这五条里，合同负债和中期分红，哪个先出问题"
+        old_answer = "结论：合同负债更可能先出问题。茅台今天收 1349.98 元，涨 1.12%。"
+        current = "请用大约120字解释市盈率，边想边写，不要查行情"
+        prior_id, bot_id, user_id = _seed_run(old_question)
+        _finish_run(prior_id, old_answer)
+        later_id, _, _ = _seed_run(
+            "市盈率一句话", bot_id=bot_id, user_id=user_id
         )
-        self.assertIn("600570", hist_text)
+        _finish_run(later_id, "市盈率是股价除以每股收益。")
+        decision = classify_mybot_intent(current)
+        self.assertEqual(decision.destination, "local")
+        light = AsyncMock(return_value=AgentResult(answer="市盈率是股价相对每股收益的倍数。"))
+        with patch("app.agent_runtime.run_agent", new=light):
+            await execute_local_turn(
+                decision,
+                user_id=user_id,
+                bot_id=bot_id,
+                text=current,
+            )
+        self.assertEqual(light.await_args.args[1], current)
+        self.assertIn(light.await_args.kwargs.get("history"), (None, []))
+        extra = light.await_args.kwargs["system_extra"]
+        self.assertNotIn(current, extra)
+        self.assertIn("不是本轮", extra)
+        self.assertIn(f"用户：{old_question}", extra)
+        self.assertIn("1349.98", extra)
+        self.assertLess(extra.index("不是本轮"), extra.index(old_question))
 
 
 class ExecuteMybotRunHistoryTests(unittest.IsolatedAsyncioTestCase):
@@ -582,11 +618,12 @@ class ExecuteMybotRunHistoryTests(unittest.IsolatedAsyncioTestCase):
         ):
             await execute_mybot_run(run_id)
         kwargs = light.await_args.kwargs
-        hist_text = "\n".join(
-            str(item.get("content") or "") for item in (kwargs.get("history") or [])
-        )
-        self.assertIn("600570", hist_text)
-        self.assertIn("恒生电子", kwargs["system_extra"])
+        self.assertIn(kwargs.get("history"), (None, []))
+        self.assertEqual(light.await_args.args[1], "现在适合买吗")
+        extra = kwargs["system_extra"]
+        self.assertIn("600570", extra)
+        self.assertIn("价格多少钱", extra)
+        self.assertIn("恒生电子", extra)
         rows = _audit_rows(run_id)
         self.assertEqual(len(rows), 1)
         answers = json.loads(rows[0]["answers_json"])

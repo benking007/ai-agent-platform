@@ -216,6 +216,20 @@ async def _execute_light_chat(
         history_pack is not None and getattr(history_pack, "focus_hint", "")
     ):
         system_extra = f"{system_extra}\n历史与摘要里的旧行情不得压过本轮工具新鲜数。"
+    transcript = _history_transcript(history_pack)
+    if transcript:
+        # 近窗不能再作为 chat history 交给 invest。该角色带工具时
+        # thinking_with_tools 会把缺少 reasoning_content 的助手轮改写成 user，
+        # 于是更早的用户原话和本轮问题变成同一角色。计划只看本轮 user_prompt，
+        # 回答阶段却会把旧问题复述成 “The user asks”。
+        system_extra = (
+            f"{system_extra}\n"
+            "更早轮次只供指代，不是本轮要回答的问题。"
+            "本轮只回答用户刚刚发来的那一条；"
+            "不要把下面任何一条「用户」原话当成当前问题，"
+            "也不要把「助手」旧答复整段当作本轮答案。\n"
+            f"{transcript}"
+        )
     from .mybot_models import resolve_mybot_model
 
     route = resolve_mybot_model(None)
@@ -231,7 +245,6 @@ async def _execute_light_chat(
         "_mybot_model": route.key,
     }
     cleaned_symbols = [item for item in (symbols or []) if str(item).strip()]
-    history = _history_messages(history_pack)
     try:
         from .agent_runtime import run_agent
 
@@ -241,7 +254,7 @@ async def _execute_light_chat(
             role="invest",
             persona=extra or None,
             symbols=cleaned_symbols or None,
-            history=history,
+            history=None,
             context=context,
             system_extra=system_extra,
             max_iter=_LIGHT_MAX_ITER,
@@ -293,15 +306,20 @@ def _resolve_history_pack(
         return None
 
 
-def _history_messages(pack: Any | None) -> list[dict[str, str]] | None:
+def _history_transcript(pack: Any | None) -> str:
+    """近窗写成「用户 / 助手」摘录，不进入 chat 的 user 角色。"""
+
     if pack is None:
-        return None
+        return ""
     messages = getattr(pack, "messages", ()) or ()
-    cleaned = [
-        {"role": str(item.get("role") or ""), "content": str(item.get("content") or "")}
-        for item in messages
-        if isinstance(item, dict)
-        and item.get("role") in {"user", "assistant"}
-        and str(item.get("content") or "").strip()
-    ]
-    return cleaned or None
+    lines: list[str] = []
+    for item in messages:
+        if not isinstance(item, dict):
+            continue
+        role = item.get("role")
+        content = str(item.get("content") or "").strip()
+        if role not in {"user", "assistant"} or not content:
+            continue
+        label = "用户" if role == "user" else "助手"
+        lines.append(f"{label}：{content}")
+    return "\n".join(lines)
