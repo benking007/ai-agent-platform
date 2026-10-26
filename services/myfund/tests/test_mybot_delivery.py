@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 
 from app.agent_types import AgentResult
 from app.db import get_conn, init_db
+from app.invest_session import is_formal_invest_session_id
 from app.main import app
 from app.mybot_delivery import (
     AGENT_KIND_MYFUND_EXPERT,
@@ -32,6 +33,16 @@ from app.mybot_delivery import (
 )
 from app.schema_mysql import MYSQL_SCHEMA, MYSQL_TABLES
 from app.schema_sqlite import SCHEMA
+
+
+def _expert_session_id(call_id: str) -> str:
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT session_id FROM expert_call WHERE id = ?",
+            (call_id,),
+        ).fetchone()
+    assert row is not None
+    return str(row["session_id"] or "")
 
 
 def _register(client: TestClient, username: str) -> dict:
@@ -338,12 +349,14 @@ class DeliveryApiTests(unittest.TestCase):
         self.assertEqual(delivery["status"], STATUS_RECEIVED)
         self.assertEqual(delivery["agent"]["name"], DEFAULT_AGENT_NAME)
         self.assertEqual(delivery["agent"]["kind"], AGENT_KIND_MYFUND_EXPERT)
+        session_id = _expert_session_id(rows[0]["expert_call_id"])
+        self.assertTrue(is_formal_invest_session_id(session_id))
         self.assertEqual(
             delivery["agent"]["open_url"],
             workbench_open_url(
                 DEFAULT_AGENT_OPEN_URL,
                 expert_call_id=rows[0]["expert_call_id"],
-                session_id=f"mybot:{bot_id}:{run_id}",
+                session_id=session_id,
             ),
         )
         self.assertIn("icon", delivery["agent"])
@@ -381,12 +394,14 @@ class DeliveryApiTests(unittest.TestCase):
         self.assertEqual(delivery["direction"], "to")
         self.assertEqual(delivery["status"], STATUS_FAILED)
         self.assertFalse(delivery["selected"])
+        session_id = _expert_session_id(rows[0]["expert_call_id"])
+        self.assertTrue(is_formal_invest_session_id(session_id))
         self.assertEqual(
             delivery["agent"]["open_url"],
             workbench_open_url(
                 DEFAULT_AGENT_OPEN_URL,
                 expert_call_id=rows[0]["expert_call_id"],
-                session_id=f"mybot:{bot_id}:{run_id}",
+                session_id=session_id,
             ),
         )
         self.assertNotEqual(delivery["direction"], "from")
