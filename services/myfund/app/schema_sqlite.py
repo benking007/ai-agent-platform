@@ -186,10 +186,19 @@ CREATE TABLE IF NOT EXISTS model (
     enabled               INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
     sort_order            INTEGER NOT NULL DEFAULT 0,
     is_default            INTEGER NOT NULL DEFAULT 0 CHECK (is_default IN (0, 1)),
+    catalog               TEXT NOT NULL DEFAULT 'myfund',
     created_at            TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at            TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_model_enabled_sort ON model(enabled, sort_order, id);
+CREATE INDEX IF NOT EXISTS idx_model_catalog ON model(catalog, enabled, is_default);
+
+-- MyBot 当前选用的模型 key。与 model.is_default（MyFund）无关。
+CREATE TABLE IF NOT EXISTS mybot_model_pref (
+    id            INTEGER PRIMARY KEY CHECK (id = 1),
+    selected_key  TEXT NOT NULL,
+    updated_at    TEXT NOT NULL DEFAULT (datetime('now'))
+);
 
 -- 用户点数账户与流水：所有扣减/充值都保留可审计记录。
 CREATE TABLE IF NOT EXISTS user_point_account (
@@ -1030,6 +1039,7 @@ CREATE TABLE IF NOT EXISTS mybot_run (
     error        TEXT,
     proposal_id  INTEGER,
     progress_json TEXT,
+    stream_json  TEXT,
     created_at   TEXT NOT NULL DEFAULT (datetime('now')),
     finished_at  TEXT
 );

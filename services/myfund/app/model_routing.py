@@ -65,6 +65,36 @@ def prompt_has_vision_marker(prompt: str) -> bool:
     return bool(_VISION_MARKER_RE.search(str(prompt or "")))
 
 
+def _has_model_catalog(conn) -> bool:
+    try:
+        from .db import table_columns
+
+        return "catalog" in (table_columns(conn, "model") or set())
+    except Exception:  # noqa: BLE001 - 旧库/最小测试表没有 catalog
+        return False
+
+
+def model_lookup_order_sql(conn) -> str:
+    """精确 key 优先；同 backend 时 MyFund 行优先于 MyBot，避免别名串台。"""
+
+    prefer_myfund = ""
+    if _has_model_catalog(conn):
+        prefer_myfund = "CASE WHEN catalog = 'mybot' THEN 1 ELSE 0 END, "
+    return (
+        "ORDER BY CASE WHEN `key` = ? THEN 0 ELSE 1 END, "
+        f"{prefer_myfund}is_default DESC, id"
+    )
+
+
+def myfund_default_where_sql(conn) -> str:
+    """MyFund 默认行。MyBot catalog 的 is_default 不能当 MyFund 权威。"""
+
+    clause = "enabled = 1 AND is_default = 1"
+    if _has_model_catalog(conn):
+        clause += " AND (catalog IS NULL OR catalog = '' OR catalog = 'myfund')"
+    return clause
+
+
 def _configured_model(reference: str) -> dict[str, Any] | None:
     wanted = str(reference or "").strip()
     if not wanted:
@@ -76,8 +106,7 @@ def _configured_model(reference: str) -> dict[str, Any] | None:
             row = conn.execute(
                 "SELECT `key`, backend, thinking_level, step_reflect "
                 "FROM model WHERE enabled = 1 AND (`key` = ? OR backend = ?) "
-                "ORDER BY CASE WHEN `key` = ? THEN 0 ELSE 1 END, "
-                "is_default DESC, id LIMIT 1",
+                f"{model_lookup_order_sql(conn)} LIMIT 1",
                 (wanted, wanted, wanted),
             ).fetchone()
         if row is not None:
@@ -141,7 +170,7 @@ def resolve_default_backend(fallback: str | None = None) -> str:
         with get_conn() as conn:
             row = conn.execute(
                 "SELECT `key` AS model_key FROM model "
-                "WHERE enabled = 1 AND is_default = 1 "
+                f"WHERE {myfund_default_where_sql(conn)} "
                 "ORDER BY sort_order, id LIMIT 1"
             ).fetchone()
         if row is not None and str(row["model_key"] or "").strip():

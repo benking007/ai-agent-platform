@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import AppShell from '../components/AppShell.jsx';
 import {
   modelsApi,
@@ -624,6 +625,7 @@ export default function ModelsAdmin() {
                 <p className="admin-kicker">MODEL CATALOG</p>
                 <h1 className="page-title">{t('admin.models')}</h1>
                 <p className="page-sub">{t('admin.modelsSubtitle')}</p>
+                <p className="page-sub"><Link to="/admin/mybot-models">{t('admin.mybotModelsLink')}</Link></p>
               </div>
               <button type="button" className="btn-primary" onClick={startNew}>{t('admin.newModel')}</button>
             </header>

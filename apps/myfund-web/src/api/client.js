@@ -522,6 +522,14 @@ export const modelsApi = {
   remove: (id) => api.del(`/models/${encodeURIComponent(id)}`),
 };
 
+export const mybotModelsApi = {
+  list: () => api.get('/admin/mybot-models'),
+  create: (payload) => api.post('/admin/mybot-models', payload),
+  update: (id, payload) => api.put(`/admin/mybot-models/${encodeURIComponent(id)}`, payload),
+  remove: (id) => api.del(`/admin/mybot-models/${encodeURIComponent(id)}`),
+  select: (key) => api.put('/admin/mybot-models/selection', { key }),
+};
+
 function automationStatsQuery({ type, date = 'today' } = {}) {
   const params = new URLSearchParams({ date: date || 'today' });
   if (type) params.set('type', type);

@@ -871,6 +871,42 @@ button { -webkit-tap-highlight-color: transparent; }
   font-weight: 700;
 }
 
+.step-note {
+  align-self: flex-start;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-width: min(100%, 440px);
+  margin: 2px 0 6px;
+  padding: 8px 12px;
+  border-radius: 14px;
+  background: #f3efe6;
+  color: #3e4c5a;
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.step-kicker {
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  color: #7a6f62;
+}
+
+.bubble.bot.is-streaming {
+  min-height: 1.4em;
+}
+
+.stream-caret {
+  display: inline-block;
+  width: 7px;
+  height: 1em;
+  margin-left: 2px;
+  vertical-align: text-bottom;
+  background: currentColor;
+  opacity: 0.55;
+  animation: pulse 1s steps(1) infinite;
+}
+
 .status-row {
   align-self: flex-start;
   display: flex;

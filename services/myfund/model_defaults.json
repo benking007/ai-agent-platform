@@ -75,5 +75,59 @@
       "sort_order": 2,
       "is_default": false
     }
-  ]
+  ],
+  "mybot": {
+    "routing": {
+      "fallback_default_key": "mybot_flash",
+      "aliases": {
+        "auto": "mybot_flash",
+        "flash": "mybot_flash",
+        "pro": "mybot_pro",
+        "mybot_flash": "mybot_flash",
+        "mybot_pro": "mybot_pro"
+      }
+    },
+    "models": [
+      {
+        "key": "mybot_flash",
+        "name": "MyBot Flash",
+        "backend": "deepseek-v4-flash",
+        "provider": "deepseek",
+        "base_url": "https://api.deepseek.com/v1",
+        "source_key": "flash",
+        "timeout_sec": 60,
+        "max_tokens": 393216,
+        "temperature": 0.2,
+        "top_p": 0.9,
+        "seed": 42,
+        "extra_config": "{}",
+        "price_per_1k_input": 1,
+        "price_per_1k_output": 2,
+        "thinking_level": "high",
+        "step_reflect": true,
+        "enabled": true,
+        "sort_order": 0
+      },
+      {
+        "key": "mybot_pro",
+        "name": "MyBot Pro",
+        "backend": "deepseek-v4-pro",
+        "provider": "deepseek",
+        "base_url": "https://api.deepseek.com/v1",
+        "source_key": "pro",
+        "timeout_sec": 60,
+        "max_tokens": 393216,
+        "temperature": 0.3,
+        "top_p": 0.9,
+        "seed": 42,
+        "extra_config": "{}",
+        "price_per_1k_input": 1,
+        "price_per_1k_output": 2,
+        "thinking_level": "high",
+        "step_reflect": true,
+        "enabled": true,
+        "sort_order": 1
+      }
+    ]
+  }
 }
