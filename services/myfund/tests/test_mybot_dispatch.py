@@ -77,6 +77,16 @@ class _ExpertResult:
     }
 
 
+_WATCHLIST = ("021363", "002207", "002963")
+_HK_QUESTION = "帮我深度分析 miniMax 00100.HK 值不值得长期看"
+_GOLD_NOISE = (
+    "摘要：早期主题是灵宝黄金，金价跟着走。",
+    "焦点：021363、002207 灵宝黄金、002963",
+    "用户：看看自选 021363 002207 002963，灵宝黄金和黄金怎么样",
+    "助手：灵宝黄金跟着黄金走，这三只先看盘。",
+)
+
+
 class FallbackBriefTests(unittest.TestCase):
     def test_template_wraps_user_quote_and_marks_fallback(self):
         brief = fallback_dispatch_brief(
@@ -100,6 +110,39 @@ class FallbackBriefTests(unittest.TestCase):
         )
         self.assertIn("600519 现在多少钱", brief.text)
         self.assertIn("这该专家", brief.text)
+
+    def test_hk_focus_excludes_watchlist_and_gold_noise(self):
+        brief = fallback_dispatch_brief(
+            user_text=_HK_QUESTION,
+            exec_text=_HK_QUESTION,
+            recent_context=_GOLD_NOISE,
+            symbols=_WATCHLIST,
+            symbol_labels=("021363", "002207 灵宝黄金", "002963"),
+        )
+        self.assertEqual(brief.symbols, ("00100.HK",))
+        self.assertNotIn("灵宝黄金", " ".join(brief.symbol_labels))
+        for code in _WATCHLIST:
+            self.assertNotIn(code, brief.symbols)
+        self.assertEqual(brief.analysis_guides[0]["guide_type"], "stock")
+        self.assertEqual(brief.analysis_guides[0]["file"], "STOCK_ANALYSIS_GUIDE.md")
+        self.assertNotIn("GOLD_ANALYSIS_GUIDE.md", brief.text)
+        self.assertIn("STOCK_ANALYSIS_GUIDE.md", brief.text)
+        self.assertEqual(brief.user_question, _HK_QUESTION)
+
+    def test_correction_exec_text_keeps_hk_focus(self):
+        brief = fallback_dispatch_brief(
+            user_text="分析深度不够，派专家来分析",
+            exec_text=(
+                f"{_HK_QUESTION}\n\n（用户纠偏：本条应走专家/expert_research）"
+            ),
+            recent_context=_GOLD_NOISE,
+            symbols=_WATCHLIST,
+            symbol_labels=("002207 灵宝黄金",),
+        )
+        self.assertEqual(brief.symbols, ("00100.HK",))
+        self.assertEqual(brief.user_question, _HK_QUESTION)
+        self.assertEqual(brief.analysis_guides[0]["guide_type"], "stock")
+        self.assertNotIn("GOLD_ANALYSIS_GUIDE.md", brief.text)
 
 
 class ComposeBriefTests(unittest.IsolatedAsyncioTestCase):
@@ -300,6 +343,44 @@ class ComposeBriefTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("STOCK_ANALYSIS_GUIDE.md", brief.text)
         self.assertIn("分析深度不够，派专家来分析", brief.text)
 
+    async def test_current_hk_focus_not_watchlist_or_gold(self):
+        drafted = (
+            "## 需求背景\n无更多上下文\n\n"
+            "## 目标\n判断 miniMax 是否值得长期看。\n\n"
+            "## 需求内容\n用户要深度分析 00100.HK。\n\n"
+            "## 实现指引\n禁止编造。\n\n"
+            "## 交付要求\n中文。"
+        )
+        llm = AsyncMock(return_value=AgentResult(answer=drafted))
+        with patch("app.mybot_dispatch.run_agent", new=llm):
+            brief = await compose_dispatch_brief(
+                user_text=_HK_QUESTION,
+                exec_text=_HK_QUESTION,
+                recent_context=_GOLD_NOISE,
+                symbols=_WATCHLIST,
+                symbol_labels=("021363", "002207 灵宝黄金", "002963"),
+                bot_name="行情",
+            )
+        self.assertFalse(brief.fallback)
+        self.assertEqual(brief.symbols, ("00100.HK",))
+        for code in _WATCHLIST:
+            self.assertNotIn(code, brief.symbols)
+        self.assertEqual(brief.user_question, _HK_QUESTION)
+        self.assertEqual(brief.analysis_guides[0]["guide_type"], "stock")
+        self.assertEqual(
+            brief.analysis_guides[0]["file"], "STOCK_ANALYSIS_GUIDE.md"
+        )
+        self.assertIn("STOCK_ANALYSIS_GUIDE.md", brief.text)
+        self.assertNotIn("GOLD_ANALYSIS_GUIDE.md", brief.text)
+        prompt = llm.await_args.args[1]
+        head = prompt.split("近窗：", 1)[0]
+        self.assertIn("本轮标的：00100.HK", head)
+        self.assertIn("STOCK_ANALYSIS_GUIDE.md", head)
+        self.assertNotIn("GOLD_ANALYSIS_GUIDE.md", prompt)
+        for noise in (*_WATCHLIST, "灵宝黄金"):
+            self.assertNotIn(noise, head)
+        self.assertEqual(llm.await_args.kwargs["symbols"], ["00100.HK"])
+
     async def test_empty_or_echo_answer_falls_back(self):
         text = "帮我写一份茅台深度研报"
         llm = AsyncMock(return_value=AgentResult(answer=text))
@@ -445,6 +526,53 @@ class ExecuteDispatchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             expert.await_args.kwargs["request_meta"]["user_text"], user_text
         )
+
+    async def test_live_dispatch_drops_watchlist_and_gold_for_hk_focus(self):
+        bot_id, user_id = _seed_bot()
+        prior_id, _, _ = _seed_run(
+            "看看自选 021363 002207 灵宝黄金 002963，黄金今天怎么样",
+            bot_id=bot_id,
+            user_id=user_id,
+        )
+        _finish_run(prior_id, "灵宝黄金跟着黄金走，自选这三只先看盘。")
+        run_id, _, _ = _seed_run(_HK_QUESTION, bot_id=bot_id, user_id=user_id)
+        drafted = (
+            "## 需求背景\n上一轮看过自选。\n\n"
+            "## 目标\n分析 miniMax。\n\n"
+            "## 需求内容\n看 00100.HK。\n\n"
+            "## 实现指引\n先读框架。\n\n"
+            "## 交付要求\n中文。"
+        )
+        expert = AsyncMock(return_value=_ExpertResult())
+        llm = AsyncMock(return_value=AgentResult(answer=drafted))
+        with (
+            patch.dict(
+                "os.environ",
+                {
+                    "MYBOT_DECISION_ROUTING": "off",
+                    "MYFUND_MYBOT_LOCAL_ROUTING": "0",
+                    "MYBOT_PROGRESS_ACK": "0",
+                },
+            ),
+            patch("app.mybot_dispatch.run_agent", new=llm),
+            patch("app.mybot.create_expert_call", new=expert),
+        ):
+            await execute_mybot_run(run_id)
+        expert.assert_awaited_once()
+        self.assertEqual(expert.await_args.kwargs["symbols"], ["00100.HK"])
+        meta = expert.await_args.kwargs["request_meta"]
+        self.assertEqual(meta["symbols"], ["00100.HK"])
+        self.assertEqual(meta["user_question"], _HK_QUESTION)
+        self.assertEqual(meta["analysis_guides"][0]["guide_type"], "stock")
+        self.assertEqual(
+            meta["analysis_guides"][0]["file"], "STOCK_ANALYSIS_GUIDE.md"
+        )
+        self.assertNotIn("GOLD_ANALYSIS_GUIDE.md", json.dumps(meta, ensure_ascii=False))
+        extra = expert.await_args.kwargs["system_extra"]
+        self.assertIn("00100.HK", extra)
+        self.assertIn("STOCK_ANALYSIS_GUIDE.md", extra)
+        self.assertNotIn("021363", extra)
+        self.assertNotIn("GOLD_ANALYSIS_GUIDE.md", extra)
 
     async def test_correction_path_brief_keeps_prior_quote(self):
         prior_text = "600519 现在多少钱"
