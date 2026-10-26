@@ -323,6 +323,7 @@ function isWorkbenchHost(hostname) {
   return host === 'myfund.work' || host === 'www.myfund.work';
 }
 
+// 目录 open_url 仍是工作台 / peer 页 fallback。pill 点击不走这里，改开站内对话流。
 export function deliveryOpenUrl(delivery) {
   const agent = delivery && delivery.agent && typeof delivery.agent === 'object'
     ? delivery.agent

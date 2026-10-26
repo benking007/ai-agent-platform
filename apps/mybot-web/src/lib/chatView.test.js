@@ -6,12 +6,17 @@ const chat = readFileSync(new URL('../pages/Chat.jsx', import.meta.url), 'utf8')
 const thread = readFileSync(new URL('./thread.js', import.meta.url), 'utf8');
 const css = readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
 
-test('expert delivery pills render from API delivery, not cloud-agent titles', () => {
+test('expert delivery pills open the in-app peer thread', () => {
+  const peer = readFileSync(new URL('../components/PeerThread.jsx', import.meta.url), 'utf8');
+  const peerLib = readFileSync(new URL('./peerThread.js', import.meta.url), 'utf8');
   assert.match(chat, /function DeliveryPill/);
   assert.match(chat, /deliveryVerb/);
-  assert.match(chat, /deliveryOpenUrl/);
+  assert.equal(chat.includes('deliveryOpenUrl'), false);
+  assert.equal(chat.includes('window.open'), false);
   assert.match(chat, /item\.role === 'delivery'/);
-  assert.match(chat, /window\.open\(url, '_blank'/);
+  assert.match(chat, /<PeerThread/);
+  assert.match(chat, /setPeer\(/);
+  assert.match(chat, /onOpen=\{setPeer\}/);
   assert.match(chat, /classes\.push\('selected'\)/);
   assert.match(chat, /classes\.push\('failed'\)/);
   assert.match(chat, /aria-pressed=\{selected\}/);
@@ -23,9 +28,24 @@ test('expert delivery pills render from API delivery, not cloud-agent titles', (
   assert.match(thread, /normalizeDelivery/);
   assert.match(thread, /expert_call_id/);
   assert.match(thread, /peer_bot/);
+  assert.match(thread, /deliveryOpenUrl/);
   assert.match(css, /\.delivery-pill\s*\{/);
   assert.match(css, /\.delivery-pill\.selected/);
   assert.match(css, /\.delivery-pill\.failed/);
+  assert.match(css, /\.peer-sheet/);
+  assert.match(css, /\.peer-failed/);
+  assert.match(peerLib, /派发简报/);
+  assert.match(peerLib, /投递未完成/);
+  assert.match(peerLib, /continuable: false/);
+  assert.match(peer, /peerThreadLabel/);
+  assert.match(peer, /className="peer-failed"/);
+  assert.match(peer, /本页只读/);
+  assert.match(peer, /mybotsApi\.peerThread/);
+  assert.match(peer, /className="page-card"/);
+  assert.equal(peer.includes('reader.markdown'), false);
+  assert.equal(peer.includes('window.open'), false);
+  assert.equal(peer.includes('myfund.work'), false);
+  assert.equal(peer.includes('<textarea'), false);
   assert.equal(chat.includes('Bot决策路由'), false);
 });
 

@@ -66,6 +66,9 @@ export const mybotsApi = {
     body,
   }),
   runs: (botId) => request(`/api/mybots/${encodeURIComponent(botId)}/runs`),
+  peerThread: (botId, callId) => request(
+    `/api/mybots/${encodeURIComponent(botId)}/deliveries/${encodeURIComponent(callId)}/thread`,
+  ),
   send: (botId, text) => request(`/api/mybots/${encodeURIComponent(botId)}/messages`, {
     method: 'POST',
     body: { text },

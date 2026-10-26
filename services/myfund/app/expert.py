@@ -367,6 +367,34 @@ def _load_by_key(user_id: int, idempotency_key: str):
         ).fetchone()
 
 
+_STORED_INPUT_CHARS = 16_000
+
+
+def _stored_request_json(
+    request_meta: dict[str, Any] | None,
+    *,
+    kind: str,
+    text: str,
+    skill: str | None,
+) -> dict[str, Any]:
+    """Audit JSON for ``expert_call.request_json``.
+
+    Keeps caller meta (``user_text`` / ``brief_*``) and always records the
+    prompt that was actually sent as ``input_text``. P4 reads this for the
+    in-app peer thread. The idempotency hash stays on the full prompt; this
+    copy is clipped so the column cannot grow without bound.
+    """
+
+    payload = dict(request_meta) if isinstance(request_meta, dict) else {}
+    stored = text if len(text) <= _STORED_INPUT_CHARS else (text[: _STORED_INPUT_CHARS - 1] + "…")
+    payload["input_text"] = stored
+    nested = {"kind": kind, "text": stored}
+    if skill:
+        nested["skill"] = skill
+    payload["input"] = nested
+    return payload
+
+
 def _insert_expert_call_row(
     *,
     call_id: str,
@@ -760,6 +788,12 @@ async def create_expert_call(
         )
 
     call_id = _new_call_id()
+    stored_request = _stored_request_json(
+        request_meta,
+        kind=kind,
+        text=text,
+        skill=skill,
+    )
     try:
         _insert_expert_call_row(
             call_id=call_id,
@@ -768,7 +802,7 @@ async def create_expert_call(
             session_id=session_id,
             idempotency_key=key,
             request_hash=request_hash,
-            request_meta=request_meta,
+            request_meta=stored_request,
         )
     except IntegrityError:
         raced = _load_by_key(user_id, key)

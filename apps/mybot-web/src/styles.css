@@ -1454,3 +1454,122 @@ input:focus, textarea:focus {
     background: var(--surface);
   }
 }
+
+.peer-shade {
+  position: fixed;
+  inset: 0;
+  z-index: 35;
+  background: rgba(17, 20, 24, 0.28);
+  display: flex;
+  justify-content: flex-end;
+}
+
+.peer-sheet {
+  width: min(440px, 100%);
+  height: 100%;
+  background: #fff;
+  display: flex;
+  flex-direction: column;
+  border-left: 1px solid var(--line);
+  box-shadow: var(--shadow);
+}
+
+.peer-top {
+  min-height: var(--top-h);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  background: var(--glass);
+  border-bottom: 1px solid var(--line);
+  backdrop-filter: blur(18px) saturate(1.15);
+  -webkit-backdrop-filter: blur(18px) saturate(1.15);
+}
+
+.peer-heading {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.peer-heading strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.peer-heading span {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.peer-stream {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 20px 16px 24px;
+  background: #fff;
+}
+
+.peer-turn {
+  max-width: min(520px, 92%);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.peer-turn.bot { align-self: flex-start; }
+.peer-turn.agent { align-self: flex-end; }
+
+.peer-turn.agent .bubble.bot {
+  border-radius: 18px 18px 6px 18px;
+}
+
+.peer-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.peer-turn.agent .peer-meta { justify-content: flex-end; }
+
+.peer-status {
+  margin: 0;
+  color: var(--muted);
+  font-size: 14px;
+  text-align: center;
+}
+
+.peer-failed {
+  align-self: center;
+  margin: 4px 0;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: #f6ecec;
+  border: 1px solid #e3c4c4;
+  color: #7a3f3f;
+  font-size: 13px;
+}
+
+.peer-readonly {
+  margin: 0;
+  padding: 10px 16px calc(12px + env(safe-area-inset-bottom, 0px));
+  border-top: 1px solid var(--line);
+  background: var(--glass);
+  color: var(--muted);
+  font-size: 12px;
+  text-align: center;
+}
+
+@media (max-width: 720px) {
+  .peer-sheet {
+    width: 100%;
+    border-left: 0;
+    box-shadow: none;
+  }
+}

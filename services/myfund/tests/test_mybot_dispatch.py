@@ -343,6 +343,9 @@ class ExecuteDispatchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(meta["user_text"], user_text)
         self.assertEqual(meta["brief_fallback"], 0)
         self.assertEqual(meta["brief_version"], BRIEF_VERSION)
+        self.assertEqual(meta["input_text"], drafted)
+        self.assertEqual(meta["input"]["kind"], "text")
+        self.assertEqual(meta["input"]["text"], drafted)
         self.assertNotEqual(row["request_hash"], "")
 
 

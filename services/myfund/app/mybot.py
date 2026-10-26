@@ -23,6 +23,7 @@ from .mybot_delivery import (
     load_deliveries_for_messages,
     mybot_session_id,
 )
+from .mybot_peer_thread import load_peer_thread
 from .mybot_decision import maybe_record_shadow_decision
 from .mybot_dispatch import (
     brief_request_meta,
@@ -61,6 +62,7 @@ router = APIRouter(prefix="/api/mybots", tags=["mybot"])
 
 _ANSWER_LIMIT = 200_000
 _ERROR_LIMIT = 800
+_CALL_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _ICON_SHAPES = frozenset({
     "square",
     "diamond",
@@ -473,6 +475,25 @@ def list_runs(bot_id: int, user: dict = Depends(get_current_user)):
             for row, proposal_id in bound
         ]
     }
+
+
+@router.get("/{bot_id}/deliveries/{call_id}/thread")
+def get_peer_thread(
+    bot_id: int,
+    call_id: str,
+    user: dict = Depends(get_current_user),
+):
+    """bot↔被唤起代理的只读对话流。不替代研报 Reader，也不能在这里继续追问。"""
+
+    if not _CALL_ID_RE.fullmatch(str(call_id or "")):
+        raise HTTPException(status_code=404, detail="对话不存在")
+    uid = _user_id(user)
+    with get_conn() as conn:
+        _own_bot(conn, uid, bot_id)
+    thread = load_peer_thread(user_id=uid, bot_id=int(bot_id), call_id=call_id)
+    if thread is None:
+        raise HTTPException(status_code=404, detail="对话不存在")
+    return thread
 
 
 @router.post("/{bot_id}/messages", status_code=202)
