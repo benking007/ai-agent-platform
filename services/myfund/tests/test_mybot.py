@@ -311,7 +311,13 @@ class MybotApiTests(unittest.TestCase):
         self.assertFalse(delivery["selected"])
         self.assertEqual(delivery.get("status"), "received")
         self.assertIn("expert_call_id=", delivery["agent"]["open_url"])
-        self.assertIn("session_id=mybot%", delivery["agent"]["open_url"])
+        from urllib.parse import parse_qs, urlparse
+
+        from app.invest_session import is_formal_invest_session_id
+
+        query = parse_qs(urlparse(delivery["agent"]["open_url"]).query)
+        self.assertTrue(is_formal_invest_session_id(query["session_id"][0]))
+        self.assertNotIn("session", query)
         with get_conn() as conn:
             dirs = [
                 row["direction"]

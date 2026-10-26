@@ -19,6 +19,12 @@ from .background_tasks import spawn_background_task
 from .chat_proposal import persist_proposal_from_answer, _proposal_view
 from .db import get_conn, table_columns
 from .expert import ExpertCallError, create_expert_call
+from .invest_session import (
+    finish_dispatch_invest_session,
+    formal_session_ids_for_runs,
+    release_unlinked_invest_session,
+    resolve_dispatch_invest_session,
+)
 from .mybot_delivery import (
     delivery_for_run,
     load_deliveries_for_messages,
@@ -493,11 +499,13 @@ def list_runs(
             pending_ids.append(proposal_id)
     with get_conn() as conn:
         tasks = _tasks_by_id(conn, uid, pending_ids)
+    run_rows = [row for row, _ in bound]
     deliveries = load_deliveries_for_messages(
-        (int(row["id"]) for row, _ in bound),
+        (int(row["id"]) for row in run_rows),
         viewer_user_id=uid,
     )
-    expert_ids = _expert_run_ids(uid, (row for row, _ in bound))
+    expert_ids = _expert_run_ids(uid, run_rows)
+    formal_sessions = formal_session_ids_for_runs(uid, run_rows)
     return {
         "runs": [
             _run_dict(
@@ -507,7 +515,10 @@ def list_runs(
                     int(row["id"]),
                     row["status"],
                     bundled=deliveries.get(int(row["id"]), []),
-                    session_id=mybot_session_id(row["bot_id"], row["id"]),
+                    session_id=(
+                        formal_sessions.get(int(row["id"]))
+                        or mybot_session_id(row["bot_id"], row["id"])
+                    ),
                 ),
                 execution="expert" if int(row["id"]) in expert_ids else "local",
             )
@@ -611,6 +622,42 @@ def _expert_visible_answer(envelope: dict) -> str:
         return ""
     lead = str(payload.get("text") or "")
     return reader_markdown_from_cards(payload.get("cards"), lead)
+
+
+def _record_invest_session_outcome(
+    *,
+    user_id: int,
+    session_id: str,
+    user_text: str,
+    envelope: dict,
+) -> None:
+    """专家终态写入首页会话。解读气泡仍留在 mybot progress，不写进这份正文。"""
+
+    status = str((envelope or {}).get("status") or "")
+    ok = status in {"succeeded", "partial"}
+    finish_dispatch_invest_session(
+        user_id=user_id,
+        session_id=session_id,
+        user_text=user_text,
+        answer=_expert_visible_answer(envelope) if ok else "",
+        ok=ok,
+    )
+
+
+def _fail_minted_invest_session(
+    *,
+    user_id: int,
+    minted_session_id: str,
+    user_text: str,
+) -> None:
+    if not minted_session_id:
+        return
+    finish_dispatch_invest_session(
+        user_id=user_id,
+        session_id=minted_session_id,
+        user_text=user_text,
+        ok=False,
+    )
 
 
 def _finish_from_expert(run_id: int, envelope: dict) -> None:
@@ -814,15 +861,26 @@ async def execute_mybot_run(run_id: int) -> None:
     )
     # 专家研报的 token 流本轮不做。这里只标记 execution=expert，
     # 阶段气泡仍由 progress_json 轮询；SSE 在终态补一条 done。
+    # 幂等键仍是 mybot:{bot}:{run}。session_id 换成首页投资会话 uuid，
+    # 让这一轮出现在 myfund 最近会话里。pill 仍按 expert_call 打开站内对话。
     sink.open(execution="expert")
+    idempotency_key = f"mybot:{bot_id}:{int(run_id)}"
+    invest_session_id, minted_session_id = resolve_dispatch_invest_session(
+        user_id=user_id,
+        bot_id=bot_id,
+        run_id=int(run_id),
+        title=text,
+        symbols=list(brief.symbols) or None,
+        idempotency_key=idempotency_key,
+    )
     try:
         result = await create_expert_call(
             user_id=user_id,
             bot_id=bot_id,
-            idempotency_key=f"mybot:{bot_id}:{int(run_id)}",
+            idempotency_key=idempotency_key,
             input_kind="text",
             input_text=brief.text,
-            session_id=mybot_session_id(bot_id, run_id),
+            session_id=invest_session_id,
             message_id=int(run_id),
             persona=(row["persona"] or "").strip() or None,
             symbols=list(brief.symbols) or None,
@@ -831,14 +889,30 @@ async def execute_mybot_run(run_id: int) -> None:
         )
     except ExpertCallError as exc:
         _finish_run(run_id, status="failed", error=f"{exc.code}: {exc.detail}")
+        _fail_minted_invest_session(
+            user_id=user_id,
+            minted_session_id=minted_session_id,
+            user_text=text,
+        )
         sink.close_from_row()
         return
     except Exception as exc:  # noqa: BLE001 - 运行失败要落成终态
         logger.exception("mybot run failed run_id=%s", run_id)
         _finish_run(run_id, status="failed", error=str(exc))
+        _fail_minted_invest_session(
+            user_id=user_id,
+            minted_session_id=minted_session_id,
+            user_text=text,
+        )
         sink.close_from_row()
         return
     envelope = result.envelope or {}
+    returned_session_id = str(envelope.get("session_id") or "")
+    release_unlinked_invest_session(
+        user_id=user_id,
+        minted=minted_session_id,
+        kept=returned_session_id,
+    )
     envelope_status = str(envelope.get("status") or "")
     if envelope_status in {"succeeded", "partial"}:
         # 有回包时 complete 槽写成 bot 解读，不再另加一条「已经完成」。
@@ -855,6 +929,12 @@ async def execute_mybot_run(run_id: int) -> None:
             system_extra=system_extra,
         )
     _finish_from_expert(run_id, envelope)
+    _record_invest_session_outcome(
+        user_id=user_id,
+        session_id=returned_session_id or invest_session_id,
+        user_text=text,
+        envelope=envelope,
+    )
     sink.close_from_row()
 
 
