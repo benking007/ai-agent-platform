@@ -23,6 +23,7 @@ from .mybot_delivery import (
     load_deliveries_for_messages,
     mybot_session_id,
 )
+from .mybot_peer_thread import load_peer_thread
 from .mybot_decision import maybe_record_shadow_decision
 from .mybot_dispatch import (
     brief_request_meta,
@@ -61,6 +62,7 @@ router = APIRouter(prefix="/api/mybots", tags=["mybot"])
 
 _ANSWER_LIMIT = 200_000
 _ERROR_LIMIT = 800
+_CALL_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _ICON_SHAPES = frozenset({
     "square",
     "diamond",
@@ -475,6 +477,25 @@ def list_runs(bot_id: int, user: dict = Depends(get_current_user)):
     }
 
 
+@router.get("/{bot_id}/deliveries/{call_id}/thread")
+def get_peer_thread(
+    bot_id: int,
+    call_id: str,
+    user: dict = Depends(get_current_user),
+):
+    """bot↔被唤起代理的只读对话流。不替代研报 Reader，也不能在这里继续追问。"""
+
+    if not _CALL_ID_RE.fullmatch(str(call_id or "")):
+        raise HTTPException(status_code=404, detail="对话不存在")
+    uid = _user_id(user)
+    with get_conn() as conn:
+        _own_bot(conn, uid, bot_id)
+    thread = load_peer_thread(user_id=uid, bot_id=int(bot_id), call_id=call_id)
+    if thread is None:
+        raise HTTPException(status_code=404, detail="对话不存在")
+    return thread
+
+
 @router.post("/{bot_id}/messages", status_code=202)
 async def post_message(
     bot_id: int,
@@ -505,13 +526,19 @@ async def post_message(
     return {"run_id": run_id, "bot_id": int(bot["id"]), "status": "running"}
 
 
+def _expert_visible_answer(envelope: dict) -> str:
+    """代理人回包里用户能看见的正文：reader markdown，否则导语。"""
+
+    payload = (envelope or {}).get("answer") or {}
+    if not isinstance(payload, dict):
+        return ""
+    lead = str(payload.get("text") or "")
+    return reader_markdown_from_cards(payload.get("cards"), lead)
+
+
 def _finish_from_expert(run_id: int, envelope: dict) -> None:
     status = str(envelope.get("status") or "")
-    answer = ""
-    payload = envelope.get("answer") or {}
-    if isinstance(payload, dict):
-        lead = str(payload.get("text") or "")
-        answer = reader_markdown_from_cards(payload.get("cards"), lead)
+    answer = _expert_visible_answer(envelope)
     error = envelope.get("error") or {}
     if isinstance(error, dict):
         error_text = str(error.get("detail") or error.get("code") or "")
@@ -712,8 +739,10 @@ async def execute_mybot_run(run_id: int) -> None:
         logger.exception("mybot run failed run_id=%s", run_id)
         _finish_run(run_id, status="failed", error=str(exc))
         return
-    envelope_status = str((result.envelope or {}).get("status") or "")
+    envelope = result.envelope or {}
+    envelope_status = str(envelope.get("status") or "")
     if envelope_status in {"succeeded", "partial"}:
+        # 有回包时 complete 槽写成 bot 解读，不再另加一条「已经完成」。
         await emit_progress_ack(
             run_id=int(run_id),
             phase=PHASE_COMPLETE,
@@ -723,9 +752,10 @@ async def execute_mybot_run(run_id: int) -> None:
             bot_name=bot_name,
             bot_id=bot_id,
             user_id=user_id,
+            agent_answer=_expert_visible_answer(envelope),
             system_extra=system_extra,
         )
-    _finish_from_expert(run_id, result.envelope)
+    _finish_from_expert(run_id, envelope)
 
 
 def _finish_run(

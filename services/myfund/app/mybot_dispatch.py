@@ -52,7 +52,11 @@ def brief_timeout_sec() -> float:
 
 
 def brief_request_meta(brief: DispatchBrief) -> dict[str, object]:
-    """写入 expert_call.request_json 的审计旁路，不进用户气泡。"""
+    """写入 expert_call.request_json 的审计旁路，不进用户主会话气泡。
+
+    真正发出的简报正文由 ``create_expert_call`` 以 ``input_text`` 写入同一 JSON，
+    供 pill 内只读对话流读取。主会话仍不展示简报全文。
+    """
 
     return {
         "user_text": brief.user_text,

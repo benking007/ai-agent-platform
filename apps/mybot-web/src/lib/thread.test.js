@@ -139,6 +139,39 @@ test('completed expert run keeps progress bubbles next to the report card', () =
   assert.equal(items[4].text, '这是一份深度研报摘要。');
 });
 
+test('agent readout follows the page card as one normal bot bubble', () => {
+  const items = threadItems([
+    {
+      status: 'succeeded',
+      user_message: '帮我写一份茅台深度研报',
+      answer: '导语',
+      cards: [{
+        type: 'reader',
+        title: '茅台',
+        excerpt: '导语',
+        markdown: '# 茅台\n\n正文',
+      }],
+      delivery: {
+        direction: 'from',
+        selected: false,
+        call_id: 'exp_read',
+        agent: EXPERT_AGENT,
+      },
+      progress_notes: [
+        { phase: 'dispatch', text: '已经发给麦复AI专家了。' },
+        { phase: 'complete', kind: 'readout', text: '我的看法是估值中性，你可以接着问分红。' },
+      ],
+    },
+  ]);
+  assert.deepEqual(items.map((item) => item.role), ['user', 'delivery', 'bot', 'bot', 'bot']);
+  assert.equal(items[2].text, '已经发给麦复AI专家了。');
+  assert.equal(items[3].text, '');
+  assert.equal(items[3].reader.title, '茅台');
+  assert.equal(items[4].text, '我的看法是估值中性，你可以接着问分红。');
+  assert.equal(items[4].reader, null);
+  assert.equal(items[4].ask, null);
+});
+
 test('in-flight expert run shows selected 已发消息给 before 正在思考', () => {
   const delivery = {
     direction: 'to',

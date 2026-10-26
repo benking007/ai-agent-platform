@@ -323,6 +323,7 @@ function isWorkbenchHost(hostname) {
   return host === 'myfund.work' || host === 'www.myfund.work';
 }
 
+// 目录 open_url 仍是工作台 / peer 页 fallback。pill 点击不走这里，改开站内对话流。
 export function deliveryOpenUrl(delivery) {
   const agent = delivery && delivery.agent && typeof delivery.agent === 'object'
     ? delivery.agent
@@ -357,6 +358,7 @@ function progressNotes(run) {
     .filter((item) => item && typeof item === 'object' && String(item.text || '').trim())
     .map((item) => ({
       phase: String(item.phase || ''),
+      kind: String(item.kind || ''),
       text: String(item.text).trim(),
     }));
 }
@@ -378,13 +380,16 @@ export function itemsForRun(run) {
   const notes = progressNotes(run);
   const dispatch = notes.find((item) => item.phase === 'dispatch');
   const complete = notes.find((item) => item.phase === 'complete');
+  // kind=readout 复用 complete 槽：成功后放在研报卡后面，当普通 bot 气泡。
+  const isReadout = complete?.kind === 'readout';
+  const readout = isReadout && status === 'succeeded' ? complete : null;
   const items = [user];
   if (dispatch) items.push(progressBubble(dispatch));
   if (status === 'running' || status === 'queued') {
     items.push({ role: 'status', text: '正在思考' });
     return withDelivery(items, delivery);
   }
-  if (complete) items.push(progressBubble(complete));
+  if (complete && !isReadout) items.push(progressBubble(complete));
   const answer = String(run?.answer || '').trim();
   if (answer || (Array.isArray(run?.cards) && run.cards.length)) {
     const split = splitStructured(answer, run);
@@ -395,8 +400,10 @@ export function itemsForRun(run) {
       proposal: split.proposal,
       reader: split.reader,
     });
+    if (readout) items.push(progressBubble(readout));
     return withDelivery(items, delivery);
   }
+  if (readout) items.push(progressBubble(readout));
   if (status === 'failed') {
     items.push({
       role: 'bot',

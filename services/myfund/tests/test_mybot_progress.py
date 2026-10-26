@@ -14,12 +14,14 @@ from app.expert import ExpertCallError
 from app.mybot import _run_dict, execute_mybot_run
 from app.mybot_dispatch import DispatchBrief
 from app.mybot_progress import (
+    KIND_READOUT,
     PHASE_COMPLETE,
     PHASE_DISPATCH,
     ProgressNote,
     compose_progress_note,
     emit_progress_ack,
     fallback_progress_note,
+    fallback_readout_note,
     persist_progress_note,
     progress_ack_enabled,
     progress_notes_for_api,
@@ -199,6 +201,56 @@ class ComposeNoteTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(note.fallback)
         self.assertNotEqual(note.text, text)
 
+    async def test_agent_answer_becomes_readout_not_a_second_done_line(self):
+        source = (
+            "茅台估值中性。未来三年自由现金流折现约 1.6 万亿，"
+            "分红率维持 50% 以上。风险是需求不及预期。"
+        )
+        drafted = "我的看法是估值中性偏贵，你可以接着问分红能不能撑住这个价。"
+        llm = AsyncMock(return_value=AgentResult(answer=drafted))
+        with patch("app.mybot_progress.run_agent", new=llm):
+            note = await compose_progress_note(
+                phase=PHASE_COMPLETE,
+                user_text="帮我看茅台",
+                persona="稳一点说",
+                bot_name="进度测",
+                bot_id=1,
+                user_id=1,
+                agent_name="麦复AI专家",
+                agent_answer=source,
+            )
+        self.assertEqual(note.kind, KIND_READOUT)
+        self.assertEqual(note.phase, PHASE_COMPLETE)
+        self.assertFalse(note.fallback)
+        self.assertEqual(note.text, drafted)
+        self.assertNotIn("已经完成", note.text)
+        self.assertNotIn(source[:24], note.text)
+        self.assertEqual(llm.await_args.kwargs["tools_allowlist"], [])
+        self.assertEqual(llm.await_args.kwargs["max_iter"], 1)
+        self.assertEqual(
+            llm.await_args.kwargs["context"]["surface"], "mybot_agent_readout"
+        )
+        self.assertIn("稳一点说", llm.await_args.kwargs["system_extra"])
+        self.assertIn(source[:24], llm.await_args.args[1])
+
+    async def test_readout_echo_or_done_line_falls_back(self):
+        source = "茅台估值中性。未来三年自由现金流折现约 1.6 万亿，分红率维持 50% 以上。"
+        llm = AsyncMock(return_value=AgentResult(answer="已经完成，结果在下面。"))
+        with patch("app.mybot_progress.run_agent", new=llm):
+            note = await compose_progress_note(
+                phase=PHASE_COMPLETE,
+                user_text="帮我看茅台",
+                agent_name="麦复AI专家",
+                agent_answer=source,
+            )
+        self.assertEqual(note.kind, KIND_READOUT)
+        self.assertTrue(note.fallback)
+        self.assertIn("麦复AI专家", note.text)
+        self.assertNotIn("已经完成", note.text)
+        self.assertNotIn(source[:12], note.text)
+        echoed = fallback_readout_note(agent_name="麦复AI专家")
+        self.assertEqual(note.text, echoed.text)
+
 
 class PersistAndEmitTests(unittest.IsolatedAsyncioTestCase):
     @classmethod
@@ -325,7 +377,9 @@ class ExecuteProgressTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(seen_dispatch_before_expert["ok"])
         self.assertEqual(polish.await_count, 2)
         self.assertEqual(polish.await_args_list[0].kwargs["phase"], PHASE_DISPATCH)
+        self.assertFalse(str(polish.await_args_list[0].kwargs.get("agent_answer") or "").strip())
         self.assertEqual(polish.await_args_list[1].kwargs["phase"], PHASE_COMPLETE)
+        self.assertEqual(polish.await_args_list[1].kwargs["agent_answer"], "专家接管")
         payload = _progress_json(run_id)
         self.assertEqual(
             payload["dispatch"]["text"], "分析已经交给麦复AI专家，好了会回到这。"
@@ -368,6 +422,8 @@ class ExecuteProgressTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(payload["complete"]["fallback"])
         self.assertIn("麦复AI专家", payload["dispatch"]["text"])
         self.assertIn("麦复AI专家", payload["complete"]["text"])
+        self.assertEqual(payload["complete"].get("kind"), "readout")
+        self.assertNotIn("已经完成", payload["complete"]["text"])
         with get_conn() as conn:
             row = conn.execute(
                 "SELECT status, answer FROM mybot_run WHERE id = ?",

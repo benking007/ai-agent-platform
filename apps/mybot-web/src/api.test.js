@@ -133,6 +133,25 @@ test('proposal confirm hits automations create then approve', async () => {
   }
 });
 
+test('peerThread reads the in-app delivery conversation', async () => {
+  const mock = withFetch(() => jsonResponse({
+    call_id: 'exp_1',
+    readonly: true,
+    continuable: false,
+    messages: [],
+  }));
+  try {
+    const data = await mybotsApi.peerThread(7, 'exp_1');
+    assert.equal(data.call_id, 'exp_1');
+    assert.equal(data.continuable, false);
+    assert.equal(mock.calls.length, 1);
+    assert.equal(mock.calls[0].url, '/api/mybots/7/deliveries/exp_1/thread');
+    assert.equal(String(mock.calls[0].options.method || 'GET').toUpperCase(), 'GET');
+  } finally {
+    mock.restore();
+  }
+});
+
 test('mybots update patches icon config', async () => {
   const mock = withFetch(() => jsonResponse({
     id: 3,

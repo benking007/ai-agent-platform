@@ -1,9 +1,13 @@
 # -*- coding: utf-8 -*-
-"""Expert / peer 派发与交付时的短进度回复：本 bot LLM 润色，失败用模板。
+"""Expert / peer 派发与交付时，本 bot 对用户说的话。
 
 只在 live dest=expert（含投递到 peer_bot 的同一 ExpertCall 路径）调用。
 不改 MYBOT_DECISION_ROUTING / CUTOVER / compose_dispatch_brief。
-不写进专家报告正文；落在 mybot_run.progress_json，前端当伴随气泡。
+不写进专家报告正文；落在 mybot_run.progress_json。
+
+- ``dispatch``：短进度，任务已经交给代理人。
+- ``complete``：没有回包正文时仍是短进度。有回包时这一条改成 bot 对回包的解读
+  （``kind=readout``），替代「已经完成」短句，避免和研报卡再叠一条完成态。
 """
 from __future__ import annotations
 
@@ -24,8 +28,12 @@ logger = logging.getLogger(__name__)
 PHASE_DISPATCH = "dispatch"
 PHASE_COMPLETE = "complete"
 PHASES = (PHASE_DISPATCH, PHASE_COMPLETE)
+KIND_READOUT = "readout"
 DEFAULT_ACK_TIMEOUT_SEC = 2.5
+READOUT_TIMEOUT_SEC = 8.0
 _NOTE_MAX_CHARS = 240
+_READOUT_MAX_CHARS = 900
+_READOUT_SOURCE_CHARS = 3_500
 _DEFAULT_SYSTEM_EXTRA = (
     "你是用户在 mybot 里创建的一个 bot，只服务当前这条对话。"
     "解释和盯盘，不替用户下单，不承诺收益。"
@@ -35,12 +43,13 @@ _BAD_MARKERS = ("需求背景", "实现指引", "交付要求", "```")
 
 @dataclass(frozen=True)
 class ProgressNote:
-    """用户可见的短进度气泡 + 审计字段。"""
+    """用户可见的 bot 气泡 + 审计字段。``kind=readout`` 是对代理人回包的解读。"""
 
     text: str
     fallback: bool
     phase: str
     agent_name: str = ""
+    kind: str = ""
 
 
 def progress_ack_enabled() -> bool:
@@ -85,14 +94,16 @@ def progress_notes_for_api(raw: Any) -> list[dict[str, Any]]:
         text = str(item.get("text") or "").strip()
         if not text:
             continue
-        notes.append(
-            {
-                "phase": phase,
-                "text": text,
-                "fallback": _as_flag(item.get("fallback")),
-                "agent": str(item.get("agent") or "").strip(),
-            }
-        )
+        note = {
+            "phase": phase,
+            "text": text,
+            "fallback": _as_flag(item.get("fallback")),
+            "agent": str(item.get("agent") or "").strip(),
+        }
+        kind = str(item.get("kind") or "").strip()
+        if kind:
+            note["kind"] = kind
+        notes.append(note)
     return notes
 
 
@@ -115,6 +126,23 @@ def fallback_progress_note(
         fallback=True,
         phase=dest,
         agent_name=agent,
+    )
+
+
+def fallback_readout_note(*, agent_name: str = "", bot_name: str = "") -> ProgressNote:
+    """解读失败时的一句衔接，不当第二句「已经完成」，也不复述报告。"""
+
+    agent = (agent_name or "").strip() or DEFAULT_AGENT_NAME
+    text = (
+        f"我看过{agent}交来的材料了，没有把原文再贴一遍。"
+        "你要接着问判断、风险或下一步，直接说。"
+    )
+    return ProgressNote(
+        text=_clip_readout(text),
+        fallback=True,
+        phase=PHASE_COMPLETE,
+        agent_name=agent,
+        kind=KIND_READOUT,
     )
 
 
@@ -163,11 +191,15 @@ def persist_progress_note(run_id: int, phase: str, note: ProgressNote) -> bool:
             if row is None:
                 return False
             payload = parse_progress_json(_row_get(row, "progress_json"))
-            payload[dest] = {
-                "text": _clip_note(text),
+            stored = _clip_readout(text) if note.kind == KIND_READOUT else _clip_note(text)
+            entry = {
+                "text": stored,
                 "fallback": 1 if note.fallback else 0,
                 "agent": str(note.agent_name or "").strip(),
             }
+            if note.kind:
+                entry["kind"] = note.kind
+            payload[dest] = entry
             conn.execute(
                 "UPDATE mybot_run SET progress_json = ? WHERE id = ?",
                 (json.dumps(payload, ensure_ascii=False), int(run_id)),
@@ -189,14 +221,29 @@ async def compose_progress_note(
     user_id: int | None = None,
     run_id: int | None = None,
     agent_name: str = "",
+    agent_answer: str = "",
     system_extra: str | None = None,
 ) -> ProgressNote:
-    """用本 bot 的 ``run_agent`` 写一两句进度；失败则模板降级。"""
+    """用本 bot 的 ``run_agent`` 写进度；有代理人回包时改写解读。失败则模板降级。"""
 
     dest = str(phase or "").strip() or PHASE_DISPATCH
     agent = (agent_name or "").strip() or DEFAULT_AGENT_NAME
     raw = (user_text or "").strip()
     work = (exec_text or "").strip() or raw
+    source = str(agent_answer or "").strip()
+    if dest == PHASE_COMPLETE and source:
+        return await _compose_readout(
+            user_text=raw,
+            exec_text=work,
+            persona=persona,
+            bot_name=bot_name,
+            bot_id=bot_id,
+            user_id=user_id,
+            run_id=run_id,
+            agent_name=agent,
+            agent_answer=source,
+            system_extra=system_extra,
+        )
     try:
         drafted = await asyncio.wait_for(
             _llm_compose_note(
@@ -246,6 +293,7 @@ async def emit_progress_ack(
     bot_id: int | None = None,
     user_id: int | None = None,
     agent_name: str | None = None,
+    agent_answer: str = "",
     system_extra: str | None = None,
 ) -> ProgressNote | None:
     """开关打开则润色并落库；任何失败返回 None / 模板，不抛给调用方。"""
@@ -266,6 +314,7 @@ async def emit_progress_ack(
             user_id=user_id,
             run_id=int(run_id),
             agent_name=name,
+            agent_answer=agent_answer,
             system_extra=system_extra,
         )
         persist_progress_note(int(run_id), note.phase, note)
@@ -273,11 +322,17 @@ async def emit_progress_ack(
     except Exception:  # noqa: BLE001 - 进度气泡不得挡 ExpertCall
         logger.exception("emit_progress_ack crashed run_id=%s phase=%s", run_id, phase)
         try:
-            note = fallback_progress_note(
-                phase=phase,
-                agent_name=agent_name or DEFAULT_AGENT_NAME,
-                bot_name=bot_name,
-            )
+            if str(agent_answer or "").strip() and str(phase or "") == PHASE_COMPLETE:
+                note = fallback_readout_note(
+                    agent_name=agent_name or DEFAULT_AGENT_NAME,
+                    bot_name=bot_name,
+                )
+            else:
+                note = fallback_progress_note(
+                    phase=phase,
+                    agent_name=agent_name or DEFAULT_AGENT_NAME,
+                    bot_name=bot_name,
+                )
             persist_progress_note(int(run_id), note.phase, note)
             return note
         except Exception:  # noqa: BLE001
@@ -285,6 +340,120 @@ async def emit_progress_ack(
                 "emit_progress_ack fallback persist failed run_id=%s", run_id
             )
             return None
+
+
+async def _compose_readout(
+    *,
+    user_text: str,
+    exec_text: str,
+    persona: str,
+    bot_name: str,
+    bot_id: int | None,
+    user_id: int | None,
+    run_id: int | None,
+    agent_name: str,
+    agent_answer: str,
+    system_extra: str | None,
+) -> ProgressNote:
+    """把 complete 槽写成 bot 解读。失败仍占这一条，不再另写「已经完成」。"""
+
+    try:
+        drafted = await asyncio.wait_for(
+            _llm_compose_readout(
+                user_text=user_text,
+                exec_text=exec_text,
+                persona=persona,
+                bot_name=bot_name,
+                bot_id=bot_id,
+                user_id=user_id,
+                agent_name=agent_name,
+                agent_answer=agent_answer,
+                system_extra=system_extra,
+            ),
+            timeout=READOUT_TIMEOUT_SEC,
+        )
+    except Exception:  # noqa: BLE001 - 解读失败不得挡交付
+        logger.warning(
+            "compose readout failed; using fallback run_id=%s",
+            run_id,
+            exc_info=True,
+        )
+        return fallback_readout_note(agent_name=agent_name, bot_name=bot_name)
+    if not _usable_readout(drafted, user_text, agent_answer):
+        logger.info("compose readout unusable; using fallback run_id=%s", run_id)
+        return fallback_readout_note(agent_name=agent_name, bot_name=bot_name)
+    return ProgressNote(
+        text=_clip_readout(drafted),
+        fallback=False,
+        phase=PHASE_COMPLETE,
+        agent_name=agent_name,
+        kind=KIND_READOUT,
+    )
+
+
+async def _llm_compose_readout(
+    *,
+    user_text: str,
+    exec_text: str,
+    persona: str,
+    bot_name: str,
+    bot_id: int | None,
+    user_id: int | None,
+    agent_name: str,
+    agent_answer: str,
+    system_extra: str | None,
+) -> str:
+    title = (bot_name or "").strip() or "Bot"
+    extra = (persona or "").strip()
+    compliance = (system_extra or "").strip() or _DEFAULT_SYSTEM_EXTRA
+    agent = (agent_name or "").strip() or DEFAULT_AGENT_NAME
+    source = _clip_chars(agent_answer, _READOUT_SOURCE_CHARS)
+    writer = (
+        f"你是用户的 Bot「{title}」，正在跟用户说话。"
+        f"代理人「{agent}」刚替你做完一项工作，回包在用户消息里。"
+        "请用你自己的话写一段总结解读，方便用户接着讨论："
+        "先说你怎么看这件事，再点出一个可以追问的点。"
+        "不要把回包原文再贴一遍，不要大段摘抄。"
+        "不要只说已经完成、写完了、结果在下面。"
+        "不要编造回包里没有的数字，不要用简报标题，不要代码块。"
+        f"\n合规与身份：{compliance}"
+    )
+    if extra:
+        writer = f"{writer}\n人设：{extra}"
+    parts = [f"请解读同事「{agent}」的回包，用你的话说给用户。"]
+    work = (exec_text or "").strip()
+    raw = (user_text or "").strip()
+    if work:
+        parts.append(f"用户这次要办的事：\n{work[:400]}")
+    if raw and raw != work:
+        parts.append(f"用户原话：\n{raw[:400]}")
+    parts.append(f"同事回包：\n{source}")
+    context: dict[str, object] = {
+        "surface": "mybot_agent_readout",
+        "_accept_short_final": True,
+        "_agent_run": {"surface": "mybot_agent_readout"},
+        "_input_gate_text": work or raw or agent,
+    }
+    if user_id is not None:
+        context["user_id"] = int(user_id)
+    if bot_id is not None:
+        context["bot_id"] = int(bot_id)
+    result = await run_agent(
+        "auto",
+        "\n\n".join(parts),
+        role="invest",
+        persona=extra or None,
+        context=context,
+        system_extra=writer,
+        max_iter=1,
+        tools_allowlist=[],
+    )
+    answer = str(getattr(result, "answer", "") or "").strip()
+    if answer:
+        return answer
+    error = str(getattr(result, "error", "") or "").strip()
+    reason = str(getattr(result, "finish_reason", "") or "").strip()
+    raise RuntimeError(error or reason or "empty_readout")
 
 
 async def _llm_compose_note(
@@ -399,10 +568,40 @@ def _as_flag(value: Any) -> bool:
 
 
 def _clip_note(text: str) -> str:
+    return _clip_chars(text, _NOTE_MAX_CHARS)
+
+
+def _clip_readout(text: str) -> str:
+    return _clip_chars(text, _READOUT_MAX_CHARS)
+
+
+def _clip_chars(text: str, limit: int) -> str:
     body = (text or "").strip()
-    if len(body) <= _NOTE_MAX_CHARS:
+    if len(body) <= limit:
         return body
-    return body[: _NOTE_MAX_CHARS - 1].rstrip() + "…"
+    return body[: limit - 1].rstrip() + "…"
+
+
+def _usable_readout(text: str, user_text: str, agent_answer: str) -> bool:
+    """解读必须是 bot 自己的话，不能是回包摘抄或一句「完成了」。"""
+
+    body = (text or "").strip()
+    if len(body) < 12:
+        return False
+    raw = (user_text or "").strip()
+    source = (agent_answer or "").strip()
+    if body == raw or body == source:
+        return False
+    if len(body) >= 24 and body in source:
+        return False
+    head = source[:80].strip()
+    if len(head) >= 24 and head in body:
+        return False
+    if any(marker in body for marker in _BAD_MARKERS):
+        return False
+    if len(body) < 36 and any(phrase in body for phrase in ("已经完成", "结果在下面", "写完了")):
+        return False
+    return True
 
 
 def _row_get(row, key, default=None):

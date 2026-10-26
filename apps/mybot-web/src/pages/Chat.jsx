@@ -6,11 +6,11 @@ import { automationsApi, mybotsApi, setToken } from '../api.js';
 import BotFace from '../components/BotFace.jsx';
 import BotRail from '../components/BotRail.jsx';
 import IconPicker from '../components/IconPicker.jsx';
+import PeerThread from '../components/PeerThread.jsx';
 import { compactIcon, inkOnColor, resolveIcon } from '../lib/botIcon.js';
 import {
   applyPendingChoice,
   buildingProposalIds,
-  deliveryOpenUrl,
   deliveryVerb,
   formatScheduleLabel,
   lastOpenProposal,
@@ -235,16 +235,11 @@ function DeliveryIcon({ icon, name }) {
   return <span className="delivery-icon fallback" aria-hidden="true">{mark}</span>;
 }
 
-function DeliveryPill({ delivery }) {
+function DeliveryPill({ delivery, onOpen }) {
   const agent = delivery?.agent || {};
   const name = agent.name || '助手';
-  const url = deliveryOpenUrl(delivery);
   const selected = Boolean(delivery?.selected);
   const failed = delivery?.status === 'failed';
-  function open() {
-    if (!url) return;
-    window.open(url, '_blank', 'noopener,noreferrer');
-  }
   const classes = ['delivery-pill'];
   if (selected) classes.push('selected');
   if (failed) classes.push('failed');
@@ -253,8 +248,7 @@ function DeliveryPill({ delivery }) {
     <button
       type="button"
       className={classes.join(' ')}
-      onClick={open}
-      disabled={!url}
+      onClick={() => onOpen?.(delivery)}
       aria-pressed={selected}
       aria-label={`${verb} ${name}`}
     >
@@ -305,6 +299,7 @@ export default function Chat() {
   const [hiddenAsks, setHiddenAsks] = useState({});
   const [proposalState, setProposalState] = useState({});
   const [reader, setReader] = useState(null);
+  const [peer, setPeer] = useState(null);
   const [editName, setEditName] = useState('');
   const [editPersona, setEditPersona] = useState('');
   const [editIcon, setEditIcon] = useState(null);
@@ -523,6 +518,20 @@ export default function Chat() {
     }
   }
 
+  useEffect(() => {
+    if (!peer?.call_id) return undefined;
+    const callId = String(peer.call_id);
+    for (const run of runs) {
+      const delivery = run?.delivery;
+      if (!delivery || String(delivery.call_id || '') !== callId) continue;
+      if (delivery.status !== peer.status || delivery.direction !== peer.direction) {
+        setPeer(delivery);
+      }
+      break;
+    }
+    return undefined;
+  }, [runs, peer]);
+
   function logout() {
     setToken('');
     navigate('/login', { replace: true });
@@ -574,7 +583,13 @@ export default function Chat() {
             )}
             {displayItems.map((item, index) => {
               if (item.role === 'delivery' && item.delivery) {
-                return <DeliveryPill key={`delivery-${index}`} delivery={item.delivery} />;
+                return (
+                  <DeliveryPill
+                    key={`delivery-${item.delivery.call_id || index}`}
+                    delivery={item.delivery}
+                    onOpen={setPeer}
+                  />
+                );
               }
               if (item.role === 'status') {
                 return (
@@ -673,6 +688,15 @@ export default function Chat() {
           </div>
         </div>
       </div>
+      {peer ? (
+        <PeerThread
+          botId={id}
+          bot={bot}
+          delivery={peer}
+          onClose={() => setPeer(null)}
+          onOpenReader={setReader}
+        />
+      ) : null}
       {reader ? <Reader reader={reader} onClose={() => setReader(null)} /> : null}
       {manager && bot ? (
         <div className="shade" onClick={() => setManager(false)}>
