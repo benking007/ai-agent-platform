@@ -113,6 +113,20 @@ export function installDemoSession() {
         user_message: '帮我写一份茅台深度研报',
         answer: REPORT,
         execution: 'expert',
+        delivery: {
+          direction: 'from',
+          call_id: 'exp_demo',
+          status: 'succeeded',
+          agent: { name: '麦复AI专家', kind: 'myfund_expert' },
+        },
+        progress_notes: [
+          { phase: 'dispatch', text: '分析已经交给麦复AI专家。' },
+          {
+            phase: 'complete',
+            kind: 'readout',
+            text: '我的看法是估值已经计入乐观预期，PE 在三年中枢上沿。风险是批价回落。下一步可以问跌破支撑后怎么看。',
+          },
+        ],
       },
     ],
     2: [
@@ -154,6 +168,38 @@ export function installDemoSession() {
       if (index < 0) return jsonResponse({ detail: 'bot 不存在' }, 404);
       bots[index] = { ...bots[index], ...body };
       return jsonResponse(bots[index]);
+    }
+    const threadMatch = path.match(/^\/api\/mybots\/([^/]+)\/deliveries\/([^/]+)\/thread$/);
+    if (threadMatch && method === 'GET') {
+      return jsonResponse({
+        call_id: decodeURIComponent(threadMatch[2]),
+        status: 'succeeded',
+        continuable: true,
+        agent: { name: '麦复AI专家', kind: 'myfund_expert' },
+        messages: [
+          { id: 'brief', role: 'bot', kind: 'brief', text: '## 需求背景\n写一份茅台深度研报' },
+          { id: 'progress:dispatch', role: 'bot', kind: 'progress', phase: 'dispatch', text: '分析已经交给麦复AI专家。' },
+          {
+            id: 'reply',
+            role: 'agent',
+            kind: 'reply',
+            summary: '估值与资金面共振',
+            reader: {
+              type: 'reader',
+              title: '贵州茅台深度分析',
+              excerpt: '估值与资金面共振，短线观望为主。',
+              toc: ['结论', '估值', '资金', '风险'],
+              markdown: REPORT,
+            },
+          },
+          {
+            id: 'readout',
+            role: 'bot',
+            kind: 'readout',
+            text: '我的看法是估值已经计入乐观预期。风险是批价回落。下一步可以问跌破支撑后怎么看。',
+          },
+        ],
+      });
     }
     const runsMatch = path.match(/^\/api\/mybots\/([^/]+)\/runs$/);
     if (runsMatch && method === 'GET') {

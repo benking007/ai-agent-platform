@@ -25,6 +25,8 @@ from app.mybot_progress import (
     persist_progress_note,
     progress_ack_enabled,
     progress_notes_for_api,
+    readout_material,
+    readout_timeout_sec,
 )
 from app.schema_mysql import MYSQL_SCHEMA
 from app.schema_sqlite import SCHEMA
@@ -219,19 +221,31 @@ class ComposeNoteTests(unittest.IsolatedAsyncioTestCase):
                 agent_name="麦复AI专家",
                 agent_answer=source,
             )
+        canned = (
+            "我看过麦复AI专家交来的材料了，没有把原文再贴一遍。"
+            "你要接着问判断、风险或下一步，直接说。"
+        )
         self.assertEqual(note.kind, KIND_READOUT)
         self.assertEqual(note.phase, PHASE_COMPLETE)
         self.assertFalse(note.fallback)
         self.assertEqual(note.text, drafted)
+        self.assertNotEqual(note.text, canned)
+        self.assertNotIn("没有把原文再贴一遍", note.text)
         self.assertNotIn("已经完成", note.text)
         self.assertNotIn(source[:24], note.text)
+        self.assertEqual(llm.await_args.kwargs["role"], "summarize")
         self.assertEqual(llm.await_args.kwargs["tools_allowlist"], [])
         self.assertEqual(llm.await_args.kwargs["max_iter"], 1)
+        self.assertLessEqual(llm.await_args.kwargs["max_tokens"], 1200)
         self.assertEqual(
             llm.await_args.kwargs["context"]["surface"], "mybot_agent_readout"
         )
+        self.assertTrue(llm.await_args.kwargs["context"]["_skip_todo_plan"])
         self.assertIn("稳一点说", llm.await_args.kwargs["system_extra"])
+        self.assertIn("你的结论", llm.await_args.kwargs["system_extra"])
+        self.assertIn("主要风险", llm.await_args.kwargs["system_extra"])
         self.assertIn(source[:24], llm.await_args.args[1])
+        self.assertGreater(readout_timeout_sec(), 8.0)
 
     async def test_readout_echo_or_done_line_falls_back(self):
         source = "茅台估值中性。未来三年自由现金流折现约 1.6 万亿，分红率维持 50% 以上。"
@@ -250,6 +264,136 @@ class ComposeNoteTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(source[:12], note.text)
         echoed = fallback_readout_note(agent_name="麦复AI专家")
         self.assertEqual(note.text, echoed.text)
+        self.assertNotIn("没有把原文再贴一遍", note.text)
+
+    async def test_title_mention_stays_llm_text_not_the_canned_line(self):
+        source = (
+            "茅台估值中性。未来三年自由现金流折现约 1.6 万亿，分红率维持 50% 以上。"
+            "风险是需求不及预期。"
+        )
+        opening = source[:80]
+        drafted = (
+            f"我先接这一句：{opening}"
+            "整体我站中性偏贵。分红率 50% 是材料里写明的，风险是需求。"
+            "你下一步可以问现金流能不能撑住这个价。"
+        )
+        canned = (
+            "我看过麦复AI专家交来的材料了，没有把原文再贴一遍。"
+            "你要接着问判断、风险或下一步，直接说。"
+        )
+        llm = AsyncMock(return_value=AgentResult(answer=drafted))
+        with patch("app.mybot_progress.run_agent", new=llm):
+            note = await compose_progress_note(
+                phase=PHASE_COMPLETE,
+                user_text="帮我看茅台",
+                agent_name="麦复AI专家",
+                agent_answer=source,
+            )
+        self.assertFalse(note.fallback)
+        self.assertEqual(note.text, drafted)
+        self.assertNotEqual(note.text, canned)
+        self.assertIn("1.6 万亿", note.text)
+        self.assertIn("分红率 50%", note.text)
+
+    async def test_canned_model_output_is_not_shipped(self):
+        source = "茅台估值中性。未来三年自由现金流折现约 1.6 万亿，分红率维持 50% 以上。"
+        canned = (
+            "我看过麦复AI专家交来的材料了，没有把原文再贴一遍。"
+            "你要接着问判断、风险或下一步，直接说。"
+        )
+        llm = AsyncMock(return_value=AgentResult(answer=canned))
+        with patch("app.mybot_progress.run_agent", new=llm):
+            note = await compose_progress_note(
+                phase=PHASE_COMPLETE,
+                user_text="帮我看茅台",
+                agent_name="麦复AI专家",
+                agent_answer=source,
+            )
+        self.assertTrue(note.fallback)
+        self.assertEqual(note.kind, KIND_READOUT)
+        self.assertNotEqual(note.text, canned)
+        self.assertIn("没写成解读", note.text)
+        self.assertNotIn("没有把原文再贴一遍", note.text)
+
+    def test_readout_material_keeps_a_conclusion_past_the_old_prefix(self):
+        preamble = "前言铺垫，这里没有结论。" * 400
+        conclusion = "估值中性，未来三年自由现金流折现约 1.6 万亿。主要风险是需求不及预期。"
+        source = f"# 茅台深度\n\n{preamble}\n\n## 结论\n\n{conclusion}\n"
+        self.assertGreater(len(source), 3500)
+        self.assertNotIn("1.6 万亿", source[:3500])
+        material = readout_material(source)
+        self.assertIn("标题：茅台深度", material)
+        self.assertIn("1.6 万亿", material)
+        self.assertIn("需求不及预期", material)
+        self.assertLess(material.count("前言铺垫"), 30)
+
+    async def test_readout_prompt_includes_the_late_conclusion(self):
+        preamble = "前言铺垫，这里没有结论。" * 400
+        conclusion = "估值中性，未来三年自由现金流折现约 1.6 万亿。主要风险是需求不及预期。"
+        source = f"# 茅台深度\n\n{preamble}\n\n## 风险\n\n需求不及预期会压估值。\n\n## 结论\n\n{conclusion}\n"
+        llm = AsyncMock(return_value=AgentResult(answer="先不看"))
+        with patch("app.mybot_progress.run_agent", new=llm):
+            await compose_progress_note(
+                phase=PHASE_COMPLETE,
+                user_text="帮我看茅台",
+                agent_name="麦复AI专家",
+                agent_answer=source,
+            )
+        prompt = llm.await_args.args[1]
+        self.assertIn("1.6 万亿", prompt)
+        self.assertIn("标题：茅台深度", prompt)
+        self.assertIn("【结论】", prompt)
+
+    async def test_readout_wait_uses_budget_above_eight_seconds(self):
+        seen = {}
+        real_wait = asyncio.wait_for
+
+        async def _spy(awaitable, timeout=None):
+            seen["timeout"] = timeout
+            return await real_wait(awaitable, timeout=timeout)
+
+        drafted = "我的看法是估值中性，分红率 50% 还能撑，风险是需求，下一步可以问现金流。"
+        llm = AsyncMock(return_value=AgentResult(answer=drafted))
+        with (
+            patch("app.mybot_progress.asyncio.wait_for", new=_spy),
+            patch("app.mybot_progress.run_agent", new=llm),
+        ):
+            note = await compose_progress_note(
+                phase=PHASE_COMPLETE,
+                user_text="帮我看茅台",
+                agent_name="麦复AI专家",
+                agent_answer="茅台估值中性。分红率维持 50% 以上。风险是需求不及预期。",
+            )
+        self.assertGreater(seen["timeout"], 8)
+        self.assertGreaterEqual(seen["timeout"], 20)
+        self.assertEqual(note.text, drafted)
+        self.assertFalse(note.fallback)
+
+    async def test_readout_over_budget_uses_emergency_line_not_canned(self):
+        canned = (
+            "我看过麦复AI专家交来的材料了，没有把原文再贴一遍。"
+            "你要接着问判断、风险或下一步，直接说。"
+        )
+
+        async def _slow(*_args, **_kwargs):
+            await asyncio.sleep(0.2)
+            return AgentResult(answer="不该用到的解读")
+
+        with (
+            patch("app.mybot_progress.READOUT_TIMEOUT_SEC", 0.05),
+            patch("app.mybot_progress.run_agent", new=_slow),
+        ):
+            note = await compose_progress_note(
+                phase=PHASE_COMPLETE,
+                user_text="帮我看茅台",
+                agent_name="麦复AI专家",
+                agent_answer="茅台估值中性。分红率维持 50% 以上。风险是需求不及预期。",
+            )
+        self.assertTrue(note.fallback)
+        self.assertEqual(note.kind, KIND_READOUT)
+        self.assertNotEqual(note.text, canned)
+        self.assertIn("没写成解读", note.text)
+        self.assertNotIn("没有把原文再贴一遍", note.text)
 
 
 class PersistAndEmitTests(unittest.IsolatedAsyncioTestCase):

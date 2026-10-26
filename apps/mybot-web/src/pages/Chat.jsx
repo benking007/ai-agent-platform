@@ -420,13 +420,15 @@ export default function Chat() {
   }, [displayItems.length, pendingText, running, sending]);
 
   useEffect(() => {
-    if (!reader) return undefined;
+    if (!reader && !peer) return undefined;
     function onKey(event) {
-      if (event.key === 'Escape') setReader(null);
+      if (event.key !== 'Escape') return;
+      if (reader) setReader(null);
+      else setPeer(null);
     }
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [reader]);
+  }, [reader, peer]);
 
   function onStreamScroll(event) {
     const node = event.currentTarget;
@@ -571,7 +573,16 @@ export default function Chat() {
           onLogout={logout}
         />
         <div className="chat-main">
-          <div className="stream" ref={streamRef} onScroll={onStreamScroll}>
+          {peer ? (
+            <PeerThread
+              botId={id}
+              bot={bot}
+              delivery={peer}
+              onClose={() => setPeer(null)}
+              onOpenReader={setReader}
+            />
+          ) : null}
+          <div className="stream" ref={streamRef} onScroll={onStreamScroll} hidden={Boolean(peer)}>
             {bot && displayItems.length === 0 ? (
               <div className="empty-chat">
                 <FaceOrLetter bot={bot} size="lg" busy={working} />
@@ -653,12 +664,13 @@ export default function Chat() {
           >
             <IconMenu />
           </button>
-          {bot ? (
+          {bot && !peer ? (
             <button type="button" className="identity-chip" onClick={() => setManager(true)}>
               <FaceOrLetter bot={bot} size="sm" busy={working} />
               <span>{bot.name}</span>
             </button>
           ) : null}
+          {peer ? null : (
           <div className="composer-float">
             {!bot?.enabled && bot ? <p className="composer-hint">这个 bot 已停用</p> : null}
             <form className="composer" onSubmit={send}>
@@ -686,17 +698,9 @@ export default function Chat() {
               </button>
             </form>
           </div>
+          )}
         </div>
       </div>
-      {peer ? (
-        <PeerThread
-          botId={id}
-          bot={bot}
-          delivery={peer}
-          onClose={() => setPeer(null)}
-          onOpenReader={setReader}
-        />
-      ) : null}
       {reader ? <Reader reader={reader} onClose={() => setReader(null)} /> : null}
       {manager && bot ? (
         <div className="shade" onClick={() => setManager(false)}>
