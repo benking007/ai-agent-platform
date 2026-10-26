@@ -1,11 +1,17 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import { readFileSync } from 'node:fs';
+
 import {
+  THINKING_LINE_LIMIT,
+  THINKING_ROTATE_MS,
   applyLiveOverlay,
   consumeSseBuffer,
   emptyLive,
   reduceStreamEvent,
+  thinkingLineAt,
+  truncateThinkingLine,
 } from './liveStream.js';
 
 test('sse buffer splits step and answer deltas', () => {
@@ -30,7 +36,7 @@ test('sse buffer splits step and answer deltas', () => {
   assert.equal(events[2].text, '1680');
 });
 
-test('reducer grows the answer and keeps plan steps ahead of it', () => {
+test('reducer grows the answer without stacking step bubbles', () => {
   let state = emptyLive(7);
   const events = [
     { seq: 1, kind: 'meta', execution: 'local' },
@@ -54,9 +60,63 @@ test('reducer grows the answer and keeps plan steps ahead of it', () => {
     [{ id: 7, status: 'running', answer: '' }],
   );
   assert.equal(shown.some((item) => item.role === 'status'), false);
-  assert.equal(shown.filter((item) => item.role === 'step').length, 4);
+  assert.equal(shown.filter((item) => item.role === 'step').length, 0);
   assert.equal(shown.at(-1).text, '现价 1680');
   assert.equal(shown.at(-1).streaming, true);
+});
+
+test('in-progress steps rotate on one avatar line and truncate with an ellipsis', () => {
+  const long = '用户问"该不该继续持有？"——默认指000426（当前会话焦点），再把仓位、阈值和消息面逐项核对一遍';
+  let state = emptyLive(8);
+  [
+    { seq: 1, kind: 'meta', execution: 'local' },
+    {
+      seq: 2,
+      kind: 'step',
+      step: 'plan',
+      items: ['确认标的与持仓成本', '核对当前价格与关键阈值'],
+      text: '确认标的与持仓成本、核对当前价格与关键阈值',
+    },
+    { seq: 3, kind: 'step', step: 'think', text: '先看\n持仓', partial: true },
+    { seq: 4, kind: 'step', step: 'think', text: '成本', partial: true },
+    { seq: 5, kind: 'step', step: 'tool', text: long, status: 'completed' },
+  ].forEach((event) => {
+    state = reduceStreamEvent(state, event);
+  });
+  const shown = applyLiveOverlay(
+    [{ role: 'user', text: '该不该继续持有？' }, { role: 'status', text: '正在思考' }],
+    state,
+    [{ id: 8, status: 'running', answer: '' }],
+  );
+  assert.equal(shown.filter((item) => item.role === 'step').length, 0);
+  assert.equal(shown.filter((item) => item.role === 'bot').length, 0);
+  const status = shown.at(-1);
+  assert.equal(status.role, 'status');
+  assert.deepEqual(status.lines, [
+    '确认标的与持仓成本',
+    '核对当前价格与关键阈值',
+    '先看 持仓成本',
+    long,
+  ]);
+  assert.equal(thinkingLineAt(status.lines, 0), '确认标的与持仓成本');
+  assert.equal(thinkingLineAt(status.lines, 1), '核对当前价格与关键阈值');
+  assert.equal(thinkingLineAt(status.lines, 2), '先看 持仓成本');
+  assert.equal(thinkingLineAt(status.lines, 4), '确认标的与持仓成本');
+  assert.equal(thinkingLineAt(status.lines, -1), long.length > THINKING_LINE_LIMIT
+    ? truncateThinkingLine(long)
+    : long);
+  const clipped = thinkingLineAt(status.lines, 3);
+  assert.equal(clipped.endsWith('…'), true);
+  assert.ok(clipped.length <= THINKING_LINE_LIMIT);
+  assert.equal(clipped.includes('\n'), false);
+  assert.equal(status.text, thinkingLineAt(status.lines, status.lines.length - 1));
+  assert.equal(truncateThinkingLine('短句'), '短句');
+  assert.equal(thinkingLineAt([{ text: '第一行\n第二行' }], 0), '第一行 第二行');
+  assert.equal(thinkingLineAt([], 2), '正在思考');
+  const exact = '一'.repeat(THINKING_LINE_LIMIT);
+  assert.equal(truncateThinkingLine(exact), exact);
+  assert.equal(truncateThinkingLine(`${exact}二`), `${'一'.repeat(THINKING_LINE_LIMIT - 1)}…`);
+  assert.ok(THINKING_ROTATE_MS >= 200 && THINKING_ROTATE_MS <= 500);
 });
 
 test('expert execution does not replace stage bubbles with a token draft', () => {

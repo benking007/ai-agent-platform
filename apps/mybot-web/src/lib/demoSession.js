@@ -45,6 +45,86 @@ function jsonResponse(body, status = 200) {
   });
 }
 
+function demoThinkingFrames(question) {
+  const ask = String(question || '').trim() || '这个问题';
+  const answer = '先核对成本和价格区间，再决定要不要调整。以上只是信息整理，不构成买卖建议。';
+  const think = `用户问"${ask}"——先对一下持仓成本、当前价格和关键阈值，消息面没有新的硬变化。`;
+  return [
+    { delay: 0, event: { seq: 1, kind: 'meta', execution: 'local' } },
+    {
+      delay: 280,
+      event: {
+        seq: 2,
+        kind: 'step',
+        step: 'plan',
+        items: ['确认标的与持仓成本', '核对当前价格与关键阈值', '评估基本面与消息面变化', '给出持有或调整建议'],
+        text: '确认标的与持仓成本、核对当前价格与关键阈值、评估基本面与消息面变化、给出持有或调整建议',
+      },
+    },
+    { delay: 420, event: { seq: 3, kind: 'step', step: 'think', text: think } },
+    {
+      delay: 420,
+      event: { seq: 4, kind: 'step', step: 'tool', text: 'quote_a_realtime：000426', status: 'completed' },
+    },
+    { delay: 3200, event: { seq: 5, kind: 'answer_delta', text: answer.slice(0, 12) } },
+    { delay: 90, event: { seq: 6, kind: 'answer_delta', text: answer.slice(12) } },
+    { delay: 240, event: { seq: 7, kind: 'done', status: 'succeeded', answer } },
+  ];
+}
+
+function demoEventStream(frames, { signal, onEvent } = {}) {
+  const encoder = new TextEncoder();
+  let timer = 0;
+  let closed = false;
+  const body = new ReadableStream({
+    start(controller) {
+      let index = 0;
+      const finish = () => {
+        if (closed) return;
+        closed = true;
+        clearTimeout(timer);
+        try {
+          controller.close();
+        } catch {
+          /* already closed */
+        }
+      };
+      const pump = () => {
+        if (closed || signal?.aborted) {
+          finish();
+          return;
+        }
+        if (index >= frames.length) {
+          finish();
+          return;
+        }
+        const frame = frames[index];
+        index += 1;
+        timer = setTimeout(() => {
+          if (closed || signal?.aborted) {
+            finish();
+            return;
+          }
+          onEvent?.(frame.event);
+          controller.enqueue(encoder.encode(
+            `id: ${frame.event.seq}\nevent: ${frame.event.kind}\ndata: ${JSON.stringify(frame.event)}\n\n`,
+          ));
+          pump();
+        }, frame.delay || 0);
+      };
+      pump();
+      signal?.addEventListener('abort', finish, { once: true });
+    },
+    cancel() {
+      closed = true;
+      clearTimeout(timer);
+    },
+  });
+  return new Response(body, {
+    headers: { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' },
+  });
+}
+
 export function installDemoSession() {
   if (!import.meta.env.DEV) return;
   if (typeof window === 'undefined') return;
@@ -155,6 +235,7 @@ export function installDemoSession() {
 
   const original = window.fetch.bind(window);
   let demoTask = null;
+  const liveScripts = new Map();
   window.fetch = async (url, options = {}) => {
     const path = String(url);
     const method = String(options.method || 'GET').toUpperCase();
@@ -222,14 +303,31 @@ export function installDemoSession() {
     if (sendMatch && method === 'POST') {
       const body = JSON.parse(options.body || '{}');
       const list = runs[sendMatch[1]] || (runs[sendMatch[1]] = []);
-      list.push({
-        id: Date.now(),
+      const runId = Date.now();
+      const run = {
+        id: runId,
         status: 'running',
         created_at: '刚刚',
         user_message: body.text || '',
         answer: '',
+        execution: 'local',
+      };
+      list.push(run);
+      liveScripts.set(String(runId), { run, frames: demoThinkingFrames(body.text) });
+      return jsonResponse({ ok: true, run_id: runId });
+    }
+    const streamMatch = path.match(/^\/api\/mybots\/([^/]+)\/runs\/([^/?]+)\/stream(?:\?|$)/);
+    if (streamMatch && method === 'GET') {
+      const script = liveScripts.get(decodeURIComponent(streamMatch[2]));
+      if (!script) return jsonResponse({ detail: '没有这场实时输出' }, 404);
+      return demoEventStream(script.frames, {
+        signal: options.signal,
+        onEvent: (event) => {
+          if (event.kind !== 'done') return;
+          script.run.status = event.status || 'succeeded';
+          script.run.answer = event.answer || script.run.answer;
+        },
       });
-      return jsonResponse({ ok: true });
     }
     if (path === '/api/automations' && method === 'GET') {
       return jsonResponse(demoTask ? [demoTask] : []);

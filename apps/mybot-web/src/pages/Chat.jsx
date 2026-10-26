@@ -3,7 +3,15 @@ import { useNavigate, useParams } from 'react-router-dom';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { automationsApi, mybotsApi, setToken } from '../api.js';
-import { applyLiveOverlay, emptyLive, reduceStreamEvent } from '../lib/liveStream.js';
+import {
+  applyLiveOverlay,
+  emptyLive,
+  reduceStreamEvent,
+  THINKING_ROTATE_MS,
+  thinkingLineAt,
+  thinkingStepLines,
+  truncateThinkingLine,
+} from '../lib/liveStream.js';
 import BotFace from '../components/BotFace.jsx';
 import BotRail from '../components/BotRail.jsx';
 import IconPicker from '../components/IconPicker.jsx';
@@ -282,6 +290,41 @@ function resizeComposer(node) {
   if (!node) return;
   node.style.height = 'auto';
   node.style.height = `${Math.min(node.scrollHeight, 160)}px`;
+}
+
+function ThinkingLine({ lines, fallback = '正在思考' }) {
+  const items = thinkingStepLines(lines);
+  const count = items.length;
+  const signature = items.join('\u0001');
+  const [tick, setTick] = useState(() => (count > 0 ? count - 1 : 0));
+  const [seen, setSeen] = useState(signature);
+  if (signature !== seen) {
+    setSeen(signature);
+    setTick(count > 0 ? count - 1 : 0);
+  }
+
+  useEffect(() => {
+    if (count < 2) return undefined;
+    const media = typeof window.matchMedia === 'function'
+      ? window.matchMedia('(prefers-reduced-motion: reduce)')
+      : null;
+    if (media?.matches) return undefined;
+    const timer = window.setInterval(() => {
+      setTick((value) => value + 1);
+    }, THINKING_ROTATE_MS);
+    return () => window.clearInterval(timer);
+  }, [count, signature]);
+
+  if (!count) {
+    return <span className="status-line">{fallback || '正在思考'}</span>;
+  }
+  const full = thinkingLineAt(items, tick, Number.POSITIVE_INFINITY);
+  const text = truncateThinkingLine(full);
+  return (
+    <span key={full} className="status-line" title={text === full ? undefined : full}>
+      {text}
+    </span>
+  );
 }
 
 export default function Chat() {
@@ -652,28 +695,11 @@ export default function Chat() {
                   />
                 );
               }
-              if (item.role === 'step') {
-                const label = item.step === 'plan'
-                  ? '计划'
-                  : item.step === 'tool'
-                    ? '工具'
-                    : item.step === 'todo'
-                      ? '步骤'
-                      : item.step === 'error'
-                        ? '问题'
-                        : '思考';
-                return (
-                  <div key={`step-${index}`} className="step-note">
-                    <span className="step-kicker">{label}</span>
-                    <span>{item.text}</span>
-                  </div>
-                );
-              }
               if (item.role === 'status') {
                 return (
                   <div key={`status-${index}`} className="status-row">
                     <FaceOrLetter bot={bot} size="sm" busy={working} />
-                    <span>{item.text || '正在思考'}</span>
+                    <ThinkingLine lines={item.lines} fallback={item.text || '正在思考'} />
                     <span className="dots" aria-hidden="true"><i /><i /><i /></span>
                   </div>
                 );

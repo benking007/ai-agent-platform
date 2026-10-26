@@ -70,6 +70,16 @@ test('the chat thread renders status text, not tool or step detail', () => {
   assert.equal(chat.includes('events'), false);
   assert.equal(chat.includes('步骤'), false);
   assert.match(chat, /item\.role === 'status'/);
+  assert.equal(chat.includes('step-note'), false);
+  assert.equal(chat.includes("role === 'step'"), false);
+  assert.match(chat, /function ThinkingLine/);
+  assert.match(chat, /className="status-line"/);
+  assert.match(chat, /THINKING_ROTATE_MS/);
+  assert.match(css, /\.status-line\s*\{[^}]*white-space:\s*nowrap/);
+  assert.match(css, /\.status-line\s*\{[^}]*overflow:\s*hidden/);
+  assert.match(css, /\.status-line\s*\{[^}]*text-overflow:\s*ellipsis/);
+  assert.equal(css.includes('.step-note'), false);
+  assert.equal(css.includes('.step-kicker'), false);
 });
 
 test('bot bubbles use the markdown renderer and the ask card sits in the thread', () => {
