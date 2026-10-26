@@ -144,9 +144,10 @@ test('chat uses an icon rail, floating glass chip/composer and enter-to-send', (
   assert.match(eyeFrames, /scaleY\(0\.12\)/);
   assert.equal(eyeFrames.includes('rotate'), false);
   assert.equal(css.includes('.eye.right'), false);
-  assert.match(css, /\.bot-face\.anim \.eye\s*\{[^}]*animation:\s*face-eye/);
+  assert.match(css, /\.bot-face\.busy \.eye\s*\{[^}]*animation:\s*face-eye/);
+  assert.doesNotMatch(css, /\.bot-face\.anim \.eye\s*\{[^}]*animation:\s*face-eye/);
   assert.match(css, /\.bot-face\.busy\s*\{[^}]*animation:\s*face-busy/);
-  assert.match(css, /prefers-reduced-motion: reduce[\s\S]*\.bot-face\.anim[\s\S]*animation:\s*none/);
+  assert.match(css, /prefers-reduced-motion: reduce[\s\S]*\.bot-face\.busy \.eye[\s\S]*animation:\s*none/);
   assert.match(css, /prefers-reduced-motion: reduce[\s\S]*\.bot-face\.busy[\s\S]*animation:\s*none/);
   assert.match(css, /\.identity-chip\s*\{[^}]*left:\s*50%/);
   assert.match(css, /\.identity-chip\s*\{[^}]*translateX\(-50%\)/);

@@ -378,8 +378,8 @@ button { -webkit-tap-highlight-color: transparent; }
   transform-origin: 50% 50%;
 }
 
-/* Eyes share one track. Idle body is still; busy is translate/rotate only. */
-.bot-face.anim .eye {
+/* Eyes share one track and move only while busy. Idle body and eyes stay still. */
+.bot-face.busy .eye {
   animation: face-eye 4s ease-in-out infinite;
   animation-delay: var(--face-delay);
 }
@@ -419,7 +419,7 @@ button { -webkit-tap-highlight-color: transparent; }
 @media (prefers-reduced-motion: reduce) {
   .bot-face.anim,
   .bot-face.busy,
-  .bot-face.anim .eye {
+  .bot-face.busy .eye {
     animation: none;
   }
 }
