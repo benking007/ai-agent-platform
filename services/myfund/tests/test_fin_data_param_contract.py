@@ -1597,3 +1597,44 @@ class TestBadcaseParamOverlays(unittest.IsolatedAsyncioTestCase):
             self.assertIn("YYYY-MM-DD", text)
             self.assertIn("with_volume 必须整数 0 或 1", text)
             self.assertIn("gold_etf_entry", text)
+            self.assertIn("/api/v1/findata/raw/p_get 必填 name", text)
+            self.assertIn("/api/v1/composite/watchlist-calendar 必填 codes", text)
+            self.assertIn("/api/v1/findata/flow/top-list 必填 trade_date=YYYYMMDD", text)
+            self.assertIn(
+                "至少提供 ts_code / trade_date / start_date / end_date 之一",
+                text,
+            )
+            self.assertIn("必须且只能提供 ind / keyword 之一", text)
+
+    def test_direct_tool_schemas_match_endpoint_contracts(self):
+        daily = at.TOOL_REGISTRY["stock_daily_basic"]
+        flow = at.TOOL_REGISTRY["flow_trade"]
+        daily_params = daily.schema["parameters"]
+        flow_params = flow.schema["parameters"]
+        self.assertEqual(daily_params["required"], ["symbol"])
+        self.assertIn("至少提供一个", daily.description)
+        self.assertIn("symbol", daily.description)
+        self.assertNotIn("trade_date", flow_params.get("required") or [])
+        self.assertIn("trade_date=YYYYMMDD 必填", flow.description)
+        self.assertIn("top-list", flow_params["properties"]["trade_date"]["description"])
+        self.assertIn("必填", flow_params["properties"]["trade_date"]["description"])
+
+    def test_tushare_alias_keeps_p1_contract(self):
+        from app.fin_data_param_contract import (
+            PARAM_CONTRACT_ANY_OF_RULES,
+            param_contract_error,
+        )
+
+        self.assertEqual(
+            PARAM_CONTRACT_ANY_OF_RULES[DAILY_BASIC],
+            ("ts_code", "trade_date", "start_date", "end_date"),
+        )
+        top_list = param_contract_error(
+            "/api/v1/tushare/flow/top-list", {"ts_code": "600519.SH"}
+        )
+        self.assertIsNotNone(top_list)
+        self.assertIn("trade_date", top_list["message"])
+        daily = param_contract_error("/api/v1/tushare/stock/daily-basic", {})
+        self.assertIsNotNone(daily)
+        self.assertIn("至少提供", daily["message"])
+        self.assertIn("trade_date", daily["message"])

@@ -1,6 +1,6 @@
 # myfund harness 金融数据轻量索引（自动生成）
 
-> 请勿手改；版本 `6a3965e79c9f`，生成时间 2026-09-07T00:00:00+08:00（Asia/Shanghai）。
+> 请勿手改；版本 `9fd99c164a6e`，生成时间 2026-09-07T00:00:00+08:00（Asia/Shanghai）。
 > 数据源：仓库内 OpenAPI 基线 + fin-data 当前代码路由 + 经核验的 243 调用名清单；只注入顶层能力，不注入全量 schema。
 > 公共 HTTP 前缀是 `/api/v1/findata`；`/api/v1/tushare` 是同一 handler 的过渡别名。
 

@@ -165,6 +165,44 @@ PARAM_CONSTRAINT_PATCHES: dict[str, dict[str, dict[str, Any]]] = {
     "/api/v1/composite/gold-extra-history": {
         "days": {"description": "days ≤365（天数上限 365）。"},
     },
+    # 来源：生产 P1 badcase 归因。紧凑目录只渲染 purpose，不展示 key_parameters；
+    # 这 5 个端点的缺参此前只在 OpenAPI 文案或运行时规则里，模型看不到。
+    # required 单参：p_get.name、watchlist-calendar.codes、flow/top-list.trade_date。
+    # any_of：daily-basic。one_of：industry-valuation（与运行时文案一致）。
+    f"{FINDATA_API_PREFIX}/raw/p_get": {
+        "name": {
+            "description": "name 必填（自选组合名，不是通用取数）。",
+            "required": True,
+            "example": "我的自选",
+        },
+    },
+    "/api/v1/composite/watchlist-calendar": {
+        "codes": {
+            "description": "必填参数 codes：逗号分隔、必带 .SH/.SZ/.BJ/.HK 后缀。",
+            "required": True,
+            "example": "000426.SZ,00700.HK",
+        },
+    },
+    f"{FINDATA_API_PREFIX}/flow/top-list": {
+        "trade_date": {
+            "description": "trade_date 必填，格式 YYYYMMDD（如 20261009）。",
+            "required": True,
+        },
+    },
+    f"{FINDATA_API_PREFIX}/stock/daily-basic": {
+        name: {
+            "description": (
+                "ts_code / trade_date / start_date / end_date 至少提供一个"
+            ),
+        }
+        for name in ("ts_code", "trade_date", "start_date", "end_date")
+    },
+    "/api/v1/composite/industry-valuation": {
+        name: {
+            "description": "必须且只能提供 ind / keyword 之一。",
+        }
+        for name in ("ind", "keyword")
+    },
 }
 
 
