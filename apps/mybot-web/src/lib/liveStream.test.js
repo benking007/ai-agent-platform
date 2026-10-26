@@ -4,12 +4,17 @@ import test from 'node:test';
 import { readFileSync } from 'node:fs';
 
 import {
+  STREAM_INTERRUPTED,
   THINKING_LINE_LIMIT,
   THINKING_ROTATE_MS,
   applyLiveOverlay,
   consumeSseBuffer,
   emptyLive,
+  isExpertHandoff,
+  isRecoverableStreamError,
   reduceStreamEvent,
+  shouldOpenRunStream,
+  streamFailureMessage,
   thinkingLineAt,
   truncateThinkingLine,
 } from './liveStream.js';
@@ -123,6 +128,58 @@ test('expert execution does not replace stage bubbles with a token draft', () =>
   const live = reduceStreamEvent(emptyLive(3), { seq: 1, kind: 'meta', execution: 'expert' });
   const items = [{ role: 'user', text: '写研报' }, { role: 'bot', text: '已经交给专家' }, { role: 'status', text: '正在思考' }];
   assert.equal(applyLiveOverlay(items, live, []), items);
+});
+
+test('expert handoff keeps 正在思考 and drops a raw Load failed', () => {
+  const live = reduceStreamEvent(emptyLive(9), { seq: 1, kind: 'meta', execution: 'expert' });
+  const run = {
+    id: 9,
+    status: 'running',
+    execution: 'expert',
+    delivery: {
+      direction: 'to',
+      call_id: 'exp_1',
+      status: 'accepted',
+      agent: { name: '麦复AI专家', kind: 'myfund_expert' },
+    },
+  };
+  const items = [
+    { role: 'user', text: '派专家看看' },
+    { role: 'delivery', delivery: run.delivery },
+    { role: 'bot', text: '已经把你的需求转给麦复AI专家，分析结果会直接回到这条对话里。' },
+    { role: 'status', text: '正在思考' },
+  ];
+  const shown = applyLiveOverlay(items, live, [run]);
+  assert.equal(shown.at(-1).role, 'status');
+  assert.equal(shown.at(-1).text, '正在思考');
+  assert.equal(shown.some((item) => String(item.text || '').includes('Load failed')), false);
+  assert.equal(isExpertHandoff(live, run), true);
+  assert.equal(isExpertHandoff(emptyLive(9), run), true);
+  assert.equal(isExpertHandoff(null, { execution: 'local', delivery: run.delivery }), true);
+  assert.equal(isExpertHandoff(emptyLive(9), { execution: 'local' }), false);
+  assert.equal(shouldOpenRunStream({ botId: '4', runId: 9, done: false, expert: true }), false);
+  assert.equal(shouldOpenRunStream({ botId: '4', runId: 9, done: false, expert: false }), true);
+  assert.equal(shouldOpenRunStream({ botId: '4', runId: 0, done: false, expert: false }), false);
+
+  const safari = new TypeError('Load failed');
+  assert.equal(streamFailureMessage(safari, { expert: true }), '');
+  assert.equal(streamFailureMessage(safari, { aborted: true }), '');
+  assert.equal(streamFailureMessage(safari), STREAM_INTERRUPTED);
+  assert.equal(streamFailureMessage(safari).includes('Load failed'), false);
+  assert.equal(streamFailureMessage(new TypeError('Failed to fetch')), STREAM_INTERRUPTED);
+  assert.equal(
+    streamFailureMessage(new TypeError('NetworkError when attempting to fetch resource.')),
+    STREAM_INTERRUPTED,
+  );
+  const abort = new Error('The operation was aborted.');
+  abort.name = 'AbortError';
+  assert.equal(streamFailureMessage(abort), '');
+  assert.equal(streamFailureMessage(new Error('运行不存在')), '运行不存在');
+  assert.equal(streamFailureMessage(new Error('运行不存在'), { expert: true }), '');
+  assert.equal(isRecoverableStreamError('Load failed'), true);
+  assert.equal(isRecoverableStreamError(STREAM_INTERRUPTED), true);
+  assert.equal(isRecoverableStreamError('发送失败'), false);
+  assert.equal(isRecoverableStreamError(''), false);
 });
 
 test('settled run drops the live overlay so history keeps one answer', () => {

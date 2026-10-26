@@ -6,7 +6,11 @@ import { automationsApi, mybotsApi, setToken } from '../api.js';
 import {
   applyLiveOverlay,
   emptyLive,
+  isExpertHandoff,
+  isRecoverableStreamError,
   reduceStreamEvent,
+  shouldOpenRunStream,
+  streamFailureMessage,
   THINKING_ROTATE_MS,
   thinkingLineAt,
   thinkingStepLines,
@@ -334,6 +338,7 @@ export default function Chat() {
   const streamEndRef = useRef(null);
   const composerRef = useRef(null);
   const stickRef = useRef(true);
+  const expertHandoffRef = useRef(false);
   const [bots, setBots] = useState([]);
   const [runs, setRuns] = useState([]);
   const [draft, setDraft] = useState('');
@@ -475,23 +480,64 @@ export default function Chat() {
 
   const liveRunId = live?.runId || 0;
   const liveDone = Boolean(live?.done);
+  const liveRun = runs.find((run) => Number(run?.id) === Number(liveRunId)) || null;
+  const expertHandoff = isExpertHandoff(live, liveRun);
+  expertHandoffRef.current = expertHandoff;
+
   useEffect(() => {
-    if (!id || !liveRunId || liveDone) return undefined;
+    if (!expertHandoff) return;
+    setError((prev) => (isRecoverableStreamError(prev) ? '' : prev));
+  }, [expertHandoff]);
+
+  useEffect(() => {
+    if (!liveRunId || !liveRun || !expertHandoff) return;
+    const status = String(liveRun.status || '');
+    if (status !== 'running' && status !== 'queued') {
+      setLive((prev) => (prev && Number(prev.runId) === Number(liveRunId) ? null : prev));
+      return;
+    }
+    if (String(live?.execution || '').toLowerCase() === 'expert') return;
+    setLive((prev) => {
+      if (!prev || Number(prev.runId) !== Number(liveRunId)) return prev;
+      if (String(prev.execution || '').toLowerCase() === 'expert') return prev;
+      return { ...prev, execution: 'expert' };
+    });
+  }, [expertHandoff, live, liveRun, liveRunId]);
+
+  useEffect(() => {
+    if (!shouldOpenRunStream({
+      botId: id,
+      runId: liveRunId,
+      done: liveDone,
+      expert: expertHandoff,
+    })) {
+      return undefined;
+    }
     const controller = new AbortController();
+    let expertMeta = false;
     mybotsApi.stream(id, liveRunId, {
       signal: controller.signal,
       onEvent: (event) => {
+        const expertEvent = event?.kind === 'meta'
+          && String(event.execution || '').toLowerCase() === 'expert';
+        if (expertEvent) expertMeta = true;
         setLive((prev) => reduceStreamEvent(
           prev && Number(prev.runId) === Number(liveRunId) ? prev : emptyLive(liveRunId),
           event,
         ));
+        // 专家只发 meta + 终态 done，阶段气泡走轮询。挂着这条 SSE 等研报回来时，
+        // Safari 断流会抛 TypeError「Load failed」，并画在「正在思考」下面。
+        if (expertEvent) controller.abort();
       },
     }).catch((err) => {
-      if (controller.signal.aborted) return;
-      setError(err.message || '实时输出中断，结果出来后会刷新');
+      const message = streamFailureMessage(err, {
+        aborted: controller.signal.aborted,
+        expert: expertMeta || expertHandoffRef.current,
+      });
+      if (message) setError(message);
     });
     return () => controller.abort();
-  }, [id, liveRunId, liveDone]);
+  }, [id, liveRunId, liveDone, expertHandoff]);
 
   useEffect(() => {
     if (!id || !liveDone || !liveRunId) return undefined;

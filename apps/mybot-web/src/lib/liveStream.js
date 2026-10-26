@@ -2,6 +2,50 @@
 
 export const THINKING_ROTATE_MS = 400;
 export const THINKING_LINE_LIMIT = 42;
+export const STREAM_INTERRUPTED = '实时输出中断，结果出来后会刷新';
+
+const BROWSER_FETCH_FAILURE = /Load failed|Failed to fetch|NetworkError|Network request failed|The Internet connection appears to be offline|ERR_NETWORK|ECONNRESET|ECONNREFUSED|network error|fetch failed/i;
+
+export function isBrowserFetchFailureMessage(message) {
+  return BROWSER_FETCH_FAILURE.test(String(message || ''));
+}
+
+/** Safari 中断 fetch 时经常是 TypeError「Load failed」，不是 AbortError。调用方已 abort 时一律当取消。 */
+export function isStreamAbort(err, signal) {
+  if (signal?.aborted) return true;
+  return String(err?.name || '') === 'AbortError';
+}
+
+export function isExpertHandoff(live, run) {
+  if (String(live?.execution || '').toLowerCase() === 'expert') return true;
+  if (String(run?.execution || '').toLowerCase() === 'expert') return true;
+  const delivery = run?.delivery;
+  if (!delivery || typeof delivery !== 'object') return false;
+  return Boolean(delivery.call_id || delivery.direction || delivery.agent);
+}
+
+export function shouldOpenRunStream({ botId, runId, done, expert } = {}) {
+  if (!botId || !runId || done || expert) return false;
+  return true;
+}
+
+/**
+ * 流失败时给对话区的那一行字。
+ * 专家转交和主动断开都不显示；浏览器自己的 Load failed / Failed to fetch 换成中文，不把原文铺上去。
+ */
+export function streamFailureMessage(err, { aborted = false, expert = false } = {}) {
+  if (expert || aborted || String(err?.name || '') === 'AbortError') return '';
+  const message = String(err?.message || '').trim();
+  if (!message || isBrowserFetchFailureMessage(message)) return STREAM_INTERRUPTED;
+  return message;
+}
+
+export function isRecoverableStreamError(text) {
+  const value = String(text || '').trim();
+  if (!value) return false;
+  if (value === STREAM_INTERRUPTED) return true;
+  return isBrowserFetchFailureMessage(value);
+}
 
 export function emptyLive(runId) {
   return {

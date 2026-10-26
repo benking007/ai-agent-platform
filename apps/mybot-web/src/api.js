@@ -1,4 +1,4 @@
-import { consumeSseBuffer } from './lib/liveStream.js';
+import { consumeSseBuffer, isStreamAbort } from './lib/liveStream.js';
 
 const TOKEN_KEY = 'mybot_token';
 
@@ -79,43 +79,49 @@ export const mybotsApi = {
 };
 
 export async function streamRun(botId, runId, { signal, onEvent, after = 0 } = {}) {
-  const headers = { Accept: 'text/event-stream' };
-  const token = getToken();
-  if (token) headers.Authorization = `Bearer ${token}`;
-  if (after) headers['Last-Event-ID'] = String(after);
-  const response = await fetch(
-    `/api/mybots/${encodeURIComponent(botId)}/runs/${encodeURIComponent(runId)}/stream?after=${encodeURIComponent(after || 0)}`,
-    { headers, signal },
-  );
-  if (!response.ok) {
-    const text = await response.text();
-    let detail = text;
-    try {
-      detail = JSON.parse(text)?.detail || text;
-    } catch {
-      detail = text;
+  try {
+    const headers = { Accept: 'text/event-stream' };
+    const token = getToken();
+    if (token) headers.Authorization = `Bearer ${token}`;
+    if (after) headers['Last-Event-ID'] = String(after);
+    const response = await fetch(
+      `/api/mybots/${encodeURIComponent(botId)}/runs/${encodeURIComponent(runId)}/stream?after=${encodeURIComponent(after || 0)}`,
+      { headers, signal },
+    );
+    if (signal?.aborted) return;
+    if (!response.ok) {
+      const text = await response.text();
+      let detail = text;
+      try {
+        detail = JSON.parse(text)?.detail || text;
+      } catch {
+        detail = text;
+      }
+      const error = new Error(typeof detail === 'string' && detail ? detail : `请求失败（${response.status}）`);
+      error.status = response.status;
+      throw error;
     }
-    const error = new Error(typeof detail === 'string' && detail ? detail : `请求失败（${response.status}）`);
-    error.status = response.status;
-    throw error;
-  }
-  if (!response.body || typeof response.body.getReader !== 'function') {
-    throw new Error('浏览器不支持流式读取');
-  }
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = '';
-  while (true) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    const consumed = consumeSseBuffer(buffer);
-    buffer = consumed.rest;
-    consumed.events.forEach((event) => onEvent?.(event));
-  }
-  if (buffer.trim()) {
-    const tail = consumeSseBuffer(`${buffer}\n\n`);
-    tail.events.forEach((event) => onEvent?.(event));
+    if (!response.body || typeof response.body.getReader !== 'function') {
+      throw new Error('浏览器不支持流式读取');
+    }
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const consumed = consumeSseBuffer(buffer);
+      buffer = consumed.rest;
+      consumed.events.forEach((event) => onEvent?.(event));
+    }
+    if (buffer.trim()) {
+      const tail = consumeSseBuffer(`${buffer}\n\n`);
+      tail.events.forEach((event) => onEvent?.(event));
+    }
+  } catch (err) {
+    if (isStreamAbort(err, signal)) return;
+    throw err;
   }
 }
 
