@@ -18,7 +18,7 @@ from typing import Any, Mapping, Sequence
 
 from .agent_runtime import run_agent
 from .db import get_conn
-from .mybot_history import focus_items_from_texts
+from .mybot_history import FOCUS_MAX, FocusSymbol, focus_items_from_texts
 
 logger = logging.getLogger(__name__)
 
@@ -45,6 +45,11 @@ _HANDOFF_HINTS = (
     "走专家",
 )
 _CORRECTION_TAIL_RE = re.compile(r"\n*（用户纠偏：.*?）\s*$", re.S)
+# 与分流侧港股形态一致。A 股焦点只留 6 位，00100.HK 这种 5 位会被丢掉。
+_HK_CODE_RE = re.compile(
+    r"(?<![0-9A-Za-z])((?:hk)?\d{5}(?:\.HK)?)(?![0-9A-Za-z])",
+    re.IGNORECASE,
+)
 _DEFAULT_SYSTEM_EXTRA = (
     "你是用户在 mybot 里创建的一个 bot，只服务当前这条对话。"
     "解释和盯盘，不替用户下单，不承诺收益。"
@@ -586,30 +591,33 @@ def _collect_facts(
     symbols: Sequence[str] | None,
     symbol_labels: Sequence[str] | None,
 ) -> _BriefFacts:
+    """标的和框架只认本轮真实问题、纠偏后的执行文本。
+
+    ``symbols`` / ``symbol_labels`` / 近窗「焦点：」可能是整份自选，或更早的
+    灵宝黄金。本轮文本已经点出标的时，这些都不进入 symbols，也不参与选 guide。
+    本轮没点名时，才回退到调用方给出的这一轮焦点。
+    """
+
     question = _real_user_question(user_text, exec_text, recent)
-    sources: list[str] = []
-    for label in symbol_labels or ():
-        text = str(label or "").strip()
-        if text:
-            sources.append(text)
-    for code in symbols or ():
-        text = str(code or "").strip()
-        if text:
-            sources.append(text)
-    for line in recent:
-        text = str(line).strip()
-        if text.startswith("焦点："):
-            sources.append(text.split("：", 1)[1].strip())
-    sources.extend(item for item in (question, user_text, exec_text) if item)
-    items = focus_items_from_texts([item for item in sources if str(item).strip()])
+    turn_texts = _turn_focus_texts(question, user_text, exec_text)
+    items = _focus_from_texts(turn_texts)
+    if not items:
+        items = _explicit_run_focus(symbols, symbol_labels, recent)
     codes = tuple(item.code for item in items if item.code)
     labels = tuple(item.label() for item in items if item.label())
-    guide_text = "\n".join(part for part in (question, *labels, user_text, exec_text) if part)
     return _BriefFacts(
         codes=codes,
         labels=labels,
         question=question,
-        guides=_analysis_guide_pointers(guide_text, codes),
+        guides=_analysis_guide_pointers(
+            _guide_request_text(
+                question=question,
+                user_text=user_text,
+                exec_text=exec_text,
+                codes=codes,
+            ),
+            codes,
+        ),
     )
 
 
@@ -641,38 +649,118 @@ def _looks_like_handoff(text: str) -> bool:
     return len(stripped) < 8
 
 
+def _turn_focus_texts(question: str, user_text: str, exec_text: str) -> tuple[str, ...]:
+    """本轮主语：真实问题 + 纠偏后的执行文本。交接套话和近窗不进标的扫描。"""
+
+    work = _CORRECTION_TAIL_RE.sub("", (exec_text or "").strip()).strip()
+    texts: list[str] = []
+    for item in (question, work, user_text):
+        text = (item or "").strip()
+        if not text or text in texts or _looks_like_handoff(text):
+            continue
+        texts.append(text)
+    return tuple(texts)
+
+
+def _guide_request_text(
+    *,
+    question: str,
+    user_text: str,
+    exec_text: str,
+    codes: Sequence[str],
+) -> str:
+    """选框架只用本轮问句和已经认定的代码。
+
+    不把简称标签拼进去。「灵宝黄金」这类历史简称里的「黄金」会抢在权益代码之前
+    命中贵金属框架。代码本身足够让 ``select_framed_guide_type`` 落到 stock。
+    """
+
+    work = _CORRECTION_TAIL_RE.sub("", (exec_text or "").strip()).strip()
+    parts: list[str] = []
+    for item in (question, work, user_text, *codes):
+        text = str(item or "").strip()
+        if text and text not in parts:
+            parts.append(text)
+    return "\n".join(parts)
+
+
+def _explicit_run_focus(
+    symbols: Sequence[str] | None,
+    symbol_labels: Sequence[str] | None,
+    recent: Sequence[str],
+) -> tuple[FocusSymbol, ...]:
+    """本轮问句没有标的时，回退调用方传入的焦点和近窗「焦点：」行。
+
+    不从摘要或其它近窗句子里再抠代码。本轮已经点名时不会走到这里。
+    """
+
+    sources: list[str] = []
+    for label in symbol_labels or ():
+        text = str(label or "").strip()
+        if text:
+            sources.append(text)
+    for code in symbols or ():
+        text = str(code or "").strip()
+        if text:
+            sources.append(text)
+    for line in recent:
+        text = str(line).strip()
+        if not text.startswith("焦点："):
+            continue
+        body = text.split("：", 1)[1].strip()
+        if body:
+            sources.append(body)
+    return _focus_from_texts(sources)
+
+
+def _focus_from_texts(texts: Sequence[str]) -> tuple[FocusSymbol, ...]:
+    """抽出文本里的标的。港股 5 位代码补成 ``00100.HK``，避免只剩 A 股 6 位。"""
+
+    cleaned = [str(text).strip() for text in texts if str(text or "").strip()]
+    items = list(focus_items_from_texts(cleaned))
+    seen = {item.code for item in items}
+    for text in cleaned:
+        for match in _HK_CODE_RE.finditer(text):
+            bare = re.sub(r"[^0-9]", "", match.group(1) or "")
+            if not bare:
+                continue
+            bare = bare.zfill(5)
+            canonical = f"{bare}.HK"
+            if bare in seen or canonical in seen:
+                continue
+            seen.add(bare)
+            seen.add(canonical)
+            items.append(FocusSymbol(code=canonical))
+    if len(items) > FOCUS_MAX:
+        items = items[-FOCUS_MAX:]
+    return tuple(items)
+
+
 def _analysis_guide_pointers(
     request_text: str, symbols: Sequence[str]
 ) -> tuple[dict[str, str], ...]:
-    """复用资产 registry / 分析指引解析，只留框架指针，不内联指南正文。"""
+    """跟 ``select_framed_guide_type`` 选同一份框架，只留指针，不内联正文。"""
 
     try:
-        from .analysis_guidance import resolve_analysis_guidance
+        from .analysis_framework_prompt import select_framed_guide_type
         from .asset_registry import configured_guides
 
-        resolved = resolve_analysis_guidance(request_text, list(symbols))
-        files = configured_guides()
+        guide_type = str(
+            select_framed_guide_type(request_text, list(symbols)) or ""
+        ).strip()
+        filename = str(configured_guides().get(guide_type) or "").strip()
     except Exception:  # noqa: BLE001 - 框架指针失败不得挡派发
         logger.warning("analysis guide pointer skipped", exc_info=True)
         return ()
-    pointers: list[dict[str, str]] = []
-    seen: set[str] = set()
-    for item in resolved.get("guides") or []:
-        if not isinstance(item, Mapping) or item.get("status") != "guide":
-            continue
-        guide_type = str(item.get("asset_type") or "").strip()
-        filename = str(files.get(guide_type) or "").strip()
-        if not guide_type or not filename or guide_type in seen:
-            continue
-        seen.add(guide_type)
-        pointers.append(
-            {
-                "guide_type": guide_type,
-                "file": filename,
-                "tool": f'load_analysis_guide({{"guide":"{guide_type}"}})',
-            }
-        )
-    return tuple(pointers)
+    if not guide_type or not filename:
+        return ()
+    return (
+        {
+            "guide_type": guide_type,
+            "file": filename,
+            "tool": f'load_analysis_guide({{"guide":"{guide_type}"}})',
+        },
+    )
 
 
 def _demand_block(facts: _BriefFacts, *, user_text: str) -> str:
