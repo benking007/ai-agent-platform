@@ -1,4 +1,7 @@
-/** 把 MyBot SSE 收成步骤气泡和正在生长的回答。专家回合不在这里铺 token。 */
+/** 把 MyBot SSE 收成头像行上的一条思考文案，以及正在生长的回答。专家回合不在这里铺 token。 */
+
+export const THINKING_ROTATE_MS = 400;
+export const THINKING_LINE_LIMIT = 42;
 
 export function emptyLive(runId) {
   return {
@@ -69,6 +72,35 @@ export function reduceStreamEvent(state, event) {
   return next;
 }
 
+export function thinkingStepLines(steps) {
+  const lines = [];
+  const source = Array.isArray(steps) ? steps : [];
+  source.forEach((step) => {
+    const raw = typeof step === 'string' ? step : step?.text;
+    const text = String(raw || '').replace(/\s+/g, ' ').trim();
+    if (text) lines.push(text);
+  });
+  return lines;
+}
+
+export function truncateThinkingLine(text, limit = THINKING_LINE_LIMIT) {
+  const value = String(text || '').replace(/\s+/g, ' ').trim();
+  const max = Number(limit);
+  if (!Number.isFinite(max) || max <= 1) return value;
+  if (value.length <= max) return value;
+  return `${value.slice(0, max - 1).trimEnd()}…`;
+}
+
+export function thinkingLineAt(steps, tick = 0, limit = THINKING_LINE_LIMIT) {
+  const lines = thinkingStepLines(steps);
+  if (!lines.length) return '正在思考';
+  const count = lines.length;
+  let index = Math.trunc(Number(tick));
+  if (!Number.isFinite(index)) index = 0;
+  index = ((index % count) + count) % count;
+  return truncateThinkingLine(lines[index], limit);
+}
+
 export function applyLiveOverlay(items, live, runs) {
   if (!live || !live.runId || live.execution === 'expert') return items;
   const run = (Array.isArray(runs) ? runs : []).find(
@@ -81,15 +113,7 @@ export function applyLiveOverlay(items, live, runs) {
   if (settled) return items;
   const list = Array.isArray(items) ? items.slice() : [];
   if (list.length && list[list.length - 1]?.role === 'status') list.pop();
-  (live.steps || []).forEach((step) => {
-    if (!step || !String(step.text || '').trim()) return;
-    list.push({
-      role: 'step',
-      step: step.step,
-      text: String(step.text),
-      status: step.status || '',
-    });
-  });
+  const lines = thinkingStepLines(live.steps);
   if (live.answer) {
     list.push({
       role: 'bot',
@@ -100,7 +124,11 @@ export function applyLiveOverlay(items, live, runs) {
       reader: null,
     });
   } else if (!live.done) {
-    list.push({ role: 'status', text: '正在思考' });
+    list.push({
+      role: 'status',
+      text: lines.length ? thinkingLineAt(lines, lines.length - 1) : '正在思考',
+      lines,
+    });
   }
   return list;
 }

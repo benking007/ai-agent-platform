@@ -419,7 +419,8 @@ button { -webkit-tap-highlight-color: transparent; }
 @media (prefers-reduced-motion: reduce) {
   .bot-face.anim,
   .bot-face.busy,
-  .bot-face.busy .eye {
+  .bot-face.busy .eye,
+  .status-line {
     animation: none;
   }
 }
@@ -871,27 +872,6 @@ button { -webkit-tap-highlight-color: transparent; }
   font-weight: 700;
 }
 
-.step-note {
-  align-self: flex-start;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  max-width: min(100%, 440px);
-  margin: 2px 0 6px;
-  padding: 8px 12px;
-  border-radius: 14px;
-  background: #f3efe6;
-  color: #3e4c5a;
-  font-size: 13px;
-  line-height: 1.45;
-}
-
-.step-kicker {
-  font-size: 11px;
-  letter-spacing: 0.04em;
-  color: #7a6f62;
-}
-
 .bubble.bot.is-streaming {
   min-height: 1.4em;
 }
@@ -912,9 +892,29 @@ button { -webkit-tap-highlight-color: transparent; }
   display: flex;
   align-items: center;
   gap: 8px;
+  max-width: 100%;
+  min-width: 0;
   color: #3e4c5a;
   font-size: 14px;
   font-weight: 550;
+}
+
+.status-row .bot-face,
+.status-row .dots {
+  flex: none;
+}
+
+.status-line {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  animation: status-line-in 120ms ease;
+}
+
+@keyframes status-line-in {
+  from { opacity: 0.25; }
+  to { opacity: 1; }
 }
 
 .dots {
