@@ -6,6 +6,7 @@ export default function BotFace({
   name,
   size = 'md',
   animated = true,
+  busy = false,
   className = '',
 }) {
   const source = bot || { icon, name };
@@ -14,6 +15,7 @@ export default function BotFace({
     'bot-face',
     `bot-face-${size}`,
     animated ? 'anim' : '',
+    busy ? 'busy' : '',
     className,
   ].filter(Boolean).join(' ');
   return (

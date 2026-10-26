@@ -28,6 +28,7 @@ export default function BotRail({
   activeId,
   creating = false,
   open = false,
+  busyId = null,
   onClose,
   onLogout,
 }) {
@@ -73,7 +74,11 @@ export default function BotRail({
                   onBlur={() => hideIntro(item.id)}
                   onClick={() => onClose?.()}
                 >
-                  <BotFace bot={item} size="md" />
+                  <BotFace
+                    bot={item}
+                    size="md"
+                    busy={busyId != null && String(item.id) === String(busyId)}
+                  />
                 </Link>
               </div>
             );
@@ -121,7 +126,11 @@ export default function BotRail({
           role="tooltip"
           style={{ top: intro.top, left: intro.left }}
         >
-          <BotFace bot={introBot} size="sm" />
+          <BotFace
+            bot={introBot}
+            size="sm"
+            busy={busyId != null && String(introBot.id) === String(busyId)}
+          />
           <div className="bot-intro-copy">
             <strong>{introBot.name}</strong>
             <p>{botBlurb(introBot)}</p>

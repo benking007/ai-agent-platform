@@ -62,7 +62,12 @@ router = APIRouter(prefix="/api/mybots", tags=["mybot"])
 _ANSWER_LIMIT = 200_000
 _ERROR_LIMIT = 800
 _ICON_SHAPES = frozenset({
+    "square",
+    "diamond",
+    "hexagon",
     "circle",
+    "capsule",
+    # Legacy ids stay valid so older rows are not rewritten to circle on read.
     "rounded",
     "pill",
     "bean",

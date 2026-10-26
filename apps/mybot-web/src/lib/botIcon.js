@@ -1,18 +1,31 @@
 /** Compact bot icon config: `{ shape, color }`. */
 
 export const ICON_SHAPES = [
+  { id: 'square', label: '方形' },
+  { id: 'diamond', label: '菱形' },
+  { id: 'hexagon', label: '六边形' },
   { id: 'circle', label: '圆形' },
-  { id: 'rounded', label: '圆角方' },
-  { id: 'pill', label: '胶囊' },
-  { id: 'bean', label: '豆形' },
+  { id: 'capsule', label: '胶囊' },
 ];
 
-/** Accepted on the wire; not all appear in the picker. */
-export const ICON_SHAPE_IDS = new Set([
-  ...ICON_SHAPES.map((item) => item.id),
-  'squircle',
-  'soft-square',
-]);
+const CANONICAL_SHAPES = new Set(ICON_SHAPES.map((item) => item.id));
+
+/** Older saved ids. Mapped on read and again when the picker saves. */
+const LEGACY_SHAPE_MAP = {
+  rounded: 'square',
+  'soft-square': 'square',
+  squircle: 'square',
+  pill: 'capsule',
+  bean: 'capsule',
+};
+
+export function canonicalShape(shape) {
+  const id = String(shape || '').trim().toLowerCase();
+  if (!id) return '';
+  if (CANONICAL_SHAPES.has(id)) return id;
+  if (LEGACY_SHAPE_MAP[id]) return LEGACY_SHAPE_MAP[id];
+  return 'circle';
+}
 
 export const ICON_COLORS = [
   '#F97316',
@@ -50,10 +63,10 @@ export function parseIcon(value) {
     }
   }
   if (typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const shape = String(raw.shape || '').trim().toLowerCase();
+  const shape = canonicalShape(raw.shape);
   const color = String(raw.color || '').trim();
   const out = {};
-  if (ICON_SHAPE_IDS.has(shape)) out.shape = shape;
+  if (shape) out.shape = shape;
   if (COLOR_RE.test(color)) out.color = color.toUpperCase();
   return Object.keys(out).length ? out : null;
 }
