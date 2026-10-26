@@ -63,6 +63,28 @@ test('expert delivery pills open the in-app peer thread', () => {
   assert.equal(chat.includes('Bot决策路由'), false);
 });
 
+test('first message in an empty chat stays in the hero slot', () => {
+  const layout = readFileSync(new URL('./threadLayout.js', import.meta.url), 'utf8');
+  assert.match(chat, /shouldPinThreadEnd/);
+  assert.match(chat, /data-anchor=\{pinThreadEnd \? 'end' : 'center'\}/);
+  assert.match(chat, /className="stream"/);
+  assert.match(chat, /fromEmptyRef/);
+  assert.match(chat, /setOverflowPin/);
+  assert.match(layout, /fromEmpty/);
+  assert.match(css, /\.stream\[data-anchor="center"\]\s*\{[^}]*justify-content:\s*center/);
+  assert.match(css, /\.stream\[data-anchor="center"\] \.stream-spacer\s*\{[^}]*display:\s*none/);
+  assert.match(chat, /className="stream-spacer"/);
+  assert.match(chat, /function ThinkingLine/);
+  assert.match(chat, /shouldOpenRunStream/);
+  const sendAt = chat.indexOf('async function sendText');
+  const sendFn = chat.slice(sendAt, chat.indexOf('function send(', sendAt));
+  const liveAt = sendFn.indexOf('setLive(emptyLive');
+  const loadAt = sendFn.indexOf('await loadRuns(id)');
+  const clearAt = sendFn.lastIndexOf("setPendingText('')");
+  assert.ok(liveAt >= 0 && loadAt > liveAt && clearAt > loadAt);
+  assert.equal(sendFn.slice(liveAt, loadAt).includes("setPendingText('')"), false);
+});
+
 test('expert handoff does not paint a raw stream failure under the thinking line', () => {
   assert.match(chat, /streamFailureMessage/);
   assert.match(chat, /isExpertHandoff/);
