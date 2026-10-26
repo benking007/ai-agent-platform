@@ -199,6 +199,69 @@ def guide_report_contract_from_content(
     }
 
 
+def _output_section_span(content: str) -> tuple[int, int] | None:
+    """报告结构二级标题到下一节之前的区间，含标题行。"""
+
+    bounded = str(content or "")[:GUIDE_CONTRACT_MAX_CHARS]
+    sections = list(_SECOND_LEVEL_HEADING_RE.finditer(bounded))
+    report_section = next(
+        (
+            (index, match)
+            for index, match in enumerate(sections)
+            if _REPORT_SECTION_RE.search(match.group("title"))
+        ),
+        None,
+    )
+    if report_section is None:
+        return None
+    section_index, section_match = report_section
+    section_end = (
+        sections[section_index + 1].start()
+        if section_index + 1 < len(sections)
+        else len(bounded)
+    )
+    return section_match.start(), section_end
+
+
+def guide_output_bundle(name: str) -> dict[str, object]:
+    """同一次读文件取出输出章节原文和已解析模块。
+
+    普通对话预注入用章节原文做硬契约，覆盖门禁用同一份模块清单。
+    """
+
+    guide_type = str(name or "").strip().lower()
+    registration = get_asset_registry().guide_registration(guide_type)
+    filename = registration.get("file")
+    empty = {
+        "guide_type": guide_type,
+        "status": "generic_fallback",
+        "reason": registration.get("reason") or "guide_type_not_configured",
+        "filename": filename or "",
+        "modules": [],
+        "section_text": "",
+    }
+    if not filename:
+        return empty
+    path = resolve_guide_path(str(filename))
+    if path is None:
+        return {**empty, "reason": "guide_path_invalid"}
+    try:
+        content = path.read_text(encoding="utf-8")[:GUIDE_CONTRACT_MAX_CHARS]
+    except OSError:
+        return {**empty, "reason": "guide_file_unavailable"}
+    contract = guide_report_contract_from_content(guide_type, content)
+    span = _output_section_span(content)
+    section_text = content[span[0] : span[1]].strip() if span else ""
+    return {
+        "guide_type": guide_type,
+        "status": contract.get("status") or "generic_fallback",
+        "reason": contract.get("reason") or "",
+        "filename": str(filename),
+        "modules": list(contract.get("modules") or []),
+        "section_text": section_text,
+    }
+
+
 def guide_report_modules_for_request_from_content(
     name: str, request_text: str, content: str
 ) -> list[dict[str, object]]:
