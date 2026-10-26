@@ -172,6 +172,15 @@ test('chat uses an icon rail, floating glass chip/composer and enter-to-send', (
   assert.match(css, /\.identity-chip\s*\{[^}]*left:\s*50%/);
   assert.match(css, /\.identity-chip\s*\{[^}]*translateX\(-50%\)/);
   assert.doesNotMatch(css, /50%\s*\+\s*16px/);
+  const mobileStart = css.indexOf('@media (max-width: 720px)');
+  const mobileEnd = css.indexOf('@media (min-width: 721px)');
+  const mobile = css.slice(mobileStart, mobileEnd);
+  assert.match(mobile, /\.bot-rail\.open\s*\{[^}]*z-index:\s*20/);
+  assert.match(mobile, /\.bot-rail\.open\s*\{[^}]*translate3d\(0,\s*0,\s*0\)/);
+  assert.match(mobile, /\.chat-body:has\(\.bot-rail\.open\)\s+\.rail-toggle\s*\{[^}]*visibility:\s*hidden/);
+  assert.match(mobile, /\.chat-body:has\(\.bot-rail\.open\)\s+\.rail-toggle\s*\{[^}]*pointer-events:\s*none/);
+  assert.match(mobile, /\.chat-body:has\(\.bot-rail\.open\)\s+\.identity-chip\s*\{[^}]*calc\(50%\s*\+\s*var\(--rail-w\)\s*\/\s*2\)/);
+  assert.match(mobile, /\.chat-body:has\(\.bot-rail\.open\)\s+\.identity-chip\s*\{[^}]*backdrop-filter:\s*none/);
   assert.match(css, /\.chat-main\s*\{[^}]*background:\s*#fff/s);
   assert.match(css, /\.bot-rail\s*\{[^}]*background:\s*#f3f4f6/s);
   assert.match(css, /\.bubble\.user\s*\{[^}]*background:\s*var\(--user\)/s);

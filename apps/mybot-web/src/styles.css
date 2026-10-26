@@ -1358,15 +1358,35 @@ input:focus, textarea:focus {
     padding-bottom: calc(12px + env(safe-area-inset-bottom, 0px));
   }
 
-  .bot-rail.open { transform: none; }
+  .bot-rail.open {
+    /* Own layer above the glass menu, name chip, and composer.
+       Those use backdrop-filter and otherwise paint over this fixed rail. */
+    z-index: 20;
+    transform: translate3d(0, 0, 0);
+  }
 
   .rail-toggle { display: grid; }
+
+  .chat-body:has(.bot-rail.open) .rail-toggle {
+    visibility: hidden;
+    pointer-events: none;
+  }
 
   .identity-chip {
     left: 50%;
     transform: translateX(-50%);
     z-index: 4;
     max-width: calc(100% - 128px);
+  }
+
+  /* Keep the name chip in the chat column, clear of the 72px avatar rail. */
+  .chat-body:has(.bot-rail.open) .identity-chip {
+    left: calc(50% + var(--rail-w) / 2);
+    max-width: calc(100% - var(--rail-w) - 32px);
+    z-index: 4;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    background: rgba(255, 255, 255, 0.96);
   }
 }
 
