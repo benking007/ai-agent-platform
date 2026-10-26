@@ -2,7 +2,7 @@
 
 export const PEER_FAILED_TEXT = '投递未完成';
 
-const KINDS = new Set(['brief', 'progress', 'reply', 'failed']);
+const KINDS = new Set(['brief', 'progress', 'reply', 'readout', 'failed']);
 
 function clip(value) {
   return String(value || '').trim();
@@ -97,6 +97,7 @@ export function peerThreadLabel(message) {
   if (!message) return '';
   if (message.kind === 'brief') return '派发简报';
   if (message.kind === 'progress') return '进度';
+  if (message.kind === 'readout') return '解读';
   if (message.kind === 'failed') return PEER_FAILED_TEXT;
   return '';
 }

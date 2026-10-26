@@ -46,6 +46,24 @@ test('normalizePeerThread keeps order and hides the full report behind the reade
   assert.equal(peerThreadLabel(view.messages[1]), '进度');
 });
 
+test('readout is a bot bubble after the reply and is not another progress line', () => {
+  const view = normalizePeerThread({
+    call_id: 'exp_read',
+    status: 'succeeded',
+    agent: { name: '麦复AI专家', kind: 'myfund_expert' },
+    messages: [
+      { id: 'brief', role: 'bot', kind: 'brief', text: '简报' },
+      { id: 'reply', role: 'agent', kind: 'reply', text: '估值中性，分红率维持。' },
+      { id: 'readout', role: 'bot', kind: 'readout', text: '我的看法是先看分红能不能撑住这个价。' },
+    ],
+  });
+  assert.deepEqual(view.messages.map((item) => item.kind), ['brief', 'reply', 'readout']);
+  assert.equal(view.messages[2].role, 'bot');
+  assert.equal(view.messages[2].text, '我的看法是先看分红能不能撑住这个价。');
+  assert.equal(peerThreadLabel(view.messages[2]), '解读');
+  assert.equal(view.messages[2].reader, null);
+});
+
 test('failed peer thread drops any agent reply and says 投递未完成', () => {
   const view = normalizePeerThread({
     call_id: 'exp_fail',

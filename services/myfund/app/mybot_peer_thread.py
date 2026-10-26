@@ -223,15 +223,26 @@ def build_peer_thread(
             messages.append(reply)
         complete = notes.get("complete")
         if complete and str(complete.get("text") or "").strip():
-            messages.append(
-                {
-                    "id": "progress:complete",
-                    "role": "bot",
-                    "kind": "progress",
-                    "phase": "complete",
-                    "text": str(complete["text"]).strip(),
-                }
-            )
+            text = str(complete["text"]).strip()
+            if str(complete.get("kind") or "") == "readout":
+                messages.append(
+                    {
+                        "id": "readout",
+                        "role": "bot",
+                        "kind": "readout",
+                        "text": text,
+                    }
+                )
+            else:
+                messages.append(
+                    {
+                        "id": "progress:complete",
+                        "role": "bot",
+                        "kind": "progress",
+                        "phase": "complete",
+                        "text": text,
+                    }
+                )
     elif status == "failed":
         messages.append(
             {

@@ -83,6 +83,38 @@ class PeerThreadBuildTests(unittest.TestCase):
         self.assertIn("数字 数字", reply["reader"]["markdown"])
         self.assertEqual(thread["messages"][3]["phase"], "complete")
 
+    def test_readout_replaces_the_complete_progress_line(self):
+        thread = build_peer_thread(
+            call_id="exp_readout",
+            bot_id=3,
+            run_id=9,
+            session_id="mybot:3:9",
+            call_status="succeeded",
+            run_status="succeeded",
+            request_json={"input_text": "简报"},
+            progress_json={
+                "dispatch": {"text": "已发给麦复AI专家。", "fallback": 0},
+                "complete": {
+                    "text": "我看完了，估值中性，你可以接着问分红。",
+                    "fallback": 0,
+                    "kind": "readout",
+                },
+            },
+            run_answer="短结论：中性。",
+            has_from=True,
+            agent={"id": 1, "kind": "myfund_expert", "name": "麦复AI专家", "icon": "", "open_url": ""},
+        )
+        self.assertEqual(
+            [item["kind"] for item in thread["messages"]],
+            ["brief", "progress", "reply", "readout"],
+        )
+        readout = thread["messages"][3]
+        self.assertEqual(readout["role"], "bot")
+        self.assertEqual(readout["id"], "readout")
+        self.assertNotIn("phase", readout)
+        self.assertIn("分红", readout["text"])
+        self.assertEqual(thread["messages"][2]["text"], "短结论：中性。")
+
     def test_failed_thread_has_no_agent_message(self):
         thread = build_peer_thread(
             call_id="exp_fail",

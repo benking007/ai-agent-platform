@@ -526,13 +526,19 @@ async def post_message(
     return {"run_id": run_id, "bot_id": int(bot["id"]), "status": "running"}
 
 
+def _expert_visible_answer(envelope: dict) -> str:
+    """代理人回包里用户能看见的正文：reader markdown，否则导语。"""
+
+    payload = (envelope or {}).get("answer") or {}
+    if not isinstance(payload, dict):
+        return ""
+    lead = str(payload.get("text") or "")
+    return reader_markdown_from_cards(payload.get("cards"), lead)
+
+
 def _finish_from_expert(run_id: int, envelope: dict) -> None:
     status = str(envelope.get("status") or "")
-    answer = ""
-    payload = envelope.get("answer") or {}
-    if isinstance(payload, dict):
-        lead = str(payload.get("text") or "")
-        answer = reader_markdown_from_cards(payload.get("cards"), lead)
+    answer = _expert_visible_answer(envelope)
     error = envelope.get("error") or {}
     if isinstance(error, dict):
         error_text = str(error.get("detail") or error.get("code") or "")
@@ -733,8 +739,10 @@ async def execute_mybot_run(run_id: int) -> None:
         logger.exception("mybot run failed run_id=%s", run_id)
         _finish_run(run_id, status="failed", error=str(exc))
         return
-    envelope_status = str((result.envelope or {}).get("status") or "")
+    envelope = result.envelope or {}
+    envelope_status = str(envelope.get("status") or "")
     if envelope_status in {"succeeded", "partial"}:
+        # 有回包时 complete 槽写成 bot 解读，不再另加一条「已经完成」。
         await emit_progress_ack(
             run_id=int(run_id),
             phase=PHASE_COMPLETE,
@@ -744,9 +752,10 @@ async def execute_mybot_run(run_id: int) -> None:
             bot_name=bot_name,
             bot_id=bot_id,
             user_id=user_id,
+            agent_answer=_expert_visible_answer(envelope),
             system_extra=system_extra,
         )
-    _finish_from_expert(run_id, result.envelope)
+    _finish_from_expert(run_id, envelope)
 
 
 def _finish_run(
