@@ -596,10 +596,24 @@ class MybotApiTests(unittest.TestCase):
         )
         self.assertEqual(foreign.status_code, 404, foreign.text)
 
+        for shape, color in (
+            ("square", "#111418"),
+            ("diamond", "#A855F7"),
+            ("hexagon", "#22C55E"),
+            ("capsule", "#0EA5E9"),
+        ):
+            saved = self.client.post(
+                "/api/mybots",
+                headers=self.alice,
+                json={"name": shape, "icon": {"shape": shape, "color": color}},
+            )
+            self.assertEqual(saved.status_code, 201, saved.text)
+            self.assertEqual(saved.json()["icon"], {"shape": shape, "color": color})
+
         junk = self.client.post(
             "/api/mybots",
             headers=self.alice,
-            json={"name": "无脸", "icon": {"shape": "hexagon", "color": "orange"}},
+            json={"name": "无脸", "icon": {"shape": "triangle", "color": "orange"}},
         )
         self.assertEqual(junk.status_code, 201, junk.text)
         self.assertEqual(junk.json()["icon"], {"shape": "circle"})

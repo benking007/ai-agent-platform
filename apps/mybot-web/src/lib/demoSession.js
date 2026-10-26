@@ -59,21 +59,35 @@ export function installDemoSession() {
       name: '盘前助手',
       enabled: true,
       persona: '盘前看公告和量能',
-      icon: { shape: 'bean', color: '#EF4444' },
+      icon: { shape: 'square', color: '#EF4444' },
     },
     {
       id: '2',
       name: '持仓提醒',
       enabled: true,
       persona: '盯价格和提醒',
-      icon: { shape: 'pill', color: '#3B82F6' },
+      icon: { shape: 'diamond', color: '#3B82F6' },
     },
     {
       id: '3',
       name: '答疑客服',
       enabled: true,
       persona: '你好！有白猪业务问题、或要把知识库发过来，直接说就行。',
-      icon: { shape: 'rounded', color: '#F97316' },
+      icon: { shape: 'hexagon', color: '#F97316' },
+    },
+    {
+      id: '4',
+      name: '圆形笔记',
+      enabled: true,
+      persona: '把想法收成一段话',
+      icon: { shape: 'circle', color: '#22C55E' },
+    },
+    {
+      id: '5',
+      name: '胶囊助手',
+      enabled: true,
+      persona: '顺着一条线把事情说完',
+      icon: { shape: 'capsule', color: '#A855F7' },
     },
   ];
   const runs = {

@@ -53,11 +53,11 @@ function initial(name) {
   return text ? text.slice(0, 1) : '?';
 }
 
-function FaceOrLetter({ bot, size = 'sm' }) {
+function FaceOrLetter({ bot, size = 'sm', busy = false }) {
   if (!bot) {
     return <span className="chip-avatar">{initial('')}</span>;
   }
-  return <BotFace bot={bot} size={size} />;
+  return <BotFace bot={bot} size={size} busy={busy} />;
 }
 
 function BotMarkdown({ text }) {
@@ -364,6 +364,7 @@ export default function Chat() {
     setEditIcon(resolveIcon(bot));
   }, [manager, bot]);
   const running = runs.some((run) => run.status === 'running' || run.status === 'queued');
+  const working = sending || running;
   const items = withProposalState(applyPendingChoice(threadItems(runs), pendingText), proposalState);
   const lastUser = [...items].reverse().find((item) => item.role === 'user');
   const showPending = Boolean(pendingText) && lastUser?.text !== pendingText;
@@ -551,6 +552,7 @@ export default function Chat() {
         <BotRail
           bots={bots}
           activeId={id}
+          busyId={working ? id : null}
           open={drawerOpen}
           onClose={() => setDrawerOpen(false)}
           onLogout={logout}
@@ -559,7 +561,7 @@ export default function Chat() {
           <div className="stream" ref={streamRef} onScroll={onStreamScroll}>
             {bot && displayItems.length === 0 ? (
               <div className="empty-chat">
-                <FaceOrLetter bot={bot} size="lg" />
+                <FaceOrLetter bot={bot} size="lg" busy={working} />
                 <h2>{bot.name}</h2>
                 <p>发一条消息，开始对话</p>
               </div>
@@ -573,7 +575,7 @@ export default function Chat() {
               if (item.role === 'status') {
                 return (
                   <div key={`status-${index}`} className="status-row">
-                    <FaceOrLetter bot={bot} size="sm" />
+                    <FaceOrLetter bot={bot} size="sm" busy={working} />
                     <span>{item.text || '正在思考'}</span>
                     <span className="dots" aria-hidden="true"><i /><i /><i /></span>
                   </div>
@@ -634,7 +636,7 @@ export default function Chat() {
           </button>
           {bot ? (
             <button type="button" className="identity-chip" onClick={() => setManager(true)}>
-              <FaceOrLetter bot={bot} size="sm" />
+              <FaceOrLetter bot={bot} size="sm" busy={working} />
               <span>{bot.name}</span>
             </button>
           ) : null}
