@@ -84,7 +84,7 @@ EXPECTED_STATIC_TOOL_KEYS = (
     "web_fetch",
 )
 EXPECTED_STATIC_CONTRACT_SHA256 = (
-    "6a856be15a7a4e4e7e6a9309a7fee992774f3d3d0819255f0fdb93159d98f8c9"
+    "5af878f6f96a81be297dfc6f368278e8fd257e3c7894b0b68d4d42374ba35214"
 )
 
 
@@ -205,6 +205,12 @@ class TestRegistry(unittest.TestCase):
         self.assertIn("响应会告知实际数据日期", tools["factor_insight"])
         self.assertIn("strategy 必须是 fin-data 预设策略 key", tools["fin_data_query"])
         self.assertIn(FIN_DATA_QUERY_CONDITIONS_NOTE, tools["fin_data_query"])
+        self.assertIn("trade_date=YYYYMMDD 必填", tools["flow_trade"])
+        self.assertIn("至少提供一个", tools["stock_daily_basic"])
+        self.assertEqual(
+            TOOL_REGISTRY["stock_daily_basic"].schema["parameters"]["required"],
+            ["symbol"],
+        )
 
 
 class TestHandlersLocal(unittest.IsolatedAsyncioTestCase):

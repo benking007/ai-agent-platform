@@ -3833,11 +3833,20 @@ _reg(
 )
 _reg(
     "stock_daily_basic",
-    "A 股每日估值指标：PE/PB/换手/总市值/流通市值。symbol 如 600519；可选 trade_date=YYYYMMDD。",
+    "A 股每日估值指标：PE/PB/换手/总市值/流通市值。"
+    "必填 symbol（如 600519 / 600519.SH）。"
+    "端点 ts_code / trade_date / start_date / end_date 至少提供一个，本工具用 symbol 满足；"
+    "可选 trade_date=YYYYMMDD。",
     _schema(
         {
-            "symbol": {"type": "string", "description": "A 股代码，如 600519 / 600519.SH"},
-            "trade_date": {"type": "string", "description": "交易日 YYYYMMDD，可省略（最近）"},
+            "symbol": {
+                "type": "string",
+                "description": "A 股代码，如 600519 / 600519.SH；必填，对应 ts_code",
+            },
+            "trade_date": {
+                "type": "string",
+                "description": "交易日 YYYYMMDD，可省略（有 symbol 时取最近）",
+            },
             "limit": {"type": "integer", "description": "条数 1-60，默认 5"},
         },
         ["symbol"],
@@ -3931,12 +3940,23 @@ _reg(
 )
 _reg(
     "flow_trade",
-    "A 股大宗交易或龙虎榜。type=block-trade 大宗 / top-list 龙虎榜。需 symbol（如 600519）或 trade_date=YYYYMMDD。",
+    "A 股大宗交易或龙虎榜。"
+    "type=block-trade 大宗，symbol 与 trade_date 至少给一个；"
+    "type=top-list 龙虎榜，trade_date=YYYYMMDD 必填（不要省略或传 null），symbol 可选。",
     _schema(
         {
-            "type": {"type": "string", "description": "block-trade 或 top-list（默认）"},
-            "symbol": {"type": "string", "description": "A 股代码，如 600519"},
-            "trade_date": {"type": "string", "description": "交易日 YYYYMMDD"},
+            "type": {
+                "type": "string",
+                "description": "block-trade 或 top-list（默认 top-list）",
+            },
+            "symbol": {
+                "type": "string",
+                "description": "A 股代码，如 600519。top-list 可选；block-trade 与 trade_date 至少给一个",
+            },
+            "trade_date": {
+                "type": "string",
+                "description": "交易日 YYYYMMDD。top-list 必填；block-trade 可与 symbol 二选一",
+            },
             "limit": {"type": "integer", "description": "条数 1-40，默认 10"},
         }
     ),

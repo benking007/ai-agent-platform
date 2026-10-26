@@ -51,19 +51,18 @@ PARAM_CONTRACT_ANY_OF_RULES: dict[str, tuple[str, ...]] = {
     "/api/v1/findata/hk/ggt/top10": ("ts_code", "trade_date"),
     "/api/v1/realtime/quotes": ("symbols", "codes"),
     "/api/v1/findata/factor/value": ("ts_code", "factor_name"),
-}
-
-# 既有业务规则（保持 fin_data_query 原行为）。any_of 与上表合并，one_of 单独保留。
-_PARAM_CONTRACT_ONE_OF_RULES: dict[str, tuple[str, ...]] = {
-    "/api/v1/composite/industry-valuation": ("ind", "keyword"),
-}
-_PARAM_CONTRACT_LEGACY_ANY_OF: dict[str, tuple[str, ...]] = {
+    # 与目录补丁同文案：四元组至少其一，不是单参 required。
     "/api/v1/findata/stock/daily-basic": (
         "ts_code",
         "trade_date",
         "start_date",
         "end_date",
     ),
+}
+
+# 既有业务规则（保持 fin_data_query 原行为）。one_of 单独保留。
+_PARAM_CONTRACT_ONE_OF_RULES: dict[str, tuple[str, ...]] = {
+    "/api/v1/composite/industry-valuation": ("ind", "keyword"),
 }
 
 # 与 fin-data `app/param_compat.py` 同源：这三条端点的 code 族不得互并。
@@ -610,9 +609,7 @@ def _branded_member(path: str, table: Mapping[str, Any] | set[str] | frozenset[s
 
 def _business_rules_for(path: str) -> dict[str, Any]:
     rule: dict[str, Any] = {}
-    any_of = lookup_branded(PARAM_CONTRACT_ANY_OF_RULES, path) or lookup_branded(
-        _PARAM_CONTRACT_LEGACY_ANY_OF, path
-    )
+    any_of = lookup_branded(PARAM_CONTRACT_ANY_OF_RULES, path)
     if any_of:
         rule["any_of"] = list(any_of)
     one_of = lookup_branded(_PARAM_CONTRACT_ONE_OF_RULES, path)

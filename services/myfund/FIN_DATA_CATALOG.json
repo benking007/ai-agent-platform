@@ -2,7 +2,7 @@
   "schema_version": 3,
   "generated_at": "2026-09-07T00:00:00+08:00",
   "inventory_verified_at": "2026-09-07",
-  "inventory_hash": "6a3965e79c9f",
+  "inventory_hash": "9fd99c164a6e",
   "render_policy": {
     "catalog_response_max_bytes": 2048,
     "data_index_search_max_items": 20
@@ -7372,7 +7372,7 @@
       "is_raw": false,
       "is_template": false,
       "name": "Industry Valuation",
-      "purpose": "单行业成分股估值聚合。",
+      "purpose": "单行业成分股估值聚合。 必须且只能提供 ind / keyword 之一。",
       "use_cases": [
         "市场行情",
         "composite"
@@ -7380,7 +7380,7 @@
       "key_parameters": [
         {
           "default": "",
-          "description": "申万代码，如 801080.SI；与 keyword 二选一",
+          "description": "申万代码，如 801080.SI；与 keyword 二选一 必须且只能提供 ind / keyword 之一。",
           "in": "query",
           "name": "ind",
           "required": false,
@@ -7388,7 +7388,7 @@
         },
         {
           "default": "",
-          "description": "行业关键词，如 半导体；与 ind 二选一",
+          "description": "行业关键词，如 半导体；与 ind 二选一 必须且只能提供 ind / keyword 之一。",
           "in": "query",
           "name": "keyword",
           "required": false,
@@ -7419,7 +7419,9 @@
       },
       "example": {
         "path": "/api/v1/composite/industry-valuation",
-        "params": {}
+        "params": {
+          "ind": "801080.SI"
+        }
       },
       "semantic_source": "fin-data OpenAPI description"
     },
@@ -9298,7 +9300,7 @@
       "is_raw": false,
       "is_template": false,
       "name": "Watchlist Calendar",
-      "purpose": "持仓 + 观察池未来 N 天事件日历。 聚合：业绩预告 / 业绩快报 / 财报披露计划 / 限售解禁 / 分红除权除息 / 近期公告 用途：weekly_review 的「下周关注」、morning_brief 的「今日预警」。 必填 query：codes（逗号分隔，必须带 .SH/.SZ/.BJ/.HK 后缀）。 未传 codes 与 codes 解析后为空均返回 400 missing_codes，文案使用参数名 codes。 示例： GET /api/v1/composite/watchlist-calendar?codes=000426.SZ,00700.HK,01357.HK&da",
+      "purpose": "持仓 + 观察池未来 N 天事件日历。 聚合：业绩预告 / 业绩快报 / 财报披露计划 / 限售解禁 / 分红除权除息 / 近期公告 用途：weekly_review 的「下周关注」、morning_brief 的「今日预警」。 必填 query：codes（逗号分隔，必须带 .SH/.SZ/.BJ/.HK 后缀）。 未传 codes 与 codes 解析后为空均返回 400 missing_codes，文案使用参数名 codes。 示例： GET /api/v1/composite/watchlist-calendar?codes=000426.SZ,00700.HK,01357.HK&da 必填参数 codes：逗号分隔、必带 .SH/.SZ/.BJ/.HK 后缀。",
       "use_cases": [
         "目录自选",
         "公告",
@@ -9310,7 +9312,8 @@
           "in": "query",
           "name": "codes",
           "required": true,
-          "type": "string"
+          "type": "string",
+          "example": "000426.SZ,00700.HK"
         },
         {
           "default": 14,
@@ -9330,7 +9333,7 @@
       "example": {
         "path": "/api/v1/composite/watchlist-calendar",
         "params": {
-          "codes": "示例值"
+          "codes": "000426.SZ,00700.HK"
         }
       },
       "semantic_source": "fin-data OpenAPI description"
@@ -13121,7 +13124,7 @@
       "is_raw": false,
       "is_template": false,
       "name": "龙虎榜每日统计单",
-      "purpose": "龙虎榜每日统计（top_list）。",
+      "purpose": "龙虎榜每日统计（top_list）。 trade_date 必填，格式 YYYYMMDD（如 20261009）。",
       "use_cases": [
         "股票数据 / 打板专题数据",
         "龙虎榜",
@@ -13129,7 +13132,7 @@
       ],
       "key_parameters": [
         {
-          "description": "交易日 YYYYMMDD（必填）",
+          "description": "交易日 YYYYMMDD（必填） trade_date 必填，格式 YYYYMMDD（如 20261009）。",
           "in": "query",
           "name": "trade_date",
           "required": true,
@@ -13160,7 +13163,7 @@
       "example": {
         "path": "/api/v1/findata/flow/top-list",
         "params": {
-          "trade_date": "20250102",
+          "trade_date": "20261009",
           "ts_code": "000001.SZ",
           "limit": 500
         }
@@ -20182,18 +20185,19 @@
       "is_raw": true,
       "is_template": false,
       "name": "成分查询",
-      "purpose": "Tushare ``pro.p_get``（doc_id=449，自选组合）。TS 直连；30 分钟默认缓存，静态接口 24 小时。官方参数通过 query string 透传；POST 另支持 JSON object。认证/路由保留参数 ``token``、``ttl``、``api_name`` 不会转发至上游。本端点虽为 Tushare 原始透传，但 name 为真实必填；入口会显式校验，缺失时直接 400，不会把「必填参数」类错误丢给上游。",
+      "purpose": "Tushare ``pro.p_get``（doc_id=449，自选组合）。TS 直连；30 分钟默认缓存，静态接口 24 小时。官方参数通过 query string 透传；POST 另支持 JSON object。认证/路由保留参数 ``token``、``ttl``、``api_name`` 不会转发至上游。本端点虽为 Tushare 原始透传，但 name 为真实必填；入口会显式校验，缺失时直接 400，不会把「必填参数」类错误丢给上游。 name 必填（自选组合名，不是通用取数）。",
       "use_cases": [
         "自选组合",
         "Tushare 全量透传"
       ],
       "key_parameters": [
         {
-          "description": "Tushare ``pro.p_get`` 必填参数。本端点透传上游，name 必须提供。",
+          "description": "Tushare ``pro.p_get`` 必填参数。本端点透传上游，name 必须提供。 name 必填（自选组合名，不是通用取数）。",
           "in": "query",
           "name": "name",
           "required": true,
-          "type": "string"
+          "type": "string",
+          "example": "我的自选"
         }
       ],
       "returns": {
@@ -20205,7 +20209,7 @@
       "example": {
         "path": "/api/v1/findata/raw/p_get",
         "params": {
-          "name": "示例值"
+          "name": "我的自选"
         }
       },
       "semantic_source": "fin-data OpenAPI description"
@@ -22290,7 +22294,7 @@
       "is_raw": false,
       "is_template": false,
       "name": "每日指标",
-      "purpose": "个股每日指标（daily_basic）：PE/PB/换手/总市值等。 本端点接入 data_mirror 读穿透：单 ts_code + 无 fields 投影 + (start/end_date 或 limit) 模式优先查本地镜像表 mirror_a_daily_basic，缺失部分自动补齐并落库。 fields= 非空时（用户要投影）走直透避免镜像列不全。",
+      "purpose": "个股每日指标（daily_basic）：PE/PB/换手/总市值等。 本端点接入 data_mirror 读穿透：单 ts_code + 无 fields 投影 + (start/end_date 或 limit) 模式优先查本地镜像表 mirror_a_daily_basic，缺失部分自动补齐并落库。 fields= 非空时（用户要投影）走直透避免镜像列不全。 ts_code / trade_date / start_date / end_date 至少提供一个",
       "use_cases": [
         "股票数据 / 行情数据",
         "日线行情",
@@ -22305,21 +22309,21 @@
           "type": "string"
         },
         {
-          "description": "交易日，格式 YYYYMMDD",
+          "description": "交易日，格式 YYYYMMDD ts_code / trade_date / start_date / end_date 至少提供一个",
           "in": "query",
           "name": "trade_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "起始日期（含），格式 YYYYMMDD",
+          "description": "起始日期（含），格式 YYYYMMDD ts_code / trade_date / start_date / end_date 至少提供一个",
           "in": "query",
           "name": "start_date",
           "required": false,
           "type": "string"
         },
         {
-          "description": "结束日期（含），格式 YYYYMMDD",
+          "description": "结束日期（含），格式 YYYYMMDD ts_code / trade_date / start_date / end_date 至少提供一个",
           "in": "query",
           "name": "end_date",
           "required": false,
@@ -22352,7 +22356,8 @@
         "params": {
           "ts_code": "000001.SZ",
           "trade_date": "20250102",
-          "start_date": "20250101"
+          "start_date": "20250101",
+          "end_date": "20250131"
         }
       },
       "semantic_source": "fin-data OpenAPI description"

@@ -51,7 +51,9 @@ FIN_DATA_QUERY_CONDITIONS_NOTE = (
     "gold_sge_premium/gold_gsr；"
     "/api/v1/findata/raw/p_get 必填 name（自选组合名，不是通用取数）；"
     "/api/v1/composite/watchlist-calendar 必填 codes（带 .SH/.SZ/.BJ/.HK 后缀）；"
-    "/api/v1/findata/flow/top-list 必填 trade_date=YYYYMMDD。"
+    "/api/v1/findata/flow/top-list 必填 trade_date=YYYYMMDD；"
+    "/api/v1/findata/stock/daily-basic 至少提供 ts_code / trade_date / start_date / end_date 之一；"
+    "/api/v1/composite/industry-valuation 必须且只能提供 ind / keyword 之一。"
 )
 
 # Capability metadata is part of the registration contract.  Unlisted tools

@@ -493,6 +493,81 @@ class FinDataCatalogCoverageTests(unittest.TestCase):
                     for alternative in names:
                         self.assertIn(alternative, params[name]["description"])
 
+    def test_p1_badcase_constraints_reach_catalog_purpose_and_search(self):
+        """生产 P1 缺参端点：required / any_of / one_of 要进补丁表和模型可见目录。"""
+        expected = {
+            "/api/v1/findata/raw/p_get": {
+                "param": "name",
+                "required": True,
+                "phrases": ["name 必填", "自选组合名"],
+            },
+            "/api/v1/composite/watchlist-calendar": {
+                "param": "codes",
+                "required": True,
+                "phrases": ["必填参数 codes", ".SH/.SZ/.BJ/.HK"],
+            },
+            "/api/v1/findata/flow/top-list": {
+                "param": "trade_date",
+                "required": True,
+                "phrases": ["trade_date 必填", "YYYYMMDD"],
+            },
+            "/api/v1/findata/stock/daily-basic": {
+                "params": ("ts_code", "trade_date", "start_date", "end_date"),
+                "required": False,
+                "phrases": [
+                    "ts_code / trade_date / start_date / end_date 至少提供一个"
+                ],
+            },
+            "/api/v1/composite/industry-valuation": {
+                "params": ("ind", "keyword"),
+                "required": False,
+                "phrases": ["必须且只能提供 ind / keyword 之一"],
+            },
+        }
+        patches = generator.PARAM_CONSTRAINT_PATCHES
+        for path, spec in expected.items():
+            with self.subTest(path=path):
+                self.assertIn(path, patches)
+                names = spec.get("params") or (spec["param"],)
+                for name in names:
+                    self.assertIn(name, patches[path])
+                search = json.loads(data_index_search_text(path, limit=20))
+                item = next(item for item in search["items"] if item["path"] == path)
+                params = {param["name"]: param for param in item["key_parameters"]}
+                text = catalog_text(keyword=path)
+                self.assertLessEqual(len(text.encode("utf-8")), 2048)
+                # industry-valuation 是 rank/summary 的前缀；raw 路径带 [raw] 后缀。
+                line = next(
+                    line
+                    for line in json.loads(text)["items"]
+                    if (
+                        f"GET {path} |" in line
+                        or f"GET {path} [" in line
+                    )
+                )
+                for name in names:
+                    self.assertEqual(params[name]["required"], spec["required"])
+                    for phrase in spec["phrases"]:
+                        self.assertIn(phrase, params[name]["description"])
+                        self.assertIn(phrase, line)
+                self.assertNotIn(path, PARAM_CONSTRAINT_OVERRIDES)
+
+    def test_top_list_patch_forces_trade_date_when_openapi_omits_required(self):
+        parameters = [
+            {"name": "trade_date", "required": False, "description": "交易日"},
+            {"name": "ts_code", "required": False, "description": "代码"},
+        ]
+        original = deepcopy(parameters)
+        patched = generator.apply_param_constraint_patches(
+            "/api/v1/findata/flow/top-list", parameters
+        )
+        self.assertEqual(parameters, original)
+        self.assertTrue(patched[0]["required"])
+        self.assertIn("trade_date 必填", patched[0]["description"])
+        self.assertIn("YYYYMMDD", patched[0]["description"])
+        self.assertFalse(patched[1]["required"])
+        self.assertEqual(patched[1]["description"], "代码")
+
     def test_constraint_patch_preserves_input_and_unrelated_parameters(self):
         parameters = [
             {"name": "factor", "required": False, "description": "x" * 360},
