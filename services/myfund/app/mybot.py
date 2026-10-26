@@ -29,6 +29,7 @@ from .mybot_decision import maybe_record_shadow_decision
 from .mybot_dispatch import (
     brief_request_meta,
     compose_dispatch_brief,
+    expert_dispatch_system_extra,
     fallback_dispatch_brief,
 )
 from .mybot_progress import (
@@ -766,6 +767,15 @@ async def execute_mybot_run(run_id: int) -> None:
         "你是用户在 mybot 里创建的一个 bot，只服务当前这条对话。"
         "解释和盯盘，不替用户下单，不承诺收益。"
     )
+    recent_context = (
+        history_pack.expert_brief_context() if history_pack is not None else None
+    )
+    focus_codes = list(history_pack.focus_codes) if history_pack is not None else None
+    focus_labels = (
+        [item.label() for item in history_pack.focus_items if item.label()]
+        if history_pack is not None
+        else None
+    )
     try:
         brief = await compose_dispatch_brief(
             user_text=text,
@@ -775,12 +785,10 @@ async def execute_mybot_run(run_id: int) -> None:
             bot_id=bot_id,
             user_id=user_id,
             run_id=int(run_id),
-            recent_context=(
-                history_pack.expert_brief_context()
-                if history_pack is not None
-                else None
-            ),
+            recent_context=recent_context,
             system_extra=system_extra,
+            symbols=focus_codes,
+            symbol_labels=focus_labels,
         )
     except Exception:  # noqa: BLE001 - 简报层异常仍用模板派发
         logger.exception("mybot dispatch brief crashed run_id=%s", run_id)
@@ -789,6 +797,9 @@ async def execute_mybot_run(run_id: int) -> None:
             exec_text=exec_text,
             persona=persona,
             bot_name=bot_name,
+            recent_context=recent_context or (),
+            symbols=focus_codes,
+            symbol_labels=focus_labels,
         )
     await emit_progress_ack(
         run_id=int(run_id),
@@ -814,7 +825,8 @@ async def execute_mybot_run(run_id: int) -> None:
             session_id=mybot_session_id(bot_id, run_id),
             message_id=int(run_id),
             persona=(row["persona"] or "").strip() or None,
-            system_extra=system_extra,
+            symbols=list(brief.symbols) or None,
+            system_extra=expert_dispatch_system_extra(system_extra, brief),
             request_meta=brief_request_meta(brief),
         )
     except ExpertCallError as exc:

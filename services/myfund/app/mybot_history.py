@@ -209,9 +209,12 @@ class HistoryPack:
         )
 
     def expert_brief_context(self, *, turns: int = 2) -> tuple[str, ...]:
-        """ExpertCall brief：短摘要 + 结构化焦点 + 最近 1～2 轮，不塞整窗。"""
+        """ExpertCall brief：焦点过滤后的摘要尾部 + 结构化焦点 + 最近 1～2 轮。
+
+        不用滚动摘要的开头。开头常常还留着更早的标的，会把别的证券带进简报。
+        """
         lines: list[str] = []
-        snippet = self.summary_snippet()
+        snippet = self.brief_summary_snippet()
         if snippet:
             lines.append(f"摘要：{snippet}")
         hint = _format_focus_hint(self.focus_items) or self.focus_hint
@@ -236,6 +239,39 @@ class HistoryPack:
         if not text:
             return ""
         return _clip_chars(text, max(0, int(limit)))
+
+    def brief_summary_snippet(self, *, limit: int = SUMMARY_SNIPPET_CHARS) -> str:
+        """给专家简报的摘要：取尾部，并丢掉不属于当前焦点的标的。"""
+
+        return _focus_filtered_summary_tail(
+            self.summary_text,
+            focus_tokens=self._brief_focus_tokens(),
+            limit=max(0, int(limit)),
+        )
+
+    def _brief_focus_tokens(self) -> tuple[str, ...]:
+        tokens: list[str] = []
+        for item in self.focus_items:
+            tokens.extend(item.tokens())
+            known = _CODE_TO_NAME.get(item.code, "")
+            if known:
+                tokens.append(known)
+        for raw in self.focus_symbols:
+            text = str(raw or "").strip()
+            if not text:
+                continue
+            tokens.append(text)
+            known = _CODE_TO_NAME.get(text, "")
+            if known:
+                tokens.append(known)
+        hint = (self.focus_hint or "").replace("、", " ")
+        tokens.extend(part for part in hint.split() if part)
+        deduped: list[str] = []
+        for token in tokens:
+            cleaned = str(token).strip()
+            if cleaned and cleaned not in deduped:
+                deduped.append(cleaned)
+        return tuple(deduped)
 
 
 def history_pack_enabled() -> bool:
@@ -354,6 +390,15 @@ def assemble_history_pack(
         focus_source=focus_source,
         stored_focus_used=stored_used,
     )
+
+
+def focus_items_from_texts(
+    texts: Sequence[str], *, limit: int = FOCUS_MAX
+) -> tuple[FocusSymbol, ...]:
+    """从若干文本抽出当前焦点（代码 + 简称），供专家简报标明本轮标的。"""
+
+    tokens = extract_focus_symbols(texts, limit=max(int(limit) * 4, 12))
+    return _structure_focus_tokens(tokens, limit=max(0, int(limit)))
 
 
 def extract_focus_symbols(texts: Sequence[str], *, limit: int = FOCUS_MAX) -> tuple[str, ...]:
@@ -1277,6 +1322,94 @@ def _clip_chars(text: str, limit: int) -> str:
     if limit <= 1:
         return body[:limit]
     return body[: limit - 1].rstrip() + "…"
+
+
+_SUMMARY_CLAUSE_RE = re.compile(r"[。！？!?；;\n，,]+")
+# 简称不一定在别名表里。用公司名常见后缀认出「灵宝黄金」这类旧标的。
+_BRIEF_COMPANY_RE = re.compile(
+    r"[\u4e00-\u9fff]{2,8}(?:黄金|股份|科技|电子|银行|集团|证券|医药|锂业|光电)"
+)
+
+
+def _focus_filtered_summary_tail(
+    text: str, *, focus_tokens: Sequence[str], limit: int
+) -> str:
+    """摘要进简报前：丢掉非当前焦点的句子，再取尾部。
+
+    滚动摘要按时间往后接，旧标的留在开头。取开头约 160 字会把更早的证券
+    （例如灵宝黄金）带进当前简报。没有焦点时只取尾部，避免再从开头灌入旧主题。
+    """
+
+    body = (text or "").strip()
+    if not body or limit <= 0:
+        return ""
+    tokens = tuple(
+        str(token).strip() for token in focus_tokens if str(token or "").strip()
+    )
+    pieces = [
+        part.strip() for part in _SUMMARY_CLAUSE_RE.split(body) if part and part.strip()
+    ]
+    if not pieces:
+        pieces = [body]
+    if tokens:
+        kept = [part for part in pieces if not _clause_mentions_foreign(part, tokens)]
+    else:
+        kept = pieces
+    if not kept:
+        return ""
+    return _clip_tail("。".join(kept), limit)
+
+
+def _clause_mentions_foreign(clause: str, focus_tokens: Sequence[str]) -> bool:
+    focus = tuple(
+        str(token).strip() for token in focus_tokens if str(token or "").strip()
+    )
+
+    def _is_focus_text(value: str) -> bool:
+        if value in focus:
+            return True
+        return any(
+            len(token) >= 2 and len(value) >= 2 and (token in value or value in token)
+            for token in focus
+        )
+
+    for code in _A_DIGITS_RE.findall(clause):
+        if not _is_focus_text(code):
+            return True
+    for name, code in _NAME_TO_CODE.items():
+        if (
+            name
+            and name in clause
+            and not _is_focus_text(name)
+            and not _is_focus_text(code)
+        ):
+            return True
+    for match in _BRIEF_COMPANY_RE.finditer(clause):
+        if not _is_focus_text(match.group(0)):
+            return True
+    return False
+
+
+def _clip_tail(text: str, limit: int) -> str:
+    body = (text or "").strip()
+    if not body or limit <= 0:
+        return ""
+    if len(body) <= limit:
+        return body
+    budget = limit - 1
+    if budget <= 0:
+        return body[-limit:]
+    tail = body[-budget:]
+    # 只丢掉落在窗口开头的半句，避免为了对齐句号把尾部主题整段切掉。
+    for sep in ("。", "！", "？", "；", "\n"):
+        idx = tail.find(sep)
+        if 0 <= idx <= 40 and idx < len(tail) - 1:
+            candidate = tail[idx + 1 :].strip()
+            if len(candidate) >= 8:
+                tail = candidate
+                break
+    tail = tail.strip() or body[-budget:].strip()
+    return f"…{tail}"
 
 
 _FOCUS_NAME_STOP = frozenset(
