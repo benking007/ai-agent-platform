@@ -73,6 +73,21 @@ def _weak_answer() -> str:
     )
 
 
+def _dash_headed_answer(guide_type: str) -> str:
+    """二级标题用「模块 X——副标题」，正文不重复模块标题。"""
+
+    chunks: list[str] = []
+    for item in guide_report_modules(guide_type):
+        if item.get("required") is False:
+            continue
+        module_id = str(item["module_id"])
+        chunks.append(
+            f"## 模块 {module_id}——补充说明\n\n"
+            "公开信息已核对，当前判断保持中性，并说明统计口径。\n"
+        )
+    return "\n".join(chunks)
+
+
 class TestFrameworkSelection(unittest.TestCase):
     def test_stock_and_gold_requests_select_their_guides(self):
         self.assertEqual(select_framed_guide_type("请分析股票600519"), "stock")
@@ -157,6 +172,11 @@ class TestFrameworkInjection(unittest.TestCase):
         self.assertFalse(
             framework_answer_accepted(_weak_answer(), stock_meta["modules"])
         )
+        self.assertTrue(
+            framework_answer_accepted(
+                _dash_headed_answer("stock"), stock_meta["modules"]
+            )
+        )
 
     def test_humanizer_cannot_drop_required_modules(self):
         _prompt, meta = prepare_invest_framework(
@@ -218,12 +238,53 @@ class TestChatFrameworkGate(unittest.IsolatedAsyncioTestCase):
             any(event.label == "分析框架" for event in result.events)
         )
 
-    async def test_chat_path_refuses_weak_answer_after_retry(self):
+    async def test_paths_deliver_draft_when_retry_still_misses_modules(self):
+        contexts = (
+            {"_chat_gate_config": {}, "surface": "chat"},
+            dict(_EXPERT),
+        )
+        for context in contexts:
+            sink: dict = {"events": []}
+            captured: list[int] = []
+
+            async def fake_chat(_backend_key, messages, **_kwargs):
+                captured.append(1)
+                return _answer_resp(_weak_answer())
+
+            with (
+                patch("app.agent_runtime.chat_completion", side_effect=fake_chat),
+                patch("app.agent_runtime.plan_todo_items", return_value=[]),
+            ):
+                result = await run_agent(
+                    "pro",
+                    "请分析股票600519",
+                    role="invest",
+                    tools_allowlist=[],
+                    context={**context, "_observation_sink": sink},
+                )
+
+            with self.subTest(surface=context.get("surface")):
+                self.assertEqual(len(captured), 2)
+                self.assertIsNone(result.error)
+                self.assertEqual(result.finish_reason, "stop")
+                self.assertIn("分项分析", result.answer)
+                self.assertNotEqual(result.answer, "")
+                self.assertTrue(
+                    any(
+                        item.get("event") == "framework_coverage_soft_fail"
+                        and item.get("finish_reason") == "guide_coverage"
+                        for item in sink["events"]
+                    )
+                )
+
+    async def test_chat_path_keeps_original_draft_when_repair_is_empty(self):
         captured: list[int] = []
 
         async def fake_chat(_backend_key, messages, **_kwargs):
             captured.append(1)
-            return _answer_resp(_weak_answer())
+            if len(captured) == 1:
+                return _answer_resp(_weak_answer())
+            return _answer_resp("   ")
 
         with (
             patch("app.agent_runtime.chat_completion", side_effect=fake_chat),
@@ -238,10 +299,9 @@ class TestChatFrameworkGate(unittest.IsolatedAsyncioTestCase):
             )
 
         self.assertEqual(len(captured), 2)
-        self.assertEqual(result.finish_reason, "guide_coverage")
-        self.assertEqual(result.answer, "")
-        self.assertIn("未覆盖框架必答模块", result.error or "")
-        self.assertNotIn("分项分析", result.answer)
+        self.assertIsNone(result.error)
+        self.assertEqual(result.finish_reason, "stop")
+        self.assertIn("分项分析", result.answer)
 
     async def test_ordinary_quote_does_not_inject_or_gate(self):
         captured: list[str] = []
