@@ -1,4 +1,5 @@
 import { consumeSseBuffer, isStreamAbort } from './lib/liveStream.js';
+import { clearRunTails } from './lib/runHistory.js';
 
 const TOKEN_KEY = 'mybot_token';
 
@@ -11,8 +12,16 @@ export function getToken() {
 }
 
 export function setToken(token) {
-  if (token) localStorage.setItem(TOKEN_KEY, token);
+  const next = token || '';
+  let previous = '';
+  try {
+    previous = localStorage.getItem(TOKEN_KEY) || '';
+  } catch {
+    previous = '';
+  }
+  if (next) localStorage.setItem(TOKEN_KEY, next);
   else localStorage.removeItem(TOKEN_KEY);
+  if (next !== previous) clearRunTails();
 }
 
 async function request(path, { method = 'GET', body } = {}) {
@@ -67,7 +76,13 @@ export const mybotsApi = {
     method: 'PATCH',
     body,
   }),
-  runs: (botId) => request(`/api/mybots/${encodeURIComponent(botId)}/runs`),
+  runs: (botId, { limit, beforeId } = {}) => {
+    const params = new URLSearchParams();
+    if (limit != null && limit !== '') params.set('limit', String(limit));
+    if (beforeId != null && beforeId !== '') params.set('before_id', String(beforeId));
+    const query = params.toString();
+    return request(`/api/mybots/${encodeURIComponent(botId)}/runs${query ? `?${query}` : ''}`);
+  },
   peerThread: (botId, callId) => request(
     `/api/mybots/${encodeURIComponent(botId)}/deliveries/${encodeURIComponent(callId)}/thread`,
   ),

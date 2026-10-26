@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { authApi, automationsApi, mybotsApi, streamRun } from './api.js';
+import { authApi, automationsApi, mybotsApi, setToken, streamRun } from './api.js';
+import { clearRunTails, readRunTail, writeRunTail } from './lib/runHistory.js';
 
 function jsonResponse(body, status = 200) {
   return new Response(JSON.stringify(body), {
@@ -211,6 +212,52 @@ test('an open stream still rejects a real Load failed', async () => {
     );
   } finally {
     mock.restore();
+  }
+});
+
+test('runs requests the latest page or an older page before an id', async () => {
+  const mock = withFetch(() => jsonResponse({ runs: [{ id: 8 }, { id: 9 }], has_more: true }));
+  try {
+    const latest = await mybotsApi.runs(7);
+    assert.deepEqual(latest.runs.map((run) => run.id), [8, 9]);
+    assert.equal(latest.has_more, true);
+    assert.equal(mock.calls[0].url, '/api/mybots/7/runs');
+
+    const page = await mybotsApi.runs(7, { limit: 30, beforeId: 8 });
+    assert.equal(mock.calls[1].url, '/api/mybots/7/runs?limit=30&before_id=8');
+    assert.equal(String(mock.calls[1].options.method || 'GET').toUpperCase(), 'GET');
+  } finally {
+    mock.restore();
+  }
+});
+
+test('changing the auth token drops the in-memory run tail', () => {
+  const key = 'mybot_token';
+  const store = new Map();
+  const previous = globalThis.localStorage;
+  globalThis.localStorage = {
+    getItem(name) { return store.has(name) ? store.get(name) : null; },
+    setItem(name, value) { store.set(name, String(value)); },
+    removeItem(name) { store.delete(name); },
+  };
+  clearRunTails();
+  try {
+    writeRunTail(3, { runs: [{ id: 1, answer: 'a' }], hasMore: true, fetchedAt: 1 });
+    setToken('user-a');
+    assert.equal(readRunTail(3), null);
+    assert.equal(localStorage.getItem(key), 'user-a');
+
+    writeRunTail(3, { runs: [{ id: 2 }], hasMore: false, fetchedAt: 2 });
+    setToken('user-a');
+    assert.equal(readRunTail(3).runs[0].id, 2);
+
+    setToken('');
+    assert.equal(readRunTail(3), null);
+    assert.equal(localStorage.getItem(key), null);
+  } finally {
+    if (previous) globalThis.localStorage = previous;
+    else delete globalThis.localStorage;
+    clearRunTails();
   }
 });
 

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -23,6 +23,16 @@ import PeerThread from '../components/PeerThread.jsx';
 import { compactIcon, inkOnColor, resolveIcon } from '../lib/botIcon.js';
 import { composerCanSend, composerPlaceholder, composerSendText } from '../lib/composer.js';
 import { shouldPinThreadEnd } from '../lib/threadLayout.js';
+import {
+  beginTailFetch,
+  isCurrentTailFetch,
+  readRunTail,
+  reduceRunHistory,
+  scrollAnchorAfterPrepend,
+  shouldRequestOlderPage,
+  TAIL_LIMIT,
+  writeRunTail,
+} from '../lib/runHistory.js';
 import {
   activeFollowUp,
   applyPendingChoice,
@@ -339,13 +349,28 @@ export default function Chat() {
   const streamEndRef = useRef(null);
   const composerRef = useRef(null);
   const stickRef = useRef(true);
+  const instantPinRef = useRef(true);
+  const loadingOlderRef = useRef(false);
+  const olderLoadedRef = useRef(false);
+  const lastScrollTopRef = useRef(0);
+  const pendingAnchorRef = useRef(null);
+  const historyGenRef = useRef(0);
+  const runsRef = useRef([]);
   const expertHandoffRef = useRef(false);
   const fromEmptyRef = useRef('');
   const [fromEmpty, setFromEmpty] = useState(false);
   const [openedOnHistory, setOpenedOnHistory] = useState(false);
   const [overflowPin, setOverflowPin] = useState(false);
+  const [historySettled, setHistorySettled] = useState(false);
   const [bots, setBots] = useState([]);
-  const [runs, setRuns] = useState([]);
+  const [history, dispatchHistory] = useReducer(reduceRunHistory, {
+    runs: [],
+    hasMore: false,
+    botId: null,
+  });
+  const runs = history.runs;
+  const hasMore = history.hasMore;
+  runsRef.current = runs;
   const [draft, setDraft] = useState('');
   const [error, setError] = useState('');
   const [manager, setManager] = useState(false);
@@ -370,9 +395,21 @@ export default function Chat() {
   }, []);
 
   const loadRuns = useCallback(async (botId) => {
-    const data = await mybotsApi.runs(botId);
-    const next = data.runs || [];
-    setRuns(next);
+    const fetchGen = beginTailFetch(botId);
+    const viewGen = historyGenRef.current;
+    const data = await mybotsApi.runs(botId, { limit: TAIL_LIMIT });
+    const next = Array.isArray(data?.runs) ? data.runs : [];
+    const more = Boolean(data?.has_more);
+    if (!isCurrentTailFetch(botId, fetchGen)) return next;
+    writeRunTail(botId, { runs: next, hasMore: more });
+    if (viewGen !== historyGenRef.current) return next;
+    dispatchHistory({
+      type: 'latest',
+      botId,
+      runs: next,
+      hasMore: more,
+      preserveOlder: olderLoadedRef.current || loadingOlderRef.current,
+    });
     return next;
   }, []);
 
@@ -392,27 +429,51 @@ export default function Chat() {
     };
   }, [id, loadBots, navigate]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!id) return undefined;
-    let cancelled = false;
+    // 先铺这个 bot 的尾页缓存，网络回来后再换成最新一页。
+    historyGenRef.current += 1;
     fromEmptyRef.current = '';
+    stickRef.current = true;
+    instantPinRef.current = true;
+    loadingOlderRef.current = false;
+    olderLoadedRef.current = false;
+    lastScrollTopRef.current = 0;
+    pendingAnchorRef.current = null;
+    const cached = readRunTail(id);
+    dispatchHistory({
+      type: 'reset',
+      botId: id,
+      runs: cached?.runs || [],
+      hasMore: Boolean(cached?.hasMore),
+    });
     setFromEmpty(false);
-    setOpenedOnHistory(false);
     setOverflowPin(false);
-    setRuns([]);
+    setOpenedOnHistory(Boolean(cached?.runs?.length));
+    setHistorySettled(Boolean(cached));
     setLive(null);
     setHiddenAsks({});
     setProposalState({});
     setPendingText('');
     setDrawerOpen(false);
     setReader(null);
+    return undefined;
+  }, [id]);
+
+  useEffect(() => {
+    if (!id) return undefined;
+    let cancelled = false;
+    const gen = historyGenRef.current;
     loadRuns(id).then((next) => {
-      if (cancelled || !Array.isArray(next) || !next.length) return;
+      if (cancelled || gen !== historyGenRef.current) return;
+      if (!Array.isArray(next) || !next.length) return;
       const sent = String(fromEmptyRef.current || '');
       const preexisting = next.some((run) => String(run.user_message || '') !== sent);
       if (!sent || preexisting) setOpenedOnHistory(true);
     }).catch((err) => {
-      if (!cancelled) setError(err.message || '加载失败');
+      if (!cancelled && gen === historyGenRef.current) setError(err.message || '加载失败');
+    }).finally(() => {
+      if (!cancelled && gen === historyGenRef.current) setHistorySettled(true);
     });
     return () => {
       cancelled = true;
@@ -580,10 +641,37 @@ export default function Chat() {
     if (node.scrollHeight - node.clientHeight > 1) setOverflowPin(true);
   }, [fromEmpty, overflowPin, displayItems.length, live?.answer, pendingText, id]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    const anchor = pendingAnchorRef.current;
+    const node = streamRef.current;
+    if (!anchor || !node || anchor.gen !== historyGenRef.current) return;
+    pendingAnchorRef.current = null;
+    const top = scrollAnchorAfterPrepend({
+      scrollHeight: node.scrollHeight,
+      previousHeight: anchor.height,
+      previousTop: anchor.top,
+    });
+    node.scrollTop = top;
+    lastScrollTopRef.current = top;
+  }, [runs]);
+
+  useLayoutEffect(() => {
+    if (String(history.botId || '') !== String(id || '')) return;
     if (!stickRef.current || !pinThreadEnd) return;
-    streamEndRef.current?.scrollIntoView({ behavior: displayItems.length > 2 ? 'smooth' : 'auto' });
-  }, [displayItems.length, live?.answer, live?.steps?.length, pendingText, running, sending, pinThreadEnd]);
+    const behavior = instantPinRef.current || displayItems.length <= 2 ? 'auto' : 'smooth';
+    instantPinRef.current = false;
+    streamEndRef.current?.scrollIntoView({ behavior });
+  }, [
+    displayItems.length,
+    live?.answer,
+    live?.steps?.length,
+    pendingText,
+    running,
+    sending,
+    pinThreadEnd,
+    history.botId,
+    id,
+  ]);
 
   useEffect(() => {
     if (!reader && !peer) return undefined;
@@ -596,9 +684,54 @@ export default function Chat() {
     return () => window.removeEventListener('keydown', onKey);
   }, [reader, peer]);
 
+  async function loadOlder(node) {
+    if (!id || loadingOlderRef.current || !hasMore) return;
+    const oldest = runsRef.current[0]?.id;
+    if (oldest == null) return;
+    const gen = historyGenRef.current;
+    const snapshot = {
+      height: node.scrollHeight,
+      top: node.scrollTop,
+      gen,
+    };
+    loadingOlderRef.current = true;
+    try {
+      const data = await mybotsApi.runs(id, { limit: TAIL_LIMIT, beforeId: oldest });
+      if (gen !== historyGenRef.current) return;
+      const older = Array.isArray(data?.runs) ? data.runs : [];
+      if (older.length) {
+        olderLoadedRef.current = true;
+        pendingAnchorRef.current = snapshot;
+      }
+      dispatchHistory({
+        type: 'older',
+        botId: id,
+        runs: older,
+        hasMore: Boolean(data?.has_more),
+      });
+    } catch (err) {
+      if (gen !== historyGenRef.current) return;
+      pendingAnchorRef.current = null;
+      setError(err.message || '加载失败');
+    } finally {
+      if (gen === historyGenRef.current) loadingOlderRef.current = false;
+    }
+  }
+
   function onStreamScroll(event) {
     const node = event.currentTarget;
-    stickRef.current = node.scrollHeight - node.scrollTop - node.clientHeight < 96;
+    const top = node.scrollTop;
+    const previous = lastScrollTopRef.current;
+    lastScrollTopRef.current = top;
+    stickRef.current = node.scrollHeight - top - node.clientHeight < 96;
+    if (shouldRequestOlderPage({
+      scrollTop: top,
+      previousTop: previous,
+      hasMore,
+      loading: loadingOlderRef.current,
+    })) {
+      loadOlder(node);
+    }
   }
 
   async function decideProposal(item, action) {
@@ -761,7 +894,7 @@ export default function Chat() {
             hidden={Boolean(peer)}
           >
             <div className="stream-spacer" aria-hidden="true" />
-            {bot && displayItems.length === 0 ? (
+            {bot && historySettled && displayItems.length === 0 ? (
               <div className="empty-chat">
                 <FaceOrLetter bot={bot} size="lg" busy={working} />
                 <h2>{bot.name}</h2>

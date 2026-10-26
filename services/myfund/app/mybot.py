@@ -64,6 +64,8 @@ router = APIRouter(prefix="/api/mybots", tags=["mybot"])
 
 _ANSWER_LIMIT = 200_000
 _ERROR_LIMIT = 800
+_RUN_PAGE_DEFAULT = 30
+_RUN_PAGE_MAX = 100
 _CALL_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _ICON_SHAPES = frozenset({
     "square",
@@ -433,15 +435,49 @@ def _tasks_by_id(conn, user_id: int, ids: list[int]) -> dict[int, dict]:
     return {int(row["id"]): _row_to_dict(row) for row in rows}
 
 
+def _clamp_run_limit(limit: int) -> int:
+    try:
+        value = int(limit)
+    except (TypeError, ValueError):
+        return _RUN_PAGE_DEFAULT
+    if value < 1:
+        return 1
+    if value > _RUN_PAGE_MAX:
+        return _RUN_PAGE_MAX
+    return value
+
+
+def _select_run_page(conn, bot_id: int, user_id: int, limit: int, before_id: int | None):
+    """一页 run：倒序 LIMIT 走 idx_mybot_run_bot，多取 1 行判断更早历史，再反转成升序。"""
+
+    page_size = _clamp_run_limit(limit)
+    clauses = ["bot_id = ?", "user_id = ?"]
+    params: list = [int(bot_id), int(user_id)]
+    if before_id is not None:
+        clauses.append("id < ?")
+        params.append(int(before_id))
+    params.append(page_size + 1)
+    rows = conn.execute(
+        "SELECT * FROM mybot_run WHERE "
+        + " AND ".join(clauses)
+        + " ORDER BY id DESC LIMIT ?",
+        tuple(params),
+    ).fetchall()
+    has_more = len(rows) > page_size
+    return list(reversed(rows[:page_size])), has_more
+
+
 @router.get("/{bot_id}/runs")
-def list_runs(bot_id: int, user: dict = Depends(get_current_user)):
+def list_runs(
+    bot_id: int,
+    limit: int = _RUN_PAGE_DEFAULT,
+    before_id: int | None = None,
+    user: dict = Depends(get_current_user),
+):
     uid = _user_id(user)
     with get_conn() as conn:
         _own_bot(conn, uid, bot_id)
-        rows = conn.execute(
-            "SELECT * FROM mybot_run WHERE bot_id = ? AND user_id = ? ORDER BY id",
-            (int(bot_id), uid),
-        ).fetchall()
+        rows, has_more = _select_run_page(conn, bot_id, uid, limit, before_id)
     bound: list[tuple] = []
     pending_ids: list[int] = []
     for row in rows:
@@ -475,7 +511,8 @@ def list_runs(bot_id: int, user: dict = Depends(get_current_user)):
                 execution="expert" if int(row["id"]) in expert_ids else "local",
             )
             for row, proposal_id in bound
-        ]
+        ],
+        "has_more": has_more,
     }
 
 
