@@ -107,6 +107,13 @@ test('chat uses an icon rail, floating glass chip/composer and enter-to-send', (
   assert.match(css, /\.identity-chip[\s\S]*backdrop-filter/);
   assert.match(css, /\.composer[\s\S]*backdrop-filter/);
   assert.match(css, /\.bot-rail\s*\{/);
+  assert.match(css, /\.rail-icon,\s*\.rail-btn\s*\{[^}]*width:\s*48px/s);
+  assert.match(css, /\.bot-face-md\s*\{[^}]*width:\s*32px/s);
+  assert.match(css, /\.bot-face-md\s*\{[^}]*height:\s*32px/s);
+  assert.match(css, /\.bot-face-md\[data-shape="capsule"\]\s*\{[^}]*width:\s*28px/s);
+  assert.match(css, /\.bot-face-md\[data-shape="capsule"\]\s*\{[^}]*height:\s*18px/s);
+  assert.match(css, /\.bot-face-lg\s*\{[^}]*width:\s*64px/s);
+  assert.match(css, /\.bot-face-sm\s*\{[^}]*width:\s*28px/s);
   assert.match(css, /\.bot-intro\s*\{/);
   assert.match(css, /@keyframes face-busy/);
   assert.match(css, /@keyframes face-eye/);
@@ -118,6 +125,10 @@ test('chat uses an icon rail, floating glass chip/composer and enter-to-send', (
   assert.match(css, /data-shape="circle"/);
   assert.match(css, /data-shape="capsule"/);
   assert.match(css, /clip-path:\s*polygon/);
+  assert.doesNotMatch(css, /polygon\(50% 0%, 100% 50%, 50% 100%, 0% 50%\)/);
+  assert.doesNotMatch(css, /polygon\(25% 0%, 75% 0%, 100% 50%, 75% 100%, 25% 100%, 0% 50%\)/);
+  assert.match(css, /data-shape="diamond"[\s\S]*?50\.00% 6\.63%/);
+  assert.match(css, /data-shape="hexagon"[\s\S]*?98\.11% 50\.00%/);
   const busyStart = css.indexOf('@keyframes face-busy');
   const busyEnd = css.indexOf('@keyframes', busyStart + 12);
   const busyFrames = css.slice(busyStart, busyEnd);
@@ -133,13 +144,25 @@ test('chat uses an icon rail, floating glass chip/composer and enter-to-send', (
   assert.match(eyeFrames, /scaleY\(0\.12\)/);
   assert.equal(eyeFrames.includes('rotate'), false);
   assert.equal(css.includes('.eye.right'), false);
-  assert.match(css, /\.bot-face\.anim \.eye\s*\{[^}]*animation:\s*face-eye/);
+  assert.match(css, /\.bot-face\.busy \.eye\s*\{[^}]*animation:\s*face-eye/);
+  assert.doesNotMatch(css, /\.bot-face\.anim \.eye\s*\{[^}]*animation:\s*face-eye/);
   assert.match(css, /\.bot-face\.busy\s*\{[^}]*animation:\s*face-busy/);
-  assert.match(css, /prefers-reduced-motion: reduce[\s\S]*\.bot-face\.anim[\s\S]*animation:\s*none/);
+  assert.match(css, /prefers-reduced-motion: reduce[\s\S]*\.bot-face\.busy \.eye[\s\S]*animation:\s*none/);
   assert.match(css, /prefers-reduced-motion: reduce[\s\S]*\.bot-face\.busy[\s\S]*animation:\s*none/);
   assert.match(css, /\.identity-chip\s*\{[^}]*left:\s*50%/);
   assert.match(css, /\.identity-chip\s*\{[^}]*translateX\(-50%\)/);
   assert.doesNotMatch(css, /50%\s*\+\s*16px/);
+  assert.match(css, /\.chat-main\s*\{[^}]*background:\s*#fff/s);
+  assert.match(css, /\.bot-rail\s*\{[^}]*background:\s*#f3f4f6/s);
+  assert.match(css, /\.bubble\.user\s*\{[^}]*background:\s*var\(--user\)/s);
+  assert.match(css, /\.bubble\.user\s*\{[^}]*color:\s*var\(--user-ink,\s*#fff\)/s);
+  assert.match(css, /\.bubble\.bot\s*\{[^}]*background:\s*var\(--surface\)/s);
+  assert.match(css, /\.bubble\.bot\s*\{[^}]*border:\s*1px solid var\(--line\)/s);
+  assert.match(css, /\.page-card-toc\s*\{[^}]*background:\s*#fff/s);
+  assert.match(css, /\.page-card-foot\s*\{[^}]*background:\s*#fff/s);
+  assert.match(chat, /inkOnColor\(faceColor\)/);
+  assert.match(chat, /'--user': faceColor/);
+  assert.match(chat, /resolveIcon\(bot\)\.color/);
 });
 
 test('rail hover intro and create/edit icon picker stay in the product', () => {
@@ -175,6 +198,7 @@ test('send has an accessible label and ask stays visible after it is answered', 
   assert.match(chat, /answered=\{Boolean\(item\.askAnswered\)\}/);
   assert.match(chat, /ask-choice\$\{picked/);
   assert.match(css, /\.ask-choice\s*\{[^}]*min-height:\s*44px/s);
+  assert.match(css, /\.ask-choice\s*\{[^}]*background:\s*#fff/s);
   assert.match(css, /\.ask-letter\s*\{[^}]*background:\s*var\(--accent\)/s);
   assert.match(css, /\.primary\s*\{[^}]*background:\s*var\(--accent\)/s);
   assert.match(css, /\.send\.on\s*\{[^}]*background:\s*var\(--accent\)/s);

@@ -6,7 +6,7 @@ import { automationsApi, mybotsApi, setToken } from '../api.js';
 import BotFace from '../components/BotFace.jsx';
 import BotRail from '../components/BotRail.jsx';
 import IconPicker from '../components/IconPicker.jsx';
-import { compactIcon, resolveIcon } from '../lib/botIcon.js';
+import { compactIcon, inkOnColor, resolveIcon } from '../lib/botIcon.js';
 import {
   applyPendingChoice,
   buildingProposalIds,
@@ -356,6 +356,10 @@ export default function Chat() {
   }, [id, loadRuns]);
 
   const bot = bots.find((item) => String(item.id) === String(id));
+  const faceColor = bot ? resolveIcon(bot).color : '';
+  const shellStyle = faceColor
+    ? { '--user': faceColor, '--user-ink': inkOnColor(faceColor) }
+    : undefined;
 
   useEffect(() => {
     if (!manager || !bot) return;
@@ -547,7 +551,7 @@ export default function Chat() {
   }
 
   return (
-    <div className="app-shell chat-shell">
+    <div className="app-shell chat-shell" style={shellStyle}>
       <div className="chat-body">
         <BotRail
           bots={bots}

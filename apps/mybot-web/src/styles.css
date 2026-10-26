@@ -144,6 +144,7 @@ button { -webkit-tap-highlight-color: transparent; }
   min-width: 0;
   min-height: 0;
   position: relative;
+  background: #fff;
 }
 
 .bot-rail {
@@ -152,7 +153,7 @@ button { -webkit-tap-highlight-color: transparent; }
   display: flex;
   flex-direction: column;
   align-items: center;
-  background: #f7f8fa;
+  background: #f3f4f6;
   border-right: 1px solid var(--line);
   padding: 14px 0 12px;
   z-index: 6;
@@ -340,23 +341,25 @@ button { -webkit-tap-highlight-color: transparent; }
 }
 
 .bot-face-sm { width: 28px; height: 28px; }
-.bot-face-md { width: 40px; height: 40px; }
+/* Rail plate is 48px. md stays inside it with padding on every side. */
+.bot-face-md { width: 32px; height: 32px; }
 .bot-face-lg { width: 64px; height: 64px; }
 
 .bot-face[data-shape="square"] { border-radius: 16%; }
 .bot-face[data-shape="circle"] { border-radius: 50%; }
+/* Tips use the same 16% radius as the square, sampled so the arc stays round at sm/md/lg. */
 .bot-face[data-shape="diamond"] {
   border-radius: 0;
-  clip-path: polygon(50% 0%, 100% 50%, 50% 100%, 0% 50%);
+  clip-path: polygon(38.69% 11.31%, 40.26% 9.93%, 42.00% 8.77%, 43.88% 7.85%, 45.86% 7.17%, 47.91% 6.76%, 50.00% 6.63%, 52.09% 6.76%, 54.14% 7.17%, 56.12% 7.85%, 58.00% 8.77%, 59.74% 9.93%, 61.31% 11.31%, 88.69% 38.69%, 90.07% 40.26%, 91.23% 42.00%, 92.15% 43.88%, 92.83% 45.86%, 93.24% 47.91%, 93.37% 50.00%, 93.24% 52.09%, 92.83% 54.14%, 92.15% 56.12%, 91.23% 58.00%, 90.07% 59.74%, 88.69% 61.31%, 61.31% 88.69%, 59.74% 90.07%, 58.00% 91.23%, 56.12% 92.15%, 54.14% 92.83%, 52.09% 93.24%, 50.00% 93.37%, 47.91% 93.24%, 45.86% 92.83%, 43.88% 92.15%, 42.00% 91.23%, 40.26% 90.07%, 38.69% 88.69%, 11.31% 61.31%, 9.93% 59.74%, 8.77% 58.00%, 7.85% 56.12%, 7.17% 54.14%, 6.76% 52.09%, 6.63% 50.00%, 6.76% 47.91%, 7.17% 45.86%, 7.85% 43.88%, 8.77% 42.00%, 9.93% 40.26%, 11.31% 38.69%);
 }
 .bot-face[data-shape="hexagon"] {
   border-radius: 0;
-  clip-path: polygon(25% 0%, 75% 0%, 100% 50%, 75% 100%, 25% 100%, 0% 50%);
+  clip-path: polygon(20.58% 8.84%, 21.46% 7.31%, 22.50% 5.88%, 23.69% 4.57%, 25.02% 3.40%, 26.48% 2.39%, 28.03% 1.54%, 29.67% 0.87%, 31.37% 0.39%, 33.12% 0.10%, 34.89% 0.00%, 65.11% 0.00%, 66.88% 0.10%, 68.63% 0.39%, 70.33% 0.87%, 71.97% 1.54%, 73.52% 2.39%, 74.98% 3.40%, 76.31% 4.57%, 77.50% 5.88%, 78.54% 7.31%, 79.42% 8.84%, 96.42% 42.84%, 97.02% 44.20%, 97.50% 45.61%, 97.84% 47.05%, 98.04% 48.52%, 98.11% 50.00%, 98.04% 51.48%, 97.84% 52.95%, 97.50% 54.39%, 97.02% 55.80%, 96.42% 57.16%, 79.42% 91.16%, 78.54% 92.69%, 77.50% 94.12%, 76.31% 95.43%, 74.98% 96.60%, 73.52% 97.61%, 71.97% 98.46%, 70.33% 99.13%, 68.63% 99.61%, 66.88% 99.90%, 65.11% 100.00%, 34.89% 100.00%, 33.12% 99.90%, 31.37% 99.61%, 29.67% 99.13%, 28.03% 98.46%, 26.48% 97.61%, 25.02% 96.60%, 23.69% 95.43%, 22.50% 94.12%, 21.46% 92.69%, 20.58% 91.16%, 3.58% 57.16%, 2.98% 55.80%, 2.50% 54.39%, 2.16% 52.95%, 1.96% 51.48%, 1.89% 50.00%, 1.96% 48.52%, 2.16% 47.05%, 2.50% 45.61%, 2.98% 44.20%, 3.58% 42.84%);
 }
 .bot-face[data-shape="capsule"] { border-radius: 999px; }
 
 .bot-face-sm[data-shape="capsule"] { width: 38px; height: 22px; }
-.bot-face-md[data-shape="capsule"] { width: 54px; height: 32px; }
+.bot-face-md[data-shape="capsule"] { width: 28px; height: 18px; }
 .bot-face-lg[data-shape="capsule"] { width: 88px; height: 50px; }
 
 .rail-icon.on .bot-face[data-shape="diamond"],
@@ -375,8 +378,8 @@ button { -webkit-tap-highlight-color: transparent; }
   transform-origin: 50% 50%;
 }
 
-/* Eyes share one track. Idle body is still; busy is translate/rotate only. */
-.bot-face.anim .eye {
+/* Eyes share one track and move only while busy. Idle body and eyes stay still. */
+.bot-face.busy .eye {
   animation: face-eye 4s ease-in-out infinite;
   animation-delay: var(--face-delay);
 }
@@ -416,7 +419,7 @@ button { -webkit-tap-highlight-color: transparent; }
 @media (prefers-reduced-motion: reduce) {
   .bot-face.anim,
   .bot-face.busy,
-  .bot-face.anim .eye {
+  .bot-face.busy .eye {
     animation: none;
   }
 }
@@ -485,7 +488,7 @@ button { -webkit-tap-highlight-color: transparent; }
 .bubble.user {
   align-self: flex-end;
   background: var(--user);
-  color: #fff;
+  color: var(--user-ink, #fff);
   border-radius: 18px 18px 6px 18px;
   white-space: pre-wrap;
 }
@@ -494,6 +497,7 @@ button { -webkit-tap-highlight-color: transparent; }
   max-width: 100%;
   background: var(--surface);
   color: var(--ink);
+  border: 1px solid var(--line);
   border-radius: 18px 18px 18px 6px;
   white-space: normal;
   box-shadow: 0 1px 2px rgba(17, 20, 24, 0.04);
@@ -596,7 +600,7 @@ button { -webkit-tap-highlight-color: transparent; }
   min-height: 44px;
   border: 1px solid var(--line);
   border-radius: 12px;
-  background: var(--bg);
+  background: #fff;
   padding: 10px 12px;
   text-align: left;
   cursor: pointer;
@@ -643,7 +647,7 @@ button { -webkit-tap-highlight-color: transparent; }
   gap: 0;
   text-align: left;
   background: var(--surface);
-  border: 0;
+  border: 1px solid var(--line);
   border-radius: 22px;
   padding: 18px 16px 12px;
   box-shadow: 0 1px 2px rgba(17, 20, 24, 0.04);
@@ -669,7 +673,8 @@ button { -webkit-tap-highlight-color: transparent; }
 }
 
 .page-card-toc {
-  background: #f6f7f8;
+  background: #fff;
+  border: 1px solid var(--line);
   border-radius: 16px;
   padding: 12px 14px 10px;
   margin-bottom: 12px;
@@ -698,7 +703,8 @@ button { -webkit-tap-highlight-color: transparent; }
   display: flex;
   align-items: center;
   gap: 10px;
-  background: #f6f7f8;
+  background: #fff;
+  border: 1px solid var(--line);
   border-radius: 16px;
   padding: 10px 12px;
 }
@@ -708,6 +714,7 @@ button { -webkit-tap-highlight-color: transparent; }
   height: 36px;
   border-radius: 10px;
   background: #fff;
+  border: 1px solid var(--line);
   color: #667085;
   display: grid;
   place-items: center;

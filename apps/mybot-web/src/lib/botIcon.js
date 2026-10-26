@@ -36,7 +36,6 @@ export const ICON_COLORS = [
   '#3B82F6',
   '#0EA5E9',
   '#14B8A6',
-  '#22C55E',
   '#EAB308',
   '#111418',
 ];
@@ -104,6 +103,25 @@ export function botBlurb(bot) {
   if (text) return text.length > 120 ? `${text.slice(0, 119)}…` : text;
   const name = String(bot?.name || '').trim();
   return name ? `和${name}聊一聊` : '发一条消息，开始对话';
+}
+
+function srgbChannel(value) {
+  const channel = value / 255;
+  return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+}
+
+/** Pick white or near-black text so a user bubble stays readable on `--face`. */
+export function inkOnColor(color) {
+  const hex = String(color || '').trim();
+  if (!COLOR_RE.test(hex)) return '#FFFFFF';
+  const r = Number.parseInt(hex.slice(1, 3), 16);
+  const g = Number.parseInt(hex.slice(3, 5), 16);
+  const b = Number.parseInt(hex.slice(5, 7), 16);
+  const lum = 0.2126 * srgbChannel(r) + 0.7152 * srgbChannel(g) + 0.0722 * srgbChannel(b);
+  const contrastWhite = 1.05 / (lum + 0.05);
+  // Saturated avatar colors keep light text once white clears the UI floor.
+  // Lighter faces (yellow, white, bright teal) fall through to near-black.
+  return contrastWhite >= 3 ? '#FFFFFF' : '#111418';
 }
 
 export function animationOffset(bot) {

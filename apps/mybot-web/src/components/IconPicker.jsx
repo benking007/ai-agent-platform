@@ -11,7 +11,7 @@ export default function IconPicker({ value, name, onChange }) {
   return (
     <div className="icon-picker">
       <div className="icon-picker-preview">
-        <BotFace icon={icon} name={name} size="lg" />
+        <BotFace icon={icon} name={name} size="lg" animated={false} />
         <span>色块 + 眼睛，可先选一个</span>
       </div>
       <div className="icon-picker-row" role="radiogroup" aria-label="头像形状">
