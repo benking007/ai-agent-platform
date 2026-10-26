@@ -1392,6 +1392,32 @@ class TestAgentRuntimeLoop(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(encoded)
         self.assertEqual(encoded["type"], "image_url")
 
+    async def test_skip_todo_plan_does_not_call_the_invest_planner(self):
+        called = {"n": 0}
+
+        async def planned(*_args, **_kwargs):
+            called["n"] += 1
+            raise AssertionError("planner must not run")
+
+        async def fake_chat(_backend_key, _messages, **_kwargs):
+            return _answer_resp("估值中性，风险是需求，下一步可以问分红。")
+
+        with (
+            patch("app.agent_runtime.plan_todo_items", new=planned),
+            patch("app.agent_runtime.chat_completion", side_effect=fake_chat),
+        ):
+            result = await run_agent(
+                "flash",
+                "解读这段已有材料",
+                role="invest",
+                tools_allowlist=[],
+                max_iter=1,
+                context={"_skip_todo_plan": True, "_accept_short_final": True},
+            )
+        self.assertEqual(called["n"], 0)
+        self.assertIn("估值中性", result.answer)
+        self.assertFalse(result.error)
+
 
 class TestAgentEventShape(unittest.TestCase):
     def test_as_dict_includes_timestamp_and_optional_duration(self):

@@ -86,69 +86,65 @@ export function PeerThreadSheet({
 }) {
   const agent = thread?.agent || {};
   const agentName = agent.name || '助手';
-  const botName = bot?.name || '';
+  const botName = bot?.name || 'Bot';
+  const title = `${botName} ↔ ${agentName}`;
   const messages = Array.isArray(thread?.messages) ? thread.messages : [];
   return (
-    <div
-      className="peer-shade"
-      role="dialog"
-      aria-modal="true"
-      aria-label={`与${agentName}的对话`}
-      onClick={onClose}
-    >
-      <div className="peer-sheet" onClick={(event) => event.stopPropagation()}>
-        <header className="peer-top">
-          <button type="button" className="icon-btn" aria-label="关闭对话" onClick={onClose}>
-            ×
-          </button>
-          <div className="peer-heading">
-            <strong>{agentName}</strong>
-            <span>{botName ? `${botName} 与 ${agentName}` : '对话'} · 只读</span>
-          </div>
-        </header>
-        <div className="peer-stream">
-          {loading ? <p className="peer-status">正在打开对话</p> : null}
-          {error ? <p className="error">{error}</p> : null}
-          {!loading && !error && messages.length === 0 ? (
-            <p className="peer-status">这条投递还没有可显示的往来</p>
-          ) : null}
-          {messages.map((message) => {
-            if (message.kind === 'failed') {
-              return (
-                <p key={message.id} className="peer-failed" role="status" data-kind="failed">
-                  {message.text}
-                </p>
-              );
-            }
-            const fromAgent = message.role === 'agent';
-            const label = peerThreadLabel(message);
-            return (
-              <article
-                key={message.id}
-                className={`peer-turn ${fromAgent ? 'agent' : 'bot'}`}
-                data-kind={message.kind}
-              >
-                <div className="peer-meta">
-                  {fromAgent ? (
-                    <AgentMark icon={agent.icon} name={agentName} />
-                  ) : (
-                    <BotFace bot={bot} name={botName} size="sm" animated={false} />
-                  )}
-                  <span>{label || (fromAgent ? agentName : botName)}</span>
-                </div>
-                {message.reader ? (
-                  <ReportLink reader={message.reader} onOpen={onOpenReader} />
-                ) : (
-                  <PeerBubble text={message.text} />
-                )}
-              </article>
-            );
-          })}
+    <section className="peer-pane" aria-label={title}>
+      <header className="peer-top">
+        <div className="peer-title">
+          <strong>{botName}</strong>
+          <span className="peer-swap" aria-hidden="true">↔</span>
+          <strong>{agentName}</strong>
         </div>
-        {/* continuable 预留：本轮不放 composer，不能在对话流里继续追问同一 ExpertCall。 */}
-        <p className="peer-readonly">本页只读</p>
+      </header>
+      <div className="peer-stream">
+        {loading ? <p className="peer-status">正在打开对话</p> : null}
+        {error ? <p className="error">{error}</p> : null}
+        {!loading && !error && messages.length === 0 ? (
+          <p className="peer-status">这条投递还没有可显示的往来</p>
+        ) : null}
+        {messages.map((message) => {
+          if (message.kind === 'failed') {
+            return (
+              <p key={message.id} className="peer-failed" role="status" data-kind="failed">
+                {message.text}
+              </p>
+            );
+          }
+          const fromAgent = message.role === 'agent';
+          const label = peerThreadLabel(message);
+          return (
+            <article
+              key={message.id}
+              className={`peer-turn ${fromAgent ? 'agent' : 'bot'}`}
+              data-kind={message.kind}
+            >
+              <div className="peer-meta">
+                {fromAgent ? (
+                  <AgentMark icon={agent.icon} name={agentName} />
+                ) : (
+                  <BotFace bot={bot} name={botName} size="sm" animated={false} />
+                )}
+                <span>{label || (fromAgent ? agentName : botName)}</span>
+              </div>
+              {message.reader ? (
+                <ReportLink reader={message.reader} onOpen={onOpenReader} />
+              ) : (
+                <PeerBubble text={message.text} />
+              )}
+            </article>
+          );
+        })}
       </div>
-    </div>
+      {/* continuable 预留：本轮不放 composer，不能在对话流里继续追问同一 ExpertCall。 */}
+      <footer className="peer-foot">
+        <p className="peer-readonly">只读</p>
+        <button type="button" className="peer-close" aria-label="关闭聊天" onClick={onClose}>
+          关闭聊天
+        </button>
+      </footer>
+    </section>
   );
 }
 

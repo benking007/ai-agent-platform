@@ -8,6 +8,8 @@
 - ``dispatch``：短进度，任务已经交给代理人。
 - ``complete``：没有回包正文时仍是短进度。有回包时这一条改成 bot 对回包的解读
   （``kind=readout``），替代「已经完成」短句，避免和研报卡再叠一条完成态。
+  解读走 ``role=summarize``（无工具、不跑 invest 的 todo 规划），材料带标题和
+  结论/风险等关键段。只有超时或空回答才降级成短失败句，不当成产品解读。
 """
 from __future__ import annotations
 
@@ -15,6 +17,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 from dataclasses import dataclass
 from typing import Any
 
@@ -30,10 +33,17 @@ PHASE_COMPLETE = "complete"
 PHASES = (PHASE_DISPATCH, PHASE_COMPLETE)
 KIND_READOUT = "readout"
 DEFAULT_ACK_TIMEOUT_SEC = 2.5
-READOUT_TIMEOUT_SEC = 8.0
+# 旧值 8s 包不住一次写解读的模型调用（invest 路径还要先跑 todo 规划）。
+# 现走 summarize，单次写完；20s 是硬失败上限，不是产品文案的开关。
+READOUT_TIMEOUT_SEC = 20.0
+_READOUT_MAX_TOKENS = 1024
 _NOTE_MAX_CHARS = 240
 _READOUT_MAX_CHARS = 900
-_READOUT_SOURCE_CHARS = 3_500
+_READOUT_SOURCE_CHARS = 4_800
+_READOUT_SECTION_CHARS = 900
+_SECTION_HINTS = ("结论", "摘要", "风险", "估值", "建议", "总结", "要点", "展望", "判断")
+_CANNED_READOUT_MARKERS = ("没有把原文再贴一遍", "交来的材料了")
+_HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*$", re.M)
 _DEFAULT_SYSTEM_EXTRA = (
     "你是用户在 mybot 里创建的一个 bot，只服务当前这条对话。"
     "解释和盯盘，不替用户下单，不承诺收益。"
@@ -56,6 +66,12 @@ def progress_ack_enabled() -> bool:
     """``MYBOT_PROGRESS_ACK`` 默认开；``0/false/off`` 关闭。运行时读 env。"""
 
     return config._env_bool("MYBOT_PROGRESS_ACK", True)
+
+
+def readout_timeout_sec() -> float:
+    """解读写作用的墙钟。不是 ``MYBOT_*`` 开关，不改路由默认值。"""
+
+    return READOUT_TIMEOUT_SEC
 
 
 def progress_ack_timeout_sec() -> float:
@@ -130,12 +146,12 @@ def fallback_progress_note(
 
 
 def fallback_readout_note(*, agent_name: str = "", bot_name: str = "") -> ProgressNote:
-    """解读失败时的一句衔接，不当第二句「已经完成」，也不复述报告。"""
+    """硬失败时的短句。不当解读，也不再用「我看过材料了」冒充读过。"""
 
     agent = (agent_name or "").strip() or DEFAULT_AGENT_NAME
     text = (
-        f"我看过{agent}交来的材料了，没有把原文再贴一遍。"
-        "你要接着问判断、风险或下一步，直接说。"
+        f"{agent}的材料到了，但我没写成解读。"
+        "你可以直接看上面的研报，或接着问结论和风险。"
     )
     return ProgressNote(
         text=_clip_readout(text),
@@ -370,7 +386,7 @@ async def _compose_readout(
                 agent_answer=agent_answer,
                 system_extra=system_extra,
             ),
-            timeout=READOUT_TIMEOUT_SEC,
+            timeout=readout_timeout_sec(),
         )
     except Exception:  # noqa: BLE001 - 解读失败不得挡交付
         logger.warning(
@@ -407,30 +423,35 @@ async def _llm_compose_readout(
     extra = (persona or "").strip()
     compliance = (system_extra or "").strip() or _DEFAULT_SYSTEM_EXTRA
     agent = (agent_name or "").strip() or DEFAULT_AGENT_NAME
-    source = _clip_chars(agent_answer, _READOUT_SOURCE_CHARS)
+    material = readout_material(agent_answer)
     writer = (
-        f"你是用户的 Bot「{title}」，正在跟用户说话。"
-        f"代理人「{agent}」刚替你做完一项工作，回包在用户消息里。"
-        "请用你自己的话写一段总结解读，方便用户接着讨论："
-        "先说你怎么看这件事，再点出一个可以追问的点。"
-        "不要把回包原文再贴一遍，不要大段摘抄。"
+        f"你是用户的 Bot「{title}」，正在主会话里跟用户说话。"
+        f"代理人「{agent}」刚把材料交回来。用户消息里是给你读的摘录，不是要你转发的原文。"
+        "用你自己的话写一段解读，让用户不用翻完整篇也能接着聊。"
+        "必须写到这四样，放在一两段里，不要写成研报："
+        "你的结论；摘录里出现的关键数字或事实（没有就明说材料没给数字）；主要风险；"
+        "用户下一步可以追问的一个具体问题。"
+        "不要粘贴原文，不要大段摘抄，不要复述免责声明。"
+        "不要说「我看过交来的材料了，没有把原文再贴一遍」。"
         "不要只说已经完成、写完了、结果在下面。"
-        "不要编造回包里没有的数字，不要用简报标题，不要代码块。"
+        "不要编造摘录里没有的数字，不要用简报标题，不要代码块，不要用列表把原文重排一遍。"
+        "这条写作要求优先于简讯或推送模板：这是聊天，不是 IM 通知。"
         f"\n合规与身份：{compliance}"
     )
     if extra:
         writer = f"{writer}\n人设：{extra}"
-    parts = [f"请解读同事「{agent}」的回包，用你的话说给用户。"]
+    parts = [f"请解读同事「{agent}」交回的材料，用你的话说给用户。"]
     work = (exec_text or "").strip()
     raw = (user_text or "").strip()
     if work:
         parts.append(f"用户这次要办的事：\n{work[:400]}")
     if raw and raw != work:
         parts.append(f"用户原话：\n{raw[:400]}")
-    parts.append(f"同事回包：\n{source}")
+    parts.append(f"材料摘录：\n{material}")
     context: dict[str, object] = {
         "surface": "mybot_agent_readout",
         "_accept_short_final": True,
+        "_skip_todo_plan": True,
         "_agent_run": {"surface": "mybot_agent_readout"},
         "_input_gate_text": work or raw or agent,
     }
@@ -441,11 +462,12 @@ async def _llm_compose_readout(
     result = await run_agent(
         "auto",
         "\n\n".join(parts),
-        role="invest",
+        role="summarize",
         persona=extra or None,
         context=context,
         system_extra=writer,
         max_iter=1,
+        max_tokens=_READOUT_MAX_TOKENS,
         tools_allowlist=[],
     )
     answer = str(getattr(result, "answer", "") or "").strip()
@@ -582,8 +604,89 @@ def _clip_chars(text: str, limit: int) -> str:
     return body[: limit - 1].rstrip() + "…"
 
 
+def _plain_heading(text: str) -> str:
+    return re.sub(r"[*_`]+", "", str(text or "")).strip()
+
+
+def _first_plain_line(text: str) -> str:
+    for line in str(text or "").splitlines():
+        plain = re.sub(r"^#+\s*", "", line).strip()
+        plain = re.sub(r"[*_`>#]+", "", plain).strip()
+        if plain:
+            return plain[:80]
+    return "材料"
+
+
+def readout_material(agent_answer: str) -> str:
+    """给解读模型的摘录：标题、章节，以及结论/风险等关键段。
+
+    长报告的结论通常在文末。只截开头会让模型看不见数字和风险，
+    再把开篇原句写进气泡时还会被可用性检查丢掉。
+    """
+
+    body = str(agent_answer or "").strip()
+    if not body:
+        return ""
+    matches = list(_HEADING_RE.finditer(body))
+    if not matches:
+        title = _first_plain_line(body)
+        head = body[:1400]
+        tail = body[-1400:] if len(body) > 1800 else ""
+        chunks = [f"标题：{title}", "正文：", head]
+        if tail and tail not in head:
+            chunks.extend(["文末：", tail])
+        return _clip_chars("\n".join(chunks), _READOUT_SOURCE_CHARS)
+
+    sections: list[tuple[str, str]] = []
+    for index, match in enumerate(matches):
+        start = match.end()
+        end = matches[index + 1].start() if index + 1 < len(matches) else len(body)
+        name = _plain_heading(match.group(2)) or f"第{index + 1}节"
+        sections.append((name, body[start:end].strip()))
+    title = sections[0][0]
+    order: list[int] = []
+
+    def take(index: int) -> None:
+        if index not in order:
+            order.append(index)
+
+    for index, (name, _text) in enumerate(sections):
+        if any(hint in name for hint in _SECTION_HINTS):
+            take(index)
+    take(len(sections) - 1)
+    take(0)
+    lines = [
+        f"标题：{title}",
+        "章节：" + "；".join(name for name, _text in sections[:12]),
+    ]
+    for index in order:
+        name, text = sections[index]
+        # 开篇若不是结论/风险，只留导语，避免 3500 字前言把文末结论挤出窗口。
+        limit = _READOUT_SECTION_CHARS
+        if index == 0 and not any(hint in name for hint in _SECTION_HINTS):
+            limit = 280
+        snippet = _clip_chars(text, limit)
+        if snippet:
+            lines.append(f"【{name}】\n{snippet}")
+    return _clip_chars("\n\n".join(lines), _READOUT_SOURCE_CHARS)
+
+
+def _copies_source(body: str, source: str, window: int = 160) -> bool:
+    """整段照抄，或连续贴出一大段原文。点到标题或一句原话不算。"""
+
+    if len(body) >= 40 and body in source:
+        return True
+    if len(body) < window or len(source) < window:
+        return False
+    step = 40
+    for index in range(0, len(body) - window + 1, step):
+        if body[index : index + window] in source:
+            return True
+    return False
+
+
 def _usable_readout(text: str, user_text: str, agent_answer: str) -> bool:
-    """解读必须是 bot 自己的话，不能是回包摘抄或一句「完成了」。"""
+    """解读必须是 bot 自己的话，不能是回包摘抄、一句「完成了」或那句固定模板。"""
 
     body = (text or "").strip()
     if len(body) < 12:
@@ -592,10 +695,9 @@ def _usable_readout(text: str, user_text: str, agent_answer: str) -> bool:
     source = (agent_answer or "").strip()
     if body == raw or body == source:
         return False
-    if len(body) >= 24 and body in source:
+    if all(marker in body for marker in _CANNED_READOUT_MARKERS):
         return False
-    head = source[:80].strip()
-    if len(head) >= 24 and head in body:
+    if _copies_source(body, source):
         return False
     if any(marker in body for marker in _BAD_MARKERS):
         return False

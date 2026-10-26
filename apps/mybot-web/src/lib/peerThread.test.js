@@ -94,14 +94,19 @@ test('failed status without a failed row still surfaces 投递未完成', () => 
   assert.equal(view.messages.some((item) => item.role === 'agent'), false);
 });
 
-test('peer sheet stays inside the app and does not render the report body', () => {
-  assert.match(sheet, /role="dialog"/);
-  assert.match(sheet, /aria-label=\{`与\$\{agentName\}的对话`\}/);
-  assert.match(sheet, /className="peer-sheet"/);
+test('peer thread fills the chat column and does not render the report body', () => {
+  assert.match(sheet, /className="peer-pane"/);
+  assert.match(sheet, /aria-label=\{title\}/);
+  assert.match(sheet, /关闭聊天/);
+  assert.match(sheet, /aria-label="关闭聊天"/);
+  assert.match(sheet, /↔/);
+  assert.equal(sheet.includes('role="dialog"'), false);
+  assert.equal(sheet.includes('aria-modal'), false);
+  assert.equal(sheet.includes('peer-shade'), false);
+  assert.equal(sheet.includes('peer-sheet'), false);
   assert.match(sheet, /className="page-card"/);
   assert.match(sheet, /className="bubble bot"/);
   assert.match(sheet, /peerThreadLabel/);
-  assert.match(sheet, /本页只读/);
   assert.match(sheet, /mybotsApi\.peerThread/);
   assert.equal(sheet.includes('reader.markdown'), false);
   assert.equal(sheet.includes('window.open'), false);

@@ -2879,7 +2879,10 @@ async def run_agent(
     bound_task: asyncio.Task | None = None
     try:
         bound_task = _bind_agent_task(context)
-        if role_key == "invest":
+        skip_todo_plan = bool(
+            isinstance(context, dict) and context.get("_skip_todo_plan")
+        )
+        if role_key == "invest" and not skip_todo_plan:
             if _tool_timeout_policy_enabled(context):
                 planning_cap = _tool_timeout_cap(context, "planning")
                 try:
