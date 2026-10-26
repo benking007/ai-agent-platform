@@ -151,6 +151,111 @@ class ReportQualityRuleTests(unittest.TestCase):
         self.assertLess(coverage["score"], coverage["accountability_score"])
         self.assertTrue(coverage["unaccounted_modules"])
 
+    def test_h2_module_dash_subtitle_counts_body_under_each_heading(self):
+        modules = guide_report_modules("stock")
+        required = [item for item in modules if item.get("required") is not False]
+        report = "\n".join(
+            f"## 模块 {item['module_id']}——{item['title']}\n\n"
+            "- 已核对公开口径\n"
+            "- 当前判断保持中性\n"
+            for item in required
+        )
+
+        coverage = assess_guide_module_coverage(report, modules)
+
+        self.assertEqual(coverage["unaccounted_modules"], [])
+        self.assertEqual(
+            {item["module_id"] for item in coverage["covered_modules"]},
+            {item["module_id"] for item in required},
+        )
+
+    def test_missing_module_stays_unaccounted(self):
+        modules = guide_report_modules("stock")
+        required = [item for item in modules if item.get("required") is not False]
+        missing = next(item for item in required if item["module_id"] == "J")
+        report = "\n".join(
+            f"## 模块 {item['module_id']}——{item['title']}\n\n"
+            "公开信息已核对，当前判断保持中性，并说明统计口径。\n"
+            for item in required
+            if item is not missing
+        )
+
+        coverage = assess_guide_module_coverage(report, modules)
+        unaccounted_ids = {
+            item["module_id"] for item in coverage["unaccounted_modules"]
+        }
+
+        self.assertIn("J", unaccounted_ids)
+        self.assertNotIn(
+            "J", {item["module_id"] for item in coverage["covered_modules"]}
+        )
+        self.assertNotIn(
+            "J",
+            {item["module_id"] for item in coverage["disclosed_missing_modules"]},
+        )
+
+    def test_empty_h2_module_section_stays_unaccounted(self):
+        module = next(
+            item
+            for item in guide_report_modules("stock")
+            if item["module_id"] == "E"
+        )
+        report = "## 模块 E——估值\n\n## 其他\n这段正文只谈天气，没有对应章节内容。\n"
+
+        coverage = assess_guide_module_coverage(report, [module])
+
+        self.assertEqual(
+            [item["module_id"] for item in coverage["unaccounted_modules"]],
+            ["E"],
+        )
+        self.assertEqual(coverage["covered_modules"], [])
+
+    def test_gap_under_h2_module_heading_is_disclosed(self):
+        module = next(
+            item
+            for item in guide_report_modules("stock")
+            if item["module_id"] == "I"
+        )
+        report = "## 模块 I——副标题\n\n数据不足，暂无法给出该模块判断。\n"
+
+        coverage = assess_guide_module_coverage(report, [module])
+
+        self.assertEqual(
+            [item["module_id"] for item in coverage["disclosed_missing_modules"]],
+            ["I"],
+        )
+        self.assertEqual(coverage["unaccounted_modules"], [])
+        self.assertEqual(coverage["covered_modules"], [])
+
+    def test_a_share_heading_does_not_count_as_module_a(self):
+        module = next(
+            item
+            for item in guide_report_modules("stock")
+            if item["module_id"] == "A"
+        )
+        report = "## 模块 A股行情\n\n指数上涨，成交放大，判断中性。\n"
+
+        coverage = assess_guide_module_coverage(report, [module])
+
+        self.assertEqual(coverage["covered_modules"], [])
+        self.assertEqual(
+            [item["module_id"] for item in coverage["unaccounted_modules"]],
+            ["A"],
+        )
+
+    def test_title_paragraph_without_heading_still_counts(self):
+        module = next(
+            item
+            for item in guide_report_modules("stock")
+            if item["module_id"] == "E"
+        )
+        report = "估值分析显示当前市盈率处于历史中位，比较基准为沪深300，判断中性。"
+
+        coverage = assess_guide_module_coverage(report, [module])
+
+        self.assertEqual(coverage["unaccounted_modules"], [])
+        self.assertEqual(coverage["score"], 1.0)
+
     def test_news_freshness_rejects_old_news_as_current_day_fact(self):
         assessment = assess_news_report_freshness(
             "# 金银新闻\n\n据路透报道，发布时间 2026-09-05，金价出现波动。",

@@ -567,6 +567,107 @@ def assess_report_dimension_coverage(
     }
 
 
+_H2_HEADING_RE = re.compile(
+    r"(?m)^[ \t]{0,3}##(?!#)[ \t]+(?P<title>.+?)[ \t]*#*[ \t]*$"
+)
+_HEADING_LINE_RE = re.compile(r"(?m)^\s{0,3}#{1,6}\s+.*$")
+_MODULE_ID_BOUNDARY = r"(?![A-Za-z0-9\u4e00-\u9fff])"
+_COVERAGE_STATUS_RANK = {"unaccounted": 0, "disclosed": 1, "covered": 2}
+
+
+def _best_coverage_status(statuses: Sequence[str]) -> str:
+    best = "unaccounted"
+    for status in statuses:
+        if _COVERAGE_STATUS_RANK.get(status, 0) > _COVERAGE_STATUS_RANK[best]:
+            best = status
+    return best
+
+
+def _heading_identifies_module(heading: str, module: Mapping[str, Any]) -> bool:
+    """二级标题是否标出该模块。
+
+    ``模块 {id}``、标题开头的模块编号，以及模块标题都算；``——`` 后的副标题不妨碍识别。
+    单个字母编号必须落在编号边界上，避免把「A股」认成模块 A。
+    """
+
+    text = str(heading or "").strip()
+    if not text:
+        return False
+    module_id = str(module.get("module_id") or "").strip()
+    title = str(module.get("title") or module.get("label") or "").strip()
+    if module_id:
+        ident = re.escape(module_id)
+        boundary = _MODULE_ID_BOUNDARY
+        if re.search(
+            rf"模块\s*{ident}{boundary}",
+            text,
+            flags=re.IGNORECASE,
+        ):
+            return True
+        if re.match(rf"{ident}{boundary}", text, flags=re.IGNORECASE):
+            return True
+        if len(module_id) >= 2 and re.search(
+            rf"(?<![A-Za-z0-9\u4e00-\u9fff]){ident}{boundary}",
+            text,
+            flags=re.IGNORECASE,
+        ):
+            return True
+    return bool(title and _expectation_covered(text, title))
+
+
+def _h2_section_regions(report_text: str) -> list[tuple[str, str]]:
+    """按 Markdown 二级标题切段，正文算到下一同级标题之前。"""
+
+    matches = list(_H2_HEADING_RE.finditer(report_text))
+    regions: list[tuple[str, str]] = []
+    for index, match in enumerate(matches):
+        end = matches[index + 1].start() if index + 1 < len(matches) else len(report_text)
+        heading = str(match.group("title") or "").strip()
+        regions.append((heading, report_text[match.start() : end]))
+    return regions
+
+
+def _region_module_status(region: str) -> str:
+    """一节的正文是否算覆盖或缺口披露。
+
+    标题行本身不算正文。标题下的段落、列表直到下一 ``##`` 都算这一节，
+    不再把「只剩标题行」判成未覆盖。
+    """
+
+    paragraphs = [
+        item.strip() for item in re.split(r"\n\s*\n", region) if item.strip()
+    ]
+    disclosed = False
+    for paragraph in paragraphs:
+        gap = bool(_GUIDE_GAP_RE.search(paragraph))
+        body = _HEADING_LINE_RE.sub("", paragraph)
+        if gap:
+            disclosed = True
+        if len(_normalize(body)) >= 2 and not gap:
+            return "covered"
+    return "disclosed" if disclosed else "unaccounted"
+
+
+def _paragraph_module_status(title: str, paragraphs: Sequence[str]) -> str:
+    """没有对上二级标题时，仍按标题关键词扫段落。"""
+
+    if not title:
+        return "unaccounted"
+    matching = [
+        item for item in paragraphs if item and _expectation_covered(item, title)
+    ]
+    substantive = []
+    for paragraph in matching:
+        body = _HEADING_LINE_RE.sub("", paragraph)
+        if len(_normalize(body)) >= 2:
+            substantive.append(paragraph)
+    if substantive and any(not _GUIDE_GAP_RE.search(item) for item in substantive):
+        return "covered"
+    if any(_GUIDE_GAP_RE.search(item) for item in matching):
+        return "disclosed"
+    return "unaccounted"
+
+
 def assess_guide_module_coverage(
     report: Any,
     guide_modules: Any,
@@ -576,6 +677,12 @@ def assess_guide_module_coverage(
     ``score`` measures modules with substantive report content.  A missing
     module may instead be explicitly disclosed as a data gap; that raises
     ``accountability_score`` without pretending the module was covered.
+
+    Level-2 headings that name ``模块 {id}`` or the module title open a section.
+    The body through the next same-level heading is scored with that module, so
+    ``## 模块 A——副标题`` plus the following paragraphs count even when the body
+    does not repeat the title.  Modules with no such heading still match by
+    title keywords in the paragraph text.
     """
 
     report_text = _text(report)[:_MAX_REPORT_CHARS]
@@ -589,27 +696,22 @@ def assess_guide_module_coverage(
         for item in re.split(r"\n\s*\n|\n(?=\s*[-*|#])", report_text)
         if item.strip()
     ]
+    sections = _h2_section_regions(report_text)
     for module in scored_modules:
         title = str(module.get("title") or module.get("label") or "").strip()
-        matching_paragraphs = [
-            item for item in paragraphs if title and _expectation_covered(item, title)
-        ]
-        substantive_paragraphs = []
-        for paragraph in matching_paragraphs:
-            body = re.sub(r"(?m)^\s{0,3}#{1,6}\s+.*$", "", paragraph)
-            if len(_normalize(body)) >= 2:
-                substantive_paragraphs.append(paragraph)
-        module_covered = bool(
-            substantive_paragraphs
-            and any(not _GUIDE_GAP_RE.search(item) for item in substantive_paragraphs)
+        status = _best_coverage_status(
+            [
+                *(
+                    _region_module_status(region)
+                    for heading, region in sections
+                    if _heading_identifies_module(heading, module)
+                ),
+                _paragraph_module_status(title, paragraphs),
+            ]
         )
-        if module_covered:
+        if status == "covered":
             covered.append(module)
-            continue
-        module_disclosed = any(
-            _GUIDE_GAP_RE.search(item) for item in matching_paragraphs
-        )
-        if module_disclosed:
+        elif status == "disclosed":
             disclosed.append(module)
         else:
             unaccounted.append(module)

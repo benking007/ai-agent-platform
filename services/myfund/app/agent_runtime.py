@@ -2816,7 +2816,7 @@ async def run_agent(
         )
 
     async def _accept_framed_answer(answer: str, finish_reason: str) -> AgentResult:
-        """框架化分析缺必答模块时重写一次；仍缺失则不交付弱答案。"""
+        """框架化分析缺必答模块时最多重写一次；仍缺失则交付当前稿。"""
 
         nonlocal framework_repair_used
         modules = list((framework_meta or {}).get("modules") or [])
@@ -2877,14 +2877,29 @@ async def run_agent(
                 return _pack_result(revised, finish_reason or "stop")
         elif not framework_repair_used:
             framework_repair_used = True
-        if answer_stream_enabled and not answer_draft_hidden:
-            _answer_stream_event(
-                "answer_reset", "", reason="guide_coverage_refused"
-            )
-        return _fail(
-            framework_refusal_message(revised or answer, modules),
-            GUIDE_COVERAGE_FINISH_REASON,
+        delivered = revised if str(revised or "").strip() else answer
+        detail = framework_refusal_message(delivered, modules)
+        logger.warning(
+            "framework coverage soft-failed; delivering draft: %s",
+            detail,
         )
+        _observation_checkpoint(
+            context,
+            "framework_coverage_soft_fail",
+            finish_reason=GUIDE_COVERAGE_FINISH_REASON,
+            detail=detail,
+        )
+        if (
+            str(revised or "").strip()
+            and answer_stream_enabled
+            and not answer_draft_hidden
+        ):
+            _answer_stream_event(
+                "answer_reset", "", reason="guide_coverage_retry"
+            )
+            _answer_stream_event("answer_delta", delivered)
+        _emit(events, "answer", delivered, on_event=on_event)
+        return _pack_result(delivered, finish_reason or "stop")
 
     async def _finish_invest(reason: str, *, finish_reason: str) -> AgentResult:
         """普通对话只做一次独立 LLM 收尾；失败时仍返回真实材料小结。"""

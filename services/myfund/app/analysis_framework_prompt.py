@@ -3,7 +3,8 @@
 
 普通对话此前只在模型自己调用 ``load_analysis_guide`` 时才看得到框架，
 常驻的「结论 → 分项 → 主要公开来源」会盖过模块 A–L。这里在模型开跑前
-由代码选定 guide、写入 system，并在交付前用既有覆盖评估决定重写或拒绝。
+由代码选定 guide、写入 system。交付前最多按覆盖结果重写一次；仍有缺模块时
+交付当前稿，不清空答案。
 """
 
 from __future__ import annotations
@@ -180,6 +181,8 @@ def framework_repair_instruction(
 def framework_refusal_message(
     answer: str, modules: Sequence[Mapping[str, Any]]
 ) -> str:
+    """覆盖仍不足时的诊断文案，只记日志，不替换已经生成的回答。"""
+
     labels = framework_missing_labels(answer, modules)
     if not labels:
         return "分析未覆盖框架必答模块"
