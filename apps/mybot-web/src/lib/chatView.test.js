@@ -107,6 +107,13 @@ test('chat uses an icon rail, floating glass chip/composer and enter-to-send', (
   assert.match(css, /\.identity-chip[\s\S]*backdrop-filter/);
   assert.match(css, /\.composer[\s\S]*backdrop-filter/);
   assert.match(css, /\.bot-rail\s*\{/);
+  assert.match(css, /\.rail-icon,\s*\.rail-btn\s*\{[^}]*width:\s*48px/s);
+  assert.match(css, /\.bot-face-md\s*\{[^}]*width:\s*32px/s);
+  assert.match(css, /\.bot-face-md\s*\{[^}]*height:\s*32px/s);
+  assert.match(css, /\.bot-face-md\[data-shape="capsule"\]\s*\{[^}]*width:\s*28px/s);
+  assert.match(css, /\.bot-face-md\[data-shape="capsule"\]\s*\{[^}]*height:\s*18px/s);
+  assert.match(css, /\.bot-face-lg\s*\{[^}]*width:\s*64px/s);
+  assert.match(css, /\.bot-face-sm\s*\{[^}]*width:\s*28px/s);
   assert.match(css, /\.bot-intro\s*\{/);
   assert.match(css, /@keyframes face-busy/);
   assert.match(css, /@keyframes face-eye/);
