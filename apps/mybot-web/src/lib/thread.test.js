@@ -15,7 +15,10 @@ import {
   proposalReply,
   proposalStatusHint,
   readerFromMarkdown,
+  activeFollowUp,
+  followUpFromRun,
   splitAskUser,
+  splitFollowUp,
   splitStructured,
   threadItems,
 } from './thread.js';
@@ -551,6 +554,78 @@ test('structured reader cards win over leftover long answer text', () => {
   assert.equal(split.reader.title, '页面标题');
   assert.deepEqual(split.reader.toc, ['定调', '对照关系']);
   assert.equal(readerFromMarkdown('短答'), null);
+});
+
+const FOLLOW_QUESTION = '这五条里，合同负债和中期分红方案哪个更可能先掉链子？';
+
+test('prose 你可以追问一句 stays in the bubble and becomes followUp', () => {
+  const answer = [
+    '三季报证明的是止跌，证明不了重新增长。',
+    '',
+    '数据截至2026-10-26收盘，仅为公开数据研究分析，不构成买卖建议。',
+    '',
+    `你可以追问一句：${FOLLOW_QUESTION}`,
+  ].join('\n');
+  const items = threadItems([
+    { status: 'succeeded', user_message: '三季报呢', answer },
+  ]);
+  assert.equal(items[1].followUp, FOLLOW_QUESTION);
+  assert.match(items[1].text, /你可以追问一句/);
+  assert.match(items[1].text, /止跌/);
+  assert.equal(activeFollowUp(items), FOLLOW_QUESTION);
+
+  const replied = threadItems([
+    { status: 'succeeded', user_message: '三季报呢', answer },
+    { status: 'succeeded', user_message: '我自己问别的', answer: '好。' },
+  ]);
+  assert.equal(activeFollowUp(replied), '');
+});
+
+test('structured follow_up wins over prose and json leaves the bubble', () => {
+  const answer = [
+    '先看合同负债。',
+    '',
+    `你可以追问一句：${FOLLOW_QUESTION}`,
+    '',
+    `{"follow_up":"${FOLLOW_QUESTION}"}`,
+  ].join('\n');
+  const split = splitFollowUp(answer);
+  assert.equal(split.followUp, FOLLOW_QUESTION);
+  assert.equal(split.text.includes('follow_up'), false);
+  assert.match(split.text, /你可以追问一句/);
+
+  const fromCard = splitStructured('正文里没有追问。', {
+    cards: [{ type: 'follow_up', text: '卡片里的下一问？' }],
+  });
+  assert.equal(fromCard.followUp, '卡片里的下一问？');
+  assert.equal(fromCard.text, '正文里没有追问。');
+
+  const fromRun = followUpFromRun({ follow_up: { text: '字段里的下一问？' } });
+  assert.equal(fromRun, '字段里的下一问？');
+  assert.equal(followUpFromRun({ suggested_follow_up: '建议字段的下一问？' }), '建议字段的下一问？');
+  assert.equal(
+    splitFollowUp('{"suggested_follow_up":{"prompt":"用建议字段追问？"}}').followUp,
+    '用建议字段追问？',
+  );
+  const overridden = splitStructured(`你可以追问一句：${FOLLOW_QUESTION}`, {
+    follow_up: '接口字段优先？',
+  });
+  assert.equal(overridden.followUp, '接口字段优先？');
+  assert.match(overridden.text, /你可以追问一句/);
+
+  const fenced = splitFollowUp([
+    '看完这五条。',
+    '```json',
+    '{"follow_up":{"text":"分红会先掉链子吗？"}}',
+    '```',
+  ].join('\n'));
+  assert.equal(fenced.followUp, '分红会先掉链子吗？');
+  assert.equal(fenced.text.includes('```'), false);
+  assert.equal(fenced.text.includes('follow_up'), false);
+
+  const ignored = splitFollowUp('正文中间你可以追问一句：这句后面还有内容。\n\n所以不是追问。');
+  assert.equal(ignored.followUp, '');
+  assert.equal(splitFollowUp('普通回答，没有追问。').followUp, '');
 });
 
 test('splitAskUser still drops leftover fences around the json', () => {
