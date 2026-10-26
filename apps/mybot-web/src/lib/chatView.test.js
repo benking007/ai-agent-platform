@@ -63,6 +63,24 @@ test('expert delivery pills open the in-app peer thread', () => {
   assert.equal(chat.includes('Bot决策路由'), false);
 });
 
+test('opening a bot paints the cached tail, then pages older history upward', () => {
+  assert.match(chat, /readRunTail\(id\)/);
+  assert.match(chat, /writeRunTail\(botId/);
+  assert.match(chat, /beginTailFetch\(botId\)/);
+  assert.match(chat, /TAIL_LIMIT/);
+  assert.match(chat, /beforeId: oldest/);
+  assert.match(chat, /shouldRequestOlderPage/);
+  assert.match(chat, /scrollAnchorAfterPrepend/);
+  assert.match(chat, /preserveOlder: olderLoadedRef\.current \|\| loadingOlderRef\.current/);
+  assert.match(chat, /historySettled && displayItems\.length === 0/);
+  assert.equal(chat.includes('setRuns([])'), false);
+  assert.match(chat, /data-anchor=\{pinThreadEnd \? 'end' : 'center'\}/);
+  const loadAt = chat.indexOf('const loadRuns = useCallback');
+  const pollAt = chat.indexOf('loadRuns(id).catch(() => {})');
+  assert.ok(loadAt >= 0 && pollAt > loadAt);
+  assert.match(chat.slice(loadAt, chat.indexOf('useLayoutEffect', loadAt)), /limit: TAIL_LIMIT/);
+});
+
 test('first message in an empty chat stays in the hero slot', () => {
   const layout = readFileSync(new URL('./threadLayout.js', import.meta.url), 'utf8');
   assert.match(chat, /shouldPinThreadEnd/);
