@@ -144,6 +144,7 @@ button { -webkit-tap-highlight-color: transparent; }
   min-width: 0;
   min-height: 0;
   position: relative;
+  background: #fff;
 }
 
 .bot-rail {
@@ -152,7 +153,7 @@ button { -webkit-tap-highlight-color: transparent; }
   display: flex;
   flex-direction: column;
   align-items: center;
-  background: #f7f8fa;
+  background: #f3f4f6;
   border-right: 1px solid var(--line);
   padding: 14px 0 12px;
   z-index: 6;
@@ -486,7 +487,7 @@ button { -webkit-tap-highlight-color: transparent; }
 .bubble.user {
   align-self: flex-end;
   background: var(--user);
-  color: #fff;
+  color: var(--user-ink, #fff);
   border-radius: 18px 18px 6px 18px;
   white-space: pre-wrap;
 }
@@ -495,6 +496,7 @@ button { -webkit-tap-highlight-color: transparent; }
   max-width: 100%;
   background: var(--surface);
   color: var(--ink);
+  border: 1px solid var(--line);
   border-radius: 18px 18px 18px 6px;
   white-space: normal;
   box-shadow: 0 1px 2px rgba(17, 20, 24, 0.04);
@@ -597,7 +599,7 @@ button { -webkit-tap-highlight-color: transparent; }
   min-height: 44px;
   border: 1px solid var(--line);
   border-radius: 12px;
-  background: var(--bg);
+  background: #fff;
   padding: 10px 12px;
   text-align: left;
   cursor: pointer;
@@ -644,7 +646,7 @@ button { -webkit-tap-highlight-color: transparent; }
   gap: 0;
   text-align: left;
   background: var(--surface);
-  border: 0;
+  border: 1px solid var(--line);
   border-radius: 22px;
   padding: 18px 16px 12px;
   box-shadow: 0 1px 2px rgba(17, 20, 24, 0.04);
@@ -670,7 +672,8 @@ button { -webkit-tap-highlight-color: transparent; }
 }
 
 .page-card-toc {
-  background: #f6f7f8;
+  background: #fff;
+  border: 1px solid var(--line);
   border-radius: 16px;
   padding: 12px 14px 10px;
   margin-bottom: 12px;
@@ -699,7 +702,8 @@ button { -webkit-tap-highlight-color: transparent; }
   display: flex;
   align-items: center;
   gap: 10px;
-  background: #f6f7f8;
+  background: #fff;
+  border: 1px solid var(--line);
   border-radius: 16px;
   padding: 10px 12px;
 }
@@ -709,6 +713,7 @@ button { -webkit-tap-highlight-color: transparent; }
   height: 36px;
   border-radius: 10px;
   background: #fff;
+  border: 1px solid var(--line);
   color: #667085;
   display: grid;
   place-items: center;

@@ -144,6 +144,17 @@ test('chat uses an icon rail, floating glass chip/composer and enter-to-send', (
   assert.match(css, /\.identity-chip\s*\{[^}]*left:\s*50%/);
   assert.match(css, /\.identity-chip\s*\{[^}]*translateX\(-50%\)/);
   assert.doesNotMatch(css, /50%\s*\+\s*16px/);
+  assert.match(css, /\.chat-main\s*\{[^}]*background:\s*#fff/s);
+  assert.match(css, /\.bot-rail\s*\{[^}]*background:\s*#f3f4f6/s);
+  assert.match(css, /\.bubble\.user\s*\{[^}]*background:\s*var\(--user\)/s);
+  assert.match(css, /\.bubble\.user\s*\{[^}]*color:\s*var\(--user-ink,\s*#fff\)/s);
+  assert.match(css, /\.bubble\.bot\s*\{[^}]*background:\s*var\(--surface\)/s);
+  assert.match(css, /\.bubble\.bot\s*\{[^}]*border:\s*1px solid var\(--line\)/s);
+  assert.match(css, /\.page-card-toc\s*\{[^}]*background:\s*#fff/s);
+  assert.match(css, /\.page-card-foot\s*\{[^}]*background:\s*#fff/s);
+  assert.match(chat, /inkOnColor\(faceColor\)/);
+  assert.match(chat, /'--user': faceColor/);
+  assert.match(chat, /resolveIcon\(bot\)\.color/);
 });
 
 test('rail hover intro and create/edit icon picker stay in the product', () => {
@@ -179,6 +190,7 @@ test('send has an accessible label and ask stays visible after it is answered', 
   assert.match(chat, /answered=\{Boolean\(item\.askAnswered\)\}/);
   assert.match(chat, /ask-choice\$\{picked/);
   assert.match(css, /\.ask-choice\s*\{[^}]*min-height:\s*44px/s);
+  assert.match(css, /\.ask-choice\s*\{[^}]*background:\s*#fff/s);
   assert.match(css, /\.ask-letter\s*\{[^}]*background:\s*var\(--accent\)/s);
   assert.match(css, /\.primary\s*\{[^}]*background:\s*var\(--accent\)/s);
   assert.match(css, /\.send\.on\s*\{[^}]*background:\s*var\(--accent\)/s);

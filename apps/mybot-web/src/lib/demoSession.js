@@ -80,7 +80,7 @@ export function installDemoSession() {
       name: '圆形笔记',
       enabled: true,
       persona: '把想法收成一段话',
-      icon: { shape: 'circle', color: '#22C55E' },
+      icon: { shape: 'circle', color: '#0EA5E9' },
     },
     {
       id: '5',

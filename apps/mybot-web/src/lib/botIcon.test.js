@@ -2,11 +2,13 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
+  ICON_COLORS,
   ICON_SHAPES,
   botBlurb,
   canonicalShape,
   compactIcon,
   fallbackIcon,
+  inkOnColor,
   parseIcon,
   resolveIcon,
 } from './botIcon.js';
@@ -61,6 +63,46 @@ test('resolveIcon falls back to a stable color-block when icon is empty', () => 
     'circle',
   );
   assert.equal(resolveIcon({ id: 9, name: '豆', icon: { shape: 'bean' } }).shape, 'capsule');
+});
+
+function swatchHue(hex) {
+  const r = Number.parseInt(hex.slice(1, 3), 16) / 255;
+  const g = Number.parseInt(hex.slice(3, 5), 16) / 255;
+  const b = Number.parseInt(hex.slice(5, 7), 16) / 255;
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  const delta = max - min;
+  if (delta === 0 || max === 0) return { hue: 0, saturation: 0 };
+  let hue;
+  if (max === r) hue = ((g - b) / delta) % 6;
+  else if (max === g) hue = (b - r) / delta + 2;
+  else hue = (r - g) / delta + 4;
+  return { hue: (hue * 60 + 360) % 360, saturation: delta / max };
+}
+
+test('picker palette drops green but stored green icons still parse', () => {
+  assert.equal(ICON_COLORS.includes('#22C55E'), false);
+  for (const color of ICON_COLORS) {
+    const { hue, saturation } = swatchHue(color);
+    const green = hue >= 85 && hue <= 155 && saturation >= 0.35;
+    assert.equal(green, false, color);
+  }
+  assert.equal(parseIcon({ shape: 'circle', color: '#22c55e' }).color, '#22C55E');
+  for (let id = 0; id < 40; id += 1) {
+    const color = fallbackIcon({ id, name: `bot-${id}` }).color;
+    assert.ok(ICON_COLORS.includes(color), color);
+  }
+});
+
+test('inkOnColor keeps user-bubble text readable on light and dark faces', () => {
+  assert.equal(inkOnColor('#EAB308'), '#111418');
+  assert.equal(inkOnColor('#FFFFFF'), '#111418');
+  assert.equal(inkOnColor('#F97316'), '#111418');
+  assert.equal(inkOnColor('#14B8A6'), '#111418');
+  assert.equal(inkOnColor('#111418'), '#FFFFFF');
+  assert.equal(inkOnColor('#EF4444'), '#FFFFFF');
+  assert.equal(inkOnColor('#3B82F6'), '#FFFFFF');
+  assert.equal(inkOnColor('not-a-color'), '#FFFFFF');
 });
 
 test('botBlurb prefers persona and has a name fallback', () => {
