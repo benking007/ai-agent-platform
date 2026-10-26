@@ -375,7 +375,11 @@ class AssembleHistoryPackTests(unittest.TestCase):
         self.assertEqual(pack.as_audit()["focus"], [])
 
     def test_expert_brief_summary_is_snippet_not_full_dump(self):
-        long_summary = "更早轮次：" + ("MARKER_OLD " * 40) + "尾部主题宁德时代。"
+        long_summary = (
+            "更早轮次："
+            + ("MARKER_OLD " * 40)
+            + "尾部主题600570恒生电子的护城河。"
+        )
         pack = assemble_history_pack(
             user_id=1,
             bot_id=1,
@@ -390,14 +394,65 @@ class AssembleHistoryPackTests(unittest.TestCase):
         brief = pack.expert_brief_context()
         blob = "\n".join(brief)
         self.assertTrue(any(item.startswith("摘要：") for item in brief))
-        snippet = pack.summary_snippet()
+        snippet = pack.brief_summary_snippet()
         self.assertLessEqual(len(snippet), 160)
         self.assertIn(snippet, blob)
+        self.assertNotIn(pack.summary_snippet(), blob)
+        self.assertIn("护城河", snippet)
         self.assertLess(len(blob), len(long_summary) + 80)
         self.assertLessEqual(
             len([item for item in brief if item.startswith(("用户：", "助手："))]),
             2,
         )
+
+    def test_expert_brief_summary_drops_foreign_ticker_in_head(self):
+        # 短摘要：开头切片也会带上灵宝黄金，必须按当前焦点滤掉。
+        short_summary = "早期主题灵宝黄金。现在只看600570恒生电子护城河。"
+        pack = assemble_history_pack(
+            user_id=1,
+            bot_id=1,
+            current_text="护城河和AI",
+            turns=[
+                {"role": "user", "content": "600570 价格多少钱"},
+                {"role": "assistant", "content": "恒生电子现价 20.52"},
+            ],
+            summary_text=short_summary,
+            summary_watermark=3,
+        )
+        self.assertIn("灵宝黄金", pack.summary_snippet())
+        brief = "\n".join(pack.expert_brief_context())
+        self.assertNotIn("灵宝黄金", brief)
+        self.assertIn("600570", brief)
+        self.assertIn("恒生电子", brief)
+        self.assertIn("护城河", brief)
+
+    def test_expert_brief_summary_prefers_tail_over_old_symbol_head(self):
+        long_summary = (
+            "早期主题灵宝黄金。"
+            + ("过渡句只是占位。" * 30)
+            + "尾部只谈600570恒生电子护城河与AI。"
+        )
+        pack = assemble_history_pack(
+            user_id=1,
+            bot_id=1,
+            current_text="护城河和AI",
+            turns=[
+                {"role": "user", "content": "600570 价格多少钱"},
+                {"role": "assistant", "content": "恒生电子现价 20.52"},
+            ],
+            summary_text=long_summary,
+            summary_watermark=4,
+        )
+        head = pack.summary_snippet()
+        self.assertIn("灵宝黄金", head)
+        snippet = pack.brief_summary_snippet()
+        brief = "\n".join(pack.expert_brief_context())
+        self.assertLessEqual(len(snippet), 160)
+        self.assertNotIn("灵宝黄金", snippet)
+        self.assertNotIn("灵宝黄金", brief)
+        self.assertIn("护城河", snippet)
+        self.assertIn("600570", brief)
+        self.assertIn("恒生电子", brief)
 
     def test_classify_context_excludes_summary_and_window(self):
         pack = assemble_history_pack(

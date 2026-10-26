@@ -8,13 +8,16 @@ import unittest
 import uuid
 from unittest.mock import AsyncMock, patch
 
-from app.agent_types import AgentResult
+from app.agent_types import AgentEvent, AgentResult
 from app.db import get_conn, init_db
 from app.mybot import execute_mybot_run
 from app.tests import set_points_balance
 from app.mybot_dispatch import (
     BRIEF_VERSION,
+    DEFAULT_BRIEF_TIMEOUT_SEC,
     DispatchBrief,
+    brief_request_meta,
+    brief_timeout_sec,
     compose_dispatch_brief,
     fallback_dispatch_brief,
     load_recent_turns,
@@ -123,7 +126,10 @@ class ComposeBriefTests(unittest.IsolatedAsyncioTestCase):
                 user_id=1,
             )
         self.assertFalse(brief.fallback)
-        self.assertEqual(brief.text, drafted)
+        self.assertIn("判断宁德时代是否具备配置价值", brief.text)
+        self.assertIn("帮我深度分析宁德时代能不能买", brief.text)
+        self.assertIn("STOCK_ANALYSIS_GUIDE.md", brief.text)
+        self.assertIn("300750", brief.symbols)
         self.assertEqual(llm.await_args.kwargs["tools_allowlist"], [])
         self.assertEqual(llm.await_args.kwargs["max_iter"], 1)
         self.assertEqual(
@@ -143,21 +149,156 @@ class ComposeBriefTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("帮我写一份茅台深度研报", brief.text)
         self.assertIn("需求背景", brief.text)
 
-    async def test_llm_timeout_falls_back_to_template(self):
+    async def test_default_brief_timeout_is_120_seconds(self):
+        self.assertEqual(DEFAULT_BRIEF_TIMEOUT_SEC, 120.0)
+        with patch.dict("os.environ", {"MYBOT_BRIEF_TIMEOUT_SEC": "   "}, clear=False):
+            self.assertEqual(brief_timeout_sec(), 120.0)
+        with patch.dict("os.environ", {"MYBOT_BRIEF_TIMEOUT_SEC": "45"}, clear=False):
+            self.assertEqual(brief_timeout_sec(), 45.0)
+
+    async def test_llm_timeout_without_partial_keeps_symbol_and_question(self):
         async def _slow(*_args, **_kwargs):
             await asyncio.sleep(1)
             return AgentResult(answer="不该用到")
+
+        user_text = "分析深度不够，派专家来分析"
+        question = "恒生电子的护城河和AI怎么样"
+        with (
+            patch.dict("os.environ", {"MYBOT_BRIEF_TIMEOUT_SEC": "0.05"}),
+            patch("app.mybot_dispatch.run_agent", new=_slow),
+        ):
+            brief = await compose_dispatch_brief(
+                user_text=user_text,
+                recent_context=(
+                    "焦点：600570 恒生电子",
+                    f"用户：{question}",
+                ),
+                bot_name="行情助手",
+            )
+        self.assertFalse(brief.fallback)
+        self.assertTrue(brief.timed_out)
+        self.assertFalse(brief.partial)
+        self.assertNotIn("请专家接手完成本轮深度分析", brief.text)
+        self.assertNotIn("## 需求背景", brief.text)
+        self.assertIn("600570", brief.text)
+        self.assertIn(question, brief.text)
+        self.assertIn("STOCK_ANALYSIS_GUIDE.md", brief.text)
+        self.assertNotEqual(brief.text.strip(), user_text)
+        meta = brief_request_meta(brief)
+        self.assertEqual(meta["brief_fallback"], 0)
+        self.assertEqual(meta["brief_timeout"], 1)
+        self.assertNotIn("brief_partial", meta)
+        self.assertIn("600570", meta["symbols"])
+        self.assertEqual(meta["user_question"], question)
+        self.assertEqual(meta["analysis_guides"][0]["file"], "STOCK_ANALYSIS_GUIDE.md")
+
+    async def test_llm_timeout_uses_partial_instead_of_template(self):
+        async def _slow(*_args, **kwargs):
+            on_event = kwargs.get("on_event")
+            on_event(
+                AgentEvent(
+                    kind="answer_delta",
+                    text="## 需求内容\n围绕600570恒生电子，用户要看护城河和AI，不是套话。",
+                )
+            )
+            on_event(
+                AgentEvent(
+                    kind="answer_delta",
+                    text="\n\n## 实现指引\n先读框架再核验数据。这句被截断没有写完",
+                )
+            )
+            await asyncio.sleep(1)
+            return AgentResult(answer="不应采用完整回包")
 
         with (
             patch.dict("os.environ", {"MYBOT_BRIEF_TIMEOUT_SEC": "0.05"}),
             patch("app.mybot_dispatch.run_agent", new=_slow),
         ):
             brief = await compose_dispatch_brief(
-                user_text="帮我写一份茅台深度研报",
-                bot_name="研究",
+                user_text="分析深度不够，派专家来分析",
+                recent_context=(
+                    "焦点：600570 恒生电子",
+                    "用户：恒生电子的护城河和AI怎么样",
+                ),
+                bot_name="行情助手",
             )
-        self.assertTrue(brief.fallback)
-        self.assertIn("帮我写一份茅台深度研报", brief.text)
+        self.assertFalse(brief.fallback)
+        self.assertTrue(brief.timed_out)
+        self.assertTrue(brief.partial)
+        self.assertIn("护城河", brief.text)
+        self.assertIn("600570", brief.text)
+        self.assertIn("已生成内容整理", brief.text)
+        self.assertNotIn("请专家接手完成本轮深度分析", brief.text)
+        self.assertNotIn("不应采用完整回包", brief.text)
+        self.assertNotIn("灵宝黄金", brief.text)
+        meta = brief_request_meta(brief)
+        self.assertEqual(meta["brief_fallback"], 0)
+        self.assertEqual(meta["brief_timeout"], 1)
+        self.assertEqual(meta["brief_partial"], 1)
+
+    async def test_llm_timeout_trims_long_partial(self):
+        body = (
+            "## 需求内容\n600570 恒生电子：用户要看护城河。\n\n"
+            + ("已经写成的分析句。\n" * 200)
+            + "半截没有写完"
+        )
+
+        async def _slow(*_args, **kwargs):
+            kwargs["on_event"](AgentEvent(kind="answer_delta", text=body))
+            await asyncio.sleep(1)
+            return AgentResult(answer="不应采用完整回包")
+
+        with (
+            patch.dict("os.environ", {"MYBOT_BRIEF_TIMEOUT_SEC": "0.05"}),
+            patch("app.mybot_dispatch.run_agent", new=_slow),
+        ):
+            brief = await compose_dispatch_brief(
+                user_text="分析深度不够，派专家来分析",
+                recent_context=(
+                    "焦点：600570 恒生电子",
+                    "用户：恒生电子的护城河和AI怎么样",
+                ),
+            )
+        self.assertFalse(brief.fallback)
+        self.assertTrue(brief.partial)
+        self.assertLess(len(brief.text), len(body))
+        self.assertIn("已按已生成内容截断", brief.text)
+        self.assertIn("600570", brief.text)
+        self.assertIn("护城河", brief.text)
+        self.assertNotIn("请专家接手完成本轮深度分析", brief.text)
+        self.assertNotIn("不应采用完整回包", brief.text)
+        self.assertEqual(brief_request_meta(brief)["brief_fallback"], 0)
+
+    async def test_success_brief_injects_symbol_and_real_question(self):
+        drafted = (
+            "## 需求背景\n无更多上下文\n\n"
+            "## 目标\n完成深度分析。\n\n"
+            "## 需求内容\n请按交接处理。\n\n"
+            "## 实现指引\n禁止编造。\n\n"
+            "## 交付要求\n中文。"
+        )
+        question = "恒生电子的护城河和AI怎么样"
+        llm = AsyncMock(return_value=AgentResult(answer=drafted))
+        with patch("app.mybot_dispatch.run_agent", new=llm):
+            brief = await compose_dispatch_brief(
+                user_text="分析深度不够，派专家来分析",
+                recent_context=(
+                    "焦点：600570 恒生电子",
+                    f"用户：{question}",
+                ),
+            )
+        prompt = llm.await_args.args[1]
+        self.assertIn(question, prompt)
+        self.assertIn("600570", prompt)
+        self.assertIn("STOCK_ANALYSIS_GUIDE.md", prompt)
+        self.assertIn("交接套话", prompt)
+        self.assertFalse(brief.fallback)
+        self.assertEqual(brief.user_question, question)
+        self.assertIn("600570", brief.symbols)
+        self.assertIn(question, brief.text)
+        self.assertIn("600570", brief.text)
+        self.assertIn("STOCK_ANALYSIS_GUIDE.md", brief.text)
+        self.assertIn("分析深度不够，派专家来分析", brief.text)
 
     async def test_empty_or_echo_answer_falls_back(self):
         text = "帮我写一份茅台深度研报"
@@ -228,6 +369,46 @@ class ExecuteDispatchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(meta["user_text"], user_text)
         self.assertEqual(meta["brief_fallback"], 0)
         self.assertEqual(meta["brief_version"], BRIEF_VERSION)
+
+    async def test_expert_call_receives_symbols_and_guide_pointer(self):
+        user_text = "帮我深度分析宁德时代能不能买"
+        compose = AsyncMock(
+            return_value=DispatchBrief(
+                text="## 需求内容\n宁德时代的护城河",
+                fallback=False,
+                user_text=user_text,
+                exec_text=user_text,
+                symbols=("300750",),
+                symbol_labels=("300750 宁德时代",),
+                user_question=user_text,
+                analysis_guides=(
+                    {
+                        "guide_type": "stock",
+                        "file": "STOCK_ANALYSIS_GUIDE.md",
+                        "tool": 'load_analysis_guide({"guide":"stock"})',
+                    },
+                ),
+            )
+        )
+        expert = AsyncMock(return_value=_ExpertResult())
+        with (
+            patch.dict("os.environ", {"MYBOT_DECISION_ROUTING": "off"}),
+            patch("app.mybot.compose_dispatch_brief", new=compose),
+            patch("app.mybot.create_expert_call", new=expert),
+        ):
+            run_id, _bot_id, _user_id = _seed_run(user_text)
+            await execute_mybot_run(run_id)
+        expert.assert_awaited_once()
+        self.assertEqual(expert.await_args.kwargs["symbols"], ["300750"])
+        extra = expert.await_args.kwargs["system_extra"]
+        self.assertIn("300750", extra)
+        self.assertIn("STOCK_ANALYSIS_GUIDE.md", extra)
+        self.assertIn("load_analysis_guide", extra)
+        meta = expert.await_args.kwargs["request_meta"]
+        self.assertEqual(meta["symbols"], ["300750"])
+        self.assertEqual(meta["user_question"], user_text)
+        self.assertEqual(meta["analysis_guides"][0]["file"], "STOCK_ANALYSIS_GUIDE.md")
+        self.assertEqual(meta["brief_fallback"], 0)
 
     async def test_local_path_does_not_compose_brief(self):
         compose = AsyncMock(side_effect=AssertionError("local must not compose"))
