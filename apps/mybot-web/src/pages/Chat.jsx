@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -22,6 +22,7 @@ import IconPicker from '../components/IconPicker.jsx';
 import PeerThread from '../components/PeerThread.jsx';
 import { compactIcon, inkOnColor, resolveIcon } from '../lib/botIcon.js';
 import { composerCanSend, composerPlaceholder, composerSendText } from '../lib/composer.js';
+import { shouldPinThreadEnd } from '../lib/threadLayout.js';
 import {
   activeFollowUp,
   applyPendingChoice,
@@ -339,6 +340,10 @@ export default function Chat() {
   const composerRef = useRef(null);
   const stickRef = useRef(true);
   const expertHandoffRef = useRef(false);
+  const fromEmptyRef = useRef('');
+  const [fromEmpty, setFromEmpty] = useState(false);
+  const [openedOnHistory, setOpenedOnHistory] = useState(false);
+  const [overflowPin, setOverflowPin] = useState(false);
   const [bots, setBots] = useState([]);
   const [runs, setRuns] = useState([]);
   const [draft, setDraft] = useState('');
@@ -366,7 +371,9 @@ export default function Chat() {
 
   const loadRuns = useCallback(async (botId) => {
     const data = await mybotsApi.runs(botId);
-    setRuns(data.runs || []);
+    const next = data.runs || [];
+    setRuns(next);
+    return next;
   }, []);
 
   useEffect(() => {
@@ -388,6 +395,10 @@ export default function Chat() {
   useEffect(() => {
     if (!id) return undefined;
     let cancelled = false;
+    fromEmptyRef.current = '';
+    setFromEmpty(false);
+    setOpenedOnHistory(false);
+    setOverflowPin(false);
     setRuns([]);
     setLive(null);
     setHiddenAsks({});
@@ -395,7 +406,12 @@ export default function Chat() {
     setPendingText('');
     setDrawerOpen(false);
     setReader(null);
-    loadRuns(id).catch((err) => {
+    loadRuns(id).then((next) => {
+      if (cancelled || !Array.isArray(next) || !next.length) return;
+      const sent = String(fromEmptyRef.current || '');
+      const preexisting = next.some((run) => String(run.user_message || '') !== sent);
+      if (!sent || preexisting) setOpenedOnHistory(true);
+    }).catch((err) => {
       if (!cancelled) setError(err.message || '加载失败');
     });
     return () => {
@@ -425,6 +441,12 @@ export default function Chat() {
     ? [...items, { role: 'user', text: pendingText }, { role: 'status', text: '正在思考' }]
     : items;
   const displayItems = applyLiveOverlay(baseItems, live, runs);
+  const pinThreadEnd = shouldPinThreadEnd({
+    itemCount: displayItems.length,
+    fromEmpty,
+    hadHistory: openedOnHistory,
+    overflows: overflowPin,
+  });
   const suggestion = activeFollowUp(displayItems);
   const placeholder = composerPlaceholder({ botName: bot?.name, suggestion });
   const canSend = composerCanSend({
@@ -551,10 +573,17 @@ export default function Chat() {
     };
   }, [id, liveDone, liveRunId, loadRuns]);
 
+  useLayoutEffect(() => {
+    if (!fromEmpty || overflowPin) return;
+    const node = streamRef.current;
+    if (!node) return;
+    if (node.scrollHeight - node.clientHeight > 1) setOverflowPin(true);
+  }, [fromEmpty, overflowPin, displayItems.length, live?.answer, pendingText, id]);
+
   useEffect(() => {
-    if (!stickRef.current) return;
+    if (!stickRef.current || !pinThreadEnd) return;
     streamEndRef.current?.scrollIntoView({ behavior: displayItems.length > 2 ? 'smooth' : 'auto' });
-  }, [displayItems.length, live?.answer, live?.steps?.length, pendingText, running, sending]);
+  }, [displayItems.length, live?.answer, live?.steps?.length, pendingText, running, sending, pinThreadEnd]);
 
   useEffect(() => {
     if (!reader && !peer) return undefined;
@@ -628,6 +657,10 @@ export default function Chat() {
     setSending(true);
     setError('');
     setDraft('');
+    if (!openedOnHistory && items.length === 0) {
+      fromEmptyRef.current = value;
+      setFromEmpty(true);
+    }
     setPendingText(value);
     stickRef.current = true;
     if (composerRef.current) {
@@ -636,7 +669,6 @@ export default function Chat() {
     try {
       const sent = await mybotsApi.send(id, value);
       if (sent?.run_id) setLive(emptyLive(sent.run_id));
-      setPendingText('');
       await loadRuns(id);
     } catch (err) {
       setError(err.message || '发送失败');
@@ -721,16 +753,21 @@ export default function Chat() {
               onOpenReader={setReader}
             />
           ) : null}
-          <div className="stream" ref={streamRef} onScroll={onStreamScroll} hidden={Boolean(peer)}>
+          <div
+            className="stream"
+            data-anchor={pinThreadEnd ? 'end' : 'center'}
+            ref={streamRef}
+            onScroll={onStreamScroll}
+            hidden={Boolean(peer)}
+          >
+            <div className="stream-spacer" aria-hidden="true" />
             {bot && displayItems.length === 0 ? (
               <div className="empty-chat">
                 <FaceOrLetter bot={bot} size="lg" busy={working} />
                 <h2>{bot.name}</h2>
                 <p>发一条消息，开始对话</p>
               </div>
-            ) : (
-              <div className="stream-spacer" aria-hidden="true" />
-            )}
+            ) : null}
             {displayItems.map((item, index) => {
               if (item.role === 'delivery' && item.delivery) {
                 return (

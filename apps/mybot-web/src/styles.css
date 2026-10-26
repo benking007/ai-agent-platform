@@ -441,9 +441,17 @@ button { -webkit-tap-highlight-color: transparent; }
   padding: 72px 16px 112px;
 }
 
+.stream[data-anchor="center"] {
+  justify-content: center;
+}
+
 .stream-spacer {
   flex: 1 1 auto;
   min-height: 8px;
+}
+
+.stream[data-anchor="center"] .stream-spacer {
+  display: none;
 }
 
 .empty-chat {
