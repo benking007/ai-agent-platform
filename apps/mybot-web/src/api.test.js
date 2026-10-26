@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { authApi, automationsApi, mybotsApi } from './api.js';
+import { authApi, automationsApi, mybotsApi, streamRun } from './api.js';
 
 function jsonResponse(body, status = 200) {
   return new Response(JSON.stringify(body), {
@@ -147,6 +147,68 @@ test('peerThread reads the in-app delivery conversation', async () => {
     assert.equal(mock.calls.length, 1);
     assert.equal(mock.calls[0].url, '/api/mybots/7/deliveries/exp_1/thread');
     assert.equal(String(mock.calls[0].options.method || 'GET').toUpperCase(), 'GET');
+  } finally {
+    mock.restore();
+  }
+});
+
+test('aborted stream swallows Safari Load failed', async () => {
+  const controller = new AbortController();
+  controller.abort();
+  const mock = withFetch(() => {
+    throw new TypeError('Load failed');
+  });
+  try {
+    await streamRun(4, 9, { signal: controller.signal, onEvent() {} });
+    assert.equal(mock.calls.length, 1);
+    assert.match(String(mock.calls[0].url), /\/api\/mybots\/4\/runs\/9\/stream/);
+    assert.equal(mock.calls[0].options.signal.aborted, true);
+  } finally {
+    mock.restore();
+  }
+});
+
+test('a live local stream still forwards meta and answer deltas', async () => {
+  const events = [];
+  const payload = [
+    'event: meta',
+    'data: {"seq":1,"kind":"meta","execution":"local"}',
+    '',
+    'event: answer_delta',
+    'data: {"seq":2,"kind":"answer_delta","text":"现价"}',
+    '',
+    '',
+  ].join('\n');
+  const body = new ReadableStream({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode(payload));
+      controller.close();
+    },
+  });
+  const mock = withFetch(() => new Response(body, {
+    status: 200,
+    headers: { 'Content-Type': 'text/event-stream' },
+  }));
+  try {
+    await streamRun(4, 8, { onEvent: (event) => events.push(event) });
+    assert.equal(events.length, 2);
+    assert.equal(events[0].execution, 'local');
+    assert.equal(events[1].kind, 'answer_delta');
+    assert.equal(events[1].text, '现价');
+  } finally {
+    mock.restore();
+  }
+});
+
+test('an open stream still rejects a real Load failed', async () => {
+  const mock = withFetch(() => {
+    throw new TypeError('Load failed');
+  });
+  try {
+    await assert.rejects(
+      () => streamRun(4, 8, { onEvent() {} }),
+      (err) => err instanceof TypeError && err.message === 'Load failed',
+    );
   } finally {
     mock.restore();
   }

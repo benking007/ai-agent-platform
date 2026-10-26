@@ -63,6 +63,20 @@ test('expert delivery pills open the in-app peer thread', () => {
   assert.equal(chat.includes('Bot决策路由'), false);
 });
 
+test('expert handoff does not paint a raw stream failure under the thinking line', () => {
+  assert.match(chat, /streamFailureMessage/);
+  assert.match(chat, /isExpertHandoff/);
+  assert.match(chat, /isRecoverableStreamError/);
+  assert.match(chat, /shouldOpenRunStream/);
+  assert.match(chat, /expertHandoffRef\.current/);
+  assert.equal(
+    chat.includes("setError(err.message || '实时输出中断，结果出来后会刷新')"),
+    false,
+  );
+  assert.match(chat, /execution !== 'expert'/);
+  assert.match(chat, /<ThinkingLine/);
+});
+
 test('the chat thread renders status text, not tool or step detail', () => {
   assert.match(chat, /threadItems/);
   assert.match(thread, /正在思考/);
