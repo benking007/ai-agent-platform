@@ -189,6 +189,12 @@ class AssetRegistry:
             result["file"] = filename
         return result
 
+    def type_label(self, asset_type: str) -> str:
+        item = self._types.get(str(asset_type or "").strip().lower())
+        if not item:
+            return ""
+        return str(item.get("label") or "").strip()
+
     def guide_files(self) -> dict[str, str]:
         return {
             name: str(item["guide"]["file"])
@@ -229,6 +235,40 @@ class AssetRegistry:
                 if reference is not None:
                     resolved.append(reference.asset_type)
         return tuple(dict.fromkeys(resolved))
+
+    def guide_keyword_hits(
+        self, request_text: str
+    ) -> tuple[tuple[str, int, str], ...]:
+        """已登记 guide 的字面关键词命中，形如 ``(guide_type, start, keyword)``。
+
+        每个类型只保留最早且最长的关键词。结果按出现位置、更长关键词、
+        registry 顺序排列，供框架选择，不替代 ``resolve_types``。
+        """
+
+        folded = str(request_text or "").casefold()
+        hits: list[tuple[int, int, int, str, str]] = []
+        for name in self.guide_types:
+            keywords = self._types[name]["recognition"].get("keywords") or []
+            best: tuple[int, str] | None = None
+            for raw in keywords:
+                keyword = str(raw or "").strip()
+                if not keyword:
+                    continue
+                index = folded.find(keyword.casefold())
+                if index < 0:
+                    continue
+                if best is None or index < best[0] or (
+                    index == best[0] and len(keyword) > len(best[1])
+                ):
+                    best = (index, keyword)
+            if best is not None:
+                hits.append(
+                    (best[0], -len(best[1]), self._type_order[name], name, best[1])
+                )
+        hits.sort()
+        return tuple(
+            (name, start, keyword) for start, _length, _order, name, keyword in hits
+        )
 
     def find_type_mentions(self, request_text: str) -> tuple[str, ...]:
         """Return exact manifest-recognized asset/indicator terms in text order."""
