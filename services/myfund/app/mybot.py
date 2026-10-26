@@ -770,6 +770,8 @@ async def execute_mybot_run(run_id: int) -> None:
     recent_context = (
         history_pack.expert_brief_context() if history_pack is not None else None
     )
+    # 近窗焦点只作回退。本轮问题或纠偏后的执行文本已经点了标的时，
+    # 简报不会把整份自选拿去填 symbols / 选框架。
     focus_codes = list(history_pack.focus_codes) if history_pack is not None else None
     focus_labels = (
         [item.label() for item in history_pack.focus_items if item.label()]
