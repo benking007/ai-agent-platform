@@ -278,6 +278,10 @@ test('chat uses an icon rail, floating glass chip/composer and enter-to-send', (
   assert.match(css, /\.stream \.bubble\.bot,\s*\.peer-stream \.bubble\.bot\s*\{[^}]*background:\s*var\(--thread-assistant\)/s);
   assert.match(css, /\.bubble\.bot \.markdown-body\s*\{[^}]*font-size:\s*var\(--thread-body\)/s);
   assert.match(css, /\.bubble\.bot \.markdown-body strong\s*\{[^}]*font-weight:\s*500/s);
+  assert.doesNotMatch(css, /\.bubble\.bot \.markdown-body strong\s*\{[^}]*font-size:/);
+  assert.match(css, /\.ask-question\s*\{[^}]*font-size:\s*var\(--thread-body\)/s);
+  assert.match(css, /\.page-card-title\s*\{[^}]*font-size:\s*var\(--thread-body\)/s);
+  assert.match(css, /\.bubble\.bot \.markdown-body h1,\s*\.bubble\.bot \.markdown-body h2,\s*\.bubble\.bot \.markdown-body h3\s*\{[^}]*font-size:\s*var\(--thread-body\)/s);
   assert.match(css, /\.page-card\s*\{[^}]*background:\s*var\(--thread-card\)/s);
   assert.match(css, /\.ask-card\s*\{[^}]*background:\s*var\(--thread-card\)/s);
   assert.match(css, /\.page-card-toc\s*\{[^}]*background:\s*#fff/s);
