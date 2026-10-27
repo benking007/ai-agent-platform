@@ -812,6 +812,31 @@ button { -webkit-tap-highlight-color: transparent; }
   padding: 1px 0;
 }
 
+.reader-toc-link {
+  display: block;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  line-height: inherit;
+  text-align: left;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.reader-toc-link:hover,
+.reader-toc-link:focus-visible {
+  color: var(--thread-ink);
+  outline: none;
+}
+
+.reader-body .markdown-body .md-heading-anchor {
+  scroll-margin-top: 12px;
+}
+
 .page-card-foot {
   display: flex;
   align-items: center;
