@@ -9,7 +9,7 @@ import json
 import logging
 import re
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
@@ -31,7 +31,13 @@ from .mybot_delivery import (
     mybot_session_id,
 )
 from .mybot_expert_calls import expert_call_stats, list_expert_calls
-from .mybot_schedules import ScheduleEnabledPatch, list_schedules, set_schedule_enabled
+from .mybot_schedules import (
+    ScheduleCreateIn,
+    ScheduleEnabledPatch,
+    create_bot_schedule,
+    list_schedules,
+    set_schedule_enabled,
+)
 from .mybot_peer_thread import load_peer_thread
 from .mybot_decision import maybe_record_shadow_decision
 from .mybot_dispatch import (
@@ -113,6 +119,11 @@ class BotPatch(BaseModel):
 
 class MessageIn(BaseModel):
     text: str = Field(min_length=1, max_length=8000)
+
+
+class WakeIn(BaseModel):
+    text: str | None = Field(default=None, max_length=8000)
+    task_id: int | None = Field(default=None, ge=1)
 
 
 def _user_id(user: dict) -> int:
@@ -632,6 +643,129 @@ def patch_schedule(
         )
 
 
+@router.post("/{bot_id}/schedules", status_code=201)
+def post_schedule(
+    bot_id: int,
+    body: ScheduleCreateIn,
+    user: dict = Depends(get_current_user),
+):
+    """自然语言或 cron 创建本 bot 的定时任务。"""
+    uid = _user_id(user)
+    with get_conn() as conn:
+        _own_bot(conn, uid, bot_id)
+    try:
+        return create_bot_schedule(
+            uid,
+            int(bot_id),
+            text=body.text,
+            cron=body.cron,
+            plan=body.plan,
+            name=body.name,
+            prompt=body.prompt,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/{bot_id}/wake", status_code=202)
+async def post_wake(
+    bot_id: int,
+    body: WakeIn,
+    user: dict = Depends(get_current_user),
+):
+    """手动唤醒。调度器走同一套 prepare，不在这里强制专家。"""
+    from .mybot_wake import wake_bot
+
+    uid = _user_id(user)
+    result = await wake_bot(
+        user_id=uid,
+        bot_id=int(bot_id),
+        text=(body.text or "").strip() or None,
+        task_id=body.task_id,
+        origin="wake",
+    )
+    if result.get("skipped"):
+        raise HTTPException(status_code=429, detail="唤醒被跳过")
+    return {
+        "run_id": result.get("run_id"),
+        "bot_id": int(bot_id),
+        "status": "running",
+    }
+
+
+@router.get("/{bot_id}/library")
+def get_library(bot_id: int, user: dict = Depends(get_current_user)):
+    from .mybot_library import list_library
+
+    uid = _user_id(user)
+    with get_conn() as conn:
+        _own_bot(conn, uid, bot_id)
+        return list_library(conn, uid, int(bot_id))
+
+
+@router.get("/{bot_id}/library/{item_id}")
+def get_library_item(
+    bot_id: int,
+    item_id: int,
+    user: dict = Depends(get_current_user),
+):
+    from .mybot_library import library_preview
+
+    uid = _user_id(user)
+    with get_conn() as conn:
+        _own_bot(conn, uid, bot_id)
+        return library_preview(conn, uid, int(bot_id), int(item_id))
+
+
+@router.get("/{bot_id}/library/{item_id}/file")
+def get_library_file(
+    bot_id: int,
+    item_id: int,
+    user: dict = Depends(get_current_user),
+):
+    from .mybot_library import library_file
+
+    uid = _user_id(user)
+    with get_conn() as conn:
+        _own_bot(conn, uid, bot_id)
+        return library_file(conn, uid, int(bot_id), int(item_id))
+
+
+@router.post("/{bot_id}/upload")
+async def post_upload(
+    bot_id: int,
+    file: UploadFile = File(...),
+    user: dict = Depends(get_current_user),
+):
+    """聊天附件落盘并进入该 bot 的资料库。"""
+    from . import config
+    from .mybot_library import store_upload
+
+    uid = _user_id(user)
+    with get_conn() as conn:
+        bot = _own_bot(conn, uid, bot_id)
+        if not _row_bool(bot, "enabled", True):
+            raise HTTPException(status_code=409, detail="bot 已停用")
+    chunks: list[bytes] = []
+    total = 0
+    limit = int(config.UPLOAD_MAX_BYTES)
+    while True:
+        piece = await file.read(1024 * 1024)
+        if not piece:
+            break
+        total += len(piece)
+        if total > limit:
+            raise HTTPException(status_code=413, detail="文件超过 20MB 上限")
+        chunks.append(piece)
+    return store_upload(
+        uid,
+        int(bot_id),
+        file.filename,
+        file.content_type,
+        b"".join(chunks),
+    )
+
+
 @router.get("/{bot_id}/deliveries/{call_id}/thread")
 def get_peer_thread(
     bot_id: int,
@@ -917,6 +1051,8 @@ async def execute_mybot_run(run_id: int) -> None:
     system_extra = (
         "你是用户在 mybot 里创建的一个 bot，只服务当前这条对话。"
         "解释和盯盘，不替用户下单，不承诺收益。"
+        "如果用户明确要定时提醒、周期任务或只提醒一次，调用 create_bot_schedule，"
+        "不要只口头答应。到点是否升级专家由现有分流决定，创建时不要指定专家。"
     )
     recent_context = (
         history_pack.expert_brief_context() if history_pack is not None else None
@@ -1067,6 +1203,12 @@ def _finish_run(
                 int(run_id),
             ),
         )
+    try:
+        from .mybot_wake import finalize_schedule_wake
+
+        finalize_schedule_wake(int(run_id), status)
+    except Exception:  # noqa: BLE001 - 收口失败不得挡住回答
+        logger.exception("schedule wake finalize failed run_id=%s", run_id)
     if status == "succeeded" and answer and row is not None:
         _persist_run_proposal(
             int(row["user_id"]),

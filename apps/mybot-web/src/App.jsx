@@ -6,7 +6,7 @@ import NewBot from './pages/NewBot.jsx';
 import BotManageHome from './pages/manage/BotManageHome.jsx';
 import BotEdit from './pages/manage/BotEdit.jsx';
 import ExpertAnalysis from './pages/manage/ExpertAnalysis.jsx';
-import ManagePlaceholder from './pages/manage/ManagePlaceholder.jsx';
+import LibraryList from './pages/manage/LibraryList.jsx';
 import ScheduleList from './pages/manage/ScheduleList.jsx';
 
 function Private({ children }) {
@@ -60,7 +60,7 @@ export default function App() {
         path="/:botId/manage/library"
         element={(
           <Private>
-            <ManagePlaceholder title="资料库" />
+            <LibraryList />
           </Private>
         )}
       />

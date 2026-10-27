@@ -154,6 +154,7 @@ class ExecuteLocalTurnTests(unittest.IsolatedAsyncioTestCase):
                 "stock_daily_basic",
                 "myfunds_quotes",
                 "watchlist_list",
+                "create_bot_schedule",
             ],
         )
         if symbols is not None:

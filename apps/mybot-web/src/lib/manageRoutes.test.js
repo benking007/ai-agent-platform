@@ -9,6 +9,7 @@ const edit = readFileSync(new URL('../pages/manage/BotEdit.jsx', import.meta.url
 const expert = readFileSync(new URL('../pages/manage/ExpertAnalysis.jsx', import.meta.url), 'utf8');
 const css = readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
 const schedules = readFileSync(new URL('../pages/manage/ScheduleList.jsx', import.meta.url), 'utf8');
+const library = readFileSync(new URL('../pages/manage/LibraryList.jsx', import.meta.url), 'utf8');
 const automationsUrl = readFileSync(new URL('./myfundAutomations.js', import.meta.url), 'utf8');
 
 test('manage routes and chat entry point', () => {
@@ -38,6 +39,19 @@ test('manage routes and chat entry point', () => {
   assert.match(schedules, /target="_blank"/);
   assert.match(schedules, /role="switch"/);
   assert.match(schedules, /notify_channels/);
+  assert.match(schedules, /创建请在聊天里说/);
+  assert.equal(schedules.includes('createSchedule'), false);
+  assert.equal(schedules.includes('用一句话创建定时任务'), false);
+  assert.match(app, /LibraryList/);
+  assert.equal(app.includes('ManagePlaceholder title="资料库"'), false);
+  assert.match(library, /groupLibraryByDay/);
+  assert.match(library, /library-day/);
+  assert.match(library, /BotMarkdown/);
+  assert.match(library, /libraryFile/);
+  assert.match(chat, /composer-attach/);
+  assert.match(chat, /mybotsApi\.upload/);
+  assert.match(css, /\.library-preview/);
+  assert.equal(css.includes('.schedule-create'), false);
   assert.match(automationsUrl, /https:\/\/myfund\.work/);
   assert.match(automationsUrl, /\/automations/);
   assert.match(css, /@media \(min-width: 880px\)/);

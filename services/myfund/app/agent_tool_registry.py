@@ -225,6 +225,11 @@ def bind_tool_context_args(
     }
     if ctx.get("user_id") is not None:
         args["_user_id"] = ctx["user_id"]
+    if ctx.get("bot_id") is not None:
+        try:
+            args["_bot_id"] = int(ctx["bot_id"])
+        except (TypeError, ValueError):
+            pass
     if ctx.get("task_id") is not None:
         args["_task_id"] = ctx["task_id"]
     if ctx.get("run_id") is not None:
@@ -235,6 +240,8 @@ def bind_tool_context_args(
             args["_trace_id"] = agent_run["trace_id"]
         if agent_run.get("surface"):
             args["_surface"] = agent_run["surface"]
+    if not args.get("_surface") and ctx.get("surface"):
+        args["_surface"] = str(ctx.get("surface") or "").strip()
     if ctx.get("_run_workspace"):
         args["_run_workspace"] = ctx["_run_workspace"]
     if ctx.get("_orchestration_context"):

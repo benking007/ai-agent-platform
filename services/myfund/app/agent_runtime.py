@@ -2047,6 +2047,21 @@ async def run_agent(
         except (asyncio.TimeoutError, Exception):
             logger.debug("ifund MCP register skipped", exc_info=True)
         tools = _tools_payload(tools_allowlist, role=role_key)
+        surface = ""
+        if isinstance(context, dict):
+            surface = str(context.get("surface") or "")
+        if surface == "expert" and "create_bot_schedule" in TOOL_REGISTRY:
+            names = {
+                item.get("function", {}).get("name")
+                for item in tools
+                if isinstance(item, dict)
+            }
+            if "create_bot_schedule" not in names:
+                tools.extend(
+                    item
+                    for item in openai_tools()
+                    if item.get("function", {}).get("name") == "create_bot_schedule"
+                )
         # Handler authorization must use the exact same concrete names exposed
         # in the schema.  This also prevents a model from guessing a hidden tool
         # when the caller used the default metadata policy.

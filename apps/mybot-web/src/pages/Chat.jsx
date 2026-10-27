@@ -27,7 +27,7 @@ import BotRail from '../components/BotRail.jsx';
 import PeerThread from '../components/PeerThread.jsx';
 import ShareDialog from '../components/ShareDialog.jsx';
 import { inkOnColor, resolveIcon } from '../lib/botIcon.js';
-import { composerCanSend, composerPlaceholder, composerSendText } from '../lib/composer.js';
+import { composerCanSend, composerOutgoingText, composerPlaceholder, composerSendText } from '../lib/composer.js';
 import { shouldPinThreadEnd } from '../lib/threadLayout.js';
 import {
   beginTailFetch,
@@ -396,6 +396,7 @@ export default function Chat() {
   const streamRef = useRef(null);
   const streamEndRef = useRef(null);
   const composerRef = useRef(null);
+  const fileRef = useRef(null);
   const stickRef = useRef(true);
   const instantPinRef = useRef(true);
   const loadingOlderRef = useRef(false);
@@ -420,6 +421,7 @@ export default function Chat() {
   const hasMore = history.hasMore;
   runsRef.current = runs;
   const [draft, setDraft] = useState('');
+  const [attachments, setAttachments] = useState([]);
   const [error, setError] = useState('');
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [sending, setSending] = useState(false);
@@ -498,6 +500,7 @@ export default function Chat() {
     setHiddenAsks({});
     setProposalState({});
     setPendingText('');
+    setAttachments([]);
     setDrawerOpen(false);
     setReaderView(null);
     return undefined;
@@ -553,6 +556,7 @@ export default function Chat() {
     hasBot: Boolean(bot),
     sending,
     enabled: Boolean(bot?.enabled),
+    attachments,
   });
 
   useEffect(() => {
@@ -824,9 +828,14 @@ export default function Chat() {
       await decideProposal(open, action);
       return;
     }
+    await deliverMessage(value, [], value);
+  }
+
+  async function deliverMessage(value, files, restoreDraft) {
     setSending(true);
     setError('');
     setDraft('');
+    setAttachments([]);
     if (!openedOnHistory && items.length === 0) {
       fromEmptyRef.current = value;
       setFromEmpty(true);
@@ -837,27 +846,61 @@ export default function Chat() {
       composerRef.current.style.height = 'auto';
     }
     try {
+      for (const item of files) {
+        await mybotsApi.upload(id, item.file);
+      }
       const sent = await mybotsApi.send(id, value);
       if (sent?.run_id) setLive(emptyLive(sent.run_id));
       await loadRuns(id);
     } catch (err) {
       setError(err.message || '发送失败');
-      setDraft(value);
+      setDraft(restoreDraft || '');
+      setAttachments(files);
     } finally {
       setPendingText('');
       setSending(false);
     }
   }
 
+  function submitComposer() {
+    const files = attachments;
+    const value = composerOutgoingText({ draft, suggestion, attachments: files });
+    if (!value || !id || sending) return;
+    const typed = composerSendText({ draft, suggestion });
+    const open = lastOpenProposal(items);
+    const action = proposalReply(typed);
+    if (open && action && files.length === 0) {
+      setDraft('');
+      if (composerRef.current) composerRef.current.style.height = 'auto';
+      decideProposal(open, action);
+      return;
+    }
+    deliverMessage(value, files, composerSendText({ draft, suggestion }));
+  }
+
+  function onPickFiles(event) {
+    const picked = Array.from(event.target.files || []);
+    event.target.value = '';
+    if (!picked.length) return;
+    setAttachments((prev) => [
+      ...prev,
+      ...picked.map((file) => ({
+        key: `${file.name}-${file.size}-${file.lastModified}-${Math.random().toString(36).slice(2)}`,
+        file,
+        name: file.name,
+      })),
+    ].slice(0, 8));
+  }
+
   function send(event) {
     event.preventDefault();
-    sendText(composerSendText({ draft, suggestion }));
+    submitComposer();
   }
 
   function onComposerKeyDown(event) {
     if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault();
-      sendText(composerSendText({ draft, suggestion }));
+      submitComposer();
     }
   }
 
@@ -1005,7 +1048,43 @@ export default function Chat() {
           {peer ? null : (
           <div className="composer-float">
             {!bot?.enabled && bot ? <p className="composer-hint">这个 bot 已停用</p> : null}
+            {attachments.length > 0 ? (
+              <ul className="composer-files">
+                {attachments.map((item) => (
+                  <li key={item.key}>
+                    <span>{item.name}</span>
+                    <button
+                      type="button"
+                      aria-label={`移除${item.name}`}
+                      onClick={() => setAttachments((prev) => prev.filter((row) => row.key !== item.key))}
+                    >
+                      ×
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
             <form className="composer" onSubmit={send}>
+              <button
+                type="button"
+                className="composer-attach"
+                aria-label="添加附件"
+                title="添加图片或文件"
+                disabled={!bot?.enabled}
+                onClick={() => fileRef.current?.click()}
+              >
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+                  <path d="M21.4 11.6 12.7 20.3a5 5 0 0 1-7.1-7.1l8.8-8.8a3.5 3.5 0 0 1 5 5L10.6 18a2 2 0 0 1-2.8-2.8l7.8-7.8" />
+                </svg>
+              </button>
+              <input
+                ref={fileRef}
+                type="file"
+                hidden
+                multiple
+                accept="image/*,.pdf,.txt,.md,.csv,.tsv,.json,.doc,.docx,.xls,.xlsx"
+                onChange={onPickFiles}
+              />
               <textarea
                 ref={composerRef}
                 rows={1}
