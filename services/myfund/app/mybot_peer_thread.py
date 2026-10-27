@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 from typing import Any, Mapping
 
-from .answer_cards import build_answer_cards
+from .answer_cards import build_answer_cards, report_title_from_request_meta
 from .db import get_conn, table_columns
 from .expert import ensure_expert_call_schema
 from .mybot_delivery import (
@@ -128,7 +128,12 @@ def _reader_from_cards(cards: Any) -> dict[str, Any] | None:
     return None
 
 
-def _reply_message(answer_json: Any, run_answer: str) -> dict[str, Any] | None:
+def _reply_message(
+    answer_json: Any,
+    run_answer: str,
+    *,
+    request_json: Any = None,
+) -> dict[str, Any] | None:
     payload = _as_dict(answer_json)
     cards = payload.get("cards") if isinstance(payload.get("cards"), list) else []
     lead = str(payload.get("text") or "").strip()
@@ -138,7 +143,12 @@ def _reply_message(answer_json: Any, run_answer: str) -> dict[str, Any] | None:
         source = lead or str(run_answer or "").strip()
         if not source:
             return None
-        display, built = build_answer_cards(source, allow_reader=True)
+        report_title = report_title_from_request_meta(request_json)
+        display, built = build_answer_cards(
+            source,
+            allow_reader=True,
+            report_title=report_title,
+        )
         reader = _reader_from_cards(built)
         body = str(display or "").strip() or source
     if reader is not None:
@@ -218,7 +228,7 @@ def build_peer_thread(
             }
         )
     if status in _SUCCESS_STATUSES:
-        reply = _reply_message(answer_json, run_answer)
+        reply = _reply_message(answer_json, run_answer, request_json=request_json)
         if reply:
             messages.append(reply)
         complete = notes.get("complete")

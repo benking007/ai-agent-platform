@@ -173,13 +173,116 @@ function firstParagraph(markdown) {
   return '';
 }
 
-export function readerFromMarkdown(markdown) {
-  const body = String(markdown || '').trim();
-  if (!isLongForm(body)) return null;
+const MODULE_HEADING_RE = /^模块\s*[A-Za-z0-9]/i;
+const TOC_BODY_LIMIT = 32;
+
+function isModuleHeading(title) {
+  return MODULE_HEADING_RE.test(String(title || '').trim());
+}
+
+function firstHeadingLevel(body) {
+  const lines = String(body || '').trim().split('\n');
+  if (!lines.length) return null;
+  const match = /^(#{1,6})\s+(.+?)\s*$/.exec(lines[0].trim());
+  if (!match) return null;
+  return { level: match[1].length, title: plain(match[2]) };
+}
+
+function hasResearchH1(body) {
+  const parsed = firstHeadingLevel(body);
+  return Boolean(parsed && parsed.level === 1 && parsed.title && !isModuleHeading(parsed.title));
+}
+
+function bodyHasTocSection(body) {
+  return /^##\s+目录\s*$/m.test(String(body || ''));
+}
+
+function tocBodyEntries(body) {
+  const entries = [];
+  const matcher = /^(#{1,6})\s+(.+?)\s*$/gm;
+  let match = matcher.exec(String(body || ''));
+  while (match) {
+    const level = match[1].length;
+    const title = plain(match[2]);
+    if (level >= 2 && title && !/^目录\s*$/i.test(title)) entries.push(title);
+    match = matcher.exec(body);
+  }
+  return entries;
+}
+
+function resolveReportTitle(body, reportTitle) {
+  const explicit = clip(plain(reportTitle || ''), TITLE_LIMIT);
+  if (explicit) return explicit || '分析报告';
+  const parsed = firstHeadingLevel(body);
+  if (parsed && parsed.level === 1 && parsed.title && !isModuleHeading(parsed.title)) {
+    return clip(parsed.title, TITLE_LIMIT) || '分析报告';
+  }
+  return '分析报告';
+}
+
+function navigationToc(headings, title) {
+  const items = [];
+  for (const item of headings) {
+    if (item === title || /^目录\s*$/i.test(item)) continue;
+    items.push(item);
+    if (items.length >= TOC_LIMIT) break;
+  }
+  return items;
+}
+
+function replaceLeadingH1(body, title) {
+  const lines = String(body || '').split('\n');
+  if (!lines.length) return `# ${title}`;
+  if (/^#\s+\S/.test(lines[0])) {
+    lines[0] = `# ${title}`;
+    return lines.join('\n').trim();
+  }
+  return body;
+}
+
+export function ensureReaderReportBody(markdown, reportTitle = '') {
+  const raw = String(markdown || '').trim();
+  if (!raw || !isLongForm(raw)) return raw;
+  const explicitTitle = clip(plain(reportTitle || ''), TITLE_LIMIT);
+  let body = raw;
+  let title = explicitTitle || resolveReportTitle(body, '');
+  let hasH1 = hasResearchH1(body);
+  if (explicitTitle && hasH1) {
+    const current = firstHeadingLevel(body);
+    if (current && current.title !== explicitTitle) {
+      body = replaceLeadingH1(body, explicitTitle);
+    }
+  }
+  hasH1 = hasResearchH1(body);
+  const hasToc = bodyHasTocSection(body);
+  const tocEntries = tocBodyEntries(body);
+  if (hasH1 && hasToc) return body;
+  if (hasH1 && !hasToc && tocEntries.length) {
+    const lines = body.split('\n');
+    let insertAt = 1;
+    while (insertAt < lines.length && !lines[insertAt].trim()) insertAt += 1;
+    const block = ['## 目录', '', ...tocEntries.slice(0, TOC_BODY_LIMIT).map((item) => `- ${item}`), ''];
+    return [...lines.slice(0, insertAt), ...block, ...lines.slice(insertAt)].join('\n').trim();
+  }
+  if (!hasH1) {
+    const parts = [`# ${title}`, ''];
+    if (!hasToc && tocEntries.length) {
+      parts.push('## 目录', '', ...tocEntries.slice(0, TOC_BODY_LIMIT).map((item) => `- ${item}`), '');
+    }
+    parts.push(body);
+    return parts.join('\n').trim();
+  }
+  return body;
+}
+
+export function readerFromMarkdown(markdown, reportTitle = '') {
+  const raw = String(markdown || '').trim();
+  if (!isLongForm(raw)) return null;
+  const body = ensureReaderReportBody(raw, reportTitle);
   const headings = extractHeadings(body);
-  const title = headings[0] || clip(firstParagraph(body) || '分析报告', TITLE_LIMIT);
-  const excerpt = clip(firstParagraph(body), EXCERPT_LIMIT);
-  let toc = headings.slice(1).filter((item) => item !== title).slice(0, TOC_LIMIT);
+  const title = resolveReportTitle(body, reportTitle);
+  const excerpt = clip(firstParagraph(raw), EXCERPT_LIMIT);
+  let toc = navigationToc(headings, title);
   if (!toc.length) {
     toc = headings.filter((item) => item !== title).slice(0, TOC_LIMIT);
   }
@@ -356,7 +459,8 @@ export function splitStructured(raw, run = null) {
   const text = followSplit.text;
   const local = String(run?.execution || '').toLowerCase() === 'local';
   const fromCards = local ? null : readerFromCards(run?.cards);
-  const reader = fromCards || (allowsPageCard(run) ? readerFromMarkdown(text) : null);
+  const reportTitle = String(run?.user_message || '').trim();
+  const reader = fromCards || (allowsPageCard(run) ? readerFromMarkdown(text, reportTitle) : null);
   return { text: reader ? '' : text, ask: askSplit.ask, proposal, reader, followUp };
 }
 

@@ -6,10 +6,13 @@ import unittest
 
 from app.answer_cards import (
     build_answer_cards,
+    ensure_reader_report_body,
     is_long_form,
     reader_card_from_markdown,
     reader_markdown_from_cards,
 )
+from app.guides_files import guide_report_modules
+from app.report_quality import assess_guide_module_coverage
 
 SHORT = "盘前没有新公告。"
 REPORT = "\n".join(
@@ -51,7 +54,9 @@ class AnswerCardTests(unittest.TestCase):
         self.assertEqual(reader["title"], "贵州茅台深度分析")
         self.assertIn("估值与资金面共振", reader["excerpt"])
         self.assertEqual(reader["toc"][:3], ["结论", "估值", "资金"])
-        self.assertEqual(reader["markdown"], REPORT)
+        self.assertIn("# 贵州茅台深度分析", reader["markdown"])
+        self.assertIn("## 目录", reader["markdown"])
+        self.assertIn("## 结论", reader["markdown"])
         self.assertEqual(lead, reader["excerpt"])
         self.assertLess(len(lead), len(REPORT))
 
@@ -83,6 +88,37 @@ class AnswerCardTests(unittest.TestCase):
         cards = [{"type": "reader", "markdown": REPORT, "title": "研报"}]
         self.assertEqual(reader_markdown_from_cards(cards, "摘要"), REPORT)
         self.assertEqual(reader_markdown_from_cards([], "摘要"), "摘要")
+
+    def test_framework_report_gets_user_title_and_body_toc(self):
+        framework_report = "\n".join(
+            [
+                "## 模块 A：数据基准与分析边界",
+                "",
+                "标的身份已核实：MiniMax 是已上市的港股。",
+                "",
+                "## 模块 B：核心结论",
+                "",
+                "结论偏中性，等待更多数据确认。",
+                "",
+                "## 模块 C：公司、治理与资本配置",
+                "",
+                "治理结构稳定，资本开支节奏可控。",
+            ]
+        )
+        user_title = "帮我研究稀宇科技 MiniMax 的投资价值"
+        card = reader_card_from_markdown(framework_report, report_title=user_title)
+        self.assertIsNotNone(card)
+        markdown = card["markdown"]
+        self.assertTrue(markdown.startswith(f"# {user_title}"))
+        self.assertIn("## 目录", markdown)
+        self.assertIn("- 模块 A：数据基准与分析边界", markdown)
+        self.assertIn("## 模块 A：数据基准与分析边界", markdown)
+        self.assertEqual(card["title"], user_title)
+        self.assertEqual(card["toc"][0], "模块 A：数据基准与分析边界")
+
+        coverage = assess_guide_module_coverage(markdown, guide_report_modules("stock"))
+        covered_ids = {item["module_id"] for item in coverage["covered_modules"]}
+        self.assertTrue({"A", "B", "C"}.issubset(covered_ids))
 
 
 if __name__ == "__main__":

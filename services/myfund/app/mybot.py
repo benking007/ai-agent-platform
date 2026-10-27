@@ -267,7 +267,11 @@ def _run_dict(
         status = task.get("status") or "pending_approval"
     stored = row["answer"] or ""
     is_expert = _is_expert_execution(delivery, execution)
-    display, cards = build_answer_cards(stored, allow_reader=is_expert)
+    display, cards = build_answer_cards(
+        stored,
+        allow_reader=is_expert,
+        report_title=str(row["user_message"] or "").strip() or None,
+    )
     return {
         "id": int(row["id"]),
         "bot_id": int(row["bot_id"]),
