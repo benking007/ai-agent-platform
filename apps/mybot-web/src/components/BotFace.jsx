@@ -29,8 +29,10 @@ export default function BotFace({
       }}
       aria-hidden="true"
     >
-      <span className="eye left" />
-      <span className="eye right" />
+      <span className="eyes">
+        <span className="eye left" />
+        <span className="eye right" />
+      </span>
     </span>
   );
 }
