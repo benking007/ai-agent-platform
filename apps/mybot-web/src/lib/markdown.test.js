@@ -1,0 +1,41 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import test from 'node:test';
+import { markdownLinkLabel } from './markdownLinks.js';
+
+test('markdownLinkLabel keeps readable link text instead of the raw URL', () => {
+  assert.equal(
+    markdownLinkLabel('https://www.minimax.cn/news/foo', 'MiniMax 官方公告'),
+    'MiniMax 官方公告',
+  );
+});
+
+test('markdownLinkLabel shortens autolinked URLs to the hostname', () => {
+  const href = 'https://www.minimax.cn/news/minimax%E5%8F%91%E5%B8%83';
+  assert.equal(markdownLinkLabel(href, href), 'minimax.cn');
+  assert.equal(markdownLinkLabel(href, decodeURIComponent(href)), 'minimax.cn');
+});
+
+test('markdownLinkLabel clips very long custom labels', () => {
+  const long = 'A'.repeat(80);
+  assert.equal(markdownLinkLabel('https://example.com', long).length, 56);
+  assert.match(markdownLinkLabel('https://example.com', long), /…$/);
+});
+
+test('reader markdown styles keep headings near body size and render tables', () => {
+  const css = readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
+  assert.match(css, /\.reader-body \.markdown-body h1[\s\S]*font-size:\s*16px/);
+  assert.match(css, /\.reader-body \.markdown-body h1[\s\S]*font-weight:\s*550/);
+  assert.match(css, /\.reader-body \.markdown-body table/);
+  assert.match(css, /\.md-link-text[\s\S]*text-decoration:\s*underline/);
+});
+
+test('chat and peer thread share the markdown renderer module', () => {
+  const chat = readFileSync(new URL('../pages/Chat.jsx', import.meta.url), 'utf8');
+  const peer = readFileSync(new URL('../components/PeerThread.jsx', import.meta.url), 'utf8');
+  const markdown = readFileSync(new URL('./markdown.jsx', import.meta.url), 'utf8');
+  assert.match(chat, /from '\.\.\/lib\/markdown\.jsx'/);
+  assert.match(peer, /from '\.\.\/lib\/markdown\.jsx'/);
+  assert.match(markdown, /remarkGfm/);
+  assert.match(markdown, /components={markdownComponents}/);
+});
