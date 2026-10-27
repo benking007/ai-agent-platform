@@ -21,7 +21,7 @@ from pydantic import BaseModel, Field
 from . import config
 from .agent_runtime import run_agent
 from .agent_summary import build_deterministic_chat_summary
-from .answer_cards import build_answer_cards
+from .answer_cards import build_answer_cards, report_title_from_request_meta
 from .chat_gate_config import get_chat_gate_config
 from .auth import get_current_user
 from .db import _is_mysql_conn, get_conn, table_columns
@@ -531,8 +531,9 @@ def _expert_max_iter() -> int:
             return max(1, int(config.CHAT_MAX_ITER_DEFAULT))
 
 
-def _answer_payload(text: str) -> dict[str, Any]:
-    display, cards = build_answer_cards(text)
+def _answer_payload(text: str, *, request_meta: dict[str, Any] | None = None) -> dict[str, Any]:
+    report_title = report_title_from_request_meta(request_meta)
+    display, cards = build_answer_cards(text, report_title=report_title)
     return {"text": display, "cards": cards}
 
 
@@ -997,7 +998,7 @@ async def create_expert_call(
         session_id=session_id,
         idempotency_key=key,
         status=status,
-        answer=_answer_payload(answer_text),
+        answer=_answer_payload(answer_text, request_meta=stored_request),
         tool_trace=(
             _tool_trace_from_result(result, required=True)
             if is_partial

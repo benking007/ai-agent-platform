@@ -527,10 +527,28 @@ test('long expert markdown becomes a reader card and leaves the bubble empty', (
   assert.equal(pending[1].role, 'delivery');
   assert.equal(pending[1].delivery.agent.name, '麦复AI专家');
   assert.equal(pending[2].text, '');
-  assert.equal(pending[2].reader.title, '贵州茅台深度分析');
+  assert.equal(pending[2].reader.title, '帮我写一份茅台深度研报');
+  assert.match(pending[2].reader.markdown, /^# 帮我写一份茅台深度研报/);
   assert.match(pending[2].reader.excerpt, /估值与资金面共振/);
   assert.deepEqual(pending[2].reader.toc.slice(0, 3), ['结论', '估值', '资金']);
   assert.match(pending[2].reader.markdown, /不宜追第一波/);
+});
+
+test('framework expert report uses the user question as h1 and adds an in-body toc', () => {
+  const framework = [
+    '## 模块 A：数据基准与分析边界',
+    '',
+    '标的身份已核实。',
+    '',
+    '## 模块 B：核心结论',
+    '',
+    '结论偏中性。',
+  ].join('\n');
+  const reader = readerFromMarkdown(framework, '研究稀宇科技 MiniMax');
+  assert.equal(reader.title, '研究稀宇科技 MiniMax');
+  assert.match(reader.markdown, /^# 研究稀宇科技 MiniMax/);
+  assert.match(reader.markdown, /## 目录/);
+  assert.match(reader.markdown, /- 模块 A：数据基准与分析边界/);
 });
 
 test('expert execution still infers a page-card when delivery is missing', () => {
@@ -544,7 +562,7 @@ test('expert execution still infers a page-card when delivery is missing', () =>
   ]);
   assert.equal(items.some((item) => item.role === 'delivery'), false);
   assert.equal(items[1].text, '');
-  assert.equal(items[1].reader.title, '贵州茅台深度分析');
+  assert.equal(items[1].reader.title, '帮我写一份茅台深度研报');
 });
 
 test('structured reader cards win over leftover long answer text', () => {
