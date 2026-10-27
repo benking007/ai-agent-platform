@@ -224,6 +224,7 @@ def test_null_payload_does_not_wipe_a_value_already_on_the_row(tmp_path):
                 "turnover_rate_f": None,
                 "pe_ttm": 30,
             }],
+            require_late_fields=False,
         )
         assert second["written"] == 1
         row = conn.execute(
@@ -261,6 +262,168 @@ def test_apply_does_not_write_a_truncated_page(tmp_path):
         assert left["close"] is None
     finally:
         conn.close()
+
+
+def test_coverage_distinguishes_missing_key_from_explicit_null():
+    missing = [{
+        "ts_code": "600519.SH",
+        "trade_date": "20261027",
+        "close": 1400,
+        "turnover_rate": 1.2,
+        "pe": 20,
+        "pb": 2,
+    }]
+    gap = job.payload_field_coverage(missing)
+    assert gap["key_rates"]["turnover_rate_f"] == 0.0
+    assert gap["key_rates"]["volume_ratio"] == 0.0
+    assert gap["rates"]["close"] == 1.0
+    assert gap["rates"]["turnover_rate"] == 1.0
+    assert job.late_fields_ready(gap) is False
+
+    explicit_null = [{
+        **missing[0],
+        "turnover_rate_f": None,
+        "volume_ratio": float("nan"),
+        "ps_ttm": 8,
+    }]
+    nulled = job.payload_field_coverage(explicit_null)
+    assert nulled["key_rates"]["turnover_rate_f"] == 1.0
+    assert nulled["rates"]["turnover_rate_f"] == 0.0
+    assert nulled["key_rates"]["volume_ratio"] == 1.0
+    assert nulled["rates"]["volume_ratio"] == 0.0
+    assert job.late_fields_ready(nulled) is False
+
+    ready = job.payload_field_coverage([{
+        **explicit_null[0],
+        "turnover_rate_f": 0.4,
+        "volume_ratio": 0.0,
+    }])
+    assert ready["rates"]["volume_ratio"] == 1.0
+    assert job.late_fields_ready(ready) is True
+
+
+def test_apply_does_not_write_when_late_fields_are_null(tmp_path):
+    path = tmp_path / "gap.db"
+    _install(path)
+    conn = open_connection(str(path))
+    try:
+        result = job.apply_trade_dates(
+            conn,
+            ["20261008"],
+            lambda _day: [{
+                "ts_code": "600519.SH",
+                "trade_date": "20261008",
+                "close": 1500,
+                "turnover_rate": 0.4,
+                "turnover_rate_f": None,
+                "volume_ratio": None,
+                "pe": 20,
+                "pb": 7,
+                "ps_ttm": 8,
+            }],
+        )
+        assert result["written"] == 0
+        assert result["stopped"]["reason"] == "late_fields"
+        assert result["stopped"]["upstream"]["turnover_rate_f"] == 0.0
+        assert result["stopped"]["upstream_key"]["turnover_rate_f"] == 1.0
+        assert result["stopped"]["upstream_key"]["volume_ratio"] == 1.0
+        row = conn.execute(
+            "SELECT close, turnover_rate_f, volume_ratio, pe "
+            "FROM market_daily_basic WHERE trade_date='2026-10-08'"
+        ).fetchone()
+        assert row["close"] is None
+        assert row["turnover_rate_f"] is None
+        assert row["volume_ratio"] is None
+        assert row["pe"] is None
+    finally:
+        conn.close()
+
+
+def test_probe_reports_late_upstream_without_writing(tmp_path, monkeypatch, capsys):
+    path = tmp_path / "gap.db"
+    _install(path)
+    monkeypatch.setattr(job, "get_connection", _factory(path))
+
+    def fetch(day: str):
+        return [{
+            "ts_code": "600519.SH",
+            "trade_date": day,
+            "close": 1430,
+            "turnover_rate": 0.3,
+            "pe": 20,
+            "pb": 7.2,
+            "ps_ttm": 8.6,
+            "turnover_rate_f": None,
+            "volume_ratio": None,
+        }]
+
+    monkeypatch.setattr(job, "fetch_tushare_daily_basic", fetch)
+    assert job.main([
+        "--asof", "20261009",
+        "--start", "20261008",
+        "--end", "20261008",
+        "--probe",
+        "--sleep", "0",
+    ]) == 1
+    out = capsys.readouterr().out
+    assert "probe date=2026-10-08" in out
+    assert "field turnover_rate_f upstream_key=1.000000 upstream=0.000000 market=0.000000" in out
+    assert "field volume_ratio upstream_key=1.000000 upstream=0.000000 market=0.000000" in out
+    assert "field close upstream_key=1.000000 upstream=1.000000 market=0.000000" in out
+    assert "field turnover_rate upstream_key=1.000000 upstream=1.000000" in out
+    assert "probe ready=0" in out
+    assert "mirror_used=0" in out
+    assert "written=0" in out
+    conn = open_connection(str(path))
+    try:
+        row = conn.execute(
+            "SELECT close, turnover_rate_f FROM market_daily_basic WHERE trade_date='2026-10-08'"
+        ).fetchone()
+        assert row["close"] is None
+        assert row["turnover_rate_f"] is None
+    finally:
+        conn.close()
+
+
+def test_probe_ready_when_late_fields_are_filled(tmp_path, monkeypatch, capsys):
+    path = tmp_path / "gap.db"
+    _install(path)
+    monkeypatch.setattr(job, "get_connection", _factory(path))
+    monkeypatch.setattr(
+        job,
+        "fetch_tushare_daily_basic",
+        lambda day: [_bar(day, 1430)],
+    )
+    assert job.main([
+        "--asof", "20261009",
+        "--start", "20261008",
+        "--end", "20261008",
+        "--probe",
+        "--sleep", "0",
+    ]) == 0
+    out = capsys.readouterr().out
+    assert "upstream_ready=1" in out
+    assert "probe ready=1" in out
+    conn = open_connection(str(path))
+    try:
+        row = conn.execute(
+            "SELECT close FROM market_daily_basic WHERE trade_date='2026-10-08'"
+        ).fetchone()
+        assert row["close"] is None
+    finally:
+        conn.close()
+
+
+def test_probe_cannot_be_combined_with_apply(tmp_path, monkeypatch):
+    path = tmp_path / "gap.db"
+    _install(path)
+    monkeypatch.setattr(job, "get_connection", _factory(path))
+    assert job.main([
+        "--asof", "20261009",
+        "--probe",
+        "--apply",
+        "--confirm", job.CONFIRM_TOKEN,
+    ]) == 2
 
 
 def test_script_does_not_enable_read_switches_or_read_mirror():
