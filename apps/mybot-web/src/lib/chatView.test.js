@@ -277,7 +277,7 @@ test('chat uses an icon rail, floating glass chip/composer and enter-to-send', (
   assert.match(css, /\.bubble\.bot\s*\{[^}]*border:\s*1px solid var\(--line\)/s);
   assert.match(css, /\.stream \.bubble\.bot,\s*\.peer-stream \.bubble\.bot\s*\{[^}]*background:\s*var\(--thread-assistant\)/s);
   assert.match(css, /\.bubble\.bot \.markdown-body\s*\{[^}]*font-size:\s*var\(--thread-body\)/s);
-  assert.match(css, /\.bubble\.bot \.markdown-body strong\s*\{[^}]*font-weight:\s*600/s);
+  assert.match(css, /\.bubble\.bot \.markdown-body strong\s*\{[^}]*font-weight:\s*500/s);
   assert.match(css, /\.page-card\s*\{[^}]*background:\s*var\(--thread-card\)/s);
   assert.match(css, /\.ask-card\s*\{[^}]*background:\s*var\(--thread-card\)/s);
   assert.match(css, /\.page-card-toc\s*\{[^}]*background:\s*#fff/s);
