@@ -225,7 +225,7 @@ button { -webkit-tap-highlight-color: transparent; }
 }
 
 .rail-icon.on .bot-face:not(.busy) {
-  transform: scale(1.06);
+  transform: rotate(calc(var(--face-lean) * -1)) scale(1.06);
 }
 
 .bot-intro {
@@ -348,7 +348,6 @@ button { -webkit-tap-highlight-color: transparent; }
   --face: #F97316;
   --face-delay: 0s;
   --face-lean: 26deg;
-  --eye-tilt: 28deg;
   position: relative;
   display: inline-block;
   background: var(--face);
@@ -356,6 +355,11 @@ button { -webkit-tap-highlight-color: transparent; }
   overflow: hidden;
   transform-origin: 50% 62%;
   will-change: transform;
+}
+
+/* Idle waiting pose: whole head leans (Grok-style), eyes ride with the shape. */
+.bot-face:not(.busy) {
+  transform: rotate(calc(var(--face-lean) * -1));
 }
 
 .bot-face-sm { width: 28px; height: 28px; }
@@ -406,8 +410,7 @@ button { -webkit-tap-highlight-color: transparent; }
   align-items: center;
   justify-content: center;
   gap: 16%;
-  transform: translate(16%, -18%) rotate(var(--eye-tilt));
-  transform-origin: 58% 56%;
+  transform: translate(12%, -14%);
   pointer-events: none;
 }
 
