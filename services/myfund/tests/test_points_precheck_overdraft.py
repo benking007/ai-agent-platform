@@ -122,7 +122,8 @@ class EstimateFormulaTests(unittest.TestCase):
         estimate = estimate_run_points(user_id, "chat", "flash")
         self.assertEqual(estimate.source, "user_p75")
         self.assertGreaterEqual(estimate.sample_n, 3)
-        self.assertGreater(estimate.points, 2000)
+        # flash 1/2，p75 100万/50万：round(1e6/2000)+round(5e5/2000*2)=1000，ceil(*1.3)=1300
+        self.assertEqual(estimate.points, 1300)
 
     def test_accident_balances_are_rejected(self):
         user_id = _new_user()
@@ -156,11 +157,12 @@ class OverdraftConsumeTests(unittest.TestCase):
     def test_overdraft_within_slack_writes_consume_and_negative_balance(self):
         user_id = _new_user()
         adjust_points(user_id, -(get_balance(user_id) - 900), "预估通过后的尾巴")
+        # 出价 2 / 2000 token：1_100_000 → 1100 点。余额 900 透支 200，仍在 slack 与地板内。
         after = consume_points(
             user_id,
             "flash",
             0,
-            550_000,
+            1_100_000,
             "overdraft-ok",
             allow_overdraft=True,
             estimate=800,

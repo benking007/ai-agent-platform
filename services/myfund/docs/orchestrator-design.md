@@ -1042,9 +1042,11 @@ automation:<run_id>:<model_key>
 
 ```text
 estimated_points_upper =
-  ceil(input_budget / 1000 * model_input_price)
-  + ceil(output_budget / 1000 * model_output_price)
+  ceil(input_budget / 2000 * model_input_price)
+  + ceil(output_budget / 2000 * model_output_price)
 ```
+
+`price_per_1k_*` 列名不改；除数与 `points.TOKENS_PER_PRICE_UNIT`（2000）一致。
 
 运行后实际值按每 model 的真实 usage 与 cached 折扣计算。UI 如展示预估，应明确是“本次配置的理论上界”，不把 18 万/2.4 万当必然消耗。
 

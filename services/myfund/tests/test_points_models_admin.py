@@ -355,7 +355,8 @@ class PointsModelsAdminApiTests(unittest.TestCase):
         before = get_balance(self.user_id)
         first = consume_points(self.user_id, "priced", 1000, 2000, "same-ref")
         second = consume_points(self.user_id, "priced", 1000, 2000, "same-ref")
-        self.assertEqual(first, before - 11)
+        # round(1000/2000*3)+round(2000/2000*4)=round(1.5)+4=6
+        self.assertEqual(first, before - 6)
         self.assertEqual(second, first)
         with get_conn() as conn:
             row = conn.execute(
@@ -365,7 +366,7 @@ class PointsModelsAdminApiTests(unittest.TestCase):
             ).fetchone()
         self.assertEqual(
             tuple(row),
-            (-11, 11, "consume", "priced", 1000, 2000),
+            (-6, 6, "consume", "priced", 1000, 2000),
         )
         with self.assertRaises(ValueError):
             consume_points(self.user_id, "priced", 1000, 2000, None)
@@ -375,10 +376,13 @@ class PointsModelsAdminApiTests(unittest.TestCase):
     def test_05_cached_input_discount_uses_default_and_boundary_rates(self):
         from app.points import consume_points
 
+        # 缺省入价 1，2000 输入且全部 cached。
+        # 50% → 计费输入 1000，round(0.5)=0（Python 半数向偶数）。
+        # 0% → 0。100% → 计费输入 2000，round(1)=1。
         cases = (
-            ("cache-default-50", None, 1),
+            ("cache-default-50", None, 0),
             ("cache-zero", 0, 0),
-            ("cache-full", 100, 2),
+            ("cache-full", 100, 1),
         )
         for ref_id, discount, expected in cases:
             kwargs = {"cached_input_tokens": 2000}
@@ -465,7 +469,8 @@ class PointsModelsAdminApiTests(unittest.TestCase):
         )
         self.assert_status(target, 201)
         target_id = target.json()["id"]
-        adjust_points(target_id, -9990, "并发用例准备")
+        # 余额 5，恰为一次 round(5000/2000*2)=5，另一笔应不足。
+        adjust_points(target_id, -9995, "并发用例准备")
         barrier = threading.Barrier(2)
 
         def consume_or_reject(ref_id: str) -> str:
@@ -501,7 +506,7 @@ class PointsModelsAdminApiTests(unittest.TestCase):
                 (target_id,),
             ).fetchall()
         self.assertEqual(account, 0)
-        self.assertEqual(consumed, 10)
+        self.assertEqual(consumed, 5)
         self.assertEqual(sorted(outcomes), ["insufficient", "ok"])
         self.assertEqual(len(rows), 1)
 
@@ -526,10 +531,11 @@ class PointsModelsAdminApiTests(unittest.TestCase):
         self.assertEqual(pending, 0)
         adjust_points(target_id, 20, "充值后补扣")
         after = consume_points(target_id, "missing-price-model", 0, 5000, "run-replay")
-        self.assertEqual(after, 10)
+        # 充值 20 − round(5000/2000*2)=15
+        self.assertEqual(after, 15)
         self.assertEqual(
             consume_points(target_id, "missing-price-model", 0, 5000, "run-replay"),
-            10,
+            15,
         )
 
     def test_07_chat_done_charges_usage_once(self):
@@ -589,7 +595,8 @@ class PointsModelsAdminApiTests(unittest.TestCase):
             self.assert_status(second, 200)
         me = self.client.get("/api/user/me", headers=headers)
         self.assert_status(me, 200)
-        self.assertEqual(me.json()["balance"], 9995)
+        # flash 1/2：round(1000/2000*1)+round(2000/2000*2)=2
+        self.assertEqual(me.json()["balance"], 9998)
 
     def test_08_automation_success_charges_actual_usage(self):
         from app.automation_runner import run_automation_task
@@ -629,8 +636,9 @@ class PointsModelsAdminApiTests(unittest.TestCase):
         )
         from app.points import get_balance
 
-        # 无进展轮次提前终局后共 5 次调用、聚合扣 25 点；无 notify 摘要加扣。
-        self.assertEqual(get_balance(automation_user_id), 9975)
+        # 无进展轮次提前终局后共 5 次调用，聚合 5000/10000 token 扣 12 点
+        # （round(2.5)+round(10)，半数向偶数）；无 notify 摘要加扣。
+        self.assertEqual(get_balance(automation_user_id), 9988)
 
     def test_09_usage_normalizer_exports_contract_shape(self):
         from app.points import normalize_usage
