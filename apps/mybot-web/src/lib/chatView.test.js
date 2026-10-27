@@ -167,13 +167,14 @@ test('bot bubbles use the markdown renderer and the ask card sits in the thread'
 test('long expert reports render as a page card that opens the in-app reader', () => {
   assert.match(chat, /function PageCard/);
   assert.match(chat, /function Reader/);
-  assert.match(chat, /setReader\(item\.reader\)/);
+  assert.match(chat, /setReaderView/);
+  assert.match(chat, /shareSessionId/);
   assert.match(chat, /On this page/);
   assert.match(chat, /研报/);
   assert.match(chat, /role="dialog"/);
   assert.match(chat, /aria-label="关闭阅读"/);
   assert.match(chat, /aria-label="分享"/);
-  assert.match(chat, /ReaderShareDialog/);
+  assert.match(chat, /<ShareDialog/);
   assert.match(chat, /reader-doc-title/);
   assert.match(thread, /allowsPageCard/);
   assert.match(thread, /execution/);
@@ -191,8 +192,9 @@ test('long expert reports render as a page card that opens the in-app reader', (
     css,
     /\.reader-body \.markdown-body h1,\s*\.reader-body \.markdown-body h2\s*\{[^}]*font-weight:\s*600/s,
   );
-  assert.match(css, /\.reader-share-overlay/);
-  assert.match(css, /\.share-dialog/);
+  const shareCss = readFileSync(new URL('../styles/share-dialog.css', import.meta.url), 'utf8');
+  assert.match(shareCss, /\.modal-overlay/);
+  assert.match(shareCss, /\.share-dialog/);
   assert.doesNotMatch(css, /\.page-card\s*\{[^}]*position\s*:\s*(fixed|sticky)/);
 });
 

@@ -20,7 +20,7 @@ import BotFace from '../components/BotFace.jsx';
 import BotRail from '../components/BotRail.jsx';
 import IconPicker from '../components/IconPicker.jsx';
 import PeerThread from '../components/PeerThread.jsx';
-import ReaderShareDialog from '../components/ReaderShareDialog.jsx';
+import ShareDialog from '../components/ShareDialog.jsx';
 import { compactIcon, inkOnColor, resolveIcon } from '../lib/botIcon.js';
 import { composerCanSend, composerPlaceholder, composerSendText } from '../lib/composer.js';
 import { shouldPinThreadEnd } from '../lib/threadLayout.js';
@@ -182,7 +182,7 @@ function IconShareIos() {
   );
 }
 
-function Reader({ reader, onClose }) {
+function Reader({ reader, shareSessionId, shareMessages, onClose }) {
   const [shareOpen, setShareOpen] = useState(false);
   const title = reader.title || '研报';
   const toc = Array.isArray(reader.toc) ? reader.toc : [];
@@ -220,9 +220,10 @@ function Reader({ reader, onClose }) {
           </div>
         </div>
       </div>
-      <ReaderShareDialog
+      <ShareDialog
         open={shareOpen}
-        reader={reader}
+        sessionId={shareSessionId || null}
+        messages={shareMessages || []}
         onClose={() => setShareOpen(false)}
       />
     </>
@@ -392,7 +393,7 @@ export default function Chat() {
   const [pendingText, setPendingText] = useState('');
   const [hiddenAsks, setHiddenAsks] = useState({});
   const [proposalState, setProposalState] = useState({});
-  const [reader, setReader] = useState(null);
+  const [readerView, setReaderView] = useState(null);
   const [peer, setPeer] = useState(null);
   const [editName, setEditName] = useState('');
   const [editPersona, setEditPersona] = useState('');
@@ -469,7 +470,7 @@ export default function Chat() {
     setProposalState({});
     setPendingText('');
     setDrawerOpen(false);
-    setReader(null);
+    setReaderView(null);
     return undefined;
   }, [id]);
 
@@ -687,15 +688,15 @@ export default function Chat() {
   ]);
 
   useEffect(() => {
-    if (!reader && !peer) return undefined;
+    if (!readerView && !peer) return undefined;
     function onKey(event) {
       if (event.key !== 'Escape') return;
-      if (reader) setReader(null);
+      if (readerView) setReaderView(null);
       else setPeer(null);
     }
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [reader, peer]);
+  }, [readerView, peer]);
 
   async function loadOlder(node) {
     if (!id || loadingOlderRef.current || !hasMore) return;
@@ -896,7 +897,7 @@ export default function Chat() {
               bot={bot}
               delivery={peer}
               onClose={() => setPeer(null)}
-              onOpenReader={setReader}
+              onOpenReader={setReaderView}
             />
           ) : null}
           <div
@@ -951,7 +952,14 @@ export default function Chat() {
                     </div>
                   ) : null}
                   {item.reader ? (
-                    <PageCard reader={item.reader} onOpen={() => setReader(item.reader)} />
+                    <PageCard
+                      reader={item.reader}
+                      onOpen={() => setReaderView({
+                        reader: item.reader,
+                        shareSessionId: item.shareSessionId || '',
+                        shareMessages: item.shareMessages || [],
+                      })}
+                    />
                   ) : null}
                   {showAsk ? (
                     <AskCard
@@ -1025,7 +1033,14 @@ export default function Chat() {
           )}
         </div>
       </div>
-      {reader ? <Reader reader={reader} onClose={() => setReader(null)} /> : null}
+      {readerView ? (
+        <Reader
+          reader={readerView.reader}
+          shareSessionId={readerView.shareSessionId}
+          shareMessages={readerView.shareMessages}
+          onClose={() => setReaderView(null)}
+        />
+      ) : null}
       {manager && bot ? (
         <div className="shade" onClick={() => setManager(false)}>
           <div className="manager" onClick={(event) => event.stopPropagation()}>

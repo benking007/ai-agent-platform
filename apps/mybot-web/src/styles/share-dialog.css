@@ -1,0 +1,231 @@
+/* myfund ShareDialog 样式子集（与 components.css / tokens.css 对齐） */
+
+.modal-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(17, 20, 24, 0.32);
+  -webkit-backdrop-filter: blur(4px);
+  backdrop-filter: blur(4px);
+}
+
+.modal-card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  box-shadow: var(--shadow);
+  width: min(880px, 100%);
+  max-width: 100%;
+  min-width: 0;
+  padding: 28px 28px 24px;
+  max-height: min(80vh, 720px);
+  overflow: auto;
+}
+
+.share-dialog {
+  width: min(420px, calc(100vw - 32px));
+  max-width: min(420px, 880px);
+  padding: 28px 28px 24px;
+}
+
+.share-dialog .modal-title {
+  font-size: 20px;
+  font-weight: 700;
+}
+
+.modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+
+.modal-title {
+  margin: 0;
+  font-size: 26px;
+  font-weight: 700;
+  color: var(--thread-ink);
+  line-height: 1.25;
+}
+
+.wl-close-circle {
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--thread-secondary);
+  font-size: 18px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.wl-close-circle:hover {
+  background: var(--soft);
+  color: var(--thread-ink);
+}
+
+.modal-desc {
+  color: var(--thread-secondary);
+  font-size: 13px;
+  line-height: 1.55;
+  margin: 6px 0 16px;
+}
+
+.modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 20px;
+}
+
+.btn-primary {
+  background: var(--thread-ink);
+  color: #fff;
+  border: none;
+  border-radius: 999px;
+  padding: 0 22px;
+  height: 42px;
+  font-size: 14px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.btn-primary:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.btn-ghost {
+  background: transparent;
+  color: var(--thread-secondary);
+  border: none;
+  border-radius: 8px;
+  padding: 6px 10px;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.btn-ghost:hover {
+  background: var(--soft);
+  color: var(--thread-ink);
+}
+
+.auth-error {
+  color: #b23034;
+  font-size: 13px;
+  margin: 8px 0;
+}
+
+.field-label {
+  display: block;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--thread-secondary);
+  margin-bottom: 6px;
+}
+
+.input {
+  width: 100%;
+  background: var(--soft);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px 12px;
+  font-size: 13px;
+  outline: none;
+}
+
+.share-turn-list {
+  list-style: none;
+  margin: 12px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: min(360px, 48vh);
+  overflow: auto;
+}
+
+.share-turn {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #fff;
+  cursor: pointer;
+}
+
+.share-turn.is-on {
+  border-color: #c4b8e8;
+  background: #f6f4fc;
+}
+
+.share-turn input {
+  margin-top: 3px;
+}
+
+.share-turn-index {
+  flex-shrink: 0;
+  min-width: 1.2em;
+  color: var(--thread-secondary);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.share-turn-body {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.share-turn-summary {
+  color: var(--thread-ink);
+  font-size: 14px;
+  line-height: 1.45;
+  word-break: break-word;
+}
+
+.share-turn-meta {
+  color: var(--thread-secondary);
+  font-size: 12px;
+}
+
+.share-dialog-footer {
+  margin-top: 16px;
+}
+
+.share-dialog-count {
+  color: var(--thread-secondary);
+  font-size: 13px;
+}
+
+.share-dialog-actions {
+  flex-wrap: wrap;
+  margin-top: 12px;
+}
+
+.share-url-input {
+  font-size: 13px;
+}
+
+@media (max-width: 720px) {
+  .modal-overlay {
+    padding: 8px;
+  }
+}

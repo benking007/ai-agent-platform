@@ -1,3 +1,8 @@
+import {
+  shareMessagesFromRun,
+  shareSessionIdForRun,
+} from './shareSession.js';
+
 const SCHEDULE_TYPES = new Set(['cron', 'interval', 'daily']);
 const CONFIRM_REPLIES = new Set(['确认', '批准', '同意', '好的', '开始']);
 const CANCEL_REPLIES = new Set(['取消', '拒绝', '忽略', '不要']);
@@ -523,13 +528,19 @@ export function itemsForRun(run) {
   const answer = String(run?.answer || '').trim();
   if (answer || (Array.isArray(run?.cards) && run.cards.length)) {
     const split = splitStructured(answer, run);
-    items.push(withFollowUp({
+    const shareSessionId = shareSessionIdForRun(run);
+    const botItem = {
       role: 'bot',
       text: split.text,
       ask: split.ask,
       proposal: split.proposal,
       reader: split.reader,
-    }, split.followUp));
+    };
+    if (shareSessionId) {
+      botItem.shareSessionId = shareSessionId;
+      botItem.shareMessages = shareMessagesFromRun(run);
+    }
+    items.push(withFollowUp(botItem, split.followUp));
     if (readout) items.push(progressBubble(readout));
     return withDelivery(items, delivery);
   }

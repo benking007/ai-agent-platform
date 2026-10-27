@@ -4,6 +4,7 @@ import { BotMarkdown } from '../lib/markdown.jsx';
 import AgentMark from './AgentMark.jsx';
 import BotFace from './BotFace.jsx';
 import { normalizePeerThread, peerThreadLabel } from '../lib/peerThread.js';
+import { isFormalInvestSessionId } from '../lib/shareSession.js';
 
 function DocIcon() {
   return (
@@ -15,13 +16,17 @@ function DocIcon() {
   );
 }
 
-function ReportLink({ reader, onOpen }) {
+function ReportLink({ reader, shareSessionId, onOpen }) {
   const toc = Array.isArray(reader.toc) ? reader.toc : [];
   return (
     <button
       type="button"
       className="page-card"
-      onClick={() => onOpen(reader)}
+      onClick={() => onOpen({
+        reader,
+        shareSessionId: shareSessionId || '',
+        shareMessages: [],
+      })}
       aria-label={`打开${reader.title || '研报'}`}
     >
       <h3 className="page-card-title">{reader.title}</h3>
@@ -71,6 +76,7 @@ export function PeerThreadSheet({
   const botName = bot?.name || 'Bot';
   const title = `${botName} ↔ ${agentName}`;
   const messages = Array.isArray(thread?.messages) ? thread.messages : [];
+  const shareSessionId = isFormalInvestSessionId(thread?.session_id) ? thread.session_id : '';
   return (
     <section className="peer-pane" aria-label={title}>
       <header className="peer-top">
@@ -111,7 +117,11 @@ export function PeerThreadSheet({
                 <span>{label || (fromAgent ? agentName : botName)}</span>
               </div>
               {message.reader ? (
-                <ReportLink reader={message.reader} onOpen={onOpenReader} />
+                <ReportLink
+                  reader={message.reader}
+                  shareSessionId={shareSessionId}
+                  onOpen={onOpenReader}
+                />
               ) : (
                 <PeerBubble text={message.text} />
               )}

@@ -170,6 +170,7 @@ export function installDemoSession() {
       icon: { shape: 'capsule', color: '#A855F7' },
     },
   ];
+  const DEMO_SHARE_SESSION_ID = 'c1a2b3c4-d5e6-4f78-9abc-def012345678';
   const runs = {
     1: [
       {
@@ -201,6 +202,7 @@ export function installDemoSession() {
             name: '麦复AI专家',
             kind: 'myfund_expert',
             icon: 'https://myfund.work/favicon.svg',
+            open_url: `https://myfund.work/?expert_call_id=exp_demo&session_id=${DEMO_SHARE_SESSION_ID}`,
           },
         },
         progress_notes: [
@@ -266,6 +268,33 @@ export function installDemoSession() {
       if (index < 0) return jsonResponse({ detail: 'bot 不存在' }, 404);
       bots[index] = { ...bots[index], ...body };
       return jsonResponse(bots[index]);
+    }
+    const sessionMatch = path.match(/^\/api\/chat\/sessions\/([^/]+)$/);
+    if (sessionMatch && method === 'GET') {
+      const sid = decodeURIComponent(sessionMatch[1]);
+      if (sid === DEMO_SHARE_SESSION_ID) {
+        return jsonResponse({
+          id: sid,
+          messages: [
+            {
+              id: 101,
+              role: 'user',
+              content: '帮我写一份茅台深度研报',
+              created_at: '2026-10-27T00:38:00+08:00',
+            },
+            {
+              id: 102,
+              role: 'assistant',
+              content: REPORT,
+              created_at: '2026-10-27T00:39:00+08:00',
+            },
+          ],
+        });
+      }
+      return jsonResponse({ detail: 'session_not_found' }, 404);
+    }
+    if (path === '/api/shares' && method === 'POST') {
+      return jsonResponse({ token: 'cuz5_demo_share', url_path: '/share/cuz5_demo_share' });
     }
     const threadMatch = path.match(/^\/api\/mybots\/([^/]+)\/deliveries\/([^/]+)\/thread$/);
     if (threadMatch && method === 'GET') {
