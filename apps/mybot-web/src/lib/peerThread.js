@@ -1,5 +1,7 @@
 /** 站内 bot↔代理对话流。本轮只读；continuable 即使服务端将来放开，UI 仍先关掉。 */
 
+import { resolveAgentIcon } from './thread.js';
+
 export const PEER_FAILED_TEXT = '投递未完成';
 
 const KINDS = new Set(['brief', 'progress', 'reply', 'readout', 'failed']);
@@ -86,7 +88,7 @@ export function normalizePeerThread(raw) {
       id: agent.id ?? null,
       kind: clip(agent.kind),
       name: name || '助手',
-      icon: clip(agent.icon),
+      icon: resolveAgentIcon(agent),
       open_url: clip(agent.open_url),
     },
     messages,

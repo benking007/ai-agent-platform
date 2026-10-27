@@ -11,6 +11,7 @@ import {
   isLongForm,
   lastOpenProposal,
   normalizeDelivery,
+  resolveAgentIcon,
   proposalCreatePayload,
   proposalReply,
   proposalStatusHint,
@@ -89,6 +90,12 @@ test('local answers do not invent a delivery pill', () => {
   assert.equal(items.some((item) => item.role === 'delivery'), false);
   assert.equal(normalizeDelivery(null), null);
   assert.equal(normalizeDelivery({ direction: 'to', agent: {} }), null);
+  const bareExpert = normalizeDelivery({
+    direction: 'from',
+    agent: { name: '麦复AI专家', kind: 'myfund_expert' },
+  });
+  assert.equal(bareExpert.agent.icon, 'https://myfund.work/favicon.svg');
+  assert.equal(resolveAgentIcon({ kind: 'peer_bot', icon: '' }), '');
 });
 
 test('in-flight expert run can show a dispatch progress bubble before 正在思考', () => {

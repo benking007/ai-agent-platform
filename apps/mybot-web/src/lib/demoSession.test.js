@@ -13,4 +13,6 @@ test('demo session is development-only and does not add auth endpoints', () => {
   assert.match(demo, /exp_demo/);
   assert.match(demo, /deliveries/);
   assert.match(demo, /kind: 'readout'/);
+  assert.ok(demo.includes('runs(?:\\?|$)'));
+  assert.match(demo, /https:\/\/myfund\.work\/favicon\.svg/);
 });

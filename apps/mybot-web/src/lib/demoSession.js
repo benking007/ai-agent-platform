@@ -197,7 +197,11 @@ export function installDemoSession() {
           direction: 'from',
           call_id: 'exp_demo',
           status: 'succeeded',
-          agent: { name: '麦复AI专家', kind: 'myfund_expert' },
+          agent: {
+            name: '麦复AI专家',
+            kind: 'myfund_expert',
+            icon: 'https://myfund.work/favicon.svg',
+          },
         },
         progress_notes: [
           { phase: 'dispatch', text: '分析已经交给麦复AI专家。' },
@@ -269,7 +273,11 @@ export function installDemoSession() {
         call_id: decodeURIComponent(threadMatch[2]),
         status: 'succeeded',
         continuable: true,
-        agent: { name: '麦复AI专家', kind: 'myfund_expert' },
+        agent: {
+          name: '麦复AI专家',
+          kind: 'myfund_expert',
+          icon: 'https://myfund.work/favicon.svg',
+        },
         messages: [
           { id: 'brief', role: 'bot', kind: 'brief', text: '## 需求背景\n写一份茅台深度研报' },
           { id: 'progress:dispatch', role: 'bot', kind: 'progress', phase: 'dispatch', text: '分析已经交给麦复AI专家。' },
@@ -295,7 +303,7 @@ export function installDemoSession() {
         ],
       });
     }
-    const runsMatch = path.match(/^\/api\/mybots\/([^/]+)\/runs$/);
+    const runsMatch = path.match(/^\/api\/mybots\/([^/]+)\/runs(?:\?|$)/);
     if (runsMatch && method === 'GET') {
       return jsonResponse({ runs: runs[runsMatch[1]] || [] });
     }
