@@ -785,7 +785,7 @@ export default function Chat() {
     try {
       let taskId = item.proposal.id;
       if (taskId == null) {
-        const created = await automationsApi.create(proposalCreatePayload(item.proposal));
+        const created = await automationsApi.create(proposalCreatePayload(item.proposal, id));
         taskId = created?.id;
       }
       if (taskId == null) throw new Error('没有拿到任务编号');

@@ -293,6 +293,34 @@ test('expertCalls and expertCallStats hit mybots endpoints', async () => {
   }
 });
 
+test('bot schedules list and enabled patch', async () => {
+  const mock = withFetch((url, options = {}) => {
+    const method = String(options.method || 'GET').toUpperCase();
+    if (method === 'PATCH') {
+      return jsonResponse({ id: 9, enabled: false, status: 'paused' });
+    }
+    return jsonResponse({
+      items: [{ id: 9, name: '早报', enabled: true }],
+      notify_channels: [],
+      enabled_count: 1,
+    });
+  });
+  try {
+    const listed = await mybotsApi.schedules(7);
+    assert.equal(listed.enabled_count, 1);
+    assert.equal(mock.calls[0].url, '/api/mybots/7/schedules');
+    assert.equal(mock.calls[0].options.method, 'GET');
+
+    const saved = await mybotsApi.updateSchedule(7, 9, { enabled: false });
+    assert.equal(saved.enabled, false);
+    assert.equal(mock.calls[1].url, '/api/mybots/7/schedules/9');
+    assert.equal(mock.calls[1].options.method, 'PATCH');
+    assert.deepEqual(JSON.parse(mock.calls[1].options.body), { enabled: false });
+  } finally {
+    mock.restore();
+  }
+});
+
 test('mybots update patches icon config', async () => {
   const mock = withFetch(() => jsonResponse({
     id: 3,

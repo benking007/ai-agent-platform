@@ -54,7 +54,7 @@ from pydantic import (
 from .auth import get_current_user
 from .automation_prompt_draft import PromptDraftBody, generate_prompt_draft
 from .channel_task_visibility import read_channel_tasks, reject_channel_task_write
-from .db import get_conn
+from .db import get_conn, table_columns
 from .execution_profile import (
     EXECUTION_PROFILE_FIELD,
     ExecutionProfileV1,
@@ -357,6 +357,8 @@ class AutomationCreate(TaskDraftSemantics):
     timezone: str = Field(default="Asia/Shanghai", max_length=64)
     prompt: str | None = ""
     notify_channel: str | None = None
+    # mybot 提案创建时打上所属 bot。空值表示账号级历史任务，不进某个 bot 的定时列表。
+    bot_id: int | None = Field(default=None, ge=1)
 
     @field_validator("task_type")
     @classmethod
@@ -965,6 +967,11 @@ def _row_to_dict(row) -> dict:
         "strategy_schema_version": STRATEGY_DEFINITION_SCHEMA_VERSION,
         "strategy_definition_hash": strategy_definition_fingerprint(task),
         "created_at": row["created_at"],
+        "bot_id": (
+            int(row["bot_id"])
+            if "bot_id" in keys and row["bot_id"] is not None
+            else None
+        ),
     }
 
 
@@ -1213,6 +1220,7 @@ def insert_automation(
     data_plan: dict | None = None,
     evaluation: dict | None = None,
     execution_profile: dict | None = None,
+    bot_id: int | None = None,
 ) -> dict:
     """写入一条 automation_task，供 HTTP 创建与 chat 提案落库共用。"""
     task_type = str(task_type or "").strip()
@@ -1285,32 +1293,61 @@ def insert_automation(
     resolved_template_id = semantics.get("template_id")
     resolved_plugin = semantics.get("plugin")
     with get_conn() as conn:
+        columns = [
+            "user_id",
+            "name",
+            "description",
+            "task_type",
+            "schedule_type",
+            "schedule_value",
+            "symbols",
+            "enabled",
+            "status",
+            "proposal",
+            "clarification",
+            "timezone",
+            "prompt",
+            "notify_channel",
+            "definition",
+            "source",
+            "template_id",
+            "plugin",
+        ]
+        values: list[Any] = [
+            user_id,
+            name.strip(),
+            (description or "").strip(),
+            task_type,
+            _stored_schedule_type(schedule_type),
+            schedule_value,
+            json.dumps(symbols or [], ensure_ascii=False),
+            1 if enabled else 0,
+            resolved,
+            json.dumps(proposal or {}, ensure_ascii=False),
+            json.dumps(clarification or [], ensure_ascii=False),
+            tz,
+            prompt if prompt is not None else "",
+            notify_channel,
+            json.dumps(resolved_definition, ensure_ascii=False),
+            resolved_source,
+            resolved_template_id,
+            resolved_plugin,
+        ]
+        if bot_id is not None and "bot_id" in table_columns(conn, "automation_task"):
+            owned = conn.execute(
+                "SELECT id FROM mybot WHERE id = ? AND user_id = ?",
+                (int(bot_id), int(user_id)),
+            ).fetchone()
+            if owned is None:
+                raise HTTPException(status_code=404, detail="bot 不存在")
+            columns.append("bot_id")
+            values.append(int(bot_id))
+        placeholders = ", ".join("?" for _ in columns)
         cur = conn.execute(
-            "INSERT INTO automation_task "
-            "(user_id, name, description, task_type, schedule_type, schedule_value, "
-            "symbols, enabled, status, proposal, clarification, timezone, prompt, "
-            "notify_channel, definition, source, template_id, plugin) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (
-                user_id,
-                name.strip(),
-                (description or "").strip(),
-                task_type,
-                _stored_schedule_type(schedule_type),
-                schedule_value,
-                json.dumps(symbols or [], ensure_ascii=False),
-                1 if enabled else 0,
-                resolved,
-                json.dumps(proposal or {}, ensure_ascii=False),
-                json.dumps(clarification or [], ensure_ascii=False),
-                tz,
-                prompt if prompt is not None else "",
-                notify_channel,
-                json.dumps(resolved_definition, ensure_ascii=False),
-                resolved_source,
-                resolved_template_id,
-                resolved_plugin,
-            ),
+            "INSERT INTO automation_task ("
+            + ", ".join(columns)
+            + f") VALUES ({placeholders})",
+            tuple(values),
         )
         row = conn.execute(
             "SELECT * FROM automation_task WHERE id = ?", (cur.lastrowid,)
@@ -1493,6 +1530,7 @@ def create_automation(body: AutomationCreate, user: dict = Depends(get_current_u
         prompt=prompt,
         notify_channel=notify_channel,
         definition=definition,
+        bot_id=body.bot_id,
     )
     if not skip_build:
         from .build_service import submit_build

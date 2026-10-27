@@ -363,9 +363,12 @@ CREATE TABLE IF NOT EXISTS automation_task (
     strategy_revision_id INTEGER,
     portfolio_id  INTEGER,
     definition_version INTEGER NOT NULL DEFAULT 0,
+    bot_id        INTEGER,
     created_at    TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_automation_task_user ON automation_task(user_id);
+CREATE INDEX IF NOT EXISTS idx_automation_task_user_bot
+    ON automation_task(user_id, bot_id);
 CREATE INDEX IF NOT EXISTS idx_automation_task_strategy
     ON automation_task(strategy_id, strategy_revision_id);
 

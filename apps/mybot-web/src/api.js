@@ -99,6 +99,11 @@ export const mybotsApi = {
   expertCallStats: (botId) => request(
     `/api/mybots/${encodeURIComponent(botId)}/expert-calls/stats`,
   ),
+  schedules: (botId) => request(`/api/mybots/${encodeURIComponent(botId)}/schedules`),
+  updateSchedule: (botId, taskId, body) => request(
+    `/api/mybots/${encodeURIComponent(botId)}/schedules/${encodeURIComponent(taskId)}`,
+    { method: 'PATCH', body },
+  ),
   send: (botId, text) => request(`/api/mybots/${encodeURIComponent(botId)}/messages`, {
     method: 'POST',
     body: { text },

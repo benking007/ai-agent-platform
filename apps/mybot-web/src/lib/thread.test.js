@@ -460,6 +460,8 @@ test('proposal create payload is the pending_approval automation body', () => {
   assert.equal(body.task_type, 'W3_CONDITION');
   assert.deepEqual(body.symbols, ['600519']);
   assert.equal(body.proposal.name, '贵州茅台跌破1300提醒');
+  assert.equal(body.bot_id, undefined);
+  assert.equal(proposalCreatePayload(extractProposal(PROPOSAL_ANSWER), '12').bot_id, 12);
 });
 
 const REPORT = [

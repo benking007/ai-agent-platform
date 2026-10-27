@@ -468,9 +468,11 @@ CREATE TABLE IF NOT EXISTS automation_task (
     strategy_revision_id BIGINT NULL,
     portfolio_id    BIGINT NULL,
     definition_version BIGINT NOT NULL DEFAULT 0,
+    bot_id          BIGINT NULL,
     created_at      {TS},
     PRIMARY KEY (id),
     KEY idx_automation_task_user (user_id),
+    KEY idx_automation_task_user_bot (user_id, bot_id),
     KEY idx_automation_task_strategy (strategy_id, strategy_revision_id),
     CONSTRAINT fk_automation_task_user FOREIGN KEY (user_id) REFERENCES `user`(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

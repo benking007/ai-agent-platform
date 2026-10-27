@@ -217,10 +217,12 @@ def persist_proposal_from_answer(
     answer: str,
     session_id: Optional[int] = None,
     auto_meta: Optional[dict] = None,
+    bot_id: Optional[int] = None,
 ) -> Optional[dict]:
     """解析 answer 中的 proposal JSON 并落库 pending_approval。失败静默返回 None。
 
     同一 session 已有提案则直接返回已有任务，不重复建。
+    mybot 上下文传入 bot_id 时写入 automation_task.bot_id；myfund 对话不传。
     """
     if not config.PROPOSAL_ENABLED:
         return None
@@ -290,6 +292,7 @@ def persist_proposal_from_answer(
             clarification=parsed.get("clarification") or [],
             timezone=parsed["timezone"],
             definition=definition,
+            bot_id=bot_id,
         )
         if created and session_id:
             try:
