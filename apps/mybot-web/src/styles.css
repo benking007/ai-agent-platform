@@ -26,10 +26,8 @@
   --thread-secondary: #8e8e93;
   --thread-link: #6558c0;
   --thread-code: rgba(28, 28, 30, 0.06);
-  /* Inline identifiers in chat bubbles. One light step under the assistant fill
-     (#f1f1f1) so CN/EN/digits separate, without a selected-block fill. */
-  --thread-chip: #d8d8de;
-  --thread-chip-line: rgba(28, 28, 30, 0.05);
+  /* Inline identifiers. Barely under the assistant fill (#f1f1f1); no inset stroke. */
+  --thread-chip: #e6e6ea;
   --thread-marker: #a1a1a6;
   --thread-body: 16px;
   /* Ask cards / page excerpts stay compact; chat bubbles use --thread-chat-leading. */
@@ -691,7 +689,6 @@ button { -webkit-tap-highlight-color: transparent; }
   padding: 0.08em 0.42em 0.1em;
   margin: 0 0.04em;
   border-radius: 6px;
-  box-shadow: inset 0 0 0 1px var(--thread-chip-line);
   box-decoration-break: clone;
   -webkit-box-decoration-break: clone;
   overflow-wrap: anywhere;
