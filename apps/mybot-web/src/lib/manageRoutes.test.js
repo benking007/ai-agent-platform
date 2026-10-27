@@ -55,6 +55,15 @@ test('manage routes and chat entry point', () => {
   assert.match(automationsUrl, /https:\/\/myfund\.work/);
   assert.match(automationsUrl, /\/automations/);
   assert.match(css, /@media \(min-width: 880px\)/);
+  assert.match(home, /backTo=\{`\/\$\{botId\}`\}/);
+  assert.match(css, /\.manage-shell \.rail-toggle\s*\{[^}]*display:\s*none/);
+  assert.match(css, /\.manage-profile \.bot-face\s*\{[^}]*width:\s*48px/s);
+  assert.match(css, /\.manage-profile \.bot-face\s*\{[^}]*height:\s*48px/s);
+  assert.match(css, /\.manage-profile \.bot-face\[data-shape="capsule"\]\s*\{[^}]*width:\s*60px/s);
+  assert.match(css, /\.manage-profile \.bot-face\[data-shape="capsule"\]\s*\{[^}]*height:\s*34px/s);
+  assert.match(css, /\.manage-profile \.bot-face\[data-shape="diamond"\][\s\S]*?width:\s*52px/);
+  assert.match(css, /\.manage-profile \.bot-face\[data-shape="hexagon"\][\s\S]*?height:\s*52px/);
+  assert.match(css, /\.bot-face-xl\s*\{[^}]*width:\s*96px/s);
 });
 
 test('bot edit toggles stay inline and omit peer delivery', () => {
