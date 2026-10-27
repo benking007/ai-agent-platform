@@ -195,6 +195,7 @@ test('long expert reports render as a page card that opens the in-app reader', (
   const shareCss = readFileSync(new URL('../styles/share-dialog.css', import.meta.url), 'utf8');
   assert.match(shareCss, /\.modal-overlay/);
   assert.match(shareCss, /\.share-dialog/);
+  assert.match(shareCss, /\.share-turn input\[type="checkbox"\][\s\S]*flex:\s*0 0 16px/);
   assert.doesNotMatch(css, /\.page-card\s*\{[^}]*position\s*:\s*(fixed|sticky)/);
 });
 
