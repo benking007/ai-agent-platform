@@ -987,6 +987,7 @@ async def _llm_summarize(
         system_extra=writer,
         max_iter=1,
         tools_allowlist=[],
+        image_paths=[],
     )
     return str(getattr(result, "answer", "") or "").strip()
 

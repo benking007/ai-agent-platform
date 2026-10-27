@@ -1325,7 +1325,7 @@ class TestAgentRuntimeLoop(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.finish_reason, "gate")
         self.assertEqual(result.error, app_config.CHAT_GATE_DENIED)
 
-    async def test_vision_marker_switches_backend(self):
+    async def test_unreadable_image_marker_stays_on_default_model(self):
         captured = []
 
         async def fake_chat(backend_key, _messages, **kwargs):
@@ -1339,7 +1339,8 @@ class TestAgentRuntimeLoop(unittest.IsolatedAsyncioTestCase):
                 role="executor",
             )
         self.assertEqual(result.answer, "## 结论\n图里是K线。")
-        self.assertEqual(captured, [("vision", 393216)])
+        self.assertEqual(captured[0][0], "flash")
+        self.assertNotEqual(captured[0][0], "vision")
 
     async def test_vision_encodes_local_png(self):
         png = (
@@ -1367,13 +1368,51 @@ class TestAgentRuntimeLoop(unittest.IsolatedAsyncioTestCase):
                 image_paths=[str(tmp)],
             )
         self.assertEqual(result.answer, "## 结论\n图里是K线。")
-        self.assertEqual(captured[0][0], "vision")
+        self.assertEqual(captured[0][0], "flash")
+        self.assertNotEqual(captured[0][0], "vision")
         content = captured[0][1]
         self.assertIsInstance(content, list)
         self.assertEqual(content[0]["type"], "text")
         self.assertEqual(content[1]["type"], "image_url")
         self.assertIn("data:image/png;base64,", content[1]["image_url"]["url"])
         self.assertEqual(extract_image_paths(f"[图片附件：{tmp}]"), [str(tmp)])
+
+    async def test_history_png_text_does_not_invent_attachment(self):
+        png = (
+            b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+            b"\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc``\x00\x00"
+            b"\x00\x04\x00\x01\xf6\x178U\x00\x00\x00\x00IEND\xaeB`\x82"
+        )
+        upload_root = Path(tempfile.mkdtemp())
+        real = upload_root / "bot.png"
+        real.write_bytes(png)
+        captured = []
+
+        async def fake_chat(backend_key, messages, **kwargs):
+            user = messages[-1]["content"]
+            captured.append((backend_key, user))
+            return _answer_resp("## 结论\n只是文字。")
+
+        prompt = (
+            "帮我看这段记录 附件：bot.png\n"
+            f"[图片附件：{real}]"
+        )
+        with (
+            patch.object(app_config, "UPLOAD_DIR", upload_root),
+            patch("app.agent_runtime.chat_completion", side_effect=fake_chat),
+        ):
+            result = await run_agent(
+                "auto",
+                prompt,
+                role="executor",
+                image_paths=[],
+                tools_allowlist=[],
+            )
+        self.assertEqual(result.answer, "## 结论\n只是文字。")
+        self.assertEqual(captured[0][0], "flash")
+        self.assertNotEqual(captured[0][0], "vision")
+        self.assertIsInstance(captured[0][1], str)
+        self.assertNotIn("image_url", captured[0][1])
 
     def test_vision_rejects_path_outside_upload_dir(self):
         png = (

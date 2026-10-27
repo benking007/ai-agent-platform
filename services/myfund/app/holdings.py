@@ -981,8 +981,8 @@ async def _vision_parse_holding_image(image_path: str) -> str:
     """把本地截图交给 vision 模型，返回原文。测试可 monkeypatch。
 
     传图方式与 chat.py 一致：本地路径 → agent_runtime._user_message_content
-    编成 openai image_url（data:...;base64,...），模型 key 走
-    resolve_model_route(has_vision=True) 的 vision_model_key。
+    编成 openai image_url（data:...;base64,...）。模型用已启用的默认对话模型
+    （本身支持看图），不再升到独立的 vision key。
     """
     from .agent_runtime import _user_message_content
 

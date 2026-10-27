@@ -1,10 +1,14 @@
 # -*- coding: utf-8 -*-
-"""P2b 灰区 LLM DecisionBackend：结构化分类，只写审计，不改 live dest。
+"""P2b 灰区 LLM DecisionBackend：结构化分类，影子审计本身不改 live dest。
 
 仅当 L1 embed 低置信 / 空弱索引 / 与 keyword dest 分歧时调用。
 超时默认 6s（``MYBOT_LLM_SHADOW_TIMEOUT_SEC`` 可覆盖）fail-closed 到 keyword 路径。词表只作 prompt hint。
 ``MYBOT_LLM_SHADOW=off|shadow``（默认 shadow；``on`` 亦当 shadow）。
-**不改** ``MYBOT_DECISION_ROUTING`` 语义；即使 flag=on 也不得切 live。
+**不改** ``MYBOT_DECISION_ROUTING`` 语义；影子层即使 flag=on 也不得切 live。
+
+打开 ExpertCall 之前另有 ``confirm_expert_candidate``：关键词 / JEV 只算专家候选。
+这道门同意才升级；否定、超时、解析失败 fail-closed 留在本地。
+显式请专家 / 研报 / 用户纠偏不挡。
 
 Tokyo #126：现网索引偏薄（约 18 条、多为 question_bank）。
 灰区门槛偏保守——弱/空索引走更多 LLM，而不是假装高置信跳过。
@@ -395,6 +399,146 @@ def attach_llm_shadow(
     return payload
 
 
+# 用户已经点名专家，或本地做不了的市场能力缺口：分类器宕机也不拦。
+_EXPLICIT_EXPERT_REASONS = frozenset(
+    {
+        "explicit_expert",
+        "long_text",
+        "kline_us_unsupported",
+        "daily_basic_market_unsupported",
+    }
+)
+
+
+def confirm_expert_candidate(
+    live: Any,
+    *,
+    text: str,
+    decision: Any = None,
+    corrected: bool = False,
+    local_routing: bool = True,
+    persona: str = "",
+    bot_name: str = "",
+    bot_id: int | None = None,
+    user_id: int | None = None,
+    run_id: int | None = None,
+) -> Any:
+    """关键词 / JEV 标成专家之后，决定要不要打开 ExpertCall。
+
+    候选（关键词 deep_work、JEV expert_*，且还没被显式请求或切流模型确认）：
+    复用本轮已有的 llm_shadow；没有则再调 ``classify_llm_route``。
+    只有 route 属于专家类、``needs_expert`` 为真、且 confidence ≥ 高置信门槛才升级。
+    否定、低置信、超时、解析失败、模型错误一律 **fail-closed 留本地**，不打开 ExpertCall。
+
+    以下不挡（分类器不可用时仍可进专家，fail-open）：
+    显式请专家 / 长文 / 本地不支持的市场、用户纠偏到专家、
+    分流总开关关闭、以及 embed / LLM 切流已经收下的专家结论。
+    本函数不会把 local 回合升成专家。
+    """
+    from dataclasses import replace
+
+    from .mybot_decision import EXPERT_GATE_TIP, HIGH_CONFIDENCE
+
+    destination = str(getattr(live, "destination", "") or "")
+    if destination != "expert":
+        return live
+    if not local_routing or corrected:
+        return live
+    reason = str(getattr(decision, "reason", "") or "")
+    if reason in _EXPLICIT_EXPERT_REASONS:
+        return live
+    source = str(getattr(live, "source", "") or "")
+    if source in {"embed", "llm"} and not getattr(live, "fallback", False):
+        return live
+
+    suggestion = _suggestion_from_routed_live(live)
+    if suggestion is None:
+        recent: tuple[str, ...] = ()
+        if bot_id is not None and user_id is not None and run_id is not None:
+            recent = _load_recent_context(
+                bot_id=int(bot_id), user_id=int(user_id), run_id=int(run_id)
+            )
+        suggestion = classify_llm_route(
+            text,
+            live_destination="expert",
+            keyword_destination="expert",
+            keyword_route=reason or None,
+            recent_context=recent,
+            persona=persona,
+            bot_name=bot_name,
+            bot_id=bot_id,
+            user_id=user_id,
+        )
+    if _llm_opens_expert(suggestion, min_conf=HIGH_CONFIDENCE):
+        return replace(
+            live,
+            destination="expert",
+            fallback=False,
+            reason="expert_gate_yes",
+            tip="",
+            source="llm",
+        )
+    denied = "expert_gate_unavailable" if suggestion.error else "expert_gate_no"
+    tip = "" if suggestion.error else EXPERT_GATE_TIP
+    logger.info(
+        "expert gate keep local reason=%s error=%s route=%s",
+        denied,
+        suggestion.error,
+        suggestion.route,
+    )
+    return replace(
+        live,
+        destination="local",
+        fallback=True,
+        reason=denied,
+        tip=tip,
+        source="llm",
+    )
+
+
+def _suggestion_from_routed_live(live: Any) -> LlmSuggestion | None:
+    """本轮影子已经判过就复用，避免专家门再打一次模型。"""
+    if not getattr(live, "llm_judged", False):
+        return None
+    route = str(getattr(live, "llm_route", "") or "").strip() or None
+    if route in _EXPERT_ROUTES:
+        destination = "expert"
+    elif route:
+        destination = "local"
+    else:
+        destination = None
+    error = str(getattr(live, "llm_error", "") or "").strip() or None
+    confidence = getattr(live, "llm_confidence", None)
+    try:
+        confidence = float(confidence) if confidence is not None else None
+    except (TypeError, ValueError):
+        confidence = None
+    needs = getattr(live, "llm_needs_expert", None)
+    if not isinstance(needs, bool):
+        needs = None
+    return LlmSuggestion(
+        route=route,
+        needs_expert=needs,
+        destination=destination,
+        confidence=confidence,
+        rationale=None,
+        skipped=False,
+        error=error,
+    )
+
+
+def _llm_opens_expert(suggestion: LlmSuggestion, *, min_conf: float) -> bool:
+    if suggestion.error or suggestion.skipped:
+        return False
+    if suggestion.destination != "expert" or suggestion.needs_expert is not True:
+        return False
+    try:
+        confidence = float(suggestion.confidence if suggestion.confidence is not None else 0)
+    except (TypeError, ValueError):
+        return False
+    return confidence >= float(min_conf)
+
+
 def _invoke_llm_classify(
     *,
     text: str,
@@ -461,8 +605,9 @@ async def _llm_classify(
         f"route 只能是：{', '.join(ROUTE_OPTIONS)}。"
         "needs_expert 为 true/false；confidence 是 0 到 1 的小数；"
         "rationale 一句中文。"
-        "bot-first：行情/持仓/自选/短答/闲聊走 local_lookup 或 local_chat。"
-        "只有深度分析/研报/策略/因子选股/盯盘提醒才 expert_*。"
+        "bot-first：行情/持仓/自选/短答/闲聊/生活一次性提醒走 local_lookup 或 local_chat。"
+        "深度分析、研报、策略、因子选股、条件盯盘，以及用户明确要专家时，才 expert_*。"
+        "「过几分钟提醒我喝水/站一会儿/休息」是本地定时，不是盯盘，不要因为出现「提醒」就升专家。"
         "拿不准宁可 local / clarify，不要误升专家。"
         "关键词与 embedding 只是提示，不是决定。"
     )
@@ -497,6 +642,7 @@ async def _llm_classify(
         system_extra=writer,
         max_iter=1,
         tools_allowlist=[],
+        image_paths=[],
     )
     answer = str(getattr(result, "answer", "") or "").strip()
     if answer:

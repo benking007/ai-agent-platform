@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""附件上传校验 + attachments 拼接 + 含图强制 vision。"""
+"""附件上传校验 + attachments 拼接。含图仍走默认对话模型。"""
 from __future__ import annotations
 
 import io
@@ -103,7 +103,7 @@ class UploadHelperTest(unittest.TestCase):
         self.assertIn("名称:readme.txt", prompt)
         self.assertTrue(prompt.startswith("图上有什么"))
 
-    def test_explicit_model_wins_and_auto_upgrades_to_vision(self):
+    def test_explicit_model_wins_and_auto_stays_on_default(self):
         img = save_bytes(PNG_1X1, "v.png", None, 1)
         marker = f"[图片附件：{Path(_uploads) / '1' / (img['id'] + '.png')}]"
         self.assertEqual(resolve_effective_model("pro", marker), "pro")
@@ -111,9 +111,13 @@ class UploadHelperTest(unittest.TestCase):
             resolve_effective_model(
                 "auto", "看图", [{"id": img["id"], "kind": "image"}], user_id=1
             ),
-            "vision",
+            "flash",
         )
         self.assertEqual(resolve_effective_model("pro", "分析下600519"), "pro")
+        self.assertEqual(
+            resolve_effective_model("auto", "看看这张图 附件：bot.png"),
+            "flash",
+        )
 
 
 class UploadApiTest(unittest.TestCase):
@@ -188,7 +192,7 @@ class UploadApiTest(unittest.TestCase):
         )
         self.assertEqual(res.status_code, 401)
 
-    def test_chat_attachments_force_vision(self):
+    def test_chat_attachments_stay_on_default_model(self):
         up = self.client.post(
             "/api/chat/upload",
             headers=self.headers,
@@ -219,8 +223,8 @@ class UploadApiTest(unittest.TestCase):
                 },
             )
         self.assertEqual(res.status_code, 202, res.text)
-        self.assertEqual(res.json()["model"], "vision")
-        self.assertEqual(captured["model"], "vision")
+        self.assertEqual(res.json()["model"], "flash")
+        self.assertEqual(captured["model"], "flash")
         self.assertIn("[图片附件：", captured["message"])
         self.assertIn(file_id + ".png", captured["message"])
         self.assertIn("myfund-uploads", captured["message"])
@@ -378,7 +382,7 @@ class FileAttachmentExpandTest(unittest.TestCase):
 
 
 class ImageMarkerOwnerScopeTest(unittest.TestCase):
-    """正文手写的图片标记只在指向本人目录时才触发 vision / 被编码。"""
+    """正文手写的图片标记只在指向本人目录时才当作附件。选模仍用默认对话模型。"""
 
     def setUp(self):
         self.mine = save_bytes(PNG_1X1, "mine.png", None, 1)
@@ -401,7 +405,10 @@ class ImageMarkerOwnerScopeTest(unittest.TestCase):
         _prompt, has_image = apply_attachments(own, [], 1)
         self.assertTrue(has_image)
         self.assertEqual(owned_image_paths(own, 1), [self.mine_path])
-        self.assertEqual(resolve_effective_model("auto", own, user_id=1), "vision")
+        self.assertEqual(resolve_effective_model("auto", own, user_id=1), "flash")
+        self.assertEqual(
+            resolve_effective_model("auto", "附件：bot.png", user_id=1), "flash"
+        )
 
     def test_encode_image_part_requires_owner(self):
         from app.agent_runtime import _encode_image_part, _is_allowed_image_path

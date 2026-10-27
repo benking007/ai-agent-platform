@@ -14,8 +14,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from app.agent_types import AgentResult
 from app.db import get_conn, init_db
 from app.mybot import _run_dict, execute_mybot_run
-from app.mybot_decision import RoutedLive
-from app.mybot_dispatch import DispatchBrief
+from app.mybot_decision import EXPERT_GATE_TIP, RoutedLive
+from app.mybot_llm_decision import LlmSuggestion
 from app.mybot_route import classify_mybot_intent
 from app.mybot_route_correction import load_prior_turn
 from app.mybot_route_dicts import invalidate_route_dict_cache
@@ -51,14 +51,6 @@ def _seed_run(text: str, *, origin: str, persona: str = "黄金分析师") -> in
             (user_id, bot_id, text, origin),
         )
         return int(cur.lastrowid)
-
-
-class _ExpertResult:
-    envelope = {
-        "status": "succeeded",
-        "answer": {"text": "黄金分析研报"},
-        "error": {},
-    }
 
 
 class ScheduleWakeStaysLocalTests(unittest.IsolatedAsyncioTestCase):
@@ -146,8 +138,11 @@ class ScheduleWakeStaysLocalTests(unittest.IsolatedAsyncioTestCase):
         brief.assert_not_called()
         self.assertIn("请专家", light.await_args.kwargs["system_extra"])
 
-    async def test_chat_reminder_keyword_still_routes_to_expert(self) -> None:
-        """不改交互分流：用户正在对话里说「提醒」仍可进专家。"""
+    async def test_chat_reminder_keyword_stays_local_when_llm_says_no(self) -> None:
+        """关键词仍把「提醒」标成专家候选；LLM 否定后留在本地，不打开 ExpertCall。"""
+        decision = classify_mybot_intent("提醒你喝水")
+        self.assertEqual(decision.destination, "expert")
+        self.assertEqual(decision.reason, "deep_work")
         bot_id, user_id = _seed_bot()
         with get_conn() as conn:
             cur = conn.execute(
@@ -156,26 +151,36 @@ class ScheduleWakeStaysLocalTests(unittest.IsolatedAsyncioTestCase):
                 (user_id, bot_id, "提醒你喝水"),
             )
             run_id = int(cur.lastrowid)
-        expert = AsyncMock(return_value=_ExpertResult())
-        brief = AsyncMock(
-            return_value=DispatchBrief(
-                text="## 需求内容\n提醒",
-                fallback=True,
-                user_text="提醒你喝水",
-                exec_text="提醒你喝水",
-            )
+        expert = AsyncMock(side_effect=AssertionError("llm no must not open ExpertCall"))
+        brief = AsyncMock(side_effect=AssertionError("llm no must not compose expert brief"))
+        light = AsyncMock(return_value="好，到点提醒你喝水。")
+        suggestion = LlmSuggestion(
+            route="local_chat",
+            needs_expert=False,
+            destination="local",
+            confidence=0.9,
+            rationale="生活提醒",
         )
-        light = AsyncMock(side_effect=AssertionError("chat reminder keyword stays expert"))
         with (
             patch.dict("os.environ", {"MYBOT_DECISION_ROUTING": "off"}, clear=False),
+            patch("app.mybot_llm_decision.classify_llm_route", return_value=suggestion),
             patch("app.mybot.compose_dispatch_brief", new=brief),
             patch("app.mybot.create_expert_call", new=expert),
             patch("app.mybot.execute_local_turn", new=light),
         ):
             await execute_mybot_run(run_id)
-        light.assert_not_called()
-        expert.assert_awaited()
-        brief.assert_awaited()
+        light.assert_awaited()
+        expert.assert_not_called()
+        brief.assert_not_called()
+        self.assertEqual(light.await_args.kwargs["image_paths"], [])
+        with get_conn() as conn:
+            row = conn.execute(
+                "SELECT status, answer FROM mybot_run WHERE id = ?",
+                (run_id,),
+            ).fetchone()
+        self.assertEqual(row["status"], "succeeded")
+        self.assertIn("喝水", row["answer"])
+        self.assertIn(EXPERT_GATE_TIP, row["answer"])
 
 
 class WakePromptVisibilityTests(unittest.TestCase):

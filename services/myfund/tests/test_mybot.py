@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 from app.agent_types import AgentResult
 from app.db import get_conn, init_db
 from app.main import app
+from app.mybot_llm_decision import LlmSuggestion
 
 
 def _register(client: TestClient, username: str) -> dict:
@@ -518,6 +519,16 @@ class MybotApiTests(unittest.TestCase):
             return AgentResult(answer=answer)
 
         with (
+            patch(
+                "app.mybot_llm_decision.classify_llm_route",
+                return_value=LlmSuggestion(
+                    route="expert_watch",
+                    needs_expert=True,
+                    destination="expert",
+                    confidence=0.91,
+                    rationale="条件盯盘",
+                ),
+            ),
             patch("app.expert.run_agent", new=AsyncMock(side_effect=fake_agent)),
             patch("app.mybot.spawn_background_task", side_effect=_run_spawn),
         ):

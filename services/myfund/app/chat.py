@@ -168,7 +168,7 @@ def resolve_effective_model(
     attachments=None,
     user_id: Optional[int] = None,
 ) -> str:
-    """显式模型优先；仅 auto 根据图片内容升级到已配置 vision 模型。"""
+    """显式模型优先。auto 用已启用的默认模型，有图也不另选 vision key。"""
     has_image = attachments_have_image(
         attachments, user_id
     ) or message_has_image_marker(message, user_id)
@@ -2157,7 +2157,7 @@ async def chat(body: ChatIn, user: dict = Depends(get_current_user)):
                 ) from exc
             raise
     persona = _agent_persona_from_user(user)
-    # 只带本人目录内的图片；他人路径既不进 vision 路由也不会被编码。
+    # 只带本人目录内的图片；他人路径不会被当成附件。
     image_paths = owned_image_paths(stored_message, user["id"])
     diagnosis_kwargs = {
         "session_key": session_key,

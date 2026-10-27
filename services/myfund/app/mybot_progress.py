@@ -469,6 +469,7 @@ async def _llm_compose_readout(
         max_iter=1,
         max_tokens=_READOUT_MAX_TOKENS,
         tools_allowlist=[],
+        image_paths=[],
     )
     answer = str(getattr(result, "answer", "") or "").strip()
     if answer:
@@ -539,6 +540,7 @@ async def _llm_compose_note(
         system_extra=writer,
         max_iter=1,
         tools_allowlist=[],
+        image_paths=[],
     )
     answer = str(getattr(result, "answer", "") or "").strip()
     if answer:

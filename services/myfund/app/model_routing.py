@@ -14,8 +14,10 @@ from typing import Any, Mapping
 logger = logging.getLogger(__name__)
 
 _CONFIG_PATH = Path(__file__).resolve().parent.parent / "model_defaults.json"
+# 只认结构化图片标记。正文里的文件名（bot.png）不是附件。
+# 选模不再用这个正则：当前对话模型本身能看图，auto 不升独立 vision key。
 _VISION_MARKER_RE = re.compile(
-    r"\[图片附件[:：]|\.png\b|\.jpe?g\b|\.webp\b|!\[[^\]]*\]\s*[（(]",
+    r"\[图片附件[:：]|!\[[^\]]*\]\s*[（(]",
     re.I,
 )
 
@@ -62,6 +64,10 @@ def thinking_policy() -> Mapping[str, Any]:
 
 
 def prompt_has_vision_marker(prompt: str) -> bool:
+    """结构化图片标记。``bot.png`` 这类文件名不算。
+
+    模型路由不再根据它升档。留下是为了测试和调用方自查正文里有没有标记。
+    """
     return bool(_VISION_MARKER_RE.search(str(prompt or "")))
 
 
@@ -186,16 +192,18 @@ def resolve_model_route(
     has_vision: bool = False,
     prompt: str = "",
 ) -> ModelRoute:
+    """解析模型。auto 始终用已启用的默认对话模型。
+
+    当前模型本身支持看图，不再因 ``has_vision`` 或正文里的 ``.png`` /
+    ``[图片附件]`` 升到 ``routing.vision_model_key``。``prompt`` 保留给旧调用方，
+    不参与选模，避免近窗历史里的文件名把文本回合送进另一个后端。
+    真实图片仍由调用方附在请求上，走同一个默认模型。
+    """
+    _ = prompt
     normalized = normalize_model_reference(requested)
-    multimodal = bool(has_vision or prompt_has_vision_marker(prompt))
     explicit = normalized != "auto"
     if explicit:
         key = normalized
-    elif multimodal:
-        vision_key = model_configuration()["routing"].get("vision_model_key")
-        key = str(vision_key or "").strip()
-        if not key:
-            raise ModelRoutingConfigurationError("routing.vision_model_key 不能为空")
     else:
         key = resolve_default_backend()
     configured = _configured_model(key) or {}
@@ -204,8 +212,8 @@ def resolve_model_route(
         key=str(configured.get("key") or key),
         backend=str(configured.get("backend") or key),
         explicit=explicit,
-        has_vision=multimodal,
-        upgraded_for_vision=bool(multimodal and not explicit),
+        has_vision=bool(has_vision),
+        upgraded_for_vision=False,
         thinking_level=(
             str(configured["thinking_level"])
             if configured.get("thinking_level") is not None

@@ -42,7 +42,8 @@ from .mybot_schedules import (
     set_schedule_enabled,
 )
 from .mybot_peer_thread import load_peer_thread
-from .mybot_decision import maybe_record_shadow_decision
+from .mybot_decision import annotate_expert_gate, maybe_record_shadow_decision
+from .mybot_llm_decision import confirm_expert_candidate
 from .mybot_dispatch import (
     brief_request_meta,
     compose_dispatch_brief,
@@ -1148,6 +1149,36 @@ async def execute_mybot_run(run_id: int) -> None:
             on_mode_tip = routed.tip
         else:
             live_decision = keyword_decision
+        if live_destination == "expert":
+            # 关键词 / JEV 只是专家候选。显式请专家会在门内直接放行。
+            from dataclasses import replace
+
+            candidate = routed
+            if routed.destination != live_destination:
+                candidate = replace(routed, destination=live_destination)
+            gated = confirm_expert_candidate(
+                candidate,
+                text=exec_text or text,
+                decision=live_decision,
+                corrected=correction is not None,
+                local_routing=local_routing_enabled(),
+                persona=persona,
+                bot_name=bot_name,
+                bot_id=bot_id,
+                user_id=user_id,
+                run_id=int(run_id),
+            )
+            if gated.destination != live_destination:
+                logger.info(
+                    "mybot expert gate run_id=%s dest=%s reason=%s",
+                    run_id,
+                    gated.destination,
+                    gated.reason,
+                )
+                annotate_expert_gate(int(run_id), gated)
+            live_destination = gated.destination
+            if gated.destination == "local" and gated.tip:
+                on_mode_tip = gated.tip
     if history_pack is not None:
         merge_history_pack_audit(int(run_id), history_pack)
     if live_destination == "local":
@@ -1241,7 +1272,7 @@ async def execute_mybot_run(run_id: int) -> None:
     # 幂等键仍是 mybot:{bot}:{run}。session_id 换成首页投资会话 uuid，
     # 让这一轮出现在 myfund 最近会话里。pill 仍按 expert_call 打开站内对话。
     sink.open(execution="expert")
-    expert_prompt, _image_paths = await _model_turn_prompt(
+    expert_prompt, image_paths = await _model_turn_prompt(
         brief.text, raw_message, user_id
     )
     idempotency_key = f"mybot:{bot_id}:{int(run_id)}"
@@ -1266,6 +1297,7 @@ async def execute_mybot_run(run_id: int) -> None:
             symbols=list(brief.symbols) or None,
             system_extra=expert_dispatch_system_extra(system_extra, brief),
             request_meta=brief_request_meta(brief),
+            image_paths=image_paths,
         )
     except ExpertCallError as exc:
         _finish_run(run_id, status="failed", error=f"{exc.code}: {exc.detail}")
