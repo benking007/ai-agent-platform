@@ -122,7 +122,8 @@ class ChargeHelperTests(AuxiliaryChargeSetup):
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["tokens_input"], 1000)
         self.assertEqual(rows[0]["tokens_output"], 1000)
-        self.assertEqual(rows[0]["points"], 3)
+        # 缺省价 1/2：round(1000/2000*1)+round(1000/2000*2)=0+1
+        self.assertEqual(rows[0]["points"], 1)
 
     def test_charge_exception_is_swallowed(self):
         result = _llm_result(

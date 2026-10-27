@@ -94,6 +94,29 @@ test('failed status without a failed row still surfaces 投递未完成', () => 
   assert.equal(view.messages.some((item) => item.role === 'agent'), false);
 });
 
+test('peer preview drops the readonly label, shrinks type, and floats the chrome', () => {
+  const css = readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
+  assert.equal(sheet.includes('只读'), false);
+  assert.equal(sheet.includes('peer-readonly'), false);
+  assert.equal(css.includes('.peer-readonly'), false);
+  assert.match(css, /\.peer-pane\s*\{[^}]*font-size:\s*14px/s);
+  assert.match(css, /\.peer-pane\s*\{[^}]*--thread-body:\s*14px/s);
+  assert.match(css, /--thread-body:\s*16px/);
+  assert.match(css, /\.peer-title\s*\{[^}]*font-size:\s*14px/s);
+  assert.match(css, /\.peer-close\s*\{[^}]*font-size:\s*14px/s);
+  assert.match(css, /\.peer-meta\s*\{[^}]*font-size:\s*11px/s);
+  assert.match(css, /\.peer-status\s*\{[^}]*font-size:\s*11px/s);
+  assert.match(css, /\.peer-failed\s*\{[^}]*font-size:\s*11px/s);
+  assert.match(css, /\.peer-pane \.page-card-toc li\s*\{[^}]*font-size:\s*12px/s);
+  assert.match(css, /\.peer-stream\s*\{[^}]*position:\s*absolute/s);
+  assert.match(css, /\.peer-stream\s*\{[^}]*inset:\s*0/s);
+  assert.match(css, /\.peer-top\s*\{[^}]*position:\s*absolute/s);
+  assert.match(css, /\.peer-foot\s*\{[^}]*position:\s*absolute/s);
+  assert.match(css, /\.peer-foot\s*\{[^}]*pointer-events:\s*none/s);
+  assert.match(css, /\.peer-close\s*\{[^}]*pointer-events:\s*auto/s);
+  assert.match(css, /\.bubble\.bot \.markdown-body table\s*\{[^}]*font-size:\s*12px/s);
+});
+
 test('peer thread fills the chat column and does not render the report body', () => {
   assert.match(sheet, /className="peer-pane"/);
   assert.match(sheet, /aria-label=\{title\}/);
