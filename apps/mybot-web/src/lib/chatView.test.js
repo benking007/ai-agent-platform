@@ -283,7 +283,11 @@ test('chat uses an icon rail, floating glass chip/composer and enter-to-send', (
   assert.match(css, /\.bubble\.bot\s*\{[^}]*border:\s*1px solid var\(--line\)/s);
   assert.match(css, /\.stream \.bubble\.bot,\s*\.peer-stream \.bubble\.bot\s*\{[^}]*background:\s*var\(--thread-assistant\)/s);
   assert.match(css, /\.bubble\.bot \.markdown-body\s*\{[^}]*font-size:\s*var\(--thread-body\)/s);
-  assert.match(css, /\.bubble\.bot \.markdown-body strong\s*\{[^}]*font-weight:\s*500/s);
+  assert.match(css, /\.bubble\.bot \.markdown-body strong\s*\{[^}]*font-weight:\s*550/s);
+  assert.match(css, /\.bubble\.bot \.markdown-body h1,\s*\.bubble\.bot \.markdown-body h2,\s*\.bubble\.bot \.markdown-body h3\s*\{[^}]*font-weight:\s*550/s);
+  assert.match(css, /\.ask-question\s*\{[^}]*font-weight:\s*550/s);
+  assert.match(css, /\.page-card-title\s*\{[^}]*font-weight:\s*550/s);
+  assert.match(css, /\.page-card-foot-title\s*\{[^}]*font-weight:\s*550/s);
   assert.doesNotMatch(css, /\.bubble\.bot \.markdown-body strong\s*\{[^}]*font-size:/);
   assert.match(css, /\.ask-question\s*\{[^}]*font-size:\s*var\(--thread-body\)/s);
   assert.match(css, /\.page-card-title\s*\{[^}]*font-size:\s*var\(--thread-body\)/s);

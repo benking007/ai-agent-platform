@@ -486,7 +486,7 @@ button { -webkit-tap-highlight-color: transparent; }
   margin: 12px 0 6px;
   color: var(--thread-ink);
   font-size: 20px;
-  font-weight: 500;
+  font-weight: 550;
 }
 
 .empty-chat p { margin: 0; }
@@ -555,14 +555,14 @@ button { -webkit-tap-highlight-color: transparent; }
 .bubble.bot .markdown-body > *:first-child { margin-top: 0; }
 .bubble.bot .markdown-body > *:last-child { margin-bottom: 0; }
 .bubble.bot .markdown-body p { margin: 0 0 8px; }
-.bubble.bot .markdown-body strong { font-weight: 500; }
+.bubble.bot .markdown-body strong { font-weight: 550; }
 .bubble.bot .markdown-body h1,
 .bubble.bot .markdown-body h2,
 .bubble.bot .markdown-body h3 {
   margin: 12px 0 4px;
   color: var(--thread-ink);
   font-size: var(--thread-body);
-  font-weight: 500;
+  font-weight: 550;
   line-height: 1.35;
   letter-spacing: -0.2px;
 }
@@ -634,7 +634,7 @@ button { -webkit-tap-highlight-color: transparent; }
   margin: 0;
   color: var(--thread-ink);
   font-size: var(--thread-body);
-  font-weight: 500;
+  font-weight: 550;
   line-height: 1.35;
   letter-spacing: -0.2px;
 }
@@ -746,7 +746,7 @@ button { -webkit-tap-highlight-color: transparent; }
   margin: 0 0 8px;
   color: var(--thread-ink);
   font-size: var(--thread-body);
-  font-weight: 500;
+  font-weight: 550;
   letter-spacing: -0.2px;
   line-height: 1.35;
 }
@@ -821,7 +821,7 @@ button { -webkit-tap-highlight-color: transparent; }
   white-space: nowrap;
   color: var(--thread-ink);
   font-size: var(--thread-body);
-  font-weight: 500;
+  font-weight: 550;
 }
 
 .page-card-foot-sub {
