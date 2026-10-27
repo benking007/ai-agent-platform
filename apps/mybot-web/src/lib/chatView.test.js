@@ -246,9 +246,11 @@ test('chat uses an icon rail, floating glass chip/composer and enter-to-send', (
   assert.match(css, /\.bot-intro\s*\{/);
   assert.match(css, /@keyframes face-busy/);
   assert.match(css, /@keyframes face-eye/);
-  assert.match(css, /--eye-tilt:\s*28deg/);
-  assert.match(css, /\.bot-face \.eyes\s*\{[^}]*rotate\(var\(--eye-tilt\)\)/);
-  assert.match(css, /\.bot-face\.busy \.eyes\s*\{[^}]*transform:\s*none/);
+  assert.equal(css.includes('--eye-tilt'), false);
+  assert.equal(css.includes('face-idle'), false);
+  assert.match(css, /\.bot-face:not\(\.busy\)\s*\{[^}]*rotate\(calc\(var\(--face-lean\) \* -1\)\)/);
+  assert.doesNotMatch(css, /\.bot-face \.eyes\s*\{[^}]*rotate/);
+  assert.doesNotMatch(css, /\.bot-face \.eyes\s*\{[^}]*translate/);
   assert.match(css, /data-shape="square"/);
   assert.match(css, /data-shape="diamond"/);
   assert.match(css, /data-shape="hexagon"/);
@@ -308,7 +310,10 @@ test('chat uses an icon rail, floating glass chip/composer and enter-to-send', (
     /\.rail-icon\.on,\s*\.rail-btn\.on,\s*\.rail-btn\.add\.on\s*\{[^}]*box-shadow/s,
   );
   assert.doesNotMatch(css, /\.rail-icon\.on \.bot-face\s*\{[^}]*box-shadow/s);
-  assert.match(css, /\.rail-icon\.on \.bot-face:not\(\.busy\)\s*\{[^}]*scale\(1\.06\)/);
+  assert.match(
+    css,
+    /\.rail-icon\.on \.bot-face:not\(\.busy\)\s*\{[^}]*rotate\(calc\(var\(--face-lean\) \* -1\)\)[^}]*scale\(1\.06\)/,
+  );
   assert.match(css, /\.bubble\.user\s*\{[^}]*background:\s*var\(--user\)/s);
   assert.match(css, /\.bubble\.user\s*\{[^}]*color:\s*var\(--user-ink,\s*#fff\)/s);
   assert.match(css, /\.bubble\s*\{[^}]*font-size:\s*var\(--thread-body\)/s);
