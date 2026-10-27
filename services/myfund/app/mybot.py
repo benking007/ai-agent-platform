@@ -69,6 +69,15 @@ from .mybot_events import (
     publish_run_started_from_row,
     user_events_response,
 )
+from .mybot_push import (
+    PushPrefIn,
+    PushSubscriptionDeleteIn,
+    PushSubscriptionIn,
+    delete_push_subscription,
+    push_overview,
+    save_push_subscription,
+    update_push_pref,
+)
 from .mybot_stream import RunEventSink, iter_run_sse
 from .mybot_route import (
     RouteDecision,
@@ -424,6 +433,38 @@ async def stream_user_events(request: Request, user: dict = Depends(get_current_
     """登录后的用户级 SSE。覆盖该用户全部 bot，不替代单条 run 的 token 流。"""
 
     return user_events_response(request, user)
+
+
+@router.get("/push")
+def get_web_push(user: dict = Depends(get_current_user)):
+    """当前用户的关页推送配置。未配置 VAPID 时 configured 为 false，不报错。"""
+
+    return push_overview(_user_id(user))
+
+
+@router.put("/push/subscription")
+def put_web_push_subscription(
+    body: PushSubscriptionIn,
+    user: dict = Depends(get_current_user),
+):
+    """显式订阅一台设备。同一 endpoint 只属于最后一次订阅的用户。"""
+
+    return save_push_subscription(_user_id(user), body)
+
+
+@router.delete("/push/subscription")
+def delete_web_push_subscription(
+    body: PushSubscriptionDeleteIn,
+    user: dict = Depends(get_current_user),
+):
+    return delete_push_subscription(_user_id(user), body.endpoint)
+
+
+@router.patch("/push")
+def patch_web_push_pref(body: PushPrefIn, user: dict = Depends(get_current_user)):
+    """全部终态也推。默认关，不影响定时 / 唤醒 / once。"""
+
+    return update_push_pref(_user_id(user), all_finishes=body.all_finishes)
 
 
 @router.get("/{bot_id}")

@@ -13,6 +13,11 @@ pycryptodome==3.23.0
 
 cryptography>=42.0
 
+# mybot 关页 Web Push（VAPID）。只在用户开启离线订阅后投递 run_finished。
+pywebpush==2.0.3
+py-vapid==1.9.6
+http-ece==1.2.1
+
 # 文件附件解析（md/txt/csv/json 直读；pdf/docx/xlsx 抽取）
 pypdf>=4.0
 python-docx>=1.1

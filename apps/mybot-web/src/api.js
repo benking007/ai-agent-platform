@@ -177,6 +177,16 @@ export const mybotsApi = {
   },
   stream: (botId, runId, options) => streamRun(botId, runId, options),
   events: (options) => streamUserEvents(options),
+  pushState: () => request('/api/mybots/push'),
+  savePushSubscription: (body) => request('/api/mybots/push/subscription', {
+    method: 'PUT',
+    body,
+  }),
+  deletePushSubscription: (endpoint) => request('/api/mybots/push/subscription', {
+    method: 'DELETE',
+    body: { endpoint },
+  }),
+  setPushPref: (body) => request('/api/mybots/push', { method: 'PATCH', body }),
 };
 
 async function readSseResponse(response, onEvent) {

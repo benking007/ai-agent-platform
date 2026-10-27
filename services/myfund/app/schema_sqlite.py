@@ -1227,6 +1227,27 @@ CREATE TABLE IF NOT EXISTS mybot_history_focus (
     updated_at TEXT NOT NULL DEFAULT (datetime('now')),
     PRIMARY KEY (user_id, bot_id)
 );
+
+-- 关页 Web Push：一台设备一行。endpoint_hash 是 sha256，避免长 URL 做唯一键。
+CREATE TABLE IF NOT EXISTS mybot_push_subscription (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    endpoint TEXT NOT NULL,
+    endpoint_hash TEXT NOT NULL,
+    p256dh TEXT NOT NULL,
+    auth TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (endpoint_hash)
+);
+CREATE INDEX IF NOT EXISTS idx_mybot_push_sub_user
+    ON mybot_push_subscription(user_id);
+
+CREATE TABLE IF NOT EXISTS mybot_push_pref (
+    user_id INTEGER PRIMARY KEY,
+    all_finishes INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
 """
 
 from .workflow_signal_schema import signal_ddl

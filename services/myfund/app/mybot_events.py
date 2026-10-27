@@ -8,6 +8,7 @@ P0 是进程内 pub/sub，按 user_id 扇出。多 worker 以后可以换成 Red
 对话正文和 token 仍走 ``GET /api/mybots/{bot_id}/runs/{run_id}/stream``。
 ``run_finished`` 可以带定时任务名 ``title``，不带 answer / user_message。
 触发点在 mybot_run 提交成功之后，不挂在 schedule job 行上。
+``run_finished`` 广播成功后，另有 Web Push 旁路（见 mybot_push），不经本 SSE 重推。
 """
 from __future__ import annotations
 
@@ -372,8 +373,9 @@ def publish_run_finished_for(
     bot_id: int,
     status: str,
 ) -> None:
+    event = None
     try:
-        publish_run_finished(
+        event = publish_run_finished(
             user_id=int(user_id),
             bot_id=int(bot_id),
             run_id=int(run_id),
@@ -382,6 +384,21 @@ def publish_run_finished_for(
         )
     except Exception:  # noqa: BLE001 - 订阅失败不得挡住终态落库
         logger.exception("mybot run_finished notify failed run_id=%s", run_id)
+        return
+    if not event:
+        return
+    try:
+        from .mybot_push import schedule_run_finished_push
+
+        schedule_run_finished_push(
+            run_id=int(run_id),
+            user_id=int(user_id),
+            bot_id=int(bot_id),
+            status=str(status or ""),
+            title=str(event.get("title") or ""),
+        )
+    except Exception:  # noqa: BLE001 - 推送失败不得挡住终态落库
+        logger.exception("mybot web push schedule failed run_id=%s", run_id)
 
 
 def parse_after(request: Request) -> int:
