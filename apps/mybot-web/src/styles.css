@@ -350,6 +350,9 @@ button { -webkit-tap-highlight-color: transparent; }
   --face: #F97316;
   --face-delay: 0s;
   --face-lean: 26deg;
+  --eye-shift-x: 22%;
+  --eye-shift-y: -26%;
+  --eye-rim-scale: 0.52;
   position: relative;
   display: inline-block;
   background: var(--face);
@@ -412,7 +415,13 @@ button { -webkit-tap-highlight-color: transparent; }
   align-items: center;
   justify-content: center;
   gap: 16%;
+  transform: translate(var(--eye-shift-x), var(--eye-shift-y));
+  transform-origin: 62% 48%;
   pointer-events: none;
+}
+
+.bot-face.busy .eyes {
+  transform: none;
 }
 
 .bot-face .eye {
@@ -424,6 +433,11 @@ button { -webkit-tap-highlight-color: transparent; }
   background: #fff;
   transform-origin: 50% 50%;
   flex: none;
+}
+
+/* Idle gaze: upper-right on the leaned head; rim eye foreshortens like a sphere in perspective. */
+.bot-face:not(.busy) .eye.right {
+  transform: scaleX(var(--eye-rim-scale));
 }
 
 /* Eyes share one track and move only while busy. Idle body and eyes stay still. */
