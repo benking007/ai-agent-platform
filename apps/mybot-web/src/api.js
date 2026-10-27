@@ -71,6 +71,7 @@ export const authApi = {
 
 export const mybotsApi = {
   list: () => request('/api/mybots'),
+  get: (botId) => request(`/api/mybots/${encodeURIComponent(botId)}`),
   create: (body) => request('/api/mybots', { method: 'POST', body }),
   update: (botId, body) => request(`/api/mybots/${encodeURIComponent(botId)}`, {
     method: 'PATCH',
@@ -85,6 +86,18 @@ export const mybotsApi = {
   },
   peerThread: (botId, callId) => request(
     `/api/mybots/${encodeURIComponent(botId)}/deliveries/${encodeURIComponent(callId)}/thread`,
+  ),
+  expertCalls: (botId, { limit, cursor } = {}) => {
+    const params = new URLSearchParams();
+    if (limit != null && limit !== '') params.set('limit', String(limit));
+    if (cursor != null && cursor !== '') params.set('cursor', String(cursor));
+    const query = params.toString();
+    return request(
+      `/api/mybots/${encodeURIComponent(botId)}/expert-calls${query ? `?${query}` : ''}`,
+    );
+  },
+  expertCallStats: (botId) => request(
+    `/api/mybots/${encodeURIComponent(botId)}/expert-calls/stats`,
   ),
   send: (botId, text) => request(`/api/mybots/${encodeURIComponent(botId)}/messages`, {
     method: 'POST',

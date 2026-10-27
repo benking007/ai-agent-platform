@@ -3,6 +3,10 @@ import { getToken } from './api.js';
 import Chat from './pages/Chat.jsx';
 import Login from './pages/Login.jsx';
 import NewBot from './pages/NewBot.jsx';
+import BotManageHome from './pages/manage/BotManageHome.jsx';
+import BotEdit from './pages/manage/BotEdit.jsx';
+import ExpertAnalysis from './pages/manage/ExpertAnalysis.jsx';
+import ManagePlaceholder from './pages/manage/ManagePlaceholder.jsx';
 
 function Private({ children }) {
   if (!getToken()) return <Navigate to="/login" replace />;
@@ -24,6 +28,46 @@ export default function App() {
         element={(
           <Private>
             <NewBot />
+          </Private>
+        )}
+      />
+      <Route
+        path="/:botId/manage/expert"
+        element={(
+          <Private>
+            <ExpertAnalysis />
+          </Private>
+        )}
+      />
+      <Route
+        path="/:botId/manage/edit"
+        element={(
+          <Private>
+            <BotEdit />
+          </Private>
+        )}
+      />
+      <Route
+        path="/:botId/manage/schedules"
+        element={(
+          <Private>
+            <ManagePlaceholder title="定时任务" />
+          </Private>
+        )}
+      />
+      <Route
+        path="/:botId/manage/library"
+        element={(
+          <Private>
+            <ManagePlaceholder title="资料库" />
+          </Private>
+        )}
+      />
+      <Route
+        path="/:botId/manage"
+        element={(
+          <Private>
+            <BotManageHome />
           </Private>
         )}
       />
