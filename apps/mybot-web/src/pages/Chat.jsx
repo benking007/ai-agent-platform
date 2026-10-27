@@ -1,8 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
-import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
 import { automationsApi, mybotsApi, setToken } from '../api.js';
+import { BotMarkdown } from '../lib/markdown.jsx';
 import {
   applyLiveOverlay,
   emptyLive,
@@ -85,15 +84,6 @@ function FaceOrLetter({ bot, size = 'sm', busy = false }) {
     return <span className="chip-avatar">{initial('')}</span>;
   }
   return <BotFace bot={bot} size={size} busy={busy} />;
-}
-
-function BotMarkdown({ text }) {
-  if (!text) return null;
-  return (
-    <div className="markdown-body">
-      <ReactMarkdown remarkPlugins={[remarkGfm]}>{text}</ReactMarkdown>
-    </div>
-  );
 }
 
 function ChoiceButtons({ choices, disabled, answered, selected, onChoose }) {

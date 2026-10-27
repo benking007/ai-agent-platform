@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react';
-import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
 import { mybotsApi } from '../api.js';
+import { BotMarkdown } from '../lib/markdown.jsx';
 import AgentMark from './AgentMark.jsx';
 import BotFace from './BotFace.jsx';
 import { normalizePeerThread, peerThreadLabel } from '../lib/peerThread.js';
@@ -54,9 +53,7 @@ function PeerBubble({ text }) {
   if (!text) return null;
   return (
     <div className="bubble bot">
-      <div className="markdown-body">
-        <ReactMarkdown remarkPlugins={[remarkGfm]}>{text}</ReactMarkdown>
-      </div>
+      <BotMarkdown text={text} />
     </div>
   );
 }

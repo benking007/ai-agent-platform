@@ -143,8 +143,10 @@ test('the chat thread renders status text, not tool or step detail', () => {
 });
 
 test('bot bubbles use the markdown renderer and the ask card sits in the thread', () => {
-  assert.match(chat, /ReactMarkdown/);
-  assert.match(chat, /remarkGfm/);
+  const markdown = readFileSync(new URL('./markdown.jsx', import.meta.url), 'utf8');
+  assert.match(chat, /BotMarkdown/);
+  assert.match(markdown, /ReactMarkdown/);
+  assert.match(markdown, /remarkGfm/);
   const streamAt = chat.indexOf('className="stream"');
   const cardAt = chat.indexOf('<AskCard');
   const proposalAt = chat.indexOf('<ProposalCard');
