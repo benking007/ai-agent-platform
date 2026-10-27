@@ -11150,7 +11150,7 @@
           "type": "string"
         },
         {
-          "description": "指定字段，默认 MONTH,PMI020101,PMI020301,PMI020202；旧名 pmi010000→PMI020101，pmi010400→PMI020301",
+          "description": "指定字段，默认 month,pmi020101,pmi020301,pmi020202；旧名 pmi010000→pmi020101，pmi010400→pmi020301",
           "in": "query",
           "name": "fields",
           "required": false,

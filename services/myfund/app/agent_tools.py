@@ -4081,7 +4081,7 @@ _reg(
 _reg(
     "macro_pmi",
     "中国 PMI 采购经理指数（月度）。默认近 14 个月。月份 YYYYMM。"
-    "字段默认 MONTH,PMI020101,PMI020301,PMI020202，不要请求 pmi010000。",
+    "字段默认 month,pmi020101,pmi020301,pmi020202，不要请求 pmi010000。",
     _schema(
         {
             "start_m": {"type": "string", "description": "起始月份 YYYYMM"},
@@ -4089,8 +4089,8 @@ _reg(
             "fields": {
                 "type": "string",
                 "description": (
-                    "可选列。默认 MONTH,PMI020101,PMI020301,PMI020202。"
-                    "旧名 pmi010000→PMI020101，pmi010400→PMI020301。"
+                    "可选列。默认 month,pmi020101,pmi020301,pmi020202。"
+                    "旧名 pmi010000→pmi020101，pmi010400→pmi020301。"
                 ),
             },
             "limit": {"type": "integer", "description": "条数 1-24，默认 6"},

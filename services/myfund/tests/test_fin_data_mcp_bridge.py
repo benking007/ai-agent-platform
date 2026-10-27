@@ -112,7 +112,7 @@ class FinDataMcpBridgeTest(unittest.TestCase):
                         "start_m": "202501",
                         "end_m": "202608",
                         "limit": 3,
-                        "fields": "MONTH,PMI020101",
+                        "fields": "month,pmi020101",
                     },
                 }
             ),

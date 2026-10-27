@@ -474,8 +474,10 @@ class FinDataCatalogCoverageTests(unittest.TestCase):
                         for param in item["key_parameters"]
                         if param["name"] == "fields"
                     )
-                    self.assertIn("PMI020101", fields["description"])
-                    self.assertIn("PMI020101", line)
+                    self.assertIn("pmi020101", fields["description"])
+                    self.assertIn("month,pmi020101,pmi020301,pmi020202", line)
+                    self.assertNotIn("PMI020101", fields["description"])
+                    self.assertNotIn("MONTH", fields["description"])
                     self.assertNotIn("pmi010000,pmi010400", fields["description"])
 
     def test_rate_any_of_constraints_reach_search_parameter_descriptions(self):

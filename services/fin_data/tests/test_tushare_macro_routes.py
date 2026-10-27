@@ -166,6 +166,7 @@ def test_pmi_default_fields_hit_ingested_columns(client):
     assert ingested <= set(DEFAULT_CN_PMI_FIELDS.split(","))
     assert "pmi010000" not in DEFAULT_CN_PMI_FIELDS
     item = r.json()["items"][0]
+    assert item["pmi020101"] == 50.5
     assert item["PMI020101"] == 50.5
     assert item["PMI020301"] == 51.2
     assert item["PMI020202"] == 49.8
@@ -186,7 +187,72 @@ def test_pmi_legacy_field_names_resolve_to_canonical(client):
         },
     )
     assert r.status_code == 200
-    assert cap[-1][1]["fields"] == "MONTH,PMI020101,PMI020301"
+    assert cap[-1][1]["fields"] == "month,pmi020101,pmi020301"
+
+
+def test_pmi_fields_forwarded_upstream_are_lowercase(client):
+    """fields 原样进 tushare。缺省和大写/旧名改写后都必须全是小写。"""
+    from core.cn_pmi_fields import DEFAULT_CN_PMI_FIELDS
+
+    c, cap = client
+    cases = [
+        ({"m": "202604"}, "month,pmi020101,pmi020301,pmi020202"),
+        (
+            {"m": "202604", "fields": "MONTH,PMI020101,PMI020301,PMI020202"},
+            "month,pmi020101,pmi020301,pmi020202",
+        ),
+        (
+            {
+                "start_m": "202601",
+                "end_m": "202604",
+                "fields": "MONTH,pmi010000,pmi010400,PMI020202",
+            },
+            "month,pmi020101,pmi020301,pmi020202",
+        ),
+        ({"m": "202604", "fields": "PMI030000"}, "pmi030000"),
+    ]
+    for params, expected in cases:
+        r = c.get("/api/v1/tushare/macro/pmi", params=params)
+        assert r.status_code == 200, params
+        forwarded = cap[-1][1]["fields"]
+        assert forwarded == expected
+        assert forwarded == forwarded.lower()
+        assert "PMI020101" not in forwarded.split(",")
+        assert "MONTH" not in forwarded.split(",")
+    assert DEFAULT_CN_PMI_FIELDS == "month,pmi020101,pmi020301,pmi020202"
+    assert "PMI020101" not in DEFAULT_CN_PMI_FIELDS
+    assert "MONTH" not in DEFAULT_CN_PMI_FIELDS
+
+
+def test_lowercase_upstream_rows_still_expose_friendly_names():
+    from core.cn_pmi_fields import with_legacy_pmi_keys
+
+    rows = with_legacy_pmi_keys(
+        [
+            {
+                "month": "202604",
+                "pmi020101": 50.5,
+                "pmi020301": 51.2,
+                "pmi020202": 49.8,
+            }
+        ]
+    )
+    item = rows[0]
+    assert item["month"] == "202604"
+    assert item["MONTH"] == "202604"
+    assert item["pmi020101"] == 50.5
+    assert item["PMI020101"] == 50.5
+    assert item["pmi010000"] == 50.5
+    assert item["PMI020301"] == 51.2
+    assert item["pmi010400"] == 51.2
+    assert item["PMI020202"] == 49.8
+
+    kept = with_legacy_pmi_keys(
+        [{"MONTH": "202604", "month": "keep", "PMI020101": 50.5, "pmi010000": 1.0}]
+    )[0]
+    assert kept["month"] == "keep"
+    assert kept["pmi010000"] == 1.0
+    assert kept["pmi020101"] == 50.5
 
 
 # ---- error / limit -------------------------------------------------------

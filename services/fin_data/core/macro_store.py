@@ -122,7 +122,7 @@ def _as_float(v: Any) -> float | None:
 
 
 def _row_get(row: dict[str, Any], *names: str) -> Any:
-    """大小写不敏感取值（tushare cn_pmi 返回 MONTH / PMI020101）。"""
+    """大小写不敏感取值（tushare cn_pmi 响应列常为 MONTH / PMI020101）。"""
     if not row:
         return None
     lower = {str(k).lower(): v for k, v in row.items()}
@@ -591,11 +591,13 @@ def _ingest_cn_from_tushare() -> list[dict[str, Any]]:
 
 
 # tushare cn_pmi：区间必须带 start_m/end_m；单月 YYYYMM01=YYYYMM01 常 0 行，回退 YYYYMM。
-# 官方制造业 PMI 存 PMI020101（不是 PMI010000）。列名与 core.cn_pmi_fields 同一份。
+# 响应列大小写不定（实测常为 MONTH / PMI020101）。fields= 必须小写，代码与
+# core.cn_pmi_fields.CANONICAL_COLUMNS 同一份。官方制造业 PMI 是 pmi020101，
+# 不是 pmi010000。
 CN_PMI_FIELDS: list[tuple[str, tuple[str, ...]]] = [
-    ("pmi", (CN_PMI_MANUFACTURING, CN_PMI_MANUFACTURING.lower())),
-    ("pmi_production", (CN_PMI_PRODUCTION, CN_PMI_PRODUCTION.lower())),
-    ("pmi_new_orders", (CN_PMI_NEW_ORDERS, CN_PMI_NEW_ORDERS.lower())),
+    ("pmi", (CN_PMI_MANUFACTURING, CN_PMI_MANUFACTURING.upper())),
+    ("pmi_production", (CN_PMI_PRODUCTION, CN_PMI_PRODUCTION.upper())),
+    ("pmi_new_orders", (CN_PMI_NEW_ORDERS, CN_PMI_NEW_ORDERS.upper())),
 ]
 
 
@@ -646,7 +648,7 @@ def ingest_cn_pmi(months: int = 36) -> dict[str, Any]:
         "pmi_months": pmi_n,
         "fetched": fetched,
         "empty_months": empty_months,
-        "note": "官方制造业PMI PMI020101",
+        "note": "官方制造业PMI pmi020101",
     }
 
 

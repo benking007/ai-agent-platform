@@ -129,14 +129,14 @@ PARAM_CONSTRAINT_PATCHES: dict[str, dict[str, dict[str, Any]]] = {
         for endpoint in ("m", "pmi", "sf")
     },
 }
-# 2026-10-27：cn_pmi 入库列已是 PMI020101 族。紧凑目录只渲染 purpose，
-# 必须把默认列名写进摘要，否则模型仍照旧文档请求 pmi010000。
+# 2026-10-27：cn_pmi 上游 fields 只接受小写 pmi020101 族。紧凑目录只渲染 purpose，
+# 必须把默认列名写进摘要，否则模型仍照旧文档请求 pmi010000 或大写 MONTH。
 PARAM_CONSTRAINT_PATCHES[f"{FINDATA_API_PREFIX}/macro/pmi"] = {
     **PARAM_CONSTRAINT_PATCHES[f"{FINDATA_API_PREFIX}/macro/pmi"],
     "fields": {
         "description": (
-            "指定字段，默认 MONTH,PMI020101,PMI020301,PMI020202；"
-            "旧名 pmi010000→PMI020101，pmi010400→PMI020301"
+            "指定字段，默认 month,pmi020101,pmi020301,pmi020202；"
+            "旧名 pmi010000→pmi020101，pmi010400→pmi020301"
         ),
     },
 }
