@@ -17,6 +17,7 @@ import {
   streamFailureMessage,
   THINKING_ROTATE_MS,
   thinkingLineAt,
+  thinkingRotateSignature,
   thinkingStepLines,
   truncateThinkingLine,
 } from '../lib/liveStream.js';
@@ -344,7 +345,7 @@ function resizeComposer(node) {
 function ThinkingLine({ lines, fallback = '正在思考' }) {
   const items = thinkingStepLines(lines);
   const count = items.length;
-  const signature = items.join('\u0001');
+  const signature = thinkingRotateSignature(lines);
   const [tick, setTick] = useState(() => (count > 0 ? count - 1 : 0));
   const [seen, setSeen] = useState(signature);
   if (signature !== seen) {
@@ -364,13 +365,28 @@ function ThinkingLine({ lines, fallback = '正在思考' }) {
     return () => window.clearInterval(timer);
   }, [count, signature]);
 
+  const full = count
+    ? thinkingLineAt(lines, tick, Number.POSITIVE_INFINITY)
+    : String(fallback || '正在思考');
+  const text = count ? truncateThinkingLine(full) : String(fallback || '正在思考');
+  const prevTextRef = useRef(text);
+  const [enter, setEnter] = useState(false);
+  useEffect(() => {
+    if (prevTextRef.current === text) return undefined;
+    prevTextRef.current = text;
+    setEnter(true);
+    const timer = window.setTimeout(() => setEnter(false), 140);
+    return () => window.clearTimeout(timer);
+  }, [text]);
+
   if (!count) {
     return <span className="status-line">{fallback || '正在思考'}</span>;
   }
-  const full = thinkingLineAt(items, tick, Number.POSITIVE_INFINITY);
-  const text = truncateThinkingLine(full);
   return (
-    <span key={full} className="status-line" title={text === full ? undefined : full}>
+    <span
+      className={`status-line${enter ? ' status-line-enter' : ''}`}
+      title={text === full ? undefined : full}
+    >
       {text}
     </span>
   );

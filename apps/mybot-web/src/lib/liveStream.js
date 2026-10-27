@@ -116,15 +116,106 @@ export function reduceStreamEvent(state, event) {
   return next;
 }
 
+const JSONISH_PREFIX_RE = /^\s*[\[{]/;
+const TOOL_JSON_PAYLOAD_RE = /[：:]\s*[\[{]/;
+
+const TOOL_STATUS_ZH = {
+  quote_a_realtime: '查询行情',
+  kline_a_daily: '查询K线',
+  kline_hk_daily: '查询港股K线',
+  stock_daily_basic: '查询每日指标',
+  fina_indicator: '查询财务指标',
+  fina_statement: '查询财务报表',
+  web_search: '检索资讯',
+  web_fetch: '读取网页',
+  moneyflow: '查询资金流向',
+  fund_nav: '查询基金净值',
+  announcements: '检索公告',
+  major_news: '检索资讯',
+  research_report: '检索研报',
+};
+
+export function looksLikeJsonSnippet(text) {
+  const raw = String(text || '').trim();
+  if (!raw) return false;
+  if (JSONISH_PREFIX_RE.test(raw)) {
+    try {
+      const parsed = JSON.parse(raw);
+      return parsed !== null && typeof parsed === 'object';
+    } catch {
+      return raw.length > 8;
+    }
+  }
+  const split = raw.split(TOOL_JSON_PAYLOAD_RE);
+  if (split.length < 2) return false;
+  const tail = raw.slice(raw.search(TOOL_JSON_PAYLOAD_RE)).replace(/^[：:\s]+/, '');
+  const jsonStart = tail.search(/[\[{]/);
+  if (jsonStart === -1) return false;
+  const payload = tail.slice(jsonStart).trim();
+  try {
+    const parsed = JSON.parse(payload);
+    return parsed !== null && typeof parsed === 'object';
+  } catch {
+    return payload.length > 8;
+  }
+}
+
+function toolNameFromStep(step, text) {
+  if (step && typeof step === 'object') {
+    const label = String(step.label || '').trim();
+    if (label) return label;
+    const kind = String(step.step || '').trim();
+    if (kind === 'tool') {
+      const head = text.split(/[：:]/)[0]?.trim();
+      if (head && /^[a-z][a-z0-9_]*$/i.test(head)) return head;
+    }
+  }
+  const head = text.split(/[：:]/)[0]?.trim();
+  return head && /^[a-z][a-z0-9_]*$/i.test(head) ? head : '';
+}
+
+function humanizeToolStatus(step, text) {
+  const name = toolNameFromStep(step, text);
+  if (name && TOOL_STATUS_ZH[name]) return TOOL_STATUS_ZH[name];
+  if (name) return '正在查询数据';
+  return '';
+}
+
+export function normalizeThinkingStepLine(step) {
+  const raw = typeof step === 'string' ? step : step?.text;
+  const text = String(raw || '').replace(/\s+/g, ' ').trim();
+  if (!text) return '';
+  const stepKind = typeof step === 'string' ? '' : String(step?.step || '');
+  const payload = text.split(/[：:]/).slice(1).join(':').trim();
+  if (stepKind === 'tool' || TOOL_JSON_PAYLOAD_RE.test(text)) {
+    if (TOOL_JSON_PAYLOAD_RE.test(text) || looksLikeJsonSnippet(payload)) {
+      const friendly = humanizeToolStatus(step, text);
+      if (friendly) return friendly;
+      return '';
+    }
+  }
+  if (looksLikeJsonSnippet(text)) return '';
+  if (/^[a-z][a-z0-9_]*$/i.test(text) && text.includes('_')) {
+    return humanizeToolStatus(step, text);
+  }
+  return text;
+}
+
 export function thinkingStepLines(steps) {
   const lines = [];
   const source = Array.isArray(steps) ? steps : [];
   source.forEach((step) => {
-    const raw = typeof step === 'string' ? step : step?.text;
-    const text = String(raw || '').replace(/\s+/g, ' ').trim();
+    const text = normalizeThinkingStepLine(step);
     if (text) lines.push(text);
   });
   return lines;
+}
+
+/** 轮播签名按截断后的可见文案计算，避免 SSE 增量拉长同一句时反复重置 UI。 */
+export function thinkingRotateSignature(steps, limit = THINKING_LINE_LIMIT) {
+  return thinkingStepLines(steps)
+    .map((line) => truncateThinkingLine(line, limit))
+    .join('\u0001');
 }
 
 export function truncateThinkingLine(text, limit = THINKING_LINE_LIMIT) {
@@ -170,8 +261,8 @@ export function applyLiveOverlay(items, live, runs) {
   } else if (!live.done) {
     list.push({
       role: 'status',
-      text: lines.length ? thinkingLineAt(lines, lines.length - 1) : '正在思考',
-      lines,
+      text: lines.length ? thinkingLineAt(live.steps, lines.length - 1) : '正在思考',
+      lines: live.steps,
     });
   }
   return list;

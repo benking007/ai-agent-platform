@@ -15,7 +15,10 @@ import {
   reduceStreamEvent,
   shouldOpenRunStream,
   streamFailureMessage,
+  looksLikeJsonSnippet,
   thinkingLineAt,
+  thinkingRotateSignature,
+  thinkingStepLines,
   truncateThinkingLine,
 } from './liveStream.js';
 
@@ -97,7 +100,7 @@ test('in-progress steps rotate on one avatar line and truncate with an ellipsis'
   assert.equal(shown.filter((item) => item.role === 'bot').length, 0);
   const status = shown.at(-1);
   assert.equal(status.role, 'status');
-  assert.deepEqual(status.lines, [
+  assert.deepEqual(thinkingStepLines(status.lines), [
     '确认标的与持仓成本',
     '核对当前价格与关键阈值',
     '先看 持仓成本',
@@ -122,6 +125,55 @@ test('in-progress steps rotate on one avatar line and truncate with an ellipsis'
   assert.equal(truncateThinkingLine(exact), exact);
   assert.equal(truncateThinkingLine(`${exact}二`), `${'一'.repeat(THINKING_LINE_LIMIT - 1)}…`);
   assert.ok(THINKING_ROTATE_MS >= 200 && THINKING_ROTATE_MS <= 500);
+});
+
+test('tool json payloads map to stable readable status instead of flashing raw schema', () => {
+  let state = emptyLive(11);
+  [
+    { seq: 1, kind: 'meta', execution: 'local' },
+    { seq: 2, kind: 'step', step: 'think', text: '获取公司最新财务与经营数据' },
+    {
+      seq: 3,
+      kind: 'step',
+      step: 'tool',
+      label: 'kline_a_daily',
+      text: 'kline_a_daily: {"schema":"daily","items":[]}',
+      status: 'running',
+    },
+    {
+      seq: 4,
+      kind: 'step',
+      step: 'tool',
+      label: 'stock_daily_basic',
+      text: 'stock_daily_basic: {"schema":"basic"}',
+      status: 'completed',
+    },
+  ].forEach((event) => {
+    state = reduceStreamEvent(state, event);
+  });
+  const lines = thinkingStepLines(state.steps);
+  assert.deepEqual(lines, ['获取公司最新财务与经营数据', '查询K线', '查询每日指标']);
+  assert.equal(looksLikeJsonSnippet('kline_a_daily: {"schema":1}'), true);
+  assert.equal(
+    thinkingRotateSignature(state.steps),
+    '获取公司最新财务与经营数据\x01查询K线\x01查询每日指标',
+  );
+  let growing = reduceStreamEvent(emptyLive(12), {
+    seq: 1,
+    kind: 'step',
+    step: 'think',
+    text: '一'.repeat(THINKING_LINE_LIMIT + 8),
+    partial: true,
+  });
+  const stable = thinkingRotateSignature(growing.steps);
+  growing = reduceStreamEvent(growing, {
+    seq: 2,
+    kind: 'step',
+    step: 'think',
+    text: '一',
+    partial: true,
+  });
+  assert.equal(thinkingRotateSignature(growing.steps), stable);
 });
 
 test('expert execution does not replace stage bubbles with a token draft', () => {
