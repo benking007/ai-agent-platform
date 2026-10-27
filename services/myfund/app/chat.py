@@ -1143,7 +1143,6 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
     assert result is not None
     humanize_meta: dict[str, Any] | None = None
     if humanizer_enabled:
-        draft_answer = answer
         humanized = await _humanize_final_answer(
             answer,
             backend=runtime_key,
@@ -1153,31 +1152,6 @@ async def _run_chat_agent_job(  # pylint: disable=too-many-arguments,too-many-po
         )
         answer = humanized.text
         humanize_meta = humanized.as_meta()
-        from .analysis_framework_prompt import retain_framework_answer
-
-        framework = (
-            last_context.get("_analysis_framework")
-            if isinstance(last_context, dict)
-            else None
-        )
-        retained = retain_framework_answer(draft_answer, answer, framework)
-        if retained != answer:
-            answer = retained
-            humanize_meta["reverted"] = "guide_coverage"
-            on_event(
-                AgentEvent(
-                    kind="answer_reset",
-                    text="",
-                    metadata={"reason": "guide_coverage", "phase": "final"},
-                )
-            )
-            on_event(
-                AgentEvent(
-                    kind="answer_delta",
-                    text=answer,
-                    metadata={"phase": "final", "source": "guide_coverage"},
-                )
-            )
         if humanized.usage:
             result.usage = _merge_chat_usage(result.usage, humanized.usage)
     payload = {

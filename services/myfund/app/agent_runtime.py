@@ -25,13 +25,6 @@ from .agent_prompts import (
     gate_for_role,
     resolve_system_prompt,
 )
-from .analysis_framework_prompt import (
-    GUIDE_COVERAGE_FINISH_REASON,
-    framework_answer_accepted,
-    framework_refusal_message,
-    framework_repair_instruction,
-    prepare_invest_framework,
-)
 from .agent_prompts import (
     load_agents_constraints as _load_agents_constraints,
 )
@@ -2164,25 +2157,6 @@ async def run_agent(
             "按用户提示中的 JSON 契约保留原始值、时点、单位、来源、证据路径与定位符；"
             "无法核验时输出 fact_candidates 和明确原因，不猜测、不填平缺口。"
         )
-    request_text = user_prompt
-    if isinstance(context, dict):
-        request_text = str(context.get("_input_gate_text") or user_prompt)
-    system_prompt, framework_meta = prepare_invest_framework(
-        system_prompt,
-        request_text,
-        symbols,
-        role=role_key,
-        context=context if isinstance(context, dict) else None,
-        mode=mode,
-    )
-    if framework_meta and isinstance(context, dict):
-        context["_analysis_framework"] = {
-            "active": True,
-            "guide_type": framework_meta["guide_type"],
-            "label": framework_meta.get("label") or "",
-            "filename": framework_meta.get("filename") or "",
-            "modules": framework_meta["modules"],
-        }
     messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
     messages.extend(
         _prepare_history(
@@ -2226,7 +2200,6 @@ async def run_agent(
     llm_timeout_injected = False
     answer_wrapup_injected = False
     finalization_attempted = False
-    framework_repair_used = False
     llm_round_ms: list[float] = []
     tool_output_sequence = 0
     material_previews: list[str] = []
@@ -2863,92 +2836,6 @@ async def run_agent(
             reason, finish_reason="wall_timeout_partial"
         )
 
-    async def _accept_framed_answer(answer: str, finish_reason: str) -> AgentResult:
-        """框架化分析缺必答模块时最多重写一次；仍缺失则交付当前稿。"""
-
-        nonlocal framework_repair_used
-        modules = list((framework_meta or {}).get("modules") or [])
-        if not framework_meta or structured_emits or not modules:
-            _emit(events, "answer", answer, on_event=on_event)
-            return _pack_result(answer, finish_reason)
-        if framework_answer_accepted(answer, modules):
-            _emit(events, "answer", answer, on_event=on_event)
-            return _pack_result(answer, finish_reason)
-        revised = ""
-        repair_budget = float(single_llm_timeout)
-        remaining = _deadline_remaining(context, "_hard_deadline_monotonic")
-        if remaining is not None:
-            repair_budget = min(repair_budget, remaining)
-        if (
-            not framework_repair_used
-            and not _main_phase_expired(context)
-            and repair_budget > 1
-        ):
-            framework_repair_used = True
-            try:
-                resp = await asyncio.wait_for(
-                    chat_completion(
-                        effective_key,
-                        [
-                            *messages,
-                            {"role": "assistant", "content": answer},
-                            {
-                                "role": "user",
-                                "content": framework_repair_instruction(
-                                    answer, modules
-                                ),
-                            },
-                        ],
-                        stream=False,
-                        tools=None,
-                        max_tokens=max_tokens,
-                        role=role_key,
-                    ),
-                    timeout=repair_budget,
-                )
-            except Exception:
-                logger.warning("framework coverage repair failed", exc_info=True)
-                resp = None
-            if isinstance(resp, dict):
-                _add_usage(usage, resp.get("usage"))
-                revised = _append_structured_emits(
-                    _clean_runtime_answer(str(resp.get("content") or "")),
-                    {"_structured_emits": structured_emits},
-                )
-            if revised and framework_answer_accepted(revised, modules):
-                if answer_stream_enabled and not answer_draft_hidden:
-                    _answer_stream_event(
-                        "answer_reset", "", reason="guide_coverage_retry"
-                    )
-                    _answer_stream_event("answer_delta", revised)
-                _emit(events, "answer", revised, on_event=on_event)
-                return _pack_result(revised, finish_reason or "stop")
-        elif not framework_repair_used:
-            framework_repair_used = True
-        delivered = revised if str(revised or "").strip() else answer
-        detail = framework_refusal_message(delivered, modules)
-        logger.warning(
-            "framework coverage soft-failed; delivering draft: %s",
-            detail,
-        )
-        _observation_checkpoint(
-            context,
-            "framework_coverage_soft_fail",
-            finish_reason=GUIDE_COVERAGE_FINISH_REASON,
-            detail=detail,
-        )
-        if (
-            str(revised or "").strip()
-            and answer_stream_enabled
-            and not answer_draft_hidden
-        ):
-            _answer_stream_event(
-                "answer_reset", "", reason="guide_coverage_retry"
-            )
-            _answer_stream_event("answer_delta", delivered)
-        _emit(events, "answer", delivered, on_event=on_event)
-        return _pack_result(delivered, finish_reason or "stop")
-
     async def _finish_invest(reason: str, *, finish_reason: str) -> AgentResult:
         """普通对话只做一次独立 LLM 收尾；失败时仍返回真实材料小结。"""
         nonlocal finalization_attempted
@@ -2981,7 +2868,8 @@ async def run_agent(
                 _clean_runtime_answer(final_content),
                 {"_structured_emits": structured_emits},
             )
-            return await _accept_framed_answer(answer, final_finish or finish_reason)
+            _emit(events, "answer", answer, on_event=on_event)
+            return _pack_result(answer, final_finish or finish_reason)
         detail = reason
         if final_error:
             detail = f"{detail}；收尾调用未完成：{final_error}"
@@ -3063,17 +2951,6 @@ async def run_agent(
     bound_task: asyncio.Task | None = None
     try:
         bound_task = _bind_agent_task(context)
-        if framework_meta:
-            _emit(
-                events,
-                "thinking",
-                (
-                    f"已加载{framework_meta.get('label') or '资产'}分析框架，"
-                    "回答按该框架模块组织。"
-                ),
-                label="分析框架",
-                on_event=on_event,
-            )
         skip_todo_plan = bool(
             isinstance(context, dict) and context.get("_skip_todo_plan")
         )
@@ -3282,7 +3159,8 @@ async def run_agent(
                         _clean_runtime_answer(last_final_candidate),
                         {"_structured_emits": structured_emits},
                     )
-                    return await _accept_framed_answer(answer, last_final_finish)
+                    _emit(events, "answer", answer, on_event=on_event)
+                    return _pack_result(answer, last_final_finish)
 
                 # 截断、过滤、协议异常，以及正常 stop 返回的计划/过程文本，
                 # 首次只给一次明确收尾机会；再次出现绝不能把它当最终答案。
@@ -3827,7 +3705,8 @@ async def run_agent(
                     _clean_runtime_answer(last_final_candidate),
                     {"_structured_emits": structured_emits},
                 )
-                return await _accept_framed_answer(answer, final_finish or "stop")
+                _emit(events, "answer", answer, on_event=on_event)
+                return _pack_result(answer, final_finish or "stop")
             detail = "轮次耗尽且未产出有效报告"
             if final_error:
                 detail = f"{detail}：{final_error}"

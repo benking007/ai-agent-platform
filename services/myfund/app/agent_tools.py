@@ -3541,7 +3541,7 @@ async def _h_dispatch_subagent(args: dict) -> str:
 
 _reg(
     "load_analysis_guide",
-    "用户请求分析/诊断 registry 已登记对象时必须先调用，返回方法论框架全文，严格按框架执行。",
+    "可选参考：读取 registry 已登记的分析框架全文。是否阅读、读完用到什么深度，按本轮用户问题决定；不要为了凑齐模块展开与问题无关的章节。",
     _schema(
         {
             "guide": {

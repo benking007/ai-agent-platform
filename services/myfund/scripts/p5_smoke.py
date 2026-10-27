@@ -26,13 +26,6 @@ GUIDE_TITLES = {
     "bond": "债券/利率分析框架",
     "macro": "宏观/经济分析框架",
 }
-STOCK_SECTIONS = (
-    "数据基准日",
-    "核心结论",
-    "风格",
-)
-
-
 async def smoke_unit() -> int:
     print("===== 1) load_analysis_guide 五种 guide + 非法 guide =====", flush=True)
     ok = True
@@ -109,22 +102,14 @@ async def smoke_real() -> int:
         print("FAIL: answer 为空")
         ok = False
     guide_hit = any(
-        (e.get("kind") == "tool" and e.get("label") == "load_analysis_guide")
-        or (isinstance(name, str) and name == "load_analysis_guide")
-        for e, name in zip(events, result.tool_calls or [])
-    ) or any(e.get("kind") == "tool" and e.get("label") == "load_analysis_guide" for e in events)
-    if not guide_hit:
-        print("FAIL: 事件中无 tool label=load_analysis_guide")
-        ok = False
-    else:
-        print("OK event load_analysis_guide")
-    answer = result.answer or ""
-    missing = [sec for sec in STOCK_SECTIONS if sec not in answer]
-    if missing:
-        print(f"FAIL: answer 缺少 STOCK_ANALYSIS_GUIDE 结构段落 {missing}")
-        ok = False
-    else:
-        print("OK answer 含 数据基准日 / 核心结论 / 风格")
+        e.get("kind") == "tool" and e.get("label") == "load_analysis_guide"
+        for e in events
+    ) or any(name == "load_analysis_guide" for name in result.tool_calls or [])
+    print(
+        "NOTE: load_analysis_guide 是否调用由本轮问题决定，"
+        f"本轮 {'已调用' if guide_hit else '未调用'}。"
+    )
+    print("NOTE: 回答不再要求覆盖 STOCK_ANALYSIS_GUIDE 的固定模块。")
     if ok:
         print("OK smoke real")
     return 0 if ok else 1
