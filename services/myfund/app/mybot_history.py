@@ -1000,17 +1000,20 @@ def _load_succeeded_turns(
     include_run_id: bool = False,
 ) -> list[dict[str, Any]]:
     params: list[Any] = [int(bot_id), int(user_id)]
-    sql = (
-        "SELECT id, user_message, answer, status FROM mybot_run "
-        "WHERE bot_id = ? AND user_id = ? AND status = 'succeeded' "
-    )
-    if before_run_id is not None:
-        sql += "AND id < ? "
-        params.append(int(before_run_id))
-    sql += "ORDER BY id DESC LIMIT ?"
-    params.append(max(1, int(fetch_limit)))
     try:
         with get_conn() as conn:
+            cols = table_columns(conn, "mybot_run") or set()
+            origin_sql = ", origin" if "origin" in cols else ""
+            sql = (
+                "SELECT id, user_message, answer, status"
+                f"{origin_sql} FROM mybot_run "
+                "WHERE bot_id = ? AND user_id = ? AND status = 'succeeded' "
+            )
+            if before_run_id is not None:
+                sql += "AND id < ? "
+                params.append(int(before_run_id))
+            sql += "ORDER BY id DESC LIMIT ?"
+            params.append(max(1, int(fetch_limit)))
             rows = conn.execute(sql, tuple(params)).fetchall()
     except Exception:  # noqa: BLE001 - 近窗失败则空包，不挡本轮
         logger.exception(
@@ -1020,14 +1023,22 @@ def _load_succeeded_turns(
             before_run_id,
         )
         return []
+    from .mybot_wake import wake_origin_stays_local
     from .uploads import attachment_marker_block, visible_user_text
 
     turns: list[dict[str, Any]] = []
     for row in reversed(list(rows or ())):
         run_id = int(row["id"])
+        # 到点唤醒的任务说明留在库里给模型，不写进「用户」近窗。
+        # 助手那句提醒仍然留下，下一轮才知道已经说过。
+        origin = ""
+        try:
+            origin = str(row["origin"] or "")
+        except (KeyError, IndexError, TypeError):
+            origin = ""
         raw_user = str(row["user_message"] or "")
-        shown = visible_user_text(raw_user)
-        if not shown and attachment_marker_block(raw_user):
+        shown = "" if wake_origin_stays_local(origin) else visible_user_text(raw_user)
+        if not shown and not wake_origin_stays_local(origin) and attachment_marker_block(raw_user):
             shown = "（附件）"
         user = clip_window_text(shown, role="user")
         if user:

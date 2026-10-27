@@ -248,3 +248,16 @@ test('settled run drops the live overlay so history keeps one answer', () => {
     items,
   );
 });
+
+test('a streaming schedule wake keeps the turn boundary on the live bubble', () => {
+  const live = { ...emptyLive(9), execution: 'local', answer: '到点啦', done: false };
+  const shown = applyLiveOverlay(
+    [{ role: 'bot', text: '更早的回答', followUp: '旧问题？' }, { role: 'status', text: '正在思考', closesFollowUp: true }],
+    live,
+    [{ id: 9, status: 'running', origin: 'schedule', user_message: '', answer: '' }],
+  );
+  assert.equal(shown.at(-1).role, 'bot');
+  assert.equal(shown.at(-1).text, '到点啦');
+  assert.equal(shown.at(-1).closesFollowUp, true);
+  assert.equal(shown.some((item) => item.role === 'status'), false);
+});

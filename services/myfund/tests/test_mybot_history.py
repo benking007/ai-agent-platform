@@ -215,6 +215,37 @@ class AssembleHistoryPackTests(unittest.TestCase):
         self.assertIn("600570", blob)
         self.assertIn("恒生电子", pack.focus_hint)
 
+    def test_schedule_wake_prompt_is_not_a_user_turn(self):
+        bot_id, user_id = _seed_bot()
+        prompt = "提醒用户喝水，一句话即可。"
+        answer = "到点啦，起来喝口水吧。"
+        with get_conn() as conn:
+            conn.execute(
+                "INSERT INTO mybot_run "
+                "(user_id, bot_id, status, user_message, answer, origin) "
+                "VALUES (?, ?, 'succeeded', ?, ?, 'schedule')",
+                (user_id, bot_id, prompt, answer),
+            )
+        typed_id, _, _ = _seed_run(
+            "今天天气如何", bot_id=bot_id, user_id=user_id
+        )
+        _finish_run(typed_id, "晴。")
+        current_id, _, _ = _seed_run(
+            "再看一眼", bot_id=bot_id, user_id=user_id
+        )
+        pack = assemble_history_pack(
+            user_id=user_id,
+            bot_id=bot_id,
+            before_run_id=current_id,
+            current_text="再看一眼",
+        )
+        blob = _window_text(pack)
+        self.assertNotIn(prompt, blob)
+        self.assertIn(answer, blob)
+        self.assertIn("今天天气如何", blob)
+        roles = [item["role"] for item in pack.messages]
+        self.assertEqual(roles, ["assistant", "user", "assistant"])
+
     def test_over_budget_trims_older_turns(self):
         older = {"role": "user", "content": "OLD_TURN " + ("甲" * 80)}
         older_ans = {"role": "assistant", "content": "OLD_ANS " + ("乙" * 80)}
@@ -869,6 +900,31 @@ class DispatchRecentTurnsFilterTests(unittest.TestCase):
         blob = "\n".join(recent)
         self.assertNotIn("000001", blob)
         self.assertIn("600570", blob)
+
+    def test_load_recent_turns_skips_wake_prompt(self):
+        bot_id, user_id = _seed_bot()
+        prompt = "提醒用户喝水，一句话即可。"
+        with get_conn() as conn:
+            conn.execute(
+                "INSERT INTO mybot_run "
+                "(user_id, bot_id, status, user_message, answer, origin) "
+                "VALUES (?, ?, 'succeeded', ?, ?, 'wake')",
+                (user_id, bot_id, prompt, "到点啦，起来喝口水吧。"),
+            )
+        typed_id, _, _ = _seed_run(
+            "600570 价格多少钱", bot_id=bot_id, user_id=user_id
+        )
+        _finish_run(typed_id, "恒生电子 20.52")
+        current_id, _, _ = _seed_run(
+            "帮我写一份深度研报", bot_id=bot_id, user_id=user_id
+        )
+        recent = load_recent_turns(
+            bot_id=bot_id, user_id=user_id, before_run_id=current_id
+        )
+        blob = "\n".join(recent)
+        self.assertNotIn(prompt, blob)
+        self.assertIn("助手：到点啦，起来喝口水吧。", blob)
+        self.assertIn("用户：600570 价格多少钱", blob)
 
 
 class MergeAuditTests(unittest.TestCase):

@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from typing import Any, Mapping, Sequence
 
 from .agent_runtime import run_agent
-from .db import get_conn
+from .db import get_conn, table_columns
 from .mybot_history import FOCUS_MAX, FocusSymbol, focus_items_from_texts
 
 logger = logging.getLogger(__name__)
@@ -157,8 +157,11 @@ def load_recent_turns(
         return ()
     try:
         with get_conn() as conn:
+            cols = table_columns(conn, "mybot_run") or set()
+            origin_sql = ", origin" if "origin" in cols else ""
             rows = conn.execute(
-                "SELECT user_message, answer FROM mybot_run "
+                "SELECT user_message, answer"
+                f"{origin_sql} FROM mybot_run "
                 "WHERE bot_id = ? AND user_id = ? AND id < ? "
                 "AND status = 'succeeded' "
                 "ORDER BY id DESC LIMIT ?",
@@ -169,9 +172,19 @@ def load_recent_turns(
             "load recent turns failed bot_id=%s run_id=%s", bot_id, before_run_id
         )
         return ()
+    from .mybot_wake import wake_origin_stays_local
+
     lines: list[str] = []
     for row in reversed(list(rows or ())):
-        user = _clip_snippet(str(row["user_message"] or "").strip())
+        origin = ""
+        try:
+            origin = str(row["origin"] or "")
+        except (KeyError, IndexError, TypeError):
+            origin = ""
+        # 专家简报里的「用户：」只保留真人发过的话。唤醒说明仍在本轮模型提示里。
+        user = ""
+        if not wake_origin_stays_local(origin):
+            user = _clip_snippet(str(row["user_message"] or "").strip())
         if user:
             lines.append(f"用户：{user}")
         answer = _clip_snippet(str(row["answer"] or "").strip())

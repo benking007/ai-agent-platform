@@ -2,8 +2,11 @@
 """Bot 定时到点唤醒。
 
 调度器对带 bot_id 的到期任务调用 wake_scheduled_bot，不走自动化大管线。
-唤醒只插入 mybot_run 并交给 execute_mybot_run。origin 为 schedule / wake
-时默认留在本地 agent，不因「提醒 / 定时」等关键词自动进 ExpertCall。
+唤醒只插入 mybot_run 并交给 execute_mybot_run。任务说明仍写入
+``user_message``，供这一拍的模型提示，以及用户下一句说「请专家」时
+当作上一轮原文。origin 为 schedule / wake 时，这段说明不是用户发出的
+聊天，对话接口和近窗都不把它画成用户气泡。到点默认留在本地 agent，
+不因「提醒 / 定时」等关键词自动进 ExpertCall。
 
 投研类定时若确实要专家研报：本拍仍由被唤醒的 bot 本地作答（可用行情等
 工具）。需要专家模板时，bot 在回复里请用户下一句说「请专家」；那条新的
@@ -39,6 +42,13 @@ logger = logging.getLogger(__name__)
 
 _WAKE_ORIGINS = ("wake", "schedule")
 _ONCE_FAIL_COOLDOWN_SEC = 900
+
+
+def visible_chat_user_text(origin: str | None, text: str | None) -> str:
+    """对话里展示的用户句。定时和唤醒的任务说明不是用户发出的。"""
+    if wake_origin_stays_local(origin):
+        return ""
+    return str(text or "")
 
 
 def wake_origin_stays_local(origin: str | None) -> bool:

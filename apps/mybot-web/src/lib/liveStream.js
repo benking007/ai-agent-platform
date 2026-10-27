@@ -249,21 +249,27 @@ export function applyLiveOverlay(items, live, runs) {
   const list = Array.isArray(items) ? items.slice() : [];
   if (list.length && list[list.length - 1]?.role === 'status') list.pop();
   const lines = thinkingStepLines(live.steps);
+  const origin = String(run?.origin || '').trim().toLowerCase();
+  const closesFollowUp = origin === 'schedule' || origin === 'wake';
   if (live.answer) {
-    list.push({
+    const bubble = {
       role: 'bot',
       text: live.answer,
       streaming: !live.done,
       ask: null,
       proposal: null,
       reader: null,
-    });
+    };
+    if (closesFollowUp) bubble.closesFollowUp = true;
+    list.push(bubble);
   } else if (!live.done) {
-    list.push({
+    const status = {
       role: 'status',
       text: lines.length ? thinkingLineAt(live.steps, lines.length - 1) : '正在思考',
       lines: live.steps,
-    });
+    };
+    if (closesFollowUp) status.closesFollowUp = true;
+    list.push(status);
   }
   return list;
 }
