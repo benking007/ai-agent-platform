@@ -2638,20 +2638,25 @@ input:focus, textarea:focus {
   position: absolute;
   inset: 0;
   z-index: 4;
-  display: flex;
-  flex-direction: column;
   min-width: 0;
   min-height: 0;
   background: var(--thread-floor);
   color: var(--thread-ink);
+  /* Preview surface sits 2px under the main thread (16px body → 14px). */
+  font-size: 14px;
+  --thread-body: 14px;
 }
 
 .peer-top {
-  flex: none;
+  position: absolute;
+  top: 14px;
+  left: 0;
+  right: 0;
+  z-index: 2;
   display: flex;
   justify-content: center;
-  padding: 14px 16px 0;
-  z-index: 2;
+  padding: 0 16px;
+  pointer-events: none;
 }
 
 .peer-title {
@@ -2668,6 +2673,7 @@ input:focus, textarea:focus {
   backdrop-filter: blur(18px) saturate(1.15);
   -webkit-backdrop-filter: blur(18px) saturate(1.15);
   box-shadow: 0 8px 24px rgba(17, 20, 24, 0.08);
+  font-size: 14px;
   font-weight: 650;
 }
 
@@ -2684,15 +2690,18 @@ input:focus, textarea:focus {
 }
 
 .peer-stream {
-  flex: 1;
+  position: absolute;
+  inset: 0;
   min-height: 0;
+  min-width: 0;
   width: min(var(--chat-column-max), 100%);
   margin: 0 auto;
   overflow: auto;
+  overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
   gap: 14px;
-  padding: 18px 16px 24px;
+  padding: 64px 16px calc(84px + env(safe-area-inset-bottom, 0px));
   background: var(--thread-floor);
 }
 
@@ -2710,7 +2719,7 @@ input:focus, textarea:focus {
   align-items: center;
   gap: 8px;
   color: var(--thread-secondary);
-  font-size: 13px;
+  font-size: 11px;
 }
 
 .peer-turn .peer-meta { justify-content: flex-start; }
@@ -2718,7 +2727,7 @@ input:focus, textarea:focus {
 .peer-status {
   margin: 0;
   color: var(--thread-secondary);
-  font-size: 13px;
+  font-size: 11px;
   text-align: center;
 }
 
@@ -2730,24 +2739,29 @@ input:focus, textarea:focus {
   background: #f6ecec;
   border: 1px solid #e3c4c4;
   color: #7a3f3f;
-  font-size: 13px;
+  font-size: 11px;
+}
+
+.peer-pane .page-card-toc-kicker,
+.peer-pane .page-card-foot-sub {
+  font-size: 11px;
+}
+
+.peer-pane .page-card-toc li {
+  font-size: 12px;
 }
 
 .peer-foot {
-  flex: none;
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+  z-index: 2;
   display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 8px;
-  padding: 8px 16px calc(16px + env(safe-area-inset-bottom, 0px));
-  background: var(--thread-floor);
-}
-
-.peer-readonly {
-  margin: 0;
-  color: var(--muted);
-  font-size: 12px;
-  text-align: center;
+  justify-content: center;
+  padding: 0 16px;
+  pointer-events: none;
+  background: transparent;
 }
 
 .peer-close {
@@ -2757,8 +2771,10 @@ input:focus, textarea:focus {
   border-radius: 999px;
   background: #fff;
   color: var(--ink);
+  font-size: 14px;
   font-weight: 650;
   cursor: pointer;
+  pointer-events: auto;
   box-shadow: 0 8px 24px rgba(17, 20, 24, 0.06);
 }
 

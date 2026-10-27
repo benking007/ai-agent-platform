@@ -131,7 +131,6 @@ export function PeerThreadSheet({
       </div>
       {/* continuable 预留：本轮不放 composer，不能在对话流里继续追问同一 ExpertCall。 */}
       <footer className="peer-foot">
-        <p className="peer-readonly">只读</p>
         <button type="button" className="peer-close" aria-label="关闭聊天" onClick={onClose}>
           关闭聊天
         </button>
