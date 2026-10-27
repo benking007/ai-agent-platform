@@ -22,6 +22,7 @@ import {
   truncateThinkingLine,
 } from '../lib/liveStream.js';
 import AgentMark from '../components/AgentMark.jsx';
+import AttachmentPreview from '../components/AttachmentPreview.jsx';
 import BotFace from '../components/BotFace.jsx';
 import BotRail from '../components/BotRail.jsx';
 import PeerThread from '../components/PeerThread.jsx';
@@ -422,6 +423,7 @@ export default function Chat() {
   runsRef.current = runs;
   const [draft, setDraft] = useState('');
   const [attachments, setAttachments] = useState([]);
+  const [previewKey, setPreviewKey] = useState('');
   const [error, setError] = useState('');
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [sending, setSending] = useState(false);
@@ -501,6 +503,7 @@ export default function Chat() {
     setProposalState({});
     setPendingText('');
     setAttachments([]);
+    setPreviewKey('');
     setDrawerOpen(false);
     setReaderView(null);
     return undefined;
@@ -836,6 +839,7 @@ export default function Chat() {
     setError('');
     setDraft('');
     setAttachments([]);
+    setPreviewKey('');
     if (!openedOnHistory && items.length === 0) {
       fromEmptyRef.current = value;
       setFromEmpty(true);
@@ -892,6 +896,15 @@ export default function Chat() {
     ].slice(0, 8));
   }
 
+  function openAttachmentPreview(item) {
+    setPreviewKey(item.key);
+  }
+
+  function removeAttachment(key) {
+    setAttachments((prev) => prev.filter((row) => row.key !== key));
+    setPreviewKey((current) => (current === key ? '' : current));
+  }
+
   function send(event) {
     event.preventDefault();
     submitComposer();
@@ -922,6 +935,8 @@ export default function Chat() {
     setToken('');
     navigate('/login', { replace: true });
   }
+
+  const previewAttachment = attachments.find((item) => item.key === previewKey) || null;
 
   return (
     <div className="app-shell chat-shell" style={shellStyle}>
@@ -1052,11 +1067,23 @@ export default function Chat() {
               <ul className="composer-files">
                 {attachments.map((item) => (
                   <li key={item.key}>
-                    <span>{item.name}</span>
                     <button
                       type="button"
+                      className="composer-file-name"
+                      aria-label={`预览${item.name}`}
+                      title={item.name}
+                      onClick={() => openAttachmentPreview(item)}
+                    >
+                      {item.name}
+                    </button>
+                    <button
+                      type="button"
+                      className="composer-file-remove"
                       aria-label={`移除${item.name}`}
-                      onClick={() => setAttachments((prev) => prev.filter((row) => row.key !== item.key))}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        removeAttachment(item.key);
+                      }}
                     >
                       ×
                     </button>
@@ -1119,6 +1146,13 @@ export default function Chat() {
           shareSessionId={readerView.shareSessionId}
           shareMessages={readerView.shareMessages}
           onClose={() => setReaderView(null)}
+        />
+      ) : null}
+      {previewAttachment ? (
+        <AttachmentPreview
+          file={previewAttachment.file}
+          name={previewAttachment.name}
+          onClose={() => setPreviewKey('')}
         />
       ) : null}
     </div>

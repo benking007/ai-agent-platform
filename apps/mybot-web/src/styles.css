@@ -1261,19 +1261,42 @@ button { -webkit-tap-highlight-color: transparent; }
   font-size: 13px;
 }
 
-.composer-files span {
+.composer-file-name {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  padding: 0;
+  max-width: 220px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  text-align: left;
+  cursor: pointer;
 }
 
-.composer-files button,
+.composer-file-name:hover,
+.composer-file-name:focus-visible {
+  text-decoration: underline;
+}
+
+.composer-files .composer-file-remove,
 .composer-attach {
   border: 0;
   background: transparent;
   color: var(--muted);
   cursor: pointer;
   padding: 0;
+}
+
+.composer-files .composer-file-remove {
+  padding: 0 2px;
+  font-size: 16px;
+  line-height: 1;
+}
+
+.composer-files .composer-file-remove:hover {
+  color: var(--ink);
 }
 
 .composer-attach {
@@ -1287,6 +1310,87 @@ button { -webkit-tap-highlight-color: transparent; }
 .composer-attach:disabled {
   opacity: 0.4;
   cursor: default;
+}
+
+.composer-preview-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 32px;
+  background: rgba(17, 20, 24, 0.72);
+  cursor: zoom-out;
+}
+
+.composer-preview-lightbox img {
+  max-width: min(92vw, 960px);
+  max-height: 86vh;
+  border-radius: 12px;
+  background: #fff;
+  box-shadow: 0 24px 60px rgba(17, 20, 24, 0.35);
+  cursor: default;
+}
+
+.composer-preview-close {
+  position: absolute;
+  top: calc(16px + env(safe-area-inset-top, 0px));
+  right: 16px;
+  width: 40px;
+  height: 40px;
+  border: 0;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.16);
+  color: #fff;
+  font-size: 22px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.composer-preview-close:hover {
+  background: rgba(255, 255, 255, 0.28);
+}
+
+.composer-preview-lightbox .composer-preview-status {
+  margin: 0;
+  color: #fff;
+  font-size: 15px;
+}
+
+.composer-preview-pre {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+  line-height: 1.6;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+.composer-preview-frame {
+  width: 100%;
+  height: min(70vh, 720px);
+  border: 0;
+  border-radius: 12px;
+  background: #fff;
+}
+
+.composer-preview-download {
+  display: inline-flex;
+  align-items: center;
+  margin-top: 12px;
+  padding: 8px 14px;
+  border-radius: 999px;
+  background: var(--ink);
+  color: #fff;
+  text-decoration: none;
+  font-size: 14px;
+}
+
+.composer-preview-note {
+  margin: 12px 0 0;
+  color: var(--muted);
+  font-size: 13px;
 }
 
 .composer {
