@@ -667,6 +667,89 @@ test('splitAskUser still drops leftover fences around the json', () => {
   assert.equal(split.ask.question, '往哪个方向提醒？');
 });
 
+test('a schedule wake shows only the bot reply', () => {
+  const items = threadItems([
+    {
+      status: 'succeeded',
+      origin: 'schedule',
+      user_message: '提醒用户喝水，一句话即可。',
+      answer: '到点啦，起来喝口水吧。',
+    },
+  ]);
+  assert.deepEqual(items.map((item) => item.role), ['bot']);
+  assert.equal(items[0].text, '到点啦，起来喝口水吧。');
+  assert.equal(JSON.stringify(items).includes('提醒用户喝水'), false);
+});
+
+test('a manual wake hides the prompt while the bot is still thinking', () => {
+  const items = threadItems([
+    {
+      status: 'running',
+      origin: 'wake',
+      user_message: '提醒用户喝水，一句话即可。',
+      answer: '',
+    },
+  ]);
+  assert.deepEqual(items.map((item) => item.role), ['status']);
+  assert.equal(items[0].text, '正在思考');
+});
+
+test('a blank user message does not leave an empty user bubble', () => {
+  const items = itemsForRun({
+    status: 'succeeded',
+    user_message: '   ',
+    answer: '到点啦。',
+  });
+  assert.equal(items.some((item) => item.role === 'user'), false);
+  assert.equal(items.find((item) => item.role === 'bot').text, '到点啦。');
+});
+
+test('a schedule wake does not revive an older follow-up or answer a proposal', () => {
+  const older = [
+    '先这样。',
+    '',
+    `你可以追问一句：${FOLLOW_QUESTION}`,
+  ].join('\n');
+  const items = threadItems([
+    { status: 'succeeded', user_message: '三季报呢', answer: older },
+    {
+      status: 'succeeded',
+      user_message: '帮我盯着贵州茅台，跌破1300提醒我',
+      answer: PROPOSAL_ANSWER,
+    },
+    {
+      status: 'succeeded',
+      origin: 'schedule',
+      user_message: '提醒用户喝水，一句话即可。',
+      answer: '到点啦，起来喝口水吧。',
+    },
+  ]);
+  assert.equal(items.filter((item) => item.role === 'user').length, 2);
+  assert.equal(items.at(-1).role, 'bot');
+  assert.equal(items.at(-1).text, '到点啦，起来喝口水吧。');
+  assert.equal(activeFollowUp(items), '');
+  const proposal = items.find((item) => item.proposal);
+  assert.equal(proposal.proposalAnswered, false);
+});
+
+test('a wake reply can still offer its own follow-up', () => {
+  const items = threadItems([
+    {
+      status: 'succeeded',
+      user_message: '你好',
+      answer: `先这样。\n\n你可以追问一句：${FOLLOW_QUESTION}`,
+    },
+    {
+      status: 'succeeded',
+      origin: 'wake',
+      user_message: '提醒喝水',
+      answer: '喝水。\n\n你可以追问一句：还要再提醒一次吗？',
+    },
+  ]);
+  assert.equal(items.filter((item) => item.role === 'user').length, 1);
+  assert.equal(activeFollowUp(items), '还要再提醒一次吗？');
+});
+
 test('user bubbles keep image ids and leave non-image names out of the text', () => {
   const id = 'a'.repeat(32);
   const fileId = 'b'.repeat(32);

@@ -435,7 +435,17 @@ export function activeFollowUp(items) {
   const list = Array.isArray(items) ? items : [];
   for (let i = list.length - 1; i >= 0; i -= 1) {
     const item = list[i];
-    if (!item || item.role === 'status' || item.role === 'delivery') continue;
+    if (!item) continue;
+    // 到点唤醒没有用户气泡，但仍是新的一轮：不要把更早的追问芯片捞回来。
+    // 这一轮自己的追问仍然有效。
+    if (item.closesFollowUp) {
+      if (item.role === 'bot') {
+        const own = String(item.followUp || '').trim();
+        if (own) return own;
+      }
+      return '';
+    }
+    if (item.role === 'status' || item.role === 'delivery') continue;
     if (item.role === 'user') return '';
     if (item.role !== 'bot') continue;
     const value = String(item.followUp || '').trim();
@@ -615,11 +625,31 @@ function progressBubble(note) {
   }, split.followUp);
 }
 
-export function itemsForRun(run) {
+const WAKE_ORIGINS = new Set(['schedule', 'wake']);
+
+function isScheduleWake(run) {
+  return WAKE_ORIGINS.has(String(run?.origin || '').trim().toLowerCase());
+}
+
+function finishItems(items, delivery, wake) {
+  if (wake && items[0]) items[0] = { ...items[0], closesFollowUp: true };
+  return withDelivery(items, delivery);
+}
+
+function userItemForRun(run) {
+  // 定时/唤醒的 user_message 是给模型的任务说明，不是用户发出的那一句。
+  if (isScheduleWake(run)) return null;
   const parsed = parseMessageAttachments(run?.user_message);
+  if (!parsed.text && !parsed.images.length && !parsed.files.length) return null;
   const user = { role: 'user', text: parsed.text };
   if (parsed.images.length) user.images = parsed.images;
   if (parsed.files.length) user.files = parsed.files;
+  return user;
+}
+
+export function itemsForRun(run) {
+  const wake = isScheduleWake(run);
+  const user = userItemForRun(run);
   const delivery = normalizeDelivery(run?.delivery);
   const status = String(run?.status || '');
   const notes = progressNotes(run);
@@ -628,11 +658,12 @@ export function itemsForRun(run) {
   // kind=readout 复用 complete 槽：成功后放在研报卡后面，当普通 bot 气泡。
   const isReadout = complete?.kind === 'readout';
   const readout = isReadout && status === 'succeeded' ? complete : null;
-  const items = [user];
+  const items = [];
+  if (user) items.push(user);
   if (dispatch) items.push(progressBubble(dispatch));
   if (status === 'running' || status === 'queued') {
     items.push({ role: 'status', text: '正在思考' });
-    return withDelivery(items, delivery);
+    return finishItems(items, delivery, wake);
   }
   if (complete && !isReadout) items.push(progressBubble(complete));
   const answer = String(run?.answer || '').trim();
@@ -652,7 +683,7 @@ export function itemsForRun(run) {
     }
     items.push(withFollowUp(botItem, split.followUp));
     if (readout) items.push(progressBubble(readout));
-    return withDelivery(items, delivery);
+    return finishItems(items, delivery, wake);
   }
   if (readout) items.push(progressBubble(readout));
   if (status === 'failed') {
@@ -664,7 +695,7 @@ export function itemsForRun(run) {
       reader: null,
     });
   }
-  return withDelivery(items, delivery);
+  return finishItems(items, delivery, wake);
 }
 
 function markBlock(item, laterUser, laterUserText) {

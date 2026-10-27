@@ -314,16 +314,23 @@ def _run_dict(
         status = task.get("status") or "pending_approval"
     stored = row["answer"] or ""
     is_expert = _is_expert_execution(delivery, execution)
+    stored_user = str(row["user_message"] or "")
+    origin = str(_row_get(row, "origin") or "")
+    # 研报卡标题仍用库里的原文。schedule/wake 的 user_message 是任务说明，
+    # 不是用户气泡；列表接口把它抹掉，避免前端画成红气泡。
+    from .mybot_wake import visible_chat_user_text
+
     display, cards = build_answer_cards(
         stored,
         allow_reader=is_expert,
-        report_title=visible_user_text(str(row["user_message"] or "")) or None,
+        report_title=visible_user_text(stored_user) or None,
     )
     return {
         "id": int(row["id"]),
         "bot_id": int(row["bot_id"]),
         "status": row["status"],
-        "user_message": row["user_message"],
+        "user_message": visible_chat_user_text(origin, stored_user),
+        "origin": origin or "message",
         "answer": display,
         "cards": cards,
         "error": row["error"] or "",

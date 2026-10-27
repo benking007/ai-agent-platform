@@ -13,11 +13,13 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 from app.agent_types import AgentResult
 from app.db import get_conn, init_db
-from app.mybot import execute_mybot_run
+from app.mybot import _run_dict, execute_mybot_run
 from app.mybot_decision import RoutedLive
 from app.mybot_dispatch import DispatchBrief
 from app.mybot_route import classify_mybot_intent
+from app.mybot_route_correction import load_prior_turn
 from app.mybot_route_dicts import invalidate_route_dict_cache
+from app.mybot_wake import visible_chat_user_text
 
 
 def _unique(prefix: str) -> str:
@@ -89,6 +91,8 @@ class ScheduleWakeStaysLocalTests(unittest.IsolatedAsyncioTestCase):
         extra = light.await_args.kwargs["system_extra"]
         self.assertIn("不要写成研报", extra)
         self.assertIn("请专家", extra)
+        # 任务说明仍交给模型，只是不进对话气泡。
+        self.assertIn(text, str(light.await_args.args[1]))
         self.assertEqual(light.await_args.kwargs["context"]["surface"], "mybot_local")
         with get_conn() as conn:
             row = conn.execute(
@@ -172,3 +176,63 @@ class ScheduleWakeStaysLocalTests(unittest.IsolatedAsyncioTestCase):
         light.assert_not_called()
         expert.assert_awaited()
         brief.assert_awaited()
+
+
+class WakePromptVisibilityTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        init_db()
+
+    def test_visible_chat_text_drops_schedule_and_wake_only(self) -> None:
+        prompt = "提醒用户喝水，一句话即可。"
+        self.assertEqual(visible_chat_user_text("schedule", prompt), "")
+        self.assertEqual(visible_chat_user_text("WAKE", prompt), "")
+        self.assertEqual(visible_chat_user_text("message", prompt), prompt)
+        self.assertEqual(visible_chat_user_text("", "你好"), "你好")
+        self.assertEqual(visible_chat_user_text(None, "你好"), "你好")
+
+    def test_run_dict_hides_wake_prompt_but_keeps_typed_message(self) -> None:
+        prompt = "提醒用户喝水，一句话即可。"
+        wake_id = _seed_run(prompt, origin="schedule")
+        with get_conn() as conn:
+            row = conn.execute(
+                "SELECT * FROM mybot_run WHERE id = ?",
+                (wake_id,),
+            ).fetchone()
+        view = _run_dict(row)
+        self.assertEqual(row["user_message"], prompt)
+        self.assertEqual(view["user_message"], "")
+        self.assertEqual(view["origin"], "schedule")
+
+        typed_id = _seed_run("今天天气如何", origin="message")
+        with get_conn() as conn:
+            typed = conn.execute(
+                "SELECT * FROM mybot_run WHERE id = ?",
+                (typed_id,),
+            ).fetchone()
+        typed_view = _run_dict(typed)
+        self.assertEqual(typed_view["user_message"], "今天天气如何")
+        self.assertEqual(typed_view["origin"], "message")
+
+    def test_stored_wake_prompt_remains_prior_for_please_expert(self) -> None:
+        """下一句「请专家」仍能拿到任务原文，只是聊天里不显示那一句。"""
+        prompt = "帮我写一份黄金分析研报"
+        wake_id = _seed_run(prompt, origin="wake")
+        with get_conn() as conn:
+            row = conn.execute(
+                "SELECT user_id, bot_id FROM mybot_run WHERE id = ?",
+                (wake_id,),
+            ).fetchone()
+            cur = conn.execute(
+                "INSERT INTO mybot_run (user_id, bot_id, status, user_message, origin) "
+                "VALUES (?, ?, 'running', ?, 'message')",
+                (int(row["user_id"]), int(row["bot_id"]), "请专家"),
+            )
+            follow_id = int(cur.lastrowid)
+            user_id = int(row["user_id"])
+            bot_id = int(row["bot_id"])
+        prior = load_prior_turn(
+            bot_id=bot_id, user_id=user_id, before_run_id=follow_id
+        )
+        self.assertIsNotNone(prior)
+        self.assertEqual(prior.user_message, prompt)
