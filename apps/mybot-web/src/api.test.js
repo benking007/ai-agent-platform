@@ -261,6 +261,38 @@ test('changing the auth token drops the in-memory run tail', () => {
   }
 });
 
+test('expertCalls and expertCallStats hit mybots endpoints', async () => {
+  const mock = withFetch((url) => {
+    if (String(url).endsWith('/expert-calls/stats')) {
+      return jsonResponse({ in_progress: 1, completed: 2 });
+    }
+    if (String(url).includes('/expert-calls?')) {
+      return jsonResponse({ items: [{ call_id: 'c1' }], has_more: false, next_cursor: null });
+    }
+    if (String(url).endsWith('/expert-calls')) {
+      return jsonResponse({ items: [], has_more: false, next_cursor: null });
+    }
+    return jsonResponse({ detail: 'unexpected' }, 500);
+  });
+  try {
+    const stats = await mybotsApi.expertCallStats(5);
+    assert.deepEqual(stats, { in_progress: 1, completed: 2 });
+    assert.match(mock.calls[0].url, /\/api\/mybots\/5\/expert-calls\/stats$/);
+
+    const page = await mybotsApi.expertCalls(5, { limit: 20, cursor: 'abc' });
+    assert.equal(page.items[0].call_id, 'c1');
+    assert.match(mock.calls[1].url, /\/api\/mybots\/5\/expert-calls\?/);
+    assert.match(mock.calls[1].url, /limit=20/);
+    assert.match(mock.calls[1].url, /cursor=abc/);
+
+    const empty = await mybotsApi.expertCalls(5);
+    assert.deepEqual(empty.items, []);
+    assert.match(mock.calls[2].url, /\/api\/mybots\/5\/expert-calls$/);
+  } finally {
+    mock.restore();
+  }
+});
+
 test('mybots update patches icon config', async () => {
   const mock = withFetch(() => jsonResponse({
     id: 3,

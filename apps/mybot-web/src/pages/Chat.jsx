@@ -24,10 +24,9 @@ import {
 import AgentMark from '../components/AgentMark.jsx';
 import BotFace from '../components/BotFace.jsx';
 import BotRail from '../components/BotRail.jsx';
-import IconPicker from '../components/IconPicker.jsx';
 import PeerThread from '../components/PeerThread.jsx';
 import ShareDialog from '../components/ShareDialog.jsx';
-import { compactIcon, inkOnColor, resolveIcon } from '../lib/botIcon.js';
+import { inkOnColor, resolveIcon } from '../lib/botIcon.js';
 import { composerCanSend, composerPlaceholder, composerSendText } from '../lib/composer.js';
 import { shouldPinThreadEnd } from '../lib/threadLayout.js';
 import {
@@ -50,7 +49,6 @@ import {
   proposalCreatePayload,
   proposalReply,
   proposalStatusHint,
-  splitStructured,
   threadItems,
 } from '../lib/thread.js';
 
@@ -188,7 +186,7 @@ function IconShareIos() {
   );
 }
 
-function Reader({ reader, shareSessionId, shareMessages, onClose }) {
+export function Reader({ reader, shareSessionId, shareMessages, onClose }) {
   const [shareOpen, setShareOpen] = useState(false);
   const readerBodyRef = useRef(null);
   const title = reader.title || '研报';
@@ -423,7 +421,6 @@ export default function Chat() {
   runsRef.current = runs;
   const [draft, setDraft] = useState('');
   const [error, setError] = useState('');
-  const [manager, setManager] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [sending, setSending] = useState(false);
   const [pendingText, setPendingText] = useState('');
@@ -431,10 +428,6 @@ export default function Chat() {
   const [proposalState, setProposalState] = useState({});
   const [readerView, setReaderView] = useState(null);
   const [peer, setPeer] = useState(null);
-  const [editName, setEditName] = useState('');
-  const [editPersona, setEditPersona] = useState('');
-  const [editIcon, setEditIcon] = useState(null);
-  const [savingBot, setSavingBot] = useState(false);
   const [live, setLive] = useState(null);
 
   const loadBots = useCallback(async () => {
@@ -536,12 +529,6 @@ export default function Chat() {
     ? { '--user': faceColor, '--user-ink': inkOnColor(faceColor) }
     : undefined;
 
-  useEffect(() => {
-    if (!manager || !bot) return;
-    setEditName(bot.name || '');
-    setEditPersona(bot.persona || '');
-    setEditIcon(resolveIcon(bot));
-  }, [manager, bot]);
   const running = runs.some((run) => run.status === 'running' || run.status === 'queued');
   const liveBusy = Boolean(live && !live.done && live.execution !== 'expert');
   const working = sending || running || liveBusy;
@@ -893,28 +880,6 @@ export default function Chat() {
     navigate('/login', { replace: true });
   }
 
-  async function saveBot(event) {
-    event.preventDefault();
-    if (!bot || savingBot || !editName.trim()) return;
-    setSavingBot(true);
-    setError('');
-    try {
-      const updated = await mybotsApi.update(bot.id, {
-        name: editName.trim(),
-        persona: editPersona.trim(),
-        icon: compactIcon(editIcon),
-      });
-      setBots((prev) => prev.map((item) => (
-        String(item.id) === String(bot.id) ? { ...item, ...updated } : item
-      )));
-      setManager(false);
-    } catch (err) {
-      setError(err.message || '保存失败');
-    } finally {
-      setSavingBot(false);
-    }
-  }
-
   return (
     <div className="app-shell chat-shell" style={shellStyle}>
       <div className="chat-body">
@@ -1032,7 +997,7 @@ export default function Chat() {
             <IconMenu />
           </button>
           {bot && !peer ? (
-            <button type="button" className="identity-chip" onClick={() => setManager(true)}>
+            <button type="button" className="identity-chip" onClick={() => navigate(`/${id}/manage`)}>
               <FaceOrLetter bot={bot} size="sm" busy={working} />
               <span>{bot.name}</span>
             </button>
@@ -1076,51 +1041,6 @@ export default function Chat() {
           shareMessages={readerView.shareMessages}
           onClose={() => setReaderView(null)}
         />
-      ) : null}
-      {manager && bot ? (
-        <div className="shade" onClick={() => setManager(false)}>
-          <div className="manager" onClick={(event) => event.stopPropagation()}>
-            <div className="manager-head">
-              <strong>详情</strong>
-              <button type="button" className="text" onClick={() => setManager(false)}>关闭</button>
-            </div>
-            <form className="manager-edit" onSubmit={saveBot}>
-              <IconPicker value={editIcon} name={editName} onChange={setEditIcon} />
-              <input
-                value={editName}
-                onChange={(event) => setEditName(event.target.value)}
-                placeholder="名称"
-                maxLength={64}
-                required
-              />
-              <textarea
-                value={editPersona}
-                onChange={(event) => setEditPersona(event.target.value)}
-                placeholder="人设 / 简介"
-                rows={3}
-              />
-              <div className="editor-actions">
-                <button type="submit" className="primary" disabled={savingBot || !editName.trim()}>
-                  保存
-                </button>
-              </div>
-            </form>
-            <ul className="history">
-              {[...runs].reverse().map((run) => {
-                const answer = splitStructured(run.answer || '', run);
-                return (
-                  <li key={run.id}>
-                    <span>{run.created_at}</span>
-                    <span>{run.status}</span>
-                    <p>{run.user_message}</p>
-                    {answer.reader ? <p>{answer.reader.title}</p> : null}
-                    {answer.text ? <BotMarkdown text={answer.text} /> : null}
-                  </li>
-                );
-              })}
-            </ul>
-          </div>
-        </div>
       ) : null}
     </div>
   );

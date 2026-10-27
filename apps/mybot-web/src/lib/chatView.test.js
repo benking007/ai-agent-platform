@@ -393,11 +393,14 @@ test('rail hover intro and create/edit icon picker stay in the product', () => {
   assert.match(rail, /busyId = null/);
   assert.match(rail, /busy=\{busyId != null && String\(item\.id\) === String\(busyId\)\}/);
   const picker = readFileSync(new URL('../components/IconPicker.jsx', import.meta.url), 'utf8');
+  const edit = readFileSync(new URL('../pages/manage/BotEdit.jsx', import.meta.url), 'utf8');
   assert.match(picker, /animated=\{false\}/);
   assert.match(created, /<IconPicker/);
   assert.match(created, /icon: compactIcon\(icon\)/);
-  assert.match(chat, /<IconPicker/);
-  assert.match(chat, /mybotsApi\.update/);
+  assert.match(edit, /<IconPicker/);
+  assert.match(edit, /mybotsApi\.update/);
+  assert.match(chat, /navigate\(`\/\$\{id\}\/manage`\)/);
+  assert.equal(chat.includes('<IconPicker'), false);
 });
 
 test('empty composer can send a follow-up placeholder without committing it', () => {

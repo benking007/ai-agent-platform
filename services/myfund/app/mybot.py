@@ -30,6 +30,7 @@ from .mybot_delivery import (
     load_deliveries_for_messages,
     mybot_session_id,
 )
+from .mybot_expert_calls import expert_call_stats, list_expert_calls
 from .mybot_peer_thread import load_peer_thread
 from .mybot_decision import maybe_record_shadow_decision
 from .mybot_dispatch import (
@@ -104,6 +105,8 @@ class BotPatch(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=64)
     persona: str | None = Field(default=None, max_length=4000)
     enabled: bool | None = None
+    expert_mounted: bool | None = None
+    delivery_peer_bot_id: int | None = None
     icon: dict | None = None
 
 
@@ -391,6 +394,22 @@ def update_bot(bot_id: int, body: BotPatch, user: dict = Depends(get_current_use
         if "enabled" in updates:
             assignments.append("enabled = ?")
             values.append(1 if updates["enabled"] else 0)
+        if "expert_mounted" in updates and "expert_mounted" in cols:
+            assignments.append("expert_mounted = ?")
+            values.append(1 if updates["expert_mounted"] else 0)
+        if "delivery_peer_bot_id" in updates and "delivery_peer_bot_id" in cols:
+            peer_id = _optional_int(updates["delivery_peer_bot_id"])
+            if peer_id is not None and peer_id < 1:
+                raise HTTPException(status_code=400, detail="投递目标 bot 无效")
+            if peer_id is not None:
+                peer = conn.execute(
+                    "SELECT id FROM mybot WHERE id = ? AND user_id = ?",
+                    (peer_id, uid),
+                ).fetchone()
+                if peer is None:
+                    raise HTTPException(status_code=400, detail="投递目标 bot 不存在")
+            assignments.append("delivery_peer_bot_id = ?")
+            values.append(peer_id)
         if "icon" in updates and "icon" in cols:
             assignments.append("icon = ?")
             values.append(_normalize_icon(updates["icon"]))
@@ -530,6 +549,32 @@ def list_runs(
         ],
         "has_more": has_more,
     }
+
+
+@router.get("/{bot_id}/expert-calls/stats")
+def get_expert_call_stats(bot_id: int, user: dict = Depends(get_current_user)):
+    uid = _user_id(user)
+    with get_conn() as conn:
+        _own_bot(conn, uid, bot_id)
+    return expert_call_stats(user_id=uid, bot_id=int(bot_id))
+
+
+@router.get("/{bot_id}/expert-calls")
+def get_expert_calls(
+    bot_id: int,
+    user: dict = Depends(get_current_user),
+    limit: int = 30,
+    cursor: str | None = None,
+):
+    uid = _user_id(user)
+    with get_conn() as conn:
+        _own_bot(conn, uid, bot_id)
+    return list_expert_calls(
+        user_id=uid,
+        bot_id=int(bot_id),
+        limit=limit,
+        cursor=cursor,
+    )
 
 
 @router.get("/{bot_id}/deliveries/{call_id}/thread")
