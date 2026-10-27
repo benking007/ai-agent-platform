@@ -110,20 +110,20 @@ export default function AttachmentPreview({ file, name, onClose }) {
         <div className="reader-body">
           <h1 className="reader-doc-title">{label}</h1>
           {error ? <p className="error">{error}</p> : null}
-          {!ready && !error ? <p className="manage-muted">正在打开…</p> : null}
+          {!ready && !error ? <p className="composer-preview-note">正在打开…</p> : null}
           {kind === 'text' && ready && text && textRender === 'markdown' ? <BotMarkdown text={text} /> : null}
           {kind === 'text' && ready && text && textRender !== 'markdown' ? (
             <pre className="composer-preview-pre">{text}</pre>
           ) : null}
-          {kind === 'text' && ready && !text ? <p className="manage-muted">文件是空的</p> : null}
+          {kind === 'text' && ready && !text ? <p className="composer-preview-note">文件是空的</p> : null}
           {kind === 'pdf' && url ? (
             <iframe className="composer-preview-frame" src={url} title={label} />
           ) : null}
           {kind === 'binary' && url ? (
             <>
-              <p className="manage-muted">这个文件不能在对话里直接打开。</p>
+              <p className="composer-preview-note">这个文件不能在对话里直接打开。</p>
               <a className="composer-preview-download" href={url} download={label}>
-                {`下载${label}`}
+                {`下载 ${label}`}
               </a>
             </>
           ) : null}
