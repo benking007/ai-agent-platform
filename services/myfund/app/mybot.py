@@ -31,6 +31,7 @@ from .mybot_delivery import (
     mybot_session_id,
 )
 from .mybot_expert_calls import expert_call_stats, list_expert_calls
+from .mybot_schedules import ScheduleEnabledPatch, list_schedules, set_schedule_enabled
 from .mybot_peer_thread import load_peer_thread
 from .mybot_decision import maybe_record_shadow_decision
 from .mybot_dispatch import (
@@ -434,14 +435,43 @@ def _store_run_proposal_id(run_id: int, proposal_id: int) -> None:
         )
 
 
-def _persist_run_proposal(user_id: int, run_id: int, answer: str, existing_id=None):
+def _stamp_unscoped_task_bot(user_id: int, task_id: int, bot_id: int | None) -> None:
+    """已有提案还没 bot_id 时，从当前 mybot 补打标。已属于别的 bot 则不动。"""
+    if bot_id is None:
+        return
+    with get_conn() as conn:
+        if "bot_id" not in table_columns(conn, "automation_task"):
+            return
+        owned = conn.execute(
+            "SELECT id FROM mybot WHERE id = ? AND user_id = ?",
+            (int(bot_id), int(user_id)),
+        ).fetchone()
+        if owned is None:
+            return
+        conn.execute(
+            "UPDATE automation_task SET bot_id = ? "
+            "WHERE id = ? AND user_id = ? AND bot_id IS NULL",
+            (int(bot_id), int(task_id), int(user_id)),
+        )
+
+
+def _persist_run_proposal(
+    user_id: int,
+    run_id: int,
+    answer: str,
+    existing_id=None,
+    bot_id: int | None = None,
+):
     proposal_id = _optional_int(existing_id)
     if proposal_id:
+        _stamp_unscoped_task_bot(user_id, proposal_id, bot_id)
         return proposal_id
     if not str(answer or "").strip():
         return None
     try:
-        persisted = persist_proposal_from_answer(int(user_id), answer)
+        persisted = persist_proposal_from_answer(
+            int(user_id), answer, bot_id=bot_id
+        )
     except Exception:  # noqa: BLE001 - 提案落库失败不影响对话正文
         logger.exception("mybot persist proposal failed run_id=%s", run_id)
         return None
@@ -516,6 +546,7 @@ def list_runs(
             int(row["id"]),
             row["answer"] or "",
             _row_get(row, "proposal_id"),
+            bot_id=int(row["bot_id"]),
         )
         bound.append((row, proposal_id))
         if proposal_id:
@@ -575,6 +606,30 @@ def get_expert_calls(
         limit=limit,
         cursor=cursor,
     )
+
+
+@router.get("/{bot_id}/schedules")
+def get_schedules(bot_id: int, user: dict = Depends(get_current_user)):
+    """本 bot 的定时任务。只含 bot_id 匹配的行，不含未打标的账号级历史任务。"""
+    uid = _user_id(user)
+    with get_conn() as conn:
+        _own_bot(conn, uid, bot_id)
+        return list_schedules(conn, uid, int(bot_id))
+
+
+@router.patch("/{bot_id}/schedules/{task_id}")
+def patch_schedule(
+    bot_id: int,
+    task_id: int,
+    body: ScheduleEnabledPatch,
+    user: dict = Depends(get_current_user),
+):
+    uid = _user_id(user)
+    with get_conn() as conn:
+        _own_bot(conn, uid, bot_id)
+        return set_schedule_enabled(
+            conn, uid, int(bot_id), int(task_id), body.enabled
+        )
 
 
 @router.get("/{bot_id}/deliveries/{call_id}/thread")
@@ -1013,7 +1068,12 @@ def _finish_run(
             ),
         )
     if status == "succeeded" and answer and row is not None:
-        _persist_run_proposal(int(row["user_id"]), int(run_id), answer)
+        _persist_run_proposal(
+            int(row["user_id"]),
+            int(run_id),
+            answer,
+            bot_id=int(row["bot_id"]),
+        )
         try:
             persist_history_focus(
                 user_id=int(row["user_id"]),

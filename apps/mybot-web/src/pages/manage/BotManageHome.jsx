@@ -48,6 +48,7 @@ export default function BotManageHome() {
   const navigate = useNavigate();
   const [bots, setBots] = useState([]);
   const [stats, setStats] = useState({ in_progress: 0, completed: 0 });
+  const [scheduleEnabled, setScheduleEnabled] = useState(0);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [error, setError] = useState('');
 
@@ -81,6 +82,21 @@ export default function BotManageHome() {
       })
       .catch(() => {
         if (!cancelled) setStats({ in_progress: 0, completed: 0 });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [botId]);
+
+  useEffect(() => {
+    if (!botId) return undefined;
+    let cancelled = false;
+    mybotsApi.schedules(botId)
+      .then((data) => {
+        if (!cancelled) setScheduleEnabled(Number(data?.enabled_count) || 0);
+      })
+      .catch(() => {
+        if (!cancelled) setScheduleEnabled(0);
       });
     return () => {
       cancelled = true;
@@ -130,7 +146,7 @@ export default function BotManageHome() {
           to={`/${botId}/manage/schedules`}
           kind="schedule"
           label="定时任务"
-          badge="0 已开启"
+          badge={`${scheduleEnabled} 已开启`}
         />
         <ManageRow
           to={`/${botId}/manage/library`}

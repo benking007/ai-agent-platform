@@ -694,6 +694,7 @@ def _migrate_mysql(conn) -> None:
         "idx_automation_task_strategy",
         ("strategy_id", "strategy_revision_id"),
     )
+    ensure_automation_task_bot_id(conn)
     _mysql_add_index_if_missing(
         conn,
         "automation_run",
@@ -1096,6 +1097,8 @@ def init_db() -> None:
         _migrate_notification_tables(conn)
         _migrate_task_template_card_config(conn)
         _rebuild_automation_task_if_type_stale(conn)
+        # 类型 CHECK 重建会丢掉重建 SQL 里没有的列；bot_id 在重建后再补一次。
+        ensure_automation_task_bot_id(conn)
         _ensure_point_tx_unique(conn)
         from .templates import seed_default_templates
 
@@ -1519,6 +1522,38 @@ def _migrate_automation_runtime(conn: sqlite3.Connection) -> None:
     )
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_automation_confirm_task ON automation_confirm(task_id)"
+    )
+    ensure_automation_task_bot_id(conn)
+
+
+def ensure_automation_task_bot_id(conn) -> None:
+    """幂等：automation_task.bot_id 可空，并建 (user_id, bot_id) 索引。
+
+    定时任务按 bot 区分。空值表示尚未从 mybot 上下文打标的历史任务，列表不收录。
+    不加外键，避免打乱既有 TRUNCATE 顺序。
+    """
+    if _is_mysql_conn(conn):
+        if not table_columns(conn, "automation_task"):
+            return
+        _mysql_add_column_if_missing(conn, "automation_task", "bot_id", "BIGINT NULL")
+        _mysql_add_index_if_missing(
+            conn,
+            "automation_task",
+            "idx_automation_task_user_bot",
+            ("user_id", "bot_id"),
+        )
+        return
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(automation_task)").fetchall()}
+    if not cols:
+        return
+    if "bot_id" not in cols:
+        conn.execute("ALTER TABLE automation_task ADD COLUMN bot_id INTEGER")
+        cols.add("bot_id")
+    if "user_id" not in cols:
+        return
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_automation_task_user_bot "
+        "ON automation_task(user_id, bot_id)"
     )
 
 

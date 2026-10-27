@@ -7,6 +7,7 @@ import BotManageHome from './pages/manage/BotManageHome.jsx';
 import BotEdit from './pages/manage/BotEdit.jsx';
 import ExpertAnalysis from './pages/manage/ExpertAnalysis.jsx';
 import ManagePlaceholder from './pages/manage/ManagePlaceholder.jsx';
+import ScheduleList from './pages/manage/ScheduleList.jsx';
 
 function Private({ children }) {
   if (!getToken()) return <Navigate to="/login" replace />;
@@ -51,7 +52,7 @@ export default function App() {
         path="/:botId/manage/schedules"
         element={(
           <Private>
-            <ManagePlaceholder title="定时任务" />
+            <ScheduleList />
           </Private>
         )}
       />

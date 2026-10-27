@@ -7,6 +7,8 @@ const chat = readFileSync(new URL('../pages/Chat.jsx', import.meta.url), 'utf8')
 const home = readFileSync(new URL('../pages/manage/BotManageHome.jsx', import.meta.url), 'utf8');
 const expert = readFileSync(new URL('../pages/manage/ExpertAnalysis.jsx', import.meta.url), 'utf8');
 const css = readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
+const schedules = readFileSync(new URL('../pages/manage/ScheduleList.jsx', import.meta.url), 'utf8');
+const automationsUrl = readFileSync(new URL('./myfundAutomations.js', import.meta.url), 'utf8');
 
 test('manage routes and chat entry point', () => {
   assert.match(app, /path="\/:botId\/manage"/);
@@ -19,9 +21,23 @@ test('manage routes and chat entry point', () => {
   assert.match(home, /专家分析/);
   assert.match(home, /定时任务/);
   assert.match(home, /资料库/);
+  assert.equal(home.includes('0 已开启'), false);
+  assert.match(home, /mybotsApi\.schedules/);
+  assert.match(home, /enabled_count/);
+  assert.match(home, /已开启/);
+  assert.match(app, /ScheduleList/);
+  assert.equal(app.includes('ManagePlaceholder title="定时任务"'), false);
   assert.match(expert, /import \{ Reader \} from '\.\.\/Chat\.jsx'/);
   assert.match(expert, /<PeerThread/);
   assert.match(css, /\.manage-card/);
   assert.match(css, /\.expert-layout\.has-thread/);
   assert.match(css, /grid-template-columns:\s*minmax\(0,\s*320px\)/);
+  assert.match(schedules, /formatScheduleLabel/);
+  assert.match(schedules, /myfundAutomationsUrl/);
+  assert.match(schedules, /target="_blank"/);
+  assert.match(schedules, /role="switch"/);
+  assert.match(schedules, /notify_channels/);
+  assert.match(automationsUrl, /https:\/\/myfund\.work/);
+  assert.match(automationsUrl, /\/automations/);
+  assert.match(css, /@media \(min-width: 880px\)/);
 });

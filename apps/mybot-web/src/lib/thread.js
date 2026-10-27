@@ -487,8 +487,8 @@ export function proposalReply(text) {
   return '';
 }
 
-export function proposalCreatePayload(proposal) {
-  return {
+export function proposalCreatePayload(proposal, botId) {
+  const body = {
     name: proposal.name,
     description: proposal.description || '',
     task_type: proposal.task_type,
@@ -508,6 +508,9 @@ export function proposalCreatePayload(proposal) {
       timezone: proposal.timezone || 'Asia/Shanghai',
     },
   };
+  const parsed = Number(botId);
+  if (Number.isInteger(parsed) && parsed > 0) body.bot_id = parsed;
+  return body;
 }
 
 function proposalResolved(status) {
