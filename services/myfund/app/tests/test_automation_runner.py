@@ -89,7 +89,8 @@ from app.automation_runner import (  # noqa: E402
 )
 from app.db import _migrate_automation_runtime, get_conn, init_db  # noqa: E402
 from app.main import app, cleanup_orphaned_automation_runs  # noqa: E402
-from app.scheduler import _tick, next_run_for  # noqa: E402
+from app.background_tasks import set_background_tasks_accepting  # noqa: E402
+from app.scheduler import _tick, join_scheduler_dispatches, next_run_for  # noqa: E402
 from app.tests import activate_created, post_automation_ready  # noqa: E402
 
 
@@ -753,7 +754,14 @@ class AutomationLifecycleSafetyTests(unittest.TestCase):
             patch("app.automation_runner.run_automation_task", side_effect=run_task),
             self.assertLogs("myfund.scheduler", level="ERROR") as captured,
         ):
-            asyncio.run(_tick())
+            # 同进程里更早的 TestClient 停机会拒绝新后台任务；扫描本身仍要能派发。
+            set_background_tasks_accepting(True)
+
+            async def _run() -> None:
+                await _tick()
+                await join_scheduler_dispatches()
+
+            asyncio.run(_run())
 
         logs = "\n".join(captured.output)
         self.assertIn("task_id=11", logs)
