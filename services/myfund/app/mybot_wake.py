@@ -2,7 +2,13 @@
 """Bot 定时到点唤醒。
 
 调度器对带 bot_id 的到期任务调用 wake_scheduled_bot，不走自动化大管线。
-唤醒只插入 mybot_run 并交给 execute_mybot_run：是否 ExpertCall 由现有分流决定。
+唤醒只插入 mybot_run 并交给 execute_mybot_run。origin 为 schedule / wake
+时默认留在本地 agent，不因「提醒 / 定时」等关键词自动进 ExpertCall。
+
+投研类定时若确实要专家研报：本拍仍由被唤醒的 bot 本地作答（可用行情等
+工具）。需要专家模板时，bot 在回复里请用户下一句说「请专家」；那条新的
+用户消息才走原来的分流。``MYBOT_DECISION_ROUTING`` / ``CUTOVER`` 不在
+这里改，唤醒管线也不会替 bot 调用 ``create_expert_call``。
 
 守卫：
 - bot 必须 enabled
@@ -33,6 +39,16 @@ logger = logging.getLogger(__name__)
 
 _WAKE_ORIGINS = ("wake", "schedule")
 _ONCE_FAIL_COOLDOWN_SEC = 900
+
+
+def wake_origin_stays_local(origin: str | None) -> bool:
+    """定时扫描和手动唤醒默认本地，不自动升级 ExpertCall。
+
+    交互消息（origin=message 或空）仍由 ``classify_mybot_intent`` 与
+    决策路由决定。关键词表里的「提醒」「定时」会把「提醒你喝水」判成
+    expert_deep，那条规则只适用于用户正在进行的对话，不适用于到点唤醒。
+    """
+    return str(origin or "").strip().lower() in _WAKE_ORIGINS
 
 
 def _window_sec() -> int:

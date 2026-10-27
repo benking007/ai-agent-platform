@@ -2,6 +2,10 @@
 
 无 APScheduler。存储与调度比较使用 aware UTC，日历型任务按任务时区计算。
 纯函数 next_run_for(task_row, last_run_at, now=None) 可单测。
+
+``_tick`` 只扫描并把到期工作交给后台。长的 ``run_automation_task_async``
+不会占住这一拍，下一拍仍按 ``SCHEDULER_INTERVAL_SEC`` 继续扫，bot 唤醒
+不必等上一拍的 W6 跑完。同一 task 在跑完前不会再派一次。
 """
 
 from __future__ import annotations
@@ -10,6 +14,7 @@ import asyncio
 import json
 import logging
 import re
+import threading
 import time
 from collections import defaultdict
 from dataclasses import dataclass
@@ -84,6 +89,123 @@ def record_tick_result(result: Any, user_id: Any = None) -> None:
 def reset_breaker_for_tests() -> None:
     _breaker_fails.clear()
     _breaker_open_until.clear()
+
+
+# 跨拍保留：长任务还在跑时，下一拍扫描不能把同一槽位再派一次。
+_inflight_lock = threading.Lock()
+_inflight_task_ids: set[int] = set()
+_dispatch_tasks: set[asyncio.Task[Any]] = set()
+_watch_task: asyncio.Task[Any] | None = None
+
+
+class _TickLimits:
+    """同一事件循环上共享的并发闸门。每拍新建会让限流失效。"""
+
+    __slots__ = ("due", "watch", "users", "due_n", "watch_n", "user_n")
+
+    def __init__(self, due_n: int, watch_n: int, user_n: int) -> None:
+        self.due_n = due_n
+        self.watch_n = watch_n
+        self.user_n = user_n
+        self.due = asyncio.Semaphore(due_n)
+        self.watch = asyncio.Semaphore(watch_n)
+        self.users: dict[int, asyncio.Semaphore] = {}
+
+    def user(self, user_id: int) -> asyncio.Semaphore:
+        sem = self.users.get(user_id)
+        if sem is None:
+            sem = asyncio.Semaphore(self.user_n)
+            self.users[user_id] = sem
+        return sem
+
+
+class _UserSemAdapter:
+    """给 ``poll_watches`` 的 ``user_semaphores[uid]`` 下标用。"""
+
+    def __init__(self, limits: _TickLimits) -> None:
+        self._limits = limits
+
+    def __getitem__(self, user_id: int) -> asyncio.Semaphore:
+        return self._limits.user(int(user_id))
+
+
+def _tick_limits() -> _TickLimits:
+    due_n = max(1, int(getattr(config, "AUTOMATION_TICK_CONCURRENCY", 4) or 4))
+    watch_n = max(1, int(getattr(config, "AUTOMATION_WATCH_CONCURRENCY", 4) or 4))
+    user_n = max(1, int(getattr(config, "AUTOMATION_USER_CONCURRENCY", 2) or 2))
+    loop = asyncio.get_running_loop()
+    limits = getattr(loop, "_myfund_tick_limits", None)
+    if (
+        isinstance(limits, _TickLimits)
+        and limits.due_n == due_n
+        and limits.watch_n == watch_n
+        and limits.user_n == user_n
+    ):
+        return limits
+    limits = _TickLimits(due_n, watch_n, user_n)
+    setattr(loop, "_myfund_tick_limits", limits)
+    return limits
+
+
+def _claim_due_slot(task_id: int) -> bool:
+    with _inflight_lock:
+        if task_id in _inflight_task_ids:
+            return False
+        _inflight_task_ids.add(task_id)
+        return True
+
+
+def _release_due_slot(task_id: int) -> None:
+    with _inflight_lock:
+        _inflight_task_ids.discard(task_id)
+
+
+def _track_dispatch(task: asyncio.Task[Any]) -> None:
+    _dispatch_tasks.add(task)
+
+    def _done(done: asyncio.Task[Any]) -> None:
+        global _watch_task
+        _dispatch_tasks.discard(done)
+        if _watch_task is done:
+            _watch_task = None
+
+    task.add_done_callback(_done)
+
+
+async def join_scheduler_dispatches() -> None:
+    """测试用：等这一循环里 ``_tick`` 丢出的后台任务结束。
+
+    生产 ``scheduler_loop`` 不调用它。扫描本身不再等待长任务。
+    """
+    loop = asyncio.get_running_loop()
+    while True:
+        pending = [
+            task
+            for task in list(_dispatch_tasks)
+            if task.get_loop() is loop and not task.done()
+        ]
+        if not pending:
+            return
+        await asyncio.gather(*pending, return_exceptions=True)
+
+
+def reset_scheduler_dispatch_for_tests() -> None:
+    """清掉测试残留的在途槽位。不取消仍在跑的协程。"""
+    global _watch_task
+    with _inflight_lock:
+        _inflight_task_ids.clear()
+    _dispatch_tasks.clear()
+    _watch_task = None
+
+
+def _watch_scan_running() -> bool:
+    task = _watch_task
+    if task is None or task.done():
+        return False
+    try:
+        return task.get_loop() is asyncio.get_running_loop()
+    except RuntimeError:
+        return False
 
 
 # interval 且从未跑过：避免进程重启后全部立即 due。
@@ -498,7 +620,11 @@ async def dispatch_due_task(item: dict) -> dict:
 
 
 async def scheduler_loop() -> None:
-    """lifespan 后台任务：先睡一拍再扫，避免 TestClient 启动瞬间误触发。"""
+    """lifespan 后台任务：先睡一拍再扫，避免 TestClient 启动瞬间误触发。
+
+    睡眠只发生在两拍扫描之间。``_tick`` 返回后长任务仍可在后台跑，
+    下一拍不用等它结束。
+    """
     interval = max(5, int(getattr(config, "SCHEDULER_INTERVAL_SEC", 30)))
     while True:
         try:
@@ -513,52 +639,94 @@ async def scheduler_loop() -> None:
             logger.exception("scheduler tick failed")
 
 
+def _spawn_due(item: dict, limits: _TickLimits) -> None:
+    """派发一条到期任务后立即返回。自动化占并发槽；bot 唤醒不排在长任务后面。"""
+    tid = int(item["id"])
+    uid = int(item.get("user_id") or 0)
+    if not _claim_due_slot(tid):
+        logger.debug("scheduler due still running task_id=%s", tid)
+        return
+    if breaker_is_open(uid):
+        _release_due_slot(tid)
+        logger.warning(
+            "automation upstream breaker open user_id=%s, skip due task_id=%s",
+            uid,
+            tid,
+        )
+        return
+
+    async def _job() -> None:
+        try:
+            # bot 唤醒自己会很快返回（真正的 mybot_run 另有后台任务），
+            # 不能和 W6 抢同一把并发锁，否则长任务会把短提醒饿死。
+            if item.get("bot_id"):
+                result = await dispatch_due_task(item)
+                record_tick_result(result, user_id=uid)
+                return
+            async with limits.user(uid), limits.due:
+                if breaker_is_open(uid):
+                    logger.warning(
+                        "automation upstream breaker open user_id=%s, skip due task_id=%s",
+                        uid,
+                        tid,
+                    )
+                    return
+                result = await dispatch_due_task(item)
+                record_tick_result(result, user_id=uid)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.error(
+                "scheduled automation raised task_id=%s error=%s",
+                tid,
+                exc,
+                exc_info=(type(exc), exc, exc.__traceback__),
+            )
+        finally:
+            _release_due_slot(tid)
+
+    try:
+        from .background_tasks import spawn_background_task
+
+        task = spawn_background_task(_job(), name=f"scheduler-due-{tid}")
+    except Exception:
+        _release_due_slot(tid)
+        raise
+    _track_dispatch(task)
+
+
+def _spawn_watch_scan(limits: _TickLimits) -> None:
+    """盯盘扫描也丢到后台。上一轮还在跑时不叠第二轮。"""
+    global _watch_task
+    if _watch_scan_running():
+        return
+    from .workflow_signals import poll_watches
+
+    async def _job() -> None:
+        try:
+            await poll_watches(
+                semaphore=limits.watch,
+                user_semaphores=_UserSemAdapter(limits),
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.error("workflow watch scan failed: %s", exc)
+
+    from .background_tasks import spawn_background_task
+
+    _watch_task = spawn_background_task(_job(), name="scheduler-watch-scan")
+    _track_dispatch(_watch_task)
+
+
 async def _tick() -> None:
     from .automation_runner import collect_due_tasks, sweep_dead_automation_runs
     from .build_service import expire_stale_builds
 
     await asyncio.to_thread(sweep_dead_automation_runs)
     await asyncio.to_thread(expire_stale_builds)
-    from .workflow_signals import poll_watches
-
     due = await asyncio.to_thread(collect_due_tasks)
-    due_n = max(1, int(getattr(config, "AUTOMATION_TICK_CONCURRENCY", 4) or 4))
-    watch_n = max(1, int(getattr(config, "AUTOMATION_WATCH_CONCURRENCY", 4) or 4))
-    user_n = max(1, int(getattr(config, "AUTOMATION_USER_CONCURRENCY", 2) or 2))
-    due_sem = asyncio.Semaphore(due_n)
-    watch_sem = asyncio.Semaphore(watch_n)
-    user_sems: dict[int, asyncio.Semaphore] = defaultdict(
-        lambda: asyncio.Semaphore(user_n)
-    )
-
-    async def _run(item: dict):
-        tid = int(item["id"])
-        uid = int(item.get("user_id") or 0)
-        if breaker_is_open(uid):
-            logger.warning(
-                "automation upstream breaker open user_id=%s, skip due task_id=%s",
-                uid,
-                tid,
-            )
-            return {"skipped": True, "reason": "breaker"}
-        async with user_sems[uid], due_sem:
-            result = await dispatch_due_task(item)
-            record_tick_result(result, user_id=uid)
-            return result
-
-    results = await asyncio.gather(
-        *[_run(item) for item in due],
-        poll_watches(semaphore=watch_sem, user_semaphores=user_sems),
-        return_exceptions=True,
-    )
-    if isinstance(results[-1], BaseException):
-        logger.error("workflow watch scan failed: %s", results[-1])
-    for item, result in zip(due, results[:-1]):
-        if not isinstance(result, BaseException):
-            continue
-        logger.error(
-            "scheduled automation raised task_id=%s error=%s",
-            item.get("id"),
-            result,
-            exc_info=(type(result), result, result.__traceback__),
-        )
+    limits = _tick_limits()
+    for item in due:
+        _spawn_due(item, limits)
+    _spawn_watch_scan(limits)

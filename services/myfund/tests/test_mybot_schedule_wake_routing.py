@@ -1,0 +1,174 @@
+# -*- coding: utf-8 -*-
+"""到点唤醒默认本地，不进 ExpertCall。
+
+交互分流仍把「提醒」判成 expert_deep。那条规则不适用于 origin=schedule/wake。
+投研定时若要专家模板：本拍只本地短答；bot 请用户下一句说「请专家」，
+那条新消息才走原来的 classify / 决策路由。本测试不改那些开关。
+"""
+from __future__ import annotations
+
+import unittest
+import uuid
+from unittest.mock import AsyncMock, MagicMock, patch
+
+from app.agent_types import AgentResult
+from app.db import get_conn, init_db
+from app.mybot import execute_mybot_run
+from app.mybot_decision import RoutedLive
+from app.mybot_dispatch import DispatchBrief
+from app.mybot_route import classify_mybot_intent
+from app.mybot_route_dicts import invalidate_route_dict_cache
+
+
+def _unique(prefix: str) -> str:
+    return f"{prefix}_{uuid.uuid4().hex[:10]}"
+
+
+def _seed_bot(persona: str = "黄金分析师") -> tuple[int, int]:
+    with get_conn() as conn:
+        cur = conn.execute(
+            "INSERT INTO user (username, password_hash) VALUES (?, ?)",
+            (_unique("wake_user"), "unused"),
+        )
+        user_id = int(cur.lastrowid)
+        cur = conn.execute(
+            "INSERT INTO mybot (user_id, name, persona, enabled, expert_mounted) "
+            "VALUES (?, ?, ?, 1, 1)",
+            (user_id, "牛马", persona),
+        )
+        bot_id = int(cur.lastrowid)
+    return bot_id, user_id
+
+
+def _seed_run(text: str, *, origin: str, persona: str = "黄金分析师") -> int:
+    bot_id, user_id = _seed_bot(persona)
+    with get_conn() as conn:
+        cur = conn.execute(
+            "INSERT INTO mybot_run (user_id, bot_id, status, user_message, origin) "
+            "VALUES (?, ?, 'running', ?, ?)",
+            (user_id, bot_id, text, origin),
+        )
+        return int(cur.lastrowid)
+
+
+class _ExpertResult:
+    envelope = {
+        "status": "succeeded",
+        "answer": {"text": "黄金分析研报"},
+        "error": {},
+    }
+
+
+class ScheduleWakeStaysLocalTests(unittest.IsolatedAsyncioTestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        init_db()
+
+    def setUp(self) -> None:
+        invalidate_route_dict_cache()
+
+    async def _run_local(self, text: str, origin: str) -> AsyncMock:
+        run_id = _seed_run(text, origin=origin)
+        expert = AsyncMock(side_effect=AssertionError("wake must not create ExpertCall"))
+        brief = AsyncMock(side_effect=AssertionError("wake must not compose expert brief"))
+        light = AsyncMock(return_value=AgentResult(answer="该喝水了。"))
+        # 即使决策路由想升专家，唤醒也不跟随。
+        routed = MagicMock(return_value=RoutedLive(destination="expert", reason="on"))
+        with (
+            patch.dict("os.environ", {"MYBOT_DECISION_ROUTING": "on"}, clear=False),
+            patch("app.mybot.maybe_record_shadow_decision", new=routed),
+            patch("app.mybot.create_expert_call", new=expert),
+            patch("app.mybot.compose_dispatch_brief", new=brief),
+            patch("app.agent_runtime.run_agent", new=light),
+        ):
+            await execute_mybot_run(run_id)
+        expert.assert_not_called()
+        brief.assert_not_called()
+        routed.assert_not_called()
+        light.assert_awaited()
+        extra = light.await_args.kwargs["system_extra"]
+        self.assertIn("不要写成研报", extra)
+        self.assertIn("请专家", extra)
+        self.assertEqual(light.await_args.kwargs["context"]["surface"], "mybot_local")
+        with get_conn() as conn:
+            row = conn.execute(
+                "SELECT status, answer FROM mybot_run WHERE id = ?",
+                (run_id,),
+            ).fetchone()
+        self.assertEqual(row["status"], "succeeded")
+        self.assertIn("喝水", row["answer"])
+        return light
+
+    async def test_schedule_water_reminder_stays_local(self) -> None:
+        self.assertEqual(classify_mybot_intent("提醒你喝水").destination, "expert")
+        self.assertEqual(classify_mybot_intent("提醒你喝水").reason, "deep_work")
+        await self._run_local("提醒你喝水", "schedule")
+
+    async def test_wake_origin_stays_local(self) -> None:
+        await self._run_local("提醒你喝水", "wake")
+
+    async def test_incident_prompt_stays_local_even_if_routing_disabled(self) -> None:
+        """「5分钟后通知我喝水」本身不含专家关键词；关本地分流时交互默认专家。"""
+        run_id = _seed_run("5分钟后通知我喝水", origin="schedule")
+        expert = AsyncMock(side_effect=AssertionError("incident wake must stay local"))
+        brief = AsyncMock(side_effect=AssertionError("incident wake must stay local"))
+        light = AsyncMock(return_value=AgentResult(answer="记得喝水。"))
+        with (
+            patch("app.mybot.local_routing_enabled", return_value=False),
+            patch("app.mybot.create_expert_call", new=expert),
+            patch("app.mybot.compose_dispatch_brief", new=brief),
+            patch("app.agent_runtime.run_agent", new=light),
+        ):
+            await execute_mybot_run(run_id)
+        expert.assert_not_called()
+        brief.assert_not_called()
+        light.assert_awaited()
+
+    async def test_investment_schedule_is_not_forced_into_expert(self) -> None:
+        """关键词会把研报判成专家；唤醒不跟随。要专家模板由 bot 请用户再说「请专家」。"""
+        text = "帮我写一份黄金分析研报"
+        self.assertEqual(classify_mybot_intent(text).destination, "expert")
+        run_id = _seed_run(text, origin="schedule")
+        expert = AsyncMock(side_effect=AssertionError("schedule must not force ExpertCall"))
+        brief = AsyncMock(side_effect=AssertionError("schedule must not compose expert brief"))
+        light = AsyncMock(return_value=AgentResult(answer="这轮先不写研报。要深度报告请再说「请专家」。"))
+        with (
+            patch("app.mybot.create_expert_call", new=expert),
+            patch("app.mybot.compose_dispatch_brief", new=brief),
+            patch("app.agent_runtime.run_agent", new=light),
+        ):
+            await execute_mybot_run(run_id)
+        expert.assert_not_called()
+        brief.assert_not_called()
+        self.assertIn("请专家", light.await_args.kwargs["system_extra"])
+
+    async def test_chat_reminder_keyword_still_routes_to_expert(self) -> None:
+        """不改交互分流：用户正在对话里说「提醒」仍可进专家。"""
+        bot_id, user_id = _seed_bot()
+        with get_conn() as conn:
+            cur = conn.execute(
+                "INSERT INTO mybot_run (user_id, bot_id, status, user_message, origin) "
+                "VALUES (?, ?, 'running', ?, 'message')",
+                (user_id, bot_id, "提醒你喝水"),
+            )
+            run_id = int(cur.lastrowid)
+        expert = AsyncMock(return_value=_ExpertResult())
+        brief = AsyncMock(
+            return_value=DispatchBrief(
+                text="## 需求内容\n提醒",
+                fallback=True,
+                user_text="提醒你喝水",
+                exec_text="提醒你喝水",
+            )
+        )
+        light = AsyncMock(side_effect=AssertionError("chat reminder keyword stays expert"))
+        with (
+            patch.dict("os.environ", {"MYBOT_DECISION_ROUTING": "off"}, clear=False),
+            patch("app.mybot.compose_dispatch_brief", new=brief),
+            patch("app.mybot.create_expert_call", new=expert),
+            patch("app.mybot.execute_local_turn", new=light),
+        ):
+            await execute_mybot_run(run_id)
+        light.assert_not_called()
+        expert.assert_awaited()
+        brief.assert_awaited()

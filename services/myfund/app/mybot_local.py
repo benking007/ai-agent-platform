@@ -93,6 +93,7 @@ async def execute_local_turn(
     history_pack: Any | None = None,
     on_event: Any | None = None,
     image_paths: list[str] | None = None,
+    schedule_wake: bool = False,
 ) -> str:
     """本地去向一律 ``run_agent``。intent 不再选择 formatter。"""
     from .uploads import visible_user_text
@@ -122,6 +123,7 @@ async def execute_local_turn(
         history_pack=pack,
         on_event=on_event,
         image_paths=image_paths,
+        schedule_wake=schedule_wake,
     )
 
 
@@ -194,6 +196,7 @@ async def _execute_light_chat(
     history_pack: Any | None = None,
     on_event: Any | None = None,
     image_paths: list[str] | None = None,
+    schedule_wake: bool = False,
 ) -> str:
     """Bot 本地：短答 invest 循环 + 工具白名单。失败留在 Bot，露出真实错误。"""
     title = (bot_name or "").strip() or "Bot"
@@ -204,9 +207,18 @@ async def _execute_light_chat(
         "短答即可结束，不要写成研报，不要承诺收益。"
         "只有用户明确要求定时提醒、周期任务或只提醒一次时，才调用 create_bot_schedule；"
         "一次性传 plan=once，重复传 plan=repeat 或让工具从原话判断。"
-        "不要只口头答应。到点是否升级专家由现有分流决定。"
+        "不要只口头答应。到点唤醒默认由这个 bot 本地短答，不会自动进专家。"
         "做不到就据实说明原因，并提示用户可以说「请专家」。"
     )
+    if schedule_wake:
+        system_extra += (
+            "\n本轮是定时或手动唤醒，不是一条新的用户闲聊。"
+            "默认按任务原文做提醒或短答：喝水、休息、站起来这类提醒就直接提醒，"
+            "不要写成研报，也不要因为人设改去分析行情。"
+            "需要现价、日线、持仓时可以调用工具，但仍然短答。"
+            "本拍不会自动打开专家。任务若确实要深度研报，"
+            "请在回复里告诉用户下一句说「请专家」；那条新消息才走原来的分流。"
+        )
     if extra:
         system_extra = f"{system_extra}\n人设：{extra}"
     summary_text = ""

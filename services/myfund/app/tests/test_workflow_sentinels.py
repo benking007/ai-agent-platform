@@ -869,7 +869,7 @@ class SignalIntegrationTests(unittest.TestCase):
         self.assertEqual(list_signals(task["id"], 50, 0)["total"], 0)
 
     def test_scheduler_tick_preserves_schedule_and_watch_triggers(self):
-        from app.scheduler import _tick
+        from app.scheduler import _tick, join_scheduler_dispatches
 
         task = self.create()
         with (
@@ -889,7 +889,11 @@ class SignalIntegrationTests(unittest.TestCase):
                 return_value={"status": "success"},
             ) as run,
         ):
-            asyncio.run(_tick())
+            async def _run() -> None:
+                await _tick()
+                await join_scheduler_dispatches()
+
+            asyncio.run(_run())
         self.assertEqual(
             {tuple(call.args) for call in run.await_args_list},
             {(9999, "schedule"), (task["id"], "watch")},

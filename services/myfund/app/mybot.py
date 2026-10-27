@@ -1012,10 +1012,14 @@ async def execute_mybot_run(run_id: int) -> None:
 
     非专家走 L1（一律轻量 ``run_agent`` + 工具白名单）；明确专家活仍经 L2
     ``create_expert_call``，不直调专家门面。
+
+    origin 为 ``schedule`` / ``wake`` 时不走上述自动升级：即使关键词或
+    决策路由会判专家，这一拍也留在本地。bot 自己的工具调用不受影响；
+    要专家模板需用户另发「请专家」（仍走原分流，本函数不改路由开关）。
     """
     with get_conn() as conn:
         row = conn.execute(
-            "SELECT r.id, r.user_id, r.bot_id, r.user_message, r.status, "
+            "SELECT r.id, r.user_id, r.bot_id, r.user_message, r.status, r.origin, "
             "b.persona, b.enabled, b.name "
             "FROM mybot_run r JOIN mybot b ON b.id = r.bot_id AND b.user_id = r.user_id "
             "WHERE r.id = ?",
@@ -1032,37 +1036,55 @@ async def execute_mybot_run(run_id: int) -> None:
         text = "请看附件"
     persona = (row["persona"] or "").strip()
     bot_name = (row["name"] or "").strip()
+    origin = str(row["origin"] or "") if "origin" in row.keys() else ""
+    from .mybot_wake import wake_origin_stays_local
+
+    schedule_wake = wake_origin_stays_local(origin)
     keyword_decision = None
     live_destination = "expert"
     exec_text = text
     correction = None
-    try:
-        correction = resolve_route_correction(
-            text, bot_id=bot_id, user_id=user_id, run_id=int(run_id)
+    if schedule_wake:
+        # 「提醒 / 定时」在交互分流里是 expert_deep。喝水这类到点提醒
+        # 若跟着走，会进 ExpertCall，再被人设或近窗焦点写成研报（例如黄金分析）。
+        symbols, market = extract_symbols(text)
+        keyword_decision = RouteDecision(
+            "local", "chat", "schedule_wake", symbols, market
         )
-    except Exception:  # noqa: BLE001 - 纠偏识别失败回退关键词
-        logger.exception("mybot route correction detect failed run_id=%s", run_id)
-        correction = None
-    if local_routing_enabled():
-        keyword_decision = classify_mybot_intent(text)
-        live_destination = keyword_decision.destination
+        live_destination = "local"
         logger.info(
-            "mybot route run_id=%s dest=%s intent=%s reason=%s",
+            "mybot schedule wake stays local run_id=%s origin=%s",
             run_id,
-            keyword_decision.destination,
-            keyword_decision.intent,
-            keyword_decision.reason,
+            origin,
         )
-    if correction is not None:
-        live_destination = correction.live_destination
-        exec_text = correction.execution_text
-        logger.info(
-            "mybot route correction run_id=%s gold=%s source=%s dest=%s",
-            run_id,
-            correction.gold_route,
-            correction.source,
-            live_destination,
-        )
+    else:
+        try:
+            correction = resolve_route_correction(
+                text, bot_id=bot_id, user_id=user_id, run_id=int(run_id)
+            )
+        except Exception:  # noqa: BLE001 - 纠偏识别失败回退关键词
+            logger.exception("mybot route correction detect failed run_id=%s", run_id)
+            correction = None
+        if local_routing_enabled():
+            keyword_decision = classify_mybot_intent(text)
+            live_destination = keyword_decision.destination
+            logger.info(
+                "mybot route run_id=%s dest=%s intent=%s reason=%s",
+                run_id,
+                keyword_decision.destination,
+                keyword_decision.intent,
+                keyword_decision.reason,
+            )
+        if correction is not None:
+            live_destination = correction.live_destination
+            exec_text = correction.execution_text
+            logger.info(
+                "mybot route correction run_id=%s gold=%s source=%s dest=%s",
+                run_id,
+                correction.gold_route,
+                correction.source,
+                live_destination,
+            )
     history_pack = None
     extra_answers = correction_answers(correction) if correction else None
     if history_pack_enabled():
@@ -1079,41 +1101,48 @@ async def execute_mybot_run(run_id: int) -> None:
         if history_pack is not None:
             extra_answers = dict(extra_answers or {})
             extra_answers["history_pack"] = history_pack.as_audit()
-    routed = maybe_record_shadow_decision(
-        run_id=run_id,
-        text=text,
-        bot_id=bot_id,
-        user_id=user_id,
-        live_destination=live_destination,
-        live_decision=keyword_decision,
-        persona=persona,
-        bot_name=bot_name,
-        corrected=correction is not None,
-        gold_route=correction.gold_route if correction else None,
-        extra_answers=extra_answers,
-    )
+    on_mode_tip = ""
+    if schedule_wake:
+        # 不调用决策路由 / CUTOVER。否则 on 模式仍可能把这一拍升成专家。
+        live_destination = "local"
+        live_decision = keyword_decision or RouteDecision(
+            "local", "chat", "schedule_wake", (), None
+        )
+    else:
+        routed = maybe_record_shadow_decision(
+            run_id=run_id,
+            text=text,
+            bot_id=bot_id,
+            user_id=user_id,
+            live_destination=live_destination,
+            live_decision=keyword_decision,
+            persona=persona,
+            bot_name=bot_name,
+            corrected=correction is not None,
+            gold_route=correction.gold_route if correction else None,
+            extra_answers=extra_answers,
+        )
+        if correction is not None:
+            live_destination = correction.live_destination
+            apply_route_example(
+                correction, bot_id=bot_id, user_id=user_id, run_id=int(run_id)
+            )
+            symbols, market = extract_symbols(exec_text)
+            live_decision = RouteDecision(
+                correction.live_destination,
+                "correction",
+                correction.source,
+                symbols,
+                market,
+            )
+        elif local_routing_enabled():
+            live_destination = routed.destination
+            live_decision = keyword_decision
+            on_mode_tip = routed.tip
+        else:
+            live_decision = keyword_decision
     if history_pack is not None:
         merge_history_pack_audit(int(run_id), history_pack)
-    on_mode_tip = ""
-    if correction is not None:
-        live_destination = correction.live_destination
-        apply_route_example(
-            correction, bot_id=bot_id, user_id=user_id, run_id=int(run_id)
-        )
-        symbols, market = extract_symbols(exec_text)
-        live_decision = RouteDecision(
-            correction.live_destination,
-            "correction",
-            correction.source,
-            symbols,
-            market,
-        )
-    elif local_routing_enabled():
-        live_destination = routed.destination
-        live_decision = keyword_decision
-        on_mode_tip = routed.tip
-    else:
-        live_decision = keyword_decision
     if live_destination == "local":
         try:
             decision = live_decision or RouteDecision(
@@ -1135,6 +1164,7 @@ async def execute_mybot_run(run_id: int) -> None:
                 history_pack=history_pack,
                 on_event=sink.handle,
                 image_paths=image_paths,
+                schedule_wake=schedule_wake,
             )
         except Exception as exc:  # noqa: BLE001 - 运行失败要落成终态
             logger.exception("mybot local run failed run_id=%s", run_id)
@@ -1150,7 +1180,7 @@ async def execute_mybot_run(run_id: int) -> None:
         "你是用户在 mybot 里创建的一个 bot，只服务当前这条对话。"
         "解释和盯盘，不替用户下单，不承诺收益。"
         "如果用户明确要定时提醒、周期任务或只提醒一次，调用 create_bot_schedule，"
-        "不要只口头答应。到点是否升级专家由现有分流决定，创建时不要指定专家。"
+        "不要只口头答应。到点唤醒默认留在这个 bot 本地，创建时不要指定专家。"
     )
     recent_context = (
         history_pack.expert_brief_context() if history_pack is not None else None
