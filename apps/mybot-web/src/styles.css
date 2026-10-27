@@ -1240,6 +1240,55 @@ button { -webkit-tap-highlight-color: transparent; }
   font-size: 13px;
 }
 
+.composer-files {
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0 4px 8px;
+  padding: 0;
+}
+
+.composer-files li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 4px 8px;
+  border-radius: 999px;
+  background: var(--glass);
+  border: 1px solid var(--glass-border);
+  font-size: 13px;
+}
+
+.composer-files span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composer-files button,
+.composer-attach {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  padding: 0;
+}
+
+.composer-attach {
+  width: 36px;
+  height: 40px;
+  display: grid;
+  place-items: center;
+  flex: none;
+}
+
+.composer-attach:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
 .composer {
   display: flex;
   gap: 8px;
@@ -2006,6 +2055,50 @@ input:focus, textarea:focus {
   margin: 0 0 8px;
 }
 
+.schedule-create {
+  display: flex;
+  gap: 8px;
+  margin: 0 0 12px;
+}
+
+.schedule-create input {
+  flex: 1;
+  min-width: 0;
+  font: inherit;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+}
+
+.schedule-create button {
+  flex: none;
+  border: 0;
+  border-radius: 12px;
+  padding: 0 14px;
+  background: var(--accent);
+  color: #fff;
+  font: inherit;
+  cursor: pointer;
+}
+
+.schedule-create button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.schedule-once {
+  display: inline-block;
+  margin-left: 8px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
+  border: 1px solid var(--line);
+  vertical-align: 1px;
+}
+
 .schedule-toolbar {
   display: flex;
   justify-content: flex-end;
@@ -2128,6 +2221,39 @@ input:focus, textarea:focus {
   margin: 0 0 10px;
   font-size: 13px;
   color: var(--muted);
+}
+
+.library-day {
+  margin: 8px 12px 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.library-preview {
+  padding: 16px;
+  overflow: auto;
+}
+
+.library-preview img {
+  max-width: 100%;
+  border-radius: 12px;
+}
+
+.library-preview-title {
+  margin: 0 0 4px;
+  font-size: 18px;
+}
+
+.library-preview-meta {
+  margin: 0 0 12px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.library-preview-text {
+  font-size: 15px;
+  line-height: 1.6;
 }
 
 .manage-edit-form {

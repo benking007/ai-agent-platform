@@ -299,6 +299,9 @@ test('bot schedules list and enabled patch', async () => {
     if (method === 'PATCH') {
       return jsonResponse({ id: 9, enabled: false, status: 'paused' });
     }
+    if (method === 'POST') {
+      return jsonResponse({ id: 11, name: '每天早上 9 点', enabled: true, plan_type: 'repeat' });
+    }
     return jsonResponse({
       items: [{ id: 9, name: '早报', enabled: true }],
       notify_channels: [],
@@ -316,6 +319,46 @@ test('bot schedules list and enabled patch', async () => {
     assert.equal(mock.calls[1].url, '/api/mybots/7/schedules/9');
     assert.equal(mock.calls[1].options.method, 'PATCH');
     assert.deepEqual(JSON.parse(mock.calls[1].options.body), { enabled: false });
+
+    const created = await mybotsApi.createSchedule(7, { text: '每天早上 9 点' });
+    assert.equal(created.id, 11);
+    assert.equal(mock.calls[2].url, '/api/mybots/7/schedules');
+    assert.equal(mock.calls[2].options.method, 'POST');
+    assert.deepEqual(JSON.parse(mock.calls[2].options.body), { text: '每天早上 9 点' });
+  } finally {
+    mock.restore();
+  }
+});
+
+test('library list and upload omit json content type', async () => {
+  const mock = withFetch((url, options = {}) => {
+    const method = String(options.method || 'GET').toUpperCase();
+    if (method === 'POST') {
+      return jsonResponse({ id: 4, kind: 'file', title: '笔记.md' });
+    }
+    if (String(url).endsWith('/file')) {
+      return new Response(new Blob(['hi']), { status: 200 });
+    }
+    if (String(url).includes('/library/4')) {
+      return jsonResponse({ id: 4, preview: { type: 'text', text: 'hi' } });
+    }
+    return jsonResponse({ items: [{ id: 4, title: '笔记.md', kind: 'file' }] });
+  });
+  try {
+    const listed = await mybotsApi.library(7);
+    assert.equal(listed.items[0].title, '笔记.md');
+    assert.equal(mock.calls[0].url, '/api/mybots/7/library');
+    const item = await mybotsApi.libraryItem(7, 4);
+    assert.equal(item.preview.type, 'text');
+    const blob = await mybotsApi.libraryFile(7, 4);
+    assert.equal(typeof blob.text, 'function');
+    const file = new File(['# 笔记'], '笔记.md', { type: 'text/markdown' });
+    const uploaded = await mybotsApi.upload(7, file);
+    assert.equal(uploaded.id, 4);
+    assert.equal(mock.calls[3].url, '/api/mybots/7/upload');
+    assert.equal(mock.calls[3].options.method, 'POST');
+    assert.equal(mock.calls[3].options.headers['Content-Type'], undefined);
+    assert.equal(typeof mock.calls[3].options.body?.get, 'function');
   } finally {
     mock.restore();
   }

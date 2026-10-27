@@ -9,13 +9,21 @@ myfund 账号级自动化里，不混进某个 bot，也不在这里补归属。
 """
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from fastapi import HTTPException
-from pydantic import BaseModel, ConfigDict, StrictBool
+from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
-from .automation import TERMINAL_STATUSES, _raise_if_building, _task_status
+from .automation import (
+    TERMINAL_STATUSES,
+    _raise_if_building,
+    _task_status,
+    insert_automation,
+)
 from .db import table_columns
+from .mybot_schedule_nl import ScheduleParseError, parse_schedule_nl
+from .scheduler import parse_cron
 
 _IM_CHANNEL_LABELS = {
     "wechat": "微信",
@@ -30,6 +38,17 @@ _WEBHOOK_PLATFORMS = frozenset({"feishu", "dingtalk"})
 class ScheduleEnabledPatch(BaseModel):
     model_config = ConfigDict(extra="forbid")
     enabled: StrictBool
+
+
+class ScheduleCreateIn(BaseModel):
+    """管理页一句话创建。工具走 create_bot_schedule，字段对齐。"""
+
+    model_config = ConfigDict(extra="forbid")
+    text: str = Field(min_length=1, max_length=500)
+    cron: str | None = Field(default=None, max_length=64)
+    plan: str | None = Field(default=None, max_length=16)
+    name: str | None = Field(default=None, max_length=64)
+    prompt: str | None = Field(default=None, max_length=4000)
 
 
 def _text(value: Any) -> str:
@@ -53,6 +72,7 @@ def _schedule_item(row) -> dict[str, Any]:
         "timezone": _text(row["timezone"]) if "timezone" in keys else "Asia/Shanghai",
         "notify_channel": _text(notify) or None,
         "task_type": _text(row["task_type"]) if "task_type" in keys else "",
+        "plan_type": _plan_type(row),
     }
 
 
@@ -136,3 +156,125 @@ def set_schedule_enabled(
         (int(task_id),),
     ).fetchone()
     return _schedule_item(updated)
+
+
+def _plan_type(row) -> str:
+    keys = row.keys() if hasattr(row, "keys") else []
+    direct = _text(row["plan_type"]) if "plan_type" in keys else ""
+    if direct in {"once", "repeat", "manual"}:
+        return direct
+    raw = row["definition"] if "definition" in keys else None
+    if isinstance(raw, str) and raw.strip():
+        try:
+            raw = json.loads(raw)
+        except (TypeError, ValueError):
+            raw = None
+    if isinstance(raw, dict):
+        value = _text(raw.get("plan_type")).lower()
+        if value in {"once", "repeat", "manual"}:
+            return value
+    return "repeat"
+
+
+def _require_schedule_bot(conn, user_id: int, bot_id: int):
+    row = conn.execute(
+        "SELECT id, enabled FROM mybot WHERE id = ? AND user_id = ?",
+        (int(bot_id), int(user_id)),
+    ).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="bot 不存在")
+    if not bool(row["enabled"]):
+        raise HTTPException(status_code=409, detail="bot 已停用")
+    return row
+
+
+def _resolved_schedule(
+    *,
+    text: str,
+    cron: str | None,
+    plan: str | None,
+    name: str | None,
+    prompt: str | None,
+) -> dict:
+    cleaned = _text(text)
+    explicit_cron = _text(cron)
+    plan_name = _text(plan).lower()
+    if plan_name and plan_name not in {"once", "repeat"}:
+        raise HTTPException(status_code=400, detail="plan 只能是 once 或 repeat")
+    if explicit_cron:
+        if parse_cron(explicit_cron) is None:
+            raise HTTPException(status_code=400, detail="cron 必须是可执行的五段表达式")
+        parsed = {
+            "name": _text(name) or (cleaned[:32] if cleaned else "定时任务"),
+            "schedule_type": "cron",
+            "schedule_value": explicit_cron,
+            "plan_type": plan_name or "repeat",
+            "prompt": _text(prompt) or cleaned or explicit_cron,
+            "description": cleaned or explicit_cron,
+            "timezone": "Asia/Shanghai",
+            "symbols": [],
+        }
+        return parsed
+    if not cleaned:
+        raise HTTPException(status_code=400, detail="请写一句定时，或直接给 cron")
+    try:
+        parsed = parse_schedule_nl(cleaned)
+    except ScheduleParseError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if plan_name:
+        parsed["plan_type"] = plan_name
+    if _text(name):
+        parsed["name"] = _text(name)[:64]
+    if _text(prompt):
+        parsed["prompt"] = _text(prompt)
+    return parsed
+
+
+def create_bot_schedule(
+    user_id: int,
+    bot_id: int,
+    *,
+    text: str = "",
+    cron: str | None = None,
+    plan: str | None = None,
+    name: str | None = None,
+    prompt: str | None = None,
+) -> dict[str, Any]:
+    """写入本 bot 的 automation_task。重复和一次性都从这里走。
+
+    一次性任务 plan_type=once。到点唤醒成功后删除该行，见 mybot_wake。
+    """
+    from .db import get_conn
+
+    parsed = _resolved_schedule(
+        text=text, cron=cron, plan=plan, name=name, prompt=prompt
+    )
+    with get_conn() as conn:
+        _require_schedule_bot(conn, int(user_id), int(bot_id))
+    created = insert_automation(
+        int(user_id),
+        name=str(parsed["name"] or "定时任务")[:64],
+        description=str(parsed.get("description") or ""),
+        task_type="W6_SCHEDULED_REPORT",
+        schedule_type="cron",
+        schedule_value=str(parsed["schedule_value"]),
+        symbols=list(parsed.get("symbols") or []),
+        enabled=True,
+        status="active",
+        timezone=str(parsed.get("timezone") or "Asia/Shanghai"),
+        prompt=str(parsed.get("prompt") or ""),
+        plan_type=str(parsed.get("plan_type") or "repeat"),
+        completion_policy="success_only",
+        source="mybot_schedule",
+        bot_id=int(bot_id),
+    )
+    item = _schedule_item(created)
+    item["message"] = _created_message(item)
+    return item
+
+
+def _created_message(item: dict[str, Any]) -> str:
+    cron = _text(item.get("schedule_value"))
+    if item.get("plan_type") == "once":
+        return f"已创建一次性任务（{cron}）。成功执行后会删除，不会再次触发。"
+    return f"已创建重复定时（{cron}）。到点会唤醒这个 bot。"

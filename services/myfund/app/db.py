@@ -678,6 +678,8 @@ def _migrate_mysql(conn) -> None:
             "proposal_id": "BIGINT NULL",
             "progress_json": "TEXT NULL",
             "stream_json": "MEDIUMTEXT NULL",
+            "origin": "VARCHAR(16) NOT NULL DEFAULT 'message'",
+            "schedule_task_id": "BIGINT NULL",
         },
         "expert_call": {
             "request_json": "MEDIUMTEXT NULL",
@@ -936,6 +938,13 @@ def init_db() -> None:
                     exc_info=True,
                 )
             try:
+                ensure_mybot_p2_schema(conn)
+            except Exception:
+                logger.warning(
+                    "mybot library/wake schema unavailable; P2 routes will fail closed",
+                    exc_info=True,
+                )
+            try:
                 from .points import ensure_user_point_reserved_column
 
                 ensure_user_point_reserved_column(conn)
@@ -973,6 +982,7 @@ def init_db() -> None:
         conn.executescript(SCHEMA)
         _ensure_mybot_run_proposal_column(conn)
         _ensure_mybot_run_progress_column(conn)
+        ensure_mybot_p2_schema(conn)
         _migrate_security_profile_columns(conn)
         _ensure_user_memory_table(conn)
         ensure_chat_job_table(conn, _force=True)
@@ -1375,6 +1385,80 @@ def _ensure_mybot_run_progress_column(conn) -> None:
         conn.execute("ALTER TABLE mybot_run ADD COLUMN progress_json TEXT")
     if cols and "stream_json" not in cols:
         conn.execute("ALTER TABLE mybot_run ADD COLUMN stream_json TEXT")
+
+
+def ensure_mybot_p2_schema(conn) -> None:
+    """资料库表，以及唤醒来源列。旧库 CREATE IF NOT EXISTS / ALTER，幂等。"""
+    if _is_mysql_conn(conn):
+        if not table_columns(conn, "mybot_run"):
+            return
+        _mysql_add_column_if_missing(
+            conn, "mybot_run", "origin", "VARCHAR(16) NOT NULL DEFAULT 'message'"
+        )
+        _mysql_add_column_if_missing(
+            conn, "mybot_run", "schedule_task_id", "BIGINT NULL"
+        )
+        _mysql_add_index_if_missing(
+            conn,
+            "mybot_run",
+            "idx_mybot_run_schedule",
+            ("schedule_task_id", "id"),
+        )
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS library_item ("
+            "id BIGINT NOT NULL AUTO_INCREMENT, "
+            "user_id BIGINT NOT NULL, "
+            "bot_id BIGINT NOT NULL, "
+            "kind VARCHAR(16) NOT NULL, "
+            "title VARCHAR(191) NOT NULL, "
+            "summary TEXT NULL, "
+            "url TEXT NULL, "
+            "storage_key VARCHAR(255) NULL, "
+            "mime VARCHAR(128) NULL, "
+            "size_bytes BIGINT NULL, "
+            "source VARCHAR(32) NOT NULL, "
+            "source_ref VARCHAR(64) NOT NULL, "
+            "created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, "
+            "PRIMARY KEY (id), "
+            "UNIQUE KEY uq_library_item_ref (user_id, bot_id, source, source_ref), "
+            "KEY idx_library_item_bot (user_id, bot_id, id)"
+            ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
+        )
+        return
+    cols = table_columns(conn, "mybot_run")
+    if cols and "origin" not in cols:
+        conn.execute(
+            "ALTER TABLE mybot_run ADD COLUMN origin TEXT NOT NULL DEFAULT 'message'"
+        )
+    if cols and "schedule_task_id" not in cols:
+        conn.execute("ALTER TABLE mybot_run ADD COLUMN schedule_task_id INTEGER")
+    if cols:
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_mybot_run_schedule "
+            "ON mybot_run(schedule_task_id, id)"
+        )
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS library_item ("
+        "id INTEGER PRIMARY KEY AUTOINCREMENT, "
+        "user_id INTEGER NOT NULL, "
+        "bot_id INTEGER NOT NULL, "
+        "kind TEXT NOT NULL, "
+        "title TEXT NOT NULL, "
+        "summary TEXT, "
+        "url TEXT, "
+        "storage_key TEXT, "
+        "mime TEXT, "
+        "size_bytes INTEGER, "
+        "source TEXT NOT NULL, "
+        "source_ref TEXT NOT NULL, "
+        "created_at TEXT NOT NULL DEFAULT (datetime('now')), "
+        "UNIQUE (user_id, bot_id, source, source_ref)"
+        ")"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_library_item_bot "
+        "ON library_item(user_id, bot_id, id)"
+    )
 
 
 def ensure_automation_run_warning_column(conn) -> bool:

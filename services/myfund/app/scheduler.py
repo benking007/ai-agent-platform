@@ -479,6 +479,24 @@ def next_run_for(
     return None
 
 
+async def dispatch_due_task(item: dict) -> dict:
+    """带 bot_id 的到期任务唤醒该 bot；其余仍走自动化执行。"""
+    bot_id = item.get("bot_id")
+    task_id = int(item["id"])
+    user_id = int(item.get("user_id") or 0)
+    if bot_id:
+        from .mybot_wake import wake_scheduled_bot
+
+        return await wake_scheduled_bot(
+            user_id=user_id,
+            bot_id=int(bot_id),
+            task_id=task_id,
+        )
+    from .automation_runner import run_automation_task_async
+
+    return await run_automation_task_async(task_id, "schedule")
+
+
 async def scheduler_loop() -> None:
     """lifespan 后台任务：先睡一拍再扫，避免 TestClient 启动瞬间误触发。"""
     interval = max(5, int(getattr(config, "SCHEDULER_INTERVAL_SEC", 30)))
@@ -496,11 +514,7 @@ async def scheduler_loop() -> None:
 
 
 async def _tick() -> None:
-    from .automation_runner import (
-        collect_due_tasks,
-        run_automation_task_async,
-        sweep_dead_automation_runs,
-    )
+    from .automation_runner import collect_due_tasks, sweep_dead_automation_runs
     from .build_service import expire_stale_builds
 
     await asyncio.to_thread(sweep_dead_automation_runs)
@@ -528,7 +542,7 @@ async def _tick() -> None:
             )
             return {"skipped": True, "reason": "breaker"}
         async with user_sems[uid], due_sem:
-            result = await run_automation_task_async(tid, "schedule")
+            result = await dispatch_due_task(item)
             record_tick_result(result, user_id=uid)
             return result
 

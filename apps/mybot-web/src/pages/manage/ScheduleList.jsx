@@ -44,6 +44,8 @@ export default function ScheduleList() {
   const [error, setError] = useState('');
   const [pendingId, setPendingId] = useState(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [draft, setDraft] = useState('');
+  const [creating, setCreating] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -84,6 +86,23 @@ export default function ScheduleList() {
     navigate('/login', { replace: true });
   }
 
+  async function createSchedule(event) {
+    event.preventDefault();
+    const text = draft.trim();
+    if (!text || creating || !botId) return;
+    setCreating(true);
+    setError('');
+    try {
+      const created = await mybotsApi.createSchedule(botId, { text });
+      setItems((prev) => [created, ...prev.filter((row) => row.id !== created.id)]);
+      setDraft('');
+    } catch (err) {
+      setError(err.message || '创建失败');
+    } finally {
+      setCreating(false);
+    }
+  }
+
   async function toggle(item) {
     if (!item || pendingId != null) return;
     const next = !item.enabled;
@@ -116,6 +135,18 @@ export default function ScheduleList() {
       onDrawerClose={() => setDrawerOpen(false)}
       onLogout={logout}
     >
+      <form className="schedule-create" onSubmit={createSchedule}>
+        <input
+          value={draft}
+          placeholder="例如：每天早上 9 点提醒我看自选"
+          maxLength={500}
+          onChange={(event) => setDraft(event.target.value)}
+          aria-label="用一句话创建定时任务"
+        />
+        <button type="submit" disabled={creating || !draft.trim()}>
+          {creating ? '创建中…' : '创建'}
+        </button>
+      </form>
       <div className="schedule-toolbar">
         <a
           className="schedule-advanced"
@@ -131,7 +162,7 @@ export default function ScheduleList() {
       {!loading && !error && items.length === 0 ? (
         <div className="manage-placeholder">
           <p>还没有定时任务</p>
-          <p className="manage-muted">在对话里确认提案后，会出现在这里。</p>
+          <p className="manage-muted">写一句时间，或在对话里让 bot 创建。</p>
         </div>
       ) : null}
       <ul className="schedule-list">
@@ -142,7 +173,10 @@ export default function ScheduleList() {
           return (
             <li key={item.id} className="schedule-row">
               <div className="schedule-copy">
-                <div className="schedule-title">{item.name || '未命名任务'}</div>
+                <div className="schedule-title">
+                  {item.name || '未命名任务'}
+                  {item.plan_type === 'once' ? <span className="schedule-once">一次</span> : null}
+                </div>
                 {label ? <div className="schedule-label">{label}</div> : null}
                 {detail ? <p className="schedule-prompt">{detail}</p> : null}
                 {notify ? <div className="schedule-notify">通知 · {notify}</div> : null}

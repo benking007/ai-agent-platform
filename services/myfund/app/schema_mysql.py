@@ -1185,11 +1185,33 @@ CREATE TABLE IF NOT EXISTS mybot_run (
     proposal_id  BIGINT NULL,
     progress_json TEXT NULL,
     stream_json  MEDIUMTEXT NULL,
+    origin       VARCHAR(16) NOT NULL DEFAULT 'message',
+    schedule_task_id BIGINT NULL,
     created_at   DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     finished_at  DATETIME NULL,
     PRIMARY KEY (id),
     KEY idx_mybot_run_bot (bot_id, id),
-    KEY idx_mybot_run_user (user_id, id)
+    KEY idx_mybot_run_user (user_id, id),
+    KEY idx_mybot_run_schedule (schedule_task_id, id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS library_item (
+    id           BIGINT NOT NULL AUTO_INCREMENT,
+    user_id      BIGINT NOT NULL,
+    bot_id       BIGINT NOT NULL,
+    kind         VARCHAR(16) NOT NULL,
+    title        VARCHAR(191) NOT NULL,
+    summary      TEXT NULL,
+    url          TEXT NULL,
+    storage_key  VARCHAR(255) NULL,
+    mime         VARCHAR(128) NULL,
+    size_bytes   BIGINT NULL,
+    source       VARCHAR(32) NOT NULL,
+    source_ref   VARCHAR(64) NOT NULL,
+    created_at   DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (id),
+    UNIQUE KEY uq_library_item_ref (user_id, bot_id, source, source_ref),
+    KEY idx_library_item_bot (user_id, bot_id, id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS expert_call (
@@ -1350,6 +1372,7 @@ CREATE TABLE IF NOT EXISTS mybot_history_focus (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 """
 MYSQL_TABLES[0:0] = [
+    "library_item",
     "mybot_history_focus",
     "mybot_history_summary",
     "mybot_message_delivery",

@@ -1043,11 +1043,32 @@ CREATE TABLE IF NOT EXISTS mybot_run (
     proposal_id  INTEGER,
     progress_json TEXT,
     stream_json  TEXT,
+    origin       TEXT NOT NULL DEFAULT 'message',
+    schedule_task_id INTEGER,
     created_at   TEXT NOT NULL DEFAULT (datetime('now')),
     finished_at  TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_mybot_run_bot ON mybot_run(bot_id, id);
 CREATE INDEX IF NOT EXISTS idx_mybot_run_user ON mybot_run(user_id, id);
+CREATE INDEX IF NOT EXISTS idx_mybot_run_schedule ON mybot_run(schedule_task_id, id);
+
+CREATE TABLE IF NOT EXISTS library_item (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id      INTEGER NOT NULL,
+    bot_id       INTEGER NOT NULL,
+    kind         TEXT NOT NULL,
+    title        TEXT NOT NULL,
+    summary      TEXT,
+    url          TEXT,
+    storage_key  TEXT,
+    mime         TEXT,
+    size_bytes   INTEGER,
+    source       TEXT NOT NULL,
+    source_ref   TEXT NOT NULL,
+    created_at   TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (user_id, bot_id, source, source_ref)
+);
+CREATE INDEX IF NOT EXISTS idx_library_item_bot ON library_item(user_id, bot_id, id);
 
 CREATE TABLE IF NOT EXISTS expert_call (
     id               TEXT PRIMARY KEY,

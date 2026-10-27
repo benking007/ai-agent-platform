@@ -4394,3 +4394,95 @@ _reg(
     "💼",
     credential_scope="user",
 )
+
+
+async def _h_create_bot_schedule(args: dict) -> str:
+    """对话里给当前 bot 建定时。bot_id / user_id 只认运行时上下文。"""
+    surface = _str(args, "_surface")
+    if surface not in {"mybot_local", "expert"}:
+        return _err("这个工具只能在当前 bot 对话里创建定时任务")
+    try:
+        user_id = int(args.get("_user_id"))
+        bot_id = int(args.get("_bot_id"))
+    except (TypeError, ValueError):
+        return _err("缺少当前 bot，无法创建定时任务")
+    if user_id <= 0 or bot_id <= 0:
+        return _err("缺少当前 bot，无法创建定时任务")
+    text = _str(args, "text")
+    cron = _str(args, "cron") or None
+    plan = _str(args, "plan") or None
+    name = _str(args, "name") or None
+    prompt = _str(args, "prompt") or None
+    if not text and not cron:
+        return _err("请提供定时原话 text，或直接给五段 cron")
+    try:
+        from .mybot_schedules import create_bot_schedule
+
+        item = create_bot_schedule(
+            user_id,
+            bot_id,
+            text=text,
+            cron=cron,
+            plan=plan,
+            name=name,
+            prompt=prompt,
+        )
+    except HTTPException as exc:
+        detail = exc.detail if isinstance(exc.detail, str) else "创建失败"
+        return _err(detail)
+    except ValueError as exc:
+        return _err(str(exc))
+    return json.dumps(
+        {
+            "ok": True,
+            "id": item.get("id"),
+            "bot_id": item.get("bot_id"),
+            "name": item.get("name"),
+            "plan_type": item.get("plan_type"),
+            "schedule_type": item.get("schedule_type"),
+            "schedule_value": item.get("schedule_value"),
+            "timezone": item.get("timezone"),
+            "enabled": item.get("enabled"),
+            "message": item.get("message"),
+        },
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+
+
+_reg(
+    "create_bot_schedule",
+    "给当前对话里的 bot 创建定时任务。用户说「每天 / 每周 / 工作日提醒」或"
+    "「只提醒一次 / 明天某点」时调用。text 用用户原话；已知五段 cron 可同时传 cron。"
+    "plan=once 是一次性，成功执行后删除，不会再触发；plan=repeat 按 cron 重复。"
+    "不要传 bot_id，归属由当前会话决定。到点是否升级专家仍由现有分流决定。",
+    _schema(
+        {
+            "text": {
+                "type": "string",
+                "description": "用户原话，例如「每天早上 9 点看自选」或「明天下午 3 点提醒我一次」",
+            },
+            "cron": {
+                "type": "string",
+                "description": "可选。可执行的五段 cron；给出时优先于 text 里的时间",
+            },
+            "plan": {
+                "type": "string",
+                "enum": ["once", "repeat"],
+                "description": "once 一次性，成功后删除；repeat 按 cron 重复。省略则从 text 判断",
+            },
+            "name": {
+                "type": "string",
+                "description": "可选任务名，省略则从原话截取",
+            },
+            "prompt": {
+                "type": "string",
+                "description": "可选。到点发给这个 bot 的正文；省略则用 text",
+            },
+        }
+    ),
+    _h_create_bot_schedule,
+    "⏰",
+    access="write",
+    credential_scope="user",
+)

@@ -3293,7 +3293,10 @@ def collect_due_tasks(now: datetime | None = None) -> list[dict]:
             )
             nxt = next_run_for(row, last, now=now, last_run_status=last_status)
             if nxt is not None and now >= nxt:
-                due.append({"id": task_id, "user_id": int(row["user_id"] or 0)})
+                item = {"id": task_id, "user_id": int(row["user_id"] or 0)}
+                if "bot_id" in row.keys() and row["bot_id"] is not None:  # noqa: SIM118 - sqlite Row membership requires keys()
+                    item["bot_id"] = int(row["bot_id"])
+                due.append(item)
         except Exception:  # noqa: S112, BLE001 - legacy scheduler skips malformed task rows
             continue
     due_ids = {int(item["id"]) for item in due}
@@ -3312,22 +3315,27 @@ def _pending_schedule_requeues() -> list[dict]:
         with get_conn() as conn:
             if "schedule_requeue_pending" not in table_columns(conn, "automation_task"):
                 return []
+            columns = table_columns(conn, "automation_task")
+            bot_sql = ", bot_id" if "bot_id" in columns else ""
             rows = conn.execute(
-                "SELECT id, user_id FROM automation_task "
+                f"SELECT id, user_id{bot_sql} FROM automation_task "
                 "WHERE enabled = 1 AND IFNULL(status, 'active') = 'active' "
                 "AND schedule_requeue_pending = 1"
             ).fetchall()
     except Exception:
         logger.warning("pending schedule requeue scan skipped", exc_info=True)
         return []
-    return [
-        {
+    items: list[dict] = []
+    for row in rows:
+        item = {
             "id": int(row["id"]),
             "user_id": int(row["user_id"] or 0),
             "schedule_requeue": True,
         }
-        for row in rows
-    ]
+        if "bot_id" in row.keys() and row["bot_id"] is not None:  # noqa: SIM118 - sqlite Row membership requires keys()
+            item["bot_id"] = int(row["bot_id"])
+        items.append(item)
+    return items
 
 
 def collect_due_task_ids(now: datetime | None = None) -> list[int]:

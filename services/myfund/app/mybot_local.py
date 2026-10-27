@@ -75,6 +75,7 @@ _LIGHT_TOOLS = (
     "stock_daily_basic",
     "myfunds_quotes",
     "watchlist_list",
+    "create_bot_schedule",
 )
 # 查数至少 1 轮工具 + 1 轮短答；再留收尾 / 换参余量。
 _LIGHT_MAX_ITER = 6
@@ -194,7 +195,10 @@ async def _execute_light_chat(
     system_extra = (
         f"你是用户的 Bot「{title}」。用一两段短中文直接回答当前问题。"
         "需要现价、日线、估值、持仓或自选时先调用工具，再根据工具结果作答。"
-        "短答即可结束，不要写成研报，不要创建自动化，不要承诺收益。"
+        "短答即可结束，不要写成研报，不要承诺收益。"
+        "只有用户明确要求定时提醒、周期任务或只提醒一次时，才调用 create_bot_schedule；"
+        "一次性传 plan=once，重复传 plan=repeat 或让工具从原话判断。"
+        "不要只口头答应。到点是否升级专家由现有分流决定。"
         "做不到就据实说明原因，并提示用户可以说「请专家」。"
     )
     if extra:

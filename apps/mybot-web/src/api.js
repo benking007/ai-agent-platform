@@ -53,6 +53,55 @@ async function request(path, { method = 'GET', body } = {}) {
   return data;
 }
 
+async function readError(response) {
+  const text = await response.text();
+  let detail = text;
+  try {
+    detail = JSON.parse(text)?.detail || text;
+  } catch {
+    detail = text;
+  }
+  const message = typeof detail === 'string' && detail ? detail : `请求失败（${response.status}）`;
+  const error = new Error(message);
+  error.status = response.status;
+  throw error;
+}
+
+async function binaryRequest(path) {
+  const headers = { Accept: '*/*' };
+  const token = getToken();
+  if (token) headers.Authorization = `Bearer ${token}`;
+  const response = await fetch(path, { headers });
+  if (!response.ok) await readError(response);
+  return response.blob();
+}
+
+async function uploadRequest(path, file) {
+  const headers = { Accept: 'application/json' };
+  const token = getToken();
+  if (token) headers.Authorization = `Bearer ${token}`;
+  const form = new FormData();
+  form.append('file', file, file?.name || 'file');
+  const response = await fetch(path, { method: 'POST', headers, body: form });
+  const text = await response.text();
+  let data = null;
+  if (text) {
+    try {
+      data = JSON.parse(text);
+    } catch {
+      data = { detail: text };
+    }
+  }
+  if (!response.ok) {
+    const detail = data?.detail;
+    const message = typeof detail === 'string' ? detail : `请求失败（${response.status}）`;
+    const error = new Error(message);
+    error.status = response.status;
+    throw error;
+  }
+  return data;
+}
+
 export const authApi = {
   captcha: () => request('/api/auth/captcha'),
   login: ({ email, password, captcha_id, captcha_text }) => request('/api/auth/login', {
@@ -100,9 +149,24 @@ export const mybotsApi = {
     `/api/mybots/${encodeURIComponent(botId)}/expert-calls/stats`,
   ),
   schedules: (botId) => request(`/api/mybots/${encodeURIComponent(botId)}/schedules`),
+  createSchedule: (botId, body) => request(
+    `/api/mybots/${encodeURIComponent(botId)}/schedules`,
+    { method: 'POST', body },
+  ),
   updateSchedule: (botId, taskId, body) => request(
     `/api/mybots/${encodeURIComponent(botId)}/schedules/${encodeURIComponent(taskId)}`,
     { method: 'PATCH', body },
+  ),
+  library: (botId) => request(`/api/mybots/${encodeURIComponent(botId)}/library`),
+  libraryItem: (botId, itemId) => request(
+    `/api/mybots/${encodeURIComponent(botId)}/library/${encodeURIComponent(itemId)}`,
+  ),
+  libraryFile: (botId, itemId) => binaryRequest(
+    `/api/mybots/${encodeURIComponent(botId)}/library/${encodeURIComponent(itemId)}/file`,
+  ),
+  upload: (botId, file) => uploadRequest(
+    `/api/mybots/${encodeURIComponent(botId)}/upload`,
+    file,
   ),
   send: (botId, text) => request(`/api/mybots/${encodeURIComponent(botId)}/messages`, {
     method: 'POST',

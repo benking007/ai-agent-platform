@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { composerCanSend, composerPlaceholder, composerSendText } from './composer.js';
+import {
+  composerCanSend,
+  composerOutgoingText,
+  composerPlaceholder,
+  composerSendText,
+} from './composer.js';
 
 const QUESTION = '这五条里，合同负债和中期分红方案哪个更可能先掉链子？';
 
@@ -75,4 +80,32 @@ test('send-payload-uses-placeholder', () => {
   assert.equal(composerPlaceholder({ botName: '牛马', suggestion: QUESTION }), QUESTION);
   assert.equal(composerPlaceholder({ botName: '牛马', suggestion: '' }), '给牛马发消息');
   assert.equal(composerPlaceholder({ suggestion: '' }), '发一条消息');
+});
+
+test('attachments can send and stay out of the raw message path', () => {
+  const file = { name: '笔记.md' };
+  assert.equal(composerCanSend({
+    draft: '',
+    suggestion: '',
+    hasBot: true,
+    sending: false,
+    attachments: [file],
+  }), true);
+  assert.equal(composerCanSend({
+    draft: '',
+    suggestion: '',
+    hasBot: true,
+    sending: false,
+    enabled: false,
+    attachments: [file],
+  }), false);
+  assert.equal(
+    composerOutgoingText({ draft: '看看这个', attachments: [file, { name: '图.png' }] }),
+    '看看这个\n附件：笔记.md、图.png',
+  );
+  assert.equal(
+    composerOutgoingText({ draft: '', attachments: [file] }),
+    '附件：笔记.md',
+  );
+  assert.equal(composerOutgoingText({ draft: '只有字' }), '只有字');
 });
