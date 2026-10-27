@@ -1,18 +1,44 @@
 const SHANGHAI = 'Asia/Shanghai';
 
-function shanghaiDate(value) {
+function parseLibraryInstant(value) {
   const raw = String(value || '').trim();
-  if (!raw) return '';
+  if (!raw) return null;
   let iso = raw.includes('T') ? raw : raw.replace(' ', 'T');
   if (!/(?:[zZ]|[+-]\d{2}:?\d{2})$/.test(iso)) iso += 'Z';
   const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return '';
+  if (Number.isNaN(date.getTime())) return null;
+  return date;
+}
+
+function shanghaiDate(value) {
+  const date = parseLibraryInstant(value);
+  if (!date) return '';
   return new Intl.DateTimeFormat('en-CA', {
     timeZone: SHANGHAI,
     year: 'numeric',
     month: '2-digit',
     day: '2-digit',
   }).format(date);
+}
+
+export function libraryHoverTime(createdAt) {
+  const date = parseLibraryInstant(createdAt);
+  if (!date) return '';
+  const parts = new Intl.DateTimeFormat('zh-CN', {
+    timeZone: SHANGHAI,
+    month: 'numeric',
+    day: 'numeric',
+    weekday: 'short',
+    hour: 'numeric',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(date);
+  const bag = {};
+  for (const part of parts) {
+    if (part.type !== 'literal') bag[part.type] = part.value;
+  }
+  const minute = String(bag.minute || '0').padStart(2, '0');
+  return `${Number(bag.month)}月${Number(bag.day)}日${bag.weekday} ${Number(bag.hour)}:${minute}`;
 }
 
 export function libraryDayLabel(createdAt, now = new Date()) {
