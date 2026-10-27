@@ -133,7 +133,8 @@ test('the chat thread renders status text, not tool or step detail', () => {
   assert.equal(chat.includes('step-note'), false);
   assert.equal(chat.includes("role === 'step'"), false);
   assert.match(chat, /function ThinkingLine/);
-  assert.match(chat, /className="status-line"/);
+  assert.match(chat, /className=\{`status-line/);
+  assert.match(chat, /status-line-enter/);
   assert.match(chat, /THINKING_ROTATE_MS/);
   assert.match(css, /\.status-line\s*\{[^}]*white-space:\s*nowrap/);
   assert.match(css, /\.status-line\s*\{[^}]*overflow:\s*hidden/);

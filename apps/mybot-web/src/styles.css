@@ -441,7 +441,7 @@ button { -webkit-tap-highlight-color: transparent; }
   .bot-face.anim,
   .bot-face.busy,
   .bot-face.busy .eye,
-  .status-line {
+  .status-line-enter {
     animation: none;
   }
 }
@@ -1141,6 +1141,9 @@ button { -webkit-tap-highlight-color: transparent; }
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+
+.status-line-enter {
   animation: status-line-in 120ms ease;
 }
 
