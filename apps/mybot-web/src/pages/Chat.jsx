@@ -16,6 +16,7 @@ import {
   thinkingStepLines,
   truncateThinkingLine,
 } from '../lib/liveStream.js';
+import AgentMark from '../components/AgentMark.jsx';
 import BotFace from '../components/BotFace.jsx';
 import BotRail from '../components/BotRail.jsx';
 import IconPicker from '../components/IconPicker.jsx';
@@ -245,22 +246,6 @@ function ProposalCard({ proposal, disabled, onChoose, onDismiss, answered, selec
   );
 }
 
-function DeliveryIcon({ icon, name }) {
-  const [failed, setFailed] = useState(false);
-  const mark = String(name || '?').slice(0, 1);
-  if (icon && !failed) {
-    return (
-      <img
-        src={icon}
-        alt=""
-        className="delivery-icon"
-        onError={() => setFailed(true)}
-      />
-    );
-  }
-  return <span className="delivery-icon fallback" aria-hidden="true">{mark}</span>;
-}
-
 function DeliveryPill({ delivery, onOpen }) {
   const agent = delivery?.agent || {};
   const name = agent.name || '助手';
@@ -279,7 +264,7 @@ function DeliveryPill({ delivery, onOpen }) {
       aria-label={`${verb} ${name}`}
     >
       <span className="delivery-verb">{verb}</span>
-      <DeliveryIcon icon={agent.icon} name={name} />
+      <AgentMark icon={agent.icon} name={name} kind={agent.kind} />
       <span className="delivery-name">{name}</span>
     </button>
   );

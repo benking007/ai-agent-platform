@@ -21,7 +21,13 @@ test('expert delivery pills open the in-app peer thread', () => {
   assert.match(chat, /classes\.push\('failed'\)/);
   assert.match(chat, /aria-pressed=\{selected\}/);
   assert.match(chat, /agent\.name/);
+  assert.match(chat, /<AgentMark/);
   assert.equal(chat.includes('麦复AI专家'), false);
+  const mark = readFileSync(new URL('../components/AgentMark.jsx', import.meta.url), 'utf8');
+  assert.match(mark, /expert-face\.svg/);
+  assert.match(mark, /EXPERT_AGENT_ICON/);
+  assert.match(thread, /https:\/\/myfund\.work\/favicon\.svg/);
+  assert.match(thread, /resolveAgentIcon/);
   assert.match(thread, /已发消息给/);
   assert.match(thread, /消息来自/);
   assert.match(thread, /投递未完成/);
@@ -283,7 +289,12 @@ test('chat uses an icon rail, floating glass chip/composer and enter-to-send', (
   assert.match(css, /\.page-card-title\s*\{[^}]*font-size:\s*var\(--thread-body\)/s);
   assert.match(css, /\.bubble\.bot \.markdown-body h1,\s*\.bubble\.bot \.markdown-body h2,\s*\.bubble\.bot \.markdown-body h3\s*\{[^}]*font-size:\s*var\(--thread-body\)/s);
   assert.match(css, /\.page-card-foot-title\s*\{[^}]*font-size:\s*var\(--thread-body\)/s);
-  assert.match(css, /\.delivery-name\s*\{[^}]*font-size:\s*var\(--thread-body\)/s);
+  assert.match(css, /\.delivery-pill\s*\{[^}]*font-size:\s*14px/s);
+  assert.match(css, /\.delivery-verb\s*\{[^}]*font-size:\s*14px/s);
+  assert.match(css, /\.delivery-verb\s*\{[^}]*font-weight:\s*400/s);
+  assert.match(css, /\.delivery-name\s*\{[^}]*font-size:\s*14px/s);
+  assert.match(css, /\.delivery-name\s*\{[^}]*font-weight:\s*500/s);
+  assert.doesNotMatch(css, /\.delivery-name\s*\{[^}]*font-size:\s*var\(--thread-body\)/);
   assert.match(css, /\.ask-kicker\s*\{[^}]*font-size:\s*13px/s);
   assert.match(css, /\.page-card\s*\{[^}]*background:\s*var\(--thread-card\)/s);
   assert.match(css, /\.ask-card\s*\{[^}]*background:\s*var\(--thread-card\)/s);

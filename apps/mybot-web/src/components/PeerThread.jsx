@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { mybotsApi } from '../api.js';
+import AgentMark from './AgentMark.jsx';
 import BotFace from './BotFace.jsx';
 import { normalizePeerThread, peerThreadLabel } from '../lib/peerThread.js';
 
@@ -13,22 +14,6 @@ function DocIcon() {
       <path d="M10 12.4h6M10 15.8h4.5" />
     </svg>
   );
-}
-
-function AgentMark({ icon, name }) {
-  const [failed, setFailed] = useState(false);
-  const mark = String(name || '?').slice(0, 1);
-  if (icon && !failed) {
-    return (
-      <img
-        src={icon}
-        alt=""
-        className="delivery-icon"
-        onError={() => setFailed(true)}
-      />
-    );
-  }
-  return <span className="delivery-icon fallback" aria-hidden="true">{mark}</span>;
 }
 
 function ReportLink({ reader, onOpen }) {
@@ -122,7 +107,7 @@ export function PeerThreadSheet({
             >
               <div className="peer-meta">
                 {fromAgent ? (
-                  <AgentMark icon={agent.icon} name={agentName} />
+                  <AgentMark icon={agent.icon} name={agentName} kind={agent.kind} />
                 ) : (
                   <BotFace bot={bot} name={botName} size="sm" animated={false} />
                 )}

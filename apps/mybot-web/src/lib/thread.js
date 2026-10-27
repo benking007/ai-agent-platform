@@ -409,6 +409,16 @@ function proposalResolved(status) {
   return 'confirm';
 }
 
+/** 麦复AI专家头像，与服务端 DEFAULT_AGENT_ICON_URL 同一张脸。 */
+export const EXPERT_AGENT_ICON = 'https://myfund.work/favicon.svg';
+
+export function resolveAgentIcon(agent) {
+  const icon = String(agent?.icon || '').trim();
+  if (icon) return icon;
+  if (String(agent?.kind || '').trim() === 'myfund_expert') return EXPERT_AGENT_ICON;
+  return '';
+}
+
 export function normalizeDelivery(raw) {
   if (!raw || typeof raw !== 'object') return null;
   const direction = String(raw.direction || '');
@@ -426,7 +436,7 @@ export function normalizeDelivery(raw) {
       id: agent.id ?? null,
       kind: String(agent.kind || '').trim(),
       name,
-      icon: String(agent.icon || '').trim(),
+      icon: resolveAgentIcon(agent),
       open_url: String(agent.open_url || '').trim(),
     },
   };

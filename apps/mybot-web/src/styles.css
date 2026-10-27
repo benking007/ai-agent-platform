@@ -904,7 +904,7 @@ button { -webkit-tap-highlight-color: transparent; }
   border-radius: 999px;
   background: var(--thread-assistant);
   color: var(--thread-secondary);
-  font-size: 13px;
+  font-size: 14px;
   line-height: 1.2;
   cursor: pointer;
 }
@@ -933,19 +933,20 @@ button { -webkit-tap-highlight-color: transparent; }
 
 .delivery-verb {
   color: var(--thread-secondary);
-  font-weight: 500;
+  font-size: 14px;
+  font-weight: 400;
 }
 
 .delivery-name {
   color: var(--thread-ink);
-  font-size: var(--thread-body);
+  font-size: 14px;
   font-weight: 500;
 }
 
 .delivery-icon {
   width: 18px;
   height: 18px;
-  border-radius: 50%;
+  border-radius: 4px;
   object-fit: cover;
   flex: none;
 }
@@ -953,6 +954,7 @@ button { -webkit-tap-highlight-color: transparent; }
 .delivery-icon.fallback {
   display: grid;
   place-items: center;
+  border-radius: 50%;
   background: #111418;
   color: #fff;
   font-size: 10px;
