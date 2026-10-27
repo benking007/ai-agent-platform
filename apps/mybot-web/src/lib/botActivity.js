@@ -161,8 +161,10 @@ export function optimisticRunFromStarted(event) {
 }
 
 /**
- * P0 不弹浏览器 Notification。调用方在用户显式授权且标签页隐藏时才应使用。
- * 未授权、前台、或当前 bot 都返回 false。
+ * 是否值得发系统通知。只认非当前 bot 的 run_finished。
+ * 标签页可见、权限不是 granted、或焦点就在这只 bot 上，都返回 false。
+ * run_started（含定时/唤醒）不发，避免和终态各弹一次。
+ * 设置开关不在这里：未开启时调用方不应构造 Notification。
  */
 export function shouldSignalBrowserNotification(event, {
   focusBotId = null,

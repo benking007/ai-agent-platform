@@ -305,7 +305,7 @@ button { -webkit-tap-highlight-color: transparent; }
   position: absolute;
   left: calc(100% + 10px);
   bottom: 0;
-  min-width: 120px;
+  min-width: 168px;
   padding: 6px;
   background: #fff;
   border-radius: 12px;
@@ -324,6 +324,20 @@ button { -webkit-tap-highlight-color: transparent; }
 }
 
 .rail-menu button:hover { background: var(--soft); }
+
+.rail-menu button:disabled,
+.rail-menu button:disabled:hover {
+  background: transparent;
+  color: var(--muted);
+  cursor: default;
+}
+
+.rail-menu-note {
+  margin: 2px 8px 6px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.4;
+}
 
 .rail-backdrop {
   position: fixed;

@@ -6,6 +6,7 @@ P0 是进程内 pub/sub，按 user_id 扇出。多 worker 以后可以换成 Red
 
 只发轻事件：``run_started`` / ``run_finished``，以及用来报高水位的 ``ping``。
 对话正文和 token 仍走 ``GET /api/mybots/{bot_id}/runs/{run_id}/stream``。
+``run_finished`` 可以带定时任务名 ``title``，不带 answer / user_message。
 触发点在 mybot_run 提交成功之后，不挂在 schedule job 行上。
 """
 from __future__ import annotations
@@ -151,6 +152,7 @@ class UserEventHub:
         source: str = "",
         created_at: str = "",
         status: str = "",
+        title: str = "",
     ) -> dict[str, Any] | None:
         uid = int(user_id)
         rid = int(run_id)
@@ -179,6 +181,9 @@ class UserEventHub:
                 bus.inflight[rid] = event
             else:
                 event["status"] = status or "failed"
+                label = _short_label(title)
+                if label:
+                    event["title"] = label
                 bus.inflight.pop(rid, None)
                 if rid not in bus.finished:
                     bus.finished.add(rid)
@@ -234,6 +239,7 @@ def publish_run_finished(
     bot_id: int,
     run_id: int,
     status: str,
+    title: str = "",
 ) -> dict[str, Any] | None:
     return get_hub().publish(
         user_id,
@@ -241,7 +247,54 @@ def publish_run_finished(
         bot_id=bot_id,
         run_id=run_id,
         status=status or "failed",
+        title=title,
     )
+
+
+def _short_label(value: Any, limit: int = 80) -> str:
+    text = " ".join(str(value or "").split())
+    if not text:
+        return ""
+    if len(text) <= limit:
+        return text
+    return text[: limit - 1].rstrip() + "…"
+
+
+def schedule_title_for_run(run_id: int) -> str:
+    """关联定时任务的名称。没有任务、或读取失败时返回空。
+
+    不读 answer / user_message，避免把对话正文放进用户级订阅。
+    """
+
+    try:
+        from .db import get_conn, table_columns
+
+        with get_conn() as conn:
+            run_cols = table_columns(conn, "mybot_run") or set()
+            if "schedule_task_id" not in run_cols:
+                return ""
+            row = conn.execute(
+                "SELECT schedule_task_id FROM mybot_run WHERE id = ?",
+                (int(run_id),),
+            ).fetchone()
+            if row is None or row["schedule_task_id"] is None:
+                return ""
+            task_id = int(row["schedule_task_id"])
+            if task_id <= 0:
+                return ""
+            task_cols = table_columns(conn, "automation_task") or set()
+            if "name" not in task_cols:
+                return ""
+            task = conn.execute(
+                "SELECT name FROM automation_task WHERE id = ?",
+                (task_id,),
+            ).fetchone()
+        if task is None:
+            return ""
+        return _short_label(task["name"])
+    except Exception:  # noqa: BLE001 - 标题缺失时终态事件仍要发出
+        logger.exception("mybot schedule title lookup failed run_id=%s", run_id)
+        return ""
 
 
 def _cell(value: Any) -> str:
@@ -325,6 +378,7 @@ def publish_run_finished_for(
             bot_id=int(bot_id),
             run_id=int(run_id),
             status=str(status or ""),
+            title=schedule_title_for_run(int(run_id)),
         )
     except Exception:  # noqa: BLE001 - 订阅失败不得挡住终态落库
         logger.exception("mybot run_finished notify failed run_id=%s", run_id)

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { isRailBusy } from '../lib/botActivity.js';
+import { notifyControlState, setBrowserNotifyEnabled } from '../lib/browserNotify.js';
 import { botBlurb } from '../lib/botIcon.js';
 import { applyRailIntro, hoverFromTouch } from '../lib/railIntro.js';
 import BotFace from './BotFace.jsx';
@@ -42,13 +43,18 @@ export default function BotRail({
   onClose,
   onLogout,
 }) {
-  const { activity, isUnread } = useBotActivity();
+  const { activity, isUnread, rememberBots } = useBotActivity();
   const [introState, setIntroState] = useState({ intro: null, suppressId: null });
   const [accountOpen, setAccountOpen] = useState(false);
+  const [notify, setNotify] = useState(() => notifyControlState());
   const touchLock = useRef(false);
   const touchTimer = useRef(0);
   const intro = introState.intro;
   const introBot = bots.find((item) => String(item.id) === String(intro?.id));
+
+  useEffect(() => {
+    rememberBots(bots);
+  }, [bots, rememberBots]);
 
   useEffect(() => {
     setIntroState((current) => applyRailIntro(current, { type: 'route' }));
@@ -89,6 +95,19 @@ export default function BotRail({
   function chooseBot(id) {
     setIntroState((current) => applyRailIntro(current, { type: 'select', id }));
     onClose?.();
+  }
+
+  function toggleAccount() {
+    setAccountOpen((prev) => {
+      const next = !prev;
+      if (next) setNotify(notifyControlState());
+      return next;
+    });
+  }
+
+  async function toggleNotify() {
+    const next = await setBrowserNotifyEnabled(!notify.enabled);
+    setNotify(next);
   }
 
   return (
@@ -145,12 +164,27 @@ export default function BotRail({
               aria-label="账户"
               aria-expanded={accountOpen}
               title="账户"
-              onClick={() => setAccountOpen((prev) => !prev)}
+              onClick={toggleAccount}
             >
               <ProfileIcon />
             </button>
             {accountOpen ? (
               <div className="rail-menu" role="menu">
+                <button
+                  type="button"
+                  role="menuitemcheckbox"
+                  aria-checked={notify.enabled}
+                  disabled={notify.permission === 'unsupported'}
+                  onClick={() => { void toggleNotify(); }}
+                >
+                  {notify.enabled ? '系统通知已开启' : '开启系统通知'}
+                </button>
+                {notify.permission === 'denied' ? (
+                  <p className="rail-menu-note">浏览器已拦截通知，可在站点设置里改为允许。</p>
+                ) : null}
+                {notify.permission === 'unsupported' ? (
+                  <p className="rail-menu-note">当前浏览器不支持系统通知。</p>
+                ) : null}
                 <button type="button" role="menuitem" onClick={onLogout}>
                   退出登录
                 </button>

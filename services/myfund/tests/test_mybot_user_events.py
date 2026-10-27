@@ -311,6 +311,9 @@ class UserEventRouteTests(unittest.TestCase):
         self.assertEqual(len(finished), 1)
         self.assertEqual(finished[0]["status"], "succeeded")
         self.assertEqual(finished[0]["bot_id"], bot_id)
+        self.assertNotIn("title", finished[0])
+        self.assertNotIn("answer", finished[0])
+        self.assertNotIn("user_message", finished[0])
         _finish_run(message_run, status="succeeded", answer="在")
         self.assertEqual(
             len(
@@ -344,6 +347,50 @@ class UserEventRouteTests(unittest.TestCase):
             if int(item["run_id"]) == wake_run and item["kind"] == "run_finished"
         ]
         self.assertEqual(wake_done[0]["status"], "failed")
+        self.assertNotIn("answer", wake_done[0])
+        self.assertNotIn("user_message", wake_done[0])
+
+    def test_schedule_finish_carries_task_title_not_answer(self):
+        created = self.client.post(
+            "/api/mybots",
+            headers=self.alice,
+            json={"name": "定时", "persona": ""},
+        )
+        self.assertEqual(created.status_code, 201, created.text)
+        bot_id = int(created.json()["id"])
+        uid = self._uid(bot_id)
+        with get_conn() as conn:
+            task = conn.execute(
+                "INSERT INTO automation_task "
+                "(user_id, bot_id, name, description, task_type, schedule_type, "
+                "schedule_value, symbols, proposal, clarification) "
+                "VALUES (?, ?, '早盘喝水', '', 'custom', 'daily', '09:00', '[]', '{}', '[]')",
+                (uid, bot_id),
+            )
+            task_id = int(task.lastrowid)
+            cur = conn.execute(
+                "INSERT INTO mybot_run ("
+                "user_id, bot_id, status, user_message, origin, schedule_task_id, answer"
+                ") VALUES (?, ?, 'running', '提醒喝水，把整段说明留在库里', 'schedule', ?, '')",
+                (uid, bot_id, task_id),
+            )
+            run_id = int(cur.lastrowid)
+        _finish_run(
+            run_id,
+            status="succeeded",
+            answer="起来喝水。这段回答不能出现在订阅事件里。",
+        )
+        finished = [
+            item
+            for item in get_hub().history(uid)
+            if int(item["run_id"]) == run_id and item["kind"] == "run_finished"
+        ]
+        self.assertEqual(len(finished), 1)
+        self.assertEqual(finished[0]["title"], "早盘喝水")
+        self.assertEqual(finished[0]["status"], "succeeded")
+        self.assertNotIn("answer", finished[0])
+        self.assertNotIn("user_message", finished[0])
+        self.assertNotIn("summary", finished[0])
 
     def test_backfill_reads_running_rows_the_hub_has_not_seen(self):
         created = self.client.post(
