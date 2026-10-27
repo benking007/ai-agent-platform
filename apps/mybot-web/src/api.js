@@ -149,10 +149,6 @@ export const mybotsApi = {
     `/api/mybots/${encodeURIComponent(botId)}/expert-calls/stats`,
   ),
   schedules: (botId) => request(`/api/mybots/${encodeURIComponent(botId)}/schedules`),
-  createSchedule: (botId, body) => request(
-    `/api/mybots/${encodeURIComponent(botId)}/schedules`,
-    { method: 'POST', body },
-  ),
   updateSchedule: (botId, taskId, body) => request(
     `/api/mybots/${encodeURIComponent(botId)}/schedules/${encodeURIComponent(taskId)}`,
     { method: 'PATCH', body },

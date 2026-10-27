@@ -2055,38 +2055,6 @@ input:focus, textarea:focus {
   margin: 0 0 8px;
 }
 
-.schedule-create {
-  display: flex;
-  gap: 8px;
-  margin: 0 0 12px;
-}
-
-.schedule-create input {
-  flex: 1;
-  min-width: 0;
-  font: inherit;
-  padding: 10px 12px;
-  border-radius: 12px;
-  border: 1px solid var(--line);
-  background: var(--bg);
-}
-
-.schedule-create button {
-  flex: none;
-  border: 0;
-  border-radius: 12px;
-  padding: 0 14px;
-  background: var(--accent);
-  color: #fff;
-  font: inherit;
-  cursor: pointer;
-}
-
-.schedule-create button:disabled {
-  opacity: 0.55;
-  cursor: default;
-}
-
 .schedule-once {
   display: inline-block;
   margin-left: 8px;

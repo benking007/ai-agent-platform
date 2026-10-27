@@ -299,9 +299,6 @@ test('bot schedules list and enabled patch', async () => {
     if (method === 'PATCH') {
       return jsonResponse({ id: 9, enabled: false, status: 'paused' });
     }
-    if (method === 'POST') {
-      return jsonResponse({ id: 11, name: '每天早上 9 点', enabled: true, plan_type: 'repeat' });
-    }
     return jsonResponse({
       items: [{ id: 9, name: '早报', enabled: true }],
       notify_channels: [],
@@ -319,12 +316,6 @@ test('bot schedules list and enabled patch', async () => {
     assert.equal(mock.calls[1].url, '/api/mybots/7/schedules/9');
     assert.equal(mock.calls[1].options.method, 'PATCH');
     assert.deepEqual(JSON.parse(mock.calls[1].options.body), { enabled: false });
-
-    const created = await mybotsApi.createSchedule(7, { text: '每天早上 9 点' });
-    assert.equal(created.id, 11);
-    assert.equal(mock.calls[2].url, '/api/mybots/7/schedules');
-    assert.equal(mock.calls[2].options.method, 'POST');
-    assert.deepEqual(JSON.parse(mock.calls[2].options.body), { text: '每天早上 9 点' });
   } finally {
     mock.restore();
   }

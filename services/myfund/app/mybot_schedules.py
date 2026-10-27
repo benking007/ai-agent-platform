@@ -41,7 +41,7 @@ class ScheduleEnabledPatch(BaseModel):
 
 
 class ScheduleCreateIn(BaseModel):
-    """管理页一句话创建。工具走 create_bot_schedule，字段对齐。"""
+    """与 create_bot_schedule 对齐。管理页不提供创建表单，创建只在对话里。"""
 
     model_config = ConfigDict(extra="forbid")
     text: str = Field(min_length=1, max_length=500)
