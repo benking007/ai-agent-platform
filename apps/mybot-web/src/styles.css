@@ -1960,6 +1960,9 @@ input:focus, textarea:focus {
 
   .rail-toggle { display: grid; }
 
+  /* Manage header already has a back control in this corner. */
+  .manage-shell .rail-toggle { display: none; }
+
   .chat-body:has(.bot-rail.open) .rail-toggle {
     visibility: hidden;
     pointer-events: none;
@@ -2182,6 +2185,23 @@ input:focus, textarea:focus {
   align-items: center;
   gap: 10px;
   padding: 8px 0 20px;
+}
+
+/* Half of .bot-face-xl (96 / capsule 120×68 / diamond+hex 104). */
+.manage-profile .bot-face {
+  width: 48px;
+  height: 48px;
+}
+
+.manage-profile .bot-face[data-shape="capsule"] {
+  width: 60px;
+  height: 34px;
+}
+
+.manage-profile .bot-face[data-shape="diamond"],
+.manage-profile .bot-face[data-shape="hexagon"] {
+  width: 52px;
+  height: 52px;
 }
 
 .manage-bot-name {
