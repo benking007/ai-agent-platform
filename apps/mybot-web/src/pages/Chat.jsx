@@ -20,6 +20,7 @@ import BotFace from '../components/BotFace.jsx';
 import BotRail from '../components/BotRail.jsx';
 import IconPicker from '../components/IconPicker.jsx';
 import PeerThread from '../components/PeerThread.jsx';
+import ShareDialog from '../components/ShareDialog.jsx';
 import { compactIcon, inkOnColor, resolveIcon } from '../lib/botIcon.js';
 import { composerCanSend, composerPlaceholder, composerSendText } from '../lib/composer.js';
 import { shouldPinThreadEnd } from '../lib/threadLayout.js';
@@ -172,22 +173,60 @@ function PageCard({ reader, onOpen }) {
   );
 }
 
-function Reader({ reader, onClose }) {
+function IconShareIos() {
   return (
-    <div className="reader-shade" role="dialog" aria-modal="true" aria-label={reader.title || '研报'}>
-      <div className="reader-sheet">
-        <div className="reader-top">
-          <button type="button" className="icon-btn reader-back" aria-label="关闭阅读" onClick={onClose}>
-            ×
-          </button>
-          <strong className="reader-title">{reader.title}</strong>
-          <span className="top-spacer" />
-        </div>
-        <div className="reader-body">
-          <BotMarkdown text={reader.markdown} />
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+      <path d="M12 16V4M12 4l4 4M12 4 8 8" strokeLinecap="round" strokeLinejoin="round" />
+      <path d="M6 14v4a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2v-4" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+function Reader({ reader, shareSessionId, shareMessages, onClose }) {
+  const [shareOpen, setShareOpen] = useState(false);
+  const title = reader.title || '研报';
+  const toc = Array.isArray(reader.toc) ? reader.toc : [];
+
+  return (
+    <>
+      <div className="reader-shade" role="dialog" aria-modal="true" aria-label={title}>
+        <div className="reader-sheet">
+          <div className="reader-toolbar">
+            <button type="button" className="reader-chip-btn" aria-label="关闭阅读" onClick={onClose}>
+              ×
+            </button>
+            <button
+              type="button"
+              className="reader-chip-btn"
+              aria-label="分享"
+              onClick={() => setShareOpen(true)}
+            >
+              <IconShareIos />
+            </button>
+          </div>
+          <div className="reader-body">
+            <h1 className="reader-doc-title">{title}</h1>
+            {toc.length ? (
+              <div className="page-card-toc reader-toc">
+                <p className="page-card-toc-kicker">On this page</p>
+                <ul>
+                  {toc.map((item) => (
+                    <li key={item}>{item}</li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
+            <BotMarkdown text={reader.markdown} />
+          </div>
         </div>
       </div>
-    </div>
+      <ShareDialog
+        open={shareOpen}
+        sessionId={shareSessionId || null}
+        messages={shareMessages || []}
+        onClose={() => setShareOpen(false)}
+      />
+    </>
   );
 }
 
@@ -354,7 +393,7 @@ export default function Chat() {
   const [pendingText, setPendingText] = useState('');
   const [hiddenAsks, setHiddenAsks] = useState({});
   const [proposalState, setProposalState] = useState({});
-  const [reader, setReader] = useState(null);
+  const [readerView, setReaderView] = useState(null);
   const [peer, setPeer] = useState(null);
   const [editName, setEditName] = useState('');
   const [editPersona, setEditPersona] = useState('');
@@ -431,7 +470,7 @@ export default function Chat() {
     setProposalState({});
     setPendingText('');
     setDrawerOpen(false);
-    setReader(null);
+    setReaderView(null);
     return undefined;
   }, [id]);
 
@@ -649,15 +688,15 @@ export default function Chat() {
   ]);
 
   useEffect(() => {
-    if (!reader && !peer) return undefined;
+    if (!readerView && !peer) return undefined;
     function onKey(event) {
       if (event.key !== 'Escape') return;
-      if (reader) setReader(null);
+      if (readerView) setReaderView(null);
       else setPeer(null);
     }
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [reader, peer]);
+  }, [readerView, peer]);
 
   async function loadOlder(node) {
     if (!id || loadingOlderRef.current || !hasMore) return;
@@ -858,7 +897,7 @@ export default function Chat() {
               bot={bot}
               delivery={peer}
               onClose={() => setPeer(null)}
-              onOpenReader={setReader}
+              onOpenReader={setReaderView}
             />
           ) : null}
           <div
@@ -913,7 +952,14 @@ export default function Chat() {
                     </div>
                   ) : null}
                   {item.reader ? (
-                    <PageCard reader={item.reader} onOpen={() => setReader(item.reader)} />
+                    <PageCard
+                      reader={item.reader}
+                      onOpen={() => setReaderView({
+                        reader: item.reader,
+                        shareSessionId: item.shareSessionId || '',
+                        shareMessages: item.shareMessages || [],
+                      })}
+                    />
                   ) : null}
                   {showAsk ? (
                     <AskCard
@@ -987,7 +1033,14 @@ export default function Chat() {
           )}
         </div>
       </div>
-      {reader ? <Reader reader={reader} onClose={() => setReader(null)} /> : null}
+      {readerView ? (
+        <Reader
+          reader={readerView.reader}
+          shareSessionId={readerView.shareSessionId}
+          shareMessages={readerView.shareMessages}
+          onClose={() => setReaderView(null)}
+        />
+      ) : null}
       {manager && bot ? (
         <div className="shade" onClick={() => setManager(false)}>
           <div className="manager" onClick={(event) => event.stopPropagation()}>

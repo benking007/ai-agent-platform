@@ -22,10 +22,20 @@ test('markdownLinkLabel clips very long custom labels', () => {
   assert.match(markdownLinkLabel('https://example.com', long), /…$/);
 });
 
-test('reader markdown styles keep headings near body size and render tables', () => {
+test('reader markdown styles enlarge section headings and render tables', () => {
   const css = readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
-  assert.match(css, /\.reader-body \.markdown-body h1[\s\S]*font-size:\s*16px/);
-  assert.match(css, /\.reader-body \.markdown-body h1[\s\S]*font-weight:\s*550/);
+  assert.match(
+    css,
+    /\.reader-body \.markdown-body h1,\s*\.reader-body \.markdown-body h2\s*\{[^}]*font-size:\s*20px/s,
+  );
+  assert.match(
+    css,
+    /\.reader-body \.markdown-body h1,\s*\.reader-body \.markdown-body h2\s*\{[^}]*font-weight:\s*600/s,
+  );
+  assert.match(
+    css,
+    /\.reader-body \.markdown-body h3,\s*\.reader-body \.markdown-body h4[\s\S]*font-size:\s*16px/,
+  );
   assert.match(css, /\.reader-body \.markdown-body table/);
   assert.match(css, /\.md-link-text[\s\S]*text-decoration:\s*underline/);
 });
