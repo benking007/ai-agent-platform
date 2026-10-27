@@ -349,10 +349,10 @@ button { -webkit-tap-highlight-color: transparent; }
 .bot-face {
   --face: #F97316;
   --face-delay: 0s;
-  --face-lean: 26deg;
-  --eye-shift-x: 22%;
-  --eye-shift-y: -26%;
-  --eye-rim-scale: 0.52;
+  --face-lean: 16deg;
+  --eye-shift-x: 14%;
+  --eye-shift-y: -16%;
+  --eye-rim-scale: 0.68;
   position: relative;
   display: inline-block;
   background: var(--face);
