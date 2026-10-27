@@ -266,7 +266,7 @@ test('chat uses an icon rail, floating glass chip/composer and enter-to-send', (
   assert.match(css, /--thread-ink:\s*#1c1c1e/);
   assert.match(css, /--thread-secondary:\s*#8e8e93/);
   assert.match(css, /--thread-link:\s*#6558c0/);
-  assert.match(css, /--thread-body:\s*17px/);
+  assert.match(css, /--thread-body:\s*16px/);
   assert.match(css, /\.chat-main\s*\{[^}]*background:\s*var\(--thread-floor\)/s);
   assert.match(css, /\.chat-main\s*\{[^}]*--user:\s*var\(--thread-user\)/s);
   assert.match(css, /\.bot-rail\s*\{[^}]*background:\s*#f3f4f6/s);
@@ -282,6 +282,9 @@ test('chat uses an icon rail, floating glass chip/composer and enter-to-send', (
   assert.match(css, /\.ask-question\s*\{[^}]*font-size:\s*var\(--thread-body\)/s);
   assert.match(css, /\.page-card-title\s*\{[^}]*font-size:\s*var\(--thread-body\)/s);
   assert.match(css, /\.bubble\.bot \.markdown-body h1,\s*\.bubble\.bot \.markdown-body h2,\s*\.bubble\.bot \.markdown-body h3\s*\{[^}]*font-size:\s*var\(--thread-body\)/s);
+  assert.match(css, /\.page-card-foot-title\s*\{[^}]*font-size:\s*var\(--thread-body\)/s);
+  assert.match(css, /\.delivery-name\s*\{[^}]*font-size:\s*var\(--thread-body\)/s);
+  assert.match(css, /\.ask-kicker\s*\{[^}]*font-size:\s*13px/s);
   assert.match(css, /\.page-card\s*\{[^}]*background:\s*var\(--thread-card\)/s);
   assert.match(css, /\.ask-card\s*\{[^}]*background:\s*var\(--thread-card\)/s);
   assert.match(css, /\.page-card-toc\s*\{[^}]*background:\s*#fff/s);
