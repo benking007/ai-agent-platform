@@ -133,7 +133,8 @@ test('the chat thread renders status text, not tool or step detail', () => {
   assert.equal(chat.includes('step-note'), false);
   assert.equal(chat.includes("role === 'step'"), false);
   assert.match(chat, /function ThinkingLine/);
-  assert.match(chat, /className="status-line"/);
+  assert.match(chat, /className=\{`status-line/);
+  assert.match(chat, /status-line-enter/);
   assert.match(chat, /THINKING_ROTATE_MS/);
   assert.match(css, /\.status-line\s*\{[^}]*white-space:\s*nowrap/);
   assert.match(css, /\.status-line\s*\{[^}]*overflow:\s*hidden/);
@@ -192,6 +193,8 @@ test('long expert reports render as a page card that opens the in-app reader', (
     css,
     /\.reader-body \.markdown-body h1,\s*\.reader-body \.markdown-body h2\s*\{[^}]*font-weight:\s*600/s,
   );
+  assert.match(css, /\.reader-body\s*\{[^}]*overflow-x:\s*hidden/s);
+  assert.match(css, /\.reader-sheet\s*\{[^}]*overflow:\s*hidden/s);
   const shareCss = readFileSync(new URL('../styles/share-dialog.css', import.meta.url), 'utf8');
   assert.match(shareCss, /\.modal-overlay/);
   assert.match(shareCss, /\.share-dialog/);

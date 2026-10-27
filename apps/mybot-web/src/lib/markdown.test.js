@@ -40,6 +40,21 @@ test('reader markdown styles enlarge section headings and render tables', () => 
   assert.match(css, /\.md-link-text[\s\S]*text-decoration:\s*underline/);
 });
 
+test('reader body constrains horizontal overflow while pre blocks scroll locally', () => {
+  const css = readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
+  assert.match(css, /\.reader-body\s*\{[^}]*overflow-x:\s*hidden/s);
+  assert.match(css, /\.reader-body\s*\{[^}]*overflow-y:\s*auto/s);
+  assert.match(
+    css,
+    /\.reader-body \.markdown-body\s*\{[^}]*overflow-wrap:\s*anywhere/s,
+  );
+  assert.match(
+    css,
+    /\.reader-body \.markdown-body pre\s*\{[^}]*overflow-x:\s*auto/s,
+  );
+  assert.match(css, /\.reader-body \.markdown-body pre code[\s\S]*white-space:\s*pre/);
+});
+
 test('chat and peer thread share the markdown renderer module', () => {
   const chat = readFileSync(new URL('../pages/Chat.jsx', import.meta.url), 'utf8');
   const peer = readFileSync(new URL('../components/PeerThread.jsx', import.meta.url), 'utf8');
@@ -47,5 +62,6 @@ test('chat and peer thread share the markdown renderer module', () => {
   assert.match(chat, /from '\.\.\/lib\/markdown\.jsx'/);
   assert.match(peer, /from '\.\.\/lib\/markdown\.jsx'/);
   assert.match(markdown, /remarkGfm/);
-  assert.match(markdown, /components={markdownComponents}/);
+  assert.match(markdown, /components={components}/);
+  assert.match(markdown, /withHeadingIds/);
 });

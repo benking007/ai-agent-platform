@@ -120,6 +120,33 @@ class AnswerCardTests(unittest.TestCase):
         covered_ids = {item["module_id"] for item in coverage["covered_modules"]}
         self.assertTrue({"A", "B", "C"}.issubset(covered_ids))
 
+    def test_reader_toc_lists_all_module_headings_beyond_five(self):
+        modules = [
+            "模块 A：数据基准与分析边界",
+            "模块 B：核心结论",
+            "模块 C：公司、治理与资本配置",
+            "模块 C1：行业、产业链与指数背景",
+            "模块 D：行情、技术与交易特征",
+            "模块 E：估值与情景",
+            "模块 F：风险与跟踪清单",
+        ]
+        blocks = []
+        for title in modules:
+            blocks.extend([f"## {title}", "", f"{title} 正文段落。" * 3, ""])
+        framework_report = "\n".join(blocks).strip()
+        self.assertTrue(is_long_form(framework_report))
+        card = reader_card_from_markdown(
+            framework_report,
+            report_title="帮我深度分析下股票：miniMax",
+        )
+        self.assertIsNotNone(card)
+        toc = card["toc"]
+        self.assertGreater(len(toc), 5)
+        self.assertEqual(len(toc), len(modules))
+        for title in modules:
+            self.assertIn(title, toc)
+        self.assertEqual(toc[-1], "模块 F：风险与跟踪清单")
+
 
 if __name__ == "__main__":
     unittest.main()
