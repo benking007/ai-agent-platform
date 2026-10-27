@@ -1115,7 +1115,7 @@ async function runSelfTest() {
       name: 'query',
       args: {
         path: '/api/v1/findata/macro/pmi',
-        params: { start_m: '202501', end_m: '202608', limit: 3, fields: 'month,pmi010000' },
+        params: { start_m: '202501', end_m: '202608', limit: 3, fields: 'MONTH,PMI020101' },
       },
       expect: 'ok',
       alias: 'query_macro_pmi',

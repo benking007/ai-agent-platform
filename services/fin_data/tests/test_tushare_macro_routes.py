@@ -29,7 +29,12 @@ def client(monkeypatch):
              "m2": 3050000.0, "m2_yoy": 8.5},
         ],
         "cn_pmi": [
-            {"month": "202604", "pmi010000": 50.5, "pmi010400": 51.2},
+            {
+                "MONTH": "202604",
+                "PMI020101": 50.5,
+                "PMI020301": 51.2,
+                "PMI020202": 49.8,
+            },
         ],
     }
 
@@ -148,13 +153,40 @@ def test_pmi_routes_to_cn_pmi(client):
     assert cap[-1][0] == "cn_pmi"
 
 
-def test_pmi_passes_fields(client):
+def test_pmi_default_fields_hit_ingested_columns(client):
+    """缺省 fields 必须是 macro_store 正在读的列，而不是文档旧名 pmi010000。"""
+    from core.cn_pmi_fields import DEFAULT_CN_PMI_FIELDS
+    from core.macro_store import CN_PMI_FIELDS
+
     c, cap = client
-    r = c.get("/api/v1/tushare/macro/pmi",
-              params={"start_m": "202601", "end_m": "202604",
-                      "fields": "month,pmi010000,pmi010400"})
+    r = c.get("/api/v1/tushare/macro/pmi", params={"m": "202604"})
     assert r.status_code == 200
-    assert cap[-1][1]["fields"] == "month,pmi010000,pmi010400"
+    assert cap[-1][1]["fields"] == DEFAULT_CN_PMI_FIELDS
+    ingested = {names[0] for _indicator, names in CN_PMI_FIELDS}
+    assert ingested <= set(DEFAULT_CN_PMI_FIELDS.split(","))
+    assert "pmi010000" not in DEFAULT_CN_PMI_FIELDS
+    item = r.json()["items"][0]
+    assert item["PMI020101"] == 50.5
+    assert item["PMI020301"] == 51.2
+    assert item["PMI020202"] == 49.8
+    # 旧读者仍能取到制造业 / 生产，且不覆盖已有规范列。
+    assert item["pmi010000"] == 50.5
+    assert item["pmi010400"] == 51.2
+    assert item["month"] == "202604"
+
+
+def test_pmi_legacy_field_names_resolve_to_canonical(client):
+    c, cap = client
+    r = c.get(
+        "/api/v1/tushare/macro/pmi",
+        params={
+            "start_m": "202601",
+            "end_m": "202604",
+            "fields": "month,pmi010000,pmi010400",
+        },
+    )
+    assert r.status_code == 200
+    assert cap[-1][1]["fields"] == "MONTH,PMI020101,PMI020301"
 
 
 # ---- error / limit -------------------------------------------------------

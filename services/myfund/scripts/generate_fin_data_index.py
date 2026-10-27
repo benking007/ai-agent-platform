@@ -128,6 +128,20 @@ PARAM_CONSTRAINT_PATCHES: dict[str, dict[str, dict[str, Any]]] = {
         }
         for endpoint in ("m", "pmi", "sf")
     },
+}
+# 2026-10-27：cn_pmi 入库列已是 PMI020101 族。紧凑目录只渲染 purpose，
+# 必须把默认列名写进摘要，否则模型仍照旧文档请求 pmi010000。
+PARAM_CONSTRAINT_PATCHES[f"{FINDATA_API_PREFIX}/macro/pmi"] = {
+    **PARAM_CONSTRAINT_PATCHES[f"{FINDATA_API_PREFIX}/macro/pmi"],
+    "fields": {
+        "description": (
+            "指定字段，默认 MONTH,PMI020101,PMI020301,PMI020202；"
+            "旧名 pmi010000→PMI020101，pmi010400→PMI020301"
+        ),
+    },
+}
+# 上面的合并会把字典提前闭合；后续条目继续并进同一张补丁表。
+PARAM_CONSTRAINT_PATCHES.update({
     # 来源：rate/us-trycr 等缺参调用触发上游 400；逐端点实测确认 13 条 any_of。
     # rate 本轮只补参数描述，保留既有 purpose 和 example。
     **{
@@ -203,7 +217,7 @@ PARAM_CONSTRAINT_PATCHES: dict[str, dict[str, dict[str, Any]]] = {
         }
         for name in ("ind", "keyword")
     },
-}
+})
 
 
 def apply_param_constraint_patches(

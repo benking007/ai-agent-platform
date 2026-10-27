@@ -468,6 +468,15 @@ class FinDataCatalogCoverageTests(unittest.TestCase):
                         self.assertFalse(params[name]["required"])
                         self.assertIn(constraints[0], params[name]["description"])
                     self.assertEqual(item["example"]["params"]["m"], "202604")
+                if path.endswith("/macro/pmi"):
+                    fields = next(
+                        param
+                        for param in item["key_parameters"]
+                        if param["name"] == "fields"
+                    )
+                    self.assertIn("PMI020101", fields["description"])
+                    self.assertIn("PMI020101", line)
+                    self.assertNotIn("pmi010000,pmi010400", fields["description"])
 
     def test_rate_any_of_constraints_reach_search_parameter_descriptions(self):
         catalog = load_catalog(force=True)

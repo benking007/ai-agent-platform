@@ -67,14 +67,13 @@ description: >-
 | `fields` | string | ❌ | 字段投影，逗号分隔 |
 | `limit` | int | ❌ | 返回条数上限 |
 | `_constraint` | - | ✅ | `m` / `start_m` / `end_m` 至少给一个 |
-返回：含 30+ 个 PMI 分项指标（制造业 / 非制造业 / 综合）。
+返回：入库列是大写的 PMI 族。默认投影 `MONTH,PMI020101,PMI020301,PMI020202`。
 
-主要 PMI 字段（以 `pmi010000` 为基础）：
-- `pmi010000`：制造业 PMI 综合指数
-- `pmi010400`：制造业新订单
-- `pmi010500`：制造业新出口订单
-- `pmi020100`：非制造业商务活动
-- `pmi030000`：综合 PMI 产出
+主要 PMI 字段（以入库列名为准，不是旧文档里的 `pmi010000`）：
+- `PMI020101`：制造业 PMI 综合指数（旧名 `pmi010000` 会改写成这一列）
+- `PMI020301`：制造业生产指数（旧名 `pmi010400` 会改写成这一列）
+- `PMI020202`：制造业新订单
+- `MONTH`：月份 YYYYMM（旧名 `month`）
 
 PMI > 50 表示**扩张**，< 50 表示**收缩**。
 
@@ -86,7 +85,7 @@ PMI > 50 表示**扩张**，< 50 表示**收缩**。
 2. 「GDP 走势」 → `/gdp?start_q=2024Q1&end_q=2025Q4`。
 3. 「社融」 → `/sf?m=202604`，看 `inc_month` 当月新增。
 4. 「M2」 → `/m?m=202604&fields=month,m0,m1,m2,m2_yoy`。
-5. 「PMI 综合」 → `/pmi?m=202604&fields=month,pmi010000,pmi020100`。
+5. 「PMI 综合」 → `/pmi?m=202604&fields=MONTH,PMI020101,PMI020301,PMI020202`。
 6. 「年度走势」 → `/pmi?start_m=202601&end_m=202612`。
 7. 上游错误（503）按原文反馈，**禁止编造**。
 
@@ -116,7 +115,7 @@ curl "http://localhost:8000/api/v1/findata/macro/sf?m=202604"
 curl "http://localhost:8000/api/v1/findata/macro/m?m=202604&fields=month,m0,m1,m2,m2_yoy"
 
 # 4 月 PMI 主项
-curl "http://localhost:8000/api/v1/findata/macro/pmi?m=202604&fields=month,pmi010000,pmi020100,pmi030000"
+curl "http://localhost:8000/api/v1/findata/macro/pmi?m=202604&fields=MONTH,PMI020101,PMI020301,PMI020202"
 
 # 2026 全年 PMI 走势（按月）
 curl "http://localhost:8000/api/v1/findata/macro/pmi?start_m=202601&end_m=202612"

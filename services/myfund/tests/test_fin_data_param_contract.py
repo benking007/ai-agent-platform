@@ -1606,6 +1606,48 @@ class TestBadcaseParamOverlays(unittest.IsolatedAsyncioTestCase):
             )
             self.assertIn("必须且只能提供 ind / keyword 之一", text)
 
+    def test_model_receives_fin_data_param_contract(self):
+        """契约必须出现在 openai_tools() 里，不能只留在服务端预检。"""
+        tools = {
+            item["function"]["name"]: item["function"] for item in at.openai_tools()
+        }
+        query = json.dumps(tools["fin_data_query"], ensure_ascii=False)
+        self.assertIn("fin_data_param_contract", tools["fin_data_query"]["description"])
+        self.assertIn(
+            "fin_data_param_contract",
+            tools["fin_data_query"]["parameters"]["properties"]["params"]["description"],
+        )
+        for phrase in (
+            "name 必填",
+            "codes 必填",
+            "trade_date 必填",
+            "ts_code / trade_date / start_date / end_date 至少提供一个",
+            "必须且只能提供 ind / keyword 之一",
+            "m / start_m / end_m 至少提供一个",
+            "MONTH,PMI020101,PMI020301,PMI020202",
+            "pmi010000→PMI020101",
+            "date / start_date / end_date 至少提供一个",
+            "symbols / codes 至少提供一个",
+            "ts_code / factor_name 至少提供一个",
+        ):
+            self.assertIn(phrase, query, phrase)
+        expected = {
+            "macro_pmi": "MONTH,PMI020101,PMI020301,PMI020202",
+            "rate_shibor": "date / start_date / end_date 至少提供一个",
+            "rate_lpr": "date / start_date / end_date 至少提供一个",
+            "rate_yc_cb": "ts_code / trade_date / start_date / end_date 至少提供一个",
+            "stock_daily_basic": "至少提供一个",
+            "flow_trade": "trade_date 必填",
+            "hk_ggt": "ts_code / trade_date 至少提供一个",
+        }
+        for name, phrase in expected.items():
+            blob = json.dumps(tools[name], ensure_ascii=False)
+            self.assertIn("fin_data_param_contract", blob, name)
+            self.assertIn(phrase, blob, name)
+        self.assertNotIn(
+            "fin_data_param_contract", tools["agim_now"]["description"]
+        )
+
     def test_direct_tool_schemas_match_endpoint_contracts(self):
         daily = at.TOOL_REGISTRY["stock_daily_basic"]
         flow = at.TOOL_REGISTRY["flow_trade"]

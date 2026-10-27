@@ -1967,13 +1967,17 @@ async def _h_macro_pmi(args: dict) -> str:
     limit_raw = _int(args, "limit", 6, 1, 24)
     if isinstance(limit_raw, str):
         return limit_raw
+    params: dict[str, Any] = {
+        "start_m": _str(args, "start_m") or start_m,
+        "end_m": _str(args, "end_m") or end_m,
+        "limit": limit_raw,
+    }
+    fields = _str(args, "fields")
+    if fields:
+        params["fields"] = fields
     return await _fin_text(
         "/api/v1/findata/macro/pmi",
-        {
-            "start_m": _str(args, "start_m") or start_m,
-            "end_m": _str(args, "end_m") or end_m,
-            "limit": limit_raw,
-        },
+        params,
         max_rows=limit_raw,
         extra={"source": "/api/v1/findata/macro/pmi"},
     )
@@ -4076,11 +4080,19 @@ _reg(
 )
 _reg(
     "macro_pmi",
-    "中国 PMI 采购经理指数（月度）。默认近 14 个月。月份 YYYYMM。",
+    "中国 PMI 采购经理指数（月度）。默认近 14 个月。月份 YYYYMM。"
+    "字段默认 MONTH,PMI020101,PMI020301,PMI020202，不要请求 pmi010000。",
     _schema(
         {
             "start_m": {"type": "string", "description": "起始月份 YYYYMM"},
             "end_m": {"type": "string", "description": "结束月份 YYYYMM"},
+            "fields": {
+                "type": "string",
+                "description": (
+                    "可选列。默认 MONTH,PMI020101,PMI020301,PMI020202。"
+                    "旧名 pmi010000→PMI020101，pmi010400→PMI020301。"
+                ),
+            },
             "limit": {"type": "integer", "description": "条数 1-24，默认 6"},
         }
     ),
