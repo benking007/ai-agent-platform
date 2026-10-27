@@ -75,6 +75,7 @@ _LIGHT_TOOLS = (
     "stock_daily_basic",
     "myfunds_quotes",
     "watchlist_list",
+    "agim_now",
     "create_bot_schedule",
 )
 # 查数至少 1 轮工具 + 1 轮短答；再留收尾 / 换参余量。
@@ -205,8 +206,13 @@ async def _execute_light_chat(
         f"你是用户的 Bot「{title}」。用一两段短中文直接回答当前问题。"
         "需要现价、日线、估值、持仓或自选时先调用工具，再根据工具结果作答。"
         "短答即可结束，不要写成研报，不要承诺收益。"
+        "需要当前时间，或「N分钟后 / N小时后」这类相对延迟，先调用 agim_now；"
+        "不要声称系统没有时钟。"
         "只有用户明确要求定时提醒、周期任务或只提醒一次时，才调用 create_bot_schedule；"
         "一次性传 plan=once，重复传 plan=repeat 或让工具从原话判断。"
+        "相对延迟的一次性提醒：用 agim_now 的 Asia/Shanghai 时间换算后，"
+        "把绝对钟点写进 text，或传五段 cron（分 时 日 月 *）且 plan=once；"
+        "不要把「N分钟后」写成每 N 分钟重复，也不要只把原话塞进 text。"
         "不要只口头答应。到点唤醒默认由这个 bot 本地短答，不会自动进专家。"
         "做不到就据实说明原因，并提示用户可以说「请专家」。"
     )
