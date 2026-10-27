@@ -217,7 +217,6 @@ button { -webkit-tap-highlight-color: transparent; }
 .rail-btn.on,
 .rail-btn.add.on {
   background: #eceef2;
-  box-shadow: 0 0 0 2px #d7ecff;
 }
 
 .rail-icon:hover,
@@ -225,8 +224,8 @@ button { -webkit-tap-highlight-color: transparent; }
   background: #eceef2;
 }
 
-.rail-icon.on .bot-face {
-  box-shadow: 0 0 0 2px #fff, 0 0 0 4px rgba(20, 115, 200, 0.35);
+.rail-icon.on .bot-face:not(.busy) {
+  transform: scale(1.06);
 }
 
 .bot-intro {
@@ -349,11 +348,9 @@ button { -webkit-tap-highlight-color: transparent; }
   --face: #F97316;
   --face-delay: 0s;
   --face-lean: 26deg;
+  --eye-tilt: 28deg;
   position: relative;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 16%;
+  display: inline-block;
   background: var(--face);
   flex: none;
   overflow: hidden;
@@ -379,14 +376,43 @@ button { -webkit-tap-highlight-color: transparent; }
 }
 .bot-face[data-shape="capsule"] { border-radius: 999px; }
 
-.bot-face-sm[data-shape="capsule"] { width: 38px; height: 22px; }
-.bot-face-md[data-shape="capsule"] { width: 28px; height: 18px; }
-.bot-face-lg[data-shape="capsule"] { width: 88px; height: 50px; }
+.bot-face-sm[data-shape="capsule"] { width: 40px; height: 24px; }
+.bot-face-md[data-shape="capsule"] { width: 30px; height: 20px; }
+.bot-face-lg[data-shape="capsule"] { width: 90px; height: 52px; }
 
-.rail-icon.on .bot-face[data-shape="diamond"],
-.rail-icon.on .bot-face[data-shape="hexagon"] {
-  box-shadow: none;
-  filter: drop-shadow(0 0 1px #fff) drop-shadow(0 0 1px rgba(20, 115, 200, 0.7));
+/* Clip-path silhouettes read smaller than square/circle at the same box. */
+.bot-face-md[data-shape="diamond"],
+.bot-face-md[data-shape="hexagon"] {
+  width: 34px;
+  height: 34px;
+}
+
+.bot-face-sm[data-shape="diamond"],
+.bot-face-sm[data-shape="hexagon"] {
+  width: 30px;
+  height: 30px;
+}
+
+.bot-face-lg[data-shape="diamond"],
+.bot-face-lg[data-shape="hexagon"] {
+  width: 68px;
+  height: 68px;
+}
+
+.bot-face .eyes {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 16%;
+  transform: translate(16%, -18%) rotate(var(--eye-tilt));
+  transform-origin: 58% 56%;
+  pointer-events: none;
+}
+
+.bot-face.busy .eyes {
+  transform: none;
 }
 
 .bot-face .eye {
@@ -397,6 +423,7 @@ button { -webkit-tap-highlight-color: transparent; }
   border-radius: 999px;
   background: #fff;
   transform-origin: 50% 50%;
+  flex: none;
 }
 
 /* Eyes share one track and move only while busy. Idle body and eyes stay still. */

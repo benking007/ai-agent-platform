@@ -237,15 +237,18 @@ test('chat uses an icon rail, floating glass chip/composer and enter-to-send', (
   assert.match(css, /\.rail-icon,\s*\.rail-btn\s*\{[^}]*width:\s*48px/s);
   assert.match(css, /\.bot-face-md\s*\{[^}]*width:\s*32px/s);
   assert.match(css, /\.bot-face-md\s*\{[^}]*height:\s*32px/s);
-  assert.match(css, /\.bot-face-md\[data-shape="capsule"\]\s*\{[^}]*width:\s*28px/s);
-  assert.match(css, /\.bot-face-md\[data-shape="capsule"\]\s*\{[^}]*height:\s*18px/s);
+  assert.match(css, /\.bot-face-md\[data-shape="capsule"\]\s*\{[^}]*width:\s*30px/s);
+  assert.match(css, /\.bot-face-md\[data-shape="capsule"\]\s*\{[^}]*height:\s*20px/s);
+  assert.match(css, /\.bot-face-md\[data-shape="diamond"\][\s\S]*?width:\s*34px/);
+  assert.match(css, /\.bot-face-md\[data-shape="hexagon"\][\s\S]*?height:\s*34px/);
   assert.match(css, /\.bot-face-lg\s*\{[^}]*width:\s*64px/s);
   assert.match(css, /\.bot-face-sm\s*\{[^}]*width:\s*28px/s);
   assert.match(css, /\.bot-intro\s*\{/);
   assert.match(css, /@keyframes face-busy/);
   assert.match(css, /@keyframes face-eye/);
-  assert.equal(css.includes('face-idle'), false);
-  assert.equal(css.includes('--eye-tilt'), false);
+  assert.match(css, /--eye-tilt:\s*28deg/);
+  assert.match(css, /\.bot-face \.eyes\s*\{[^}]*rotate\(var\(--eye-tilt\)\)/);
+  assert.match(css, /\.bot-face\.busy \.eyes\s*\{[^}]*transform:\s*none/);
   assert.match(css, /data-shape="square"/);
   assert.match(css, /data-shape="diamond"/);
   assert.match(css, /data-shape="hexagon"/);
@@ -299,6 +302,13 @@ test('chat uses an icon rail, floating glass chip/composer and enter-to-send', (
   assert.match(css, /\.chat-main\s*\{[^}]*background:\s*var\(--thread-floor\)/s);
   assert.match(css, /\.chat-main\s*\{[^}]*--user:\s*var\(--thread-user\)/s);
   assert.match(css, /\.bot-rail\s*\{[^}]*background:\s*#f3f4f6/s);
+  assert.match(css, /\.rail-icon\.on,\s*\.rail-btn\.on,\s*\.rail-btn\.add\.on\s*\{[^}]*background:\s*#eceef2/s);
+  assert.doesNotMatch(
+    css,
+    /\.rail-icon\.on,\s*\.rail-btn\.on,\s*\.rail-btn\.add\.on\s*\{[^}]*box-shadow/s,
+  );
+  assert.doesNotMatch(css, /\.rail-icon\.on \.bot-face\s*\{[^}]*box-shadow/s);
+  assert.match(css, /\.rail-icon\.on \.bot-face:not\(\.busy\)\s*\{[^}]*scale\(1\.06\)/);
   assert.match(css, /\.bubble\.user\s*\{[^}]*background:\s*var\(--user\)/s);
   assert.match(css, /\.bubble\.user\s*\{[^}]*color:\s*var\(--user-ink,\s*#fff\)/s);
   assert.match(css, /\.bubble\s*\{[^}]*font-size:\s*var\(--thread-body\)/s);
@@ -353,6 +363,7 @@ test('rail hover intro and create/edit icon picker stay in the product', () => {
   assert.match(rail, /aria-label="新 bot"/);
   assert.match(rail, /aria-label="应用"/);
   assert.match(face, /bot-face/);
+  assert.match(face, /className="eyes"/);
   assert.match(face, /className="eye left"/);
   assert.match(face, /busy \? 'busy'/);
   assert.equal(face.includes('<i'), false);
