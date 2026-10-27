@@ -20,6 +20,7 @@ import BotFace from '../components/BotFace.jsx';
 import BotRail from '../components/BotRail.jsx';
 import IconPicker from '../components/IconPicker.jsx';
 import PeerThread from '../components/PeerThread.jsx';
+import ReaderShareDialog from '../components/ReaderShareDialog.jsx';
 import { compactIcon, inkOnColor, resolveIcon } from '../lib/botIcon.js';
 import { composerCanSend, composerPlaceholder, composerSendText } from '../lib/composer.js';
 import { shouldPinThreadEnd } from '../lib/threadLayout.js';
@@ -172,22 +173,59 @@ function PageCard({ reader, onOpen }) {
   );
 }
 
-function Reader({ reader, onClose }) {
+function IconShareIos() {
   return (
-    <div className="reader-shade" role="dialog" aria-modal="true" aria-label={reader.title || '研报'}>
-      <div className="reader-sheet">
-        <div className="reader-top">
-          <button type="button" className="icon-btn reader-back" aria-label="关闭阅读" onClick={onClose}>
-            ×
-          </button>
-          <strong className="reader-title">{reader.title}</strong>
-          <span className="top-spacer" />
-        </div>
-        <div className="reader-body">
-          <BotMarkdown text={reader.markdown} />
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+      <path d="M12 16V4M12 4l4 4M12 4 8 8" strokeLinecap="round" strokeLinejoin="round" />
+      <path d="M6 14v4a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2v-4" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+function Reader({ reader, onClose }) {
+  const [shareOpen, setShareOpen] = useState(false);
+  const title = reader.title || '研报';
+  const toc = Array.isArray(reader.toc) ? reader.toc : [];
+
+  return (
+    <>
+      <div className="reader-shade" role="dialog" aria-modal="true" aria-label={title}>
+        <div className="reader-sheet">
+          <div className="reader-toolbar">
+            <button type="button" className="reader-chip-btn" aria-label="关闭阅读" onClick={onClose}>
+              ×
+            </button>
+            <button
+              type="button"
+              className="reader-chip-btn"
+              aria-label="分享"
+              onClick={() => setShareOpen(true)}
+            >
+              <IconShareIos />
+            </button>
+          </div>
+          <div className="reader-body">
+            <h1 className="reader-doc-title">{title}</h1>
+            {toc.length ? (
+              <div className="page-card-toc reader-toc">
+                <p className="page-card-toc-kicker">On this page</p>
+                <ul>
+                  {toc.map((item) => (
+                    <li key={item}>{item}</li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
+            <BotMarkdown text={reader.markdown} />
+          </div>
         </div>
       </div>
-    </div>
+      <ReaderShareDialog
+        open={shareOpen}
+        reader={reader}
+        onClose={() => setShareOpen(false)}
+      />
+    </>
   );
 }
 

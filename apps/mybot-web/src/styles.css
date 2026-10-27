@@ -876,30 +876,53 @@ button { -webkit-tap-highlight-color: transparent; }
   padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 
-.reader-top {
-  min-height: var(--top-h);
+.reader-toolbar {
+  flex: none;
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 4px 8px;
-  border-bottom: 1px solid var(--line);
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 16px 4px;
 }
 
-.reader-title {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  text-align: center;
-  font-size: 16px;
+.reader-chip-btn {
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: #fff;
+  color: var(--thread-ink);
+  box-shadow: 0 1px 4px rgba(17, 20, 24, 0.12);
+  display: grid;
+  place-items: center;
+  font-size: 22px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.reader-chip-btn:active {
+  background: var(--soft);
 }
 
 .reader-body {
   flex: 1;
   min-height: 0;
   overflow: auto;
-  padding: 20px 20px 32px;
+  padding: 8px 20px 32px;
+}
+
+.reader-doc-title {
+  margin: 0 0 16px;
+  font-size: 22px;
+  font-weight: 650;
+  line-height: 1.25;
+  letter-spacing: -0.3px;
+  color: var(--thread-ink);
+}
+
+.reader-toc {
+  margin-bottom: 16px;
 }
 
 .reader-body .markdown-body {
@@ -913,16 +936,25 @@ button { -webkit-tap-highlight-color: transparent; }
 .reader-body .markdown-body p { margin: 0 0 12px; }
 .reader-body .markdown-body strong { font-weight: 550; }
 .reader-body .markdown-body h1,
-.reader-body .markdown-body h2,
+.reader-body .markdown-body h2 {
+  margin: 20px 0 8px;
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: -0.2px;
+  color: var(--thread-ink);
+}
+
 .reader-body .markdown-body h3,
 .reader-body .markdown-body h4,
 .reader-body .markdown-body h5,
 .reader-body .markdown-body h6 {
-  margin: 18px 0 8px;
+  margin: 16px 0 6px;
   font-size: 16px;
   font-weight: 550;
   line-height: 1.45;
   letter-spacing: -0.01em;
+  color: var(--thread-ink);
 }
 .reader-body .markdown-body ul,
 .reader-body .markdown-body ol { margin: 4px 0 12px; padding-left: 1.2em; }
@@ -943,6 +975,101 @@ button { -webkit-tap-highlight-color: transparent; }
 .reader-body .markdown-body th {
   font-weight: 550;
   background: #f8f9fb;
+}
+
+.reader-share-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(17, 20, 24, 0.32);
+  -webkit-backdrop-filter: blur(4px);
+  backdrop-filter: blur(4px);
+}
+
+.reader-share-card.share-dialog {
+  width: min(420px, calc(100vw - 32px));
+  max-height: min(80vh, 520px);
+  overflow: auto;
+  padding: 24px 24px 20px;
+  border-radius: 20px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+
+.reader-share-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.reader-share-title {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--thread-ink);
+}
+
+.reader-share-close {
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--thread-secondary);
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+  flex: none;
+}
+
+.reader-share-close:hover,
+.reader-share-close:active {
+  background: var(--soft);
+  color: var(--thread-ink);
+}
+
+.reader-share-desc {
+  margin: 0 0 12px;
+  font-size: 14px;
+  line-height: 1.55;
+  color: var(--thread-secondary);
+}
+
+.reader-share-error {
+  margin: 0 0 12px;
+  font-size: 14px;
+  color: #b23034;
+}
+
+.reader-share-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 8px;
+}
+
+.reader-share-primary {
+  border: 0;
+  border-radius: 999px;
+  padding: 10px 18px;
+  font-size: 15px;
+  font-weight: 600;
+  color: #fff;
+  background: var(--thread-ink);
+  cursor: pointer;
+}
+
+.reader-share-primary:disabled {
+  opacity: 0.55;
+  cursor: default;
 }
 
 .delivery-pill {
@@ -1577,6 +1704,26 @@ input:focus, textarea:focus {
     backdrop-filter: none;
     -webkit-backdrop-filter: none;
     background: rgba(255, 255, 255, 0.96);
+  }
+
+  .reader-shade {
+    align-items: flex-end;
+    padding: 0;
+    background: rgba(17, 20, 24, 0.36);
+  }
+
+  .reader-sheet {
+    width: 100%;
+    max-height: min(94dvh, 960px);
+    height: auto;
+    flex: 1;
+    border-radius: 20px 20px 0 0;
+    box-shadow: 0 -4px 32px rgba(17, 20, 24, 0.12);
+    overflow: hidden;
+  }
+
+  .reader-toolbar {
+    padding-top: calc(10px + env(safe-area-inset-top, 0px));
   }
 }
 

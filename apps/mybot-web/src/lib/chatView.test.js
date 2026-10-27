@@ -172,12 +172,27 @@ test('long expert reports render as a page card that opens the in-app reader', (
   assert.match(chat, /研报/);
   assert.match(chat, /role="dialog"/);
   assert.match(chat, /aria-label="关闭阅读"/);
+  assert.match(chat, /aria-label="分享"/);
+  assert.match(chat, /ReaderShareDialog/);
+  assert.match(chat, /reader-doc-title/);
   assert.match(thread, /allowsPageCard/);
   assert.match(thread, /execution/);
   assert.match(css, /\.page-card\s*\{/s);
   assert.match(css, /\.page-card-toc/);
   assert.match(css, /\.reader-shade/);
   assert.match(css, /\.reader-sheet/);
+  assert.match(css, /\.reader-toolbar/);
+  assert.match(css, /\.reader-chip-btn/);
+  assert.match(
+    css,
+    /\.reader-body \.markdown-body h1,\s*\.reader-body \.markdown-body h2\s*\{[^}]*font-size:\s*20px/s,
+  );
+  assert.match(
+    css,
+    /\.reader-body \.markdown-body h1,\s*\.reader-body \.markdown-body h2\s*\{[^}]*font-weight:\s*600/s,
+  );
+  assert.match(css, /\.reader-share-overlay/);
+  assert.match(css, /\.share-dialog/);
   assert.doesNotMatch(css, /\.page-card\s*\{[^}]*position\s*:\s*(fixed|sticky)/);
 });
 
