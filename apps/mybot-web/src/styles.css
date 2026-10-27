@@ -2128,17 +2128,21 @@ input:focus, textarea:focus {
   .manage-wide {
     width: min(960px, 100%);
     margin: 0 auto;
-    padding: 8px 16px 24px;
-    min-height: min(88vh, 920px);
+    padding: 8px 16px 16px;
+    flex: 1 1 auto;
+    min-height: 0;
     display: flex;
     flex-direction: column;
   }
 
+  /* Selected thread fills the manage column. PeerThread is absolute, so it
+     only grows as tall as this host. */
   .expert-layout.has-thread {
-    flex: 1;
+    flex: 1 1 auto;
     min-height: 0;
     display: grid;
     grid-template-columns: minmax(0, 320px) minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
     gap: 0;
     border-radius: 20px;
     overflow: hidden;
@@ -2148,13 +2152,14 @@ input:focus, textarea:focus {
 
   .expert-layout.has-thread .expert-list-pane {
     border-right: 1px solid var(--line);
-    max-height: min(80vh, 840px);
+    min-height: 0;
     overflow-y: auto;
   }
 
   .expert-layout.has-thread .expert-thread-pane {
     position: relative;
-    min-height: min(80vh, 840px);
+    min-height: 0;
+    height: 100%;
   }
 }
 
@@ -2629,8 +2634,18 @@ input:focus, textarea:focus {
     padding-bottom: 32px;
   }
 
+  /* Thread replaces the list and fills the column. Header back returns to the list. */
+  .manage-main:has(.expert-layout.has-thread) > .manage-card {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+  }
+
   .expert-layout.has-thread .expert-thread-pane {
-    min-height: min(72vh, 640px);
+    flex: 1 1 auto;
+    min-height: 0;
   }
 }
 
