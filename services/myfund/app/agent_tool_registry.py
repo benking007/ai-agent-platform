@@ -56,6 +56,18 @@ FIN_DATA_QUERY_CONDITIONS_NOTE = (
     "/api/v1/composite/industry-valuation 必须且只能提供 ind / keyword 之一。"
 )
 
+# 这些直连工具打到有参数契约的端点。openai_tools() 把同一份契约贴进模型看到的说明。
+_TOOL_CONTRACT_PATHS: dict[str, tuple[str, ...]] = {
+    "macro_pmi": ("/api/v1/findata/macro/pmi",),
+    "rate_shibor": ("/api/v1/findata/rate/shibor",),
+    "rate_lpr": ("/api/v1/findata/rate/lpr",),
+    "rate_yc_cb": ("/api/v1/findata/rate/yc-cb",),
+    "stock_daily_basic": ("/api/v1/findata/stock/daily-basic",),
+    "flow_trade": ("/api/v1/findata/flow/top-list",),
+    "hk_ggt": ("/api/v1/findata/hk/ggt/top10",),
+}
+
+
 # Capability metadata is part of the registration contract.  Unlisted tools
 # are read-only by default; every state-changing or credentialed surface must
 # opt in here or in its dynamic MCP registration call.
@@ -133,6 +145,38 @@ def _runtime_catalog_tool_contract(spec: ToolSpec) -> tuple[str, dict]:
     return description, schema
 
 
+def _attach_model_param_contract(
+    name: str, description: str, parameters: dict
+) -> tuple[str, dict]:
+    """把 fin_data_param_contract 贴到模型收到的 description 和 params schema。"""
+    from .fin_data_param_contract import (
+        contracted_endpoint_paths,
+        model_visible_param_contract,
+    )
+
+    if name == "fin_data_query":
+        paths: tuple[str, ...] = contracted_endpoint_paths()
+    else:
+        paths = _TOOL_CONTRACT_PATHS.get(name) or ()
+    if not paths:
+        return description, parameters
+    text = model_visible_param_contract(paths)
+    if not text:
+        return description, parameters
+    if text not in description:
+        description = f"{description} {text}"
+    props = parameters.get("properties") if isinstance(parameters, dict) else None
+    if isinstance(props, dict):
+        for key in ("params", "fields"):
+            prop = props.get(key)
+            if not isinstance(prop, dict):
+                continue
+            current = str(prop.get("description") or "")
+            if text not in current:
+                prop["description"] = f"{current} {text}".strip()
+    return description, parameters
+
+
 def _schedule_dynamic_mcp_tools() -> None:
     from .agent_tools_ifund_mcp import _schedule_ifund_mcp
     from .agent_tools_user_data_mcp import _schedule_user_data_mcp
@@ -156,6 +200,9 @@ def openai_tools() -> list[dict]:
     out = []
     for spec in list(TOOL_REGISTRY.values()):
         description, parameters = _runtime_catalog_tool_contract(spec)
+        description, parameters = _attach_model_param_contract(
+            spec.name, description, parameters
+        )
         out.append(
             {
                 "type": "function",

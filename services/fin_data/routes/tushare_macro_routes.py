@@ -23,6 +23,11 @@ from fastapi import APIRouter, Query
 
 from routes.param_desc import DESC_END_M, DESC_END_Q, DESC_LIMIT, DESC_START_M, DESC_START_Q
 import clients.tushare_client_pool as _pool
+from core.cn_pmi_fields import (
+    CN_PMI_FIELDS_DOC,
+    normalize_cn_pmi_fields,
+    with_legacy_pmi_keys,
+)
 from routes.tushare.routes_util import call as _wrap, df_to_records as _df_to_records, err as _err
 
 router = APIRouter(prefix="/api/v1/tushare/macro", tags=["tushare-macro"])
@@ -107,19 +112,26 @@ def macro_pmi(
     end_m: Optional[str] = Query(None, description=DESC_END_M),
     fields: Optional[str] = Query(
         None,
-        description="指定字段 e.g. 'month,pmi010000,pmi010400'",
+        description=CN_PMI_FIELDS_DOC,
     ),
     limit: int = Query(500, ge=1, le=5000, description=DESC_LIMIT),
 ):
-    """采购经理指数（cn_pmi，月度）。"""
+    """采购经理指数（cn_pmi，月度）。
+
+    默认列是入库名 MONTH,PMI020101,PMI020301,PMI020202。
+    旧文档名 pmi010000 / pmi010400 会改写成对应列再请求上游。
+    """
     if not _need_one(m, start_m, end_m):
         return _err("m / start_m / end_m 至少提供一个", status=400)
     try:
         df = _wrap(
             "cn_pmi",
-            m=m, start_m=start_m, end_m=end_m, fields=fields,
+            m=m,
+            start_m=start_m,
+            end_m=end_m,
+            fields=normalize_cn_pmi_fields(fields),
         )
     except _pool.TushareSkillUnavailable as e:
         return _err(str(e))
-    rows = _df_to_records(df)[:limit]
+    rows = with_legacy_pmi_keys(_df_to_records(df)[:limit])
     return {"count": len(rows), "items": rows}

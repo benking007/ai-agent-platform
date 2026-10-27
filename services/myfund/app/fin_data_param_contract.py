@@ -14,7 +14,7 @@ import threading
 import time
 import unicodedata
 from collections import Counter
-from collections.abc import Mapping, MutableMapping
+from collections.abc import Iterable, Mapping, MutableMapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -1137,3 +1137,115 @@ def param_contract_error(
         except Exception as exc2:  # noqa: BLE001 - 基础校验也失败才彻底放行
             _warn_compat_failure("precheck_basic", path, params, exc2)
             return None
+
+
+# 模型可见的契约摘要。与上面的预检同一套规则，避免只在服务端拦截。
+CN_PMI_CANONICAL_FIELDS = "MONTH,PMI020101,PMI020301,PMI020202"
+_VISIBLE_REQUIRED_FALLBACK = {
+    P_GET_PATH: ("name",),
+    WATCHLIST_CALENDAR_PATH: ("codes",),
+    TOP_LIST_PATH: ("trade_date",),
+}
+
+
+def contracted_endpoint_paths() -> tuple[str, ...]:
+    """预检真正会拦的端点。fin_data_query 把这份清单贴进模型看到的 schema。"""
+    paths: list[str] = []
+    for path in (
+        *PARAM_CONTRACT_ANY_OF_RULES,
+        *_PARAM_CONTRACT_ONE_OF_RULES,
+        P_GET_PATH,
+        WATCHLIST_CALENDAR_PATH,
+        TOP_LIST_PATH,
+        GOLD_FACTORS_PATH,
+        KLINE_TOP_PATH,
+        HK_STOCK_DOSSIER_PATH,
+    ):
+        if path not in paths:
+            paths.append(path)
+    return tuple(paths)
+
+
+def _visible_required_names(path: str) -> tuple[str, ...]:
+    declared = None
+    try:
+        declared = endpoint_key_parameters(path)
+    except (OSError, TypeError, ValueError):
+        declared = None
+    if declared:
+        names = tuple(
+            str(item.get("name"))
+            for item in declared
+            if isinstance(item, Mapping)
+            and item.get("required") is True
+            and item.get("name")
+        )
+        if names:
+            return names
+    fallback = lookup_branded(_VISIBLE_REQUIRED_FALLBACK, path)
+    return tuple(fallback or ())
+
+
+def _visible_contract_body(path: str) -> str:
+    """单端点契约，措辞与 param_contract_error 的拦截原因对齐。"""
+    bits: list[str] = []
+    rule = _business_rules_for(path)
+    any_of = [str(name) for name in (rule.get("any_of") or [])]
+    one_of = [str(name) for name in (rule.get("one_of") or [])]
+    if any_of:
+        bits.append(f"{' / '.join(any_of)} 至少提供一个")
+    if one_of:
+        bits.append(f"必须且只能提供 {' / '.join(one_of)} 之一")
+    covered = set(any_of) | set(one_of)
+    for name in _visible_required_names(path):
+        if name not in covered:
+            bits.append(f"{name} 必填")
+    key = _norm_path(path)
+    if key.endswith("/macro/pmi") or any(
+        alias.endswith("/macro/pmi") for alias in branded_path_aliases(path)
+    ):
+        bits.append(
+            f"fields 默认 {CN_PMI_CANONICAL_FIELDS}"
+            "（pmi010000→PMI020101，pmi010400→PMI020301）"
+        )
+    if key == GOLD_FACTORS_PATH:
+        bits.append("factor 只能单值：" + "/".join(GOLD_FACTOR_VALUES))
+    if key == KLINE_TOP_PATH:
+        bits.append("date 必须 YYYY-MM-DD；with_volume 必须整数 0 或 1")
+    if key == HK_STOCK_DOSSIER_PATH:
+        bits.append("preset 仅 basic/minimal")
+    return "；".join(bits)
+
+
+def _compress_contract_paths(paths: list[str]) -> str:
+    prefix = "/api/v1/findata/rate/"
+    if len(paths) > 1 and all(
+        item.startswith(prefix) and "/" not in item[len(prefix):] for item in paths
+    ):
+        slugs = ",".join(item[len(prefix):] for item in paths)
+        return f"{prefix}{{{slugs}}}"
+    if len(paths) == 1:
+        return paths[0]
+    return " ".join(paths)
+
+
+def model_visible_param_contract(paths: Iterable[str]) -> str:
+    """给模型看的 fin_data_param_contract 摘要。空规则返回空串。"""
+    buckets: dict[str, list[str]] = {}
+    order: list[str] = []
+    for path in paths:
+        body = _visible_contract_body(str(path))
+        if not body:
+            continue
+        label = _norm_path(str(path))
+        if body not in buckets:
+            buckets[body] = []
+            order.append(body)
+        if label not in buckets[body]:
+            buckets[body].append(label)
+    if not order:
+        return ""
+    parts = [
+        f"{_compress_contract_paths(buckets[body])}：{body}" for body in order
+    ]
+    return "fin_data_param_contract " + " | ".join(parts)

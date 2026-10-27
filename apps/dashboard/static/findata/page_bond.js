@@ -1620,12 +1620,13 @@
       var lpr = _overview && _overview.items && _overview.items.lpr;
       var cn10y = pickCn10y();
       body.innerHTML = '';
+      var pmiNum = pmi ? pickMacroNum(pmi, ['PMI020101', 'pmi020101', 'PMI010000', 'pmi010000']) : null;
       body.appendChild(twoCol([
         macroCell('CPI', cpi ? dash(cpi.value, 1) + '%' : '—', cpi ? (cpi.dateLabel + ' 同比（' + macroSrcTag(cpi.note) + '）') : '问财未返回'),
         macroCell('PPI', ppi ? dash(ppi.value, 1) + '%' : '—', ppi ? (ppi.dateLabel + ' 同比（' + macroSrcTag(ppi.note) + '）') : '问财未返回'),
         macroCell('社融增量', sf && sf.inc_month != null ? dash(sf.inc_month, 0) + ' 亿' : '—', sf ? ('月份 ' + (sf.month || '—')) : ''),
         macroCell('M2', m2 && m2.m2 != null ? dash(m2.m2, 0) : '—', m2 && m2.m2_mom != null ? ('环比 ' + chgText(m2.m2_mom, 2, '%')) : ''),
-        macroCell('PMI', pmi && (pmi.PMI010000 != null || pmi.pmi010000 != null) ? dash(pmi.PMI010000 != null ? pmi.PMI010000 : pmi.pmi010000, 1) : '—', pmi ? ('月份 ' + (pmi.MONTH || pmi.month || '—')) : ''),
+        macroCell('PMI', pmiNum != null ? dash(pmiNum, 1) : '—', pmi ? ('月份 ' + (pmi.MONTH || pmi.month || '—')) : ''),
         macroCell('LPR 1Y/5Y', lpr ? (dash(lpr['1y'], 2) + ' / ' + dash(lpr['5y'], 2)) : '—', lpr ? ('日期 ' + fmtDate(lpr.date)) : ''),
         macroCell('GDP', gdp && gdp.gdp != null ? dash(gdp.gdp, 0) : '—', gdp ? ((gdp.quarter || '') + ' 同比 ' + dash(gdp.gdp_yoy, 1) + '%') : '季度'),
         extMacroCell(ext, 'iavg', '工业增加值', 1),
@@ -1737,7 +1738,7 @@
   }
 
   function buildCalendarRows(pack) {
-    var pmiVal = pack.pmi ? pickMacroNum(pack.pmi, ['PMI010000', 'pmi010000']) : null;
+    var pmiVal = pack.pmi ? pickMacroNum(pack.pmi, ['PMI020101', 'pmi020101', 'PMI010000', 'pmi010000']) : null;
     var rows = [
       { kind: 'cpi', label: 'CPI', dateRaw: pack.cpi && pack.cpi.dateLabel, val: pickMacroNum(pack.cpi, ['value']) },
       { kind: 'ppi', label: 'PPI', dateRaw: pack.ppi && pack.ppi.dateLabel, val: pickMacroNum(pack.ppi, ['value']) },

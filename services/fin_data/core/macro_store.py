@@ -20,6 +20,11 @@ from typing import Any, Iterable
 import httpx
 
 import core.db_config  # noqa: F401 — 确保 .env 已注入（含 FRED_API_KEY）
+from core.cn_pmi_fields import (
+    CN_PMI_MANUFACTURING,
+    CN_PMI_NEW_ORDERS,
+    CN_PMI_PRODUCTION,
+)
 
 log = logging.getLogger("fin-data.macro-store")
 
@@ -586,11 +591,11 @@ def _ingest_cn_from_tushare() -> list[dict[str, Any]]:
 
 
 # tushare cn_pmi：区间必须带 start_m/end_m；单月 YYYYMM01=YYYYMM01 常 0 行，回退 YYYYMM。
-# 官方制造业 PMI 存 PMI020101（不是 PMI010000）。
+# 官方制造业 PMI 存 PMI020101（不是 PMI010000）。列名与 core.cn_pmi_fields 同一份。
 CN_PMI_FIELDS: list[tuple[str, tuple[str, ...]]] = [
-    ("pmi", ("PMI020101", "pmi020101")),
-    ("pmi_production", ("PMI020301", "pmi020301")),
-    ("pmi_new_orders", ("PMI020202", "pmi020202")),
+    ("pmi", (CN_PMI_MANUFACTURING, CN_PMI_MANUFACTURING.lower())),
+    ("pmi_production", (CN_PMI_PRODUCTION, CN_PMI_PRODUCTION.lower())),
+    ("pmi_new_orders", (CN_PMI_NEW_ORDERS, CN_PMI_NEW_ORDERS.lower())),
 ]
 
 
