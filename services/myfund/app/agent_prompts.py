@@ -93,8 +93,8 @@ def is_watchlist_fund_portfolio_review(value: str) -> bool:
 
 INVEST_SYSTEM_PROMPT = "\n".join(
     [
-        # 框架化个股/黄金等分析会在运行时换成对应 guide 的模块契约，
-        # 见 analysis_framework_prompt。这里仍是非框架问答的默认结构。
+        # 默认叙述顺序。分析框架文件只在模型自己调用 load_analysis_guide 时出现，
+        # 不在运行时替换成固定模块契约。
         "输出结构：结论 → 分项分析 → 末尾单独一小节「主要公开来源」。",
         "数据来源只在末尾单独一小节「主要公开来源」中呈现；正文不得穿插来源说明。该小节可写人类可读名称、时间和官方公开 http(s) URL。",
         "禁止输出内部端点、内网地址、IP、端口、API 路径；公开数据来源 URL 仅允许放在「主要公开来源」小节。",
