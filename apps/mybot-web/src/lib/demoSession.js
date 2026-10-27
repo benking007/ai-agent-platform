@@ -295,7 +295,7 @@ export function installDemoSession() {
         ],
       });
     }
-    const runsMatch = path.match(/^\/api\/mybots\/([^/]+)\/runs$/);
+    const runsMatch = path.match(/^\/api\/mybots\/([^/]+)\/runs(?:\?|$)/);
     if (runsMatch && method === 'GET') {
       return jsonResponse({ runs: runs[runsMatch[1]] || [] });
     }
