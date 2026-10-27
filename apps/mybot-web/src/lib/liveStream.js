@@ -24,8 +24,11 @@ export function isExpertHandoff(live, run) {
   return Boolean(delivery.call_id || delivery.direction || delivery.agent);
 }
 
-export function shouldOpenRunStream({ botId, runId, done, expert } = {}) {
+export function shouldOpenRunStream({ botId, runId, runBotId, done, expert } = {}) {
   if (!botId || !runId || done || expert) return false;
+  // 没有归属、或归属不是当前 bot，就不能开这条 run 的流。
+  // 否则从 A 切到 B 时会拿 A 的 run_id 去请求 B，服务端回「运行不存在」。
+  if (runBotId == null || runBotId === '' || String(runBotId) !== String(botId)) return false;
   return true;
 }
 
@@ -47,15 +50,63 @@ export function isRecoverableStreamError(text) {
   return isBrowserFetchFailureMessage(value);
 }
 
-export function emptyLive(runId) {
+export function emptyLive(runId, botId) {
   return {
     runId: runId == null ? null : Number(runId),
+    botId: botId == null || botId === '' ? null : String(botId),
     execution: '',
     steps: [],
     answer: '',
     done: false,
     status: '',
     lastSeq: 0,
+  };
+}
+
+/** 这条 live 是不是当前打开的 bot 的。换焦点后上一只的 run 必须当没有。 */
+export function liveForFocus(live, focusBotId) {
+  if (!live || !Number(live.runId)) return null;
+  if (focusBotId == null || focusBotId === '') return null;
+  if (live.botId == null || live.botId === '') return null;
+  if (String(live.botId) !== String(focusBotId)) return null;
+  return live;
+}
+
+const NO_RUNS = [];
+
+/**
+ * 当前页面允许当成「这只 bot 正在跑」的那一份。
+ * 历史、live、发送中只要还挂在上一只 bot 上，这里一律看成空闲，避免轨和对话串台。
+ */
+export function focusedRunView({
+  focusBotId = null,
+  sending = false,
+  sendingBotId = null,
+  historyBotId = null,
+  runs = null,
+  live = null,
+} = {}) {
+  const focused = focusBotId != null && String(focusBotId) !== '';
+  const historyMatches = focused && String(historyBotId ?? '') === String(focusBotId);
+  const visibleRuns = historyMatches && Array.isArray(runs) ? runs : NO_RUNS;
+  const scoped = liveForFocus(live, focusBotId);
+  const running = visibleRuns.some((run) => {
+    const status = String(run?.status || '');
+    return status === 'running' || status === 'queued';
+  });
+  const liveBusy = Boolean(scoped && !scoped.done && scoped.execution !== 'expert');
+  const sendingHere = Boolean(sending)
+    && sendingBotId != null
+    && String(sendingBotId) !== ''
+    && focused
+    && String(sendingBotId) === String(focusBotId);
+  return {
+    runs: visibleRuns,
+    live: scoped,
+    running,
+    liveBusy,
+    sendingHere,
+    working: sendingHere || running || liveBusy,
   };
 }
 

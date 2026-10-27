@@ -10,8 +10,10 @@ import {
   applyLiveOverlay,
   consumeSseBuffer,
   emptyLive,
+  focusedRunView,
   isExpertHandoff,
   isRecoverableStreamError,
+  liveForFocus,
   reduceStreamEvent,
   shouldOpenRunStream,
   streamFailureMessage,
@@ -209,9 +211,18 @@ test('expert handoff keeps 正在思考 and drops a raw Load failed', () => {
   assert.equal(isExpertHandoff(emptyLive(9), run), true);
   assert.equal(isExpertHandoff(null, { execution: 'local', delivery: run.delivery }), true);
   assert.equal(isExpertHandoff(emptyLive(9), { execution: 'local' }), false);
-  assert.equal(shouldOpenRunStream({ botId: '4', runId: 9, done: false, expert: true }), false);
-  assert.equal(shouldOpenRunStream({ botId: '4', runId: 9, done: false, expert: false }), true);
-  assert.equal(shouldOpenRunStream({ botId: '4', runId: 0, done: false, expert: false }), false);
+  assert.equal(shouldOpenRunStream({
+    botId: '4', runId: 9, runBotId: '4', done: false, expert: true,
+  }), false);
+  assert.equal(shouldOpenRunStream({
+    botId: '4', runId: 9, runBotId: '4', done: false, expert: false,
+  }), true);
+  assert.equal(shouldOpenRunStream({
+    botId: '4', runId: 0, runBotId: '4', done: false, expert: false,
+  }), false);
+  assert.equal(shouldOpenRunStream({
+    botId: '4', runId: 9, done: false, expert: false,
+  }), false);
 
   const safari = new TypeError('Load failed');
   assert.equal(streamFailureMessage(safari, { expert: true }), '');
@@ -260,4 +271,77 @@ test('a streaming schedule wake keeps the turn boundary on the live bubble', () 
   assert.equal(shown.at(-1).text, '到点啦');
   assert.equal(shown.at(-1).closesFollowUp, true);
   assert.equal(shown.some((item) => item.role === 'status'), false);
+});
+
+test('switching focus drops the other bot live and does not open its stream', () => {
+  const onA = emptyLive(42, 1);
+  assert.equal(onA.botId, '1');
+  assert.equal(liveForFocus(onA, 1), onA);
+  assert.equal(liveForFocus(onA, '1'), onA);
+  assert.equal(liveForFocus(onA, 2), null);
+  assert.equal(liveForFocus(emptyLive(42), 1), null);
+
+  const whileSending = focusedRunView({
+    focusBotId: '1',
+    sending: true,
+    sendingBotId: '1',
+    historyBotId: '1',
+    runs: [{ id: 42, status: 'running' }],
+    live: onA,
+  });
+  assert.equal(whileSending.working, true);
+  assert.equal(whileSending.live, onA);
+  assert.equal(shouldOpenRunStream({
+    botId: '1',
+    runId: whileSending.live.runId,
+    runBotId: whileSending.live.botId,
+    done: false,
+    expert: false,
+  }), true);
+
+  const switched = focusedRunView({
+    focusBotId: '2',
+    sending: true,
+    sendingBotId: '1',
+    historyBotId: '1',
+    runs: [{ id: 42, status: 'running', user_message: '只属于 A' }],
+    live: onA,
+  });
+  assert.equal(switched.live, null);
+  assert.equal(switched.runs.length, 0);
+  assert.equal(switched.running, false);
+  assert.equal(switched.sendingHere, false);
+  assert.equal(switched.working, false);
+  assert.equal(shouldOpenRunStream({
+    botId: '2',
+    runId: onA.runId,
+    runBotId: onA.botId,
+    done: false,
+    expert: false,
+  }), false);
+  const quiet = applyLiveOverlay(
+    [{ role: 'user', text: 'B 的历史' }],
+    switched.live,
+    switched.runs,
+  );
+  assert.equal(quiet.some((item) => item.role === 'status'), false);
+  assert.equal(quiet.at(-1).text, 'B 的历史');
+
+  const own = focusedRunView({
+    focusBotId: 2,
+    sending: false,
+    sendingBotId: null,
+    historyBotId: 2,
+    runs: [{ id: 9, status: 'running' }],
+    live: emptyLive(9, 2),
+  });
+  assert.equal(own.working, true);
+  assert.equal(own.running, true);
+  assert.equal(shouldOpenRunStream({
+    botId: '2',
+    runId: own.live.runId,
+    runBotId: own.live.botId,
+    done: false,
+    expert: false,
+  }), true);
 });
