@@ -154,6 +154,7 @@ class ExecuteLocalTurnTests(unittest.IsolatedAsyncioTestCase):
                 "stock_daily_basic",
                 "myfunds_quotes",
                 "watchlist_list",
+                "agim_now",
                 "create_bot_schedule",
             ],
         )
@@ -309,6 +310,25 @@ class ExecuteLocalTurnTests(unittest.IsolatedAsyncioTestCase):
         ):
             await execute_local_turn(decision, user_id=1, bot_id=1, text="你好")
         self.assertIn("gate denied", str(ctx.exception))
+
+    async def test_light_allowlist_exposes_agim_now(self):
+        """本地短答能读当前时钟；相对延迟由模型换算成绝对钟点或一次性 cron。"""
+        decision = classify_mybot_intent("现在几点")
+        self.assertEqual(decision.destination, "local")
+        light = AsyncMock(return_value=AgentResult(answer="现在是 10:51。"))
+        with patch("app.agent_runtime.run_agent", new=light):
+            await execute_local_turn(
+                decision, user_id=9, bot_id=1, text="现在几点"
+            )
+        self._assert_light_runtime(light, user_id=9)
+        allow = light.await_args.kwargs["tools_allowlist"]
+        self.assertIn("agim_now", allow)
+        self.assertIn("create_bot_schedule", allow)
+        extra = light.await_args.kwargs["system_extra"]
+        self.assertIn("agim_now", extra)
+        self.assertIn("没有时钟", extra)
+        self.assertIn("plan=once", extra)
+        self.assertIn("五段 cron", extra)
 
 
 if __name__ == "__main__":
