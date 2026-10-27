@@ -1624,15 +1624,15 @@ class TestBadcaseParamOverlays(unittest.IsolatedAsyncioTestCase):
             "ts_code / trade_date / start_date / end_date 至少提供一个",
             "必须且只能提供 ind / keyword 之一",
             "m / start_m / end_m 至少提供一个",
-            "MONTH,PMI020101,PMI020301,PMI020202",
-            "pmi010000→PMI020101",
+            "month,pmi020101,pmi020301,pmi020202",
+            "pmi010000→pmi020101",
             "date / start_date / end_date 至少提供一个",
             "symbols / codes 至少提供一个",
             "ts_code / factor_name 至少提供一个",
         ):
             self.assertIn(phrase, query, phrase)
         expected = {
-            "macro_pmi": "MONTH,PMI020101,PMI020301,PMI020202",
+            "macro_pmi": "month,pmi020101,pmi020301,pmi020202",
             "rate_shibor": "date / start_date / end_date 至少提供一个",
             "rate_lpr": "date / start_date / end_date 至少提供一个",
             "rate_yc_cb": "ts_code / trade_date / start_date / end_date 至少提供一个",

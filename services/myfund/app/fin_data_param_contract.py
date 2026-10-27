@@ -1140,7 +1140,8 @@ def param_contract_error(
 
 
 # 模型可见的契约摘要。与上面的预检同一套规则，避免只在服务端拦截。
-CN_PMI_CANONICAL_FIELDS = "MONTH,PMI020101,PMI020301,PMI020202"
+# 与 fin-data core.cn_pmi_fields.DEFAULT_CN_PMI_FIELDS 同一套小写上游列。
+CN_PMI_CANONICAL_FIELDS = "month,pmi020101,pmi020301,pmi020202"
 _VISIBLE_REQUIRED_FALLBACK = {
     P_GET_PATH: ("name",),
     WATCHLIST_CALENDAR_PATH: ("codes",),
@@ -1206,7 +1207,7 @@ def _visible_contract_body(path: str) -> str:
     ):
         bits.append(
             f"fields 默认 {CN_PMI_CANONICAL_FIELDS}"
-            "（pmi010000→PMI020101，pmi010400→PMI020301）"
+            "（pmi010000→pmi020101，pmi010400→pmi020301）"
         )
     if key == GOLD_FACTORS_PATH:
         bits.append("factor 只能单值：" + "/".join(GOLD_FACTOR_VALUES))

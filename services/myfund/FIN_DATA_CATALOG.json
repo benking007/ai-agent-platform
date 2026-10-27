@@ -2,7 +2,7 @@
   "schema_version": 3,
   "generated_at": "2026-09-07T00:00:00+08:00",
   "inventory_verified_at": "2026-09-07",
-  "inventory_hash": "0123428c1df2",
+  "inventory_hash": "622d595421f0",
   "render_policy": {
     "catalog_response_max_bytes": 2048,
     "data_index_search_max_items": 20
@@ -17189,7 +17189,7 @@
       "is_raw": false,
       "is_template": false,
       "name": "采购经理指数（PMI）",
-      "purpose": "采购经理指数（cn_pmi，月度）。 至少提供 m/start_m/end_m 之一（月份格式 YYYYMM）。 指定字段，默认 MONTH,PMI020101,PMI020301,PMI020202；旧名 pmi010000→PMI020101，pmi010400→PMI020301",
+      "purpose": "采购经理指数（cn_pmi，月度）。 至少提供 m/start_m/end_m 之一（月份格式 YYYYMM）。 指定字段，默认 month,pmi020101,pmi020301,pmi020202；旧名 pmi010000→pmi020101，pmi010400→pmi020301",
       "use_cases": [
         "宏观经济 / 国内宏观 / 景气度",
         "指数数据",
@@ -17222,7 +17222,7 @@
           "example": "202604"
         },
         {
-          "description": "指定字段，默认 MONTH,PMI020101,PMI020301,PMI020202；旧名 pmi010000→PMI020101，pmi010400→PMI020301",
+          "description": "指定字段，默认 month,pmi020101,pmi020301,pmi020202；旧名 pmi010000→pmi020101，pmi010400→pmi020301",
           "in": "query",
           "name": "fields",
           "required": false,
