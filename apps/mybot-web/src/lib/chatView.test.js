@@ -192,6 +192,8 @@ test('long expert reports render as a page card that opens the in-app reader', (
     css,
     /\.reader-body \.markdown-body h1,\s*\.reader-body \.markdown-body h2\s*\{[^}]*font-weight:\s*600/s,
   );
+  assert.match(css, /\.reader-body\s*\{[^}]*overflow-x:\s*hidden/s);
+  assert.match(css, /\.reader-sheet\s*\{[^}]*overflow:\s*hidden/s);
   const shareCss = readFileSync(new URL('../styles/share-dialog.css', import.meta.url), 'utf8');
   assert.match(shareCss, /\.modal-overlay/);
   assert.match(shareCss, /\.share-dialog/);
