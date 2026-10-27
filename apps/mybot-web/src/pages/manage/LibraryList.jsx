@@ -1,19 +1,27 @@
 import { useEffect, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { mybotsApi, setToken } from '../../api.js';
-import { BotMarkdown } from '../../lib/markdown.jsx';
-import { groupLibraryByDay } from '../../lib/libraryDays.js';
+import { groupLibraryByDay, libraryHoverTime } from '../../lib/libraryDays.js';
+import {
+  libraryOpenMode,
+  libraryRowTitle,
+  libraryRowType,
+} from '../../lib/libraryPresentation.js';
+import LibraryGlyph from './LibraryGlyph.jsx';
+import LibraryHoverCard from './LibraryHoverCard.jsx';
+import LibraryViewer from './LibraryViewers.jsx';
 import ManageScaffold from './ManageScaffold.jsx';
 
-const KIND_LABELS = {
-  image: '图片',
-  file: '文件',
-  doc: '文档',
-  link: '链接',
-};
-
-function kindLabel(kind) {
-  return KIND_LABELS[String(kind || '')] || '资料';
+function placeHoverCard(target, type) {
+  const rect = target.getBoundingClientRect();
+  const width = 280;
+  const height = type === 'image' ? 320 : 156;
+  let left = rect.left;
+  if (left + width > window.innerWidth - 12) left = window.innerWidth - width - 12;
+  if (left < 12) left = 12;
+  let top = rect.top - height - 8;
+  if (top < 8) top = Math.min(rect.bottom + 8, window.innerHeight - height - 8);
+  return { top, left };
 }
 
 export default function LibraryList() {
@@ -23,10 +31,10 @@ export default function LibraryList() {
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [selectedId, setSelectedId] = useState(null);
-  const [preview, setPreview] = useState(null);
-  const [previewError, setPreviewError] = useState('');
-  const [imageUrl, setImageUrl] = useState('');
+  const [thumbs, setThumbs] = useState({});
+  const [thumbFailed, setThumbFailed] = useState({});
+  const [hover, setHover] = useState(null);
+  const [viewer, setViewer] = useState(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [wide, setWide] = useState(() => (
     typeof window !== 'undefined' ? window.matchMedia('(min-width: 880px)').matches : false
@@ -56,6 +64,8 @@ export default function LibraryList() {
     if (!botId) return undefined;
     let cancelled = false;
     setLoading(true);
+    setViewer(null);
+    setHover(null);
     mybotsApi.library(botId)
       .then((data) => {
         if (cancelled) return;
@@ -74,138 +84,205 @@ export default function LibraryList() {
   }, [botId]);
 
   useEffect(() => {
-    if (!botId || selectedId == null) {
-      setPreview(null);
-      setPreviewError('');
+    if (!botId) return undefined;
+    let cancelled = false;
+    const images = items.filter((item) => libraryRowType(item) === 'image');
+    if (!images.length) {
+      setThumbs({});
+      setThumbFailed({});
       return undefined;
     }
-    let cancelled = false;
-    setPreviewError('');
-    mybotsApi.libraryItem(botId, selectedId)
-      .then((data) => {
-        if (!cancelled) setPreview(data);
-      })
-      .catch((err) => {
-        if (!cancelled) {
-          setPreview(null);
-          setPreviewError(err.message || '预览失败');
-        }
+    Promise.all(images.map(async (item) => {
+      try {
+        const blob = await mybotsApi.libraryFile(botId, item.id);
+        const url = URL.createObjectURL(blob);
+        return { id: item.id, url, failed: false };
+      } catch {
+        return { id: item.id, url: '', failed: true };
+      }
+    })).then((rows) => {
+      if (cancelled) {
+        rows.forEach((row) => {
+          if (row.url) URL.revokeObjectURL(row.url);
+        });
+        return;
+      }
+      const next = {};
+      const failed = {};
+      rows.forEach((row) => {
+        if (row.url) next[row.id] = row.url;
+        if (row.failed) failed[row.id] = true;
       });
+      setThumbs(next);
+      setThumbFailed(failed);
+    });
     return () => {
       cancelled = true;
+      setThumbs((current) => {
+        Object.values(current).forEach((url) => URL.revokeObjectURL(url));
+        return {};
+      });
     };
-  }, [botId, selectedId]);
+  }, [botId, items]);
 
   useEffect(() => {
-    if (!botId || !preview || preview.preview?.type !== 'image') {
-      setImageUrl('');
-      return undefined;
-    }
+    if (!viewer || viewer.mode === 'web') return undefined;
     let cancelled = false;
     let url = '';
-    mybotsApi.libraryFile(botId, preview.id)
-      .then((blob) => {
-        if (cancelled) return;
-        url = URL.createObjectURL(blob);
-        setImageUrl(url);
-      })
-      .catch((err) => {
-        if (!cancelled) setPreviewError(err.message || '图片加载失败');
-      });
+    const { mode, item } = viewer;
+    const apply = (patch) => {
+      if (cancelled) return;
+      setViewer((current) => (
+        current && current.item.id === item.id && current.mode === mode
+          ? { ...current, ...patch }
+          : current
+      ));
+    };
+    if (mode === 'markdown' || mode === 'text') {
+      mybotsApi.libraryItem(botId, item.id)
+        .then((data) => {
+          const preview = data?.preview || {};
+          apply({
+            loading: false,
+            text: preview.type === 'missing' ? '' : (preview.text || ''),
+            error: preview.type === 'missing' ? (preview.text || '文件不在了') : '',
+          });
+        })
+        .catch((err) => apply({ loading: false, error: err.message || '预览失败', text: '' }));
+    } else {
+      mybotsApi.libraryFile(botId, item.id)
+        .then((blob) => {
+          if (cancelled) return;
+          const typed = mode === 'pdf'
+            ? new Blob([blob], { type: 'application/pdf' })
+            : blob;
+          url = URL.createObjectURL(typed);
+          apply({ loading: false, blobUrl: url, blob: typed, error: '' });
+        })
+        .catch((err) => apply({ loading: false, error: err.message || '文件加载失败' }));
+    }
     return () => {
       cancelled = true;
       if (url) URL.revokeObjectURL(url);
     };
-  }, [botId, preview]);
+  }, [botId, viewer?.mode, viewer?.item?.id]);
+
+  useEffect(() => {
+    if (!viewer) return undefined;
+    const onKey = (event) => {
+      if (event.key === 'Escape') setViewer(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [viewer]);
 
   function logout() {
     setToken('');
     navigate('/login', { replace: true });
   }
 
+  function openItem(item) {
+    const type = libraryRowType(item);
+    const mode = libraryOpenMode(type);
+    setHover(null);
+    setViewer({
+      mode,
+      rowType: type,
+      item,
+      title: libraryRowTitle(item),
+      blobUrl: '',
+      blob: null,
+      text: '',
+      error: '',
+      loading: mode !== 'web',
+    });
+  }
+
   const groups = groupLibraryByDay(items);
-  const showPreview = selectedId != null;
-  const mobilePreview = showPreview && !wide;
 
   return (
     <ManageScaffold
       botId={botId}
       bots={bots}
       title="资料库"
-      backTo={mobilePreview ? undefined : `/${botId}/manage`}
-      onBack={mobilePreview ? () => setSelectedId(null) : undefined}
-      narrow={!showPreview || !wide}
+      backTo={`/${botId}/manage`}
+      narrow
       drawerOpen={drawerOpen}
       onDrawerOpen={() => setDrawerOpen(true)}
       onDrawerClose={() => setDrawerOpen(false)}
       onLogout={logout}
     >
-      <div className={`expert-layout library-layout${showPreview ? ' has-thread' : ''}`}>
-        {mobilePreview ? null : (
-          <div className="expert-list-pane">
-            {loading ? <p className="manage-muted">加载中…</p> : null}
-            {error ? <p className="error">{error}</p> : null}
-            {!loading && !error && items.length === 0 ? (
-              <div className="manage-placeholder">
-                <p>还没有资料</p>
-                <p className="manage-muted">在对话里上传图片或文件，会出现在这里。</p>
-              </div>
-            ) : null}
-            {groups.map((group) => (
-              <section key={group.label} className="library-group">
-                <h2 className="library-day">{group.label}</h2>
-                <ul className="expert-list">
-                  {group.items.map((item) => (
-                    <li key={item.id}>
+      <div className="expert-layout library-layout">
+        <div className="expert-list-pane">
+          {loading ? <p className="manage-muted">加载中…</p> : null}
+          {error ? <p className="error">{error}</p> : null}
+          {!loading && !error && items.length === 0 ? (
+            <div className="manage-placeholder">
+              <p>还没有资料</p>
+              <p className="manage-muted">在对话里上传文件，或发送链接，会出现在这里。</p>
+            </div>
+          ) : null}
+          {groups.map((group) => (
+            <section key={group.label} className="library-group">
+              <h2 className="library-day">{group.label}</h2>
+              <ul className="expert-list">
+                {group.items.map((item) => {
+                  const type = libraryRowType(item);
+                  const title = libraryRowTitle(item);
+                  return (
+                    <li
+                      key={item.id}
+                      className="library-row-wrap"
+                      onMouseEnter={(event) => {
+                        if (!wide || viewer) return;
+                        setHover({
+                          item,
+                          type,
+                          title,
+                          ...placeHoverCard(event.currentTarget, type),
+                        });
+                      }}
+                      onMouseLeave={() => {
+                        setHover((current) => (current?.item?.id === item.id ? null : current));
+                      }}
+                    >
                       <button
                         type="button"
-                        className={`expert-list-item${item.id === selectedId ? ' active' : ''}`}
-                        onClick={() => setSelectedId(item.id)}
+                        className="expert-list-item"
+                        onClick={() => openItem(item)}
                       >
+                        <LibraryGlyph type={type} thumbUrl={thumbs[item.id]} title={title} />
                         <span className="expert-list-copy">
-                          <span className="expert-list-title">{item.title || '未命名'}</span>
-                          <span className="expert-list-status">{kindLabel(item.kind)}</span>
+                          <span
+                            className={`expert-list-title${type === 'link' ? ' library-link-title' : ''}`}
+                            title={type === 'link' ? (item.url || title) : title}
+                          >
+                            {title}
+                          </span>
                         </span>
                         <span className="manage-row-chevron" aria-hidden="true">›</span>
                       </button>
                     </li>
-                  ))}
-                </ul>
-              </section>
-            ))}
-          </div>
-        )}
-        {showPreview ? (
-          <div className="expert-thread-pane library-preview">
-            {previewError ? <p className="error">{previewError}</p> : null}
-            {!preview && !previewError ? <p className="manage-muted">加载预览…</p> : null}
-            {preview ? (
-              <>
-                <h2 className="library-preview-title">{preview.title || '未命名'}</h2>
-                <p className="library-preview-meta">{kindLabel(preview.kind)}</p>
-                {preview.preview?.type === 'image' && imageUrl ? (
-                  <img src={imageUrl} alt={preview.title || '图片'} />
-                ) : null}
-                {preview.preview?.type === 'text' ? (
-                  <div className="library-preview-text">
-                    <BotMarkdown text={preview.preview.text || ''} />
-                  </div>
-                ) : null}
-                {preview.preview?.type === 'link' ? (
-                  <p>
-                    <a href={preview.url || preview.preview.url} target="_blank" rel="noreferrer">
-                      {preview.url || preview.preview.url}
-                    </a>
-                  </p>
-                ) : null}
-                {preview.preview?.type === 'binary' || preview.preview?.type === 'missing' ? (
-                  <p className="manage-muted">{preview.preview.text || preview.title}</p>
-                ) : null}
-              </>
-            ) : null}
-          </div>
-        ) : null}
+                  );
+                })}
+              </ul>
+            </section>
+          ))}
+        </div>
       </div>
+      {wide && hover && !viewer ? (
+        <LibraryHoverCard
+          item={hover.item}
+          type={hover.type}
+          title={hover.title}
+          thumbUrl={thumbs[hover.item.id]}
+          thumbFailed={Boolean(thumbFailed[hover.item.id])}
+          timeText={libraryHoverTime(hover.item.created_at)}
+          top={hover.top}
+          left={hover.left}
+        />
+      ) : null}
+      <LibraryViewer viewer={viewer} onClose={() => setViewer(null)} />
     </ManageScaffold>
   );
 }

@@ -18,6 +18,7 @@ from app.agent_tools import _h_create_bot_schedule
 from app.automation_runner import collect_due_tasks
 from app.db import get_conn, init_db
 from app.main import app
+from app.mybot_library import _ref_for_url
 from app.mybot_schedule_nl import ScheduleParseError, parse_schedule_nl
 from app.mybot_wake import finalize_schedule_wake, prepare_wake
 from app.scheduler import dispatch_due_task
@@ -30,6 +31,7 @@ _PNG = (
     b"\x00\x00\x00\nIDATx\x9cc\x00\x01\x00\x00\x05\x00\x01\r\n-\xb4"
     b"\x00\x00\x00\x00IEND\xaeB`\x82"
 )
+_PDF = b"%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n"
 
 
 def _register(client: TestClient, username: str) -> tuple[dict, int]:
@@ -289,10 +291,20 @@ class MybotP2ApiTests(unittest.TestCase):
             )
         listing = self.client.get(f"/api/mybots/{bot_id}/library", headers=self.alice)
         self.assertEqual(listing.status_code, 200, listing.text)
-        kinds = {item["kind"] for item in listing.json()["items"]}
+        items = listing.json()["items"]
+        kinds = {item["kind"] for item in items}
         self.assertIn("file", kinds)
         self.assertIn("image", kinds)
         self.assertIn("link", kinds)
+        link = next(item for item in items if item["kind"] == "link")
+        self.assertEqual(link["url"], "https://example.com/report")
+        self.assertEqual(link["title"], "example.com")
+        self.assertFalse(link["title"].startswith("http"))
+        note = next(item for item in items if item["title"] == "note.md")
+        self.assertEqual(note["ext"], "md")
+        image_item = next(item for item in items if item["kind"] == "image")
+        self.assertEqual(image_item["ext"], "png")
+        self.assertTrue(link["author"])
         preview = self.client.get(
             f"/api/mybots/{bot_id}/library/{item_id}",
             headers=self.alice,
@@ -314,6 +326,122 @@ class MybotP2ApiTests(unittest.TestCase):
             files={"file": ("note.md", b"x", "text/markdown")},
         )
         self.assertEqual(blocked.status_code, 409, blocked.text)
+
+    def test_library_skips_reply_links_and_artifacts(self):
+        bot_id = self._bot(self.alice, "只收用户")
+        user_url = "https://user.example/a"
+        titled_url = "https://news.example/q3"
+        reply_url = "https://bot.example/only"
+        with get_conn() as conn:
+            conn.execute(
+                "INSERT INTO mybot_run (user_id, bot_id, status, user_message, answer) "
+                "VALUES (?, ?, 'succeeded', ?, ?)",
+                (
+                    self.alice_id,
+                    bot_id,
+                    f"用户发的 {user_url} 和 [三季报]({titled_url})",
+                    f"助手附上 {reply_url} 以及 {user_url}",
+                ),
+            )
+            conn.execute(
+                "INSERT INTO library_item ("
+                "user_id, bot_id, kind, title, summary, url, storage_key, mime, "
+                "size_bytes, source, source_ref, created_at"
+                ") VALUES (?, ?, 'link', ?, ?, ?, '', '', 0, 'message', ?, ?)",
+                (
+                    self.alice_id,
+                    bot_id,
+                    user_url,
+                    user_url,
+                    user_url,
+                    _ref_for_url(user_url),
+                    "2026-10-01 00:00:00",
+                ),
+            )
+            conn.execute(
+                "INSERT INTO library_item ("
+                "user_id, bot_id, kind, title, summary, url, storage_key, mime, "
+                "size_bytes, source, source_ref, created_at"
+                ") VALUES (?, ?, 'link', ?, ?, ?, '', '', 0, 'message', 'replyonly', ?)",
+                (
+                    self.alice_id,
+                    bot_id,
+                    reply_url,
+                    reply_url,
+                    reply_url,
+                    "2026-10-01 00:00:00",
+                ),
+            )
+            task = conn.execute(
+                "INSERT INTO automation_task "
+                "(user_id, bot_id, name, description, task_type, schedule_type, "
+                "schedule_value, symbols, proposal, clarification) "
+                "VALUES (?, ?, '产物', '', 'custom', 'daily', '09:00', '[]', '{}', '[]')",
+                (self.alice_id, bot_id),
+            )
+            conn.execute(
+                "INSERT INTO automation_run "
+                "(task_id, user_id, status, output_path, output_name, started_at) "
+                "VALUES (?, ?, 'success', ?, ?, ?)",
+                (
+                    int(task.lastrowid),
+                    self.alice_id,
+                    "analyses/out.md",
+                    "out.md",
+                    "2026-10-02 00:00:00",
+                ),
+            )
+            artifact = conn.execute(
+                "INSERT INTO library_item ("
+                "user_id, bot_id, kind, title, summary, url, storage_key, mime, "
+                "size_bytes, source, source_ref, created_at"
+                ") VALUES (?, ?, 'doc', 'out.md', '', '', 'analyses/out.md', "
+                "'text/markdown', 0, 'artifact', 'ar:seed', ?)",
+                (self.alice_id, bot_id, "2026-10-02 00:00:00"),
+            )
+            artifact_id = int(artifact.lastrowid)
+        listing = self.client.get(f"/api/mybots/{bot_id}/library", headers=self.alice)
+        self.assertEqual(listing.status_code, 200, listing.text)
+        items = listing.json()["items"]
+        by_url = {item["url"]: item for item in items}
+        self.assertIn(user_url, by_url)
+        self.assertIn(titled_url, by_url)
+        self.assertNotIn(reply_url, by_url)
+        self.assertEqual(by_url[user_url]["title"], "user.example")
+        self.assertEqual(by_url[titled_url]["title"], "三季报")
+        self.assertTrue(all(item["source"] != "artifact" for item in items))
+        self.assertTrue(all(not str(item["title"]).startswith("http") for item in items))
+        hidden = self.client.get(
+            f"/api/mybots/{bot_id}/library/{artifact_id}",
+            headers=self.alice,
+        )
+        self.assertEqual(hidden.status_code, 404, hidden.text)
+        pdf = self.client.post(
+            f"/api/mybots/{bot_id}/upload",
+            headers=self.alice,
+            files={"file": ("brief.pdf", _PDF, "application/pdf")},
+        )
+        self.assertEqual(pdf.status_code, 200, pdf.text)
+        self.assertEqual(pdf.json()["ext"], "pdf")
+        pdf_preview = self.client.get(
+            f"/api/mybots/{bot_id}/library/{pdf.json()['id']}",
+            headers=self.alice,
+        )
+        self.assertEqual(pdf_preview.status_code, 200, pdf_preview.text)
+        self.assertEqual(pdf_preview.json()["preview"]["type"], "pdf")
+        doc = self.client.post(
+            f"/api/mybots/{bot_id}/upload",
+            headers=self.alice,
+            files={"file": ("memo.docx", b"PK\x03\x04memo", "application/octet-stream")},
+        )
+        self.assertEqual(doc.status_code, 200, doc.text)
+        self.assertEqual(doc.json()["ext"], "docx")
+        office = self.client.get(
+            f"/api/mybots/{bot_id}/library/{doc.json()['id']}",
+            headers=self.alice,
+        )
+        self.assertEqual(office.status_code, 200, office.text)
+        self.assertEqual(office.json()["preview"]["type"], "office")
 
 
 class CreateBotScheduleToolTests(unittest.IsolatedAsyncioTestCase):
