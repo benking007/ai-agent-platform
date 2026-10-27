@@ -34,6 +34,13 @@ test('manage routes and chat entry point', () => {
   assert.match(css, /\.manage-card/);
   assert.match(css, /\.expert-layout\.has-thread/);
   assert.match(css, /grid-template-columns:\s*minmax\(0,\s*320px\)/);
+  assert.match(css, /grid-template-rows:\s*minmax\(0,\s*1fr\)/);
+  assert.match(css, /\.manage-wide\s*\{[^}]*flex:\s*1\s+1\s+auto/s);
+  assert.match(css, /\.expert-layout\.has-thread \.expert-thread-pane\s*\{[^}]*min-height:\s*0/s);
+  assert.equal(css.includes('min(80vh, 840px)'), false);
+  assert.equal(css.includes('min(72vh, 640px)'), false);
+  assert.match(expert, /narrowViewport/);
+  assert.match(expert, /expert-thread-back/);
   assert.match(schedules, /formatScheduleLabel/);
   assert.match(schedules, /myfundAutomationsUrl/);
   assert.match(schedules, /target="_blank"/);
