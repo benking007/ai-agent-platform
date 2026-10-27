@@ -3,6 +3,11 @@ import { useNavigate, useParams } from 'react-router-dom';
 import { automationsApi, mybotsApi, setToken } from '../api.js';
 import { BotMarkdown } from '../lib/markdown.jsx';
 import {
+  headingIdByTitle,
+  scrollReaderToHeadingId,
+  stripInBodyTocSection,
+} from '../lib/markdownHeadings.js';
+import {
   applyLiveOverlay,
   emptyLive,
   isExpertHandoff,
@@ -184,8 +189,15 @@ function IconShareIos() {
 
 function Reader({ reader, shareSessionId, shareMessages, onClose }) {
   const [shareOpen, setShareOpen] = useState(false);
+  const readerBodyRef = useRef(null);
   const title = reader.title || '研报';
   const toc = Array.isArray(reader.toc) ? reader.toc : [];
+  const readerMarkdown = stripInBodyTocSection(reader.markdown || '');
+
+  const jumpToTocItem = (item) => {
+    const id = headingIdByTitle(readerMarkdown, item);
+    scrollReaderToHeadingId(readerBodyRef.current, id);
+  };
 
   return (
     <>
@@ -204,19 +216,27 @@ function Reader({ reader, shareSessionId, shareMessages, onClose }) {
               <IconShareIos />
             </button>
           </div>
-          <div className="reader-body">
+          <div className="reader-body" ref={readerBodyRef}>
             <h1 className="reader-doc-title">{title}</h1>
             {toc.length ? (
-              <div className="page-card-toc reader-toc">
+              <nav className="page-card-toc reader-toc" aria-label="本页目录">
                 <p className="page-card-toc-kicker">On this page</p>
                 <ul>
                   {toc.map((item) => (
-                    <li key={item}>{item}</li>
+                    <li key={item}>
+                      <button
+                        type="button"
+                        className="reader-toc-link"
+                        onClick={() => jumpToTocItem(item)}
+                      >
+                        {item}
+                      </button>
+                    </li>
                   ))}
                 </ul>
-              </div>
+              </nav>
             ) : null}
-            <BotMarkdown text={reader.markdown} />
+            <BotMarkdown text={readerMarkdown} withHeadingIds />
           </div>
         </div>
       </div>

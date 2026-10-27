@@ -47,5 +47,6 @@ test('chat and peer thread share the markdown renderer module', () => {
   assert.match(chat, /from '\.\.\/lib\/markdown\.jsx'/);
   assert.match(peer, /from '\.\.\/lib\/markdown\.jsx'/);
   assert.match(markdown, /remarkGfm/);
-  assert.match(markdown, /components={markdownComponents}/);
+  assert.match(markdown, /components={components}/);
+  assert.match(markdown, /withHeadingIds/);
 });
