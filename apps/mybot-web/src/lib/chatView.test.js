@@ -388,10 +388,14 @@ test('rail hover intro and create/edit icon picker stay in the product', () => {
   assert.match(face, /busy \? 'busy'/);
   assert.equal(face.includes('<i'), false);
   assert.match(chat, /const working = sending \|\| running/);
-  assert.match(chat, /busyId=\{working \? id : null\}/);
+  assert.match(chat, /localBusyId=\{working \? id : null\}/);
   assert.match(chat, /busy=\{working\}/);
-  assert.match(rail, /busyId = null/);
-  assert.match(rail, /busy=\{busyId != null && String\(item\.id\) === String\(busyId\)\}/);
+  assert.match(chat, /planRunStartedFollow/);
+  assert.match(chat, /emptyLive\(plan\.runId\)/);
+  assert.match(rail, /localBusyId = null/);
+  assert.match(rail, /isRailBusy\(activity, item\.id, localBusyId\)/);
+  assert.match(rail, /rail-unread-dot/);
+  assert.match(css, /\.rail-unread-dot\s*\{[^}]*background:\s*#2f7cf6/);
   const picker = readFileSync(new URL('../components/IconPicker.jsx', import.meta.url), 'utf8');
   const edit = readFileSync(new URL('../pages/manage/BotEdit.jsx', import.meta.url), 'utf8');
   assert.match(picker, /animated=\{false\}/);

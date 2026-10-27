@@ -34,6 +34,7 @@ from typing import Any
 from fastapi import HTTPException
 
 from .db import get_conn, table_columns
+from .mybot_events import publish_run_started_from_row
 from .mybot_schedules import _plan_type
 from .scheduler import breaker_is_open
 from .time_semantics import format_utc_storage, parse_timestamp, utc_now
@@ -295,6 +296,7 @@ def prepare_wake(
             origin=origin,
             task_id=int(task["id"]) if task is not None else None,
         )
+    publish_run_started_from_row(run_id)
     return {
         "skipped": False,
         "run_id": run_id,

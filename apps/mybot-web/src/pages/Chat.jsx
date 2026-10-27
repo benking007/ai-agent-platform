@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { automationsApi, mybotsApi, setToken } from '../api.js';
+import { useBotActivity } from '../components/BotActivityProvider.jsx';
 import { BotMarkdown } from '../lib/markdown.jsx';
 import {
   headingIdByTitle,
@@ -43,6 +44,10 @@ import {
   TAIL_LIMIT,
   writeRunTail,
 } from '../lib/runHistory.js';
+import {
+  optimisticRunFromStarted,
+  planRunStartedFollow,
+} from '../lib/botActivity.js';
 import {
   activeFollowUp,
   applyPendingChoice,
@@ -476,6 +481,8 @@ export default function Chat() {
   const pendingAnchorRef = useRef(null);
   const historyGenRef = useRef(0);
   const runsRef = useRef([]);
+  const liveRef = useRef(null);
+  const deferredRunRef = useRef(0);
   const expertHandoffRef = useRef(false);
   const fromEmptyRef = useRef('');
   const [fromEmpty, setFromEmpty] = useState(false);
@@ -506,6 +513,8 @@ export default function Chat() {
   const [readerView, setReaderView] = useState(null);
   const [peer, setPeer] = useState(null);
   const [live, setLive] = useState(null);
+  liveRef.current = live;
+  const { markFocused, subscribe } = useBotActivity();
 
   const loadBots = useCallback(async () => {
     const data = await mybotsApi.list();
@@ -737,6 +746,47 @@ export default function Chat() {
       return { ...prev, execution: 'expert' };
     });
   }, [expertHandoff, live, liveRun, liveRunId]);
+
+  useEffect(() => {
+    deferredRunRef.current = 0;
+    markFocused(id || null);
+  }, [id, markFocused]);
+
+  useEffect(() => subscribe((event) => {
+    if (!id) return;
+    if (event?.kind === 'run_finished') {
+      if (String(event.bot_id) === String(id)) loadRuns(id).catch(() => {});
+      return;
+    }
+    const plan = planRunStartedFollow({
+      focusBotId: id,
+      event,
+      live: liveRef.current,
+      knownRunIds: runsRef.current.map((run) => run.id),
+    });
+    if (!plan.runId || String(event?.bot_id) !== String(id)) return;
+    if (plan.insert) {
+      dispatchHistory({
+        type: 'upsert',
+        botId: id,
+        run: optimisticRunFromStarted(event),
+      });
+    }
+    if (plan.defer) deferredRunRef.current = plan.runId;
+    if (plan.follow) {
+      deferredRunRef.current = 0;
+      setLive(emptyLive(plan.runId));
+    }
+    loadRuns(id).catch(() => {});
+  }), [id, loadRuns, subscribe]);
+
+  useEffect(() => {
+    if (live && !live.done) return;
+    const next = Number(deferredRunRef.current || 0);
+    if (!next) return;
+    deferredRunRef.current = 0;
+    setLive(emptyLive(next));
+  }, [live]);
 
   useEffect(() => {
     if (!shouldOpenRunStream({
@@ -1091,7 +1141,7 @@ export default function Chat() {
         <BotRail
           bots={bots}
           activeId={id}
-          busyId={working ? id : null}
+          localBusyId={working ? id : null}
           open={drawerOpen}
           onClose={() => setDrawerOpen(false)}
           onLogout={logout}

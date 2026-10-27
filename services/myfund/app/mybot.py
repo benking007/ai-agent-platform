@@ -64,6 +64,11 @@ from .mybot_history import (
     schedule_history_summary_refresh,
 )
 from .mybot_local import execute_local_turn
+from .mybot_events import (
+    publish_run_finished_for,
+    publish_run_started_from_row,
+    user_events_response,
+)
 from .mybot_stream import RunEventSink, iter_run_sse
 from .mybot_route import (
     RouteDecision,
@@ -412,6 +417,13 @@ def create_bot(body: BotIn, user: dict = Depends(get_current_user)):
             (bot_id, uid),
         ).fetchone()
     return _bot_dict(row)
+
+
+@router.get("/events")
+async def stream_user_events(request: Request, user: dict = Depends(get_current_user)):
+    """登录后的用户级 SSE。覆盖该用户全部 bot，不替代单条 run 的 token 流。"""
+
+    return user_events_response(request, user)
 
 
 @router.get("/{bot_id}")
@@ -911,6 +923,7 @@ async def post_message(
             (uid, int(bot["id"]), stored),
         )
         run_id = int(cur.lastrowid)
+    publish_run_started_from_row(run_id)
     spawn_background_task(
         execute_mybot_run(run_id),
         name=f"mybot-run-{run_id}",
@@ -1359,10 +1372,11 @@ def _finish_run(
 ) -> None:
     with get_conn() as conn:
         row = conn.execute(
-            "SELECT user_id, bot_id, user_message FROM mybot_run WHERE id = ?",
+            "SELECT user_id, bot_id, user_message, status FROM mybot_run WHERE id = ?",
             (int(run_id),),
         ).fetchone()
-        conn.execute(
+        was_running = row is not None and str(row["status"] or "") == "running"
+        cur = conn.execute(
             "UPDATE mybot_run SET status = ?, answer = ?, error = ?, "
             "finished_at = CURRENT_TIMESTAMP "
             "WHERE id = ? AND status = 'running'",
@@ -1372,6 +1386,14 @@ def _finish_run(
                 (error or "")[:_ERROR_LIMIT],
                 int(run_id),
             ),
+        )
+        changed = int(getattr(cur, "rowcount", -1) if cur is not None else 0)
+    if was_running and changed != 0 and row is not None:
+        publish_run_finished_for(
+            run_id=int(run_id),
+            user_id=int(row["user_id"]),
+            bot_id=int(row["bot_id"]),
+            status=status,
         )
     try:
         from .mybot_wake import finalize_schedule_wake

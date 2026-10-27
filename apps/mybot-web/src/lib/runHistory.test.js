@@ -162,3 +162,32 @@ test('tail cache is per bot, copied, and cleared with fetch generations', () => 
   assert.equal(readRunTail(3), null);
   assert.equal(isCurrentTailFetch(3, second), false);
 });
+
+test('upsert keeps an optimistic wake run until the latest page replaces it', () => {
+  let state = reduceRunHistory(undefined, {
+    type: 'reset',
+    botId: 4,
+    runs: [{ id: 8, status: 'succeeded' }],
+    hasMore: false,
+  });
+  state = reduceRunHistory(state, {
+    type: 'upsert',
+    botId: 4,
+    run: { id: 9, status: 'running', origin: 'wake', user_message: '', answer: '' },
+  });
+  assert.deepEqual(state.runs.map((run) => run.id), [8, 9]);
+  assert.equal(state.runs[1].origin, 'wake');
+  state = reduceRunHistory(state, {
+    type: 'upsert',
+    botId: 4,
+    run: { id: 9, status: 'running', origin: 'wake', user_message: '喝水', answer: '' },
+  });
+  assert.equal(state.runs.filter((run) => run.id === 9).length, 1);
+  assert.equal(state.runs.find((run) => run.id === 9).user_message, '喝水');
+  const foreign = reduceRunHistory(state, {
+    type: 'upsert',
+    botId: 5,
+    run: { id: 1, status: 'running' },
+  });
+  assert.equal(foreign, state);
+});

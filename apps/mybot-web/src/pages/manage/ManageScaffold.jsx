@@ -1,4 +1,6 @@
+import { useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { useBotActivity } from '../../components/BotActivityProvider.jsx';
 import BotRail from '../../components/BotRail.jsx';
 
 export function ManageHeader({ title, onBack, extra }) {
@@ -27,6 +29,10 @@ export default function ManageScaffold({
   onLogout,
 }) {
   const navigate = useNavigate();
+  const { markFocused } = useBotActivity();
+  useEffect(() => {
+    markFocused(botId || null);
+  }, [botId, markFocused]);
   const handleBack = () => {
     if (typeof onBack === 'function') {
       onBack();

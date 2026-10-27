@@ -1,0 +1,125 @@
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { getToken, streamUserEvents } from '../api.js';
+import {
+  clearBusy,
+  clearUnread,
+  emptyBotActivity,
+  isBotBusy,
+  isBotUnread,
+  noteEventCursor,
+  reduceBotActivity,
+} from '../lib/botActivity.js';
+import { isStreamAbort } from '../lib/liveStream.js';
+
+const BotActivityContext = createContext(null);
+
+function sleep(ms, signal) {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    const abort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    if (signal?.aborted) {
+      abort();
+      return;
+    }
+    signal?.addEventListener('abort', abort, { once: true });
+  });
+}
+
+export default function BotActivityProvider({ children }) {
+  const [activity, setActivity] = useState(emptyBotActivity);
+  const focusRef = useRef(null);
+  const listenersRef = useRef(new Set());
+
+  const markFocused = useCallback((botId) => {
+    focusRef.current = botId == null || botId === '' ? null : String(botId);
+    setActivity((prev) => clearUnread(prev, focusRef.current));
+  }, []);
+
+  const subscribe = useCallback((listener) => {
+    listenersRef.current.add(listener);
+    return () => listenersRef.current.delete(listener);
+  }, []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    let stopped = false;
+    let after = 0;
+    let attempt = 0;
+
+    (async () => {
+      while (!stopped && !controller.signal.aborted) {
+        if (!getToken()) return;
+        let clean = false;
+        try {
+          await streamUserEvents({
+            after,
+            signal: controller.signal,
+            onOpen: ({ gap, cursor }) => {
+              const next = noteEventCursor(after, { gap, cursor });
+              after = next.after;
+              if (next.resetBusy) setActivity((prev) => clearBusy(prev));
+            },
+            onEvent: (event) => {
+              const seq = Number(event?.seq || 0);
+              if (seq) after = Math.max(after, seq);
+              if (event?.kind === 'ping') return;
+              setActivity((prev) => reduceBotActivity(prev, event, {
+                focusBotId: focusRef.current,
+              }));
+              listenersRef.current.forEach((listener) => {
+                try {
+                  listener(event);
+                } catch {
+                  /* 单个页面的处理失败不影响轨 */
+                }
+              });
+            },
+          });
+          clean = true;
+          attempt = 0;
+        } catch (err) {
+          if (stopped || controller.signal.aborted || isStreamAbort(err, controller.signal)) return;
+          if (err?.status === 401 || err?.status === 403) return;
+          attempt += 1;
+        }
+        if (stopped || controller.signal.aborted) return;
+        const delay = clean ? 500 : Math.min(15000, 500 * (2 ** Math.min(attempt, 5)));
+        await sleep(delay, controller.signal);
+      }
+    })();
+
+    return () => {
+      stopped = true;
+      controller.abort();
+    };
+  }, []);
+
+  const value = useMemo(() => ({
+    activity,
+    isBusy: (botId) => isBotBusy(activity, botId),
+    isUnread: (botId) => isBotUnread(activity, botId),
+    markFocused,
+    subscribe,
+  }), [activity, markFocused, subscribe]);
+
+  return (
+    <BotActivityContext.Provider value={value}>
+      {children}
+    </BotActivityContext.Provider>
+  );
+}
+
+const fallback = {
+  activity: emptyBotActivity(),
+  isBusy: () => false,
+  isUnread: () => false,
+  markFocused: () => {},
+  subscribe: () => () => {},
+};
+
+export function useBotActivity() {
+  return useContext(BotActivityContext) || fallback;
+}
