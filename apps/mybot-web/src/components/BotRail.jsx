@@ -2,6 +2,13 @@ import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { isRailBusy } from '../lib/botActivity.js';
 import { notifyControlState, setBrowserNotifyEnabled } from '../lib/browserNotify.js';
+import {
+  offlinePushNote,
+  offlinePushSupported,
+  readOfflinePushState,
+  setOfflinePushEnabled,
+  setPushAllFinishes,
+} from '../lib/webPush.js';
 import { botBlurb } from '../lib/botIcon.js';
 import { applyRailIntro, hoverFromTouch } from '../lib/railIntro.js';
 import BotFace from './BotFace.jsx';
@@ -47,6 +54,18 @@ export default function BotRail({
   const [introState, setIntroState] = useState({ intro: null, suppressId: null });
   const [accountOpen, setAccountOpen] = useState(false);
   const [notify, setNotify] = useState(() => notifyControlState());
+  const [push, setPush] = useState(() => {
+    const supported = offlinePushSupported();
+    return {
+      supported,
+      configured: false,
+      ready: true,
+      enabled: false,
+      allFinishes: false,
+      permission: supported ? 'default' : 'unsupported',
+      busy: false,
+    };
+  });
   const touchLock = useRef(false);
   const touchTimer = useRef(0);
   const intro = introState.intro;
@@ -65,6 +84,17 @@ export default function BotRail({
   }, [open]);
 
   useEffect(() => () => window.clearTimeout(touchTimer.current), []);
+
+  useEffect(() => {
+    if (!accountOpen) return undefined;
+    let cancelled = false;
+    readOfflinePushState().then((next) => {
+      if (!cancelled) setPush((prev) => ({ ...next, busy: prev.busy }));
+    }).catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [accountOpen]);
 
   function showIntro(id, event) {
     const touch = hoverFromTouch(event, touchLock.current);
@@ -109,6 +139,47 @@ export default function BotRail({
     const next = await setBrowserNotifyEnabled(!notify.enabled);
     setNotify(next);
   }
+
+  async function togglePush() {
+    setPush((prev) => ({ ...prev, busy: true }));
+    try {
+      const next = await setOfflinePushEnabled(!push.enabled);
+      setPush({ ...next, busy: false });
+    } catch {
+      setPush((prev) => ({ ...prev, busy: false }));
+    }
+  }
+
+  async function toggleAllFinishes() {
+    setPush((prev) => ({ ...prev, busy: true }));
+    try {
+      const next = await setPushAllFinishes(!push.allFinishes);
+      setPush({ ...next, busy: false });
+    } catch {
+      setPush((prev) => ({ ...prev, busy: false }));
+    }
+  }
+
+  async function logout() {
+    try {
+      await setOfflinePushEnabled(false);
+    } catch {
+      /* 退订失败不拦住退出 */
+    }
+    onLogout?.();
+  }
+
+  const pushNote = offlinePushNote(push, {
+    permissionDeniedNoted: notify.permission === 'denied',
+  });
+  const pushBlocked = Boolean(
+    push.busy
+    || !push.supported
+    || !push.configured
+    || push.ready === false
+    || push.permission === 'denied'
+    || push.permission === 'unsupported',
+  );
 
   return (
     <>
@@ -185,7 +256,28 @@ export default function BotRail({
                 {notify.permission === 'unsupported' ? (
                   <p className="rail-menu-note">当前浏览器不支持系统通知。</p>
                 ) : null}
-                <button type="button" role="menuitem" onClick={onLogout}>
+                <button
+                  type="button"
+                  role="menuitemcheckbox"
+                  aria-checked={push.enabled}
+                  disabled={pushBlocked}
+                  onClick={() => { void togglePush(); }}
+                >
+                  {push.enabled ? '关页后推送已开启' : '关页后推送'}
+                </button>
+                {push.enabled ? (
+                  <button
+                    type="button"
+                    role="menuitemcheckbox"
+                    aria-checked={push.allFinishes}
+                    disabled={push.busy}
+                    onClick={() => { void toggleAllFinishes(); }}
+                  >
+                    {push.allFinishes ? '全部终态也推送已开启' : '全部终态也推送'}
+                  </button>
+                ) : null}
+                {pushNote ? <p className="rail-menu-note">{pushNote}</p> : null}
+                <button type="button" role="menuitem" onClick={() => { void logout(); }}>
                   退出登录
                 </button>
               </div>

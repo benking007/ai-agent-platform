@@ -16,6 +16,7 @@ import {
   presentBrowserNotification,
   readNotifyPref,
 } from '../lib/browserNotify.js';
+import { isPushOpenPath } from '../lib/webPush.js';
 import { isStreamAbort } from '../lib/liveStream.js';
 
 const BotActivityContext = createContext(null);
@@ -131,6 +132,20 @@ export default function BotActivityProvider({ children }) {
       stopped = true;
       controller.abort();
     };
+  }, []);
+
+  useEffect(() => {
+    const container = globalThis.navigator?.serviceWorker;
+    if (!container?.addEventListener) return undefined;
+    const onMessage = (event) => {
+      const data = event?.data;
+      if (!data || data.type !== 'mybot-push-open') return;
+      const path = String(data.path || '');
+      if (!isPushOpenPath(path)) return;
+      navigateRef.current(path);
+    };
+    container.addEventListener('message', onMessage);
+    return () => container.removeEventListener('message', onMessage);
   }, []);
 
   const value = useMemo(() => ({

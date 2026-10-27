@@ -4,6 +4,7 @@
  * 文案优先用定时任务标题，其次短摘要；都没有时用 bot 名加状态。
  */
 import { shouldSignalBrowserNotification } from './botActivity.js';
+import { pushRunTag } from './webPush.js';
 
 export const NOTIFY_PREF_KEY = 'mybot_browser_notify';
 
@@ -145,7 +146,7 @@ export function planBrowserNotification(event, {
   return {
     title: copy.title,
     body: copy.body,
-    tag: `mybot-${botId}-${runId}`,
+    tag: pushRunTag(botId, runId),
     path,
     botId,
     runId,

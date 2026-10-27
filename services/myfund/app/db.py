@@ -1072,6 +1072,15 @@ def init_db() -> None:
                 exc_info=True,
             )
         try:
+            from .mybot_push import ensure_mybot_push_schema
+
+            ensure_mybot_push_schema(conn)
+        except Exception:
+            logger.warning(
+                "mybot push schema unavailable; offline web push stays off",
+                exc_info=True,
+            )
+        try:
             from .points import ensure_user_point_reserved_column
 
             ensure_user_point_reserved_column(conn)

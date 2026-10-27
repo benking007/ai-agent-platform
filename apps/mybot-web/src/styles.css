@@ -305,7 +305,7 @@ button { -webkit-tap-highlight-color: transparent; }
   position: absolute;
   left: calc(100% + 10px);
   bottom: 0;
-  min-width: 168px;
+  min-width: 196px;
   padding: 6px;
   background: #fff;
   border-radius: 12px;
