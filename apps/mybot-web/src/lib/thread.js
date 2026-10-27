@@ -126,7 +126,6 @@ export function buildingProposalIds(state) {
 const READER_MIN_CHARS = 360;
 const READER_HEADING_MIN_CHARS = 200;
 const READER_MIN_HEADINGS = 2;
-const TOC_LIMIT = 5;
 const EXCERPT_LIMIT = 96;
 const TITLE_LIMIT = 80;
 function clip(text, limit) {
@@ -230,7 +229,7 @@ function navigationToc(headings, title) {
   for (const item of headings) {
     if (item === title || /^目录\s*$/i.test(item)) continue;
     items.push(item);
-    if (items.length >= TOC_LIMIT) break;
+    if (items.length >= TOC_BODY_LIMIT) break;
   }
   return items;
 }
@@ -289,7 +288,7 @@ export function readerFromMarkdown(markdown, reportTitle = '') {
   const excerpt = clip(firstParagraph(raw), EXCERPT_LIMIT);
   let toc = navigationToc(headings, title);
   if (!toc.length) {
-    toc = headings.filter((item) => item !== title).slice(0, TOC_LIMIT);
+    toc = headings.filter((item) => item !== title).slice(0, TOC_BODY_LIMIT);
   }
   return {
     type: 'reader',
@@ -307,7 +306,7 @@ export function normalizeReader(card) {
   const markdown = String(card.markdown || '').trim();
   if (!markdown) return null;
   const toc = Array.isArray(card.toc)
-    ? card.toc.map((item) => String(item).trim()).filter(Boolean).slice(0, TOC_LIMIT)
+    ? card.toc.map((item) => String(item).trim()).filter(Boolean).slice(0, TOC_BODY_LIMIT)
     : [];
   return {
     type: 'reader',

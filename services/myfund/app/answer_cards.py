@@ -12,7 +12,6 @@ from .chat_proposal import strip_display_json
 READER_MIN_CHARS = 360
 READER_HEADING_MIN_CHARS = 200
 READER_MIN_HEADINGS = 2
-TOC_LIMIT = 5
 TOC_BODY_LIMIT = 32
 EXCERPT_LIMIT = 96
 TITLE_LIMIT = 80
@@ -118,7 +117,7 @@ def _toc_navigation(headings: list[str], title: str) -> list[str]:
         if item == title or re.match(r"^目录\s*$", item, re.I):
             continue
         items.append(item)
-        if len(items) >= TOC_LIMIT:
+        if len(items) >= TOC_BODY_LIMIT:
             break
     return items
 
@@ -222,7 +221,7 @@ def reader_card_from_markdown(
     excerpt = _clip(_first_paragraph(raw), EXCERPT_LIMIT)
     toc = _toc_navigation(headings, title)
     if not toc:
-        toc = [item for item in headings if item != title][:TOC_LIMIT]
+        toc = [item for item in headings if item != title][:TOC_BODY_LIMIT]
     return {
         "type": "reader",
         "kind": "report",
