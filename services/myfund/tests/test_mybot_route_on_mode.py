@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, patch
 from app.db import get_conn, init_db
 from app.mybot import execute_mybot_run
 from app.mybot_decision import DecisionAnswers, MID_PREFER_BOT_TIP
+from app.mybot_llm_decision import LlmSuggestion
 from app.mybot_route import classify_mybot_intent
 
 
@@ -112,6 +113,16 @@ class ExecuteOnModeGateTests(unittest.IsolatedAsyncioTestCase):
             patch(
                 "app.mybot_decision.get_decision_backend",
                 return_value=_FixedBackend("expert_research", 0.9, needs="yes"),
+            ),
+            patch(
+                "app.mybot_llm_decision.classify_llm_route",
+                return_value=LlmSuggestion(
+                    route="expert_research",
+                    needs_expert=True,
+                    destination="expert",
+                    confidence=0.9,
+                    rationale="高置信专家",
+                ),
             ),
             patch("app.mybot.execute_local_turn", new=local),
             patch("app.mybot.create_expert_call", new=expert),

@@ -160,15 +160,32 @@ class AskModelResolveTest(unittest.TestCase):
         self.assertEqual(r["backend"], "deepseek-v4-flash")
         self.assertFalse(r["hasVision"])
 
-    def test_auto_image_marker_is_vision(self):
+    def test_auto_image_marker_stays_on_default_model(self):
         r = _resolve("auto", "[图片附件：/root/x.png] 这是什么")
-        self.assertTrue(r["hasVision"])
-        self.assertEqual(r["alias"], "vision")
-        self.assertEqual(r["backend"], "deepseek-v4-flash-vision-exp")
+        self.assertFalse(r["hasVision"])
+        self.assertEqual(r["alias"], "flash")
+        self.assertNotEqual(r["alias"], "vision")
+        self.assertNotEqual(r["backend"], "deepseek-v4-flash-vision-exp")
 
-    def test_auto_markdown_image_is_vision(self):
+    def test_auto_markdown_image_stays_on_default_model(self):
         r = _resolve("auto", "看这张图 ![]（chart.webp）")
-        self.assertEqual(r["alias"], "vision")
+        self.assertEqual(r["alias"], "flash")
+
+    def test_history_png_filename_does_not_select_vision(self):
+        from app.model_routing import prompt_has_vision_marker, resolve_model_route
+
+        text = "看看这张图 附件：bot.png"
+        self.assertFalse(prompt_has_vision_marker(text))
+        self.assertTrue(prompt_has_vision_marker("[图片附件：/tmp/bot.png]"))
+        plain = resolve_model_route("auto", has_vision=False, prompt=text)
+        self.assertEqual(plain.key, "flash")
+        self.assertFalse(plain.upgraded_for_vision)
+        self.assertNotEqual(plain.key, "vision")
+        # 真有本轮图片也走默认对话模型，不升独立 vision key。
+        with_image = resolve_model_route("auto", has_vision=True, prompt=text)
+        self.assertEqual(with_image.key, "flash")
+        self.assertTrue(with_image.has_vision)
+        self.assertFalse(with_image.upgraded_for_vision)
 
     def test_explicit_flash_not_overridden_by_image(self):
         r = _resolve("flash", "[图片附件：/tmp/a.jpg] 描述一下")
@@ -178,8 +195,9 @@ class AskModelResolveTest(unittest.TestCase):
     def test_chat_and_prompt_policy_share_explicit_model_semantics(self):
         marker = "[图片附件：/tmp/a.jpg] 描述一下"
         self.assertEqual(resolve_effective_model("pro", marker), "pro")
-        self.assertEqual(resolve_effective_model("auto", marker), "vision")
+        self.assertEqual(resolve_effective_model("auto", marker), "flash")
         self.assertEqual(_resolve("pro", marker)["alias"], "pro")
+        self.assertEqual(_resolve("auto", marker)["alias"], "flash")
 
     def test_resolve_only_pro(self):
         payload = _resolve("pro", "分析下600519")
@@ -187,10 +205,10 @@ class AskModelResolveTest(unittest.TestCase):
         self.assertEqual(payload["backend"], "deepseek-v4-pro")
         self.assertEqual(payload["thinkingLevel"], "high")
 
-    def test_resolve_only_auto_vision_and_flash(self):
-        vis = _resolve("auto", "[图片附件：/root/x.png] 这是什么")
-        self.assertEqual(vis["alias"], "vision")
-        self.assertEqual(vis["backend"], "deepseek-v4-flash-vision-exp")
+    def test_resolve_only_auto_stays_on_flash_with_or_without_image_marker(self):
+        marked = _resolve("auto", "[图片附件：/root/x.png] 这是什么")
+        self.assertEqual(marked["alias"], "flash")
+        self.assertEqual(marked["backend"], "deepseek-v4-flash")
         plain = _resolve("auto", "分析下600519")
         self.assertEqual(plain["alias"], "flash")
         self.assertEqual(plain["backend"], "deepseek-v4-flash")

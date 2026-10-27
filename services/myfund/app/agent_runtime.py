@@ -967,7 +967,10 @@ async def _run_handler(
 def extract_image_paths(
     prompt: str, extra: Iterable[str] | None = None
 ) -> list[str]:
-    """从 ``[图片附件：绝对路径]`` 与 extra 收集去重后的本地路径。"""
+    """从 ``[图片附件：绝对路径]`` 与 extra 收集去重后的本地路径。
+
+    不把正文里的 ``bot.png`` 文件名当成附件。
+    """
     found = [
         m.group(1).strip()
         for m in _IMAGE_PATH_RE.finditer(prompt or "")
@@ -1039,10 +1042,32 @@ def _encode_image_part(path_s: str, user_id: int | None = None) -> dict[str, Any
     }
 
 
+def _readable_image_paths(raw: Iterable[str], user_id: int | None) -> list[str]:
+    """只留上传目录内、当前读得到的文件。历史正文里的文件名进不来。"""
+    seen: set[str] = set()
+    out: list[str] = []
+    for item in raw:
+        path = str(item or "").strip()
+        if not path or path in seen:
+            continue
+        seen.add(path)
+        file = Path(path)
+        if _is_allowed_image_path(file, user_id) and file.is_file():
+            out.append(path)
+    return out
+
+
 def _user_message_content(
-    prompt: str, image_paths: list[str] | None, user_id: int | None = None
+    prompt: str,
+    image_paths: list[str] | None,
+    user_id: int | None = None,
+    *,
+    include_prompt_markers: bool = True,
 ) -> str | list[dict[str, Any]]:
-    paths = extract_image_paths(prompt, image_paths)
+    if include_prompt_markers:
+        paths = extract_image_paths(prompt, image_paths)
+    else:
+        paths = [str(item).strip() for item in (image_paths or []) if str(item).strip()]
     parts = [_encode_image_part(p, user_id) for p in paths]
     encoded = [p for p in parts if p]
     if not encoded:
@@ -1919,7 +1944,10 @@ async def run_agent(
     context 透传给 handler（目前用于 user_id → memory_*）。
     每轮：thinking →（如有）逐个 tool；无工具调用时按 finish_reason 与内容
     分类，合法最终正文才结束，截断/协议异常最多注入一次收尾指令。
-    含 [图片附件：路径] 或 image_paths 时切 vision，并把可读图片编成 openai image_url。
+    当前轮 ``image_paths`` 里读得到的图片会编成 openai image_url，模型仍用
+    调用方给的 key（auto 由路由落到默认对话模型，不再升独立 vision）。
+    ``image_paths is None`` 时才从本轮正文的 ``[图片附件]`` 标记里找图；
+    传空列表表示本轮没有附件，近窗里的 ``bot.png`` / 旧标记不会被编进去。
     """
     run_started_at = time.monotonic()
     events: list[AgentEvent] = []
@@ -1927,12 +1955,13 @@ async def run_agent(
     tool_names: list[str] = []
     structured_emits: list[str] = []
     owner_id = _context_user_id(context)
-    # 只有本人目录内的图片才参与 vision 路由与编码；他人路径按纯文本处理。
-    resolved_images = [
-        path
-        for path in extract_image_paths(user_prompt, image_paths)
-        if _is_allowed_image_path(Path(path), owner_id)
-    ]
+    # 显式 image_paths（含空列表）是本轮附件。None 才回看正文标记。
+    # 不从近窗散文里的 .png 发明附件，也不因此改模型 key。
+    if image_paths is None:
+        image_candidates = extract_image_paths(user_prompt, None)
+    else:
+        image_candidates = [str(path) for path in image_paths]
+    resolved_images = _readable_image_paths(image_candidates, owner_id)
 
     try:
         role_key = canonicalize_role(role)
@@ -1950,7 +1979,6 @@ async def run_agent(
     effective_key = resolve_model_route(
         backend_key,
         has_vision=bool(resolved_images),
-        prompt=user_prompt,
     ).key
 
     try:
@@ -2165,7 +2193,12 @@ async def run_agent(
     messages.append(
         {
             "role": "user",
-            "content": _user_message_content(user_prompt, resolved_images, owner_id),
+            "content": _user_message_content(
+                user_prompt,
+                resolved_images,
+                owner_id,
+                include_prompt_markers=False,
+            ),
         }
     )
     _append_resume_messages(messages, resume_observations)

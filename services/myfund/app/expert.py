@@ -722,6 +722,7 @@ async def create_expert_call(
     persona: str | None = None,
     system_extra: str | None = None,
     request_meta: dict[str, Any] | None = None,
+    image_paths: list[str] | None = None,
 ) -> ExpertCallResult:
     """Single expert door: validate, mount, idempotency, gate, then ``run_agent``."""
 
@@ -892,6 +893,7 @@ async def create_expert_call(
             system_extra=_system_extra(visible_facts=facts, extra=system_extra),
             max_iter=_expert_max_iter(),
             tools_allowlist=allowlist,
+            image_paths=image_paths,
         )
     except TimeoutError as exc:
         envelope = _envelope(

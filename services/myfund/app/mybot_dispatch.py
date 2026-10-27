@@ -489,6 +489,7 @@ async def _llm_compose_brief(
         max_iter=1,
         tools_allowlist=[],
         on_event=on_event,
+        image_paths=[],
     )
     answer = str(getattr(result, "answer", "") or "").strip()
     if answer:

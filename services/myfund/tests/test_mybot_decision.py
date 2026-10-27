@@ -20,6 +20,7 @@ from app.mybot_decision import (
     maybe_record_shadow_decision,
     resolve_on_mode_destination,
 )
+from app.mybot_llm_decision import LlmSuggestion
 from app.mybot_route import RouteDecision, classify_mybot_intent
 from app.route_question_bank import (
     BANK_ID,
@@ -436,6 +437,16 @@ class ExecuteMybotRunShadowTests(unittest.IsolatedAsyncioTestCase):
         with (
             patch.dict("os.environ", {"MYBOT_DECISION_ROUTING": "on"}),
             patch("app.mybot_decision.get_decision_backend", return_value=ForceExpert()),
+            patch(
+                "app.mybot_llm_decision.classify_llm_route",
+                return_value=LlmSuggestion(
+                    route="expert_research",
+                    needs_expert=True,
+                    destination="expert",
+                    confidence=0.9,
+                    rationale="报价也要专家接手",
+                ),
+            ),
             patch("app.mybot.execute_local_turn", new=local),
             patch("app.mybot.create_expert_call", new=expert),
         ):

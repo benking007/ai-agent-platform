@@ -16,6 +16,10 @@ P2b：灰区再挂 LLM DecisionBackend（见 ``mybot_llm_decision``），只往
 ``classify_mybot_intent`` 决定。
 P2c：独立开关 ``MYBOT_DECISION_CUTOVER``（默认 off）才允许 embed / LLM
 在门控下改 live dest；见 ``mybot_cutover``。未设时不改现网。
+
+专家开口前还有 ``confirm_expert_candidate``：关键词 / JEV 只把本轮标成
+专家候选。LLM 同意才打开 ExpertCall；否定、超时、解析失败 fail-closed
+留在本地。显式请专家 / 研报 / 用户纠偏不挡。
 """
 from __future__ import annotations
 
@@ -25,7 +29,7 @@ import math
 import os
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FuturesTimeoutError
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Mapping, Protocol, Sequence
 
 from .db import _is_mysql_conn, get_conn, table_columns
@@ -127,6 +131,13 @@ class RoutedLive:
     reason: str = ""
     tip: str = ""
     source: str = ""
+    # 本轮 llm_shadow 的摘要。专家门复用，避免再打一次模型。
+    llm_route: str | None = None
+    llm_needs_expert: bool | None = None
+    llm_confidence: float | None = None
+    llm_error: str | None = None
+    llm_skipped: bool | None = None
+    llm_judged: bool = False
 
 
 class DecisionBackend(Protocol):
@@ -457,6 +468,7 @@ def _persist_decision_audit(
                 tip=chosen.tip,
                 source="keyword",
             )
+    chosen = _with_llm_shadow(chosen, payload)
     row_id = persist_route_decision(
         run_id=run_id,
         bank_version=bank_version,
@@ -468,6 +480,72 @@ def _persist_decision_audit(
         corrected=corrected,
     )
     return row_id, chosen
+
+
+def _with_llm_shadow(chosen: RoutedLive, answers: Mapping[str, Any]) -> RoutedLive:
+    """把本轮 llm_shadow 摘要挂到 RoutedLive，供专家门复用。"""
+    llm = answers.get("llm_shadow")
+    if not isinstance(llm, Mapping):
+        return chosen
+    skipped = bool(llm.get("skipped"))
+    if skipped:
+        return replace(chosen, llm_skipped=True, llm_judged=False)
+    needs = llm.get("needs_expert")
+    if not isinstance(needs, bool):
+        needs = None
+    confidence = llm.get("confidence")
+    try:
+        confidence = float(confidence) if confidence is not None else None
+    except (TypeError, ValueError):
+        confidence = None
+    route = str(llm.get("route") or "").strip() or None
+    error = str(llm.get("error") or "").strip() or None
+    return replace(
+        chosen,
+        llm_route=route,
+        llm_needs_expert=needs,
+        llm_confidence=confidence,
+        llm_error=error,
+        llm_skipped=False,
+        llm_judged=True,
+    )
+
+
+def annotate_expert_gate(run_id: int, gated: RoutedLive) -> None:
+    """专家门把 live 从 expert 改回 local 时，改审计行，便于和实际执行对齐。"""
+    try:
+        with get_conn() as conn:
+            row = conn.execute(
+                "SELECT id, answers_json FROM mybot_route_decision "
+                "WHERE run_id = ? ORDER BY id DESC LIMIT 1",
+                (int(run_id),),
+            ).fetchone()
+            if row is None:
+                return
+            try:
+                answers = json.loads(row["answers_json"] or "{}")
+            except json.JSONDecodeError:
+                answers = {}
+            if not isinstance(answers, dict):
+                answers = {}
+            answers["expert_gate"] = {
+                "reason": gated.reason,
+                "destination": gated.destination,
+                "fallback": bool(gated.fallback),
+            }
+            conn.execute(
+                "UPDATE mybot_route_decision "
+                "SET live_destination = ?, fallback = ?, answers_json = ? "
+                "WHERE id = ?",
+                (
+                    gated.destination,
+                    1 if gated.fallback else 0,
+                    json.dumps(answers, ensure_ascii=False),
+                    int(row["id"]),
+                ),
+            )
+    except Exception:  # noqa: BLE001 - 审计失败不得挡应答
+        logger.exception("expert gate audit failed run_id=%s", run_id)
 
 
 def persist_route_decision(
