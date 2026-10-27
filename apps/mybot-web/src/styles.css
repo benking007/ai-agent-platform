@@ -642,13 +642,30 @@ button { -webkit-tap-highlight-color: transparent; }
 .bubble.bot .markdown-body ul,
 .bubble.bot .markdown-body ol { margin: 4px 0 8px; padding-left: 1.2em; }
 .bubble.bot .markdown-body li { margin: 2px 0; }
-.bubble.bot .markdown-body table { border-collapse: collapse; width: 100%; font-size: var(--thread-body); }
+/* Two steps under --thread-body (16px → 14px → 12px). White ground so the grid
+   does not pick up the assistant bubble's #f1f1f1 tint. */
+.bubble.bot .markdown-body .md-table-wrap,
+.bubble.bot .markdown-body table,
+.bubble.bot .markdown-body thead,
+.bubble.bot .markdown-body tbody,
+.bubble.bot .markdown-body tr,
+.bubble.bot .markdown-body th,
+.bubble.bot .markdown-body td {
+  background: #fff;
+}
+.bubble.bot .markdown-body table {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 12px;
+  background: #fff;
+}
 .bubble.bot .markdown-body th,
 .bubble.bot .markdown-body td {
   border: 1px solid var(--thread-card-line);
   padding: 4px 6px;
   text-align: left;
   vertical-align: top;
+  background: #fff;
 }
 
 .markdown-body .md-link {

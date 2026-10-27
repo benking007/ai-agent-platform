@@ -55,6 +55,25 @@ test('reader body constrains horizontal overflow while pre blocks scroll locally
   assert.match(css, /\.reader-body \.markdown-body pre code[\s\S]*white-space:\s*pre/);
 });
 
+test('chat bubbles render markdown tables two steps smaller on a white ground', () => {
+  const css = readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
+  assert.match(
+    css,
+    /\.bubble\.bot \.markdown-body table\s*\{[^}]*font-size:\s*12px/s,
+  );
+  assert.match(
+    css,
+    /\.bubble\.bot \.markdown-body \.md-table-wrap,\s*\.bubble\.bot \.markdown-body table,\s*\.bubble\.bot \.markdown-body thead,\s*\.bubble\.bot \.markdown-body tbody,\s*\.bubble\.bot \.markdown-body tr,\s*\.bubble\.bot \.markdown-body th,\s*\.bubble\.bot \.markdown-body td\s*\{[^}]*background:\s*#fff/s,
+  );
+  assert.match(
+    css,
+    /\.bubble\.bot \.markdown-body th,\s*\.bubble\.bot \.markdown-body td\s*\{[^}]*background:\s*#fff/s,
+  );
+  assert.doesNotMatch(css, /\.bubble\.bot \.markdown-body table\s*\{[^}]*font-size:\s*var\(--thread-body\)/s);
+  assert.match(css, /\.reader-body \.markdown-body table\s*\{[^}]*font-size:\s*14px/s);
+  assert.match(css, /\.reader-body \.markdown-body th\s*\{[^}]*background:\s*#f8f9fb/s);
+});
+
 test('chat and peer thread share the markdown renderer module', () => {
   const chat = readFileSync(new URL('../pages/Chat.jsx', import.meta.url), 'utf8');
   const peer = readFileSync(new URL('../components/PeerThread.jsx', import.meta.url), 'utf8');
