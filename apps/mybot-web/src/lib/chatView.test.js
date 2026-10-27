@@ -294,6 +294,9 @@ test('chat uses an icon rail, floating glass chip/composer and enter-to-send', (
   assert.match(css, /\.delivery-verb\s*\{[^}]*font-weight:\s*400/s);
   assert.match(css, /\.delivery-name\s*\{[^}]*font-size:\s*14px/s);
   assert.match(css, /\.delivery-name\s*\{[^}]*font-weight:\s*500/s);
+  assert.match(css, /\.delivery-icon\s*\{[^}]*width:\s*12px/s);
+  assert.match(css, /\.delivery-icon\s*\{[^}]*height:\s*12px/s);
+  assert.match(css, /\.delivery-icon\s*\{[^}]*border-radius:\s*50%/s);
   assert.doesNotMatch(css, /\.delivery-name\s*\{[^}]*font-size:\s*var\(--thread-body\)/);
   assert.match(css, /\.ask-kicker\s*\{[^}]*font-size:\s*13px/s);
   assert.match(css, /\.page-card\s*\{[^}]*background:\s*var\(--thread-card\)/s);
