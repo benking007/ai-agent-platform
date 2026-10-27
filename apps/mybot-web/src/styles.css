@@ -1750,6 +1750,11 @@ input:focus, textarea:focus {
     --chat-column-max: 965px;
   }
 
+  /* Same used width as .stream, including while the column is still under the cap. */
+  .composer-float {
+    width: min(var(--chat-column-max), 100%);
+  }
+
   .rail-backdrop { display: none; }
 }
 
