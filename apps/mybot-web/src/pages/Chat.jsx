@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState }
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { automationsApi, mybotsApi, setToken } from '../api.js';
 import { useBotActivity } from '../components/BotActivityProvider.jsx';
-import { BotMarkdown } from '../lib/markdown.jsx';
+import { BotMarkdown, PlainTextWithEmails } from '../lib/markdown.jsx';
 import {
   headingIdByTitle,
   scrollReaderToHeadingId,
@@ -459,7 +459,11 @@ function UserBubble({ botId, item, onOpenGallery }) {
         files={item.files || []}
         onOpen={(index) => onOpenGallery(ready, index)}
       />
-      {item.text ? <div className="bubble-text">{item.text}</div> : null}
+      {item.text ? (
+        <div className="bubble-text">
+          <PlainTextWithEmails text={item.text} />
+        </div>
+      ) : null}
     </div>
   );
 }

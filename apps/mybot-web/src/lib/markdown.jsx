@@ -1,7 +1,7 @@
 import React, { useMemo, useRef } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { markdownLinkLabel } from './markdownLinks.js';
+import { isMailtoHref, markdownLinkLabel, remarkMailtoEmails, splitEmailSegments } from './markdownLinks.js';
 import { headingIdsInOrder } from './markdownHeadings.js';
 
 function GlobeIcon() {
@@ -22,23 +22,38 @@ function GlobeIcon() {
   );
 }
 
-function MarkdownAnchor({ href, children, ...rest }) {
+function MarkdownAnchor({ href, children, node: _node, ...rest }) {
   const label = markdownLinkLabel(href, children);
+  const mailto = isMailtoHref(href);
   const external = /^https?:\/\//i.test(String(href || ''));
   return (
     <a
       href={href}
-      className="md-link"
+      className={mailto ? 'md-link md-link-mail' : 'md-link'}
       {...(external ? { target: '_blank', rel: 'noopener noreferrer' } : {})}
       {...rest}
     >
-      <GlobeIcon />
+      {mailto ? null : <GlobeIcon />}
       <span className="md-link-text">{label}</span>
     </a>
   );
 }
 
-function MarkdownTable({ children, ...rest }) {
+export function PlainTextWithEmails({ text }) {
+  const parts = splitEmailSegments(text);
+  if (parts.length === 1 && parts[0].type === 'text') return parts[0].value;
+  return parts.map((part, index) => (
+    part.type === 'email'
+      ? (
+        <a key={`mail-${index}`} className="md-link md-link-mail" href={`mailto:${part.value}`}>
+          {part.value}
+        </a>
+      )
+      : <span key={`text-${index}`}>{part.value}</span>
+  ));
+}
+
+function MarkdownTable({ children, node: _node, ...rest }) {
   return (
     <div className="md-table-wrap">
       <table {...rest}>{children}</table>
@@ -52,7 +67,7 @@ const baseMarkdownComponents = {
 };
 
 function makeAnchoredHeading(Tag, idsRef, indexRef) {
-  return function AnchoredHeading({ children, ...rest }) {
+  return function AnchoredHeading({ children, node: _node, ...rest }) {
     const id = idsRef[indexRef.current];
     indexRef.current += 1;
     return (
@@ -89,7 +104,7 @@ export function BotMarkdown({ text, withHeadingIds = false }) {
   if (!text) return null;
   return (
     <div className="markdown-body">
-      <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
+      <ReactMarkdown remarkPlugins={[remarkGfm, remarkMailtoEmails]} components={components}>
         {text}
       </ReactMarkdown>
     </div>

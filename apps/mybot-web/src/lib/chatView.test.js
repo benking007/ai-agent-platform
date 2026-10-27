@@ -313,7 +313,7 @@ test('chat uses an icon rail, floating glass chip/composer and enter-to-send', (
   assert.match(css, /--thread-link:\s*#6558c0/);
   assert.match(css, /--thread-body:\s*16px/);
   assert.match(css, /--thread-leading:\s*1\.35/);
-  assert.match(css, /--thread-chat-leading:\s*1\.6/);
+  assert.match(css, /--thread-chat-leading:\s*1\.75/);
   assert.match(css, /\.bubble\s*\{[^}]*line-height:\s*var\(--thread-chat-leading\)/s);
   assert.match(
     css,
