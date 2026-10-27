@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { getToken, streamUserEvents } from '../api.js';
 import {
   clearBusy,
@@ -9,6 +10,12 @@ import {
   noteEventCursor,
   reduceBotActivity,
 } from '../lib/botActivity.js';
+import {
+  notificationPermission,
+  pageIsHidden,
+  presentBrowserNotification,
+  readNotifyPref,
+} from '../lib/browserNotify.js';
 import { isStreamAbort } from '../lib/liveStream.js';
 
 const BotActivityContext = createContext(null);
@@ -29,9 +36,14 @@ function sleep(ms, signal) {
 }
 
 export default function BotActivityProvider({ children }) {
+  const navigate = useNavigate();
+  const navigateRef = useRef(navigate);
+  navigateRef.current = navigate;
   const [activity, setActivity] = useState(emptyBotActivity);
   const focusRef = useRef(null);
   const listenersRef = useRef(new Set());
+  const namesRef = useRef(new Map());
+  const notifiedRef = useRef(new Set());
 
   const markFocused = useCallback((botId) => {
     focusRef.current = botId == null || botId === '' ? null : String(botId);
@@ -41,6 +53,14 @@ export default function BotActivityProvider({ children }) {
   const subscribe = useCallback((listener) => {
     listenersRef.current.add(listener);
     return () => listenersRef.current.delete(listener);
+  }, []);
+
+  const rememberBots = useCallback((bots) => {
+    for (const bot of bots || []) {
+      if (bot?.id == null) continue;
+      const name = String(bot.name || '').trim();
+      if (name) namesRef.current.set(String(bot.id), name);
+    }
   }, []);
 
   useEffect(() => {
@@ -69,6 +89,22 @@ export default function BotActivityProvider({ children }) {
               setActivity((prev) => reduceBotActivity(prev, event, {
                 focusBotId: focusRef.current,
               }));
+              if (event?.kind === 'run_finished') {
+                const botId = String(event.bot_id ?? '');
+                try {
+                  presentBrowserNotification(event, {
+                    focusBotId: focusRef.current,
+                    hidden: pageIsHidden(),
+                    permission: notificationPermission(),
+                    enabled: readNotifyPref(),
+                    botName: namesRef.current.get(botId) || '',
+                    seen: notifiedRef.current,
+                    openPath: (path) => navigateRef.current(path),
+                  });
+                } catch {
+                  /* 系统通知失败不影响轨和会话 */
+                }
+              }
               listenersRef.current.forEach((listener) => {
                 try {
                   listener(event);
@@ -103,7 +139,8 @@ export default function BotActivityProvider({ children }) {
     isUnread: (botId) => isBotUnread(activity, botId),
     markFocused,
     subscribe,
-  }), [activity, markFocused, subscribe]);
+    rememberBots,
+  }), [activity, markFocused, subscribe, rememberBots]);
 
   return (
     <BotActivityContext.Provider value={value}>
@@ -118,6 +155,7 @@ const fallback = {
   isUnread: () => false,
   markFocused: () => {},
   subscribe: () => () => {},
+  rememberBots: () => {},
 };
 
 export function useBotActivity() {

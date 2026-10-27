@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { automationsApi, mybotsApi, setToken } from '../api.js';
 import { useBotActivity } from '../components/BotActivityProvider.jsx';
 import { BotMarkdown } from '../lib/markdown.jsx';
@@ -474,6 +474,7 @@ export default function Chat() {
   const focusIdRef = useRef(id);
   focusIdRef.current = id;
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const streamRef = useRef(null);
   const streamEndRef = useRef(null);
   const composerRef = useRef(null);
@@ -493,6 +494,7 @@ export default function Chat() {
   const sendBotRef = useRef(null);
   const pendingBotRef = useRef(null);
   const expertHandoffRef = useRef(false);
+  const handledNotifyRun = useRef('');
   const fromEmptyRef = useRef('');
   const [fromEmpty, setFromEmpty] = useState(false);
   const [openedOnHistory, setOpenedOnHistory] = useState(false);
@@ -819,6 +821,20 @@ export default function Chat() {
     }
     loadRuns(focusId).catch(() => {});
   }), [loadRuns, subscribe]);
+
+  const notifyRunId = searchParams.get('run');
+  useEffect(() => {
+    const runId = String(notifyRunId || '');
+    if (!/^[1-9]\d*$/.test(runId)) return;
+    const token = `${id || ''}:${runId}`;
+    if (handledNotifyRun.current === token) return;
+    if (!runs.some((run) => String(run.id) === runId)) return;
+    handledNotifyRun.current = token;
+    streamEndRef.current?.scrollIntoView({ block: 'end' });
+    const next = new URLSearchParams(searchParams);
+    next.delete('run');
+    setSearchParams(next, { replace: true });
+  }, [notifyRunId, runs, id, searchParams, setSearchParams]);
 
   useEffect(() => {
     const plan = planDeferredFollow({
