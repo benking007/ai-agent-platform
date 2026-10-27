@@ -22,6 +22,7 @@ import {
   splitFollowUp,
   splitStructured,
   threadItems,
+  itemsForRun,
 } from './thread.js';
 
 const PROPOSAL = {
@@ -664,4 +665,20 @@ test('splitAskUser still drops leftover fences around the json', () => {
   ].join('\n'));
   assert.equal(split.text.includes('```'), false);
   assert.equal(split.ask.question, '往哪个方向提醒？');
+});
+
+test('user bubbles keep image ids and leave non-image names out of the text', () => {
+  const id = 'a'.repeat(32);
+  const fileId = 'b'.repeat(32);
+  const [user] = itemsForRun({
+    status: 'succeeded',
+    user_message: `看看这张图\n\n[图片附件：/uploads/${id}.png]\n[文件附件：/uploads/${fileId}.md 名称:笔记.md]`,
+    answer: '看到了。',
+  });
+  assert.equal(user.role, 'user');
+  assert.equal(user.text, '看看这张图');
+  assert.equal(user.images[0].id, id);
+  assert.equal(user.files[0].name, '笔记.md');
+  assert.equal(user.text.includes('[图片附件'), false);
+  assert.equal(user.text.includes('笔记.md'), false);
 });

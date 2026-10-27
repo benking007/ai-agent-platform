@@ -2,7 +2,9 @@
 """P2：定时唤醒、一句话创建、一次性删除、资料库、对话工具。"""
 from __future__ import annotations
 
+import asyncio
 import json
+import threading
 import unittest
 import uuid
 from datetime import datetime, timedelta
@@ -12,7 +14,8 @@ from zoneinfo import ZoneInfo
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
-from app.agent_runtime import default_tool_allowlist
+from app.agent_runtime import _user_message_content, default_tool_allowlist
+from app.agent_types import AgentResult
 from app.agent_tool_registry import TOOL_REGISTRY, bind_tool_context_args
 from app.agent_tools import _h_create_bot_schedule
 from app.automation_runner import collect_due_tasks
@@ -30,6 +33,22 @@ _PNG = (
     b"\x00\x00\x00\nIDATx\x9cc\x00\x01\x00\x00\x05\x00\x01\r\n-\xb4"
     b"\x00\x00\x00\x00IEND\xaeB`\x82"
 )
+
+
+def _run_spawn(coro, *, name):
+    error: list[BaseException] = []
+
+    def go() -> None:
+        try:
+            asyncio.run(coro)
+        except BaseException as exc:  # noqa: BLE001 - surface worker failures
+            error.append(exc)
+
+    thread = threading.Thread(target=go, name=name)
+    thread.start()
+    thread.join(20)
+    if error:
+        raise error[0]
 
 
 def _register(client: TestClient, username: str) -> tuple[dict, int]:
@@ -274,6 +293,7 @@ class MybotP2ApiTests(unittest.TestCase):
         self.assertEqual(uploaded.status_code, 200, uploaded.text)
         item_id = int(uploaded.json()["id"])
         self.assertEqual(uploaded.json()["kind"], "file")
+        self.assertEqual(len(uploaded.json()["file_id"]), 32)
         image = self.client.post(
             f"/api/mybots/{bot_id}/upload",
             headers=self.alice,
@@ -315,6 +335,144 @@ class MybotP2ApiTests(unittest.TestCase):
         )
         self.assertEqual(blocked.status_code, 409, blocked.text)
 
+
+
+    def test_image_attachment_reaches_local_model_as_bytes(self):
+        bot_id = self._bot(self.alice, "看图")
+        uploaded = self.client.post(
+            f"/api/mybots/{bot_id}/upload",
+            headers=self.alice,
+            files={"file": ("bot.png", _PNG, "image/png")},
+        )
+        self.assertEqual(uploaded.status_code, 200, uploaded.text)
+        file_id = uploaded.json()["file_id"]
+        captured: dict = {}
+
+        async def fake_agent(*args, **kwargs):
+            captured["prompt"] = args[1]
+            captured["image_paths"] = list(kwargs.get("image_paths") or [])
+            captured["user_id"] = kwargs["context"]["user_id"]
+            return AgentResult(answer="这是一张小图。")
+
+        with (
+            patch("app.agent_runtime.run_agent", new=AsyncMock(side_effect=fake_agent)),
+            patch("app.mybot.spawn_background_task", side_effect=_run_spawn),
+        ):
+            sent = self.client.post(
+                f"/api/mybots/{bot_id}/messages",
+                headers=self.alice,
+                json={
+                    "text": "600519 现在多少钱",
+                    "attachments": [{"id": file_id, "kind": "image", "name": "bot.png"}],
+                },
+            )
+        self.assertEqual(sent.status_code, 202, sent.text)
+        self.assertIn("[图片附件：", captured["prompt"])
+        self.assertNotRegex(captured["prompt"], r"(^|\n)附件：")
+        self.assertIn("600519 现在多少钱", captured["prompt"])
+        self.assertTrue(captured["image_paths"])
+        content = _user_message_content(
+            captured["prompt"], captured["image_paths"], captured["user_id"]
+        )
+        self.assertIsInstance(content, list)
+        urls = [
+            part.get("image_url", {}).get("url", "")
+            for part in content
+            if isinstance(part, dict) and part.get("type") == "image_url"
+        ]
+        self.assertTrue(urls and urls[0].startswith("data:image/png;base64,"))
+        listed = self.client.get(f"/api/mybots/{bot_id}/runs", headers=self.alice)
+        stored = listed.json()["runs"][-1]["user_message"]
+        self.assertIn("[图片附件：", stored)
+        self.assertIn("600519 现在多少钱", stored)
+
+    def test_expert_prompt_keeps_image_marker_and_file_is_not_vision(self):
+        bot_id = self._bot(self.alice, "专家看图")
+        image = self.client.post(
+            f"/api/mybots/{bot_id}/upload",
+            headers=self.alice,
+            files={"file": ("bot.png", _PNG, "image/png")},
+        )
+        note = self.client.post(
+            f"/api/mybots/{bot_id}/upload",
+            headers=self.alice,
+            files={"file": ("笔记.md", "# 标题\n正文".encode(), "text/markdown")},
+        )
+        self.assertEqual(image.status_code, 200, image.text)
+        self.assertEqual(note.status_code, 200, note.text)
+        captured: dict = {}
+
+        async def fake_agent(*args, **kwargs):
+            captured["prompt"] = args[1]
+            captured["user_id"] = kwargs["context"]["user_id"]
+            return AgentResult(answer="研报草稿。")
+
+        from app.mybot_dispatch import fallback_dispatch_brief
+
+        async def fake_brief(**kwargs):
+            return fallback_dispatch_brief(
+                user_text=kwargs.get("user_text") or "",
+                exec_text=kwargs.get("exec_text") or "",
+                persona=kwargs.get("persona") or "",
+                bot_name=kwargs.get("bot_name") or "",
+            )
+
+        with (
+            patch("app.expert.run_agent", new=AsyncMock(side_effect=fake_agent)),
+            patch("app.mybot.compose_dispatch_brief", new=AsyncMock(side_effect=fake_brief)),
+            patch("app.mybot.spawn_background_task", side_effect=_run_spawn),
+        ):
+            sent = self.client.post(
+                f"/api/mybots/{bot_id}/messages",
+                headers=self.alice,
+                json={
+                    "text": "帮我写一份深度研报",
+                    "attachments": [
+                        {"id": image.json()["file_id"], "kind": "file", "name": "bot.png"},
+                        {"id": note.json()["file_id"], "kind": "image", "name": "笔记.md"},
+                    ],
+                },
+            )
+        self.assertEqual(sent.status_code, 202, sent.text)
+        prompt = captured["prompt"]
+        self.assertIn("[图片附件：", prompt)
+        self.assertIn("名称:笔记.md", prompt)
+        self.assertNotRegex(prompt, r"(^|\n)附件：")
+        content = _user_message_content(prompt, None, captured["user_id"])
+        self.assertIsInstance(content, list)
+        urls = [
+            part.get("image_url", {}).get("url", "")
+            for part in content
+            if isinstance(part, dict) and part.get("type") == "image_url"
+        ]
+        self.assertEqual(len(urls), 1)
+        self.assertTrue(urls[0].startswith("data:image/png;base64,"))
+        self.assertIn("标题", prompt)
+
+        too_many = self.client.post(
+            f"/api/mybots/{bot_id}/messages",
+            headers=self.alice,
+            json={
+                "text": "太多了",
+                "attachments": [
+                    {"id": f"{index:032x}", "kind": "file", "name": f"{index}.txt"}
+                    for index in range(7)
+                ],
+            },
+        )
+        self.assertEqual(too_many.status_code, 422, too_many.text)
+
+        own = self.client.get(
+            f"/api/mybots/{bot_id}/uploads/{image.json()['file_id']}",
+            headers=self.alice,
+        )
+        self.assertEqual(own.status_code, 200, own.text)
+        self.assertTrue(own.content.startswith(b"\x89PNG"))
+        foreign = self.client.get(
+            f"/api/mybots/{bot_id}/uploads/{image.json()['file_id']}",
+            headers=self.bob,
+        )
+        self.assertEqual(foreign.status_code, 404, foreign.text)
 
 class CreateBotScheduleToolTests(unittest.IsolatedAsyncioTestCase):
     @classmethod
@@ -394,3 +552,4 @@ class CreateBotScheduleToolTests(unittest.IsolatedAsyncioTestCase):
         expert_payload = json.loads(expert_raw)
         self.assertEqual(expert_payload["plan_type"], "once")
         self.assertIn("删除", expert_payload["message"])
+

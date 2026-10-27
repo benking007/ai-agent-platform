@@ -92,19 +92,23 @@ async def execute_local_turn(
     run_id: int | None = None,
     history_pack: Any | None = None,
     on_event: Any | None = None,
+    image_paths: list[str] | None = None,
 ) -> str:
     """本地去向一律 ``run_agent``。intent 不再选择 formatter。"""
+    from .uploads import visible_user_text
+
+    lookup = visible_user_text(text) or text
     pack = _resolve_history_pack(
         history_pack,
         user_id=user_id,
         bot_id=bot_id,
         run_id=run_id,
-        text=text,
+        text=lookup,
     )
     symbols = list(decision.symbols)
     if not symbols:
         symbols, _market = await resolve_named_symbols(
-            text, fallback_market=decision.market
+            lookup, fallback_market=decision.market
         )
     if not symbols and pack is not None and pack.focus_hint:
         symbols = list(pack.focus_codes)
@@ -117,6 +121,7 @@ async def execute_local_turn(
         symbols=symbols,
         history_pack=pack,
         on_event=on_event,
+        image_paths=image_paths,
     )
 
 
@@ -188,6 +193,7 @@ async def _execute_light_chat(
     symbols: list[str] | None = None,
     history_pack: Any | None = None,
     on_event: Any | None = None,
+    image_paths: list[str] | None = None,
 ) -> str:
     """Bot 本地：短答 invest 循环 + 工具白名单。失败留在 Bot，露出真实错误。"""
     title = (bot_name or "").strip() or "Bot"
@@ -264,6 +270,7 @@ async def _execute_light_chat(
             max_iter=_LIGHT_MAX_ITER,
             tools_allowlist=list(_LIGHT_TOOLS),
             on_event=on_event,
+            image_paths=image_paths or None,
         )
     except Exception:
         logger.warning("mybot local light chat failed", exc_info=True)

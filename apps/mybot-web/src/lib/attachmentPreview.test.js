@@ -9,9 +9,11 @@ import {
   PREVIEW_TEXT_CHARS,
   readAttachmentText,
 } from './attachmentPreview.js';
+import { parseMessageAttachments, visibleImageSlots } from './messageAttachments.js';
 
 const chat = readFileSync(new URL('../pages/Chat.jsx', import.meta.url), 'utf8');
-const preview = readFileSync(new URL('../components/AttachmentPreview.jsx', import.meta.url), 'utf8');
+const gallery = readFileSync(new URL('../components/ImageGallery.jsx', import.meta.url), 'utf8');
+const row = readFileSync(new URL('../components/AttachmentRow.jsx', import.meta.url), 'utf8');
 const css = readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
 
 test('pending composer files classify the same way the library does', () => {
@@ -66,26 +68,53 @@ test('preview urls are blob urls without credentials', () => {
   );
 });
 
-test('composer chip opens a preview and the remove control stays separate', () => {
-  assert.match(chat, /import AttachmentPreview from '\.\.\/components\/AttachmentPreview\.jsx'/);
-  assert.match(chat, /className="composer-file-name"/);
-  assert.match(chat, /aria-label=\{`预览\$\{item\.name\}`\}/);
-  assert.match(chat, /onClick=\{\(\) => openAttachmentPreview\(item\)\}/);
-  assert.match(chat, /className="composer-file-remove"/);
-  assert.match(chat, /aria-label=\{`移除\$\{item\.name\}`\}/);
-  assert.match(chat, /onClick=\{\(event\) => \{\s*event\.stopPropagation\(\);\s*removeAttachment\(item\.key\);\s*\}\}/);
+test('five images show two thumbs and a +3 overlay', () => {
+  const images = [1, 2, 3, 4, 5].map((n) => ({ id: String(n), name: `${n}.png` }));
+  const slots = visibleImageSlots(images);
+  assert.equal(slots.length, 2);
+  assert.equal(slots[0].overlay, 0);
+  assert.equal(slots[1].overlay, 3);
+  assert.equal(slots[1].item.name, '2.png');
+  const pair = visibleImageSlots(images.slice(0, 2));
+  assert.equal(pair.length, 2);
+  assert.equal(pair[1].overlay, 0);
+  const id = 'a'.repeat(32);
+  const fileId = 'b'.repeat(32);
+  const parsed = parseMessageAttachments(
+    `看看这张图\n\n[图片附件：/uploads/${id}.png]\n[文件附件：/uploads/${fileId}.md 名称:笔记.md]`,
+  );
+  assert.equal(parsed.text, '看看这张图');
+  assert.equal(parsed.images[0].id, id);
+  assert.equal(parsed.files[0].name, '笔记.md');
+  assert.equal(parsed.text.includes('附件：'), false);
+});
+
+test('image row opens a fullscreen gallery and files stay names', () => {
+  assert.match(chat, /import ImageGallery from '\.\.\/components\/ImageGallery\.jsx'/);
+  assert.match(chat, /import AttachmentRow from '\.\.\/components\/AttachmentRow\.jsx'/);
+  assert.match(chat, /MAX_MESSAGE_ATTACHMENTS/);
+  assert.match(chat, /picked\.slice\(0, room\)/);
+  assert.match(chat, /mybotsApi\.fileBlob/);
+  assert.match(chat, /mybotsApi\.send\(id, value, uploaded\)/);
+  assert.equal(chat.includes('AttachmentPreview'), false);
+  assert.equal(chat.includes('window.open'), false);
+  assert.match(row, /<span className="attach-file-name">/);
+  assert.match(row, /attach-thumb-more/);
+  assert.equal(row.includes('<img'), true);
   const removeAt = chat.indexOf('function removeAttachment');
   const removeFn = chat.slice(removeAt, chat.indexOf('function send(', removeAt));
   assert.match(removeFn, /setAttachments\(\(prev\) => prev\.filter\(\(row\) => row\.key !== key\)\)/);
-  assert.equal(removeFn.includes('openAttachmentPreview'), false);
-  assert.match(preview, /openBlobPreviewUrl\(file\)/);
-  assert.match(preview, /<img src=\{url\}/);
-  assert.match(preview, /<iframe className="composer-preview-frame" src=\{url\}/);
-  assert.match(preview, /href=\{url\} download=\{label\}/);
-  assert.equal(preview.includes('Authorization'), false);
-  assert.equal(preview.includes('window.open'), false);
-  assert.equal(chat.includes('window.open'), false);
-  assert.match(css, /\.composer-file-name\s*\{[^}]*cursor:\s*pointer/s);
-  assert.match(css, /\.composer-preview-lightbox\s*\{/);
-  assert.match(css, /\.composer-preview-frame\s*\{/);
+  assert.equal(removeFn.includes('openGallery'), false);
+  assert.match(gallery, /aria-label="下载"/);
+  assert.match(gallery, /aria-label="关闭"/);
+  assert.match(gallery, /download=\{current\.name/);
+  assert.match(gallery, /className="image-gallery-tools"/);
+  assert.equal(gallery.includes('Authorization'), false);
+  assert.equal(gallery.includes('window.open'), false);
+  assert.match(css, /\.attach-row\s*\{[^}]*display:\s*flex/s);
+  assert.match(css, /\.attach-thumb-more\s*\{[^}]*background:\s*rgba\(17,\s*20,\s*24,\s*0\.62\)/s);
+  assert.match(css, /\.image-gallery\s*\{[^}]*background:\s*rgba\(0,\s*0,\s*0,\s*0\.78\)/s);
+  assert.match(css, /\.image-gallery-tools\s*\{[^}]*right:\s*16px/s);
+  assert.match(css, /\.image-gallery-download\s*\{/);
+  assert.match(css, /\.image-gallery-close\s*\{/);
 });

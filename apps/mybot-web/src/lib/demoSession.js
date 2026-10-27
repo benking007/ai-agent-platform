@@ -242,6 +242,16 @@ export function installDemoSession() {
   const original = window.fetch.bind(window);
   let demoTask = null;
   const liveScripts = new Map();
+  const demoUploads = new Map();
+
+  function demoFileId() {
+    const bytes = new Uint8Array(16);
+    if (globalThis.crypto?.getRandomValues) globalThis.crypto.getRandomValues(bytes);
+    else {
+      for (let i = 0; i < bytes.length; i += 1) bytes[i] = Math.floor(Math.random() * 256);
+    }
+    return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+  }
   window.fetch = async (url, options = {}) => {
     const path = String(url);
     const method = String(options.method || 'GET').toUpperCase();
@@ -336,16 +346,48 @@ export function installDemoSession() {
     if (runsMatch && method === 'GET') {
       return jsonResponse({ runs: runs[runsMatch[1]] || [] });
     }
+    const uploadMatch = path.match(/^\/api\/mybots\/([^/]+)\/upload$/);
+    if (uploadMatch && method === 'POST') {
+      const file = options.body?.get?.('file');
+      const name = file?.name || 'file';
+      const id = demoFileId();
+      demoUploads.set(id, file || new Blob());
+      const ext = String(name.split('.').pop() || '').toLowerCase();
+      const kind = ['png', 'jpg', 'jpeg', 'webp', 'gif'].includes(ext) ? 'image' : 'file';
+      return jsonResponse({ id: Date.now(), file_id: id, kind, title: name });
+    }
+    const uploadFileMatch = path.match(/^\/api\/mybots\/([^/]+)\/uploads\/([^/?]+)/);
+    if (uploadFileMatch && method === 'GET') {
+      const file = demoUploads.get(decodeURIComponent(uploadFileMatch[2]));
+      if (!file) return jsonResponse({ detail: '文件不存在' }, 404);
+      return new Response(file, {
+        status: 200,
+        headers: {
+          'Content-Type': file.type || 'application/octet-stream',
+          'Cache-Control': 'private, no-store',
+        },
+      });
+    }
     const sendMatch = path.match(/^\/api\/mybots\/([^/]+)\/messages$/);
     if (sendMatch && method === 'POST') {
       const body = JSON.parse(options.body || '{}');
       const list = runs[sendMatch[1]] || (runs[sendMatch[1]] = []);
       const runId = Date.now();
+      const markerLines = (Array.isArray(body.attachments) ? body.attachments : []).map((item) => {
+        const name = String(item?.name || '附件');
+        const ext = String(name.split('.').pop() || 'bin').toLowerCase();
+        const id = String(item?.id || '');
+        if (item?.kind === 'image' || ['png', 'jpg', 'jpeg', 'webp', 'gif'].includes(ext)) {
+          return `[图片附件：/uploads/${id}.${ext}]`;
+        }
+        return `[文件附件：/uploads/${id}.${ext} 名称:${name}]`;
+      });
+      const visible = String(body.text || '').trim();
       const run = {
         id: runId,
         status: 'running',
         created_at: '刚刚',
-        user_message: body.text || '',
+        user_message: [visible, ...markerLines].filter(Boolean).join('\n'),
         answer: '',
         execution: 'local',
       };

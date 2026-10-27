@@ -35,10 +35,7 @@ export function composerSendText({ draft, suggestion } = {}) {
   return String(suggestion || '').trim();
 }
 
-export function composerOutgoingText({ draft, suggestion, attachments } = {}) {
-  const typed = composerSendText({ draft, suggestion });
-  const names = attachmentNames(attachments);
-  if (!names.length) return typed;
-  const line = `附件：${names.join('、')}`;
-  return typed ? `${typed}\n${line}` : line;
+export function composerOutgoingText({ draft, suggestion } = {}) {
+  // 附件走上传 id，不把「附件：文件名」写进发给模型的正文。
+  return composerSendText({ draft, suggestion });
 }

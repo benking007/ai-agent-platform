@@ -22,13 +22,16 @@ import {
   truncateThinkingLine,
 } from '../lib/liveStream.js';
 import AgentMark from '../components/AgentMark.jsx';
-import AttachmentPreview from '../components/AttachmentPreview.jsx';
+import AttachmentRow from '../components/AttachmentRow.jsx';
 import BotFace from '../components/BotFace.jsx';
+import ImageGallery from '../components/ImageGallery.jsx';
 import BotRail from '../components/BotRail.jsx';
 import PeerThread from '../components/PeerThread.jsx';
 import ShareDialog from '../components/ShareDialog.jsx';
 import { inkOnColor, resolveIcon } from '../lib/botIcon.js';
+import { openBlobPreviewUrl } from '../lib/attachmentPreview.js';
 import { composerCanSend, composerOutgoingText, composerPlaceholder, composerSendText } from '../lib/composer.js';
+import { isImageFile, MAX_MESSAGE_ATTACHMENTS } from '../lib/messageAttachments.js';
 import { shouldPinThreadEnd } from '../lib/threadLayout.js';
 import {
   beginTailFetch,
@@ -391,6 +394,72 @@ function ThinkingLine({ lines, fallback = '正在思考' }) {
   );
 }
 
+function useUploadImageUrls(botId, images) {
+  const list = Array.isArray(images) ? images : [];
+  const key = list.map((image) => `${image.id || ''}:${image.src || ''}`).join('|');
+  const [urls, setUrls] = useState({});
+  useEffect(() => {
+    let cancelled = false;
+    const created = [];
+    const ready = {};
+    const missing = [];
+    for (const image of list) {
+      if (image.src) ready[image.id || image.key] = image.src;
+      else if (image.id) missing.push(image);
+    }
+    setUrls(ready);
+    if (!missing.length || !botId) {
+      return () => {
+        cancelled = true;
+      };
+    }
+    (async () => {
+      const next = { ...ready };
+      for (const image of missing) {
+        try {
+          const blob = await mybotsApi.fileBlob(botId, image.id);
+          const src = openBlobPreviewUrl(blob);
+          created.push(src);
+          next[image.id] = src;
+        } catch {
+          next[image.id] = '';
+        }
+        if (cancelled) return;
+      }
+      if (!cancelled) setUrls(next);
+    })();
+    return () => {
+      cancelled = true;
+      created.forEach((url) => URL.revokeObjectURL(url));
+    };
+  }, [botId, key]);
+  return urls;
+}
+
+function UserBubble({ botId, item, onOpenGallery }) {
+  const images = item.images || [];
+  const urls = useUploadImageUrls(botId, images);
+  const ready = images.map((image) => ({
+    ...image,
+    src: image.src || urls[image.id] || '',
+  }));
+  return (
+    <div className="bubble user">
+      <AttachmentRow
+        images={ready}
+        files={item.files || []}
+        onOpen={(index) => onOpenGallery(ready, index)}
+      />
+      {item.text ? <div className="bubble-text">{item.text}</div> : null}
+    </div>
+  );
+}
+
+function revokeHeldUrls(bucket) {
+  bucket.current.forEach((url) => URL.revokeObjectURL(url));
+  bucket.current = [];
+}
+
 export default function Chat() {
   const { id } = useParams();
   const navigate = useNavigate();
@@ -398,6 +467,7 @@ export default function Chat() {
   const streamEndRef = useRef(null);
   const composerRef = useRef(null);
   const fileRef = useRef(null);
+  const pendingUrlsRef = useRef([]);
   const stickRef = useRef(true);
   const instantPinRef = useRef(true);
   const loadingOlderRef = useRef(false);
@@ -423,11 +493,14 @@ export default function Chat() {
   runsRef.current = runs;
   const [draft, setDraft] = useState('');
   const [attachments, setAttachments] = useState([]);
-  const [previewKey, setPreviewKey] = useState('');
+  const [localUrls, setLocalUrls] = useState({});
+  const [gallery, setGallery] = useState(null);
+  const [attachHint, setAttachHint] = useState('');
   const [error, setError] = useState('');
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [sending, setSending] = useState(false);
   const [pendingText, setPendingText] = useState('');
+  const [pendingBundle, setPendingBundle] = useState(null);
   const [hiddenAsks, setHiddenAsks] = useState({});
   const [proposalState, setProposalState] = useState({});
   const [readerView, setReaderView] = useState(null);
@@ -502,8 +575,11 @@ export default function Chat() {
     setHiddenAsks({});
     setProposalState({});
     setPendingText('');
+    setPendingBundle(null);
+    revokeHeldUrls(pendingUrlsRef);
     setAttachments([]);
-    setPreviewKey('');
+    setGallery(null);
+    setAttachHint('');
     setDrawerOpen(false);
     setReaderView(null);
     return undefined;
@@ -540,9 +616,21 @@ export default function Chat() {
   const working = sending || running || liveBusy;
   const items = withProposalState(applyPendingChoice(threadItems(runs), pendingText), proposalState);
   const lastUser = [...items].reverse().find((item) => item.role === 'user');
-  const showPending = Boolean(pendingText) && lastUser?.text !== pendingText;
+  const pendingImages = pendingBundle?.images || [];
+  const pendingFiles = pendingBundle?.files || [];
+  const pendingActive = Boolean(pendingText) || pendingImages.length > 0 || pendingFiles.length > 0;
+  const pendingEchoed = Boolean(lastUser)
+    && lastUser.text === (pendingBundle?.text || pendingText)
+    && (lastUser.images || []).length >= pendingImages.length
+    && (lastUser.files || []).length >= pendingFiles.length;
+  const showPending = pendingActive && !pendingEchoed;
   const baseItems = showPending
-    ? [...items, { role: 'user', text: pendingText }, { role: 'status', text: '正在思考' }]
+    ? [...items, {
+      role: 'user',
+      text: pendingBundle?.text ?? pendingText,
+      images: pendingImages,
+      files: pendingFiles,
+    }, { role: 'status', text: '正在思考' }]
     : items;
   const displayItems = applyLiveOverlay(baseItems, live, runs);
   const pinThreadEnd = shouldPinThreadEnd({
@@ -561,6 +649,25 @@ export default function Chat() {
     enabled: Boolean(bot?.enabled),
     attachments,
   });
+
+  useEffect(() => {
+    const created = [];
+    const next = {};
+    for (const item of attachments) {
+      if (!isImageFile(item.file)) continue;
+      try {
+        const src = openBlobPreviewUrl(item.file);
+        created.push(src);
+        next[item.key] = src;
+      } catch {
+        next[item.key] = '';
+      }
+    }
+    setLocalUrls(next);
+    return () => {
+      created.forEach((url) => URL.revokeObjectURL(url));
+    };
+  }, [attachments]);
 
   useEffect(() => {
     if (!id || !running) return undefined;
@@ -834,26 +941,57 @@ export default function Chat() {
     await deliverMessage(value, [], value);
   }
 
+  function openGallery(images, index) {
+    const list = images || [];
+    const ready = list.filter((image) => image?.src);
+    if (!ready.length) return;
+    const chosen = list[index];
+    const found = chosen?.src ? ready.indexOf(chosen) : 0;
+    setGallery({ images: ready, index: found >= 0 ? found : 0 });
+  }
+
   async function deliverMessage(value, files, restoreDraft) {
     setSending(true);
     setError('');
+    setGallery(null);
+    const pendingImages = [];
+    const namedFiles = [];
+    revokeHeldUrls(pendingUrlsRef);
+    for (const item of files) {
+      if (isImageFile(item.file)) {
+        const src = openBlobPreviewUrl(item.file);
+        pendingUrlsRef.current.push(src);
+        pendingImages.push({ id: item.key, name: item.name, src });
+      } else {
+        namedFiles.push({ id: item.key, name: item.name });
+      }
+    }
     setDraft('');
     setAttachments([]);
-    setPreviewKey('');
+    setAttachHint('');
     if (!openedOnHistory && items.length === 0) {
       fromEmptyRef.current = value;
       setFromEmpty(true);
     }
     setPendingText(value);
+    setPendingBundle({ text: value, images: pendingImages, files: namedFiles });
     stickRef.current = true;
     if (composerRef.current) {
       composerRef.current.style.height = 'auto';
     }
     try {
+      const uploaded = [];
       for (const item of files) {
-        await mybotsApi.upload(id, item.file);
+        const saved = await mybotsApi.upload(id, item.file);
+        const fileId = String(saved?.file_id || '').trim();
+        if (!fileId) throw new Error('上传没有返回文件');
+        uploaded.push({
+          id: fileId,
+          kind: isImageFile(item.file) ? 'image' : 'file',
+          name: item.name,
+        });
       }
-      const sent = await mybotsApi.send(id, value);
+      const sent = await mybotsApi.send(id, value, uploaded);
       if (sent?.run_id) setLive(emptyLive(sent.run_id));
       await loadRuns(id);
     } catch (err) {
@@ -861,7 +999,9 @@ export default function Chat() {
       setDraft(restoreDraft || '');
       setAttachments(files);
     } finally {
+      revokeHeldUrls(pendingUrlsRef);
       setPendingText('');
+      setPendingBundle(null);
       setSending(false);
     }
   }
@@ -869,7 +1009,7 @@ export default function Chat() {
   function submitComposer() {
     const files = attachments;
     const value = composerOutgoingText({ draft, suggestion, attachments: files });
-    if (!value || !id || sending) return;
+    if ((!value && files.length === 0) || !id || sending) return;
     const typed = composerSendText({ draft, suggestion });
     const open = lastOpenProposal(items);
     const action = proposalReply(typed);
@@ -886,23 +1026,25 @@ export default function Chat() {
     const picked = Array.from(event.target.files || []);
     event.target.value = '';
     if (!picked.length) return;
+    const room = Math.max(0, MAX_MESSAGE_ATTACHMENTS - attachments.length);
+    const accepted = picked.slice(0, room);
+    if (picked.length > room) setAttachHint(`一条消息最多 ${MAX_MESSAGE_ATTACHMENTS} 个附件`);
+    else setAttachHint('');
+    if (!accepted.length) return;
     setAttachments((prev) => [
       ...prev,
-      ...picked.map((file) => ({
+      ...accepted.map((file) => ({
         key: `${file.name}-${file.size}-${file.lastModified}-${Math.random().toString(36).slice(2)}`,
         file,
         name: file.name,
       })),
-    ].slice(0, 8));
-  }
-
-  function openAttachmentPreview(item) {
-    setPreviewKey(item.key);
+    ].slice(0, MAX_MESSAGE_ATTACHMENTS));
   }
 
   function removeAttachment(key) {
     setAttachments((prev) => prev.filter((row) => row.key !== key));
-    setPreviewKey((current) => (current === key ? '' : current));
+    setAttachHint('');
+    setGallery(null);
   }
 
   function send(event) {
@@ -936,7 +1078,12 @@ export default function Chat() {
     navigate('/login', { replace: true });
   }
 
-  const previewAttachment = attachments.find((item) => item.key === previewKey) || null;
+  const composerImages = attachments.filter((item) => isImageFile(item.file)).map((item) => ({
+    ...item,
+    id: item.key,
+    src: localUrls[item.key] || '',
+  }));
+  const composerFiles = attachments.filter((item) => !isImageFile(item.file));
 
   return (
     <div className="app-shell chat-shell" style={shellStyle}>
@@ -995,7 +1142,12 @@ export default function Chat() {
               }
               if (item.role === 'user') {
                 return (
-                  <div key={`user-${index}`} className="bubble user">{item.text}</div>
+                  <UserBubble
+                    key={`user-${index}`}
+                    botId={id}
+                    item={item}
+                    onOpenGallery={openGallery}
+                  />
                 );
               }
               const askKey = `${index}:${item.ask?.question || ''}`;
@@ -1063,33 +1215,15 @@ export default function Chat() {
           {peer ? null : (
           <div className="composer-float">
             {!bot?.enabled && bot ? <p className="composer-hint">这个 bot 已停用</p> : null}
+            {attachHint ? <p className="composer-hint">{attachHint}</p> : null}
             {attachments.length > 0 ? (
-              <ul className="composer-files">
-                {attachments.map((item) => (
-                  <li key={item.key}>
-                    <button
-                      type="button"
-                      className="composer-file-name"
-                      aria-label={`预览${item.name}`}
-                      title={item.name}
-                      onClick={() => openAttachmentPreview(item)}
-                    >
-                      {item.name}
-                    </button>
-                    <button
-                      type="button"
-                      className="composer-file-remove"
-                      aria-label={`移除${item.name}`}
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        removeAttachment(item.key);
-                      }}
-                    >
-                      ×
-                    </button>
-                  </li>
-                ))}
-              </ul>
+              <AttachmentRow
+                images={composerImages}
+                files={composerFiles}
+                removable
+                onOpen={(index) => openGallery(composerImages, index)}
+                onRemove={removeAttachment}
+              />
             ) : null}
             <form className="composer" onSubmit={send}>
               <button
@@ -1097,7 +1231,7 @@ export default function Chat() {
                 className="composer-attach"
                 aria-label="添加附件"
                 title="添加图片或文件"
-                disabled={!bot?.enabled}
+                disabled={!bot?.enabled || attachments.length >= MAX_MESSAGE_ATTACHMENTS}
                 onClick={() => fileRef.current?.click()}
               >
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
@@ -1148,11 +1282,11 @@ export default function Chat() {
           onClose={() => setReaderView(null)}
         />
       ) : null}
-      {previewAttachment ? (
-        <AttachmentPreview
-          file={previewAttachment.file}
-          name={previewAttachment.name}
-          onClose={() => setPreviewKey('')}
+      {gallery ? (
+        <ImageGallery
+          images={gallery.images}
+          startIndex={gallery.index}
+          onClose={() => setGallery(null)}
         />
       ) : null}
     </div>

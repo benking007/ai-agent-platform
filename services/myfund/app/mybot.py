@@ -5,13 +5,16 @@ bot_id 只来自路径和数据库，不接受请求体里的 bot 身份。
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
+import mimetypes
 import re
+from typing import Literal
 
 from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
-from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field
+from fastapi.responses import FileResponse, StreamingResponse
+from pydantic import BaseModel, Field, model_validator
 
 from .answer_cards import build_answer_cards, reader_markdown_from_cards
 from .auth import get_current_user
@@ -72,6 +75,16 @@ from .mybot_route_correction import (
     correction_answers,
     resolve_route_correction,
 )
+from .uploads import (
+    IMAGE_EXTS,
+    apply_attachments,
+    attachment_marker_block,
+    expand_file_attachments,
+    owned_image_paths,
+    resolve_upload_path,
+    sanitize_filename,
+    visible_user_text,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -117,8 +130,27 @@ class BotPatch(BaseModel):
     icon: dict | None = None
 
 
+_MAX_MESSAGE_ATTACHMENTS = 6
+
+
+class MessageAttachmentIn(BaseModel):
+    id: str = Field(min_length=8, max_length=64, pattern=r"^[0-9a-fA-F-]{8,64}$")
+    kind: Literal["image", "file"] = "file"
+    name: str | None = Field(default=None, max_length=256)
+
+
 class MessageIn(BaseModel):
-    text: str = Field(min_length=1, max_length=8000)
+    text: str = Field(default="", max_length=8000)
+    attachments: list[MessageAttachmentIn] | None = Field(
+        default=None,
+        max_length=_MAX_MESSAGE_ATTACHMENTS,
+    )
+
+    @model_validator(mode="after")
+    def _require_text_or_attachments(self):
+        if not (self.text or "").strip() and not self.attachments:
+            raise ValueError("消息或附件至少提供一项")
+        return self
 
 
 class WakeIn(BaseModel):
@@ -285,7 +317,7 @@ def _run_dict(
     display, cards = build_answer_cards(
         stored,
         allow_reader=is_expert,
-        report_title=str(row["user_message"] or "").strip() or None,
+        report_title=visible_user_text(str(row["user_message"] or "")) or None,
     )
     return {
         "id": int(row["id"]),
@@ -766,6 +798,29 @@ async def post_upload(
     )
 
 
+@router.get("/{bot_id}/uploads/{file_id}")
+def get_upload_file(
+    bot_id: int,
+    file_id: str,
+    user: dict = Depends(get_current_user),
+):
+    """本人上传目录里的原文件。前端用 Authorization 取 blob，不把令牌写进图片地址。"""
+    uid = _user_id(user)
+    with get_conn() as conn:
+        _own_bot(conn, uid, bot_id)
+    path = resolve_upload_path(file_id, uid)
+    if path is None or not path.is_file():
+        raise HTTPException(status_code=404, detail="文件不存在")
+    media = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+    return FileResponse(
+        path,
+        media_type=media,
+        filename=path.name,
+        content_disposition_type="inline",
+        headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"},
+    )
+
+
 @router.get("/{bot_id}/deliveries/{call_id}/thread")
 def get_peer_thread(
     bot_id: int,
@@ -829,8 +884,11 @@ async def post_message(
     user: dict = Depends(get_current_user),
 ):
     uid = _user_id(user)
-    text = body.text.strip()
-    if not text:
+    visible = (body.text or "").strip()
+    payload = [item.model_dump() for item in (body.attachments or [])]
+    normalized = _normalize_message_attachments(payload, uid) if payload else []
+    stored, _has_image = apply_attachments(visible, normalized or None, uid)
+    if not stored.strip():
         raise HTTPException(status_code=400, detail="消息不能为空")
     with get_conn() as conn:
         bot = _own_bot(conn, uid, bot_id)
@@ -842,7 +900,7 @@ async def post_message(
         cur = conn.execute(
             "INSERT INTO mybot_run (user_id, bot_id, status, user_message) "
             "VALUES (?, ?, 'running', ?)",
-            (uid, int(bot["id"]), text),
+            (uid, int(bot["id"]), stored),
         )
         run_id = int(cur.lastrowid)
     spawn_background_task(
@@ -916,6 +974,39 @@ def _finish_from_expert(run_id: int, envelope: dict) -> None:
     _finish_run(run_id, status="failed", error=error_text or status or "expert_internal")
 
 
+def _normalize_message_attachments(attachments: list[dict], user_id: int) -> list[dict]:
+    """附件种类以扩展名为准，不信客户端传来的 kind。"""
+    out: list[dict] = []
+    for item in attachments:
+        file_id = str(item.get("id") or "").strip()
+        path = resolve_upload_path(file_id, user_id)
+        if path is None:
+            raise HTTPException(status_code=400, detail="附件不存在或非法")
+        ext = path.suffix.lower().lstrip(".")
+        kind = "image" if ext in IMAGE_EXTS else "file"
+        out.append({
+            "id": file_id,
+            "kind": kind,
+            "name": sanitize_filename(item.get("name") or path.name),
+        })
+    return out
+
+
+async def _model_turn_prompt(exec_text: str, raw: str, user_id: int) -> tuple[str, list[str]]:
+    """可见问题留给路由；模型提示再拼回标记，并把文件正文展开。图片走 vision。"""
+    base = visible_user_text(exec_text)
+    if not base:
+        base = visible_user_text(raw)
+    markers = attachment_marker_block(raw) or attachment_marker_block(exec_text)
+    joined = base
+    if markers and markers not in joined:
+        joined = f"{joined.rstrip()}\n\n{markers}".strip() if joined else markers
+    if not joined:
+        joined = "请看附件。"
+    expanded = await asyncio.to_thread(expand_file_attachments, joined, user_id=user_id)
+    return expanded, owned_image_paths(raw or exec_text, user_id)
+
+
 async def execute_mybot_run(run_id: int) -> None:
     """执行已落库的运行。bot_id 只从这一行读取。
 
@@ -935,7 +1026,10 @@ async def execute_mybot_run(run_id: int) -> None:
     sink = RunEventSink(int(run_id))
     bot_id = int(row["bot_id"])
     user_id = int(row["user_id"])
-    text = str(row["user_message"] or "")
+    raw_message = str(row["user_message"] or "")
+    text = visible_user_text(raw_message)
+    if not text and attachment_marker_block(raw_message):
+        text = "请看附件"
     persona = (row["persona"] or "").strip()
     bot_name = (row["name"] or "").strip()
     keyword_decision = None
@@ -1027,16 +1121,20 @@ async def execute_mybot_run(run_id: int) -> None:
             )
             # 本地回合把 runtime 的计划 / 工具 / 思考增量 / 正文增量推到 SSE。
             sink.open(execution="local")
+            local_prompt, image_paths = await _model_turn_prompt(
+                exec_text, raw_message, user_id
+            )
             answer = await execute_local_turn(
                 decision,
                 user_id=user_id,
                 bot_id=bot_id,
-                text=exec_text,
+                text=local_prompt,
                 persona=persona,
                 bot_name=bot_name,
                 run_id=int(run_id),
                 history_pack=history_pack,
                 on_event=sink.handle,
+                image_paths=image_paths,
             )
         except Exception as exc:  # noqa: BLE001 - 运行失败要落成终态
             logger.exception("mybot local run failed run_id=%s", run_id)
@@ -1106,6 +1204,9 @@ async def execute_mybot_run(run_id: int) -> None:
     # 幂等键仍是 mybot:{bot}:{run}。session_id 换成首页投资会话 uuid，
     # 让这一轮出现在 myfund 最近会话里。pill 仍按 expert_call 打开站内对话。
     sink.open(execution="expert")
+    expert_prompt, _image_paths = await _model_turn_prompt(
+        brief.text, raw_message, user_id
+    )
     idempotency_key = f"mybot:{bot_id}:{int(run_id)}"
     invest_session_id, minted_session_id = resolve_dispatch_invest_session(
         user_id=user_id,
@@ -1121,7 +1222,7 @@ async def execute_mybot_run(run_id: int) -> None:
             bot_id=bot_id,
             idempotency_key=idempotency_key,
             input_kind="text",
-            input_text=brief.text,
+            input_text=expert_prompt,
             session_id=invest_session_id,
             message_id=int(run_id),
             persona=(row["persona"] or "").strip() or None,
@@ -1221,7 +1322,8 @@ def _finish_run(
                 user_id=int(row["user_id"]),
                 bot_id=int(row["bot_id"]),
                 after_run_id=int(run_id),
-                user_text=str(row["user_message"] or ""),
+                user_text=visible_user_text(str(row["user_message"] or ""))
+                or str(row["user_message"] or ""),
                 answer=answer,
             )
         except Exception:  # noqa: BLE001 - 焦点落库不得挡应答

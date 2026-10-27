@@ -164,10 +164,17 @@ export const mybotsApi = {
     `/api/mybots/${encodeURIComponent(botId)}/upload`,
     file,
   ),
-  send: (botId, text) => request(`/api/mybots/${encodeURIComponent(botId)}/messages`, {
-    method: 'POST',
-    body: { text },
-  }),
+  fileBlob: (botId, fileId) => binaryRequest(
+    `/api/mybots/${encodeURIComponent(botId)}/uploads/${encodeURIComponent(fileId)}`,
+  ),
+  send: (botId, text, attachments) => {
+    const body = { text: text || '' };
+    if (Array.isArray(attachments) && attachments.length) body.attachments = attachments;
+    return request(`/api/mybots/${encodeURIComponent(botId)}/messages`, {
+      method: 'POST',
+      body,
+    });
+  },
   stream: (botId, runId, options) => streamRun(botId, runId, options),
 };
 
