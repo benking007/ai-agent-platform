@@ -19,6 +19,11 @@ from .orchestration_core import billable_input_tokens, normalize_usage
 
 DEFAULT_INPUT_PRICE = 1.0
 DEFAULT_OUTPUT_PRICE = 2.0
+# price_per_1k_* 列名是历史名称，表结构不改。
+# 扣点：round(计费输入 / TOKENS_PER_PRICE_UNIT × 入价)
+#     + round(输出 / TOKENS_PER_PRICE_UNIT × 出价)。
+# 有效单位是点 / 2000 token。round 沿用 Python 内建（半数向偶数）。
+TOKENS_PER_PRICE_UNIT = 2000
 DEFAULT_SIGNUP_BONUS = 10000
 
 OVERDRAFT_ABS_DEFAULT = 500
@@ -533,6 +538,20 @@ def _surface_floor(surface: str, hint: Mapping[str, Any] | None) -> int:
     return SURFACE_POINT_FLOOR.get(key, SURFACE_POINT_FLOOR["aux"])
 
 
+def _points_from_prices(
+    charged_input: float,
+    output_tokens: float,
+    price_input: float,
+    price_output: float,
+) -> int:
+    """把已折算的计费 token 按目录价换成点数。除数是 TOKENS_PER_PRICE_UNIT。"""
+    unit = float(TOKENS_PER_PRICE_UNIT)
+    return int(
+        round(float(charged_input) / unit * float(price_input))
+        + round(float(output_tokens) / unit * float(price_output))
+    )
+
+
 def _points_from_tokens(
     conn: sqlite3.Connection,
     model_key: str,
@@ -542,17 +561,25 @@ def _points_from_tokens(
     *,
     implied_per_1k: float = 0.0,
 ) -> int:
+    """按现价估算点数。
+
+    ``implied_per_1k`` 名称保留。它的单位与目录价一致：点 /
+    ``TOKENS_PER_PRICE_UNIT`` token（2000）。只在入价和出价都 <= 0 时使用。
+    ``estimate_run_points`` 用同一除数从流水反推，所以这条兜底换回的点数
+    不随除数改变。
+    """
     price_input, price_output = _model_prices(conn, model_key)
     discount = _configured_cache_discount_percent()
     charged_input = billable_input_tokens(
         input_tokens, cached_input_tokens, discount
     )
     if price_input <= 0 and price_output <= 0 and implied_per_1k > 0:
-        billable_k = (charged_input + output_tokens) / 1000.0
-        return max(0, int(round(billable_k * implied_per_1k)))
-    return int(
-        round(charged_input / 1000 * price_input)
-        + round(output_tokens / 1000 * price_output)
+        billable_units = (charged_input + output_tokens) / float(
+            TOKENS_PER_PRICE_UNIT
+        )
+        return max(0, int(round(billable_units * implied_per_1k)))
+    return _points_from_prices(
+        charged_input, output_tokens, price_input, price_output
     )
 
 
@@ -652,15 +679,16 @@ def estimate_run_points(
             output_tokens = _p75([row[1] for row in samples])
             cached_tokens = _p75([row[2] for row in samples])
             billed = sum(row[3] for row in samples)
-            billable_k = sum(
+            # 与 _points_from_tokens 的 implied_per_1k 同一除数（历史参数名）。
+            billable_units = sum(
                 (
                     billable_input_tokens(row[0], row[2], _configured_cache_discount_percent())
                     + row[1]
                 )
-                / 1000.0
+                / float(TOKENS_PER_PRICE_UNIT)
                 for row in samples
             )
-            implied = (billed / billable_k) if billable_k > 0 else 0.0
+            implied = (billed / billable_units) if billable_units > 0 else 0.0
         else:
             input_tokens = output_tokens = cached_tokens = 0
             implied = 0.0
@@ -998,9 +1026,8 @@ def consume_points(
                 cached_input_tokens,
                 discount,
             )
-            points = int(
-                round(charged_input / 1000 * price_input)
-                + round(output_tokens / 1000 * price_output)
+            points = _points_from_prices(
+                charged_input, output_tokens, price_input, price_output
             )
             balance, reserved = _account_snapshot(conn, user_id)
             available = balance - reserved

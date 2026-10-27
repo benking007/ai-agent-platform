@@ -18,7 +18,7 @@
 
 | 项 | 位置 | 现值 / 规则 |
 |---|---|---|
-| 模型表 | `model.price_per_1k_input` / `price_per_1k_output` | 单位：点 / 1000 token（`schema_sqlite.py:167-183`） |
+| 模型表 | `model.price_per_1k_input` / `price_per_1k_output` | 列名仍是 per_1k（不改列）。实际扣点除数是 2000：点 / 2000 token（`points.TOKENS_PER_PRICE_UNIT`） |
 | 读取 | `points._model_prices` `87-108` | `SELECT ... FROM model WHERE key = ?` |
 | 缺行 / 非法 | 同函数 | 回落 `DEFAULT_INPUT_PRICE=1.0`、`DEFAULT_OUTPUT_PRICE=2.0`（`16-17`） |
 | 目录默认 | `model_defaults.json` | flash / pro / vision 均为 1 / 2 |
@@ -28,7 +28,7 @@
 
 ```
 billable_input = (input - cached) + cached * discount/100
-points = round(billable_input/1000 * price_in) + round(output/1000 * price_out)
+points = round(billable_input/2000 * price_in) + round(output/2000 * price_out)
 if points > max(0, balance):
     raise InsufficientPointsError(f"点数不足：需要 {points}，余额 {available}")
     # 不写流水，同一 ref_id 可在充值后重放
@@ -37,7 +37,7 @@ if points > max(0, balance):
 要点：
 
 - **按 token 计费**，不是按次数、不是按墙钟。
-- **用当前模型表单价**，流水里的 `points` 是当时算死的整数，没有单独存「历史单价」。所谓「历史单价比」只能从流水反推：`points / (billable_k_tokens)`。
+- **用当前模型表单价**，流水里的 `points` 是当时算死的整数，没有单独存「历史单价」。所谓「历史单价比」只能从流水反推：`points / (billable_tokens / 2000)`。参数名 `implied_per_1k` 是历史名称，单位与目录价一致（点 / 2000 token）。
 - token 缺失时，`estimate_usage_tokens`（`points.py:120-135`）用 `len(text)//4` 估；这是**事后补量**，不是跑前预算。
 - `ref_id` 必填；`(user_id, type, ref_id)` UNIQUE（`schema_mysql.py:321`、`db.py:1759`）保证幂等。
 - 余额硬不变式：`available = max(0, balance)`，`adjust_points` 禁止调到负数（`points.py:318-319`）。**现网不可能出现负余额**。
@@ -171,7 +171,7 @@ surface 用 `ref_id` 前缀区分（现网已有稳定约定）：
 price_in, price_out = _model_prices(conn, model_key)          # 现价
 discount = _configured_cache_discount_percent()               # 默认 50
 billable_in = billable_input_tokens(in_tok, cached, discount)
-raw = round(billable_in/1000 * price_in) + round(out_tok/1000 * price_out)
+raw = round(billable_in/2000 * price_in) + round(out_tok/2000 * price_out)
 estimate = ceil(raw * SAFETY)                                 # SAFETY 建议 1.3
 estimate = max(estimate, FLOOR[surface])
 ```
@@ -179,9 +179,10 @@ estimate = max(estimate, FLOOR[surface])
 **「历史单价比」怎么用（只作缺价兜底，不替代公式）：**
 
 ```
-implied_price_per_1k = sum(points) / sum(billable_k_tokens)   # 从流水反推
+# 名称 implied_per_1k 保留；分子分母用同一除数 2000，反推预估与除数无关。
+implied_per_price_unit = sum(points) / sum(billable_tokens / 2000)   # 从流水反推
 # 仅当 model 行缺失或单价被改成 0 时：
-estimate = ceil(billable_k_tokens * implied_price_per_1k * SAFETY)
+estimate = ceil((billable_tokens / 2000) * implied_per_price_unit * SAFETY)
 ```
 
 正常路径必须用 **当前** `model` 表单价 × 历史 token 量。价格上调后预估自动变贵；价格下调后预估变便宜。不要直接拿历史 `points` 当预算（会把旧价冻结进新请求）。

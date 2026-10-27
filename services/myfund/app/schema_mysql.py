@@ -266,6 +266,8 @@ CREATE TABLE IF NOT EXISTS agent_prompt_templates (
     KEY idx_agent_prompt_templates_enabled (enabled, `key`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+-- 列名 price_per_1k_* 为历史名称，不改列。
+-- 扣点除数是 2000（app.points.TOKENS_PER_PRICE_UNIT），有效单位为点 / 2000 token。
 CREATE TABLE IF NOT EXISTS model (
     id                    BIGINT NOT NULL AUTO_INCREMENT,
     `key`                 VARCHAR(64) NOT NULL,

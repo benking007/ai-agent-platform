@@ -164,7 +164,8 @@ CREATE TABLE IF NOT EXISTS agent_prompt_templates (
 CREATE INDEX IF NOT EXISTS idx_agent_prompt_templates_enabled
     ON agent_prompt_templates(enabled, key);
 
--- 模型目录：价格单位为点 / 1000 token。
+-- 模型目录。列名 price_per_1k_* 为历史名称，不改列。
+-- 扣点除数是 2000（app.points.TOKENS_PER_PRICE_UNIT），有效单位为点 / 2000 token。
 CREATE TABLE IF NOT EXISTS model (
     id                    INTEGER PRIMARY KEY AUTOINCREMENT,
     key                   TEXT NOT NULL UNIQUE,
