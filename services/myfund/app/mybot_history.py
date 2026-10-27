@@ -1020,10 +1020,16 @@ def _load_succeeded_turns(
             before_run_id,
         )
         return []
+    from .uploads import attachment_marker_block, visible_user_text
+
     turns: list[dict[str, Any]] = []
     for row in reversed(list(rows or ())):
         run_id = int(row["id"])
-        user = clip_window_text(str(row["user_message"] or ""), role="user")
+        raw_user = str(row["user_message"] or "")
+        shown = visible_user_text(raw_user)
+        if not shown and attachment_marker_block(raw_user):
+            shown = "（附件）"
+        user = clip_window_text(shown, role="user")
         if user:
             item: dict[str, Any] = {"role": "user", "content": user}
             if include_run_id:

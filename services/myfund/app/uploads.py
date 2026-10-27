@@ -334,6 +334,28 @@ def apply_attachments(
     return prompt, has_image
 
 
+_MARKER_LINE_RE = re.compile(r"^\s*\[(?:图片附件|文件附件)[:：][^\]]*\]\s*$")
+
+
+def visible_user_text(message: str) -> str:
+    """去掉附件标记行，留给路由、简报和气泡。路径不进入用户可见正文。"""
+    kept = [
+        line
+        for line in str(message or "").splitlines()
+        if not _MARKER_LINE_RE.match(line)
+    ]
+    return "\n".join(kept).strip()
+
+
+def attachment_marker_block(message: str) -> str:
+    """收集正文里的图片/文件标记，供模型侧拼回。"""
+    return "\n".join(
+        line.strip()
+        for line in str(message or "").splitlines()
+        if _MARKER_LINE_RE.match(line)
+    )
+
+
 # ---------------------------------------------------------------------------
 # 文件附件正文展开（给模型阅读，不进入存储与前端展示）
 # ---------------------------------------------------------------------------

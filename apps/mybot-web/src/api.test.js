@@ -355,6 +355,30 @@ test('library list and upload omit json content type', async () => {
   }
 });
 
+test('send posts attachment ids and file bytes stay off the text line', async () => {
+  const fileId = 'a'.repeat(32);
+  const mock = withFetch((url) => {
+    if (String(url).includes('/uploads/')) return new Response(new Blob(['png']), { status: 200 });
+    return jsonResponse({ run_id: 9 });
+  });
+  try {
+    await mybotsApi.send(7, '看看这张图', [{ id: fileId, kind: 'image', name: 'bot.png' }]);
+    const body = JSON.parse(mock.calls[0].options.body);
+    assert.equal(mock.calls[0].url, '/api/mybots/7/messages');
+    assert.equal(body.text, '看看这张图');
+    assert.equal(body.attachments[0].id, fileId);
+    assert.equal(body.attachments[0].kind, 'image');
+    assert.equal(JSON.stringify(body).includes('附件：'), false);
+    const blob = await mybotsApi.fileBlob(7, fileId);
+    assert.equal(typeof blob.text, 'function');
+    assert.equal(mock.calls[1].url, `/api/mybots/7/uploads/${fileId}`);
+    assert.equal(String(mock.calls[1].url).includes('Authorization'), false);
+    assert.equal(String(mock.calls[1].url).includes('token='), false);
+  } finally {
+    mock.restore();
+  }
+});
+
 test('mybots update patches icon config', async () => {
   const mock = withFetch(() => jsonResponse({
     id: 3,

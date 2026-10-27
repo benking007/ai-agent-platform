@@ -101,11 +101,11 @@ test('attachments can send and stay out of the raw message path', () => {
   }), false);
   assert.equal(
     composerOutgoingText({ draft: '看看这个', attachments: [file, { name: '图.png' }] }),
-    '看看这个\n附件：笔记.md、图.png',
+    '看看这个',
   );
   assert.equal(
     composerOutgoingText({ draft: '', attachments: [file] }),
-    '附件：笔记.md',
+    '',
   );
   assert.equal(composerOutgoingText({ draft: '只有字' }), '只有字');
 });

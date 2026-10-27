@@ -1,3 +1,4 @@
+import { parseMessageAttachments } from './messageAttachments.js';
 import {
   shareMessagesFromRun,
   shareSessionIdForRun,
@@ -463,7 +464,7 @@ export function splitStructured(raw, run = null) {
   const text = followSplit.text;
   const local = String(run?.execution || '').toLowerCase() === 'local';
   const fromCards = local ? null : readerFromCards(run?.cards);
-  const reportTitle = String(run?.user_message || '').trim();
+  const reportTitle = parseMessageAttachments(run?.user_message).text;
   const reader = fromCards || (allowsPageCard(run) ? readerFromMarkdown(text, reportTitle) : null);
   return { text: reader ? '' : text, ask: askSplit.ask, proposal, reader, followUp };
 }
@@ -615,7 +616,10 @@ function progressBubble(note) {
 }
 
 export function itemsForRun(run) {
-  const user = { role: 'user', text: String(run?.user_message || '') };
+  const parsed = parseMessageAttachments(run?.user_message);
+  const user = { role: 'user', text: parsed.text };
+  if (parsed.images.length) user.images = parsed.images;
+  if (parsed.files.length) user.files = parsed.files;
   const delivery = normalizeDelivery(run?.delivery);
   const status = String(run?.status || '');
   const notes = progressNotes(run);

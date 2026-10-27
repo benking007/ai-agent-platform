@@ -284,4 +284,6 @@ def _resolve_item_path(row, user_id: int) -> Path | None:
 def store_upload(user_id: int, bot_id: int, filename: str | None, content_type: str | None, data: bytes) -> dict:
     saved = save_bytes(data, filename, content_type, int(user_id))
     with get_conn() as conn:
-        return record_upload(conn, int(user_id), int(bot_id), saved)
+        item = record_upload(conn, int(user_id), int(bot_id), saved)
+    item["file_id"] = str(saved.get("id") or "")
+    return item
