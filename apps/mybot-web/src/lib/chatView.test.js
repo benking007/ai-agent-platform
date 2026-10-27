@@ -119,7 +119,10 @@ test('expert handoff does not paint a raw stream failure under the thinking line
     chat.includes("setError(err.message || '实时输出中断，结果出来后会刷新')"),
     false,
   );
-  assert.match(chat, /execution !== 'expert'/);
+  assert.match(
+    readFileSync(new URL('./liveStream.js', import.meta.url), 'utf8'),
+    /execution !== 'expert'/,
+  );
   assert.match(chat, /<ThinkingLine/);
 });
 
@@ -387,11 +390,19 @@ test('rail hover intro and create/edit icon picker stay in the product', () => {
   assert.match(face, /className="eye left"/);
   assert.match(face, /busy \? 'busy'/);
   assert.equal(face.includes('<i'), false);
-  assert.match(chat, /const working = sending \|\| running/);
+  assert.match(chat, /const working = view\.working/);
+  assert.match(chat, /focusedRunView\(/);
   assert.match(chat, /localBusyId=\{working \? id : null\}/);
   assert.match(chat, /busy=\{working\}/);
   assert.match(chat, /planRunStartedFollow/);
-  assert.match(chat, /emptyLive\(plan\.runId\)/);
+  assert.match(chat, /emptyLive\(plan\.runId, focusId\)/);
+  assert.match(chat, /liveForFocus\(liveRef\.current, focusId\)/);
+  assert.match(chat, /shouldApplySendLive/);
+  assert.match(chat, /planDeferredFollow/);
+  assert.match(chat, /focusIdRef\.current = id/);
+  assert.match(chat, /sendGenRef\.current \+= 1/);
+  assert.match(chat, /runBotId: liveBotId/);
+  assert.match(chat, /pendingBotRef/);
   assert.match(rail, /localBusyId = null/);
   assert.match(rail, /isRailBusy\(activity, item\.id, localBusyId\)/);
   assert.match(rail, /rail-unread-dot/);

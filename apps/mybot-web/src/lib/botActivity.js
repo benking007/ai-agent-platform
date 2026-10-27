@@ -123,6 +123,32 @@ export function planRunStartedFollow({
   return { follow: true, insert, defer: false, runId, source };
 }
 
+/**
+ * 发送接口晚于切 bot 回来时，只有还停在发出去的那只上才挂 live。
+ */
+export function shouldApplySendLive({ sentBotId = null, focusBotId = null, runId = null } = {}) {
+  const id = Number(runId);
+  if (!Number.isFinite(id) || id <= 0) return false;
+  if (sentBotId == null || sentBotId === '' || focusBotId == null || focusBotId === '') return false;
+  return String(sentBotId) === String(focusBotId);
+}
+
+/**
+ * 当前流还没结束时先记下一条，结束再挂。
+ * 焦点已经换成别的 bot，或记下的 bot 对不上，就丢掉，不能挂到新页面上。
+ */
+export function planDeferredFollow({ deferred = null, focusBotId = null, live = null } = {}) {
+  const runId = Number(deferred?.runId) || 0;
+  const botId = deferred?.botId == null || deferred?.botId === '' ? '' : String(deferred.botId);
+  if (!runId || !botId) return { attach: false, drop: false, runId: 0, botId: '' };
+  if (focusBotId == null || String(focusBotId) === '' || botId !== String(focusBotId)) {
+    return { attach: false, drop: true, runId, botId };
+  }
+  const owned = live && !live.done && String(live.botId ?? '') === botId;
+  if (owned) return { attach: false, drop: false, runId, botId };
+  return { attach: true, drop: true, runId, botId };
+}
+
 export function optimisticRunFromStarted(event) {
   return {
     id: Number(event?.run_id),

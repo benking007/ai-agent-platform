@@ -11,8 +11,10 @@ import {
 import {
   applyLiveOverlay,
   emptyLive,
+  focusedRunView,
   isExpertHandoff,
   isRecoverableStreamError,
+  liveForFocus,
   reduceStreamEvent,
   shouldOpenRunStream,
   streamFailureMessage,
@@ -46,7 +48,9 @@ import {
 } from '../lib/runHistory.js';
 import {
   optimisticRunFromStarted,
+  planDeferredFollow,
   planRunStartedFollow,
+  shouldApplySendLive,
 } from '../lib/botActivity.js';
 import {
   activeFollowUp,
@@ -467,6 +471,8 @@ function revokeHeldUrls(bucket) {
 
 export default function Chat() {
   const { id } = useParams();
+  const focusIdRef = useRef(id);
+  focusIdRef.current = id;
   const navigate = useNavigate();
   const streamRef = useRef(null);
   const streamEndRef = useRef(null);
@@ -482,7 +488,10 @@ export default function Chat() {
   const historyGenRef = useRef(0);
   const runsRef = useRef([]);
   const liveRef = useRef(null);
-  const deferredRunRef = useRef(0);
+  const deferredRunRef = useRef(null);
+  const sendGenRef = useRef(0);
+  const sendBotRef = useRef(null);
+  const pendingBotRef = useRef(null);
   const expertHandoffRef = useRef(false);
   const fromEmptyRef = useRef('');
   const [fromEmpty, setFromEmpty] = useState(false);
@@ -497,7 +506,6 @@ export default function Chat() {
   });
   const runs = history.runs;
   const hasMore = history.hasMore;
-  runsRef.current = runs;
   const [draft, setDraft] = useState('');
   const [attachments, setAttachments] = useState([]);
   const [localUrls, setLocalUrls] = useState({});
@@ -562,6 +570,11 @@ export default function Chat() {
     if (!id) return undefined;
     // 先铺这个 bot 的尾页缓存，网络回来后再换成最新一页。
     historyGenRef.current += 1;
+    // 进行中的发送、延迟挂流都属于上一只 bot。先作废，避免回来后写到这一只上。
+    sendGenRef.current += 1;
+    sendBotRef.current = null;
+    pendingBotRef.current = null;
+    deferredRunRef.current = null;
     fromEmptyRef.current = '';
     stickRef.current = true;
     instantPinRef.current = true;
@@ -580,6 +593,8 @@ export default function Chat() {
     setOverflowPin(false);
     setOpenedOnHistory(Boolean(cached?.runs?.length));
     setHistorySettled(Boolean(cached));
+    setSending(false);
+    setError('');
     setLive(null);
     setHiddenAsks({});
     setProposalState({});
@@ -620,10 +635,23 @@ export default function Chat() {
     ? { '--user': faceColor, '--user-ink': inkOnColor(faceColor) }
     : undefined;
 
-  const running = runs.some((run) => run.status === 'running' || run.status === 'queued');
-  const liveBusy = Boolean(live && !live.done && live.execution !== 'expert');
-  const working = sending || running || liveBusy;
-  const items = withProposalState(applyPendingChoice(threadItems(runs), pendingText), proposalState);
+  // 路由已经是 B 时，A 的历史 / live / 发送中都不能算 B 在忙，也不能拿去画「正在思考」。
+  const view = focusedRunView({
+    focusBotId: id,
+    sending,
+    sendingBotId: sendBotRef.current,
+    historyBotId: history.botId,
+    runs,
+    live,
+  });
+  const visibleRuns = view.runs;
+  const scopedLive = view.live;
+  const running = view.running;
+  const working = view.working;
+  runsRef.current = visibleRuns;
+  const pendingHere = pendingBotRef.current != null
+    && String(pendingBotRef.current) === String(id || '');
+  const items = withProposalState(applyPendingChoice(threadItems(visibleRuns), pendingText), proposalState);
   const lastUser = [...items].reverse().find((item) => item.role === 'user');
   const pendingImages = pendingBundle?.images || [];
   const pendingFiles = pendingBundle?.files || [];
@@ -632,7 +660,7 @@ export default function Chat() {
     && lastUser.text === (pendingBundle?.text || pendingText)
     && (lastUser.images || []).length >= pendingImages.length
     && (lastUser.files || []).length >= pendingFiles.length;
-  const showPending = pendingActive && !pendingEchoed;
+  const showPending = pendingHere && pendingActive && !pendingEchoed;
   const baseItems = showPending
     ? [...items, {
       role: 'user',
@@ -641,7 +669,7 @@ export default function Chat() {
       files: pendingFiles,
     }, { role: 'status', text: '正在思考' }]
     : items;
-  const displayItems = applyLiveOverlay(baseItems, live, runs);
+  const displayItems = applyLiveOverlay(baseItems, scopedLive, visibleRuns);
   const pinThreadEnd = shouldPinThreadEnd({
     itemCount: displayItems.length,
     fromEmpty,
@@ -721,10 +749,11 @@ export default function Chat() {
     };
   }, [buildingIds.join(',')]);
 
-  const liveRunId = live?.runId || 0;
-  const liveDone = Boolean(live?.done);
-  const liveRun = runs.find((run) => Number(run?.id) === Number(liveRunId)) || null;
-  const expertHandoff = isExpertHandoff(live, liveRun);
+  const liveRunId = scopedLive?.runId || 0;
+  const liveBotId = scopedLive?.botId ?? null;
+  const liveDone = Boolean(scopedLive?.done);
+  const liveRun = visibleRuns.find((run) => Number(run?.id) === Number(liveRunId)) || null;
+  const expertHandoff = isExpertHandoff(scopedLive, liveRun);
   expertHandoffRef.current = expertHandoff;
 
   useEffect(() => {
@@ -736,77 +765,96 @@ export default function Chat() {
     if (!liveRunId || !liveRun || !expertHandoff) return;
     const status = String(liveRun.status || '');
     if (status !== 'running' && status !== 'queued') {
-      setLive((prev) => (prev && Number(prev.runId) === Number(liveRunId) ? null : prev));
+      setLive((prev) => (
+        prev && Number(prev.runId) === Number(liveRunId) && String(prev.botId || '') === String(id || '')
+          ? null
+          : prev
+      ));
       return;
     }
-    if (String(live?.execution || '').toLowerCase() === 'expert') return;
+    if (String(scopedLive?.execution || '').toLowerCase() === 'expert') return;
     setLive((prev) => {
       if (!prev || Number(prev.runId) !== Number(liveRunId)) return prev;
+      if (String(prev.botId || '') !== String(id || '')) return prev;
       if (String(prev.execution || '').toLowerCase() === 'expert') return prev;
       return { ...prev, execution: 'expert' };
     });
-  }, [expertHandoff, live, liveRun, liveRunId]);
+  }, [expertHandoff, scopedLive, liveRun, liveRunId, id]);
 
-  useEffect(() => {
-    deferredRunRef.current = 0;
+  useLayoutEffect(() => {
+    deferredRunRef.current = null;
     markFocused(id || null);
   }, [id, markFocused]);
 
+  // 迟到的 setLive 如果还带着上一只 bot，在画和开流之前丢掉。token 增量不改 botId，不进这里。
+  useLayoutEffect(() => {
+    if (live && !liveForFocus(live, id)) setLive(null);
+  }, [id, live?.botId]);
+
   useEffect(() => subscribe((event) => {
-    if (!id) return;
+    const focusId = focusIdRef.current;
+    if (!focusId) return;
     if (event?.kind === 'run_finished') {
-      if (String(event.bot_id) === String(id)) loadRuns(id).catch(() => {});
+      if (String(event.bot_id) === String(focusId)) loadRuns(focusId).catch(() => {});
       return;
     }
     const plan = planRunStartedFollow({
-      focusBotId: id,
+      focusBotId: focusId,
       event,
-      live: liveRef.current,
+      live: liveForFocus(liveRef.current, focusId),
       knownRunIds: runsRef.current.map((run) => run.id),
     });
-    if (!plan.runId || String(event?.bot_id) !== String(id)) return;
+    if (!plan.runId || String(event?.bot_id) !== String(focusId)) return;
     if (plan.insert) {
       dispatchHistory({
         type: 'upsert',
-        botId: id,
+        botId: focusId,
         run: optimisticRunFromStarted(event),
       });
     }
-    if (plan.defer) deferredRunRef.current = plan.runId;
+    if (plan.defer) deferredRunRef.current = { botId: String(focusId), runId: plan.runId };
     if (plan.follow) {
-      deferredRunRef.current = 0;
-      setLive(emptyLive(plan.runId));
+      deferredRunRef.current = null;
+      setLive(emptyLive(plan.runId, focusId));
     }
-    loadRuns(id).catch(() => {});
-  }), [id, loadRuns, subscribe]);
+    loadRuns(focusId).catch(() => {});
+  }), [loadRuns, subscribe]);
 
   useEffect(() => {
-    if (live && !live.done) return;
-    const next = Number(deferredRunRef.current || 0);
-    if (!next) return;
-    deferredRunRef.current = 0;
-    setLive(emptyLive(next));
-  }, [live]);
+    const plan = planDeferredFollow({
+      deferred: deferredRunRef.current,
+      focusBotId: id,
+      live: liveForFocus(live, id),
+    });
+    if (!plan.drop && !plan.attach) return;
+    deferredRunRef.current = null;
+    if (plan.attach) setLive(emptyLive(plan.runId, plan.botId));
+  }, [live, id]);
 
   useEffect(() => {
     if (!shouldOpenRunStream({
       botId: id,
       runId: liveRunId,
+      runBotId: liveBotId,
       done: liveDone,
       expert: expertHandoff,
     })) {
       return undefined;
     }
+    const openedBot = String(id);
     const controller = new AbortController();
     let expertMeta = false;
-    mybotsApi.stream(id, liveRunId, {
+    mybotsApi.stream(openedBot, liveRunId, {
       signal: controller.signal,
       onEvent: (event) => {
+        if (String(focusIdRef.current) !== openedBot) return;
         const expertEvent = event?.kind === 'meta'
           && String(event.execution || '').toLowerCase() === 'expert';
         if (expertEvent) expertMeta = true;
         setLive((prev) => reduceStreamEvent(
-          prev && Number(prev.runId) === Number(liveRunId) ? prev : emptyLive(liveRunId),
+          prev && Number(prev.runId) === Number(liveRunId) && String(prev.botId) === openedBot
+            ? prev
+            : emptyLive(liveRunId, openedBot),
           event,
         ));
         // 专家只发 meta + 终态 done，阶段气泡走轮询。挂着这条 SSE 等研报回来时，
@@ -814,6 +862,7 @@ export default function Chat() {
         if (expertEvent) controller.abort();
       },
     }).catch((err) => {
+      if (String(focusIdRef.current) !== openedBot) return;
       const message = streamFailureMessage(err, {
         aborted: controller.signal.aborted,
         expert: expertMeta || expertHandoffRef.current,
@@ -821,14 +870,19 @@ export default function Chat() {
       if (message) setError(message);
     });
     return () => controller.abort();
-  }, [id, liveRunId, liveDone, expertHandoff]);
+  }, [id, liveRunId, liveBotId, liveDone, expertHandoff]);
 
   useEffect(() => {
     if (!id || !liveDone || !liveRunId) return undefined;
     let cancelled = false;
+    const openedBot = String(id);
     loadRuns(id).finally(() => {
-      if (cancelled) return;
-      setLive((prev) => (prev && Number(prev.runId) === Number(liveRunId) ? null : prev));
+      if (cancelled || String(focusIdRef.current) !== openedBot) return;
+      setLive((prev) => (
+        prev && Number(prev.runId) === Number(liveRunId) && String(prev.botId) === openedBot
+          ? null
+          : prev
+      ));
     });
     return () => {
       cancelled = true;
@@ -840,7 +894,7 @@ export default function Chat() {
     const node = streamRef.current;
     if (!node) return;
     if (node.scrollHeight - node.clientHeight > 1) setOverflowPin(true);
-  }, [fromEmpty, overflowPin, displayItems.length, live?.answer, pendingText, id]);
+  }, [fromEmpty, overflowPin, displayItems.length, scopedLive?.answer, pendingText, id]);
 
   useLayoutEffect(() => {
     const anchor = pendingAnchorRef.current;
@@ -864,8 +918,8 @@ export default function Chat() {
     streamEndRef.current?.scrollIntoView({ behavior });
   }, [
     displayItems.length,
-    live?.answer,
-    live?.steps?.length,
+    scopedLive?.answer,
+    scopedLive?.steps?.length,
     pendingText,
     running,
     sending,
@@ -939,6 +993,8 @@ export default function Chat() {
     const label = action === 'cancel' ? '取消' : '确认';
     const key = proposalKey(item);
     if (!item?.proposal || sending) return;
+    const gen = ++sendGenRef.current;
+    sendBotRef.current = id == null ? null : String(id);
     setSending(true);
     setError('');
     stickRef.current = true;
@@ -956,6 +1012,7 @@ export default function Chat() {
       const row = action === 'cancel'
         ? await automationsApi.reject(taskId)
         : await automationsApi.approve(taskId);
+      if (gen !== sendGenRef.current) return;
       setProposalState((prev) => ({
         ...prev,
         [key]: {
@@ -966,6 +1023,7 @@ export default function Chat() {
         },
       }));
     } catch (err) {
+      if (gen !== sendGenRef.current) return;
       setError(err.message || '确认失败');
       setProposalState((prev) => {
         const next = { ...prev };
@@ -973,7 +1031,9 @@ export default function Chat() {
         return next;
       });
     } finally {
+      if (gen !== sendGenRef.current) return;
       setSending(false);
+      sendBotRef.current = null;
     }
   }
 
@@ -1001,6 +1061,8 @@ export default function Chat() {
   }
 
   async function deliverMessage(value, files, restoreDraft) {
+    const gen = ++sendGenRef.current;
+    sendBotRef.current = id == null ? null : String(id);
     setSending(true);
     setError('');
     setGallery(null);
@@ -1023,6 +1085,7 @@ export default function Chat() {
       fromEmptyRef.current = value;
       setFromEmpty(true);
     }
+    pendingBotRef.current = id == null ? null : String(id);
     setPendingText(value);
     setPendingBundle({ text: value, images: pendingImages, files: namedFiles });
     stickRef.current = true;
@@ -1042,17 +1105,28 @@ export default function Chat() {
         });
       }
       const sent = await mybotsApi.send(id, value, uploaded);
-      if (sent?.run_id) setLive(emptyLive(sent.run_id));
+      if (gen !== sendGenRef.current) return;
+      if (shouldApplySendLive({
+        sentBotId: id,
+        focusBotId: focusIdRef.current,
+        runId: sent?.run_id,
+      })) {
+        setLive(emptyLive(sent.run_id, id));
+      }
       await loadRuns(id);
     } catch (err) {
+      if (gen !== sendGenRef.current) return;
       setError(err.message || '发送失败');
       setDraft(restoreDraft || '');
       setAttachments(files);
     } finally {
+      if (gen !== sendGenRef.current) return;
       revokeHeldUrls(pendingUrlsRef);
       setPendingText('');
       setPendingBundle(null);
+      pendingBotRef.current = null;
       setSending(false);
+      sendBotRef.current = null;
     }
   }
 
@@ -1112,7 +1186,7 @@ export default function Chat() {
   useEffect(() => {
     if (!peer?.call_id) return undefined;
     const callId = String(peer.call_id);
-    for (const run of runs) {
+    for (const run of visibleRuns) {
       const delivery = run?.delivery;
       if (!delivery || String(delivery.call_id || '') !== callId) continue;
       if (delivery.status !== peer.status || delivery.direction !== peer.direction) {
@@ -1121,7 +1195,7 @@ export default function Chat() {
       break;
     }
     return undefined;
-  }, [runs, peer]);
+  }, [visibleRuns, peer]);
 
   function logout() {
     setToken('');

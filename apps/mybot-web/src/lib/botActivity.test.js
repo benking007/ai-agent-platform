@@ -10,8 +10,10 @@ import {
   isRailBusy,
   noteEventCursor,
   optimisticRunFromStarted,
+  planDeferredFollow,
   planRunStartedFollow,
   reduceBotActivity,
+  shouldApplySendLive,
   shouldSignalBrowserNotification,
 } from './botActivity.js';
 
@@ -153,6 +155,48 @@ test('current bot follows a new wake run and ignores one already streaming', () 
   });
   assert.equal(message.follow, true);
   assert.equal(message.insert, false);
+});
+
+test('send result and deferred follow stay on the bot that started them', () => {
+  assert.equal(shouldApplySendLive({ sentBotId: '1', focusBotId: '1', runId: 42 }), true);
+  assert.equal(shouldApplySendLive({ sentBotId: 1, focusBotId: '1', runId: 42 }), true);
+  assert.equal(shouldApplySendLive({ sentBotId: '1', focusBotId: '2', runId: 42 }), false);
+  assert.equal(shouldApplySendLive({ sentBotId: '1', focusBotId: '1', runId: 0 }), false);
+  assert.equal(shouldApplySendLive({ sentBotId: '1', focusBotId: '', runId: 42 }), false);
+
+  const waiting = planDeferredFollow({
+    deferred: { botId: '1', runId: 10 },
+    focusBotId: '1',
+    live: { runId: 9, botId: '1', done: false },
+  });
+  assert.equal(waiting.attach, false);
+  assert.equal(waiting.drop, false);
+
+  const ready = planDeferredFollow({
+    deferred: { botId: '1', runId: 10 },
+    focusBotId: '1',
+    live: { runId: 9, botId: '1', done: true },
+  });
+  assert.equal(ready.attach, true);
+  assert.equal(ready.drop, true);
+  assert.equal(ready.runId, 10);
+
+  const switched = planDeferredFollow({
+    deferred: { botId: '1', runId: 10 },
+    focusBotId: '2',
+    live: null,
+  });
+  assert.equal(switched.attach, false);
+  assert.equal(switched.drop, true);
+
+  const idleWake = planRunStartedFollow({
+    focusBotId: 2,
+    event: start(2, 70, 'wake'),
+    live: null,
+    knownRunIds: [],
+  });
+  assert.equal(idleWake.follow, true);
+  assert.equal(idleWake.defer, false);
 });
 
 test('browser notification stays off unless hidden, granted, and not the open bot', () => {
