@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { mybotsApi, setToken } from '../api.js';
+import { useBotActivity } from '../components/BotActivityProvider.jsx';
 import BotRail from '../components/BotRail.jsx';
 import IconPicker from '../components/IconPicker.jsx';
 import { compactIcon, ICON_COLORS, ICON_SHAPES } from '../lib/botIcon.js';
@@ -21,6 +22,11 @@ export default function NewBot() {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const { markFocused } = useBotActivity();
+
+  useEffect(() => {
+    markFocused(null);
+  }, [markFocused]);
 
   useEffect(() => {
     mybotsApi.list()

@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
+import { isRailBusy } from '../lib/botActivity.js';
 import { botBlurb } from '../lib/botIcon.js';
 import { applyRailIntro, hoverFromTouch } from '../lib/railIntro.js';
 import BotFace from './BotFace.jsx';
+import { useBotActivity } from './BotActivityProvider.jsx';
 
 function GridIcon() {
   return (
@@ -24,15 +26,23 @@ function ProfileIcon() {
   );
 }
 
+function railLabel(name, busy, unread) {
+  const bits = [name];
+  if (busy) bits.push('进行中');
+  if (unread) bits.push('有未读');
+  return bits.join('，');
+}
+
 export default function BotRail({
   bots,
   activeId,
   creating = false,
   open = false,
-  busyId = null,
+  localBusyId = null,
   onClose,
   onLogout,
 }) {
+  const { activity, isUnread } = useBotActivity();
   const [introState, setIntroState] = useState({ intro: null, suppressId: null });
   const [accountOpen, setAccountOpen] = useState(false);
   const touchLock = useRef(false);
@@ -88,10 +98,12 @@ export default function BotRail({
           {bots.map((item) => {
             const active = String(item.id) === String(activeId);
             const shown = String(intro?.id) === String(item.id);
+            const busy = isRailBusy(activity, item.id, localBusyId);
+            const unread = isUnread(item.id);
             return (
               <div
                 key={item.id}
-                className={`rail-item${active ? ' on' : ''}`}
+                className={`rail-item${active ? ' on' : ''}${unread ? ' unread' : ''}`}
                 onMouseEnter={(event) => showIntro(item.id, event)}
                 onMouseLeave={() => hideIntro(item.id)}
                 onTouchStart={markTouch}
@@ -100,18 +112,15 @@ export default function BotRail({
                   to={`/${item.id}`}
                   className={`rail-icon${active ? ' on' : ''}`}
                   aria-current={active ? 'page' : undefined}
-                  aria-label={item.name}
+                  aria-label={railLabel(item.name, busy, unread)}
                   aria-describedby={shown ? `bot-intro-${item.id}` : undefined}
                   onFocus={(event) => showIntro(item.id, event)}
                   onBlur={() => hideIntro(item.id)}
                   onClick={() => chooseBot(item.id)}
                 >
-                  <BotFace
-                    bot={item}
-                    size="md"
-                    busy={busyId != null && String(item.id) === String(busyId)}
-                  />
+                  <BotFace bot={item} size="md" busy={busy} />
                 </Link>
+                {unread ? <span className="rail-unread-dot" aria-hidden="true" /> : null}
               </div>
             );
           })}
@@ -161,7 +170,7 @@ export default function BotRail({
           <BotFace
             bot={introBot}
             size="sm"
-            busy={busyId != null && String(introBot.id) === String(busyId)}
+            busy={isRailBusy(activity, introBot.id, localBusyId)}
           />
           <div className="bot-intro-copy">
             <strong>{introBot.name}</strong>

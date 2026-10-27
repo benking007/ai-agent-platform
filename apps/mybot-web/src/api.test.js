@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { authApi, automationsApi, mybotsApi, setToken, streamRun } from './api.js';
+import { authApi, automationsApi, mybotsApi, setToken, streamRun, streamUserEvents } from './api.js';
 import { clearRunTails, readRunTail, writeRunTail } from './lib/runHistory.js';
 
 function jsonResponse(body, status = 200) {
@@ -212,6 +212,72 @@ test('an open stream still rejects a real Load failed', async () => {
     );
   } finally {
     mock.restore();
+  }
+});
+
+test('user event stream keeps bearer, after, and the same SSE records', async () => {
+  const previous = globalThis.localStorage;
+  const saved = new Map();
+  globalThis.localStorage = {
+    getItem: (key) => (saved.has(key) ? saved.get(key) : null),
+    setItem: (key, value) => saved.set(key, String(value)),
+    removeItem: (key) => saved.delete(key),
+  };
+  setToken('tok-events');
+  const events = [];
+  let opened = null;
+  const payload = [
+    'id: 4',
+    'event: run_started',
+    'data: {"seq":4,"kind":"run_started","bot_id":2,"run_id":9,"source":"schedule","created_at":"t","status":"running"}',
+    '',
+    'id: 5',
+    'event: ping',
+    'data: {"seq":5,"kind":"ping","bot_id":0}',
+    '',
+    '',
+  ].join('\n');
+  const body = new ReadableStream({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode(payload));
+      controller.close();
+    },
+  });
+  const mock = withFetch(() => new Response(body, {
+    status: 200,
+    headers: {
+      'Content-Type': 'text/event-stream',
+      'X-Mybot-Events-Gap': '1',
+      'X-Mybot-Events-Cursor': '5',
+    },
+  }));
+  try {
+    await streamUserEvents({
+      after: 3,
+      onOpen: (info) => {
+        opened = info;
+      },
+      onEvent: (event) => events.push(event),
+    });
+    assert.equal(mock.calls.length, 1);
+    assert.equal(mock.calls[0].url, '/api/mybots/events?after=3');
+    assert.equal(mock.calls[0].options.headers.Authorization, 'Bearer tok-events');
+    assert.equal(mock.calls[0].options.headers['Last-Event-ID'], '3');
+    assert.equal(opened.gap, true);
+    assert.equal(opened.cursor, 5);
+    assert.equal(events.length, 2);
+    assert.equal(events[0].kind, 'run_started');
+    assert.equal(events[0].bot_id, 2);
+    assert.equal(events[0].run_id, 9);
+    assert.equal(events[0].source, 'schedule');
+    assert.equal(events[0].seq, 4);
+    assert.equal(events[1].kind, 'ping');
+    assert.equal('answer' in events[0], false);
+  } finally {
+    mock.restore();
+    setToken('');
+    if (previous) globalThis.localStorage = previous;
+    else delete globalThis.localStorage;
   }
 });
 

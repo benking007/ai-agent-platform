@@ -84,6 +84,15 @@ export function reduceRunHistory(state, action) {
       botId: current.botId,
     };
   }
+  if (action.type === 'upsert') {
+    const run = action.run;
+    if (!run || run.id == null) return current;
+    return {
+      runs: mergeRunPages(current.runs, [run]),
+      hasMore: current.hasMore,
+      botId: current.botId,
+    };
+  }
   return current;
 }
 

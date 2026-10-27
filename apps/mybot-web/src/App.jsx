@@ -1,5 +1,6 @@
-import { Navigate, Route, Routes, useNavigate } from 'react-router-dom';
+import { Navigate, Outlet, Route, Routes, useNavigate } from 'react-router-dom';
 import { getToken } from './api.js';
+import BotActivityProvider from './components/BotActivityProvider.jsx';
 import Chat from './pages/Chat.jsx';
 import Login from './pages/Login.jsx';
 import NewBot from './pages/NewBot.jsx';
@@ -9,9 +10,13 @@ import ExpertAnalysis from './pages/manage/ExpertAnalysis.jsx';
 import LibraryList from './pages/manage/LibraryList.jsx';
 import ScheduleList from './pages/manage/ScheduleList.jsx';
 
-function Private({ children }) {
+function Authed() {
   if (!getToken()) return <Navigate to="/login" replace />;
-  return children;
+  return (
+    <BotActivityProvider>
+      <Outlet />
+    </BotActivityProvider>
+  );
 }
 
 export default function App() {
@@ -24,70 +29,16 @@ export default function App() {
           <Login onDone={() => navigate('/', { replace: true })} />
         )}
       />
-      <Route
-        path="/new"
-        element={(
-          <Private>
-            <NewBot />
-          </Private>
-        )}
-      />
-      <Route
-        path="/:botId/manage/expert"
-        element={(
-          <Private>
-            <ExpertAnalysis />
-          </Private>
-        )}
-      />
-      <Route
-        path="/:botId/manage/edit"
-        element={(
-          <Private>
-            <BotEdit />
-          </Private>
-        )}
-      />
-      <Route
-        path="/:botId/manage/schedules"
-        element={(
-          <Private>
-            <ScheduleList />
-          </Private>
-        )}
-      />
-      <Route
-        path="/:botId/manage/library"
-        element={(
-          <Private>
-            <LibraryList />
-          </Private>
-        )}
-      />
-      <Route
-        path="/:botId/manage"
-        element={(
-          <Private>
-            <BotManageHome />
-          </Private>
-        )}
-      />
-      <Route
-        path="/:id"
-        element={(
-          <Private>
-            <Chat />
-          </Private>
-        )}
-      />
-      <Route
-        path="/"
-        element={(
-          <Private>
-            <Chat />
-          </Private>
-        )}
-      />
+      <Route element={<Authed />}>
+        <Route path="/new" element={<NewBot />} />
+        <Route path="/:botId/manage/expert" element={<ExpertAnalysis />} />
+        <Route path="/:botId/manage/edit" element={<BotEdit />} />
+        <Route path="/:botId/manage/schedules" element={<ScheduleList />} />
+        <Route path="/:botId/manage/library" element={<LibraryList />} />
+        <Route path="/:botId/manage" element={<BotManageHome />} />
+        <Route path="/:id" element={<Chat />} />
+        <Route path="/" element={<Chat />} />
+      </Route>
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
   );
