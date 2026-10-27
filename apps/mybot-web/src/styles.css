@@ -26,10 +26,10 @@
   --thread-secondary: #8e8e93;
   --thread-link: #6558c0;
   --thread-code: rgba(28, 28, 30, 0.06);
-  /* Inline identifiers in chat bubbles. Darker than the assistant fill (#f1f1f1)
-     so mixed CN/EN/digits separate, still a soft chip rather than a black tag. */
-  --thread-chip: #c6c6cc;
-  --thread-chip-line: rgba(28, 28, 30, 0.10);
+  /* Inline identifiers in chat bubbles. One light step under the assistant fill
+     (#f1f1f1) so CN/EN/digits separate, without a selected-block fill. */
+  --thread-chip: #d8d8de;
+  --thread-chip-line: rgba(28, 28, 30, 0.05);
   --thread-marker: #a1a1a6;
   --thread-body: 16px;
   /* Ask cards / page excerpts stay compact; chat bubbles use --thread-chat-leading. */
