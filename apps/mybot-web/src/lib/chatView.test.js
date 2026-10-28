@@ -239,14 +239,20 @@ test('chat uses an icon rail, floating glass chip/composer and enter-to-send', (
   assert.match(css, /\.composer[\s\S]*backdrop-filter/);
   assert.match(css, /\.bot-rail\s*\{/);
   assert.match(css, /\.rail-icon,\s*\.rail-btn\s*\{[^}]*width:\s*48px/s);
+  assert.match(css, /--rail-plate:\s*60px/);
+  assert.match(css, /--rail-plate-bg:\s*#E6E6E6/);
+  assert.match(css, /\.rail-icon\s*\{[^}]*width:\s*var\(--rail-plate\)/s);
+  assert.match(css, /\.rail-icon\s*\{[^}]*height:\s*var\(--rail-plate\)/s);
+  assert.match(css, /\.rail-icon\s*\{[^}]*background:\s*var\(--rail-plate-bg\)/s);
   assert.match(css, /--avatar-sm:\s*28px/);
-  assert.match(css, /--avatar-md:\s*32px/);
+  assert.match(css, /--avatar-md:\s*40px/);
   assert.match(css, /--avatar-lg:\s*48px/);
   assert.match(css, /--avatar-xl:\s*96px/);
   assert.match(css, /--avatar-sm-capsule-w:\s*36px/);
   assert.match(css, /--avatar-sm-capsule-h:\s*20px/);
-  assert.match(css, /--avatar-md-capsule-w:\s*40px/);
-  assert.match(css, /--avatar-md-capsule-h:\s*24px/);
+  assert.match(css, /--avatar-md-capsule-w:\s*50px/);
+  assert.match(css, /--avatar-md-capsule-h:\s*30px/);
+  assert.match(css, /--avatar-md-clip:\s*43px/);
   assert.match(css, /--avatar-lg-capsule-w:\s*60px/);
   assert.match(css, /--avatar-lg-capsule-h:\s*34px/);
   assert.match(css, /--avatar-lg-clip:\s*52px/);
@@ -341,10 +347,12 @@ test('chat uses an icon rail, floating glass chip/composer and enter-to-send', (
   assert.match(css, /--rail-w:\s*88px/);
   assert.match(css, /\.bot-rail\s*\{[^}]*min-width:\s*var\(--rail-w\)/s);
   assert.match(css, /\.bot-rail\s*\{[^}]*background:\s*#f5f5f5/s);
-  assert.match(css, /\.rail-icon\.on,\s*\.rail-btn\.on,\s*\.rail-btn\.add\.on\s*\{[^}]*background:\s*#eceef2/s);
+  assert.match(css, /\.rail-btn\.on,\s*\.rail-btn\.add\.on\s*\{[^}]*background:\s*#eceef2/s);
+  assert.doesNotMatch(css, /\.rail-icon\.on\s*\{[^}]*background/);
+  assert.doesNotMatch(css, /\.rail-icon:hover\s*\{[^}]*background/);
   assert.doesNotMatch(
     css,
-    /\.rail-icon\.on,\s*\.rail-btn\.on,\s*\.rail-btn\.add\.on\s*\{[^}]*box-shadow/s,
+    /\.rail-btn\.on,\s*\.rail-btn\.add\.on\s*\{[^}]*box-shadow/s,
   );
   assert.doesNotMatch(css, /\.rail-icon\.on \.bot-face\s*\{[^}]*box-shadow/s);
   assert.match(

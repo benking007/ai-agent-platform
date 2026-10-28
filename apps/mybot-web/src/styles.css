@@ -45,28 +45,31 @@
   --glass-border: rgba(255, 255, 255, 0.58);
   --top-h: 56px;
   --rail-w: 88px;
+  /* Bot avatar plate on the left rail. Face glyphs stay centered inside it. */
+  --rail-plate: 60px;
+  --rail-plate-bg: #E6E6E6;
   /* Content column beside the rail. Desktop (rail+main, min-width 721px) widens this. */
   --chat-column-max: 720px;
   /* BotFace size tokens — one family across rail / manage / chat.
      sm: inline (think row, identity chip, peer meta, picker chips, rail intro)
-     md: left rail list (fits the 48px .rail-icon plate)
+     md: left rail list (same inset ratio inside the 60px .rail-icon plate)
      lg: display (manage header, empty chat, picker preview) = #178 scale
      xl: reserved hero; not used on product surfaces this round
      Capsule ~1.76:1 from lg 60×34. Clip-path boxes read smaller, so they bump ~8%. */
   --avatar-sm: 28px;
-  --avatar-md: 32px;
+  --avatar-md: 40px;
   --avatar-lg: 48px;
   --avatar-xl: 96px;
   --avatar-sm-capsule-w: 36px;
   --avatar-sm-capsule-h: 20px;
-  --avatar-md-capsule-w: 40px;
-  --avatar-md-capsule-h: 24px;
+  --avatar-md-capsule-w: 50px;
+  --avatar-md-capsule-h: 30px;
   --avatar-lg-capsule-w: 60px;
   --avatar-lg-capsule-h: 34px;
   --avatar-xl-capsule-w: 120px;
   --avatar-xl-capsule-h: 68px;
   --avatar-sm-clip: 30px;
-  --avatar-md-clip: 34px;
+  --avatar-md-clip: 43px;
   --avatar-lg-clip: 52px;
   --avatar-xl-clip: 104px;
 }
@@ -239,14 +242,9 @@ button { -webkit-tap-highlight-color: transparent; }
   height: 9px;
   border-radius: 50%;
   background: #2f7cf6;
-  box-shadow: 0 0 0 2px #f5f5f5;
+  box-shadow: 0 0 0 2px var(--rail-plate-bg);
   pointer-events: none;
   z-index: 1;
-}
-
-.rail-item.on .rail-unread-dot,
-.rail-item:hover .rail-unread-dot {
-  box-shadow: 0 0 0 2px #eceef2;
 }
 
 .rail-icon,
@@ -266,13 +264,17 @@ button { -webkit-tap-highlight-color: transparent; }
   padding: 0;
 }
 
-.rail-icon.on,
+.rail-icon {
+  width: var(--rail-plate);
+  height: var(--rail-plate);
+  background: var(--rail-plate-bg);
+}
+
 .rail-btn.on,
 .rail-btn.add.on {
   background: #eceef2;
 }
 
-.rail-icon:hover,
 .rail-btn:hover {
   background: #eceef2;
 }
@@ -438,7 +440,7 @@ button { -webkit-tap-highlight-color: transparent; }
 }
 
 .bot-face-sm { width: var(--avatar-sm); height: var(--avatar-sm); }
-/* Rail plate is 48px. md stays inside it with padding on every side. */
+/* Rail plate is 60px. md keeps the old 32/48 inset so the glyph stays centered. */
 .bot-face-md { width: var(--avatar-md); height: var(--avatar-md); }
 .bot-face-lg { width: var(--avatar-lg); height: var(--avatar-lg); }
 .bot-face-xl { width: var(--avatar-xl); height: var(--avatar-xl); }
