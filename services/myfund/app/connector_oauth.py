@@ -25,13 +25,14 @@ from urllib.parse import urlencode
 
 from .connector_mcp import McpCallError, default_transport
 from .db import get_conn
-from .secret_store import encrypt_secret
+from .secret_store import decrypt_secret, encrypt_secret
 
 logger = logging.getLogger(__name__)
 
 DINGTALK_SLUGS = frozenset({"dingtalk", "dingdoc", "dingtable"})
-GOOGLE_SLUGS = frozenset({"google", "gsheets"})
-OAUTH_SLUGS = DINGTALK_SLUGS | GOOGLE_SLUGS
+GOOGLE_SLUGS = frozenset({"google", "gsheets", "gmail"})
+NOTION_SLUGS = frozenset({"notion"})
+OAUTH_SLUGS = DINGTALK_SLUGS | GOOGLE_SLUGS | NOTION_SLUGS
 STATE_TTL_SEC = 600
 _CODE_RE_MAX = 1024
 
@@ -40,6 +41,10 @@ DINGTALK_USER_TOKEN = "https://api.dingtalk.com/v1.0/oauth2/userAccessToken"
 DINGTALK_APP_TOKEN = "https://api.dingtalk.com/v1.0/oauth2/accessToken"
 GOOGLE_AUTHORIZE = "https://accounts.google.com/o/oauth2/v2/auth"
 GOOGLE_TOKEN = "https://oauth2.googleapis.com/token"
+NOTION_AUTHORIZE = "https://mcp.notion.com/authorize"
+NOTION_TOKEN = "https://mcp.notion.com/token"
+NOTION_REGISTER = "https://mcp.notion.com/register"
+NOTION_RESOURCE = "https://mcp.notion.com/mcp"
 
 GOOGLE_SCOPES = {
     "google": "https://www.googleapis.com/auth/drive.readonly",
@@ -47,6 +52,12 @@ GOOGLE_SCOPES = {
         (
             "https://www.googleapis.com/auth/drive.readonly",
             "https://www.googleapis.com/auth/spreadsheets",
+        )
+    ),
+    "gmail": " ".join(
+        (
+            "https://www.googleapis.com/auth/gmail.readonly",
+            "https://www.googleapis.com/auth/gmail.compose",
         )
     ),
 }
@@ -118,6 +129,8 @@ def credential_secrets(raw: str) -> list[str]:
 def build_authorize_url(user_id: int, slug: str, base_url: str) -> str:
     if slug not in OAUTH_SLUGS:
         raise ConnectorError("这个应用不能授权", status_code=404)
+    if slug in NOTION_SLUGS:
+        return _notion_authorize_url(int(user_id), base_url)
     client_id, _secret = _require_client(slug)
     state = issue_state(int(user_id), slug)
     back = redirect_uri(base_url)
@@ -148,7 +161,7 @@ def build_authorize_url(user_id: int, slug: str, base_url: str) -> str:
     return f"{GOOGLE_AUTHORIZE}?{query}"
 
 
-def issue_state(user_id: int, slug: str) -> str:
+def issue_state(user_id: int, slug: str, *, pkce: str = "") -> str:
     _ensure_schema()
     nonce = secrets.token_hex(16)
     exp = int(time.time()) + STATE_TTL_SEC
@@ -166,15 +179,16 @@ def issue_state(user_id: int, slug: str) -> str:
         )
         conn.execute(
             """
-            INSERT INTO connector_oauth_state (nonce, user_id, slug, expires_at, consumed)
-            VALUES (?, ?, ?, ?, 0)
+            INSERT INTO connector_oauth_state
+                (nonce, user_id, slug, expires_at, consumed, pkce_verifier)
+            VALUES (?, ?, ?, ?, 0, ?)
             """,
-            (nonce, int(user_id), slug, expires_at),
+            (nonce, int(user_id), slug, expires_at, (pkce or "")[:160]),
         )
     return signed
 
 
-def consume_state(state: str) -> tuple[int, str]:
+def consume_state(state: str) -> tuple[int, str, str]:
     _ensure_schema()
     blob, sig = _split_state(state)
     expected = _sign(blob)
@@ -199,7 +213,7 @@ def consume_state(state: str) -> tuple[int, str]:
     with get_conn() as conn:
         row = conn.execute(
             """
-            SELECT user_id, slug, consumed FROM connector_oauth_state
+            SELECT user_id, slug, consumed, pkce_verifier FROM connector_oauth_state
             WHERE nonce = ?
             """,
             (nonce,),
@@ -217,11 +231,13 @@ def consume_state(state: str) -> tuple[int, str]:
             "UPDATE connector_oauth_state SET consumed = 1 WHERE nonce = ?",
             (nonce,),
         )
-    return user_id, slug
+    return user_id, slug, str(record.get("pkce_verifier") or "")
 
 
-def exchange_code(slug: str, code: str, base_url: str) -> dict[str, Any]:
+def exchange_code(slug: str, code: str, base_url: str, *, pkce: str = "") -> dict[str, Any]:
     clean = _validate_code(code)
+    if slug in NOTION_SLUGS:
+        return _exchange_notion(clean, base_url, pkce)
     client_id, client_secret = _require_client(slug)
     if slug in DINGTALK_SLUGS:
         status, data, _text = http_request(
@@ -326,13 +342,21 @@ def http_request(
     headers: dict[str, str] | None = None,
     json_body: dict | None = None,
     form: dict | None = None,
+    raw_body: bytes | None = None,
+    content_type: str | None = None,
     secrets: list[str] | tuple[str, ...] = (),
+    timeout: float = 20.0,
+    text_limit: int = 8000,
 ) -> tuple[int, dict | None, str]:
     payload = None
     hdrs = {"Accept": "application/json"}
     if headers:
         hdrs.update(headers)
-    if form is not None:
+    if raw_body is not None:
+        payload = raw_body
+        if content_type:
+            hdrs["Content-Type"] = content_type
+    elif form is not None:
         payload = urlencode(form).encode()
         hdrs["Content-Type"] = "application/x-www-form-urlencoded"
     elif json_body is not None:
@@ -340,7 +364,7 @@ def http_request(
         hdrs["Content-Type"] = "application/json"
     transport = _transport or default_transport
     try:
-        status, _resp_headers, raw = transport(method, url, hdrs, payload, 20.0)
+        status, _resp_headers, raw = transport(method, url, hdrs, payload, timeout)
     except McpCallError as exc:
         raise ConnectorError(str(exc), status_code=502) from None
     except Exception:  # noqa: BLE001
@@ -357,7 +381,7 @@ def http_request(
             parsed = None
         if isinstance(parsed, dict):
             data = parsed
-    return int(status), data, text[:8000]
+    return int(status), data, text[:text_limit]
 
 
 def denied_message(error: str) -> str:
@@ -368,6 +392,8 @@ def denied_message(error: str) -> str:
 
 
 def _refresh(slug: str, cred: dict[str, Any]) -> dict[str, Any]:
+    if slug in NOTION_SLUGS:
+        return _refresh_notion(cred)
     client_id, client_secret = _require_client(slug)
     refresh = str(cred.get("refresh_token") or "")
     if slug in DINGTALK_SLUGS:
@@ -422,6 +448,162 @@ def _save_credential(user_id: int, slug: str, cred: dict[str, Any]) -> None:
             """,
             (sealed, _now(), int(user_id), slug),
         )
+
+
+def _notion_authorize_url(user_id: int, base_url: str) -> str:
+    back = redirect_uri(base_url)
+    client_id, _secret = _notion_client(back)
+    verifier = secrets.token_urlsafe(48)[:120]
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
+    state = issue_state(int(user_id), "notion", pkce=verifier)
+    query = urlencode(
+        {
+            "response_type": "code",
+            "client_id": client_id,
+            "redirect_uri": back,
+            "scope": "default",
+            "state": state,
+            "code_challenge": challenge,
+            "code_challenge_method": "S256",
+            "prompt": "consent",
+            "resource": NOTION_RESOURCE,
+        }
+    )
+    return f"{NOTION_AUTHORIZE}?{query}"
+
+
+def _exchange_notion(code: str, base_url: str, pkce: str) -> dict[str, Any]:
+    verifier = (pkce or "").strip()
+    if len(verifier) < 16:
+        raise ConnectorError("授权校验失败，请重新发起连接。", status_code=400)
+    back = redirect_uri(base_url)
+    client_id, client_secret = _notion_client(back)
+    form = {
+        "grant_type": "authorization_code",
+        "code": code,
+        "client_id": client_id,
+        "redirect_uri": back,
+        "code_verifier": verifier,
+        "resource": NOTION_RESOURCE,
+    }
+    secrets_out = [code, verifier]
+    if client_secret:
+        form["client_secret"] = client_secret
+        secrets_out.append(client_secret)
+    status, data, _text = http_request(
+        "POST",
+        NOTION_TOKEN,
+        form=form,
+        secrets=secrets_out,
+    )
+    token = str((data or {}).get("access_token") or "")
+    if status != 200 or len(token) < 8:
+        raise ConnectorError("Notion 授权没有完成，请重新连接。", status_code=502)
+    expire = int((data or {}).get("expires_in") or 3600)
+    return {
+        "v": 1,
+        "access_token": token,
+        "refresh_token": str((data or {}).get("refresh_token") or ""),
+        "expires_at": int(time.time()) + max(120, expire),
+        "client_id": client_id,
+        "corp_id": "",
+        "union_id": "",
+        "mode": "mcp",
+    }
+
+
+def _refresh_notion(cred: dict[str, Any]) -> dict[str, Any]:
+    refresh = str(cred.get("refresh_token") or "")
+    client_id = str(cred.get("client_id") or os.getenv("NOTION_OAUTH_CLIENT_ID", "")).strip()
+    client_secret = os.getenv("NOTION_OAUTH_CLIENT_SECRET", "").strip()
+    if not client_id or not refresh:
+        raise ConnectorError("授权已过期，请在连接应用里重新授权。", status_code=401)
+    form = {
+        "grant_type": "refresh_token",
+        "refresh_token": refresh,
+        "client_id": client_id,
+        "resource": NOTION_RESOURCE,
+    }
+    secrets_out = [refresh]
+    if client_secret:
+        form["client_secret"] = client_secret
+        secrets_out.append(client_secret)
+    status, data, _text = http_request("POST", NOTION_TOKEN, form=form, secrets=secrets_out)
+    token = str((data or {}).get("access_token") or "")
+    if status != 200 or len(token) < 8:
+        raise ConnectorError("授权已过期，请在连接应用里重新授权。", status_code=401)
+    expire = int((data or {}).get("expires_in") or 3600)
+    updated = dict(cred)
+    updated["access_token"] = token
+    updated["refresh_token"] = str((data or {}).get("refresh_token") or refresh)
+    updated["expires_at"] = int(time.time()) + max(120, expire)
+    updated["client_id"] = client_id
+    return updated
+
+
+def _notion_client(redirect: str) -> tuple[str, str]:
+    """优先用环境变量里的 client。没有就向 Notion 动态注册一次并缓存。"""
+
+    env_id = os.getenv("NOTION_OAUTH_CLIENT_ID", "").strip()
+    env_secret = os.getenv("NOTION_OAUTH_CLIENT_SECRET", "").strip()
+    if env_id:
+        return env_id, env_secret
+    _ensure_schema()
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT client_id, client_secret_enc, redirect_uri FROM connector_oauth_client WHERE slug = ?",
+            ("notion",),
+        ).fetchone()
+    if row is not None:
+        record = _as_dict(row)
+        if str(record.get("redirect_uri") or "") == redirect and str(record.get("client_id") or ""):
+            sealed = str(record.get("client_secret_enc") or "")
+            secret = decrypt_secret(sealed) if sealed.startswith("enc:") else ""
+            return str(record["client_id"]), secret
+    status, data, _text = http_request(
+        "POST",
+        NOTION_REGISTER,
+        json_body={
+            "client_name": "麦复连接",
+            "redirect_uris": [redirect],
+            "grant_types": ["authorization_code", "refresh_token"],
+            "response_types": ["code"],
+            "token_endpoint_auth_method": "none",
+        },
+    )
+    client_id = str((data or {}).get("client_id") or "").strip()
+    if status not in {200, 201} or not client_id:
+        raise ConnectorError(
+            "暂时无法向 Notion 注册连接应用。请稍后再试，或设置 NOTION_OAUTH_CLIENT_ID。",
+            status_code=503,
+        )
+    client_secret = str((data or {}).get("client_secret") or "")
+    sealed = encrypt_secret(client_secret) if client_secret else ""
+    now = _now()
+    with get_conn() as conn:
+        found = conn.execute(
+            "SELECT slug FROM connector_oauth_client WHERE slug = ?",
+            ("notion",),
+        ).fetchone()
+        if found is None:
+            conn.execute(
+                """
+                INSERT INTO connector_oauth_client
+                    (slug, client_id, client_secret_enc, redirect_uri, created_at)
+                VALUES ('notion', ?, ?, ?, ?)
+                """,
+                (client_id, sealed, redirect, now),
+            )
+        else:
+            conn.execute(
+                """
+                UPDATE connector_oauth_client
+                SET client_id = ?, client_secret_enc = ?, redirect_uri = ?, created_at = ?
+                WHERE slug = 'notion'
+                """,
+                (client_id, sealed, redirect, now),
+            )
+    return client_id, client_secret
 
 
 def _require_client(slug: str) -> tuple[str, str]:

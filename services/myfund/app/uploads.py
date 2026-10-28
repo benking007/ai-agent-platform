@@ -19,10 +19,10 @@ IMAGE_EXTS = frozenset({"png", "jpg", "jpeg", "webp", "gif"})
 AVATAR_LOOKUP_EXTS = ("jpg", "jpeg", "png", "gif", "webp")
 PUBLIC_AVATAR_URL = "/api/user/avatar"
 AVATAR_MAX_BYTES = 5 * 1024 * 1024
-FILE_EXTS = frozenset({"pdf", "txt", "md", "csv", "xlsx", "xls", "doc", "docx", "json", "tsv"})
+FILE_EXTS = frozenset({"pdf", "txt", "md", "csv", "xlsx", "xls", "doc", "docx", "json", "tsv", "pptx"})
 ALLOWED_EXTS = IMAGE_EXTS | FILE_EXTS
 # 对外可见的支持范围说明（错误提示用）
-SUPPORTED_FILE_LABEL = "md、txt、csv、tsv、json、pdf、doc、docx、xls、xlsx"
+SUPPORTED_FILE_LABEL = "md、txt、csv、tsv、json、pdf、doc、docx、xls、xlsx、pptx"
 UPLOAD_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 IMAGE_MARKER_RE = re.compile(r"\[图片附件[:：]")
 IMAGE_PATH_RE = re.compile(r"\[图片附件[:：]\s*([^\]\n]+)\]")

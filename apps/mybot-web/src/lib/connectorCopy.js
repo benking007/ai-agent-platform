@@ -31,6 +31,7 @@ export function connectorRecommendRank(item) {
 export function connectorAction(item) {
   if (item?.connected) return 'manage';
   const auth = String(item?.auth || '');
+  if (auth === 'platform' && item?.availability === 'available') return 'platform';
   if (auth === 'oauth' || auth === 'url') return 'oauth';
   if ((auth === 'token' || auth === 'api_key') && item?.availability === 'available') {
     return 'credential';

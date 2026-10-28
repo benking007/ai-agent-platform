@@ -58,6 +58,8 @@ test('market is a modal and secrets stay in the second dialog', () => {
   assert.match(market, /即将支持/);
   assert.match(market, /去授权/);
   assert.match(market, /data-testid="connector-authorize"/);
+  assert.match(market, /data-testid="connector-enable"/);
+  assert.match(market, /启用/);
   assert.match(market, /connector-oauth/);
   assert.match(market, /notifyConnectionsChanged/);
   assert.match(api, /\/api\/connectors\/connections/);
@@ -78,6 +80,8 @@ test('connector errors become Chinese and actions branch by auth', () => {
     true,
   );
   assert.equal(connectorAction({ auth: 'token', availability: 'available', connected: false }), 'credential');
+  assert.equal(connectorAction({ auth: 'platform', availability: 'available', connected: false }), 'platform');
+  assert.equal(connectorAction({ auth: 'platform', availability: 'stub', connected: false }), 'soon');
   assert.equal(connectorAction({ auth: 'api_key', availability: 'available', connected: false }), 'credential');
   assert.equal(connectorAction({ auth: 'oauth', availability: 'stub', connected: false }), 'oauth');
   assert.equal(connectorAction({ auth: 'token', availability: 'stub', connected: false }), 'soon');

@@ -19,7 +19,9 @@ function badge(item) {
 }
 
 function secretLabel(item) {
-  return item?.auth === 'api_key' ? 'API key' : 'MCP key';
+  if (item?.slug === 'github') return '个人访问令牌';
+  if (item?.auth === 'api_key') return 'API key';
+  return 'MCP key';
 }
 
 function openAuthUrl(url) {
@@ -149,10 +151,12 @@ function DetailDialog({
   onReplace,
   onRefresh,
   onAuthorize,
+  onEnable,
 }) {
   const action = connectorAction(item);
   const showSecret = action === 'credential' || replacing;
   const oauth = action === 'oauth';
+  const platform = action === 'platform';
   const label = secretLabel(item);
   const title = item.connected && !replacing ? `管理 ${item.name}` : `连接 ${item.name}`;
 
@@ -212,6 +216,7 @@ function DetailDialog({
         ) : null}
         {!showSecret && oauth ? (
           <>
+            {item.summary ? <p className="modal-desc">{item.summary}</p> : null}
             <p className="modal-desc">
               {item.availability === 'available'
                 ? '接下来会打开授权页面。完成后这个窗口会自动刷新连接状态。这里不会收集密钥。'
@@ -236,7 +241,26 @@ function DetailDialog({
             </div>
           </>
         ) : null}
-        {!showSecret && !oauth && !item.connected ? (
+        {!showSecret && platform && !item.connected ? (
+          <>
+            <p className="modal-desc">
+              {item.credential_hint || '这个应用使用当前账号，不用粘贴密钥。'}
+            </p>
+            {error ? <p className="auth-error" data-testid="connector-error">{error}</p> : null}
+            <div className="modal-actions">
+              <button
+                type="button"
+                className="btn-primary"
+                data-testid="connector-enable"
+                disabled={busy}
+                onClick={onEnable}
+              >
+                {busy ? '连接中…' : '启用'}
+              </button>
+            </div>
+          </>
+        ) : null}
+        {!showSecret && !oauth && !platform && !item.connected ? (
           <>
             <p className="modal-desc">{item.credential_hint || '这个应用还不能连接。'}</p>
             <div className="modal-actions">
@@ -388,6 +412,22 @@ export default function ConnectorMarket({ open, onClose }) {
     }
   }
 
+  async function enablePlatform() {
+    if (!detail) return;
+    setBusySlug(detail.slug);
+    setDetailError('');
+    try {
+      await connectorsApi.connect(detail.slug, '');
+      await reload();
+      notifyConnectionsChanged();
+      setDetail(null);
+    } catch (err) {
+      setDetailError(connectorErrorCopy(err?.message));
+    } finally {
+      setBusySlug('');
+    }
+  }
+
   async function authorize() {
     if (!detail) return;
     setBusySlug(detail.slug);
@@ -445,6 +485,7 @@ export default function ConnectorMarket({ open, onClose }) {
           }}
           onRefresh={() => { void refreshDetail(); }}
           onAuthorize={() => { void authorize(); }}
+          onEnable={() => { void enablePlatform(); }}
         />
       ) : null}
     </div>,
