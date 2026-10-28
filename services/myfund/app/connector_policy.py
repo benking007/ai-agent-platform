@@ -1,0 +1,67 @@
+# -*- coding: utf-8 -*-
+"""远程工具露出前的只读过滤。写工具不进模型工具面。"""
+from __future__ import annotations
+
+_GITHUB_WRITE = (
+    "create",
+    "update",
+    "delete",
+    "push",
+    "merge",
+    "request",
+    "add_",
+    "remove_",
+    "dismiss",
+    "submit",
+    "fork",
+    "star",
+    "unstar",
+    "close",
+    "reopen",
+    "assign",
+    "write",
+    "upload",
+    "lock",
+    "unlock",
+    "approve",
+    "comment",
+)
+_GITHUB_READ = ("get", "list", "search", "read", "fetch", "find")
+_NOTION_WRITE = (
+    "create",
+    "update",
+    "delete",
+    "move",
+    "duplicate",
+    "append",
+    "insert",
+    "trash",
+    "send",
+)
+_NOTION_READ = ("search", "fetch", "get", "read", "list", "query", "retrieve")
+
+
+def github_tool_allowed(name: str) -> bool:
+    low = (name or "").lower()
+    if any(hint in low for hint in _GITHUB_WRITE):
+        return False
+    return any(hint in low for hint in _GITHUB_READ)
+
+
+def notion_tool_allowed(name: str) -> bool:
+    low = (name or "").lower().replace("-", "_")
+    if low in {"notion_get_comments", "get_comments"}:
+        return True
+    if any(hint in low for hint in _NOTION_WRITE):
+        return False
+    if "comment" in low and "get" not in low:
+        return False
+    return any(hint in low for hint in _NOTION_READ)
+
+
+def remote_allowed(slug: str, name: str) -> bool:
+    if slug == "github":
+        return github_tool_allowed(name)
+    if slug == "notion":
+        return notion_tool_allowed(name)
+    return True

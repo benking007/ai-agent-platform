@@ -26,9 +26,14 @@ import threading
 from datetime import datetime, timezone
 from typing import Any
 
+from . import connector_docling
 from . import connector_facade as facade
+from . import connector_fmp
+from . import connector_gmail
 from . import connector_mcp
 from . import connector_oauth
+from . import connector_policy as policy
+from . import connector_workspace
 from .connector_mcp import McpCallError, McpHttpSession
 from .connector_oauth import ConnectorError
 from .connector_schema import MYSQL_CONNECTOR_DDL, SQLITE_CONNECTOR_DDL
@@ -105,6 +110,8 @@ FINDATA_PRIORITY_NOTE = (
     "这些范围内不要调用 Tushare，也不要两边各答一遍。"
     "Tushare 只用于内置工具没有覆盖的财务、股东、融资融券、资金流、期货等缺口。"
     "Tavily 只做公开网页检索，不要用它回答 A 股行情、日线、估值或基金净值。"
+    "FMP 只补全球公司画像和财务报表，不要用它回答 A股行情、日线、估值或基金净值。"
+    "邮箱连接只读和保存草稿，不会发信。日历以已连接的钉钉办公为准。"
 )
 
 # 官方 HTTP MCP 基址。Tushare 的 key 连接时再拼到查询参数，其它家不把 key 写进目录。
@@ -112,6 +119,10 @@ TUSHARE_ENDPOINT = "https://api.tushare.pro/mcp/"
 TAVILY_ENDPOINT = "https://mcp.tavily.com/mcp/"
 GDRIVE_ENDPOINT = "https://drivemcp.googleapis.com/mcp/v1"
 GSHEETS_ENDPOINT = "https://sheetsmcp.googleapis.com/mcp/v1"
+GITHUB_ENDPOINT = "https://api.githubcopilot.com/mcp/readonly"
+NOTION_ENDPOINT = "https://mcp.notion.com/mcp"
+FMP_ENDPOINT = "https://financialmodelingprep.com/stable/"
+_GITHUB_TOKEN_RE = re.compile(r"^(?:ghp_|gho_|github_pat_)[A-Za-z0-9_]{16,220}$")
 
 CATALOG_SEED: tuple[dict[str, Any], ...] = (
     {
@@ -141,6 +152,20 @@ CATALOG_SEED: tuple[dict[str, Any], ...] = (
         "docs_url": "https://docs.tavily.com/documentation/mcp",
         "auth_url": "",
         "credential_hint": "到 tavily.com 的账户页面复制 API key。",
+    },
+    {
+        "slug": "fmp",
+        "name": "FMP",
+        "summary": "Financial Modeling Prep 稳定版接口。只补全球公司画像和财务报表，不提供行情。",
+        "category": "投研数据",
+        "transport": "facade",
+        "auth": "api_key",
+        "endpoint_url": FMP_ENDPOINT,
+        "availability": "available",
+        "sort_order": 16,
+        "docs_url": "https://site.financialmodelingprep.com/developer/docs/quickstart",
+        "auth_url": "",
+        "credential_hint": "到 financialmodelingprep.com 的 Dashboard 复制 API key。key 只放在请求头里。",
     },
     {
         "slug": "dingtalk",
@@ -215,16 +240,86 @@ CATALOG_SEED: tuple[dict[str, Any], ...] = (
     {
         "slug": "docling",
         "name": "Docling",
-        "summary": "文档解析托管服务。放到后续版本。",
+        "summary": "平台托管的 Docling Serve。解析 PDF、Word、Excel、PPT，并带来源定位。有警告就不算完整成功。",
         "category": "文档解析",
-        "transport": "http",
-        "auth": "token",
+        "transport": "facade",
+        "auth": "platform",
         "endpoint_url": "",
-        "availability": "stub",
+        "availability": "available",
         "sort_order": 40,
+        "docs_url": "https://docling-project.github.io/docling/usage/api_server/rest_api/",
+        "auth_url": "",
+        "credential_hint": "不用粘贴密钥。平台需设置 DOCLING_SERVE_URL，指向已托管的 Docling Serve。",
+    },
+    {
+        "slug": "files",
+        "name": "用户文件",
+        "summary": "读取当前账号上传的文本，并把结果写到输出区。不访问别人的文件。",
+        "category": "文件",
+        "transport": "facade",
+        "auth": "platform",
+        "endpoint_url": "",
+        "availability": "available",
+        "sort_order": 41,
         "docs_url": "",
         "auth_url": "",
-        "credential_hint": "文档解析连接放到后续版本。",
+        "credential_hint": "使用当前登录会话，不用粘贴密钥。",
+    },
+    {
+        "slug": "ledger",
+        "name": "持仓台账",
+        "summary": "读取 CSV 或 Excel 台账，核对资产分布和合计。写回只允许名称包含「测试」的文件。",
+        "category": "投研数据",
+        "transport": "facade",
+        "auth": "platform",
+        "endpoint_url": "",
+        "availability": "available",
+        "sort_order": 42,
+        "docs_url": "",
+        "auth_url": "",
+        "credential_hint": "使用当前登录会话。台账来自你上传的 CSV 或 Excel，不拉行情。",
+    },
+    {
+        "slug": "gmail",
+        "name": "Gmail",
+        "summary": "读取邮件并保存草稿。不会发信。",
+        "category": "办公协作",
+        "transport": "facade",
+        "auth": "oauth",
+        "endpoint_url": "",
+        "availability": "available",
+        "sort_order": 50,
+        "docs_url": "https://developers.google.com/workspace/gmail/api/guides/drafts",
+        "auth_url": "",
+        "credential_hint": "使用 Google 账号授权。这里只会创建草稿，不会调用发送接口。",
+    },
+    {
+        "slug": "notion",
+        "name": "Notion",
+        "summary": "官方远程 MCP。授权后只搜索和读取页面，不改页面。",
+        "category": "办公协作",
+        "transport": "http",
+        "auth": "oauth",
+        "endpoint_url": NOTION_ENDPOINT,
+        "availability": "available",
+        "sort_order": 55,
+        "docs_url": "https://developers.notion.com/guides/mcp/get-started-with-mcp",
+        "auth_url": "",
+        "credential_hint": "使用 Notion 账号授权。平台可设置 NOTION_OAUTH_CLIENT_ID；未设置时会向 Notion 动态注册。",
+    },
+    {
+        "slug": "github",
+        "name": "GitHub",
+        "summary": "官方远程只读 MCP。查看仓库和 issue，不会改仓库。",
+        "category": "研发协作",
+        "transport": "http",
+        "auth": "token",
+        "endpoint_url": GITHUB_ENDPOINT,
+        "availability": "available",
+        "sort_order": 56,
+        "docs_url": "https://github.com/github/github-mcp-server/blob/main/docs/remote-server.md",
+        "auth_url": "",
+        "credential_hint": "粘贴 GitHub 个人访问令牌（ghp_ 或 github_pat_）。连接的是只读地址。",
     },
 )
 
@@ -419,6 +514,8 @@ def select_exposed_tools(slug: str, remote_tools: list[dict]) -> list[dict]:
             continue
         if not facade.google_tool_allowed(slug, remote, tool):
             continue
+        if not policy.remote_allowed(slug, remote):
+            continue
         exposed = exposed_tool_name(slug, remote)
         if not exposed:
             continue
@@ -441,6 +538,16 @@ def select_exposed_tools(slug: str, remote_tools: list[dict]) -> list[dict]:
             description = (
                 f"{description} 保留来源链接和时间。不要用于行情、日线、估值或基金净值。"
             )
+        elif slug == "fmp":
+            description = (
+                f"{description} 只读全球财务。不要用于 A股行情、日线、估值或基金净值。"
+            )
+        elif slug == "github":
+            description = f"{description} 只读。不要用它改仓库、开 issue 或合并。"
+        elif slug == "notion":
+            description = f"{description} 只读。不要用它修改页面。"
+        elif slug == "gmail":
+            description = f"{description} 只读或保存草稿，不会发信。"
         schema = tool.get("inputSchema")
         if not isinstance(schema, dict):
             schema = tool.get("input_schema")
@@ -464,6 +571,7 @@ def ensure_connector_schema(conn=None) -> None:
         script = MYSQL_CONNECTOR_DDL if _is_mysql_conn(owned) else SQLITE_CONNECTOR_DDL
         for statement in _sql_statements(script):
             owned.execute(statement)
+        _ensure_pkce_column(owned)
         if not table_columns(owned, "connector_catalog"):
             return
         _seed_catalog(owned)
@@ -505,6 +613,10 @@ def list_connections(user_id: int) -> dict[str, Any]:
 def connect_user(user_id: int, slug: str, token: str) -> dict[str, Any]:
     uid = int(user_id)
     spec = _require_connectable(slug)
+    if spec.get("auth") == "platform":
+        return _connect_platform(uid, spec)
+    if spec.get("transport") == "facade":
+        return _connect_fmp(uid, spec, token)
     secret = _validate_secret(spec, token)
     session = McpHttpSession(
         str(spec["endpoint_url"]),
@@ -526,6 +638,11 @@ def connect_user(user_id: int, slug: str, token: str) -> dict[str, Any]:
         )
         _discard_session(session)
         status = 400 if exc.code in _CREDENTIAL_CODES else 502
+        if spec.get("slug") == "github" and exc.code in _CREDENTIAL_CODES:
+            raise ConnectorError(
+                "GitHub 拒绝了这个令牌。请确认它仍有效，并且具有读取仓库的权限。",
+                status_code=400,
+            ) from None
         raise ConnectorError(str(exc), status_code=status) from None
     except Exception as exc:  # noqa: BLE001 - 失败文案必须脱敏，且不能带 traceback
         reason = redact_text(str(exc), [secret])
@@ -564,6 +681,104 @@ def connect_user(user_id: int, slug: str, token: str) -> dict[str, Any]:
     return _connection_payload(uid, str(spec["slug"]))
 
 
+def _connect_platform(user_id: int, spec: dict[str, Any]) -> dict[str, Any]:
+    slug = str(spec["slug"])
+    if slug == "docling":
+        connector_docling.probe()
+        tools = connector_docling.tool_defs()
+    elif slug == "files":
+        tools = connector_workspace.file_tools()
+    elif slug == "ledger":
+        tools = connector_workspace.ledger_tools()
+    else:
+        raise ConnectorError("该应用还不能连接", status_code=400)
+    return _finish_connect(user_id, slug, "platform", tools, "platform")
+
+
+def _connect_fmp(user_id: int, spec: dict[str, Any], token: str) -> dict[str, Any]:
+    secret = _validate_secret(spec, token)
+    connector_fmp.probe(secret)
+    return _finish_connect(
+        user_id,
+        str(spec["slug"]),
+        secret,
+        connector_fmp.tool_defs(),
+        "facade",
+        secrets=[secret],
+    )
+
+
+def _finish_connect(
+    user_id: int,
+    slug: str,
+    secret: str,
+    tools: list[dict],
+    session_id: str,
+    secrets: list[str] | None = None,
+) -> dict[str, Any]:
+    stored = sanitize_tool_defs(tools, secrets or [])
+    if not stored:
+        raise ConnectorError("没有发现可用工具。", status_code=502)
+    now = _now()
+    sealed = encrypt_secret(secret)
+    with get_conn() as conn:
+        ensure_connector_schema(conn)
+        _upsert_connection(
+            conn,
+            user_id=int(user_id),
+            slug=slug,
+            credential_enc=sealed,
+            session_id=session_id,
+            tools_json=json.dumps(stored, ensure_ascii=False),
+            now=now,
+        )
+    logger.info("connector connected user_id=%s slug=%s tools=%s", user_id, slug, len(stored))
+    return _connection_payload(int(user_id), slug)
+
+
+def _notion_session(cred: dict[str, Any]):
+    token = str(cred.get("access_token") or "")
+    session = McpHttpSession(
+        NOTION_ENDPOINT,
+        token,
+        transport=_transport_override,
+        auth="bearer",
+    )
+    try:
+        remote = session.connect()
+    except McpCallError as exc:
+        _discard_session(session)
+        if exc.code in _CREDENTIAL_CODES:
+            raise ConnectorError("Notion 拒绝了授权凭证，请重新授权。", status_code=502) from None
+        raise ConnectorError("Notion 没有接受这次授权，请重新连接。", status_code=502) from None
+    visible = [
+        item
+        for item in remote
+        if isinstance(item, dict) and policy.notion_tool_allowed(str(item.get("name") or ""))
+    ]
+    if not visible:
+        _discard_session(session)
+        raise ConnectorError("授权完成，但没有可用的只读工具。", status_code=502)
+    updated = dict(cred)
+    updated["mode"] = "mcp"
+    return visible, updated, session
+
+
+def _ensure_pkce_column(conn) -> None:
+    cols = table_columns(conn, "connector_oauth_state")
+    if not cols or "pkce_verifier" in cols:
+        return
+    if _is_mysql_conn(conn):
+        conn.execute(
+            "ALTER TABLE connector_oauth_state "
+            "ADD COLUMN pkce_verifier VARCHAR(160) NOT NULL DEFAULT ''"
+        )
+        return
+    conn.execute(
+        "ALTER TABLE connector_oauth_state ADD COLUMN pkce_verifier TEXT NOT NULL DEFAULT ''"
+    )
+
+
 def disconnect_user(user_id: int, slug: str) -> dict[str, Any]:
     uid = int(user_id)
     clean = _validate_slug(slug)
@@ -591,9 +806,9 @@ def begin_oauth(user_id: int, slug: str, base_url: str) -> str:
 
 
 def complete_oauth(code: str, state: str, base_url: str) -> str:
-    uid, slug = connector_oauth.consume_state(state)
+    uid, slug, pkce = connector_oauth.consume_state(state)
     spec = _require_oauth_spec(slug)
-    cred = connector_oauth.exchange_code(slug, code, base_url)
+    cred = connector_oauth.exchange_code(slug, code, base_url, pkce=pkce)
     tools, cred, session = _establish_oauth(spec, cred)
     if not tools:
         if session is not None:
@@ -634,6 +849,10 @@ def _establish_oauth(spec: dict[str, Any], cred: dict[str, Any]):
         return facade.tool_defs(slug), facade.probe_office(cred), None
     if slug in {"dingdoc", "dingtable"}:
         return facade.tool_defs(slug), facade.probe_identity(cred), None
+    if slug == "gmail":
+        return connector_gmail.tool_defs(), connector_gmail.probe(cred), None
+    if slug == "notion":
+        return _notion_session(cred)
     token = str(cred.get("access_token") or "")
     session = McpHttpSession(
         str(spec.get("endpoint_url") or ""),
@@ -694,9 +913,21 @@ async def invoke_connector_tool(
     remote = str(tool.get("name") or alias)
 
     def _call() -> str:
+        if slug in {"files", "ledger"}:
+            return connector_workspace.invoke(slug, remote, clean_args, uid)
+        if slug == "docling":
+            return connector_docling.invoke(remote, clean_args, uid)
+        if slug == "gmail":
+            cred = _fresh_credential(uid, slug)
+            return connector_gmail.invoke(remote, clean_args, cred)
+        if slug == "fmp":
+            cred = _fresh_credential(uid, slug)
+            return connector_fmp.invoke(remote, clean_args, cred)
         if tool.get("local") or slug in {"dingtalk", "dingdoc", "dingtable"}:
             cred = _fresh_credential(uid, slug)
             return facade.invoke(slug, remote, clean_args, cred)
+        if not policy.remote_allowed(slug, remote):
+            raise ConnectorError("这个工具只允许只读调用。", status_code=400)
         session = _session_for(uid, slug)
         return session.call_tool(remote, clean_args)
 
@@ -787,11 +1018,13 @@ def _require_connectable(slug: str) -> dict[str, Any]:
     spec = _as_dict(row)
     if spec.get("auth") == "oauth":
         raise ConnectorError("这个应用要走授权页面，不能在这里粘贴密钥。", status_code=400)
-    if (
-        spec.get("availability") != "available"
-        or spec.get("transport") != "http"
-        or spec.get("auth") not in {"token", "api_key"}
-    ):
+    if spec.get("availability") != "available":
+        raise ConnectorError("该应用还不能连接", status_code=400)
+    if spec.get("auth") == "platform" and spec.get("transport") == "facade":
+        return spec
+    if spec.get("transport") == "facade" and spec.get("auth") == "api_key":
+        return spec
+    if spec.get("transport") != "http" or spec.get("auth") not in {"token", "api_key"}:
         raise ConnectorError("该应用还不能连接", status_code=400)
     if not str(spec.get("endpoint_url") or "").strip():
         raise ConnectorError("该应用还不能连接", status_code=400)
@@ -828,6 +1061,26 @@ def _require_oauth_spec(slug: str) -> dict[str, Any]:
 
 def _validate_secret(spec: dict[str, Any], token: str) -> str:
     secret = (token or "").strip()
+    slug = str(spec.get("slug") or "")
+    if slug == "github":
+        if not secret:
+            raise ConnectorError("请先粘贴个人访问令牌。", status_code=400)
+        if not _GITHUB_TOKEN_RE.fullmatch(secret):
+            raise ConnectorError(
+                "个人访问令牌格式不正确。请在 GitHub 的 Settings → Developer settings → "
+                "Personal access tokens 复制 ghp_ 或 github_pat_ 开头的令牌。",
+                status_code=400,
+            )
+        return secret
+    if slug == "fmp":
+        if not secret:
+            raise ConnectorError("请先粘贴 API key。", status_code=400)
+        if not _API_KEY_RE.fullmatch(secret):
+            raise ConnectorError(
+                "API key 格式不正确。请到 financialmodelingprep.com 的 Dashboard 复制完整 key。",
+                status_code=400,
+            )
+        return secret
     if spec.get("auth") == "api_key":
         if not secret:
             raise ConnectorError("请先粘贴 API key。", status_code=400)
@@ -848,6 +1101,8 @@ def _validate_secret(spec: dict[str, Any], token: str) -> str:
 
 
 def _session_auth(slug: str) -> str:
+    if slug == "github":
+        return "bearer"
     spec = _seed_by_slug(slug)
     if spec.get("auth") in {"api_key", "oauth"}:
         return "bearer"

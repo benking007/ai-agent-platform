@@ -3395,9 +3395,10 @@ input:focus, textarea:focus {
 
 .modal-card.connector-market {
   width: min(860px, calc(100vw - 32px));
-  max-height: min(86vh, 840px);
+  max-height: min(86vh, 840px, calc(100dvh - 32px));
   display: flex;
   flex-direction: column;
+  overflow: hidden;
 }
 
 .modal-card.connector-market .modal-title,
@@ -3452,6 +3453,26 @@ input:focus, textarea:focus {
   grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
   gap: 12px;
   margin-top: 12px;
+  min-height: 0;
+  overflow: auto;
+}
+
+@media (max-width: 640px) {
+  .modal-overlay.connector-market-overlay,
+  .modal-overlay.connector-credential-overlay {
+    align-items: flex-start;
+    padding: 8px;
+  }
+
+  .modal-card.connector-market,
+  .modal-card.connector-credential {
+    width: calc(100vw - 16px);
+    max-height: calc(100dvh - 16px);
+  }
+
+  .connector-grid {
+    grid-template-columns: 1fr;
+  }
 }
 
 .connector-card,

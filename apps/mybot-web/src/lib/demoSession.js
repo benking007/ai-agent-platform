@@ -294,14 +294,86 @@ export function installDemoSession() {
     {
       slug: 'docling',
       name: 'Docling',
-      summary: '文档解析托管服务。放到后续版本。',
+      summary: '平台托管的 Docling Serve。解析 PDF、Word、Excel、PPT。',
       category: '文档解析',
-      transport: 'http',
-      auth: 'token',
-      availability: 'stub',
+      transport: 'facade',
+      auth: 'platform',
+      availability: 'available',
       docs_url: '',
       auth_url: '',
-      credential_hint: '文档解析连接放到后续版本。',
+      credential_hint: '不用粘贴密钥。平台需设置 DOCLING_SERVE_URL。',
+    },
+    {
+      slug: 'files',
+      name: '用户文件',
+      summary: '读取当前账号上传的文本，并写到输出区。',
+      category: '文件',
+      transport: 'facade',
+      auth: 'platform',
+      availability: 'available',
+      docs_url: '',
+      auth_url: '',
+      credential_hint: '使用当前登录会话，不用粘贴密钥。',
+    },
+    {
+      slug: 'ledger',
+      name: '持仓台账',
+      summary: '读取 CSV 或 Excel，核对资产分布和合计。',
+      category: '投研数据',
+      transport: 'facade',
+      auth: 'platform',
+      availability: 'available',
+      docs_url: '',
+      auth_url: '',
+      credential_hint: '使用当前登录会话。',
+    },
+    {
+      slug: 'fmp',
+      name: 'FMP',
+      summary: '全球公司画像和财务报表，不提供行情。',
+      category: '投研数据',
+      transport: 'facade',
+      auth: 'api_key',
+      availability: 'available',
+      docs_url: '',
+      auth_url: '',
+      credential_hint: '到 financialmodelingprep.com 的 Dashboard 复制 API key。',
+    },
+    {
+      slug: 'gmail',
+      name: 'Gmail',
+      summary: '读取邮件并保存草稿。不会发信。',
+      category: '办公协作',
+      transport: 'facade',
+      auth: 'oauth',
+      availability: 'available',
+      docs_url: '',
+      auth_url: '',
+      credential_hint: '使用 Google 账号授权。',
+    },
+    {
+      slug: 'notion',
+      name: 'Notion',
+      summary: '官方远程 MCP。只搜索和读取页面。',
+      category: '办公协作',
+      transport: 'http',
+      auth: 'oauth',
+      availability: 'available',
+      docs_url: '',
+      auth_url: '',
+      credential_hint: '使用 Notion 账号授权。',
+    },
+    {
+      slug: 'github',
+      name: 'GitHub',
+      summary: '官方远程只读 MCP。',
+      category: '研发协作',
+      transport: 'http',
+      auth: 'token',
+      availability: 'available',
+      docs_url: '',
+      auth_url: '',
+      credential_hint: '粘贴 GitHub 个人访问令牌。',
     },
   ];
 
@@ -497,6 +569,12 @@ export function installDemoSession() {
     if (path === '/api/connectors/connections' && method === 'POST') {
       const body = JSON.parse(options.body || '{}');
       const token = String(body.token || '');
+      const requested = demoCatalog.find((item) => item.slug === body.slug);
+      if (requested?.auth === 'platform') {
+        demoConnections.set(requested.slug, true);
+        const saved = demoCatalogItems().find((item) => item.slug === requested.slug) || requested;
+        return jsonResponse({ ...saved, connected_count: demoConnections.size });
+      }
       if (!token.trim()) return jsonResponse({ detail: '请先粘贴 MCP key。' }, 400);
       if (token.toLowerCase().includes('missing') || token.toLowerCase().includes('bad')) {
         return jsonResponse({ detail: '{"error": "missing_token"}' }, 502);
