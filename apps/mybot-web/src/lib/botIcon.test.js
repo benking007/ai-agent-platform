@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 import {
@@ -13,21 +14,52 @@ import {
   resolveIcon,
 } from './botIcon.js';
 
-test('picker exposes exactly five personality shapes', () => {
-  assert.deepEqual(ICON_SHAPES.map((item) => item.id), [
-    'square',
-    'diamond',
-    'hexagon',
-    'circle',
-    'capsule',
-  ]);
-  assert.deepEqual(ICON_SHAPES.map((item) => item.label), [
-    '方形',
-    '菱形',
-    '六边形',
-    '圆形',
-    '胶囊',
-  ]);
+const ORIGINAL_SHAPE_IDS = ['square', 'diamond', 'hexagon', 'circle', 'capsule'];
+const NEW_SHAPE_IDS = [
+  'blob',
+  'star',
+  'clover',
+  'heart',
+  'flower',
+  'drop',
+  'triangle',
+  'pentagon',
+  'splat',
+];
+const ORIGINAL_COLORS = [
+  '#F97316',
+  '#EF4444',
+  '#E11D48',
+  '#A855F7',
+  '#6366F1',
+  '#3B82F6',
+  '#0EA5E9',
+  '#14B8A6',
+  '#EAB308',
+  '#111418',
+];
+const NEW_COLORS = ['#8D6B4A', '#22C55E', '#EC4899', '#9CA3AF'];
+
+test('picker keeps the original five faces and adds grok-like organics', () => {
+  const ids = ICON_SHAPES.map((item) => item.id);
+  assert.deepEqual(ids.slice(0, 5), ORIGINAL_SHAPE_IDS);
+  assert.ok(ids.length > 5);
+  for (const id of NEW_SHAPE_IDS) {
+    assert.ok(ids.includes(id), id);
+  }
+  assert.equal(new Set(ids).size, ids.length);
+  assert.ok(ICON_SHAPES.every((item) => item.id && item.label));
+  assert.deepEqual(
+    ICON_SHAPES.filter((item) => ORIGINAL_SHAPE_IDS.includes(item.id)).map((item) => item.label),
+    ['方形', '菱形', '六边形', '圆形', '胶囊'],
+  );
+});
+
+test('every catalog shape has a bot-face CSS rule', () => {
+  const css = readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
+  for (const shape of ICON_SHAPES) {
+    assert.match(css, new RegExp(`\\.bot-face\\[data-shape="${shape.id}"\\]`), shape.id);
+  }
 });
 
 test('parseIcon maps legacy shapes and drops unknown keys', () => {
@@ -45,7 +77,13 @@ test('parseIcon maps legacy shapes and drops unknown keys', () => {
   assert.equal(compactIcon({ shape: 'bean', color: '#111418' }).shape, 'capsule');
   assert.equal(compactIcon({ shape: 'circle', color: '#111418' }).shape, 'circle');
   assert.equal(canonicalShape(''), '');
-  assert.equal(canonicalShape('triangle'), 'circle');
+  assert.equal(canonicalShape('triangle'), 'triangle');
+  assert.equal(canonicalShape('unknown-shape'), 'circle');
+  assert.equal(canonicalShape('hex'), 'circle');
+  for (const id of NEW_SHAPE_IDS) {
+    assert.equal(canonicalShape(id), id);
+    assert.equal(parseIcon({ shape: id, color: '#111418' }).shape, id);
+  }
 });
 
 test('resolveIcon falls back to a stable color-block when icon is empty', () => {
@@ -59,8 +97,12 @@ test('resolveIcon falls back to a stable color-block when icon is empty', () => 
   assert.equal(resolved.shape, 'square');
   assert.equal(resolved.color, first.color);
   assert.equal(
-    resolveIcon({ id: 3, name: '无脸', icon: { shape: 'triangle', color: '#111418' } }).shape,
+    resolveIcon({ id: 3, name: '无脸', icon: { shape: 'unknown-shape', color: '#111418' } }).shape,
     'circle',
+  );
+  assert.equal(
+    resolveIcon({ id: 3, name: '三角', icon: { shape: 'triangle', color: '#111418' } }).shape,
+    'triangle',
   );
   assert.equal(resolveIcon({ id: 9, name: '豆', icon: { shape: 'bean' } }).shape, 'capsule');
 });
@@ -80,14 +122,25 @@ function swatchHue(hex) {
   return { hue: (hue * 60 + 360) % 360, saturation: delta / max };
 }
 
-test('picker palette drops green but stored green icons still parse', () => {
-  assert.equal(ICON_COLORS.includes('#22C55E'), false);
-  for (const color of ICON_COLORS) {
-    const { hue, saturation } = swatchHue(color);
-    const green = hue >= 85 && hue <= 155 && saturation >= 0.35;
-    assert.equal(green, false, color);
+test('picker palette keeps the original ten and adds grok-like extras', () => {
+  assert.ok(ICON_COLORS.length > 10);
+  assert.equal(new Set(ICON_COLORS).size, ICON_COLORS.length);
+  for (const color of ORIGINAL_COLORS) {
+    assert.ok(ICON_COLORS.includes(color), color);
   }
+  for (const color of NEW_COLORS) {
+    assert.ok(ICON_COLORS.includes(color), color);
+  }
+  for (const color of ICON_COLORS) {
+    assert.match(color, /^#[0-9A-F]{6}$/);
+  }
+  const greens = ICON_COLORS.filter((color) => {
+    const { hue, saturation } = swatchHue(color);
+    return hue >= 85 && hue <= 155 && saturation >= 0.35;
+  });
+  assert.ok(greens.includes('#22C55E'));
   assert.equal(parseIcon({ shape: 'circle', color: '#22c55e' }).color, '#22C55E');
+  assert.equal(parseIcon({ shape: 'circle', color: '#8d6b4a' }).color, '#8D6B4A');
   for (let id = 0; id < 40; id += 1) {
     const color = fallbackIcon({ id, name: `bot-${id}` }).color;
     assert.ok(ICON_COLORS.includes(color), color);
@@ -102,6 +155,10 @@ test('inkOnColor keeps user-bubble text readable on light and dark faces', () =>
   assert.equal(inkOnColor('#111418'), '#FFFFFF');
   assert.equal(inkOnColor('#EF4444'), '#FFFFFF');
   assert.equal(inkOnColor('#3B82F6'), '#FFFFFF');
+  assert.equal(inkOnColor('#8D6B4A'), '#FFFFFF');
+  assert.equal(inkOnColor('#22C55E'), '#111418');
+  assert.equal(inkOnColor('#EC4899'), '#FFFFFF');
+  assert.equal(inkOnColor('#9CA3AF'), '#111418');
   assert.equal(inkOnColor('not-a-color'), '#FFFFFF');
 });
 
