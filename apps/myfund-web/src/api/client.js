@@ -585,6 +585,16 @@ export const agentsFilesApi = {
   update: (role, content) => api.put(`/admin/agents-files/${encodeURIComponent(role)}`, { content }),
 };
 
+// 对话系统提示模板；列表与保存由后端校验 admin 权限。每次对话现场读库，不缓存正文。
+export const agentPromptTemplatesApi = {
+  list: () => api.get('/admin/agent-prompt-templates'),
+  get: (key) => api.get(`/admin/agent-prompt-templates/${encodeURIComponent(key)}`),
+  update: (key, payload) => api.put(
+    `/admin/agent-prompt-templates/${encodeURIComponent(key)}`,
+    payload,
+  ),
+};
+
 // 专职子代理注册表、版本、试运行与 chat trace 审计；全部由后端校验 admin 权限。
 export const subagentsAdminApi = {
   list: () => api.get('/admin/subagents?include_disabled=true&include_stats=true'),
