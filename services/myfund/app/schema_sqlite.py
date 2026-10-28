@@ -1257,3 +1257,7 @@ SCHEMA += signal_ddl(False)
 from .script_field_schema import script_field_ddl
 
 SCHEMA += script_field_ddl(False)
+
+from .connector_schema import SQLITE_CONNECTOR_DDL
+
+SCHEMA += SQLITE_CONNECTOR_DDL

@@ -265,6 +265,35 @@ export async function streamUserEvents({ signal, onEvent, onOpen, after = 0 } = 
   }
 }
 
+const connectionListeners = new Set();
+
+export function subscribeConnections(listener) {
+  connectionListeners.add(listener);
+  return () => connectionListeners.delete(listener);
+}
+
+export function notifyConnectionsChanged() {
+  connectionListeners.forEach((listener) => {
+    try {
+      listener();
+    } catch {
+      /* 侧栏计数失败不影响连接页 */
+    }
+  });
+}
+
+export const connectorsApi = {
+  catalog: () => request('/api/connectors/catalog'),
+  connections: () => request('/api/connectors/connections'),
+  connect: (slug, token) => request('/api/connectors/connections', {
+    method: 'POST',
+    body: { slug, token },
+  }),
+  disconnect: (slug) => request(`/api/connectors/connections/${encodeURIComponent(slug)}`, {
+    method: 'DELETE',
+  }),
+};
+
 /** 对话提案确认走 myfund 自动化任务：创建 pending_approval，再 approve / reject。 */
 export const automationsApi = {
   list: () => request('/api/automations'),

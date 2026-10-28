@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
+import { connectorsApi, subscribeConnections } from '../api.js';
 import { isRailBusy } from '../lib/botActivity.js';
 import { notifyControlState, setBrowserNotifyEnabled } from '../lib/browserNotify.js';
 import {
@@ -45,6 +46,7 @@ export default function BotRail({
   bots,
   activeId,
   creating = false,
+  marketActive = false,
   open = false,
   localBusyId = null,
   onClose,
@@ -53,6 +55,7 @@ export default function BotRail({
   const { activity, isUnread, rememberBots } = useBotActivity();
   const [introState, setIntroState] = useState({ intro: null, suppressId: null });
   const [accountOpen, setAccountOpen] = useState(false);
+  const [connectedCount, setConnectedCount] = useState(0);
   const [notify, setNotify] = useState(() => notifyControlState());
   const [push, setPush] = useState(() => {
     const supported = offlinePushSupported();
@@ -74,6 +77,23 @@ export default function BotRail({
   useEffect(() => {
     rememberBots(bots);
   }, [bots, rememberBots]);
+
+  useEffect(() => {
+    let cancelled = false;
+    function load() {
+      connectorsApi.connections()
+        .then((data) => {
+          if (!cancelled) setConnectedCount(Number(data?.connected_count) || 0);
+        })
+        .catch(() => {});
+    }
+    load();
+    const unsubscribe = subscribeConnections(load);
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
+  }, []);
 
   useEffect(() => {
     setIntroState((current) => applyRailIntro(current, { type: 'route' }));
@@ -225,9 +245,21 @@ export default function BotRail({
           >
             +
           </Link>
-          <button type="button" className="rail-btn" aria-label="应用" title="应用">
+          <Link
+            to="/connectors"
+            className={`rail-btn${marketActive ? ' on' : ''}`}
+            aria-label="连接应用"
+            title={connectedCount > 0 ? `连接应用，已连接 ${connectedCount}` : '连接应用'}
+            onClick={() => {
+              setAccountOpen(false);
+              onClose?.();
+            }}
+          >
             <GridIcon />
-          </button>
+            {connectedCount > 0 ? (
+              <span className="rail-connect-count">{connectedCount}</span>
+            ) : null}
+          </Link>
           <div className="rail-account">
             <button
               type="button"

@@ -754,6 +754,18 @@ def _assert_reset_target_is_test_db() -> None:
     )
 
 
+def _ensure_connector_market(conn) -> None:
+    try:
+        from .connector_market import ensure_connector_schema
+
+        ensure_connector_schema(conn)
+    except Exception:
+        logger.warning(
+            "connector market schema unavailable; /api/connectors will fail closed",
+            exc_info=True,
+        )
+
+
 def init_db() -> None:
     """首次启动自动建表（幂等，可重复调用）。
 
@@ -874,6 +886,7 @@ def init_db() -> None:
                     "expert_call schema unavailable; POST /api/v1/expert/calls will fail closed",
                     exc_info=True,
                 )
+            _ensure_connector_market(conn)
             try:
                 from .mybot_decision import ensure_route_decision_schema
 
@@ -1008,6 +1021,7 @@ def init_db() -> None:
                 "expert_call schema unavailable; POST /api/v1/expert/calls will fail closed",
                 exc_info=True,
             )
+        _ensure_connector_market(conn)
         try:
             from .mybot_decision import ensure_route_decision_schema
 

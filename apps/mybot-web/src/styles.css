@@ -3340,3 +3340,133 @@ input:focus, textarea:focus {
     display: none;
   }
 }
+
+a.rail-btn {
+  position: relative;
+}
+
+.rail-connect-count {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 8px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 16px;
+  text-align: center;
+}
+
+.connector-page {
+  flex: 1;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  padding: 28px 22px 40px;
+  background: var(--surface);
+}
+
+.connector-page h1 {
+  margin: 0;
+  font-size: 22px;
+  letter-spacing: -0.4px;
+}
+
+.connector-lead {
+  margin: 0;
+  color: var(--muted);
+  font-size: 14px;
+}
+
+.connector-page h2 {
+  margin: 0 0 10px;
+  font-size: 15px;
+}
+
+.connector-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 12px;
+}
+
+.connector-card,
+.connector-mine {
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--bg);
+  padding: 14px;
+}
+
+.connector-card header,
+.connector-mine {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  align-items: flex-start;
+}
+
+.connector-card h3,
+.connector-mine strong {
+  margin: 0;
+  font-size: 16px;
+}
+
+.connector-card p,
+.connector-empty {
+  margin: 8px 0 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.connector-meta {
+  margin-top: 8px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.connector-badge {
+  flex: none;
+  border-radius: 999px;
+  background: var(--soft);
+  color: var(--ink);
+  font-size: 12px;
+  line-height: 1;
+  padding: 5px 8px;
+}
+
+.connector-badge.on {
+  background: #e7f6ee;
+  color: var(--ok);
+}
+
+.connector-token {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.connector-token input {
+  width: 100%;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #fff;
+  padding: 8px 10px;
+  font: inherit;
+}
+
+.connector-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.connector-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}

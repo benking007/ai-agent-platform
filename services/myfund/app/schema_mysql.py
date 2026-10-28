@@ -1413,3 +1413,8 @@ MYSQL_TABLES[0:0] = [
     "mybot",
     "mybot_model_pref",
 ]
+
+from .connector_schema import CONNECTOR_TABLES, MYSQL_CONNECTOR_DDL
+
+MYSQL_SCHEMA += MYSQL_CONNECTOR_DDL
+MYSQL_TABLES[0:0] = list(CONNECTOR_TABLES)
