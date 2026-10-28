@@ -317,7 +317,7 @@ test('chat uses an icon rail, floating glass chip/composer and enter-to-send', (
   assert.match(mobile, /\.chat-body:has\(\.bot-rail\.open\)\s+\.rail-toggle\s*\{[^}]*pointer-events:\s*none/);
   assert.match(mobile, /\.chat-body:has\(\.bot-rail\.open\)\s+\.identity-chip\s*\{[^}]*calc\(50%\s*\+\s*var\(--rail-w\)\s*\/\s*2\)/);
   assert.match(mobile, /\.chat-body:has\(\.bot-rail\.open\)\s+\.identity-chip\s*\{[^}]*backdrop-filter:\s*none/);
-  assert.match(css, /--thread-floor:\s*#f8f8f8/);
+  assert.match(css, /--thread-floor:\s*#fcfcfc/);
   assert.match(css, /--thread-assistant:\s*#f1f1f1/);
   assert.match(css, /--thread-user:\s*#b23034/);
   assert.match(css, /--thread-card:\s*#ffffff/);
