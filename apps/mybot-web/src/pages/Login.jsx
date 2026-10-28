@@ -149,7 +149,11 @@ export default function Login({ onDone }) {
           <div className="login-card">
             <div className="login-lead">
               <h1>登录</h1>
-              <p>使用已有账号继续</p>
+              <p>
+                {tab === 'code'
+                  ? '未注册邮箱验证通过后会自动创建账号并登录'
+                  : '使用已有账号继续'}
+              </p>
             </div>
             <div className="login-tabs" role="tablist">
               <button
@@ -209,6 +213,7 @@ export default function Login({ onDone }) {
               </form>
             ) : (
               <form onSubmit={codeSent ? verifyCode : sendCode}>
+                <p className="login-note">未注册邮箱验证通过后会自动创建账号并登录</p>
                 <input
                   type="email"
                   autoComplete="email"

@@ -250,6 +250,11 @@ def persist_proposal_from_answer(
     parsed = proposal_extractor(answer)
     if parsed is None:
         return None
+    from .price_alert_migrate import compile_condition_proposal
+
+    handled = compile_condition_proposal(int(user_id), bot_id, parsed)
+    if handled is not None:
+        return handled if handled.get("id") else None
     try:
         normalize_auto_meta = _resolve_chat_dependency(
             "_normalize_auto_meta", _default_normalize_auto_meta
