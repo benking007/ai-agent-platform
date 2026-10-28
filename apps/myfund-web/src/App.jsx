@@ -29,6 +29,7 @@ const ChatGateAdmin = lazy(() => import('./pages/ChatGateAdmin.jsx'));
 const HarnessConfig = lazy(() => import('./pages/HarnessConfig.jsx'));
 const SettingsAdmin = lazy(() => import('./pages/SettingsAdmin.jsx'));
 const AgentsFilesAdmin = lazy(() => import('./pages/AgentsFilesAdmin.jsx'));
+const AgentPromptTemplatesAdmin = lazy(() => import('./pages/AgentPromptTemplatesAdmin.jsx'));
 const GuidesAdmin = lazy(() => import('./pages/GuidesAdmin.jsx'));
 const SkillsAdmin = lazy(() => import('./pages/SkillsAdmin.jsx'));
 const HardRulesAdmin = lazy(() => import('./pages/HardRulesAdmin.jsx'));
@@ -273,6 +274,14 @@ export default function App() {
         element={
           <RequireAuth>
             <AgentsFilesAdmin />
+          </RequireAuth>
+        }
+      />
+      <Route
+        path="/admin/agent-prompt-templates"
+        element={
+          <RequireAuth>
+            <AgentPromptTemplatesAdmin />
           </RequireAuth>
         }
       />

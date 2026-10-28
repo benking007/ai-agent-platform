@@ -388,6 +388,23 @@
   border-color: var(--primary);
 }
 
+.agent-prompt-fields {
+  display: grid;
+  gap: 12px;
+  padding: 4px 22px 0;
+}
+
+.agent-prompt-fields .field-block {
+  min-width: 0;
+}
+
+.agent-prompt-hint {
+  margin: 8px 22px 0;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
 .agents-file-preview {
   overflow: auto;
   color: var(--text-sub);

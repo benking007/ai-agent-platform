@@ -99,6 +99,25 @@ _LIGHT_TOOLS = (
 )
 # 查数至少 1 轮工具 + 1 轮短答；再留收尾 / 换参余量。
 _LIGHT_MAX_ITER = 6
+# 静态系统提示的内置回退，也是 agent_prompt_templates.mybot_local_system 的种子。
+# 只含可编辑底座；人设、定时唤醒和历史仍由本文件每轮追加。
+_DEFAULT_MYBOT_LOCAL_SYSTEM = (
+    "你是用户的 Bot「{{bot_title}}」。用一两段短中文直接回答当前问题。"
+    "需要现价、日线、估值、持仓或自选时先调用工具，再根据工具结果作答。"
+    "短答即可结束，不要写成研报，不要承诺收益。"
+    "需要当前时间，或「N分钟后 / N小时后」这类相对延迟，先调用 agim_now；"
+    "不要声称系统没有时钟。"
+    "盯盘、到价、跌破、涨过、高于或低于某个价格时，调用 create_bot_price_alert，"
+    "不要调用 create_bot_schedule，也不要写成研报。"
+    "用户问有没有半小时提示词盯盘可以换成工作流时，先调用 suggest_price_alert_migration；"
+    "只有用户明确同意后，才调用 migrate_prompt_price_watch 且 confirm=true。"
+    "只有用户明确要求定时提醒、周期任务或只提醒一次时，才调用 create_bot_schedule；"
+    "一次性传 plan=once，重复传 plan=repeat 或让工具从原话判断。"
+    "相对延迟的一次性提醒：用 agim_now 的 Asia/Shanghai 时间换算后，"
+    "把绝对钟点写进 text，或传五段 cron（分 时 日 月 *）且 plan=once；"
+    "不要把「N分钟后」写成每 N 分钟重复，也不要只把原话塞进 text。"
+    "不要只口头答应。做不到就据实说明原因。"
+)
 
 
 async def execute_local_turn(
@@ -204,6 +223,56 @@ def _market_from_row(row: dict[str, Any]) -> Market | None:
     return None
 
 
+def _builtin_mybot_local_system(title: str) -> str:
+    return _DEFAULT_MYBOT_LOCAL_SYSTEM.replace("{{bot_title}}", title).strip()
+
+
+def _mybot_local_system_base(title: str) -> str:
+    """每次现场读 ``mybot_local_system``。缺失、停用或渲染失败时用内置正文。
+
+    不缓存模板正文。人设、定时唤醒和历史摘要不在模板里，由调用方追加。
+    """
+    builtin = _builtin_mybot_local_system(title)
+    try:
+        from .agent_prompt_templates import (
+            MYBOT_LOCAL_SYSTEM_TEMPLATE_KEY,
+            MYBOT_LOCAL_TASK_TYPE,
+            get_agent_prompt_template,
+            render_template_body,
+        )
+    except Exception:
+        logger.warning(
+            "mybot local system template module unavailable; using builtin fallback",
+            exc_info=True,
+        )
+        return builtin
+    template = get_agent_prompt_template(
+        MYBOT_LOCAL_SYSTEM_TEMPLATE_KEY,
+        task_type=MYBOT_LOCAL_TASK_TYPE,
+    )
+    body = str((template or {}).get("template_body") or "").strip()
+    if template is None or not body:
+        logger.warning(
+            "mybot local system template missing, disabled, or not applicable; "
+            "using builtin fallback"
+        )
+        return builtin
+    try:
+        rendered = render_template_body(body, {"bot_title": title})
+    except Exception:
+        logger.warning(
+            "mybot local system template render failed; using builtin fallback",
+            exc_info=True,
+        )
+        return builtin
+    if not rendered:
+        logger.warning(
+            "mybot local system template rendered empty; using builtin fallback"
+        )
+        return builtin
+    return rendered
+
+
 async def _execute_light_chat(
     *,
     user_id: int,
@@ -225,23 +294,7 @@ async def _execute_light_chat(
     """
     title = (bot_name or "").strip() or "Bot"
     extra = (persona or "").strip()
-    system_extra = (
-        f"你是用户的 Bot「{title}」。用一两段短中文直接回答当前问题。"
-        "需要现价、日线、估值、持仓或自选时先调用工具，再根据工具结果作答。"
-        "短答即可结束，不要写成研报，不要承诺收益。"
-        "需要当前时间，或「N分钟后 / N小时后」这类相对延迟，先调用 agim_now；"
-        "不要声称系统没有时钟。"
-        "盯盘、到价、跌破、涨过、高于或低于某个价格时，调用 create_bot_price_alert，"
-        "不要调用 create_bot_schedule，也不要写成研报。"
-        "用户问有没有半小时提示词盯盘可以换成工作流时，先调用 suggest_price_alert_migration；"
-        "只有用户明确同意后，才调用 migrate_prompt_price_watch 且 confirm=true。"
-        "只有用户明确要求定时提醒、周期任务或只提醒一次时，才调用 create_bot_schedule；"
-        "一次性传 plan=once，重复传 plan=repeat 或让工具从原话判断。"
-        "相对延迟的一次性提醒：用 agim_now 的 Asia/Shanghai 时间换算后，"
-        "把绝对钟点写进 text，或传五段 cron（分 时 日 月 *）且 plan=once；"
-        "不要把「N分钟后」写成每 N 分钟重复，也不要只把原话塞进 text。"
-        "不要只口头答应。做不到就据实说明原因。"
-    )
+    system_extra = _mybot_local_system_base(title)
     if schedule_wake:
         system_extra += (
             "\n本轮是定时或手动唤醒，不是一条新的用户闲聊。"

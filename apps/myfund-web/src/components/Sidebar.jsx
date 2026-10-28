@@ -146,6 +146,7 @@ const NAV_ITEMS = [
   { to: '/admin/subagents', labelKey: 'nav.subagents', icon: <IconCpu />, adminOnly: true, section: 'admin' },
   { to: '/admin/factors', labelKey: 'nav.factors', icon: <IconFactors />, adminOnly: true, section: 'admin' },
   { to: '/admin/agents-files', labelKey: 'nav.agentsFiles', icon: <IconFileText />, adminOnly: true, section: 'admin' },
+  { to: '/admin/agent-prompt-templates', labelKey: 'nav.agentPromptTemplates', icon: <IconFileText />, adminOnly: true, section: 'admin' },
   { to: '/admin/hard-rules', labelKey: 'nav.hardRules', icon: <IconFileText />, adminOnly: true, section: 'admin' },
   { to: '/admin/index-files', labelKey: 'nav.indexFiles', icon: <IconFileText />, adminOnly: true, section: 'admin' },
   { to: '/admin/guides', labelKey: 'nav.guides', icon: <IconFileText />, adminOnly: true, section: 'admin' },

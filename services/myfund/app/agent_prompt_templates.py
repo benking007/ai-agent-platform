@@ -1,9 +1,10 @@
-"""DB-backed prompt templates for analytical child-agent dispatches.
+"""DB-backed prompt templates for child-agent dispatches and mybot local chat.
 
 Templates are global operational configuration.  They are read for every new
-dispatch so an administrator edit applies without a service restart.  Runtime
-assignments and output contracts stay outside the editable body and therefore
-cannot be weakened by a template edit.
+dispatch and every mybot local turn, so an administrator edit applies on the
+next conversation without a service restart.  Runtime assignments, persona,
+history, schedule-wake notes, and output contracts stay outside the editable
+body and therefore cannot be weakened by a template edit.
 """
 
 from __future__ import annotations
@@ -24,6 +25,8 @@ logger = logging.getLogger(__name__)
 
 GENERAL_ANALYSIS_TEMPLATE_KEY = "general_analysis"
 ANALYSIS_TASK_TYPE = "analysis"
+MYBOT_LOCAL_SYSTEM_TEMPLATE_KEY = "mybot_local_system"
+MYBOT_LOCAL_TASK_TYPE = "mybot_local"
 MISSING_VARIABLE_TEXT = "（任务上下文未提供；不得自行假设）"
 
 DEFAULT_ANALYSIS_TEMPLATE = """# 子代理分析任务书
@@ -187,18 +190,30 @@ def ensure_agent_prompt_templates_table(conn) -> None:
 
 def seed_default_agent_prompt_templates(conn) -> None:
     """Insert defaults once without overwriting administrator changes."""
+    from .mybot_local import _DEFAULT_MYBOT_LOCAL_SYSTEM
+
     ensure_agent_prompt_templates_table(conn)
-    conn.execute(
-        "INSERT OR IGNORE INTO agent_prompt_templates "
-        "(`key`, name, applicable_types, template_body, enabled, version) "
-        "VALUES (?, ?, ?, ?, 1, 1)",
+    defaults = (
         (
             GENERAL_ANALYSIS_TEMPLATE_KEY,
             "通用分析任务",
             json.dumps([ANALYSIS_TASK_TYPE], ensure_ascii=False),
             DEFAULT_ANALYSIS_TEMPLATE,
         ),
+        (
+            MYBOT_LOCAL_SYSTEM_TEMPLATE_KEY,
+            "mybot 本地对话系统提示",
+            json.dumps([MYBOT_LOCAL_TASK_TYPE], ensure_ascii=False),
+            _DEFAULT_MYBOT_LOCAL_SYSTEM,
+        ),
     )
+    for key, name, applicable_types, template_body in defaults:
+        conn.execute(
+            "INSERT OR IGNORE INTO agent_prompt_templates "
+            "(`key`, name, applicable_types, template_body, enabled, version) "
+            "VALUES (?, ?, ?, ?, 1, 1)",
+            (key, name, applicable_types, template_body),
+        )
 
 
 def _decode_applicable_types(raw: Any) -> list[str]:
