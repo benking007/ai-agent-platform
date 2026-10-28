@@ -44,6 +44,28 @@
   --rail-w: 72px;
   /* Content column beside the rail. Desktop (rail+main, min-width 721px) widens this. */
   --chat-column-max: 720px;
+  /* BotFace size tokens — one family across rail / manage / chat.
+     sm: inline (think row, identity chip, peer meta, picker chips, rail intro)
+     md: left rail list (fits the 48px .rail-icon plate)
+     lg: display (manage header, empty chat, picker preview) = #178 scale
+     xl: reserved hero; not used on product surfaces this round
+     Capsule ~1.76:1 from lg 60×34. Clip-path boxes read smaller, so they bump ~8%. */
+  --avatar-sm: 28px;
+  --avatar-md: 32px;
+  --avatar-lg: 48px;
+  --avatar-xl: 96px;
+  --avatar-sm-capsule-w: 36px;
+  --avatar-sm-capsule-h: 20px;
+  --avatar-md-capsule-w: 40px;
+  --avatar-md-capsule-h: 24px;
+  --avatar-lg-capsule-w: 60px;
+  --avatar-lg-capsule-h: 34px;
+  --avatar-xl-capsule-w: 120px;
+  --avatar-xl-capsule-h: 68px;
+  --avatar-sm-clip: 30px;
+  --avatar-md-clip: 34px;
+  --avatar-lg-clip: 52px;
+  --avatar-xl-clip: 104px;
 }
 
 * { box-sizing: border-box; }
@@ -369,8 +391,8 @@ button { -webkit-tap-highlight-color: transparent; }
 
 .avatar,
 .chip-avatar {
-  width: 36px;
-  height: 36px;
+  width: var(--avatar-md);
+  height: var(--avatar-md);
   border-radius: 50%;
   display: grid;
   place-items: center;
@@ -381,7 +403,7 @@ button { -webkit-tap-highlight-color: transparent; }
   flex: none;
 }
 
-.chip-avatar { width: 28px; height: 28px; font-size: 13px; }
+.chip-avatar { width: var(--avatar-sm); height: var(--avatar-sm); font-size: 13px; }
 
 .bot-face {
   --face: #F97316;
@@ -404,11 +426,11 @@ button { -webkit-tap-highlight-color: transparent; }
   transform: rotate(calc(var(--face-lean) * -1));
 }
 
-.bot-face-sm { width: 28px; height: 28px; }
+.bot-face-sm { width: var(--avatar-sm); height: var(--avatar-sm); }
 /* Rail plate is 48px. md stays inside it with padding on every side. */
-.bot-face-md { width: 32px; height: 32px; }
-.bot-face-lg { width: 64px; height: 64px; }
-.bot-face-xl { width: 96px; height: 96px; }
+.bot-face-md { width: var(--avatar-md); height: var(--avatar-md); }
+.bot-face-lg { width: var(--avatar-lg); height: var(--avatar-lg); }
+.bot-face-xl { width: var(--avatar-xl); height: var(--avatar-xl); }
 
 .bot-face[data-shape="square"] { border-radius: 16%; }
 .bot-face[data-shape="circle"] { border-radius: 50%; }
@@ -423,34 +445,34 @@ button { -webkit-tap-highlight-color: transparent; }
 }
 .bot-face[data-shape="capsule"] { border-radius: 999px; }
 
-.bot-face-sm[data-shape="capsule"] { width: 40px; height: 24px; }
-.bot-face-md[data-shape="capsule"] { width: 30px; height: 20px; }
-.bot-face-lg[data-shape="capsule"] { width: 90px; height: 52px; }
-.bot-face-xl[data-shape="capsule"] { width: 120px; height: 68px; }
+.bot-face-sm[data-shape="capsule"] { width: var(--avatar-sm-capsule-w); height: var(--avatar-sm-capsule-h); }
+.bot-face-md[data-shape="capsule"] { width: var(--avatar-md-capsule-w); height: var(--avatar-md-capsule-h); }
+.bot-face-lg[data-shape="capsule"] { width: var(--avatar-lg-capsule-w); height: var(--avatar-lg-capsule-h); }
+.bot-face-xl[data-shape="capsule"] { width: var(--avatar-xl-capsule-w); height: var(--avatar-xl-capsule-h); }
 
 /* Clip-path silhouettes read smaller than square/circle at the same box. */
 .bot-face-md[data-shape="diamond"],
 .bot-face-md[data-shape="hexagon"] {
-  width: 34px;
-  height: 34px;
+  width: var(--avatar-md-clip);
+  height: var(--avatar-md-clip);
 }
 
 .bot-face-sm[data-shape="diamond"],
 .bot-face-sm[data-shape="hexagon"] {
-  width: 30px;
-  height: 30px;
+  width: var(--avatar-sm-clip);
+  height: var(--avatar-sm-clip);
 }
 
 .bot-face-lg[data-shape="diamond"],
 .bot-face-lg[data-shape="hexagon"] {
-  width: 68px;
-  height: 68px;
+  width: var(--avatar-lg-clip);
+  height: var(--avatar-lg-clip);
 }
 
 .bot-face-xl[data-shape="diamond"],
 .bot-face-xl[data-shape="hexagon"] {
-  width: 104px;
-  height: 104px;
+  width: var(--avatar-xl-clip);
+  height: var(--avatar-xl-clip);
 }
 
 .bot-face .eyes {
@@ -578,8 +600,8 @@ button { -webkit-tap-highlight-color: transparent; }
 .empty-chat p { margin: 0; }
 
 .empty-chat .avatar {
-  width: 64px;
-  height: 64px;
+  width: var(--avatar-lg);
+  height: var(--avatar-lg);
   margin: 0 auto;
   font-size: 22px;
 }
@@ -2332,23 +2354,6 @@ input:focus, textarea:focus {
   align-items: center;
   gap: 10px;
   padding: 8px 0 20px;
-}
-
-/* Half of .bot-face-xl (96 / capsule 120×68 / diamond+hex 104). */
-.manage-profile .bot-face {
-  width: 48px;
-  height: 48px;
-}
-
-.manage-profile .bot-face[data-shape="capsule"] {
-  width: 60px;
-  height: 34px;
-}
-
-.manage-profile .bot-face[data-shape="diamond"],
-.manage-profile .bot-face[data-shape="hexagon"] {
-  width: 52px;
-  height: 52px;
 }
 
 .manage-bot-name {

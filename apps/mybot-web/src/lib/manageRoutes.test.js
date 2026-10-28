@@ -73,13 +73,20 @@ test('manage routes and chat entry point', () => {
   assert.match(css, /@media \(min-width: 880px\)/);
   assert.match(home, /backTo=\{`\/\$\{botId\}`\}/);
   assert.match(css, /\.manage-shell \.rail-toggle\s*\{[^}]*display:\s*none/);
-  assert.match(css, /\.manage-profile \.bot-face\s*\{[^}]*width:\s*48px/s);
-  assert.match(css, /\.manage-profile \.bot-face\s*\{[^}]*height:\s*48px/s);
-  assert.match(css, /\.manage-profile \.bot-face\[data-shape="capsule"\]\s*\{[^}]*width:\s*60px/s);
-  assert.match(css, /\.manage-profile \.bot-face\[data-shape="capsule"\]\s*\{[^}]*height:\s*34px/s);
-  assert.match(css, /\.manage-profile \.bot-face\[data-shape="diamond"\][\s\S]*?width:\s*52px/);
-  assert.match(css, /\.manage-profile \.bot-face\[data-shape="hexagon"\][\s\S]*?height:\s*52px/);
-  assert.match(css, /\.bot-face-xl\s*\{[^}]*width:\s*96px/s);
+  assert.match(home, /<BotFace bot=\{bot\} size="lg"/);
+  assert.match(css, /--avatar-lg:\s*48px/);
+  assert.match(css, /--avatar-lg-capsule-w:\s*60px/);
+  assert.match(css, /--avatar-lg-capsule-h:\s*34px/);
+  assert.match(css, /--avatar-lg-clip:\s*52px/);
+  assert.match(css, /\.bot-face-lg\s*\{[^}]*width:\s*var\(--avatar-lg\)/s);
+  assert.match(css, /\.bot-face-lg\s*\{[^}]*height:\s*var\(--avatar-lg\)/s);
+  assert.match(css, /\.bot-face-lg\[data-shape="capsule"\]\s*\{[^}]*width:\s*var\(--avatar-lg-capsule-w\)/s);
+  assert.match(css, /\.bot-face-lg\[data-shape="capsule"\]\s*\{[^}]*height:\s*var\(--avatar-lg-capsule-h\)/s);
+  assert.match(css, /\.bot-face-lg\[data-shape="diamond"\][\s\S]*?width:\s*var\(--avatar-lg-clip\)/);
+  assert.match(css, /\.bot-face-lg\[data-shape="hexagon"\][\s\S]*?height:\s*var\(--avatar-lg-clip\)/);
+  assert.match(css, /\.bot-face-xl\s*\{[^}]*width:\s*var\(--avatar-xl\)/s);
+  assert.match(css, /--avatar-xl:\s*96px/);
+  assert.doesNotMatch(css, /\.manage-profile \.bot-face\s*\{/);
 });
 
 test('bot edit toggles stay inline and omit peer delivery', () => {

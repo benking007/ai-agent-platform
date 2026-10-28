@@ -126,7 +126,7 @@ export default function BotManageHome() {
       {error ? <p className="error">{error}</p> : null}
       {bot ? (
         <div className="manage-profile">
-          <BotFace bot={bot} size="xl" animated={false} />
+          <BotFace bot={bot} size="lg" animated={false} />
           <h2 className="manage-bot-name">{bot.name}</h2>
           <Link to={`/${botId}/manage/edit`} className="manage-edit-link">
             编辑
