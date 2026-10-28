@@ -1490,6 +1490,52 @@ button { -webkit-tap-highlight-color: transparent; }
   font-size: 13px;
 }
 
+.mention-picker {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(100% + 8px);
+  z-index: 8;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-height: min(46vh, 320px);
+  overflow: auto;
+  padding: 8px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow: 0 12px 32px rgba(17, 20, 24, 0.12);
+}
+
+.mention-option {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  width: auto;
+  border: 0;
+  border-radius: 999px;
+  background: var(--soft);
+  color: var(--ink);
+  text-align: left;
+  padding: 6px 10px;
+  cursor: pointer;
+}
+
+.mention-option.on,
+.mention-option:hover {
+  background: var(--soft);
+}
+
+.mention-option-token {
+  font-weight: 600;
+}
+
+.mention-option-label {
+  color: var(--muted);
+  font-size: 13px;
+}
+
 .attach-block {
   display: flex;
   flex-direction: column;

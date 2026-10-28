@@ -34,6 +34,8 @@ import ShareDialog from '../components/ShareDialog.jsx';
 import { inkOnColor, resolveIcon } from '../lib/botIcon.js';
 import { openBlobPreviewUrl } from '../lib/attachmentPreview.js';
 import { composerCanSend, composerOutgoingText, composerPlaceholder, composerSendText } from '../lib/composer.js';
+import { insertMention, mentionSession } from '../lib/mentions.js';
+import MentionPicker from '../components/MentionPicker.jsx';
 import { isImageFile, MAX_MESSAGE_ATTACHMENTS } from '../lib/messageAttachments.js';
 import { shouldPinThreadEnd } from '../lib/threadLayout.js';
 import {
@@ -513,6 +515,9 @@ export default function Chat() {
   const runs = history.runs;
   const hasMore = history.hasMore;
   const [draft, setDraft] = useState('');
+  const [mentionCursor, setMentionCursor] = useState(0);
+  const [mentionIndex, setMentionIndex] = useState(0);
+  const [mentionDismissed, setMentionDismissed] = useState(false);
   const [attachments, setAttachments] = useState([]);
   const [localUrls, setLocalUrls] = useState({});
   const [gallery, setGallery] = useState(null);
@@ -1196,7 +1201,66 @@ export default function Chat() {
     submitComposer();
   }
 
+  const mention = mentionSession({
+    draft,
+    cursor: mentionCursor,
+    bots,
+    currentBotId: id,
+  });
+  const mentionItems = mention?.items || [];
+  const mentionOpen = Boolean(mentionItems.length) && !mentionDismissed;
+  const mentionKey = mentionItems.map((item) => `${item.kind}:${item.token}`).join('|');
+
+  useEffect(() => {
+    setMentionIndex(0);
+  }, [mentionKey]);
+
+  function rememberComposerCursor(node) {
+    if (!node) return;
+    setMentionCursor(node.selectionStart ?? 0);
+  }
+
+  function chooseMention(item) {
+    const node = composerRef.current;
+    const cursor = node ? node.selectionStart ?? mentionCursor : mentionCursor;
+    const next = insertMention(draft, cursor, item.token);
+    setDraft(next.text);
+    setMentionDismissed(false);
+    setMentionIndex(0);
+    requestAnimationFrame(() => {
+      const box = composerRef.current;
+      if (!box) return;
+      box.focus();
+      box.setSelectionRange(next.cursor, next.cursor);
+      setMentionCursor(next.cursor);
+      resizeComposer(box);
+    });
+  }
+
   function onComposerKeyDown(event) {
+    if (mentionOpen) {
+      if (event.key === 'ArrowDown') {
+        event.preventDefault();
+        setMentionIndex((index) => (index + 1) % mentionItems.length);
+        return;
+      }
+      if (event.key === 'ArrowUp') {
+        event.preventDefault();
+        setMentionIndex((index) => (index - 1 + mentionItems.length) % mentionItems.length);
+        return;
+      }
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        setMentionDismissed(true);
+        return;
+      }
+      if (event.key === 'Enter' || event.key === 'Tab') {
+        event.preventDefault();
+        const picked = mentionItems[mentionIndex] || mentionItems[0];
+        if (picked) chooseMention(picked);
+        return;
+      }
+    }
     if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault();
       submitComposer();
@@ -1369,6 +1433,14 @@ export default function Chat() {
                 onRemove={removeAttachment}
               />
             ) : null}
+            {mentionOpen ? (
+              <MentionPicker
+                items={mentionItems}
+                activeIndex={Math.min(mentionIndex, mentionItems.length - 1)}
+                onHover={setMentionIndex}
+                onPick={chooseMention}
+              />
+            ) : null}
             <form className="composer" onSubmit={send}>
               <button
                 type="button"
@@ -1398,8 +1470,13 @@ export default function Chat() {
                 placeholder={placeholder}
                 onChange={(event) => {
                   setDraft(event.target.value);
+                  setMentionDismissed(false);
                   resizeComposer(event.target);
+                  rememberComposerCursor(event.target);
                 }}
+                onClick={(event) => rememberComposerCursor(event.target)}
+                onKeyUp={(event) => rememberComposerCursor(event.target)}
+                onSelect={(event) => rememberComposerCursor(event.target)}
                 onKeyDown={onComposerKeyDown}
                 disabled={!bot || !bot.enabled}
                 enterKeyHint="send"

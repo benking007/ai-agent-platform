@@ -1,0 +1,111 @@
+// 输入框 @ 补全。连接器芯片与服务端第一批别名对齐；bot 用当前用户的其它 bot。
+
+export const PREFERRED_MENTIONS = [
+  { kind: 'connector', token: 'Docling', slug: 'docling', label: 'Docling', aliases: ['docling'] },
+  { kind: 'connector', token: 'Tavily', slug: 'tavily', label: 'Tavily', aliases: ['tavily'] },
+  { kind: 'connector', token: 'Gmail', slug: 'gmail', label: 'Gmail', aliases: ['gmail'] },
+  { kind: 'connector', token: 'Notion', slug: 'notion', label: 'Notion', aliases: ['notion'] },
+  { kind: 'connector', token: 'GitHub', slug: 'github', label: 'GitHub', aliases: ['github'] },
+  {
+    kind: 'connector',
+    token: 'GoogleDrive',
+    slug: 'google',
+    label: 'Google Drive',
+    aliases: ['google', 'googledrive', 'gdrive', 'drive', '谷歌', '谷歌网盘', '谷歌云盘', '谷歌云端硬盘'],
+  },
+  {
+    kind: 'connector',
+    token: '钉钉文档',
+    slug: 'dingdoc',
+    label: '钉钉文档',
+    aliases: ['dingdoc', '钉钉云文档'],
+  },
+];
+
+const GENERIC_LABELS = ['其他bot', '其它bot', '另一个bot', 'bot', '其他机器人'];
+
+function normalize(value) {
+  return String(value || '').trim().toLowerCase();
+}
+
+function hit(query, fields) {
+  const q = normalize(query);
+  if (!q) return true;
+  return fields.some((field) => {
+    const value = normalize(field);
+    if (!value) return false;
+    if (value.startsWith(q)) return true;
+    return q.length >= 2 && value.includes(q);
+  });
+}
+
+export function activeMentionQuery(text, cursor) {
+  const source = String(text || '');
+  const end = Math.max(0, Math.min(Number(cursor) || 0, source.length));
+  const before = source.slice(0, end);
+  const match = before.match(/(^|[\s\u3000])[@＠]([A-Za-z0-9_\u4e00-\u9fff]*)$/);
+  if (!match) return null;
+  const query = match[2] || '';
+  return {
+    start: before.length - query.length - 1,
+    query,
+  };
+}
+
+export function insertMention(text, cursor, token) {
+  const source = String(text || '');
+  const end = Math.max(0, Math.min(Number(cursor) || 0, source.length));
+  const active = activeMentionQuery(source, end);
+  const name = String(token || '').trim();
+  if (!active || !name) return { text: source, cursor: end };
+  const insert = `@${name} `;
+  const next = source.slice(0, active.start) + insert + source.slice(end);
+  return { text: next, cursor: active.start + insert.length };
+}
+
+function otherBots(bots, currentBotId) {
+  return (Array.isArray(bots) ? bots : []).filter((bot) => {
+    if (!bot || bot.enabled === false) return false;
+    if (currentBotId == null || currentBotId === '') return true;
+    return String(bot.id) !== String(currentBotId);
+  });
+}
+
+export function mentionSession({ draft, cursor, bots, currentBotId } = {}) {
+  const active = activeMentionQuery(draft, cursor ?? String(draft || '').length);
+  if (!active) return null;
+  const query = active.query;
+  const connectors = PREFERRED_MENTIONS.filter((item) => item.kind === 'connector' && hit(query, [
+    item.token,
+    item.label,
+    item.slug,
+    ...(item.aliases || []),
+  ])).map((item) => ({
+    kind: 'connector',
+    token: item.token,
+    slug: item.slug,
+    label: item.label,
+  }));
+  const peers = otherBots(bots, currentBotId);
+  const items = [...connectors];
+  if (peers.length && hit(query, GENERIC_LABELS)) {
+    items.push({
+      kind: 'bot',
+      token: '其他bot',
+      label: peers.length === 1 ? peers[0].name : `${peers.length} 个 bot`,
+    });
+  }
+  peers.forEach((bot) => {
+    const name = String(bot.name || '').trim();
+    if (!name || !hit(query, [name])) return;
+    items.push({
+      kind: 'bot',
+      token: name,
+      id: bot.id,
+      label: '发消息',
+    });
+  });
+  const visible = items.slice(0, 12);
+  if (!visible.length) return null;
+  return { query, start: active.start, items: visible };
+}
