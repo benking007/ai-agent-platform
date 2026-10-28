@@ -96,6 +96,7 @@ _LIGHT_TOOLS = (
     "suggest_price_alert_migration",
     "migrate_prompt_price_watch",
     "dispatch_to_expert",
+    "send_to_bot",
 )
 # 查数至少 1 轮工具 + 1 轮短答；再留收尾 / 换参余量。
 _LIGHT_MAX_ITER = 6
@@ -133,6 +134,7 @@ async def execute_local_turn(
     on_event: Any | None = None,
     image_paths: list[str] | None = None,
     schedule_wake: bool = False,
+    peer_message: bool = False,
 ) -> str:
     """本地去向一律 ``run_agent``。intent 不再选择 formatter。"""
     from .uploads import visible_user_text
@@ -161,6 +163,7 @@ async def execute_local_turn(
         on_event=on_event,
         image_paths=image_paths,
         schedule_wake=schedule_wake,
+        peer_message=peer_message,
         run_id=run_id,
     )
 
@@ -285,6 +288,7 @@ async def _execute_light_chat(
     on_event: Any | None = None,
     image_paths: list[str] | None = None,
     schedule_wake: bool = False,
+    peer_message: bool = False,
     run_id: int | None = None,
 ) -> str:
     """Bot 本地：短答 invest 循环 + 工具白名单。失败留在 Bot，露出真实错误。
@@ -332,6 +336,21 @@ async def _execute_light_chat(
             "也不要把「助手」旧答复整段当作本轮答案。\n"
             f"{transcript}"
         )
+    # @ 只追加系统提示。工具面仍是完整白名单，不传 tool_choice，不改路由。
+    try:
+        from .mybot_mentions import load_turn_mention_hint
+
+        mention_hint = load_turn_mention_hint(
+            text,
+            user_id=int(user_id),
+            bot_id=int(bot_id),
+            peer_message=peer_message,
+        )
+    except Exception:
+        logger.warning("mybot mention hint skipped", exc_info=True)
+        mention_hint = ""
+    if mention_hint:
+        system_extra = f"{system_extra}\n{mention_hint}"
     from .mybot_models import resolve_mybot_model
 
     route = resolve_mybot_model(None)

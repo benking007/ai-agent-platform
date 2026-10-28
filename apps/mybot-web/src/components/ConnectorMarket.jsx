@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { connectorsApi, notifyConnectionsChanged } from '../api.js';
+import ConnectorIcon from '../lib/connectorIcons.jsx';
 import {
   connectorAction,
   connectorActionLabel,
@@ -112,7 +113,10 @@ function MarketDialog({
               return (
                 <article className="connector-card" key={item.slug} data-testid={`connector-card-${item.slug}`}>
                   <header>
-                    <h3>{item.name}</h3>
+                    <div className="connector-card-id">
+                      <ConnectorIcon slug={item.slug} />
+                      <h3>{item.name}</h3>
+                    </div>
                     <span className={`connector-badge${item.connected ? ' on' : ''}`}>{badge(item)}</span>
                   </header>
                   <p>{item.summary}</p>

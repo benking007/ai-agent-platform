@@ -41,6 +41,7 @@ from .mybot_schedules import (
     list_schedules,
     set_schedule_enabled,
 )
+from .mybot_peer_message import PEER_ORIGIN
 from .mybot_peer_thread import load_peer_thread
 from .mybot_decision import (
     annotate_expert_gate,
@@ -1162,6 +1163,7 @@ async def _execute_demoted_local_turn(
     persona: str,
     bot_name: str,
     schedule_wake: bool,
+    peer_message: bool = False,
 ) -> None:
     """Jev 降级后的对话路径：只跑 mybot agent。
 
@@ -1201,6 +1203,7 @@ async def _execute_demoted_local_turn(
             on_event=sink.handle,
             image_paths=image_paths,
             schedule_wake=schedule_wake,
+            peer_message=peer_message,
         )
     except Exception as exc:  # noqa: BLE001 - 运行失败要落成终态
         logger.exception("mybot local run failed run_id=%s", run_id)
@@ -1257,6 +1260,7 @@ async def execute_mybot_run(run_id: int) -> None:
     from .mybot_wake import wake_origin_stays_local
 
     schedule_wake = wake_origin_stays_local(origin)
+    peer_message = str(origin or "").strip().lower() == PEER_ORIGIN
     if jev_demoted():
         await _execute_demoted_local_turn(
             run_id=int(run_id),
@@ -1268,6 +1272,7 @@ async def execute_mybot_run(run_id: int) -> None:
             persona=persona,
             bot_name=bot_name,
             schedule_wake=schedule_wake,
+            peer_message=peer_message,
         )
         return
     if not schedule_wake:
@@ -1445,6 +1450,7 @@ async def execute_mybot_run(run_id: int) -> None:
                 on_event=sink.handle,
                 image_paths=image_paths,
                 schedule_wake=schedule_wake,
+                peer_message=peer_message,
             )
         except Exception as exc:  # noqa: BLE001 - 运行失败要落成终态
             logger.exception("mybot local run failed run_id=%s", run_id)

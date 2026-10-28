@@ -1490,6 +1490,112 @@ button { -webkit-tap-highlight-color: transparent; }
   font-size: 13px;
 }
 
+.mention-picker {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(100% + 8px);
+  z-index: 8;
+  display: flex;
+  flex-direction: column;
+  flex-wrap: nowrap;
+  gap: 0;
+  max-height: min(52vh, 420px);
+  overflow: auto;
+  padding: 6px;
+  background: rgba(255, 255, 255, 0.42);
+  backdrop-filter: blur(22px) saturate(1.35);
+  -webkit-backdrop-filter: blur(22px) saturate(1.35);
+  border: 1px solid rgba(255, 255, 255, 0.5);
+  border-radius: 18px;
+  box-shadow: 0 10px 28px rgba(17, 20, 24, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.7);
+}
+
+.mention-option {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 44px;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  color: var(--thread-ink, var(--ink));
+  text-align: left;
+  padding: 6px 10px;
+  cursor: pointer;
+}
+
+.mention-option + .mention-option {
+  box-shadow: inset 0 1px 0 rgba(17, 20, 24, 0.06);
+}
+
+.mention-option.on,
+.mention-option:hover {
+  background: rgba(17, 20, 24, 0.05);
+  box-shadow: none;
+}
+
+.mention-mark {
+  width: 28px;
+  height: 28px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: 8px;
+  color: #fff;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.connector-icon {
+  width: 24px;
+  height: 24px;
+  flex: none;
+  display: block;
+  object-fit: contain;
+  border-radius: 6px;
+}
+
+.connector-icon-fallback {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  font-size: 12px;
+}
+
+.mention-mark-generic {
+  background: rgba(17, 20, 24, 0.55);
+}
+
+.mention-option .bot-face {
+  flex: none;
+}
+
+.mention-option-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+
+.mention-option-label {
+  margin-left: auto;
+  flex: none;
+  color: var(--thread-secondary, var(--muted));
+  font-size: 13px;
+  font-weight: 450;
+}
+
+@media (max-width: 720px) {
+  .mention-picker {
+    max-height: min(46vh, 320px);
+  }
+}
+
 .attach-block {
   display: flex;
   flex-direction: column;
@@ -3483,6 +3589,12 @@ input:focus, textarea:focus {
   padding: 14px;
 }
 
+.connector-card {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
 .connector-card header,
 .connector-mine {
   display: flex;
@@ -3491,10 +3603,23 @@ input:focus, textarea:focus {
   align-items: flex-start;
 }
 
+.connector-card-id {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
 .connector-card h3,
 .connector-mine strong {
   margin: 0;
   font-size: 16px;
+}
+
+.connector-card-id h3 {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .connector-card p,
@@ -3502,6 +3627,10 @@ input:focus, textarea:focus {
   margin: 8px 0 0;
   color: var(--muted);
   font-size: 13px;
+}
+
+.connector-card p {
+  flex: 1;
 }
 
 .connector-meta {
@@ -3535,6 +3664,7 @@ input:focus, textarea:focus {
 .connector-actions {
   display: flex;
   gap: 8px;
+  margin-top: auto;
 }
 
 .connector-list {

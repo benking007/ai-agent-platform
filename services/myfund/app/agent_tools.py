@@ -4762,6 +4762,66 @@ async def _h_dispatch_to_expert(args: dict) -> str:
     )
 
 
+async def _h_send_to_bot(args: dict) -> str:
+    """把一句消息送进用户名下另一只 bot 的对话。身份只认运行时上下文。"""
+
+    from .mybot_peer_message import deliver_peer_message, peer_receipt
+
+    surface = _str(args, "_surface")
+    if surface != "mybot_local":
+        return peer_receipt(
+            {
+                "code": "invalid_surface",
+                "detail": "这个工具只能在当前 bot 的对话里给其他 bot 发消息",
+            }
+        )
+    try:
+        user_id = int(args.get("_user_id"))
+        bot_id = int(args.get("_bot_id"))
+    except (TypeError, ValueError):
+        return peer_receipt(
+            {"code": "invalid_request", "detail": "缺少当前 bot，消息没有发出。"}
+        )
+    if user_id <= 0 or bot_id <= 0:
+        return peer_receipt(
+            {"code": "invalid_request", "detail": "缺少当前 bot，消息没有发出。"}
+        )
+    return deliver_peer_message(
+        user_id=user_id,
+        source_bot_id=bot_id,
+        target=_str(args, "target"),
+        message=_str(args, "message"),
+    )
+
+
+_reg(
+    "send_to_bot",
+    "把一条消息发给当前用户的另一只 bot，写入对方自己的对话，由对方处理。"
+    "只在用户用 @其他bot、@bot、@对方名字，或明确说「发给另一只 bot」时调用。"
+    "target 填对方显示名或数字 id，不要填当前 bot。"
+    "message 只放要转达的正文。"
+    "找不到、已停用或有多只同名时，按返回的 detail 用中文说明，不要假装已经发送。"
+    "这不是派专家，也不要为此缩小其它工具。",
+    _schema(
+        {
+            "target": {
+                "type": "string",
+                "description": "另一只 bot 的显示名或数字 id，例如「研究助手」",
+            },
+            "message": {
+                "type": "string",
+                "description": "要写入对方对话的正文",
+            },
+        },
+        required=["target", "message"],
+    ),
+    _h_send_to_bot,
+    "📨",
+    access="write",
+    credential_scope="user",
+)
+
+
 _reg(
     "dispatch_to_expert",
     "把当前 bot 对话里的深度任务派给麦复AI专家（ExpertCall）。"
