@@ -161,6 +161,7 @@ class ExecuteLocalTurnTests(unittest.IsolatedAsyncioTestCase):
                 "create_bot_price_alert",
                 "suggest_price_alert_migration",
                 "migrate_prompt_price_watch",
+                "dispatch_to_expert",
             ],
         )
         if symbols is not None:
