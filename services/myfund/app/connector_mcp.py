@@ -69,6 +69,16 @@ def describe_mcp_failure(detail: str) -> tuple[str, str]:
     return "tool", text[:180]
 
 
+def embedded_mcp_url(endpoint: str) -> str:
+    """个人 MCP 地址原样使用，保留 ``?key=``。不追加 token，也不发 Bearer。"""
+
+    raw = (endpoint or "").strip()
+    parts = urlsplit(raw)
+    if parts.scheme != "https" or not parts.hostname or parts.username or parts.password:
+        raise McpCallError("连接器没有 HTTP 地址")
+    return urlunsplit((parts.scheme, parts.netloc, parts.path or "/", parts.query, ""))
+
+
 def bearer_mcp_url(endpoint: str) -> str:
     """Bearer MCP 的地址本身不带 key。查询里的 token / tavilyApiKey 会被去掉。"""
 
@@ -190,9 +200,16 @@ class McpHttpSession:
         self.session_id: str | None = None
         self.tools: list[dict[str, Any]] = []
         self._token = token
-        self._auth = "bearer" if auth == "bearer" else "query"
+        if auth == "bearer":
+            self._auth = "bearer"
+        elif auth == "url":
+            self._auth = "url"
+        else:
+            self._auth = "query"
         if self._auth == "bearer":
             self._url = bearer_mcp_url(endpoint)
+        elif self._auth == "url":
+            self._url = embedded_mcp_url(endpoint)
         else:
             self._url = official_mcp_url(endpoint, token)
         self._transport = transport or default_transport

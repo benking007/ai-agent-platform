@@ -59,9 +59,55 @@ def notion_tool_allowed(name: str) -> bool:
     return any(hint in low for hint in _NOTION_READ)
 
 
+_GMAIL_BLOCK = (
+    "trash",
+    "spam",
+    "delete",
+    "send",
+    "create_label",
+    "label_thread",
+    "unlabel",
+    "label_message",
+    "update_message_labels",
+    "apply_sensitive",
+)
+_DING_BLOCK = (
+    "send",
+    "delete",
+    "remove",
+    "recall",
+    "trash",
+    "create",
+    "update",
+    "write",
+    "append",
+    "insert",
+    "invite",
+    "forward",
+)
+
+
+def gmail_tool_allowed(name: str) -> bool:
+    """草稿可以留，发信、垃圾箱和改标签不行。"""
+
+    low = (name or "").lower()
+    return not any(hint in low for hint in _GMAIL_BLOCK)
+
+
+def dingtalk_tool_allowed(name: str) -> bool:
+    """钉钉远程工具默认只读，不发消息、不改文档。"""
+
+    low = (name or "").lower().replace("-", "_")
+    return not any(hint in low for hint in _DING_BLOCK)
+
+
 def remote_allowed(slug: str, name: str) -> bool:
     if slug == "github":
         return github_tool_allowed(name)
     if slug == "notion":
         return notion_tool_allowed(name)
+    if slug == "gmail":
+        return gmail_tool_allowed(name)
+    if slug in {"dingtalk", "dingdoc", "dingtable"}:
+        return dingtalk_tool_allowed(name)
     return True

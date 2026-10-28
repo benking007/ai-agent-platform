@@ -29,13 +29,24 @@ from typing import Any
 from . import connector_docling
 from . import connector_facade as facade
 from . import connector_fmp
-from . import connector_gmail
 from . import connector_mcp
 from . import connector_oauth
 from . import connector_policy as policy
 from . import connector_workspace
 from .connector_mcp import McpCallError, McpHttpSession
-from .connector_oauth import ConnectorError
+from .connector_oauth import (
+    ConnectorError,
+    DINGDOC_MCP,
+    DINGTABLE_MCP,
+    DINGTALK_MCP,
+    DINGTALK_SLUGS,
+    GMAIL_MCP,
+    GDRIVE_MCP,
+    GSHEETS_MCP,
+    legacy_oauth_mode,
+    mcp_url_key,
+    parse_dingtalk_mcp_url,
+)
 from .connector_schema import MYSQL_CONNECTOR_DDL, SQLITE_CONNECTOR_DDL
 from .db import _is_mysql_conn, get_conn, table_columns
 from .secret_store import decrypt_secret, encrypt_secret
@@ -50,7 +61,7 @@ _API_KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_\-]{15,199}$")
 _EXPOSED_RE = re.compile(r"^mcp_([a-z][a-z0-9]{0,20})__([A-Za-z][A-Za-z0-9_]{0,40})$")
 _REMOTE_NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,40}$")
 _SLUG_NAME_RE = re.compile(r"^[a-z][a-z0-9]{0,20}$")
-_TOKEN_QUERY_RE = re.compile(r"(?i)((?:token|tavilyApiKey)=)[^&\s\"']+")
+_TOKEN_QUERY_RE = re.compile(r"(?i)((?:token|tavilyApiKey|key)=)[^&\s\"']+")
 _BEARER_RE = re.compile(r"(?i)(authorization:\s*bearer\s+)\S+")
 _STRIP_PREFIXES = ("tushare_", "query_", "get_", "ts_")
 _DROP_ARG_KEYS = frozenset({"token", "api_key", "authorization", "secret", "password"})
@@ -117,8 +128,8 @@ FINDATA_PRIORITY_NOTE = (
 # 官方 HTTP MCP 基址。Tushare 的 key 连接时再拼到查询参数，其它家不把 key 写进目录。
 TUSHARE_ENDPOINT = "https://api.tushare.pro/mcp/"
 TAVILY_ENDPOINT = "https://mcp.tavily.com/mcp/"
-GDRIVE_ENDPOINT = "https://drivemcp.googleapis.com/mcp/v1"
-GSHEETS_ENDPOINT = "https://sheetsmcp.googleapis.com/mcp/v1"
+GDRIVE_ENDPOINT = GDRIVE_MCP
+GSHEETS_ENDPOINT = GSHEETS_MCP
 GITHUB_ENDPOINT = "https://api.githubcopilot.com/mcp/readonly"
 NOTION_ENDPOINT = "https://mcp.notion.com/mcp"
 FMP_ENDPOINT = "https://financialmodelingprep.com/stable/"
@@ -170,49 +181,52 @@ CATALOG_SEED: tuple[dict[str, Any], ...] = (
     {
         "slug": "dingtalk",
         "name": "钉钉办公",
-        "summary": "组织授权后只读日程和待办。不会发消息，也不包含听记。",
+        "summary": "登录授权连接你的钉钉日历。也可以粘贴 MCP 市场的个人地址。只读，不会发消息。",
         "category": "办公协作",
-        "transport": "facade",
+        "transport": "http",
         "auth": "oauth",
-        "endpoint_url": "",
+        "endpoint_url": DINGTALK_MCP,
         "availability": "available",
         "sort_order": 20,
-        "docs_url": "https://open.dingtalk.com/document/development/obtain-identity-credentials",
+        "docs_url": "https://mcp.dingtalk.com",
         "auth_url": "",
-        "credential_hint": "使用钉钉组织授权。应用需开通日历读或待办读权限。",
+        "credential_hint": "点「登录授权」用你的钉钉账号连接日历。待办等其他服务请到 mcp.dingtalk.com 复制带 ?key= 的个人 MCP 地址再粘贴。不需要企业应用 AppKey。",
+        "paste_url": True,
     },
     {
         "slug": "dingdoc",
         "name": "钉钉文档",
-        "summary": "按 docKey 或 dentryUuid 读取文档块。只读，不会改文档。",
+        "summary": "登录授权连接你的钉钉文档，或粘贴文档服务的个人 MCP 地址。只读。",
         "category": "办公协作",
-        "transport": "facade",
+        "transport": "http",
         "auth": "oauth",
-        "endpoint_url": "",
+        "endpoint_url": DINGDOC_MCP,
         "availability": "available",
         "sort_order": 21,
-        "docs_url": "https://open.dingtalk.com/document/development/api-docblocksquery",
+        "docs_url": "https://mcp.dingtalk.com",
         "auth_url": "",
-        "credential_hint": "使用钉钉组织授权。应用需开通企业存储文件读权限。",
+        "credential_hint": "点「登录授权」，或在钉钉 MCP 市场复制文档服务的 Streamable HTTP 地址（含 ?key=）粘贴到这里。",
+        "paste_url": True,
     },
     {
         "slug": "dingtable",
         "name": "钉钉 AI 表格",
-        "summary": "读取记录。追加一行只允许名称包含「测试」的数据表。",
+        "summary": "登录授权连接你的钉钉 AI 表格，或粘贴个人 MCP 地址。只读。",
         "category": "办公协作",
-        "transport": "facade",
+        "transport": "http",
         "auth": "oauth",
-        "endpoint_url": "",
+        "endpoint_url": DINGTABLE_MCP,
         "availability": "available",
         "sort_order": 22,
-        "docs_url": "https://open.dingtalk.com/document/development/api-notable-listrecords",
+        "docs_url": "https://mcp.dingtalk.com",
         "auth_url": "",
-        "credential_hint": "使用钉钉组织授权。应用需开通 AI 表格读权限；写入还要写权限。",
+        "credential_hint": "点「登录授权」，或在钉钉 MCP 市场复制 AI 表格的 Streamable HTTP 地址（含 ?key=）粘贴到这里。",
+        "paste_url": True,
     },
     {
         "slug": "google",
         "name": "Google Drive",
-        "summary": "官方 Drive MCP。查找文件并读正文。不暴露复制、新建和权限工具。",
+        "summary": "官方 Drive MCP。用你的 Google 账号登录后查找文件并读正文。不需要平台申请 OAuth 应用。",
         "category": "办公协作",
         "transport": "http",
         "auth": "oauth",
@@ -221,12 +235,12 @@ CATALOG_SEED: tuple[dict[str, Any], ...] = (
         "sort_order": 30,
         "docs_url": "https://developers.google.com/workspace/drive/api/guides/configure-mcp-server",
         "auth_url": "",
-        "credential_hint": "使用 Google 账号授权。云端项目需启用 Drive API 和 Drive MCP。",
+        "credential_hint": "点「登录授权」，用你自己的 Google 账号连接官方 Drive MCP。不需要平台配置 OAuth 应用。",
     },
     {
         "slug": "gsheets",
         "name": "Google Sheets",
-        "summary": "官方 Sheets MCP。读取范围；追加一行只允许标题包含「测试」的表格。",
+        "summary": "官方 Sheets MCP。用你的 Google 账号登录后读取表格。不改表格，也不需要平台申请 OAuth 应用。",
         "category": "办公协作",
         "transport": "http",
         "auth": "oauth",
@@ -235,7 +249,7 @@ CATALOG_SEED: tuple[dict[str, Any], ...] = (
         "sort_order": 31,
         "docs_url": "https://developers.google.com/workspace/sheets/api/guides/configure-mcp-server",
         "auth_url": "",
-        "credential_hint": "使用 Google 账号授权。需要 Sheets 读写范围，但只会改测试表。",
+        "credential_hint": "点「登录授权」，用你自己的 Google 账号连接官方 Sheets MCP。不需要平台配置 OAuth 应用。",
     },
     {
         "slug": "docling",
@@ -282,16 +296,16 @@ CATALOG_SEED: tuple[dict[str, Any], ...] = (
     {
         "slug": "gmail",
         "name": "Gmail",
-        "summary": "读取邮件并保存草稿。不会发信。",
+        "summary": "官方 Gmail MCP。用你的 Google 账号登录后读取邮件并保存草稿。不会发信。",
         "category": "办公协作",
-        "transport": "facade",
+        "transport": "http",
         "auth": "oauth",
-        "endpoint_url": "",
+        "endpoint_url": GMAIL_MCP,
         "availability": "available",
         "sort_order": 50,
-        "docs_url": "https://developers.google.com/workspace/gmail/api/guides/drafts",
+        "docs_url": "https://developers.google.com/workspace/gmail/api/guides/configure-mcp-server",
         "auth_url": "",
-        "credential_hint": "使用 Google 账号授权。这里只会创建草稿，不会调用发送接口。",
+        "credential_hint": "点「登录授权」，用你自己的 Google 账号连接官方 Gmail MCP。不需要平台配置 OAuth 应用。",
     },
     {
         "slug": "notion",
@@ -305,7 +319,7 @@ CATALOG_SEED: tuple[dict[str, Any], ...] = (
         "sort_order": 55,
         "docs_url": "https://developers.notion.com/guides/mcp/get-started-with-mcp",
         "auth_url": "",
-        "credential_hint": "使用 Notion 账号授权。平台可设置 NOTION_OAUTH_CLIENT_ID；未设置时会向 Notion 动态注册。",
+        "credential_hint": "点「登录授权」，用你的 Notion 账号连接。未设置 NOTION_OAUTH_CLIENT_ID 时会向 Notion 动态注册。",
     },
     {
         "slug": "github",
@@ -548,6 +562,8 @@ def select_exposed_tools(slug: str, remote_tools: list[dict]) -> list[dict]:
             description = f"{description} 只读。不要用它修改页面。"
         elif slug == "gmail":
             description = f"{description} 只读或保存草稿，不会发信。"
+        elif slug in {"dingtalk", "dingdoc", "dingtable"}:
+            description = f"{description} 只读。不要用它发消息或改文档。"
         schema = tool.get("inputSchema")
         if not isinstance(schema, dict):
             schema = tool.get("input_schema")
@@ -612,6 +628,10 @@ def list_connections(user_id: int) -> dict[str, Any]:
 
 def connect_user(user_id: int, slug: str, token: str) -> dict[str, Any]:
     uid = int(user_id)
+    clean = _validate_slug(slug)
+    if clean in DINGTALK_SLUGS and (token or "").strip().lower().startswith("https://"):
+        spec = _require_oauth_spec(clean)
+        return _connect_pasted_ding(uid, spec, token)
     spec = _require_connectable(slug)
     if spec.get("auth") == "platform":
         return _connect_platform(uid, spec)
@@ -736,34 +756,6 @@ def _finish_connect(
     return _connection_payload(int(user_id), slug)
 
 
-def _notion_session(cred: dict[str, Any]):
-    token = str(cred.get("access_token") or "")
-    session = McpHttpSession(
-        NOTION_ENDPOINT,
-        token,
-        transport=_transport_override,
-        auth="bearer",
-    )
-    try:
-        remote = session.connect()
-    except McpCallError as exc:
-        _discard_session(session)
-        if exc.code in _CREDENTIAL_CODES:
-            raise ConnectorError("Notion 拒绝了授权凭证，请重新授权。", status_code=502) from None
-        raise ConnectorError("Notion 没有接受这次授权，请重新连接。", status_code=502) from None
-    visible = [
-        item
-        for item in remote
-        if isinstance(item, dict) and policy.notion_tool_allowed(str(item.get("name") or ""))
-    ]
-    if not visible:
-        _discard_session(session)
-        raise ConnectorError("授权完成，但没有可用的只读工具。", status_code=502)
-    updated = dict(cred)
-    updated["mode"] = "mcp"
-    return visible, updated, session
-
-
 def _ensure_pkce_column(conn) -> None:
     cols = table_columns(conn, "connector_oauth_state")
     if not cols or "pkce_verifier" in cols:
@@ -844,46 +836,85 @@ def complete_oauth(code: str, state: str, base_url: str) -> str:
 
 
 def _establish_oauth(spec: dict[str, Any], cred: dict[str, Any]):
+    return _mcp_bearer_session(spec, cred)
+
+
+def _connect_pasted_ding(user_id: int, spec: dict[str, Any], raw_url: str) -> dict[str, Any]:
+    url = parse_dingtalk_mcp_url(raw_url)
+    key = mcp_url_key(url)
+    session = McpHttpSession(url, key, transport=_transport_override, auth="url")
     slug = str(spec["slug"])
-    if slug == "dingtalk":
-        return facade.tool_defs(slug), facade.probe_office(cred), None
-    if slug in {"dingdoc", "dingtable"}:
-        return facade.tool_defs(slug), facade.probe_identity(cred), None
-    if slug == "gmail":
-        return connector_gmail.tool_defs(), connector_gmail.probe(cred), None
-    if slug == "notion":
-        return _notion_session(cred)
+    try:
+        remote = session.connect()
+    except McpCallError as exc:
+        _discard_session(session)
+        raise ConnectorError(str(exc), status_code=502) from None
+    visible = _visible_remote_tools(slug, remote)
+    if not visible:
+        _discard_session(session)
+        raise ConnectorError("这个地址没有可用的只读工具。", status_code=502)
+    cred = {
+        "v": 1,
+        "mode": "mcp_url",
+        "mcp_url": url,
+        "access_token": "",
+        "refresh_token": "",
+        "expires_at": 0,
+        "resource": url,
+    }
+    secrets = connector_oauth.credential_secrets(json.dumps(cred, ensure_ascii=False))
+    stored = sanitize_tool_defs(visible, secrets)
+    sealed = encrypt_secret(json.dumps(cred, ensure_ascii=False, separators=(",", ":")))
+    now = _now()
+    with get_conn() as conn:
+        ensure_connector_schema(conn)
+        _upsert_connection(
+            conn,
+            user_id=int(user_id),
+            slug=slug,
+            credential_enc=sealed,
+            session_id="mcp_url",
+            tools_json=json.dumps(stored, ensure_ascii=False),
+            now=now,
+        )
+    _remember_session(int(user_id), slug, session)
+    logger.info("connector mcp url connected user_id=%s slug=%s tools=%s", user_id, slug, len(stored))
+    return _connection_payload(int(user_id), slug)
+
+
+def _mcp_bearer_session(spec: dict[str, Any], cred: dict[str, Any]):
+    slug = str(spec["slug"])
+    endpoint = str(cred.get("resource") or spec.get("endpoint_url") or "")
     token = str(cred.get("access_token") or "")
-    session = McpHttpSession(
-        str(spec.get("endpoint_url") or ""),
-        token,
-        transport=_transport_override,
-        auth="bearer",
-    )
+    session = McpHttpSession(endpoint, token, transport=_transport_override, auth="bearer")
     try:
         remote = session.connect()
     except McpCallError as exc:
         _discard_session(session)
         if exc.code in _CREDENTIAL_CODES:
-            raise ConnectorError("Google 拒绝了授权凭证，请重新授权。", status_code=502) from None
-        facade.probe_google_rest(cred)
-        updated = dict(cred)
-        updated["mode"] = "rest"
-        return facade.tool_defs(slug), updated, None
-    updated = dict(cred)
-    updated["mode"] = "mcp"
-    visible = [
-        item
-        for item in remote
-        if isinstance(item, dict) and facade.google_tool_allowed(slug, str(item.get("name") or ""), item)
-    ]
-    visible.extend(facade.mcp_extras(slug))
+            raise ConnectorError("授权凭证被拒绝，请重新登录授权。", status_code=502) from None
+        raise ConnectorError("远程 MCP 没有接受这次授权，请重新连接。", status_code=502) from None
+    visible = _visible_remote_tools(slug, remote)
     if not visible:
         _discard_session(session)
-        facade.probe_google_rest(cred)
-        updated["mode"] = "rest"
-        return facade.tool_defs(slug), updated, None
+        raise ConnectorError("授权完成，但没有可用的只读工具。", status_code=502)
+    updated = dict(cred)
+    updated["mode"] = "mcp"
     return visible, updated, session
+
+
+def _visible_remote_tools(slug: str, remote: list[dict]) -> list[dict]:
+    visible: list[dict] = []
+    for item in remote:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or "")
+        if not facade.google_tool_allowed(slug, name, item):
+            continue
+        if not policy.remote_allowed(slug, name):
+            continue
+        visible.append(item)
+    return visible
 
 
 async def invoke_connector_tool(
@@ -917,13 +948,10 @@ async def invoke_connector_tool(
             return connector_workspace.invoke(slug, remote, clean_args, uid)
         if slug == "docling":
             return connector_docling.invoke(remote, clean_args, uid)
-        if slug == "gmail":
-            cred = _fresh_credential(uid, slug)
-            return connector_gmail.invoke(remote, clean_args, cred)
         if slug == "fmp":
             cred = _fresh_credential(uid, slug)
             return connector_fmp.invoke(remote, clean_args, cred)
-        if tool.get("local") or slug in {"dingtalk", "dingdoc", "dingtable"}:
+        if tool.get("local"):
             cred = _fresh_credential(uid, slug)
             return facade.invoke(slug, remote, clean_args, cred)
         if not policy.remote_allowed(slug, remote):
@@ -999,6 +1027,7 @@ def _public_catalog_row(row: dict[str, Any]) -> dict[str, Any]:
         "docs_url": str(meta.get("docs_url") or ""),
         "auth_url": str(meta.get("auth_url") or ""),
         "credential_hint": str(meta.get("credential_hint") or ""),
+        "paste_url": bool(meta.get("paste_url")),
     }
 
 
@@ -1017,7 +1046,12 @@ def _require_connectable(slug: str) -> dict[str, Any]:
         raise ConnectorError("没有这个应用", status_code=404)
     spec = _as_dict(row)
     if spec.get("auth") == "oauth":
-        raise ConnectorError("这个应用要走授权页面，不能在这里粘贴密钥。", status_code=400)
+        if spec.get("slug") in DINGTALK_SLUGS:
+            raise ConnectorError(
+                "钉钉请使用登录授权，或粘贴 mcp-gw.dingtalk.com 的个人 MCP 地址。",
+                status_code=400,
+            )
+        raise ConnectorError("这个应用要走登录授权，不能在这里粘贴密钥。", status_code=400)
     if spec.get("availability") != "available":
         raise ConnectorError("该应用还不能连接", status_code=400)
     if spec.get("auth") == "platform" and spec.get("transport") == "facade":
@@ -1195,13 +1229,19 @@ def _session_for(user_id: int, slug: str) -> McpHttpSession:
         current = _SESSIONS.get(key)
     if current is not None:
         return current
-    secret = str(cred.get("access_token") or cred.get("api_key") or "")
-    endpoint = _endpoint_for(slug)
+    if str(cred.get("mode") or "") == "mcp_url":
+        endpoint = str(cred.get("mcp_url") or "")
+        secret = connector_oauth.mcp_url_key(endpoint)
+        auth = "url"
+    else:
+        secret = str(cred.get("access_token") or cred.get("api_key") or "")
+        endpoint = str(cred.get("resource") or "") or _endpoint_for(slug)
+        auth = _session_auth(slug)
     session = McpHttpSession(
         endpoint,
         secret,
         transport=_transport_override,
-        auth=_session_auth(slug),
+        auth=auth,
     )
     try:
         session.connect()
@@ -1245,6 +1285,8 @@ def _fresh_credential(user_id: int, slug: str) -> dict[str, Any]:
     cred = connector_oauth.parse_credential(raw)
     if cred.get("v") != 1:
         return cred
+    if legacy_oauth_mode(slug, cred):
+        raise McpCallError("这是旧的平台应用授权，已经停用。请在连接应用里重新登录授权。")
     before = str(cred.get("access_token") or "")
     updated = connector_oauth.refresh_if_needed(int(user_id), slug, cred)
     if str(updated.get("access_token") or "") != before:

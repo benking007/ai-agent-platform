@@ -158,10 +158,12 @@ function DetailDialog({
   onEnable,
 }) {
   const action = connectorAction(item);
-  const showSecret = action === 'credential' || replacing;
+  const paste = Boolean(item.paste_url);
+  const showSecret = (action === 'credential' || replacing) && !paste;
+  const showPaste = paste && (action === 'oauth' || replacing);
   const oauth = action === 'oauth';
   const platform = action === 'platform';
-  const label = secretLabel(item);
+  const label = paste ? '个人 MCP URL' : secretLabel(item);
   const title = item.connected && !replacing ? `管理 ${item.name}` : `连接 ${item.name}`;
 
   return (
@@ -223,10 +225,10 @@ function DetailDialog({
             {item.summary ? <p className="modal-desc">{item.summary}</p> : null}
             <p className="modal-desc">
               {item.availability === 'available'
-                ? '接下来会打开授权页面。完成后这个窗口会自动刷新连接状态。这里不会收集密钥。'
-                : (item.credential_hint || '这个应用要通过授权页面连接，当前版本还不能发起授权。')}
+                ? (item.credential_hint || '接下来会打开登录授权页面。完成后这个窗口会自动刷新连接状态。')
+                : (item.credential_hint || '这个应用要通过登录授权连接，当前版本还不能发起授权。')}
             </p>
-            {error ? <p className="auth-error">{error}</p> : null}
+            {error && !showPaste ? <p className="auth-error">{error}</p> : null}
             <div className="modal-actions">
               {item.availability === 'available' ? (
                 <button type="button" className="btn-ghost" onClick={onRefresh} disabled={busy}>
@@ -240,10 +242,40 @@ function DetailDialog({
                 disabled={item.availability !== 'available' || busy}
                 onClick={onAuthorize}
               >
-                {item.availability === 'available' ? '去授权' : '即将支持'}
+                {item.availability === 'available' ? '登录授权' : '即将支持'}
               </button>
             </div>
           </>
+        ) : null}
+        {showPaste ? (
+          <form onSubmit={onSubmit}>
+            <p className="modal-desc">也可以粘贴个人 MCP URL。地址里的 key 只保存在当前账号。</p>
+            {item.docs_url ? (
+              <p className="connector-docs">
+                <a href={item.docs_url} target="_blank" rel="noreferrer">去钉钉 MCP 市场复制地址</a>
+              </p>
+            ) : null}
+            <label className="field-label" htmlFor="connector-mcp-url">个人 MCP URL</label>
+            <input
+              id="connector-mcp-url"
+              className="input"
+              type="password"
+              name="connector-mcp-url"
+              autoComplete="off"
+              spellCheck={false}
+              placeholder="粘贴 https://mcp-gw.dingtalk.com/server/...?key="
+              aria-label="个人 MCP URL"
+              data-testid="connector-mcp-url"
+              value={secret}
+              onChange={(event) => onSecret(event.target.value)}
+            />
+            {error ? <p className="auth-error" data-testid="connector-error">{error}</p> : null}
+            <div className="modal-actions">
+              <button type="submit" className="btn-primary" disabled={busy || !secret.trim()}>
+                {busy ? '连接中…' : '粘贴并连接'}
+              </button>
+            </div>
+          </form>
         ) : null}
         {!showSecret && platform && !item.connected ? (
           <>
@@ -284,6 +316,11 @@ function DetailDialog({
               {item.auth === 'oauth' ? (
                 <button type="button" className="btn-ghost" onClick={onAuthorize} disabled={busy}>
                   重新授权
+                </button>
+              ) : null}
+              {item.paste_url ? (
+                <button type="button" className="btn-ghost" onClick={onReplace} disabled={busy}>
+                  更换地址
                 </button>
               ) : null}
               <button type="button" className="btn-primary" onClick={onDisconnect} disabled={busy}>
@@ -381,7 +418,9 @@ export default function ConnectorMarket({ open, onClose }) {
     if (!detail) return;
     const value = secret.trim();
     if (!value) {
-      const label = detail.auth === 'api_key' ? 'API key' : 'MCP key';
+      const label = detail.paste_url
+        ? '个人 MCP URL'
+        : (detail.auth === 'api_key' ? 'API key' : 'MCP key');
       setDetailError(`请先粘贴 ${label}。`);
       return;
     }
