@@ -12,8 +12,10 @@ import {
   applyLiveOverlay,
   emptyLive,
   focusedRunView,
+  historyHoldsLiveAnswer,
   isExpertHandoff,
   isRecoverableStreamError,
+  keepLiveOnSend,
   liveForFocus,
   reduceStreamEvent,
   shouldOpenRunStream,
@@ -64,6 +66,7 @@ import {
   proposalCreatePayload,
   proposalReply,
   proposalStatusHint,
+  runsEchoPending,
   threadItems,
 } from '../lib/thread.js';
 
@@ -568,9 +571,16 @@ export default function Chat() {
     const data = await mybotsApi.runs(botId, { limit: TAIL_LIMIT });
     const next = Array.isArray(data?.runs) ? data.runs : [];
     const more = Boolean(data?.has_more);
-    if (!isCurrentTailFetch(botId, fetchGen)) return next;
+    const page = next.slice();
+    if (!isCurrentTailFetch(botId, fetchGen)) {
+      page.applied = false;
+      return page;
+    }
     writeRunTail(botId, { runs: next, hasMore: more });
-    if (viewGen !== historyGenRef.current) return next;
+    if (viewGen !== historyGenRef.current) {
+      page.applied = false;
+      return page;
+    }
     dispatchHistory({
       type: 'latest',
       botId,
@@ -578,7 +588,8 @@ export default function Chat() {
       hasMore: more,
       preserveOlder: olderLoadedRef.current || loadingOlderRef.current,
     });
-    return next;
+    page.applied = true;
+    return page;
   }, []);
 
   useEffect(() => {
@@ -683,14 +694,14 @@ export default function Chat() {
   const pendingHere = pendingBotRef.current != null
     && String(pendingBotRef.current) === String(id || '');
   const items = withProposalState(applyPendingChoice(threadItems(visibleRuns), pendingText), proposalState);
-  const lastUser = [...items].reverse().find((item) => item.role === 'user');
   const pendingImages = pendingBundle?.images || [];
   const pendingFiles = pendingBundle?.files || [];
   const pendingActive = Boolean(pendingText) || pendingImages.length > 0 || pendingFiles.length > 0;
-  const pendingEchoed = Boolean(lastUser)
-    && lastUser.text === (pendingBundle?.text || pendingText)
-    && (lastUser.images || []).length >= pendingImages.length
-    && (lastUser.files || []).length >= pendingFiles.length;
+  const pendingEchoed = runsEchoPending(visibleRuns, {
+    text: pendingBundle?.text || pendingText,
+    images: pendingImages,
+    files: pendingFiles,
+  });
   const showPending = pendingHere && pendingActive && !pendingEchoed;
   const baseItems = showPending
     ? [...items, {
@@ -717,6 +728,14 @@ export default function Chat() {
     enabled: Boolean(bot?.enabled),
     attachments,
   });
+
+  useEffect(() => {
+    if (!pendingHere || !pendingActive || !pendingEchoed) return;
+    revokeHeldUrls(pendingUrlsRef);
+    setPendingText('');
+    setPendingBundle(null);
+    pendingBotRef.current = null;
+  }, [pendingHere, pendingActive, pendingEchoed]);
 
   useEffect(() => {
     const created = [];
@@ -919,20 +938,23 @@ export default function Chat() {
 
   useEffect(() => {
     if (!id || !liveDone || !liveRunId) return undefined;
-    let cancelled = false;
-    const openedBot = String(id);
-    loadRuns(id).finally(() => {
-      if (cancelled || String(focusIdRef.current) !== openedBot) return;
-      setLive((prev) => (
-        prev && Number(prev.runId) === Number(liveRunId) && String(prev.botId) === openedBot
-          ? null
-          : prev
-      ));
-    });
-    return () => {
-      cancelled = true;
-    };
+    loadRuns(id).catch(() => {});
+    return undefined;
   }, [id, liveDone, liveRunId, loadRuns]);
+
+  // 流结束只说明 SSE 收齐了。历史行还是 running、或这次 tail 被更新的请求作废时，
+  // 不能撤直播气泡，否则会闪回「正在思考」和更早的回复。
+  useEffect(() => {
+    if (!liveDone || !liveRunId) return;
+    const run = visibleRuns.find((item) => Number(item?.id) === Number(liveRunId));
+    if (!historyHoldsLiveAnswer(run)) return;
+    const openedBot = String(id || '');
+    setLive((prev) => (
+      prev && Number(prev.runId) === Number(liveRunId) && String(prev.botId) === openedBot
+        ? null
+        : prev
+    ));
+  }, [id, liveDone, liveRunId, visibleRuns]);
 
   useLayoutEffect(() => {
     if (!fromEmpty || overflowPin) return;
@@ -1156,20 +1178,30 @@ export default function Chat() {
         focusBotId: focusIdRef.current,
         runId: sent?.run_id,
       })) {
-        setLive(emptyLive(sent.run_id, id));
+        setLive((prev) => keepLiveOnSend(prev, sent.run_id, id));
       }
-      await loadRuns(id);
+      const loaded = await loadRuns(id);
+      if (
+        gen === sendGenRef.current
+        && loaded?.applied
+        && runsEchoPending(loaded, { text: value, images: pendingImages, files: namedFiles })
+      ) {
+        revokeHeldUrls(pendingUrlsRef);
+        setPendingText('');
+        setPendingBundle(null);
+        pendingBotRef.current = null;
+      }
     } catch (err) {
       if (gen !== sendGenRef.current) return;
       setError(err.message || '发送失败');
       setDraft(restoreDraft || '');
       setAttachments(files);
-    } finally {
-      if (gen !== sendGenRef.current) return;
       revokeHeldUrls(pendingUrlsRef);
       setPendingText('');
       setPendingBundle(null);
       pendingBotRef.current = null;
+    } finally {
+      if (gen !== sendGenRef.current) return;
       setSending(false);
       sendBotRef.current = null;
     }

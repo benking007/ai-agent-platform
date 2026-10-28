@@ -803,6 +803,20 @@ function markBlock(item, laterUser, laterUserText) {
   return next;
 }
 
+/** 乐观用户气泡能否撤下：历史最后一条用户句已经是这句（含附件个数）。 */
+export function runsEchoPending(runs, pending = {}) {
+  const text = pending?.text ?? '';
+  const images = Array.isArray(pending?.images) ? pending.images : [];
+  const files = Array.isArray(pending?.files) ? pending.files : [];
+  if (!String(text || '').length && images.length === 0 && files.length === 0) return false;
+  const items = threadItems(runs);
+  const lastUser = [...items].reverse().find((item) => item.role === 'user');
+  if (!lastUser) return false;
+  return lastUser.text === text
+    && (lastUser.images || []).length >= images.length
+    && (lastUser.files || []).length >= files.length;
+}
+
 export function threadItems(runs) {
   const items = (Array.isArray(runs) ? runs : []).flatMap(itemsForRun);
   let laterUser = false;

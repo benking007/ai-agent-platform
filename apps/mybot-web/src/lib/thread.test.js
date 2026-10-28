@@ -23,6 +23,7 @@ import {
   splitStructured,
   threadItems,
   itemsForRun,
+  runsEchoPending,
 } from './thread.js';
 
 const PROPOSAL = {
@@ -44,6 +45,19 @@ const PROPOSAL_ANSWER = [
   JSON.stringify({ proposal: PROPOSAL }),
   '```',
 ].join('\n');
+
+test('pending user bubble stays until history echoes that line', () => {
+  const intro = [{ id: 2, status: 'succeeded', user_message: '你好', answer: '我是选股专家' }];
+  assert.equal(runsEchoPending(intro, { text: '你有什么技能？' }), false);
+  assert.equal(runsEchoPending(intro, { text: '' }), false);
+  assert.equal(runsEchoPending([
+    ...intro,
+    { id: 3, status: 'running', user_message: '你有什么技能？', answer: '' },
+  ], { text: '你有什么技能？' }), true);
+  assert.equal(runsEchoPending([
+    { id: 3, status: 'running', user_message: '看图', answer: '' },
+  ], { text: '看图', images: [{ id: 'a' }, { id: 'b' }] }), false);
+});
 
 test('a running turn is only the user line and 正在思考', () => {
   const items = threadItems([
