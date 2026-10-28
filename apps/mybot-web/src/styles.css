@@ -3589,6 +3589,12 @@ input:focus, textarea:focus {
   padding: 14px;
 }
 
+.connector-card {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
 .connector-card header,
 .connector-mine {
   display: flex;
@@ -3623,6 +3629,10 @@ input:focus, textarea:focus {
   font-size: 13px;
 }
 
+.connector-card p {
+  flex: 1;
+}
+
 .connector-meta {
   margin-top: 8px;
   color: var(--muted);
@@ -3654,6 +3664,7 @@ input:focus, textarea:focus {
 .connector-actions {
   display: flex;
   gap: 8px;
+  margin-top: auto;
 }
 
 .connector-list {
