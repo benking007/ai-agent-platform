@@ -40,12 +40,14 @@ from .time_semantics import format_utc_storage, parse_timestamp, utc_now
 logger = logging.getLogger(__name__)
 
 _WAKE_ORIGINS = ("wake", "schedule")
+# peer / peer_reply 的 user_message 是 bot 之间的任务或回执，不是用户气泡。
+_HIDDEN_USER_ORIGINS = frozenset({"wake", "schedule", "peer_reply"})
 _ONCE_FAIL_COOLDOWN_SEC = 900
 
 
 def visible_chat_user_text(origin: str | None, text: str | None) -> str:
-    """对话里展示的用户句。定时和唤醒的任务说明不是用户发出的。"""
-    if wake_origin_stays_local(origin):
+    """对话里展示的用户句。定时、唤醒和 bot 往来不是用户发出的。"""
+    if str(origin or "").strip().lower() in _HIDDEN_USER_ORIGINS:
         return ""
     return str(text or "")
 

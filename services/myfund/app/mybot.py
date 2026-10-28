@@ -29,6 +29,7 @@ from .invest_session import (
     resolve_dispatch_invest_session,
 )
 from .mybot_delivery import (
+    deliveries_for_run,
     delivery_for_run,
     load_deliveries_for_messages,
     mybot_session_id,
@@ -326,6 +327,8 @@ def _run_dict(
     task: dict | None = None,
     delivery: dict | None = None,
     execution: str | None = None,
+    deliveries: list | None = None,
+    peer: dict | None = None,
 ) -> dict:
     proposal_id = _optional_int(_row_get(row, "proposal_id"))
     proposal = _proposal_preview(task) if task else None
@@ -362,6 +365,8 @@ def _run_dict(
         "proposal_status": status,
         "execution": "expert" if is_expert else "local",
         "delivery": delivery,
+        "deliveries": list(deliveries) if deliveries is not None else ([delivery] if delivery else []),
+        "peer": peer,
         "progress_notes": progress_notes_for_api(_row_get(row, "progress_json")),
     }
 
@@ -668,26 +673,40 @@ def list_runs(
         (int(row["id"]) for row in run_rows),
         viewer_user_id=uid,
     )
+    from .mybot_peer_message import peer_tips_for_runs
+
+    peer_tips = peer_tips_for_runs(run_rows)
     expert_ids = _expert_run_ids(uid, run_rows)
     formal_sessions = formal_session_ids_for_runs(uid, run_rows)
-    return {
-        "runs": [
+    runs = []
+    for row, proposal_id in bound:
+        session_id = (
+            formal_sessions.get(int(row["id"]))
+            or mybot_session_id(row["bot_id"], row["id"])
+        )
+        bundled = deliveries.get(int(row["id"]), [])
+        runs.append(
             _run_dict(
                 row,
                 tasks.get(proposal_id) if proposal_id else None,
                 delivery=delivery_for_run(
                     int(row["id"]),
                     row["status"],
-                    bundled=deliveries.get(int(row["id"]), []),
-                    session_id=(
-                        formal_sessions.get(int(row["id"]))
-                        or mybot_session_id(row["bot_id"], row["id"])
-                    ),
+                    bundled=bundled,
+                    session_id=session_id,
                 ),
+                deliveries=deliveries_for_run(
+                    int(row["id"]),
+                    row["status"],
+                    bundled=bundled,
+                    session_id=session_id,
+                ),
+                peer=peer_tips.get(int(row["id"])),
                 execution="expert" if int(row["id"]) in expert_ids else "local",
             )
-            for row, proposal_id in bound
-        ],
+        )
+    return {
+        "runs": runs,
         "has_more": has_more,
     }
 
@@ -1164,6 +1183,7 @@ async def _execute_demoted_local_turn(
     bot_name: str,
     schedule_wake: bool,
     peer_message: bool = False,
+    origin: str = "",
 ) -> None:
     """Jev 降级后的对话路径：只跑 mybot agent。
 
@@ -1191,6 +1211,13 @@ async def _execute_demoted_local_turn(
         local_prompt, image_paths = await _model_turn_prompt(
             text, raw_message, user_id
         )
+        if str(origin or "").strip().lower() == "peer":
+            from .mybot_peer_message import model_text_for_peer, peer_sender_label
+
+            local_prompt = model_text_for_peer(
+                local_prompt,
+                sender_name=peer_sender_label(int(run_id)),
+            )
         answer = await execute_local_turn(
             decision,
             user_id=user_id,
@@ -1261,7 +1288,21 @@ async def execute_mybot_run(run_id: int) -> None:
 
     schedule_wake = wake_origin_stays_local(origin)
     peer_message = str(origin or "").strip().lower() == PEER_ORIGIN
-    if jev_demoted():
+    if str(origin or "message").strip().lower() in {"", "message"}:
+        try:
+            from .mybot_peer_message import dispatch_explicit_mentions
+
+            dispatch_explicit_mentions(
+                user_id=user_id,
+                bot_id=bot_id,
+                run_id=int(run_id),
+                text=text,
+                sender_name=bot_name,
+            )
+        except Exception:  # noqa: BLE001 - @bot 投递失败不得挡住本轮回答
+            logger.exception("peer mention dispatch failed run_id=%s", run_id)
+    # peer 往来留在本地 agent。不读 ROUTING / CUTOVER，也不因此打开 ExpertCall。
+    if jev_demoted() or peer_message:
         await _execute_demoted_local_turn(
             run_id=int(run_id),
             sink=sink,
@@ -1273,6 +1314,7 @@ async def execute_mybot_run(run_id: int) -> None:
             bot_name=bot_name,
             schedule_wake=schedule_wake,
             peer_message=peer_message,
+            origin=origin,
         )
         return
     if not schedule_wake:
@@ -1600,7 +1642,7 @@ def _finish_run(
 ) -> None:
     with get_conn() as conn:
         row = conn.execute(
-            "SELECT user_id, bot_id, user_message, status FROM mybot_run WHERE id = ?",
+            "SELECT user_id, bot_id, user_message, status, origin FROM mybot_run WHERE id = ?",
             (int(run_id),),
         ).fetchone()
         was_running = row is not None and str(row["status"] or "") == "running"
@@ -1629,6 +1671,18 @@ def _finish_run(
         finalize_schedule_wake(int(run_id), status)
     except Exception:  # noqa: BLE001 - 收口失败不得挡住回答
         logger.exception("schedule wake finalize failed run_id=%s", run_id)
+    if (
+        status == "succeeded"
+        and answer
+        and row is not None
+        and str(_row_get(row, "origin") or "") == "peer"
+    ):
+        try:
+            from .mybot_peer_message import reply_peer_to_sender
+
+            reply_peer_to_sender(int(run_id), answer)
+        except Exception:  # noqa: BLE001 - 回执失败不得挡住接收方答案
+            logger.exception("peer completion reply failed run_id=%s", run_id)
     if status == "succeeded" and answer and row is not None:
         _persist_run_proposal(
             int(row["user_id"]),

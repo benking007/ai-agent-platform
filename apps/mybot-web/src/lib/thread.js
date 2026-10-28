@@ -541,6 +541,17 @@ export function resolveAgentIcon(agent) {
   return '';
 }
 
+function agentFace(agent, name) {
+  const bot = agent?.bot;
+  if (!bot || typeof bot !== 'object') return null;
+  const icon = bot.icon && typeof bot.icon === 'object' ? bot.icon : null;
+  return {
+    id: bot.id ?? null,
+    name: String(bot.name || name || '').trim() || name,
+    icon,
+  };
+}
+
 export function normalizeDelivery(raw) {
   if (!raw || typeof raw !== 'object') return null;
   const direction = String(raw.direction || '');
@@ -560,8 +571,30 @@ export function normalizeDelivery(raw) {
       name,
       icon: resolveAgentIcon(agent),
       open_url: String(agent.open_url || '').trim(),
+      bot: agentFace(agent, name),
     },
   };
+}
+
+export function deliveriesForRun(run) {
+  const listed = Array.isArray(run?.deliveries) ? run.deliveries : null;
+  const source = listed || (run?.delivery ? [run.delivery] : []);
+  const hops = source.map(normalizeDelivery).filter(Boolean);
+  const peer = run?.peer;
+  if (peer && String(peer.role || '') === 'inbound') {
+    const inbound = normalizeDelivery({
+      direction: 'from',
+      call_id: peer.call_id,
+      status: 'received',
+      selected: false,
+      agent: peer.agent,
+    });
+    const duplicate = inbound && hops.some((item) => (
+      item.direction === inbound.direction && item.call_id === inbound.call_id
+    ));
+    if (inbound && !duplicate) hops.unshift(inbound);
+  }
+  return hops;
 }
 
 export function deliveryVerb(direction, status) {
@@ -595,11 +628,31 @@ export function deliveryOpenUrl(delivery) {
   }
 }
 
-function withDelivery(items, delivery) {
-  if (!delivery) return items;
+function deliveryItem(delivery) {
+  return { role: 'delivery', delivery };
+}
+
+function withDeliveries(items, run) {
+  const hops = deliveriesForRun(run);
+  if (!hops.length) return items;
+  const origin = String(run?.origin || '').trim().toLowerCase();
+  const leadFrom = origin === 'peer' || origin === 'peer_reply';
+  const toItems = hops.filter((item) => item.direction === 'to').map(deliveryItem);
+  const fromItems = hops.filter((item) => item.direction === 'from').map(deliveryItem);
   const next = items.slice();
   const insertAt = next[0]?.role === 'user' ? 1 : 0;
-  next.splice(insertAt, 0, { role: 'delivery', delivery });
+  if (leadFrom) {
+    next.splice(insertAt, 0, ...fromItems, ...toItems);
+    return next;
+  }
+  // 只有 from、没有 to 时，沿用原来的位置（用户句后面）。
+  // 两跳都在时，to 留在发送处，from 追加到本轮末尾，不改写已发提示。
+  if (!toItems.length) {
+    next.splice(insertAt, 0, ...fromItems);
+    return next;
+  }
+  next.splice(insertAt, 0, ...toItems);
+  next.push(...fromItems);
   return next;
 }
 
@@ -631,9 +684,9 @@ function isScheduleWake(run) {
   return WAKE_ORIGINS.has(String(run?.origin || '').trim().toLowerCase());
 }
 
-function finishItems(items, delivery, wake) {
+function finishItems(items, run, wake) {
   if (wake && items[0]) items[0] = { ...items[0], closesFollowUp: true };
-  return withDelivery(items, delivery);
+  return withDeliveries(items, run);
 }
 
 function userItemForRun(run) {
@@ -650,7 +703,6 @@ function userItemForRun(run) {
 export function itemsForRun(run) {
   const wake = isScheduleWake(run);
   const user = userItemForRun(run);
-  const delivery = normalizeDelivery(run?.delivery);
   const status = String(run?.status || '');
   const notes = progressNotes(run);
   const dispatch = notes.find((item) => item.phase === 'dispatch');
@@ -663,7 +715,7 @@ export function itemsForRun(run) {
   if (dispatch) items.push(progressBubble(dispatch));
   if (status === 'running' || status === 'queued') {
     items.push({ role: 'status', text: '正在思考' });
-    return finishItems(items, delivery, wake);
+    return finishItems(items, run, wake);
   }
   if (complete && !isReadout) items.push(progressBubble(complete));
   const answer = String(run?.answer || '').trim();
@@ -683,7 +735,7 @@ export function itemsForRun(run) {
     }
     items.push(withFollowUp(botItem, split.followUp));
     if (readout) items.push(progressBubble(readout));
-    return finishItems(items, delivery, wake);
+    return finishItems(items, run, wake);
   }
   if (readout) items.push(progressBubble(readout));
   if (status === 'failed') {
@@ -695,7 +747,7 @@ export function itemsForRun(run) {
       reader: null,
     });
   }
-  return finishItems(items, delivery, wake);
+  return finishItems(items, run, wake);
 }
 
 function markBlock(item, laterUser, laterUserText) {

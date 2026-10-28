@@ -53,7 +53,8 @@ test('expert delivery pills open the in-app peer thread', () => {
   assert.match(peerLib, /派发简报/);
   assert.match(peerLib, /投递未完成/);
   assert.match(peerLib, /continuable: false/);
-  assert.match(peer, /peerThreadLabel/);
+  assert.equal(peer.includes('peer-meta'), false);
+  assert.equal(peer.includes('peerThreadLabel'), false);
   assert.match(peer, /className="peer-pane"/);
   assert.match(peer, /className="peer-failed"/);
   assert.match(peer, /关闭聊天/);
@@ -462,6 +463,24 @@ test('empty composer can send a follow-up placeholder without committing it', ()
   assert.match(css, /\.composer textarea:focus(?:-visible)?\s*\{[^}]*outline:\s*none/s);
   assert.match(css, /\.composer textarea:focus(?:-visible)?\s*\{[^}]*background:\s*transparent/s);
   assert.match(css, /\.composer textarea:focus(?:-visible)?\s*\{[^}]*box-shadow:\s*none/s);
+});
+
+test('mention picker stays readable and dismisses outside the panel', () => {
+  const picker = readFileSync(new URL('../components/MentionPicker.jsx', import.meta.url), 'utf8');
+  const panel = css.slice(css.indexOf('.mention-picker {'), css.indexOf('.mention-option {'));
+  assert.match(panel, /background:\s*rgba\(255,\s*255,\s*255,\s*0\.88\)/);
+  assert.match(panel, /backdrop-filter:\s*blur\(22px\) saturate\(1\.35\)/);
+  assert.doesNotMatch(panel, /0\.42/);
+  assert.match(css, /@media \(max-width: 720px\) \{\s*\.mention-picker \{\s*max-height:\s*min\(46vh, 320px\);\s*\}/);
+  assert.match(chat, /event\.key === 'Escape'/);
+  assert.match(chat, /setMentionDismissed\(true\)/);
+  assert.match(chat, /addEventListener\('pointerdown', onPointerDown, true\)/);
+  assert.match(chat, /root\.contains\(target\)/);
+  assert.match(chat, /mentionPointerInsideRef\.current\) return/);
+  assert.match(chat, /panelRef=\{mentionPickerRef\}/);
+  assert.match(picker, /panelRef/);
+  assert.match(picker, /event\.preventDefault\(\)/);
+  assert.match(picker, /onPick\?\.\(item\)/);
 });
 
 test('send has an accessible label and ask stays visible after it is answered', () => {

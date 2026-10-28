@@ -351,8 +351,70 @@ def _agent_public(row: Mapping[str, Any] | None, *, call_id: str, session_id: st
     return payload["agent"]
 
 
+def _thread_from_expert_call(conn, *, call, user_id: int, bot_id: int, call_id: str):
+    rows = _delivery_rows(conn, call_id)
+    visible = [row for row in rows if _delivery_visible(row, int(user_id))]
+    if rows and not visible:
+        return None
+    message_id = None
+    if visible:
+        message_id = int(visible[0]["message_id"])
+    else:
+        message_id = message_id_from_session(_row_get(call, "session_id"))
+    run = None
+    if message_id:
+        run = conn.execute(
+            "SELECT * FROM mybot_run WHERE id = ? AND user_id = ? AND bot_id = ?",
+            (int(message_id), int(user_id), int(bot_id)),
+        ).fetchone()
+        if run is None and visible:
+            return None
+    by_dir = {row["direction"]: row for row in visible}
+    to_row = by_dir.get("to")
+    from_row = by_dir.get("from")
+    agent_row = to_row or from_row
+    if agent_row is None:
+        catalog = resolve_delivery_agent(
+            conn, user_id=int(user_id), bot_id=int(bot_id)
+        )
+        if catalog is not None:
+            agent_row = {
+                "agent_id": int(catalog["id"]),
+                "kind": _row_get(catalog, "kind"),
+                "display_name": str(_row_get(catalog, "display_name") or ""),
+                "icon_url": str(_row_get(catalog, "icon_url") or ""),
+                "open_url": str(_row_get(catalog, "open_url") or ""),
+                "ref_bot_id": _row_get(catalog, "ref_bot_id"),
+                "owner_user_id": _row_get(catalog, "owner_user_id"),
+            }
+            if not _delivery_visible(agent_row, int(user_id)):
+                return None
+    run_id = int(run["id"]) if run is not None else message_id
+    session_id = str(_row_get(call, "session_id") or "") or (
+        mybot_session_id(bot_id, run_id) if run_id else ""
+    )
+    agent = _agent_public(agent_row, call_id=call_id, session_id=session_id)
+    created = _row_get(call, "created_at")
+    return build_peer_thread(
+        call_id=call_id,
+        bot_id=int(bot_id),
+        run_id=int(run_id) if run_id else None,
+        session_id=session_id,
+        call_status=str(_row_get(call, "status") or ""),
+        run_status=str(_row_get(run, "status") or "") if run is not None else "",
+        request_json=_row_get(call, "request_json"),
+        answer_json=_row_get(call, "answer_json"),
+        progress_json=_row_get(run, "progress_json") if run is not None else None,
+        run_answer=str(_row_get(run, "answer") or "") if run is not None else "",
+        to_status=str(to_row["status"]) if to_row else "",
+        has_from=from_row is not None,
+        agent=agent,
+        created_at=str(created) if created else None,
+    )
+
+
 def load_peer_thread(*, user_id: int, bot_id: int, call_id: str) -> dict[str, Any] | None:
-    """当前用户、当前 bot 名下的一条 ExpertCall。看不见则 None。"""
+    """当前用户、当前 bot 名下的一条 ExpertCall；否则同一条 bot↔bot 往来。"""
 
     call_id = str(call_id or "").strip()
     if not call_id:
@@ -360,70 +422,24 @@ def load_peer_thread(*, user_id: int, bot_id: int, call_id: str) -> dict[str, An
     ensure_expert_call_schema()
     ensure_mybot_delivery_schema()
     with get_conn() as conn:
-        if not table_columns(conn, "expert_call"):
-            return None
-        call = conn.execute(
-            "SELECT * FROM expert_call WHERE id = ? AND user_id = ? AND bot_id = ?",
-            (call_id, int(user_id), int(bot_id)),
-        ).fetchone()
-        if call is None:
-            return None
-        rows = _delivery_rows(conn, call_id)
-        visible = [row for row in rows if _delivery_visible(row, int(user_id))]
-        if rows and not visible:
-            return None
-        message_id = None
-        if visible:
-            message_id = int(visible[0]["message_id"])
-        else:
-            message_id = message_id_from_session(_row_get(call, "session_id"))
-        run = None
-        if message_id:
-            run = conn.execute(
-                "SELECT * FROM mybot_run WHERE id = ? AND user_id = ? AND bot_id = ?",
-                (int(message_id), int(user_id), int(bot_id)),
+        call = None
+        if table_columns(conn, "expert_call"):
+            call = conn.execute(
+                "SELECT * FROM expert_call WHERE id = ? AND user_id = ? AND bot_id = ?",
+                (call_id, int(user_id), int(bot_id)),
             ).fetchone()
-            if run is None and visible:
-                return None
-        by_dir = {row["direction"]: row for row in visible}
-        to_row = by_dir.get("to")
-        from_row = by_dir.get("from")
-        agent_row = to_row or from_row
-        if agent_row is None:
-            catalog = resolve_delivery_agent(
-                conn, user_id=int(user_id), bot_id=int(bot_id)
+        if call is not None:
+            return _thread_from_expert_call(
+                conn,
+                call=call,
+                user_id=int(user_id),
+                bot_id=int(bot_id),
+                call_id=call_id,
             )
-            if catalog is not None:
-                agent_row = {
-                    "agent_id": int(catalog["id"]),
-                    "kind": _row_get(catalog, "kind"),
-                    "display_name": str(_row_get(catalog, "display_name") or ""),
-                    "icon_url": str(_row_get(catalog, "icon_url") or ""),
-                    "open_url": str(_row_get(catalog, "open_url") or ""),
-                    "ref_bot_id": _row_get(catalog, "ref_bot_id"),
-                    "owner_user_id": _row_get(catalog, "owner_user_id"),
-                }
-                if not _delivery_visible(agent_row, int(user_id)):
-                    return None
-        run_id = int(run["id"]) if run is not None else message_id
-        session_id = str(_row_get(call, "session_id") or "") or (
-            mybot_session_id(bot_id, run_id) if run_id else ""
-        )
-        agent = _agent_public(agent_row, call_id=call_id, session_id=session_id)
-        created = _row_get(call, "created_at")
-        return build_peer_thread(
-            call_id=call_id,
-            bot_id=int(bot_id),
-            run_id=int(run_id) if run_id else None,
-            session_id=session_id,
-            call_status=str(_row_get(call, "status") or ""),
-            run_status=str(_row_get(run, "status") or "") if run is not None else "",
-            request_json=_row_get(call, "request_json"),
-            answer_json=_row_get(call, "answer_json"),
-            progress_json=_row_get(run, "progress_json") if run is not None else None,
-            run_answer=str(_row_get(run, "answer") or "") if run is not None else "",
-            to_status=str(to_row["status"]) if to_row else "",
-            has_from=from_row is not None,
-            agent=agent,
-            created_at=str(created) if created else None,
-        )
+    from .mybot_peer_message import load_bot_peer_thread
+
+    return load_bot_peer_thread(
+        user_id=int(user_id),
+        bot_id=int(bot_id),
+        call_id=call_id,
+    )

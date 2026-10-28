@@ -201,7 +201,7 @@ function IconShareIos() {
   );
 }
 
-export function Reader({ reader, shareSessionId, shareMessages, onClose }) {
+export function Reader({ reader, shareSessionId, shareMessages, onClose, bots = null, onOpenBot = null }) {
   const [shareOpen, setShareOpen] = useState(false);
   const readerBodyRef = useRef(null);
   const title = reader.title || '研报';
@@ -250,7 +250,7 @@ export function Reader({ reader, shareSessionId, shareMessages, onClose }) {
                 </ul>
               </nav>
             ) : null}
-            <BotMarkdown text={readerMarkdown} withHeadingIds />
+            <BotMarkdown text={readerMarkdown} withHeadingIds bots={bots} onOpenBot={onOpenBot} />
           </div>
         </div>
       </div>
@@ -309,6 +309,17 @@ function ProposalCard({ proposal, disabled, onChoose, onDismiss, answered, selec
   );
 }
 
+function DeliveryMark({ agent, name }) {
+  if (agent?.bot) {
+    return (
+      <span className="delivery-face">
+        <BotFace bot={agent.bot} name={name} size="sm" animated={false} />
+      </span>
+    );
+  }
+  return <AgentMark icon={agent?.icon} name={name} kind={agent?.kind} />;
+}
+
 function DeliveryPill({ delivery, onOpen }) {
   const agent = delivery?.agent || {};
   const name = agent.name || '助手';
@@ -327,7 +338,7 @@ function DeliveryPill({ delivery, onOpen }) {
       aria-label={`${verb} ${name}`}
     >
       <span className="delivery-verb">{verb}</span>
-      <AgentMark icon={agent.icon} name={name} kind={agent.kind} />
+      <DeliveryMark agent={agent} name={name} />
       <span className="delivery-name">{name}</span>
     </button>
   );
@@ -447,7 +458,7 @@ function useUploadImageUrls(botId, images) {
   return urls;
 }
 
-function UserBubble({ botId, item, onOpenGallery }) {
+function UserBubble({ botId, item, onOpenGallery, bots, onOpenBot }) {
   const images = item.images || [];
   const urls = useUploadImageUrls(botId, images);
   const ready = images.map((image) => ({
@@ -463,7 +474,7 @@ function UserBubble({ botId, item, onOpenGallery }) {
       />
       {item.text ? (
         <div className="bubble-text">
-          <PlainTextWithEmails text={item.text} />
+          <PlainTextWithEmails text={item.text} bots={bots} onOpenBot={onOpenBot} />
         </div>
       ) : null}
     </div>
@@ -484,6 +495,8 @@ export default function Chat() {
   const streamRef = useRef(null);
   const streamEndRef = useRef(null);
   const composerRef = useRef(null);
+  const mentionPickerRef = useRef(null);
+  const mentionPointerInsideRef = useRef(false);
   const fileRef = useRef(null);
   const pendingUrlsRef = useRef([]);
   const stickRef = useRef(true);
@@ -531,6 +544,13 @@ export default function Chat() {
   const [proposalState, setProposalState] = useState({});
   const [readerView, setReaderView] = useState(null);
   const [peer, setPeer] = useState(null);
+  const openBot = useCallback((botId) => {
+    const next = String(botId || '').trim();
+    if (!next) return;
+    setPeer(null);
+    if (String(id) === next) return;
+    navigate(`/${next}`);
+  }, [id, navigate]);
   const [live, setLive] = useState(null);
   liveRef.current = live;
   const { markFocused, subscribe } = useBotActivity();
@@ -1215,6 +1235,29 @@ export default function Chat() {
     setMentionIndex(0);
   }, [mentionKey]);
 
+  useEffect(() => {
+    if (!mentionOpen) return undefined;
+    function onPointerDown(event) {
+      const root = mentionPickerRef.current;
+      const target = event.target;
+      const inside = Boolean(root && target instanceof Node && root.contains(target));
+      mentionPointerInsideRef.current = inside;
+      if (!inside) setMentionDismissed(true);
+    }
+    function onPointerDone() {
+      mentionPointerInsideRef.current = false;
+    }
+    document.addEventListener('pointerdown', onPointerDown, true);
+    document.addEventListener('pointerup', onPointerDone, true);
+    document.addEventListener('pointercancel', onPointerDone, true);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true);
+      document.removeEventListener('pointerup', onPointerDone, true);
+      document.removeEventListener('pointercancel', onPointerDone, true);
+      mentionPointerInsideRef.current = false;
+    };
+  }, [mentionOpen]);
+
   function rememberComposerCursor(node) {
     if (!node) return;
     setMentionCursor(node.selectionStart ?? 0);
@@ -1309,9 +1352,11 @@ export default function Chat() {
             <PeerThread
               botId={id}
               bot={bot}
+              bots={bots}
               delivery={peer}
               onClose={() => setPeer(null)}
               onOpenReader={setReaderView}
+              onOpenBot={openBot}
             />
           ) : null}
           <div
@@ -1333,7 +1378,7 @@ export default function Chat() {
               if (item.role === 'delivery' && item.delivery) {
                 return (
                   <DeliveryPill
-                    key={`delivery-${item.delivery.call_id || index}`}
+                    key={`delivery-${item.delivery.call_id || 'tip'}-${item.delivery.direction}-${index}`}
                     delivery={item.delivery}
                     onOpen={setPeer}
                   />
@@ -1354,6 +1399,8 @@ export default function Chat() {
                     key={`user-${index}`}
                     botId={id}
                     item={item}
+                    bots={bots}
+                    onOpenBot={openBot}
                     onOpenGallery={openGallery}
                   />
                 );
@@ -1366,7 +1413,7 @@ export default function Chat() {
                 <div key={`bot-${index}`} className="bot-turn">
                   {item.text ? (
                     <div className={`bubble bot${item.streaming ? ' is-streaming' : ''}`}>
-                      <BotMarkdown text={item.text} />
+                      <BotMarkdown text={item.text} bots={bots} onOpenBot={openBot} />
                       {item.streaming ? <span className="stream-caret" aria-hidden="true" /> : null}
                     </div>
                   ) : null}
@@ -1439,6 +1486,7 @@ export default function Chat() {
                 activeIndex={Math.min(mentionIndex, mentionItems.length - 1)}
                 onHover={setMentionIndex}
                 onPick={chooseMention}
+                panelRef={mentionPickerRef}
               />
             ) : null}
             <form className="composer" onSubmit={send}>
@@ -1477,6 +1525,13 @@ export default function Chat() {
                 onClick={(event) => rememberComposerCursor(event.target)}
                 onKeyUp={(event) => rememberComposerCursor(event.target)}
                 onSelect={(event) => rememberComposerCursor(event.target)}
+                onBlur={(event) => {
+                  const next = event.relatedTarget;
+                  const root = mentionPickerRef.current;
+                  if (next instanceof Node && root?.contains(next)) return;
+                  if (mentionPointerInsideRef.current) return;
+                  setMentionDismissed(true);
+                }}
                 onKeyDown={onComposerKeyDown}
                 disabled={!bot || !bot.enabled}
                 enterKeyHint="send"
@@ -1500,6 +1555,8 @@ export default function Chat() {
           reader={readerView.reader}
           shareSessionId={readerView.shareSessionId}
           shareMessages={readerView.shareMessages}
+          bots={bots}
+          onOpenBot={openBot}
           onClose={() => setReaderView(null)}
         />
       ) : null}

@@ -1,9 +1,7 @@
 import { useEffect, useState } from 'react';
 import { mybotsApi } from '../api.js';
 import { BotMarkdown } from '../lib/markdown.jsx';
-import AgentMark from './AgentMark.jsx';
-import BotFace from './BotFace.jsx';
-import { normalizePeerThread, peerThreadLabel } from '../lib/peerThread.js';
+import { normalizePeerThread } from '../lib/peerThread.js';
 import { isFormalInvestSessionId } from '../lib/shareSession.js';
 
 function DocIcon() {
@@ -54,22 +52,24 @@ function ReportLink({ reader, shareSessionId, onOpen }) {
   );
 }
 
-function PeerBubble({ text }) {
+function PeerBubble({ text, bots, onOpenBot }) {
   if (!text) return null;
   return (
     <div className="bubble bot">
-      <BotMarkdown text={text} />
+      <BotMarkdown text={text} bots={bots} onOpenBot={onOpenBot} />
     </div>
   );
 }
 
 export function PeerThreadSheet({
   bot,
+  bots = null,
   thread,
   loading = false,
   error = '',
   onClose,
   onOpenReader,
+  onOpenBot,
 }) {
   const agent = thread?.agent || {};
   const agentName = agent.name || '助手';
@@ -101,21 +101,12 @@ export function PeerThreadSheet({
             );
           }
           const fromAgent = message.role === 'agent';
-          const label = peerThreadLabel(message);
           return (
             <article
               key={message.id}
               className={`peer-turn ${fromAgent ? 'agent' : 'bot'}`}
               data-kind={message.kind}
             >
-              <div className="peer-meta">
-                {fromAgent ? (
-                  <AgentMark icon={agent.icon} name={agentName} kind={agent.kind} />
-                ) : (
-                  <BotFace bot={bot} name={botName} size="sm" animated={false} />
-                )}
-                <span>{label || (fromAgent ? agentName : botName)}</span>
-              </div>
               {message.reader ? (
                 <ReportLink
                   reader={message.reader}
@@ -123,7 +114,7 @@ export function PeerThreadSheet({
                   onOpen={onOpenReader}
                 />
               ) : (
-                <PeerBubble text={message.text} />
+                <PeerBubble text={message.text} bots={bots} onOpenBot={onOpenBot} />
               )}
             </article>
           );
@@ -139,7 +130,7 @@ export function PeerThreadSheet({
   );
 }
 
-export default function PeerThread({ botId, bot, delivery, onClose, onOpenReader }) {
+export default function PeerThread({ botId, bot, bots = null, delivery, onClose, onOpenReader, onOpenBot }) {
   const callId = String(delivery?.call_id || '').trim();
   const [loading, setLoading] = useState(Boolean(callId));
   const [error, setError] = useState(callId ? '' : '这条投递还没有对话记录');
@@ -182,11 +173,13 @@ export default function PeerThread({ botId, bot, delivery, onClose, onOpenReader
   return (
     <PeerThreadSheet
       bot={bot}
+      bots={bots}
       thread={thread}
       loading={loading}
       error={error}
       onClose={onClose}
       onOpenReader={onOpenReader}
+      onOpenBot={onOpenBot}
     />
   );
 }

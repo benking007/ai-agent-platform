@@ -228,6 +228,96 @@ test('expert reply shows 消息来自 without guessing the agent name', () => {
   assert.equal(deliveryVerb('from'), '消息来自');
 });
 
+test('peer reply appends 消息来自 and does not rewrite 已发消息给', () => {
+  const sent = {
+    direction: 'to',
+    selected: true,
+    status: 'in_progress',
+    call_id: 'exp_same',
+    agent: EXPERT_AGENT,
+  };
+  const running = threadItems([{
+    status: 'running',
+    user_message: '请麦复看一下',
+    answer: '',
+    delivery: sent,
+    deliveries: [sent],
+  }]);
+  assert.equal(running.filter((item) => item.role === 'delivery').length, 1);
+  assert.equal(running[1].delivery.direction, 'to');
+  assert.equal(
+    deliveryVerb(running[1].delivery.direction, running[1].delivery.status),
+    '已发消息给',
+  );
+
+  const replied = {
+    direction: 'from',
+    selected: false,
+    status: 'received',
+    call_id: 'exp_same',
+    agent: EXPERT_AGENT,
+  };
+  const done = threadItems([{
+    status: 'succeeded',
+    user_message: '请麦复看一下',
+    answer: '看完了，结论在上面。',
+    delivery: replied,
+    deliveries: [sent, replied],
+  }]);
+  const tips = done.filter((item) => item.role === 'delivery');
+  assert.equal(tips.length, 2);
+  assert.equal(tips[0].delivery.direction, 'to');
+  assert.equal(tips[0].delivery.call_id, 'exp_same');
+  assert.equal(deliveryVerb(tips[0].delivery.direction, tips[0].delivery.status), '已发消息给');
+  assert.notEqual(
+    deliveryVerb(tips[0].delivery.direction, tips[0].delivery.status),
+    '消息来自',
+  );
+  assert.equal(tips[1].delivery.direction, 'from');
+  assert.equal(deliveryVerb(tips[1].delivery.direction, tips[1].delivery.status), '消息来自');
+  assert.equal(sent.direction, 'to');
+  assert.notEqual(tips[0].delivery, tips[1].delivery);
+  const shape = done.map((item) => (
+    item.role === 'delivery' ? item.delivery.direction : item.role
+  ));
+  assert.deepEqual(shape, ['user', 'to', 'bot', 'from']);
+  assert.equal(done[2].text, '看完了，结论在上面。');
+});
+
+test('inbound peer run leads with 消息来自 and a reply run appends its own tip', () => {
+  const inbound = threadItems([{
+    origin: 'peer',
+    status: 'succeeded',
+    user_message: '',
+    answer: '研究助手看完了。',
+    peer: { role: 'inbound', call_id: 'peerabc', agent: PEER_AGENT },
+  }]);
+  assert.equal(inbound[0].role, 'delivery');
+  assert.equal(inbound[0].delivery.direction, 'from');
+  assert.equal(deliveryVerb(inbound[0].delivery.direction), '消息来自');
+  assert.equal(inbound[0].delivery.agent.name, '研究助手');
+  assert.equal(inbound[1].role, 'bot');
+  assert.equal(inbound[1].text, '研究助手看完了。');
+
+  const reply = threadItems([{
+    origin: 'peer_reply',
+    status: 'succeeded',
+    user_message: '',
+    answer: '研究助手看完了。',
+    deliveries: [{
+      direction: 'from',
+      call_id: 'peerabc',
+      status: 'received',
+      agent: PEER_AGENT,
+    }],
+  }]);
+  assert.equal(reply[0].role, 'delivery');
+  assert.equal(reply[0].delivery.direction, 'from');
+  assert.equal(deliveryVerb(reply[0].delivery.direction), '消息来自');
+  assert.equal(reply[1].text, '研究助手看完了。');
+  assert.equal(reply.some((item) => item.role === 'user'), false);
+});
+
 test('failed expert turn keeps to-pill 投递未完成 and never says 消息来自', () => {
   const delivery = {
     direction: 'to',

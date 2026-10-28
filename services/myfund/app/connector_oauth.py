@@ -6,6 +6,10 @@ Google、钉钉和 Notion 都走远程 HTTP MCP。客户端向资源的
 RFC 8414 读元数据。对方公布 ``registration_endpoint`` 时做动态注册，
 不读取平台的 ``DINGTALK_OAUTH_*`` 或 ``GOOGLE_CONNECTOR_*``。
 
+一次勾选多个 Google 应用时，仍按资源逐个授权：Gmail、Drive、Sheets
+各是独立的受保护资源，令牌不能跨资源复用。没有
+``registration_endpoint`` 时直接拒绝，不回退平台 OAuth 应用。
+
 Notion 仍可用 ``NOTION_OAUTH_CLIENT_ID`` 跳过注册。钉钉也可以不走
 登录，改粘贴 MCP 市场上带 ``?key=`` 的个人 Streamable HTTP 地址。
 """
@@ -30,6 +34,8 @@ from .secret_store import decrypt_secret, encrypt_secret
 
 DINGTALK_SLUGS = frozenset({"dingtalk", "dingdoc", "dingtable"})
 GOOGLE_SLUGS = frozenset({"google", "gsheets", "gmail"})
+# 安装弹窗和串联授权都用这个顺序，避免客户端打乱后第一次跳到不同资源。
+GOOGLE_INSTALL_ORDER = ("gmail", "google", "gsheets")
 NOTION_SLUGS = frozenset({"notion"})
 OAUTH_SLUGS = DINGTALK_SLUGS | GOOGLE_SLUGS | NOTION_SLUGS
 MCP_OAUTH_SLUGS = OAUTH_SLUGS
@@ -232,7 +238,76 @@ def legacy_oauth_mode(slug: str, cred: dict[str, Any]) -> bool:
     return str(cred.get("mode") or "") not in {"mcp", "mcp_url"}
 
 
-def build_authorize_url(user_id: int, slug: str, base_url: str) -> str:
+def normalize_google_install(apps: Any) -> list[str]:
+    """只保留目录里真实存在的 Google MCP。通讯录、日历不在其中。"""
+
+    if not isinstance(apps, list) or not apps:
+        raise ConnectorError("请至少选择一个 Google 应用。", status_code=400)
+    if len(apps) > 8:
+        raise ConnectorError(
+            "只能一起安装已经接入的 Gmail、Google Drive 和 Google Sheets。",
+            status_code=400,
+        )
+    chosen: list[str] = []
+    for raw in apps:
+        if not isinstance(raw, str):
+            raise ConnectorError("请求格式不正确", status_code=400)
+        slug = raw.strip().lower()
+        if slug not in GOOGLE_SLUGS:
+            raise ConnectorError(
+                "只能一起安装已经接入的 Gmail、Google Drive 和 Google Sheets。",
+                status_code=400,
+            )
+        if slug not in chosen:
+            chosen.append(slug)
+    ordered = [slug for slug in GOOGLE_INSTALL_ORDER if slug in chosen]
+    ordered.extend(slug for slug in chosen if slug not in ordered)
+    if not ordered:
+        raise ConnectorError("请至少选择一个 Google 应用。", status_code=400)
+    return ordered
+
+
+def trusted_authorize_url(url: str) -> bool:
+    return _https_host_ok(url)
+
+
+def _validate_pending(slug: str, pending: tuple[str, ...] | list[str]) -> tuple[str, ...]:
+    if not pending:
+        return ()
+    if slug not in GOOGLE_SLUGS:
+        raise ConnectorError("这个应用不能和其他服务一起授权。", status_code=400)
+    out: list[str] = []
+    for item in pending:
+        clean = str(item or "").strip().lower()
+        if clean not in GOOGLE_SLUGS or clean == slug or clean in out:
+            raise ConnectorError(
+                "只能一起安装已经接入的 Gmail、Google Drive 和 Google Sheets。",
+                status_code=400,
+            )
+        out.append(clean)
+    return tuple(out)
+
+
+def _pending_from_state(data: dict[str, Any], slug: str) -> tuple[str, ...]:
+    raw = data.get("q", [])
+    if raw in (None, []):
+        return ()
+    if not isinstance(raw, list) or any(not isinstance(item, str) for item in raw):
+        raise ConnectorError("授权校验失败，请重新发起连接。", status_code=400)
+    if slug not in GOOGLE_SLUGS or len(raw) != len(set(raw)) or slug in raw:
+        raise ConnectorError("授权校验失败，请重新发起连接。", status_code=400)
+    if any(item not in GOOGLE_SLUGS for item in raw):
+        raise ConnectorError("授权校验失败，请重新发起连接。", status_code=400)
+    return tuple(raw)
+
+
+def build_authorize_url(
+    user_id: int,
+    slug: str,
+    base_url: str,
+    *,
+    pending: tuple[str, ...] = (),
+) -> str:
     if slug not in OAUTH_SLUGS:
         raise ConnectorError("这个应用不能授权", status_code=404)
     profile = _PROFILES[slug]
@@ -241,7 +316,8 @@ def build_authorize_url(user_id: int, slug: str, base_url: str) -> str:
     client_id, _secret = _oauth_client(slug, back, meta)
     verifier = secrets.token_urlsafe(48)[:120]
     challenge = _pkce_challenge(verifier)
-    state = issue_state(int(user_id), slug, pkce=verifier)
+    queue = _validate_pending(slug, pending)
+    state = issue_state(int(user_id), slug, pkce=verifier, pending=queue)
     query = {
         "response_type": "code",
         "client_id": client_id,
@@ -258,14 +334,20 @@ def build_authorize_url(user_id: int, slug: str, base_url: str) -> str:
     return f"{meta.authorize}?{urlencode(query)}"
 
 
-def issue_state(user_id: int, slug: str, *, pkce: str = "") -> str:
+def issue_state(
+    user_id: int,
+    slug: str,
+    *,
+    pkce: str = "",
+    pending: tuple[str, ...] = (),
+) -> str:
     _ensure_schema()
     nonce = secrets.token_hex(16)
     exp = int(time.time()) + STATE_TTL_SEC
-    body = json.dumps(
-        {"n": nonce, "u": int(user_id), "s": slug, "e": exp},
-        separators=(",", ":"),
-    )
+    payload: dict[str, Any] = {"n": nonce, "u": int(user_id), "s": slug, "e": exp}
+    if pending:
+        payload["q"] = list(pending)
+    body = json.dumps(payload, separators=(",", ":"))
     blob = base64.urlsafe_b64encode(body.encode()).decode().rstrip("=")
     signed = f"{blob}.{_sign(blob)}"
     expires_at = datetime.fromtimestamp(exp, timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
@@ -285,7 +367,7 @@ def issue_state(user_id: int, slug: str, *, pkce: str = "") -> str:
     return signed
 
 
-def consume_state(state: str) -> tuple[int, str, str]:
+def consume_state(state: str) -> tuple[int, str, str, tuple[str, ...]]:
     _ensure_schema()
     blob, sig = _split_state(state)
     expected = _sign(blob)
@@ -328,7 +410,7 @@ def consume_state(state: str) -> tuple[int, str, str]:
             "UPDATE connector_oauth_state SET consumed = 1 WHERE nonce = ?",
             (nonce,),
         )
-    return user_id, slug, str(record.get("pkce_verifier") or "")
+    return user_id, slug, str(record.get("pkce_verifier") or ""), _pending_from_state(data, slug)
 
 
 def exchange_code(slug: str, code: str, base_url: str, *, pkce: str = "") -> dict[str, Any]:
