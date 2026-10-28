@@ -6,6 +6,15 @@ export const ICON_SHAPES = [
   { id: 'hexagon', label: '六边形' },
   { id: 'circle', label: '圆形' },
   { id: 'capsule', label: '胶囊' },
+  { id: 'blob', label: '云朵' },
+  { id: 'star', label: '四角星' },
+  { id: 'clover', label: '三叶' },
+  { id: 'heart', label: '心形' },
+  { id: 'flower', label: '花瓣' },
+  { id: 'drop', label: '水滴' },
+  { id: 'triangle', label: '三角' },
+  { id: 'pentagon', label: '五边形' },
+  { id: 'splat', label: '溅星' },
 ];
 
 const CANONICAL_SHAPES = new Set(ICON_SHAPES.map((item) => item.id));
@@ -38,6 +47,10 @@ export const ICON_COLORS = [
   '#14B8A6',
   '#EAB308',
   '#111418',
+  '#8D6B4A',
+  '#22C55E',
+  '#EC4899',
+  '#9CA3AF',
 ];
 
 const COLOR_RE = /^#[0-9A-Fa-f]{6}$/;

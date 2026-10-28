@@ -277,6 +277,9 @@ test('chat uses an icon rail, floating glass chip/composer and enter-to-send', (
   assert.match(css, /data-shape="hexagon"/);
   assert.match(css, /data-shape="circle"/);
   assert.match(css, /data-shape="capsule"/);
+  for (const shape of ['blob', 'star', 'clover', 'heart', 'flower', 'drop', 'triangle', 'pentagon', 'splat']) {
+    assert.match(css, new RegExp(`data-shape="${shape}"`));
+  }
   assert.match(css, /clip-path:\s*polygon/);
   assert.doesNotMatch(css, /polygon\(50% 0%, 100% 50%, 50% 100%, 0% 50%\)/);
   assert.doesNotMatch(css, /polygon\(25% 0%, 75% 0%, 100% 50%, 75% 100%, 25% 100%, 0% 50%\)/);
