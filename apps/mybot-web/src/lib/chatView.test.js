@@ -406,8 +406,6 @@ test('rail hover intro and create/edit icon picker stay in the product', () => {
   assert.match(chat, /<FaceOrLetter bot=\{bot\} size="lg"/);
   assert.match(chat, /className="status-row"/);
   assert.match(chat, /<FaceOrLetter bot=\{bot\} size="sm" busy=\{working\} \/>/);
-  const picker = readFileSync(new URL('../components/IconPicker.jsx', import.meta.url), 'utf8');
-  assert.match(picker, /icon-picker-preview[\s\S]*size="lg"/);
   assert.equal(face.includes('<i'), false);
   assert.match(chat, /const working = view\.working/);
   assert.match(chat, /focusedRunView\(/);
@@ -429,6 +427,7 @@ test('rail hover intro and create/edit icon picker stay in the product', () => {
   const picker = readFileSync(new URL('../components/IconPicker.jsx', import.meta.url), 'utf8');
   const edit = readFileSync(new URL('../pages/manage/BotEdit.jsx', import.meta.url), 'utf8');
   assert.match(picker, /animated=\{false\}/);
+  assert.match(picker, /icon-picker-preview[\s\S]*size="lg"/);
   assert.match(created, /<IconPicker/);
   assert.match(created, /icon: compactIcon\(icon\)/);
   assert.match(edit, /<IconPicker/);
