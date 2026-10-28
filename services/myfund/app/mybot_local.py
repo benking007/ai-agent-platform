@@ -98,8 +98,8 @@ _LIGHT_TOOLS = (
     "dispatch_to_expert",
     "send_to_bot",
 )
-# 查数至少 1 轮工具 + 1 轮短答；再留收尾 / 换参余量。
-_LIGHT_MAX_ITER = 6
+# 日常对话走本地轻量通道，多工具回合与对话门控同量级，固定 150 轮。
+_LIGHT_MAX_ITER = 150
 # 静态系统提示的内置回退，也是 agent_prompt_templates.mybot_local_system 的种子。
 # 只含可编辑底座；人设、定时唤醒和历史仍由本文件每轮追加。
 _DEFAULT_MYBOT_LOCAL_SYSTEM = (
