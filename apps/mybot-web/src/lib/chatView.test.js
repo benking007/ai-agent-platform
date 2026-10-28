@@ -402,7 +402,7 @@ test('rail hover intro and create/edit icon picker stay in the product', () => {
   assert.match(rail, /\[activeId\]/);
   assert.match(css, /\.bot-rail:not\(\.open\)\s*~\s*\.bot-intro\s*\{[^}]*display:\s*none/);
   assert.match(rail, /aria-label="新 bot"/);
-  assert.match(rail, /aria-label="应用"/);
+  assert.match(rail, /aria-label="连接应用"/);
   assert.match(face, /bot-face/);
   assert.match(face, /className="eyes"/);
   assert.match(face, /className="eye left"/);

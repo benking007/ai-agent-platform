@@ -1,0 +1,451 @@
+# -*- coding: utf-8 -*-
+"""连接器市场：目录、用户级 CRUD、fin-data 优先、凭证不外泄。"""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+
+_db = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
+_db.close()
+os.environ["DB_ENGINE"] = "sqlite"
+os.environ["MYFUND_DB_ENGINE"] = "sqlite"
+os.environ["DB_PATH"] = _db.name
+os.environ["MYFUND_KEY_ENC_KEY"] = "connector-test-key-0123456789"
+os.environ["MYFUND_ALLOW_DEV_SECRET"] = "1"
+os.environ["MYFUND_AGIM_ENABLED"] = "0"
+os.environ["MYFUND_SCHEDULER_ENABLED"] = "0"
+os.environ["JWT_SECRET"] = "connector-test-jwt-secret-not-production"
+
+from fastapi import FastAPI  # noqa: E402
+from fastapi.testclient import TestClient  # noqa: E402
+
+from app.agent_runtime import _run_handler, _trace_tool_call  # noqa: E402
+from app.auth import get_current_user  # noqa: E402
+from app.connector_market import (  # noqa: E402
+    FINDATA_PRIORITY_NOTE,
+    apply_turn_tools,
+    disconnect_user,
+    ensure_connector_schema,
+    merge_user_mcp_tools,
+    redact_text,
+    redact_trace_value,
+    reset_connector_runtime,
+    set_mcp_transport,
+    tushare_overlaps_builtin,
+)
+from app.connector_mcp import official_mcp_url, parse_mcp_body  # noqa: E402
+from app.connector_routes import router  # noqa: E402
+from app.db import get_conn, table_columns  # noqa: E402
+from app.schema_mysql import MYSQL_SCHEMA, MYSQL_TABLES  # noqa: E402
+from app.schema_sqlite import SCHEMA  # noqa: E402
+from app.secret_store import decrypt_secret, encryption_enabled  # noqa: E402
+
+TOKEN_A = "TUSHARETESTTOKENAAAAAA"
+TOKEN_B = "TUSHARETESTTOKENBBBBBB"
+_SCHEMA = {
+    "type": "object",
+    "properties": {"ts_code": {"type": "string"}},
+}
+
+
+def _tools(*names: str) -> list[dict]:
+    return [
+        {
+            "name": name,
+            "description": f"desc {name}",
+            "inputSchema": _SCHEMA,
+        }
+        for name in names
+    ]
+
+
+class _ScriptedTransport:
+    def __init__(self, tools: list[dict], *, call_text: str = "ok") -> None:
+        self.tools = tools
+        self.call_text = call_text
+        self.calls: list[tuple[str, str, dict, bytes | None]] = []
+
+    def __call__(self, method, url, headers, body, timeout):  # noqa: ANN001
+        self.calls.append((method, url, dict(headers), body))
+        if method == "DELETE":
+            return 200, {}, b""
+        payload = json.loads(body.decode())
+        rpc = payload.get("method")
+        if rpc == "initialize":
+            result = {
+                "jsonrpc": "2.0",
+                "id": payload["id"],
+                "result": {"protocolVersion": "2025-03-26", "capabilities": {}},
+            }
+            return 200, {"Mcp-Session-Id": "sess"}, json.dumps(result).encode()
+        if rpc == "notifications/initialized":
+            return 202, {}, b""
+        if rpc == "tools/list":
+            result = {
+                "jsonrpc": "2.0",
+                "id": payload["id"],
+                "result": {"tools": self.tools},
+            }
+            return 200, {"Mcp-Session-Id": "sess"}, json.dumps(result).encode()
+        if rpc == "tools/call":
+            result = {
+                "jsonrpc": "2.0",
+                "id": payload["id"],
+                "result": {
+                    "content": [{"type": "text", "text": self.call_text}],
+                    "isError": False,
+                },
+            }
+            return 200, {"Mcp-Session-Id": "sess"}, json.dumps(result).encode()
+        return 400, {}, b'{"error":"unexpected"}'
+
+
+def _client(user_id: int) -> TestClient:
+    app = FastAPI()
+    app.include_router(router)
+    app.dependency_overrides[get_current_user] = lambda: {"id": user_id, "username": "u"}
+    return TestClient(app)
+
+
+class ConnectorMarketTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.assertTrue(encryption_enabled())
+        with get_conn() as conn:
+            conn.execute("DROP TABLE IF EXISTS user_connection")
+            conn.execute("DROP TABLE IF EXISTS connector_catalog")
+            ensure_connector_schema(conn)
+        reset_connector_runtime()
+
+    def tearDown(self) -> None:
+        reset_connector_runtime()
+
+    def test_catalog_seed_and_schema(self) -> None:
+        with get_conn() as conn:
+            catalog_cols = table_columns(conn, "connector_catalog")
+            connection_cols = table_columns(conn, "user_connection")
+            row = conn.execute(
+                "SELECT category, transport, auth, endpoint_url, availability "
+                "FROM connector_catalog WHERE slug = 'tushare'"
+            ).fetchone()
+        self.assertIn("category", catalog_cols)
+        self.assertIn("credential_enc", connection_cols)
+        self.assertEqual(row["category"], "投研数据")
+        self.assertEqual(row["transport"], "http")
+        self.assertEqual(row["auth"], "token")
+        self.assertEqual(row["availability"], "available")
+        self.assertEqual(row["endpoint_url"], "https://api.tushare.pro/mcp/")
+        self.assertNotIn("token=", row["endpoint_url"])
+        self.assertIn("user_connection", MYSQL_TABLES)
+        self.assertIn("connector_catalog", MYSQL_TABLES)
+        self.assertIn("CREATE TABLE IF NOT EXISTS connector_catalog", SCHEMA)
+        self.assertIn("CREATE TABLE IF NOT EXISTS connector_catalog", MYSQL_SCHEMA)
+        client = _client(1)
+        body = client.get("/api/connectors/catalog").json()
+        slugs = {item["slug"]: item for item in body["items"]}
+        self.assertEqual(slugs["tushare"]["category"], "投研数据")
+        self.assertEqual(slugs["tushare"]["auth"], "token")
+        self.assertEqual(slugs["dingtalk"]["availability"], "stub")
+        self.assertEqual(slugs["google"]["availability"], "stub")
+        self.assertEqual(slugs["docling"]["availability"], "stub")
+        self.assertNotIn("endpoint_url", slugs["tushare"])
+        self.assertNotIn("credential_enc", slugs["tushare"])
+
+    def test_official_tushare_url_and_sse_parser(self) -> None:
+        self.assertEqual(
+            official_mcp_url("https://api.tushare.pro/mcp/", "abc"),
+            "https://api.tushare.pro/mcp/token=abc",
+        )
+        parsed = parse_mcp_body(
+            "text/event-stream",
+            b'event: message\ndata: {"jsonrpc":"2.0","id":1,"result":{"ok":true}}\n\n',
+        )
+        self.assertEqual(parsed["result"]["ok"], True)
+
+    def test_connection_crud_is_user_scoped_and_encrypted(self) -> None:
+        transport = _ScriptedTransport(_tools("income", "daily", "fund_nav"))
+        set_mcp_transport(transport)
+        alice = _client(7)
+        bob = _client(8)
+        with self.assertLogs("app.connector_market", level="INFO") as logs:
+            created = alice.post(
+                "/api/connectors/connections",
+                json={"slug": "tushare", "token": TOKEN_A},
+            )
+        self.assertEqual(created.status_code, 200, created.text)
+        payload = created.json()
+        self.assertEqual(payload["slug"], "tushare")
+        self.assertTrue(payload["connected"])
+        self.assertEqual(payload["tool_count"], 1)
+        self.assertEqual(payload["connected_count"], 1)
+        self.assertNotIn(TOKEN_A, created.text)
+        self.assertNotIn(TOKEN_A, "\n".join(logs.output))
+        with get_conn() as conn:
+            row = conn.execute(
+                "SELECT credential_enc, tools_json, session_id FROM user_connection "
+                "WHERE user_id = 7"
+            ).fetchone()
+        sealed = row["credential_enc"]
+        self.assertTrue(sealed.startswith("enc:v1:"))
+        self.assertNotIn(TOKEN_A, sealed)
+        self.assertNotIn(TOKEN_A, row["tools_json"])
+        self.assertEqual(decrypt_secret(sealed), TOKEN_A)
+        self.assertEqual(bob.get("/api/connectors/connections").json()["items"], [])
+        self.assertEqual(bob.delete("/api/connectors/connections/tushare").status_code, 404)
+        self.assertEqual(alice.get("/api/connectors/connections").json()["connected_count"], 1)
+        gone = alice.delete("/api/connectors/connections/tushare")
+        self.assertEqual(gone.status_code, 200)
+        self.assertEqual(gone.json()["connected_count"], 0)
+        self.assertEqual(alice.get("/api/connectors/connections").json()["items"], [])
+        with get_conn() as conn:
+            left = conn.execute("SELECT id FROM user_connection").fetchall()
+        self.assertEqual(list(left), [])
+
+    def test_failed_connect_does_not_store_token(self) -> None:
+        def boom(method, url, headers, body, timeout):  # noqa: ANN001
+            raw = f"down {url}".encode()
+            return 500, {"Content-Type": "text/plain"}, raw
+
+        set_mcp_transport(boom)
+        response = _client(3).post(
+            "/api/connectors/connections",
+            json={"slug": "tushare", "token": TOKEN_A},
+        )
+        self.assertEqual(response.status_code, 502)
+        self.assertNotIn(TOKEN_A, response.text)
+        self.assertIn("token=***", response.text)
+        with get_conn() as conn:
+            rows = conn.execute("SELECT id FROM user_connection").fetchall()
+        self.assertEqual(list(rows), [])
+
+    def test_stub_and_bad_token_rejected(self) -> None:
+        client = _client(4)
+        stub = client.post(
+            "/api/connectors/connections",
+            json={"slug": "dingtalk", "token": TOKEN_A},
+        )
+        self.assertEqual(stub.status_code, 400)
+        self.assertNotIn(TOKEN_A, stub.text)
+        bad = client.post(
+            "/api/connectors/connections",
+            json={"slug": "tushare", "token": "short"},
+        )
+        self.assertEqual(bad.status_code, 400)
+
+    def test_findata_priority_on_mybot_and_expert_only(self) -> None:
+        self.assertTrue(tushare_overlaps_builtin("daily"))
+        self.assertTrue(tushare_overlaps_builtin("get_daily"))
+        self.assertTrue(tushare_overlaps_builtin("fund_nav_adj"))
+        self.assertTrue(tushare_overlaps_builtin("rt_k"))
+        self.assertFalse(tushare_overlaps_builtin("income"))
+        self.assertFalse(tushare_overlaps_builtin("index_daily"))
+        names = [
+            "daily",
+            "pro_bar",
+            "daily_basic",
+            "fund_nav",
+            "fund_basic",
+            "fund_daily",
+            "get_daily",
+            "rt_min",
+            "income",
+            "get_income",
+            "index_daily",
+            "margin_detail",
+        ]
+        names.extend(f"zz_gap_{index:02d}" for index in range(70))
+        transport = _ScriptedTransport(
+            _tools(*names),
+            call_text=f"nav {TOKEN_A}",
+        )
+        set_mcp_transport(transport)
+        created = _client(11).post(
+            "/api/connectors/connections",
+            json={"slug": "tushare", "token": TOKEN_A},
+        )
+        self.assertEqual(created.status_code, 200, created.text)
+        builtin = [
+            {
+                "type": "function",
+                "function": {
+                    "name": "kline_a_daily",
+                    "description": "builtin daily",
+                    "parameters": {"type": "object"},
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "fund_nav",
+                    "description": "builtin nav",
+                    "parameters": {"type": "object"},
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "mcp_tushare__income",
+                    "description": "builtin wins",
+                    "parameters": {"type": "object"},
+                },
+            },
+        ]
+        merged, prompt = apply_turn_tools(
+            builtin,
+            context={"user_id": 11, "surface": "mybot_local"},
+            system_prompt="短答",
+        )
+        exposed = [item["function"]["name"] for item in merged]
+        self.assertEqual(exposed[:3], ["kline_a_daily", "fund_nav", "mcp_tushare__income"])
+        self.assertEqual(merged[1]["function"]["description"], "builtin nav")
+        self.assertEqual(merged[2]["function"]["description"], "builtin wins")
+        self.assertNotIn("mcp_tushare__daily", exposed)
+        self.assertNotIn("mcp_tushare__fund_nav", exposed)
+        self.assertNotIn("mcp_tushare__get_daily", exposed)
+        self.assertIn("mcp_tushare__get_income", exposed)
+        self.assertIn("mcp_tushare__index_daily", exposed)
+        self.assertLessEqual(len(exposed), 3 + 64)
+        self.assertIn("fin-data", prompt)
+        self.assertIn(FINDATA_PRIORITY_NOTE, prompt)
+        expert, expert_prompt = apply_turn_tools(
+            builtin[:2],
+            context={"user_id": 11, "surface": "expert"},
+            system_prompt="专家",
+        )
+        expert_names = [item["function"]["name"] for item in expert]
+        self.assertIn("mcp_tushare__margin_detail", expert_names)
+        self.assertIn(FINDATA_PRIORITY_NOTE, expert_prompt)
+        other, other_prompt = apply_turn_tools(
+            builtin[:2],
+            context={"user_id": 11, "surface": "automation_child"},
+            system_prompt="别的",
+        )
+        self.assertEqual(len(other), 2)
+        self.assertNotIn(FINDATA_PRIORITY_NOTE, other_prompt)
+        stranger, _ = merge_user_mcp_tools(
+            builtin[:2],
+            user_id=99,
+            surface="expert",
+        )
+        self.assertEqual(
+            [item["function"]["name"] for item in stranger],
+            ["kline_a_daily", "fund_nav"],
+        )
+
+    def test_sessions_stay_on_the_owning_user(self) -> None:
+        transport = _ScriptedTransport(_tools("income"), call_text="ok-income")
+        set_mcp_transport(transport)
+        self.assertEqual(
+            _client(21).post(
+                "/api/connectors/connections",
+                json={"slug": "tushare", "token": TOKEN_A},
+            ).status_code,
+            200,
+        )
+        self.assertEqual(
+            _client(22).post(
+                "/api/connectors/connections",
+                json={"slug": "tushare", "token": TOKEN_B},
+            ).status_code,
+            200,
+        )
+        reset_urls = [
+            url for method, url, _headers, _body in transport.calls if method != "DELETE"
+        ]
+        transport.calls.clear()
+        from app import connector_market
+
+        connector_market._SESSIONS.clear()
+        text_a, icon = asyncio.run(
+            _run_handler(
+                "mcp_tushare__income",
+                {"ts_code": "600519.SH", "token": TOKEN_A, "_user_id": 22},
+                ["mcp_tushare__income"],
+                {"user_id": 21, "surface": "mybot_local"},
+            )
+        )
+        text_b, _icon_b = asyncio.run(
+            _run_handler(
+                "mcp_tushare__income",
+                {"ts_code": "000001.SZ"},
+                ["mcp_tushare__income"],
+                {"user_id": 22, "surface": "expert"},
+            )
+        )
+        call_urls = [
+            url
+            for method, url, headers, body in transport.calls
+            if method == "POST" and body and b"tools/call" in body
+        ]
+        self.assertEqual(len(call_urls), 2)
+        self.assertIn(TOKEN_A, call_urls[0])
+        self.assertNotIn(TOKEN_B, call_urls[0])
+        self.assertIn(TOKEN_B, call_urls[1])
+        self.assertNotIn(TOKEN_A, call_urls[1])
+        self.assertNotIn(TOKEN_A, text_a)
+        self.assertNotIn(TOKEN_B, text_b)
+        self.assertEqual(icon, "🔌")
+        posted = [
+            json.loads(body.decode())
+            for method, _url, _headers, body in transport.calls
+            if method == "POST" and body and b"tools/call" in body
+        ]
+        self.assertNotIn("token", posted[0]["params"]["arguments"])
+        self.assertNotIn("_user_id", posted[0]["params"]["arguments"])
+        self.assertTrue(reset_urls)
+        denied, _ = asyncio.run(
+            _run_handler(
+                "mcp_tushare__income",
+                {},
+                ["mcp_tushare__income"],
+                {"user_id": 21, "surface": "automation_child"},
+            )
+        )
+        self.assertIn("未知工具", denied)
+
+    def test_trace_and_redact_drop_secrets(self) -> None:
+        transport = _ScriptedTransport(_tools("income"))
+        set_mcp_transport(transport)
+        _client(31).post(
+            "/api/connectors/connections",
+            json={"slug": "tushare", "token": TOKEN_A},
+        )
+        cleaned = redact_text(
+            f"https://api.tushare.pro/mcp/token={TOKEN_A} Authorization: Bearer {TOKEN_A}",
+            [TOKEN_A],
+        )
+        self.assertNotIn(TOKEN_A, cleaned)
+        self.assertIn("token=***", cleaned)
+        traced = redact_trace_value(
+            {"note": TOKEN_A, "url": f"token={TOKEN_A}"},
+            {"user_id": 31},
+        )
+        self.assertNotIn(TOKEN_A, json.dumps(traced))
+        seen: dict = {}
+
+        def sink(**kwargs):
+            seen.update(kwargs)
+
+        _trace_tool_call(
+            {"user_id": 31, "_trace_tool_call": sink},
+            name="mcp_tushare__income",
+            arguments={"note": TOKEN_A},
+            output=f"price token={TOKEN_A}",
+            duration_ms=1,
+            status="completed",
+        )
+        self.assertNotIn(TOKEN_A, json.dumps(seen))
+        disconnect_user(31, "tushare")
+
+
+if __name__ == "__main__":
+    logging.basicConfig(level="INFO")
+    unittest.main()

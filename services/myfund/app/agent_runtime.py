@@ -910,6 +910,19 @@ async def _run_handler(
         return f"未知工具: {name}", None
     spec = TOOL_REGISTRY.get(name)
     if spec is None:
+        surface = ""
+        if isinstance(context, dict):
+            surface = str(context.get("surface") or "")
+        if surface in {"mybot_local", "expert"} and str(name).startswith("mcp_"):
+            from .connector_market import invoke_connector_tool, redact_text
+
+            try:
+                text = await invoke_connector_tool(name, arguments, context)
+            except Exception as exc:  # noqa: BLE001 - 工具异常不得打断循环
+                return f"工具执行失败: {redact_text(exc)}", "🔌"
+            if text is None:
+                return f"未知工具: {name}", None
+            return text, "🔌"
         return f"未知工具: {name}", None
     if isinstance(context, dict) and context.get("_readonly_tool_boundary"):
         allowed = context.get("_specialist_allowed_tools")
@@ -1183,6 +1196,14 @@ def _trace_tool_call(
     callback = context.get("_trace_tool_call") if isinstance(context, dict) else None
     if not callable(callback):
         return
+    if isinstance(name, str) and name.startswith("mcp_"):
+        try:
+            from .connector_market import redact_trace_value
+
+            arguments = redact_trace_value(arguments, context)
+            output = redact_trace_value(output, context)
+        except Exception:
+            logger.debug("connector trace redact skipped")
     try:
         callback(
             name=name,
@@ -2089,6 +2110,16 @@ async def run_agent(
                         for item in openai_tools()
                         if item.get("function", {}).get("name") == tool_name
                     )
+        try:
+            from .connector_market import apply_turn_tools
+
+            tools, system_prompt = apply_turn_tools(
+                tools,
+                context=context if isinstance(context, dict) else None,
+                system_prompt=system_prompt,
+            )
+        except Exception:
+            logger.warning("connector tools skipped")
         # Handler authorization must use the exact same concrete names exposed
         # in the schema.  This also prevents a model from guessing a hidden tool
         # when the caller used the default metadata policy.
