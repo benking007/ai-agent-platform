@@ -169,6 +169,7 @@ test('chat and peer thread share the markdown renderer module', () => {
   assert.match(peer, /from '\.\.\/lib\/markdown\.jsx'/);
   assert.match(markdown, /remarkGfm/);
   assert.match(markdown, /remarkMailtoEmails/);
+  assert.match(markdown, /repairCjkEmphasisFlanking/);
   assert.match(markdown, /md-link-mail/);
   assert.match(markdown, /function MarkdownAnchor\(\{ href, children, node: _node/);
   assert.match(markdown, /PlainTextWithEmails/);
