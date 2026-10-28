@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { connectorsApi, notifyConnectionsChanged } from '../api.js';
 import ConnectorIcon from '../lib/connectorIcons.jsx';
@@ -7,6 +7,12 @@ import {
   connectorActionLabel,
   connectorErrorCopy,
   connectorRecommendRank,
+  defaultGoogleSelection,
+  googleInstallButton,
+  googlePickerRows,
+  googleSelectionPlan,
+  isGoogleInstallMember,
+  marketEntries,
 } from '../lib/connectorCopy.js';
 
 function stop(event) {
@@ -14,6 +20,13 @@ function stop(event) {
 }
 
 function badge(item) {
+  if (item.install_group === 'google' && Array.isArray(item.members)) {
+    const wireable = item.members.filter((row) => row.availability === 'available');
+    const on = wireable.filter((row) => row.connected).length;
+    if (on <= 0) return '未连接';
+    if (on >= wireable.length) return '已连接';
+    return `已连接 ${on}/${wireable.length}`;
+  }
   if (item.connected) return '已连接';
   if (item.availability !== 'available') return '即将推出';
   return '未连接';
@@ -58,7 +71,8 @@ function MarketDialog({
     if (chip === '推荐' && item.availability !== 'available' && !item.connected) return false;
     if (chip !== '全部' && chip !== '推荐' && item.category !== chip) return false;
     if (!q) return true;
-    return `${item.name} ${item.summary} ${item.category}`.toLowerCase().includes(q);
+    const memberNames = (item.members || []).map((row) => `${row.name} ${row.slug}`).join(' ');
+    return `${item.name} ${item.summary} ${item.category} ${memberNames}`.toLowerCase().includes(q);
   });
   const ranked = chip === '推荐'
     ? [...visible].sort((a, b) => connectorRecommendRank(a) - connectorRecommendRank(b))
@@ -334,15 +348,102 @@ function DetailDialog({
   );
 }
 
+function GoogleInstallDialog({
+  members,
+  busy,
+  error,
+  onClose,
+  onInstall,
+}) {
+  const rows = googlePickerRows(members);
+  const [selected, setSelected] = useState(() => defaultGoogleSelection(rows));
+  const plan = googleSelectionPlan(members, selected);
+  const button = googleInstallButton(plan);
+
+  function toggle(slug) {
+    const row = rows.find((item) => item.slug === slug);
+    if (!row?.available || busy) return;
+    setSelected((current) => (
+      current.includes(slug) ? current.filter((item) => item !== slug) : [...current, slug]
+    ));
+  }
+
+  return (
+    <div className="modal-overlay google-install-overlay" onClick={onClose} data-testid="google-install">
+      <div
+        className="modal-card google-install"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="google-install-title"
+        onClick={stop}
+      >
+        <div className="modal-header">
+          <h2 id="google-install-title" className="modal-title">选择要安装的 Google 插件</h2>
+          <button type="button" className="wl-close-circle" onClick={onClose} aria-label="关闭">
+            ×
+          </button>
+        </div>
+        <p className="modal-desc">你可以随时在设置中重新选择</p>
+        <p className="modal-desc">每个所选应用会在同一个窗口里依次完成 Google 登录。未选中的保持关闭。</p>
+        <div className="google-install-list">
+          {rows.map((row) => {
+            const on = row.available && selected.includes(row.slug);
+            return (
+              <div
+                className={`google-install-row${row.available ? '' : ' off'}`}
+                key={row.slug}
+                data-testid={`google-app-${row.slug}`}
+              >
+                {row.available ? <ConnectorIcon slug={row.slug} size={36} /> : (
+                  <span className="google-install-mark" aria-hidden="true">联</span>
+                )}
+                <div className="google-install-copy">
+                  <strong>{row.name}</strong>
+                  {row.reason ? <span>{row.reason}</span> : null}
+                </div>
+                <button
+                  type="button"
+                  className={`schedule-switch${on ? ' on' : ''}`}
+                  aria-pressed={on}
+                  aria-label={row.name}
+                  data-testid={`google-app-toggle-${row.slug}`}
+                  disabled={!row.available || busy}
+                  onClick={() => toggle(row.slug)}
+                />
+              </div>
+            );
+          })}
+        </div>
+        {error ? <p className="auth-error" data-testid="google-install-error">{error}</p> : null}
+        <div className="google-install-actions">
+          <button
+            type="button"
+            className="btn-primary"
+            data-testid="google-install-submit"
+            disabled={button.disabled || busy}
+            onClick={() => onInstall(selected)}
+          >
+            {busy ? '正在打开登录…' : '安装所选插件'}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export default function ConnectorMarket({ open, onClose }) {
   const [items, setItems] = useState([]);
   const [connectedCount, setConnectedCount] = useState(0);
   const [loadError, setLoadError] = useState('');
   const [detail, setDetail] = useState(null);
+  const [googleOpen, setGoogleOpen] = useState(false);
+  const [pickerError, setPickerError] = useState('');
   const [secret, setSecret] = useState('');
   const [detailError, setDetailError] = useState('');
   const [busySlug, setBusySlug] = useState('');
   const [replacing, setReplacing] = useState(false);
+  const pendingOffRef = useRef([]);
+  const entries = useMemo(() => marketEntries(items), [items]);
 
   async function reload() {
     const [catalog, mine] = await Promise.all([
@@ -368,9 +469,13 @@ export default function ConnectorMarket({ open, onClose }) {
   }, [open]);
 
   useEffect(() => {
-    if (!open && !detail) return undefined;
+    if (!open && !detail && !googleOpen) return undefined;
     const onKey = (event) => {
       if (event.key !== 'Escape') return;
+      if (googleOpen) {
+        setGoogleOpen(false);
+        return;
+      }
       if (detail) {
         setDetail(null);
         return;
@@ -379,38 +484,90 @@ export default function ConnectorMarket({ open, onClose }) {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [open, detail, onClose]);
+  }, [open, detail, googleOpen, onClose]);
 
   useEffect(() => {
-    if (!open && !detail) return undefined;
+    if (!open && !detail && !googleOpen) return undefined;
     function onMessage(event) {
       if (event.origin !== window.location.origin) return;
       const data = event.data;
       if (!data || data.type !== 'connector-oauth') return;
       if (data.status === 'ok') {
-        reload()
-          .then(() => {
+        const offs = pendingOffRef.current;
+        pendingOffRef.current = [];
+        Promise.resolve()
+          .then(async () => {
+            for (const slug of offs) {
+              await connectorsApi.disconnect(slug);
+            }
+            await reload();
             notifyConnectionsChanged();
+            setGoogleOpen(false);
             setDetail(null);
             setDetailError('');
+            setPickerError('');
           })
-          .catch((err) => setDetailError(connectorErrorCopy(err?.message)));
+          .catch((err) => {
+            const message = connectorErrorCopy(err?.message);
+            if (googleOpen) setPickerError(message);
+            else setDetailError(message);
+          });
         return;
       }
-      setDetailError(connectorErrorCopy(data.message || '授权没有完成，请重新连接。'));
+      pendingOffRef.current = [];
+      const message = connectorErrorCopy(data.message || '授权没有完成，请重新连接。');
+      if (googleOpen) setPickerError(message);
+      else setDetailError(message);
+      reload().catch(() => {});
     }
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [open, detail]);
+  }, [open, detail, googleOpen]);
 
-  if (!open && !detail) return null;
+  if (!open && !detail && !googleOpen) return null;
   if (typeof document === 'undefined') return null;
 
   function openDetail(item) {
+    if (item.install_group === 'google' && Array.isArray(item.members)) {
+      setGoogleOpen(true);
+      setPickerError('');
+      setDetail(null);
+      setReplacing(false);
+      return;
+    }
+    setGoogleOpen(false);
     setDetail(item);
     setSecret('');
     setDetailError('');
     setReplacing(false);
+  }
+
+  async function installGoogle(selected) {
+    const members = items.filter(isGoogleInstallMember);
+    const plan = googleSelectionPlan(members, selected);
+    const button = googleInstallButton(plan);
+    if (button.disabled) return;
+    setPickerError('');
+    setBusySlug('google-apps');
+    try {
+      if (plan.connect.length) {
+        pendingOffRef.current = plan.disconnect;
+        const data = await connectorsApi.oauthStart(plan.connect[0], plan.connect);
+        openAuthUrl(data?.auth_url || '');
+        return;
+      }
+      for (const slug of plan.disconnect) {
+        await connectorsApi.disconnect(slug);
+      }
+      await reload();
+      notifyConnectionsChanged();
+      setGoogleOpen(false);
+    } catch (err) {
+      pendingOffRef.current = [];
+      setPickerError(connectorErrorCopy(err?.message || '授权没有开始'));
+    } finally {
+      setBusySlug('');
+    }
   }
 
   async function submit(event) {
@@ -502,12 +659,21 @@ export default function ConnectorMarket({ open, onClose }) {
     <div className="connector-portal">
       {open ? (
         <MarketDialog
-          items={items}
+          items={entries}
           connectedCount={connectedCount}
           loadError={loadError}
           busySlug={busySlug}
           onClose={onClose}
           onOpen={openDetail}
+        />
+      ) : null}
+      {googleOpen ? (
+        <GoogleInstallDialog
+          members={items.filter(isGoogleInstallMember)}
+          busy={busySlug === 'google-apps'}
+          error={pickerError}
+          onClose={() => setGoogleOpen(false)}
+          onInstall={(slugs) => { void installGoogle(slugs); }}
         />
       ) : null}
       {detail ? (

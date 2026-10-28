@@ -186,6 +186,13 @@ class ConnectorMarketTests(unittest.TestCase):
         self.assertNotIn("组织授权", slugs["dingtalk"]["summary"])
         self.assertIn("登录授权", slugs["gmail"]["credential_hint"])
         self.assertFalse(slugs["google"]["paste_url"])
+        self.assertEqual(slugs["gmail"]["install_group"], "google")
+        self.assertEqual(slugs["google"]["install_group"], "google")
+        self.assertEqual(slugs["gsheets"]["install_group"], "google")
+        self.assertNotIn("install_group", slugs["dingtalk"])
+        self.assertNotIn("install_group", slugs["notion"])
+        self.assertNotIn("gcontacts", slugs)
+        self.assertNotIn("gcalendar", slugs)
 
     def test_official_tushare_url_and_sse_parser(self) -> None:
         self.assertEqual(
@@ -1209,6 +1216,105 @@ class ConnectorOAuthTests(ConnectorMarketTests):
         self.assertIn("重新登录授权", text)
         self.assertNotIn("DINGTALK_OAUTH", text)
         self.assertNotIn(ACCESS, text)
+
+    def test_google_install_chains_selected_mcp_and_keeps_no_dcr_error(self) -> None:
+        from urllib.parse import parse_qs, unquote, urlsplit
+
+        client = _client(7)
+        os.environ["GOOGLE_CONNECTOR_CLIENT_ID"] = "google-client-id.apps.googleusercontent.com"
+        os.environ["GOOGLE_CONNECTOR_CLIENT_SECRET"] = GOOGLE_SECRET
+        with get_conn() as conn:
+            conn.execute(
+                "DELETE FROM connector_oauth_client WHERE slug IN ('gmail', 'google', 'gsheets')"
+            )
+        self.router.advertise_register = False
+        blocked = client.post(
+            "/api/connectors/oauth/start",
+            json={"apps": ["gsheets", "gmail", "google"]},
+        )
+        self.assertEqual(blocked.status_code, 503, blocked.text)
+        self.assertIn("还没有开放免申请登录", blocked.text)
+        self.assertIn("动态客户端注册", blocked.text)
+        self.assertNotIn("GOOGLE_CONNECTOR", blocked.text)
+        self.assertNotIn("google-client-id", blocked.text)
+        self.assertEqual(client.get("/api/connectors/connections").json()["connected_count"], 0)
+        foreign = client.post(
+            "/api/connectors/oauth/start",
+            json={"apps": ["gmail", "dingtalk"]},
+        )
+        self.assertEqual(foreign.status_code, 400, foreign.text)
+        self.assertIn("Gmail", foreign.text)
+        self.assertNotIn("login.dingtalk.com", foreign.text)
+        contacts = client.post("/api/connectors/oauth/start", json={"apps": ["gcontacts"]})
+        self.assertEqual(contacts.status_code, 400, contacts.text)
+        empty = client.post("/api/connectors/oauth/start", json={"apps": []})
+        self.assertEqual(empty.status_code, 400, empty.text)
+
+        self.router.advertise_register = True
+        created = client.post(
+            "/api/connectors/oauth/start",
+            json={"slug": "gsheets", "apps": ["google", "gmail"]},
+        )
+        self.assertEqual(created.status_code, 200, created.text)
+        auth_url = created.json()["auth_url"]
+        self.assertIn("accounts.google.com", auth_url)
+        self.assertIn("gmailmcp.googleapis.com", auth_url)
+        self.assertIn("gmail.readonly", auth_url)
+        self.assertNotIn("sheetsmcp", auth_url)
+        self.assertNotIn("spreadsheets", auth_url)
+        self.assertNotIn("gmail.send", auth_url)
+        self.assertIn("dyn-mcp-client", auth_url)
+        self.assertNotIn("google-client-id", auth_url)
+        self.assertNotIn("GOOGLE_CONNECTOR", auth_url)
+        state = parse_qs(urlsplit(auth_url).query)["state"][0]
+        first = client.get(
+            "/api/connectors/oauth/callback",
+            params={"code": "4/0A-gmail", "state": state},
+            follow_redirects=False,
+        )
+        self.assertEqual(first.status_code, 302, first.text)
+        nxt = first.headers["location"]
+        self.assertNotIn("/connectors/oauth/done", nxt)
+        self.assertIn("accounts.google.com", nxt)
+        self.assertIn("drivemcp.googleapis.com", unquote(nxt))
+        self.assertIn("drive.readonly", unquote(nxt))
+        self.assertNotIn("gmail.readonly", unquote(nxt))
+        mid = {item["slug"]: item for item in client.get("/api/connectors/catalog").json()["items"]}
+        self.assertTrue(mid["gmail"]["connected"])
+        self.assertFalse(mid["google"]["connected"])
+        self.assertFalse(mid["gsheets"]["connected"])
+        state = parse_qs(urlsplit(nxt).query)["state"][0]
+        done = client.get(
+            "/api/connectors/oauth/callback",
+            params={"code": "4/0A-drive", "state": state},
+            follow_redirects=False,
+        )
+        self.assertEqual(done.status_code, 302, done.text)
+        self.assertIn("status=ok", done.headers["location"])
+        self.assertIn("slug=google", done.headers["location"])
+        catalog = {item["slug"]: item for item in client.get("/api/connectors/catalog").json()["items"]}
+        self.assertTrue(catalog["gmail"]["connected"])
+        self.assertTrue(catalog["google"]["connected"])
+        self.assertFalse(catalog["gsheets"]["connected"])
+        self.assertNotIn("gcontacts", catalog)
+        self.assertNotIn("gcalendar", catalog)
+        with get_conn() as conn:
+            rows = conn.execute(
+                "SELECT slug, credential_enc FROM user_connection WHERE user_id = 7"
+            ).fetchall()
+        found = {
+            row["slug"]: json.loads(decrypt_secret(row["credential_enc"]))
+            for row in rows
+        }
+        self.assertEqual(set(found), {"gmail", "google"})
+        self.assertEqual(found["gmail"]["mode"], "mcp")
+        self.assertEqual(found["gmail"]["resource"], "https://gmailmcp.googleapis.com/mcp/v1")
+        self.assertEqual(found["google"]["resource"], "https://drivemcp.googleapis.com/mcp/v1")
+        self.assertEqual(self.router.registers, 2)
+        with get_conn() as conn:
+            conn.execute(
+                "DELETE FROM connector_oauth_client WHERE slug IN ('gmail', 'google', 'gsheets')"
+            )
 
 
 if __name__ == "__main__":

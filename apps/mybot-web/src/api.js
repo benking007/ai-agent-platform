@@ -292,9 +292,9 @@ export const connectorsApi = {
   disconnect: (slug) => request(`/api/connectors/connections/${encodeURIComponent(slug)}`, {
     method: 'DELETE',
   }),
-  oauthStart: (slug) => request('/api/connectors/oauth/start', {
+  oauthStart: (slug, apps) => request('/api/connectors/oauth/start', {
     method: 'POST',
-    body: { slug },
+    body: Array.isArray(apps) ? { slug, apps } : { slug },
   }),
 };
 
