@@ -258,6 +258,33 @@ def _notify_watch(task: dict, node: dict, history_id: int, verdict: dict) -> dic
     channels = channels or {task.get("notify_channel")}
     results = []
     for channel in sorted(channels, key=str):
+        if str(channel or "").strip().lower() == "mybot":
+            from .mybot_workflow_notify import deliver_mybot_workflow_summary
+
+            bot_raw = task.get("bot_id")
+            try:
+                bot_id = int(bot_raw)
+            except (TypeError, ValueError):
+                bot_id = 0
+            if bot_id <= 0:
+                results.append(
+                    {
+                        "ok": False,
+                        "reason": "bot_missing",
+                        "error": "通知渠道 mybot 未挂靠 bot",
+                    }
+                )
+                continue
+            results.append(
+                deliver_mybot_workflow_summary(
+                    user_id=int(task["user_id"]),
+                    bot_id=bot_id,
+                    task_id=int(task["id"]) if task.get("id") is not None else None,
+                    title=str(task.get("name") or ""),
+                    body=body,
+                )
+            )
+            continue
         results.append(
             send_notification(
                 int(task["user_id"]),

@@ -156,6 +156,7 @@ class ExecuteLocalTurnTests(unittest.IsolatedAsyncioTestCase):
                 "watchlist_list",
                 "agim_now",
                 "create_bot_schedule",
+                "create_bot_price_alert",
             ],
         )
         if symbols is not None:

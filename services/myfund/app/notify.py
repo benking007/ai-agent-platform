@@ -1843,6 +1843,8 @@ def pick_notify_channel(
 def coerce_notify_channel(value: Any) -> str:
     """合法平台或别名 → canonical；非法 raise HTTPException 400。"""
     text = "" if value is None else str(value).strip()
+    if text.lower() in {"mybot", "bot"} or text in {"当前bot", "这个bot"}:
+        return "mybot"
     mapped = _alias_to_platform(text)
     if mapped:
         return mapped
@@ -1850,7 +1852,7 @@ def coerce_notify_channel(value: Any) -> str:
         status_code=400,
         detail=(
             f"非法通知渠道: {text or '(空)'}，"
-            "可选 wechat / feishu / dingtalk / email / qq / telegram"
+            "可选 wechat / feishu / dingtalk / email / qq / telegram / mybot"
         ),
     )
 

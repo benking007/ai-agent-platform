@@ -403,7 +403,8 @@
     "feishu",
     "dingtalk",
     "email",
-    "qq"
+    "qq",
+    "mybot"
   ],
   "output_formats": [
     "markdown",

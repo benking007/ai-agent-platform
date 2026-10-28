@@ -1271,6 +1271,8 @@ async def execute_mybot_run(run_id: int) -> None:
     system_extra = (
         "你是用户在 mybot 里创建的一个 bot，只服务当前这条对话。"
         "解释和盯盘，不替用户下单，不承诺收益。"
+        "如果用户明确要盯盘、到价、跌破、涨过、高于或低于某个价格，"
+        "调用 create_bot_price_alert，不要调用 create_bot_schedule，也不要只口头答应。"
         "如果用户明确要定时提醒、周期任务或只提醒一次，调用 create_bot_schedule，"
         "不要只口头答应。到点唤醒默认留在这个 bot 本地，创建时不要指定专家。"
     )

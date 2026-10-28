@@ -2071,18 +2071,19 @@ async def run_agent(
         surface = ""
         if isinstance(context, dict):
             surface = str(context.get("surface") or "")
-        if surface == "expert" and "create_bot_schedule" in TOOL_REGISTRY:
+        if surface == "expert":
             names = {
                 item.get("function", {}).get("name")
                 for item in tools
                 if isinstance(item, dict)
             }
-            if "create_bot_schedule" not in names:
-                tools.extend(
-                    item
-                    for item in openai_tools()
-                    if item.get("function", {}).get("name") == "create_bot_schedule"
-                )
+            for tool_name in ("create_bot_schedule", "create_bot_price_alert"):
+                if tool_name in TOOL_REGISTRY and tool_name not in names:
+                    tools.extend(
+                        item
+                        for item in openai_tools()
+                        if item.get("function", {}).get("name") == tool_name
+                    )
         # Handler authorization must use the exact same concrete names exposed
         # in the schema.  This also prevents a model from guessing a hidden tool
         # when the caller used the default metadata policy.

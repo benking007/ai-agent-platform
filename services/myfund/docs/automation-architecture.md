@@ -251,6 +251,8 @@ waiting_proposal / confirmed / silent / no_hit
 
 注意：**notify 节点的渠道为空时该节点直接跳过**（"通知节点未配置渠道，已跳过"），不会兜底到默认渠道。
 
+`mybot` 是工作流通知渠道（[ADR-0006](adr/0006-workflow-notify-mybot-channel.md)），不进 `notification_channel`。命中后把摘要写入任务 `bot_id` 的 bot 会话（`mybot_run.origin=workflow_notify`），不调用 ExpertCall。未挂靠 bot 时该节点失败并写明原因。
+
 ### 9.2 通知内容
 
 - `output→notify` 直连：LLM 生成 ~200 字摘要（完整句子结尾，不硬截断）+ 「完整产物：{链接}」；

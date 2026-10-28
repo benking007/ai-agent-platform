@@ -239,13 +239,28 @@ def create_bot_schedule(
     plan: str | None = None,
     name: str | None = None,
     prompt: str | None = None,
+    degrade_reason: str | None = None,
+    _skip_price_route: bool = False,
 ) -> dict[str, Any]:
     """写入本 bot 的 automation_task。重复和一次性都从这里走。
 
     一次性任务 plan_type=once。到点唤醒成功后删除该行，见 mybot_wake。
+    到价/盯盘不走这里：能编译成工作流时改走 ``create_bot_price_alert``。
     """
     from .db import get_conn
 
+    cleaned_text = _text(text)
+    if not _skip_price_route and cleaned_text and not _text(cron):
+        from .price_alert_compile import apply_schedule_price_route
+
+        routed = apply_schedule_price_route(
+            int(user_id),
+            int(bot_id),
+            text=cleaned_text,
+            name=name,
+        )
+        if routed is not None:
+            return routed
     parsed = _resolved_schedule(
         text=text, cron=cron, plan=plan, name=name, prompt=prompt
     )
@@ -269,7 +284,13 @@ def create_bot_schedule(
         bot_id=int(bot_id),
     )
     item = _schedule_item(created)
-    item["message"] = _created_message(item)
+    item["kind"] = "schedule"
+    item["degraded"] = bool(degrade_reason)
+    if degrade_reason:
+        item["degrade_reason"] = degrade_reason
+        item["message"] = f"已降级为提示词调度：{degrade_reason}。{_created_message(item)}"
+    else:
+        item["message"] = _created_message(item)
     return item
 
 

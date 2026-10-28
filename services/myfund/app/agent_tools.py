@@ -4444,22 +4444,31 @@ async def _h_create_bot_schedule(args: dict) -> str:
         return _err(detail)
     except ValueError as exc:
         return _err(str(exc))
-    return json.dumps(
-        {
-            "ok": True,
-            "id": item.get("id"),
-            "bot_id": item.get("bot_id"),
-            "name": item.get("name"),
-            "plan_type": item.get("plan_type"),
-            "schedule_type": item.get("schedule_type"),
-            "schedule_value": item.get("schedule_value"),
-            "timezone": item.get("timezone"),
-            "enabled": item.get("enabled"),
-            "message": item.get("message"),
-        },
-        ensure_ascii=False,
-        separators=(",", ":"),
-    )
+    return json.dumps(_schedule_tool_payload(item), ensure_ascii=False, separators=(",", ":"))
+
+
+def _schedule_tool_payload(item: dict) -> dict:
+    payload = {
+        "ok": True,
+        "id": item.get("id"),
+        "bot_id": item.get("bot_id"),
+        "name": item.get("name"),
+        "plan_type": item.get("plan_type"),
+        "schedule_type": item.get("schedule_type"),
+        "schedule_value": item.get("schedule_value"),
+        "timezone": item.get("timezone"),
+        "enabled": item.get("enabled"),
+        "message": item.get("message"),
+        "kind": item.get("kind") or "schedule",
+        "task_type": item.get("task_type"),
+    }
+    if item.get("degraded"):
+        payload["degraded"] = True
+        payload["degrade_reason"] = item.get("degrade_reason")
+    for key in ("symbol", "field", "op", "value", "value2", "notify_channel", "source"):
+        if item.get(key) not in (None, ""):
+            payload[key] = item.get(key)
+    return payload
 
 
 _reg(
@@ -4467,6 +4476,8 @@ _reg(
     "给当前对话里的 bot 创建定时任务。用户说「每天 / 每周 / 工作日提醒」或"
     "「只提醒一次 / 明天某点」时调用。text 用用户原话；已知五段 cron 可同时传 cron。"
     "plan=once 是一次性，成功执行后删除，不会再触发；plan=repeat 按 cron 重复。"
+    "不要用于盯盘、到价、跌破、涨过、高于或低于某个价格；那些调用 create_bot_price_alert。"
+    "如果原话其实是到价提醒，本工具会改走工作流；编不出来才会降级，并在 message 里写明原因。"
     "不要传 bot_id，归属由当前会话决定。到点唤醒默认由这个 bot 本地回答，不会自动进专家。",
     _schema(
         {
@@ -4495,6 +4506,122 @@ _reg(
     ),
     _h_create_bot_schedule,
     "⏰",
+    access="write",
+    credential_scope="user",
+)
+
+
+async def _h_create_bot_price_alert(args: dict) -> str:
+    """到价提醒编译成工作流。bot_id / user_id 只认运行时上下文。"""
+    surface = _str(args, "_surface")
+    if surface not in {"mybot_local", "expert"}:
+        return _err("这个工具只能在当前 bot 对话里创建到价提醒")
+    try:
+        user_id = int(args.get("_user_id"))
+        bot_id = int(args.get("_bot_id"))
+    except (TypeError, ValueError):
+        return _err("缺少当前 bot，无法创建到价提醒")
+    if user_id <= 0 or bot_id <= 0:
+        return _err("缺少当前 bot，无法创建到价提醒")
+
+    def _optional_number(key: str) -> int | float | None:
+        raw = args.get(key)
+        if raw is None or raw == "":
+            return None
+        try:
+            number = float(raw)
+        except (TypeError, ValueError):
+            return None
+        if number.is_integer():
+            return int(number)
+        return number
+
+    def _optional_int(key: str) -> int | None:
+        raw = args.get(key)
+        if raw is None or raw == "":
+            return None
+        try:
+            return int(raw)
+        except (TypeError, ValueError):
+            return None
+
+    try:
+        from .price_alert_compile import create_bot_price_alert
+
+        item = create_bot_price_alert(
+            user_id,
+            bot_id,
+            text=_str(args, "text"),
+            symbol=_str(args, "symbol") or None,
+            field=_str(args, "field") or None,
+            op=_str(args, "op") or None,
+            value=_optional_number("value"),
+            value2=_optional_number("value2"),
+            interval_sec=_optional_int("interval_sec"),
+            cooldown_sec=_optional_int("cooldown_sec"),
+            daily_limit=_optional_int("daily_limit"),
+            channel=_str(args, "channel") or None,
+            name=_str(args, "name") or None,
+        )
+    except HTTPException as exc:
+        detail = exc.detail if isinstance(exc.detail, str) else "创建失败"
+        return _err(detail)
+    except ValueError as exc:
+        return _err(str(exc))
+    return json.dumps(_schedule_tool_payload(item), ensure_ascii=False, separators=(",", ":"))
+
+
+_reg(
+    "create_bot_price_alert",
+    "把一句到价/盯盘提醒编译成工作流：产品→指标→触发→短提示词→输出→通知当前 bot。"
+    "伦敦金低于 A 且高于 B 用一条 not_between（字段 xau_usd）。"
+    "用户说盯盘、跌破、涨过、高于或低于某价格时调用本工具，不要调用 create_bot_schedule。"
+    "缺标的或缺阈值时不会创建任务，返回需要补充的问题。"
+    "多个标的，或明确要求每 N 分钟写一篇分析，会降级为定时提示词，并在 message 里写明原因。"
+    "未配置的飞书/钉钉等渠道会拒绝创建，不会静默变成没有通知的任务。"
+    "不要传 bot_id。不要把深度走势分析编成盯盘。",
+    _schema(
+        {
+            "text": {
+                "type": "string",
+                "description": "用户原话，例如「盯伦敦金低于4000高于4200提醒我」",
+            },
+            "symbol": {
+                "type": "string",
+                "description": "可选。XAUUSD、XAGUSD 或证券代码；省略则从 text 识别",
+            },
+            "field": {
+                "type": "string",
+                "description": "可选。伦敦金现价默认 xau_usd，股票现价默认 last",
+            },
+            "op": {
+                "type": "string",
+                "enum": ["gt", "gte", "lt", "lte", "eq", "ne", "between", "not_between"],
+                "description": "可选。双向区间外用 not_between",
+            },
+            "value": {"type": "number", "description": "阈值或区间下界"},
+            "value2": {"type": "number", "description": "between / not_between 的上界"},
+            "interval_sec": {
+                "type": "integer",
+                "description": "检查间隔秒，至少 60，默认 300",
+            },
+            "cooldown_sec": {
+                "type": "integer",
+                "description": "命中冷却秒，默认 1800",
+            },
+            "daily_limit": {
+                "type": "integer",
+                "description": "每日最多次数，0 表示不限",
+            },
+            "channel": {
+                "type": "string",
+                "description": "mybot、feishu、dingtalk、wechat、email、qq、telegram。默认 mybot",
+            },
+            "name": {"type": "string", "description": "可选任务名"},
+        }
+    ),
+    _h_create_bot_price_alert,
+    "🔔",
     access="write",
     credential_scope="user",
 )

@@ -35,7 +35,7 @@
 | [workflow-extension-guide.md](workflow-extension-guide.md) | 现行 | 加脚本/因子/接口/节点/改契约的一站式步骤与验收 | §4 已改为契约 + `nodes/<type>.py` |
 | [examples/watch-workflow.json](examples/watch-workflow.json) 等 | 现行 | 可直接 POST 的样例、脚本库返回样例、实测记录 | 含 [examples/branch-workflow.json](examples/branch-workflow.json)（双触发分支） |
 | [artifact-output-contract.md](artifact-output-contract.md) | 现行 | 成稿输出与 chart 块契约 | Harness 节点输出侧 |
-| [adr/](adr/README.md) | 现行 | 架构决策记录 | ADR-0001 节点契约；ADR-0002 可见面=可运行面；ADR-0003 节点结果先落 manifest；ADR-0004 能力注册表；ADR-0005 Graph v2 / branch / 绑定 |
+| [adr/](adr/README.md) | 现行 | 架构决策记录 | ADR-0001 节点契约；ADR-0002 可见面=可运行面；ADR-0003 节点结果先落 manifest；ADR-0004 能力注册表；ADR-0005 Graph v2 / branch / 绑定；ADR-0006 notify 渠道 mybot |
 | `../contracts/workflow-node-contract.json` | 现行（运行时输入） | 节点类型/端口/连线规则/哨兵词表/默认值/渠道/格式/`data_api` 请求策略的唯一真相 | 后端导入期加载（`app/workflow/contract.py`、`fin_policy.py`）；前端由脚本生成副本 `src/lib/workflowContract.js`，`finRequestPolicy.js` 再由副本派生 |
 
 ### 2.2 能力层（脚本 / 因子 / 数据接口）
