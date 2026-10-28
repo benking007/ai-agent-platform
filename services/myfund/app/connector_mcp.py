@@ -1,23 +1,39 @@
 # -*- coding: utf-8 -*-
 """Streamable HTTP MCP client.
 
-Tushare 官方地址以 2026-10-28 的文档为准
-（https://tushare.pro/document/1?doc_id=463 ）::
+Tushare 文档（https://tushare.pro/document/1?doc_id=463 ）写的是::
 
     https://api.tushare.pro/mcp/token=<用户 token>
 
-Token 只出现在出站 URL 上。本模块抛出的错误和 ``repr`` 都不含 URL 或 token。
+2026-10-28 实测这条 path 会 401 ``{"error":"missing_token"}``。
+服务端认查询参数，并且要保留尾斜杠，否则会 307 到明文 http::
+
+    https://api.tushare.pro/mcp/?token=<用户 token>
+
+``tools/list`` 不校验 key。无效 key 要到一次数据调用才返回
+``tushare API 错误 [40101]``。Token 只出现在出站 URL 上。
+本模块抛出的错误和 ``repr`` 都不含 URL 或 token。
 """
 from __future__ import annotations
 
 import json
+import re
 import urllib.error
 import urllib.request
 from collections.abc import Callable
 from typing import Any
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 PROTOCOL_VERSION = "2025-03-26"
 MCP_TIMEOUT_SEC = 20.0
+MISSING_TOKEN_MESSAGE = (
+    "没有收到 MCP key。请到 tushare.pro 个人中心 → MCP Server 复制 key，粘贴后再连接。"
+)
+INVALID_TOKEN_MESSAGE = (
+    "MCP key 无效。请确认复制的是个人中心「MCP Server」里的完整 key。"
+)
+UNAVAILABLE_MESSAGE = "连接服务暂时不可用，请稍后再试。"
+_PATH_TOKEN_RE = re.compile(r"/token=[^/]*")
 
 Transport = Callable[
     [str, str, dict[str, str], bytes | None, float],
@@ -28,17 +44,55 @@ Transport = Callable[
 class McpCallError(Exception):
     """已脱敏的 MCP 调用失败。"""
 
+    def __init__(self, message: str, *, code: str = "") -> None:
+        super().__init__(message)
+        self.code = code
+
+
+def describe_mcp_failure(detail: str) -> tuple[str, str]:
+    """把上游原文收成凭证错误或可展示的短句，不回传 JSON 和 URL。"""
+
+    text = (detail or "").strip()
+    compact = re.sub(r"\s+", "", text).lower()
+    raw_low = text.lower()
+    if "missing_token" in raw_low or "missingtoken" in compact:
+        return "missing_token", MISSING_TOKEN_MESSAGE
+    if (
+        "40101" in text
+        or "token不对" in compact
+        or "invalid_token" in raw_low
+        or "invalidtoken" in compact
+    ):
+        return "invalid_token", INVALID_TOKEN_MESSAGE
+    if not text or text[:1] in "{[" or "://" in text or "token=" in raw_low:
+        return "upstream", UNAVAILABLE_MESSAGE
+    return "tool", text[:180]
+
 
 def official_mcp_url(endpoint: str, token: str) -> str:
-    """把目录里的基址收成官方 path token 形式。"""
+    """拼出上游实际接受的 ``?token=`` 地址。
 
-    base = (endpoint or "").strip().rstrip("/")
-    if not base:
+    文档里的 ``/mcp/token=<key>`` 会被当成没带 token。没有尾斜杠的
+    ``/mcp?token=`` 会 307 到 http，本客户端不跟随重定向。
+    """
+
+    raw = (endpoint or "").strip()
+    secret = (token or "").strip()
+    if not raw or not secret:
         raise McpCallError("连接器没有 HTTP 地址")
-    marker = "/token="
-    if marker in base:
-        return base
-    return f"{base}/token={token}"
+    parts = urlsplit(raw)
+    if parts.scheme not in {"https", "http"} or not parts.netloc:
+        raise McpCallError("连接器没有 HTTP 地址")
+    path = _PATH_TOKEN_RE.sub("", parts.path or "/")
+    if not path.endswith("/"):
+        path += "/"
+    query = [
+        (key, value)
+        for key, value in parse_qsl(parts.query, keep_blank_values=True)
+        if key.lower() != "token"
+    ]
+    query.append(("token", secret))
+    return urlunsplit((parts.scheme, parts.netloc, path, urlencode(query), ""))
 
 
 def parse_mcp_body(content_type: str, raw: bytes) -> dict[str, Any] | None:
@@ -93,7 +147,7 @@ def default_transport(
             payload = b""
         return int(exc.code), dict(exc.headers.items()) if exc.headers else {}, payload
     except Exception as exc:  # noqa: BLE001
-        raise McpCallError("MCP 网络请求失败") from None
+        raise McpCallError("MCP 网络请求失败", code="network") from None
 
 
 def _header(headers: dict[str, str] | None, name: str) -> str:
@@ -157,27 +211,18 @@ class McpHttpSession:
         except McpCallError:
             raise
         except Exception:  # noqa: BLE001
-            raise McpCallError("MCP 网络请求失败") from None
+            raise McpCallError("MCP 网络请求失败", code="network") from None
         session_id = _header(headers, "Mcp-Session-Id")
         if session_id:
             self.session_id = session_id
         if status >= 400:
-            detail = ""
-            try:
-                parsed = parse_mcp_body(_header(headers, "Content-Type"), raw)
-            except McpCallError:
-                parsed = None
-            if isinstance(parsed, dict):
-                error = parsed.get("error")
-                if isinstance(error, dict):
-                    detail = str(error.get("message") or "")
-            if not detail and raw:
-                detail = raw.decode("utf-8", errors="replace")[:180]
-            raise McpCallError(self._safe(detail or f"MCP HTTP {status}"))
+            parsed = _parsed_or_none(_header(headers, "Content-Type"), raw)
+            code, message = describe_mcp_failure(_failure_detail(parsed, raw))
+            raise McpCallError(self._safe(message), code=code)
         try:
             return parse_mcp_body(_header(headers, "Content-Type"), raw)
         except McpCallError as exc:
-            raise McpCallError(self._safe(str(exc))) from None
+            raise McpCallError(self._safe(str(exc)), code=exc.code) from None
 
     def _rpc(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
         self._next_id += 1
@@ -193,7 +238,11 @@ class McpHttpSession:
             raise McpCallError("MCP 响应为空")
         error = parsed.get("error")
         if isinstance(error, dict):
-            raise McpCallError(self._safe(str(error.get("message") or "MCP 调用失败")))
+            code, message = describe_mcp_failure(str(error.get("message") or "MCP 调用失败"))
+            raise McpCallError(self._safe(message), code=code)
+        if isinstance(error, str) and error.strip():
+            code, message = describe_mcp_failure(error)
+            raise McpCallError(self._safe(message), code=code)
         result = parsed.get("result")
         if not isinstance(result, dict):
             raise McpCallError("MCP 响应缺少 result")
@@ -232,7 +281,8 @@ class McpHttpSession:
     def call_tool(self, name: str, arguments: dict[str, Any]) -> str:
         result = self._rpc("tools/call", {"name": name, "arguments": arguments})
         if result.get("isError"):
-            raise McpCallError(self._safe(_content_text(result) or "MCP 工具返回错误"))
+            code, message = describe_mcp_failure(_content_text(result) or "MCP 工具返回错误")
+            raise McpCallError(self._safe(message), code=code)
         return self._safe(_content_text(result))
 
     def close(self) -> None:
@@ -243,6 +293,27 @@ class McpHttpSession:
         except Exception:
             pass
         self.session_id = None
+
+
+def _parsed_or_none(content_type: str, raw: bytes) -> dict[str, Any] | None:
+    try:
+        return parse_mcp_body(content_type, raw)
+    except McpCallError:
+        return None
+
+
+def _failure_detail(parsed: dict[str, Any] | None, raw: bytes) -> str:
+    if isinstance(parsed, dict):
+        error = parsed.get("error")
+        if isinstance(error, str) and error.strip():
+            return error.strip()
+        if isinstance(error, dict):
+            message = error.get("message") or error.get("code") or ""
+            if message:
+                return str(message)
+    if not raw:
+        return ""
+    return raw.decode("utf-8", errors="replace")[:180]
 
 
 def _content_text(result: dict[str, Any]) -> str:

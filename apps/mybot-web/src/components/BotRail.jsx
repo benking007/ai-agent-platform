@@ -13,6 +13,7 @@ import {
 import { botBlurb } from '../lib/botIcon.js';
 import { applyRailIntro, hoverFromTouch } from '../lib/railIntro.js';
 import BotFace from './BotFace.jsx';
+import ConnectorMarket from './ConnectorMarket.jsx';
 import { useBotActivity } from './BotActivityProvider.jsx';
 
 function GridIcon() {
@@ -47,15 +48,18 @@ export default function BotRail({
   activeId,
   creating = false,
   marketActive = false,
+  marketInitial = false,
   open = false,
   localBusyId = null,
   onClose,
+  onMarketClose,
   onLogout,
 }) {
   const { activity, isUnread, rememberBots } = useBotActivity();
   const [introState, setIntroState] = useState({ intro: null, suppressId: null });
   const [accountOpen, setAccountOpen] = useState(false);
   const [connectedCount, setConnectedCount] = useState(0);
+  const [marketOpen, setMarketOpen] = useState(Boolean(marketInitial));
   const [notify, setNotify] = useState(() => notifyControlState());
   const [push, setPush] = useState(() => {
     const supported = offlinePushSupported();
@@ -249,21 +253,31 @@ export default function BotRail({
           >
             +
           </Link>
-          <Link
-            to="/connectors"
-            className={`rail-btn${marketActive ? ' on' : ''}`}
+          <button
+            type="button"
+            className={`rail-btn${marketOpen || marketActive ? ' on' : ''}`}
             aria-label="连接应用"
+            aria-haspopup="dialog"
+            aria-expanded={marketOpen}
             title={connectedCount > 0 ? `连接应用，已连接 ${connectedCount}` : '连接应用'}
             onClick={() => {
               setAccountOpen(false);
               onClose?.();
+              setMarketOpen(true);
             }}
           >
             <GridIcon />
             {connectedCount > 0 ? (
               <span className="rail-connect-count">{connectedCount}</span>
             ) : null}
-          </Link>
+          </button>
+          <ConnectorMarket
+            open={marketOpen}
+            onClose={() => {
+              setMarketOpen(false);
+              onMarketClose?.();
+            }}
+          />
           <div className="rail-account">
             <button
               type="button"

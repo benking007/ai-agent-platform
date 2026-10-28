@@ -249,6 +249,7 @@ button { -webkit-tap-highlight-color: transparent; }
 
 .rail-icon,
 .rail-btn {
+  position: relative;
   width: 48px;
   height: 48px;
   display: grid;
@@ -260,6 +261,7 @@ button { -webkit-tap-highlight-color: transparent; }
   text-decoration: none;
   cursor: pointer;
   overflow: visible;
+  padding: 0;
 }
 
 .rail-icon.on,
@@ -3341,10 +3343,6 @@ input:focus, textarea:focus {
   }
 }
 
-a.rail-btn {
-  position: relative;
-}
-
 .rail-connect-count {
   position: absolute;
   top: 2px;
@@ -3361,37 +3359,77 @@ a.rail-btn {
   text-align: center;
 }
 
-.connector-page {
-  flex: 1;
-  width: 100%;
+.connector-portal {
+  display: contents;
+}
+
+.modal-overlay.connector-market-overlay {
+  z-index: 130;
+}
+
+.modal-overlay.connector-credential-overlay {
+  z-index: 140;
+}
+
+.modal-card.connector-market {
+  width: min(860px, calc(100vw - 32px));
+  max-height: min(86vh, 840px);
   display: flex;
   flex-direction: column;
-  gap: 18px;
-  padding: 28px 22px 40px;
-  background: var(--surface);
 }
 
-.connector-page h1 {
-  margin: 0;
-  font-size: 22px;
-  letter-spacing: -0.4px;
+.modal-card.connector-market .modal-title,
+.modal-card.connector-credential .modal-title {
+  font-size: 20px;
+  font-weight: 700;
 }
 
-.connector-lead {
-  margin: 0;
-  color: var(--muted);
-  font-size: 14px;
+.modal-card.connector-credential {
+  width: min(420px, calc(100vw - 32px));
 }
 
-.connector-page h2 {
-  margin: 0 0 10px;
-  font-size: 15px;
+.connector-search {
+  margin-top: 4px;
+}
+
+.connector-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 14px 0 4px;
+}
+
+.connector-chip {
+  border: 1px solid var(--line);
+  background: #fff;
+  color: var(--thread-ink, var(--ink));
+  border-radius: 999px;
+  padding: 6px 12px;
+  font-size: 13px;
+  line-height: 1.2;
+  cursor: pointer;
+}
+
+.connector-chip.on {
+  background: var(--thread-ink, #1c1c1e);
+  color: #fff;
+  border-color: transparent;
+}
+
+.connector-docs {
+  margin: 0 0 12px;
+  font-size: 13px;
+}
+
+.connector-docs a {
+  color: var(--thread-ink, var(--ink));
 }
 
 .connector-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
   gap: 12px;
+  margin-top: 12px;
 }
 
 .connector-card,
@@ -3444,20 +3482,11 @@ a.rail-btn {
   color: var(--ok);
 }
 
-.connector-token {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
+.connector-card-btn {
   margin-top: 12px;
-}
-
-.connector-token input {
-  width: 100%;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: #fff;
-  padding: 8px 10px;
-  font: inherit;
+  height: 36px;
+  padding: 0 16px;
+  font-size: 13px;
 }
 
 .connector-actions {

@@ -158,11 +158,23 @@ class ConnectorMarketTests(unittest.TestCase):
         self.assertEqual(slugs["docling"]["availability"], "stub")
         self.assertNotIn("endpoint_url", slugs["tushare"])
         self.assertNotIn("credential_enc", slugs["tushare"])
+        self.assertIn("doc_id=463", slugs["tushare"]["docs_url"])
+        self.assertEqual(slugs["tushare"]["auth_url"], "")
+        self.assertIn("MCP Server", slugs["tushare"]["credential_hint"])
+        self.assertEqual(slugs["dingtalk"]["auth"], "oauth")
 
     def test_official_tushare_url_and_sse_parser(self) -> None:
         self.assertEqual(
             official_mcp_url("https://api.tushare.pro/mcp/", "abc"),
-            "https://api.tushare.pro/mcp/token=abc",
+            "https://api.tushare.pro/mcp/?token=abc",
+        )
+        self.assertEqual(
+            official_mcp_url("https://api.tushare.pro/mcp/token=stale", "abc"),
+            "https://api.tushare.pro/mcp/?token=abc",
+        )
+        self.assertNotIn(
+            "/mcp/token=",
+            official_mcp_url("https://api.tushare.pro/mcp/", "abc"),
         )
         parsed = parse_mcp_body(
             "text/event-stream",
@@ -210,7 +222,10 @@ class ConnectorMarketTests(unittest.TestCase):
         self.assertEqual(list(left), [])
 
     def test_failed_connect_does_not_store_token(self) -> None:
+        seen: list[str] = []
+
         def boom(method, url, headers, body, timeout):  # noqa: ANN001
+            seen.append(url)
             raw = f"down {url}".encode()
             return 500, {"Content-Type": "text/plain"}, raw
 
@@ -221,10 +236,87 @@ class ConnectorMarketTests(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 502)
         self.assertNotIn(TOKEN_A, response.text)
-        self.assertIn("token=***", response.text)
+        self.assertNotIn("token=", response.text)
+        self.assertNotIn("missing_token", response.text)
+        self.assertIn("暂时不可用", response.text)
+        self.assertTrue(seen)
+        self.assertIn(f"?token={TOKEN_A}", seen[0])
+        self.assertNotIn("/mcp/token=", seen[0])
         with get_conn() as conn:
             rows = conn.execute("SELECT id FROM user_connection").fetchall()
         self.assertEqual(list(rows), [])
+
+    def test_missing_token_and_invalid_key_are_chinese(self) -> None:
+        def missing(method, url, headers, body, timeout):  # noqa: ANN001
+            self.assertIn(f"?token={TOKEN_A}", url)
+            self.assertNotIn("/mcp/token=", url)
+            return 401, {"Content-Type": "application/json"}, b'{"error": "missing_token"}'
+
+        set_mcp_transport(missing)
+        missing_resp = _client(41).post(
+            "/api/connectors/connections",
+            json={"slug": "tushare", "token": TOKEN_A},
+        )
+        self.assertEqual(missing_resp.status_code, 400)
+        self.assertIn("没有收到 MCP key", missing_resp.text)
+        self.assertNotIn("missing_token", missing_resp.text)
+        self.assertNotIn(TOKEN_A, missing_resp.text)
+
+        class _BadKey(_ScriptedTransport):
+            def __call__(self, method, url, headers, body, timeout):  # noqa: ANN001
+                if method != "DELETE" and body and b"tools/call" in body:
+                    result = {
+                        "jsonrpc": "2.0",
+                        "id": json.loads(body.decode())["id"],
+                        "result": {
+                            "content": [{
+                                "type": "text",
+                                "text": "tushare API 错误 [40101]: 您的token不对，请确认。",
+                            }],
+                            "isError": True,
+                        },
+                    }
+                    return 200, {"Content-Type": "application/json"}, json.dumps(result).encode()
+                return super().__call__(method, url, headers, body, timeout)
+
+        set_mcp_transport(_BadKey(_tools("income", "trade_cal")))
+        invalid = _client(42).post(
+            "/api/connectors/connections",
+            json={"slug": "tushare", "token": TOKEN_B},
+        )
+        self.assertEqual(invalid.status_code, 400, invalid.text)
+        self.assertIn("MCP key 无效", invalid.text)
+        self.assertNotIn("40101", invalid.text)
+        self.assertNotIn("missing_token", invalid.text)
+        self.assertNotIn(TOKEN_B, invalid.text)
+        with get_conn() as conn:
+            rows = conn.execute("SELECT id FROM user_connection").fetchall()
+        self.assertEqual(list(rows), [])
+
+        class _NoPermission(_ScriptedTransport):
+            def __call__(self, method, url, headers, body, timeout):  # noqa: ANN001
+                if method != "DELETE" and body and b"tools/call" in body:
+                    result = {
+                        "jsonrpc": "2.0",
+                        "id": json.loads(body.decode())["id"],
+                        "result": {
+                            "content": [{
+                                "type": "text",
+                                "text": "抱歉，您没有接口访问权限",
+                            }],
+                            "isError": True,
+                        },
+                    }
+                    return 200, {"Content-Type": "application/json"}, json.dumps(result).encode()
+                return super().__call__(method, url, headers, body, timeout)
+
+        set_mcp_transport(_NoPermission(_tools("income")))
+        allowed = _client(43).post(
+            "/api/connectors/connections",
+            json={"slug": "tushare", "token": TOKEN_A},
+        )
+        self.assertEqual(allowed.status_code, 200, allowed.text)
+        self.assertTrue(allowed.json()["connected"])
 
     def test_stub_and_bad_token_rejected(self) -> None:
         client = _client(4)
@@ -239,6 +331,8 @@ class ConnectorMarketTests(unittest.TestCase):
             json={"slug": "tushare", "token": "short"},
         )
         self.assertEqual(bad.status_code, 400)
+        self.assertIn("格式不正确", bad.text)
+        self.assertNotIn("short", bad.text)
 
     def test_findata_priority_on_mybot_and_expert_only(self) -> None:
         self.assertTrue(tushare_overlaps_builtin("daily"))
