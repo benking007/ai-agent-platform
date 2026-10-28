@@ -170,6 +170,23 @@ class ConnectorMarketTests(unittest.TestCase):
         self.assertEqual(slugs["files"]["availability"], "available")
         self.assertEqual(slugs["ledger"]["category"], "投研数据")
         self.assertEqual(slugs["fmp"]["auth"], "api_key")
+        self.assertEqual(slugs["yingmi"]["name"], "盈米基金")
+        self.assertEqual(slugs["yingmi"]["category"], "投研数据")
+        self.assertEqual(slugs["yingmi"]["auth"], "api_key")
+        self.assertEqual(slugs["yingmi"]["availability"], "available")
+        self.assertEqual(slugs["yingmi"]["transport"], "http")
+        self.assertIn("ai.yingmi.com", slugs["yingmi"]["credential_hint"])
+        self.assertIn("Qieman-MCP", slugs["yingmi"]["docs_url"])
+        self.assertNotIn("endpoint_url", slugs["yingmi"])
+        self.assertNotIn("apiKey", slugs["yingmi"]["summary"])
+        self.assertEqual(slugs["pandadata"]["name"], "PandaData")
+        self.assertEqual(slugs["pandadata"]["category"], "投研数据")
+        self.assertEqual(slugs["pandadata"]["auth"], "oauth")
+        self.assertEqual(slugs["pandadata"]["availability"], "available")
+        self.assertIn("登录授权", slugs["pandadata"]["credential_hint"])
+        self.assertIn("pandaaiquant.com/docs/data", slugs["pandadata"]["docs_url"])
+        self.assertFalse(slugs["pandadata"]["paste_url"])
+        self.assertNotIn("endpoint_url", slugs["pandadata"])
         self.assertEqual(slugs["gmail"]["auth"], "oauth")
         self.assertEqual(slugs["notion"]["transport"], "http")
         self.assertEqual(slugs["github"]["availability"], "available")
@@ -210,6 +227,10 @@ class ConnectorMarketTests(unittest.TestCase):
         self.assertEqual(
             bearer_mcp_url("https://mcp.tavily.com/mcp/?tavilyApiKey=secret"),
             "https://mcp.tavily.com/mcp/",
+        )
+        self.assertEqual(
+            bearer_mcp_url("https://stargate.yingmi.com/mcp/v2?apiKey=secret"),
+            "https://stargate.yingmi.com/mcp/v2",
         )
         parsed = parse_mcp_body(
             "text/event-stream",
@@ -376,6 +397,12 @@ class ConnectorMarketTests(unittest.TestCase):
         self.assertTrue(tushare_overlaps_builtin("rt_k"))
         self.assertFalse(tushare_overlaps_builtin("income"))
         self.assertFalse(tushare_overlaps_builtin("index_daily"))
+        self.assertTrue(tushare_overlaps_builtin("BatchGetFundNavHistory"))
+        self.assertTrue(tushare_overlaps_builtin("BatchGetFundsDetail"))
+        self.assertTrue(tushare_overlaps_builtin("get_stock_daily"))
+        self.assertFalse(tushare_overlaps_builtin("SearchFunds"))
+        self.assertFalse(tushare_overlaps_builtin("GetFundDiagnosis"))
+        self.assertFalse(tushare_overlaps_builtin("call_pandadata"))
         names = [
             "daily",
             "pro_bar",
@@ -469,6 +496,118 @@ class ConnectorMarketTests(unittest.TestCase):
             [item["function"]["name"] for item in stranger],
             ["kline_a_daily", "fund_nav"],
         )
+
+    def test_yingmi_api_key_header_and_overlap_filter(self) -> None:
+        yingmi_key = "yingmi-test-key-0123456789"
+        client = _client(51)
+        missing = client.post("/api/connectors/connections", json={"slug": "yingmi", "token": ""})
+        self.assertEqual(missing.status_code, 400)
+        self.assertIn("API key", missing.json()["detail"])
+        bad = client.post("/api/connectors/connections", json={"slug": "yingmi", "token": "short"})
+        self.assertEqual(bad.status_code, 400)
+        self.assertIn("盈米 AI 开放平台", bad.json()["detail"])
+        self.assertNotIn("short", bad.text)
+        pasted = client.post(
+            "/api/connectors/connections",
+            json={"slug": "pandadata", "token": yingmi_key},
+        )
+        self.assertEqual(pasted.status_code, 400)
+        self.assertIn("登录授权", pasted.json()["detail"])
+        transport = _ScriptedTransport(
+            _tools(
+                "BatchGetFundNavHistory",
+                "BatchGetFundsDetail",
+                "fund_nav",
+                "get_stock_daily",
+                "SearchFunds",
+                "GetFundDiagnosis",
+            )
+        )
+        set_mcp_transport(transport)
+        with self.assertLogs("app.connector_market", level="INFO") as logs:
+            created = client.post(
+                "/api/connectors/connections",
+                json={"slug": "yingmi", "token": yingmi_key},
+            )
+        self.assertEqual(created.status_code, 200, created.text)
+        self.assertEqual(created.json()["auth"], "api_key")
+        self.assertEqual(created.json()["tool_count"], 2)
+        self.assertNotIn(yingmi_key, created.text)
+        self.assertNotIn(yingmi_key, "\n".join(logs.output))
+        with get_conn() as conn:
+            row = conn.execute(
+                "SELECT endpoint_url, auth FROM connector_catalog WHERE slug = 'yingmi'"
+            ).fetchone()
+            sealed = conn.execute(
+                "SELECT credential_enc FROM user_connection WHERE user_id = 51 AND slug = 'yingmi'"
+            ).fetchone()["credential_enc"]
+        self.assertEqual(row["endpoint_url"], "https://stargate.yingmi.com/mcp/v2")
+        self.assertEqual(row["auth"], "api_key")
+        self.assertNotIn("sse", row["endpoint_url"])
+        self.assertNotIn(yingmi_key, sealed)
+        self.assertTrue(sealed.startswith("enc:"))
+        posts = [
+            (url, headers, body)
+            for method, url, headers, body in transport.calls
+            if method == "POST"
+        ]
+        self.assertTrue(posts)
+        self.assertTrue(all(url == "https://stargate.yingmi.com/mcp/v2" for url, _headers, _body in posts))
+        self.assertTrue(all(headers.get("x-api-key") == yingmi_key for _url, headers, _body in posts))
+        self.assertTrue(all("Authorization" not in headers for _url, headers, _body in posts))
+        self.assertTrue(any(b"GetCurrentTime" in (body or b"") for _url, _headers, body in posts))
+        hidden = redact_text(
+            f"https://stargate.yingmi.com/mcp/v2?apiKey={yingmi_key} x-api-key: {yingmi_key}",
+            [yingmi_key],
+        )
+        self.assertNotIn(yingmi_key, hidden)
+        self.assertIn("apiKey=***", hidden)
+        self.assertIn("x-api-key: ***", hidden)
+        merged, prompt = apply_turn_tools(
+            [],
+            context={"user_id": 51, "surface": "mybot_local"},
+            system_prompt="",
+        )
+        names = [item["function"]["name"] for item in merged]
+        self.assertEqual(names, ["mcp_yingmi__GetFundDiagnosis", "mcp_yingmi__SearchFunds"])
+        self.assertNotIn("mcp_yingmi__BatchGetFundNavHistory", names)
+        self.assertNotIn("mcp_yingmi__fund_nav", names)
+        self.assertNotIn("mcp_yingmi__get_stock_daily", names)
+        self.assertIn("内置 fin-data", merged[0]["function"]["description"])
+        self.assertIn("盈米", prompt)
+        found = asyncio.run(
+            _run_handler(
+                "mcp_yingmi__SearchFunds",
+                {"keyword": "蓝筹", "apiKey": yingmi_key},
+                ["mcp_yingmi__SearchFunds"],
+                {"user_id": 51, "surface": "mybot_local"},
+            )
+        )[0]
+        self.assertNotIn(yingmi_key, found)
+        self.assertIn(
+            "未知工具",
+            asyncio.run(
+                _run_handler(
+                    "mcp_yingmi__BatchGetFundNavHistory",
+                    {},
+                    ["mcp_yingmi__BatchGetFundNavHistory"],
+                    {"user_id": 51, "surface": "mybot_local"},
+                )
+            )[0],
+        )
+        conn_delete = client.delete("/api/connectors/connections/yingmi")
+        self.assertEqual(conn_delete.status_code, 200)
+        with get_conn() as conn:
+            conn.execute("DELETE FROM connector_catalog WHERE slug IN ('yingmi', 'pandadata')")
+        ensure_connector_schema()
+        with get_conn() as conn:
+            restored = {
+                row["slug"]: row["auth"]
+                for row in conn.execute(
+                    "SELECT slug, auth FROM connector_catalog WHERE slug IN ('yingmi', 'pandadata')"
+                ).fetchall()
+            }
+        self.assertEqual(restored, {"yingmi": "api_key", "pandadata": "oauth"})
 
     def test_sessions_stay_on_the_owning_user(self) -> None:
         transport = _ScriptedTransport(_tools("income"), call_text="ok-income")

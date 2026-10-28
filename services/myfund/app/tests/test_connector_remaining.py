@@ -46,6 +46,8 @@ from app.uploads import save_bytes  # noqa: E402
 FMP_KEY = "fmp-test-key-0123456789"
 GITHUB_TOKEN = "ghp_" + ("A" * 36)
 NOTION_ACCESS = "notion-access-token-value"
+PANDA_ACCESS = "panda-access-token-value"
+PANDA_SECRET = "panda-client-secret-value"
 DOCLING_KEY = "docling-test-key-123456"
 GMAIL_ACCESS = "ya29gmailAccessTokenValue"
 
@@ -110,6 +112,21 @@ class _Router:
         if "mcp.notion.com/register" in url:
             self.registers += 1
             return _json(201, {"client_id": "dyn-notion-client"})
+        if url.startswith("https://pandadatamcp.pandaaiquant.com/register"):
+            self.registers += 1
+            payload = json.loads((body or b"{}").decode())
+            if payload.get("token_endpoint_auth_method") != "client_secret_post":
+                return _json(400, {"error": "invalid_client_metadata"})
+            return _json(201, {"client_id": "dyn-panda-client", "client_secret": PANDA_SECRET})
+        if url.startswith("https://pandadatamcp.pandaaiquant.com/token"):
+            return _json(
+                200,
+                {
+                    "access_token": PANDA_ACCESS,
+                    "refresh_token": "panda-refresh-token-value",
+                    "expires_in": 3600,
+                },
+            )
         if "mcp.notion.com/token" in url:
             return _json(
                 200,
@@ -167,6 +184,16 @@ class _Router:
                 {"name": "search_threads", "description": "search mail", "inputSchema": {"type": "object"}},
             ]
             return self._mcp(body, 401 if self._rejected(headers) else 200, tools)
+        if "pandadatamcp.pandaaiquant.com/mcp" in url:
+            tools = [
+                {"name": "get_stock_daily", "description": "A share daily", "inputSchema": {"type": "object"}},
+                {"name": "fund_nav", "description": "fund nav", "inputSchema": {"type": "object"}},
+                {"name": "BatchGetFundNavHistory", "description": "nav history", "inputSchema": {"type": "object"}},
+                {"name": "search_methods", "description": "find a method", "inputSchema": {"type": "object"}},
+                {"name": "call_pandadata", "description": "call a method", "inputSchema": {"type": "object"}},
+            ]
+            auth = str(headers.get("Authorization") or "")
+            return self._mcp(body, 200 if PANDA_ACCESS in auth else 401, tools)
         if "mcp.notion.com/mcp" in url or "githubcopilot.com" in url:
             tools = self.mcp_tools
             if "githubcopilot.com" in url:
@@ -203,6 +230,28 @@ class _Router:
         if method == "POST" and url == "https://oauth2.googleapis.com/register":
             self.registers += 1
             return _json(201, {"client_id": "dyn-gmail-client"})
+        if "pandadatamcp.pandaaiquant.com/.well-known/oauth-protected-resource" in url:
+            return _json(
+                200,
+                {
+                    "resource": "https://pandadatamcp.pandaaiquant.com/mcp",
+                    "authorization_servers": ["https://pandadatamcp.pandaaiquant.com/"],
+                    "scopes_supported": ["pandadata:read"],
+                    "bearer_methods_supported": ["header"],
+                },
+            )
+        if "pandadatamcp.pandaaiquant.com/.well-known/oauth-authorization-server" in url:
+            return _json(
+                200,
+                {
+                    "authorization_endpoint": "https://pandadatamcp.pandaaiquant.com/authorize",
+                    "token_endpoint": "https://pandadatamcp.pandaaiquant.com/token",
+                    "registration_endpoint": "https://pandadatamcp.pandaaiquant.com/register",
+                    "scopes_supported": ["pandadata:read"],
+                    "token_endpoint_auth_methods_supported": ["client_secret_post", "client_secret_basic"],
+                    "code_challenge_methods_supported": ["S256"],
+                },
+            )
         return None
 
     def _rejected(self, headers: dict) -> bool:
@@ -522,6 +571,83 @@ class RemainingConnectorTests(unittest.TestCase):
         self.assertEqual(self.router.registers, 1)
         self.assertIn("dyn-notion-client", first.json()["auth_url"])
         self.assertIn("dyn-notion-client", second.json()["auth_url"])
+
+    def test_pandadata_oauth_filters_overlapping_tools(self) -> None:
+        client = _client(7)
+        pasted = client.post(
+            "/api/connectors/connections",
+            json={"slug": "pandadata", "token": "pandadata-key-should-not-work"},
+        )
+        self.assertEqual(pasted.status_code, 400)
+        self.assertIn("登录授权", pasted.json()["detail"])
+        started = client.post("/api/connectors/oauth/start", json={"slug": "pandadata"})
+        self.assertEqual(started.status_code, 200, started.text)
+        again = client.post("/api/connectors/oauth/start", json={"slug": "pandadata"})
+        self.assertEqual(again.status_code, 200, again.text)
+        auth_url = started.json()["auth_url"]
+        query = parse_qs(urlsplit(auth_url).query)
+        self.assertTrue(auth_url.startswith("https://pandadatamcp.pandaaiquant.com/authorize?"))
+        self.assertEqual(query["scope"], ["pandadata:read"])
+        self.assertEqual(query["code_challenge_method"], ["S256"])
+        self.assertEqual(query["client_id"], ["dyn-panda-client"])
+        self.assertEqual(query["resource"], ["https://pandadatamcp.pandaaiquant.com/mcp"])
+        self.assertNotIn(PANDA_SECRET, auth_url)
+        self.assertNotIn(PANDA_ACCESS, auth_url)
+        register_bodies = [
+            body
+            for method, url, _headers, body in self.router.calls
+            if method == "POST" and url.startswith("https://pandadatamcp.pandaaiquant.com/register")
+        ]
+        self.assertEqual(len(register_bodies), 1)
+        self.assertIn(b"client_secret_post", register_bodies[0] or b"")
+        self.assertNotIn(b'"none"', register_bodies[0] or b"")
+        with get_conn() as conn:
+            endpoint = conn.execute(
+                "SELECT endpoint_url, auth FROM connector_catalog WHERE slug = 'pandadata'"
+            ).fetchone()
+            verifier = conn.execute(
+                "SELECT pkce_verifier FROM connector_oauth_state ORDER BY rowid ASC"
+            ).fetchone()["pkce_verifier"]
+        self.assertEqual(endpoint["endpoint_url"], "https://pandadatamcp.pandaaiquant.com/mcp")
+        self.assertEqual(endpoint["auth"], "oauth")
+        digest = hashlib.sha256(verifier.encode()).digest()
+        challenge = base64.urlsafe_b64encode(digest).decode().rstrip("=")
+        self.assertEqual(query["code_challenge"], [challenge])
+        done = client.get(
+            "/api/connectors/oauth/callback",
+            params={"code": "panda-code-1", "state": query["state"][0]},
+            follow_redirects=False,
+        )
+        self.assertIn("slug=pandadata", done.headers["location"])
+        self.assertNotIn(PANDA_ACCESS, done.headers["location"])
+        self.assertNotIn(PANDA_SECRET, done.headers["location"])
+        token_body = next(
+            body
+            for _method, url, _headers, body in self.router.calls
+            if url.startswith("https://pandadatamcp.pandaaiquant.com/token")
+        )
+        self.assertIn(verifier.encode(), token_body or b"")
+        self.assertIn(PANDA_SECRET.encode(), token_body or b"")
+        self.assertNotIn(PANDA_ACCESS.encode(), token_body or b"")
+        item = next(row for row in client.get("/api/connectors/catalog").json()["items"] if row["slug"] == "pandadata")
+        self.assertEqual(item["tool_count"], 2)
+        self.assertEqual(item["auth"], "oauth")
+        found = self._run("mcp_pandadata__search_methods", {"query": "fund"})
+        self.assertIn("仓库说明", found)
+        self.assertIn("未知工具", self._run("mcp_pandadata__get_stock_daily", {"symbol": "000001.SZ"}))
+        self.assertIn("未知工具", self._run("mcp_pandadata__fund_nav", {"code": "000001"}))
+        self.assertIn("未知工具", self._run("mcp_pandadata__BatchGetFundNavHistory", {}))
+        mcp_calls = [
+            (url, headers)
+            for method, url, headers, body in self.router.calls
+            if method == "POST" and body and b"tools/call" in body and "pandadatamcp" in url
+        ]
+        self.assertTrue(mcp_calls)
+        self.assertTrue(all(url == "https://pandadatamcp.pandaaiquant.com/mcp" for url, _headers in mcp_calls))
+        self.assertTrue(all(headers.get("Authorization") == f"Bearer {PANDA_ACCESS}" for _url, headers in mcp_calls))
+        self.assertTrue(all(PANDA_SECRET not in url for url, _headers in mcp_calls))
+        client.delete("/api/connectors/connections/pandadata")
+        self.assertIn("未知工具", self._run("mcp_pandadata__search_methods", {}))
 
     def test_github_readonly_pat(self) -> None:
         client = _client(7)

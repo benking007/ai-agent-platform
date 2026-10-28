@@ -13,8 +13,8 @@ from typing import Iterable, Sequence
 
 logger = logging.getLogger(__name__)
 
-# 第一批。不要把 Tushare / FMP / 可选层（files、ledger、钉钉办公、
-# gsheets、dingtable）放进来。
+# 第一批。不要把 Tushare / FMP / 盈米 / PandaData / 可选层（files、ledger、
+# 钉钉办公、gsheets、dingtable）放进来。投研数据与内置行情重叠，不进 @ 芯片。
 PREFERRED_CONNECTORS: dict[str, str] = {
     "docling": "Docling",
     "tavily": "Tavily",

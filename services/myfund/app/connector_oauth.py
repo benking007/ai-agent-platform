@@ -1,10 +1,11 @@
 # -*- coding: utf-8 -*-
 """连接器 OAuth：MCP 授权服务器发现、动态客户端注册、PKCE。
 
-Google、钉钉和 Notion 都走远程 HTTP MCP。客户端向资源的
+Google、钉钉、Notion 和 PandaData 都走远程 HTTP MCP。客户端向资源的
 ``/.well-known/oauth-protected-resource`` 发现授权服务器，再按
 RFC 8414 读元数据。对方公布 ``registration_endpoint`` 时做动态注册，
 不读取平台的 ``DINGTALK_OAUTH_*`` 或 ``GOOGLE_CONNECTOR_*``。
+PandaData 只做动态注册，不配置平台 client secret。
 
 一次勾选多个 Google 应用时，仍按资源逐个授权：Gmail、Drive、Sheets
 各是独立的受保护资源，令牌不能跨资源复用。没有
@@ -37,7 +38,8 @@ GOOGLE_SLUGS = frozenset({"google", "gsheets", "gmail"})
 # 安装弹窗和串联授权都用这个顺序，避免客户端打乱后第一次跳到不同资源。
 GOOGLE_INSTALL_ORDER = ("gmail", "google", "gsheets")
 NOTION_SLUGS = frozenset({"notion"})
-OAUTH_SLUGS = DINGTALK_SLUGS | GOOGLE_SLUGS | NOTION_SLUGS
+PANDADATA_SLUGS = frozenset({"pandadata"})
+OAUTH_SLUGS = DINGTALK_SLUGS | GOOGLE_SLUGS | NOTION_SLUGS | PANDADATA_SLUGS
 MCP_OAUTH_SLUGS = OAUTH_SLUGS
 STATE_TTL_SEC = 600
 _CODE_RE_MAX = 1024
@@ -52,6 +54,7 @@ GMAIL_MCP = "https://gmailmcp.googleapis.com/mcp/v1"
 DINGTALK_MCP = "https://mcp-gw.dingtalk.com/oauth/server/calendar"
 DINGDOC_MCP = "https://mcp-gw.dingtalk.com/oauth/server/doc"
 DINGTABLE_MCP = "https://mcp-gw.dingtalk.com/oauth/server/aitable"
+PANDADATA_MCP = "https://pandadatamcp.pandaaiquant.com/mcp"
 
 DING_MCP_HOSTS = frozenset({"mcp-gw.dingtalk.com"})
 _OAUTH_HOSTS = frozenset(
@@ -65,6 +68,7 @@ _OAUTH_HOSTS = frozenset(
         "drivemcp.googleapis.com",
         "sheetsmcp.googleapis.com",
         "calendarmcp.googleapis.com",
+        "pandadatamcp.pandaaiquant.com",
     }
 )
 _RESOURCE_META_RE = re.compile(r'resource_metadata="([^"]+)"')
@@ -92,6 +96,7 @@ class _Meta:
     register: str
     resource: str
     scope: str
+    token_auth_methods: tuple[str, ...] = ()
 
 
 _PROFILES: dict[str, _Profile] = {
@@ -128,6 +133,10 @@ _PROFILES: dict[str, _Profile] = {
     "dingtalk": _Profile(resource=DINGTALK_MCP, scopes=("user",)),
     "dingdoc": _Profile(resource=DINGDOC_MCP, scopes=("user",)),
     "dingtable": _Profile(resource=DINGTABLE_MCP, scopes=("user",)),
+    "pandadata": _Profile(
+        resource=PANDADATA_MCP,
+        scopes=("pandadata:read",),
+    ),
 }
 
 
@@ -661,12 +670,19 @@ def _resolve_meta(slug: str, profile: _Profile) -> _Meta:
     if not isinstance(supported, list):
         supported = as_meta.get("scopes_supported")
     scopes = tuple(str(item) for item in supported) if isinstance(supported, list) else ()
+    raw_methods = as_meta.get("token_endpoint_auth_methods_supported")
+    methods = (
+        tuple(str(item) for item in raw_methods if str(item).strip())
+        if isinstance(raw_methods, list)
+        else ()
+    )
     return _Meta(
         authorize=authorize,
         token=token,
         register=register,
         resource=resource,
         scope=_choose_scope(profile, scopes),
+        token_auth_methods=methods,
     )
 
 
@@ -734,7 +750,9 @@ def _oauth_client(slug: str, redirect: str, meta: _Meta) -> tuple[str, str]:
     client_secret = ""
     status = 0
     data: dict | None = None
-    for auth_method in ("none", "client_secret_post"):
+    known_methods = ("none", "client_secret_post")
+    advertised = [item for item in meta.token_auth_methods if item in known_methods]
+    for auth_method in advertised or known_methods:
         status, data, _text = http_request(
             "POST",
             meta.register,
@@ -847,6 +865,8 @@ def _product_name(slug: str) -> str:
         return "钉钉"
     if slug in NOTION_SLUGS:
         return "Notion "
+    if slug in PANDADATA_SLUGS:
+        return "PandaData "
     return ""
 
 
