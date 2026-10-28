@@ -1,12 +1,14 @@
 # -*- coding: utf-8 -*-
-"""mybot L1 本地执行面：所有非专家去向都走 LLM + 白名单工具。
+"""mybot L1 本地执行面：对话回合走 LLM + 白名单工具。
 
-不打 ``ensure_points_for_run``，不创建 ExpertCall。身份只认调用方传入的 user_id。
-分流（关键词或 Jev）只决定 expert vs Bot；Bot 侧不再拼罐装行情 / 持仓 /
-自选 / 日线 / 估值 / 身份卡片。
+不在这里打 ``ensure_points_for_run``，也不因关键词自动创建 ExpertCall。
+深度任务由模型调用 ``dispatch_to_expert``，内部再走既有简报、ExpertCall、
+投递 pill 和点数门控。身份只认调用方传入的 user_id。
+Bot 侧不再拼罐装行情 / 持仓 / 自选 / 日线 / 估值 / 身份卡片。
 """
 from __future__ import annotations
 
+import json
 import logging
 import re
 from typing import Any
@@ -16,6 +18,19 @@ from .mybot_route import Market, RouteDecision
 logger = logging.getLogger(__name__)
 
 _ANSWER_SOFT_LIMIT = 8000
+# 与 mybot 运行记录的答案上限对齐，避免专家研报被本地短答截断。
+_EXPERT_ANSWER_LIMIT = 200_000
+_DISPATCH_TASK_LIMIT = 8_000
+_DISPATCH_SYMBOL_LIMIT = 12
+_EXPERT_TURN_SYSTEM = (
+    "你是用户在 mybot 里创建的一个 bot，只服务当前这条对话。"
+    "解释和盯盘，不替用户下单，不承诺收益。"
+    "如果用户明确要盯盘、到价、跌破、涨过、高于或低于某个价格，"
+    "必须调用 create_bot_price_alert，不要调用 create_bot_schedule，"
+    "也不要只回确认话术、研报卡或提示词提案。"
+    "如果用户明确要定时提醒、周期任务或只提醒一次，调用 create_bot_schedule，"
+    "不要只口头答应。到点唤醒默认留在这个 bot 本地，创建时不要指定专家。"
+)
 _NAME_STOP = frozenset(
     {
         "现在",
@@ -80,6 +95,7 @@ _LIGHT_TOOLS = (
     "create_bot_price_alert",
     "suggest_price_alert_migration",
     "migrate_prompt_price_watch",
+    "dispatch_to_expert",
 )
 # 查数至少 1 轮工具 + 1 轮短答；再留收尾 / 换参余量。
 _LIGHT_MAX_ITER = 6
@@ -126,6 +142,7 @@ async def execute_local_turn(
         on_event=on_event,
         image_paths=image_paths,
         schedule_wake=schedule_wake,
+        run_id=run_id,
     )
 
 
@@ -199,8 +216,13 @@ async def _execute_light_chat(
     on_event: Any | None = None,
     image_paths: list[str] | None = None,
     schedule_wake: bool = False,
+    run_id: int | None = None,
 ) -> str:
-    """Bot 本地：短答 invest 循环 + 工具白名单。失败留在 Bot，露出真实错误。"""
+    """Bot 本地：短答 invest 循环 + 工具白名单。失败留在 Bot，露出真实错误。
+
+    模型若调用 ``dispatch_to_expert`` 且专家回包可用，本轮答案用专家正文，
+    这样任务卡仍走现有研报卡，而不是模型的一两句确认。
+    """
     title = (bot_name or "").strip() or "Bot"
     extra = (persona or "").strip()
     system_extra = (
@@ -218,8 +240,7 @@ async def _execute_light_chat(
         "相对延迟的一次性提醒：用 agim_now 的 Asia/Shanghai 时间换算后，"
         "把绝对钟点写进 text，或传五段 cron（分 时 日 月 *）且 plan=once；"
         "不要把「N分钟后」写成每 N 分钟重复，也不要只把原话塞进 text。"
-        "不要只口头答应。到点唤醒默认由这个 bot 本地短答，不会自动进专家。"
-        "做不到就据实说明原因，不要声称已经交给专家。"
+        "不要只口头答应。做不到就据实说明原因。"
     )
     if schedule_wake:
         system_extra += (
@@ -227,7 +248,6 @@ async def _execute_light_chat(
             "默认按任务原文做提醒或短答：喝水、休息、站起来这类提醒就直接提醒，"
             "不要写成研报，也不要因为人设改去分析行情。"
             "需要现价、日线、持仓时可以调用工具，但仍然短答。"
-            "本拍不会自动打开专家，下一句用户消息也不会自动派给专家。"
         )
     if extra:
         system_extra = f"{system_extra}\n人设：{extra}"
@@ -274,6 +294,14 @@ async def _execute_light_chat(
         "_mybot_model": route.key,
     }
     cleaned_symbols = [item for item in (symbols or []) if str(item).strip()]
+    if run_id is not None:
+        try:
+            context["run_id"] = int(run_id)
+        except (TypeError, ValueError):
+            pass
+    cleaned_images = [str(item).strip() for item in (image_paths or []) if str(item).strip()]
+    if cleaned_images:
+        context["_image_paths"] = cleaned_images
     try:
         from .agent_runtime import run_agent
 
@@ -294,6 +322,9 @@ async def _execute_light_chat(
     except Exception:
         logger.warning("mybot local light chat failed", exc_info=True)
         raise
+    expert_answer = str(context.get("_mybot_expert_answer") or "").strip()
+    if expert_answer:
+        return expert_answer[:_EXPERT_ANSWER_LIMIT]
     answer = str(getattr(result, "answer", "") or "").strip()
     if answer:
         return _clip(answer)
@@ -308,6 +339,299 @@ def _clip(text: str) -> str:
     if len(text) <= _ANSWER_SOFT_LIMIT:
         return text
     return text[: _ANSWER_SOFT_LIMIT - 12] + "\n…(已截断)"
+
+
+def expert_dispatch_receipt(payload: dict[str, Any]) -> str:
+    """给模型的短回执。成功与失败都带 ok / dispatched，避免把失败说成已派发。"""
+
+    body = {"ok": False, "dispatched": False}
+    body.update(payload)
+    body["ok"] = bool(body.get("ok"))
+    body["dispatched"] = bool(body.get("dispatched"))
+    return json.dumps(body, ensure_ascii=False, separators=(",", ":"))
+
+
+def _split_dispatch_symbols(raw: Any) -> list[str]:
+    if isinstance(raw, list):
+        parts = [str(item).strip() for item in raw]
+    else:
+        parts = re.split(r"[,，\s]+", str(raw or ""))
+    out: list[str] = []
+    seen: set[str] = set()
+    for part in parts:
+        code = part.strip()
+        if not code or code in seen:
+            continue
+        seen.add(code)
+        out.append(code)
+        if len(out) >= _DISPATCH_SYMBOL_LIMIT:
+            break
+    return out
+
+
+def _expert_visible_answer(envelope: dict[str, Any]) -> str:
+    from .answer_cards import reader_markdown_from_cards
+
+    payload = (envelope or {}).get("answer") or {}
+    if not isinstance(payload, dict):
+        return ""
+    lead = str(payload.get("text") or "")
+    return reader_markdown_from_cards(payload.get("cards"), lead)
+
+
+def _owned_turn_text(user_id: int, bot_id: int, run_id: int) -> tuple[str, str, str] | None:
+    """返回 (persona, bot_name, user_text)。对话不属于这对 user/bot 时返回 None。"""
+
+    from .db import get_conn
+    from .uploads import visible_user_text
+
+    with get_conn() as conn:
+        bot = conn.execute(
+            "SELECT name, persona FROM mybot WHERE id = ? AND user_id = ?",
+            (int(bot_id), int(user_id)),
+        ).fetchone()
+        run = conn.execute(
+            "SELECT user_message FROM mybot_run WHERE id = ? AND user_id = ? AND bot_id = ?",
+            (int(run_id), int(user_id), int(bot_id)),
+        ).fetchone()
+    if run is None:
+        return None
+    persona = ""
+    bot_name = ""
+    if bot is not None:
+        persona = str(bot["persona"] or "").strip()
+        bot_name = str(bot["name"] or "").strip()
+    raw = str(run["user_message"] or "")
+    user_text = (visible_user_text(raw) or raw).strip()
+    return persona, bot_name, user_text
+
+
+def _failure_from_envelope(envelope: dict[str, Any]) -> str:
+    error = envelope.get("error") or {}
+    if not isinstance(error, dict):
+        error = {"detail": str(error or "")}
+    status = str(envelope.get("status") or "").strip()
+    code = str(error.get("code") or status or "expert_failed").strip()
+    detail = str(error.get("detail") or "").strip() or "派发没有成功"
+    payload: dict[str, Any] = {
+        "ok": False,
+        "dispatched": False,
+        "status": status or code,
+        "code": code,
+        "detail": detail,
+        "call_id": str(envelope.get("call_id") or ""),
+    }
+    for key in ("estimated_points", "balance", "available"):
+        if key in error:
+            payload[key] = error[key]
+    return expert_dispatch_receipt(payload)
+
+
+async def dispatch_local_to_expert(
+    *,
+    user_id: int,
+    bot_id: int,
+    run_id: int,
+    task: str,
+    symbols: Any = None,
+    image_paths: list[str] | None = None,
+    context: dict[str, Any] | None = None,
+) -> str:
+    """本地工具入口：简报 → 进度 → ExpertCall（含投递与点数）→ 解读。
+
+    不新开专家运行时。成功时把专家正文放到 ``context['_mybot_expert_answer']``，
+    供本轮答案展示任务卡；回给模型的仍是短回执。
+    """
+
+    work = (task or "").strip()
+    if not work:
+        return expert_dispatch_receipt(
+            {"code": "invalid_request", "detail": "请提供任务说明"}
+        )
+    work = work[:_DISPATCH_TASK_LIMIT]
+    try:
+        owned = _owned_turn_text(user_id, bot_id, run_id)
+    except Exception:  # noqa: BLE001 - 读对话失败不得假装已派发
+        logger.warning("mybot dispatch turn lookup failed", exc_info=True)
+        return expert_dispatch_receipt(
+            {"code": "expert_internal", "detail": "读不到当前对话，没有派发"}
+        )
+    if owned is None:
+        return expert_dispatch_receipt(
+            {"code": "invalid_request", "detail": "当前对话不存在，没有派发"}
+        )
+    persona, bot_name, user_text = owned
+    if not user_text:
+        user_text = work
+    symbol_list = _split_dispatch_symbols(symbols)
+
+    from .invest_session import (
+        finish_dispatch_invest_session,
+        release_unlinked_invest_session,
+        resolve_dispatch_invest_session,
+    )
+    from .mybot_dispatch import (
+        brief_request_meta,
+        compose_dispatch_brief,
+        expert_dispatch_system_extra,
+        fallback_dispatch_brief,
+    )
+    from .mybot_progress import PHASE_COMPLETE, PHASE_DISPATCH, emit_progress_ack
+
+    try:
+        brief = await compose_dispatch_brief(
+            user_text=user_text,
+            exec_text=work,
+            persona=persona,
+            bot_name=bot_name,
+            bot_id=int(bot_id),
+            user_id=int(user_id),
+            run_id=int(run_id),
+            symbols=symbol_list or None,
+        )
+    except Exception:  # noqa: BLE001 - 简报失败仍用模板，不阻断派发
+        logger.exception("mybot tool dispatch brief crashed run_id=%s", run_id)
+        brief = fallback_dispatch_brief(
+            user_text=user_text,
+            exec_text=work,
+            persona=persona,
+            bot_name=bot_name,
+            symbols=symbol_list or None,
+        )
+    if not symbol_list:
+        symbol_list = [str(item).strip() for item in brief.symbols if str(item).strip()]
+
+    idempotency_key = f"mybot:{int(bot_id)}:{int(run_id)}"
+    expert_system = expert_dispatch_system_extra(_EXPERT_TURN_SYSTEM, brief)
+    await emit_progress_ack(
+        run_id=int(run_id),
+        phase=PHASE_DISPATCH,
+        user_text=user_text,
+        exec_text=work,
+        persona=persona,
+        bot_name=bot_name,
+        bot_id=int(bot_id),
+        user_id=int(user_id),
+        system_extra=expert_system,
+    )
+    invest_session_id, minted_session_id = resolve_dispatch_invest_session(
+        user_id=int(user_id),
+        bot_id=int(bot_id),
+        run_id=int(run_id),
+        title=user_text,
+        symbols=symbol_list or None,
+        idempotency_key=idempotency_key,
+    )
+    images = [str(item).strip() for item in (image_paths or []) if str(item).strip()]
+    from .expert import ExpertCallError, create_expert_call
+
+    try:
+        result = await create_expert_call(
+            user_id=int(user_id),
+            bot_id=int(bot_id),
+            idempotency_key=idempotency_key,
+            input_kind="text",
+            input_text=str(brief.text or work),
+            session_id=invest_session_id,
+            message_id=int(run_id),
+            persona=persona or None,
+            symbols=symbol_list or None,
+            system_extra=expert_system,
+            request_meta=brief_request_meta(brief),
+            image_paths=images or None,
+        )
+    except ExpertCallError as exc:
+        finish_dispatch_invest_session(
+            user_id=int(user_id),
+            session_id=minted_session_id,
+            user_text=user_text,
+            ok=False,
+        )
+        logger.info(
+            "mybot tool dispatch rejected run_id=%s code=%s",
+            run_id,
+            exc.code,
+        )
+        return expert_dispatch_receipt(
+            {
+                "code": exc.code,
+                "detail": exc.detail,
+                "status": exc.code,
+            }
+        )
+    except Exception as exc:  # noqa: BLE001 - 工具层不得把异常说成已派发
+        finish_dispatch_invest_session(
+            user_id=int(user_id),
+            session_id=minted_session_id,
+            user_text=user_text,
+            ok=False,
+        )
+        logger.exception("mybot tool dispatch failed run_id=%s", run_id)
+        return expert_dispatch_receipt(
+            {
+                "code": "expert_internal",
+                "detail": str(exc) or "派发失败",
+                "status": "failed",
+            }
+        )
+
+    envelope = result.envelope or {}
+    release_unlinked_invest_session(
+        user_id=int(user_id),
+        minted=minted_session_id,
+        kept=str(envelope.get("session_id") or ""),
+    )
+    status = str(envelope.get("status") or "")
+    visible = _expert_visible_answer(envelope)
+    if status not in {"succeeded", "partial"}:
+        finish_dispatch_invest_session(
+            user_id=int(user_id),
+            session_id=str(envelope.get("session_id") or invest_session_id),
+            user_text=user_text,
+            ok=False,
+        )
+        return _failure_from_envelope(envelope)
+
+    await emit_progress_ack(
+        run_id=int(run_id),
+        phase=PHASE_COMPLETE,
+        user_text=user_text,
+        exec_text=work,
+        persona=persona,
+        bot_name=bot_name,
+        bot_id=int(bot_id),
+        user_id=int(user_id),
+        agent_answer=visible,
+        system_extra=expert_system,
+    )
+    finish_dispatch_invest_session(
+        user_id=int(user_id),
+        session_id=str(envelope.get("session_id") or invest_session_id),
+        user_text=user_text,
+        answer=visible,
+        ok=True,
+    )
+    if isinstance(context, dict) and visible:
+        context["_mybot_expert_answer"] = visible
+    call_id = str(envelope.get("call_id") or "")
+    logger.info(
+        "mybot tool dispatch ok run_id=%s call_id=%s status=%s",
+        run_id,
+        call_id,
+        status,
+    )
+    return expert_dispatch_receipt(
+        {
+            "ok": True,
+            "dispatched": True,
+            "status": status,
+            "call_id": call_id,
+            "message": (
+                "已派发给麦复AI专家。投递记录和完成后的解读会写在当前对话。"
+                "请只用一两句确认，不要复述报告，也不要把 call_id 念给用户。"
+            ),
+        }
+    )
 
 
 def _resolve_history_pack(

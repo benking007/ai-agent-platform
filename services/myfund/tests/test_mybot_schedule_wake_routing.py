@@ -80,7 +80,8 @@ class ScheduleWakeStaysLocalTests(unittest.IsolatedAsyncioTestCase):
         light.assert_awaited()
         extra = light.await_args.kwargs["system_extra"]
         self.assertIn("不要写成研报", extra)
-        self.assertIn("不会自动打开专家", extra)
+        self.assertNotIn("不会自动打开专家", extra)
+        self.assertNotIn("交给专家", extra)
         self.assertNotIn("才走原来的分流", extra)
         # 任务说明仍交给模型，只是不进对话气泡。
         self.assertIn(text, str(light.await_args.args[1]))
@@ -135,7 +136,10 @@ class ScheduleWakeStaysLocalTests(unittest.IsolatedAsyncioTestCase):
             await execute_mybot_run(run_id)
         expert.assert_not_called()
         brief.assert_not_called()
-        self.assertIn("不会自动打开专家", light.await_args.kwargs["system_extra"])
+        extra = light.await_args.kwargs["system_extra"]
+        self.assertNotIn("不会自动打开专家", extra)
+        self.assertNotIn("自动派给专家", extra)
+        self.assertNotIn("交给专家", extra)
 
     async def test_chat_reminder_keyword_stays_local_when_llm_says_no(self) -> None:
         """关键词仍把「提醒」标成专家候选；降级后不调路由 LLM，直接留在本地。"""
