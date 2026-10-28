@@ -4,11 +4,13 @@
 from __future__ import annotations
 
 import base64
+import io
 import json
 import os
 import tempfile
 import time
 import unittest
+import urllib.error
 from unittest.mock import patch
 
 _db = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
@@ -44,11 +46,29 @@ class AuthEmailApiTests(unittest.TestCase):
 
     def setUp(self):
         # 每个用例清空内存验证码表，避免跨用例残留。
-        self._previous_resend_key = auth.config.RESEND_API_KEY
+        # 默认只配 Resend，并清掉 Cloudflare，保证既有用例不依赖进程环境。
+        self._mail_cfg = {
+            "RESEND_API_KEY": auth.config.RESEND_API_KEY,
+            "RESEND_FROM": auth.config.RESEND_FROM,
+            "RESEND_API_URL": auth.config.RESEND_API_URL,
+            "CF_EMAIL_API_TOKEN": auth.config.CF_EMAIL_API_TOKEN,
+            "CF_ACCOUNT_ID": auth.config.CF_ACCOUNT_ID,
+            "CF_EMAIL_FROM": auth.config.CF_EMAIL_FROM,
+            "MAIL_PROVIDER": auth.config.MAIL_PROVIDER,
+        }
         auth.config.RESEND_API_KEY = "re_test_only"
-        self.addCleanup(
-            setattr, auth.config, "RESEND_API_KEY", self._previous_resend_key
-        )
+        auth.config.RESEND_FROM = "no-replay@myfund.work"
+        auth.config.RESEND_API_URL = "https://api.resend.com/emails"
+        auth.config.CF_EMAIL_API_TOKEN = None
+        auth.config.CF_ACCOUNT_ID = None
+        auth.config.CF_EMAIL_FROM = "welcome@no-replay.myfund.dev"
+        auth.config.MAIL_PROVIDER = ""
+
+        def _restore_mail_cfg():
+            for key, value in self._mail_cfg.items():
+                setattr(auth.config, key, value)
+
+        self.addCleanup(_restore_mail_cfg)
         auth._captcha_store.clear()
         auth._email_code_store.clear()
         auth._register_pending_store.clear()
@@ -118,7 +138,12 @@ class AuthEmailApiTests(unittest.TestCase):
         email = "missing-mail-config@example.com"
         existing_email = "existing-mail-config@example.com"
         self._register_verified(existing_email)
-        with patch.object(auth.config, "RESEND_API_KEY", None):
+        with (
+            patch.object(auth.config, "RESEND_API_KEY", None),
+            patch.object(auth.config, "CF_EMAIL_API_TOKEN", None),
+            patch.object(auth.config, "CF_ACCOUNT_ID", None),
+            patch.object(auth.config, "MAIL_PROVIDER", ""),
+        ):
             cid, ccode = self._captcha()
             resp = self.client.post(
                 "/api/auth/register",
@@ -136,7 +161,12 @@ class AuthEmailApiTests(unittest.TestCase):
         self.assertNotIn(email, auth._email_code_store)
         self.assertNotIn(email, auth._email_last_sent)
 
-        with patch.object(auth.config, "RESEND_API_KEY", None):
+        with (
+            patch.object(auth.config, "RESEND_API_KEY", None),
+            patch.object(auth.config, "CF_EMAIL_API_TOKEN", None),
+            patch.object(auth.config, "CF_ACCOUNT_ID", None),
+            patch.object(auth.config, "MAIL_PROVIDER", ""),
+        ):
             cid, ccode = self._captcha()
             existing_resp = self.client.post(
                 "/api/auth/register",
@@ -149,6 +179,179 @@ class AuthEmailApiTests(unittest.TestCase):
                 },
             )
         self.assertEqual(existing_resp.status_code, 503, existing_resp.text)
+
+    def _configure_cloudflare_only(self):
+        auth.config.RESEND_API_KEY = None
+        auth.config.CF_EMAIL_API_TOKEN = "cf_test_token"
+        auth.config.CF_ACCOUNT_ID = "acct_test_123"
+        auth.config.CF_EMAIL_FROM = "welcome@no-replay.myfund.dev"
+        auth.config.MAIL_PROVIDER = ""
+
+    def _configure_both_providers(self):
+        auth.config.RESEND_API_KEY = "re_test_only"
+        auth.config.RESEND_FROM = "no-replay@myfund.work"
+        auth.config.CF_EMAIL_API_TOKEN = "cf_test_token"
+        auth.config.CF_ACCOUNT_ID = "acct_test_123"
+        auth.config.CF_EMAIL_FROM = "welcome@no-replay.myfund.dev"
+        auth.config.MAIL_PROVIDER = "cloudflare"
+
+    def test_register_sends_when_only_cloudflare_configured(self):
+        email = "cf-only@example.com"
+        self._configure_cloudflare_only()
+        captured = []
+
+        def fake_urlopen(req, timeout=10):
+            captured.append(req)
+            body = json.dumps(
+                {"success": True, "errors": [], "result": {"delivered": [email]}}
+            ).encode("utf-8")
+            return _FakeMailResp(200, body)
+
+        with patch("app.auth.urllib.request.urlopen", fake_urlopen):
+            cid, ccode = self._captcha()
+            resp = self.client.post(
+                "/api/auth/register",
+                json={
+                    "email": email,
+                    "password": "secret123",
+                    "password_confirm": "secret123",
+                    "captcha_id": cid,
+                    "captcha_text": ccode,
+                },
+            )
+        self.assertEqual(resp.status_code, 200, resp.text)
+        self.assertEqual(resp.json().get("sent"), True)
+        self.assertIn(email, auth._email_code_store)
+        self.assertEqual(len(captured), 1)
+        req = captured[0]
+        self.assertIn(
+            "/accounts/acct_test_123/email/sending/send",
+            req.full_url,
+        )
+        self.assertNotIn("resend.com", req.full_url)
+        self.assertEqual(req.get_header("Authorization"), "Bearer cf_test_token")
+        payload = json.loads(req.data.decode("utf-8"))
+        self.assertEqual(payload["from"], "welcome@no-replay.myfund.dev")
+        self.assertEqual(payload["to"], email)
+        self.assertIn("验证码", payload["text"])
+        self.assertNotIn("cf_test_token", payload["text"])
+
+    def test_explicit_resend_without_key_stays_unconfigured_when_cf_present(self):
+        email = "resend-explicit-unconfigured@example.com"
+        auth.config.MAIL_PROVIDER = "resend"
+        auth.config.RESEND_API_KEY = None
+        auth.config.CF_EMAIL_API_TOKEN = "cf_test_token"
+        auth.config.CF_ACCOUNT_ID = "acct_test_123"
+        cid, ccode = self._captcha()
+        resp = self.client.post(
+            "/api/auth/register",
+            json={
+                "email": email,
+                "password": "secret123",
+                "password_confirm": "secret123",
+                "captcha_id": cid,
+                "captcha_text": ccode,
+            },
+        )
+        self.assertEqual(resp.status_code, 503, resp.text)
+        self.assertNotIn(email, auth._email_code_store)
+
+    def test_cloudflare_failure_falls_back_to_resend(self):
+        failures = {
+            "http": urllib.error.HTTPError(
+                "https://api.cloudflare.com/client/v4/accounts/acct_test_123/email/sending/send",
+                503,
+                "unavailable",
+                hdrs=None,
+                fp=io.BytesIO(
+                    b'{"success":false,"errors":[{"code":10100,"message":"email.sending.error.authentication.upstream"}]}'
+                ),
+            ),
+            "success_false": None,
+            "network": urllib.error.URLError("timed out"),
+        }
+        for name in ("http", "success_false", "network"):
+            with self.subTest(name=name):
+                self._configure_both_providers()
+                seen = []
+
+                def fake_urlopen(req, timeout=10, failure_name=name):
+                    seen.append(req.full_url)
+                    if "cloudflare.com" in req.full_url:
+                        if failure_name == "success_false":
+                            return _FakeMailResp(
+                                200,
+                                b'{"success":false,"errors":[{"code":10001,"message":"email.sending.error.invalid_request_schema"}]}',
+                            )
+                        raise failures[failure_name]
+                    return _FakeMailResp(200, b'{"id":"email_123"}')
+
+                with patch("app.auth.urllib.request.urlopen", fake_urlopen):
+                    with self.assertLogs("myfund.auth", level="INFO") as logs:
+                        ok = auth._send_email(
+                            "fallback@example.com", "subj", "hello code"
+                        )
+                self.assertTrue(ok)
+                self.assertEqual(len(seen), 2)
+                self.assertIn("cloudflare.com", seen[0])
+                self.assertIn("api.resend.com", seen[1])
+                joined = "\n".join(logs.output)
+                self.assertIn("Cloudflare", joined)
+                self.assertIn("Resend", joined)
+                self.assertNotIn("cf_test_token", joined)
+                self.assertNotIn("re_test_only", joined)
+
+    def test_cloudflare_failure_without_resend_returns_false(self):
+        self._configure_cloudflare_only()
+
+        def fake_urlopen(req, timeout=10):
+            raise urllib.error.URLError("timed out cf_test_token")
+
+        with patch("app.auth.urllib.request.urlopen", fake_urlopen):
+            with self.assertLogs("myfund.auth", level="WARNING") as logs:
+                ok = auth._send_email("cf-down@example.com", "subj", "hello")
+        self.assertFalse(ok)
+        joined = "\n".join(logs.output)
+        self.assertIn("无法回退", joined)
+        self.assertNotIn("cf_test_token", joined)
+
+    def test_explicit_resend_provider_does_not_call_cloudflare(self):
+        auth.config.MAIL_PROVIDER = "resend"
+        auth.config.CF_EMAIL_API_TOKEN = "cf_test_token"
+        auth.config.CF_ACCOUNT_ID = "acct_test_123"
+        auth.config.RESEND_API_KEY = "re_test_only"
+        seen = []
+
+        def fake_urlopen(req, timeout=10):
+            seen.append(req)
+            return _FakeMailResp(200, b'{"id":"email_123"}')
+
+        with patch("app.auth.urllib.request.urlopen", fake_urlopen):
+            ok = auth._send_email("resend-only@example.com", "subj", "hello")
+        self.assertTrue(ok)
+        self.assertEqual(len(seen), 1)
+        self.assertIn("api.resend.com", seen[0].full_url)
+        self.assertNotIn("cloudflare.com", seen[0].full_url)
+        payload = json.loads(seen[0].data.decode("utf-8"))
+        self.assertEqual(payload["from"], "no-replay@myfund.work")
+        self.assertEqual(payload["to"], "resend-only@example.com")
+        self.assertEqual(seen[0].get_header("Authorization"), "Bearer re_test_only")
+
+    def test_incomplete_cloudflare_falls_back_to_resend(self):
+        auth.config.MAIL_PROVIDER = "cloudflare"
+        auth.config.CF_EMAIL_API_TOKEN = "cf_test_token"
+        auth.config.CF_ACCOUNT_ID = None
+        auth.config.RESEND_API_KEY = "re_test_only"
+        seen = []
+
+        def fake_urlopen(req, timeout=10):
+            seen.append(req.full_url)
+            return _FakeMailResp(200, b'{"id":"email_123"}')
+
+        with patch("app.auth.urllib.request.urlopen", fake_urlopen):
+            ok = auth._send_email("partial-cf@example.com", "subj", "hello")
+        self.assertTrue(ok)
+        self.assertEqual(seen, ["https://api.resend.com/emails"])
 
     def test_register_cleans_up_when_resend_delivery_fails(self):
         email = "mail-delivery-failed@example.com"
@@ -810,6 +1013,21 @@ class AuthEmailApiTests(unittest.TestCase):
             self._wrong_login("loop-new@example.com", client=loopback).status_code, 401
         )
         auth._login_failures.clear()
+
+
+class _FakeMailResp:
+    def __init__(self, status, body):
+        self.status = status
+        self._body = body
+
+    def read(self):
+        return self._body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        return False
 
 
 if __name__ == "__main__":
