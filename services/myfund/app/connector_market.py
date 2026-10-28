@@ -116,6 +116,9 @@ CATALOG_SEED: tuple[dict[str, Any], ...] = (
         "endpoint_url": TUSHARE_ENDPOINT,
         "availability": "available",
         "sort_order": 10,
+        "docs_url": "https://tushare.pro/document/1?doc_id=463",
+        "auth_url": "",
+        "credential_hint": "打开 tushare.pro，进入个人中心 → MCP Server，复制 MCP key。",
     },
     {
         "slug": "dingtalk",
@@ -127,6 +130,9 @@ CATALOG_SEED: tuple[dict[str, Any], ...] = (
         "endpoint_url": "",
         "availability": "stub",
         "sort_order": 20,
+        "docs_url": "",
+        "auth_url": "",
+        "credential_hint": "授权页面即将支持。",
     },
     {
         "slug": "google",
@@ -138,6 +144,9 @@ CATALOG_SEED: tuple[dict[str, Any], ...] = (
         "endpoint_url": "",
         "availability": "stub",
         "sort_order": 30,
+        "docs_url": "",
+        "auth_url": "",
+        "credential_hint": "授权页面即将支持。",
     },
     {
         "slug": "docling",
@@ -149,8 +158,15 @@ CATALOG_SEED: tuple[dict[str, Any], ...] = (
         "endpoint_url": "",
         "availability": "stub",
         "sort_order": 40,
+        "docs_url": "",
+        "auth_url": "",
+        "credential_hint": "文档解析连接放到后续版本。",
     },
 )
+
+_CREDENTIAL_CODES = frozenset({"missing_token", "invalid_token"})
+# tools/list 不校验 key。用一天交易日历探测，只有凭证类失败才拒绝入库。
+_TUSHARE_PROBE = ("trade_cal", {"exchange": "SSE", "start_date": "20260105", "end_date": "20260105"})
 
 _SESSION_LOCK = threading.Lock()
 _SESSIONS: dict[tuple[int, str], McpHttpSession] = {}
@@ -420,6 +436,19 @@ def connect_user(user_id: int, slug: str, token: str) -> dict[str, Any]:
     )
     try:
         raw_tools = session.connect()
+        _probe_credential(session, spec)
+    except McpCallError as exc:
+        reason = redact_text(str(exc), [secret])
+        logger.warning(
+            "connector connect failed user_id=%s slug=%s code=%s reason=%s",
+            uid,
+            spec["slug"],
+            exc.code or "upstream",
+            reason,
+        )
+        _discard_session(session)
+        status = 400 if exc.code in _CREDENTIAL_CODES else 502
+        raise ConnectorError(str(exc), status_code=status) from None
     except Exception as exc:  # noqa: BLE001 - 失败文案必须脱敏，且不能带 traceback
         reason = redact_text(str(exc), [secret])
         logger.warning(
@@ -428,11 +457,8 @@ def connect_user(user_id: int, slug: str, token: str) -> dict[str, Any]:
             spec["slug"],
             reason,
         )
-        try:
-            session.close()
-        except Exception:
-            pass
-        raise ConnectorError(f"连接失败：{reason}", status_code=502) from None
+        _discard_session(session)
+        raise ConnectorError("连接服务暂时不可用，请稍后再试。", status_code=502) from None
     stored = sanitize_tool_defs(raw_tools, [secret])
     now = _now()
     sealed = encrypt_secret(secret)
@@ -551,6 +577,7 @@ def _public_catalog_row(row: dict[str, Any]) -> dict[str, Any]:
     status = str(row.get("conn_status") or "")
     enabled = _flag(row.get("conn_enabled"))
     connected = status == "connected" and enabled
+    meta = _seed_by_slug(str(row.get("slug") or ""))
     tools = select_exposed_tools(
         str(row.get("slug") or ""),
         _load_tools(row.get("tools_json")) if connected else [],
@@ -567,6 +594,9 @@ def _public_catalog_row(row: dict[str, Any]) -> dict[str, Any]:
         "status": status or None,
         "enabled": enabled if status else False,
         "tool_count": len(tools) if connected else 0,
+        "docs_url": str(meta.get("docs_url") or ""),
+        "auth_url": str(meta.get("auth_url") or ""),
+        "credential_hint": str(meta.get("credential_hint") or ""),
     }
 
 
@@ -587,7 +617,7 @@ def _require_connectable(slug: str) -> dict[str, Any]:
     if (
         spec.get("availability") != "available"
         or spec.get("transport") != "http"
-        or spec.get("auth") != "token"
+        or spec.get("auth") not in {"token", "api_key"}
     ):
         raise ConnectorError("该应用还不能连接", status_code=400)
     if not str(spec.get("endpoint_url") or "").strip():
@@ -604,9 +634,44 @@ def _validate_slug(slug: str) -> str:
 
 def _validate_token(token: str) -> str:
     secret = (token or "").strip()
+    if not secret:
+        raise ConnectorError("请先粘贴 MCP key。", status_code=400)
     if not _TOKEN_RE.fullmatch(secret):
-        raise ConnectorError("token 无效", status_code=400)
+        raise ConnectorError(
+            "MCP key 格式不正确。请到 tushare.pro 个人中心 → MCP Server 复制完整 key。",
+            status_code=400,
+        )
     return secret
+
+
+def _probe_credential(session: McpHttpSession, spec: dict[str, Any]) -> None:
+    if str(spec.get("slug") or "") != "tushare":
+        return
+    name, arguments = _TUSHARE_PROBE
+    try:
+        session.call_tool(name, dict(arguments))
+    except McpCallError as exc:
+        if exc.code in _CREDENTIAL_CODES:
+            raise
+        logger.info(
+            "connector credential probe skipped slug=%s code=%s",
+            spec.get("slug"),
+            exc.code or "tool",
+        )
+
+
+def _discard_session(session: McpHttpSession) -> None:
+    try:
+        session.close()
+    except Exception:
+        pass
+
+
+def _seed_by_slug(slug: str) -> dict[str, Any]:
+    for item in CATALOG_SEED:
+        if item["slug"] == slug:
+            return item
+    return {}
 
 
 def _upsert_connection(

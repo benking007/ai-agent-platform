@@ -241,6 +241,70 @@ export function installDemoSession() {
 
   const original = window.fetch.bind(window);
   let demoTask = null;
+  const demoConnections = new Map();
+  const demoCatalog = [
+    {
+      slug: 'tushare',
+      name: 'Tushare',
+      summary: '官方 HTTP MCP。A股行情、日线和基金净值仍走内置数据，这里只补缺口。',
+      category: '投研数据',
+      transport: 'http',
+      auth: 'token',
+      availability: 'available',
+      docs_url: 'https://tushare.pro/document/1?doc_id=463',
+      auth_url: '',
+      credential_hint: '打开 tushare.pro，进入个人中心 → MCP Server，复制 MCP key。',
+    },
+    {
+      slug: 'dingtalk',
+      name: '钉钉',
+      summary: '日历与文档。OAuth 放到后续版本。',
+      category: '办公协同',
+      transport: 'oauth',
+      auth: 'oauth',
+      availability: 'stub',
+      docs_url: '',
+      auth_url: '',
+      credential_hint: '授权页面即将支持。',
+    },
+    {
+      slug: 'google',
+      name: 'Google',
+      summary: '日历与云端文档。双连接放到后续版本。',
+      category: '办公协同',
+      transport: 'oauth',
+      auth: 'oauth',
+      availability: 'stub',
+      docs_url: '',
+      auth_url: '',
+      credential_hint: '授权页面即将支持。',
+    },
+    {
+      slug: 'docling',
+      name: 'Docling',
+      summary: '文档解析托管服务。放到后续版本。',
+      category: '文档解析',
+      transport: 'http',
+      auth: 'token',
+      availability: 'stub',
+      docs_url: '',
+      auth_url: '',
+      credential_hint: '文档解析连接放到后续版本。',
+    },
+  ];
+
+  function demoCatalogItems() {
+    return demoCatalog.map((item) => {
+      const connected = demoConnections.has(item.slug);
+      return {
+        ...item,
+        connected,
+        status: connected ? 'connected' : null,
+        enabled: connected,
+        tool_count: connected ? 3 : 0,
+      };
+    });
+  }
   const liveScripts = new Map();
   const demoUploads = new Map();
 
@@ -407,6 +471,30 @@ export function installDemoSession() {
           script.run.answer = event.answer || script.run.answer;
         },
       });
+    }
+    if (path === '/api/connectors/catalog' && method === 'GET') {
+      return jsonResponse({ items: demoCatalogItems() });
+    }
+    if (path === '/api/connectors/connections' && method === 'GET') {
+      const items = demoCatalogItems().filter((item) => item.connected);
+      return jsonResponse({ connected_count: items.length, items });
+    }
+    if (path === '/api/connectors/connections' && method === 'POST') {
+      const body = JSON.parse(options.body || '{}');
+      const token = String(body.token || '');
+      if (!token.trim()) return jsonResponse({ detail: '请先粘贴 MCP key。' }, 400);
+      if (token.toLowerCase().includes('missing') || token.toLowerCase().includes('bad')) {
+        return jsonResponse({ detail: '{"error": "missing_token"}' }, 502);
+      }
+      demoConnections.set(String(body.slug || 'tushare'), true);
+      const saved = demoCatalogItems().find((item) => item.slug === body.slug) || demoCatalogItems()[0];
+      return jsonResponse({ ...saved, connected_count: demoConnections.size });
+    }
+    const disconnectMatch = path.match(/^\/api\/connectors\/connections\/([^/]+)$/);
+    if (disconnectMatch && method === 'DELETE') {
+      const slug = decodeURIComponent(disconnectMatch[1]);
+      demoConnections.delete(slug);
+      return jsonResponse({ ok: true, slug, connected_count: demoConnections.size });
     }
     if (path === '/api/automations' && method === 'GET') {
       return jsonResponse(demoTask ? [demoTask] : []);
