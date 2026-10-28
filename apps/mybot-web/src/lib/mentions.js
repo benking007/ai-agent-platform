@@ -89,10 +89,15 @@ export function mentionSession({ draft, cursor, bots, currentBotId } = {}) {
   const peers = otherBots(bots, currentBotId);
   const items = [...connectors];
   if (peers.length && hit(query, GENERIC_LABELS)) {
+    const only = peers.length === 1 ? peers[0] : null;
     items.push({
       kind: 'bot',
       token: '其他bot',
-      label: peers.length === 1 ? peers[0].name : `${peers.length} 个 bot`,
+      id: only?.id,
+      name: only ? String(only.name || '').trim() : '其他bot',
+      icon: only?.icon || null,
+      generic: !only,
+      label: only ? only.name : `${peers.length} 个 bot`,
     });
   }
   peers.forEach((bot) => {
@@ -102,6 +107,8 @@ export function mentionSession({ draft, cursor, bots, currentBotId } = {}) {
       kind: 'bot',
       token: name,
       id: bot.id,
+      name,
+      icon: bot.icon || null,
       label: '发消息',
     });
   });
