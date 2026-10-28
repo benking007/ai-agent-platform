@@ -27,6 +27,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from . import connector_docling
+from . import connector_email
 from . import connector_facade as facade
 from . import connector_fmp
 from . import connector_mcp
@@ -66,7 +67,17 @@ _TOKEN_QUERY_RE = re.compile(r"(?i)((?:token|tavilyApiKey|apiKey|api_key|key)=)[
 _BEARER_RE = re.compile(r"(?i)((?:authorization:\s*bearer|x-api-key:)\s*)\S+")
 _STRIP_PREFIXES = ("tushare_", "query_", "get_", "ts_")
 _DROP_ARG_KEYS = frozenset(
-    {"token", "api_key", "apikey", "x-api-key", "authorization", "secret", "password"}
+    {
+        "token",
+        "api_key",
+        "apikey",
+        "x-api-key",
+        "authorization",
+        "secret",
+        "password",
+        "auth_code",
+        "email_password",
+    }
 )
 _FINDATA_OVERLAP_SLUGS = frozenset({"tushare", "yingmi", "pandadata"})
 _OVERLAP_STEMS = frozenset(
@@ -343,18 +354,53 @@ CATALOG_SEED: tuple[dict[str, Any], ...] = (
         "credential_hint": "使用当前登录会话。台账来自你上传的 CSV 或 Excel，不拉行情。",
     },
     {
+        "slug": "email",
+        "name": "邮箱",
+        "summary": "用邮箱地址和授权码连接 QQ、163、Gmail、Outlook、腾讯企业邮和阿里云企业邮。只读和保存草稿，不会发信。",
+        "category": "办公协作",
+        "transport": "facade",
+        "auth": "authcode",
+        "endpoint_url": "",
+        "availability": "available",
+        "sort_order": 49,
+        "docs_url": "https://github.com/timecyber/email-mcp/blob/main/CONFIG_GUIDE.md",
+        "auth_url": "",
+        "credential_form": "email_authcode",
+        "providers": connector_email.provider_choices(),
+        "help_links": (
+            {
+                "label": "如何获取授权码",
+                "url": "https://github.com/timecyber/email-mcp/blob/main/CONFIG_GUIDE.md",
+            },
+            {
+                "label": "Gmail 应用专用密码",
+                "url": "https://support.google.com/accounts/answer/185833",
+            },
+        ),
+        "credential_hint": (
+            "填写邮箱地址和授权码（不是登录密码）。"
+            "QQ：设置 → 账户 → 开启 IMAP/SMTP 后生成授权码。"
+            "163/126：设置 → POP3/SMTP/IMAP → 开启服务并获取 16 位授权码。"
+            "Gmail：Google 账号 → 安全性 → 两步验证 → 应用专用密码。"
+            "企业邮箱请手动选择腾讯企业邮、阿里云企业邮或网易企业邮。"
+        ),
+    },
+    {
         "slug": "gmail",
         "name": "Gmail",
-        "summary": "官方 Gmail MCP。用你的 Google 账号登录后读取邮件并保存草稿。不会发信。",
+        "summary": "官方登录授权暂不可用。个人 Gmail 请改用「邮箱」，填写地址和应用专用密码。不会发信。",
         "category": "办公协作",
         "transport": "http",
         "auth": "oauth",
         "endpoint_url": GMAIL_MCP,
-        "availability": "available",
+        "availability": "stub",
         "sort_order": 50,
-        "docs_url": "https://developers.google.com/workspace/gmail/api/guides/configure-mcp-server",
+        "docs_url": "https://support.google.com/accounts/answer/185833",
         "auth_url": "",
-        "credential_hint": "点「登录授权」，用你自己的 Google 账号连接官方 Gmail MCP。不需要平台配置 OAuth 应用。",
+        "credential_hint": (
+            "登录授权目前不可用。请打开「邮箱」，地址填 Gmail，"
+            "授权码填应用专用密码：Google 账号 → 安全性 → 两步验证 → 应用专用密码。"
+        ),
         "install_group": "google",
     },
     {
@@ -409,6 +455,7 @@ def reset_connector_runtime() -> None:
     global _transport_override
     _transport_override = None
     connector_oauth.reset_oauth_runtime()
+    connector_email.set_mail_transport(None)
     with _SESSION_LOCK:
         sessions = list(_SESSIONS.values())
         _SESSIONS.clear()
@@ -633,7 +680,7 @@ def select_exposed_tools(slug: str, remote_tools: list[dict]) -> list[dict]:
             description = f"{description} 只读。不要用它改仓库、开 issue 或合并。"
         elif slug == "notion":
             description = f"{description} 只读。不要用它修改页面。"
-        elif slug == "gmail":
+        elif slug in {"gmail", "email"}:
             description = f"{description} 只读或保存草稿，不会发信。"
         elif slug in {"dingtalk", "dingdoc", "dingtable"}:
             description = f"{description} 只读。不要用它发消息或改文档。"
@@ -699,7 +746,14 @@ def list_connections(user_id: int) -> dict[str, Any]:
     }
 
 
-def connect_user(user_id: int, slug: str, token: str) -> dict[str, Any]:
+def connect_user(
+    user_id: int,
+    slug: str,
+    token: str,
+    *,
+    email: str = "",
+    provider: str = "",
+) -> dict[str, Any]:
     uid = int(user_id)
     clean = _validate_slug(slug)
     if clean in DINGTALK_SLUGS and (token or "").strip().lower().startswith("https://"):
@@ -708,6 +762,8 @@ def connect_user(user_id: int, slug: str, token: str) -> dict[str, Any]:
     spec = _require_connectable(slug)
     if spec.get("auth") == "platform":
         return _connect_platform(uid, spec)
+    if spec.get("transport") == "facade" and spec.get("auth") == "authcode":
+        return _connect_email(uid, spec, token, email, provider)
     if spec.get("transport") == "facade":
         return _connect_fmp(uid, spec, token)
     secret = _validate_secret(spec, token)
@@ -791,6 +847,36 @@ def _connect_platform(user_id: int, spec: dict[str, Any]) -> dict[str, Any]:
     else:
         raise ConnectorError("该应用还不能连接", status_code=400)
     return _finish_connect(user_id, slug, "platform", tools, "platform")
+
+
+def _connect_email(
+    user_id: int,
+    spec: dict[str, Any],
+    token: str,
+    email: str,
+    provider: str,
+) -> dict[str, Any]:
+    cred = connector_email.build_credential(email, token, provider)
+    try:
+        connector_email.probe(cred)
+    except ConnectorError:
+        raise
+    except Exception:
+        logger.warning(
+            "email connect failed user_id=%s provider=%s",
+            int(user_id),
+            cred.get("provider") or "",
+        )
+        raise ConnectorError(connector_email.NETWORK_FAILED, status_code=502) from None
+    secret = json.dumps(cred, ensure_ascii=False, separators=(",", ":"))
+    return _finish_connect(
+        int(user_id),
+        str(spec["slug"]),
+        secret,
+        connector_email.tool_defs(),
+        "facade",
+        secrets=connector_email.secret_values(cred),
+    )
 
 
 def _connect_fmp(user_id: int, spec: dict[str, Any], token: str) -> dict[str, Any]:
@@ -1070,6 +1156,9 @@ async def invoke_connector_tool(
         if slug == "fmp":
             cred = _fresh_credential(uid, slug)
             return connector_fmp.invoke(remote, clean_args, cred)
+        if slug == "email":
+            cred = _fresh_credential(uid, slug)
+            return connector_email.invoke(remote, clean_args, cred)
         if tool.get("local"):
             cred = _fresh_credential(uid, slug)
             return facade.invoke(slug, remote, clean_args, cred)
@@ -1122,6 +1211,30 @@ def _connection_payload(user_id: int, slug: str) -> dict[str, Any]:
     return item
 
 
+def _public_links(meta: dict[str, Any]) -> list[dict[str, str]]:
+    links: list[dict[str, str]] = []
+    for item in meta.get("help_links") or []:
+        if not isinstance(item, dict):
+            continue
+        url = str(item.get("url") or "")
+        label = str(item.get("label") or "").strip()
+        if label and url.startswith("https://"):
+            links.append({"label": label[:80], "url": url[:300]})
+    return links
+
+
+def _public_providers(meta: dict[str, Any]) -> list[dict[str, str]]:
+    choices: list[dict[str, str]] = []
+    for item in meta.get("providers") or []:
+        if not isinstance(item, dict):
+            continue
+        pid = str(item.get("id") or "").strip()
+        label = str(item.get("label") or "").strip()
+        if pid and label:
+            choices.append({"id": pid[:32], "label": label[:40]})
+    return choices
+
+
 def _public_catalog_row(row: dict[str, Any]) -> dict[str, Any]:
     status = str(row.get("conn_status") or "")
     enabled = _flag(row.get("conn_enabled"))
@@ -1147,6 +1260,9 @@ def _public_catalog_row(row: dict[str, Any]) -> dict[str, Any]:
         "auth_url": str(meta.get("auth_url") or ""),
         "credential_hint": str(meta.get("credential_hint") or ""),
         "paste_url": bool(meta.get("paste_url")),
+        "credential_form": str(meta.get("credential_form") or ""),
+        "providers": _public_providers(meta),
+        "help_links": _public_links(meta),
     }
     group = str(meta.get("install_group") or "")
     if group:
@@ -1179,7 +1295,7 @@ def _require_connectable(slug: str) -> dict[str, Any]:
         raise ConnectorError("该应用还不能连接", status_code=400)
     if spec.get("auth") == "platform" and spec.get("transport") == "facade":
         return spec
-    if spec.get("transport") == "facade" and spec.get("auth") == "api_key":
+    if spec.get("transport") == "facade" and spec.get("auth") in {"api_key", "authcode"}:
         return spec
     if spec.get("transport") != "http" or spec.get("auth") not in {"token", "api_key"}:
         raise ConnectorError("该应用还不能连接", status_code=400)
@@ -1210,6 +1326,11 @@ def _require_oauth_spec(slug: str) -> dict[str, Any]:
         raise ConnectorError("没有这个应用", status_code=404)
     spec = _as_dict(row)
     if spec.get("availability") != "available" or spec.get("auth") != "oauth":
+        if clean == "gmail":
+            raise ConnectorError(
+                "Gmail 登录授权暂不可用。请改用「邮箱」，用邮箱地址和应用专用密码连接。",
+                status_code=400,
+            )
         raise ConnectorError("该应用还不能授权", status_code=400)
     if spec.get("transport") == "http" and not str(spec.get("endpoint_url") or "").strip():
         raise ConnectorError("该应用还不能授权", status_code=400)

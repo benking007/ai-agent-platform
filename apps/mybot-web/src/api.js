@@ -285,9 +285,9 @@ export function notifyConnectionsChanged() {
 export const connectorsApi = {
   catalog: () => request('/api/connectors/catalog'),
   connections: () => request('/api/connectors/connections'),
-  connect: (slug, token) => request('/api/connectors/connections', {
+  connect: (slug, token, extra) => request('/api/connectors/connections', {
     method: 'POST',
-    body: { slug, token },
+    body: { slug, token, ...(extra || {}) },
   }),
   disconnect: (slug) => request(`/api/connectors/connections/${encodeURIComponent(slug)}`, {
     method: 'DELETE',

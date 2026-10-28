@@ -188,6 +188,16 @@ class ConnectorMarketTests(unittest.TestCase):
         self.assertFalse(slugs["pandadata"]["paste_url"])
         self.assertNotIn("endpoint_url", slugs["pandadata"])
         self.assertEqual(slugs["gmail"]["auth"], "oauth")
+        self.assertEqual(slugs["gmail"]["availability"], "stub")
+        self.assertEqual(slugs["email"]["auth"], "authcode")
+        self.assertEqual(slugs["email"]["transport"], "facade")
+        self.assertEqual(slugs["email"]["availability"], "available")
+        self.assertEqual(slugs["email"]["credential_form"], "email_authcode")
+        self.assertIn("授权码", slugs["email"]["credential_hint"])
+        self.assertIn("应用专用密码", slugs["email"]["credential_hint"])
+        self.assertTrue(any(item["id"] == "qq" for item in slugs["email"]["providers"]))
+        self.assertTrue(any(item["id"] == "163" for item in slugs["email"]["providers"]))
+        self.assertIn("邮箱", slugs["gmail"]["credential_hint"])
         self.assertEqual(slugs["notion"]["transport"], "http")
         self.assertEqual(slugs["github"]["availability"], "available")
         self.assertNotIn("endpoint_url", slugs["tushare"])
@@ -1057,9 +1067,15 @@ class ConnectorOAuthTests(ConnectorMarketTests):
         self.assertNotIn("DINGTALK_OAUTH", started.text)
         self.assertIn("dyn-mcp-client", started.text)
         self.router.advertise_register = False
-        blocked = client.post("/api/connectors/oauth/start", json={"slug": "gmail"})
+        with get_conn() as conn:
+            conn.execute("DELETE FROM connector_oauth_client WHERE slug = 'google'")
+        blocked = client.post("/api/connectors/oauth/start", json={"slug": "google"})
         self.assertEqual(blocked.status_code, 503, blocked.text)
         self.assertIn("动态客户端注册", blocked.text)
+        gmail = client.post("/api/connectors/oauth/start", json={"slug": "gmail"})
+        self.assertEqual(gmail.status_code, 400, gmail.text)
+        self.assertIn("邮箱", gmail.json()["detail"])
+        self.assertNotIn("gmail.send", gmail.text)
         self.assertNotIn("GOOGLE_CONNECTOR", blocked.text)
         self.assertNotIn("DINGTALK_OAUTH", blocked.text)
         self.router.advertise_register = True
@@ -1367,9 +1383,18 @@ class ConnectorOAuthTests(ConnectorMarketTests):
                 "DELETE FROM connector_oauth_client WHERE slug IN ('gmail', 'google', 'gsheets')"
             )
         self.router.advertise_register = False
-        blocked = client.post(
+        paused = client.post(
             "/api/connectors/oauth/start",
             json={"apps": ["gsheets", "gmail", "google"]},
+        )
+        self.assertEqual(paused.status_code, 400, paused.text)
+        self.assertIn("邮箱", paused.text)
+        self.assertIn("应用专用密码", paused.text)
+        self.assertNotIn("gmailmcp.googleapis.com", paused.text)
+        self.assertNotIn("gmail.send", paused.text)
+        blocked = client.post(
+            "/api/connectors/oauth/start",
+            json={"apps": ["gsheets", "google"]},
         )
         self.assertEqual(blocked.status_code, 503, blocked.text)
         self.assertIn("还没有开放免申请登录", blocked.text)
@@ -1392,13 +1417,14 @@ class ConnectorOAuthTests(ConnectorMarketTests):
         self.router.advertise_register = True
         created = client.post(
             "/api/connectors/oauth/start",
-            json={"slug": "gsheets", "apps": ["google", "gmail"]},
+            json={"slug": "gsheets", "apps": ["google", "gsheets"]},
         )
         self.assertEqual(created.status_code, 200, created.text)
         auth_url = created.json()["auth_url"]
         self.assertIn("accounts.google.com", auth_url)
-        self.assertIn("gmailmcp.googleapis.com", auth_url)
-        self.assertIn("gmail.readonly", auth_url)
+        self.assertIn("drivemcp.googleapis.com", auth_url)
+        self.assertIn("drive.readonly", auth_url)
+        self.assertNotIn("gmailmcp", auth_url)
         self.assertNotIn("sheetsmcp", auth_url)
         self.assertNotIn("spreadsheets", auth_url)
         self.assertNotIn("gmail.send", auth_url)
@@ -1408,33 +1434,34 @@ class ConnectorOAuthTests(ConnectorMarketTests):
         state = parse_qs(urlsplit(auth_url).query)["state"][0]
         first = client.get(
             "/api/connectors/oauth/callback",
-            params={"code": "4/0A-gmail", "state": state},
+            params={"code": "4/0A-drive", "state": state},
             follow_redirects=False,
         )
         self.assertEqual(first.status_code, 302, first.text)
         nxt = first.headers["location"]
         self.assertNotIn("/connectors/oauth/done", nxt)
         self.assertIn("accounts.google.com", nxt)
-        self.assertIn("drivemcp.googleapis.com", unquote(nxt))
-        self.assertIn("drive.readonly", unquote(nxt))
+        self.assertIn("sheetsmcp.googleapis.com", unquote(nxt))
+        self.assertIn("spreadsheets.readonly", unquote(nxt))
         self.assertNotIn("gmail.readonly", unquote(nxt))
+        self.assertNotIn("gmail.send", unquote(nxt))
         mid = {item["slug"]: item for item in client.get("/api/connectors/catalog").json()["items"]}
-        self.assertTrue(mid["gmail"]["connected"])
-        self.assertFalse(mid["google"]["connected"])
+        self.assertFalse(mid["gmail"]["connected"])
+        self.assertTrue(mid["google"]["connected"])
         self.assertFalse(mid["gsheets"]["connected"])
         state = parse_qs(urlsplit(nxt).query)["state"][0]
         done = client.get(
             "/api/connectors/oauth/callback",
-            params={"code": "4/0A-drive", "state": state},
+            params={"code": "4/0A-sheets", "state": state},
             follow_redirects=False,
         )
         self.assertEqual(done.status_code, 302, done.text)
         self.assertIn("status=ok", done.headers["location"])
-        self.assertIn("slug=google", done.headers["location"])
+        self.assertIn("slug=gsheets", done.headers["location"])
         catalog = {item["slug"]: item for item in client.get("/api/connectors/catalog").json()["items"]}
-        self.assertTrue(catalog["gmail"]["connected"])
+        self.assertFalse(catalog["gmail"]["connected"])
         self.assertTrue(catalog["google"]["connected"])
-        self.assertFalse(catalog["gsheets"]["connected"])
+        self.assertTrue(catalog["gsheets"]["connected"])
         self.assertNotIn("gcontacts", catalog)
         self.assertNotIn("gcalendar", catalog)
         with get_conn() as conn:
@@ -1445,10 +1472,10 @@ class ConnectorOAuthTests(ConnectorMarketTests):
             row["slug"]: json.loads(decrypt_secret(row["credential_enc"]))
             for row in rows
         }
-        self.assertEqual(set(found), {"gmail", "google"})
-        self.assertEqual(found["gmail"]["mode"], "mcp")
-        self.assertEqual(found["gmail"]["resource"], "https://gmailmcp.googleapis.com/mcp/v1")
+        self.assertEqual(set(found), {"google", "gsheets"})
+        self.assertEqual(found["google"]["mode"], "mcp")
         self.assertEqual(found["google"]["resource"], "https://drivemcp.googleapis.com/mcp/v1")
+        self.assertEqual(found["gsheets"]["resource"], "https://sheetsmcp.googleapis.com/mcp/v1")
         self.assertEqual(self.router.registers, 2)
         with get_conn() as conn:
             conn.execute(

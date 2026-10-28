@@ -3602,6 +3602,14 @@ input:focus, textarea:focus {
   color: var(--thread-ink, var(--ink));
 }
 
+.connector-field {
+  margin-top: 12px;
+}
+
+.connector-credential select.input {
+  height: 40px;
+}
+
 .connector-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));

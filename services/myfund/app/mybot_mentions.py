@@ -19,6 +19,7 @@ PREFERRED_CONNECTORS: dict[str, str] = {
     "docling": "Docling",
     "tavily": "Tavily",
     "gmail": "Gmail",
+    "email": "邮箱",
     "notion": "Notion",
     "github": "GitHub",
     "google": "Google Drive",
@@ -38,6 +39,7 @@ _ALIAS_GROUPS: dict[str, tuple[str, ...]] = {
     "docling": ("docling",),
     "tavily": ("tavily",),
     "gmail": ("gmail",),
+    "email": ("email", "邮箱", "qq邮箱", "网易邮箱"),
     "notion": ("notion",),
     "github": ("github",),
     "google": (
@@ -330,6 +332,8 @@ def _connector_line(item: ConnectorMention, state: dict | None) -> str:
             f"这个连接是 Google Drive 文件，优先 {tools}。"
             "不要改去查日历或表格。"
         )
+    if item.slug == "email":
+        drive = "只读或保存草稿，不会发信。"
     ready = info.get("ready")
     if ready is True:
         return (

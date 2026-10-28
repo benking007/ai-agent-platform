@@ -1,7 +1,8 @@
 # -*- coding: utf-8 -*-
-"""Gmail 已改走官方远程 MCP，不再调用 gmail.googleapis.com REST。
+"""Gmail 官方远程 MCP 仍留在授权模块里，市场入口已暂停。
 
-连接、授权和工具调用在 :mod:`app.connector_market` 与 :mod:`app.connector_oauth`。
+个人 Gmail 走 :mod:`app.connector_email` 的应用专用密码。
+这里的 REST 函数继续拒绝调用，避免绕过「只保存草稿、不发信」。
 """
 from __future__ import annotations
 

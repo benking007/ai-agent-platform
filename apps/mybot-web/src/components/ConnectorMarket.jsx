@@ -33,9 +33,19 @@ function badge(item) {
 }
 
 function secretLabel(item) {
+  if (item?.credential_form === 'email_authcode') return '授权码';
   if (item?.slug === 'github') return '个人访问令牌';
   if (item?.auth === 'api_key') return 'API key';
   return 'MCP key';
+}
+
+function httpsLink(url) {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'https:' ? parsed.href : '';
+  } catch {
+    return '';
+  }
 }
 
 function openAuthUrl(url) {
@@ -161,8 +171,12 @@ function DetailDialog({
   busy,
   error,
   secret,
+  email,
+  provider,
   replacing,
   onSecret,
+  onEmail,
+  onProvider,
   onClose,
   onSubmit,
   onDisconnect,
@@ -173,7 +187,9 @@ function DetailDialog({
 }) {
   const action = connectorAction(item);
   const paste = Boolean(item.paste_url);
-  const showSecret = (action === 'credential' || replacing) && !paste;
+  const mailbox = item.credential_form === 'email_authcode';
+  const showSecret = (action === 'credential' || action === 'mailbox' || replacing) && !paste && !mailbox;
+  const showMailbox = mailbox && (action === 'mailbox' || replacing);
   const showPaste = paste && (action === 'oauth' || replacing);
   const oauth = action === 'oauth';
   const platform = action === 'platform';
@@ -199,6 +215,71 @@ function DetailDialog({
           <p className="modal-desc">
             {`${item.name} 已连接${item.tool_count ? `，当前露出 ${item.tool_count} 个工具` : ''}。断开后，名下 bot 和专家不能再调用这些工具。`}
           </p>
+        ) : null}
+        {showMailbox ? (
+          <>
+            <p className="modal-desc">
+              {item.credential_hint || '填写邮箱地址和授权码。授权码只保存在当前账号，不会发信。'}
+            </p>
+            {(item.help_links || []).map((link) => {
+              const href = httpsLink(link.url);
+              if (!href) return null;
+              return (
+                <p className="connector-docs" key={href}>
+                  <a href={href} target="_blank" rel="noreferrer">{link.label}</a>
+                </p>
+              );
+            })}
+            <form onSubmit={onSubmit}>
+              <label className="field-label" htmlFor="connector-email">邮箱地址</label>
+              <input
+                id="connector-email"
+                className="input"
+                type="email"
+                name="connector-email"
+                autoComplete="off"
+                spellCheck={false}
+                placeholder="you@qq.com"
+                aria-label="邮箱地址"
+                data-testid="connector-email"
+                value={email}
+                onChange={(event) => onEmail(event.target.value)}
+              />
+              <label className="field-label connector-field" htmlFor="connector-authcode">授权码</label>
+              <input
+                id="connector-authcode"
+                className="input"
+                type="password"
+                name="connector-authcode"
+                autoComplete="off"
+                spellCheck={false}
+                placeholder="授权码或应用专用密码"
+                aria-label="授权码"
+                data-testid="connector-authcode"
+                value={secret}
+                onChange={(event) => onSecret(event.target.value)}
+              />
+              <label className="field-label connector-field" htmlFor="connector-provider">服务商</label>
+              <select
+                id="connector-provider"
+                className="input"
+                data-testid="connector-provider"
+                aria-label="服务商"
+                value={provider}
+                onChange={(event) => onProvider(event.target.value)}
+              >
+                {(item.providers || []).map((option) => (
+                  <option key={option.id} value={option.id}>{option.label}</option>
+                ))}
+              </select>
+              {error ? <p className="auth-error" data-testid="connector-error">{error}</p> : null}
+              <div className="modal-actions">
+                <button type="submit" className="btn-primary" disabled={busy || !secret.trim() || !email.trim()}>
+                  {busy ? '连接中…' : '连接'}
+                </button>
+              </div>
+            </form>
+          </>
         ) : null}
         {showSecret ? (
           <>
@@ -310,7 +391,7 @@ function DetailDialog({
             </div>
           </>
         ) : null}
-        {!showSecret && !oauth && !platform && !item.connected ? (
+        {!showSecret && !showMailbox && !oauth && !platform && !item.connected ? (
           <>
             <p className="modal-desc">{item.credential_hint || '这个应用还不能连接。'}</p>
             <div className="modal-actions">
@@ -325,6 +406,11 @@ function DetailDialog({
               {item.auth === 'token' || item.auth === 'api_key' ? (
                 <button type="button" className="btn-ghost" onClick={onReplace} disabled={busy}>
                   更换 key
+                </button>
+              ) : null}
+              {item.auth === 'authcode' ? (
+                <button type="button" className="btn-ghost" onClick={onReplace} disabled={busy}>
+                  更换授权码
                 </button>
               ) : null}
               {item.auth === 'oauth' ? (
@@ -439,6 +525,8 @@ export default function ConnectorMarket({ open, onClose }) {
   const [googleOpen, setGoogleOpen] = useState(false);
   const [pickerError, setPickerError] = useState('');
   const [secret, setSecret] = useState('');
+  const [email, setEmail] = useState('');
+  const [provider, setProvider] = useState('auto');
   const [detailError, setDetailError] = useState('');
   const [busySlug, setBusySlug] = useState('');
   const [replacing, setReplacing] = useState(false);
@@ -538,6 +626,8 @@ export default function ConnectorMarket({ open, onClose }) {
     setGoogleOpen(false);
     setDetail(item);
     setSecret('');
+    setEmail('');
+    setProvider('auto');
     setDetailError('');
     setReplacing(false);
   }
@@ -574,18 +664,30 @@ export default function ConnectorMarket({ open, onClose }) {
     event.preventDefault();
     if (!detail) return;
     const value = secret.trim();
+    const mailbox = detail.credential_form === 'email_authcode';
+    if (mailbox && !email.trim()) {
+      setDetailError('请填写邮箱地址。');
+      return;
+    }
     if (!value) {
-      const label = detail.paste_url
-        ? '个人 MCP URL'
-        : (detail.auth === 'api_key' ? 'API key' : 'MCP key');
-      setDetailError(`请先粘贴 ${label}。`);
+      const label = mailbox
+        ? '授权码'
+        : (detail.paste_url
+          ? '个人 MCP URL'
+          : (detail.auth === 'api_key' ? 'API key' : 'MCP key'));
+      setDetailError(mailbox ? '请填写授权码或应用专用密码。' : `请先粘贴 ${label}。`);
       return;
     }
     setBusySlug(detail.slug);
     setDetailError('');
     try {
-      await connectorsApi.connect(detail.slug, value);
+      await connectorsApi.connect(
+        detail.slug,
+        value,
+        mailbox ? { email: email.trim(), provider } : undefined,
+      );
       setSecret('');
+      setEmail('');
       await reload();
       notifyConnectionsChanged();
       setDetail(null);
@@ -682,8 +784,12 @@ export default function ConnectorMarket({ open, onClose }) {
           busy={busySlug === detail.slug}
           error={detailError}
           secret={secret}
+          email={email}
+          provider={provider}
           replacing={replacing}
           onSecret={setSecret}
+          onEmail={setEmail}
+          onProvider={setProvider}
           onClose={() => setDetail(null)}
           onSubmit={submit}
           onDisconnect={() => { void disconnect(); }}
@@ -691,6 +797,8 @@ export default function ConnectorMarket({ open, onClose }) {
             setReplacing(true);
             setDetailError('');
             setSecret('');
+            setEmail('');
+            setProvider('auto');
           }}
           onRefresh={() => { void refreshDetail(); }}
           onAuthorize={() => { void authorize(); }}

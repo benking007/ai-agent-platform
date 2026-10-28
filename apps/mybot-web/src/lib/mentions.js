@@ -4,6 +4,7 @@ export const PREFERRED_MENTIONS = [
   { kind: 'connector', token: 'Docling', slug: 'docling', label: 'Docling', aliases: ['docling'] },
   { kind: 'connector', token: 'Tavily', slug: 'tavily', label: 'Tavily', aliases: ['tavily'] },
   { kind: 'connector', token: 'Gmail', slug: 'gmail', label: 'Gmail', aliases: ['gmail'] },
+  { kind: 'connector', token: '邮箱', slug: 'email', label: '邮箱', aliases: ['email', '邮箱', 'qq邮箱', '网易邮箱'] },
   { kind: 'connector', token: 'Notion', slug: 'notion', label: 'Notion', aliases: ['notion'] },
   { kind: 'connector', token: 'GitHub', slug: 'github', label: 'GitHub', aliases: ['github'] },
   {

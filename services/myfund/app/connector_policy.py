@@ -94,6 +94,14 @@ def gmail_tool_allowed(name: str) -> bool:
     return not any(hint in low for hint in _GMAIL_BLOCK)
 
 
+def email_tool_allowed(name: str) -> bool:
+    """授权码邮箱只露出读信、测试连接和保存草稿。发信不进工具面。"""
+
+    from .connector_email import EXPOSED_TOOLS
+
+    return (name or "").strip() in EXPOSED_TOOLS
+
+
 def dingtalk_tool_allowed(name: str) -> bool:
     """钉钉远程工具默认只读，不发消息、不改文档。"""
 
@@ -108,6 +116,8 @@ def remote_allowed(slug: str, name: str) -> bool:
         return notion_tool_allowed(name)
     if slug == "gmail":
         return gmail_tool_allowed(name)
+    if slug == "email":
+        return email_tool_allowed(name)
     if slug in {"dingtalk", "dingdoc", "dingtable"}:
         return dingtalk_tool_allowed(name)
     return True

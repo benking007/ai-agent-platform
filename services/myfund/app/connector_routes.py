@@ -54,10 +54,16 @@ async def post_connection(request: Request, user: dict = Depends(get_current_use
         raise HTTPException(status_code=400, detail="请求格式不正确")
     slug = payload.get("slug")
     token = payload.get("token")
+    email = payload.get("email", "")
+    provider = payload.get("provider", "")
     if not isinstance(slug, str) or not isinstance(token, str):
         raise HTTPException(status_code=400, detail="请求格式不正确")
+    if not isinstance(email, str) or not isinstance(provider, str):
+        raise HTTPException(status_code=400, detail="请求格式不正确")
+    if len(email) > 254 or len(provider) > 40:
+        raise HTTPException(status_code=400, detail="请求格式不正确")
     try:
-        return connect_user(_uid(user), slug, token)
+        return connect_user(_uid(user), slug, token, email=email, provider=provider)
     except ConnectorError as exc:
         raise _http(exc) from None
 

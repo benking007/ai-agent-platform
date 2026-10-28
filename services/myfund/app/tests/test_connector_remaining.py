@@ -487,47 +487,15 @@ class RemainingConnectorTests(unittest.TestCase):
         client.delete("/api/connectors/connections/fmp")
         self.assertIn("未知工具", self._run("mcp_fmp__company_profile", {"symbol": "AAPL"}))
 
-    def test_gmail_draft_does_not_send(self) -> None:
+    def test_gmail_oauth_start_points_at_mailbox(self) -> None:
         client = _client(7)
         started = client.post("/api/connectors/oauth/start", json={"slug": "gmail"})
-        self.assertEqual(started.status_code, 200, started.text)
-        self.assertNotIn("GOOGLE_CONNECTOR", started.text)
-        auth_url = started.json()["auth_url"]
-        self.assertIn("gmail.readonly", auth_url)
-        self.assertIn("gmail.compose", auth_url)
-        self.assertNotIn("gmail.send", auth_url)
-        self.assertIn("code_challenge_method=S256", auth_url)
-        self.assertIn("dyn-gmail-client", auth_url)
-        self.assertIn("gmailmcp.googleapis.com", auth_url)
-        state = parse_qs(urlsplit(auth_url).query)["state"][0]
-        done = client.get(
-            "/api/connectors/oauth/callback",
-            params={"code": "4/0A-gmail", "state": state},
-            follow_redirects=False,
-        )
-        self.assertIn("status=ok", done.headers["location"])
-        self.assertNotIn(GMAIL_ACCESS, done.headers["location"])
-        item = next(row for row in client.get("/api/connectors/catalog").json()["items"] if row["slug"] == "gmail")
-        self.assertGreaterEqual(item["tool_count"], 2)
-        message = self._run("mcp_gmail__get_message", {"message_id": "msg12345678"})
-        self.assertIn("仓库说明", message)
-        draft = self._run(
-            "mcp_gmail__create_draft",
-            {"to": "a@example.com", "subject": "草稿", "body": "先不发"},
-        )
-        self.assertIn("仓库说明", draft)
-        self.assertIn("未知工具", self._run("mcp_gmail__trash_message", {"message_id": "msg12345678"}))
-        mcp_urls = [
-            url
-            for method, url, _headers, body in self.router.calls
-            if method == "POST" and body and b"tools/call" in body
-        ]
-        self.assertTrue(mcp_urls)
-        self.assertTrue(all("gmailmcp.googleapis.com" in url for url in mcp_urls))
-        self.assertTrue(all("/send" not in url and GMAIL_ACCESS not in url for url in mcp_urls))
+        self.assertEqual(started.status_code, 400, started.text)
+        self.assertIn("邮箱", started.json()["detail"])
+        self.assertIn("应用专用密码", started.json()["detail"])
+        self.assertNotIn("gmail.send", started.text)
+        self.assertNotIn("auth_url", started.json())
         self.assertFalse(any("gmail.googleapis.com" in url for _m, url, _h, _b in self.router.calls))
-        client.delete("/api/connectors/connections/gmail")
-        self.assertIn("未知工具", self._run("mcp_gmail__get_message", {}))
 
     def test_notion_oauth_keeps_read_tools_only(self) -> None:
         client = _client(7)

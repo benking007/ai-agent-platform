@@ -18,7 +18,7 @@ const BOTS = [
 
 test('preferred chips omit tushare and fmp', () => {
   const slugs = PREFERRED_MENTIONS.map((item) => item.slug);
-  assert.deepEqual(slugs, ['docling', 'tavily', 'gmail', 'notion', 'github', 'google', 'dingdoc']);
+  assert.deepEqual(slugs, ['docling', 'tavily', 'gmail', 'email', 'notion', 'github', 'google', 'dingdoc']);
   assert.equal(slugs.includes('tushare'), false);
   assert.equal(slugs.includes('fmp'), false);
   assert.equal(slugs.includes('yingmi'), false);

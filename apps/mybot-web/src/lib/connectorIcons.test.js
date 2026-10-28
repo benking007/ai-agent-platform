@@ -17,6 +17,7 @@ test('connector icons are vendored and shared', () => {
   assert.match(source, /tushare:/);
   assert.match(source, /files:/);
   assert.match(source, /ledger:/);
+  assert.match(source, /email:/);
   assert.equal(source.includes('cdn.simpleicons.org'), false);
   assert.match(picker, /ConnectorIcon/);
   assert.equal(picker.includes('CONNECTOR_MARKS'), false);
