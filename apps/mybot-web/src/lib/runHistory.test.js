@@ -6,6 +6,7 @@ import {
   beginTailFetch,
   clearRunTails,
   isCurrentTailFetch,
+  mergeRunRecord,
   prependOlderPage,
   readRunTail,
   reduceRunHistory,
@@ -38,6 +39,79 @@ test('latest page merges when older history is loaded or in flight', () => {
   assert.equal(applied.runs.find((run) => run.id === 8).answer, 'old');
   assert.equal(applied.hasMore, undefined);
   assert.equal(applied.pagedOlder, true);
+});
+
+test('a stale or empty latest page does not wipe the open thread', () => {
+  const state = reduceRunHistory(
+    {
+      runs: [
+        { id: 2, status: 'succeeded', answer: '我是选股专家' },
+        { id: 3, status: 'running', user_message: '你有什么技能？', answer: '' },
+      ],
+      hasMore: true,
+      botId: '4',
+    },
+    {
+      type: 'latest',
+      botId: '4',
+      runs: [{ id: 2, status: 'succeeded', answer: '我是选股专家' }],
+      hasMore: false,
+    },
+  );
+  assert.deepEqual(state.runs.map((run) => run.id), [2, 3]);
+  assert.equal(state.runs[1].user_message, '你有什么技能？');
+  assert.equal(state.runs[1].status, 'running');
+  assert.equal(state.hasMore, true);
+
+  const wiped = applyLatestPage(
+    [{ id: 2, status: 'succeeded', answer: '我是选股专家' }],
+    [],
+    false,
+  );
+  assert.equal(wiped.runs.length, 1);
+  assert.equal(wiped.runs[0].answer, '我是选股专家');
+  assert.equal(wiped.retainHasMore, true);
+});
+
+test('latest page does not regress a settled answer or drop an in-flight run', () => {
+  const regressed = applyLatestPage(
+    [
+      { id: 2, status: 'succeeded', answer: '我是选股专家' },
+      { id: 3, status: 'succeeded', user_message: '你有什么技能？', answer: '技能列表' },
+    ],
+    [
+      { id: 2, status: 'succeeded', answer: '我是选股专家' },
+      { id: 3, status: 'running', user_message: '你有什么技能？', answer: '' },
+      { id: 4, status: 'running', user_message: '下一句', answer: '' },
+    ],
+    false,
+  );
+  assert.deepEqual(regressed.runs.map((run) => run.id), [2, 3, 4]);
+  assert.equal(regressed.runs[1].status, 'succeeded');
+  assert.equal(regressed.runs[1].answer, '技能列表');
+  assert.equal(regressed.runs[2].user_message, '下一句');
+
+  const kept = applyLatestPage(
+    [
+      { id: 2, status: 'succeeded', answer: '简介' },
+      { id: 3, status: 'running', user_message: '你有什么技能？', answer: '' },
+    ],
+    [
+      { id: 2, status: 'succeeded', answer: '简介' },
+      { id: 4, status: 'running', user_message: '别的', answer: '' },
+    ],
+    true,
+  );
+  assert.deepEqual(kept.runs.map((run) => run.id), [2, 3, 4]);
+  assert.equal(kept.runs.find((run) => run.id === 3).user_message, '你有什么技能？');
+  assert.equal(kept.hasMore, true);
+
+  const blanked = mergeRunRecord(
+    { id: 3, status: 'running', user_message: '你有什么技能？', answer: '' },
+    { id: 3, status: 'running', user_message: '', answer: '' },
+  );
+  assert.equal(blanked.user_message, '你有什么技能？');
+  assert.equal(blanked.status, 'running');
 });
 
 test('older pages prepend without dropping or reordering the tail', () => {

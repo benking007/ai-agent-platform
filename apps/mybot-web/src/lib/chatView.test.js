@@ -103,11 +103,22 @@ test('first message in an empty chat stays in the hero slot', () => {
   assert.match(chat, /shouldOpenRunStream/);
   const sendAt = chat.indexOf('async function sendText');
   const sendFn = chat.slice(sendAt, chat.indexOf('function send(', sendAt));
-  const liveAt = sendFn.indexOf('setLive(emptyLive');
+  const liveAt = sendFn.indexOf('keepLiveOnSend');
   const loadAt = sendFn.indexOf('await loadRuns(id)');
   const clearAt = sendFn.lastIndexOf("setPendingText('')");
   assert.ok(liveAt >= 0 && loadAt > liveAt && clearAt > loadAt);
   assert.equal(sendFn.slice(liveAt, loadAt).includes("setPendingText('')"), false);
+  assert.match(sendFn, /loaded\?\.applied/);
+  assert.match(sendFn, /runsEchoPending\(loaded/);
+});
+
+test('stream completion keeps the reply until history holds that answer', () => {
+  assert.match(chat, /historyHoldsLiveAnswer/);
+  assert.match(chat, /runsEchoPending\(visibleRuns/);
+  const doneAt = chat.indexOf('if (!id || !liveDone || !liveRunId)');
+  const doneFn = chat.slice(doneAt, doneAt + 280);
+  assert.equal(doneFn.includes('setLive'), false);
+  assert.match(chat, /if \(!historyHoldsLiveAnswer\(run\)\) return/);
 });
 
 test('expert handoff does not paint a raw stream failure under the thinking line', () => {

@@ -287,16 +287,36 @@ export function thinkingLineAt(steps, tick = 0, limit = THINKING_LINE_LIMIT) {
   return truncateThinkingLine(lines[index], limit);
 }
 
+/** 历史里这条 run 已经有终态正文。这时才能撤掉直播气泡，否则会退回「正在思考」。 */
+export function historyHoldsLiveAnswer(run) {
+  if (!run) return false;
+  const status = String(run.status || '');
+  if (status === 'running' || status === 'queued') return false;
+  return Boolean(String(run.answer || run.error || '').trim());
+}
+
+/**
+ * 发送接口晚于 run_started 回来时，这条 run 的流如果已经在长，不要换成空 live。
+ * 空 live 会把 lastSeq 清零，而 SSE 不会重放已经画出来的正文。
+ */
+export function keepLiveOnSend(prev, runId, botId) {
+  const id = Number(runId);
+  if (
+    prev
+    && Number(prev.runId) === id
+    && String(prev.botId ?? '') === String(botId ?? '')
+  ) {
+    return prev;
+  }
+  return emptyLive(runId, botId);
+}
+
 export function applyLiveOverlay(items, live, runs) {
   if (!live || !live.runId || live.execution === 'expert') return items;
   const run = (Array.isArray(runs) ? runs : []).find(
     (item) => Number(item?.id) === Number(live.runId),
   );
-  const settled = run
-    && run.status !== 'running'
-    && run.status !== 'queued'
-    && String(run.answer || run.error || '').trim();
-  if (settled) return items;
+  if (historyHoldsLiveAnswer(run)) return items;
   const list = Array.isArray(items) ? items.slice() : [];
   if (list.length && list[list.length - 1]?.role === 'status') list.pop();
   const lines = thinkingStepLines(live.steps);

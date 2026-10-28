@@ -11,7 +11,9 @@ import {
   consumeSseBuffer,
   emptyLive,
   focusedRunView,
+  historyHoldsLiveAnswer,
   isExpertHandoff,
+  keepLiveOnSend,
   isRecoverableStreamError,
   liveForFocus,
   reduceStreamEvent,
@@ -243,6 +245,36 @@ test('expert handoff keeps 正在思考 and drops a raw Load failed', () => {
   assert.equal(isRecoverableStreamError(STREAM_INTERRUPTED), true);
   assert.equal(isRecoverableStreamError('发送失败'), false);
   assert.equal(isRecoverableStreamError(''), false);
+});
+
+test('live overlay stays until history holds the settled answer', () => {
+  assert.equal(historyHoldsLiveAnswer(null), false);
+  assert.equal(historyHoldsLiveAnswer({ status: 'running', answer: '半截' }), false);
+  assert.equal(historyHoldsLiveAnswer({ status: 'queued', answer: '' }), false);
+  assert.equal(historyHoldsLiveAnswer({ status: 'succeeded', answer: '' }), false);
+  assert.equal(historyHoldsLiveAnswer({ status: 'succeeded', answer: '技能列表' }), true);
+  assert.equal(historyHoldsLiveAnswer({ status: 'failed', error: '失败' }), true);
+
+  const live = { ...emptyLive(4, '1'), execution: 'local', answer: '技能列表', done: true };
+  const shown = applyLiveOverlay(
+    [{ role: 'user', text: '你有什么技能？' }, { role: 'status', text: '正在思考' }],
+    live,
+    [{ id: 4, status: 'running', answer: '' }],
+  );
+  assert.equal(shown.at(-1).role, 'bot');
+  assert.equal(shown.at(-1).text, '技能列表');
+  assert.equal(shown.some((item) => item.role === 'status'), false);
+});
+
+test('send keeps a stream that already belongs to the new run', () => {
+  const live = { ...emptyLive(3, '4'), answer: '技能', lastSeq: 8 };
+  assert.equal(keepLiveOnSend(live, 3, '4'), live);
+  assert.equal(keepLiveOnSend(live, 3, 4), live);
+  const replaced = keepLiveOnSend(live, 4, '4');
+  assert.equal(replaced.runId, 4);
+  assert.equal(replaced.answer, '');
+  assert.equal(keepLiveOnSend(null, 3, '4').runId, 3);
+  assert.equal(keepLiveOnSend(live, 3, '5').botId, '5');
 });
 
 test('settled run drops the live overlay so history keeps one answer', () => {
