@@ -236,6 +236,7 @@ CATALOG_SEED: tuple[dict[str, Any], ...] = (
         "docs_url": "https://developers.google.com/workspace/drive/api/guides/configure-mcp-server",
         "auth_url": "",
         "credential_hint": "点「登录授权」，用你自己的 Google 账号连接官方 Drive MCP。不需要平台配置 OAuth 应用。",
+        "install_group": "google",
     },
     {
         "slug": "gsheets",
@@ -250,6 +251,7 @@ CATALOG_SEED: tuple[dict[str, Any], ...] = (
         "docs_url": "https://developers.google.com/workspace/sheets/api/guides/configure-mcp-server",
         "auth_url": "",
         "credential_hint": "点「登录授权」，用你自己的 Google 账号连接官方 Sheets MCP。不需要平台配置 OAuth 应用。",
+        "install_group": "google",
     },
     {
         "slug": "docling",
@@ -306,6 +308,7 @@ CATALOG_SEED: tuple[dict[str, Any], ...] = (
         "docs_url": "https://developers.google.com/workspace/gmail/api/guides/configure-mcp-server",
         "auth_url": "",
         "credential_hint": "点「登录授权」，用你自己的 Google 账号连接官方 Gmail MCP。不需要平台配置 OAuth 应用。",
+        "install_group": "google",
     },
     {
         "slug": "notion",
@@ -797,8 +800,30 @@ def begin_oauth(user_id: int, slug: str, base_url: str) -> str:
     return connector_oauth.build_authorize_url(int(user_id), str(spec["slug"]), base_url)
 
 
-def complete_oauth(code: str, state: str, base_url: str) -> str:
-    uid, slug, pkce = connector_oauth.consume_state(state)
+def begin_google_install(user_id: int, apps: list[str], base_url: str) -> str:
+    """勾选多个 Google 应用后，从第一个资源开始授权。
+
+    每个官方 MCP 是独立受保护资源，回调里再跳到下一个资源。
+    第一次发现授权服务器时如果没有动态注册入口，会原样返回
+    「还没有开放免申请登录」，不会写成已连接。
+    """
+
+    selected = connector_oauth.normalize_google_install(apps)
+    for slug in selected:
+        _require_oauth_spec(slug)
+    first, rest = selected[0], tuple(selected[1:])
+    return connector_oauth.build_authorize_url(
+        int(user_id),
+        first,
+        base_url,
+        pending=rest,
+    )
+
+
+def complete_oauth(code: str, state: str, base_url: str) -> tuple[str, str]:
+    """返回 (刚连上的 slug, 下一个授权地址)。没有后续时第二个为空。"""
+
+    uid, slug, pkce, pending = connector_oauth.consume_state(state)
     spec = _require_oauth_spec(slug)
     cred = connector_oauth.exchange_code(slug, code, base_url, pkce=pkce)
     tools, cred, session = _establish_oauth(spec, cred)
@@ -832,7 +857,26 @@ def complete_oauth(code: str, state: str, base_url: str) -> str:
         len(stored),
         cred.get("mode") or "",
     )
-    return slug
+    return slug, _continue_google(int(uid), pending, base_url)
+
+
+def _continue_google(user_id: int, pending: tuple[str, ...], base_url: str) -> str:
+    if not pending:
+        return ""
+    nxt = pending[0]
+    try:
+        _require_oauth_spec(nxt)
+        return connector_oauth.build_authorize_url(
+            user_id,
+            nxt,
+            base_url,
+            pending=pending[1:],
+        )
+    except ConnectorError as exc:
+        raise ConnectorError(
+            f"上一个 Google 应用已连接。继续安装时失败：{exc}",
+            status_code=exc.status_code,
+        ) from None
 
 
 def _establish_oauth(spec: dict[str, Any], cred: dict[str, Any]):
@@ -1012,7 +1056,7 @@ def _public_catalog_row(row: dict[str, Any]) -> dict[str, Any]:
         str(row.get("slug") or ""),
         _load_tools(row.get("tools_json")) if connected else [],
     )
-    return {
+    payload = {
         "slug": row.get("slug"),
         "name": row.get("name"),
         "summary": row.get("summary") or "",
@@ -1029,6 +1073,10 @@ def _public_catalog_row(row: dict[str, Any]) -> dict[str, Any]:
         "credential_hint": str(meta.get("credential_hint") or ""),
         "paste_url": bool(meta.get("paste_url")),
     }
+    group = str(meta.get("install_group") or "")
+    if group:
+        payload["install_group"] = group
+    return payload
 
 
 def _require_connectable(slug: str) -> dict[str, Any]:

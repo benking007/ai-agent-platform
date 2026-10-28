@@ -39,6 +39,8 @@ export const CONNECTOR_ICON_FALLBACK = {
   tushare: { color: '#C2410C', glyph: 'T' },
   files: { color: '#0F766E', glyph: '文' },
   ledger: { color: '#1D4ED8', glyph: '账' },
+  // 市场里的 Google 分组入口。产品标在安装弹窗的每一行，这里不借用云端硬盘图标。
+  'google-apps': { color: '#1A73E8', glyph: 'G' },
 };
 
 export default function ConnectorIcon({ slug, size = 24 }) {

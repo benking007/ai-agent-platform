@@ -6,6 +6,11 @@ import {
   connectorActionLabel,
   connectorErrorCopy,
   connectorRecommendRank,
+  defaultGoogleSelection,
+  googleInstallButton,
+  googlePickerRows,
+  googleSelectionPlan,
+  marketEntries,
 } from './connectorCopy.js';
 
 const app = readFileSync(new URL('../App.jsx', import.meta.url), 'utf8');
@@ -93,4 +98,49 @@ test('connector errors become Chinese and actions branch by auth', () => {
   assert.equal(connectorErrorCopy('access_denied').includes('已拒绝授权'), true);
   assert.ok(connectorRecommendRank({ slug: 'dingtalk' }) < connectorRecommendRank({ slug: 'google' }));
   assert.ok(connectorRecommendRank({ slug: 'gsheets' }) < connectorRecommendRank({ slug: 'tavily' }));
+  assert.equal(
+    connectorRecommendRank({ slug: 'google-apps' }),
+    connectorRecommendRank({ slug: 'google' }),
+  );
+});
+
+test('google market is one install entry and the picker only offers wired apps', () => {
+  assert.match(market, /选择要安装的 Google 插件/);
+  assert.match(market, /你可以随时在设置中重新选择/);
+  assert.match(market, /安装所选插件/);
+  assert.match(market, /marketEntries/);
+  assert.match(market, /data-testid="google-install"/);
+  assert.equal(market.includes('ChatGPT'), false);
+  assert.equal(market.includes('OpenAI'), false);
+  assert.equal(market.includes('calendarmcp'), false);
+  assert.match(market, /登录授权/);
+  const items = [
+    { slug: 'dingtalk', name: '钉钉办公', summary: '日历', category: '办公协作', auth: 'oauth', availability: 'available', connected: false },
+    { slug: 'google', name: 'Google Drive', summary: '硬盘', category: '办公协作', auth: 'oauth', availability: 'available', connected: false, install_group: 'google' },
+    { slug: 'docling', name: 'Docling', summary: '解析', category: '文档解析', auth: 'platform', availability: 'available', connected: true },
+    { slug: 'gmail', name: 'Gmail', summary: '邮件', category: '办公协作', auth: 'oauth', availability: 'available', connected: false, install_group: 'google' },
+    { slug: 'gsheets', name: 'Google Sheets', summary: '表格', category: '办公协作', auth: 'oauth', availability: 'available', connected: true, install_group: 'google' },
+    { slug: 'notion', name: 'Notion', summary: '页面', category: '办公协作', auth: 'oauth', availability: 'available', connected: false },
+  ];
+  const entries = marketEntries(items);
+  assert.deepEqual(entries.map((item) => item.slug), ['dingtalk', 'google-apps', 'docling', 'notion']);
+  assert.equal(entries[1].name, 'Google');
+  assert.equal(entries[1].connected, true);
+  assert.deepEqual(entries[1].members.map((item) => item.slug), ['gmail', 'google', 'gsheets']);
+  const freshMembers = entries[1].members.map((item) => ({ ...item, connected: false }));
+  const freshRows = googlePickerRows(freshMembers);
+  assert.deepEqual(defaultGoogleSelection(freshRows), ['gmail', 'google', 'gsheets']);
+  assert.equal(freshRows.some((row) => row.name.includes('日历')), false);
+  const contacts = freshRows.find((row) => row.slug === 'gcontacts');
+  assert.equal(contacts.available, false);
+  assert.match(contacts.reason, /官方远程 MCP/);
+  const rows = googlePickerRows(entries[1].members);
+  assert.deepEqual(defaultGoogleSelection(rows), ['gsheets']);
+  const plan = googleSelectionPlan(entries[1].members, ['gmail', 'gcontacts']);
+  assert.deepEqual(plan.connect, ['gmail']);
+  assert.deepEqual(plan.disconnect, ['gsheets']);
+  assert.equal(googleInstallButton(plan).label, '安装所选插件');
+  assert.equal(googleInstallButton(plan).disabled, false);
+  assert.equal(googleInstallButton({ connect: [], disconnect: [] }).disabled, true);
+  assert.equal(googleInstallButton({ connect: [], disconnect: ['gmail'] }).label, '安装所选插件');
 });

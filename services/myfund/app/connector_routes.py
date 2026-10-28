@@ -10,6 +10,7 @@ from fastapi.responses import RedirectResponse
 from .auth import get_current_user
 from .connector_market import (
     ConnectorError,
+    begin_google_install,
     begin_oauth,
     complete_oauth,
     connect_user,
@@ -17,7 +18,7 @@ from .connector_market import (
     list_catalog,
     list_connections,
 )
-from .connector_oauth import denied_message, public_base
+from .connector_oauth import denied_message, public_base, trusted_authorize_url
 
 router = APIRouter(prefix="/api/connectors", tags=["connectors"])
 
@@ -75,10 +76,16 @@ async def post_oauth_start(request: Request, user: dict = Depends(get_current_us
         payload = await request.json()
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(status_code=400, detail="请求格式不正确") from exc
-    if not isinstance(payload, dict) or not isinstance(payload.get("slug"), str):
+    if not isinstance(payload, dict):
         raise HTTPException(status_code=400, detail="请求格式不正确")
+    apps = payload.get("apps")
     try:
-        auth_url = begin_oauth(_uid(user), payload["slug"], public_base(request))
+        if apps is not None:
+            auth_url = begin_google_install(_uid(user), apps, public_base(request))
+        elif isinstance(payload.get("slug"), str):
+            auth_url = begin_oauth(_uid(user), payload["slug"], public_base(request))
+        else:
+            raise HTTPException(status_code=400, detail="请求格式不正确")
     except ConnectorError as exc:
         raise _http(exc) from None
     return {"auth_url": auth_url}
@@ -95,9 +102,16 @@ def get_oauth_callback(
     if error:
         return RedirectResponse(_done("error", message=denied_message(error)), status_code=302)
     try:
-        slug = complete_oauth(code or authCode, state, public_base(request))
+        slug, continue_url = complete_oauth(code or authCode, state, public_base(request))
     except ConnectorError as exc:
         return RedirectResponse(_done("error", message=str(exc)), status_code=302)
+    if continue_url:
+        if not trusted_authorize_url(continue_url):
+            return RedirectResponse(
+                _done("error", message="登录入口不在受信任的地址上，请稍后再试。"),
+                status_code=302,
+            )
+        return RedirectResponse(continue_url, status_code=302)
     return RedirectResponse(_done("ok", slug=slug), status_code=302)
 
 

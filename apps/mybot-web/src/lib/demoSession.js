@@ -291,6 +291,20 @@ export function installDemoSession() {
       docs_url: '',
       auth_url: '',
       credential_hint: '点「登录授权」，用你自己的 Google 账号连接。',
+      install_group: 'google',
+    },
+    {
+      slug: 'gsheets',
+      name: 'Google Sheets',
+      summary: '官方 Sheets MCP。读取表格。',
+      category: '办公协作',
+      transport: 'http',
+      auth: 'oauth',
+      availability: 'available',
+      docs_url: '',
+      auth_url: '',
+      credential_hint: '点「登录授权」，用你自己的 Google 账号连接。',
+      install_group: 'google',
     },
     {
       slug: 'docling',
@@ -351,6 +365,7 @@ export function installDemoSession() {
       docs_url: '',
       auth_url: '',
       credential_hint: '点「登录授权」，用你自己的 Google 账号连接。',
+      install_group: 'google',
     },
     {
       slug: 'notion',
