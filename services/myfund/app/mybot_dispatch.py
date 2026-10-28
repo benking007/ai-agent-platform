@@ -45,7 +45,7 @@ _HANDOFF_HINTS = (
     "走专家",
 )
 _CORRECTION_TAIL_RE = re.compile(r"\n*（用户纠偏：.*?）\s*$", re.S)
-# 与分流侧港股形态一致。A 股焦点只留 6 位，00100.HK 这种 5 位会被丢掉。
+# 与分流侧港股形态一致。历史包不再提供焦点行；这里只补本轮文本里的 5 位港股。
 _HK_CODE_RE = re.compile(
     r"(?<![0-9A-Za-z])((?:hk)?\d{5}(?:\.HK)?)(?![0-9A-Za-z])",
     re.IGNORECASE,
@@ -727,13 +727,32 @@ def _explicit_run_focus(
     return _focus_from_texts(sources)
 
 
+# 只用于本轮问句 / 调用方显式传入的标的，不扫历史近窗。
+_UTTERANCE_NAME_TO_CODE: tuple[tuple[str, str], ...] = (
+    ("贵州茅台", "600519"),
+    ("恒生电子", "600570"),
+    ("宁德时代", "300750"),
+    ("比亚迪", "002594"),
+    ("五粮液", "000858"),
+    ("茅台", "600519"),
+)
+
+
 def _focus_from_texts(texts: Sequence[str]) -> tuple[FocusSymbol, ...]:
-    """抽出文本里的标的。港股 5 位代码补成 ``00100.HK``，避免只剩 A 股 6 位。"""
+    """抽出调用方已经选定的文本里的标的。
+
+    港股 5 位补成 ``00100.HK``。简称表只服务本轮问句，不用来改写历史在谈什么。
+    """
 
     cleaned = [str(text).strip() for text in texts if str(text or "").strip()]
     items = list(focus_items_from_texts(cleaned))
     seen = {item.code for item in items}
     for text in cleaned:
+        for name, code in _UTTERANCE_NAME_TO_CODE:
+            if name not in text or code in seen:
+                continue
+            seen.add(code)
+            items.append(FocusSymbol(code=code, name=name))
         for match in _HK_CODE_RE.finditer(text):
             bare = re.sub(r"[^0-9]", "", match.group(1) or "")
             if not bare:

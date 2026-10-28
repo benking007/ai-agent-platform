@@ -1388,14 +1388,7 @@ async def execute_mybot_run(run_id: int) -> None:
     recent_context = (
         history_pack.expert_brief_context() if history_pack is not None else None
     )
-    # 近窗焦点只作回退。本轮问题或纠偏后的执行文本已经点了标的时，
-    # 简报不会把整份自选拿去填 symbols / 选框架。
-    focus_codes = list(history_pack.focus_codes) if history_pack is not None else None
-    focus_labels = (
-        [item.label() for item in history_pack.focus_items if item.label()]
-        if history_pack is not None
-        else None
-    )
+    # 简报标的只从本轮问句解析。不把历史规则焦点或已存 H2 行填进 symbols。
     try:
         brief = await compose_dispatch_brief(
             user_text=text,
@@ -1407,8 +1400,6 @@ async def execute_mybot_run(run_id: int) -> None:
             run_id=int(run_id),
             recent_context=recent_context,
             system_extra=system_extra,
-            symbols=focus_codes,
-            symbol_labels=focus_labels,
         )
     except Exception:  # noqa: BLE001 - 简报层异常仍用模板派发
         logger.exception("mybot dispatch brief crashed run_id=%s", run_id)
@@ -1418,8 +1409,6 @@ async def execute_mybot_run(run_id: int) -> None:
             persona=persona,
             bot_name=bot_name,
             recent_context=recent_context or (),
-            symbols=focus_codes,
-            symbol_labels=focus_labels,
         )
     await emit_progress_ack(
         run_id=int(run_id),

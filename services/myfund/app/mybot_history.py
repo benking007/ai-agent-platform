@@ -1,14 +1,19 @@
 # -*- coding: utf-8 -*-
-"""HistoryPack：同一 user×bot 的近窗原文 + 焦点 + H1 滚动摘要。
+"""HistoryPack：同一 user×bot 的近窗事实 + H1 滚动摘要。
 
-H0：近窗 N=8 + 启发式焦点提示，注入 L1 ``run_agent``。
+注入给本地 agent / 专家简报的只有清洗后的近窗原文，以及可选的滚动摘要
+（压缩更早轮次，不是「当前焦点 =」）。不从历史里用规则再判一次主题，
+也不把「焦点：某标的」写进提示词。
+
+H0：近窗 N=8，注入 L1 ``run_agent``。
 H1：近窗装不下的更早轮次折进本地 ``mybot_history_summary``（user×bot 一行），
 异步刷新，失败则退回 H0。
-H2：结构化焦点落 ``mybot_history_focus``（user×bot 一行，代码 + 可选简称），
-成功轮后写入；近窗启发式优先接纳本轮新标的，否则回退已存焦点。
+H2：``mybot_history_focus`` 表仍在。成功轮不再用规则把回答里的代码刮成焦点；
+「忘掉刚才 / 换个话题」会清掉旧行。组装提示词时不读这张表。
 不引入 Hindsight / 向量库 / 外部记忆服务。
 历史只服务指代与连贯，不替用户下买卖结论。
-影子 classify / Jev 热路径不得加载整段近窗（见 ``classify_context``）。
+影子 classify / Jev 热路径不得加载整段近窗，也不接收规则焦点
+（见 ``classify_context``）。
 """
 from __future__ import annotations
 
@@ -37,24 +42,10 @@ SUMMARY_MAX_CHARS = 800
 SUMMARY_SNIPPET_CHARS = 160
 _SUMMARY_LLM_TIMEOUT_SEC = 8.0
 _CLEAR_FOCUS_PHRASES = ("忘掉刚才", "换个话题")
-_NAME_TO_CODE: dict[str, str] = {
-    "恒生电子": "600570",
-    "贵州茅台": "600519",
-    "茅台": "600519",
-    "五粮液": "000858",
-    "宁德时代": "300750",
-    "比亚迪": "002594",
-}
-_CODE_TO_NAME: dict[str, str] = {}
-for _name, _code in _NAME_TO_CODE.items():
-    prev = _CODE_TO_NAME.get(_code, "")
-    if len(_name) > len(prev):
-        _CODE_TO_NAME[_code] = _name
+# 只认「代码 + 紧挨着的简称」。不把代码前面的动词（先看 / 再看）当成名称。
 _CODE_NAME_RE = re.compile(
     r"(?P<code>(?:sz|sh|bj)?\d{6}(?:\.(?:SH|SZ|BJ))?)\s*[（(]?\s*"
-    r"(?P<name>[\u4e00-\u9fff]{2,8})"
-    r"|(?P<name2>[\u4e00-\u9fff]{2,8})\s*[（(]?\s*"
-    r"(?P<code2>(?:sz|sh|bj)?\d{6}(?:\.(?:SH|SZ|BJ))?)",
+    r"(?P<name>[\u4e00-\u9fff]{2,8})",
     re.IGNORECASE,
 )
 _A_DIGITS_RE = re.compile(r"(\d{6})")
@@ -76,6 +67,19 @@ _STALE_QUOTE_RE = re.compile(
     r"|[-+]?\d+(?:\.\d+)?%",
 )
 _PRICE_TOKEN_RE = re.compile(r"^[-+]?\d+(?:\.\d+)?%?$")
+_HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
+_XML_DECL_RE = re.compile(r"(?is)<[!?][^>]*>")
+_TAG_RE = re.compile(r"(?is)</?[A-Za-z][^<>]*?>")
+_MD_IMAGE_RE = re.compile(r"!\[([^\]]*)\]\([^)]*\)")
+_MD_LINK_RE = re.compile(r"\[([^\]]*)\]\([^)\s]+\)")
+_BARE_URL_RE = re.compile(r"(?:https?://|www\.)\S+", re.IGNORECASE)
+_FENCE_RE = re.compile(r"```([^\n`]*)\n?(.*?)```", re.DOTALL)
+_MD_HEADING_RE = re.compile(r"(?m)^[ \t]{0,3}#{1,6}[ \t]*")
+_MD_EMPH_RE = re.compile(r"(\*\*|__)(.+?)\1", re.DOTALL)
+_ENTITY_RE = re.compile(
+    r"&(?:nbsp|amp|lt|gt|quot|apos|#\d+|#x[0-9a-fA-F]+);",
+    re.IGNORECASE,
+)
 
 _SQLITE_SUMMARY_DDL = """
 CREATE TABLE IF NOT EXISTS mybot_history_summary (
@@ -171,7 +175,10 @@ class SessionFocus:
 
 @dataclass(frozen=True)
 class HistoryPack:
-    """近窗 messages + 焦点提示 + 可选滚动摘要 + 审计字段。"""
+    """近窗 messages + 可选滚动摘要 + 审计字段。
+
+    ``focus_hint`` / ``focus_items`` 组装时留空，避免把规则焦点写进提示词。
+    """
 
     messages: tuple[dict[str, str], ...]
     focus_symbols: tuple[str, ...]
@@ -202,6 +209,7 @@ class HistoryPack:
 
     @property
     def focus_codes(self) -> tuple[str, ...]:
+        """遗留形状。组装结果为空，不要拿它给本地 agent 或专家简报绑标的。"""
         return tuple(
             item
             for item in self.focus_symbols
@@ -209,29 +217,24 @@ class HistoryPack:
         )
 
     def expert_brief_context(self, *, turns: int = 2) -> tuple[str, ...]:
-        """ExpertCall brief：焦点过滤后的摘要尾部 + 结构化焦点 + 最近 1～2 轮。
+        """ExpertCall brief：摘要尾部（压缩）+ 最近 1～2 轮事实。
 
-        不用滚动摘要的开头。开头常常还留着更早的标的，会把别的证券带进简报。
+        不写「焦点：」。滚动摘要取尾部只是因为开头装不下，不是在判定当前主题。
         """
         lines: list[str] = []
         snippet = self.brief_summary_snippet()
         if snippet:
             lines.append(f"摘要：{snippet}")
-        hint = _format_focus_hint(self.focus_items) or self.focus_hint
-        if hint:
-            lines.append(f"焦点：{hint}")
         cap = max(0, int(turns))
         for item in self.messages[-cap:]:
             role = "用户" if item.get("role") == "user" else "助手"
-            content = str(item.get("content") or "").strip()
+            content = sanitize_history_text(str(item.get("content") or ""))
             if content:
                 lines.append(f"{role}：{content}")
         return tuple(lines)
 
     def classify_context(self) -> tuple[str, ...]:
-        """影子 classify 最多一行焦点；禁止整段近窗与摘要正文。"""
-        if self.focus_hint:
-            return (f"焦点：{self.focus_hint}",)
+        """影子 classify 不接收规则焦点，也不加载近窗或摘要。"""
         return ()
 
     def summary_snippet(self, *, limit: int = SUMMARY_SNIPPET_CHARS) -> str:
@@ -241,37 +244,12 @@ class HistoryPack:
         return _clip_chars(text, max(0, int(limit)))
 
     def brief_summary_snippet(self, *, limit: int = SUMMARY_SNIPPET_CHARS) -> str:
-        """给专家简报的摘要：取尾部，并丢掉不属于当前焦点的标的。"""
+        """给专家简报的摘要：清洗后取尾部。不按规则删掉「非当前焦点」的句子。"""
 
-        return _focus_filtered_summary_tail(
-            self.summary_text,
-            focus_tokens=self._brief_focus_tokens(),
-            limit=max(0, int(limit)),
+        return _clip_tail(
+            sanitize_history_text(self.summary_text or ""),
+            max(0, int(limit)),
         )
-
-    def _brief_focus_tokens(self) -> tuple[str, ...]:
-        tokens: list[str] = []
-        for item in self.focus_items:
-            tokens.extend(item.tokens())
-            known = _CODE_TO_NAME.get(item.code, "")
-            if known:
-                tokens.append(known)
-        for raw in self.focus_symbols:
-            text = str(raw or "").strip()
-            if not text:
-                continue
-            tokens.append(text)
-            known = _CODE_TO_NAME.get(text, "")
-            if known:
-                tokens.append(known)
-        hint = (self.focus_hint or "").replace("、", " ")
-        tokens.extend(part for part in hint.split() if part)
-        deduped: list[str] = []
-        for token in tokens:
-            cleaned = str(token).strip()
-            if cleaned and cleaned not in deduped:
-                deduped.append(cleaned)
-        return tuple(deduped)
 
 
 def history_pack_enabled() -> bool:
@@ -299,7 +277,10 @@ def history_summary_llm_enabled() -> bool:
 
 
 def history_focus_enabled() -> bool:
-    """H2 结构化焦点。主开关仍是 ``MYBOT_HISTORY_PACK``；本旗默认开。"""
+    """H2 焦点表清空开关。主开关仍是 ``MYBOT_HISTORY_PACK``；本旗默认开。
+
+    打开时也只在「忘掉刚才 / 换个话题」时清空旧行，不把规则焦点写回提示词。
+    """
     if not history_pack_enabled():
         return False
     return config._env_bool("MYBOT_HISTORY_FOCUS", True)
@@ -326,8 +307,10 @@ def assemble_history_pack(
     """从同一 user×bot 已成功时间线组装 HistoryPack。
 
     失败 run / 空答 / 纯系统不进窗。超预算先砍更早轮次。
-    「忘掉刚才 / 换个话题」只清焦点提示与已存焦点，不截断已存历史，也不擦摘要。
-    摘要缺失/过期时仍返回近窗 + 焦点（H0 安全）。
+    近窗正文先去掉 HTML/XML、工具 JSON 和链接壳。
+    「忘掉刚才 / 换个话题」只标记本轮要清已存焦点行，不截断已存历史，也不擦摘要。
+    不读取 ``stored_focus``，也不从近窗刮代码当成当前焦点。
+    摘要缺失时仍返回近窗（H0 安全）。
     """
     raw_turns = (
         list(turns)
@@ -344,28 +327,9 @@ def assemble_history_pack(
     messages = tuple(
         {"role": str(item["role"]), "content": str(item["content"])} for item in window
     )
-    texts = [str(item["content"]) for item in window]
-    near_items = _structure_focus_tokens(extract_focus_symbols(texts, limit=FOCUS_MAX * 4))
-    current_items = ()
-    if history_focus_enabled() and (current_text or "").strip():
-        current_items = _structure_focus_tokens(
-            extract_focus_symbols((current_text,), limit=FOCUS_MAX * 4)
-        )
-    stored_items = _resolve_stored_focus(
-        user_id=int(user_id),
-        bot_id=int(bot_id),
-        turns_provided=turns is not None,
-        stored_focus=stored_focus,
-    )
+    # stored_focus 保留给旧调用方。脏的已存焦点不得进入本包。
+    del stored_focus
     cleared = clears_focus_hint(current_text)
-    focus_items, focus_source, stored_used = _merge_assembled_focus(
-        near_items=near_items,
-        current_items=current_items,
-        stored_items=stored_items,
-        cleared=cleared,
-    )
-    focus = _flatten_focus_tokens(focus_items)
-    hint = "" if cleared else _format_focus_hint(focus_items)
     stored = _resolve_summary_for_pack(
         user_id=int(user_id),
         bot_id=int(bot_id),
@@ -377,8 +341,8 @@ def assemble_history_pack(
     approx = sum(len(item["content"]) for item in messages) + stored.summary_chars
     return HistoryPack(
         messages=messages,
-        focus_symbols=focus,
-        focus_hint=hint,
+        focus_symbols=(),
+        focus_hint="",
         focus_cleared=cleared,
         history_turns=len(messages),
         summary_used=used,
@@ -386,23 +350,31 @@ def assemble_history_pack(
         summary_chars=stored.summary_chars,
         summary_watermark=stored.covered_run_id,
         approx_tokens=approx,
-        focus_items=focus_items,
-        focus_source=focus_source,
-        stored_focus_used=stored_used,
+        focus_items=(),
+        focus_source="cleared" if cleared else "none",
+        stored_focus_used=False,
     )
 
 
 def focus_items_from_texts(
     texts: Sequence[str], *, limit: int = FOCUS_MAX
 ) -> tuple[FocusSymbol, ...]:
-    """从若干文本抽出当前焦点（代码 + 简称），供专家简报标明本轮标的。"""
+    """从调用方已经选定的文本抽出代码。
+
+    专家简报用它绑本轮问句里的显式代码。历史近窗不得用它再判一次「会话在谈什么」。
+    不把简称映射成代码。港股 5 位由简报侧补上，这里不把 6 位 A 股过滤器当成主题。
+    """
 
     tokens = extract_focus_symbols(texts, limit=max(int(limit) * 4, 12))
     return _structure_focus_tokens(tokens, limit=max(0, int(limit)))
 
 
 def extract_focus_symbols(texts: Sequence[str], *, limit: int = FOCUS_MAX) -> tuple[str, ...]:
-    """近窗内最近 1～3 个 A 股代码 / 简称。代码始终保留；口语噪声不进焦点。"""
+    """从给定文本抽出靠后的代码和紧挨着的简称。
+
+    只认文本里写出的 6 位代码及相邻中文名，不查名称表。
+    不用于给 agent 注入「当前焦点」。
+    """
     ordered: list[str] = []
     for text in texts:
         for token in _scan_focus_tokens(text):
@@ -649,7 +621,13 @@ def persist_history_focus(
     user_text: str = "",
     answer: str = "",
 ) -> bool:
-    """成功轮之后写入/清空结构化焦点。失败不得挡用户应答。"""
+    """成功轮之后不再把规则抽取的标的写成会话焦点。
+
+    回答 URL、6 位数字和简称表都不再落成「当前在谈什么」。
+    用户说「忘掉刚才 / 换个话题」时清掉旧行，避免以后误读。
+    ``answer`` 保留给调用方，不参与写入。失败不得挡用户应答。
+    """
+    del answer
     if not history_focus_enabled():
         return False
     try:
@@ -659,23 +637,6 @@ def persist_history_focus(
                 bot_id=int(bot_id),
                 last_run_id=int(after_run_id),
             )
-            return True
-        new_items = _structure_focus_tokens(
-            extract_focus_symbols(
-                (user_text, answer),
-                limit=max(FOCUS_MAX * 4, 8),
-            )
-        )
-        if not new_items:
-            return True
-        stored = load_session_focus(user_id=int(user_id), bot_id=int(bot_id))
-        merged = _merge_focus_items(stored.items, new_items)
-        save_session_focus(
-            user_id=int(user_id),
-            bot_id=int(bot_id),
-            items=merged,
-            last_run_id=int(after_run_id),
-        )
         return True
     except Exception:  # noqa: BLE001
         logger.exception(
@@ -789,66 +750,6 @@ async def refresh_history_summary(
         return None
 
 
-def _resolve_stored_focus(
-    *,
-    user_id: int,
-    bot_id: int,
-    turns_provided: bool,
-    stored_focus: Sequence[FocusSymbol] | Sequence[Mapping[str, Any]] | None,
-) -> tuple[FocusSymbol, ...]:
-    if not history_focus_enabled():
-        return ()
-    if stored_focus is not None:
-        return _coerce_focus_items(stored_focus)
-    if turns_provided:
-        return ()
-    return load_session_focus(user_id=user_id, bot_id=bot_id).items
-
-
-def _merge_assembled_focus(
-    *,
-    near_items: Sequence[FocusSymbol],
-    current_items: Sequence[FocusSymbol],
-    stored_items: Sequence[FocusSymbol],
-    cleared: bool,
-) -> tuple[tuple[FocusSymbol, ...], str, bool]:
-    if cleared:
-        return (), "cleared", False
-    heuristic = _merge_focus_items(near_items, current_items)
-    if heuristic:
-        items = _merge_focus_items(stored_items, heuristic)
-        source, used = _focus_source(
-            items=items,
-            heuristic=heuristic,
-            stored=stored_items,
-        )
-        return items, source, used
-    if stored_items:
-        items = _cap_focus_items(stored_items)
-        return items, "stored", True
-    return (), "near", False
-
-
-def _focus_source(
-    *,
-    items: Sequence[FocusSymbol],
-    heuristic: Sequence[FocusSymbol],
-    stored: Sequence[FocusSymbol],
-) -> tuple[str, bool]:
-    final_codes = {item.code for item in items if item.code}
-    heuristic_codes = {item.code for item in heuristic if item.code}
-    stored_codes = {item.code for item in stored if item.code}
-    if not final_codes:
-        return "near", False
-    used_stored = bool(final_codes & stored_codes)
-    extra_stored = bool(final_codes - heuristic_codes)
-    if extra_stored and used_stored and (final_codes & heuristic_codes):
-        return "mixed", True
-    if extra_stored and used_stored:
-        return "stored", True
-    return "near", used_stored
-
-
 def _resolve_summary_for_pack(
     *,
     user_id: int,
@@ -926,12 +827,14 @@ def _extractive_fold(
     previous: str, new_turns: Sequence[Mapping[str, Any]]
 ) -> str:
     parts: list[str] = []
-    prior = _strip_stale_quotes(previous).strip()
+    prior = _strip_stale_quotes(sanitize_history_text(previous)).strip()
     if prior:
         parts.append(prior)
     for item in new_turns:
         role = "用户" if item.get("role") == "user" else "助手"
-        content = _strip_stale_quotes(str(item.get("content") or "")).strip()
+        content = _strip_stale_quotes(
+            sanitize_history_text(str(item.get("content") or ""))
+        ).strip()
         if not content:
             continue
         parts.append(f"{role}：{_clip_chars(content, 80)}")
@@ -958,7 +861,9 @@ async def _llm_summarize(
     folded = []
     for item in new_turns:
         role = "用户" if item.get("role") == "user" else "助手"
-        content = _strip_stale_quotes(str(item.get("content") or "")).strip()
+        content = _strip_stale_quotes(
+            sanitize_history_text(str(item.get("content") or ""))
+        ).strip()
         if content:
             folded.append(f"{role}：{content}")
     if folded:
@@ -1056,16 +961,111 @@ def _load_succeeded_turns(
     return turns
 
 
+def sanitize_history_text(text: str) -> str:
+    """去掉 HTML/XML、链接壳和工具 JSON，留下可读事实。
+
+    不改写句子在谈哪一只证券。Markdown 标题先留着，长文折叠还要靠它判断。
+    """
+
+    raw = str(text or "")
+    if not raw.strip():
+        return ""
+    body = _HTML_COMMENT_RE.sub(" ", raw)
+    body = _FENCE_RE.sub(_unwrap_fence, body)
+    body = _MD_IMAGE_RE.sub(lambda match: f" {match.group(1)} ", body)
+    body = _MD_LINK_RE.sub(lambda match: f" {match.group(1)} ", body)
+    # 先剥标签，避免裸 URL 把标签后的正文一起吃掉。
+    body = _XML_DECL_RE.sub(" ", body)
+    body = _TAG_RE.sub(" ", body)
+    body = _BARE_URL_RE.sub(" ", body)
+    body = _strip_embedded_tool_json(body)
+    body = _ENTITY_RE.sub(" ", body)
+    body = re.sub(r"[ \t]*\n[ \t]*", "\n", body)
+    body = re.sub(r"\n{3,}", "\n\n", body)
+    body = re.sub(r"[ \t]{2,}", " ", body)
+    return body.strip()
+
+
+def _unwrap_fence(match: re.Match[str]) -> str:
+    lang = (match.group(1) or "").strip().lower()
+    inner = match.group(2) or ""
+    stripped = inner.strip()
+    if _looks_like_tool_json(stripped):
+        return " "
+    if lang in {"json", "tool"}:
+        return " "
+    if lang in {"html", "xml"} or _TAG_RE.search(inner):
+        return " " + _TAG_RE.sub(" ", inner) + " "
+    return " " + inner + " "
+
+
+def _strip_embedded_tool_json(text: str) -> str:
+    out: list[str] = []
+    index = 0
+    length = len(text)
+    while index < length:
+        if text[index] not in "{[":
+            out.append(text[index])
+            index += 1
+            continue
+        end = _balanced_json_end(text, index)
+        if end is None:
+            out.append(text[index])
+            index += 1
+            continue
+        blob = text[index:end]
+        if _looks_like_tool_json(blob):
+            index = end
+            continue
+        out.append(text[index])
+        index += 1
+    return "".join(out)
+
+
+def _balanced_json_end(text: str, start: int) -> int | None:
+    open_ch = text[start]
+    close_ch = "}" if open_ch == "{" else "]"
+    depth = 0
+    in_string = False
+    escaped = False
+    for index in range(start, len(text)):
+        char = text[index]
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+            continue
+        if char == '"':
+            in_string = True
+            continue
+        if char == open_ch:
+            depth += 1
+        elif char == close_ch:
+            depth -= 1
+            if depth == 0:
+                return index + 1
+    return None
+
+
+def _strip_light_markdown(text: str) -> str:
+    body = _MD_HEADING_RE.sub("", text or "")
+    body = _MD_EMPH_RE.sub(r"\2", body)
+    return re.sub(r"[ \t]{2,}", " ", body).strip()
+
+
 def clip_window_text(text: str, *, role: str = "assistant") -> str:
-    """近窗正文：丢掉工具 JSON；专家长文只留标题 / 一行结论。"""
-    raw = (text or "").strip()
+    """近窗正文：先去掉标记和工具 JSON；专家长文只留标题 / 一行结论。"""
+    raw = sanitize_history_text(text)
     if not raw:
         return ""
     if role == "assistant" and _looks_like_tool_json(raw):
         return ""
     if role == "assistant" and _is_long_form(raw):
-        return _expert_one_liner(raw)
-    return raw
+        return _strip_light_markdown(sanitize_history_text(_expert_one_liner(raw)))
+    return _strip_light_markdown(raw)
 
 
 def _select_near_window(
@@ -1077,7 +1077,7 @@ def _select_near_window(
     cleaned: list[dict[str, str]] = []
     for item in turns:
         role = str(item.get("role") or "").strip()
-        content = str(item.get("content") or "").strip()
+        content = clip_window_text(str(item.get("content") or ""), role=role)
         if role not in {"user", "assistant"} or not content:
             continue
         cleaned.append({"role": role, "content": content})
@@ -1099,32 +1099,19 @@ def _select_near_window(
 
 
 def _scan_focus_tokens(text: str) -> list[str]:
+    """抽出文本里写出的 6 位代码和相邻简称。不查名称表，不扫港股来当主题。"""
     message = text or ""
     tokens: list[str] = []
     symbols, _market = extract_symbols(message)
     tokens.extend(item for item in symbols if _A_DIGITS_RE.fullmatch(item or ""))
     for match in _CODE_NAME_RE.finditer(message):
-        code = _norm_a_code(match.group("code") or match.group("code2") or "")
-        name = (match.group("name") or match.group("name2") or "").strip()
+        code = _norm_a_code(match.group("code") or "")
+        name = (match.group("name") or "").strip()
         if code:
             tokens.append(code)
         if name and not _is_noise_name(name):
             tokens.append(name)
-    for name, code in _NAME_TO_CODE.items():
-        if name in message:
-            tokens.append(code)
-            tokens.append(name)
     return tokens
-
-
-def _format_focus_hint(symbols: Sequence[Any]) -> str:
-    if symbols and isinstance(symbols[0], FocusSymbol):
-        labels = [item.label() for item in symbols if item.label()]
-    else:
-        labels = [str(item).strip() for item in symbols if str(item).strip()]
-    if not labels:
-        return ""
-    return "、".join(labels)
 
 
 def _structure_focus_tokens(
@@ -1137,7 +1124,7 @@ def _structure_focus_tokens(
         raw = str(token or "").strip()
         if not raw or _looks_like_price(raw):
             continue
-        code = raw if _A_DIGITS_RE.fullmatch(raw) else _NAME_TO_CODE.get(raw, "")
+        code = raw if _A_DIGITS_RE.fullmatch(raw) else ""
         if code:
             if code in order:
                 order.remove(code)
@@ -1146,7 +1133,7 @@ def _structure_focus_tokens(
             if label and not _is_noise_name(label):
                 names[code] = label
             elif code not in names:
-                names[code] = _CODE_TO_NAME.get(code, "")
+                names[code] = ""
             pending_name = ""
             continue
         if _is_noise_name(raw):
@@ -1157,36 +1144,11 @@ def _structure_focus_tokens(
             names[order[-1]] = raw
             pending_name = ""
     items = [
-        FocusSymbol(code=code, name=names.get(code) or _CODE_TO_NAME.get(code, ""))
+        FocusSymbol(code=code, name=names.get(code) or "")
         for code in order
         if code
     ]
     return _cap_focus_items(items, limit=limit)
-
-
-def _merge_focus_items(
-    *groups: Sequence[FocusSymbol], limit: int = FOCUS_MAX
-) -> tuple[FocusSymbol, ...]:
-    """靠后的组更新顺序（本轮/近窗新标的在末尾）；先出现的名称可被后组补全。"""
-    order: list[str] = []
-    by_code: dict[str, FocusSymbol] = {}
-    for group in groups:
-        for item in group:
-            code = str(item.code or "").strip()
-            if not code or not _A_DIGITS_RE.fullmatch(code):
-                continue
-            name = str(item.name or "").strip()
-            if name and _is_noise_name(name):
-                name = ""
-            if code in order:
-                order.remove(code)
-            order.append(code)
-            prev = by_code.get(code)
-            by_code[code] = FocusSymbol(
-                code=code,
-                name=name or (prev.name if prev else "") or _CODE_TO_NAME.get(code, ""),
-            )
-    return _cap_focus_items((by_code[code] for code in order), limit=limit)
 
 
 def _cap_focus_items(
@@ -1205,31 +1167,6 @@ def _cap_focus_items(
         seen.add(code)
     cap = max(0, int(limit))
     return tuple(cleaned[-cap:])
-
-
-def _flatten_focus_tokens(items: Sequence[FocusSymbol]) -> tuple[str, ...]:
-    tokens: list[str] = []
-    for item in items:
-        for token in item.tokens():
-            if token not in tokens:
-                tokens.append(token)
-    return tuple(tokens)
-
-
-def _coerce_focus_items(
-    raw: Sequence[FocusSymbol] | Sequence[Mapping[str, Any]],
-) -> tuple[FocusSymbol, ...]:
-    items: list[FocusSymbol] = []
-    for row in raw:
-        if isinstance(row, FocusSymbol):
-            items.append(row)
-            continue
-        if isinstance(row, Mapping):
-            code = _norm_a_code(str(row.get("code") or ""))
-            name = str(row.get("name") or "").strip()
-            if code:
-                items.append(FocusSymbol(code=code, name=name))
-    return _cap_focus_items(items)
 
 
 def _items_to_json(items: Sequence[FocusSymbol]) -> str:
@@ -1258,7 +1195,7 @@ def _items_from_json(raw: Any) -> tuple[FocusSymbol, ...]:
             continue
         if name and (_is_noise_name(name) or _looks_like_price(name)):
             name = ""
-        items.append(FocusSymbol(code=code, name=name or _CODE_TO_NAME.get(code, "")))
+        items.append(FocusSymbol(code=code, name=name))
     return _cap_focus_items(items)
 
 
@@ -1340,72 +1277,6 @@ def _clip_chars(text: str, limit: int) -> str:
     if limit <= 1:
         return body[:limit]
     return body[: limit - 1].rstrip() + "…"
-
-
-_SUMMARY_CLAUSE_RE = re.compile(r"[。！？!?；;\n，,]+")
-# 简称不一定在别名表里。用公司名常见后缀认出「灵宝黄金」这类旧标的。
-_BRIEF_COMPANY_RE = re.compile(
-    r"[\u4e00-\u9fff]{2,8}(?:黄金|股份|科技|电子|银行|集团|证券|医药|锂业|光电)"
-)
-
-
-def _focus_filtered_summary_tail(
-    text: str, *, focus_tokens: Sequence[str], limit: int
-) -> str:
-    """摘要进简报前：丢掉非当前焦点的句子，再取尾部。
-
-    滚动摘要按时间往后接，旧标的留在开头。取开头约 160 字会把更早的证券
-    （例如灵宝黄金）带进当前简报。没有焦点时只取尾部，避免再从开头灌入旧主题。
-    """
-
-    body = (text or "").strip()
-    if not body or limit <= 0:
-        return ""
-    tokens = tuple(
-        str(token).strip() for token in focus_tokens if str(token or "").strip()
-    )
-    pieces = [
-        part.strip() for part in _SUMMARY_CLAUSE_RE.split(body) if part and part.strip()
-    ]
-    if not pieces:
-        pieces = [body]
-    if tokens:
-        kept = [part for part in pieces if not _clause_mentions_foreign(part, tokens)]
-    else:
-        kept = pieces
-    if not kept:
-        return ""
-    return _clip_tail("。".join(kept), limit)
-
-
-def _clause_mentions_foreign(clause: str, focus_tokens: Sequence[str]) -> bool:
-    focus = tuple(
-        str(token).strip() for token in focus_tokens if str(token or "").strip()
-    )
-
-    def _is_focus_text(value: str) -> bool:
-        if value in focus:
-            return True
-        return any(
-            len(token) >= 2 and len(value) >= 2 and (token in value or value in token)
-            for token in focus
-        )
-
-    for code in _A_DIGITS_RE.findall(clause):
-        if not _is_focus_text(code):
-            return True
-    for name, code in _NAME_TO_CODE.items():
-        if (
-            name
-            and name in clause
-            and not _is_focus_text(name)
-            and not _is_focus_text(code)
-        ):
-            return True
-    for match in _BRIEF_COMPANY_RE.finditer(clause):
-        if not _is_focus_text(match.group(0)):
-            return True
-    return False
 
 
 def _clip_tail(text: str, limit: int) -> str:

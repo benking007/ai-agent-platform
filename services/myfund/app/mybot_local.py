@@ -115,8 +115,6 @@ async def execute_local_turn(
         symbols, _market = await resolve_named_symbols(
             lookup, fallback_market=decision.market
         )
-    if not symbols and pack is not None and pack.focus_hint:
-        symbols = list(pack.focus_codes)
     return await _execute_light_chat(
         user_id=user_id,
         bot_id=bot_id,
@@ -236,22 +234,19 @@ async def _execute_light_chat(
         system_extra = f"{system_extra}\n人设：{extra}"
     summary_text = ""
     if history_pack is not None:
-        summary_text = str(getattr(history_pack, "summary_text", "") or "").strip()
+        from .mybot_history import sanitize_history_text
+
+        summary_text = sanitize_history_text(
+            str(getattr(history_pack, "summary_text", "") or "")
+        )
     if summary_text:
         system_extra = (
-            f"{system_extra}\n较早会话摘要（仅供指代，不是本轮行情）：\n{summary_text}"
+            f"{system_extra}\n较早会话摘要（仅供指代，不是本轮行情）：\n"
+            f"{summary_text}"
         )
-    if history_pack is not None and getattr(history_pack, "focus_hint", ""):
-        system_extra = (
-            f"{system_extra}\n当前会话焦点：{history_pack.focus_hint}。"
-            "省略主语或「这只/刚才那只/现在适合买吗」默认仍指该标的；"
-            "猜不准就反问确认，不替用户下买卖结论。"
-        )
-    if summary_text or (
-        history_pack is not None and getattr(history_pack, "focus_hint", "")
-    ):
-        system_extra = f"{system_extra}\n历史与摘要里的旧行情不得压过本轮工具新鲜数。"
     transcript = _history_transcript(history_pack)
+    if summary_text or transcript:
+        system_extra = f"{system_extra}\n历史与摘要里的旧行情不得压过本轮工具新鲜数。"
     if transcript:
         # 近窗不能再作为 chat history 交给 invest。该角色带工具时
         # thinking_with_tools 会把缺少 reasoning_content 的助手轮改写成 user，
@@ -347,13 +342,15 @@ def _history_transcript(pack: Any | None) -> str:
 
     if pack is None:
         return ""
+    from .mybot_history import sanitize_history_text
+
     messages = getattr(pack, "messages", ()) or ()
     lines: list[str] = []
     for item in messages:
         if not isinstance(item, dict):
             continue
         role = item.get("role")
-        content = str(item.get("content") or "").strip()
+        content = sanitize_history_text(str(item.get("content") or ""))
         if role not in {"user", "assistant"} or not content:
             continue
         label = "用户" if role == "user" else "助手"
