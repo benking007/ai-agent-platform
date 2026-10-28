@@ -79,11 +79,15 @@ export default function BotRail({
   }, [bots, rememberBots]);
 
   useEffect(() => {
+    let generation = 0;
     let cancelled = false;
     function load() {
+      const current = ++generation;
       connectorsApi.connections()
         .then((data) => {
-          if (!cancelled) setConnectedCount(Number(data?.connected_count) || 0);
+          if (!cancelled && current === generation) {
+            setConnectedCount(Number(data?.connected_count) || 0);
+          }
         })
         .catch(() => {});
     }
