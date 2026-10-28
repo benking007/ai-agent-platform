@@ -233,38 +233,82 @@ class ExecuteExpertGateTests(unittest.IsolatedAsyncioTestCase):
                 local.assert_not_called()
                 self.assertEqual(expert.await_args.kwargs["image_paths"], [])
 
-    async def test_true_watch_opens_expert_when_llm_agrees(self) -> None:
-        text = "帮我盯着贵州茅台，跌破1300提醒我"
-        self.assertEqual(classify_mybot_intent(text).reason, "deep_work")
-        run_id, _bot_id, _user_id = _seed_run(text)
-        expert = AsyncMock(return_value=_ExpertResult())
-        local = AsyncMock(side_effect=AssertionError("agreed watch must open ExpertCall"))
-        brief = AsyncMock(
-            return_value=DispatchBrief(
-                text="## 需求内容\n跌破1300提醒",
-                fallback=True,
-                user_text=text,
-                exec_text=text,
-            )
+    async def test_price_alert_compiles_before_expert_call(self) -> None:
+        """关键词仍标 expert，但到价句在路由开关之前本地编译。"""
+        samples = (
+            "盯伦敦金低于4000高于4200提醒我",
+            "茅台跌破1300提醒我",
+            "帮我盯着贵州茅台，跌破1300提醒我",
         )
-        with (
-            patch.dict(
-                "os.environ",
-                {"MYBOT_DECISION_ROUTING": "off", "MYBOT_LLM_SHADOW": "off"},
-            ),
-            patch(
-                "app.mybot_llm_decision.classify_llm_route",
-                return_value=_expert_yes(),
-            ) as classify,
-            patch("app.mybot.execute_local_turn", new=local),
-            patch("app.mybot.compose_dispatch_brief", new=brief),
-            patch("app.mybot.create_expert_call", new=expert),
-        ):
-            await execute_mybot_run(run_id)
-        classify.assert_called_once()
-        expert.assert_awaited_once()
-        local.assert_not_called()
-        self.assertEqual(expert.await_args.kwargs["image_paths"], [])
+        for text in samples:
+            with self.subTest(text=text):
+                decision = classify_mybot_intent(text)
+                if "茅台" in text:
+                    self.assertEqual(decision.destination, "expert")
+                    self.assertEqual(decision.reason, "deep_work")
+                run_id, bot_id, user_id = _seed_run(text)
+                expert = AsyncMock(
+                    side_effect=AssertionError("price alert must not ExpertCall")
+                )
+                local = AsyncMock(
+                    side_effect=AssertionError("price alert must not use local LLM")
+                )
+                with (
+                    patch.dict(
+                        "os.environ",
+                        {
+                            "MYBOT_DECISION_ROUTING": "on",
+                            "MYBOT_DECISION_CUTOVER": "on",
+                            "MYBOT_LLM_SHADOW": "off",
+                        },
+                    ),
+                    patch(
+                        "app.mybot.maybe_record_shadow_decision",
+                        side_effect=AssertionError("price alert must compile before routing"),
+                    ),
+                    patch("app.mybot.execute_local_turn", new=local),
+                    patch("app.mybot.create_expert_call", new=expert),
+                ):
+                    await execute_mybot_run(run_id)
+                expert.assert_not_awaited()
+                local.assert_not_called()
+                with get_conn() as conn:
+                    run = conn.execute(
+                        "SELECT status, answer FROM mybot_run WHERE id = ?",
+                        (run_id,),
+                    ).fetchone()
+                    task = conn.execute(
+                        "SELECT task_type, source, definition FROM automation_task "
+                        "WHERE user_id = ? AND bot_id = ? ORDER BY id DESC LIMIT 1",
+                        (user_id, bot_id),
+                    ).fetchone()
+                self.assertEqual(run["status"], "succeeded")
+                self.assertIn("到价工作流", run["answer"])
+                self.assertNotIn("研报", run["answer"])
+                self.assertEqual(task["task_type"], "workflow")
+                self.assertEqual(task["source"], "mybot_workflow")
+                definition = task["definition"]
+                if isinstance(definition, str):
+                    definition = json.loads(definition)
+                nodes = definition["params"]["workflow"]["nodes"]
+                triggers = [node for node in nodes if node["type"] == "trigger"]
+                self.assertTrue(triggers)
+                self.assertTrue(
+                    all(node["data"].get("action") == "notify_only" for node in triggers)
+                )
+                if "伦敦金" in text:
+                    ops = [
+                        node["data"]["op"]
+                        for node in nodes
+                        if node["type"] == "indicator"
+                    ]
+                    self.assertEqual(ops, ["lt", "gt"])
+                else:
+                    indicator = next(
+                        node for node in nodes if node["type"] == "indicator"
+                    )
+                    self.assertEqual(indicator["data"]["field"], "last")
+                    self.assertEqual(indicator["data"]["op"], "lt")
 
     async def test_classifier_error_fail_closed_to_local(self) -> None:
         text = "提醒我喝水"

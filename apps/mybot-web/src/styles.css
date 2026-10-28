@@ -1935,6 +1935,12 @@ button { -webkit-tap-highlight-color: transparent; }
   font-size: 14px;
 }
 
+.login-note {
+  margin: 0;
+  color: var(--muted);
+  font-size: 14px;
+}
+
 .login form {
   display: flex;
   flex-direction: column;
@@ -2248,6 +2254,8 @@ input:focus, textarea:focus {
   .login-brand h1 { font-size: 36px; letter-spacing: -0.6px; }
 
   .login-lead { display: block; }
+
+  .login-note { display: none; }
 
   .login-body,
   .editor-body {

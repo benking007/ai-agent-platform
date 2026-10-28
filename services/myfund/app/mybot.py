@@ -14,7 +14,7 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .answer_cards import build_answer_cards, reader_markdown_from_cards
 from .auth import get_current_user
@@ -760,6 +760,93 @@ def post_schedule(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+class PriceAlertPreviewIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    text: str = Field(min_length=1, max_length=500)
+
+
+class PriceAlertMigrateIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    confirm: bool = True
+
+
+@router.post("/{bot_id}/price-alerts/preview")
+def post_price_alert_preview(
+    bot_id: int,
+    body: PriceAlertPreviewIn,
+    user: dict = Depends(get_current_user),
+):
+    """编译预览，不落库。确认条件后再创建或试跑。"""
+    from .price_alert_compile import preview_price_alert
+
+    uid = _user_id(user)
+    with get_conn() as conn:
+        _own_bot(conn, uid, bot_id)
+    return preview_price_alert(body.text)
+
+
+@router.post("/{bot_id}/schedules/{task_id}/watch-test")
+def post_schedule_watch_test(
+    bot_id: int,
+    task_id: int,
+    user: dict = Depends(get_current_user),
+):
+    """接到已有哨兵试跑：不建 run、不通知、不占冷却。"""
+    from .automation import _row_to_dict
+    from .workflow_sentinels import evaluate_sentinels, workflow_graph
+
+    uid = _user_id(user)
+    with get_conn() as conn:
+        _own_bot(conn, uid, bot_id)
+        row = conn.execute(
+            "SELECT * FROM automation_task "
+            "WHERE id = ? AND user_id = ? AND bot_id = ?",
+            (int(task_id), uid, int(bot_id)),
+        ).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="定时任务不存在")
+    task = _row_to_dict(row)
+    definition = task.get("definition")
+    if workflow_graph(definition) is None:
+        raise HTTPException(status_code=422, detail="任务没有 workflow 图")
+    return evaluate_sentinels(
+        definition,
+        int(task_id),
+        bypass_watch_hours=True,
+        task_name=str(task.get("name") or ""),
+        user_id=uid,
+    )
+
+
+@router.get("/{bot_id}/price-alert-migrations")
+def get_price_alert_migrations(bot_id: int, user: dict = Depends(get_current_user)):
+    """类 task 153 的提示词盯盘。只检测，不改任务。"""
+    from .price_alert_migrate import list_price_alert_migrations
+
+    uid = _user_id(user)
+    with get_conn() as conn:
+        _own_bot(conn, uid, bot_id)
+    return list_price_alert_migrations(uid, int(bot_id))
+
+
+@router.post("/{bot_id}/price-alert-migrations/{task_id}")
+def post_price_alert_migration(
+    bot_id: int,
+    task_id: int,
+    body: PriceAlertMigrateIn,
+    user: dict = Depends(get_current_user),
+):
+    """用户确认后，把一条提示词盯盘换成到价工作流。"""
+    from .price_alert_migrate import migrate_prompt_price_watch
+
+    uid = _user_id(user)
+    with get_conn() as conn:
+        _own_bot(conn, uid, bot_id)
+    return migrate_prompt_price_watch(
+        uid, int(bot_id), int(task_id), confirm=body.confirm
+    )
+
+
 @router.post("/{bot_id}/wake", status_code=202)
 async def post_wake(
     bot_id: int,
@@ -1102,6 +1189,26 @@ async def execute_mybot_run(run_id: int) -> None:
     from .mybot_wake import wake_origin_stays_local
 
     schedule_wake = wake_origin_stays_local(origin)
+    if not schedule_wake:
+        # 到价句在进专家之前本地编译。不改 MYBOT_DECISION_ROUTING / CUTOVER：
+        # 关键词仍可能把「盯着 / 提醒我」标成 expert，但能编成 watch 的原话
+        # 不到 ExpertCall。点数不足也不会把提醒做成研报卡。
+        # 没有到价阈值的深度走势分析仍走原来的分流。
+        from .price_alert_compile import fulfill_price_alert_turn
+
+        fulfilled = fulfill_price_alert_turn(user_id, bot_id, text)
+        if fulfilled is not None:
+            sink.open(execution="local")
+            if fulfilled.get("error"):
+                _finish_run(run_id, status="failed", error=str(fulfilled["error"]))
+            else:
+                _finish_run(
+                    run_id,
+                    status="succeeded",
+                    answer=str(fulfilled.get("answer") or ""),
+                )
+            sink.close_from_row()
+            return
     keyword_decision = None
     live_destination = "expert"
     exec_text = text
@@ -1272,7 +1379,9 @@ async def execute_mybot_run(run_id: int) -> None:
         "你是用户在 mybot 里创建的一个 bot，只服务当前这条对话。"
         "解释和盯盘，不替用户下单，不承诺收益。"
         "如果用户明确要盯盘、到价、跌破、涨过、高于或低于某个价格，"
-        "调用 create_bot_price_alert，不要调用 create_bot_schedule，也不要只口头答应。"
+        "必须调用 create_bot_price_alert，不要调用 create_bot_schedule，"
+        "也不要只回确认话术、研报卡或提示词提案。"
+        "这类句子在进专家之前会先本地编译；若仍看到到价原话，同样必须调编译工具。"
         "如果用户明确要定时提醒、周期任务或只提醒一次，调用 create_bot_schedule，"
         "不要只口头答应。到点唤醒默认留在这个 bot 本地，创建时不要指定专家。"
     )

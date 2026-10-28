@@ -253,6 +253,10 @@ waiting_proposal / confirmed / silent / no_hit
 
 `mybot` 是工作流通知渠道（[ADR-0006](adr/0006-workflow-notify-mybot-channel.md)），不进 `notification_channel`。命中后把摘要写入任务 `bot_id` 的 bot 会话（`mybot_run.origin=workflow_notify`），不调用 ExpertCall。未挂靠 bot 时该节点失败并写明原因。
 
+纯到价提醒编译为 `watch.action=notify_only`（[ADR-0007](adr/0007-price-alert-notify-only.md)）：命中只发结构化提醒，不调模型。双向阈值拆成低于 / 高于两条链，文案写清方向。用户要写几句原因时仍用一条 `not_between` 加极短 Harness（`trigger_run`）。展示图仍由 `lower_graph` 展开，不把运行图写回 definition。
+
+到价原话在 `execute_mybot_run` 里、进入决策路由和 ExpertCall 之前本地编译。`MYBOT_DECISION_ROUTING` / `CUTOVER` 开关不变；关键词仍可能把「提醒」标成专家，但能编译的到价句不会只走 ExpertCall。深度走势分析（没有到价阈值）仍走专家。类 task 153 的半小时提示词盯盘只检测并给出一键迁移，确认前不改原任务。
+
 ### 9.2 通知内容
 
 - `output→notify` 直连：LLM 生成 ~200 字摘要（完整句子结尾，不硬截断）+ 「完整产物：{链接}」；

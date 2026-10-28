@@ -135,6 +135,9 @@ def lower_graph(original: dict) -> dict:
             "type": "data_script",
             "data": {"scriptKey": script_key, "params": params},
         }
+        action = trigger["data"].get("action") or "trigger_run"
+        if action not in {"trigger_run", "notify_only"}:
+            raise ValueError("trigger.action 无效")
         replacements[trigger["id"]] = {
             **trigger,
             "type": "watch",
@@ -143,7 +146,7 @@ def lower_graph(original: dict) -> dict:
                 "params": dict(params),
                 **indicator["data"],
                 **trigger["data"],
-                "action": "trigger_run",
+                "action": action,
             },
         }
         removed.add(indicator["id"])

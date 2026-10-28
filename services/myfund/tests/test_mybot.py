@@ -508,10 +508,10 @@ class MybotApiTests(unittest.TestCase):
         self.assertEqual(created.status_code, 201, created.text)
         bot_id = created.json()["id"]
         answer = (
-            "可以按这个盯盘规则跑。\n\n请回复确认后开始运行。\n\n"
-            '{"proposal":{"name":"贵州茅台跌破1300提醒","task_type":"W3_CONDITION",'
-            '"schedule_type":"daily","schedule_value":"15:10",'
-            '"description":"跌破1300提醒","symbols":["600519"],'
+            "可以按这个摘要规则跑。\n\n请回复确认后开始运行。\n\n"
+            '{"proposal":{"name":"工作日持仓摘要","task_type":"W6_SCHEDULED_REPORT",'
+            '"schedule_type":"daily","schedule_value":"09:00",'
+            '"description":"总结持仓","symbols":["600519"],'
             '"timezone":"Asia/Shanghai"}}'
         )
 
@@ -535,7 +535,7 @@ class MybotApiTests(unittest.TestCase):
             sent = self.client.post(
                 f"/api/mybots/{bot_id}/messages",
                 headers=self.alice,
-                json={"text": "帮我盯着贵州茅台，跌破1300提醒我"},
+                json={"text": "请专家做一份工作日持仓摘要"},
             )
         self.assertEqual(sent.status_code, 202, sent.text)
 
@@ -544,7 +544,7 @@ class MybotApiTests(unittest.TestCase):
         run = listed.json()["runs"][-1]
         self.assertTrue(run["proposal_id"])
         self.assertEqual(run["proposal_status"], "pending_approval")
-        self.assertEqual(run["proposal"]["name"], "贵州茅台跌破1300提醒")
+        self.assertEqual(run["proposal"]["name"], "工作日持仓摘要")
         self.assertEqual(run["proposal"]["symbols"], ["600519"])
 
         approved = self.client.post(

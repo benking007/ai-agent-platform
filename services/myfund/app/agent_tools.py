@@ -4465,7 +4465,17 @@ def _schedule_tool_payload(item: dict) -> dict:
     if item.get("degraded"):
         payload["degraded"] = True
         payload["degrade_reason"] = item.get("degrade_reason")
-    for key in ("symbol", "field", "op", "value", "value2", "notify_channel", "source"):
+    for key in (
+        "symbol",
+        "field",
+        "op",
+        "value",
+        "value2",
+        "notify_channel",
+        "source",
+        "action",
+        "watch_test_path",
+    ):
         if item.get(key) not in (None, ""):
             payload[key] = item.get(key)
     return payload
@@ -4574,8 +4584,11 @@ async def _h_create_bot_price_alert(args: dict) -> str:
 _reg(
     "create_bot_price_alert",
     "把一句到价/盯盘提醒编译成工作流：产品→指标→触发→短提示词→输出→通知当前 bot。"
-    "伦敦金低于 A 且高于 B 用一条 not_between（字段 xau_usd）。"
-    "用户说盯盘、跌破、涨过、高于或低于某价格时调用本工具，不要调用 create_bot_schedule。"
+    "纯提醒编译成 watch notify_only，命中不调模型。"
+    "双向到价在纯提醒下拆成低于、高于两条，命中文案写清方向；"
+    "用户要写几句原因时才用极短 Harness，并保持一条 not_between（字段 xau_usd）。"
+    "用户说盯盘、跌破、涨过、高于或低于某价格时调用本工具，不要调用 create_bot_schedule，"
+    "也不要只回研报卡或提示词提案。"
     "缺标的或缺阈值时不会创建任务，返回需要补充的问题。"
     "多个标的，或明确要求每 N 分钟写一篇分析，会降级为定时提示词，并在 message 里写明原因。"
     "未配置的飞书/钉钉等渠道会拒绝创建，不会静默变成没有通知的任务。"
@@ -4622,6 +4635,83 @@ _reg(
     ),
     _h_create_bot_price_alert,
     "🔔",
+    access="write",
+    credential_scope="user",
+)
+
+
+async def _h_suggest_price_alert_migration(args: dict) -> str:
+    """列出可换成到价工作流的提示词盯盘。不改任务。"""
+    surface = _str(args, "_surface")
+    if surface not in {"mybot_local", "expert"}:
+        return _err("这个工具只能在当前 bot 对话里查看迁移建议")
+    try:
+        user_id = int(args.get("_user_id"))
+        bot_id = int(args.get("_bot_id"))
+    except (TypeError, ValueError):
+        return _err("缺少当前 bot，无法查看迁移建议")
+    if user_id <= 0 or bot_id <= 0:
+        return _err("缺少当前 bot，无法查看迁移建议")
+    from .price_alert_migrate import list_price_alert_migrations
+
+    payload = list_price_alert_migrations(user_id, bot_id)
+    return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+
+
+_reg(
+    "suggest_price_alert_migration",
+    "检测当前 bot 下类似半小时提示词盯盘（task 153 一类）或可映射的条件提醒。"
+    "只返回建议，不修改任务。用户确认之前不要调用 migrate_prompt_price_watch。",
+    _schema({}),
+    _h_suggest_price_alert_migration,
+    "🔎",
+    access="read",
+    credential_scope="user",
+)
+
+
+async def _h_migrate_prompt_price_watch(args: dict) -> str:
+    """用户确认后，把一条提示词盯盘换成到价工作流。"""
+    surface = _str(args, "_surface")
+    if surface not in {"mybot_local", "expert"}:
+        return _err("这个工具只能在当前 bot 对话里迁移盯盘")
+    try:
+        user_id = int(args.get("_user_id"))
+        bot_id = int(args.get("_bot_id"))
+        task_id = int(args.get("task_id"))
+    except (TypeError, ValueError):
+        return _err("缺少任务或当前 bot，无法迁移")
+    if user_id <= 0 or bot_id <= 0 or task_id <= 0:
+        return _err("缺少任务或当前 bot，无法迁移")
+    confirm = args.get("confirm") is True
+    try:
+        from .price_alert_migrate import migrate_prompt_price_watch
+
+        item = migrate_prompt_price_watch(
+            user_id, bot_id, task_id, confirm=confirm
+        )
+    except HTTPException as exc:
+        detail = exc.detail if isinstance(exc.detail, str) else "迁移失败"
+        return _err(detail)
+    return json.dumps(item, ensure_ascii=False, separators=(",", ":"))
+
+
+_reg(
+    "migrate_prompt_price_watch",
+    "把一条提示词盯盘换成到价工作流。必须是用户明确同意之后，confirm 才传 true。"
+    "confirm 不是 true 时只返回预览，不改原任务，也不批量迁移。",
+    _schema(
+        {
+            "task_id": {"type": "integer", "description": "要迁移的 automation_task id"},
+            "confirm": {
+                "type": "boolean",
+                "description": "用户明确同意后才传 true",
+            },
+        },
+        required=["task_id"],
+    ),
+    _h_migrate_prompt_price_watch,
+    "🔁",
     access="write",
     credential_scope="user",
 )

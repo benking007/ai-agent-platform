@@ -30,3 +30,4 @@
 | [0004](0004-workflow-capability-registry.md) | 脚本 / 因子 / 数据接口统一为 Capability，run 快照记录 stamp | 采纳（已落地） | 2026-09-18 |
 | [0005](0005-workflow-graph-v2-branch-binding.md) | GraphSchema v2 迁移、branch 节点、HarnessBinding 与拓扑波次 | 采纳（已落地） | 2026-09-18 |
 | [0006](0006-workflow-notify-mybot-channel.md) | 工作流通知渠道增加 mybot，命中摘要进入 bot 会话 | 采纳 | 2026-10-28 |
+| [0007](0007-price-alert-notify-only.md) | 纯到价提醒编译为 notify_only，并在 ExpertCall 之前本地编译 | 采纳 | 2026-10-28 |

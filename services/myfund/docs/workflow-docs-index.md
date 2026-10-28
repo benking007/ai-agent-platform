@@ -35,7 +35,7 @@
 | [workflow-extension-guide.md](workflow-extension-guide.md) | 现行 | 加脚本/因子/接口/节点/改契约的一站式步骤与验收 | §4 已改为契约 + `nodes/<type>.py` |
 | [examples/watch-workflow.json](examples/watch-workflow.json) 等 | 现行 | 可直接 POST 的样例、脚本库返回样例、实测记录 | 含 [examples/branch-workflow.json](examples/branch-workflow.json)（双触发分支） |
 | [artifact-output-contract.md](artifact-output-contract.md) | 现行 | 成稿输出与 chart 块契约 | Harness 节点输出侧 |
-| [adr/](adr/README.md) | 现行 | 架构决策记录 | ADR-0001 节点契约；ADR-0002 可见面=可运行面；ADR-0003 节点结果先落 manifest；ADR-0004 能力注册表；ADR-0005 Graph v2 / branch / 绑定；ADR-0006 notify 渠道 mybot |
+| [adr/](adr/README.md) | 现行 | 架构决策记录 | ADR-0001 节点契约；ADR-0002 可见面=可运行面；ADR-0003 节点结果先落 manifest；ADR-0004 能力注册表；ADR-0005 Graph v2 / branch / 绑定；ADR-0006 notify 渠道 mybot；ADR-0007 纯提醒 notify_only 与到价句不进 ExpertCall |
 | `../contracts/workflow-node-contract.json` | 现行（运行时输入） | 节点类型/端口/连线规则/哨兵词表/默认值/渠道/格式/`data_api` 请求策略的唯一真相 | 后端导入期加载（`app/workflow/contract.py`、`fin_policy.py`）；前端由脚本生成副本 `src/lib/workflowContract.js`，`finRequestPolicy.js` 再由副本派生 |
 
 ### 2.2 能力层（脚本 / 因子 / 数据接口）
@@ -135,6 +135,10 @@
 | GET | `/api/automations/script-library` | 脚本库（元数据 + 字段发现） | workflow-sentinels §冷却与 API |
 | GET | `/api/automations/{id}/signals` | 命中信号状态与历史 | 同上 |
 | POST | `/api/automations/{id}/watch/test` | 监听试跑（不建 run/不通知/不占冷却/不受时段限制） | 同上 |
+| POST | `/api/mybots/{bot_id}/schedules/{task_id}/watch-test` | 同一试跑，挂在 bot 定时下，便于到价提醒一键确认 | ADR-0007 |
+| POST | `/api/mybots/{bot_id}/price-alerts/preview` | 到价编译预览，不落库 | ADR-0007 |
+| GET | `/api/mybots/{bot_id}/price-alert-migrations` | 检测类 153 的提示词盯盘，不改任务 | ADR-0007 |
+| POST | `/api/mybots/{bot_id}/price-alert-migrations/{task_id}` | `confirm=true` 时换成到价工作流并停用原任务 | ADR-0007 |
 | POST | `/api/automations` / PUT `/api/automations/{id}` | 保存含图任务（保存期 `parse_workflow` 校验，422 文案见节点模块与 `plan.py`） | automation-architecture §12 |
 | POST | `/api/automations/{id}/run` · `/cancel` | 手动运行 / 终止 | 同上 |
 | GET | `/api/automations/runs` · `/runs/{run_id}/strategy` | 运行列表 / 冻结策略快照 | automation-observability |

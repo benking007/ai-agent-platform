@@ -87,7 +87,10 @@ _email_rate_lock = threading.Lock()
 _email_last_sent: dict[str, float] = {}  # email -> 上次发信 epoch（60s 限频）
 
 # Google 建号用户没有密码：password_hash 存此标记（非 pbkdf2 格式，verify_password 必 False）。
+# 邮箱验证码首次登录自动建户同样没有密码，沿用此标记。
 _NO_PASSWORD_MARK = "!no-password!"
+# 对齐 MySQL user.username VARCHAR(191)；邮箱注册在长度内仍直接用邮箱当用户名。
+_USERNAME_MAX_LEN = 191
 
 _google_bind_lock = threading.Lock()
 _google_bind_store: dict[str, dict] = {}  # bind_token -> {email, google_sub, expire}
@@ -888,37 +891,82 @@ def register_verify(body: RegisterVerifyIn):
     }
 
 
-@router.post("/login/code")
-def login_code(body: EmailCaptchaIn):
-    email = body.email.strip().lower()
-    if not _EMAIL_RE.fullmatch(email):
-        raise HTTPException(status_code=400, detail="邮箱格式不正确")
-    if not _verify_captcha(body.captcha_id, body.captcha_text):
-        raise HTTPException(status_code=400, detail="图形验证码错误或已过期")
-    _require_email_sender_configured()
-    with get_conn() as conn:
-        row = conn.execute("SELECT id FROM user WHERE email = ?", (email,)).fetchone()
-    if row is not None:
-        _issue_email_code(
-            email,
-            "login",
-            "【myfund】登录邮箱验证码",
-            "您的登录验证码是：{code}，5 分钟内有效。",
-        )
-    return {"sent": True}
+def _load_email_user(conn, email: str):
+    return conn.execute(
+        "SELECT id, username, email, enabled FROM user WHERE email = ?",
+        (email,),
+    ).fetchone()
 
 
-@router.post("/login/code/verify")
-def login_code_verify(body: EmailCodeVerifyIn):
-    email = body.email.strip().lower()
-    if not _consume_email_code(email, "login", body.code):
-        raise HTTPException(status_code=400, detail="邮箱验证码错误或已过期")
-    with get_conn() as conn:
-        row = conn.execute(
-            "SELECT id, username, email, enabled FROM user WHERE email = ?", (email,)
+def _username_taken(conn, username: str) -> bool:
+    return (
+        conn.execute(
+            "SELECT 1 FROM user WHERE username = ?", (username,)
         ).fetchone()
-    if row is None:
-        raise HTTPException(status_code=404, detail="用户不存在")
+        is not None
+    )
+
+
+def _pick_username_for_email(conn, email: str) -> str:
+    """新账号用户名默认用邮箱（与邮箱注册一致）；超长或撞车时改用本地部分加后缀。"""
+    if len(email) <= _USERNAME_MAX_LEN and not _username_taken(conn, email):
+        return email
+    local = email.split("@", 1)[0] or "user"
+    for n in range(0, 10000):
+        suffix = "" if n == 0 else f"_{n}"
+        stem_len = _USERNAME_MAX_LEN - len(suffix)
+        candidate = f"{(local[:stem_len] or 'user')}{suffix}"
+        if not _username_taken(conn, candidate):
+            return candidate
+    return f"u_{secrets.token_hex(8)}"[:_USERNAME_MAX_LEN]
+
+
+def _provision_email_otp_user(email: str) -> dict:
+    """登录验证码已通过且邮箱尚无账号时建户。并发已存在则返回原账号，不重复插入。"""
+    display_name = email.split("@", 1)[0] or email
+    preferences = json.dumps(dict(_DEFAULT_PREFERENCES), ensure_ascii=False)
+    with get_conn() as conn:
+        existing = _load_email_user(conn, email)
+        if existing is not None:
+            return dict(existing)
+        user_id = None
+        for attempt in range(3):
+            username = (
+                _pick_username_for_email(conn, email)
+                if attempt == 0
+                else f"u_{secrets.token_hex(6)}"[:_USERNAME_MAX_LEN]
+            )
+            try:
+                cur = conn.execute(
+                    "INSERT INTO user "
+                    "(username, password_hash, email, display_name, preferences) "
+                    "VALUES (?, ?, ?, ?, ?)",
+                    (
+                        username,
+                        _NO_PASSWORD_MARK,
+                        email,
+                        display_name,
+                        preferences,
+                    ),
+                )
+                user_id = cur.lastrowid
+                break
+            except sqlite3.IntegrityError:
+                existing = _load_email_user(conn, email)
+                if existing is not None:
+                    return dict(existing)
+        if user_id is None:
+            raise HTTPException(status_code=503, detail="服务暂时不可用，请稍后重试")
+        grant_signup(user_id, conn=conn)
+        created = _load_email_user(conn, email)
+        logger.info("邮箱验证码登录自动注册 email=%s user_id=%s", email, user_id)
+        created_row = dict(created) if created is not None else None
+    if created_row is None:
+        raise HTTPException(status_code=503, detail="服务暂时不可用，请稍后重试")
+    return created_row
+
+
+def _email_login_session(row: dict) -> dict:
     if not bool(row["enabled"]):
         raise HTTPException(status_code=403, detail="账号已禁用")
     token = create_token(row["id"], row["username"])
@@ -929,6 +977,47 @@ def login_code_verify(body: EmailCodeVerifyIn):
         "token": token,
         "balance": get_balance(row["id"]),
     }
+
+
+@router.post("/login/code")
+def login_code(body: EmailCaptchaIn):
+    """发送登录邮箱验证码。未注册邮箱同样发码，验码通过后再建户。
+
+    无论邮箱是否已注册，都返回 ``{"sent": true}``（发信失败时也不改状态码），
+    避免用响应区分账号是否存在。限流与验证码错误仍按原样返回。
+    """
+    email = body.email.strip().lower()
+    if not _EMAIL_RE.fullmatch(email):
+        raise HTTPException(status_code=400, detail="邮箱格式不正确")
+    if not _verify_captcha(body.captcha_id, body.captcha_text):
+        raise HTTPException(status_code=400, detail="图形验证码错误或已过期")
+    _require_email_sender_configured()
+    _issue_email_code(
+        email,
+        "login",
+        "【myfund】登录邮箱验证码",
+        "您的登录验证码是：{code}，5 分钟内有效。",
+    )
+    return {"sent": True}
+
+
+@router.post("/login/code/verify")
+def login_code_verify(body: EmailCodeVerifyIn):
+    """校验登录验证码。通过且邮箱未注册时建户，并签发与登录相同的会话。
+
+    验证码错误、过期或目的不匹配时直接拒绝，不会建户。
+    """
+    email = body.email.strip().lower()
+    if not _EMAIL_RE.fullmatch(email):
+        raise HTTPException(status_code=400, detail="邮箱格式不正确")
+    if not _consume_email_code(email, "login", body.code):
+        raise HTTPException(status_code=400, detail="邮箱验证码错误或已过期")
+    with get_conn() as conn:
+        row = _load_email_user(conn, email)
+        loaded = dict(row) if row is not None else None
+    if loaded is None:
+        loaded = _provision_email_otp_user(email)
+    return _email_login_session(loaded)
 
 
 @router.post("/forgot")

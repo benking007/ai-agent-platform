@@ -300,6 +300,13 @@ export const WORKFLOW_NODE_CONTRACT = deepFreeze({
           "cooldownSec": {
             "type": "integer",
             "minimum": 0
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "trigger_run",
+              "notify_only"
+            ]
           }
         }
       }
