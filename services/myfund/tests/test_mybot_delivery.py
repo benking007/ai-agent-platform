@@ -34,6 +34,7 @@ from app.mybot_delivery import (
     STATUS_FAILED,
     STATUS_IN_PROGRESS,
     STATUS_RECEIVED,
+    deliveries_for_run,
     delivery_for_run,
     ensure_mybot_delivery_schema,
     load_deliveries_for_messages,
@@ -179,6 +180,11 @@ class DeliveryStoreTests(unittest.TestCase):
         self.assertEqual(done["direction"], "from")
         self.assertFalse(done["selected"])
         self.assertEqual(done["status"], STATUS_RECEIVED)
+        hops = deliveries_for_run(9002, "succeeded", session_id="mybot:1:9002")
+        self.assertEqual([item["direction"] for item in hops], ["to", "from"])
+        self.assertEqual(hops[0]["call_id"], call_id)
+        self.assertNotEqual(hops[0]["direction"], "from")
+        self.assertEqual(hops[0]["status"], "sent")
         self.assertEqual(done["call_id"], call_id)
         self.assertEqual(
             done["agent"]["open_url"],

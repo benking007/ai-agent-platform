@@ -4,8 +4,10 @@ import test from 'node:test';
 import {
   PREFERRED_MENTIONS,
   activeMentionQuery,
+  botIdFromMentionHref,
   insertMention,
   mentionSession,
+  splitBotMentions,
 } from './mentions.js';
 
 const BOTS = [
@@ -57,4 +59,27 @@ test('insert keeps the visible @ name', () => {
   assert.equal(next.cursor, next.text.length);
   const kept = insertMention('请 @Do解析', 5, 'Docling');
   assert.equal(kept.text, '请 @Docling 解析');
+});
+
+const CHIP_BOTS = [
+  { id: 7, name: 'cursor/', icon: { shape: 'diamond', color: '#9CA3AF' } },
+  { id: 8, name: '研究助手', icon: { shape: 'hexagon', color: '#111418' } },
+  { id: 9, name: '研究', icon: { shape: 'circle', color: '#3B82F6' } },
+];
+
+test('mentions keep avatar identity and leave emails alone', () => {
+  const parts = splitBotMentions('发给 @cursor/ 看，邮箱 ops@example.com', CHIP_BOTS);
+  assert.equal(parts.filter((part) => part.type === 'mention').length, 1);
+  assert.equal(parts[1].bot.id, 7);
+  assert.equal(parts[1].bot.name, 'cursor/');
+  assert.equal(parts[1].value, '@cursor/');
+  assert.match(parts.map((part) => part.value).join(''), /ops@example.com/);
+  assert.equal(botIdFromMentionHref('mybot:bot:7'), '7');
+});
+
+test('longer bot names win and Chinese mentions do not need a space', () => {
+  const parts = splitBotMentions('@研究助手帮我看', CHIP_BOTS);
+  assert.equal(parts[0].type, 'mention');
+  assert.equal(parts[0].bot.id, 8);
+  assert.equal(parts[1].value, '帮我看');
 });

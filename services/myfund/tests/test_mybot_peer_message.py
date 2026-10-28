@@ -1,0 +1,197 @@
+# -*- coding: utf-8 -*-
+"""bot↔bot：已发提示不被回复改写，完成后在发送方追加新的来自提示。"""
+from __future__ import annotations
+
+import unittest
+
+from fastapi.testclient import TestClient
+
+from app.db import get_conn, init_db
+from app.main import app
+from app.mybot_delivery import deliveries_for_run
+from app.mybot_peer_message import (
+    deliver_peer_message,
+    dispatch_explicit_mentions,
+    mentioned_bots,
+    reply_peer_to_sender,
+)
+from app.mybot_peer_thread import load_peer_thread
+
+
+def _register(client: TestClient, username: str) -> dict:
+    response = client.post(
+        "/api/auth/register",
+        json={"username": username, "password": "pass1234"},
+    )
+    if response.status_code >= 400:
+        response = client.post(
+            "/api/auth/login",
+            json={"email": f"{username}@example.com", "password": "pass1234"},
+        )
+    assert response.status_code < 400, response.text
+    return {"Authorization": f"Bearer {response.json()['token']}"}
+
+
+class MentionParseTests(unittest.TestCase):
+    def test_skips_email_and_prefers_longer_name(self):
+        bots = [
+            {"id": 2, "name": "研究助手"},
+            {"id": 3, "name": "研究"},
+        ]
+        hits = mentioned_bots("邮箱 ops@example.com，请 @研究助手帮我", bots, source_id=1)
+        self.assertEqual([item["id"] for item in hits], [2])
+
+
+class PeerAppendTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        init_db()
+        cls.client = TestClient(app)
+        cls.headers = _register(cls.client, "peer_append_owner")
+
+    def _bot(self, name: str, icon: dict | None = None) -> int:
+        body = {"name": name, "persona": "短答"}
+        if icon:
+            body["icon"] = icon
+        response = self.client.post("/api/mybots", headers=self.headers, json=body)
+        self.assertEqual(response.status_code, 201, response.text)
+        return int(response.json()["id"])
+
+    def _run(self, bot_id: int, text: str) -> int:
+        with get_conn() as conn:
+            row = conn.execute(
+                "SELECT user_id FROM mybot WHERE id = ?",
+                (int(bot_id),),
+            ).fetchone()
+            cur = conn.execute(
+                "INSERT INTO mybot_run (user_id, bot_id, status, user_message, origin) "
+                "VALUES (?, ?, 'succeeded', ?, 'message')",
+                (int(row["user_id"]), int(bot_id), text),
+            )
+            return int(cur.lastrowid)
+
+    def test_reply_appends_from_tip_and_leaves_the_send_tip(self):
+        sender = self._bot("宿主", {"shape": "circle", "color": "#3B82F6"})
+        receiver = self._bot("研究助手", {"shape": "hexagon", "color": "#111418"})
+        run_id = self._run(sender, "@研究助手 看一下茅台")
+        sent = deliver_peer_message(
+            user_id=self._user(sender),
+            bot_id=sender,
+            run_id=run_id,
+            bot="研究助手",
+            message="看一下茅台",
+            spawn=False,
+        )
+        self.assertTrue(sent["ok"], sent)
+        self.assertFalse(sent["duplicate"])
+        call_id = sent["call_id"]
+        before = deliveries_for_run(run_id, "succeeded")
+        self.assertEqual([item["direction"] for item in before], ["to"])
+        self.assertEqual(before[0]["agent"]["name"], "研究助手")
+        self.assertEqual(before[0]["agent"]["bot"]["id"], receiver)
+        self.assertEqual(before[0]["agent"]["bot"]["icon"]["shape"], "hexagon")
+
+        with get_conn() as conn:
+            peer = conn.execute(
+                "SELECT id, origin, user_message, status FROM mybot_run "
+                "WHERE peer_call_id = ? AND origin = 'peer'",
+                (call_id,),
+            ).fetchone()
+        self.assertIsNotNone(peer)
+        self.assertEqual(peer["user_message"], "看一下茅台")
+        self.assertNotIn("来自「", peer["user_message"])
+
+        self.assertTrue(reply_peer_to_sender(int(peer["id"]), "茅台看完了"))
+        after = deliveries_for_run(run_id, "succeeded")
+        self.assertEqual([item["direction"] for item in after], ["to"])
+        self.assertEqual(after[0]["status"], before[0]["status"])
+        self.assertEqual(after[0]["agent"]["name"], "研究助手")
+
+        listed = self.client.get(f"/api/mybots/{sender}/runs", headers=self.headers)
+        self.assertEqual(listed.status_code, 200, listed.text)
+        runs = listed.json()["runs"]
+        original = next(item for item in runs if item["id"] == run_id)
+        self.assertEqual([item["direction"] for item in original["deliveries"]], ["to"])
+        self.assertEqual(original["delivery"]["direction"], "to")
+        reply = next(item for item in runs if item["origin"] == "peer_reply")
+        self.assertEqual(reply["user_message"], "")
+        self.assertEqual(reply["answer"], "茅台看完了")
+        self.assertEqual([item["direction"] for item in reply["deliveries"]], ["from"])
+        self.assertEqual(reply["deliveries"][0]["agent"]["name"], "研究助手")
+        self.assertNotEqual(reply["id"], run_id)
+
+        receiver_listed = self.client.get(
+            f"/api/mybots/{receiver}/runs",
+            headers=self.headers,
+        )
+        inbound = receiver_listed.json()["runs"][-1]
+        self.assertEqual(inbound["origin"], "peer")
+        self.assertEqual(inbound["user_message"], "看一下茅台")
+        self.assertEqual(inbound["peer"]["role"], "inbound")
+        self.assertEqual(inbound["peer"]["agent"]["name"], "宿主")
+        self.assertEqual(inbound["peer"]["call_id"], call_id)
+
+        sender_thread = load_peer_thread(
+            user_id=self._user(sender),
+            bot_id=sender,
+            call_id=call_id,
+        )
+        receiver_thread = load_peer_thread(
+            user_id=self._user(receiver),
+            bot_id=receiver,
+            call_id=call_id,
+        )
+        self.assertIsNotNone(sender_thread)
+        self.assertIsNotNone(receiver_thread)
+        self.assertEqual(sender_thread["call_id"], receiver_thread["call_id"])
+        self.assertEqual(sender_thread["agent"]["name"], "研究助手")
+        self.assertEqual(receiver_thread["agent"]["name"], "宿主")
+        self.assertEqual(sender_thread["messages"][0]["text"], "看一下茅台")
+        self.assertIn("茅台看完了", sender_thread["messages"][1]["text"])
+
+        again = deliver_peer_message(
+            user_id=self._user(sender),
+            bot_id=sender,
+            run_id=run_id,
+            bot="研究助手",
+            message="再看一次",
+            spawn=False,
+        )
+        self.assertTrue(again["duplicate"])
+        self.assertEqual(again["call_id"], call_id)
+        with get_conn() as conn:
+            peers = conn.execute(
+                "SELECT id FROM mybot_run WHERE origin = 'peer' AND peer_call_id = ?",
+                (call_id,),
+            ).fetchall()
+        self.assertEqual(len(peers), 1)
+
+    def test_explicit_mention_sends_once(self):
+        sender = self._bot("提及宿主")
+        self._bot("连接器")
+        run_id = self._run(sender, "请 @连接器 改一下授权")
+        sent = dispatch_explicit_mentions(
+            user_id=self._user(sender),
+            bot_id=sender,
+            run_id=run_id,
+            text="请 @连接器 改一下授权",
+            spawn=False,
+        )
+        self.assertEqual(len(sent), 1)
+        self.assertTrue(sent[0]["ok"], sent)
+        self.assertEqual(sent[0]["bot_name"], "连接器")
+        with get_conn() as conn:
+            row = conn.execute(
+                "SELECT user_message FROM mybot_run WHERE origin = 'peer' AND peer_bot_id = ?",
+                (sender,),
+            ).fetchone()
+        self.assertEqual(row["user_message"], "请 改一下授权")
+
+    def _user(self, bot_id: int) -> int:
+        with get_conn() as conn:
+            return int(
+                conn.execute(
+                    "SELECT user_id FROM mybot WHERE id = ?",
+                    (int(bot_id),),
+                ).fetchone()["user_id"]
+            )

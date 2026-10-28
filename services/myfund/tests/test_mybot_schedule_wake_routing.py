@@ -195,10 +195,12 @@ class WakePromptVisibilityTests(unittest.TestCase):
     def setUpClass(cls) -> None:
         init_db()
 
-    def test_visible_chat_text_drops_schedule_and_wake_only(self) -> None:
+    def test_visible_chat_text_drops_schedule_wake_and_peer_reply(self) -> None:
         prompt = "提醒用户喝水，一句话即可。"
         self.assertEqual(visible_chat_user_text("schedule", prompt), "")
         self.assertEqual(visible_chat_user_text("WAKE", prompt), "")
+        self.assertEqual(visible_chat_user_text("peer", prompt), prompt)
+        self.assertEqual(visible_chat_user_text("peer_reply", prompt), "")
         self.assertEqual(visible_chat_user_text("message", prompt), prompt)
         self.assertEqual(visible_chat_user_text("", "你好"), "你好")
         self.assertEqual(visible_chat_user_text(None, "你好"), "你好")

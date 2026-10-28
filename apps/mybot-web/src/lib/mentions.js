@@ -116,3 +116,79 @@ export function mentionSession({ draft, cursor, bots, currentBotId } = {}) {
   if (!visible.length) return null;
   return { query, start: active.start, items: visible };
 }
+
+/** 正文里的 @bot。邮箱保持原文；已知 bot 名字变成可点的头像名字。 */
+
+const PUNCT = new Set('，。！？、,.!?;:；：）)】]》>"\'`'.split(''));
+
+function boundaryBefore(text, index) {
+  if (index <= 0) return true;
+  const prev = text[index - 1];
+  return !( /[A-Za-z0-9._%+\-@]/.test(prev) );
+}
+
+function boundaryAfter(ch) {
+  if (!ch) return true;
+  if (/\s/.test(ch) || PUNCT.has(ch)) return true;
+  return ch >= '\u4e00' && ch <= '\u9fff';
+}
+
+export function mentionBots(bots) {
+  const list = Array.isArray(bots) ? bots : [];
+  return list
+    .map((bot) => ({
+      id: bot?.id,
+      name: String(bot?.name || '').trim(),
+      icon: bot?.icon ?? null,
+    }))
+    .filter((bot) => bot.id != null && bot.id !== '' && bot.name)
+    .sort((a, b) => b.name.length - a.name.length);
+}
+
+export function splitBotMentions(text, bots) {
+  const raw = String(text || '');
+  const catalog = mentionBots(bots);
+  if (!raw || !catalog.length || !raw.includes('@')) {
+    return [{ type: 'text', value: raw }];
+  }
+  const hits = [];
+  const occupied = [];
+  for (const bot of catalog) {
+    const needle = `@${bot.name}`;
+    let start = 0;
+    while (start < raw.length) {
+      const index = raw.indexOf(needle, start);
+      if (index < 0) break;
+      const end = index + needle.length;
+      const after = end < raw.length ? raw[end] : '';
+      const overlaps = occupied.some(([left, right]) => !(end <= left || index >= right));
+      if (boundaryBefore(raw, index) && boundaryAfter(after) && !overlaps) {
+        occupied.push([index, end]);
+        hits.push({ start: index, end, bot });
+      }
+      start = index + 1;
+    }
+  }
+  if (!hits.length) return [{ type: 'text', value: raw }];
+  hits.sort((a, b) => a.start - b.start);
+  const parts = [];
+  let cursor = 0;
+  for (const hit of hits) {
+    if (hit.start > cursor) {
+      parts.push({ type: 'text', value: raw.slice(cursor, hit.start) });
+    }
+    parts.push({ type: 'mention', bot: hit.bot, value: raw.slice(hit.start, hit.end) });
+    cursor = hit.end;
+  }
+  if (cursor < raw.length) parts.push({ type: 'text', value: raw.slice(cursor) });
+  return parts;
+}
+
+export function mentionHref(botId) {
+  return `mybot:bot:${botId}`;
+}
+
+export function botIdFromMentionHref(href) {
+  const match = /^mybot:bot:(\d+)$/.exec(String(href || ''));
+  return match ? match[1] : '';
+}
