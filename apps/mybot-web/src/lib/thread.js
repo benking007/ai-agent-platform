@@ -632,15 +632,40 @@ function deliveryItem(delivery) {
   return { role: 'delivery', delivery };
 }
 
-function isPeerStatusTip(delivery, run) {
-  // bot↔bot 的「已发消息给 / 消息来自」不进对话。专家投递仍保留。
-  if (String(delivery?.agent?.kind || '') === 'peer_bot') return true;
-  const origin = String(run?.origin || '').trim().toLowerCase();
-  return origin === 'peer' || origin === 'peer_reply';
+function peerTipKey(delivery) {
+  // 一对 bot 共用一枚提示。专家投递不进这个键。
+  const agent = delivery?.agent;
+  if (!agent || String(agent.kind || '') !== 'peer_bot') return '';
+  const bot = agent.bot && typeof agent.bot === 'object' ? agent.bot : null;
+  if (bot && bot.id != null && String(bot.id) !== '') return `bot:${bot.id}`;
+  if (agent.id != null && String(agent.id) !== '') return `agent:${agent.id}`;
+  const name = String(agent.name || '').trim();
+  return name ? `name:${name}` : '';
+}
+
+function collapsePeerTips(items) {
+  // 时间线按时间升序。同一对 bot 只留最近一跳：
+  // 还在投是「已发消息给」，对方回了是「消息来自」，失败是「投递未完成」。
+  // 点开仍用这一跳的 call_id，进原来的 PeerThread。
+  const latest = new Map();
+  items.forEach((item, index) => {
+    if (item?.role !== 'delivery') return;
+    const key = peerTipKey(item.delivery);
+    if (!key) return;
+    latest.set(key, index);
+  });
+  if (!latest.size) return items;
+  const keep = new Set(latest.values());
+  return items.filter((item, index) => {
+    if (item?.role !== 'delivery') return true;
+    const key = peerTipKey(item.delivery);
+    if (!key) return true;
+    return keep.has(index);
+  });
 }
 
 function withDeliveries(items, run) {
-  const hops = deliveriesForRun(run).filter((item) => !isPeerStatusTip(item, run));
+  const hops = deliveriesForRun(run);
   if (!hops.length) return items;
   const origin = String(run?.origin || '').trim().toLowerCase();
   const leadFrom = origin === 'peer' || origin === 'peer_reply';
@@ -791,7 +816,7 @@ export function threadItems(runs) {
       items[i] = markBlock(item, laterUser, laterUserText);
     }
   }
-  return items;
+  return collapsePeerTips(items);
 }
 
 export function applyPendingChoice(items, pendingText) {

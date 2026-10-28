@@ -1,13 +1,13 @@
 # -*- coding: utf-8 -*-
 """bot↔bot 投递。
 
-同一轮、同一个目标只落一条接收运行。``@`` 直投和 ``send_to_bot`` 撞上时
-不再各写一笔「已发」，避免对方答两遍。
+同一来源运行、同一个目标只落一条接收运行。``@`` 直投和 ``send_to_bot`` 撞上时
+不再各写一笔，避免对方答两遍。新的一轮（另一条来源运行）仍会再投一次。
 接收方 ``origin=peer`` 的原文只给模型，列表不把它画成用户气泡。
-接收方做完后，在发送方时间线末尾追加一条已完成的 ``peer_reply`` 运行，
-对话里不再铺「已发消息给 / 消息来自」。
+接收方做完后，在发送方时间线末尾追加一条已完成的 ``peer_reply`` 运行。
+主对话里同一对 bot 的多轮「已发消息给 / 消息来自」由前端收成一条提示。
 
-不读 ROUTING / CUTOVER，也不新开 ExpertCall。
+不读 ROUTING / CUTOVER，也不新开 ExpertCall。点开提示仍走现有 peer thread。
 """
 from __future__ import annotations
 

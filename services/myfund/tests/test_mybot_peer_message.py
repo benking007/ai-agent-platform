@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""bot↔bot：已发提示不被回复改写，完成后在发送方追加新的来自提示。"""
+"""bot↔bot：同一来源运行只投一次，新的一轮仍再投。回复不改写已发，另追加来自。"""
 from __future__ import annotations
 
 import json
@@ -229,6 +229,59 @@ class PeerAppendTests(unittest.TestCase):
         self.assertNotIn("来自「", peers[0]["user_message"])
         self.assertEqual(len(tips), 1)
         self.assertEqual(tips[0]["expert_call_id"], sent[0]["call_id"])
+
+    def test_a_later_round_delivers_again_but_the_same_run_does_not(self):
+        sender = self._bot("续聊宿主")
+        self._bot("续聊助手")
+        first_run = self._run(sender, "@续聊助手 第一轮")
+        first = deliver_peer_message(
+            user_id=self._user(sender),
+            bot_id=sender,
+            run_id=first_run,
+            bot="续聊助手",
+            message="第一轮",
+            spawn=False,
+        )
+        self.assertTrue(first["ok"], first)
+        self.assertFalse(first["duplicate"])
+        second_run = self._run(sender, "@续聊助手 第二轮")
+        second = deliver_peer_message(
+            user_id=self._user(sender),
+            bot_id=sender,
+            run_id=second_run,
+            bot="续聊助手",
+            message="第二轮",
+            spawn=False,
+        )
+        self.assertTrue(second["ok"], second)
+        self.assertFalse(second["duplicate"])
+        self.assertNotEqual(second["call_id"], first["call_id"])
+        again = deliver_peer_message(
+            user_id=self._user(sender),
+            bot_id=sender,
+            run_id=second_run,
+            bot="续聊助手",
+            message="第二轮再说一次",
+            spawn=False,
+        )
+        self.assertTrue(again["duplicate"])
+        self.assertEqual(again["call_id"], second["call_id"])
+        with get_conn() as conn:
+            peers = conn.execute(
+                "SELECT user_message FROM mybot_run WHERE origin = 'peer' AND peer_bot_id = ?",
+                (sender,),
+            ).fetchall()
+            tips = conn.execute(
+                "SELECT message_id, expert_call_id FROM mybot_message_delivery "
+                "WHERE direction = 'to' AND message_id IN (?, ?)",
+                (first_run, second_run),
+            ).fetchall()
+        self.assertEqual(sorted(row["user_message"] for row in peers), ["第一轮", "第二轮"])
+        self.assertEqual(len(tips), 2)
+        self.assertEqual(
+            {row["expert_call_id"] for row in tips},
+            {first["call_id"], second["call_id"]},
+        )
 
     def _user(self, bot_id: int) -> int:
         with get_conn() as conn:

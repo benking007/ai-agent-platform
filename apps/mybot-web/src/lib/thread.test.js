@@ -284,7 +284,7 @@ test('peer reply appends 消息来自 and does not rewrite 已发消息给', () 
   assert.equal(done[2].text, '看完了，结论在上面。');
 });
 
-test('peer status tips and the inbound 来自 bubble stay out of the thread', () => {
+test('peer tips show once, and the inbound task stays out of the red bubble', () => {
   const sent = {
     direction: 'to',
     status: 'sent',
@@ -304,9 +304,12 @@ test('peer status tips and the inbound 来自 bubble stay out of the thread', ()
     answer: '已经发给行情助手。',
     deliveries: [sent, again],
   }]);
-  assert.deepEqual(sender.map((item) => item.role), ['user', 'bot']);
-  assert.equal(sender[1].text, '已经发给行情助手。');
-  assert.equal(sender.some((item) => item.role === 'delivery'), false);
+  assert.deepEqual(sender.map((item) => item.role), ['user', 'delivery', 'bot']);
+  assert.equal(sender[0].text, '@行情助手 查下恒生电子');
+  assert.equal(sender[2].text, '已经发给行情助手。');
+  assert.equal(sender[1].delivery.call_id, 'peer2');
+  assert.equal(sender[1].delivery.agent.kind, 'peer_bot');
+  assert.equal(deliveryVerb(sender[1].delivery.direction, sender[1].delivery.status), '已发消息给');
 
   const inbound = threadItems([{
     origin: 'peer',
@@ -315,9 +318,13 @@ test('peer status tips and the inbound 来自 bubble stay out of the thread', ()
     answer: '大盘这样看。',
     peer: { role: 'inbound', call_id: 'peerabc', agent: PEER_AGENT },
   }]);
-  assert.deepEqual(inbound.map((item) => item.role), ['bot']);
-  assert.equal(inbound[0].text, '大盘这样看。');
-  assert.equal(JSON.stringify(inbound).includes('来自'), false);
+  assert.deepEqual(inbound.map((item) => item.role), ['delivery', 'bot']);
+  assert.equal(inbound[1].text, '大盘这样看。');
+  assert.equal(inbound[0].delivery.direction, 'from');
+  assert.equal(inbound[0].delivery.call_id, 'peerabc');
+  assert.equal(deliveryVerb(inbound[0].delivery.direction, inbound[0].delivery.status), '消息来自');
+  assert.equal(inbound.some((item) => item.role === 'user'), false);
+  assert.equal(JSON.stringify(inbound).includes('来自「'), false);
   assert.equal(JSON.stringify(inbound).includes('请分析一下'), false);
 
   const reply = threadItems([{
@@ -332,8 +339,10 @@ test('peer status tips and the inbound 来自 bubble stay out of the thread', ()
       agent: PEER_AGENT,
     }],
   }]);
-  assert.deepEqual(reply.map((item) => item.role), ['bot']);
-  assert.equal(reply[0].text, '恒生电子收盘 19.74');
+  assert.deepEqual(reply.map((item) => item.role), ['delivery', 'bot']);
+  assert.equal(reply[1].text, '恒生电子收盘 19.74');
+  assert.equal(reply.some((item) => item.role === 'user'), false);
+  assert.equal(deliveryVerb(reply[0].delivery.direction, reply[0].delivery.status), '消息来自');
   assert.equal(deliveryVerb('to'), '已发消息给');
   assert.equal(deliveryVerb('from'), '消息来自');
 });
@@ -378,7 +387,7 @@ test('deliveryOpenUrl keeps workbench query context', () => {
   assert.equal(url, 'https://myfund.work/?expert_call_id=exp_open');
 });
 
-test('peer_bot tips stay off the thread while expert pills and open urls remain', () => {
+test('peer_bot tips show 已发消息给 and 投递未完成 without expert query params', () => {
   const delivery = {
     direction: 'to',
     selected: true,
@@ -394,10 +403,11 @@ test('peer_bot tips stay off the thread while expert pills and open urls remain'
       delivery,
     },
   ]);
-  assert.deepEqual(items.map((item) => item.role), ['user', 'status']);
-  assert.equal(items.some((item) => item.role === 'delivery'), false);
-  assert.equal(deliveryVerb(delivery.direction, delivery.status), '已发消息给');
-  const opened = deliveryOpenUrl(delivery);
+  assert.deepEqual(items.map((item) => item.role), ['user', 'delivery', 'status']);
+  assert.equal(items[1].delivery.call_id, 'exp_peer');
+  assert.equal(items[1].delivery.selected, true);
+  assert.equal(deliveryVerb(items[1].delivery.direction, items[1].delivery.status), '已发消息给');
+  const opened = deliveryOpenUrl(items[1].delivery);
   assert.equal(opened, 'https://bot.myfund.work/42');
   assert.equal(new URL(opened).searchParams.get('expert_call_id'), null);
 
@@ -417,11 +427,199 @@ test('peer_bot tips stay off the thread while expert pills and open urls remain'
       delivery: failed,
     },
   ]);
-  assert.equal(failedItems.some((item) => item.role === 'delivery'), false);
-  assert.equal(failedItems.at(-1).role, 'bot');
+  assert.deepEqual(failedItems.map((item) => item.role), ['user', 'delivery', 'bot']);
+  assert.equal(failedItems[1].delivery.status, 'failed');
+  assert.equal(deliveryVerb(failedItems[1].delivery.direction, failedItems[1].delivery.status), '投递未完成');
   assert.equal(failedItems.at(-1).text, '专家内部错误');
-  assert.equal(deliveryVerb(failed.direction, failed.status), '投递未完成');
-  assert.equal(deliveryOpenUrl(failed), 'https://bot.myfund.work/42');
+  assert.equal(deliveryOpenUrl(failedItems[1].delivery), 'https://bot.myfund.work/42');
+  assert.equal(new URL(deliveryOpenUrl(failedItems[1].delivery)).searchParams.get('expert_call_id'), null);
+});
+
+function peerFace(id, name) {
+  return {
+    id,
+    kind: 'peer_bot',
+    name,
+    icon: '',
+    open_url: `https://bot.myfund.work/${id}`,
+    bot: { id, name, icon: null },
+  };
+}
+
+test('one bot pair keeps a single tip that follows the latest hop', () => {
+  const quote = peerFace(42, '行情助手');
+  const research = peerFace(7, '研究助手');
+  const rounds = [
+    {
+      origin: 'message',
+      status: 'succeeded',
+      user_message: '@行情助手 查下恒生电子',
+      answer: '已经发给行情助手。',
+      deliveries: [{ direction: 'to', status: 'sent', call_id: 'peer1', agent: quote }],
+    },
+    {
+      origin: 'peer_reply',
+      status: 'succeeded',
+      user_message: '恒生电子收盘 19.74',
+      answer: '恒生电子收盘 19.74',
+      deliveries: [{ direction: 'from', status: 'received', call_id: 'peer1', agent: quote }],
+    },
+    {
+      origin: 'message',
+      status: 'succeeded',
+      user_message: '@行情助手 再看一眼',
+      answer: '再问一次。',
+      deliveries: [{
+        direction: 'to',
+        status: 'in_progress',
+        selected: true,
+        call_id: 'peer2',
+        agent: quote,
+      }],
+    },
+    {
+      origin: 'peer_reply',
+      status: 'succeeded',
+      user_message: '还是 19.74',
+      answer: '还是 19.74',
+      deliveries: [{ direction: 'from', status: 'received', call_id: 'peer2', agent: quote }],
+    },
+    {
+      origin: 'message',
+      status: 'succeeded',
+      user_message: '@研究助手 写段点评',
+      answer: '已经发给研究助手。',
+      deliveries: [{ direction: 'to', status: 'sent', call_id: 'peer3', agent: research }],
+    },
+  ];
+
+  const sending = threadItems(rounds.slice(0, 1));
+  assert.equal(sending.filter((item) => item.role === 'delivery').length, 1);
+  assert.equal(
+    deliveryVerb(sending[1].delivery.direction, sending[1].delivery.status),
+    '已发消息给',
+  );
+  assert.equal(sending[1].delivery.call_id, 'peer1');
+
+  const replied = threadItems(rounds.slice(0, 2));
+  const repliedTips = replied.filter((item) => item.role === 'delivery');
+  assert.equal(repliedTips.length, 1);
+  assert.equal(repliedTips[0].delivery.direction, 'from');
+  assert.equal(repliedTips[0].delivery.call_id, 'peer1');
+  assert.equal(deliveryVerb(repliedTips[0].delivery.direction, repliedTips[0].delivery.status), '消息来自');
+  assert.equal(replied.some((item) => item.role === 'user' && item.text.includes('@行情助手')), true);
+  assert.equal(replied.some((item) => item.role === 'bot' && item.text === '已经发给行情助手。'), true);
+  assert.equal(replied.some((item) => item.role === 'bot' && item.text === '恒生电子收盘 19.74'), true);
+  assert.equal(replied.some((item) => item.role === 'user' && item.text === '恒生电子收盘 19.74'), false);
+
+  const again = threadItems(rounds.slice(0, 3));
+  const againTips = again.filter((item) => item.role === 'delivery');
+  assert.equal(againTips.length, 1);
+  assert.equal(againTips[0].delivery.call_id, 'peer2');
+  assert.equal(againTips[0].delivery.status, 'in_progress');
+  assert.equal(deliveryVerb(againTips[0].delivery.direction, againTips[0].delivery.status), '已发消息给');
+
+  const done = threadItems(rounds);
+  const tips = done.filter((item) => item.role === 'delivery');
+  assert.equal(tips.length, 2);
+  assert.equal(tips[0].delivery.agent.name, '行情助手');
+  assert.equal(tips[0].delivery.direction, 'from');
+  assert.equal(tips[0].delivery.call_id, 'peer2');
+  assert.equal(deliveryVerb(tips[0].delivery.direction, tips[0].delivery.status), '消息来自');
+  assert.equal(tips[1].delivery.agent.name, '研究助手');
+  assert.equal(deliveryVerb(tips[1].delivery.direction, tips[1].delivery.status), '已发消息给');
+  assert.equal(tips[1].delivery.call_id, 'peer3');
+  const quoteAt = done.findIndex((item) => item.role === 'delivery' && item.delivery.call_id === 'peer2');
+  assert.equal(done[quoteAt + 1].text, '还是 19.74');
+  assert.equal(done.filter((item) => item.role === 'user').map((item) => item.text).length, 3);
+
+  const failedLater = threadItems([
+    rounds[0],
+    rounds[1],
+    {
+      origin: 'message',
+      status: 'failed',
+      user_message: '@行情助手 再问一次',
+      answer: '',
+      error: '发送失败',
+      deliveries: [{ direction: 'to', status: 'failed', call_id: 'peer-bad', agent: quote }],
+    },
+  ]);
+  const failedTips = failedLater.filter((item) => item.role === 'delivery');
+  assert.equal(failedTips.length, 1);
+  assert.equal(failedTips[0].delivery.call_id, 'peer-bad');
+  assert.equal(deliveryVerb(failedTips[0].delivery.direction, failedTips[0].delivery.status), '投递未完成');
+  assert.equal(failedLater.at(-1).text, '发送失败');
+  assert.equal(failedLater.some((item) => item.text === '恒生电子收盘 19.74'), true);
+
+  const inbound = threadItems([
+    {
+      origin: 'peer',
+      status: 'succeeded',
+      user_message: '来自「牛马」的消息：\n第一问',
+      answer: '第一答',
+      peer: { role: 'inbound', call_id: 'in-a', agent: peerFace(3, '牛马') },
+    },
+    {
+      origin: 'peer',
+      status: 'succeeded',
+      user_message: '来自「牛马」的消息：\n第二问',
+      answer: '第二答',
+      peer: { role: 'inbound', call_id: 'in-b', agent: peerFace(3, '牛马') },
+    },
+  ]);
+  assert.deepEqual(inbound.map((item) => item.role), ['bot', 'delivery', 'bot']);
+  assert.equal(inbound[1].delivery.call_id, 'in-b');
+  assert.equal(deliveryVerb(inbound[1].delivery.direction, inbound[1].delivery.status), '消息来自');
+  assert.equal(inbound[1].delivery.agent.open_url, 'https://bot.myfund.work/3');
+  assert.deepEqual(
+    inbound.filter((item) => item.role === 'bot').map((item) => item.text),
+    ['第一答', '第二答'],
+  );
+  assert.equal(inbound.some((item) => item.role === 'user'), false);
+  assert.equal(JSON.stringify(inbound).includes('第一问'), false);
+  assert.equal(JSON.stringify(inbound).includes('来自「'), false);
+});
+
+test('expert pills stay one per hop and are not folded across turns', () => {
+  const items = threadItems([
+    {
+      status: 'succeeded',
+      user_message: '先看茅台',
+      answer: '先交给专家。',
+      delivery: {
+        direction: 'to',
+        status: 'sent',
+        call_id: 'exp_a',
+        agent: EXPERT_AGENT,
+      },
+    },
+    {
+      status: 'succeeded',
+      user_message: '再写深一点',
+      answer: '写完了。',
+      deliveries: [
+        {
+          direction: 'to',
+          status: 'sent',
+          call_id: 'exp_b',
+          agent: EXPERT_AGENT,
+        },
+        {
+          direction: 'from',
+          status: 'received',
+          call_id: 'exp_b',
+          agent: EXPERT_AGENT,
+        },
+      ],
+    },
+  ]);
+  const tips = items.filter((item) => item.role === 'delivery');
+  assert.equal(tips.length, 3);
+  assert.deepEqual(tips.map((item) => item.delivery.direction), ['to', 'to', 'from']);
+  assert.deepEqual(tips.map((item) => item.delivery.call_id), ['exp_a', 'exp_b', 'exp_b']);
+  assert.equal(deliveryVerb(tips[0].delivery.direction, tips[0].delivery.status), '已发消息给');
+  assert.equal(deliveryVerb(tips[2].delivery.direction, tips[2].delivery.status), '消息来自');
 });
 
 test('a finished turn is a normal bot bubble', () => {
