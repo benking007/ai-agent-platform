@@ -26,8 +26,11 @@ import threading
 from datetime import datetime, timezone
 from typing import Any
 
+from . import connector_facade as facade
 from . import connector_mcp
+from . import connector_oauth
 from .connector_mcp import McpCallError, McpHttpSession
+from .connector_oauth import ConnectorError
 from .connector_schema import MYSQL_CONNECTOR_DDL, SQLITE_CONNECTOR_DDL
 from .db import _is_mysql_conn, get_conn, table_columns
 from .secret_store import decrypt_secret, encrypt_secret
@@ -38,10 +41,11 @@ TURN_SURFACES = frozenset({"mybot_local", "expert"})
 MAX_EXPOSED_TOOLS = 64
 _SLUG_RE = re.compile(r"^[a-z][a-z0-9-]{0,31}$")
 _TOKEN_RE = re.compile(r"^[A-Za-z0-9]{16,128}$")
+_API_KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_\-]{15,199}$")
 _EXPOSED_RE = re.compile(r"^mcp_([a-z][a-z0-9]{0,20})__([A-Za-z][A-Za-z0-9_]{0,40})$")
 _REMOTE_NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,40}$")
 _SLUG_NAME_RE = re.compile(r"^[a-z][a-z0-9]{0,20}$")
-_TOKEN_QUERY_RE = re.compile(r"(?i)(token=)[^&\s\"']+")
+_TOKEN_QUERY_RE = re.compile(r"(?i)((?:token|tavilyApiKey)=)[^&\s\"']+")
 _BEARER_RE = re.compile(r"(?i)(authorization:\s*bearer\s+)\S+")
 _STRIP_PREFIXES = ("tushare_", "query_", "get_", "ts_")
 _DROP_ARG_KEYS = frozenset({"token", "api_key", "authorization", "secret", "password"})
@@ -100,10 +104,14 @@ FINDATA_PRIORITY_NOTE = (
     "和基金净值、基金基础资料、基金日线以内置 fin-data / iFund 工具为准。"
     "这些范围内不要调用 Tushare，也不要两边各答一遍。"
     "Tushare 只用于内置工具没有覆盖的财务、股东、融资融券、资金流、期货等缺口。"
+    "Tavily 只做公开网页检索，不要用它回答 A 股行情、日线、估值或基金净值。"
 )
 
-# 官方 HTTP MCP 基址，token 由用户连接时再拼到 path 上。
+# 官方 HTTP MCP 基址。Tushare 的 key 连接时再拼到查询参数，其它家不把 key 写进目录。
 TUSHARE_ENDPOINT = "https://api.tushare.pro/mcp/"
+TAVILY_ENDPOINT = "https://mcp.tavily.com/mcp/"
+GDRIVE_ENDPOINT = "https://drivemcp.googleapis.com/mcp/v1"
+GSHEETS_ENDPOINT = "https://sheetsmcp.googleapis.com/mcp/v1"
 
 CATALOG_SEED: tuple[dict[str, Any], ...] = (
     {
@@ -121,32 +129,88 @@ CATALOG_SEED: tuple[dict[str, Any], ...] = (
         "credential_hint": "打开 tushare.pro，进入个人中心 → MCP Server，复制 MCP key。",
     },
     {
+        "slug": "tavily",
+        "name": "Tavily",
+        "summary": "官方 HTTP MCP。检索公开网页并保留来源链接，不回答行情和基金净值。",
+        "category": "信息检索",
+        "transport": "http",
+        "auth": "api_key",
+        "endpoint_url": TAVILY_ENDPOINT,
+        "availability": "available",
+        "sort_order": 15,
+        "docs_url": "https://docs.tavily.com/documentation/mcp",
+        "auth_url": "",
+        "credential_hint": "到 tavily.com 的账户页面复制 API key。",
+    },
+    {
         "slug": "dingtalk",
-        "name": "钉钉",
-        "summary": "日历与文档。OAuth 放到后续版本。",
-        "category": "办公协同",
-        "transport": "oauth",
+        "name": "钉钉办公",
+        "summary": "组织授权后只读日程和待办。不会发消息，也不包含听记。",
+        "category": "办公协作",
+        "transport": "facade",
         "auth": "oauth",
         "endpoint_url": "",
-        "availability": "stub",
+        "availability": "available",
         "sort_order": 20,
-        "docs_url": "",
+        "docs_url": "https://open.dingtalk.com/document/development/obtain-identity-credentials",
         "auth_url": "",
-        "credential_hint": "授权页面即将支持。",
+        "credential_hint": "使用钉钉组织授权。应用需开通日历读或待办读权限。",
+    },
+    {
+        "slug": "dingdoc",
+        "name": "钉钉文档",
+        "summary": "按 docKey 或 dentryUuid 读取文档块。只读，不会改文档。",
+        "category": "办公协作",
+        "transport": "facade",
+        "auth": "oauth",
+        "endpoint_url": "",
+        "availability": "available",
+        "sort_order": 21,
+        "docs_url": "https://open.dingtalk.com/document/development/api-docblocksquery",
+        "auth_url": "",
+        "credential_hint": "使用钉钉组织授权。应用需开通企业存储文件读权限。",
+    },
+    {
+        "slug": "dingtable",
+        "name": "钉钉 AI 表格",
+        "summary": "读取记录。追加一行只允许名称包含「测试」的数据表。",
+        "category": "办公协作",
+        "transport": "facade",
+        "auth": "oauth",
+        "endpoint_url": "",
+        "availability": "available",
+        "sort_order": 22,
+        "docs_url": "https://open.dingtalk.com/document/development/api-notable-listrecords",
+        "auth_url": "",
+        "credential_hint": "使用钉钉组织授权。应用需开通 AI 表格读权限；写入还要写权限。",
     },
     {
         "slug": "google",
-        "name": "Google",
-        "summary": "日历与云端文档。双连接放到后续版本。",
-        "category": "办公协同",
-        "transport": "oauth",
+        "name": "Google Drive",
+        "summary": "官方 Drive MCP。查找文件并读正文。不暴露复制、新建和权限工具。",
+        "category": "办公协作",
+        "transport": "http",
         "auth": "oauth",
-        "endpoint_url": "",
-        "availability": "stub",
+        "endpoint_url": GDRIVE_ENDPOINT,
+        "availability": "available",
         "sort_order": 30,
-        "docs_url": "",
+        "docs_url": "https://developers.google.com/workspace/drive/api/guides/configure-mcp-server",
         "auth_url": "",
-        "credential_hint": "授权页面即将支持。",
+        "credential_hint": "使用 Google 账号授权。云端项目需启用 Drive API 和 Drive MCP。",
+    },
+    {
+        "slug": "gsheets",
+        "name": "Google Sheets",
+        "summary": "官方 Sheets MCP。读取范围；追加一行只允许标题包含「测试」的表格。",
+        "category": "办公协作",
+        "transport": "http",
+        "auth": "oauth",
+        "endpoint_url": GSHEETS_ENDPOINT,
+        "availability": "available",
+        "sort_order": 31,
+        "docs_url": "https://developers.google.com/workspace/sheets/api/guides/configure-mcp-server",
+        "auth_url": "",
+        "credential_hint": "使用 Google 账号授权。需要 Sheets 读写范围，但只会改测试表。",
     },
     {
         "slug": "docling",
@@ -173,22 +237,18 @@ _SESSIONS: dict[tuple[int, str], McpHttpSession] = {}
 _transport_override: connector_mcp.Transport | None = None
 
 
-class ConnectorError(Exception):
-    def __init__(self, message: str, *, status_code: int = 400) -> None:
-        super().__init__(message)
-        self.status_code = status_code
-
-
 def set_mcp_transport(transport: connector_mcp.Transport | None) -> None:
     """测试注入出站传输。生产路径保持 None。"""
 
     global _transport_override
     _transport_override = transport
+    connector_oauth.set_oauth_transport(transport)
 
 
 def reset_connector_runtime() -> None:
     global _transport_override
     _transport_override = None
+    connector_oauth.reset_oauth_runtime()
     with _SESSION_LOCK:
         sessions = list(_SESSIONS.values())
         _SESSIONS.clear()
@@ -243,12 +303,23 @@ def tushare_overlaps_builtin(name: str) -> bool:
     return False
 
 
+def tool_alias(name: str) -> str:
+    """暴露名只保留字母数字和下划线，调用时再映射回上游原名。"""
+
+    text = re.sub(r"[^A-Za-z0-9_]", "_", name or "")
+    text = re.sub(r"_+", "_", text).strip("_")
+    if not _REMOTE_NAME_RE.fullmatch(text):
+        return ""
+    return text
+
+
 def exposed_tool_name(slug: str, remote: str) -> str | None:
     if not _SLUG_NAME_RE.fullmatch(slug or ""):
         return None
-    if not _REMOTE_NAME_RE.fullmatch(remote or ""):
+    alias = tool_alias(remote)
+    if not alias:
         return None
-    name = f"mcp_{slug}__{remote}"
+    name = f"mcp_{slug}__{alias}"
     if len(name) > 64:
         return None
     return name
@@ -346,6 +417,8 @@ def select_exposed_tools(slug: str, remote_tools: list[dict]) -> list[dict]:
         remote = str(tool.get("name") or "").strip()
         if slug == "tushare" and tushare_overlaps_builtin(remote):
             continue
+        if not facade.google_tool_allowed(slug, remote, tool):
+            continue
         exposed = exposed_tool_name(slug, remote)
         if not exposed:
             continue
@@ -363,6 +436,10 @@ def select_exposed_tools(slug: str, remote_tools: list[dict]) -> list[dict]:
             description = (
                 f"{description} 缺口数据：A股行情、日线、估值和基金净值"
                 "请用内置 fin-data / iFund，不要用本工具重复查询。"
+            )
+        elif slug == "tavily":
+            description = (
+                f"{description} 保留来源链接和时间。不要用于行情、日线、估值或基金净值。"
             )
         schema = tool.get("inputSchema")
         if not isinstance(schema, dict):
@@ -428,11 +505,12 @@ def list_connections(user_id: int) -> dict[str, Any]:
 def connect_user(user_id: int, slug: str, token: str) -> dict[str, Any]:
     uid = int(user_id)
     spec = _require_connectable(slug)
-    secret = _validate_token(token)
+    secret = _validate_secret(spec, token)
     session = McpHttpSession(
         str(spec["endpoint_url"]),
         secret,
         transport=_transport_override,
+        auth=_session_auth(str(spec["slug"])),
     )
     try:
         raw_tools = session.connect()
@@ -460,6 +538,9 @@ def connect_user(user_id: int, slug: str, token: str) -> dict[str, Any]:
         _discard_session(session)
         raise ConnectorError("连接服务暂时不可用，请稍后再试。", status_code=502) from None
     stored = sanitize_tool_defs(raw_tools, [secret])
+    if not stored:
+        _discard_session(session)
+        raise ConnectorError("没有发现可用工具。", status_code=502)
     now = _now()
     sealed = encrypt_secret(secret)
     with get_conn() as conn:
@@ -504,6 +585,88 @@ def disconnect_user(user_id: int, slug: str) -> dict[str, Any]:
     return {"ok": True, "slug": clean, "connected_count": _connected_count(catalog)}
 
 
+def begin_oauth(user_id: int, slug: str, base_url: str) -> str:
+    spec = _require_oauth_spec(slug)
+    return connector_oauth.build_authorize_url(int(user_id), str(spec["slug"]), base_url)
+
+
+def complete_oauth(code: str, state: str, base_url: str) -> str:
+    uid, slug = connector_oauth.consume_state(state)
+    spec = _require_oauth_spec(slug)
+    cred = connector_oauth.exchange_code(slug, code, base_url)
+    tools, cred, session = _establish_oauth(spec, cred)
+    if not tools:
+        if session is not None:
+            _discard_session(session)
+        raise ConnectorError("授权完成，但没有可用工具。", status_code=502)
+    secrets = connector_oauth.credential_secrets(
+        json.dumps(cred, ensure_ascii=False, separators=(",", ":"))
+    )
+    stored = sanitize_tool_defs(tools, secrets)
+    sealed = encrypt_secret(json.dumps(cred, ensure_ascii=False, separators=(",", ":")))
+    now = _now()
+    with get_conn() as conn:
+        ensure_connector_schema(conn)
+        _upsert_connection(
+            conn,
+            user_id=int(uid),
+            slug=slug,
+            credential_enc=sealed,
+            session_id=str(cred.get("mode") or "oauth")[:128],
+            tools_json=json.dumps(stored, ensure_ascii=False),
+            now=now,
+        )
+    if session is not None:
+        _remember_session(int(uid), slug, session)
+    logger.info(
+        "connector oauth connected user_id=%s slug=%s tools=%s mode=%s",
+        uid,
+        slug,
+        len(stored),
+        cred.get("mode") or "",
+    )
+    return slug
+
+
+def _establish_oauth(spec: dict[str, Any], cred: dict[str, Any]):
+    slug = str(spec["slug"])
+    if slug == "dingtalk":
+        return facade.tool_defs(slug), facade.probe_office(cred), None
+    if slug in {"dingdoc", "dingtable"}:
+        return facade.tool_defs(slug), facade.probe_identity(cred), None
+    token = str(cred.get("access_token") or "")
+    session = McpHttpSession(
+        str(spec.get("endpoint_url") or ""),
+        token,
+        transport=_transport_override,
+        auth="bearer",
+    )
+    try:
+        remote = session.connect()
+    except McpCallError as exc:
+        _discard_session(session)
+        if exc.code in _CREDENTIAL_CODES:
+            raise ConnectorError("Google 拒绝了授权凭证，请重新授权。", status_code=502) from None
+        facade.probe_google_rest(cred)
+        updated = dict(cred)
+        updated["mode"] = "rest"
+        return facade.tool_defs(slug), updated, None
+    updated = dict(cred)
+    updated["mode"] = "mcp"
+    visible = [
+        item
+        for item in remote
+        if isinstance(item, dict) and facade.google_tool_allowed(slug, str(item.get("name") or ""), item)
+    ]
+    visible.extend(facade.mcp_extras(slug))
+    if not visible:
+        _discard_session(session)
+        facade.probe_google_rest(cred)
+        updated["mode"] = "rest"
+        return facade.tool_defs(slug), updated, None
+    return visible, updated, session
+
+
 async def invoke_connector_tool(
     name: str,
     arguments: dict | None,
@@ -512,7 +675,7 @@ async def invoke_connector_tool(
     parsed = parse_exposed_name(name)
     if parsed is None:
         return None
-    slug, remote = parsed
+    slug, alias = parsed
     try:
         uid = int((context or {}).get("user_id"))
     except (TypeError, ValueError):
@@ -523,10 +686,17 @@ async def invoke_connector_tool(
     }
     if name not in allowed:
         return f"未知工具: {name}"
+    tool = _stored_tool(uid, slug, alias)
+    if tool is None:
+        return f"未知工具: {name}"
     clean_args = _public_args(arguments)
     secrets = _secrets_for_user(uid, slug)
+    remote = str(tool.get("name") or alias)
 
     def _call() -> str:
+        if tool.get("local") or slug in {"dingtalk", "dingdoc", "dingtable"}:
+            cred = _fresh_credential(uid, slug)
+            return facade.invoke(slug, remote, clean_args, cred)
         session = _session_for(uid, slug)
         return session.call_tool(remote, clean_args)
 
@@ -553,13 +723,14 @@ def sanitize_tool_defs(tools: list[dict], secrets: list[str]) -> list[dict]:
         schema = _redact_value(schema, secrets)
         if not isinstance(schema, dict):
             schema = {"type": "object", "properties": {}}
-        out.append(
-            {
-                "name": remote[:80],
-                "description": redact_text(tool.get("description") or "", secrets)[:2000],
-                "inputSchema": schema,
-            }
-        )
+        item = {
+            "name": remote[:80],
+            "description": redact_text(tool.get("description") or "", secrets)[:2000],
+            "inputSchema": schema,
+        }
+        if tool.get("local") is True:
+            item["local"] = True
+        out.append(item)
     return out
 
 
@@ -614,6 +785,8 @@ def _require_connectable(slug: str) -> dict[str, Any]:
     if row is None:
         raise ConnectorError("没有这个应用", status_code=404)
     spec = _as_dict(row)
+    if spec.get("auth") == "oauth":
+        raise ConnectorError("这个应用要走授权页面，不能在这里粘贴密钥。", status_code=400)
     if (
         spec.get("availability") != "available"
         or spec.get("transport") != "http"
@@ -632,8 +805,38 @@ def _validate_slug(slug: str) -> str:
     return clean
 
 
-def _validate_token(token: str) -> str:
+def _require_oauth_spec(slug: str) -> dict[str, Any]:
+    clean = _validate_slug(slug)
+    with get_conn() as conn:
+        ensure_connector_schema(conn)
+        row = conn.execute(
+            """
+            SELECT slug, name, transport, auth, endpoint_url, availability
+            FROM connector_catalog WHERE slug = ?
+            """,
+            (clean,),
+        ).fetchone()
+    if row is None:
+        raise ConnectorError("没有这个应用", status_code=404)
+    spec = _as_dict(row)
+    if spec.get("availability") != "available" or spec.get("auth") != "oauth":
+        raise ConnectorError("该应用还不能授权", status_code=400)
+    if spec.get("transport") == "http" and not str(spec.get("endpoint_url") or "").strip():
+        raise ConnectorError("该应用还不能授权", status_code=400)
+    return spec
+
+
+def _validate_secret(spec: dict[str, Any], token: str) -> str:
     secret = (token or "").strip()
+    if spec.get("auth") == "api_key":
+        if not secret:
+            raise ConnectorError("请先粘贴 API key。", status_code=400)
+        if not _API_KEY_RE.fullmatch(secret):
+            raise ConnectorError(
+                "API key 格式不正确。请到 tavily.com 复制完整 key。",
+                status_code=400,
+            )
+        return secret
     if not secret:
         raise ConnectorError("请先粘贴 MCP key。", status_code=400)
     if not _TOKEN_RE.fullmatch(secret):
@@ -642,6 +845,13 @@ def _validate_token(token: str) -> str:
             status_code=400,
         )
     return secret
+
+
+def _session_auth(slug: str) -> str:
+    spec = _seed_by_slug(slug)
+    if spec.get("auth") in {"api_key", "oauth"}:
+        return "bearer"
+    return "query"
 
 
 def _probe_credential(session: McpHttpSession, spec: dict[str, Any]) -> None:
@@ -724,14 +934,20 @@ def _connection_rows(user_id: int) -> list[dict[str, Any]]:
 
 
 def _session_for(user_id: int, slug: str) -> McpHttpSession:
+    cred = _fresh_credential(user_id, slug)
     key = (int(user_id), slug)
     with _SESSION_LOCK:
         current = _SESSIONS.get(key)
     if current is not None:
         return current
-    secret = _load_secret(user_id, slug)
+    secret = str(cred.get("access_token") or cred.get("api_key") or "")
     endpoint = _endpoint_for(slug)
-    session = McpHttpSession(endpoint, secret, transport=_transport_override)
+    session = McpHttpSession(
+        endpoint,
+        secret,
+        transport=_transport_override,
+        auth=_session_auth(slug),
+    )
     try:
         session.connect()
     except Exception as exc:  # noqa: BLE001
@@ -766,7 +982,36 @@ def _secrets_for_user(user_id: int, slug: str) -> list[str]:
         secret = _load_secret(user_id, slug)
     except Exception:
         return []
-    return [secret] if secret else []
+    return connector_oauth.credential_secrets(secret)
+
+
+def _fresh_credential(user_id: int, slug: str) -> dict[str, Any]:
+    raw = _load_secret(user_id, slug)
+    cred = connector_oauth.parse_credential(raw)
+    if cred.get("v") != 1:
+        return cred
+    before = str(cred.get("access_token") or "")
+    updated = connector_oauth.refresh_if_needed(int(user_id), slug, cred)
+    if str(updated.get("access_token") or "") != before:
+        _forget_session(int(user_id), slug)
+    return updated
+
+
+def _stored_tool(user_id: int, slug: str, alias: str) -> dict | None:
+    with get_conn() as conn:
+        row = conn.execute(
+            """
+            SELECT tools_json FROM user_connection
+            WHERE user_id = ? AND slug = ? AND status = 'connected' AND enabled = 1
+            """,
+            (int(user_id), slug),
+        ).fetchone()
+    if row is None:
+        return None
+    for tool in _load_tools(_as_dict(row).get("tools_json")):
+        if tool_alias(str(tool.get("name") or "")) == alias:
+            return tool
+    return None
 
 
 def _secrets_for_context(context: dict | None) -> list[str]:
@@ -829,6 +1074,25 @@ def _seed_catalog(conn) -> None:
             (item["slug"],),
         ).fetchone()
         if found is not None:
+            conn.execute(
+                """
+                UPDATE connector_catalog
+                SET name = ?, summary = ?, category = ?, transport = ?, auth = ?,
+                    endpoint_url = ?, availability = ?, sort_order = ?
+                WHERE slug = ?
+                """,
+                (
+                    item["name"],
+                    item["summary"],
+                    item["category"],
+                    item["transport"],
+                    item["auth"],
+                    item["endpoint_url"],
+                    item["availability"],
+                    int(item["sort_order"]),
+                    item["slug"],
+                ),
+            )
             continue
         conn.execute(
             """

@@ -69,6 +69,23 @@ def describe_mcp_failure(detail: str) -> tuple[str, str]:
     return "tool", text[:180]
 
 
+def bearer_mcp_url(endpoint: str) -> str:
+    """Bearer MCP 的地址本身不带 key。查询里的 token / tavilyApiKey 会被去掉。"""
+
+    raw = (endpoint or "").strip()
+    if not raw:
+        raise McpCallError("连接器没有 HTTP 地址")
+    parts = urlsplit(raw)
+    if parts.scheme not in {"https", "http"} or not parts.netloc:
+        raise McpCallError("连接器没有 HTTP 地址")
+    query = [
+        (key, value)
+        for key, value in parse_qsl(parts.query, keep_blank_values=True)
+        if key.lower() not in {"token", "tavilyapikey"}
+    ]
+    return urlunsplit((parts.scheme, parts.netloc, parts.path or "/", urlencode(query), ""))
+
+
 def official_mcp_url(endpoint: str, token: str) -> str:
     """拼出上游实际接受的 ``?token=`` 地址。
 
@@ -168,11 +185,16 @@ class McpHttpSession:
         *,
         transport: Transport | None = None,
         timeout: float = MCP_TIMEOUT_SEC,
+        auth: str = "query",
     ) -> None:
         self.session_id: str | None = None
         self.tools: list[dict[str, Any]] = []
         self._token = token
-        self._url = official_mcp_url(endpoint, token)
+        self._auth = "bearer" if auth == "bearer" else "query"
+        if self._auth == "bearer":
+            self._url = bearer_mcp_url(endpoint)
+        else:
+            self._url = official_mcp_url(endpoint, token)
         self._transport = transport or default_transport
         self._timeout = timeout
         self._next_id = 0
@@ -196,6 +218,8 @@ class McpHttpSession:
         }
         if self.session_id:
             headers["Mcp-Session-Id"] = self.session_id
+        if self._auth == "bearer" and self._token:
+            headers["Authorization"] = f"Bearer {self._token}"
         return headers
 
     def _post(self, payload: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -218,6 +242,9 @@ class McpHttpSession:
         if status >= 400:
             parsed = _parsed_or_none(_header(headers, "Content-Type"), raw)
             code, message = describe_mcp_failure(_failure_detail(parsed, raw))
+            if status in {401, 403} and code not in {"missing_token", "invalid_token"}:
+                code = "invalid_token"
+                message = "凭证被拒绝。请检查 key，或重新授权。"
             raise McpCallError(self._safe(message), code=code)
         try:
             return parse_mcp_body(_header(headers, "Content-Type"), raw)

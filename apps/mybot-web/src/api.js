@@ -292,6 +292,10 @@ export const connectorsApi = {
   disconnect: (slug) => request(`/api/connectors/connections/${encodeURIComponent(slug)}`, {
     method: 'DELETE',
   }),
+  oauthStart: (slug) => request('/api/connectors/oauth/start', {
+    method: 'POST',
+    body: { slug },
+  }),
 };
 
 /** 对话提案确认走 myfund 自动化任务：创建 pending_approval，再 approve / reject。 */

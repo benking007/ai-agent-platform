@@ -42,7 +42,7 @@ from app.connector_market import (  # noqa: E402
     set_mcp_transport,
     tushare_overlaps_builtin,
 )
-from app.connector_mcp import official_mcp_url, parse_mcp_body  # noqa: E402
+from app.connector_mcp import bearer_mcp_url, official_mcp_url, parse_mcp_body  # noqa: E402
 from app.connector_routes import router  # noqa: E402
 from app.db import get_conn, table_columns  # noqa: E402
 from app.schema_mysql import MYSQL_SCHEMA, MYSQL_TABLES  # noqa: E402
@@ -120,6 +120,7 @@ class ConnectorMarketTests(unittest.TestCase):
     def setUp(self) -> None:
         self.assertTrue(encryption_enabled())
         with get_conn() as conn:
+            conn.execute("DROP TABLE IF EXISTS connector_oauth_state")
             conn.execute("DROP TABLE IF EXISTS user_connection")
             conn.execute("DROP TABLE IF EXISTS connector_catalog")
             ensure_connector_schema(conn)
@@ -146,6 +147,7 @@ class ConnectorMarketTests(unittest.TestCase):
         self.assertNotIn("token=", row["endpoint_url"])
         self.assertIn("user_connection", MYSQL_TABLES)
         self.assertIn("connector_catalog", MYSQL_TABLES)
+        self.assertIn("connector_oauth_state", MYSQL_TABLES)
         self.assertIn("CREATE TABLE IF NOT EXISTS connector_catalog", SCHEMA)
         self.assertIn("CREATE TABLE IF NOT EXISTS connector_catalog", MYSQL_SCHEMA)
         client = _client(1)
@@ -153,8 +155,16 @@ class ConnectorMarketTests(unittest.TestCase):
         slugs = {item["slug"]: item for item in body["items"]}
         self.assertEqual(slugs["tushare"]["category"], "投研数据")
         self.assertEqual(slugs["tushare"]["auth"], "token")
-        self.assertEqual(slugs["dingtalk"]["availability"], "stub")
-        self.assertEqual(slugs["google"]["availability"], "stub")
+        self.assertEqual(slugs["dingtalk"]["availability"], "available")
+        self.assertEqual(slugs["dingtalk"]["name"], "钉钉办公")
+        self.assertEqual(slugs["dingtalk"]["category"], "办公协作")
+        self.assertEqual(slugs["dingdoc"]["auth"], "oauth")
+        self.assertEqual(slugs["dingtable"]["category"], "办公协作")
+        self.assertEqual(slugs["google"]["name"], "Google Drive")
+        self.assertEqual(slugs["google"]["availability"], "available")
+        self.assertEqual(slugs["gsheets"]["auth"], "oauth")
+        self.assertEqual(slugs["tavily"]["auth"], "api_key")
+        self.assertEqual(slugs["tavily"]["availability"], "available")
         self.assertEqual(slugs["docling"]["availability"], "stub")
         self.assertNotIn("endpoint_url", slugs["tushare"])
         self.assertNotIn("credential_enc", slugs["tushare"])
@@ -175,6 +185,10 @@ class ConnectorMarketTests(unittest.TestCase):
         self.assertNotIn(
             "/mcp/token=",
             official_mcp_url("https://api.tushare.pro/mcp/", "abc"),
+        )
+        self.assertEqual(
+            bearer_mcp_url("https://mcp.tavily.com/mcp/?tavilyApiKey=secret"),
+            "https://mcp.tavily.com/mcp/",
         )
         parsed = parse_mcp_body(
             "text/event-stream",
@@ -409,6 +423,7 @@ class ConnectorMarketTests(unittest.TestCase):
         self.assertLessEqual(len(exposed), 3 + 64)
         self.assertIn("fin-data", prompt)
         self.assertIn(FINDATA_PRIORITY_NOTE, prompt)
+        self.assertIn("Tavily", prompt)
         expert, expert_prompt = apply_turn_tools(
             builtin[:2],
             context={"user_id": 11, "surface": "expert"},
@@ -538,6 +553,481 @@ class ConnectorMarketTests(unittest.TestCase):
         )
         self.assertNotIn(TOKEN_A, json.dumps(seen))
         disconnect_user(31, "tushare")
+
+
+TAVILY_KEY = "tvly-testkey0123456789"
+DING_SECRET = "dingtestsecretvalueXX"
+GOOGLE_SECRET = "googletestsecretvalue"
+ACCESS = "ya29testAccessTokenValue"
+REFRESH = "refreshTokenValueXXXX"
+APP_TOKEN = "app-token-value-xxxx"
+
+
+def _json_response(status: int, payload: dict) -> tuple[int, dict, bytes]:
+    return status, {"Content-Type": "application/json"}, json.dumps(payload).encode()
+
+
+class _Router:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str, dict, bytes | None]] = []
+        self.mcp_tools = [
+            {"name": "tavily-search", "description": "search the web", "inputSchema": _SCHEMA},
+            {"name": "search_files", "description": "find files", "inputSchema": _SCHEMA},
+            {"name": "create_file", "description": "write a file", "inputSchema": _SCHEMA},
+            {"name": "get_values", "description": "read cells", "inputSchema": _SCHEMA},
+            {"name": "update_values", "description": "write cells", "inputSchema": _SCHEMA},
+        ]
+        self.mcp_status = 200
+        self.sheet_title = "测试表"
+
+    def __call__(self, method, url, headers, body, timeout):  # noqa: ANN001
+        self.calls.append((method, url, dict(headers), body))
+        if method == "DELETE":
+            return 200, {}, b""
+        if "oauth2.googleapis.com/token" in url:
+            return _json_response(
+                200,
+                {"access_token": ACCESS, "refresh_token": REFRESH, "expires_in": 3600},
+            )
+        if "userAccessToken" in url:
+            return _json_response(
+                200,
+                {
+                    "accessToken": ACCESS,
+                    "refreshToken": REFRESH,
+                    "expireIn": 7200,
+                    "corpId": "corp1",
+                },
+            )
+        if "/oauth2/accessToken" in url:
+            return _json_response(200, {"accessToken": APP_TOKEN, "expireIn": 7200})
+        if "/contact/users/me" in url:
+            return _json_response(200, {"unionId": "union-1", "nick": "测试"})
+        if "/calendars" in url and "/events" not in url:
+            return _json_response(
+                200,
+                {"calendars": [{"id": "primary", "summary": "主日历", "type": "primary"}]},
+            )
+        if "/events" in url:
+            return _json_response(
+                200,
+                {"events": [{"summary": "读日程", "start": {"dateTime": "2026-10-28T09:00:00+08:00"}}]},
+            )
+        if "tasks/query" in url:
+            return _json_response(200, {"todoCards": [{"subject": "待办甲", "isDone": False}]})
+        if "/blocks" in url:
+            return _json_response(200, {"result": {"data": [{"paragraph": {"text": "正文甲"}}]}})
+        if "/records/list" in url:
+            return _json_response(200, {"records": [{"id": "r1", "fields": {"标题": "甲"}}]})
+        if "/notable/" in url and "/sheets?" in url:
+            return _json_response(200, {"value": [{"id": "s1", "name": "正式表"}]})
+        if "/notable/" in url and "/records?" in url:
+            return _json_response(200, {"value": [{"id": "new1"}]})
+        if "drive/v3/about" in url:
+            return _json_response(200, {"user": {"displayName": "甲"}})
+        if "drive/v3/files" in url:
+            return _json_response(
+                200,
+                {
+                    "files": [
+                        {
+                            "id": "f1",
+                            "name": "说明.txt",
+                            "mimeType": "text/plain",
+                            "modifiedTime": "2026-10-28T00:00:00Z",
+                            "webViewLink": "https://drive.google.com/file/d/f1",
+                        }
+                    ]
+                },
+            )
+        if "sheets.googleapis.com" in url and ":append" in url:
+            return _json_response(200, {"updates": {"updatedRange": "测试表!A2"}})
+        if "sheets.googleapis.com" in url and "/values/" in url:
+            return _json_response(200, {"values": [["甲"]]})
+        if "sheets.googleapis.com" in url:
+            return _json_response(
+                200,
+                {
+                    "properties": {"title": self.sheet_title},
+                    "sheets": [{"properties": {"title": self.sheet_title}}],
+                },
+            )
+        if any(host in url for host in ("drivemcp", "sheetsmcp", "mcp.tavily.com")):
+            return self._mcp(body)
+        return 404, {"Content-Type": "application/json"}, b'{"message":"missing"}'
+
+    def _mcp(self, body: bytes | None):
+        if self.mcp_status >= 400:
+            return self.mcp_status, {"Content-Type": "application/json"}, b'{"error":"nope"}'
+        payload = json.loads(body.decode())
+        rpc = payload.get("method")
+        if rpc == "initialize":
+            result = {
+                "jsonrpc": "2.0",
+                "id": payload["id"],
+                "result": {"protocolVersion": "2025-03-26", "capabilities": {}},
+            }
+            return 200, {"Mcp-Session-Id": "sess"}, json.dumps(result).encode()
+        if rpc == "notifications/initialized":
+            return 202, {}, b""
+        if rpc == "tools/list":
+            result = {
+                "jsonrpc": "2.0",
+                "id": payload["id"],
+                "result": {"tools": self.mcp_tools},
+            }
+            return 200, {"Mcp-Session-Id": "sess"}, json.dumps(result).encode()
+        if rpc == "tools/call":
+            result = {
+                "jsonrpc": "2.0",
+                "id": payload["id"],
+                "result": {"content": [{"type": "text", "text": "mcp-body"}], "isError": False},
+            }
+            return 200, {"Mcp-Session-Id": "sess"}, json.dumps(result).encode()
+        return 400, {}, b'{"error":"unexpected"}'
+
+
+class ConnectorOAuthTests(ConnectorMarketTests):
+    def setUp(self) -> None:
+        super().setUp()
+        os.environ["DINGTALK_OAUTH_CLIENT_ID"] = "dingtestclientid"
+        os.environ["DINGTALK_OAUTH_CLIENT_SECRET"] = DING_SECRET
+        os.environ["GOOGLE_CONNECTOR_CLIENT_ID"] = "google-client-id.apps.googleusercontent.com"
+        os.environ["GOOGLE_CONNECTOR_CLIENT_SECRET"] = GOOGLE_SECRET
+        os.environ["CONNECTOR_PUBLIC_BASE_URL"] = "http://connector.test"
+        self.router = _Router()
+        set_mcp_transport(self.router)
+
+    def tearDown(self) -> None:
+        for key in (
+            "DINGTALK_OAUTH_CLIENT_ID",
+            "DINGTALK_OAUTH_CLIENT_SECRET",
+            "GOOGLE_CONNECTOR_CLIENT_ID",
+            "GOOGLE_CONNECTOR_CLIENT_SECRET",
+            "CONNECTOR_PUBLIC_BASE_URL",
+        ):
+            os.environ.pop(key, None)
+        super().tearDown()
+
+    def _start(self, client: TestClient, slug: str) -> str:
+        from urllib.parse import parse_qs, urlsplit
+
+        created = client.post("/api/connectors/oauth/start", json={"slug": slug})
+        self.assertEqual(created.status_code, 200, created.text)
+        self.assertNotIn(DING_SECRET, created.text)
+        self.assertNotIn(GOOGLE_SECRET, created.text)
+        self.assertNotIn(ACCESS, created.text)
+        query = parse_qs(urlsplit(created.json()["auth_url"]).query)
+        self.assertIn("state", query)
+        self.auth_url = created.json()["auth_url"]
+        self.assertIn(
+            "http%3A%2F%2Fconnector.test%2Fapi%2Fconnectors%2Foauth%2Fcallback",
+            self.auth_url,
+        )
+        return query["state"][0]
+
+    def test_dingtalk_oauth_connect_read_and_disconnect(self) -> None:
+        client = _client(7)
+        state = self._start(client, "dingtalk")
+        self.assertIn("login.dingtalk.com", self.auth_url)
+        with self.assertLogs("app.connector_market", level="INFO") as logs:
+            done = client.get(
+                "/api/connectors/oauth/callback",
+                params={"authCode": "auth-code-1", "state": state},
+                follow_redirects=False,
+            )
+        self.assertEqual(done.status_code, 302, done.text)
+        self.assertIn("status=ok", done.headers["location"])
+        self.assertIn("slug=dingtalk", done.headers["location"])
+        self.assertNotIn(ACCESS, done.headers["location"])
+        self.assertNotIn(ACCESS, "\n".join(logs.output))
+        self.assertNotIn(DING_SECRET, "\n".join(logs.output))
+        item = next(row for row in client.get("/api/connectors/catalog").json()["items"] if row["slug"] == "dingtalk")
+        self.assertTrue(item["connected"])
+        self.assertGreaterEqual(item["tool_count"], 3)
+        self.assertNotIn("endpoint_url", item)
+        with get_conn() as conn:
+            sealed = conn.execute(
+                "SELECT credential_enc FROM user_connection WHERE user_id = 7 AND slug = 'dingtalk'"
+            ).fetchone()["credential_enc"]
+        self.assertTrue(str(sealed).startswith("enc:v1:"))
+        self.assertNotIn(ACCESS, sealed)
+        self.assertEqual(_client(8).get("/api/connectors/connections").json()["items"], [])
+        text, icon = asyncio.run(
+            _run_handler(
+                "mcp_dingtalk__list_events",
+                {},
+                ["mcp_dingtalk__list_events"],
+                {"user_id": 7, "surface": "mybot_local"},
+            )
+        )
+        self.assertIn("读日程", text)
+        self.assertNotIn(ACCESS, text)
+        self.assertEqual(icon, "🔌")
+        event_urls = [url for method, url, _headers, _body in self.router.calls if "/events" in url]
+        self.assertTrue(event_urls)
+        self.assertNotIn(ACCESS, event_urls[0])
+        stranger, _icon = asyncio.run(
+            _run_handler(
+                "mcp_dingtalk__list_events",
+                {},
+                ["mcp_dingtalk__list_events"],
+                {"user_id": 8, "surface": "expert"},
+            )
+        )
+        self.assertIn("未知工具", stranger)
+        gone = client.delete("/api/connectors/connections/dingtalk")
+        self.assertEqual(gone.status_code, 200)
+        self.assertEqual(gone.json()["connected_count"], 0)
+        denied, _icon = asyncio.run(
+            _run_handler(
+                "mcp_dingtalk__list_events",
+                {},
+                ["mcp_dingtalk__list_events"],
+                {"user_id": 7, "surface": "mybot_local"},
+            )
+        )
+        self.assertIn("未知工具", denied)
+
+    def test_oauth_errors_are_chinese(self) -> None:
+        from urllib.parse import unquote
+
+        client = _client(7)
+        os.environ.pop("DINGTALK_OAUTH_CLIENT_ID", None)
+        os.environ.pop("DINGTALK_OAUTH_CLIENT_SECRET", None)
+        missing = client.post("/api/connectors/oauth/start", json={"slug": "dingtalk"})
+        self.assertEqual(missing.status_code, 503)
+        self.assertIn("DINGTALK_OAUTH_CLIENT_ID", missing.text)
+        self.assertNotIn(DING_SECRET, missing.text)
+        os.environ["DINGTALK_OAUTH_CLIENT_ID"] = "dingtestclientid"
+        os.environ["DINGTALK_OAUTH_CLIENT_SECRET"] = DING_SECRET
+        state = self._start(client, "dingtalk")
+        denied = client.get(
+            "/api/connectors/oauth/callback",
+            params={"error": "access_denied", "state": state},
+            follow_redirects=False,
+        )
+        self.assertIn("已拒绝授权", unquote(denied.headers["location"]))
+        state = self._start(client, "dingtalk")
+        tampered = state[:-8] + ("0" * 8)
+        bad = client.get(
+            "/api/connectors/oauth/callback",
+            params={"code": "auth-code-1", "state": tampered},
+            follow_redirects=False,
+        )
+        self.assertIn("授权校验失败", unquote(bad.headers["location"]))
+        state = self._start(client, "dingdoc")
+        first = client.get(
+            "/api/connectors/oauth/callback",
+            params={"code": "auth-code-1", "state": state},
+            follow_redirects=False,
+        )
+        self.assertIn("status=ok", first.headers["location"])
+        replay = client.get(
+            "/api/connectors/oauth/callback",
+            params={"code": "auth-code-1", "state": state},
+            follow_redirects=False,
+        )
+        self.assertIn("授权校验失败", unquote(replay.headers["location"]))
+        with get_conn() as conn:
+            rows = conn.execute(
+                "SELECT id FROM user_connection WHERE slug = 'dingtalk'"
+            ).fetchall()
+        self.assertEqual(list(rows), [])
+
+    def test_tavily_key_stays_out_of_the_url(self) -> None:
+        client = _client(7)
+        short = client.post("/api/connectors/connections", json={"slug": "tavily", "token": "short"})
+        self.assertEqual(short.status_code, 400)
+        self.assertEqual(self.router.calls, [])
+        created = client.post(
+            "/api/connectors/connections",
+            json={"slug": "tavily", "token": TAVILY_KEY},
+        )
+        self.assertEqual(created.status_code, 200, created.text)
+        self.assertGreaterEqual(created.json()["tool_count"], 1)
+        self.assertNotIn(TAVILY_KEY, created.text)
+        posted = [
+            (url, headers)
+            for method, url, headers, body in self.router.calls
+            if method == "POST" and body and b"tools/list" in body
+        ]
+        self.assertTrue(posted)
+        self.assertNotIn(TAVILY_KEY, posted[0][0])
+        self.assertIn(TAVILY_KEY, posted[0][1].get("Authorization", ""))
+        names = []
+        text, _icon = asyncio.run(
+            _run_handler(
+                "mcp_tavily__tavily_search",
+                {"query": "利率"},
+                ["mcp_tavily__tavily_search"],
+                {"user_id": 7, "surface": "expert"},
+            )
+        )
+        self.assertIn("mcp-body", text)
+        self.assertNotIn(TAVILY_KEY, text)
+        calls = [
+            json.loads(body.decode())
+            for method, _url, _headers, body in self.router.calls
+            if method == "POST" and body and b"tools/call" in body
+        ]
+        self.assertEqual(calls[-1]["params"]["name"], "tavily-search")
+        self.assertNotIn("query", names)
+
+    def test_google_mcp_filters_writes_and_falls_back(self) -> None:
+        client = _client(7)
+        state = self._start(client, "google")
+        self.assertIn("accounts.google.com", self.auth_url)
+        done = client.get(
+            "/api/connectors/oauth/callback",
+            params={"code": "4/0A-code", "state": state},
+            follow_redirects=False,
+        )
+        self.assertEqual(done.status_code, 302, done.text)
+        self.assertIn("status=ok", done.headers["location"])
+        item = next(row for row in client.get("/api/connectors/catalog").json()["items"] if row["slug"] == "google")
+        self.assertTrue(item["connected"])
+        text, _icon = asyncio.run(
+            _run_handler(
+                "mcp_google__search_files",
+                {"query": "说明"},
+                ["mcp_google__search_files"],
+                {"user_id": 7, "surface": "mybot_local"},
+            )
+        )
+        self.assertIn("mcp-body", text)
+        self.assertNotIn(ACCESS, text)
+        hidden, _icon = asyncio.run(
+            _run_handler(
+                "mcp_google__create_file",
+                {},
+                ["mcp_google__create_file"],
+                {"user_id": 7, "surface": "mybot_local"},
+            )
+        )
+        self.assertIn("未知工具", hidden)
+        mcp_calls = [url for _method, url, headers, body in self.router.calls if body and b"tools/call" in body]
+        self.assertTrue(any("drivemcp.googleapis.com" in url for url in mcp_calls))
+        self.assertTrue(all(ACCESS not in url for url in mcp_calls))
+
+        disconnect_user(7, "google")
+        self.router.mcp_status = 404
+        state = self._start(client, "google")
+        fallback = client.get(
+            "/api/connectors/oauth/callback",
+            params={"code": "4/0A-code", "state": state},
+            follow_redirects=False,
+        )
+        self.assertIn("status=ok", fallback.headers["location"])
+        rest, _icon = asyncio.run(
+            _run_handler(
+                "mcp_google__search_files",
+                {"name": "说明"},
+                ["mcp_google__search_files"],
+                {"user_id": 7, "surface": "mybot_local"},
+            )
+        )
+        self.assertIn("说明.txt", rest)
+        rest_urls = [url for _method, url, _headers, _body in self.router.calls if "drive/v3/files" in url]
+        self.assertTrue(rest_urls)
+        self.assertTrue(all(ACCESS not in url for url in rest_urls))
+
+    def test_write_guards_and_sheet_read(self) -> None:
+        from app import connector_facade as facade
+        from app.connector_market import ConnectorError
+
+        cred = {"v": 1, "access_token": ACCESS, "refresh_token": REFRESH, "expires_at": 4102444800, "union_id": "union-1", "mode": "rest"}
+        with self.assertRaises(ConnectorError) as denied:
+            facade.invoke(
+                "dingtable",
+                "append_test_row",
+                {"base_id": "base1", "sheet": "正式表", "fields": {"标题": "甲"}},
+                cred,
+            )
+        self.assertIn("测试", str(denied.exception))
+        saved = facade.invoke(
+            "dingtable",
+            "append_test_row",
+            {"base_id": "base1", "sheet": "测试表", "fields": {"标题": "甲"}},
+            cred,
+        )
+        self.assertIn("已向测试表追加一行", saved)
+        self.router.sheet_title = "正式账"
+        with self.assertRaises(ConnectorError) as sheets_denied:
+            facade.invoke(
+                "gsheets",
+                "append_test_row",
+                {"spreadsheet_id": "sheet123456", "range": "正式!A1", "values": ["甲"]},
+                cred,
+            )
+        self.assertIn("测试", str(sheets_denied.exception))
+        self.router.sheet_title = "测试表"
+        appended = facade.invoke(
+            "gsheets",
+            "append_test_row",
+            {"spreadsheet_id": "sheet123456", "range": "测试表!A1", "values": ["甲", "乙"]},
+            cred,
+        )
+        self.assertIn("已向测试表追加一行", appended)
+        self.assertTrue(any(":append" in url for _method, url, _headers, _body in self.router.calls))
+        read = facade.invoke(
+            "gsheets",
+            "get_values",
+            {"spreadsheet_id": "sheet123456", "range": "测试表!A1:B2"},
+            cred,
+        )
+        self.assertIn("甲", read)
+
+    def test_catalog_seed_refreshes_old_stub(self) -> None:
+        with get_conn() as conn:
+            conn.execute(
+                "UPDATE connector_catalog SET name = 'Google', availability = 'stub', "
+                "summary = 'old' WHERE slug = 'google'"
+            )
+        ensure_connector_schema()
+        with get_conn() as conn:
+            row = conn.execute(
+                "SELECT name, availability, endpoint_url FROM connector_catalog WHERE slug = 'google'"
+            ).fetchone()
+        self.assertEqual(row["name"], "Google Drive")
+        self.assertEqual(row["availability"], "available")
+        self.assertIn("drivemcp.googleapis.com", row["endpoint_url"])
+
+    def test_refresh_keeps_secrets_out_of_logs(self) -> None:
+        client = _client(7)
+        state = self._start(client, "gsheets")
+        done = client.get(
+            "/api/connectors/oauth/callback",
+            params={"code": "4/0A-code", "state": state},
+            follow_redirects=False,
+        )
+        self.assertIn("status=ok", done.headers["location"])
+        from app.secret_store import decrypt_secret, encrypt_secret
+
+        with get_conn() as conn:
+            sealed = conn.execute(
+                "SELECT credential_enc FROM user_connection WHERE user_id = 7 AND slug = 'gsheets'"
+            ).fetchone()["credential_enc"]
+            cred = json.loads(decrypt_secret(sealed))
+            cred["expires_at"] = 1
+            conn.execute(
+                "UPDATE user_connection SET credential_enc = ? WHERE user_id = 7 AND slug = 'gsheets'",
+                (encrypt_secret(json.dumps(cred)),),
+            )
+        before = len([url for _method, url, _headers, _body in self.router.calls if "oauth2.googleapis.com/token" in url])
+        text, _icon = asyncio.run(
+            _run_handler(
+                "mcp_gsheets__get_values",
+                {"spreadsheet_id": "sheet123456", "range": "A1:B2"},
+                ["mcp_gsheets__get_values"],
+                {"user_id": 7, "surface": "mybot_local"},
+            )
+        )
+        self.assertNotIn(ACCESS, text)
+        self.assertNotIn(REFRESH, text)
+        self.assertNotIn(GOOGLE_SECRET, text)
+        after = len([url for _method, url, _headers, _body in self.router.calls if "oauth2.googleapis.com/token" in url])
+        self.assertGreater(after, before)
 
 
 if __name__ == "__main__":

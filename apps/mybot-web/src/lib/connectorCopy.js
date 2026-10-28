@@ -14,8 +14,18 @@ export function connectorErrorCopy(raw) {
     || compact.includes('invalidtoken')
     || text.includes('token 无效')
   ) return INVALID_TOKEN;
+  if (compact.includes('access_denied') || text.includes('已拒绝授权')) {
+    return '已拒绝授权，没有建立连接。';
+  }
   if (text.startsWith('{') || text.startsWith('[')) return UNAVAILABLE;
   return text;
+}
+
+export function connectorRecommendRank(item) {
+  const slug = String(item?.slug || '');
+  if (slug === 'dingtalk' || slug === 'dingdoc' || slug === 'dingtable') return 0;
+  if (slug === 'google' || slug === 'gsheets') return 1;
+  return 2;
 }
 
 export function connectorAction(item) {

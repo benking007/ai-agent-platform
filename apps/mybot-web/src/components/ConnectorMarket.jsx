@@ -1,7 +1,12 @@
 import { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { connectorsApi, notifyConnectionsChanged } from '../api.js';
-import { connectorAction, connectorActionLabel, connectorErrorCopy } from '../lib/connectorCopy.js';
+import {
+  connectorAction,
+  connectorActionLabel,
+  connectorErrorCopy,
+  connectorRecommendRank,
+} from '../lib/connectorCopy.js';
 
 function stop(event) {
   event.stopPropagation();
@@ -22,7 +27,9 @@ function openAuthUrl(url) {
   if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
     throw new Error('授权地址无效');
   }
-  window.open(parsed.href, '_blank', 'noopener,noreferrer');
+  // 授权页回跳后要 postMessage，不能加 noopener。
+  const popup = window.open(parsed.href, 'connector-oauth', 'popup,width=520,height=720');
+  if (!popup) throw new Error('浏览器拦截了授权窗口，请允许弹窗后重试。');
 }
 
 function MarketDialog({
@@ -50,6 +57,9 @@ function MarketDialog({
     if (!q) return true;
     return `${item.name} ${item.summary} ${item.category}`.toLowerCase().includes(q);
   });
+  const ranked = chip === '推荐'
+    ? [...visible].sort((a, b) => connectorRecommendRank(a) - connectorRecommendRank(b))
+    : visible;
 
   return (
     <div className="modal-overlay connector-market-overlay" onClick={onClose} data-testid="connector-market">
@@ -91,11 +101,11 @@ function MarketDialog({
           ))}
         </div>
         {loadError ? <p className="auth-error">{loadError}</p> : null}
-        {visible.length === 0 ? (
+        {ranked.length === 0 ? (
           <p className="connector-empty">没有匹配的应用。</p>
         ) : (
           <div className="connector-grid">
-            {visible.map((item) => {
+            {ranked.map((item) => {
               const label = connectorActionLabel(item);
               return (
                 <article className="connector-card" key={item.slug} data-testid={`connector-card-${item.slug}`}>
@@ -138,7 +148,7 @@ function DetailDialog({
   onDisconnect,
   onReplace,
   onRefresh,
-  onAuthError,
+  onAuthorize,
 }) {
   const action = connectorAction(item);
   const showSecret = action === 'credential' || replacing;
@@ -163,7 +173,7 @@ function DetailDialog({
         </div>
         {item.connected && !replacing ? (
           <p className="modal-desc">
-            {`${item.name} 已连接${item.tool_count ? `，当前露出 ${item.tool_count} 个缺口工具` : ''}。断开后，名下 bot 和专家不能再调用这些工具。`}
+            {`${item.name} 已连接${item.tool_count ? `，当前露出 ${item.tool_count} 个工具` : ''}。断开后，名下 bot 和专家不能再调用这些工具。`}
           </p>
         ) : null}
         {showSecret ? (
@@ -203,13 +213,13 @@ function DetailDialog({
         {!showSecret && oauth ? (
           <>
             <p className="modal-desc">
-              {item.auth_url
-                ? '接下来会打开授权页面。完成后回到这里刷新连接状态。这里不会收集密钥。'
+              {item.availability === 'available'
+                ? '接下来会打开授权页面。完成后这个窗口会自动刷新连接状态。这里不会收集密钥。'
                 : (item.credential_hint || '这个应用要通过授权页面连接，当前版本还不能发起授权。')}
             </p>
             {error ? <p className="auth-error">{error}</p> : null}
             <div className="modal-actions">
-              {item.auth_url ? (
+              {item.availability === 'available' ? (
                 <button type="button" className="btn-ghost" onClick={onRefresh} disabled={busy}>
                   刷新状态
                 </button>
@@ -217,16 +227,11 @@ function DetailDialog({
               <button
                 type="button"
                 className="btn-primary"
-                disabled={!item.auth_url || busy}
-                onClick={() => {
-                  try {
-                    openAuthUrl(item.auth_url);
-                  } catch (err) {
-                    onAuthError(err?.message || '授权地址无效');
-                  }
-                }}
+                data-testid="connector-authorize"
+                disabled={item.availability !== 'available' || busy}
+                onClick={onAuthorize}
               >
-                {item.auth_url ? '去授权' : '即将支持'}
+                {item.availability === 'available' ? '去授权' : '即将支持'}
               </button>
             </div>
           </>
@@ -246,6 +251,11 @@ function DetailDialog({
               {item.auth === 'token' || item.auth === 'api_key' ? (
                 <button type="button" className="btn-ghost" onClick={onReplace} disabled={busy}>
                   更换 key
+                </button>
+              ) : null}
+              {item.auth === 'oauth' ? (
+                <button type="button" className="btn-ghost" onClick={onAuthorize} disabled={busy}>
+                  重新授权
                 </button>
               ) : null}
               <button type="button" className="btn-primary" onClick={onDisconnect} disabled={busy}>
@@ -306,6 +316,28 @@ export default function ConnectorMarket({ open, onClose }) {
     return () => window.removeEventListener('keydown', onKey);
   }, [open, detail, onClose]);
 
+  useEffect(() => {
+    if (!open && !detail) return undefined;
+    function onMessage(event) {
+      if (event.origin !== window.location.origin) return;
+      const data = event.data;
+      if (!data || data.type !== 'connector-oauth') return;
+      if (data.status === 'ok') {
+        reload()
+          .then(() => {
+            notifyConnectionsChanged();
+            setDetail(null);
+            setDetailError('');
+          })
+          .catch((err) => setDetailError(connectorErrorCopy(err?.message)));
+        return;
+      }
+      setDetailError(connectorErrorCopy(data.message || '授权没有完成，请重新连接。'));
+    }
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, [open, detail]);
+
   if (!open && !detail) return null;
   if (typeof document === 'undefined') return null;
 
@@ -321,7 +353,8 @@ export default function ConnectorMarket({ open, onClose }) {
     if (!detail) return;
     const value = secret.trim();
     if (!value) {
-      setDetailError('请先粘贴 MCP key。');
+      const label = detail.auth === 'api_key' ? 'API key' : 'MCP key';
+      setDetailError(`请先粘贴 ${label}。`);
       return;
     }
     setBusySlug(detail.slug);
@@ -350,6 +383,20 @@ export default function ConnectorMarket({ open, onClose }) {
       setDetail(null);
     } catch (err) {
       setDetailError(connectorErrorCopy(err?.message || '断开失败'));
+    } finally {
+      setBusySlug('');
+    }
+  }
+
+  async function authorize() {
+    if (!detail) return;
+    setBusySlug(detail.slug);
+    setDetailError('');
+    try {
+      const data = await connectorsApi.oauthStart(detail.slug);
+      openAuthUrl(data?.auth_url || '');
+    } catch (err) {
+      setDetailError(connectorErrorCopy(err?.message || '授权没有开始'));
     } finally {
       setBusySlug('');
     }
@@ -397,7 +444,7 @@ export default function ConnectorMarket({ open, onClose }) {
             setSecret('');
           }}
           onRefresh={() => { void refreshDetail(); }}
-          onAuthError={setDetailError}
+          onAuthorize={() => { void authorize(); }}
         />
       ) : null}
     </div>,
