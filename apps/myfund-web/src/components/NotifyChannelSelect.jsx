@@ -43,7 +43,8 @@ export default function NotifyChannelSelect({
           onChange={(e) => onChange?.(e.target.value)}
         >
           <option value="">{t('automations.notifyNotConfiguredOption')}</option>
-          {options.map((opt) => (
+          <option value="mybot">{t('settings.platform.mybot')}</option>
+          {options.filter((opt) => opt.value !== 'mybot').map((opt) => (
             <option key={opt.value} value={opt.value}>{opt.label}</option>
           ))}
         </select>

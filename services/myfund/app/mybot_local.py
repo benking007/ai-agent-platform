@@ -77,6 +77,7 @@ _LIGHT_TOOLS = (
     "watchlist_list",
     "agim_now",
     "create_bot_schedule",
+    "create_bot_price_alert",
 )
 # 查数至少 1 轮工具 + 1 轮短答；再留收尾 / 换参余量。
 _LIGHT_MAX_ITER = 6
@@ -208,6 +209,8 @@ async def _execute_light_chat(
         "短答即可结束，不要写成研报，不要承诺收益。"
         "需要当前时间，或「N分钟后 / N小时后」这类相对延迟，先调用 agim_now；"
         "不要声称系统没有时钟。"
+        "盯盘、到价、跌破、涨过、高于或低于某个价格时，调用 create_bot_price_alert，"
+        "不要调用 create_bot_schedule，也不要写成研报。"
         "只有用户明确要求定时提醒、周期任务或只提醒一次时，才调用 create_bot_schedule；"
         "一次性传 plan=once，重复传 plan=repeat 或让工具从原话判断。"
         "相对延迟的一次性提醒：用 agim_now 的 Asia/Shanghai 时间换算后，"

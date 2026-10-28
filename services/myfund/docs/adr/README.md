@@ -29,3 +29,4 @@
 | [0003](0003-workflow-node-results-in-manifest.md) | 节点级结果先落 manifest / trace，不新增 DB 表 | 采纳（已落地；表仍推迟） | 2026-09-18 |
 | [0004](0004-workflow-capability-registry.md) | 脚本 / 因子 / 数据接口统一为 Capability，run 快照记录 stamp | 采纳（已落地） | 2026-09-18 |
 | [0005](0005-workflow-graph-v2-branch-binding.md) | GraphSchema v2 迁移、branch 节点、HarnessBinding 与拓扑波次 | 采纳（已落地） | 2026-09-18 |
+| [0006](0006-workflow-notify-mybot-channel.md) | 工作流通知渠道增加 mybot，命中摘要进入 bot 会话 | 采纳 | 2026-10-28 |

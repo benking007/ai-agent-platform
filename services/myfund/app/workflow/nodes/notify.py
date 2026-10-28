@@ -113,6 +113,36 @@ def send_outcomes(
                     )
                     outcome.notes.append(f"产物分享链接生成失败：{exc}")
             body = append_notification_footer(body, as_of=as_of, gaps=material_gaps)
+            if channel.lower() == "mybot":
+                bot_raw = task.get("bot_id")
+                try:
+                    bot_id = int(bot_raw)
+                except (TypeError, ValueError):
+                    bot_id = 0
+                if bot_id <= 0:
+                    outcome.status = "failed"
+                    outcome.reason = "通知渠道 mybot 未挂靠 bot"
+                    outcome.notes.append(outcome.reason)
+                    outcome.duration_ms = round((time.monotonic() - started) * 1000, 3)
+                    continue
+                from ...mybot_workflow_notify import deliver_mybot_workflow_summary
+
+                result = deliver_mybot_workflow_summary(
+                    user_id=int(user_id),
+                    bot_id=bot_id,
+                    task_id=int(task["id"]) if task.get("id") is not None else None,
+                    title=title,
+                    body=body,
+                )
+                if not isinstance(result, dict) or not result.get("ok"):
+                    reason = ""
+                    if isinstance(result, dict):
+                        reason = str(result.get("error") or result.get("reason") or "").strip()
+                    outcome.status = "failed"
+                    outcome.reason = f"通知发送失败：{reason or '未知原因'}"
+                    outcome.notes.append(outcome.reason)
+                outcome.duration_ms = round((time.monotonic() - started) * 1000, 3)
+                continue
             result = send_notification(
                 int(user_id),
                 "workflow_notify",

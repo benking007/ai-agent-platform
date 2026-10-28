@@ -415,7 +415,8 @@ export const WORKFLOW_NODE_CONTRACT = deepFreeze({
     "feishu",
     "dingtalk",
     "email",
-    "qq"
+    "qq",
+    "mybot"
   ],
   "output_formats": [
     "markdown",
