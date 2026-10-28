@@ -21,11 +21,12 @@ import secrets
 import sqlite3
 import threading
 import time
+import urllib.error
 import urllib.request
 from datetime import date, datetime, timedelta, timezone
 from datetime import time as datetime_time
 from typing import Literal, Optional
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
@@ -442,36 +443,163 @@ def _consume_email_code(email: str, purpose: str, code: str) -> bool:
         return True
 
 
-def _send_email(to: str, subject: str, text: str) -> bool:
-    """用 urllib.request POST Resend API 发信；未配置密钥则跳过，失败不崩。"""
-    if not config.RESEND_API_KEY:
-        logger.warning("RESEND_API_KEY 未配置，跳过发信 to=%s", to)
-        return False
-    payload = json.dumps(
-        {"from": config.RESEND_FROM, "to": to, "subject": subject, "text": text}
-    ).encode("utf-8")
+_MAIL_BEARER_RE = re.compile(r"Bearer\s+\S+", re.IGNORECASE)
+_CF_EMAIL_SEND_URL = (
+    "https://api.cloudflare.com/client/v4/accounts/{account_id}/email/sending/send"
+)
+
+
+def _json_dict(raw: bytes) -> dict:
+    if not raw:
+        return {}
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _mail_error_summary(body: dict) -> str:
+    errors = body.get("errors")
+    if not isinstance(errors, list):
+        return ""
+    parts: list[str] = []
+    for item in errors[:3]:
+        if not isinstance(item, dict):
+            continue
+        code = item.get("code")
+        message = item.get("message")
+        if code is None and not message:
+            continue
+        parts.append(f"{code}:{message}")
+    return "; ".join(parts)
+
+
+def _redact_mail_detail(text: str) -> str:
+    """日志只留状态与错误码，不留下 token。"""
+    redacted = _MAIL_BEARER_RE.sub("Bearer [redacted]", text or "")
+    for secret in (config.CF_EMAIL_API_TOKEN, config.RESEND_API_KEY):
+        if secret and secret in redacted:
+            redacted = redacted.replace(secret, "[redacted]")
+    return redacted[:300]
+
+
+def _mail_error_detail(exc: BaseException) -> str:
+    if isinstance(exc, urllib.error.HTTPError):
+        summary = f"HTTP {exc.code}"
+        try:
+            raw = exc.read()
+        except Exception:  # noqa: BLE001 - 读失败响应体不影响回退
+            raw = b""
+        errors = _mail_error_summary(_json_dict(raw or b""))
+        if errors:
+            summary = f"{summary} {errors}"
+        return _redact_mail_detail(summary)
+    return _redact_mail_detail(f"{type(exc).__name__}: {exc}")
+
+
+def _post_mail_json(url: str, token: str, payload: dict) -> tuple[int, bytes]:
+    data = json.dumps(payload).encode("utf-8")
     req = urllib.request.Request(
-        config.RESEND_API_URL,
-        data=payload,
+        url,
+        data=data,
         method="POST",
         headers={
-            "Authorization": f"Bearer {config.RESEND_API_KEY}",
+            "Authorization": f"Bearer {token}",
             "Content-Type": "application/json",
             "User-Agent": "myfund-server/1.0 (self-hosted mail relay)",
         },
     )
-    try:
-        with urllib.request.urlopen(req, timeout=10) as resp:
-            return 200 <= resp.status < 300
-    except Exception as exc:  # noqa: BLE001 - 发信失败不阻塞注册流程
-        logger.warning("Resend 发信失败 to=%s: %s", to, exc)
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        return resp.status, resp.read()
+
+
+def _send_via_cloudflare(to: str, subject: str, text: str) -> bool:
+    """POST Cloudflare Email Sending REST。非 2xx、网络错误或 success:false 都算失败。"""
+    if not config.cloudflare_email_configured():
+        logger.warning("Cloudflare 邮件未完整配置，跳过 to=%s", to)
         return False
+    account_id = quote(str(config.CF_ACCOUNT_ID).strip(), safe="")
+    url = _CF_EMAIL_SEND_URL.format(account_id=account_id)
+    payload = {
+        "from": config.CF_EMAIL_FROM,
+        "to": to,
+        "subject": subject,
+        "text": text,
+    }
+    try:
+        status, raw = _post_mail_json(url, config.CF_EMAIL_API_TOKEN, payload)
+    except Exception as exc:  # noqa: BLE001 - 发信失败交给 Resend 回退
+        logger.warning("Cloudflare 发信失败 to=%s: %s", to, _mail_error_detail(exc))
+        return False
+    if not 200 <= status < 300:
+        logger.warning("Cloudflare 发信失败 to=%s status=%s", to, status)
+        return False
+    body = _json_dict(raw)
+    if body.get("success") is False:
+        logger.warning(
+            "Cloudflare 发信失败 to=%s status=%s errors=%s",
+            to,
+            status,
+            _mail_error_summary(body) or "success=false",
+        )
+        return False
+    logger.info("Cloudflare 发信成功 to=%s", to)
+    return True
+
+
+def _send_via_resend(to: str, subject: str, text: str) -> bool:
+    """POST Resend。保留为显式 provider 与 Cloudflare 失败后的回退。"""
+    if not config.resend_email_configured():
+        logger.warning("RESEND_API_KEY 未配置，跳过 Resend 发信 to=%s", to)
+        return False
+    payload = {
+        "from": config.RESEND_FROM,
+        "to": to,
+        "subject": subject,
+        "text": text,
+    }
+    try:
+        status, _raw = _post_mail_json(
+            config.RESEND_API_URL, config.RESEND_API_KEY, payload
+        )
+    except Exception as exc:  # noqa: BLE001 - 发信失败不阻塞注册流程
+        logger.warning("Resend 发信失败 to=%s: %s", to, _mail_error_detail(exc))
+        return False
+    if 200 <= status < 300:
+        logger.info("Resend 发信成功 to=%s", to)
+        return True
+    logger.warning("Resend 发信失败 to=%s status=%s", to, status)
+    return False
+
+
+def _send_email(to: str, subject: str, text: str) -> bool:
+    """产品系统邮件。Cloudflare 优先，失败回退 Resend。
+
+    ``MAIL_PROVIDER=resend`` 时只走 Resend。两边都未配置则跳过，失败不崩。
+    """
+    provider = config.resolved_mail_provider()
+    if provider == "resend":
+        return _send_via_resend(to, subject, text)
+    if provider != "cloudflare":
+        logger.warning("邮件服务未配置，跳过发信 to=%s", to)
+        return False
+    if config.cloudflare_email_configured():
+        if _send_via_cloudflare(to, subject, text):
+            return True
+        logger.warning("Cloudflare 发信失败，回退 Resend to=%s", to)
+    else:
+        logger.warning("Cloudflare 邮件未完整配置，尝试 Resend 回退 to=%s", to)
+    if config.resend_email_configured():
+        return _send_via_resend(to, subject, text)
+    logger.warning("Resend 未配置，无法回退 to=%s", to)
+    return False
 
 
 def _issue_email_code(email: str, purpose: str, subject: str, body_template: str) -> bool:
     """生成并发送 8 位邮箱码；发送失败时不留下可验证的验证码。"""
-    if not config.RESEND_API_KEY:
-        logger.warning("RESEND_API_KEY 未配置，无法发送邮箱验证码")
+    if not config.email_sender_configured():
+        logger.warning("邮件服务未配置，无法发送邮箱验证码")
         return False
     now = time.time()
     with _email_rate_lock:
@@ -506,7 +634,7 @@ def _issue_email_code(email: str, purpose: str, subject: str, body_template: str
 
 def _require_email_sender_configured() -> None:
     """在查找账户前检查配置，避免邮件服务未配置时泄露账户是否存在。"""
-    if not config.RESEND_API_KEY:
+    if not config.email_sender_configured():
         raise HTTPException(
             status_code=503,
             detail="邮箱验证码服务未配置，请联系管理员",

@@ -340,11 +340,80 @@ GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
 GOOGLE_USERINFO_URL = "https://www.googleapis.com/oauth2/v2/userinfo"
 
-# 邮箱验证码 / 图形验证码（Resend 发信 + Pillow 图形码）。未配置则发信禁用。
+# 产品系统邮件（注册 / 登录验证码 / 忘记密码）。
+# Cloudflare Email Sending 优先，失败回退 Resend。两者都未配置则发信禁用。
+def _env_stripped(name: str) -> str:
+    return (os.getenv(name) or "").strip()
+
+
+def _env_optional(*names: str) -> str | None:
+    for name in names:
+        value = _env_stripped(name)
+        if value:
+            return value
+    return None
+
+
 _resend_raw = os.getenv("RESEND_API_KEY")
 RESEND_API_KEY = (_resend_raw or "").strip() or None
 RESEND_FROM = os.getenv("RESEND_FROM", "no-replay@myfund.work")
 RESEND_API_URL = os.getenv("RESEND_API_URL", "https://api.resend.com/emails")
+
+# CF_* 为主名；同时接受 CLOUDFLARE_* 别名。发件地址可覆盖。
+_CF_EMAIL_FROM_DEFAULT = "welcome@no-replay.myfund.dev"
+CF_EMAIL_API_TOKEN = _env_optional("CF_EMAIL_API_TOKEN", "CLOUDFLARE_EMAIL_API_TOKEN")
+CF_ACCOUNT_ID = _env_optional("CF_ACCOUNT_ID", "CLOUDFLARE_ACCOUNT_ID")
+CF_EMAIL_FROM = (
+    _env_optional("CF_EMAIL_FROM", "CLOUDFLARE_EMAIL_FROM") or _CF_EMAIL_FROM_DEFAULT
+)
+# 空 / auto：凭据自动选择。cloudflare | resend 为显式指定。
+MAIL_PROVIDER = _env_stripped("MAIL_PROVIDER").lower()
+
+
+def cloudflare_email_configured() -> bool:
+    """Cloudflare 发信三要素：token、account id、from。"""
+    return bool(
+        (CF_EMAIL_API_TOKEN or "").strip()
+        and (CF_ACCOUNT_ID or "").strip()
+        and (CF_EMAIL_FROM or "").strip()
+    )
+
+
+def resend_email_configured() -> bool:
+    return bool((RESEND_API_KEY or "").strip())
+
+
+def resolved_mail_provider() -> str | None:
+    """返回 ``cloudflare``、``resend`` 或 ``None``（都不可用）。
+
+    ``MAIL_PROVIDER=cloudflare|resend`` 显式指定。
+    未设置时：Cloudflare 凭据齐全则 cloudflare，否则有 Resend key 则 resend。
+    """
+    explicit = (MAIL_PROVIDER or "").strip().lower()
+    if explicit in {"cloudflare", "resend"}:
+        return explicit
+    if explicit not in {"", "auto"}:
+        logger.warning("未知 MAIL_PROVIDER=%s，改为按凭据自动选择", explicit[:32])
+    if cloudflare_email_configured():
+        return "cloudflare"
+    if resend_email_configured():
+        return "resend"
+    return None
+
+
+def email_sender_configured() -> bool:
+    """注册 / 登录 / 找回密码的发信门闩。
+
+    Cloudflare 或 Resend 任一可用即视为已配置。
+    ``MAIL_PROVIDER=resend`` 时只认 Resend。
+    """
+    provider = resolved_mail_provider()
+    if provider == "resend":
+        return resend_email_configured()
+    if provider == "cloudflare":
+        return cloudflare_email_configured() or resend_email_configured()
+    return False
+
 
 # 验证码有效期（秒）与邮箱发送限频
 CAPTCHA_EXPIRE_SECONDS = int(os.getenv("MYFUND_CAPTCHA_EXPIRE_SECONDS", "300"))
