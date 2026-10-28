@@ -41,7 +41,8 @@ logger = logging.getLogger(__name__)
 
 _WAKE_ORIGINS = ("wake", "schedule")
 # peer / peer_reply 的 user_message 是 bot 之间的任务或回执，不是用户气泡。
-_HIDDEN_USER_ORIGINS = frozenset({"wake", "schedule", "peer_reply"})
+# 原文仍留在库里给模型；列表接口抹掉，避免画成红气泡。
+_HIDDEN_USER_ORIGINS = frozenset({"wake", "schedule", "peer", "peer_reply"})
 _ONCE_FAIL_COOLDOWN_SEC = 900
 
 
