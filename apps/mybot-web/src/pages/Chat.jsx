@@ -484,6 +484,8 @@ export default function Chat() {
   const streamRef = useRef(null);
   const streamEndRef = useRef(null);
   const composerRef = useRef(null);
+  const mentionPickerRef = useRef(null);
+  const mentionPointerInsideRef = useRef(false);
   const fileRef = useRef(null);
   const pendingUrlsRef = useRef([]);
   const stickRef = useRef(true);
@@ -1215,6 +1217,29 @@ export default function Chat() {
     setMentionIndex(0);
   }, [mentionKey]);
 
+  useEffect(() => {
+    if (!mentionOpen) return undefined;
+    function onPointerDown(event) {
+      const root = mentionPickerRef.current;
+      const target = event.target;
+      const inside = Boolean(root && target instanceof Node && root.contains(target));
+      mentionPointerInsideRef.current = inside;
+      if (!inside) setMentionDismissed(true);
+    }
+    function onPointerDone() {
+      mentionPointerInsideRef.current = false;
+    }
+    document.addEventListener('pointerdown', onPointerDown, true);
+    document.addEventListener('pointerup', onPointerDone, true);
+    document.addEventListener('pointercancel', onPointerDone, true);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true);
+      document.removeEventListener('pointerup', onPointerDone, true);
+      document.removeEventListener('pointercancel', onPointerDone, true);
+      mentionPointerInsideRef.current = false;
+    };
+  }, [mentionOpen]);
+
   function rememberComposerCursor(node) {
     if (!node) return;
     setMentionCursor(node.selectionStart ?? 0);
@@ -1439,6 +1464,7 @@ export default function Chat() {
                 activeIndex={Math.min(mentionIndex, mentionItems.length - 1)}
                 onHover={setMentionIndex}
                 onPick={chooseMention}
+                panelRef={mentionPickerRef}
               />
             ) : null}
             <form className="composer" onSubmit={send}>
@@ -1477,6 +1503,13 @@ export default function Chat() {
                 onClick={(event) => rememberComposerCursor(event.target)}
                 onKeyUp={(event) => rememberComposerCursor(event.target)}
                 onSelect={(event) => rememberComposerCursor(event.target)}
+                onBlur={(event) => {
+                  const next = event.relatedTarget;
+                  const root = mentionPickerRef.current;
+                  if (next instanceof Node && root?.contains(next)) return;
+                  if (mentionPointerInsideRef.current) return;
+                  setMentionDismissed(true);
+                }}
                 onKeyDown={onComposerKeyDown}
                 disabled={!bot || !bot.enabled}
                 enterKeyHint="send"
