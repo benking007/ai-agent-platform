@@ -637,7 +637,8 @@ button { -webkit-tap-highlight-color: transparent; }
   align-self: flex-end;
   background: var(--user);
   color: var(--user-ink, #fff);
-  border-radius: var(--thread-radius);
+  /* Full pill: 22px was < height/2 (~28px on a one-line bubble). */
+  border-radius: 9999px;
   font-weight: 400;
   white-space: pre-wrap;
 }
