@@ -15,9 +15,10 @@
   --accent-soft: #d7ecff;
   --user: #17191c;
   /* Conversation list. Sampled from the Grok Bot screenshots (1179×2556 @3x):
-     floor #f8f8f8, assistant bubble #f1f1f1, user bubble #b23034, card #fff,
-     ink #1c1c1e, secondary ~#8e8e93, link ~#766ac6 deepened to #6558c0. */
-  --thread-floor: #f8f8f8;
+     assistant bubble #f1f1f1, user bubble #b23034, card #fff,
+     ink #1c1c1e, secondary ~#8e8e93, link ~#766ac6 deepened to #6558c0.
+     Floor is the right-hand chat column (#fcfcfc / rgb(252, 252, 252)). */
+  --thread-floor: #fcfcfc;
   --thread-assistant: #f1f1f1;
   --thread-user: #b23034;
   --thread-card: #ffffff;
