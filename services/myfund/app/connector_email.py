@@ -1,7 +1,8 @@
 # -*- coding: utf-8 -*-
-"""常用邮箱：邮箱地址 + 授权码 / 应用专用密码。
+"""六张独立邮箱卡：邮箱地址 + 授权码 / 应用专用密码。
 
-服务商主机、端口和「163 走 POP3」来自 timecyber/email-mcp（MIT）：
+每张卡固定一个服务商，可以同时连接。企业邮不接入。
+主机、端口和「163 走 POP3」来自 timecyber/email-mcp（MIT）：
 https://github.com/timecyber/email-mcp
 配置说明：https://github.com/timecyber/email-mcp/blob/main/CONFIG_GUIDE.md
 
@@ -63,8 +64,6 @@ class Provider:
     imap: Endpoint
     pop3: Endpoint
     use_pop3: bool
-    # 上游 index.js 里整段被注释，CONFIG_GUIDE 仍要求手动指定。
-    upstream_commented: bool = False
 
     @property
     def read_protocol(self) -> str:
@@ -75,7 +74,8 @@ class Provider:
         return self.pop3 if self.use_pop3 else self.imap
 
 
-# 与 email-mcp EMAIL_CONFIGS 对齐。foxmail.com 是同一套 QQ 服务器，上游域名表只有 qq.com。
+# 与 email-mcp EMAIL_CONFIGS 对齐，只保留个人邮箱。foxmail.com 走 QQ 服务器。
+# 腾讯企业邮、网易企业邮、阿里云邮箱和阿里云企业邮不接入。
 PROVIDER_LIST: tuple[Provider, ...] = (
     Provider(
         "qq",
@@ -116,43 +116,6 @@ PROVIDER_LIST: tuple[Provider, ...] = (
         False,
     ),
     Provider(
-        "exmail",
-        "腾讯企业邮",
-        ("exmail.qq.com",),
-        Endpoint("smtp.exmail.qq.com", 465, True),
-        Endpoint("imap.exmail.qq.com", 993, True),
-        Endpoint("pop.exmail.qq.com", 995, True),
-        False,
-    ),
-    Provider(
-        "netease-enterprise",
-        "网易企业邮",
-        (),
-        Endpoint("smtphz.qiye.163.com", 587, False),
-        Endpoint("imaphz.qiye.163.com", 993, True),
-        Endpoint("pophz.qiye.163.com", 995, True),
-        True,
-        True,
-    ),
-    Provider(
-        "aliyun",
-        "阿里云邮箱",
-        ("aliyun.com", "alibaba-inc.com"),
-        Endpoint("smtp.mxhichina.com", 465, True),
-        Endpoint("imap.mxhichina.com", 993, True),
-        Endpoint("pop.mxhichina.com", 995, True),
-        False,
-    ),
-    Provider(
-        "aliyun-enterprise",
-        "阿里云企业邮",
-        (),
-        Endpoint("smtp.qiye.aliyun.com", 465, True),
-        Endpoint("imap.qiye.aliyun.com", 993, True),
-        Endpoint("pop.qiye.aliyun.com", 995, True),
-        False,
-    ),
-    Provider(
         "sina",
         "新浪邮箱",
         ("sina.com", "sina.cn"),
@@ -180,6 +143,98 @@ ALLOWED_HOSTS = frozenset(
     for host in (item.smtp.host, item.imap.host, item.pop3.host)
 )
 
+_GUIDE = "https://github.com/timecyber/email-mcp/blob/main/CONFIG_GUIDE.md"
+_GMAIL_APP = "https://support.google.com/accounts/answer/185833"
+_GUIDE_LINKS = ({"label": "如何获取授权码", "url": _GUIDE},)
+_GMAIL_LINKS = (
+    {"label": "如何获取授权码", "url": _GUIDE},
+    {"label": "Gmail 应用专用密码", "url": _GMAIL_APP},
+)
+
+
+@dataclass(frozen=True)
+class Mailbox:
+    slug: str
+    provider_id: str
+    name: str
+    summary: str
+    hint: str
+    placeholder: str
+    sort_order: int
+    help_links: tuple[dict[str, str], ...]
+
+
+# 市场主入口。slug 不能带连字符，工具名是 mcp_{slug}__。
+MAILBOXES: tuple[Mailbox, ...] = (
+    Mailbox(
+        "qqmail",
+        "qq",
+        "QQ 邮箱",
+        "用 QQ 或 Foxmail 地址和授权码连接。只读和保存草稿，不会发信。",
+        "填写 QQ 邮箱或 foxmail.com 地址，以及授权码（不是 QQ 密码）。"
+        "设置 → 账户 → 开启 IMAP/SMTP 后生成授权码。",
+        "name@qq.com",
+        43,
+        _GUIDE_LINKS,
+    ),
+    Mailbox(
+        "netease",
+        "163",
+        "网易邮箱（163 / 126 / yeah）",
+        "用 163、126 或 yeah.net 地址和授权码连接。按 POP3 收信，不能保存草稿，也不会发信。",
+        "填写 163.com、126.com 或 yeah.net 地址，以及授权码（不是登录密码）。"
+        "设置 → POP3/SMTP/IMAP → 开启服务并获取授权码。",
+        "name@163.com",
+        44,
+        _GUIDE_LINKS,
+    ),
+    Mailbox(
+        "gmailbox",
+        "gmail",
+        "Gmail",
+        "用 Gmail 地址和应用专用密码连接。只读和保存草稿，不会发信。",
+        "填写 Gmail 地址和应用专用密码（不是登录密码）。"
+        "Google 账号 → 安全性 → 两步验证 → 应用专用密码。",
+        "name@gmail.com",
+        45,
+        _GMAIL_LINKS,
+    ),
+    Mailbox(
+        "outlook",
+        "outlook",
+        "Outlook / Hotmail",
+        "用 Outlook、Hotmail、Live 或 MSN 地址和应用专用密码连接。只读和保存草稿，不会发信。",
+        "填写 Outlook、Hotmail、Live 或 MSN 地址，以及应用专用密码（不是登录密码）。",
+        "name@outlook.com",
+        46,
+        _GUIDE_LINKS,
+    ),
+    Mailbox(
+        "sinamail",
+        "sina",
+        "新浪邮箱",
+        "用 sina.com 或 sina.cn 地址和授权码连接。只读和保存草稿，不会发信。",
+        "填写新浪邮箱地址和授权码（不是登录密码）。",
+        "name@sina.com",
+        47,
+        _GUIDE_LINKS,
+    ),
+    Mailbox(
+        "sohumail",
+        "sohu",
+        "搜狐邮箱",
+        "用 sohu.com 地址和授权码连接。只读和保存草稿，不会发信。",
+        "填写搜狐邮箱地址和授权码（不是登录密码）。",
+        "name@sohu.com",
+        48,
+        _GUIDE_LINKS,
+    ),
+)
+MAILBOX_BY_SLUG: dict[str, Mailbox] = {item.slug: item for item in MAILBOXES}
+MAILBOX_SLUGS = frozenset(MAILBOX_BY_SLUG)
+# 旧的聚合卡不再出现在市场里。已经连上的凭证仍可调用，直到用户改连六张卡。
+LEGACY_EMAIL_SLUG = "email"
+
 # 模型能看见的名字。发信不在里面：市场里的 Gmail 规则是草稿可留、不会发信。
 EXPOSED_TOOLS = frozenset(
     {
@@ -205,10 +260,34 @@ def get_transport() -> Any:
     return _transport if _transport is not None else _STDLIB
 
 
-def provider_choices() -> list[dict[str, str]]:
-    choices = [{"id": "auto", "label": "自动识别"}]
-    choices.extend({"id": item.id, "label": item.label} for item in PROVIDER_LIST)
-    return choices
+def is_mailbox_slug(slug: str) -> bool:
+    return slug in MAILBOX_SLUGS or slug == LEGACY_EMAIL_SLUG
+
+
+def catalog_entries() -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    for box in MAILBOXES:
+        provider = PROVIDERS[box.provider_id]
+        rows.append(
+            {
+                "slug": box.slug,
+                "name": box.name,
+                "summary": box.summary,
+                "category": "办公协作",
+                "transport": "facade",
+                "auth": "authcode",
+                "endpoint_url": "",
+                "availability": "available",
+                "sort_order": box.sort_order,
+                "docs_url": _GMAIL_APP if provider.id == "gmail" else _GUIDE,
+                "auth_url": "",
+                "credential_form": "email_authcode",
+                "email_placeholder": box.placeholder,
+                "help_links": box.help_links,
+                "credential_hint": box.hint,
+            }
+        )
+    return rows
 
 
 def smtp_security(endpoint: Endpoint) -> str:
@@ -219,10 +298,18 @@ def smtp_security(endpoint: Endpoint) -> str:
     return "starttls"
 
 
-def build_credential(email: str, auth_code: str, provider: str) -> dict[str, str]:
+def build_credential(email: str, auth_code: str, provider: str, *, bound: bool = False) -> dict[str, str]:
     address = _clean_email(email)
     code = _clean_code(auth_code)
     chosen = resolve_provider(address, provider)
+    if bound:
+        domain = address.split("@", 1)[1].lower()
+        if domain not in chosen.domains:
+            names = "、".join(chosen.domains)
+            raise ConnectorError(
+                f"「{chosen.label}」只接受 {names}。请换到对应的邮箱卡片。",
+                status_code=400,
+            )
     return {
         "mode": "email_authcode",
         "email": address,
@@ -264,12 +351,12 @@ def resolve_provider(email: str, provider: str) -> Provider:
             if domain in item.domains:
                 return item
         raise ConnectorError(
-            "无法从域名识别邮箱。企业邮箱请手动选择腾讯企业邮、阿里云企业邮或网易企业邮。",
+            "这个地址对不上已接入的邮箱。请使用 QQ、网易、Gmail、Outlook、新浪或搜狐对应的卡片。",
             status_code=400,
         )
     found = PROVIDERS.get(manual)
     if found is None:
-        raise ConnectorError("请选择支持的邮箱服务商。", status_code=400)
+        raise ConnectorError("这个邮箱服务商已经不再接入。", status_code=400)
     return found
 
 
@@ -352,7 +439,7 @@ def invoke(name: str, arguments: dict | None, cred: dict[str, Any]) -> str:
     args = arguments if isinstance(arguments, dict) else {}
     try:
         if name == "list_supported_providers":
-            return _describe_providers()
+            return _describe_providers(stored["provider"])
         if name == "test_email_connection":
             probe(stored)
             provider = PROVIDERS[stored["provider"]]
@@ -414,18 +501,18 @@ def _tool(name: str, description: str, properties: dict, required: list[str]) ->
     }
 
 
-def _describe_providers() -> str:
-    lines = ["支持的邮箱（授权码 / 应用专用密码，不会发信）："]
-    for item in PROVIDER_LIST:
-        read = item.read_endpoint
-        extra = "。企业域名需手动选择" if not item.domains or item.id in {"exmail", "aliyun-enterprise", "netease-enterprise"} else ""
-        commented = "。上游默认未启用，需手动选择" if item.upstream_commented else ""
-        lines.append(
-            f"- {item.label}（{item.id}）SMTP {item.smtp.host}:{item.smtp.port}，"
-            f"{item.read_protocol.upper()} {read.host}:{read.port}{extra}{commented}"
-        )
-    lines.append("说明：https://github.com/timecyber/email-mcp/blob/main/CONFIG_GUIDE.md")
-    return "\n".join(lines)
+def _describe_providers(provider_id: str) -> str:
+    item = PROVIDERS[provider_id]
+    read = item.read_endpoint
+    draft = "不能把草稿写入服务器，也不会发信。" if item.use_pop3 else "草稿只写入服务器，不会发信。"
+    domains = "、".join(item.domains)
+    return (
+        f"{item.label}（{item.id}）只连接 {domains}。"
+        f"SMTP {item.smtp.host}:{item.smtp.port}，"
+        f"{item.read_protocol.upper()} {read.host}:{read.port}。{draft}"
+        "其它邮箱请连接各自的卡片。"
+        f"说明：{_GUIDE}"
+    )
 
 
 def _recent(cred: dict[str, str], args: dict) -> str:

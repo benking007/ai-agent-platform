@@ -18,8 +18,12 @@ logger = logging.getLogger(__name__)
 PREFERRED_CONNECTORS: dict[str, str] = {
     "docling": "Docling",
     "tavily": "Tavily",
-    "gmail": "Gmail",
-    "email": "邮箱",
+    "qqmail": "QQ邮箱",
+    "netease": "网易邮箱",
+    "gmailbox": "Gmail",
+    "outlook": "Outlook",
+    "sinamail": "新浪邮箱",
+    "sohumail": "搜狐邮箱",
     "notion": "Notion",
     "github": "GitHub",
     "google": "Google Drive",
@@ -38,8 +42,12 @@ GOOGLE_DRIVE_FILE_TOOLS: tuple[str, ...] = (
 _ALIAS_GROUPS: dict[str, tuple[str, ...]] = {
     "docling": ("docling",),
     "tavily": ("tavily",),
-    "gmail": ("gmail",),
-    "email": ("email", "邮箱", "qq邮箱", "网易邮箱"),
+    "qqmail": ("qqmail", "qq邮箱", "foxmail"),
+    "netease": ("netease", "网易邮箱", "网易", "163邮箱", "126邮箱"),
+    "gmailbox": ("gmailbox", "gmail", "googlemail"),
+    "outlook": ("outlook", "hotmail", "outlook邮箱"),
+    "sinamail": ("sinamail", "新浪邮箱", "新浪"),
+    "sohumail": ("sohumail", "搜狐邮箱", "搜狐"),
     "notion": ("notion",),
     "github": ("github",),
     "google": (
@@ -332,7 +340,9 @@ def _connector_line(item: ConnectorMention, state: dict | None) -> str:
             f"这个连接是 Google Drive 文件，优先 {tools}。"
             "不要改去查日历或表格。"
         )
-    if item.slug == "email":
+    from .connector_email import is_mailbox_slug
+
+    if is_mailbox_slug(item.slug):
         drive = "只读或保存草稿，不会发信。"
     ready = info.get("ready")
     if ready is True:

@@ -3,8 +3,12 @@
 export const PREFERRED_MENTIONS = [
   { kind: 'connector', token: 'Docling', slug: 'docling', label: 'Docling', aliases: ['docling'] },
   { kind: 'connector', token: 'Tavily', slug: 'tavily', label: 'Tavily', aliases: ['tavily'] },
-  { kind: 'connector', token: 'Gmail', slug: 'gmail', label: 'Gmail', aliases: ['gmail'] },
-  { kind: 'connector', token: '邮箱', slug: 'email', label: '邮箱', aliases: ['email', '邮箱', 'qq邮箱', '网易邮箱'] },
+  { kind: 'connector', token: 'QQ邮箱', slug: 'qqmail', label: 'QQ 邮箱', aliases: ['qqmail', 'qq邮箱', 'foxmail'] },
+  { kind: 'connector', token: '网易邮箱', slug: 'netease', label: '网易邮箱', aliases: ['netease', '网易邮箱', '网易', '163邮箱', '126邮箱'] },
+  { kind: 'connector', token: 'Gmail', slug: 'gmailbox', label: 'Gmail', aliases: ['gmailbox', 'gmail', 'googlemail'] },
+  { kind: 'connector', token: 'Outlook', slug: 'outlook', label: 'Outlook / Hotmail', aliases: ['outlook', 'hotmail', 'outlook邮箱'] },
+  { kind: 'connector', token: '新浪邮箱', slug: 'sinamail', label: '新浪邮箱', aliases: ['sinamail', '新浪邮箱', '新浪'] },
+  { kind: 'connector', token: '搜狐邮箱', slug: 'sohumail', label: '搜狐邮箱', aliases: ['sohumail', '搜狐邮箱', '搜狐'] },
   { kind: 'connector', token: 'Notion', slug: 'notion', label: 'Notion', aliases: ['notion'] },
   { kind: 'connector', token: 'GitHub', slug: 'github', label: 'GitHub', aliases: ['github'] },
   {
@@ -113,7 +117,7 @@ export function mentionSession({ draft, cursor, bots, currentBotId } = {}) {
       label: '发消息',
     });
   });
-  const visible = items.slice(0, 12);
+  const visible = items.slice(0, 16);
   if (!visible.length) return null;
   return { query, start: active.start, items: visible };
 }

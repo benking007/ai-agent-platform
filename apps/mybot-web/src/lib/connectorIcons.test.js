@@ -11,13 +11,12 @@ test('connector icons are vendored and shared', () => {
     source.indexOf('CONNECTOR_ICON_SRC'),
     source.indexOf('CONNECTOR_ICON_FALLBACK'),
   );
-  for (const slug of ['gmail', 'google', 'gsheets', 'github', 'notion', 'tavily', 'docling', 'dingtalk', 'dingdoc', 'dingtable', 'fmp', 'yingmi', 'pandadata']) {
+  for (const slug of ['gmail', 'gmailbox', 'qqmail', 'netease', 'outlook', 'sinamail', 'sohumail', 'google', 'gsheets', 'github', 'notion', 'tavily', 'docling', 'dingtalk', 'dingdoc', 'dingtable', 'fmp', 'yingmi', 'pandadata']) {
     assert.match(srcBlock, new RegExp(`\\b${slug}\\b`));
   }
   assert.match(source, /tushare:/);
   assert.match(source, /files:/);
   assert.match(source, /ledger:/);
-  assert.match(source, /email:/);
   assert.equal(source.includes('cdn.simpleicons.org'), false);
   assert.match(picker, /ConnectorIcon/);
   assert.equal(picker.includes('CONNECTOR_MARKS'), false);

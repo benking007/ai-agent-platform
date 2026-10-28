@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """Gmail 官方远程 MCP 仍留在授权模块里，市场入口已暂停。
 
-个人 Gmail 走 :mod:`app.connector_email` 的应用专用密码。
+个人 Gmail 走 :mod:`app.connector_email` 的 ``gmailbox`` 卡片和应用专用密码。
 这里的 REST 函数继续拒绝调用，避免绕过「只保存草稿、不发信」。
 """
 from __future__ import annotations
