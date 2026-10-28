@@ -2077,7 +2077,12 @@ async def run_agent(
                 for item in tools
                 if isinstance(item, dict)
             }
-            for tool_name in ("create_bot_schedule", "create_bot_price_alert"):
+            for tool_name in (
+                "create_bot_schedule",
+                "create_bot_price_alert",
+                "suggest_price_alert_migration",
+                "migrate_prompt_price_watch",
+            ):
                 if tool_name in TOOL_REGISTRY and tool_name not in names:
                     tools.extend(
                         item
