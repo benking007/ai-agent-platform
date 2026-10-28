@@ -661,11 +661,13 @@ button { -webkit-tap-highlight-color: transparent; }
 .bot-face.busy .eye {
   animation: face-eye 3.2s ease-in-out infinite;
   animation-delay: var(--face-delay);
+  animation-fill-mode: backwards;
 }
 
 .bot-face.busy {
   animation: face-busy 1.6s ease-in-out infinite;
   animation-delay: var(--face-delay);
+  animation-fill-mode: backwards;
 }
 
 @keyframes face-idle {

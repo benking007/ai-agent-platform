@@ -236,7 +236,7 @@ export default function BotRail({
                   onBlur={() => hideIntro(item.id)}
                   onClick={() => chooseBot(item.id)}
                 >
-                  <BotFace bot={item} size="md" busy={busy} />
+                  <BotFace bot={item} size="md" busy={busy} animated={busy} />
                 </Link>
                 {unread ? <span className="rail-unread-dot" aria-hidden="true" /> : null}
               </div>
@@ -347,6 +347,7 @@ export default function BotRail({
             bot={introBot}
             size="sm"
             busy={isRailBusy(activity, introBot.id, localBusyId)}
+            animated={isRailBusy(activity, introBot.id, localBusyId)}
           />
           <div className="bot-intro-copy">
             <strong>{introBot.name}</strong>

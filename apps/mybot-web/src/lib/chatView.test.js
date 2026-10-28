@@ -466,10 +466,15 @@ test('rail hover intro and create/edit icon picker stay in the product', () => {
   assert.match(face, /className="eyes"/);
   assert.match(face, /className="eye left"/);
   assert.match(face, /busy \? 'busy'/);
-  assert.match(rail, /<BotFace bot=\{item\} size="md"/);
+  assert.match(rail, /<BotFace bot=\{item\} size="md" busy=\{busy\} animated=\{busy\} \/>/);
+  assert.match(
+    rail,
+    /<BotFace[\s\S]*?busy=\{isRailBusy\(activity, introBot\.id, localBusyId\)\}[\s\S]*?animated=\{isRailBusy\(activity, introBot\.id, localBusyId\)\}/,
+  );
   assert.match(chat, /<FaceOrLetter bot=\{bot\} size="lg"/);
   assert.match(chat, /className="status-row"/);
   assert.match(chat, /<FaceOrLetter bot=\{bot\} size="sm" busy=\{working\} \/>/);
+  assert.match(chat, /<BotFace bot=\{bot\} size=\{size\} busy=\{busy\} animated=\{busy\} \/>/);
   assert.equal(face.includes('<i'), false);
   assert.match(chat, /const working = view\.working/);
   assert.match(chat, /focusedRunView\(/);

@@ -106,7 +106,7 @@ function FaceOrLetter({ bot, size = 'sm', busy = false }) {
   if (!bot) {
     return <span className="chip-avatar">{initial('')}</span>;
   }
-  return <BotFace bot={bot} size={size} busy={busy} />;
+  return <BotFace bot={bot} size={size} busy={busy} animated={busy} />;
 }
 
 function ChoiceButtons({ choices, disabled, answered, selected, onChoose }) {
