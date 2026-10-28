@@ -149,7 +149,7 @@ class MybotApiTests(unittest.TestCase):
         self.assertEqual(sent.status_code, 202, sent.text)
         expert.assert_not_called()
         light.assert_awaited()
-        self.assertEqual(light.await_args.kwargs["max_iter"], 6)
+        self.assertEqual(light.await_args.kwargs["max_iter"], 150)
         self.assertEqual(light.await_args.kwargs["context"]["surface"], "mybot_local")
         with get_conn() as conn:
             owner = conn.execute(
@@ -231,7 +231,7 @@ class MybotApiTests(unittest.TestCase):
         self.assertEqual(sent.status_code, 202, sent.text)
         expert.assert_not_called()
         light.assert_awaited()
-        self.assertEqual(light.await_args.kwargs["max_iter"], 6)
+        self.assertEqual(light.await_args.kwargs["max_iter"], 150)
         with get_conn() as conn:
             row = conn.execute(
                 "SELECT status, answer FROM mybot_run WHERE id = ?",
@@ -264,7 +264,7 @@ class MybotApiTests(unittest.TestCase):
         self.assertEqual(sent.status_code, 202, sent.text)
         expert.assert_not_called()
         light.assert_awaited()
-        self.assertEqual(light.await_args.kwargs["max_iter"], 6)
+        self.assertEqual(light.await_args.kwargs["max_iter"], 150)
         with get_conn() as conn:
             row = conn.execute(
                 "SELECT status, answer FROM mybot_run WHERE id = ?",
@@ -464,7 +464,7 @@ class MybotApiTests(unittest.TestCase):
         self.assertEqual(sent.status_code, 202, sent.text)
         expert.assert_not_called()
         light.assert_awaited()
-        self.assertEqual(light.await_args.kwargs["max_iter"], 6)
+        self.assertEqual(light.await_args.kwargs["max_iter"], 150)
         with get_conn() as conn:
             row = conn.execute(
                 "SELECT status, answer FROM mybot_run WHERE id = ?",

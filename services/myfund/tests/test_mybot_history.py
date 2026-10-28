@@ -578,7 +578,7 @@ class ExecuteLocalHistoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("当前会话焦点", extra)
         self.assertNotIn("焦点：", extra)
         self.assertIsNone(kwargs["symbols"])
-        self.assertEqual(kwargs["max_iter"], 6)
+        self.assertEqual(kwargs["max_iter"], 150)
         self.assertEqual(kwargs["context"]["surface"], "mybot_local")
 
     async def test_forget_clears_focus_hint_on_run_agent(self):

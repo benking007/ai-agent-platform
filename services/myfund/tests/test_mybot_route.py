@@ -140,7 +140,7 @@ class ExecuteLocalTurnTests(unittest.IsolatedAsyncioTestCase):
         light.assert_awaited()
         kwargs = light.await_args.kwargs
         self.assertEqual(kwargs["role"], "invest")
-        self.assertEqual(kwargs["max_iter"], 6)
+        self.assertEqual(kwargs["max_iter"], 150)
         self.assertEqual(kwargs["context"]["surface"], "mybot_local")
         self.assertTrue(kwargs["context"]["_accept_short_final"])
         self.assertEqual(kwargs["context"]["user_id"], user_id)
