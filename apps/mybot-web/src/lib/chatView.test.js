@@ -314,7 +314,8 @@ test('chat uses an icon rail, floating glass chip/composer and enter-to-send', (
   const busyEnd = css.indexOf('@keyframes', busyStart + 12);
   const busyFrames = css.slice(busyStart, busyEnd);
   assert.match(busyFrames, /translate3d/);
-  assert.match(busyFrames, /rotate\(calc\(var\(--face-lean\)/);
+  assert.match(busyFrames, /rotate\(calc\(var\(--face-lean\) \* -1\.35\)\)/);
+  assert.match(busyFrames, /rotate\(calc\(var\(--face-lean\) \* 0\.55\)\)/);
   assert.match(busyFrames, /scale\(var\(--face-select\)\)/);
   assert.equal(busyFrames.includes('scaleX'), false);
   assert.equal(busyFrames.includes('scaleY'), false);
@@ -322,15 +323,19 @@ test('chat uses an icon rail, floating glass chip/composer and enter-to-send', (
   const idleStart = css.indexOf('@keyframes face-idle');
   const idleEnd = css.indexOf('@keyframes', idleStart + 12);
   const idleFrames = css.slice(idleStart, idleEnd);
-  assert.match(idleFrames, /rotate\(calc\(var\(--face-lean\) \* -1\)\)/);
-  assert.match(idleFrames, /rotate\(calc\(var\(--face-lean\) \* -1\.65\)\)/);
+  assert.match(idleFrames, /rotate\(calc\(var\(--face-lean\) \* -0\.2\)\)/);
+  assert.match(idleFrames, /rotate\(calc\(var\(--face-lean\) \* -1\.55\)\)/);
+  assert.match(idleFrames, /rotate\(calc\(var\(--face-lean\) \* 0\.9\)\)/);
+  assert.match(idleFrames, /rotate\(calc\(var\(--face-lean\) \* -0\.95\)\)/);
   assert.match(idleFrames, /scale\(var\(--face-select\)\)/);
   assert.equal(idleFrames.includes('scaleX'), false);
   assert.equal(idleFrames.includes('scaleY'), false);
   const gazeStart = css.indexOf('@keyframes face-gaze');
   const gazeEnd = css.indexOf('@keyframes', gazeStart + 12);
   const gazeFrames = css.slice(gazeStart, gazeEnd);
-  assert.match(gazeFrames, /translate\(var\(--eye-shift-x\), calc\(var\(--eye-shift-y\) \+ 18%\)\)/);
+  assert.match(gazeFrames, /translate\(var\(--eye-shift-x\), calc\(var\(--eye-shift-y\) \+ 28%\)\)/);
+  assert.match(gazeFrames, /translate\(var\(--eye-shift-x\), calc\(var\(--eye-shift-y\) \+ 22%\)\)/);
+  assert.match(gazeFrames, /translate\(calc\(var\(--eye-shift-x\) \+ 2%\), calc\(var\(--eye-shift-y\) - 4%\)\)/);
   assert.equal(gazeFrames.includes('rotate'), false);
   assert.equal(gazeFrames.includes('scale'), false);
   const eyeStart = css.indexOf('@keyframes face-eye');
@@ -345,6 +350,8 @@ test('chat uses an icon rail, floating glass chip/composer and enter-to-send', (
   const blinkEnd = css.indexOf('@keyframes', blinkStart + 12);
   const blinkFrames = css.slice(blinkStart, blinkEnd);
   assert.match(blinkFrames, /scaleY\(0\.14\)/);
+  assert.match(blinkFrames, /scaleY\(0\.16\)/);
+  assert.match(blinkFrames, /12\.5%/);
   assert.match(blinkFrames, /scaleY\(1\)/);
   assert.match(css, /--face-lean:\s*16deg/);
   assert.match(css, /--eye-shift-x:\s*14%/);
@@ -466,10 +473,17 @@ test('rail hover intro and create/edit icon picker stay in the product', () => {
   assert.match(face, /className="eyes"/);
   assert.match(face, /className="eye left"/);
   assert.match(face, /busy \? 'busy'/);
-  assert.match(rail, /<BotFace bot=\{item\} size="md"/);
+  assert.match(rail, /<BotFace bot=\{item\} size="md" animated=\{live\} \/>/);
+  assert.match(rail, /const live = isRailBusy\(activity, item\.id, localBusyId\)/);
+  assert.match(
+    rail,
+    /<BotFace[\s\S]*?animated=\{isRailBusy\(activity, introBot\.id, localBusyId\)\}/,
+  );
   assert.match(chat, /<FaceOrLetter bot=\{bot\} size="lg"/);
   assert.match(chat, /className="status-row"/);
   assert.match(chat, /<FaceOrLetter bot=\{bot\} size="sm" busy=\{working\} \/>/);
+  assert.match(chat, /<BotFace bot=\{bot\} size=\{size\} busy=\{busy\} animated=\{animated \|\| busy\} \/>/);
+  assert.match(chat, /<FaceOrLetter bot=\{bot\} size="lg" animated=\{working\} \/>/);
   assert.equal(face.includes('<i'), false);
   assert.match(chat, /const working = view\.working/);
   assert.match(chat, /focusedRunView\(/);

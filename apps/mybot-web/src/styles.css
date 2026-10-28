@@ -641,65 +641,100 @@ button { -webkit-tap-highlight-color: transparent; }
   width: calc(var(--eye-w) * var(--eye-rim-scale));
 }
 
-/* Idle: the head stays rigid and only leans. Eyes drop and blink on their own tracks. */
+/* Active standby. Quiet faces omit .anim, so this loop never runs for them. */
 .bot-face.anim:not(.busy) {
   animation: face-idle 6.4s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
   animation-delay: var(--face-delay);
+  animation-fill-mode: backwards;
 }
 
 .bot-face.anim:not(.busy) .eyes {
   animation: face-gaze 6.4s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
   animation-delay: var(--face-delay);
+  animation-fill-mode: backwards;
 }
 
 .bot-face.anim:not(.busy) .eye {
   animation: face-blink 6.4s linear infinite;
   animation-delay: var(--face-delay);
+  animation-fill-mode: backwards;
 }
 
-/* Thinking: a quicker rigid lean. Eyes drop and blink; the body does not squash. */
+/* Thinking: a faster rigid swing. Eyes bounce vertically and blink. */
 .bot-face.busy .eye {
   animation: face-eye 3.2s ease-in-out infinite;
   animation-delay: var(--face-delay);
+  animation-fill-mode: backwards;
 }
 
 .bot-face.busy {
   animation: face-busy 1.6s ease-in-out infinite;
   animation-delay: var(--face-delay);
+  animation-fill-mode: backwards;
 }
 
 @keyframes face-idle {
-  0%, 18%, 100% {
-    transform: translate3d(0, 0, 0) rotate(calc(var(--face-lean) * -1)) scale(var(--face-select));
+  0%, 8%, 82%, 100% {
+    transform: translate3d(0, 0, 0) rotate(calc(var(--face-lean) * -0.2)) scale(var(--face-select));
   }
-  36%, 50% {
-    transform: translate3d(0, 1%, 0) rotate(calc(var(--face-lean) * -1.65)) scale(var(--face-select));
+  14% {
+    transform: translate3d(0, 0.5%, 0) rotate(calc(var(--face-lean) * -0.05)) scale(var(--face-select));
   }
-  66%, 80% {
-    transform: translate3d(1%, 0, 0) rotate(calc(var(--face-lean) * -0.25)) scale(var(--face-select));
+  22%, 30% {
+    transform: translate3d(0, 1%, 0) rotate(calc(var(--face-lean) * -1)) scale(var(--face-select));
+  }
+  38%, 43% {
+    transform: translate3d(-0.5%, 1%, 0) rotate(calc(var(--face-lean) * -1.55)) scale(var(--face-select));
+  }
+  46% {
+    transform: translate3d(1%, 0, 0) rotate(calc(var(--face-lean) * 0.9)) scale(var(--face-select));
+  }
+  54%, 62% {
+    transform: translate3d(0, 1%, 0) rotate(calc(var(--face-lean) * -0.95)) scale(var(--face-select));
+  }
+  72% {
+    transform: translate3d(0.5%, 0, 0) rotate(calc(var(--face-lean) * -0.35)) scale(var(--face-select));
   }
 }
 
 @keyframes face-gaze {
-  0%, 18%, 100% {
+  0%, 8%, 86%, 100% {
     transform: translate(var(--eye-shift-x), var(--eye-shift-y));
   }
-  36%, 52% {
-    transform: translate(var(--eye-shift-x), calc(var(--eye-shift-y) + 18%));
+  12% {
+    transform: translate(var(--eye-shift-x), calc(var(--eye-shift-y) + 22%));
   }
-  68%, 82% {
+  16% {
+    transform: translate(var(--eye-shift-x), calc(var(--eye-shift-y) + 28%));
+  }
+  20% {
+    transform: translate(var(--eye-shift-x), var(--eye-shift-y));
+  }
+  30%, 38% {
+    transform: translate(calc(var(--eye-shift-x) - 4%), calc(var(--eye-shift-y) + 8%));
+  }
+  46% {
+    transform: translate(calc(var(--eye-shift-x) + 2%), calc(var(--eye-shift-y) - 4%));
+  }
+  54%, 62% {
+    transform: translate(var(--eye-shift-x), calc(var(--eye-shift-y) + 10%));
+  }
+  72% {
     transform: translate(var(--eye-shift-x), calc(var(--eye-shift-y) + 4%));
+  }
+  78% {
+    transform: translate(var(--eye-shift-x), calc(var(--eye-shift-y) + 24%));
   }
 }
 
 @keyframes face-blink {
-  0%, 16.8%, 20.6%, 69.4%, 73.2%, 100% {
+  0%, 11%, 15.5%, 76%, 80.5%, 100% {
     transform: scaleY(1);
   }
-  17.8%, 19.4% {
+  12.5%, 14.5% {
     transform: scaleY(0.14);
   }
-  70.6%, 72.2% {
+  77.5%, 79.5% {
     transform: scaleY(0.16);
   }
 }
@@ -708,29 +743,32 @@ button { -webkit-tap-highlight-color: transparent; }
   0%, 100% {
     transform: translate3d(0, 0, 0) rotate(calc(var(--face-lean) * -0.25)) scale(var(--face-select));
   }
-  38% {
-    transform: translate3d(-1%, 1%, 0) rotate(calc(var(--face-lean) * -1.2)) scale(var(--face-select));
+  35% {
+    transform: translate3d(-1%, 1%, 0) rotate(calc(var(--face-lean) * -1.35)) scale(var(--face-select));
   }
-  72% {
-    transform: translate3d(1%, 0, 0) rotate(calc(var(--face-lean) * 0.35)) scale(var(--face-select));
+  70% {
+    transform: translate3d(1%, 0, 0) rotate(calc(var(--face-lean) * 0.55)) scale(var(--face-select));
   }
 }
 
 @keyframes face-eye {
-  0%, 10%, 100% {
+  0%, 8%, 100% {
     transform: translate3d(0, 0, 0) scaleY(1);
   }
-  14% {
+  12% {
     transform: translate3d(0, 0, 0) scaleY(0.14);
   }
-  30%, 48% {
+  22%, 42% {
     transform: translate3d(0, 90%, 0) scaleY(1);
   }
-  60% {
-    transform: translate3d(0, 24%, 0) scaleY(0.16);
+  52% {
+    transform: translate3d(0, 18%, 0) scaleY(0.14);
   }
-  74%, 90% {
+  64%, 82% {
     transform: translate3d(0, -8%, 0) scaleY(1);
+  }
+  92% {
+    transform: translate3d(0, 36%, 0) scaleY(1);
   }
 }
 

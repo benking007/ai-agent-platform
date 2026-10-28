@@ -216,7 +216,7 @@ export default function BotRail({
           {bots.map((item) => {
             const active = String(item.id) === String(activeId);
             const shown = String(intro?.id) === String(item.id);
-            const busy = isRailBusy(activity, item.id, localBusyId);
+            const live = isRailBusy(activity, item.id, localBusyId);
             const unread = isUnread(item.id);
             return (
               <div
@@ -230,13 +230,13 @@ export default function BotRail({
                   to={`/${item.id}`}
                   className={`rail-icon${active ? ' on' : ''}`}
                   aria-current={active ? 'page' : undefined}
-                  aria-label={railLabel(item.name, busy, unread)}
+                  aria-label={railLabel(item.name, live, unread)}
                   aria-describedby={shown ? `bot-intro-${item.id}` : undefined}
                   onFocus={(event) => showIntro(item.id, event)}
                   onBlur={() => hideIntro(item.id)}
                   onClick={() => chooseBot(item.id)}
                 >
-                  <BotFace bot={item} size="md" busy={busy} />
+                  <BotFace bot={item} size="md" animated={live} />
                 </Link>
                 {unread ? <span className="rail-unread-dot" aria-hidden="true" /> : null}
               </div>
@@ -346,7 +346,7 @@ export default function BotRail({
           <BotFace
             bot={introBot}
             size="sm"
-            busy={isRailBusy(activity, introBot.id, localBusyId)}
+            animated={isRailBusy(activity, introBot.id, localBusyId)}
           />
           <div className="bot-intro-copy">
             <strong>{introBot.name}</strong>

@@ -102,11 +102,11 @@ function initial(name) {
   return text ? text.slice(0, 1) : '?';
 }
 
-function FaceOrLetter({ bot, size = 'sm', busy = false }) {
+function FaceOrLetter({ bot, size = 'sm', busy = false, animated = false }) {
   if (!bot) {
     return <span className="chip-avatar">{initial('')}</span>;
   }
-  return <BotFace bot={bot} size={size} busy={busy} />;
+  return <BotFace bot={bot} size={size} busy={busy} animated={animated || busy} />;
 }
 
 function ChoiceButtons({ choices, disabled, answered, selected, onChoose }) {
@@ -1401,7 +1401,7 @@ export default function Chat() {
             <div className="stream-spacer" aria-hidden="true" />
             {bot && historySettled && displayItems.length === 0 ? (
               <div className="empty-chat">
-                <FaceOrLetter bot={bot} size="lg" busy={working} />
+                <FaceOrLetter bot={bot} size="lg" animated={working} />
                 <h2>{bot.name}</h2>
                 <p>发一条消息，开始对话</p>
               </div>
@@ -1495,7 +1495,7 @@ export default function Chat() {
           </button>
           {bot && !peer ? (
             <button type="button" className="identity-chip" onClick={() => navigate(`/${id}/manage`)}>
-              <FaceOrLetter bot={bot} size="sm" busy={working} />
+              <FaceOrLetter bot={bot} size="sm" animated={working} />
               <span>{bot.name}</span>
             </button>
           ) : null}
