@@ -189,14 +189,25 @@ class ConnectorMarketTests(unittest.TestCase):
         self.assertNotIn("endpoint_url", slugs["pandadata"])
         self.assertEqual(slugs["gmail"]["auth"], "oauth")
         self.assertEqual(slugs["gmail"]["availability"], "stub")
-        self.assertEqual(slugs["email"]["auth"], "authcode")
-        self.assertEqual(slugs["email"]["transport"], "facade")
-        self.assertEqual(slugs["email"]["availability"], "available")
-        self.assertEqual(slugs["email"]["credential_form"], "email_authcode")
-        self.assertIn("授权码", slugs["email"]["credential_hint"])
-        self.assertIn("应用专用密码", slugs["email"]["credential_hint"])
-        self.assertTrue(any(item["id"] == "qq" for item in slugs["email"]["providers"]))
-        self.assertTrue(any(item["id"] == "163" for item in slugs["email"]["providers"]))
+        self.assertNotIn("email", slugs)
+        for slug, name in (
+            ("qqmail", "QQ 邮箱"),
+            ("netease", "网易邮箱（163 / 126 / yeah）"),
+            ("gmailbox", "Gmail"),
+            ("outlook", "Outlook / Hotmail"),
+            ("sinamail", "新浪邮箱"),
+            ("sohumail", "搜狐邮箱"),
+        ):
+            card = slugs[slug]
+            self.assertEqual(card["name"], name)
+            self.assertEqual(card["auth"], "authcode")
+            self.assertEqual(card["transport"], "facade")
+            self.assertEqual(card["availability"], "available")
+            self.assertEqual(card["credential_form"], "email_authcode")
+            self.assertEqual(card["providers"], [])
+        self.assertIn("授权码", slugs["qqmail"]["credential_hint"])
+        self.assertIn("163", slugs["netease"]["credential_hint"])
+        self.assertIn("应用专用密码", slugs["gmailbox"]["credential_hint"])
         self.assertIn("邮箱", slugs["gmail"]["credential_hint"])
         self.assertEqual(slugs["notion"]["transport"], "http")
         self.assertEqual(slugs["github"]["availability"], "available")

@@ -239,7 +239,7 @@ function DetailDialog({
                 name="connector-email"
                 autoComplete="off"
                 spellCheck={false}
-                placeholder="you@qq.com"
+                placeholder={item.email_placeholder || 'name@example.com'}
                 aria-label="邮箱地址"
                 data-testid="connector-email"
                 value={email}
@@ -259,19 +259,23 @@ function DetailDialog({
                 value={secret}
                 onChange={(event) => onSecret(event.target.value)}
               />
-              <label className="field-label connector-field" htmlFor="connector-provider">服务商</label>
-              <select
-                id="connector-provider"
-                className="input"
-                data-testid="connector-provider"
-                aria-label="服务商"
-                value={provider}
-                onChange={(event) => onProvider(event.target.value)}
-              >
-                {(item.providers || []).map((option) => (
-                  <option key={option.id} value={option.id}>{option.label}</option>
-                ))}
-              </select>
+              {(item.providers || []).length ? (
+                <>
+                  <label className="field-label connector-field" htmlFor="connector-provider">服务商</label>
+                  <select
+                    id="connector-provider"
+                    className="input"
+                    data-testid="connector-provider"
+                    aria-label="服务商"
+                    value={provider}
+                    onChange={(event) => onProvider(event.target.value)}
+                  >
+                    {item.providers.map((option) => (
+                      <option key={option.id} value={option.id}>{option.label}</option>
+                    ))}
+                  </select>
+                </>
+              ) : null}
               {error ? <p className="auth-error" data-testid="connector-error">{error}</p> : null}
               <div className="modal-actions">
                 <button type="submit" className="btn-primary" disabled={busy || !secret.trim() || !email.trim()}>
@@ -684,7 +688,12 @@ export default function ConnectorMarket({ open, onClose }) {
       await connectorsApi.connect(
         detail.slug,
         value,
-        mailbox ? { email: email.trim(), provider } : undefined,
+        mailbox
+          ? {
+            email: email.trim(),
+            ...((detail.providers || []).length ? { provider } : {}),
+          }
+          : undefined,
       );
       setSecret('');
       setEmail('');

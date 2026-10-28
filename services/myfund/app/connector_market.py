@@ -353,42 +353,11 @@ CATALOG_SEED: tuple[dict[str, Any], ...] = (
         "auth_url": "",
         "credential_hint": "使用当前登录会话。台账来自你上传的 CSV 或 Excel，不拉行情。",
     },
-    {
-        "slug": "email",
-        "name": "邮箱",
-        "summary": "用邮箱地址和授权码连接 QQ、163、Gmail、Outlook、腾讯企业邮和阿里云企业邮。只读和保存草稿，不会发信。",
-        "category": "办公协作",
-        "transport": "facade",
-        "auth": "authcode",
-        "endpoint_url": "",
-        "availability": "available",
-        "sort_order": 49,
-        "docs_url": "https://github.com/timecyber/email-mcp/blob/main/CONFIG_GUIDE.md",
-        "auth_url": "",
-        "credential_form": "email_authcode",
-        "providers": connector_email.provider_choices(),
-        "help_links": (
-            {
-                "label": "如何获取授权码",
-                "url": "https://github.com/timecyber/email-mcp/blob/main/CONFIG_GUIDE.md",
-            },
-            {
-                "label": "Gmail 应用专用密码",
-                "url": "https://support.google.com/accounts/answer/185833",
-            },
-        ),
-        "credential_hint": (
-            "填写邮箱地址和授权码（不是登录密码）。"
-            "QQ：设置 → 账户 → 开启 IMAP/SMTP 后生成授权码。"
-            "163/126：设置 → POP3/SMTP/IMAP → 开启服务并获取 16 位授权码。"
-            "Gmail：Google 账号 → 安全性 → 两步验证 → 应用专用密码。"
-            "企业邮箱请手动选择腾讯企业邮、阿里云企业邮或网易企业邮。"
-        ),
-    },
+    *connector_email.catalog_entries(),
     {
         "slug": "gmail",
         "name": "Gmail",
-        "summary": "官方登录授权暂不可用。个人 Gmail 请改用「邮箱」，填写地址和应用专用密码。不会发信。",
+        "summary": "官方登录授权暂不可用。个人 Gmail 请改用「Gmail」卡片，填写地址和应用专用密码。不会发信。",
         "category": "办公协作",
         "transport": "http",
         "auth": "oauth",
@@ -398,8 +367,8 @@ CATALOG_SEED: tuple[dict[str, Any], ...] = (
         "docs_url": "https://support.google.com/accounts/answer/185833",
         "auth_url": "",
         "credential_hint": (
-            "登录授权目前不可用。请打开「邮箱」，地址填 Gmail，"
-            "授权码填应用专用密码：Google 账号 → 安全性 → 两步验证 → 应用专用密码。"
+            "登录授权目前不可用。请打开连接应用里的「Gmail」卡片，"
+            "填写邮箱地址和应用专用密码。"
         ),
         "install_group": "google",
     },
@@ -680,7 +649,7 @@ def select_exposed_tools(slug: str, remote_tools: list[dict]) -> list[dict]:
             description = f"{description} 只读。不要用它改仓库、开 issue 或合并。"
         elif slug == "notion":
             description = f"{description} 只读。不要用它修改页面。"
-        elif slug in {"gmail", "email"}:
+        elif slug == "gmail" or connector_email.is_mailbox_slug(slug):
             description = f"{description} 只读或保存草稿，不会发信。"
         elif slug in {"dingtalk", "dingdoc", "dingtable"}:
             description = f"{description} 只读。不要用它发消息或改文档。"
@@ -854,9 +823,12 @@ def _connect_email(
     spec: dict[str, Any],
     token: str,
     email: str,
-    provider: str,
+    _provider: str = "",
 ) -> dict[str, Any]:
-    cred = connector_email.build_credential(email, token, provider)
+    box = connector_email.MAILBOX_BY_SLUG.get(str(spec.get("slug") or ""))
+    if box is None:
+        raise ConnectorError("该应用还不能连接", status_code=400)
+    cred = connector_email.build_credential(email, token, box.provider_id, bound=True)
     try:
         connector_email.probe(cred)
     except ConnectorError:
@@ -1156,7 +1128,7 @@ async def invoke_connector_tool(
         if slug == "fmp":
             cred = _fresh_credential(uid, slug)
             return connector_fmp.invoke(remote, clean_args, cred)
-        if slug == "email":
+        if connector_email.is_mailbox_slug(slug):
             cred = _fresh_credential(uid, slug)
             return connector_email.invoke(remote, clean_args, cred)
         if tool.get("local"):
@@ -1261,6 +1233,7 @@ def _public_catalog_row(row: dict[str, Any]) -> dict[str, Any]:
         "credential_hint": str(meta.get("credential_hint") or ""),
         "paste_url": bool(meta.get("paste_url")),
         "credential_form": str(meta.get("credential_form") or ""),
+        "email_placeholder": str(meta.get("email_placeholder") or ""),
         "providers": _public_providers(meta),
         "help_links": _public_links(meta),
     }
@@ -1328,7 +1301,7 @@ def _require_oauth_spec(slug: str) -> dict[str, Any]:
     if spec.get("availability") != "available" or spec.get("auth") != "oauth":
         if clean == "gmail":
             raise ConnectorError(
-                "Gmail 登录授权暂不可用。请改用「邮箱」，用邮箱地址和应用专用密码连接。",
+                "Gmail 登录授权暂不可用。请改用连接应用里的「Gmail」卡片，填写邮箱地址和应用专用密码。",
                 status_code=400,
             )
         raise ConnectorError("该应用还不能授权", status_code=400)
@@ -1669,6 +1642,8 @@ def _seed_catalog(conn) -> None:
                 int(item["sort_order"]),
             ),
         )
+    # 聚合卡已拆成六张独立邮箱。旧目录行不再露出，已保存的连接仍可调用。
+    conn.execute("DELETE FROM connector_catalog WHERE slug = ?", (connector_email.LEGACY_EMAIL_SLUG,))
 
 
 def _public_args(arguments: dict | None) -> dict[str, Any]:

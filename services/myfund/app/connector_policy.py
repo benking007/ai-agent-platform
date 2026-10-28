@@ -102,6 +102,12 @@ def email_tool_allowed(name: str) -> bool:
     return (name or "").strip() in EXPOSED_TOOLS
 
 
+def _is_mailbox(slug: str) -> bool:
+    from .connector_email import is_mailbox_slug
+
+    return is_mailbox_slug(slug)
+
+
 def dingtalk_tool_allowed(name: str) -> bool:
     """钉钉远程工具默认只读，不发消息、不改文档。"""
 
@@ -116,7 +122,7 @@ def remote_allowed(slug: str, name: str) -> bool:
         return notion_tool_allowed(name)
     if slug == "gmail":
         return gmail_tool_allowed(name)
-    if slug == "email":
+    if _is_mailbox(slug):
         return email_tool_allowed(name)
     if slug in {"dingtalk", "dingdoc", "dingtable"}:
         return dingtalk_tool_allowed(name)

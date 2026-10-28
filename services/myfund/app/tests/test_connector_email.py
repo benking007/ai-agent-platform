@@ -32,7 +32,9 @@ from fastapi.testclient import TestClient  # noqa: E402
 from app.agent_runtime import _run_handler  # noqa: E402
 from app.auth import get_current_user  # noqa: E402
 from app.connector_email import (  # noqa: E402
+    ALLOWED_HOSTS,
     EXPOSED_TOOLS,
+    MAILBOX_SLUGS,
     NO_TLS,
     PROVIDERS,
     StdlibMail,
@@ -138,7 +140,7 @@ class EmailConnectorTests(unittest.TestCase):
         return text
 
     def _connect(self, client: TestClient, **body):
-        payload = {"slug": "email", "token": QQ_CODE, "email": "me@qq.com", "provider": "auto"}
+        payload = {"slug": "qqmail", "token": QQ_CODE, "email": "me@qq.com"}
         payload.update(body)
         return client.post("/api/connectors/connections", json=payload)
 
@@ -151,11 +153,15 @@ class EmailConnectorTests(unittest.TestCase):
         self.assertEqual(smtp_security(PROVIDERS["163"].smtp), "ssl")
         self.assertEqual(PROVIDERS["gmail"].imap.host, "imap.gmail.com")
         self.assertEqual(smtp_security(PROVIDERS["gmail"].smtp), "starttls")
-        self.assertEqual(PROVIDERS["exmail"].smtp.host, "smtp.exmail.qq.com")
-        self.assertEqual(PROVIDERS["aliyun-enterprise"].imap.host, "imap.qiye.aliyun.com")
+        self.assertEqual(PROVIDERS["sina"].imap.host, "imap.sina.com")
+        self.assertEqual(PROVIDERS["outlook"].imap.host, "outlook.office365.com")
         self.assertEqual(PROVIDERS["sohu"].smtp.port, 25)
         self.assertEqual(smtp_security(PROVIDERS["sohu"].smtp), "starttls")
-        self.assertTrue(PROVIDERS["netease-enterprise"].upstream_commented)
+        for gone in ("exmail", "aliyun", "aliyun-enterprise", "netease-enterprise"):
+            self.assertNotIn(gone, PROVIDERS)
+        self.assertNotIn("smtp.exmail.qq.com", ALLOWED_HOSTS)
+        self.assertNotIn("imap.qiye.aliyun.com", ALLOWED_HOSTS)
+        self.assertEqual(MAILBOX_SLUGS, {"qqmail", "netease", "gmailbox", "outlook", "sinamail", "sohumail"})
         self.assertEqual({item["name"] for item in __import__("app.connector_email", fromlist=["tool_defs"]).tool_defs()}, EXPOSED_TOOLS)
         self.assertNotIn("send_email", EXPOSED_TOOLS)
         self.assertFalse(email_tool_allowed("send_email"))
@@ -168,18 +174,24 @@ class EmailConnectorTests(unittest.TestCase):
     def test_catalog_offers_authcode_and_retires_gmail_oauth(self) -> None:
         client = _client(7)
         items = {row["slug"]: row for row in client.get("/api/connectors/catalog").json()["items"]}
-        email = items["email"]
-        self.assertEqual(email["credential_form"], "email_authcode")
-        self.assertIn("授权码", email["credential_hint"])
-        self.assertIn("应用专用密码", email["credential_hint"])
-        self.assertTrue(any(link["url"].startswith("https://github.com/timecyber/email-mcp") for link in email["help_links"]))
-        self.assertTrue(any("185833" in link["url"] for link in email["help_links"]))
-        ids = {item["id"] for item in email["providers"]}
-        self.assertIn("gmail", ids)
-        self.assertIn("qq", ids)
-        self.assertIn("163", ids)
-        self.assertIn("exmail", ids)
-        self.assertIn("aliyun-enterprise", ids)
+        self.assertNotIn("email", items)
+        qq = items["qqmail"]
+        self.assertEqual(qq["name"], "QQ 邮箱")
+        self.assertEqual(qq["credential_form"], "email_authcode")
+        self.assertEqual(qq["providers"], [])
+        self.assertEqual(qq["email_placeholder"], "name@qq.com")
+        self.assertIn("授权码", qq["credential_hint"])
+        self.assertIn("163", items["netease"]["name"])
+        self.assertIn("126", items["netease"]["name"])
+        self.assertIn("yeah", items["netease"]["name"])
+        gmailbox = items["gmailbox"]
+        self.assertEqual(gmailbox["name"], "Gmail")
+        self.assertIn("应用专用密码", gmailbox["credential_hint"])
+        self.assertTrue(any("185833" in link["url"] for link in gmailbox["help_links"]))
+        self.assertTrue(any(link["url"].startswith("https://github.com/timecyber/email-mcp") for link in qq["help_links"]))
+        for slug in ("qqmail", "netease", "gmailbox", "outlook", "sinamail", "sohumail"):
+            self.assertEqual(items[slug]["providers"], [])
+            self.assertNotIn("企业", items[slug]["summary"])
         gmail = items["gmail"]
         self.assertEqual(gmail["availability"], "stub")
         self.assertEqual(gmail["auth"], "oauth")
@@ -193,9 +205,10 @@ class EmailConnectorTests(unittest.TestCase):
         with self.assertLogs("app.connector_market", level="INFO") as logs:
             created = self._connect(
                 client,
+                slug="gmailbox",
                 email="person@gmail.com",
                 token=GMAIL_SPACED,
-                provider="gmail",
+                provider="qq",
             )
         self.assertEqual(created.status_code, 200, created.text)
         self.assertNotIn(GMAIL_CODE, created.text)
@@ -209,7 +222,7 @@ class EmailConnectorTests(unittest.TestCase):
         self.assertIn(("receive_login", "imap", "imap.gmail.com", 993, "person@gmail.com"), self.mail.calls)
         with get_conn() as conn:
             sealed = conn.execute(
-                "SELECT credential_enc FROM user_connection WHERE user_id = 7 AND slug = 'email'"
+                "SELECT credential_enc FROM user_connection WHERE user_id = 7 AND slug = 'gmailbox'"
             ).fetchone()["credential_enc"]
         stored = json.loads(decrypt_secret(sealed))
         self.assertEqual(stored["auth_code"], GMAIL_CODE)
@@ -217,14 +230,14 @@ class EmailConnectorTests(unittest.TestCase):
         self.assertNotIn(GMAIL_CODE, sealed)
 
         self.mail.calls.clear()
-        listed = self._run("mcp_email__get_recent_emails", {"limit": 5, "days": 3})
+        listed = self._run("mcp_gmailbox__get_recent_emails", {"limit": 5, "days": 3})
         self.assertIn("uid=15", listed)
         self.assertIn("周报", listed)
         self.assertNotIn(GMAIL_CODE, listed)
         self.assertEqual(self.mail.calls[-1][0], "list")
         self.assertEqual(self.mail.calls[-1][1], "imap")
 
-        body = self._run("mcp_email__get_email_content", {"uid": "15", "password": "other-secret-value"})
+        body = self._run("mcp_gmailbox__get_email_content", {"uid": "15", "password": "other-secret-value"})
         self.assertIn("周报", body)
         self.assertNotIn(GMAIL_CODE, body)
         self.assertIn("***", body)
@@ -232,7 +245,7 @@ class EmailConnectorTests(unittest.TestCase):
 
         self.mail.calls.clear()
         draft = self._run(
-            "mcp_email__create_draft",
+            "mcp_gmailbox__create_draft",
             {"to": "a@example.com", "subject": "hi\r\nBcc: evil@example.com", "text": "先留着"},
         )
         self.assertIn("没有发信", draft)
@@ -243,38 +256,51 @@ class EmailConnectorTests(unittest.TestCase):
         self.assertNotIn(b"\r\nBcc:", raw)
         self.assertIn(b"Subject: hi Bcc: evil@example.com", raw)
 
-        blocked = self._run("mcp_email__send_email", {"to": "a@example.com", "text": "x"})
+        blocked = self._run("mcp_gmailbox__send_email", {"to": "a@example.com", "text": "x"})
         self.assertIn("未知工具", blocked)
-        self.assertIn("未知工具", self._run("mcp_email__setup_email_account", {"password": QQ_CODE}))
-        client.delete("/api/connectors/connections/email")
-        self.assertIn("未知工具", self._run("mcp_email__get_recent_emails", {}))
+        self.assertIn("未知工具", self._run("mcp_gmailbox__setup_email_account", {"password": QQ_CODE}))
+        client.delete("/api/connectors/connections/gmailbox")
+        self.assertIn("未知工具", self._run("mcp_gmailbox__get_recent_emails", {}))
 
-    def test_qq_and_163_use_the_upstream_protocol(self) -> None:
+    def test_qq_and_163_stay_connected_together(self) -> None:
         client = _client(7)
-        qq = self._connect(client, email="me@qq.com", token=QQ_CODE, provider="")
+        qq = self._connect(client, email="me@qq.com", token=QQ_CODE, provider="gmail")
         self.assertEqual(qq.status_code, 200, qq.text)
         self.assertEqual(self.mail.calls[0][:4], ("smtp_login", "smtp.qq.com", 587, "starttls"))
         self.assertIn(("receive_login", "imap", "imap.qq.com", 993, "me@qq.com"), self.mail.calls)
+        fox = self._connect(client, email="me@foxmail.com", token=QQ_CODE)
+        self.assertEqual(fox.status_code, 200, fox.text)
         self.mail.calls.clear()
-        self.assertIn("uid=15", self._run("mcp_email__get_recent_emails", {}))
-        self.assertEqual(self.mail.calls[-1][1], "imap")
-
-        client.delete("/api/connectors/connections/email")
-        self.mail.calls.clear()
-        netease = self._connect(client, email="me@163.com", token=QQ_CODE, provider="auto")
-        self.assertEqual(netease.status_code, 200, netease.text)
-        self.assertIn(("receive_login", "pop3", "pop.163.com", 995, "me@163.com"), self.mail.calls)
+        yeah = self._connect(client, slug="netease", email="me@yeah.net", token=QQ_CODE)
+        self.assertEqual(yeah.status_code, 200, yeah.text)
+        mail126 = self._connect(client, slug="netease", email="me@126.com", token=QQ_CODE)
+        self.assertEqual(mail126.status_code, 200, mail126.text)
+        self.assertIn(("receive_login", "pop3", "pop.163.com", 995, "me@126.com"), self.mail.calls)
         self.assertEqual([call for call in self.mail.calls if call[0] == "smtp_login"][0][3], "ssl")
+        outlook = self._connect(client, slug="outlook", email="me@hotmail.com", token=QQ_CODE)
+        self.assertEqual(outlook.status_code, 200, outlook.text)
+        sina = self._connect(client, slug="sinamail", email="me@sina.cn", token=QQ_CODE)
+        self.assertEqual(sina.status_code, 200, sina.text)
+        sohu = self._connect(client, slug="sohumail", email="me@sohu.com", token=QQ_CODE)
+        self.assertEqual(sohu.status_code, 200, sohu.text)
+        catalog = {row["slug"]: row for row in client.get("/api/connectors/catalog").json()["items"]}
+        for slug in ("qqmail", "netease", "outlook", "sinamail", "sohumail"):
+            self.assertTrue(catalog[slug]["connected"], slug)
+        self.assertFalse(catalog["gmailbox"]["connected"])
         self.mail.calls.clear()
-        self.assertEqual(self._run("mcp_email__get_recent_emails", {}) and self.mail.calls[-1][1], "pop3")
+        self.assertIn("uid=15", self._run("mcp_qqmail__get_recent_emails", {}))
+        self.assertEqual(self.mail.calls[-1][1], "imap")
+        self.mail.calls.clear()
+        self.assertEqual(self._run("mcp_netease__get_recent_emails", {}) and self.mail.calls[-1][1], "pop3")
         draft = self._run(
-            "mcp_email__create_draft",
+            "mcp_netease__create_draft",
             {"to": "a@example.com", "subject": "不能发", "text": "只读"},
         )
         self.assertIn("POP3", draft)
         self.assertIn("改走发信", draft)
         self.assertEqual(self.mail.calls, [("list", "pop3", "pop.163.com", 10, 3)])
-        stranger = self._run("mcp_email__get_recent_emails", {}, user_id=8)
+        self.assertIn("uid=15", self._run("mcp_qqmail__get_recent_emails", {}))
+        stranger = self._run("mcp_netease__get_recent_emails", {}, user_id=8)
         self.assertIn("未知工具", stranger)
 
     def test_enterprise_provider_and_validation_do_not_store_a_bad_code(self) -> None:
@@ -287,42 +313,47 @@ class EmailConnectorTests(unittest.TestCase):
         self.assertEqual(short.status_code, 400)
         self.assertIn("授权码", short.json()["detail"])
         self.assertNotIn("short", short.text)
-        unknown = self._connect(client, email="me@company.com", token=QQ_CODE, provider="auto")
+        unknown = self._connect(client, email="me@company.com", token=QQ_CODE, provider="exmail")
         self.assertEqual(unknown.status_code, 400)
-        self.assertIn("企业邮箱", unknown.json()["detail"])
+        self.assertIn("qq.com", unknown.json()["detail"])
+        self.assertNotIn("企业", unknown.json()["detail"])
         self.assertEqual(self.mail.calls, [])
+        wrong = self._connect(client, slug="gmailbox", email="me@qq.com", token=QQ_CODE)
+        self.assertEqual(wrong.status_code, 400)
+        self.assertIn("gmail.com", wrong.json()["detail"])
+        retired = client.post(
+            "/api/connectors/connections",
+            json={"slug": "email", "token": QQ_CODE, "email": "me@qq.com", "provider": "qq"},
+        )
+        self.assertEqual(retired.status_code, 404)
         self.mail.fail = "auth"
         bad = self._connect(client, email="me@qq.com", token=QQ_CODE)
         self.assertEqual(bad.status_code, 400, bad.text)
         self.assertNotIn(QQ_CODE, bad.text)
         self.assertIn("授权码被拒绝", bad.json()["detail"])
         with get_conn() as conn:
-            rows = conn.execute("SELECT id FROM user_connection WHERE slug = 'email'").fetchall()
+            rows = conn.execute("SELECT id FROM user_connection").fetchall()
         self.assertEqual(list(rows), [])
 
         self.mail.fail = "boom"
         with self.assertLogs("app.connector_email", level="WARNING") as logs:
-            boom = self._connect(client, email="user@company.com", token=QQ_CODE, provider="exmail")
+            boom = self._connect(client, email="me@qq.com", token=QQ_CODE)
         self.assertEqual(boom.status_code, 502, boom.text)
         self.assertNotIn(QQ_CODE, boom.text)
         self.assertNotIn(QQ_CODE, "\n".join(logs.output))
-        self.assertIn(("smtp_login", "smtp.exmail.qq.com", 465, "ssl", "user@company.com"), self.mail.calls)
+        self.assertIn(("smtp_login", "smtp.qq.com", 587, "starttls", "me@qq.com"), self.mail.calls)
 
         self.mail.fail = ""
         self.mail.calls.clear()
-        aliyun = self._connect(
-            client,
-            email="user@company.com",
-            token=QQ_CODE,
-            provider="aliyun-enterprise",
-        )
-        self.assertEqual(aliyun.status_code, 200, aliyun.text)
-        self.assertIn(("receive_login", "imap", "imap.qiye.aliyun.com", 993, "user@company.com"), self.mail.calls)
-        names = self._run("mcp_email__list_supported_providers", {})
-        self.assertIn("腾讯企业邮", names)
-        self.assertIn("阿里云企业邮", names)
+        qq = self._connect(client, email="me@qq.com", token=QQ_CODE)
+        self.assertEqual(qq.status_code, 200, qq.text)
+        names = self._run("mcp_qqmail__list_supported_providers", {})
+        self.assertIn("QQ 邮箱", names)
+        self.assertIn("qq.com", names)
+        self.assertNotIn("腾讯企业邮", names)
+        self.assertNotIn("阿里云", names)
         self.assertNotIn(QQ_CODE, names)
-        checked = self._run("mcp_email__test_email_connection", {})
+        checked = self._run("mcp_qqmail__test_email_connection", {})
         self.assertIn("连接正常", checked)
         self.assertIn("不会发信", checked)
 
