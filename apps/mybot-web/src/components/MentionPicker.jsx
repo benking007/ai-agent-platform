@@ -17,11 +17,19 @@ function MentionMark({ item }) {
   );
 }
 
-export default function MentionPicker({ items, activeIndex = 0, onPick, onHover }) {
+export default function MentionPicker({ items, activeIndex = 0, onPick, onHover, panelRef }) {
   const list = Array.isArray(items) ? items : [];
   if (!list.length) return null;
   return (
-    <div className="mention-picker" role="listbox" aria-label="提及">
+    <div
+      className="mention-picker"
+      role="listbox"
+      aria-label="提及"
+      ref={panelRef}
+      onMouseDown={(event) => {
+        event.preventDefault();
+      }}
+    >
       {list.map((item, index) => {
         const token = String(item.token || '');
         const label = String(item.label || '').trim();
