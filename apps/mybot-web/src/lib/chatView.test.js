@@ -459,6 +459,24 @@ test('empty composer can send a follow-up placeholder without committing it', ()
   assert.match(css, /\.composer textarea:focus(?:-visible)?\s*\{[^}]*box-shadow:\s*none/s);
 });
 
+test('mention picker stays readable and dismisses outside the panel', () => {
+  const picker = readFileSync(new URL('../components/MentionPicker.jsx', import.meta.url), 'utf8');
+  const panel = css.slice(css.indexOf('.mention-picker {'), css.indexOf('.mention-option {'));
+  assert.match(panel, /background:\s*rgba\(255,\s*255,\s*255,\s*0\.88\)/);
+  assert.match(panel, /backdrop-filter:\s*blur\(22px\) saturate\(1\.35\)/);
+  assert.doesNotMatch(panel, /0\.42/);
+  assert.match(css, /@media \(max-width: 720px\) \{\s*\.mention-picker \{\s*max-height:\s*min\(46vh, 320px\);\s*\}/);
+  assert.match(chat, /event\.key === 'Escape'/);
+  assert.match(chat, /setMentionDismissed\(true\)/);
+  assert.match(chat, /addEventListener\('pointerdown', onPointerDown, true\)/);
+  assert.match(chat, /root\.contains\(target\)/);
+  assert.match(chat, /mentionPointerInsideRef\.current\) return/);
+  assert.match(chat, /panelRef=\{mentionPickerRef\}/);
+  assert.match(picker, /panelRef/);
+  assert.match(picker, /event\.preventDefault\(\)/);
+  assert.match(picker, /onPick\?\.\(item\)/);
+});
+
 test('send has an accessible label and ask stays visible after it is answered', () => {
   assert.match(chat, /aria-label="发送"/);
   assert.match(chat, /applyPendingChoice/);
