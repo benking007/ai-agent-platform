@@ -1,5 +1,6 @@
 import { animationLean, animationOffset, resolveIcon } from '../lib/botIcon.js';
 
+/** size maps to --avatar-sm/md/lg/xl. sm = inline, md = rail, lg = display (#178). */
 export default function BotFace({
   bot,
   icon,
