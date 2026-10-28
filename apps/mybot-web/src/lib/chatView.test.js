@@ -328,9 +328,9 @@ test('chat uses an icon rail, floating glass chip/composer and enter-to-send', (
   assert.match(css, /--thread-ink:\s*#1c1c1e/);
   assert.match(css, /--thread-secondary:\s*#8e8e93/);
   assert.match(css, /--thread-link:\s*#6558c0/);
-  assert.match(css, /--thread-body:\s*16px/);
+  assert.match(css, /--thread-body:\s*15px/);
   assert.match(css, /--thread-leading:\s*1\.35/);
-  assert.match(css, /--thread-chat-leading:\s*1\.75/);
+  assert.match(css, /--thread-chat-leading:\s*1\.65/);
   assert.match(css, /\.bubble\s*\{[^}]*line-height:\s*var\(--thread-chat-leading\)/s);
   assert.match(
     css,
@@ -354,6 +354,11 @@ test('chat uses an icon rail, floating glass chip/composer and enter-to-send', (
   assert.match(css, /\.bubble\.user\s*\{[^}]*background:\s*var\(--user\)/s);
   assert.match(css, /\.bubble\.user\s*\{[^}]*color:\s*var\(--user-ink,\s*#fff\)/s);
   assert.match(css, /\.bubble\s*\{[^}]*font-size:\s*var\(--thread-body\)/s);
+  assert.match(css, /\.composer input,\s*\.composer textarea\s*\{[^}]*font-size:\s*var\(--thread-body\)/s);
+  assert.match(css, /\.empty-chat\s*\{[^}]*font-size:\s*var\(--thread-body\)/s);
+  assert.match(css, /\.stream \.error\s*\{[^}]*font-size:\s*var\(--thread-body\)/s);
+  assert.match(css, /\.status-row\s*\{[^}]*font-size:\s*13px/s);
+  assert.match(css, /\.composer-hint\s*\{[^}]*font-size:\s*13px/s);
   assert.match(css, /\.bubble\.bot\s*\{[^}]*background:\s*var\(--surface\)/s);
   assert.match(css, /\.bubble\.bot\s*\{[^}]*border:\s*1px solid var\(--line\)/s);
   assert.match(css, /\.stream \.bubble\.bot,\s*\.peer-stream \.bubble\.bot\s*\{[^}]*background:\s*var\(--thread-assistant\)/s);

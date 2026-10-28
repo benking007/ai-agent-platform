@@ -99,9 +99,9 @@ test('peer preview drops the readonly label, shrinks type, and floats the chrome
   assert.equal(sheet.includes('只读'), false);
   assert.equal(sheet.includes('peer-readonly'), false);
   assert.equal(css.includes('.peer-readonly'), false);
-  assert.match(css, /\.peer-pane\s*\{[^}]*font-size:\s*14px/s);
-  assert.match(css, /\.peer-pane\s*\{[^}]*--thread-body:\s*14px/s);
-  assert.match(css, /--thread-body:\s*16px/);
+  assert.match(css, /\.peer-pane\s*\{[^}]*font-size:\s*13px/s);
+  assert.match(css, /\.peer-pane\s*\{[^}]*--thread-body:\s*13px/s);
+  assert.match(css, /--thread-body:\s*15px/);
   assert.match(css, /\.peer-title\s*\{[^}]*font-size:\s*14px/s);
   assert.match(css, /\.peer-close\s*\{[^}]*font-size:\s*14px/s);
   assert.match(css, /\.peer-meta\s*\{[^}]*font-size:\s*11px/s);

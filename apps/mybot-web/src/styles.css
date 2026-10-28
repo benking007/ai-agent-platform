@@ -30,10 +30,12 @@
   /* Inline identifiers. Barely under the assistant fill (#f1f1f1); no inset stroke. */
   --thread-chip: #e6e6ea;
   --thread-marker: #a1a1a6;
-  --thread-body: 16px;
+  /* Chat column body. Root stays 16px for chrome; composer, empty state, and
+     stream errors pin to this token so they do not inherit the larger root. */
+  --thread-body: 15px;
   /* Ask cards / page excerpts stay compact; chat bubbles use --thread-chat-leading. */
   --thread-leading: 1.35;
-  --thread-chat-leading: 1.75;
+  --thread-chat-leading: 1.65;
   --thread-radius: 22px;
   --thread-card-shadow: 0 1px 2px rgba(28, 28, 30, 0.04), 0 8px 24px rgba(28, 28, 30, 0.06);
   --danger: #b42318;
@@ -674,6 +676,8 @@ button { -webkit-tap-highlight-color: transparent; }
   text-align: center;
   color: var(--thread-secondary);
   padding: 32px 12px 64px;
+  font-size: var(--thread-body);
+  line-height: var(--thread-chat-leading);
 }
 
 .empty-chat h2 {
@@ -756,7 +760,7 @@ button { -webkit-tap-highlight-color: transparent; }
 
 .bubble.bot .markdown-body > *:first-child { margin-top: 0; }
 .bubble.bot .markdown-body > *:last-child { margin-bottom: 0; }
-.bubble.bot .markdown-body p { margin: 0 0 12px; }
+.bubble.bot .markdown-body p { margin: 0 0 10px; }
 .bubble.bot .markdown-body strong { font-weight: 550; }
 .bubble.bot .markdown-body h1,
 .bubble.bot .markdown-body h2,
@@ -856,7 +860,7 @@ button { -webkit-tap-highlight-color: transparent; }
   border: 0;
   border-top: 1px solid #e0e0e4;
 }
-/* Two steps under --thread-body (16px → 14px → 12px). White ground so the grid
+/* Tables stay 12px, under the 15px thread body. White ground so the grid
    does not pick up the assistant bubble's #f1f1f1 tint. */
 .bubble.bot .markdown-body .md-table-wrap,
 .bubble.bot .markdown-body table,
@@ -1917,6 +1921,7 @@ button { -webkit-tap-highlight-color: transparent; }
   min-height: 40px;
   max-height: 160px;
   padding: 10px 0;
+  font-size: var(--thread-body);
   line-height: 1.4;
 }
 
@@ -2320,6 +2325,11 @@ input:focus, textarea:focus {
 .check input { width: auto; }
 
 .error { color: var(--danger); margin: 0; }
+
+.stream .error {
+  font-size: var(--thread-body);
+  line-height: var(--thread-chat-leading);
+}
 
 @media (max-width: 480px) {
   .login form {
@@ -3035,9 +3045,9 @@ input:focus, textarea:focus {
   min-height: 0;
   background: var(--thread-floor);
   color: var(--thread-ink);
-  /* Preview surface sits 2px under the main thread (16px body → 14px). */
-  font-size: 14px;
-  --thread-body: 14px;
+  /* Preview surface sits 2px under the main thread (15px body → 13px). */
+  font-size: 13px;
+  --thread-body: 13px;
 }
 
 .peer-top {
