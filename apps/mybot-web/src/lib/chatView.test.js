@@ -449,6 +449,9 @@ test('empty composer can send a follow-up placeholder without committing it', ()
   assert.equal(chat.includes('setDraft(placeholder)'), false);
   assert.match(css, /\.composer textarea::placeholder/);
   assert.match(css, /\.composer textarea\.has-suggestion/);
+  assert.match(css, /\.composer textarea:focus(?:-visible)?\s*\{[^}]*outline:\s*none/s);
+  assert.match(css, /\.composer textarea:focus(?:-visible)?\s*\{[^}]*background:\s*transparent/s);
+  assert.match(css, /\.composer textarea:focus(?:-visible)?\s*\{[^}]*box-shadow:\s*none/s);
 });
 
 test('send has an accessible label and ask stays visible after it is answered', () => {
