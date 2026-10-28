@@ -1387,6 +1387,44 @@ button { -webkit-tap-highlight-color: transparent; }
   font-weight: 500;
 }
 
+.delivery-pill .delivery-face {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+}
+
+.delivery-pill .delivery-face .bot-face {
+  width: 16px;
+  height: 16px;
+}
+
+.bot-mention {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin: 0 1px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  line-height: inherit;
+  vertical-align: baseline;
+  cursor: pointer;
+}
+
+.bot-mention-name {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.bot-mention .bot-face {
+  width: 16px;
+  height: 16px;
+  flex: none;
+}
+
 .delivery-icon {
   width: 12px;
   height: 12px;

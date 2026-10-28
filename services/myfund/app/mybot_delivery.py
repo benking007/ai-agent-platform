@@ -21,6 +21,7 @@ P4：pill 点击走站内只读对话流（``GET /api/mybots/{bot_id}/deliveries
 """
 from __future__ import annotations
 
+import json
 import logging
 import os
 from typing import Any, Iterable, Mapping, Sequence
@@ -646,6 +647,13 @@ def serialize_delivery(
         "icon": icon,
         "open_url": _agent_open_url(row, call_id=call_id, session_id=session_id),
     }
+    face = row.get("face")
+    if isinstance(face, Mapping) and face.get("id"):
+        agent["bot"] = {
+            "id": int(face["id"]),
+            "name": str(face.get("name") or name),
+            "icon": face.get("icon") if isinstance(face.get("icon"), Mapping) else None,
+        }
     return {
         "direction": str(row["direction"]),
         "agent": agent,
@@ -711,6 +719,12 @@ def load_deliveries_for_messages(
             "ORDER BY d.id",
             ids,
         ).fetchall()
+        face_ids = []
+        for row in rows:
+            ref = _optional_int(row["ref_bot_id"] if "ref_bot_id" in row.keys() else None)
+            if ref:
+                face_ids.append(ref)
+        faces = _bot_faces(conn, face_ids)
     bundled: dict[int, list[dict[str, Any]]] = {}
     for row in rows:
         kind = public_agent_kind(row["kind"] if "kind" in row.keys() else None)
@@ -734,6 +748,9 @@ def load_deliveries_for_messages(
                 row["ref_bot_id"] if "ref_bot_id" in row.keys() else None
             ),
         }
+        face = faces.get(item["ref_bot_id"]) if item["ref_bot_id"] else None
+        if face:
+            item["face"] = face
         if not _delivery_visible(item, viewer_user_id):
             continue
         bundled.setdefault(item["message_id"], []).append(item)
@@ -789,3 +806,86 @@ def delivery_for_run(
         status=status,
         session_id=session_id,
     )
+
+
+def deliveries_for_run(
+    message_id: int | None,
+    run_status: str | None,
+    bundled: Sequence[Mapping[str, Any]] | None = None,
+    session_id: str | None = None,
+) -> list[dict[str, Any]]:
+    """按落库顺序返回每一跳。后来的 from 不替换原来的 to。"""
+
+    if bundled is None:
+        if message_id is None:
+            return []
+        bundled = load_deliveries_for_messages([message_id]).get(int(message_id), [])
+    out: list[dict[str, Any]] = []
+    for item in list(bundled or []):
+        direction = str(item.get("direction") or "")
+        if direction not in DIRECTIONS:
+            continue
+        status, selected = _public_delivery_status(
+            direction=direction,
+            run_status=str(run_status or ""),
+            db_status=str(item.get("status") or ""),
+        )
+        out.append(
+            serialize_delivery(
+                item,
+                selected=selected,
+                status=status,
+                session_id=session_id,
+            )
+        )
+    return out
+
+
+def _parse_bot_icon(raw: Any) -> dict[str, str] | None:
+    if raw in (None, "", {}, []):
+        return None
+    data = raw
+    if isinstance(raw, str):
+        try:
+            data = json.loads(raw)
+        except (TypeError, ValueError):
+            return None
+    if not isinstance(data, dict):
+        return None
+    shape = str(data.get("shape") or "").strip().lower()
+    color = str(data.get("color") or "").strip()
+    icon: dict[str, str] = {}
+    if shape:
+        icon["shape"] = shape
+    if color:
+        icon["color"] = color
+    return icon or None
+
+
+def _bot_faces(conn, bot_ids: Iterable[int]) -> dict[int, dict[str, Any]]:
+    ids: list[int] = []
+    seen: set[int] = set()
+    for raw in bot_ids:
+        value = _optional_int(raw)
+        if not value or value in seen:
+            continue
+        seen.add(value)
+        ids.append(value)
+    if not ids or not table_columns(conn, "mybot"):
+        return {}
+    cols = table_columns(conn, "mybot") or set()
+    icon_expr = "icon" if "icon" in cols else "NULL AS icon"
+    placeholders = ",".join("?" for _ in ids)
+    rows = conn.execute(
+        f"SELECT id, name, {icon_expr} FROM mybot WHERE id IN ({placeholders})",
+        ids,
+    ).fetchall()
+    faces: dict[int, dict[str, Any]] = {}
+    for row in rows:
+        bot_id = int(row["id"])
+        faces[bot_id] = {
+            "id": bot_id,
+            "name": str(row["name"] or ""),
+            "icon": _parse_bot_icon(row["icon"] if "icon" in row.keys() else None),
+        }
+    return faces

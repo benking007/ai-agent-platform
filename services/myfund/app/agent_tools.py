@@ -4786,11 +4786,19 @@ async def _h_send_to_bot(args: dict) -> str:
         return peer_receipt(
             {"code": "invalid_request", "detail": "缺少当前 bot，消息没有发出。"}
         )
+    source_run_id = None
+    raw_run = args.get("_run_id")
+    try:
+        if raw_run is not None and int(raw_run) > 0:
+            source_run_id = int(raw_run)
+    except (TypeError, ValueError):
+        source_run_id = None
     return deliver_peer_message(
         user_id=user_id,
         source_bot_id=bot_id,
-        target=_str(args, "target"),
+        target=_str(args, "target") or _str(args, "bot"),
         message=_str(args, "message"),
+        source_run_id=source_run_id,
     )
 
 

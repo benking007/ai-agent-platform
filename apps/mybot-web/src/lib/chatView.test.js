@@ -53,7 +53,8 @@ test('expert delivery pills open the in-app peer thread', () => {
   assert.match(peerLib, /派发简报/);
   assert.match(peerLib, /投递未完成/);
   assert.match(peerLib, /continuable: false/);
-  assert.match(peer, /peerThreadLabel/);
+  assert.equal(peer.includes('peer-meta'), false);
+  assert.equal(peer.includes('peerThreadLabel'), false);
   assert.match(peer, /className="peer-pane"/);
   assert.match(peer, /className="peer-failed"/);
   assert.match(peer, /关闭聊天/);

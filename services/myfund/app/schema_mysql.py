@@ -1189,12 +1189,15 @@ CREATE TABLE IF NOT EXISTS mybot_run (
     stream_json  MEDIUMTEXT NULL,
     origin       VARCHAR(16) NOT NULL DEFAULT 'message',
     schedule_task_id BIGINT NULL,
+    peer_call_id VARCHAR(64) NULL,
+    peer_bot_id  BIGINT NULL,
     created_at   DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     finished_at  DATETIME NULL,
     PRIMARY KEY (id),
     KEY idx_mybot_run_bot (bot_id, id),
     KEY idx_mybot_run_user (user_id, id),
-    KEY idx_mybot_run_schedule (schedule_task_id, id)
+    KEY idx_mybot_run_schedule (schedule_task_id, id),
+    KEY idx_mybot_run_peer (peer_call_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS library_item (

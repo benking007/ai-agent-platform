@@ -1421,11 +1421,23 @@ def ensure_mybot_p2_schema(conn) -> None:
         _mysql_add_column_if_missing(
             conn, "mybot_run", "schedule_task_id", "BIGINT NULL"
         )
+        _mysql_add_column_if_missing(
+            conn, "mybot_run", "peer_call_id", "VARCHAR(64) NULL"
+        )
+        _mysql_add_column_if_missing(
+            conn, "mybot_run", "peer_bot_id", "BIGINT NULL"
+        )
         _mysql_add_index_if_missing(
             conn,
             "mybot_run",
             "idx_mybot_run_schedule",
             ("schedule_task_id", "id"),
+        )
+        _mysql_add_index_if_missing(
+            conn,
+            "mybot_run",
+            "idx_mybot_run_peer",
+            ("peer_call_id",),
         )
         conn.execute(
             "CREATE TABLE IF NOT EXISTS library_item ("
@@ -1455,10 +1467,17 @@ def ensure_mybot_p2_schema(conn) -> None:
         )
     if cols and "schedule_task_id" not in cols:
         conn.execute("ALTER TABLE mybot_run ADD COLUMN schedule_task_id INTEGER")
+    if cols and "peer_call_id" not in cols:
+        conn.execute("ALTER TABLE mybot_run ADD COLUMN peer_call_id TEXT")
+    if cols and "peer_bot_id" not in cols:
+        conn.execute("ALTER TABLE mybot_run ADD COLUMN peer_bot_id INTEGER")
     if cols:
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_mybot_run_schedule "
             "ON mybot_run(schedule_task_id, id)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_mybot_run_peer ON mybot_run(peer_call_id)"
         )
     conn.execute(
         "CREATE TABLE IF NOT EXISTS library_item ("
