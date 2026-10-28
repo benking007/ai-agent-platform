@@ -250,20 +250,22 @@ test('chat uses an icon rail, floating glass chip/composer and enter-to-send', (
   assert.match(css, /\.composer[\s\S]*backdrop-filter/);
   assert.match(css, /\.bot-rail\s*\{/);
   assert.match(css, /\.rail-icon,\s*\.rail-btn\s*\{[^}]*width:\s*48px/s);
-  assert.match(css, /--rail-plate:\s*60px/);
+  assert.match(css, /--rail-plate:\s*54px/);
   assert.match(css, /--rail-plate-bg:\s*#E6E6E6/);
   assert.match(css, /\.rail-icon\s*\{[^}]*width:\s*var\(--rail-plate\)/s);
   assert.match(css, /\.rail-icon\s*\{[^}]*height:\s*var\(--rail-plate\)/s);
-  assert.match(css, /\.rail-icon\s*\{[^}]*background:\s*var\(--rail-plate-bg\)/s);
+  assert.match(css, /\.rail-icon\s*\{[^}]*background-color:\s*transparent/s);
+  assert.match(css, /\.rail-icon\.on\s*\{[^}]*background-color:\s*var\(--rail-plate-bg\)/s);
+  assert.doesNotMatch(css, /\.rail-icon\s*\{[^}]*background-color:\s*var\(--rail-plate-bg\)/s);
   assert.match(css, /--avatar-sm:\s*28px/);
-  assert.match(css, /--avatar-md:\s*40px/);
+  assert.match(css, /--avatar-md:\s*34px/);
   assert.match(css, /--avatar-lg:\s*48px/);
   assert.match(css, /--avatar-xl:\s*96px/);
   assert.match(css, /--avatar-sm-capsule-w:\s*36px/);
   assert.match(css, /--avatar-sm-capsule-h:\s*20px/);
-  assert.match(css, /--avatar-md-capsule-w:\s*50px/);
-  assert.match(css, /--avatar-md-capsule-h:\s*30px/);
-  assert.match(css, /--avatar-md-clip:\s*43px/);
+  assert.match(css, /--avatar-md-capsule-w:\s*42px/);
+  assert.match(css, /--avatar-md-capsule-h:\s*25px/);
+  assert.match(css, /--avatar-md-clip:\s*37px/);
   assert.match(css, /--avatar-lg-capsule-w:\s*60px/);
   assert.match(css, /--avatar-lg-capsule-h:\s*34px/);
   assert.match(css, /--avatar-lg-clip:\s*52px/);
@@ -278,17 +280,22 @@ test('chat uses an icon rail, floating glass chip/composer and enter-to-send', (
   assert.doesNotMatch(css, /\.bot-face-lg\s*\{[^}]*width:\s*64px/s);
   assert.doesNotMatch(css, /\.bot-face-lg\[data-shape="capsule"\]\s*\{[^}]*width:\s*90px/s);
   assert.match(css, /\.bot-intro\s*\{/);
+  assert.match(css, /@keyframes face-idle/);
+  assert.match(css, /@keyframes face-gaze/);
+  assert.match(css, /@keyframes face-blink/);
   assert.match(css, /@keyframes face-busy/);
   assert.match(css, /@keyframes face-eye/);
   assert.equal(css.includes('--eye-tilt'), false);
-  assert.equal(css.includes('face-idle'), false);
+  assert.match(css, /\.bot-face\.anim:not\(\.busy\)\s*\{[^}]*animation:\s*face-idle/);
+  assert.match(css, /\.bot-face\.anim:not\(\.busy\) \.eyes\s*\{[^}]*animation:\s*face-gaze/);
+  assert.match(css, /\.bot-face\.anim:not\(\.busy\) \.eye\s*\{[^}]*animation:\s*face-blink/);
   assert.match(css, /\.bot-face:not\(\.busy\)\s*\{[^}]*rotate\(calc\(var\(--face-lean\) \* -1\)\)/);
   assert.doesNotMatch(css, /\.bot-face \.eyes\s*\{[^}]*rotate/);
   assert.match(css, /\.bot-face \.eyes\s*\{[^}]*translate\(var\(--eye-shift-x\),\s*var\(--eye-shift-y\)\)/);
   assert.match(css, /\.bot-face\.busy \.eyes\s*\{[^}]*transform:\s*none/);
   assert.match(
     css,
-    /\.bot-face:not\(\.busy\) \.eye\.right\s*\{[^}]*scaleX\(var\(--eye-rim-scale\)\)/,
+    /\.bot-face:not\(\.busy\) \.eye\.right\s*\{[^}]*width:\s*calc\(var\(--eye-w\) \* var\(--eye-rim-scale\)\)/,
   );
   assert.match(css, /data-shape="square"/);
   assert.match(css, /data-shape="diamond"/);
@@ -308,15 +315,37 @@ test('chat uses an icon rail, floating glass chip/composer and enter-to-send', (
   const busyFrames = css.slice(busyStart, busyEnd);
   assert.match(busyFrames, /translate3d/);
   assert.match(busyFrames, /rotate\(calc\(var\(--face-lean\)/);
-  assert.equal(busyFrames.includes('scale'), false);
+  assert.match(busyFrames, /scale\(var\(--face-select\)\)/);
+  assert.equal(busyFrames.includes('scaleX'), false);
+  assert.equal(busyFrames.includes('scaleY'), false);
   assert.equal(busyFrames.includes('gap'), false);
+  const idleStart = css.indexOf('@keyframes face-idle');
+  const idleEnd = css.indexOf('@keyframes', idleStart + 12);
+  const idleFrames = css.slice(idleStart, idleEnd);
+  assert.match(idleFrames, /rotate\(calc\(var\(--face-lean\) \* -1\)\)/);
+  assert.match(idleFrames, /rotate\(calc\(var\(--face-lean\) \* -1\.65\)\)/);
+  assert.match(idleFrames, /scale\(var\(--face-select\)\)/);
+  assert.equal(idleFrames.includes('scaleX'), false);
+  assert.equal(idleFrames.includes('scaleY'), false);
+  const gazeStart = css.indexOf('@keyframes face-gaze');
+  const gazeEnd = css.indexOf('@keyframes', gazeStart + 12);
+  const gazeFrames = css.slice(gazeStart, gazeEnd);
+  assert.match(gazeFrames, /translate\(var\(--eye-shift-x\), calc\(var\(--eye-shift-y\) \+ 18%\)\)/);
+  assert.equal(gazeFrames.includes('rotate'), false);
+  assert.equal(gazeFrames.includes('scale'), false);
   const eyeStart = css.indexOf('@keyframes face-eye');
   const eyeEnd = css.indexOf('@media', eyeStart);
   const eyeFrames = css.slice(eyeStart, eyeEnd);
-  assert.match(eyeFrames, /translate3d\(130%, 0, 0\)/);
-  assert.match(eyeFrames, /translate3d\(-130%, 0, 0\)/);
-  assert.match(eyeFrames, /scaleY\(0\.12\)/);
+  assert.match(eyeFrames, /translate3d\(0, 90%, 0\)/);
+  assert.match(eyeFrames, /scaleY\(0\.14\)/);
+  assert.equal(eyeFrames.includes('130%'), false);
   assert.equal(eyeFrames.includes('rotate'), false);
+  assert.equal(eyeFrames.includes('scaleX'), false);
+  const blinkStart = css.indexOf('@keyframes face-blink');
+  const blinkEnd = css.indexOf('@keyframes', blinkStart + 12);
+  const blinkFrames = css.slice(blinkStart, blinkEnd);
+  assert.match(blinkFrames, /scaleY\(0\.14\)/);
+  assert.match(blinkFrames, /scaleY\(1\)/);
   assert.match(css, /--face-lean:\s*16deg/);
   assert.match(css, /--eye-shift-x:\s*14%/);
   assert.match(css, /--eye-shift-y:\s*-16%/);
@@ -324,8 +353,12 @@ test('chat uses an icon rail, floating glass chip/composer and enter-to-send', (
   assert.match(css, /\.bot-face\.busy \.eye\s*\{[^}]*animation:\s*face-eye/);
   assert.doesNotMatch(css, /\.bot-face\.anim \.eye\s*\{[^}]*animation:\s*face-eye/);
   assert.match(css, /\.bot-face\.busy\s*\{[^}]*animation:\s*face-busy/);
+  assert.match(css, /prefers-reduced-motion: reduce[\s\S]*\.bot-face\.anim:not\(\.busy\) \.eye[\s\S]*animation:\s*none/);
+  assert.match(css, /prefers-reduced-motion: reduce[\s\S]*\.bot-face\.anim:not\(\.busy\) \.eyes[\s\S]*animation:\s*none/);
   assert.match(css, /prefers-reduced-motion: reduce[\s\S]*\.bot-face\.busy \.eye[\s\S]*animation:\s*none/);
+  assert.match(css, /prefers-reduced-motion: reduce[\s\S]*\.bot-face\.busy \.eyes[\s\S]*animation:\s*none/);
   assert.match(css, /prefers-reduced-motion: reduce[\s\S]*\.bot-face\.busy[\s\S]*animation:\s*none/);
+  assert.match(css, /prefers-reduced-motion: reduce[\s\S]*transition:\s*none/);
   assert.match(css, /\.identity-chip\s*\{[^}]*left:\s*50%/);
   assert.match(css, /\.identity-chip\s*\{[^}]*translateX\(-50%\)/);
   assert.doesNotMatch(css, /50%\s*\+\s*16px/);
@@ -359,7 +392,7 @@ test('chat uses an icon rail, floating glass chip/composer and enter-to-send', (
   assert.match(css, /\.bot-rail\s*\{[^}]*min-width:\s*var\(--rail-w\)/s);
   assert.match(css, /\.bot-rail\s*\{[^}]*background:\s*#f5f5f5/s);
   assert.match(css, /\.rail-btn\.on,\s*\.rail-btn\.add\.on\s*\{[^}]*background:\s*#eceef2/s);
-  assert.doesNotMatch(css, /\.rail-icon\.on\s*\{[^}]*background/);
+  assert.match(css, /\.rail-icon\.on\s*\{[^}]*background-color:\s*var\(--rail-plate-bg\)/s);
   assert.doesNotMatch(css, /\.rail-icon:hover\s*\{[^}]*background/);
   assert.doesNotMatch(
     css,
@@ -368,8 +401,9 @@ test('chat uses an icon rail, floating glass chip/composer and enter-to-send', (
   assert.doesNotMatch(css, /\.rail-icon\.on \.bot-face\s*\{[^}]*box-shadow/s);
   assert.match(
     css,
-    /\.rail-icon\.on \.bot-face:not\(\.busy\)\s*\{[^}]*rotate\(calc\(var\(--face-lean\) \* -1\)\)[^}]*scale\(1\.06\)/,
+    /\.rail-icon\.on \.bot-face:not\(\.busy\)\s*\{[^}]*rotate\(calc\(var\(--face-lean\) \* -1\)\)[^}]*scale\(var\(--face-select\)\)/,
   );
+  assert.match(css, /\.rail-icon\.on \.bot-face\s*\{[^}]*--face-select:\s*1\.06/s);
   assert.match(css, /\.bubble\.user\s*\{[^}]*background:\s*var\(--user\)/s);
   assert.match(css, /\.bubble\.user\s*\{[^}]*color:\s*var\(--user-ink,\s*#fff\)/s);
   assert.match(css, /\.bubble\s*\{[^}]*font-size:\s*var\(--thread-body\)/s);
