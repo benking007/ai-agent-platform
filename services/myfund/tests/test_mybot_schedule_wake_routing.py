@@ -2,8 +2,7 @@
 """到点唤醒默认本地，不进 ExpertCall。
 
 交互分流仍把「提醒」判成 expert_deep。那条规则不适用于 origin=schedule/wake。
-投研定时若要专家模板：本拍只本地短答；bot 请用户下一句说「请专家」，
-那条新消息才走原来的 classify / 决策路由。本测试不改那些开关。
+投研定时也留在本地短答。对话入口不再因「请专家」自动升 ExpertCall。
 """
 from __future__ import annotations
 
@@ -15,7 +14,6 @@ from app.agent_types import AgentResult
 from app.db import get_conn, init_db
 from app.mybot import _run_dict, execute_mybot_run
 from app.mybot_decision import EXPERT_GATE_TIP, RoutedLive
-from app.mybot_llm_decision import LlmSuggestion
 from app.mybot_route import classify_mybot_intent
 from app.mybot_route_correction import load_prior_turn
 from app.mybot_route_dicts import invalidate_route_dict_cache
@@ -82,7 +80,8 @@ class ScheduleWakeStaysLocalTests(unittest.IsolatedAsyncioTestCase):
         light.assert_awaited()
         extra = light.await_args.kwargs["system_extra"]
         self.assertIn("不要写成研报", extra)
-        self.assertIn("请专家", extra)
+        self.assertIn("不会自动打开专家", extra)
+        self.assertNotIn("才走原来的分流", extra)
         # 任务说明仍交给模型，只是不进对话气泡。
         self.assertIn(text, str(light.await_args.args[1]))
         self.assertEqual(light.await_args.kwargs["context"]["surface"], "mybot_local")
@@ -121,7 +120,7 @@ class ScheduleWakeStaysLocalTests(unittest.IsolatedAsyncioTestCase):
         light.assert_awaited()
 
     async def test_investment_schedule_is_not_forced_into_expert(self) -> None:
-        """关键词会把研报判成专家；唤醒不跟随。要专家模板由 bot 请用户再说「请专家」。"""
+        """关键词会把研报判成专家；唤醒不跟随，也不再预告下一句自动升专家。"""
         text = "帮我写一份黄金分析研报"
         self.assertEqual(classify_mybot_intent(text).destination, "expert")
         run_id = _seed_run(text, origin="schedule")
@@ -136,10 +135,10 @@ class ScheduleWakeStaysLocalTests(unittest.IsolatedAsyncioTestCase):
             await execute_mybot_run(run_id)
         expert.assert_not_called()
         brief.assert_not_called()
-        self.assertIn("请专家", light.await_args.kwargs["system_extra"])
+        self.assertIn("不会自动打开专家", light.await_args.kwargs["system_extra"])
 
     async def test_chat_reminder_keyword_stays_local_when_llm_says_no(self) -> None:
-        """关键词仍把「提醒」标成专家候选；LLM 否定后留在本地，不打开 ExpertCall。"""
+        """关键词仍把「提醒」标成专家候选；降级后不调路由 LLM，直接留在本地。"""
         decision = classify_mybot_intent("提醒你喝水")
         self.assertEqual(decision.destination, "expert")
         self.assertEqual(decision.reason, "deep_work")
@@ -154,16 +153,20 @@ class ScheduleWakeStaysLocalTests(unittest.IsolatedAsyncioTestCase):
         expert = AsyncMock(side_effect=AssertionError("llm no must not open ExpertCall"))
         brief = AsyncMock(side_effect=AssertionError("llm no must not compose expert brief"))
         light = AsyncMock(return_value="好，到点提醒你喝水。")
-        suggestion = LlmSuggestion(
-            route="local_chat",
-            needs_expert=False,
-            destination="local",
-            confidence=0.9,
-            rationale="生活提醒",
-        )
         with (
-            patch.dict("os.environ", {"MYBOT_DECISION_ROUTING": "off"}, clear=False),
-            patch("app.mybot_llm_decision.classify_llm_route", return_value=suggestion),
+            patch.dict(
+                "os.environ",
+                {
+                    "MYBOT_JEV_DEMOTED": "1",
+                    "MYBOT_DECISION_ROUTING": "on",
+                    "MYBOT_DECISION_CUTOVER": "on",
+                },
+                clear=False,
+            ),
+            patch(
+                "app.mybot_llm_decision.classify_llm_route",
+                side_effect=AssertionError("demoted chat must not classify"),
+            ),
             patch("app.mybot.compose_dispatch_brief", new=brief),
             patch("app.mybot.create_expert_call", new=expert),
             patch("app.mybot.execute_local_turn", new=light),
@@ -180,7 +183,7 @@ class ScheduleWakeStaysLocalTests(unittest.IsolatedAsyncioTestCase):
             ).fetchone()
         self.assertEqual(row["status"], "succeeded")
         self.assertIn("喝水", row["answer"])
-        self.assertIn(EXPERT_GATE_TIP, row["answer"])
+        self.assertNotIn(EXPERT_GATE_TIP, row["answer"])
 
 
 class WakePromptVisibilityTests(unittest.TestCase):

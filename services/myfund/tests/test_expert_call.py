@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 
 from app import config
 from app.agent_types import AgentEvent, AgentResult
+from app.answer_cards import ensure_reader_report_body
 from app.db import get_conn, init_db
 from app.expert import _expert_max_iter
 from app.main import app
@@ -201,7 +202,7 @@ class ExpertCallApiTests(unittest.TestCase):
         cards = body["answer"]["cards"]
         self.assertEqual(cards[0]["type"], "reader")
         self.assertEqual(cards[0]["title"], "贵州茅台深度分析")
-        self.assertEqual(cards[0]["markdown"], report)
+        self.assertEqual(cards[0]["markdown"], ensure_reader_report_body(report))
         self.assertLess(len(body["answer"]["text"]), len(report))
         self.assertIn("估值与资金面共振", body["answer"]["text"])
 
@@ -271,13 +272,15 @@ class ExpertCallApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 403, response.text)
         self.assertEqual(response.json()["code"], "auth_forbidden")
 
-    def test_mybot_unmounted_does_not_call_invest(self):
+    def test_unmounted_deep_report_stays_local(self):
         bot_id = _create_bot(
             self.client, self.alice, "L1未挂载", expert_mounted=False
         )
-        agent = AsyncMock(return_value=AgentResult(answer="不该跑"))
+        agent = AsyncMock(side_effect=AssertionError("unmounted chat must not ExpertCall"))
+        light = AsyncMock(return_value=AgentResult(answer="先在本地看要点。"))
         with (
             patch("app.expert.run_agent", new=agent),
+            patch("app.agent_runtime.run_agent", new=light),
             patch("app.mybot.spawn_background_task", side_effect=_run_spawn),
         ):
             sent = self.client.post(
@@ -287,13 +290,15 @@ class ExpertCallApiTests(unittest.TestCase):
             )
         self.assertEqual(sent.status_code, 202, sent.text)
         agent.assert_not_called()
+        light.assert_awaited()
         with get_conn() as conn:
             row = conn.execute(
-                "SELECT status, error FROM mybot_run WHERE id = ?",
+                "SELECT status, answer, error FROM mybot_run WHERE id = ?",
                 (sent.json()["run_id"],),
             ).fetchone()
-        self.assertEqual(row["status"], "failed")
-        self.assertIn("expert_not_mounted", row["error"])
+        self.assertEqual(row["status"], "succeeded")
+        self.assertIn("要点", row["answer"])
+        self.assertFalse(row["error"])
 
     def test_unmounted_everyday_stays_local(self):
         bot_id = _create_bot(
@@ -323,17 +328,26 @@ class ExpertCallApiTests(unittest.TestCase):
         self.assertIn("自选", row["answer"])
         self.assertFalse(row["error"])
 
-    def test_mybot_path_uses_expert_gate_and_identity(self):
+    def test_deep_report_stays_local_and_skips_points_gate(self):
         bot_id = _create_bot(self.client, self.alice, "L1接线")
         captured: list[dict] = []
 
         async def fake_agent(*_args, **kwargs):
             captured.append(kwargs)
-            return AgentResult(answer="经专家门面。")
+            return AgentResult(answer="本地先看基本面。")
 
         gate = Mock(wraps=ensure_points_for_run)
         with (
-            patch("app.expert.run_agent", new=AsyncMock(side_effect=fake_agent)),
+            patch.dict(
+                "os.environ",
+                {
+                    "MYBOT_JEV_DEMOTED": "1",
+                    "MYBOT_DECISION_ROUTING": "on",
+                    "MYBOT_DECISION_CUTOVER": "on",
+                },
+                clear=False,
+            ),
+            patch("app.agent_runtime.run_agent", new=AsyncMock(side_effect=fake_agent)),
             patch("app.expert.ensure_points_for_run", new=gate),
             patch("app.mybot.spawn_background_task", side_effect=_run_spawn),
         ):
@@ -343,17 +357,17 @@ class ExpertCallApiTests(unittest.TestCase):
                 json={"text": "深度分析一下茅台基本面并写一份研报"},
             )
         self.assertEqual(sent.status_code, 202, sent.text)
-        self.assertTrue(gate.called)
-        self.assertEqual(gate.call_args.args[1], "expert")
+        gate.assert_not_called()
         self.assertEqual(len(captured), 1)
         self.assertEqual(captured[0]["context"]["user_id"], self.alice_id)
+        self.assertEqual(captured[0]["context"]["bot_id"], bot_id)
         with get_conn() as conn:
             row = conn.execute(
                 "SELECT status, answer, error FROM mybot_run WHERE id = ?",
                 (sent.json()["run_id"],),
             ).fetchone()
         self.assertEqual(row["status"], "succeeded")
-        self.assertIn("专家", row["answer"])
+        self.assertIn("基本面", row["answer"])
 
     def test_mybot_quote_skips_expert_gate(self):
         bot_id = _create_bot(self.client, self.alice, "本地行情")
@@ -409,11 +423,30 @@ class ExpertCallApiTests(unittest.TestCase):
             ).fetchone()
         self.assertEqual(row["status"], "succeeded")
 
-    def test_flag_off_unmounted_still_409(self):
+    def test_demoted_unmounted_accepts_chat_without_expert(self):
         bot_id = _create_bot(
             self.client, self.alice, "回退未挂载", expert_mounted=False
         )
+        light = AsyncMock(return_value=AgentResult(answer="600519 现价 10。"))
         with (
+            patch("app.mybot.local_routing_enabled", return_value=False),
+            patch("app.agent_runtime.run_agent", new=light),
+            patch("app.mybot.spawn_background_task", side_effect=_run_spawn),
+        ):
+            sent = self.client.post(
+                f"/api/mybots/{bot_id}/messages",
+                headers=self.alice,
+                json={"text": "600519 现在多少钱"},
+            )
+        self.assertEqual(sent.status_code, 202, sent.text)
+        light.assert_awaited()
+
+    def test_rollback_unmounted_without_local_routing_is_409(self):
+        bot_id = _create_bot(
+            self.client, self.alice, "回滚未挂载", expert_mounted=False
+        )
+        with (
+            patch.dict("os.environ", {"MYBOT_JEV_DEMOTED": "0"}, clear=False),
             patch("app.mybot.local_routing_enabled", return_value=False),
             patch("app.mybot.spawn_background_task", side_effect=_run_spawn),
         ):
@@ -425,13 +458,15 @@ class ExpertCallApiTests(unittest.TestCase):
         self.assertEqual(sent.status_code, 409, sent.text)
         self.assertIn("专家", sent.json()["detail"])
 
-    def test_mybot_insufficient_points_does_not_bypass_gate(self):
+    def test_deep_report_does_not_spend_expert_points(self):
         bot_id = _create_bot(self.client, self.alice, "L1欠费")
         set_points_balance(self.alice_id, 0)
-        agent = AsyncMock(return_value=AgentResult(answer="不该跑"))
+        agent = AsyncMock(side_effect=AssertionError("demoted chat must not ExpertCall"))
+        light = AsyncMock(return_value=AgentResult(answer="本地短答，不扣专家点数。"))
         try:
             with (
                 patch("app.expert.run_agent", new=agent),
+                patch("app.agent_runtime.run_agent", new=light),
                 patch("app.mybot.spawn_background_task", side_effect=_run_spawn),
             ):
                 sent = self.client.post(
@@ -441,13 +476,15 @@ class ExpertCallApiTests(unittest.TestCase):
                 )
             self.assertEqual(sent.status_code, 202, sent.text)
             agent.assert_not_called()
+            light.assert_awaited()
             with get_conn() as conn:
                 row = conn.execute(
-                    "SELECT status, error FROM mybot_run WHERE id = ?",
+                    "SELECT status, answer, error FROM mybot_run WHERE id = ?",
                     (sent.json()["run_id"],),
                 ).fetchone()
-            self.assertEqual(row["status"], "failed")
-            self.assertIn("insufficient_points", row["error"])
+            self.assertEqual(row["status"], "succeeded")
+            self.assertIn("不扣专家点数", row["answer"])
+            self.assertFalse(row["error"])
         finally:
             set_points_balance(self.alice_id, 10_000)
 
@@ -655,6 +692,17 @@ class ExpertCallApiTests(unittest.TestCase):
             tool_calls=["quote_daily"],
         )
         with (
+            patch.dict(
+                "os.environ",
+                {
+                    "MYBOT_JEV_DEMOTED": "0",
+                    "MYBOT_DECISION_ROUTING": "off",
+                    "MYBOT_DECISION_CUTOVER": "off",
+                    "MYBOT_LLM_SHADOW": "off",
+                    "MYBOT_EMBED_SHADOW": "off",
+                },
+                clear=False,
+            ),
             patch("app.expert.run_agent", new=AsyncMock(return_value=result)),
             patch("app.mybot.spawn_background_task", side_effect=_run_spawn),
         ):
@@ -670,7 +718,7 @@ class ExpertCallApiTests(unittest.TestCase):
                 (sent.json()["run_id"],),
             ).fetchone()
         self.assertEqual(row["status"], "succeeded")
-        self.assertIn("部分报告", row["answer"])
+        self.assertIn("资金面待补", row["answer"])
         self.assertFalse(row["error"])
 
 

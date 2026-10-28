@@ -42,7 +42,12 @@ from .mybot_schedules import (
     set_schedule_enabled,
 )
 from .mybot_peer_thread import load_peer_thread
-from .mybot_decision import annotate_expert_gate, maybe_record_shadow_decision
+from .mybot_decision import (
+    annotate_expert_gate,
+    jev_demoted,
+    maybe_record_shadow_decision,
+    record_jev_demoted_audit,
+)
 from .mybot_llm_decision import confirm_expert_candidate
 from .mybot_dispatch import (
     brief_request_meta,
@@ -1042,8 +1047,13 @@ async def post_message(
         bot = _own_bot(conn, uid, bot_id)
         if not _row_bool(bot, "enabled", True):
             raise HTTPException(status_code=409, detail="bot 已停用")
-        # 本地分流开启时，未挂载专家仍可走行情/持仓等日常路径。
-        if not _row_bool(bot, "expert_mounted", True) and not local_routing_enabled():
+        # Jev 降级后每一轮都留在本地 agent，未挂载专家不再挡对话。
+        # 回滚（MYBOT_JEV_DEMOTED=0）且关闭本地分流时，未挂载仍拒绝。
+        if (
+            not jev_demoted()
+            and not _row_bool(bot, "expert_mounted", True)
+            and not local_routing_enabled()
+        ):
             raise HTTPException(status_code=409, detail="未开通专家")
         cur = conn.execute(
             "INSERT INTO mybot_run (user_id, bot_id, status, user_message) "
@@ -1141,6 +1151,66 @@ def _normalize_message_attachments(attachments: list[dict], user_id: int) -> lis
     return out
 
 
+async def _execute_demoted_local_turn(
+    *,
+    run_id: int,
+    sink: RunEventSink,
+    bot_id: int,
+    user_id: int,
+    raw_message: str,
+    text: str,
+    persona: str,
+    bot_name: str,
+    schedule_wake: bool,
+) -> None:
+    """Jev 降级后的对话路径：只跑 mybot agent。
+
+    不调用到价预编译，不跑 embed / LLM shadow / CUTOVER，不自动开 ExpertCall。
+    """
+    history_pack = None
+    if history_pack_enabled():
+        try:
+            history_pack = assemble_history_pack(
+                user_id=user_id,
+                bot_id=bot_id,
+                before_run_id=int(run_id),
+                current_text=text,
+            )
+        except Exception:  # noqa: BLE001 - 近窗失败不得挡应答
+            logger.exception("mybot history pack assemble failed run_id=%s", run_id)
+            history_pack = None
+    record_jev_demoted_audit(run_id=int(run_id), text=text)
+    if history_pack is not None:
+        merge_history_pack_audit(int(run_id), history_pack)
+    symbols, market = extract_symbols(text)
+    decision = RouteDecision("local", "chat", "jev_demoted", symbols, market)
+    try:
+        sink.open(execution="local")
+        local_prompt, image_paths = await _model_turn_prompt(
+            text, raw_message, user_id
+        )
+        answer = await execute_local_turn(
+            decision,
+            user_id=user_id,
+            bot_id=bot_id,
+            text=local_prompt,
+            persona=persona,
+            bot_name=bot_name,
+            run_id=int(run_id),
+            history_pack=history_pack,
+            on_event=sink.handle,
+            image_paths=image_paths,
+            schedule_wake=schedule_wake,
+        )
+    except Exception as exc:  # noqa: BLE001 - 运行失败要落成终态
+        logger.exception("mybot local run failed run_id=%s", run_id)
+        _finish_run(run_id, status="failed", error=str(exc))
+        sink.close_from_row()
+        return
+    _finish_run(run_id, status="succeeded", answer=answer)
+    sink.close_from_row()
+
+
 async def _model_turn_prompt(exec_text: str, raw: str, user_id: int) -> tuple[str, list[str]]:
     """可见问题留给路由；模型提示再拼回标记，并把文件正文展开。图片走 vision。"""
     base = visible_user_text(exec_text)
@@ -1159,12 +1229,10 @@ async def _model_turn_prompt(exec_text: str, raw: str, user_id: int) -> tuple[st
 async def execute_mybot_run(run_id: int) -> None:
     """执行已落库的运行。bot_id 只从这一行读取。
 
-    非专家走 L1（一律轻量 ``run_agent`` + 工具白名单）；明确专家活仍经 L2
-    ``create_expert_call``，不直调专家门面。
-
-    origin 为 ``schedule`` / ``wake`` 时不走上述自动升级：即使关键词或
-    决策路由会判专家，这一拍也留在本地。bot 自己的工具调用不受影响；
-    要专家模板需用户另发「请专家」（仍走原分流，本函数不改路由开关）。
+    默认（Jev 已降级）每一轮只走 ``execute_local_turn``。不预编译到价，
+    不为分流调模型，也不自动 ``create_expert_call``。
+    ``MYBOT_JEV_DEMOTED=0`` 才恢复下面的关键词 / ROUTING / CUTOVER /
+    到价短路 / ExpertCall 入口。定时唤醒在两条路径上都留在本地。
     """
     with get_conn() as conn:
         row = conn.execute(
@@ -1189,8 +1257,21 @@ async def execute_mybot_run(run_id: int) -> None:
     from .mybot_wake import wake_origin_stays_local
 
     schedule_wake = wake_origin_stays_local(origin)
+    if jev_demoted():
+        await _execute_demoted_local_turn(
+            run_id=int(run_id),
+            sink=sink,
+            bot_id=bot_id,
+            user_id=user_id,
+            raw_message=raw_message,
+            text=text,
+            persona=persona,
+            bot_name=bot_name,
+            schedule_wake=schedule_wake,
+        )
+        return
     if not schedule_wake:
-        # 到价句在进专家之前本地编译。不改 MYBOT_DECISION_ROUTING / CUTOVER：
+        # 仅回滚（MYBOT_JEV_DEMOTED=0）会走到这里。到价句在进专家之前本地编译。
         # 关键词仍可能把「盯着 / 提醒我」标成 expert，但能编成 watch 的原话
         # 不到 ExpertCall。点数不足也不会把提醒做成研报卡。
         # 没有到价阈值的深度走势分析仍走原来的分流。
