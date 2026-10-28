@@ -641,7 +641,7 @@ button { -webkit-tap-highlight-color: transparent; }
   width: calc(var(--eye-w) * var(--eye-rim-scale));
 }
 
-/* Idle is a slow squash, eye drop, and two short blinks — the reference's hold-then-morph rhythm. */
+/* Idle: the head stays rigid and only leans. Eyes drop and blink on their own tracks. */
 .bot-face.anim:not(.busy) {
   animation: face-idle 6.4s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
   animation-delay: var(--face-delay);
@@ -657,7 +657,7 @@ button { -webkit-tap-highlight-color: transparent; }
   animation-delay: var(--face-delay);
 }
 
-/* Thinking: same language, faster. Squash the body; eyes bounce and blink instead of darting off. */
+/* Thinking: a quicker rigid lean. Eyes drop and blink; the body does not squash. */
 .bot-face.busy .eye {
   animation: face-eye 3.2s ease-in-out infinite;
   animation-delay: var(--face-delay);
@@ -669,36 +669,26 @@ button { -webkit-tap-highlight-color: transparent; }
 }
 
 @keyframes face-idle {
-  0%, 16%, 100% {
+  0%, 18%, 100% {
     transform: translate3d(0, 0, 0) rotate(calc(var(--face-lean) * -1)) scale(var(--face-select));
   }
-  30%, 42% {
-    transform:
-      translate3d(0, 2%, 0)
-      rotate(calc(var(--face-lean) * -1 + 3deg))
-      scale(var(--face-select))
-      scaleX(1.06)
-      scaleY(0.94);
+  36%, 50% {
+    transform: translate3d(0, 1%, 0) rotate(calc(var(--face-lean) * -1.65)) scale(var(--face-select));
   }
-  56%, 72% {
-    transform:
-      translate3d(-1%, -1%, 0)
-      rotate(calc(var(--face-lean) * -0.76))
-      scale(var(--face-select))
-      scaleX(0.92)
-      scaleY(1.07);
+  66%, 80% {
+    transform: translate3d(1%, 0, 0) rotate(calc(var(--face-lean) * -0.25)) scale(var(--face-select));
   }
 }
 
 @keyframes face-gaze {
-  0%, 16%, 100% {
+  0%, 18%, 100% {
     transform: translate(var(--eye-shift-x), var(--eye-shift-y));
   }
-  30%, 42% {
-    transform: translate(var(--eye-shift-x), calc(var(--eye-shift-y) + 12%));
+  36%, 52% {
+    transform: translate(var(--eye-shift-x), calc(var(--eye-shift-y) + 18%));
   }
-  56%, 72% {
-    transform: translate(calc(var(--eye-shift-x) - 3%), calc(var(--eye-shift-y) + 3%)) rotate(-5deg);
+  68%, 82% {
+    transform: translate(var(--eye-shift-x), calc(var(--eye-shift-y) + 4%));
   }
 }
 
@@ -716,52 +706,31 @@ button { -webkit-tap-highlight-color: transparent; }
 
 @keyframes face-busy {
   0%, 100% {
-    transform: translate3d(0, 0, 0) rotate(0deg) scale(var(--face-select)) scaleX(1) scaleY(1);
+    transform: translate3d(0, 0, 0) rotate(calc(var(--face-lean) * -0.25)) scale(var(--face-select));
   }
-  32% {
-    transform:
-      translate3d(-4%, 2%, 0)
-      rotate(calc(var(--face-lean) * -0.2))
-      scale(var(--face-select))
-      scaleX(1.08)
-      scaleY(0.9);
+  38% {
+    transform: translate3d(-1%, 1%, 0) rotate(calc(var(--face-lean) * -1.2)) scale(var(--face-select));
   }
-  62% {
-    transform:
-      translate3d(3%, -2%, 0)
-      rotate(calc(var(--face-lean) * 0.24))
-      scale(var(--face-select))
-      scaleX(0.9)
-      scaleY(1.1);
-  }
-  82% {
-    transform:
-      translate3d(5%, 1%, 0)
-      rotate(calc(var(--face-lean) * 0.08))
-      scale(var(--face-select))
-      scaleX(1.04)
-      scaleY(0.96);
+  72% {
+    transform: translate3d(1%, 0, 0) rotate(calc(var(--face-lean) * 0.35)) scale(var(--face-select));
   }
 }
 
 @keyframes face-eye {
-  0%, 8%, 100% {
-    transform: translate3d(0, -28%, 0) scaleY(1);
+  0%, 10%, 100% {
+    transform: translate3d(0, 0, 0) scaleY(1);
   }
-  12% {
-    transform: translate3d(0, -28%, 0) scaleY(0.14);
+  14% {
+    transform: translate3d(0, 0, 0) scaleY(0.14);
   }
-  24%, 40% {
-    transform: translate3d(42%, 36%, 0) scaleY(1);
+  30%, 48% {
+    transform: translate3d(0, 90%, 0) scaleY(1);
   }
-  52%, 68% {
-    transform: translate3d(-46%, 110%, 0) scaleY(1);
+  60% {
+    transform: translate3d(0, 24%, 0) scaleY(0.16);
   }
-  74% {
-    transform: translate3d(8%, 12%, 0) scaleY(0.16);
-  }
-  84%, 94% {
-    transform: translate3d(18%, -16%, 0) scaleY(1);
+  74%, 90% {
+    transform: translate3d(0, -8%, 0) scaleY(1);
   }
 }
 
