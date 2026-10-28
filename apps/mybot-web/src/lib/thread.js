@@ -632,8 +632,15 @@ function deliveryItem(delivery) {
   return { role: 'delivery', delivery };
 }
 
+function isPeerStatusTip(delivery, run) {
+  // bot↔bot 的「已发消息给 / 消息来自」不进对话。专家投递仍保留。
+  if (String(delivery?.agent?.kind || '') === 'peer_bot') return true;
+  const origin = String(run?.origin || '').trim().toLowerCase();
+  return origin === 'peer' || origin === 'peer_reply';
+}
+
 function withDeliveries(items, run) {
-  const hops = deliveriesForRun(run);
+  const hops = deliveriesForRun(run).filter((item) => !isPeerStatusTip(item, run));
   if (!hops.length) return items;
   const origin = String(run?.origin || '').trim().toLowerCase();
   const leadFrom = origin === 'peer' || origin === 'peer_reply';
@@ -689,9 +696,14 @@ function finishItems(items, run, wake) {
   return withDeliveries(items, run);
 }
 
+function hidesUserBubble(run) {
+  const origin = String(run?.origin || '').trim().toLowerCase();
+  // 定时/唤醒是任务说明。peer 是别的 bot 投进来的正文，不是这个对话里用户打的那一句。
+  return isScheduleWake(run) || origin === 'peer' || origin === 'peer_reply';
+}
+
 function userItemForRun(run) {
-  // 定时/唤醒的 user_message 是给模型的任务说明，不是用户发出的那一句。
-  if (isScheduleWake(run)) return null;
+  if (hidesUserBubble(run)) return null;
   const parsed = parseMessageAttachments(run?.user_message);
   if (!parsed.text && !parsed.images.length && !parsed.files.length) return null;
   const user = { role: 'user', text: parsed.text };

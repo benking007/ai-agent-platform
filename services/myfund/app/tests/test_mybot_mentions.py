@@ -244,7 +244,7 @@ class DeliveryTests(unittest.TestCase):
         self.assertEqual(row["status"], "running")
         self.assertIn("来自「盘前助手」的消息", row["user_message"])
         self.assertIn("帮我看看茅台", row["user_message"])
-        self.assertEqual(visible_chat_user_text("peer", row["user_message"]), row["user_message"])
+        self.assertEqual(visible_chat_user_text("peer", row["user_message"]), "")
         self.assertEqual(visible_chat_user_text("wake", "喝水"), "")
         self.assertEqual(visible_chat_user_text("schedule", "喝水"), "")
 

@@ -1,12 +1,13 @@
 # -*- coding: utf-8 -*-
 """bot↔bot 投递。
 
-发送方对话追加一条 ``to``（已发消息给），不在对方回复时改写它。
-接收方另开 ``origin=peer`` 的运行，列表用「消息来自」提示，不把前缀画进用户气泡。
-接收方做完后，在发送方时间线末尾追加一条已完成的 ``peer_reply`` 运行和 ``from``
-提示，而不是回头改发送那一条。
+同一轮、同一个目标只落一条接收运行。``@`` 直投和 ``send_to_bot`` 撞上时
+不再各写一笔「已发」，避免对方答两遍。
+接收方 ``origin=peer`` 的原文只给模型，列表不把它画成用户气泡。
+接收方做完后，在发送方时间线末尾追加一条已完成的 ``peer_reply`` 运行，
+对话里不再铺「已发消息给 / 消息来自」。
 
-不读 ROUTING / CUTOVER，也不新开 ExpertCall。点开提示仍走现有 peer thread。
+不读 ROUTING / CUTOVER，也不新开 ExpertCall。
 """
 from __future__ import annotations
 
@@ -829,6 +830,25 @@ def _deliver_peer_receipt(
             )
             if limited:
                 return peer_receipt({"code": "rate_limit", "detail": limited})
+            _ensure_peer_columns(conn)
+            # @ 直投已经按 (来源运行, 目标) 记过一笔时，工具再调一次不能另开对话。
+            if source_run_id:
+                existing = _already_sent(
+                    conn, int(source_run_id), int(target_bot.id)
+                )
+                if existing:
+                    name = target_bot.name.strip() or f"bot {target_bot.id}"
+                    return peer_receipt(
+                        {
+                            "ok": True,
+                            "delivered": True,
+                            "duplicate": True,
+                            "bot_id": int(target_bot.id),
+                            "bot_name": name,
+                            "call_id": existing,
+                            "detail": f"已发给「{name}」。对方会在自己的对话里处理。",
+                        }
+                    )
             stored = peer_user_message(source.name, body)
             run_id = _insert_peer_run(
                 conn,
@@ -836,7 +856,6 @@ def _deliver_peer_receipt(
                 target_bot_id=int(target_bot.id),
                 message=stored,
             )
-            _ensure_peer_columns(conn)
             call_id = new_peer_call_id()
             _stamp_peer(conn, run_id, call_id, int(source_bot_id))
             if source_run_id:

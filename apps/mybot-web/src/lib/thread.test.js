@@ -284,26 +284,47 @@ test('peer reply appends 消息来自 and does not rewrite 已发消息给', () 
   assert.equal(done[2].text, '看完了，结论在上面。');
 });
 
-test('inbound peer run leads with 消息来自 and a reply run appends its own tip', () => {
+test('peer status tips and the inbound 来自 bubble stay out of the thread', () => {
+  const sent = {
+    direction: 'to',
+    status: 'sent',
+    call_id: 'peer1',
+    agent: PEER_AGENT,
+  };
+  const again = {
+    direction: 'to',
+    status: 'sent',
+    call_id: 'peer2',
+    agent: PEER_AGENT,
+  };
+  const sender = threadItems([{
+    origin: 'message',
+    status: 'succeeded',
+    user_message: '@行情助手 查下恒生电子',
+    answer: '已经发给行情助手。',
+    deliveries: [sent, again],
+  }]);
+  assert.deepEqual(sender.map((item) => item.role), ['user', 'bot']);
+  assert.equal(sender[1].text, '已经发给行情助手。');
+  assert.equal(sender.some((item) => item.role === 'delivery'), false);
+
   const inbound = threadItems([{
     origin: 'peer',
     status: 'succeeded',
-    user_message: '',
-    answer: '研究助手看完了。',
+    user_message: '来自「牛马」的消息：\n请分析一下今日 A 股',
+    answer: '大盘这样看。',
     peer: { role: 'inbound', call_id: 'peerabc', agent: PEER_AGENT },
   }]);
-  assert.equal(inbound[0].role, 'delivery');
-  assert.equal(inbound[0].delivery.direction, 'from');
-  assert.equal(deliveryVerb(inbound[0].delivery.direction), '消息来自');
-  assert.equal(inbound[0].delivery.agent.name, '研究助手');
-  assert.equal(inbound[1].role, 'bot');
-  assert.equal(inbound[1].text, '研究助手看完了。');
+  assert.deepEqual(inbound.map((item) => item.role), ['bot']);
+  assert.equal(inbound[0].text, '大盘这样看。');
+  assert.equal(JSON.stringify(inbound).includes('来自'), false);
+  assert.equal(JSON.stringify(inbound).includes('请分析一下'), false);
 
   const reply = threadItems([{
     origin: 'peer_reply',
     status: 'succeeded',
-    user_message: '',
-    answer: '研究助手看完了。',
+    user_message: '恒生电子收盘 19.74',
+    answer: '恒生电子收盘 19.74',
     deliveries: [{
       direction: 'from',
       call_id: 'peerabc',
@@ -311,11 +332,10 @@ test('inbound peer run leads with 消息来自 and a reply run appends its own t
       agent: PEER_AGENT,
     }],
   }]);
-  assert.equal(reply[0].role, 'delivery');
-  assert.equal(reply[0].delivery.direction, 'from');
-  assert.equal(deliveryVerb(reply[0].delivery.direction), '消息来自');
-  assert.equal(reply[1].text, '研究助手看完了。');
-  assert.equal(reply.some((item) => item.role === 'user'), false);
+  assert.deepEqual(reply.map((item) => item.role), ['bot']);
+  assert.equal(reply[0].text, '恒生电子收盘 19.74');
+  assert.equal(deliveryVerb('to'), '已发消息给');
+  assert.equal(deliveryVerb('from'), '消息来自');
 });
 
 test('failed expert turn keeps to-pill 投递未完成 and never says 消息来自', () => {
@@ -358,7 +378,7 @@ test('deliveryOpenUrl keeps workbench query context', () => {
   assert.equal(url, 'https://myfund.work/?expert_call_id=exp_open');
 });
 
-test('peer_bot pills reuse the same verbs and the agent fixture fields', () => {
+test('peer_bot tips stay off the thread while expert pills and open urls remain', () => {
   const delivery = {
     direction: 'to',
     selected: true,
@@ -374,36 +394,34 @@ test('peer_bot pills reuse the same verbs and the agent fixture fields', () => {
       delivery,
     },
   ]);
-  assert.equal(items[1].role, 'delivery');
-  assert.equal(items[1].delivery.agent.kind, 'peer_bot');
-  assert.equal(items[1].delivery.agent.name, '研究助手');
-  assert.equal(items[1].delivery.agent.icon, PEER_AGENT.icon);
-  assert.equal(items[1].delivery.agent.open_url, 'https://bot.myfund.work/42');
-  assert.equal(deliveryVerb(items[1].delivery.direction, items[1].delivery.status), '已发消息给');
-  const opened = deliveryOpenUrl(items[1].delivery);
+  assert.deepEqual(items.map((item) => item.role), ['user', 'status']);
+  assert.equal(items.some((item) => item.role === 'delivery'), false);
+  assert.equal(deliveryVerb(delivery.direction, delivery.status), '已发消息给');
+  const opened = deliveryOpenUrl(delivery);
   assert.equal(opened, 'https://bot.myfund.work/42');
   assert.equal(new URL(opened).searchParams.get('expert_call_id'), null);
-});
 
-test('peer_bot failed pill still says 投递未完成 and does not invent a workbench', () => {
-  const delivery = {
+  const failed = {
     direction: 'to',
     selected: false,
     status: 'failed',
     call_id: 'exp_peer_fail',
     agent: PEER_AGENT,
   };
-  const items = threadItems([
+  const failedItems = threadItems([
     {
       status: 'failed',
       user_message: '帮我写一份茅台深度研报',
       answer: '',
       error: '专家内部错误',
-      delivery,
+      delivery: failed,
     },
   ]);
-  assert.equal(deliveryVerb(items[1].delivery.direction, items[1].delivery.status), '投递未完成');
-  assert.equal(deliveryOpenUrl(items[1].delivery), 'https://bot.myfund.work/42');
+  assert.equal(failedItems.some((item) => item.role === 'delivery'), false);
+  assert.equal(failedItems.at(-1).role, 'bot');
+  assert.equal(failedItems.at(-1).text, '专家内部错误');
+  assert.equal(deliveryVerb(failed.direction, failed.status), '投递未完成');
+  assert.equal(deliveryOpenUrl(failed), 'https://bot.myfund.work/42');
 });
 
 test('a finished turn is a normal bot bubble', () => {

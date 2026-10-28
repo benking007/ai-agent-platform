@@ -2,6 +2,7 @@
 """bot↔bot：已发提示不被回复改写，完成后在发送方追加新的来自提示。"""
 from __future__ import annotations
 
+import json
 import unittest
 
 from fastapi.testclient import TestClient
@@ -126,7 +127,8 @@ class PeerAppendTests(unittest.TestCase):
         )
         inbound = receiver_listed.json()["runs"][-1]
         self.assertEqual(inbound["origin"], "peer")
-        self.assertEqual(inbound["user_message"], "看一下茅台")
+        self.assertEqual(inbound["user_message"], "")
+        self.assertEqual(peer["user_message"], "看一下茅台")
         self.assertEqual(inbound["peer"]["role"], "inbound")
         self.assertEqual(inbound["peer"]["agent"]["name"], "宿主")
         self.assertEqual(inbound["peer"]["call_id"], call_id)
@@ -186,6 +188,47 @@ class PeerAppendTests(unittest.TestCase):
                 (sender,),
             ).fetchone()
         self.assertEqual(row["user_message"], "请 改一下授权")
+
+    def test_tool_receipt_does_not_open_a_second_receiver(self):
+        sender = self._bot("牛马")
+        self._bot("行情助手")
+        run_id = self._run(sender, "@行情助手 查下恒生电子的行情给我")
+        text = "@行情助手 查下恒生电子的行情给我"
+        sent = dispatch_explicit_mentions(
+            user_id=self._user(sender),
+            bot_id=sender,
+            run_id=run_id,
+            text=text,
+            spawn=False,
+        )
+        self.assertEqual(len(sent), 1)
+        self.assertTrue(sent[0]["ok"], sent)
+        again = deliver_peer_message(
+            user_id=self._user(sender),
+            source_bot_id=sender,
+            source_run_id=run_id,
+            target="行情助手",
+            message="查下恒生电子的行情给我",
+            enqueue=False,
+        )
+        payload = json.loads(again)
+        self.assertTrue(payload["delivered"])
+        self.assertTrue(payload["duplicate"])
+        self.assertEqual(payload["call_id"], sent[0]["call_id"])
+        with get_conn() as conn:
+            peers = conn.execute(
+                "SELECT user_message FROM mybot_run WHERE origin = 'peer' AND peer_bot_id = ?",
+                (sender,),
+            ).fetchall()
+            tips = conn.execute(
+                "SELECT expert_call_id FROM mybot_message_delivery "
+                "WHERE message_id = ? AND direction = 'to'",
+                (run_id,),
+            ).fetchall()
+        self.assertEqual(len(peers), 1)
+        self.assertNotIn("来自「", peers[0]["user_message"])
+        self.assertEqual(len(tips), 1)
+        self.assertEqual(tips[0]["expert_call_id"], sent[0]["call_id"])
 
     def _user(self, bot_id: int) -> int:
         with get_conn() as conn:
