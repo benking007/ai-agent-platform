@@ -45,31 +45,32 @@
   --glass-border: rgba(255, 255, 255, 0.58);
   --top-h: 56px;
   --rail-w: 88px;
-  /* Bot avatar plate on the left rail. Face glyphs stay centered inside it. */
-  --rail-plate: 60px;
+  /* Bot avatar plate on the left rail. Only the selected icon fills it. */
+  --rail-plate: 54px;
   --rail-plate-bg: #E6E6E6;
   /* Content column beside the rail. Desktop (rail+main, min-width 721px) widens this. */
   --chat-column-max: 720px;
   /* BotFace size tokens — one family across rail / manage / chat.
      sm: inline (think row, identity chip, peer meta, picker chips, rail intro)
-     md: left rail list (same inset ratio inside the 60px .rail-icon plate)
+     md: left rail list. 34px inside the 54px plate (was 40/60) so the glyph has a bit more air.
      lg: display (manage header, empty chat, picker preview) = #178 scale
      xl: reserved hero; not used on product surfaces this round
-     Capsule ~1.76:1 from lg 60×34. Clip-path boxes read smaller, so they bump ~8%. */
+     Capsule ~1.76:1 from lg 60×34. Clip-path boxes read smaller, so they bump ~8%.
+     md capsule and clip keep that same proportion at the smaller rail glyph. */
   --avatar-sm: 28px;
-  --avatar-md: 40px;
+  --avatar-md: 34px;
   --avatar-lg: 48px;
   --avatar-xl: 96px;
   --avatar-sm-capsule-w: 36px;
   --avatar-sm-capsule-h: 20px;
-  --avatar-md-capsule-w: 50px;
-  --avatar-md-capsule-h: 30px;
+  --avatar-md-capsule-w: 42px;
+  --avatar-md-capsule-h: 25px;
   --avatar-lg-capsule-w: 60px;
   --avatar-lg-capsule-h: 34px;
   --avatar-xl-capsule-w: 120px;
   --avatar-xl-capsule-h: 68px;
   --avatar-sm-clip: 30px;
-  --avatar-md-clip: 43px;
+  --avatar-md-clip: 37px;
   --avatar-lg-clip: 52px;
   --avatar-xl-clip: 104px;
 }
@@ -242,9 +243,13 @@ button { -webkit-tap-highlight-color: transparent; }
   height: 9px;
   border-radius: 50%;
   background: #2f7cf6;
-  box-shadow: 0 0 0 2px var(--rail-plate-bg);
+  box-shadow: 0 0 0 2px #f5f5f5;
   pointer-events: none;
   z-index: 1;
+}
+
+.rail-item.on .rail-unread-dot {
+  box-shadow: 0 0 0 2px var(--rail-plate-bg);
 }
 
 .rail-icon,
@@ -267,7 +272,12 @@ button { -webkit-tap-highlight-color: transparent; }
 .rail-icon {
   width: var(--rail-plate);
   height: var(--rail-plate);
-  background: var(--rail-plate-bg);
+  background-color: transparent;
+  transition: background-color 200ms ease;
+}
+
+.rail-icon.on {
+  background-color: var(--rail-plate-bg);
 }
 
 .rail-btn.on,
@@ -279,8 +289,9 @@ button { -webkit-tap-highlight-color: transparent; }
   background: #eceef2;
 }
 
+/* Static pose when motion is off. Animated faces carry this scale inside their keyframes. */
 .rail-icon.on .bot-face:not(.busy) {
-  transform: rotate(calc(var(--face-lean) * -1)) scale(1.06);
+  transform: rotate(calc(var(--face-lean) * -1)) scale(var(--face-select));
 }
 
 .bot-intro {
@@ -413,10 +424,17 @@ button { -webkit-tap-highlight-color: transparent; }
 
 .chip-avatar { width: var(--avatar-sm); height: var(--avatar-sm); font-size: 13px; }
 
+@property --face-select {
+  syntax: "<number>";
+  inherits: false;
+  initial-value: 1;
+}
+
 .bot-face {
   --face: #F97316;
   --face-delay: 0s;
   --face-lean: 16deg;
+  --face-select: 1;
   --eye-shift-x: 14%;
   --eye-shift-y: -16%;
   --eye-rim-scale: 0.68;
@@ -432,6 +450,11 @@ button { -webkit-tap-highlight-color: transparent; }
   overflow: hidden;
   transform-origin: 50% 62%;
   will-change: transform;
+  transition: --face-select 280ms cubic-bezier(0.22, 1.24, 0.36, 1);
+}
+
+.rail-icon.on .bot-face {
+  --face-select: 1.06;
 }
 
 /* Idle waiting pose: whole head leans (opposite of #163 eye-only +28deg tilt). */
@@ -440,7 +463,7 @@ button { -webkit-tap-highlight-color: transparent; }
 }
 
 .bot-face-sm { width: var(--avatar-sm); height: var(--avatar-sm); }
-/* Rail plate is 60px. md keeps the old 32/48 inset so the glyph stays centered. */
+/* Rail plate is 54px. md is a step down from the 40px glyph so the face sits with more air. */
 .bot-face-md { width: var(--avatar-md); height: var(--avatar-md); }
 .bot-face-lg { width: var(--avatar-lg); height: var(--avatar-lg); }
 .bot-face-xl { width: var(--avatar-xl); height: var(--avatar-xl); }
@@ -613,55 +636,149 @@ button { -webkit-tap-highlight-color: transparent; }
   flex: none;
 }
 
-/* Idle gaze: upper-right on the leaned head; rim eye foreshortens like a sphere in perspective. */
+/* Idle gaze: upper-right on the leaned head. Width, not transform, so blink can own scaleY. */
 .bot-face:not(.busy) .eye.right {
-  transform: scaleX(var(--eye-rim-scale));
+  width: calc(var(--eye-w) * var(--eye-rim-scale));
 }
 
-/* Eyes share one track and move only while busy. Idle body and eyes stay still. */
+/* Idle is a slow squash, eye drop, and two short blinks — the reference's hold-then-morph rhythm. */
+.bot-face.anim:not(.busy) {
+  animation: face-idle 6.4s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+  animation-delay: var(--face-delay);
+}
+
+.bot-face.anim:not(.busy) .eyes {
+  animation: face-gaze 6.4s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+  animation-delay: var(--face-delay);
+}
+
+.bot-face.anim:not(.busy) .eye {
+  animation: face-blink 6.4s linear infinite;
+  animation-delay: var(--face-delay);
+}
+
+/* Thinking: same language, faster. Squash the body; eyes bounce and blink instead of darting off. */
 .bot-face.busy .eye {
-  animation: face-eye 4s ease-in-out infinite;
+  animation: face-eye 3.2s ease-in-out infinite;
   animation-delay: var(--face-delay);
 }
 
 .bot-face.busy {
-  animation: face-busy 0.95s ease-in-out infinite;
+  animation: face-busy 1.6s ease-in-out infinite;
   animation-delay: var(--face-delay);
+}
+
+@keyframes face-idle {
+  0%, 16%, 100% {
+    transform: translate3d(0, 0, 0) rotate(calc(var(--face-lean) * -1)) scale(var(--face-select));
+  }
+  30%, 42% {
+    transform:
+      translate3d(0, 2%, 0)
+      rotate(calc(var(--face-lean) * -1 + 3deg))
+      scale(var(--face-select))
+      scaleX(1.06)
+      scaleY(0.94);
+  }
+  56%, 72% {
+    transform:
+      translate3d(-1%, -1%, 0)
+      rotate(calc(var(--face-lean) * -0.76))
+      scale(var(--face-select))
+      scaleX(0.92)
+      scaleY(1.07);
+  }
+}
+
+@keyframes face-gaze {
+  0%, 16%, 100% {
+    transform: translate(var(--eye-shift-x), var(--eye-shift-y));
+  }
+  30%, 42% {
+    transform: translate(var(--eye-shift-x), calc(var(--eye-shift-y) + 12%));
+  }
+  56%, 72% {
+    transform: translate(calc(var(--eye-shift-x) - 3%), calc(var(--eye-shift-y) + 3%)) rotate(-5deg);
+  }
+}
+
+@keyframes face-blink {
+  0%, 16.8%, 20.6%, 69.4%, 73.2%, 100% {
+    transform: scaleY(1);
+  }
+  17.8%, 19.4% {
+    transform: scaleY(0.14);
+  }
+  70.6%, 72.2% {
+    transform: scaleY(0.16);
+  }
 }
 
 @keyframes face-busy {
   0%, 100% {
-    transform: translate3d(0, 0, 0) rotate(0deg);
+    transform: translate3d(0, 0, 0) rotate(0deg) scale(var(--face-select)) scaleX(1) scaleY(1);
   }
-  35% {
-    transform: translate3d(-14%, 0, 0) rotate(calc(var(--face-lean) * -0.28));
+  32% {
+    transform:
+      translate3d(-4%, 2%, 0)
+      rotate(calc(var(--face-lean) * -0.2))
+      scale(var(--face-select))
+      scaleX(1.08)
+      scaleY(0.9);
   }
-  70% {
-    transform: translate3d(14%, 0, 0) rotate(calc(var(--face-lean) * 0.28));
+  62% {
+    transform:
+      translate3d(3%, -2%, 0)
+      rotate(calc(var(--face-lean) * 0.24))
+      scale(var(--face-select))
+      scaleX(0.9)
+      scaleY(1.1);
+  }
+  82% {
+    transform:
+      translate3d(5%, 1%, 0)
+      rotate(calc(var(--face-lean) * 0.08))
+      scale(var(--face-select))
+      scaleX(1.04)
+      scaleY(0.96);
   }
 }
 
 @keyframes face-eye {
-  0%, 10%, 100% {
-    transform: translate3d(0, 0, 0) scaleY(1);
+  0%, 8%, 100% {
+    transform: translate3d(0, -28%, 0) scaleY(1);
   }
-  22%, 36% {
-    transform: translate3d(130%, 0, 0) scaleY(1);
+  12% {
+    transform: translate3d(0, -28%, 0) scaleY(0.14);
   }
-  48%, 62% {
-    transform: translate3d(-130%, 0, 0) scaleY(1);
+  24%, 40% {
+    transform: translate3d(42%, 36%, 0) scaleY(1);
   }
-  72%, 78% {
-    transform: translate3d(0, 0, 0) scaleY(0.12);
+  52%, 68% {
+    transform: translate3d(-46%, 110%, 0) scaleY(1);
+  }
+  74% {
+    transform: translate3d(8%, 12%, 0) scaleY(0.16);
+  }
+  84%, 94% {
+    transform: translate3d(18%, -16%, 0) scaleY(1);
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .bot-face.anim,
+  .bot-face.anim:not(.busy),
+  .bot-face.anim:not(.busy) .eye,
+  .bot-face.anim:not(.busy) .eyes,
   .bot-face.busy,
   .bot-face.busy .eye,
+  .bot-face.busy .eyes,
   .status-line-enter {
     animation: none;
+  }
+
+  .rail-icon,
+  .bot-face {
+    transition: none;
   }
 }
 
