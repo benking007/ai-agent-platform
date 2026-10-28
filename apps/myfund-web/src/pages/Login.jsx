@@ -98,7 +98,7 @@ export default function Login() {
         captcha_text: captchaText.trim(),
       });
       setCodeSent(true);
-      setInfo(t('auth.codeSent'));
+      setInfo(t('auth.loginCodeSent'));
     } catch (err) {
       setError(err.message || t('auth.loginFailed'));
     } finally {
@@ -217,6 +217,7 @@ export default function Login() {
         </fieldset></form>
       ) : (
         <form onSubmit={codeSent ? handleCodeLogin : handleSendLoginCode}><fieldset disabled={googleBusy} style={{ border: 0, padding: 0, margin: 0 }}>
+          <p className="auth-hint">{t('auth.loginCodeNewAccount')}</p>
           <div className="auth-field">
             <label className="field-label" htmlFor="login-email">
               {t('auth.email')}

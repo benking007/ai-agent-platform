@@ -4,8 +4,10 @@
 from __future__ import annotations
 
 import base64
+import json
 import os
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -64,6 +66,24 @@ class AuthEmailApiTests(unittest.TestCase):
 
     def _email_code(self, email):
         return auth._email_code_store[email]["code"]
+
+    def _users_with_email(self, email):
+        with get_conn() as conn:
+            rows = conn.execute(
+                "SELECT id, username, email, display_name, password_hash, enabled, preferences "
+                "FROM user WHERE email = ?",
+                (email.lower(),),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def _send_login_code(self, email):
+        with patch("app.auth._send_email", return_value=True):
+            cid, ccode = self._captcha()
+            resp = self.client.post(
+                "/api/auth/login/code",
+                json={"email": email, "captcha_id": cid, "captcha_text": ccode},
+            )
+        return resp
 
     def _register_verified(self, email, password="secret123"):
         """走完邮箱注册 + 验证流程，返回 verify 响应。"""
@@ -309,19 +329,162 @@ class AuthEmailApiTests(unittest.TestCase):
         self.assertEqual(verify.json()["email"], email)
         self.assertIn("token", verify.json())
 
-    def test_login_code_requires_registered_email(self):
-        with patch("app.auth._send_email", return_value=True):
+    def test_login_code_unregistered_email_creates_user_and_session(self):
+        """未注册邮箱：发码成功，正确 OTP 建户并返回与登录相同的会话。"""
+        email = "otp-new@example.com"
+        sent = self._send_login_code(email)
+        self.assertEqual(sent.status_code, 200, sent.text)
+        self.assertEqual(sent.json(), {"sent": True})
+        self.assertEqual(auth._email_code_store[email]["purpose"], "login")
+        self.assertEqual(self._users_with_email(email), [])
+        verify = self.client.post(
+            "/api/auth/login/code/verify",
+            json={"email": email, "code": self._email_code(email)},
+        )
+        self.assertEqual(verify.status_code, 200, verify.text)
+        body = verify.json()
+        self.assertEqual(body["email"], email)
+        self.assertEqual(body["username"], email)
+        self.assertIn("token", body)
+        self.assertEqual(body["balance"], 10000)
+        users = self._users_with_email(email)
+        self.assertEqual(len(users), 1)
+        self.assertEqual(int(users[0]["id"]), int(body["id"]))
+        self.assertEqual(users[0]["display_name"], "otp-new")
+        self.assertEqual(users[0]["password_hash"], auth._NO_PASSWORD_MARK)
+        self.assertEqual(json.loads(users[0]["preferences"])["language"], "zh")
+        me = self.client.get(
+            "/api/auth/me",
+            headers={"Authorization": f"Bearer {body['token']}"},
+        )
+        self.assertEqual(me.status_code, 200, me.text)
+        self.assertEqual(int(me.json()["id"]), int(body["id"]))
+
+        auth._email_last_sent.pop(email, None)
+        again = self._send_login_code(email)
+        self.assertEqual(again.status_code, 200, again.text)
+        second = self.client.post(
+            "/api/auth/login/code/verify",
+            json={"email": email, "code": self._email_code(email)},
+        )
+        self.assertEqual(second.status_code, 200, second.text)
+        self.assertEqual(int(second.json()["id"]), int(body["id"]))
+        self.assertEqual(len(self._users_with_email(email)), 1)
+
+    def test_login_code_registered_email_does_not_duplicate_user(self):
+        """已注册邮箱：正确 OTP 只登录，不新建、不改掉原密码。"""
+        email = "otp-existing@example.com"
+        created = self._register_verified(email)
+        self.assertEqual(created.status_code, 200, created.text)
+        user_id = created.json()["id"]
+        before = self._users_with_email(email)
+        self.assertEqual(len(before), 1)
+        password_hash = before[0]["password_hash"]
+        self.assertNotEqual(password_hash, auth._NO_PASSWORD_MARK)
+        auth._email_last_sent.pop(email, None)
+        sent = self._send_login_code(email)
+        self.assertEqual(sent.status_code, 200, sent.text)
+        self.assertEqual(auth._email_code_store[email]["purpose"], "login")
+        verify = self.client.post(
+            "/api/auth/login/code/verify",
+            json={"email": email, "code": self._email_code(email)},
+        )
+        self.assertEqual(verify.status_code, 200, verify.text)
+        self.assertEqual(int(verify.json()["id"]), int(user_id))
+        self.assertIn("token", verify.json())
+        after = self._users_with_email(email)
+        self.assertEqual(len(after), 1)
+        self.assertEqual(int(after[0]["id"]), int(user_id))
+        self.assertEqual(after[0]["password_hash"], password_hash)
+
+    def test_login_code_wrong_otp_does_not_create_user(self):
+        email = "otp-wrong@example.com"
+        sent = self._send_login_code(email)
+        self.assertEqual(sent.status_code, 200, sent.text)
+        bad = self.client.post(
+            "/api/auth/login/code/verify",
+            json={"email": email, "code": "00000000"},
+        )
+        self.assertEqual(bad.status_code, 400, bad.text)
+        self.assertIn("验证码", bad.json()["detail"])
+        self.assertEqual(self._users_with_email(email), [])
+        self.assertIn(email, auth._email_code_store)
+
+    def test_login_code_expired_otp_does_not_create_user(self):
+        email = "otp-expired@example.com"
+        sent = self._send_login_code(email)
+        self.assertEqual(sent.status_code, 200, sent.text)
+        auth._email_code_store[email]["expire"] = time.time() - 1
+        bad = self.client.post(
+            "/api/auth/login/code/verify",
+            json={"email": email, "code": self._email_code(email)},
+        )
+        self.assertEqual(bad.status_code, 400, bad.text)
+        self.assertEqual(self._users_with_email(email), [])
+        self.assertNotIn(email, auth._email_code_store)
+
+    def test_login_code_rate_limit_does_not_create_user(self):
+        email = "otp-limit@example.com"
+        first = self._send_login_code(email)
+        self.assertEqual(first.status_code, 200, first.text)
+        cid, ccode = self._captcha()
+        second = self.client.post(
+            "/api/auth/login/code",
+            json={"email": email, "captcha_id": cid, "captcha_text": ccode},
+        )
+        self.assertEqual(second.status_code, 429, second.text)
+        self.assertEqual(self._users_with_email(email), [])
+
+    def test_login_code_send_failure_does_not_leave_code_or_user(self):
+        email = "otp-send-fail@example.com"
+        with patch("app.auth._send_email", return_value=False):
             cid, ccode = self._captcha()
             resp = self.client.post(
                 "/api/auth/login/code",
-                json={
-                    "email": "ghost@example.com",
-                    "captcha_id": cid,
-                    "captcha_text": ccode,
-                },
+                json={"email": email, "captcha_id": cid, "captcha_text": ccode},
             )
         self.assertEqual(resp.status_code, 200, resp.text)
-        self.assertEqual(resp.json().get("sent"), True)
+        self.assertEqual(resp.json(), {"sent": True})
+        self.assertNotIn(email, auth._email_code_store)
+        verify = self.client.post(
+            "/api/auth/login/code/verify",
+            json={"email": email, "code": "12345678"},
+        )
+        self.assertEqual(verify.status_code, 400, verify.text)
+        self.assertEqual(self._users_with_email(email), [])
+
+    def test_login_code_disabled_user_does_not_spawn_replacement(self):
+        email = "otp-disabled@example.com"
+        created = self._register_verified(email)
+        self.assertEqual(created.status_code, 200, created.text)
+        with get_conn() as conn:
+            conn.execute("UPDATE user SET enabled = 0 WHERE email = ?", (email,))
+        auth._email_last_sent.pop(email, None)
+        sent = self._send_login_code(email)
+        self.assertEqual(sent.status_code, 200, sent.text)
+        verify = self.client.post(
+            "/api/auth/login/code/verify",
+            json={"email": email, "code": self._email_code(email)},
+        )
+        self.assertEqual(verify.status_code, 403, verify.text)
+        users = self._users_with_email(email)
+        self.assertEqual(len(users), 1)
+        self.assertFalse(bool(users[0]["enabled"]))
+
+    def test_password_login_unknown_email_does_not_create_user(self):
+        email = "pw-unknown@example.com"
+        cid, ccode = self._captcha()
+        resp = self.client.post(
+            "/api/auth/login",
+            json={
+                "email": email,
+                "password": "secret123",
+                "captcha_id": cid,
+                "captcha_text": ccode,
+            },
+        )
+        self.assertEqual(resp.status_code, 401, resp.text)
+        self.assertEqual(self._users_with_email(email), [])
 
     def test_forgot_and_reset(self):
         email = "reset@example.com"
