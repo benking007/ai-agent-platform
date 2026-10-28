@@ -70,7 +70,7 @@ def _bots() -> list[BotRef]:
 class ParseTests(unittest.TestCase):
     def test_preferred_aliases_and_exclusions(self):
         self.assertEqual(set(PREFERRED_CONNECTORS), {
-            "docling", "tavily", "gmail", "notion", "github", "google", "dingdoc",
+            "docling", "tavily", "gmail", "email", "notion", "github", "google", "dingdoc",
         })
         self.assertTrue(_BANNED.isdisjoint(CONNECTOR_ALIASES))
         self.assertTrue(_BANNED.isdisjoint(CONNECTOR_ALIASES.values()))
@@ -79,6 +79,8 @@ class ParseTests(unittest.TestCase):
             "docling": "docling",
             "Tavily": "tavily",
             "Gmail": "gmail",
+            "邮箱": "email",
+            "qq邮箱": "email",
             "Notion": "notion",
             "GitHub": "github",
             "GoogleDrive": "google",

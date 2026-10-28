@@ -191,15 +191,36 @@ def mcp_url_key(url: str) -> str:
     return ""
 
 
+def _json_secret_fields(raw: str) -> list[str]:
+    """从凭证 JSON 里抽出授权码。没有 ``v`` 的邮箱凭证也要能脱敏。"""
+
+    text = (raw or "").strip()
+    if not text.startswith("{"):
+        return []
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        return []
+    if not isinstance(data, dict):
+        return []
+    found: list[str] = []
+    for key in ("access_token", "refresh_token", "api_key", "auth_code", "password", "email_password"):
+        value = data.get(key)
+        if isinstance(value, str) and len(value) >= 8 and value not in found:
+            found.append(value)
+    return found
+
+
 def credential_secrets(raw: str) -> list[str]:
     found: list[str] = []
     if raw and len(raw) >= 8:
         found.append(raw)
     cred = parse_credential(raw)
-    for key in ("access_token", "refresh_token", "api_key"):
+    for key in ("access_token", "refresh_token", "api_key", "auth_code", "password", "email_password"):
         value = str(cred.get(key) or "")
         if len(value) >= 8 and value not in found:
             found.append(value)
+    found.extend(item for item in _json_secret_fields(raw) if item not in found)
     pasted = mcp_url_key(str(cred.get("mcp_url") or ""))
     if len(pasted) >= 8 and pasted not in found:
         found.append(pasted)

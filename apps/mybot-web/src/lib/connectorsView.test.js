@@ -59,6 +59,13 @@ test('market is a modal and secrets stay in the second dialog', () => {
   assert.match(market, /data-testid="connector-credential"/);
   assert.match(market, /type="password"/);
   assert.match(market, /data-testid="connector-token"/);
+  assert.match(market, /data-testid="connector-email"/);
+  assert.match(market, /data-testid="connector-authcode"/);
+  assert.match(market, /data-testid="connector-provider"/);
+  assert.match(market, /邮箱地址/);
+  assert.match(market, /授权码/);
+  assert.match(market, /credential_form === 'email_authcode'/);
+  assert.match(market, /更换授权码/);
   assert.match(market, /断开/);
   assert.match(market, /即将支持/);
   assert.match(market, /登录授权/);
@@ -90,6 +97,8 @@ test('connector errors become Chinese and actions branch by auth', () => {
   assert.equal(connectorAction({ auth: 'platform', availability: 'available', connected: false }), 'platform');
   assert.equal(connectorAction({ auth: 'platform', availability: 'stub', connected: false }), 'soon');
   assert.equal(connectorAction({ auth: 'api_key', availability: 'available', connected: false }), 'credential');
+  assert.equal(connectorAction({ auth: 'authcode', availability: 'available', connected: false }), 'mailbox');
+  assert.equal(connectorAction({ auth: 'authcode', availability: 'stub', connected: false }), 'soon');
   assert.equal(connectorAction({ auth: 'oauth', availability: 'stub', connected: false }), 'oauth');
   assert.equal(connectorAction({ auth: 'token', availability: 'stub', connected: false }), 'soon');
   assert.equal(connectorAction({ auth: 'token', availability: 'available', connected: true }), 'manage');

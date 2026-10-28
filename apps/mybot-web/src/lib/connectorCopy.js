@@ -103,7 +103,9 @@ export function googlePickerRows(members) {
       name: item.name || item.slug,
       available: item.availability === 'available',
       connected: Boolean(item.connected),
-      reason: item.availability === 'available' ? '' : '当前版本还不能安装',
+      reason: item.availability === 'available'
+        ? ''
+        : (String(item.credential_hint || '').trim() || '当前版本还不能安装'),
     }));
   if (!rows.some((row) => row.slug === GOOGLE_CONTACTS_ROW.slug)) {
     rows.push({ ...GOOGLE_CONTACTS_ROW });
@@ -150,6 +152,7 @@ export function connectorAction(item) {
   if (item?.connected) return 'manage';
   const auth = String(item?.auth || '');
   if (auth === 'platform' && item?.availability === 'available') return 'platform';
+  if (auth === 'authcode' && item?.availability === 'available') return 'mailbox';
   if (auth === 'oauth' || auth === 'url') return 'oauth';
   if ((auth === 'token' || auth === 'api_key') && item?.availability === 'available') {
     return 'credential';
