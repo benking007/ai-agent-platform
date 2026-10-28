@@ -46,6 +46,8 @@ AUTOMATION_CHILD_DENIED_TOOLS = frozenset(
         "propose_task",
         "create_bot_schedule",
         "create_bot_price_alert",
+        "suggest_price_alert_migration",
+        "migrate_prompt_price_watch",
         # Specialist dispatch is a parent control-plane capability.  A child
         # must never recursively expand its own tool surface or budget.
         "dispatch_subagent",

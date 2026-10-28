@@ -78,6 +78,8 @@ _LIGHT_TOOLS = (
     "agim_now",
     "create_bot_schedule",
     "create_bot_price_alert",
+    "suggest_price_alert_migration",
+    "migrate_prompt_price_watch",
 )
 # 查数至少 1 轮工具 + 1 轮短答；再留收尾 / 换参余量。
 _LIGHT_MAX_ITER = 6
@@ -211,6 +213,8 @@ async def _execute_light_chat(
         "不要声称系统没有时钟。"
         "盯盘、到价、跌破、涨过、高于或低于某个价格时，调用 create_bot_price_alert，"
         "不要调用 create_bot_schedule，也不要写成研报。"
+        "用户问有没有半小时提示词盯盘可以换成工作流时，先调用 suggest_price_alert_migration；"
+        "只有用户明确同意后，才调用 migrate_prompt_price_watch 且 confirm=true。"
         "只有用户明确要求定时提醒、周期任务或只提醒一次时，才调用 create_bot_schedule；"
         "一次性传 plan=once，重复传 plan=repeat 或让工具从原话判断。"
         "相对延迟的一次性提醒：用 agim_now 的 Asia/Shanghai 时间换算后，"

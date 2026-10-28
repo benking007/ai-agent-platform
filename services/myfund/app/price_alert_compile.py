@@ -6,13 +6,18 @@
 - 标的 → ``product.data.symbol``。伦敦金 / XAUUSD；伦敦银 / XAGUSD；
   股票代码交给 ``normalize_security``。茅台固定为 ``600519.SH``。
 - 条件 → ``indicator``。伦敦金现价字段 ``xau_usd``（``metals_snapshot``）；
-  股票现价字段 ``last``（``tech_snapshot``）。低于 A 且高于 B 收成一条
+  股票现价字段 ``last``（``tech_snapshot``）。低于 A 且高于 B 在规格里仍是
   ``op=not_between``，``value`` 为下界、``value2`` 为上界。
 - 频率 → ``trigger``。``intervalSec`` 默认 300（至少 60），``cooldownSec``
   默认 1800，``dailyLimit`` 默认 0。贵金属 ``offHours=true``（全天）；
   股票 ``offHours=false``（只在交易时段）。
-- ``lower_graph`` 把产品收成 ``data_script``、触发收成 ``watch``
-  （``action=trigger_run``），指标吸收进 watch。保存的 definition 仍是展示图。
+- 纯提醒 ``action=notify_only``（命中不调 LLM）。用户要写几句原因时才用
+  ``trigger_run`` 极短 Harness。双向纯提醒拆成 lt / gt 两条链，汇入同一
+  提示词：``lower_graph`` 已允许多链，命中文案用现成的「小于 / 大于」写清方向。
+  要短文时仍是一条 ``not_between``。
+- ``lower_graph`` 把产品收成 ``data_script``、触发收成 ``watch``，
+  ``action`` 从触发节点带过去；省略时仍是 ``trigger_run``。指标吸收进 watch。
+  保存的 definition 仍是展示图。
 - 调度用 ``plan_type=manual`` + ``schedule_type=none``，避免带 ``bot_id``
   的任务被调度器当成 W6 唤醒。命中只走 watch 轮询。
 
@@ -114,6 +119,19 @@ _OP_WORD = {
 }
 _ANALYSIS_CUES = ("走势", "研报", "深度分析", "写一篇分析")
 _WATCH_CUES = ("盯", "到价", "跌破", "涨过", "涨破", "突破", "提醒")
+_HARNESS_CUES = (
+    "写一",
+    "写两",
+    "写几",
+    "写段",
+    "研报",
+    "走势",
+    "深度分析",
+    "说明原因",
+    "解释一下",
+    "分析一下",
+    "分析原因",
+)
 
 
 @dataclass(frozen=True)
@@ -133,6 +151,7 @@ class PriceAlertSpec:
     name: str
     prompt: str
     description: str
+    action: str
 
 
 @dataclass(frozen=True)
@@ -330,10 +349,16 @@ def create_bot_price_alert(
             "value": spec.value,
             "value2": spec.value2,
             "notify_channel": spec.channel,
+            "action": spec.action,
             "degraded": False,
             "message": _created_message(spec, text),
+            "watch_test_path": (
+                f"/api/mybots/{int(bot_id)}/schedules/{int(created['id'])}/watch-test"
+            ),
         }
     )
+    if "试跑" not in item["message"]:
+        item["message"] += f" 要确认现在是否到价，可试跑任务 {item['id']}。"
     return item
 
 
@@ -359,6 +384,80 @@ def apply_schedule_price_route(
         name=name,
         reason=decision.message,
     )
+
+
+def price_alert_preempts_expert(text: str) -> PriceAlertDecision | None:
+    """能本地处理的到价句。``None`` 表示仍走原来的分流，含深度走势分析。
+
+    不读取 ``MYBOT_DECISION_ROUTING`` / ``CUTOVER``。关键词仍可能把
+    「盯着 / 提醒我」标成专家；调用方应在打开 ExpertCall 之前先看这里。
+    """
+    raw = _clean(text)
+    if not raw:
+        return None
+    decision = interpret_price_alert(raw)
+    if decision.kind in {"ready", "degrade"}:
+        return decision
+    if decision.kind == "clarify" and _price_attempt(raw) and not _analysis_without_threshold(raw):
+        return decision
+    return None
+
+
+def fulfill_price_alert_turn(user_id: int, bot_id: int, text: str) -> dict[str, str] | None:
+    """到价句本地编译。返回 ``None`` 时调用方继续原来的专家/本地分流。"""
+    if price_alert_preempts_expert(text) is None:
+        return None
+    try:
+        item = create_bot_price_alert(int(user_id), int(bot_id), text=text)
+    except HTTPException as exc:
+        detail = exc.detail if isinstance(exc.detail, str) else "到价提醒没有创建"
+        if exc.status_code >= 500 or exc.status_code == 404:
+            return {"error": detail}
+        return {"answer": detail}
+    return {"answer": str(item.get("message") or "已处理到价提醒。")}
+
+
+def preview_price_alert(text: str) -> dict[str, Any]:
+    """编译预览，不落库。供一键确认前看条件。"""
+    decision = interpret_price_alert(text)
+    if decision.kind != "ready" or decision.spec is None:
+        return {
+            "kind": decision.kind,
+            "message": decision.message,
+            "created": False,
+            "watches": [],
+        }
+    spec = decision.spec
+    definition = compile_price_alert_definition(spec)
+    from .workflow.lowering import lower_graph
+
+    lowered = lower_graph(definition["params"]["workflow"])
+    watches = []
+    for node in lowered["nodes"]:
+        if not isinstance(node, dict) or node.get("type") != "watch":
+            continue
+        data = node.get("data") or {}
+        watches.append(
+            {
+                "id": node.get("id"),
+                "scriptKey": data.get("scriptKey"),
+                "field": data.get("field"),
+                "op": data.get("op"),
+                "value": data.get("value"),
+                "value2": data.get("value2"),
+                "action": data.get("action"),
+                "offHours": data.get("offHours"),
+            }
+        )
+    return {
+        "kind": "ready",
+        "created": False,
+        "action": spec.action,
+        "symbol": spec.symbol,
+        "op": spec.op,
+        "message": _created_message(spec, text, built=False),
+        "watches": watches,
+    }
 
 
 def _degrade_schedule(
@@ -432,6 +531,26 @@ def _external_channel_enabled(user_id: int, platform: str) -> bool:
 
 
 def _display_graph(spec: PriceAlertSpec) -> dict[str, Any]:
+    if (
+        spec.action == "notify_only"
+        and spec.op == "not_between"
+        and spec.value2 is not None
+    ):
+        return _dual_display_graph(spec)
+    return _linear_display_graph(spec)
+
+
+def _trigger_data(spec: PriceAlertSpec) -> dict[str, Any]:
+    return {
+        "intervalSec": spec.interval_sec,
+        "dailyLimit": spec.daily_limit,
+        "offHours": spec.off_hours,
+        "cooldownSec": spec.cooldown_sec,
+        "action": spec.action,
+    }
+
+
+def _linear_display_graph(spec: PriceAlertSpec) -> dict[str, Any]:
     indicator: dict[str, Any] = {
         "field": spec.field,
         "op": spec.op,
@@ -442,16 +561,7 @@ def _display_graph(spec: PriceAlertSpec) -> dict[str, Any]:
     nodes = [
         {"id": "product", "type": "product", "data": {"symbol": spec.symbol}},
         {"id": "indicator", "type": "indicator", "data": indicator},
-        {
-            "id": "trigger",
-            "type": "trigger",
-            "data": {
-                "intervalSec": spec.interval_sec,
-                "dailyLimit": spec.daily_limit,
-                "offHours": spec.off_hours,
-                "cooldownSec": spec.cooldown_sec,
-            },
-        },
+        {"id": "trigger", "type": "trigger", "data": _trigger_data(spec)},
         {"id": "prompt", "type": "prompt", "data": {"text": spec.prompt}},
         {"id": "output", "type": "output", "data": {"format": "markdown"}},
         {"id": "notify", "type": "notify", "data": {"channel": spec.channel}},
@@ -464,6 +574,62 @@ def _display_graph(spec: PriceAlertSpec) -> dict[str, Any]:
         }
         for index in range(len(nodes) - 1)
     ]
+    return {"version": 1, "mode": "workflow", "nodes": nodes, "edges": edges}
+
+
+def _dual_display_graph(spec: PriceAlertSpec) -> dict[str, Any]:
+    """双向纯提醒：lt / gt 两条展示链进入同一个提示词。"""
+    chains = (
+        ("lt", "lt", spec.value),
+        ("gt", "gt", spec.value2),
+    )
+    nodes: list[dict[str, Any]] = []
+    edges: list[dict[str, str]] = []
+    for suffix, op, bound in chains:
+        product, indicator, trigger = (
+            f"product_{suffix}",
+            f"indicator_{suffix}",
+            f"trigger_{suffix}",
+        )
+        nodes.extend(
+            [
+                {
+                    "id": product,
+                    "type": "product",
+                    "data": {"symbol": spec.symbol},
+                },
+                {
+                    "id": indicator,
+                    "type": "indicator",
+                    "data": {"field": spec.field, "op": op, "value": bound},
+                },
+                {
+                    "id": trigger,
+                    "type": "trigger",
+                    "data": _trigger_data(spec),
+                },
+            ]
+        )
+        edges.extend(
+            [
+                {"id": f"e_{suffix}_pi", "source": product, "target": indicator},
+                {"id": f"e_{suffix}_it", "source": indicator, "target": trigger},
+                {"id": f"e_{suffix}_tp", "source": trigger, "target": "prompt"},
+            ]
+        )
+    nodes.extend(
+        [
+            {"id": "prompt", "type": "prompt", "data": {"text": spec.prompt}},
+            {"id": "output", "type": "output", "data": {"format": "markdown"}},
+            {"id": "notify", "type": "notify", "data": {"channel": spec.channel}},
+        ]
+    )
+    edges.extend(
+        [
+            {"id": "e_prompt_output", "source": "prompt", "target": "output"},
+            {"id": "e_output_notify", "source": "output", "target": "notify"},
+        ]
+    )
     return {"version": 1, "mode": "workflow", "nodes": nodes, "edges": edges}
 
 
@@ -503,7 +669,8 @@ def _spec_from_parts(
     description = text.strip() or _condition_phrase(
         label, symbol, op, value, value2, unit
     )
-    prompt = _prompt_text(label, symbol, op, value, value2, unit)
+    action = "trigger_run" if _wants_harness(text) else "notify_only"
+    prompt = _prompt_text(label, symbol, op, value, value2, unit, action=action)
     return PriceAlertSpec(
         symbol=symbol,
         field=field,
@@ -520,18 +687,30 @@ def _spec_from_parts(
         name=title[:64],
         prompt=prompt,
         description=description[:500],
+        action=action,
     )
 
 
-def _created_message(spec: PriceAlertSpec, text: str) -> str:
+def _created_message(spec: PriceAlertSpec, text: str, *, built: bool = True) -> str:
+    lead = (
+        "已建成到价工作流，不是定时提示词"
+        if built
+        else "将建成到价工作流，不是定时提示词"
+    )
     hours = "贵金属全天检查。" if spec.off_hours else "只在交易时段检查。"
     extra = ""
     if text and any(cue in text for cue in ("写一篇", "研报", "走势分析")):
         extra = "原话里的分析要求没有做成研报，只保留到价提醒。"
+    if spec.action == "notify_only":
+        delivery = f"命中后直接发提醒到当前 bot（{spec.channel}），不调用模型。"
+        if spec.op == "not_between":
+            delivery += "低于和高于分成两条条件，提醒里会写清方向。"
+    else:
+        delivery = f"命中后用极短说明写清方向和现价，再发到当前 bot（{spec.channel}）。"
     return (
-        f"已建成到价工作流，不是定时提示词：{_condition_phrase(spec.label, spec.symbol, spec.op, spec.value, spec.value2, spec.unit)}。"
+        f"{lead}：{_condition_phrase(spec.label, spec.symbol, spec.op, spec.value, spec.value2, spec.unit)}。"
         f"每 {spec.interval_sec} 秒检查，冷却 {spec.cooldown_sec} 秒。"
-        f"未命中不写提醒。命中后把短摘要发到当前 bot（{spec.channel}）。{hours}{extra}"
+        f"未命中不写提醒。{delivery}{hours}{extra}"
     )
 
 
@@ -562,12 +741,21 @@ def _prompt_text(
     value: int | float,
     value2: int | float | None,
     unit: str,
+    *,
+    action: str,
 ) -> str:
+    phrase = _condition_phrase(label, symbol, op, value, value2, unit)
+    if action == "notify_only":
+        return f"{phrase}。命中后直接通知，不要调用模型，不要写研报。"
     return (
-        f"{_condition_phrase(label, symbol, op, value, value2, unit)}。"
+        f"{phrase}。"
         "只用两三句中文写清穿越方向、现价和报价时点。"
         "不要写研报，不要展开走势分析。"
     )
+
+
+def _wants_harness(text: str) -> bool:
+    return any(cue in (text or "") for cue in _HARNESS_CUES)
 
 
 def _field_from_text(text: str, symbol: str, default_field: str) -> str:

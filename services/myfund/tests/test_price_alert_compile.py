@@ -18,7 +18,10 @@ from app.mybot_schedules import create_bot_schedule
 from app.price_alert_compile import (
     compile_price_alert_definition,
     create_bot_price_alert,
+    fulfill_price_alert_turn,
     interpret_price_alert,
+    preview_price_alert,
+    price_alert_preempts_expert,
 )
 from app.workflow.lowering import lower_graph
 from app.workflow.plan import compile_workflow
@@ -66,6 +69,7 @@ class InterpretTests(unittest.TestCase):
         self.assertEqual(spec.value2, 4200)
         self.assertTrue(spec.off_hours)
         self.assertEqual(spec.channel, "mybot")
+        self.assertEqual(spec.action, "notify_only")
         self.assertGreaterEqual(spec.interval_sec, 60)
         self.assertEqual(spec.cooldown_sec, 1800)
 
@@ -83,6 +87,7 @@ class InterpretTests(unittest.TestCase):
         self.assertEqual(spec.field, "last")
         self.assertEqual(spec.op, "lt")
         self.assertEqual(spec.value, 1300)
+        self.assertEqual(spec.action, "notify_only")
         self.assertFalse(spec.off_hours)
 
     def test_missing_threshold_clarifies_without_schedule(self):
@@ -118,43 +123,80 @@ class CompileLowerTests(unittest.TestCase):
         graph = definition["params"]["workflow"]
         self.assertEqual(
             [node["type"] for node in graph["nodes"]],
-            ["product", "indicator", "trigger", "prompt", "output", "notify"],
+            [
+                "product",
+                "indicator",
+                "trigger",
+                "product",
+                "indicator",
+                "trigger",
+                "prompt",
+                "output",
+                "notify",
+            ],
         )
-        indicator = graph["nodes"][1]["data"]
+        indicators = [node["data"] for node in graph["nodes"] if node["type"] == "indicator"]
         self.assertEqual(
-            indicator,
-            {"field": "xau_usd", "op": "not_between", "value": 4000, "value2": 4200},
+            indicators,
+            [
+                {"field": "xau_usd", "op": "lt", "value": 4000},
+                {"field": "xau_usd", "op": "gt", "value": 4200},
+            ],
         )
-        trigger = graph["nodes"][2]["data"]
-        self.assertEqual(trigger["offHours"], True)
-        self.assertGreaterEqual(trigger["intervalSec"], 60)
-        self.assertEqual(graph["nodes"][5]["data"]["channel"], "mybot")
-        prompt = graph["nodes"][3]["data"]["text"]
-        self.assertIn("两三句", prompt)
-        self.assertIn("不要写研报", prompt)
-        self.assertIn("4000", prompt)
-        self.assertIn("4200", prompt)
+        triggers = [node["data"] for node in graph["nodes"] if node["type"] == "trigger"]
+        self.assertTrue(all(item["offHours"] is True for item in triggers))
+        self.assertTrue(all(item["action"] == "notify_only" for item in triggers))
+        self.assertGreaterEqual(triggers[0]["intervalSec"], 60)
+        notify = next(node for node in graph["nodes"] if node["type"] == "notify")
+        self.assertEqual(notify["data"]["channel"], "mybot")
+        prompt = next(node for node in graph["nodes"] if node["type"] == "prompt")
+        self.assertIn("不要写研报", prompt["data"]["text"])
+        self.assertIn("不要调用模型", prompt["data"]["text"])
+        self.assertIn("4000", prompt["data"]["text"])
+        self.assertIn("4200", prompt["data"]["text"])
 
         before = json.loads(json.dumps(graph))
         lowered = lower_graph(graph)
         self.assertEqual(graph, before)
         by_id = {node["id"]: node for node in lowered["nodes"]}
-        self.assertEqual(by_id["product"]["type"], "data_script")
-        self.assertEqual(by_id["product"]["data"]["scriptKey"], "metals_snapshot")
-        self.assertEqual(by_id["product"]["data"]["params"]["symbol"], "XAUUSD")
-        self.assertEqual(by_id["product"]["data"]["params"]["field"], "xau_usd")
-        watch = by_id["trigger"]["data"]
-        self.assertEqual(by_id["trigger"]["type"], "watch")
-        self.assertEqual(watch["scriptKey"], "metals_snapshot")
-        self.assertEqual(watch["action"], "trigger_run")
-        self.assertEqual(watch["op"], "not_between")
-        self.assertEqual(watch["value"], 4000)
-        self.assertEqual(watch["value2"], 4200)
-        self.assertEqual(watch["offHours"], True)
-        self.assertNotIn("indicator", by_id)
+        self.assertEqual(by_id["product_lt"]["type"], "data_script")
+        self.assertEqual(by_id["product_lt"]["data"]["scriptKey"], "metals_snapshot")
+        self.assertEqual(by_id["product_lt"]["data"]["params"]["symbol"], "XAUUSD")
+        self.assertEqual(by_id["product_gt"]["data"]["scriptKey"], "metals_snapshot")
+        low = by_id["trigger_lt"]["data"]
+        high = by_id["trigger_gt"]["data"]
+        self.assertEqual(by_id["trigger_lt"]["type"], "watch")
+        self.assertEqual(low["scriptKey"], "metals_snapshot")
+        self.assertEqual(low["action"], "notify_only")
+        self.assertEqual(low["op"], "lt")
+        self.assertEqual(low["value"], 4000)
+        self.assertEqual(high["action"], "notify_only")
+        self.assertEqual(high["op"], "gt")
+        self.assertEqual(high["value"], 4200)
+        self.assertEqual(low["offHours"], True)
+        self.assertNotIn("indicator_lt", by_id)
+        self.assertNotIn("indicator_gt", by_id)
         plan = compile_workflow({"params": {"workflow": lowered}})
-        self.assertIn("watch", {node.type for node in plan.nodes})
+        self.assertEqual(
+            [node.type for node in plan.nodes].count("watch"),
+            2,
+        )
         self.assertEqual(plan.specs("notify")[0]["channel"], "mybot")
+        from app.watch_messages import comparison_detail, format_watch_message
+
+        for spec, current, word in (
+            (low, 3900, "小于"),
+            (high, 4300, "大于"),
+        ):
+            detail = comparison_detail(
+                {"xau_usd": current, "name": "伦敦金"},
+                spec,
+                "metals_snapshot",
+                spec["params"],
+            )
+            message = format_watch_message("伦敦金到价提醒", spec, detail)
+            self.assertIn(word, message)
+            self.assertNotIn("研报", message)
 
     def test_maotai_lowers_to_tech_snapshot(self):
         spec = interpret_price_alert("茅台跌破1300提醒我").spec
@@ -167,6 +209,26 @@ class CompileLowerTests(unittest.TestCase):
         self.assertEqual(by_id["trigger"]["data"]["op"], "lt")
         self.assertEqual(by_id["trigger"]["data"]["value"], 1300)
         self.assertEqual(by_id["trigger"]["data"]["offHours"], False)
+        self.assertEqual(by_id["trigger"]["data"]["action"], "notify_only")
+        compile_workflow({"params": {"workflow": lowered}})
+
+    def test_harness_keeps_single_not_between_chain(self):
+        spec = interpret_price_alert("盯伦敦金低于4000高于4200，写两句原因提醒我").spec
+        self.assertEqual(spec.action, "trigger_run")
+        self.assertEqual(spec.op, "not_between")
+        graph = compile_price_alert_definition(spec)["params"]["workflow"]
+        self.assertEqual(
+            [node["type"] for node in graph["nodes"]],
+            ["product", "indicator", "trigger", "prompt", "output", "notify"],
+        )
+        self.assertEqual(graph["nodes"][1]["data"]["op"], "not_between")
+        self.assertEqual(graph["nodes"][2]["data"]["action"], "trigger_run")
+        prompt = graph["nodes"][3]["data"]["text"]
+        self.assertIn("两三句", prompt)
+        lowered = lower_graph(graph)
+        watch = next(node for node in lowered["nodes"] if node["type"] == "watch")
+        self.assertEqual(watch["data"]["action"], "trigger_run")
+        self.assertEqual(watch["data"]["op"], "not_between")
         compile_workflow({"params": {"workflow": lowered}})
 
 
@@ -211,7 +273,10 @@ class CreateRouteTests(unittest.TestCase):
         self.assertNotIn("required_dimensions", captured["definition"])
         nodes = captured["definition"]["params"]["workflow"]["nodes"]
         self.assertEqual(nodes[0]["data"]["symbol"], "XAUUSD")
-        self.assertEqual(nodes[1]["data"]["op"], "not_between")
+        indicators = [node["data"]["op"] for node in nodes if node["type"] == "indicator"]
+        self.assertEqual(indicators, ["lt", "gt"])
+        self.assertIn("watch-test", item["watch_test_path"])
+        self.assertIn("不调用模型", item["message"])
 
     def test_schedule_tool_routes_golden_text_to_workflow(self):
         captured = {}
@@ -357,6 +422,153 @@ class ToolContractTests(unittest.TestCase):
         self.assertEqual(price.access, "write")
         self.assertNotIn("bot_id", price.schema["parameters"]["properties"])
         self.assertIn("not_between", price.description)
+        self.assertIn("notify_only", price.description)
+        self.assertIn("suggest_price_alert_migration", TOOL_REGISTRY)
+        self.assertIn("migrate_prompt_price_watch", TOOL_REGISTRY)
+
+
+class PreemptTests(unittest.TestCase):
+    def test_price_sentences_preempt_and_analysis_does_not(self):
+        self.assertIsNotNone(price_alert_preempts_expert(GOLDEN))
+        self.assertIsNotNone(price_alert_preempts_expert("茅台跌破1300提醒我"))
+        self.assertIsNotNone(
+            price_alert_preempts_expert("帮我盯着贵州茅台，跌破1300提醒我")
+        )
+        self.assertIsNone(price_alert_preempts_expert("深度分析伦敦金走势"))
+        self.assertIsNone(price_alert_preempts_expert("提醒我喝水"))
+
+    def test_preview_splits_band_without_saving(self):
+        preview = preview_price_alert(GOLDEN)
+        self.assertFalse(preview["created"])
+        self.assertEqual(preview["action"], "notify_only")
+        self.assertEqual([item["op"] for item in preview["watches"]], ["lt", "gt"])
+        self.assertTrue(all(item["action"] == "notify_only" for item in preview["watches"]))
+
+    def test_missing_threshold_answers_without_insert_or_expert(self):
+        def insert(*_args, **_kwargs):
+            raise AssertionError("should not insert")
+
+        with (
+            patch("app.db.get_conn", _noop_conn),
+            patch("app.mybot_schedules._require_schedule_bot"),
+            patch("app.automation.insert_automation", side_effect=insert),
+            patch("app.mybot_schedules.insert_automation", side_effect=insert),
+        ):
+            result = fulfill_price_alert_turn(7, 3, "盯伦敦金提醒我")
+        self.assertIn("阈值", result["answer"])
+        self.assertNotIn("error", result)
+
+
+class MigrationTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from app.db import init_db
+
+        init_db()
+
+    def _user_bot(self):
+        from app.db import get_conn
+
+        from uuid import uuid4
+
+        with get_conn() as conn:
+            cur = conn.execute(
+                "INSERT INTO user (username, password_hash) VALUES (?, ?)",
+                (f"alert_{uuid4().hex[:10]}", "unused"),
+            )
+            user_id = int(cur.lastrowid)
+            cur = conn.execute(
+                "INSERT INTO mybot (user_id, name, persona, enabled) "
+                "VALUES (?, ?, ?, 1)",
+                (user_id, "牛马", "盯价格"),
+            )
+            bot_id = int(cur.lastrowid)
+        return user_id, bot_id
+
+    def test_half_hour_prompt_watch_suggests_then_migrates_on_confirm(self):
+        from app.automation import insert_automation
+        from app.db import get_conn
+        from app.price_alert_migrate import (
+            list_price_alert_migrations,
+            migrate_prompt_price_watch,
+        )
+
+        user_id, bot_id = self._user_bot()
+        created = insert_automation(
+            user_id,
+            name="盯伦敦金",
+            description="半小时看看价格",
+            task_type="W6_SCHEDULED_REPORT",
+            schedule_type="cron",
+            schedule_value="0,30 * * * *",
+            prompt="盯伦敦金低于4000高于4200提醒我",
+            source="mybot_schedule",
+            bot_id=bot_id,
+            enabled=True,
+            status="active",
+            plan_type="repeat",
+        )
+        listed = list_price_alert_migrations(user_id, bot_id)
+        self.assertEqual(len(listed["items"]), 1)
+        self.assertEqual(listed["items"][0]["reason"], "half_hour_prompt_watch")
+        self.assertTrue(listed["items"][0]["applicable"])
+        preview = migrate_prompt_price_watch(
+            user_id, bot_id, int(created["id"]), confirm=False
+        )
+        self.assertFalse(preview["applied"])
+        with get_conn() as conn:
+            still = conn.execute(
+                "SELECT status, enabled, task_type FROM automation_task WHERE id = ?",
+                (created["id"],),
+            ).fetchone()
+        self.assertEqual(still["task_type"], "W6_SCHEDULED_REPORT")
+        self.assertEqual(int(still["enabled"]), 1)
+        applied = migrate_prompt_price_watch(
+            user_id, bot_id, int(created["id"]), confirm=True
+        )
+        self.assertTrue(applied["applied"])
+        with get_conn() as conn:
+            old = conn.execute(
+                "SELECT status, enabled, description FROM automation_task WHERE id = ?",
+                (created["id"],),
+            ).fetchone()
+            new = conn.execute(
+                "SELECT task_type, status, enabled, definition FROM automation_task WHERE id = ?",
+                (applied["new_task_id"],),
+            ).fetchone()
+        self.assertEqual(old["status"], "paused")
+        self.assertEqual(int(old["enabled"]), 0)
+        self.assertIn("已换成到价工作流", old["description"])
+        self.assertEqual(new["task_type"], "workflow")
+        self.assertEqual(new["status"], "active")
+        definition = new["definition"]
+        if isinstance(definition, str):
+            definition = json.loads(definition)
+        nodes = definition["params"]["workflow"]["nodes"]
+        self.assertIn("product", {node["type"] for node in nodes})
+        self.assertTrue(
+            any(
+                node["type"] == "trigger" and node["data"].get("action") == "notify_only"
+                for node in nodes
+            )
+        )
+        again = list_price_alert_migrations(user_id, bot_id)
+        self.assertEqual(again["items"], [])
+
+    def test_w3_price_proposal_becomes_workflow(self):
+        from app.chat_proposal import persist_proposal_from_answer
+
+        user_id, bot_id = self._user_bot()
+        answer = (
+            '{"proposal":{"name":"贵州茅台跌破1300提醒","task_type":"W3_CONDITION",'
+            '"schedule_type":"daily","schedule_value":"15:10",'
+            '"description":"跌破1300提醒","symbols":["600519"],'
+            '"timezone":"Asia/Shanghai"}}'
+        )
+        created = persist_proposal_from_answer(user_id, answer, bot_id=bot_id)
+        self.assertIsNotNone(created)
+        self.assertEqual(created["task_type"], "workflow")
+        self.assertNotEqual(created.get("status"), "pending_approval")
 
 
 if __name__ == "__main__":
