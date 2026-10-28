@@ -6,6 +6,15 @@ const login = readFileSync(new URL('../pages/Login.jsx', import.meta.url), 'utf8
 const captcha = readFileSync(new URL('../components/CaptchaField.jsx', import.meta.url), 'utf8');
 const css = readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
 
+test('email-code login tells new addresses they are signed up after the code', () => {
+  assert.match(login, /未注册邮箱验证通过后会自动创建账号并登录/);
+  assert.equal(login.includes('请先注册'), false);
+  assert.equal(login.includes('账号不存在'), false);
+  assert.equal(login.includes('用户不存在'), false);
+  assert.match(login, /finishLogin\(data\)/);
+  assert.match(css, /\.login-note/);
+});
+
 test('login has password and email-code tabs on the same page', () => {
   assert.match(login, /密码登录/);
   assert.match(login, /邮箱验证码/);
