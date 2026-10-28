@@ -56,7 +56,9 @@ test('market is a modal and secrets stay in the second dialog', () => {
   assert.match(market, /data-testid="connector-token"/);
   assert.match(market, /断开/);
   assert.match(market, /即将支持/);
-  assert.match(market, /去授权/);
+  assert.match(market, /登录授权/);
+  assert.match(market, /个人 MCP URL/);
+  assert.match(market, /粘贴并连接/);
   assert.match(market, /data-testid="connector-authorize"/);
   assert.match(market, /data-testid="connector-enable"/);
   assert.match(market, /启用/);

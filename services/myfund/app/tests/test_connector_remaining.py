@@ -73,9 +73,13 @@ class _Router:
             {"name": "notion-create-pages", "description": "create pages", "inputSchema": {"type": "object"}},
         ]
         self.registers = 0
+        self.advertise_register = True
 
     def __call__(self, method, url, headers, body, timeout):  # noqa: ANN001
         self.calls.append((method, url, dict(headers), body))
+        discovered = self._discover(method, url)
+        if discovered is not None:
+            return discovered
         if "docling.test/health" in url:
             return _json(200, {"status": "ok"})
         if "docling.test/v1/convert/file" in url:
@@ -155,6 +159,14 @@ class _Router:
             )
         if "financialmodelingprep.com" in url:
             return _json(200, [{"date": "2025-09-27", "revenue": 1000, "netIncome": 200}])
+        if "gmailmcp.googleapis.com" in url:
+            tools = [
+                {"name": "get_message", "description": "read mail", "inputSchema": {"type": "object"}},
+                {"name": "create_draft", "description": "save a draft", "inputSchema": {"type": "object"}},
+                {"name": "trash_message", "description": "trash mail", "inputSchema": {"type": "object"}},
+                {"name": "search_threads", "description": "search mail", "inputSchema": {"type": "object"}},
+            ]
+            return self._mcp(body, 401 if self._rejected(headers) else 200, tools)
         if "mcp.notion.com/mcp" in url or "githubcopilot.com" in url:
             tools = self.mcp_tools
             if "githubcopilot.com" in url:
@@ -163,6 +175,35 @@ class _Router:
                 tools = [item for item in self.mcp_tools if str(item["name"]).startswith("notion")]
             return self._mcp(body, 401 if self._rejected(headers) else 200, tools)
         return 404, {"Content-Type": "application/json"}, b'{"message":"missing"}'
+
+    def _discover(self, method: str, url: str):
+        if "gmailmcp.googleapis.com/.well-known/oauth-protected-resource" in url:
+            return _json(
+                200,
+                {
+                    "authorization_servers": ["https://accounts.google.com/"],
+                    "resource": "https://gmailmcp.googleapis.com/mcp/v1",
+                    "scopes_supported": [
+                        "https://www.googleapis.com/auth/gmail.readonly",
+                        "https://www.googleapis.com/auth/gmail.compose",
+                        "https://www.googleapis.com/auth/gmail.send",
+                    ],
+                },
+            )
+        if "accounts.google.com/.well-known/oauth-authorization-server" in url:
+            payload = {
+                "authorization_endpoint": "https://accounts.google.com/o/oauth2/v2/auth",
+                "token_endpoint": "https://oauth2.googleapis.com/token",
+                "registration_endpoint": "https://oauth2.googleapis.com/register",
+                "code_challenge_methods_supported": ["S256"],
+            }
+            if not self.advertise_register:
+                payload.pop("registration_endpoint")
+            return _json(200, payload)
+        if method == "POST" and url == "https://oauth2.googleapis.com/register":
+            self.registers += 1
+            return _json(201, {"client_id": "dyn-gmail-client"})
+        return None
 
     def _rejected(self, headers: dict) -> bool:
         auth = str(headers.get("Authorization") or "")
@@ -204,8 +245,8 @@ class RemainingConnectorTests(unittest.TestCase):
         self.upload = Path(tempfile.mkdtemp())
         self._old_upload = config.UPLOAD_DIR
         config.UPLOAD_DIR = self.upload
-        os.environ["GOOGLE_CONNECTOR_CLIENT_ID"] = "google-client-id.apps.googleusercontent.com"
-        os.environ["GOOGLE_CONNECTOR_CLIENT_SECRET"] = "googletestsecretvalue"
+        os.environ.pop("GOOGLE_CONNECTOR_CLIENT_ID", None)
+        os.environ.pop("GOOGLE_CONNECTOR_CLIENT_SECRET", None)
         os.environ["CONNECTOR_PUBLIC_BASE_URL"] = "http://connector.test"
         os.environ["NOTION_OAUTH_CLIENT_ID"] = "notion-client-test"
         os.environ.pop("NOTION_OAUTH_CLIENT_SECRET", None)
@@ -401,10 +442,14 @@ class RemainingConnectorTests(unittest.TestCase):
         client = _client(7)
         started = client.post("/api/connectors/oauth/start", json={"slug": "gmail"})
         self.assertEqual(started.status_code, 200, started.text)
+        self.assertNotIn("GOOGLE_CONNECTOR", started.text)
         auth_url = started.json()["auth_url"]
         self.assertIn("gmail.readonly", auth_url)
         self.assertIn("gmail.compose", auth_url)
         self.assertNotIn("gmail.send", auth_url)
+        self.assertIn("code_challenge_method=S256", auth_url)
+        self.assertIn("dyn-gmail-client", auth_url)
+        self.assertIn("gmailmcp.googleapis.com", auth_url)
         state = parse_qs(urlsplit(auth_url).query)["state"][0]
         done = client.get(
             "/api/connectors/oauth/callback",
@@ -413,21 +458,27 @@ class RemainingConnectorTests(unittest.TestCase):
         )
         self.assertIn("status=ok", done.headers["location"])
         self.assertNotIn(GMAIL_ACCESS, done.headers["location"])
-        listed = self._run("mcp_gmail__list_messages", {"query": "newer_than:7d"})
-        self.assertIn("msg12345678", listed)
+        item = next(row for row in client.get("/api/connectors/catalog").json()["items"] if row["slug"] == "gmail")
+        self.assertGreaterEqual(item["tool_count"], 2)
         message = self._run("mcp_gmail__get_message", {"message_id": "msg12345678"})
-        self.assertIn("主题", message)
+        self.assertIn("仓库说明", message)
         draft = self._run(
             "mcp_gmail__create_draft",
             {"to": "a@example.com", "subject": "草稿", "body": "先不发"},
         )
-        self.assertIn("没有发送", draft)
-        draft_urls = [url for method, url, _headers, _body in self.router.calls if "gmail.googleapis.com" in url and "draft" in url]
-        self.assertTrue(draft_urls)
-        self.assertTrue(all("/send" not in url for url in draft_urls))
-        self.assertTrue(all(GMAIL_ACCESS not in url for url in draft_urls))
+        self.assertIn("仓库说明", draft)
+        self.assertIn("未知工具", self._run("mcp_gmail__trash_message", {"message_id": "msg12345678"}))
+        mcp_urls = [
+            url
+            for method, url, _headers, body in self.router.calls
+            if method == "POST" and body and b"tools/call" in body
+        ]
+        self.assertTrue(mcp_urls)
+        self.assertTrue(all("gmailmcp.googleapis.com" in url for url in mcp_urls))
+        self.assertTrue(all("/send" not in url and GMAIL_ACCESS not in url for url in mcp_urls))
+        self.assertFalse(any("gmail.googleapis.com" in url for _m, url, _h, _b in self.router.calls))
         client.delete("/api/connectors/connections/gmail")
-        self.assertIn("未知工具", self._run("mcp_gmail__list_messages", {}))
+        self.assertIn("未知工具", self._run("mcp_gmail__get_message", {}))
 
     def test_notion_oauth_keeps_read_tools_only(self) -> None:
         client = _client(7)

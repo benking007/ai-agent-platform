@@ -1,18 +1,9 @@
 # -*- coding: utf-8 -*-
-"""钉钉与 Google 的平台侧工具。
+"""Google 只读过滤，以及测试表追加的 REST 守卫。
 
-钉钉没有公开的单一 HTTP MCP（官方包是 stdio）。这里只调用开放平台文档里的接口：
-
-- 身份：GET /v1.0/contact/users/me
-- 日历：GET /v1.0/calendar/users/{unionId}/calendars
-- 日程：GET /v1.0/calendar/users/{unionId}/calendars/primary/events
-- 待办：POST /v1.0/todo/users/{unionId}/org/tasks/query
-- 文档块：GET /v1.0/doc/suites/documents/{docKey}/blocks
-- AI 表格读：POST /v1.0/notable/bases/{baseId}/sheets/{sheet}/records/list
-- AI 表格追加：POST .../records ，仅名称包含「测试」的数据表
-
-Google 官方 MCP 优先。MCP 不可用时，Drive / Sheets 走公开 REST。
-追加一行只允许标题包含「测试」的表格。不提供发信、分享或删除。
+钉钉文档、表格和办公不再走企业内部应用。用户连接走 MCP 登录授权
+或个人 Streamable HTTP 地址，见 :mod:`app.connector_oauth`。
+这里留下的钉钉开放平台函数不会被连接路径调用。
 """
 from __future__ import annotations
 
@@ -23,7 +14,6 @@ from urllib.parse import quote, urlencode, urlsplit
 
 from .connector_oauth import (
     ConnectorError,
-    dingtalk_app_token,
     http_request,
 )
 
@@ -249,14 +239,20 @@ def probe_google_rest(cred: dict) -> None:
         )
 
 
+def _retired_ding_token() -> str:
+    raise ConnectorError(
+        "钉钉已改为 MCP 登录授权或个人地址，不再使用企业内部应用。",
+        status_code=400,
+    )
+
+
 def invoke(slug: str, name: str, arguments: dict | None, cred: dict) -> str:
     args = arguments if isinstance(arguments, dict) else {}
-    if slug == "dingtalk":
-        return _ding_office(name, args, cred)
-    if slug == "dingdoc":
-        return _ding_doc(name, args, cred)
-    if slug == "dingtable":
-        return _ding_table(name, args, cred)
+    if slug in {"dingtalk", "dingdoc", "dingtable"}:
+        raise ConnectorError(
+            "钉钉已改为 MCP 登录授权或个人地址，不再使用企业内部应用。",
+            status_code=400,
+        )
     if slug == "google":
         return _drive(name, args, cred)
     if slug == "gsheets":
@@ -314,7 +310,7 @@ def _ding_office(name: str, args: dict, cred: dict) -> str:
         status, data, _text = _ding(
             "POST",
             f"/v1.0/todo/users/{quote(union, safe='')}/org/tasks/query",
-            token=dingtalk_app_token(),
+            token=_retired_ding_token(),
             user=False,
             json_body={"isDone": done},
         )
@@ -346,7 +342,7 @@ def _ding_doc(name: str, args: dict, cred: dict) -> str:
     status, data, _text = _ding(
         "GET",
         f"/v1.0/doc/suites/documents/{quote(doc_key, safe='')}/blocks?{query}",
-        token=dingtalk_app_token(),
+        token=_retired_ding_token(),
         user=False,
     )
     _raise_ding(status)
@@ -369,7 +365,7 @@ def _ding_table(name: str, args: dict, cred: dict) -> str:
         status, data, _text = _ding(
             "POST",
             f"/v1.0/notable/bases/{quote(base_id, safe='')}/sheets/{quote(sheet, safe='')}/records/list?operatorId={quote(union, safe='')}",
-            token=dingtalk_app_token(),
+            token=_retired_ding_token(),
             user=False,
             json_body={"maxResults": limit},
         )
@@ -390,7 +386,7 @@ def _ding_table(name: str, args: dict, cred: dict) -> str:
         status, data, _text = _ding(
             "POST",
             f"/v1.0/notable/bases/{quote(base_id, safe='')}/sheets/{quote(sheet, safe='')}/records?operatorId={quote(union, safe='')}",
-            token=dingtalk_app_token(),
+            token=_retired_ding_token(),
             user=False,
             json_body={"records": [{"fields": fields}]},
         )
@@ -571,7 +567,7 @@ def _calendar_ok(cred: dict) -> bool:
 
 def _todo_ok(cred: dict) -> bool:
     try:
-        token = dingtalk_app_token()
+        token = _retired_ding_token()
     except ConnectorError:
         return False
     union = str(cred.get("union_id") or "")
@@ -591,7 +587,7 @@ def _ding_sheet_is_test(base_id: str, sheet: str, union: str) -> bool:
     status, data, _text = _ding(
         "GET",
         f"/v1.0/notable/bases/{quote(base_id, safe='')}/sheets?operatorId={quote(union, safe='')}",
-        token=dingtalk_app_token(),
+        token=_retired_ding_token(),
         user=False,
     )
     if status != 200 or not isinstance(data, dict):
