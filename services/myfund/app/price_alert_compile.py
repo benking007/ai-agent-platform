@@ -387,10 +387,11 @@ def apply_schedule_price_route(
 
 
 def price_alert_preempts_expert(text: str) -> PriceAlertDecision | None:
-    """能本地处理的到价句。``None`` 表示仍走原来的分流，含深度走势分析。
+    """能本地编译的到价句。``None`` 表示不是到价短路候选。
 
-    不读取 ``MYBOT_DECISION_ROUTING`` / ``CUTOVER``。关键词仍可能把
-    「盯着 / 提醒我」标成专家；调用方应在打开 ExpertCall 之前先看这里。
+    对话入口默认不再调用（Jev 已降级，到价交给 mybot agent 的
+    ``create_bot_price_alert``）。``MYBOT_JEV_DEMOTED=0`` 回滚时，
+    调用方仍可在打开 ExpertCall 之前用它短路。本函数不读 ROUTING / CUTOVER。
     """
     raw = _clean(text)
     if not raw:
@@ -404,7 +405,11 @@ def price_alert_preempts_expert(text: str) -> PriceAlertDecision | None:
 
 
 def fulfill_price_alert_turn(user_id: int, bot_id: int, text: str) -> dict[str, str] | None:
-    """到价句本地编译。返回 ``None`` 时调用方继续原来的专家/本地分流。"""
+    """到价句本地编译。对话入口默认不调用。
+
+    返回 ``None`` 时，回滚路径继续原来的专家/本地分流。
+    ``create_bot_price_alert`` 仍是 mybot agent 的工具。
+    """
     if price_alert_preempts_expert(text) is None:
         return None
     try:

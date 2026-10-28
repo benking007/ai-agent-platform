@@ -416,7 +416,14 @@ PROPOSAL_ENABLED = _env_bool("MYFUND_PROPOSAL_ENABLED", True)
 # 明确专家活才走 ExpertCall。设 0 则回退 #106「每条消息都专家」。
 MYBOT_LOCAL_ROUTING = _env_bool("MYFUND_MYBOT_LOCAL_ROUTING", True)
 
+# 对话入口已降级 Jev（2026-10-28）：默认每一轮走 mybot agent
+# （execute_local_turn）。不跑 embed / LLM shadow / CUTOVER，不自动
+# ExpertCall，入口也不再调用 fulfill_price_alert_turn。
+# 东京即使 MYBOT_DECISION_ROUTING / MYBOT_DECISION_CUTOVER=on 也不切流。
+# 紧急回滚：MYBOT_JEV_DEMOTED=0（恢复下面这些开关的旧入口行为）。
+# MYBOT_JEV_DEMOTED=1
 # mybot Jev 式题库分流。默认 off。shadow 只写审计，live 仍走关键词。
+# 仅 MYBOT_JEV_DEMOTED=0 时，对话入口才会读取本开关。
 # on 已完整支持置信度门控 + 关键词回退，但部署可继续保持 shadow/off，
 # 等显式切换时再打开。不要在本 PR 把 Tokyo / 生产改成 on。
 # MYBOT_DECISION_ROUTING=off|shadow|on

@@ -1,8 +1,9 @@
 # -*- coding: utf-8 -*-
 """mybot L1 分流：日常默认留在 Bot，只有明确专家活才升级 ExpertCall。
 
-分类不调工具、不碰计费；关键词组从 ``route_keyword`` 读取。执行在 ``mybot_local`` / ``create_expert_call``。
-``MYFUND_MYBOT_LOCAL_ROUTING=0`` 关闭分流，回退到每条消息都走专家。
+分类不调工具、不碰计费；关键词组从 ``route_keyword`` 读取。
+对话入口默认不再按这里的 expert 升级（``jev_demoted``）；本模块仍供回滚对照。
+``MYFUND_MYBOT_LOCAL_ROUTING=0`` 只在 ``MYBOT_JEV_DEMOTED=0`` 时把每条消息送去专家。
 
 规则（先匹配先胜）：
 

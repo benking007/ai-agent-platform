@@ -2,6 +2,18 @@
 """P2c 校准切流：默认 live keyword；on 时 embed/LLM 门控切流；超时/薄索引 fail-closed。"""
 from __future__ import annotations
 
+import os
+
+
+def setUpModule() -> None:
+    """这些用例覆盖 Jev 回滚后的分流或专家接线。默认降级见 test_mybot_jev_demote.py。"""
+    os.environ["MYBOT_JEV_DEMOTED"] = "0"
+
+
+def tearDownModule() -> None:
+    os.environ.pop("MYBOT_JEV_DEMOTED", None)
+
+
 import json
 import os
 import unittest

@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 from app.agent_types import AgentResult
 from app.db import get_conn, init_db
 from app.main import app
-from app.mybot_llm_decision import LlmSuggestion
+from app.mybot_dispatch import DispatchBrief
 
 
 def _register(client: TestClient, username: str) -> dict:
@@ -89,13 +89,13 @@ class MybotApiTests(unittest.TestCase):
         other_id = second.json()["id"]
 
         async def fake_agent(*_args, **kwargs):
-            self.assertEqual(kwargs["context"]["_mybot_id"], bot_id)
-            self.assertEqual(kwargs["context"]["user_id"], kwargs["context"]["_user_id"])
-            self.assertNotEqual(kwargs["context"]["_mybot_id"], other_id)
+            self.assertEqual(kwargs["context"]["bot_id"], bot_id)
+            self.assertIsInstance(kwargs["context"]["user_id"], int)
+            self.assertNotEqual(kwargs["context"]["bot_id"], other_id)
             return AgentResult(answer="盘前没有新公告。")
 
         with (
-            patch("app.expert.run_agent", new=AsyncMock(side_effect=fake_agent)),
+            patch("app.agent_runtime.run_agent", new=AsyncMock(side_effect=fake_agent)),
             patch("app.mybot.spawn_background_task", side_effect=_run_spawn),
         ):
             sent = self.client.post(
@@ -273,20 +273,26 @@ class MybotApiTests(unittest.TestCase):
         self.assertEqual(row["status"], "succeeded")
         self.assertIn("自选", row["answer"])
 
-    def test_deep_analysis_still_uses_expert_call(self):
+    def test_deep_analysis_stays_on_local_agent(self):
         created = self.client.post(
             "/api/mybots",
             headers=self.alice,
             json={"name": "研究", "persona": "写研报"},
         )
         bot_id = created.json()["id"]
-
-        async def fake_agent(*_args, **kwargs):
-            return AgentResult(answer="这是一份深度研报摘要。")
-
-        light = AsyncMock(side_effect=AssertionError("deep work must not use local light chat"))
+        expert = AsyncMock(side_effect=AssertionError("deep work must not create ExpertCall"))
+        light = AsyncMock(return_value=AgentResult(answer="这是一份深度研报摘要。"))
         with (
-            patch("app.expert.run_agent", new=AsyncMock(side_effect=fake_agent)),
+            patch.dict(
+                "os.environ",
+                {
+                    "MYBOT_JEV_DEMOTED": "1",
+                    "MYBOT_DECISION_ROUTING": "on",
+                    "MYBOT_DECISION_CUTOVER": "on",
+                },
+                clear=False,
+            ),
+            patch("app.mybot.create_expert_call", new=expert),
             patch("app.agent_runtime.run_agent", new=light),
             patch("app.mybot.spawn_background_task", side_effect=_run_spawn),
         ):
@@ -296,7 +302,8 @@ class MybotApiTests(unittest.TestCase):
                 json={"text": "帮我写一份茅台深度研报"},
             )
         self.assertEqual(sent.status_code, 202, sent.text)
-        light.assert_not_called()
+        expert.assert_not_called()
+        light.assert_awaited()
         with get_conn() as conn:
             row = conn.execute(
                 "SELECT status, answer FROM mybot_run WHERE id = ?",
@@ -305,30 +312,9 @@ class MybotApiTests(unittest.TestCase):
         self.assertEqual(row["status"], "succeeded")
         self.assertIn("研报", row["answer"])
         listed = self.client.get(f"/api/mybots/{bot_id}/runs", headers=self.alice)
-        delivery = listed.json()["runs"][-1]["delivery"]
-        self.assertEqual(delivery["direction"], "from")
-        self.assertEqual(delivery["agent"]["name"], "麦复AI专家")
-        self.assertTrue(str(delivery["call_id"]).startswith("exp_"))
-        self.assertFalse(delivery["selected"])
-        self.assertEqual(delivery.get("status"), "received")
-        self.assertIn("expert_call_id=", delivery["agent"]["open_url"])
-        from urllib.parse import parse_qs, urlparse
-
-        from app.invest_session import is_formal_invest_session_id
-
-        query = parse_qs(urlparse(delivery["agent"]["open_url"]).query)
-        self.assertTrue(is_formal_invest_session_id(query["session_id"][0]))
-        self.assertNotIn("session", query)
-        with get_conn() as conn:
-            dirs = [
-                row["direction"]
-                for row in conn.execute(
-                    "SELECT direction FROM mybot_message_delivery WHERE message_id = ? "
-                    "ORDER BY id",
-                    (sent.json()["run_id"],),
-                ).fetchall()
-            ]
-        self.assertEqual(dirs, ["to", "from"])
+        run = listed.json()["runs"][-1]
+        self.assertEqual(run.get("execution"), "local")
+        self.assertIsNone(run.get("delivery"))
 
     def test_long_expert_answer_is_exposed_as_reader_card(self):
         created = self.client.post(
@@ -356,7 +342,25 @@ class MybotApiTests(unittest.TestCase):
         async def fake_agent(*_args, **kwargs):
             return AgentResult(answer=report)
 
+        async def fake_brief(**_kwargs):
+            return DispatchBrief(
+                text="## 需求内容\n研报\n\n## 交付要求\n中文。",
+                fallback=True,
+            )
+
         with (
+            patch.dict(
+                "os.environ",
+                {
+                    "MYBOT_JEV_DEMOTED": "0",
+                    "MYBOT_LLM_SHADOW": "off",
+                    "MYBOT_EMBED_SHADOW": "off",
+                    "MYBOT_DECISION_CUTOVER": "off",
+                    "MYBOT_DECISION_ROUTING": "off",
+                },
+                clear=False,
+            ),
+            patch("app.mybot.compose_dispatch_brief", new=AsyncMock(side_effect=fake_brief)),
             patch("app.expert.run_agent", new=AsyncMock(side_effect=fake_agent)),
             patch("app.mybot.spawn_background_task", side_effect=_run_spawn),
         ):
@@ -372,7 +376,7 @@ class MybotApiTests(unittest.TestCase):
                 (sent.json()["run_id"],),
             ).fetchone()
         self.assertEqual(row["status"], "succeeded")
-        self.assertIn("贵州茅台深度分析", row["answer"])
+        self.assertIn("估值与资金面共振", row["answer"])
 
         listed = self.client.get(f"/api/mybots/{bot_id}/runs", headers=self.alice)
         self.assertEqual(listed.status_code, 200, listed.text)
@@ -383,10 +387,11 @@ class MybotApiTests(unittest.TestCase):
         self.assertEqual(run["delivery"]["direction"], "from")
         cards = run["cards"]
         self.assertEqual(cards[0]["type"], "reader")
-        self.assertEqual(cards[0]["title"], "贵州茅台深度分析")
-        self.assertEqual(cards[0]["markdown"], report)
+        self.assertEqual(cards[0]["title"], "帮我写一份茅台深度研报")
+        self.assertIn("估值与资金面共振", cards[0]["markdown"])
+        self.assertIn("## 结论", cards[0]["markdown"])
         self.assertLess(len(run["answer"]), len(report))
-        self.assertIn("估值与资金面共振", run["answer"])
+        self.assertTrue(run["answer"].strip())
 
     def test_long_local_answer_stays_plain_without_reader_card(self):
         created = self.client.post(
@@ -469,20 +474,19 @@ class MybotApiTests(unittest.TestCase):
         self.assertIn("量能", row["answer"])
         self.assertNotIn("行情\n", row["answer"])
 
-    def test_flag_off_sends_quote_to_expert(self):
+    def test_local_routing_off_still_stays_on_agent(self):
         created = self.client.post(
             "/api/mybots",
             headers=self.alice,
             json={"name": "回退", "persona": "旧路径"},
         )
         bot_id = created.json()["id"]
-
-        async def fake_agent(*_args, **kwargs):
-            return AgentResult(answer="专家报了现价。")
-
+        expert = AsyncMock(side_effect=AssertionError("demoted chat must not ExpertCall"))
+        light = AsyncMock(return_value=AgentResult(answer="现价 1680。"))
         with (
             patch("app.mybot.local_routing_enabled", return_value=False),
-            patch("app.expert.run_agent", new=AsyncMock(side_effect=fake_agent)),
+            patch("app.mybot.create_expert_call", new=expert),
+            patch("app.agent_runtime.run_agent", new=light),
             patch("app.mybot.spawn_background_task", side_effect=_run_spawn),
         ):
             sent = self.client.post(
@@ -491,13 +495,15 @@ class MybotApiTests(unittest.TestCase):
                 json={"text": "600519 现在多少钱"},
             )
         self.assertEqual(sent.status_code, 202, sent.text)
+        expert.assert_not_called()
+        light.assert_awaited()
         with get_conn() as conn:
             row = conn.execute(
                 "SELECT status, answer FROM mybot_run WHERE id = ?",
                 (sent.json()["run_id"],),
             ).fetchone()
         self.assertEqual(row["status"], "succeeded")
-        self.assertIn("专家", row["answer"])
+        self.assertIn("1680", row["answer"])
 
     def test_proposal_answer_is_persisted_and_approvable(self):
         created = self.client.post(
@@ -519,17 +525,7 @@ class MybotApiTests(unittest.TestCase):
             return AgentResult(answer=answer)
 
         with (
-            patch(
-                "app.mybot_llm_decision.classify_llm_route",
-                return_value=LlmSuggestion(
-                    route="expert_watch",
-                    needs_expert=True,
-                    destination="expert",
-                    confidence=0.91,
-                    rationale="条件盯盘",
-                ),
-            ),
-            patch("app.expert.run_agent", new=AsyncMock(side_effect=fake_agent)),
+            patch("app.agent_runtime.run_agent", new=AsyncMock(side_effect=fake_agent)),
             patch("app.mybot.spawn_background_task", side_effect=_run_spawn),
         ):
             sent = self.client.post(

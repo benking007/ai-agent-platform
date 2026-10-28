@@ -514,7 +514,7 @@ class MybotP2ApiTests(unittest.TestCase):
         self.assertIn("[图片附件：", stored)
         self.assertIn("600519 现在多少钱", stored)
 
-    def test_expert_prompt_keeps_image_marker_and_file_is_not_vision(self):
+    def test_local_prompt_keeps_image_marker_and_file_is_not_vision(self):
         bot_id = self._bot(self.alice, "专家看图")
         image = self.client.post(
             f"/api/mybots/{bot_id}/upload",
@@ -535,19 +535,8 @@ class MybotP2ApiTests(unittest.TestCase):
             captured["user_id"] = kwargs["context"]["user_id"]
             return AgentResult(answer="研报草稿。")
 
-        from app.mybot_dispatch import fallback_dispatch_brief
-
-        async def fake_brief(**kwargs):
-            return fallback_dispatch_brief(
-                user_text=kwargs.get("user_text") or "",
-                exec_text=kwargs.get("exec_text") or "",
-                persona=kwargs.get("persona") or "",
-                bot_name=kwargs.get("bot_name") or "",
-            )
-
         with (
-            patch("app.expert.run_agent", new=AsyncMock(side_effect=fake_agent)),
-            patch("app.mybot.compose_dispatch_brief", new=AsyncMock(side_effect=fake_brief)),
+            patch("app.agent_runtime.run_agent", new=AsyncMock(side_effect=fake_agent)),
             patch("app.mybot.spawn_background_task", side_effect=_run_spawn),
         ):
             sent = self.client.post(

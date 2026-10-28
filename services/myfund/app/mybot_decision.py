@@ -20,6 +20,9 @@ P2c：独立开关 ``MYBOT_DECISION_CUTOVER``（默认 off）才允许 embed / L
 专家开口前还有 ``confirm_expert_candidate``：关键词 / JEV 只把本轮标成
 专家候选。LLM 同意才打开 ExpertCall；否定、超时、解析失败 fail-closed
 留在本地。显式请专家 / 研报 / 用户纠偏不挡。
+
+对话入口默认不再调用本模块（``jev_demoted``）。ROUTING / CUTOVER / embed /
+LLM shadow 的实现保留，只在 ``MYBOT_JEV_DEMOTED=0`` 回滚时重新消费回合。
 """
 from __future__ import annotations
 
@@ -153,6 +156,46 @@ class DecisionBackend(Protocol):
         state: DecisionState,
         questions: Sequence[Mapping[str, Any]],
     ) -> DecisionAnswers: ...
+
+
+_JEV_DEMOTED_OFF = frozenset({"0", "off", "false", "no"})
+_JEV_DEMOTED_ON = frozenset({"1", "on", "true", "yes"})
+
+
+def jev_demoted() -> bool:
+    """对话入口是否已停用 Jev。默认停用。
+
+    ``MYBOT_JEV_DEMOTED=0|off|false|no`` 才恢复关键词分流、ROUTING、
+    CUTOVER、embed / LLM shadow，以及到价预编译短路。未知值当降级，
+    避免东京开关仍为 on 时继续派专家或为分流调模型。
+    """
+    raw = (os.getenv("MYBOT_JEV_DEMOTED") or "1").strip().lower()
+    if raw in _JEV_DEMOTED_OFF:
+        return False
+    if raw not in _JEV_DEMOTED_ON:
+        logger.warning("unknown MYBOT_JEV_DEMOTED=%r; treating as demoted", raw)
+    return True
+
+
+def record_jev_demoted_audit(*, run_id: int, text: str) -> None:
+    """记一笔降级审计。不跑 embed、LLM shadow 或 CUTOVER。"""
+    try:
+        persist_route_decision(
+            run_id=int(run_id),
+            bank_version=BANK_VERSION,
+            answers={
+                "jev_demoted": 1,
+                "live_source": "local_forced",
+                "text_chars": len(text or ""),
+            },
+            confidence=1.0,
+            shadow_destination="local",
+            live_destination="local",
+            fallback=False,
+            corrected=False,
+        )
+    except Exception:  # noqa: BLE001 - 审计失败不得挡应答
+        logger.exception("jev demoted audit failed run_id=%s", run_id)
 
 
 def decision_routing_mode() -> DecisionMode:

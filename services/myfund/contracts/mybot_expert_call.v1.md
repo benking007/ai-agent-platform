@@ -15,7 +15,7 @@
 | myfund 是什么？ | **L2 可选挂载专家**：行情 / 盯盘 / 选股 / 复盘，以及平台技能与积分闸门。 |
 | bot 运行时是什么？ | **L1 `mybot-runtime`**：人设、工具白名单、bot 私有记忆、会话策略、编排。 |
 | 数据中心呢？ | **L3**：fin-data（`/api/v1/findata`）+ ifund。专家内部消费，runtime **一般不直连**。 |
-| 今天差在哪？ | L2 专家门面已落地。L1 仍曾把几乎所有消息升到 ExpertCall；现按意图分流：日常工具留在 Bot，深度工作才 `create_expert_call`。 |
+| 今天差在哪？ | L2 专家门面已落地。对话入口已降级 Jev：每一轮用户消息进 mybot agent（`execute_local_turn`），不再因关键词 / ROUTING / CUTOVER 自动 `create_expert_call`，也不再预编译到价。ExpertCall 实现保留；回滚 `MYBOT_JEV_DEMOTED=0`。 |
 
 ---
 
@@ -29,7 +29,7 @@
 | L2 | myfund expert（可选挂载） | 综合专家：quotes / watch / stock-pick / review；平台技能；**唯一积分闸门** | 不拥有 bot 人设记忆；不替代 runtime 会话 |
 | L3 | 数据中心 | fin-data 产品面 + ifund 公募权威 | 不被 L1 当聊天 API；不定义 bot 成功 |
 
-挂载语义：某个 bot **可以**把 myfund 专家挂上，从而获得平台技能。未挂载时 L1 必须得到稳定错误 `expert_not_mounted`，而不是静默落到全量 invest harness，也不是去打 L3。
+挂载语义：某个 bot **可以**把 myfund 专家挂上，从而获得平台技能。直接调用 ExpertCall 时，未挂载仍返回 `expert_not_mounted`，而不是静默落到全量 invest harness，也不是去打 L3。对话入口降级后，未挂载 bot 的普通消息留在本地 agent，不因未挂载拒绝。
 
 L2 对 L3 的主依赖仍受 L5 白名单约束：A 股日频三件套缺口是 503 硬失败；公募权威在 ifund，不在 `findata/fund/nav`。
 

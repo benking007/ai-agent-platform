@@ -2,6 +2,18 @@
 """Jev UX：派发/交付短进度气泡。LLM 润色失败用模板，不挡 ExpertCall。"""
 from __future__ import annotations
 
+import os
+
+
+def setUpModule() -> None:
+    """这些用例覆盖 Jev 回滚后的分流或专家接线。默认降级见 test_mybot_jev_demote.py。"""
+    os.environ["MYBOT_JEV_DEMOTED"] = "0"
+
+
+def tearDownModule() -> None:
+    os.environ.pop("MYBOT_JEV_DEMOTED", None)
+
+
 import asyncio
 import json
 import unittest
