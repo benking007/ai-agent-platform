@@ -6,7 +6,9 @@ import gmail from '../assets/connector-icons/gmail.svg';
 import google from '../assets/connector-icons/google.svg';
 import gsheets from '../assets/connector-icons/gsheets.svg';
 import notion from '../assets/connector-icons/notion.svg';
+import pandadata from '../assets/connector-icons/pandadata.svg';
 import tavily from '../assets/connector-icons/tavily.svg';
+import yingmi from '../assets/connector-icons/yingmi.png';
 
 // 运行时只读仓库内文件。来源：
 // gmail  https://commons.wikimedia.org/wiki/File:Gmail_icon_(2020).svg
@@ -19,6 +21,8 @@ import tavily from '../assets/connector-icons/tavily.svg';
 // dingtalk / dingdoc / dingtable 钉钉官网 favicon
 //   https://gw.alicdn.com/imgextra/i3/O1CN014ZbI6ZTEhdC0ttN2_!!6000000003783-2-tps-444-444.png
 // fmp https://site.financialmodelingprep.com/images/logo/fmp-new-logo.png
+// yingmi 且慢官网方形标（qieman-asset2，481×481）
+// pandadata PandaAI 官方黑色标，透明底
 // tushare、用户文件、持仓台账没有可随包分发的产品标，走色块兜底。
 
 export const CONNECTOR_ICON_SRC = {
@@ -33,6 +37,8 @@ export const CONNECTOR_ICON_SRC = {
   dingdoc: dingtalk,
   dingtable: dingtalk,
   fmp,
+  yingmi,
+  pandadata,
 };
 
 export const CONNECTOR_ICON_FALLBACK = {

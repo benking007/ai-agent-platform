@@ -46,7 +46,17 @@ from app.mybot_peer_message import deliver_peer_message  # noqa: E402
 from app.mybot_route import RouteDecision  # noqa: E402
 from app.mybot_wake import visible_chat_user_text  # noqa: E402
 
-_BANNED = {"tushare", "fmp", "files", "ledger", "dingtalk", "gsheets", "dingtable"}
+_BANNED = {
+    "tushare",
+    "fmp",
+    "yingmi",
+    "pandadata",
+    "files",
+    "ledger",
+    "dingtalk",
+    "gsheets",
+    "dingtable",
+}
 
 
 def _bots() -> list[BotRef]:
@@ -82,7 +92,19 @@ class ParseTests(unittest.TestCase):
         }
         for token, slug in samples.items():
             self.assertEqual(match_connector_slug(token), slug, token)
-        for token in ("Tushare", "tushare", "FMP", "fmp", "钉钉", "gsheets", "files"):
+        for token in (
+            "Tushare",
+            "tushare",
+            "FMP",
+            "fmp",
+            "yingmi",
+            "盈米",
+            "pandadata",
+            "PandaData",
+            "钉钉",
+            "gsheets",
+            "files",
+        ):
             self.assertIsNone(match_connector_slug(token), token)
         self.assertEqual(set(GOOGLE_DRIVE_FILE_TOOLS), set(GOOGLE_READ["google"]))
         self.assertNotIn("list_events", GOOGLE_DRIVE_FILE_TOOLS)

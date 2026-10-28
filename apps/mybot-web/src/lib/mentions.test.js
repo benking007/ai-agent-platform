@@ -21,6 +21,8 @@ test('preferred chips omit tushare and fmp', () => {
   assert.deepEqual(slugs, ['docling', 'tavily', 'gmail', 'notion', 'github', 'google', 'dingdoc']);
   assert.equal(slugs.includes('tushare'), false);
   assert.equal(slugs.includes('fmp'), false);
+  assert.equal(slugs.includes('yingmi'), false);
+  assert.equal(slugs.includes('pandadata'), false);
   assert.equal(PREFERRED_MENTIONS.some((item) => item.kind !== 'connector'), false);
 });
 

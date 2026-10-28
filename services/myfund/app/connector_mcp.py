@@ -13,6 +13,9 @@ Tushare 文档（https://tushare.pro/document/1?doc_id=463 ）写的是::
 ``tools/list`` 不校验 key。无效 key 要到一次数据调用才返回
 ``tushare API 错误 [40101]``。Token 只出现在出站 URL 上。
 本模块抛出的错误和 ``repr`` 都不含 URL 或 token。
+
+盈米基金当前是同一套 Streamable HTTP：``https://stargate.yingmi.com/mcp/v2``，
+鉴权头为 ``x-api-key``。官方文档已不再使用 ``/mcp/sse?apiKey=``。
 """
 from __future__ import annotations
 
@@ -91,7 +94,7 @@ def bearer_mcp_url(endpoint: str) -> str:
     query = [
         (key, value)
         for key, value in parse_qsl(parts.query, keep_blank_values=True)
-        if key.lower() not in {"token", "tavilyapikey"}
+        if key.lower() not in {"token", "tavilyapikey", "apikey", "api_key"}
     ]
     return urlunsplit((parts.scheme, parts.netloc, parts.path or "/", urlencode(query), ""))
 
@@ -202,11 +205,13 @@ class McpHttpSession:
         self._token = token
         if auth == "bearer":
             self._auth = "bearer"
+        elif auth == "x-api-key":
+            self._auth = "x-api-key"
         elif auth == "url":
             self._auth = "url"
         else:
             self._auth = "query"
-        if self._auth == "bearer":
+        if self._auth in {"bearer", "x-api-key"}:
             self._url = bearer_mcp_url(endpoint)
         elif self._auth == "url":
             self._url = embedded_mcp_url(endpoint)
@@ -237,6 +242,8 @@ class McpHttpSession:
             headers["Mcp-Session-Id"] = self.session_id
         if self._auth == "bearer" and self._token:
             headers["Authorization"] = f"Bearer {self._token}"
+        elif self._auth == "x-api-key" and self._token:
+            headers["x-api-key"] = self._token
         return headers
 
     def _post(self, payload: dict[str, Any] | None) -> dict[str, Any] | None:

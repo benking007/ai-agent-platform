@@ -11,7 +11,7 @@ test('connector icons are vendored and shared', () => {
     source.indexOf('CONNECTOR_ICON_SRC'),
     source.indexOf('CONNECTOR_ICON_FALLBACK'),
   );
-  for (const slug of ['gmail', 'google', 'gsheets', 'github', 'notion', 'tavily', 'docling', 'dingtalk', 'dingdoc', 'dingtable', 'fmp']) {
+  for (const slug of ['gmail', 'google', 'gsheets', 'github', 'notion', 'tavily', 'docling', 'dingtalk', 'dingdoc', 'dingtable', 'fmp', 'yingmi', 'pandadata']) {
     assert.match(srcBlock, new RegExp(`\\b${slug}\\b`));
   }
   assert.match(source, /tushare:/);

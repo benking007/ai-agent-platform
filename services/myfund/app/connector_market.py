@@ -3,10 +3,10 @@
 
 fin-data 优先（硬门禁，不只靠提示词）：
 
-1. Tushare 工具名归一化后若落在 A 股行情 / 日线 / 每日指标或基金净值、
-   基金基础资料、基金日线，就从模型工具面删掉。这些域的权威是内置
-   ``quote_a_realtime`` / ``kline_a_daily`` / ``stock_daily_basic`` /
-   ``fund_nav`` / ``myfunds_quotes``。
+1. Tushare、盈米和 PandaData 的工具名归一化后若落在 A 股行情 / 日线 /
+   每日指标或基金净值、基金基础资料、基金日线，就从模型工具面删掉。
+   这些域的权威是内置 ``quote_a_realtime`` / ``kline_a_daily`` /
+   ``stock_daily_basic`` / ``fund_nav`` / ``myfunds_quotes``。
 2. 留下来的远程工具一律加前缀 ``mcp_{slug}__``，不能覆盖同名内置 handler。
 3. 若前缀名仍然和本轮已有工具重名，保留内置那条。
 4. 只有 mybot 本地回合和 ExpertCall（``surface`` 为 ``mybot_local`` /
@@ -43,6 +43,7 @@ from .connector_oauth import (
     GMAIL_MCP,
     GDRIVE_MCP,
     GSHEETS_MCP,
+    PANDADATA_MCP,
     legacy_oauth_mode,
     mcp_url_key,
     parse_dingtalk_mcp_url,
@@ -61,10 +62,25 @@ _API_KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_\-]{15,199}$")
 _EXPOSED_RE = re.compile(r"^mcp_([a-z][a-z0-9]{0,20})__([A-Za-z][A-Za-z0-9_]{0,40})$")
 _REMOTE_NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,40}$")
 _SLUG_NAME_RE = re.compile(r"^[a-z][a-z0-9]{0,20}$")
-_TOKEN_QUERY_RE = re.compile(r"(?i)((?:token|tavilyApiKey|key)=)[^&\s\"']+")
-_BEARER_RE = re.compile(r"(?i)(authorization:\s*bearer\s+)\S+")
+_TOKEN_QUERY_RE = re.compile(r"(?i)((?:token|tavilyApiKey|apiKey|api_key|key)=)[^&\s\"']+")
+_BEARER_RE = re.compile(r"(?i)((?:authorization:\s*bearer|x-api-key:)\s*)\S+")
 _STRIP_PREFIXES = ("tushare_", "query_", "get_", "ts_")
-_DROP_ARG_KEYS = frozenset({"token", "api_key", "authorization", "secret", "password"})
+_DROP_ARG_KEYS = frozenset(
+    {"token", "api_key", "apikey", "x-api-key", "authorization", "secret", "password"}
+)
+_FINDATA_OVERLAP_SLUGS = frozenset({"tushare", "yingmi", "pandadata"})
+_OVERLAP_STEMS = frozenset(
+    {
+        "fundnav",
+        "fundsdetail",
+        "funddetail",
+        "fundbasic",
+        "funddaily",
+        "stockdaily",
+        "stockquote",
+        "realtimequote",
+    }
+)
 
 # 与内置 fin-data / iFund 重叠、必须从 Tushare 工具面拿掉的名字（归一化后）。
 _A_SHARE_FUND_BASICS = frozenset(
@@ -118,8 +134,9 @@ GAP_PREFERRED = (
 FINDATA_PRIORITY_NOTE = (
     "外部 MCP 是缺口补充。A股实时行情、日线、每日指标（市盈率、市净率、市值）"
     "和基金净值、基金基础资料、基金日线以内置 fin-data / iFund 工具为准。"
-    "这些范围内不要调用 Tushare，也不要两边各答一遍。"
+    "这些范围内不要调用 Tushare、盈米或 PandaData，也不要两边各答一遍。"
     "Tushare 只用于内置工具没有覆盖的财务、股东、融资融券、资金流、期货等缺口。"
+    "盈米只补基金诊断、持仓穿透和投顾分析；PandaData 只补内置没有覆盖的数据。"
     "Tavily 只做公开网页检索，不要用它回答 A 股行情、日线、估值或基金净值。"
     "FMP 只补全球公司画像和财务报表，不要用它回答 A股行情、日线、估值或基金净值。"
     "邮箱连接只读和保存草稿，不会发信。日历以已连接的钉钉办公为准。"
@@ -133,6 +150,8 @@ GSHEETS_ENDPOINT = GSHEETS_MCP
 GITHUB_ENDPOINT = "https://api.githubcopilot.com/mcp/readonly"
 NOTION_ENDPOINT = "https://mcp.notion.com/mcp"
 FMP_ENDPOINT = "https://financialmodelingprep.com/stable/"
+YINGMI_ENDPOINT = "https://stargate.yingmi.com/mcp/v2"
+PANDADATA_ENDPOINT = PANDADATA_MCP
 _GITHUB_TOKEN_RE = re.compile(r"^(?:ghp_|gho_|github_pat_)[A-Za-z0-9_]{16,220}$")
 
 CATALOG_SEED: tuple[dict[str, Any], ...] = (
@@ -177,6 +196,34 @@ CATALOG_SEED: tuple[dict[str, Any], ...] = (
         "docs_url": "https://site.financialmodelingprep.com/developer/docs/quickstart",
         "auth_url": "",
         "credential_hint": "到 financialmodelingprep.com 的 Dashboard 复制 API key。key 只放在请求头里。",
+    },
+    {
+        "slug": "yingmi",
+        "name": "盈米基金",
+        "summary": "盈米/且慢公募基金数据 MCP。用 API Key 连接。基金净值和基金详情仍走内置数据。",
+        "category": "投研数据",
+        "transport": "http",
+        "auth": "api_key",
+        "endpoint_url": YINGMI_ENDPOINT,
+        "availability": "available",
+        "sort_order": 17,
+        "docs_url": "https://github.com/yingmi-dev/Qieman-MCP",
+        "auth_url": "",
+        "credential_hint": "打开盈米 AI 开放平台（ai.yingmi.com）个人中心，复制 MCP API Key。",
+    },
+    {
+        "slug": "pandadata",
+        "name": "PandaData",
+        "summary": "PandaData 远程 MCP。登录授权后对话取数。A股行情、日线和基金净值仍走内置数据。",
+        "category": "投研数据",
+        "transport": "http",
+        "auth": "oauth",
+        "endpoint_url": PANDADATA_ENDPOINT,
+        "availability": "available",
+        "sort_order": 18,
+        "docs_url": "https://www.pandaaiquant.com/docs/data",
+        "auth_url": "",
+        "credential_hint": "点「登录授权」，用你的 PandaAI 账号连接。不需要在这里粘贴密钥。",
     },
     {
         "slug": "dingtalk",
@@ -343,6 +390,7 @@ CATALOG_SEED: tuple[dict[str, Any], ...] = (
 _CREDENTIAL_CODES = frozenset({"missing_token", "invalid_token"})
 # tools/list 不校验 key。用一天交易日历探测，只有凭证类失败才拒绝入库。
 _TUSHARE_PROBE = ("trade_cal", {"exchange": "SSE", "start_date": "20260105", "end_date": "20260105"})
+_YINGMI_PROBE = ("GetCurrentTime", {})
 
 _SESSION_LOCK = threading.Lock()
 _SESSIONS: dict[tuple[int, str], McpHttpSession] = {}
@@ -402,8 +450,22 @@ def normalize_remote_tool_name(name: str) -> str:
     return text
 
 
+def _overlap_stem(name: str) -> str:
+    """把 camelCase / 连字符收成小写词干，便于认盈米的 BatchGetFundNavHistory。"""
+
+    compact = re.sub(r"[^a-z0-9]", "", (name or "").lower())
+    for prefix in ("batchget", "get", "query", "batch"):
+        if compact.startswith(prefix) and len(compact) > len(prefix):
+            return compact[len(prefix) :]
+    return compact
+
+
 def tushare_overlaps_builtin(name: str) -> bool:
-    """True 表示这条 Tushare 工具会和 fin-data / iFund 抢同一类答案。"""
+    """True 表示这条远程工具会和 fin-data / iFund 抢同一类答案。
+
+    Tushare、盈米和 PandaData 共用这份名单。盈米的净值历史和基金详情
+    是 camelCase，归一化后对不上 ``fund_nav``，所以再看词干。
+    """
 
     norm = normalize_remote_tool_name(name)
     if norm in _A_SHARE_FUND_BASICS:
@@ -411,6 +473,9 @@ def tushare_overlaps_builtin(name: str) -> bool:
     if norm.startswith("fund_nav"):
         return True
     if norm.startswith("rt_min") or norm.startswith("rt_k"):
+        return True
+    stem = _overlap_stem(name)
+    if stem in _OVERLAP_STEMS or stem.startswith("fundnav"):
         return True
     return False
 
@@ -527,7 +592,7 @@ def select_exposed_tools(slug: str, remote_tools: list[dict]) -> list[dict]:
         if not isinstance(tool, dict):
             continue
         remote = str(tool.get("name") or "").strip()
-        if slug == "tushare" and tushare_overlaps_builtin(remote):
+        if slug in _FINDATA_OVERLAP_SLUGS and tushare_overlaps_builtin(remote):
             continue
         if not facade.google_tool_allowed(slug, remote, tool):
             continue
@@ -558,6 +623,11 @@ def select_exposed_tools(slug: str, remote_tools: list[dict]) -> list[dict]:
         elif slug == "fmp":
             description = (
                 f"{description} 只读全球财务。不要用于 A股行情、日线、估值或基金净值。"
+            )
+        elif slug in {"yingmi", "pandadata"}:
+            description = (
+                f"{description} 缺口数据：A股行情、日线、估值、基金净值和基金基础资料"
+                "请用内置 fin-data / iFund，不要用本工具重复查询。"
             )
         elif slug == "github":
             description = f"{description} 只读。不要用它改仓库、开 issue 或合并。"
@@ -664,6 +734,11 @@ def connect_user(user_id: int, slug: str, token: str) -> dict[str, Any]:
         if spec.get("slug") == "github" and exc.code in _CREDENTIAL_CODES:
             raise ConnectorError(
                 "GitHub 拒绝了这个令牌。请确认它仍有效，并且具有读取仓库的权限。",
+                status_code=400,
+            ) from None
+        if spec.get("slug") == "yingmi" and exc.code in _CREDENTIAL_CODES:
+            raise ConnectorError(
+                "盈米拒绝了这个 API Key。请到盈米 AI 开放平台个人中心复制完整 key。",
                 status_code=400,
             ) from None
         raise ConnectorError(str(exc), status_code=status) from None
@@ -1163,6 +1238,15 @@ def _validate_secret(spec: dict[str, Any], token: str) -> str:
                 status_code=400,
             )
         return secret
+    if slug == "yingmi":
+        if not secret:
+            raise ConnectorError("请先粘贴 API key。", status_code=400)
+        if not _API_KEY_RE.fullmatch(secret):
+            raise ConnectorError(
+                "API key 格式不正确。请到盈米 AI 开放平台个人中心复制完整 MCP API Key。",
+                status_code=400,
+            )
+        return secret
     if spec.get("auth") == "api_key":
         if not secret:
             raise ConnectorError("请先粘贴 API key。", status_code=400)
@@ -1183,6 +1267,8 @@ def _validate_secret(spec: dict[str, Any], token: str) -> str:
 
 
 def _session_auth(slug: str) -> str:
+    if slug == "yingmi":
+        return "x-api-key"
     if slug == "github":
         return "bearer"
     spec = _seed_by_slug(slug)
@@ -1192,9 +1278,13 @@ def _session_auth(slug: str) -> str:
 
 
 def _probe_credential(session: McpHttpSession, spec: dict[str, Any]) -> None:
-    if str(spec.get("slug") or "") != "tushare":
+    slug = str(spec.get("slug") or "")
+    if slug == "tushare":
+        name, arguments = _TUSHARE_PROBE
+    elif slug == "yingmi":
+        name, arguments = _YINGMI_PROBE
+    else:
         return
-    name, arguments = _TUSHARE_PROBE
     try:
         session.call_tool(name, dict(arguments))
     except McpCallError as exc:
