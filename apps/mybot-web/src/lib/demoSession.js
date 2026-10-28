@@ -256,28 +256,40 @@ export function installDemoSession() {
       credential_hint: '打开 tushare.pro，进入个人中心 → MCP Server，复制 MCP key。',
     },
     {
+      slug: 'tavily',
+      name: 'Tavily',
+      summary: '官方 HTTP MCP。检索公开网页并保留来源链接。',
+      category: '信息检索',
+      transport: 'http',
+      auth: 'api_key',
+      availability: 'available',
+      docs_url: 'https://docs.tavily.com/documentation/mcp',
+      auth_url: '',
+      credential_hint: '到 tavily.com 的账户页面复制 API key。',
+    },
+    {
       slug: 'dingtalk',
-      name: '钉钉',
-      summary: '日历与文档。OAuth 放到后续版本。',
-      category: '办公协同',
-      transport: 'oauth',
+      name: '钉钉办公',
+      summary: '组织授权后只读日程和待办。',
+      category: '办公协作',
+      transport: 'facade',
       auth: 'oauth',
-      availability: 'stub',
+      availability: 'available',
       docs_url: '',
       auth_url: '',
-      credential_hint: '授权页面即将支持。',
+      credential_hint: '使用钉钉组织授权。',
     },
     {
       slug: 'google',
-      name: 'Google',
-      summary: '日历与云端文档。双连接放到后续版本。',
-      category: '办公协同',
-      transport: 'oauth',
+      name: 'Google Drive',
+      summary: '官方 Drive MCP。查找文件并读正文。',
+      category: '办公协作',
+      transport: 'http',
       auth: 'oauth',
-      availability: 'stub',
+      availability: 'available',
       docs_url: '',
       auth_url: '',
-      credential_hint: '授权页面即将支持。',
+      credential_hint: '使用 Google 账号授权。',
     },
     {
       slug: 'docling',
@@ -478,6 +490,9 @@ export function installDemoSession() {
     if (path === '/api/connectors/connections' && method === 'GET') {
       const items = demoCatalogItems().filter((item) => item.connected);
       return jsonResponse({ connected_count: items.length, items });
+    }
+    if (path === '/api/connectors/oauth/start' && method === 'POST') {
+      return jsonResponse({ detail: '演示模式不能完成外部授权。' }, 400);
     }
     if (path === '/api/connectors/connections' && method === 'POST') {
       const body = JSON.parse(options.body || '{}');

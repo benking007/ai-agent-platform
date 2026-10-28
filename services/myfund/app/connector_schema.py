@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """Connector market DDL. Leaf module so schema files can import it."""
 
-CONNECTOR_TABLES = ("user_connection", "connector_catalog")
+CONNECTOR_TABLES = ("user_connection", "connector_catalog", "connector_oauth_state")
 
 SQLITE_CONNECTOR_DDL = """
 CREATE TABLE IF NOT EXISTS connector_catalog (
@@ -31,6 +31,15 @@ CREATE TABLE IF NOT EXISTS user_connection (
     UNIQUE (user_id, slug)
 );
 CREATE INDEX IF NOT EXISTS idx_user_connection_user ON user_connection(user_id);
+
+CREATE TABLE IF NOT EXISTS connector_oauth_state (
+    nonce TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL,
+    slug TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    consumed INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_connector_oauth_user ON connector_oauth_state(user_id);
 """
 
 MYSQL_CONNECTOR_DDL = """
@@ -62,5 +71,15 @@ CREATE TABLE IF NOT EXISTS user_connection (
     PRIMARY KEY (id),
     UNIQUE KEY uq_user_connection (user_id, slug),
     KEY idx_user_connection_user (user_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS connector_oauth_state (
+    nonce VARCHAR(64) NOT NULL,
+    user_id BIGINT NOT NULL,
+    slug VARCHAR(64) NOT NULL,
+    expires_at VARCHAR(32) NOT NULL,
+    consumed TINYINT(1) NOT NULL DEFAULT 0,
+    PRIMARY KEY (nonce),
+    KEY idx_connector_oauth_user (user_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 """

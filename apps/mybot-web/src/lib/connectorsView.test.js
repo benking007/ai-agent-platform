@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { connectorAction, connectorActionLabel, connectorErrorCopy } from './connectorCopy.js';
+import {
+  connectorAction,
+  connectorActionLabel,
+  connectorErrorCopy,
+  connectorRecommendRank,
+} from './connectorCopy.js';
 
 const app = readFileSync(new URL('../App.jsx', import.meta.url), 'utf8');
 const rail = readFileSync(new URL('../components/BotRail.jsx', import.meta.url), 'utf8');
@@ -26,6 +31,9 @@ test('connector route is registered before the bot id route', () => {
   const bot = app.indexOf('path="/:id"');
   assert.ok(marketRoute >= 0 && bot > marketRoute);
   assert.match(app, /Connectors/);
+  const done = app.indexOf('path="/connectors/oauth/done"');
+  assert.ok(done >= 0 && bot > done);
+  assert.match(app, /ConnectorOAuthDone/);
 });
 
 test('market is a modal and secrets stay in the second dialog', () => {
@@ -49,8 +57,11 @@ test('market is a modal and secrets stay in the second dialog', () => {
   assert.match(market, /断开/);
   assert.match(market, /即将支持/);
   assert.match(market, /去授权/);
+  assert.match(market, /data-testid="connector-authorize"/);
+  assert.match(market, /connector-oauth/);
   assert.match(market, /notifyConnectionsChanged/);
   assert.match(api, /\/api\/connectors\/connections/);
+  assert.match(api, /\/api\/connectors\/oauth\/start/);
   assert.match(api, /method: 'DELETE'/);
 });
 
@@ -73,4 +84,7 @@ test('connector errors become Chinese and actions branch by auth', () => {
   assert.equal(connectorAction({ auth: 'token', availability: 'available', connected: true }), 'manage');
   assert.equal(connectorActionLabel({ auth: 'oauth', availability: 'stub' }), '连接');
   assert.equal(connectorActionLabel({ auth: 'token', availability: 'stub' }), '即将推出');
+  assert.equal(connectorErrorCopy('access_denied').includes('已拒绝授权'), true);
+  assert.ok(connectorRecommendRank({ slug: 'dingtalk' }) < connectorRecommendRank({ slug: 'google' }));
+  assert.ok(connectorRecommendRank({ slug: 'gsheets' }) < connectorRecommendRank({ slug: 'tavily' }));
 });
