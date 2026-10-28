@@ -62,6 +62,35 @@ test('every catalog shape has a bot-face CSS rule', () => {
   }
 });
 
+test('boxed shapes use short soft eyes and capsule keeps the tall pill', () => {
+  const css = readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
+  const face = css.match(/\.bot-face \{[^}]*\}/)[0];
+  assert.match(face, /--eye-w:\s*20%/);
+  assert.match(face, /--eye-h:\s*22%/);
+  assert.match(face, /--eye-min-w:\s*5px/);
+  assert.match(face, /--eye-min-h:\s*5px/);
+  const capsule = css.match(/\.bot-face\[data-shape="capsule"\] \{[^}]*\}/)[0];
+  assert.match(capsule, /--eye-w:\s*15%/);
+  assert.match(capsule, /--eye-h:\s*36%/);
+  assert.match(capsule, /--eye-min-w:\s*4px/);
+  assert.match(capsule, /--eye-min-h:\s*8px/);
+  const eye = css.match(/\.bot-face \.eye \{[^}]*\}/)[0];
+  assert.match(eye, /width:\s*var\(--eye-w\)/);
+  assert.match(eye, /height:\s*var\(--eye-h\)/);
+  assert.match(eye, /min-width:\s*var\(--eye-min-w\)/);
+  assert.match(eye, /min-height:\s*var\(--eye-min-h\)/);
+  assert.doesNotMatch(eye, /height:\s*36%/);
+  assert.doesNotMatch(eye, /min-height:\s*8px/);
+  const pointed = css.match(/\.bot-face\[data-shape="diamond"\],[\s\S]*?\{[^}]*\}/)[0];
+  assert.match(pointed, /data-shape="triangle"/);
+  assert.match(pointed, /data-shape="pentagon"/);
+  assert.match(pointed, /data-shape="splat"/);
+  assert.match(pointed, /--eye-shift-x:\s*4%/);
+  assert.match(pointed, /--eye-shift-y:\s*-4%/);
+  assert.doesNotMatch(pointed, /data-shape="capsule"/);
+  assert.doesNotMatch(pointed, /data-shape="square"/);
+});
+
 test('parseIcon maps legacy shapes and drops unknown keys', () => {
   assert.deepEqual(parseIcon({ shape: 'squircle', color: '#f97316', extra: 1 }), {
     shape: 'square',

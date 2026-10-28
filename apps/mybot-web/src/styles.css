@@ -416,6 +416,11 @@ button { -webkit-tap-highlight-color: transparent; }
   --eye-shift-x: 14%;
   --eye-shift-y: -16%;
   --eye-rim-scale: 0.68;
+  /* Soft dots. 15%×36% read as tall slits on the boxed faces. */
+  --eye-w: 20%;
+  --eye-h: 22%;
+  --eye-min-w: 5px;
+  --eye-min-h: 5px;
   position: relative;
   display: inline-block;
   background: var(--face);
@@ -493,7 +498,23 @@ button { -webkit-tap-highlight-color: transparent; }
   clip-path: polygon(97.64% 56.70%, 96.95% 59.13%, 95.74% 61.40%, 94.03% 63.46%, 91.88% 65.24%, 89.32% 66.69%, 86.41% 67.76%, 83.21% 68.41%, 79.76% 68.59%, 76.06% 68.25%, 71.77% 67.01%, 73.72% 70.62%, 74.68% 73.83%, 75.10% 76.92%, 75.06% 79.86%, 74.58% 82.61%, 73.68% 85.11%, 72.42% 87.31%, 70.82% 89.15%, 68.93% 90.59%, 66.80% 91.59%, 64.50% 92.12%, 62.09% 92.16%, 59.63% 91.72%, 57.19% 90.79%, 54.84% 89.40%, 52.63% 87.55%, 50.62% 85.27%, 48.86% 82.59%, 47.42% 79.46%, 46.43% 75.40%, 44.33% 79.18%, 42.04% 81.94%, 39.55% 84.17%, 36.92% 85.93%, 34.20% 87.22%, 31.46% 88.01%, 28.76% 88.32%, 26.17% 88.13%, 23.77% 87.47%, 21.60% 86.35%, 19.73% 84.82%, 18.22% 82.91%, 17.11% 80.67%, 16.43% 78.17%, 16.21% 75.46%, 16.46% 72.62%, 17.21% 69.70%, 18.47% 66.77%, 20.30% 63.85%, 23.19% 60.83%, 18.78% 60.75%, 15.21% 59.97%, 12.04% 58.76%, 9.25% 57.19%, 6.87% 55.30%, 4.94% 53.15%, 3.51% 50.81%, 2.59% 48.34%, 2.20% 45.82%, 2.36% 43.30%, 3.05% 40.87%, 4.26% 38.60%, 5.97% 36.54%, 8.12% 34.76%, 10.68% 33.31%, 13.59% 32.24%, 16.79% 31.59%, 20.24% 31.41%, 23.94% 31.75%, 28.23% 32.99%, 26.28% 29.38%, 25.32% 26.17%, 24.90% 23.08%, 24.94% 20.14%, 25.42% 17.39%, 26.32% 14.89%, 27.58% 12.69%, 29.18% 10.85%, 31.07% 9.41%, 33.20% 8.41%, 35.50% 7.88%, 37.91% 7.84%, 40.37% 8.28%, 42.81% 9.21%, 45.16% 10.60%, 47.37% 12.45%, 49.38% 14.73%, 51.14% 17.41%, 52.58% 20.54%, 53.57% 24.60%, 55.67% 20.82%, 57.96% 18.06%, 60.45% 15.83%, 63.08% 14.07%, 65.80% 12.78%, 68.54% 11.99%, 71.24% 11.68%, 73.83% 11.87%, 76.23% 12.53%, 78.40% 13.65%, 80.27% 15.18%, 81.78% 17.09%, 82.89% 19.33%, 83.57% 21.83%, 83.79% 24.54%, 83.54% 27.38%, 82.79% 30.30%, 81.53% 33.23%, 79.70% 36.15%, 76.81% 39.17%, 81.22% 39.25%, 84.79% 40.03%, 87.96% 41.24%, 90.75% 42.81%, 93.13% 44.70%, 95.06% 46.85%, 96.49% 49.19%, 97.41% 51.66%, 97.80% 54.18%);
 }
 
-.bot-face[data-shape="capsule"] { border-radius: 999px; }
+.bot-face[data-shape="capsule"] {
+  border-radius: 999px;
+  /* Short wide body already turns the shared pill into a dot. Keep the previous eye. */
+  --eye-w: 15%;
+  --eye-h: 36%;
+  --eye-min-w: 4px;
+  --eye-min-h: 8px;
+}
+
+/* Pointed silhouettes clip a high right-shifted dot. Sit the same eyes a little inward. */
+.bot-face[data-shape="diamond"],
+.bot-face[data-shape="triangle"],
+.bot-face[data-shape="pentagon"],
+.bot-face[data-shape="splat"] {
+  --eye-shift-x: 4%;
+  --eye-shift-y: -4%;
+}
 
 .bot-face-sm[data-shape="capsule"] { width: var(--avatar-sm-capsule-w); height: var(--avatar-sm-capsule-h); }
 .bot-face-md[data-shape="capsule"] { width: var(--avatar-md-capsule-w); height: var(--avatar-md-capsule-h); }
@@ -578,10 +599,10 @@ button { -webkit-tap-highlight-color: transparent; }
 }
 
 .bot-face .eye {
-  width: 15%;
-  height: 36%;
-  min-width: 4px;
-  min-height: 8px;
+  width: var(--eye-w);
+  height: var(--eye-h);
+  min-width: var(--eye-min-w);
+  min-height: var(--eye-min-h);
   border-radius: 999px;
   background: #fff;
   transform-origin: 50% 50%;
