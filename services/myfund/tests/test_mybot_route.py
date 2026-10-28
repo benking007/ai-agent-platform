@@ -97,6 +97,8 @@ class ClassifyMybotIntentTests(unittest.TestCase):
     def test_extract_symbols(self):
         self.assertEqual(extract_symbols("看看 600519.SH"), (("600519",), "a"))
         self.assertEqual(extract_symbols("港股 00700.HK"), (("00700",), "hk"))
+        self.assertEqual(extract_symbols("09880"), (("09880",), "hk"))
+        self.assertEqual(extract_symbols("看看 09880"), (("09880",), "hk"))
         self.assertEqual(extract_symbols("usAAPL 现价"), (("AAPL",), "us"))
         self.assertEqual(extract_symbols("没有代码"), ((), None))
 
