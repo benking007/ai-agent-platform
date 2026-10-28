@@ -1,26 +1,8 @@
 import BotFace from './BotFace.jsx';
-
-const CONNECTOR_MARKS = {
-  docling: { color: '#0F766E', glyph: 'D' },
-  tavily: { color: '#2563EB', glyph: 'T' },
-  gmail: { color: '#EA4335', glyph: 'G' },
-  notion: { color: '#191919', glyph: 'N' },
-  github: { color: '#24292F', glyph: 'G' },
-  google: { color: '#1A73E8', glyph: 'D' },
-  dingdoc: { color: '#1677FF', glyph: '钉' },
-};
-
-function ConnectorMark({ slug }) {
-  const mark = CONNECTOR_MARKS[slug] || { color: '#667085', glyph: '@' };
-  return (
-    <span className="mention-mark" style={{ background: mark.color }} aria-hidden="true">
-      {mark.glyph}
-    </span>
-  );
-}
+import ConnectorIcon from '../lib/connectorIcons.jsx';
 
 function MentionMark({ item }) {
-  if (item.kind === 'connector') return <ConnectorMark slug={item.slug} />;
+  if (item.kind === 'connector') return <ConnectorIcon slug={item.slug} />;
   if (item.generic) {
     return (
       <span className="mention-mark mention-mark-generic" aria-hidden="true">@</span>

@@ -1549,6 +1549,22 @@ button { -webkit-tap-highlight-color: transparent; }
   line-height: 1;
 }
 
+.connector-icon {
+  width: 24px;
+  height: 24px;
+  flex: none;
+  display: block;
+  object-fit: contain;
+  border-radius: 6px;
+}
+
+.connector-icon-fallback {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  font-size: 12px;
+}
+
 .mention-mark-generic {
   background: rgba(17, 20, 24, 0.55);
 }
@@ -3581,10 +3597,23 @@ input:focus, textarea:focus {
   align-items: flex-start;
 }
 
+.connector-card-id {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
 .connector-card h3,
 .connector-mine strong {
   margin: 0;
   font-size: 16px;
+}
+
+.connector-card-id h3 {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .connector-card p,
