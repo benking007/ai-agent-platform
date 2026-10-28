@@ -1690,6 +1690,16 @@ button { -webkit-tap-highlight-color: transparent; }
   line-height: 1.4;
 }
 
+.composer input:focus,
+.composer input:focus-visible,
+.composer textarea:focus,
+.composer textarea:focus-visible {
+  outline: none;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
 .composer textarea::placeholder {
   color: #98a2b3;
   opacity: 1;
