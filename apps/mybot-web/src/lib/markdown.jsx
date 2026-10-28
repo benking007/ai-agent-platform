@@ -3,6 +3,7 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { isMailtoHref, markdownLinkLabel, remarkMailtoEmails, splitEmailSegments } from './markdownLinks.js';
 import { headingIdsInOrder } from './markdownHeadings.js';
+import { repairCjkEmphasisFlanking } from './markdownFlanking.js';
 
 function GlobeIcon() {
   return (
@@ -91,6 +92,7 @@ function buildAnchoredComponents(ids, indexRef) {
 }
 
 export function BotMarkdown({ text, withHeadingIds = false }) {
+  const source = useMemo(() => repairCjkEmphasisFlanking(text), [text]);
   const ids = useMemo(
     () => (withHeadingIds ? headingIdsInOrder(text) : []),
     [withHeadingIds, text],
@@ -105,7 +107,7 @@ export function BotMarkdown({ text, withHeadingIds = false }) {
   return (
     <div className="markdown-body">
       <ReactMarkdown remarkPlugins={[remarkGfm, remarkMailtoEmails]} components={components}>
-        {text}
+        {source}
       </ReactMarkdown>
     </div>
   );
