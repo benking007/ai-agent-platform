@@ -432,6 +432,19 @@ button { -webkit-tap-highlight-color: transparent; }
   initial-value: 1;
 }
 
+/* Busy look vector. Same unit as hover --gaze-x/y (-1..1). Animated on .busy. */
+@property --busy-x {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 0;
+}
+
+@property --busy-y {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 0;
+}
+
 .bot-face {
   --face: #F97316;
   --face-delay: 0s;
@@ -450,6 +463,11 @@ button { -webkit-tap-highlight-color: transparent; }
   --face-spot-y: 34%;
   --gaze-x: 0;
   --gaze-y: 0;
+  /* Busy cycle reads this vector the way hover reads --gaze-x/y.
+     Reach shortens both the eyes and the head together on pinched shapes. */
+  --busy-x: 0;
+  --busy-y: 0;
+  --busy-reach: 1;
   position: relative;
   display: inline-block;
   /* Soft radial from --face: brighter at the eyes, darker toward the far edge.
@@ -641,8 +659,19 @@ button { -webkit-tap-highlight-color: transparent; }
   transition: transform 140ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
+/* Waists that clip a full glance. Same vector, shorter travel. */
+.bot-face[data-shape="heart"] { --busy-reach: 0.8; }
+.bot-face[data-shape="triangle"] { --busy-reach: 0.35; }
+.bot-face[data-shape="splat"],
+.bot-face[data-shape="clover"] { --busy-reach: 0.15; }
+
 .bot-face.busy .eyes {
-  transform: none;
+  /* Drop the idle upper-right rest. The look lives in --busy-x/y. */
+  transition: none;
+  transform: translate(
+    calc(var(--busy-x) * var(--busy-reach) * 9%),
+    calc(var(--busy-y) * var(--busy-reach) * 8%)
+  );
 }
 
 .bot-face .eye {
@@ -680,17 +709,28 @@ button { -webkit-tap-highlight-color: transparent; }
   animation-fill-mode: backwards;
 }
 
-/* Thinking: a faster rigid swing. Eyes bounce vertically and blink. */
+/* Thinking. One 3.2s vector drives the eyes and the head (hover's 9%/8% and
+   4%/10deg). Look-down is y = 0.5 → 4% of the face, not 90% of the eye,
+   so the white stays inset. Blink stays on each eye. The left/right swing
+   is this same vector, so the sway does not pull against the look. */
 .bot-face.busy .eye {
-  animation: face-eye 3.2s ease-in-out infinite;
+  animation: face-eye 3.2s linear infinite;
   animation-delay: var(--face-delay);
   animation-fill-mode: backwards;
 }
 
 .bot-face.busy {
-  animation: face-busy 1.6s ease-in-out infinite;
+  animation: face-busy 3.2s ease-in-out infinite;
   animation-delay: var(--face-delay);
   animation-fill-mode: backwards;
+  transition: --face-select 280ms cubic-bezier(0.22, 1.24, 0.36, 1);
+  transform:
+    translate(
+      calc(var(--busy-x) * var(--busy-reach) * 4%),
+      calc(var(--busy-y) * var(--busy-reach) * 4%)
+    )
+    rotate(calc(var(--face-lean) * -0.25 + var(--busy-x) * var(--busy-reach) * 10deg))
+    scale(var(--face-select));
 }
 
 @keyframes face-idle {
@@ -760,35 +800,32 @@ button { -webkit-tap-highlight-color: transparent; }
 }
 
 @keyframes face-busy {
-  0%, 100% {
-    transform: translate3d(0, 0, 0) rotate(calc(var(--face-lean) * -0.25)) scale(var(--face-select));
+  0%, 12%, 42%, 49%, 100% {
+    --busy-x: 0;
+    --busy-y: 0;
   }
-  35% {
-    transform: translate3d(-1%, 1%, 0) rotate(calc(var(--face-lean) * -1.35)) scale(var(--face-select));
+  /* Look down. y 0.5 × 8% = 4% of the face. The old eye-height drop sat on the rim. */
+  18%, 34% {
+    --busy-x: 0;
+    --busy-y: 0.5;
   }
-  70% {
-    transform: translate3d(1%, 0, 0) rotate(calc(var(--face-lean) * 0.55)) scale(var(--face-select));
+  /* Look up-left, then up-right. Head turn uses this same vector. */
+  56%, 70% {
+    --busy-x: -0.5;
+    --busy-y: -0.5;
+  }
+  78%, 92% {
+    --busy-x: 0.5;
+    --busy-y: -0.5;
   }
 }
 
 @keyframes face-eye {
-  0%, 8%, 100% {
-    transform: translate3d(0, 0, 0) scaleY(1);
+  0%, 6%, 13%, 36%, 43%, 100% {
+    transform: scaleY(1);
   }
-  12% {
-    transform: translate3d(0, 0, 0) scaleY(0.14);
-  }
-  22%, 42% {
-    transform: translate3d(0, 90%, 0) scaleY(1);
-  }
-  52% {
-    transform: translate3d(0, 18%, 0) scaleY(0.14);
-  }
-  64%, 82% {
-    transform: translate3d(0, -8%, 0) scaleY(1);
-  }
-  92% {
-    transform: translate3d(0, 36%, 0) scaleY(1);
+  8%, 11%, 38%, 41% {
+    transform: scaleY(0.14);
   }
 }
 

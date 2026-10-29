@@ -292,7 +292,10 @@ test('chat uses an icon rail, floating glass chip/composer and enter-to-send', (
   assert.match(css, /\.bot-face:not\(\.busy\)\s*\{[^}]*rotate\(calc\(var\(--face-lean\) \* -1\)\)/);
   assert.doesNotMatch(css, /\.bot-face \.eyes\s*\{[^}]*rotate/);
   assert.match(css, /\.bot-face \.eyes\s*\{[^}]*translate\(var\(--eye-shift-x\),\s*var\(--eye-shift-y\)\)/);
-  assert.match(css, /\.bot-face\.busy \.eyes\s*\{[^}]*transform:\s*none/);
+  assert.match(
+    css,
+    /\.bot-face\.busy \.eyes\s*\{[^}]*translate\(\s*calc\(var\(--busy-x\) \* var\(--busy-reach\) \* 9%\),\s*calc\(var\(--busy-y\) \* var\(--busy-reach\) \* 8%\)\s*\)/,
+  );
   assert.match(
     css,
     /\.bot-face:not\(\.busy\) \.eye\.right\s*\{[^}]*width:\s*calc\(var\(--eye-w\) \* var\(--eye-rim-scale\)\)/,
@@ -313,13 +316,24 @@ test('chat uses an icon rail, floating glass chip/composer and enter-to-send', (
   const busyStart = css.indexOf('@keyframes face-busy');
   const busyEnd = css.indexOf('@keyframes', busyStart + 12);
   const busyFrames = css.slice(busyStart, busyEnd);
-  assert.match(busyFrames, /translate3d/);
-  assert.match(busyFrames, /rotate\(calc\(var\(--face-lean\) \* -1\.35\)\)/);
-  assert.match(busyFrames, /rotate\(calc\(var\(--face-lean\) \* 0\.55\)\)/);
-  assert.match(busyFrames, /scale\(var\(--face-select\)\)/);
+  assert.match(busyFrames, /--busy-x:\s*0/);
+  assert.match(busyFrames, /--busy-y:\s*0\.5/);
+  assert.match(busyFrames, /--busy-x:\s*-0\.5/);
+  assert.match(busyFrames, /--busy-x:\s*0\.5/);
+  assert.match(busyFrames, /--busy-y:\s*-0\.5/);
+  assert.equal(busyFrames.includes('90%'), false);
   assert.equal(busyFrames.includes('scaleX'), false);
   assert.equal(busyFrames.includes('scaleY'), false);
   assert.equal(busyFrames.includes('gap'), false);
+  assert.match(
+    css,
+    /\.bot-face\.busy\s*\{[^}]*translate\(\s*calc\(var\(--busy-x\) \* var\(--busy-reach\) \* 4%\),\s*calc\(var\(--busy-y\) \* var\(--busy-reach\) \* 4%\)\s*\)/,
+  );
+  assert.match(
+    css,
+    /\.bot-face\.busy\s*\{[^}]*rotate\(calc\(var\(--face-lean\) \* -0\.25 \+ var\(--busy-x\) \* var\(--busy-reach\) \* 10deg\)\)/,
+  );
+  assert.match(css, /\.bot-face\.busy\s*\{[^}]*scale\(var\(--face-select\)\)/);
   const idleStart = css.indexOf('@keyframes face-idle');
   const idleEnd = css.indexOf('@keyframes', idleStart + 12);
   const idleFrames = css.slice(idleStart, idleEnd);
@@ -341,11 +355,14 @@ test('chat uses an icon rail, floating glass chip/composer and enter-to-send', (
   const eyeStart = css.indexOf('@keyframes face-eye');
   const eyeEnd = css.indexOf('@media', eyeStart);
   const eyeFrames = css.slice(eyeStart, eyeEnd);
-  assert.match(eyeFrames, /translate3d\(0, 90%, 0\)/);
   assert.match(eyeFrames, /scaleY\(0\.14\)/);
+  assert.match(eyeFrames, /scaleY\(1\)/);
+  assert.equal(eyeFrames.includes('90%'), false);
   assert.equal(eyeFrames.includes('130%'), false);
   assert.equal(eyeFrames.includes('rotate'), false);
   assert.equal(eyeFrames.includes('scaleX'), false);
+  assert.match(css, /\.bot-face\.busy \.eye\s*\{[^}]*animation:\s*face-eye 3\.2s/);
+  assert.match(css, /\.bot-face\.busy\s*\{[^}]*animation:\s*face-busy 3\.2s/);
   const blinkStart = css.indexOf('@keyframes face-blink');
   const blinkEnd = css.indexOf('@keyframes', blinkStart + 12);
   const blinkFrames = css.slice(blinkStart, blinkEnd);
