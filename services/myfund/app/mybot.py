@@ -71,6 +71,7 @@ from .mybot_history import (
     schedule_history_summary_refresh,
 )
 from .mybot_local import execute_local_turn
+from .mybot_memo import delete_memo, list_memos_for_owner, preview_for_owner
 from .mybot_events import (
     publish_run_finished_for,
     publish_run_started_from_row,
@@ -735,6 +736,46 @@ def get_expert_calls(
         limit=limit,
         cursor=cursor,
     )
+
+
+@router.get("/{bot_id}/memos")
+def get_memos(
+    bot_id: int,
+    user: dict = Depends(get_current_user),
+    include_expired: bool = False,
+):
+    """当前用户在这个 bot 下的便签，并带上与实注入一致的预估。"""
+
+    uid = _user_id(user)
+    with get_conn() as conn:
+        _own_bot(conn, uid, bot_id)
+    return list_memos_for_owner(uid, int(bot_id), include_expired=include_expired)
+
+
+@router.get("/{bot_id}/memos/preview")
+def get_memo_preview(bot_id: int, user: dict = Depends(get_current_user)):
+    """按当前 N / 硬顶预估本次用户回合会注入的便签。"""
+
+    uid = _user_id(user)
+    with get_conn() as conn:
+        _own_bot(conn, uid, bot_id)
+    return preview_for_owner(uid, int(bot_id))
+
+
+@router.delete("/{bot_id}/memos/{memo_id}")
+def delete_owned_memo(
+    bot_id: int,
+    memo_id: int,
+    user: dict = Depends(get_current_user),
+):
+    """只删本用户、本 bot 的一条。管理页没有新建或编辑。"""
+
+    uid = _user_id(user)
+    with get_conn() as conn:
+        _own_bot(conn, uid, bot_id)
+    if not delete_memo(uid, int(bot_id), int(memo_id)):
+        raise HTTPException(status_code=404, detail="便签不存在")
+    return {"ok": True, "deleted": True, "id": int(memo_id)}
 
 
 @router.get("/{bot_id}/schedules")

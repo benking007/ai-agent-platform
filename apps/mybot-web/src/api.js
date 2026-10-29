@@ -149,6 +149,17 @@ export const mybotsApi = {
     `/api/mybots/${encodeURIComponent(botId)}/expert-calls/stats`,
   ),
   schedules: (botId) => request(`/api/mybots/${encodeURIComponent(botId)}/schedules`),
+  memos: (botId, { includeExpired } = {}) => {
+    const params = new URLSearchParams();
+    if (includeExpired) params.set('include_expired', 'true');
+    const query = params.toString();
+    return request(`/api/mybots/${encodeURIComponent(botId)}/memos${query ? `?${query}` : ''}`);
+  },
+  memoPreview: (botId) => request(`/api/mybots/${encodeURIComponent(botId)}/memos/preview`),
+  deleteMemo: (botId, memoId) => request(
+    `/api/mybots/${encodeURIComponent(botId)}/memos/${encodeURIComponent(memoId)}`,
+    { method: 'DELETE' },
+  ),
   updateSchedule: (botId, taskId, body) => request(
     `/api/mybots/${encodeURIComponent(botId)}/schedules/${encodeURIComponent(taskId)}`,
     { method: 'PATCH', body },

@@ -958,6 +958,15 @@ def init_db() -> None:
                     exc_info=True,
                 )
             try:
+                from .mybot_memo import ensure_mybot_memo_schema
+
+                ensure_mybot_memo_schema(conn)
+            except Exception:
+                logger.warning(
+                    "mybot_memo schema unavailable; memo tools will fail closed",
+                    exc_info=True,
+                )
+            try:
                 from .points import ensure_user_point_reserved_column
 
                 ensure_user_point_reserved_column(conn)
@@ -996,6 +1005,15 @@ def init_db() -> None:
         _ensure_mybot_run_proposal_column(conn)
         _ensure_mybot_run_progress_column(conn)
         ensure_mybot_p2_schema(conn)
+        try:
+            from .mybot_memo import ensure_mybot_memo_schema
+
+            ensure_mybot_memo_schema(conn)
+        except Exception:
+            logger.warning(
+                "mybot_memo schema unavailable; memo tools will fail closed",
+                exc_info=True,
+            )
         _migrate_security_profile_columns(conn)
         _ensure_user_memory_table(conn)
         ensure_chat_job_table(conn, _force=True)

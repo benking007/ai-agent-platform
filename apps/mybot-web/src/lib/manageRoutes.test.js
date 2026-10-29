@@ -10,6 +10,7 @@ const expert = readFileSync(new URL('../pages/manage/ExpertAnalysis.jsx', import
 const css = readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
 const schedules = readFileSync(new URL('../pages/manage/ScheduleList.jsx', import.meta.url), 'utf8');
 const library = readFileSync(new URL('../pages/manage/LibraryList.jsx', import.meta.url), 'utf8');
+const memos = readFileSync(new URL('../pages/manage/MemoList.jsx', import.meta.url), 'utf8');
 const automationsUrl = readFileSync(new URL('./myfundAutomations.js', import.meta.url), 'utf8');
 
 test('manage routes and chat entry point', () => {
@@ -23,6 +24,21 @@ test('manage routes and chat entry point', () => {
   assert.match(home, /专家分析/);
   assert.match(home, /定时任务/);
   assert.match(home, /资料库/);
+  assert.match(home, /记忆/);
+  assert.match(home, /manage\/memos/);
+  assert.match(app, /MemoList/);
+  assert.match(app, /path="\/:botId\/manage\/memos"/);
+  assert.match(memos, /含已过期/);
+  assert.match(memos, /includeExpired/);
+  assert.match(memos, /本次注入预估/);
+  assert.match(memos, /入选/);
+  assert.match(memos, /挤出/);
+  assert.match(memos, /确认删除/);
+  assert.match(memos, /mybotsApi\.memos/);
+  assert.match(memos, /mybotsApi\.deleteMemo/);
+  assert.match(memos, /这里不能新建或修改/);
+  assert.equal(memos.includes('memo_save'), false);
+  assert.equal(memos.includes('<textarea'), false);
   assert.equal(home.includes('0 已开启'), false);
   assert.match(home, /mybotsApi\.schedules/);
   assert.match(home, /enabled_count/);

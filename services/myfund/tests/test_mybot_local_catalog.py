@@ -33,10 +33,12 @@ _BOT_WRITES = (
     "send_to_bot",
     "dispatch_to_expert",
 )
+_MEMO_READS = ("memo_search",)
+_MEMO_WRITES = ("memo_save", "memo_update", "memo_delete")
 
 
 def _compose_allowlist(*, allow_task_writes: bool) -> list[str]:
-    """与实现对照的独立拼法：invest 默认目录 ∪ bot 写工具。"""
+    """与实现对照的独立拼法：invest 默认目录 ∪ bot 写工具 ∪ 便签。"""
 
     names = [
         name
@@ -51,6 +53,15 @@ def _compose_allowlist(*, allow_task_writes: bool) -> list[str]:
             continue
         names.append(name)
         seen.add(name)
+    for name in _MEMO_READS:
+        if name not in seen:
+            names.append(name)
+            seen.add(name)
+    if allow_task_writes:
+        for name in _MEMO_WRITES:
+            if name not in seen:
+                names.append(name)
+                seen.add(name)
     return names
 
 
@@ -71,7 +82,11 @@ class BotCatalogAllowlistTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("fin_data_query", _DEFAULT_MYBOT_LOCAL_SYSTEM)
         self.assertIn("专用工具", _DEFAULT_MYBOT_LOCAL_SYSTEM)
         self.assertNotIn("dispatch_to_expert", _DEFAULT_MYBOT_LOCAL_SYSTEM)
+        self.assertIn("memo_save", _DEFAULT_MYBOT_LOCAL_SYSTEM)
+        self.assertIn("memo_search", _DEFAULT_MYBOT_LOCAL_SYSTEM)
         self.assertEqual(mybot_local._BOT_CHAT_WRITE_TOOLS, _BOT_WRITES)
+        self.assertEqual(mybot_local._MEMO_READ_TOOLS, _MEMO_READS)
+        self.assertEqual(mybot_local._MEMO_WRITE_TOOLS, _MEMO_WRITES)
 
     def test_precious_metals_is_read_and_in_invest_not_automation(self):
         spec = TOOL_REGISTRY["quote_precious_metals"]
@@ -86,6 +101,11 @@ class BotCatalogAllowlistTests(unittest.IsolatedAsyncioTestCase):
         for name in _BOT_WRITES:
             self.assertNotIn(name, default_tool_allowlist("invest"), name)
             self.assertEqual(TOOL_REGISTRY[name].access, "write", name)
+        for name in _MEMO_READS + _MEMO_WRITES:
+            self.assertNotIn(name, default_tool_allowlist("invest"), name)
+            self.assertEqual(TOOL_REGISTRY[name].access, "write", name)
+            self.assertNotIn(name, grouped, name)
+            self.assertNotIn(name, AUTOMATION_CHILD_TOOLS, name)
 
     async def test_user_turn_unions_invest_default_and_bot_writes(self):
         decision = RouteDecision("local", "chat", "unclassified", (), None)
@@ -104,7 +124,7 @@ class BotCatalogAllowlistTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(light.await_args.kwargs["context"]["user_turn"])
         invest = default_tool_allowlist("invest")
         self.assertEqual(allow[: len(invest)], invest)
-        for name in _BOT_WRITES:
+        for name in _BOT_WRITES + _MEMO_READS + _MEMO_WRITES:
             self.assertIn(name, allow, name)
         for name in (
             "quote_precious_metals",
@@ -192,6 +212,9 @@ class BotCatalogAllowlistTests(unittest.IsolatedAsyncioTestCase):
                     self.assertNotIn(name, allow, name)
                 self.assertIn("send_to_bot", allow)
                 self.assertIn("dispatch_to_expert", allow)
+                self.assertIn("memo_search", allow)
+                for name in _MEMO_WRITES:
+                    self.assertNotIn(name, allow, name)
                 self.assertIn("quote_precious_metals", allow)
                 self.assertIn("fin_data_query", allow)
                 self.assertTrue(
@@ -278,6 +301,9 @@ class BotCatalogAllowlistTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("quote_precious_metals", offered)
             self.assertIn("dispatch_to_expert", offered)
             for name in TASK_WRITE_TOOLS:
+                self.assertNotIn(name, offered, name)
+            self.assertIn("memo_search", offered)
+            for name in _MEMO_WRITES:
                 self.assertNotIn(name, offered, name)
         finally:
             TOOL_REGISTRY.pop(probe, None)
