@@ -246,8 +246,14 @@ def create_bot_schedule(
 
     一次性任务 plan_type=once。到点唤醒成功后删除该行，见 mybot_wake。
     到价/盯盘不走这里：能编译成工作流时改走 ``create_bot_price_alert``。
+    同一 bot 下相同 cron / 计划 / 提示词复用并更新已有行，不盲插。
     """
     from .db import get_conn
+    from .mybot_task_dedupe import (
+        find_reusable_bot_task,
+        schedule_condition,
+        update_reusable_bot_task,
+    )
 
     cleaned_text = _text(text)
     if not _skip_price_route and cleaned_text and not _text(cron):
@@ -264,38 +270,83 @@ def create_bot_schedule(
     parsed = _resolved_schedule(
         text=text, cron=cron, plan=plan, name=name, prompt=prompt
     )
+    explicit_name = _text(name)
     with get_conn() as conn:
         _require_schedule_bot(conn, int(user_id), int(bot_id))
-    created = insert_automation(
-        int(user_id),
-        name=str(parsed["name"] or "定时任务")[:64],
-        description=str(parsed.get("description") or ""),
-        task_type="W6_SCHEDULED_REPORT",
-        schedule_type="cron",
-        schedule_value=str(parsed["schedule_value"]),
-        symbols=list(parsed.get("symbols") or []),
-        enabled=True,
-        status="active",
-        timezone=str(parsed.get("timezone") or "Asia/Shanghai"),
-        prompt=str(parsed.get("prompt") or ""),
-        plan_type=str(parsed.get("plan_type") or "repeat"),
-        completion_policy="success_only",
-        source="mybot_schedule",
-        bot_id=int(bot_id),
-    )
+        existing = find_reusable_bot_task(
+            int(user_id),
+            int(bot_id),
+            schedule_condition(parsed),
+            conn=conn,
+        )
+    reused = False
+    updated = False
+    reenabled = False
+    if existing is not None:
+        created, updated, reenabled = update_reusable_bot_task(
+            int(user_id),
+            existing,
+            name=explicit_name or None,
+            description=str(parsed.get("description") or ""),
+            prompt=str(parsed.get("prompt") or ""),
+            timezone=str(parsed.get("timezone") or "Asia/Shanghai"),
+            symbols=list(parsed.get("symbols") or []),
+            change_note="复用同条件定时任务",
+        )
+        reused = True
+    else:
+        created = insert_automation(
+            int(user_id),
+            name=str(parsed["name"] or "定时任务")[:64],
+            description=str(parsed.get("description") or ""),
+            task_type="W6_SCHEDULED_REPORT",
+            schedule_type="cron",
+            schedule_value=str(parsed["schedule_value"]),
+            symbols=list(parsed.get("symbols") or []),
+            enabled=True,
+            status="active",
+            timezone=str(parsed.get("timezone") or "Asia/Shanghai"),
+            prompt=str(parsed.get("prompt") or ""),
+            plan_type=str(parsed.get("plan_type") or "repeat"),
+            completion_policy="success_only",
+            source="mybot_schedule",
+            bot_id=int(bot_id),
+        )
     item = _schedule_item(created)
     item["kind"] = "schedule"
     item["degraded"] = bool(degrade_reason)
+    item["reused"] = reused
+    item["updated"] = bool(updated or reenabled)
     if degrade_reason:
         item["degrade_reason"] = degrade_reason
-        item["message"] = f"已降级为提示词调度：{degrade_reason}。{_created_message(item)}"
+        item["message"] = (
+            f"已降级为提示词调度：{degrade_reason}。"
+            f"{_schedule_result_message(item, reused=reused, reenabled=reenabled)}"
+        )
     else:
-        item["message"] = _created_message(item)
+        item["message"] = _schedule_result_message(
+            item, reused=reused, reenabled=reenabled
+        )
     return item
 
 
 def _created_message(item: dict[str, Any]) -> str:
+    return _schedule_result_message(item, reused=False, reenabled=False)
+
+
+def _schedule_result_message(
+    item: dict[str, Any], *, reused: bool, reenabled: bool
+) -> str:
     cron = _text(item.get("schedule_value"))
+    task_id = item.get("id")
     if item.get("plan_type") == "once":
-        return f"已创建一次性任务（{cron}）。成功执行后会删除，不会再次触发。"
-    return f"已创建重复定时（{cron}）。到点会唤醒这个 bot。"
+        created = f"已创建一次性任务（{cron}）。成功执行后会删除，不会再次触发。"
+        reused_text = f"已复用一次性任务 {task_id}（{cron}），没有新建。"
+    else:
+        created = f"已创建重复定时（{cron}）。到点会唤醒这个 bot。"
+        reused_text = f"已复用重复定时 {task_id}（{cron}），没有新建。"
+    if not reused:
+        return created
+    if reenabled:
+        return f"{reused_text}已重新启用。"
+    return reused_text

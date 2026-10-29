@@ -276,7 +276,10 @@ def create_bot_price_alert(
     channel: str | None = None,
     name: str | None = None,
 ) -> dict[str, Any]:
-    """校验通过后 ``insert_automation``。无法映射时降级定时，并写明原因。"""
+    """校验通过后写入 ``automation_task``。同条件复用/更新，不盲插。
+
+    无法映射时降级定时，并写明原因。
+    """
     decision = interpret_price_alert(
         text,
         symbol=symbol,
@@ -309,31 +312,58 @@ def create_bot_price_alert(
     definition = compile_price_alert_definition(spec)
     from .automation import insert_automation
     from .db import get_conn
-    from .mybot_schedules import _require_schedule_bot
+    from .mybot_schedules import _require_schedule_bot, _schedule_item
+    from .mybot_task_dedupe import (
+        find_reusable_bot_task,
+        price_condition_from_spec,
+        update_reusable_bot_task,
+    )
 
+    explicit_name = (name or "").strip()
     with get_conn() as conn:
         _require_schedule_bot(conn, int(user_id), int(bot_id))
-    created = insert_automation(
-        int(user_id),
-        name=spec.name,
-        description=spec.description,
-        task_type="workflow",
-        schedule_type="none",
-        schedule_value="",
-        symbols=[spec.symbol],
-        enabled=True,
-        status="active",
-        timezone="Asia/Shanghai",
-        prompt=spec.prompt,
-        notify_channel=spec.channel,
-        definition=definition,
-        source=_SOURCE,
-        plan_type="manual",
-        completion_policy="any_terminal",
-        bot_id=int(bot_id),
-    )
-    from .mybot_schedules import _schedule_item
-
+        existing = find_reusable_bot_task(
+            int(user_id),
+            int(bot_id),
+            price_condition_from_spec(spec),
+            conn=conn,
+        )
+    reused = False
+    updated = False
+    reenabled = False
+    if existing is not None:
+        created, updated, reenabled = update_reusable_bot_task(
+            int(user_id),
+            existing,
+            name=explicit_name or None,
+            description=spec.description,
+            prompt=spec.prompt,
+            notify_channel=spec.channel,
+            symbols=[spec.symbol],
+            definition=definition,
+            change_note="复用同条件到价任务",
+        )
+        reused = True
+    else:
+        created = insert_automation(
+            int(user_id),
+            name=spec.name,
+            description=spec.description,
+            task_type="workflow",
+            schedule_type="none",
+            schedule_value="",
+            symbols=[spec.symbol],
+            enabled=True,
+            status="active",
+            timezone="Asia/Shanghai",
+            prompt=spec.prompt,
+            notify_channel=spec.channel,
+            definition=definition,
+            source=_SOURCE,
+            plan_type="manual",
+            completion_policy="any_terminal",
+            bot_id=int(bot_id),
+        )
     item = _schedule_item(created)
     item.update(
         {
@@ -351,7 +381,11 @@ def create_bot_price_alert(
             "notify_channel": spec.channel,
             "action": spec.action,
             "degraded": False,
-            "message": _created_message(spec, text),
+            "reused": reused,
+            "updated": bool(updated or reenabled),
+            "message": _created_message(
+                spec, text, reused=reused, reenabled=reenabled, task_id=created["id"]
+            ),
             "watch_test_path": (
                 f"/api/mybots/{int(bot_id)}/schedules/{int(created['id'])}/watch-test"
             ),
@@ -696,12 +730,23 @@ def _spec_from_parts(
     )
 
 
-def _created_message(spec: PriceAlertSpec, text: str, *, built: bool = True) -> str:
-    lead = (
-        "已建成到价工作流，不是定时提示词"
-        if built
-        else "将建成到价工作流，不是定时提示词"
-    )
+def _created_message(
+    spec: PriceAlertSpec,
+    text: str,
+    *,
+    built: bool = True,
+    reused: bool = False,
+    reenabled: bool = False,
+    task_id: int | None = None,
+) -> str:
+    if reused:
+        lead = f"已复用到价工作流 {task_id}，没有新建"
+        if reenabled:
+            lead += "，并重新启用"
+    elif built:
+        lead = "已建成到价工作流，不是定时提示词"
+    else:
+        lead = "将建成到价工作流，不是定时提示词"
     hours = "贵金属全天检查。" if spec.off_hours else "只在交易时段检查。"
     extra = ""
     if text and any(cue in text for cue in ("写一篇", "研报", "走势分析")):

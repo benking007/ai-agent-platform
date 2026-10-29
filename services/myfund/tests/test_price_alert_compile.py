@@ -15,6 +15,12 @@ from fastapi import HTTPException
 import app.agent_tools  # noqa: F401  注册工具
 from app.agent_tool_registry import TOOL_REGISTRY
 from app.mybot_schedules import create_bot_schedule
+from app.mybot_task_dedupe import (
+    price_condition_from_spec,
+    price_condition_from_task,
+    schedule_condition,
+    schedule_condition_from_task,
+)
 from app.price_alert_compile import (
     compile_price_alert_definition,
     create_bot_price_alert,
@@ -29,9 +35,22 @@ from app.workflow.plan import compile_workflow
 GOLDEN = "盯伦敦金低于4000高于4200提醒我"
 
 
+class _DummyResult:
+    def fetchall(self):
+        return []
+
+    def fetchone(self):
+        return None
+
+
+class _DummyConn:
+    def execute(self, *_args, **_kwargs):
+        return _DummyResult()
+
+
 @contextmanager
 def _noop_conn():
-    yield object()
+    yield _DummyConn()
 
 
 def _row_from_insert(**kwargs):
@@ -457,6 +476,250 @@ class PreemptTests(unittest.TestCase):
             result = fulfill_price_alert_turn(7, 3, "盯伦敦金提醒我")
         self.assertIn("阈值", result["answer"])
         self.assertNotIn("error", result)
+
+
+class ConditionKeyTests(unittest.TestCase):
+    def test_display_graph_round_trips_not_between(self):
+        spec = interpret_price_alert(GOLDEN).spec
+        definition = compile_price_alert_definition(spec)
+        extracted = price_condition_from_task(
+            {
+                "source": "mybot_workflow",
+                "task_type": "workflow",
+                "definition": definition,
+            }
+        )
+        self.assertEqual(extracted, price_condition_from_spec(spec))
+
+    def test_linear_watch_round_trips_threshold(self):
+        spec = interpret_price_alert("茅台跌破1300提醒我").spec
+        definition = compile_price_alert_definition(spec)
+        extracted = price_condition_from_task(
+            {
+                "source": "mybot_workflow",
+                "task_type": "workflow",
+                "definition": definition,
+            }
+        )
+        self.assertEqual(extracted, price_condition_from_spec(spec))
+        other = interpret_price_alert("茅台跌破1400提醒我").spec
+        self.assertNotEqual(extracted, price_condition_from_spec(other))
+
+    def test_schedule_condition_includes_prompt(self):
+        left = schedule_condition(
+            {
+                "schedule_type": "cron",
+                "schedule_value": "0 9 * * *",
+                "plan_type": "repeat",
+                "prompt": "每天早上 9 点看自选",
+            }
+        )
+        same = schedule_condition_from_task(
+            {
+                "source": "mybot_schedule",
+                "task_type": "W6_SCHEDULED_REPORT",
+                "schedule_type": "cron",
+                "schedule_value": "0 9 * * *",
+                "plan_type": "repeat",
+                "prompt": "每天早上 9 点看自选",
+            }
+        )
+        other = schedule_condition(
+            {
+                "schedule_type": "cron",
+                "schedule_value": "0 9 * * *",
+                "plan_type": "repeat",
+                "prompt": "每天早上 9 点看持仓",
+            }
+        )
+        self.assertEqual(left, same)
+        self.assertNotEqual(left, other)
+
+
+class DedupeCreateTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from app.db import init_db
+
+        init_db()
+
+    def _user_bot(self):
+        from uuid import uuid4
+
+        from app.db import get_conn
+
+        with get_conn() as conn:
+            cur = conn.execute(
+                "INSERT INTO user (username, password_hash) VALUES (?, ?)",
+                (f"dedupe_{uuid4().hex[:10]}", "unused"),
+            )
+            user_id = int(cur.lastrowid)
+            cur = conn.execute(
+                "INSERT INTO mybot (user_id, name, persona, enabled) "
+                "VALUES (?, ?, ?, 1)",
+                (user_id, "去重", "盯价格"),
+            )
+            bot_id = int(cur.lastrowid)
+        return user_id, bot_id
+
+    def _count(self, user_id: int, bot_id: int) -> int:
+        from app.db import get_conn
+
+        with get_conn() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) AS n FROM automation_task "
+                "WHERE user_id = ? AND bot_id = ?",
+                (user_id, bot_id),
+            ).fetchone()
+        return int(row["n"])
+
+    def _set_status(self, task_id: int, status: str, enabled: int):
+        from app.db import get_conn
+
+        with get_conn() as conn:
+            conn.execute(
+                "UPDATE automation_task SET status = ?, enabled = ? WHERE id = ?",
+                (status, enabled, task_id),
+            )
+
+    def test_same_price_alert_reuses_row(self):
+        user_id, bot_id = self._user_bot()
+        first = create_bot_price_alert(user_id, bot_id, text=GOLDEN)
+        second = create_bot_price_alert(user_id, bot_id, text=GOLDEN)
+        self.assertEqual(first["id"], second["id"])
+        self.assertTrue(second["reused"])
+        self.assertFalse(second["updated"])
+        self.assertIn("没有新建", second["message"])
+        self.assertEqual(self._count(user_id, bot_id), 1)
+
+    def test_schedule_tool_reuses_existing_price_workflow(self):
+        user_id, bot_id = self._user_bot()
+        first = create_bot_price_alert(user_id, bot_id, text=GOLDEN)
+        second = create_bot_schedule(user_id, bot_id, text=GOLDEN)
+        self.assertEqual(first["id"], second["id"])
+        self.assertEqual(second["kind"], "workflow")
+        self.assertTrue(second["reused"])
+        self.assertEqual(self._count(user_id, bot_id), 1)
+
+    def test_different_threshold_inserts_new_row(self):
+        user_id, bot_id = self._user_bot()
+        first = create_bot_price_alert(user_id, bot_id, text="茅台跌破1300提醒我")
+        second = create_bot_price_alert(user_id, bot_id, text="茅台跌破1400提醒我")
+        self.assertNotEqual(first["id"], second["id"])
+        self.assertFalse(second.get("reused"))
+        self.assertEqual(self._count(user_id, bot_id), 2)
+
+    def test_paused_same_condition_is_reenabled(self):
+        user_id, bot_id = self._user_bot()
+        first = create_bot_price_alert(user_id, bot_id, text=GOLDEN)
+        self._set_status(first["id"], "paused", 0)
+        second = create_bot_price_alert(user_id, bot_id, text=GOLDEN)
+        self.assertEqual(first["id"], second["id"])
+        self.assertTrue(second["reused"])
+        self.assertTrue(second["updated"])
+        self.assertTrue(second["enabled"])
+        self.assertEqual(second["status"], "active")
+        self.assertIn("重新启用", second["message"])
+
+    def test_completed_or_building_same_condition_inserts_new_row(self):
+        user_id, bot_id = self._user_bot()
+        first = create_bot_price_alert(user_id, bot_id, text=GOLDEN)
+        self._set_status(first["id"], "completed", 0)
+        second = create_bot_price_alert(user_id, bot_id, text=GOLDEN)
+        self.assertNotEqual(first["id"], second["id"])
+        self.assertFalse(second.get("reused"))
+        self._set_status(second["id"], "building", 0)
+        third = create_bot_price_alert(user_id, bot_id, text=GOLDEN)
+        self.assertNotEqual(second["id"], third["id"])
+        self.assertFalse(third.get("reused"))
+        self.assertEqual(self._count(user_id, bot_id), 3)
+
+    def test_cadence_and_action_update_same_price_row(self):
+        user_id, bot_id = self._user_bot()
+        first = create_bot_price_alert(user_id, bot_id, text="盯伦敦金低于4000提醒我")
+        second = create_bot_price_alert(
+            user_id,
+            bot_id,
+            text="盯伦敦金低于4000，每60秒检查，写两句原因提醒我",
+        )
+        self.assertEqual(first["id"], second["id"])
+        self.assertTrue(second["reused"])
+        self.assertTrue(second["updated"])
+        self.assertEqual(second["action"], "trigger_run")
+        from app.db import get_conn
+
+        with get_conn() as conn:
+            row = conn.execute(
+                "SELECT definition FROM automation_task WHERE id = ?",
+                (first["id"],),
+            ).fetchone()
+        definition = row["definition"]
+        if isinstance(definition, str):
+            definition = json.loads(definition)
+        triggers = [
+            node["data"]
+            for node in definition["params"]["workflow"]["nodes"]
+            if node["type"] == "trigger"
+        ]
+        self.assertEqual(triggers[0]["intervalSec"], 60)
+        self.assertEqual(triggers[0]["action"], "trigger_run")
+
+    def test_same_schedule_reuses_row(self):
+        user_id, bot_id = self._user_bot()
+        first = create_bot_schedule(user_id, bot_id, text="每天早上9点看自选")
+        second = create_bot_schedule(user_id, bot_id, text="每天早上9点看自选")
+        self.assertEqual(first["id"], second["id"])
+        self.assertTrue(second["reused"])
+        self.assertIn("没有新建", second["message"])
+        self.assertEqual(self._count(user_id, bot_id), 1)
+
+    def test_same_cron_different_prompt_inserts_new_row(self):
+        user_id, bot_id = self._user_bot()
+        first = create_bot_schedule(user_id, bot_id, text="每天早上9点看自选")
+        second = create_bot_schedule(user_id, bot_id, text="每天早上9点看持仓")
+        self.assertNotEqual(first["id"], second["id"])
+        self.assertEqual(first["schedule_value"], second["schedule_value"])
+        self.assertEqual(self._count(user_id, bot_id), 2)
+
+    def test_degrade_twice_reuses_schedule(self):
+        user_id, bot_id = self._user_bot()
+        first = create_bot_price_alert(user_id, bot_id, text="每30分钟写一篇伦敦金分析")
+        second = create_bot_price_alert(user_id, bot_id, text="每30分钟写一篇伦敦金分析")
+        self.assertTrue(first["degraded"])
+        self.assertEqual(first["kind"], "schedule")
+        self.assertEqual(first["id"], second["id"])
+        self.assertTrue(second["reused"])
+        self.assertTrue(second["degraded"])
+        self.assertIn("已降级为提示词调度", second["message"])
+        self.assertIn("没有新建", second["message"])
+        self.assertEqual(self._count(user_id, bot_id), 1)
+
+    def test_degrade_reuses_matching_schedule_and_skips_price_row(self):
+        user_id, bot_id = self._user_bot()
+        schedule = create_bot_schedule(
+            user_id,
+            bot_id,
+            text="每30分钟写一篇伦敦金分析",
+        )
+        price = create_bot_price_alert(user_id, bot_id, text=GOLDEN)
+        again = create_bot_price_alert(user_id, bot_id, text="每30分钟写一篇伦敦金分析")
+        self.assertTrue(schedule.get("degraded") or again["degraded"])
+        self.assertEqual(schedule["id"], again["id"])
+        self.assertNotEqual(price["id"], again["id"])
+        self.assertTrue(again["reused"])
+        self.assertTrue(again["degraded"])
+        self.assertEqual(self._count(user_id, bot_id), 2)
+
+    def test_paused_degrade_is_reenabled(self):
+        user_id, bot_id = self._user_bot()
+        first = create_bot_price_alert(user_id, bot_id, text="每30分钟写一篇伦敦金分析")
+        self._set_status(first["id"], "paused", 0)
+        second = create_bot_price_alert(user_id, bot_id, text="每30分钟写一篇伦敦金分析")
+        self.assertEqual(first["id"], second["id"])
+        self.assertTrue(second["reused"])
+        self.assertTrue(second["updated"])
+        self.assertTrue(second["enabled"])
+        self.assertIn("重新启用", second["message"])
 
 
 class MigrationTests(unittest.TestCase):

@@ -4465,6 +4465,10 @@ def _schedule_tool_payload(item: dict) -> dict:
     if item.get("degraded"):
         payload["degraded"] = True
         payload["degrade_reason"] = item.get("degrade_reason")
+    if item.get("reused"):
+        payload["reused"] = True
+    if item.get("updated"):
+        payload["updated"] = True
     for key in (
         "symbol",
         "field",
@@ -4488,6 +4492,7 @@ _reg(
     "plan=once 是一次性，成功执行后删除，不会再触发；plan=repeat 按 cron 重复。"
     "不要用于盯盘、到价、跌破、涨过、高于或低于某个价格；那些调用 create_bot_price_alert。"
     "如果原话其实是到价提醒，本工具会改走工作流；编不出来才会降级，并在 message 里写明原因。"
+    "同一 bot 下相同 cron、计划和提示词会复用并更新已有任务，不会重复插入。"
     "不要传 bot_id，归属由当前会话决定。到点唤醒默认由这个 bot 本地回答，不会自动进专家。",
     _schema(
         {
@@ -4590,6 +4595,7 @@ _reg(
     "用户说盯盘、跌破、涨过、高于或低于某价格时调用本工具，不要调用 create_bot_schedule，"
     "也不要只回研报卡或提示词提案。"
     "缺标的或缺阈值时不会创建任务，返回需要补充的问题。"
+    "同一 bot 下相同标的、字段、比较、阈值和渠道会复用并更新已有到价任务，不会重复插入。"
     "多个标的，或明确要求每 N 分钟写一篇分析，会降级为定时提示词，并在 message 里写明原因。"
     "未配置的飞书/钉钉等渠道会拒绝创建，不会静默变成没有通知的任务。"
     "不要传 bot_id。不要把深度走势分析编成盯盘。",
