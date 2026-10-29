@@ -300,10 +300,11 @@ button { -webkit-tap-highlight-color: transparent; }
   position: fixed;
   transform: translateY(-50%);
   z-index: 30;
-  width: min(280px, calc(100vw - 96px));
+  width: min(300px, calc(100vw - 96px));
   display: flex;
-  align-items: flex-start;
-  gap: 10px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
   padding: 12px 14px;
   background: #fff;
   border-radius: 16px;
@@ -311,22 +312,31 @@ button { -webkit-tap-highlight-color: transparent; }
   pointer-events: none;
 }
 
-.bot-intro-copy {
+.bot-intro-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   min-width: 0;
 }
 
-.bot-intro-copy strong {
-  display: block;
-  font-size: 14px;
-  font-weight: 700;
+.bot-intro-title strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 15px;
+  font-weight: 650;
   line-height: 1.3;
 }
 
-.bot-intro-copy p {
-  margin: 4px 0 0;
+.bot-intro-copy {
+  margin: 0;
   color: var(--muted);
   font-size: 13px;
   line-height: 1.45;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
 }
 
 .rail-foot {

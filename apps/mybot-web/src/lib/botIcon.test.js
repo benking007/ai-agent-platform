@@ -6,6 +6,7 @@ import {
   ICON_COLORS,
   ICON_SHAPES,
   botBlurb,
+  focusedBotReply,
   canonicalShape,
   compactIcon,
   fallbackIcon,
@@ -191,10 +192,40 @@ test('inkOnColor keeps user-bubble text readable on light and dark faces', () =>
   assert.equal(inkOnColor('not-a-color'), '#FFFFFF');
 });
 
-test('botBlurb prefers persona and has a name fallback', () => {
+test('botBlurb prefers the latest reply, then persona, then a fixed fallback', () => {
   assert.equal(
-    botBlurb({ name: '答疑客服', persona: '你好！有白猪业务问题、或要把知识库发过来，直接说就行。' }),
-    '你好！有白猪业务问题、或要把知识库发过来，直接说就行。',
+    botBlurb({
+      name: '111',
+      persona: '专门做技术分析',
+      latest_reply: '可以是具体产品、业务线，或你想让我答疑的范围。',
+    }),
+    '可以是具体产品、业务线，或你想让我答疑的范围。',
   );
-  assert.equal(botBlurb({ name: '工程师' }), '和工程师聊一聊');
+  assert.equal(
+    botBlurb({ name: '技术派', persona: '专门做技术分析', latest_reply: '  ' }),
+    '专门做技术分析',
+  );
+  assert.equal(botBlurb({ name: '工程师', greeting: '写代码' }), '写代码');
+  assert.equal(botBlurb({ name: '工程师' }), '和bot聊一聊吧');
+});
+
+test('focusedBotReply uses the open bot answer and skips a newer blank', () => {
+  assert.equal(focusedBotReply({
+    runs: [
+      { answer: '上一句' },
+      { answer: '可以是具体产品、业务线，或你想让我答疑的范围。' },
+      { answer: '   ' },
+    ],
+  }), '可以是具体产品、业务线，或你想让我答疑的范围。');
+  assert.equal(focusedBotReply({
+    runs: [{ answer: '旧的' }],
+    liveAnswer: '刚写完',
+    liveDone: true,
+  }), '刚写完');
+  assert.equal(focusedBotReply({
+    runs: [{ answer: '旧的' }],
+    liveAnswer: '还在流',
+    liveDone: false,
+  }), '旧的');
+  assert.equal(focusedBotReply({ runs: [] }), '');
 });
