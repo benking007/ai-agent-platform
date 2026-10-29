@@ -2,10 +2,12 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
+  applyComposerEnter,
   composerCanSend,
   composerOutgoingText,
   composerPlaceholder,
   composerSendText,
+  isComposerImeComposing,
 } from './composer.js';
 
 const QUESTION = '这五条里，合同负债和中期分红方案哪个更可能先掉链子？';
@@ -122,4 +124,71 @@ test('attachments can send and stay out of the raw message path', () => {
     '',
   );
   assert.equal(composerOutgoingText({ draft: '只有字' }), '只有字');
+});
+
+function enterEvent(extra = {}) {
+  const prevented = [];
+  const event = {
+    key: 'Enter',
+    keyCode: 13,
+    which: 13,
+    shiftKey: false,
+    isComposing: false,
+    preventDefault() { prevented.push(true); },
+    ...extra,
+  };
+  return { event, prevented };
+}
+
+test('ime composing enter does not send or preventDefault', () => {
+  assert.equal(isComposerImeComposing({ isComposing: true, key: 'Enter' }), true);
+  assert.equal(isComposerImeComposing({ nativeEvent: { isComposing: true } }), true);
+  assert.equal(isComposerImeComposing({ key: 'Enter', keyCode: 229 }), true);
+  assert.equal(isComposerImeComposing({ key: 'Enter', nativeEvent: { keyCode: 229 } }), true);
+  assert.equal(isComposerImeComposing({ key: 'Enter', which: 229 }), true);
+  assert.equal(isComposerImeComposing({ key: 'Enter', nativeEvent: { which: 229 } }), true);
+  assert.equal(isComposerImeComposing({ key: 'Enter', keyCode: 13, isComposing: false }), false);
+  assert.equal(isComposerImeComposing(null), false);
+
+  let sent = 0;
+  const composing = enterEvent({ isComposing: true, keyCode: 229, which: 229 });
+  assert.equal(applyComposerEnter(composing.event, () => { sent += 1; }), false);
+  assert.equal(sent, 0);
+  assert.equal(composing.prevented.length, 0);
+
+  const nativeOnly = enterEvent({
+    isComposing: false,
+    keyCode: 13,
+    nativeEvent: { isComposing: true, keyCode: 229 },
+  });
+  assert.equal(applyComposerEnter(nativeOnly.event, () => { sent += 1; }), false);
+  assert.equal(sent, 0);
+  assert.equal(nativeOnly.prevented.length, 0);
+
+  const keyCodeOnly = enterEvent({ isComposing: false, keyCode: 229, which: 13 });
+  assert.equal(applyComposerEnter(keyCodeOnly.event, () => { sent += 1; }), false);
+  assert.equal(sent, 0);
+  assert.equal(keyCodeOnly.prevented.length, 0);
+});
+
+test('plain enter still sends after composition; shift+enter stays a newline', () => {
+  let sent = 0;
+  const composing = enterEvent({ isComposing: true, keyCode: 229 });
+  applyComposerEnter(composing.event, () => { sent += 1; });
+
+  const plain = enterEvent();
+  assert.equal(applyComposerEnter(plain.event, () => { sent += 1; }), true);
+  assert.equal(sent, 1);
+  assert.equal(plain.prevented.length, 1);
+
+  const shifted = enterEvent({ shiftKey: true });
+  assert.equal(applyComposerEnter(shifted.event, () => { sent += 1; }), false);
+  assert.equal(sent, 1);
+  assert.equal(shifted.prevented.length, 0);
+
+  // 仍是 Enter 发送，不改成必须 Ctrl/Cmd+Enter。
+  const withCtrl = enterEvent({ ctrlKey: true, metaKey: true });
+  assert.equal(applyComposerEnter(withCtrl.event, () => { sent += 1; }), true);
+  assert.equal(sent, 2);
+  assert.equal(withCtrl.prevented.length, 1);
 });

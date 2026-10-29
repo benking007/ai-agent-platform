@@ -46,7 +46,13 @@ import PeerThread from '../components/PeerThread.jsx';
 import ShareDialog from '../components/ShareDialog.jsx';
 import { focusedBotReply, inkOnColor, resolveIcon } from '../lib/botIcon.js';
 import { openBlobPreviewUrl } from '../lib/attachmentPreview.js';
-import { composerCanSend, composerOutgoingText, composerPlaceholder, composerSendText } from '../lib/composer.js';
+import {
+  applyComposerEnter,
+  composerCanSend,
+  composerOutgoingText,
+  composerPlaceholder,
+  composerSendText,
+} from '../lib/composer.js';
 import { insertMention, mentionSession } from '../lib/mentions.js';
 import MentionPicker from '../components/MentionPicker.jsx';
 import { isImageFile, MAX_MESSAGE_ATTACHMENTS } from '../lib/messageAttachments.js';
@@ -1624,10 +1630,7 @@ export default function Chat() {
         return;
       }
     }
-    if (event.key === 'Enter' && !event.shiftKey) {
-      event.preventDefault();
-      submitComposer();
-    }
+    applyComposerEnter(event, submitComposer);
   }
 
   useEffect(() => {
