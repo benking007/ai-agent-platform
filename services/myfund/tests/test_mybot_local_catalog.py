@@ -35,6 +35,8 @@ _BOT_WRITES = (
 )
 _MEMO_READS = ("memo_search",)
 _MEMO_WRITES = ("memo_save", "memo_update", "memo_delete")
+_LIBRARY_READS = ("library_list", "library_search", "library_preview")
+_LIBRARY_WRITES = ("library_save",)
 
 
 def _compose_allowlist(*, allow_task_writes: bool) -> list[str]:
@@ -57,8 +59,16 @@ def _compose_allowlist(*, allow_task_writes: bool) -> list[str]:
         if name not in seen:
             names.append(name)
             seen.add(name)
+    for name in _LIBRARY_READS:
+        if name not in seen:
+            names.append(name)
+            seen.add(name)
     if allow_task_writes:
         for name in _MEMO_WRITES:
+            if name not in seen:
+                names.append(name)
+                seen.add(name)
+        for name in _LIBRARY_WRITES:
             if name not in seen:
                 names.append(name)
                 seen.add(name)
@@ -84,9 +94,17 @@ class BotCatalogAllowlistTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("dispatch_to_expert", _DEFAULT_MYBOT_LOCAL_SYSTEM)
         self.assertIn("memo_save", _DEFAULT_MYBOT_LOCAL_SYSTEM)
         self.assertIn("memo_search", _DEFAULT_MYBOT_LOCAL_SYSTEM)
+        self.assertIn("library_list", _DEFAULT_MYBOT_LOCAL_SYSTEM)
+        self.assertIn("library_search", _DEFAULT_MYBOT_LOCAL_SYSTEM)
+        self.assertIn("library_preview", _DEFAULT_MYBOT_LOCAL_SYSTEM)
+        self.assertIn("library_save", _DEFAULT_MYBOT_LOCAL_SYSTEM)
+        self.assertIn("管理页资料（library_item）", _DEFAULT_MYBOT_LOCAL_SYSTEM)
+        self.assertNotIn("钉钉", _DEFAULT_MYBOT_LOCAL_SYSTEM)
         self.assertEqual(mybot_local._BOT_CHAT_WRITE_TOOLS, _BOT_WRITES)
         self.assertEqual(mybot_local._MEMO_READ_TOOLS, _MEMO_READS)
         self.assertEqual(mybot_local._MEMO_WRITE_TOOLS, _MEMO_WRITES)
+        self.assertEqual(mybot_local._LIBRARY_READ_TOOLS, _LIBRARY_READS)
+        self.assertEqual(mybot_local._LIBRARY_WRITE_TOOLS, _LIBRARY_WRITES)
 
     def test_precious_metals_is_read_and_in_invest_not_automation(self):
         spec = TOOL_REGISTRY["quote_precious_metals"]
@@ -101,7 +119,7 @@ class BotCatalogAllowlistTests(unittest.IsolatedAsyncioTestCase):
         for name in _BOT_WRITES:
             self.assertNotIn(name, default_tool_allowlist("invest"), name)
             self.assertEqual(TOOL_REGISTRY[name].access, "write", name)
-        for name in _MEMO_READS + _MEMO_WRITES:
+        for name in _MEMO_READS + _MEMO_WRITES + _LIBRARY_READS + _LIBRARY_WRITES:
             self.assertNotIn(name, default_tool_allowlist("invest"), name)
             self.assertEqual(TOOL_REGISTRY[name].access, "write", name)
             self.assertNotIn(name, grouped, name)
@@ -124,7 +142,7 @@ class BotCatalogAllowlistTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(light.await_args.kwargs["context"]["user_turn"])
         invest = default_tool_allowlist("invest")
         self.assertEqual(allow[: len(invest)], invest)
-        for name in _BOT_WRITES + _MEMO_READS + _MEMO_WRITES:
+        for name in _BOT_WRITES + _MEMO_READS + _MEMO_WRITES + _LIBRARY_READS + _LIBRARY_WRITES:
             self.assertIn(name, allow, name)
         for name in (
             "quote_precious_metals",
@@ -142,6 +160,8 @@ class BotCatalogAllowlistTests(unittest.IsolatedAsyncioTestCase):
         extra = light.await_args.kwargs["system_extra"]
         self.assertIn("quote_precious_metals", extra)
         self.assertIn("fin_data_query", extra)
+        self.assertIn("library_save", extra)
+        self.assertIn("library_item", extra)
         self.assertNotIn("dispatch_to_expert", extra)
 
     async def test_dynamic_read_tool_joins_user_turn_allowlist(self):
@@ -214,6 +234,10 @@ class BotCatalogAllowlistTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("dispatch_to_expert", allow)
                 self.assertIn("memo_search", allow)
                 for name in _MEMO_WRITES:
+                    self.assertNotIn(name, allow, name)
+                for name in _LIBRARY_READS:
+                    self.assertIn(name, allow, name)
+                for name in _LIBRARY_WRITES:
                     self.assertNotIn(name, allow, name)
                 self.assertIn("quote_precious_metals", allow)
                 self.assertIn("fin_data_query", allow)
@@ -304,6 +328,10 @@ class BotCatalogAllowlistTests(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn(name, offered, name)
             self.assertIn("memo_search", offered)
             for name in _MEMO_WRITES:
+                self.assertNotIn(name, offered, name)
+            for name in _LIBRARY_READS:
+                self.assertIn(name, offered, name)
+            for name in _LIBRARY_WRITES:
                 self.assertNotIn(name, offered, name)
         finally:
             TOOL_REGISTRY.pop(probe, None)

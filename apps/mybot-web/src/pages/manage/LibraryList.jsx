@@ -219,7 +219,7 @@ export default function LibraryList() {
           {!loading && !error && items.length === 0 ? (
             <div className="manage-placeholder">
               <p>还没有资料</p>
-              <p className="manage-muted">在对话里上传文件，或发送链接，会出现在这里。</p>
+              <p className="manage-muted">在对话里上传文件、发送链接，或让 bot 把写好的文档存进资料库，会出现在这里。</p>
             </div>
           ) : null}
           {groups.map((group) => (
