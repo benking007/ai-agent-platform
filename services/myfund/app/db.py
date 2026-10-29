@@ -951,6 +951,15 @@ def init_db() -> None:
                     exc_info=True,
                 )
             try:
+                from .mybot_session import ensure_mybot_session_schema
+
+                ensure_mybot_session_schema(conn)
+            except Exception:
+                logger.warning(
+                    "mybot session schema unavailable; transcript inject falls back",
+                    exc_info=True,
+                )
+            try:
                 ensure_mybot_p2_schema(conn)
             except Exception:
                 logger.warning(
@@ -1101,6 +1110,15 @@ def init_db() -> None:
         except Exception:
             logger.warning(
                 "mybot history schema unavailable; HistoryPack stays H0",
+                exc_info=True,
+            )
+        try:
+            from .mybot_session import ensure_mybot_session_schema
+
+            ensure_mybot_session_schema(conn)
+        except Exception:
+            logger.warning(
+                "mybot session schema unavailable; transcript inject falls back",
                 exc_info=True,
             )
         try:

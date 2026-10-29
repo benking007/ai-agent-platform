@@ -1242,6 +1242,33 @@ CREATE TABLE IF NOT EXISTS mybot_history_summary (
 CREATE INDEX IF NOT EXISTS idx_mybot_history_summary_bot
     ON mybot_history_summary(bot_id, covered_run_id);
 
+-- 主会话 transcript：user×bot 一条。给模型续聊，不替代 mybot_run 时间线。
+CREATE TABLE IF NOT EXISTS mybot_session (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    bot_id INTEGER NOT NULL,
+    compact_summary TEXT NOT NULL DEFAULT '',
+    first_kept_entry_id INTEGER NOT NULL DEFAULT 0,
+    compact_pending INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (user_id, bot_id)
+);
+CREATE INDEX IF NOT EXISTS idx_mybot_session_bot
+    ON mybot_session(bot_id, id);
+
+CREATE TABLE IF NOT EXISTS mybot_session_entry (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id INTEGER NOT NULL,
+    run_id INTEGER,
+    role TEXT NOT NULL,
+    content TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (run_id, role)
+);
+CREATE INDEX IF NOT EXISTS idx_mybot_session_entry_tail
+    ON mybot_session_entry(session_id, id);
+
 -- H2 HistoryPack：user×bot 一行结构化焦点（代码 + 可选简称），不含价格。
 CREATE TABLE IF NOT EXISTS mybot_history_focus (
     user_id INTEGER NOT NULL,

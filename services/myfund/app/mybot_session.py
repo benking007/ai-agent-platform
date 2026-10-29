@@ -1,0 +1,739 @@
+# -*- coding: utf-8 -*-
+"""user×bot 主会话：元数据 + transcript，只给模型续聊。
+
+页面时间线仍是 ``mybot_run``。这里是派生轨：成功的用户回合追加
+user/assistant 两条；注入读 ``compact_summary`` 加 ``first_kept_entry_id``
+之后的尾部。没有 transcript 时调用方退回 HistoryPack。
+
+压缩在后台跑，不挡本轮回复，也不写任何界面进度。软触发看历史轨估算
+token（约 2 字符 1 token），进入 80K 即入队，不等 120K，更不等 1M。
+压完后历史轨目标约 32K–64K。系统 + 工具 + 历史超过约 200K 时，只在注入侧
+截断。定时 / 到价 / peer 不进这条主 transcript。便签另表，不在这里写。
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+from dataclasses import dataclass, replace
+from typing import Sequence
+
+from . import config
+from .db import _is_mysql_conn, get_conn, table_columns
+
+logger = logging.getLogger(__name__)
+
+# 软触发带 80–120K 的下沿。入队用这个值，不把上沿或 1M 当门槛。
+SOFT_TRIGGER_TOKENS = 80_000
+SOFT_TRIGGER_BAND_HIGH = 120_000
+# 压完后的历史轨（摘要 + 尾部）目标。
+COMPACT_TARGET_LOW = 32_000
+COMPACT_TARGET_HIGH = 64_000
+SUMMARY_RESERVE_TOKENS = 4_000
+# 总 prompt 硬上限带 200–256K 的下沿。在这里截断，余量留给指代说明。
+HARD_PROMPT_TOKENS = 200_000
+HARD_PROMPT_BAND_HIGH = 256_000
+_CHARS_PER_TOKEN = 2
+_ENTRY_ROLE_TOKENS = 4
+_PER_TOOL_RESERVE = 256
+_ENTRY_CHAR_CAP = 100_000
+
+# 这些 origin 不是用户聊天。空串和 message 会写入。
+_SKIP_ORIGINS = frozenset(
+    {
+        "schedule",
+        "wake",
+        "cron",
+        "price_alert",
+        "peer",
+        "peer_reply",
+        "workflow_notify",
+    }
+)
+
+_SQLITE_SESSION_DDL = """
+CREATE TABLE IF NOT EXISTS mybot_session (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    bot_id INTEGER NOT NULL,
+    compact_summary TEXT NOT NULL DEFAULT '',
+    first_kept_entry_id INTEGER NOT NULL DEFAULT 0,
+    compact_pending INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (user_id, bot_id)
+);
+CREATE INDEX IF NOT EXISTS idx_mybot_session_bot
+    ON mybot_session(bot_id, id);
+"""
+
+_SQLITE_ENTRY_DDL = """
+CREATE TABLE IF NOT EXISTS mybot_session_entry (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id INTEGER NOT NULL,
+    run_id INTEGER,
+    role TEXT NOT NULL,
+    content TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (run_id, role)
+);
+CREATE INDEX IF NOT EXISTS idx_mybot_session_entry_tail
+    ON mybot_session_entry(session_id, id);
+"""
+
+_MYSQL_SESSION_DDL = (
+    "CREATE TABLE IF NOT EXISTS mybot_session ("
+    "id BIGINT NOT NULL AUTO_INCREMENT, "
+    "user_id BIGINT NOT NULL, "
+    "bot_id BIGINT NOT NULL, "
+    "compact_summary MEDIUMTEXT NOT NULL, "
+    "first_kept_entry_id BIGINT NOT NULL DEFAULT 0, "
+    "compact_pending TINYINT NOT NULL DEFAULT 0, "
+    "created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, "
+    "updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP "
+    "ON UPDATE CURRENT_TIMESTAMP, "
+    "PRIMARY KEY (id), "
+    "UNIQUE KEY uq_mybot_session_owner (user_id, bot_id), "
+    "KEY idx_mybot_session_bot (bot_id, id)"
+    ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
+)
+
+_MYSQL_ENTRY_DDL = (
+    "CREATE TABLE IF NOT EXISTS mybot_session_entry ("
+    "id BIGINT NOT NULL AUTO_INCREMENT, "
+    "session_id BIGINT NOT NULL, "
+    "run_id BIGINT NULL, "
+    "role VARCHAR(16) NOT NULL, "
+    "content MEDIUMTEXT NOT NULL, "
+    "created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, "
+    "PRIMARY KEY (id), "
+    "UNIQUE KEY uq_mybot_session_entry_run_role (run_id, role), "
+    "KEY idx_mybot_session_entry_tail (session_id, id)"
+    ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
+)
+
+
+@dataclass(frozen=True)
+class SessionMeta:
+    """user×bot 一条主会话。``first_kept_entry_id`` 之后的条目才是尾部。"""
+
+    session_id: int
+    user_id: int
+    bot_id: int
+    compact_summary: str = ""
+    first_kept_entry_id: int = 0
+    compact_pending: bool = False
+    updated_at: str = ""
+
+
+@dataclass(frozen=True)
+class TranscriptEntry:
+    id: int
+    session_id: int
+    run_id: int
+    role: str
+    content: str
+
+
+@dataclass(frozen=True)
+class SessionInject:
+    """注入形状：摘要 + first_kept 之后的尾部。``truncated`` 只给测试和日志。"""
+
+    session_id: int
+    compact_summary: str
+    first_kept_entry_id: int
+    entries: tuple[TranscriptEntry, ...]
+    history_tokens: int
+    truncated: bool = False
+
+    @property
+    def source(self) -> str:
+        return "transcript"
+
+
+def session_transcript_enabled() -> bool:
+    """主会话 transcript。默认开。关掉后注入退回 HistoryPack，也不再追加。"""
+    return config._env_bool("MYBOT_SESSION_TRANSCRIPT", True)
+
+
+def estimate_tokens(text: str) -> int:
+    """字符粗算。约 2 字符 1 token，只用于触发压缩和注入截断，不用于计费。"""
+    size = len(text or "")
+    if size <= 0:
+        return 0
+    return (size + _CHARS_PER_TOKEN - 1) // _CHARS_PER_TOKEN
+
+
+def entry_tokens(content: str) -> int:
+    return estimate_tokens(content) + _ENTRY_ROLE_TOKENS
+
+
+def history_rail_tokens(summary: str, entries: Sequence[TranscriptEntry]) -> int:
+    total = estimate_tokens(summary)
+    for entry in entries:
+        total += entry_tokens(entry.content)
+    return total
+
+
+def prompt_overhead_tokens(system_text: str, tool_names: Sequence[str] | None = None) -> int:
+    """系统正文 + 每个工具名的余量。工具 schema 不在这里展开。"""
+    names = [str(name) for name in (tool_names or ()) if str(name).strip()]
+    return estimate_tokens(system_text) + _PER_TOOL_RESERVE * len(names)
+
+
+def transcript_origin_allowed(origin: str | None) -> bool:
+    """用户聊天可以进主 transcript。定时、到价、peer 不行。"""
+    key = str(origin or "").strip().lower().replace("-", "_")
+    if key in {"", "message", "chat"}:
+        return True
+    return key not in _SKIP_ORIGINS
+
+
+def ensure_mybot_session_schema(conn=None) -> None:
+    """幂等创建会话表。缺表不得挡应答。"""
+
+    def apply(owned) -> None:
+        if _is_mysql_conn(owned):
+            if not table_columns(owned, "mybot_session"):
+                owned.execute(_MYSQL_SESSION_DDL)
+            if not table_columns(owned, "mybot_session_entry"):
+                owned.execute(_MYSQL_ENTRY_DDL)
+            return
+        if not table_columns(owned, "mybot_session"):
+            owned.executescript(_SQLITE_SESSION_DDL)
+        if not table_columns(owned, "mybot_session_entry"):
+            owned.executescript(_SQLITE_ENTRY_DDL)
+
+    if conn is not None:
+        apply(conn)
+        return
+    try:
+        with get_conn() as owned:
+            apply(owned)
+    except Exception:  # noqa: BLE001
+        logger.warning("mybot session schema ensure failed", exc_info=True)
+
+
+def open_primary_session(*, user_id: int, bot_id: int) -> SessionMeta:
+    """打开 user×bot 主会话。没有就建一条，再次打开仍是同一条。"""
+    ensure_mybot_session_schema()
+    with get_conn() as conn:
+        row = _select_session(conn, int(user_id), int(bot_id))
+        if row is None:
+            conn.execute(
+                "INSERT OR IGNORE INTO mybot_session "
+                "(user_id, bot_id, compact_summary, first_kept_entry_id, compact_pending) "
+                "VALUES (?, ?, '', 0, 0)",
+                (int(user_id), int(bot_id)),
+            )
+            row = _select_session(conn, int(user_id), int(bot_id))
+    if row is None:
+        raise RuntimeError("mybot session open failed")
+    return _meta_from_row(row)
+
+
+def list_transcript_entries(
+    *, user_id: int, bot_id: int
+) -> tuple[TranscriptEntry, ...]:
+    """全部条目，含已被压缩游标盖住的前缀。没有会话则空。"""
+    session = _load_session(int(user_id), int(bot_id))
+    if session is None:
+        return ()
+    return tuple(_load_entries(session.session_id, after_id=0))
+
+
+def record_succeeded_user_turn(
+    *,
+    user_id: int,
+    bot_id: int,
+    run_id: int,
+    user_text: str,
+    answer: str,
+    origin: str = "message",
+) -> bool:
+    """成功的用户回合追加两条。跳过的 origin 不建会话。失败只记日志。"""
+    if not session_transcript_enabled():
+        return False
+    if not transcript_origin_allowed(origin):
+        return False
+    user = _clean_user(user_text)
+    assistant = _clean_assistant(answer)
+    if not user and not assistant:
+        return False
+    try:
+        session = open_primary_session(user_id=int(user_id), bot_id=int(bot_id))
+        inserted = _append_pair(
+            session_id=session.session_id,
+            run_id=int(run_id),
+            user_text=user,
+            answer=assistant,
+        )
+    except Exception:  # noqa: BLE001
+        logger.exception(
+            "session transcript append failed bot_id=%s run_id=%s",
+            bot_id,
+            run_id,
+        )
+        return False
+    if inserted:
+        try:
+            maybe_enqueue_compact(user_id=int(user_id), bot_id=int(bot_id))
+        except Exception:  # noqa: BLE001
+            logger.exception(
+                "session compact enqueue failed bot_id=%s run_id=%s",
+                bot_id,
+                run_id,
+            )
+    return inserted
+
+
+def maybe_enqueue_compact(*, user_id: int, bot_id: int) -> bool:
+    """历史轨到达软触发下沿就入队。本函数不等待压缩完成。"""
+    if not session_transcript_enabled():
+        return False
+    session = _load_session(int(user_id), int(bot_id))
+    if session is None or session.compact_pending:
+        return False
+    entries = _load_entries(session.session_id, after_id=session.first_kept_entry_id)
+    if history_rail_tokens(session.compact_summary, entries) < SOFT_TRIGGER_TOKENS:
+        return False
+    if not _set_compact_pending(session.session_id, True):
+        return False
+
+    async def _run() -> None:
+        advanced = False
+        try:
+            advanced = await asyncio.to_thread(
+                apply_session_compact,
+                user_id=int(user_id),
+                bot_id=int(bot_id),
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001
+            logger.exception(
+                "session compact failed bot_id=%s session_id=%s",
+                bot_id,
+                session.session_id,
+            )
+        finally:
+            _set_compact_pending(session.session_id, False)
+        if advanced:
+            try:
+                maybe_enqueue_compact(user_id=int(user_id), bot_id=int(bot_id))
+            except Exception:  # noqa: BLE001
+                logger.exception(
+                    "session compact requeue failed bot_id=%s", bot_id
+                )
+
+    try:
+        from .background_tasks import spawn_background_task
+
+        spawn_background_task(
+            _run(),
+            name=f"mybot-session-compact-{int(session.session_id)}",
+        )
+    except Exception:  # noqa: BLE001
+        logger.info(
+            "session compact not scheduled bot_id=%s session_id=%s",
+            bot_id,
+            session.session_id,
+            exc_info=True,
+        )
+        _set_compact_pending(session.session_id, False)
+        return False
+    return True
+
+
+def apply_session_compact(*, user_id: int, bot_id: int) -> bool:
+    """把尾部之前的条目折进摘要，并前移 first_kept。没有可折的内容则不动。"""
+    if not session_transcript_enabled():
+        return False
+    session = _load_session(int(user_id), int(bot_id))
+    if session is None:
+        return False
+    entries = _load_entries(session.session_id, after_id=session.first_kept_entry_id)
+    if history_rail_tokens(session.compact_summary, entries) < SOFT_TRIGGER_TOKENS:
+        return False
+    planned = plan_compact(session.compact_summary, entries)
+    if planned is None:
+        return False
+    new_summary, new_first = planned
+    if new_first <= session.first_kept_entry_id:
+        return False
+    try:
+        with get_conn() as conn:
+            cur = conn.execute(
+                "UPDATE mybot_session SET compact_summary = ?, "
+                "first_kept_entry_id = ?, updated_at = CURRENT_TIMESTAMP "
+                "WHERE id = ? AND first_kept_entry_id = ?",
+                (
+                    new_summary,
+                    int(new_first),
+                    int(session.session_id),
+                    int(session.first_kept_entry_id),
+                ),
+            )
+            return _row_changed(cur)
+    except Exception:  # noqa: BLE001
+        logger.exception(
+            "session compact write failed bot_id=%s session_id=%s",
+            bot_id,
+            session.session_id,
+        )
+        return False
+
+
+def plan_compact(
+    summary: str, entries: Sequence[TranscriptEntry]
+) -> tuple[str, int] | None:
+    """保留尽量新的尾部，使摘要加尾部不超过目标上沿。无可折条目则返回 None。"""
+    if not entries:
+        return None
+    reserve = _summary_token_cap()
+    tail_budget = max(1, COMPACT_TARGET_HIGH - reserve)
+    kept: list[TranscriptEntry] = []
+    used = 0
+    for entry in reversed(list(entries)):
+        cost = entry_tokens(entry.content)
+        if kept and used + cost > tail_budget:
+            break
+        kept.append(entry)
+        used += cost
+    oldest_kept = kept[-1]
+    folded = [entry for entry in entries if entry.id < oldest_kept.id]
+    if not folded:
+        return None
+    new_summary = compose_compact_summary(summary, folded)
+    return new_summary, int(oldest_kept.id) - 1
+
+
+def compose_compact_summary(
+    previous: str, folded: Sequence[TranscriptEntry]
+) -> str:
+    """抽取式摘要：留下目标、约束和原话片段。不调用模型。"""
+    cap = _summary_token_cap()
+    head_cap = max(1, cap // 2)
+    head = clip_to_tokens((previous or "").strip(), head_cap)
+    snippets: list[str] = []
+    for entry in folded:
+        role = "用户" if entry.role == "user" else "助手"
+        snippet = " ".join(str(entry.content or "").split())
+        if len(snippet) > 180:
+            snippet = snippet[:179].rstrip() + "…"
+        if snippet:
+            snippets.append(f"{role}：{snippet}")
+    while snippets and estimate_tokens(head + "\n" + "\n".join(snippets)) > cap:
+        snippets.pop(0)
+    body = "\n".join(part for part in (head, "\n".join(snippets)) if part)
+    return clip_to_tokens(body, cap)
+
+
+def load_session_inject(
+    *,
+    user_id: int,
+    bot_id: int,
+    overhead_tokens: int = 0,
+    ceiling_tokens: int | None = None,
+) -> SessionInject | None:
+    """有摘要或尾部才返回。没有 transcript 时返回 None，供 HistoryPack 兜底。"""
+    if not session_transcript_enabled():
+        return None
+    session = _load_session(int(user_id), int(bot_id))
+    if session is None:
+        return None
+    entries = _load_entries(session.session_id, after_id=session.first_kept_entry_id)
+    summary = str(session.compact_summary or "").strip()
+    if not summary and not entries:
+        return None
+    ceiling = HARD_PROMPT_TOKENS if ceiling_tokens is None else int(ceiling_tokens)
+    fitted_summary, fitted_entries, truncated = fit_history_rail(
+        summary,
+        entries,
+        overhead_tokens=int(overhead_tokens),
+        ceiling=ceiling,
+    )
+    return SessionInject(
+        session_id=session.session_id,
+        compact_summary=fitted_summary,
+        first_kept_entry_id=session.first_kept_entry_id,
+        entries=tuple(fitted_entries),
+        history_tokens=history_rail_tokens(fitted_summary, fitted_entries),
+        truncated=truncated,
+    )
+
+
+def fit_history_rail(
+    summary: str,
+    entries: Sequence[TranscriptEntry],
+    *,
+    overhead_tokens: int,
+    ceiling: int,
+) -> tuple[str, list[TranscriptEntry], bool]:
+    """先丢掉更早的条目，再截摘要。截断点取硬上限下沿，避免顶到 256K。"""
+    kept = list(entries)
+    text = str(summary or "")
+    truncated = False
+    limit = max(0, int(ceiling))
+    overhead = max(0, int(overhead_tokens))
+
+    def total(current_summary: str, current_entries: Sequence[TranscriptEntry]) -> int:
+        return overhead + history_rail_tokens(current_summary, current_entries)
+
+    while kept and total(text, kept) > limit:
+        kept.pop(0)
+        truncated = True
+    if total(text, kept) > limit and text:
+        room = limit - overhead - history_rail_tokens("", kept)
+        text = clip_to_tokens(text, max(0, room))
+        truncated = True
+    if kept and total(text, kept) > limit:
+        room = limit - overhead - history_rail_tokens(text, kept[1:])
+        content_room = max(0, room - _ENTRY_ROLE_TOKENS)
+        kept[0] = replace(kept[0], content=clip_to_tokens(kept[0].content, content_room))
+        truncated = True
+        if not str(kept[0].content or "").strip():
+            kept.pop(0)
+    return text.strip(), kept, truncated
+
+
+def render_session_inject(view: SessionInject) -> str:
+    """拼进 system 的一块。本轮问题仍由调用方作为唯一 user。"""
+    parts: list[str] = []
+    summary = str(view.compact_summary or "").strip()
+    if summary:
+        parts.append(f"会话摘要（仅供指代，不是本轮行情）：\n{summary}")
+    lines: list[str] = []
+    for entry in view.entries:
+        if entry.role not in {"user", "assistant"}:
+            continue
+        content = str(entry.content or "").strip()
+        if not content:
+            continue
+        label = "用户" if entry.role == "user" else "助手"
+        lines.append(f"{label}：{content}")
+    body = "\n".join(lines)
+    if summary or body:
+        parts.append("历史与摘要里的旧行情不得压过本轮工具新鲜数。")
+    if body:
+        parts.append(
+            "更早轮次只供指代，不是本轮要回答的问题。"
+            "本轮只回答用户刚刚发来的那一条；"
+            "不要把下面任何一条「用户」原话当成当前问题，"
+            "也不要把「助手」旧答复整段当作本轮答案。\n"
+            f"{body}"
+        )
+    return "\n".join(parts)
+
+
+def render_transcript_for_prompt(
+    *,
+    user_id: int,
+    bot_id: int,
+    system_text: str,
+    tool_names: Sequence[str] | None = None,
+) -> str | None:
+    """有 transcript 时返回要追加的系统块（可能是空串）。没有则 None。
+
+    空串表示硬上限把历史挤没了，调用方不要再退回 HistoryPack。
+    """
+    if not session_transcript_enabled():
+        return None
+    try:
+        view = load_session_inject(
+            user_id=int(user_id),
+            bot_id=int(bot_id),
+            overhead_tokens=prompt_overhead_tokens(system_text, tool_names),
+        )
+    except Exception:  # noqa: BLE001
+        logger.exception(
+            "session inject failed user_id=%s bot_id=%s", user_id, bot_id
+        )
+        return None
+    if view is None:
+        return None
+    if view.truncated:
+        logger.info(
+            "session inject truncated bot_id=%s session_id=%s history_tokens=%s",
+            bot_id,
+            view.session_id,
+            view.history_tokens,
+        )
+    return render_session_inject(view)
+
+
+def clip_to_tokens(text: str, limit: int) -> str:
+    body = text or ""
+    if limit <= 0:
+        return ""
+    if estimate_tokens(body) <= limit:
+        return body
+    chars = max(0, int(limit) * _CHARS_PER_TOKEN)
+    if chars <= 1:
+        return ""
+    tail = body[-(chars - 1) :].lstrip()
+    if not tail:
+        return ""
+    return "…" + tail
+
+
+def _summary_token_cap() -> int:
+    return min(SUMMARY_RESERVE_TOKENS, max(1, COMPACT_TARGET_HIGH // 8))
+
+
+def _clean_user(raw: str) -> str:
+    from .mybot_history import sanitize_history_text
+    from .uploads import attachment_marker_block, visible_user_text
+
+    shown = visible_user_text(raw)
+    if not shown and attachment_marker_block(raw):
+        shown = "（附件）"
+    return _clip_store(sanitize_history_text(shown))
+
+
+def _clean_assistant(raw: str) -> str:
+    from .mybot_history import sanitize_history_text
+
+    return _clip_store(sanitize_history_text(raw))
+
+
+def _clip_store(text: str) -> str:
+    body = (text or "").strip()
+    if len(body) <= _ENTRY_CHAR_CAP:
+        return body
+    return body[: _ENTRY_CHAR_CAP - 1].rstrip() + "…"
+
+
+def _load_session(user_id: int, bot_id: int) -> SessionMeta | None:
+    try:
+        ensure_mybot_session_schema()
+        with get_conn() as conn:
+            row = _select_session(conn, int(user_id), int(bot_id))
+    except Exception:  # noqa: BLE001
+        logger.exception(
+            "load mybot session failed user_id=%s bot_id=%s", user_id, bot_id
+        )
+        return None
+    if row is None:
+        return None
+    return _meta_from_row(row)
+
+
+def _select_session(conn, user_id: int, bot_id: int):
+    if not table_columns(conn, "mybot_session"):
+        return None
+    return conn.execute(
+        "SELECT id, user_id, bot_id, compact_summary, first_kept_entry_id, "
+        "compact_pending, updated_at FROM mybot_session "
+        "WHERE user_id = ? AND bot_id = ?",
+        (int(user_id), int(bot_id)),
+    ).fetchone()
+
+
+def _meta_from_row(row) -> SessionMeta:
+    return SessionMeta(
+        session_id=int(row["id"]),
+        user_id=int(row["user_id"]),
+        bot_id=int(row["bot_id"]),
+        compact_summary=str(row["compact_summary"] or ""),
+        first_kept_entry_id=int(row["first_kept_entry_id"] or 0),
+        compact_pending=bool(int(row["compact_pending"] or 0)),
+        updated_at=str(row["updated_at"] or ""),
+    )
+
+
+def _load_entries(session_id: int, *, after_id: int) -> list[TranscriptEntry]:
+    try:
+        with get_conn() as conn:
+            if not table_columns(conn, "mybot_session_entry"):
+                return []
+            rows = conn.execute(
+                "SELECT id, session_id, run_id, role, content "
+                "FROM mybot_session_entry "
+                "WHERE session_id = ? AND id > ? ORDER BY id ASC",
+                (int(session_id), int(after_id)),
+            ).fetchall()
+    except Exception:  # noqa: BLE001
+        logger.exception("load session entries failed session_id=%s", session_id)
+        return []
+    entries: list[TranscriptEntry] = []
+    for row in rows or ():
+        role = str(row["role"] or "")
+        content = str(row["content"] or "")
+        if role not in {"user", "assistant"} or not content.strip():
+            continue
+        entries.append(
+            TranscriptEntry(
+                id=int(row["id"]),
+                session_id=int(row["session_id"]),
+                run_id=int(row["run_id"] or 0),
+                role=role,
+                content=content,
+            )
+        )
+    return entries
+
+
+def _append_pair(
+    *,
+    session_id: int,
+    run_id: int,
+    user_text: str,
+    answer: str,
+) -> bool:
+    inserted = False
+    with get_conn() as conn:
+        if user_text and not _has_role(conn, int(run_id), "user"):
+            conn.execute(
+                "INSERT INTO mybot_session_entry (session_id, run_id, role, content) "
+                "VALUES (?, ?, 'user', ?)",
+                (int(session_id), int(run_id), user_text),
+            )
+            inserted = True
+        if answer and not _has_role(conn, int(run_id), "assistant"):
+            conn.execute(
+                "INSERT INTO mybot_session_entry (session_id, run_id, role, content) "
+                "VALUES (?, ?, 'assistant', ?)",
+                (int(session_id), int(run_id), answer),
+            )
+            inserted = True
+        if inserted:
+            conn.execute(
+                "UPDATE mybot_session SET updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                (int(session_id),),
+            )
+    return inserted
+
+
+def _has_role(conn, run_id: int, role: str) -> bool:
+    row = conn.execute(
+        "SELECT id FROM mybot_session_entry WHERE run_id = ? AND role = ? LIMIT 1",
+        (int(run_id), role),
+    ).fetchone()
+    return row is not None
+
+
+def _set_compact_pending(session_id: int, pending: bool) -> bool:
+    try:
+        with get_conn() as conn:
+            if pending:
+                cur = conn.execute(
+                    "UPDATE mybot_session SET compact_pending = 1 "
+                    "WHERE id = ? AND compact_pending = 0",
+                    (int(session_id),),
+                )
+            else:
+                cur = conn.execute(
+                    "UPDATE mybot_session SET compact_pending = 0 WHERE id = ?",
+                    (int(session_id),),
+                )
+            return _row_changed(cur)
+    except Exception:  # noqa: BLE001
+        logger.exception(
+            "session compact pending update failed session_id=%s", session_id
+        )
+        return False
+
+
+def _row_changed(cur) -> bool:
+    count = int(getattr(cur, "rowcount", -1) if cur is not None else 0)
+    return count != 0
