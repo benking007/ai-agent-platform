@@ -21,13 +21,15 @@ export function shareSessionIdForRun(run) {
   return shareSessionIdFromOpenUrl(openUrl);
 }
 
-/** 公开分享页域名：bot 子域生成的链接应落在 myfund.work。 */
+/** 公开分享页在 myfund 主站。mybot 公开站上生成的链接仍落到 https://myfund.work。 */
+const MYBOT_PUBLIC_HOSTS = new Set(['invstbot.com', 'www.invstbot.com']);
+
 export function sharePublicOrigin(win = typeof window !== 'undefined' ? window : null) {
   const location = win?.location;
   if (!location) return '';
   const { origin, hostname } = location;
   const host = String(hostname || '').toLowerCase();
-  if (host === 'bot.myfund.work' || host.endsWith('.bot.myfund.work')) {
+  if (MYBOT_PUBLIC_HOSTS.has(host)) {
     return 'https://myfund.work';
   }
   if (host === 'localhost' || host === '127.0.0.1') {

@@ -256,8 +256,8 @@ class DeliveryStoreTests(unittest.TestCase):
                 (
                     AGENT_KIND_PEER_BOT,
                     "研究助手",
-                    "https://bot.myfund.work/favicon.svg",
-                    "https://bot.myfund.work/42",
+                    "https://invstbot.com/favicon.svg",
+                    "https://invstbot.com/42",
                     7,
                     42,
                 ),
@@ -272,8 +272,8 @@ class DeliveryStoreTests(unittest.TestCase):
         self.assertEqual(payload["direction"], "to")
         self.assertEqual(payload["agent"]["kind"], AGENT_KIND_PEER_BOT)
         self.assertEqual(payload["agent"]["name"], "研究助手")
-        self.assertEqual(payload["agent"]["icon"], "https://bot.myfund.work/favicon.svg")
-        self.assertEqual(payload["agent"]["open_url"], "https://bot.myfund.work/42")
+        self.assertEqual(payload["agent"]["icon"], "https://invstbot.com/favicon.svg")
+        self.assertEqual(payload["agent"]["open_url"], "https://invstbot.com/42")
         self.assertNotIn("expert_call_id", payload["agent"]["open_url"])
         hidden = load_deliveries_for_messages([9101], viewer_user_id=8)
         self.assertEqual(hidden.get(9101), None)
@@ -529,9 +529,10 @@ class DeliveryApiTests(unittest.TestCase):
         self.assertEqual(delivery["agent"]["kind"], AGENT_KIND_PEER_BOT)
         self.assertEqual(delivery["agent"]["name"], "研究助手")
         self.assertEqual(delivery["agent"]["icon"], "")
+        self.assertEqual(DEFAULT_PEER_BOT_OPEN_ORIGIN, "https://invstbot.com")
         self.assertEqual(delivery["agent"]["open_url"], peer_bot_open_url(peer_id))
         self.assertTrue(
-            delivery["agent"]["open_url"].startswith(DEFAULT_PEER_BOT_OPEN_ORIGIN)
+            delivery["agent"]["open_url"].startswith("https://invstbot.com/")
         )
         self.assertNotIn("expert_call_id", delivery["agent"]["open_url"])
         with get_conn() as conn:

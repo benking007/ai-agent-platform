@@ -5,7 +5,7 @@
  * - 列表 /automations
  * - 单条 /automations/:id/edit
  *
- * bot.myfund.work 上没有这套页面，所以不用相对路径。
+ * invstbot.com 上没有这套页面，所以不用相对路径，固定打开 myfund 主站。
  */
 export const MYFUND_AUTOMATIONS_ORIGIN = 'https://myfund.work';
 

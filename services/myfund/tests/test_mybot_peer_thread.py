@@ -349,7 +349,7 @@ class PeerThreadApiTests(unittest.TestCase):
         with get_conn() as conn:
             conn.execute(
                 "UPDATE mybot_agent SET icon_url = ? WHERE ref_bot_id = ?",
-                ("https://bot.myfund.work/icon-peer.svg", peer_id),
+                ("https://invstbot.com/icon-peer.svg", peer_id),
             )
         got = self.client.get(
             f"/api/mybots/{host_id}/deliveries/{call_id}/thread",
@@ -359,7 +359,7 @@ class PeerThreadApiTests(unittest.TestCase):
         agent = got.json()["agent"]
         self.assertEqual(agent["kind"], AGENT_KIND_PEER_BOT)
         self.assertEqual(agent["name"], "研究助手")
-        self.assertEqual(agent["icon"], "https://bot.myfund.work/icon-peer.svg")
+        self.assertEqual(agent["icon"], "https://invstbot.com/icon-peer.svg")
         self.assertEqual(agent["open_url"], peer_bot_open_url(peer_id))
         self.assertNotIn("expert_call_id", agent["open_url"])
         self.assertEqual(got.json()["messages"][0]["text"], "请研究助手看一眼")

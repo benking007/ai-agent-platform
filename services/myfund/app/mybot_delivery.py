@@ -13,7 +13,7 @@ P2 出站字段沿用 status / selected / open_url，不新增列：
 P3：``kind=peer_bot`` 复用同一套 to/from pill。目标由 bot 级
 ``mybot.delivery_peer_bot_id`` 指向同用户另一个 mybot；未配置则仍是
 麦复AI专家。peer 的 ``open_url`` 指向 mybot-web 真实对话页
-``{MYBOT_WEB_PUBLIC_ORIGIN}/{bot_id}``（默认 ``https://bot.myfund.work/{id}``），
+``{MYBOT_WEB_PUBLIC_ORIGIN}/{bot_id}``（默认 ``https://invstbot.com/{id}``），
 不发明工作台，也不带 ``expert_call_id``。
 
 P4：pill 点击走站内只读对话流（``GET /api/mybots/{bot_id}/deliveries/{call_id}/thread``）。
@@ -36,7 +36,7 @@ AGENT_KIND_PEER_BOT = "peer_bot"
 DEFAULT_AGENT_NAME = "麦复AI专家"
 DEFAULT_AGENT_OPEN_URL = "https://myfund.work/"
 DEFAULT_AGENT_ICON_URL = "https://myfund.work/favicon.svg"
-DEFAULT_PEER_BOT_OPEN_ORIGIN = "https://bot.myfund.work"
+DEFAULT_PEER_BOT_OPEN_ORIGIN = "https://invstbot.com"
 DEFAULT_PEER_AGENT_NAME = "助手"
 DIRECTIONS = ("to", "from")
 FROM_STATUSES = {"succeeded", "partial"}

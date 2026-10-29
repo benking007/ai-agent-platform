@@ -14,7 +14,7 @@
 -- open_url 约定：
 --   myfund_expert → https://myfund.work/?expert_call_id=…&session_id=mybot:…
 --   peer_bot     → {MYBOT_WEB_PUBLIC_ORIGIN}/{bot_id}
---                 默认 https://bot.myfund.work/{id}（mybot-web /:id）
+--                 默认 https://invstbot.com/{id}（mybot-web /:id）
 --                 不发明工作台，不带 expert_call_id
 
 ALTER TABLE mybot ADD COLUMN delivery_peer_bot_id BIGINT NULL;

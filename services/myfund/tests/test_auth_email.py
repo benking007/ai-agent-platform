@@ -57,11 +57,11 @@ class AuthEmailApiTests(unittest.TestCase):
             "MAIL_PROVIDER": auth.config.MAIL_PROVIDER,
         }
         auth.config.RESEND_API_KEY = "re_test_only"
-        auth.config.RESEND_FROM = "no-replay@myfund.work"
+        auth.config.RESEND_FROM = "InvstBot <welcome@no-replay.invstbot.com>"
         auth.config.RESEND_API_URL = "https://api.resend.com/emails"
         auth.config.CF_EMAIL_API_TOKEN = None
         auth.config.CF_ACCOUNT_ID = None
-        auth.config.CF_EMAIL_FROM = "welcome@no-replay.myfund.dev"
+        auth.config.CF_EMAIL_FROM = "InvstBot <welcome@no-replay.invstbot.com>"
         auth.config.MAIL_PROVIDER = ""
 
         def _restore_mail_cfg():
@@ -131,6 +131,19 @@ class AuthEmailApiTests(unittest.TestCase):
             )
         return verify
 
+    def test_registration_mail_defaults_use_invstbot_from(self):
+        self.assertEqual(
+            auth.config.PRODUCT_MAIL_FROM_DEFAULT,
+            "InvstBot <welcome@no-replay.invstbot.com>",
+        )
+        self.assertEqual(auth.config.REGISTER_EMAIL_SUBJECT, "【InvstBot】注册验证码")
+        self.assertNotIn("welcome", auth.config.REGISTER_EMAIL_SUBJECT.lower())
+        self.assertEqual(
+            auth.config.MYBOT_PUBLIC_ORIGINS,
+            ("https://invstbot.com", "https://www.invstbot.com"),
+        )
+        self.assertEqual(auth.config.MYBOT_WEB_PUBLIC_ORIGIN_DEFAULT, "https://invstbot.com")
+
     def test_captcha_endpoint_returns_png_base64(self):
         self._captcha()
 
@@ -184,15 +197,15 @@ class AuthEmailApiTests(unittest.TestCase):
         auth.config.RESEND_API_KEY = None
         auth.config.CF_EMAIL_API_TOKEN = "cf_test_token"
         auth.config.CF_ACCOUNT_ID = "acct_test_123"
-        auth.config.CF_EMAIL_FROM = "welcome@no-replay.myfund.dev"
+        auth.config.CF_EMAIL_FROM = "InvstBot <welcome@no-replay.invstbot.com>"
         auth.config.MAIL_PROVIDER = ""
 
     def _configure_both_providers(self):
         auth.config.RESEND_API_KEY = "re_test_only"
-        auth.config.RESEND_FROM = "no-replay@myfund.work"
+        auth.config.RESEND_FROM = "InvstBot <welcome@no-replay.invstbot.com>"
         auth.config.CF_EMAIL_API_TOKEN = "cf_test_token"
         auth.config.CF_ACCOUNT_ID = "acct_test_123"
-        auth.config.CF_EMAIL_FROM = "welcome@no-replay.myfund.dev"
+        auth.config.CF_EMAIL_FROM = "InvstBot <welcome@no-replay.invstbot.com>"
         auth.config.MAIL_PROVIDER = "cloudflare"
 
     def test_register_sends_when_only_cloudflare_configured(self):
@@ -231,8 +244,11 @@ class AuthEmailApiTests(unittest.TestCase):
         self.assertNotIn("resend.com", req.full_url)
         self.assertEqual(req.get_header("Authorization"), "Bearer cf_test_token")
         payload = json.loads(req.data.decode("utf-8"))
-        self.assertEqual(payload["from"], "welcome@no-replay.myfund.dev")
+        self.assertEqual(payload["from"], "InvstBot <welcome@no-replay.invstbot.com>")
+        self.assertEqual(payload["subject"], "【InvstBot】注册验证码")
+        self.assertNotIn("welcome", payload["subject"].lower())
         self.assertEqual(payload["to"], email)
+        self.assertIn("InvstBot", payload["text"])
         self.assertIn("验证码", payload["text"])
         self.assertNotIn("cf_test_token", payload["text"])
 
@@ -333,7 +349,7 @@ class AuthEmailApiTests(unittest.TestCase):
         self.assertIn("api.resend.com", seen[0].full_url)
         self.assertNotIn("cloudflare.com", seen[0].full_url)
         payload = json.loads(seen[0].data.decode("utf-8"))
-        self.assertEqual(payload["from"], "no-replay@myfund.work")
+        self.assertEqual(payload["from"], "InvstBot <welcome@no-replay.invstbot.com>")
         self.assertEqual(payload["to"], "resend-only@example.com")
         self.assertEqual(seen[0].get_header("Authorization"), "Bearer re_test_only")
 
