@@ -48,16 +48,16 @@
   --top-h: 56px;
   --rail-w: 88px;
   /* Bot avatar plate on the left rail. Only the selected icon fills it. */
-  --rail-plate: 40px;
+  --rail-plate: 52px;
   --rail-plate-bg: #E6E6E6;
   /* Content column beside the rail. Desktop (rail+main, min-width 721px) widens this. */
   --chat-column-max: 720px;
   /* BotFace size tokens — one family across rail / manage / chat.
      About 17% under the previous step so picker and rail glyphs match the
-     smaller Grok bot faces (red capsule was ~15–20% larger). The rail plate
-     hugs that glyph (40px) so the list does not keep a 54px hole between faces.
+     smaller Grok bot faces (red capsule was ~15–20% larger). The 52px rail
+     plate leaves air around the 28px md glyph.
      sm: inline (think row, identity chip, peer meta, picker chips, rail intro)
-     md: left rail list, inside the 40px plate.
+     md: left rail list, inside the 52px plate.
      lg: display (manage header, empty chat, picker preview)
      xl: reserved hero; not used on product surfaces this round
      Capsule ~1.7:1. Clip-path boxes read smaller, so they bump ~8%. */
@@ -227,7 +227,7 @@ button { -webkit-tap-highlight-color: transparent; }
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 4px;
+  gap: 12px;
   padding: 2px 0 16px;
 }
 
@@ -508,7 +508,7 @@ button { -webkit-tap-highlight-color: transparent; }
 }
 
 .bot-face-sm { width: var(--avatar-sm); height: var(--avatar-sm); }
-/* Rail plate is 40px around the 28px md glyph. */
+/* Rail plate is 52px around the 28px md glyph. */
 .bot-face-md { width: var(--avatar-md); height: var(--avatar-md); }
 .bot-face-lg { width: var(--avatar-lg); height: var(--avatar-lg); }
 .bot-face-xl { width: var(--avatar-xl); height: var(--avatar-xl); }
