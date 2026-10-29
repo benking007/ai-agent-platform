@@ -1123,7 +1123,7 @@ def login_code(body: EmailCaptchaIn):
     _issue_email_code(
         email,
         "login",
-        "【myfund】登录邮箱验证码",
+        config.REGISTER_EMAIL_SUBJECT,
         "您的登录验证码是：{code}，5 分钟内有效。",
     )
     return {"sent": True}

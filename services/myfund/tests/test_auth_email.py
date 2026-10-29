@@ -136,13 +136,26 @@ class AuthEmailApiTests(unittest.TestCase):
             auth.config.PRODUCT_MAIL_FROM_DEFAULT,
             "InvstBot <welcome@no-replay.invstbot.com>",
         )
-        self.assertEqual(auth.config.REGISTER_EMAIL_SUBJECT, "【InvstBot】注册验证码")
+        self.assertEqual(auth.config.REGISTER_EMAIL_SUBJECT, "【InvstBot】登录邮箱验证码")
         self.assertNotIn("welcome", auth.config.REGISTER_EMAIL_SUBJECT.lower())
         self.assertEqual(
             auth.config.MYBOT_PUBLIC_ORIGINS,
             ("https://invstbot.com", "https://www.invstbot.com"),
         )
         self.assertEqual(auth.config.MYBOT_WEB_PUBLIC_ORIGIN_DEFAULT, "https://invstbot.com")
+
+    def test_login_code_subject_matches_register(self):
+        email = "login-subject@example.com"
+        with patch("app.auth._send_email", return_value=True) as send:
+            cid, ccode = self._captcha()
+            resp = self.client.post(
+                "/api/auth/login/code",
+                json={"email": email, "captcha_id": cid, "captcha_text": ccode},
+            )
+        self.assertEqual(resp.status_code, 200, resp.text)
+        self.assertEqual(send.call_args.args[0], email)
+        self.assertEqual(send.call_args.args[1], "【InvstBot】登录邮箱验证码")
+        self.assertEqual(send.call_args.args[1], auth.config.REGISTER_EMAIL_SUBJECT)
 
     def test_captcha_endpoint_returns_png_base64(self):
         self._captcha()
@@ -245,7 +258,7 @@ class AuthEmailApiTests(unittest.TestCase):
         self.assertEqual(req.get_header("Authorization"), "Bearer cf_test_token")
         payload = json.loads(req.data.decode("utf-8"))
         self.assertEqual(payload["from"], "InvstBot <welcome@no-replay.invstbot.com>")
-        self.assertEqual(payload["subject"], "【InvstBot】注册验证码")
+        self.assertEqual(payload["subject"], "【InvstBot】登录邮箱验证码")
         self.assertNotIn("welcome", payload["subject"].lower())
         self.assertEqual(payload["to"], email)
         self.assertIn("InvstBot", payload["text"])

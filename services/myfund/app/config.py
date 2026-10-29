@@ -362,7 +362,8 @@ def _env_optional(*names: str) -> str | None:
 
 # 注册序列默认发件人。显示名是 InvstBot；地址本地部分仍是 welcome@，但不作为可见标题。
 PRODUCT_MAIL_FROM_DEFAULT = "InvstBot <welcome@no-replay.invstbot.com>"
-REGISTER_EMAIL_SUBJECT = "【InvstBot】注册验证码"
+# 注册与登录邮箱验证码共用这一主题。重置密码、变更邮箱仍用各自文案。
+REGISTER_EMAIL_SUBJECT = "【InvstBot】登录邮箱验证码"
 
 _resend_raw = os.getenv("RESEND_API_KEY")
 RESEND_API_KEY = (_resend_raw or "").strip() or None
