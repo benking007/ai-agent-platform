@@ -30,7 +30,11 @@ test('manage routes and chat entry point', () => {
   assert.match(app, /path="\/:botId\/manage\/memos"/);
   assert.match(memos, /含已过期/);
   assert.match(memos, /includeExpired/);
-  assert.match(memos, /本次注入预估/);
+  assert.match(memos, /聊天时预计自动载入/);
+  assert.match(memos, /这次聊天不会自动载入/);
+  assert.match(memos, /快塞不下了哟，主人可以整理下我的记忆库/);
+  assert.match(memos, /memoLoadNearlyFull/);
+  assert.equal(memos.includes('本次注入预估'), false);
   assert.match(memos, /入选/);
   assert.match(memos, /挤出/);
   assert.match(memos, /确认删除/);

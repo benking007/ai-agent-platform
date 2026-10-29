@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { mybotsApi, setToken } from '../../api.js';
+import { memoLoadNearlyFull } from '../../lib/memoPreview.js';
 import ManageScaffold from './ManageScaffold.jsx';
 
 const SOURCE_LABELS = {
@@ -100,6 +101,7 @@ export default function MemoList() {
   const charCap = Number(preview?.char_cap) || 0;
   const injectLimit = Number(preview?.inject_limit) || 0;
   const selectedCount = Array.isArray(preview?.selected_ids) ? preview.selected_ids.length : 0;
+  const nearlyFull = memoLoadNearlyFull(preview);
 
   return (
     <ManageScaffold
@@ -124,12 +126,17 @@ export default function MemoList() {
       </div>
       <section className="memo-preview" aria-label="注入预估">
         <p className="memo-preview-count">
-          本次注入预估 {charCount} / {charCap} 字符
+          聊天时预计自动载入 {charCount} / {charCap} 字符
         </p>
         <p className="memo-preview-meta">
           入选 {selectedCount} 条 · 上限 {injectLimit} 条
-          {preview?.empty ? ' · 这次不会注入' : ''}
+          {preview?.empty ? ' · 这次聊天不会自动载入' : ''}
         </p>
+        {nearlyFull ? (
+          <p className="memo-preview-warn" role="status">
+            快塞不下了哟，主人可以整理下我的记忆库
+          </p>
+        ) : null}
       </section>
       <p className="manage-muted memo-hint">这里不能新建或修改。要记下或改正，请在聊天里说。</p>
       {error ? <p className="error">{error}</p> : null}
