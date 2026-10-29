@@ -13,7 +13,7 @@ from app.agent_types import AgentResult
 from app.automation_policy import AUTOMATION_CHILD_DENIED_TOOLS, child_tools_for
 from app.db import get_conn, init_db
 from app.mybot_dispatch import DispatchBrief
-from app.mybot_local import execute_local_turn
+from app.mybot_local import bot_chat_tool_allowlist, execute_local_turn
 from app.mybot_route import classify_mybot_intent
 from app.tests import set_points_balance
 
@@ -130,6 +130,8 @@ class LightPromptTests(unittest.IsolatedAsyncioTestCase):
         allow = light.await_args.kwargs["tools_allowlist"]
         self.assertEqual(light.await_args.kwargs["context"]["run_id"], 42)
         self.assertEqual(light.await_args.kwargs["context"]["surface"], "mybot_local")
+        self.assertTrue(light.await_args.kwargs["context"]["_mybot_full_catalog"])
+        self.assertFalse(light.await_args.kwargs["context"]["user_turn"])
         for banned in (
             "交给专家",
             "不会自动进专家",
@@ -142,12 +144,15 @@ class LightPromptTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("create_bot_price_alert", extra)
         self.assertIn("agim_now", extra)
         self.assertIn("不要写成研报", extra)
+        self.assertIn("完整工具目录", extra)
+        self.assertEqual(allow, bot_chat_tool_allowlist(allow_task_writes=False))
         for name in (
             "dispatch_to_expert",
             "quote_a_realtime",
+            "quote_precious_metals",
             "kline_a_daily",
             "myfunds_quotes",
-            "watchlist_list",
+            "fin_data_query",
             "suggest_price_alert_migration",
         ):
             self.assertIn(name, allow, name)

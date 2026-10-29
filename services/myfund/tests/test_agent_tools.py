@@ -41,6 +41,7 @@ EXPECTED_STATIC_TOOL_KEYS = (
     "quote_hk_realtime",
     "quote_us_realtime",
     "quote_index_realtime",
+    "quote_precious_metals",
     "kline_a_daily",
     "kline_hk_daily",
     "read_run_file",
@@ -84,7 +85,7 @@ EXPECTED_STATIC_TOOL_KEYS = (
     "web_fetch",
 )
 EXPECTED_STATIC_CONTRACT_SHA256 = (
-    "87686769f044b0be33ab86713aa93e84f01f356e11d28600d881b4856ce28b10"
+    "406efc8ffed685a7113a8b559364b0d787cc12958354ef28935c0a4cc4c21da9"
 )
 
 
@@ -143,6 +144,7 @@ class TestRegistry(unittest.TestCase):
             "quote_hk_realtime",
             "quote_us_realtime",
             "quote_index_realtime",
+            "quote_precious_metals",
             "kline_a_daily",
             "kline_hk_daily",
             "web_quote",

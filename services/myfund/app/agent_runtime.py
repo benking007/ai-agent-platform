@@ -2088,6 +2088,18 @@ async def run_agent(
                 )
         except (asyncio.TimeoutError, Exception):
             logger.debug("ifund MCP register skipped", exc_info=True)
+        if (
+            isinstance(context, dict)
+            and context.get("_mybot_full_catalog")
+            and role_key == "invest"
+        ):
+            # MCP 注册发生在调用方快照之后。这里按同一规则重算，
+            # 把刚注入的只读工具并进 Bot 目录，同时仍按用户回合决定写工具。
+            from .mybot_local import bot_chat_tool_allowlist
+
+            tools_allowlist = bot_chat_tool_allowlist(
+                allow_task_writes=bool(context.get("user_turn"))
+            )
         tools = _tools_payload(tools_allowlist, role=role_key)
         surface = ""
         if isinstance(context, dict):

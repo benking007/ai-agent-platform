@@ -934,6 +934,75 @@ async def _h_quote_index(args: dict) -> str:
     )
 
 
+# 与 metals_snapshot / tasksdk.gold 同一条 fin-data 现货路径。
+# 产品键 hf_XAU / hf_XAG 对应伦敦金 XAUUSD、伦敦银 XAGUSD。
+_PRECIOUS_METALS_PATH = "/api/v1/realtime/precious-metals"
+_PRECIOUS_METAL_ALIASES: dict[str, str] = {
+    "xauusd": "hf_XAU",
+    "xau": "hf_XAU",
+    "hf_xau": "hf_XAU",
+    "伦敦金": "hf_XAU",
+    "伦敦黄金": "hf_XAU",
+    "现货黄金": "hf_XAU",
+    "国际黄金": "hf_XAU",
+    "国际金": "hf_XAU",
+    "xagusd": "hf_XAG",
+    "xag": "hf_XAG",
+    "hf_xag": "hf_XAG",
+    "伦敦银": "hf_XAG",
+    "伦敦白银": "hf_XAG",
+    "现货白银": "hf_XAG",
+    "国际银": "hf_XAG",
+}
+_DEFAULT_PRECIOUS_METAL_PRODUCTS = ("hf_XAU", "hf_XAG")
+
+
+def _precious_metal_product_keys(raw: str) -> list[str] | str:
+    """把伦敦金/银别名收成 precious-metals 的 products。无法识别时返回错误文本。"""
+
+    text = (raw or "").strip()
+    if not text:
+        return list(_DEFAULT_PRECIOUS_METAL_PRODUCTS)
+    keys: list[str] = []
+    seen: set[str] = set()
+    unknown: list[str] = []
+    for part in re.split(r"[,，、/\s]+", text):
+        token = part.strip()
+        if not token:
+            continue
+        key = _PRECIOUS_METAL_ALIASES.get(token) or _PRECIOUS_METAL_ALIASES.get(
+            token.lower()
+        )
+        if not key:
+            unknown.append(token)
+            continue
+        if key not in seen:
+            seen.add(key)
+            keys.append(key)
+    if unknown:
+        shown = "、".join(unknown)
+        return _err(
+            "无法识别贵金属代码："
+            f"{shown}。伦敦金用 XAUUSD / 伦敦金，伦敦银用 XAGUSD / 伦敦银。"
+            "其它品种改用 fin_data_catalog 或 fin_data_query。"
+        )
+    if not keys:
+        return list(_DEFAULT_PRECIOUS_METAL_PRODUCTS)
+    return keys
+
+
+async def _h_quote_precious_metals(args: dict) -> str:
+    raw = _str(args, "symbol") or _str(args, "symbols") or _str(args, "products")
+    products = _precious_metal_product_keys(raw)
+    if isinstance(products, str):
+        return products
+    return await _fin_text(
+        _PRECIOUS_METALS_PATH,
+        {"products": ",".join(products)},
+        extra={"source": _PRECIOUS_METALS_PATH},
+    )
+
+
 # ---------------------------------------------------------------------------
 # handlers：K 线（日线走 fin-data quote/daily。默认 FIN_DATA_READ_SOURCE=shadow，
 # 读 mirror，不是直查 market_daily_kline。无分钟源时显式降级）
@@ -3623,6 +3692,24 @@ _reg(
     "📉",
 )
 _reg(
+    "quote_precious_metals",
+    "查询伦敦金、伦敦银实时报价（现价、涨跌幅、报价时间）。"
+    "symbol 可省略（默认伦敦金和伦敦银），或传 XAUUSD / 伦敦金 / hf_XAU、"
+    "XAGUSD / 伦敦银 / hf_XAG，多个用逗号分隔。"
+    "数据来自 GET /api/v1/realtime/precious-metals。"
+    "铂金、钯金、国内金价等其它品种不要用本工具，改查目录后再用 fin_data_query。",
+    _schema(
+        {
+            "symbol": {
+                "type": "string",
+                "description": "可选。XAUUSD / 伦敦金 / hf_XAU，或 XAGUSD / 伦敦银 / hf_XAG；可逗号分隔。省略则同时返回伦敦金和伦敦银",
+            }
+        }
+    ),
+    _h_quote_precious_metals,
+    "🥇",
+)
+_reg(
     "kline_a_daily",
     "查询 A 股本地未复权日 K（开高低收/成交量）。1w/1mon/1q/1y 兼容请求仍返回未聚合日线，并用 requested_period/actual_period/fq_applied 明示口径；本地无数据时返回 available=false，不触发第三方补采。symbol 如 600519。",
     _schema(
@@ -4933,9 +5020,11 @@ _reg(
     "dispatch_to_expert",
     "把当前 bot 对话里的深度任务派给麦复AI专家（ExpertCall）。"
     "只在这些情况调用：深度研报、多步投研、尽调，或用户明确点名专家/麦复。"
-    "禁止用于查现价、日线、估值、持仓、自选、到价盯盘、闲聊、定时提醒；"
-    "这些用 quote_*、kline_*、stock_daily_basic、myfunds_quotes、watchlist_list、"
-    "create_bot_price_alert、create_bot_schedule 等本地工具。"
+    "禁止用于查现价、日线、估值、基本面、宏观、持仓、自选、到价盯盘、闲聊、定时提醒；"
+    "这些优先用专用工具，例如 quote_*、quote_precious_metals、kline_*、stock_daily_basic、"
+    "fina_*、macro_*、myfunds_quotes、watchlist_list、"
+    "create_bot_price_alert、create_bot_schedule。"
+    "没有专用工具时再用 data_index_search、fin_data_catalog 或 fin_data_query。"
     "接通本工具不等于自动外发。不要为了看起来专业就无故升专家。"
     "task 写任务说明或用户意图摘要。symbols 可选。"
     "不要传 call_id、user_id 或 bot_id。"

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""mybot L1 本地执行面：对话回合走 LLM + 白名单工具。
+"""mybot L1 本地执行面：对话回合走 LLM + 投资角色的完整工具目录。
 
 不在这里打 ``ensure_points_for_run``，也不因关键词自动创建 ExpertCall。
 深度任务由模型调用 ``dispatch_to_expert``，内部再走既有简报、ExpertCall、
@@ -85,39 +85,53 @@ _NAME_ALIASES: dict[str, tuple[str, Market]] = {
     "腾讯控股": ("00700", "hk"),
 }
 
-_LIGHT_TOOLS = (
-    "quote_a_realtime",
-    "quote_hk_realtime",
-    "quote_us_realtime",
-    "quote_index_realtime",
-    "kline_a_daily",
-    "kline_hk_daily",
-    "stock_daily_basic",
-    "myfunds_quotes",
-    "watchlist_list",
-    "agim_now",
+# 用户回合在 invest 默认目录之外额外保留的 bot 写工具。
+# 非用户回合只剥 mybot_task_gate.TASK_WRITE_TOOLS；审批闸和去重仍在 handler。
+_BOT_CHAT_WRITE_TOOLS = (
     "create_bot_schedule",
     "create_bot_price_alert",
-    "suggest_price_alert_migration",
     "migrate_prompt_price_watch",
-    "dispatch_to_expert",
     "send_to_bot",
+    "dispatch_to_expert",
 )
 
 
-def _light_tools(*, allow_task_writes: bool) -> list[str]:
+def bot_chat_tool_allowlist(*, allow_task_writes: bool) -> list[str]:
+    """invest 默认目录再并上 bot 写工具。
+
+    目录与 ``default_tool_allowlist("invest")`` 相同：已注册且
+    ``access`` 为 ``read`` 或 ``interaction`` 的工具，含动态只读 MCP。
+    ``allow_task_writes`` 为假时按 ``TASK_WRITE_TOOLS`` 去掉创建和迁移。
+    """
+    from .agent_runtime import default_tool_allowlist
     from .mybot_task_gate import TASK_WRITE_TOOLS
 
-    if allow_task_writes:
-        return list(_LIGHT_TOOLS)
-    return [name for name in _LIGHT_TOOLS if name not in TASK_WRITE_TOOLS]
-# 日常对话走本地轻量通道，多工具回合与对话门控同量级，固定 150 轮。
+    names = [
+        name
+        for name in default_tool_allowlist("invest")
+        if allow_task_writes or name not in TASK_WRITE_TOOLS
+    ]
+    seen = set(names)
+    for name in _BOT_CHAT_WRITE_TOOLS:
+        if name in seen:
+            continue
+        if not allow_task_writes and name in TASK_WRITE_TOOLS:
+            continue
+        names.append(name)
+        seen.add(name)
+    return names
+
+
+# 多工具回合与对话门控同量级，固定 150 轮。目录变宽也不加轮次。
 _LIGHT_MAX_ITER = 150
 # 静态系统提示的内置回退，也是 agent_prompt_templates.mybot_local_system 的种子。
 # 只含可编辑底座；人设、定时唤醒和历史仍由本文件每轮追加。
 _DEFAULT_MYBOT_LOCAL_SYSTEM = (
     "你是用户的 Bot「{{bot_title}}」。用一两段短中文直接回答当前问题。"
-    "需要现价、日线、估值、持仓或自选时先调用工具，再根据工具结果作答。"
+    "本轮使用投资分析的完整工具目录，不限于少数行情工具。"
+    "现价、日线、估值、基本面、宏观、持仓或自选，优先调用专用工具，再根据工具结果作答。"
+    "伦敦金、伦敦银、XAUUSD、XAGUSD 调用 quote_precious_metals。"
+    "没有对上的专用工具时，先用 data_index_search 或 fin_data_catalog 找端点，再调用 fin_data_query。"
     "短答即可结束，不要写成研报，不要承诺收益。"
     "需要当前时间，或「N分钟后 / N小时后」这类相对延迟，先调用 agim_now；"
     "不要声称系统没有时钟。"
@@ -318,7 +332,7 @@ async def _execute_light_chat(
     schedule_requeue: bool = False,
     run_id: int | None = None,
 ) -> str:
-    """Bot 本地：短答 invest 循环 + 工具白名单。失败留在 Bot，露出真实错误。
+    """Bot 本地：短答 invest 循环 + 完整工具目录。失败留在 Bot，露出真实错误。
 
     模型若调用 ``dispatch_to_expert`` 且专家回包可用，本轮答案用专家正文，
     这样任务卡仍走现有研报卡，而不是模型的一两句确认。
@@ -397,6 +411,7 @@ async def _execute_light_chat(
         "user_id": int(user_id),
         "bot_id": int(bot_id),
         "surface": "mybot_local",
+        "_mybot_full_catalog": True,
         "turn_origin": turn.origin,
         "user_turn": turn.user_message,
         "schedule_wake": turn.schedule_wake,
@@ -431,7 +446,9 @@ async def _execute_light_chat(
             context=context,
             system_extra=system_extra,
             max_iter=_LIGHT_MAX_ITER,
-            tools_allowlist=_light_tools(allow_task_writes=turn.user_message),
+            tools_allowlist=bot_chat_tool_allowlist(
+                allow_task_writes=turn.user_message
+            ),
             on_event=on_event,
             image_paths=image_paths or None,
         )

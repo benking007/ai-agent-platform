@@ -31,7 +31,7 @@ from app.agent_types import AgentResult  # noqa: E402
 from app.automation_policy import AUTOMATION_CHILD_DENIED_TOOLS, child_tools_for  # noqa: E402
 from app.connector_facade import GOOGLE_READ  # noqa: E402
 from app.db import get_conn, init_db  # noqa: E402
-from app.mybot_local import _LIGHT_TOOLS, execute_local_turn  # noqa: E402
+from app.mybot_local import bot_chat_tool_allowlist, execute_local_turn  # noqa: E402
 from app.mybot_mentions import (  # noqa: E402
     CONNECTOR_ALIASES,
     GOOGLE_DRIVE_FILE_TOOLS,
@@ -319,7 +319,9 @@ class DeliveryTests(unittest.TestCase):
         self.assertNotEqual(extra_id, source)
 
     def test_tool_rejects_other_surfaces_and_missing_names(self):
-        self.assertIn("send_to_bot", _LIGHT_TOOLS)
+        self.assertIn(
+            "send_to_bot", bot_chat_tool_allowlist(allow_task_writes=True)
+        )
         self.assertIn("send_to_bot", AUTOMATION_CHILD_DENIED_TOOLS)
         self.assertNotIn("send_to_bot", child_tools_for())
         denied = json.loads(asyncio_run(TOOL_REGISTRY["send_to_bot"].handler({
@@ -361,7 +363,10 @@ class InjectionTests(unittest.IsolatedAsyncioTestCase):
         kwargs = light.await_args.kwargs
         extra = kwargs["system_extra"]
         self.assertEqual(kwargs["role"], "invest")
-        self.assertEqual(kwargs["tools_allowlist"], list(_LIGHT_TOOLS))
+        self.assertEqual(
+            kwargs["tools_allowlist"],
+            bot_chat_tool_allowlist(allow_task_writes=True),
+        )
         self.assertNotIn("tool_choice", kwargs)
         self.assertEqual(kwargs["context"]["surface"], "mybot_local")
         self.assertEqual(light.await_args.args[1], "@Docling 解析这个PDF")
