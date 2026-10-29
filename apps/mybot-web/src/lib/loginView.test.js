@@ -28,6 +28,15 @@ test('document head points at the square site icons', () => {
   assert.deepEqual([ico[6], ico[22], ico[38]], [16, 32, 48]);
 });
 
+test('login brand copy is InvstBot', () => {
+  assert.match(login, /className="login-kicker">InvstBot</);
+  assert.match(login, /<h1>和你的助手聊投资<\/h1>/);
+  assert.match(login, /像聊天一样，查行情、做分析、设计划/);
+  assert.equal(login.includes('>mybot<'), false);
+  assert.equal(login.includes('和你的助手直接聊'), false);
+  assert.equal(login.includes('像手机聊天一样'), false);
+});
+
 test('document title and meta describe InvstBot', () => {
   assert.match(indexHtml, /<title>InvstBot · AI 理财机器人<\/title>/);
   assert.match(indexHtml, /name="description" content="InvstBot 是一款 AI 理财助手，用 AI 帮你看懂产品、理清资产、发现机会，帮你盯住投资"/);

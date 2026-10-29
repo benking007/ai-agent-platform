@@ -141,9 +141,9 @@ export default function Login({ onDone }) {
     <main className="app-shell login">
       <div className="login-split">
         <section className="login-brand">
-          <p className="login-kicker">mybot</p>
-          <h1>和你的助手直接聊</h1>
-          <p>像手机聊天一样，把行情、公告和提醒放在一句话里。</p>
+          <p className="login-kicker">InvstBot</p>
+          <h1>和你的助手聊投资</h1>
+          <p>像聊天一样，查行情、做分析、设计划</p>
         </section>
         <div className="login-body">
           <div className="login-card">
