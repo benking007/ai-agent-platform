@@ -100,16 +100,43 @@ class MybotP2ApiTests(unittest.TestCase):
         self.assertEqual(created.status_code, 201, created.text)
         return int(created.json()["id"])
 
+    def _propose_schedule(self, headers: dict, bot_id: int, payload: dict) -> dict:
+        proposed = self.client.post(
+            f"/api/mybots/{bot_id}/schedules",
+            headers=headers,
+            json=payload,
+        )
+        self.assertEqual(proposed.status_code, 202, proposed.text)
+        card = proposed.json()
+        self.assertTrue(card["approval_required"])
+        self.assertFalse(card["created"])
+        return card
+
+    def _confirm_schedule(self, headers: dict, bot_id: int, payload: dict) -> dict:
+        card = self._propose_schedule(headers, bot_id, payload)
+        confirmed = self.client.post(
+            f"/api/mybots/{bot_id}/task-approvals/{int(card['approval_id'])}/confirm",
+            headers=headers,
+        )
+        self.assertEqual(confirmed.status_code, 201, confirmed.text)
+        return confirmed.json()
+
     def test_create_is_scoped_and_disabled_bot_rejects(self):
         bot_id = self._bot(self.alice, "创建定时")
         other = self._bot(self.alice, "另一个")
-        created = self.client.post(
-            f"/api/mybots/{bot_id}/schedules",
-            headers=self.alice,
-            json={"text": "每天早上 9 点看自选"},
+        card = self._propose_schedule(
+            self.alice, bot_id, {"text": "每天早上 9 点看自选"}
         )
-        self.assertEqual(created.status_code, 201, created.text)
-        body = created.json()
+        listed_before = self.client.get(
+            f"/api/mybots/{bot_id}/schedules", headers=self.alice
+        )
+        self.assertEqual(listed_before.json()["items"], [])
+        confirmed = self.client.post(
+            f"/api/mybots/{bot_id}/task-approvals/{int(card['approval_id'])}/confirm",
+            headers=self.alice,
+        )
+        self.assertEqual(confirmed.status_code, 201, confirmed.text)
+        body = confirmed.json()
         self.assertEqual(body["bot_id"], bot_id)
         self.assertEqual(body["plan_type"], "repeat")
         self.assertEqual(body["schedule_value"], "0 9 * * *")
@@ -179,14 +206,13 @@ class MybotP2ApiTests(unittest.TestCase):
 
     def test_once_success_deletes_repeat_stays(self):
         bot_id = self._bot(self.alice, "一次")
-        once = self.client.post(
-            f"/api/mybots/{bot_id}/schedules",
-            headers=self.alice,
-            json={"text": "明天下午 3 点只提醒一次看自选"},
+        once_body = self._confirm_schedule(
+            self.alice,
+            bot_id,
+            {"text": "明天下午 3 点只提醒一次看自选"},
         )
-        self.assertEqual(once.status_code, 201, once.text)
-        once_id = int(once.json()["id"])
-        self.assertEqual(once.json()["plan_type"], "once")
+        once_id = int(once_body["id"])
+        self.assertEqual(once_body["plan_type"], "once")
         prepared = prepare_wake(
             user_id=self.alice_id,
             bot_id=bot_id,
@@ -211,13 +237,12 @@ class MybotP2ApiTests(unittest.TestCase):
         still = self.client.get(f"/api/mybots/{bot_id}/schedules", headers=self.alice)
         self.assertEqual([item["id"] for item in still.json()["items"]], [once_id])
 
-        done = self.client.post(
-            f"/api/mybots/{bot_id}/schedules",
-            headers=self.alice,
-            json={"text": "后天晚上 8 点只提醒一次"},
+        done_body = self._confirm_schedule(
+            self.alice,
+            bot_id,
+            {"text": "后天晚上 8 点只提醒一次"},
         )
-        self.assertEqual(done.status_code, 201, done.text)
-        done_id = int(done.json()["id"])
+        done_id = int(done_body["id"])
         succeeded = prepare_wake(
             user_id=self.alice_id,
             bot_id=bot_id,
@@ -230,17 +255,16 @@ class MybotP2ApiTests(unittest.TestCase):
         self.assertEqual([item["id"] for item in gone.json()["items"]], [once_id])
 
         tomorrow = utc_now().astimezone(_SHANGHAI) + timedelta(days=1)
-        repeat = self.client.post(
-            f"/api/mybots/{bot_id}/schedules",
-            headers=self.alice,
-            json={
+        repeat_body = self._confirm_schedule(
+            self.alice,
+            bot_id,
+            {
                 "cron": f"0 9 {tomorrow.day} {tomorrow.month} *",
                 "text": "每天早报",
                 "plan": "repeat",
             },
         )
-        self.assertEqual(repeat.status_code, 201, repeat.text)
-        repeat_id = int(repeat.json()["id"])
+        repeat_id = int(repeat_body["id"])
         woken = prepare_wake(
             user_id=self.alice_id,
             bot_id=bot_id,
@@ -274,13 +298,12 @@ class MybotP2ApiTests(unittest.TestCase):
 
     def test_collect_due_keeps_bot_id(self):
         bot_id = self._bot(self.alice, "到期")
-        created = self.client.post(
-            f"/api/mybots/{bot_id}/schedules",
-            headers=self.alice,
-            json={"cron": "* * * * *", "text": "每分钟", "plan": "repeat"},
+        created = self._confirm_schedule(
+            self.alice,
+            bot_id,
+            {"cron": "* * * * *", "text": "每分钟", "plan": "repeat"},
         )
-        self.assertEqual(created.status_code, 201, created.text)
-        task_id = int(created.json()["id"])
+        task_id = int(created["id"])
         matched = [item for item in collect_due_tasks() if item["id"] == task_id]
         self.assertEqual(len(matched), 1)
         self.assertEqual(matched[0]["bot_id"], bot_id)
@@ -634,19 +657,36 @@ class CreateBotScheduleToolTests(unittest.IsolatedAsyncioTestCase):
                 "_bot_id": other_id,
                 "_user_id": 1,
                 "_surface": "invest",
+                "_user_turn": True,
+                "_turn_trusted": True,
             },
-            {"user_id": self.alice_id, "bot_id": bot_id, "surface": "mybot_local"},
+            {
+                "user_id": self.alice_id,
+                "bot_id": bot_id,
+                "surface": "mybot_local",
+                "turn_origin": "message",
+            },
         )
         self.assertEqual(bound["_bot_id"], bot_id)
         self.assertEqual(bound["_user_id"], self.alice_id)
         self.assertEqual(bound["bot_id"], other_id)
+        self.assertTrue(bound["_user_turn"])
         raw = await _h_create_bot_schedule(bound)
         payload = json.loads(raw)
-        self.assertTrue(payload["ok"])
-        self.assertEqual(payload["bot_id"], bot_id)
-        self.assertEqual(payload["plan_type"], "repeat")
+        self.assertFalse(payload["ok"])
+        self.assertEqual(payload["code"], "approval_required")
         listed = self.client.get(f"/api/mybots/{bot_id}/schedules", headers=self.alice)
-        self.assertEqual(listed.json()["items"][0]["id"], payload["id"])
+        self.assertEqual(listed.json()["items"], [])
+        confirmed = self.client.post(
+            f"/api/mybots/{bot_id}/task-approvals/{int(payload['approval_id'])}/confirm",
+            headers=self.alice,
+        )
+        self.assertEqual(confirmed.status_code, 201, confirmed.text)
+        body = confirmed.json()
+        self.assertEqual(body["bot_id"], bot_id)
+        self.assertEqual(body["plan_type"], "repeat")
+        listed = self.client.get(f"/api/mybots/{bot_id}/schedules", headers=self.alice)
+        self.assertEqual(listed.json()["items"][0]["id"], body["id"])
         empty = self.client.get(f"/api/mybots/{other_id}/schedules", headers=self.alice)
         self.assertEqual(empty.json()["items"], [])
 
@@ -656,6 +696,8 @@ class CreateBotScheduleToolTests(unittest.IsolatedAsyncioTestCase):
                 "_user_id": self.alice_id,
                 "_bot_id": bot_id,
                 "_surface": "invest",
+                "_user_turn": True,
+                "_turn_trusted": True,
             }
         )
         self.assertNotIn('"ok":true', refused)
@@ -663,10 +705,22 @@ class CreateBotScheduleToolTests(unittest.IsolatedAsyncioTestCase):
         expert = bind_tool_context_args(
             "create_bot_schedule",
             {"text": "明天下午 4 点只提醒一次", "plan": "once"},
-            {"user_id": self.alice_id, "bot_id": bot_id, "surface": "expert"},
+            {
+                "user_id": self.alice_id,
+                "bot_id": bot_id,
+                "surface": "expert",
+                "turn_origin": "message",
+            },
         )
         expert_raw = await _h_create_bot_schedule(expert)
         expert_payload = json.loads(expert_raw)
-        self.assertEqual(expert_payload["plan_type"], "once")
+        self.assertEqual(expert_payload["code"], "approval_required")
         self.assertIn("删除", expert_payload["message"])
+        expert_done = self.client.post(
+            f"/api/mybots/{bot_id}/task-approvals/{int(expert_payload['approval_id'])}/confirm",
+            headers=self.alice,
+        )
+        self.assertEqual(expert_done.status_code, 201, expert_done.text)
+        self.assertEqual(expert_done.json()["plan_type"], "once")
+        self.assertIn("删除", expert_done.json()["message"])
 

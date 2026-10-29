@@ -33,6 +33,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 import re
 from dataclasses import dataclass
@@ -341,11 +342,27 @@ def create_bot_price_alert(
     daily_limit: int | None = None,
     channel: str | None = None,
     name: str | None = None,
+    turn=None,
+    stage: bool = False,
+    commit: bool = True,
 ) -> dict[str, Any]:
-    """校验通过后写入 ``automation_task``。同条件复用/更新，不盲插。
+    """编译监控条件。没有用户确认记录时不写入，只提出确认卡。
 
-    无法映射时降级定时，并写明原因。
+    确认后按同一标的、字段、比较、阈值和渠道复用，不另插一行。
     """
+
+    from .mybot_schedules import _ensure_schedule_bot
+    from .mybot_task_dedupe import find_reusable_bot_task, price_condition_from_spec
+    from .mybot_task_gate import (
+        ApprovalRequired,
+        fingerprint_for,
+        lookup_approved,
+        refuse_unless_user_turn,
+        stage_approval,
+    )
+
+    refuse_unless_user_turn(turn)
+    _ensure_schedule_bot(int(user_id), int(bot_id))
     decision = interpret_price_alert(
         text,
         symbol=symbol,
@@ -371,95 +388,240 @@ def create_bot_price_alert(
             text=text,
             name=name,
             reason=reason,
+            turn=turn,
+            stage=stage,
+            commit=commit,
         )
     spec = decision.spec
     assert spec is not None
     _ensure_channel(user_id, spec.channel)
+    condition = price_condition_from_spec(spec)
+    fingerprint = fingerprint_for(condition)
+    approval = None
+    if commit:
+        approval = lookup_approved(int(user_id), int(bot_id), "price_alert", fingerprint)
+    if approval is None:
+        if not stage:
+            raise ApprovalRequired(
+                {"message": "需要用户确认后才能创建到价提醒。确认前不会写入。"}
+            )
+        existing = find_reusable_bot_task(int(user_id), int(bot_id), condition)
+        summary = _created_message(spec, text, built=False)
+        reuse_id = int(existing["id"]) if existing else None
+        if existing is not None:
+            message = _reuse_card(existing, summary, kind="price")
+        else:
+            message = f"请确认后才会创建任务。确认前不会写入。{summary}"
+        raise ApprovalRequired(
+            stage_approval(
+                user_id=int(user_id),
+                bot_id=int(bot_id),
+                kind="price_alert",
+                fingerprint=fingerprint,
+                payload=_price_payload(text, spec),
+                message=message,
+                reuse_task_id=reuse_id,
+            )
+        )
+    return _write_price_alert(int(user_id), int(bot_id), spec, text, approval)
+
+
+def commit_approved_price_alert(
+    user_id: int,
+    bot_id: int,
+    payload: dict,
+    approval: dict,
+) -> dict[str, Any]:
+    """确认接口落库。条件以确认卡里冻结的内容为准。"""
+
+    spec = _spec_from_payload(payload)
+    text = str(payload.get("text") or "")
+    return _write_price_alert(int(user_id), int(bot_id), spec, text, approval)
+
+
+def _spec_from_payload(payload: dict) -> PriceAlertSpec:
+    decision = interpret_price_alert(
+        str(payload.get("text") or ""),
+        symbol=payload.get("symbol") or None,
+        field=payload.get("field") or None,
+        op=payload.get("op") or None,
+        value=payload.get("value"),
+        value2=payload.get("value2"),
+        interval_sec=payload.get("interval_sec"),
+        cooldown_sec=payload.get("cooldown_sec"),
+        daily_limit=payload.get("daily_limit"),
+        channel=payload.get("channel") or None,
+        name=payload.get("name") or None,
+    )
+    if decision.kind != "ready" or decision.spec is None:
+        raise HTTPException(status_code=409, detail="确认时没法再编成到价条件，任务没有写入。")
+    return decision.spec
+
+
+def _price_payload(text: str, spec: PriceAlertSpec) -> dict[str, Any]:
+    return {
+        "text": text,
+        "symbol": spec.symbol,
+        "field": spec.field,
+        "op": spec.op,
+        "value": spec.value,
+        "value2": spec.value2,
+        "interval_sec": spec.interval_sec,
+        "cooldown_sec": spec.cooldown_sec,
+        "daily_limit": spec.daily_limit,
+        "channel": spec.channel,
+        "name": spec.name,
+    }
+
+
+def _reuse_card(existing: dict, summary: str, *, kind: str) -> str:
+    task_id = int(existing["id"])
+    paused = str(existing.get("status") or "") == "paused" or not bool(existing.get("enabled"))
+    if kind == "price":
+        follow = "确认后写回名称、提示词和检查间隔"
+    else:
+        follow = "确认后写回名称和提示词"
+    if paused:
+        follow += "，并重新启用"
+    return (
+        f"请确认：将复用已有任务 #{task_id}，不另建一条。{follow}。"
+        f"{summary}"
+    )
+
+
+def _write_price_alert(
+    user_id: int,
+    bot_id: int,
+    spec: PriceAlertSpec,
+    text: str,
+    approval: dict,
+) -> dict[str, Any]:
+    from .mybot_task_dedupe import price_condition_from_spec
+    from .mybot_task_gate import assert_user_grant, consume_approval, fingerprint_for
+
+    fingerprint = fingerprint_for(price_condition_from_spec(spec))
+    assert_user_grant(approval, kind="price_alert", fingerprint=fingerprint)
+    reuse_id = approval.get("reuse_task_id")
+    if reuse_id:
+        reused = _reuse_price_alert(user_id, bot_id, int(reuse_id), spec, text)
+        if reused is not None:
+            consume_approval(int(approval["id"]), int(reused["id"]))
+            return reused
+    item = _insert_price_alert_row(user_id, bot_id, spec, text)
+    consume_approval(int(approval["id"]), int(item["id"]))
+    return item
+
+
+def _insert_price_alert_row(
+    user_id: int,
+    bot_id: int,
+    spec: PriceAlertSpec,
+    text: str,
+) -> dict[str, Any]:
+    """调用方必须已经拿着用户确认。这里才 INSERT。"""
+
     definition = compile_price_alert_definition(spec)
     from .automation import insert_automation
     from .db import get_conn
     from .mybot_schedules import _require_schedule_bot, _schedule_item
-    from .mybot_task_dedupe import (
-        find_reusable_bot_task,
-        price_condition_from_spec,
-        update_reusable_bot_task,
-    )
 
-    explicit_name = (name or "").strip()
     with get_conn() as conn:
         _require_schedule_bot(conn, int(user_id), int(bot_id))
-        existing = find_reusable_bot_task(
-            int(user_id),
-            int(bot_id),
-            price_condition_from_spec(spec),
-            conn=conn,
-        )
-    reused = False
-    updated = False
-    reenabled = False
-    if existing is not None:
-        created, updated, reenabled = update_reusable_bot_task(
-            int(user_id),
-            existing,
-            name=explicit_name or None,
-            description=spec.description,
-            prompt=spec.prompt,
-            notify_channel=spec.channel,
-            symbols=[spec.symbol],
-            definition=definition,
-            change_note="复用同条件到价任务",
-        )
-        reused = True
-    else:
-        created = insert_automation(
-            int(user_id),
-            name=spec.name,
-            description=spec.description,
-            task_type="workflow",
-            schedule_type="none",
-            schedule_value="",
-            symbols=[spec.symbol],
-            enabled=True,
-            status="active",
-            timezone="Asia/Shanghai",
-            prompt=spec.prompt,
-            notify_channel=spec.channel,
-            definition=definition,
-            source=_SOURCE,
-            plan_type="manual",
-            completion_policy="any_terminal",
-            bot_id=int(bot_id),
-        )
+    created = insert_automation(
+        int(user_id),
+        name=spec.name,
+        description=spec.description,
+        task_type="workflow",
+        schedule_type="none",
+        schedule_value="",
+        symbols=[spec.symbol],
+        enabled=True,
+        status="active",
+        timezone="Asia/Shanghai",
+        prompt=spec.prompt,
+        notify_channel=spec.channel,
+        definition=definition,
+        source=_SOURCE,
+        plan_type="manual",
+        completion_policy="any_terminal",
+        bot_id=int(bot_id),
+    )
     item = _schedule_item(created)
-    item.update(
-        {
-            "kind": "workflow",
-            "task_type": "workflow",
-            "plan_type": "manual",
-            "schedule_type": "none",
-            "schedule_value": "",
-            "source": _SOURCE,
-            "symbol": spec.symbol,
-            "field": spec.field,
-            "op": spec.op,
-            "value": spec.value,
-            "value2": spec.value2,
-            "notify_channel": spec.channel,
-            "action": spec.action,
-            "degraded": False,
-            "reused": reused,
-            "updated": bool(updated or reenabled),
-            "message": _created_message(
-                spec, text, reused=reused, reenabled=reenabled, task_id=created["id"]
-            ),
-            "watch_test_path": (
-                f"/api/mybots/{int(bot_id)}/schedules/{int(created['id'])}/watch-test"
-            ),
-        }
+    item.update(_price_item_fields(bot_id, spec, created["id"]))
+    item["degraded"] = False
+    item["reused"] = False
+    item["updated"] = False
+    item["message"] = _created_message(spec, text)
+    if "试跑" not in item["message"]:
+        item["message"] += f" 要确认现在是否到价，可试跑任务 {item['id']}。"
+    return item
+
+
+def _reuse_price_alert(
+    user_id: int,
+    bot_id: int,
+    task_id: int,
+    spec: PriceAlertSpec,
+    text: str,
+) -> dict[str, Any] | None:
+    from .automation import _row_to_dict
+    from .db import get_conn
+    from .mybot_schedules import _schedule_item
+    from .mybot_task_dedupe import update_reusable_bot_task
+
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT * FROM automation_task WHERE id = ? AND user_id = ? AND bot_id = ?",
+            (int(task_id), int(user_id), int(bot_id)),
+        ).fetchone()
+    if row is None:
+        return None
+    task = _row_to_dict(row)
+    if str(task.get("status") or "") not in {"active", "paused"}:
+        return None
+    created, updated, reenabled = update_reusable_bot_task(
+        int(user_id),
+        task,
+        name=spec.name,
+        description=spec.description,
+        prompt=spec.prompt,
+        notify_channel=spec.channel,
+        symbols=[spec.symbol],
+        definition=compile_price_alert_definition(spec),
+        change_note="复用同条件到价任务",
+    )
+    item = _schedule_item(created)
+    item.update(_price_item_fields(bot_id, spec, int(created["id"])))
+    item["degraded"] = False
+    item["reused"] = True
+    item["updated"] = bool(updated or reenabled)
+    item["message"] = _created_message(
+        spec, text, reused=True, reenabled=reenabled, task_id=int(created["id"])
     )
     if "试跑" not in item["message"]:
         item["message"] += f" 要确认现在是否到价，可试跑任务 {item['id']}。"
     return item
+
+
+def _price_item_fields(bot_id: int, spec: PriceAlertSpec, task_id: int) -> dict[str, Any]:
+    return {
+        "kind": "workflow",
+        "task_type": "workflow",
+        "plan_type": "manual",
+        "schedule_type": "none",
+        "schedule_value": "",
+        "source": _SOURCE,
+        "symbol": spec.symbol,
+        "field": spec.field,
+        "op": spec.op,
+        "value": spec.value,
+        "value2": spec.value2,
+        "notify_channel": spec.channel,
+        "action": spec.action,
+        "watch_test_path": (
+            f"/api/mybots/{int(bot_id)}/schedules/{int(task_id)}/watch-test"
+        ),
+    }
 
 
 def apply_schedule_price_route(
@@ -469,20 +631,21 @@ def apply_schedule_price_route(
     text: str,
     name: str | None = None,
 ) -> dict[str, Any] | None:
-    """``create_bot_schedule`` 的到价分流。``None`` 表示仍走定时。"""
+    """到价分流不再静默落库。``None`` 表示仍走定时提案。
+
+    ready / degrade 直接拒绝写入。创建必须走带确认记录的
+    ``create_bot_price_alert`` / ``create_bot_schedule``。
+    """
+
+    del user_id, bot_id, name
     decision = interpret_price_alert(text)
     if decision.kind == "ignore":
         return None
     if decision.kind == "clarify":
         raise HTTPException(status_code=400, detail=decision.message)
-    if decision.kind == "ready":
-        return create_bot_price_alert(user_id, bot_id, text=text, name=name)
-    return _degrade_schedule(
-        user_id,
-        bot_id,
-        text=text,
-        name=name,
-        reason=decision.message,
+    raise HTTPException(
+        status_code=409,
+        detail="到价或降级提醒不能直接创建，需要用户确认。任务没有写入。",
     )
 
 
@@ -505,21 +668,34 @@ def price_alert_preempts_expert(text: str) -> PriceAlertDecision | None:
 
 
 def fulfill_price_alert_turn(user_id: int, bot_id: int, text: str) -> dict[str, str] | None:
-    """到价句本地编译。对话入口默认不调用。
+    """回滚路径上的到价短路。只出确认卡，不静默 INSERT。
 
     返回 ``None`` 时，回滚路径继续原来的专家/本地分流。
-    ``create_bot_price_alert`` 仍是 mybot agent 的工具。
+    ``create_bot_price_alert`` 仍是 mybot agent 的工具。本函数不读 ROUTING / CUTOVER。
     """
     if price_alert_preempts_expert(text) is None:
         return None
+    from .mybot_task_gate import USER_TURN, ApprovalRequired, SelfTalkDenied
+
     try:
-        item = create_bot_price_alert(int(user_id), int(bot_id), text=text)
+        create_bot_price_alert(
+            int(user_id),
+            int(bot_id),
+            text=text,
+            turn=USER_TURN,
+            stage=True,
+            commit=False,
+        )
+    except ApprovalRequired as exc:
+        return {"answer": str(exc.card.get("message") or "请确认后再创建到价提醒。")}
+    except SelfTalkDenied as exc:
+        return {"answer": str(exc)}
     except HTTPException as exc:
         detail = exc.detail if isinstance(exc.detail, str) else "到价提醒没有创建"
         if exc.status_code >= 500 or exc.status_code == 404:
             return {"error": detail}
         return {"answer": detail}
-    return {"answer": str(item.get("message") or "已处理到价提醒。")}
+    return {"answer": "请确认后再创建到价提醒。"}
 
 
 def preview_price_alert(text: str) -> dict[str, Any]:
@@ -572,6 +748,9 @@ def _degrade_schedule(
     text: str,
     name: str | None,
     reason: str,
+    turn=None,
+    stage: bool = False,
+    commit: bool = True,
 ) -> dict[str, Any]:
     from .mybot_schedules import create_bot_schedule
 
@@ -583,6 +762,9 @@ def _degrade_schedule(
             name=name,
             _skip_price_route=True,
             degrade_reason=reason,
+            turn=turn,
+            stage=stage,
+            commit=commit,
         )
     except HTTPException as exc:
         detail = exc.detail if isinstance(exc.detail, str) else "创建失败"

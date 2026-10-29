@@ -46,8 +46,23 @@ def migrate_prompt_price_watch(
     task_id: int,
     *,
     confirm: bool,
+    turn=None,
+    stage: bool = False,
 ) -> dict[str, Any]:
-    """``confirm`` 为假时只返回预览。为真时新建工作流并停用原任务。"""
+    """``confirm`` 为假时只返回预览。
+
+    ``confirm=true`` 只是模型布尔，不能落库。没有 ``actor=user_http`` 的
+    确认记录时，最多登记一张确认卡。
+    """
+    from .mybot_task_gate import (
+        ApprovalRequired,
+        condition_key,
+        find_reusable_task_id,
+        lookup_approved,
+        refuse_unless_user_turn,
+        stage_approval,
+    )
+
     task = _task(user_id, bot_id, task_id)
     suggestion = classify_price_alert_migration(task)
     if suggestion is None:
@@ -59,26 +74,124 @@ def migrate_prompt_price_watch(
         return {**suggestion, "applied": False}
     if not confirm:
         return {**suggestion, "applied": False}
-    from .price_alert_compile import create_bot_price_alert
+    refuse_unless_user_turn(turn)
+    fingerprint = condition_key(f"migrate\n{int(task_id)}")
+    approval = lookup_approved(int(user_id), int(bot_id), "migrate", fingerprint)
+    if approval is None:
+        if not stage:
+            raise ApprovalRequired(
+                {
+                    "applied": False,
+                    "message": "需要用户确认后才能迁移盯盘。模型里的 confirm 不算确认。",
+                }
+            )
+        reuse_id = _migration_reuse_id(user_id, bot_id, suggestion, task_id)
+        if reuse_id:
+            message = (
+                f"请确认：将停用提示词任务 #{int(task_id)}，"
+                f"并复用已有到价任务 #{reuse_id}，不另建。"
+                "确认前不会改原任务。"
+            )
+        else:
+            message = (
+                f"请确认：将停用提示词任务 #{int(task_id)}，并新建到价工作流。"
+                "确认前不会改原任务。"
+            )
+        card = stage_approval(
+            user_id=int(user_id),
+            bot_id=int(bot_id),
+            kind="migrate",
+            fingerprint=fingerprint,
+            payload={
+                "task_id": int(task_id),
+                "text": str(suggestion.get("text") or ""),
+                "name": str(task.get("name") or "") or None,
+            },
+            message=message,
+            reuse_task_id=reuse_id,
+        )
+        return {**suggestion, "applied": False, **card}
+    return commit_approved_migration(int(user_id), int(bot_id), _migration_payload(task, suggestion), approval)
 
-    created = create_bot_price_alert(
-        int(user_id),
-        int(bot_id),
-        text=str(suggestion["text"]),
-        name=str(task.get("name") or "") or None,
+
+def commit_approved_migration(
+    user_id: int,
+    bot_id: int,
+    payload: dict,
+    approval: dict,
+) -> dict[str, Any]:
+    """用户确认后才停用原任务并建成或复用到价工作流。"""
+
+    from .mybot_task_gate import assert_user_grant, condition_key, consume_approval
+    from .price_alert_compile import (
+        _insert_price_alert_row,
+        _reuse_price_alert,
+        _spec_from_payload,
     )
+
+    task_id = int(payload.get("task_id") or 0)
+    fingerprint = condition_key(f"migrate\n{task_id}")
+    assert_user_grant(approval, kind="migrate", fingerprint=fingerprint)
+    task = _task(user_id, bot_id, task_id)
+    suggestion = classify_price_alert_migration(task)
+    if suggestion is None or not suggestion.get("applicable"):
+        raise HTTPException(status_code=409, detail="这条已经不能迁移")
+    spec = _spec_from_payload(
+        {
+            "text": str(payload.get("text") or suggestion.get("text") or ""),
+            "name": payload.get("name") or task.get("name"),
+        }
+    )
+    text = str(payload.get("text") or suggestion.get("text") or "")
+    reuse_id = approval.get("reuse_task_id")
+    if reuse_id:
+        created = _reuse_price_alert(int(user_id), int(bot_id), int(reuse_id), spec, text)
+    else:
+        created = None
+    if created is None:
+        created = _insert_price_alert_row(int(user_id), int(bot_id), spec, text)
     new_id = int(created["id"])
     _pause_replaced(user_id, task_id, task, new_id)
+    consume_approval(int(approval["id"]), new_id)
+    reused = bool(created.get("reused"))
+    action = "复用" if reused else "建成"
     return {
         **suggestion,
         "applied": True,
+        "reused": reused,
         "old_task_id": int(task_id),
         "new_task_id": new_id,
+        "id": new_id,
         "message": (
-            f"已把任务 {task_id} 停用，并建成到价工作流 {new_id}。"
+            f"已把任务 {task_id} 停用，并{action}到价工作流 {new_id}。"
             f"{created.get('message') or ''}"
         ),
     }
+
+
+def _migration_payload(task: dict, suggestion: dict) -> dict:
+    return {
+        "task_id": int(task["id"]),
+        "text": str(suggestion.get("text") or ""),
+        "name": str(task.get("name") or "") or None,
+    }
+
+
+def _migration_reuse_id(user_id: int, bot_id: int, suggestion: dict, task_id: int) -> int | None:
+    from .mybot_task_dedupe import find_reusable_bot_task, price_condition_from_spec
+    from .price_alert_compile import interpret_price_alert
+
+    decision = interpret_price_alert(str(suggestion.get("text") or ""))
+    if decision.kind != "ready" or decision.spec is None:
+        return None
+    existing = find_reusable_bot_task(
+        int(user_id),
+        int(bot_id),
+        price_condition_from_spec(decision.spec),
+    )
+    if existing is None or int(existing["id"]) == int(task_id):
+        return None
+    return int(existing["id"])
 
 
 def _ready_proposal_text(parsed: dict, interpret) -> str:
@@ -112,35 +225,28 @@ def compile_condition_proposal(
     bot_id: int | None,
     parsed: dict,
 ) -> dict | None:
-    """W3 等条件提案若能编成到价，直接建成工作流。
+    """条件提案不再静默建成 active 工作流。
 
-    ``None`` 表示仍走原来的待批准提示词提案。
-    能映射但创建失败时返回没有 id 的字典，调用方不要再落提示词壳。
+    能编成到价也返回 ``None``，调用方仍把原提案写成 ``pending_approval``。
+    真正的到价工作流要等用户确认 ``create_bot_price_alert``。
     """
+
+    del user_id
     if bot_id is None:
         return None
     task_type = str(parsed.get("task_type") or "")
     if task_type not in _CONDITION_TYPES:
         return None
-    from .price_alert_compile import create_bot_price_alert, interpret_price_alert
+    from .price_alert_compile import interpret_price_alert
 
     text = _ready_proposal_text(parsed, interpret_price_alert)
     if not text:
         return None
-    try:
-        return create_bot_price_alert(
-            int(user_id),
-            int(bot_id),
-            text=text,
-            name=str(parsed.get("name") or "") or None,
-        )
-    except HTTPException:
-        logger.info(
-            "condition proposal price compile refused user_id=%s bot_id=%s",
-            user_id,
-            bot_id,
-        )
-        return {"id": None}
+    logger.info(
+        "condition proposal stays pending_approval bot_id=%s",
+        bot_id,
+    )
+    return None
 
 
 def classify_price_alert_migration(task: dict) -> dict | None:

@@ -246,7 +246,7 @@ class ExecuteExpertGateTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(expert.await_args.kwargs["image_paths"], [])
 
     async def test_price_alert_compiles_before_expert_call(self) -> None:
-        """关键词仍标 expert，但到价句在路由开关之前本地编译。"""
+        """关键词仍标 expert，但到价句在路由开关之前只出确认卡，不建任务。"""
         samples = (
             "盯伦敦金低于4000高于4200提醒我",
             "茅台跌破1300提醒我",
@@ -295,32 +295,31 @@ class ExecuteExpertGateTests(unittest.IsolatedAsyncioTestCase):
                         (user_id, bot_id),
                     ).fetchone()
                 self.assertEqual(run["status"], "succeeded")
+                self.assertIn("确认", run["answer"])
                 self.assertIn("到价工作流", run["answer"])
                 self.assertNotIn("研报", run["answer"])
-                self.assertEqual(task["task_type"], "workflow")
-                self.assertEqual(task["source"], "mybot_workflow")
-                definition = task["definition"]
-                if isinstance(definition, str):
-                    definition = json.loads(definition)
-                nodes = definition["params"]["workflow"]["nodes"]
-                triggers = [node for node in nodes if node["type"] == "trigger"]
-                self.assertTrue(triggers)
-                self.assertTrue(
-                    all(node["data"].get("action") == "notify_only" for node in triggers)
-                )
+                self.assertIsNone(task)
+                with get_conn() as conn:
+                    approval = conn.execute(
+                        "SELECT kind, status, actor, payload_json "
+                        "FROM mybot_task_approval "
+                        "WHERE user_id = ? AND bot_id = ? ORDER BY id DESC LIMIT 1",
+                        (user_id, bot_id),
+                    ).fetchone()
+                self.assertEqual(approval["kind"], "price_alert")
+                self.assertEqual(approval["status"], "pending")
+                self.assertEqual(approval["actor"], "proposal")
+                payload = json.loads(approval["payload_json"])
                 if "伦敦金" in text:
-                    ops = [
-                        node["data"]["op"]
-                        for node in nodes
-                        if node["type"] == "indicator"
-                    ]
-                    self.assertEqual(ops, ["lt", "gt"])
+                    self.assertEqual(payload["symbol"], "XAUUSD")
+                    self.assertEqual(payload["op"], "not_between")
+                    self.assertEqual(payload["value"], 4000)
+                    self.assertEqual(payload["value2"], 4200)
                 else:
-                    indicator = next(
-                        node for node in nodes if node["type"] == "indicator"
-                    )
-                    self.assertEqual(indicator["data"]["field"], "last")
-                    self.assertEqual(indicator["data"]["op"], "lt")
+                    self.assertEqual(payload["symbol"], "600519.SH")
+                    self.assertEqual(payload["field"], "last")
+                    self.assertEqual(payload["op"], "lt")
+                    self.assertEqual(payload["value"], 1300)
 
     async def test_classifier_error_fail_closed_to_local(self) -> None:
         text = "提醒我喝水"
