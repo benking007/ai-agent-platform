@@ -955,7 +955,7 @@ button { -webkit-tap-highlight-color: transparent; }
   line-break: strict;
   text-autospace: ideograph-alpha ideograph-numeric;
   text-spacing-trim: trim-start;
-  -webkit-font-smoothing: antialiased;
+  /* Default smoothing. Grayscale antialiasing thins these 15px strokes on macOS. */
   font-kerning: normal;
   font-variant-numeric: lining-nums;
   font-size: var(--thread-body);
