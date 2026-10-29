@@ -79,7 +79,12 @@ class ScheduleWakeStaysLocalTests(unittest.IsolatedAsyncioTestCase):
         routed.assert_not_called()
         light.assert_awaited()
         extra = light.await_args.kwargs["system_extra"]
+        allow = light.await_args.kwargs["tools_allowlist"]
         self.assertIn("不要写成研报", extra)
+        self.assertIn("不要调用 create_bot_price_alert", extra)
+        self.assertNotIn("create_bot_price_alert", allow)
+        self.assertNotIn("create_bot_schedule", allow)
+        self.assertIn("quote_a_realtime", allow)
         self.assertNotIn("不会自动打开专家", extra)
         self.assertNotIn("交给专家", extra)
         self.assertNotIn("才走原来的分流", extra)

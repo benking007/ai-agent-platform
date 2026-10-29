@@ -28,6 +28,7 @@ _EXPERT_TURN_SYSTEM = (
     "如果用户明确要盯盘、到价、跌破、涨过、高于或低于某个价格，"
     "必须调用 create_bot_price_alert，不要调用 create_bot_schedule，"
     "也不要只回确认话术、研报卡或提示词提案。"
+    "同一 bot、同一标的、同一阈值已有任务时，工具会沿用那一条，不要换标题再调一次。"
     "如果用户明确要定时提醒、周期任务或只提醒一次，调用 create_bot_schedule，"
     "不要只口头答应。到点唤醒默认留在这个 bot 本地，创建时不要指定专家。"
 )
@@ -98,6 +99,22 @@ _LIGHT_TOOLS = (
     "dispatch_to_expert",
     "send_to_bot",
 )
+# 定时唤醒的原文常常就是盯盘句。留着创建工具，每拍都会再插一条任务。
+_WAKE_BLOCKED_TOOLS = frozenset(
+    {
+        "create_bot_schedule",
+        "create_bot_price_alert",
+        "migrate_prompt_price_watch",
+    }
+)
+
+
+def _light_tools(*, schedule_wake: bool) -> list[str]:
+    if not schedule_wake:
+        return list(_LIGHT_TOOLS)
+    return [name for name in _LIGHT_TOOLS if name not in _WAKE_BLOCKED_TOOLS]
+
+
 # 日常对话走本地轻量通道，多工具回合与对话门控同量级，固定 150 轮。
 _LIGHT_MAX_ITER = 150
 # 静态系统提示的内置回退，也是 agent_prompt_templates.mybot_local_system 的种子。
@@ -110,6 +127,7 @@ _DEFAULT_MYBOT_LOCAL_SYSTEM = (
     "不要声称系统没有时钟。"
     "盯盘、到价、跌破、涨过、高于或低于某个价格时，调用 create_bot_price_alert，"
     "不要调用 create_bot_schedule，也不要写成研报。"
+    "同一 bot、同一标的、同一阈值已有未结束任务时，工具会沿用那一条，不要换标题再创建。"
     "用户问有没有半小时提示词盯盘可以换成工作流时，先调用 suggest_price_alert_migration；"
     "只有用户明确同意后，才调用 migrate_prompt_price_watch 且 confirm=true。"
     "只有用户明确要求定时提醒、周期任务或只提醒一次时，才调用 create_bot_schedule；"
@@ -308,6 +326,9 @@ async def _execute_light_chat(
             "默认按任务原文做提醒或短答：喝水、休息、站起来这类提醒就直接提醒，"
             "不要写成研报，也不要因为人设改去分析行情。"
             "需要现价、日线、持仓时可以调用工具，但仍然短答。"
+            "不要调用 create_bot_price_alert 或 create_bot_schedule。"
+            "任务原文里的到价、跌破、涨过也不要再新建盯盘或定时。"
+            "已经在跑的提醒直接短答。"
         )
     if extra:
         system_extra = f"{system_extra}\n人设：{extra}"
@@ -390,7 +411,7 @@ async def _execute_light_chat(
             context=context,
             system_extra=system_extra,
             max_iter=_LIGHT_MAX_ITER,
-            tools_allowlist=list(_LIGHT_TOOLS),
+            tools_allowlist=_light_tools(schedule_wake=schedule_wake),
             on_event=on_event,
             image_paths=image_paths or None,
         )

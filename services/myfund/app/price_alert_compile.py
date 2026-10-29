@@ -23,19 +23,30 @@
 
 编不了的多标的、或明确的「每 N 分钟写分析」，降级为 ``create_bot_schedule``
 并在回复里写明原因。缺标的、缺阈值、外部渠道未配置时不建任务。
+
+同一用户、同一 bot、同一标的和同一阈值已有未结束的到价工作流时，再次创建
+沿用那一条，不再插入。双向 ``not_between`` 与拆开的低于 / 高于视为同一条。
 """
 
 from __future__ import annotations
 
+import json
+import logging
 import math
 import re
 from dataclasses import dataclass
 from typing import Any
 
+logger = logging.getLogger(__name__)
+
 from fastapi import HTTPException
 
 _SOURCE = "mybot_workflow"
 _DEFAULT_INTERVAL_SEC = 300
+# 已结束的不挡新任务。暂停的仍算同一条，避免关掉一条后又被对话重新堆上去。
+_OPEN_PRICE_ALERT_STATUSES = frozenset(
+    {"draft", "pending_approval", "active", "paused", "building"}
+)
 _DEFAULT_COOLDOWN_SEC = 1800
 _RANGE_OPS = frozenset({"between", "not_between"})
 _OPS = frozenset({"gt", "gte", "lt", "lte", "eq", "ne", "between", "not_between"})
@@ -260,6 +271,224 @@ def compile_price_alert_definition(spec: PriceAlertSpec) -> dict[str, Any]:
     return definition
 
 
+def _norm_symbol(symbol: str) -> str:
+    text = str(symbol or "").strip()
+    if re.fullmatch(r"[A-Za-z0-9.]+", text):
+        return text.upper()
+    return text
+
+
+def _norm_bound(value: Any) -> str | None:
+    if value is None or value == "":
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(number):
+        return None
+    if number.is_integer():
+        return str(int(number))
+    return f"{number:.8f}".rstrip("0").rstrip(".")
+
+
+def _price_identity(
+    symbol: str,
+    field: str,
+    op: str,
+    value: Any,
+    value2: Any = None,
+) -> tuple[str, str, str, str, str | None] | None:
+    """标的 + 字段 + 阈值。双向区间外与一高一低两条链是同一把钥匙。"""
+    symbol_text = _norm_symbol(symbol)
+    field_text = str(field or "").strip()
+    op_text = str(op or "").strip().lower()
+    if not symbol_text or not field_text or op_text not in _OPS:
+        return None
+    if op_text in _RANGE_OPS:
+        low = _norm_bound(value)
+        high = _norm_bound(value2)
+        if low is None or high is None or float(low) > float(high):
+            return None
+        kind = "outside" if op_text == "not_between" else "inside"
+        return (symbol_text, field_text, kind, low, high)
+    bound = _norm_bound(value)
+    if bound is None:
+        return None
+    return (symbol_text, field_text, op_text, bound, None)
+
+
+def _identity_from_spec(spec: PriceAlertSpec):
+    return _price_identity(spec.symbol, spec.field, spec.op, spec.value, spec.value2)
+
+
+def _load_json(value: Any) -> Any:
+    if isinstance(value, str):
+        try:
+            return json.loads(value)
+        except json.JSONDecodeError:
+            return None
+    return value
+
+
+def _graph_nodes(definition: Any) -> list[dict[str, Any]]:
+    parsed = _load_json(definition)
+    if not isinstance(parsed, dict):
+        return []
+    params = parsed.get("params")
+    graph = params.get("workflow") if isinstance(params, dict) else None
+    if not isinstance(graph, dict):
+        return []
+    nodes = graph.get("nodes")
+    if not isinstance(nodes, list):
+        return []
+    return [node for node in nodes if isinstance(node, dict)]
+
+
+def _identity_from_definition(
+    definition: Any,
+    symbols: Any = None,
+) -> tuple[str, str, str, str, str | None] | None:
+    nodes = _graph_nodes(definition)
+    watches: list[dict[str, Any]] = []
+    indicators: list[dict[str, Any]] = []
+    found_symbols: list[str] = []
+    for node in nodes:
+        kind = node.get("type")
+        data = node.get("data") if isinstance(node.get("data"), dict) else {}
+        if kind in {"product", "data_script"}:
+            params = data.get("params") if isinstance(data.get("params"), dict) else {}
+            symbol = str(data.get("symbol") or params.get("symbol") or "").strip()
+            if symbol and symbol not in found_symbols:
+                found_symbols.append(symbol)
+        if kind not in {"watch", "indicator"}:
+            continue
+        bucket = watches if kind == "watch" else indicators
+        bucket.append(data)
+    conditions = watches or indicators
+    if not conditions:
+        return None
+    fields = {str(item.get("field") or "").strip() for item in conditions}
+    if len(fields) != 1:
+        return None
+    field = next(iter(fields))
+    if not field:
+        return None
+    if len(found_symbols) == 1:
+        symbol = found_symbols[0]
+    else:
+        fallback = _load_json(symbols)
+        if not isinstance(fallback, list):
+            fallback = []
+        cleaned = [str(item).strip() for item in fallback if str(item).strip()]
+        if found_symbols or len(cleaned) != 1:
+            return None
+        symbol = cleaned[0]
+    parsed: list[dict[str, Any]] = []
+    for item in conditions:
+        op = str(item.get("op") or "").strip().lower()
+        if op not in _OPS:
+            return None
+        parsed.append(item | {"op": op})
+    if len(parsed) == 1:
+        item = parsed[0]
+        return _price_identity(
+            symbol, field, item["op"], item.get("value"), item.get("value2")
+        )
+    lows = [item for item in parsed if item["op"] == "lt"]
+    highs = [item for item in parsed if item["op"] == "gt"]
+    if len(parsed) == 2 and len(lows) == 1 and len(highs) == 1:
+        low = _norm_bound(lows[0].get("value"))
+        high = _norm_bound(highs[0].get("value"))
+        if low is None or high is None or float(low) >= float(high):
+            return None
+        return (_norm_symbol(symbol), field, "outside", low, high)
+    return None
+
+
+def _task_identity(row) -> tuple[str, str, str, str, str | None] | None:
+    keys = row.keys() if hasattr(row, "keys") else []
+    definition = row["definition"] if "definition" in keys else None
+    symbols = row["symbols"] if "symbols" in keys else None
+    return _identity_from_definition(definition, symbols)
+
+
+def _find_same_price_alert(conn, user_id: int, bot_id: int, spec: PriceAlertSpec):
+    wanted = _identity_from_spec(spec)
+    if wanted is None or not hasattr(conn, "execute"):
+        return None
+    rows = conn.execute(
+        "SELECT * FROM automation_task "
+        "WHERE user_id = ? AND bot_id = ? AND task_type = ? "
+        "ORDER BY id ASC",
+        (int(user_id), int(bot_id), "workflow"),
+    ).fetchall()
+    fallback = None
+    for row in rows:
+        status = str(row["status"] or "active")
+        if status not in _OPEN_PRICE_ALERT_STATUSES:
+            continue
+        if _task_identity(row) != wanted:
+            continue
+        if status == "active" and bool(row["enabled"]):
+            return row
+        if fallback is None:
+            fallback = row
+    return fallback
+
+
+def _reused_price_alert_item(row, spec: PriceAlertSpec) -> dict[str, Any]:
+    from .mybot_schedules import _schedule_item
+
+    item = _schedule_item(row)
+    enabled = bool(item.get("enabled"))
+    status = str(item.get("status") or "")
+    if enabled and status == "active":
+        state = "仍在运行"
+    elif status == "paused" or not enabled:
+        state = "目前暂停着，没有重新打开"
+    else:
+        state = f"当前状态是{status}"
+    phrase = _condition_phrase(
+        spec.label, spec.symbol, spec.op, spec.value, spec.value2, spec.unit
+    )
+    channel = item.get("notify_channel") or spec.channel
+    message = (
+        f"已有相同到价提醒，沿用任务 {item['id']}（{item['name']}），{state}。"
+        f"{phrase}。"
+    )
+    if channel and spec.channel and channel != spec.channel:
+        message += f"通知仍走原来的渠道（{channel}）。"
+    bot_id = item.get("bot_id")
+    item.update(
+        {
+            "kind": "workflow",
+            "task_type": item.get("task_type") or "workflow",
+            "source": _SOURCE,
+            "symbol": spec.symbol,
+            "field": spec.field,
+            "op": spec.op,
+            "value": spec.value,
+            "value2": spec.value2,
+            "notify_channel": channel,
+            "action": spec.action,
+            "degraded": False,
+            "reused": True,
+            "created": False,
+            "message": message,
+        }
+    )
+    if item.get("plan_type") == "manual":
+        # 库里的 none 会落成 interval，避免调度；回给模型时仍写成不按 cron 跑。
+        item["schedule_type"] = "none"
+        item["schedule_value"] = ""
+    if bot_id is not None:
+        item["watch_test_path"] = (
+            f"/api/mybots/{int(bot_id)}/schedules/{int(item['id'])}/watch-test"
+        )
+    return item
+
+
 def create_bot_price_alert(
     user_id: int,
     bot_id: int,
@@ -276,7 +505,10 @@ def create_bot_price_alert(
     channel: str | None = None,
     name: str | None = None,
 ) -> dict[str, Any]:
-    """校验通过后 ``insert_automation``。无法映射时降级定时，并写明原因。"""
+    """校验通过后 ``insert_automation``。无法映射时降级定时，并写明原因。
+
+    同一 bot 上已有未结束的相同标的和阈值时，返回那一条，不插入新行。
+    """
     decision = interpret_price_alert(
         text,
         symbol=symbol,
@@ -305,14 +537,25 @@ def create_bot_price_alert(
         )
     spec = decision.spec
     assert spec is not None
-    _ensure_channel(user_id, spec.channel)
-    definition = compile_price_alert_definition(spec)
     from .automation import insert_automation
     from .db import get_conn
     from .mybot_schedules import _require_schedule_bot
 
     with get_conn() as conn:
         _require_schedule_bot(conn, int(user_id), int(bot_id))
+        existing = _find_same_price_alert(conn, int(user_id), int(bot_id), spec)
+    if existing is not None:
+        item = _reused_price_alert_item(existing, spec)
+        logger.info(
+            "price alert reused user_id=%s bot_id=%s task_id=%s symbol=%s",
+            int(user_id),
+            int(bot_id),
+            item.get("id"),
+            spec.symbol,
+        )
+        return item
+    _ensure_channel(user_id, spec.channel)
+    definition = compile_price_alert_definition(spec)
     created = insert_automation(
         int(user_id),
         name=spec.name,

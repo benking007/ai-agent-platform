@@ -230,6 +230,14 @@ def _resolved_schedule(
     return parsed
 
 
+def _ready_price_text(text: str, prompt: str | None, interpret) -> str:
+    """原话或到点正文里，第一段能编成到价的句子。空串表示不是到价。"""
+    for candidate in (text, _text(prompt)):
+        if candidate and interpret(candidate).kind == "ready":
+            return candidate
+    return ""
+
+
 def create_bot_schedule(
     user_id: int,
     bot_id: int,
@@ -246,21 +254,36 @@ def create_bot_schedule(
 
     一次性任务 plan_type=once。到点唤醒成功后删除该行，见 mybot_wake。
     到价/盯盘不走这里：能编译成工作流时改走 ``create_bot_price_alert``。
+    模型同时塞了 cron 也一样改走，避免再留下一条到点唤醒、反复新建盯盘的定时壳。
     """
     from .db import get_conn
 
     cleaned_text = _text(text)
-    if not _skip_price_route and cleaned_text and not _text(cron):
-        from .price_alert_compile import apply_schedule_price_route
-
-        routed = apply_schedule_price_route(
-            int(user_id),
-            int(bot_id),
-            text=cleaned_text,
-            name=name,
+    if not _skip_price_route:
+        from .price_alert_compile import (
+            apply_schedule_price_route,
+            interpret_price_alert,
         )
-        if routed is not None:
-            return routed
+
+        ready = _ready_price_text(cleaned_text, prompt, interpret_price_alert)
+        if ready:
+            routed = apply_schedule_price_route(
+                int(user_id),
+                int(bot_id),
+                text=ready,
+                name=name,
+            )
+            if routed is not None:
+                return routed
+        elif cleaned_text and not _text(cron):
+            routed = apply_schedule_price_route(
+                int(user_id),
+                int(bot_id),
+                text=cleaned_text,
+                name=name,
+            )
+            if routed is not None:
+                return routed
     parsed = _resolved_schedule(
         text=text, cron=cron, plan=plan, name=name, prompt=prompt
     )
