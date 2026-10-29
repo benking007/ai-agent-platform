@@ -411,6 +411,39 @@ test('bot schedules list and enabled patch', async () => {
   }
 });
 
+test('bot memos list preview and delete stay on this bot', async () => {
+  const mock = withFetch((url, options = {}) => {
+    const method = String(options.method || 'GET').toUpperCase();
+    if (method === 'DELETE') {
+      return jsonResponse({ ok: true, deleted: true, id: 3 });
+    }
+    if (String(url).endsWith('/memos/preview')) {
+      return jsonResponse({ char_count: 12, selected_ids: [3], dropped_ids: [] });
+    }
+    return jsonResponse({
+      items: [{ id: 3, what: '不喝咖啡', injection: 'selected' }],
+      preview: { char_count: 12, char_cap: 2000, inject_limit: 50, selected_ids: [3] },
+    });
+  });
+  try {
+    const listed = await mybotsApi.memos(7, { includeExpired: true });
+    assert.equal(listed.items[0].what, '不喝咖啡');
+    assert.equal(mock.calls[0].url, '/api/mybots/7/memos?include_expired=true');
+    const plain = await mybotsApi.memos(7);
+    assert.equal(plain.preview.inject_limit, 50);
+    assert.equal(mock.calls[1].url, '/api/mybots/7/memos');
+    const preview = await mybotsApi.memoPreview(7);
+    assert.equal(preview.char_count, 12);
+    assert.equal(mock.calls[2].url, '/api/mybots/7/memos/preview');
+    const removed = await mybotsApi.deleteMemo(7, 3);
+    assert.equal(removed.deleted, true);
+    assert.equal(mock.calls[3].url, '/api/mybots/7/memos/3');
+    assert.equal(mock.calls[3].options.method, 'DELETE');
+  } finally {
+    mock.restore();
+  }
+});
+
 test('library list and upload omit json content type', async () => {
   const mock = withFetch((url, options = {}) => {
     const method = String(options.method || 'GET').toUpperCase();

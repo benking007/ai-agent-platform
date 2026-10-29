@@ -12,6 +12,17 @@ function RowIcon({ kind }) {
       </span>
     );
   }
+  if (kind === 'memo') {
+    return (
+      <span className="manage-row-icon" aria-hidden="true">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+          <path d="M7 3h8l4 4v14H7z" />
+          <path d="M15 3v5h5" />
+          <path d="M10 12h6M10 16h4" />
+        </svg>
+      </span>
+    );
+  }
   if (kind === 'schedule') {
     return (
       <span className="manage-row-icon" aria-hidden="true">
@@ -152,6 +163,11 @@ export default function BotManageHome() {
           to={`/${botId}/manage/library`}
           kind="library"
           label="资料库"
+        />
+        <ManageRow
+          to={`/${botId}/manage/memos`}
+          kind="memo"
+          label="记忆"
         />
       </nav>
     </ManageScaffold>

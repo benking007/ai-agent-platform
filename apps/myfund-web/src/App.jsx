@@ -28,6 +28,7 @@ const AutomationEngineAdmin = lazy(() => import('./pages/AutomationEngineAdmin.j
 const ChatGateAdmin = lazy(() => import('./pages/ChatGateAdmin.jsx'));
 const HarnessConfig = lazy(() => import('./pages/HarnessConfig.jsx'));
 const SettingsAdmin = lazy(() => import('./pages/SettingsAdmin.jsx'));
+const MemoAdmin = lazy(() => import('./pages/MemoAdmin.jsx'));
 const AgentsFilesAdmin = lazy(() => import('./pages/AgentsFilesAdmin.jsx'));
 const AgentPromptTemplatesAdmin = lazy(() => import('./pages/AgentPromptTemplatesAdmin.jsx'));
 const GuidesAdmin = lazy(() => import('./pages/GuidesAdmin.jsx'));
@@ -242,6 +243,14 @@ export default function App() {
         element={
           <RequireAuth>
             <HarnessConfig />
+          </RequireAuth>
+        }
+      />
+      <Route
+        path="/admin/mybot-memo"
+        element={
+          <RequireAuth>
+            <MemoAdmin />
           </RequireAuth>
         }
       />

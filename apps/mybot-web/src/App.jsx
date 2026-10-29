@@ -10,6 +10,7 @@ import BotManageHome from './pages/manage/BotManageHome.jsx';
 import BotEdit from './pages/manage/BotEdit.jsx';
 import ExpertAnalysis from './pages/manage/ExpertAnalysis.jsx';
 import LibraryList from './pages/manage/LibraryList.jsx';
+import MemoList from './pages/manage/MemoList.jsx';
 import ScheduleList from './pages/manage/ScheduleList.jsx';
 
 function Authed() {
@@ -38,6 +39,7 @@ export default function App() {
         <Route path="/:botId/manage/expert" element={<ExpertAnalysis />} />
         <Route path="/:botId/manage/edit" element={<BotEdit />} />
         <Route path="/:botId/manage/schedules" element={<ScheduleList />} />
+        <Route path="/:botId/manage/memos" element={<MemoList />} />
         <Route path="/:botId/manage/library" element={<LibraryList />} />
         <Route path="/:botId/manage" element={<BotManageHome />} />
         <Route path="/:id" element={<Chat />} />

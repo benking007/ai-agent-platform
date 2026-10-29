@@ -59,6 +59,7 @@ from .models import router as models_router
 from .mybot_models import router as mybot_models_router
 from .expert import router as expert_router
 from .mybot import router as mybot_router
+from .mybot_memo import admin_router as mybot_memo_admin_router
 from .connector_routes import router as connector_router
 from .notify import ADAPTER_REGISTRY, notification_retry_loop
 from .notify import router as notify_router
@@ -498,6 +499,7 @@ app.include_router(notify_router)      # 新 GET/POST/PATCH /api/channels + test
 app.include_router(proxy_router)  # 路由内已含 /api 前缀
 app.include_router(chat_router)   # 路由内已含 /api 前缀
 app.include_router(mybot_router)
+app.include_router(mybot_memo_admin_router)
 app.include_router(connector_router)
 app.include_router(expert_router)
 app.include_router(share_router)  # 对话分享：鉴权管理 + token 公开只读

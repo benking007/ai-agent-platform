@@ -548,6 +548,12 @@ function automationRunsQuery(opts = {}) {
 }
 
 // 自动化全局配置与运营统计；所有端点由后端统一校验 admin 权限。
+export const mybotMemoAdminApi = {
+  get: () => api.get('/admin/mybot-memo-config'),
+  save: (payload) => api.put('/admin/mybot-memo-config', payload),
+  removeBot: (botId) => api.del(`/admin/mybot-memo-config/${encodeURIComponent(botId)}`),
+};
+
 export const automationAdminApi = {
   getConfig: () => api.get('/admin/automation-config'),
   saveConfig: (payload) => api.put('/admin/automation-config', payload),

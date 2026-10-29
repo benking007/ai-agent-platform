@@ -4045,3 +4045,130 @@ input:focus, textarea:focus {
   font-size: 15px;
   font-weight: 600;
 }
+
+.memo-toolbar {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: 12px;
+}
+
+.memo-expired-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.memo-preview {
+  padding: 14px 16px;
+  border-radius: 16px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  margin-bottom: 8px;
+}
+
+.memo-preview-count {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.memo-preview-meta,
+.memo-hint {
+  margin: 6px 0 0;
+  text-align: left;
+}
+
+.memo-preview-warn {
+  margin: 10px 0 0;
+  padding: 8px 12px;
+  border-radius: 10px;
+  border-left: 3px solid #c48a12;
+  background: #fff6d6;
+  color: #7a5410;
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.memo-list {
+  list-style: none;
+  margin: 12px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.memo-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 16px;
+  border-radius: 16px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+}
+
+.memo-row.is-dropped {
+  opacity: 0.72;
+}
+
+.memo-copy {
+  min-width: 0;
+}
+
+.memo-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.memo-flag {
+  font-size: 12px;
+  font-weight: 500;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--muted);
+}
+
+.memo-flag.is-selected {
+  color: var(--ink);
+}
+
+.memo-when,
+.memo-meta {
+  margin-top: 4px;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.memo-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.memo-delete,
+.memo-cancel {
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink);
+  border-radius: 999px;
+  padding: 6px 12px;
+  font-size: 13px;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.memo-delete {
+  color: #9f2d2d;
+}

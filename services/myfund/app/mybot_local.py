@@ -95,6 +95,9 @@ _BOT_CHAT_WRITE_TOOLS = (
     "send_to_bot",
     "dispatch_to_expert",
 )
+# 便签不进 invest 默认目录。读工具每个 bot 回合都在；写工具只在用户回合。
+from .mybot_memo import MEMO_READ_TOOLS as _MEMO_READ_TOOLS
+from .mybot_memo import MEMO_WRITE_TOOLS as _MEMO_WRITE_TOOLS
 
 
 def bot_chat_tool_allowlist(*, allow_task_writes: bool) -> list[str]:
@@ -120,6 +123,17 @@ def bot_chat_tool_allowlist(*, allow_task_writes: bool) -> list[str]:
             continue
         names.append(name)
         seen.add(name)
+    for name in _MEMO_READ_TOOLS:
+        if name in seen:
+            continue
+        names.append(name)
+        seen.add(name)
+    if allow_task_writes:
+        for name in _MEMO_WRITE_TOOLS:
+            if name in seen:
+                continue
+            names.append(name)
+            seen.add(name)
     return names
 
 
@@ -155,6 +169,10 @@ _DEFAULT_MYBOT_LOCAL_SYSTEM = (
     "用户用 @ 点名另一个自己的 bot，或明确要把一件事交给那个 bot 时，"
     "调用 send_to_bot，把要对方做的事写进 message。"
     "不要假装已经发出去。"
+    "用户要记住、记下或别忘了一件具体的事时，调用 memo_save。"
+    "what 必填；同义 what 也新建一条，不要覆盖旧便签。"
+    "查以前记过的调用 memo_search，改正调用 memo_update，忘掉调用 memo_delete。"
+    "这些便签只属于当前 bot 和当前用户。不要把密码、密钥或验证码写进去。"
 )
 
 
@@ -406,6 +424,16 @@ async def _execute_light_chat(
         mention_hint = ""
     if mention_hint:
         system_extra = f"{system_extra}\n{mention_hint}"
+    if turn.user_message:
+        try:
+            from .mybot_memo import memo_injection_text
+
+            memo_block = memo_injection_text(int(user_id), int(bot_id))
+        except Exception:
+            logger.warning("mybot memo injection skipped", exc_info=True)
+            memo_block = ""
+        if memo_block:
+            system_extra = f"{system_extra}\n{memo_block}"
     from .mybot_models import resolve_mybot_model
 
     route = resolve_mybot_model(None)
