@@ -22,8 +22,16 @@ import {
   isRecoverableStreamError,
   liveForFocus,
   networkStallError,
+  isStoppedRun,
+  isUserStop,
   presentRunsForFault,
+  presentRunsForStop,
+  pruneStoppedRuns,
   reduceStreamEvent,
+  rememberStoppedRuns,
+  stopTargetFromTurn,
+  suppressLiveForStop,
+  userStopError,
   shouldFailOpenTurn,
   shouldOpenRunStream,
   streamFailureMessage,
@@ -505,6 +513,45 @@ test('weak net clears stacked thinking rows and unblocks send after the failure'
   const after = ensureTurnFaultRow(threadItems(presentRunsForFault(settled, fault)), fault, settled);
   assert.equal(after.some((item) => item.role === 'retry'), false);
   assert.equal(after.some((item) => item.text === 'A 亏得多'), true);
+});
+
+test('user stop aborts the visible turn without a retry row', () => {
+  const runs = [
+    { id: 4, status: 'running', user_message: '帮我看看', answer: '' },
+  ];
+  const live = { ...emptyLive(4, '1'), answer: '先看成本' };
+  const target = stopTargetFromTurn({ runs, live });
+  assert.deepEqual(target.ids, [4]);
+  assert.equal(target.answers[4], '先看成本');
+  const stopped = rememberStoppedRuns(null, target.ids, target.answers);
+  assert.equal(isStoppedRun(stopped, 4), true);
+  const view = focusedRunView({
+    focusBotId: '1',
+    sending: false,
+    historyBotId: '1',
+    runs,
+    live,
+    stalledRunIds: stopped.ids,
+  });
+  assert.equal(view.running, false);
+  assert.equal(view.liveBusy, false);
+  assert.equal(view.working, false);
+  assert.equal(suppressLiveForStop(live, stopped), null);
+  const shown = threadItems(presentRunsForStop(runs, stopped));
+  assert.equal(shown.some((item) => item.role === 'status'), false);
+  assert.equal(shown.some((item) => item.role === 'retry'), false);
+  assert.equal(shown.find((item) => item.role === 'bot').text, '先看成本');
+  const settled = [{ ...runs[0], status: 'succeeded', answer: '完整回复' }];
+  assert.equal(presentRunsForStop(settled, stopped)[0].status, 'succeeded');
+  assert.equal(presentRunsForStop(settled, stopped)[0].answer, '完整回复');
+  const pruned = pruneStoppedRuns(stopped, settled);
+  assert.deepEqual(pruned.ids, []);
+  assert.equal(pruneStoppedRuns(stopped, runs), stopped);
+  const reason = userStopError();
+  assert.equal(isUserStop(reason, { reason }), true);
+  assert.equal(isUserStop(new Error('x'), { reason }), true);
+  assert.equal(streamFailureMessage(reason, { aborted: true }), '');
+  assert.equal(shouldFailOpenTurn({ aborted: true, closed: true }), false);
 });
 
 test('a send that never returned a run still shows the user line and retry', () => {

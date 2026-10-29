@@ -623,7 +623,7 @@ test('empty composer can send a follow-up placeholder without committing it', ()
   assert.match(chat, /composerSendText\(\{ draft, suggestion \}\)/);
   assert.match(chat, /placeholder=\{placeholder\}/);
   assert.match(chat, /value=\{draft\}/);
-  assert.match(chat, /disabled=\{!canSend\}/);
+  assert.match(chat, /disabled=\{showStop \? false : !canSend\}/);
   assert.match(chat, /has-suggestion/);
   assert.equal(chat.includes('setDraft(suggestion)'), false);
   assert.equal(chat.includes('setDraft(placeholder)'), false);
@@ -653,7 +653,14 @@ test('mention picker stays readable and dismisses outside the panel', () => {
 });
 
 test('send has an accessible label and ask stays visible after it is answered', () => {
-  assert.match(chat, /aria-label="发送"/);
+  assert.match(chat, /aria-label=\{showStop \? '停止' : '发送'\}/);
+  assert.match(chat, /composerShowsStop/);
+  assert.match(chat, /function stopTurn/);
+  assert.match(chat, /userStopError\(\)/);
+  assert.match(chat, /controller\.abort\(reason\)/);
+  assert.match(chat, /<IconStop \/>/);
+  assert.match(css, /\.send\.stop\s*\{[^}]*background:\s*#e11d2e/);
+  assert.match(css, /\.send\.on\s*\{[^}]*background:\s*var\(--accent\)/s);
   assert.match(chat, /applyPendingChoice/);
   assert.match(chat, /answered=\{Boolean\(item\.askAnswered\)\}/);
   assert.match(chat, /ask-choice\$\{picked/);

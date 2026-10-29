@@ -85,6 +85,34 @@ test('a running turn is only the user line and 正在思考', () => {
   assert.equal(packed.includes('拉行情'), false);
 });
 
+test('a user stop drops 正在思考 and keeps a partial answer', () => {
+  const thinking = threadItems([{
+    id: 8,
+    status: 'running',
+    user_message: '今天有公告吗',
+    answer: '',
+  }]);
+  assert.equal(thinking.some((item) => item.role === 'status'), true);
+  const stopped = threadItems([{
+    id: 8,
+    status: 'client_stopped',
+    user_message: '今天有公告吗',
+    answer: '先核对成本',
+  }]);
+  assert.equal(stopped.some((item) => item.role === 'status'), false);
+  assert.equal(stopped.some((item) => item.role === 'retry'), false);
+  assert.equal(stopped.find((item) => item.role === 'user').text, '今天有公告吗');
+  assert.equal(stopped.find((item) => item.role === 'bot').text, '先核对成本');
+  const quiet = threadItems([{
+    id: 8,
+    status: 'client_stopped',
+    user_message: '今天有公告吗',
+    answer: '',
+  }]);
+  assert.equal(quiet.some((item) => item.role === 'status'), false);
+  assert.equal(quiet.some((item) => item.role === 'bot'), false);
+});
+
 test('a stalled turn replaces 正在思考 with a retry line', () => {
   const items = threadItems([
     {

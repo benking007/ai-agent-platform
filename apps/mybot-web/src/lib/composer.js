@@ -14,6 +14,19 @@ function attachmentNames(attachments) {
     .filter(Boolean);
 }
 
+/**
+ * 这一轮还在飞（在飞 run、直播、刚发出的占位、重试接流）时，输入条主按钮是停止。
+ * 提案/审批确认也会把 sending 打上，那不是生成，不能换成停止。
+ */
+export function composerShowsStop({
+  running = false,
+  liveBusy = false,
+  pending = false,
+  retrying = false,
+} = {}) {
+  return Boolean(running || liveBusy || pending || retrying);
+}
+
 export function composerCanSend({
   draft,
   suggestion,
