@@ -239,7 +239,54 @@ def _icon_view(raw) -> dict | None:
     return parsed if isinstance(parsed, dict) else None
 
 
-def _bot_dict(row) -> dict:
+_REPLY_SNIPPET_CAP = 160
+
+
+def _reply_snippet(raw) -> str:
+    """折叠成一行卡片副文案。空的、只剩标记的回答不当作回复。"""
+
+    from .mybot_history import sanitize_history_text
+
+    text = sanitize_history_text(str(raw or ""))
+    text = re.sub(r"\s+", " ", text).strip()
+    text = re.sub(r"^#{1,6}\s+", "", text).strip()
+    if not text:
+        return ""
+    if len(text) <= _REPLY_SNIPPET_CAP:
+        return text
+    return text[: _REPLY_SNIPPET_CAP - 1].rstrip() + "…"
+
+
+def _latest_reply_map(conn, user_id: int, bot_id: int | None = None) -> dict[int, str]:
+    """每个 bot 最近一条非空回答。更新的空回答不会盖住上一条。"""
+
+    if not table_columns(conn, "mybot_run"):
+        return {}
+    sql = (
+        "SELECT r.bot_id, r.answer FROM mybot_run r "
+        "JOIN ("
+        " SELECT bot_id, MAX(id) AS id FROM mybot_run "
+        " WHERE user_id = ? AND answer IS NOT NULL AND TRIM(answer) <> ''"
+    )
+    params: list = [int(user_id)]
+    if bot_id is not None:
+        sql += " AND bot_id = ?"
+        params.append(int(bot_id))
+    sql += " GROUP BY bot_id) latest ON latest.id = r.id"
+    try:
+        rows = conn.execute(sql, params).fetchall()
+    except Exception:  # noqa: BLE001 - 卡片副文案不能挡住 bot 列表
+        logger.exception("latest bot reply lookup failed user_id=%s", user_id)
+        return {}
+    out: dict[int, str] = {}
+    for row in rows or ():
+        snippet = _reply_snippet(row["answer"])
+        if snippet:
+            out[int(row["bot_id"])] = snippet
+    return out
+
+
+def _bot_dict(row, latest_reply: str = "") -> dict:
     return {
         "id": int(row["id"]),
         "name": row["name"],
@@ -249,6 +296,7 @@ def _bot_dict(row) -> dict:
         "delivery_peer_bot_id": _optional_int(_row_get(row, "delivery_peer_bot_id")),
         "icon": _icon_view(_row_get(row, "icon")),
         "created_at": row["created_at"],
+        "latest_reply": latest_reply or "",
     }
 
 
@@ -392,7 +440,13 @@ def list_bots(user: dict = Depends(get_current_user)):
             "SELECT * FROM mybot WHERE user_id = ? ORDER BY id",
             (uid,),
         ).fetchall()
-    return {"bots": [_bot_dict(row) for row in rows]}
+        replies = _latest_reply_map(conn, uid)
+    return {
+        "bots": [
+            _bot_dict(row, replies.get(int(row["id"]), ""))
+            for row in rows
+        ]
+    }
 
 
 @router.post("", status_code=201)
@@ -486,7 +540,8 @@ def get_bot(bot_id: int, user: dict = Depends(get_current_user)):
     uid = _user_id(user)
     with get_conn() as conn:
         row = _own_bot(conn, uid, bot_id)
-    return _bot_dict(row)
+        reply = _latest_reply_map(conn, uid, bot_id=int(bot_id)).get(int(bot_id), "")
+    return _bot_dict(row, reply)
 
 
 @router.patch("/{bot_id}")

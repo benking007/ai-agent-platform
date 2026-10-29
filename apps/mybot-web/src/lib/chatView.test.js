@@ -507,8 +507,10 @@ test('rail hover intro and create/edit icon picker stay in the product', () => {
   const rail = readFileSync(new URL('../components/BotRail.jsx', import.meta.url), 'utf8');
   const face = readFileSync(new URL('../components/BotFace.jsx', import.meta.url), 'utf8');
   const created = readFileSync(new URL('../pages/NewBot.jsx', import.meta.url), 'utf8');
-  assert.match(rail, /bot-intro/);
+  assert.match(rail, /bot-intro-title/);
   assert.match(rail, /botBlurb/);
+  assert.match(css, /\.bot-intro\s*\{[^}]*flex-direction:\s*column/s);
+  assert.match(css, /\.bot-intro-copy\s*\{[^}]*-webkit-line-clamp:\s*2/s);
   assert.match(rail, /onMouseEnter/);
   assert.match(rail, /onFocus/);
   assert.match(rail, /onTouchStart/);

@@ -631,6 +631,62 @@ class MybotApiTests(unittest.TestCase):
         self.assertEqual(junk.status_code, 201, junk.text)
         self.assertEqual(junk.json()["icon"], {"shape": "circle"})
 
+    def test_bot_list_exposes_latest_assistant_reply(self):
+        created = self.client.post(
+            "/api/mybots",
+            headers=self.alice,
+            json={"name": "卡片", "persona": "专门做技术分析"},
+        )
+        self.assertEqual(created.status_code, 201, created.text)
+        bot_id = created.json()["id"]
+        self.assertEqual(created.json()["latest_reply"], "")
+
+        quiet = self.client.post(
+            "/api/mybots",
+            headers=self.alice,
+            json={"name": "还没聊", "persona": ""},
+        )
+        self.assertEqual(quiet.status_code, 201, quiet.text)
+        quiet_id = quiet.json()["id"]
+
+        with get_conn() as conn:
+            owner = conn.execute(
+                "SELECT user_id FROM mybot WHERE id = ?",
+                (bot_id,),
+            ).fetchone()
+            uid = int(owner["user_id"])
+            conn.execute(
+                "INSERT INTO mybot_run (user_id, bot_id, status, user_message, answer) "
+                "VALUES (?, ?, 'succeeded', '旧问', '上一句')",
+                (uid, bot_id),
+            )
+            conn.execute(
+                "INSERT INTO mybot_run (user_id, bot_id, status, user_message, answer) "
+                "VALUES (?, ?, 'succeeded', '新问', ?)",
+                (uid, bot_id, "可以是具体产品、业务线，或你想让我答疑的范围。"),
+            )
+            conn.execute(
+                "INSERT INTO mybot_run (user_id, bot_id, status, user_message, answer) "
+                "VALUES (?, ?, 'running', '还在想', '   ')",
+                (uid, bot_id),
+            )
+
+        listed = self.client.get("/api/mybots", headers=self.alice)
+        self.assertEqual(listed.status_code, 200, listed.text)
+        bots = {item["id"]: item for item in listed.json()["bots"]}
+        self.assertEqual(
+            bots[bot_id]["latest_reply"],
+            "可以是具体产品、业务线，或你想让我答疑的范围。",
+        )
+        self.assertEqual(bots[quiet_id]["latest_reply"], "")
+
+        one = self.client.get(f"/api/mybots/{bot_id}", headers=self.alice)
+        self.assertEqual(one.status_code, 200, one.text)
+        self.assertEqual(
+            one.json()["latest_reply"],
+            "可以是具体产品、业务线，或你想让我答疑的范围。",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

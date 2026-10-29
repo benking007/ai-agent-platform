@@ -33,7 +33,7 @@ import ImageGallery from '../components/ImageGallery.jsx';
 import BotRail from '../components/BotRail.jsx';
 import PeerThread from '../components/PeerThread.jsx';
 import ShareDialog from '../components/ShareDialog.jsx';
-import { inkOnColor, resolveIcon } from '../lib/botIcon.js';
+import { focusedBotReply, inkOnColor, resolveIcon } from '../lib/botIcon.js';
 import { openBlobPreviewUrl } from '../lib/attachmentPreview.js';
 import { composerCanSend, composerOutgoingText, composerPlaceholder, composerSendText } from '../lib/composer.js';
 import { insertMention, mentionSession } from '../lib/mentions.js';
@@ -725,6 +725,16 @@ export default function Chat() {
   });
   const visibleRuns = view.runs;
   const scopedLive = view.live;
+  const focusReply = focusedBotReply({
+    runs: visibleRuns,
+    liveAnswer: scopedLive?.answer,
+    liveDone: Boolean(scopedLive?.done),
+  });
+  const railBots = focusReply
+    ? bots.map((item) => (
+      String(item.id) === String(id) ? { ...item, latest_reply: focusReply } : item
+    ))
+    : bots;
   const running = view.running;
   const working = view.working;
   runsRef.current = visibleRuns;
@@ -1460,7 +1470,7 @@ export default function Chat() {
     <div className="app-shell chat-shell" style={shellStyle}>
       <div className="chat-body">
         <BotRail
-          bots={bots}
+          bots={railBots}
           activeId={id}
           localBusyId={working ? id : null}
           open={drawerOpen}
