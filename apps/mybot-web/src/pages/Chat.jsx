@@ -66,7 +66,11 @@ import {
 import { insertMention, mentionSession } from '../lib/mentions.js';
 import MentionPicker from '../components/MentionPicker.jsx';
 import { isImageFile, MAX_MESSAGE_ATTACHMENTS } from '../lib/messageAttachments.js';
-import { shouldPinThreadEnd } from '../lib/threadLayout.js';
+import {
+  isStreamNearBottom,
+  shouldPinThreadEnd,
+  shouldShowScrollToBottom,
+} from '../lib/threadLayout.js';
 import {
   beginTailFetch,
   isCurrentTailFetch,
@@ -475,6 +479,15 @@ function IconStop() {
   );
 }
 
+function IconScrollDown() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path d="M8 3.25v9" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+      <path d="M4.25 8.25 8 12.25l3.75-4" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
 function resizeComposer(node) {
   if (!node) return;
   node.style.height = 'auto';
@@ -615,6 +628,7 @@ export default function Chat() {
   const fileRef = useRef(null);
   const pendingUrlsRef = useRef([]);
   const stickRef = useRef(true);
+  const pinningToEndRef = useRef(false);
   const instantPinRef = useRef(true);
   const loadingOlderRef = useRef(false);
   const olderLoadedRef = useRef(false);
@@ -646,6 +660,7 @@ export default function Chat() {
   const [fromEmpty, setFromEmpty] = useState(false);
   const [openedOnHistory, setOpenedOnHistory] = useState(false);
   const [overflowPin, setOverflowPin] = useState(false);
+  const [showScrollToBottom, setShowScrollToBottom] = useState(false);
   const [historySettled, setHistorySettled] = useState(false);
   const [bots, setBots] = useState([]);
   const [history, dispatchHistory] = useReducer(reduceRunHistory, {
@@ -747,7 +762,9 @@ export default function Chat() {
     deferredRunRef.current = null;
     fromEmptyRef.current = '';
     stickRef.current = true;
+    pinningToEndRef.current = false;
     instantPinRef.current = true;
+    setShowScrollToBottom(false);
     loadingOlderRef.current = false;
     olderLoadedRef.current = false;
     lastScrollTopRef.current = 0;
@@ -1240,8 +1257,13 @@ export default function Chat() {
   useLayoutEffect(() => {
     if (String(history.botId || '') !== String(id || '')) return;
     if (!stickRef.current || !pinThreadEnd) return;
-    const behavior = instantPinRef.current || displayItems.length <= 2 ? 'auto' : 'smooth';
+    const reduceMotion = typeof window.matchMedia === 'function'
+      && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const behavior = reduceMotion || instantPinRef.current || displayItems.length <= 2 ? 'auto' : 'smooth';
     instantPinRef.current = false;
+    // 平滑贴底会在到达阈值前连续触发 scroll。这段保持 stick，避免流式输出把自己取消。
+    pinningToEndRef.current = behavior === 'smooth';
+    setShowScrollToBottom(false);
     streamEndRef.current?.scrollIntoView({ behavior });
   }, [
     displayItems.length,
@@ -1300,12 +1322,29 @@ export default function Chat() {
     }
   }
 
+  function applyStreamStick(node, { forceStick = false } = {}) {
+    const metrics = {
+      scrollTop: node.scrollTop,
+      clientHeight: node.clientHeight,
+      scrollHeight: node.scrollHeight,
+    };
+    const near = isStreamNearBottom(metrics);
+    stickRef.current = forceStick || near;
+    const show = forceStick ? false : shouldShowScrollToBottom(metrics);
+    setShowScrollToBottom((prev) => (prev === show ? prev : show));
+    return near;
+  }
+
   function onStreamScroll(event) {
     const node = event.currentTarget;
     const top = node.scrollTop;
     const previous = lastScrollTopRef.current;
     lastScrollTopRef.current = top;
-    stickRef.current = node.scrollHeight - top - node.clientHeight < 96;
+    // 向上滚是用户离开底部；平滑贴底自己只会把 scrollTop 往下推。
+    if (pinningToEndRef.current && top < previous - 1) pinningToEndRef.current = false;
+    const pinning = pinningToEndRef.current;
+    const near = applyStreamStick(node, { forceStick: pinning });
+    if (pinning && near) pinningToEndRef.current = false;
     if (shouldRequestOlderPage({
       scrollTop: top,
       previousTop: previous,
@@ -1315,6 +1354,50 @@ export default function Chat() {
       loadOlder(node);
     }
   }
+
+  function releaseStreamPin() {
+    if (!pinningToEndRef.current) return;
+    const node = streamRef.current;
+    if (node) node.scrollTop = node.scrollTop;
+    pinningToEndRef.current = false;
+    if (!node) return;
+    lastScrollTopRef.current = node.scrollTop;
+    applyStreamStick(node);
+  }
+
+  function jumpToLatest() {
+    const node = streamRef.current;
+    pinningToEndRef.current = false;
+    if (!node) return;
+    node.scrollTop = node.scrollHeight;
+    lastScrollTopRef.current = node.scrollTop;
+    applyStreamStick(node);
+  }
+
+  useEffect(() => {
+    const node = streamRef.current;
+    if (!node || typeof ResizeObserver !== 'function') return undefined;
+    let width = node.clientWidth;
+    let height = node.clientHeight;
+    // 窗口变高变矮不会走 scroll。贴底时继续钉在最新一条；已经往上翻了就只更新按钮。
+    const observer = new ResizeObserver(() => {
+      const nextWidth = node.clientWidth;
+      const nextHeight = node.clientHeight;
+      if (nextWidth === width && nextHeight === height) return;
+      width = nextWidth;
+      height = nextHeight;
+      if (stickRef.current) {
+        pinningToEndRef.current = false;
+        node.scrollTop = node.scrollHeight;
+        lastScrollTopRef.current = node.scrollTop;
+        setShowScrollToBottom(false);
+        return;
+      }
+      applyStreamStick(node);
+    });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [id]);
 
   async function decideTaskApproval(card, action) {
     const approvalId = Number(card?.approval_id);
@@ -1886,6 +1969,7 @@ export default function Chat() {
             data-anchor={pinThreadEnd ? 'end' : 'center'}
             ref={streamRef}
             onScroll={onStreamScroll}
+            onPointerDown={releaseStreamPin}
             hidden={Boolean(peer)}
           >
             <div className="stream-spacer" aria-hidden="true" />
@@ -2012,6 +2096,17 @@ export default function Chat() {
           ) : null}
           {peer ? null : (
           <div className="composer-float">
+            {showScrollToBottom && !mentionOpen ? (
+              <button
+                type="button"
+                className="scroll-to-bottom"
+                aria-label="回到底部"
+                title="回到底部"
+                onClick={jumpToLatest}
+              >
+                <IconScrollDown />
+              </button>
+            ) : null}
             {!bot?.enabled && bot ? <p className="composer-hint">这个 bot 已停用</p> : null}
             {attachHint ? <p className="composer-hint">{attachHint}</p> : null}
             {attachments.length > 0 ? (

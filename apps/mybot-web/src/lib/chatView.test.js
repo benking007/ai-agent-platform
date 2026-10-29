@@ -671,3 +671,36 @@ test('send has an accessible label and ask stays visible after it is answered', 
   assert.match(css, /\.primary\s*\{[^}]*background:\s*var\(--accent\)/s);
   assert.match(css, /\.send\.on\s*\{[^}]*background:\s*var\(--accent\)/s);
 });
+
+test('scrolled-up chat shows a centered jump-to-bottom button above the composer', () => {
+  const layout = readFileSync(new URL('./threadLayout.js', import.meta.url), 'utf8');
+  assert.match(layout, /STREAM_STICK_PX = 96/);
+  assert.match(chat, /isStreamNearBottom/);
+  assert.match(chat, /shouldShowScrollToBottom/);
+  assert.match(chat, /function jumpToLatest/);
+  assert.match(chat, /node\.scrollTop = node\.scrollHeight/);
+  assert.match(chat, /pinningToEndRef/);
+  assert.match(chat, /onPointerDown=\{releaseStreamPin\}/);
+  assert.match(chat, /new ResizeObserver/);
+  assert.match(chat, /if \(!stickRef\.current \|\| !pinThreadEnd\) return/);
+  assert.match(chat, /prefers-reduced-motion: reduce/);
+  const floatAt = chat.indexOf('className="composer-float"');
+  const buttonAt = chat.indexOf('className="scroll-to-bottom"');
+  const formAt = chat.indexOf('className="composer"', floatAt);
+  assert.ok(floatAt >= 0 && buttonAt > floatAt && formAt > buttonAt);
+  assert.match(chat, /showScrollToBottom && !mentionOpen/);
+  assert.match(chat, /aria-label="回到底部"/);
+  assert.match(chat, /type="button"/);
+  assert.match(chat, /<IconScrollDown \/>/);
+  assert.match(chat, /aria-label=\{showStop \? '停止' : '发送'\}/);
+  const button = css.match(/\.scroll-to-bottom\s*\{[^}]*\}/s)[0];
+  assert.match(button, /position:\s*absolute/);
+  assert.match(button, /left:\s*50%/);
+  assert.match(button, /transform:\s*translateX\(-50%\)/);
+  assert.match(button, /bottom:\s*calc\(100% \+ 10px\)/);
+  assert.match(button, /border-radius:\s*50%/);
+  assert.match(button, /background:\s*#fff/);
+  assert.match(button, /box-shadow:/);
+  assert.match(css, /\.scroll-to-bottom:focus-visible/);
+  assert.match(css, /@media \(prefers-reduced-motion: reduce\) \{\s*\.scroll-to-bottom:active \{\s*transform:\s*translateX\(-50%\);\s*\}/);
+});
