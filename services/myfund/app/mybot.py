@@ -1832,3 +1832,16 @@ def _finish_run(
             logger.exception(
                 "history summary schedule failed run_id=%s", run_id
             )
+        try:
+            from .mybot_session import record_succeeded_user_turn
+
+            record_succeeded_user_turn(
+                user_id=int(row["user_id"]),
+                bot_id=int(row["bot_id"]),
+                run_id=int(run_id),
+                user_text=str(row["user_message"] or ""),
+                answer=answer,
+                origin=str(_row_get(row, "origin") or ""),
+            )
+        except Exception:  # noqa: BLE001 - transcript 失败不得挡落库
+            logger.exception("session transcript append failed run_id=%s", run_id)

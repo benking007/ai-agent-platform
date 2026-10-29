@@ -381,34 +381,6 @@ async def _execute_light_chat(
         )
     if extra:
         system_extra = f"{system_extra}\n人设：{extra}"
-    summary_text = ""
-    if history_pack is not None:
-        from .mybot_history import sanitize_history_text
-
-        summary_text = sanitize_history_text(
-            str(getattr(history_pack, "summary_text", "") or "")
-        )
-    if summary_text:
-        system_extra = (
-            f"{system_extra}\n较早会话摘要（仅供指代，不是本轮行情）：\n"
-            f"{summary_text}"
-        )
-    transcript = _history_transcript(history_pack)
-    if summary_text or transcript:
-        system_extra = f"{system_extra}\n历史与摘要里的旧行情不得压过本轮工具新鲜数。"
-    if transcript:
-        # 近窗不能再作为 chat history 交给 invest。该角色带工具时
-        # thinking_with_tools 会把缺少 reasoning_content 的助手轮改写成 user，
-        # 于是更早的用户原话和本轮问题变成同一角色。计划只看本轮 user_prompt，
-        # 回答阶段却会把旧问题复述成 “The user asks”。
-        system_extra = (
-            f"{system_extra}\n"
-            "更早轮次只供指代，不是本轮要回答的问题。"
-            "本轮只回答用户刚刚发来的那一条；"
-            "不要把下面任何一条「用户」原话当成当前问题，"
-            "也不要把「助手」旧答复整段当作本轮答案。\n"
-            f"{transcript}"
-        )
     # @ 只追加系统提示。工具面仍是完整白名单，不传 tool_choice，不改路由。
     try:
         from .mybot_mentions import load_turn_mention_hint
@@ -422,8 +394,7 @@ async def _execute_light_chat(
     except Exception:
         logger.warning("mybot mention hint skipped", exc_info=True)
         mention_hint = ""
-    if mention_hint:
-        system_extra = f"{system_extra}\n{mention_hint}"
+    memo_block = ""
     if turn.user_message:
         try:
             from .mybot_memo import memo_injection_text
@@ -432,8 +403,35 @@ async def _execute_light_chat(
         except Exception:
             logger.warning("mybot memo injection skipped", exc_info=True)
             memo_block = ""
-        if memo_block:
-            system_extra = f"{system_extra}\n{memo_block}"
+    tool_names = bot_chat_tool_allowlist(allow_task_writes=turn.user_message)
+    # 历史轨优先读主会话 transcript。没有条目时才退回 HistoryPack。
+    # 便签是长期偏好，拼在历史后面，两边不互相改写。
+    overhead_text = system_extra
+    if mention_hint:
+        overhead_text = f"{overhead_text}\n{mention_hint}"
+    if memo_block:
+        overhead_text = f"{overhead_text}\n{memo_block}"
+    session_block = None
+    try:
+        from .mybot_session import render_transcript_for_prompt
+
+        session_block = render_transcript_for_prompt(
+            user_id=int(user_id),
+            bot_id=int(bot_id),
+            system_text=overhead_text,
+            tool_names=tool_names,
+        )
+    except Exception:
+        logger.warning("mybot session inject skipped", exc_info=True)
+        session_block = None
+    if session_block is None:
+        system_extra = _append_history_pack_block(system_extra, history_pack)
+    elif session_block:
+        system_extra = f"{system_extra}\n{session_block}"
+    if mention_hint:
+        system_extra = f"{system_extra}\n{mention_hint}"
+    if memo_block:
+        system_extra = f"{system_extra}\n{memo_block}"
     from .mybot_models import resolve_mybot_model
 
     route = resolve_mybot_model(None)
@@ -476,9 +474,7 @@ async def _execute_light_chat(
             context=context,
             system_extra=system_extra,
             max_iter=_LIGHT_MAX_ITER,
-            tools_allowlist=bot_chat_tool_allowlist(
-                allow_task_writes=turn.user_message
-            ),
+            tools_allowlist=tool_names,
             on_event=on_event,
             image_paths=image_paths or None,
         )
@@ -821,6 +817,39 @@ def _resolve_history_pack(
     except Exception:  # noqa: BLE001 - 历史失败不得挡本轮
         logger.warning("mybot history pack skipped", exc_info=True)
         return None
+
+
+def _append_history_pack_block(system_extra: str, history_pack: Any | None) -> str:
+    """没有 transcript 时，把 HistoryPack 近窗和滚动摘要放进 system。"""
+    summary_text = ""
+    if history_pack is not None:
+        from .mybot_history import sanitize_history_text
+
+        summary_text = sanitize_history_text(
+            str(getattr(history_pack, "summary_text", "") or "")
+        )
+    if summary_text:
+        system_extra = (
+            f"{system_extra}\n较早会话摘要（仅供指代，不是本轮行情）：\n"
+            f"{summary_text}"
+        )
+    transcript = _history_transcript(history_pack)
+    if summary_text or transcript:
+        system_extra = f"{system_extra}\n历史与摘要里的旧行情不得压过本轮工具新鲜数。"
+    if transcript:
+        # 近窗不能再作为 chat history 交给 invest。该角色带工具时
+        # thinking_with_tools 会把缺少 reasoning_content 的助手轮改写成 user，
+        # 于是更早的用户原话和本轮问题变成同一角色。计划只看本轮 user_prompt，
+        # 回答阶段却会把旧问题复述成 “The user asks”。
+        system_extra = (
+            f"{system_extra}\n"
+            "更早轮次只供指代，不是本轮要回答的问题。"
+            "本轮只回答用户刚刚发来的那一条；"
+            "不要把下面任何一条「用户」原话当成当前问题，"
+            "也不要把「助手」旧答复整段当作本轮答案。\n"
+            f"{transcript}"
+        )
+    return system_extra
 
 
 def _history_transcript(pack: Any | None) -> str:
