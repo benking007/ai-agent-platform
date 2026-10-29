@@ -344,15 +344,15 @@ export default function BotRail({
           role="tooltip"
           style={{ top: intro.top, left: intro.left }}
         >
-          <BotFace
-            bot={introBot}
-            size="sm"
-            animated={isRailBusy(activity, introBot.id, localBusyId)}
-          />
-          <div className="bot-intro-copy">
+          <div className="bot-intro-title">
+            <BotFace
+              bot={introBot}
+              size="sm"
+              animated={isRailBusy(activity, introBot.id, localBusyId)}
+            />
             <strong>{introBot.name}</strong>
-            <p>{botBlurb(introBot)}</p>
           </div>
+          <p className="bot-intro-copy">{botBlurb(introBot)}</p>
         </div>
       ) : null}
     </>

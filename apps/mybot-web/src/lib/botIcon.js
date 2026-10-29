@@ -109,13 +109,33 @@ export function compactIcon(icon) {
   };
 }
 
+export const BOT_CARD_FALLBACK = '和bot聊一聊吧';
+
+function cardLine(value) {
+  return String(value || '').replace(/\s+/g, ' ').trim().replace(/^#{1,6}\s+/, '').trim();
+}
+
+/** Newest non-empty assistant answer already on screen for the open bot. */
+export function focusedBotReply({ runs, liveAnswer, liveDone } = {}) {
+  if (liveDone) {
+    const live = cardLine(liveAnswer);
+    if (live) return live;
+  }
+  const list = Array.isArray(runs) ? runs : [];
+  for (let i = list.length - 1; i >= 0; i -= 1) {
+    const text = cardLine(list[i]?.answer);
+    if (text) return text;
+  }
+  return '';
+}
+
+/** Hover card copy: latest reply, then persona, then a fixed fallback. */
 export function botBlurb(bot) {
-  const text = String(
-    bot?.persona || bot?.greeting || bot?.description || '',
-  ).replace(/\s+/g, ' ').trim();
-  if (text) return text.length > 120 ? `${text.slice(0, 119)}…` : text;
-  const name = String(bot?.name || '').trim();
-  return name ? `和${name}聊一聊` : '发一条消息，开始对话';
+  const reply = cardLine(bot?.latest_reply);
+  if (reply) return reply;
+  const persona = cardLine(bot?.persona || bot?.greeting || bot?.description || '');
+  if (persona) return persona;
+  return BOT_CARD_FALLBACK;
 }
 
 function srgbChannel(value) {
