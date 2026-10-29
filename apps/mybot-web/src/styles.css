@@ -1451,13 +1451,24 @@ button { -webkit-tap-highlight-color: transparent; }
   position: fixed;
   inset: 0;
   z-index: 40;
-  background: rgba(17, 20, 24, 0.28);
+  background: transparent;
   display: flex;
   align-items: stretch;
   justify-content: center;
 }
 
+/* Dim lives on a pseudo-element so the sheet can slide in fully opaque. */
+.reader-shade::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: rgba(17, 20, 24, 0.28);
+  animation: reader-backdrop-in 320ms ease-out both;
+}
+
 .reader-sheet {
+  position: relative;
+  z-index: 1;
   width: 100%;
   height: 100%;
   min-width: 0;
@@ -1467,6 +1478,24 @@ button { -webkit-tap-highlight-color: transparent; }
   flex-direction: column;
   padding-top: env(safe-area-inset-top, 0px);
   padding-bottom: env(safe-area-inset-bottom, 0px);
+  animation: reader-sheet-in 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes reader-backdrop-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes reader-sheet-in {
+  from { transform: translate3d(0, 100%, 0); }
+  to { transform: translate3d(0, 0, 0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .reader-shade::before,
+  .reader-sheet {
+    animation: none;
+  }
 }
 
 .reader-toolbar {
@@ -1512,6 +1541,62 @@ button { -webkit-tap-highlight-color: transparent; }
   margin: 12px 0 0;
   color: var(--thread-secondary);
   font-size: 14px;
+}
+
+.reader-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.reader-body:has(.reader-skeleton) {
+  display: flex;
+  flex-direction: column;
+}
+
+.reader-skeleton {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  margin-top: 4px;
+}
+
+.reader-skeleton-bars {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding-top: 6px;
+}
+
+.reader-skeleton-bar {
+  display: block;
+  height: 12px;
+  border-radius: 999px;
+  background: #e6e8ee;
+}
+
+.reader-skeleton-bar.w-long { width: 92%; }
+.reader-skeleton-bar.w-mid { width: 68%; }
+.reader-skeleton-bar.w-short { width: 54%; }
+.reader-skeleton-bar.is-break { margin-top: 18px; }
+.reader-skeleton-bar.is-faint { opacity: 0.45; }
+
+.reader-skeleton-foot {
+  margin-top: auto;
+  margin-left: -20px;
+  margin-right: -20px;
+  padding: 14px 20px 4px;
+  border-top: 1px solid #eef0f3;
+  display: flex;
+  align-items: center;
+  gap: 10px;
 }
 
 .reader-doc-title {
@@ -2737,14 +2822,20 @@ input:focus, textarea:focus {
   .reader-shade {
     align-items: flex-end;
     padding: 0;
+    background: transparent;
+  }
+
+  .reader-shade::before {
     background: rgba(17, 20, 24, 0.36);
   }
 
+  /* Lock near-fullscreen height before content arrives. height:auto used to
+     size the sheet to the loading line, then jump when markdown landed. */
   .reader-sheet {
     width: 100%;
+    height: min(94dvh, 960px);
     max-height: min(94dvh, 960px);
-    height: auto;
-    flex: 1;
+    flex: none;
     border-radius: 20px 20px 0 0;
     box-shadow: 0 -4px 32px rgba(17, 20, 24, 0.12);
     overflow: hidden;
@@ -2792,6 +2883,10 @@ input:focus, textarea:focus {
     align-items: stretch;
     justify-content: flex-end;
     padding: 0;
+    background: transparent;
+  }
+
+  .reader-shade::before {
     background: rgba(17, 20, 24, 0.28);
   }
 

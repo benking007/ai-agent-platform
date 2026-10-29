@@ -243,6 +243,28 @@ test('long expert reports render as a page card that opens the in-app reader', (
   );
   assert.match(css, /\.reader-body\s*\{[^}]*overflow-x:\s*hidden/s);
   assert.match(css, /\.reader-sheet\s*\{[^}]*overflow:\s*hidden/s);
+  assert.match(chat, /function ReaderSkeleton/);
+  assert.match(chat, /reader-skeleton/);
+  assert.match(chat, /className="reader-sr"/);
+  assert.match(chat, /正在打开/);
+  assert.equal(chat.includes('className="reader-status">正在打开'), false);
+  assert.match(css, /@keyframes reader-sheet-in/);
+  assert.match(css, /@keyframes reader-backdrop-in/);
+  assert.match(css, /translate3d\(0,\s*100%,\s*0\)/);
+  assert.match(
+    css,
+    /@media \(prefers-reduced-motion:\s*reduce\)\s*\{[^}]*\.reader-shade::before[\s\S]*?\.reader-sheet\s*\{[^}]*animation:\s*none/,
+  );
+  assert.match(css, /\.reader-skeleton-bar/);
+  assert.match(css, /\.reader-skeleton-foot/);
+  assert.match(
+    css,
+    /@media \(max-width:\s*720px\)\s*\{[\s\S]*\.reader-sheet\s*\{[^}]*height:\s*min\(94dvh,\s*960px\)/,
+  );
+  assert.doesNotMatch(
+    css,
+    /@media \(max-width:\s*720px\)\s*\{[\s\S]*\.reader-sheet\s*\{[^}]*height:\s*auto/,
+  );
   const shareCss = readFileSync(new URL('../styles/share-dialog.css', import.meta.url), 'utf8');
   assert.match(shareCss, /\.modal-overlay/);
   assert.match(shareCss, /\.share-dialog/);
