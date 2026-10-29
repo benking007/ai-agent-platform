@@ -112,6 +112,23 @@ test('first message in an empty chat stays in the hero slot', () => {
   assert.match(sendFn, /runsEchoPending\(loaded/);
 });
 
+test('chat message lists scroll without a fixed scrollbar gutter', () => {
+  const stream = css.match(/\.stream\s*\{[^}]*\}/s)[0];
+  assert.match(stream, /overflow-y:\s*auto/);
+  assert.match(stream, /scrollbar-width:\s*none/);
+  assert.match(stream, /scrollbar-gutter:\s*auto/);
+  assert.doesNotMatch(stream, /scrollbar-gutter:\s*stable/);
+  assert.doesNotMatch(stream, /overflow-y:\s*scroll/);
+  const webkit = css.match(/\.stream::-webkit-scrollbar\s*\{[^}]*\}/s)[0];
+  assert.match(webkit, /display:\s*none/);
+  assert.match(webkit, /width:\s*0/);
+  const peer = css.match(/\.peer-stream\s*\{[^}]*\}/s)[0];
+  assert.match(peer, /overflow:\s*auto/);
+  assert.match(peer, /scrollbar-width:\s*none/);
+  assert.match(peer, /scrollbar-gutter:\s*auto/);
+  assert.doesNotMatch(peer, /scrollbar-gutter:\s*stable/);
+});
+
 test('stream completion keeps the reply until history holds that answer', () => {
   assert.match(chat, /historyHoldsLiveAnswer/);
   assert.match(chat, /runsEchoPending\(visibleRuns/);

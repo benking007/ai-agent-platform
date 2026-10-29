@@ -900,11 +900,23 @@ button { -webkit-tap-highlight-color: transparent; }
   margin: 0 auto;
   overflow-x: hidden;
   overflow-y: auto;
+  /* Classic desktop scrollbars paint a permanent track on the right of this
+     column and reserve a gutter. Hide the track without reserving that space.
+     Wheel, touch, and keyboard still scroll. */
+  scrollbar-gutter: auto;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
   overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
   gap: 12px;
   padding: 72px 16px 112px;
+}
+
+.stream::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
 }
 
 .stream[data-anchor="center"] {
@@ -3365,12 +3377,21 @@ input:focus, textarea:focus {
   width: min(var(--chat-column-max), 100%);
   margin: 0 auto;
   overflow: auto;
+  scrollbar-gutter: auto;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
   overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
   gap: 14px;
   padding: 64px 16px calc(84px + env(safe-area-inset-bottom, 0px));
   background: var(--thread-floor);
+}
+
+.peer-stream::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
 }
 
 .peer-turn {
