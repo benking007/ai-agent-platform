@@ -1,4 +1,5 @@
 import BotFace from './BotFace.jsx';
+import { useTranslation } from './PreferencesProvider.jsx';
 import ConnectorIcon from '../lib/connectorIcons.jsx';
 
 function MentionMark({ item }) {
@@ -18,13 +19,14 @@ function MentionMark({ item }) {
 }
 
 export default function MentionPicker({ items, activeIndex = 0, onPick, onHover, panelRef }) {
+  const { t } = useTranslation();
   const list = Array.isArray(items) ? items : [];
   if (!list.length) return null;
   return (
     <div
       className="mention-picker"
       role="listbox"
-      aria-label="提及"
+      aria-label={t('chat.mention')}
       ref={panelRef}
       onMouseDown={(event) => {
         event.preventDefault();

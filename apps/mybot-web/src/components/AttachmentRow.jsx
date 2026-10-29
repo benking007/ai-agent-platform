@@ -1,6 +1,8 @@
 import { visibleImageSlots } from '../lib/messageAttachments.js';
+import { useTranslation } from './PreferencesProvider.jsx';
 
 export default function AttachmentRow({ images, files, onOpen, onRemove, removable = false }) {
+  const { t } = useTranslation();
   const slots = visibleImageSlots(images);
   const fileList = Array.isArray(files) ? files : [];
   if (!slots.length && !fileList.length) return null;
@@ -10,7 +12,9 @@ export default function AttachmentRow({ images, files, onOpen, onRemove, removab
         <div className="attach-row">
           {slots.map((slot) => {
             const item = slot.item || {};
-            const label = slot.overlay ? `还有 ${slot.overlay} 张` : `预览${item.name || '图片'}`;
+            const label = slot.overlay
+              ? t('chat.moreImages', { count: slot.overlay })
+              : t('chat.previewNamed', { name: item.name || t('chat.image') });
             return (
               <div className="attach-thumb" key={item.key || item.id || slot.index}>
                 <button
@@ -19,14 +23,14 @@ export default function AttachmentRow({ images, files, onOpen, onRemove, removab
                   aria-label={label}
                   onClick={() => onOpen?.(slot.index)}
                 >
-                  {item.src ? <img src={item.src} alt={item.name || '图片'} /> : <span className="attach-thumb-pending" />}
+                  {item.src ? <img src={item.src} alt={item.name || t('chat.image')} /> : <span className="attach-thumb-pending" />}
                   {slot.overlay ? <span className="attach-thumb-more">+{slot.overlay}</span> : null}
                 </button>
                 {removable ? (
                   <button
                     type="button"
                     className="attach-thumb-remove"
-                    aria-label={`移除${item.name || '图片'}`}
+                    aria-label={t('chat.removeNamed', { name: item.name || t('chat.image') })}
                     onClick={(event) => {
                       event.stopPropagation();
                       onRemove?.(item.key || item.id);
@@ -49,7 +53,7 @@ export default function AttachmentRow({ images, files, onOpen, onRemove, removab
                 <button
                   type="button"
                   className="attach-file-remove"
-                  aria-label={`移除${file.name}`}
+                  aria-label={t('chat.removeNamed', { name: file.name })}
                   onClick={(event) => {
                     event.stopPropagation();
                     onRemove?.(file.key || file.id);

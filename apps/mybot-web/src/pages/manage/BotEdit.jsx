@@ -2,10 +2,12 @@ import { useEffect, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { mybotsApi, setToken } from '../../api.js';
 import IconPicker from '../../components/IconPicker.jsx';
+import { useTranslation } from '../../components/PreferencesProvider.jsx';
 import { compactIcon, resolveIcon } from '../../lib/botIcon.js';
 import ManageScaffold from './ManageScaffold.jsx';
 
 export default function BotEdit() {
+  const { t } = useTranslation();
   const { botId } = useParams();
   const navigate = useNavigate();
   const [bots, setBots] = useState([]);
@@ -31,7 +33,7 @@ export default function BotEdit() {
         setExpertMounted(botData.expert_mounted !== false);
       })
       .catch((err) => {
-        if (!cancelled) setError(err.message || '加载失败');
+        if (!cancelled) setError(err.message || t('manage.loadFailed'));
       });
     return () => {
       cancelled = true;
@@ -59,7 +61,7 @@ export default function BotEdit() {
       await mybotsApi.update(botId, body);
       navigate(`/${botId}/manage`, { replace: true });
     } catch (err) {
-      setError(err.message || '保存失败');
+      setError(err.message || t('bot.saveFailed'));
       setBusy(false);
     }
   }
@@ -68,7 +70,7 @@ export default function BotEdit() {
     <ManageScaffold
       botId={botId}
       bots={bots}
-      title="编辑"
+      title={t('bot.edit')}
       backTo={`/${botId}/manage`}
       drawerOpen={drawerOpen}
       onDrawerOpen={() => setDrawerOpen(true)}
@@ -80,14 +82,14 @@ export default function BotEdit() {
         <input
           value={name}
           onChange={(event) => setName(event.target.value)}
-          placeholder="名称"
+          placeholder={t('bot.name')}
           maxLength={64}
           required
         />
         <textarea
           value={persona}
           onChange={(event) => setPersona(event.target.value)}
-          placeholder="人设 / 简介"
+          placeholder={t('bot.persona')}
           rows={4}
         />
         <label className="manage-toggle">
@@ -96,7 +98,7 @@ export default function BotEdit() {
             checked={enabled}
             onChange={(event) => setEnabled(event.target.checked)}
           />
-          <span>启用</span>
+          <span>{t('bot.enabled')}</span>
         </label>
         <label className="manage-toggle">
           <input
@@ -104,13 +106,13 @@ export default function BotEdit() {
             checked={expertMounted}
             onChange={(event) => setExpertMounted(event.target.checked)}
           />
-          <span>挂载专家（myfund_expert）</span>
+          <span>{t('bot.expertMount')}</span>
         </label>
         {error ? <p className="error">{error}</p> : null}
         <div className="editor-actions">
-          <button type="button" onClick={() => navigate(`/${botId}/manage`)}>取消</button>
+          <button type="button" onClick={() => navigate(`/${botId}/manage`)}>{t('bot.cancel')}</button>
           <button type="submit" className="primary" disabled={busy || !name.trim()}>
-            保存
+            {t('bot.save')}
           </button>
         </div>
       </form>

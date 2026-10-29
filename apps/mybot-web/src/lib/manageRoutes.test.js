@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { dictionaries } from './i18n.js';
 
 const app = readFileSync(new URL('../App.jsx', import.meta.url), 'utf8');
 const chat = readFileSync(new URL('../pages/Chat.jsx', import.meta.url), 'utf8');
@@ -21,10 +22,14 @@ test('manage routes and chat entry point', () => {
   assert.equal(chat.includes('className="manager"'), false);
   assert.equal(chat.includes('className="history"'), false);
   assert.equal(home.includes('分享'), false);
-  assert.match(home, /专家分析/);
-  assert.match(home, /定时任务/);
-  assert.match(home, /资料库/);
-  assert.match(home, /记忆/);
+  assert.match(home, /manage\.expert/);
+  assert.match(home, /manage\.schedules/);
+  assert.match(home, /manage\.library/);
+  assert.match(home, /manage\.memos/);
+  assert.equal(dictionaries.zh['manage.expert'], '专家分析');
+  assert.equal(dictionaries.zh['manage.schedules'], '定时任务');
+  assert.equal(dictionaries.zh['manage.library'], '资料库');
+  assert.equal(dictionaries.zh['manage.memos'], '记忆');
   assert.match(home, /manage\/memos/);
   assert.match(app, /MemoList/);
   assert.match(app, /path="\/:botId\/manage\/memos"/);
@@ -46,7 +51,8 @@ test('manage routes and chat entry point', () => {
   assert.equal(home.includes('0 已开启'), false);
   assert.match(home, /mybotsApi\.schedules/);
   assert.match(home, /enabled_count/);
-  assert.match(home, /已开启/);
+  assert.match(home, /manage\.enabledCount/);
+  assert.equal(dictionaries.zh['manage.enabledCount'], '{count} 已开启');
   assert.match(app, /ScheduleList/);
   assert.equal(app.includes('ManagePlaceholder title="定时任务"'), false);
   assert.match(expert, /import \{ Reader \} from '\.\.\/Chat\.jsx'/);
@@ -111,8 +117,10 @@ test('manage routes and chat entry point', () => {
 
 test('bot edit toggles stay inline and omit peer delivery', () => {
   assert.match(edit, /className="manage-toggle"/);
-  assert.match(edit, /<span>启用<\/span>/);
-  assert.match(edit, /<span>挂载专家（myfund_expert）<\/span>/);
+  assert.match(edit, /<span>\{t\('bot\.enabled'\)\}<\/span>/);
+  assert.match(edit, /<span>\{t\('bot\.expertMount'\)\}<\/span>/);
+  assert.equal(dictionaries.zh['bot.enabled'], '启用');
+  assert.equal(dictionaries.zh['bot.expertMount'], '挂载专家（myfund_expert）');
   assert.match(edit, /expert_mounted: expertMounted/);
   assert.equal(edit.includes('delivery_peer_bot_id'), false);
   assert.equal(edit.includes('peerBotId'), false);

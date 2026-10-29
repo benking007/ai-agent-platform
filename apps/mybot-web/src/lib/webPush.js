@@ -3,6 +3,7 @@
  * 和页内系统通知共用 tag：mybot-{botId}-{runId}，避免隐藏标签连响两次。
  */
 import { mybotsApi } from '../api.js';
+import { translate } from './i18n.js';
 
 export const PUSH_ENDPOINT_KEY = 'mybot_push_endpoint';
 
@@ -119,15 +120,15 @@ async function localEndpoint(serviceWorker, storage) {
   return storageGet(storage, PUSH_ENDPOINT_KEY);
 }
 
-export function offlinePushNote(state, { permissionDeniedNoted = false } = {}) {
+export function offlinePushNote(state, { permissionDeniedNoted = false, language } = {}) {
   if (!state?.supported || state.permission === 'unsupported') {
-    return '当前浏览器不支持关页后推送。';
+    return translate('menu.pushUnsupported', {}, language);
   }
   if (state.permission === 'denied') {
-    return permissionDeniedNoted ? '' : '浏览器已拦截通知，关页后推送无法开启。';
+    return permissionDeniedNoted ? '' : translate('menu.pushDenied', {}, language);
   }
-  if (state.ready === false) return '推送订阅还没就绪。';
-  if (!state.configured) return '服务端还没配置推送。';
+  if (state.ready === false) return translate('menu.pushNotReady', {}, language);
+  if (!state.configured) return translate('menu.pushUnconfigured', {}, language);
   return '';
 }
 

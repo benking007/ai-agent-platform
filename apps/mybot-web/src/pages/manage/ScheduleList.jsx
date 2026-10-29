@@ -3,6 +3,7 @@ import { useNavigate, useParams } from 'react-router-dom';
 import { mybotsApi, setToken } from '../../api.js';
 import { formatScheduleLabel } from '../../lib/thread.js';
 import { myfundAutomationsUrl } from '../../lib/myfundAutomations.js';
+import { useTranslation } from '../../components/PreferencesProvider.jsx';
 import ManageScaffold from './ManageScaffold.jsx';
 
 const CHANNEL_LABELS = {
@@ -35,6 +36,7 @@ function channelLabel(code) {
 }
 
 export default function ScheduleList() {
+  const { t } = useTranslation();
   const { botId } = useParams();
   const navigate = useNavigate();
   const [bots, setBots] = useState([]);
@@ -109,7 +111,7 @@ export default function ScheduleList() {
     <ManageScaffold
       botId={botId}
       bots={bots}
-      title="定时任务"
+      title={t('manage.schedules')}
       backTo={`/${botId}/manage`}
       drawerOpen={drawerOpen}
       onDrawerOpen={() => setDrawerOpen(true)}

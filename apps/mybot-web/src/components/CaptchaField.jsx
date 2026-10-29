@@ -1,5 +1,6 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import { authApi } from '../api.js';
+import { useTranslation } from './PreferencesProvider.jsx';
 
 function toCaptchaSrc(image) {
   if (image == null) return '';
@@ -10,6 +11,7 @@ function toCaptchaSrc(image) {
 }
 
 const CaptchaField = forwardRef(function CaptchaField({ value, onChange, onRefresh, id = 'login-captcha' }, ref) {
+  const { t } = useTranslation();
   const [captchaId, setCaptchaId] = useState('');
   const [src, setSrc] = useState('');
   const [loading, setLoading] = useState(false);
@@ -64,8 +66,8 @@ const CaptchaField = forwardRef(function CaptchaField({ value, onChange, onRefre
         <img
           className="captcha-image"
           src={src}
-          alt="图形验证码"
-          title="点击刷新"
+          alt={t('captcha.alt')}
+          title={t('captcha.refresh')}
           onClick={() => {
             if (!loading) refresh();
           }}
@@ -79,7 +81,7 @@ const CaptchaField = forwardRef(function CaptchaField({ value, onChange, onRefre
           }}
           disabled={loading}
         >
-          {loading ? '加载中…' : '点击重试'}
+          {loading ? t('captcha.loading') : t('captcha.retry')}
         </button>
       )}
       <input
@@ -87,7 +89,7 @@ const CaptchaField = forwardRef(function CaptchaField({ value, onChange, onRefre
         value={value}
         onChange={(event) => onChange(event.target.value)}
         autoComplete="off"
-        placeholder="图形验证码"
+        placeholder={t('captcha.placeholder')}
       />
     </div>
   );

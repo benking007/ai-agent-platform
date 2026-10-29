@@ -392,9 +392,9 @@ test('service worker shows one tagged notification and opens the run', async () 
   assert.equal(source.includes('user_message'), false);
   assert.equal(source.includes("addEventListener('fetch'"), false);
   const rail = readFileSync(new URL('../components/BotRail.jsx', import.meta.url), 'utf8');
-  assert.match(rail, /关页后推送/);
-  assert.match(rail, /全部终态也推送/);
-  assert.match(rail, /开启系统通知/);
+  assert.match(rail, /menu\.pushOff/);
+  assert.match(rail, /menu\.pushAllOff/);
+  assert.match(rail, /menu\.notifyOff/);
   assert.match(rail, /setOfflinePushEnabled\(false\)/);
   assert.match(rail, /presentBrowserNotification|setBrowserNotifyEnabled/);
 });

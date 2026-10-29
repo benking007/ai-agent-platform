@@ -20,9 +20,9 @@ const market = readFileSync(new URL('../components/ConnectorMarket.jsx', import.
 const api = readFileSync(new URL('../api.js', import.meta.url), 'utf8');
 
 test('connector market sits between new bot and account', () => {
-  const add = rail.indexOf('aria-label="新 bot"');
-  const marketBtn = rail.indexOf('aria-label="连接应用"');
-  const account = rail.indexOf('aria-label="账户"');
+  const add = rail.indexOf('data-rail="new"');
+  const marketBtn = rail.indexOf('data-rail="connectors"');
+  const account = rail.indexOf('data-rail="account"');
   assert.ok(add >= 0 && marketBtn > add && account > marketBtn);
   assert.equal(rail.includes('to="/connectors"'), false);
   assert.match(rail, /aria-haspopup="dialog"/);

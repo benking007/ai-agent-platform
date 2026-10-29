@@ -361,9 +361,11 @@ button { -webkit-tap-highlight-color: transparent; }
   position: absolute;
   left: calc(100% + 10px);
   bottom: 0;
-  min-width: 196px;
+  width: min(280px, calc(100vw - 108px));
+  min-width: 0;
   padding: 6px;
   background: #fff;
+  color: var(--ink);
   border-radius: 12px;
   box-shadow: 0 10px 28px rgba(17, 20, 24, 0.12);
 }
@@ -393,6 +395,47 @@ button { -webkit-tap-highlight-color: transparent; }
   color: var(--muted);
   font-size: 12px;
   line-height: 1.4;
+}
+
+.rail-menu-setting {
+  padding: 6px 4px 4px;
+}
+
+.rail-menu-label {
+  margin: 0 6px 6px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.3;
+}
+
+.rail-choice {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 4px;
+}
+
+.rail-menu .rail-choice button {
+  width: auto;
+  min-height: 32px;
+  padding: 6px 4px;
+  border-radius: 8px;
+  background: var(--soft);
+  color: var(--ink);
+  text-align: center;
+  font-size: 12px;
+  line-height: 1.25;
+  white-space: normal;
+}
+
+.rail-menu .rail-choice button[aria-checked="true"] {
+  background: var(--ink);
+  color: var(--surface);
+  font-weight: 650;
+}
+
+.rail-menu .rail-choice button[aria-checked="true"]:hover {
+  background: var(--ink);
 }
 
 .rail-backdrop {
@@ -4368,4 +4411,107 @@ input:focus, textarea:focus {
 
 .memo-delete {
   color: #9f2d2d;
+}
+
+/* Dark theme reuses the light token names. Resolved theme is html[data-theme]. */
+html[data-theme="light"] {
+  color-scheme: light;
+}
+
+html[data-theme="dark"] {
+  color-scheme: dark;
+  color: #f2f3f5;
+  background: #101114;
+  --bg: #101114;
+  --surface: #1a1c21;
+  --ink: #f2f3f5;
+  --muted: #a3aab6;
+  --line: #2c3038;
+  --soft: #262a31;
+  --accent: #4da3ff;
+  --accent-hover: #79baff;
+  --accent-soft: #16324d;
+  --user: #f2f3f5;
+  --thread-floor: #14161a;
+  --thread-assistant: #22262d;
+  --thread-card: #1c1f26;
+  --thread-card-line: #343842;
+  --thread-ink: #f2f3f5;
+  --thread-secondary: #a1a1aa;
+  --thread-link: #b3a6ff;
+  --thread-code: rgba(242, 243, 245, 0.08);
+  --thread-chip: #2c3038;
+  --thread-marker: #8b909a;
+  --thread-card-shadow: 0 1px 2px rgba(0, 0, 0, 0.28), 0 8px 24px rgba(0, 0, 0, 0.32);
+  --danger: #ff8b80;
+  --ok: #3dd68c;
+  --shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+  --glass: rgba(26, 28, 33, 0.82);
+  --glass-border: rgba(255, 255, 255, 0.08);
+  --rail-plate-bg: #2a2d33;
+}
+
+html[data-theme="dark"] .bot-rail {
+  background: #16181c;
+}
+
+html[data-theme="dark"] .rail-unread-dot {
+  box-shadow: 0 0 0 2px #16181c;
+}
+
+html[data-theme="dark"] .rail-btn.add {
+  color: #c5ccd6;
+  background: #2a2e36;
+}
+
+html[data-theme="dark"] .rail-btn.on,
+html[data-theme="dark"] .rail-btn.add.on,
+html[data-theme="dark"] .rail-btn:hover {
+  background: #2a2e36;
+}
+
+html[data-theme="dark"] .rail-menu,
+html[data-theme="dark"] .bot-intro,
+html[data-theme="dark"] .scroll-to-bottom,
+html[data-theme="dark"] .peer-close,
+html[data-theme="dark"] .connector-chip,
+html[data-theme="dark"] .library-hover-card {
+  background: #1c1f26;
+  color: var(--ink);
+}
+
+html[data-theme="dark"] .app-top {
+  background: rgba(16, 17, 20, 0.92);
+}
+
+html[data-theme="dark"] .mention-picker {
+  background: rgba(28, 31, 38, 0.92);
+  border-color: rgba(255, 255, 255, 0.08);
+}
+
+html[data-theme="dark"] .ask-choice,
+html[data-theme="dark"] .page-card-toc,
+html[data-theme="dark"] .page-card-foot,
+html[data-theme="dark"] .page-card-doc,
+html[data-theme="dark"] .bubble.bot .markdown-body .md-table-wrap,
+html[data-theme="dark"] .bubble.bot .markdown-body table,
+html[data-theme="dark"] .bubble.bot .markdown-body thead,
+html[data-theme="dark"] .bubble.bot .markdown-body tbody,
+html[data-theme="dark"] .bubble.bot .markdown-body tr,
+html[data-theme="dark"] .bubble.bot .markdown-body th,
+html[data-theme="dark"] .bubble.bot .markdown-body td {
+  background: #1c1f26;
+}
+
+html[data-theme="dark"] .login-brand {
+  background: #14181e;
+}
+
+html[data-theme="dark"] .composer textarea::placeholder {
+  color: #8b93a1;
+}
+
+html[data-theme="dark"] .connector-chip.on {
+  background: var(--thread-ink);
+  color: #101114;
 }

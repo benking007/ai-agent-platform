@@ -105,8 +105,8 @@ test('image row opens a fullscreen gallery and files stay names', () => {
   const removeFn = chat.slice(removeAt, chat.indexOf('function send(', removeAt));
   assert.match(removeFn, /setAttachments\(\(prev\) => prev\.filter\(\(row\) => row\.key !== key\)\)/);
   assert.equal(removeFn.includes('openGallery'), false);
-  assert.match(gallery, /aria-label="下载"/);
-  assert.match(gallery, /aria-label="关闭"/);
+  assert.match(gallery, /aria-label=\{t\('chat\.download'\)\}/);
+  assert.match(gallery, /aria-label=\{t\('common\.close'\)\}/);
   assert.match(gallery, /download=\{current\.name/);
   assert.match(gallery, /className="image-gallery-tools"/);
   assert.equal(gallery.includes('Authorization'), false);

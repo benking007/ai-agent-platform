@@ -57,7 +57,7 @@ test('expert delivery pills open the in-app peer thread', () => {
   assert.equal(peer.includes('peerThreadLabel'), false);
   assert.match(peer, /className="peer-pane"/);
   assert.match(peer, /className="peer-failed"/);
-  assert.match(peer, /关闭聊天/);
+  assert.match(peer, /chat\.closeThread/);
   assert.equal(peer.includes('role="dialog"'), false);
   assert.equal(peer.includes('peer-shade'), false);
   assert.equal(peer.includes('peer-sheet'), false);
@@ -203,8 +203,8 @@ test('bot bubbles use the markdown renderer and the ask card sits in the thread'
   assert.ok(streamAt >= 0 && cardAt > streamAt && composerAt > cardAt);
   assert.ok(proposalAt > streamAt && proposalAt < composerAt);
   assert.ok(pageAt > streamAt && pageAt < composerAt);
-  assert.match(chat, /也可以在下面直接回复/);
-  assert.match(chat, /确认后才会创建并启动任务/);
+  assert.match(chat, /chat\.replyBelow/);
+  assert.match(chat, /chat\.proposalHint/);
   assert.equal(chat.includes('createPortal'), false);
   assert.match(css, /\.ask-card/);
   assert.doesNotMatch(css, /\.ask-card\s*\{[^}]*position\s*:\s*(fixed|sticky)/);
@@ -217,12 +217,12 @@ test('long expert reports render as a page card that opens the in-app reader', (
   assert.match(chat, /function Reader/);
   assert.match(chat, /setReaderView/);
   assert.match(chat, /shareSessionId/);
-  assert.match(chat, /On this page/);
-  assert.match(chat, /页面/);
+  assert.match(chat, /chat\.onThisPage/);
+  assert.match(chat, /chat\.page/);
   assert.match(chat, /libraryFile/);
   assert.match(chat, /role="dialog"/);
-  assert.match(chat, /aria-label="关闭阅读"/);
-  assert.match(chat, /aria-label="分享"/);
+  assert.match(chat, /aria-label=\{t\('chat\.closeReader'\)\}/);
+  assert.match(chat, /aria-label=\{t\('chat\.share'\)\}/);
   assert.match(chat, /<ShareDialog/);
   assert.match(chat, /reader-doc-title/);
   assert.match(thread, /allowsPageCard/);
@@ -246,7 +246,7 @@ test('long expert reports render as a page card that opens the in-app reader', (
   assert.match(chat, /function ReaderSkeleton/);
   assert.match(chat, /reader-skeleton/);
   assert.match(chat, /className="reader-sr"/);
-  assert.match(chat, /正在打开/);
+  assert.match(chat, /chat\.opening/);
   assert.equal(chat.includes('className="reader-status">正在打开'), false);
   assert.match(css, /@keyframes reader-sheet-in/);
   assert.match(css, /@keyframes reader-backdrop-in/);
@@ -281,7 +281,7 @@ test('task approval card is in the thread and confirms through the approval api'
   assert.match(chat, /confirmTaskApproval/);
   assert.match(chat, /cancelTaskApproval/);
   assert.match(chat, /decideTaskApproval/);
-  assert.match(chat, /确认后才会写入，取消则不创建/);
+  assert.match(chat, /chat\.taskHint/);
   assert.match(thread, /task_approval/);
   assert.match(api, /task-approvals\/\$\{encodeURIComponent\(approvalId\)\}\/confirm/);
   assert.match(api, /task-approvals\/\$\{encodeURIComponent\(approvalId\)\}\/cancel/);
@@ -585,8 +585,10 @@ test('rail hover intro and create/edit icon picker stay in the product', () => {
   assert.match(rail, /applyRailIntro\(current, \{ type: 'select', id \}\)/);
   assert.match(rail, /\[activeId\]/);
   assert.match(css, /\.bot-rail:not\(\.open\)\s*~\s*\.bot-intro\s*\{[^}]*display:\s*none/);
-  assert.match(rail, /aria-label="新 bot"/);
-  assert.match(rail, /aria-label="连接应用"/);
+  assert.match(rail, /data-rail="new"/);
+  assert.match(rail, /rail\.newBot/);
+  assert.match(rail, /data-rail="connectors"/);
+  assert.match(rail, /rail\.connectors/);
   assert.match(face, /bot-face/);
   assert.match(face, /className="eyes"/);
   assert.match(face, /className="eye left"/);
@@ -676,7 +678,7 @@ test('mention picker stays readable and dismisses outside the panel', () => {
 });
 
 test('send has an accessible label and ask stays visible after it is answered', () => {
-  assert.match(chat, /aria-label=\{showStop \? '停止' : '发送'\}/);
+  assert.match(chat, /aria-label=\{showStop \? t\('composer\.stop'\) : t\('composer\.send'\)\}/);
   assert.match(chat, /composerShowsStop/);
   assert.match(chat, /function stopTurn/);
   assert.match(chat, /userStopError\(\)/);
@@ -711,10 +713,10 @@ test('scrolled-up chat shows a centered jump-to-bottom button above the composer
   const formAt = chat.indexOf('className="composer"', floatAt);
   assert.ok(floatAt >= 0 && buttonAt > floatAt && formAt > buttonAt);
   assert.match(chat, /showScrollToBottom && !mentionOpen/);
-  assert.match(chat, /aria-label="回到底部"/);
+  assert.match(chat, /aria-label=\{t\('chat\.jumpToBottom'\)\}/);
   assert.match(chat, /type="button"/);
   assert.match(chat, /<IconScrollDown \/>/);
-  assert.match(chat, /aria-label=\{showStop \? '停止' : '发送'\}/);
+  assert.match(chat, /aria-label=\{showStop \? t\('composer\.stop'\) : t\('composer\.send'\)\}/);
   const button = css.match(/\.scroll-to-bottom\s*\{[^}]*\}/s)[0];
   assert.match(button, /position:\s*absolute/);
   assert.match(button, /left:\s*50%/);

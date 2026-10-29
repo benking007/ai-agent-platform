@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { mybotsApi, setToken } from '../../api.js';
 import BotFace from '../../components/BotFace.jsx';
+import { useTranslation } from '../../components/PreferencesProvider.jsx';
 import ManageScaffold from './ManageScaffold.jsx';
 
 function RowIcon({ kind }) {
@@ -55,6 +56,7 @@ function ManageRow({ to, kind, label, badge }) {
 }
 
 export default function BotManageHome() {
+  const { t } = useTranslation();
   const { botId } = useParams();
   const navigate = useNavigate();
   const [bots, setBots] = useState([]);
@@ -72,7 +74,7 @@ export default function BotManageHome() {
         if (!cancelled) setBots(data.bots || []);
       })
       .catch((err) => {
-        if (!cancelled) setError(err.message || '加载失败');
+        if (!cancelled) setError(err.message || t('manage.loadFailed'));
       });
     return () => {
       cancelled = true;
@@ -120,14 +122,14 @@ export default function BotManageHome() {
   }
 
   const expertBadge = stats.in_progress > 0
-    ? `${stats.in_progress} 进行中`
-    : (stats.completed > 0 ? `${stats.completed} 已完成` : null);
+    ? t('manage.inProgress', { count: stats.in_progress })
+    : (stats.completed > 0 ? t('manage.completed', { count: stats.completed }) : null);
 
   return (
     <ManageScaffold
       botId={botId}
       bots={bots}
-      title="机器人管理"
+      title={t('manage.title')}
       backTo={`/${botId}`}
       drawerOpen={drawerOpen}
       onDrawerOpen={() => setDrawerOpen(true)}
@@ -140,34 +142,34 @@ export default function BotManageHome() {
           <BotFace bot={bot} size="lg" animated={false} />
           <h2 className="manage-bot-name">{bot.name}</h2>
           <Link to={`/${botId}/manage/edit`} className="manage-edit-link">
-            编辑
+            {t('bot.edit')}
           </Link>
         </div>
       ) : (
-        <p className="manage-muted">加载中…</p>
+        <p className="manage-muted">{t('manage.loading')}</p>
       )}
-      <nav className="manage-menu" aria-label="机器人管理">
+      <nav className="manage-menu" aria-label={t('manage.title')}>
         <ManageRow
           to={`/${botId}/manage/expert`}
           kind="expert"
-          label="专家分析"
+          label={t('manage.expert')}
           badge={expertBadge}
         />
         <ManageRow
           to={`/${botId}/manage/schedules`}
           kind="schedule"
-          label="定时任务"
-          badge={`${scheduleEnabled} 已开启`}
+          label={t('manage.schedules')}
+          badge={t('manage.enabledCount', { count: scheduleEnabled })}
         />
         <ManageRow
           to={`/${botId}/manage/library`}
           kind="library"
-          label="资料库"
+          label={t('manage.library')}
         />
         <ManageRow
           to={`/${botId}/manage/memos`}
           kind="memo"
-          label="记忆"
+          label={t('manage.memos')}
         />
       </nav>
     </ManageScaffold>

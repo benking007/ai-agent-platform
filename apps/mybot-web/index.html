@@ -4,6 +4,24 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="theme-color" content="#f3f4f6" />
+    <script>
+      (function () {
+        try {
+          var root = document.documentElement;
+          var lang = localStorage.getItem('mybot_lang');
+          root.lang = lang === 'en' ? 'en' : 'zh-CN';
+          var pref = localStorage.getItem('mybot_theme');
+          if (pref !== 'dark' && pref !== 'system') pref = 'light';
+          var dark = pref === 'dark' || (pref === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+          var theme = dark ? 'dark' : 'light';
+          root.dataset.theme = theme;
+          root.dataset.themePreference = pref;
+          root.style.colorScheme = theme;
+          var meta = document.querySelector('meta[name="theme-color"]');
+          if (meta) meta.setAttribute('content', dark ? '#101114' : '#f3f4f6');
+        } catch (e) {}
+      })();
+    </script>
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
     <link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48" />

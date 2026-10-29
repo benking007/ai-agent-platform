@@ -2,6 +2,8 @@ import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState }
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { automationsApi, mybotsApi, setToken } from '../api.js';
 import { useBotActivity } from '../components/BotActivityProvider.jsx';
+import { useTranslation } from '../components/PreferencesProvider.jsx';
+import { choiceLabel, localizeChrome } from '../lib/i18n.js';
 import { BotMarkdown, PlainTextWithEmails } from '../lib/markdown.jsx';
 import {
   headingIdByTitle,
@@ -145,6 +147,7 @@ function FaceOrLetter({ bot, size = 'sm', busy = false, animated = false }) {
 }
 
 function ChoiceButtons({ choices, disabled, answered, selected, onChoose }) {
+  const { language } = useTranslation();
   return (
     <div className="ask-choices">
       {choices.map((choice, index) => {
@@ -158,7 +161,7 @@ function ChoiceButtons({ choices, disabled, answered, selected, onChoose }) {
             onClick={() => onChoose(choice)}
           >
             <span className="ask-letter">{LETTERS[index] || String(index + 1)}</span>
-            <span>{choice}</span>
+            <span>{choiceLabel(choice, language)}</span>
           </button>
         );
       })}
@@ -167,13 +170,14 @@ function ChoiceButtons({ choices, disabled, answered, selected, onChoose }) {
 }
 
 function AskCard({ ask, disabled, onChoose, onDismiss, answered, selected }) {
+  const { t } = useTranslation();
   return (
     <div className={`ask-block${answered ? ' answered' : ''}`}>
       <div className="ask-card">
         <div className="ask-head">
           <p className="ask-question">{ask.question}</p>
           {answered ? null : (
-            <button type="button" className="ask-x" aria-label="关闭" onClick={onDismiss}>
+            <button type="button" className="ask-x" aria-label={t('common.close')} onClick={onDismiss}>
               ×
             </button>
           )}
@@ -186,7 +190,7 @@ function AskCard({ ask, disabled, onChoose, onDismiss, answered, selected }) {
           onChoose={onChoose}
         />
       </div>
-      {answered ? null : <p className="ask-hint">也可以在下面直接回复</p>}
+      {answered ? null : <p className="ask-hint">{t('chat.replyBelow')}</p>}
     </div>
   );
 }
@@ -204,6 +208,7 @@ function DocIcon() {
 }
 
 function ReaderSkeleton({ title }) {
+  const { t } = useTranslation();
   return (
     <div className="reader-skeleton" aria-hidden="true">
       <div className="reader-skeleton-bars">
@@ -220,7 +225,7 @@ function ReaderSkeleton({ title }) {
         </span>
         <span className="page-card-foot-copy">
           <span className="page-card-foot-title">{title}</span>
-          <span className="page-card-foot-sub">页面</span>
+          <span className="page-card-foot-sub">{t('chat.page')}</span>
         </span>
       </div>
     </div>
@@ -228,15 +233,16 @@ function ReaderSkeleton({ title }) {
 }
 
 function PageCard({ reader, onOpen }) {
+  const { t } = useTranslation();
   const toc = Array.isArray(reader.toc) ? reader.toc : [];
-  const title = reader.title || '页面';
+  const title = reader.title || t('chat.page');
   return (
-    <button type="button" className="page-card" onClick={onOpen} aria-label={`打开${title}`}>
+    <button type="button" className="page-card" onClick={onOpen} aria-label={t('chat.openPage', { title })}>
       <h3 className="page-card-title">{title}</h3>
       {reader.excerpt ? <p className="page-card-excerpt">{reader.excerpt}</p> : null}
       {toc.length ? (
         <div className="page-card-toc">
-          <p className="page-card-toc-kicker">On this page</p>
+          <p className="page-card-toc-kicker">{t('chat.onThisPage')}</p>
           <ul>
             {toc.map((item) => (
               <li key={item}>{item}</li>
@@ -250,7 +256,7 @@ function PageCard({ reader, onOpen }) {
         </span>
         <span className="page-card-foot-copy">
           <span className="page-card-foot-title">{title}</span>
-          <span className="page-card-foot-sub">页面</span>
+          <span className="page-card-foot-sub">{t('chat.page')}</span>
         </span>
       </div>
     </button>
@@ -267,13 +273,14 @@ function IconShareIos() {
 }
 
 export function Reader({ reader, botId = null, shareSessionId, shareMessages, onClose, bots = null, onOpenBot = null }) {
+  const { t } = useTranslation();
   const [shareOpen, setShareOpen] = useState(false);
   const readerBodyRef = useRef(null);
   const embedded = String(reader.markdown || '').trim();
   const libraryItemId = Number(reader.libraryItemId || reader.library_item_id) || 0;
   const [markdown, setMarkdown] = useState(embedded);
   const [phase, setPhase] = useState(embedded || !libraryItemId ? 'ready' : 'loading');
-  const title = reader.title || '页面';
+  const title = reader.title || t('chat.page');
   const toc = Array.isArray(reader.toc) ? reader.toc : [];
 
   useEffect(() => {
@@ -318,13 +325,13 @@ export function Reader({ reader, botId = null, shareSessionId, shareMessages, on
       <div className="reader-shade" role="dialog" aria-modal="true" aria-busy={phase === 'loading'} aria-label={title}>
         <div className="reader-sheet">
           <div className="reader-toolbar">
-            <button type="button" className="reader-chip-btn" aria-label="关闭阅读" onClick={onClose}>
+            <button type="button" className="reader-chip-btn" aria-label={t('chat.closeReader')} onClick={onClose}>
               ×
             </button>
             <button
               type="button"
               className="reader-chip-btn"
-              aria-label="分享"
+              aria-label={t('chat.share')}
               onClick={() => setShareOpen(true)}
             >
               <IconShareIos />
@@ -334,13 +341,13 @@ export function Reader({ reader, botId = null, shareSessionId, shareMessages, on
             <h1 className="reader-doc-title">{title}</h1>
             {phase === 'loading' ? (
               <>
-                <p className="reader-sr" role="status">正在打开</p>
+                <p className="reader-sr" role="status">{t('chat.opening')}</p>
                 <ReaderSkeleton title={title} />
               </>
             ) : null}
             {phase !== 'loading' && toc.length ? (
-              <nav className="page-card-toc reader-toc" aria-label="本页目录">
-                <p className="page-card-toc-kicker">On this page</p>
+              <nav className="page-card-toc reader-toc" aria-label={t('chat.toc')}>
+                <p className="page-card-toc-kicker">{t('chat.onThisPage')}</p>
                 <ul>
                   {toc.map((item) => (
                     <li key={item}>
@@ -356,7 +363,7 @@ export function Reader({ reader, botId = null, shareSessionId, shareMessages, on
                 </ul>
               </nav>
             ) : null}
-            {phase === 'error' ? <p className="reader-status">这一页没有打开。</p> : null}
+            {phase === 'error' ? <p className="reader-status">{t('chat.openFailed')}</p> : null}
             {phase === 'ready' ? (
               <BotMarkdown text={readerMarkdown} withHeadingIds bots={bots} onOpenBot={onOpenBot} />
             ) : null}
@@ -374,6 +381,7 @@ export function Reader({ reader, botId = null, shareSessionId, shareMessages, on
 }
 
 function ProposalCard({ proposal, disabled, onChoose, onDismiss, answered, selected }) {
+  const { t, language } = useTranslation();
   const schedule = formatScheduleLabel(proposal);
   const symbols = Array.isArray(proposal.symbols) ? proposal.symbols : [];
   return (
@@ -381,11 +389,11 @@ function ProposalCard({ proposal, disabled, onChoose, onDismiss, answered, selec
       <div className="ask-card">
         <div className="ask-head">
           <div className="ask-title-col">
-            <p className="ask-kicker">任务提案</p>
+            <p className="ask-kicker">{t('chat.proposalKicker')}</p>
             <p className="ask-question">{proposal.name}</p>
           </div>
           {answered ? null : (
-            <button type="button" className="ask-x" aria-label="关闭" onClick={onDismiss}>
+            <button type="button" className="ask-x" aria-label={t('common.close')} onClick={onDismiss}>
               ×
             </button>
           )}
@@ -405,31 +413,32 @@ function ProposalCard({ proposal, disabled, onChoose, onDismiss, answered, selec
       </div>
       {answered ? (
         <p className="ask-hint">
-          {proposalStatusHint({
+          {localizeChrome(proposalStatusHint({
             status: proposal.status,
             selected,
             rejectedReason: proposal.rejected_reason,
-          })}
+          }), language)}
         </p>
       ) : (
-        <p className="ask-hint">确认后才会创建并启动任务</p>
+        <p className="ask-hint">{t('chat.proposalHint')}</p>
       )}
     </div>
   );
 }
 
 function TaskApprovalCard({ card, disabled, onChoose, onDismiss, answered, selected }) {
+  const { t, language } = useTranslation();
   const open = taskApprovalOpen(card);
   return (
     <div className={`ask-block proposal-block task-approval-block${answered ? ' answered' : ''}`}>
-      <div className="ask-card" aria-label="任务确认">
+      <div className="ask-card" aria-label={t('chat.taskConfirm')}>
         <div className="ask-head">
           <div className="ask-title-col">
-            <p className="ask-kicker">{card.title || '任务确认'}</p>
-            <p className="ask-question">{card.summary || '请确认后才会创建任务'}</p>
+            <p className="ask-kicker">{card.title || t('chat.taskConfirm')}</p>
+            <p className="ask-question">{card.summary || t('chat.taskSummaryFallback')}</p>
           </div>
           {open ? (
-            <button type="button" className="ask-x" aria-label="取消" disabled={disabled} onClick={onDismiss}>
+            <button type="button" className="ask-x" aria-label={t('chat.cancel')} disabled={disabled} onClick={onDismiss}>
               ×
             </button>
           ) : null}
@@ -443,7 +452,7 @@ function TaskApprovalCard({ card, disabled, onChoose, onDismiss, answered, selec
         />
       </div>
       <p className="ask-hint">
-        {open ? '确认后才会写入，取消则不创建' : (taskApprovalHint(card) || '这条确认已处理')}
+        {open ? t('chat.taskHint') : localizeChrome(taskApprovalHint(card) || '这条确认已处理', language)}
       </p>
     </div>
   );
@@ -461,14 +470,15 @@ function DeliveryMark({ agent, name }) {
 }
 
 function DeliveryPill({ delivery, onOpen }) {
+  const { t, language } = useTranslation();
   const agent = delivery?.agent || {};
-  const name = agent.name || '助手';
+  const name = agent.name || t('chat.assistant');
   const selected = Boolean(delivery?.selected);
   const failed = delivery?.status === 'failed';
   const classes = ['delivery-pill'];
   if (selected) classes.push('selected');
   if (failed) classes.push('failed');
-  const verb = deliveryVerb(delivery?.direction, delivery?.status);
+  const verb = localizeChrome(deliveryVerb(delivery?.direction, delivery?.status), language);
   return (
     <button
       type="button"
@@ -524,6 +534,8 @@ function resizeComposer(node) {
 }
 
 function ThinkingLine({ lines, fallback = '正在思考' }) {
+  const { language } = useTranslation();
+  const quiet = localizeChrome(fallback || '正在思考', language);
   const items = thinkingStepLines(lines);
   const count = items.length;
   const signature = thinkingRotateSignature(lines);
@@ -548,8 +560,8 @@ function ThinkingLine({ lines, fallback = '正在思考' }) {
 
   const full = count
     ? thinkingLineAt(lines, tick, Number.POSITIVE_INFINITY)
-    : String(fallback || '正在思考');
-  const text = count ? truncateThinkingLine(full) : String(fallback || '正在思考');
+    : quiet;
+  const text = count ? truncateThinkingLine(full) : quiet;
   const prevTextRef = useRef(text);
   const [enter, setEnter] = useState(false);
   useEffect(() => {
@@ -561,7 +573,7 @@ function ThinkingLine({ lines, fallback = '正在思考' }) {
   }, [text]);
 
   if (!count) {
-    return <span className="status-line">{fallback || '正在思考'}</span>;
+    return <span className="status-line">{quiet}</span>;
   }
   return (
     <span
@@ -644,6 +656,7 @@ function revokeHeldUrls(bucket) {
 }
 
 export default function Chat() {
+  const { t, language } = useTranslation();
   const { id } = useParams();
   const focusIdRef = useRef(id);
   focusIdRef.current = id;
@@ -773,7 +786,7 @@ export default function Chat() {
         if (!id && !next.length) navigate('/new', { replace: true });
       })
       .catch((err) => {
-        if (!cancelled) setError(err.message || '加载失败');
+        if (!cancelled) setError(err.message || t('chat.loadFailed'));
       });
     return () => {
       cancelled = true;
@@ -842,7 +855,7 @@ export default function Chat() {
       const preexisting = next.some((run) => String(run.user_message || '') !== sent);
       if (!sent || preexisting) setOpenedOnHistory(true);
     }).catch((err) => {
-      if (!cancelled && gen === historyGenRef.current) setError(err.message || '加载失败');
+      if (!cancelled && gen === historyGenRef.current) setError(err.message || t('chat.loadFailed'));
     }).finally(() => {
       if (!cancelled && gen === historyGenRef.current) setHistorySettled(true);
     });
@@ -1345,7 +1358,7 @@ export default function Chat() {
     } catch (err) {
       if (gen !== historyGenRef.current) return;
       pendingAnchorRef.current = null;
-      setError(err.message || '加载失败');
+      setError(err.message || t('chat.loadFailed'));
     } finally {
       if (gen === historyGenRef.current) loadingOlderRef.current = false;
     }
@@ -1457,7 +1470,7 @@ export default function Chat() {
       await loadRuns(id);
     } catch (err) {
       if (gen !== sendGenRef.current) return;
-      setError(err.message || (action === 'cancel' ? '取消失败' : '确认失败'));
+      setError(err.message || (action === 'cancel' ? t('chat.cancelFailed') : t('chat.confirmFailed')));
       setTaskApprovalState((prev) => {
         const next = { ...prev };
         delete next[approvalId];
@@ -1490,7 +1503,7 @@ export default function Chat() {
         const created = await automationsApi.create(proposalCreatePayload(item.proposal, id));
         taskId = created?.id;
       }
-      if (taskId == null) throw new Error('没有拿到任务编号');
+      if (taskId == null) throw new Error(t('chat.missingTaskId'));
       const row = action === 'cancel'
         ? await automationsApi.reject(taskId)
         : await automationsApi.approve(taskId);
@@ -1506,7 +1519,7 @@ export default function Chat() {
       }));
     } catch (err) {
       if (gen !== sendGenRef.current) return;
-      setError(err.message || '确认失败');
+      setError(err.message || t('chat.confirmFailed'));
       setProposalState((prev) => {
         const next = { ...prev };
         delete next[key];
@@ -1702,7 +1715,7 @@ export default function Chat() {
       for (const item of files) {
         const saved = await mybotsApi.upload(id, item.file, { signal: controller.signal });
         const fileId = String(saved?.file_id || '').trim();
-        if (!fileId) throw new Error('上传没有返回文件');
+        if (!fileId) throw new Error(t('chat.uploadEmpty'));
         uploaded.push({
           id: fileId,
           kind: isImageFile(item.file) ? 'image' : 'file',
@@ -1793,7 +1806,7 @@ export default function Chat() {
         pendingBotRef.current = null;
         return;
       }
-      setError(err.message || '发送失败');
+      setError(err.message || t('chat.sendFailed'));
       setDraft(restoreDraft || '');
       setAttachments(files);
       revokeHeldUrls(pendingUrlsRef);
@@ -1834,7 +1847,7 @@ export default function Chat() {
     if (!picked.length) return;
     const room = Math.max(0, MAX_MESSAGE_ATTACHMENTS - attachments.length);
     const accepted = picked.slice(0, room);
-    if (picked.length > room) setAttachHint(`一条消息最多 ${MAX_MESSAGE_ATTACHMENTS} 个附件`);
+    if (picked.length > room) setAttachHint(t('chat.attachLimit', { count: MAX_MESSAGE_ATTACHMENTS }));
     else setAttachHint('');
     if (!accepted.length) return;
     setAttachments((prev) => [
@@ -2006,7 +2019,7 @@ export default function Chat() {
               <div className="empty-chat">
                 <FaceOrLetter bot={bot} size="lg" animated={working} />
                 <h2>{bot.name}</h2>
-                <p>发一条消息，开始对话</p>
+                <p>{t('chat.empty')}</p>
               </div>
             ) : null}
             {displayItems.map((item, index) => {
@@ -2023,7 +2036,7 @@ export default function Chat() {
                 return (
                   <div key={`status-${index}`} className="status-row">
                     <FaceOrLetter bot={bot} size="sm" busy={working} />
-                    <ThinkingLine lines={item.lines} fallback={item.text || '正在思考'} />
+                    <ThinkingLine lines={item.lines} fallback={localizeChrome(item.text || '正在思考', language)} />
                     <span className="dots" aria-hidden="true"><i /><i /><i /></span>
                   </div>
                 );
@@ -2033,7 +2046,7 @@ export default function Chat() {
                   <div key={`retry-${index}`} className="status-row">
                     <FaceOrLetter bot={bot} size="sm" />
                     <button type="button" className="status-retry" onClick={retryTurn}>
-                      {item.text || '网络不稳定，点重试'}
+                      {localizeChrome(item.text || '网络不稳定，点重试', language)}
                     </button>
                   </div>
                 );
@@ -2112,7 +2125,7 @@ export default function Chat() {
           <button
             type="button"
             className="rail-toggle"
-            aria-label="会话列表"
+            aria-label={t('chat.sessionList')}
             onClick={() => setDrawerOpen(true)}
           >
             <IconMenu />
@@ -2129,14 +2142,14 @@ export default function Chat() {
               <button
                 type="button"
                 className="scroll-to-bottom"
-                aria-label="回到底部"
-                title="回到底部"
+                aria-label={t('chat.jumpToBottom')}
+                title={t('chat.jumpToBottom')}
                 onClick={jumpToLatest}
               >
                 <IconScrollDown />
               </button>
             ) : null}
-            {!bot?.enabled && bot ? <p className="composer-hint">这个 bot 已停用</p> : null}
+            {!bot?.enabled && bot ? <p className="composer-hint">{t('chat.botDisabled')}</p> : null}
             {attachHint ? <p className="composer-hint">{attachHint}</p> : null}
             {attachments.length > 0 ? (
               <AttachmentRow
@@ -2160,8 +2173,8 @@ export default function Chat() {
               <button
                 type="button"
                 className="composer-attach"
-                aria-label="添加附件"
-                title="添加图片或文件"
+                aria-label={t('chat.attach')}
+                title={t('chat.attachTitle')}
                 disabled={!bot?.enabled || attachments.length >= MAX_MESSAGE_ATTACHMENTS}
                 onClick={() => fileRef.current?.click()}
               >
@@ -2207,8 +2220,8 @@ export default function Chat() {
                 type={showStop ? 'button' : 'submit'}
                 className={showStop ? 'send stop' : (canSend ? 'send on' : 'send')}
                 disabled={showStop ? false : !canSend}
-                aria-label={showStop ? '停止' : '发送'}
-                title={showStop ? '停止' : '发送'}
+                aria-label={showStop ? t('composer.stop') : t('composer.send')}
+                title={showStop ? t('composer.stop') : t('composer.send')}
                 onClick={showStop ? (event) => {
                   event.preventDefault();
                   stopTurn();

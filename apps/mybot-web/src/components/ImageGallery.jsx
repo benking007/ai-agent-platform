@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
+import { useTranslation } from './PreferencesProvider.jsx';
 
 export default function ImageGallery({ images, startIndex = 0, onClose }) {
+  const { t } = useTranslation();
   const list = Array.isArray(images) ? images.filter((item) => item?.src) : [];
   const [index, setIndex] = useState(() => {
     const start = Number(startIndex) || 0;
@@ -44,7 +46,7 @@ export default function ImageGallery({ images, startIndex = 0, onClose }) {
       className="image-gallery"
       role="dialog"
       aria-modal="true"
-      aria-label="图片预览"
+      aria-label={t('chat.preview')}
       onClick={onClose}
     >
       <div className="image-gallery-tools" onClick={(event) => event.stopPropagation()}>
@@ -52,11 +54,11 @@ export default function ImageGallery({ images, startIndex = 0, onClose }) {
           className="image-gallery-download"
           href={current.src}
           download={current.name || 'image'}
-          aria-label="下载"
+          aria-label={t('chat.download')}
         >
-          下载
+          {t('chat.download')}
         </a>
-        <button type="button" className="image-gallery-close" aria-label="关闭" onClick={onClose}>
+        <button type="button" className="image-gallery-close" aria-label={t('common.close')} onClick={onClose}>
           ×
         </button>
       </div>
@@ -67,13 +69,13 @@ export default function ImageGallery({ images, startIndex = 0, onClose }) {
         onPointerUp={onPointerUp}
       >
         {list.length > 1 ? (
-          <button type="button" className="image-gallery-nav prev" aria-label="上一张" onClick={() => step(-1)}>
+          <button type="button" className="image-gallery-nav prev" aria-label={t('chat.prevImage')} onClick={() => step(-1)}>
             ‹
           </button>
         ) : null}
-        <img src={current.src} alt={current.name || '图片'} />
+        <img src={current.src} alt={current.name || t('chat.image')} />
         {list.length > 1 ? (
-          <button type="button" className="image-gallery-nav next" aria-label="下一张" onClick={() => step(1)}>
+          <button type="button" className="image-gallery-nav next" aria-label={t('chat.nextImage')} onClick={() => step(1)}>
             ›
           </button>
         ) : null}
@@ -85,7 +87,7 @@ export default function ImageGallery({ images, startIndex = 0, onClose }) {
               key={`${image.id || image.name}-${imageIndex}`}
               type="button"
               className={imageIndex === index ? 'on' : undefined}
-              aria-label={`第 ${imageIndex + 1} 张`}
+              aria-label={t('chat.imageN', { n: imageIndex + 1 })}
               onClick={() => setIndex(imageIndex)}
             >
               <img src={image.src} alt="" />
