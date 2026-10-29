@@ -15,6 +15,39 @@ import { applyRailIntro, hoverFromTouch } from '../lib/railIntro.js';
 import BotFace from './BotFace.jsx';
 import ConnectorMarket from './ConnectorMarket.jsx';
 import { useBotActivity } from './BotActivityProvider.jsx';
+import { usePreferences } from './PreferencesProvider.jsx';
+
+const LANGUAGE_OPTIONS = [
+  { value: 'zh', labelKey: 'menu.langZh' },
+  { value: 'en', labelKey: 'menu.langEn' },
+];
+
+const THEME_OPTIONS = [
+  { value: 'light', labelKey: 'menu.themeLight' },
+  { value: 'dark', labelKey: 'menu.themeDark' },
+  { value: 'system', labelKey: 'menu.themeSystem' },
+];
+
+function ChoiceGroup({ label, value, options, onChange }) {
+  return (
+    <div className="rail-menu-setting">
+      <p className="rail-menu-label">{label}</p>
+      <div className="rail-choice" role="radiogroup" aria-label={label}>
+        {options.map((option) => (
+          <button
+            key={option.value}
+            type="button"
+            role="radio"
+            aria-checked={value === option.value}
+            onClick={() => onChange(option.value)}
+          >
+            {option.label}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
 
 function GridIcon() {
   return (
@@ -36,10 +69,10 @@ function ProfileIcon() {
   );
 }
 
-function railLabel(name, busy, unread) {
+function railLabel(name, busy, unread, t) {
   const bits = [name];
-  if (busy) bits.push('进行中');
-  if (unread) bits.push('有未读');
+  if (busy) bits.push(t('rail.busy'));
+  if (unread) bits.push(t('rail.unread'));
   return bits.join('，');
 }
 
@@ -56,6 +89,7 @@ export default function BotRail({
   onLogout,
 }) {
   const { activity, isUnread, rememberBots } = useBotActivity();
+  const { t, language, themePreference, setLanguage, setThemePreference } = usePreferences();
   const [introState, setIntroState] = useState({ intro: null, suppressId: null });
   const [accountOpen, setAccountOpen] = useState(false);
   const [connectedCount, setConnectedCount] = useState(0);
@@ -199,6 +233,7 @@ export default function BotRail({
 
   const pushNote = offlinePushNote(push, {
     permissionDeniedNoted: notify.permission === 'denied',
+    language,
   });
   const pushBlocked = Boolean(
     push.busy
@@ -211,7 +246,7 @@ export default function BotRail({
 
   return (
     <>
-      <aside className={`bot-rail${open ? ' open' : ''}`} aria-label="bot 列表">
+      <aside className={`bot-rail${open ? ' open' : ''}`} aria-label={t('rail.list')}>
         <div className="rail-list">
           {bots.map((item) => {
             const active = String(item.id) === String(activeId);
@@ -231,7 +266,7 @@ export default function BotRail({
                   className={`rail-icon${active ? ' on' : ''}`}
                   data-gaze-root=""
                   aria-current={active ? 'page' : undefined}
-                  aria-label={railLabel(item.name, live, unread)}
+                  aria-label={railLabel(item.name, live, unread, t)}
                   aria-describedby={shown ? `bot-intro-${item.id}` : undefined}
                   onFocus={(event) => showIntro(item.id, event)}
                   onBlur={() => hideIntro(item.id)}
@@ -248,8 +283,9 @@ export default function BotRail({
           <Link
             to="/new"
             className={`rail-btn add${creating ? ' on' : ''}`}
-            aria-label="新 bot"
-            title="新 bot"
+            data-rail="new"
+            aria-label={t('rail.newBot')}
+            title={t('rail.newBot')}
             onClick={() => chooseBot(null)}
           >
             +
@@ -257,10 +293,11 @@ export default function BotRail({
           <button
             type="button"
             className={`rail-btn${marketOpen || marketActive ? ' on' : ''}`}
-            aria-label="连接应用"
+            data-rail="connectors"
+            aria-label={t('rail.connectors')}
             aria-haspopup="dialog"
             aria-expanded={marketOpen}
-            title={connectedCount > 0 ? `连接应用，已连接 ${connectedCount}` : '连接应用'}
+            title={connectedCount > 0 ? t('rail.connectorsCount', { count: connectedCount }) : t('rail.connectors')}
             onClick={() => {
               setAccountOpen(false);
               onClose?.();
@@ -283,9 +320,10 @@ export default function BotRail({
             <button
               type="button"
               className={`rail-btn profile${accountOpen ? ' on' : ''}`}
-              aria-label="账户"
+              data-rail="account"
+              aria-label={t('menu.account')}
               aria-expanded={accountOpen}
-              title="账户"
+              title={t('menu.account')}
               onClick={toggleAccount}
             >
               <ProfileIcon />
@@ -299,13 +337,13 @@ export default function BotRail({
                   disabled={notify.permission === 'unsupported'}
                   onClick={() => { void toggleNotify(); }}
                 >
-                  {notify.enabled ? '系统通知已开启' : '开启系统通知'}
+                  {notify.enabled ? t('menu.notifyOn') : t('menu.notifyOff')}
                 </button>
                 {notify.permission === 'denied' ? (
-                  <p className="rail-menu-note">浏览器已拦截通知，可在站点设置里改为允许。</p>
+                  <p className="rail-menu-note">{t('menu.notifyDenied')}</p>
                 ) : null}
                 {notify.permission === 'unsupported' ? (
-                  <p className="rail-menu-note">当前浏览器不支持系统通知。</p>
+                  <p className="rail-menu-note">{t('menu.notifyUnsupported')}</p>
                 ) : null}
                 <button
                   type="button"
@@ -314,7 +352,7 @@ export default function BotRail({
                   disabled={pushBlocked}
                   onClick={() => { void togglePush(); }}
                 >
-                  {push.enabled ? '关页后推送已开启' : '关页后推送'}
+                  {push.enabled ? t('menu.pushOn') : t('menu.pushOff')}
                 </button>
                 {push.enabled ? (
                   <button
@@ -324,12 +362,30 @@ export default function BotRail({
                     disabled={push.busy}
                     onClick={() => { void toggleAllFinishes(); }}
                   >
-                    {push.allFinishes ? '全部终态也推送已开启' : '全部终态也推送'}
+                    {push.allFinishes ? t('menu.pushAllOn') : t('menu.pushAllOff')}
                   </button>
                 ) : null}
                 {pushNote ? <p className="rail-menu-note">{pushNote}</p> : null}
+                <ChoiceGroup
+                  label={t('menu.language')}
+                  value={language}
+                  options={LANGUAGE_OPTIONS.map((option) => ({
+                    value: option.value,
+                    label: t(option.labelKey),
+                  }))}
+                  onChange={setLanguage}
+                />
+                <ChoiceGroup
+                  label={t('menu.appearance')}
+                  value={themePreference}
+                  options={THEME_OPTIONS.map((option) => ({
+                    value: option.value,
+                    label: t(option.labelKey),
+                  }))}
+                  onChange={setThemePreference}
+                />
                 <button type="button" role="menuitem" onClick={() => { void logout(); }}>
-                  退出登录
+                  {t('menu.logout')}
                 </button>
               </div>
             ) : null}

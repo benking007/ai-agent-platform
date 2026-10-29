@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { mybotsApi, setToken } from '../../api.js';
 import { memoLoadNearlyFull } from '../../lib/memoPreview.js';
+import { useTranslation } from '../../components/PreferencesProvider.jsx';
 import ManageScaffold from './ManageScaffold.jsx';
 
 const SOURCE_LABELS = {
@@ -28,6 +29,7 @@ function injectionLabel(kind) {
 }
 
 export default function MemoList() {
+  const { t } = useTranslation();
   const { botId } = useParams();
   const navigate = useNavigate();
   const [bots, setBots] = useState([]);
@@ -107,7 +109,7 @@ export default function MemoList() {
     <ManageScaffold
       botId={botId}
       bots={bots}
-      title="记忆"
+      title={t('manage.memos')}
       backTo={`/${botId}/manage`}
       drawerOpen={drawerOpen}
       onDrawerOpen={() => setDrawerOpen(true)}

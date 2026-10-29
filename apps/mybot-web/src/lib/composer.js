@@ -1,11 +1,13 @@
 // Placeholder is never copied into the textarea value. An empty draft
 // still sends the suggestion; any real typed text replaces it.
+import { translate } from './i18n.js';
 
-export function composerPlaceholder({ botName, suggestion } = {}) {
+export function composerPlaceholder({ botName, suggestion, language } = {}) {
   const follow = String(suggestion || '').trim();
   if (follow) return follow;
   const name = String(botName || '').trim();
-  return name ? `给${name}发消息` : '发一条消息';
+  if (name) return translate('composer.messageTo', { name }, language);
+  return translate('composer.sendMessage', {}, language);
 }
 
 function attachmentNames(attachments) {

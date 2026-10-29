@@ -1,10 +1,12 @@
 import { useRef, useState } from 'react';
 import { authApi, setToken } from '../api.js';
 import CaptchaField from '../components/CaptchaField.jsx';
+import { useTranslation } from '../components/PreferencesProvider.jsx';
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export default function Login({ onDone }) {
+  const { t } = useTranslation();
   const captchaRef = useRef(null);
   const [tab, setTab] = useState('password');
   const [email, setEmail] = useState('');
@@ -20,7 +22,7 @@ export default function Login({ onDone }) {
 
   function finishLogin(data) {
     if (!data?.token) {
-      throw new Error('登录响应缺少 token');
+      throw new Error(t('login.missingToken'));
     }
     setToken(data.token);
     onDone();
@@ -33,11 +35,11 @@ export default function Login({ onDone }) {
   async function submitPassword(event) {
     event.preventDefault();
     if (!email.trim() || !password) {
-      setError('请输入邮箱和密码');
+      setError(t('login.missingCredentials'));
       return;
     }
     if (!captchaText.trim()) {
-      setError('请输入图形验证码');
+      setError(t('login.missingCaptcha'));
       return;
     }
     setBusy(true);
@@ -52,7 +54,7 @@ export default function Login({ onDone }) {
       });
       finishLogin(data);
     } catch (err) {
-      setError(err.message || '登录失败');
+      setError(err.message || t('login.failed'));
       refreshCaptcha();
     } finally {
       setBusy(false);
@@ -62,15 +64,15 @@ export default function Login({ onDone }) {
   async function sendCode(event) {
     event.preventDefault();
     if (!email.trim()) {
-      setError('请输入邮箱');
+      setError(t('login.missingEmail'));
       return;
     }
     if (!EMAIL_RE.test(email.trim())) {
-      setError('邮箱格式不正确');
+      setError(t('login.badEmail'));
       return;
     }
     if (!captchaText.trim()) {
-      setError('请输入图形验证码');
+      setError(t('login.missingCaptcha'));
       return;
     }
     setBusy(true);
@@ -83,9 +85,9 @@ export default function Login({ onDone }) {
         captcha_text: captchaText.trim(),
       });
       setCodeSent(true);
-      setInfo('验证码已发送，请查收邮箱');
+      setInfo(t('login.codeSent'));
     } catch (err) {
-      setError(err.message || '发送失败');
+      setError(err.message || t('login.sendFailed'));
       refreshCaptcha();
     } finally {
       setBusy(false);
@@ -95,11 +97,11 @@ export default function Login({ onDone }) {
   async function verifyCode(event) {
     event.preventDefault();
     if (!email.trim()) {
-      setError('请输入邮箱');
+      setError(t('login.missingEmail'));
       return;
     }
     if (!/^\d{8}$/.test(code.trim())) {
-      setError('请输入 8 位邮箱验证码');
+      setError(t('login.badCode'));
       return;
     }
     setBusy(true);
@@ -112,7 +114,7 @@ export default function Login({ onDone }) {
       });
       finishLogin(data);
     } catch (err) {
-      setError(err.message || '登录失败');
+      setError(err.message || t('login.failed'));
     } finally {
       setBusy(false);
     }
@@ -142,17 +144,17 @@ export default function Login({ onDone }) {
       <div className="login-split">
         <section className="login-brand">
           <p className="login-kicker">InvstBot</p>
-          <h1>和你的助手聊投资</h1>
-          <p>像聊天一样，查行情、做分析、设计划</p>
+          <h1>{t('login.headline')}</h1>
+          <p>{t('login.lead')}</p>
         </section>
         <div className="login-body">
           <div className="login-card">
             <div className="login-lead">
-              <h1>登录</h1>
+              <h1>{t('login.title')}</h1>
               <p>
                 {tab === 'code'
-                  ? '未注册邮箱验证通过后会自动创建账号并登录'
-                  : '使用已有账号继续'}
+                  ? t('login.codeHint')
+                  : t('login.passwordHint')}
               </p>
             </div>
             <div className="login-tabs" role="tablist">
@@ -163,7 +165,7 @@ export default function Login({ onDone }) {
                 className={`login-tab${tab === 'password' ? ' active' : ''}`}
                 onClick={() => switchTab('password')}
               >
-                密码登录
+                {t('login.passwordTab')}
               </button>
               <button
                 type="button"
@@ -172,7 +174,7 @@ export default function Login({ onDone }) {
                 className={`login-tab${tab === 'code' ? ' active' : ''}`}
                 onClick={() => switchTab('code')}
               >
-                邮箱验证码
+                {t('login.codeTab')}
               </button>
             </div>
 
@@ -184,7 +186,7 @@ export default function Login({ onDone }) {
                 <input
                   type="email"
                   autoComplete="username"
-                  placeholder="邮箱"
+                  placeholder={t('login.email')}
                   value={email}
                   onChange={(event) => setEmail(event.target.value)}
                   required
@@ -192,7 +194,7 @@ export default function Login({ onDone }) {
                 <input
                   type="password"
                   autoComplete="current-password"
-                  placeholder="密码"
+                  placeholder={t('login.password')}
                   value={password}
                   onChange={(event) => setPassword(event.target.value)}
                   required
@@ -207,17 +209,17 @@ export default function Login({ onDone }) {
                 />
                 <div className="login-actions">
                   <button type="submit" className="primary" disabled={busy}>
-                    {busy ? '登录中…' : '登录'}
+                    {busy ? t('login.submitting') : t('login.submit')}
                   </button>
                 </div>
               </form>
             ) : (
               <form onSubmit={codeSent ? verifyCode : sendCode}>
-                <p className="login-note">未注册邮箱验证通过后会自动创建账号并登录</p>
+                <p className="login-note">{t('login.codeHint')}</p>
                 <input
                   type="email"
                   autoComplete="email"
-                  placeholder="邮箱"
+                  placeholder={t('login.email')}
                   value={email}
                   onChange={(event) => setEmail(event.target.value)}
                   required
@@ -238,18 +240,18 @@ export default function Login({ onDone }) {
                     inputMode="numeric"
                     autoComplete="one-time-code"
                     maxLength={8}
-                    placeholder="8 位邮箱验证码"
+                    placeholder={t('login.codePlaceholder')}
                   />
                 )}
                 <div className="login-actions">
                   <button type="submit" className="primary" disabled={busy}>
                     {busy
-                      ? (codeSent ? '登录中…' : '发送中…')
-                      : (codeSent ? '登录' : '发送验证码')}
+                      ? (codeSent ? t('login.submitting') : t('login.sending'))
+                      : (codeSent ? t('login.submit') : t('login.sendCode'))}
                   </button>
                   {codeSent ? (
                     <button type="button" className="link" onClick={resend}>
-                      重新发送
+                      {t('login.resend')}
                     </button>
                   ) : null}
                 </div>

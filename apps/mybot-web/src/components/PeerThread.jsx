@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { mybotsApi } from '../api.js';
+import { useTranslation } from './PreferencesProvider.jsx';
 import { BotMarkdown } from '../lib/markdown.jsx';
 import { normalizePeerThread } from '../lib/peerThread.js';
 import { isFormalInvestSessionId } from '../lib/shareSession.js';
@@ -17,8 +18,9 @@ function DocIcon() {
 }
 
 function ReportLink({ reader, shareSessionId, onOpen }) {
+  const { t } = useTranslation();
   const toc = Array.isArray(reader.toc) ? reader.toc : [];
-  const title = reader.title || '页面';
+  const title = reader.title || t('chat.page');
   return (
     <button
       type="button"
@@ -28,13 +30,13 @@ function ReportLink({ reader, shareSessionId, onOpen }) {
         shareSessionId: shareSessionId || '',
         shareMessages: [],
       })}
-      aria-label={`打开${title}`}
+      aria-label={t('chat.openPage', { title })}
     >
       <h3 className="page-card-title">{title}</h3>
       {reader.excerpt ? <p className="page-card-excerpt">{reader.excerpt}</p> : null}
       {toc.length ? (
         <div className="page-card-toc">
-          <p className="page-card-toc-kicker">On this page</p>
+          <p className="page-card-toc-kicker">{t('chat.onThisPage')}</p>
           <ul>
             {toc.map((item) => (
               <li key={item}>{item}</li>
@@ -48,7 +50,7 @@ function ReportLink({ reader, shareSessionId, onOpen }) {
         </span>
         <span className="page-card-foot-copy">
           <span className="page-card-foot-title">{title}</span>
-          <span className="page-card-foot-sub">页面</span>
+          <span className="page-card-foot-sub">{t('chat.page')}</span>
         </span>
       </div>
     </button>
@@ -74,8 +76,9 @@ export function PeerThreadSheet({
   onOpenReader,
   onOpenBot,
 }) {
+  const { t } = useTranslation();
   const agent = thread?.agent || {};
-  const agentName = agent.name || '助手';
+  const agentName = agent.name || t('chat.assistant');
   const botName = bot?.name || 'Bot';
   const title = `${botName} ↔ ${agentName}`;
   const messages = Array.isArray(thread?.messages) ? thread.messages : [];
@@ -90,10 +93,10 @@ export function PeerThreadSheet({
         </div>
       </header>
       <div className="peer-stream">
-        {loading ? <p className="peer-status">正在打开对话</p> : null}
+        {loading ? <p className="peer-status">{t('chat.openingThread')}</p> : null}
         {error ? <p className="error">{error}</p> : null}
         {!loading && !error && messages.length === 0 ? (
-          <p className="peer-status">这条投递还没有可显示的往来</p>
+          <p className="peer-status">{t('chat.emptyThread')}</p>
         ) : null}
         {messages.map((message) => {
           if (message.kind === 'failed') {
@@ -126,8 +129,8 @@ export function PeerThreadSheet({
       </div>
       {/* continuable 预留：本轮不放 composer，不能在对话流里继续追问同一 ExpertCall。 */}
       <footer className="peer-foot">
-        <button type="button" className="peer-close" aria-label="关闭聊天" onClick={onClose}>
-          关闭聊天
+        <button type="button" className="peer-close" aria-label={t('chat.closeThread')} onClick={onClose}>
+          {t('chat.closeThread')}
         </button>
       </footer>
     </section>

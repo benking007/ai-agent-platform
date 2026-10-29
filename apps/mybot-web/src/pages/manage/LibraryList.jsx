@@ -10,6 +10,7 @@ import {
 import LibraryGlyph from './LibraryGlyph.jsx';
 import LibraryHoverCard from './LibraryHoverCard.jsx';
 import LibraryViewer from './LibraryViewers.jsx';
+import { useTranslation } from '../../components/PreferencesProvider.jsx';
 import ManageScaffold from './ManageScaffold.jsx';
 
 function placeHoverCard(target, type) {
@@ -25,6 +26,7 @@ function placeHoverCard(target, type) {
 }
 
 export default function LibraryList() {
+  const { t } = useTranslation();
   const { botId } = useParams();
   const navigate = useNavigate();
   const [bots, setBots] = useState([]);
@@ -204,7 +206,7 @@ export default function LibraryList() {
     <ManageScaffold
       botId={botId}
       bots={bots}
-      title="资料库"
+      title={t('manage.library')}
       backTo={`/${botId}/manage`}
       narrow
       drawerOpen={drawerOpen}

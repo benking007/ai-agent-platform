@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { dictionaries } from './i18n.js';
 
 const login = readFileSync(new URL('../pages/Login.jsx', import.meta.url), 'utf8');
 const indexHtml = readFileSync(new URL('../../index.html', import.meta.url), 'utf8');
@@ -30,8 +31,10 @@ test('document head points at the square site icons', () => {
 
 test('login brand copy is InvstBot', () => {
   assert.match(login, /className="login-kicker">InvstBot</);
-  assert.match(login, /<h1>和你的助手聊投资<\/h1>/);
-  assert.match(login, /像聊天一样，查行情、做分析、设计划/);
+  assert.match(login, /login\.headline/);
+  assert.match(login, /login\.lead/);
+  assert.equal(dictionaries.zh['login.headline'], '和你的助手聊投资');
+  assert.equal(dictionaries.zh['login.lead'], '像聊天一样，查行情、做分析、设计划');
   assert.equal(login.includes('>mybot<'), false);
   assert.equal(login.includes('和你的助手直接聊'), false);
   assert.equal(login.includes('像手机聊天一样'), false);
@@ -45,7 +48,8 @@ test('document title and meta describe InvstBot', () => {
 });
 
 test('email-code login tells new addresses they are signed up after the code', () => {
-  assert.match(login, /未注册邮箱验证通过后会自动创建账号并登录/);
+  assert.match(login, /login\.codeHint/);
+  assert.equal(dictionaries.zh['login.codeHint'], '未注册邮箱验证通过后会自动创建账号并登录');
   assert.equal(login.includes('请先注册'), false);
   assert.equal(login.includes('账号不存在'), false);
   assert.equal(login.includes('用户不存在'), false);
@@ -54,8 +58,10 @@ test('email-code login tells new addresses they are signed up after the code', (
 });
 
 test('login has password and email-code tabs on the same page', () => {
-  assert.match(login, /密码登录/);
-  assert.match(login, /邮箱验证码/);
+  assert.match(login, /login\.passwordTab/);
+  assert.match(login, /login\.codeTab/);
+  assert.equal(dictionaries.zh['login.passwordTab'], '密码登录');
+  assert.equal(dictionaries.zh['login.codeTab'], '邮箱验证码');
   assert.match(login, /authApi\.loginCode/);
   assert.match(login, /authApi\.loginCodeVerify/);
   assert.match(login, /captcha_id/);
@@ -82,8 +88,8 @@ test('CaptchaField loads on mount and refreshes on image click', () => {
 test('login is a full-bleed app shell and stacks captcha on a phone width', () => {
   assert.match(login, /app-shell login/);
   assert.match(login, /login-split/);
-  assert.match(login, /密码登录/);
-  assert.match(login, /邮箱验证码/);
+  assert.match(login, /login\.passwordTab/);
+  assert.match(login, /login\.codeTab/);
   assert.match(css, /@media \(max-width:\s*439px\)/);
   assert.match(css, /flex-direction:\s*column/);
 });

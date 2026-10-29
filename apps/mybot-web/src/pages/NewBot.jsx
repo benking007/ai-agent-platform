@@ -5,6 +5,7 @@ import { useBotActivity } from '../components/BotActivityProvider.jsx';
 import BotRail from '../components/BotRail.jsx';
 import IconPicker from '../components/IconPicker.jsx';
 import { compactIcon, ICON_COLORS, ICON_SHAPES } from '../lib/botIcon.js';
+import { useTranslation } from '../components/PreferencesProvider.jsx';
 
 function randomIcon() {
   const shape = ICON_SHAPES[Math.floor(Math.random() * ICON_SHAPES.length)].id;
@@ -13,6 +14,7 @@ function randomIcon() {
 }
 
 export default function NewBot() {
+  const { t } = useTranslation();
   const navigate = useNavigate();
   const [bots, setBots] = useState([]);
   const [name, setName] = useState('');
@@ -52,7 +54,7 @@ export default function NewBot() {
       });
       navigate(`/${bot.id}`, { replace: true });
     } catch (err) {
-      setError(err.message || '创建失败');
+      setError(err.message || t('bot.creatingFailed'));
       setBusy(false);
     }
   }
@@ -71,24 +73,24 @@ export default function NewBot() {
           <button
             type="button"
             className="rail-toggle"
-            aria-label="会话列表"
+            aria-label={t('chat.sessionList')}
             onClick={() => setDrawerOpen(true)}
           >
             ☰
           </button>
           <div className="editor-body">
             <form onSubmit={submit}>
-              <h1 className="editor-title">新 bot</h1>
+              <h1 className="editor-title">{t('bot.newTitle')}</h1>
               <IconPicker value={icon} name={name} onChange={setIcon} />
               <input
-                placeholder="名称"
+                placeholder={t('bot.name')}
                 value={name}
                 onChange={(event) => setName(event.target.value)}
                 required
                 maxLength={64}
               />
               <textarea
-                placeholder="人设 / 简介"
+                placeholder={t('bot.persona')}
                 value={persona}
                 onChange={(event) => setPersona(event.target.value)}
                 rows={4}
@@ -99,13 +101,13 @@ export default function NewBot() {
                   checked={enabled}
                   onChange={(event) => setEnabled(event.target.checked)}
                 />
-                启用
+                {t('bot.enabled')}
               </label>
               {error ? <p className="error">{error}</p> : null}
               <div className="editor-actions">
-                <button type="button" onClick={() => navigate(-1)}>取消</button>
+                <button type="button" onClick={() => navigate(-1)}>{t('bot.cancel')}</button>
                 <button type="submit" className="primary" disabled={busy || !name.trim()}>
-                  创建
+                  {t('bot.create')}
                 </button>
               </div>
             </form>

@@ -150,8 +150,8 @@ test('peer preview drops the readonly label, shrinks type, and floats the chrome
 test('peer thread fills the chat column and does not render the report body', () => {
   assert.match(sheet, /className="peer-pane"/);
   assert.match(sheet, /aria-label=\{title\}/);
-  assert.match(sheet, /关闭聊天/);
-  assert.match(sheet, /aria-label="关闭聊天"/);
+  assert.match(sheet, /chat\.closeThread/);
+  assert.match(sheet, /aria-label=\{t\('chat\.closeThread'\)\}/);
   assert.match(sheet, /↔/);
   assert.equal(sheet.includes('role="dialog"'), false);
   assert.equal(sheet.includes('aria-modal'), false);

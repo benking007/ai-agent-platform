@@ -1,12 +1,14 @@
 import { useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useBotActivity } from '../../components/BotActivityProvider.jsx';
+import { useTranslation } from '../../components/PreferencesProvider.jsx';
 import BotRail from '../../components/BotRail.jsx';
 
 export function ManageHeader({ title, onBack, extra }) {
+  const { t } = useTranslation();
   return (
     <header className="manage-header">
-      <button type="button" className="manage-back" aria-label="返回" onClick={onBack}>
+      <button type="button" className="manage-back" aria-label={t('bot.back')} onClick={onBack}>
         ←
       </button>
       <h1 className="manage-title">{title}</h1>
@@ -29,6 +31,7 @@ export default function ManageScaffold({
   onLogout,
 }) {
   const navigate = useNavigate();
+  const { t } = useTranslation();
   const { markFocused } = useBotActivity();
   useEffect(() => {
     markFocused(botId || null);
@@ -55,7 +58,7 @@ export default function ManageScaffold({
           <button
             type="button"
             className="rail-toggle"
-            aria-label="会话列表"
+            aria-label={t('chat.sessionList')}
             onClick={onDrawerOpen}
           >
             ☰

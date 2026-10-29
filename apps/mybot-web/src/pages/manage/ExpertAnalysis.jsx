@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { mybotsApi, setToken } from '../../api.js';
 import PeerThread from '../../components/PeerThread.jsx';
+import { useTranslation } from '../../components/PreferencesProvider.jsx';
 import { Reader } from '../Chat.jsx';
 import ManageScaffold from './ManageScaffold.jsx';
 
@@ -22,6 +23,7 @@ function StatusIcon({ uiStatus }) {
 }
 
 export default function ExpertAnalysis() {
+  const { t } = useTranslation();
   const { botId } = useParams();
   const navigate = useNavigate();
   const [bots, setBots] = useState([]);
@@ -90,7 +92,7 @@ export default function ExpertAnalysis() {
     <ManageScaffold
       botId={botId}
       bots={bots}
-      title="专家分析"
+      title={t('manage.expert')}
       backTo={mobileThread ? undefined : `/${botId}/manage`}
       onBack={mobileThread ? () => setSelected(null) : undefined}
       narrow={!showThread || narrowViewport}
