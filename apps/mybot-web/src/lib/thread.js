@@ -471,12 +471,20 @@ export function splitStructured(raw, run = null) {
     : askSplit.text;
   const followSplit = splitFollowUp(afterProposal);
   const followUp = followUpFromRun(run) || followSplit.followUp;
-  const text = followSplit.text;
+  const approvalSplit = extractTaskApprovals(followSplit.text);
+  const text = approvalSplit.text;
   const local = String(run?.execution || '').toLowerCase() === 'local';
   const fromCards = local ? null : readerFromCards(run?.cards);
   const reportTitle = parseMessageAttachments(run?.user_message).text;
   const reader = fromCards || (allowsPageCard(run) ? readerFromMarkdown(text, reportTitle) : null);
-  return { text: reader ? '' : text, ask: askSplit.ask, proposal, reader, followUp };
+  return {
+    text: reader ? '' : text,
+    ask: askSplit.ask,
+    proposal,
+    reader,
+    followUp,
+    taskApprovals: mergeTaskApprovals(run?.task_approvals, approvalSplit.cards),
+  };
 }
 
 export function formatScheduleLabel(proposal = {}) {
@@ -522,6 +530,184 @@ export function proposalCreatePayload(proposal, botId) {
   const parsed = Number(botId);
   if (Number.isInteger(parsed) && parsed > 0) body.bot_id = parsed;
   return body;
+}
+
+const TASK_KIND_TITLE = {
+  price_alert: '到价提醒',
+  schedule: '定时任务',
+  migrate: '迁移盯盘',
+};
+
+const TASK_APPROVAL_STATUSES = new Set([
+  'pending',
+  'approved',
+  'consumed',
+  'rejected',
+  'cancelled',
+  'confirmed',
+  'expired',
+  'submitting',
+]);
+
+export function normalizeTaskApproval(raw, { requireFlag = false } = {}) {
+  if (!raw || typeof raw !== 'object') return null;
+  const id = Number(raw.approval_id ?? raw.id);
+  if (!Number.isInteger(id) || id <= 0) return null;
+  const typed = String(raw.type || '') === 'task_approval';
+  const flagged = raw.approval_required === true || String(raw.code || '') === 'approval_required';
+  const status = String(raw.status || 'pending').toLowerCase();
+  if (requireFlag && !typed && !flagged) return null;
+  if (!typed && !flagged && !TASK_APPROVAL_STATUSES.has(status)) return null;
+  const kind = String(raw.kind || '');
+  const summary = String(raw.summary || raw.message || raw.card_text || '').trim();
+  const reuse = raw.reuse_task_id == null || raw.reuse_task_id === ''
+    ? null
+    : Number(raw.reuse_task_id);
+  const taskId = raw.task_id == null || raw.task_id === '' ? null : Number(raw.task_id);
+  return {
+    type: 'task_approval',
+    approval_id: id,
+    kind,
+    status,
+    title: String(raw.title || TASK_KIND_TITLE[kind] || '任务确认'),
+    summary,
+    message: summary,
+    reuse_task_id: Number.isInteger(reuse) && reuse > 0 ? reuse : null,
+    task_id: Number.isInteger(taskId) && taskId > 0 ? taskId : null,
+    choice: String(raw.choice || ''),
+  };
+}
+
+export function extractTaskApprovals(raw) {
+  let text = String(raw || '');
+  const cards = [];
+  for (let n = 0; n < 8; n += 1) {
+    const marked = lastMarkedObject(text, '"approval_required"')
+      || lastMarkedObject(text, '"task_approval"');
+    if (!marked) break;
+    const card = normalizeTaskApproval(marked.parsed, { requireFlag: true });
+    if (card) {
+      cards.unshift(card);
+      text = stripJsonBlock(text, marked.start, marked.blob);
+      continue;
+    }
+    const primary = '"approval_required"';
+    const alternate = '"task_approval"';
+    const markerAt = text.indexOf(primary, marked.start);
+    const altAt = text.indexOf(alternate, marked.start);
+    const usePrimary = markerAt >= 0 && (altAt < 0 || markerAt <= altAt);
+    const at = usePrimary ? markerAt : altAt;
+    const marker = usePrimary ? primary : alternate;
+    if (at < 0 || at >= marked.start + marked.blob.length) break;
+    text = `${text.slice(0, at)}"skipped_marker"${text.slice(at + marker.length)}`;
+  }
+  return { text: text.trim(), cards };
+}
+
+export function mergeTaskApprovals(fromRun, fromText) {
+  const out = [];
+  const seen = new Set();
+  [fromRun, fromText].forEach((list, index) => {
+    (Array.isArray(list) ? list : []).forEach((raw) => {
+      const card = normalizeTaskApproval(raw, { requireFlag: index > 0 });
+      if (!card || seen.has(card.approval_id)) return;
+      seen.add(card.approval_id);
+      out.push(card);
+    });
+  });
+  return out;
+}
+
+export function dedupeTaskApprovals(items) {
+  const list = Array.isArray(items) ? items : [];
+  const seen = new Set();
+  const next = [];
+  for (let i = list.length - 1; i >= 0; i -= 1) {
+    const item = list[i];
+    if (!Array.isArray(item?.taskApprovals)) {
+      next.push(item);
+      continue;
+    }
+    const kept = [];
+    for (let j = item.taskApprovals.length - 1; j >= 0; j -= 1) {
+      const card = item.taskApprovals[j];
+      const id = Number(card?.approval_id);
+      if (!Number.isInteger(id) || seen.has(id)) continue;
+      seen.add(id);
+      kept.push(card);
+    }
+    kept.reverse();
+    if (
+      item.role === 'bot'
+      && !kept.length
+      && !item.text
+      && !item.ask
+      && !item.proposal
+      && !item.reader
+    ) {
+      continue;
+    }
+    next.push({ ...item, taskApprovals: kept });
+  }
+  next.reverse();
+  return next;
+}
+
+export function taskApprovalOpen(card) {
+  return String(card?.status || '').toLowerCase() === 'pending';
+}
+
+export function taskApprovalChoice(card) {
+  const explicit = String(card?.choice || '').trim();
+  if (explicit) return explicit;
+  const status = String(card?.status || '').toLowerCase();
+  if (status === 'rejected' || status === 'cancelled') return '取消';
+  if (!status || status === 'pending' || status === 'submitting') return '';
+  return '确认';
+}
+
+export function taskApprovalHint(card) {
+  const status = String(card?.status || '').toLowerCase();
+  if (status === 'submitting') return '正在提交';
+  if (status === 'rejected' || status === 'cancelled') return '已取消，任务没有创建';
+  if (status === 'expired') return '这条确认已失效';
+  if (status === 'consumed' || status === 'approved' || status === 'confirmed') {
+    return '已确认，任务已创建';
+  }
+  return '';
+}
+
+export function withTaskApprovalState(items, state) {
+  if (!state || !Object.keys(state).length || !Array.isArray(items)) return items;
+  return items.map((item) => {
+    if (!Array.isArray(item?.taskApprovals) || !item.taskApprovals.length) return item;
+    let changed = false;
+    const taskApprovals = item.taskApprovals.map((card) => {
+      const saved = state[card.approval_id] ?? state[String(card.approval_id)];
+      if (!saved) return card;
+      changed = true;
+      return {
+        ...card,
+        status: saved.status || card.status,
+        choice: saved.choice || card.choice || '',
+      };
+    });
+    return changed ? { ...item, taskApprovals } : item;
+  });
+}
+
+export function openConfirmTarget(items) {
+  const list = Array.isArray(items) ? items : [];
+  for (let i = list.length - 1; i >= 0; i -= 1) {
+    const item = list[i];
+    if (item?.role !== 'bot') continue;
+    const cards = Array.isArray(item.taskApprovals) ? item.taskApprovals : [];
+    for (let j = cards.length - 1; j >= 0; j -= 1) {
+      if (taskApprovalOpen(cards[j])) return { kind: 'task', card: cards[j] };
+    }
+    if (item.proposal && !item.proposalAnswered) return { kind: 'proposal', item };
+  }
+  return null;
 }
 
 function proposalResolved(status) {
@@ -751,13 +937,24 @@ export function itemsForRun(run) {
   if (user) items.push(user);
   if (dispatch) items.push(progressBubble(dispatch));
   if (status === 'running' || status === 'queued') {
+    const pendingCards = mergeTaskApprovals(run?.task_approvals, []);
+    if (pendingCards.length) {
+      items.push({
+        role: 'bot',
+        text: '',
+        ask: null,
+        proposal: null,
+        reader: null,
+        taskApprovals: pendingCards,
+      });
+    }
     items.push({ role: 'status', text: '正在思考' });
     return finishItems(items, run, wake);
   }
   if (complete && !isReadout) items.push(progressBubble(complete));
   const answer = String(run?.answer || '').trim();
-  if (answer || (Array.isArray(run?.cards) && run.cards.length)) {
-    const split = splitStructured(answer, run);
+  const split = splitStructured(answer, run);
+  if (answer || (Array.isArray(run?.cards) && run.cards.length) || split.taskApprovals.length) {
     const shareSessionId = shareSessionIdForRun(run);
     const botItem = {
       role: 'bot',
@@ -766,12 +963,22 @@ export function itemsForRun(run) {
       proposal: split.proposal,
       reader: split.reader,
     };
+    if (split.taskApprovals.length) botItem.taskApprovals = split.taskApprovals;
     if (shareSessionId) {
       botItem.shareSessionId = shareSessionId;
       botItem.shareMessages = shareMessagesFromRun(run);
     }
     items.push(withFollowUp(botItem, split.followUp));
     if (readout) items.push(progressBubble(readout));
+    if (status === 'failed' && !answer) {
+      items.push({
+        role: 'bot',
+        text: String(run?.error || '这次没有完成。'),
+        ask: null,
+        proposal: null,
+        reader: null,
+      });
+    }
     return finishItems(items, run, wake);
   }
   if (readout) items.push(progressBubble(readout));
@@ -830,7 +1037,7 @@ export function threadItems(runs) {
       items[i] = markBlock(item, laterUser, laterUserText);
     }
   }
-  return collapsePeerTips(items);
+  return dedupeTaskApprovals(collapsePeerTips(items));
 }
 
 export function applyPendingChoice(items, pendingText) {

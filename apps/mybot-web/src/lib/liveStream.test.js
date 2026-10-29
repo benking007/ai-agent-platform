@@ -254,6 +254,11 @@ test('live overlay stays until history holds the settled answer', () => {
   assert.equal(historyHoldsLiveAnswer({ status: 'succeeded', answer: '' }), false);
   assert.equal(historyHoldsLiveAnswer({ status: 'succeeded', answer: '技能列表' }), true);
   assert.equal(historyHoldsLiveAnswer({ status: 'failed', error: '失败' }), true);
+  assert.equal(historyHoldsLiveAnswer({
+    status: 'succeeded',
+    answer: '',
+    task_approvals: [{ approval_id: 6 }],
+  }), true);
 
   const live = { ...emptyLive(4, '1'), execution: 'local', answer: '技能列表', done: true };
   const shown = applyLiveOverlay(
@@ -264,6 +269,55 @@ test('live overlay stays until history holds the settled answer', () => {
   assert.equal(shown.at(-1).role, 'bot');
   assert.equal(shown.at(-1).text, '技能列表');
   assert.equal(shown.some((item) => item.role === 'status'), false);
+});
+
+test('a task approval event becomes a clickable card before the answer finishes', () => {
+  let state = reduceStreamEvent(emptyLive(9), {
+    seq: 1,
+    kind: 'task_approval',
+    card: {
+      type: 'task_approval',
+      approval_id: 6,
+      approval_required: true,
+      kind: 'price_alert',
+      status: 'pending',
+      title: '到价提醒',
+      summary: '高于 4100',
+    },
+  });
+  state = reduceStreamEvent(state, {
+    seq: 2,
+    kind: 'task_approval',
+    card: {
+      type: 'task_approval',
+      approval_id: 6,
+      approval_required: true,
+      kind: 'price_alert',
+      status: 'pending',
+      summary: '高于 4100',
+    },
+  });
+  state = reduceStreamEvent(state, {
+    seq: 3,
+    kind: 'task_approval',
+    card: {
+      type: 'task_approval',
+      approval_id: 5,
+      approval_required: true,
+      kind: 'price_alert',
+      status: 'pending',
+      summary: '低于 3985',
+    },
+  });
+  assert.deepEqual(state.taskApprovals.map((item) => item.approval_id), [6, 5]);
+  const shown = applyLiveOverlay(
+    [{ role: 'user', text: '帮我设到价提醒' }, { role: 'status', text: '正在思考' }],
+    state,
+    [{ id: 9, status: 'running', answer: '', task_approvals: state.taskApprovals }],
+  );
+  const cards = shown.flatMap((item) => item.taskApprovals || []);
+  assert.deepEqual(cards.map((item) => item.approval_id), [6, 5]);
+  assert.equal(shown.some((item) => item.role === 'status'), true);
 });
 
 test('send keeps a stream that already belongs to the new run', () => {

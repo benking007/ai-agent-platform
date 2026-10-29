@@ -285,6 +285,7 @@ def create_bot_schedule(
     turn=None,
     stage: bool = False,
     commit: bool = True,
+    run_id: int | None = None,
 ) -> dict[str, Any]:
     """写入本 bot 的 automation_task。没有用户确认时不 INSERT。
 
@@ -319,6 +320,7 @@ def create_bot_schedule(
                 turn=turn,
                 stage=stage,
                 commit=commit,
+                run_id=run_id,
             )
         if decision.kind == "degrade" and not degrade_reason:
             degrade_reason = decision.message
@@ -360,6 +362,7 @@ def create_bot_schedule(
                 },
                 message=message,
                 reuse_task_id=reuse_id,
+                run_id=run_id,
             )
         )
     return _write_schedule(

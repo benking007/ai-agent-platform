@@ -329,6 +329,7 @@ def _run_dict(
     execution: str | None = None,
     deliveries: list | None = None,
     peer: dict | None = None,
+    task_approvals: list | None = None,
 ) -> dict:
     proposal_id = _optional_int(_row_get(row, "proposal_id"))
     proposal = _proposal_preview(task) if task else None
@@ -368,6 +369,7 @@ def _run_dict(
         "deliveries": list(deliveries) if deliveries is not None else ([delivery] if delivery else []),
         "peer": peer,
         "progress_notes": progress_notes_for_api(_row_get(row, "progress_json")),
+        "task_approvals": list(task_approvals or []),
     }
 
 
@@ -678,6 +680,14 @@ def list_runs(
     peer_tips = peer_tips_for_runs(run_rows)
     expert_ids = _expert_run_ids(uid, run_rows)
     formal_sessions = formal_session_ids_for_runs(uid, run_rows)
+    from .mybot_task_gate import task_approvals_for_runs
+
+    approval_cards = task_approvals_for_runs(
+        uid,
+        int(bot_id),
+        [int(row["id"]) for row in run_rows],
+        include_unlinked_pending=before_id is None,
+    )
     runs = []
     for row, proposal_id in bound:
         session_id = (
@@ -703,6 +713,7 @@ def list_runs(
                 ),
                 peer=peer_tips.get(int(row["id"])),
                 execution="expert" if int(row["id"]) in expert_ids else "local",
+                task_approvals=approval_cards.get(int(row["id"])),
             )
         )
     return {
@@ -803,6 +814,22 @@ def post_confirm_task_approval(
     with get_conn() as conn:
         _own_bot(conn, uid, bot_id)
     return confirm_task_approval(uid, int(bot_id), int(approval_id))
+
+
+@router.post("/{bot_id}/task-approvals/{approval_id}/cancel")
+def post_cancel_task_approval(
+    bot_id: int,
+    approval_id: int,
+    user: dict = Depends(get_current_user),
+):
+    """用户取消一张待确认的定时、到价或迁移卡。已落库的任务不能从这里撤销。"""
+
+    from .mybot_task_gate import reject_task_approval
+
+    uid = _user_id(user)
+    with get_conn() as conn:
+        _own_bot(conn, uid, bot_id)
+    return reject_task_approval(uid, int(bot_id), int(approval_id))
 
 
 class PriceAlertPreviewIn(BaseModel):
@@ -1561,7 +1588,9 @@ async def execute_mybot_run(run_id: int) -> None:
         "也不要只回确认话术、研报卡或提示词提案。"
         "标的可以是 A 股、港股或美股代码（如 600519、00700.HK、AAPL、BRK.B），"
         "也可以是伦敦金或伦敦银。"
-        "工具在用户确认前不会创建任务；返回 approval_required 时只转述确认卡。"
+        "工具在用户确认前不会创建任务。对话里会渲染可点的确认卡；"
+        "返回 approval_required 时只转述条件，不要声称已经建好，"
+        "也不要让用户去自动化或任务列表里确认。"
         "如果用户明确要定时提醒、周期任务或只提醒一次，调用 create_bot_schedule，"
         "同样只提交确认卡。到点唤醒默认留在这个 bot 本地，创建时不要指定专家。"
     )

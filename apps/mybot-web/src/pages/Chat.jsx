@@ -62,12 +62,16 @@ import {
   buildingProposalIds,
   deliveryVerb,
   formatScheduleLabel,
-  lastOpenProposal,
+  openConfirmTarget,
   proposalCreatePayload,
   proposalReply,
   proposalStatusHint,
   runsEchoPending,
+  taskApprovalChoice,
+  taskApprovalHint,
+  taskApprovalOpen,
   threadItems,
+  withTaskApprovalState,
 } from '../lib/thread.js';
 
 const LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
@@ -312,6 +316,37 @@ function ProposalCard({ proposal, disabled, onChoose, onDismiss, answered, selec
   );
 }
 
+function TaskApprovalCard({ card, disabled, onChoose, onDismiss, answered, selected }) {
+  const open = taskApprovalOpen(card);
+  return (
+    <div className={`ask-block proposal-block task-approval-block${answered ? ' answered' : ''}`}>
+      <div className="ask-card" aria-label="任务确认">
+        <div className="ask-head">
+          <div className="ask-title-col">
+            <p className="ask-kicker">{card.title || '任务确认'}</p>
+            <p className="ask-question">{card.summary || '请确认后才会创建任务'}</p>
+          </div>
+          {open ? (
+            <button type="button" className="ask-x" aria-label="取消" disabled={disabled} onClick={onDismiss}>
+              ×
+            </button>
+          ) : null}
+        </div>
+        <ChoiceButtons
+          choices={['确认', '取消']}
+          disabled={disabled || !open}
+          answered={answered}
+          selected={selected}
+          onChoose={onChoose}
+        />
+      </div>
+      <p className="ask-hint">
+        {open ? '确认后才会写入，取消则不创建' : (taskApprovalHint(card) || '这条确认已处理')}
+      </p>
+    </div>
+  );
+}
+
 function DeliveryMark({ agent, name }) {
   if (agent?.bot) {
     return (
@@ -513,6 +548,7 @@ export default function Chat() {
   const liveRef = useRef(null);
   const deferredRunRef = useRef(null);
   const sendGenRef = useRef(0);
+  const approvalBusyRef = useRef(new Set());
   const sendBotRef = useRef(null);
   const pendingBotRef = useRef(null);
   const expertHandoffRef = useRef(false);
@@ -545,6 +581,7 @@ export default function Chat() {
   const [pendingBundle, setPendingBundle] = useState(null);
   const [hiddenAsks, setHiddenAsks] = useState({});
   const [proposalState, setProposalState] = useState({});
+  const [taskApprovalState, setTaskApprovalState] = useState({});
   const [readerView, setReaderView] = useState(null);
   const [peer, setPeer] = useState(null);
   const openBot = useCallback((botId) => {
@@ -693,7 +730,10 @@ export default function Chat() {
   runsRef.current = visibleRuns;
   const pendingHere = pendingBotRef.current != null
     && String(pendingBotRef.current) === String(id || '');
-  const items = withProposalState(applyPendingChoice(threadItems(visibleRuns), pendingText), proposalState);
+  const items = withTaskApprovalState(
+    withProposalState(applyPendingChoice(threadItems(visibleRuns), pendingText), proposalState),
+    taskApprovalState,
+  );
   const pendingImages = pendingBundle?.images || [];
   const pendingFiles = pendingBundle?.files || [];
   const pendingActive = Boolean(pendingText) || pendingImages.length > 0 || pendingFiles.length > 0;
@@ -711,7 +751,10 @@ export default function Chat() {
       files: pendingFiles,
     }, { role: 'status', text: '正在思考' }]
     : items;
-  const displayItems = applyLiveOverlay(baseItems, scopedLive, visibleRuns);
+  const displayItems = withTaskApprovalState(
+    applyLiveOverlay(baseItems, scopedLive, visibleRuns),
+    taskApprovalState,
+  );
   const pinThreadEnd = shouldPinThreadEnd({
     itemCount: displayItems.length,
     fromEmpty,
@@ -1056,6 +1099,49 @@ export default function Chat() {
     }
   }
 
+  async function decideTaskApproval(card, action) {
+    const approvalId = Number(card?.approval_id);
+    if (!Number.isInteger(approvalId) || approvalId <= 0 || !id || sending) return;
+    if (approvalBusyRef.current.has(approvalId)) return;
+    approvalBusyRef.current.add(approvalId);
+    const label = action === 'cancel' ? '取消' : '确认';
+    const gen = ++sendGenRef.current;
+    sendBotRef.current = id == null ? null : String(id);
+    setSending(true);
+    setError('');
+    stickRef.current = true;
+    setTaskApprovalState((prev) => ({
+      ...prev,
+      [approvalId]: { choice: label, status: 'submitting' },
+    }));
+    try {
+      if (action === 'cancel') await mybotsApi.cancelTaskApproval(id, approvalId);
+      else await mybotsApi.confirmTaskApproval(id, approvalId);
+      if (gen !== sendGenRef.current) return;
+      setTaskApprovalState((prev) => ({
+        ...prev,
+        [approvalId]: {
+          choice: label,
+          status: action === 'cancel' ? 'rejected' : 'consumed',
+        },
+      }));
+      await loadRuns(id);
+    } catch (err) {
+      if (gen !== sendGenRef.current) return;
+      setError(err.message || (action === 'cancel' ? '取消失败' : '确认失败'));
+      setTaskApprovalState((prev) => {
+        const next = { ...prev };
+        delete next[approvalId];
+        return next;
+      });
+    } finally {
+      approvalBusyRef.current.delete(approvalId);
+      if (gen !== sendGenRef.current) return;
+      setSending(false);
+      sendBotRef.current = null;
+    }
+  }
+
   async function decideProposal(item, action) {
     const label = action === 'cancel' ? '取消' : '确认';
     const key = proposalKey(item);
@@ -1107,12 +1193,13 @@ export default function Chat() {
   async function sendText(text) {
     const value = String(text || '').trim();
     if (!value || !id || sending) return;
-    const open = lastOpenProposal(items);
     const action = proposalReply(value);
-    if (open && action) {
+    const target = openConfirmTarget(displayItems);
+    if (target && action) {
       setDraft('');
       if (composerRef.current) composerRef.current.style.height = 'auto';
-      await decideProposal(open, action);
+      if (target.kind === 'task') await decideTaskApproval(target.card, action);
+      else await decideProposal(target.item, action);
       return;
     }
     await deliverMessage(value, [], value);
@@ -1212,12 +1299,13 @@ export default function Chat() {
     const value = composerOutgoingText({ draft, suggestion, attachments: files });
     if ((!value && files.length === 0) || !id || sending) return;
     const typed = composerSendText({ draft, suggestion });
-    const open = lastOpenProposal(items);
     const action = proposalReply(typed);
-    if (open && action && files.length === 0) {
+    const target = openConfirmTarget(displayItems);
+    if (target && action && files.length === 0) {
       setDraft('');
       if (composerRef.current) composerRef.current.style.height = 'auto';
-      decideProposal(open, action);
+      if (target.kind === 'task') decideTaskApproval(target.card, action);
+      else decideProposal(target.item, action);
       return;
     }
     deliverMessage(value, files, composerSendText({ draft, suggestion }));
@@ -1479,6 +1567,17 @@ export default function Chat() {
                       onChoose={(choice) => decideProposal(item, proposalReply(choice) || 'confirm')}
                     />
                   ) : null}
+                  {(item.taskApprovals || []).map((card) => (
+                    <TaskApprovalCard
+                      key={`approval-${card.approval_id}`}
+                      card={card}
+                      disabled={sending}
+                      answered={!taskApprovalOpen(card)}
+                      selected={taskApprovalChoice(card)}
+                      onDismiss={() => decideTaskApproval(card, 'cancel')}
+                      onChoose={(choice) => decideTaskApproval(card, proposalReply(choice) || 'confirm')}
+                    />
+                  ))}
                 </div>
               );
             })}

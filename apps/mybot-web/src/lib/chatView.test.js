@@ -217,6 +217,22 @@ test('long expert reports render as a page card that opens the in-app reader', (
   assert.doesNotMatch(css, /\.page-card\s*\{[^}]*position\s*:\s*(fixed|sticky)/);
 });
 
+test('task approval card is in the thread and confirms through the approval api', () => {
+  const api = readFileSync(new URL('../api.js', import.meta.url), 'utf8');
+  const streamAt = chat.indexOf('className="stream"');
+  const cardAt = chat.indexOf('<TaskApprovalCard');
+  const composerAt = chat.indexOf('className="composer"');
+  assert.ok(cardAt > streamAt && cardAt < composerAt);
+  assert.match(chat, /confirmTaskApproval/);
+  assert.match(chat, /cancelTaskApproval/);
+  assert.match(chat, /decideTaskApproval/);
+  assert.match(chat, /确认后才会写入，取消则不创建/);
+  assert.match(thread, /task_approval/);
+  assert.match(api, /task-approvals\/\$\{encodeURIComponent\(approvalId\)\}\/confirm/);
+  assert.match(api, /task-approvals\/\$\{encodeURIComponent\(approvalId\)\}\/cancel/);
+  assert.equal(chat.includes('events'), false);
+});
+
 test('proposal confirm calls automations approve, not a chat message', () => {
   assert.match(chat, /automationsApi\.create/);
   assert.match(chat, /automationsApi\.approve/);

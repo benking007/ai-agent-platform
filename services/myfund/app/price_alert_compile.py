@@ -345,6 +345,7 @@ def create_bot_price_alert(
     turn=None,
     stage: bool = False,
     commit: bool = True,
+    run_id: int | None = None,
 ) -> dict[str, Any]:
     """编译监控条件。没有用户确认记录时不写入，只提出确认卡。
 
@@ -391,6 +392,7 @@ def create_bot_price_alert(
             turn=turn,
             stage=stage,
             commit=commit,
+            run_id=run_id,
         )
     spec = decision.spec
     assert spec is not None
@@ -421,6 +423,7 @@ def create_bot_price_alert(
                 payload=_price_payload(text, spec),
                 message=message,
                 reuse_task_id=reuse_id,
+                run_id=run_id,
             )
         )
     return _write_price_alert(int(user_id), int(bot_id), spec, text, approval)
@@ -751,6 +754,7 @@ def _degrade_schedule(
     turn=None,
     stage: bool = False,
     commit: bool = True,
+    run_id: int | None = None,
 ) -> dict[str, Any]:
     from .mybot_schedules import create_bot_schedule
 
@@ -765,6 +769,7 @@ def _degrade_schedule(
             turn=turn,
             stage=stage,
             commit=commit,
+            run_id=run_id,
         )
     except HTTPException as exc:
         detail = exc.detail if isinstance(exc.detail, str) else "创建失败"

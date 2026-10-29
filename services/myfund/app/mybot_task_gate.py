@@ -50,6 +50,15 @@ TASK_WRITE_TOOLS = frozenset(
 _USER_ORIGIN = "message"
 _ACTOR_USER = "user_http"
 _ACTOR_PROPOSAL = "proposal"
+_KIND_TITLES = {
+    "price_alert": "到价提醒",
+    "schedule": "定时任务",
+    "migrate": "迁移盯盘",
+}
+_PENDING_ACTIONS = (
+    {"action": "confirm", "label": "确认"},
+    {"action": "cancel", "label": "取消"},
+)
 
 
 class SelfTalkDenied(Exception):
@@ -271,6 +280,61 @@ def consume_approval(approval_id: int, task_id: int) -> None:
         )
 
 
+def _linked_run_id(run_id: int | None) -> int | None:
+    if not run_id:
+        return None
+    try:
+        value = int(run_id)
+    except (TypeError, ValueError):
+        return None
+    return value if value > 0 else None
+
+
+def approval_card_view(row: dict) -> dict:
+    """聊天里的任务确认卡。同一条审批记录始终是这个形状。
+
+    ``pending`` 才能点确认 / 取消。已确认、已消费、已拒绝只展示结果。
+    """
+
+    status = str(row.get("status") or "pending")
+    kind = str(row.get("kind") or "")
+    summary = str(row.get("card_text") or row.get("message") or "").strip()
+    if not summary:
+        summary = "需要用户确认后才能写入自动化任务。"
+    pending = status == "pending"
+    try:
+        approval_id = int(row.get("id") if row.get("id") is not None else row.get("approval_id"))
+    except (TypeError, ValueError):
+        approval_id = 0
+    reuse = row.get("reuse_task_id")
+    try:
+        reuse_id = int(reuse) if reuse else None
+    except (TypeError, ValueError):
+        reuse_id = None
+    card = {
+        "type": "task_approval",
+        "ok": False,
+        "created": status == "consumed",
+        "approval_required": pending,
+        "code": "approval_required" if pending else status,
+        "approval_id": approval_id,
+        "status": status,
+        "kind": kind,
+        "title": _KIND_TITLES.get(kind, "任务确认"),
+        "summary": summary,
+        "message": summary,
+        "actions": [dict(item) for item in _PENDING_ACTIONS] if pending else [],
+        "reuse_task_id": reuse_id,
+    }
+    task_id = row.get("task_id")
+    try:
+        if task_id:
+            card["task_id"] = int(task_id)
+    except (TypeError, ValueError):
+        pass
+    return card
+
+
 def stage_approval(
     *,
     user_id: int,
@@ -289,6 +353,7 @@ def stage_approval(
     body = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
     text = str(message or "").strip() or "需要用户确认后才能写入自动化任务。"
     reuse = int(reuse_task_id) if reuse_task_id else None
+    linked_run = _linked_run_id(run_id)
     with get_conn() as conn:
         ensure_mybot_task_approval_table(conn)
         existing = conn.execute(
@@ -299,11 +364,19 @@ def stage_approval(
         ).fetchone()
         if existing is not None:
             approval_id = int(existing["id"])
-            conn.execute(
-                "UPDATE mybot_task_approval SET payload_json = ?, card_text = ?, "
-                "reuse_task_id = ?, run_id = ? WHERE id = ? AND status = 'pending'",
-                (body, text, reuse, run_id, approval_id),
-            )
+            # 没有新的对话回合时保留原来的 run_id，避免旁路提案把聊天卡摘掉。
+            if linked_run is None:
+                conn.execute(
+                    "UPDATE mybot_task_approval SET payload_json = ?, card_text = ?, "
+                    "reuse_task_id = ? WHERE id = ? AND status = 'pending'",
+                    (body, text, reuse, approval_id),
+                )
+            else:
+                conn.execute(
+                    "UPDATE mybot_task_approval SET payload_json = ?, card_text = ?, "
+                    "reuse_task_id = ?, run_id = ? WHERE id = ? AND status = 'pending'",
+                    (body, text, reuse, linked_run, approval_id),
+                )
         else:
             cur = conn.execute(
                 "INSERT INTO mybot_task_approval ("
@@ -319,21 +392,19 @@ def stage_approval(
                     text,
                     reuse,
                     _ACTOR_PROPOSAL,
-                    run_id,
+                    linked_run,
                 ),
             )
             approval_id = int(cur.lastrowid)
-    return {
-        "ok": False,
-        "created": False,
-        "approval_required": True,
-        "code": "approval_required",
-        "approval_id": approval_id,
-        "status": "pending",
-        "kind": str(kind),
-        "reuse_task_id": reuse,
-        "message": text,
-    }
+    return approval_card_view(
+        {
+            "id": approval_id,
+            "kind": str(kind),
+            "status": "pending",
+            "card_text": text,
+            "reuse_task_id": reuse,
+        }
+    )
 
 
 def open_user_approval(user_id: int, bot_id: int, approval_id: int) -> dict:
@@ -399,6 +470,106 @@ def confirm_task_approval(user_id: int, bot_id: int, approval_id: int) -> dict:
 
         return commit_approved_migration(int(user_id), int(bot_id), payload, approval)
     raise HTTPException(status_code=400, detail="未知的确认类型")
+
+
+def reject_task_approval(user_id: int, bot_id: int, approval_id: int) -> dict:
+    """用户取消一张还没落库的确认卡。已拒绝再点一次仍返回这张卡。"""
+
+    from .db import get_conn
+
+    with get_conn() as conn:
+        ensure_mybot_task_approval_table(conn)
+        row = conn.execute(
+            "SELECT * FROM mybot_task_approval WHERE id = ? AND user_id = ? AND bot_id = ?",
+            (int(approval_id), int(user_id), int(bot_id)),
+        ).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="确认记录不存在")
+        current = _row_dict(row)
+        status = str(current.get("status") or "")
+        if status == "pending":
+            conn.execute(
+                "UPDATE mybot_task_approval SET status = 'rejected' "
+                "WHERE id = ? AND user_id = ? AND status = 'pending'",
+                (int(approval_id), int(user_id)),
+            )
+        elif status != "rejected":
+            raise HTTPException(status_code=409, detail="这条确认已经处理过，不能取消")
+        fresh = conn.execute(
+            "SELECT * FROM mybot_task_approval WHERE id = ?",
+            (int(approval_id),),
+        ).fetchone()
+    return approval_card_view(_row_dict(fresh))
+
+
+def task_approvals_for_runs(
+    user_id: int,
+    bot_id: int,
+    run_ids: list[int],
+    *,
+    include_unlinked_pending: bool = False,
+) -> dict[int, list[dict]]:
+    """按对话回合挂确认卡。同一 ``approval_id`` 只挂在当前 ``run_id`` 上。
+
+    旧数据没有 ``run_id`` 时，待确认的卡挂到本页最新一条，避免刷不出来。
+    翻更早的历史页不再重复挂，前端也会按 ``approval_id`` 去重。
+    """
+
+    ids: list[int] = []
+    for raw in run_ids:
+        try:
+            value = int(raw)
+        except (TypeError, ValueError):
+            continue
+        if value > 0:
+            ids.append(value)
+    if not ids:
+        return {}
+    from .db import get_conn
+
+    placeholders = ",".join("?" for _ in ids)
+    with get_conn() as conn:
+        ensure_mybot_task_approval_table(conn)
+        rows = conn.execute(
+            "SELECT * FROM mybot_task_approval "
+            f"WHERE user_id = ? AND bot_id = ? AND run_id IN ({placeholders}) "
+            "ORDER BY id",
+            (int(user_id), int(bot_id), *ids),
+        ).fetchall()
+        unlinked = []
+        if include_unlinked_pending:
+            unlinked = conn.execute(
+                "SELECT * FROM mybot_task_approval "
+                "WHERE user_id = ? AND bot_id = ? AND run_id IS NULL "
+                "AND status = 'pending' ORDER BY id LIMIT 20",
+                (int(user_id), int(bot_id)),
+            ).fetchall()
+    grouped: dict[int, list[dict]] = {}
+    seen: set[int] = set()
+    for row in rows:
+        item = _row_dict(row)
+        try:
+            rid = int(item.get("run_id") or 0)
+            approval_id = int(item.get("id") or 0)
+        except (TypeError, ValueError):
+            continue
+        if rid <= 0 or approval_id <= 0 or approval_id in seen:
+            continue
+        seen.add(approval_id)
+        grouped.setdefault(rid, []).append(approval_card_view(item))
+    if unlinked:
+        host = max(ids)
+        for row in unlinked:
+            item = _row_dict(row)
+            try:
+                approval_id = int(item.get("id") or 0)
+            except (TypeError, ValueError):
+                continue
+            if approval_id <= 0 or approval_id in seen:
+                continue
+            seen.add(approval_id)
+            grouped.setdefault(host, []).append(approval_card_view(item))
+    return grouped
 
 
 def find_reusable_task_id(

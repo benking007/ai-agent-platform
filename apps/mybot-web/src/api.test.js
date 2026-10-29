@@ -134,6 +134,30 @@ test('proposal confirm hits automations create then approve', async () => {
   }
 });
 
+test('task approval confirm and cancel hit the bot approval routes', async () => {
+  const mock = withFetch((url) => {
+    if (String(url).endsWith('/confirm')) return jsonResponse({ id: 12, status: 'active' }, 201);
+    return jsonResponse({
+      type: 'task_approval',
+      approval_id: 6,
+      status: 'rejected',
+      actions: [],
+    });
+  });
+  try {
+    const confirmed = await mybotsApi.confirmTaskApproval(7, 6);
+    assert.equal(confirmed.id, 12);
+    assert.equal(mock.calls[0].url, '/api/mybots/7/task-approvals/6/confirm');
+    assert.equal(mock.calls[0].options.method, 'POST');
+    const cancelled = await mybotsApi.cancelTaskApproval(7, 6);
+    assert.equal(cancelled.status, 'rejected');
+    assert.equal(mock.calls[1].url, '/api/mybots/7/task-approvals/6/cancel');
+    assert.equal(mock.calls[1].options.method, 'POST');
+  } finally {
+    mock.restore();
+  }
+});
+
 test('peerThread reads the in-app delivery conversation', async () => {
   const mock = withFetch(() => jsonResponse({
     call_id: 'exp_1',

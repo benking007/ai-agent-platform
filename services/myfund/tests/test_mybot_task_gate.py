@@ -461,3 +461,161 @@ class TaskWriteGateTests(unittest.IsolatedAsyncioTestCase):
                 commit=True,
             )
         self.assertEqual(self._tasks(bot_id), 0)
+
+    def _insert_run(self, bot_id: int, text: str) -> int:
+        with get_conn() as conn:
+            cur = conn.execute(
+                "INSERT INTO mybot_run (user_id, bot_id, status, user_message, answer) "
+                "VALUES (?, ?, 'succeeded', ?, ?)",
+                (self.user_id, bot_id, text, "已记下"),
+            )
+            return int(cur.lastrowid)
+
+    async def test_chat_card_follows_the_latest_run_and_cancel_does_not_create(self):
+        from app.mybot_stream import load_run_stream, publish_run_event
+
+        bot_id = self._bot("聊天卡")
+        first_id = self._insert_run(bot_id, "帮我设每天提醒")
+        second_id = self._insert_run(bot_id, "再设一次")
+        publish_run_event(second_id, {"kind": "meta", "execution": "local"})
+        first = self._bind(
+            "create_bot_schedule",
+            {"text": _DAILY},
+            bot_id,
+            run_id=first_id,
+        )
+        pending = json.loads(await _h_create_bot_schedule(first))
+        self.assertEqual(pending["type"], "task_approval")
+        self.assertEqual(pending["title"], "定时任务")
+        self.assertTrue(pending["actions"])
+        approval_id = int(pending["approval_id"])
+        moved = self._bind(
+            "create_bot_schedule",
+            {"text": _DAILY},
+            bot_id,
+            run_id=second_id,
+        )
+        reused = json.loads(await _h_create_bot_schedule(moved))
+        self.assertEqual(int(reused["approval_id"]), approval_id)
+        json.loads(await _h_create_bot_schedule(moved))
+        events, _closed = load_run_stream(second_id)
+        cards = [event for event in events if event.get("kind") == "task_approval"]
+        self.assertEqual(len(cards), 1)
+        self.assertEqual(int(cards[0]["card"]["approval_id"]), approval_id)
+
+        listed = self.client.get(
+            f"/api/mybots/{bot_id}/runs",
+            headers=self.headers,
+        )
+        self.assertEqual(listed.status_code, 200, listed.text)
+        by_id = {int(item["id"]): item for item in listed.json()["runs"]}
+        self.assertEqual(by_id[first_id]["task_approvals"], [])
+        shown = by_id[second_id]["task_approvals"]
+        self.assertEqual(len(shown), 1)
+        self.assertEqual(shown[0]["approval_id"], approval_id)
+        self.assertEqual(shown[0]["status"], "pending")
+
+        cancelled = self.client.post(
+            f"/api/mybots/{bot_id}/task-approvals/{approval_id}/cancel",
+            headers=self.headers,
+        )
+        self.assertEqual(cancelled.status_code, 200, cancelled.text)
+        self.assertEqual(cancelled.json()["status"], "rejected")
+        self.assertEqual(cancelled.json()["actions"], [])
+        again = self.client.post(
+            f"/api/mybots/{bot_id}/task-approvals/{approval_id}/cancel",
+            headers=self.headers,
+        )
+        self.assertEqual(again.status_code, 200, again.text)
+        confirmed = self.client.post(
+            f"/api/mybots/{bot_id}/task-approvals/{approval_id}/confirm",
+            headers=self.headers,
+        )
+        self.assertEqual(confirmed.status_code, 409, confirmed.text)
+        self.assertEqual(self._tasks(bot_id), 0)
+        refreshed = self.client.get(
+            f"/api/mybots/{bot_id}/runs",
+            headers=self.headers,
+        )
+        card = next(
+            item for item in refreshed.json()["runs"] if int(item["id"]) == second_id
+        )
+        self.assertEqual(card["task_approvals"][0]["status"], "rejected")
+
+    async def test_two_price_alerts_are_two_cards_on_the_same_run(self):
+        bot_id = self._bot("两张到价卡")
+        run_id = self._insert_run(bot_id, "帮我设到价提醒")
+        low = json.loads(
+            await _h_create_bot_price_alert(
+                self._bind(
+                    "create_bot_price_alert",
+                    {"text": "盯伦敦金低于3900提醒我"},
+                    bot_id,
+                    run_id=run_id,
+                )
+            )
+        )
+        high = json.loads(
+            await _h_create_bot_price_alert(
+                self._bind(
+                    "create_bot_price_alert",
+                    {"text": "盯伦敦金高于4100提醒我"},
+                    bot_id,
+                    run_id=run_id,
+                )
+            )
+        )
+        self.assertEqual(low["type"], "task_approval")
+        self.assertEqual(high["kind"], "price_alert")
+        self.assertNotEqual(int(low["approval_id"]), int(high["approval_id"]))
+        self.assertEqual(self._tasks(bot_id), 0)
+        listed = self.client.get(
+            f"/api/mybots/{bot_id}/runs",
+            headers=self.headers,
+        )
+        run = next(item for item in listed.json()["runs"] if int(item["id"]) == run_id)
+        ids = [int(card["approval_id"]) for card in run["task_approvals"]]
+        self.assertEqual(ids, [int(low["approval_id"]), int(high["approval_id"])])
+        confirmed = self.client.post(
+            f"/api/mybots/{bot_id}/task-approvals/{int(low['approval_id'])}/confirm",
+            headers=self.headers,
+        )
+        self.assertEqual(confirmed.status_code, 201, confirmed.text)
+        self.assertEqual(self._tasks(bot_id), 1)
+        blocked = self.client.post(
+            f"/api/mybots/{bot_id}/task-approvals/{int(low['approval_id'])}/cancel",
+            headers=self.headers,
+        )
+        self.assertEqual(blocked.status_code, 409, blocked.text)
+        self.assertEqual(self._tasks(bot_id), 1)
+
+    async def test_unlinked_pending_card_appears_once_on_the_latest_run(self):
+        bot_id = self._bot("旧卡")
+        older = self._insert_run(bot_id, "更早")
+        newer = self._insert_run(bot_id, "最新")
+        pending = json.loads(
+            await _h_create_bot_schedule(
+                self._bind("create_bot_schedule", {"text": _DAILY}, bot_id)
+            )
+        )
+        tail = self.client.get(
+            f"/api/mybots/{bot_id}/runs",
+            headers=self.headers,
+        )
+        by_id = {int(item["id"]): item for item in tail.json()["runs"]}
+        self.assertEqual(by_id[older]["task_approvals"], [])
+        self.assertEqual(
+            int(by_id[newer]["task_approvals"][0]["approval_id"]),
+            int(pending["approval_id"]),
+        )
+        page = self.client.get(
+            f"/api/mybots/{bot_id}/runs",
+            headers=self.headers,
+            params={"before_id": newer},
+        )
+        self.assertEqual(page.status_code, 200, page.text)
+        older_page = page.json()["runs"]
+        self.assertTrue(older_page)
+        self.assertTrue(
+            all(not item["task_approvals"] for item in older_page)
+        )
