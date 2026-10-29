@@ -11,6 +11,7 @@ import {
 import {
   applyLiveOverlay,
   emptyLive,
+  emptyStoppedRuns,
   ensureTurnFaultRow,
   faultStillOpen,
   focusedRunView,
@@ -19,23 +20,31 @@ import {
   isExpertHandoff,
   isRecoverableNetworkFailure,
   isRecoverableStreamError,
+  isStoppedRun,
+  isUserStop,
   keepLiveOnSend,
   liveForFocus,
   NETWORK_UNSTABLE,
   presentRunsForFault,
+  presentRunsForStop,
+  pruneStoppedRuns,
   reduceStreamEvent,
+  rememberStoppedRuns,
   SEND_TIMEOUT_MS,
   shouldFailOpenTurn,
   shouldOpenRunStream,
   STREAM_IDLE_MS,
   streamFailureMessage,
+  stopTargetFromTurn,
   suppressLiveForFault,
+  suppressLiveForStop,
   THINKING_ROTATE_MS,
   thinkingLineAt,
   thinkingRotateSignature,
   thinkingStepLines,
   truncateThinkingLine,
   networkStallError,
+  userStopError,
 } from '../lib/liveStream.js';
 import AgentMark from '../components/AgentMark.jsx';
 import AttachmentRow from '../components/AttachmentRow.jsx';
@@ -52,6 +61,7 @@ import {
   composerOutgoingText,
   composerPlaceholder,
   composerSendText,
+  composerShowsStop,
 } from '../lib/composer.js';
 import { insertMention, mentionSession } from '../lib/mentions.js';
 import MentionPicker from '../components/MentionPicker.jsx';
@@ -415,6 +425,14 @@ function IconSend() {
   );
 }
 
+function IconStop() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 18 18" fill="currentColor" aria-hidden="true">
+      <rect x="3" y="3" width="12" height="12" rx="2" />
+    </svg>
+  );
+}
+
 function resizeComposer(node) {
   if (!node) return;
   node.style.height = 'auto';
@@ -574,6 +592,13 @@ export default function Chat() {
   const failTurnRef = useRef(() => {});
   const retryingRef = useRef(false);
   const expertHandoffRef = useRef(false);
+  const stopEpochRef = useRef(0);
+  const turnAbortRef = useRef(new Set());
+  const sendAcceptedRef = useRef(false);
+  const [stoppedRuns, setStoppedRuns] = useState(emptyStoppedRuns);
+  const stoppedRunsRef = useRef(stoppedRuns);
+  stoppedRunsRef.current = stoppedRuns;
+  const [holdPendingQuiet, setHoldPendingQuiet] = useState(false);
   const handledNotifyRun = useRef('');
   const fromEmptyRef = useRef('');
   const [fromEmpty, setFromEmpty] = useState(false);
@@ -700,6 +725,8 @@ export default function Chat() {
     setRetrying(false);
     retryingRef.current = false;
     sendLockRef.current = false;
+    sendAcceptedRef.current = false;
+    setHoldPendingQuiet(false);
     setTurnFault(null);
     setError('');
     setLive(null);
@@ -757,11 +784,18 @@ export default function Chat() {
     historyBotId: history.botId,
     runs,
     live,
-    stalledRunIds: faultOpen ? faultForBot.runIds : [],
+    stalledRunIds: [
+      ...(faultOpen ? faultForBot.runIds : []),
+      ...(stoppedRuns.ids || []),
+    ],
   });
   const visibleRuns = view.runs;
   const scopedLive = view.live;
-  const overlayLive = suppressLiveForFault(scopedLive, faultForBot, visibleRuns);
+  const overlayLive = suppressLiveForStop(
+    suppressLiveForFault(scopedLive, faultForBot, visibleRuns),
+    stoppedRuns,
+  );
+  const streamOpen = Boolean(overlayLive);
   const focusReply = focusedBotReply({
     runs: visibleRuns,
     liveAnswer: overlayLive?.answer,
@@ -777,7 +811,10 @@ export default function Chat() {
   runsRef.current = visibleRuns;
   const pendingHere = pendingBotRef.current != null
     && String(pendingBotRef.current) === String(id || '');
-  const presentedRuns = presentRunsForFault(visibleRuns, faultOpen ? faultForBot : null);
+  const presentedRuns = presentRunsForFault(
+    presentRunsForStop(visibleRuns, stoppedRuns),
+    faultOpen ? faultForBot : null,
+  );
   const items = withTaskApprovalState(
     withProposalState(applyPendingChoice(threadItems(presentedRuns), pendingText), proposalState),
     taskApprovalState,
@@ -796,13 +833,14 @@ export default function Chat() {
     files: pendingFiles,
   });
   const showPending = pendingHere && pendingActive && !pendingEchoed && !faultOpen;
+  const showPendingStatus = showPending && !holdPendingQuiet;
   const baseItems = showPending
     ? [...items, {
       role: 'user',
       text: pendingBundle?.text ?? pendingText,
       images: pendingImages,
       files: pendingFiles,
-    }, { role: 'status', text: '正在思考' }]
+    }, ...(showPendingStatus ? [{ role: 'status', text: '正在思考' }] : [])]
     : items;
   const displayItems = ensureTurnFaultRow(
     withTaskApprovalState(
@@ -812,7 +850,13 @@ export default function Chat() {
     faultOpen ? faultForBot : null,
     visibleRuns,
   );
-  const turnInFlight = Boolean(running || view.liveBusy || showPending || retrying);
+  const turnInFlight = composerShowsStop({
+    running,
+    liveBusy: view.liveBusy,
+    pending: showPendingStatus,
+    retrying,
+  });
+  const showStop = turnInFlight;
   const pinThreadEnd = shouldPinThreadEnd({
     itemCount: displayItems.length,
     fromEmpty,
@@ -865,6 +909,7 @@ export default function Chat() {
     setPendingText('');
     setPendingBundle(null);
     pendingBotRef.current = null;
+    setHoldPendingQuiet(false);
   }, [pendingHere, pendingActive, pendingEchoed]);
 
   useEffect(() => {
@@ -885,6 +930,14 @@ export default function Chat() {
       created.forEach((url) => URL.revokeObjectURL(url));
     };
   }, [attachments]);
+
+  useEffect(() => {
+    setStoppedRuns((prev) => {
+      const next = pruneStoppedRuns(prev, runs);
+      if (next !== prev) stoppedRunsRef.current = next;
+      return next;
+    });
+  }, [runs]);
 
   useEffect(() => {
     if (!id || !running) return undefined;
@@ -994,6 +1047,7 @@ export default function Chat() {
       knownRunIds: runsRef.current.map((run) => run.id),
     });
     if (!plan.runId || String(event?.bot_id) !== String(focusId)) return;
+    if (isStoppedRun(stoppedRunsRef.current, plan.runId)) return;
     if (plan.insert) {
       dispatchHistory({
         type: 'upsert',
@@ -1030,12 +1084,16 @@ export default function Chat() {
       live: liveForFocus(live, id),
     });
     if (!plan.drop && !plan.attach) return;
+    if (isStoppedRun(stoppedRunsRef.current, plan.runId)) {
+      deferredRunRef.current = null;
+      return;
+    }
     deferredRunRef.current = null;
     if (plan.attach) setLive(emptyLive(plan.runId, plan.botId));
   }, [live, id]);
 
   useEffect(() => {
-    if (!shouldOpenRunStream({
+    if (!streamOpen || !shouldOpenRunStream({
       botId: id,
       runId: liveRunId,
       runBotId: liveBotId,
@@ -1046,6 +1104,7 @@ export default function Chat() {
     }
     const openedBot = String(id);
     const controller = new AbortController();
+    const releaseAbort = bindTurnAbort(controller);
     let expertMeta = false;
     let sawDone = false;
     let cancelled = false;
@@ -1054,6 +1113,7 @@ export default function Chat() {
       idleMs: STREAM_IDLE_MS,
       onEvent: (event) => {
         if (cancelled || String(focusIdRef.current) !== openedBot) return;
+        if (isStoppedRun(stoppedRunsRef.current, liveRunId)) return;
         if (event?.kind === 'done') sawDone = true;
         const expertEvent = event?.kind === 'meta'
           && String(event.execution || '').toLowerCase() === 'expert';
@@ -1089,9 +1149,10 @@ export default function Chat() {
     });
     return () => {
       cancelled = true;
+      releaseAbort();
       controller.abort();
     };
-  }, [id, liveRunId, liveBotId, liveDone, expertHandoff]);
+  }, [id, liveRunId, liveBotId, liveDone, expertHandoff, streamOpen]);
 
   useEffect(() => {
     if (!id || !liveDone || !liveRunId) return undefined;
@@ -1304,10 +1365,64 @@ export default function Chat() {
     }
   }
 
+  function bindTurnAbort(controller) {
+    turnAbortRef.current.add(controller);
+    return () => {
+      turnAbortRef.current.delete(controller);
+    };
+  }
+
+  function noteStopped(runIds, answerById) {
+    const next = rememberStoppedRuns(stoppedRunsRef.current, runIds, answerById);
+    stoppedRunsRef.current = next;
+    setStoppedRuns(next);
+  }
+
+  function stopTurn() {
+    if (!turnInFlight) return;
+    stopEpochRef.current += 1;
+    sendGenRef.current += 1;
+    const live = liveForFocus(liveRef.current, focusIdRef.current);
+    const target = stopTargetFromTurn({ runs: runsRef.current, live });
+    const reason = userStopError();
+    for (const controller of [...turnAbortRef.current]) {
+      if (!controller.signal.aborted) controller.abort(reason);
+    }
+    if (target.ids.length) noteStopped(target.ids, target.answers);
+    setLive((prev) => {
+      if (!prev) return prev;
+      const focus = String(focusIdRef.current || '');
+      if (focus && prev.botId && String(prev.botId) !== focus) return prev;
+      return null;
+    });
+    if (sendAcceptedRef.current) {
+      setHoldPendingQuiet(true);
+    } else {
+      const echo = pendingEchoRef.current;
+      if (echo?.text) {
+        setDraft((current) => (String(current || '').trim() ? current : echo.text));
+      }
+      setHoldPendingQuiet(false);
+      revokeHeldUrls(pendingUrlsRef);
+      setPendingText('');
+      setPendingBundle(null);
+      pendingBotRef.current = null;
+    }
+    setSending(false);
+    setRetrying(false);
+    retryingRef.current = false;
+    sendBotRef.current = null;
+    sendLockRef.current = false;
+    setError('');
+  }
+
   async function retryTurn() {
     const fault = turnFaultRef.current;
     if (!fault || retryingRef.current || !id) return;
     if (String(fault.botId || '') !== String(id)) return;
+    const epoch = stopEpochRef.current;
+    const controller = new AbortController();
+    const releaseAbort = bindTurnAbort(controller);
     retryingRef.current = true;
     setRetrying(true);
     setTurnFault(null);
@@ -1324,26 +1439,34 @@ export default function Chat() {
         );
         return;
       }
-      const loaded = await loadRuns(id);
+      const loaded = await loadRuns(id, { signal: controller.signal });
+      if (stopEpochRef.current !== epoch) return;
       const open = (Array.isArray(loaded) ? loaded : []).filter((run) => {
         const status = String(run?.status || '');
         return runIds.includes(Number(run.id)) && (status === 'running' || status === 'queued');
       });
       if (!open.length) return;
       const latest = open[open.length - 1];
-      if (shouldApplySendLive({
-        sentBotId: id,
-        focusBotId: focusIdRef.current,
-        runId: latest.id,
-      })) {
+      if (
+        !isStoppedRun(stoppedRunsRef.current, latest.id)
+        && shouldApplySendLive({
+          sentBotId: id,
+          focusBotId: focusIdRef.current,
+          runId: latest.id,
+        })
+      ) {
         setLive(emptyLive(latest.id, id));
       }
     } catch (err) {
+      if (stopEpochRef.current !== epoch || isUserStop(err, controller.signal)) return;
       setTurnFault(fault);
       if (!isRecoverableNetworkFailure(err)) setError(err.message || NETWORK_UNSTABLE);
     } finally {
-      retryingRef.current = false;
-      setRetrying(false);
+      releaseAbort();
+      if (stopEpochRef.current === epoch) {
+        retryingRef.current = false;
+        setRetrying(false);
+      }
     }
   }
 
@@ -1374,7 +1497,10 @@ export default function Chat() {
   async function deliverMessage(value, files, restoreDraft) {
     if (sendLockRef.current) return;
     sendLockRef.current = true;
+    const epoch = stopEpochRef.current;
     const gen = ++sendGenRef.current;
+    sendAcceptedRef.current = false;
+    setHoldPendingQuiet(false);
     sendBotRef.current = id == null ? null : String(id);
     setSending(true);
     setTurnFault(null);
@@ -1407,6 +1533,7 @@ export default function Chat() {
       composerRef.current.style.height = 'auto';
     }
     const controller = new AbortController();
+    const releaseSend = bindTurnAbort(controller);
     let timer = null;
     const armSendTimeout = () => {
       if (timer) clearTimeout(timer);
@@ -1430,7 +1557,13 @@ export default function Chat() {
         armSendTimeout();
       }
       sent = await mybotsApi.send(id, value, uploaded, { signal: controller.signal });
+      sendAcceptedRef.current = Number(sent?.run_id) > 0;
       if (timer) clearTimeout(timer);
+      if (stopEpochRef.current !== epoch) {
+        const runId = Number(sent?.run_id) || 0;
+        if (runId) noteStopped([runId]);
+        return;
+      }
       if (gen !== sendGenRef.current) return;
       if (shouldApplySendLive({
         sentBotId: id,
@@ -1440,6 +1573,7 @@ export default function Chat() {
         setLive((prev) => keepLiveOnSend(prev, sent.run_id, id));
       }
       const historyController = new AbortController();
+      const releaseHistory = bindTurnAbort(historyController);
       const historyTimer = setTimeout(() => {
         if (!historyController.signal.aborted) historyController.abort(networkStallError());
       }, SEND_TIMEOUT_MS);
@@ -1448,6 +1582,12 @@ export default function Chat() {
         loaded = await loadRuns(id, { signal: historyController.signal });
       } finally {
         clearTimeout(historyTimer);
+        releaseHistory();
+      }
+      if (stopEpochRef.current !== epoch) {
+        const runId = Number(sent?.run_id) || 0;
+        if (runId) noteStopped([runId]);
+        return;
       }
       if (
         gen === sendGenRef.current
@@ -1460,6 +1600,22 @@ export default function Chat() {
         pendingBotRef.current = null;
       }
     } catch (err) {
+      const stoppedByUser = stopEpochRef.current !== epoch || isUserStop(err, controller.signal);
+      if (stoppedByUser) {
+        const runId = Number(sent?.run_id) || 0;
+        if (runId) noteStopped([runId]);
+        else if (sendGenRef.current === gen + 1 || sendGenRef.current === gen) {
+          setDraft((current) => (String(current || '').trim() ? current : (restoreDraft || '')));
+          setAttachments((current) => (current.length ? current : files));
+          revokeHeldUrls(pendingUrlsRef);
+          setPendingText('');
+          setPendingBundle(null);
+          pendingBotRef.current = null;
+          setHoldPendingQuiet(false);
+        }
+        setError('');
+        return;
+      }
       if (gen !== sendGenRef.current) return;
       if (isRecoverableNetworkFailure(err) && Number(sent?.run_id) > 0) {
         // 消息已经落成 run。思考交给流的空闲超时，避免这里把刚挂上的 live 拆掉。
@@ -1492,6 +1648,7 @@ export default function Chat() {
       pendingBotRef.current = null;
     } finally {
       if (timer) clearTimeout(timer);
+      releaseSend();
       if (gen === sendGenRef.current) {
         setSending(false);
         sendBotRef.current = null;
@@ -1881,13 +2038,17 @@ export default function Chat() {
                 enterKeyHint="send"
               />
               <button
-                type="submit"
-                className={canSend ? 'send on' : 'send'}
-                disabled={!canSend}
-                aria-label="发送"
-                title="发送"
+                type={showStop ? 'button' : 'submit'}
+                className={showStop ? 'send stop' : (canSend ? 'send on' : 'send')}
+                disabled={showStop ? false : !canSend}
+                aria-label={showStop ? '停止' : '发送'}
+                title={showStop ? '停止' : '发送'}
+                onClick={showStop ? (event) => {
+                  event.preventDefault();
+                  stopTurn();
+                } : undefined}
               >
-                <IconSend />
+                {showStop ? <IconStop /> : <IconSend />}
               </button>
             </form>
           </div>

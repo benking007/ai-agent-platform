@@ -7,6 +7,7 @@ import {
   composerOutgoingText,
   composerPlaceholder,
   composerSendText,
+  composerShowsStop,
   isComposerImeComposing,
 } from './composer.js';
 
@@ -82,6 +83,21 @@ test('send-enabled-with-placeholder', () => {
     hasBot: true,
     sending: false,
     inFlight: true,
+  }), false);
+});
+
+test('composer shows stop only while a turn is in flight', () => {
+  assert.equal(composerShowsStop({}), false);
+  assert.equal(composerShowsStop({ sending: true }), false);
+  assert.equal(composerShowsStop({ running: true }), true);
+  assert.equal(composerShowsStop({ liveBusy: true }), true);
+  assert.equal(composerShowsStop({ pending: true }), true);
+  assert.equal(composerShowsStop({ retrying: true }), true);
+  assert.equal(composerShowsStop({
+    running: false,
+    liveBusy: false,
+    pending: false,
+    retrying: false,
   }), false);
 });
 

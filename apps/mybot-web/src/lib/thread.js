@@ -936,6 +936,31 @@ export function itemsForRun(run) {
   const items = [];
   if (user) items.push(user);
   if (dispatch) items.push(progressBubble(dispatch));
+  // 用户点了停止：撤掉思考行。半截正文留在气泡里，不再转圈。
+  if (status === 'client_stopped') {
+    const pendingCards = mergeTaskApprovals(run?.task_approvals, []);
+    if (pendingCards.length) {
+      items.push({
+        role: 'bot',
+        text: '',
+        ask: null,
+        proposal: null,
+        reader: null,
+        taskApprovals: pendingCards,
+      });
+    }
+    const partial = String(run?.answer || '').trim();
+    if (partial) {
+      items.push({
+        role: 'bot',
+        text: partial,
+        ask: null,
+        proposal: null,
+        reader: null,
+      });
+    }
+    return finishItems(items, run, wake);
+  }
   if (status === 'running' || status === 'queued' || status === 'client_stalled') {
     const pendingCards = mergeTaskApprovals(run?.task_approvals, []);
     if (pendingCards.length) {

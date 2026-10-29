@@ -2241,6 +2241,14 @@ button { -webkit-tap-highlight-color: transparent; }
 
 .send.on:hover:not(:disabled) { background: var(--accent-hover); }
 
+.send.stop {
+  background: #e11d2e;
+  color: #fff;
+  cursor: pointer;
+}
+
+.send.stop:hover:not(:disabled) { background: #c01424; }
+
 .shade {
   position: fixed;
   inset: 0;

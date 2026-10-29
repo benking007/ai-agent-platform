@@ -49,6 +49,110 @@ export function networkStallError() {
   return error;
 }
 
+/** 用户点了输入条上的停止。和弱网超时不是同一条收口。 */
+export function userStopError() {
+  const error = new Error('已停止');
+  error.name = 'AbortError';
+  error.userStop = true;
+  return error;
+}
+
+export function isUserStop(err, signal) {
+  return Boolean(err?.userStop || signal?.reason?.userStop);
+}
+
+export function emptyStoppedRuns() {
+  return { ids: [], answers: {} };
+}
+
+/** 当前还在飞的 run，外加直播上已经打出来的半截正文。 */
+export function stopTargetFromTurn({ runs, live } = {}) {
+  const ids = inFlightRunIds(runs);
+  const liveId = Number(live?.runId) || 0;
+  if (liveId > 0 && !ids.includes(liveId)) ids.push(liveId);
+  const answers = {};
+  const partial = String(live?.answer || '');
+  if (liveId > 0 && partial) answers[liveId] = partial;
+  return { ids, answers };
+}
+
+export function rememberStoppedRuns(prev, runIds, answerById = null) {
+  const seen = new Set();
+  const ids = [];
+  const answers = { ...(prev?.answers || {}) };
+  const prior = Array.isArray(prev?.ids) ? prev.ids : [];
+  const incoming = Array.isArray(runIds) ? runIds : [];
+  for (const raw of [...prior, ...incoming]) {
+    const id = Number(raw);
+    if (!Number.isInteger(id) || id <= 0 || seen.has(id)) continue;
+    seen.add(id);
+    ids.push(id);
+  }
+  if (answerById && typeof answerById === 'object') {
+    Object.entries(answerById).forEach(([key, value]) => {
+      const id = Number(key);
+      const text = String(value || '');
+      if (!seen.has(id) || !text || answers[id]) return;
+      answers[id] = text;
+    });
+  }
+  return { ids, answers };
+}
+
+export function isStoppedRun(stopped, runId) {
+  const id = Number(runId);
+  if (!Number.isInteger(id) || id <= 0) return false;
+  return (Array.isArray(stopped?.ids) ? stopped.ids : []).some((item) => Number(item) === id);
+}
+
+/** 服务端已经终态的 run 不必再记着。历史里还没有的 id 留着，避免停完又被轮询画回思考。 */
+export function pruneStoppedRuns(stopped, runs) {
+  const current = Array.isArray(stopped?.ids) ? stopped.ids : [];
+  if (!current.length) return stopped || emptyStoppedRuns();
+  const list = Array.isArray(runs) ? runs : [];
+  const ids = current.filter((raw) => {
+    const id = Number(raw);
+    const run = list.find((item) => Number(item?.id) === id);
+    if (!run) return true;
+    const status = String(run.status || '');
+    return status === 'running' || status === 'queued';
+  });
+  if (ids.length === current.length) return stopped;
+  const answers = {};
+  ids.forEach((id) => {
+    if (stopped?.answers?.[id]) answers[id] = stopped.answers[id];
+  });
+  return { ids, answers };
+}
+
+/**
+ * 只改展示副本。用户停止后，历史里仍是 running 的回合不再画「正在思考」。
+ * 直播里已经打出的半截正文挂到 answer 上，避免一停字就没了。
+ */
+export function presentRunsForStop(runs, stopped) {
+  const list = Array.isArray(runs) ? runs : [];
+  const ids = new Set((Array.isArray(stopped?.ids) ? stopped.ids : []).map((id) => Number(id)));
+  if (!ids.size) return list;
+  const answers = stopped?.answers || {};
+  return list.map((run) => {
+    const id = Number(run?.id);
+    if (!ids.has(id)) return run;
+    const status = String(run?.status || '');
+    if (status !== 'running' && status !== 'queued') return run;
+    const partial = String(answers[id] || '').trim();
+    const existing = String(run?.answer || '').trim();
+    const next = { ...run, status: 'client_stopped' };
+    if (!existing && partial) next.answer = partial;
+    return next;
+  });
+}
+
+export function suppressLiveForStop(live, stopped) {
+  if (!live) return null;
+  if (isStoppedRun(stopped, live.runId)) return null;
+  return live;
+}
+
 export function isRecoverableNetworkFailure(err) {
   if (!err) return false;
   if (err.recoverableNetwork || String(err.name || '') === 'TimeoutError') return true;
