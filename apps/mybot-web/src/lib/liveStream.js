@@ -4,7 +4,15 @@ import { dedupeTaskApprovals, normalizeTaskApproval } from './thread.js';
 
 export const THINKING_ROTATE_MS = 400;
 export const THINKING_LINE_LIMIT = 42;
-export const STREAM_INTERRUPTED = '实时输出中断，结果出来后会刷新';
+/**
+ * 弱网收口文案。流超时、断流或发送请求失败时撤掉「正在思考」，并让这一回合可以重试。
+ * 本地 SSE 大约每 16s 一个注释心跳；超过这个窗口还没有任何字节，就当连接卡住。
+ */
+export const NETWORK_UNSTABLE = '网络不稳定，点重试';
+export const STREAM_IDLE_MS = 45_000;
+export const SEND_TIMEOUT_MS = 45_000;
+/** 断流不再承诺「结果出来后会刷新」，和 NETWORK_UNSTABLE 同一句。 */
+export const STREAM_INTERRUPTED = NETWORK_UNSTABLE;
 
 const BROWSER_FETCH_FAILURE = /Load failed|Failed to fetch|NetworkError|Network request failed|The Internet connection appears to be offline|ERR_NETWORK|ECONNRESET|ECONNREFUSED|network error|fetch failed/i;
 
@@ -34,21 +42,141 @@ export function shouldOpenRunStream({ botId, runId, runBotId, done, expert } = {
   return true;
 }
 
+export function networkStallError() {
+  const error = new Error(NETWORK_UNSTABLE);
+  error.name = 'TimeoutError';
+  error.recoverableNetwork = true;
+  return error;
+}
+
+export function isRecoverableNetworkFailure(err) {
+  if (!err) return false;
+  if (err.recoverableNetwork || String(err.name || '') === 'TimeoutError') return true;
+  return isBrowserFetchFailureMessage(err.message);
+}
+
 /**
  * 流失败时给对话区的那一行字。
- * 专家转交和主动断开都不显示；浏览器自己的 Load failed / Failed to fetch 换成中文，不把原文铺上去。
+ * 专家转交和页面主动断开都不显示。超时、断流和浏览器的 Load failed 换成可重试的中文，不把原文铺上去。
  */
 export function streamFailureMessage(err, { aborted = false, expert = false } = {}) {
-  if (expert || aborted || String(err?.name || '') === 'AbortError') return '';
+  if (expert) return '';
+  // 调用方主动 abort（换 bot、专家转交）不展示。空闲超时是我们自己中止的，仍要给重试文案。
+  const timedOut = Boolean(err?.recoverableNetwork) || String(err?.name || '') === 'TimeoutError';
+  if (!timedOut && (aborted || String(err?.name || '') === 'AbortError')) return '';
+  if (timedOut || isRecoverableNetworkFailure(err)) return NETWORK_UNSTABLE;
   const message = String(err?.message || '').trim();
-  if (!message || isBrowserFetchFailureMessage(message)) return STREAM_INTERRUPTED;
+  if (!message || isBrowserFetchFailureMessage(message)) return NETWORK_UNSTABLE;
   return message;
+}
+
+/**
+ * 这条流没有正常收完。超时和断流要结束思考；专家转交、调用方 abort、已经 done 的都不算失败。
+ * `closed` 表示读流正常返回，但没看到 done。
+ */
+export function shouldFailOpenTurn({
+  sawDone = false,
+  aborted = false,
+  expert = false,
+  timedOut = false,
+  closed = false,
+  failed = false,
+} = {}) {
+  if (expert || sawDone) return false;
+  if (timedOut || failed) return true;
+  if (aborted) return false;
+  return Boolean(closed);
+}
+
+export function inFlightRunIds(runs) {
+  const ids = [];
+  (Array.isArray(runs) ? runs : []).forEach((run) => {
+    const status = String(run?.status || '');
+    if (status !== 'running' && status !== 'queued') return;
+    const id = Number(run?.id);
+    if (Number.isInteger(id) && id > 0 && !ids.includes(id)) ids.push(id);
+  });
+  return ids;
+}
+
+/** 失败收口还在：这些 run 仍是 running/queued，或发送请求根本没拿到 run。 */
+export function faultStillOpen(fault, runs) {
+  if (!fault) return false;
+  const ids = (Array.isArray(fault.runIds) ? fault.runIds : [])
+    .map((id) => Number(id))
+    .filter((id) => Number.isInteger(id) && id > 0);
+  if (!ids.length) return true;
+  return ids.some((id) => {
+    const run = (Array.isArray(runs) ? runs : []).find((item) => Number(item?.id) === id);
+    if (!run) return true;
+    const status = String(run.status || '');
+    return status === 'running' || status === 'queued';
+  });
+}
+
+/** 只改展示副本，避免把 client_stalled 写进历史缓存。 */
+export function presentRunsForFault(runs, fault) {
+  const list = Array.isArray(runs) ? runs : [];
+  if (!faultStillOpen(fault, list)) return list;
+  const ids = new Set((fault.runIds || []).map((id) => Number(id)));
+  if (!ids.size) return list;
+  return list.map((run) => {
+    if (!ids.has(Number(run?.id))) return run;
+    const status = String(run?.status || '');
+    if (status !== 'running' && status !== 'queued') return run;
+    return { ...run, status: 'client_stalled', error: fault.message || NETWORK_UNSTABLE };
+  });
+}
+
+/** 卡住的那条 live 不能再把「正在思考」画回去。 */
+export function suppressLiveForFault(live, fault, runs) {
+  if (!live || !faultStillOpen(fault, runs)) return live || null;
+  const ids = (fault.runIds || []).map((id) => Number(id)).filter((id) => id > 0);
+  if (!ids.length || ids.includes(Number(live.runId))) return null;
+  return live;
+}
+
+/**
+ * 历史里还没有这条失败回合时（请求没返回 run），补上用户句和重试行。
+ * 已经有 retry 行就不再叠一条。
+ */
+export function ensureTurnFaultRow(items, fault, runs) {
+  const list = Array.isArray(items) ? items.slice() : [];
+  if (!faultStillOpen(fault, runs)) return list;
+  if (!list.some((item) => item?.role === 'retry')) {
+    const echo = fault?.echo;
+    const text = String(echo?.text || '');
+    const images = Array.isArray(echo?.images) ? echo.images : [];
+    const files = Array.isArray(echo?.files) ? echo.files : [];
+    const hasEcho = Boolean(text || images.length || files.length);
+    const echoed = hasEcho && list.some((item) => item?.role === 'user' && item.text === text);
+    if (hasEcho && !echoed) {
+      const user = { role: 'user', text };
+      if (images.length) user.images = images;
+      if (files.length) user.files = files;
+      list.push(user);
+    }
+    list.push({ role: 'retry', text: fault?.message || NETWORK_UNSTABLE });
+  }
+  // 多条卡住的回合只留最后一行重试，避免每个思考行都变成一颗按钮。
+  let keptRetry = false;
+  const collapsed = [];
+  for (let index = list.length - 1; index >= 0; index -= 1) {
+    const item = list[index];
+    if (item?.role === 'retry') {
+      if (keptRetry) continue;
+      keptRetry = true;
+    }
+    collapsed.push(item);
+  }
+  collapsed.reverse();
+  return collapsed;
 }
 
 export function isRecoverableStreamError(text) {
   const value = String(text || '').trim();
   if (!value) return false;
-  if (value === STREAM_INTERRUPTED) return true;
+  if (value === NETWORK_UNSTABLE || value === STREAM_INTERRUPTED) return true;
   return isBrowserFetchFailureMessage(value);
 }
 
@@ -88,16 +216,24 @@ export function focusedRunView({
   historyBotId = null,
   runs = null,
   live = null,
+  stalledRunIds = null,
 } = {}) {
   const focused = focusBotId != null && String(focusBotId) !== '';
   const historyMatches = focused && String(historyBotId ?? '') === String(focusBotId);
   const visibleRuns = historyMatches && Array.isArray(runs) ? runs : NO_RUNS;
+  const stalled = new Set((Array.isArray(stalledRunIds) ? stalledRunIds : []).map((id) => Number(id)));
   const scoped = liveForFocus(live, focusBotId);
   const running = visibleRuns.some((run) => {
+    if (stalled.has(Number(run?.id))) return false;
     const status = String(run?.status || '');
     return status === 'running' || status === 'queued';
   });
-  const liveBusy = Boolean(scoped && !scoped.done && scoped.execution !== 'expert');
+  const liveBusy = Boolean(
+    scoped
+    && !scoped.done
+    && scoped.execution !== 'expert'
+    && !stalled.has(Number(scoped.runId)),
+  );
   const sendingHere = Boolean(sending)
     && sendingBotId != null
     && String(sendingBotId) !== ''

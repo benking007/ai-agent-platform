@@ -936,7 +936,7 @@ export function itemsForRun(run) {
   const items = [];
   if (user) items.push(user);
   if (dispatch) items.push(progressBubble(dispatch));
-  if (status === 'running' || status === 'queued') {
+  if (status === 'running' || status === 'queued' || status === 'client_stalled') {
     const pendingCards = mergeTaskApprovals(run?.task_approvals, []);
     if (pendingCards.length) {
       items.push({
@@ -948,7 +948,12 @@ export function itemsForRun(run) {
         taskApprovals: pendingCards,
       });
     }
-    items.push({ role: 'status', text: '正在思考' });
+    // client_stalled 只存在于展示副本：弱网收口后撤掉思考行，改成可重试的那一句。
+    if (status === 'client_stalled') {
+      items.push({ role: 'retry', text: String(run?.error || '网络不稳定，点重试') });
+    } else {
+      items.push({ role: 'status', text: '正在思考' });
+    }
     return finishItems(items, run, wake);
   }
   if (complete && !isReadout) items.push(progressBubble(complete));
