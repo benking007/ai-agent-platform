@@ -11,20 +11,31 @@ import {
 import {
   applyLiveOverlay,
   emptyLive,
+  ensureTurnFaultRow,
+  faultStillOpen,
   focusedRunView,
   historyHoldsLiveAnswer,
+  inFlightRunIds,
   isExpertHandoff,
+  isRecoverableNetworkFailure,
   isRecoverableStreamError,
   keepLiveOnSend,
   liveForFocus,
+  NETWORK_UNSTABLE,
+  presentRunsForFault,
   reduceStreamEvent,
+  SEND_TIMEOUT_MS,
+  shouldFailOpenTurn,
   shouldOpenRunStream,
+  STREAM_IDLE_MS,
   streamFailureMessage,
+  suppressLiveForFault,
   THINKING_ROTATE_MS,
   thinkingLineAt,
   thinkingRotateSignature,
   thinkingStepLines,
   truncateThinkingLine,
+  networkStallError,
 } from '../lib/liveStream.js';
 import AgentMark from '../components/AgentMark.jsx';
 import AttachmentRow from '../components/AttachmentRow.jsx';
@@ -548,9 +559,14 @@ export default function Chat() {
   const liveRef = useRef(null);
   const deferredRunRef = useRef(null);
   const sendGenRef = useRef(0);
+  const sendLockRef = useRef(false);
   const approvalBusyRef = useRef(new Set());
   const sendBotRef = useRef(null);
   const pendingBotRef = useRef(null);
+  const pendingEchoRef = useRef(null);
+  const turnFaultRef = useRef(null);
+  const failTurnRef = useRef(() => {});
+  const retryingRef = useRef(false);
   const expertHandoffRef = useRef(false);
   const handledNotifyRun = useRef('');
   const fromEmptyRef = useRef('');
@@ -577,6 +593,8 @@ export default function Chat() {
   const [error, setError] = useState('');
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [sending, setSending] = useState(false);
+  const [retrying, setRetrying] = useState(false);
+  const [turnFault, setTurnFault] = useState(null);
   const [pendingText, setPendingText] = useState('');
   const [pendingBundle, setPendingBundle] = useState(null);
   const [hiddenAsks, setHiddenAsks] = useState({});
@@ -602,10 +620,10 @@ export default function Chat() {
     return next;
   }, []);
 
-  const loadRuns = useCallback(async (botId) => {
+  const loadRuns = useCallback(async (botId, { signal } = {}) => {
     const fetchGen = beginTailFetch(botId);
     const viewGen = historyGenRef.current;
-    const data = await mybotsApi.runs(botId, { limit: TAIL_LIMIT });
+    const data = await mybotsApi.runs(botId, { limit: TAIL_LIMIT, signal });
     const next = Array.isArray(data?.runs) ? data.runs : [];
     const more = Boolean(data?.has_more);
     const page = next.slice();
@@ -673,6 +691,10 @@ export default function Chat() {
     setOpenedOnHistory(Boolean(cached?.runs?.length));
     setHistorySettled(Boolean(cached));
     setSending(false);
+    setRetrying(false);
+    retryingRef.current = false;
+    sendLockRef.current = false;
+    setTurnFault(null);
     setError('');
     setLive(null);
     setHiddenAsks({});
@@ -715,7 +737,13 @@ export default function Chat() {
     ? { '--user': faceColor, '--user-ink': inkOnColor(faceColor) }
     : undefined;
 
+  const faultForBot = turnFault && String(turnFault.botId || '') === String(id || '')
+    ? turnFault
+    : null;
+  const faultOpen = faultStillOpen(faultForBot, runs);
+  turnFaultRef.current = faultForBot;
   // 路由已经是 B 时，A 的历史 / live / 发送中都不能算 B 在忙，也不能拿去画「正在思考」。
+  // 已经收口的 run 不再算在飞，发送可以恢复，也不会被轮询把思考行画回来。
   const view = focusedRunView({
     focusBotId: id,
     sending,
@@ -723,13 +751,15 @@ export default function Chat() {
     historyBotId: history.botId,
     runs,
     live,
+    stalledRunIds: faultOpen ? faultForBot.runIds : [],
   });
   const visibleRuns = view.runs;
   const scopedLive = view.live;
+  const overlayLive = suppressLiveForFault(scopedLive, faultForBot, visibleRuns);
   const focusReply = focusedBotReply({
     runs: visibleRuns,
-    liveAnswer: scopedLive?.answer,
-    liveDone: Boolean(scopedLive?.done),
+    liveAnswer: overlayLive?.answer,
+    liveDone: Boolean(overlayLive?.done),
   });
   const railBots = focusReply
     ? bots.map((item) => (
@@ -741,19 +771,25 @@ export default function Chat() {
   runsRef.current = visibleRuns;
   const pendingHere = pendingBotRef.current != null
     && String(pendingBotRef.current) === String(id || '');
+  const presentedRuns = presentRunsForFault(visibleRuns, faultOpen ? faultForBot : null);
   const items = withTaskApprovalState(
-    withProposalState(applyPendingChoice(threadItems(visibleRuns), pendingText), proposalState),
+    withProposalState(applyPendingChoice(threadItems(presentedRuns), pendingText), proposalState),
     taskApprovalState,
   );
   const pendingImages = pendingBundle?.images || [];
   const pendingFiles = pendingBundle?.files || [];
   const pendingActive = Boolean(pendingText) || pendingImages.length > 0 || pendingFiles.length > 0;
+  pendingEchoRef.current = pendingActive ? {
+    text: pendingBundle?.text ?? pendingText,
+    images: pendingImages,
+    files: pendingFiles,
+  } : null;
   const pendingEchoed = runsEchoPending(visibleRuns, {
     text: pendingBundle?.text || pendingText,
     images: pendingImages,
     files: pendingFiles,
   });
-  const showPending = pendingHere && pendingActive && !pendingEchoed;
+  const showPending = pendingHere && pendingActive && !pendingEchoed && !faultOpen;
   const baseItems = showPending
     ? [...items, {
       role: 'user',
@@ -762,10 +798,15 @@ export default function Chat() {
       files: pendingFiles,
     }, { role: 'status', text: '正在思考' }]
     : items;
-  const displayItems = withTaskApprovalState(
-    applyLiveOverlay(baseItems, scopedLive, visibleRuns),
-    taskApprovalState,
+  const displayItems = ensureTurnFaultRow(
+    withTaskApprovalState(
+      applyLiveOverlay(baseItems, overlayLive, presentedRuns),
+      taskApprovalState,
+    ),
+    faultOpen ? faultForBot : null,
+    visibleRuns,
   );
+  const turnInFlight = Boolean(running || view.liveBusy || showPending || retrying);
   const pinThreadEnd = shouldPinThreadEnd({
     itemCount: displayItems.length,
     fromEmpty,
@@ -778,10 +819,39 @@ export default function Chat() {
     draft,
     suggestion,
     hasBot: Boolean(bot),
-    sending,
+    sending: sending || retrying,
+    inFlight: turnInFlight,
     enabled: Boolean(bot?.enabled),
     attachments,
   });
+
+  failTurnRef.current = (message) => {
+    const raw = String(message || '').trim();
+    const text = !raw || isRecoverableStreamError(raw) ? NETWORK_UNSTABLE : raw;
+    const ids = inFlightRunIds(runsRef.current);
+    const liveId = Number(liveRef.current?.runId || 0);
+    if (liveId && !ids.includes(liveId)) ids.push(liveId);
+    setTurnFault({
+      botId: String(focusIdRef.current || ''),
+      runIds: ids,
+      message: text,
+      echo: pendingEchoRef.current,
+    });
+    setError('');
+    setPendingText('');
+    setPendingBundle(null);
+    pendingBotRef.current = null;
+    setLive((prev) => {
+      if (!prev) return prev;
+      if (!ids.length || ids.includes(Number(prev.runId))) return null;
+      return prev;
+    });
+  };
+
+  useEffect(() => {
+    if (!faultForBot || faultStillOpen(faultForBot, visibleRuns)) return;
+    setTurnFault(null);
+  }, [faultForBot, visibleRuns]);
 
   useEffect(() => {
     if (!pendingHere || !pendingActive || !pendingEchoed) return;
@@ -817,6 +887,15 @@ export default function Chat() {
     }, 1000);
     return () => clearInterval(timer);
   }, [id, running, loadRuns]);
+
+  // 本地流自己有空闲超时（心跳也算）。这里只守没有流的在飞回合：历史请求 45s 没回来就收口。
+  useEffect(() => {
+    if (!id || faultOpen || !turnInFlight || view.liveBusy) return undefined;
+    const timer = setTimeout(() => {
+      failTurnRef.current(NETWORK_UNSTABLE);
+    }, STREAM_IDLE_MS);
+    return () => clearTimeout(timer);
+  }, [id, faultOpen, turnInFlight, view.liveBusy, runs, pendingText]);
 
   const buildingIds = buildingProposalIds(proposalState);
   useEffect(() => {
@@ -962,10 +1041,14 @@ export default function Chat() {
     const openedBot = String(id);
     const controller = new AbortController();
     let expertMeta = false;
+    let sawDone = false;
+    let cancelled = false;
     mybotsApi.stream(openedBot, liveRunId, {
       signal: controller.signal,
+      idleMs: STREAM_IDLE_MS,
       onEvent: (event) => {
-        if (String(focusIdRef.current) !== openedBot) return;
+        if (cancelled || String(focusIdRef.current) !== openedBot) return;
+        if (event?.kind === 'done') sawDone = true;
         const expertEvent = event?.kind === 'meta'
           && String(event.execution || '').toLowerCase() === 'expert';
         if (expertEvent) expertMeta = true;
@@ -975,19 +1058,33 @@ export default function Chat() {
             : emptyLive(liveRunId, openedBot),
           event,
         ));
-        // 专家只发 meta + 终态 done，阶段气泡走轮询。挂着这条 SSE 等研报回来时，
-        // Safari 断流会抛 TypeError「Load failed」，并画在「正在思考」下面。
+        // 专家只发 meta + 终态 done，阶段气泡走轮询。主动断开不能当成弱网失败。
         if (expertEvent) controller.abort();
       },
-    }).catch((err) => {
-      if (String(focusIdRef.current) !== openedBot) return;
-      const message = streamFailureMessage(err, {
+    }).then(() => {
+      if (cancelled || String(focusIdRef.current) !== openedBot) return;
+      if (shouldFailOpenTurn({
+        sawDone,
         aborted: controller.signal.aborted,
         expert: expertMeta || expertHandoffRef.current,
+        closed: true,
+      })) {
+        failTurnRef.current(NETWORK_UNSTABLE);
+      }
+    }).catch((err) => {
+      if (cancelled || String(focusIdRef.current) !== openedBot) return;
+      const stalled = isRecoverableNetworkFailure(err);
+      const message = streamFailureMessage(err, {
+        aborted: controller.signal.aborted && !stalled,
+        expert: expertMeta || expertHandoffRef.current,
       });
-      if (message) setError(message);
+      // 超时、断流和请求失败都结束思考。专家转交和换 bot 的 abort 不进这里。
+      if (message) failTurnRef.current(message);
     });
-    return () => controller.abort();
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
   }, [id, liveRunId, liveBotId, liveDone, expertHandoff]);
 
   useEffect(() => {
@@ -1201,9 +1298,52 @@ export default function Chat() {
     }
   }
 
+  async function retryTurn() {
+    const fault = turnFaultRef.current;
+    if (!fault || retryingRef.current || !id) return;
+    if (String(fault.botId || '') !== String(id)) return;
+    retryingRef.current = true;
+    setRetrying(true);
+    setTurnFault(null);
+    setError('');
+    try {
+      const runIds = (Array.isArray(fault.runIds) ? fault.runIds : [])
+        .map((runId) => Number(runId))
+        .filter((runId) => Number.isInteger(runId) && runId > 0);
+      if (!runIds.length && fault.echo) {
+        await deliverMessage(
+          fault.echo.text,
+          Array.isArray(fault.echo.resendFiles) ? fault.echo.resendFiles : [],
+          fault.echo.text,
+        );
+        return;
+      }
+      const loaded = await loadRuns(id);
+      const open = (Array.isArray(loaded) ? loaded : []).filter((run) => {
+        const status = String(run?.status || '');
+        return runIds.includes(Number(run.id)) && (status === 'running' || status === 'queued');
+      });
+      if (!open.length) return;
+      const latest = open[open.length - 1];
+      if (shouldApplySendLive({
+        sentBotId: id,
+        focusBotId: focusIdRef.current,
+        runId: latest.id,
+      })) {
+        setLive(emptyLive(latest.id, id));
+      }
+    } catch (err) {
+      setTurnFault(fault);
+      if (!isRecoverableNetworkFailure(err)) setError(err.message || NETWORK_UNSTABLE);
+    } finally {
+      retryingRef.current = false;
+      setRetrying(false);
+    }
+  }
+
   async function sendText(text) {
     const value = String(text || '').trim();
-    if (!value || !id || sending) return;
+    if (!value || !id || sendLockRef.current || sending || retrying || turnInFlight) return;
     const action = proposalReply(value);
     const target = openConfirmTarget(displayItems);
     if (target && action) {
@@ -1226,9 +1366,12 @@ export default function Chat() {
   }
 
   async function deliverMessage(value, files, restoreDraft) {
+    if (sendLockRef.current) return;
+    sendLockRef.current = true;
     const gen = ++sendGenRef.current;
     sendBotRef.current = id == null ? null : String(id);
     setSending(true);
+    setTurnFault(null);
     setError('');
     setGallery(null);
     const pendingImages = [];
@@ -1257,10 +1400,20 @@ export default function Chat() {
     if (composerRef.current) {
       composerRef.current.style.height = 'auto';
     }
+    const controller = new AbortController();
+    let timer = null;
+    const armSendTimeout = () => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        if (!controller.signal.aborted) controller.abort(networkStallError());
+      }, SEND_TIMEOUT_MS);
+    };
+    armSendTimeout();
+    let sent = null;
     try {
       const uploaded = [];
       for (const item of files) {
-        const saved = await mybotsApi.upload(id, item.file);
+        const saved = await mybotsApi.upload(id, item.file, { signal: controller.signal });
         const fileId = String(saved?.file_id || '').trim();
         if (!fileId) throw new Error('上传没有返回文件');
         uploaded.push({
@@ -1268,8 +1421,10 @@ export default function Chat() {
           kind: isImageFile(item.file) ? 'image' : 'file',
           name: item.name,
         });
+        armSendTimeout();
       }
-      const sent = await mybotsApi.send(id, value, uploaded);
+      sent = await mybotsApi.send(id, value, uploaded, { signal: controller.signal });
+      if (timer) clearTimeout(timer);
       if (gen !== sendGenRef.current) return;
       if (shouldApplySendLive({
         sentBotId: id,
@@ -1278,7 +1433,16 @@ export default function Chat() {
       })) {
         setLive((prev) => keepLiveOnSend(prev, sent.run_id, id));
       }
-      const loaded = await loadRuns(id);
+      const historyController = new AbortController();
+      const historyTimer = setTimeout(() => {
+        if (!historyController.signal.aborted) historyController.abort(networkStallError());
+      }, SEND_TIMEOUT_MS);
+      let loaded;
+      try {
+        loaded = await loadRuns(id, { signal: historyController.signal });
+      } finally {
+        clearTimeout(historyTimer);
+      }
       if (
         gen === sendGenRef.current
         && loaded?.applied
@@ -1291,6 +1455,28 @@ export default function Chat() {
       }
     } catch (err) {
       if (gen !== sendGenRef.current) return;
+      if (isRecoverableNetworkFailure(err) && Number(sent?.run_id) > 0) {
+        // 消息已经落成 run。思考交给流的空闲超时，避免这里把刚挂上的 live 拆掉。
+        return;
+      }
+      if (isRecoverableNetworkFailure(err)) {
+        setTurnFault({
+          botId: String(id),
+          runIds: [],
+          message: NETWORK_UNSTABLE,
+          echo: {
+            text: value,
+            images: pendingImages,
+            files: namedFiles,
+            resendFiles: files,
+          },
+        });
+        setError('');
+        setPendingText('');
+        setPendingBundle(null);
+        pendingBotRef.current = null;
+        return;
+      }
       setError(err.message || '发送失败');
       setDraft(restoreDraft || '');
       setAttachments(files);
@@ -1299,16 +1485,19 @@ export default function Chat() {
       setPendingBundle(null);
       pendingBotRef.current = null;
     } finally {
-      if (gen !== sendGenRef.current) return;
-      setSending(false);
-      sendBotRef.current = null;
+      if (timer) clearTimeout(timer);
+      if (gen === sendGenRef.current) {
+        setSending(false);
+        sendBotRef.current = null;
+      }
+      if (sendLockRef.current && gen === sendGenRef.current) sendLockRef.current = false;
     }
   }
 
   function submitComposer() {
     const files = attachments;
     const value = composerOutgoingText({ draft, suggestion, attachments: files });
-    if ((!value && files.length === 0) || !id || sending) return;
+    if ((!value && files.length === 0) || !id || sendLockRef.current || sending || retrying || turnInFlight) return;
     const typed = composerSendText({ draft, suggestion });
     const action = proposalReply(typed);
     const target = openConfirmTarget(displayItems);
@@ -1521,6 +1710,16 @@ export default function Chat() {
                     <FaceOrLetter bot={bot} size="sm" busy={working} />
                     <ThinkingLine lines={item.lines} fallback={item.text || '正在思考'} />
                     <span className="dots" aria-hidden="true"><i /><i /><i /></span>
+                  </div>
+                );
+              }
+              if (item.role === 'retry') {
+                return (
+                  <div key={`retry-${index}`} className="status-row">
+                    <FaceOrLetter bot={bot} size="sm" />
+                    <button type="button" className="status-retry" onClick={retryTurn}>
+                      {item.text || '网络不稳定，点重试'}
+                    </button>
                   </div>
                 );
               }

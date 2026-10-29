@@ -67,6 +67,20 @@ test('send-enabled-with-placeholder', () => {
     sending: false,
     enabled: false,
   }), true);
+  assert.equal(composerCanSend({
+    draft: '哪只亏的多？',
+    suggestion: '',
+    hasBot: true,
+    sending: false,
+    inFlight: true,
+  }), false);
+  assert.equal(composerCanSend({
+    draft: '',
+    suggestion: QUESTION,
+    hasBot: true,
+    sending: false,
+    inFlight: true,
+  }), false);
 });
 
 test('send-payload-uses-placeholder', () => {

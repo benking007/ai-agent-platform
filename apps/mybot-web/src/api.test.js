@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { authApi, automationsApi, mybotsApi, setToken, streamRun, streamUserEvents } from './api.js';
+import { NETWORK_UNSTABLE } from './lib/liveStream.js';
 import { clearRunTails, readRunTail, writeRunTail } from './lib/runHistory.js';
 
 function jsonResponse(body, status = 200) {
@@ -220,6 +221,67 @@ test('a live local stream still forwards meta and answer deltas', async () => {
     assert.equal(events[0].execution, 'local');
     assert.equal(events[1].kind, 'answer_delta');
     assert.equal(events[1].text, '现价');
+  } finally {
+    mock.restore();
+  }
+});
+
+test('a stalled stream times out as a recoverable network failure', { timeout: 2000 }, async () => {
+  const controller = new AbortController();
+  let release;
+  const hung = new Promise((resolve) => {
+    release = resolve;
+  });
+  const body = new ReadableStream({
+    async pull(ctrl) {
+      await hung;
+      ctrl.close();
+    },
+  });
+  const mock = withFetch(() => new Response(body, {
+    status: 200,
+    headers: { 'Content-Type': 'text/event-stream' },
+  }));
+  try {
+    await assert.rejects(
+      () => streamRun(4, 8, { signal: controller.signal, idleMs: 40, onEvent() {} }),
+      (err) => err?.recoverableNetwork === true && err.message === NETWORK_UNSTABLE,
+    );
+    assert.equal(controller.signal.aborted, false);
+  } finally {
+    release();
+    mock.restore();
+  }
+});
+
+test('sse comment pings reset the idle timeout', { timeout: 2000 }, async () => {
+  const controller = new AbortController();
+  let push;
+  const body = new ReadableStream({
+    start(ctrl) {
+      push = ctrl;
+    },
+  });
+  const mock = withFetch(() => new Response(body, {
+    status: 200,
+    headers: { 'Content-Type': 'text/event-stream' },
+  }));
+  const encoder = new TextEncoder();
+  try {
+    const pending = streamRun(4, 8, {
+      signal: controller.signal,
+      idleMs: 180,
+      onEvent() {},
+    });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    push.enqueue(encoder.encode(': ping\n\n'));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    push.enqueue(encoder.encode(
+      'event: done\ndata: {"seq":1,"kind":"done","status":"succeeded","answer":"好"}\n\n',
+    ));
+    push.close();
+    await pending;
+    assert.equal(controller.signal.aborted, false);
   } finally {
     mock.restore();
   }

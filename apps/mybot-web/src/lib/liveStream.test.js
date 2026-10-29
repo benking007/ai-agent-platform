@@ -3,22 +3,31 @@ import test from 'node:test';
 
 import { readFileSync } from 'node:fs';
 
+import { threadItems } from './thread.js';
 import {
+  NETWORK_UNSTABLE,
   STREAM_INTERRUPTED,
   THINKING_LINE_LIMIT,
   THINKING_ROTATE_MS,
   applyLiveOverlay,
   consumeSseBuffer,
   emptyLive,
+  ensureTurnFaultRow,
+  faultStillOpen,
   focusedRunView,
   historyHoldsLiveAnswer,
   isExpertHandoff,
+  isRecoverableNetworkFailure,
   keepLiveOnSend,
   isRecoverableStreamError,
   liveForFocus,
+  networkStallError,
+  presentRunsForFault,
   reduceStreamEvent,
+  shouldFailOpenTurn,
   shouldOpenRunStream,
   streamFailureMessage,
+  suppressLiveForFault,
   looksLikeJsonSnippet,
   thinkingLineAt,
   thinkingRotateSignature,
@@ -229,8 +238,13 @@ test('expert handoff keeps 正在思考 and drops a raw Load failed', () => {
   const safari = new TypeError('Load failed');
   assert.equal(streamFailureMessage(safari, { expert: true }), '');
   assert.equal(streamFailureMessage(safari, { aborted: true }), '');
+  assert.equal(streamFailureMessage(safari), NETWORK_UNSTABLE);
   assert.equal(streamFailureMessage(safari), STREAM_INTERRUPTED);
   assert.equal(streamFailureMessage(safari).includes('Load failed'), false);
+  const timedOut = networkStallError();
+  assert.equal(isRecoverableNetworkFailure(timedOut), true);
+  assert.equal(streamFailureMessage(timedOut, { aborted: true }), NETWORK_UNSTABLE);
+  assert.equal(streamFailureMessage(timedOut, { expert: true }), '');
   assert.equal(streamFailureMessage(new TypeError('Failed to fetch')), STREAM_INTERRUPTED);
   assert.equal(
     streamFailureMessage(new TypeError('NetworkError when attempting to fetch resource.')),
@@ -430,4 +444,79 @@ test('switching focus drops the other bot live and does not open its stream', ()
     done: false,
     expert: false,
   }), true);
+});
+
+test('timeout or a clean disconnect ends the turn, expert abort does not', () => {
+  assert.equal(shouldFailOpenTurn({ closed: true }), true);
+  assert.equal(shouldFailOpenTurn({ timedOut: true }), true);
+  assert.equal(shouldFailOpenTurn({ failed: true }), true);
+  assert.equal(shouldFailOpenTurn({ sawDone: true, closed: true }), false);
+  assert.equal(shouldFailOpenTurn({ aborted: true, closed: true }), false);
+  assert.equal(shouldFailOpenTurn({ expert: true, closed: true, timedOut: true }), false);
+  assert.equal(shouldFailOpenTurn({}), false);
+});
+
+test('weak net clears stacked thinking rows and unblocks send after the failure', () => {
+  const runs = [
+    { id: 1, status: 'running', user_message: '我想看看持仓', answer: '' },
+    { id: 2, status: 'running', user_message: '哪只亏的多？', answer: '' },
+  ];
+  const thinking = threadItems(runs);
+  assert.equal(thinking.filter((item) => item.role === 'status').length, 2);
+
+  const fault = {
+    botId: '4',
+    runIds: [1, 2],
+    message: NETWORK_UNSTABLE,
+    echo: null,
+  };
+  const stalled = focusedRunView({
+    focusBotId: '4',
+    sending: false,
+    historyBotId: '4',
+    runs,
+    live: emptyLive(2, '4'),
+    stalledRunIds: fault.runIds,
+  });
+  assert.equal(stalled.running, false);
+  assert.equal(stalled.liveBusy, false);
+  assert.equal(stalled.working, false);
+  assert.equal(suppressLiveForFault(stalled.live, fault, runs), null);
+
+  const shown = ensureTurnFaultRow(
+    threadItems(presentRunsForFault(runs, fault)),
+    fault,
+    runs,
+  );
+  assert.equal(shown.filter((item) => item.role === 'status').length, 0);
+  assert.equal(shown.filter((item) => item.role === 'retry').length, 1);
+  assert.equal(shown.at(-1).text, '网络不稳定，点重试');
+  assert.deepEqual(
+    shown.filter((item) => item.role === 'user').map((item) => item.text),
+    ['我想看看持仓', '哪只亏的多？'],
+  );
+
+  const settled = [
+    { id: 1, status: 'succeeded', user_message: '我想看看持仓', answer: '三只持仓' },
+    { id: 2, status: 'succeeded', user_message: '哪只亏的多？', answer: 'A 亏得多' },
+  ];
+  assert.equal(faultStillOpen(fault, settled), false);
+  assert.equal(faultStillOpen(fault, runs), true);
+  const after = ensureTurnFaultRow(threadItems(presentRunsForFault(settled, fault)), fault, settled);
+  assert.equal(after.some((item) => item.role === 'retry'), false);
+  assert.equal(after.some((item) => item.text === 'A 亏得多'), true);
+});
+
+test('a send that never returned a run still shows the user line and retry', () => {
+  const fault = {
+    botId: '4',
+    runIds: [],
+    message: NETWORK_UNSTABLE,
+    echo: { text: '我想看看持仓' },
+  };
+  assert.equal(faultStillOpen(fault, []), true);
+  const shown = ensureTurnFaultRow([{ role: 'bot', text: '你好' }], fault, []);
+  assert.equal(shown.at(-2).text, '我想看看持仓');
+  assert.equal(shown.at(-1).role, 'retry');
+  assert.equal(shown.at(-1).text, NETWORK_UNSTABLE);
 });

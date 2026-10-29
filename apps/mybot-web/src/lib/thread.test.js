@@ -85,6 +85,23 @@ test('a running turn is only the user line and 正在思考', () => {
   assert.equal(packed.includes('拉行情'), false);
 });
 
+test('a stalled turn replaces 正在思考 with a retry line', () => {
+  const items = threadItems([
+    {
+      id: 8,
+      status: 'client_stalled',
+      user_message: '我想看看持仓',
+      answer: '',
+      error: '网络不稳定，点重试',
+    },
+  ]);
+  assert.deepEqual(items, [
+    { role: 'user', text: '我想看看持仓' },
+    { role: 'retry', text: '网络不稳定，点重试' },
+  ]);
+  assert.equal(items.some((item) => item.role === 'status'), false);
+});
+
 const EXPERT_AGENT = {
   id: 1,
   kind: 'myfund_expert',

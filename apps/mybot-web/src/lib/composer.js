@@ -19,10 +19,12 @@ export function composerCanSend({
   suggestion,
   hasBot,
   sending,
+  inFlight = false,
   enabled = true,
   attachments,
 } = {}) {
-  if (!hasBot || sending) return false;
+  // 上一回合还在思考时不能再发，避免叠出第二行「正在思考」。
+  if (!hasBot || sending || inFlight) return false;
   if (String(draft || '').trim()) return true;
   if (attachmentNames(attachments).length > 0 && enabled) return true;
   if (!enabled) return false;

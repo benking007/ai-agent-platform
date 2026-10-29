@@ -1,4 +1,4 @@
-import { consumeSseBuffer, isStreamAbort } from './lib/liveStream.js';
+import { consumeSseBuffer, isStreamAbort, networkStallError } from './lib/liveStream.js';
 import { clearRunTails } from './lib/runHistory.js';
 
 const TOKEN_KEY = 'mybot_token';
@@ -24,16 +24,27 @@ export function setToken(token) {
   if (next !== previous) clearRunTails();
 }
 
-async function request(path, { method = 'GET', body } = {}) {
+function throwIfNetworkAbort(err, signal) {
+  if (signal?.reason?.recoverableNetwork) throw signal.reason;
+  throw err;
+}
+
+async function request(path, { method = 'GET', body, signal } = {}) {
   const headers = { Accept: 'application/json' };
   const token = getToken();
   if (token) headers.Authorization = `Bearer ${token}`;
   if (body !== undefined) headers['Content-Type'] = 'application/json';
-  const response = await fetch(path, {
-    method,
-    headers,
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
+  let response;
+  try {
+    response = await fetch(path, {
+      method,
+      headers,
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal,
+    });
+  } catch (err) {
+    throwIfNetworkAbort(err, signal);
+  }
   const text = await response.text();
   let data = null;
   if (text) {
@@ -76,13 +87,18 @@ async function binaryRequest(path) {
   return response.blob();
 }
 
-async function uploadRequest(path, file) {
+async function uploadRequest(path, file, { signal } = {}) {
   const headers = { Accept: 'application/json' };
   const token = getToken();
   if (token) headers.Authorization = `Bearer ${token}`;
   const form = new FormData();
   form.append('file', file, file?.name || 'file');
-  const response = await fetch(path, { method: 'POST', headers, body: form });
+  let response;
+  try {
+    response = await fetch(path, { method: 'POST', headers, body: form, signal });
+  } catch (err) {
+    throwIfNetworkAbort(err, signal);
+  }
   const text = await response.text();
   let data = null;
   if (text) {
@@ -126,12 +142,12 @@ export const mybotsApi = {
     method: 'PATCH',
     body,
   }),
-  runs: (botId, { limit, beforeId } = {}) => {
+  runs: (botId, { limit, beforeId, signal } = {}) => {
     const params = new URLSearchParams();
     if (limit != null && limit !== '') params.set('limit', String(limit));
     if (beforeId != null && beforeId !== '') params.set('before_id', String(beforeId));
     const query = params.toString();
-    return request(`/api/mybots/${encodeURIComponent(botId)}/runs${query ? `?${query}` : ''}`);
+    return request(`/api/mybots/${encodeURIComponent(botId)}/runs${query ? `?${query}` : ''}`, { signal });
   },
   peerThread: (botId, callId) => request(
     `/api/mybots/${encodeURIComponent(botId)}/deliveries/${encodeURIComponent(callId)}/thread`,
@@ -179,19 +195,21 @@ export const mybotsApi = {
   libraryFile: (botId, itemId) => binaryRequest(
     `/api/mybots/${encodeURIComponent(botId)}/library/${encodeURIComponent(itemId)}/file`,
   ),
-  upload: (botId, file) => uploadRequest(
+  upload: (botId, file, options) => uploadRequest(
     `/api/mybots/${encodeURIComponent(botId)}/upload`,
     file,
+    options,
   ),
   fileBlob: (botId, fileId) => binaryRequest(
     `/api/mybots/${encodeURIComponent(botId)}/uploads/${encodeURIComponent(fileId)}`,
   ),
-  send: (botId, text, attachments) => {
+  send: (botId, text, attachments, { signal } = {}) => {
     const body = { text: text || '' };
     if (Array.isArray(attachments) && attachments.length) body.attachments = attachments;
     return request(`/api/mybots/${encodeURIComponent(botId)}/messages`, {
       method: 'POST',
       body,
+      signal,
     });
   },
   stream: (botId, runId, options) => streamRun(botId, runId, options),
@@ -208,7 +226,40 @@ export const mybotsApi = {
   setPushPref: (body) => request('/api/mybots/push', { method: 'PATCH', body }),
 };
 
-async function readSseResponse(response, onEvent) {
+function abortedReadError(signal) {
+  if (signal?.reason?.recoverableNetwork) return signal.reason;
+  if (signal?.reason) return signal.reason;
+  return Object.assign(new Error('The operation was aborted.'), { name: 'AbortError' });
+}
+
+function readChunk(reader, signal) {
+  if (!signal) return reader.read();
+  if (signal.aborted) return Promise.reject(abortedReadError(signal));
+  return new Promise((resolve, reject) => {
+    const fail = () => {
+      reader.cancel().catch(() => {});
+      reject(abortedReadError(signal));
+    };
+    if (signal.aborted) {
+      fail();
+      return;
+    }
+    const onAbort = () => fail();
+    signal.addEventListener('abort', onAbort, { once: true });
+    reader.read().then(
+      (chunk) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(chunk);
+      },
+      (err) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(err);
+      },
+    );
+  });
+}
+
+async function readSseResponse(response, onEvent, onChunk, signal) {
   if (!response.body || typeof response.body.getReader !== 'function') {
     throw new Error('浏览器不支持流式读取');
   }
@@ -216,8 +267,9 @@ async function readSseResponse(response, onEvent) {
   const decoder = new TextDecoder();
   let buffer = '';
   while (true) {
-    const { value, done } = await reader.read();
+    const { value, done } = await readChunk(reader, signal);
     if (done) break;
+    onChunk?.();
     buffer += decoder.decode(value, { stream: true });
     const consumed = consumeSseBuffer(buffer);
     buffer = consumed.rest;
@@ -241,22 +293,48 @@ function sseError(response, text) {
   return error;
 }
 
-export async function streamRun(botId, runId, { signal, onEvent, after = 0 } = {}) {
+export async function streamRun(botId, runId, { signal, onEvent, onActivity, idleMs = 0, after = 0 } = {}) {
+  // 空闲计时只能 abort 自己的控制器。调用方的 signal 没有 abort 方法。
+  const local = new AbortController();
+  const followParent = () => {
+    if (!local.signal.aborted) local.abort(signal?.reason);
+  };
+  if (signal?.aborted) followParent();
+  else signal?.addEventListener('abort', followParent, { once: true });
+  let timer = null;
+  const bump = () => {
+    onActivity?.();
+    if (!idleMs || local.signal.aborted) return;
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => {
+      if (!local.signal.aborted) local.abort(networkStallError());
+    }, idleMs);
+  };
   try {
+    bump();
     const headers = { Accept: 'text/event-stream' };
     const token = getToken();
     if (token) headers.Authorization = `Bearer ${token}`;
     if (after) headers['Last-Event-ID'] = String(after);
     const response = await fetch(
       `/api/mybots/${encodeURIComponent(botId)}/runs/${encodeURIComponent(runId)}/stream?after=${encodeURIComponent(after || 0)}`,
-      { headers, signal },
+      { headers, signal: local.signal },
     );
-    if (signal?.aborted) return;
+    if (local.signal.aborted) {
+      if (local.signal.reason?.recoverableNetwork) throw local.signal.reason;
+      return;
+    }
     if (!response.ok) throw sseError(response, await response.text());
-    await readSseResponse(response, onEvent);
+    bump();
+    await readSseResponse(response, onEvent, bump, local.signal);
   } catch (err) {
-    if (isStreamAbort(err, signal)) return;
+    if (local.signal.reason?.recoverableNetwork) throw local.signal.reason;
+    if (signal?.reason?.recoverableNetwork) throw signal.reason;
+    if (isStreamAbort(err, local.signal) || isStreamAbort(err, signal)) return;
     throw err;
+  } finally {
+    if (timer) clearTimeout(timer);
+    signal?.removeEventListener('abort', followParent);
   }
 }
 

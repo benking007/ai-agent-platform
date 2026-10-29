@@ -104,7 +104,7 @@ test('first message in an empty chat stays in the hero slot', () => {
   const sendAt = chat.indexOf('async function sendText');
   const sendFn = chat.slice(sendAt, chat.indexOf('function send(', sendAt));
   const liveAt = sendFn.indexOf('keepLiveOnSend');
-  const loadAt = sendFn.indexOf('await loadRuns(id)');
+  const loadAt = sendFn.indexOf('await loadRuns(id');
   const clearAt = sendFn.lastIndexOf("setPendingText('')");
   assert.ok(liveAt >= 0 && loadAt > liveAt && clearAt > loadAt);
   assert.equal(sendFn.slice(liveAt, loadAt).includes("setPendingText('')"), false);
@@ -119,6 +119,21 @@ test('stream completion keeps the reply until history holds that answer', () => 
   const doneFn = chat.slice(doneAt, doneAt + 280);
   assert.equal(doneFn.includes('setLive'), false);
   assert.match(chat, /if \(!historyHoldsLiveAnswer\(run\)\) return/);
+});
+
+test('weak network ends thinking with a retry and blocks another send', () => {
+  const live = readFileSync(new URL('./liveStream.js', import.meta.url), 'utf8');
+  assert.match(chat, /turnInFlight/);
+  assert.match(chat, /inFlight: turnInFlight/);
+  assert.match(chat, /idleMs: STREAM_IDLE_MS/);
+  assert.match(chat, /shouldFailOpenTurn/);
+  assert.match(chat, /failTurnRef\.current/);
+  assert.match(chat, /item\.role === 'retry'/);
+  assert.match(chat, /status-retry/);
+  assert.match(chat, /function retryTurn/);
+  assert.match(chat, /SEND_TIMEOUT_MS/);
+  assert.match(live, /网络不稳定，点重试/);
+  assert.match(css, /\.status-retry\s*\{/);
 });
 
 test('expert handoff does not paint a raw stream failure under the thinking line', () => {

@@ -1735,6 +1735,22 @@ button { -webkit-tap-highlight-color: transparent; }
   text-overflow: ellipsis;
 }
 
+.status-retry {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--danger);
+  font: inherit;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+}
+
+.status-retry:hover {
+  text-decoration: underline;
+}
+
 .status-line-enter {
   animation: status-line-in 120ms ease;
 }
