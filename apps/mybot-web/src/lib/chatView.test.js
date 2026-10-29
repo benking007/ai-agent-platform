@@ -497,8 +497,8 @@ test('chat uses an icon rail, floating glass chip/composer and enter-to-send', (
   assert.doesNotMatch(css, /\.chat-main\s*\{[^}]*--user-ink:/s);
   assert.match(css, /--rail-w:\s*88px/);
   assert.match(css, /\.bot-rail\s*\{[^}]*min-width:\s*var\(--rail-w\)/s);
-  assert.match(css, /\.bot-rail\s*\{[^}]*background:\s*#f5f5f5/s);
-  assert.match(css, /\.rail-btn\.on,\s*\.rail-btn\.add\.on\s*\{[^}]*background:\s*#eceef2/s);
+  assert.match(css, /\.bot-rail\s*\{[^}]*background:\s*var\(--rail-bg\)/s);
+  assert.match(css, /\.rail-btn\.on,\s*\.rail-btn\.add\.on\s*\{[^}]*background:\s*var\(--rail-hover\)/s);
   assert.match(css, /\.rail-icon\.on\s*\{[^}]*background-color:\s*var\(--rail-plate-bg\)/s);
   assert.doesNotMatch(css, /\.rail-icon:hover\s*\{[^}]*background/);
   assert.doesNotMatch(
@@ -563,8 +563,8 @@ test('chat uses an icon rail, floating glass chip/composer and enter-to-send', (
   assert.match(css, /\.ask-kicker\s*\{[^}]*font-size:\s*13px/s);
   assert.match(css, /\.page-card\s*\{[^}]*background:\s*var\(--thread-card\)/s);
   assert.match(css, /\.ask-card\s*\{[^}]*background:\s*var\(--thread-card\)/s);
-  assert.match(css, /\.page-card-toc\s*\{[^}]*background:\s*#fff/s);
-  assert.match(css, /\.page-card-foot\s*\{[^}]*background:\s*#fff/s);
+  assert.match(css, /\.page-card-toc\s*\{[^}]*background:\s*var\(--raised\)/s);
+  assert.match(css, /\.page-card-foot\s*\{[^}]*background:\s*var\(--raised\)/s);
   assert.match(chat, /inkOnColor\(faceColor\)/);
   assert.match(chat, /'--user': faceColor/);
   assert.match(chat, /'--user-ink': inkOnColor\(faceColor\)/);
@@ -665,7 +665,8 @@ test('empty composer can send a follow-up placeholder without committing it', ()
 test('mention picker stays readable and dismisses outside the panel', () => {
   const picker = readFileSync(new URL('../components/MentionPicker.jsx', import.meta.url), 'utf8');
   const panel = css.slice(css.indexOf('.mention-picker {'), css.indexOf('.mention-option {'));
-  assert.match(panel, /background:\s*rgba\(255,\s*255,\s*255,\s*0\.88\)/);
+  assert.match(panel, /background:\s*var\(--mention-bg\)/);
+  assert.match(css, /--mention-bg:\s*rgba\(255,\s*255,\s*255,\s*0\.88\)/);
   assert.match(panel, /backdrop-filter:\s*blur\(22px\) saturate\(1\.35\)/);
   assert.doesNotMatch(panel, /0\.42/);
   assert.match(css, /@media \(max-width: 720px\) \{\s*\.mention-picker \{\s*max-height:\s*min\(46vh, 320px\);\s*\}/);
@@ -693,7 +694,7 @@ test('send has an accessible label and ask stays visible after it is answered', 
   assert.match(chat, /answered=\{Boolean\(item\.askAnswered\)\}/);
   assert.match(chat, /ask-choice\$\{picked/);
   assert.match(css, /\.ask-choice\s*\{[^}]*min-height:\s*44px/s);
-  assert.match(css, /\.ask-choice\s*\{[^}]*background:\s*#fff/s);
+  assert.match(css, /\.ask-choice\s*\{[^}]*background:\s*var\(--raised\)/s);
   assert.match(css, /\.ask-letter\s*\{[^}]*background:\s*var\(--accent\)/s);
   assert.match(css, /\.primary\s*\{[^}]*background:\s*var\(--accent\)/s);
   assert.match(css, /\.send\.on\s*\{[^}]*background:\s*var\(--accent\)/s);
@@ -726,7 +727,7 @@ test('scrolled-up chat shows a centered jump-to-bottom button above the composer
   assert.match(button, /transform:\s*translateX\(-50%\)/);
   assert.match(button, /bottom:\s*calc\(100% \+ 10px\)/);
   assert.match(button, /border-radius:\s*50%/);
-  assert.match(button, /background:\s*#fff/);
+  assert.match(button, /background:\s*var\(--raised\)/);
   assert.match(button, /box-shadow:/);
   assert.match(css, /\.scroll-to-bottom:focus-visible/);
   assert.match(css, /@media \(prefers-reduced-motion: reduce\) \{\s*\.scroll-to-bottom:active \{\s*transform:\s*translateX\(-50%\);\s*\}/);

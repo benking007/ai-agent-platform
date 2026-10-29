@@ -55,7 +55,7 @@ test('reader body constrains horizontal overflow while pre blocks scroll locally
   assert.match(css, /\.reader-body \.markdown-body pre code[\s\S]*white-space:\s*pre/);
 });
 
-test('chat bubbles render markdown tables two steps smaller on a white ground', () => {
+test('chat bubbles render markdown tables two steps smaller on a theme ground', () => {
   const css = readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
   assert.match(
     css,
@@ -63,15 +63,17 @@ test('chat bubbles render markdown tables two steps smaller on a white ground', 
   );
   assert.match(
     css,
-    /\.bubble\.bot \.markdown-body \.md-table-wrap,\s*\.bubble\.bot \.markdown-body table,\s*\.bubble\.bot \.markdown-body thead,\s*\.bubble\.bot \.markdown-body tbody,\s*\.bubble\.bot \.markdown-body tr,\s*\.bubble\.bot \.markdown-body th,\s*\.bubble\.bot \.markdown-body td\s*\{[^}]*background:\s*#fff/s,
+    /\.bubble\.bot \.markdown-body \.md-table-wrap,\s*\.bubble\.bot \.markdown-body table,\s*\.bubble\.bot \.markdown-body thead,\s*\.bubble\.bot \.markdown-body tbody,\s*\.bubble\.bot \.markdown-body tr,\s*\.bubble\.bot \.markdown-body th,\s*\.bubble\.bot \.markdown-body td\s*\{[^}]*background:\s*var\(--table-bg\)/s,
   );
   assert.match(
     css,
-    /\.bubble\.bot \.markdown-body th,\s*\.bubble\.bot \.markdown-body td\s*\{[^}]*background:\s*#fff/s,
+    /\.bubble\.bot \.markdown-body th,\s*\.bubble\.bot \.markdown-body td\s*\{[^}]*background:\s*var\(--table-bg\)/s,
   );
   assert.doesNotMatch(css, /\.bubble\.bot \.markdown-body table\s*\{[^}]*font-size:\s*var\(--thread-body\)/s);
   assert.match(css, /\.reader-body \.markdown-body table\s*\{[^}]*font-size:\s*14px/s);
-  assert.match(css, /\.reader-body \.markdown-body th\s*\{[^}]*background:\s*#f8f9fb/s);
+  assert.match(css, /\.reader-body \.markdown-body th\s*\{[^}]*background:\s*var\(--table-head\)/s);
+  assert.match(css, /--table-bg:\s*#ffffff/);
+  assert.match(css, /html\[data-theme="dark"\]\s*\{[^}]*--table-bg:\s*#1c1f26/s);
 });
 
 test('mailto labels keep the address and a custom label', () => {
