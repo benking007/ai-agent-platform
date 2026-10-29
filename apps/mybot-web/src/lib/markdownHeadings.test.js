@@ -31,6 +31,13 @@ test('stripInBodyTocSection removes the markdown 目录 bullet block only', () =
   assert.match(stripped, /## 模块 A：数据基准/);
 });
 
+test('stripInBodyTocSection also removes an English Contents block', () => {
+  const stripped = stripInBodyTocSection(SAMPLE.replace('## 目录', '## Contents'));
+  assert.equal(stripped.includes('## Contents'), false);
+  assert.equal(stripped.includes('- 模块 A'), false);
+  assert.match(stripped, /## 模块 A：数据基准/);
+});
+
 test('heading ids are stable and map toc labels to anchor targets', () => {
   const body = stripInBodyTocSection(SAMPLE);
   const ids = headingIdsInOrder(body);

@@ -37,8 +37,8 @@ function badge(item) {
 function secretLabel(item) {
   if (item?.credential_form === 'email_authcode') return translate('connectors.authCode');
   if (item?.slug === 'github') return translate('connectors.pat');
-  if (item?.auth === 'api_key') return 'API key';
-  return 'MCP key';
+  if (item?.auth === 'api_key') return translate('connectors.apiKey');
+  return translate('connectors.mcpKey');
 }
 
 function httpsLink(url) {
@@ -692,7 +692,7 @@ export default function ConnectorMarket({ open, onClose }) {
         ? t('connectors.authCode')
         : (detail.paste_url
           ? t('connectors.mcpUrl')
-          : (detail.auth === 'api_key' ? 'API key' : 'MCP key'));
+          : (detail.auth === 'api_key' ? t('connectors.apiKey') : t('connectors.mcpKey')));
       setDetailError(mailbox ? t('connectors.needAuthCode') : t('connectors.needSecret', { label }));
       return;
     }

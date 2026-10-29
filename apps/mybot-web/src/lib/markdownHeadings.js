@@ -1,3 +1,5 @@
+import { translate } from './i18n.js';
+
 /** Stable in-document heading ids for Reader anchor navigation. */
 
 function plainHeadingTitle(raw) {
@@ -54,14 +56,22 @@ export function headingIdByTitle(markdown, title) {
   return null;
 }
 
-/** Remove the in-body `## 目录` bullet block; Reader uses the On-this-page UI instead. */
+function isInBodyTocHeading(line) {
+  const match = /^##\s+(.+?)\s*$/i.exec(String(line || '').trim());
+  if (!match) return false;
+  const title = match[1].trim();
+  if (title === '目录' || /^contents$/i.test(title)) return true;
+  return title.toLowerCase() === translate('chat.tocHeading').trim().toLowerCase();
+}
+
+/** Remove the in-body TOC bullet block; Reader uses the On-this-page UI instead. */
 export function stripInBodyTocSection(markdown) {
   const lines = String(markdown || '').split('\n');
   const out = [];
   let i = 0;
   while (i < lines.length) {
     const trimmed = lines[i].trim();
-    if (/^##\s+目录\s*$/i.test(trimmed)) {
+    if (isInBodyTocHeading(trimmed)) {
       i += 1;
       while (i < lines.length) {
         const line = lines[i].trim();

@@ -92,7 +92,7 @@ export function normalizePeerThread(raw) {
     agent: {
       id: agent.id ?? null,
       kind: clip(agent.kind),
-      name: name || '助手',
+      name,
       icon: resolveAgentIcon(agent),
       open_url: clip(agent.open_url),
     },

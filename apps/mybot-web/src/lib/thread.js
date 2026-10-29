@@ -203,8 +203,39 @@ function hasResearchH1(body) {
   return Boolean(parsed && parsed.level === 1 && parsed.title && !isModuleHeading(parsed.title));
 }
 
+function reportTitleFallback() {
+  return translate('chat.report');
+}
+
+function libraryTitleFallback() {
+  return translate('chat.libraryPage');
+}
+
+function tocHeadingText() {
+  return translate('chat.tocHeading');
+}
+
+function isTocHeadingTitle(title) {
+  const value = plain(title);
+  if (!value) return false;
+  if (/^(?:目录|contents)$/i.test(value)) return true;
+  return value.toLowerCase() === tocHeadingText().toLowerCase();
+}
+
 function bodyHasTocSection(body) {
-  return /^##\s+目录\s*$/m.test(String(body || ''));
+  return String(body || '').split('\n').some((line) => {
+    const match = /^##\s+(.+?)\s*$/.exec(line.trim());
+    return Boolean(match && isTocHeadingTitle(match[1]));
+  });
+}
+
+function localizeTocHeading(body) {
+  const heading = tocHeadingText();
+  return String(body || '').split('\n').map((line) => {
+    const match = /^##\s+(.+?)\s*$/.exec(line.trim());
+    if (!match || !isTocHeadingTitle(match[1]) || match[1].trim() === heading) return line;
+    return `## ${heading}`;
+  }).join('\n');
 }
 
 function tocBodyEntries(body) {
@@ -214,26 +245,27 @@ function tocBodyEntries(body) {
   while (match) {
     const level = match[1].length;
     const title = plain(match[2]);
-    if (level >= 2 && title && !/^目录\s*$/i.test(title)) entries.push(title);
+    if (level >= 2 && title && !isTocHeadingTitle(title)) entries.push(title);
     match = matcher.exec(body);
   }
   return entries;
 }
 
 function resolveReportTitle(body, reportTitle) {
+  const fallback = reportTitleFallback();
   const explicit = clip(plain(reportTitle || ''), TITLE_LIMIT);
-  if (explicit) return explicit || '分析报告';
+  if (explicit) return explicit || fallback;
   const parsed = firstHeadingLevel(body);
   if (parsed && parsed.level === 1 && parsed.title && !isModuleHeading(parsed.title)) {
-    return clip(parsed.title, TITLE_LIMIT) || '分析报告';
+    return clip(parsed.title, TITLE_LIMIT) || fallback;
   }
-  return '分析报告';
+  return fallback;
 }
 
 function navigationToc(headings, title) {
   const items = [];
   for (const item of headings) {
-    if (item === title || /^目录\s*$/i.test(item)) continue;
+    if (item === title || isTocHeadingTitle(item)) continue;
     items.push(item);
     if (items.length >= TOC_BODY_LIMIT) break;
   }
@@ -254,7 +286,8 @@ export function ensureReaderReportBody(markdown, reportTitle = '') {
   const raw = String(markdown || '').trim();
   if (!raw || !isLongForm(raw)) return raw;
   const explicitTitle = clip(plain(reportTitle || ''), TITLE_LIMIT);
-  let body = raw;
+  const heading = tocHeadingText();
+  let body = localizeTocHeading(raw);
   let title = explicitTitle || resolveReportTitle(body, '');
   let hasH1 = hasResearchH1(body);
   if (explicitTitle && hasH1) {
@@ -271,13 +304,13 @@ export function ensureReaderReportBody(markdown, reportTitle = '') {
     const lines = body.split('\n');
     let insertAt = 1;
     while (insertAt < lines.length && !lines[insertAt].trim()) insertAt += 1;
-    const block = ['## 目录', '', ...tocEntries.slice(0, TOC_BODY_LIMIT).map((item) => `- ${item}`), ''];
+    const block = [`## ${heading}`, '', ...tocEntries.slice(0, TOC_BODY_LIMIT).map((item) => `- ${item}`), ''];
     return [...lines.slice(0, insertAt), ...block, ...lines.slice(insertAt)].join('\n').trim();
   }
   if (!hasH1) {
     const parts = [`# ${title}`, ''];
     if (!hasToc && tocEntries.length) {
-      parts.push('## 目录', '', ...tocEntries.slice(0, TOC_BODY_LIMIT).map((item) => `- ${item}`), '');
+      parts.push(`## ${heading}`, '', ...tocEntries.slice(0, TOC_BODY_LIMIT).map((item) => `- ${item}`), '');
     }
     parts.push(body);
     return parts.join('\n').trim();
@@ -299,7 +332,7 @@ export function readerFromMarkdown(markdown, reportTitle = '') {
   return {
     type: 'reader',
     kind: 'report',
-    title: clip(title, TITLE_LIMIT) || '分析报告',
+    title: clip(title, TITLE_LIMIT) || reportTitleFallback(),
     excerpt,
     toc,
     markdown: body,
@@ -339,7 +372,7 @@ export function libraryReaderFromPage(page) {
   return {
     type: 'reader',
     kind: 'library',
-    title: clip(page.title || '资料页', TITLE_LIMIT) || '资料页',
+    title: clip(page.title || libraryTitleFallback(), TITLE_LIMIT) || libraryTitleFallback(),
     excerpt: clip(page.summary || page.excerpt || '', LIBRARY_EXCERPT_LIMIT),
     toc,
     markdown: '',
@@ -364,7 +397,8 @@ export function normalizeReader(card) {
   return {
     type: 'reader',
     kind: String(card.kind || (library ? 'library' : 'report')),
-    title: clip(card.title || (library ? '资料页' : '分析报告'), TITLE_LIMIT) || (library ? '资料页' : '分析报告'),
+    title: clip(card.title || (library ? libraryTitleFallback() : reportTitleFallback()), TITLE_LIMIT)
+      || (library ? libraryTitleFallback() : reportTitleFallback()),
     excerpt: clip(card.excerpt || '', library ? LIBRARY_EXCERPT_LIMIT : EXCERPT_LIMIT),
     toc,
     markdown,

@@ -111,6 +111,10 @@ test('market, manage pages, tools, and delivery labels follow the language', () 
     assert.match(source, /useTranslation/);
   }
   assert.match(market, /connectors\.title/);
+  assert.match(market, /connectors\.apiKey/);
+  assert.match(market, /connectors\.mcpKey/);
+  assert.equal(market.includes("return 'API key'"), false);
+  assert.equal(market.includes("'MCP key'"), false);
   assert.match(memos, /memo\.emptyTitle/);
   assert.match(schedules, /schedule\.channels/);
   assert.match(library, /library\.emptyHint/);
@@ -119,6 +123,9 @@ test('market, manage pages, tools, and delivery labels follow the language', () 
   const now = new Date('2026-10-27T08:00:00Z');
   setActiveLanguage(null);
   try {
+    assert.equal(translate('chat.tocHeading'), '目录');
+    assert.equal(translate('chat.onThisPage'), '本页目录');
+    assert.equal(translate('connectors.apiKey'), 'API key');
     assert.equal(connectorActionLabel({ auth: 'token', availability: 'stub' }), '即将推出');
     assert.equal(libraryTypeLabel('link'), '页面');
     assert.equal(peerThreadLabel({ kind: 'brief' }), '派发简报');
@@ -139,6 +146,10 @@ test('market, manage pages, tools, and delivery labels follow the language', () 
       'Every 15m · Asia/Shanghai',
     );
     assert.match(proposalStatusHint({ status: 'failed', rejectedReason: 'quota' }), /quota/);
+    assert.equal(translate('chat.tocHeading'), 'Contents');
+    assert.equal(translate('chat.onThisPage'), 'On this page');
+    assert.equal(translate('connectors.apiKey'), 'API key');
+    assert.equal(translate('connectors.mcpKey'), 'MCP key');
     assert.equal(translate('memo.emptyTitle'), 'No notes yet');
     assert.equal(translate('expert.empty'), 'No expert analyses yet');
     assert.equal(localizeChrome('正在查询数据'), 'Looking up data');
