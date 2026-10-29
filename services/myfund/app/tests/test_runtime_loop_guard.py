@@ -99,6 +99,7 @@ class TestDedupToolConstants(unittest.TestCase):
             "quote_hk_realtime",
             "quote_us_realtime",
             "quote_index_realtime",
+            "quote_precious_metals",
             "kline_a_daily",
             "kline_hk_daily",
             "web_search",

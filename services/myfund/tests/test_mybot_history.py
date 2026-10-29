@@ -1433,9 +1433,12 @@ class FactualHistoryInjectionTests(unittest.IsolatedAsyncioTestCase):
                 text="多少价格买合适",
             )
         extra = light.await_args.kwargs["system_extra"]
-        self.assertIn("09880", extra)
-        self.assertNotIn("600519", extra)
-        self.assertNotIn("544975", extra)
+        marker = "更早轮次只供指代"
+        self.assertIn(marker, extra)
+        history = extra.split(marker, 1)[1]
+        self.assertIn("09880", history)
+        self.assertNotIn("600519", history)
+        self.assertNotIn("544975", history)
         self.assertNotIn("当前会话焦点", extra)
         self.assertNotIn("焦点：", extra)
         self.assertIsNone(light.await_args.kwargs["symbols"])

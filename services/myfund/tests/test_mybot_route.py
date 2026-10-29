@@ -6,7 +6,11 @@ import unittest
 from unittest.mock import AsyncMock, patch
 
 from app.agent_types import AgentResult
-from app.mybot_local import execute_local_turn, resolve_named_symbols
+from app.mybot_local import (
+    bot_chat_tool_allowlist,
+    execute_local_turn,
+    resolve_named_symbols,
+)
 from app.db import init_db
 from app.mybot_route import (
     classify_mybot_intent,
@@ -146,24 +150,7 @@ class ExecuteLocalTurnTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(kwargs["context"]["user_id"], user_id)
         self.assertEqual(
             kwargs["tools_allowlist"],
-            [
-                "quote_a_realtime",
-                "quote_hk_realtime",
-                "quote_us_realtime",
-                "quote_index_realtime",
-                "kline_a_daily",
-                "kline_hk_daily",
-                "stock_daily_basic",
-                "myfunds_quotes",
-                "watchlist_list",
-                "agim_now",
-                "create_bot_schedule",
-                "create_bot_price_alert",
-                "suggest_price_alert_migration",
-                "migrate_prompt_price_watch",
-                "dispatch_to_expert",
-                "send_to_bot",
-            ],
+            bot_chat_tool_allowlist(allow_task_writes=True),
         )
         if symbols is not None:
             self.assertEqual(kwargs["symbols"], symbols)
