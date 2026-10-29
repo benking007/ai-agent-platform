@@ -158,7 +158,7 @@ test('chat bubbles open the line rhythm and soften markers, chips, and links', (
     css,
     /\.bubble \.markdown-body a\.md-link-mail,\s*\.bubble\.user a\.md-link-mail\s*\{[^}]*color:\s*var\(--accent\)/s,
   );
-  assert.match(css, /\.bubble\.user a\.md-link-mail\s*\{[^}]*color:\s*var\(--accent-soft\)/s);
+  assert.match(css, /\.bubble\.user a\.md-link-mail\s*\{[^}]*color:\s*currentColor/s);
 });
 
 test('chat and peer thread share the markdown renderer module', () => {

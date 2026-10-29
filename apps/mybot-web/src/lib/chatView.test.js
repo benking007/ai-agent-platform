@@ -413,7 +413,7 @@ test('chat uses an icon rail, floating glass chip/composer and enter-to-send', (
   assert.match(mobile, /\.chat-body:has\(\.bot-rail\.open\)\s+\.identity-chip\s*\{[^}]*backdrop-filter:\s*none/);
   assert.match(css, /--thread-floor:\s*#fcfcfc/);
   assert.match(css, /--thread-assistant:\s*#f1f1f1/);
-  assert.match(css, /--thread-user:\s*#b23034/);
+  assert.doesNotMatch(css, /--thread-user:/);
   assert.match(css, /--thread-card:\s*#ffffff/);
   assert.match(css, /--thread-ink:\s*#1c1c1e/);
   assert.match(css, /--thread-secondary:\s*#8e8e93/);
@@ -427,7 +427,8 @@ test('chat uses an icon rail, floating glass chip/composer and enter-to-send', (
     /\.bubble\.bot \.markdown-body\s*\{[^}]*line-height:\s*var\(--thread-chat-leading\)/s,
   );
   assert.match(css, /\.chat-main\s*\{[^}]*background:\s*var\(--thread-floor\)/s);
-  assert.match(css, /\.chat-main\s*\{[^}]*--user:\s*var\(--thread-user\)/s);
+  assert.doesNotMatch(css, /\.chat-main\s*\{[^}]*--user:/s);
+  assert.doesNotMatch(css, /\.chat-main\s*\{[^}]*--user-ink:/s);
   assert.match(css, /--rail-w:\s*88px/);
   assert.match(css, /\.bot-rail\s*\{[^}]*min-width:\s*var\(--rail-w\)/s);
   assert.match(css, /\.bot-rail\s*\{[^}]*background:\s*#f5f5f5/s);
@@ -500,6 +501,7 @@ test('chat uses an icon rail, floating glass chip/composer and enter-to-send', (
   assert.match(css, /\.page-card-foot\s*\{[^}]*background:\s*#fff/s);
   assert.match(chat, /inkOnColor\(faceColor\)/);
   assert.match(chat, /'--user': faceColor/);
+  assert.match(chat, /'--user-ink': inkOnColor\(faceColor\)/);
   assert.match(chat, /resolveIcon\(bot\)\.color/);
 });
 

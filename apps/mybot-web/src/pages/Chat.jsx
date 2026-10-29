@@ -709,6 +709,7 @@ export default function Chat() {
   }, [id, loadRuns]);
 
   const bot = bots.find((item) => String(item.id) === String(id));
+  // Same hex as BotFace `--face`. inkOnColor keeps the bubble text readable.
   const faceColor = bot ? resolveIcon(bot).color : '';
   const shellStyle = faceColor
     ? { '--user': faceColor, '--user-ink': inkOnColor(faceColor) }
