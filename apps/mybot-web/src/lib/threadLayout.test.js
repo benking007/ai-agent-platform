@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { shouldPinThreadEnd } from './threadLayout.js';
+import {
+  STREAM_STICK_PX,
+  isStreamNearBottom,
+  shouldPinThreadEnd,
+  shouldShowScrollToBottom,
+} from './threadLayout.js';
 
 test('empty hero stays centered', () => {
   assert.equal(shouldPinThreadEnd({ itemCount: 0 }), false);
@@ -40,4 +45,24 @@ test('a thread that already has history stays bottom-aligned', () => {
 
 test('messages that did not start from the empty hero pin to the end', () => {
   assert.equal(shouldPinThreadEnd({ itemCount: 2 }), true);
+});
+
+test('scroll-to-bottom shows only when the thread overflows and leaves the stick zone', () => {
+  assert.equal(STREAM_STICK_PX, 96);
+  const metrics = (scrollTop, clientHeight, scrollHeight) => ({
+    scrollTop,
+    clientHeight,
+    scrollHeight,
+  });
+  // 距离正好 96 不算贴底（和原来的 `< 96` 一致）；95 以内继续贴底。
+  assert.equal(isStreamNearBottom(metrics(704, 200, 1000)), false);
+  assert.equal(isStreamNearBottom(metrics(705, 200, 1000)), true);
+  assert.equal(isStreamNearBottom(metrics(0, 600, 500)), true);
+  assert.equal(isStreamNearBottom(metrics('bad', 200, 1000)), false);
+  assert.equal(shouldShowScrollToBottom(metrics(0, 600, 500)), false);
+  assert.equal(shouldShowScrollToBottom(metrics(0, 400, 1000)), true);
+  assert.equal(shouldShowScrollToBottom(metrics(900, 100, 1000)), false);
+  assert.equal(shouldShowScrollToBottom(metrics(704, 200, 1000)), true);
+  assert.equal(shouldShowScrollToBottom(metrics(705, 200, 1000)), false);
+  assert.equal(shouldShowScrollToBottom(metrics('bad', 100, 1000)), false);
 });

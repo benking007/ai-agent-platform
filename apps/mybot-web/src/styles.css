@@ -1803,6 +1803,44 @@ button { -webkit-tap-highlight-color: transparent; }
   width: min(var(--chat-column-max), calc(100% - 28px));
 }
 
+.scroll-to-bottom {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 10px);
+  transform: translateX(-50%);
+  z-index: 2;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: #fff;
+  color: #111418;
+  box-shadow: 0 1px 2px rgba(17, 20, 24, 0.06), 0 6px 16px rgba(17, 20, 24, 0.12);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+
+.scroll-to-bottom:hover {
+  box-shadow: 0 2px 4px rgba(17, 20, 24, 0.08), 0 8px 18px rgba(17, 20, 24, 0.16);
+}
+
+.scroll-to-bottom:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+
+.scroll-to-bottom:active {
+  transform: translateX(-50%) scale(0.96);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .scroll-to-bottom:active {
+    transform: translateX(-50%);
+  }
+}
+
 .composer-hint {
   margin: 0 4px 8px;
   color: var(--muted);
