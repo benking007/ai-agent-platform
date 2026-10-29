@@ -271,7 +271,13 @@ test('chat uses an icon rail, floating glass chip/composer and enter-to-send', (
   assert.equal(chat.includes('composer-dock'), false);
   assert.match(chat, /<textarea/);
   assert.match(chat, /onComposerKeyDown/);
-  assert.match(chat, /event\.key === 'Enter' && !event\.shiftKey/);
+  assert.match(chat, /applyComposerEnter\(event, submitComposer\)/);
+  const composer = readFileSync(new URL('./composer.js', import.meta.url), 'utf8');
+  assert.match(composer, /event\.key !== 'Enter' \|\| event\.shiftKey/);
+  assert.match(composer, /isComposerImeComposing\(event\)/);
+  assert.match(composer, /keyCode === 229/);
+  assert.doesNotMatch(composer, /ctrlKey/);
+  assert.doesNotMatch(composer, /metaKey/);
   assert.match(chat, /scrollIntoView/);
   assert.match(chat, /stream-spacer/);
   assert.match(css, /100dvh/);
