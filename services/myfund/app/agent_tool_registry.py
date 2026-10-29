@@ -261,7 +261,17 @@ def bind_tool_context_args(
     # Policy-bearing keys are trusted-context-only.  Other legacy private keys
     # remain available to context-free internal callers, but a real runtime
     # context still replaces the entire private namespace.
-    policy_private = {"_agent_role", "_automation_tool_groups", "_automation_config"}
+    policy_private = {
+        "_agent_role",
+        "_automation_tool_groups",
+        "_automation_config",
+        "_turn_trusted",
+        "_user_turn",
+        "_turn_origin",
+        "_schedule_wake",
+        "_peer_message",
+        "_schedule_requeue",
+    }
     args = {
         str(key): value
         for key, value in source.items()
@@ -293,6 +303,33 @@ def bind_tool_context_args(
         args["_run_workspace"] = ctx["_run_workspace"]
     if ctx.get("_orchestration_context"):
         args["_orchestration_context"] = True
+    if any(
+        key in ctx
+        for key in (
+            "user_turn",
+            "turn_origin",
+            "schedule_wake",
+            "peer_message",
+            "schedule_requeue",
+        )
+    ):
+        from .mybot_task_gate import describe_turn
+
+        origin = ctx.get("turn_origin")
+        if origin is None:
+            origin = "message"
+        view = describe_turn(
+            origin=str(origin),
+            schedule_wake=bool(ctx.get("schedule_wake")),
+            peer_message=bool(ctx.get("peer_message")),
+            schedule_requeue=bool(ctx.get("schedule_requeue")),
+        )
+        args["_turn_trusted"] = True
+        args["_user_turn"] = view.user_message
+        args["_turn_origin"] = view.origin
+        args["_schedule_wake"] = view.schedule_wake
+        args["_peer_message"] = view.peer_message
+        args["_schedule_requeue"] = view.schedule_requeue
     role = str(ctx.get("_agent_role") or "").strip().lower()
     if role:
         args["_agent_role"] = role

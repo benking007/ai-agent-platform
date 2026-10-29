@@ -1056,6 +1056,27 @@ CREATE INDEX IF NOT EXISTS idx_mybot_run_user ON mybot_run(user_id, id);
 CREATE INDEX IF NOT EXISTS idx_mybot_run_schedule ON mybot_run(schedule_task_id, id);
 CREATE INDEX IF NOT EXISTS idx_mybot_run_peer ON mybot_run(peer_call_id);
 
+-- 用户确认后才允许写入 bot 的定时 / 到价任务。不是 automation_task 本身。
+CREATE TABLE IF NOT EXISTS mybot_task_approval (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id       INTEGER NOT NULL,
+    bot_id        INTEGER NOT NULL,
+    kind          TEXT NOT NULL,
+    fingerprint   TEXT NOT NULL,
+    payload_json  TEXT NOT NULL,
+    card_text     TEXT NOT NULL,
+    status        TEXT NOT NULL,
+    reuse_task_id INTEGER,
+    actor         TEXT NOT NULL,
+    run_id        INTEGER,
+    task_id       INTEGER,
+    created_at    TEXT NOT NULL DEFAULT (datetime('now')),
+    approved_at   TEXT,
+    consumed_at   TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_mybot_task_approval_open
+    ON mybot_task_approval(user_id, bot_id, kind, fingerprint, status);
+
 CREATE TABLE IF NOT EXISTS library_item (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id      INTEGER NOT NULL,

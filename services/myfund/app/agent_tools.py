@@ -4408,8 +4408,29 @@ _reg(
 )
 
 
+def _task_write_refusal(exc) -> str:
+    from .mybot_task_gate import ApprovalRequired, SelfTalkDenied
+
+    if isinstance(exc, ApprovalRequired):
+        return json.dumps(exc.card, ensure_ascii=False, separators=(",", ":"))
+    if isinstance(exc, SelfTalkDenied):
+        return json.dumps(
+            {
+                "ok": False,
+                "created": False,
+                "code": exc.code,
+                "message": exc.message,
+            },
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+    raise exc
+
+
 async def _h_create_bot_schedule(args: dict) -> str:
     """对话里给当前 bot 建定时。bot_id / user_id 只认运行时上下文。"""
+    from .mybot_task_gate import ApprovalRequired, SelfTalkDenied, turn_from_tool_args
+
     surface = _str(args, "_surface")
     if surface not in {"mybot_local", "expert"}:
         return _err("这个工具只能在当前 bot 对话里创建定时任务")
@@ -4420,6 +4441,9 @@ async def _h_create_bot_schedule(args: dict) -> str:
         return _err("缺少当前 bot，无法创建定时任务")
     if user_id <= 0 or bot_id <= 0:
         return _err("缺少当前 bot，无法创建定时任务")
+    turn = turn_from_tool_args(args)
+    if not turn.user_message:
+        return _task_write_refusal(SelfTalkDenied())
     text = _str(args, "text")
     cron = _str(args, "cron") or None
     plan = _str(args, "plan") or None
@@ -4438,7 +4462,12 @@ async def _h_create_bot_schedule(args: dict) -> str:
             plan=plan,
             name=name,
             prompt=prompt,
+            turn=turn,
+            stage=True,
+            commit=True,
         )
+    except (ApprovalRequired, SelfTalkDenied) as exc:
+        return _task_write_refusal(exc)
     except HTTPException as exc:
         detail = exc.detail if isinstance(exc.detail, str) else "创建失败"
         return _err(detail)
@@ -4490,9 +4519,11 @@ _reg(
     "给当前对话里的 bot 创建定时任务。用户说「每天 / 每周 / 工作日提醒」或"
     "「只提醒一次 / 明天某点」时调用。text 用用户原话；已知五段 cron 可同时传 cron。"
     "plan=once 是一次性，成功执行后删除，不会再触发；plan=repeat 按 cron 重复。"
-    "不要用于盯盘、到价、跌破、涨过、高于或低于某个价格；那些调用 create_bot_price_alert。"
+    "不要用于盯盘、到价、跌破、涨过、高于或低于某个价格，也不要用于均线、量能、"
+    "MACD 或贵金属因子提醒；那些调用 create_bot_price_alert。"
     "如果原话其实是到价提醒，本工具会改走工作流；编不出来才会降级，并在 message 里写明原因。"
-    "同一 bot 下相同 cron、计划和提示词会复用并更新已有任务，不会重复插入。"
+    "同一 bot 下相同 cron、计划和提示词，要等用户确认后才复用并更新已有任务，不会重复插入。"
+    "用户确认前不会创建任务。返回 approval_required 时只转述确认卡，不要声称已经建好。"
     "不要传 bot_id，归属由当前会话决定。到点唤醒默认由这个 bot 本地回答，不会自动进专家。",
     _schema(
         {
@@ -4528,6 +4559,8 @@ _reg(
 
 async def _h_create_bot_price_alert(args: dict) -> str:
     """到价提醒编译成工作流。bot_id / user_id 只认运行时上下文。"""
+    from .mybot_task_gate import ApprovalRequired, SelfTalkDenied, turn_from_tool_args
+
     surface = _str(args, "_surface")
     if surface not in {"mybot_local", "expert"}:
         return _err("这个工具只能在当前 bot 对话里创建到价提醒")
@@ -4538,18 +4571,41 @@ async def _h_create_bot_price_alert(args: dict) -> str:
         return _err("缺少当前 bot，无法创建到价提醒")
     if user_id <= 0 or bot_id <= 0:
         return _err("缺少当前 bot，无法创建到价提醒")
+    turn = turn_from_tool_args(args)
+    if not turn.user_message:
+        return _task_write_refusal(SelfTalkDenied())
 
-    def _optional_number(key: str) -> int | float | None:
-        raw = args.get(key)
-        if raw is None or raw == "":
+    def _finite_number(raw: object) -> int | float | None:
+        if isinstance(raw, bool) or raw is None or raw == "":
             return None
+        if isinstance(raw, str):
+            raw = raw.strip().replace(",", "")
+            if not raw:
+                return None
         try:
             number = float(raw)
         except (TypeError, ValueError):
             return None
+        if number != number or number in {float("inf"), float("-inf")}:
+            return None
         if number.is_integer():
             return int(number)
         return number
+
+    def _optional_number(key: str) -> int | float | None:
+        return _finite_number(args.get(key))
+
+    def _optional_scalar(key: str) -> int | float | str | None:
+        raw = args.get(key)
+        if isinstance(raw, bool) or raw is None or raw == "":
+            return None
+        if isinstance(raw, str):
+            text = raw.strip()
+            if not text:
+                return None
+            number = _finite_number(text)
+            return text if number is None else number
+        return _finite_number(raw)
 
     def _optional_int(key: str) -> int | None:
         raw = args.get(key)
@@ -4570,14 +4626,19 @@ async def _h_create_bot_price_alert(args: dict) -> str:
             symbol=_str(args, "symbol") or None,
             field=_str(args, "field") or None,
             op=_str(args, "op") or None,
-            value=_optional_number("value"),
+            value=_optional_scalar("value"),
             value2=_optional_number("value2"),
             interval_sec=_optional_int("interval_sec"),
             cooldown_sec=_optional_int("cooldown_sec"),
             daily_limit=_optional_int("daily_limit"),
             channel=_str(args, "channel") or None,
             name=_str(args, "name") or None,
+            turn=turn,
+            stage=True,
+            commit=True,
         )
+    except (ApprovalRequired, SelfTalkDenied) as exc:
+        return _task_write_refusal(exc)
     except HTTPException as exc:
         detail = exc.detail if isinstance(exc.detail, str) else "创建失败"
         return _err(detail)
@@ -4586,39 +4647,59 @@ async def _h_create_bot_price_alert(args: dict) -> str:
     return json.dumps(_schedule_tool_payload(item), ensure_ascii=False, separators=(",", ":"))
 
 
+def _price_alert_field_description() -> str:
+    from .price_alert_fields import catalog_hint
+
+    return (
+        "可选。必须是脚本 output path，不要自造。"
+        "股票默认 last，伦敦金默认 xau_usd，伦敦银默认 xag_usd。"
+        + catalog_hint()
+    )
+
+
 _reg(
     "create_bot_price_alert",
-    "把一句到价/盯盘提醒编译成工作流：产品→指标→触发→短提示词→输出→通知当前 bot。"
+    "把一句监控提醒编译成工作流：产品→指标→触发→短提示词→输出→通知当前 bot。"
+    "标的支持 A 股、港股、美股（600519、00700.HK / 0700.HK / HK00700、AAPL / AAPL.US / BRK.B）"
+    "以及伦敦金、伦敦银。港股报价用港元，美股用美元，A 股用元；"
+    "港美股票和 A 股一样只在交易时段检查。"
+    "指标覆盖 tech_snapshot 与 metals_snapshot 的全部非 meta 输出："
+    "现价、涨跌幅、均线、量能、MACD、KDJ、RSI、布林、换手、估值，以及贵金属价格和六因子状态。"
+    "数值用 gt/gte/lt/lte/eq/ne/between/not_between；状态只用 eq/ne，value 用选项值或中文标签。"
     "纯提醒编译成 watch notify_only，命中不调模型。"
     "双向到价在纯提醒下拆成低于、高于两条，命中文案写清方向；"
-    "用户要写几句原因时才用极短 Harness，并保持一条 not_between（字段 xau_usd）。"
-    "用户说盯盘、跌破、涨过、高于或低于某价格时调用本工具，不要调用 create_bot_schedule，"
-    "也不要只回研报卡或提示词提案。"
-    "缺标的或缺阈值时不会创建任务，返回需要补充的问题。"
-    "同一 bot 下相同标的、字段、比较、阈值和渠道会复用并更新已有到价任务，不会重复插入。"
+    "用户要写几句原因时才用极短 Harness，并保持一条 not_between（现价字段 xau_usd）。"
+    "用户说盯盘、跌破、涨过、放量、均线多头、MACD 金叉、聪明钱承接强时调用本工具，"
+    "不要调用 create_bot_schedule，也不要只回研报卡或提示词提案。"
+    "缺标的、缺阈值，或 field 不在脚本输出里时不会创建任务，也不会改按现价处理。"
+    "同一 bot 下相同标的、字段、比较、阈值和渠道，要等用户确认后才复用并更新已有任务，不会重复插入。"
     "多个标的，或明确要求每 N 分钟写一篇分析，会降级为定时提示词，并在 message 里写明原因。"
+    "用户确认前不会创建任务。返回 approval_required 时只转述确认卡，不要声称已经建好。"
     "未配置的飞书/钉钉等渠道会拒绝创建，不会静默变成没有通知的任务。"
     "不要传 bot_id。不要把深度走势分析编成盯盘。",
     _schema(
         {
             "text": {
                 "type": "string",
-                "description": "用户原话，例如「盯伦敦金低于4000高于4200提醒我」",
+                "description": "用户原话，例如「00700.HK 放量提醒」「AAPL 跌破 200」或「茅台均线多头」",
             },
             "symbol": {
                 "type": "string",
-                "description": "可选。XAUUSD、XAGUSD 或证券代码；省略则从 text 识别",
+                "description": "可选。A 股 600519 / 600519.SH，港股 00700.HK / 0700.HK / 700.HK / HK00700，美股 AAPL / AAPL.US / BRK.B，或 XAUUSD / XAGUSD。省略则从 text 识别",
             },
             "field": {
                 "type": "string",
-                "description": "可选。伦敦金现价默认 xau_usd，股票现价默认 last",
+                "description": _price_alert_field_description(),
             },
             "op": {
                 "type": "string",
                 "enum": ["gt", "gte", "lt", "lte", "eq", "ne", "between", "not_between"],
-                "description": "可选。双向区间外用 not_between",
+                "description": "数值可用全部算子；状态字段只能 eq 或 ne。双向区间外用 not_between",
             },
-            "value": {"type": "number", "description": "阈值或区间下界"},
+            "value": {
+                "anyOf": [{"type": "number"}, {"type": "string"}],
+                "description": "数值阈值、区间下界，或状态选项（如 heavy、golden、承接强，也可用中文标签）",
+            },
             "value2": {"type": "number", "description": "between / not_between 的上界"},
             "interval_sec": {
                 "type": "integer",
@@ -4677,7 +4758,9 @@ _reg(
 
 
 async def _h_migrate_prompt_price_watch(args: dict) -> str:
-    """用户确认后，把一条提示词盯盘换成到价工作流。"""
+    """把一条提示词盯盘换成到价工作流。模型布尔不能代替用户确认。"""
+    from .mybot_task_gate import ApprovalRequired, SelfTalkDenied, turn_from_tool_args
+
     surface = _str(args, "_surface")
     if surface not in {"mybot_local", "expert"}:
         return _err("这个工具只能在当前 bot 对话里迁移盯盘")
@@ -4689,13 +4772,23 @@ async def _h_migrate_prompt_price_watch(args: dict) -> str:
         return _err("缺少任务或当前 bot，无法迁移")
     if user_id <= 0 or bot_id <= 0 or task_id <= 0:
         return _err("缺少任务或当前 bot，无法迁移")
+    turn = turn_from_tool_args(args)
+    if not turn.user_message:
+        return _task_write_refusal(SelfTalkDenied())
     confirm = args.get("confirm") is True
     try:
         from .price_alert_migrate import migrate_prompt_price_watch
 
         item = migrate_prompt_price_watch(
-            user_id, bot_id, task_id, confirm=confirm
+            user_id,
+            bot_id,
+            task_id,
+            confirm=confirm,
+            turn=turn,
+            stage=True,
         )
+    except (ApprovalRequired, SelfTalkDenied) as exc:
+        return _task_write_refusal(exc)
     except HTTPException as exc:
         detail = exc.detail if isinstance(exc.detail, str) else "迁移失败"
         return _err(detail)
@@ -4704,8 +4797,8 @@ async def _h_migrate_prompt_price_watch(args: dict) -> str:
 
 _reg(
     "migrate_prompt_price_watch",
-    "把一条提示词盯盘换成到价工作流。必须是用户明确同意之后，confirm 才传 true。"
-    "confirm 不是 true 时只返回预览，不改原任务，也不批量迁移。",
+    "把一条提示词盯盘换成到价工作流。confirm 不是 true 时只返回预览。"
+    "confirm=true 也只是提出确认卡，不能代替用户确认，不会停用原任务。",
     _schema(
         {
             "task_id": {"type": "integer", "description": "要迁移的 automation_task id"},

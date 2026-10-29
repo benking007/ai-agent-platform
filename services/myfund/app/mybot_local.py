@@ -26,10 +26,15 @@ _EXPERT_TURN_SYSTEM = (
     "你是用户在 mybot 里创建的一个 bot，只服务当前这条对话。"
     "解释和盯盘，不替用户下单，不承诺收益。"
     "如果用户明确要盯盘、到价、跌破、涨过、高于或低于某个价格，"
-    "必须调用 create_bot_price_alert，不要调用 create_bot_schedule，"
+    "或要盯均线、量能、MACD、KDJ、RSI、布林、换手、估值、贵金属六因子状态，"
+    "调用 create_bot_price_alert，不要调用 create_bot_schedule，"
     "也不要只回确认话术、研报卡或提示词提案。"
+    "标的可以是 A 股、港股或美股代码（如 600519、00700.HK、AAPL、BRK.B），"
+    "也可以是伦敦金或伦敦银。"
+    "这个工具在用户确认前不会创建任务；"
+    "返回 approval_required 时只转述确认卡，不要声称已经建好。"
     "如果用户明确要定时提醒、周期任务或只提醒一次，调用 create_bot_schedule，"
-    "不要只口头答应。到点唤醒默认留在这个 bot 本地，创建时不要指定专家。"
+    "同样只提交确认卡。到点唤醒默认留在这个 bot 本地，创建时不要指定专家。"
 )
 _NAME_STOP = frozenset(
     {
@@ -98,6 +103,14 @@ _LIGHT_TOOLS = (
     "dispatch_to_expert",
     "send_to_bot",
 )
+
+
+def _light_tools(*, allow_task_writes: bool) -> list[str]:
+    from .mybot_task_gate import TASK_WRITE_TOOLS
+
+    if allow_task_writes:
+        return list(_LIGHT_TOOLS)
+    return [name for name in _LIGHT_TOOLS if name not in TASK_WRITE_TOOLS]
 # 日常对话走本地轻量通道，多工具回合与对话门控同量级，固定 150 轮。
 _LIGHT_MAX_ITER = 150
 # 静态系统提示的内置回退，也是 agent_prompt_templates.mybot_local_system 的种子。
@@ -108,10 +121,15 @@ _DEFAULT_MYBOT_LOCAL_SYSTEM = (
     "短答即可结束，不要写成研报，不要承诺收益。"
     "需要当前时间，或「N分钟后 / N小时后」这类相对延迟，先调用 agim_now；"
     "不要声称系统没有时钟。"
-    "盯盘、到价、跌破、涨过、高于或低于某个价格时，调用 create_bot_price_alert，"
+    "盯盘、到价、跌破、涨过、高于或低于某个价格，或均线、量能、MACD、KDJ、RSI、"
+    "布林、换手、估值、贵金属六因子状态时，调用 create_bot_price_alert，"
     "不要调用 create_bot_schedule，也不要写成研报。"
+    "标的可以是 A 股、港股或美股代码（如 600519、00700.HK、AAPL、BRK.B），"
+    "也可以是伦敦金或伦敦银。"
+    "create_bot_price_alert 和 create_bot_schedule 在用户确认前不会创建任务；"
+    "返回 approval_required 时只转述确认卡，不要声称已经建好。"
     "用户问有没有半小时提示词盯盘可以换成工作流时，先调用 suggest_price_alert_migration；"
-    "只有用户明确同意后，才调用 migrate_prompt_price_watch 且 confirm=true。"
+    "migrate_prompt_price_watch 的 confirm=true 也不能代替用户确认。"
     "只有用户明确要求定时提醒、周期任务或只提醒一次时，才调用 create_bot_schedule；"
     "一次性传 plan=once，重复传 plan=repeat 或让工具从原话判断。"
     "相对延迟的一次性提醒：用 agim_now 的 Asia/Shanghai 时间换算后，"
@@ -138,6 +156,8 @@ async def execute_local_turn(
     image_paths: list[str] | None = None,
     schedule_wake: bool = False,
     peer_message: bool = False,
+    turn_origin: str = "message",
+    schedule_requeue: bool = False,
 ) -> str:
     """本地去向一律 ``run_agent``。intent 不再选择 formatter。"""
     from .uploads import visible_user_text
@@ -167,6 +187,8 @@ async def execute_local_turn(
         image_paths=image_paths,
         schedule_wake=schedule_wake,
         peer_message=peer_message,
+        turn_origin=turn_origin,
+        schedule_requeue=schedule_requeue,
         run_id=run_id,
     )
 
@@ -292,6 +314,8 @@ async def _execute_light_chat(
     image_paths: list[str] | None = None,
     schedule_wake: bool = False,
     peer_message: bool = False,
+    turn_origin: str = "message",
+    schedule_requeue: bool = False,
     run_id: int | None = None,
 ) -> str:
     """Bot 本地：短答 invest 循环 + 工具白名单。失败留在 Bot，露出真实错误。
@@ -299,15 +323,27 @@ async def _execute_light_chat(
     模型若调用 ``dispatch_to_expert`` 且专家回包可用，本轮答案用专家正文，
     这样任务卡仍走现有研报卡，而不是模型的一两句确认。
     """
+    from .mybot_task_gate import describe_turn
+
     title = (bot_name or "").strip() or "Bot"
     extra = (persona or "").strip()
     system_extra = _mybot_local_system_base(title)
+    turn = describe_turn(
+        origin=turn_origin,
+        schedule_wake=schedule_wake,
+        peer_message=peer_message,
+        schedule_requeue=schedule_requeue,
+    )
     if schedule_wake:
         system_extra += (
             "\n本轮是定时或手动唤醒，不是一条新的用户闲聊。"
             "默认按任务原文做提醒或短答：喝水、休息、站起来这类提醒就直接提醒，"
             "不要写成研报，也不要因为人设改去分析行情。"
             "需要现价、日线、持仓时可以调用工具，但仍然短答。"
+        )
+    if not turn.user_message:
+        system_extra += (
+            "\n本轮不能创建、复用或修改自动化任务。调用创建工具也会被拒绝。"
         )
     if extra:
         system_extra = f"{system_extra}\n人设：{extra}"
@@ -361,6 +397,11 @@ async def _execute_light_chat(
         "user_id": int(user_id),
         "bot_id": int(bot_id),
         "surface": "mybot_local",
+        "turn_origin": turn.origin,
+        "user_turn": turn.user_message,
+        "schedule_wake": turn.schedule_wake,
+        "peer_message": turn.peer_message,
+        "schedule_requeue": turn.schedule_requeue,
         "_accept_short_final": True,
         "_agent_run": {"surface": "mybot_local"},
         "_answer_streaming_enabled": True,
@@ -390,7 +431,7 @@ async def _execute_light_chat(
             context=context,
             system_extra=system_extra,
             max_iter=_LIGHT_MAX_ITER,
-            tools_allowlist=list(_LIGHT_TOOLS),
+            tools_allowlist=_light_tools(allow_task_writes=turn.user_message),
             on_event=on_event,
             image_paths=image_paths or None,
         )

@@ -1200,6 +1200,26 @@ CREATE TABLE IF NOT EXISTS mybot_run (
     KEY idx_mybot_run_peer (peer_call_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+CREATE TABLE IF NOT EXISTS mybot_task_approval (
+    id            BIGINT NOT NULL AUTO_INCREMENT,
+    user_id       BIGINT NOT NULL,
+    bot_id        BIGINT NOT NULL,
+    kind          VARCHAR(32) NOT NULL,
+    fingerprint   CHAR(64) NOT NULL,
+    payload_json  MEDIUMTEXT NOT NULL,
+    card_text     TEXT NOT NULL,
+    status        VARCHAR(16) NOT NULL,
+    reuse_task_id BIGINT NULL,
+    actor         VARCHAR(32) NOT NULL,
+    run_id        BIGINT NULL,
+    task_id       BIGINT NULL,
+    created_at    DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    approved_at   DATETIME NULL,
+    consumed_at   DATETIME NULL,
+    PRIMARY KEY (id),
+    KEY idx_mybot_task_approval_open (user_id, bot_id, kind, fingerprint, status)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 CREATE TABLE IF NOT EXISTS library_item (
     id           BIGINT NOT NULL AUTO_INCREMENT,
     user_id      BIGINT NOT NULL,

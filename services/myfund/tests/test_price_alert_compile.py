@@ -53,6 +53,50 @@ def _noop_conn():
     yield _DummyConn()
 
 
+def _approved_grant(user_id, bot_id, kind, fingerprint):
+    """形状测试只验证「已有用户确认」时的编译结果。"""
+
+    return {
+        "id": 1,
+        "user_id": user_id,
+        "bot_id": bot_id,
+        "kind": kind,
+        "fingerprint": fingerprint,
+        "actor": "user_http",
+        "status": "approved",
+        "reuse_task_id": None,
+    }
+
+
+def _confirm_create(create, user_id, bot_id, **kwargs):
+    """真实库用例走提案再确认。模型直接 create 不能落库。"""
+
+    from app.mybot_task_gate import USER_TURN, ApprovalRequired, confirm_task_approval
+
+    try:
+        create(
+            user_id,
+            bot_id,
+            turn=USER_TURN,
+            stage=True,
+            commit=False,
+            **kwargs,
+        )
+    except ApprovalRequired as exc:
+        return confirm_task_approval(
+            user_id, bot_id, int(exc.card["approval_id"])
+        )
+    raise AssertionError("写入没有经过用户确认")
+
+
+def _confirmed_price(user_id, bot_id, **kwargs):
+    return _confirm_create(create_bot_price_alert, user_id, bot_id, **kwargs)
+
+
+def _confirmed_schedule(user_id, bot_id, **kwargs):
+    return _confirm_create(create_bot_schedule, user_id, bot_id, **kwargs)
+
+
 def _row_from_insert(**kwargs):
     definition = kwargs.get("definition")
     if not isinstance(definition, dict):
@@ -258,6 +302,8 @@ class CreateRouteTests(unittest.TestCase):
             patch("app.mybot_schedules._require_schedule_bot"),
             patch("app.automation.insert_automation", side_effect=insert),
             patch("app.mybot_schedules.insert_automation", side_effect=insert),
+            patch("app.mybot_task_gate.lookup_approved", side_effect=_approved_grant),
+            patch("app.mybot_task_gate.consume_approval"),
         )
 
     def _patched(self, insert):
@@ -584,8 +630,8 @@ class DedupeCreateTests(unittest.TestCase):
 
     def test_same_price_alert_reuses_row(self):
         user_id, bot_id = self._user_bot()
-        first = create_bot_price_alert(user_id, bot_id, text=GOLDEN)
-        second = create_bot_price_alert(user_id, bot_id, text=GOLDEN)
+        first = _confirmed_price(user_id, bot_id, text=GOLDEN)
+        second = _confirmed_price(user_id, bot_id, text=GOLDEN)
         self.assertEqual(first["id"], second["id"])
         self.assertTrue(second["reused"])
         self.assertFalse(second["updated"])
@@ -594,8 +640,8 @@ class DedupeCreateTests(unittest.TestCase):
 
     def test_schedule_tool_reuses_existing_price_workflow(self):
         user_id, bot_id = self._user_bot()
-        first = create_bot_price_alert(user_id, bot_id, text=GOLDEN)
-        second = create_bot_schedule(user_id, bot_id, text=GOLDEN)
+        first = _confirmed_price(user_id, bot_id, text=GOLDEN)
+        second = _confirmed_schedule(user_id, bot_id, text=GOLDEN)
         self.assertEqual(first["id"], second["id"])
         self.assertEqual(second["kind"], "workflow")
         self.assertTrue(second["reused"])
@@ -603,17 +649,17 @@ class DedupeCreateTests(unittest.TestCase):
 
     def test_different_threshold_inserts_new_row(self):
         user_id, bot_id = self._user_bot()
-        first = create_bot_price_alert(user_id, bot_id, text="茅台跌破1300提醒我")
-        second = create_bot_price_alert(user_id, bot_id, text="茅台跌破1400提醒我")
+        first = _confirmed_price(user_id, bot_id, text="茅台跌破1300提醒我")
+        second = _confirmed_price(user_id, bot_id, text="茅台跌破1400提醒我")
         self.assertNotEqual(first["id"], second["id"])
         self.assertFalse(second.get("reused"))
         self.assertEqual(self._count(user_id, bot_id), 2)
 
     def test_paused_same_condition_is_reenabled(self):
         user_id, bot_id = self._user_bot()
-        first = create_bot_price_alert(user_id, bot_id, text=GOLDEN)
+        first = _confirmed_price(user_id, bot_id, text=GOLDEN)
         self._set_status(first["id"], "paused", 0)
-        second = create_bot_price_alert(user_id, bot_id, text=GOLDEN)
+        second = _confirmed_price(user_id, bot_id, text=GOLDEN)
         self.assertEqual(first["id"], second["id"])
         self.assertTrue(second["reused"])
         self.assertTrue(second["updated"])
@@ -623,21 +669,21 @@ class DedupeCreateTests(unittest.TestCase):
 
     def test_completed_or_building_same_condition_inserts_new_row(self):
         user_id, bot_id = self._user_bot()
-        first = create_bot_price_alert(user_id, bot_id, text=GOLDEN)
+        first = _confirmed_price(user_id, bot_id, text=GOLDEN)
         self._set_status(first["id"], "completed", 0)
-        second = create_bot_price_alert(user_id, bot_id, text=GOLDEN)
+        second = _confirmed_price(user_id, bot_id, text=GOLDEN)
         self.assertNotEqual(first["id"], second["id"])
         self.assertFalse(second.get("reused"))
         self._set_status(second["id"], "building", 0)
-        third = create_bot_price_alert(user_id, bot_id, text=GOLDEN)
+        third = _confirmed_price(user_id, bot_id, text=GOLDEN)
         self.assertNotEqual(second["id"], third["id"])
         self.assertFalse(third.get("reused"))
         self.assertEqual(self._count(user_id, bot_id), 3)
 
     def test_cadence_and_action_update_same_price_row(self):
         user_id, bot_id = self._user_bot()
-        first = create_bot_price_alert(user_id, bot_id, text="盯伦敦金低于4000提醒我")
-        second = create_bot_price_alert(
+        first = _confirmed_price(user_id, bot_id, text="盯伦敦金低于4000提醒我")
+        second = _confirmed_price(
             user_id,
             bot_id,
             text="盯伦敦金低于4000，每60秒检查，写两句原因提醒我",
@@ -666,8 +712,8 @@ class DedupeCreateTests(unittest.TestCase):
 
     def test_same_schedule_reuses_row(self):
         user_id, bot_id = self._user_bot()
-        first = create_bot_schedule(user_id, bot_id, text="每天早上9点看自选")
-        second = create_bot_schedule(user_id, bot_id, text="每天早上9点看自选")
+        first = _confirmed_schedule(user_id, bot_id, text="每天早上9点看自选")
+        second = _confirmed_schedule(user_id, bot_id, text="每天早上9点看自选")
         self.assertEqual(first["id"], second["id"])
         self.assertTrue(second["reused"])
         self.assertIn("没有新建", second["message"])
@@ -675,16 +721,16 @@ class DedupeCreateTests(unittest.TestCase):
 
     def test_same_cron_different_prompt_inserts_new_row(self):
         user_id, bot_id = self._user_bot()
-        first = create_bot_schedule(user_id, bot_id, text="每天早上9点看自选")
-        second = create_bot_schedule(user_id, bot_id, text="每天早上9点看持仓")
+        first = _confirmed_schedule(user_id, bot_id, text="每天早上9点看自选")
+        second = _confirmed_schedule(user_id, bot_id, text="每天早上9点看持仓")
         self.assertNotEqual(first["id"], second["id"])
         self.assertEqual(first["schedule_value"], second["schedule_value"])
         self.assertEqual(self._count(user_id, bot_id), 2)
 
     def test_degrade_twice_reuses_schedule(self):
         user_id, bot_id = self._user_bot()
-        first = create_bot_price_alert(user_id, bot_id, text="每30分钟写一篇伦敦金分析")
-        second = create_bot_price_alert(user_id, bot_id, text="每30分钟写一篇伦敦金分析")
+        first = _confirmed_price(user_id, bot_id, text="每30分钟写一篇伦敦金分析")
+        second = _confirmed_price(user_id, bot_id, text="每30分钟写一篇伦敦金分析")
         self.assertTrue(first["degraded"])
         self.assertEqual(first["kind"], "schedule")
         self.assertEqual(first["id"], second["id"])
@@ -696,13 +742,13 @@ class DedupeCreateTests(unittest.TestCase):
 
     def test_degrade_reuses_matching_schedule_and_skips_price_row(self):
         user_id, bot_id = self._user_bot()
-        schedule = create_bot_schedule(
+        schedule = _confirmed_schedule(
             user_id,
             bot_id,
             text="每30分钟写一篇伦敦金分析",
         )
-        price = create_bot_price_alert(user_id, bot_id, text=GOLDEN)
-        again = create_bot_price_alert(user_id, bot_id, text="每30分钟写一篇伦敦金分析")
+        price = _confirmed_price(user_id, bot_id, text=GOLDEN)
+        again = _confirmed_price(user_id, bot_id, text="每30分钟写一篇伦敦金分析")
         self.assertTrue(schedule.get("degraded") or again["degraded"])
         self.assertEqual(schedule["id"], again["id"])
         self.assertNotEqual(price["id"], again["id"])
@@ -712,9 +758,9 @@ class DedupeCreateTests(unittest.TestCase):
 
     def test_paused_degrade_is_reenabled(self):
         user_id, bot_id = self._user_bot()
-        first = create_bot_price_alert(user_id, bot_id, text="每30分钟写一篇伦敦金分析")
+        first = _confirmed_price(user_id, bot_id, text="每30分钟写一篇伦敦金分析")
         self._set_status(first["id"], "paused", 0)
-        second = create_bot_price_alert(user_id, bot_id, text="每30分钟写一篇伦敦金分析")
+        second = _confirmed_price(user_id, bot_id, text="每30分钟写一篇伦敦金分析")
         self.assertEqual(first["id"], second["id"])
         self.assertTrue(second["reused"])
         self.assertTrue(second["updated"])
@@ -786,8 +832,29 @@ class MigrationTests(unittest.TestCase):
             ).fetchone()
         self.assertEqual(still["task_type"], "W6_SCHEDULED_REPORT")
         self.assertEqual(int(still["enabled"]), 1)
-        applied = migrate_prompt_price_watch(
-            user_id, bot_id, int(created["id"]), confirm=True
+        from app.mybot_task_gate import ApprovalRequired, confirm_task_approval
+
+        with self.assertRaises(ApprovalRequired):
+            migrate_prompt_price_watch(
+                user_id, bot_id, int(created["id"]), confirm=True
+            )
+        with get_conn() as conn:
+            untouched = conn.execute(
+                "SELECT status, enabled FROM automation_task WHERE id = ?",
+                (created["id"],),
+            ).fetchone()
+        self.assertEqual(int(untouched["enabled"]), 1)
+        staged = migrate_prompt_price_watch(
+            user_id,
+            bot_id,
+            int(created["id"]),
+            confirm=True,
+            stage=True,
+        )
+        self.assertFalse(staged["applied"])
+        self.assertTrue(staged["approval_required"])
+        applied = confirm_task_approval(
+            user_id, bot_id, int(staged["approval_id"])
         )
         self.assertTrue(applied["applied"])
         with get_conn() as conn:
@@ -830,8 +897,380 @@ class MigrationTests(unittest.TestCase):
         )
         created = persist_proposal_from_answer(user_id, answer, bot_id=bot_id)
         self.assertIsNotNone(created)
-        self.assertEqual(created["task_type"], "workflow")
-        self.assertNotEqual(created.get("status"), "pending_approval")
+        self.assertEqual(created["task_type"], "W3_CONDITION")
+        self.assertEqual(created.get("status"), "pending_approval")
+
+
+class IndicatorCatalogTests(unittest.TestCase):
+    """监控三步：字段目录跟脚本 outputs 走，不另维护白名单。"""
+
+    def test_watchable_paths_are_snapshot_outputs(self):
+        from pathlib import Path
+
+        from app.price_alert_fields import dropped_aliases, watchable_fields
+
+        root = Path(__file__).resolve().parents[1] / "templates" / "task_scripts"
+        self.assertEqual(dropped_aliases(), ())
+        for kind, filename in (
+            ("stock", "tech_snapshot.json"),
+            ("metal", "metals_snapshot.json"),
+        ):
+            outputs = json.loads((root / filename).read_text(encoding="utf-8"))["outputs"]
+            expected = [
+                item["path"]
+                for item in outputs
+                if isinstance(item, dict) and item.get("role") != "meta"
+            ]
+            self.assertEqual(list(watchable_fields(kind)), expected)
+
+    def test_natural_language_ma_vol_macd_and_state(self):
+        cases = (
+            ("茅台放量提醒", "600519.SH", "vol_state", "eq", "heavy", None),
+            ("茅台均线多头", "600519.SH", "ma_align", "eq", "golden", None),
+            ("茅台MACD金叉提醒", "600519.SH", "macd_cross", "eq", "golden", None),
+            ("茅台KDJ死叉提醒", "600519.SH", "kdj_cross", "eq", "dead", None),
+            ("茅台五日均线高于1300提醒", "600519.SH", "ma5", "gt", 1300, None),
+            ("茅台MACD柱大于0提醒", "600519.SH", "macd_hist", "gt", 0, None),
+            ("茅台RSI在30到70提醒我", "600519.SH", "rsi14", "between", 30, 70),
+            ("茅台跌破20日均线提醒", "600519.SH", "price_vs_ma20", "eq", "below", None),
+            ("茅台不是放量提醒", "600519.SH", "vol_state", "ne", "heavy", None),
+            ("茅台换手率低于1提醒", "600519.SH", "turnover_rate", "lt", 1, None),
+        )
+        for text, symbol, field, op, value, value2 in cases:
+            decision = interpret_price_alert(text)
+            self.assertEqual(decision.kind, "ready", text)
+            spec = decision.spec
+            self.assertEqual(
+                (spec.symbol, spec.field, spec.op, spec.value, spec.value2),
+                (symbol, field, op, value, value2),
+                text,
+            )
+            self.assertNotEqual(spec.field, "last", text)
+
+    def test_metal_factor_states_and_ratio(self):
+        cases = (
+            ("金价聪明钱承接强", "gold_smart_money_state", "eq", "承接强", None),
+            ("黄金ETF进场提醒", "gold_etf_entry_state", "eq", "进场", None),
+            ("伦敦金极端拥挤提醒", "gold_crowding_state", "eq", "极端拥挤", None),
+            ("利率模式提醒我", "gold_anchoring_state", "eq", "利率模式", None),
+            ("溢价率偏高", "gold_sge_premium_state", "eq", "偏高", None),
+            ("金银比偏低", "gold_gsr_state", "eq", "偏低", None),
+            ("金银比高于80提醒我", "gsr", "gt", 80, None),
+        )
+        for text, field, op, value, value2 in cases:
+            decision = interpret_price_alert(text)
+            self.assertEqual(decision.kind, "ready", text)
+            spec = decision.spec
+            self.assertEqual(spec.symbol, "XAUUSD", text)
+            self.assertEqual(spec.field, field, text)
+            self.assertEqual(spec.op, op, text)
+            self.assertEqual(spec.value, value, text)
+            self.assertEqual(spec.value2, value2, text)
+            self.assertTrue(spec.off_hours, text)
+            self.assertNotEqual(spec.field, "xau_usd", text)
+
+    def test_explicit_field_covers_every_output_and_lowers(self):
+        from app.price_alert_fields import watchable_fields
+
+        for kind, symbol, script in (
+            ("stock", "600519.SH", "tech_snapshot"),
+            ("metal", "XAUUSD", "metals_snapshot"),
+        ):
+            for field in watchable_fields(kind).values():
+                if field.state:
+                    op, value, value2 = "eq", field.options[0].value, None
+                else:
+                    op, value, value2 = "gt", 1, None
+                decision = interpret_price_alert(
+                    "",
+                    symbol=symbol,
+                    field=field.path,
+                    op=op,
+                    value=value,
+                    value2=value2,
+                )
+                self.assertEqual(decision.kind, "ready", field.path)
+                graph = compile_price_alert_definition(decision.spec)["params"]["workflow"]
+                self.assertEqual(graph["nodes"][1]["data"]["field"], field.path)
+                lowered = lower_graph(graph)
+                watch = next(node for node in lowered["nodes"] if node["type"] == "watch")
+                self.assertEqual(watch["data"]["scriptKey"], script, field.path)
+                self.assertEqual(watch["data"]["field"], field.path)
+                self.assertEqual(watch["data"]["op"], op)
+                self.assertEqual(watch["data"]["value"], value)
+
+    def test_unknown_meta_and_wrong_op_do_not_fall_back_to_last(self):
+        unknown = interpret_price_alert(
+            "", symbol="600519.SH", field="not_a_field", op="gt", value=1
+        )
+        self.assertEqual(unknown.kind, "clarify")
+        self.assertIn("未知指标", unknown.message)
+        self.assertNotIn("last", unknown.message)
+
+        obv = interpret_price_alert("茅台OBV高于10提醒")
+        self.assertEqual(obv.kind, "clarify")
+        self.assertIn("obv", obv.message)
+        self.assertIn("不会按现价", obv.message)
+
+        meta = interpret_price_alert(
+            "", symbol="600519.SH", field="name", op="eq", value="贵州茅台"
+        )
+        self.assertEqual(meta.kind, "clarify")
+        self.assertIn("不能作为监控指标", meta.message)
+
+        state_op = interpret_price_alert(
+            "", symbol="600519.SH", field="vol_state", op="gt", value=1
+        )
+        self.assertEqual(state_op.kind, "clarify")
+        self.assertIn("等于或不等于", state_op.message)
+
+        bad_option = interpret_price_alert(
+            "", symbol="600519.SH", field="vol_state", op="eq", value="nope"
+        )
+        self.assertEqual(bad_option.kind, "clarify")
+        self.assertIn("放量", bad_option.message)
+
+        label = interpret_price_alert(
+            "", symbol="600519.SH", field="macd_cross", op="eq", value="金叉"
+        )
+        self.assertEqual(label.kind, "ready")
+        self.assertEqual(label.spec.value, "golden")
+
+        cross = interpret_price_alert(
+            "", symbol="600519.SH", field="xau_usd", op="gt", value=1
+        )
+        self.assertEqual(cross.kind, "clarify")
+        self.assertIn("伦敦金", cross.message)
+
+        override = interpret_price_alert(
+            "茅台OBV高于10",
+            field="vol_state",
+            op="eq",
+            value="heavy",
+        )
+        self.assertEqual(override.kind, "ready")
+        self.assertEqual(override.spec.field, "vol_state")
+        self.assertEqual(override.spec.value, "heavy")
+
+        conflict = interpret_price_alert(
+            "茅台放量提醒", field="macd_cross", op="eq", value="golden"
+        )
+        self.assertEqual(conflict.kind, "clarify")
+        self.assertIn("不一致", conflict.message)
+
+    def test_volume_state_lowers_to_tech_snapshot(self):
+        spec = interpret_price_alert("茅台放量提醒").spec
+        graph = compile_price_alert_definition(spec)["params"]["workflow"]
+        self.assertEqual(graph["nodes"][1]["data"], {"field": "vol_state", "op": "eq", "value": "heavy"})
+        self.assertGreaterEqual(graph["nodes"][2]["data"]["intervalSec"], 60)
+        lowered = lower_graph(graph)
+        by_id = {node["id"]: node for node in lowered["nodes"]}
+        self.assertEqual(by_id["product"]["data"]["scriptKey"], "tech_snapshot")
+        self.assertEqual(by_id["trigger"]["data"]["field"], "vol_state")
+        self.assertEqual(by_id["trigger"]["data"]["value"], "heavy")
+        self.assertEqual(by_id["trigger"]["data"]["offHours"], False)
+        compile_workflow({"params": {"workflow": lowered}})
+        self.assertIn("放量", spec.prompt)
+        self.assertNotIn("现价", spec.prompt)
+
+    def test_smart_money_lowers_to_metals_snapshot(self):
+        spec = interpret_price_alert("金价聪明钱承接强").spec
+        lowered = lower_graph(compile_price_alert_definition(spec)["params"]["workflow"])
+        watch = next(node for node in lowered["nodes"] if node["type"] == "watch")
+        self.assertEqual(watch["data"]["scriptKey"], "metals_snapshot")
+        self.assertEqual(watch["data"]["params"]["symbol"], "XAUUSD")
+        self.assertEqual(watch["data"]["field"], "gold_smart_money_state")
+        self.assertEqual(watch["data"]["op"], "eq")
+        self.assertEqual(watch["data"]["value"], "承接强")
+        self.assertEqual(watch["data"]["offHours"], True)
+
+    def test_state_round_trip_keeps_distinct_dedupe_keys(self):
+        heavy = interpret_price_alert("茅台放量提醒").spec
+        light = interpret_price_alert("茅台缩量提醒").spec
+        heavy_key = price_condition_from_spec(heavy)
+        light_key = price_condition_from_spec(light)
+        self.assertEqual(heavy_key[4], "heavy")
+        self.assertNotEqual(heavy_key, light_key)
+        definition = compile_price_alert_definition(heavy)
+        extracted = price_condition_from_task(
+            {
+                "source": "mybot_workflow",
+                "task_type": "workflow",
+                "definition": definition,
+            }
+        )
+        self.assertEqual(extracted, heavy_key)
+
+    def test_tool_schema_accepts_state_values(self):
+        price = TOOL_REGISTRY["create_bot_price_alert"]
+        field = price.schema["parameters"]["properties"]["field"]["description"]
+        value = price.schema["parameters"]["properties"]["value"]
+        self.assertIn("vol_state", field)
+        self.assertIn("gold_smart_money_state", field)
+        self.assertIn("macd_cross", field)
+        self.assertIn("string", json.dumps(value))
+        self.assertIn("eq", price.description)
+        self.assertIn("notify_only", price.description)
+        symbol = price.schema["parameters"]["properties"]["symbol"]["description"]
+        self.assertIn("00700.HK", symbol)
+        self.assertIn("AAPL", symbol)
+        self.assertIn("BRK.B", symbol)
+        self.assertIn("港元", price.description)
+        self.assertIn("美元", price.description)
+
+
+class IndicatorDedupeTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from app.db import init_db
+
+        init_db()
+
+    def test_same_state_reuses_and_other_state_inserts(self):
+        from uuid import uuid4
+
+        from app.db import get_conn
+
+        with get_conn() as conn:
+            cur = conn.execute(
+                "INSERT INTO user (username, password_hash) VALUES (?, ?)",
+                (f"state_{uuid4().hex[:10]}", "unused"),
+            )
+            user_id = int(cur.lastrowid)
+            cur = conn.execute(
+                "INSERT INTO mybot (user_id, name, persona, enabled) VALUES (?, ?, ?, 1)",
+                (user_id, "指标", "盯量能"),
+            )
+            bot_id = int(cur.lastrowid)
+        first = _confirmed_price(user_id, bot_id, text="茅台放量提醒")
+        second = _confirmed_price(user_id, bot_id, text="茅台放量提醒")
+        third = _confirmed_price(user_id, bot_id, text="茅台缩量提醒")
+        self.assertEqual(first["id"], second["id"])
+        self.assertTrue(second["reused"])
+        self.assertNotEqual(first["id"], third["id"])
+        self.assertEqual(first["field"], "vol_state")
+        self.assertEqual(first["value"], "heavy")
+        self.assertEqual(third["value"], "light")
+        self.assertIn("监控工作流", first["message"])
+        with get_conn() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) AS n FROM automation_task WHERE user_id = ? AND bot_id = ?",
+                (user_id, bot_id),
+            ).fetchone()
+        self.assertEqual(int(row["n"]), 2)
+
+
+class EquityMarketTests(unittest.TestCase):
+    """港股、美股走同一套 tech_snapshot 指标，代码只经 normalize_security。"""
+
+    def test_hk_and_us_forms_compile_price_and_indicator(self):
+        cases = (
+            ("00700.HK跌破300提醒", "00700.HK", "last", "lt", 300, None, "港元"),
+            ("0700.HK放量提醒", "00700.HK", "vol_state", "eq", "heavy", None, ""),
+            ("700.HK均线多头", "00700.HK", "ma_align", "eq", "golden", None, ""),
+            ("HK00700跌破300提醒我", "00700.HK", "last", "lt", 300, None, "港元"),
+            ("00700放量提醒", "00700.HK", "vol_state", "eq", "heavy", None, ""),
+            ("AAPL跌破200提醒", "AAPL", "last", "lt", 200, None, "美元"),
+            ("AAPL.US放量提醒", "AAPL", "vol_state", "eq", "heavy", None, ""),
+            ("AAPL五日均线高于200提醒", "AAPL", "ma5", "gt", 200, None, "美元"),
+            ("BRK.B均线多头", "BRK.B", "ma_align", "eq", "golden", None, ""),
+            ("brk.b.us跌破400提醒", "BRK.B", "last", "lt", 400, None, "美元"),
+        )
+        for text, symbol, field, op, value, value2, unit in cases:
+            decision = interpret_price_alert(text)
+            self.assertEqual(decision.kind, "ready", text)
+            spec = decision.spec
+            self.assertEqual(spec.symbol, symbol, text)
+            self.assertEqual(spec.field, field, text)
+            self.assertEqual(spec.op, op, text)
+            self.assertEqual(spec.value, value, text)
+            self.assertEqual(spec.value2, value2, text)
+            self.assertEqual(spec.unit, unit, text)
+            self.assertFalse(spec.off_hours, text)
+            if unit:
+                self.assertIn(unit, spec.prompt, text)
+                self.assertNotIn("元/盎司", spec.prompt)
+
+    def test_explicit_symbol_normalizes_and_lowers_without_market_param(self):
+        from app.watch_hours import infer_market
+        from templates.task_scripts._common import normalize_security
+
+        cases = (
+            ("跌破200提醒", "aapl.us", "AAPL", "last", "lt", 200, "美元", "US"),
+            ("放量提醒", "700.HK", "00700.HK", "vol_state", "eq", "heavy", "", "HK"),
+            ("均线多头", "hk00700", "00700.HK", "ma_align", "eq", "golden", "", "HK"),
+            ("跌破10提醒", "0700", "00700.HK", "last", "lt", 10, "港元", "HK"),
+            ("跌破400提醒", "BRK.B", "BRK.B", "last", "lt", 400, "美元", "US"),
+            ("跌破10提醒", "sh600519", "600519.SH", "last", "lt", 10, "元", "A"),
+        )
+        for text, raw, symbol, field, op, value, unit, market in cases:
+            decision = interpret_price_alert(text, symbol=raw)
+            self.assertEqual(decision.kind, "ready", raw)
+            spec = decision.spec
+            self.assertEqual(spec.symbol, symbol, raw)
+            self.assertEqual(spec.field, field, raw)
+            self.assertEqual(spec.op, op, raw)
+            self.assertEqual(spec.value, value, raw)
+            self.assertEqual(spec.unit, unit, raw)
+            self.assertFalse(spec.off_hours, raw)
+            graph = compile_price_alert_definition(spec)["params"]["workflow"]
+            lowered = lower_graph(graph)
+            product = next(node for node in lowered["nodes"] if node["id"] == "product")
+            watch = next(node for node in lowered["nodes"] if node["type"] == "watch")
+            self.assertEqual(product["data"]["scriptKey"], "tech_snapshot", raw)
+            self.assertEqual(product["data"]["params"], {"symbol": symbol}, raw)
+            self.assertEqual(watch["data"]["params"]["symbol"], symbol, raw)
+            self.assertNotIn("market", watch["data"]["params"])
+            self.assertEqual(watch["data"]["field"], field, raw)
+            self.assertFalse(watch["data"]["offHours"], raw)
+            self.assertEqual(normalize_security(symbol), (symbol, market), raw)
+            self.assertEqual(infer_market(watch["data"]["params"]), market, raw)
+            compile_workflow({"params": {"workflow": lowered}})
+
+    def test_a_share_and_metals_units_stay(self):
+        moutai = interpret_price_alert("茅台跌破1300提醒我").spec
+        self.assertEqual(moutai.symbol, "600519.SH")
+        self.assertEqual(moutai.unit, "元")
+        self.assertFalse(moutai.off_hours)
+        gold = interpret_price_alert("盯伦敦金低于4000提醒我").spec
+        self.assertEqual(gold.symbol, "XAUUSD")
+        self.assertEqual(gold.unit, "美元/盎司")
+        self.assertTrue(gold.off_hours)
+
+    def test_prices_are_not_parsed_as_hk_codes(self):
+        missing = interpret_price_alert("跌破1300提醒我")
+        self.assertEqual(missing.kind, "clarify")
+        self.assertIn("要盯哪个标的", missing.message)
+        decimal = interpret_price_alert("跌破1272.75提醒")
+        self.assertEqual(decimal.kind, "clarify")
+        self.assertIn("要盯哪个标的", decimal.message)
+        gold = interpret_price_alert("盯伦敦金低于4000提醒我").spec
+        self.assertEqual(gold.symbol, "XAUUSD")
+
+    def test_glued_unknown_indicator_is_not_a_second_ticker(self):
+        obv = interpret_price_alert("茅台OBV高于10提醒")
+        self.assertEqual(obv.kind, "clarify")
+        self.assertIn("obv", obv.message)
+        aapl = interpret_price_alert("AAPL的OBV高于10提醒")
+        self.assertEqual(aapl.kind, "clarify")
+        self.assertIn("obv", aapl.message)
+        self.assertNotIn("多个标的", aapl.message)
+
+    def test_two_equities_degrade_and_explicit_symbol_must_match(self):
+        both = interpret_price_alert("AAPL和00700.HK跌破10提醒")
+        self.assertEqual(both.kind, "degrade")
+        self.assertIn("多个标的", both.message)
+        conflict = interpret_price_alert("茅台跌破1300提醒", symbol="AAPL")
+        self.assertEqual(conflict.kind, "clarify")
+        self.assertIn("不一致", conflict.message)
+        unknown = interpret_price_alert("跌破10提醒", symbol="不是代码")
+        self.assertEqual(unknown.kind, "clarify")
+        self.assertIn("认不出标的", unknown.message)
+
+    def test_ambiguous_gold_still_asks(self):
+        decision = interpret_price_alert("黄金跌破400提醒我")
+        self.assertEqual(decision.kind, "clarify")
+        self.assertIn("伦敦金", decision.message)
 
 
 if __name__ == "__main__":

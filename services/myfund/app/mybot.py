@@ -38,8 +38,8 @@ from .mybot_expert_calls import expert_call_stats, list_expert_calls
 from .mybot_schedules import (
     ScheduleCreateIn,
     ScheduleEnabledPatch,
-    create_bot_schedule,
     list_schedules,
+    propose_bot_schedule,
     set_schedule_enabled,
 )
 from .mybot_peer_message import PEER_ORIGIN
@@ -761,18 +761,22 @@ def patch_schedule(
         )
 
 
-@router.post("/{bot_id}/schedules", status_code=201)
+@router.post("/{bot_id}/schedules", status_code=202)
 def post_schedule(
     bot_id: int,
     body: ScheduleCreateIn,
     user: dict = Depends(get_current_user),
 ):
-    """自然语言或 cron 创建本 bot 的定时任务。"""
+    """登记定时 / 到价确认卡。本接口不写 automation_task。
+
+    管理页没有创建表单。用户在对话或本接口看到确认卡后，
+    再调用 ``POST /task-approvals/{id}/confirm`` 才落库。
+    """
     uid = _user_id(user)
     with get_conn() as conn:
         _own_bot(conn, uid, bot_id)
     try:
-        return create_bot_schedule(
+        return propose_bot_schedule(
             uid,
             int(bot_id),
             text=body.text,
@@ -783,6 +787,22 @@ def post_schedule(
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/{bot_id}/task-approvals/{approval_id}/confirm", status_code=201)
+def post_confirm_task_approval(
+    bot_id: int,
+    approval_id: int,
+    user: dict = Depends(get_current_user),
+):
+    """用户确认一张定时、到价或迁移卡，然后才写入或复用任务。"""
+
+    from .mybot_task_gate import confirm_task_approval
+
+    uid = _user_id(user)
+    with get_conn() as conn:
+        _own_bot(conn, uid, bot_id)
+    return confirm_task_approval(uid, int(bot_id), int(approval_id))
 
 
 class PriceAlertPreviewIn(BaseModel):
@@ -861,15 +881,30 @@ def post_price_alert_migration(
     body: PriceAlertMigrateIn,
     user: dict = Depends(get_current_user),
 ):
-    """用户确认后，把一条提示词盯盘换成到价工作流。"""
+    """用户确认后，把一条提示词盯盘换成到价工作流。
+
+    ``confirm=false`` 只预览。``confirm=true`` 会先写用户确认记录再落库，
+    不把请求体里的布尔本身当成审批。
+    """
+    from .mybot_task_gate import confirm_task_approval
     from .price_alert_migrate import migrate_prompt_price_watch
 
     uid = _user_id(user)
     with get_conn() as conn:
         _own_bot(conn, uid, bot_id)
-    return migrate_prompt_price_watch(
-        uid, int(bot_id), int(task_id), confirm=body.confirm
+    if not body.confirm:
+        return migrate_prompt_price_watch(
+            uid, int(bot_id), int(task_id), confirm=False
+        )
+    staged = migrate_prompt_price_watch(
+        uid, int(bot_id), int(task_id), confirm=True, stage=True
     )
+    if staged.get("applied"):
+        return staged
+    approval_id = staged.get("approval_id")
+    if not approval_id:
+        return staged
+    return confirm_task_approval(uid, int(bot_id), int(approval_id))
 
 
 @router.post("/{bot_id}/wake", status_code=202)
@@ -1184,6 +1219,8 @@ async def _execute_demoted_local_turn(
     schedule_wake: bool,
     peer_message: bool = False,
     origin: str = "",
+    turn_origin: str = "message",
+    schedule_requeue: bool = False,
 ) -> None:
     """Jev 降级后的对话路径：只跑 mybot agent。
 
@@ -1231,6 +1268,8 @@ async def _execute_demoted_local_turn(
             image_paths=image_paths,
             schedule_wake=schedule_wake,
             peer_message=peer_message,
+            turn_origin=turn_origin,
+            schedule_requeue=schedule_requeue,
         )
     except Exception as exc:  # noqa: BLE001 - 运行失败要落成终态
         logger.exception("mybot local run failed run_id=%s", run_id)
@@ -1267,7 +1306,7 @@ async def execute_mybot_run(run_id: int) -> None:
     with get_conn() as conn:
         row = conn.execute(
             "SELECT r.id, r.user_id, r.bot_id, r.user_message, r.status, r.origin, "
-            "b.persona, b.enabled, b.name "
+            "r.schedule_task_id, b.persona, b.enabled, b.name "
             "FROM mybot_run r JOIN mybot b ON b.id = r.bot_id AND b.user_id = r.user_id "
             "WHERE r.id = ?",
             (int(run_id),),
@@ -1288,6 +1327,11 @@ async def execute_mybot_run(run_id: int) -> None:
 
     schedule_wake = wake_origin_stays_local(origin)
     peer_message = str(origin or "").strip().lower() == PEER_ORIGIN
+    turn_origin = str(origin or "").strip().lower() or "message"
+    from .mybot_task_gate import task_requeue_pending
+
+    schedule_task_id = _optional_int(_row_get(row, "schedule_task_id"))
+    schedule_requeue = bool(schedule_wake and task_requeue_pending(schedule_task_id))
     if str(origin or "message").strip().lower() in {"", "message"}:
         try:
             from .mybot_peer_message import dispatch_explicit_mentions
@@ -1315,6 +1359,8 @@ async def execute_mybot_run(run_id: int) -> None:
             schedule_wake=schedule_wake,
             peer_message=peer_message,
             origin=origin,
+            turn_origin=turn_origin,
+            schedule_requeue=schedule_requeue,
         )
         return
     if not schedule_wake:
@@ -1493,6 +1539,8 @@ async def execute_mybot_run(run_id: int) -> None:
                 image_paths=image_paths,
                 schedule_wake=schedule_wake,
                 peer_message=peer_message,
+                turn_origin=turn_origin,
+                schedule_requeue=schedule_requeue,
             )
         except Exception as exc:  # noqa: BLE001 - 运行失败要落成终态
             logger.exception("mybot local run failed run_id=%s", run_id)
@@ -1508,11 +1556,14 @@ async def execute_mybot_run(run_id: int) -> None:
         "你是用户在 mybot 里创建的一个 bot，只服务当前这条对话。"
         "解释和盯盘，不替用户下单，不承诺收益。"
         "如果用户明确要盯盘、到价、跌破、涨过、高于或低于某个价格，"
-        "必须调用 create_bot_price_alert，不要调用 create_bot_schedule，"
+        "或要盯均线、量能、MACD、KDJ、RSI、布林、换手、估值、贵金属六因子状态，"
+        "调用 create_bot_price_alert，不要调用 create_bot_schedule，"
         "也不要只回确认话术、研报卡或提示词提案。"
-        "这类句子在进专家之前会先本地编译；若仍看到到价原话，同样必须调编译工具。"
+        "标的可以是 A 股、港股或美股代码（如 600519、00700.HK、AAPL、BRK.B），"
+        "也可以是伦敦金或伦敦银。"
+        "工具在用户确认前不会创建任务；返回 approval_required 时只转述确认卡。"
         "如果用户明确要定时提醒、周期任务或只提醒一次，调用 create_bot_schedule，"
-        "不要只口头答应。到点唤醒默认留在这个 bot 本地，创建时不要指定专家。"
+        "同样只提交确认卡。到点唤醒默认留在这个 bot 本地，创建时不要指定专家。"
     )
     recent_context = (
         history_pack.expert_brief_context() if history_pack is not None else None

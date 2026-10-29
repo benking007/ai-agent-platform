@@ -53,17 +53,20 @@ def price_condition(
     symbol: str,
     field: str,
     op: str,
-    value: int | float | None,
+    value: Any,
     value2: int | float | None,
     channel: str,
 ) -> tuple[Any, ...]:
-    """到价去重键：标的 + 字段 + 比较 + 阈值 + 渠道。频率 / 文案可更新。"""
+    """到价去重键：标的 + 字段 + 比较 + 阈值 + 渠道。频率 / 文案可更新。
+
+    数值键与原来的 ``_num_key`` 相同。状态值保留原文，避免不同状态撞成同一条。
+    """
     return (
         "price_alert",
         str(symbol or "").strip().upper(),
         str(field or "").strip(),
         str(op or "").strip().lower(),
-        _num_key(value),
+        _condition_value_key(value),
         _num_key(value2),
         str(channel or "mybot").strip().lower() or "mybot",
     )
@@ -393,6 +396,16 @@ def _json_canon(value: Any) -> str:
         return json.dumps(value, ensure_ascii=False, sort_keys=True, default=str)
     except (TypeError, ValueError):
         return str(value)
+
+
+def _condition_value_key(value: Any) -> Any:
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return None
+        number = _num_key(text)
+        return text if number is None else number
+    return _num_key(value)
 
 
 def _num_key(value: Any) -> int | float | None:
