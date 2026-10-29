@@ -240,6 +240,49 @@ def load_run_stream(run_id: int) -> tuple[list[dict[str, Any]], bool]:
     return events, closed or status in {"succeeded", "failed"}
 
 
+def publish_task_approval_event(run_id: int, card: dict[str, Any]) -> None:
+    """把一张确认卡推进当前回合的 SSE。
+
+    只在本进程已经打开的流上追加，避免冷内存用一张卡覆盖已经落库的事件。
+    同一 ``approval_id`` 在这一回合只发一次。刷新后的卡从审批行读取。
+    """
+
+    try:
+        approval_id = int(card.get("approval_id") or 0)
+    except (TypeError, ValueError):
+        return
+    if approval_id <= 0 or not card.get("approval_required"):
+        return
+    actions = card.get("actions") if isinstance(card.get("actions"), list) else []
+    slim = {
+        "type": "task_approval",
+        "approval_id": approval_id,
+        "approval_required": True,
+        "kind": str(card.get("kind") or ""),
+        "status": str(card.get("status") or "pending"),
+        "title": str(card.get("title") or ""),
+        "summary": str(card.get("summary") or card.get("message") or ""),
+        "message": str(card.get("message") or card.get("summary") or ""),
+        "actions": actions,
+        "reuse_task_id": card.get("reuse_task_id"),
+    }
+    rid = int(run_id)
+    with _LOCK:
+        bucket = _RUNS.get(rid)
+        if bucket is None:
+            return
+        for event in bucket["events"]:
+            if event.get("kind") != "task_approval":
+                continue
+            existing = event.get("card") if isinstance(event.get("card"), dict) else {}
+            try:
+                if int(existing.get("approval_id") or 0) == approval_id:
+                    return
+            except (TypeError, ValueError):
+                continue
+    publish_run_event(rid, {"kind": "task_approval", "card": slim})
+
+
 def encode_sse(event: dict[str, Any]) -> str:
     seq = int(event.get("seq") or 0)
     kind = str(event.get("kind") or "message")

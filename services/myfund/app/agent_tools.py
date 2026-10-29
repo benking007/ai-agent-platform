@@ -4495,6 +4495,42 @@ _reg(
 )
 
 
+def _context_run_id(args: dict) -> int | None:
+    try:
+        value = int(args.get("_run_id"))
+    except (TypeError, ValueError):
+        return None
+    return value if value > 0 else None
+
+
+def _publish_task_approval(args: dict, payload: dict) -> None:
+    """工具返回确认卡时，推一条 SSE。落库仍靠审批行上的 run_id。"""
+
+    if not isinstance(payload, dict):
+        return
+    if not payload.get("approval_required") or not payload.get("approval_id"):
+        return
+    run_id = _context_run_id(args)
+    if run_id is None:
+        return
+    try:
+        from .mybot_stream import publish_task_approval_event
+
+        publish_task_approval_event(run_id, payload)
+    except Exception:
+        logger.warning("task approval card publish skipped", exc_info=True)
+
+
+def _finish_task_tool(args: dict, raw: str) -> str:
+    try:
+        payload = json.loads(raw)
+    except (TypeError, ValueError):
+        return raw
+    if isinstance(payload, dict):
+        _publish_task_approval(args, payload)
+    return raw
+
+
 def _task_write_refusal(exc) -> str:
     from .mybot_task_gate import ApprovalRequired, SelfTalkDenied
 
@@ -4552,15 +4588,19 @@ async def _h_create_bot_schedule(args: dict) -> str:
             turn=turn,
             stage=True,
             commit=True,
+            run_id=_context_run_id(args),
         )
     except (ApprovalRequired, SelfTalkDenied) as exc:
-        return _task_write_refusal(exc)
+        return _finish_task_tool(args, _task_write_refusal(exc))
     except HTTPException as exc:
         detail = exc.detail if isinstance(exc.detail, str) else "创建失败"
         return _err(detail)
     except ValueError as exc:
         return _err(str(exc))
-    return json.dumps(_schedule_tool_payload(item), ensure_ascii=False, separators=(",", ":"))
+    return _finish_task_tool(
+        args,
+        json.dumps(_schedule_tool_payload(item), ensure_ascii=False, separators=(",", ":")),
+    )
 
 
 def _schedule_tool_payload(item: dict) -> dict:
@@ -4610,7 +4650,8 @@ _reg(
     "MACD 或贵金属因子提醒；那些调用 create_bot_price_alert。"
     "如果原话其实是到价提醒，本工具会改走工作流；编不出来才会降级，并在 message 里写明原因。"
     "同一 bot 下相同 cron、计划和提示词，要等用户确认后才复用并更新已有任务，不会重复插入。"
-    "用户确认前不会创建任务。返回 approval_required 时只转述确认卡，不要声称已经建好。"
+    "用户确认前不会创建任务。对话里会渲染可点的确认卡；"
+    "返回 approval_required 时只转述条件，不要声称已经建好，也不要让用户去自动化或任务列表里确认。"
     "不要传 bot_id，归属由当前会话决定。到点唤醒默认由这个 bot 本地回答，不会自动进专家。",
     _schema(
         {
@@ -4723,15 +4764,19 @@ async def _h_create_bot_price_alert(args: dict) -> str:
             turn=turn,
             stage=True,
             commit=True,
+            run_id=_context_run_id(args),
         )
     except (ApprovalRequired, SelfTalkDenied) as exc:
-        return _task_write_refusal(exc)
+        return _finish_task_tool(args, _task_write_refusal(exc))
     except HTTPException as exc:
         detail = exc.detail if isinstance(exc.detail, str) else "创建失败"
         return _err(detail)
     except ValueError as exc:
         return _err(str(exc))
-    return json.dumps(_schedule_tool_payload(item), ensure_ascii=False, separators=(",", ":"))
+    return _finish_task_tool(
+        args,
+        json.dumps(_schedule_tool_payload(item), ensure_ascii=False, separators=(",", ":")),
+    )
 
 
 def _price_alert_field_description() -> str:
@@ -4761,7 +4806,8 @@ _reg(
     "缺标的、缺阈值，或 field 不在脚本输出里时不会创建任务，也不会改按现价处理。"
     "同一 bot 下相同标的、字段、比较、阈值和渠道，要等用户确认后才复用并更新已有任务，不会重复插入。"
     "多个标的，或明确要求每 N 分钟写一篇分析，会降级为定时提示词，并在 message 里写明原因。"
-    "用户确认前不会创建任务。返回 approval_required 时只转述确认卡，不要声称已经建好。"
+    "用户确认前不会创建任务。对话里会渲染可点的确认卡；"
+    "返回 approval_required 时只转述条件，不要声称已经建好，也不要让用户去自动化或任务列表里确认。"
     "未配置的飞书/钉钉等渠道会拒绝创建，不会静默变成没有通知的任务。"
     "不要传 bot_id。不要把深度走势分析编成盯盘。",
     _schema(
@@ -4873,13 +4919,14 @@ async def _h_migrate_prompt_price_watch(args: dict) -> str:
             confirm=confirm,
             turn=turn,
             stage=True,
+            run_id=_context_run_id(args),
         )
     except (ApprovalRequired, SelfTalkDenied) as exc:
-        return _task_write_refusal(exc)
+        return _finish_task_tool(args, _task_write_refusal(exc))
     except HTTPException as exc:
         detail = exc.detail if isinstance(exc.detail, str) else "迁移失败"
         return _err(detail)
-    return json.dumps(item, ensure_ascii=False, separators=(",", ":"))
+    return _finish_task_tool(args, json.dumps(item, ensure_ascii=False, separators=(",", ":")))
 
 
 _reg(

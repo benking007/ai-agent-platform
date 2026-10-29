@@ -22,6 +22,9 @@ import {
   splitFollowUp,
   splitStructured,
   threadItems,
+  openConfirmTarget,
+  taskApprovalHint,
+  withTaskApprovalState,
   itemsForRun,
   runsEchoPending,
 } from './thread.js';
@@ -1084,4 +1087,78 @@ test('user bubbles keep image ids and leave non-image names out of the text', ()
   assert.equal(user.files[0].name, '笔记.md');
   assert.equal(user.text.includes('[图片附件'), false);
   assert.equal(user.text.includes('笔记.md'), false);
+});
+
+test('task approval cards come from the run and the same id is not stacked', () => {
+  const card = {
+    type: 'task_approval',
+    approval_id: 6,
+    kind: 'price_alert',
+    status: 'pending',
+    title: '到价提醒',
+    summary: '伦敦金现价高于 4100 美元/盎司',
+    message: '伦敦金现价高于 4100 美元/盎司',
+  };
+  const echoed = [
+    '两条都待确认。',
+    '',
+    '```json',
+    JSON.stringify({
+      approval_required: true,
+      code: 'approval_required',
+      approval_id: 5,
+      type: 'task_approval',
+      kind: 'price_alert',
+      status: 'pending',
+      title: '到价提醒',
+      summary: '低于 3985',
+      message: '低于 3985',
+    }),
+    '```',
+  ].join('\n');
+  const items = threadItems([
+    {
+      id: 1,
+      status: 'succeeded',
+      user_message: '帮我设到价提醒',
+      answer: echoed,
+      task_approvals: [
+        card,
+        { ...card, approval_id: 5, summary: '低于 3985', message: '低于 3985' },
+      ],
+    },
+    {
+      id: 2,
+      status: 'succeeded',
+      user_message: '我没看到确认卡片呢?',
+      answer: '编号还是 5 和 6。',
+      task_approvals: [card],
+    },
+  ]);
+  const bubbles = items.filter((item) => item.role === 'bot');
+  assert.equal(bubbles[0].text.includes('approval_required'), false);
+  assert.equal(bubbles[0].text.includes('两条都待确认'), true);
+  assert.deepEqual(bubbles[0].taskApprovals.map((item) => item.approval_id), [5]);
+  assert.deepEqual(bubbles[1].taskApprovals.map((item) => item.approval_id), [6]);
+  assert.equal(openConfirmTarget(items).card.approval_id, 6);
+  const answered = withTaskApprovalState(items, { 6: { status: 'consumed', choice: '确认' } });
+  assert.equal(taskApprovalHint(answered.at(-1).taskApprovals[0]), '已确认，任务已创建');
+  assert.equal(openConfirmTarget(answered).card.approval_id, 5);
+});
+
+test('a running run still shows its pending task card', () => {
+  const [bot, status] = itemsForRun({
+    status: 'running',
+    user_message: '帮我设到价提醒',
+    answer: '',
+    task_approvals: [{
+      type: 'task_approval',
+      approval_id: 8,
+      kind: 'schedule',
+      status: 'pending',
+      summary: '每天 09:00',
+    }],
+  }).filter((item) => item.role !== 'user');
+  assert.equal(bot.taskApprovals[0].title, '定时任务');
+  assert.equal(status.role, 'status');
 });

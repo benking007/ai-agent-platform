@@ -48,6 +48,7 @@ def migrate_prompt_price_watch(
     confirm: bool,
     turn=None,
     stage: bool = False,
+    run_id: int | None = None,
 ) -> dict[str, Any]:
     """``confirm`` 为假时只返回预览。
 
@@ -109,6 +110,7 @@ def migrate_prompt_price_watch(
             },
             message=message,
             reuse_task_id=reuse_id,
+            run_id=run_id,
         )
         return {**suggestion, "applied": False, **card}
     return commit_approved_migration(int(user_id), int(bot_id), _migration_payload(task, suggestion), approval)

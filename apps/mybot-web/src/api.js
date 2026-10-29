@@ -148,6 +148,14 @@ export const mybotsApi = {
   expertCallStats: (botId) => request(
     `/api/mybots/${encodeURIComponent(botId)}/expert-calls/stats`,
   ),
+  confirmTaskApproval: (botId, approvalId) => request(
+    `/api/mybots/${encodeURIComponent(botId)}/task-approvals/${encodeURIComponent(approvalId)}/confirm`,
+    { method: 'POST', body: {} },
+  ),
+  cancelTaskApproval: (botId, approvalId) => request(
+    `/api/mybots/${encodeURIComponent(botId)}/task-approvals/${encodeURIComponent(approvalId)}/cancel`,
+    { method: 'POST', body: {} },
+  ),
   schedules: (botId) => request(`/api/mybots/${encodeURIComponent(botId)}/schedules`),
   updateSchedule: (botId, taskId, body) => request(
     `/api/mybots/${encodeURIComponent(botId)}/schedules/${encodeURIComponent(taskId)}`,

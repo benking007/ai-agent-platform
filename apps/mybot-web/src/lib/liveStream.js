@@ -1,3 +1,5 @@
+import { dedupeTaskApprovals, normalizeTaskApproval } from './thread.js';
+
 /** 把 MyBot SSE 收成头像行上的一条思考文案，以及正在生长的回答。专家回合不在这里铺 token。 */
 
 export const THINKING_ROTATE_MS = 400;
@@ -57,6 +59,7 @@ export function emptyLive(runId, botId) {
     execution: '',
     steps: [],
     answer: '',
+    taskApprovals: [],
     done: false,
     status: '',
     lastSeq: 0,
@@ -117,6 +120,7 @@ export function reduceStreamEvent(state, event) {
   const next = {
     ...base,
     steps: Array.isArray(base.steps) ? base.steps.slice() : [],
+    taskApprovals: Array.isArray(base.taskApprovals) ? base.taskApprovals.slice() : [],
     lastSeq: seq || base.lastSeq || 0,
   };
   const kind = event?.kind;
@@ -156,6 +160,14 @@ export function reduceStreamEvent(state, event) {
       partial: Boolean(event.partial),
       status: String(event.status || ''),
     });
+    return next;
+  }
+  if (kind === 'task_approval') {
+    const card = normalizeTaskApproval(event.card);
+    if (!card) return next;
+    const index = next.taskApprovals.findIndex((item) => item.approval_id === card.approval_id);
+    if (index >= 0) next.taskApprovals[index] = card;
+    else next.taskApprovals.push(card);
     return next;
   }
   if (kind === 'done') {
@@ -292,6 +304,7 @@ export function historyHoldsLiveAnswer(run) {
   if (!run) return false;
   const status = String(run.status || '');
   if (status === 'running' || status === 'queued') return false;
+  if (Array.isArray(run.task_approvals) && run.task_approvals.length) return true;
   return Boolean(String(run.answer || run.error || '').trim());
 }
 
@@ -322,18 +335,8 @@ export function applyLiveOverlay(items, live, runs) {
   const lines = thinkingStepLines(live.steps);
   const origin = String(run?.origin || '').trim().toLowerCase();
   const closesFollowUp = origin === 'schedule' || origin === 'wake';
-  if (live.answer) {
-    const bubble = {
-      role: 'bot',
-      text: live.answer,
-      streaming: !live.done,
-      ask: null,
-      proposal: null,
-      reader: null,
-    };
-    if (closesFollowUp) bubble.closesFollowUp = true;
-    list.push(bubble);
-  } else if (!live.done) {
+  const cards = Array.isArray(live.taskApprovals) ? live.taskApprovals : [];
+  if (!live.answer && !live.done) {
     const status = {
       role: 'status',
       text: lines.length ? thinkingLineAt(live.steps, lines.length - 1) : '正在思考',
@@ -342,7 +345,20 @@ export function applyLiveOverlay(items, live, runs) {
     if (closesFollowUp) status.closesFollowUp = true;
     list.push(status);
   }
-  return list;
+  if (live.answer || cards.length) {
+    const bubble = {
+      role: 'bot',
+      text: live.answer || '',
+      streaming: Boolean(live.answer) && !live.done,
+      ask: null,
+      proposal: null,
+      reader: null,
+    };
+    if (cards.length) bubble.taskApprovals = cards;
+    if (closesFollowUp) bubble.closesFollowUp = true;
+    list.push(bubble);
+  }
+  return dedupeTaskApprovals(list);
 }
 
 export function parseSseBlock(block) {
