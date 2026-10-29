@@ -241,17 +241,23 @@ CHAT_HUMANIZER_MAX_OUTPUT_TOKENS = int(
     )
 )
 # mybot-web 对外 origin。peer_bot 投递 pill 的 open_url 指向该站 /:id
-# 对话页（真实路由，不发明工作台）。默认与现网 bot.myfund.work 一致。
+# 对话页（真实路由，不发明工作台）。公开站是 invstbot.com；www 见 CORS。
+MYBOT_WEB_PUBLIC_ORIGIN_DEFAULT = "https://invstbot.com"
+MYBOT_PUBLIC_ORIGINS = (
+    "https://invstbot.com",
+    "https://www.invstbot.com",
+)
 MYBOT_WEB_PUBLIC_ORIGIN = (
-    os.getenv("MYBOT_WEB_PUBLIC_ORIGIN") or "https://bot.myfund.work"
+    os.getenv("MYBOT_WEB_PUBLIC_ORIGIN") or MYBOT_WEB_PUBLIC_ORIGIN_DEFAULT
 ).rstrip("/")
 
-# CORS 额外 origin（逗号分隔）；始终包含 MYFUND_PUBLIC_BASE_URL。
-# mybot 是另一个源站，子域还没定。上线时把那个浏览器 origin 追加到
-# MYFUND_CORS_ORIGINS。不要在代码里写死生产域名。本地 Vite 代理 /api 时不必加。
+# CORS 仍读 MYFUND_CORS_ORIGINS（逗号分隔）。未设置时默认放行 mybot 公开站。
+# main 还会并入 MYFUND_PUBLIC_BASE_URL（myfund 主站，不在这里改）。
+# 本地 Vite 代理 /api 时浏览器是同源，不必为了本地再加 origin。
+_MYBOT_CORS_ORIGINS_DEFAULT = ",".join(MYBOT_PUBLIC_ORIGINS)
 CORS_ORIGINS = [
     x.strip()
-    for x in (os.getenv("MYFUND_CORS_ORIGINS") or "").split(",")
+    for x in (os.getenv("MYFUND_CORS_ORIGINS") or _MYBOT_CORS_ORIGINS_DEFAULT).split(",")
     if x.strip()
 ]
 
@@ -354,13 +360,17 @@ def _env_optional(*names: str) -> str | None:
     return None
 
 
+# 注册序列默认发件人。显示名是 InvstBot；地址本地部分仍是 welcome@，但不作为可见标题。
+PRODUCT_MAIL_FROM_DEFAULT = "InvstBot <welcome@no-replay.invstbot.com>"
+REGISTER_EMAIL_SUBJECT = "【InvstBot】注册验证码"
+
 _resend_raw = os.getenv("RESEND_API_KEY")
 RESEND_API_KEY = (_resend_raw or "").strip() or None
-RESEND_FROM = os.getenv("RESEND_FROM", "no-replay@myfund.work")
+RESEND_FROM = os.getenv("RESEND_FROM", PRODUCT_MAIL_FROM_DEFAULT)
 RESEND_API_URL = os.getenv("RESEND_API_URL", "https://api.resend.com/emails")
 
 # CF_* 为主名；同时接受 CLOUDFLARE_* 别名。发件地址可覆盖。
-_CF_EMAIL_FROM_DEFAULT = "welcome@no-replay.myfund.dev"
+_CF_EMAIL_FROM_DEFAULT = PRODUCT_MAIL_FROM_DEFAULT
 CF_EMAIL_API_TOKEN = _env_optional("CF_EMAIL_API_TOKEN", "CLOUDFLARE_EMAIL_API_TOKEN")
 CF_ACCOUNT_ID = _env_optional("CF_ACCOUNT_ID", "CLOUDFLARE_ACCOUNT_ID")
 CF_EMAIL_FROM = (

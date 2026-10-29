@@ -777,8 +777,8 @@ def _register_email(body: RegisterIn) -> JSONResponse:
         sent = _issue_email_code(
             email,
             "register",
-            "【myfund】注册邮箱验证码",
-            "您的注册验证码是：{code}，5 分钟内有效。",
+            config.REGISTER_EMAIL_SUBJECT,
+            "您的 InvstBot 注册验证码是：{code}，5 分钟内有效。",
         )
     except HTTPException:
         _clear_register_pending(email, register_token)

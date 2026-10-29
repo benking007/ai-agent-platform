@@ -35,9 +35,13 @@ test('reader opens myfund ShareDialog with session context', () => {
   assert.match(dialog, /data-testid="share-dialog"/);
 });
 
-test('share links on bot host use myfund.work origin', () => {
+test('share links on invstbot hosts use myfund.work origin', () => {
   assert.equal(
-    sharePublicOrigin({ location: { hostname: 'bot.myfund.work', origin: 'https://bot.myfund.work' } }),
+    sharePublicOrigin({ location: { hostname: 'invstbot.com', origin: 'https://invstbot.com' } }),
+    'https://myfund.work',
+  );
+  assert.equal(
+    sharePublicOrigin({ location: { hostname: 'www.invstbot.com', origin: 'https://www.invstbot.com' } }),
     'https://myfund.work',
   );
 });

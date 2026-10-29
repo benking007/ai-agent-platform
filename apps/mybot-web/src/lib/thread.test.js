@@ -97,8 +97,8 @@ const PEER_AGENT = {
   id: 9,
   kind: 'peer_bot',
   name: '研究助手',
-  icon: 'https://bot.myfund.work/favicon.svg',
-  open_url: 'https://bot.myfund.work/42',
+  icon: 'https://invstbot.com/favicon.svg',
+  open_url: 'https://invstbot.com/42',
 };
 
 test('local answers do not invent a delivery pill', () => {
@@ -425,7 +425,7 @@ test('peer_bot tips show 已发消息给 and 投递未完成 without expert quer
   assert.equal(items[1].delivery.selected, true);
   assert.equal(deliveryVerb(items[1].delivery.direction, items[1].delivery.status), '已发消息给');
   const opened = deliveryOpenUrl(items[1].delivery);
-  assert.equal(opened, 'https://bot.myfund.work/42');
+  assert.equal(opened, 'https://invstbot.com/42');
   assert.equal(new URL(opened).searchParams.get('expert_call_id'), null);
 
   const failed = {
@@ -448,7 +448,7 @@ test('peer_bot tips show 已发消息给 and 投递未完成 without expert quer
   assert.equal(failedItems[1].delivery.status, 'failed');
   assert.equal(deliveryVerb(failedItems[1].delivery.direction, failedItems[1].delivery.status), '投递未完成');
   assert.equal(failedItems.at(-1).text, '专家内部错误');
-  assert.equal(deliveryOpenUrl(failedItems[1].delivery), 'https://bot.myfund.work/42');
+  assert.equal(deliveryOpenUrl(failedItems[1].delivery), 'https://invstbot.com/42');
   assert.equal(new URL(deliveryOpenUrl(failedItems[1].delivery)).searchParams.get('expert_call_id'), null);
 });
 
@@ -458,7 +458,7 @@ function peerFace(id, name) {
     kind: 'peer_bot',
     name,
     icon: '',
-    open_url: `https://bot.myfund.work/${id}`,
+    open_url: `https://invstbot.com/${id}`,
     bot: { id, name, icon: null },
   };
 }
@@ -588,7 +588,7 @@ test('one bot pair keeps a single tip that follows the latest hop', () => {
   assert.deepEqual(inbound.map((item) => item.role), ['bot', 'delivery', 'bot']);
   assert.equal(inbound[1].delivery.call_id, 'in-b');
   assert.equal(deliveryVerb(inbound[1].delivery.direction, inbound[1].delivery.status), '消息来自');
-  assert.equal(inbound[1].delivery.agent.open_url, 'https://bot.myfund.work/3');
+  assert.equal(inbound[1].delivery.agent.open_url, 'https://invstbot.com/3');
   assert.deepEqual(
     inbound.filter((item) => item.role === 'bot').map((item) => item.text),
     ['第一答', '第二答'],
