@@ -79,7 +79,8 @@ class PeerThreadBuildTests(unittest.TestCase):
         self.assertEqual(reply["role"], "agent")
         self.assertEqual(reply["text"], "")
         self.assertNotIn("数字 数字", reply["summary"])
-        self.assertEqual(reply["reader"]["title"], "茅台深度")
+        # 旧 reader 用 request 里的 user_text 当标题（#158），不取正文 H1。
+        self.assertEqual(reply["reader"]["title"], "原话")
         self.assertIn("数字 数字", reply["reader"]["markdown"])
         self.assertEqual(thread["messages"][3]["phase"], "complete")
 

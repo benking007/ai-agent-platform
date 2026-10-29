@@ -157,6 +157,7 @@ export default function ExpertAnalysis() {
       {readerView ? (
         <Reader
           reader={readerView.reader}
+          botId={botId}
           shareSessionId={readerView.shareSessionId}
           shareMessages={readerView.shareMessages}
           onClose={() => setReaderView(null)}

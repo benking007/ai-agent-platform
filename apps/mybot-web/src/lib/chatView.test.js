@@ -201,7 +201,8 @@ test('long expert reports render as a page card that opens the in-app reader', (
   assert.match(chat, /setReaderView/);
   assert.match(chat, /shareSessionId/);
   assert.match(chat, /On this page/);
-  assert.match(chat, /研报/);
+  assert.match(chat, /页面/);
+  assert.match(chat, /libraryFile/);
   assert.match(chat, /role="dialog"/);
   assert.match(chat, /aria-label="关闭阅读"/);
   assert.match(chat, /aria-label="分享"/);

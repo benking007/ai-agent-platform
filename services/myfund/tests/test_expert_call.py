@@ -17,6 +17,7 @@ from app.answer_cards import ensure_reader_report_body
 from app.db import get_conn, init_db
 from app.expert import _expert_max_iter
 from app.main import app
+from app.mybot_library import library_preview, list_library
 from app.points import InsufficientPointsError, ensure_points_for_run
 from app.tests import set_points_balance
 
@@ -718,8 +719,16 @@ class ExpertCallApiTests(unittest.TestCase):
                 (sent.json()["run_id"],),
             ).fetchone()
         self.assertEqual(row["status"], "succeeded")
-        self.assertIn("资金面待补", row["answer"])
         self.assertFalse(row["error"])
+        self.assertIn("<!--library_page", row["answer"])
+        self.assertIn("PE 18.2", row["answer"])
+        self.assertNotIn("## 估值", row["answer"])
+        with get_conn() as conn:
+            items = list_library(conn, self.alice_id, bot_id)["items"]
+            self.assertEqual(len(items), 1)
+            self.assertEqual(items[0]["source"], "bot")
+            preview = library_preview(conn, self.alice_id, bot_id, int(items[0]["id"]))
+        self.assertIn("资金面待补", preview["preview"]["text"])
 
 
 if __name__ == "__main__":

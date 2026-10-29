@@ -377,6 +377,8 @@ class MybotApiTests(unittest.TestCase):
             ).fetchone()
         self.assertEqual(row["status"], "succeeded")
         self.assertIn("估值与资金面共振", row["answer"])
+        self.assertNotIn("估值收缩", row["answer"])
+        self.assertNotIn("## 估值", row["answer"])
 
         listed = self.client.get(f"/api/mybots/{bot_id}/runs", headers=self.alice)
         self.assertEqual(listed.status_code, 200, listed.text)
@@ -387,11 +389,27 @@ class MybotApiTests(unittest.TestCase):
         self.assertEqual(run["delivery"]["direction"], "from")
         cards = run["cards"]
         self.assertEqual(cards[0]["type"], "reader")
-        self.assertEqual(cards[0]["title"], "帮我写一份茅台深度研报")
-        self.assertIn("估值与资金面共振", cards[0]["markdown"])
-        self.assertIn("## 结论", cards[0]["markdown"])
-        self.assertLess(len(run["answer"]), len(report))
+        self.assertEqual(cards[0]["kind"], "library")
+        self.assertEqual(cards[0]["title"], "贵州茅台深度分析")
+        self.assertIn("估值与资金面共振", cards[0]["excerpt"])
+        self.assertEqual(cards[0]["toc"][:2], ["结论", "估值"])
+        self.assertFalse(str(cards[0].get("markdown") or "").strip())
+        item_id = int(cards[0]["library_item_id"])
+        self.assertGreater(item_id, 0)
+        self.assertLess(len(run["answer"]), len(report) + 400)
         self.assertTrue(run["answer"].strip())
+        library = self.client.get(f"/api/mybots/{bot_id}/library", headers=self.alice)
+        self.assertEqual(library.status_code, 200, library.text)
+        matched = [item for item in library.json()["items"] if int(item["id"]) == item_id]
+        self.assertEqual(len(matched), 1)
+        self.assertEqual(matched[0]["source"], "bot")
+        self.assertIn("贵州茅台深度分析", matched[0]["title"])
+        preview = self.client.get(
+            f"/api/mybots/{bot_id}/library/{item_id}",
+            headers=self.alice,
+        )
+        self.assertEqual(preview.status_code, 200, preview.text)
+        self.assertIn("估值收缩", preview.json()["preview"]["text"])
 
     def test_long_local_answer_stays_plain_without_reader_card(self):
         created = self.client.post(

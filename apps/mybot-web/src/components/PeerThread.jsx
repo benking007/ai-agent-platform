@@ -6,16 +6,19 @@ import { isFormalInvestSessionId } from '../lib/shareSession.js';
 
 function DocIcon() {
   return (
-    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
-      <path d="M7 3.8h7.2L19 8.6V20.2H7V3.8z" />
-      <path d="M14.2 3.8V8.6H19" />
-      <path d="M10 12.4h6M10 15.8h4.5" />
+    <svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true">
+      <rect x="3.5" y="2.5" width="17" height="19" rx="3" fill="#fff" stroke="#d0d5dd" />
+      <path d="M14 2.8v5.2h5" fill="none" stroke="#d0d5dd" strokeWidth="1.2" />
+      <rect x="7.2" y="13.2" width="2.1" height="5" rx="0.6" fill="#f5a524" />
+      <rect x="10.6" y="11" width="2.1" height="7.2" rx="0.6" fill="#3b82f6" />
+      <rect x="14" y="14.4" width="2.1" height="3.8" rx="0.6" fill="#22a06b" />
     </svg>
   );
 }
 
 function ReportLink({ reader, shareSessionId, onOpen }) {
   const toc = Array.isArray(reader.toc) ? reader.toc : [];
+  const title = reader.title || '页面';
   return (
     <button
       type="button"
@@ -25,9 +28,9 @@ function ReportLink({ reader, shareSessionId, onOpen }) {
         shareSessionId: shareSessionId || '',
         shareMessages: [],
       })}
-      aria-label={`打开${reader.title || '研报'}`}
+      aria-label={`打开${title}`}
     >
-      <h3 className="page-card-title">{reader.title}</h3>
+      <h3 className="page-card-title">{title}</h3>
       {reader.excerpt ? <p className="page-card-excerpt">{reader.excerpt}</p> : null}
       {toc.length ? (
         <div className="page-card-toc">
@@ -44,8 +47,8 @@ function ReportLink({ reader, shareSessionId, onOpen }) {
           <DocIcon />
         </span>
         <span className="page-card-foot-copy">
-          <span className="page-card-foot-title">{reader.title}</span>
-          <span className="page-card-foot-sub">研报</span>
+          <span className="page-card-foot-title">{title}</span>
+          <span className="page-card-foot-sub">页面</span>
         </span>
       </div>
     </button>
@@ -107,15 +110,16 @@ export function PeerThreadSheet({
               className={`peer-turn ${fromAgent ? 'agent' : 'bot'}`}
               data-kind={message.kind}
             >
+              {message.text ? (
+                <PeerBubble text={message.text} bots={bots} onOpenBot={onOpenBot} />
+              ) : null}
               {message.reader ? (
                 <ReportLink
                   reader={message.reader}
                   shareSessionId={shareSessionId}
                   onOpen={onOpenReader}
                 />
-              ) : (
-                <PeerBubble text={message.text} bots={bots} onOpenBot={onOpenBot} />
-              )}
+              ) : null}
             </article>
           );
         })}

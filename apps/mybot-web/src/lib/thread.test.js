@@ -850,6 +850,45 @@ test('long local markdown stays a plain bubble without 研报 page-card or deliv
   assert.equal(readerFromMarkdown('短答'), null);
 });
 
+test('local library page keeps the lead and does not require embedded markdown', () => {
+  const items = threadItems([
+    {
+      status: 'succeeded',
+      execution: 'local',
+      user_message: '写成页面',
+      answer: '先看结论。估值中性。',
+      cards: [{
+        type: 'reader',
+        kind: 'library',
+        title: '会话制借鉴',
+        excerpt: '先看结论。估值中性。',
+        toc: ['背景与目标', '存储设计'],
+        library_item_id: 42,
+        markdown: '',
+      }],
+    },
+  ]);
+  assert.equal(items[1].role, 'bot');
+  assert.equal(items[1].text, '先看结论。估值中性。');
+  assert.equal(items[1].reader.kind, 'library');
+  assert.equal(items[1].reader.libraryItemId, 42);
+  assert.equal(items[1].reader.markdown, '');
+  assert.equal(items[1].reader.title, '会话制借鉴');
+  assert.deepEqual(items[1].reader.toc, ['背景与目标', '存储设计']);
+});
+
+test('library page marker becomes a card and leaves the comment out of the bubble', () => {
+  const split = splitStructured(
+    '导语第一句。导语第二句。\n\n<!--library_page {"id":7,"title":"页面标题","summary":"导语第一句。导语第二句。","toc":["背景"]}-->',
+    { execution: 'local' },
+  );
+  assert.equal(split.reader.libraryItemId, 7);
+  assert.equal(split.reader.title, '页面标题');
+  assert.equal(split.reader.kind, 'library');
+  assert.equal(split.text.includes('library_page'), false);
+  assert.match(split.text, /导语第一句/);
+});
+
 test('long expert markdown becomes a reader card and leaves the bubble empty', () => {
   assert.equal(isLongForm('盘前没有新公告。'), false);
   assert.equal(allowsPageCard({ execution: 'expert' }), true);

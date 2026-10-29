@@ -46,6 +46,36 @@ test('normalizePeerThread keeps order and hides the full report behind the reade
   assert.equal(peerThreadLabel(view.messages[1]), '进度');
 });
 
+test('library page reply keeps the lead and the item id without embedded markdown', () => {
+  const view = normalizePeerThread({
+    call_id: 'exp_lib',
+    status: 'succeeded',
+    agent: { name: '麦复AI专家', kind: 'myfund_expert' },
+    messages: [
+      {
+        id: 'reply',
+        role: 'agent',
+        kind: 'reply',
+        text: '估值与资金面共振。',
+        summary: '估值与资金面共振。',
+        reader: {
+          type: 'reader',
+          kind: 'library',
+          title: '贵州茅台深度分析',
+          excerpt: '估值与资金面共振。',
+          toc: ['结论', '估值'],
+          library_item_id: 15,
+          markdown: '',
+        },
+      },
+    ],
+  });
+  assert.equal(view.messages[0].text, '估值与资金面共振。');
+  assert.equal(view.messages[0].reader.libraryItemId, 15);
+  assert.equal(view.messages[0].reader.markdown, '');
+  assert.deepEqual(view.messages[0].reader.toc, ['结论', '估值']);
+});
+
 test('readout is a bot bubble after the reply and is not another progress line', () => {
   const view = normalizePeerThread({
     call_id: 'exp_read',

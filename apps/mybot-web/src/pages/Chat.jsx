@@ -173,19 +173,22 @@ function AskCard({ ask, disabled, onChoose, onDismiss, answered, selected }) {
 
 function DocIcon() {
   return (
-    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
-      <path d="M7 3.8h7.2L19 8.6V20.2H7V3.8z" />
-      <path d="M14.2 3.8V8.6H19" />
-      <path d="M10 12.4h6M10 15.8h4.5" />
+    <svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true">
+      <rect x="3.5" y="2.5" width="17" height="19" rx="3" fill="#fff" stroke="#d0d5dd" />
+      <path d="M14 2.8v5.2h5" fill="none" stroke="#d0d5dd" strokeWidth="1.2" />
+      <rect x="7.2" y="13.2" width="2.1" height="5" rx="0.6" fill="#f5a524" />
+      <rect x="10.6" y="11" width="2.1" height="7.2" rx="0.6" fill="#3b82f6" />
+      <rect x="14" y="14.4" width="2.1" height="3.8" rx="0.6" fill="#22a06b" />
     </svg>
   );
 }
 
 function PageCard({ reader, onOpen }) {
   const toc = Array.isArray(reader.toc) ? reader.toc : [];
+  const title = reader.title || '页面';
   return (
-    <button type="button" className="page-card" onClick={onOpen} aria-label={`打开${reader.title || '研报'}`}>
-      <h3 className="page-card-title">{reader.title}</h3>
+    <button type="button" className="page-card" onClick={onOpen} aria-label={`打开${title}`}>
+      <h3 className="page-card-title">{title}</h3>
       {reader.excerpt ? <p className="page-card-excerpt">{reader.excerpt}</p> : null}
       {toc.length ? (
         <div className="page-card-toc">
@@ -202,8 +205,8 @@ function PageCard({ reader, onOpen }) {
           <DocIcon />
         </span>
         <span className="page-card-foot-copy">
-          <span className="page-card-foot-title">{reader.title}</span>
-          <span className="page-card-foot-sub">研报</span>
+          <span className="page-card-foot-title">{title}</span>
+          <span className="page-card-foot-sub">页面</span>
         </span>
       </div>
     </button>
@@ -219,12 +222,47 @@ function IconShareIos() {
   );
 }
 
-export function Reader({ reader, shareSessionId, shareMessages, onClose, bots = null, onOpenBot = null }) {
+export function Reader({ reader, botId = null, shareSessionId, shareMessages, onClose, bots = null, onOpenBot = null }) {
   const [shareOpen, setShareOpen] = useState(false);
   const readerBodyRef = useRef(null);
-  const title = reader.title || '研报';
+  const embedded = String(reader.markdown || '').trim();
+  const libraryItemId = Number(reader.libraryItemId || reader.library_item_id) || 0;
+  const [markdown, setMarkdown] = useState(embedded);
+  const [phase, setPhase] = useState(embedded || !libraryItemId ? 'ready' : 'loading');
+  const title = reader.title || '页面';
   const toc = Array.isArray(reader.toc) ? reader.toc : [];
-  const readerMarkdown = stripInBodyTocSection(reader.markdown || '');
+
+  useEffect(() => {
+    if (embedded || !libraryItemId) {
+      setMarkdown(embedded);
+      setPhase('ready');
+      return undefined;
+    }
+    if (!botId) {
+      setMarkdown('');
+      setPhase('error');
+      return undefined;
+    }
+    let cancelled = false;
+    setPhase('loading');
+    setMarkdown('');
+    mybotsApi.libraryFile(botId, libraryItemId)
+      .then((blob) => blob.text())
+      .then((text) => {
+        if (cancelled) return;
+        const next = String(text || '');
+        setMarkdown(next);
+        setPhase(next.trim() ? 'ready' : 'error');
+      })
+      .catch(() => {
+        if (!cancelled) setPhase('error');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [botId, embedded, libraryItemId]);
+
+  const readerMarkdown = stripInBodyTocSection(markdown || '');
 
   const jumpToTocItem = (item) => {
     const id = headingIdByTitle(readerMarkdown, item);
@@ -268,7 +306,11 @@ export function Reader({ reader, shareSessionId, shareMessages, onClose, bots = 
                 </ul>
               </nav>
             ) : null}
-            <BotMarkdown text={readerMarkdown} withHeadingIds bots={bots} onOpenBot={onOpenBot} />
+            {phase === 'loading' ? <p className="reader-status">正在打开</p> : null}
+            {phase === 'error' ? <p className="reader-status">这一页没有打开。</p> : null}
+            {phase === 'ready' ? (
+              <BotMarkdown text={readerMarkdown} withHeadingIds bots={bots} onOpenBot={onOpenBot} />
+            ) : null}
           </div>
         </div>
       </div>
@@ -1894,6 +1936,7 @@ export default function Chat() {
       {readerView ? (
         <Reader
           reader={readerView.reader}
+          botId={id}
           shareSessionId={readerView.shareSessionId}
           shareMessages={readerView.shareMessages}
           bots={bots}
