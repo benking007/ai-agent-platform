@@ -74,10 +74,10 @@ test('manage routes and chat entry point', () => {
   assert.match(home, /backTo=\{`\/\$\{botId\}`\}/);
   assert.match(css, /\.manage-shell \.rail-toggle\s*\{[^}]*display:\s*none/);
   assert.match(home, /<BotFace bot=\{bot\} size="lg"/);
-  assert.match(css, /--avatar-lg:\s*48px/);
-  assert.match(css, /--avatar-lg-capsule-w:\s*60px/);
-  assert.match(css, /--avatar-lg-capsule-h:\s*34px/);
-  assert.match(css, /--avatar-lg-clip:\s*52px/);
+  assert.match(css, /--avatar-lg:\s*40px/);
+  assert.match(css, /--avatar-lg-capsule-w:\s*50px/);
+  assert.match(css, /--avatar-lg-capsule-h:\s*28px/);
+  assert.match(css, /--avatar-lg-clip:\s*43px/);
   assert.match(css, /\.bot-face-lg\s*\{[^}]*width:\s*var\(--avatar-lg\)/s);
   assert.match(css, /\.bot-face-lg\s*\{[^}]*height:\s*var\(--avatar-lg\)/s);
   assert.match(css, /\.bot-face-lg\[data-shape="capsule"\]\s*\{[^}]*width:\s*var\(--avatar-lg-capsule-w\)/s);
@@ -85,7 +85,7 @@ test('manage routes and chat entry point', () => {
   assert.match(css, /\.bot-face-lg\[data-shape="diamond"\][\s\S]*?width:\s*var\(--avatar-lg-clip\)/);
   assert.match(css, /\.bot-face-lg\[data-shape="hexagon"\][\s\S]*?height:\s*var\(--avatar-lg-clip\)/);
   assert.match(css, /\.bot-face-xl\s*\{[^}]*width:\s*var\(--avatar-xl\)/s);
-  assert.match(css, /--avatar-xl:\s*96px/);
+  assert.match(css, /--avatar-xl:\s*80px/);
   assert.doesNotMatch(css, /\.manage-profile \.bot-face\s*\{/);
 });
 

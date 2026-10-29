@@ -257,18 +257,18 @@ test('chat uses an icon rail, floating glass chip/composer and enter-to-send', (
   assert.match(css, /\.rail-icon\s*\{[^}]*background-color:\s*transparent/s);
   assert.match(css, /\.rail-icon\.on\s*\{[^}]*background-color:\s*var\(--rail-plate-bg\)/s);
   assert.doesNotMatch(css, /\.rail-icon\s*\{[^}]*background-color:\s*var\(--rail-plate-bg\)/s);
-  assert.match(css, /--avatar-sm:\s*28px/);
-  assert.match(css, /--avatar-md:\s*34px/);
-  assert.match(css, /--avatar-lg:\s*48px/);
-  assert.match(css, /--avatar-xl:\s*96px/);
-  assert.match(css, /--avatar-sm-capsule-w:\s*36px/);
-  assert.match(css, /--avatar-sm-capsule-h:\s*20px/);
-  assert.match(css, /--avatar-md-capsule-w:\s*42px/);
-  assert.match(css, /--avatar-md-capsule-h:\s*25px/);
-  assert.match(css, /--avatar-md-clip:\s*37px/);
-  assert.match(css, /--avatar-lg-capsule-w:\s*60px/);
-  assert.match(css, /--avatar-lg-capsule-h:\s*34px/);
-  assert.match(css, /--avatar-lg-clip:\s*52px/);
+  assert.match(css, /--avatar-sm:\s*23px/);
+  assert.match(css, /--avatar-md:\s*28px/);
+  assert.match(css, /--avatar-lg:\s*40px/);
+  assert.match(css, /--avatar-xl:\s*80px/);
+  assert.match(css, /--avatar-sm-capsule-w:\s*30px/);
+  assert.match(css, /--avatar-sm-capsule-h:\s*17px/);
+  assert.match(css, /--avatar-md-capsule-w:\s*35px/);
+  assert.match(css, /--avatar-md-capsule-h:\s*21px/);
+  assert.match(css, /--avatar-md-clip:\s*31px/);
+  assert.match(css, /--avatar-lg-capsule-w:\s*50px/);
+  assert.match(css, /--avatar-lg-capsule-h:\s*28px/);
+  assert.match(css, /--avatar-lg-clip:\s*43px/);
   assert.match(css, /\.bot-face-md\s*\{[^}]*width:\s*var\(--avatar-md\)/s);
   assert.match(css, /\.bot-face-md\s*\{[^}]*height:\s*var\(--avatar-md\)/s);
   assert.match(css, /\.bot-face-md\[data-shape="capsule"\]\s*\{[^}]*width:\s*var\(--avatar-md-capsule-w\)/s);
@@ -411,6 +411,24 @@ test('chat uses an icon rail, floating glass chip/composer and enter-to-send', (
     /\.rail-icon\.on \.bot-face:not\(\.busy\)\s*\{[^}]*rotate\(calc\(var\(--face-lean\) \* -1\)\)[^}]*scale\(var\(--face-select\)\)/,
   );
   assert.match(css, /\.rail-icon\.on \.bot-face\s*\{[^}]*--face-select:\s*1\.06/s);
+  assert.match(css, /color-mix\(in srgb, var\(--face\) 88%, #fff\)/);
+  assert.match(css, /color-mix\(in srgb, var\(--face\) 86%, #000\)/);
+  assert.match(css, /radial-gradient\(/);
+  const gazeAt = css.indexOf('Hover gaze');
+  const gaze = css.slice(gazeAt, css.indexOf('@media', gazeAt));
+  assert.match(gaze, /\.bot-face\.gaze:not\(\.busy\)/);
+  assert.match(gaze, /translate\(calc\(var\(--gaze-x\) \* 4%\), calc\(var\(--gaze-y\) \* 4%\)\)/);
+  assert.match(gaze, /rotate\(calc\(var\(--face-lean\) \* -1 \+ var\(--gaze-x\) \* 10deg\)\)/);
+  assert.match(gaze, /var\(--eye-shift-x\) \+ var\(--gaze-x\) \* 9%/);
+  assert.match(gaze, /var\(--eye-shift-y\) \+ var\(--gaze-y\) \* 8%/);
+  assert.match(
+    css,
+    /prefers-reduced-motion: reduce[\s\S]*\.bot-face\.gaze:not\(\.busy\)[\s\S]*rotate\(calc\(var\(--face-lean\) \* -1\)\)/,
+  );
+  assert.match(
+    css,
+    /prefers-reduced-motion: reduce[\s\S]*\.bot-face\.gaze \.eyes[\s\S]*translate\(var\(--eye-shift-x\), var\(--eye-shift-y\)\)/,
+  );
   assert.match(css, /\.bubble\.user\s*\{[^}]*background:\s*var\(--user\)/s);
   assert.match(css, /\.bubble\.user\s*\{[^}]*color:\s*var\(--user-ink,\s*#fff\)/s);
   assert.match(css, /\.bubble\s*\{[^}]*font-size:\s*var\(--thread-body\)/s);
@@ -506,6 +524,13 @@ test('rail hover intro and create/edit icon picker stay in the product', () => {
   const edit = readFileSync(new URL('../pages/manage/BotEdit.jsx', import.meta.url), 'utf8');
   assert.match(picker, /animated=\{false\}/);
   assert.match(picker, /icon-picker-preview[\s\S]*size="lg"/);
+  assert.match(picker, /data-gaze-root/);
+  assert.match(face, /data-gaze-root/);
+  assert.match(face, /prefers-reduced-motion: reduce/);
+  assert.match(face, /--gaze-x/);
+  assert.match(face, /--gaze-y/);
+  assert.match(face, /pointerleave/);
+  assert.match(rail, /data-gaze-root/);
   assert.match(created, /<IconPicker/);
   assert.match(created, /icon: compactIcon\(icon\)/);
   assert.match(edit, /<IconPicker/);

@@ -10,7 +10,7 @@ export default function IconPicker({ value, name, onChange }) {
 
   return (
     <div className="icon-picker">
-      <div className="icon-picker-preview">
+      <div className="icon-picker-preview" data-gaze-root="">
         <BotFace icon={icon} name={name} size="lg" animated={false} />
         <span>色块 + 眼睛，可先选一个</span>
       </div>
@@ -22,6 +22,7 @@ export default function IconPicker({ value, name, onChange }) {
             role="radio"
             aria-checked={icon.shape === shape.id}
             className={`icon-shape${icon.shape === shape.id ? ' on' : ''}`}
+            data-gaze-root=""
             onClick={() => pick({ shape: shape.id })}
             title={shape.label}
           >
