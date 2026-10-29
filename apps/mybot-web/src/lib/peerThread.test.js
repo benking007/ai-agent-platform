@@ -160,7 +160,7 @@ test('peer thread fills the chat column and does not render the report body', ()
   assert.match(sheet, /className="page-card"/);
   assert.match(sheet, /className="bubble bot"/);
   assert.equal(sheet.includes('peer-meta'), false);
-  assert.equal(sheet.includes('peerThreadLabel'), false);
+  assert.match(sheet, /aria-label=\{peerThreadLabel\(message\)/);
   assert.match(sheet, /mybotsApi\.peerThread/);
   assert.equal(sheet.includes('reader.markdown'), false);
   assert.equal(sheet.includes('window.open'), false);

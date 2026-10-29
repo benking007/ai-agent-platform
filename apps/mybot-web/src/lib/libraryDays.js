@@ -1,3 +1,5 @@
+import { currentLanguage, translate } from './i18n.js';
+
 const SHANGHAI = 'Asia/Shanghai';
 
 function parseLibraryInstant(value) {
@@ -21,9 +23,20 @@ function shanghaiDate(value) {
   }).format(date);
 }
 
-export function libraryHoverTime(createdAt) {
+export function libraryHoverTime(createdAt, language = currentLanguage()) {
   const date = parseLibraryInstant(createdAt);
   if (!date) return '';
+  if (language === 'en') {
+    return new Intl.DateTimeFormat('en', {
+      timeZone: SHANGHAI,
+      weekday: 'short',
+      month: 'short',
+      day: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit',
+      hourCycle: 'h23',
+    }).format(date);
+  }
   const parts = new Intl.DateTimeFormat('zh-CN', {
     timeZone: SHANGHAI,
     month: 'numeric',
@@ -46,8 +59,8 @@ export function libraryDayLabel(createdAt, now = new Date()) {
   if (!key) return '';
   const today = shanghaiDate(now.toISOString());
   const yesterday = shanghaiDate(new Date(now.getTime() - 24 * 60 * 60 * 1000).toISOString());
-  if (key === today) return '今天';
-  if (key === yesterday) return '昨天';
+  if (key === today) return translate('library.today');
+  if (key === yesterday) return translate('library.yesterday');
   return key;
 }
 
@@ -55,7 +68,7 @@ export function groupLibraryByDay(items, now = new Date()) {
   const groups = [];
   const index = new Map();
   for (const item of items || []) {
-    const label = libraryDayLabel(item?.created_at, now) || '更早';
+    const label = libraryDayLabel(item?.created_at, now) || translate('library.earlier');
     let group = index.get(label);
     if (!group) {
       group = { label, items: [] };

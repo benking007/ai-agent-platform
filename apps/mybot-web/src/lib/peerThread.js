@@ -1,5 +1,6 @@
 /** 站内 bot↔代理对话流。本轮只读；continuable 即使服务端将来放开，UI 仍先关掉。 */
 
+import { translate } from './i18n.js';
 import { resolveAgentIcon } from './thread.js';
 
 export const PEER_FAILED_TEXT = '投递未完成';
@@ -91,7 +92,7 @@ export function normalizePeerThread(raw) {
     agent: {
       id: agent.id ?? null,
       kind: clip(agent.kind),
-      name: name || '助手',
+      name,
       icon: resolveAgentIcon(agent),
       open_url: clip(agent.open_url),
     },
@@ -101,9 +102,9 @@ export function normalizePeerThread(raw) {
 
 export function peerThreadLabel(message) {
   if (!message) return '';
-  if (message.kind === 'brief') return '派发简报';
-  if (message.kind === 'progress') return '进度';
-  if (message.kind === 'readout') return '解读';
-  if (message.kind === 'failed') return PEER_FAILED_TEXT;
+  if (message.kind === 'brief') return translate('peer.brief');
+  if (message.kind === 'progress') return translate('peer.progress');
+  if (message.kind === 'readout') return translate('peer.readout');
+  if (message.kind === 'failed') return translate('chat.deliveryFailed');
   return '';
 }

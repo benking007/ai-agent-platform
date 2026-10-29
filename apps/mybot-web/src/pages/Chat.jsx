@@ -233,9 +233,9 @@ function ReaderSkeleton({ title }) {
 }
 
 function PageCard({ reader, onOpen }) {
-  const { t } = useTranslation();
+  const { t, language } = useTranslation();
   const toc = Array.isArray(reader.toc) ? reader.toc : [];
-  const title = reader.title || t('chat.page');
+  const title = localizeChrome(reader.title, language) || t('chat.page');
   return (
     <button type="button" className="page-card" onClick={onOpen} aria-label={t('chat.openPage', { title })}>
       <h3 className="page-card-title">{title}</h3>
@@ -273,14 +273,14 @@ function IconShareIos() {
 }
 
 export function Reader({ reader, botId = null, shareSessionId, shareMessages, onClose, bots = null, onOpenBot = null }) {
-  const { t } = useTranslation();
+  const { t, language } = useTranslation();
   const [shareOpen, setShareOpen] = useState(false);
   const readerBodyRef = useRef(null);
   const embedded = String(reader.markdown || '').trim();
   const libraryItemId = Number(reader.libraryItemId || reader.library_item_id) || 0;
   const [markdown, setMarkdown] = useState(embedded);
   const [phase, setPhase] = useState(embedded || !libraryItemId ? 'ready' : 'loading');
-  const title = reader.title || t('chat.page');
+  const title = localizeChrome(reader.title, language) || t('chat.page');
   const toc = Array.isArray(reader.toc) ? reader.toc : [];
 
   useEffect(() => {
@@ -434,7 +434,7 @@ function TaskApprovalCard({ card, disabled, onChoose, onDismiss, answered, selec
       <div className="ask-card" aria-label={t('chat.taskConfirm')}>
         <div className="ask-head">
           <div className="ask-title-col">
-            <p className="ask-kicker">{card.title || t('chat.taskConfirm')}</p>
+            <p className="ask-kicker">{localizeChrome(card.title, language) || t('chat.taskConfirm')}</p>
             <p className="ask-question">{card.summary || t('chat.taskSummaryFallback')}</p>
           </div>
           {open ? (
@@ -558,9 +558,8 @@ function ThinkingLine({ lines, fallback = '正在思考' }) {
     return () => window.clearInterval(timer);
   }, [count, signature]);
 
-  const full = count
-    ? thinkingLineAt(lines, tick, Number.POSITIVE_INFINITY)
-    : quiet;
+  const rawFull = count ? thinkingLineAt(lines, tick, Number.POSITIVE_INFINITY) : '';
+  const full = count ? localizeChrome(rawFull, language) : quiet;
   const text = count ? truncateThinkingLine(full) : quiet;
   const prevTextRef = useRef(text);
   const [enter, setEnter] = useState(false);
@@ -2119,7 +2118,7 @@ export default function Chat() {
                 </div>
               );
             })}
-            {error ? <p className="error">{error}</p> : null}
+            {error ? <p className="error">{localizeChrome(error, language)}</p> : null}
             <div ref={streamEndRef} />
           </div>
           <button

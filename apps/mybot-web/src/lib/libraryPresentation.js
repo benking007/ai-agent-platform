@@ -1,18 +1,23 @@
+import { translate } from './i18n.js';
+
 const IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'webp', 'gif']);
 
+const TYPE_LABEL_KEYS = {
+  link: 'library.page',
+  image: 'library.image',
+  text: 'library.text',
+  csv: 'library.table',
+  file: 'library.file',
+};
+
 const TYPE_LABELS = {
-  link: '页面',
-  image: '图片',
   markdown: 'Markdown',
   pdf: 'PDF',
   doc: 'Word',
   docx: 'Word',
   xls: 'Excel',
   xlsx: 'Excel',
-  text: '文本',
-  csv: '表格',
   json: 'JSON',
-  file: '文件',
 };
 
 export function libraryExt(item) {
@@ -39,7 +44,8 @@ export function libraryRowType(item) {
 }
 
 export function libraryTypeLabel(type) {
-  return TYPE_LABELS[type] || '资料';
+  if (TYPE_LABEL_KEYS[type]) return translate(TYPE_LABEL_KEYS[type]);
+  return TYPE_LABELS[type] || translate('library.item');
 }
 
 export function isBareUrl(value) {
@@ -49,9 +55,9 @@ export function isBareUrl(value) {
 export function hostLabel(url) {
   try {
     const host = new URL(String(url || '')).hostname.replace(/^www\./i, '');
-    return host || '链接';
+    return host || translate('library.link');
   } catch {
-    return '链接';
+    return translate('library.link');
   }
 }
 
@@ -61,7 +67,7 @@ export function libraryRowTitle(item) {
     if (title && !isBareUrl(title)) return title;
     return hostLabel(item?.url || title);
   }
-  return title || '未命名';
+  return title || translate('library.untitled');
 }
 
 export function libraryOpenMode(type) {

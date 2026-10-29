@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { dictionaries } from './i18n.js';
 import {
   connectorAction,
   connectorActionLabel,
@@ -49,10 +50,12 @@ test('market is a modal and secrets stay in the second dialog', () => {
     market.indexOf('function MarketDialog'),
     market.indexOf('function DetailDialog'),
   );
-  assert.match(marketDialog, /连接应用/);
-  assert.match(marketDialog, /已连接 \{connectedCount\} 个/);
-  assert.match(marketDialog, /搜索应用/);
-  assert.match(marketDialog, /aria-label="关闭"/);
+  assert.match(marketDialog, /connectors\.title/);
+  assert.equal(dictionaries.zh['connectors.title'], '连接应用');
+  assert.match(marketDialog, /connectors\.connectedLead/);
+  assert.equal(dictionaries.zh['connectors.connectedLead'].includes('已连接 {count} 个'), true);
+  assert.match(marketDialog, /connectors\.search/);
+  assert.match(marketDialog, /common\.close/);
   assert.equal(marketDialog.includes('type="password"'), false);
   assert.equal(marketDialog.includes('placeholder='), true);
   assert.match(market, /createPortal/);
@@ -62,18 +65,21 @@ test('market is a modal and secrets stay in the second dialog', () => {
   assert.match(market, /data-testid="connector-email"/);
   assert.match(market, /data-testid="connector-authcode"/);
   assert.match(market, /data-testid="connector-provider"/);
-  assert.match(market, /邮箱地址/);
-  assert.match(market, /授权码/);
+  assert.match(market, /connectors\.email/);
+  assert.equal(dictionaries.zh['connectors.email'], '邮箱地址');
+  assert.match(market, /connectors\.authCode/);
+  assert.equal(dictionaries.zh['connectors.authCode'], '授权码');
   assert.match(market, /credential_form === 'email_authcode'/);
-  assert.match(market, /更换授权码/);
-  assert.match(market, /断开/);
-  assert.match(market, /即将支持/);
-  assert.match(market, /登录授权/);
-  assert.match(market, /个人 MCP URL/);
-  assert.match(market, /粘贴并连接/);
+  assert.match(market, /connectors\.replaceAuthCode/);
+  assert.match(market, /connectors\.disconnect/);
+  assert.match(market, /connectors\.soonShort/);
+  assert.match(market, /connectors\.loginAuth/);
+  assert.match(market, /connectors\.mcpUrl/);
+  assert.match(market, /connectors\.pasteConnect/);
   assert.match(market, /data-testid="connector-authorize"/);
   assert.match(market, /data-testid="connector-enable"/);
-  assert.match(market, /启用/);
+  assert.match(market, /connectors\.enable/);
+  assert.equal(dictionaries.zh['connectors.enable'], '启用');
   assert.match(market, /connector-oauth/);
   assert.match(market, /notifyConnectionsChanged/);
   assert.match(api, /\/api\/connectors\/connections/);
@@ -114,15 +120,17 @@ test('connector errors become Chinese and actions branch by auth', () => {
 });
 
 test('google market is one install entry and the picker only offers wired apps', () => {
-  assert.match(market, /选择要安装的 Google 插件/);
-  assert.match(market, /你可以随时在设置中重新选择/);
-  assert.match(market, /安装所选插件/);
+  assert.match(market, /connectors\.googleTitle/);
+  assert.equal(dictionaries.zh['connectors.googleTitle'], '选择要安装的 Google 插件');
+  assert.match(market, /connectors\.googleReselect/);
+  assert.match(market, /connectors\.installSelected/);
+  assert.equal(dictionaries.zh['connectors.installSelected'], '安装所选插件');
   assert.match(market, /marketEntries/);
   assert.match(market, /data-testid="google-install"/);
   assert.equal(market.includes('ChatGPT'), false);
   assert.equal(market.includes('OpenAI'), false);
   assert.equal(market.includes('calendarmcp'), false);
-  assert.match(market, /登录授权/);
+  assert.match(market, /connectors\.loginAuth/);
   const items = [
     { slug: 'dingtalk', name: '钉钉办公', summary: '日历', category: '办公协作', auth: 'oauth', availability: 'available', connected: false },
     { slug: 'google', name: 'Google Drive', summary: '硬盘', category: '办公协作', auth: 'oauth', availability: 'available', connected: false, install_group: 'google' },

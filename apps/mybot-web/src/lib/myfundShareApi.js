@@ -1,4 +1,5 @@
 import { getToken } from '../api.js';
+import { translate } from './i18n.js';
 
 async function request(path, { method = 'GET', body } = {}) {
   const headers = { Accept: 'application/json' };
@@ -21,7 +22,7 @@ async function request(path, { method = 'GET', body } = {}) {
   }
   if (!response.ok) {
     const detail = data?.detail;
-    const message = typeof detail === 'string' ? detail : `请求失败（${response.status}）`;
+    const message = typeof detail === 'string' ? detail : translate('api.requestFailed', { status: response.status });
     throw new Error(message);
   }
   return data;

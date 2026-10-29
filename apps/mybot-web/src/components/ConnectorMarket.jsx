@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { connectorsApi, notifyConnectionsChanged } from '../api.js';
+import { useTranslation } from './PreferencesProvider.jsx';
+import { translate } from '../lib/i18n.js';
 import ConnectorIcon from '../lib/connectorIcons.jsx';
 import {
   connectorAction,
@@ -23,20 +25,20 @@ function badge(item) {
   if (item.install_group === 'google' && Array.isArray(item.members)) {
     const wireable = item.members.filter((row) => row.availability === 'available');
     const on = wireable.filter((row) => row.connected).length;
-    if (on <= 0) return '未连接';
-    if (on >= wireable.length) return '已连接';
-    return `已连接 ${on}/${wireable.length}`;
+    if (on <= 0) return translate('connectors.disconnected');
+    if (on >= wireable.length) return translate('connectors.connected');
+    return translate('connectors.connectedPartial', { on, total: wireable.length });
   }
-  if (item.connected) return '已连接';
-  if (item.availability !== 'available') return '即将推出';
-  return '未连接';
+  if (item.connected) return translate('connectors.connected');
+  if (item.availability !== 'available') return translate('connectors.soon');
+  return translate('connectors.disconnected');
 }
 
 function secretLabel(item) {
-  if (item?.credential_form === 'email_authcode') return '授权码';
-  if (item?.slug === 'github') return '个人访问令牌';
-  if (item?.auth === 'api_key') return 'API key';
-  return 'MCP key';
+  if (item?.credential_form === 'email_authcode') return translate('connectors.authCode');
+  if (item?.slug === 'github') return translate('connectors.pat');
+  if (item?.auth === 'api_key') return translate('connectors.apiKey');
+  return translate('connectors.mcpKey');
 }
 
 function httpsLink(url) {
@@ -51,11 +53,11 @@ function httpsLink(url) {
 function openAuthUrl(url) {
   const parsed = new URL(url);
   if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-    throw new Error('授权地址无效');
+    throw new Error(translate('connectors.invalidAuthUrl'));
   }
   // 授权页回跳后要 postMessage，不能加 noopener。
   const popup = window.open(parsed.href, 'connector-oauth', 'popup,width=520,height=720');
-  if (!popup) throw new Error('浏览器拦截了授权窗口，请允许弹窗后重试。');
+  if (!popup) throw new Error(translate('connectors.popupBlocked'));
 }
 
 function MarketDialog({
@@ -66,8 +68,9 @@ function MarketDialog({
   onClose,
   onOpen,
 }) {
+  const { t } = useTranslation();
   const [query, setQuery] = useState('');
-  const [chip, setChip] = useState('全部');
+  const [chip, setChip] = useState('all');
   const categories = useMemo(() => {
     const seen = [];
     items.forEach((item) => {
@@ -75,16 +78,20 @@ function MarketDialog({
     });
     return seen;
   }, [items]);
-  const chips = ['全部', '推荐', ...categories];
+  const chips = [
+    { id: 'all', label: t('connectors.all') },
+    { id: 'featured', label: t('connectors.featured') },
+    ...categories.map((name) => ({ id: name, label: name })),
+  ];
   const q = query.trim().toLowerCase();
   const visible = items.filter((item) => {
-    if (chip === '推荐' && item.availability !== 'available' && !item.connected) return false;
-    if (chip !== '全部' && chip !== '推荐' && item.category !== chip) return false;
+    if (chip === 'featured' && item.availability !== 'available' && !item.connected) return false;
+    if (chip !== 'all' && chip !== 'featured' && item.category !== chip) return false;
     if (!q) return true;
     const memberNames = (item.members || []).map((row) => `${row.name} ${row.slug}`).join(' ');
     return `${item.name} ${item.summary} ${item.category} ${memberNames}`.toLowerCase().includes(q);
   });
-  const ranked = chip === '推荐'
+  const ranked = chip === 'featured'
     ? [...visible].sort((a, b) => connectorRecommendRank(a) - connectorRecommendRank(b))
     : visible;
 
@@ -98,38 +105,38 @@ function MarketDialog({
         onClick={stop}
       >
         <div className="modal-header">
-          <h2 id="connector-market-title" className="modal-title">连接应用</h2>
-          <button type="button" className="wl-close-circle" onClick={onClose} aria-label="关闭">
+          <h2 id="connector-market-title" className="modal-title">{t('connectors.title')}</h2>
+          <button type="button" className="wl-close-circle" onClick={onClose} aria-label={t('common.close')}>
             ×
           </button>
         </div>
         <p className="modal-desc">
-          已连接 {connectedCount} 个。连接属于当前账号，名下 bot 和专家调用共用。
+          {t('connectors.connectedLead', { count: connectedCount })}
         </p>
         <input
           className="input connector-search"
           value={query}
           onChange={(event) => setQuery(event.target.value)}
-          placeholder="搜索应用"
-          aria-label="搜索应用"
+          placeholder={t('connectors.search')}
+          aria-label={t('connectors.search')}
         />
-        <div className="connector-chips" role="tablist" aria-label="应用分类">
-          {chips.map((name) => (
+        <div className="connector-chips" role="tablist" aria-label={t('connectors.categories')}>
+          {chips.map((item) => (
             <button
-              key={name}
+              key={item.id}
               type="button"
               role="tab"
-              aria-selected={chip === name}
-              className={`connector-chip${chip === name ? ' on' : ''}`}
-              onClick={() => setChip(name)}
+              aria-selected={chip === item.id}
+              className={`connector-chip${chip === item.id ? ' on' : ''}`}
+              onClick={() => setChip(item.id)}
             >
-              {name}
+              {item.label}
             </button>
           ))}
         </div>
         {loadError ? <p className="auth-error">{loadError}</p> : null}
         {ranked.length === 0 ? (
-          <p className="connector-empty">没有匹配的应用。</p>
+          <p className="connector-empty">{t('connectors.empty')}</p>
         ) : (
           <div className="connector-grid">
             {ranked.map((item) => {
@@ -185,6 +192,7 @@ function DetailDialog({
   onAuthorize,
   onEnable,
 }) {
+  const { t } = useTranslation();
   const action = connectorAction(item);
   const paste = Boolean(item.paste_url);
   const mailbox = item.credential_form === 'email_authcode';
@@ -193,8 +201,10 @@ function DetailDialog({
   const showPaste = paste && (action === 'oauth' || replacing);
   const oauth = action === 'oauth';
   const platform = action === 'platform';
-  const label = paste ? '个人 MCP URL' : secretLabel(item);
-  const title = item.connected && !replacing ? `管理 ${item.name}` : `连接 ${item.name}`;
+  const label = paste ? t('connectors.mcpUrl') : secretLabel(item);
+  const title = item.connected && !replacing
+    ? t('connectors.manageNamed', { name: item.name })
+    : t('connectors.connectNamed', { name: item.name });
 
   return (
     <div className="modal-overlay connector-credential-overlay" onClick={onClose} data-testid="connector-credential">
@@ -207,19 +217,21 @@ function DetailDialog({
       >
         <div className="modal-header">
           <h2 id="connector-credential-title" className="modal-title">{title}</h2>
-          <button type="button" className="wl-close-circle" onClick={onClose} aria-label="关闭">
+          <button type="button" className="wl-close-circle" onClick={onClose} aria-label={t('common.close')}>
             ×
           </button>
         </div>
         {item.connected && !replacing ? (
           <p className="modal-desc">
-            {`${item.name} 已连接${item.tool_count ? `，当前露出 ${item.tool_count} 个工具` : ''}。断开后，名下 bot 和专家不能再调用这些工具。`}
+            {item.tool_count
+              ? t('connectors.connectedTools', { name: item.name, count: item.tool_count })
+              : t('connectors.connectedPlain', { name: item.name })}
           </p>
         ) : null}
         {showMailbox ? (
           <>
             <p className="modal-desc">
-              {item.credential_hint || '填写邮箱地址和授权码。授权码只保存在当前账号，不会发信。'}
+              {item.credential_hint || t('connectors.mailboxHint')}
             </p>
             {(item.help_links || []).map((link) => {
               const href = httpsLink(link.url);
@@ -231,7 +243,7 @@ function DetailDialog({
               );
             })}
             <form onSubmit={onSubmit}>
-              <label className="field-label" htmlFor="connector-email">邮箱地址</label>
+              <label className="field-label" htmlFor="connector-email">{t('connectors.email')}</label>
               <input
                 id="connector-email"
                 className="input"
@@ -240,12 +252,12 @@ function DetailDialog({
                 autoComplete="off"
                 spellCheck={false}
                 placeholder={item.email_placeholder || 'name@example.com'}
-                aria-label="邮箱地址"
+                aria-label={t('connectors.email')}
                 data-testid="connector-email"
                 value={email}
                 onChange={(event) => onEmail(event.target.value)}
               />
-              <label className="field-label connector-field" htmlFor="connector-authcode">授权码</label>
+              <label className="field-label connector-field" htmlFor="connector-authcode">{t('connectors.authCode')}</label>
               <input
                 id="connector-authcode"
                 className="input"
@@ -253,20 +265,20 @@ function DetailDialog({
                 name="connector-authcode"
                 autoComplete="off"
                 spellCheck={false}
-                placeholder="授权码或应用专用密码"
-                aria-label="授权码"
+                placeholder={t('connectors.authCodeOrPassword')}
+                aria-label={t('connectors.authCode')}
                 data-testid="connector-authcode"
                 value={secret}
                 onChange={(event) => onSecret(event.target.value)}
               />
               {(item.providers || []).length ? (
                 <>
-                  <label className="field-label connector-field" htmlFor="connector-provider">服务商</label>
+                  <label className="field-label connector-field" htmlFor="connector-provider">{t('connectors.provider')}</label>
                   <select
                     id="connector-provider"
                     className="input"
                     data-testid="connector-provider"
-                    aria-label="服务商"
+                    aria-label={t('connectors.provider')}
                     value={provider}
                     onChange={(event) => onProvider(event.target.value)}
                   >
@@ -279,7 +291,7 @@ function DetailDialog({
               {error ? <p className="auth-error" data-testid="connector-error">{error}</p> : null}
               <div className="modal-actions">
                 <button type="submit" className="btn-primary" disabled={busy || !secret.trim() || !email.trim()}>
-                  {busy ? '连接中…' : '连接'}
+                  {busy ? t('connectors.connecting') : t('connectors.connect')}
                 </button>
               </div>
             </form>
@@ -288,11 +300,11 @@ function DetailDialog({
         {showSecret ? (
           <>
             <p className="modal-desc">
-              {item.credential_hint || `粘贴 ${item.name} 的 ${label}。密钥只保存在当前账号。`}
+              {item.credential_hint || t('connectors.secretHint', { name: item.name, label })}
             </p>
             {item.docs_url ? (
               <p className="connector-docs">
-                <a href={item.docs_url} target="_blank" rel="noreferrer">查看如何获取 {label}</a>
+                <a href={item.docs_url} target="_blank" rel="noreferrer">{t('connectors.howToGet', { label })}</a>
               </p>
             ) : null}
             <form onSubmit={onSubmit}>
@@ -304,7 +316,7 @@ function DetailDialog({
                 name="connector-secret"
                 autoComplete="off"
                 spellCheck={false}
-                placeholder={`粘贴 ${label}`}
+                placeholder={t('connectors.pasteLabel', { label })}
                 aria-label={label}
                 data-testid="connector-token"
                 value={secret}
@@ -313,7 +325,7 @@ function DetailDialog({
               {error ? <p className="auth-error" data-testid="connector-error">{error}</p> : null}
               <div className="modal-actions">
                 <button type="submit" className="btn-primary" disabled={busy || !secret.trim()}>
-                  {busy ? '连接中…' : '连接'}
+                  {busy ? t('connectors.connecting') : t('connectors.connect')}
                 </button>
               </div>
             </form>
@@ -324,14 +336,14 @@ function DetailDialog({
             {item.summary ? <p className="modal-desc">{item.summary}</p> : null}
             <p className="modal-desc">
               {item.availability === 'available'
-                ? (item.credential_hint || '接下来会打开登录授权页面。完成后这个窗口会自动刷新连接状态。')
-                : (item.credential_hint || '这个应用要通过登录授权连接，当前版本还不能发起授权。')}
+                ? (item.credential_hint || t('connectors.oauthReady'))
+                : (item.credential_hint || t('connectors.oauthUnavailable'))}
             </p>
             {error && !showPaste ? <p className="auth-error">{error}</p> : null}
             <div className="modal-actions">
               {item.availability === 'available' ? (
                 <button type="button" className="btn-ghost" onClick={onRefresh} disabled={busy}>
-                  刷新状态
+                  {t('connectors.refresh')}
                 </button>
               ) : null}
               <button
@@ -341,20 +353,20 @@ function DetailDialog({
                 disabled={item.availability !== 'available' || busy}
                 onClick={onAuthorize}
               >
-                {item.availability === 'available' ? '登录授权' : '即将支持'}
+                {item.availability === 'available' ? t('connectors.loginAuth') : t('connectors.soonShort')}
               </button>
             </div>
           </>
         ) : null}
         {showPaste ? (
           <form onSubmit={onSubmit}>
-            <p className="modal-desc">也可以粘贴个人 MCP URL。地址里的 key 只保存在当前账号。</p>
+            <p className="modal-desc">{t('connectors.pasteUrlHint')}</p>
             {item.docs_url ? (
               <p className="connector-docs">
-                <a href={item.docs_url} target="_blank" rel="noreferrer">去钉钉 MCP 市场复制地址</a>
+                <a href={item.docs_url} target="_blank" rel="noreferrer">{t('connectors.dingtalkDocs')}</a>
               </p>
             ) : null}
-            <label className="field-label" htmlFor="connector-mcp-url">个人 MCP URL</label>
+            <label className="field-label" htmlFor="connector-mcp-url">{t('connectors.mcpUrl')}</label>
             <input
               id="connector-mcp-url"
               className="input"
@@ -362,8 +374,8 @@ function DetailDialog({
               name="connector-mcp-url"
               autoComplete="off"
               spellCheck={false}
-              placeholder="粘贴 https://mcp-gw.dingtalk.com/server/...?key="
-              aria-label="个人 MCP URL"
+              placeholder={t('connectors.pasteUrlPlaceholder')}
+              aria-label={t('connectors.mcpUrl')}
               data-testid="connector-mcp-url"
               value={secret}
               onChange={(event) => onSecret(event.target.value)}
@@ -371,7 +383,7 @@ function DetailDialog({
             {error ? <p className="auth-error" data-testid="connector-error">{error}</p> : null}
             <div className="modal-actions">
               <button type="submit" className="btn-primary" disabled={busy || !secret.trim()}>
-                {busy ? '连接中…' : '粘贴并连接'}
+                {busy ? t('connectors.connecting') : t('connectors.pasteConnect')}
               </button>
             </div>
           </form>
@@ -379,7 +391,7 @@ function DetailDialog({
         {!showSecret && platform && !item.connected ? (
           <>
             <p className="modal-desc">
-              {item.credential_hint || '这个应用使用当前账号，不用粘贴密钥。'}
+              {item.credential_hint || t('connectors.platformHint')}
             </p>
             {error ? <p className="auth-error" data-testid="connector-error">{error}</p> : null}
             <div className="modal-actions">
@@ -390,16 +402,16 @@ function DetailDialog({
                 disabled={busy}
                 onClick={onEnable}
               >
-                {busy ? '连接中…' : '启用'}
+                {busy ? t('connectors.connecting') : t('connectors.enable')}
               </button>
             </div>
           </>
         ) : null}
         {!showSecret && !showMailbox && !oauth && !platform && !item.connected ? (
           <>
-            <p className="modal-desc">{item.credential_hint || '这个应用还不能连接。'}</p>
+            <p className="modal-desc">{item.credential_hint || t('connectors.cannotConnect')}</p>
             <div className="modal-actions">
-              <button type="button" className="btn-primary" disabled>即将支持</button>
+              <button type="button" className="btn-primary" disabled>{t('connectors.soonShort')}</button>
             </div>
           </>
         ) : null}
@@ -409,26 +421,26 @@ function DetailDialog({
             <div className="modal-actions">
               {item.auth === 'token' || item.auth === 'api_key' ? (
                 <button type="button" className="btn-ghost" onClick={onReplace} disabled={busy}>
-                  更换 key
+                  {t('connectors.replaceKey')}
                 </button>
               ) : null}
               {item.auth === 'authcode' ? (
                 <button type="button" className="btn-ghost" onClick={onReplace} disabled={busy}>
-                  更换授权码
+                  {t('connectors.replaceAuthCode')}
                 </button>
               ) : null}
               {item.auth === 'oauth' ? (
                 <button type="button" className="btn-ghost" onClick={onAuthorize} disabled={busy}>
-                  重新授权
+                  {t('connectors.reauth')}
                 </button>
               ) : null}
               {item.paste_url ? (
                 <button type="button" className="btn-ghost" onClick={onReplace} disabled={busy}>
-                  更换地址
+                  {t('connectors.replaceUrl')}
                 </button>
               ) : null}
               <button type="button" className="btn-primary" onClick={onDisconnect} disabled={busy}>
-                {busy ? '断开中…' : '断开'}
+                {busy ? t('connectors.disconnecting') : t('connectors.disconnect')}
               </button>
             </div>
           </>
@@ -445,6 +457,7 @@ function GoogleInstallDialog({
   onClose,
   onInstall,
 }) {
+  const { t } = useTranslation();
   const rows = googlePickerRows(members);
   const [selected, setSelected] = useState(() => defaultGoogleSelection(rows));
   const plan = googleSelectionPlan(members, selected);
@@ -468,13 +481,13 @@ function GoogleInstallDialog({
         onClick={stop}
       >
         <div className="modal-header">
-          <h2 id="google-install-title" className="modal-title">选择要安装的 Google 插件</h2>
-          <button type="button" className="wl-close-circle" onClick={onClose} aria-label="关闭">
+          <h2 id="google-install-title" className="modal-title">{t('connectors.googleTitle')}</h2>
+          <button type="button" className="wl-close-circle" onClick={onClose} aria-label={t('common.close')}>
             ×
           </button>
         </div>
-        <p className="modal-desc">你可以随时在设置中重新选择</p>
-        <p className="modal-desc">每个所选应用会在同一个窗口里依次完成 Google 登录。未选中的保持关闭。</p>
+        <p className="modal-desc">{t('connectors.googleReselect')}</p>
+        <p className="modal-desc">{t('connectors.googleSequence')}</p>
         <div className="google-install-list">
           {rows.map((row) => {
             const on = row.available && selected.includes(row.slug);
@@ -485,7 +498,7 @@ function GoogleInstallDialog({
                 data-testid={`google-app-${row.slug}`}
               >
                 {row.available ? <ConnectorIcon slug={row.slug} size={36} /> : (
-                  <span className="google-install-mark" aria-hidden="true">联</span>
+                  <span className="google-install-mark" aria-hidden="true">{t('connectors.unavailableMark')}</span>
                 )}
                 <div className="google-install-copy">
                   <strong>{row.name}</strong>
@@ -513,7 +526,7 @@ function GoogleInstallDialog({
             disabled={button.disabled || busy}
             onClick={() => onInstall(selected)}
           >
-            {busy ? '正在打开登录…' : '安装所选插件'}
+            {busy ? t('connectors.installing') : t('connectors.installSelected')}
           </button>
         </div>
       </div>
@@ -522,6 +535,7 @@ function GoogleInstallDialog({
 }
 
 export default function ConnectorMarket({ open, onClose }) {
+  const { t } = useTranslation();
   const [items, setItems] = useState([]);
   const [connectedCount, setConnectedCount] = useState(0);
   const [loadError, setLoadError] = useState('');
@@ -553,7 +567,7 @@ export default function ConnectorMarket({ open, onClose }) {
     let cancelled = false;
     setLoadError('');
     reload().catch((err) => {
-      if (!cancelled) setLoadError(connectorErrorCopy(err?.message) || '连接应用加载失败');
+      if (!cancelled) setLoadError(connectorErrorCopy(err?.message) || t('connectors.loadFailed'));
     });
     return () => {
       cancelled = true;
@@ -607,7 +621,7 @@ export default function ConnectorMarket({ open, onClose }) {
         return;
       }
       pendingOffRef.current = [];
-      const message = connectorErrorCopy(data.message || '授权没有完成，请重新连接。');
+      const message = connectorErrorCopy(data.message || t('connectors.authIncomplete'));
       if (googleOpen) setPickerError(message);
       else setDetailError(message);
       reload().catch(() => {});
@@ -658,7 +672,7 @@ export default function ConnectorMarket({ open, onClose }) {
       setGoogleOpen(false);
     } catch (err) {
       pendingOffRef.current = [];
-      setPickerError(connectorErrorCopy(err?.message || '授权没有开始'));
+      setPickerError(connectorErrorCopy(err?.message || t('connectors.authNotStarted')));
     } finally {
       setBusySlug('');
     }
@@ -670,16 +684,16 @@ export default function ConnectorMarket({ open, onClose }) {
     const value = secret.trim();
     const mailbox = detail.credential_form === 'email_authcode';
     if (mailbox && !email.trim()) {
-      setDetailError('请填写邮箱地址。');
+      setDetailError(t('connectors.needEmail'));
       return;
     }
     if (!value) {
       const label = mailbox
-        ? '授权码'
+        ? t('connectors.authCode')
         : (detail.paste_url
-          ? '个人 MCP URL'
-          : (detail.auth === 'api_key' ? 'API key' : 'MCP key'));
-      setDetailError(mailbox ? '请填写授权码或应用专用密码。' : `请先粘贴 ${label}。`);
+          ? t('connectors.mcpUrl')
+          : (detail.auth === 'api_key' ? t('connectors.apiKey') : t('connectors.mcpKey')));
+      setDetailError(mailbox ? t('connectors.needAuthCode') : t('connectors.needSecret', { label }));
       return;
     }
     setBusySlug(detail.slug);
@@ -717,7 +731,7 @@ export default function ConnectorMarket({ open, onClose }) {
       notifyConnectionsChanged();
       setDetail(null);
     } catch (err) {
-      setDetailError(connectorErrorCopy(err?.message || '断开失败'));
+      setDetailError(connectorErrorCopy(err?.message || t('connectors.disconnectFailed')));
     } finally {
       setBusySlug('');
     }
@@ -747,7 +761,7 @@ export default function ConnectorMarket({ open, onClose }) {
       const data = await connectorsApi.oauthStart(detail.slug);
       openAuthUrl(data?.auth_url || '');
     } catch (err) {
-      setDetailError(connectorErrorCopy(err?.message || '授权没有开始'));
+      setDetailError(connectorErrorCopy(err?.message || t('connectors.authNotStarted')));
     } finally {
       setBusySlug('');
     }

@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
 import { mybotsApi } from '../api.js';
 import { useTranslation } from './PreferencesProvider.jsx';
+import { localizeChrome } from '../lib/i18n.js';
 import { BotMarkdown } from '../lib/markdown.jsx';
-import { normalizePeerThread } from '../lib/peerThread.js';
+import { normalizePeerThread, peerThreadLabel } from '../lib/peerThread.js';
 import { isFormalInvestSessionId } from '../lib/shareSession.js';
 
 function DocIcon() {
@@ -18,9 +19,9 @@ function DocIcon() {
 }
 
 function ReportLink({ reader, shareSessionId, onOpen }) {
-  const { t } = useTranslation();
+  const { t, language } = useTranslation();
   const toc = Array.isArray(reader.toc) ? reader.toc : [];
-  const title = reader.title || t('chat.page');
+  const title = localizeChrome(reader.title, language) || t('chat.page');
   return (
     <button
       type="button"
@@ -76,7 +77,7 @@ export function PeerThreadSheet({
   onOpenReader,
   onOpenBot,
 }) {
-  const { t } = useTranslation();
+  const { t, language } = useTranslation();
   const agent = thread?.agent || {};
   const agentName = agent.name || t('chat.assistant');
   const botName = bot?.name || 'Bot';
@@ -102,7 +103,7 @@ export function PeerThreadSheet({
           if (message.kind === 'failed') {
             return (
               <p key={message.id} className="peer-failed" role="status" data-kind="failed">
-                {message.text}
+                {localizeChrome(message.text, language)}
               </p>
             );
           }
@@ -112,6 +113,7 @@ export function PeerThreadSheet({
               key={message.id}
               className={`peer-turn ${fromAgent ? 'agent' : 'bot'}`}
               data-kind={message.kind}
+              aria-label={peerThreadLabel(message) || undefined}
             >
               {message.text ? (
                 <PeerBubble text={message.text} bots={bots} onOpenBot={onOpenBot} />
@@ -138,16 +140,17 @@ export function PeerThreadSheet({
 }
 
 export default function PeerThread({ botId, bot, bots = null, delivery, onClose, onOpenReader, onOpenBot }) {
+  const { t } = useTranslation();
   const callId = String(delivery?.call_id || '').trim();
   const [loading, setLoading] = useState(Boolean(callId));
-  const [error, setError] = useState(callId ? '' : '这条投递还没有对话记录');
+  const [error, setError] = useState(callId ? '' : t('peer.noRecord'));
   const [thread, setThread] = useState(null);
 
   useEffect(() => {
     if (!botId || !callId) {
       setLoading(false);
       setThread(null);
-      setError('这条投递还没有对话记录');
+      setError(t('peer.noRecord'));
       return undefined;
     }
     let cancelled = false;
@@ -159,7 +162,7 @@ export default function PeerThread({ botId, bot, bots = null, delivery, onClose,
         const next = normalizePeerThread(payload);
         if (!next) {
           setThread(null);
-          setError('对话还没有准备好');
+          setError(t('peer.notReady'));
           return;
         }
         setThread(next);
@@ -167,7 +170,7 @@ export default function PeerThread({ botId, bot, bots = null, delivery, onClose,
       .catch((err) => {
         if (cancelled) return;
         setThread(null);
-        setError(err?.message || '对话打开失败');
+        setError(err?.message || t('peer.openFailed'));
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -175,7 +178,7 @@ export default function PeerThread({ botId, bot, bots = null, delivery, onClose,
     return () => {
       cancelled = true;
     };
-  }, [botId, callId, delivery?.status, delivery?.direction]);
+  }, [botId, callId, delivery?.status, delivery?.direction, t]);
 
   return (
     <PeerThreadSheet

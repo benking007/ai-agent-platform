@@ -55,10 +55,10 @@ export default function ExpertAnalysis() {
         setError('');
       })
       .catch((err) => {
-        setError(err.message || '加载失败');
+        setError(err.message || t('chat.loadFailed'));
       })
       .finally(() => setLoading(false));
-  }, [botId]);
+  }, [botId, t]);
 
   useEffect(() => {
     let cancelled = false;
@@ -104,10 +104,10 @@ export default function ExpertAnalysis() {
       <div className={`expert-layout${showThread ? ' has-thread' : ''}`}>
         {!(showThread && mobileThread) ? (
           <div className="expert-list-pane">
-            {loading && !items.length ? <p className="manage-muted">加载中…</p> : null}
+            {loading && !items.length ? <p className="manage-muted">{t('manage.loading')}</p> : null}
             {error ? <p className="error">{error}</p> : null}
             {!loading && !items.length && !error ? (
-              <p className="manage-muted">还没有专家分析记录</p>
+              <p className="manage-muted">{t('expert.empty')}</p>
             ) : null}
             <ul className="expert-list">
               {items.map((item) => {
@@ -143,7 +143,7 @@ export default function ExpertAnalysis() {
                 className="expert-thread-back"
                 onClick={() => setSelected(null)}
               >
-                ← 返回列表
+                {t('expert.backToList')}
               </button>
             ) : null}
             <PeerThread

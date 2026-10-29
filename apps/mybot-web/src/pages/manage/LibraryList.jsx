@@ -75,7 +75,7 @@ export default function LibraryList() {
         setError('');
       })
       .catch((err) => {
-        if (!cancelled) setError(err.message || '加载失败');
+        if (!cancelled) setError(err.message || t('chat.loadFailed'));
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -83,7 +83,7 @@ export default function LibraryList() {
     return () => {
       cancelled = true;
     };
-  }, [botId]);
+  }, [botId, t]);
 
   useEffect(() => {
     if (!botId) return undefined;
@@ -147,10 +147,10 @@ export default function LibraryList() {
           apply({
             loading: false,
             text: preview.type === 'missing' ? '' : (preview.text || ''),
-            error: preview.type === 'missing' ? (preview.text || '文件不在了') : '',
+            error: preview.type === 'missing' ? (preview.text || t('library.missing')) : '',
           });
         })
-        .catch((err) => apply({ loading: false, error: err.message || '预览失败', text: '' }));
+        .catch((err) => apply({ loading: false, error: err.message || t('library.previewError'), text: '' }));
     } else {
       mybotsApi.libraryFile(botId, item.id)
         .then((blob) => {
@@ -161,13 +161,13 @@ export default function LibraryList() {
           url = URL.createObjectURL(typed);
           apply({ loading: false, blobUrl: url, blob: typed, error: '' });
         })
-        .catch((err) => apply({ loading: false, error: err.message || '文件加载失败' }));
+        .catch((err) => apply({ loading: false, error: err.message || t('library.fileLoadFailed') }));
     }
     return () => {
       cancelled = true;
       if (url) URL.revokeObjectURL(url);
     };
-  }, [botId, viewer?.mode, viewer?.item?.id]);
+  }, [botId, viewer?.mode, viewer?.item?.id, t]);
 
   useEffect(() => {
     if (!viewer) return undefined;
@@ -216,12 +216,12 @@ export default function LibraryList() {
     >
       <div className="expert-layout library-layout">
         <div className="expert-list-pane">
-          {loading ? <p className="manage-muted">加载中…</p> : null}
+          {loading ? <p className="manage-muted">{t('manage.loading')}</p> : null}
           {error ? <p className="error">{error}</p> : null}
           {!loading && !error && items.length === 0 ? (
             <div className="manage-placeholder">
-              <p>还没有资料</p>
-              <p className="manage-muted">在对话里上传文件、发送链接，或让 bot 把写好的文档存进资料库，会出现在这里。</p>
+              <p>{t('library.emptyTitle')}</p>
+              <p className="manage-muted">{t('library.emptyHint')}</p>
             </div>
           ) : null}
           {groups.map((group) => (

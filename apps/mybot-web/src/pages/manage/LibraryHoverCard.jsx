@@ -1,3 +1,4 @@
+import { useTranslation } from '../../components/PreferencesProvider.jsx';
 import {
   libraryAuthorInitial,
   libraryHoverUnavailable,
@@ -24,6 +25,7 @@ export default function LibraryHoverCard({
   top,
   left,
 }) {
+  const { t } = useTranslation();
   const meta = libraryMetaLine(item, timeText);
   const initial = libraryAuthorInitial(item?.author);
   return (
@@ -31,12 +33,12 @@ export default function LibraryHoverCard({
       {type === 'image' ? (
         <div className="library-hover-visual">
           {thumbUrl ? <img src={thumbUrl} alt="" /> : null}
-          {!thumbUrl && thumbFailed ? <p className="library-hover-missing">无法加载预览</p> : null}
+          {!thumbUrl && thumbFailed ? <p className="library-hover-missing">{t('library.previewFailed')}</p> : null}
         </div>
       ) : null}
       <p className="library-hover-kicker">{libraryTypeLabel(type)}</p>
       <p className="library-hover-title">{title}</p>
-      {libraryHoverUnavailable(type) ? <p className="library-hover-missing">无法加载预览</p> : null}
+      {libraryHoverUnavailable(type) ? <p className="library-hover-missing">{t('library.previewFailed')}</p> : null}
       {meta ? (
         <p className="library-hover-meta">
           {initial ? <span className="library-hover-avatar">{initial}</span> : null}

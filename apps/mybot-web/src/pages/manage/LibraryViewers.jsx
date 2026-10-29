@@ -1,3 +1,4 @@
+import { useTranslation } from '../../components/PreferencesProvider.jsx';
 import { BotMarkdown } from '../../lib/markdown.jsx';
 import { safeHttpUrl } from '../../lib/libraryPresentation.js';
 import LibraryGlyph from './LibraryGlyph.jsx';
@@ -14,7 +15,7 @@ function saveBlob(blob, filename) {
   URL.revokeObjectURL(url);
 }
 
-function CloseButton({ onClose, label = '关闭' }) {
+function CloseButton({ onClose, label }) {
   return (
     <button type="button" className="reader-chip-btn" aria-label={label} onClick={onClose}>
       ×
@@ -22,12 +23,12 @@ function CloseButton({ onClose, label = '关闭' }) {
   );
 }
 
-function Shell({ title, onClose, extra, children, className = '' }) {
+function Shell({ title, onClose, extra, children, className = '', closeLabel }) {
   return (
     <div className={`reader-shade ${className}`.trim()} role="dialog" aria-modal="true" aria-label={title}>
       <div className="reader-sheet">
         <div className="reader-toolbar">
-          <CloseButton onClose={onClose} />
+          <CloseButton onClose={onClose} label={closeLabel} />
           <strong className="library-viewer-title">{title}</strong>
           <div className="library-viewer-actions">{extra}</div>
         </div>
@@ -38,16 +39,17 @@ function Shell({ title, onClose, extra, children, className = '' }) {
 }
 
 export default function LibraryViewer({ viewer, onClose }) {
+  const { t } = useTranslation();
   if (!viewer) return null;
   const { mode, item, blobUrl, blob, text, error, loading } = viewer;
-  const title = viewer.title || item?.title || '资料';
+  const title = viewer.title || item?.title || t('library.item');
 
   if (mode === 'image') {
     return (
       <div className="library-lightbox" role="dialog" aria-modal="true" aria-label={title}>
         <div className="library-lightbox-bar">
           <button type="button" className="library-lightbox-btn" onClick={onClose}>
-            关闭
+            {t('common.close')}
           </button>
           <button
             type="button"
@@ -55,11 +57,11 @@ export default function LibraryViewer({ viewer, onClose }) {
             onClick={() => saveBlob(blob, title)}
             disabled={!blob}
           >
-            下载
+            {t('chat.download')}
           </button>
         </div>
         {error ? <p className="library-lightbox-error">{error}</p> : null}
-        {!blobUrl && !error ? <p className="library-lightbox-error">加载预览…</p> : null}
+        {!blobUrl && !error ? <p className="library-lightbox-error">{t('library.previewLoading')}</p> : null}
         {blobUrl ? <img src={blobUrl} alt={title} /> : null}
       </div>
     );
@@ -71,9 +73,10 @@ export default function LibraryViewer({ viewer, onClose }) {
       <Shell
         title={title}
         onClose={onClose}
+        closeLabel={t('common.close')}
         extra={src ? (
           <a className="library-viewer-link" href={src} target="_blank" rel="noopener noreferrer">
-            在新标签打开
+            {t('library.openTab')}
           </a>
         ) : null}
       >
@@ -86,7 +89,7 @@ export default function LibraryViewer({ viewer, onClose }) {
             referrerPolicy="no-referrer"
           />
         ) : (
-          <p className="library-viewer-note">无法打开该链接</p>
+          <p className="library-viewer-note">{t('library.badLink')}</p>
         )}
       </Shell>
     );
@@ -97,15 +100,16 @@ export default function LibraryViewer({ viewer, onClose }) {
       <Shell
         title={title}
         onClose={onClose}
+        closeLabel={t('common.close')}
         extra={(
           <button type="button" className="library-viewer-link" onClick={() => saveBlob(blob, title)} disabled={!blob}>
-            下载
+            {t('chat.download')}
           </button>
         )}
       >
         {error ? <p className="library-viewer-note">{error}</p> : null}
         {blobUrl ? <iframe className="library-pdf-frame" title={title} src={blobUrl} /> : null}
-        {!blobUrl && !error ? <p className="library-viewer-note">加载预览…</p> : null}
+        {!blobUrl && !error ? <p className="library-viewer-note">{t('library.previewLoading')}</p> : null}
       </Shell>
     );
   }
@@ -115,9 +119,10 @@ export default function LibraryViewer({ viewer, onClose }) {
       <Shell
         title={title}
         onClose={onClose}
+        closeLabel={t('common.close')}
         extra={(
           <button type="button" className="library-viewer-link" onClick={() => saveBlob(blob, title)} disabled={!blob}>
-            下载
+            {t('chat.download')}
           </button>
         )}
       >
@@ -125,28 +130,26 @@ export default function LibraryViewer({ viewer, onClose }) {
           <LibraryGlyph type={viewer.rowType || 'file'} title={title} />
           <h2>{title}</h2>
           <p>
-            {mode === 'office'
-              ? '浏览器打不开 Word 和 Excel 的版式。下载后用本地软件查看。'
-              : '这个文件不能在页面里预览。可以下载后打开。'}
+            {mode === 'office' ? t('library.officeNote') : t('library.fileNote')}
           </p>
           {error ? <p className="error">{error}</p> : null}
-          {loading ? <p className="manage-muted">准备下载…</p> : null}
+          {loading ? <p className="manage-muted">{t('library.preparing')}</p> : null}
         </div>
       </Shell>
     );
   }
 
   return (
-    <Shell title={title} onClose={onClose}>
+    <Shell title={title} onClose={onClose} closeLabel={t('common.close')}>
       <div className="reader-body library-preview">
-        {loading ? <p className="manage-muted">加载预览…</p> : null}
+        {loading ? <p className="manage-muted">{t('library.previewLoading')}</p> : null}
         {error ? <p className="error">{error}</p> : null}
         {!loading && !error && mode === 'markdown' ? <BotMarkdown text={text || ''} /> : null}
         {!loading && !error && mode !== 'markdown' ? (
-          <pre className="library-plain">{text || '无法加载预览'}</pre>
+          <pre className="library-plain">{text || t('library.previewFailed')}</pre>
         ) : null}
         {!loading && !error && mode === 'markdown' && !text ? (
-          <p className="manage-muted">无法加载预览</p>
+          <p className="manage-muted">{t('library.previewFailed')}</p>
         ) : null}
       </div>
     </Shell>

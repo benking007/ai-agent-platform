@@ -74,6 +74,19 @@ export function applyDocumentLanguage(language, document = globalThis.document) 
   const lang = normalizeLanguage(language);
   const root = document?.documentElement;
   if (root) root.lang = lang === 'en' ? 'en' : 'zh-CN';
+  if (document) {
+    const title = lang === 'en'
+      ? 'InvstBot · AI investing assistant'
+      : 'InvstBot · AI 理财机器人';
+    const description = lang === 'en'
+      ? 'InvstBot is an AI investing assistant that helps you read products, sort assets, spot ideas, and keep an eye on investments'
+      : 'InvstBot 是一款 AI 理财助手，用 AI 帮你看懂产品、理清资产、发现机会，帮你盯住投资';
+    if (typeof document.title === 'string') document.title = title;
+    const meta = typeof document.querySelector === 'function'
+      ? document.querySelector('meta[name="description"]')
+      : null;
+    meta?.setAttribute?.('content', description);
+  }
   return lang;
 }
 

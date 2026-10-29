@@ -1,14 +1,17 @@
 // 输入框 @ 补全。连接器芯片与服务端第一批别名对齐；bot 用当前用户的其它 bot。
+// token 仍是发给模型的原文；label 只是选择器里看到的名字。
+
+import { translate } from './i18n.js';
 
 export const PREFERRED_MENTIONS = [
   { kind: 'connector', token: 'Docling', slug: 'docling', label: 'Docling', aliases: ['docling'] },
   { kind: 'connector', token: 'Tavily', slug: 'tavily', label: 'Tavily', aliases: ['tavily'] },
-  { kind: 'connector', token: 'QQ邮箱', slug: 'qqmail', label: 'QQ 邮箱', aliases: ['qqmail', 'qq邮箱', 'foxmail'] },
-  { kind: 'connector', token: '网易邮箱', slug: 'netease', label: '网易邮箱', aliases: ['netease', '网易邮箱', '网易', '163邮箱', '126邮箱'] },
+  { kind: 'connector', token: 'QQ邮箱', slug: 'qqmail', labelKey: 'mention.qq', aliases: ['qqmail', 'qq邮箱', 'foxmail'] },
+  { kind: 'connector', token: '网易邮箱', slug: 'netease', labelKey: 'mention.netease', aliases: ['netease', '网易邮箱', '网易', '163邮箱', '126邮箱'] },
   { kind: 'connector', token: 'Gmail', slug: 'gmailbox', label: 'Gmail', aliases: ['gmailbox', 'gmail', 'googlemail'] },
   { kind: 'connector', token: 'Outlook', slug: 'outlook', label: 'Outlook / Hotmail', aliases: ['outlook', 'hotmail', 'outlook邮箱'] },
-  { kind: 'connector', token: '新浪邮箱', slug: 'sinamail', label: '新浪邮箱', aliases: ['sinamail', '新浪邮箱', '新浪'] },
-  { kind: 'connector', token: '搜狐邮箱', slug: 'sohumail', label: '搜狐邮箱', aliases: ['sohumail', '搜狐邮箱', '搜狐'] },
+  { kind: 'connector', token: '新浪邮箱', slug: 'sinamail', labelKey: 'mention.sina', aliases: ['sinamail', '新浪邮箱', '新浪'] },
+  { kind: 'connector', token: '搜狐邮箱', slug: 'sohumail', labelKey: 'mention.sohu', aliases: ['sohumail', '搜狐邮箱', '搜狐'] },
   { kind: 'connector', token: 'Notion', slug: 'notion', label: 'Notion', aliases: ['notion'] },
   { kind: 'connector', token: 'GitHub', slug: 'github', label: 'GitHub', aliases: ['github'] },
   {
@@ -22,7 +25,7 @@ export const PREFERRED_MENTIONS = [
     kind: 'connector',
     token: '钉钉文档',
     slug: 'dingdoc',
-    label: '钉钉文档',
+    labelKey: 'mention.dingdoc',
     aliases: ['dingdoc', '钉钉云文档'],
   },
 ];
@@ -83,13 +86,14 @@ export function mentionSession({ draft, cursor, bots, currentBotId } = {}) {
   const connectors = PREFERRED_MENTIONS.filter((item) => item.kind === 'connector' && hit(query, [
     item.token,
     item.label,
+    item.labelKey ? translate(item.labelKey) : '',
     item.slug,
     ...(item.aliases || []),
   ])).map((item) => ({
     kind: 'connector',
     token: item.token,
     slug: item.slug,
-    label: item.label,
+    label: item.labelKey ? translate(item.labelKey) : item.label,
   }));
   const peers = otherBots(bots, currentBotId);
   const items = [...connectors];
@@ -102,7 +106,7 @@ export function mentionSession({ draft, cursor, bots, currentBotId } = {}) {
       name: only ? String(only.name || '').trim() : '其他bot',
       icon: only?.icon || null,
       generic: !only,
-      label: only ? only.name : `${peers.length} 个 bot`,
+      label: only ? only.name : translate('mention.peerCount', { count: peers.length }),
     });
   }
   peers.forEach((bot) => {
@@ -114,7 +118,7 @@ export function mentionSession({ draft, cursor, bots, currentBotId } = {}) {
       id: bot.id,
       name,
       icon: bot.icon || null,
-      label: '发消息',
+      label: translate('mention.send'),
     });
   });
   const visible = items.slice(0, 16);

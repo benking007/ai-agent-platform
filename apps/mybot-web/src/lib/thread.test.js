@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { setActiveLanguage } from './i18n.js';
 
 import {
   allowsPageCard,
@@ -959,6 +960,54 @@ test('framework expert report uses the user question as h1 and adds an in-body t
   assert.match(reader.markdown, /^# 研究稀宇科技 MiniMax/);
   assert.match(reader.markdown, /## 目录/);
   assert.match(reader.markdown, /- 模块 A：数据基准与分析边界/);
+});
+
+test('in-body toc heading and fallback report title follow the active language', () => {
+  const framework = [
+    '## 模块 A：数据基准与分析边界',
+    '',
+    '标的身份已核实。',
+    '',
+    '## 模块 B：核心结论',
+    '',
+    '结论偏中性。',
+  ].join('\n');
+  const seeded = [
+    '# 已有标题',
+    '',
+    '## 目录',
+    '',
+    '- 模块 A',
+    '',
+    '## 模块 A',
+    '',
+    '正文',
+    '',
+    '## 模块 B',
+    '',
+    '更多',
+  ].join('\n');
+  setActiveLanguage(null);
+  try {
+    const zh = readerFromMarkdown(framework, '研究稀宇科技 MiniMax');
+    assert.match(zh.markdown, /## 目录/);
+    assert.equal(zh.markdown.includes('## Contents'), false);
+    assert.equal(zh.toc.includes('目录'), false);
+    setActiveLanguage('en');
+    const en = readerFromMarkdown(framework, '研究稀宇科技 MiniMax');
+    assert.match(en.markdown, /## Contents/);
+    assert.equal(en.markdown.includes('## 目录'), false);
+    assert.equal(en.toc.includes('目录'), false);
+    assert.equal(en.toc.includes('Contents'), false);
+    const untitled = readerFromMarkdown(framework);
+    assert.match(untitled.markdown, /^# Analysis/);
+    assert.equal(untitled.markdown.includes('分析报告'), false);
+    const rewritten = readerFromMarkdown(seeded);
+    assert.match(rewritten.markdown, /## Contents/);
+    assert.equal(rewritten.markdown.includes('## 目录'), false);
+  } finally {
+    setActiveLanguage(null);
+  }
 });
 
 test('expert execution still infers a page-card when delivery is missing', () => {
