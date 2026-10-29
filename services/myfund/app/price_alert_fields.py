@@ -281,6 +281,25 @@ def dropped_aliases() -> tuple[str, ...]:
     return tuple(_DROPPED)
 
 
+@lru_cache(maxsize=1)
+def indicator_latin_tokens() -> frozenset[str]:
+    """指标目录里的拉丁词。对话认美股代码时要避开 MACD、RSI 这类词。"""
+    tokens = {item.upper() for item in _KNOWN_TOKENS}
+    for field in _catalog().values():
+        tokens.add(field.path.upper())
+        for part in re.split(r"[^A-Za-z]+", field.path):
+            if len(part) >= 2:
+                tokens.add(part.upper())
+        for opt in field.options:
+            value = opt.value
+            if value.isascii() and value.isalpha() and len(value) >= 2:
+                tokens.add(value.upper())
+    for stem, _prefixes, _message in _STEMS:
+        if stem.isascii() and stem.isalpha():
+            tokens.add(stem.upper())
+    return frozenset(tokens)
+
+
 def catalog_hint() -> str:
     """给工具描述用的字段目录，直接来自脚本 outputs。"""
     chunks = []

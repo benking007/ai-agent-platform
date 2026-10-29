@@ -1511,6 +1511,8 @@ async def execute_mybot_run(run_id: int) -> None:
         "或要盯均线、量能、MACD、KDJ、RSI、布林、换手、估值、贵金属六因子状态，"
         "必须调用 create_bot_price_alert，不要调用 create_bot_schedule，"
         "也不要只回确认话术、研报卡或提示词提案。"
+        "标的可以是 A 股、港股或美股代码（如 600519、00700.HK、AAPL、BRK.B），"
+        "也可以是伦敦金或伦敦银。"
         "这类句子在进专家之前会先本地编译；若仍看到到价原话，同样必须调编译工具。"
         "如果用户明确要定时提醒、周期任务或只提醒一次，调用 create_bot_schedule，"
         "不要只口头答应。到点唤醒默认留在这个 bot 本地，创建时不要指定专家。"

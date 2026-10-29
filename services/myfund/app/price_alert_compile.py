@@ -4,7 +4,10 @@
 映射（展示图，禁止手写运行图）：
 
 - 标的 → ``product.data.symbol``。伦敦金 / XAUUSD；伦敦银 / XAGUSD；
-  股票代码交给 ``normalize_security``。茅台固定为 ``600519.SH``。
+  A 股、港股、美股交给 ``normalize_security``（``600519.SH`` / ``00700.HK`` /
+  ``AAPL`` / ``BRK.B``）。茅台固定为 ``600519.SH``。报价单位跟市场：
+  A 股元、港股港元、美股美元。归一后的代码足够让 ``tech_snapshot`` 和
+  交易时段自己判断市场，展示图不另写 ``market``。
 - 条件 → ``indicator``。字段只认 ``tech_snapshot`` / ``metals_snapshot`` 的
   非 meta 输出：现价仍是 ``last`` / ``xau_usd`` / ``xag_usd``，量能、均线、
   MACD、状态和金属六因子走同一条产品→指标→触发链。数值用比较和区间；
@@ -43,6 +46,7 @@ from .price_alert_fields import (
     display_unit,
     field_spec,
     indicator_family_hint,
+    indicator_latin_tokens,
     is_spot_field,
     resolve_indicator,
     subject_label,
@@ -99,9 +103,19 @@ _ALIASES: tuple[tuple[str, str, str, str, str], ...] = (
     ("茅台", "600519.SH", "last", "贵州茅台", "元"),
 )
 _TICKER_RE = re.compile(r"(?<![A-Za-z])(XAUUSD|XAGUSD)(?![A-Za-z])", re.IGNORECASE)
-_ASHARE_RE = re.compile(
-    r"(?<![A-Za-z0-9])(\d{6})(?:\.(SH|SZ|BJ))?(?!\d)", re.IGNORECASE
+# 形态交给 normalize_security。顺序：交易所前后缀、带点的美股、裸代码。
+_SECURITY_RE = re.compile(
+    r"(?<![A-Za-z0-9])("
+    r"(?:SH|SZ|BJ|HK)\d{1,6}"
+    r"|\d{1,6}\.(?:SH|SZ|BJ|HK)"
+    r"|[A-Za-z][A-Za-z0-9]*(?:[.\-][A-Za-z0-9]+)+"
+    r"|[A-Za-z]{3,5}(?:\.US)?"
+    r"|\d{4,6}"
+    r")(?![A-Za-z0-9])",
+    re.IGNORECASE,
 )
+_QUOTE_UNIT = {"A": "元", "HK": "港元", "US": "美元"}
+_SYMBOL_SPLIT_RE = re.compile(r"和|与|以及|跟|，|,|、")
 _CHANNEL_WORDS = (
     ("飞书", "feishu"),
     ("钉钉", "dingtalk"),
@@ -224,7 +238,7 @@ def interpret_price_alert(
     if not found and not symbol:
         return PriceAlertDecision(
             "clarify",
-            "要盯哪个标的？例如伦敦金，或 600519。任务没有创建。",
+            "要盯哪个标的？例如伦敦金、600519、00700.HK 或 AAPL。任务没有创建。",
         )
     chosen = _pick_symbol(found, symbol)
     if isinstance(chosen, PriceAlertDecision):
@@ -731,7 +745,7 @@ def _mention_for(
         return None
     kind = "metal" if symbol in _METAL_SYMBOLS else "stock"
     mention = resolve_indicator(
-        text,
+        _mask_symbol_text(text),
         kind=kind,
         symbol=symbol,
         has_comparison=has_comparison,
@@ -981,15 +995,36 @@ def _symbols_quiet(text: str) -> list[tuple[str, str, str, str]]:
         return []
 
 
+@dataclass(frozen=True)
+class _SymHit:
+    start: int
+    end: int
+    info: tuple[str, str, str, str]
+    bare: bool = False
+
+
 def _symbols(text: str) -> list[tuple[str, str, str, str]]:
     """返回 (symbol, field, label, unit)，按出现顺序，同一代码只留一次。"""
+    unique: list[tuple[str, str, str, str]] = []
+    seen: set[str] = set()
+    for hit in _symbol_hits(text):
+        if hit.info[0] in seen:
+            continue
+        seen.add(hit.info[0])
+        unique.append(hit.info)
+    return unique
+
+
+def _symbol_hits(text: str) -> list[_SymHit]:
     occupied: list[tuple[int, int]] = []
-    found: list[tuple[int, tuple[str, str, str, str]]] = []
+    hits: list[_SymHit] = []
     for match in _TICKER_RE.finditer(text):
         ticker = match.group(1).upper()
         field = "xau_usd" if ticker == "XAUUSD" else "xag_usd"
         label = "伦敦金" if ticker == "XAUUSD" else "伦敦银"
-        found.append((match.start(), (ticker, field, label, "美元/盎司")))
+        hits.append(
+            _SymHit(match.start(), match.end(), (ticker, field, label, "美元/盎司"))
+        )
         occupied.append(match.span())
     for alias, symbol, field, label, unit in sorted(
         _ALIASES, key=lambda item: len(item[0]), reverse=True
@@ -1001,37 +1036,155 @@ def _symbols(text: str) -> list[tuple[str, str, str, str]]:
                 break
             span = (index, index + len(alias))
             if not _overlaps(span, occupied):
-                found.append((index, (symbol, field, label, unit)))
+                hits.append(_SymHit(span[0], span[1], (symbol, field, label, unit)))
                 occupied.append(span)
             start = index + len(alias)
-    for match in _ASHARE_RE.finditer(text):
-        if _overlaps(match.span(), occupied):
-            continue
-        from templates.task_scripts._common import normalize_security
-
-        code, _market = normalize_security(match.group(0))
-        found.append((match.start(), (code, "last", code, "元")))
-        occupied.append(match.span())
-    if not any(item[1][0] == "XAUUSD" for item in found) and re.search(
-        r"黄金|金价", text
-    ):
+    hits.extend(_security_hits(text, occupied))
+    hits = _prefer_firm_symbols(text, hits)
+    if not any(hit.info[0] == "XAUUSD" for hit in hits) and re.search(r"黄金|金价", text):
         thresholds = [item[1] for item in _comparisons(text)]
         if thresholds and max(thresholds) >= 1000:
-            found.append((len(text), ("XAUUSD", "xau_usd", "伦敦金", "美元/盎司")))
-        elif not found:
+            hits.append(
+                _SymHit(
+                    len(text),
+                    len(text),
+                    ("XAUUSD", "xau_usd", "伦敦金", "美元/盎司"),
+                )
+            )
+        elif not hits:
             raise HTTPException(
                 status_code=400,
                 detail="请说明是伦敦金（XAUUSD）还是国内金价。任务没有创建。",
             )
-    ordered = [item[1] for item in sorted(found, key=lambda item: item[0])]
-    unique: list[tuple[str, str, str, str]] = []
-    seen: set[str] = set()
-    for item in ordered:
-        if item[0] in seen:
+    hits.sort(key=lambda hit: (hit.start, hit.end))
+    return hits
+
+
+def _security_hits(text: str, occupied: list[tuple[int, int]]) -> list[_SymHit]:
+    number_spans = _comparison_number_spans(text)
+    found: list[_SymHit] = []
+    for match in _SECURITY_RE.finditer(text):
+        token = match.group(1)
+        end = match.end()
+        if token.isdigit() and text[end : end + 1] == ".":
             continue
-        seen.add(item[0])
-        unique.append(item)
-    return unique
+        if _overlaps(match.span(), occupied) or _overlaps(match.span(), number_spans):
+            continue
+        kind = _security_kind(token)
+        if kind is None:
+            continue
+        if kind == "bare" and token.upper() in _reserved_tickers():
+            continue
+        info = _equity_tuple(token)
+        if info is None:
+            continue
+        found.append(_SymHit(match.start(), end, info, bare=kind == "bare"))
+        occupied.append(match.span())
+    return found
+
+
+def _security_kind(token: str) -> str | None:
+    """``high`` 是交易所或带点代码；``bare`` 是可能和指标词撞车的字母代码。"""
+    upper = token.strip().upper()
+    if re.fullmatch(r"(?:SH|SZ|BJ|HK)\d{1,6}", upper):
+        return "high"
+    if re.fullmatch(r"\d{1,6}\.(?:SH|SZ|BJ|HK)", upper):
+        return "high"
+    if "." in upper or "-" in upper:
+        return "high"
+    if re.fullmatch(r"[A-Z]{3,5}", upper):
+        return "bare"
+    if re.fullmatch(r"\d{5,6}", upper) or re.fullmatch(r"0\d{3}", upper):
+        return "high"
+    return None
+
+
+def _reserved_tickers() -> frozenset[str]:
+    extra = {item.upper() for item in _CHANNEL_ALIASES}
+    extra.update({"SH", "SZ", "BJ", "HK", "US", "CN", "XAU", "XAG", "XAUUSD", "XAGUSD"})
+    return indicator_latin_tokens() | frozenset(extra)
+
+
+def _equity_tuple(raw: str) -> tuple[str, str, str, str] | None:
+    from templates.task_scripts._common import normalize_security
+
+    try:
+        code, market = normalize_security(raw)
+    except ValueError:
+        return None
+    unit = _QUOTE_UNIT.get(market)
+    if unit is None:
+        return None
+    return (code, "last", code, unit)
+
+
+def _comparison_number_spans(text: str) -> list[tuple[int, int]]:
+    spans: list[tuple[int, int]] = []
+    for match in _CMP_RE.finditer(text):
+        word = match.group(1)
+        if word == "不到" and text[match.end() :].lstrip()[:1] == "点":
+            continue
+        if text[match.end() :].startswith("日"):
+            continue
+        if _parse_num(match.group(2)) is None:
+            continue
+        spans.append(match.span(2))
+    for match in _SIDE_RE.finditer(text):
+        if _parse_num(match.group(1)) is None:
+            continue
+        spans.append(match.span(1))
+    between = _BETWEEN_RE.search(text)
+    if between and _parse_num(between.group(2)) is not None:
+        spans.append(between.span(2))
+        spans.append(between.span(3))
+    return spans
+
+
+def _prefer_firm_symbols(text: str, hits: list[_SymHit]) -> list[_SymHit]:
+    """有明确标的时，贴在旁边的字母串留给指标解析，不当成第二只股票。"""
+    firm = [hit for hit in hits if not hit.bare]
+    bare = [hit for hit in hits if hit.bare]
+    if firm:
+        kept = list(firm)
+        for item in bare:
+            if any(
+                _symbols_separated(text, (item.start, item.end), (other.start, other.end))
+                for other in firm
+            ):
+                kept.append(item)
+        return kept
+    if len(bare) < 2:
+        return hits
+    ordered = sorted(bare, key=lambda hit: hit.start)
+    kept = [ordered[0]]
+    for item in ordered[1:]:
+        if any(
+            _symbols_separated(text, (item.start, item.end), (other.start, other.end))
+            for other in kept
+        ):
+            kept.append(item)
+    return kept
+
+
+def _symbols_separated(
+    text: str, left: tuple[int, int], right: tuple[int, int]
+) -> bool:
+    first, second = (left, right) if left[0] <= right[0] else (right, left)
+    return _SYMBOL_SPLIT_RE.search(text[first[1] : second[0]]) is not None
+
+
+def _mask_symbol_text(text: str) -> str:
+    try:
+        hits = _symbol_hits(text)
+    except HTTPException:
+        return text
+    if not hits:
+        return text
+    chars = list(text)
+    for hit in hits:
+        for index in range(hit.start, min(hit.end, len(chars))):
+            chars[index] = " "
+    return "".join(chars)
 
 
 def _pick_symbol(
@@ -1066,12 +1219,7 @@ def _resolve_explicit_symbol(raw: str) -> tuple[str, str, str, str] | None:
     for alias, symbol, field, label, unit in _ALIASES:
         if text == alias:
             return (symbol, field, label, unit)
-    if re.fullmatch(r"\d{6}(?:\.(?:SH|SZ|BJ))?", upper):
-        from templates.task_scripts._common import normalize_security
-
-        code, _market = normalize_security(upper)
-        return (code, "last", code, "元")
-    return None
+    return _equity_tuple(text)
 
 
 def _comparisons(text: str) -> list[tuple[str, int | float]]:

@@ -4620,6 +4620,9 @@ def _price_alert_field_description() -> str:
 _reg(
     "create_bot_price_alert",
     "把一句监控提醒编译成工作流：产品→指标→触发→短提示词→输出→通知当前 bot。"
+    "标的支持 A 股、港股、美股（600519、00700.HK / 0700.HK / HK00700、AAPL / AAPL.US / BRK.B）"
+    "以及伦敦金、伦敦银。港股报价用港元，美股用美元，A 股用元；"
+    "港美股票和 A 股一样只在交易时段检查。"
     "指标覆盖 tech_snapshot 与 metals_snapshot 的全部非 meta 输出："
     "现价、涨跌幅、均线、量能、MACD、KDJ、RSI、布林、换手、估值，以及贵金属价格和六因子状态。"
     "数值用 gt/gte/lt/lte/eq/ne/between/not_between；状态只用 eq/ne，value 用选项值或中文标签。"
@@ -4637,11 +4640,11 @@ _reg(
         {
             "text": {
                 "type": "string",
-                "description": "用户原话，例如「盯伦敦金低于4000高于4200提醒我」或「茅台放量提醒」",
+                "description": "用户原话，例如「00700.HK 放量提醒」「AAPL 跌破 200」或「茅台均线多头」",
             },
             "symbol": {
                 "type": "string",
-                "description": "可选。XAUUSD、XAGUSD 或证券代码；省略则从 text 识别",
+                "description": "可选。A 股 600519 / 600519.SH，港股 00700.HK / 0700.HK / 700.HK / HK00700，美股 AAPL / AAPL.US / BRK.B，或 XAUUSD / XAGUSD。省略则从 text 识别",
             },
             "field": {
                 "type": "string",

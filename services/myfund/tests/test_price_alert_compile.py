@@ -1044,6 +1044,12 @@ class IndicatorCatalogTests(unittest.TestCase):
         self.assertIn("string", json.dumps(value))
         self.assertIn("eq", price.description)
         self.assertIn("notify_only", price.description)
+        symbol = price.schema["parameters"]["properties"]["symbol"]["description"]
+        self.assertIn("00700.HK", symbol)
+        self.assertIn("AAPL", symbol)
+        self.assertIn("BRK.B", symbol)
+        self.assertIn("港元", price.description)
+        self.assertIn("美元", price.description)
 
 
 class IndicatorDedupeTests(unittest.TestCase):
@@ -1085,6 +1091,119 @@ class IndicatorDedupeTests(unittest.TestCase):
                 (user_id, bot_id),
             ).fetchone()
         self.assertEqual(int(row["n"]), 2)
+
+
+class EquityMarketTests(unittest.TestCase):
+    """港股、美股走同一套 tech_snapshot 指标，代码只经 normalize_security。"""
+
+    def test_hk_and_us_forms_compile_price_and_indicator(self):
+        cases = (
+            ("00700.HK跌破300提醒", "00700.HK", "last", "lt", 300, None, "港元"),
+            ("0700.HK放量提醒", "00700.HK", "vol_state", "eq", "heavy", None, ""),
+            ("700.HK均线多头", "00700.HK", "ma_align", "eq", "golden", None, ""),
+            ("HK00700跌破300提醒我", "00700.HK", "last", "lt", 300, None, "港元"),
+            ("00700放量提醒", "00700.HK", "vol_state", "eq", "heavy", None, ""),
+            ("AAPL跌破200提醒", "AAPL", "last", "lt", 200, None, "美元"),
+            ("AAPL.US放量提醒", "AAPL", "vol_state", "eq", "heavy", None, ""),
+            ("AAPL五日均线高于200提醒", "AAPL", "ma5", "gt", 200, None, "美元"),
+            ("BRK.B均线多头", "BRK.B", "ma_align", "eq", "golden", None, ""),
+            ("brk.b.us跌破400提醒", "BRK.B", "last", "lt", 400, None, "美元"),
+        )
+        for text, symbol, field, op, value, value2, unit in cases:
+            decision = interpret_price_alert(text)
+            self.assertEqual(decision.kind, "ready", text)
+            spec = decision.spec
+            self.assertEqual(spec.symbol, symbol, text)
+            self.assertEqual(spec.field, field, text)
+            self.assertEqual(spec.op, op, text)
+            self.assertEqual(spec.value, value, text)
+            self.assertEqual(spec.value2, value2, text)
+            self.assertEqual(spec.unit, unit, text)
+            self.assertFalse(spec.off_hours, text)
+            if unit:
+                self.assertIn(unit, spec.prompt, text)
+                self.assertNotIn("元/盎司", spec.prompt)
+
+    def test_explicit_symbol_normalizes_and_lowers_without_market_param(self):
+        from app.watch_hours import infer_market
+        from templates.task_scripts._common import normalize_security
+
+        cases = (
+            ("跌破200提醒", "aapl.us", "AAPL", "last", "lt", 200, "美元", "US"),
+            ("放量提醒", "700.HK", "00700.HK", "vol_state", "eq", "heavy", "", "HK"),
+            ("均线多头", "hk00700", "00700.HK", "ma_align", "eq", "golden", "", "HK"),
+            ("跌破10提醒", "0700", "00700.HK", "last", "lt", 10, "港元", "HK"),
+            ("跌破400提醒", "BRK.B", "BRK.B", "last", "lt", 400, "美元", "US"),
+            ("跌破10提醒", "sh600519", "600519.SH", "last", "lt", 10, "元", "A"),
+        )
+        for text, raw, symbol, field, op, value, unit, market in cases:
+            decision = interpret_price_alert(text, symbol=raw)
+            self.assertEqual(decision.kind, "ready", raw)
+            spec = decision.spec
+            self.assertEqual(spec.symbol, symbol, raw)
+            self.assertEqual(spec.field, field, raw)
+            self.assertEqual(spec.op, op, raw)
+            self.assertEqual(spec.value, value, raw)
+            self.assertEqual(spec.unit, unit, raw)
+            self.assertFalse(spec.off_hours, raw)
+            graph = compile_price_alert_definition(spec)["params"]["workflow"]
+            lowered = lower_graph(graph)
+            product = next(node for node in lowered["nodes"] if node["id"] == "product")
+            watch = next(node for node in lowered["nodes"] if node["type"] == "watch")
+            self.assertEqual(product["data"]["scriptKey"], "tech_snapshot", raw)
+            self.assertEqual(product["data"]["params"], {"symbol": symbol}, raw)
+            self.assertEqual(watch["data"]["params"]["symbol"], symbol, raw)
+            self.assertNotIn("market", watch["data"]["params"])
+            self.assertEqual(watch["data"]["field"], field, raw)
+            self.assertFalse(watch["data"]["offHours"], raw)
+            self.assertEqual(normalize_security(symbol), (symbol, market), raw)
+            self.assertEqual(infer_market(watch["data"]["params"]), market, raw)
+            compile_workflow({"params": {"workflow": lowered}})
+
+    def test_a_share_and_metals_units_stay(self):
+        moutai = interpret_price_alert("茅台跌破1300提醒我").spec
+        self.assertEqual(moutai.symbol, "600519.SH")
+        self.assertEqual(moutai.unit, "元")
+        self.assertFalse(moutai.off_hours)
+        gold = interpret_price_alert("盯伦敦金低于4000提醒我").spec
+        self.assertEqual(gold.symbol, "XAUUSD")
+        self.assertEqual(gold.unit, "美元/盎司")
+        self.assertTrue(gold.off_hours)
+
+    def test_prices_are_not_parsed_as_hk_codes(self):
+        missing = interpret_price_alert("跌破1300提醒我")
+        self.assertEqual(missing.kind, "clarify")
+        self.assertIn("要盯哪个标的", missing.message)
+        decimal = interpret_price_alert("跌破1272.75提醒")
+        self.assertEqual(decimal.kind, "clarify")
+        self.assertIn("要盯哪个标的", decimal.message)
+        gold = interpret_price_alert("盯伦敦金低于4000提醒我").spec
+        self.assertEqual(gold.symbol, "XAUUSD")
+
+    def test_glued_unknown_indicator_is_not_a_second_ticker(self):
+        obv = interpret_price_alert("茅台OBV高于10提醒")
+        self.assertEqual(obv.kind, "clarify")
+        self.assertIn("obv", obv.message)
+        aapl = interpret_price_alert("AAPL的OBV高于10提醒")
+        self.assertEqual(aapl.kind, "clarify")
+        self.assertIn("obv", aapl.message)
+        self.assertNotIn("多个标的", aapl.message)
+
+    def test_two_equities_degrade_and_explicit_symbol_must_match(self):
+        both = interpret_price_alert("AAPL和00700.HK跌破10提醒")
+        self.assertEqual(both.kind, "degrade")
+        self.assertIn("多个标的", both.message)
+        conflict = interpret_price_alert("茅台跌破1300提醒", symbol="AAPL")
+        self.assertEqual(conflict.kind, "clarify")
+        self.assertIn("不一致", conflict.message)
+        unknown = interpret_price_alert("跌破10提醒", symbol="不是代码")
+        self.assertEqual(unknown.kind, "clarify")
+        self.assertIn("认不出标的", unknown.message)
+
+    def test_ambiguous_gold_still_asks(self):
+        decision = interpret_price_alert("黄金跌破400提醒我")
+        self.assertEqual(decision.kind, "clarify")
+        self.assertIn("伦敦金", decision.message)
 
 
 if __name__ == "__main__":
