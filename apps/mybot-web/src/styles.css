@@ -14,13 +14,13 @@
   --accent-hover: #0958a8;
   --accent-soft: #d7ecff;
   --user: #17191c;
-  /* Conversation list. Sampled from the Grok Bot screenshots (1179×2556 @3x):
-     assistant bubble #f1f1f1, user bubble #b23034, card #fff,
+  /* Conversation column. Sampled from the Grok Bot screenshots (1179×2556 @3x):
+     assistant bubble #f1f1f1, card #fff,
      ink #1c1c1e, secondary ~#8e8e93, link ~#766ac6 deepened to #6558c0.
+     User bubbles take the bot face color (--user on the chat shell), not a fixed red.
      Floor is the right-hand chat column (#fcfcfc / rgb(252, 252, 252)). */
   --thread-floor: #fcfcfc;
   --thread-assistant: #f1f1f1;
-  --thread-user: #b23034;
   --thread-card: #ffffff;
   --thread-card-line: #ededed;
   --thread-ink: #1c1c1e;
@@ -200,10 +200,8 @@ button { -webkit-tap-highlight-color: transparent; }
   position: relative;
   background: var(--thread-floor);
   color: var(--thread-ink);
-  /* Grok user bubbles stay the sampled red. The shell still publishes the
-     bot face on --user; the message column wins for the conversation list. */
-  --user: var(--thread-user);
-  --user-ink: #fff;
+  /* User bubbles inherit --user / --user-ink from the chat shell
+     (resolveIcon color + inkOnColor). Do not pin a fixed fill here. */
 }
 
 .bot-rail {
@@ -1031,7 +1029,7 @@ button { -webkit-tap-highlight-color: transparent; }
   font-weight: 550;
 }
 .bubble.user a.md-link-mail {
-  color: var(--accent-soft);
+  color: currentColor;
   text-decoration-line: underline;
   text-decoration-thickness: 1px;
   text-underline-offset: 3px;
