@@ -14,6 +14,7 @@ import sinamail from '../assets/connector-icons/sinamail.svg';
 import sohumail from '../assets/connector-icons/sohumail.png';
 import tavily from '../assets/connector-icons/tavily.svg';
 import yingmi from '../assets/connector-icons/yingmi.png';
+import { translate } from './i18n.js';
 
 // 运行时只读仓库内文件。来源：
 // gmail  https://commons.wikimedia.org/wiki/File:Gmail_icon_(2020).svg
@@ -84,13 +85,17 @@ export default function ConnectorIcon({ slug, size = 24 }) {
     color: '#667085',
     glyph: String(slug || '?').slice(0, 1).toUpperCase(),
   };
+  const markKey = slug === 'files'
+    ? 'connectors.filesMark'
+    : (slug === 'ledger' ? 'connectors.ledgerMark' : '');
+  const glyph = markKey ? translate(markKey) : fallback.glyph;
   return (
     <span
       className="mention-mark connector-icon-fallback"
       style={{ background: fallback.color, width: size, height: size }}
       aria-hidden="true"
     >
-      {fallback.glyph}
+      {glyph}
     </span>
   );
 }

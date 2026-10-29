@@ -5,14 +5,11 @@ import { memoLoadNearlyFull } from '../../lib/memoPreview.js';
 import { useTranslation } from '../../components/PreferencesProvider.jsx';
 import ManageScaffold from './ManageScaffold.jsx';
 
-const SOURCE_LABELS = {
-  agent: '对话',
-  manual: '手动',
-};
-
-function sourceLabel(source) {
+function sourceLabel(source, t) {
   const key = String(source || '').trim().toLowerCase();
-  return SOURCE_LABELS[key] || key || '对话';
+  if (key === 'manual') return t('memo.sourceManual');
+  if (!key || key === 'agent') return t('memo.sourceAgent');
+  return key;
 }
 
 function whenLabel(item) {
@@ -22,10 +19,10 @@ function whenLabel(item) {
   return who || clock;
 }
 
-function injectionLabel(kind) {
-  if (kind === 'selected') return '入选';
-  if (kind === 'expired') return '已过期';
-  return '挤出';
+function injectionLabel(kind, t) {
+  if (kind === 'selected') return t('memo.selected');
+  if (kind === 'expired') return t('memo.expired');
+  return t('memo.dropped');
 }
 
 export default function MemoList() {
@@ -67,7 +64,7 @@ export default function MemoList() {
         setConfirmId(null);
       })
       .catch((err) => {
-        if (!cancelled) setError(err.message || '加载失败');
+        if (!cancelled) setError(err.message || t('chat.loadFailed'));
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -75,7 +72,7 @@ export default function MemoList() {
     return () => {
       cancelled = true;
     };
-  }, [botId, includeExpired]);
+  }, [botId, includeExpired, t]);
 
   function logout() {
     setToken('');
@@ -93,7 +90,7 @@ export default function MemoList() {
       setPreview(data?.preview || null);
       setConfirmId(null);
     } catch (err) {
-      setError(err.message || '删除失败');
+      setError(err.message || t('memo.deleteFailed'));
     } finally {
       setPendingId(null);
     }
@@ -123,30 +120,30 @@ export default function MemoList() {
             checked={includeExpired}
             onChange={(event) => setIncludeExpired(event.target.checked)}
           />
-          <span>含已过期</span>
+          <span>{t('memo.includeExpired')}</span>
         </label>
       </div>
-      <section className="memo-preview" aria-label="注入预估">
+      <section className="memo-preview" aria-label={t('memo.previewLabel')}>
         <p className="memo-preview-count">
-          聊天时预计自动载入 {charCount} / {charCap} 字符
+          {t('memo.previewCount', { count: charCount, cap: charCap })}
         </p>
         <p className="memo-preview-meta">
-          入选 {selectedCount} 条 · 上限 {injectLimit} 条
-          {preview?.empty ? ' · 这次聊天不会自动载入' : ''}
+          {t('memo.previewMeta', { selected: selectedCount, limit: injectLimit })}
+          {preview?.empty ? t('memo.previewEmpty') : ''}
         </p>
         {nearlyFull ? (
           <p className="memo-preview-warn" role="status">
-            快塞不下了哟，主人可以整理下我的记忆库
+            {t('memo.nearlyFull')}
           </p>
         ) : null}
       </section>
-      <p className="manage-muted memo-hint">这里不能新建或修改。要记下或改正，请在聊天里说。</p>
+      <p className="manage-muted memo-hint">{t('memo.hint')}</p>
       {error ? <p className="error">{error}</p> : null}
-      {loading ? <p className="manage-muted">加载中…</p> : null}
+      {loading ? <p className="manage-muted">{t('manage.loading')}</p> : null}
       {!loading && !error && items.length === 0 ? (
         <div className="manage-placeholder">
-          <p>还没有便签</p>
-          <p className="manage-muted">在聊天里说，例如「记住我不喝咖啡」。</p>
+          <p>{t('memo.emptyTitle')}</p>
+          <p className="manage-muted">{t('memo.emptyHint')}</p>
         </div>
       ) : null}
       <ul className="memo-list">
@@ -157,12 +154,12 @@ export default function MemoList() {
             <li key={item.id} className={`memo-row is-${kind}`}>
               <div className="memo-copy">
                 <div className="memo-title">
-                  {item.what || '未命名便签'}
-                  <span className={`memo-flag is-${kind}`}>{injectionLabel(kind)}</span>
+                  {item.what || t('memo.untitled')}
+                  <span className={`memo-flag is-${kind}`}>{injectionLabel(kind, t)}</span>
                 </div>
                 {when ? <div className="memo-when">{when}</div> : null}
                 <div className="memo-meta">
-                  {sourceLabel(item.source)}
+                  {sourceLabel(item.source, t)}
                   {item.created_at ? ` · ${item.created_at}` : ''}
                 </div>
               </div>
@@ -174,7 +171,7 @@ export default function MemoList() {
                     disabled={pendingId === item.id}
                     onClick={() => remove(item)}
                   >
-                    确认删除
+                    {t('memo.confirmDelete')}
                   </button>
                   <button
                     type="button"
@@ -182,7 +179,7 @@ export default function MemoList() {
                     disabled={pendingId === item.id}
                     onClick={() => setConfirmId(null)}
                   >
-                    取消
+                    {t('chat.cancel')}
                   </button>
                 </div>
               ) : (
@@ -192,7 +189,7 @@ export default function MemoList() {
                   disabled={pendingId === item.id}
                   onClick={() => setConfirmId(item.id)}
                 >
-                  删除
+                  {t('memo.delete')}
                 </button>
               )}
             </li>

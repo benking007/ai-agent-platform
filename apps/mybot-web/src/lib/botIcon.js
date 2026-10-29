@@ -1,5 +1,7 @@
 /** Compact bot icon config: `{ shape, color }`. */
 
+import { translate } from './i18n.js';
+
 export const ICON_SHAPES = [
   { id: 'square', label: '方形' },
   { id: 'diamond', label: '菱形' },
@@ -135,7 +137,7 @@ export function botBlurb(bot) {
   if (reply) return reply;
   const persona = cardLine(bot?.persona || bot?.greeting || bot?.description || '');
   if (persona) return persona;
-  return BOT_CARD_FALLBACK;
+  return translate('bot.cardFallback');
 }
 
 function srgbChannel(value) {

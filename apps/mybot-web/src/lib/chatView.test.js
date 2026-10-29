@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { dictionaries } from './i18n.js';
 
 const chat = readFileSync(new URL('../pages/Chat.jsx', import.meta.url), 'utf8');
 const thread = readFileSync(new URL('./thread.js', import.meta.url), 'utf8');
@@ -50,11 +51,12 @@ test('expert delivery pills open the in-app peer thread', () => {
   const streamAt = chat.indexOf('className="stream"');
   const railAt = chat.indexOf('<BotRail');
   assert.ok(railAt >= 0 && railAt < mainAt && mainAt < peerAt && peerAt < streamAt);
-  assert.match(peerLib, /派发简报/);
+  assert.match(peerLib, /peer\.brief/);
+  assert.equal(dictionaries.zh['peer.brief'], '派发简报');
   assert.match(peerLib, /投递未完成/);
   assert.match(peerLib, /continuable: false/);
   assert.equal(peer.includes('peer-meta'), false);
-  assert.equal(peer.includes('peerThreadLabel'), false);
+  assert.match(peer, /peerThreadLabel/);
   assert.match(peer, /className="peer-pane"/);
   assert.match(peer, /className="peer-failed"/);
   assert.match(peer, /chat\.closeThread/);
@@ -298,7 +300,8 @@ test('proposal confirm calls automations approve, not a chat message', () => {
   assert.match(chat, /proposalStatusHint/);
   assert.match(chat, /buildingProposalIds/);
   assert.match(thread, /pending_approval/);
-  assert.match(thread, /创建失败/);
+  assert.match(thread, /chat\.proposalFailed/);
+  assert.equal(dictionaries.zh['chat.proposalFailedReason'].startsWith('创建失败'), true);
   assert.match(thread, /已确认，任务开始创建/);
 });
 

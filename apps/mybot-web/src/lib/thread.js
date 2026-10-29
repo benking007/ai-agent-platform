@@ -1,3 +1,4 @@
+import { translate } from './i18n.js';
 import { parseMessageAttachments } from './messageAttachments.js';
 import {
   shareMessagesFromRun,
@@ -5,6 +6,7 @@ import {
 } from './shareSession.js';
 
 const SCHEDULE_TYPES = new Set(['cron', 'interval', 'daily']);
+
 const CONFIRM_REPLIES = new Set(['确认', '批准', '同意', '好的', '开始']);
 const CANCEL_REPLIES = new Set(['取消', '拒绝', '忽略', '不要']);
 
@@ -109,9 +111,10 @@ export function proposalStatusHint({ status, selected, rejectedReason } = {}) {
     return '已取消';
   }
   if (value === 'failed') {
-    const reason = String(rejectedReason || '').trim();
-    const short = reason ? `：${reason.slice(0, 80)}` : '';
-    return `创建失败${short}。可稍后重试确认，或在自动化列表重新构建`;
+    const reason = String(rejectedReason || '').trim().slice(0, 80);
+    return reason
+      ? translate('chat.proposalFailedReason', { reason })
+      : translate('chat.proposalFailed');
   }
   if (value === 'active') return '任务已创建并启动';
   return '已确认，任务开始创建';
@@ -546,11 +549,11 @@ export function formatScheduleLabel(proposal = {}) {
   const value = String(proposal.schedule_value || '').trim();
   const tz = proposal.timezone || 'Asia/Shanghai';
   if (!type || !value) return '';
-  if (type === 'interval') return `每 ${value} · ${tz}`;
+  if (type === 'interval') return translate('chat.scheduleInterval', { value, tz });
   if (type === 'daily' || (type === 'cron' && /^\d{1,2}:\d{2}$/.test(value))) {
-    return `每天 ${value} · ${tz}`;
+    return translate('chat.scheduleDaily', { value, tz });
   }
-  return `${type} ${value} · ${tz}`;
+  return translate('chat.scheduleRaw', { type, value, tz });
 }
 
 export function proposalReply(text) {

@@ -3,13 +3,25 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { ICON_SHAPES } from './botIcon.js';
 import { composerPlaceholder } from './composer.js';
+import { connectorActionLabel, connectorErrorCopy } from './connectorCopy.js';
 import {
   dictionaries,
   localizeChrome,
   setActiveLanguage,
   translate,
 } from './i18n.js';
+import { libraryDayLabel } from './libraryDays.js';
+import { libraryTypeLabel } from './libraryPresentation.js';
+import { formatScheduleLabel, proposalStatusHint } from './thread.js';
+import { peerThreadLabel } from './peerThread.js';
 import { offlinePushNote } from './webPush.js';
+
+const market = readFileSync(new URL('../components/ConnectorMarket.jsx', import.meta.url), 'utf8');
+const memos = readFileSync(new URL('../pages/manage/MemoList.jsx', import.meta.url), 'utf8');
+const schedules = readFileSync(new URL('../pages/manage/ScheduleList.jsx', import.meta.url), 'utf8');
+const library = readFileSync(new URL('../pages/manage/LibraryList.jsx', import.meta.url), 'utf8');
+const expert = readFileSync(new URL('../pages/manage/ExpertAnalysis.jsx', import.meta.url), 'utf8');
+const viewers = readFileSync(new URL('../pages/manage/LibraryViewers.jsx', import.meta.url), 'utf8');
 
 const rail = readFileSync(new URL('../components/BotRail.jsx', import.meta.url), 'utf8');
 const provider = readFileSync(new URL('../components/PreferencesProvider.jsx', import.meta.url), 'utf8');
@@ -92,4 +104,46 @@ test('account menu wires language, three themes, and system listening', () => {
   assert.match(html, /prefers-color-scheme: dark/);
   assert.match(html, /dataset\.theme/);
   assert.match(html, /themePreference/);
+});
+
+test('market, manage pages, tools, and delivery labels follow the language', () => {
+  for (const source of [market, memos, schedules, library, expert, viewers]) {
+    assert.match(source, /useTranslation/);
+  }
+  assert.match(market, /connectors\.title/);
+  assert.match(memos, /memo\.emptyTitle/);
+  assert.match(schedules, /schedule\.channels/);
+  assert.match(library, /library\.emptyHint/);
+  assert.match(expert, /expert\.backToList/);
+  assert.match(viewers, /library\.officeNote/);
+  const now = new Date('2026-10-27T08:00:00Z');
+  setActiveLanguage(null);
+  try {
+    assert.equal(connectorActionLabel({ auth: 'token', availability: 'stub' }), '即将推出');
+    assert.equal(libraryTypeLabel('link'), '页面');
+    assert.equal(peerThreadLabel({ kind: 'brief' }), '派发简报');
+    assert.equal(
+      formatScheduleLabel({ schedule_type: 'daily', schedule_value: '09:00', timezone: 'Asia/Shanghai' }),
+      '每天 09:00 · Asia/Shanghai',
+    );
+    assert.equal(localizeChrome('查询行情', 'en'), 'Checking quotes');
+    setActiveLanguage('en');
+    assert.equal(connectorActionLabel({ auth: 'oauth', availability: 'stub' }), 'Connect');
+    assert.match(connectorErrorCopy('access_denied'), /declined/i);
+    assert.equal(libraryTypeLabel('image'), 'Image');
+    assert.equal(libraryDayLabel('2026-10-27 01:00:00', now), 'Today');
+    assert.equal(peerThreadLabel({ kind: 'progress' }), 'Progress');
+    assert.equal(peerThreadLabel({ kind: 'readout' }), 'Readout');
+    assert.equal(
+      formatScheduleLabel({ schedule_type: 'interval', schedule_value: '15m', timezone: 'Asia/Shanghai' }),
+      'Every 15m · Asia/Shanghai',
+    );
+    assert.match(proposalStatusHint({ status: 'failed', rejectedReason: 'quota' }), /quota/);
+    assert.equal(translate('memo.emptyTitle'), 'No notes yet');
+    assert.equal(translate('expert.empty'), 'No expert analyses yet');
+    assert.equal(localizeChrome('正在查询数据'), 'Looking up data');
+    assert.equal(localizeChrome('到价提醒'), 'Price alert');
+  } finally {
+    setActiveLanguage(null);
+  }
 });

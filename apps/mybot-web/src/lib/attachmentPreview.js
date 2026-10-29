@@ -1,6 +1,8 @@
 // 待发送附件还在本地。预览跟资料库一样走 blob: URL，
 // 不把 Authorization 或 token 写进 img / iframe / a 的地址。
 
+import { translate } from './i18n.js';
+
 export const PREVIEW_TEXT_CHARS = 8000;
 
 const IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'webp', 'gif']);
@@ -9,7 +11,7 @@ const TEXT_EXTS = new Set(['txt', 'md', 'markdown', 'csv', 'tsv', 'json']);
 export function attachmentBasename(name) {
   const base = String(name || '').trim().split(/[/\\]/).pop() || '';
   const cleaned = base.replace(/[\u0000-\u001f"]/g, '').trim();
-  return cleaned || '附件';
+  return cleaned || translate('attach.fallback');
 }
 
 export function attachmentExtension(name) {
@@ -36,14 +38,14 @@ export function attachmentTextRender(name) {
 export function openBlobPreviewUrl(file, createObjectURL = URL.createObjectURL) {
   const url = String(createObjectURL(file) || '');
   if (!url.startsWith('blob:') || /authorization/i.test(url) || /[?&](?:access_)?token=/i.test(url)) {
-    throw new Error('预览地址必须是不带凭证的 blob URL');
+    throw new Error(translate('attach.badPreviewUrl'));
   }
   return url;
 }
 
 export async function readAttachmentText(file) {
   if (!file || typeof file.text !== 'function') {
-    throw new Error('无法读取文件');
+    throw new Error(translate('attach.unreadable'));
   }
   const text = String(await file.text());
   if (text.length <= PREVIEW_TEXT_CHARS) return { text, truncated: false };

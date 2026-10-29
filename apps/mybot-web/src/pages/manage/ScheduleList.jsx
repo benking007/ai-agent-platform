@@ -6,13 +6,11 @@ import { myfundAutomationsUrl } from '../../lib/myfundAutomations.js';
 import { useTranslation } from '../../components/PreferencesProvider.jsx';
 import ManageScaffold from './ManageScaffold.jsx';
 
-const CHANNEL_LABELS = {
-  wechat: '微信',
-  feishu: '飞书',
-  dingtalk: '钉钉',
-  qq: 'QQ',
-  telegram: 'Telegram',
-  email: '邮件',
+const CHANNEL_KEYS = {
+  wechat: 'schedule.wechat',
+  feishu: 'schedule.feishu',
+  dingtalk: 'schedule.dingtalk',
+  email: 'schedule.email',
 };
 
 function scheduleText(item) {
@@ -29,10 +27,12 @@ function detailText(item) {
   return String(item?.description || '').trim();
 }
 
-function channelLabel(code) {
+function channelLabel(code, t) {
   const key = String(code || '').trim().toLowerCase();
   if (!key) return '';
-  return CHANNEL_LABELS[key] || key;
+  if (key === 'qq') return 'QQ';
+  if (key === 'telegram') return 'Telegram';
+  return CHANNEL_KEYS[key] ? t(CHANNEL_KEYS[key]) : key;
 }
 
 export default function ScheduleList() {
@@ -71,7 +71,7 @@ export default function ScheduleList() {
         setError('');
       })
       .catch((err) => {
-        if (!cancelled) setError(err.message || '加载失败');
+        if (!cancelled) setError(err.message || t('chat.loadFailed'));
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -79,7 +79,7 @@ export default function ScheduleList() {
     return () => {
       cancelled = true;
     };
-  }, [botId]);
+  }, [botId, t]);
 
   function logout() {
     setToken('');
@@ -101,7 +101,7 @@ export default function ScheduleList() {
       setItems((prev) => prev.map((row) => (
         row.id === item.id ? { ...row, enabled: item.enabled } : row
       )));
-      setError(err.message || '更新失败');
+      setError(err.message || t('schedule.updateFailed'));
     } finally {
       setPendingId(null);
     }
@@ -125,39 +125,39 @@ export default function ScheduleList() {
           target="_blank"
           rel="noreferrer"
         >
-          高级编辑
+          {t('schedule.advanced')}
         </a>
       </div>
       {error ? <p className="error">{error}</p> : null}
-      {loading ? <p className="manage-muted">加载中…</p> : null}
+      {loading ? <p className="manage-muted">{t('manage.loading')}</p> : null}
       {!loading && !error && items.length === 0 ? (
         <div className="manage-placeholder">
-          <p>还没有定时任务</p>
-          <p className="manage-muted">创建请在聊天里说，例如「每天早上 9 点提醒我看自选」。</p>
+          <p>{t('schedule.emptyTitle')}</p>
+          <p className="manage-muted">{t('schedule.emptyHint')}</p>
         </div>
       ) : null}
       <ul className="schedule-list">
         {items.map((item) => {
           const label = scheduleText(item);
           const detail = detailText(item);
-          const notify = channelLabel(item.notify_channel);
+          const notify = channelLabel(item.notify_channel, t);
           return (
             <li key={item.id} className="schedule-row">
               <div className="schedule-copy">
                 <div className="schedule-title">
-                  {item.name || '未命名任务'}
-                  {item.plan_type === 'once' ? <span className="schedule-once">一次</span> : null}
+                  {item.name || t('schedule.untitled')}
+                  {item.plan_type === 'once' ? <span className="schedule-once">{t('schedule.once')}</span> : null}
                 </div>
                 {label ? <div className="schedule-label">{label}</div> : null}
                 {detail ? <p className="schedule-prompt">{detail}</p> : null}
-                {notify ? <div className="schedule-notify">通知 · {notify}</div> : null}
+                {notify ? <div className="schedule-notify">{t('schedule.notify', { channel: notify })}</div> : null}
                 <a
                   className="schedule-edit"
                   href={myfundAutomationsUrl(item.id)}
                   target="_blank"
                   rel="noreferrer"
                 >
-                  高级编辑
+                  {t('schedule.advanced')}
                 </a>
               </div>
               <button
@@ -165,7 +165,7 @@ export default function ScheduleList() {
                 className={item.enabled ? 'schedule-switch on' : 'schedule-switch'}
                 role="switch"
                 aria-checked={item.enabled ? 'true' : 'false'}
-                aria-label={item.enabled ? '关闭定时任务' : '开启定时任务'}
+                aria-label={item.enabled ? t('schedule.turnOff') : t('schedule.turnOn')}
                 disabled={pendingId === item.id}
                 onClick={() => toggle(item)}
               />
@@ -174,9 +174,9 @@ export default function ScheduleList() {
         })}
       </ul>
       {channels.length > 0 ? (
-        <section className="schedule-channels" aria-label="通知渠道">
-          <h2>通知渠道</h2>
-          <p className="schedule-channel-note">沿用已绑定的 IM / Webhook，这里不会新建触发器。</p>
+        <section className="schedule-channels" aria-label={t('schedule.channels')}>
+          <h2>{t('schedule.channels')}</h2>
+          <p className="schedule-channel-note">{t('schedule.channelNote')}</p>
           <ul className="schedule-list">
             {channels.map((channel) => (
               <li key={channel.id} className="schedule-channel-row">
@@ -184,7 +184,7 @@ export default function ScheduleList() {
                 <span className="schedule-label">
                   {channel.kind === 'webhook' ? 'Webhook' : 'IM'}
                   {' · '}
-                  {channel.enabled ? '已开启' : '未开启'}
+                  {channel.enabled ? t('schedule.on') : t('schedule.off')}
                 </span>
               </li>
             ))}

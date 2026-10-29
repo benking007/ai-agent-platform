@@ -1,4 +1,5 @@
 import { attachmentPreviewKind } from './attachmentPreview.js';
+import { translate } from './i18n.js';
 
 export const MAX_MESSAGE_ATTACHMENTS = 6;
 export const VISIBLE_IMAGE_THUMBS = 2;
@@ -23,13 +24,13 @@ export function parseMessageAttachments(text) {
   const files = [];
   for (const match of raw.matchAll(IMAGE_MARK)) {
     const path = String(match[1] || '').trim();
-    const name = path.split(/[/\\]/).pop() || '图片';
+    const name = path.split(/[/\\]/).pop() || translate('attach.image');
     images.push({ id: fileIdFromMarkerPath(path), name, path });
   }
   for (const match of raw.matchAll(FILE_MARK)) {
     const path = String(match[1] || '').trim();
     const named = String(match[2] || '').trim();
-    const name = named || path.split(/[/\\]/).pop() || '文件';
+    const name = named || path.split(/[/\\]/).pop() || translate('attach.file');
     files.push({ id: fileIdFromMarkerPath(path), name, path });
   }
   const visible = raw

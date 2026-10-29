@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
+import { useTranslation } from '../components/PreferencesProvider.jsx';
 
 export default function ConnectorOAuthDone() {
+  const { t } = useTranslation();
   const [status, setStatus] = useState('');
   const [message, setMessage] = useState('');
 
@@ -26,8 +28,8 @@ export default function ConnectorOAuthDone() {
   const ok = status === 'ok';
   return (
     <div className="connector-oauth-done">
-      <h1>{ok ? '授权完成' : '授权没有完成'}</h1>
-      <p>{ok ? '可以关闭这个窗口，连接状态会回到应用里。' : (message || '请回到连接应用后重试。')}</p>
+      <h1>{ok ? t('connectors.oauthDone') : t('connectors.oauthNotDone')}</h1>
+      <p>{ok ? t('connectors.oauthClose') : (message || t('connectors.oauthRetry'))}</p>
     </div>
   );
 }

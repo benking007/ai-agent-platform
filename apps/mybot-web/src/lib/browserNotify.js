@@ -4,6 +4,7 @@
  * 文案优先用定时任务标题，其次短摘要；都没有时用 bot 名加状态。
  */
 import { shouldSignalBrowserNotification } from './botActivity.js';
+import { translate } from './i18n.js';
 import { pushRunTag } from './webPush.js';
 
 export const NOTIFY_PREF_KEY = 'mybot_browser_notify';
@@ -20,10 +21,10 @@ function clip(value, limit) {
 
 export function finishStatusLabel(status) {
   const value = String(status || '').toLowerCase();
-  if (value === 'succeeded' || value === 'success' || value === 'partial') return '已完成';
-  if (value === 'failed' || value === 'error') return '未完成';
-  if (value === 'cancelled' || value === 'canceled') return '已取消';
-  return '有新动态';
+  if (value === 'succeeded' || value === 'success' || value === 'partial') return translate('notify.done');
+  if (value === 'failed' || value === 'error') return translate('notify.incomplete');
+  if (value === 'cancelled' || value === 'canceled') return translate('chat.cancelled');
+  return translate('notify.update');
 }
 
 export function readNotifyPref(storage = globalThis.localStorage) {

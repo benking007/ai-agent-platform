@@ -1,3 +1,4 @@
+import { translate } from './lib/i18n.js';
 import { consumeSseBuffer, isStreamAbort, networkStallError } from './lib/liveStream.js';
 import { clearRunTails } from './lib/runHistory.js';
 
@@ -56,7 +57,7 @@ async function request(path, { method = 'GET', body, signal } = {}) {
   }
   if (!response.ok) {
     const detail = data?.detail;
-    const message = typeof detail === 'string' ? detail : `请求失败（${response.status}）`;
+    const message = typeof detail === 'string' ? detail : translate('api.requestFailed', { status: response.status });
     const error = new Error(message);
     error.status = response.status;
     throw error;
@@ -72,7 +73,7 @@ async function readError(response) {
   } catch {
     detail = text;
   }
-  const message = typeof detail === 'string' && detail ? detail : `请求失败（${response.status}）`;
+  const message = typeof detail === 'string' && detail ? detail : translate('api.requestFailed', { status: response.status });
   const error = new Error(message);
   error.status = response.status;
   throw error;
@@ -110,7 +111,7 @@ async function uploadRequest(path, file, { signal } = {}) {
   }
   if (!response.ok) {
     const detail = data?.detail;
-    const message = typeof detail === 'string' ? detail : `请求失败（${response.status}）`;
+    const message = typeof detail === 'string' ? detail : translate('api.requestFailed', { status: response.status });
     const error = new Error(message);
     error.status = response.status;
     throw error;
@@ -261,7 +262,7 @@ function readChunk(reader, signal) {
 
 async function readSseResponse(response, onEvent, onChunk, signal) {
   if (!response.body || typeof response.body.getReader !== 'function') {
-    throw new Error('浏览器不支持流式读取');
+    throw new Error(translate('api.streamUnsupported'));
   }
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
@@ -288,7 +289,7 @@ function sseError(response, text) {
   } catch {
     detail = text;
   }
-  const error = new Error(typeof detail === 'string' && detail ? detail : `请求失败（${response.status}）`);
+  const error = new Error(typeof detail === 'string' && detail ? detail : translate('api.requestFailed', { status: response.status }));
   error.status = response.status;
   return error;
 }

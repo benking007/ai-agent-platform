@@ -1,23 +1,21 @@
-const MISSING_TOKEN = '没有收到 MCP key。请到 tushare.pro 个人中心 → MCP Server 复制 key，粘贴后再连接。';
-const INVALID_TOKEN = 'MCP key 无效。请确认复制的是个人中心「MCP Server」里的完整 key。';
-const UNAVAILABLE = '连接服务暂时不可用，请稍后再试。';
+import { translate } from './i18n.js';
 
 export function connectorErrorCopy(raw) {
   const text = String(raw || '').trim();
   const compact = text.replace(/\s+/g, '').toLowerCase();
-  if (!text || /failed to fetch|networkerror|load failed/i.test(text)) return UNAVAILABLE;
-  if (compact.includes('missing_token') || compact.includes('missingtoken')) return MISSING_TOKEN;
+  if (!text || /failed to fetch|networkerror|load failed/i.test(text)) return translate('connectors.unavailable');
+  if (compact.includes('missing_token') || compact.includes('missingtoken')) return translate('connectors.missingToken');
   if (
     text.includes('40101')
     || compact.includes('token不对')
     || compact.includes('invalid_token')
     || compact.includes('invalidtoken')
     || text.includes('token 无效')
-  ) return INVALID_TOKEN;
+  ) return translate('connectors.invalidToken');
   if (compact.includes('access_denied') || text.includes('已拒绝授权')) {
-    return '已拒绝授权，没有建立连接。';
+    return translate('connectors.accessDenied');
   }
-  if (text.startsWith('{') || text.startsWith('[')) return UNAVAILABLE;
+  if (text.startsWith('{') || text.startsWith('[')) return translate('connectors.unavailable');
   return text;
 }
 
@@ -45,6 +43,14 @@ export const GOOGLE_CONTACTS_ROW = {
   reason: '还没有官方远程 MCP，暂不能安装',
 };
 
+function googleContactsRow() {
+  return {
+    ...GOOGLE_CONTACTS_ROW,
+    name: translate('connectors.googleContacts'),
+    reason: translate('connectors.googleContactsReason'),
+  };
+}
+
 export function isGoogleInstallMember(item) {
   const slug = String(item?.slug || '');
   if (!slug || slug === 'google-apps') return false;
@@ -70,8 +76,8 @@ export function marketEntries(items) {
   const entry = {
     slug: 'google-apps',
     name: 'Google',
-    summary: '选择 Gmail、Google Drive、Google Sheets 后一起安装。可以随时在设置里改选。',
-    category: members[0].category || '办公协作',
+    summary: translate('connectors.googleSummary'),
+    category: members[0].category || translate('connectors.office'),
     auth: 'oauth',
     availability: wireable.length ? 'available' : 'stub',
     connected: connected > 0,
@@ -105,10 +111,10 @@ export function googlePickerRows(members) {
       connected: Boolean(item.connected),
       reason: item.availability === 'available'
         ? ''
-        : (String(item.credential_hint || '').trim() || '当前版本还不能安装'),
+        : (String(item.credential_hint || '').trim() || translate('connectors.cannotInstall')),
     }));
   if (!rows.some((row) => row.slug === GOOGLE_CONTACTS_ROW.slug)) {
-    rows.push({ ...GOOGLE_CONTACTS_ROW });
+    rows.push(googleContactsRow());
   }
   return rows;
 }
@@ -143,7 +149,7 @@ export function googleInstallButton(plan) {
   const connect = plan?.connect || [];
   const disconnect = plan?.disconnect || [];
   return {
-    label: '安装所选插件',
+    label: translate('connectors.installSelected'),
     disabled: connect.length === 0 && disconnect.length === 0,
   };
 }
@@ -162,7 +168,7 @@ export function connectorAction(item) {
 
 export function connectorActionLabel(item) {
   const action = connectorAction(item);
-  if (action === 'manage') return '管理';
-  if (action === 'soon') return '即将推出';
-  return '连接';
+  if (action === 'manage') return translate('connectors.manage');
+  if (action === 'soon') return translate('connectors.soon');
+  return translate('connectors.connect');
 }
