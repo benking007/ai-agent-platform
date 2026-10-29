@@ -127,7 +127,7 @@ test('plain text and remark text nodes turn emails into mailto links', () => {
 
 test('chat bubbles open the line rhythm and soften markers, chips, and links', () => {
   const css = readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
-  assert.match(css, /--thread-chat-leading:\s*1\.65/);
+  assert.match(css, /--thread-chat-leading:\s*1\.5;/);
   assert.match(css, /--thread-chip:\s*#e6e6ea/);
   assert.doesNotMatch(css, /--thread-chip-line/);
   assert.doesNotMatch(

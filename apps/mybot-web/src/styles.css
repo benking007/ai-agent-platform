@@ -33,9 +33,11 @@
   /* Chat column body. Root stays 16px for chrome; composer, empty state, and
      stream errors pin to this token so they do not inherit the larger root. */
   --thread-body: 15px;
-  /* Ask cards / page excerpts stay compact; chat bubbles use --thread-chat-leading. */
+  /* Ask cards / page excerpts stay compact; chat bubbles use --thread-chat-leading.
+     1.5 (was 1.65) plus 10px vertical padding keeps a single 15px line near 43px,
+     closer to a Grok pill, without dropping multi-line to the 1.35 card leading. */
   --thread-leading: 1.35;
-  --thread-chat-leading: 1.65;
+  --thread-chat-leading: 1.5;
   --thread-radius: 22px;
   --thread-card-shadow: 0 1px 2px rgba(28, 28, 30, 0.04), 0 8px 24px rgba(28, 28, 30, 0.06);
   --danger: #b42318;
@@ -949,7 +951,7 @@ button { -webkit-tap-highlight-color: transparent; }
 
 .bubble {
   max-width: min(78%, 520px);
-  padding: 14px 16px;
+  padding: 10px 16px;
   overflow-wrap: break-word;
   word-break: normal;
   line-break: strict;
