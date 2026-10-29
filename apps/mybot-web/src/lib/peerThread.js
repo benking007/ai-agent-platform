@@ -13,18 +13,21 @@ function clip(value) {
 function normalizeReader(raw) {
   if (!raw || typeof raw !== 'object') return null;
   if (String(raw.type || '') !== 'reader') return null;
+  const libraryItemId = Number(raw.library_item_id || raw.libraryItemId) || 0;
   const markdown = clip(raw.markdown);
-  if (!markdown) return null;
+  if (!markdown && !libraryItemId) return null;
+  const library = libraryItemId > 0 || clip(raw.kind) === 'library';
   const toc = Array.isArray(raw.toc)
-    ? raw.toc.map((item) => clip(item)).filter(Boolean).slice(0, 5)
+    ? raw.toc.map((item) => clip(item)).filter(Boolean).slice(0, library ? 32 : 5)
     : [];
   return {
     type: 'reader',
-    kind: clip(raw.kind) || 'report',
-    title: clip(raw.title) || '分析报告',
+    kind: clip(raw.kind) || (library ? 'library' : 'report'),
+    title: clip(raw.title) || (library ? '资料页' : '分析报告'),
     excerpt: clip(raw.excerpt),
     toc,
     markdown,
+    libraryItemId: libraryItemId > 0 ? libraryItemId : null,
   };
 }
 
@@ -41,7 +44,8 @@ function normalizeMessage(raw) {
     };
   }
   const reader = kind === 'reply' ? normalizeReader(raw.reader) : null;
-  const text = reader ? '' : clip(raw.text);
+  const library = Boolean(reader && (reader.kind === 'library' || reader.libraryItemId));
+  const text = reader && !library ? '' : clip(raw.text);
   if (kind === 'reply' && !text && !reader) return null;
   if (kind !== 'reply' && !text) return null;
   return {

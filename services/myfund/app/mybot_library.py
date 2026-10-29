@@ -521,6 +521,92 @@ def save_bot_text(
         return _item_dict(row, author=_author_label(conn, uid))
 
 
+def turn_source_ref(run_id: int) -> str:
+    """一个回合只对应一条资料页。重试复用同一 source_ref。"""
+    return f"turn:{int(run_id)}"[:64]
+
+
+def save_turn_library_page(
+    user_id: int,
+    bot_id: int,
+    run_id: int,
+    *,
+    title: str,
+    body: str,
+    summary: str = "",
+) -> dict[str, Any]:
+    """把这一回合的可见正文存成 source=bot 的 Markdown。
+
+    ``source_ref`` 固定为 ``turn:{run_id}``，同一回合再次写入会换文件并更新这一行，
+    不会在资料库里堆出第二份。
+    """
+    uid = int(user_id)
+    bid = int(bot_id)
+    rid = int(run_id)
+    if uid <= 0 or bid <= 0 or rid <= 0:
+        raise ValueError("缺少当前用户、bot 或回合")
+    text = _normalize_bot_body(body)
+    display = _display_title(title, "md")
+    filename = sanitize_filename(display)
+    if not filename.lower().endswith(".md"):
+        filename = sanitize_filename(f"{Path(display).stem or '资料'}.md")
+    data = text.encode("utf-8")
+    mime = "text/markdown"
+    with get_conn() as conn:
+        _require_owned_bot(conn, uid, bid)
+    try:
+        saved = save_bytes(data, filename, mime, uid)
+    except HTTPException as exc:
+        detail = exc.detail
+        raise ValueError(str(detail or "资料没有写成")) from exc
+    file_id = str(saved.get("id") or "").strip()
+    if not file_id:
+        raise ValueError("资料没有写成")
+    ref = turn_source_ref(rid)
+    summary_text = _summary_line(summary, text)
+    with get_conn() as conn:
+        existing = conn.execute(
+            "SELECT id FROM library_item "
+            "WHERE user_id = ? AND bot_id = ? AND source = ? AND source_ref = ?",
+            (uid, bid, SOURCE_BOT, ref),
+        ).fetchone()
+        if existing is not None:
+            item_id = int(existing["id"])
+            conn.execute(
+                "UPDATE library_item SET kind = 'file', title = ?, summary = ?, "
+                "storage_key = ?, mime = ?, size_bytes = ? WHERE id = ?",
+                (
+                    display[:191],
+                    summary_text,
+                    file_id[:255],
+                    mime[:128],
+                    len(data),
+                    item_id,
+                ),
+            )
+        else:
+            item_id = _upsert(
+                conn,
+                user_id=uid,
+                bot_id=bid,
+                kind="file",
+                title=display,
+                summary=summary_text,
+                url="",
+                storage_key=file_id,
+                mime=mime,
+                size_bytes=len(data),
+                source=SOURCE_BOT,
+                source_ref=ref,
+                created_at=format_utc_storage(),
+            )
+        row = conn.execute(
+            "SELECT * FROM library_item WHERE id = ?",
+            (item_id,),
+        ).fetchone()
+        return _item_dict(row, author=_author_label(conn, uid))
+
+
 def search_library_by_title(conn, user_id: int, bot_id: int, title: str) -> list[dict[str, Any]]:
     """按标题子串查找当前 bot 可见资料。不搜正文。"""
     needle = str(title or "").strip()

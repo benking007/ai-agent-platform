@@ -1,4 +1,4 @@
-import { dedupeTaskApprovals, normalizeTaskApproval } from './thread.js';
+import { dedupeTaskApprovals, normalizeTaskApproval, splitStructured } from './thread.js';
 
 /** 把 MyBot SSE 收成头像行上的一条思考文案，以及正在生长的回答。专家回合不在这里铺 token。 */
 
@@ -586,14 +586,24 @@ export function applyLiveOverlay(items, live, runs) {
     list.push(status);
   }
   if (live.answer || cards.length) {
+    let text = live.answer || '';
+    let reader = null;
+    let followUp = '';
+    if (live.done && text) {
+      const split = splitStructured(text, { execution: 'local' });
+      text = split.text;
+      reader = split.reader;
+      followUp = split.followUp || '';
+    }
     const bubble = {
       role: 'bot',
-      text: live.answer || '',
+      text,
       streaming: Boolean(live.answer) && !live.done,
       ask: null,
       proposal: null,
-      reader: null,
+      reader,
     };
+    if (followUp) bubble.followUp = followUp;
     if (cards.length) bubble.taskApprovals = cards;
     if (closesFollowUp) bubble.closesFollowUp = true;
     list.push(bubble);

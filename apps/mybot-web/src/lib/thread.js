@@ -128,7 +128,9 @@ const READER_MIN_CHARS = 360;
 const READER_HEADING_MIN_CHARS = 200;
 const READER_MIN_HEADINGS = 2;
 const EXCERPT_LIMIT = 96;
+const LIBRARY_EXCERPT_LIMIT = 280;
 const TITLE_LIMIT = 80;
+const LIBRARY_MARK_OPEN = '<!--library_page ';
 function clip(text, limit) {
   const value = String(text || '').replace(/\s+/g, ' ').trim();
   if (value.length <= limit) return value;
@@ -301,21 +303,69 @@ export function readerFromMarkdown(markdown, reportTitle = '') {
   };
 }
 
-export function normalizeReader(card) {
-  if (!card || typeof card !== 'object') return null;
-  if (String(card.type || '') !== 'reader') return null;
-  const markdown = String(card.markdown || '').trim();
-  if (!markdown) return null;
-  const toc = Array.isArray(card.toc)
-    ? card.toc.map((item) => String(item).trim()).filter(Boolean).slice(0, TOC_BODY_LIMIT)
+export function splitLibraryPageMarker(raw) {
+  const text = String(raw || '');
+  const start = text.lastIndexOf(LIBRARY_MARK_OPEN);
+  let cleaned = text.replace(/<!--library_page_failed\s*-->/g, '');
+  if (start < 0) return { text: cleaned.trim(), page: null };
+  let jsonStart = start + LIBRARY_MARK_OPEN.length;
+  while (jsonStart < text.length && /\s/.test(text[jsonStart])) jsonStart += 1;
+  const blob = extractJsonObject(text, jsonStart);
+  if (!blob) return { text: cleaned.trim(), page: null };
+  const end = jsonStart + blob.length;
+  const close = text.indexOf('-->', end);
+  if (close < 0 || text.slice(end, close).trim()) return { text: cleaned.trim(), page: null };
+  let page = null;
+  try {
+    const parsed = JSON.parse(blob);
+    if (parsed && typeof parsed === 'object') page = parsed;
+  } catch {
+    page = null;
+  }
+  cleaned = `${text.slice(0, start)}${text.slice(close + 3)}`.replace(/<!--library_page_failed\s*-->/g, '');
+  return { text: cleaned.trim(), page };
+}
+
+export function libraryReaderFromPage(page) {
+  if (!page || typeof page !== 'object') return null;
+  const libraryItemId = Number(page.id || page.library_item_id || page.libraryItemId);
+  if (!Number.isInteger(libraryItemId) || libraryItemId <= 0) return null;
+  const toc = Array.isArray(page.toc)
+    ? page.toc.map((item) => String(item).trim()).filter(Boolean).slice(0, TOC_BODY_LIMIT)
     : [];
   return {
     type: 'reader',
-    kind: String(card.kind || 'report'),
-    title: clip(card.title || '分析报告', TITLE_LIMIT) || '分析报告',
-    excerpt: clip(card.excerpt || '', EXCERPT_LIMIT),
+    kind: 'library',
+    title: clip(page.title || '资料页', TITLE_LIMIT) || '资料页',
+    excerpt: clip(page.summary || page.excerpt || '', LIBRARY_EXCERPT_LIMIT),
+    toc,
+    markdown: '',
+    libraryItemId,
+  };
+}
+
+function isLibraryReader(reader) {
+  return Boolean(reader && (reader.kind === 'library' || reader.libraryItemId));
+}
+
+export function normalizeReader(card) {
+  if (!card || typeof card !== 'object') return null;
+  if (String(card.type || '') !== 'reader') return null;
+  const libraryItemId = Number(card.library_item_id || card.libraryItemId) || 0;
+  const markdown = String(card.markdown || '').trim();
+  if (!markdown && !libraryItemId) return null;
+  const toc = Array.isArray(card.toc)
+    ? card.toc.map((item) => String(item).trim()).filter(Boolean).slice(0, TOC_BODY_LIMIT)
+    : [];
+  const library = libraryItemId > 0 || String(card.kind || '') === 'library';
+  return {
+    type: 'reader',
+    kind: String(card.kind || (library ? 'library' : 'report')),
+    title: clip(card.title || (library ? '资料页' : '分析报告'), TITLE_LIMIT) || (library ? '资料页' : '分析报告'),
+    excerpt: clip(card.excerpt || '', library ? LIBRARY_EXCERPT_LIMIT : EXCERPT_LIMIT),
     toc,
     markdown,
+    libraryItemId: libraryItemId > 0 ? libraryItemId : null,
   };
 }
 
@@ -461,7 +511,8 @@ function withFollowUp(item, followUp) {
 }
 
 export function splitStructured(raw, run = null) {
-  const askSplit = splitAskUser(raw);
+  const marked = splitLibraryPageMarker(raw);
+  const askSplit = splitAskUser(marked.text);
   const fromRun = normalizeProposal(run?.proposal, run?.proposal_id, run?.proposal_status);
   const found = lastMarkedObject(askSplit.text, '"proposal"');
   const fromText = found ? normalizeProposal(found.parsed && found.parsed.proposal) : null;
@@ -474,11 +525,14 @@ export function splitStructured(raw, run = null) {
   const approvalSplit = extractTaskApprovals(followSplit.text);
   const text = approvalSplit.text;
   const local = String(run?.execution || '').toLowerCase() === 'local';
-  const fromCards = local ? null : readerFromCards(run?.cards);
+  const fromCards = readerFromCards(run?.cards);
+  const fromMarker = libraryReaderFromPage(marked.page);
+  const library = (fromCards && isLibraryReader(fromCards) ? fromCards : null) || fromMarker;
+  const legacy = library || local ? null : fromCards;
   const reportTitle = parseMessageAttachments(run?.user_message).text;
-  const reader = fromCards || (allowsPageCard(run) ? readerFromMarkdown(text, reportTitle) : null);
+  const reader = library || legacy || (allowsPageCard(run) ? readerFromMarkdown(text, reportTitle) : null);
   return {
-    text: reader ? '' : text,
+    text: reader && !isLibraryReader(reader) ? '' : text,
     ask: askSplit.ask,
     proposal,
     reader,

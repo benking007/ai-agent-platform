@@ -16,7 +16,8 @@ from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from .answer_cards import build_answer_cards, reader_markdown_from_cards
+from .answer_cards import reader_markdown_from_cards
+from .library_page import persist_turn_library_page, present_stored_answer, strip_library_page_markup
 from .auth import get_current_user
 from .background_tasks import spawn_background_task
 from .chat_proposal import persist_proposal_from_answer, _proposal_view
@@ -394,9 +395,9 @@ def _run_dict(
     # 不是用户气泡；列表接口把它抹掉，避免前端画成红气泡。
     from .mybot_wake import visible_chat_user_text
 
-    display, cards = build_answer_cards(
+    display, cards = present_stored_answer(
         stored,
-        allow_reader=is_expert,
+        allow_legacy_reader=is_expert,
         report_title=visible_user_text(stored_user) or None,
     )
     return {
@@ -1821,6 +1822,21 @@ def _finish_run(
             "SELECT user_id, bot_id, user_message, status, origin FROM mybot_run WHERE id = ?",
             (int(run_id),),
         ).fetchone()
+    if (
+        status == "succeeded"
+        and answer
+        and row is not None
+        and str(row["status"] or "") == "running"
+    ):
+        answer = persist_turn_library_page(
+            user_id=int(row["user_id"]),
+            bot_id=int(row["bot_id"]),
+            run_id=int(run_id),
+            answer=answer,
+            user_message=str(row["user_message"] or ""),
+        )
+    memory_answer = strip_library_page_markup(answer)
+    with get_conn() as conn:
         was_running = row is not None and str(row["status"] or "") == "running"
         cur = conn.execute(
             "UPDATE mybot_run SET status = ?, answer = ?, error = ?, "
@@ -1856,7 +1872,7 @@ def _finish_run(
         try:
             from .mybot_peer_message import reply_peer_to_sender
 
-            reply_peer_to_sender(int(run_id), answer)
+            reply_peer_to_sender(int(run_id), memory_answer)
         except Exception:  # noqa: BLE001 - 回执失败不得挡住接收方答案
             logger.exception("peer completion reply failed run_id=%s", run_id)
     if status == "succeeded" and answer and row is not None:
@@ -1873,7 +1889,7 @@ def _finish_run(
                 after_run_id=int(run_id),
                 user_text=visible_user_text(str(row["user_message"] or ""))
                 or str(row["user_message"] or ""),
-                answer=answer,
+                answer=memory_answer,
             )
         except Exception:  # noqa: BLE001 - 焦点落库不得挡应答
             logger.exception("history focus persist failed run_id=%s", run_id)
@@ -1895,7 +1911,7 @@ def _finish_run(
                 bot_id=int(row["bot_id"]),
                 run_id=int(run_id),
                 user_text=str(row["user_message"] or ""),
-                answer=answer,
+                answer=memory_answer,
                 origin=str(_row_get(row, "origin") or ""),
             )
         except Exception:  # noqa: BLE001 - transcript 失败不得挡落库

@@ -293,6 +293,26 @@ test('live overlay stays until history holds the settled answer', () => {
   assert.equal(shown.some((item) => item.role === 'status'), false);
 });
 
+test('a finished local turn with a library marker shows the card before history settles', () => {
+  const live = {
+    ...emptyLive(8, '1'),
+    execution: 'local',
+    done: true,
+    answer: '已整理成一页。\n\n<!--library_page {"id":9,"title":"借鉴方案","summary":"已整理成一页。","toc":["目标"]}-->',
+  };
+  const shown = applyLiveOverlay(
+    [{ role: 'user', text: '写成页面' }, { role: 'status', text: '正在思考' }],
+    live,
+    [{ id: 8, status: 'running', answer: '' }],
+  );
+  const bubble = shown.at(-1);
+  assert.equal(bubble.role, 'bot');
+  assert.equal(bubble.reader.libraryItemId, 9);
+  assert.equal(bubble.reader.title, '借鉴方案');
+  assert.equal(bubble.text.includes('library_page'), false);
+  assert.match(bubble.text, /已整理成一页/);
+});
+
 test('a task approval event becomes a clickable card before the answer finishes', () => {
   let state = reduceStreamEvent(emptyLive(9), {
     seq: 1,

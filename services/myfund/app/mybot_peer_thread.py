@@ -134,6 +134,19 @@ def _reply_message(
     *,
     request_json: Any = None,
 ) -> dict[str, Any] | None:
+    from .library_page import library_card_from_stored
+
+    library_lead, library_reader = library_card_from_stored(run_answer)
+    if library_reader is not None:
+        summary = str(library_reader.get("excerpt") or library_reader.get("title") or "").strip()
+        return {
+            "id": "reply",
+            "role": "agent",
+            "kind": "reply",
+            "text": library_lead,
+            "summary": summary,
+            "reader": library_reader,
+        }
     payload = _as_dict(answer_json)
     cards = payload.get("cards") if isinstance(payload.get("cards"), list) else []
     lead = str(payload.get("text") or "").strip()

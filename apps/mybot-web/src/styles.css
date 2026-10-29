@@ -1508,6 +1508,12 @@ button { -webkit-tap-highlight-color: transparent; }
   padding: 8px 20px 32px;
 }
 
+.reader-status {
+  margin: 12px 0 0;
+  color: var(--thread-secondary);
+  font-size: 14px;
+}
+
 .reader-doc-title {
   margin: 0 0 16px;
   font-size: 22px;
@@ -2745,15 +2751,18 @@ input:focus, textarea:focus {
   }
 
   .reader-shade {
-    align-items: center;
-    padding: 24px;
+    align-items: stretch;
+    justify-content: flex-end;
+    padding: 0;
+    background: rgba(17, 20, 24, 0.28);
   }
 
   .reader-sheet {
-    width: min(720px, 100%);
-    height: min(88vh, 920px);
-    border-radius: 22px;
-    box-shadow: var(--shadow);
+    width: min(920px, calc(100% - var(--rail-w)));
+    height: 100%;
+    max-height: none;
+    border-radius: 0;
+    box-shadow: -12px 0 40px rgba(17, 20, 24, 0.16);
     overflow: hidden;
   }
 
