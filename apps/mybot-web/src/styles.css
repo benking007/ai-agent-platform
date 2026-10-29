@@ -51,28 +51,30 @@
   /* Content column beside the rail. Desktop (rail+main, min-width 721px) widens this. */
   --chat-column-max: 720px;
   /* BotFace size tokens — one family across rail / manage / chat.
+     About 17% under the previous step so picker and rail glyphs match the
+     smaller Grok bot faces (red capsule was ~15–20% larger). The 54px rail
+     plate is unchanged; only the glyph shrinks.
      sm: inline (think row, identity chip, peer meta, picker chips, rail intro)
-     md: left rail list. 34px inside the 54px plate (was 40/60) so the glyph has a bit more air.
-     lg: display (manage header, empty chat, picker preview) = #178 scale
+     md: left rail list, inside the 54px plate.
+     lg: display (manage header, empty chat, picker preview)
      xl: reserved hero; not used on product surfaces this round
-     Capsule ~1.76:1 from lg 60×34. Clip-path boxes read smaller, so they bump ~8%.
-     md capsule and clip keep that same proportion at the smaller rail glyph. */
-  --avatar-sm: 28px;
-  --avatar-md: 34px;
-  --avatar-lg: 48px;
-  --avatar-xl: 96px;
-  --avatar-sm-capsule-w: 36px;
-  --avatar-sm-capsule-h: 20px;
-  --avatar-md-capsule-w: 42px;
-  --avatar-md-capsule-h: 25px;
-  --avatar-lg-capsule-w: 60px;
-  --avatar-lg-capsule-h: 34px;
-  --avatar-xl-capsule-w: 120px;
-  --avatar-xl-capsule-h: 68px;
-  --avatar-sm-clip: 30px;
-  --avatar-md-clip: 37px;
-  --avatar-lg-clip: 52px;
-  --avatar-xl-clip: 104px;
+     Capsule ~1.7:1. Clip-path boxes read smaller, so they bump ~8%. */
+  --avatar-sm: 23px;
+  --avatar-md: 28px;
+  --avatar-lg: 40px;
+  --avatar-xl: 80px;
+  --avatar-sm-capsule-w: 30px;
+  --avatar-sm-capsule-h: 17px;
+  --avatar-md-capsule-w: 35px;
+  --avatar-md-capsule-h: 21px;
+  --avatar-lg-capsule-w: 50px;
+  --avatar-lg-capsule-h: 28px;
+  --avatar-xl-capsule-w: 100px;
+  --avatar-xl-capsule-h: 56px;
+  --avatar-sm-clip: 25px;
+  --avatar-md-clip: 31px;
+  --avatar-lg-clip: 43px;
+  --avatar-xl-clip: 86px;
 }
 
 * { box-sizing: border-box; }
@@ -443,14 +445,29 @@ button { -webkit-tap-highlight-color: transparent; }
   --eye-h: 22%;
   --eye-min-w: 5px;
   --eye-min-h: 5px;
+  /* Resting eyes sit up and to the right. The fill highlight follows them. */
+  --face-spot-x: 64%;
+  --face-spot-y: 34%;
+  --gaze-x: 0;
+  --gaze-y: 0;
   position: relative;
   display: inline-block;
-  background: var(--face);
+  /* Soft radial from --face: brighter at the eyes, darker toward the far edge.
+     12% toward white and 14% toward black — a material shift, not a gloss. */
+  background-color: var(--face);
+  background-image: radial-gradient(
+    130% 115% at var(--face-spot-x) var(--face-spot-y),
+    color-mix(in srgb, var(--face) 88%, #fff) 0%,
+    var(--face) 48%,
+    color-mix(in srgb, var(--face) 86%, #000) 100%
+  );
   flex: none;
   overflow: hidden;
   transform-origin: 50% 62%;
   will-change: transform;
-  transition: --face-select 280ms cubic-bezier(0.22, 1.24, 0.36, 1);
+  transition:
+    --face-select 280ms cubic-bezier(0.22, 1.24, 0.36, 1),
+    transform 140ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .rail-icon.on .bot-face {
@@ -541,6 +558,8 @@ button { -webkit-tap-highlight-color: transparent; }
 .bot-face[data-shape="splat"] {
   --eye-shift-x: 4%;
   --eye-shift-y: -4%;
+  --face-spot-x: 54%;
+  --face-spot-y: 46%;
 }
 
 .bot-face-sm[data-shape="capsule"] { width: var(--avatar-sm-capsule-w); height: var(--avatar-sm-capsule-h); }
@@ -619,6 +638,7 @@ button { -webkit-tap-highlight-color: transparent; }
   transform: translate(var(--eye-shift-x), var(--eye-shift-y));
   transform-origin: 62% 48%;
   pointer-events: none;
+  transition: transform 140ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .bot-face.busy .eyes {
@@ -784,8 +804,43 @@ button { -webkit-tap-highlight-color: transparent; }
   }
 
   .rail-icon,
-  .bot-face {
+  .bot-face,
+  .bot-face .eyes {
     transition: none;
+  }
+}
+
+/* Hover gaze. --gaze-x/y is one pointer vector (-1..1 from the face center).
+   The head turns and shifts along it; the eyes translate along the same vector
+   so the lean and the look stay linked. Idle --face-lean stays the rest pose.
+   Busy faces keep their swing. BotFace adds .gaze only while the pointer is over
+   the face or a [data-gaze-root] frame, and removes it on pointerleave. */
+.bot-face.gaze:not(.busy),
+.rail-icon.on .bot-face.gaze:not(.busy) {
+  animation: none;
+  transform:
+    translate(calc(var(--gaze-x) * 4%), calc(var(--gaze-y) * 4%))
+    rotate(calc(var(--face-lean) * -1 + var(--gaze-x) * 10deg))
+    scale(var(--face-select));
+}
+
+.bot-face.gaze:not(.busy) .eyes {
+  animation: none;
+  transform: translate(
+    calc(var(--eye-shift-x) + var(--gaze-x) * 9%),
+    calc(var(--eye-shift-y) + var(--gaze-y) * 8%)
+  );
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bot-face.gaze:not(.busy),
+  .rail-icon.on .bot-face.gaze:not(.busy) {
+    transform: rotate(calc(var(--face-lean) * -1)) scale(var(--face-select));
+  }
+
+  .bot-face.gaze .eyes,
+  .bot-face.gaze:not(.busy) .eyes {
+    transform: translate(var(--eye-shift-x), var(--eye-shift-y));
   }
 }
 

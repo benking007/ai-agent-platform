@@ -229,6 +229,7 @@ export default function BotRail({
                 <Link
                   to={`/${item.id}`}
                   className={`rail-icon${active ? ' on' : ''}`}
+                  data-gaze-root=""
                   aria-current={active ? 'page' : undefined}
                   aria-label={railLabel(item.name, live, unread)}
                   aria-describedby={shown ? `bot-intro-${item.id}` : undefined}
