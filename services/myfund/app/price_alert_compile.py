@@ -4,10 +4,16 @@
 映射（展示图，禁止手写运行图）：
 
 - 标的 → ``product.data.symbol``。伦敦金 / XAUUSD；伦敦银 / XAGUSD；
-  股票代码交给 ``normalize_security``。茅台固定为 ``600519.SH``。
-- 条件 → ``indicator``。伦敦金现价字段 ``xau_usd``（``metals_snapshot``）；
-  股票现价字段 ``last``（``tech_snapshot``）。低于 A 且高于 B 在规格里仍是
-  ``op=not_between``，``value`` 为下界、``value2`` 为上界。
+  A 股、港股、美股交给 ``normalize_security``（``600519.SH`` / ``00700.HK`` /
+  ``AAPL`` / ``BRK.B``）。茅台固定为 ``600519.SH``。报价单位跟市场：
+  A 股元、港股港元、美股美元。归一后的代码足够让 ``tech_snapshot`` 和
+  交易时段自己判断市场，展示图不另写 ``market``。
+- 条件 → ``indicator``。字段只认 ``tech_snapshot`` / ``metals_snapshot`` 的
+  非 meta 输出：现价仍是 ``last`` / ``xau_usd`` / ``xag_usd``，量能、均线、
+  MACD、状态和金属六因子走同一条产品→指标→触发链。数值用比较和区间；
+  状态只用 ``eq`` / ``ne``，值必须是该输出的 options。低于 A 且高于 B
+  在规格里仍是 ``op=not_between``，``value`` 为下界、``value2`` 为上界。
+  认不出的指标直接澄清，不落回现价。
 - 频率 → ``trigger``。``intervalSec`` 默认 300（至少 60），``cooldownSec``
   默认 1800，``dailyLimit`` 默认 0。贵金属 ``offHours=true``（全天）；
   股票 ``offHours=false``（只在交易时段）。
@@ -34,6 +40,19 @@ from typing import Any
 
 from fastapi import HTTPException
 
+from .price_alert_fields import (
+    IndicatorMatch,
+    bind_condition,
+    display_unit,
+    field_spec,
+    indicator_family_hint,
+    indicator_latin_tokens,
+    is_spot_field,
+    resolve_indicator,
+    subject_label,
+    value_label,
+)
+
 _SOURCE = "mybot_workflow"
 _DEFAULT_INTERVAL_SEC = 300
 _DEFAULT_COOLDOWN_SEC = 1800
@@ -42,15 +61,20 @@ _OPS = frozenset({"gt", "gte", "lt", "lte", "eq", "ne", "between", "not_between"
 _METAL_SYMBOLS = frozenset({"XAUUSD", "XAGUSD"})
 _NUM = r"(?:\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)"
 _CMP_RE = re.compile(
-    rf"(不低于|不超过|不高于|不少于|低于|少于|跌破|跌穿|跌到|不到|高于|涨过|涨破|涨到|突破|站上)\s*({_NUM})"
+    rf"(大于等于|小于等于|不低于|不超过|不高于|不少于|大于|小于|低于|少于|跌破|跌穿|跌到|不到|高于|超过|涨过|涨破|涨到|突破|站上)\s*({_NUM})"
 )
 _SIDE_RE = re.compile(rf"({_NUM})\s*(以下|以上|之下|之上)")
 _BETWEEN_RE = re.compile(rf"(不在|在)\s*({_NUM})\s*(?:到|至|~|～|—|－|-)\s*({_NUM})")
 _CMP_OP = {
+    "大于等于": "gte",
     "不低于": "gte",
     "不少于": "gte",
+    "小于等于": "lte",
     "不超过": "lte",
     "不高于": "lte",
+    "大于": "gt",
+    "超过": "gt",
+    "小于": "lt",
     "低于": "lt",
     "少于": "lt",
     "跌破": "lt",
@@ -79,9 +103,19 @@ _ALIASES: tuple[tuple[str, str, str, str, str], ...] = (
     ("茅台", "600519.SH", "last", "贵州茅台", "元"),
 )
 _TICKER_RE = re.compile(r"(?<![A-Za-z])(XAUUSD|XAGUSD)(?![A-Za-z])", re.IGNORECASE)
-_ASHARE_RE = re.compile(
-    r"(?<![A-Za-z0-9])(\d{6})(?:\.(SH|SZ|BJ))?(?!\d)", re.IGNORECASE
+# 形态交给 normalize_security。顺序：交易所前后缀、带点的美股、裸代码。
+_SECURITY_RE = re.compile(
+    r"(?<![A-Za-z0-9])("
+    r"(?:SH|SZ|BJ|HK)\d{1,6}"
+    r"|\d{1,6}\.(?:SH|SZ|BJ|HK)"
+    r"|[A-Za-z][A-Za-z0-9]*(?:[.\-][A-Za-z0-9]+)+"
+    r"|[A-Za-z]{3,5}(?:\.US)?"
+    r"|\d{4,6}"
+    r")(?![A-Za-z0-9])",
+    re.IGNORECASE,
 )
+_QUOTE_UNIT = {"A": "元", "HK": "港元", "US": "美元"}
+_SYMBOL_SPLIT_RE = re.compile(r"和|与|以及|跟|，|,|、")
 _CHANNEL_WORDS = (
     ("飞书", "feishu"),
     ("钉钉", "dingtalk"),
@@ -139,7 +173,7 @@ class PriceAlertSpec:
     symbol: str
     field: str
     op: str
-    value: int | float
+    value: int | float | str
     value2: int | float | None
     interval_sec: int
     daily_limit: int
@@ -167,7 +201,7 @@ def interpret_price_alert(
     symbol: str | None = None,
     field: str | None = None,
     op: str | None = None,
-    value: int | float | None = None,
+    value: int | float | str | None = None,
     value2: int | float | None = None,
     interval_sec: int | None = None,
     cooldown_sec: int | None = None,
@@ -178,11 +212,12 @@ def interpret_price_alert(
     """把原话收成一条到价规格。不落库。"""
     raw = _clean(text)
     explicit = _explicit_ready(symbol, op, value, value2)
+    family_hint = indicator_family_hint(raw) if raw else None
     if not raw and not explicit:
         return PriceAlertDecision("clarify", "请说要盯的标的和价格。")
-    if raw and not explicit and not _price_attempt(raw):
-        if _wants_periodic_essay(raw):
-            return PriceAlertDecision("degrade", "这是定时写分析，不是单条件到价")
+    if raw and not explicit and _wants_periodic_essay(raw):
+        return PriceAlertDecision("degrade", "这是定时写分析，不是单条件到价")
+    if raw and not explicit and not _price_attempt(raw) and family_hint is None:
         if _analysis_without_threshold(raw):
             return PriceAlertDecision(
                 "clarify",
@@ -193,19 +228,45 @@ def interpret_price_alert(
     try:
         found = _symbols(raw) if raw else []
     except HTTPException as exc:
-        return PriceAlertDecision("clarify", str(exc.detail))
+        if family_hint != "metal":
+            return PriceAlertDecision("clarify", str(exc.detail))
+        found = []
     if len({item[0] for item in found}) > 1 and not symbol:
         return PriceAlertDecision("degrade", "多个标的还不能编成一条到价工作流")
+    if not found and not symbol and family_hint == "metal":
+        found = [_metal_symbol(raw)]
     if not found and not symbol:
         return PriceAlertDecision(
             "clarify",
-            "要盯哪个标的？例如伦敦金，或 600519。任务没有创建。",
+            "要盯哪个标的？例如伦敦金、600519、00700.HK 或 AAPL。任务没有创建。",
         )
     chosen = _pick_symbol(found, symbol)
     if isinstance(chosen, PriceAlertDecision):
         return chosen
     comparisons = _comparisons(raw) if raw else []
-    built = _condition(comparisons, op=op, value=value, value2=value2)
+    explicit_field = (field or "").strip()
+    mention = _mention_for(raw, chosen[0], bool(comparisons))
+    if isinstance(mention, PriceAlertDecision) and not explicit_field:
+        return mention
+    if isinstance(mention, PriceAlertDecision):
+        mention = None
+    if (
+        explicit_field
+        and isinstance(mention, IndicatorMatch)
+        and mention.field is not None
+        and mention.field.path != explicit_field.lower()
+    ):
+        return PriceAlertDecision(
+            "clarify",
+            "原话里的指标和 field 参数不一致。任务没有创建。",
+        )
+    built = _resolved_condition(
+        comparisons,
+        mention if isinstance(mention, IndicatorMatch) else None,
+        op=op,
+        value=value,
+        value2=value2,
+    )
     if isinstance(built, PriceAlertDecision):
         return built
     resolved_op, resolved_value, resolved_value2 = built
@@ -215,10 +276,15 @@ def interpret_price_alert(
     resolved_channel = _channel(raw, channel)
     if isinstance(resolved_channel, PriceAlertDecision):
         return resolved_channel
+    chosen_field = explicit_field or (
+        mention.field.path
+        if isinstance(mention, IndicatorMatch) and mention.field is not None
+        else None
+    )
     spec = _spec_from_parts(
         raw,
         symbol_info=chosen,
-        field_name=field,
+        field_name=chosen_field,
         op=resolved_op,
         value=resolved_value,
         value2=resolved_value2,
@@ -268,7 +334,7 @@ def create_bot_price_alert(
     symbol: str | None = None,
     field: str | None = None,
     op: str | None = None,
-    value: int | float | None = None,
+    value: int | float | str | None = None,
     value2: int | float | None = None,
     interval_sec: int | None = None,
     cooldown_sec: int | None = None,
@@ -672,13 +738,77 @@ def _dual_display_graph(spec: PriceAlertSpec) -> dict[str, Any]:
     return {"version": 1, "mode": "workflow", "nodes": nodes, "edges": edges}
 
 
+def _mention_for(
+    text: str, symbol: str, has_comparison: bool
+) -> IndicatorMatch | PriceAlertDecision | None:
+    if not text:
+        return None
+    kind = "metal" if symbol in _METAL_SYMBOLS else "stock"
+    mention = resolve_indicator(
+        _mask_symbol_text(text),
+        kind=kind,
+        symbol=symbol,
+        has_comparison=has_comparison,
+        symbol_known=True,
+    )
+    if mention is None:
+        return None
+    if mention.message:
+        return PriceAlertDecision("clarify", mention.message)
+    return mention
+
+
+def _resolved_condition(
+    comparisons: list[tuple[str, int | float]],
+    mention: IndicatorMatch | None,
+    *,
+    op: str | None,
+    value: int | float | str | None,
+    value2: int | float | None,
+) -> tuple[str, int | float | str, int | float | None] | PriceAlertDecision:
+    if (
+        mention is not None
+        and mention.option_value
+        and value is None
+        and (not op or op.strip().lower() in {"eq", "ne"})
+    ):
+        if comparisons and mention.field is not None and mention.field.state:
+            return PriceAlertDecision(
+                "clarify",
+                f"{mention.field.label}是状态，请说等于或不等于，不要和数字阈值写在一起。任务没有创建。",
+            )
+        use_op = "ne" if mention.negated or (op or "").strip().lower() == "ne" else "eq"
+        return use_op, mention.option_value, None
+    if (
+        mention is not None
+        and mention.field is not None
+        and not mention.field.state
+        and not op
+        and not comparisons
+    ):
+        return PriceAlertDecision(
+            "clarify",
+            f"请给出{mention.field.label}的阈值。任务没有创建。",
+        )
+    return _condition(comparisons, op=op, value=value, value2=value2)
+
+
+def _metal_symbol(text: str) -> tuple[str, str, str, str]:
+    lowered = text.lower()
+    has_silver = "银" in text or "xag" in lowered
+    has_gold = "金" in text or "xau" in lowered
+    if has_silver and not has_gold:
+        return ("XAGUSD", "xag_usd", "伦敦银", "美元/盎司")
+    return ("XAUUSD", "xau_usd", "伦敦金", "美元/盎司")
+
+
 def _spec_from_parts(
     text: str,
     *,
     symbol_info: tuple[str, str, str, str],
     field_name: str | None,
     op: str,
-    value: int | float,
+    value: int | float | str,
     value2: int | float | None,
     interval_sec: int,
     cooldown_sec: int,
@@ -686,33 +816,38 @@ def _spec_from_parts(
     channel: str,
     name: str | None,
 ) -> PriceAlertSpec | PriceAlertDecision:
-    symbol, default_field, label, unit = symbol_info
-    field = (field_name or "").strip() or _field_from_text(text, symbol, default_field)
-    if field == "gsr":
-        unit = "倍"
-    elif field.endswith("change_percent") or field == "change_percent":
-        unit = "%"
-    metal = symbol in _METAL_SYMBOLS
-    if metal and field == "last":
-        return PriceAlertDecision(
-            "clarify",
-            "伦敦金/银不用股票现价字段。现价请用 xau_usd 或 xag_usd。任务没有创建。",
-        )
-    if not metal and field in {"xau_usd", "xag_usd", "gsr"}:
-        return PriceAlertDecision(
-            "clarify",
-            "这个指标只适用于伦敦金或伦敦银。任务没有创建。",
-        )
-    off_hours = metal
-    title = (name or "").strip() or f"{label}到价提醒"
-    description = text.strip() or _condition_phrase(
-        label, symbol, op, value, value2, unit
+    symbol, default_field, label, fallback_unit = symbol_info
+    raw_field = (field_name or "").strip() or _field_from_text(text, symbol, default_field)
+    bound = bind_condition(
+        symbol=symbol,
+        field_name=raw_field,
+        op=op,
+        value=value,
+        value2=value2,
     )
+    if isinstance(bound, str):
+        return PriceAlertDecision("clarify", bound)
+    field_info, op, value, value2 = bound
+    unit = display_unit(field_info, fallback_unit)
+    off_hours = symbol in _METAL_SYMBOLS
+    if (name or "").strip():
+        title = name.strip()
+    elif is_spot_field(field_info.path):
+        title = f"{label}到价提醒"
+    else:
+        short = (
+            value_label(field_info, value)
+            if field_info.state
+            else subject_label(field_info)
+        )
+        title = f"{label}{short}提醒"
     action = "trigger_run" if _wants_harness(text) else "notify_only"
-    prompt = _prompt_text(label, symbol, op, value, value2, unit, action=action)
+    phrase = _condition_phrase(label, symbol, field_info.path, op, value, value2, unit)
+    description = text.strip() or phrase
+    prompt = _prompt_text(phrase, field_info.path, action=action)
     return PriceAlertSpec(
         symbol=symbol,
-        field=field,
+        field=field_info.path,
         op=op,
         value=value,
         value2=value2,
@@ -739,26 +874,30 @@ def _created_message(
     reenabled: bool = False,
     task_id: int | None = None,
 ) -> str:
+    noun = "到价工作流" if is_spot_field(spec.field) else "监控工作流"
     if reused:
-        lead = f"已复用到价工作流 {task_id}，没有新建"
+        lead = f"已复用{noun} {task_id}，没有新建"
         if reenabled:
             lead += "，并重新启用"
     elif built:
-        lead = "已建成到价工作流，不是定时提示词"
+        lead = f"已建成{noun}，不是定时提示词"
     else:
-        lead = "将建成到价工作流，不是定时提示词"
+        lead = f"将建成{noun}，不是定时提示词"
     hours = "贵金属全天检查。" if spec.off_hours else "只在交易时段检查。"
     extra = ""
     if text and any(cue in text for cue in ("写一篇", "研报", "走势分析")):
-        extra = "原话里的分析要求没有做成研报，只保留到价提醒。"
+        kept = "到价提醒" if is_spot_field(spec.field) else "监控条件"
+        extra = f"原话里的分析要求没有做成研报，只保留{kept}。"
     if spec.action == "notify_only":
         delivery = f"命中后直接发提醒到当前 bot（{spec.channel}），不调用模型。"
         if spec.op == "not_between":
             delivery += "低于和高于分成两条条件，提醒里会写清方向。"
-    else:
+    elif is_spot_field(spec.field):
         delivery = f"命中后用极短说明写清方向和现价，再发到当前 bot（{spec.channel}）。"
+    else:
+        delivery = f"命中后用极短说明写清条件和读数，再发到当前 bot（{spec.channel}）。"
     return (
-        f"{lead}：{_condition_phrase(spec.label, spec.symbol, spec.op, spec.value, spec.value2, spec.unit)}。"
+        f"{lead}：{_condition_phrase(spec.label, spec.symbol, spec.field, spec.op, spec.value, spec.value2, spec.unit)}。"
         f"每 {spec.interval_sec} 秒检查，冷却 {spec.cooldown_sec} 秒。"
         f"未命中不写提醒。{delivery}{hours}{extra}"
     )
@@ -767,39 +906,39 @@ def _created_message(
 def _condition_phrase(
     label: str,
     symbol: str,
+    field: str,
     op: str,
-    value: int | float,
+    value: int | float | str,
     value2: int | float | None,
     unit: str,
 ) -> str:
+    kind = "metal" if symbol in _METAL_SYMBOLS else "stock"
+    spec_field = field_spec(kind, field)
+    subject = subject_label(spec_field) if spec_field is not None else "现价"
+    shown = value_label(spec_field, value) if spec_field is not None else _num_text(value)
+    gap = f" {unit}" if unit else ""
     if op == "not_between":
         return (
-            f"{label}（{symbol}）现价离开 {_num_text(value)}–{_num_text(value2)} {unit}"
+            f"{label}（{symbol}）{subject}离开 {_num_text(value)}–{_num_text(value2)}{gap}"
             f"（低于 {_num_text(value)} 或高于 {_num_text(value2)}）"
         )
     if op == "between":
-        return (
-            f"{label}（{symbol}）现价位于 {_num_text(value)}–{_num_text(value2)} {unit}"
-        )
-    return f"{label}（{symbol}）现价{_OP_WORD.get(op, op)} {_num_text(value)} {unit}"
+        return f"{label}（{symbol}）{subject}位于 {_num_text(value)}–{_num_text(value2)}{gap}"
+    return f"{label}（{symbol}）{subject}{_OP_WORD.get(op, op)} {shown}{gap}"
 
 
-def _prompt_text(
-    label: str,
-    symbol: str,
-    op: str,
-    value: int | float,
-    value2: int | float | None,
-    unit: str,
-    *,
-    action: str,
-) -> str:
-    phrase = _condition_phrase(label, symbol, op, value, value2, unit)
+def _prompt_text(phrase: str, field: str, *, action: str) -> str:
     if action == "notify_only":
         return f"{phrase}。命中后直接通知，不要调用模型，不要写研报。"
+    if is_spot_field(field):
+        return (
+            f"{phrase}。"
+            "只用两三句中文写清穿越方向、现价和报价时点。"
+            "不要写研报，不要展开走势分析。"
+        )
     return (
         f"{phrase}。"
-        "只用两三句中文写清穿越方向、现价和报价时点。"
+        "只用两三句中文写清条件和当前读数。"
         "不要写研报，不要展开走势分析。"
     )
 
@@ -823,10 +962,10 @@ def _field_from_text(text: str, symbol: str, default_field: str) -> str:
 def _explicit_ready(
     symbol: str | None,
     op: str | None,
-    value: int | float | None,
+    value: int | float | str | None,
     value2: int | float | None,
 ) -> bool:
-    if not (symbol or "").strip() or not (op or "").strip() or value is None:
+    if not (symbol or "").strip() or not (op or "").strip() or value is None or value == "":
         return False
     if op in _RANGE_OPS and value2 is None:
         return False
@@ -856,15 +995,36 @@ def _symbols_quiet(text: str) -> list[tuple[str, str, str, str]]:
         return []
 
 
+@dataclass(frozen=True)
+class _SymHit:
+    start: int
+    end: int
+    info: tuple[str, str, str, str]
+    bare: bool = False
+
+
 def _symbols(text: str) -> list[tuple[str, str, str, str]]:
     """返回 (symbol, field, label, unit)，按出现顺序，同一代码只留一次。"""
+    unique: list[tuple[str, str, str, str]] = []
+    seen: set[str] = set()
+    for hit in _symbol_hits(text):
+        if hit.info[0] in seen:
+            continue
+        seen.add(hit.info[0])
+        unique.append(hit.info)
+    return unique
+
+
+def _symbol_hits(text: str) -> list[_SymHit]:
     occupied: list[tuple[int, int]] = []
-    found: list[tuple[int, tuple[str, str, str, str]]] = []
+    hits: list[_SymHit] = []
     for match in _TICKER_RE.finditer(text):
         ticker = match.group(1).upper()
         field = "xau_usd" if ticker == "XAUUSD" else "xag_usd"
         label = "伦敦金" if ticker == "XAUUSD" else "伦敦银"
-        found.append((match.start(), (ticker, field, label, "美元/盎司")))
+        hits.append(
+            _SymHit(match.start(), match.end(), (ticker, field, label, "美元/盎司"))
+        )
         occupied.append(match.span())
     for alias, symbol, field, label, unit in sorted(
         _ALIASES, key=lambda item: len(item[0]), reverse=True
@@ -876,37 +1036,155 @@ def _symbols(text: str) -> list[tuple[str, str, str, str]]:
                 break
             span = (index, index + len(alias))
             if not _overlaps(span, occupied):
-                found.append((index, (symbol, field, label, unit)))
+                hits.append(_SymHit(span[0], span[1], (symbol, field, label, unit)))
                 occupied.append(span)
             start = index + len(alias)
-    for match in _ASHARE_RE.finditer(text):
-        if _overlaps(match.span(), occupied):
-            continue
-        from templates.task_scripts._common import normalize_security
-
-        code, _market = normalize_security(match.group(0))
-        found.append((match.start(), (code, "last", code, "元")))
-        occupied.append(match.span())
-    if not any(item[1][0] == "XAUUSD" for item in found) and re.search(
-        r"黄金|金价", text
-    ):
+    hits.extend(_security_hits(text, occupied))
+    hits = _prefer_firm_symbols(text, hits)
+    if not any(hit.info[0] == "XAUUSD" for hit in hits) and re.search(r"黄金|金价", text):
         thresholds = [item[1] for item in _comparisons(text)]
         if thresholds and max(thresholds) >= 1000:
-            found.append((len(text), ("XAUUSD", "xau_usd", "伦敦金", "美元/盎司")))
-        elif not found:
+            hits.append(
+                _SymHit(
+                    len(text),
+                    len(text),
+                    ("XAUUSD", "xau_usd", "伦敦金", "美元/盎司"),
+                )
+            )
+        elif not hits:
             raise HTTPException(
                 status_code=400,
                 detail="请说明是伦敦金（XAUUSD）还是国内金价。任务没有创建。",
             )
-    ordered = [item[1] for item in sorted(found, key=lambda item: item[0])]
-    unique: list[tuple[str, str, str, str]] = []
-    seen: set[str] = set()
-    for item in ordered:
-        if item[0] in seen:
+    hits.sort(key=lambda hit: (hit.start, hit.end))
+    return hits
+
+
+def _security_hits(text: str, occupied: list[tuple[int, int]]) -> list[_SymHit]:
+    number_spans = _comparison_number_spans(text)
+    found: list[_SymHit] = []
+    for match in _SECURITY_RE.finditer(text):
+        token = match.group(1)
+        end = match.end()
+        if token.isdigit() and text[end : end + 1] == ".":
             continue
-        seen.add(item[0])
-        unique.append(item)
-    return unique
+        if _overlaps(match.span(), occupied) or _overlaps(match.span(), number_spans):
+            continue
+        kind = _security_kind(token)
+        if kind is None:
+            continue
+        if kind == "bare" and token.upper() in _reserved_tickers():
+            continue
+        info = _equity_tuple(token)
+        if info is None:
+            continue
+        found.append(_SymHit(match.start(), end, info, bare=kind == "bare"))
+        occupied.append(match.span())
+    return found
+
+
+def _security_kind(token: str) -> str | None:
+    """``high`` 是交易所或带点代码；``bare`` 是可能和指标词撞车的字母代码。"""
+    upper = token.strip().upper()
+    if re.fullmatch(r"(?:SH|SZ|BJ|HK)\d{1,6}", upper):
+        return "high"
+    if re.fullmatch(r"\d{1,6}\.(?:SH|SZ|BJ|HK)", upper):
+        return "high"
+    if "." in upper or "-" in upper:
+        return "high"
+    if re.fullmatch(r"[A-Z]{3,5}", upper):
+        return "bare"
+    if re.fullmatch(r"\d{5,6}", upper) or re.fullmatch(r"0\d{3}", upper):
+        return "high"
+    return None
+
+
+def _reserved_tickers() -> frozenset[str]:
+    extra = {item.upper() for item in _CHANNEL_ALIASES}
+    extra.update({"SH", "SZ", "BJ", "HK", "US", "CN", "XAU", "XAG", "XAUUSD", "XAGUSD"})
+    return indicator_latin_tokens() | frozenset(extra)
+
+
+def _equity_tuple(raw: str) -> tuple[str, str, str, str] | None:
+    from templates.task_scripts._common import normalize_security
+
+    try:
+        code, market = normalize_security(raw)
+    except ValueError:
+        return None
+    unit = _QUOTE_UNIT.get(market)
+    if unit is None:
+        return None
+    return (code, "last", code, unit)
+
+
+def _comparison_number_spans(text: str) -> list[tuple[int, int]]:
+    spans: list[tuple[int, int]] = []
+    for match in _CMP_RE.finditer(text):
+        word = match.group(1)
+        if word == "不到" and text[match.end() :].lstrip()[:1] == "点":
+            continue
+        if text[match.end() :].startswith("日"):
+            continue
+        if _parse_num(match.group(2)) is None:
+            continue
+        spans.append(match.span(2))
+    for match in _SIDE_RE.finditer(text):
+        if _parse_num(match.group(1)) is None:
+            continue
+        spans.append(match.span(1))
+    between = _BETWEEN_RE.search(text)
+    if between and _parse_num(between.group(2)) is not None:
+        spans.append(between.span(2))
+        spans.append(between.span(3))
+    return spans
+
+
+def _prefer_firm_symbols(text: str, hits: list[_SymHit]) -> list[_SymHit]:
+    """有明确标的时，贴在旁边的字母串留给指标解析，不当成第二只股票。"""
+    firm = [hit for hit in hits if not hit.bare]
+    bare = [hit for hit in hits if hit.bare]
+    if firm:
+        kept = list(firm)
+        for item in bare:
+            if any(
+                _symbols_separated(text, (item.start, item.end), (other.start, other.end))
+                for other in firm
+            ):
+                kept.append(item)
+        return kept
+    if len(bare) < 2:
+        return hits
+    ordered = sorted(bare, key=lambda hit: hit.start)
+    kept = [ordered[0]]
+    for item in ordered[1:]:
+        if any(
+            _symbols_separated(text, (item.start, item.end), (other.start, other.end))
+            for other in kept
+        ):
+            kept.append(item)
+    return kept
+
+
+def _symbols_separated(
+    text: str, left: tuple[int, int], right: tuple[int, int]
+) -> bool:
+    first, second = (left, right) if left[0] <= right[0] else (right, left)
+    return _SYMBOL_SPLIT_RE.search(text[first[1] : second[0]]) is not None
+
+
+def _mask_symbol_text(text: str) -> str:
+    try:
+        hits = _symbol_hits(text)
+    except HTTPException:
+        return text
+    if not hits:
+        return text
+    chars = list(text)
+    for hit in hits:
+        for index in range(hit.start, min(hit.end, len(chars))):
+            chars[index] = " "
+    return "".join(chars)
 
 
 def _pick_symbol(
@@ -941,12 +1219,7 @@ def _resolve_explicit_symbol(raw: str) -> tuple[str, str, str, str] | None:
     for alias, symbol, field, label, unit in _ALIASES:
         if text == alias:
             return (symbol, field, label, unit)
-    if re.fullmatch(r"\d{6}(?:\.(?:SH|SZ|BJ))?", upper):
-        from templates.task_scripts._common import normalize_security
-
-        code, _market = normalize_security(upper)
-        return (code, "last", code, "元")
-    return None
+    return _equity_tuple(text)
 
 
 def _comparisons(text: str) -> list[tuple[str, int | float]]:
@@ -954,6 +1227,8 @@ def _comparisons(text: str) -> list[tuple[str, int | float]]:
     for match in _CMP_RE.finditer(text):
         word = match.group(1)
         if word == "不到" and text[match.end() :].lstrip()[:1] == "点":
+            continue
+        if text[match.end() :].startswith("日"):
             continue
         number = _parse_num(match.group(2))
         if number is None:
@@ -981,25 +1256,32 @@ def _condition(
     comparisons: list[tuple[str, int | float]],
     *,
     op: str | None,
-    value: int | float | None,
+    value: int | float | str | None,
     value2: int | float | None,
-) -> tuple[str, int | float, int | float | None] | PriceAlertDecision:
+) -> tuple[str, int | float | str, int | float | None] | PriceAlertDecision:
     if op:
         cleaned = op.strip().lower()
         if cleaned not in _OPS:
             return PriceAlertDecision(
                 "clarify", f"不支持的比较条件 {op}。任务没有创建。"
             )
-        if value is None:
+        if value is None or value == "":
             return PriceAlertDecision("clarify", "请给出阈值。任务没有创建。")
-        if cleaned in _RANGE_OPS and value2 is None:
-            return PriceAlertDecision("clarify", "区间条件需要上下界。任务没有创建。")
-        if cleaned in _RANGE_OPS and value > value2:
-            return PriceAlertDecision(
-                "clarify",
-                "区间下界不能大于上界。任务没有创建。",
-            )
-        return cleaned, value, value2 if cleaned in _RANGE_OPS else None
+        if cleaned in _RANGE_OPS:
+            if (
+                type(value) not in (int, float)
+                or type(value2) not in (int, float)
+            ):
+                return PriceAlertDecision(
+                    "clarify", "区间条件需要数字上下界。任务没有创建。"
+                )
+            if value > value2:
+                return PriceAlertDecision(
+                    "clarify",
+                    "区间下界不能大于上界。任务没有创建。",
+                )
+            return cleaned, value, value2
+        return cleaned, value, None
     ranged = [item for item in comparisons if item[0] == "value2"]
     plain = [item for item in comparisons if item[0] != "value2"]
     if len(plain) == 1 and plain[0][0] in _RANGE_OPS and ranged:
