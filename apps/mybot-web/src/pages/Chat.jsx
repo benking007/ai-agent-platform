@@ -203,6 +203,30 @@ function DocIcon() {
   );
 }
 
+function ReaderSkeleton({ title }) {
+  return (
+    <div className="reader-skeleton" aria-hidden="true">
+      <div className="reader-skeleton-bars">
+        <span className="reader-skeleton-bar w-long" />
+        <span className="reader-skeleton-bar w-mid" />
+        <span className="reader-skeleton-bar w-long is-break" />
+        <span className="reader-skeleton-bar w-long" />
+        <span className="reader-skeleton-bar w-short" />
+        <span className="reader-skeleton-bar w-mid is-faint" />
+      </div>
+      <div className="reader-skeleton-foot">
+        <span className="page-card-doc">
+          <DocIcon />
+        </span>
+        <span className="page-card-foot-copy">
+          <span className="page-card-foot-title">{title}</span>
+          <span className="page-card-foot-sub">页面</span>
+        </span>
+      </div>
+    </div>
+  );
+}
+
 function PageCard({ reader, onOpen }) {
   const toc = Array.isArray(reader.toc) ? reader.toc : [];
   const title = reader.title || '页面';
@@ -291,7 +315,7 @@ export function Reader({ reader, botId = null, shareSessionId, shareMessages, on
 
   return (
     <>
-      <div className="reader-shade" role="dialog" aria-modal="true" aria-label={title}>
+      <div className="reader-shade" role="dialog" aria-modal="true" aria-busy={phase === 'loading'} aria-label={title}>
         <div className="reader-sheet">
           <div className="reader-toolbar">
             <button type="button" className="reader-chip-btn" aria-label="关闭阅读" onClick={onClose}>
@@ -308,7 +332,13 @@ export function Reader({ reader, botId = null, shareSessionId, shareMessages, on
           </div>
           <div className="reader-body" ref={readerBodyRef}>
             <h1 className="reader-doc-title">{title}</h1>
-            {toc.length ? (
+            {phase === 'loading' ? (
+              <>
+                <p className="reader-sr" role="status">正在打开</p>
+                <ReaderSkeleton title={title} />
+              </>
+            ) : null}
+            {phase !== 'loading' && toc.length ? (
               <nav className="page-card-toc reader-toc" aria-label="本页目录">
                 <p className="page-card-toc-kicker">On this page</p>
                 <ul>
@@ -326,7 +356,6 @@ export function Reader({ reader, botId = null, shareSessionId, shareMessages, on
                 </ul>
               </nav>
             ) : null}
-            {phase === 'loading' ? <p className="reader-status">正在打开</p> : null}
             {phase === 'error' ? <p className="reader-status">这一页没有打开。</p> : null}
             {phase === 'ready' ? (
               <BotMarkdown text={readerMarkdown} withHeadingIds bots={bots} onOpenBot={onOpenBot} />
