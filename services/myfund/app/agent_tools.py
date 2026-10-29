@@ -52,6 +52,7 @@ from .agent_tool_registry import (
     openai_tools,
 )
 from . import mybot_memo as _mybot_memo  # noqa: F401 - 注册 memo_* 工具
+from . import mybot_library as _mybot_library  # noqa: F401 - 注册 library_* 工具
 from .facade_compat import resolve_facade_dependency
 from .time_semantics import parse_timestamp
 from .agent_tools_ifund_mcp import (

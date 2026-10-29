@@ -95,17 +95,20 @@ _BOT_CHAT_WRITE_TOOLS = (
     "send_to_bot",
     "dispatch_to_expert",
 )
-# 便签不进 invest 默认目录。读工具每个 bot 回合都在；写工具只在用户回合。
+# 便签和资料库不进 invest 默认目录。读工具每个 bot 回合都在；写工具只在用户回合。
 from .mybot_memo import MEMO_READ_TOOLS as _MEMO_READ_TOOLS
 from .mybot_memo import MEMO_WRITE_TOOLS as _MEMO_WRITE_TOOLS
+from .mybot_library import LIBRARY_READ_TOOLS as _LIBRARY_READ_TOOLS
+from .mybot_library import LIBRARY_WRITE_TOOLS as _LIBRARY_WRITE_TOOLS
 
 
 def bot_chat_tool_allowlist(*, allow_task_writes: bool) -> list[str]:
-    """invest 默认目录再并上 bot 写工具。
+    """invest 默认目录再并上 bot 写工具、便签和资料库。
 
     目录与 ``default_tool_allowlist("invest")`` 相同：已注册且
     ``access`` 为 ``read`` 或 ``interaction`` 的工具，含动态只读 MCP。
-    ``allow_task_writes`` 为假时按 ``TASK_WRITE_TOOLS`` 去掉创建和迁移。
+    ``allow_task_writes`` 为假时按 ``TASK_WRITE_TOOLS`` 去掉创建和迁移，
+    并去掉便签和资料库的写工具。资料库读工具仍然保留。
     """
     from .agent_runtime import default_tool_allowlist
     from .mybot_task_gate import TASK_WRITE_TOOLS
@@ -128,8 +131,18 @@ def bot_chat_tool_allowlist(*, allow_task_writes: bool) -> list[str]:
             continue
         names.append(name)
         seen.add(name)
+    for name in _LIBRARY_READ_TOOLS:
+        if name in seen:
+            continue
+        names.append(name)
+        seen.add(name)
     if allow_task_writes:
         for name in _MEMO_WRITE_TOOLS:
+            if name in seen:
+                continue
+            names.append(name)
+            seen.add(name)
+        for name in _LIBRARY_WRITE_TOOLS:
             if name in seen:
                 continue
             names.append(name)
@@ -173,7 +186,26 @@ _DEFAULT_MYBOT_LOCAL_SYSTEM = (
     "what 必填；同义 what 也新建一条，不要覆盖旧便签。"
     "查以前记过的调用 memo_search，改正调用 memo_update，忘掉调用 memo_delete。"
     "这些便签只属于当前 bot 和当前用户。不要把密码、密钥或验证码写进去。"
+    "查看这个 bot 管理页上的资料库时，用 library_list 列出、用 library_search 按标题查找、用 library_preview 看正文。"
+    "资料库是当前用户、当前 bot 的管理页资料（library_item）。"
+    "用户要把写好的 Markdown 或纯文本放进资料库时，调用 library_save。"
+    "保存成功后，告诉用户文档已经在资料库列表里。"
 )
+
+
+def _library_runtime_hint(user_turn: bool) -> str:
+    """系统提示模板还没有资料库说明时补一句。模板里已经写了就不重复。"""
+
+    text = (
+        "资料库是当前用户、当前 bot 的管理页资料列表（library_item）。"
+        "查看用 library_list，按标题查找用 library_search，看正文用 library_preview。"
+    )
+    if user_turn:
+        return (
+            text
+            + "用户要求保存 Markdown 或纯文本时调用 library_save，保存后会出现在资料库列表里。"
+        )
+    return text + "本轮可以查看资料库，不能写入。"
 
 
 async def execute_local_turn(
@@ -381,6 +413,8 @@ async def _execute_light_chat(
         )
     if extra:
         system_extra = f"{system_extra}\n人设：{extra}"
+    if "library_list" not in system_extra:
+        system_extra = f"{system_extra}\n{_library_runtime_hint(turn.user_message)}"
     # @ 只追加系统提示。工具面仍是完整白名单，不传 tool_choice，不改路由。
     try:
         from .mybot_mentions import load_turn_mention_hint

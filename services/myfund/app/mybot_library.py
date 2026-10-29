@@ -1,12 +1,14 @@
 # -*- coding: utf-8 -*-
-"""按 bot 索引用户交给资料库的内容。
+"""按 bot 索引管理页资料库（library_item）。
 
-只收录用户上传，以及用户消息里的链接。助手回复里的链接、
-自动化产物不进资料库。链接标题用页面名或主机名，不把原始 URL 当标题。
+收录用户上传、用户消息里的链接，以及对话里 library_save 写入的
+Markdown / 纯文本（source=bot）。助手回复里的链接、自动化产物
+（source=artifact）不进可见列表。链接标题用页面名或主机名，不把原始 URL 当标题。
 """
 from __future__ import annotations
 
 import hashlib
+import json
 import mimetypes
 import re
 from pathlib import Path
@@ -16,10 +18,12 @@ from urllib.parse import urlparse
 from fastapi import HTTPException
 from fastapi.responses import FileResponse
 
+from .agent_tool_registry import _reg, _schema
 from .artifacts import TEXT_EXTS
 from .db import get_conn
+from .mybot_task_gate import SelfTalkDenied, refuse_unless_user_turn, turn_from_tool_args
 from .time_semantics import format_utc_storage
-from .uploads import IMAGE_EXTS, resolve_upload_path, save_bytes
+from .uploads import IMAGE_EXTS, resolve_upload_path, sanitize_filename, save_bytes
 
 _URL_RE = re.compile(r"https?://[^\s<>\"']+")
 _MD_LINK_RE = re.compile(r"\[([^\]\n]{1,120})\]\((https?://[^)\s]+)\)")
@@ -27,6 +31,17 @@ _TEXT_UPLOAD_EXTS = frozenset({"txt", "md", "csv", "tsv", "json"})
 _OFFICE_EXTS = frozenset({"doc", "docx", "xls", "xlsx"})
 _PREVIEW_CHARS = 8000
 _LINK_SCAN_LIMIT = 80
+# 对话写入用独立来源，管理页列表只排除 artifact，因此 source=bot 会显示出来。
+SOURCE_BOT = "bot"
+_FILE_SOURCES = frozenset({"upload", SOURCE_BOT})
+LIBRARY_READ_TOOLS = ("library_list", "library_search", "library_preview")
+LIBRARY_WRITE_TOOLS = ("library_save",)
+BOT_TEXT_MAX_CHARS = 200_000
+_TITLE_MAX = 191
+_LIST_TOOL_CAP = 40
+_SEARCH_TOOL_CAP = 20
+_BOT_EXTS = frozenset({"md", "txt"})
+_CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\u200b-\u200f\ufeff]")
 _USER_TEXT_SCAN_LIMIT = 500
 _MIME_EXT = {
     "image/png": "png",
@@ -74,6 +89,7 @@ def record_upload(conn, user_id: int, bot_id: int, saved: dict) -> dict[str, Any
 
 
 def list_library(conn, user_id: int, bot_id: int) -> dict[str, Any]:
+    """管理页资料库。source=artifact 不出现；source=bot 的文档留在列表里。"""
     _sync_links(conn, user_id, bot_id)
     author = _author_label(conn, user_id)
     rows = conn.execute(
@@ -357,7 +373,8 @@ def _sync_links(conn, user_id: int, bot_id: int) -> None:
 
 
 def _resolve_item_path(row, user_id: int) -> Path | None:
-    if str(row["source"] or "") != "upload":
+    # 用户上传和 bot 写入的正文都在该用户的上传目录。链接和自动化产物没有这份文件。
+    if str(row["source"] or "") not in _FILE_SOURCES:
         return None
     key = str(row["storage_key"] or "").strip()
     if not key:
@@ -371,3 +388,411 @@ def store_upload(user_id: int, bot_id: int, filename: str | None, content_type: 
         item = record_upload(conn, int(user_id), int(bot_id), saved)
     item["file_id"] = str(saved.get("id") or "")
     return item
+
+
+def _require_owned_bot(conn, user_id: int, bot_id: int) -> None:
+    row = conn.execute(
+        "SELECT id FROM mybot WHERE id = ? AND user_id = ?",
+        (int(bot_id), int(user_id)),
+    ).fetchone()
+    if row is None:
+        raise ValueError("bot 不存在")
+
+
+def _title_ext(title: str) -> str:
+    suffix = Path(str(title or "")).suffix.lower().lstrip(".")
+    if suffix == "markdown":
+        return "md"
+    if suffix in _BOT_EXTS:
+        return suffix
+    return ""
+
+
+def _normalize_bot_ext(ext: str | None, title: str) -> str:
+    if ext is not None and not isinstance(ext, str):
+        raise ValueError("只能把 Markdown 或纯文本存进资料库")
+    raw = str(ext or "").strip().lower().lstrip(".")
+    if raw in {"markdown", "md"}:
+        return "md"
+    if raw in {"text", "txt", "plain"}:
+        return "txt"
+    if raw:
+        raise ValueError("只能把 Markdown 或纯文本存进资料库")
+    return _title_ext(title) or "md"
+
+
+def _display_title(title: str, ext: str) -> str:
+    text = _CTRL_RE.sub(" ", str(title or ""))
+    text = text.replace("/", " ").replace("\\", " ")
+    text = re.sub(r"\s+", " ", text).strip()
+    if not text:
+        raise ValueError("标题不能为空")
+    current = _title_ext(text)
+    if current:
+        if current != ext:
+            raise ValueError("标题扩展名和正文格式不一致")
+        text = text[: -len(Path(text).suffix)].strip()
+    stem = text.strip(" .") or "资料"
+    suffix = f".{ext}"
+    room = _TITLE_MAX - len(suffix)
+    if room < 1:
+        raise ValueError("标题不能为空")
+    if len(stem) > room:
+        stem = stem[:room].rstrip(" .") or "资料"
+    return f"{stem}{suffix}"
+
+
+def _normalize_bot_body(body: str) -> str:
+    if not isinstance(body, str):
+        raise ValueError("正文需要是文本")
+    text = body.replace("\r\n", "\n").replace("\r", "\n")
+    text = _CTRL_RE.sub("", text)
+    if not text.strip():
+        raise ValueError("正文不能为空")
+    if len(text) > BOT_TEXT_MAX_CHARS:
+        raise ValueError(f"正文超过 {BOT_TEXT_MAX_CHARS} 字，请缩短后再存入资料库")
+    return text
+
+
+def _summary_line(given: str, body: str) -> str:
+    text = str(given or "").strip()
+    if not text:
+        text = body.strip().split("\n", 1)[0].strip()
+    text = _CTRL_RE.sub("", text)
+    text = re.sub(r"\s+", " ", text).strip()
+    return text[:180]
+
+
+def save_bot_text(
+    user_id: int,
+    bot_id: int,
+    *,
+    title: str,
+    body: str,
+    ext: str | None = None,
+    summary: str = "",
+) -> dict[str, Any]:
+    """把 bot 生成的 Markdown / 纯文本存进管理页资料库。
+
+    来源固定为 ``bot``，因此会出现在资料库列表里。不改用户上传那条路径。
+    """
+    uid = int(user_id)
+    bid = int(bot_id)
+    if uid <= 0 or bid <= 0:
+        raise ValueError("缺少当前用户或 bot")
+    text = _normalize_bot_body(body)
+    chosen = _normalize_bot_ext(ext, title)
+    display = _display_title(title, chosen)
+    filename = sanitize_filename(display)
+    if not filename.lower().endswith(f".{chosen}"):
+        filename = sanitize_filename(f"{Path(display).stem or '资料'}.{chosen}")
+    data = text.encode("utf-8")
+    mime = "text/markdown" if chosen == "md" else "text/plain"
+    with get_conn() as conn:
+        _require_owned_bot(conn, uid, bid)
+    try:
+        saved = save_bytes(data, filename, mime, uid)
+    except HTTPException as exc:
+        detail = exc.detail
+        raise ValueError(str(detail or "资料没有写成")) from exc
+    file_id = str(saved.get("id") or "").strip()
+    if not file_id:
+        raise ValueError("资料没有写成")
+    with get_conn() as conn:
+        item_id = _upsert(
+            conn,
+            user_id=uid,
+            bot_id=bid,
+            kind="file",
+            title=display,
+            summary=_summary_line(summary, text),
+            url="",
+            storage_key=file_id,
+            mime=mime,
+            size_bytes=len(data),
+            source=SOURCE_BOT,
+            source_ref=file_id,
+            created_at=format_utc_storage(),
+        )
+        row = conn.execute(
+            "SELECT * FROM library_item WHERE id = ?",
+            (item_id,),
+        ).fetchone()
+        return _item_dict(row, author=_author_label(conn, uid))
+
+
+def search_library_by_title(conn, user_id: int, bot_id: int, title: str) -> list[dict[str, Any]]:
+    """按标题子串查找当前 bot 可见资料。不搜正文。"""
+    needle = str(title or "").strip()
+    if not needle:
+        raise ValueError("请提供标题关键词")
+    if len(needle) > 80:
+        raise ValueError("标题关键词过长")
+    folded = needle.casefold()
+    items = list_library(conn, int(user_id), int(bot_id))["items"]
+    return [item for item in items if folded in str(item.get("title") or "").casefold()]
+
+
+def _tool_json(payload: dict[str, Any]) -> str:
+    return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+
+
+def _denied(message: str) -> str:
+    return message
+
+
+def _owner_ids(args: dict) -> tuple[int, int] | str:
+    try:
+        user_id = int(args.get("_user_id"))
+        bot_id = int(args.get("_bot_id"))
+    except (TypeError, ValueError):
+        return "缺少当前用户或 bot，无法使用资料库"
+    if user_id <= 0 or bot_id <= 0:
+        return "缺少当前用户或 bot，无法使用资料库"
+    return user_id, bot_id
+
+
+def _require_bot_surface(args: dict) -> str | None:
+    surface = str(args.get("_surface") or "").strip()
+    if surface != "mybot_local":
+        return "这个工具只能在当前 bot 的对话里使用，读写的是这个 bot 管理页上的资料库"
+    return None
+
+
+def _write_refusal(args: dict) -> str | None:
+    try:
+        refuse_unless_user_turn(turn_from_tool_args(args))
+    except SelfTalkDenied:
+        return _tool_json(
+            {
+                "ok": False,
+                "code": "self_talk_forbidden",
+                "message": "这一轮不是用户发出的消息，不能往资料库写入。",
+            }
+        )
+    return None
+
+
+def _public_tool_item(item: dict[str, Any]) -> dict[str, Any]:
+    out = {
+        "id": int(item["id"]),
+        "title": item.get("title") or "",
+        "kind": item.get("kind") or "",
+        "source": item.get("source") or "",
+        "ext": item.get("ext") or "",
+        "created_at": item.get("created_at") or "",
+    }
+    if item.get("url"):
+        out["url"] = item["url"]
+    if item.get("size_bytes"):
+        out["size_bytes"] = int(item["size_bytes"])
+    return out
+
+
+async def _h_library_list(args: dict) -> str:
+    surface_error = _require_bot_surface(args)
+    if surface_error:
+        return _denied(surface_error)
+    owner = _owner_ids(args)
+    if isinstance(owner, str):
+        return _denied(owner)
+    user_id, bot_id = owner
+    try:
+        with get_conn() as conn:
+            _require_owned_bot(conn, user_id, bot_id)
+            items = list_library(conn, user_id, bot_id)["items"]
+    except ValueError as exc:
+        return _denied(str(exc))
+    total = len(items)
+    visible = items[:_LIST_TOOL_CAP]
+    payload: dict[str, Any] = {
+        "ok": True,
+        "library": "当前用户、当前 bot 的管理页资料库",
+        "total": total,
+        "items": [_public_tool_item(item) for item in visible],
+    }
+    if total > len(visible):
+        payload["truncated"] = True
+    return _tool_json(payload)
+
+
+async def _h_library_search(args: dict) -> str:
+    surface_error = _require_bot_surface(args)
+    if surface_error:
+        return _denied(surface_error)
+    owner = _owner_ids(args)
+    if isinstance(owner, str):
+        return _denied(owner)
+    user_id, bot_id = owner
+    try:
+        with get_conn() as conn:
+            _require_owned_bot(conn, user_id, bot_id)
+            matched = search_library_by_title(
+                conn, user_id, bot_id, str(args.get("title") or "")
+            )
+    except ValueError as exc:
+        return _denied(str(exc))
+    total = len(matched)
+    visible = matched[:_SEARCH_TOOL_CAP]
+    payload = {
+        "ok": True,
+        "library": "当前用户、当前 bot 的管理页资料库",
+        "query": str(args.get("title") or "").strip(),
+        "total": total,
+        "items": [_public_tool_item(item) for item in visible],
+    }
+    if total > len(visible):
+        payload["truncated"] = True
+    return _tool_json(payload)
+
+
+async def _h_library_preview(args: dict) -> str:
+    surface_error = _require_bot_surface(args)
+    if surface_error:
+        return _denied(surface_error)
+    owner = _owner_ids(args)
+    if isinstance(owner, str):
+        return _denied(owner)
+    user_id, bot_id = owner
+    try:
+        item_id = int(args.get("id"))
+    except (TypeError, ValueError):
+        return _denied("id 必填")
+    try:
+        with get_conn() as conn:
+            _require_owned_bot(conn, user_id, bot_id)
+            item = library_preview(conn, user_id, bot_id, item_id)
+    except HTTPException:
+        return _tool_json({"ok": False, "message": "资料不存在"})
+    except ValueError as exc:
+        return _denied(str(exc))
+    preview = item.get("preview") if isinstance(item.get("preview"), dict) else {}
+    text = str(preview.get("text") or "")
+    body: dict[str, Any] = {"type": str(preview.get("type") or ""), "text": text}
+    if body["type"] == "text" and len(text) >= _PREVIEW_CHARS:
+        body["truncated"] = True
+    return _tool_json(
+        {
+            "ok": True,
+            "library": "当前用户、当前 bot 的管理页资料库",
+            "item": _public_tool_item(item),
+            "preview": body,
+        }
+    )
+
+
+async def _h_library_save(args: dict) -> str:
+    denied = _require_bot_surface(args) or _write_refusal(args)
+    if denied:
+        return denied
+    owner = _owner_ids(args)
+    if isinstance(owner, str):
+        return _denied(owner)
+    user_id, bot_id = owner
+    title = args.get("title")
+    body = args.get("body")
+    if not isinstance(title, str) or not title.strip():
+        return _denied("标题不能为空")
+    if not isinstance(body, str):
+        return _denied("正文需要是文本")
+    ext = args.get("ext")
+    summary = args.get("summary") if isinstance(args.get("summary"), str) else ""
+    try:
+        item = save_bot_text(
+            user_id,
+            bot_id,
+            title=title,
+            body=body,
+            ext=ext if isinstance(ext, str) else None,
+            summary=summary,
+        )
+    except ValueError as exc:
+        return _denied(str(exc))
+    return _tool_json(
+        {
+            "ok": True,
+            "created": True,
+            "visible_in_library": True,
+            "source": SOURCE_BOT,
+            "item": _public_tool_item(item),
+            "message": "已存入当前 bot 的管理页资料库，列表里能看到这条。",
+        }
+    )
+
+
+# access 标成 write，使资料库工具留在 Bot 本地对话白名单，不进入 invest 默认目录。
+_LIBRARY_DESC = "当前用户、当前 bot 的管理页资料库（library_item）"
+_reg(
+    "library_list",
+    f"列出{_LIBRARY_DESC}里能看到的资料。"
+    "包括用户上传的文件、用户消息里的链接，以及 library_save 存入的文档。"
+    "按创建时间从新到旧。只读。",
+    _schema({}),
+    _h_library_list,
+    "📚",
+    access="write",
+    credential_scope="user",
+)
+_reg(
+    "library_search",
+    f"按标题在{_LIBRARY_DESC}里查找。匹配标题子串，不搜正文。只读。",
+    _schema(
+        {
+            "title": {
+                "type": "string",
+                "description": "标题里的一段文字，必填",
+            }
+        },
+        ["title"],
+    ),
+    _h_library_search,
+    "📚",
+    access="write",
+    credential_scope="user",
+)
+_reg(
+    "library_preview",
+    f"预览{_LIBRARY_DESC}里某一条的正文。"
+    "id 来自 library_list 或 library_search。文本只返回开头一段。只读。",
+    _schema(
+        {"id": {"type": "integer", "description": "资料 id"}},
+        ["id"],
+    ),
+    _h_library_preview,
+    "📚",
+    access="write",
+    credential_scope="user",
+)
+_reg(
+    "library_save",
+    f"把 Markdown 或纯文本新增进{_LIBRARY_DESC}，source 记为 bot。"
+    "保存后这条会出现在资料库列表里。每次调用新增一条，同名标题各存一份。"
+    "用户上传仍走原来的上传入口。只在用户刚发来的这一轮调用。"
+    "标题和正文必填。不要写入密码、密钥或验证码。",
+    _schema(
+        {
+            "title": {
+                "type": "string",
+                "description": "资料库列表里显示的标题。可带 .md 或 .txt",
+            },
+            "body": {
+                "type": "string",
+                "description": "要保存的 Markdown 或纯文本正文",
+            },
+            "ext": {
+                "type": "string",
+                "enum": ["md", "txt"],
+                "description": "正文格式。省略时看标题后缀，否则为 md",
+            },
+            "summary": {
+                "type": "string",
+                "description": "一句摘要。省略时用正文首行",
+            },
+        },
+        ["title", "body"],
+    ),
+    _h_library_save,
+    "📚",
+    access="write",
+    credential_scope="user",
+)
