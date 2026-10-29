@@ -4408,8 +4408,29 @@ _reg(
 )
 
 
+def _task_write_refusal(exc) -> str:
+    from .mybot_task_gate import ApprovalRequired, SelfTalkDenied
+
+    if isinstance(exc, ApprovalRequired):
+        return json.dumps(exc.card, ensure_ascii=False, separators=(",", ":"))
+    if isinstance(exc, SelfTalkDenied):
+        return json.dumps(
+            {
+                "ok": False,
+                "created": False,
+                "code": exc.code,
+                "message": exc.message,
+            },
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+    raise exc
+
+
 async def _h_create_bot_schedule(args: dict) -> str:
     """对话里给当前 bot 建定时。bot_id / user_id 只认运行时上下文。"""
+    from .mybot_task_gate import ApprovalRequired, SelfTalkDenied, turn_from_tool_args
+
     surface = _str(args, "_surface")
     if surface not in {"mybot_local", "expert"}:
         return _err("这个工具只能在当前 bot 对话里创建定时任务")
@@ -4420,6 +4441,9 @@ async def _h_create_bot_schedule(args: dict) -> str:
         return _err("缺少当前 bot，无法创建定时任务")
     if user_id <= 0 or bot_id <= 0:
         return _err("缺少当前 bot，无法创建定时任务")
+    turn = turn_from_tool_args(args)
+    if not turn.user_message:
+        return _task_write_refusal(SelfTalkDenied())
     text = _str(args, "text")
     cron = _str(args, "cron") or None
     plan = _str(args, "plan") or None
@@ -4438,7 +4462,12 @@ async def _h_create_bot_schedule(args: dict) -> str:
             plan=plan,
             name=name,
             prompt=prompt,
+            turn=turn,
+            stage=True,
+            commit=True,
         )
+    except (ApprovalRequired, SelfTalkDenied) as exc:
+        return _task_write_refusal(exc)
     except HTTPException as exc:
         detail = exc.detail if isinstance(exc.detail, str) else "创建失败"
         return _err(detail)
@@ -4493,7 +4522,8 @@ _reg(
     "不要用于盯盘、到价、跌破、涨过、高于或低于某个价格，也不要用于均线、量能、"
     "MACD 或贵金属因子提醒；那些调用 create_bot_price_alert。"
     "如果原话其实是到价提醒，本工具会改走工作流；编不出来才会降级，并在 message 里写明原因。"
-    "同一 bot 下相同 cron、计划和提示词会复用并更新已有任务，不会重复插入。"
+    "同一 bot 下相同 cron、计划和提示词，要等用户确认后才复用并更新已有任务，不会重复插入。"
+    "用户确认前不会创建任务。返回 approval_required 时只转述确认卡，不要声称已经建好。"
     "不要传 bot_id，归属由当前会话决定。到点唤醒默认由这个 bot 本地回答，不会自动进专家。",
     _schema(
         {
@@ -4529,6 +4559,8 @@ _reg(
 
 async def _h_create_bot_price_alert(args: dict) -> str:
     """到价提醒编译成工作流。bot_id / user_id 只认运行时上下文。"""
+    from .mybot_task_gate import ApprovalRequired, SelfTalkDenied, turn_from_tool_args
+
     surface = _str(args, "_surface")
     if surface not in {"mybot_local", "expert"}:
         return _err("这个工具只能在当前 bot 对话里创建到价提醒")
@@ -4539,6 +4571,9 @@ async def _h_create_bot_price_alert(args: dict) -> str:
         return _err("缺少当前 bot，无法创建到价提醒")
     if user_id <= 0 or bot_id <= 0:
         return _err("缺少当前 bot，无法创建到价提醒")
+    turn = turn_from_tool_args(args)
+    if not turn.user_message:
+        return _task_write_refusal(SelfTalkDenied())
 
     def _finite_number(raw: object) -> int | float | None:
         if isinstance(raw, bool) or raw is None or raw == "":
@@ -4598,7 +4633,12 @@ async def _h_create_bot_price_alert(args: dict) -> str:
             daily_limit=_optional_int("daily_limit"),
             channel=_str(args, "channel") or None,
             name=_str(args, "name") or None,
+            turn=turn,
+            stage=True,
+            commit=True,
         )
+    except (ApprovalRequired, SelfTalkDenied) as exc:
+        return _task_write_refusal(exc)
     except HTTPException as exc:
         detail = exc.detail if isinstance(exc.detail, str) else "创建失败"
         return _err(detail)
@@ -4632,8 +4672,9 @@ _reg(
     "用户说盯盘、跌破、涨过、放量、均线多头、MACD 金叉、聪明钱承接强时调用本工具，"
     "不要调用 create_bot_schedule，也不要只回研报卡或提示词提案。"
     "缺标的、缺阈值，或 field 不在脚本输出里时不会创建任务，也不会改按现价处理。"
-    "同一 bot 下相同标的、字段、比较、阈值和渠道会复用并更新已有任务，不会重复插入。"
+    "同一 bot 下相同标的、字段、比较、阈值和渠道，要等用户确认后才复用并更新已有任务，不会重复插入。"
     "多个标的，或明确要求每 N 分钟写一篇分析，会降级为定时提示词，并在 message 里写明原因。"
+    "用户确认前不会创建任务。返回 approval_required 时只转述确认卡，不要声称已经建好。"
     "未配置的飞书/钉钉等渠道会拒绝创建，不会静默变成没有通知的任务。"
     "不要传 bot_id。不要把深度走势分析编成盯盘。",
     _schema(
@@ -4717,7 +4758,9 @@ _reg(
 
 
 async def _h_migrate_prompt_price_watch(args: dict) -> str:
-    """用户确认后，把一条提示词盯盘换成到价工作流。"""
+    """把一条提示词盯盘换成到价工作流。模型布尔不能代替用户确认。"""
+    from .mybot_task_gate import ApprovalRequired, SelfTalkDenied, turn_from_tool_args
+
     surface = _str(args, "_surface")
     if surface not in {"mybot_local", "expert"}:
         return _err("这个工具只能在当前 bot 对话里迁移盯盘")
@@ -4729,13 +4772,23 @@ async def _h_migrate_prompt_price_watch(args: dict) -> str:
         return _err("缺少任务或当前 bot，无法迁移")
     if user_id <= 0 or bot_id <= 0 or task_id <= 0:
         return _err("缺少任务或当前 bot，无法迁移")
+    turn = turn_from_tool_args(args)
+    if not turn.user_message:
+        return _task_write_refusal(SelfTalkDenied())
     confirm = args.get("confirm") is True
     try:
         from .price_alert_migrate import migrate_prompt_price_watch
 
         item = migrate_prompt_price_watch(
-            user_id, bot_id, task_id, confirm=confirm
+            user_id,
+            bot_id,
+            task_id,
+            confirm=confirm,
+            turn=turn,
+            stage=True,
         )
+    except (ApprovalRequired, SelfTalkDenied) as exc:
+        return _task_write_refusal(exc)
     except HTTPException as exc:
         detail = exc.detail if isinstance(exc.detail, str) else "迁移失败"
         return _err(detail)
@@ -4744,8 +4797,8 @@ async def _h_migrate_prompt_price_watch(args: dict) -> str:
 
 _reg(
     "migrate_prompt_price_watch",
-    "把一条提示词盯盘换成到价工作流。必须是用户明确同意之后，confirm 才传 true。"
-    "confirm 不是 true 时只返回预览，不改原任务，也不批量迁移。",
+    "把一条提示词盯盘换成到价工作流。confirm 不是 true 时只返回预览。"
+    "confirm=true 也只是提出确认卡，不能代替用户确认，不会停用原任务。",
     _schema(
         {
             "task_id": {"type": "integer", "description": "要迁移的 automation_task id"},

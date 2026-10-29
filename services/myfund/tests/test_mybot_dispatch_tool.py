@@ -148,10 +148,15 @@ class LightPromptTests(unittest.IsolatedAsyncioTestCase):
             "kline_a_daily",
             "myfunds_quotes",
             "watchlist_list",
-            "create_bot_price_alert",
-            "create_bot_schedule",
+            "suggest_price_alert_migration",
         ):
             self.assertIn(name, allow, name)
+        for name in (
+            "create_bot_price_alert",
+            "create_bot_schedule",
+            "migrate_prompt_price_watch",
+        ):
+            self.assertNotIn(name, allow, name)
 
     async def test_expert_answer_becomes_the_turn_answer(self):
         decision = classify_mybot_intent("帮我写一份茅台深度研报")

@@ -53,6 +53,50 @@ def _noop_conn():
     yield _DummyConn()
 
 
+def _approved_grant(user_id, bot_id, kind, fingerprint):
+    """形状测试只验证「已有用户确认」时的编译结果。"""
+
+    return {
+        "id": 1,
+        "user_id": user_id,
+        "bot_id": bot_id,
+        "kind": kind,
+        "fingerprint": fingerprint,
+        "actor": "user_http",
+        "status": "approved",
+        "reuse_task_id": None,
+    }
+
+
+def _confirm_create(create, user_id, bot_id, **kwargs):
+    """真实库用例走提案再确认。模型直接 create 不能落库。"""
+
+    from app.mybot_task_gate import USER_TURN, ApprovalRequired, confirm_task_approval
+
+    try:
+        create(
+            user_id,
+            bot_id,
+            turn=USER_TURN,
+            stage=True,
+            commit=False,
+            **kwargs,
+        )
+    except ApprovalRequired as exc:
+        return confirm_task_approval(
+            user_id, bot_id, int(exc.card["approval_id"])
+        )
+    raise AssertionError("写入没有经过用户确认")
+
+
+def _confirmed_price(user_id, bot_id, **kwargs):
+    return _confirm_create(create_bot_price_alert, user_id, bot_id, **kwargs)
+
+
+def _confirmed_schedule(user_id, bot_id, **kwargs):
+    return _confirm_create(create_bot_schedule, user_id, bot_id, **kwargs)
+
+
 def _row_from_insert(**kwargs):
     definition = kwargs.get("definition")
     if not isinstance(definition, dict):
@@ -258,6 +302,8 @@ class CreateRouteTests(unittest.TestCase):
             patch("app.mybot_schedules._require_schedule_bot"),
             patch("app.automation.insert_automation", side_effect=insert),
             patch("app.mybot_schedules.insert_automation", side_effect=insert),
+            patch("app.mybot_task_gate.lookup_approved", side_effect=_approved_grant),
+            patch("app.mybot_task_gate.consume_approval"),
         )
 
     def _patched(self, insert):
@@ -584,8 +630,8 @@ class DedupeCreateTests(unittest.TestCase):
 
     def test_same_price_alert_reuses_row(self):
         user_id, bot_id = self._user_bot()
-        first = create_bot_price_alert(user_id, bot_id, text=GOLDEN)
-        second = create_bot_price_alert(user_id, bot_id, text=GOLDEN)
+        first = _confirmed_price(user_id, bot_id, text=GOLDEN)
+        second = _confirmed_price(user_id, bot_id, text=GOLDEN)
         self.assertEqual(first["id"], second["id"])
         self.assertTrue(second["reused"])
         self.assertFalse(second["updated"])
@@ -594,8 +640,8 @@ class DedupeCreateTests(unittest.TestCase):
 
     def test_schedule_tool_reuses_existing_price_workflow(self):
         user_id, bot_id = self._user_bot()
-        first = create_bot_price_alert(user_id, bot_id, text=GOLDEN)
-        second = create_bot_schedule(user_id, bot_id, text=GOLDEN)
+        first = _confirmed_price(user_id, bot_id, text=GOLDEN)
+        second = _confirmed_schedule(user_id, bot_id, text=GOLDEN)
         self.assertEqual(first["id"], second["id"])
         self.assertEqual(second["kind"], "workflow")
         self.assertTrue(second["reused"])
@@ -603,17 +649,17 @@ class DedupeCreateTests(unittest.TestCase):
 
     def test_different_threshold_inserts_new_row(self):
         user_id, bot_id = self._user_bot()
-        first = create_bot_price_alert(user_id, bot_id, text="茅台跌破1300提醒我")
-        second = create_bot_price_alert(user_id, bot_id, text="茅台跌破1400提醒我")
+        first = _confirmed_price(user_id, bot_id, text="茅台跌破1300提醒我")
+        second = _confirmed_price(user_id, bot_id, text="茅台跌破1400提醒我")
         self.assertNotEqual(first["id"], second["id"])
         self.assertFalse(second.get("reused"))
         self.assertEqual(self._count(user_id, bot_id), 2)
 
     def test_paused_same_condition_is_reenabled(self):
         user_id, bot_id = self._user_bot()
-        first = create_bot_price_alert(user_id, bot_id, text=GOLDEN)
+        first = _confirmed_price(user_id, bot_id, text=GOLDEN)
         self._set_status(first["id"], "paused", 0)
-        second = create_bot_price_alert(user_id, bot_id, text=GOLDEN)
+        second = _confirmed_price(user_id, bot_id, text=GOLDEN)
         self.assertEqual(first["id"], second["id"])
         self.assertTrue(second["reused"])
         self.assertTrue(second["updated"])
@@ -623,21 +669,21 @@ class DedupeCreateTests(unittest.TestCase):
 
     def test_completed_or_building_same_condition_inserts_new_row(self):
         user_id, bot_id = self._user_bot()
-        first = create_bot_price_alert(user_id, bot_id, text=GOLDEN)
+        first = _confirmed_price(user_id, bot_id, text=GOLDEN)
         self._set_status(first["id"], "completed", 0)
-        second = create_bot_price_alert(user_id, bot_id, text=GOLDEN)
+        second = _confirmed_price(user_id, bot_id, text=GOLDEN)
         self.assertNotEqual(first["id"], second["id"])
         self.assertFalse(second.get("reused"))
         self._set_status(second["id"], "building", 0)
-        third = create_bot_price_alert(user_id, bot_id, text=GOLDEN)
+        third = _confirmed_price(user_id, bot_id, text=GOLDEN)
         self.assertNotEqual(second["id"], third["id"])
         self.assertFalse(third.get("reused"))
         self.assertEqual(self._count(user_id, bot_id), 3)
 
     def test_cadence_and_action_update_same_price_row(self):
         user_id, bot_id = self._user_bot()
-        first = create_bot_price_alert(user_id, bot_id, text="盯伦敦金低于4000提醒我")
-        second = create_bot_price_alert(
+        first = _confirmed_price(user_id, bot_id, text="盯伦敦金低于4000提醒我")
+        second = _confirmed_price(
             user_id,
             bot_id,
             text="盯伦敦金低于4000，每60秒检查，写两句原因提醒我",
@@ -666,8 +712,8 @@ class DedupeCreateTests(unittest.TestCase):
 
     def test_same_schedule_reuses_row(self):
         user_id, bot_id = self._user_bot()
-        first = create_bot_schedule(user_id, bot_id, text="每天早上9点看自选")
-        second = create_bot_schedule(user_id, bot_id, text="每天早上9点看自选")
+        first = _confirmed_schedule(user_id, bot_id, text="每天早上9点看自选")
+        second = _confirmed_schedule(user_id, bot_id, text="每天早上9点看自选")
         self.assertEqual(first["id"], second["id"])
         self.assertTrue(second["reused"])
         self.assertIn("没有新建", second["message"])
@@ -675,16 +721,16 @@ class DedupeCreateTests(unittest.TestCase):
 
     def test_same_cron_different_prompt_inserts_new_row(self):
         user_id, bot_id = self._user_bot()
-        first = create_bot_schedule(user_id, bot_id, text="每天早上9点看自选")
-        second = create_bot_schedule(user_id, bot_id, text="每天早上9点看持仓")
+        first = _confirmed_schedule(user_id, bot_id, text="每天早上9点看自选")
+        second = _confirmed_schedule(user_id, bot_id, text="每天早上9点看持仓")
         self.assertNotEqual(first["id"], second["id"])
         self.assertEqual(first["schedule_value"], second["schedule_value"])
         self.assertEqual(self._count(user_id, bot_id), 2)
 
     def test_degrade_twice_reuses_schedule(self):
         user_id, bot_id = self._user_bot()
-        first = create_bot_price_alert(user_id, bot_id, text="每30分钟写一篇伦敦金分析")
-        second = create_bot_price_alert(user_id, bot_id, text="每30分钟写一篇伦敦金分析")
+        first = _confirmed_price(user_id, bot_id, text="每30分钟写一篇伦敦金分析")
+        second = _confirmed_price(user_id, bot_id, text="每30分钟写一篇伦敦金分析")
         self.assertTrue(first["degraded"])
         self.assertEqual(first["kind"], "schedule")
         self.assertEqual(first["id"], second["id"])
@@ -696,13 +742,13 @@ class DedupeCreateTests(unittest.TestCase):
 
     def test_degrade_reuses_matching_schedule_and_skips_price_row(self):
         user_id, bot_id = self._user_bot()
-        schedule = create_bot_schedule(
+        schedule = _confirmed_schedule(
             user_id,
             bot_id,
             text="每30分钟写一篇伦敦金分析",
         )
-        price = create_bot_price_alert(user_id, bot_id, text=GOLDEN)
-        again = create_bot_price_alert(user_id, bot_id, text="每30分钟写一篇伦敦金分析")
+        price = _confirmed_price(user_id, bot_id, text=GOLDEN)
+        again = _confirmed_price(user_id, bot_id, text="每30分钟写一篇伦敦金分析")
         self.assertTrue(schedule.get("degraded") or again["degraded"])
         self.assertEqual(schedule["id"], again["id"])
         self.assertNotEqual(price["id"], again["id"])
@@ -712,9 +758,9 @@ class DedupeCreateTests(unittest.TestCase):
 
     def test_paused_degrade_is_reenabled(self):
         user_id, bot_id = self._user_bot()
-        first = create_bot_price_alert(user_id, bot_id, text="每30分钟写一篇伦敦金分析")
+        first = _confirmed_price(user_id, bot_id, text="每30分钟写一篇伦敦金分析")
         self._set_status(first["id"], "paused", 0)
-        second = create_bot_price_alert(user_id, bot_id, text="每30分钟写一篇伦敦金分析")
+        second = _confirmed_price(user_id, bot_id, text="每30分钟写一篇伦敦金分析")
         self.assertEqual(first["id"], second["id"])
         self.assertTrue(second["reused"])
         self.assertTrue(second["updated"])
@@ -786,8 +832,29 @@ class MigrationTests(unittest.TestCase):
             ).fetchone()
         self.assertEqual(still["task_type"], "W6_SCHEDULED_REPORT")
         self.assertEqual(int(still["enabled"]), 1)
-        applied = migrate_prompt_price_watch(
-            user_id, bot_id, int(created["id"]), confirm=True
+        from app.mybot_task_gate import ApprovalRequired, confirm_task_approval
+
+        with self.assertRaises(ApprovalRequired):
+            migrate_prompt_price_watch(
+                user_id, bot_id, int(created["id"]), confirm=True
+            )
+        with get_conn() as conn:
+            untouched = conn.execute(
+                "SELECT status, enabled FROM automation_task WHERE id = ?",
+                (created["id"],),
+            ).fetchone()
+        self.assertEqual(int(untouched["enabled"]), 1)
+        staged = migrate_prompt_price_watch(
+            user_id,
+            bot_id,
+            int(created["id"]),
+            confirm=True,
+            stage=True,
+        )
+        self.assertFalse(staged["applied"])
+        self.assertTrue(staged["approval_required"])
+        applied = confirm_task_approval(
+            user_id, bot_id, int(staged["approval_id"])
         )
         self.assertTrue(applied["applied"])
         with get_conn() as conn:
@@ -830,8 +897,8 @@ class MigrationTests(unittest.TestCase):
         )
         created = persist_proposal_from_answer(user_id, answer, bot_id=bot_id)
         self.assertIsNotNone(created)
-        self.assertEqual(created["task_type"], "workflow")
-        self.assertNotEqual(created.get("status"), "pending_approval")
+        self.assertEqual(created["task_type"], "W3_CONDITION")
+        self.assertEqual(created.get("status"), "pending_approval")
 
 
 class IndicatorCatalogTests(unittest.TestCase):
@@ -1075,9 +1142,9 @@ class IndicatorDedupeTests(unittest.TestCase):
                 (user_id, "指标", "盯量能"),
             )
             bot_id = int(cur.lastrowid)
-        first = create_bot_price_alert(user_id, bot_id, text="茅台放量提醒")
-        second = create_bot_price_alert(user_id, bot_id, text="茅台放量提醒")
-        third = create_bot_price_alert(user_id, bot_id, text="茅台缩量提醒")
+        first = _confirmed_price(user_id, bot_id, text="茅台放量提醒")
+        second = _confirmed_price(user_id, bot_id, text="茅台放量提醒")
+        third = _confirmed_price(user_id, bot_id, text="茅台缩量提醒")
         self.assertEqual(first["id"], second["id"])
         self.assertTrue(second["reused"])
         self.assertNotEqual(first["id"], third["id"])

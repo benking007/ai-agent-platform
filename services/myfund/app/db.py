@@ -1459,6 +1459,9 @@ def ensure_mybot_p2_schema(conn) -> None:
             "KEY idx_library_item_bot (user_id, bot_id, id)"
             ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
         )
+        from .mybot_task_gate import ensure_mybot_task_approval_table
+
+        ensure_mybot_task_approval_table(conn)
         return
     cols = table_columns(conn, "mybot_run")
     if cols and "origin" not in cols:
@@ -1501,6 +1504,9 @@ def ensure_mybot_p2_schema(conn) -> None:
         "CREATE INDEX IF NOT EXISTS idx_library_item_bot "
         "ON library_item(user_id, bot_id, id)"
     )
+    from .mybot_task_gate import ensure_mybot_task_approval_table
+
+    ensure_mybot_task_approval_table(conn)
 
 
 def ensure_automation_run_warning_column(conn) -> bool:
