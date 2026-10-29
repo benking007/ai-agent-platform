@@ -7,6 +7,27 @@ const indexHtml = readFileSync(new URL('../../index.html', import.meta.url), 'ut
 const captcha = readFileSync(new URL('../components/CaptchaField.jsx', import.meta.url), 'utf8');
 const css = readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
 
+function pngSize(buf) {
+  assert.equal(buf.subarray(12, 16).toString('ascii'), 'IHDR');
+  return [buf.readUInt32BE(16), buf.readUInt32BE(20)];
+}
+
+test('document head points at the square site icons', () => {
+  assert.match(indexHtml, /<link rel="icon" href="\/favicon\.ico" sizes="16x16 32x32 48x48" \/>/);
+  assert.match(indexHtml, /<link rel="icon" type="image\/png" sizes="32x32" href="\/favicon\.png" \/>/);
+  assert.match(indexHtml, /<link rel="icon" type="image\/png" sizes="48x48" href="\/favicon-48x48\.png" \/>/);
+  assert.match(indexHtml, /<link rel="apple-touch-icon" sizes="180x180" href="\/apple-touch-icon\.png" \/>/);
+  const publicDir = new URL('../../public/', import.meta.url);
+  assert.deepEqual(pngSize(readFileSync(new URL('favicon.png', publicDir))), [32, 32]);
+  assert.deepEqual(pngSize(readFileSync(new URL('favicon-48x48.png', publicDir))), [48, 48]);
+  assert.deepEqual(pngSize(readFileSync(new URL('apple-touch-icon.png', publicDir))), [180, 180]);
+  const ico = readFileSync(new URL('favicon.ico', publicDir));
+  assert.equal(ico.readUInt16LE(0), 0);
+  assert.equal(ico.readUInt16LE(2), 1);
+  assert.equal(ico.readUInt16LE(4), 3);
+  assert.deepEqual([ico[6], ico[22], ico[38]], [16, 32, 48]);
+});
+
 test('document title and meta describe InvstBot', () => {
   assert.match(indexHtml, /<title>InvstBot · AI 理财机器人<\/title>/);
   assert.match(indexHtml, /name="description" content="InvstBot 是一款 AI 理财助手，用 AI 帮你看懂产品、理清资产、发现机会，帮你盯住投资"/);
