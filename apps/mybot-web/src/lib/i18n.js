@@ -1,6 +1,14 @@
 import { normalizeLanguage, readLanguage } from './preferences.js';
+import { connectorCatalogEn, connectorCatalogZh } from './connectorCatalogMessages.js';
 
 const zh = {
+  ...connectorCatalogZh,
+  'bot.delete': '删除机器人',
+  'bot.deletePrompt': '将清理所有与该机器人有关的数据，是否确认删除？',
+  'bot.confirmDelete': '确认删除',
+  'bot.deleting': '删除中…',
+  'bot.deleteFailed': '删除失败，请稍后重试。',
+  'bot.deleteBusy': '机器人仍有任务正在执行，请稍后再删除。',
   'menu.account': '我的',
   'menu.language': '语言',
   'menu.appearance': '外观',
@@ -395,6 +403,13 @@ const zh = {
 };
 
 const en = {
+  ...connectorCatalogEn,
+  'bot.delete': 'Delete bot',
+  'bot.deletePrompt': 'All data associated with this bot will be deleted. Are you sure you want to delete it?',
+  'bot.confirmDelete': 'Confirm delete',
+  'bot.deleting': 'Deleting…',
+  'bot.deleteFailed': 'Could not delete the bot. Try again later.',
+  'bot.deleteBusy': 'This bot still has work running. Try deleting it after that work finishes.',
   'menu.account': 'Account',
   'menu.language': 'Language',
   'menu.appearance': 'Appearance',

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
-import { mybotsApi, setToken } from '../../api.js';
+import { useParams } from 'react-router-dom';
+import { mybotsApi } from '../../api.js';
 import { formatScheduleLabel } from '../../lib/thread.js';
 import { myfundAutomationsUrl } from '../../lib/myfundAutomations.js';
 import { useTranslation } from '../../components/PreferencesProvider.jsx';
@@ -37,27 +37,12 @@ function channelLabel(code, t) {
 
 export default function ScheduleList() {
   const { t } = useTranslation();
-  const { botId } = useParams();
-  const navigate = useNavigate();
-  const [bots, setBots] = useState([]);
+  const { id: botId } = useParams();
   const [items, setItems] = useState([]);
   const [channels, setChannels] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [pendingId, setPendingId] = useState(null);
-  const [drawerOpen, setDrawerOpen] = useState(false);
-
-  useEffect(() => {
-    let cancelled = false;
-    mybotsApi.list()
-      .then((data) => {
-        if (!cancelled) setBots(data.bots || []);
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, []);
 
   useEffect(() => {
     if (!botId) return undefined;
@@ -80,11 +65,6 @@ export default function ScheduleList() {
       cancelled = true;
     };
   }, [botId, t]);
-
-  function logout() {
-    setToken('');
-    navigate('/login', { replace: true });
-  }
 
   async function toggle(item) {
     if (!item || pendingId != null) return;
@@ -109,14 +89,8 @@ export default function ScheduleList() {
 
   return (
     <ManageScaffold
-      botId={botId}
-      bots={bots}
       title={t('manage.schedules')}
       backTo={`/${botId}/manage`}
-      drawerOpen={drawerOpen}
-      onDrawerOpen={() => setDrawerOpen(true)}
-      onDrawerClose={() => setDrawerOpen(false)}
-      onLogout={logout}
     >
       <div className="schedule-toolbar">
         <a

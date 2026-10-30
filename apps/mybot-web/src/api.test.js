@@ -27,6 +27,20 @@ function withFetch(handler) {
   };
 }
 
+test('bot deletion uses the bot-scoped DELETE route and propagates a busy response', async () => {
+  const mock = withFetch((url) => url.endsWith('/busy')
+    ? jsonResponse({ detail: 'still running' }, 409)
+    : new Response(null, { status: 204 }));
+  try {
+    assert.equal(await mybotsApi.delete('bot/7'), null);
+    assert.equal(mock.calls[0].url, '/api/mybots/bot%2F7');
+    assert.equal(mock.calls[0].options.method, 'DELETE');
+    await assert.rejects(mybotsApi.delete('busy'), (err) => err.status === 409);
+  } finally {
+    mock.restore();
+  }
+});
+
 test('login posts email, password and captcha fields', async () => {
   const mock = withFetch(() => jsonResponse({ token: 'tok' }));
   try {

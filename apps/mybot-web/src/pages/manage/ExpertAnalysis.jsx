@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
-import { mybotsApi, setToken } from '../../api.js';
+import { useOutletContext, useParams } from 'react-router-dom';
+import { mybotsApi } from '../../api.js';
 import PeerThread from '../../components/PeerThread.jsx';
 import { useTranslation } from '../../components/PreferencesProvider.jsx';
 import { Reader } from '../Chat.jsx';
@@ -24,15 +24,13 @@ function StatusIcon({ uiStatus }) {
 
 export default function ExpertAnalysis() {
   const { t } = useTranslation();
-  const { botId } = useParams();
-  const navigate = useNavigate();
-  const [bots, setBots] = useState([]);
+  const { id: botId } = useParams();
+  const { bots } = useOutletContext();
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [selected, setSelected] = useState(null);
   const [readerView, setReaderView] = useState(null);
-  const [drawerOpen, setDrawerOpen] = useState(false);
   const [narrowViewport, setNarrowViewport] = useState(() => (
     typeof window !== 'undefined' ? window.matchMedia('(max-width: 720px)').matches : false
   ));
@@ -61,18 +59,6 @@ export default function ExpertAnalysis() {
   }, [botId, t]);
 
   useEffect(() => {
-    let cancelled = false;
-    mybotsApi.list()
-      .then((data) => {
-        if (!cancelled) setBots(data.bots || []);
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  useEffect(() => {
     loadList();
     const timer = setInterval(() => {
       loadList().catch(() => {});
@@ -80,26 +66,15 @@ export default function ExpertAnalysis() {
     return () => clearInterval(timer);
   }, [loadList]);
 
-  function logout() {
-    setToken('');
-    navigate('/login', { replace: true });
-  }
-
   const showThread = Boolean(selected);
   const mobileThread = showThread && narrowViewport;
 
   return (
     <ManageScaffold
-      botId={botId}
-      bots={bots}
       title={t('manage.expert')}
       backTo={mobileThread ? undefined : `/${botId}/manage`}
       onBack={mobileThread ? () => setSelected(null) : undefined}
       narrow={!showThread || narrowViewport}
-      drawerOpen={drawerOpen}
-      onDrawerOpen={() => setDrawerOpen(true)}
-      onDrawerClose={() => setDrawerOpen(false)}
-      onLogout={logout}
     >
       <div className={`expert-layout${showThread ? ' has-thread' : ''}`}>
         {!(showThread && mobileThread) ? (

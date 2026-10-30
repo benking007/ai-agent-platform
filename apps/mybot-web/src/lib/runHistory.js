@@ -324,3 +324,10 @@ export function clearRunTails() {
   tails.clear();
   tailFetchGen.clear();
 }
+
+export function forgetRunTail(botId) {
+  const key = String(botId);
+  tails.delete(key);
+  // An already pending history request must not repopulate the deleted cache.
+  beginTailFetch(key);
+}

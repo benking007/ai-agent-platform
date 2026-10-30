@@ -139,6 +139,7 @@ export const mybotsApi = {
   list: () => request('/api/mybots'),
   get: (botId) => request(`/api/mybots/${encodeURIComponent(botId)}`),
   create: (body) => request('/api/mybots', { method: 'POST', body }),
+  delete: (botId) => request(`/api/mybots/${encodeURIComponent(botId)}`, { method: 'DELETE' }),
   update: (botId, body) => request(`/api/mybots/${encodeURIComponent(botId)}`, {
     method: 'PATCH',
     body,

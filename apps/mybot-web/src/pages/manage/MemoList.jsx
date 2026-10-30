@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
-import { mybotsApi, setToken } from '../../api.js';
+import { useParams } from 'react-router-dom';
+import { mybotsApi } from '../../api.js';
 import { memoLoadNearlyFull } from '../../lib/memoPreview.js';
 import { useTranslation } from '../../components/PreferencesProvider.jsx';
 import ManageScaffold from './ManageScaffold.jsx';
@@ -27,9 +27,7 @@ function injectionLabel(kind, t) {
 
 export default function MemoList() {
   const { t } = useTranslation();
-  const { botId } = useParams();
-  const navigate = useNavigate();
-  const [bots, setBots] = useState([]);
+  const { id: botId } = useParams();
   const [items, setItems] = useState([]);
   const [preview, setPreview] = useState(null);
   const [includeExpired, setIncludeExpired] = useState(false);
@@ -37,19 +35,6 @@ export default function MemoList() {
   const [error, setError] = useState('');
   const [pendingId, setPendingId] = useState(null);
   const [confirmId, setConfirmId] = useState(null);
-  const [drawerOpen, setDrawerOpen] = useState(false);
-
-  useEffect(() => {
-    let cancelled = false;
-    mybotsApi.list()
-      .then((data) => {
-        if (!cancelled) setBots(data.bots || []);
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, []);
 
   useEffect(() => {
     if (!botId) return undefined;
@@ -73,11 +58,6 @@ export default function MemoList() {
       cancelled = true;
     };
   }, [botId, includeExpired, t]);
-
-  function logout() {
-    setToken('');
-    navigate('/login', { replace: true });
-  }
 
   async function remove(item) {
     if (!item || pendingId != null) return;
@@ -104,14 +84,8 @@ export default function MemoList() {
 
   return (
     <ManageScaffold
-      botId={botId}
-      bots={bots}
       title={t('manage.memos')}
       backTo={`/${botId}/manage`}
-      drawerOpen={drawerOpen}
-      onDrawerOpen={() => setDrawerOpen(true)}
-      onDrawerClose={() => setDrawerOpen(false)}
-      onLogout={logout}
     >
       <div className="memo-toolbar">
         <label className="memo-expired-toggle">

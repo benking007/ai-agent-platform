@@ -217,6 +217,8 @@ def open_primary_session(*, user_id: int, bot_id: int) -> SessionMeta:
     """打开 user×bot 主会话。没有就建一条，再次打开仍是同一条。"""
     ensure_mybot_session_schema()
     with get_conn() as conn:
+        from .mybot_delete import lock_owned_bot
+        lock_owned_bot(conn, int(user_id), int(bot_id))
         row = _select_session(conn, int(user_id), int(bot_id))
         if row is None:
             conn.execute(
@@ -682,6 +684,13 @@ def _append_pair(
 ) -> bool:
     inserted = False
     with get_conn() as conn:
+        session = conn.execute(
+            'SELECT user_id, bot_id FROM mybot_session WHERE id = ?', (int(session_id),),
+        ).fetchone()
+        if session is None:
+            return False
+        from .mybot_delete import lock_owned_bot
+        lock_owned_bot(conn, int(session['user_id']), int(session['bot_id']))
         if user_text and not _has_role(conn, int(run_id), "user"):
             conn.execute(
                 "INSERT INTO mybot_session_entry (session_id, run_id, role, content) "

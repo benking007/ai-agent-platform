@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
-import { mybotsApi, setToken } from '../../api.js';
+import { useParams } from 'react-router-dom';
+import { mybotsApi } from '../../api.js';
 import { groupLibraryByDay, libraryHoverTime } from '../../lib/libraryDays.js';
 import {
   libraryOpenMode,
@@ -27,9 +27,7 @@ function placeHoverCard(target, type) {
 
 export default function LibraryList() {
   const { t } = useTranslation();
-  const { botId } = useParams();
-  const navigate = useNavigate();
-  const [bots, setBots] = useState([]);
+  const { id: botId } = useParams();
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -37,7 +35,6 @@ export default function LibraryList() {
   const [thumbFailed, setThumbFailed] = useState({});
   const [hover, setHover] = useState(null);
   const [viewer, setViewer] = useState(null);
-  const [drawerOpen, setDrawerOpen] = useState(false);
   const [wide, setWide] = useState(() => (
     typeof window !== 'undefined' ? window.matchMedia('(min-width: 880px)').matches : false
   ));
@@ -48,18 +45,6 @@ export default function LibraryList() {
     sync();
     media.addEventListener('change', sync);
     return () => media.removeEventListener('change', sync);
-  }, []);
-
-  useEffect(() => {
-    let cancelled = false;
-    mybotsApi.list()
-      .then((data) => {
-        if (!cancelled) setBots(data.bots || []);
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
   }, []);
 
   useEffect(() => {
@@ -178,11 +163,6 @@ export default function LibraryList() {
     return () => window.removeEventListener('keydown', onKey);
   }, [viewer]);
 
-  function logout() {
-    setToken('');
-    navigate('/login', { replace: true });
-  }
-
   function openItem(item) {
     const type = libraryRowType(item);
     const mode = libraryOpenMode(type);
@@ -204,15 +184,9 @@ export default function LibraryList() {
 
   return (
     <ManageScaffold
-      botId={botId}
-      bots={bots}
       title={t('manage.library')}
       backTo={`/${botId}/manage`}
       narrow
-      drawerOpen={drawerOpen}
-      onDrawerOpen={() => setDrawerOpen(true)}
-      onDrawerClose={() => setDrawerOpen(false)}
-      onLogout={logout}
     >
       <div className="expert-layout library-layout">
         <div className="expert-list-pane">

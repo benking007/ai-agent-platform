@@ -36,14 +36,14 @@ export default function App() {
         <Route path="/new" element={<NewBot />} />
         <Route path="/connectors/oauth/done" element={<ConnectorOAuthDone />} />
         <Route path="/connectors" element={<Connectors />} />
-        <Route path="/:botId/manage/expert" element={<ExpertAnalysis />} />
-        <Route path="/:botId/manage/edit" element={<BotEdit />} />
-        <Route path="/:botId/manage/schedules" element={<ScheduleList />} />
-        <Route path="/:botId/manage/memos" element={<MemoList />} />
-        <Route path="/:botId/manage/library" element={<LibraryList />} />
-        <Route path="/:botId/manage" element={<BotManageHome />} />
-        <Route path="/:id" element={<Chat />} />
-        <Route path="/" element={<Chat />} />
+        <Route path="/:id?" element={<Chat />}>
+          <Route path="manage/expert" element={<ExpertAnalysis />} />
+          <Route path="manage/edit" element={<BotEdit />} />
+          <Route path="manage/schedules" element={<ScheduleList />} />
+          <Route path="manage/memos" element={<MemoList />} />
+          <Route path="manage/library" element={<LibraryList />} />
+          <Route path="manage" element={<BotManageHome />} />
+        </Route>
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>

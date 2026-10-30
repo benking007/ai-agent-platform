@@ -1,7 +1,7 @@
 :root {
   color: #111418;
   background: #f3f4f6;
-  font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  font-family: "Noto Serif SC", "Songti SC", STSong, Georgia, serif;
   font-size: 16px;
   line-height: 1.5;
   --bg: #f3f4f6;
@@ -95,7 +95,7 @@
   --doc-stroke: #d0d5dd;
   --rail-bg: #f5f5f5;
   --rail-hover: #eceef2;
-  --rail-add: #5b6570;
+  --rail-control: #6b6b6b;
   --choice-off: #98a2b3;
   --library-visual: #f6f7f9;
   --topbar: rgba(243, 244, 246, 0.92);
@@ -278,6 +278,31 @@ button {
   z-index: 6;
 }
 
+/* Theme only the conversation and its reader; sidebar/account indicators keep
+   their own meaning instead of changing with the selected bot. */
+.chat-main,
+.chat-shell > .reader-shade {
+  --accent: var(--user);
+  --on-accent: var(--user-ink, #fff);
+  --accent-hover: color-mix(in srgb, var(--user) 88%, #000);
+  --accent-soft: color-mix(in srgb, var(--user) 12%, var(--thread-card));
+  --thread-link: var(--bot-link-light, var(--user));
+}
+
+html[data-theme="dark"] .chat-main,
+html[data-theme="dark"] .chat-shell > .reader-shade {
+  --thread-link: var(--bot-link-dark, var(--user));
+}
+
+/* Keep the conversation mounted with its dimensions and scroll position while
+   a management route occupies the right column. Streaming can continue. */
+.chat-main-inactive {
+  position: absolute;
+  inset: 0 0 0 var(--rail-w);
+  visibility: hidden;
+  pointer-events: none;
+}
+
 .rail-list {
   flex: 1;
   min-height: 0;
@@ -341,8 +366,7 @@ button {
   background-color: var(--rail-plate-bg);
 }
 
-.rail-btn.on,
-.rail-btn.add.on {
+.rail-btn.on {
   background: var(--rail-hover);
 }
 
@@ -403,26 +427,91 @@ button {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 10px;
+  gap: 0;
   padding-top: 8px;
 }
 
-.rail-btn.add {
-  font-size: 22px;
-  line-height: 1;
-  color: var(--rail-add);
-  background: var(--rail-hover);
-  border-radius: 50%;
+.rail-foot .rail-btn {
+  width: 44px;
+  height: 36px;
+  border-radius: 10px;
+  color: var(--rail-control);
+  transition: background-color 160ms ease, color 160ms ease;
 }
 
-.rail-account { position: relative; }
+.rail-foot .rail-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+
+.rail-account { position: relative; margin-top: 8px; }
+
+.rail-foot .rail-btn.profile {
+  height: 44px;
+  border-radius: 50%;
+  background: transparent;
+}
+
+.rail-avatar {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  background: var(--surface);
+  color: var(--rail-control);
+  font-size: 16px;
+  font-weight: 400;
+  line-height: 1;
+  box-shadow: 0 2px 6px rgba(17, 20, 24, 0.025);
+  transition: border-color 160ms ease, box-shadow 160ms ease;
+}
+
+.rail-avatar svg { width: 16px; height: 16px; }
+.rail-btn.profile:hover .rail-avatar { border-color: var(--rail-control); }
+.rail-btn.profile.on .rail-avatar { border-color: var(--accent); }
+
+.rail-account-status {
+  position: absolute;
+  right: 3px;
+  bottom: 3px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 2px var(--rail-bg);
+  pointer-events: none;
+}
+
+.manage-delete-bot {
+  display: block;
+  width: 100%;
+  margin-top: 24px;
+  padding: 14px 16px;
+  border: 1px solid var(--danger-line);
+  border-radius: 14px;
+  background: transparent;
+  color: var(--danger);
+  cursor: pointer;
+}
+
+.manage-delete-bot:hover { background: var(--danger-soft); }
+.manage-delete-bot:disabled { visibility: hidden; }
+.modal-card.delete-bot-dialog { width: min(420px, calc(100vw - 32px)); }
+.delete-bot-name { margin: 16px 0 8px; font-weight: 600; overflow-wrap: anywhere; }
+.delete-bot-dialog .delete-bot-confirm { background: var(--danger); color: var(--surface); }
 
 .rail-menu {
   position: absolute;
-  left: calc(100% + 10px);
-  bottom: 0;
-  width: min(280px, calc(100vw - 108px));
+  left: 0;
+  bottom: calc(100% + 10px);
+  z-index: 1;
+  width: min(280px, calc(100vw - 40px));
+  max-height: calc(100dvh - 84px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
   min-width: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 6px;
   background: var(--raised);
   color: var(--ink);
@@ -1152,7 +1241,7 @@ button {
 }
 .bubble .markdown-body a.md-link-mail,
 .bubble.user a.md-link-mail {
-  color: var(--accent);
+  color: var(--thread-link);
   font-weight: 550;
 }
 .bubble.user a.md-link-mail {
@@ -1163,10 +1252,11 @@ button {
   text-decoration-color: currentColor;
 }
 .bubble a:focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--thread-link);
   outline-offset: 2px;
   border-radius: 4px;
 }
+.bubble.user a:focus-visible { outline-color: currentColor; }
 .bubble.bot .markdown-body :not(pre) > code {
   font-family: inherit;
   font-size: 0.92em;
@@ -1265,6 +1355,10 @@ button {
   color: var(--muted);
   flex: none;
 }
+
+.chat-shell .markdown-body .md-link { color: var(--thread-link); }
+.chat-shell .markdown-body .md-link-icon { color: currentColor; }
+.chat-shell .markdown-body .md-link-text { text-decoration-color: currentColor; }
 
 .markdown-body .md-link-text {
   text-decoration: underline;
@@ -1645,6 +1739,13 @@ button {
   padding: 8px 20px 32px;
 }
 
+.reader-content {
+  width: 100%;
+  max-width: 40rem;
+  min-width: 0;
+  margin: 0 auto;
+}
+
 .reader-status {
   margin: 12px 0 0;
   color: var(--thread-secondary);
@@ -1664,6 +1765,12 @@ button {
 }
 
 .reader-body:has(.reader-skeleton) {
+  display: flex;
+  flex-direction: column;
+}
+
+.reader-body:has(.reader-skeleton) .reader-content {
+  flex: 1;
   display: flex;
   flex-direction: column;
 }
@@ -1723,8 +1830,7 @@ button {
 }
 
 .reader-body .markdown-body {
-  max-width: 40rem;
-  margin: 0 auto;
+  margin: 0;
   min-width: 0;
   font-size: 16px;
   line-height: 1.7;
@@ -2464,8 +2570,8 @@ button {
   height: 40px;
   border: 0;
   border-radius: 50%;
-  background: var(--soft);
-  color: var(--send-idle);
+  background: var(--accent-soft);
+  color: var(--thread-link);
   display: grid;
   place-items: center;
   flex: none;
@@ -2480,12 +2586,17 @@ button {
 .send.on:hover:not(:disabled) { background: var(--accent-hover); }
 
 .send.stop {
-  background: #e11d2e;
-  color: var(--on-fill);
+  background: var(--accent);
+  color: var(--on-accent);
   cursor: pointer;
 }
 
-.send.stop:hover:not(:disabled) { background: #c01424; }
+.send.stop:hover:not(:disabled) { background: var(--accent-hover); }
+
+.send:focus-visible {
+  outline: 2px solid var(--thread-link);
+  outline-offset: 3px;
+}
 
 .shade {
   position: fixed;
@@ -2878,6 +2989,10 @@ input:focus, textarea:focus {
 }
 
 @media (max-width: 720px) {
+  .chat-main-inactive {
+    left: 0;
+  }
+
   .bot-rail {
     position: fixed;
     top: 0;
@@ -2960,6 +3075,10 @@ input:focus, textarea:focus {
     --chat-column-max: 965px;
   }
 
+  .reader-shade {
+    left: calc(var(--rail-w) + env(safe-area-inset-left, 0px));
+  }
+
   /* Same used width as .stream, including while the column is still under the cap. */
   .composer-float {
     width: min(var(--chat-column-max), 100%);
@@ -2986,26 +3105,6 @@ input:focus, textarea:focus {
     border-radius: 22px;
     max-height: 80vh;
     padding: 20px;
-  }
-
-  .reader-shade {
-    align-items: stretch;
-    justify-content: flex-end;
-    padding: 0;
-    background: transparent;
-  }
-
-  .reader-shade::before {
-    background: rgba(17, 20, 24, 0.28);
-  }
-
-  .reader-sheet {
-    width: min(920px, calc(100% - var(--rail-w)));
-    height: 100%;
-    max-height: none;
-    border-radius: 0;
-    box-shadow: -12px 0 40px rgba(17, 20, 24, 0.16);
-    overflow: hidden;
   }
 
   .menu-close { display: none; }
@@ -3150,14 +3249,37 @@ input:focus, textarea:focus {
   padding: 8px 0 20px;
 }
 
-.manage-bot-name {
-  margin: 0;
-  font-size: 22px;
-  font-weight: 600;
+.manage-profile-avatar {
+  display: grid;
+  place-items: center;
+  width: 64px;
+  height: 56px;
+  flex: none;
 }
 
+.manage-bot-name {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  max-width: 100%;
+  height: 33px;
+  font-size: 22px;
+  line-height: 33px;
+  font-weight: 600;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.manage-bot-name-text { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+
 .manage-edit-link {
-  display: inline-block;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  min-height: 35px;
   padding: 6px 18px;
   border-radius: 999px;
   border: 1px solid var(--line);
@@ -3165,6 +3287,17 @@ input:focus, textarea:focus {
   color: var(--ink);
   text-decoration: none;
   font-size: 14px;
+  line-height: 21px;
+}
+
+.manage-skeleton { display: block; background: var(--skeleton); border-radius: 8px; }
+.manage-skeleton-avatar { width: 40px; height: 40px; border-radius: 14px; }
+.manage-skeleton-name { width: 112px; height: 22px; }
+.manage-edit-placeholder {
+  background: var(--skeleton);
+  border-color: transparent;
+  color: transparent;
+  user-select: none;
 }
 
 .manage-menu {
@@ -4045,22 +4178,6 @@ input:focus, textarea:focus {
   }
 }
 
-.rail-connect-count {
-  position: absolute;
-  top: 2px;
-  right: 2px;
-  min-width: 16px;
-  height: 16px;
-  padding: 0 4px;
-  border-radius: 8px;
-  background: var(--accent);
-  color: var(--on-accent);
-  font-size: 10px;
-  font-weight: 700;
-  line-height: 16px;
-  text-align: center;
-}
-
 .connector-portal {
   display: contents;
 }
@@ -4568,7 +4685,7 @@ html[data-theme="dark"] {
   --doc-stroke: #8b909a;
   --rail-bg: #16181c;
   --rail-hover: #2a2e36;
-  --rail-add: #c5ccd6;
+  --rail-control: #a5a9b0;
   --choice-off: #8b909a;
   --library-visual: #14161a;
   --topbar: rgba(16, 17, 20, 0.92);

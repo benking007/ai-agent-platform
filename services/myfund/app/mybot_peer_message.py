@@ -291,6 +291,9 @@ def _insert_run(
     peer_bot_id: int | None = None,
 ) -> int:
     from .mybot_run_lifecycle import queued_lease_until
+    from .mybot_delete import lock_owned_bot
+
+    lock_owned_bot(conn, user_id, bot_id)
 
     cols = table_columns(conn, "mybot_run") or set()
     columns = ["user_id", "bot_id", "status", "user_message"]
@@ -759,6 +762,9 @@ def _insert_peer_run(
 ) -> int:
     from .time_semantics import format_utc_storage
     from .mybot_run_lifecycle import queued_lease_until
+    from .mybot_delete import lock_owned_bot
+
+    lock_owned_bot(conn, user_id, target_bot_id)
 
     cols = table_columns(conn, "mybot_run") or set()
     columns = ["user_id", "bot_id", "status", "user_message"]

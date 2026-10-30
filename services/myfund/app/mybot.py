@@ -603,6 +603,13 @@ def update_bot(bot_id: int, body: BotPatch, user: dict = Depends(get_current_use
     return _bot_dict(row)
 
 
+@router.delete("/{bot_id}", status_code=204)
+def delete_bot(bot_id: int, user: dict = Depends(get_current_user)):
+    from .mybot_delete import delete_owned_bot
+
+    delete_owned_bot(_user_id(user), int(bot_id))
+
+
 def _store_run_proposal_id(run_id: int, proposal_id: int) -> None:
     with get_conn() as conn:
         if "proposal_id" not in table_columns(conn, "mybot_run"):

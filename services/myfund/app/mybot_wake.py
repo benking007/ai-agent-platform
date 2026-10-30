@@ -129,12 +129,9 @@ def _load_task(conn, user_id: int, bot_id: int, task_id: int):
 
 
 def _require_bot(conn, user_id: int, bot_id: int):
-    row = conn.execute(
-        "SELECT * FROM mybot WHERE id = ? AND user_id = ?",
-        (int(bot_id), int(user_id)),
-    ).fetchone()
-    if row is None:
-        raise HTTPException(status_code=404, detail="bot 不存在")
+    from .mybot_delete import lock_owned_bot
+
+    row = lock_owned_bot(conn, user_id, bot_id)
     if not bool(row["enabled"]):
         raise HTTPException(status_code=409, detail="bot 已停用")
     return row

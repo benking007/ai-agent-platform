@@ -158,7 +158,7 @@ test('chat bubbles open the line rhythm and soften markers, chips, and links', (
   );
   assert.match(
     css,
-    /\.bubble \.markdown-body a\.md-link-mail,\s*\.bubble\.user a\.md-link-mail\s*\{[^}]*color:\s*var\(--accent\)/s,
+    /\.bubble \.markdown-body a\.md-link-mail,\s*\.bubble\.user a\.md-link-mail\s*\{[^}]*color:\s*var\(--thread-link\)/s,
   );
   assert.match(css, /\.bubble\.user a\.md-link-mail\s*\{[^}]*color:\s*currentColor/s);
 });

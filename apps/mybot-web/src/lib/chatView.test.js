@@ -46,7 +46,7 @@ test('expert delivery pills open the in-app peer thread', () => {
   assert.equal(css.includes('.peer-sheet'), false);
   assert.match(css, /\.peer-failed/);
   assert.match(css, /\.peer-close/);
-  const mainAt = chat.indexOf('className="chat-main"');
+  const mainAt = chat.indexOf('className={`chat-main');
   const peerAt = chat.indexOf('<PeerThread');
   const streamAt = chat.indexOf('className="stream"');
   const railAt = chat.indexOf('<BotRail');
@@ -498,12 +498,12 @@ test('chat uses an icon rail, floating glass chip/composer and enter-to-send', (
   assert.match(css, /--rail-w:\s*88px/);
   assert.match(css, /\.bot-rail\s*\{[^}]*min-width:\s*var\(--rail-w\)/s);
   assert.match(css, /\.bot-rail\s*\{[^}]*background:\s*var\(--rail-bg\)/s);
-  assert.match(css, /\.rail-btn\.on,\s*\.rail-btn\.add\.on\s*\{[^}]*background:\s*var\(--rail-hover\)/s);
+  assert.match(css, /\.rail-btn\.on\s*\{[^}]*background:\s*var\(--rail-hover\)/s);
   assert.match(css, /\.rail-icon\.on\s*\{[^}]*background-color:\s*var\(--rail-plate-bg\)/s);
   assert.doesNotMatch(css, /\.rail-icon:hover\s*\{[^}]*background/);
   assert.doesNotMatch(
     css,
-    /\.rail-btn\.on,\s*\.rail-btn\.add\.on\s*\{[^}]*box-shadow/s,
+    /\.rail-btn\.on\s*\{[^}]*box-shadow/s,
   );
   assert.doesNotMatch(css, /\.rail-icon\.on \.bot-face\s*\{[^}]*box-shadow/s);
   assert.match(
@@ -688,7 +688,7 @@ test('send has an accessible label and ask stays visible after it is answered', 
   assert.match(chat, /userStopError\(\)/);
   assert.match(chat, /controller\.abort\(reason\)/);
   assert.match(chat, /<IconStop \/>/);
-  assert.match(css, /\.send\.stop\s*\{[^}]*background:\s*#e11d2e/);
+  assert.match(css, /\.send\.stop\s*\{[^}]*background:\s*var\(--accent\)/);
   assert.match(css, /\.send\.on\s*\{[^}]*background:\s*var\(--accent\)/s);
   assert.match(chat, /applyPendingChoice/);
   assert.match(chat, /answered=\{Boolean\(item\.askAnswered\)\}/);

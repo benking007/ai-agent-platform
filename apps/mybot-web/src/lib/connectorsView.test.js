@@ -28,13 +28,13 @@ test('connector market sits between new bot and account', () => {
   assert.equal(rail.includes('to="/connectors"'), false);
   assert.match(rail, /aria-haspopup="dialog"/);
   assert.match(rail, /ConnectorMarket/);
-  assert.match(rail, /rail-connect-count/);
+  assert.match(rail, /aria-label=\{connectedCount > 0 \? t\('rail.connectorsCount'/);
   assert.match(rail, /connectorsApi\.connections/);
 });
 
 test('connector route is registered before the bot id route', () => {
   const marketRoute = app.indexOf('path="/connectors"');
-  const bot = app.indexOf('path="/:id"');
+  const bot = app.indexOf('path="/:id?"');
   assert.ok(marketRoute >= 0 && bot > marketRoute);
   assert.match(app, /Connectors/);
   const done = app.indexOf('path="/connectors/oauth/done"');

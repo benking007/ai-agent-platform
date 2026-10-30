@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { connectorsApi, subscribeConnections } from '../api.js';
+import { connectorsApi, getToken, subscribeConnections } from '../api.js';
 import { isRailBusy } from '../lib/botActivity.js';
 import { notifyControlState, setBrowserNotifyEnabled } from '../lib/browserNotify.js';
 import {
@@ -51,13 +51,35 @@ function ChoiceGroup({ label, value, options, onChange }) {
 
 function GridIcon() {
   return (
-    <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-      <rect x="3" y="3" width="7" height="7" rx="2" />
-      <rect x="14" y="3" width="7" height="7" rx="2" />
-      <rect x="3" y="14" width="7" height="7" rx="2" />
-      <rect x="14" y="14" width="7" height="7" rx="2" />
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="3" y="3" width="7" height="7" rx="1" />
+      <rect x="14" y="3" width="7" height="7" rx="1" />
+      <rect x="3" y="14" width="7" height="7" rx="1" />
+      <path d="M17.5 14v7M14 17.5h7" />
     </svg>
   );
+}
+
+function AddIcon() {
+  return (
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true">
+      <path d="M12 3v18M3 12h18" />
+    </svg>
+  );
+}
+
+function accountInitial() {
+  // Display-only hint from the signed-in session; authorization stays server-side.
+  try {
+    const payload = getToken().split('.')[1];
+    const base64 = payload.replace(/-/g, '+').replace(/_/g, '/');
+    const bytes = Uint8Array.from(atob(base64), (character) => character.charCodeAt(0));
+    const user = JSON.parse(new TextDecoder().decode(bytes));
+    const name = String(user.display_name || user.username || '').trim();
+    return Array.from(name)[0]?.toLocaleUpperCase() || '';
+  } catch {
+    return '';
+  }
 }
 
 function ProfileIcon() {
@@ -92,6 +114,7 @@ export default function BotRail({
   const { t, language, themePreference, setLanguage, setThemePreference } = usePreferences();
   const [introState, setIntroState] = useState({ intro: null, suppressId: null });
   const [accountOpen, setAccountOpen] = useState(false);
+  const [initial] = useState(accountInitial);
   const [connectedCount, setConnectedCount] = useState(0);
   const [marketOpen, setMarketOpen] = useState(Boolean(marketInitial));
   const [notify, setNotify] = useState(() => notifyControlState());
@@ -109,8 +132,11 @@ export default function BotRail({
   });
   const touchLock = useRef(false);
   const touchTimer = useRef(0);
+  const accountRef = useRef(null);
+  const accountButtonRef = useRef(null);
   const intro = introState.intro;
   const introBot = bots.find((item) => String(item.id) === String(intro?.id));
+  const hasUnreadNotifications = bots.some((item) => isUnread(item.id));
 
   useEffect(() => {
     rememberBots(bots);
@@ -146,6 +172,24 @@ export default function BotRail({
   }, [open]);
 
   useEffect(() => () => window.clearTimeout(touchTimer.current), []);
+
+  useEffect(() => {
+    if (!accountOpen) return undefined;
+    function onPointerDown(event) {
+      if (!accountRef.current?.contains(event.target)) setAccountOpen(false);
+    }
+    function onKeyDown(event) {
+      if (event.key !== 'Escape') return;
+      setAccountOpen(false);
+      accountButtonRef.current?.focus();
+    }
+    document.addEventListener('pointerdown', onPointerDown, true);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [accountOpen]);
 
   useEffect(() => {
     if (!accountOpen) return undefined;
@@ -288,13 +332,13 @@ export default function BotRail({
             title={t('rail.newBot')}
             onClick={() => chooseBot(null)}
           >
-            +
+            <AddIcon />
           </Link>
           <button
             type="button"
-            className={`rail-btn${marketOpen || marketActive ? ' on' : ''}`}
+            className={`rail-btn connectors${marketOpen || marketActive ? ' on' : ''}`}
             data-rail="connectors"
-            aria-label={t('rail.connectors')}
+            aria-label={connectedCount > 0 ? t('rail.connectorsCount', { count: connectedCount }) : t('rail.connectors')}
             aria-haspopup="dialog"
             aria-expanded={marketOpen}
             title={connectedCount > 0 ? t('rail.connectorsCount', { count: connectedCount }) : t('rail.connectors')}
@@ -305,9 +349,6 @@ export default function BotRail({
             }}
           >
             <GridIcon />
-            {connectedCount > 0 ? (
-              <span className="rail-connect-count">{connectedCount}</span>
-            ) : null}
           </button>
           <ConnectorMarket
             open={marketOpen}
@@ -316,17 +357,20 @@ export default function BotRail({
               onMarketClose?.();
             }}
           />
-          <div className="rail-account">
+          <div className="rail-account" ref={accountRef}>
             <button
               type="button"
               className={`rail-btn profile${accountOpen ? ' on' : ''}`}
+              ref={accountButtonRef}
               data-rail="account"
-              aria-label={t('menu.account')}
+              aria-label={hasUnreadNotifications ? `${t('menu.account')}，${t('rail.unread')}` : t('menu.account')}
+              aria-haspopup="menu"
               aria-expanded={accountOpen}
               title={t('menu.account')}
               onClick={toggleAccount}
             >
-              <ProfileIcon />
+              <span className="rail-avatar" aria-hidden="true">{initial || <ProfileIcon />}</span>
+              {hasUnreadNotifications ? <span className="rail-account-status" aria-hidden="true" /> : null}
             </button>
             {accountOpen ? (
               <div className="rail-menu" role="menu">

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from '../components/PreferencesProvider.jsx';
+import { connectorErrorCopy } from '../lib/connectorCopy.js';
 
 export default function ConnectorOAuthDone() {
   const { t } = useTranslation();
@@ -29,7 +30,7 @@ export default function ConnectorOAuthDone() {
   return (
     <div className="connector-oauth-done">
       <h1>{ok ? t('connectors.oauthDone') : t('connectors.oauthNotDone')}</h1>
-      <p>{ok ? t('connectors.oauthClose') : (message || t('connectors.oauthRetry'))}</p>
+      <p>{ok ? t('connectors.oauthClose') : (message ? connectorErrorCopy(message) : t('connectors.oauthRetry'))}</p>
     </div>
   );
 }

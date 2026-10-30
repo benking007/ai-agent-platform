@@ -133,6 +133,27 @@ export function installDemoSession() {
 
   setToken('demo-token');
 
+  // Optional local navigation diagnostics; excluded from production by main.jsx.
+  const checkNavigation = params.has('navigation-check');
+  const markNavigation = (key) => {
+    if (!checkNavigation) return;
+    const data = document.documentElement.dataset;
+    data[key] = String(Number(data[key] || 0) + 1);
+  };
+  if (checkNavigation) {
+    document.documentElement.dataset.demoDocument = String(Date.now());
+    let rail = null;
+    let stream = null;
+    new MutationObserver(() => {
+      const nextRail = document.querySelector('.bot-rail');
+      const nextStream = document.querySelector('.stream');
+      if (nextRail && nextRail !== rail) markNavigation('demoRailMounts');
+      if (nextStream && nextStream !== stream) markNavigation('demoStreamMounts');
+      rail = nextRail;
+      stream = nextStream;
+    }).observe(document.getElementById('root'), { childList: true, subtree: true });
+  }
+
   const bots = [
     {
       id: '1',
@@ -242,6 +263,18 @@ export function installDemoSession() {
   const original = window.fetch.bind(window);
   let demoTask = null;
   const demoConnections = new Map();
+  // Optional conversation fixtures for checking bot colors without real messages.
+  if (params.has('theme-check')) {
+    for (const bot of bots) {
+      runs[bot.id] = [...(runs[bot.id] || []), {
+        id: 10000 + Number(bot.id),
+        status: 'succeeded',
+        created_at: '刚刚',
+        user_message: '请查看文档，并联系 hello@example.com',
+        answer: '可以查看 [示例文档](https://example.com/guide)，或联系 hello@example.com。链接与邮箱跟随当前机器人的主色。',
+      }];
+    }
+  }
   const demoCatalog = [
     {
       slug: 'tushare',
@@ -518,7 +551,14 @@ export function installDemoSession() {
   window.fetch = async (url, options = {}) => {
     const path = String(url);
     const method = String(options.method || 'GET').toUpperCase();
+    if (checkNavigation && path === '/api/mybots' && method === 'GET') {
+      markNavigation('demoBotListRequests');
+    }
     if (path === '/api/mybots' && method === 'GET') {
+      // Cold-load layout check, available only in the local demo session.
+      if (params.has('manage-loading-check')) {
+        await new Promise((resolve) => setTimeout(resolve, 20000));
+      }
       return jsonResponse({ bots });
     }
     if (path === '/api/mybots' && method === 'POST') {
@@ -535,12 +575,43 @@ export function installDemoSession() {
       return jsonResponse(bot);
     }
     const patchMatch = path.match(/^\/api\/mybots\/([^/]+)$/);
+    if (patchMatch && method === 'DELETE') {
+      markNavigation('demoDeleteRequests');
+      const id = decodeURIComponent(patchMatch[1]);
+      const index = bots.findIndex((item) => String(item.id) === id);
+      if (index < 0) return jsonResponse({ detail: 'bot 不存在' }, 404);
+      if ((runs[id] || []).some((run) => run.status === 'running')) {
+        return jsonResponse({ detail: '机器人仍有任务正在执行，请稍后再删除。' }, 409);
+      }
+      bots.splice(index, 1);
+      delete runs[id];
+      return new Response(null, { status: 204 });
+    }
+    if (patchMatch && method === 'GET') {
+      const bot = bots.find((item) => String(item.id) === String(patchMatch[1]));
+      return jsonResponse(bot || { detail: 'bot 不存在' }, bot ? 200 : 404);
+    }
     if (patchMatch && method === 'PATCH') {
       const body = JSON.parse(options.body || '{}');
       const index = bots.findIndex((item) => String(item.id) === String(patchMatch[1]));
       if (index < 0) return jsonResponse({ detail: 'bot 不存在' }, 404);
       bots[index] = { ...bots[index], ...body };
       return jsonResponse(bots[index]);
+    }
+    if (/^\/api\/mybots\/[^/]+\/expert-calls\/stats$/.test(path) && method === 'GET') {
+      return jsonResponse({ in_progress: 0, completed: 1 });
+    }
+    if (/^\/api\/mybots\/[^/]+\/expert-calls(?:\?|$)/.test(path) && method === 'GET') {
+      return jsonResponse({ items: [] });
+    }
+    if (/^\/api\/mybots\/[^/]+\/schedules$/.test(path) && method === 'GET') {
+      return jsonResponse({ items: [], enabled_count: 0, notify_channels: [] });
+    }
+    if (/^\/api\/mybots\/[^/]+\/library$/.test(path) && method === 'GET') {
+      return jsonResponse({ items: [] });
+    }
+    if (/^\/api\/mybots\/[^/]+\/memos(?:\?|$)/.test(path) && method === 'GET') {
+      return jsonResponse({ items: [], preview: null });
     }
     const sessionMatch = path.match(/^\/api\/chat\/sessions\/([^/]+)$/);
     if (sessionMatch && method === 'GET') {

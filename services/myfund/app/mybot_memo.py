@@ -556,6 +556,8 @@ def create_memo(
     source_value = _source(source)
     with get_conn() as conn:
         ensure_mybot_memo_schema(conn)
+        from .mybot_delete import lock_owned_bot
+        lock_owned_bot(conn, int(user_id), int(bot_id))
         cur = conn.execute(
             "INSERT INTO mybot_memo ("
             "user_id, bot_id, what, who, when_at, when_text, how, why, memo, "

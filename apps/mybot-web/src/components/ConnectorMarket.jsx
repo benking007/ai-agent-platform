@@ -7,6 +7,7 @@ import ConnectorIcon from '../lib/connectorIcons.jsx';
 import {
   connectorAction,
   connectorActionLabel,
+  connectorCategoryLabel,
   connectorErrorCopy,
   connectorRecommendRank,
   defaultGoogleSelection,
@@ -14,6 +15,7 @@ import {
   googlePickerRows,
   googleSelectionPlan,
   isGoogleInstallMember,
+  localizeConnector,
   marketEntries,
 } from '../lib/connectorCopy.js';
 
@@ -68,7 +70,7 @@ function MarketDialog({
   onClose,
   onOpen,
 }) {
-  const { t } = useTranslation();
+  const { t, language } = useTranslation();
   const [query, setQuery] = useState('');
   const [chip, setChip] = useState('all');
   const categories = useMemo(() => {
@@ -81,15 +83,16 @@ function MarketDialog({
   const chips = [
     { id: 'all', label: t('connectors.all') },
     { id: 'featured', label: t('connectors.featured') },
-    ...categories.map((name) => ({ id: name, label: name })),
+    ...categories.map((name) => ({ id: name, label: connectorCategoryLabel(name, language) })),
   ];
   const q = query.trim().toLowerCase();
   const visible = items.filter((item) => {
     if (chip === 'featured' && item.availability !== 'available' && !item.connected) return false;
     if (chip !== 'all' && chip !== 'featured' && item.category !== chip) return false;
     if (!q) return true;
+    const copy = localizeConnector(item, language);
     const memberNames = (item.members || []).map((row) => `${row.name} ${row.slug}`).join(' ');
-    return `${item.name} ${item.summary} ${item.category} ${memberNames}`.toLowerCase().includes(q);
+    return `${copy.name} ${copy.summary} ${connectorCategoryLabel(item.category, language)} ${item.name} ${item.summary} ${item.category} ${memberNames}`.toLowerCase().includes(q);
   });
   const ranked = chip === 'featured'
     ? [...visible].sort((a, b) => connectorRecommendRank(a) - connectorRecommendRank(b))
@@ -134,30 +137,31 @@ function MarketDialog({
             </button>
           ))}
         </div>
-        {loadError ? <p className="auth-error">{loadError}</p> : null}
+        {loadError ? <p className="auth-error">{connectorErrorCopy(loadError, language)}</p> : null}
         {ranked.length === 0 ? (
           <p className="connector-empty">{t('connectors.empty')}</p>
         ) : (
           <div className="connector-grid">
             {ranked.map((item) => {
+              const copy = localizeConnector(item, language);
               const label = connectorActionLabel(item);
               return (
                 <article className="connector-card" key={item.slug} data-testid={`connector-card-${item.slug}`}>
                   <header>
                     <div className="connector-card-id">
                       <ConnectorIcon slug={item.slug} />
-                      <h3>{item.name}</h3>
+                      <h3>{copy.name}</h3>
                     </div>
                     <span className={`connector-badge${item.connected ? ' on' : ''}`}>{badge(item)}</span>
                   </header>
-                  <p>{item.summary}</p>
-                  <div className="connector-meta">{item.category}</div>
+                  <p>{copy.summary}</p>
+                  <div className="connector-meta">{connectorCategoryLabel(item.category, language)}</div>
                   <div className="connector-actions">
                     <button
                       type="button"
                       className="btn-primary connector-card-btn"
                       disabled={busySlug === item.slug}
-                      aria-label={`${label} ${item.name}`}
+                      aria-label={`${label} ${copy.name}`}
                       onClick={() => onOpen(item)}
                     >
                       {label}
@@ -174,7 +178,7 @@ function MarketDialog({
 }
 
 function DetailDialog({
-  item,
+  item: sourceItem,
   busy,
   error,
   secret,
@@ -192,7 +196,8 @@ function DetailDialog({
   onAuthorize,
   onEnable,
 }) {
-  const { t } = useTranslation();
+  const { t, language } = useTranslation();
+  const item = localizeConnector(sourceItem, language);
   const action = connectorAction(item);
   const paste = Boolean(item.paste_url);
   const mailbox = item.credential_form === 'email_authcode';
@@ -535,7 +540,7 @@ function GoogleInstallDialog({
 }
 
 export default function ConnectorMarket({ open, onClose }) {
-  const { t } = useTranslation();
+  const { t, language } = useTranslation();
   const [items, setItems] = useState([]);
   const [connectedCount, setConnectedCount] = useState(0);
   const [loadError, setLoadError] = useState('');
@@ -549,7 +554,7 @@ export default function ConnectorMarket({ open, onClose }) {
   const [busySlug, setBusySlug] = useState('');
   const [replacing, setReplacing] = useState(false);
   const pendingOffRef = useRef([]);
-  const entries = useMemo(() => marketEntries(items), [items]);
+  const entries = useMemo(() => marketEntries(items), [items, language]);
 
   async function reload() {
     const [catalog, mine] = await Promise.all([
@@ -567,7 +572,7 @@ export default function ConnectorMarket({ open, onClose }) {
     let cancelled = false;
     setLoadError('');
     reload().catch((err) => {
-      if (!cancelled) setLoadError(connectorErrorCopy(err?.message) || t('connectors.loadFailed'));
+      if (!cancelled) setLoadError(err?.message || t('connectors.loadFailed'));
     });
     return () => {
       cancelled = true;
@@ -614,14 +619,14 @@ export default function ConnectorMarket({ open, onClose }) {
             setPickerError('');
           })
           .catch((err) => {
-            const message = connectorErrorCopy(err?.message);
+            const message = err?.message || t('connectors.authIncomplete');
             if (googleOpen) setPickerError(message);
             else setDetailError(message);
           });
         return;
       }
       pendingOffRef.current = [];
-      const message = connectorErrorCopy(data.message || t('connectors.authIncomplete'));
+      const message = data.message || t('connectors.authIncomplete');
       if (googleOpen) setPickerError(message);
       else setDetailError(message);
       reload().catch(() => {});
@@ -672,7 +677,7 @@ export default function ConnectorMarket({ open, onClose }) {
       setGoogleOpen(false);
     } catch (err) {
       pendingOffRef.current = [];
-      setPickerError(connectorErrorCopy(err?.message || t('connectors.authNotStarted')));
+      setPickerError(err?.message || t('connectors.authNotStarted'));
     } finally {
       setBusySlug('');
     }
@@ -715,7 +720,7 @@ export default function ConnectorMarket({ open, onClose }) {
       notifyConnectionsChanged();
       setDetail(null);
     } catch (err) {
-      setDetailError(connectorErrorCopy(err?.message));
+      setDetailError(err?.message || t('connectors.error.requestFailed'));
     } finally {
       setBusySlug('');
     }
@@ -731,7 +736,7 @@ export default function ConnectorMarket({ open, onClose }) {
       notifyConnectionsChanged();
       setDetail(null);
     } catch (err) {
-      setDetailError(connectorErrorCopy(err?.message || t('connectors.disconnectFailed')));
+      setDetailError(err?.message || t('connectors.disconnectFailed'));
     } finally {
       setBusySlug('');
     }
@@ -747,7 +752,7 @@ export default function ConnectorMarket({ open, onClose }) {
       notifyConnectionsChanged();
       setDetail(null);
     } catch (err) {
-      setDetailError(connectorErrorCopy(err?.message));
+      setDetailError(err?.message || t('connectors.error.requestFailed'));
     } finally {
       setBusySlug('');
     }
@@ -761,7 +766,7 @@ export default function ConnectorMarket({ open, onClose }) {
       const data = await connectorsApi.oauthStart(detail.slug);
       openAuthUrl(data?.auth_url || '');
     } catch (err) {
-      setDetailError(connectorErrorCopy(err?.message || t('connectors.authNotStarted')));
+      setDetailError(err?.message || t('connectors.authNotStarted'));
     } finally {
       setBusySlug('');
     }
@@ -776,7 +781,7 @@ export default function ConnectorMarket({ open, onClose }) {
       if (fresh?.connected) setDetail(null);
       else if (fresh) setDetail(fresh);
     } catch (err) {
-      setDetailError(connectorErrorCopy(err?.message));
+      setDetailError(err?.message || t('connectors.error.requestFailed'));
     }
   }
 
@@ -796,7 +801,7 @@ export default function ConnectorMarket({ open, onClose }) {
         <GoogleInstallDialog
           members={items.filter(isGoogleInstallMember)}
           busy={busySlug === 'google-apps'}
-          error={pickerError}
+          error={pickerError ? connectorErrorCopy(pickerError, language) : ''}
           onClose={() => setGoogleOpen(false)}
           onInstall={(slugs) => { void installGoogle(slugs); }}
         />
@@ -805,7 +810,7 @@ export default function ConnectorMarket({ open, onClose }) {
         <DetailDialog
           item={detail}
           busy={busySlug === detail.slug}
-          error={detailError}
+          error={detailError ? connectorErrorCopy(detailError, language) : ''}
           secret={secret}
           email={email}
           provider={provider}

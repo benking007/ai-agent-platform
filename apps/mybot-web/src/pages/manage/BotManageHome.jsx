@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
-import { mybotsApi, setToken } from '../../api.js';
+import { useEffect, useRef, useState } from 'react';
+import { Link, useNavigate, useOutletContext, useParams } from 'react-router-dom';
+import { mybotsApi } from '../../api.js';
 import BotFace from '../../components/BotFace.jsx';
+import DeleteBotDialog from '../../components/DeleteBotDialog.jsx';
 import { useTranslation } from '../../components/PreferencesProvider.jsx';
 import ManageScaffold from './ManageScaffold.jsx';
 
@@ -57,29 +58,49 @@ function ManageRow({ to, kind, label, badge }) {
 
 export default function BotManageHome() {
   const { t } = useTranslation();
-  const { botId } = useParams();
+  const { id: botId } = useParams();
+  const { bots, removeBot, directoryError } = useOutletContext();
   const navigate = useNavigate();
-  const [bots, setBots] = useState([]);
   const [stats, setStats] = useState({ in_progress: 0, completed: 0 });
   const [scheduleEnabled, setScheduleEnabled] = useState(0);
-  const [drawerOpen, setDrawerOpen] = useState(false);
-  const [error, setError] = useState('');
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState('');
+  const deleteButtonRef = useRef(null);
+  const deleteLockRef = useRef(false);
+  const deleteGenerationRef = useRef(0);
 
   const bot = bots.find((item) => String(item.id) === String(botId));
 
   useEffect(() => {
-    let cancelled = false;
-    mybotsApi.list()
-      .then((data) => {
-        if (!cancelled) setBots(data.bots || []);
-      })
-      .catch((err) => {
-        if (!cancelled) setError(err.message || t('manage.loadFailed'));
-      });
-    return () => {
-      cancelled = true;
-    };
+    deleteGenerationRef.current += 1;
+    setConfirmDelete(false);
+    setDeleting(false);
+    setDeleteError('');
+    return () => { deleteGenerationRef.current += 1; };
   }, [botId]);
+
+  async function deleteBot() {
+    if (!confirmDelete || deleteLockRef.current || !bot) return;
+    deleteLockRef.current = true;
+    setDeleting(true);
+    setDeleteError('');
+    const generation = deleteGenerationRef.current;
+    try {
+      await mybotsApi.delete(botId);
+      removeBot(botId);
+      if (generation !== deleteGenerationRef.current) return;
+      const remaining = bots.filter((item) => String(item.id) !== String(botId));
+      navigate(remaining[0] ? `/${remaining[0].id}` : '/new', { replace: true });
+    } catch (err) {
+      if (generation === deleteGenerationRef.current) {
+        setDeleteError(t(err.status === 409 ? 'bot.deleteBusy' : 'bot.deleteFailed'));
+      }
+    } finally {
+      deleteLockRef.current = false;
+      if (generation === deleteGenerationRef.current) setDeleting(false);
+    }
+  }
 
   useEffect(() => {
     if (!botId) return undefined;
@@ -116,38 +137,34 @@ export default function BotManageHome() {
     };
   }, [botId]);
 
-  function logout() {
-    setToken('');
-    navigate('/login', { replace: true });
-  }
-
   const expertBadge = stats.in_progress > 0
     ? t('manage.inProgress', { count: stats.in_progress })
     : (stats.completed > 0 ? t('manage.completed', { count: stats.completed }) : null);
 
   return (
     <ManageScaffold
-      botId={botId}
-      bots={bots}
       title={t('manage.title')}
       backTo={`/${botId}`}
-      drawerOpen={drawerOpen}
-      onDrawerOpen={() => setDrawerOpen(true)}
-      onDrawerClose={() => setDrawerOpen(false)}
-      onLogout={logout}
     >
-      {error ? <p className="error">{error}</p> : null}
-      {bot ? (
-        <div className="manage-profile">
-          <BotFace bot={bot} size="lg" animated={false} />
-          <h2 className="manage-bot-name">{bot.name}</h2>
+      <div className="manage-profile" aria-busy={!bot && !directoryError}>
+        <div className="manage-profile-avatar">
+          {bot ? <BotFace bot={bot} size="lg" animated={false} /> : (
+            <span className="manage-skeleton manage-skeleton-avatar" aria-hidden="true" />
+          )}
+        </div>
+        <h2 className="manage-bot-name" title={bot?.name} aria-hidden={!bot}>
+          {bot ? <span className="manage-bot-name-text">{bot.name}</span> : <span className="manage-skeleton manage-skeleton-name" />}
+        </h2>
+        {bot ? (
           <Link to={`/${botId}/manage/edit`} className="manage-edit-link">
             {t('bot.edit')}
           </Link>
-        </div>
-      ) : (
-        <p className="manage-muted">{t('manage.loading')}</p>
-      )}
+        ) : (
+          <span className="manage-edit-link manage-edit-placeholder" aria-hidden="true">
+            {t('bot.edit')}
+          </span>
+        )}
+      </div>
       <nav className="manage-menu" aria-label={t('manage.title')}>
         <ManageRow
           to={`/${botId}/manage/expert`}
@@ -172,6 +189,26 @@ export default function BotManageHome() {
           label={t('manage.memos')}
         />
       </nav>
+      <button
+        type="button"
+        className="manage-delete-bot"
+        disabled={!bot}
+        aria-hidden={!bot}
+        ref={deleteButtonRef}
+        onClick={() => { if (bot) { setDeleteError(''); setConfirmDelete(true); } }}
+      >
+        {t('bot.delete')}
+      </button>
+      {bot && confirmDelete ? (
+        <DeleteBotDialog
+          bot={bot}
+          busy={deleting}
+          error={deleteError}
+          triggerRef={deleteButtonRef}
+          onCancel={() => { if (!deleteLockRef.current) setConfirmDelete(false); }}
+          onConfirm={() => { void deleteBot(); }}
+        />
+      ) : null}
     </ManageScaffold>
   );
 }

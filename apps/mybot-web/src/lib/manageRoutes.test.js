@@ -15,9 +15,9 @@ const memos = readFileSync(new URL('../pages/manage/MemoList.jsx', import.meta.u
 const automationsUrl = readFileSync(new URL('./myfundAutomations.js', import.meta.url), 'utf8');
 
 test('manage routes and chat entry point', () => {
-  assert.match(app, /path="\/:botId\/manage"/);
-  assert.match(app, /path="\/:botId\/manage\/edit"/);
-  assert.match(app, /path="\/:botId\/manage\/expert"/);
+  assert.match(app, /path="manage"/);
+  assert.match(app, /path="manage\/edit"/);
+  assert.match(app, /path="manage\/expert"/);
   assert.match(chat, /navigate\(`\/\$\{id\}\/manage`\)/);
   assert.equal(chat.includes('className="manager"'), false);
   assert.equal(chat.includes('className="history"'), false);
@@ -32,7 +32,7 @@ test('manage routes and chat entry point', () => {
   assert.equal(dictionaries.zh['manage.memos'], '记忆');
   assert.match(home, /manage\/memos/);
   assert.match(app, /MemoList/);
-  assert.match(app, /path="\/:botId\/manage\/memos"/);
+  assert.match(app, /path="manage\/memos"/);
   assert.match(memos, /memo\.includeExpired/);
   assert.equal(dictionaries.zh['memo.includeExpired'], '含已过期');
   assert.match(memos, /includeExpired/);

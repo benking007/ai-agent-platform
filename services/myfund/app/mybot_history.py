@@ -511,6 +511,9 @@ def save_session_summary(
                 ensure_history_summary_schema(conn)
             if not table_columns(conn, "mybot_history_summary"):
                 return SessionSummary()
+            from .mybot_delete import lock_owned_bot
+
+            lock_owned_bot(conn, int(user_id), int(bot_id))
             conn.execute(
                 "INSERT INTO mybot_history_summary "
                 "(user_id, bot_id, summary_text, covered_run_id, summary_chars, "
@@ -580,6 +583,8 @@ def save_session_focus(
                 ensure_history_focus_schema(conn)
             if not table_columns(conn, "mybot_history_focus"):
                 return SessionFocus(items=cleaned, last_run_id=watermark)
+            from .mybot_delete import lock_owned_bot
+            lock_owned_bot(conn, int(user_id), int(bot_id))
             conn.execute(
                 "INSERT INTO mybot_history_focus "
                 "(user_id, bot_id, symbols_json, last_run_id, updated_at) "

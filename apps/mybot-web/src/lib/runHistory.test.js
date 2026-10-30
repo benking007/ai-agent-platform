@@ -6,6 +6,7 @@ import {
   beginTailFetch,
   clearRunTails,
   createRunPageCoordinator,
+  forgetRunTail,
   isCurrentTailFetch,
   mergeRunRecord,
   prependOlderPage,
@@ -15,6 +16,18 @@ import {
   shouldRequestOlderPage,
   writeRunTail,
 } from './runHistory.js';
+
+test('deleting a bot forgets its transcript and invalidates pending loads without clearing other bots', () => {
+  clearRunTails();
+  writeRunTail('deleted', { runs: [{ id: 1, answer: 'private' }] });
+  writeRunTail('kept', { runs: [{ id: 2, answer: 'keep' }] });
+  const pending = beginTailFetch('deleted');
+  forgetRunTail('deleted');
+  assert.equal(readRunTail('deleted'), null);
+  assert.equal(isCurrentTailFetch('deleted', pending), false);
+  assert.equal(readRunTail('kept').runs[0].answer, 'keep');
+  clearRunTails();
+});
 
 function deferredPage() {
   let resolve;

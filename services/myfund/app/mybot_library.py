@@ -271,6 +271,7 @@ def _upsert(
     created_at: str,
     prefer_title: bool = False,
 ) -> int:
+    _require_owned_bot(conn, int(user_id), int(bot_id))
     existing = conn.execute(
         "SELECT id FROM library_item "
         "WHERE user_id = ? AND bot_id = ? AND source = ? AND source_ref = ?",
@@ -383,20 +384,21 @@ def _resolve_item_path(row, user_id: int) -> Path | None:
 
 
 def store_upload(user_id: int, bot_id: int, filename: str | None, content_type: str | None, data: bytes) -> dict:
-    saved = save_bytes(data, filename, content_type, int(user_id))
     with get_conn() as conn:
+        _require_owned_bot(conn, int(user_id), int(bot_id))
+        saved = save_bytes(data, filename, content_type, int(user_id))
         item = record_upload(conn, int(user_id), int(bot_id), saved)
     item["file_id"] = str(saved.get("id") or "")
     return item
 
 
 def _require_owned_bot(conn, user_id: int, bot_id: int) -> None:
-    row = conn.execute(
-        "SELECT id FROM mybot WHERE id = ? AND user_id = ?",
-        (int(bot_id), int(user_id)),
-    ).fetchone()
-    if row is None:
-        raise ValueError("bot 不存在")
+    from .mybot_delete import lock_owned_bot
+
+    try:
+        lock_owned_bot(conn, user_id, bot_id)
+    except HTTPException as exc:
+        raise ValueError("bot 不存在") from exc
 
 
 def _title_ext(title: str) -> str:

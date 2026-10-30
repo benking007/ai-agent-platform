@@ -1293,6 +1293,9 @@ def insert_automation(
     resolved_template_id = semantics.get("template_id")
     resolved_plugin = semantics.get("plugin")
     with get_conn() as conn:
+        if bot_id is not None:
+            from .mybot_delete import lock_owned_bot
+            lock_owned_bot(conn, int(user_id), int(bot_id))
         columns = [
             "user_id",
             "name",

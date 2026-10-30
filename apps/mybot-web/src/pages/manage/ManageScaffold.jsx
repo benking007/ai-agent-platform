@@ -1,8 +1,5 @@
-import { useEffect } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { useBotActivity } from '../../components/BotActivityProvider.jsx';
+import { useNavigate, useOutletContext } from 'react-router-dom';
 import { useTranslation } from '../../components/PreferencesProvider.jsx';
-import BotRail from '../../components/BotRail.jsx';
 
 export function ManageHeader({ title, onBack, extra }) {
   const { t } = useTranslation();
@@ -18,24 +15,14 @@ export function ManageHeader({ title, onBack, extra }) {
 }
 
 export default function ManageScaffold({
-  botId,
-  bots,
   title,
   backTo,
   onBack,
   children,
   narrow = true,
-  drawerOpen,
-  onDrawerOpen,
-  onDrawerClose,
-  onLogout,
 }) {
   const navigate = useNavigate();
-  const { t } = useTranslation();
-  const { markFocused } = useBotActivity();
-  useEffect(() => {
-    markFocused(botId || null);
-  }, [botId, markFocused]);
+  const { directoryError } = useOutletContext();
   const handleBack = () => {
     if (typeof onBack === 'function') {
       onBack();
@@ -45,29 +32,11 @@ export default function ManageScaffold({
     else navigate(-1);
   };
   return (
-    <div className="app-shell chat-shell manage-shell">
-      <div className="chat-body">
-        <BotRail
-          bots={bots}
-          activeId={botId}
-          open={drawerOpen}
-          onClose={onDrawerClose}
-          onLogout={onLogout}
-        />
-        <div className="chat-main manage-main">
-          <button
-            type="button"
-            className="rail-toggle"
-            aria-label={t('chat.sessionList')}
-            onClick={onDrawerOpen}
-          >
-            ☰
-          </button>
-          <div className={narrow ? 'manage-card' : 'manage-wide'}>
-            <ManageHeader title={title} onBack={handleBack} />
-            {children}
-          </div>
-        </div>
+    <div className="chat-main manage-main">
+      <div className={narrow ? 'manage-card' : 'manage-wide'}>
+        <ManageHeader title={title} onBack={handleBack} />
+        {directoryError ? <p className="error">{directoryError}</p> : null}
+        {children}
       </div>
     </div>
   );

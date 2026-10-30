@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react';
-import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { useNavigate, useOutlet, useParams, useSearchParams } from 'react-router-dom';
 import { automationsApi, mybotsApi, setToken } from '../api.js';
 import { useBotActivity } from '../components/BotActivityProvider.jsx';
 import { useTranslation } from '../components/PreferencesProvider.jsx';
@@ -56,6 +56,7 @@ import BotRail from '../components/BotRail.jsx';
 import PeerThread from '../components/PeerThread.jsx';
 import ShareDialog from '../components/ShareDialog.jsx';
 import { focusedBotReply, inkOnColor, resolveIcon } from '../lib/botIcon.js';
+import { botLinkColor } from '../lib/botTheme.js';
 import { openBlobPreviewUrl } from '../lib/attachmentPreview.js';
 import {
   applyComposerEnter,
@@ -78,6 +79,7 @@ import {
 import {
   beginTailFetch,
   createRunPageCoordinator,
+  forgetRunTail,
   isCurrentTailFetch,
   readRunTail,
   reduceRunHistory,
@@ -341,35 +343,37 @@ export function Reader({ reader, botId = null, shareSessionId, shareMessages, on
             </button>
           </div>
           <div className="reader-body" ref={readerBodyRef}>
-            <h1 className="reader-doc-title">{title}</h1>
-            {phase === 'loading' ? (
-              <>
-                <p className="reader-sr" role="status">{t('chat.opening')}</p>
-                <ReaderSkeleton title={title} />
-              </>
-            ) : null}
-            {phase !== 'loading' && toc.length ? (
-              <nav className="page-card-toc reader-toc" aria-label={t('chat.toc')}>
-                <p className="page-card-toc-kicker">{t('chat.onThisPage')}</p>
-                <ul>
-                  {toc.map((item) => (
-                    <li key={item}>
-                      <button
-                        type="button"
-                        className="reader-toc-link"
-                        onClick={() => jumpToTocItem(item)}
-                      >
-                        {item}
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              </nav>
-            ) : null}
-            {phase === 'error' ? <p className="reader-status">{t('chat.openFailed')}</p> : null}
-            {phase === 'ready' ? (
-              <BotMarkdown text={readerMarkdown} withHeadingIds bots={bots} onOpenBot={onOpenBot} />
-            ) : null}
+            <div className="reader-content">
+              <h1 className="reader-doc-title">{title}</h1>
+              {phase === 'loading' ? (
+                <>
+                  <p className="reader-sr" role="status">{t('chat.opening')}</p>
+                  <ReaderSkeleton title={title} />
+                </>
+              ) : null}
+              {phase !== 'loading' && toc.length ? (
+                <nav className="page-card-toc reader-toc" aria-label={t('chat.toc')}>
+                  <p className="page-card-toc-kicker">{t('chat.onThisPage')}</p>
+                  <ul>
+                    {toc.map((item) => (
+                      <li key={item}>
+                        <button
+                          type="button"
+                          className="reader-toc-link"
+                          onClick={() => jumpToTocItem(item)}
+                        >
+                          {item}
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </nav>
+              ) : null}
+              {phase === 'error' ? <p className="reader-status">{t('chat.openFailed')}</p> : null}
+              {phase === 'ready' ? (
+                <BotMarkdown text={readerMarkdown} withHeadingIds bots={bots} onOpenBot={onOpenBot} />
+              ) : null}
+            </div>
           </div>
         </div>
       </div>
@@ -709,6 +713,11 @@ export default function Chat() {
   const [showScrollToBottom, setShowScrollToBottom] = useState(false);
   const [historySettled, setHistorySettled] = useState(false);
   const [bots, setBots] = useState([]);
+  const [botsLoaded, setBotsLoaded] = useState(false);
+  const [directoryError, setDirectoryError] = useState('');
+  const deletedBotsRef = useRef(new Set());
+  const botsRequestRef = useRef(null);
+  const botsFetchedAtRef = useRef(0);
   const [history, dispatchHistory] = useReducer(reduceRunHistory, {
     runs: [],
     hasMore: false,
@@ -751,12 +760,34 @@ export default function Chat() {
   liveRef.current = live;
   const { markFocused, subscribe } = useBotActivity();
 
-  const loadBots = useCallback(async () => {
-    const data = await mybotsApi.list();
-    const next = data.bots || [];
-    setBots(next);
-    return next;
+  const loadBots = useCallback(() => {
+    if (!botsRequestRef.current) {
+      botsRequestRef.current = mybotsApi.list().then((data) => {
+        const next = (data.bots || []).filter((item) => !deletedBotsRef.current.has(String(item.id)));
+        setBots(next);
+        setBotsLoaded(true);
+        setDirectoryError('');
+        botsFetchedAtRef.current = Date.now();
+        return next;
+      }).finally(() => {
+        botsRequestRef.current = null;
+      });
+    }
+    return botsRequestRef.current;
   }, []);
+
+  const updateBot = useCallback((saved) => {
+    setBots((current) => current.map((item) => (
+      String(item.id) === String(saved.id) ? { ...item, ...saved } : item
+    )));
+  }, []);
+  const removeBot = useCallback((botId) => {
+    const key = String(botId);
+    deletedBotsRef.current.add(key);
+    setBots((current) => current.filter((item) => String(item.id) !== key));
+    forgetRunTail(key);
+  }, []);
+  const management = useOutlet({ bots, updateBot, removeBot, directoryError });
 
   const loadRuns = useCallback(async (botId, { signal } = {}) => {
     const viewGen = historyGenRef.current;
@@ -791,18 +822,36 @@ export default function Chat() {
   useEffect(() => {
     let cancelled = false;
     loadBots()
-      .then((next) => {
-        if (cancelled) return;
-        if (!id && next[0]) navigate(`/${next[0].id}`, { replace: true });
-        if (!id && !next.length) navigate('/new', { replace: true });
-      })
       .catch((err) => {
-        if (!cancelled) setError(err.message || t('chat.loadFailed'));
+        if (!cancelled) {
+          const message = err.message || t('chat.loadFailed');
+          setError(message);
+          setDirectoryError(message);
+        }
       });
     return () => {
       cancelled = true;
     };
-  }, [id, loadBots, navigate]);
+  }, [loadBots]);
+
+  useEffect(() => {
+    const revalidate = () => {
+      if (document.visibilityState === 'hidden' || Date.now() - botsFetchedAtRef.current < 60000) return;
+      // Revalidate on return without clearing the visible directory.
+      loadBots().catch(() => {});
+    };
+    window.addEventListener('focus', revalidate);
+    document.addEventListener('visibilitychange', revalidate);
+    return () => {
+      window.removeEventListener('focus', revalidate);
+      document.removeEventListener('visibilitychange', revalidate);
+    };
+  }, [loadBots]);
+
+  useEffect(() => {
+    if (id || !botsLoaded) return;
+    navigate(bots[0] ? `/${bots[0].id}` : '/new', { replace: true });
+  }, [id, botsLoaded, bots, navigate]);
 
   useLayoutEffect(() => {
     if (!id) return undefined;
@@ -877,10 +926,15 @@ export default function Chat() {
   }, [id, loadRuns]);
 
   const bot = bots.find((item) => String(item.id) === String(id));
-  // Same hex as BotFace `--face`. inkOnColor keeps the bubble text readable.
+  // One source for bubbles, composer states, and readable link variants.
   const faceColor = bot ? resolveIcon(bot).color : '';
   const shellStyle = faceColor
-    ? { '--user': faceColor, '--user-ink': inkOnColor(faceColor) }
+    ? {
+      '--user': faceColor,
+      '--user-ink': inkOnColor(faceColor),
+      '--bot-link-light': botLinkColor(faceColor),
+      '--bot-link-dark': botLinkColor(faceColor, true),
+    }
     : undefined;
 
   const faultForBot = turnFault && String(turnFault.botId || '') === String(id || '')
@@ -1995,7 +2049,7 @@ export default function Chat() {
   const composerFiles = attachments.filter((item) => !isImageFile(item.file));
 
   return (
-    <div className="app-shell chat-shell" style={shellStyle}>
+    <div className={`app-shell chat-shell${management ? ' manage-shell' : ''}`} style={shellStyle}>
       <div className="chat-body">
         <BotRail
           bots={railBots}
@@ -2005,7 +2059,11 @@ export default function Chat() {
           onClose={() => setDrawerOpen(false)}
           onLogout={logout}
         />
-        <div className="chat-main">
+        <div
+          className={`chat-main${management ? ' chat-main-inactive' : ''}`}
+          aria-hidden={management ? true : undefined}
+          inert={management ? '' : undefined}
+        >
           {peer ? (
             <PeerThread
               botId={id}
@@ -2244,6 +2302,7 @@ export default function Chat() {
           </div>
           )}
         </div>
+        {management}
       </div>
       {readerView ? (
         <Reader

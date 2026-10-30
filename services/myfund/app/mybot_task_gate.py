@@ -361,6 +361,8 @@ def stage_approval(
     linked_run = _linked_run_id(run_id)
     with get_conn() as conn:
         ensure_mybot_task_approval_table(conn)
+        from .mybot_delete import lock_owned_bot
+        lock_owned_bot(conn, int(user_id), int(bot_id))
         existing = conn.execute(
             "SELECT id FROM mybot_task_approval "
             "WHERE user_id = ? AND bot_id = ? AND kind = ? AND fingerprint = ? "

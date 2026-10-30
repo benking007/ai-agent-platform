@@ -23,13 +23,13 @@ function CloseButton({ onClose, label }) {
   );
 }
 
-function Shell({ title, onClose, extra, children, className = '', closeLabel }) {
+function Shell({ title, onClose, extra, children, className = '', closeLabel, document = false }) {
   return (
     <div className={`reader-shade ${className}`.trim()} role="dialog" aria-modal="true" aria-label={title}>
       <div className="reader-sheet">
         <div className="reader-toolbar">
           <CloseButton onClose={onClose} label={closeLabel} />
-          <strong className="library-viewer-title">{title}</strong>
+          {!document ? <strong className="library-viewer-title">{title}</strong> : null}
           <div className="library-viewer-actions">{extra}</div>
         </div>
         {children}
@@ -140,17 +140,20 @@ export default function LibraryViewer({ viewer, onClose }) {
   }
 
   return (
-    <Shell title={title} onClose={onClose} closeLabel={t('common.close')}>
+    <Shell title={title} onClose={onClose} closeLabel={t('common.close')} document>
       <div className="reader-body library-preview">
-        {loading ? <p className="manage-muted">{t('library.previewLoading')}</p> : null}
-        {error ? <p className="error">{error}</p> : null}
-        {!loading && !error && mode === 'markdown' ? <BotMarkdown text={text || ''} /> : null}
-        {!loading && !error && mode !== 'markdown' ? (
-          <pre className="library-plain">{text || t('library.previewFailed')}</pre>
-        ) : null}
-        {!loading && !error && mode === 'markdown' && !text ? (
-          <p className="manage-muted">{t('library.previewFailed')}</p>
-        ) : null}
+        <div className="reader-content">
+          <h1 className="reader-doc-title">{title}</h1>
+          {loading ? <p className="manage-muted">{t('library.previewLoading')}</p> : null}
+          {error ? <p className="error">{error}</p> : null}
+          {!loading && !error && mode === 'markdown' ? <BotMarkdown text={text || ''} /> : null}
+          {!loading && !error && mode !== 'markdown' ? (
+            <pre className="library-plain">{text || t('library.previewFailed')}</pre>
+          ) : null}
+          {!loading && !error && mode === 'markdown' && !text ? (
+            <p className="manage-muted">{t('library.previewFailed')}</p>
+          ) : null}
+        </div>
       </div>
     </Shell>
   );

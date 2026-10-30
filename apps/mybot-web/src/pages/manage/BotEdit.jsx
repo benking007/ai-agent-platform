@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
-import { mybotsApi, setToken } from '../../api.js';
+import { useEffect, useRef, useState } from 'react';
+import { useNavigate, useOutletContext, useParams } from 'react-router-dom';
+import { mybotsApi } from '../../api.js';
 import IconPicker from '../../components/IconPicker.jsx';
 import { useTranslation } from '../../components/PreferencesProvider.jsx';
 import { compactIcon, resolveIcon } from '../../lib/botIcon.js';
@@ -8,24 +8,25 @@ import ManageScaffold from './ManageScaffold.jsx';
 
 export default function BotEdit() {
   const { t } = useTranslation();
-  const { botId } = useParams();
+  const { id: botId } = useParams();
   const navigate = useNavigate();
-  const [bots, setBots] = useState([]);
-  const [name, setName] = useState('');
-  const [persona, setPersona] = useState('');
-  const [icon, setIcon] = useState(null);
-  const [enabled, setEnabled] = useState(true);
-  const [expertMounted, setExpertMounted] = useState(true);
+  const { bots, updateBot } = useOutletContext();
+  const cachedBot = bots.find((item) => String(item.id) === String(botId));
+  const [name, setName] = useState(cachedBot?.name || '');
+  const [persona, setPersona] = useState(cachedBot?.persona || '');
+  const [icon, setIcon] = useState(() => cachedBot ? resolveIcon(cachedBot) : null);
+  const [enabled, setEnabled] = useState(cachedBot?.enabled !== false);
+  const [expertMounted, setExpertMounted] = useState(cachedBot?.expert_mounted !== false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const [drawerOpen, setDrawerOpen] = useState(false);
+  const dirtyRef = useRef(false);
 
   useEffect(() => {
     let cancelled = false;
-    Promise.all([mybotsApi.list(), mybotsApi.get(botId)])
-      .then(([listData, botData]) => {
-        if (cancelled) return;
-        setBots(listData.bots || []);
+    dirtyRef.current = false;
+    mybotsApi.get(botId)
+      .then((botData) => {
+        if (cancelled || dirtyRef.current) return;
         setName(botData.name || '');
         setPersona(botData.persona || '');
         setIcon(resolveIcon(botData));
@@ -40,11 +41,6 @@ export default function BotEdit() {
     };
   }, [botId]);
 
-  function logout() {
-    setToken('');
-    navigate('/login', { replace: true });
-  }
-
   async function submit(event) {
     event.preventDefault();
     if (!name.trim() || busy) return;
@@ -58,7 +54,8 @@ export default function BotEdit() {
         expert_mounted: expertMounted,
         icon: compactIcon(icon),
       };
-      await mybotsApi.update(botId, body);
+      const saved = await mybotsApi.update(botId, body);
+      updateBot({ ...body, ...saved, id: botId });
       navigate(`/${botId}/manage`, { replace: true });
     } catch (err) {
       setError(err.message || t('bot.saveFailed'));
@@ -68,17 +65,11 @@ export default function BotEdit() {
 
   return (
     <ManageScaffold
-      botId={botId}
-      bots={bots}
       title={t('bot.edit')}
       backTo={`/${botId}/manage`}
-      drawerOpen={drawerOpen}
-      onDrawerOpen={() => setDrawerOpen(true)}
-      onDrawerClose={() => setDrawerOpen(false)}
-      onLogout={logout}
     >
-      <form className="manage-edit-form" onSubmit={submit}>
-        <IconPicker value={icon} name={name} onChange={setIcon} />
+      <form className="manage-edit-form" onSubmit={submit} onChangeCapture={() => { dirtyRef.current = true; }}>
+        <IconPicker value={icon} name={name} onChange={(next) => { dirtyRef.current = true; setIcon(next); }} />
         <input
           value={name}
           onChange={(event) => setName(event.target.value)}

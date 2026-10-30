@@ -1,21 +1,74 @@
-import { translate } from './i18n.js';
+import { currentLanguage, dictionaries, translate } from './i18n.js';
 
-export function connectorErrorCopy(raw) {
+const CATEGORY_KEYS = ['research', 'search', 'office', 'documents', 'files', 'development'];
+
+export function connectorCategoryLabel(category, language = currentLanguage()) {
+  const key = CATEGORY_KEYS.map((name) => `connectors.category.${name}`).find((candidate) => (
+    dictionaries.zh[candidate] === category || dictionaries.en[candidate] === category
+  ));
+  return key ? translate(key, {}, language) : category;
+}
+
+function localizedField(item, field, language) {
+  return dictionaries[language]?.[`connectors.catalog.${item.slug}.${field}`] ?? item[field];
+}
+
+export function localizeConnector(item, language = currentLanguage()) {
+  const labelKeys = ['connectors.help.authCode', 'connectors.help.gmailPassword', 'connectors.provider.auto'];
+  const providerSlugs = { qq: 'qqmail', '163': 'netease', gmail: 'gmailbox', sina: 'sinamail', sohu: 'sohumail' };
+  const localizeLabel = (label) => {
+    const key = labelKeys.find((candidate) => (
+      dictionaries.zh[candidate] === label || dictionaries.en[candidate] === label
+    ));
+    return key ? translate(key, {}, language) : label;
+  };
+  return {
+    ...item,
+    name: localizedField(item, 'name', language),
+    summary: localizedField(item, 'summary', language),
+    credential_hint: localizedField(item, 'credential_hint', language),
+    help_links: (item.help_links || []).map((link) => ({ ...link, label: localizeLabel(link.label) })),
+    providers: (item.providers || []).map((option) => ({
+      ...option,
+      label: option.id === 'auto'
+        ? translate('connectors.provider.auto', {}, language)
+        : (localizedField({ slug: providerSlugs[option.id] || option.id, name: option.label }, 'name', language)),
+    })),
+  };
+}
+
+const ERROR_KEYS = new Map(Object.entries(dictionaries.zh)
+  .filter(([key]) => key.startsWith('connectors.'))
+  .flatMap(([key, value]) => [[value, key], [dictionaries.en[key], key]]));
+
+export function connectorErrorCopy(raw, language = currentLanguage()) {
   const text = String(raw || '').trim();
+  const t = (key) => translate(key, {}, language);
+  const exactKey = ERROR_KEYS.get(text);
+  if (exactKey) return t(exactKey);
   const compact = text.replace(/\s+/g, '').toLowerCase();
-  if (!text || /failed to fetch|networkerror|load failed/i.test(text)) return translate('connectors.unavailable');
-  if (compact.includes('missing_token') || compact.includes('missingtoken')) return translate('connectors.missingToken');
+  if (!text || /failed to fetch|networkerror|load failed/i.test(text)) return t('connectors.unavailable');
+  if (compact.includes('missing_token') || compact.includes('missingtoken')) return t('connectors.missingToken');
   if (
     text.includes('40101')
     || compact.includes('token不对')
     || compact.includes('invalid_token')
     || compact.includes('invalidtoken')
     || text.includes('token 无效')
-  ) return translate('connectors.invalidToken');
+  ) return t('connectors.invalidToken');
   if (compact.includes('access_denied') || text.includes('已拒绝授权')) {
-    return translate('connectors.accessDenied');
+    return t('connectors.accessDenied');
   }
-  if (text.startsWith('{') || text.startsWith('[')) return translate('connectors.unavailable');
+  if (text.includes('授权已过期')) return t('connectors.error.expired');
+  if (text.includes('授权校验失败')) return t('connectors.error.verification');
+  if (/个人 MCP 地址|mcp-gw\.dingtalk\.com|mcp\.dingtalk\.com/.test(text)) return t('connectors.error.dingUrl');
+  if (/没有可用的只读工具|没有可用工具|没有发现可用工具/.test(text)) return t('connectors.error.noTools');
+  if (/授权没有完成/.test(text)) return t('connectors.authIncomplete');
+  if (text.startsWith('{') || text.startsWith('[')) return t('connectors.unavailable');
+  const hasChinese = /\p{Script=Han}/u.test(text);
+  if ((language === 'en' && hasChinese) || (language === 'zh' && !hasChinese)) {
+    return t('connectors.error.requestFailed');
+  }
   return text;
 }
 
@@ -104,6 +157,7 @@ export function googlePickerRows(members) {
     .filter(isGoogleInstallMember)
     .slice()
     .sort(googleMemberSort)
+    .map((item) => localizeConnector(item))
     .map((item) => ({
       slug: item.slug,
       name: item.name || item.slug,
