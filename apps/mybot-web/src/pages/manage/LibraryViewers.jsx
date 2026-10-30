@@ -1,5 +1,8 @@
 import ErrorNotice from '../../components/ErrorNotice.jsx';
+import { useState } from 'react';
+import BotPageShareDialog from '../../components/BotPageShareDialog.jsx';
 import { useTranslation } from '../../components/PreferencesProvider.jsx';
+import { canShareBotLibraryItem } from '../../lib/botPageShares.js';
 import { BotMarkdown } from '../../lib/markdown.jsx';
 import { safeHttpUrl } from '../../lib/libraryPresentation.js';
 import LibraryGlyph from './LibraryGlyph.jsx';
@@ -39,11 +42,13 @@ function Shell({ title, onClose, extra, children, className = '', closeLabel, do
   );
 }
 
-export default function LibraryViewer({ viewer, onClose, onRetry }) {
+export default function LibraryViewer({ viewer, botId, onClose, onRetry }) {
+  const [shareOpen, setShareOpen] = useState(false);
   const { t } = useTranslation();
   if (!viewer) return null;
   const { mode, item, blobUrl, blob, text, error, loading } = viewer;
   const title = viewer.title || item?.title || t('library.item');
+  const shareable = canShareBotLibraryItem(botId, item);
 
   if (mode === 'image') {
     return (
@@ -141,7 +146,14 @@ export default function LibraryViewer({ viewer, onClose, onRetry }) {
   }
 
   return (
-    <Shell title={title} onClose={onClose} closeLabel={t('common.close')} document>
+    <>
+    <Shell title={title} onClose={onClose} closeLabel={t('common.close')} document extra={shareable ? (
+      <button type="button" className="reader-chip-btn library-page-share-button" aria-label={t('chat.share')} title={t('chat.share')} disabled={loading || Boolean(error)} onClick={() => setShareOpen(true)}>
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+          <path d="M12 16V4m0 0 4 4m-4-4-4 4M6 14v4a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2v-4" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      </button>
+    ) : null}>
       <div className="reader-body library-preview">
         <div className="reader-content">
           <h1 className="reader-doc-title">{title}</h1>
@@ -157,5 +169,7 @@ export default function LibraryViewer({ viewer, onClose, onRetry }) {
         </div>
       </div>
     </Shell>
+    {shareable ? <BotPageShareDialog open={shareOpen} botId={botId} libraryItemId={item.id} title={title} onClose={() => setShareOpen(false)} /> : null}
+    </>
   );
 }

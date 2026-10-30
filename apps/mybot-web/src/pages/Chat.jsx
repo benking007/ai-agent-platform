@@ -56,6 +56,8 @@ import ImageGallery from '../components/ImageGallery.jsx';
 import BotRail from '../components/BotRail.jsx';
 import PeerThread from '../components/PeerThread.jsx';
 import ShareDialog from '../components/ShareDialog.jsx';
+import BotPageShareDialog from '../components/BotPageShareDialog.jsx';
+import { readerShareKind } from '../lib/botPageShares.js';
 import { focusedBotReply, inkOnColor, resolveIcon } from '../lib/botIcon.js';
 import { botLinkColor } from '../lib/botTheme.js';
 import ErrorNotice from '../components/ErrorNotice.jsx';
@@ -286,14 +288,15 @@ export function Reader({ reader, botId = null, shareSessionId, shareMessages, on
   const embedded = String(reader.markdown || '').trim();
   const libraryItemId = Number(reader.libraryItemId || reader.library_item_id) || 0;
   const [markdown, setMarkdown] = useState(embedded);
-  const [phase, setPhase] = useState(embedded || !libraryItemId ? 'ready' : 'loading');
+  const [phase, setPhase] = useState(libraryItemId ? 'loading' : 'ready');
   const [readerError, setReaderError] = useState(null);
   const [readerAttempt, setReaderAttempt] = useState(0);
   const title = localizeChrome(reader.title, language) || t('chat.page');
   const toc = Array.isArray(reader.toc) ? reader.toc : [];
+  const shareKind = readerShareKind({ botId, libraryItemId, shareSessionId, shareMessages });
 
   useEffect(() => {
-    if (embedded || !libraryItemId) {
+    if (!libraryItemId) {
       setMarkdown(embedded);
       setPhase('ready');
       return undefined;
@@ -338,14 +341,15 @@ export function Reader({ reader, botId = null, shareSessionId, shareMessages, on
             <button type="button" className="reader-chip-btn" aria-label={t('chat.closeReader')} onClick={onClose}>
               ×
             </button>
-            <button
+            {shareKind ? <button
               type="button"
               className="reader-chip-btn"
               aria-label={t('chat.share')}
+              disabled={phase !== 'ready'}
               onClick={() => setShareOpen(true)}
             >
               <IconShareIos />
-            </button>
+            </button> : null}
           </div>
           <div className="reader-body" ref={readerBodyRef}>
             <div className="reader-content">
@@ -382,12 +386,19 @@ export function Reader({ reader, botId = null, shareSessionId, shareMessages, on
           </div>
         </div>
       </div>
-      <ShareDialog
+      {shareKind === 'page' ? <BotPageShareDialog
+        open={shareOpen}
+        botId={botId}
+        libraryItemId={libraryItemId}
+        title={title}
+        onClose={() => setShareOpen(false)}
+      /> : null}
+      {shareKind === 'expert' ? <ShareDialog
         open={shareOpen}
         sessionId={shareSessionId || null}
         messages={shareMessages || []}
         onClose={() => setShareOpen(false)}
-      />
+      /> : null}
     </>
   );
 }

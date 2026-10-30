@@ -1550,6 +1550,9 @@ def ensure_mybot_message_request_schema(conn) -> None:
 
 def ensure_mybot_p2_schema(conn) -> None:
     """资料库表，以及唤醒来源列。旧库 CREATE IF NOT EXISTS / ALTER，幂等。"""
+    from .mybot_page_shares import ensure_mybot_page_share_schema
+
+    ensure_mybot_page_share_schema(conn)
     ensure_mybot_message_request_schema(conn)
     if _is_mysql_conn(conn):
         if not table_columns(conn, "mybot_run"):

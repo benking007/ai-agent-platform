@@ -11,6 +11,8 @@ import ExpertAnalysis from './pages/manage/ExpertAnalysis.jsx';
 import LibraryList from './pages/manage/LibraryList.jsx';
 import MemoList from './pages/manage/MemoList.jsx';
 import ScheduleList from './pages/manage/ScheduleList.jsx';
+import ShareList from './pages/manage/ShareList.jsx';
+import PublicPageShare from './pages/PublicPageShare.jsx';
 
 function Authed() {
   if (!getToken()) return <Navigate to="/login" replace />;
@@ -25,6 +27,7 @@ export default function App() {
   const navigate = useNavigate();
   return (
     <Routes>
+      <Route path="/share/:token" element={<PublicPageShare />} />
       <Route
         path="/login"
         element={getToken() ? <Navigate to="/" replace /> : (
@@ -41,6 +44,7 @@ export default function App() {
           <Route path="manage/schedules" element={<ScheduleList />} />
           <Route path="manage/memos" element={<MemoList />} />
           <Route path="manage/library" element={<LibraryList />} />
+          <Route path="manage/shares" element={<ShareList />} />
           <Route path="manage" element={<BotManageHome />} />
         </Route>
       </Route>

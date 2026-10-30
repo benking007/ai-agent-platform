@@ -8,9 +8,13 @@ import ManageScaffold from './ManageScaffold.jsx';
 import LazyDialog from '../../components/LazyDialog.jsx';
 import { automationTheme } from '../../lib/automationTheme.js';
 import { botSkillsApi } from '../../features/skills/api.js';
+import { botSharePageText } from '../../lib/botSharePageStrings.js';
 const loadSkillsDialog = () => import('../../features/skills/SkillsDialog.jsx');
 
 function RowIcon({ kind }) {
+  if (kind === 'shares') {
+    return <span className="manage-row-icon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"><circle cx="18" cy="5" r="3" /><circle cx="6" cy="12" r="3" /><circle cx="18" cy="19" r="3" /><path d="m8.6 10.5 6.8-4M8.6 13.5l6.8 4" /></svg></span>;
+  }
   if (kind === 'skills') {
     return (
       <span className="manage-row-icon" aria-hidden="true">
@@ -71,7 +75,7 @@ function ManageRow({ to, onClick, kind, label, badge }) {
 }
 
 export default function BotManageHome() {
-  const { t } = useTranslation();
+  const { t, language } = useTranslation();
   const { id: botId } = useParams();
   const { bots, removeBot, directoryError } = useOutletContext();
   const navigate = useNavigate();
@@ -213,6 +217,7 @@ export default function BotManageHome() {
           label={t('skills.title')}
           badge={t('skills.count', { count: skillCount })}
         />
+        <ManageRow to={`/${botId}/manage/shares`} kind="shares" label={botSharePageText(language, 'title')} />
       </nav>
       <button
         type="button"

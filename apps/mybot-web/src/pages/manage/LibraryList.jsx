@@ -2,6 +2,7 @@ import ErrorNotice from '../../components/ErrorNotice.jsx';
 import { useEffect, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { mybotsApi } from '../../api.js';
+import { readBotPageDocument } from '../../lib/botPageShares.js';
 import { groupLibraryByDay, libraryHoverTime } from '../../lib/libraryDays.js';
 import {
   libraryOpenMode,
@@ -127,7 +128,11 @@ export default function LibraryList() {
           : current
       ));
     };
-    if (mode === 'markdown' || mode === 'text') {
+    if (mode === 'markdown' || libraryRowType(item) === 'text') {
+      readBotPageDocument(botId, item.id)
+        .then((text) => apply({ loading: false, text, error: '' }))
+        .catch((err) => apply({ loading: false, error: err, text: '' }));
+    } else if (mode === 'text') {
       mybotsApi.libraryItem(botId, item.id)
         .then((data) => {
           const preview = data?.preview || {};
@@ -159,7 +164,7 @@ export default function LibraryList() {
   useEffect(() => {
     if (!viewer) return undefined;
     const onKey = (event) => {
-      if (event.key === 'Escape') setViewer(null);
+      if (event.key === 'Escape' && !event.defaultPrevented) setViewer(null);
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -260,7 +265,7 @@ export default function LibraryList() {
           left={hover.left}
         />
       ) : null}
-      <LibraryViewer viewer={viewer} onClose={() => setViewer(null)} onRetry={() => setViewer((current) => current ? { ...current, loading: true, attempt: (current.attempt || 0) + 1 } : current)} />
+      <LibraryViewer key={viewer ? `${botId}:${viewer.item.id}` : 'closed'} viewer={viewer} botId={botId} onClose={() => setViewer(null)} onRetry={() => setViewer((current) => current ? { ...current, loading: true, attempt: (current.attempt || 0) + 1 } : current)} />
     </ManageScaffold>
   );
 }

@@ -6,6 +6,16 @@ import { isMailtoHref, markdownLinkLabel, remarkMailtoEmails, splitEmailSegments
 import { headingIdsInOrder } from './markdownHeadings.js';
 import { repairCjkEmphasisFlanking } from './markdownFlanking.js';
 import { botIdFromMentionHref, mentionBots, mentionHref, splitBotMentions } from './mentions.js';
+import { publicShareUrlTransform } from './publicShareSafety.js';
+
+function PublicShareAnchor({ href, children }) {
+  if (!href) return <span>{children}</span>;
+  return <a href={href} target={href.startsWith('#') ? undefined : '_blank'} rel="noopener noreferrer" referrerPolicy="no-referrer">{children}</a>;
+}
+
+function PublicShareImage({ alt }) {
+  return alt ? <span className="public-share-image-note">{alt}</span> : null;
+}
 
 function GlobeIcon() {
   return (
@@ -180,7 +190,7 @@ function buildAnchoredComponents(ids, indexRef) {
   };
 }
 
-export function BotMarkdown({ text, withHeadingIds = false, bots = null, onOpenBot = null }) {
+export function BotMarkdown({ text, withHeadingIds = false, bots = null, onOpenBot = null, publicShare = false }) {
   const source = useMemo(() => repairCjkEmphasisFlanking(text), [text]);
   const ids = useMemo(
     () => (withHeadingIds ? headingIdsInOrder(text) : []),
@@ -193,16 +203,17 @@ export function BotMarkdown({ text, withHeadingIds = false, bots = null, onOpenB
       return <MarkdownAnchor {...props} bots={bots} onOpenBot={onOpenBot} />;
     };
     const base = withHeadingIds ? buildAnchoredComponents(ids, indexRef) : baseMarkdownComponents;
+    if (publicShare) return { ...base, a: PublicShareAnchor, img: PublicShareImage };
     return { ...base, a: anchor };
-  }, [withHeadingIds, ids, bots, onOpenBot]);
+  }, [withHeadingIds, ids, bots, onOpenBot, publicShare]);
   const remarkPlugins = useMemo(
-    () => [remarkGfm, remarkMailtoEmails, remarkBotMentions(bots)],
-    [bots],
+    () => [remarkGfm, remarkMailtoEmails, remarkBotMentions(publicShare ? null : bots)],
+    [bots, publicShare],
   );
   if (!text) return null;
   return (
     <div className="markdown-body">
-      <ReactMarkdown remarkPlugins={remarkPlugins} components={components}>
+      <ReactMarkdown remarkPlugins={remarkPlugins} components={components} skipHtml={publicShare} urlTransform={publicShare ? publicShareUrlTransform : undefined}>
         {source}
       </ReactMarkdown>
     </div>

@@ -321,6 +321,14 @@ def assemble_history_pack(
             before_run_id=before_run_id,
         )
     )
+    # Page evidence is already bounded by its reader. Keep the reference and
+    # useful body inside this rail's budget instead of folding it to a headline.
+    page_budget = max(0, min(2400, int(token_budget)))
+    raw_turns = [
+        {**item, "content": _clip_chars(str(item.get("content") or ""), page_budget)}
+        if item.get("_library_page") else item
+        for item in raw_turns
+    ]
     window = _select_near_window(
         raw_turns, near_window=near_window, token_budget=token_budget
     )
@@ -936,6 +944,11 @@ def _load_succeeded_turns(
         return []
     from .mybot_wake import wake_origin_stays_local
     from .uploads import attachment_marker_block, visible_user_text
+    from .mybot_page_context import hydrate_turn_page_context, page_run_ids
+
+    page_runs = page_run_ids(
+        user_id=user_id, bot_id=bot_id, run_ids=[int(row["id"]) for row in rows],
+    )
 
     turns: list[dict[str, Any]] = []
     for row in reversed(list(rows or ())):
@@ -957,9 +970,20 @@ def _load_succeeded_turns(
             if include_run_id:
                 item["run_id"] = run_id
             turns.append(item)
-        answer = clip_window_text(str(row["answer"] or ""), role="assistant")
+        page_context = None
+        if run_id in page_runs:
+            page_context = hydrate_turn_page_context(
+                user_id=user_id, bot_id=bot_id, run_id=run_id,
+                answer=str(row["answer"] or ""), max_chars=2400,
+            )
+        answer = (
+            sanitize_history_text(page_context) if page_context is not None
+            else clip_window_text(str(row["answer"] or ""), role="assistant")
+        )
         if answer:
             item = {"role": "assistant", "content": answer}
+            if page_context is not None:
+                item["_library_page"] = True
             if include_run_id:
                 item["run_id"] = run_id
             turns.append(item)
@@ -1082,7 +1106,11 @@ def _select_near_window(
     cleaned: list[dict[str, str]] = []
     for item in turns:
         role = str(item.get("role") or "").strip()
-        content = clip_window_text(str(item.get("content") or ""), role=role)
+        content = (
+            sanitize_history_text(str(item.get("content") or ""))
+            if role == "assistant" and item.get("_library_page")
+            else clip_window_text(str(item.get("content") or ""), role=role)
+        )
         if role not in {"user", "assistant"} or not content:
             continue
         cleaned.append({"role": role, "content": content})

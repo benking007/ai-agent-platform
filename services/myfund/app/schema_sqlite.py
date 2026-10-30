@@ -1108,6 +1108,19 @@ CREATE TABLE IF NOT EXISTS library_item (
 );
 CREATE INDEX IF NOT EXISTS idx_library_item_bot ON library_item(user_id, bot_id, id);
 
+CREATE TABLE IF NOT EXISTS mybot_page_share (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    bot_id INTEGER NOT NULL,
+    library_item_id INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    markdown TEXT NOT NULL,
+    token TEXT NOT NULL UNIQUE,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    revoked_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_mybot_page_share_owner ON mybot_page_share(user_id, bot_id, id);
+
 CREATE TABLE IF NOT EXISTS expert_call (
     id               TEXT PRIMARY KEY,
     user_id          INTEGER NOT NULL,

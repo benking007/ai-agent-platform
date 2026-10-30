@@ -209,6 +209,7 @@ def delete_owned_bot(user_id: int, bot_id: int) -> None:
             by_ids('chat_job', 'session_id', session_ids, delete=True, owner=True)
             by_ids('chat_session', 'id', [row['id'] for row in sessions], delete=True, owner=True)
             by_ids('notification_outbox', 'automation_run_id', task_run_ids, delete=True, owner=True)
+            remove('mybot_page_share', 'user_id = ? AND bot_id = ?', (uid, bid))
             remove('notification_outbox', "user_id = ? AND kind IN ('mybot_im_message', 'mybot_email') AND CASE WHEN json_valid(payload) THEN json_extract(payload, '$.bot_id') END = ?", (uid, bid))
             by_ids('artifact_share', 'task_id', task_ids, delete=True, owner=True)
             for table in ('automation_confirm', 'automation_task_feedback', 'automation_task_version', 'screen_badcase'):

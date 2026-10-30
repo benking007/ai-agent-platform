@@ -258,7 +258,9 @@ def record_succeeded_user_turn(
     if not transcript_origin_allowed(origin):
         return False
     user = _clean_user(user_text)
-    assistant = _clean_assistant(answer)
+    assistant = _clean_assistant(_assistant_page_text(
+        user_id=int(user_id), bot_id=int(bot_id), run_id=int(run_id), answer=answer,
+    ))
     if not user and not assistant:
         return False
     try:
@@ -356,6 +358,10 @@ def apply_session_compact(*, user_id: int, bot_id: int) -> bool:
     entries = _load_entries(session.session_id, after_id=session.first_kept_entry_id)
     if history_rail_tokens(session.compact_summary, entries) < SOFT_TRIGGER_TOKENS:
         return False
+    # New transcript entries already count their Page evidence toward the soft
+    # trigger. Hydrate legacy summary-only entries only once we actually fold
+    # them, rather than reading every Page file on each threshold check.
+    entries = _hydrate_session_entries(session, entries)
     planned = plan_compact(session.compact_summary, entries)
     if planned is None:
         return False
@@ -419,15 +425,26 @@ def compose_compact_summary(
     snippets: list[str] = []
     for entry in folded:
         role = "用户" if entry.role == "user" else "助手"
-        snippet = " ".join(str(entry.content or "").split())
-        if len(snippet) > 180:
-            snippet = snippet[:179].rstrip() + "…"
+        snippet = _compact_entry_snippet(entry.content)
         if snippet:
             snippets.append(f"{role}：{snippet}")
     while snippets and estimate_tokens(head + "\n" + "\n".join(snippets)) > cap:
         snippets.pop(0)
     body = "\n".join(part for part in (head, "\n".join(snippets)) if part)
     return clip_to_tokens(body, cap)
+
+
+def _compact_entry_snippet(content: str) -> str:
+    """Keep a Page's durable reference/read command even after its body folds."""
+    lines = [line.strip() for line in str(content or "").splitlines() if line.strip()]
+    reference = ""
+    if lines and lines[0].startswith("【历史资料库 Page id="):
+        reference = " ".join(lines[:3])
+        lines = lines[3:]
+    snippet = " ".join(" ".join(lines).split())
+    if len(snippet) > 180:
+        snippet = snippet[:179].rstrip() + "…"
+    return " ".join(part for part in (reference, snippet) if part)
 
 
 def load_session_inject(
@@ -443,7 +460,9 @@ def load_session_inject(
     session = _load_session(int(user_id), int(bot_id))
     if session is None:
         return None
-    entries = _load_entries(session.session_id, after_id=session.first_kept_entry_id)
+    entries = _hydrate_session_entries(
+        session, _load_entries(session.session_id, after_id=session.first_kept_entry_id),
+    )
     summary = str(session.compact_summary or "").strip()
     if not summary and not entries:
         return None
@@ -596,6 +615,51 @@ def _clean_assistant(raw: str) -> str:
     from .mybot_history import sanitize_history_text
 
     return _clip_store(sanitize_history_text(raw))
+
+
+def _assistant_page_text(*, user_id: int, bot_id: int, run_id: int, answer: str) -> str:
+    """Resolve only official owned run/Page evidence; helper failures keep the lead."""
+    try:
+        from .mybot_page_context import hydrate_turn_page_context
+
+        hydrated = hydrate_turn_page_context(
+            user_id=user_id, bot_id=bot_id, run_id=run_id,
+            answer=str(answer or ""), max_chars=_ENTRY_CHAR_CAP,
+        )
+    except Exception:
+        logger.warning("session Page evidence unavailable bot_id=%s run_id=%s", bot_id, run_id, exc_info=True)
+        hydrated = None
+    return str(answer or "") if hydrated is None else hydrated
+
+
+def _hydrate_session_entries(session: SessionMeta, entries: Sequence[TranscriptEntry]) -> list[TranscriptEntry]:
+    """Repair old summary-only assistant entries in memory before token fitting.
+
+    The owner-scoped batch lookup keeps ordinary long conversations from doing
+    one library/run query per assistant entry. User content is never hydrated,
+    and no existing transcript rows are rewritten by prompt construction.
+    """
+    candidates = [entry.run_id for entry in entries if entry.role == "assistant" and entry.run_id > 0]
+    if not candidates:
+        return list(entries)
+    try:
+        from .mybot_page_context import page_run_ids
+
+        page_runs = page_run_ids(user_id=session.user_id, bot_id=session.bot_id, run_ids=candidates)
+    except Exception:
+        logger.warning("session Page lookup unavailable bot_id=%s", session.bot_id, exc_info=True)
+        return list(entries)
+    hydrated = []
+    for entry in entries:
+        if entry.role != "assistant" or entry.run_id not in page_runs:
+            hydrated.append(entry)
+            continue
+        content = _assistant_page_text(
+            user_id=session.user_id, bot_id=session.bot_id,
+            run_id=entry.run_id, answer=entry.content,
+        )
+        hydrated.append(replace(entry, content=_clean_assistant(content)))
+    return hydrated
 
 
 def _clip_store(text: str) -> str:

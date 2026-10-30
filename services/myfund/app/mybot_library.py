@@ -30,6 +30,8 @@ _MD_LINK_RE = re.compile(r"\[([^\]\n]{1,120})\]\((https?://[^)\s]+)\)")
 _TEXT_UPLOAD_EXTS = frozenset({"txt", "md", "csv", "tsv", "json"})
 _OFFICE_EXTS = frozenset({"doc", "docx", "xls", "xlsx"})
 _PREVIEW_CHARS = 8000
+_PAGE_READ_MAX_BYTES = 2 * 1024 * 1024
+_PAGE_READ_EXTS = frozenset({"md", "markdown", "txt"})
 _LINK_SCAN_LIMIT = 80
 # 对话写入用独立来源，管理页列表只排除 artifact，因此 source=bot 会显示出来。
 SOURCE_BOT = "bot"
@@ -674,7 +676,68 @@ def _public_tool_item(item: dict[str, Any]) -> dict[str, Any]:
         out["url"] = item["url"]
     if item.get("size_bytes"):
         out["size_bytes"] = int(item["size_bytes"])
+    if item.get("bot_id"):
+        out["bot_id"] = int(item["bot_id"])
+    if item.get("source_run_id"):
+        out["source_run_id"] = int(item["source_run_id"])
     return out
+
+
+def _page_preview_bounds(args: dict) -> tuple[int, int]:
+    offset = args.get("offset", 0)
+    limit = args.get("limit", _PREVIEW_CHARS)
+    # bool is an int subclass, but never a meaningful character offset or size.
+    if type(offset) is not int or offset < 0:
+        raise ValueError("offset 必须是大于等于 0 的整数字符位置")
+    if type(limit) is not int or not 1 <= limit <= _PREVIEW_CHARS:
+        raise ValueError(f"limit 必须是 1 到 {_PREVIEW_CHARS} 的整数")
+    return offset, limit
+
+
+def _tool_library_preview(conn, user_id: int, bot_id: int, item_id: int, *, offset: int, limit: int) -> dict[str, Any]:
+    """Read a bounded Page segment without changing the management UI's preview API."""
+    row = _own_item(conn, user_id, bot_id, item_id)
+    path = _resolve_item_path(row, user_id)
+    is_page = (
+        str(row["kind"] or "") == "file"
+        and str(row["source"] or "") in _FILE_SOURCES
+        and (path.suffix.lower().lstrip(".") if path else _ext_of(row)) in _PAGE_READ_EXTS
+    )
+    if not is_page:
+        return library_preview(conn, user_id, bot_id, item_id)
+    if path is None or not path.is_file():
+        raise HTTPException(status_code=404, detail="资料不存在")
+    try:
+        with path.open("rb") as stream:
+            data = stream.read(_PAGE_READ_MAX_BYTES + 1)
+    except OSError as exc:
+        raise HTTPException(status_code=404, detail="资料不存在") from exc
+    if len(data) > _PAGE_READ_MAX_BYTES:
+        raise ValueError("Page 超过 2MiB，不能通过资料库工具读取，请先缩小文档")
+    try:
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise ValueError("Page 不是 UTF-8 文本，无法读取正文") from exc
+    if "\x00" in text:
+        raise ValueError("Page 不是可读取的文本，无法读取正文")
+    start = min(offset, len(text))
+    end = min(start + limit, len(text))
+    has_more = end < len(text)
+    item = _item_dict(row, author=_author_label(conn, user_id))
+    source_run = re.fullmatch(r"turn:([1-9]\d*)", str(row["source_ref"] or ""))
+    if str(row["source"] or "") == SOURCE_BOT and source_run:
+        item["source_run_id"] = int(source_run.group(1))
+    item["preview"] = {
+        "type": "text",
+        "text": text[start:end],
+        "truncated": has_more,
+        "offset": start,
+        "end_offset": end,
+        "total_chars": len(text),
+        "next_offset": end if has_more else None,
+        "has_more": has_more,
+    }
+    return item
 
 
 async def _h_library_list(args: dict) -> str:
@@ -747,9 +810,10 @@ async def _h_library_preview(args: dict) -> str:
     except (TypeError, ValueError):
         return _denied("id 必填")
     try:
+        offset, limit = _page_preview_bounds(args)
         with get_conn() as conn:
             _require_owned_bot(conn, user_id, bot_id)
-            item = library_preview(conn, user_id, bot_id, item_id)
+            item = _tool_library_preview(conn, user_id, bot_id, item_id, offset=offset, limit=limit)
     except HTTPException:
         return _tool_json({"ok": False, "message": "资料不存在"})
     except ValueError as exc:
@@ -757,7 +821,10 @@ async def _h_library_preview(args: dict) -> str:
     preview = item.get("preview") if isinstance(item.get("preview"), dict) else {}
     text = str(preview.get("text") or "")
     body: dict[str, Any] = {"type": str(preview.get("type") or ""), "text": text}
-    if body["type"] == "text" and len(text) >= _PREVIEW_CHARS:
+    if "has_more" in preview:
+        for key in ("truncated", "offset", "end_offset", "total_chars", "next_offset", "has_more"):
+            body[key] = preview[key]
+    elif body["type"] == "text" and len(text) >= _PREVIEW_CHARS:
         body["truncated"] = True
     return _tool_json(
         {
@@ -841,9 +908,16 @@ _reg(
 _reg(
     "library_preview",
     f"预览{_LIBRARY_DESC}里某一条的正文。"
-    "id 来自 library_list 或 library_search。文本只返回开头一段。只读。",
+    "id 来自对话中的 library_page 标记、library_list 或 library_search。"
+    "Markdown/纯文本 Page 支持按字符 offset 分页，每次最多 8000 字；"
+    "has_more 为 true 时继续使用返回的 next_offset，直到读到所需细节。"
+    "只读，不访问任意路径或 URL。",
     _schema(
-        {"id": {"type": "integer", "description": "资料 id"}},
+        {
+            "id": {"type": "integer", "description": "当前 bot 的资料 id"},
+            "offset": {"type": "integer", "minimum": 0, "description": "Unicode 字符位置，默认 0；续页使用 next_offset"},
+            "limit": {"type": "integer", "minimum": 1, "maximum": _PREVIEW_CHARS, "description": "本次读取字符数，默认且最多 8000"},
+        },
         ["id"],
     ),
     _h_library_preview,
