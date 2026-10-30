@@ -81,7 +81,7 @@ export default function InvestmentSidebar({ open, onOpenChange }) {
       <header className="investment-section-heading"><h2>{t('invest.watchlist')} {context ? <span className="investment-count">{context.total}</span> : null}</h2><button className="investment-text-button" type="button" onClick={() => setDialog('watchlist')}>{t('invest.viewAll')} <span aria-hidden="true">↗</span></button></header>
       {error ? <ErrorNotice error={error} onRetry={refresh} pending={loading} /> : null}
       {!context && loading ? <div className="investment-skeleton" role="status" aria-label={t('manage.loading')}>{[1, 2, 3, 4].map((key) => <div key={key}><i /><i /></div>)}</div> : null}
-      {context && !context.total ? <div className="investment-empty"><p>{t('invest.empty')}</p><small>{t('invest.emptyHint')}</small></div> : null}
+      {context && !context.total ? <div className="investment-empty"><p>{t('invest.empty')}</p></div> : null}
       {context?.watchlist?.length ? <ul className="investment-preview-list">{context.watchlist.slice(0, 4).map((item) => <li key={item.id}>
         <div className="investment-instrument"><strong title={item.name || item.symbol}>{item.name || item.symbol}</strong><small>{item.symbol} · {marketLabel(item)}</small></div>
         <div className="investment-preview-quote"><QuoteChange value={quotes[item.id]?.change_pct} /><small>{formatPrice(item, quotes[item.id], language)}</small></div>
@@ -91,11 +91,9 @@ export default function InvestmentSidebar({ open, onOpenChange }) {
     </section>
     <section className="investment-section investment-preference-card">
       <h2><HeartIcon />{t(count ? 'invest.preferences' : 'invest.preferenceLead')}</h2>
-      <p>{count ? t('invest.preferenceCount', { count }) : t('invest.preferenceHint')}</p>
-      {count ? <dl>{['investment_goal', 'risk_preference', 'focus_areas', 'analysis_habits'].filter((key) => context.preferences[key]).map((key) => <div key={key}><dt>{t(`invest.${key}`)}</dt><dd>{context.preferences[key]}</dd></div>)}</dl> : null}
-      <button type="button" className="investment-text-button" onClick={() => setDialog('preferences')}>{t('invest.editPreferences')} <span aria-hidden="true">›</span></button>
+      <p>{t('invest.preferenceHint')}</p>
+      <button type="button" className="investment-text-button" onClick={() => setDialog('preferences')}>{t('invest.editPreferences', { count: context ? count : '—' })} <span aria-hidden="true">›</span></button>
     </section>
-    <footer className="investment-private"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><path d="m12 3 8 4v5c0 5-8 9-8 9s-8-4-8-9V7l8-4Z" /><path d="m8 12 3 3 5-6" /></svg><span>{t('invest.privacy')}<small>{t('invest.contextHint')}</small></span></footer>
   </>;
 
   return <>
