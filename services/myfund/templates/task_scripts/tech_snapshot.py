@@ -7,11 +7,13 @@ See docs/tech-snapshot.md for seeds, warm-up, boundary and volume conventions.
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import math
 import os
 import re
 import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime
 from itertools import pairwise
@@ -80,26 +82,71 @@ def number(value):
         return None
 
 
+_QUOTE_PATHS = ("/api/v1/realtime/quotes", "/api/v1/web/quote")
+_QUOTE_ATTEMPTS = 2
+_QUOTE_BACKOFF_SECONDS = 0.2
+_QUOTE_CACHE = {}
+
+
+def _is_quote_path(path):
+    text = str(path or "")
+    return text in _QUOTE_PATHS or text.endswith("/realtime/quotes") or text.endswith(
+        "/web/quote"
+    )
+
+
+def _quote_cache_key(path, params):
+    items = tuple(
+        sorted((str(key), str(value)) for key, value in dict(params or {}).items())
+    )
+    return (str(path or ""), items)
+
+
 def fetch_json(path, params):
     base = (
         os.environ.get("MYFUND_FIN_DATA_BASE")
         or os.environ.get("FIN_DATA_BASE_URL")
         or "http://127.0.0.1:8000"
     )
-    try:
-        with urlopen(f"{base.rstrip('/')}{path}?{urlencode(params)}", timeout=8) as res:
-            payload = json.load(res)
-        if isinstance(payload, dict) and (
-            payload.get("ok") is False or payload.get("success") is False
-        ):
-            return {}
-        return payload
-    except (OSError, ValueError) as exc:
-        # No URLs, credentials or response bodies on stdout/stderr.
-        print(
-            f"tech_snapshot: {path} unavailable ({type(exc).__name__})", file=sys.stderr
-        )
-        return {}
+    quote = _is_quote_path(path)
+    attempts = _QUOTE_ATTEMPTS if quote else 1
+    url = f"{base.rstrip('/')}{path}?{urlencode(params)}"
+    for attempt in range(1, attempts + 1):
+        try:
+            with urlopen(url, timeout=8) as res:
+                payload = json.load(res)
+            if isinstance(payload, dict) and (
+                payload.get("ok") is False or payload.get("success") is False
+            ):
+                payload = {}
+            if payload:
+                if quote:
+                    _QUOTE_CACHE[_quote_cache_key(path, params)] = copy.deepcopy(payload)
+                return payload
+            break
+        except (OSError, ValueError) as exc:
+            # No URLs, credentials or response bodies on stdout/stderr.
+            print(
+                f"tech_snapshot: {path} unavailable ({type(exc).__name__})",
+                file=sys.stderr,
+            )
+            if attempt < attempts:
+                print(
+                    f"tech_snapshot: {path} retry {attempt}/{attempts - 1}",
+                    file=sys.stderr,
+                )
+                time.sleep(_QUOTE_BACKOFF_SECONDS)
+                continue
+            break
+    if quote:
+        cached = _QUOTE_CACHE.get(_quote_cache_key(path, params))
+        if cached:
+            print(
+                f"tech_snapshot: {path} degraded to last good quote cache",
+                file=sys.stderr,
+            )
+            return copy.deepcopy(cached)
+    return {}
 
 
 def rows(payload):

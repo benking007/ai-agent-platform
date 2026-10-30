@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import logging
 import math
 import time
@@ -23,6 +24,19 @@ _52W_CACHE_MAX = 512
 _52W_CACHE: OrderedDict[str, tuple[float, float | None, float | None]] = OrderedDict()
 _52W_LOCK = asyncio.Lock()
 _REFRESH_RUNNING = False  # 刷新任务去重：3s 轮询下并发 stale 请求不重复堆任务
+_REALTIME_ATTEMPTS = 2
+_REALTIME_RETRY_BACKOFF_SECONDS = 0.2
+_TRANSIENT_QUOTE_CODES = {
+    "upstream_timeout",
+    "upstream_unreachable",
+    "upstream_fault",
+    "upstream_unavailable",
+}
+_LAST_GOOD_QUOTES: dict[str, dict] = {}
+_QUOTE_DEGRADED: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "myfund_quote_fetch_degraded",
+    default=False,
+)
 
 
 def now_iso() -> str:
@@ -160,12 +174,138 @@ def upsert_quote_row(conn, row: dict) -> None:
     )
 
 
+def clear_realtime_quote_memory() -> None:
+    """清空进程内最近一次成功行情，测试隔离用。"""
+    _LAST_GOOD_QUOTES.clear()
+    _QUOTE_DEGRADED.set(False)
+
+
+def quote_fetch_degraded() -> bool:
+    """本次 fetch_realtime_map 是否退回了上次成功缓存。"""
+    return bool(_QUOTE_DEGRADED.get())
+
+
+def _is_transient_quote_error(exc: BaseException) -> bool:
+    if isinstance(exc, (TimeoutError, asyncio.TimeoutError)):
+        return True
+    detail = getattr(exc, "detail", None)
+    if isinstance(detail, dict):
+        if detail.get("retryable") is False:
+            return False
+        code = str(detail.get("error_code") or "")
+        if detail.get("retryable") is True or code in _TRANSIENT_QUOTE_CODES:
+            return True
+    status = getattr(exc, "status_code", None)
+    if status in (502, 503, 504):
+        return True
+    try:
+        import httpx
+    except Exception:  # noqa: BLE001
+        return False
+    if isinstance(exc, httpx.TimeoutException):
+        return True
+    if isinstance(exc, httpx.HTTPStatusError):
+        response = getattr(exc, "response", None)
+        return getattr(response, "status_code", None) in (502, 503, 504)
+    return isinstance(exc, httpx.HTTPError)
+
+
+def _remember_quotes(qmap: dict[str, dict]) -> None:
+    for key, row in qmap.items():
+        if key and isinstance(row, dict):
+            _LAST_GOOD_QUOTES[key] = dict(row)
+
+
+def _cached_quotes(symbols: Iterable[str]) -> dict[str, dict]:
+    out: dict[str, dict] = {}
+    for symbol in symbols:
+        key = str(symbol or "").strip().lower()
+        row = _LAST_GOOD_QUOTES.get(key)
+        if key and isinstance(row, dict):
+            out[key] = dict(row)
+    return out
+
+
+def _cached_quote_symbols(items: list[dict]) -> list[str]:
+    """quote_cache 里仍有价格的自选代码。失败时用来避免整批刷新硬失败。"""
+    symbols: list[str] = []
+    seen: set[str] = set()
+    for item in items:
+        symbol = str(item.get("symbol") or "").strip()
+        if symbol and symbol not in seen:
+            seen.add(symbol)
+            symbols.append(symbol)
+    if not symbols:
+        return []
+    placeholders = ",".join("?" for _ in symbols)
+    try:
+        with get_conn() as conn:
+            rows = conn.execute(
+                f"SELECT symbol FROM quote_cache WHERE symbol IN ({placeholders}) "
+                "AND price IS NOT NULL",
+                tuple(symbols),
+            ).fetchall()
+    except Exception:  # noqa: BLE001
+        logger.warning("quote_cache degrade lookup failed", exc_info=True)
+        return []
+    found: list[str] = []
+    for row in rows:
+        if hasattr(row, "keys"):
+            found.append(str(row["symbol"]))
+        else:
+            found.append(str(row[0]))
+    return found
+
+
 async def fetch_realtime_map(symbols: Iterable[str]) -> dict[str, dict]:
     parts = [s.strip() for s in symbols if s and s.strip()]
     if not parts:
         return {}
-    payload = await _proxy_get("/api/v1/realtime/quotes", {"symbols": ",".join(parts)})
-    return _index_quotes(payload)
+    _QUOTE_DEGRADED.set(False)
+    last_exc: BaseException | None = None
+    for attempt in range(1, _REALTIME_ATTEMPTS + 1):
+        try:
+            payload = await _proxy_get(
+                "/api/v1/realtime/quotes", {"symbols": ",".join(parts)}
+            )
+            qmap = _index_quotes(payload)
+            _remember_quotes(qmap)
+            _QUOTE_DEGRADED.set(False)
+            return qmap
+        except Exception as exc:  # noqa: BLE001
+            last_exc = exc
+            if not _is_transient_quote_error(exc) or attempt >= _REALTIME_ATTEMPTS:
+                break
+            logger.warning(
+                "realtime quotes attempt %s/%s failed: %s",
+                attempt,
+                _REALTIME_ATTEMPTS,
+                exc,
+            )
+            await asyncio.sleep(_REALTIME_RETRY_BACKOFF_SECONDS)
+    cached = (
+        _cached_quotes(parts)
+        if last_exc is not None and _is_transient_quote_error(last_exc)
+        else {}
+    )
+    if cached:
+        _QUOTE_DEGRADED.set(True)
+        logger.warning(
+            "realtime quotes degraded to last good cache symbols=%s err=%s",
+            ",".join(sorted(cached)),
+            last_exc,
+        )
+        return cached
+    _QUOTE_DEGRADED.set(False)
+    logger.warning(
+        "realtime quotes hard-fail on attempt %s/%s: %s",
+        attempt,
+        _REALTIME_ATTEMPTS,
+        last_exc,
+    )
+    if last_exc is None:
+        return {}
+    raise last_exc
 
 
 def _etf_ts_codes(symbol: str) -> list[str]:
@@ -411,8 +551,27 @@ async def _refresh_quotes_inner(
     try:
         qmap = await fetch_realtime_map(qmap_keys)
     except Exception as exc:  # noqa: BLE001
+        cached_symbols = _cached_quote_symbols(items)
+        if cached_symbols:
+            logger.warning(
+                "realtime quotes refresh degraded to quote_cache count=%s err=%s",
+                len(cached_symbols),
+                exc,
+            )
+            return {
+                "refreshed": 0,
+                "failed": 0,
+                "degraded": len(cached_symbols),
+                "w52": 0,
+            }
         logger.warning("realtime quotes refresh failed: %s", exc)
         return {"refreshed": 0, "failed": len(items), "w52": 0}
+    if quote_fetch_degraded():
+        logger.warning(
+            "realtime quotes refresh degraded; skip quote_cache upsert count=%s",
+            len(qmap),
+        )
+        return {"refreshed": 0, "failed": 0, "degraded": len(qmap), "w52": 0}
 
     # 先完成所有外部 I/O 并把待写数据放进内存。get_conn() 在 MySQL 下使用
     # autocommit=False；任何 await 若位于其上下文内，都会让已取得的行锁跨越

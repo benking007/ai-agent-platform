@@ -517,3 +517,66 @@ class TechSnapshotTests(unittest.TestCase):
                 server.shutdown()
                 thread.join(timeout=5)
         self.assertIn(("/api/v1/realtime/quotes", {"symbols": ["sh600519"]}), calls)
+
+    def test_quote_fetch_retries_timeout_and_degrades_to_cache(self):
+        import io
+
+        class _Body:
+            def __init__(self, payload):
+                self._raw = json.dumps(payload).encode()
+
+            def read(self, *_args):
+                return self._raw
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+        payload = {"items": [{"symbol": "sh600519", "last": 3}]}
+        tech._QUOTE_CACHE.clear()
+        stderr = io.StringIO()
+        with (
+            patch.object(tech, "urlopen", side_effect=[TimeoutError, _Body(payload)]) as mocked,
+            patch.object(tech.time, "sleep") as sleeper,
+            patch.object(tech.sys, "stderr", stderr),
+        ):
+            got = tech.fetch_json("/api/v1/realtime/quotes", {"symbols": "sh600519"})
+        self.assertEqual(got["items"][0]["last"], 3)
+        self.assertEqual(mocked.call_count, 2)
+        sleeper.assert_called_once()
+        self.assertIn("retry", stderr.getvalue())
+
+        stderr = io.StringIO()
+        with (
+            patch.object(tech, "urlopen", side_effect=TimeoutError) as mocked,
+            patch.object(tech.time, "sleep") as sleeper,
+            patch.object(tech.sys, "stderr", stderr),
+        ):
+            degraded = tech.fetch_json(
+                "/api/v1/realtime/quotes", {"symbols": "sh600519"}
+            )
+        self.assertEqual(degraded["items"][0]["last"], 3)
+        self.assertEqual(mocked.call_count, tech._QUOTE_ATTEMPTS)
+        self.assertEqual(sleeper.call_count, tech._QUOTE_ATTEMPTS - 1)
+        self.assertIn("degraded to last good quote cache", stderr.getvalue())
+        degraded["items"][0]["last"] = 99
+        with (
+            patch.object(tech, "urlopen", side_effect=TimeoutError),
+            patch.object(tech.time, "sleep"),
+        ):
+            again = tech.fetch_json(
+                "/api/v1/realtime/quotes", {"symbols": "sh600519"}
+            )
+            other = tech.fetch_json("/api/v1/realtime/quotes", {"symbols": "other"})
+        self.assertEqual(again["items"][0]["last"], 3)
+        self.assertEqual(other, {})
+
+        with (
+            patch.object(tech, "urlopen", side_effect=TimeoutError) as mocked,
+            patch.object(tech.time, "sleep") as sleeper,
+        ):
+            self.assertEqual(tech.fetch_json("/daily", {}), {})
+        self.assertEqual(mocked.call_count, 1)
+        sleeper.assert_not_called()

@@ -2717,6 +2717,24 @@ def _notify_run_result(  # pylint: disable=too-many-arguments,too-many-locals,to
     title = f"【{label}】{task_name}"
     warn = business_text(warning, "部分数据当日未能取得" if warning else "")
     outcome = str(outcome_status or "").strip().lower()
+    warn_raw = str(warning or "").strip()
+    gapish = (
+        status == "partial"
+        or outcome in {"partial", "emergency"}
+        or (status == "success" and bool(warn_raw))
+    )
+    if gapish:
+        from .gap_alert import claim_gap_alert
+
+        fingerprint = warn_raw or f"{status}:{outcome or 'gap'}"
+        scope = f"run:{task.get('user_id')}:{task.get('id')}"
+        if not claim_gap_alert(scope, fingerprint):
+            logger.info(
+                "partial gap alert deduped task_id=%s user_id=%s",
+                task.get("id"),
+                task.get("user_id"),
+            )
+            return
     if status == "failed":
         from .automation_policy import format_failed_notify
 
