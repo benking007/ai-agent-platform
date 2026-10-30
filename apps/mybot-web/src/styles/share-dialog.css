@@ -91,7 +91,7 @@
 
 .btn-primary {
   background: var(--thread-ink);
-  color: #fff;
+  color: var(--on-ink);
   border: none;
   border-radius: 999px;
   padding: 0 22px;
@@ -125,7 +125,7 @@
 }
 
 .auth-error {
-  color: #b23034;
+  color: var(--auth-error);
   font-size: 13px;
   margin: 8px 0;
 }
@@ -166,13 +166,13 @@
   padding: 10px 12px;
   border: 1px solid var(--line);
   border-radius: 12px;
-  background: #fff;
+  background: var(--raised);
   cursor: pointer;
 }
 
 .share-turn.is-on {
-  border-color: #c4b8e8;
-  background: #f6f4fc;
+  border-color: var(--share-on-line);
+  background: var(--share-on);
 }
 
 /* 全局 input{width:100%} 会撑满整行，勾选列需单独收窄 */
@@ -184,13 +184,13 @@
   padding: 0;
   border: 1px solid var(--line);
   border-radius: 4px;
-  background: #fff;
+  background: var(--raised);
   box-shadow: none;
   accent-color: var(--thread-ink);
 }
 
 .share-turn input[type="checkbox"]:focus {
-  outline: 2px solid rgba(28, 28, 30, 0.2);
+  outline: 2px solid var(--focus-line);
   outline-offset: 1px;
   border-color: var(--line);
   box-shadow: none;

@@ -45,6 +45,61 @@
   --shadow: 0 10px 30px rgba(17, 20, 24, 0.08);
   --glass: rgba(255, 255, 255, 0.72);
   --glass-border: rgba(255, 255, 255, 0.58);
+  /* Raised plates (menus, chips, table ground, share rows). Dark theme
+     redefines the same names so a control never stays paper-white. */
+  --raised: #ffffff;
+  --press: #f3f4f6;
+  --chip: #ffffff;
+  --on-fill: #ffffff;
+  --on-accent: #ffffff;
+  --on-ink: #ffffff;
+  --skeleton: #e6e8ee;
+  --skeleton-line: #eef0f3;
+  --table-bg: #ffffff;
+  --table-head: #f8f9fb;
+  --table-line: #e2e4e6;
+  --hairline: #e0e0e4;
+  --quote: #d4d4d8;
+  --danger-soft: #f6ecec;
+  --danger-line: #e3c4c4;
+  --danger-ink: #7a3f3f;
+  --danger-ink-soft: #8a4a4a;
+  --ok-soft: #e7f6ee;
+  --warn-bg: #fff6d6;
+  --warn-ink: #7a5410;
+  --warn-line: #c48a12;
+  --row-hover: #f4f5f7;
+  --thumb: #eef0f3;
+  --hover-wash: #f3f8fd;
+  --hover-line: #b7d8f6;
+  --placeholder: #98a2b3;
+  --send-idle: #9cb5c5;
+  --focus-gap: #ffffff;
+  --focus-line: #b7d8f6;
+  --menu-solid: rgba(255, 255, 255, 0.96);
+  --mention-bg: rgba(255, 255, 255, 0.88);
+  --mention-edge: rgba(255, 255, 255, 0.5);
+  --option-hover: rgba(17, 20, 24, 0.05);
+  --option-line: rgba(17, 20, 24, 0.06);
+  --share-on: #f6f4fc;
+  --share-on-line: #c4b8e8;
+  --link-soft: #e7f3ff;
+  --auth-error: #b23034;
+  --memo-danger: #9f2d2d;
+  --captcha-ink: #5b6570;
+  --captcha-bg: #f7f8fa;
+  --captcha-stripe: rgba(17, 20, 24, 0.04);
+  --install-mark: #e8eaed;
+  --install-ink: #5f6368;
+  --doc-paper: #ffffff;
+  --doc-stroke: #d0d5dd;
+  --rail-bg: #f5f5f5;
+  --rail-hover: #eceef2;
+  --rail-add: #5b6570;
+  --choice-off: #98a2b3;
+  --library-visual: #f6f7f9;
+  --topbar: rgba(243, 244, 246, 0.92);
+  --login-brand: #e8eef4;
   --top-h: 56px;
   --rail-w: 88px;
   /* Bot avatar plate on the left rail. Only the selected icon fills it. */
@@ -97,7 +152,11 @@ button, input, textarea {
   color: inherit;
 }
 
-button { -webkit-tap-highlight-color: transparent; }
+button {
+  -webkit-tap-highlight-color: transparent;
+  appearance: none;
+  -webkit-appearance: none;
+}
 
 .app-shell {
   min-height: 100svh;
@@ -125,7 +184,7 @@ button { -webkit-tap-highlight-color: transparent; }
   justify-content: space-between;
   gap: 10px;
   padding: 8px 12px;
-  background: rgba(243, 244, 246, 0.92);
+  background: var(--topbar);
   backdrop-filter: blur(16px);
   border-bottom: 1px solid var(--line);
 }
@@ -213,7 +272,7 @@ button { -webkit-tap-highlight-color: transparent; }
   display: flex;
   flex-direction: column;
   align-items: center;
-  background: #f5f5f5;
+  background: var(--rail-bg);
   border-right: 1px solid var(--line);
   padding: 14px 0 12px;
   z-index: 6;
@@ -245,7 +304,7 @@ button { -webkit-tap-highlight-color: transparent; }
   height: 9px;
   border-radius: 50%;
   background: #2f7cf6;
-  box-shadow: 0 0 0 2px #f5f5f5;
+  box-shadow: 0 0 0 2px var(--rail-bg);
   pointer-events: none;
   z-index: 1;
 }
@@ -284,11 +343,11 @@ button { -webkit-tap-highlight-color: transparent; }
 
 .rail-btn.on,
 .rail-btn.add.on {
-  background: #eceef2;
+  background: var(--rail-hover);
 }
 
 .rail-btn:hover {
-  background: #eceef2;
+  background: var(--rail-hover);
 }
 
 /* Static pose when motion is off. Animated faces carry this scale inside their keyframes. */
@@ -306,7 +365,8 @@ button { -webkit-tap-highlight-color: transparent; }
   align-items: stretch;
   gap: 6px;
   padding: 12px 14px;
-  background: #fff;
+  background: var(--raised);
+  color: var(--ink);
   border-radius: 16px;
   box-shadow: 0 12px 36px rgba(17, 20, 24, 0.14);
   pointer-events: none;
@@ -350,8 +410,8 @@ button { -webkit-tap-highlight-color: transparent; }
 .rail-btn.add {
   font-size: 22px;
   line-height: 1;
-  color: #5b6570;
-  background: #eceef2;
+  color: var(--rail-add);
+  background: var(--rail-hover);
   border-radius: 50%;
 }
 
@@ -364,7 +424,7 @@ button { -webkit-tap-highlight-color: transparent; }
   width: min(280px, calc(100vw - 108px));
   min-width: 0;
   padding: 6px;
-  background: #fff;
+  background: var(--raised);
   color: var(--ink);
   border-radius: 12px;
   box-shadow: 0 10px 28px rgba(17, 20, 24, 0.12);
@@ -1155,17 +1215,17 @@ button { -webkit-tap-highlight-color: transparent; }
 .bubble.bot .markdown-body blockquote {
   margin: 4px 0 12px;
   padding: 0 0 0 12px;
-  border-left: 2px solid #d4d4d8;
+  border-left: 2px solid var(--quote);
   color: var(--thread-ink);
 }
 .bubble.bot .markdown-body hr {
   height: 0;
   margin: 12px 0;
   border: 0;
-  border-top: 1px solid #e0e0e4;
+  border-top: 1px solid var(--hairline);
 }
-/* Tables stay 12px, under the 15px thread body. White ground so the grid
-   does not pick up the assistant bubble's #f1f1f1 tint. */
+/* Tables stay 12px, under the 15px thread body. Own ground so the grid
+   does not pick up the assistant bubble tint. */
 .bubble.bot .markdown-body .md-table-wrap,
 .bubble.bot .markdown-body table,
 .bubble.bot .markdown-body thead,
@@ -1173,13 +1233,13 @@ button { -webkit-tap-highlight-color: transparent; }
 .bubble.bot .markdown-body tr,
 .bubble.bot .markdown-body th,
 .bubble.bot .markdown-body td {
-  background: #fff;
+  background: var(--table-bg);
 }
 .bubble.bot .markdown-body table {
   border-collapse: collapse;
   width: 100%;
   font-size: 12px;
-  background: #fff;
+  background: var(--table-bg);
 }
 .bubble.bot .markdown-body th,
 .bubble.bot .markdown-body td {
@@ -1187,7 +1247,8 @@ button { -webkit-tap-highlight-color: transparent; }
   padding: 4px 6px;
   text-align: left;
   vertical-align: top;
-  background: #fff;
+  background: var(--table-bg);
+  color: var(--thread-ink);
 }
 
 .markdown-body .md-link {
@@ -1201,14 +1262,14 @@ button { -webkit-tap-highlight-color: transparent; }
   display: inline-block;
   vertical-align: -0.15em;
   margin-right: 4px;
-  color: #667085;
+  color: var(--muted);
   flex: none;
 }
 
 .markdown-body .md-link-text {
   text-decoration: underline;
   text-underline-offset: 2px;
-  text-decoration-color: #98a2b3;
+  text-decoration-color: var(--muted);
 }
 
 .bubble .markdown-body .md-link-icon {
@@ -1318,7 +1379,7 @@ button { -webkit-tap-highlight-color: transparent; }
   min-height: 44px;
   border: 1px solid var(--line);
   border-radius: 12px;
-  background: #fff;
+  background: var(--raised);
   padding: 10px 12px;
   text-align: left;
   cursor: pointer;
@@ -1328,8 +1389,8 @@ button { -webkit-tap-highlight-color: transparent; }
 }
 
 .ask-choice:hover:not(:disabled) {
-  border-color: #b7d8f6;
-  background: #f3f8fd;
+  border-color: var(--hover-line);
+  background: var(--hover-wash);
 }
 
 .ask-choice:disabled { cursor: default; }
@@ -1347,7 +1408,7 @@ button { -webkit-tap-highlight-color: transparent; }
   height: 24px;
   border-radius: 8px;
   background: var(--accent);
-  color: #fff;
+  color: var(--on-accent);
   display: grid;
   place-items: center;
   font-size: 12px;
@@ -1356,7 +1417,7 @@ button { -webkit-tap-highlight-color: transparent; }
 }
 
 .ask-block.answered .ask-choice:not(.picked) .ask-letter {
-  background: #98a2b3;
+  background: var(--choice-off);
 }
 
 .ask-hint { margin: 0; color: var(--thread-secondary); font-size: 13px; }
@@ -1376,7 +1437,11 @@ button { -webkit-tap-highlight-color: transparent; }
   color: var(--thread-ink);
 }
 
-.page-card:active { background: #fbfcfd; }
+/* Pressed wash stays a step off the card in both themes. A paper-white
+   press under --thread-ink made the title and excerpt disappear. iOS can
+   leave :active stuck after the reader covers the button, so this color
+   has to stay readable at rest. */
+.page-card:active { background: var(--press); }
 
 .page-card-title {
   margin: 0 0 8px;
@@ -1395,7 +1460,7 @@ button { -webkit-tap-highlight-color: transparent; }
 }
 
 .page-card-toc {
-  background: #fff;
+  background: var(--raised);
   border: 1px solid var(--thread-card-line);
   border-radius: 16px;
   padding: 12px 14px 10px;
@@ -1450,7 +1515,7 @@ button { -webkit-tap-highlight-color: transparent; }
   display: flex;
   align-items: center;
   gap: 10px;
-  background: #fff;
+  background: var(--raised);
   border: 1px solid var(--thread-card-line);
   border-radius: 16px;
   padding: 10px 12px;
@@ -1460,7 +1525,7 @@ button { -webkit-tap-highlight-color: transparent; }
   width: 36px;
   height: 36px;
   border-radius: 10px;
-  background: #fff;
+  background: var(--raised);
   border: 1px solid var(--line);
   color: var(--thread-secondary);
   display: grid;
@@ -1486,7 +1551,7 @@ button { -webkit-tap-highlight-color: transparent; }
 }
 
 .page-card-foot-sub {
-  color: var(--thread-secondary);
+  color: var(--muted);
   font-size: 13px;
 }
 
@@ -1556,7 +1621,7 @@ button { -webkit-tap-highlight-color: transparent; }
   padding: 0;
   border: 0;
   border-radius: 999px;
-  background: #fff;
+  background: var(--chip);
   color: var(--thread-ink);
   box-shadow: 0 1px 4px rgba(17, 20, 24, 0.12);
   display: grid;
@@ -1622,7 +1687,7 @@ button { -webkit-tap-highlight-color: transparent; }
   display: block;
   height: 12px;
   border-radius: 999px;
-  background: #e6e8ee;
+  background: var(--skeleton);
 }
 
 .reader-skeleton-bar.w-long { width: 92%; }
@@ -1636,7 +1701,7 @@ button { -webkit-tap-highlight-color: transparent; }
   margin-left: -20px;
   margin-right: -20px;
   padding: 14px 20px 4px;
-  border-top: 1px solid #eef0f3;
+  border-top: 1px solid var(--skeleton-line);
   display: flex;
   align-items: center;
   gap: 10px;
@@ -1726,14 +1791,15 @@ button { -webkit-tap-highlight-color: transparent; }
 }
 .reader-body .markdown-body th,
 .reader-body .markdown-body td {
-  border: 1px solid #e2e4e6;
+  border: 1px solid var(--table-line);
   padding: 6px 8px;
   text-align: left;
   vertical-align: top;
+  color: var(--thread-ink);
 }
 .reader-body .markdown-body th {
   font-weight: 550;
-  background: #f8f9fb;
+  background: var(--table-head);
 }
 
 .delivery-pill {
@@ -1764,14 +1830,14 @@ button { -webkit-tap-highlight-color: transparent; }
 }
 
 .delivery-pill.failed {
-  background: #f6ecec;
-  border-color: #e3c4c4;
-  color: #7a3f3f;
+  background: var(--danger-soft);
+  border-color: var(--danger-line);
+  color: var(--danger-ink);
 }
 
 .delivery-pill.failed .delivery-verb,
 .delivery-pill.failed .delivery-name {
-  color: #8a4a4a;
+  color: var(--danger-ink-soft);
 }
 
 .delivery-verb {
@@ -1836,8 +1902,8 @@ button { -webkit-tap-highlight-color: transparent; }
   display: grid;
   place-items: center;
   border-radius: 50%;
-  background: #111418;
-  color: #fff;
+  background: var(--thread-ink);
+  color: var(--on-ink);
   font-size: 10px;
   font-weight: 700;
 }
@@ -1948,8 +2014,8 @@ button { -webkit-tap-highlight-color: transparent; }
   padding: 0;
   border: 0;
   border-radius: 50%;
-  background: #fff;
-  color: #111418;
+  background: var(--raised);
+  color: var(--ink);
   box-shadow: 0 1px 2px rgba(17, 20, 24, 0.06), 0 6px 16px rgba(17, 20, 24, 0.12);
   display: grid;
   place-items: center;
@@ -1994,10 +2060,10 @@ button { -webkit-tap-highlight-color: transparent; }
   max-height: min(52vh, 420px);
   overflow: auto;
   padding: 6px;
-  background: rgba(255, 255, 255, 0.88);
+  background: var(--mention-bg);
   backdrop-filter: blur(22px) saturate(1.35);
   -webkit-backdrop-filter: blur(22px) saturate(1.35);
-  border: 1px solid rgba(255, 255, 255, 0.5);
+  border: 1px solid var(--mention-edge);
   border-radius: 18px;
   box-shadow: 0 10px 28px rgba(17, 20, 24, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.7);
 }
@@ -2018,12 +2084,12 @@ button { -webkit-tap-highlight-color: transparent; }
 }
 
 .mention-option + .mention-option {
-  box-shadow: inset 0 1px 0 rgba(17, 20, 24, 0.06);
+  box-shadow: inset 0 1px 0 var(--option-line);
 }
 
 .mention-option.on,
 .mention-option:hover {
-  background: rgba(17, 20, 24, 0.05);
+  background: var(--option-hover);
   box-shadow: none;
 }
 
@@ -2385,7 +2451,7 @@ button { -webkit-tap-highlight-color: transparent; }
 }
 
 .composer textarea::placeholder {
-  color: #98a2b3;
+  color: var(--placeholder);
   opacity: 1;
 }
 
@@ -2399,7 +2465,7 @@ button { -webkit-tap-highlight-color: transparent; }
   border: 0;
   border-radius: 50%;
   background: var(--soft);
-  color: #9cb5c5;
+  color: var(--send-idle);
   display: grid;
   place-items: center;
   flex: none;
@@ -2407,7 +2473,7 @@ button { -webkit-tap-highlight-color: transparent; }
 
 .send.on {
   background: var(--accent);
-  color: #fff;
+  color: var(--on-accent);
   cursor: pointer;
 }
 
@@ -2415,7 +2481,7 @@ button { -webkit-tap-highlight-color: transparent; }
 
 .send.stop {
   background: #e11d2e;
-  color: #fff;
+  color: var(--on-fill);
   cursor: pointer;
 }
 
@@ -2505,7 +2571,7 @@ button { -webkit-tap-highlight-color: transparent; }
 }
 
 .icon-swatch.on {
-  box-shadow: 0 0 0 2px #fff, 0 0 0 4px var(--accent);
+  box-shadow: 0 0 0 2px var(--focus-gap), 0 0 0 4px var(--accent);
 }
 
 .editor-title {
@@ -2701,12 +2767,12 @@ button { -webkit-tap-highlight-color: transparent; }
   font-weight: 650;
   letter-spacing: 0.08em;
   line-height: 1.3;
-  color: #5b6570;
+  color: var(--captcha-ink);
   text-align: center;
   appearance: none;
   background:
-    repeating-linear-gradient(-18deg, transparent, transparent 7px, rgba(17, 20, 24, 0.04) 7px, rgba(17, 20, 24, 0.04) 8px),
-    #f7f8fa;
+    repeating-linear-gradient(-18deg, transparent, transparent 7px, var(--captcha-stripe) 7px, var(--captcha-stripe) 8px),
+    var(--captcha-bg);
 }
 
 .link {
@@ -2731,7 +2797,7 @@ input, textarea {
 
 input:focus, textarea:focus {
   outline: none;
-  border-color: #b7d8f6;
+  border-color: var(--focus-line);
   background: var(--surface);
   box-shadow: 0 0 0 3px rgba(11, 107, 203, 0.12);
 }
@@ -2741,7 +2807,7 @@ input:focus, textarea:focus {
   border: 0;
   border-radius: 16px;
   background: var(--accent);
-  color: #fff;
+  color: var(--on-accent);
   font-weight: 650;
   cursor: pointer;
 }
@@ -2767,7 +2833,7 @@ input:focus, textarea:focus {
 
 .editor-actions .primary {
   background: var(--accent);
-  color: #fff;
+  color: var(--on-accent);
 }
 
 .editor-actions .primary:hover:not(:disabled) { background: var(--accent-hover); }
@@ -2859,7 +2925,7 @@ input:focus, textarea:focus {
     z-index: 4;
     backdrop-filter: none;
     -webkit-backdrop-filter: none;
-    background: rgba(255, 255, 255, 0.96);
+    background: var(--menu-solid);
   }
 
   .reader-shade {
@@ -2955,7 +3021,7 @@ input:focus, textarea:focus {
     flex-direction: column;
     justify-content: center;
     padding: 56px 48px;
-    background: #e8eef4;
+    background: var(--login-brand);
     height: 100%;
   }
 
@@ -3618,9 +3684,9 @@ input:focus, textarea:focus {
   margin: 4px 0;
   padding: 6px 12px;
   border-radius: 999px;
-  background: #f6ecec;
-  border: 1px solid #e3c4c4;
-  color: #7a3f3f;
+  background: var(--danger-soft);
+  border: 1px solid var(--danger-line);
+  color: var(--danger-ink);
   font-size: 11px;
 }
 
@@ -3651,7 +3717,7 @@ input:focus, textarea:focus {
   padding: 0 22px;
   border: 1px solid var(--line);
   border-radius: 999px;
-  background: #fff;
+  background: var(--raised);
   color: var(--ink);
   font-size: 14px;
   font-weight: 650;
@@ -3688,7 +3754,7 @@ input:focus, textarea:focus {
 }
 
 .library-row-wrap:hover .expert-list-item {
-  background: #f4f5f7;
+  background: var(--row-hover);
 }
 
 .library-thumb {
@@ -3697,7 +3763,7 @@ input:focus, textarea:focus {
   border-radius: 8px;
   object-fit: cover;
   object-position: center;
-  background: #eef0f3;
+  background: var(--thumb);
   display: block;
   flex: none;
 }
@@ -3708,7 +3774,7 @@ input:focus, textarea:focus {
   position: relative;
   display: grid;
   place-items: center;
-  color: #667085;
+  color: var(--muted);
 }
 
 .library-badge svg {
@@ -3735,15 +3801,15 @@ input:focus, textarea:focus {
 .library-badge.tone-pdf { color: #d92d20; }
 .library-badge.tone-word { color: #1858b8; }
 .library-badge.tone-sheet { color: #18794e; }
-.library-badge.tone-text { color: #667085; }
+.library-badge.tone-text { color: var(--muted); }
 .library-badge.tone-csv { color: #0f7b6c; }
 .library-badge.tone-json { color: #b86e00; }
-.library-badge.tone-file { color: #667085; }
+.library-badge.tone-file { color: var(--muted); }
 
 .library-badge.tone-link {
   border-radius: 8px;
-  background: #e7f3ff;
-  color: #0b6bcb;
+  background: var(--link-soft);
+  color: var(--accent);
 }
 
 .library-hover-card {
@@ -3752,8 +3818,8 @@ input:focus, textarea:focus {
   width: 280px;
   padding: 14px 14px 16px;
   border-radius: 12px;
-  background: #fff;
-  border: 1px solid rgba(17, 20, 24, 0.08);
+  background: var(--raised);
+  border: 1px solid var(--line);
   box-shadow: 0 16px 40px rgba(17, 20, 24, 0.16);
   pointer-events: none;
 }
@@ -3761,7 +3827,7 @@ input:focus, textarea:focus {
 .library-hover-visual {
   margin: 0 0 10px;
   border-radius: 8px;
-  background: #f6f7f9;
+  background: var(--library-visual);
   min-height: 132px;
   max-height: 180px;
   display: flex;
@@ -3879,6 +3945,8 @@ input:focus, textarea:focus {
   font-size: 13px;
 }
 
+/* Embedded PDF and web pages are authored for a light canvas. Recoloring
+   the frame would muddy or invert the document, so the paper stays white. */
 .library-web-frame,
 .library-pdf-frame {
   flex: 1;
@@ -3947,6 +4015,7 @@ input:focus, textarea:focus {
   gap: 8px;
 }
 
+/* Always sits on the dark photo scrim, in both themes. */
 .library-lightbox-btn {
   min-height: 40px;
   padding: 0 16px;
@@ -3985,7 +4054,7 @@ input:focus, textarea:focus {
   padding: 0 4px;
   border-radius: 8px;
   background: var(--accent);
-  color: #fff;
+  color: var(--on-accent);
   font-size: 10px;
   font-weight: 700;
   line-height: 16px;
@@ -4057,7 +4126,7 @@ input:focus, textarea:focus {
 
 .connector-chip {
   border: 1px solid var(--line);
-  background: #fff;
+  background: var(--chip);
   color: var(--thread-ink, var(--ink));
   border-radius: 999px;
   padding: 6px 12px;
@@ -4068,7 +4137,7 @@ input:focus, textarea:focus {
 
 .connector-chip.on {
   background: var(--thread-ink, #1c1c1e);
-  color: #fff;
+  color: var(--on-ink);
   border-color: transparent;
 }
 
@@ -4185,7 +4254,7 @@ input:focus, textarea:focus {
 }
 
 .connector-badge.on {
-  background: #e7f6ee;
+  background: var(--ok-soft);
   color: var(--ok);
 }
 
@@ -4266,8 +4335,8 @@ input:focus, textarea:focus {
 .google-install-mark {
   display: grid;
   place-items: center;
-  background: #e8eaed;
-  color: #5f6368;
+  background: var(--install-mark);
+  color: var(--install-ink);
   font-size: 14px;
   font-weight: 700;
   flex: none;
@@ -4325,9 +4394,9 @@ input:focus, textarea:focus {
   margin: 10px 0 0;
   padding: 8px 12px;
   border-radius: 10px;
-  border-left: 3px solid #c48a12;
-  background: #fff6d6;
-  color: #7a5410;
+  border-left: 3px solid var(--warn-line);
+  background: var(--warn-bg);
+  color: var(--warn-ink);
   font-size: 13px;
   line-height: 1.45;
 }
@@ -4410,7 +4479,7 @@ input:focus, textarea:focus {
 }
 
 .memo-delete {
-  color: #9f2d2d;
+  color: var(--memo-danger);
 }
 
 /* Dark theme reuses the light token names. Resolved theme is html[data-theme]. */
@@ -4431,7 +4500,9 @@ html[data-theme="dark"] {
   --accent: #4da3ff;
   --accent-hover: #79baff;
   --accent-soft: #16324d;
-  --user: #f2f3f5;
+  /* Fallback only. The chat shell sets the face color and inkOnColor.
+     This pair stays dark fill + light ink so a missing face is still readable. */
+  --user: #3a404a;
   --thread-floor: #14161a;
   --thread-assistant: #22262d;
   --thread-card: #1c1f26;
@@ -4449,69 +4520,65 @@ html[data-theme="dark"] {
   --glass: rgba(26, 28, 33, 0.82);
   --glass-border: rgba(255, 255, 255, 0.08);
   --rail-plate-bg: #2a2d33;
+  --raised: #1c1f26;
+  --press: #323844;
+  --chip: #2a2e36;
+  --on-fill: #ffffff;
+  --on-accent: #101114;
+  --on-ink: #101114;
+  --skeleton: #5c6370;
+  --skeleton-line: #2c3038;
+  --table-bg: #1c1f26;
+  --table-head: #262a31;
+  --table-line: #3a404a;
+  --hairline: #3a404a;
+  --quote: #5c6570;
+  --danger-soft: #3a2426;
+  --danger-line: #7a4545;
+  --danger-ink: #ffb4ae;
+  --danger-ink-soft: #ffc7c2;
+  --ok-soft: #143026;
+  --warn-bg: #3a3016;
+  --warn-ink: #f6d48a;
+  --warn-line: #d4a24a;
+  --row-hover: #262a31;
+  --thumb: #262a31;
+  --hover-wash: #1a3044;
+  --hover-line: #3d6f99;
+  --placeholder: #8b93a1;
+  --send-idle: #8aa0b0;
+  --focus-gap: #1a1c21;
+  --focus-line: #4da3ff;
+  --menu-solid: rgba(26, 28, 33, 0.96);
+  --mention-bg: rgba(28, 31, 38, 0.92);
+  --mention-edge: rgba(255, 255, 255, 0.08);
+  --option-hover: rgba(255, 255, 255, 0.06);
+  --option-line: rgba(255, 255, 255, 0.08);
+  --share-on: #2c2844;
+  --share-on-line: #8b7cc4;
+  --link-soft: #16324d;
+  --auth-error: #ff8b80;
+  --memo-danger: #ff8b80;
+  --captcha-ink: #c5ccd6;
+  --captcha-bg: #1c1f26;
+  --captcha-stripe: rgba(255, 255, 255, 0.06);
+  --install-mark: #2a2e36;
+  --install-ink: #c5ccd6;
+  --doc-paper: #f4f5f7;
+  --doc-stroke: #8b909a;
+  --rail-bg: #16181c;
+  --rail-hover: #2a2e36;
+  --rail-add: #c5ccd6;
+  --choice-off: #8b909a;
+  --library-visual: #14161a;
+  --topbar: rgba(16, 17, 20, 0.92);
+  --login-brand: #14181e;
 }
 
-html[data-theme="dark"] .bot-rail {
-  background: #16181c;
-}
-
-html[data-theme="dark"] .rail-unread-dot {
-  box-shadow: 0 0 0 2px #16181c;
-}
-
-html[data-theme="dark"] .rail-btn.add {
-  color: #c5ccd6;
-  background: #2a2e36;
-}
-
-html[data-theme="dark"] .rail-btn.on,
-html[data-theme="dark"] .rail-btn.add.on,
-html[data-theme="dark"] .rail-btn:hover {
-  background: #2a2e36;
-}
-
-html[data-theme="dark"] .rail-menu,
-html[data-theme="dark"] .bot-intro,
-html[data-theme="dark"] .scroll-to-bottom,
-html[data-theme="dark"] .peer-close,
-html[data-theme="dark"] .connector-chip,
-html[data-theme="dark"] .library-hover-card {
-  background: #1c1f26;
-  color: var(--ink);
-}
-
-html[data-theme="dark"] .app-top {
-  background: rgba(16, 17, 20, 0.92);
-}
-
-html[data-theme="dark"] .mention-picker {
-  background: rgba(28, 31, 38, 0.92);
-  border-color: rgba(255, 255, 255, 0.08);
-}
-
-html[data-theme="dark"] .ask-choice,
-html[data-theme="dark"] .page-card-toc,
-html[data-theme="dark"] .page-card-foot,
-html[data-theme="dark"] .page-card-doc,
-html[data-theme="dark"] .bubble.bot .markdown-body .md-table-wrap,
-html[data-theme="dark"] .bubble.bot .markdown-body table,
-html[data-theme="dark"] .bubble.bot .markdown-body thead,
-html[data-theme="dark"] .bubble.bot .markdown-body tbody,
-html[data-theme="dark"] .bubble.bot .markdown-body tr,
-html[data-theme="dark"] .bubble.bot .markdown-body th,
-html[data-theme="dark"] .bubble.bot .markdown-body td {
-  background: #1c1f26;
-}
-
-html[data-theme="dark"] .login-brand {
-  background: #14181e;
-}
-
-html[data-theme="dark"] .composer textarea::placeholder {
-  color: #8b93a1;
-}
-
-html[data-theme="dark"] .connector-chip.on {
-  background: var(--thread-ink);
-  color: #101114;
-}
+/* File-type hues are brand colors. The light values are too dim on #1a1c21. */
+html[data-theme="dark"] .library-badge.tone-md { color: #c4b6ff; }
+html[data-theme="dark"] .library-badge.tone-pdf { color: #ff8b80; }
+html[data-theme="dark"] .library-badge.tone-word { color: #8eb6ff; }
+html[data-theme="dark"] .library-badge.tone-sheet { color: #6dcea0; }
+html[data-theme="dark"] .library-badge.tone-csv { color: #5dcec2; }
+html[data-theme="dark"] .library-badge.tone-json { color: #e6b15a; }

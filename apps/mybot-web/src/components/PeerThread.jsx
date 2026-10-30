@@ -9,8 +9,8 @@ import { isFormalInvestSessionId } from '../lib/shareSession.js';
 function DocIcon() {
   return (
     <svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true">
-      <rect x="3.5" y="2.5" width="17" height="19" rx="3" fill="#fff" stroke="#d0d5dd" />
-      <path d="M14 2.8v5.2h5" fill="none" stroke="#d0d5dd" strokeWidth="1.2" />
+      <rect x="3.5" y="2.5" width="17" height="19" rx="3" fill="var(--doc-paper)" stroke="var(--doc-stroke)" />
+      <path d="M14 2.8v5.2h5" fill="none" stroke="var(--doc-stroke)" strokeWidth="1.2" />
       <rect x="7.2" y="13.2" width="2.1" height="5" rx="0.6" fill="#f5a524" />
       <rect x="10.6" y="11" width="2.1" height="7.2" rx="0.6" fill="#3b82f6" />
       <rect x="14" y="14.4" width="2.1" height="3.8" rx="0.6" fill="#22a06b" />
