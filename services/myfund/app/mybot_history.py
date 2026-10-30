@@ -41,6 +41,7 @@ SUMMARY_TARGET_CHARS = 600
 SUMMARY_MAX_CHARS = 800
 SUMMARY_SNIPPET_CHARS = 160
 _SUMMARY_LLM_TIMEOUT_SEC = 8.0
+_SUMMARY_MAX_TOKENS = 2048
 _CLEAR_FOCUS_PHRASES = ("忘掉刚才", "换个话题")
 # 只认「代码 + 紧挨着的简称」。不把代码前面的动词（先看 / 再看）当成名称。
 _CODE_NAME_RE = re.compile(
@@ -867,7 +868,9 @@ async def _llm_summarize(
 ) -> str:
     """滚动摘要 LLM。不计费（不传 user_id，不走 consume_points）。"""
     from .agent_runtime import run_agent
+    from .mybot_models import resolve_mybot_model
 
+    model = resolve_mybot_model(None)
     lines = []
     if (previous or "").strip():
         lines.append(f"已有摘要：\n{previous.strip()}")
@@ -893,17 +896,20 @@ async def _llm_summarize(
         "不要写入具体价格。"
     )
     result = await run_agent(
-        "auto",
+        model.key,
         prompt,
         role="invest",
         context={
             "surface": "mybot_history_summary",
             "_accept_short_final": True,
+            "_skip_todo_plan": True,
             "_agent_run": {"surface": "mybot_history_summary"},
             "_input_gate_text": "滚动摘要",
         },
         system_extra=writer,
         max_iter=1,
+        max_tokens=_SUMMARY_MAX_TOKENS,
+        thinking={"type": "disabled"},
         tools_allowlist=[],
         image_paths=[],
     )

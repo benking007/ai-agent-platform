@@ -3,26 +3,12 @@ import { Link } from 'react-router-dom';
 import AppShell from '../components/AppShell.jsx';
 import { mybotModelsApi, readCachedUser, userApi } from '../api/client.js';
 import { useTranslation } from '../lib/i18n.js';
+import { emptyMybotModel as emptyModel, mybotMaxOutputTokens, mybotModelPayload, mybotSamplingPolicy, withMybotEffort } from '../lib/mybotModelForm.js';
 import '../styles/admin.css';
 
 function readStoredRole() {
   const user = readCachedUser();
   return user.role === 'admin' || user.role === 'user' ? user.role : null;
-}
-
-function emptyModel() {
-  return {
-    id: null,
-    key: '',
-    name: '',
-    backend: '',
-    provider: 'deepseek',
-    base_url: 'https://api.deepseek.com/v1',
-    api_key: '',
-    timeout_sec: 60,
-    enabled: true,
-    thinking_level: 'high',
-  };
 }
 
 export default function MybotModelsAdmin() {
@@ -38,6 +24,7 @@ export default function MybotModelsAdmin() {
   const [saving, setSaving] = useState(false);
   const [busyId, setBusyId] = useState(null);
   const [notice, setNotice] = useState('');
+  const samplingPolicy = form ? mybotSamplingPolicy(form) : {};
 
   const loadModels = useCallback(async () => {
     setLoading(true);
@@ -87,17 +74,7 @@ export default function MybotModelsAdmin() {
     if (!form) return;
     setSaving(true);
     setFormError('');
-    const payload = {
-      key: form.key.trim(),
-      name: form.name.trim(),
-      backend: form.backend.trim(),
-      provider: form.provider.trim() || 'deepseek',
-      base_url: form.base_url.trim(),
-      timeout_sec: Number(form.timeout_sec) || 60,
-      enabled: Boolean(form.enabled),
-      thinking_level: form.thinking_level || 'high',
-    };
-    if (form.api_key.trim()) payload.api_key = form.api_key.trim();
+    const payload = mybotModelPayload(form);
     try {
       if (form.id == null) {
         await mybotModelsApi.create({ ...payload, api_key: form.api_key.trim() });
@@ -180,6 +157,7 @@ export default function MybotModelsAdmin() {
                       <th>key</th>
                       <th>name</th>
                       <th>backend</th>
+                      <th>effort / output tokens</th>
                       <th />
                     </tr>
                   </thead>
@@ -194,6 +172,7 @@ export default function MybotModelsAdmin() {
                         </td>
                         <td>{model.name}</td>
                         <td>{model.backend}</td>
+                        <td>{model.thinking_level || 'high'} / {model.max_tokens == null ? 'auto' : Number(model.max_tokens).toLocaleString()}</td>
                         <td>
                           <button type="button" className="btn-secondary admin-small-btn" disabled={busyId === model.id} onClick={() => choose(model)}>
                             {t('admin.mybotUseThis')}
@@ -228,7 +207,30 @@ export default function MybotModelsAdmin() {
                       <span className="field-label">api_key</span>
                       <input className="input" type="password" autoComplete="new-password" value={form.api_key || ''} placeholder={form.api_key_masked || ''} onChange={(event) => setField('api_key', event.target.value)} />
                     </label>
+                    <label className="field-block">
+                      <span className="field-label">thinking_level</span>
+                      <select className="input" value={form.thinking_level || 'high'} onChange={(event) => setForm((current) => withMybotEffort(current, event.target.value))}>
+                        <option value="high">high · default 64K output / 128K input</option>
+                        <option value="max">max · default 128K output / 256K input</option>
+                        {!['high', 'max'].includes(form.thinking_level || 'high') ? <option value={form.thinking_level}>{form.thinking_level}</option> : null}
+                      </select>
+                    </label>
+                    {[
+                      ['max_tokens', 1, mybotMaxOutputTokens(form), 1], ['timeout_sec', 1, 600, 1],
+                      ['temperature', 0, 2, 0.1], ['top_p', 0, 1, 0.01], ['seed', -1, 4294967295, 1],
+                    ].map(([field, min, max, step]) => (
+                      <label className="field-block" key={field}>
+                        <span className="field-label">{field}</span>
+                        <input className="input" type="number" min={min} max={max} step={step} value={form[field] ?? ''} placeholder="auto" disabled={field === 'seed' ? samplingPolicy.seedDisabled : ['temperature', 'top_p'].includes(field) && samplingPolicy.samplingDisabled} onChange={(event) => setField(field, event.target.value)} />
+                      </label>
+                    ))}
+                    <label className="field-block">
+                      <span className="field-label">extra_config · JSON</span>
+                      <textarea className="input" rows={3} value={form.extra_config || '{}'} onChange={(event) => setField('extra_config', event.target.value)} />
+                    </label>
                   </div>
+                  {samplingPolicy.samplingDisabled ? <p className="page-sub">DeepSeek 思考模式下 temperature 无效；本策略将 top_p 交给官方默认处理。存量配置会保留，不作为当前生效参数。</p> : null}
+                  {samplingPolicy.seedDisabled ? <p className="page-sub">DeepSeek 不发送 seed，不将其作为结果可复现保证。</p> : null}
                   <div className="admin-form-actions">
                     <button type="button" className="btn-secondary" onClick={() => setForm(null)}>{t('common.cancel')}</button>
                     <button type="submit" className="btn-primary" disabled={saving}>{saving ? t('common.saving') : t('admin.saveModel')}</button>

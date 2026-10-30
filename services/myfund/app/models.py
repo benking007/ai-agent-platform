@@ -223,13 +223,17 @@ def seed_default_models(conn) -> None:
 
     count = conn.execute("SELECT COUNT(*) AS n FROM model").fetchone()["n"]
     if count:
+        catalog_filter = (
+            " AND (catalog IS NULL OR catalog = '' OR catalog = 'myfund')"
+            if "catalog" in (table_columns(conn, "model") or set()) else ""
+        )
         for item in DEFAULT_MODELS:
             for col in ("max_tokens", "temperature", "top_p", "seed"):
                 default = item.get(col)
                 if default is None:
                     continue
                 conn.execute(
-                    f"UPDATE model SET {col} = ? WHERE key = ? AND {col} IS NULL",
+                    f"UPDATE model SET {col} = ? WHERE key = ? AND {col} IS NULL{catalog_filter}",
                     (default, item["key"]),
                 )
         seed_mybot_models(conn)

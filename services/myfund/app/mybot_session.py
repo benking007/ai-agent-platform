@@ -7,8 +7,8 @@ user/assistant 两条；注入读 ``compact_summary`` 加 ``first_kept_entry_id`
 
 压缩在后台跑，不挡本轮回复，也不写任何界面进度。软触发看历史轨估算
 token（约 2 字符 1 token），进入 80K 即入队，不等 120K，更不等 1M。
-压完后历史轨目标约 32K–64K。系统 + 工具 + 历史超过约 200K 时，只在注入侧
-截断。定时 / 到价 / peer 不进这条主 transcript。便签另表，不在这里写。
+压完后历史轨目标约 32K–64K。日常输入预算 128K、max 档 256K，最终出站时
+还会计入完整工具 schema 与 reasoning。定时 / 到价 / peer 不进主 transcript。
 """
 from __future__ import annotations
 
@@ -19,6 +19,7 @@ from typing import Sequence
 
 from . import config
 from .db import _is_mysql_conn, get_conn, table_columns
+from .mybot_model_policy import DEFAULT_INPUT_TOKENS, DEEP_INPUT_TOKENS
 
 logger = logging.getLogger(__name__)
 
@@ -29,9 +30,9 @@ SOFT_TRIGGER_BAND_HIGH = 120_000
 COMPACT_TARGET_LOW = 32_000
 COMPACT_TARGET_HIGH = 64_000
 SUMMARY_RESERVE_TOKENS = 4_000
-# 总 prompt 硬上限带 200–256K 的下沿。在这里截断，余量留给指代说明。
-HARD_PROMPT_TOKENS = 200_000
-HARD_PROMPT_BAND_HIGH = 256_000
+# 注入阶段的初步预算；出站前会按完整 request 再核算，非计费 tokenizer。
+HARD_PROMPT_TOKENS = DEFAULT_INPUT_TOKENS
+HARD_PROMPT_BAND_HIGH = DEEP_INPUT_TOKENS
 _CHARS_PER_TOKEN = 2
 _ENTRY_ROLE_TOKENS = 4
 _PER_TOOL_RESERVE = 256
@@ -500,7 +501,7 @@ def fit_history_rail(
     def total(current_summary: str, current_entries: Sequence[TranscriptEntry]) -> int:
         return overhead + history_rail_tokens(current_summary, current_entries)
 
-    while kept and total(text, kept) > limit:
+    while len(kept) > 1 and total(text, kept) > limit:
         kept.pop(0)
         truncated = True
     if total(text, kept) > limit and text:
@@ -518,7 +519,7 @@ def fit_history_rail(
 
 
 def render_session_inject(view: SessionInject) -> str:
-    """拼进 system 的一块。本轮问题仍由调用方作为唯一 user。"""
+    """Legacy plain-text view; new model requests use separate evidence messages."""
     parts: list[str] = []
     summary = str(view.compact_summary or "").strip()
     if summary:
@@ -544,6 +545,49 @@ def render_session_inject(view: SessionInject) -> str:
             f"{body}"
         )
     return "\n".join(parts)
+
+
+def render_transcript_messages_for_prompt(
+    *,
+    user_id: int,
+    bot_id: int,
+    system_text: str,
+    tool_names: Sequence[str] | None = None,
+    ceiling_tokens: int | None = None,
+) -> list[dict] | None:
+    """Restore prose as individually budgetable, untrusted evidence messages.
+
+    ``None`` means no transcript (HistoryPack may be used); an empty list means
+    history was deliberately exhausted by the allowance, not a fallback signal.
+    These rows are not protocol checkpoints: never synthesize assistant CoT or
+    let a saved Page gain system priority. Final runtime fitting includes actual
+    tool schemas, current attachments and every live reasoning/tool message.
+    """
+    from .agent_runtime_context import mybot_history_evidence
+
+    if not session_transcript_enabled():
+        return None
+    try:
+        view = load_session_inject(
+            user_id=int(user_id), bot_id=int(bot_id),
+            overhead_tokens=prompt_overhead_tokens(system_text, tool_names),
+            ceiling_tokens=ceiling_tokens,
+        )
+    except Exception:
+        logger.exception("session evidence inject failed user_id=%s bot_id=%s", user_id, bot_id)
+        return None
+    if view is None:
+        return None
+    messages = []
+    if view.compact_summary:
+        messages.append(mybot_history_evidence(view.compact_summary, speaker="较早会话摘要"))
+    for entry in view.entries:
+        if entry.role in {"user", "assistant"} and str(entry.content or "").strip():
+            messages.append(mybot_history_evidence(
+                entry.content,
+                speaker=f"历史{'用户' if entry.role == 'user' else '助手'} run_id={entry.run_id}",
+            ))
+    return messages
 
 
 def render_transcript_for_prompt(

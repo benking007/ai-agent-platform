@@ -17,7 +17,9 @@ from .mybot_route import Market, RouteDecision
 
 logger = logging.getLogger(__name__)
 
-_ANSWER_SOFT_LIMIT = 8000
+# Same persistence allowance as expert reports; model-side output is separately
+# budgeted in tokens. Ordinary long reports must not be silently cut at 8K chars.
+_ANSWER_SOFT_LIMIT = 200_000
 # 与 mybot 运行记录的答案上限对齐，避免专家研报被本地短答截断。
 _EXPERT_ANSWER_LIMIT = 200_000
 _DISPATCH_TASK_LIMIT = 8_000
@@ -477,6 +479,11 @@ async def _execute_light_chat(
     system_extra += runtime_hint(int(user_id), int(bot_id), turn.user_message)
     tool_names = bot_chat_tool_allowlist(allow_task_writes=turn.user_message)
     tool_names = filter_tools(int(user_id), int(bot_id), tool_names)
+    from .mybot_model_policy import input_tokens_for_effort
+    from .mybot_models import resolve_mybot_model
+
+    route = resolve_mybot_model(None)
+    input_token_limit = input_tokens_for_effort(route.thinking_level)
     # 历史轨优先读主会话 transcript。没有条目时才退回 HistoryPack。
     # 便签是长期偏好，拼在历史后面，两边不互相改写。
     overhead_text = system_extra
@@ -484,30 +491,32 @@ async def _execute_light_chat(
         overhead_text = f"{overhead_text}\n{mention_hint}"
     if memo_block:
         overhead_text = f"{overhead_text}\n{memo_block}"
-    session_block = None
+    history_messages = None
     try:
-        from .mybot_session import render_transcript_for_prompt
+        from .mybot_session import render_transcript_messages_for_prompt
 
-        session_block = render_transcript_for_prompt(
+        history_messages = render_transcript_messages_for_prompt(
             user_id=int(user_id),
             bot_id=int(bot_id),
             system_text=overhead_text,
             tool_names=tool_names,
+            ceiling_tokens=input_token_limit,
         )
     except Exception:
         logger.warning("mybot session inject skipped", exc_info=True)
-        session_block = None
-    if session_block is None:
-        system_extra = _append_history_pack_block(system_extra, history_pack)
-    elif session_block:
-        system_extra = f"{system_extra}\n{session_block}"
+        history_messages = None
+    if history_messages is None:
+        from .agent_runtime_context import mybot_history_evidence
+
+        fallback_evidence = _append_history_pack_block("", history_pack).strip()
+        history_messages = (
+            [mybot_history_evidence(fallback_evidence, speaker="HistoryPack 摘录")]
+            if fallback_evidence else []
+        )
     if mention_hint:
         system_extra = f"{system_extra}\n{mention_hint}"
     if memo_block:
         system_extra = f"{system_extra}\n{memo_block}"
-    from .mybot_models import resolve_mybot_model
-
-    route = resolve_mybot_model(None)
     context = {
         "user_id": int(user_id),
         "bot_id": int(bot_id),
@@ -524,6 +533,7 @@ async def _execute_light_chat(
         "_reasoning_streaming_enabled": True,
         "_todo_plan_model": route.key,
         "_mybot_model": route.key,
+        "_mybot_input_tokens": input_token_limit,
     }
     cleaned_symbols = [item for item in (symbols or []) if str(item).strip()]
     if run_id is not None:
@@ -543,7 +553,7 @@ async def _execute_light_chat(
             role="invest",
             persona=extra or None,
             symbols=cleaned_symbols or None,
-            history=None,
+            history=history_messages,
             context=context,
             system_extra=system_extra,
             max_iter=_LIGHT_MAX_ITER,

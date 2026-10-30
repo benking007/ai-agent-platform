@@ -47,6 +47,7 @@ _JSON_FENCE_RE = re.compile(r"```(?:json)?\s*([\s\S]*?)```", re.IGNORECASE)
 _BOOL_TRUE = frozenset({"true", "yes", "1", "y"})
 _BOOL_FALSE = frozenset({"false", "no", "0", "n"})
 _RECENT_TURN_LIMIT = 3
+_ROUTE_MAX_TOKENS = 512
 
 
 @dataclass(frozen=True)
@@ -596,7 +597,9 @@ async def _llm_classify(
     user_id: int | None,
 ) -> str:
     from .agent_runtime import run_agent
+    from .mybot_models import resolve_mybot_model
 
+    model = resolve_mybot_model(None)
     writer = (
         "你是 mybot 的路由分类器，只判断本轮该走本地还是专家。"
         "不要回答用户，不要写气泡，不要调用工具。"
@@ -626,6 +629,7 @@ async def _llm_classify(
     context: dict[str, object] = {
         "surface": "mybot_llm_shadow",
         "_accept_short_final": True,
+        "_skip_todo_plan": True,
         "_agent_run": {"surface": "mybot_llm_shadow"},
         "_input_gate_text": text,
     }
@@ -634,13 +638,15 @@ async def _llm_classify(
     if bot_id is not None:
         context["bot_id"] = int(bot_id)
     result = await run_agent(
-        "auto",
+        model.key,
         prompt,
         role="invest",
         persona=extra or None,
         context=context,
         system_extra=writer,
         max_iter=1,
+        max_tokens=_ROUTE_MAX_TOKENS,
+        thinking={"type": "disabled"},
         tools_allowlist=[],
         image_paths=[],
     )

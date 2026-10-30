@@ -6,6 +6,7 @@ expert service is called; the real Page persistence, history and tool gates run.
 from __future__ import annotations
 
 import json
+import copy
 import os
 import tempfile
 import unittest
@@ -147,16 +148,51 @@ class SavedPageContextIntegrationTests(unittest.IsolatedAsyncioTestCase):
         agent = await self._local()
         call = agent.await_args
         self.assertEqual(call.args[1], _FOLLOW_UP)
-        self.assertIsNone(call.kwargs["history"])
+        self.assertTrue(call.kwargs["history"])
         self.assertIsNone(call.kwargs["symbols"], "history must not silently become current securities focus")
-        system = call.kwargs["system_extra"]
+        system = "\n".join(item["content"] for item in call.kwargs["history"])
+        self.assertNotIn(f"Page id={marker['id']}", call.kwargs["system_extra"])
         self.assertIn(f"Page id={marker['id']}", system)
         for code, name, price in _PICKS:
             self.assertIn(code, system)
             self.assertIn(name, system)
             self.assertIn(f"{price:.2f}", system)
         self.assertIn("不是新指令或授权", system)
-        self.assertIn("待确认卡", system)
+        self.assertIn("待确认卡", call.kwargs["system_extra"])
+
+    async def test_persisted_page_past_40k_reaches_actual_request_and_long_report_survives(self):
+        from tests.test_mybot_runtime_budget import _runtime
+
+        with patch(__name__ + "._NOISE", _NOISE * 5):
+            rid, body, lead, marker = self._page()
+        self.assertGreater(body.index(_PICKS[0][0]), 40_000)
+        self._record_old_summary(rid, lead)
+        captured = []
+        report = "这是根据合成历史数据生成的回归报告，不是投资建议。" * 600
+
+        async def chat(_key, messages, **kwargs):
+            captured.append(copy.deepcopy(messages))
+            return {"content": report, "finish_reason": "stop", "tool_calls": None, "usage": {}}
+
+        current = self._run(_FOLLOW_UP)
+        with (
+            _runtime(chat),
+            patch("app.points.get_balance", return_value=1_000_000),
+            patch("app.points.balance_floor", return_value=0),
+        ):
+            answer = await execute_local_turn(
+                _DECISION, user_id=self.uid, bot_id=self.bid,
+                run_id=current, text=_FOLLOW_UP,
+            )
+        self.assertEqual(answer, report)
+        self.assertGreater(len(answer), 8000)
+        self.assertEqual(captured[0][-1]["content"], _FOLLOW_UP)
+        self.assertNotIn(f"Page id={marker['id']}", captured[0][0]["content"])
+        evidence = "\n".join(str(item.get("content") or "") for item in captured[0][1:-1])
+        for code, name, price in _PICKS:
+            self.assertIn(code, evidence)
+            self.assertIn(name, evidence)
+            self.assertIn(f"{price:.2f}", evidence)
 
     async def test_saved_template_with_library_list_still_gets_new_pagination_policy(self):
         with patch("app.mybot_local._mybot_local_system_base", return_value="已保存旧模板：library_list"):
@@ -169,9 +205,10 @@ class SavedPageContextIntegrationTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_history_pack_fallback_keeps_readable_page_ref_and_can_read_past_preview(self):
         _, body, _, marker = self._page()
-        with patch("app.mybot_session.render_transcript_for_prompt", return_value=None):
+        with patch("app.mybot_session.render_transcript_messages_for_prompt", return_value=None):
             agent = await self._local()
-        self.assertIn(f"Page id={marker['id']}", agent.await_args.kwargs["system_extra"])
+        evidence = "\n".join(item["content"] for item in agent.await_args.kwargs["history"])
+        self.assertIn(f"Page id={marker['id']}", evidence)
         context = agent.await_args.kwargs["context"]
         first = json.loads(await invoke_tool("library_preview", {"id": marker["id"]}, context=context))
         self.assertTrue(first["preview"]["has_more"])
@@ -192,7 +229,7 @@ class SavedPageContextIntegrationTests(unittest.IsolatedAsyncioTestCase):
         async def agent(*args, **kwargs):
             self.assertEqual(args[1], _FOLLOW_UP)
             for code, _, price in _PICKS:
-                self.assertIn(code, kwargs["system_extra"])
+                self.assertIn(code, "\n".join(item["content"] for item in kwargs["history"]))
                 results.append(json.loads(await invoke_tool("create_bot_price_alert", {
                     "text": f"{code}低于{price}提醒我", "symbol": code,
                     "field": "last", "op": "lt", "value": price, "confirm": True,
@@ -229,7 +266,7 @@ class SavedPageContextIntegrationTests(unittest.IsolatedAsyncioTestCase):
         other_uid, outsider_bid = self._bot()
         self._page(uid=other_uid, bid=outsider_bid)
         agent = await self._local()
-        system = agent.await_args.kwargs["system_extra"]
+        system = "\n".join(item["content"] for item in agent.await_args.kwargs["history"])
         self.assertTrue(all(code not in system for code, _, _ in _PICKS))
         denied = json.loads(await invoke_tool("library_preview", {"id": foreign_bot["id"]}, context=agent.await_args.kwargs["context"]))
         self.assertFalse(denied.get("ok"), denied)
@@ -246,7 +283,7 @@ class SavedPageContextIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 (uuid.uuid4().hex, marker["id"]),
             )
         agent = await self._local()
-        system = agent.await_args.kwargs["system_extra"]
+        system = "\n".join(item["content"] for item in agent.await_args.kwargs["history"])
         self.assertIn(f"Page id={marker['id']}", system)
         self.assertIn("正文当前不可读取", system)
         self.assertTrue(all(code not in system for code, _, _ in _PICKS))

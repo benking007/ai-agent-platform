@@ -16,7 +16,7 @@ import sqlite3
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from .db import _is_mysql_conn, get_conn, table_columns
 from .model_routing import (
@@ -24,6 +24,7 @@ from .model_routing import (
     ModelRoutingConfigurationError,
     model_configuration,
 )
+from .mybot_model_policy import DEFAULT_OUTPUT_TOKENS, output_tokens_for_effort
 from .templates import get_admin_user
 
 logger = logging.getLogger(__name__)
@@ -32,6 +33,7 @@ router = APIRouter(prefix="/api/admin/mybot-models", tags=["mybot-models"])
 
 CATALOG_MYBOT = "mybot"
 CATALOG_MYFUND = "myfund"
+MODEL_POLICY_MIGRATION = "20261030_mybot_model_policy.sql"
 
 _INSERT_COLUMNS = (
     "key",
@@ -85,14 +87,21 @@ class MybotModelWrite(BaseModel):
     enabled: bool = True
     thinking_level: str = Field(default="high", max_length=32)
     step_reflect: bool = True
-    max_tokens: int | None = Field(default=393216, ge=1, le=1_000_000)
-    temperature: float | None = Field(default=0.2, ge=0, le=2)
-    top_p: float | None = Field(default=0.9, ge=0, le=1)
-    seed: int | None = Field(default=42, ge=-1, le=4_294_967_295)
+    max_tokens: int | None = Field(default=DEFAULT_OUTPUT_TOKENS, ge=1, le=1_000_000)
+    temperature: float | None = Field(default=None, ge=0, le=2)
+    top_p: float | None = Field(default=None, ge=0, le=1)
+    seed: int | None = Field(default=None, ge=-1, le=4_294_967_295)
     price_per_1k_input: float = Field(default=1, ge=0)
     price_per_1k_output: float = Field(default=2, ge=0)
     extra_config: str = Field(default="{}", max_length=4096)
     sort_order: int = 0
+
+    @model_validator(mode="after")
+    def effort_default_output(self):
+        # An explicit cap (including null = resolve at runtime) is never changed.
+        if "max_tokens" not in self.model_fields_set:
+            self.max_tokens = output_tokens_for_effort(self.thinking_level)
+        return self
 
 
 class MybotModelPatch(BaseModel):
@@ -209,6 +218,11 @@ def seed_mybot_models(conn) -> None:
         api_key = str(copied.get("api_key") or "")
         backend = str(copied.get("backend") or item.get("backend") or key)
         provider = str(copied.get("provider") or item.get("provider") or "deepseek")
+        if (
+            key == "mybot_flash" and provider.strip().lower() == "deepseek"
+            and backend == "deepseek-v4-flash" and _official_deepseek_url(copied.get("base_url") or item.get("base_url"))
+        ):
+            backend = "deepseek-flash"
         base_url = str(copied.get("base_url") or item.get("base_url") or "")
         timeout = copied.get("timeout_sec")
         if timeout is None:
@@ -242,6 +256,47 @@ def seed_mybot_models(conn) -> None:
             ),
         )
     _ensure_pref_row(conn, str(spec["routing"]["fallback_default_key"]))
+
+
+def _official_deepseek_url(base_url: str | None) -> bool:
+    return str(base_url or "").strip().lower() in {
+        "https://api.deepseek.com", "https://api.deepseek.com/",
+        "https://api.deepseek.com/v1", "https://api.deepseek.com/v1/",
+    }
+
+
+def upgrade_mybot_model_policy(conn) -> bool:
+    """Explicit operator-invoked legacy upgrade, never run during seed/startup.
+
+    Claiming the migration marker before DML serializes concurrent operators. The
+    marker and updates commit/roll back together. Only official endpoint rows
+    with the complete old built-in parameter signature qualify;
+    custom models/settings and all connection
+    details are untouched. After success even an admin's later choice of the old
+    numbers is preserved on every subsequent seed/list/startup.
+    """
+    from .schema_migrations import record_migration
+
+    if not record_migration(
+        conn, MODEL_POLICY_MIGRATION, applied_by="mybot-model-policy",
+        note="Conservative MyBot built-in parameter defaults v1",
+    ):
+        return False
+    for key, backend, temperature in (
+        ("mybot_flash", "deepseek-v4-flash", 0.2),
+        ("mybot_pro", "deepseek-v4-pro", 0.3),
+    ):
+        target = "deepseek-flash" if key == "mybot_flash" else backend
+        conn.execute(
+            "UPDATE model SET backend = ?, max_tokens = ?, temperature = NULL, top_p = NULL, seed = NULL "
+            "WHERE catalog = 'mybot' AND `key` = ? AND provider = 'deepseek' AND backend = ? "
+            "AND thinking_level = 'high' AND max_tokens = 393216 AND temperature = ? "
+            "AND top_p = 0.9 AND seed = 42 AND COALESCE(TRIM(extra_config), '{}') IN ('', '{}') "
+            "AND LOWER(TRIM(base_url)) IN ('https://api.deepseek.com', 'https://api.deepseek.com/', "
+            "'https://api.deepseek.com/v1', 'https://api.deepseek.com/v1/')",
+            (target, DEFAULT_OUTPUT_TOKENS, key, backend, temperature),
+        )
+    return True
 
 
 def _copy_source_connection(conn, source_key: str) -> dict[str, Any]:
@@ -469,6 +524,15 @@ def _write_values(body: MybotModelWrite) -> dict[str, Any]:
     return values
 
 
+def _validate_output_cap(values: dict[str, Any]) -> None:
+    """Validate the merged MyBot row; other providers retain their own limits."""
+    provider = str(values.get("provider") or "").strip().lower()
+    backend = str(values.get("backend") or "").strip().lower()
+    cap = values.get("max_tokens")
+    if provider == "deepseek" and backend.startswith("deepseek") and cap is not None and int(cap) > 393216:
+        raise HTTPException(status_code=422, detail="DeepSeek max_tokens 不能超过 393216")
+
+
 @router.get("")
 def list_mybot_models(_user: dict = Depends(get_admin_user)):
     return {
@@ -487,6 +551,7 @@ def update_mybot_selection(body: MybotSelection, _user: dict = Depends(get_admin
 @router.post("", status_code=201)
 def create_mybot_model(body: MybotModelWrite, _user: dict = Depends(get_admin_user)):
     values = _write_values(body)
+    _validate_output_cap(values)
     try:
         with get_conn() as conn:
             ensure_mybot_model_schema(conn)
@@ -540,6 +605,10 @@ def update_mybot_model(
         if row is None:
             raise HTTPException(status_code=404, detail="模型不存在")
         previous_key = str(row["key"])
+        if "thinking_level" in updates and "max_tokens" not in updates:
+            previous_cap = row["max_tokens"]
+            if previous_cap is None or int(previous_cap) == output_tokens_for_effort(row["thinking_level"]):
+                updates["max_tokens"] = output_tokens_for_effort(updates["thinking_level"])
         if "api_key" in updates and _is_masked_api_key(updates["api_key"], row["api_key"]):
             updates.pop("api_key")
         if not updates:
@@ -557,6 +626,7 @@ def update_mybot_model(
                     raise HTTPException(status_code=422, detail=f"{name} 不能为空")
         if "base_url" in updates and updates["base_url"] is not None:
             updates["base_url"] = str(updates["base_url"]).strip()
+        _validate_output_cap({**dict(row), **updates})
         if "api_key" in updates and updates["api_key"] is not None:
             updates["api_key"] = encrypt_secret(str(updates["api_key"]).strip())
         assignments = []

@@ -26,6 +26,7 @@ BRIEF_VERSION = "v1"
 # 旧默认 12s 包不住一次写简报的模型调用，超时后大量简报掉进固定模板。
 DEFAULT_BRIEF_TIMEOUT_SEC = 120.0
 _BRIEF_MAX_CHARS = 12_000
+_BRIEF_MAX_TOKENS = 4096
 _PARTIAL_BRIEF_CHARS = 1_800
 _RECENT_TURN_LIMIT = 4
 _RECENT_SNIPPET = 240
@@ -438,6 +439,9 @@ async def _llm_compose_brief(
     facts: _BriefFacts,
     partial_chunks: list[str],
 ) -> str:
+    from .mybot_models import resolve_mybot_model
+
+    model = resolve_mybot_model(None)
     title = (bot_name or "").strip() or "Bot"
     extra = (persona or "").strip()
     compliance = (system_extra or "").strip() or _DEFAULT_SYSTEM_EXTRA
@@ -467,6 +471,7 @@ async def _llm_compose_brief(
         "surface": "mybot_dispatch_brief",
         "_accept_short_final": True,
         "_answer_streaming_enabled": True,
+        "_skip_todo_plan": True,
         "_agent_run": {"surface": "mybot_dispatch_brief"},
         "_input_gate_text": exec_text or user_text,
     }
@@ -479,7 +484,7 @@ async def _llm_compose_brief(
         _remember_partial(partial_chunks, event)
 
     result = await run_agent(
-        "auto",
+        model.key,
         prompt,
         role="invest",
         persona=extra or None,
@@ -487,6 +492,8 @@ async def _llm_compose_brief(
         context=context,
         system_extra=writer,
         max_iter=1,
+        max_tokens=_BRIEF_MAX_TOKENS,
+        thinking={"type": "disabled"},
         tools_allowlist=[],
         on_event=on_event,
         image_paths=[],

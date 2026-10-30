@@ -37,6 +37,7 @@ DEFAULT_ACK_TIMEOUT_SEC = 2.5
 # 现走 summarize，单次写完；20s 是硬失败上限，不是产品文案的开关。
 READOUT_TIMEOUT_SEC = 20.0
 _READOUT_MAX_TOKENS = 1024
+_NOTE_MAX_TOKENS = 512
 _NOTE_MAX_CHARS = 240
 _READOUT_MAX_CHARS = 900
 _READOUT_SOURCE_CHARS = 4_800
@@ -419,6 +420,9 @@ async def _llm_compose_readout(
     agent_answer: str,
     system_extra: str | None,
 ) -> str:
+    from .mybot_models import resolve_mybot_model
+
+    model = resolve_mybot_model(None)
     title = (bot_name or "").strip() or "Bot"
     extra = (persona or "").strip()
     compliance = (system_extra or "").strip() or _DEFAULT_SYSTEM_EXTRA
@@ -460,7 +464,7 @@ async def _llm_compose_readout(
     if bot_id is not None:
         context["bot_id"] = int(bot_id)
     result = await run_agent(
-        "auto",
+        model.key,
         "\n\n".join(parts),
         role="summarize",
         persona=extra or None,
@@ -468,6 +472,7 @@ async def _llm_compose_readout(
         system_extra=writer,
         max_iter=1,
         max_tokens=_READOUT_MAX_TOKENS,
+        thinking={"type": "disabled"},
         tools_allowlist=[],
         image_paths=[],
     )
@@ -491,6 +496,9 @@ async def _llm_compose_note(
     agent_name: str,
     system_extra: str | None,
 ) -> str:
+    from .mybot_models import resolve_mybot_model
+
+    model = resolve_mybot_model(None)
     title = (bot_name or "").strip() or "Bot"
     extra = (persona or "").strip()
     compliance = (system_extra or "").strip() or _DEFAULT_SYSTEM_EXTRA
@@ -524,6 +532,7 @@ async def _llm_compose_note(
     context: dict[str, object] = {
         "surface": "mybot_progress_ack",
         "_accept_short_final": True,
+        "_skip_todo_plan": True,
         "_agent_run": {"surface": "mybot_progress_ack"},
         "_input_gate_text": exec_text or user_text or agent,
     }
@@ -532,13 +541,15 @@ async def _llm_compose_note(
     if bot_id is not None:
         context["bot_id"] = int(bot_id)
     result = await run_agent(
-        "auto",
+        model.key,
         prompt,
         role="invest",
         persona=extra or None,
         context=context,
         system_extra=writer,
         max_iter=1,
+        max_tokens=_NOTE_MAX_TOKENS,
+        thinking={"type": "disabled"},
         tools_allowlist=[],
         image_paths=[],
     )

@@ -16,7 +16,7 @@ from typing import Any
 import httpx
 
 from .agent_prompts import canonicalize_role
-from .db import get_conn
+from .db import get_conn, table_columns
 from .http_pool import LoopBoundPool
 from .model_routing import resolve_default_backend, thinking_policy
 
@@ -150,6 +150,35 @@ def _is_glm(row: Mapping[str, Any]) -> bool:
     return provider == "glm" or "bigmodel.cn" in base_url
 
 
+def _apply_mybot_sampling_policy(
+    body: dict[str, Any], row: Mapping[str, Any]
+) -> None:
+    """MyBot DeepSeek 使用官方思考模式默认采样，不改其他目录/供应商。
+
+    temperature / penalties 在思考模式下无效；top_p 则由模型和 tools
+    决定有效范围。不要把旧的 0.2 / 0.9 显示成正在生效的准确性控制。
+    seed 不是当前 DeepSeek Chat Completions 文档化的参数，也不作为复现保证。
+    非思考模式仍允许管理员配置有效的 temperature / top_p。
+    """
+    catalog = str(row.get("catalog") or "").strip().lower()
+    legacy_key = str(row.get("key") or "") in {"mybot_flash", "mybot_pro"}
+    if catalog != "mybot" and not (not catalog and legacy_key):
+        return
+    provider = str(row.get("provider") or "").strip().lower()
+    backend = str(row.get("backend") or "").strip().lower()
+    if provider != "deepseek" or not backend.startswith("deepseek"):
+        return
+    body.pop("seed", None)
+    mode = body.get("thinking")
+    if isinstance(mode, Mapping):
+        enabled = str(mode.get("type") or "").lower() == "enabled"
+    else:
+        enabled = str(body.get("reasoning_effort") or "high").lower() != "none"
+    if enabled:
+        for key in ("temperature", "top_p", "presence_penalty", "frequency_penalty"):
+            body.pop(key, None)
+
+
 def infer_role_from_messages(messages: Sequence[Mapping[str, Any]]) -> str | None:
     """从 system 文案推断角色。executor 必须先于 invest（二者共享 fin-data 段）。"""
     parts: list[str] = []
@@ -239,10 +268,16 @@ def _load_model(backend_key: str) -> dict[str, Any]:
     from .model_routing import model_lookup_order_sql
 
     with get_conn() as conn:
+        # catalog 迁移前的最小/旧模型表仍可读，绝不在请求阶段补表或写配置。
+        catalog_sql = (
+            "catalog"
+            if "catalog" in table_columns(conn, "model")
+            else "'myfund' AS catalog"
+        )
         row = conn.execute(
             "SELECT key, name, backend, provider, base_url, api_key, timeout_sec, "
             "max_tokens, temperature, top_p, seed, extra_config, thinking_level, "
-            "step_reflect, enabled, is_default "
+            f"step_reflect, enabled, is_default, {catalog_sql} "
             "FROM model WHERE key = ? OR backend = ? "
             f"{model_lookup_order_sql(conn)} LIMIT 1",
             (key, key, key),
@@ -274,6 +309,7 @@ def _load_model(backend_key: str) -> dict[str, Any]:
         "name": row["name"],
         "backend": row["backend"],
         "provider": row["provider"],
+        "catalog": row["catalog"],
         "base_url": base_url,
         "api_key": api_key,
         "timeout_sec": timeout,
@@ -363,6 +399,7 @@ def _build_body(
             body.pop("max_tokens", None)
         else:
             body["max_tokens"] = min(configured_max, _GLM_MAX_TOKENS)
+    _apply_mybot_sampling_policy(body, row)
     return body
 
 
@@ -704,6 +741,8 @@ async def chat_completion(
     聚合为与非流式一致的统一 dict（含可用的 usage/tool_calls/finish_reason）。
     max_tokens / temperature：显式参数 > model 表字段 > extra_config > 不发送。
     role / thinking：显式 thinking > extra_config > role（或 system 文案推断）> 关闭。
+    MyBot DeepSeek 思考模式最终移除无效/由官方默认管理的采样字段；
+    seed 不作为该供应商的文档化参数发送。其他目录/供应商不受此策略影响。
     """
     row = _load_model(backend_key)
     use_stream = stream or on_delta is not None

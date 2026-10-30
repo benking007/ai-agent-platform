@@ -185,8 +185,13 @@ class JevDemotedEntryTests(unittest.IsolatedAsyncioTestCase):
             await execute_mybot_run(run_id)
         light.assert_awaited()
         extra = light.await_args.kwargs["system_extra"]
-        self.assertIn("600570", extra)
-        self.assertIn("价格多少钱", extra)
+        evidence = "\n".join(
+            str(item.get("content") or "")
+            for item in light.await_args.kwargs["history"]
+        )
+        self.assertIn("600570", evidence)
+        self.assertIn("价格多少钱", evidence)
+        self.assertNotIn("600570", extra)
         self.assertEqual(light.await_args.kwargs["context"]["surface"], "mybot_local")
         audit = _audit(run_id)
         self.assertEqual(audit["answers"]["jev_demoted"], 1)

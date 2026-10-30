@@ -838,6 +838,9 @@ class TestWorkflowFinalizationGuards(unittest.IsolatedAsyncioTestCase):
             patch("app.agent_runtime.plan_todo_items", return_value=[]),
             patch("app.agent_runtime.chat_completion", side_effect=fake_chat),
             patch("app.agent_runtime._run_handler", side_effect=handler),
+            # This tests finalization, not the owned-Bot/skill DB policy. The
+            # mybot_local case intentionally has no persisted Bot fixture.
+            patch("app.skill_service.filter_tools", side_effect=lambda _uid, _bid, names: names),
         ):
             result = await run_agent("pro", "分析自选基金", **defaults)
         return result, captured

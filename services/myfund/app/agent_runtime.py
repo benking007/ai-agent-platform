@@ -102,6 +102,8 @@ from .agent_runtime_context import (  # noqa: F401
     TOOL_ARGS_CHAR_LIMIT,
     TOOL_PREVIEW_CHARS,
     compress_consumed_tool_results,
+    estimate_mybot_request_tokens,
+    fit_mybot_request_context,
     _apply_budget_caps,
     _build_compress_summary,
     _clip_history_content,
@@ -345,8 +347,16 @@ def _resolve_max_tokens(backend_key: str) -> int:
         value = row.get("max_tokens") if isinstance(row, dict) else None
         if value and int(value) > 0:
             return int(value)
+        if isinstance(row, dict) and row.get("catalog") == "mybot":
+            from .mybot_model_policy import output_tokens_for_effort
+
+            return output_tokens_for_effort(row.get("thinking_level"))
     except Exception:  # noqa: BLE001 - 表缺失/读取失败时回落默认值
         logger.debug("resolve max_tokens from model table failed", exc_info=True)
+    if backend_key in {"mybot_flash", "mybot_pro"}:
+        from .mybot_model_policy import DEFAULT_OUTPUT_TOKENS
+
+        return DEFAULT_OUTPUT_TOKENS
     return _output_cap(backend_key)
 
 
@@ -1947,6 +1957,7 @@ async def run_agent(
     symbols: list[str] | None = None,
     max_iter: int = 12,
     max_tokens: int | None = None,
+    thinking: dict[str, Any] | None = None,
     tools_allowlist: list[str] | None = None,
     image_paths: list[str] | None = None,
     history: list[dict] | None = None,
@@ -2218,13 +2229,36 @@ async def run_agent(
             "按用户提示中的 JSON 契约保留原始值、时点、单位、来源、证据路径与定位符；"
             "无法核验时输出 fact_candidates 和明确原因，不猜测、不填平缺口。"
         )
+    # Internal MyBot callers opt into an independent token allowance. Never
+    # change MyFund/automation's historical character budgets or tool policy.
+    mybot_input_tokens = None
+    if (
+        isinstance(context, dict)
+        and context.get("surface") == "mybot_local"
+        and context.get("_mybot_model") == effective_key
+    ):
+        from .mybot_model_policy import DEFAULT_INPUT_TOKENS, DEEP_INPUT_TOKENS
+
+        try:
+            mybot_input_tokens = min(
+                DEEP_INPUT_TOKENS,
+                max(1, int(context.get("_mybot_input_tokens") or DEFAULT_INPUT_TOKENS)),
+            )
+        except (TypeError, ValueError, OverflowError):
+            mybot_input_tokens = DEFAULT_INPUT_TOKENS
     messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
-    messages.extend(
-        _prepare_history(
+    if mybot_input_tokens is not None:
+        prepared_history = _prepare_history(
             history,
             thinking_with_tools=role_key == "invest" and bool(tools),
+            history_char_limit=None,
+            item_char_limit=None,
         )
-    )
+    else:
+        prepared_history = _prepare_history(
+            history, thinking_with_tools=role_key == "invest" and bool(tools),
+        )
+    messages.extend(prepared_history)
     messages.append(
         {
             "role": "user",
@@ -2240,6 +2274,14 @@ async def run_agent(
     tool_names.extend(item["tool"] for item in resume_observations)
 
     def _manage_run_context() -> None:
+        if mybot_input_tokens is not None:
+            # All genuine system constraints count toward the same allowance;
+            # never silently cut them at a separate 40K-character boundary.
+            # Historical prose has already moved out of system authority.
+            fit_mybot_request_context(
+                messages, tools or None, mybot_input_tokens, prepared_history,
+            )
+            return
         _manage_context(
             messages,
             compress_limit=context_compress_limit,
@@ -2319,6 +2361,20 @@ async def run_agent(
         request_messages = messages
         if extra_messages:
             request_messages = [*messages, *extra_messages]
+        if mybot_input_tokens is not None:
+            fits = fit_mybot_request_context(
+                request_messages, tools_payload, mybot_input_tokens, prepared_history,
+            )
+            context["_mybot_context_budget"] = {
+                "input_tokens": mybot_input_tokens,
+                "estimated_input_tokens": estimate_mybot_request_tokens(request_messages, tools_payload),
+                "estimator": "cjk1_other4_plus_10pct_and_1k; image8k",
+            }
+            if not fits:
+                raise LLMError(
+                    "MyBot 输入预算已满：当前问题、工具 schema 或活动工具推理链过长；"
+                    "请缩短附件或开启新会话，未向模型发送截断的工具协议。"
+                )
         regular_budget = (context or {}).get("_regular_token_budget")
         if isinstance(regular_budget, dict):
             input_left = regular_budget["input_tokens"] - int(
@@ -2398,6 +2454,8 @@ async def run_agent(
             "max_tokens": max_tokens_value,
             "role": role_key,
         }
+        if thinking is not None:
+            completion_kwargs["thinking"] = dict(thinking)
         if not answer_stream_enabled:
             response = await chat_completion(
                 effective_key, request_messages, **completion_kwargs
@@ -2448,7 +2506,7 @@ async def run_agent(
         try:
             return await chat_completion(
                 effective_key,
-                messages,
+                request_messages,
                 **completion_kwargs,
                 on_delta=forward_delta,
                 on_reasoning_delta=forward_reasoning if reasoning_stream else None,
@@ -2469,7 +2527,7 @@ async def run_agent(
                 effective_key,
                 exc,
             )
-            return await chat_completion(effective_key, messages, **completion_kwargs)
+            return await chat_completion(effective_key, request_messages, **completion_kwargs)
 
     async def _completion_with_retry(
         *,
@@ -3827,6 +3885,7 @@ def run_agent_sync(
     symbols: list[str] | None = None,
     max_iter: int = 12,
     max_tokens: int | None = None,
+    thinking: dict[str, Any] | None = None,
     tools_allowlist: list[str] | None = None,
     image_paths: list[str] | None = None,
     history: list[dict] | None = None,
@@ -3865,6 +3924,8 @@ def run_agent_sync(
             }
             if mode:
                 agent_kwargs["mode"] = mode
+            if thinking is not None:
+                agent_kwargs["thinking"] = dict(thinking)
             return await run_agent(backend_key, user_prompt, **agent_kwargs)
         finally:
             try:

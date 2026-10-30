@@ -147,9 +147,8 @@ class SessionSchemaTests(unittest.TestCase):
         self.assertGreaterEqual(COMPACT_TARGET_LOW, 32_000)
         self.assertLessEqual(COMPACT_TARGET_HIGH, 64_000)
         self.assertLessEqual(COMPACT_TARGET_LOW, COMPACT_TARGET_HIGH)
-        self.assertGreaterEqual(HARD_PROMPT_TOKENS, 200_000)
-        self.assertLessEqual(HARD_PROMPT_TOKENS, 256_000)
-        self.assertEqual(HARD_PROMPT_BAND_HIGH, 256_000)
+        self.assertEqual(HARD_PROMPT_TOKENS, 131_072)
+        self.assertEqual(HARD_PROMPT_BAND_HIGH, 262_144)
         self.assertLess(HARD_PROMPT_TOKENS, 1_000_000)
 
     def test_sources_have_no_compact_ui_copy(self) -> None:
@@ -258,7 +257,7 @@ class InjectShapeTests(unittest.IsolatedAsyncioTestCase):
     def setUpClass(cls) -> None:
         init_db()
 
-    async def test_inject_is_summary_plus_tail_and_history_stays_empty(self) -> None:
+    async def test_inject_is_summary_plus_tail_in_separate_evidence_messages(self) -> None:
         user_id, bot_id = _seed_bot()
         _seed_run(
             "RUN_ONLY_Q",
@@ -318,9 +317,10 @@ class InjectShapeTests(unittest.IsolatedAsyncioTestCase):
                 bot_name="理财师",
             )
         kwargs = light.await_args.kwargs
-        self.assertIn(kwargs.get("history"), (None, []))
+        self.assertTrue(kwargs["history"])
         self.assertEqual(light.await_args.args[1], "现在适合买吗")
-        extra = kwargs["system_extra"]
+        extra = "\n".join(item["content"] for item in kwargs["history"])
+        self.assertNotIn("TAIL_USER", kwargs["system_extra"])
         self.assertIn("TAIL_USER", extra)
         self.assertIn("会话摘要", extra)
         self.assertNotIn("FOLD_ME", extra)
@@ -348,11 +348,11 @@ class InjectShapeTests(unittest.IsolatedAsyncioTestCase):
                 text="现在适合买吗",
                 bot_name="理财师",
             )
-        extra = light.await_args.kwargs["system_extra"]
+        extra = "\n".join(item["content"] for item in light.await_args.kwargs["history"])
         self.assertIn("600570", extra)
         self.assertIn("只供指代", extra)
         self.assertNotIn("会话摘要", extra)
-        self.assertIn(light.await_args.kwargs.get("history"), (None, []))
+        self.assertTrue(light.await_args.kwargs["history"])
 
 
 class SoftTriggerTests(unittest.IsolatedAsyncioTestCase):
@@ -468,7 +468,7 @@ class HardCeilingTests(unittest.IsolatedAsyncioTestCase):
         decision = RouteDecision("local", "chat", "test", (), None)
         with (
             patch("app.mybot_session.prompt_overhead_tokens", return_value=0),
-            patch("app.mybot_session.HARD_PROMPT_TOKENS", 20),
+            patch("app.mybot_model_policy.input_tokens_for_effort", return_value=20),
             patch("app.agent_runtime.run_agent", new=light),
         ):
             await execute_local_turn(
@@ -478,10 +478,10 @@ class HardCeilingTests(unittest.IsolatedAsyncioTestCase):
                 text="继续",
                 bot_name="理财师",
             )
-        extra = light.await_args.kwargs["system_extra"]
+        extra = "\n".join(item["content"] for item in light.await_args.kwargs["history"])
         self.assertIn("NEW_MARKER", extra)
         self.assertNotIn("OLD_MARKER", extra)
-        self.assertIn(light.await_args.kwargs.get("history"), (None, []))
+        self.assertTrue(light.await_args.kwargs["history"])
         for banned in _UI_BANNED:
             self.assertNotIn(banned, extra)
 
