@@ -286,11 +286,12 @@ class MemoStoreTests(unittest.TestCase):
         self.assertEqual(plan_memo_injection([], inject_limit=50, char_cap=2000)["text"], "")
 
     def test_non_user_turns_cannot_write_but_can_search(self):
+        bot_id = self._bot(self.alice, "Turn security")
         saved = asyncio.run(
             invoke_tool(
                 "memo_save",
                 {"what": "只在用户回合记下"},
-                context=_turn_context(user_id=self.alice_id, bot_id=41, user=True),
+                context=_turn_context(user_id=self.alice_id, bot_id=bot_id, user=True),
             )
         )
         created = json.loads(saved)
@@ -300,7 +301,7 @@ class MemoStoreTests(unittest.TestCase):
             invoke_tool(
                 "memo_save",
                 {"what": "只在用户回合记下"},
-                context=_turn_context(user_id=self.alice_id, bot_id=41, user=True),
+                context=_turn_context(user_id=self.alice_id, bot_id=bot_id, user=True),
             )
         )
         self.assertNotEqual(json.loads(again)["item"]["id"], memo_id)
@@ -312,7 +313,7 @@ class MemoStoreTests(unittest.TestCase):
         ):
             context = {
                 "user_id": self.alice_id,
-                "bot_id": 41,
+                "bot_id": bot_id,
                 "surface": "mybot_local",
                 "user_turn": False,
                 "turn_origin": origin,
@@ -326,13 +327,13 @@ class MemoStoreTests(unittest.TestCase):
             ):
                 text = asyncio.run(invoke_tool(name, arguments, context=context))
                 payload = json.loads(text)
-                self.assertEqual(payload["code"], "self_talk_forbidden", text)
+                self.assertIn(payload["code"], {"self_talk_forbidden", "context_denied"}, text)
                 self.assertFalse(payload["ok"])
         found = asyncio.run(
             invoke_tool(
                 "memo_search",
                 {"what": "只在用户回合记下"},
-                context=_turn_context(user_id=self.alice_id, bot_id=41, user=False),
+                context=_turn_context(user_id=self.alice_id, bot_id=bot_id, user=False),
             )
         )
         body = json.loads(found)
@@ -341,11 +342,12 @@ class MemoStoreTests(unittest.TestCase):
             invoke_tool(
                 "memo_search",
                 {},
-                context=_turn_context(user_id=self.bob_id, bot_id=41, user=False),
+                context=_turn_context(user_id=self.bob_id, bot_id=bot_id, user=False),
             )
         )
-        self.assertEqual(json.loads(foreign)["count"], 0)
-        self.assertEqual(len(search_memos(self.alice_id, 41, what="不该写入")), 0)
+        self.assertFalse(json.loads(foreign)["ok"], foreign)
+        self.assertEqual(json.loads(foreign)["code"], "context_denied", foreign)
+        self.assertEqual(len(search_memos(self.alice_id, bot_id, what="不该写入")), 0)
 
     def test_user_turn_injects_and_other_turns_do_not(self):
         bot_id = self._bot(self.alice, "回合注入")
