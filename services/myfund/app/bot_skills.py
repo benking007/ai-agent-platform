@@ -93,9 +93,16 @@ def policy(bot_id: int, user: dict = Depends(get_current_user)):
     }
 
 
-@router.put("/policy")
-def save_policy(bot_id: int, body: Policy, user: dict = Depends(get_current_user)):
-    s = scope(user, bot_id)
+@admin_router.put("/bots/{bot_id}/policy")
+def save_policy(bot_id: int, body: Policy, admin: dict = Depends(get_admin_user)):
+    with get_conn() as conn:
+        bot = conn.execute(
+            "SELECT user_id FROM mybot WHERE id = ?", (bot_id,)
+        ).fetchone()
+    if not bot:
+        raise HTTPException(404, "Bot not found")
+    owner = {"id": int(bot["user_id"])}
+    s = scope(owner, bot_id)
     known = {o["name"] for o in svc.tool_options(s["uid"])}
     if set(body.allowed_tools) - known:
         raise HTTPException(422, "Tools exceed platform capabilities")
@@ -114,8 +121,8 @@ def save_policy(bot_id: int, body: Policy, user: dict = Depends(get_current_user
                     svc.now(),
                 ),
             )
-        svc.audit(s["uid"], bot_id, "policy_updated")
-    return policy(bot_id, user)
+        svc.audit(int(admin["id"]), bot_id, "policy_updated")
+    return policy(bot_id, owner)
 
 
 @router.post("")

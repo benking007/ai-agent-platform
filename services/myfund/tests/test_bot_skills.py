@@ -428,13 +428,42 @@ class BotSkills(unittest.IsolatedAsyncioTestCase):
             200,
         )
 
+    async def test_tool_policy_configuration_is_admin_only(self):
+        url = f"/api/admin/skill-registry/bots/{self.bid}/policy"
+        body = {"allowed_tools": []}
+        self.assertEqual(
+            self.client.put(
+                self.base + "/policy", headers=self.headers, json=body
+            ).status_code,
+            405,
+        )
+        self.assertEqual(
+            self.client.put(url, headers=self.headers, json=body).status_code, 403
+        )
+        self.assertIsNone(svc.policy_tools(self.uid, self.bid))
+        self.assertEqual(
+            self.client.put(url, headers=self.admin, json=body).status_code, 200
+        )
+        self.assertEqual(svc.policy_tools(self.uid, self.bid), set())
+        self.assertEqual(
+            self.client.get(self.base + "/policy", headers=self.headers).status_code,
+            200,
+        )
+        self.assertEqual(
+            self.client.put(
+                url, headers=self.admin, json={"inherit": True}
+            ).status_code,
+            200,
+        )
+        self.assertIsNone(svc.policy_tools(self.uid, self.bid))
+
     async def test_live_tool_gate_both_paths_no_privilege_escalation(self):
         p = self.create(tools=["send_email"])
         await self.publish(p)
         self.assertEqual(
             self.client.put(
-                self.base + "/policy",
-                headers=self.headers,
+                f"/api/admin/skill-registry/bots/{self.bid}/policy",
+                headers=self.admin,
                 json={"allowed_tools": ["quote_precious_metals"]},
             ).status_code,
             200,
@@ -456,8 +485,8 @@ class BotSkills(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(svc.authorize_tool("dispatch_to_expert", self.ctx))
         self.assertEqual(
             self.client.put(
-                self.base + "/policy",
-                headers=self.headers,
+                f"/api/admin/skill-registry/bots/{self.bid}/policy",
+                headers=self.admin,
                 json={"allowed_tools": ["shell"]},
             ).status_code,
             422,
@@ -570,7 +599,9 @@ class BotSkills(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(svc.versions(p["id"])[0]["status"], "passed")
         # Deletion routine must clean package versions, policy and traces with the Bot.
         self.client.put(
-            self.base + "/policy", headers=self.headers, json={"allowed_tools": []}
+            f"/api/admin/skill-registry/bots/{self.bid}/policy",
+            headers=self.admin,
+            json={"allowed_tools": []},
         )
         from app.mybot_delete import delete_owned_bot
 
@@ -667,8 +698,8 @@ class BotSkills(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(remote.await_count, 1)
             self.assertEqual(
                 self.client.put(
-                    self.base + "/policy",
-                    headers=self.headers,
+                    f"/api/admin/skill-registry/bots/{self.bid}/policy",
+                    headers=self.admin,
                     json={"allowed_tools": []},
                 ).status_code,
                 200,
@@ -679,8 +710,8 @@ class BotSkills(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(remote.await_count, 1)
             self.assertEqual(
                 self.client.put(
-                    self.base + "/policy",
-                    headers=self.headers,
+                    f"/api/admin/skill-registry/bots/{self.bid}/policy",
+                    headers=self.admin,
                     json={"allowed_tools": [name]},
                 ).status_code,
                 200,

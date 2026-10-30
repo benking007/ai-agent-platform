@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import './styles.css';
 import BotAssignment from './BotAssignment.jsx';
 
-import { toolGroup, splitTools, draftContent, skillError } from './utils.js';
+import { splitTools, draftContent, skillError } from './utils.js';
 
 export function ReviewReport({ version, t }) {
   const report = version?.report;
@@ -20,7 +20,7 @@ export default function SkillWorkbench({ api, t, admin = false, onChanged = () =
   const [tools, setTools] = useState(''), [saved, setSaved] = useState(''), [assignmentDirty, setAssignmentDirty] = useState(false);
   const [form, setForm] = useState(null), [name, setName] = useState(''), [description, setDescription] = useState(''), [prompt, setPrompt] = useState('');
   const [error, setError] = useState(null), [notice, setNotice] = useState(''), [busy, setBusy] = useState(false), [deleting, setDeleting] = useState(false);
-  const [policy, setPolicy] = useState(null), [inherit, setInherit] = useState(true), [grants, setGrants] = useState([]);
+  const [policy, setPolicy] = useState(null);
   const generation = useRef(0), alive = useRef(true), upload = useRef(null), detailRef = useRef(null), dirtyRef = useRef(false);
   const version = detail?.versions.find((row) => row.id === versionId);
   const draftDirty = JSON.stringify([files, splitTools(tools)]) !== saved;
@@ -40,7 +40,7 @@ export default function SkillWorkbench({ api, t, admin = false, onChanged = () =
   useEffect(() => {
     const controller = new AbortController();
     refresh(controller.signal).catch((err) => { if (!controller.signal.aborted) setError(err); });
-    if (!admin) api.policy(controller.signal).then((data) => { if (!controller.signal.aborted) { setPolicy(data); setInherit(data.inherit); setGrants(data.allowed_tools || data.options.map((o) => o.name)); } }).catch((err) => { if (!controller.signal.aborted) setError(err); });
+    if (!admin) api.policy(controller.signal).then((data) => { if (!controller.signal.aborted) { setPolicy(data); } }).catch((err) => { if (!controller.signal.aborted) setError(err); });
     return () => controller.abort();
   }, [api, admin, refresh]);
   useEffect(() => {
@@ -74,15 +74,12 @@ export default function SkillWorkbench({ api, t, admin = false, onChanged = () =
     adopt(data); await refresh(); onChanged(); setNotice(text || t('skills.saved'));
   }
   const start = (mode) => { if (!dirtyRef.current || window.confirm(t('skills.unsaved'))) { setDetail(null); setAssignmentDirty(false); setForm(mode); setName(''); setDescription(''); setPrompt(''); setError(null); } };
-  const options = policy?.options || [];
-  const groups = ['data', 'knowledge', 'tasks', 'messaging', 'connections'];
   return <div className="skill-workbench" aria-busy={busy}>
     <p className="skill-intro">{t(admin ? 'skills.sharedIntro' : 'skills.intro')}</p>
     <div className="skill-toolbar">
       {!admin ? <button className="btn-primary" type="button" disabled={busy || !policy?.creator_enabled} onClick={() => start('generate')}>{t('skills.botCreate')}</button> : null}
       <button className="btn-secondary" type="button" disabled={busy} onClick={() => upload.current?.click()}>{t('skills.upload')}</button>
       <button className="btn-secondary" type="button" disabled={busy} onClick={() => start('manual')}>{t('skills.create')}</button>
-      {!admin ? <button className="skill-text-button" type="button" disabled={busy} onClick={() => { if (!dirtyRef.current || window.confirm(t('skills.unsaved'))) { setDetail(null); setAssignmentDirty(false); setForm('policy'); } }}>{t('skills.capabilities')}</button> : null}
       <input ref={upload} type="file" accept=".zip,application/zip" aria-label={t('skills.upload')} hidden onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ''; if (file) { if (dirtyRef.current && !window.confirm(t('skills.unsaved'))) return; void run(async () => { const p = await api.upload(file); if (alive.current) adopt(p); await refresh(); }); } }} />
     </div>
     <small className="skill-package-hint">{t('skills.packageHint')}</small>
@@ -95,7 +92,6 @@ export default function SkillWorkbench({ api, t, admin = false, onChanged = () =
       <section className="skill-detail">
         {form === 'manual' ? <form className="skill-form" onSubmit={(event) => { event.preventDefault(); void run(async () => { const content = draftContent(name, description, t('skills.template')); const p = await api.create({ files: { 'SKILL.md': content }, required_tools: [] }); if (alive.current) adopt(p); await refresh(); }); }}><h3>{t('skills.create')}</h3><label>{t('skills.name')}<input value={name} onChange={(e) => setName(e.target.value)} required maxLength={64} pattern="[a-z0-9]+(-[a-z0-9]+)*" /></label><label>{t('skills.description')}<textarea value={description} onChange={(e) => setDescription(e.target.value)} required maxLength={1024} /></label><button className="btn-primary" disabled={busy}>{t('skills.save')}</button></form> : null}
         {form === 'generate' ? <form className="skill-form" onSubmit={(event) => { event.preventDefault(); void run(async () => { const p = await api.generate(prompt); if (alive.current) adopt(p); await refresh(); setNotice(t('skills.reviewQueued')); }); }}><h3>{t('skills.botCreate')}</h3><label>{t('skills.prompt')}<textarea value={prompt} onChange={(e) => setPrompt(e.target.value)} required minLength={5} maxLength={8000} /></label><button className="btn-primary" disabled={busy}>{t(busy ? 'skills.pending' : 'skills.generate')}</button></form> : null}
-        {form === 'policy' ? <form className="skill-form" onSubmit={(event) => { event.preventDefault(); void run(async () => { const data = await api.savePolicy({ inherit, allowed_tools: inherit ? [] : grants }); if (alive.current) { setPolicy(data); setNotice(t('skills.saved')); } await refresh(); onChanged(); }); }}><h3>{t('skills.capabilities')}</h3><p>{t('skills.policyIntro')}</p><label className="skill-check"><input type="checkbox" checked={inherit} onChange={(e) => setInherit(e.target.checked)} />{t('skills.inherit')}</label>{!inherit ? groups.map((group) => { const rows = options.filter((o) => toolGroup(o.name) === group); if (!rows.length) return null; return <fieldset key={group}><legend>{t(`skills.group.${group}`)}</legend><label className="skill-check"><input type="checkbox" checked={rows.every((o) => grants.includes(o.name))} onChange={(e) => setGrants((prev) => e.target.checked ? [...new Set([...prev, ...rows.map((o) => o.name)])] : prev.filter((n) => !rows.some((o) => o.name === n)))} />{t(`skills.group.${group}`)}</label><details><summary>{t('skills.tools')}</summary>{rows.map((o) => <label className="skill-check" key={o.name} title={o.description}><input type="checkbox" checked={grants.includes(o.name)} onChange={(e) => setGrants((prev) => e.target.checked ? [...prev, o.name] : prev.filter((n) => n !== o.name))} />{o.name}</label>)}</details></fieldset>; }) : null}<button className="btn-primary" disabled={busy || !policy}>{t('skills.savePolicy')}</button></form> : null}
         {!detail && !form ? <p className="skill-placeholder">{t('skills.choose')}</p> : null}
         {detail && version ? <>
           <header className="skill-detail-heading"><h3>{detail.name}</h3><span>{t(`skills.status.${version.status}`)}</span></header>

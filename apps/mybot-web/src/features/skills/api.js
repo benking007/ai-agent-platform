@@ -12,6 +12,5 @@ export function botSkillsApi(botId) {
     upload: (file) => uploadRequest(`${base}/upload`, file),
     generate: (text) => request(`${base}/actions/generate`, { method: 'POST', body: { request: text } }),
     policy: (signal) => request(`${base}/policy`, { signal }),
-    savePolicy: (body) => request(`${base}/policy`, { method: 'PUT', body }),
   };
 }
