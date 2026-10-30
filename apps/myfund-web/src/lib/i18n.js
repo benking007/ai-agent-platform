@@ -1,3 +1,4 @@
+import { skillZh, skillEn } from '../../../shared/skills/messages.js';
 import { createContext, createElement, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 
 export const LANGUAGE_STORAGE_KEY = 'myfund_lang';
@@ -6,6 +7,7 @@ export const DEFAULT_LANGUAGE = 'zh';
 export const DEFAULT_THEME = 'light';
 
 const zh = {
+  ...skillZh,
   'download.button': '下载',
   'download.title': '桌面端',
   'download.mac': 'Mac',
@@ -2710,6 +2712,7 @@ const zh = {
 };
 
 const en = {
+  ...skillEn,
   'download.button': 'Download',
   'download.title': 'Desktop apps',
   'download.mac': 'Mac',

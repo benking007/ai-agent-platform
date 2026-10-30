@@ -23,3 +23,6 @@ pypdf>=4.0
 python-docx>=1.1
 openpyxl>=3.1
 xlrd>=2.0
+
+# Strict SKILL.md frontmatter parsing (safe loader, duplicate keys rejected).
+PyYAML==6.0.3

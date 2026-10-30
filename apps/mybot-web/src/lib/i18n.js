@@ -1,8 +1,10 @@
+import { skillZh, skillEn } from '../../../shared/skills/messages.js';
 import { normalizeLanguage, readLanguage } from './preferences.js';
 import { connectorCatalogEn, connectorCatalogZh } from './connectorCatalogMessages.js';
 import { investmentEn, investmentZh } from '../features/investment/messages.js';
 
 const zh = {
+  ...skillZh,
   ...investmentZh,
   ...connectorCatalogZh,
   'bot.delete': '删除机器人',
@@ -231,6 +233,7 @@ const zh = {
   'tool.generic': '正在查询数据',
   'tool.deliveryChannels': '查看发送渠道',
   'tool.investmentContext': '读取自选与投资偏好',
+  'tool.skillFind': '查找技能', 'tool.skillRead': '读取技能', 'tool.skillResource': '读取技能资料', 'tool.skillDrafts': '查看技能草稿', 'tool.skillCreate': '创建技能草稿', 'tool.skillUpdate': '更新技能草稿', 'tool.skillReview': '提交技能审查',
   'tool.sendIm': '正在发送 IM 消息',
   'tool.sendEmail': '正在发送邮件',
 
@@ -445,6 +448,7 @@ const zh = {
 };
 
 const en = {
+  ...skillEn,
   ...investmentEn,
   ...connectorCatalogEn,
   'bot.delete': 'Delete bot',
@@ -673,6 +677,7 @@ const en = {
   'tool.generic': 'Looking up data',
   'tool.deliveryChannels': 'Checking delivery channels',
   'tool.investmentContext': 'Reading watchlist and investment preferences',
+  'tool.skillFind': 'Finding skills', 'tool.skillRead': 'Reading skill', 'tool.skillResource': 'Reading skill resources', 'tool.skillDrafts': 'Listing skill drafts', 'tool.skillCreate': 'Creating skill draft', 'tool.skillUpdate': 'Updating skill draft', 'tool.skillReview': 'Submitting skill review',
   'tool.sendIm': 'Sending an IM message',
   'tool.sendEmail': 'Sending email',
 
@@ -941,6 +946,7 @@ const CHROME_EXACT = {
   正在查询数据: 'tool.generic',
   查看发送渠道: 'tool.deliveryChannels',
   读取自选与投资偏好: 'tool.investmentContext',
+  查找技能: 'tool.skillFind', 读取技能: 'tool.skillRead', 读取技能资料: 'tool.skillResource', 查看技能草稿: 'tool.skillDrafts', 创建技能草稿: 'tool.skillCreate', 更新技能草稿: 'tool.skillUpdate', 提交技能审查: 'tool.skillReview',
   '正在发送 IM 消息': 'tool.sendIm',
   正在发送邮件: 'tool.sendEmail',
   到价提醒: 'chat.taskPrice',

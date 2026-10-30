@@ -5,6 +5,10 @@ from __future__ import annotations
 import inspect
 import json
 import unittest
+import tempfile
+from pathlib import Path
+from app import config
+from app.db import get_conn
 from unittest.mock import AsyncMock, patch
 
 from app.agent_runtime import default_tool_allowlist
@@ -74,13 +78,24 @@ def _compose_allowlist(*, allow_task_writes: bool) -> list[str]:
             if name not in seen:
                 names.append(name)
                 seen.add(name)
+    if allow_task_writes:
+        names += ["create_skill_draft", "update_skill_draft", "submit_skill_review", "list_bot_skill_drafts"]
     return names
 
 
 class BotCatalogAllowlistTests(unittest.IsolatedAsyncioTestCase):
     @classmethod
     def setUpClass(cls):
+        cls.temp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.temp.cleanup)
+        settings = patch.multiple(config, DB_ENGINE='sqlite', DB_PATH=str(Path(cls.temp.name) / 'catalog.db'))
+        settings.start()
+        cls.addClassCleanup(settings.stop)
         init_db()
+        with get_conn() as conn:
+            for uid, bid in [(1,1),(4,2),(7,3)]:
+                conn.execute("INSERT INTO user (id,username,password_hash) VALUES (?,?,'unused')", (uid, f'catalog-{uid}'))
+                conn.execute("INSERT INTO mybot (id,user_id,name,enabled) VALUES (?,?,'test',1)", (bid,uid))
 
     def test_module_no_longer_hardcodes_light_tools(self):
         source = inspect.getsource(mybot_local)

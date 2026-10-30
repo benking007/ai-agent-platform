@@ -3047,6 +3047,9 @@ def parse_fin_data_params(raw: Any) -> dict[str, Any] | str:
 
 
 async def _h_list_skills(_args: dict) -> str:
+    if _args.get("_surface") == "mybot_local":
+        from .bot_skills import runtime_list
+        return await runtime_list(_args)
     items = list_skill_catalog()
     slim = []
     for it in items:
@@ -3062,6 +3065,12 @@ async def _h_list_skills(_args: dict) -> str:
 
 
 async def _h_read_skill(args: dict) -> str:
+    if args.get("_surface") == "mybot_local":
+        from .bot_skills import runtime_read
+        try:
+            return await runtime_read(args)
+        except Exception as exc:
+            return _err(str(exc))
     name = _str(args, "name")
     if not name:
         return _err("缺少 name：skill 目录名，如 fin-data-dossier")
@@ -4274,23 +4283,15 @@ _reg(
 )
 _reg(
     "list_skills",
-    "列出可用分析框架/方法论（name + description）。用户问「有什么分析框架」「可用方法论」「有哪些 skill」时调用。",
-    _schema({}),
+    "列出当前可用技能；Bot 仅能看到已分配和启用的技能，支持 keyword 检索和 offset 分页。",
+    _schema({"keyword":{"type":"string"},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":30}}),
     _h_list_skills,
     "📚",
 )
 _reg(
     "read_skill",
-    "读取指定方法论 skill 全文。用户问法匹配某类分析场景（看看 X / 今天有什么机会 / X 有什么信号 / 综述）时先读对应 skill 再执行。",
-    _schema(
-        {
-            "name": {
-                "type": "string",
-                "description": "skill 名，如 fin-data-dossier / fin-data-index",
-            }
-        },
-        ["name"],
-    ),
+    "按目录中的 id（放入 name 或 id）读取当前 Bot 已启用技能。非 Bot 运行时仍按 name 读取方法论。",
+    _schema({"name": {"type":"string"}, "id": {"type":"string"}, "version": {"type":"string"}}),
     _h_read_skill,
     "📚",
 )
@@ -5098,3 +5099,6 @@ _reg(
     access="write",
     credential_scope="user",
 )
+
+# Bot-owned versioned skills; shared registry is administrator-only.
+from . import bot_skills as _bot_skills  # noqa: E402,F401

@@ -227,6 +227,10 @@ async def invoke_tool(
     context.user_id 会写入 args['_user_id']，供 memory_* / watchlist_* 读取；其它 handler 忽略。
     """
 
+    from .skill_service import authorize_tool
+
+    if not authorize_tool(name, context):
+        return json.dumps({"ok": False, "code": "context_denied", "error": "工具授权拒绝: 当前 Bot 未获准使用此能力"}, ensure_ascii=False)
     spec = TOOL_REGISTRY.get(name)
     if spec is None:
         return f"未知工具: {name}"

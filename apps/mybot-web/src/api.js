@@ -88,7 +88,7 @@ async function binaryRequest(path) {
   return response.blob();
 }
 
-async function uploadRequest(path, file, { signal } = {}) {
+export async function uploadRequest(path, file, { signal } = {}) {
   const headers = { Accept: 'application/json' };
   const token = getToken();
   if (token) headers.Authorization = `Bearer ${token}`;

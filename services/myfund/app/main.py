@@ -74,6 +74,7 @@ from .screen_badcase_admin import router as screen_badcase_admin_router
 from .share_routes import _active_share_title
 from .share_routes import router as share_router
 from .skills_files import router as skills_files_router
+from .bot_skills import router as bot_skills_router, admin_router as skill_registry_router
 from .strategy_platform import router as strategy_platform_router
 from .subagent_admin import router as subagent_admin_router
 from .templates import router as templates_router
@@ -267,6 +268,8 @@ async def lifespan(_app: FastAPI):
     if config.DB_ENGINE == "mysql":
         warm_pool(config)
     init_db()
+    from .skill_service import bootstrap_creator
+    bootstrap_creator()
     _set_component_status("database", "ready")
     from .notify import settle_interrupted_deliveries
 
@@ -329,6 +332,9 @@ async def lifespan(_app: FastAPI):
         "notification_retries",
     )
     _set_component_status("notification_retries", "ready")
+    from .skill_service import review_worker
+    skill_review_task = monitor_runtime_task(asyncio.create_task(review_worker(), name="skill-review-worker"), "skill_review")
+    _set_component_status("skill_review", "ready")
     qq_listener = None
     try:
         # Lazy import keeps this optional dependency out of the default startup path.
@@ -364,6 +370,8 @@ async def lifespan(_app: FastAPI):
         yield
     finally:
         # Reject new submissions before any other service component begins shutdown.
+        skill_review_task.cancel()
+        await asyncio.gather(skill_review_task, return_exceptions=True)
         set_chat_jobs_accepting(False)
         set_background_tasks_accepting(False)
         await stop_engine(ext_watch_task)
@@ -544,6 +552,8 @@ app.include_router(agents_files_router)
 app.include_router(agent_prompt_templates_router)
 app.include_router(guides_files_router)
 app.include_router(skills_files_router)
+app.include_router(bot_skills_router)
+app.include_router(skill_registry_router)
 app.include_router(hard_rules_router)
 app.include_router(screen_badcase_admin_router)
 app.include_router(mybot_route_admin_router)

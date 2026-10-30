@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import AppShell from '../components/AppShell.jsx';
+import SharedSkillsAdmin from '../components/SharedSkillsAdmin.jsx';
 import { readCachedUser, skillsFilesApi, userApi } from '../api/client.js';
 import { useTranslation } from '../lib/i18n.js';
 import {
@@ -295,6 +296,8 @@ export default function SkillsAdmin() {
                 </button>
               )}
             </header>
+
+            <SharedSkillsAdmin />
 
             {notice && <div className="admin-notice">{notice}</div>}
             {listError && <div className="auth-error admin-list-error">{listError}</div>}

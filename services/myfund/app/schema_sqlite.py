@@ -1325,3 +1325,10 @@ SCHEMA += script_field_ddl(False)
 from .connector_schema import SQLITE_CONNECTOR_DDL
 
 SCHEMA += SQLITE_CONNECTOR_DDL
+
+# Versioned skills use the same shape on both database engines.
+from .skill_schema import skill_schema as _skill_schema
+SCHEMA += _skill_schema()
+
+from .skill_schema import skill_indexes as _skill_indexes
+SCHEMA += _skill_indexes()

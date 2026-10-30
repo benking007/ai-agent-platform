@@ -608,6 +608,8 @@ export function installDemoSession() {
   window.fetch = async (url, options = {}) => {
     const path = String(url);
     const method = String(options.method || 'GET').toUpperCase();
+    // Explicit local QA: skill requests use an isolated local backend, never fixtures in production.
+    if (params.has('skills-live') && /^\/api\/mybots\/[^/]+\/skills(?:\/|$)/.test(path)) return original(url, options);
     if (investmentDemo && /^\/api\/(?:user\/investment-|watchlist|search\/local)/.test(path)) {
       const address = new URL(path, window.location.origin);
       const route = address.pathname;

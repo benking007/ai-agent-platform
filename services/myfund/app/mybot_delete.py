@@ -227,6 +227,14 @@ def delete_owned_bot(user_id: int, bot_id: int) -> None:
                 conn.execute('UPDATE mybot_run SET peer_bot_id = NULL, peer_call_id = NULL WHERE user_id = ? AND peer_bot_id = ?', (uid, bid))
             for path in sorted(files, key=lambda value: len(value.parts), reverse=True):
                 stage(path)
+            # Private packages and policies belong to this Bot; shared skills remain.
+            if cols('skill_package'):
+                for skill in rows('skill_package', 'user_id = ? AND bot_id = ?', (uid, bid)):
+                    remove('skill_version', 'skill_id = ?', (skill['id'],))
+                    remove('skill_audit', 'skill_id = ?', (skill['id'],))
+                remove('skill_package', 'user_id = ? AND bot_id = ?', (uid, bid))
+                remove('skill_bot_policy', 'user_id = ? AND bot_id = ?', (uid, bid))
+                remove('skill_audit', 'user_id = ? AND bot_id = ?', (uid, bid))
             remove('mybot', 'id = ? AND user_id = ?', (bid, uid))
     from .mybot_stream import invalidate_run_stream
     for run_id in run_ids:

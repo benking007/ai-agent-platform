@@ -906,6 +906,10 @@ async def _run_handler(
 
     context.user_id 注入为 args['_user_id']，不改 handler 签名（现有工具忽略多余键）。
     """
+    from .skill_service import authorize_tool
+
+    if not authorize_tool(name, context):
+        return json.dumps({"ok": False, "code": "context_denied", "error": "工具授权拒绝: 当前 Bot 未获准使用此能力"}, ensure_ascii=False), None
     if allowlist is not None and name not in allowlist:
         return f"未知工具: {name}", None
     spec = TOOL_REGISTRY.get(name)
@@ -2100,6 +2104,9 @@ async def run_agent(
             tools_allowlist = bot_chat_tool_allowlist(
                 allow_task_writes=bool(context.get("user_turn"))
             )
+        if isinstance(context, dict) and context.get("surface") == "mybot_local":
+            from .skill_service import filter_tools
+            tools_allowlist = filter_tools(int(context.get("user_id") or 0), int(context.get("bot_id") or 0), tools_allowlist if tools_allowlist is not None else default_tool_allowlist(role_key))
         tools = _tools_payload(tools_allowlist, role=role_key)
         surface = ""
         if isinstance(context, dict):
@@ -2132,6 +2139,11 @@ async def run_agent(
             )
         except Exception:
             logger.warning("connector tools skipped")
+        # Account MCPs are merged after the global registry; apply the Bot boundary again.
+        if isinstance(context, dict) and context.get("surface") == "mybot_local":
+            from .skill_service import filter_tools
+            visible = filter_tools(int(context.get("user_id") or 0), int(context.get("bot_id") or 0), [item.get("function", {}).get("name") for item in tools])
+            tools = [item for item in tools if item.get("function", {}).get("name") in visible]
         # Handler authorization must use the exact same concrete names exposed
         # in the schema.  This also prevents a model from guessing a hidden tool
         # when the caller used the default metadata policy.

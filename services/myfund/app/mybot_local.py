@@ -149,6 +149,8 @@ def bot_chat_tool_allowlist(*, allow_task_writes: bool) -> list[str]:
                 continue
             names.append(name)
             seen.add(name)
+    if allow_task_writes:
+        names += ["create_skill_draft", "update_skill_draft", "submit_skill_review", "list_bot_skill_drafts"]
     return names
 
 
@@ -448,7 +450,11 @@ async def _execute_light_chat(
         except Exception:
             logger.warning("mybot memo injection skipped", exc_info=True)
             memo_block = ""
+    from .skill_service import filter_tools, runtime_hint
+
+    system_extra += runtime_hint(int(user_id), int(bot_id), turn.user_message)
     tool_names = bot_chat_tool_allowlist(allow_task_writes=turn.user_message)
+    tool_names = filter_tools(int(user_id), int(bot_id), tool_names)
     # 历史轨优先读主会话 transcript。没有条目时才退回 HistoryPack。
     # 便签是长期偏好，拼在历史后面，两边不互相改写。
     overhead_text = system_extra

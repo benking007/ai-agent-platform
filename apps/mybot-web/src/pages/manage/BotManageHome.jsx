@@ -5,8 +5,21 @@ import BotFace from '../../components/BotFace.jsx';
 import DeleteBotDialog from '../../components/DeleteBotDialog.jsx';
 import { useTranslation } from '../../components/PreferencesProvider.jsx';
 import ManageScaffold from './ManageScaffold.jsx';
+import LazyDialog from '../../components/LazyDialog.jsx';
+import { automationTheme } from '../../lib/automationTheme.js';
+import { botSkillsApi } from '../../features/skills/api.js';
+const loadSkillsDialog = () => import('../../features/skills/SkillsDialog.jsx');
 
 function RowIcon({ kind }) {
+  if (kind === 'skills') {
+    return (
+      <span className="manage-row-icon" aria-hidden="true">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round">
+          <path d="m12 3 9 9-9 9-9-9z" />
+        </svg>
+      </span>
+    );
+  }
   if (kind === 'expert') {
     return (
       <span className="manage-row-icon" aria-hidden="true">
@@ -45,14 +58,15 @@ function RowIcon({ kind }) {
   );
 }
 
-function ManageRow({ to, kind, label, badge }) {
+function ManageRow({ to, onClick, kind, label, badge }) {
+  const Tag = to ? Link : 'button';
   return (
-    <Link to={to} className="manage-row">
+    <Tag {...(to ? { to } : { type: 'button', onClick })} className="manage-row">
       <RowIcon kind={kind} />
       <span className="manage-row-label">{label}</span>
       {badge ? <span className="manage-row-badge">{badge}</span> : null}
       <span className="manage-row-chevron" aria-hidden="true">›</span>
-    </Link>
+    </Tag>
   );
 }
 
@@ -61,6 +75,9 @@ export default function BotManageHome() {
   const { id: botId } = useParams();
   const { bots, removeBot, directoryError } = useOutletContext();
   const navigate = useNavigate();
+  const [skillsOpen, setSkillsOpen] = useState(false);
+  const [skillCount, setSkillCount] = useState(0);
+  const [skillsRevision, setSkillsRevision] = useState(0);
   const [stats, setStats] = useState({ in_progress: 0, completed: 0 });
   const [scheduleEnabled, setScheduleEnabled] = useState(0);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -137,6 +154,8 @@ export default function BotManageHome() {
     };
   }, [botId]);
 
+  useEffect(() => { const controller = new AbortController(); botSkillsApi(botId).list(controller.signal).then((data) => { if (!controller.signal.aborted) setSkillCount(data.enabled_count || 0); }).catch(() => {}); return () => controller.abort(); }, [botId, skillsRevision]);
+
   const expertBadge = stats.in_progress > 0
     ? t('manage.inProgress', { count: stats.in_progress })
     : (stats.completed > 0 ? t('manage.completed', { count: stats.completed }) : null);
@@ -188,6 +207,12 @@ export default function BotManageHome() {
           kind="memo"
           label={t('manage.memos')}
         />
+        <ManageRow
+          onClick={() => setSkillsOpen(true)}
+          kind="skills"
+          label={t('skills.title')}
+          badge={t('skills.count', { count: skillCount })}
+        />
       </nav>
       <button
         type="button"
@@ -199,6 +224,7 @@ export default function BotManageHome() {
       >
         {t('bot.delete')}
       </button>
+      {bot && skillsOpen ? <LazyDialog load={loadSkillsDialog} title={t('skills.title')} botId={botId} themeStyle={automationTheme(bot)} onClose={() => setSkillsOpen(false)} onChanged={() => setSkillsRevision((value) => value + 1)} /> : null}
       {bot && confirmDelete ? (
         <DeleteBotDialog
           bot={bot}

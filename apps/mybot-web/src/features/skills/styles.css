@@ -1,0 +1,5 @@
+.bot-skills-dialog .modal-card.feature-dialog { width:min(1000px,calc(100vw - 32px)); }
+@media(max-width:720px) {
+ .bot-skills-dialog.modal-overlay { padding:8px; }
+ .bot-skills-dialog .modal-card.feature-dialog { width:calc(100vw - 16px); max-height:calc(100dvh - 16px); }
+}

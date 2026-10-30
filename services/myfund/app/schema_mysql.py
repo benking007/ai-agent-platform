@@ -1486,3 +1486,7 @@ from .connector_schema import CONNECTOR_TABLES, MYSQL_CONNECTOR_DDL
 
 MYSQL_SCHEMA += MYSQL_CONNECTOR_DDL
 MYSQL_TABLES[0:0] = list(CONNECTOR_TABLES)
+
+from .skill_schema import skill_schema as _skill_schema
+MYSQL_SCHEMA += _skill_schema(mysql=True)
+MYSQL_TABLES[:0] = ['skill_audit', 'skill_version', 'skill_package', 'skill_bot_policy']

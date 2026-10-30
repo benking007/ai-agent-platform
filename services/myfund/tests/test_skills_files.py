@@ -47,6 +47,12 @@ class SkillsFilesApiTests(unittest.TestCase):
     def setUpClass(cls):
         from app import skills_files
 
+        from app import config
+        cls.database_dir = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.database_dir.cleanup)
+        settings = patch.multiple(config, DB_ENGINE='sqlite', DB_PATH=str(Path(cls.database_dir.name) / 'skills.db'), JWT_SECRET='skill-files-fixture-secret-0123456789')
+        settings.start()
+        cls.addClassCleanup(settings.stop)
         init_db()
         cls.skills_dir = Path(tempfile.mkdtemp(prefix="myfund-skills-test-"))
         alpha = cls.skills_dir / "alpha-skill"
@@ -74,31 +80,13 @@ class SkillsFilesApiTests(unittest.TestCase):
         cls.dir_patch.start()
         cls.client = TestClient(app)
 
-        admin = cls.client.post(
-            "/api/auth/register",
-            json={"username": "skills_admin", "password": "pass1234"},
-        )
-        if admin.status_code >= 400:
-            admin = cls.client.post(
-                "/api/auth/login",
-                json={"username": "skills_admin", "password": "pass1234"},
-            )
-        cls.admin_headers = {"Authorization": f"Bearer {admin.json()['token']}"}
-        user = cls.client.post(
-            "/api/auth/register",
-            json={"username": "skills_user", "password": "pass1234"},
-        )
-        if user.status_code >= 400:
-            user = cls.client.post(
-                "/api/auth/login",
-                json={"username": "skills_user", "password": "pass1234"},
-            )
-        cls.user_headers = {"Authorization": f"Bearer {user.json()['token']}"}
+        # This suite tests skill-file authorization, not captcha/login flows.
+        from app.auth import create_token
         with get_conn() as conn:
-            conn.execute(
-                "UPDATE user SET role = 'admin' WHERE username = ?",
-                ("skills_admin",),
-            )
+            admin_id = conn.execute("INSERT INTO user (username,password_hash,role) VALUES ('skills_admin_fixture','unused','admin')").lastrowid
+            user_id = conn.execute("INSERT INTO user (username,password_hash) VALUES ('skills_user_fixture','unused')").lastrowid
+        cls.admin_headers = {"Authorization": "Bearer " + create_token(int(admin_id), "skills_admin_fixture")}
+        cls.user_headers = {"Authorization": "Bearer " + create_token(int(user_id), "skills_user_fixture")}
 
     @classmethod
     def tearDownClass(cls):

@@ -425,6 +425,13 @@ const TOOL_JSON_PAYLOAD_RE = /[：:]\s*[\[{]/;
 const TOOL_STATUS_ZH = {
   list_delivery_channels: '查看发送渠道',
   get_user_investment_context: '读取自选与投资偏好',
+  list_skills: '查找技能',
+  read_skill: '读取技能',
+  read_skill_resource: '读取技能资料',
+  list_bot_skill_drafts: '查看技能草稿',
+  create_skill_draft: '创建技能草稿',
+  update_skill_draft: '更新技能草稿',
+  submit_skill_review: '提交技能审查',
   send_im_message: '正在发送 IM 消息',
   send_email: '正在发送邮件',
   quote_a_realtime: '查询行情',
