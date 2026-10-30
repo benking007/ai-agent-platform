@@ -1,7 +1,9 @@
 import { normalizeLanguage, readLanguage } from './preferences.js';
 import { connectorCatalogEn, connectorCatalogZh } from './connectorCatalogMessages.js';
+import { investmentEn, investmentZh } from '../features/investment/messages.js';
 
 const zh = {
+  ...investmentZh,
   ...connectorCatalogZh,
   'bot.delete': '删除机器人',
   'bot.deletePrompt': '将清理所有与该机器人有关的数据，是否确认删除？',
@@ -228,6 +230,7 @@ const zh = {
   'tool.research': '检索研报',
   'tool.generic': '正在查询数据',
   'tool.deliveryChannels': '查看发送渠道',
+  'tool.investmentContext': '读取自选与投资偏好',
   'tool.sendIm': '正在发送 IM 消息',
   'tool.sendEmail': '正在发送邮件',
 
@@ -442,6 +445,7 @@ const zh = {
 };
 
 const en = {
+  ...investmentEn,
   ...connectorCatalogEn,
   'bot.delete': 'Delete bot',
   'bot.deletePrompt': 'All data associated with this bot will be deleted. Are you sure you want to delete it?',
@@ -668,6 +672,7 @@ const en = {
   'tool.research': 'Searching research',
   'tool.generic': 'Looking up data',
   'tool.deliveryChannels': 'Checking delivery channels',
+  'tool.investmentContext': 'Reading watchlist and investment preferences',
   'tool.sendIm': 'Sending an IM message',
   'tool.sendEmail': 'Sending email',
 
@@ -935,6 +940,7 @@ const CHROME_EXACT = {
   检索研报: 'tool.research',
   正在查询数据: 'tool.generic',
   查看发送渠道: 'tool.deliveryChannels',
+  读取自选与投资偏好: 'tool.investmentContext',
   '正在发送 IM 消息': 'tool.sendIm',
   正在发送邮件: 'tool.sendEmail',
   到价提醒: 'chat.taskPrice',

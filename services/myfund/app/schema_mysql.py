@@ -34,6 +34,7 @@ CREATE TABLE IF NOT EXISTS chat_job (
 """
 
 MYSQL_TABLES = [
+    "user_investment_profile",
     "knowledge_edge",
     "knowledge_entity",
     "knowledge_doc",
@@ -86,6 +87,15 @@ MYSQL_TABLES = [
 ]
 
 MYSQL_SCHEMA = f"""
+CREATE TABLE IF NOT EXISTS user_investment_profile (
+    user_id BIGINT NOT NULL PRIMARY KEY,
+    investment_goal VARCHAR(500) NOT NULL DEFAULT '',
+    risk_preference VARCHAR(500) NOT NULL DEFAULT '',
+    focus_areas VARCHAR(500) NOT NULL DEFAULT '',
+    analysis_habits VARCHAR(500) NOT NULL DEFAULT '',
+    updated_at VARCHAR(32) NOT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 CREATE TABLE IF NOT EXISTS security_master (
     symbol VARCHAR(32),
     ts_code VARCHAR(32),

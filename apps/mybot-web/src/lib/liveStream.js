@@ -424,6 +424,7 @@ const TOOL_JSON_PAYLOAD_RE = /[：:]\s*[\[{]/;
 
 const TOOL_STATUS_ZH = {
   list_delivery_channels: '查看发送渠道',
+  get_user_investment_context: '读取自选与投资偏好',
   send_im_message: '正在发送 IM 消息',
   send_email: '正在发送邮件',
   quote_a_realtime: '查询行情',

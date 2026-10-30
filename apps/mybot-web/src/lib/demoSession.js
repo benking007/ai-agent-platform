@@ -154,6 +154,23 @@ export function installDemoSession() {
   const checkNavigation = params.has('navigation-check');
   const errorCheck = params.get('error-check');
   const automationDemo = params.has('automation-demo');
+  const investmentDemo = params.has('investment-demo');
+  const investmentProfile = { investment_goal: '', risk_preference: '', focus_areas: '', analysis_habits: '' };
+  const investmentGroups = [{ id: 61, name: '默认', is_default: true }, { id: 62, name: '长期关注', is_default: false }];
+  const investmentItems = [
+    { id: 610, symbol: 'AAPL', name: 'Apple Inc.', type: 'us', market: 'US', group_id: 61 },
+    { id: 611, symbol: '09988', name: 'Alibaba Group Holding', type: 'hk', market: 'HK', group_id: 61 },
+    { id: 612, symbol: '00700', name: 'Tencent Holdings', type: 'hk', market: 'HK', group_id: 61 },
+    { id: 613, symbol: '000858', name: '五粮液', type: 'stock', market: 'CN', exchange: 'SZ', group_id: 61 },
+    { id: 614, symbol: '000001', name: '华夏成长混合', type: 'fund', market: 'CN', group_id: 61 },
+    { id: 615, symbol: '110022', name: '易方达消费行业股票', type: 'fund', market: 'CN', group_id: 62 },
+  ];
+  const investmentSearch = [
+    { code: '600519', name: '贵州茅台', type: 'stock', market: 'CN', exchange: 'SH' },
+    { code: 'MSFT', name: 'Microsoft Corporation', type: 'us', market: 'US' },
+    { code: '510300', name: '沪深300 ETF', type: 'fund', market: 'CN', exchange: 'SH' },
+    { code: '161725', name: '招商中证白酒指数', type: 'fund', market: 'CN' },
+  ];
   let errorRequests = 0;
   const markNavigation = (key) => {
     if (!checkNavigation) return;
@@ -591,6 +608,46 @@ export function installDemoSession() {
   window.fetch = async (url, options = {}) => {
     const path = String(url);
     const method = String(options.method || 'GET').toUpperCase();
+    if (investmentDemo && /^\/api\/(?:user\/investment-|watchlist|search\/local)/.test(path)) {
+      const address = new URL(path, window.location.origin);
+      const route = address.pathname;
+      const body = options.body ? JSON.parse(options.body) : {};
+      if (route === '/api/user/investment-context') {
+        if (params.get('investment-error') === 'context') return jsonResponse({ detail: 'Service unavailable' }, 503);
+        return jsonResponse({ preferences: investmentProfile, watchlist: investmentItems.map((row) => ({ ...row, group_name: investmentGroups.find((group) => group.id === row.group_id)?.name })), total: investmentItems.length, has_more: false });
+      }
+      if (route === '/api/user/investment-profile') {
+        if (method === 'PATCH') {
+          if (params.get('investment-error') === 'save') return jsonResponse({ detail: 'Service unavailable' }, 503);
+          Object.assign(investmentProfile, body);
+        }
+        return jsonResponse({ ...investmentProfile });
+      }
+      if (route === '/api/watchlist/groups') {
+        if (method === 'POST') { const row = { id: Date.now(), name: body.name, is_default: false }; investmentGroups.push(row); return jsonResponse(row, 201); }
+        return jsonResponse({ groups: investmentGroups });
+      }
+      if (route === '/api/search/local') {
+        const text = (address.searchParams.get('q') || '').toLowerCase();
+        return jsonResponse({ items: investmentSearch.filter((row) => `${row.code} ${row.name}`.toLowerCase().includes(text) && (address.searchParams.get('type') !== 'fund' || row.type === 'fund')) });
+      }
+      const group = Number(address.searchParams.get('group_id') || 61);
+      if (route === '/api/watchlist' && method === 'GET') return jsonResponse({ items: investmentItems.filter((row) => row.group_id === group) });
+      if (route === '/api/watchlist' && method === 'POST') {
+        if (investmentItems.some((row) => row.symbol === body.symbol)) return jsonResponse({ detail: '该标的已在自选列表中' }, 409);
+        const row = { ...body, id: Date.now() }; investmentItems.push(row); return jsonResponse(row, 201);
+      }
+      if (/^\/api\/watchlist\/\d+$/.test(route) && method === 'DELETE') {
+        const index = investmentItems.findIndex((row) => row.id === Number(route.split('/').pop()));
+        if (index >= 0) investmentItems.splice(index, 1);
+        return new Response(null, { status: 204 });
+      }
+      if (route === '/api/watchlist/quotes' || route === '/api/watchlist/funds') {
+        const funds = route.endsWith('/funds');
+        return jsonResponse({ items: investmentItems.filter((row) => row.group_id === group && (row.type === 'fund' && !row.exchange) === funds).map((row, index) => ({ ...row, price: [271.2, 144.3, 560.5, 133.8][index % 4], nav_current: 1.2345, change_pct: [1.48, 0.83, 1.64, 3.36][index % 4], updated_at: '2026-10-30 10:30:00', nav_date: funds ? '2026-10-29' : undefined })) });
+      }
+      return jsonResponse({ detail: 'Unsupported investment demo request' }, 400);
+    }
     if (checkNavigation && path === '/api/mybots' && method === 'GET') {
       markNavigation('demoBotListRequests');
     }

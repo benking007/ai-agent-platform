@@ -34,6 +34,15 @@ CREATE TABLE IF NOT EXISTS user (
 -- 邮箱唯一索引：老数据 email 多为 NULL，部分唯一索引允许多个 NULL 不冲突。
 CREATE UNIQUE INDEX IF NOT EXISTS idx_user_email ON user(email) WHERE email IS NOT NULL;
 
+CREATE TABLE IF NOT EXISTS user_investment_profile (
+    user_id INTEGER PRIMARY KEY REFERENCES user(id) ON DELETE CASCADE,
+    investment_goal TEXT NOT NULL DEFAULT '',
+    risk_preference TEXT NOT NULL DEFAULT '',
+    focus_areas TEXT NOT NULL DEFAULT '',
+    analysis_habits TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS holdings (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id       INTEGER NOT NULL REFERENCES user(id) ON DELETE CASCADE,

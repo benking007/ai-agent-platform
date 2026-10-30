@@ -1,0 +1,130 @@
+.investment-toggle, .investment-sidebar-top button {
+  display: grid; place-items: center; width: 42px; height: 42px; padding: 10px;
+  border: 1px solid var(--line); border-radius: 13px; background: var(--surface); color: var(--muted); cursor: pointer;
+}
+.investment-toggle { position: absolute; top: calc(14px + env(safe-area-inset-top, 0px)); right: calc(18px + env(safe-area-inset-right, 0px)); z-index: 5; }
+.investment-toggle svg, .investment-sidebar-top button svg { width: 22px; height: 22px; }
+.investment-toggle:hover, .investment-sidebar-top button:hover { background: var(--brand-soft); color: var(--brand-link); border-color: var(--brand); }
+.investment-sidebar { --investment-w: 300px; width: var(--investment-w); flex: none; min-height: 0; display: flex; flex-direction: column; border-left: 1px solid var(--line); background: var(--rail-bg); color: var(--ink); }
+.investment-sidebar-top { display: flex; align-items: center; justify-content: space-between; min-height: 72px; flex: none; padding: 14px 20px; font-size: 12px; color: var(--muted); }
+.investment-sidebar-top button { width: 36px; height: 36px; padding: 7px; border-color: transparent; background: transparent; }
+.investment-sidebar-scroll { overflow-y: auto; overscroll-behavior: contain; min-height: 0; padding: 12px 24px 28px; }
+.investment-section { margin-bottom: 32px; }
+.investment-section-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 14px; }
+.investment-section h2 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 17px; font-weight: 650; }
+.investment-count { display: inline-flex; align-items: center; justify-content: center; min-width: 23px; padding: 1px 6px; border-radius: 7px; background: var(--soft); color: var(--muted); font-size: 11px; font-weight: 500; }
+.investment-text-button { display: inline-flex; align-items: center; gap: 8px; border: 0; padding: 6px 0; background: transparent; color: var(--brand-link); cursor: pointer; font-size: 12px; white-space: nowrap; }
+.investment-text-button:hover { text-decoration: underline; text-underline-offset: 4px; }
+.investment-preview-list { list-style: none; margin: 0 0 12px; padding: 0; }
+.investment-preview-list li { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 78px; padding: 14px 0; border-bottom: 1px solid var(--line); }
+.investment-preview-list li:last-child { border-bottom: 0; }
+.investment-instrument { min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.investment-instrument strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; font-weight: 600; }
+.investment-instrument small, .investment-preview-quote small, .investment-data-time { color: var(--muted); font-size: 11px; }
+.investment-preview-quote { display: flex; flex-direction: column; gap: 4px; flex: none; text-align: right; font-variant-numeric: tabular-nums; }
+.investment-change { font-variant-numeric: tabular-nums; white-space: nowrap; color: var(--muted); font-size: 13px; }
+.investment-change.up { color: #c51d46; }
+.investment-change.down { color: #16805b; }
+html[data-theme="dark"] .investment-change.up { color: #ff7898; }
+html[data-theme="dark"] .investment-change.down { color: #69cba0; }
+.investment-add { width: 100%; min-height: 42px; display: flex; align-items: center; justify-content: center; gap: 8px; border: 1px dashed var(--quote); border-radius: 12px; background: transparent; color: var(--muted); cursor: pointer; font-size: 13px; }
+.investment-add:hover { background: var(--brand-soft); color: var(--brand-link); border-color: var(--brand); }
+.investment-add > span { font-size: 19px; line-height: 1; }
+.investment-quote-note { display: block; margin: 14px 0 0; color: var(--muted); font-size: 11px; line-height: 1.7; }
+.investment-preference-card { padding-top: 24px; border-top: 1px solid var(--line); }
+.investment-preference-card h2 { font-size: 15px; align-items: flex-start; }
+.investment-preference-card h2 svg { width: 21px; height: 21px; flex: none; }
+.investment-preference-card p { margin: 12px 0; color: var(--muted); font-size: 13px; line-height: 1.85; }
+.investment-preference-card dl { margin: 12px 0; }
+.investment-preference-card dl > div { margin-bottom: 12px; }
+.investment-preference-card dt { margin-bottom: 4px; color: var(--muted); font-size: 11px; }
+.investment-preference-card dd { margin: 0; font-size: 13px; line-height: 1.7; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.investment-private { display: flex; gap: 8px; margin-top: 24px; color: var(--muted); font-size: 12px; line-height: 1.8; }
+.investment-private > svg { width: 18px; height: 18px; flex: none; }
+.investment-private small { display: block; margin-top: 6px; font-size: 11px; }
+.investment-empty { padding: 24px 4px; color: var(--muted); text-align: center; }
+.investment-empty p { margin: 0 0 8px; font-size: 14px; }
+.investment-empty small { font-size: 12px; }
+.investment-skeleton { min-height: 312px; }
+.investment-skeleton > div { display: flex; flex-direction: column; gap: 9px; min-height: 78px; padding-top: 18px; }
+.investment-skeleton i { display: block; width: 76%; height: 14px; border-radius: 6px; background: var(--skeleton-line); }
+.investment-skeleton i + i { width: 42%; height: 10px; }
+.investment-sidebar .error-notice { padding: 12px; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }
+.investment-sidebar .error-notice-title { font-size: 13px; }
+.investment-sidebar .error-notice-description { font-size: 12px; }
+.investment-sidebar .error-notice-icon { width: 28px; height: 28px; border-radius: 8px; }
+.investment-sidebar .error-notice-icon svg { width: 20px; height: 20px; }
+.investment-sidebar .error-notice-body { min-width: 150px; }
+.investment-sidebar :focus-visible, .investment-toggle:focus-visible { outline: 2px solid var(--brand); outline-offset: 3px; }
+
+.investment-watchlist-dialog .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+.investment-watchlist-dialog .feature-dialog { width: min(880px, calc(100vw - 32px)); }
+.investment-profile-dialog .feature-dialog { width: min(680px, calc(100vw - 32px)); }
+.investment-intro { margin: 0 0 20px; color: var(--muted); font-size: 13px; line-height: 1.8; }
+.investment-profile-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
+.investment-profile-form label { min-width: 0; display: flex; flex-direction: column; gap: 9px; font-size: 14px; }
+.investment-profile-form label > span { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.investment-profile-form label > span small { font-size: 11px; color: var(--muted); }
+.investment-profile-form textarea { min-height: 128px; resize: vertical; font-size: 13px; line-height: 1.8; border-radius: 12px; padding: 12px; }
+.investment-counter { align-self: flex-end; color: var(--muted); font-size: 11px; }
+.investment-watchlist-toolbar { display: flex; align-items: center; gap: 8px; margin: 20px 0; }
+.investment-tabs { display: flex; align-items: center; gap: 4px; padding: 4px; border-radius: 999px; background: var(--soft); margin-right: auto; flex: none; }
+.investment-tabs button { border: 0; border-radius: 999px; padding: 8px 18px; background: transparent; color: var(--muted); cursor: pointer; font-size: 13px; }
+.investment-tabs button[aria-selected="true"] { background: var(--brand); color: var(--on-brand); }
+.investment-group { max-width: 38%; }
+.investment-group select { max-width: 100%; min-height: 38px; border: 1px solid var(--line); border-radius: 10px; padding: 8px 26px 8px 10px; background: var(--surface); color: var(--ink); font: inherit; font-size: 12px; }
+.investment-group-add { flex: none; width: 36px; height: 36px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface); color: var(--muted); font-size: 20px; cursor: pointer; }
+.investment-new-group { display: flex; gap: 8px; margin-bottom: 16px; align-items: center; }
+.investment-new-group input { min-width: 0; }
+.investment-new-group button { flex: none; }
+.investment-search { position: relative; margin-bottom: 12px; }
+.investment-search > svg { position: absolute; left: 14px; top: 14px; width: 19px; height: 19px; color: var(--muted); }
+.investment-search input { min-height: 48px; padding-left: 42px; font-size: 13px; }
+.investment-search-hint { margin: 12px 0 24px; color: var(--muted); font-size: 12px; }
+.investment-search-results { border: 1px solid var(--line); border-radius: 14px; padding: 4px 16px; margin-bottom: 24px; max-height: 260px; overflow-y: auto; }
+.investment-search-results > .investment-intro { margin: 10px 0; }
+.investment-search-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 0; border-bottom: 1px solid var(--line); }
+.investment-search-row:last-child { border-bottom: 0; }
+.investment-search-row > button { flex: none; font-size: 12px; }
+.investment-table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 13px; }
+.investment-table th { padding: 12px 8px; color: var(--muted); background: var(--soft); text-align: right; font-size: 12px; font-weight: 500; }
+.investment-table th:first-child { width: 43%; text-align: left; border-radius: 10px 0 0 10px; }
+.investment-table th:last-child { width: 15%; border-radius: 0 10px 10px 0; }
+.investment-table td { border-bottom: 1px solid var(--line); padding: 16px 8px; text-align: right; vertical-align: middle; overflow-wrap: anywhere; }
+.investment-table td:first-child { text-align: left; }
+.investment-data-time { display: block; margin-top: 4px; font-size: 10px; }
+.investment-remove { border: 0; padding: 6px 0 6px 8px; color: var(--muted); background: transparent; font-size: 12px; cursor: pointer; }
+.investment-remove:hover { color: var(--danger); }
+.investment-table-skeleton { min-height: 260px; border-radius: 12px; background: repeating-linear-gradient(to bottom, var(--soft) 0 54px, transparent 54px 68px); }
+.chat-shell:has(.investment-sidebar) > .reader-shade { right: 300px; }
+@media (min-width: 721px) and (max-width: 1000px) {
+  .investment-sidebar { --investment-w: 280px; }
+  .investment-sidebar-scroll { padding-left: 18px; padding-right: 18px; }
+  .chat-shell:has(.investment-sidebar) > .reader-shade { right: 280px; }
+}
+@media (max-width: 720px) {
+  .modal-overlay.investment-drawer { padding: 0; align-items: stretch; justify-content: flex-end; }
+  .investment-drawer .modal-card.feature-dialog { width: min(360px, calc(100vw - 24px)); max-height: 100dvh; height: 100dvh; border: 0; border-radius: 18px 0 0 18px; padding: calc(20px + env(safe-area-inset-top, 0px)) 24px calc(20px + env(safe-area-inset-bottom, 0px)); background: var(--rail-bg); }
+  .investment-drawer .feature-body { padding-top: 28px; }
+  .investment-drawer .feature-header { border-bottom: 0; }
+  .investment-drawer .feature-header .modal-title { font-size: 14px; color: var(--muted); font-weight: 500; }
+}
+@media (max-width: 600px) {
+  .investment-toggle { right: 10px; width: 38px; height: 38px; padding: 8px; }
+  .investment-profile-form { grid-template-columns: minmax(0, 1fr); gap: 14px; }
+  .investment-profile-form textarea { min-height: 98px; }
+  .investment-watchlist-dialog .feature-dialog, .investment-profile-dialog .feature-dialog { width: calc(100vw - 16px); }
+  .investment-tabs button { padding: 8px 12px; font-size: 12px; }
+  .investment-table th, .investment-table td { padding-left: 4px; padding-right: 4px; }
+  .investment-table th:first-child { width: 38%; }
+  .investment-table th:last-child { width: 16%; }
+  .investment-table .investment-instrument strong { font-size: 12px; white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .investment-table .investment-instrument small { font-size: 10px; overflow-wrap: anywhere; }
+  .investment-table .investment-change { font-size: 12px; }
+  .investment-group { max-width: 35%; }
+  .investment-group select { padding-right: 16px; font-size: 11px; }
+  .investment-new-group { flex-wrap: wrap; }
+  .investment-new-group input { flex: 1 1 100%; }
+  .investment-search-row .investment-instrument strong { font-size: 12px; }
+  .investment-search-row > button { padding-left: 12px; padding-right: 12px; }
+}

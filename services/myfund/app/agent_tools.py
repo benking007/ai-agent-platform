@@ -54,6 +54,7 @@ from .agent_tool_registry import (
 from . import mybot_memo as _mybot_memo  # noqa: F401 - 注册 memo_* 工具
 from . import mybot_library as _mybot_library  # noqa: F401 - 注册 library_* 工具
 from . import mybot_messaging as _mybot_messaging  # noqa: F401 - 注册账号消息发送工具
+from . import investment_context as _investment_context  # noqa: F401 - 注册用户投资背景读取工具
 from .facade_compat import resolve_facade_dependency
 from .time_semantics import parse_timestamp
 from .agent_tools_ifund_mcp import (

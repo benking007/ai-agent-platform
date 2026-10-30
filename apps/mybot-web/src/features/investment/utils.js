@@ -1,0 +1,45 @@
+export const PROFILE_FIELDS = ['investment_goal', 'risk_preference', 'focus_areas', 'analysis_habits'];
+const LISTED_FUND_EXCHANGES = new Set(['SH', 'SZ', 'XSHG', 'XSHE', 'SSE', 'SZSE']);
+
+// Keep myfund's split: exchange-listed ETFs appear in stocks, OTC funds in funds.
+export function isFundItem(item) {
+  return item?.type === 'fund' && !LISTED_FUND_EXCHANGES.has(String(item.exchange || '').toUpperCase());
+}
+export function isInvestmentItem(item) { return ['stock', 'hk', 'us', 'fund'].includes(item?.type); }
+export function emptyProfile(source = {}) { return Object.fromEntries(PROFILE_FIELDS.map((key) => [key, typeof source[key] === 'string' ? source[key] : ''])); }
+export function profileCount(source) { return PROFILE_FIELDS.filter((key) => source?.[key]?.trim()).length; }
+export function profileChanged(a, b) { return PROFILE_FIELDS.some((key) => (a?.[key] || '').trim() !== (b?.[key] || '').trim()); }
+export function finiteNumber(value) {
+  if (value == null || value === '' || typeof value === 'boolean') return null;
+  const number = Number(value);
+  return Number.isFinite(number) ? number : null;
+}
+export function formatChange(value) {
+  const number = finiteNumber(value);
+  return number === null ? '—' : `${number > 0 ? '+' : ''}${number.toFixed(2)}%`;
+}
+export function formatPrice(item, quote, language) {
+  const value = finiteNumber(isFundItem(item) ? (quote?.nav_current ?? quote?.unit_nav ?? quote?.nav) : quote?.price);
+  return value === null ? '—' : value.toLocaleString(language === 'en' ? 'en-US' : 'zh-CN', { maximumFractionDigits: isFundItem(item) ? 4 : 2 });
+}
+export function marketLabel(item) { return item.type === 'us' ? 'US' : item.type === 'hk' ? 'HK' : item.market || 'CN'; }
+
+export function usableSearchResults(rows, funds) {
+  return (rows || []).filter((item) => isInvestmentItem(item) && isFundItem(item) === funds);
+}
+
+// myfund also accepts a six-digit OTC fund code when directory search is empty.
+export function fundCodeFallback(rows, query, funds, searching) {
+  const code = String(query || '').trim();
+  if (!funds || searching || !/^\d{6}$/.test(code) || rows.some((row) => row.code === code)) return rows;
+  return [...rows, { code, name: '', type: 'fund', market: 'CN' }];
+}
+
+export function watchlistKey(item) {
+  const market = marketLabel(item).toUpperCase();
+  let symbol = String(item.symbol || item.code || '').toUpperCase();
+  if (market === 'CN') symbol = symbol.replace(/^(SH|SZ|BJ)(?=\d)/, '').replace(/\.(SH|SZ|BJ)$/, '');
+  if (market === 'HK') symbol = symbol.replace(/^HK(?=\d)/, '').replace(/\.HK$/, '').padStart(5, '0');
+  if (market === 'US') symbol = symbol.replace(/\.US$/, '');
+  return `${isFundItem(item) ? 'fund' : market}:${symbol}`;
+}

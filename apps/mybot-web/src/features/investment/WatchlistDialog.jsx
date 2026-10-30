@@ -1,0 +1,125 @@
+import { useEffect, useState } from 'react';
+import { useTranslation } from '../../components/PreferencesProvider.jsx';
+import ErrorNotice from '../../components/ErrorNotice.jsx';
+import FeatureDialog from '../automations/components/FeatureDialog.jsx';
+import { investmentApi, loadQuotes } from './api.js';
+import { isFundItem, isInvestmentItem, formatChange, finiteNumber, formatPrice, marketLabel, usableSearchResults, watchlistKey, fundCodeFallback } from './utils.js';
+
+export default function WatchlistDialog({ onClose, onChanged, initialGroup, onGroupChange }) {
+  const { t, language } = useTranslation();
+  const [groups, setGroups] = useState(null);
+  const [groupId, setGroupId] = useState(initialGroup);
+  const [items, setItems] = useState([]);
+  const [quotes, setQuotes] = useState({});
+  const [tab, setTab] = useState('stocks');
+  const [query, setQuery] = useState('');
+  const [results, setResults] = useState([]);
+  const [searching, setSearching] = useState(false);
+  const [searchError, setSearchError] = useState(null);
+  const [error, setError] = useState(null);
+  const [quoteError, setQuoteError] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(null);
+  const [revision, setRevision] = useState(0);
+  const [groupAttempt, setGroupAttempt] = useState(0);
+  const [newGroup, setNewGroup] = useState(false);
+  const [groupName, setGroupName] = useState('');
+  const [remove, setRemove] = useState(null);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    investmentApi.groups(controller.signal).then((data) => {
+      if (controller.signal.aborted) return;
+      const next = data.groups || []; setGroups(next); setError(null);
+      setGroupId((prev) => next.some((group) => String(group.id) === String(prev)) ? prev : next[0]?.id);
+    }).catch((err) => { if (!controller.signal.aborted) { setError(err); setLoading(false); } });
+    return () => controller.abort();
+  }, [groupAttempt]);
+
+  useEffect(() => {
+    if (!groupId) return undefined;
+    onGroupChange?.(groupId);
+    const controller = new AbortController();
+    setLoading(true); setError(null); setQuoteError(false); setQuotes({});
+    investmentApi.items(groupId, controller.signal).then(async (data) => {
+      if (controller.signal.aborted) return;
+      setItems((data.items || []).filter(isInvestmentItem)); setLoading(false);
+      const next = await loadQuotes(groupId, controller.signal);
+      if (!controller.signal.aborted) { setQuotes(next.quotes); setQuoteError(Boolean(next.error)); }
+    }).catch((err) => { if (!controller.signal.aborted) { setError(err); setLoading(false); } });
+    return () => controller.abort();
+  }, [groupId, revision, onGroupChange]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const text = query.trim();
+    setResults([]); setSearchError(null);
+    if (!text) { setSearching(false); return undefined; }
+    setSearching(true);
+    const timer = window.setTimeout(() => {
+      investmentApi.search(text, tab === 'funds', controller.signal).then((data) => {
+        if (!controller.signal.aborted) setResults(usableSearchResults(data.items, tab === 'funds'));
+      }).catch((err) => { if (!controller.signal.aborted) setSearchError(err); }).finally(() => { if (!controller.signal.aborted) setSearching(false); });
+    }, 300);
+    return () => { window.clearTimeout(timer); controller.abort(); };
+  }, [query, tab]);
+
+  function changed() { onChanged(); setRevision((value) => value + 1); }
+  async function add(item) {
+    if (busy || !groupId) return;
+    setBusy(item.code); setError(null);
+    try {
+      await investmentApi.add({ symbol: item.code, name: item.name || '', type: item.type, market: item.market || undefined, exchange: item.exchange || undefined, group_id: Number(groupId) });
+      changed();
+    } catch (err) { setError(err); }
+    finally { setBusy(null); }
+  }
+  async function removeItem() {
+    if (busy || !remove) return;
+    setBusy(`remove-${remove.id}`); setError(null);
+    try { await investmentApi.remove(remove.id); setRemove(null); changed(); }
+    catch (err) { setError(err); setRemove(null); }
+    finally { setBusy(null); }
+  }
+  async function createGroup(event) {
+    event.preventDefault();
+    if (busy || !groupName.trim()) return;
+    setBusy('group'); setError(null);
+    try {
+      const next = await investmentApi.createGroup(groupName.trim());
+      setGroups((prev) => [...(prev || []), next]); setGroupId(next.id); setNewGroup(false); setGroupName(''); onChanged();
+    } catch (err) { setError(err); }
+    finally { setBusy(null); }
+  }
+  const funds = tab === 'funds';
+  const matches = fundCodeFallback(results, query, funds, searching);
+  const rows = items.filter((item) => isFundItem(item) === funds);
+  const existing = new Set(items.map(watchlistKey));
+  return <>
+    <FeatureDialog title={t('invest.watchlist')} onClose={onClose} busy={Boolean(busy)} className="investment-watchlist-dialog" wide>
+      <p className="investment-intro">{t('invest.emptyHint')}</p>
+      {error ? <ErrorNotice error={error} onRetry={() => groups ? setRevision((value) => value + 1) : setGroupAttempt((value) => value + 1)} /> : null}
+      <div className="investment-watchlist-toolbar">
+        <div className="investment-tabs" role="tablist" aria-label={t('invest.watchlist')}>{['stocks', 'funds'].map((value) => <button type="button" key={value} role="tab" aria-selected={tab === value} disabled={Boolean(busy)} onClick={() => { setTab(value); setQuery(''); }}>{t(`invest.${value}`)}</button>)}</div>
+        <label className="investment-group"><span className="sr-only">{t('invest.group')}</span><select aria-label={t('invest.group')} value={groupId || ''} onChange={(event) => { setGroupId(event.target.value); setQuery(''); }} disabled={!groups || Boolean(busy)}>{(groups || []).map((group) => <option key={group.id} value={group.id}>{group.is_default && group.name === '默认' ? t('invest.defaultGroup') : group.name}</option>)}</select></label>
+        <button type="button" className="investment-group-add" title={t('invest.newGroup')} aria-label={t('invest.newGroup')} onClick={() => setNewGroup((value) => !value)} disabled={Boolean(busy)}>＋</button>
+      </div>
+      {newGroup ? <form className="investment-new-group" onSubmit={createGroup}><input value={groupName} onChange={(event) => setGroupName(event.target.value)} maxLength={64} placeholder={t('invest.groupName')} aria-label={t('invest.groupName')} disabled={Boolean(busy)} /><button type="submit" className="btn-primary" disabled={Boolean(busy) || !groupName.trim()}>{t('invest.create')}</button><button type="button" className="btn-secondary" onClick={() => setNewGroup(false)} disabled={Boolean(busy)}>{t('invest.cancel')}</button></form> : null}
+      <div className="investment-search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" /><path d="m16 16 5 5" /></svg><input type="search" value={query} onChange={(event) => setQuery(event.target.value)} maxLength={64} placeholder={t(funds ? 'invest.searchFunds' : 'invest.searchStocks')} aria-label={t(funds ? 'invest.searchFunds' : 'invest.searchStocks')} disabled={!groupId || Boolean(busy)} /></div>
+      {query.trim() ? <section className="investment-search-results" aria-live="polite">
+        {searchError ? <ErrorNotice error={searchError} /> : null}
+        {searching ? <p className="investment-intro">{t('invest.searching')}</p> : !matches.length ? <p className="investment-intro">{t('invest.noResults')}</p> : matches.map((item) => {
+          const added = existing.has(watchlistKey(item));
+          return <div className="investment-search-row" key={`${item.type}-${item.code}-${item.exchange || ''}`}><div className="investment-instrument"><strong>{item.name || item.code}</strong><small>{item.code} · {marketLabel(item)}</small></div><button type="button" className={added ? 'btn-secondary' : 'btn-primary'} aria-label={`${t(added ? 'invest.added' : 'invest.add')} ${item.name || item.code}`} disabled={added || Boolean(busy)} onClick={() => add(item)}>{t(added ? 'invest.added' : busy === item.code ? 'invest.saving' : 'invest.add')}</button></div>;
+        })}
+      </section> : null}
+      {!query.trim() ? <p className="investment-search-hint">{t('invest.searchHint')}</p> : null}
+      {loading ? <div className="investment-table-skeleton" role="status" aria-label={t('manage.loading')} /> : rows.length ? <div className="investment-table-wrap"><table className="investment-table"><thead><tr><th>{t('invest.name')}</th><th>{t('invest.price')}</th><th>{t('invest.change')}</th><th><span className="sr-only">{t('invest.action')}</span></th></tr></thead><tbody>{rows.map((item) => {
+        const quote = quotes[item.id]; const change = finiteNumber(quote?.change_pct);
+        return <tr key={item.id}><td><div className="investment-instrument"><strong>{item.name || item.symbol}</strong><small>{item.symbol} · {marketLabel(item)}</small></div></td><td><span>{formatPrice(item, quote, language)}</span>{quote?.nav_date || quote?.updated_at ? <small className="investment-data-time">{quote.nav_date || String(quote.updated_at).replace('T', ' ').slice(0, 16)}</small> : null}</td><td className={`investment-change${change > 0 ? ' up' : change < 0 ? ' down' : ''}`}>{formatChange(quote?.change_pct)}</td><td><button type="button" className="investment-remove" aria-label={`${t('invest.remove')} ${item.name || item.symbol}`} onClick={() => setRemove(item)} disabled={Boolean(busy)}>{t('invest.remove')}</button></td></tr>;
+      })}</tbody></table></div> : <div className="investment-empty"><p>{t(funds ? 'invest.emptyFunds' : 'invest.emptyStocks')}</p></div>}
+      <p className="investment-quote-note">{t(quoteError ? 'invest.quoteUnavailable' : 'invest.quoteNote')}</p>
+    </FeatureDialog>
+    {remove ? <FeatureDialog title={t('invest.confirmRemove')} busy={Boolean(busy)} onClose={() => setRemove(null)} actions={<><button type="button" className="btn-secondary" onClick={() => setRemove(null)} disabled={Boolean(busy)}>{t('invest.cancel')}</button><button type="button" className="btn-primary" onClick={removeItem} disabled={Boolean(busy)}>{t('invest.confirmRemove')}</button></>}><p>{t('invest.removeHint', { name: remove.name || remove.symbol })}</p></FeatureDialog> : null}
+  </>;
+}

@@ -3,6 +3,7 @@ import { Link, useNavigate, useOutlet, useParams, useSearchParams } from 'react-
 import { automationsApi, mybotsApi, setToken } from '../api.js';
 import { useBotActivity } from '../components/BotActivityProvider.jsx';
 import { useTranslation } from '../components/PreferencesProvider.jsx';
+import InvestmentSidebar from '../features/investment/InvestmentSidebar.jsx';
 import { choiceLabel, localizeChrome } from '../lib/i18n.js';
 import { BotMarkdown, PlainTextWithEmails } from '../lib/markdown.jsx';
 import {
@@ -667,6 +668,7 @@ function revokeHeldUrls(bucket) {
 
 export default function Chat({ creating = false }) {
   const { t, language } = useTranslation();
+  const [investmentOpen, setInvestmentOpen] = useState(false);
   const { id } = useParams();
   const focusIdRef = useRef(id);
   focusIdRef.current = id;
@@ -2332,6 +2334,7 @@ export default function Chat({ creating = false }) {
           )}
         </div>
         {management}
+        {!management ? <InvestmentSidebar open={investmentOpen} onOpenChange={setInvestmentOpen} /> : null}
       </div>
       {readerView ? (
         <Reader

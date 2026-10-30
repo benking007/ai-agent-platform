@@ -1,0 +1,111 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { useTranslation } from '../../components/PreferencesProvider.jsx';
+import ErrorNotice from '../../components/ErrorNotice.jsx';
+import LazyDialog from '../../components/LazyDialog.jsx';
+import FeatureDialog from '../automations/components/FeatureDialog.jsx';
+import { investmentApi, loadQuotes } from './api.js';
+import { formatChange, formatPrice, finiteNumber, marketLabel, profileCount } from './utils.js';
+import './styles.css';
+
+const loadWatchlist = () => import('./WatchlistDialog.jsx');
+const loadPreferences = () => import('./PreferencesDialog.jsx');
+
+export function PanelIcon({ open = false }) {
+  return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3" /><path d="M15 4v16" /><path d={open ? 'm8 9 3 3-3 3' : 'm11 9-3 3 3 3'} /></svg>;
+}
+
+function HeartIcon() { return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><path d="M20.8 5.6a5 5 0 0 0-7.1 0L12 7.3l-1.7-1.7a5 5 0 0 0-7.1 7.1L12 21l8.8-8.3a5 5 0 0 0 0-7.1Z" /></svg>; }
+
+export function QuoteChange({ value }) {
+  const number = finiteNumber(value);
+  return <span className={`investment-change${number > 0 ? ' up' : number < 0 ? ' down' : ''}`}>{formatChange(value)}</span>;
+}
+
+export default function InvestmentSidebar({ open, onOpenChange }) {
+  const { t, language } = useTranslation();
+  const [compact, setCompact] = useState(() => window.matchMedia('(max-width: 720px)').matches);
+  const [context, setContext] = useState(null);
+  const [quotes, setQuotes] = useState({});
+  const [error, setError] = useState(null);
+  const [quoteError, setQuoteError] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [revision, setRevision] = useState(0);
+  const [dialog, setDialog] = useState(null);
+  const [activeGroup, setActiveGroup] = useState(null);
+  const alive = useRef(true);
+  const toggle = useRef(null);
+  const collapse = useRef(null);
+  const wasOpen = useRef(false);
+  useEffect(() => {
+    if (open && !compact) collapse.current?.focus({ preventScroll: true });
+    if (!open && wasOpen.current) toggle.current?.focus({ preventScroll: true });
+    wasOpen.current = open;
+  }, [open, compact]);
+  useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
+  useEffect(() => {
+    const media = window.matchMedia('(max-width: 720px)');
+    const sync = () => setCompact(media.matches);
+    media.addEventListener('change', sync);
+    return () => media.removeEventListener('change', sync);
+  }, []);
+
+  const refresh = useCallback(() => setRevision((value) => value + 1), []);
+  useEffect(() => {
+    if (!open) return undefined;
+    const controller = new AbortController();
+    setLoading(true);
+    investmentApi.context(controller.signal).then(async (data) => {
+      if (controller.signal.aborted) return;
+      setContext(data); setError(null); setLoading(false);
+      const groups = [...new Set((data.watchlist || []).slice(0, 4).map((item) => item.group_id))];
+      const results = await Promise.all(groups.map((id) => loadQuotes(id, controller.signal)));
+      if (controller.signal.aborted) return;
+      setQuotes(Object.assign({}, ...results.map((result) => result.quotes)));
+      setQuoteError(results.some((result) => Boolean(result.error)));
+    }).catch((err) => { if (!controller.signal.aborted) { setError(err); setLoading(false); } });
+    return () => controller.abort();
+  }, [open, revision]);
+  useEffect(() => {
+    if (!open || dialog) return undefined;
+    const update = () => { if (document.visibilityState === 'visible') refresh(); };
+    const timer = window.setInterval(update, 60000);
+    window.addEventListener('focus', update);
+    return () => { window.clearInterval(timer); window.removeEventListener('focus', update); };
+  }, [open, dialog, refresh]);
+
+  function close() { onOpenChange(false); }
+  function updatedProfile(profile) { if (alive.current) { setContext((prev) => prev ? { ...prev, preferences: profile } : prev); refresh(); } }
+  const count = profileCount(context?.preferences);
+  const content = <>
+    <section className="investment-section">
+      <header className="investment-section-heading"><h2>{t('invest.watchlist')} {context ? <span className="investment-count">{context.total}</span> : null}</h2><button className="investment-text-button" type="button" onClick={() => setDialog('watchlist')}>{t('invest.viewAll')} <span aria-hidden="true">↗</span></button></header>
+      {error ? <ErrorNotice error={error} onRetry={refresh} pending={loading} /> : null}
+      {!context && loading ? <div className="investment-skeleton" role="status" aria-label={t('manage.loading')}>{[1, 2, 3, 4].map((key) => <div key={key}><i /><i /></div>)}</div> : null}
+      {context && !context.total ? <div className="investment-empty"><p>{t('invest.empty')}</p><small>{t('invest.emptyHint')}</small></div> : null}
+      {context?.watchlist?.length ? <ul className="investment-preview-list">{context.watchlist.slice(0, 4).map((item) => <li key={item.id}>
+        <div className="investment-instrument"><strong title={item.name || item.symbol}>{item.name || item.symbol}</strong><small>{item.symbol} · {marketLabel(item)}</small></div>
+        <div className="investment-preview-quote"><QuoteChange value={quotes[item.id]?.change_pct} /><small>{formatPrice(item, quotes[item.id], language)}</small></div>
+      </li>)}</ul> : null}
+      <button type="button" className="investment-add" onClick={() => setDialog('watchlist')}><span aria-hidden="true">＋</span>{t('invest.add')}</button>
+      {context?.watchlist?.length ? <small className="investment-quote-note">{t(quoteError ? 'invest.quoteUnavailable' : 'invest.previewQuoteNote')}</small> : null}
+    </section>
+    <section className="investment-section investment-preference-card">
+      <h2><HeartIcon />{t(count ? 'invest.preferences' : 'invest.preferenceLead')}</h2>
+      <p>{count ? t('invest.preferenceCount', { count }) : t('invest.preferenceHint')}</p>
+      {count ? <dl>{['investment_goal', 'risk_preference', 'focus_areas', 'analysis_habits'].filter((key) => context.preferences[key]).map((key) => <div key={key}><dt>{t(`invest.${key}`)}</dt><dd>{context.preferences[key]}</dd></div>)}</dl> : null}
+      <button type="button" className="investment-text-button" onClick={() => setDialog('preferences')}>{t('invest.editPreferences')} <span aria-hidden="true">›</span></button>
+    </section>
+    <footer className="investment-private"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><path d="m12 3 8 4v5c0 5-8 9-8 9s-8-4-8-9V7l8-4Z" /><path d="m8 12 3 3 5-6" /></svg><span>{t('invest.privacy')}<small>{t('invest.contextHint')}</small></span></footer>
+  </>;
+
+  return <>
+    {!open ? <button ref={toggle} type="button" className="investment-toggle" aria-label={t('invest.expand')} title={t('invest.expand')} aria-expanded={false} aria-controls="investment-sidebar" onClick={() => onOpenChange(true)}><PanelIcon /></button> : null}
+    {open && !compact ? <aside className="investment-sidebar" id="investment-sidebar" aria-label={t('invest.title')}>
+      <header className="investment-sidebar-top"><span>{t('invest.title')}</span><button ref={collapse} type="button" aria-label={t('invest.collapse')} title={t('invest.collapse')} aria-expanded={true} aria-controls="investment-sidebar" onClick={close}><PanelIcon open /></button></header>
+      <div className="investment-sidebar-scroll">{content}</div>
+    </aside> : null}
+    {open && compact ? <FeatureDialog title={t('invest.title')} className="investment-drawer" onClose={close}>{content}</FeatureDialog> : null}
+    {dialog === 'watchlist' ? <LazyDialog load={loadWatchlist} title={t('invest.watchlist')} initialGroup={activeGroup} onGroupChange={setActiveGroup} onChanged={refresh} onClose={() => setDialog(null)} /> : null}
+    {dialog === 'preferences' ? <LazyDialog load={loadPreferences} title={t('invest.preferences')} onSaved={updatedProfile} onClose={() => setDialog(null)} /> : null}
+  </>;
+}
