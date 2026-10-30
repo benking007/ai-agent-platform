@@ -73,7 +73,9 @@ def append_notification_footer(
     stamp = str(as_of or "").strip()
     if stamp:
         parts.append(f"数据时间：{stamp}")
-    cleaned = [str(item).strip() for item in (gaps or []) if str(item).strip()]
+    from .gap_alert import dedupe_gap_texts
+
+    cleaned = dedupe_gap_texts(gaps or [])
     if cleaned:
         parts.append("缺失：" + "；".join(cleaned[:5]))
     footer = " ".join(parts)

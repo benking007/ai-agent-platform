@@ -57,6 +57,7 @@ def send_outcomes(
     """逐节点投递；每个节点的 warning 片段收进 ``notes``，由 ``join_notes`` 拼回旧文案。"""
     from ...notify import send_notification
     from ...share_routes import ensure_artifact_share
+    from ...gap_alert import dedupe_gap_texts, filter_repeated_gap_texts
     from ...workflow_notifications import (
         append_notification_footer,
         prompt_notification_body,
@@ -68,6 +69,11 @@ def send_outcomes(
         return outcomes
     summaries: dict[str, str] = {}
     title = str(task.get("name") or "").strip() or "工作流通知"
+    gap_scope = f"workflow:{int(user_id)}:{task.get('id')}"
+    if any(as_text(spec.get("channel")) for spec in notify_nodes):
+        visible_gaps = filter_repeated_gap_texts(gap_scope, material_gaps or [])
+    else:
+        visible_gaps = dedupe_gap_texts(material_gaps or [])
     for spec in notify_nodes:
         started = time.monotonic()
         channel = as_text(spec.get("channel"))
@@ -112,7 +118,7 @@ def send_outcomes(
                         "workflow artifact share failed run_id=%s: %s", run_id, exc
                     )
                     outcome.notes.append(f"产物分享链接生成失败：{exc}")
-            body = append_notification_footer(body, as_of=as_of, gaps=material_gaps)
+            body = append_notification_footer(body, as_of=as_of, gaps=visible_gaps)
             if channel.lower() == "mybot":
                 bot_raw = task.get("bot_id")
                 try:

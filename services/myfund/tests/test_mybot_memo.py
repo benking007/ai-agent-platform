@@ -506,6 +506,74 @@ class MemoStoreTests(unittest.TestCase):
             preview_for_owner(self.alice_id, bot_id)["text"],
         )
 
+    def test_search_like_escape_is_valid_on_mysql_and_sqlite(self):
+        bot_id = self._bot(self.alice, "转义便签")
+        literal = create_memo(
+            user_id=self.alice_id,
+            bot_id=bot_id,
+            what="100%_ok!",
+            who="Alice%",
+            now=_SHANGHAI_HOURS[8],
+        )
+        widened = create_memo(
+            user_id=self.alice_id,
+            bot_id=bot_id,
+            what="100X_ok!",
+            who="Alice%",
+            now=_SHANGHAI_HOURS[9],
+        )
+        other_who = create_memo(
+            user_id=self.alice_id,
+            bot_id=bot_id,
+            what="100%_ok!",
+            who="AliceX",
+            now=_SHANGHAI_HOURS[10],
+        )
+        captured: list[tuple[str, tuple]] = []
+
+        class _CapturingConn:
+            def __init__(self, inner):
+                self._inner = inner
+                self._conn = inner
+
+            def __enter__(self):
+                self._conn = self._inner.__enter__()
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                return self._inner.__exit__(exc_type, exc, tb)
+
+            def execute(self, sql, params=()):
+                captured.append((str(sql), tuple(params)))
+                return self._conn.execute(sql, params)
+
+            def __getattr__(self, name):
+                return getattr(self._conn, name)
+
+        def _wrapped():
+            return _CapturingConn(get_conn())
+
+        with patch("app.mybot_memo.get_conn", _wrapped):
+            found = search_memos(
+                self.alice_id,
+                bot_id,
+                query="100%_ok!",
+                who="Alice%",
+                what="100%_ok!",
+            )
+        like_sql = [sql for sql, _params in captured if "LIKE" in sql.upper()]
+        self.assertTrue(like_sql)
+        for sql in like_sql:
+            self.assertIn("ESCAPE '!'", sql)
+            self.assertNotRegex(sql, r"ESCAPE\s+'\\")
+            self.assertNotIn("\\", sql)
+        bound = [value for _sql, params in captured for value in params]
+        self.assertIn("%100!%!_ok!!%", bound)
+        self.assertIn("%Alice!%%", bound)
+        self.assertEqual([item["id"] for item in found], [literal["id"]])
+        self.assertNotIn(widened["id"], [item["id"] for item in found])
+        self.assertNotIn(other_who["id"], [item["id"] for item in found])
+
 
 if __name__ == "__main__":
     unittest.main()

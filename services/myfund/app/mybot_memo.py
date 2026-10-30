@@ -677,6 +677,21 @@ def delete_memo(user_id: int, bot_id: int, memo_id: int) -> bool:
         return True
 
 
+# MySQL 默认把字符串里的 \' 当成转义引号，ESCAPE '\' 会 1064。
+# SQLite 不吃这层反斜杠转义，所以同一条 SQL 在 SQLite 能过、在 MySQL 失败。
+# 与 security_master 一样用 '!' 做 LIKE 转义符。
+_LIKE_ESCAPE_SQL = "ESCAPE '!'"
+
+
+def _like_pattern(term: str) -> str:
+    escaped = term.replace("!", "!!").replace("%", "!%").replace("_", "!_")
+    return f"%{escaped}%"
+
+
+def _memo_like_sql(field: str) -> str:
+    return f"{field} LIKE ? {_LIKE_ESCAPE_SQL}"
+
+
 def search_memos(
     user_id: int,
     bot_id: int,
@@ -700,27 +715,21 @@ def search_memos(
         params.append(now)
     like_fields = ("what", "who", "when_text", "how", "why", "memo")
 
-    def _like(term: str) -> str:
-        escaped = (
-            term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-        )
-        return f"%{escaped}%"
-
     needle = str(query or "").strip()
     if needle:
-        token = _like(needle)
+        token = _like_pattern(needle)
         clauses.append(
-            "(" + " OR ".join(f"{field} LIKE ? ESCAPE '\\'" for field in like_fields) + ")"
+            "(" + " OR ".join(_memo_like_sql(field) for field in like_fields) + ")"
         )
         params.extend([token] * len(like_fields))
     who_text = str(who or "").strip()
     if who_text:
-        clauses.append("who LIKE ? ESCAPE '\\'")
-        params.append(_like(who_text))
+        clauses.append(_memo_like_sql("who"))
+        params.append(_like_pattern(who_text))
     what_text = str(what or "").strip()
     if what_text:
-        clauses.append("what LIKE ? ESCAPE '\\'")
-        params.append(_like(what_text))
+        clauses.append(_memo_like_sql("what"))
+        params.append(_like_pattern(what_text))
     params.append(bounded)
     sql = (
         "SELECT * FROM mybot_memo WHERE "

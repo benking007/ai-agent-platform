@@ -34,6 +34,8 @@ DISCLAIMER = "净值估算仅供参考，实际涨跌幅以基金公司公布为
 
 NAV_STALE_SECONDS = 3600
 REALTIME_QUOTES_TTL_SECONDS = 3.0
+REALTIME_QUOTES_ATTEMPTS = 2
+REALTIME_QUOTES_RETRY_BACKOFF_SECONDS = 0.2
 
 STRATEGIES = (
     "etf_linkage",
@@ -1708,20 +1710,59 @@ class FundDataClient:
         if cached and now - cached[0] <= REALTIME_QUOTES_TTL_SECONDS:
             return _copy_quote_map(cached[1])
         out: dict[str, dict] = {}
+        failed = False
         chunk_size = 12
         for i in range(0, len(parts), chunk_size):
             chunk = parts[i : i + chunk_size]
-            data = await _soft_get(
-                f"{self.fin_base}/api/v1/realtime/quotes",
-                {"symbols": ",".join(chunk)},
-                timeout=12.0,
-            )
+            data = None
+            for attempt in range(1, REALTIME_QUOTES_ATTEMPTS + 1):
+                data = await _soft_get(
+                    f"{self.fin_base}/api/v1/realtime/quotes",
+                    {"symbols": ",".join(chunk)},
+                    timeout=12.0,
+                )
+                if data is not None:
+                    break
+                if attempt < REALTIME_QUOTES_ATTEMPTS:
+                    logger.warning(
+                        "realtime quotes timeout/transient failure, retry %s/%s symbols=%s",
+                        attempt,
+                        REALTIME_QUOTES_ATTEMPTS,
+                        ",".join(chunk),
+                    )
+                    await asyncio.sleep(REALTIME_QUOTES_RETRY_BACKOFF_SECONDS)
+            if data is None:
+                failed = True
+                logger.warning(
+                    "realtime quotes chunk failed after %s attempts symbols=%s",
+                    REALTIME_QUOTES_ATTEMPTS,
+                    ",".join(chunk),
+                )
+                continue
             for row in _items(data):
                 key = str(row.get("symbol") or "").strip()
                 if key:
                     out[key] = row
-        _REALTIME_QUOTES_CACHE[cache_key] = (_time.monotonic(), _copy_quote_map(out))
-        return _copy_quote_map(out)
+        if failed:
+            previous = cached[1] if cached and cached[1] else {}
+            merged = dict(previous)
+            merged.update(out)
+            if merged:
+                logger.warning(
+                    "realtime quotes degraded to last good cache symbols=%s",
+                    ",".join(parts),
+                )
+                stored = _copy_quote_map(merged)
+                _REALTIME_QUOTES_CACHE[cache_key] = (_time.monotonic(), stored)
+                return _copy_quote_map(stored)
+            return {}
+        if not out:
+            # 上游成功但没有报价：丢掉该 key 的旧缓存，避免继续把过期价当成有效行情。
+            _REALTIME_QUOTES_CACHE.pop(cache_key, None)
+            return {}
+        stored = _copy_quote_map(out)
+        _REALTIME_QUOTES_CACHE[cache_key] = (_time.monotonic(), stored)
+        return _copy_quote_map(stored)
 
     async def precious_metal_change(self) -> float | None:
         product = str(

@@ -1764,12 +1764,15 @@ def _merge_specialist_unresolved_gaps(
 ) -> None:
     """Project specialist partial/failed gaps onto automation outcome semantics."""
 
+    from .gap_alert import dedupe_gap_mappings
+
     existing = {
         str(item.get("gap_id") or "")
         for item in unresolved_gaps
         if isinstance(item, Mapping)
     }
-    for index, raw in enumerate(dispatch_snapshot.get("gaps") or [], 1):
+    rows = dedupe_gap_mappings(dispatch_snapshot.get("gaps") or [])
+    for index, raw in enumerate(rows, 1):
         if not isinstance(raw, Mapping):
             continue
         subagent = re.sub(

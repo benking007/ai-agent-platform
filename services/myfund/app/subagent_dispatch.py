@@ -374,11 +374,17 @@ class SpecialistDispatchState:
             "total_limit": self.total_limit,
             "terminal_counts": counts,
             "partial": bool(counts["partial"] or counts["failed"]),
-            "gaps": gaps[:32],
+            "gaps": _deduped_gaps(gaps)[:32],
             "tool_calls": list(dict.fromkeys(tools))[:64],
             "subagent_runs": records,
             "results": results,
         }
+
+
+def _deduped_gaps(items: Any) -> list[dict[str, Any]]:
+    from .gap_alert import dedupe_gap_mappings
+
+    return dedupe_gap_mappings(items)
 
 
 def _context_number(context: Mapping[str, Any], key: str, default: int) -> int:
@@ -1441,12 +1447,12 @@ async def dispatch_subagents(
             f"{item.get('subagent')}={item.get('status')}: {item.get('summary')}"
             for item in results
         )[:4_000],
-        "gaps": [
+        "gaps": _deduped_gaps(
             dict(gap)
             for item in results
             for gap in item.get("gaps") or []
             if isinstance(gap, Mapping)
-        ][:32],
+        )[:32],
     }
 
 

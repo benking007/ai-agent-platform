@@ -220,7 +220,9 @@ class WorkflowKernel:
                 continue
             if result.stage == STAGE_MATERIAL or result.type == "data_script":
                 reasons.append(result.reason or f"{result.type}:{result.node_id}")
-        return reasons
+        from ..gap_alert import dedupe_gap_texts
+
+        return dedupe_gap_texts(reasons)
 
     def material_as_of(self) -> str | None:
         for result in self.node_results:

@@ -7,7 +7,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -36,9 +36,12 @@ from app.quotes import (  # noqa: E402
     _etf_ts_codes,
     _extrema_hl,
     _refresh_quotes_inner,
+    clear_realtime_quote_memory,
     fetch_52w,
+    fetch_realtime_map,
     is_52w_eligible,
     is_otc_fund,
+    quote_fetch_degraded,
     to_quote_symbol,
 )
 
@@ -235,6 +238,172 @@ class RefreshTransactionBoundaryTests(unittest.IsolatedAsyncioTestCase):
                 "transaction_exit",
             ],
         )
+
+
+class _Upstream(Exception):
+    def __init__(self, status_code, detail):
+        super().__init__(repr(detail))
+        self.status_code = status_code
+        self.detail = detail
+
+
+def _timeout():
+    return _Upstream(504, {"error_code": "upstream_timeout", "retryable": True})
+
+
+class RealtimeQuoteRetryTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        clear_realtime_quote_memory()
+
+    async def test_transient_timeout_retries_then_hard_fails_without_cache(self):
+        proxy = AsyncMock(side_effect=_timeout())
+        sleep = AsyncMock()
+        with (
+            patch("app.quotes._proxy_get", new=proxy),
+            patch("app.quotes.asyncio.sleep", new=sleep),
+            self.assertLogs("app.quotes", level="WARNING") as logs,
+        ):
+            with self.assertRaises(_Upstream):
+                await fetch_realtime_map(["sh600000"])
+        self.assertEqual(proxy.await_count, 2)
+        sleep.assert_awaited()
+        self.assertFalse(quote_fetch_degraded())
+        self.assertTrue(any("hard-fail" in line for line in logs.output))
+
+    async def test_non_retryable_client_error_is_single_attempt(self):
+        proxy = AsyncMock(
+            side_effect=_Upstream(400, {"retryable": False, "error_code": "bad_symbol"})
+        )
+        sleep = AsyncMock()
+        with (
+            patch("app.quotes._proxy_get", new=proxy),
+            patch("app.quotes.asyncio.sleep", new=sleep),
+        ):
+            with self.assertRaises(_Upstream):
+                await fetch_realtime_map(["sh600000"])
+        self.assertEqual(proxy.await_count, 1)
+        sleep.assert_not_awaited()
+
+    async def test_retry_then_success_does_not_degrade(self):
+        proxy = AsyncMock(
+            side_effect=[
+                _timeout(),
+                {"items": [{"symbol": "sh600000", "last": 8}]},
+            ]
+        )
+        with (
+            patch("app.quotes._proxy_get", new=proxy),
+            patch("app.quotes.asyncio.sleep", new=AsyncMock()),
+        ):
+            got = await fetch_realtime_map(["SH600000"])
+        self.assertEqual(got["sh600000"]["last"], 8)
+        self.assertFalse(quote_fetch_degraded())
+        self.assertEqual(proxy.await_count, 2)
+
+    async def test_exhausted_timeout_degrades_to_last_good_memory_cache(self):
+        key = to_quote_symbol("600000", "stock", "CN")
+        proxy = AsyncMock(
+            side_effect=[
+                {"items": [{"symbol": key, "last": 11}]},
+                _timeout(),
+                _timeout(),
+            ]
+        )
+        upsert = MagicMock()
+        with (
+            patch("app.quotes._proxy_get", new=proxy),
+            patch("app.quotes.asyncio.sleep", new=AsyncMock()),
+            patch("app.quotes.upsert_quote_row", new=upsert),
+            patch("app.quotes.fetch_52w", new=AsyncMock(side_effect=AssertionError("52w"))),
+            self.assertLogs("app.quotes", level="WARNING") as logs,
+        ):
+            seeded = await fetch_realtime_map([key])
+            self.assertEqual(seeded[key.lower()]["last"], 11)
+            self.assertFalse(quote_fetch_degraded())
+            stats = await _refresh_quotes_inner(
+                [{"id": 1, "symbol": "600000", "type": "stock", "market": "CN"}],
+                with_52w=True,
+                rate_limit_52w=False,
+            )
+        self.assertEqual(stats["refreshed"], 0)
+        self.assertEqual(stats["failed"], 0)
+        self.assertEqual(stats["w52"], 0)
+        self.assertEqual(stats["degraded"], 1)
+        upsert.assert_not_called()
+        self.assertEqual(proxy.await_count, 3)
+        self.assertTrue(any("degraded to last good cache" in line for line in logs.output))
+        self.assertTrue(any("skip quote_cache upsert" in line for line in logs.output))
+
+    async def test_refresh_degrades_to_quote_cache_without_upsert(self):
+        class _Rows:
+            def __init__(self, rows):
+                self._rows = rows
+
+            def fetchall(self):
+                return self._rows
+
+        class _Conn:
+            def __init__(self, rows):
+                self._rows = rows
+                self.sql: list[str] = []
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                return False
+
+            def execute(self, sql, params=()):
+                self.sql.append(str(sql))
+                upper = str(sql).upper()
+                if "INSERT" in upper or "UPDATE" in upper:
+                    raise AssertionError(sql)
+                return _Rows(self._rows)
+
+        conn = _Conn([{"symbol": "600000"}])
+        proxy = AsyncMock(side_effect=RuntimeError("upstream down"))
+        with (
+            patch("app.quotes._proxy_get", new=proxy),
+            patch("app.quotes.get_conn", return_value=conn),
+        ):
+            stats = await _refresh_quotes_inner(
+                [{"id": 1, "symbol": "600000", "type": "stock", "market": "CN"}],
+                with_52w=False,
+                rate_limit_52w=False,
+            )
+        self.assertEqual(
+            stats, {"refreshed": 0, "failed": 0, "degraded": 1, "w52": 0}
+        )
+        self.assertEqual(proxy.await_count, 1)
+        self.assertTrue(any("quote_cache" in sql for sql in conn.sql))
+
+    async def test_refresh_hard_fails_when_no_cache_exists(self):
+        class _Conn:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                return False
+
+            def execute(self, sql, params=()):
+                class _Rows:
+                    def fetchall(self):
+                        return []
+
+                return _Rows()
+
+        proxy = AsyncMock(side_effect=RuntimeError("upstream down"))
+        with (
+            patch("app.quotes._proxy_get", new=proxy),
+            patch("app.quotes.get_conn", return_value=_Conn()),
+        ):
+            stats = await _refresh_quotes_inner(
+                [{"id": 1, "symbol": "600000", "type": "stock", "market": "CN"}],
+                with_52w=False,
+                rate_limit_52w=False,
+            )
+        self.assertEqual(stats, {"refreshed": 0, "failed": 1, "w52": 0})
+        self.assertNotIn("degraded", stats)
 
 
 if __name__ == "__main__":
