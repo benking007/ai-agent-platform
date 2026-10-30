@@ -16,15 +16,14 @@ import {
 } from './botIcon.js';
 
 const ORIGINAL_SHAPE_IDS = ['square', 'diamond', 'hexagon', 'circle', 'capsule'];
-const NEW_SHAPE_IDS = [
+const NEW_SHAPE_IDS = ['triangle', 'pentagon'];
+const RETIRED_SHAPE_IDS = [
   'blob',
   'star',
   'clover',
   'heart',
   'flower',
   'drop',
-  'triangle',
-  'pentagon',
   'splat',
 ];
 const ORIGINAL_COLORS = [
@@ -41,19 +40,34 @@ const ORIGINAL_COLORS = [
 ];
 const NEW_COLORS = ['#8D6B4A', '#22C55E', '#EC4899', '#9CA3AF'];
 
-test('picker keeps the original five faces and adds grok-like organics', () => {
+test('picker keeps the original five faces, triangle and pentagon without the seven retired options', () => {
   const ids = ICON_SHAPES.map((item) => item.id);
-  assert.deepEqual(ids.slice(0, 5), ORIGINAL_SHAPE_IDS);
-  assert.ok(ids.length > 5);
-  for (const id of NEW_SHAPE_IDS) {
-    assert.ok(ids.includes(id), id);
-  }
+  assert.deepEqual(ids, [...ORIGINAL_SHAPE_IDS, ...NEW_SHAPE_IDS]);
+  for (const id of RETIRED_SHAPE_IDS) assert.equal(ids.includes(id), false, id);
   assert.equal(new Set(ids).size, ids.length);
   assert.ok(ICON_SHAPES.every((item) => item.id && item.label));
   assert.deepEqual(
     ICON_SHAPES.filter((item) => ORIGINAL_SHAPE_IDS.includes(item.id)).map((item) => item.label),
     ['方形', '菱形', '六边形', '圆形', '胶囊'],
   );
+});
+
+test('retired saved avatars remain intact when displayed or saved again', () => {
+  const css = readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
+  for (const shape of RETIRED_SHAPE_IDS) {
+    const icon = { shape, color: '#A855F7' };
+    assert.equal(canonicalShape(shape), shape);
+    assert.deepEqual(parseIcon(JSON.stringify(icon)), icon);
+    assert.deepEqual(resolveIcon({ id: 7, icon }), icon);
+    assert.deepEqual(compactIcon(icon), icon);
+    assert.match(css, new RegExp(`\\.bot-face\\[data-shape="${shape}"\\]`), shape);
+  }
+});
+
+test('existing unsaved fallback avatars stay stable when picker choices are retired', () => {
+  for (const [id, shape] of [[1, 'clover'], [7, 'splat'], [9, 'diamond']]) {
+    assert.equal(fallbackIcon({ id }).shape, shape);
+  }
 });
 
 test('every catalog shape has a bot-face CSS rule', () => {
@@ -122,7 +136,7 @@ test('resolveIcon falls back to a stable color-block when icon is empty', () => 
   assert.equal(first.color, again.color);
   assert.equal(first.shape, again.shape);
   assert.match(first.color, /^#[0-9A-F]{6}$/);
-  assert.ok(ICON_SHAPES.some((item) => item.id === first.shape));
+  assert.ok([...ORIGINAL_SHAPE_IDS, ...NEW_SHAPE_IDS, ...RETIRED_SHAPE_IDS].includes(first.shape));
   const resolved = resolveIcon({ id: 7, name: '工程师', icon: { shape: 'rounded' } });
   assert.equal(resolved.shape, 'square');
   assert.equal(resolved.color, first.color);

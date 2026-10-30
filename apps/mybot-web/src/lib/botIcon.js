@@ -2,7 +2,7 @@
 
 import { translate } from './i18n.js';
 
-export const ICON_SHAPES = [
+const SUPPORTED_ICON_SHAPES = [
   { id: 'square', label: '方形' },
   { id: 'diamond', label: '菱形' },
   { id: 'hexagon', label: '六边形' },
@@ -19,7 +19,11 @@ export const ICON_SHAPES = [
   { id: 'splat', label: '溅星' },
 ];
 
-const CANONICAL_SHAPES = new Set(ICON_SHAPES.map((item) => item.id));
+// Retired picker options remain readable so editing a name or color never
+// silently changes an existing Bot's saved avatar.
+const RETIRED_SHAPES = ['blob', 'star', 'clover', 'heart', 'flower', 'drop', 'splat'];
+export const ICON_SHAPES = SUPPORTED_ICON_SHAPES.filter((item) => !RETIRED_SHAPES.includes(item.id));
+const CANONICAL_SHAPES = new Set(SUPPORTED_ICON_SHAPES.map((item) => item.id));
 
 /** Older saved ids. Mapped on read and again when the picker saves. */
 const LEGACY_SHAPE_MAP = {
@@ -88,7 +92,9 @@ export function parseIcon(value) {
 export function fallbackIcon(bot) {
   const hash = hashSeed(bot?.id ?? bot?.name);
   return {
-    shape: ICON_SHAPES[hash % ICON_SHAPES.length].id,
+    // Keep the original ordering for existing Bots without a saved icon.
+    // New Bots explicitly choose from ICON_SHAPES instead.
+    shape: SUPPORTED_ICON_SHAPES[hash % SUPPORTED_ICON_SHAPES.length].id,
     color: ICON_COLORS[hash % ICON_COLORS.length],
   };
 }
