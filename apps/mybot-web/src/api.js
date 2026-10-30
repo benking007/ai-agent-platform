@@ -204,9 +204,10 @@ export const mybotsApi = {
   fileBlob: (botId, fileId) => binaryRequest(
     `/api/mybots/${encodeURIComponent(botId)}/uploads/${encodeURIComponent(fileId)}`,
   ),
-  send: (botId, text, attachments, { signal } = {}) => {
+  send: (botId, text, attachments, { signal, clientRequestId } = {}) => {
     const body = { text: text || '' };
     if (Array.isArray(attachments) && attachments.length) body.attachments = attachments;
+    if (clientRequestId) body.client_request_id = clientRequestId;
     return request(`/api/mybots/${encodeURIComponent(botId)}/messages`, {
       method: 'POST',
       body,

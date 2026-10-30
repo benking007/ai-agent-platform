@@ -95,7 +95,8 @@ test('image row opens a fullscreen gallery and files stay names', () => {
   assert.match(chat, /MAX_MESSAGE_ATTACHMENTS/);
   assert.match(chat, /picked\.slice\(0, room\)/);
   assert.match(chat, /mybotsApi\.fileBlob/);
-  assert.match(chat, /mybotsApi\.send\(id, value, uploaded/);
+  assert.match(chat, /sendMessageAttempt\(/);
+  assert.match(chat, /mybotsApi\.send\(id, text, uploaded, options\)/);
   assert.equal(chat.includes('AttachmentPreview'), false);
   assert.equal(chat.includes('window.open'), false);
   assert.match(row, /<span className="attach-file-name">/);

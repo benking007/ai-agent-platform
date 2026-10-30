@@ -1191,13 +1191,19 @@ CREATE TABLE IF NOT EXISTS mybot_run (
     schedule_task_id BIGINT NULL,
     peer_call_id VARCHAR(64) NULL,
     peer_bot_id  BIGINT NULL,
+    client_request_id VARCHAR(128) CHARACTER SET ascii COLLATE ascii_bin NULL,
+    request_fingerprint CHAR(64) NULL,
+    execution_owner VARCHAR(64) NULL,
+    execution_lease_until DATETIME NULL,
     created_at   DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     finished_at  DATETIME NULL,
     PRIMARY KEY (id),
     KEY idx_mybot_run_bot (bot_id, id),
     KEY idx_mybot_run_user (user_id, id),
     KEY idx_mybot_run_schedule (schedule_task_id, id),
-    KEY idx_mybot_run_peer (peer_call_id)
+    KEY idx_mybot_run_peer (peer_call_id),
+    KEY idx_mybot_run_recovery (status, execution_lease_until, created_at),
+    UNIQUE KEY uq_mybot_message_request (user_id, bot_id, client_request_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS mybot_task_approval (
@@ -1448,6 +1454,7 @@ MYSQL_TABLES[0:0] = [
     "mybot_session",
     "mybot_push_subscription",
     "mybot_push_pref",
+    "mybot_task_approval",
     "library_item",
     "mybot_history_focus",
     "mybot_history_summary",

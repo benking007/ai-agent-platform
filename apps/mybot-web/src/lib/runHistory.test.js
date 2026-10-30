@@ -5,6 +5,7 @@ import {
   applyLatestPage,
   beginTailFetch,
   clearRunTails,
+  createRunPageCoordinator,
   isCurrentTailFetch,
   mergeRunRecord,
   prependOlderPage,
@@ -14,6 +15,172 @@ import {
   shouldRequestOlderPage,
   writeRunTail,
 } from './runHistory.js';
+
+function deferredPage() {
+  let resolve;
+  let reject;
+  const promise = new Promise((ok, fail) => { resolve = ok; reject = fail; });
+  return { promise, resolve, reject };
+}
+
+test('slow history response survives repeated polling and event refreshes', async () => {
+  clearRunTails();
+  const coordinator = createRunPageCoordinator();
+  const page = deferredPage();
+  let requests = 0;
+  let applied = 0;
+  const load = async () => {
+    requests += 1;
+    const token = beginTailFetch('slow');
+    const runs = await page.promise;
+    if (isCurrentTailFetch('slow', token)) {
+      writeRunTail('slow', { runs, hasMore: false });
+      applied += 1;
+    }
+    return runs;
+  };
+  const first = coordinator.run('slow:1', load);
+  await Promise.resolve(); // request is in flight at each subsequent poll tick
+  const polls = Array.from({ length: 5 }, () => coordinator.run('slow:1', load));
+  assert.equal(requests, 1);
+  page.resolve([{ id: 9, status: 'succeeded', answer: 'finished' }]);
+  await Promise.all([first, ...polls]);
+  assert.equal(applied, 1);
+  assert.equal(readRunTail('slow').runs[0].answer, 'finished');
+  await coordinator.run('slow:1', load);
+  assert.equal(requests, 2); // a settled request does not block the next refresh
+});
+
+test('history request errors release the single-flight slot', async () => {
+  const coordinator = createRunPageCoordinator();
+  await assert.rejects(coordinator.run('1:1', async () => { throw new Error('offline'); }), /offline/);
+  assert.deepEqual(await coordinator.run('1:1', async () => [{ id: 2 }]), [{ id: 2 }]);
+});
+
+test('switching bot or returning in a new view generation starts an independent page', async () => {
+  const coordinator = createRunPageCoordinator();
+  const first = deferredPage();
+  const old = coordinator.run('1:1', () => first.promise);
+  const other = coordinator.run('2:2', async () => 'B');
+  const returned = coordinator.run('1:3', async () => 'fresh A');
+  assert.equal(await other, 'B');
+  assert.equal(await returned, 'fresh A');
+  first.resolve('old A');
+  assert.equal(await old, 'old A');
+});
+
+test('the last cancelled subscriber aborts the request and cannot evict its replacement', async () => {
+  const coordinator = createRunPageCoordinator();
+  const controller = new AbortController();
+  const first = deferredPage();
+  const second = deferredPage();
+  let oldSignal;
+  const old = coordinator.run('1:1', (signal) => { oldSignal = signal; return first.promise; }, { signal: controller.signal });
+  await Promise.resolve();
+  const rejected = assert.rejects(old, { name: 'AbortError' });
+  controller.abort();
+  assert.equal(oldSignal.aborted, true);
+  const replacement = coordinator.run('1:1', () => second.promise);
+  first.resolve('old');
+  await rejected;
+  const joined = coordinator.run('1:1', () => assert.fail('replacement must stay in flight'));
+  second.resolve('new');
+  assert.equal(await replacement, 'new');
+  assert.equal(await joined, 'new');
+});
+
+function fakeClock() {
+  let nextId = 0;
+  let now = 0;
+  const timers = new Map();
+  return {
+    setTimer(callback, delay) {
+      const id = ++nextId;
+      timers.set(id, { callback, at: now + delay });
+      return id;
+    },
+    clearTimer(id) { timers.delete(id); },
+    advance(ms) {
+      now += ms;
+      for (const [id, timer] of [...timers]) {
+        if (timer.at > now) continue;
+        timers.delete(id);
+        timer.callback();
+      }
+    },
+    pending() { return timers.size; },
+  };
+}
+
+test('a permanently hung poll with no caller signal times out and permits a fresh retry', async () => {
+  const clock = fakeClock();
+  const coordinator = createRunPageCoordinator({ ...clock, timeoutMs: 45_000 });
+  let requestSignal;
+  const hung = coordinator.run('1:1', (signal) => {
+    requestSignal = signal;
+    return new Promise(() => {}); // deliberately ignores abort, as a hung transport could
+  });
+  const joined = coordinator.run('1:1', () => assert.fail('must reuse the live poll'));
+  const rejected = [hung, joined].map((promise) => assert.rejects(promise, (error) => (
+    error.name === 'TimeoutError' && error.recoverableNetwork === true
+  )));
+  await Promise.resolve();
+  clock.advance(44_999);
+  assert.equal(requestSignal.aborted, false);
+  clock.advance(1);
+  await Promise.all(rejected);
+  assert.equal(requestSignal.aborted, true);
+  assert.equal(clock.pending(), 0);
+  assert.equal(await coordinator.run('1:1', async () => 'retry finished'), 'retry finished');
+  assert.equal(clock.pending(), 0);
+});
+
+test('cancelling a joined retry rejects it immediately without cancelling the active poll', async () => {
+  const coordinator = createRunPageCoordinator();
+  const page = deferredPage();
+  let requestSignal;
+  const poll = coordinator.run('1:1', (signal) => { requestSignal = signal; return page.promise; });
+  const retryController = new AbortController();
+  const joinedRetry = coordinator.run('1:1', () => assert.fail('must not start a second fetch'), {
+    signal: retryController.signal,
+  });
+  await Promise.resolve();
+  const cancelled = assert.rejects(joinedRetry, /retry stopped/);
+  retryController.abort(new Error('retry stopped'));
+  await cancelled; // does not need the underlying fetch to settle
+  assert.equal(requestSignal.aborted, false);
+  page.resolve('page loaded');
+  assert.equal(await poll, 'page loaded');
+});
+
+test('cancelling the first caller does not abort another subscriber of the shared request', async () => {
+  const coordinator = createRunPageCoordinator();
+  const page = deferredPage();
+  const firstController = new AbortController();
+  let requestSignal;
+  const first = coordinator.run('1:1', (signal) => { requestSignal = signal; return page.promise; }, {
+    signal: firstController.signal,
+  });
+  const another = coordinator.run('1:1', () => assert.fail('must share the request'));
+  await Promise.resolve();
+  const cancelled = assert.rejects(first, { name: 'AbortError' });
+  firstController.abort();
+  await cancelled;
+  assert.equal(requestSignal.aborted, false);
+  page.resolve('shared page');
+  assert.equal(await another, 'shared page');
+});
+
+test('an already cancelled caller cannot start a request or timer', async () => {
+  const clock = fakeClock();
+  const coordinator = createRunPageCoordinator(clock);
+  const controller = new AbortController();
+  controller.abort();
+  await assert.rejects(coordinator.run('1:1', () => assert.fail('must not load'), {
+    signal: controller.signal,
+  }), { name: 'AbortError' });
+  assert.equal(clock.pending(), 0);
+});
 
 test('latest page replaces the tail until the user pages older', () => {
   const applied = applyLatestPage(

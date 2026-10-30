@@ -128,21 +128,74 @@ def _compact(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
         raw = json.dumps(events, ensure_ascii=False)
         if len(raw) <= _STREAM_CHARS:
             return events
+    # Keep original sequence numbers. A reader may already have acknowledged
+    # any delta in the group, so retain character boundaries for suffix replay.
     kept: list[dict[str, Any]] = []
-    answer = ""
+    chunks: list[str] = []
+    ends: list[int] = []
+    start = 0
+    last = 0
+    size = 0
+
+    def flush() -> None:
+        nonlocal chunks, ends, start, last, size
+        if not chunks:
+            return
+        payload: dict[str, Any] = {
+            "kind": "answer_delta", "text": "".join(chunks), "seq": last,
+        }
+        if len(ends) > 1:
+            payload.update(seq_start=start, chunk_ends=ends)
+        kept.append(payload)
+        chunks, ends, start, last, size = [], [], 0, 0, 0
+
     for event in events:
         if event.get("kind") == "answer_delta":
-            answer += str(event.get("text") or "")
+            text = str(event.get("text") or "")
+            seq = int(event.get("seq") or 0)
+            first, boundaries = _delta_boundaries(event)
+            if chunks and first != last + 1:
+                flush()
+            if not chunks:
+                start = first
+            chunks.append(text)
+            ends.extend(size + end for end in boundaries)
+            size += len(text)
+            last = seq
             continue
-        if answer:
-            kept.append({"kind": "answer_delta", "text": answer, "seq": event.get("seq")})
-            answer = ""
+        flush()
         kept.append(event)
-    if answer:
-        kept.append({"kind": "answer_delta", "text": answer})
-    for index, event in enumerate(kept, 1):
-        event["seq"] = index
+    flush()
     return kept
+
+
+def _delta_boundaries(event: dict[str, Any]) -> tuple[int, list[int]]:
+    """Read internal compaction metadata, falling back to an ordinary delta."""
+    seq = int(event.get("seq") or 0)
+    text = str(event.get("text") or "")
+    first = event.get("seq_start")
+    ends = event.get("chunk_ends")
+    if (
+        isinstance(first, int) and first > 0
+        and isinstance(ends, list) and ends
+        and first + len(ends) - 1 == seq
+        and all(isinstance(end, int) and end >= 0 for end in ends)
+        and ends == sorted(ends) and ends[-1] == len(text)
+    ):
+        return first, ends
+    return seq, [len(text)]
+
+
+def _event_after(event: dict[str, Any], after: int) -> dict[str, Any] | None:
+    """Expose the existing SSE protocol, without replaying acknowledged text."""
+    seq = int(event.get("seq") or 0)
+    if seq <= after:
+        return None
+    if event.get("kind") != "answer_delta":
+        return event
+    first, ends = _delta_boundaries(event)
+    offset = ends[after - first] if first <= after else 0
+    return {"kind": "answer_delta", "seq": seq, "text": str(event.get("text") or "")[offset:]}
 
 
 def _persist(run_id: int, events: list[dict[str, Any]], closed: bool) -> None:
@@ -171,12 +224,33 @@ def _kick(run_id: int) -> None:
         waiter.set()
 
 
-def publish_run_event(run_id: int, payload: dict[str, Any], *, closed: bool = False) -> dict[str, Any]:
+def invalidate_run_stream(run_id: int) -> None:
+    """After orphan recovery, readers must reload the persisted terminal state.
+
+    Do not publish a fresh stream (which would rewind existing cursors) or
+    overwrite stream_json. load_run_stream synthesizes the next done event.
+    """
     rid = int(run_id)
     with _LOCK:
-        bucket = _RUNS.setdefault(rid, {"events": [], "closed": False})
+        _RUNS.pop(rid, None)
+    _kick(rid)
+
+
+def publish_run_event(
+    run_id: int, payload: dict[str, Any], *, closed: bool = False,
+    expected_bucket: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    rid = int(run_id)
+    with _LOCK:
+        bucket = _RUNS.get(rid)
+        if expected_bucket is not None and bucket is not expected_bucket:
+            return {}
+        if bucket is None:
+            bucket = {"events": [], "closed": False, "last_seq": 0}
+            _RUNS[rid] = bucket
         event = dict(payload)
-        event["seq"] = len(bucket["events"]) + 1
+        event["seq"] = int(bucket.get("last_seq") or (bucket["events"][-1]["seq"] if bucket["events"] else 0)) + 1
+        bucket["last_seq"] = event["seq"]
         bucket["events"].append(event)
         if closed:
             bucket["closed"] = True
@@ -305,11 +379,11 @@ async def iter_run_sse(run_id: int, after: int = 0) -> AsyncIterator[str]:
             events, closed = load_run_stream(rid)
             emitted = False
             for event in events:
-                seq = int(event.get("seq") or 0)
-                if seq <= last:
+                outgoing = _event_after(event, last)
+                if outgoing is None:
                     continue
-                yield encode_sse(event)
-                last = seq
+                yield encode_sse(outgoing)
+                last = int(outgoing["seq"])
                 emitted = True
             if closed and (not events or last >= int(events[-1].get("seq") or 0)):
                 break
@@ -340,22 +414,33 @@ class RunEventSink:
         self.state = AdaptState()
         self._opened = False
         self._closed = False
+        self._bucket: dict[str, Any] | None = None
 
     def open(self, *, execution: str) -> None:
         if self._opened:
             return
         self._opened = True
-        publish_run_event(
+        opened = publish_run_event(
             self.run_id,
             {"kind": "meta", "execution": "expert" if execution == "expert" else "local"},
         )
+        with _LOCK:
+            bucket = _RUNS.get(self.run_id)
+            if bucket is not None and any(item is opened for item in bucket["events"]):
+                self._bucket = bucket
+            else:
+                self._closed = True
 
     def handle(self, event: AgentEvent) -> None:
+        if self._closed:
+            return
         try:
             if not self._opened:
                 self.open(execution="local")
+            if self._closed:
+                return
             for payload in adapt_agent_event(self.state, event):
-                publish_run_event(self.run_id, payload)
+                publish_run_event(self.run_id, payload, expected_bucket=self._bucket)
         except Exception:  # noqa: BLE001 - 流式失败不挡终态回答
             logger.exception("mybot stream event failed run_id=%s", self.run_id)
 
@@ -364,6 +449,8 @@ class RunEventSink:
             return
         if not self._opened:
             self.open(execution="local")
+        if self._closed:
+            return
         self._closed = True
         publish_run_event(
             self.run_id,
@@ -374,6 +461,7 @@ class RunEventSink:
                 "error": str(error or "")[:500],
             },
             closed=True,
+            expected_bucket=self._bucket,
         )
 
     def close_from_row(self) -> None:

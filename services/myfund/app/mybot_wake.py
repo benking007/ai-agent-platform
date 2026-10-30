@@ -203,9 +203,14 @@ def _insert_run(
     origin: str,
     task_id: int | None,
 ) -> int:
+    from .mybot_run_lifecycle import queued_lease_until
+
     cols = table_columns(conn, "mybot_run")
     columns = ["user_id", "bot_id", "status", "user_message"]
     values: list[Any] = [int(user_id), int(bot_id), "running", text]
+    if "execution_lease_until" in cols:
+        columns.append("execution_lease_until")
+        values.append(queued_lease_until())
     if "origin" in cols:
         columns.append("origin")
         values.append(origin)
@@ -310,12 +315,12 @@ def prepare_wake(
 
 def _spawn(run_id: int) -> None:
     from .background_tasks import spawn_background_task
-    from .mybot import execute_mybot_run
+    from .mybot import enqueue_mybot_run
 
-    spawn_background_task(
-        execute_mybot_run(int(run_id)),
-        name=f"mybot-wake-{int(run_id)}",
-    )
+    if not enqueue_mybot_run(
+        int(run_id), name=f"mybot-wake-{int(run_id)}", spawner=spawn_background_task,
+    ):
+        raise HTTPException(status_code=503, detail="唤醒暂时无法启动")
 
 
 async def wake_bot(

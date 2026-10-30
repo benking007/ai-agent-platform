@@ -290,9 +290,14 @@ def _insert_run(
     peer_call_id: str = "",
     peer_bot_id: int | None = None,
 ) -> int:
+    from .mybot_run_lifecycle import queued_lease_until
+
     cols = table_columns(conn, "mybot_run") or set()
     columns = ["user_id", "bot_id", "status", "user_message"]
     values: list[Any] = [int(user_id), int(bot_id), status, text]
+    if status == "running" and "execution_lease_until" in cols:
+        columns.append("execution_lease_until")
+        values.append(queued_lease_until())
     if "origin" in cols:
         columns.append("origin")
         values.append(origin)
@@ -448,14 +453,14 @@ def _deliver_tracked_peer(
 
 def _spawn_receiver(run_id: int) -> None:
     from .background_tasks import spawn_background_task
-    from .mybot import execute_mybot_run
+    from .mybot import enqueue_mybot_run
     from .mybot_events import publish_run_started_from_row
 
     publish_run_started_from_row(int(run_id))
-    spawn_background_task(
-        execute_mybot_run(int(run_id)),
-        name=f"mybot-peer-{int(run_id)}",
-    )
+    if not enqueue_mybot_run(
+        int(run_id), name=f"mybot-peer-{int(run_id)}", spawner=spawn_background_task,
+    ):
+        raise RuntimeError("peer receiver could not be started")
 
 
 def dispatch_explicit_mentions(
@@ -753,10 +758,14 @@ def _insert_peer_run(
     message: str,
 ) -> int:
     from .time_semantics import format_utc_storage
+    from .mybot_run_lifecycle import queued_lease_until
 
     cols = table_columns(conn, "mybot_run") or set()
     columns = ["user_id", "bot_id", "status", "user_message"]
     values: list[Any] = [int(user_id), int(target_bot_id), "running", message]
+    if "execution_lease_until" in cols:
+        columns.append("execution_lease_until")
+        values.append(queued_lease_until())
     if "origin" in cols:
         columns.append("origin")
         values.append(PEER_ORIGIN)

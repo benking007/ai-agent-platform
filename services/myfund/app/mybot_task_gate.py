@@ -195,7 +195,12 @@ def task_requeue_pending(task_id: int | None) -> bool:
 def ensure_mybot_task_approval_table(conn) -> None:
     """旧库补表。不改已有 ``automation_task`` 行。"""
 
-    from .db import _is_mysql_conn
+    from .db import _is_mysql_conn, table_columns
+
+    # DDL must not run while confirm_task_approval holds its transaction/row
+    # lock: MySQL would implicitly commit even an existing CREATE IF NOT EXISTS.
+    if table_columns(conn, "mybot_task_approval"):
+        return
 
     if _is_mysql_conn(conn):
         conn.execute(
@@ -451,6 +456,24 @@ def open_user_approval(user_id: int, bot_id: int, approval_id: int) -> dict:
 
 def confirm_task_approval(user_id: int, bot_id: int, approval_id: int) -> dict:
     """用户确认后落库。已消费过则返回当时的任务，不另建。"""
+
+    from .db import _is_mysql_conn, get_conn, transaction_scope
+
+    with get_conn() as conn:
+        ensure_mybot_task_approval_table(conn)
+    with transaction_scope() as conn:
+        # SQLite BEGIN IMMEDIATE serializes writers. MySQL locks this owner's
+        # approval row; another process waits and then sees consumed, not approved.
+        conn.execute(
+            "SELECT id FROM mybot_task_approval WHERE id = ? AND user_id = ? AND bot_id = ?"
+            + (" FOR UPDATE" if _is_mysql_conn(conn) else ""),
+            (int(approval_id), int(user_id), int(bot_id)),
+        ).fetchone()
+        return _commit_task_approval(user_id, bot_id, approval_id)
+
+
+def _commit_task_approval(user_id: int, bot_id: int, approval_id: int) -> dict:
+    """Called under the same transaction as approval consumption and task writes."""
 
     approval = open_user_approval(user_id, bot_id, approval_id)
     if approval.get("already_consumed") and approval.get("task_id"):

@@ -227,6 +227,25 @@ def cleanup_orphaned_chat_jobs() -> int:
         return 0
 
 
+def cleanup_orphaned_mybot_runs() -> int:
+    """Recover only expired execution leases, not live work in other workers."""
+    try:
+        from .mybot_run_lifecycle import recover_orphaned_runs
+
+        return recover_orphaned_runs()
+    except Exception:
+        logger.warning("cleanup orphaned mybot runs skipped", exc_info=True)
+        return 0
+
+
+async def mybot_run_sweeper_loop() -> None:
+    from .mybot_run_lifecycle import RUN_SWEEP_SECONDS
+
+    while True:
+        await asyncio.sleep(RUN_SWEEP_SECONDS)
+        await asyncio.to_thread(cleanup_orphaned_mybot_runs)
+
+
 async def chat_job_sweeper_loop() -> None:
     """Periodically sweep stale DB jobs while the service process stays alive."""
 
@@ -253,6 +272,7 @@ async def lifespan(_app: FastAPI):
     settle_interrupted_deliveries()
     cleanup_orphaned_automation_runs()
     cleanup_orphaned_chat_jobs()
+    cleanup_orphaned_mybot_runs()
     try:
         from .points import reconcile_point_reservations
 
@@ -296,6 +316,11 @@ async def lifespan(_app: FastAPI):
         "chat_job_sweeper",
     )
     _set_component_status("chat_job_sweeper", "ready")
+    mybot_sweeper = monitor_runtime_task(
+        asyncio.create_task(mybot_run_sweeper_loop(), name="myfund-mybot-run-sweeper"),
+        "mybot_run_sweeper",
+    )
+    _set_component_status("mybot_run_sweeper", "ready")
     notification_retries = monitor_runtime_task(
         asyncio.create_task(
             notification_retry_loop(), name="myfund-notification-retries"
@@ -357,6 +382,8 @@ async def lifespan(_app: FastAPI):
             await chat_sweeper
         except asyncio.CancelledError:
             pass
+        mybot_sweeper.cancel()
+        await asyncio.gather(mybot_sweeper, return_exceptions=True)
         notification_retries.cancel()
         try:
             await notification_retries

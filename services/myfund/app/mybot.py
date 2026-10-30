@@ -6,6 +6,7 @@ bot_id 只来自路径和数据库，不接受请求体里的 bot 身份。
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import mimetypes
@@ -21,7 +22,7 @@ from .library_page import persist_turn_library_page, present_stored_answer, stri
 from .auth import get_current_user
 from .background_tasks import spawn_background_task
 from .chat_proposal import persist_proposal_from_answer, _proposal_view
-from .db import get_conn, table_columns
+from .db import _is_mysql_conn, get_conn, table_columns, transaction_scope
 from .expert import ExpertCallError, create_expert_call
 from .invest_session import (
     finish_dispatch_invest_session,
@@ -165,6 +166,9 @@ class MessageAttachmentIn(BaseModel):
 
 class MessageIn(BaseModel):
     text: str = Field(default="", max_length=8000)
+    client_request_id: str | None = Field(
+        default=None, min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_-]+$"
+    )
     attachments: list[MessageAttachmentIn] | None = Field(
         default=None,
         max_length=_MAX_MESSAGE_ATTACHMENTS,
@@ -1222,8 +1226,32 @@ async def post_message(
     stored, _has_image = apply_attachments(visible, normalized or None, uid)
     if not stored.strip():
         raise HTTPException(status_code=400, detail="消息不能为空")
-    with get_conn() as conn:
+    fingerprint = hashlib.sha256(json.dumps(
+        {"text": visible, "attachments": normalized},
+        ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+    ).encode("utf-8")).hexdigest()
+    with transaction_scope() as conn:
+        # The bot row is a cross-process serialization boundary. It also keeps
+        # retries safe while a DBA-first rollout is still adding the unique index.
+        conn.execute(
+            "SELECT id FROM mybot WHERE id = ? AND user_id = ?"
+            + (" FOR UPDATE" if _is_mysql_conn(conn) else ""),
+            (int(bot_id), uid),
+        ).fetchone()
         bot = _own_bot(conn, uid, bot_id)
+        if body.client_request_id:
+            existing = conn.execute(
+                "SELECT id, status, request_fingerprint FROM mybot_run "
+                "WHERE user_id = ? AND bot_id = ? AND client_request_id = ?",
+                (uid, int(bot_id), body.client_request_id),
+            ).fetchone()
+            if existing is not None:
+                if existing["request_fingerprint"] != fingerprint:
+                    raise HTTPException(status_code=409, detail="请求标识已用于其他消息，请勿复用")
+                return {
+                    "run_id": int(existing["id"]), "bot_id": int(bot_id),
+                    "status": str(existing["status"]), "duplicate": True,
+                }
         if not _row_bool(bot, "enabled", True):
             raise HTTPException(status_code=409, detail="bot 已停用")
         # Jev 降级后每一轮都留在本地 agent，未挂载专家不再挡对话。
@@ -1234,17 +1262,18 @@ async def post_message(
             and not local_routing_enabled()
         ):
             raise HTTPException(status_code=409, detail="未开通专家")
+        from .mybot_run_lifecycle import queued_lease_until
+
         cur = conn.execute(
-            "INSERT INTO mybot_run (user_id, bot_id, status, user_message) "
-            "VALUES (?, ?, 'running', ?)",
-            (uid, int(bot["id"]), stored),
+            "INSERT INTO mybot_run (user_id, bot_id, status, user_message, "
+            "client_request_id, request_fingerprint, execution_lease_until) "
+            "VALUES (?, ?, 'running', ?, ?, ?, ?)",
+            (uid, int(bot["id"]), stored, body.client_request_id, fingerprint, queued_lease_until()),
         )
         run_id = int(cur.lastrowid)
     publish_run_started_from_row(run_id)
-    spawn_background_task(
-        execute_mybot_run(run_id),
-        name=f"mybot-run-{run_id}",
-    )
+    if not enqueue_mybot_run(run_id, name=f"mybot-run-{run_id}"):
+        raise HTTPException(status_code=503, detail="暂时无法启动回复，请稍后重试")
     return {"run_id": run_id, "bot_id": int(bot["id"]), "status": "running"}
 
 
@@ -1419,7 +1448,64 @@ async def _model_turn_prompt(exec_text: str, raw: str, user_id: int) -> tuple[st
     return expanded, owned_image_paths(raw or exec_text, user_id)
 
 
+def enqueue_mybot_run(run_id: int, *, name: str, spawner=None) -> bool:
+    """Persist a queued lease and never leave an accepted-but-unstarted run stuck."""
+    from .mybot_run_lifecycle import RUN_INTERRUPTED_ERROR, reserve_queued_run
+
+    reserve_queued_run(int(run_id))
+    coro = execute_mybot_run(int(run_id))
+    try:
+        task = (spawner or spawn_background_task)(coro, name=name)
+    except Exception:
+        coro.close()
+        logger.warning("mybot enqueue rejected run_id=%s", run_id, exc_info=True)
+        _finish_run(int(run_id), status="failed", error=RUN_INTERRUPTED_ERROR)
+        return False
+    if isinstance(task, asyncio.Task):
+        def finish_unstarted(done):
+            if not done.cancelled():
+                return
+            with get_conn() as conn:
+                row = conn.execute(
+                    "SELECT status, execution_owner FROM mybot_run WHERE id = ?", (int(run_id),),
+                ).fetchone()
+            if row is not None and row["status"] == "running" and row["execution_owner"] is None:
+                _finish_run(int(run_id), status="failed", error=RUN_INTERRUPTED_ERROR)
+        task.add_done_callback(finish_unstarted)
+    return True
+
+
 async def execute_mybot_run(run_id: int) -> None:
+    """Own the lease and all cancellation/error exits of one persisted run."""
+    from .mybot_run_lifecycle import RUN_INTERRUPTED_ERROR, claim_run, heartbeat_run
+
+    owner = claim_run(int(run_id))
+    if owner is None:
+        return
+    sink = RunEventSink(int(run_id))
+    heartbeat = asyncio.create_task(
+        heartbeat_run(int(run_id), owner, asyncio.current_task()),
+        name=f"mybot-lease-{int(run_id)}",
+    )
+    try:
+        await _execute_mybot_run(int(run_id), sink)
+    except asyncio.CancelledError:
+        try:
+            _finish_run(int(run_id), status="failed", error=RUN_INTERRUPTED_ERROR)
+            sink.close_from_row()
+        except Exception:
+            logger.exception("mybot cancellation finalize failed run_id=%s", run_id)
+        raise
+    except Exception as exc:
+        logger.exception("mybot run failed run_id=%s", run_id)
+        _finish_run(int(run_id), status="failed", error=str(exc))
+        sink.close_from_row()
+    finally:
+        heartbeat.cancel()
+        await asyncio.gather(heartbeat, return_exceptions=True)
+
+
+async def _execute_mybot_run(run_id: int, sink: RunEventSink) -> None:
     """执行已落库的运行。bot_id 只从这一行读取。
 
     默认（Jev 已降级）每一轮只走 ``execute_local_turn``。不预编译到价，
@@ -1437,7 +1523,6 @@ async def execute_mybot_run(run_id: int) -> None:
         ).fetchone()
     if row is None or row["status"] != "running":
         return
-    sink = RunEventSink(int(run_id))
     bot_id = int(row["bot_id"])
     user_id = int(row["user_id"])
     raw_message = str(row["user_message"] or "")
@@ -1840,7 +1925,7 @@ def _finish_run(
         was_running = row is not None and str(row["status"] or "") == "running"
         cur = conn.execute(
             "UPDATE mybot_run SET status = ?, answer = ?, error = ?, "
-            "finished_at = CURRENT_TIMESTAMP "
+            "finished_at = CURRENT_TIMESTAMP, execution_owner = NULL, execution_lease_until = NULL "
             "WHERE id = ? AND status = 'running'",
             (
                 status,
@@ -1850,6 +1935,8 @@ def _finish_run(
             ),
         )
         changed = int(getattr(cur, "rowcount", -1) if cur is not None else 0)
+    if not was_running or changed == 0:
+        return
     if was_running and changed != 0 and row is not None:
         publish_run_finished_for(
             run_id=int(run_id),

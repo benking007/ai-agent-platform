@@ -17,11 +17,16 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import http.client
+import ipaddress
 import json
 import logging
 import os
 import re
+import socket
+import ssl
 import threading
+import time
 from dataclasses import dataclass
 from typing import Any, Callable
 from urllib.parse import urlsplit
@@ -38,6 +43,21 @@ _TITLE_LIMIT = 80
 _SUMMARY_LIMIT = 80
 _ENDPOINT_LIMIT = 2000
 _B64_RE = re.compile(r"^[A-Za-z0-9_\-]+={0,2}$")
+# Browser PushSubscription endpoints are opaque: do not constrain paths/tokens.
+# Only these browser-operated services may receive server-side requests. New
+# providers require an explicit code review, not a user-supplied host allowlist.
+# https://chromium.googlesource.com/chromium/src/+/main/components/push_messaging/push_messaging_constants.cc
+# https://mozilla-services.github.io/autopush-rs/http.html
+# https://developer.apple.com/documentation/usernotifications/sending-web-push-notifications-in-web-apps-and-browsers
+# https://learn.microsoft.com/en-us/windows/apps/develop/notifications/push-notifications/wns-overview
+_PUSH_EXACT_HOSTS = frozenset({
+    "fcm.googleapis.com",
+    "updates.push.services.mozilla.com",
+})
+_PUSH_HOST_SUFFIXES = (".push.apple.com", ".notify.windows.com")
+_DNS_HOST_RE = re.compile(r"^[a-z0-9]+(?:[a-z0-9.-]*[a-z0-9])?$")
+_NAT64_PREFIX = ipaddress.IPv6Network("64:ff9b::/96")
+_PUSH_RESPONSE_LIMIT = 64 * 1024
 _STATUS_LABELS = {
     "succeeded": "已完成",
     "success": "已完成",
@@ -271,17 +291,139 @@ def vapid_settings() -> dict[str, str] | None:
 
 def valid_push_endpoint(value: str) -> bool:
     text = str(value or "").strip()
-    if not text or len(text) > _ENDPOINT_LIMIT or any(ch.isspace() for ch in text):
+    if not text or len(text) > _ENDPOINT_LIMIT or any(
+        ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in text
+    ):
         return False
-    parts = urlsplit(text)
-    if parts.username or parts.password or parts.fragment:
+    try:
+        parts = urlsplit(text)
+        port = parts.port
+    except ValueError:
+        return False
+    if parts.username is not None or parts.password is not None or "#" in text:
         return False
     host = (parts.hostname or "").lower()
-    if not host:
+    if parts.scheme != "https" or port not in {None, 443}:
         return False
-    if parts.scheme == "https":
-        return True
-    return parts.scheme == "http" and host in {"localhost", "127.0.0.1"}
+    if not _DNS_HOST_RE.fullmatch(host) or any(not label for label in host.split(".")):
+        return False
+    return host in _PUSH_EXACT_HOSTS or any(
+        host.endswith(suffix) for suffix in _PUSH_HOST_SUFFIXES
+    )
+
+
+def _push_public_addresses(host: str) -> list[tuple[int, str]]:
+    """Resolve once, fail closed on any internal answer, then pin the socket.
+
+    Checking DNS here and letting requests resolve the hostname again would
+    leave a DNS-rebinding race. Only numeric addresses returned here are used
+    by _PinnedPushHTTPSConnection; TLS still authenticates the original host.
+    """
+    infos = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
+    addresses: list[tuple[int, str]] = []
+    for family, _type, _proto, _canon, address in infos:
+        if family not in {socket.AF_INET, socket.AF_INET6}:
+            raise ValueError("Unsupported push address family")
+        ip = ipaddress.ip_address(address[0])
+        if (
+            not ip.is_global
+            or ip.is_private
+            or ip.is_loopback
+            or ip.is_link_local
+            or ip.is_multicast
+            or ip.is_reserved
+            or ip.is_unspecified
+            or getattr(ip, "ipv4_mapped", None) is not None
+            or getattr(ip, "sixtofour", None) is not None
+            or getattr(ip, "teredo", None) is not None
+            or (isinstance(ip, ipaddress.IPv6Address) and ip in _NAT64_PREFIX)
+        ):
+            raise ValueError("Push endpoint resolved to a non-public address")
+        target = (family, str(ip))
+        if target not in addresses:
+            addresses.append(target)
+    if not addresses:
+        raise ValueError("Push endpoint has no public address")
+    # Prefer IPv4 on servers without IPv6 egress; retain IPv6-only providers.
+    return sorted(addresses, key=lambda item: item[0] != socket.AF_INET)
+
+
+class _PinnedPushHTTPSConnection(http.client.HTTPSConnection):
+    def __init__(self, host: str, family: int, address: str, timeout: float):
+        super().__init__(host, 443, timeout=timeout, context=ssl.create_default_context())
+        self._address_family = family
+        self._pinned_address = address
+
+    def connect(self) -> None:
+        # No hostname or environment proxy reaches the connection layer. The
+        # numeric connect target cannot be changed by a second DNS answer.
+        sock = socket.socket(self._address_family, socket.SOCK_STREAM)
+        try:
+            sock.settimeout(self.timeout)
+            sock.connect((self._pinned_address, 443))
+            self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
+        except BaseException:
+            sock.close()
+            raise
+
+
+class _PushHTTPSession:
+    """The small requests.Session surface used by pywebpush, without redirects.
+
+    Push delivery deliberately uses direct, pinned TLS connections rather than
+    HTTP(S)_PROXY / requests adapters that could re-resolve a checked hostname.
+    """
+
+    def post(self, url: str, *, data, headers, timeout: float = 10):
+        if not valid_push_endpoint(url):
+            raise ValueError("Untrusted push endpoint")
+        parts = urlsplit(url)
+        host = str(parts.hostname).lower()
+        addresses = _push_public_addresses(host)
+        from requests import Response
+        from requests.structures import CaseInsensitiveDict
+
+        deadline = time.monotonic() + min(float(timeout or 10), 10)
+        conn = None
+        last_error: OSError = TimeoutError("Push connection timed out")
+        # Retry only establishing TLS, before a request has been sent. This
+        # preserves multi-address/IPv6 reachability without duplicate pushes or
+        # another DNS lookup. All candidate IPs were validated together above.
+        for family, address in addresses:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("Push connection timed out")
+            candidate = _PinnedPushHTTPSConnection(host, family, address, remaining)
+            try:
+                candidate.connect()
+            except ssl.SSLError:
+                candidate.close()
+                raise
+            except OSError as exc:
+                candidate.close()
+                last_error = exc
+                continue
+            conn = candidate
+            break
+        if conn is None:
+            raise last_error
+        try:
+            path = parts.path or "/"
+            if parts.query:
+                path += "?" + parts.query
+            # http.client never follows Location, including 301/302/307/308.
+            conn.request("POST", path, body=data, headers=dict(headers))
+            reply = conn.getresponse()
+            response = Response()
+            response.status_code = reply.status
+            response.reason = reply.reason
+            response.headers = CaseInsensitiveDict(reply.getheaders())
+            response.url = url
+            response._content = reply.read(_PUSH_RESPONSE_LIMIT)
+            response.encoding = "utf-8"
+            return response
+        finally:
+            conn.close()
 
 
 def _key_material(value: str, expected: int) -> str | None:
@@ -519,6 +661,10 @@ def _vapid_for_send(private_key: str):
 def _default_sender(target: PushTarget, payload: dict[str, Any], plan: PushPlan) -> None:
     from pywebpush import webpush
 
+    # Existing database rows predate endpoint validation. Revalidate before
+    # pywebpush handles keys or sends anything; never trust saved subscriptions.
+    if not valid_push_endpoint(target.endpoint):
+        raise ValueError("Untrusted push endpoint")
     webpush(
         subscription_info={
             "endpoint": target.endpoint,
@@ -529,6 +675,7 @@ def _default_sender(target: PushTarget, payload: dict[str, Any], plan: PushPlan)
         vapid_claims={"sub": plan.subject},
         ttl=24 * 60 * 60,
         timeout=10,
+        requests_session=_PushHTTPSession(),
     )
 
 

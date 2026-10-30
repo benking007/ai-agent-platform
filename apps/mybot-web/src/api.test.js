@@ -51,6 +51,23 @@ test('login posts email, password and captcha fields', async () => {
   }
 });
 
+test('message retries send the stable client request ID without changing legacy sends', async () => {
+  const mock = withFetch(() => jsonResponse({ run_id: 4, status: 'running' }, 202));
+  try {
+    const attachments = [{ id: 'file-00000001', kind: 'file', name: 'a.csv' }];
+    await mybotsApi.send(2, 'hello', attachments, { clientRequestId: 'request-1' });
+    await mybotsApi.send(2, 'hello', attachments, { clientRequestId: 'request-1' });
+    assert.deepEqual(JSON.parse(mock.calls[0].options.body), {
+      text: 'hello', attachments, client_request_id: 'request-1',
+    });
+    assert.equal(mock.calls[0].options.body, mock.calls[1].options.body);
+    await mybotsApi.send(2, 'legacy');
+    assert.deepEqual(JSON.parse(mock.calls[2].options.body), { text: 'legacy' });
+  } finally {
+    mock.restore();
+  }
+});
+
 test('captcha, loginCode and loginCodeVerify hit the auth endpoints', async () => {
   const mock = withFetch((url) => {
     if (url === '/api/auth/captcha') {

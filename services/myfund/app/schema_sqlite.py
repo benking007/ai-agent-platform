@@ -1048,6 +1048,10 @@ CREATE TABLE IF NOT EXISTS mybot_run (
     schedule_task_id INTEGER,
     peer_call_id TEXT,
     peer_bot_id  INTEGER,
+    client_request_id TEXT,
+    request_fingerprint TEXT,
+    execution_owner TEXT,
+    execution_lease_until TEXT,
     created_at   TEXT NOT NULL DEFAULT (datetime('now')),
     finished_at  TEXT
 );

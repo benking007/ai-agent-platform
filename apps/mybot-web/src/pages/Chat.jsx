@@ -68,6 +68,8 @@ import {
 import { insertMention, mentionSession } from '../lib/mentions.js';
 import MentionPicker from '../components/MentionPicker.jsx';
 import { isImageFile, MAX_MESSAGE_ATTACHMENTS } from '../lib/messageAttachments.js';
+import { createMessageAttempt, sendMessageAttempt } from '../lib/outgoingMessage.js';
+import { peerForFocus } from '../lib/chatPeer.js';
 import {
   isStreamNearBottom,
   shouldPinThreadEnd,
@@ -75,6 +77,7 @@ import {
 } from '../lib/threadLayout.js';
 import {
   beginTailFetch,
+  createRunPageCoordinator,
   isCurrentTailFetch,
   readRunTail,
   reduceRunHistory,
@@ -676,6 +679,8 @@ export default function Chat() {
   const lastScrollTopRef = useRef(0);
   const pendingAnchorRef = useRef(null);
   const historyGenRef = useRef(0);
+  const tailLoadsRef = useRef(null);
+  if (!tailLoadsRef.current) tailLoadsRef.current = createRunPageCoordinator();
   const runsRef = useRef([]);
   const liveRef = useRef(null);
   const deferredRunRef = useRef(null);
@@ -730,7 +735,11 @@ export default function Chat() {
   const [proposalState, setProposalState] = useState({});
   const [taskApprovalState, setTaskApprovalState] = useState({});
   const [readerView, setReaderView] = useState(null);
-  const [peer, setPeer] = useState(null);
+  const [peerSelection, setPeerSelection] = useState(null);
+  const peer = peerForFocus(peerSelection, id);
+  const setPeer = useCallback((delivery) => {
+    setPeerSelection(delivery ? { botId: focusIdRef.current, delivery } : null);
+  }, []);
   const openBot = useCallback((botId) => {
     const next = String(botId || '').trim();
     if (!next) return;
@@ -750,30 +759,33 @@ export default function Chat() {
   }, []);
 
   const loadRuns = useCallback(async (botId, { signal } = {}) => {
-    const fetchGen = beginTailFetch(botId);
     const viewGen = historyGenRef.current;
-    const data = await mybotsApi.runs(botId, { limit: TAIL_LIMIT, signal });
-    const next = Array.isArray(data?.runs) ? data.runs : [];
-    const more = Boolean(data?.has_more);
-    const page = next.slice();
-    if (!isCurrentTailFetch(botId, fetchGen)) {
-      page.applied = false;
+    return tailLoadsRef.current.run(`${botId}:${viewGen}`, async (loadSignal) => {
+      const fetchGen = beginTailFetch(botId);
+      const data = await mybotsApi.runs(botId, { limit: TAIL_LIMIT, signal: loadSignal });
+      if (loadSignal.aborted) throw loadSignal.reason;
+      const next = Array.isArray(data?.runs) ? data.runs : [];
+      const more = Boolean(data?.has_more);
+      const page = next.slice();
+      if (!isCurrentTailFetch(botId, fetchGen)) {
+        page.applied = false;
+        return page;
+      }
+      writeRunTail(botId, { runs: next, hasMore: more });
+      if (viewGen !== historyGenRef.current) {
+        page.applied = false;
+        return page;
+      }
+      dispatchHistory({
+        type: 'latest',
+        botId,
+        runs: next,
+        hasMore: more,
+        preserveOlder: olderLoadedRef.current || loadingOlderRef.current,
+      });
+      page.applied = true;
       return page;
-    }
-    writeRunTail(botId, { runs: next, hasMore: more });
-    if (viewGen !== historyGenRef.current) {
-      page.applied = false;
-      return page;
-    }
-    dispatchHistory({
-      type: 'latest',
-      botId,
-      runs: next,
-      hasMore: more,
-      preserveOlder: olderLoadedRef.current || loadingOlderRef.current,
-    });
-    page.applied = true;
-    return page;
+    }, { signal });
   }, []);
 
   useEffect(() => {
@@ -840,6 +852,7 @@ export default function Chat() {
     setAttachHint('');
     setDrawerOpen(false);
     setReaderView(null);
+    setPeer(null);
     return undefined;
   }, [id]);
 
@@ -1602,6 +1615,7 @@ export default function Chat() {
           fault.echo.text,
           Array.isArray(fault.echo.resendFiles) ? fault.echo.resendFiles : [],
           fault.echo.text,
+          fault.echo.attempt,
         );
         return;
       }
@@ -1660,7 +1674,7 @@ export default function Chat() {
     setGallery({ images: ready, index: found >= 0 ? found : 0 });
   }
 
-  async function deliverMessage(value, files, restoreDraft) {
+  async function deliverMessage(value, files, restoreDraft, attempt = createMessageAttempt()) {
     if (sendLockRef.current) return;
     sendLockRef.current = true;
     const epoch = stopEpochRef.current;
@@ -1710,19 +1724,16 @@ export default function Chat() {
     armSendTimeout();
     let sent = null;
     try {
-      const uploaded = [];
-      for (const item of files) {
-        const saved = await mybotsApi.upload(id, item.file, { signal: controller.signal });
-        const fileId = String(saved?.file_id || '').trim();
-        if (!fileId) throw new Error(t('chat.uploadEmpty'));
-        uploaded.push({
-          id: fileId,
-          kind: isImageFile(item.file) ? 'image' : 'file',
-          name: item.name,
-        });
-        armSendTimeout();
-      }
-      sent = await mybotsApi.send(id, value, uploaded, { signal: controller.signal });
+      sent = await sendMessageAttempt({
+        attempt,
+        text: value,
+        files,
+        upload: (file, options) => mybotsApi.upload(id, file, options),
+        send: (text, uploaded, options) => mybotsApi.send(id, text, uploaded, options),
+        signal: controller.signal,
+        onUploaded: armSendTimeout,
+        uploadEmptyMessage: t('chat.uploadEmpty'),
+      });
       sendAcceptedRef.current = Number(sent?.run_id) > 0;
       if (timer) clearTimeout(timer);
       if (stopEpochRef.current !== epoch) {
@@ -1797,6 +1808,7 @@ export default function Chat() {
             images: pendingImages,
             files: namedFiles,
             resendFiles: files,
+            attempt,
           },
         });
         setError('');

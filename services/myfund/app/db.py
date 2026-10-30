@@ -5,10 +5,69 @@ import logging
 import os
 import sqlite3
 import uuid
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
 logger = logging.getLogger(__name__)
+
+_TRANSACTION_CONNECTION = ContextVar("myfund_transaction_connection", default=None)
+
+
+class _BorrowedTransactionConnection:
+    """A nested get_conn() borrows, but cannot commit/close, the outer transaction."""
+
+    def __init__(self, connection):
+        self.connection = connection
+        self.rollback_only = False
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        if exc_type is not None:
+            self.rollback_only = True
+
+    def execute(self, sql, *args, **kwargs):
+        # MySQL DDL implicitly commits even CREATE TABLE IF NOT EXISTS. Never
+        # silently release the approval row lock partway through an operation.
+        command = str(sql).lstrip().split(None, 1)[0].upper()
+        if command in {"CREATE", "ALTER", "DROP", "TRUNCATE", "COMMIT", "ROLLBACK"}:
+            raise RuntimeError("DDL/transaction control is not allowed inside transaction_scope")
+        return self.connection.execute(sql, *args, **kwargs)
+
+    def __getattr__(self, name):
+        value = getattr(self.connection, name)
+        if name in {"commit", "rollback", "close", "executescript", "executescript_native"}:
+            def refuse(*args, **kwargs):
+                raise RuntimeError("Only transaction_scope may complete its transaction")
+            return refuse
+        return value
+
+
+@contextmanager
+def transaction_scope():
+    """Opt-in synchronous unit of work, including helpers using with get_conn().
+
+    Schema must be ensured before entering. MySQL row locks and all nested
+    writes remain on this connection until the outer commit; failures (including
+    process loss) roll back instead of leaving a durable processing claim.
+    """
+    borrowed = _TRANSACTION_CONNECTION.get()
+    if borrowed is not None:
+        yield borrowed
+        return
+    with get_conn() as connection:
+        connection.execute("START TRANSACTION" if _is_mysql_conn(connection) else "BEGIN IMMEDIATE")
+        borrowed = _BorrowedTransactionConnection(connection)
+        token = _TRANSACTION_CONNECTION.set(borrowed)
+        try:
+            yield borrowed
+            if borrowed.rollback_only:
+                raise RuntimeError("Nested database operation aborted the transaction")
+        finally:
+            _TRANSACTION_CONNECTION.reset(token)
 
 from . import config
 from .db_engine import (
@@ -63,6 +122,9 @@ def _is_mysql_conn(conn) -> bool:
 
 def get_conn():
     """返回 sqlite3 兼容连接；``with`` 退出时提交/回滚并释放连接。"""
+    borrowed = _TRANSACTION_CONNECTION.get()
+    if borrowed is not None:
+        return borrowed
     if is_mysql():
         return get_mysql_conn(config)
     _ensure_data_dir()
@@ -1446,8 +1508,49 @@ def _ensure_mybot_run_progress_column(conn) -> None:
         conn.execute("ALTER TABLE mybot_run ADD COLUMN stream_json TEXT")
 
 
+def ensure_mybot_message_request_schema(conn) -> None:
+    """Old clients use NULL keys; retried messages have one durable request identity."""
+    cols = table_columns(conn, "mybot_run")
+    if not cols:
+        return
+    if _is_mysql_conn(conn):
+        _mysql_add_column_if_missing(
+            conn, "mybot_run", "client_request_id",
+            "VARCHAR(128) CHARACTER SET ascii COLLATE ascii_bin NULL",
+        )
+        _mysql_add_column_if_missing(conn, "mybot_run", "request_fingerprint", "CHAR(64) NULL")
+        _mysql_add_column_if_missing(conn, "mybot_run", "execution_owner", "VARCHAR(64) NULL")
+        _mysql_add_column_if_missing(conn, "mybot_run", "execution_lease_until", "DATETIME NULL")
+        _mysql_add_index_if_missing(
+            conn, "mybot_run", "uq_mybot_message_request",
+            ("user_id", "bot_id", "client_request_id"), unique=True,
+        )
+        _mysql_add_index_if_missing(
+            conn, "mybot_run", "idx_mybot_run_recovery",
+            ("status", "execution_lease_until", "created_at"),
+        )
+        return
+    if "client_request_id" not in cols:
+        conn.execute("ALTER TABLE mybot_run ADD COLUMN client_request_id TEXT")
+    if "request_fingerprint" not in cols:
+        conn.execute("ALTER TABLE mybot_run ADD COLUMN request_fingerprint TEXT")
+    if "execution_owner" not in cols:
+        conn.execute("ALTER TABLE mybot_run ADD COLUMN execution_owner TEXT")
+    if "execution_lease_until" not in cols:
+        conn.execute("ALTER TABLE mybot_run ADD COLUMN execution_lease_until TEXT")
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS uq_mybot_message_request "
+        "ON mybot_run(user_id, bot_id, client_request_id)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_mybot_run_recovery "
+        "ON mybot_run(status, execution_lease_until, created_at)"
+    )
+
+
 def ensure_mybot_p2_schema(conn) -> None:
     """资料库表，以及唤醒来源列。旧库 CREATE IF NOT EXISTS / ALTER，幂等。"""
+    ensure_mybot_message_request_schema(conn)
     if _is_mysql_conn(conn):
         if not table_columns(conn, "mybot_run"):
             return

@@ -1,3 +1,5 @@
+import { networkStallError, STREAM_IDLE_MS } from './liveStream.js';
+
 /**
  * 会话尾页：进 bot 先画最新一页，上滑再补更早的页。
  * 缓存只留每个 bot 的最新一页，切换回来先画缓存再静默刷新。
@@ -8,6 +10,63 @@ export const OLDER_SCROLL_PX = 64;
 
 const tails = new Map();
 const tailFetchGen = new Map();
+
+/** Coalesce refreshes, with one bounded request and independently cancellable callers. */
+export function createRunPageCoordinator({
+  timeoutMs = STREAM_IDLE_MS,
+  setTimer = setTimeout,
+  clearTimer = clearTimeout,
+} = {}) {
+  const pending = new Map();
+  const abortReason = (signal) => signal.reason || new DOMException('Aborted', 'AbortError');
+  return {
+    run(key, load, { signal } = {}) {
+      if (signal?.aborted) return Promise.reject(abortReason(signal));
+      let entry = pending.get(key);
+      if (!entry || entry.controller.signal.aborted) {
+        const controller = new AbortController();
+        entry = { controller, subscribers: new Set(), promise: null, cancel: null };
+        const current = entry;
+        const interrupted = new Promise((resolve, reject) => {
+          current.cancel = (error) => {
+            controller.abort(error);
+            reject(error);
+          };
+        });
+        const timer = setTimer(() => current.cancel(networkStallError()), timeoutMs);
+        const request = Promise.resolve().then(() => {
+          if (controller.signal.aborted) throw abortReason(controller.signal);
+          return load(controller.signal);
+        });
+        current.promise = Promise.race([request, interrupted]).finally(() => {
+          clearTimer(timer);
+          if (pending.get(key) === current) pending.delete(key);
+        });
+        pending.set(key, current);
+      }
+      const current = entry;
+      return new Promise((resolve, reject) => {
+        const subscriber = {};
+        current.subscribers.add(subscriber);
+        let settled = false;
+        const finish = (complete, value) => {
+          if (settled) return;
+          settled = true;
+          signal?.removeEventListener('abort', onAbort);
+          current.subscribers.delete(subscriber);
+          complete(value);
+        };
+        const onAbort = () => {
+          const reason = abortReason(signal);
+          finish(reject, reason);
+          if (!current.subscribers.size) current.cancel(reason);
+        };
+        signal?.addEventListener('abort', onAbort, { once: true });
+        current.promise.then((value) => finish(resolve, value), (error) => finish(reject, error));
+      });
+    },
+  };
+}
 
 export function mergeRunPages(current, incoming) {
   const byId = new Map();
