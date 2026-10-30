@@ -57,6 +57,7 @@ import PeerThread from '../components/PeerThread.jsx';
 import ShareDialog from '../components/ShareDialog.jsx';
 import { focusedBotReply, inkOnColor, resolveIcon } from '../lib/botIcon.js';
 import { botLinkColor } from '../lib/botTheme.js';
+import ErrorNotice from '../components/ErrorNotice.jsx';
 import { openBlobPreviewUrl } from '../lib/attachmentPreview.js';
 import {
   applyComposerEnter,
@@ -285,6 +286,8 @@ export function Reader({ reader, botId = null, shareSessionId, shareMessages, on
   const libraryItemId = Number(reader.libraryItemId || reader.library_item_id) || 0;
   const [markdown, setMarkdown] = useState(embedded);
   const [phase, setPhase] = useState(embedded || !libraryItemId ? 'ready' : 'loading');
+  const [readerError, setReaderError] = useState(null);
+  const [readerAttempt, setReaderAttempt] = useState(0);
   const title = localizeChrome(reader.title, language) || t('chat.page');
   const toc = Array.isArray(reader.toc) ? reader.toc : [];
 
@@ -301,6 +304,7 @@ export function Reader({ reader, botId = null, shareSessionId, shareMessages, on
     }
     let cancelled = false;
     setPhase('loading');
+    setReaderError(null);
     setMarkdown('');
     mybotsApi.libraryFile(botId, libraryItemId)
       .then((blob) => blob.text())
@@ -310,13 +314,13 @@ export function Reader({ reader, botId = null, shareSessionId, shareMessages, on
         setMarkdown(next);
         setPhase(next.trim() ? 'ready' : 'error');
       })
-      .catch(() => {
-        if (!cancelled) setPhase('error');
+      .catch((err) => {
+        if (!cancelled) { setReaderError(err); setPhase('error'); }
       });
     return () => {
       cancelled = true;
     };
-  }, [botId, embedded, libraryItemId]);
+  }, [botId, embedded, libraryItemId, readerAttempt]);
 
   const readerMarkdown = stripInBodyTocSection(markdown || '');
 
@@ -369,7 +373,7 @@ export function Reader({ reader, botId = null, shareSessionId, shareMessages, on
                   </ul>
                 </nav>
               ) : null}
-              {phase === 'error' ? <p className="reader-status">{t('chat.openFailed')}</p> : null}
+              {phase === 'error' ? <ErrorNotice error={readerError || t('chat.openFailed')} onRetry={libraryItemId && botId ? () => setReaderAttempt((value) => value + 1) : undefined} variant="empty" /> : null}
               {phase === 'ready' ? (
                 <BotMarkdown text={readerMarkdown} withHeadingIds bots={bots} onOpenBot={onOpenBot} />
               ) : null}
@@ -734,6 +738,7 @@ export default function Chat() {
   const [gallery, setGallery] = useState(null);
   const [attachHint, setAttachHint] = useState('');
   const [error, setError] = useState('');
+  const [loadError, setLoadError] = useState(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [sending, setSending] = useState(false);
   const [retrying, setRetrying] = useState(false);
@@ -769,6 +774,9 @@ export default function Chat() {
         setDirectoryError('');
         botsFetchedAtRef.current = Date.now();
         return next;
+      }).catch((err) => {
+        setDirectoryError(err);
+        throw err;
       }).finally(() => {
         botsRequestRef.current = null;
       });
@@ -787,7 +795,7 @@ export default function Chat() {
     setBots((current) => current.filter((item) => String(item.id) !== key));
     forgetRunTail(key);
   }, []);
-  const management = useOutlet({ bots, updateBot, removeBot, directoryError });
+  const management = useOutlet({ bots, updateBot, removeBot, directoryError, retryDirectory: loadBots });
 
   const loadRuns = useCallback(async (botId, { signal } = {}) => {
     const viewGen = historyGenRef.current;
@@ -815,6 +823,7 @@ export default function Chat() {
         preserveOlder: olderLoadedRef.current || loadingOlderRef.current,
       });
       page.applied = true;
+      setLoadError((current) => current?.older ? current : null);
       return page;
     }, { signal });
   }, []);
@@ -824,9 +833,7 @@ export default function Chat() {
     loadBots()
       .catch((err) => {
         if (!cancelled) {
-          const message = err.message || t('chat.loadFailed');
-          setError(message);
-          setDirectoryError(message);
+          setDirectoryError(err);
         }
       });
     return () => {
@@ -890,6 +897,7 @@ export default function Chat() {
     setHoldPendingQuiet(false);
     setTurnFault(null);
     setError('');
+    setLoadError(null);
     setLive(null);
     setHiddenAsks({});
     setProposalState({});
@@ -916,7 +924,7 @@ export default function Chat() {
       const preexisting = next.some((run) => String(run.user_message || '') !== sent);
       if (!sent || preexisting) setOpenedOnHistory(true);
     }).catch((err) => {
-      if (!cancelled && gen === historyGenRef.current) setError(err.message || t('chat.loadFailed'));
+      if (!cancelled && gen === historyGenRef.current) setLoadError({ error: err, older: false });
     }).finally(() => {
       if (!cancelled && gen === historyGenRef.current) setHistorySettled(true);
     });
@@ -1421,10 +1429,11 @@ export default function Chat() {
         runs: older,
         hasMore: Boolean(data?.has_more),
       });
+      setLoadError((current) => current?.older ? null : current);
     } catch (err) {
       if (gen !== historyGenRef.current) return;
       pendingAnchorRef.current = null;
-      setError(err.message || t('chat.loadFailed'));
+      setLoadError({ error: err, older: true });
     } finally {
       if (gen === historyGenRef.current) loadingOlderRef.current = false;
     }
@@ -1536,7 +1545,7 @@ export default function Chat() {
       await loadRuns(id);
     } catch (err) {
       if (gen !== sendGenRef.current) return;
-      setError(err.message || (action === 'cancel' ? t('chat.cancelFailed') : t('chat.confirmFailed')));
+      setError(err);
       setTaskApprovalState((prev) => {
         const next = { ...prev };
         delete next[approvalId];
@@ -1585,7 +1594,7 @@ export default function Chat() {
       }));
     } catch (err) {
       if (gen !== sendGenRef.current) return;
-      setError(err.message || t('chat.confirmFailed'));
+      setError(err);
       setProposalState((prev) => {
         const next = { ...prev };
         delete next[key];
@@ -1694,7 +1703,7 @@ export default function Chat() {
     } catch (err) {
       if (stopEpochRef.current !== epoch || isUserStop(err, controller.signal)) return;
       setTurnFault(fault);
-      if (!isRecoverableNetworkFailure(err)) setError(err.message || NETWORK_UNSTABLE);
+      if (!isRecoverableNetworkFailure(err)) setError(err);
     } finally {
       releaseAbort();
       if (stopEpochRef.current === epoch) {
@@ -1871,7 +1880,7 @@ export default function Chat() {
         pendingBotRef.current = null;
         return;
       }
-      setError(err.message || t('chat.sendFailed'));
+      setError(err);
       setDraft(restoreDraft || '');
       setAttachments(files);
       revokeHeldUrls(pendingUrlsRef);
@@ -2084,7 +2093,7 @@ export default function Chat() {
             hidden={Boolean(peer)}
           >
             <div className="stream-spacer" aria-hidden="true" />
-            {bot && historySettled && displayItems.length === 0 ? (
+            {bot && historySettled && !loadError && !directoryError && displayItems.length === 0 ? (
               <div className="empty-chat">
                 <FaceOrLetter bot={bot} size="lg" animated={working} />
                 <h2>{bot.name}</h2>
@@ -2112,12 +2121,7 @@ export default function Chat() {
               }
               if (item.role === 'retry') {
                 return (
-                  <div key={`retry-${index}`} className="status-row">
-                    <FaceOrLetter bot={bot} size="sm" />
-                    <button type="button" className="status-retry" onClick={retryTurn}>
-                      {localizeChrome(item.text || '网络不稳定，点重试', language)}
-                    </button>
-                  </div>
+                  <ErrorNotice key={`retry-${index}`} error={faultForBot?.message || item.text || NETWORK_UNSTABLE} onRetry={retryTurn} pending={retrying} retryLabel={t('error.retryReply')} />
                 );
               }
               if (item.role === 'user') {
@@ -2188,7 +2192,9 @@ export default function Chat() {
                 </div>
               );
             })}
-            {error ? <p className="error">{localizeChrome(error, language)}</p> : null}
+            {directoryError ? <ErrorNotice error={directoryError} onRetry={loadBots} variant={!bot && !displayItems.length ? 'empty' : 'inline'} /> : null}
+            {loadError && !directoryError ? <ErrorNotice error={loadError.error} onRetry={() => loadError.older ? loadOlder(streamRef.current) : loadRuns(id)} variant={displayItems.length ? 'inline' : 'empty'} /> : null}
+            {error ? <ErrorNotice error={error} onDismiss={() => setError('')} /> : null}
             <div ref={streamEndRef} />
           </div>
           <button

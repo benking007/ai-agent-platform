@@ -1,3 +1,4 @@
+import ErrorNotice from '../../components/ErrorNotice.jsx';
 import { useTranslation } from '../../components/PreferencesProvider.jsx';
 import { BotMarkdown } from '../../lib/markdown.jsx';
 import { safeHttpUrl } from '../../lib/libraryPresentation.js';
@@ -38,7 +39,7 @@ function Shell({ title, onClose, extra, children, className = '', closeLabel, do
   );
 }
 
-export default function LibraryViewer({ viewer, onClose }) {
+export default function LibraryViewer({ viewer, onClose, onRetry }) {
   const { t } = useTranslation();
   if (!viewer) return null;
   const { mode, item, blobUrl, blob, text, error, loading } = viewer;
@@ -60,7 +61,7 @@ export default function LibraryViewer({ viewer, onClose }) {
             {t('chat.download')}
           </button>
         </div>
-        {error ? <p className="library-lightbox-error">{error}</p> : null}
+        {error ? <ErrorNotice error={error} onRetry={onRetry} pending={loading} /> : null}
         {!blobUrl && !error ? <p className="library-lightbox-error">{t('library.previewLoading')}</p> : null}
         {blobUrl ? <img src={blobUrl} alt={title} /> : null}
       </div>
@@ -107,7 +108,7 @@ export default function LibraryViewer({ viewer, onClose }) {
           </button>
         )}
       >
-        {error ? <p className="library-viewer-note">{error}</p> : null}
+        {error ? <ErrorNotice error={error} onRetry={onRetry} pending={loading} /> : null}
         {blobUrl ? <iframe className="library-pdf-frame" title={title} src={blobUrl} /> : null}
         {!blobUrl && !error ? <p className="library-viewer-note">{t('library.previewLoading')}</p> : null}
       </Shell>
@@ -132,7 +133,7 @@ export default function LibraryViewer({ viewer, onClose }) {
           <p>
             {mode === 'office' ? t('library.officeNote') : t('library.fileNote')}
           </p>
-          {error ? <p className="error">{error}</p> : null}
+          {error ? <ErrorNotice error={error} onRetry={onRetry} pending={loading} /> : null}
           {loading ? <p className="manage-muted">{t('library.preparing')}</p> : null}
         </div>
       </Shell>
@@ -145,7 +146,7 @@ export default function LibraryViewer({ viewer, onClose }) {
         <div className="reader-content">
           <h1 className="reader-doc-title">{title}</h1>
           {loading ? <p className="manage-muted">{t('library.previewLoading')}</p> : null}
-          {error ? <p className="error">{error}</p> : null}
+          {error ? <ErrorNotice error={error} onRetry={onRetry} pending={loading} /> : null}
           {!loading && !error && mode === 'markdown' ? <BotMarkdown text={text || ''} /> : null}
           {!loading && !error && mode !== 'markdown' ? (
             <pre className="library-plain">{text || t('library.previewFailed')}</pre>

@@ -94,7 +94,7 @@ export default function BotManageHome() {
       navigate(remaining[0] ? `/${remaining[0].id}` : '/new', { replace: true });
     } catch (err) {
       if (generation === deleteGenerationRef.current) {
-        setDeleteError(t(err.status === 409 ? 'bot.deleteBusy' : 'bot.deleteFailed'));
+        setDeleteError(err.status === 409 ? t('bot.deleteBusy') : err);
       }
     } finally {
       deleteLockRef.current = false;

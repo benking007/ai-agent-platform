@@ -1,3 +1,4 @@
+import ErrorNotice from '../components/ErrorNotice.jsx';
 import { useRef, useState } from 'react';
 import { authApi, setToken } from '../api.js';
 import CaptchaField from '../components/CaptchaField.jsx';
@@ -54,7 +55,7 @@ export default function Login({ onDone }) {
       });
       finishLogin(data);
     } catch (err) {
-      setError(err.message || t('login.failed'));
+      setError(err);
       refreshCaptcha();
     } finally {
       setBusy(false);
@@ -87,7 +88,7 @@ export default function Login({ onDone }) {
       setCodeSent(true);
       setInfo(t('login.codeSent'));
     } catch (err) {
-      setError(err.message || t('login.sendFailed'));
+      setError(err);
       refreshCaptcha();
     } finally {
       setBusy(false);
@@ -114,7 +115,7 @@ export default function Login({ onDone }) {
       });
       finishLogin(data);
     } catch (err) {
-      setError(err.message || t('login.failed'));
+      setError(err);
     } finally {
       setBusy(false);
     }
@@ -178,7 +179,7 @@ export default function Login({ onDone }) {
               </button>
             </div>
 
-            {error ? <p className="error">{error}</p> : null}
+            {error ? <ErrorNotice error={error} sessionRecovery={false} /> : null}
             {info && !error ? <p className="info">{info}</p> : null}
 
             {tab === 'password' ? (

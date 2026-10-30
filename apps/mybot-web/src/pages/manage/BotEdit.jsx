@@ -1,3 +1,4 @@
+import ErrorNotice from '../../components/ErrorNotice.jsx';
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate, useOutletContext, useParams } from 'react-router-dom';
 import { mybotsApi } from '../../api.js';
@@ -19,14 +20,21 @@ export default function BotEdit() {
   const [expertMounted, setExpertMounted] = useState(cachedBot?.expert_mounted !== false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [loadError, setLoadError] = useState(null);
+  const [loadAttempt, setLoadAttempt] = useState(0);
+  const [loading, setLoading] = useState(true);
   const dirtyRef = useRef(false);
+
+  useEffect(() => { dirtyRef.current = false; }, [botId]);
 
   useEffect(() => {
     let cancelled = false;
-    dirtyRef.current = false;
+    setLoading(true);
     mybotsApi.get(botId)
       .then((botData) => {
-        if (cancelled || dirtyRef.current) return;
+        if (cancelled) return;
+        setLoadError(null);
+        if (dirtyRef.current) return;
         setName(botData.name || '');
         setPersona(botData.persona || '');
         setIcon(resolveIcon(botData));
@@ -34,12 +42,13 @@ export default function BotEdit() {
         setExpertMounted(botData.expert_mounted !== false);
       })
       .catch((err) => {
-        if (!cancelled) setError(err.message || t('manage.loadFailed'));
-      });
+        if (!cancelled) setLoadError(err);
+      })
+      .finally(() => { if (!cancelled) setLoading(false); });
     return () => {
       cancelled = true;
     };
-  }, [botId]);
+  }, [botId, loadAttempt]);
 
   async function submit(event) {
     event.preventDefault();
@@ -58,7 +67,7 @@ export default function BotEdit() {
       updateBot({ ...body, ...saved, id: botId });
       navigate(`/${botId}/manage`, { replace: true });
     } catch (err) {
-      setError(err.message || t('bot.saveFailed'));
+      setError(err);
       setBusy(false);
     }
   }
@@ -99,7 +108,8 @@ export default function BotEdit() {
           />
           <span>{t('bot.expertMount')}</span>
         </label>
-        {error ? <p className="error">{error}</p> : null}
+        {loadError ? <ErrorNotice error={loadError} pending={loading} onRetry={() => setLoadAttempt((value) => value + 1)} /> : null}
+        {error ? <ErrorNotice error={error} /> : null}
         <div className="editor-actions">
           <button type="button" onClick={() => navigate(`/${botId}/manage`)}>{t('bot.cancel')}</button>
           <button type="submit" className="primary" disabled={busy || !name.trim()}>

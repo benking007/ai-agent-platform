@@ -1,3 +1,4 @@
+import ErrorNotice from '../../components/ErrorNotice.jsx';
 import { useEffect, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { mybotsApi } from '../../api.js';
@@ -42,6 +43,7 @@ export default function ScheduleList() {
   const [channels, setChannels] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [loadAttempt, setLoadAttempt] = useState(0);
   const [pendingId, setPendingId] = useState(null);
 
   useEffect(() => {
@@ -56,7 +58,7 @@ export default function ScheduleList() {
         setError('');
       })
       .catch((err) => {
-        if (!cancelled) setError(err.message || t('chat.loadFailed'));
+        if (!cancelled) setError(err);
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -64,7 +66,7 @@ export default function ScheduleList() {
     return () => {
       cancelled = true;
     };
-  }, [botId, t]);
+  }, [botId, t, loadAttempt]);
 
   async function toggle(item) {
     if (!item || pendingId != null) return;
@@ -81,7 +83,7 @@ export default function ScheduleList() {
       setItems((prev) => prev.map((row) => (
         row.id === item.id ? { ...row, enabled: item.enabled } : row
       )));
-      setError(err.message || t('schedule.updateFailed'));
+      setError(err);
     } finally {
       setPendingId(null);
     }
@@ -102,8 +104,8 @@ export default function ScheduleList() {
           {t('schedule.advanced')}
         </a>
       </div>
-      {error ? <p className="error">{error}</p> : null}
-      {loading ? <p className="manage-muted">{t('manage.loading')}</p> : null}
+      {error ? <ErrorNotice error={error} pending={loading} onRetry={() => setLoadAttempt((value) => value + 1)} /> : null}
+      {loading && !error ? <p className="manage-muted">{t('manage.loading')}</p> : null}
       {!loading && !error && items.length === 0 ? (
         <div className="manage-placeholder">
           <p>{t('schedule.emptyTitle')}</p>

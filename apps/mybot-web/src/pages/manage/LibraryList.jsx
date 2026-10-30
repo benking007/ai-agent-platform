@@ -1,3 +1,4 @@
+import ErrorNotice from '../../components/ErrorNotice.jsx';
 import { useEffect, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { mybotsApi } from '../../api.js';
@@ -31,6 +32,7 @@ export default function LibraryList() {
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [loadAttempt, setLoadAttempt] = useState(0);
   const [thumbs, setThumbs] = useState({});
   const [thumbFailed, setThumbFailed] = useState({});
   const [hover, setHover] = useState(null);
@@ -60,7 +62,7 @@ export default function LibraryList() {
         setError('');
       })
       .catch((err) => {
-        if (!cancelled) setError(err.message || t('chat.loadFailed'));
+        if (!cancelled) setError(err);
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -68,7 +70,7 @@ export default function LibraryList() {
     return () => {
       cancelled = true;
     };
-  }, [botId, t]);
+  }, [botId, t, loadAttempt]);
 
   useEffect(() => {
     if (!botId) return undefined;
@@ -135,7 +137,7 @@ export default function LibraryList() {
             error: preview.type === 'missing' ? (preview.text || t('library.missing')) : '',
           });
         })
-        .catch((err) => apply({ loading: false, error: err.message || t('library.previewError'), text: '' }));
+        .catch((err) => apply({ loading: false, error: err, text: '' }));
     } else {
       mybotsApi.libraryFile(botId, item.id)
         .then((blob) => {
@@ -146,13 +148,13 @@ export default function LibraryList() {
           url = URL.createObjectURL(typed);
           apply({ loading: false, blobUrl: url, blob: typed, error: '' });
         })
-        .catch((err) => apply({ loading: false, error: err.message || t('library.fileLoadFailed') }));
+        .catch((err) => apply({ loading: false, error: err }));
     }
     return () => {
       cancelled = true;
       if (url) URL.revokeObjectURL(url);
     };
-  }, [botId, viewer?.mode, viewer?.item?.id, t]);
+  }, [botId, viewer?.mode, viewer?.item?.id, viewer?.attempt, t]);
 
   useEffect(() => {
     if (!viewer) return undefined;
@@ -190,8 +192,8 @@ export default function LibraryList() {
     >
       <div className="expert-layout library-layout">
         <div className="expert-list-pane">
-          {loading ? <p className="manage-muted">{t('manage.loading')}</p> : null}
-          {error ? <p className="error">{error}</p> : null}
+          {loading && !error ? <p className="manage-muted">{t('manage.loading')}</p> : null}
+          {error ? <ErrorNotice error={error} pending={loading} onRetry={() => setLoadAttempt((value) => value + 1)} variant={items.length ? 'inline' : 'empty'} /> : null}
           {!loading && !error && items.length === 0 ? (
             <div className="manage-placeholder">
               <p>{t('library.emptyTitle')}</p>
@@ -258,7 +260,7 @@ export default function LibraryList() {
           left={hover.left}
         />
       ) : null}
-      <LibraryViewer viewer={viewer} onClose={() => setViewer(null)} />
+      <LibraryViewer viewer={viewer} onClose={() => setViewer(null)} onRetry={() => setViewer((current) => current ? { ...current, loading: true, attempt: (current.attempt || 0) + 1 } : current)} />
     </ManageScaffold>
   );
 }

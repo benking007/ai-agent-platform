@@ -135,6 +135,8 @@ export function installDemoSession() {
 
   // Optional local navigation diagnostics; excluded from production by main.jsx.
   const checkNavigation = params.has('navigation-check');
+  const errorCheck = params.get('error-check');
+  let errorRequests = 0;
   const markNavigation = (key) => {
     if (!checkNavigation) return;
     const data = document.documentElement.dataset;
@@ -555,6 +557,10 @@ export function installDemoSession() {
       markNavigation('demoBotListRequests');
     }
     if (path === '/api/mybots' && method === 'GET') {
+      if (['server', 'network', 'session'].includes(errorCheck) && errorRequests++ < 2) {
+        if (errorCheck === 'network') throw new TypeError('Failed to fetch');
+        return new Response('<html><h1>Upstream unavailable</h1></html>', { status: errorCheck === 'session' ? 401 : 502 });
+      }
       // Cold-load layout check, available only in the local demo session.
       if (params.has('manage-loading-check')) {
         await new Promise((resolve) => setTimeout(resolve, 20000));
@@ -562,6 +568,7 @@ export function installDemoSession() {
       return jsonResponse({ bots });
     }
     if (path === '/api/mybots' && method === 'POST') {
+      if (errorCheck === 'create') return jsonResponse({ detail: '<html>Internal Server Error</html>' }, 500);
       const body = JSON.parse(options.body || '{}');
       const bot = {
         id: String(Date.now()),
@@ -678,6 +685,7 @@ export function installDemoSession() {
     }
     const runsMatch = path.match(/^\/api\/mybots\/([^/]+)\/runs(?:\?|$)/);
     if (runsMatch && method === 'GET') {
+      if (errorCheck === 'history' && errorRequests++ < 2) return jsonResponse({ detail: 'Request failed (502)' }, 502);
       return jsonResponse({ runs: runs[runsMatch[1]] || [] });
     }
     const uploadMatch = path.match(/^\/api\/mybots\/([^/]+)\/upload$/);
@@ -743,6 +751,7 @@ export function installDemoSession() {
       });
     }
     if (path === '/api/connectors/catalog' && method === 'GET') {
+      if (errorCheck === 'connectors' && errorRequests++ < 2) return jsonResponse({ detail: 'Request failed (502)' }, 502);
       return jsonResponse({ items: demoCatalogItems() });
     }
     if (path === '/api/connectors/connections' && method === 'GET') {

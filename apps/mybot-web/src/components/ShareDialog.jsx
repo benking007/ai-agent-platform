@@ -1,3 +1,4 @@
+import ErrorNotice from './ErrorNotice.jsx';
 import { useEffect, useMemo, useState } from 'react';
 import { chatApi, sharesApi } from '../lib/myfundShareApi.js';
 import { formatUserTime, resolveUserTimezone } from '../lib/shareTime.js';
@@ -101,7 +102,7 @@ export default function ShareDialog({
       setShareUrl(url);
       setStep('done');
     } catch (err) {
-      setError(err?.message || t('chat.share.createFailed'));
+      setError(err);
     } finally {
       setBusy(false);
     }
@@ -158,7 +159,7 @@ export default function ShareDialog({
                 })}
               </ul>
             )}
-            {error && <div className="auth-error">{error}</div>}
+            {error && <ErrorNotice error={error} />}
             <div className="share-dialog-footer">
               <div className="share-dialog-count">
                 {t('chat.share.selectedCount', { count: selectedCount })}
@@ -183,7 +184,7 @@ export default function ShareDialog({
         {step === 'confirm' && (
           <>
             <p className="modal-desc">{t('chat.share.privacyHint')}</p>
-            {error && <div className="auth-error">{error}</div>}
+            {error && <ErrorNotice error={error} />}
             <div className="modal-actions">
               <button type="button" className="btn-primary" onClick={createAndCopy} disabled={busy}>
                 {busy ? t('common.submitting') : t('chat.share.createAndCopy')}

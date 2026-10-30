@@ -1,3 +1,4 @@
+import ErrorNotice from './ErrorNotice.jsx';
 import { useEffect, useState } from 'react';
 import { mybotsApi } from '../api.js';
 import { useTranslation } from './PreferencesProvider.jsx';
@@ -73,6 +74,7 @@ export function PeerThreadSheet({
   thread,
   loading = false,
   error = '',
+  onRetry,
   onClose,
   onOpenReader,
   onOpenBot,
@@ -94,17 +96,17 @@ export function PeerThreadSheet({
         </div>
       </header>
       <div className="peer-stream">
-        {loading ? <p className="peer-status">{t('chat.openingThread')}</p> : null}
-        {error ? <p className="error">{error}</p> : null}
+        {loading && !error ? <p className="peer-status">{t('chat.openingThread')}</p> : null}
+        {error ? <ErrorNotice error={error} onRetry={onRetry} pending={loading} variant={messages.length ? 'inline' : 'empty'} /> : null}
         {!loading && !error && messages.length === 0 ? (
           <p className="peer-status">{t('chat.emptyThread')}</p>
         ) : null}
         {messages.map((message) => {
           if (message.kind === 'failed') {
             return (
-              <p key={message.id} className="peer-failed" role="status" data-kind="failed">
-                {localizeChrome(message.text, language)}
-              </p>
+              <div key={message.id} className="peer-failed" data-kind="failed">
+                <ErrorNotice error={message.text} />
+              </div>
             );
           }
           const fromAgent = message.role === 'agent';
@@ -145,6 +147,7 @@ export default function PeerThread({ botId, bot, bots = null, delivery, onClose,
   const [loading, setLoading] = useState(Boolean(callId));
   const [error, setError] = useState(callId ? '' : t('peer.noRecord'));
   const [thread, setThread] = useState(null);
+  const [loadAttempt, setLoadAttempt] = useState(0);
 
   useEffect(() => {
     if (!botId || !callId) {
@@ -155,7 +158,6 @@ export default function PeerThread({ botId, bot, bots = null, delivery, onClose,
     }
     let cancelled = false;
     setLoading(true);
-    setError('');
     mybotsApi.peerThread(botId, callId)
       .then((payload) => {
         if (cancelled) return;
@@ -166,11 +168,12 @@ export default function PeerThread({ botId, bot, bots = null, delivery, onClose,
           return;
         }
         setThread(next);
+        setError('');
       })
       .catch((err) => {
         if (cancelled) return;
         setThread(null);
-        setError(err?.message || t('peer.openFailed'));
+        setError(err);
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -178,7 +181,7 @@ export default function PeerThread({ botId, bot, bots = null, delivery, onClose,
     return () => {
       cancelled = true;
     };
-  }, [botId, callId, delivery?.status, delivery?.direction, t]);
+  }, [botId, callId, delivery?.status, delivery?.direction, t, loadAttempt]);
 
   return (
     <PeerThreadSheet
@@ -187,6 +190,7 @@ export default function PeerThread({ botId, bot, bots = null, delivery, onClose,
       thread={thread}
       loading={loading}
       error={error}
+      onRetry={botId && callId ? () => setLoadAttempt((value) => value + 1) : undefined}
       onClose={onClose}
       onOpenReader={onOpenReader}
       onOpenBot={onOpenBot}

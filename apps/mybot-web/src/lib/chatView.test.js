@@ -81,7 +81,7 @@ test('opening a bot paints the cached tail, then pages older history upward', ()
   assert.match(chat, /shouldRequestOlderPage/);
   assert.match(chat, /scrollAnchorAfterPrepend/);
   assert.match(chat, /preserveOlder: olderLoadedRef\.current \|\| loadingOlderRef\.current/);
-  assert.match(chat, /historySettled && displayItems\.length === 0/);
+  assert.match(chat, /historySettled && !loadError && !directoryError && displayItems\.length === 0/);
   assert.equal(chat.includes('setRuns([])'), false);
   assert.match(chat, /data-anchor=\{pinThreadEnd \? 'end' : 'center'\}/);
   const loadAt = chat.indexOf('const loadRuns = useCallback');
@@ -148,11 +148,11 @@ test('weak network ends thinking with a retry and blocks another send', () => {
   assert.match(chat, /shouldFailOpenTurn/);
   assert.match(chat, /failTurnRef\.current/);
   assert.match(chat, /item\.role === 'retry'/);
-  assert.match(chat, /status-retry/);
+  assert.match(chat, /<ErrorNotice[^>]+onRetry=\{retryTurn\}/);
   assert.match(chat, /function retryTurn/);
   assert.match(chat, /SEND_TIMEOUT_MS/);
   assert.match(live, /网络不稳定，点重试/);
-  assert.match(css, /\.status-retry\s*\{/);
+  assert.match(css, /\.error-notice\s*\{/);
 });
 
 test('expert handoff does not paint a raw stream failure under the thinking line', () => {

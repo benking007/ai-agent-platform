@@ -1,3 +1,4 @@
+import ErrorNotice from '../../components/ErrorNotice.jsx';
 import { useCallback, useEffect, useState } from 'react';
 import { useOutletContext, useParams } from 'react-router-dom';
 import { mybotsApi } from '../../api.js';
@@ -53,7 +54,7 @@ export default function ExpertAnalysis() {
         setError('');
       })
       .catch((err) => {
-        setError(err.message || t('chat.loadFailed'));
+        setError(err);
       })
       .finally(() => setLoading(false));
   }, [botId, t]);
@@ -79,8 +80,8 @@ export default function ExpertAnalysis() {
       <div className={`expert-layout${showThread ? ' has-thread' : ''}`}>
         {!(showThread && mobileThread) ? (
           <div className="expert-list-pane">
-            {loading && !items.length ? <p className="manage-muted">{t('manage.loading')}</p> : null}
-            {error ? <p className="error">{error}</p> : null}
+            {loading && !items.length && !error ? <p className="manage-muted">{t('manage.loading')}</p> : null}
+            {error ? <ErrorNotice error={error} onRetry={loadList} pending={loading} variant={items.length ? 'inline' : 'empty'} /> : null}
             {!loading && !items.length && !error ? (
               <p className="manage-muted">{t('expert.empty')}</p>
             ) : null}

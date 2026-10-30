@@ -1,3 +1,4 @@
+import ErrorNotice from './ErrorNotice.jsx';
 import { useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from './PreferencesProvider.jsx';
@@ -57,7 +58,7 @@ export default function DeleteBotDialog({ bot, busy, error, onCancel, onConfirm,
         <h2 className="modal-title" id="delete-bot-title">{t('bot.delete')}</h2>
         <p className="delete-bot-name">{bot.name}</p>
         <p className="modal-desc" id="delete-bot-description">{t('bot.deletePrompt')}</p>
-        {error ? <p className="error" role="alert">{error}</p> : null}
+        {error ? <ErrorNotice error={error} /> : null}
         <div className="modal-actions">
           <button type="button" className="btn-ghost" ref={cancelRef} onClick={onCancel} disabled={busy}>
             {t('bot.cancel')}

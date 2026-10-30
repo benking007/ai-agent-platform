@@ -1,3 +1,4 @@
+import ErrorNotice from '../../components/ErrorNotice.jsx';
 import { useNavigate, useOutletContext } from 'react-router-dom';
 import { useTranslation } from '../../components/PreferencesProvider.jsx';
 
@@ -22,7 +23,7 @@ export default function ManageScaffold({
   narrow = true,
 }) {
   const navigate = useNavigate();
-  const { directoryError } = useOutletContext();
+  const { directoryError, retryDirectory } = useOutletContext();
   const handleBack = () => {
     if (typeof onBack === 'function') {
       onBack();
@@ -35,7 +36,7 @@ export default function ManageScaffold({
     <div className="chat-main manage-main">
       <div className={narrow ? 'manage-card' : 'manage-wide'}>
         <ManageHeader title={title} onBack={handleBack} />
-        {directoryError ? <p className="error">{directoryError}</p> : null}
+        {directoryError ? <ErrorNotice error={directoryError} onRetry={retryDirectory} /> : null}
         {children}
       </div>
     </div>

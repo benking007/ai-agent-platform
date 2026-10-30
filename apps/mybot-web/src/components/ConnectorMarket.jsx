@@ -1,3 +1,5 @@
+import ErrorNotice from './ErrorNotice.jsx';
+import { describeError } from '../lib/errorNotice.js';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { connectorsApi, notifyConnectionsChanged } from '../api.js';
@@ -62,10 +64,18 @@ function openAuthUrl(url) {
   if (!popup) throw new Error(translate('connectors.popupBlocked'));
 }
 
+function connectorNotice(error, language) {
+  if (!error) return '';
+  const kind = describeError(error, language).kind;
+  if (kind !== 'action' && kind !== 'validation') return error;
+  return connectorErrorCopy(error?.message || error, language);
+}
+
 function MarketDialog({
   items,
   connectedCount,
   loadError,
+  onRetry,
   busySlug,
   onClose,
   onOpen,
@@ -137,8 +147,8 @@ function MarketDialog({
             </button>
           ))}
         </div>
-        {loadError ? <p className="auth-error">{connectorErrorCopy(loadError, language)}</p> : null}
-        {ranked.length === 0 ? (
+        {loadError ? <ErrorNotice error={loadError} onRetry={onRetry} /> : null}
+        {ranked.length === 0 && !loadError ? (
           <p className="connector-empty">{t('connectors.empty')}</p>
         ) : (
           <div className="connector-grid">
@@ -293,7 +303,7 @@ function DetailDialog({
                   </select>
                 </>
               ) : null}
-              {error ? <p className="auth-error" data-testid="connector-error">{error}</p> : null}
+              {error ? <ErrorNotice error={error} testId="connector-error" /> : null}
               <div className="modal-actions">
                 <button type="submit" className="btn-primary" disabled={busy || !secret.trim() || !email.trim()}>
                   {busy ? t('connectors.connecting') : t('connectors.connect')}
@@ -327,7 +337,7 @@ function DetailDialog({
                 value={secret}
                 onChange={(event) => onSecret(event.target.value)}
               />
-              {error ? <p className="auth-error" data-testid="connector-error">{error}</p> : null}
+              {error ? <ErrorNotice error={error} testId="connector-error" /> : null}
               <div className="modal-actions">
                 <button type="submit" className="btn-primary" disabled={busy || !secret.trim()}>
                   {busy ? t('connectors.connecting') : t('connectors.connect')}
@@ -344,7 +354,7 @@ function DetailDialog({
                 ? (item.credential_hint || t('connectors.oauthReady'))
                 : (item.credential_hint || t('connectors.oauthUnavailable'))}
             </p>
-            {error && !showPaste ? <p className="auth-error">{error}</p> : null}
+            {error && !showPaste ? <ErrorNotice error={error} /> : null}
             <div className="modal-actions">
               {item.availability === 'available' ? (
                 <button type="button" className="btn-ghost" onClick={onRefresh} disabled={busy}>
@@ -385,7 +395,7 @@ function DetailDialog({
               value={secret}
               onChange={(event) => onSecret(event.target.value)}
             />
-            {error ? <p className="auth-error" data-testid="connector-error">{error}</p> : null}
+            {error ? <ErrorNotice error={error} testId="connector-error" /> : null}
             <div className="modal-actions">
               <button type="submit" className="btn-primary" disabled={busy || !secret.trim()}>
                 {busy ? t('connectors.connecting') : t('connectors.pasteConnect')}
@@ -398,7 +408,7 @@ function DetailDialog({
             <p className="modal-desc">
               {item.credential_hint || t('connectors.platformHint')}
             </p>
-            {error ? <p className="auth-error" data-testid="connector-error">{error}</p> : null}
+            {error ? <ErrorNotice error={error} testId="connector-error" /> : null}
             <div className="modal-actions">
               <button
                 type="button"
@@ -422,7 +432,7 @@ function DetailDialog({
         ) : null}
         {item.connected && !replacing ? (
           <>
-            {error ? <p className="auth-error" data-testid="connector-error">{error}</p> : null}
+            {error ? <ErrorNotice error={error} testId="connector-error" /> : null}
             <div className="modal-actions">
               {item.auth === 'token' || item.auth === 'api_key' ? (
                 <button type="button" className="btn-ghost" onClick={onReplace} disabled={busy}>
@@ -522,7 +532,7 @@ function GoogleInstallDialog({
             );
           })}
         </div>
-        {error ? <p className="auth-error" data-testid="google-install-error">{error}</p> : null}
+        {error ? <ErrorNotice error={error} testId="google-install-error" /> : null}
         <div className="google-install-actions">
           <button
             type="button"
@@ -563,6 +573,7 @@ export default function ConnectorMarket({ open, onClose }) {
     ]);
     const next = catalog.items || [];
     setItems(next);
+    setLoadError('');
     setConnectedCount(Number(mine.connected_count) || 0);
     return next;
   }
@@ -572,7 +583,7 @@ export default function ConnectorMarket({ open, onClose }) {
     let cancelled = false;
     setLoadError('');
     reload().catch((err) => {
-      if (!cancelled) setLoadError(err?.message || t('connectors.loadFailed'));
+      if (!cancelled) setLoadError(err);
     });
     return () => {
       cancelled = true;
@@ -677,7 +688,7 @@ export default function ConnectorMarket({ open, onClose }) {
       setGoogleOpen(false);
     } catch (err) {
       pendingOffRef.current = [];
-      setPickerError(err?.message || t('connectors.authNotStarted'));
+      setPickerError(err);
     } finally {
       setBusySlug('');
     }
@@ -720,7 +731,7 @@ export default function ConnectorMarket({ open, onClose }) {
       notifyConnectionsChanged();
       setDetail(null);
     } catch (err) {
-      setDetailError(err?.message || t('connectors.error.requestFailed'));
+      setDetailError(err);
     } finally {
       setBusySlug('');
     }
@@ -736,7 +747,7 @@ export default function ConnectorMarket({ open, onClose }) {
       notifyConnectionsChanged();
       setDetail(null);
     } catch (err) {
-      setDetailError(err?.message || t('connectors.disconnectFailed'));
+      setDetailError(err);
     } finally {
       setBusySlug('');
     }
@@ -752,7 +763,7 @@ export default function ConnectorMarket({ open, onClose }) {
       notifyConnectionsChanged();
       setDetail(null);
     } catch (err) {
-      setDetailError(err?.message || t('connectors.error.requestFailed'));
+      setDetailError(err);
     } finally {
       setBusySlug('');
     }
@@ -766,7 +777,7 @@ export default function ConnectorMarket({ open, onClose }) {
       const data = await connectorsApi.oauthStart(detail.slug);
       openAuthUrl(data?.auth_url || '');
     } catch (err) {
-      setDetailError(err?.message || t('connectors.authNotStarted'));
+      setDetailError(err);
     } finally {
       setBusySlug('');
     }
@@ -781,7 +792,7 @@ export default function ConnectorMarket({ open, onClose }) {
       if (fresh?.connected) setDetail(null);
       else if (fresh) setDetail(fresh);
     } catch (err) {
-      setDetailError(err?.message || t('connectors.error.requestFailed'));
+      setDetailError(err);
     }
   }
 
@@ -792,6 +803,7 @@ export default function ConnectorMarket({ open, onClose }) {
           items={entries}
           connectedCount={connectedCount}
           loadError={loadError}
+          onRetry={reload}
           busySlug={busySlug}
           onClose={onClose}
           onOpen={openDetail}
@@ -801,7 +813,7 @@ export default function ConnectorMarket({ open, onClose }) {
         <GoogleInstallDialog
           members={items.filter(isGoogleInstallMember)}
           busy={busySlug === 'google-apps'}
-          error={pickerError ? connectorErrorCopy(pickerError, language) : ''}
+          error={pickerError ? connectorNotice(pickerError, language) : ''}
           onClose={() => setGoogleOpen(false)}
           onInstall={(slugs) => { void installGoogle(slugs); }}
         />
@@ -810,7 +822,7 @@ export default function ConnectorMarket({ open, onClose }) {
         <DetailDialog
           item={detail}
           busy={busySlug === detail.slug}
-          error={detailError ? connectorErrorCopy(detailError, language) : ''}
+          error={detailError ? connectorNotice(detailError, language) : ''}
           secret={secret}
           email={email}
           provider={provider}

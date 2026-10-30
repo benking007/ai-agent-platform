@@ -1,3 +1,4 @@
+import ErrorNotice from '../components/ErrorNotice.jsx';
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { mybotsApi, setToken } from '../api.js';
@@ -23,6 +24,9 @@ export default function NewBot() {
   const [enabled, setEnabled] = useState(true);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [directoryError, setDirectoryError] = useState(null);
+  const [directoryAttempt, setDirectoryAttempt] = useState(0);
+  const [directoryLoading, setDirectoryLoading] = useState(true);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const { markFocused } = useBotActivity();
 
@@ -31,10 +35,14 @@ export default function NewBot() {
   }, [markFocused]);
 
   useEffect(() => {
+    let cancelled = false;
+    setDirectoryLoading(true);
     mybotsApi.list()
-      .then((data) => setBots(data.bots || []))
-      .catch(() => {});
-  }, []);
+      .then((data) => { if (!cancelled) { setBots(data.bots || []); setDirectoryError(null); } })
+      .catch((err) => { if (!cancelled) setDirectoryError(err); })
+      .finally(() => { if (!cancelled) setDirectoryLoading(false); });
+    return () => { cancelled = true; };
+  }, [directoryAttempt]);
 
   function logout() {
     setToken('');
@@ -54,7 +62,7 @@ export default function NewBot() {
       });
       navigate(`/${bot.id}`, { replace: true });
     } catch (err) {
-      setError(err.message || t('bot.creatingFailed'));
+      setError(err);
       setBusy(false);
     }
   }
@@ -103,7 +111,8 @@ export default function NewBot() {
                 />
                 {t('bot.enabled')}
               </label>
-              {error ? <p className="error">{error}</p> : null}
+              {directoryError ? <ErrorNotice error={directoryError} pending={directoryLoading} onRetry={() => setDirectoryAttempt((value) => value + 1)} /> : null}
+            {error ? <ErrorNotice error={error} /> : null}
               <div className="editor-actions">
                 <button type="button" onClick={() => navigate(-1)}>{t('bot.cancel')}</button>
                 <button type="submit" className="primary" disabled={busy || !name.trim()}>

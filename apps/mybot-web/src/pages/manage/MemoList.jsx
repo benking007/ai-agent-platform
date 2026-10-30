@@ -1,3 +1,4 @@
+import ErrorNotice from '../../components/ErrorNotice.jsx';
 import { useEffect, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { mybotsApi } from '../../api.js';
@@ -33,6 +34,7 @@ export default function MemoList() {
   const [includeExpired, setIncludeExpired] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [loadAttempt, setLoadAttempt] = useState(0);
   const [pendingId, setPendingId] = useState(null);
   const [confirmId, setConfirmId] = useState(null);
 
@@ -49,7 +51,7 @@ export default function MemoList() {
         setConfirmId(null);
       })
       .catch((err) => {
-        if (!cancelled) setError(err.message || t('chat.loadFailed'));
+        if (!cancelled) setError(err);
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -57,7 +59,7 @@ export default function MemoList() {
     return () => {
       cancelled = true;
     };
-  }, [botId, includeExpired, t]);
+  }, [botId, includeExpired, t, loadAttempt]);
 
   async function remove(item) {
     if (!item || pendingId != null) return;
@@ -70,7 +72,7 @@ export default function MemoList() {
       setPreview(data?.preview || null);
       setConfirmId(null);
     } catch (err) {
-      setError(err.message || t('memo.deleteFailed'));
+      setError(err);
     } finally {
       setPendingId(null);
     }
@@ -112,8 +114,8 @@ export default function MemoList() {
         ) : null}
       </section>
       <p className="manage-muted memo-hint">{t('memo.hint')}</p>
-      {error ? <p className="error">{error}</p> : null}
-      {loading ? <p className="manage-muted">{t('manage.loading')}</p> : null}
+      {error ? <ErrorNotice error={error} pending={loading} onRetry={() => setLoadAttempt((value) => value + 1)} /> : null}
+      {loading && !error ? <p className="manage-muted">{t('manage.loading')}</p> : null}
       {!loading && !error && items.length === 0 ? (
         <div className="manage-placeholder">
           <p>{t('memo.emptyTitle')}</p>
