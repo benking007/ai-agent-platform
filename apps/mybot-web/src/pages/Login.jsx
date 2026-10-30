@@ -2,12 +2,12 @@ import ErrorNotice from '../components/ErrorNotice.jsx';
 import { useRef, useState } from 'react';
 import { authApi, setToken } from '../api.js';
 import CaptchaField from '../components/CaptchaField.jsx';
-import { useTranslation } from '../components/PreferencesProvider.jsx';
+import { usePreferences } from '../components/PreferencesProvider.jsx';
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export default function Login({ onDone }) {
-  const { t } = useTranslation();
+  const { t, language, setLanguage } = usePreferences();
   const captchaRef = useRef(null);
   const [tab, setTab] = useState('password');
   const [email, setEmail] = useState('');
@@ -86,7 +86,7 @@ export default function Login({ onDone }) {
         captcha_text: captchaText.trim(),
       });
       setCodeSent(true);
-      setInfo(t('login.codeSent'));
+      setInfo('login.codeSent');
     } catch (err) {
       setError(err);
       refreshCaptcha();
@@ -142,6 +142,18 @@ export default function Login({ onDone }) {
 
   return (
     <main className="app-shell login">
+      <button
+        type="button"
+        className="login-language"
+        aria-label={t('login.switchLanguage')}
+        title={t('login.switchLanguage')}
+        onClick={() => setLanguage(language === 'zh' ? 'en' : 'zh')}
+      >
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M3 5h12M9 3v2M5 5c.6 4.5 3.5 7.9 8 10M13 5c-.6 4.5-3.5 7.9-8 10M13 21l4-10 4 10M14.5 17h5" />
+        </svg>
+        <span lang={language === 'zh' ? 'en' : 'zh-CN'}>{language === 'zh' ? 'EN' : '中文'}</span>
+      </button>
       <div className="login-split">
         <section className="login-brand">
           <p className="login-kicker">InvstBot</p>
@@ -180,7 +192,7 @@ export default function Login({ onDone }) {
             </div>
 
             {error ? <ErrorNotice error={error} sessionRecovery={false} /> : null}
-            {info && !error ? <p className="info">{info}</p> : null}
+            {info && !error ? <p className="info" role="status">{t(info)}</p> : null}
 
             {tab === 'password' ? (
               <form onSubmit={submitPassword}>

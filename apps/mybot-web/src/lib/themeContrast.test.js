@@ -35,7 +35,7 @@ test('page card press, reader chrome, and filled buttons keep contrast in both t
   assert.match(dark, /--raised:\s*#1c1f26/);
   assert.match(dark, /--chip:\s*#2a2e36/);
   assert.match(dark, /--on-ink:\s*#101114/);
-  assert.match(dark, /--on-accent:\s*#101114/);
+  assert.match(dark, /--on-accent:\s*var\(--on-brand\)/);
   assert.match(dark, /--skeleton:\s*#5c6370/);
   assert.match(css, /\.page-card-foot-sub\s*\{[^}]*color:\s*var\(--muted\)/s);
   assert.match(dark, /--user:\s*#3a404a/);
@@ -46,11 +46,11 @@ test('page card press, reader chrome, and filled buttons keep contrast in both t
   assert.match(css, /\.reader-chip-btn\s*\{[^}]*color:\s*var\(--thread-ink\)/s);
   assert.match(css, /\.reader-skeleton-bar\s*\{[^}]*background:\s*var\(--skeleton\)/s);
   assert.match(css, /\.reader-skeleton-foot\s*\{[^}]*border-top:\s*1px solid var\(--skeleton-line\)/s);
-  assert.match(share, /\.btn-primary\s*\{[^}]*background:\s*var\(--thread-ink\)/s);
-  assert.match(share, /\.btn-primary\s*\{[^}]*color:\s*var\(--on-ink\)/s);
+  assert.match(share, /\.btn-primary\s*\{[^}]*background:\s*var\(--accent\)/s);
+  assert.match(share, /\.btn-primary\s*\{[^}]*color:\s*var\(--on-accent\)/s);
   assert.match(share, /\.share-turn\s*\{[^}]*background:\s*var\(--raised\)/s);
   assert.match(css, /\.connector-chip\s*\{[^}]*background:\s*var\(--chip\)/s);
-  assert.match(css, /\.connector-chip\.on\s*\{[^}]*color:\s*var\(--on-ink\)/s);
+  assert.match(css, /\.connector-chip\.on\s*\{[^}]*color:\s*var\(--on-brand\)/s);
   assert.match(css, /\.primary\s*\{[^}]*color:\s*var\(--on-accent\)/s);
   assert.match(css, /\.send\.on\s*\{[^}]*color:\s*var\(--on-accent\)/s);
 });

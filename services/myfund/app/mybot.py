@@ -37,6 +37,7 @@ from .mybot_delivery import (
     mybot_session_id,
 )
 from .mybot_expert_calls import expert_call_stats, list_expert_calls
+from .automation import AutomationPatch
 from .mybot_schedules import (
     ScheduleCreateIn,
     ScheduleEnabledPatch,
@@ -878,6 +879,47 @@ def patch_schedule(
         return set_schedule_enabled(
             conn, uid, int(bot_id), int(task_id), body.enabled
         )
+
+
+def _own_schedule(bot_id: int, task_id: int, user: dict) -> None:
+    uid = _user_id(user)
+    with get_conn() as conn:
+        _own_bot(conn, uid, bot_id)
+        row = conn.execute(
+            "SELECT id FROM automation_task WHERE id = ? AND user_id = ? AND bot_id = ?",
+            (int(task_id), uid, int(bot_id)),
+        ).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="定时任务不存在")
+
+
+@router.get("/{bot_id}/schedules/{task_id}/editor")
+def get_schedule_editor(bot_id: int, task_id: int, user: dict = Depends(get_current_user)):
+    from .automation import get_automation
+
+    _own_schedule(bot_id, task_id, user)
+    return get_automation(task_id, user)
+
+
+@router.patch("/{bot_id}/schedules/{task_id}/editor")
+def patch_schedule_editor(
+    bot_id: int,
+    task_id: int,
+    body: AutomationPatch,
+    user: dict = Depends(get_current_user),
+):
+    from .automation import patch_automation
+
+    _own_schedule(bot_id, task_id, user)
+    return patch_automation(task_id, body, user)
+
+
+@router.post("/{bot_id}/schedules/{task_id}/editor/run")
+async def run_schedule_editor(bot_id: int, task_id: int, user: dict = Depends(get_current_user)):
+    from .automation import run_automation_now
+
+    _own_schedule(bot_id, task_id, user)
+    return await run_automation_now(task_id, user)
 
 
 @router.post("/{bot_id}/schedules", status_code=202)

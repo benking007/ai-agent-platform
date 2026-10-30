@@ -131,11 +131,29 @@ export function installDemoSession() {
   const params = new URLSearchParams(window.location.search);
   if (!params.has('demo')) return;
 
+  // Auth UI preview only: no login, email delivery, or real captcha service.
+  if (params.get('demo') === 'login') {
+    setToken('');
+    const originalFetch = window.fetch.bind(window);
+    window.fetch = async (url, options = {}) => {
+      const path = String(url);
+      if (path === '/api/auth/captcha') {
+        const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="48"><rect width="120" height="48" fill="#f7f8fa"/><text x="60" y="30" text-anchor="middle" fill="#667085" font-size="17">DEMO</text></svg>';
+        return jsonResponse({ captcha_id: 'demo-only', captcha_image: `data:image/svg+xml,${encodeURIComponent(svg)}` });
+      }
+      if (path === '/api/auth/login/code') return jsonResponse({ ok: true });
+      if (path.startsWith('/api/auth/')) return jsonResponse({ detail: 'Demo preview only' }, 400);
+      return originalFetch(url, options);
+    };
+    return;
+  }
+
   setToken('demo-token');
 
   // Optional local navigation diagnostics; excluded from production by main.jsx.
   const checkNavigation = params.has('navigation-check');
   const errorCheck = params.get('error-check');
+  const automationDemo = params.has('automation-demo');
   let errorRequests = 0;
   const markNavigation = (key) => {
     if (!checkNavigation) return;
@@ -193,6 +211,7 @@ export function installDemoSession() {
       icon: { shape: 'capsule', color: '#A855F7' },
     },
   ];
+  if (params.has('empty-bots')) bots.length = 0;
   const DEMO_SHARE_SESSION_ID = 'c1a2b3c4-d5e6-4f78-9abc-def012345678';
   const runs = {
     1: [
@@ -539,6 +558,25 @@ export function installDemoSession() {
       };
     });
   }
+  const taskDemoGraph = {
+    version: 1, mode: 'workflow',
+    nodes: [
+      { id: 'prompt-demo', type: 'prompt', position: { x: 70, y: 120 }, data: { text: '整理今日公开信息，写一份简明摘要。' } },
+      { id: 'output-demo', type: 'output', position: { x: 390, y: 120 }, data: { format: 'markdown' } },
+    ], edges: [{ id: 'demo-edge', source: 'prompt-demo', target: 'output-demo' }],
+  };
+  const automationTasks = [
+    { id: 201, bot_id: 1, name: '每日收盘简报', description: '汇总关注标的的收盘表现', task_type: 'W6_SCHEDULED_REPORT', prompt: '每天收盘后，整理关注标的的行情与公开消息，输出简明摘要。', params: { legacy: { keep: true } }, symbols: ['600519'], schedule_type: 'daily', schedule_value: '15:30', plan_type: 'repeat', timezone: 'Asia/Shanghai', enabled: true, status: 'active', notify_channel: 'wechat' },
+    { id: 202, bot_id: 1, name: '每周市场观察', description: '工作流生成周度信息摘要', task_type: 'workflow', source: 'workflow', prompt: '整理今日公开信息，写一份简明摘要。', params: { workflow: taskDemoGraph }, symbols: [], schedule_type: 'cron', schedule_value: '0 17 * * 5', plan_type: 'repeat', timezone: 'Asia/Shanghai', enabled: true, status: 'active', notify_channel: 'mybot' },
+  ];
+  const automationRuns = new Map();
+  let taskSaveFailures = params.get('automation-error') === 'save' ? 1 : 0;
+  const channelDemoRows = [
+    { id: 31, platform: 'wechat', enabled: false, is_default: false, bindings: [], config_meta: {} },
+    { id: 32, platform: 'feishu', enabled: true, is_default: true, bindings: [], config_meta: { mode: 'webhook', has_webhook: true } },
+    { id: 33, platform: 'email', enabled: true, is_default: false, bindings: [], config_meta: { smtp_host: 'smtp.example.com', smtp_port: 465, use_ssl: true, sender: 'demo@example.com', recipients: ['reader@example.com'], has_password: true } },
+  ];
+  const bindPolls = new Map();
   const liveScripts = new Map();
   const demoUploads = new Map();
 
@@ -612,7 +650,8 @@ export function installDemoSession() {
       return jsonResponse({ items: [] });
     }
     if (/^\/api\/mybots\/[^/]+\/schedules$/.test(path) && method === 'GET') {
-      return jsonResponse({ items: [], enabled_count: 0, notify_channels: [] });
+      const list = automationDemo ? automationTasks.filter((row) => String(row.bot_id) === path.split('/')[3]) : [];
+      return jsonResponse({ items: list, enabled_count: list.filter((row) => row.enabled).length, notify_channels: [] });
     }
     if (/^\/api\/mybots\/[^/]+\/library$/.test(path) && method === 'GET') {
       return jsonResponse({ items: [] });
@@ -783,6 +822,84 @@ export function installDemoSession() {
       const slug = decodeURIComponent(disconnectMatch[1]);
       demoConnections.delete(slug);
       return jsonResponse({ ok: true, slug, connected_count: demoConnections.size });
+    }
+    if (automationDemo) {
+      const editor = path.match(/^\/api\/mybots\/(\d+)\/schedules\/(\d+)\/editor(\/run)?$/);
+      if (editor) {
+        const task = automationTasks.find((row) => row.id === Number(editor[2]) && row.bot_id === Number(editor[1]));
+        if (!task) return jsonResponse({ detail: '定时任务不存在' }, 404);
+        if (editor[3] && method === 'POST') {
+          automationRuns.set(task.id, { id: Date.now(), task_id: task.id, status: 'running', polls: 0, pendingPolls: params.has('automation-run-delay') ? 2 : 0 });
+          return jsonResponse({ ok: true });
+        }
+        if (method === 'PATCH') {
+          if (taskSaveFailures-- > 0) return jsonResponse({ detail: 'Request failed (502)' }, 502);
+          const body = JSON.parse(options.body || '{}');
+          document.documentElement.dataset.demoTaskPatch = JSON.stringify(body);
+          Object.assign(task, body);
+        }
+        return jsonResponse(task);
+      }
+      const schedulePatch = path.match(/^\/api\/mybots\/\d+\/schedules\/(\d+)$/);
+      if (schedulePatch && method === 'PATCH') {
+        const task = automationTasks.find((row) => row.id === Number(schedulePatch[1]));
+        if (!task) return jsonResponse({ detail: '定时任务不存在' }, 404);
+        Object.assign(task, JSON.parse(options.body || '{}'));
+        return jsonResponse(task);
+      }
+      if (path.startsWith('/api/automations/runs?')) {
+        const taskId = Number(new URL(path, window.location.origin).searchParams.get('task_id'));
+        const run = automationRuns.get(taskId);
+        if (run && run.pendingPolls-- > 0) return jsonResponse({ runs: [] });
+        if (run && ++run.polls > 2) run.status = 'success';
+        return jsonResponse({ runs: run ? [run] : [] });
+      }
+      if (/^\/api\/automations\/\d+\/cancel$/.test(path)) {
+        const id = Number(path.split('/')[3]);
+        const run = automationRuns.get(id); if (run) run.status = 'cancelled';
+        return jsonResponse({ ok: true });
+      }
+      if (path === '/api/automations/script-library') return jsonResponse({ scripts: [] });
+      if (/^\/api\/automations\/\d+\/signals/.test(path)) return jsonResponse({ signals: [] });
+      if (path.endsWith('/watch-test')) return jsonResponse({ hit: false, scriptFields: {}, reason: '演示试跑没有触发条件' });
+      if (path.startsWith('/api/search?')) return jsonResponse({ items: [{ code: '600519', name: '贵州茅台', market: 'CN' }] });
+    }
+    // Demo channel operations never fall through to a real IM account.
+    if (path === '/api/channels') {
+      if (method === 'GET') return jsonResponse(channelDemoRows);
+      if (method === 'POST') {
+        const body = JSON.parse(options.body || '{}');
+        const row = { id: Date.now(), platform: body.platform, enabled: true, is_default: false, bindings: [], config_meta: {} };
+        channelDemoRows.push(row);
+        return jsonResponse(row, 201);
+      }
+    }
+    const channelPath = path.match(/^\/api\/channels\/(\d+)(.*)$/);
+    if (channelPath) {
+      const row = channelDemoRows.find((item) => item.id === Number(channelPath[1]));
+      if (!row) return jsonResponse({ detail: '渠道不存在' }, 404);
+      const suffix = channelPath[2].split('?')[0];
+      if (method === 'PATCH') {
+        const body = JSON.parse(options.body || '{}');
+        if (body.is_default) channelDemoRows.forEach((item) => { item.is_default = false; });
+        if (body.enabled !== undefined) row.enabled = body.enabled;
+        if (body.is_default !== undefined) row.is_default = body.is_default;
+        if (body.config) row.config_meta = { ...row.config_meta, has_webhook: true, has_password: true };
+        return jsonResponse(row);
+      }
+      if (suffix === '/unbind') { const body = JSON.parse(options.body || '{}'); row.bindings = row.bindings.filter((binding) => binding.id !== body.binding_id); return jsonResponse({ ok: true }); }
+      if (suffix === '/test') return jsonResponse({ ok: true, detail: '演示通知测试成功' });
+      if (suffix.endsWith('/start') || suffix === '/bind-start') {
+        bindPolls.set(row.id, 0);
+        const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200"><rect width="200" height="200" fill="white"/><rect x="18" y="18" width="164" height="164" fill="#eef1f4"/><text x="100" y="105" text-anchor="middle" font-size="18">DEMO QR</text></svg>';
+        return jsonResponse({ status: 'wait', qr_data_url: `data:image/svg+xml,${encodeURIComponent(svg)}`, qr_url: '', session: 'demo' });
+      }
+      if (suffix.endsWith('/status') || suffix === '/bind-status') {
+        const count = (bindPolls.get(row.id) || 0) + 1; bindPolls.set(row.id, count);
+        if (count >= 2) { row.bindings = [{ id: 3101, display_name: '演示接收人', platform_user_id: 'demo-receiver' }]; row.enabled = true; }
+        return jsonResponse({ status: count >= 2 ? 'confirmed' : 'wait', display_name: count >= 2 ? '演示接收人' : '' });
+      }
+      return jsonResponse({ detail: '演示模式暂不支持此操作' }, 400);
     }
     if (path === '/api/automations' && method === 'GET') {
       return jsonResponse(demoTask ? [demoTask] : []);

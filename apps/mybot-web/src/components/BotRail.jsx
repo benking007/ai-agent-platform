@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
+import LazyDialog from './LazyDialog.jsx';
+import { Link, useNavigate } from 'react-router-dom';
 import { connectorsApi, getToken, subscribeConnections } from '../api.js';
 import { isRailBusy } from '../lib/botActivity.js';
 import { notifyControlState, setBrowserNotifyEnabled } from '../lib/browserNotify.js';
@@ -14,8 +15,11 @@ import { botBlurb } from '../lib/botIcon.js';
 import { applyRailIntro, hoverFromTouch } from '../lib/railIntro.js';
 import BotFace from './BotFace.jsx';
 import ConnectorMarket from './ConnectorMarket.jsx';
+import NewBot from '../pages/NewBot.jsx';
 import { useBotActivity } from './BotActivityProvider.jsx';
 import { usePreferences } from './PreferencesProvider.jsx';
+
+const loadChannelsDialog = () => import('../features/automations/components/ChannelsDialog.jsx');
 
 const LANGUAGE_OPTIONS = [
   { value: 'zh', labelKey: 'menu.langZh' },
@@ -108,12 +112,17 @@ export default function BotRail({
   localBusyId = null,
   onClose,
   onMarketClose,
+  onBotCreated,
   onLogout,
 }) {
+  const navigate = useNavigate();
   const { activity, isUnread, rememberBots } = useBotActivity();
   const { t, language, themePreference, setLanguage, setThemePreference } = usePreferences();
   const [introState, setIntroState] = useState({ intro: null, suppressId: null });
   const [accountOpen, setAccountOpen] = useState(false);
+  const [channelsOpen, setChannelsOpen] = useState(false);
+  const [createOpen, setCreateOpen] = useState(creating);
+
   const [initial] = useState(accountInitial);
   const [connectedCount, setConnectedCount] = useState(0);
   const [marketOpen, setMarketOpen] = useState(Boolean(marketInitial));
@@ -137,6 +146,8 @@ export default function BotRail({
   const intro = introState.intro;
   const introBot = bots.find((item) => String(item.id) === String(intro?.id));
   const hasUnreadNotifications = bots.some((item) => isUnread(item.id));
+
+  useEffect(() => { if (creating) setCreateOpen(true); }, [creating]);
 
   useEffect(() => {
     rememberBots(bots);
@@ -324,16 +335,31 @@ export default function BotRail({
           })}
         </div>
         <div className="rail-foot">
-          <Link
-            to="/new"
-            className={`rail-btn add${creating ? ' on' : ''}`}
+          <button
+            type="button"
+            className={`rail-btn add${createOpen ? ' on' : ''}`}
             data-rail="new"
             aria-label={t('rail.newBot')}
             title={t('rail.newBot')}
-            onClick={() => chooseBot(null)}
+            aria-haspopup="dialog"
+            aria-expanded={createOpen}
+            onClick={() => { setAccountOpen(false); onClose?.(); setCreateOpen(true); }}
           >
             <AddIcon />
-          </Link>
+          </button>
+          {createOpen ? (
+            <NewBot
+              onClose={() => {
+                setCreateOpen(false);
+                if (creating) navigate(bots[0] ? `/${bots[0].id}` : '/', { replace: true });
+              }}
+              onCreated={(bot) => {
+                onBotCreated?.(bot);
+                setCreateOpen(false);
+                navigate(`/${bot.id}`, { replace: creating });
+              }}
+            />
+          ) : null}
           <button
             type="button"
             className={`rail-btn connectors${marketOpen || marketActive ? ' on' : ''}`}
@@ -428,6 +454,7 @@ export default function BotRail({
                   }))}
                   onChange={setThemePreference}
                 />
+                <button type="button" role="menuitem" onClick={() => { setAccountOpen(false); onClose?.(); setChannelsOpen(true); }}>{t('schedule.manageChannels')}</button>
                 <button type="button" role="menuitem" onClick={() => { void logout(); }}>
                   {t('menu.logout')}
                 </button>
@@ -436,6 +463,7 @@ export default function BotRail({
           </div>
         </div>
       </aside>
+      {channelsOpen ? <LazyDialog load={loadChannelsDialog} title={t('schedule.manageChannels')} onClose={() => setChannelsOpen(false)} /> : null}
       {open ? <div className="rail-backdrop" onClick={() => onClose?.()} /> : null}
       {intro && introBot ? (
         <div

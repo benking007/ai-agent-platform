@@ -601,12 +601,28 @@ def next_run_for(
     return None
 
 
+def _bot_task_uses_workflow(item: dict) -> bool:
+    """Use the saved graph even when the due row predates the editor save."""
+    if not item.get("bot_id"):
+        return False
+    from .db import get_conn
+    from .workflow_sentinels import workflow_graph
+
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT task_type, definition FROM automation_task WHERE id = ? AND user_id = ? AND bot_id = ?",
+            (int(item["id"]), int(item.get("user_id") or 0), int(item["bot_id"])),
+        ).fetchone()
+    return bool(row is not None and (row["task_type"] == "workflow" or workflow_graph(row["definition"]) is not None))
+
+
 async def dispatch_due_task(item: dict) -> dict:
     """带 bot_id 的到期任务唤醒该 bot；其余仍走自动化执行。"""
     bot_id = item.get("bot_id")
     task_id = int(item["id"])
     user_id = int(item.get("user_id") or 0)
-    if bot_id:
+    workflow = _bot_task_uses_workflow(item)
+    if bot_id and not workflow:
         from .mybot_wake import wake_scheduled_bot
 
         return await wake_scheduled_bot(
@@ -614,6 +630,12 @@ async def dispatch_due_task(item: dict) -> dict:
             bot_id=int(bot_id),
             task_id=task_id,
         )
+    if bot_id:
+        from .db import get_conn
+        with get_conn() as conn:
+            bot = conn.execute("SELECT enabled FROM mybot WHERE id = ? AND user_id = ?", (int(bot_id), user_id)).fetchone()
+        if bot is None or not bot["enabled"]:
+            return {"skipped": True, "reason": "bot_disabled" if bot else "missing", "user_id": user_id}
     from .automation_runner import run_automation_task_async
 
     return await run_automation_task_async(task_id, "schedule")
@@ -659,7 +681,7 @@ def _spawn_due(item: dict, limits: _TickLimits) -> None:
         try:
             # bot 唤醒自己会很快返回（真正的 mybot_run 另有后台任务），
             # 不能和 W6 抢同一把并发锁，否则长任务会把短提醒饿死。
-            if item.get("bot_id"):
+            if item.get("bot_id") and not _bot_task_uses_workflow(item):
                 result = await dispatch_due_task(item)
                 record_tick_result(result, user_id=uid)
                 return

@@ -5,7 +5,6 @@ import Chat from './pages/Chat.jsx';
 import ConnectorOAuthDone from './pages/ConnectorOAuthDone.jsx';
 import Connectors from './pages/Connectors.jsx';
 import Login from './pages/Login.jsx';
-import NewBot from './pages/NewBot.jsx';
 import BotManageHome from './pages/manage/BotManageHome.jsx';
 import BotEdit from './pages/manage/BotEdit.jsx';
 import ExpertAnalysis from './pages/manage/ExpertAnalysis.jsx';
@@ -33,7 +32,7 @@ export default function App() {
         )}
       />
       <Route element={<Authed />}>
-        <Route path="/new" element={<NewBot />} />
+        <Route path="/new" element={<Chat creating />} />
         <Route path="/connectors/oauth/done" element={<ConnectorOAuthDone />} />
         <Route path="/connectors" element={<Connectors />} />
         <Route path="/:id?" element={<Chat />}>

@@ -53,6 +53,7 @@ from .agent_tool_registry import (
 )
 from . import mybot_memo as _mybot_memo  # noqa: F401 - 注册 memo_* 工具
 from . import mybot_library as _mybot_library  # noqa: F401 - 注册 library_* 工具
+from . import mybot_messaging as _mybot_messaging  # noqa: F401 - 注册账号消息发送工具
 from .facade_compat import resolve_facade_dependency
 from .time_semantics import parse_timestamp
 from .agent_tools_ifund_mcp import (
@@ -5040,7 +5041,7 @@ async def _h_send_to_bot(args: dict) -> str:
 _reg(
     "send_to_bot",
     "把一条消息发给当前用户的另一只 bot，写入对方自己的对话，由对方处理。"
-    "只在用户用 @其他bot、@bot、@对方名字，或明确说「发给另一只 bot」时调用。"
+    "只在用户用 @对方名字，或明确说「发给另一只 bot」时调用。"
     "target 填对方显示名或数字 id，不要填当前 bot。"
     "message 只放要转达的正文。"
     "找不到、已停用或有多只同名时，按返回的 detail 用中文说明，不要假装已经发送。"

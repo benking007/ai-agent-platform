@@ -2768,6 +2768,19 @@ def _notify_run_result(  # pylint: disable=too-many-arguments,too-many-locals,to
         "report_quality_band": report_quality_band,
     }
     try:
+        if str(task.get("notify_channel") or "").strip().lower() == "mybot":
+            from .mybot_workflow_notify import deliver_mybot_workflow_summary
+
+            result = deliver_mybot_workflow_summary(
+                user_id=int(task["user_id"]),
+                bot_id=int(task.get("bot_id") or 0),
+                task_id=int(task["id"]),
+                title=title,
+                body=body,
+            )
+            if not result.get("ok"):
+                logger.warning("mybot automation notification failed task_id=%s reason=%s", task.get("id"), result.get("reason"))
+            return
         send_notification(
             int(task["user_id"]),
             f"run_{status}",

@@ -32,6 +32,8 @@ _BOT_WRITES = (
     "migrate_prompt_price_watch",
     "send_to_bot",
     "dispatch_to_expert",
+    "send_im_message",
+    "send_email",
 )
 _MEMO_READS = ("memo_search",)
 _MEMO_WRITES = ("memo_save", "memo_update", "memo_delete")

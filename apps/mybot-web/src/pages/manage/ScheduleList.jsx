@@ -1,13 +1,17 @@
 import ErrorNotice from '../../components/ErrorNotice.jsx';
 import { useEffect, useState } from 'react';
-import { useParams } from 'react-router-dom';
+import LazyDialog from '../../components/LazyDialog.jsx';
+import { useOutletContext, useParams } from 'react-router-dom';
+import { automationTheme } from '../../lib/automationTheme.js';
 import { mybotsApi } from '../../api.js';
 import { formatScheduleLabel } from '../../lib/thread.js';
-import { myfundAutomationsUrl } from '../../lib/myfundAutomations.js';
 import { useTranslation } from '../../components/PreferencesProvider.jsx';
 import ManageScaffold from './ManageScaffold.jsx';
 
+const loadAutomationEditorDialog = () => import('../../features/automations/components/AutomationEditorDialog.jsx');
+
 const CHANNEL_KEYS = {
+  mybot: 'schedule.mybot',
   wechat: 'schedule.wechat',
   feishu: 'schedule.feishu',
   dingtalk: 'schedule.dingtalk',
@@ -39,8 +43,10 @@ function channelLabel(code, t) {
 export default function ScheduleList() {
   const { t } = useTranslation();
   const { id: botId } = useParams();
+  const { bots = [] } = useOutletContext();
+  const themeStyle = automationTheme(bots.find((bot) => String(bot.id) === String(botId)));
   const [items, setItems] = useState([]);
-  const [channels, setChannels] = useState([]);
+  const [editingId, setEditingId] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [loadAttempt, setLoadAttempt] = useState(0);
@@ -54,7 +60,6 @@ export default function ScheduleList() {
       .then((data) => {
         if (cancelled) return;
         setItems(Array.isArray(data?.items) ? data.items : []);
-        setChannels(Array.isArray(data?.notify_channels) ? data.notify_channels : []);
         setError('');
       })
       .catch((err) => {
@@ -94,16 +99,6 @@ export default function ScheduleList() {
       title={t('manage.schedules')}
       backTo={`/${botId}/manage`}
     >
-      <div className="schedule-toolbar">
-        <a
-          className="schedule-advanced"
-          href={myfundAutomationsUrl()}
-          target="_blank"
-          rel="noreferrer"
-        >
-          {t('schedule.advanced')}
-        </a>
-      </div>
       {error ? <ErrorNotice error={error} pending={loading} onRetry={() => setLoadAttempt((value) => value + 1)} /> : null}
       {loading && !error ? <p className="manage-muted">{t('manage.loading')}</p> : null}
       {!loading && !error && items.length === 0 ? (
@@ -127,14 +122,7 @@ export default function ScheduleList() {
                 {label ? <div className="schedule-label">{label}</div> : null}
                 {detail ? <p className="schedule-prompt">{detail}</p> : null}
                 {notify ? <div className="schedule-notify">{t('schedule.notify', { channel: notify })}</div> : null}
-                <a
-                  className="schedule-edit"
-                  href={myfundAutomationsUrl(item.id)}
-                  target="_blank"
-                  rel="noreferrer"
-                >
-                  {t('schedule.advanced')}
-                </a>
+                <button type="button" className="schedule-edit" onClick={() => setEditingId(item.id)}>{t('schedule.advanced')}</button>
               </div>
               <button
                 type="button"
@@ -149,24 +137,7 @@ export default function ScheduleList() {
           );
         })}
       </ul>
-      {channels.length > 0 ? (
-        <section className="schedule-channels" aria-label={t('schedule.channels')}>
-          <h2>{t('schedule.channels')}</h2>
-          <p className="schedule-channel-note">{t('schedule.channelNote')}</p>
-          <ul className="schedule-list">
-            {channels.map((channel) => (
-              <li key={channel.id} className="schedule-channel-row">
-                <span className="schedule-title">{channel.label || channel.platform}</span>
-                <span className="schedule-label">
-                  {channel.kind === 'webhook' ? 'Webhook' : 'IM'}
-                  {' · '}
-                  {channel.enabled ? t('schedule.on') : t('schedule.off')}
-                </span>
-              </li>
-            ))}
-          </ul>
-        </section>
-      ) : null}
+      {editingId != null ? <LazyDialog load={loadAutomationEditorDialog} title={t('schedule.advanced')} botId={botId} taskId={editingId} themeStyle={themeStyle} onClose={() => setEditingId(null)} onSaved={(saved) => setItems((current) => current.map((item) => String(item.id) === String(saved.id) ? { ...item, ...saved } : item))} /> : null}
     </ManageScaffold>
   );
 }

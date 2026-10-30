@@ -409,12 +409,13 @@ def _close_running_schedule_run(conn, task_id: int, status: str) -> None:
 
 def finalize_schedule_wake(run_id: int, status: str) -> None:
     """mybot_run 终态后收口。一次性成功则删除任务行。"""
+    notification = None
     with get_conn() as conn:
         cols = table_columns(conn, "mybot_run")
         if "schedule_task_id" not in cols:
             return
         row = conn.execute(
-            "SELECT user_id, schedule_task_id FROM mybot_run WHERE id = ?",
+            "SELECT user_id, bot_id, answer, schedule_task_id FROM mybot_run WHERE id = ?",
             (int(run_id),),
         ).fetchone()
         if row is None or row["schedule_task_id"] is None:
@@ -427,6 +428,14 @@ def finalize_schedule_wake(run_id: int, status: str) -> None:
         ).fetchone()
         if task is None:
             return
+        if status == "succeeded" and "notify_channel" in task.keys():
+            channel = str(task["notify_channel"] or "").strip().lower()
+            if channel and channel != "mybot" and str(row["answer"] or "").strip():
+                if "bot_id" in task.keys() and task["bot_id"] == row["bot_id"]:
+                    from .mybot_messaging import explicit_delivery_pending_or_sent
+
+                    if not explicit_delivery_pending_or_sent(conn, user_id, int(run_id), channel):
+                        notification = (user_id, channel, str(task["name"] or ""), str(row["answer"]))
         run_status = "success" if status == "succeeded" else "failed"
         try:
             _close_running_schedule_run(conn, task_id, run_status)
@@ -442,3 +451,20 @@ def finalize_schedule_wake(run_id: int, status: str) -> None:
                     "WHERE id = ? AND user_id = ?",
                     (task_id, user_id),
                 )
+
+    if notification:
+        from .notify import send_notification
+        from .workflow_notifications import append_notification_footer
+
+        uid, channel, title, answer = notification
+        try:
+            send_notification(
+                uid,
+                "mybot_schedule_success",
+                {"title": title, "task_name": title, "summary": answer, "body": append_notification_footer(answer)},
+                task_notify_channel=channel,
+                allow_cross_channel_fallback=False,
+                idempotency_key=f"mybot_schedule:{int(run_id)}",
+            )
+        except Exception:
+            logger.exception("bot schedule notification failed run_id=%s", run_id)

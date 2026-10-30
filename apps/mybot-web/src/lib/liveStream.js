@@ -423,6 +423,9 @@ const JSONISH_PREFIX_RE = /^\s*[\[{]/;
 const TOOL_JSON_PAYLOAD_RE = /[：:]\s*[\[{]/;
 
 const TOOL_STATUS_ZH = {
+  list_delivery_channels: '查看发送渠道',
+  send_im_message: '正在发送 IM 消息',
+  send_email: '正在发送邮件',
   quote_a_realtime: '查询行情',
   kline_a_daily: '查询K线',
   kline_hk_daily: '查询港股K线',

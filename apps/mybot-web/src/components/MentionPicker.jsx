@@ -1,14 +1,8 @@
 import BotFace from './BotFace.jsx';
+import { useEffect, useRef } from 'react';
 import { useTranslation } from './PreferencesProvider.jsx';
-import ConnectorIcon from '../lib/connectorIcons.jsx';
 
 function MentionMark({ item }) {
-  if (item.kind === 'connector') return <ConnectorIcon slug={item.slug} />;
-  if (item.generic) {
-    return (
-      <span className="mention-mark mention-mark-generic" aria-hidden="true">@</span>
-    );
-  }
   return (
     <BotFace
       bot={{ id: item.id, name: item.name || item.token, icon: item.icon }}
@@ -20,14 +14,20 @@ function MentionMark({ item }) {
 
 export default function MentionPicker({ items, activeIndex = 0, onPick, onHover, panelRef }) {
   const { t } = useTranslation();
+  const fallbackRef = useRef(null);
+  const root = panelRef || fallbackRef;
   const list = Array.isArray(items) ? items : [];
+  const activeId = list[activeIndex]?.id;
+  useEffect(() => {
+    root.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' });
+  }, [activeIndex, activeId, root]);
   if (!list.length) return null;
   return (
     <div
       className="mention-picker"
       role="listbox"
       aria-label={t('chat.mention')}
-      ref={panelRef}
+      ref={root}
       onMouseDown={(event) => {
         event.preventDefault();
       }}

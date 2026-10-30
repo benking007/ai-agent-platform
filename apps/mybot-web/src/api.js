@@ -30,7 +30,7 @@ function throwIfNetworkAbort(err, signal) {
   throw err;
 }
 
-async function request(path, { method = 'GET', body, signal } = {}) {
+export async function request(path, { method = 'GET', body, signal } = {}) {
   const headers = { Accept: 'application/json' };
   const token = getToken();
   if (token) headers.Authorization = `Bearer ${token}`;

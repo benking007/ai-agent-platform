@@ -107,7 +107,9 @@ class TestRegistry(unittest.TestCase):
         names = list(TOOL_REGISTRY)
         self.assertEqual(len(names), len(set(names)))
         self.assertEqual(
-            names[: len(EXPECTED_STATIC_TOOL_KEYS)],
+            # Bot/domain tools may register during imports; the static tools
+            # must remain complete and preserve their relative order.
+            [name for name in names if name in EXPECTED_STATIC_TOOL_KEYS],
             list(EXPECTED_STATIC_TOOL_KEYS),
         )
 

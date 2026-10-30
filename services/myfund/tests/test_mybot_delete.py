@@ -1,5 +1,6 @@
 """Bot deletion is owner scoped, complete, and rolls back on failure."""
 import os
+import json
 import sqlite3
 from pathlib import Path
 import tempfile
@@ -96,6 +97,9 @@ class MybotDeleteTests(unittest.TestCase):
         (task_path / 'task.json').write_text('{}')
         self.insert('artifact_share', token='a' * 32, user_id=1, task_id=task, run_id=task_run, rel_path='report.md')
         self.insert('notification_outbox', user_id=1, kind='automation', payload='private report', idempotency_key='delete-test', automation_run_id=task_run)
+        self.insert('notification_outbox', user_id=1, kind='mybot_email', payload=json.dumps({'bot_id': self.bot, 'body': 'private email'}), idempotency_key='delete-bot-email', status='sent')
+        self.insert('notification_outbox', user_id=1, kind='mybot_im_message', payload=json.dumps({'bot_id': self.kept, 'body': 'kept IM'}), idempotency_key='keep-bot-im', status='sent')
+        self.insert('notification_outbox', user_id=2, kind='mybot_email', payload=json.dumps({'bot_id': self.bot, 'body': 'other account'}), idempotency_key='other-account-email', status='sent')
         sid = str(uuid.uuid4())
         chat = self.insert('chat_session', user_id=1, session_uuid=sid, message='private expert question')
         self.insert('expert_call', id='call_delete', user_id=1, bot_id=self.bot, session_id=sid, idempotency_key='delete-call', request_hash='b' * 64, status='succeeded')
@@ -113,8 +117,12 @@ class MybotDeleteTests(unittest.TestCase):
         self.assertEqual(response.status_code, 204, response.text)
         for table in ('mybot_run', 'mybot_memo', 'mybot_history_summary', 'mybot_session', 'library_item', 'expert_call', 'automation_task'):
             self.assertEqual(self.count(table, 'bot_id = ?', (self.bot,)), 0, table)
-        for table in ('mybot_session_entry', 'chat_message', 'chat_share', 'chat_session', 'artifact_share', 'notification_outbox'):
+        for table in ('mybot_session_entry', 'chat_message', 'chat_share', 'chat_session', 'artifact_share'):
             self.assertEqual(self.count(table), 0, table)
+        self.assertEqual(self.count('notification_outbox'), 2)
+        self.assertEqual(self.count('notification_outbox', 'idempotency_key = ?', ('delete-bot-email',)), 0)
+        self.assertEqual(self.count('notification_outbox', 'idempotency_key = ?', ('keep-bot-im',)), 1)
+        self.assertEqual(self.count('notification_outbox', 'idempotency_key = ?', ('other-account-email',)), 1)
         self.assertEqual(self.count('automation_run', 'task_id = ?', (task,)), 0)
         self.assertFalse(private_file.exists())
         self.assertFalse(artifact.exists())

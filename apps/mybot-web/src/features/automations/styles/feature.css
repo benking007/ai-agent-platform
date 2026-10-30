@@ -1,0 +1,72 @@
+.automation-feature {
+  --primary: var(--brand); --primary-soft: var(--brand-soft); --on-primary: var(--on-brand);
+  --thread-link: var(--brand-link);
+  --focus-line: var(--accent);
+  --primary-lighter: var(--muted); --content-bg: var(--thread-floor); --card-bg: var(--surface);
+  --input-bg: var(--soft); --input-border: var(--line); --border: var(--line);
+  --text-main: var(--ink); --text-sub: var(--muted); --text-muted: var(--thread-secondary);
+  --text-strong: var(--ink); --gap: 16px; --radius: 16px; --radius-sm: 10px;
+  --radius-pill: 999px; --font-family: inherit; --shadow-card: var(--shadow);
+  --success: #258557; --gold: #a57928; --gold-bg: var(--soft); --gold-fg: #9a7023;
+  --danger-bg: var(--danger-soft); --overlay-strong: rgba(17,20,24,.48);
+}
+.modal-overlay.feature-overlay { z-index: 150; }
+.modal-card.feature-dialog { width: min(540px, calc(100vw - 32px)); display: flex; flex-direction: column; max-height: min(90vh, calc(100dvh - 32px)); overflow: hidden; }
+.modal-card.feature-dialog-wide { width: min(1360px, calc(100vw - 32px)); }
+.feature-header { flex: none; padding-bottom: 14px; border-bottom: 1px solid var(--line); margin-bottom: 0; }
+.feature-header .modal-title { font-size: 20px; }
+.feature-body { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 20px 2px; }
+.feature-actions { flex: none; display: flex; justify-content: flex-end; align-items: center; gap: 10px; padding-top: 18px; border-top: 1px solid var(--line); }
+.feature-task-name { margin-right: auto; color: var(--muted); font-size: 13px; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.feature-dialog .btn-secondary { border: 1px solid var(--line); border-radius: 999px; min-height: 38px; padding: 7px 16px; color: var(--ink); background: var(--surface); cursor: pointer; }
+.feature-dialog .btn-primary { border: 1px solid transparent; border-radius: 999px; min-height: 38px; padding: 7px 18px; background: var(--primary); color: var(--on-primary); cursor: pointer; }
+.feature-dialog .btn-primary:hover:not(:disabled) { background: color-mix(in srgb, var(--primary) 88%, #000); }
+.task-editor-overlay { --thread-link: var(--bot-link-light, var(--accent)); }
+html[data-theme="dark"] .task-editor-overlay { --thread-link: var(--bot-link-dark, var(--accent)); }
+.task-editor-overlay input[type=checkbox] { accent-color: var(--primary); }
+.task-editor-overlay .feature-tabs button[aria-selected=true] { color: var(--thread-link); box-shadow: 0 0 0 1px var(--primary-soft), 0 1px 4px #0001; }
+.feature-dialog button:disabled { opacity: .55; cursor: not-allowed; }
+.feature-dialog .field-block { display: flex; flex-direction: column; gap: 8px; min-width: 0; font-size: 13px; }
+.feature-dialog .field-label { margin: 0; font-size: 13px; }
+.feature-dialog .input { width: 100%; min-height: 42px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--soft); color: var(--ink); font: inherit; }
+.feature-dialog input[type=checkbox] { width: auto; }
+.feature-dialog .check { display: flex; align-items: center; gap: 9px; }
+.feature-dialog .modal-help, .feature-hint { color: var(--muted); margin: 0; font-size: 13px; line-height: 1.65; }
+.feature-dialog .feature-hint { margin-bottom: 18px; }
+.feature-editor-toolbar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 18px; }
+.feature-tabs { display: flex; padding: 4px; border-radius: 999px; background: var(--soft); margin-right: auto; }
+.feature-tabs button { background: transparent; color: var(--muted); border: 0; border-radius: 999px; padding: 8px 22px; cursor: pointer; }
+.feature-tabs button[aria-selected=true] { background: var(--surface); box-shadow: 0 1px 4px #0001; color: var(--ink); }
+.feature-settings { margin: 0 0 20px; padding: 20px; min-width: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; border: 1px solid var(--line); border-radius: 16px; }
+.feature-settings[hidden] { display: none; }
+.feature-prompt { display: flex; flex-direction: column; gap: 12px; }
+.feature-prompt textarea { min-height: min(48vh, 420px); resize: vertical; line-height: 1.8; }
+.feature-workflow { min-width: 0; padding: 0; margin: 0; border: 0; }
+.feature-dialog .workflow-designer-canvas { height: min(58vh, 620px); min-height: 360px; }
+.feature-dialog .workflow-node-edit-modal { padding: 16px; border-radius: 16px; background: var(--surface); border: 1px solid var(--line); }
+.feature-dialog .modal-close { display: block; margin-left: auto; border: 0; background: none; color: var(--muted); font-size: 22px; cursor: pointer; }
+.feature-text-button { border: 0; padding: 4px 0; background: none; color: var(--thread-link); text-align: left; cursor: pointer; font-size: 13px; }
+.feature-dialog .chip-row { display: flex; flex-wrap: wrap; gap: 6px; }
+.feature-dialog .chip { border: 1px solid var(--line); border-radius: 999px; color: var(--ink); background: var(--surface); padding: 6px 10px; cursor: pointer; }
+.feature-dialog .chip.on { background: var(--soft); border-color: var(--muted); }
+.feature-skeleton { min-height: 420px; background: linear-gradient(var(--soft) 0 0) 0 0/45% 18px no-repeat, linear-gradient(var(--soft) 0 0) 0 44px/100% 320px no-repeat; border-radius: 12px; }
+.feature-toast { position: sticky; bottom: 0; z-index: 3; margin: 16px auto 0; width: fit-content; max-width: 100%; padding: 12px 20px; border-radius: 16px; background: var(--thread-ink); color: var(--on-ink); box-shadow: var(--shadow); font-size: 13px; overflow-wrap: anywhere; }
+.feature-artifact-frame { width: 100%; height: 60vh; border: 1px solid var(--line); border-radius: 12px; background: white; }
+.automation-feature :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.automation-feature .ntf-page { max-width: none; padding: 0; }
+.automation-feature .ntf-grid { align-items: start; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.feature-dialog .workflow-node-edit-overlay { z-index: 5; }
+@media (max-width: 760px) {
+  .modal-overlay.feature-overlay { padding: 8px; }
+  .modal-card.feature-dialog { width: calc(100vw - 16px); max-height: calc(100dvh - 16px); padding: 20px 16px 16px; }
+  .feature-settings, .automation-feature .ntf-grid { align-items: start; grid-template-columns: minmax(0, 1fr); }
+  .feature-settings { padding: 16px; }
+  .feature-editor-toolbar .feature-tabs { width: 100%; margin-right: 0; }
+  .feature-tabs button { flex: 1; }
+  .feature-task-name { display: none; }
+  .feature-body { padding-top: 16px; }
+  .feature-dialog .workflow-designer-canvas { min-height: 300px; height: 50vh; }
+}
+
+.feature-bindings { list-style: none; margin: 12px 0; padding: 0; font-size: 13px; }
+.feature-bindings li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 0; border-top: 1px solid var(--line); }

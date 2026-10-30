@@ -30,6 +30,9 @@ def _patched_scan(collect, run_task, wake):
         patch("app.workflow_signals.poll_watches", new=poll),
         patch("app.automation_runner.run_automation_task_async", new=run_task),
         patch("app.mybot_wake.wake_scheduled_bot", new=wake),
+        # These synthetic scan rows model prompt tasks; saved workflow routing
+        # is covered by the bot editor integration tests with real task rows.
+        patch("app.scheduler._bot_task_uses_workflow", return_value=False),
     ):
         yield poll
 

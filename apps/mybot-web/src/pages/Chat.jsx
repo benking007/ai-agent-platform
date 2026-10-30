@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react';
-import { useNavigate, useOutlet, useParams, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useOutlet, useParams, useSearchParams } from 'react-router-dom';
 import { automationsApi, mybotsApi, setToken } from '../api.js';
 import { useBotActivity } from '../components/BotActivityProvider.jsx';
 import { useTranslation } from '../components/PreferencesProvider.jsx';
@@ -665,7 +665,7 @@ function revokeHeldUrls(bucket) {
   bucket.current = [];
 }
 
-export default function Chat() {
+export default function Chat({ creating = false }) {
   const { t, language } = useTranslation();
   const { id } = useParams();
   const focusIdRef = useRef(id);
@@ -720,6 +720,7 @@ export default function Chat() {
   const [botsLoaded, setBotsLoaded] = useState(false);
   const [directoryError, setDirectoryError] = useState('');
   const deletedBotsRef = useRef(new Set());
+  const createdBotsRef = useRef(new Map());
   const botsRequestRef = useRef(null);
   const botsFetchedAtRef = useRef(0);
   const [history, dispatchHistory] = useReducer(reduceRunHistory, {
@@ -769,6 +770,11 @@ export default function Chat() {
     if (!botsRequestRef.current) {
       botsRequestRef.current = mybotsApi.list().then((data) => {
         const next = (data.bots || []).filter((item) => !deletedBotsRef.current.has(String(item.id)));
+        // A directory request started before creation must not remove the new bot.
+        for (const [key, created] of createdBotsRef.current) {
+          if (next.some((item) => String(item.id) === key)) createdBotsRef.current.delete(key);
+          else next.push(created);
+        }
         setBots(next);
         setBotsLoaded(true);
         setDirectoryError('');
@@ -784,7 +790,14 @@ export default function Chat() {
     return botsRequestRef.current;
   }, []);
 
+  const addBot = useCallback((created) => {
+    createdBotsRef.current.set(String(created.id), created);
+    setBots((current) => [...current.filter((item) => String(item.id) !== String(created.id)), created]);
+    setDraft('');
+  }, []);
   const updateBot = useCallback((saved) => {
+    const pending = createdBotsRef.current.get(String(saved.id));
+    if (pending) createdBotsRef.current.set(String(saved.id), { ...pending, ...saved });
     setBots((current) => current.map((item) => (
       String(item.id) === String(saved.id) ? { ...item, ...saved } : item
     )));
@@ -792,6 +805,7 @@ export default function Chat() {
   const removeBot = useCallback((botId) => {
     const key = String(botId);
     deletedBotsRef.current.add(key);
+    createdBotsRef.current.delete(key);
     setBots((current) => current.filter((item) => String(item.id) !== key));
     forgetRunTail(key);
   }, []);
@@ -856,9 +870,9 @@ export default function Chat() {
   }, [loadBots]);
 
   useEffect(() => {
-    if (id || !botsLoaded) return;
-    navigate(bots[0] ? `/${bots[0].id}` : '/new', { replace: true });
-  }, [id, botsLoaded, bots, navigate]);
+    if (id || !botsLoaded || creating || !bots[0]) return;
+    navigate(`/${bots[0].id}`, { replace: true });
+  }, [id, botsLoaded, bots, creating, navigate]);
 
   useLayoutEffect(() => {
     if (!id) return undefined;
@@ -2063,6 +2077,8 @@ export default function Chat() {
         <BotRail
           bots={railBots}
           activeId={id}
+          creating={creating}
+          onBotCreated={addBot}
           localBusyId={working ? id : null}
           open={drawerOpen}
           onClose={() => setDrawerOpen(false)}
@@ -2093,6 +2109,13 @@ export default function Chat() {
             hidden={Boolean(peer)}
           >
             <div className="stream-spacer" aria-hidden="true" />
+            {!id && botsLoaded && !bots.length && !directoryError ? (
+              <div className="empty-chat">
+                <h2>{t('bot.emptyTitle')}</h2>
+                <p>{t('bot.emptyDescription')}</p>
+                <Link className="btn-primary" to="/new">{t('bot.newTitle')}</Link>
+              </div>
+            ) : null}
             {bot && historySettled && !loadError && !directoryError && displayItems.length === 0 ? (
               <div className="empty-chat">
                 <FaceOrLetter bot={bot} size="lg" animated={working} />

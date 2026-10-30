@@ -116,7 +116,7 @@ test('market, manage pages, tools, and delivery labels follow the language', () 
   assert.equal(market.includes("return 'API key'"), false);
   assert.equal(market.includes("'MCP key'"), false);
   assert.match(memos, /memo\.emptyTitle/);
-  assert.match(schedules, /schedule\.channels/);
+  assert.match(schedules, /schedule\.advanced/);
   assert.match(library, /library\.emptyHint/);
   assert.match(expert, /expert\.backToList/);
   assert.match(viewers, /library\.officeNote/);

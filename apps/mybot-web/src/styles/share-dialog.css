@@ -90,8 +90,8 @@
 }
 
 .btn-primary {
-  background: var(--thread-ink);
-  color: var(--on-ink);
+  background: var(--accent);
+  color: var(--on-accent);
   border: none;
   border-radius: 999px;
   padding: 0 22px;
@@ -103,6 +103,9 @@
   justify-content: center;
   cursor: pointer;
 }
+
+.btn-primary:hover:not(:disabled) { background: var(--accent-hover); }
+.btn-primary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 
 .btn-primary:disabled {
   opacity: 0.55;

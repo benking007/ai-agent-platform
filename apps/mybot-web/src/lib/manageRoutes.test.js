@@ -71,10 +71,14 @@ test('manage routes and chat entry point', () => {
   assert.match(expert, /narrowViewport/);
   assert.match(expert, /expert-thread-back/);
   assert.match(schedules, /formatScheduleLabel/);
-  assert.match(schedules, /myfundAutomationsUrl/);
-  assert.match(schedules, /target="_blank"/);
+  assert.match(schedules, /AutomationEditorDialog/);
+  const rail = readFileSync(new URL('../components/BotRail.jsx', import.meta.url), 'utf8');
+  assert.match(rail, /ChannelsDialog/);
+  assert.doesNotMatch(schedules, /ChannelsDialog/);
+  assert.doesNotMatch(schedules, /myfundAutomationsUrl/);
+  assert.doesNotMatch(schedules, /target="_blank"/);
   assert.match(schedules, /role="switch"/);
-  assert.match(schedules, /notify_channels/);
+  assert.match(rail, /schedule\.manageChannels/);
   assert.match(schedules, /schedule\.emptyHint/);
   assert.equal(dictionaries.zh['schedule.emptyHint'].includes('创建请在聊天里说'), true);
   assert.match(expert, /expert\.empty/);

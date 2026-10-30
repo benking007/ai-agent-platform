@@ -30,7 +30,7 @@ from typing import Any, Dict, List, Literal, Optional, Protocol, runtime_checkab
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException
-from fastapi.responses import RedirectResponse
+from fastapi.responses import HTMLResponse, RedirectResponse
 from pydantic import BaseModel, Field, StrictBool
 
 from . import config
@@ -215,11 +215,12 @@ def _app_secret() -> str:
     )
 
 
-def feishu_oauth_state(channel_id: int, secret: Optional[str] = None) -> str:
-    """state = {channel_id}.{hmac_sha256_hex(channel_id, APP_SECRET)}，完整摘要。"""
+def feishu_oauth_state(channel_id: int, secret: Optional[str] = None, *, surface: str = "") -> str:
+    """Sign the channel id and optional mybot completion surface together."""
     key = (secret if secret is not None else _app_secret()).encode("utf-8")
-    digest = hmac.new(key, str(int(channel_id)).encode("utf-8"), hashlib.sha256).hexdigest()
-    return f"{int(channel_id)}.{digest}"
+    payload = f"{int(channel_id)}.mybot" if surface == "mybot" else str(int(channel_id))
+    digest = hmac.new(key, payload.encode("utf-8"), hashlib.sha256).hexdigest()
+    return f"{payload}.{digest}"
 
 
 def parse_feishu_oauth_state(state: str, secret: Optional[str] = None) -> Optional[int]:
@@ -229,7 +230,8 @@ def parse_feishu_oauth_state(state: str, secret: Optional[str] = None) -> Option
     cid_s, _sig = raw.split(".", 1)
     if not cid_s.isdigit():
         return None
-    expected = feishu_oauth_state(int(cid_s), secret)
+    surface = "mybot" if raw.split(".")[1] == "mybot" else ""
+    expected = feishu_oauth_state(int(cid_s), secret, surface=surface)
     if not hmac.compare_digest(raw, expected):
         return None
     return int(cid_s)
@@ -239,7 +241,7 @@ def feishu_callback_redirect(base_url: str) -> str:
     return f"{base_url.rstrip('/')}/api/channels/feishu/callback"
 
 
-def feishu_authorize_url(channel: Channel, base_url: str) -> str:
+def feishu_authorize_url(channel: Channel, base_url: str, *, surface: str = "") -> str:
     """纯函数：飞书自建应用 OAuth 授权 URL（state 含 channel_id + HMAC）。"""
     cfg = channel.config or {}
     app_id = str(cfg.get("appId") or cfg.get("app_id") or "").strip()
@@ -248,7 +250,7 @@ def feishu_authorize_url(channel: Channel, base_url: str) -> str:
         "app_id": app_id,
         "redirect_uri": redirect,
         "scope": FEISHU_OAUTH_SCOPE,
-        "state": feishu_oauth_state(channel.id),
+        "state": feishu_oauth_state(channel.id, surface=surface),
     }
     return f"{FEISHU_AUTHORIZE_URL}?{urllib.parse.urlencode(params)}"
 
@@ -2655,6 +2657,26 @@ def _feishu_settings_redirect(status: str, err: Optional[str] = None) -> Redirec
     return RedirectResponse(url=f"{base}/settings/notifications?{qs}", status_code=302)
 
 
+def _feishu_mybot_completion(status: str) -> HTMLResponse:
+    if status == "bound":
+        title = "连接成功 · Connected"
+        message = "请返回 InvstBot，连接窗口会自动更新。Return to InvstBot to continue."
+    else:
+        title = "连接未完成 · Connection incomplete"
+        message = "请返回 InvstBot 重试连接。Return to InvstBot and try again."
+    # Fixed copy only: do not reflect OAuth codes, state or provider errors.
+    return HTMLResponse(f"""<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>{title}</title>
+<style>
+body {{ margin:0; background:#f7f7f8; color:#202124; font-family:system-ui;
+  display:grid; place-items:center; min-height:100vh; }}
+main {{ max-width:440px; margin:24px; padding:32px; border-radius:24px;
+  background:white; box-shadow:0 12px 48px #0001; }}
+h1 {{ font-size:24px; }} p {{ line-height:1.8; }}
+</style></head><body><main><h1>{title}</h1><p>{message}</p></main></body></html>""")
+
+
 def _unwrap_feishu_token_body(body: Any) -> Dict[str, Any]:
     if not isinstance(body, dict):
         return {}
@@ -2772,7 +2794,7 @@ def _feishu_connect_poll(device_code: str, domain: str = "feishu") -> Dict[str, 
     }
 
 
-def _feishu_bind_start(channel: Channel) -> Dict[str, Any]:
+def _feishu_bind_start(channel: Channel, *, surface: str = "") -> Dict[str, Any]:
     mode = _feishu_mode(channel.config)
     if mode == "webhook":
         raise HTTPException(status_code=400, detail=FEISHU_WEBHOOK_NO_BIND)
@@ -2782,7 +2804,7 @@ def _feishu_bind_start(channel: Channel) -> Dict[str, Any]:
     if not app_id or not app_secret:
         raise HTTPException(status_code=409, detail=FEISHU_OAUTH_NEED_APP)
     base = public_base_url()
-    authorize_url = feishu_authorize_url(channel, base)
+    authorize_url = feishu_authorize_url(channel, base, surface=surface)
     out: Dict[str, Any] = {
         "authorize_url": authorize_url,
         "redirect_uri": feishu_callback_redirect(base),
@@ -2827,40 +2849,46 @@ def feishu_oauth_callback(code: Optional[str] = None, state: Optional[str] = Non
     channel_id = parse_feishu_oauth_state(str(state or ""))
     if channel_id is None:
         raise HTTPException(status_code=403, detail="invalid state")
+
+    def finish(status: str, err: Optional[str] = None):
+        if str(state).split(".")[1] != "mybot":
+            return _feishu_settings_redirect(status, err)
+        return _feishu_mybot_completion(status)
+
     if not str(code or "").strip():
-        return _feishu_settings_redirect("failed", "code")
+        return finish("failed", "code")
     with get_conn() as conn:
         channel = _load_channel_by_id(conn, channel_id)
         if channel is None or channel.platform != "feishu":
-            return _feishu_settings_redirect("failed", "channel")
+            return finish("failed", "channel")
         if _feishu_mode(channel.config) != "app_oauth":
-            return _feishu_settings_redirect("failed", "mode")
+            return finish("failed", "mode")
         app_id, app_secret = _feishu_credentials(channel.config)
         if not app_id or not app_secret:
-            return _feishu_settings_redirect("failed", "app")
+            return finish("failed", "app")
         redirect_uri = feishu_callback_redirect(public_base_url())
         try:
             info = exchange_feishu_user_token(
                 str(code).strip(), app_id, app_secret, redirect_uri
             )
         except RuntimeError as exc:
-            return _feishu_settings_redirect("failed", str(exc) or "token")
+            return finish("failed", str(exc) or "token")
         except Exception:
-            return _feishu_settings_redirect("failed", "token")
+            return finish("failed", "token")
         open_id = info["open_id"]
         name = info["name"]
         _upsert_feishu_binding(conn, channel.id, open_id, name)
-    return _feishu_settings_redirect("bound")
+    return finish("bound")
 
 
 @router.post("/{channel_id}/bind-start")
-def bind_start(channel_id: int, user: dict = Depends(get_current_user)):
+def bind_start(channel_id: int, surface: Literal["", "mybot"] = "", user: dict = Depends(get_current_user)):
     with get_conn() as conn:
         channel = _load_channel(conn, channel_id, user["id"])
         if channel.platform == "dingtalk":
             raise HTTPException(status_code=400, detail="钉钉 webhook 无需绑定")
         if channel.platform == "feishu":
-            return _feishu_bind_start(channel)
+            return _feishu_bind_start(channel, surface=surface)
         if channel.platform != "wechat":
             raise HTTPException(status_code=400, detail="该平台不支持扫码绑定")
         if not resolve_wechat_bot_token():

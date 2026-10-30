@@ -1,36 +1,7 @@
-// 输入框 @ 补全。连接器芯片与服务端第一批别名对齐；bot 用当前用户的其它 bot。
+// 输入框 @ 补全只列出当前账号的机器人，包含当前机器人。
 // token 仍是发给模型的原文；label 只是选择器里看到的名字。
 
 import { translate } from './i18n.js';
-
-export const PREFERRED_MENTIONS = [
-  { kind: 'connector', token: 'Docling', slug: 'docling', label: 'Docling', aliases: ['docling'] },
-  { kind: 'connector', token: 'Tavily', slug: 'tavily', label: 'Tavily', aliases: ['tavily'] },
-  { kind: 'connector', token: 'QQ邮箱', slug: 'qqmail', labelKey: 'mention.qq', aliases: ['qqmail', 'qq邮箱', 'foxmail'] },
-  { kind: 'connector', token: '网易邮箱', slug: 'netease', labelKey: 'mention.netease', aliases: ['netease', '网易邮箱', '网易', '163邮箱', '126邮箱'] },
-  { kind: 'connector', token: 'Gmail', slug: 'gmailbox', label: 'Gmail', aliases: ['gmailbox', 'gmail', 'googlemail'] },
-  { kind: 'connector', token: 'Outlook', slug: 'outlook', label: 'Outlook / Hotmail', aliases: ['outlook', 'hotmail', 'outlook邮箱'] },
-  { kind: 'connector', token: '新浪邮箱', slug: 'sinamail', labelKey: 'mention.sina', aliases: ['sinamail', '新浪邮箱', '新浪'] },
-  { kind: 'connector', token: '搜狐邮箱', slug: 'sohumail', labelKey: 'mention.sohu', aliases: ['sohumail', '搜狐邮箱', '搜狐'] },
-  { kind: 'connector', token: 'Notion', slug: 'notion', label: 'Notion', aliases: ['notion'] },
-  { kind: 'connector', token: 'GitHub', slug: 'github', label: 'GitHub', aliases: ['github'] },
-  {
-    kind: 'connector',
-    token: 'GoogleDrive',
-    slug: 'google',
-    label: 'Google Drive',
-    aliases: ['google', 'googledrive', 'gdrive', 'drive', '谷歌', '谷歌网盘', '谷歌云盘', '谷歌云端硬盘'],
-  },
-  {
-    kind: 'connector',
-    token: '钉钉文档',
-    slug: 'dingdoc',
-    labelKey: 'mention.dingdoc',
-    aliases: ['dingdoc', '钉钉云文档'],
-  },
-];
-
-const GENERIC_LABELS = ['其他bot', '其它bot', '另一个bot', 'bot', '其他机器人'];
 
 function normalize(value) {
   return String(value || '').trim().toLowerCase();
@@ -71,59 +42,27 @@ export function insertMention(text, cursor, token) {
   return { text: next, cursor: active.start + insert.length };
 }
 
-function otherBots(bots, currentBotId) {
-  return (Array.isArray(bots) ? bots : []).filter((bot) => {
-    if (!bot || bot.enabled === false) return false;
-    if (currentBotId == null || currentBotId === '') return true;
-    return String(bot.id) !== String(currentBotId);
-  });
-}
-
 export function mentionSession({ draft, cursor, bots, currentBotId } = {}) {
   const active = activeMentionQuery(draft, cursor ?? String(draft || '').length);
   if (!active) return null;
   const query = active.query;
-  const connectors = PREFERRED_MENTIONS.filter((item) => item.kind === 'connector' && hit(query, [
-    item.token,
-    item.label,
-    item.labelKey ? translate(item.labelKey) : '',
-    item.slug,
-    ...(item.aliases || []),
-  ])).map((item) => ({
-    kind: 'connector',
-    token: item.token,
-    slug: item.slug,
-    label: item.labelKey ? translate(item.labelKey) : item.label,
-  }));
-  const peers = otherBots(bots, currentBotId);
-  const items = [...connectors];
-  if (peers.length && hit(query, GENERIC_LABELS)) {
-    const only = peers.length === 1 ? peers[0] : null;
-    items.push({
-      kind: 'bot',
-      token: '其他bot',
-      id: only?.id,
-      name: only ? String(only.name || '').trim() : '其他bot',
-      icon: only?.icon || null,
-      generic: !only,
-      label: only ? only.name : translate('mention.peerCount', { count: peers.length }),
-    });
-  }
-  peers.forEach((bot) => {
-    const name = String(bot.name || '').trim();
-    if (!name || !hit(query, [name])) return;
+  const items = [];
+  const seen = new Set();
+  (Array.isArray(bots) ? bots : []).forEach((bot) => {
+    const name = String(bot?.name || '').trim();
+    if (bot?.id == null || bot.id === '' || !name || seen.has(String(bot.id)) || !hit(query, [name])) return;
+    seen.add(String(bot.id));
     items.push({
       kind: 'bot',
       token: name,
       id: bot.id,
       name,
       icon: bot.icon || null,
-      label: translate('mention.send'),
+      label: bot.enabled === false ? translate('mention.disabled') : String(bot.id) === String(currentBotId) ? translate('mention.current') : translate('mention.send'),
     });
   });
-  const visible = items.slice(0, 16);
-  if (!visible.length) return null;
-  return { query, start: active.start, items: visible };
+  if (!items.length) return null;
+  return { query, start: active.start, items };
 }
 
 /** 正文里的 @bot。邮箱保持原文；已知 bot 名字变成可点的头像名字。 */

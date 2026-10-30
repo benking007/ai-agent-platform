@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
-  PREFERRED_MENTIONS,
   activeMentionQuery,
   botIdFromMentionHref,
   insertMention,
@@ -16,19 +15,6 @@ const BOTS = [
   { id: 3, name: '停用助手', enabled: false },
 ];
 
-test('preferred chips omit tushare and fmp', () => {
-  const slugs = PREFERRED_MENTIONS.map((item) => item.slug);
-  assert.deepEqual(slugs, [
-    'docling', 'tavily', 'qqmail', 'netease', 'gmailbox', 'outlook', 'sinamail', 'sohumail',
-    'notion', 'github', 'google', 'dingdoc',
-  ]);
-  assert.equal(slugs.includes('tushare'), false);
-  assert.equal(slugs.includes('fmp'), false);
-  assert.equal(slugs.includes('yingmi'), false);
-  assert.equal(slugs.includes('pandadata'), false);
-  assert.equal(PREFERRED_MENTIONS.some((item) => item.kind !== 'connector'), false);
-});
-
 test('active @ query ignores emails and closed mentions', () => {
   assert.equal(activeMentionQuery('a@gmail.com', 10), null);
   assert.equal(activeMentionQuery('@Docling 解析', 9), null);
@@ -36,26 +22,30 @@ test('active @ query ignores emails and closed mentions', () => {
   assert.deepEqual(activeMentionQuery('请 @谷歌', 5), { start: 2, query: '谷歌' });
 });
 
-test('@ opens connector chips and other bots', () => {
+test('@ lists every account bot, including the current and disabled bots, with no connector or generic entry', () => {
   const session = mentionSession({ draft: '@', cursor: 1, bots: BOTS, currentBotId: 1 });
   const tokens = session.items.map((item) => item.token);
-  assert.equal(tokens.includes('Docling'), true);
-  assert.equal(tokens.includes('GoogleDrive'), true);
-  assert.equal(tokens.includes('钉钉文档'), true);
-  assert.equal(tokens.includes('Tushare'), false);
-  assert.equal(tokens.includes('其他bot'), true);
-  assert.equal(tokens.includes('持仓提醒'), true);
-  assert.equal(tokens.includes('盘前助手'), false);
-  assert.equal(tokens.includes('停用助手'), false);
+  assert.deepEqual(tokens, BOTS.map((bot) => bot.name));
+  assert.equal(session.items.every((item) => item.kind === 'bot' && !item.generic), true);
+  assert.equal(session.items[0].label, '当前机器人');
+  assert.equal(session.items[2].label, '已停用');
 });
 
-test('query filters connectors and bots', () => {
+test('query only matches bot names', () => {
   const google = mentionSession({ draft: '@谷歌', cursor: 3, bots: BOTS, currentBotId: 1 });
-  assert.deepEqual(google.items.map((item) => item.token), ['GoogleDrive']);
+  assert.equal(google, null);
   const bot = mentionSession({ draft: '@持仓', cursor: 3, bots: BOTS, currentBotId: 1 });
   assert.deepEqual(bot.items.map((item) => item.token), ['持仓提醒']);
   const none = mentionSession({ draft: '@不存在', cursor: 4, bots: BOTS, currentBotId: 1 });
   assert.equal(none, null);
+});
+
+test('all named bots remain reachable beyond the former 16 item limit', () => {
+  const bots = Array.from({ length: 35 }, (_, id) => ({ id: id + 1, name: `助手${id + 1}` }));
+  const result = mentionSession({ draft: '@', bots: [...bots, bots[0], null, { id: 99, name: '' }] });
+  assert.equal(result.items.length, 35);
+  assert.equal(result.items.at(-1).id, 35);
+  assert.equal(mentionSession({ draft: '@', bots: [] }), null);
 });
 
 test('insert keeps the visible @ name', () => {

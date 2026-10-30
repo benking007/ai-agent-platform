@@ -43,6 +43,14 @@ import {
   truncateThinkingLine,
 } from './liveStream.js';
 
+test('outbound tool progress describes delivery instead of a data lookup', () => {
+  assert.deepEqual(thinkingStepLines([
+    { step: 'tool', label: 'list_delivery_channels', text: 'list_delivery_channels: {}' },
+    { step: 'tool', label: 'send_im_message', text: 'send_im_message: {"message":"测试"}' },
+    { step: 'tool', label: 'send_email', text: 'send_email: {"to":"a@example.com"}' },
+  ]), ['查看发送渠道', '正在发送 IM 消息', '正在发送邮件']);
+});
+
 test('sse buffer splits step and answer deltas', () => {
   const raw = [
     'id: 1',

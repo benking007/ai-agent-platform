@@ -94,6 +94,8 @@ _BOT_CHAT_WRITE_TOOLS = (
     "migrate_prompt_price_watch",
     "send_to_bot",
     "dispatch_to_expert",
+    "send_im_message",
+    "send_email",
 )
 # 便签和资料库不进 invest 默认目录。读工具每个 bot 回合都在；写工具只在用户回合。
 from .mybot_memo import MEMO_READ_TOOLS as _MEMO_READ_TOOLS
@@ -415,6 +417,10 @@ async def _execute_light_chat(
         system_extra = f"{system_extra}\n人设：{extra}"
     if "library_list" not in system_extra:
         system_extra = f"{system_extra}\n{_library_runtime_hint(turn.user_message)}"
+    # Runtime capability hints also apply to previously saved prompt templates.
+    from .mybot_messaging import messaging_runtime_hint
+
+    system_extra += messaging_runtime_hint(int(user_id))
     # @ 只追加系统提示。工具面仍是完整白名单，不传 tool_choice，不改路由。
     try:
         from .mybot_mentions import load_turn_mention_hint

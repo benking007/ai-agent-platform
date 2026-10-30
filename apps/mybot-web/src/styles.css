@@ -10,9 +10,15 @@
   --muted: #667085;
   --line: #e6e8eb;
   --soft: #eef1f4;
-  --accent: #0b6bcb;
-  --accent-hover: #0958a8;
-  --accent-soft: #d7ecff;
+  /* Product chrome follows the logo; conversation scopes override --accent. */
+  --brand: #F31549;
+  --brand-hover: #d80e3d;
+  --brand-soft: #fff0f4;
+  --brand-link: #cf103d;
+  --on-brand: #ffffff;
+  --accent: var(--brand);
+  --accent-hover: var(--brand-hover);
+  --accent-soft: var(--brand-soft);
   --user: #17191c;
   /* Conversation column. Sampled from the Grok Bot screenshots (1179×2556 @3x):
      assistant bubble #f1f1f1, card #fff,
@@ -70,12 +76,12 @@
   --warn-line: #c48a12;
   --row-hover: #f4f5f7;
   --thumb: #eef0f3;
-  --hover-wash: #f3f8fd;
-  --hover-line: #b7d8f6;
+  --hover-wash: var(--accent-soft);
+  --hover-line: color-mix(in srgb, var(--accent) 35%, var(--line));
   --placeholder: #98a2b3;
   --send-idle: #9cb5c5;
   --focus-gap: #ffffff;
-  --focus-line: #b7d8f6;
+  --focus-line: var(--accent);
   --menu-solid: rgba(255, 255, 255, 0.96);
   --mention-bg: rgba(255, 255, 255, 0.88);
   --mention-edge: rgba(255, 255, 255, 0.5);
@@ -83,7 +89,7 @@
   --option-line: rgba(17, 20, 24, 0.06);
   --share-on: #f6f4fc;
   --share-on-line: #c4b8e8;
-  --link-soft: #e7f3ff;
+  --link-soft: var(--accent-soft);
   --auth-error: #b23034;
   --memo-danger: #9f2d2d;
   --captcha-ink: #5b6570;
@@ -286,6 +292,10 @@ button {
   --on-accent: var(--user-ink, #fff);
   --accent-hover: color-mix(in srgb, var(--user) 88%, #000);
   --accent-soft: color-mix(in srgb, var(--user) 12%, var(--thread-card));
+  --focus-line: var(--user);
+  --hover-wash: var(--accent-soft);
+  --hover-line: color-mix(in srgb, var(--user) 35%, var(--line));
+  --link-soft: var(--accent-soft);
   --thread-link: var(--bot-link-light, var(--user));
 }
 
@@ -578,13 +588,13 @@ html[data-theme="dark"] .chat-shell > .reader-shade {
 }
 
 .rail-menu .rail-choice button[aria-checked="true"] {
-  background: var(--ink);
-  color: var(--surface);
+  background: var(--brand);
+  color: var(--on-brand);
   font-weight: 650;
 }
 
 .rail-menu .rail-choice button[aria-checked="true"]:hover {
-  background: var(--ink);
+  background: var(--brand-hover);
 }
 
 .rail-backdrop {
@@ -2691,6 +2701,45 @@ html[data-theme="dark"] .chat-shell > .reader-shade {
   letter-spacing: -0.4px;
 }
 
+.modal-overlay.new-bot-overlay { z-index: 140; }
+.modal-card.new-bot-dialog {
+  width: min(820px, calc(100vw - 32px));
+  max-height: min(86vh, 780px, calc(100dvh - 32px));
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.new-bot-dialog .modal-title { font-size: 20px; }
+.new-bot-form { display: flex; flex-direction: column; min-height: 0; }
+.new-bot-scroll { overflow-y: auto; overscroll-behavior: contain; min-height: 0; padding: 4px; margin: 0 -4px; }
+.new-bot-fields { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 28px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.new-bot-avatar, .new-bot-details { min-width: 0; }
+.new-bot-avatar > .field-label { display: block; margin: 0 0 12px; }
+.new-bot-dialog .icon-picker { gap: 16px; }
+.new-bot-dialog .icon-picker-preview { min-height: 60px; }
+.new-bot-dialog .icon-picker-row:not(.colors) { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 7px; }
+.new-bot-dialog .icon-shape { min-width: 0; padding: 8px 2px; }
+.new-bot-dialog .icon-shape span { overflow-wrap: anywhere; }
+.new-bot-dialog .icon-picker-row.colors { padding: 4px; gap: 10px; }
+.new-bot-details { display: flex; flex-direction: column; }
+.new-bot-details > .field-label { margin: 0 0 8px; }
+.new-bot-details > .input { margin: 0 0 20px; }
+.new-bot-details textarea { resize: vertical; min-height: 152px; max-height: 280px; }
+.new-bot-enabled { margin: 0; min-height: 42px; gap: 9px; }
+.new-bot-scroll > .error-notice { margin-top: 20px; }
+.new-bot-actions { flex: none; padding-top: 20px; border-top: 1px solid var(--line); }
+.new-bot-dialog button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.new-bot-dialog button:disabled { cursor: not-allowed; }
+@media (max-width: 640px) {
+  .modal-overlay.new-bot-overlay { padding: 8px; }
+  .modal-card.new-bot-dialog { width: calc(100vw - 16px); max-height: calc(100dvh - 16px); padding: 20px 18px 16px; }
+  .new-bot-fields { grid-template-columns: minmax(0, 1fr); gap: 24px; }
+  .new-bot-details { grid-row: 1; }
+  .new-bot-details textarea { min-height: 100px; }
+  .new-bot-details > .input { margin-bottom: 14px; }
+  .new-bot-actions { padding-top: 16px; margin-top: 16px; }
+}
+
 .editor-main {
   overflow: auto;
   display: flex;
@@ -2727,6 +2776,31 @@ html[data-theme="dark"] .chat-shell > .reader-shade {
   overflow-y: auto;
 }
 
+.login { position: relative; }
+
+.login-language {
+  position: absolute;
+  z-index: 1;
+  top: calc(16px + env(safe-area-inset-top, 0px));
+  right: calc(20px + env(safe-area-inset-right, 0px));
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 8px 14px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.login-language svg { width: 20px; height: 20px; }
+.login-language:hover { color: var(--brand-link); border-color: var(--brand); background: var(--brand-soft); }
+.login-language:focus-visible { outline: 2px solid var(--brand); outline-offset: 3px; }
+
 .login-split {
   flex: 1;
   min-height: 0;
@@ -2738,7 +2812,7 @@ html[data-theme="dark"] .chat-shell > .reader-shade {
 
 .login-brand {
   display: block;
-  padding: 28px 20px 4px;
+  padding: calc(80px + env(safe-area-inset-top, 0px)) 20px 4px;
 }
 
 .login-lead { display: none; }
@@ -2839,9 +2913,9 @@ html[data-theme="dark"] .chat-shell > .reader-shade {
 }
 
 .login-tab.active {
-  color: var(--ink);
+  color: var(--brand-link);
   font-weight: 650;
-  border-bottom-color: var(--ink);
+  border-bottom-color: var(--brand);
 }
 
 .captcha-row {
@@ -2910,7 +2984,7 @@ input:focus, textarea:focus {
   outline: none;
   border-color: var(--focus-line);
   background: var(--surface);
-  box-shadow: 0 0 0 3px rgba(11, 107, 203, 0.12);
+  box-shadow: 0 0 0 3px var(--accent-soft);
 }
 
 .primary {
@@ -3211,6 +3285,8 @@ html[data-theme="dark"] .error-notice-icon { background: #3a3021; color: #edc181
     padding: 0;
   }
 
+  .login-body { padding-top: 88px; padding-bottom: 88px; }
+
   .editor-body {
     background: var(--bg);
   }
@@ -3450,6 +3526,10 @@ html[data-theme="dark"] .error-notice-icon { background: #3a3021; color: #edc181
 
 .schedule-advanced,
 .schedule-edit {
+  background: transparent;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
   color: var(--muted);
   font-size: 13px;
   text-decoration: none;
@@ -4320,10 +4400,13 @@ html[data-theme="dark"] .error-notice-icon { background: #3a3021; color: #edc181
 }
 
 .connector-chip.on {
-  background: var(--thread-ink, #1c1c1e);
-  color: var(--on-ink);
+  background: var(--brand);
+  color: var(--on-brand);
   border-color: transparent;
 }
+
+.connector-chip.on:hover { background: var(--brand-hover); }
+.connector-chip:focus-visible { outline: 2px solid var(--brand); outline-offset: 3px; }
 
 .connector-docs {
   margin: 0 0 12px;
@@ -4331,7 +4414,7 @@ html[data-theme="dark"] .error-notice-icon { background: #3a3021; color: #edc181
 }
 
 .connector-docs a {
-  color: var(--thread-ink, var(--ink));
+  color: var(--brand-link);
 }
 
 .connector-field {
@@ -4681,9 +4764,8 @@ html[data-theme="dark"] {
   --muted: #a3aab6;
   --line: #2c3038;
   --soft: #262a31;
-  --accent: #4da3ff;
-  --accent-hover: #79baff;
-  --accent-soft: #16324d;
+  --brand-soft: #3a1b27;
+  --brand-link: #ff7d9b;
   /* Fallback only. The chat shell sets the face color and inkOnColor.
      This pair stays dark fill + light ink so a missing face is still readable. */
   --user: #3a404a;
@@ -4708,7 +4790,7 @@ html[data-theme="dark"] {
   --press: #323844;
   --chip: #2a2e36;
   --on-fill: #ffffff;
-  --on-accent: #101114;
+  --on-accent: var(--on-brand);
   --on-ink: #101114;
   --skeleton: #5c6370;
   --skeleton-line: #2c3038;
@@ -4727,12 +4809,9 @@ html[data-theme="dark"] {
   --warn-line: #d4a24a;
   --row-hover: #262a31;
   --thumb: #262a31;
-  --hover-wash: #1a3044;
-  --hover-line: #3d6f99;
   --placeholder: #8b93a1;
   --send-idle: #8aa0b0;
   --focus-gap: #1a1c21;
-  --focus-line: #4da3ff;
   --menu-solid: rgba(26, 28, 33, 0.96);
   --mention-bg: rgba(28, 31, 38, 0.92);
   --mention-edge: rgba(255, 255, 255, 0.08);
@@ -4740,7 +4819,6 @@ html[data-theme="dark"] {
   --option-line: rgba(255, 255, 255, 0.08);
   --share-on: #2c2844;
   --share-on-line: #8b7cc4;
-  --link-soft: #16324d;
   --auth-error: #ff8b80;
   --memo-danger: #ff8b80;
   --captcha-ink: #c5ccd6;
