@@ -10,7 +10,7 @@ function phaseLabel(turn, english) {
   const labels = {
     queued: ['排队', 'Queued'], planning: ['规划中', 'Planning'], running: ['执行中', 'Working'], finalizing: ['整理中', 'Finalizing'],
     paused: ['暂停', 'Paused'], waiting_user: ['待确认', 'Waiting for you'], completed: ['完成', 'Completed'], succeeded: ['完成', 'Completed'],
-    partial: ['阶段性结果', 'Partial'], failed: ['未完成', 'Not completed'], cancelled: ['停止', 'Stopped'], expired: ['过期', 'Expired'],
+    partial: ['已结束', 'Ended'], failed: ['可重试', 'Retry'], cancelled: ['停止', 'Stopped'], expired: ['过期', 'Expired'],
   };
   return labels[phase]?.[english ? 1 : 0] || (english ? 'History' : '历史');
 }
@@ -20,7 +20,7 @@ export function ExecutionHistoryDialog({ turns, language = 'zh', titleId, panelR
   const label = (zh, en) => english ? en : zh;
   return (
     <section ref={panelRef} id="work-turn-history" className="execution-drawer execution-history-dialog" role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1}>
-      <header className="execution-drawer-head"><h2 id={titleId}>{label('历史执行记录', 'Work history')}</h2><button ref={closeRef} type="button" className="execution-close" onClick={onClose} aria-label={label('关闭历史记录', 'Close work history')}>×</button></header>
+      <header className="execution-drawer-head"><h2 id={titleId}>{label('历史执行记录', 'Work history')}</h2><button ref={closeRef} type="button" className="wl-close-circle" onClick={onClose} aria-label={label('关闭历史记录', 'Close work history')}>×</button></header>
       <div className="execution-drawer-scroll">
         {turns.length ? <ul className="execution-history-list">{turns.map((turn) => (
           <li key={turn.run.id}><button type="button" onClick={() => onSelect(turn.run.id)}>
@@ -120,7 +120,7 @@ export default function ExecutionDrawer({ open, onClose, turns = [], currentRunI
       <div className="execution-region" style={regionStyle} onPointerDown={(event) => { if (isDialogBackdrop(event)) closeActiveRef.current?.(); }}>
         {view === 'history' ? <ExecutionHistoryDialog turns={historyTurns} language={language} titleId={titleId + '-history'} panelRef={panelRef} closeRef={closeRef} onClose={closeActive} onSelect={(runId) => { setHistoryRunId(runId); setView('history-detail'); }} /> : (
           <section ref={panelRef} id="work-turn-execution" className="execution-drawer" role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1}>
-            <header className="execution-drawer-head"><h2 id={titleId}>{historical ? label('执行记录', 'Work record') : label('工作详情', 'Work details')}</h2><button ref={closeRef} type="button" className="execution-close" onClick={closeActive} aria-label={label('关闭工作详情', 'Close work details')}>×</button></header>
+            <header className="execution-drawer-head"><h2 id={titleId}>{historical ? label('执行记录', 'Work record') : label('工作详情', 'Work details')}</h2><button ref={closeRef} type="button" className="wl-close-circle" onClick={closeActive} aria-label={label('关闭工作详情', 'Close work details')}>×</button></header>
             <div className="execution-drawer-scroll">
               {selected?.run.user_message ? <p className="execution-question">{selected.run.user_message}</p> : null}
               {selectedPlan ? <TurnPlanCard key={selectedPlan.run_id} plan={selectedPlan} language={language} onControl={historical ? undefined : onControl} /> : <div className="execution-legacy">{showLegacyLive ? legacyStatus : <p>{selected ? phaseLabel(selected, english) : label('本轮还没有执行记录。', 'No execution records yet.')}</p>}{canStopLegacy && onLegacyStop ? <button type="button" disabled={legacyStopping} aria-busy={legacyStopping || undefined} onClick={() => { setError(''); Promise.resolve().then(() => onLegacyStop(selected.run.id)).catch((err) => setError(String(err?.message || label('停止结果尚未确认', 'Stop is not confirmed')))); }}>{legacyStopping ? label('正在停止…', 'Stopping…') : label('停止', 'Stop')}</button> : null}</div>}

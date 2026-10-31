@@ -130,6 +130,27 @@ class MybotPageShareTests(unittest.TestCase):
         self.assertEqual(self._public(fresh).status_code, 200)
         self.assertEqual(self._public(share).status_code, 404)
 
+    def test_historical_orphan_snapshot_hides_exact_platform_wrapper_without_rewrite(self):
+        page = self._page()
+        share = self._create(page)
+        raw = "本次研究仍存在未解决的证据或核验缺口，以下为有边界的阶段性结论。\n\n公司现金流承压。"
+        with get_conn() as conn:
+            conn.execute("UPDATE mybot_page_share SET markdown=? WHERE id=?", (raw, share["id"]))
+            conn.execute("DELETE FROM library_item WHERE id=?", (page["id"],))
+        self.assertEqual(self._public(share).json()["markdown"], "公司现金流承压。")
+        with get_conn() as conn:
+            saved = conn.execute("SELECT markdown FROM mybot_page_share WHERE id=?", (share["id"],)).fetchone()
+        self.assertEqual(saved["markdown"], raw)
+
+    def test_unknown_origin_without_platform_signature_is_not_rewritten(self):
+        page = self._page()
+        share = self._create(page)
+        raw = "# 导入文档\n\n本次数据缺口记录用于系统排障。"
+        with get_conn() as conn:
+            conn.execute("UPDATE mybot_page_share SET markdown=? WHERE id=?", (raw, share["id"]))
+            conn.execute("DELETE FROM library_item WHERE id=?", (page["id"],))
+        self.assertEqual(self._public(share).json()["markdown"], raw)
+
     def test_delete_removes_link_and_management_entry_but_not_source(self):
         page = self._page()
         share = self._create(page)

@@ -23,14 +23,14 @@ from test_mybot_runtime_budget import _answer, _context, _runtime
 
 
 class ResearchDeadlineTests(unittest.TestCase):
-    def test_legacy_has_main_and_independent_bounded_final_deadlines(self):
-        context = {}
+    def test_legacy_uses_shared_policy_without_an_independent_final_call_gate(self):
+        context = {"_chat_gate_config": {"main_wall_timeout_sec": 600, "finalization_timeout_sec": 300}}
         bind_research_deadlines(context, now=100)
-        self.assertEqual(context["_hard_deadline_monotonic"], 400)
-        self.assertEqual(context["_final_deadline_monotonic"], 460)
-        self.assertEqual(context["_finalization_timeout_sec"], 60)
+        self.assertEqual(context["_hard_deadline_monotonic"], 700)
+        self.assertEqual(context["_final_deadline_monotonic"], 1000)
+        self.assertNotIn("_finalization_timeout_sec", context)
         bind_research_deadlines(context, now=900)
-        self.assertEqual(context["_final_deadline_monotonic"], 460)
+        self.assertEqual(context["_final_deadline_monotonic"], 1000)
 
     def test_durable_and_child_deadlines_are_never_extended(self):
         for key in ("_mybot_work_turn", "_specialist_subagent", "_mybot_turn_subtask"):
@@ -43,15 +43,48 @@ class ResearchDeadlineTests(unittest.TestCase):
         self.assertEqual(context["_final_deadline_monotonic"], 115)
 
     def test_elapsed_main_uses_only_remaining_final_allowance(self):
-        context = {"_hard_deadline_monotonic": 400, "_final_deadline_monotonic": 460,
+        context = {"surface": "mybot_local", "_hard_deadline_monotonic": 400, "_final_deadline_monotonic": 700,
                    "_finalization_timeout_sec": 60}
         with patch("app.agent_runtime.time.monotonic", return_value=420):
-            self.assertEqual(_finalization_timeout(context, 300, "invest"), 40)
-        with patch("app.agent_runtime.time.monotonic", return_value=461):
+            self.assertEqual(_finalization_timeout(context, 60, "invest"), 280)
+        with patch("app.agent_runtime.time.monotonic", return_value=701):
             self.assertEqual(_finalization_timeout(context, 300, "invest"), 0)
+
+    def test_other_surfaces_still_honor_their_final_call_limit(self):
+        context = {"surface": "chat", "_final_deadline_monotonic": 700,
+                   "_finalization_timeout_sec": 60}
+        with patch("app.agent_runtime.time.monotonic", return_value=420):
+            self.assertEqual(_finalization_timeout(context, 300, "invest"), 60)
+
+    def test_explicit_zero_shared_final_reserve_is_not_reset_to_a_default(self):
+        context = {"_chat_gate_config": {"main_wall_timeout_sec": 120, "finalization_timeout_sec": 0}}
+        bind_research_deadlines(context, now=100)
+        self.assertEqual(context["_hard_deadline_monotonic"], 220)
+        self.assertEqual(context["_final_deadline_monotonic"], 220)
+
+    def test_invalid_nonfinite_deadline_cannot_make_a_call_unbounded(self):
+        for value in (float('inf'), float('nan')):
+            self.assertEqual(_finalization_timeout({"surface": "mybot_local", "_final_deadline_monotonic": value}, 300, "invest"), 300)
 
 
 class ResearchFinalizationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_final_model_call_uses_remaining_task_time_not_the_old_sixty_second_gate(self):
+        from app import agent_runtime
+        actual_await = agent_runtime._await_registered
+        observed = []
+        async def record(awaitable, *, timeout, context):
+            observed.append(timeout)
+            return await actual_await(awaitable, timeout=timeout, context=context)
+        now = time.monotonic()
+        provider = AsyncMock(return_value=_answer("合成研究正文，保留真实投资风险。"))
+        context = _context(_hard_deadline_monotonic=now - 1,
+            _final_deadline_monotonic=now + 180, _finalization_timeout_sec=60)
+        with _runtime(provider), patch.object(agent_runtime, "_await_registered", side_effect=record):
+            result = await run_agent("mybot_flash", "分析合成标的", role="invest", context=context)
+        self.assertEqual(provider.await_count, 1)
+        self.assertGreater(observed[0], 120)
+        self.assertIn("合成研究正文", result.answer)
+
     async def test_slow_legacy_stop_guards_do_not_starve_event_loop(self):
         loop_thread = threading.get_ident()
         guard_threads = []

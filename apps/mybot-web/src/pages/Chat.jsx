@@ -52,6 +52,7 @@ import AttachmentRow from '../components/AttachmentRow.jsx';
 import BotFace from '../components/BotFace.jsx';
 import ImageGallery from '../components/ImageGallery.jsx';
 import BotRail from '../components/BotRail.jsx';
+import usePanelSizes from '../components/usePanelSizes.js';
 import PeerThread from '../components/PeerThread.jsx';
 import ShareDialog from '../components/ShareDialog.jsx';
 import BotPageShareDialog from '../components/BotPageShareDialog.jsx';
@@ -61,7 +62,7 @@ import { currentExecutionTurn } from '../lib/executionView.js';
 import { confirmedLegacyCancellation, isLegacyCancelUnknown, legacyCancelTarget } from '../lib/legacyCancel.js';
 import { activeTurnPlan, confirmedTurnControlPlan, emptyTurnPlans, isTurnPlanTerminal, planForRun, reduceTurnPlans, turnControlOutcomeUnknown, turnControlRequest } from '../lib/turnPlan.js';
 import { readerShareKind } from '../lib/botPageShares.js';
-import { focusedBotReply, inkOnColor, resolveIcon } from '../lib/botIcon.js';
+import { currentBotIdentity, focusedBotReply, inkOnColor, resolveIcon } from '../lib/botIcon.js';
 import { botLinkColor } from '../lib/botTheme.js';
 import ErrorNotice from '../components/ErrorNotice.jsx';
 import { openBlobPreviewUrl } from '../lib/attachmentPreview.js';
@@ -484,18 +485,18 @@ function TaskApprovalCard({ card, disabled, onChoose, onDismiss, answered, selec
   );
 }
 
-function DeliveryMark({ agent, name }) {
+function DeliveryMark({ agent, name, bots }) {
   if (agent?.bot) {
     return (
       <span className="delivery-face">
-        <BotFace bot={agent.bot} name={name} size="sm" animated={false} />
+        <BotFace bot={currentBotIdentity(agent.bot, bots)} name={name} size="sm" animated={false} />
       </span>
     );
   }
   return <AgentMark icon={agent?.icon} name={name} kind={agent?.kind} />;
 }
 
-function DeliveryPill({ delivery, onOpen }) {
+function DeliveryPill({ delivery, onOpen, bots }) {
   const { t, language } = useTranslation();
   const agent = delivery?.agent || {};
   const name = agent.name || t('chat.assistant');
@@ -514,7 +515,7 @@ function DeliveryPill({ delivery, onOpen }) {
       aria-label={`${verb} ${name}`}
     >
       <span className="delivery-verb">{verb}</span>
-      <DeliveryMark agent={agent} name={name} />
+      <DeliveryMark agent={agent} name={name} bots={bots} />
       <span className="delivery-name">{name}</span>
     </button>
   );
@@ -985,14 +986,17 @@ export default function Chat({ creating = false }) {
   const bot = bots.find((item) => String(item.id) === String(id));
   // One source for bubbles, composer states, and readable link variants.
   const faceColor = bot ? resolveIcon(bot).color : '';
-  const shellStyle = faceColor
-    ? {
+  const panels = usePanelSizes(investmentOpen && !management);
+  const shellStyle = {
+    '--rail-w': `${panels.left}px`,
+    '--investment-panel-w': `${panels.right}px`,
+    ...(faceColor ? {
       '--user': faceColor,
       '--user-ink': inkOnColor(faceColor),
       '--bot-link-light': botLinkColor(faceColor),
       '--bot-link-dark': botLinkColor(faceColor, true),
-    }
-    : undefined;
+    } : {}),
+  };
 
   const faultForBot = turnFault && String(turnFault.botId || '') === String(id || '')
     ? turnFault
@@ -2260,6 +2264,10 @@ export default function Chat({ creating = false }) {
           open={drawerOpen}
           onClose={() => setDrawerOpen(false)}
           onLogout={logout}
+          width={panels.left}
+          maxWidth={panels.leftMax}
+          compact={panels.compact}
+          onResize={(width, persist, phase) => panels.update('left', width, persist, phase)}
         />
         <div
           className={`chat-main${management ? ' chat-main-inactive' : ''}`}
@@ -2307,6 +2315,7 @@ export default function Chat({ creating = false }) {
                   <DeliveryPill
                     key={`delivery-${item.delivery.call_id || 'tip'}-${item.delivery.direction}-${index}`}
                     delivery={item.delivery}
+                    bots={bots}
                     onOpen={setPeer}
                   />
                 );
@@ -2503,7 +2512,7 @@ export default function Chat({ creating = false }) {
           )}
         </div>
         {management}
-        {!management ? <InvestmentSidebar open={investmentOpen} onOpenChange={setInvestmentOpen} /> : null}
+        {!management ? <InvestmentSidebar open={investmentOpen} onOpenChange={setInvestmentOpen} width={panels.right} minWidth={panels.rightMin} maxWidth={panels.rightMax} onResize={(width, persist, phase) => panels.update('right', width, persist, phase)} /> : null}
       </div>
       {readerView ? (
         <Reader

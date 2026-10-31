@@ -271,7 +271,8 @@ class ComposeNoteTests(unittest.IsolatedAsyncioTestCase):
             )
         self.assertEqual(note.kind, KIND_READOUT)
         self.assertTrue(note.fallback)
-        self.assertIn("麦复AI专家", note.text)
+        self.assertEqual(note.agent_name, "麦复AI专家")
+        self.assertEqual(note.text, "可以查看上方结果，或继续提问。")
         self.assertNotIn("已经完成", note.text)
         self.assertNotIn(source[:12], note.text)
         echoed = fallback_readout_note(agent_name="麦复AI专家")
@@ -324,7 +325,7 @@ class ComposeNoteTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(note.fallback)
         self.assertEqual(note.kind, KIND_READOUT)
         self.assertNotEqual(note.text, canned)
-        self.assertIn("没写成解读", note.text)
+        self.assertEqual(note.text, "可以查看上方结果，或继续提问。")
         self.assertNotIn("没有把原文再贴一遍", note.text)
 
     def test_readout_material_keeps_a_conclusion_past_the_old_prefix(self):
@@ -404,7 +405,7 @@ class ComposeNoteTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(note.fallback)
         self.assertEqual(note.kind, KIND_READOUT)
         self.assertNotEqual(note.text, canned)
-        self.assertIn("没写成解读", note.text)
+        self.assertEqual(note.text, "可以查看上方结果，或继续提问。")
         self.assertNotIn("没有把原文再贴一遍", note.text)
 
 
@@ -577,7 +578,8 @@ class ExecuteProgressTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(payload["dispatch"]["fallback"])
         self.assertTrue(payload["complete"]["fallback"])
         self.assertIn("麦复AI专家", payload["dispatch"]["text"])
-        self.assertIn("麦复AI专家", payload["complete"]["text"])
+        self.assertEqual(payload["complete"]["agent"], "麦复AI专家")
+        self.assertEqual(payload["complete"]["text"], "可以查看上方结果，或继续提问。")
         self.assertEqual(payload["complete"].get("kind"), "readout")
         self.assertNotIn("已经完成", payload["complete"]["text"])
         with get_conn() as conn:

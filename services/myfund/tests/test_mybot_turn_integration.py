@@ -264,6 +264,9 @@ class WorkTurnIntegrationTests(unittest.IsolatedAsyncioTestCase):
         mybot._finish_run(rid,status="succeeded",answer="有边界的研究材料")
         with get_conn() as conn:
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM mybot_research_revision WHERE run_id=?",(rid,)).fetchone()[0],1)
+            cases=conn.execute("SELECT parsed_contract FROM screen_badcase WHERE trace_id=? AND tool='mybot_output'",(f"mybot:run:{rid}",)).fetchall()
+        self.assertEqual(len(cases),1,"控制器验收后的真实 partial 也必须落平台诊断")
+        self.assertEqual(json.loads(cases[0]["parsed_contract"])["status"],"partial")
         self.assertEqual(get_turn(self.uid,self.bid,rid)["outcome"],"partial")
 
     async def test_steer_full_text_reaches_actual_local_execution_without_rewriting_history(self):

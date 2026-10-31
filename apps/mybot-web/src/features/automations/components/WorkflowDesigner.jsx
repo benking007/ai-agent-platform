@@ -281,7 +281,7 @@ export function WorkflowDesigner({ value, onChange }) {
       <div className="workflow-node-edit-modal" role="dialog" aria-modal="true" aria-label={t('workflowRun.editNode')}
         onClick={(event) => event.stopPropagation()}
         onKeyDown={(event) => { if (event.key === 'Escape' && !event.defaultPrevented) { event.preventDefault(); event.stopPropagation(); setEditingId(null); } }}>
-        <button type="button" className="modal-close" aria-label={t('common.close')} onClick={() => setEditingId(null)}>×</button>
+        <button type="button" className="wl-close-circle" aria-label={t('common.close')} onClick={() => setEditingId(null)}>×</button>
         <WorkflowNodeInspector node={editing} onChange={inspector.onChange}
           canDuplicate={canAddNode(graph, editing.type)}
           onDelete={(id) => { inspector.onDelete(id); setEditingId(null); }}

@@ -92,7 +92,7 @@ function OpenPageShareDialog({ botId, libraryItemId, title, onClose }) {
   return createPortal(
     <div className="bot-page-share-overlay" onClick={(event) => { if (event.target === event.currentTarget && !locked.current) onClose(); }}>
       <section className="bot-page-share-dialog" role="dialog" aria-modal="true" aria-labelledby="bot-page-share-title" aria-describedby="bot-page-share-exposure" aria-busy={busy} tabIndex={-1} ref={dialogRef} data-testid="bot-page-share-dialog">
-        <header className="bot-page-share-header"><h2 id="bot-page-share-title">{text(share ? 'created' : 'title')}</h2><button type="button" onClick={onClose} disabled={busy} aria-label={text('close')}>×</button></header>
+        <header className="bot-page-share-header"><h2 id="bot-page-share-title">{text(share ? 'created' : 'title')}</h2><button type="button" className="wl-close-circle" onClick={onClose} disabled={busy} aria-label={text('close')}>×</button></header>
         <div className="bot-page-share-document"><span>{text('page')}</span><strong>{title || text('untitled')}</strong></div>
         <p id="bot-page-share-exposure" className="bot-page-share-exposure">{text(share ? 'ready' : 'exposure')}</p>
         <p className="bot-page-share-note">{text('scope')}</p>

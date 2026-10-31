@@ -1728,7 +1728,7 @@ def user_profile(
 
     with get_conn() as conn:
         row = conn.execute(
-            "SELECT id, username, email, google_sub, display_name, avatar_type, "
+            "SELECT id, username, password_hash, email, google_sub, display_name, avatar_type, "
             "avatar_text, avatar_color, avatar_url, preferences, role, created_at "
             "FROM user WHERE id = ?",
             (int(user["id"]),),
@@ -1775,7 +1775,7 @@ def user_profile(
                 f"UPDATE user SET {', '.join(assignments)} WHERE id = ?", values
             )
         refreshed = conn.execute(
-            "SELECT id, username, email, google_sub, display_name, avatar_type, "
+            "SELECT id, username, password_hash, email, google_sub, display_name, avatar_type, "
             "avatar_text, avatar_color, avatar_url, preferences, role, created_at "
             "FROM user WHERE id = ?",
             (int(user["id"]),),

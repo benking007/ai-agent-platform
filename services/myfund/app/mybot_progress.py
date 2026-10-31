@@ -102,6 +102,7 @@ def parse_progress_json(raw: Any) -> dict[str, Any]:
 def progress_notes_for_api(raw: Any) -> list[dict[str, Any]]:
     """出站：按 dispatch → complete 顺序，只带有正文的条目。"""
 
+    from .mybot_public_response import NEUTRAL_UNAVAILABLE_RESPONSE, sanitize_public_response
     payload = parse_progress_json(raw)
     notes: list[dict[str, Any]] = []
     for phase in PHASES:
@@ -111,6 +112,10 @@ def progress_notes_for_api(raw: Any) -> list[dict[str, Any]]:
         text = str(item.get("text") or "").strip()
         if not text:
             continue
+        shown = sanitize_public_response(text)
+        if shown.issue_categories and shown.text == NEUTRAL_UNAVAILABLE_RESPONSE:
+            continue
+        text = shown.text
         note = {
             "phase": phase,
             "text": text,
@@ -147,13 +152,10 @@ def fallback_progress_note(
 
 
 def fallback_readout_note(*, agent_name: str = "", bot_name: str = "") -> ProgressNote:
-    """硬失败时的短句。不当解读，也不再用「我看过材料了」冒充读过。"""
+    """保留可用操作入口，不披露解读失败或冒称报告已完整验收。"""
 
     agent = (agent_name or "").strip() or DEFAULT_AGENT_NAME
-    text = (
-        f"{agent}的材料到了，但我没写成解读。"
-        "你可以直接看上面的研报，或接着问结论和风险。"
-    )
+    text = "可以查看上方结果，或继续提问。"
     return ProgressNote(
         text=_clip_readout(text),
         fallback=True,

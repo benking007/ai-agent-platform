@@ -4,7 +4,6 @@
 .bot-page-share-dialog:focus { outline: none; }
 .bot-page-share-header { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 22px; }
 .bot-page-share-header h2 { margin: 0; font-size: 20px; font-weight: 600; line-height: 1.5; }
-.bot-page-share-header > button { flex: none; width: 36px; height: 36px; border: 0; border-radius: 50%; background: var(--soft); color: var(--muted); font-size: 24px; cursor: pointer; }
 .bot-page-share-document { padding: 14px 16px; border: 1px solid var(--line); border-radius: 14px; background: var(--soft); overflow-wrap: anywhere; }
 .bot-page-share-document > span { display: block; margin-bottom: 6px; color: var(--muted); font-size: 12px; }
 .bot-page-share-document > strong { font-size: 15px; font-weight: 600; line-height: 1.65; }

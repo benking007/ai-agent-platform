@@ -3,6 +3,7 @@ import { useTranslation } from '../../components/PreferencesProvider.jsx';
 import ErrorNotice from '../../components/ErrorNotice.jsx';
 import LazyDialog from '../../components/LazyDialog.jsx';
 import FeatureDialog from '../automations/components/FeatureDialog.jsx';
+import PanelResizeHandle from '../../components/PanelResizeHandle.jsx';
 import { investmentApi, loadQuotes } from './api.js';
 import { formatChange, formatPrice, finiteNumber, marketLabel, profileCount } from './utils.js';
 import './styles.css';
@@ -21,7 +22,7 @@ export function QuoteChange({ value }) {
   return <span className={`investment-change${number > 0 ? ' up' : number < 0 ? ' down' : ''}`}>{formatChange(value)}</span>;
 }
 
-export default function InvestmentSidebar({ open, onOpenChange }) {
+export default function InvestmentSidebar({ open, onOpenChange, width, minWidth = 300, maxWidth = 530, onResize }) {
   const { t, language } = useTranslation();
   const [compact, setCompact] = useState(() => window.matchMedia('(max-width: 720px)').matches);
   const [context, setContext] = useState(null);
@@ -99,6 +100,7 @@ export default function InvestmentSidebar({ open, onOpenChange }) {
   return <>
     {!open ? <button ref={toggle} type="button" className="investment-toggle" aria-label={t('invest.expand')} title={t('invest.expand')} aria-expanded={false} aria-controls="investment-sidebar" onClick={() => onOpenChange(true)}><PanelIcon /></button> : null}
     {open && !compact ? <aside className="investment-sidebar" id="investment-sidebar" aria-label={t('invest.title')}>
+      {onResize ? <PanelResizeHandle side="right" value={width || minWidth} minimum={minWidth} maximum={maxWidth} onResize={onResize} label={language === 'en' ? 'Resize investment sidebar' : '调整投资侧栏宽度'} controls="investment-sidebar" /> : null}
       <header className="investment-sidebar-top"><span>{t('invest.title')}</span><button ref={collapse} type="button" aria-label={t('invest.collapse')} title={t('invest.collapse')} aria-expanded={true} aria-controls="investment-sidebar" onClick={close}><PanelIcon open /></button></header>
       <div className="investment-sidebar-scroll">{content}</div>
     </aside> : null}

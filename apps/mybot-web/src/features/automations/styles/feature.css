@@ -44,7 +44,7 @@ html[data-theme="dark"] .task-editor-overlay { --thread-link: var(--bot-link-dar
 .feature-workflow { min-width: 0; padding: 0; margin: 0; border: 0; }
 .feature-dialog .workflow-designer-canvas { height: min(58vh, 620px); min-height: 360px; }
 .feature-dialog .workflow-node-edit-modal { padding: 16px; border-radius: 16px; background: var(--surface); border: 1px solid var(--line); }
-.feature-dialog .modal-close { display: block; margin-left: auto; border: 0; background: none; color: var(--muted); font-size: 22px; cursor: pointer; }
+.workflow-node-edit-modal > .wl-close-circle { display: flex; margin-left: auto; }
 .feature-text-button { border: 0; padding: 4px 0; background: none; color: var(--thread-link); text-align: left; cursor: pointer; font-size: 13px; }
 .feature-dialog .chip-row { display: flex; flex-wrap: wrap; gap: 6px; }
 .feature-dialog .chip { border: 1px solid var(--line); border-radius: 999px; color: var(--ink); background: var(--surface); padding: 6px 10px; cursor: pointer; }

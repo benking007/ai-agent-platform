@@ -127,7 +127,7 @@ RESEARCH_MODEL_PARAMETERS = {
 
 RESEARCH_MODEL_USAGE = """# research_calculate_model（年度预测与显式 PE，版本 1）
 只进行受控计算，不联网、不验证来源真伪，不是三表、DCF或交易指令。
-先核查输入、来源和期间；缺值应查证或标明缺口，不补猜，不得为调用成功编造数字。
+先核查输入、来源和期间；缺值先查证，仍不能支持时仅在内部记录，用户正文改用有依据的条件情景，不补猜，不得为调用成功编造数字。
 输入 spec:
 - schema_version:1, model_id, version（正整数）, as_of（YYYY-MM-DD）;
 - currency（三位大写代码）, amount_unit:unit|thousand|million|billion;

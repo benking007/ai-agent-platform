@@ -31,6 +31,13 @@ test('actual WorkTurn card preserves unresolved history, escaped evidence, acces
     assert.match(terminal, /缺少可比披露，不补造数值/);
     assert.doesNotMatch(terminal, /turn-plan-controls/);
     assert.doesNotMatch(terminal, /2\/2/);
+    assert.match(terminal, /phase-partial">已结束/);
+    assert.doesNotMatch(terminal, /阶段性结果|未完成|未解决项保留在计划中，不代表已完成/);
+    const failed = render({ phase: 'failed', outcome: 'failed', tasks: [{ task_id: 'retry', title: '核对假设', status: 'failed', acceptance: ['同口径可重算'] }] });
+    assert.match(failed, /phase-failed">可重试/);
+    assert.match(failed, /turn-plan-task-state">待重试/);
+    assert.match(failed, /0\/1/);
+    assert.doesNotMatch(failed, />已完成<|未完成/);
     assert.match(render({ phase: 'paused' }), />继续</);
     const queued = render({ phase: 'queued' });
     assert.doesNotMatch(queued, />暂停<|>继续</);

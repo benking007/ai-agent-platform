@@ -11,12 +11,13 @@ import hashlib
 import json
 import mimetypes
 import re
+from contextvars import ContextVar, Token
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 from fastapi import HTTPException
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 
 from .agent_tool_registry import _reg, _schema
 from .artifacts import TEXT_EXTS
@@ -60,6 +61,51 @@ _MIME_EXT = {
     "application/vnd.ms-excel": "xls",
     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "xlsx",
 }
+_LIBRARY_DIAGNOSTICS: ContextVar[tuple | None] = ContextVar("mybot_library_output_diagnostics", default=None)
+
+
+def bind_library_diagnostics(*, user_id: int, bot_id: int, run_id: int | None, callback) -> Token:
+    """Bind a private run accumulator, never a model-controlled tool argument.
+
+    The caller resets the token in ``finally`` around the model/tool execution.
+    Only accepted terminal run delivery may later write these diagnostics to
+    the platform badcase table; the library tool itself never does so.
+    """
+    try:
+        owner = (int(user_id), int(bot_id), int(run_id or 0))
+    except (TypeError, ValueError):
+        owner = (0, 0, 0)
+    binding = (*owner, callback) if min(owner) > 0 and callable(callback) else None
+    return _LIBRARY_DIAGNOSTICS.set(binding)
+
+
+def reset_library_diagnostics(token: Token) -> None:
+    _LIBRARY_DIAGNOSTICS.reset(token)
+
+
+def _note_saved_output_diagnostics(args: dict, *, title: str, body: str, summary: str) -> None:
+    binding = _LIBRARY_DIAGNOSTICS.get()
+    if binding is None:
+        return
+    try:
+        owner = tuple(int(args.get(key) or 0) for key in ("_user_id", "_bot_id", "_run_id"))
+    except (TypeError, ValueError):
+        return
+    if owner != binding[:3]:
+        return
+    from .mybot_public_response import sanitize_public_response
+    categories = {
+        category
+        for value in (title, body, summary)
+        for category in sanitize_public_response(value).issue_categories
+    }
+    for category in sorted(categories):
+        # The diagnostic is metadata only. Never copy the generated document,
+        # tool arguments, uploaded bytes or user prompt into telemetry.
+        try:
+            binding[3](category, "library_saved_body_diagnostic", "library_save")
+        except Exception:
+            pass  # Private telemetry cannot turn an accepted save into failure.
 
 
 def record_upload(conn, user_id: int, bot_id: int, saved: dict) -> dict[str, Any]:
@@ -129,13 +175,16 @@ def library_preview(conn, user_id: int, bot_id: int, item_id: int) -> dict[str, 
         return item
     if ext in _TEXT_UPLOAD_EXTS or ext in TEXT_EXTS or ext in {"markdown"}:
         text = path.read_text(encoding="utf-8", errors="replace")[:_PREVIEW_CHARS]
+        if row["source"] == SOURCE_BOT:
+            from .mybot_public_response import sanitize_public_response
+            text = sanitize_public_response(text).text
         item["preview"] = {"type": "text", "text": text}
         return item
     item["preview"] = {"type": "binary", "text": item["title"]}
     return item
 
 
-def library_file(conn, user_id: int, bot_id: int, item_id: int) -> FileResponse:
+def library_file(conn, user_id: int, bot_id: int, item_id: int) -> Response:
     row = _own_item(conn, user_id, bot_id, item_id)
     if str(row["kind"] or "") == "link":
         raise HTTPException(status_code=404, detail="链接没有文件")
@@ -143,12 +192,32 @@ def library_file(conn, user_id: int, bot_id: int, item_id: int) -> FileResponse:
     if path is None or not path.is_file():
         raise HTTPException(status_code=404, detail="文件不存在")
     media = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+    headers = {"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"}
+    ext = path.suffix.lower().lstrip(".") or _ext_of(row)
+    if str(row["source"] or "") == SOURCE_BOT and ext in _PAGE_READ_EXTS:
+        # The Page dialog consumes this full-file endpoint, not the 8k preview.
+        # Publish a bounded projection without rewriting the research document
+        # used by internal history/tool pagination or touching uploaded files.
+        try:
+            with path.open("rb") as stream:
+                data = stream.read(_PAGE_READ_MAX_BYTES + 1)
+        except OSError as exc:
+            raise HTTPException(status_code=404, detail="文件不存在") from exc
+        if len(data) > _PAGE_READ_MAX_BYTES:
+            raise HTTPException(status_code=413, detail="文件过大，暂时无法预览")
+        from .mybot_public_response import sanitize_public_response
+        text = sanitize_public_response(data.decode("utf-8-sig", errors="replace")).text
+        media = "text/markdown" if ext in {"md", "markdown"} else "text/plain"
+        filename = str(row["title"] or path.name)
+        quoted = quote(filename)
+        disposition = f"inline; filename*=utf-8''{quoted}" if quoted != filename else f'inline; filename="{filename}"'
+        return Response(text, media_type=media, headers={**headers, "Content-Disposition": disposition})
     return FileResponse(
         path,
         media_type=media,
         filename=str(row["title"] or path.name),
         content_disposition_type="inline",
-        headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"},
+        headers=headers,
     )
 
 
@@ -162,15 +231,20 @@ def _own_item(conn, user_id: int, bot_id: int, item_id: int):
     return row
 
 
-def _item_dict(row, author: str = "") -> dict[str, Any]:
+def _item_dict(row, author: str = "", *, _public: bool = True) -> dict[str, Any]:
     if row is None:
         return {}
+    title, summary = str(row["title"] or ""), str(row["summary"] or "")
+    if _public and str(row["source"] or "") == SOURCE_BOT:
+        from .mybot_public_response import sanitize_public_response
+        title = sanitize_public_response(title).text
+        summary = sanitize_public_response(summary).text
     return {
         "id": int(row["id"]),
         "bot_id": int(row["bot_id"]),
         "kind": str(row["kind"] or ""),
-        "title": str(row["title"] or ""),
-        "summary": str(row["summary"] or ""),
+        "title": title,
+        "summary": summary,
         "url": str(row["url"] or ""),
         "mime": str(row["mime"] or ""),
         "ext": _ext_of(row),
@@ -723,7 +797,7 @@ def _tool_library_preview(conn, user_id: int, bot_id: int, item_id: int, *, offs
     start = min(offset, len(text))
     end = min(start + limit, len(text))
     has_more = end < len(text)
-    item = _item_dict(row, author=_author_label(conn, user_id))
+    item = _item_dict(row, author=_author_label(conn, user_id), _public=False)
     source_run = re.fullmatch(r"turn:([1-9]\d*)", str(row["source_ref"] or ""))
     if str(row["source"] or "") == SOURCE_BOT and source_run:
         item["source_run_id"] = int(source_run.group(1))
@@ -863,6 +937,7 @@ async def _h_library_save(args: dict) -> str:
         )
     except ValueError as exc:
         return _denied(str(exc))
+    _note_saved_output_diagnostics(args, title=title, body=body, summary=summary)
     return _tool_json(
         {
             "ok": True,
