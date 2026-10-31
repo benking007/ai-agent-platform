@@ -1,0 +1,15 @@
+# ============================================================
+# Global Market Data - API Key 配置文件
+# 直接编辑本文件：把真实 key 填到对应 KEY= 后面保存即可
+# 可配置项（KEY 名 = 配置命令名）：
+#   TWELVEDATA_API_KEY = twelve_data_key （申请 https://twelvedata.com/pricing）
+#   FMP_API_KEY        = fmp_key        （申请 https://site.financialmodelingprep.com/developer/docs）
+#   FRED_API_KEY       = fred_key       （申请 https://fred.stlouisfed.org/docs/api/api_key.html）
+#   FINNHUB_API_KEY    = finnhub_key    （申请 https://finnhub.io/register ，新闻/推荐/IPO/概况）
+# 也可用命令配置：gmd.py config set <配置命令名> <key>
+# 申请步骤详见 references/api_key_guide.md
+# ============================================================
+TWELVEDATA_API_KEY=
+FMP_API_KEY=
+FRED_API_KEY=
+FINNHUB_API_KEY=
