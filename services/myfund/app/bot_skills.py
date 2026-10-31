@@ -379,7 +379,14 @@ async def runtime_read(args, resource=False):
         raise ValueError("Skill creator is available only on user turns")
     if args.get("version") and args["version"] != p["active_version"]:
         raise ValueError("Skill version changed; reload the catalogue")
-    files = json.loads(p["files_json"])
+    if p.get("scope") == "official":
+        from .official_bot_skills import read_official_files
+
+        files = read_official_files(p["id"])
+        if not files:
+            raise ValueError("Skill is unavailable or name is ambiguous; use its ID")
+    else:
+        files = json.loads(p["files_json"])
     name = str(args.get("path") or "SKILL.md") if resource else "SKILL.md"
     if name not in files:
         raise ValueError("Resource is not in this skill package")
@@ -621,37 +628,61 @@ class BundledImport(BaseModel):
 
 @admin_router.get("/bundled/catalog")
 def bundled_catalog(admin: dict = Depends(get_admin_user)):
-    from .agent_tools import list_skill_catalog
+    from .official_bot_skills import iter_official_skills
 
-    return {"items": list_skill_catalog()}
+    records, _suppressed, _unreadable = iter_official_skills()
+    return {
+        "items": [
+            {
+                "name": row["id"],
+                "description": row["description"],
+                "has_scripts": row["has_scripts"],
+                "bot_blocked": row["bot_blocked"],
+            }
+            for row in records
+        ]
+    }
 
 
 @admin_router.post("/bundled/import")
 def import_bundled(body: BundledImport, admin: dict = Depends(get_admin_user)):
-    from .agent_tools import resolve_skill_path
-    from .skill_packages import MAX_FILE, MAX_FILES
+    """Official skills are already open to every bot.
 
-    skill = resolve_skill_path(body.name)
-    if skill is None:
+    Import does not copy the package into the shared registry and does not
+    strip ``scripts/``. Withhold a skill by listing it in the deny-list.
+    """
+    from .official_bot_skills import DENYLIST_ENV, official_record, read_official_files
+
+    record = official_record(body.name)
+    if record is None:
         raise HTTPException(404, "Bundled skill not found")
-    root = skill.parent
-    files = {}
-    for file in root.rglob("*"):
-        if file.is_symlink():
-            raise HTTPException(422, "Linked resources cannot be imported")
-        if not file.is_file() or "__pycache__" in file.parts:
-            continue
-        if len(files) >= MAX_FILES:
-            raise HTTPException(422, "Too many bundled files")
-        try:
-            with file.open("rb") as stream:
-                data = stream.read(MAX_FILE + 1)
-            files[file.relative_to(root).as_posix()] = data.decode("utf-8")
-        except (UnicodeError, OSError) as exc:
-            raise HTTPException(
-                422, "Only bounded UTF-8 resources are supported"
-            ) from exc
-    return safe_save(files, [], scope="shared", source="bundled")
+    if record["bot_blocked"]:
+        raise HTTPException(
+            409,
+            "Skill is on the bot deny-list and is not available to bots",
+        )
+    files = read_official_files(record["id"])
+    if not files:
+        raise HTTPException(404, "Bundled skill not found")
+    return {
+        "ok": True,
+        "source": "official",
+        "id": record["id"],
+        "name": record["name"],
+        "available_to_bots": True,
+        "scripts_preserved": any(
+            part == "scripts" for name in files for part in name.split("/")
+        )
+        or record["has_scripts"],
+        "registry_import": False,
+        "message": (
+            "Official skills are available to every bot without registry assignment. "
+            "scripts/ stays on disk and is not stripped. "
+            "To withhold this skill, add its directory name to "
+            "services/myfund/config/bot_skill_denylist.txt "
+            f"(override the file with {DENYLIST_ENV})."
+        ),
+    }
 
 
 @admin_router.delete("/{skill_id}")

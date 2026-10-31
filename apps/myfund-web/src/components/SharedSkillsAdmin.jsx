@@ -18,14 +18,14 @@ export default function SharedSkillsAdmin() {
   const { t } = useTranslation();
   const [tickets, setTickets] = useState([]), [ticket, setTicket] = useState(null), [note, setNote] = useState('');
   const [bundles, setBundles] = useState([]), [bundle, setBundle] = useState(''), [revision, setRevision] = useState(0);
-  const [error, setError] = useState(''), [busy, setBusy] = useState(false);
+  const [error, setError] = useState(''), [notice, setNotice] = useState(''), [busy, setBusy] = useState(false);
   const reload = useCallback(() => client.get(`${base}/tickets/manual`).then((data) => setTickets(data.items || [])).catch((err) => setError(err.message)), []);
   useEffect(() => { let active = true; client.get(`${base}/tickets/manual`).then((data) => { if (active) setTickets(data.items || []); }).catch((err) => { if (active) setError(err.message); }); return () => { active = false; }; }, []);
   useEffect(() => { client.get(`${base}/bundled/catalog`).then((data) => { setBundles(data.items || []); setBundle(data.items?.[0]?.name || ''); }).catch((err) => setError(err.message)); }, []);
   const api = useMemo(() => registryApi, []);
   return <section className="admin-panel" style={{ marginBottom: 24, padding: 20, '--primary': '#ed174c', '--primary-soft': '#ed174c12', '--on-primary': '#fff' }}>
     <h2>{t('skills.shared')}</h2>
-    <div className="skill-workbench" style={{ marginBottom: 16 }}><div className="skill-toolbar"><select style={{ maxWidth: 300 }} value={bundle} aria-label={t('skills.bundled')} onChange={(e) => setBundle(e.target.value)}>{bundles.map((row) => <option key={row.name}>{row.name}</option>)}</select><button type="button" className="btn-secondary" disabled={busy || !bundle} onClick={async () => { setBusy(true); setError(''); try { await client.post(`${base}/bundled/import`, { name: bundle }); setRevision((v) => v + 1); } catch (err) { setError(err.message); } finally { setBusy(false); } }}>{t('skills.bundled')}</button></div>{error ? <p role="alert">{error}</p> : null}</div>
+    <div className="skill-workbench" style={{ marginBottom: 16 }}><div className="skill-toolbar"><select style={{ maxWidth: 300 }} value={bundle} aria-label={t('skills.bundled')} onChange={(e) => setBundle(e.target.value)}>{bundles.map((row) => <option key={row.name} value={row.name}>{row.name}{row.bot_blocked ? ' · blocked' : ''}</option>)}</select><button type="button" className="btn-secondary" disabled={busy || !bundle} onClick={async () => { setBusy(true); setError(''); setNotice(''); try { const data = await client.post(`${base}/bundled/import`, { name: bundle }); setNotice(data?.message || ''); setRevision((v) => v + 1); } catch (err) { setError(err.message); } finally { setBusy(false); } }}>{t('skills.bundled')}</button></div>{error ? <p role="alert">{error}</p> : null}{notice ? <p>{notice}</p> : null}</div>
     <SkillWorkbench key={revision} api={api} t={t} admin onChanged={reload} />
     <details style={{ marginTop: 24 }} onToggle={(event) => { if (event.currentTarget.open) void reload(); }}><summary>{t('skills.audit')} ({tickets.length})</summary>
       {error ? <p role="alert">{error}</p> : null}
