@@ -2267,7 +2267,7 @@ export default function Chat({ creating = false }) {
           width={panels.left}
           maxWidth={panels.leftMax}
           compact={panels.compact}
-          onResize={(width, persist) => panels.update('left', width, persist)}
+          onResize={(width, persist, phase) => panels.update('left', width, persist, phase)}
         />
         <div
           className={`chat-main${management ? ' chat-main-inactive' : ''}`}
@@ -2512,7 +2512,7 @@ export default function Chat({ creating = false }) {
           )}
         </div>
         {management}
-        {!management ? <InvestmentSidebar open={investmentOpen} onOpenChange={setInvestmentOpen} width={panels.right} minWidth={panels.rightMin} maxWidth={panels.rightMax} onResize={(width, persist) => panels.update('right', width, persist)} /> : null}
+        {!management ? <InvestmentSidebar open={investmentOpen} onOpenChange={setInvestmentOpen} width={panels.right} minWidth={panels.rightMin} maxWidth={panels.rightMax} onResize={(width, persist, phase) => panels.update('right', width, persist, phase)} /> : null}
       </div>
       {readerView ? (
         <Reader

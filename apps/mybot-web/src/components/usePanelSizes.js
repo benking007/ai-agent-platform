@@ -5,19 +5,25 @@ function storage() { try { return window.localStorage; } catch { return undefine
 
 export default function usePanelSizes(rightOpen) {
   const [preferences, setPreferences] = useState(() => readPanelPreferences(storage()));
-  const preferencesRef = useRef(preferences);
-  preferencesRef.current = preferences;
+  const [preview, setPreview] = useState(null);
   const [viewport, setViewport] = useState(() => window.innerWidth);
   useEffect(() => {
     const update = () => setViewport(window.innerWidth);
     window.addEventListener('resize', update);
     return () => window.removeEventListener('resize', update);
   }, []);
-  const update = useCallback((side, width, persist = false) => {
-    const next = { ...preferencesRef.current, [side]: side === 'left' ? normalizeRailWidth(width) : normalizeInvestmentWidth(width) };
-    preferencesRef.current = next;
-    setPreferences(next);
-    if (persist) writePanelPreferences(storage(), next);
+  const layout = fitPanels(preview?.preferences || preferences, viewport, rightOpen, preview?.side);
+  const layoutRef = useRef(layout);
+  layoutRef.current = layout;
+  const update = useCallback((side, width, persist = false, phase) => {
+    if (phase === 'cancel') { setPreview(null); return; }
+    const current = layoutRef.current;
+    const next = { left: current.left, right: current.right, [side]: width };
+    if (!persist) { setPreview({ side, preferences: next }); return; }
+    const settled = { left: normalizeRailWidth(next.left), right: normalizeInvestmentWidth(next.right) };
+    setPreferences(settled);
+    setPreview(null);
+    writePanelPreferences(storage(), settled);
   }, []);
-  return { ...fitPanels(preferences, viewport, rightOpen), update };
+  return { ...layout, update };
 }

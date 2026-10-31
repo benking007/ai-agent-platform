@@ -1,19 +1,41 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { fitPanels, investmentMinWidth, keyboardPanelWidth, normalizeRailWidth, pointerPanelWidth, readPanelPreferences, writePanelPreferences } from './panelSizing.js';
+import { fitPanels, investmentMinWidth, keyboardPanelWidth, normalizeRailWidth, pointerPanelWidth, readPanelPreferences, settlePanelWidth, writePanelPreferences } from './panelSizing.js';
 
-test('rail collapses at 240 and expands only above the threshold, capped at 400', () => {
-  for (const value of [null, undefined, NaN, Infinity, -3, 88, 239, 240]) assert.equal(normalizeRailWidth(value), 88);
+test('settled widths preserve the 240px expanded minimum and cap at 400', () => {
+  for (const value of [null, undefined, NaN, Infinity, -3, 88, 239]) assert.equal(normalizeRailWidth(value), 88);
+  assert.equal(normalizeRailWidth(240), 240);
   assert.equal(normalizeRailWidth(241), 241);
   assert.equal(normalizeRailWidth(999), 400);
 });
-test('pointer delta uses the original anchor even when the left rail snaps, and right drag is reversed', () => {
+test('live pointer widths follow the original anchor without snapping, and right drag is reversed', () => {
   const left = { side: 'left', start: 400, startX: 400, minimum: 88, maximum: 400 };
-  assert.equal(normalizeRailWidth(pointerPanelWidth({ ...left, clientX: 240 })), 88);
-  assert.equal(normalizeRailWidth(pointerPanelWidth({ ...left, clientX: 300 })), 300);
+  assert.equal(pointerPanelWidth({ ...left, clientX: 240 }), 240);
+  assert.equal(pointerPanelWidth({ ...left, clientX: 150 }), 150);
+  assert.equal(pointerPanelWidth({ ...left, clientX: 300 }), 300);
   assert.equal(pointerPanelWidth({ ...left, clientX: 700 }), 400);
   assert.equal(pointerPanelWidth({ ...left, clientX: -200 }), 88);
   assert.equal(pointerPanelWidth({ side: 'right', start: 300, startX: 1140, clientX: 910, minimum: 300, maximum: 530 }), 530);
+});
+test('short outward drags open to 240 on release; only inward drags collapse an open rail', () => {
+  const left = { side: 'left', minimum: 88, maximum: 400 };
+  for (const width of [89, 140, 239, 240]) assert.equal(settlePanelWidth({ ...left, start: 88, width }), 240);
+  assert.equal(settlePanelWidth({ ...left, start: 88, width: 88 }), 88);
+  for (const width of [88, 200, 239, 240]) assert.equal(settlePanelWidth({ ...left, start: 320, width }), 88);
+  for (const width of [241, 280, 320, 400]) assert.equal(settlePanelWidth({ ...left, start: 320, width }), width);
+  assert.equal(settlePanelWidth({ ...left, start: 240, width: 240 }), 240);
+  assert.equal(settlePanelWidth({ ...left, start: 240, width: 239 }), 88);
+  assert.equal(settlePanelWidth({ ...left, start: 320, width: 240.4 }), 240);
+  assert.equal(settlePanelWidth({ ...left, start: 240, width: 239.6 }), 88);
+  assert.equal(settlePanelWidth({ ...left, start: 88, width: 88.1 }), 240);
+  assert.equal(settlePanelWidth({ ...left, maximum: 88, start: 88, width: 130 }), 88);
+});
+test('right release always keeps the pointer width except for minimum and maximum bounds', () => {
+  for (const start of [300, 410, 530]) {
+    for (const width of [300, 305, 410, 527, 530]) assert.equal(settlePanelWidth({ side: 'right', start, width, minimum: 300, maximum: 530 }), width);
+    assert.equal(settlePanelWidth({ side: 'right', start, width: 200, minimum: 300, maximum: 530 }), 300);
+    assert.equal(settlePanelWidth({ side: 'right', start, width: 600, minimum: 300, maximum: 530 }), 530);
+  }
 });
 test('saved panel dimensions are validated and blocked storage is harmless', () => {
   const rows = new Map(); const storage = { getItem: (key) => rows.get(key), setItem: (key, value) => rows.set(key, value) };
@@ -34,6 +56,23 @@ test('responsive sizing protects the conversation without changing saved prefere
   assert.equal(fitPanels(preferences, 1600, true).left, 400);
   assert.deepEqual(preferences, { left: 400, right: 530 });
 });
+test('a preview follows widths below 240 and drag limits never borrow space from the other panel', () => {
+  const preferences = { left: 88, right: 530 };
+  const start = fitPanels(preferences, 1280, true);
+  assert.equal(start.leftMax, 390);
+  for (const left of [120, 239, 240, 320, 390]) {
+    const live = fitPanels({ left, right: start.right }, 1280, true, 'left');
+    assert.equal(live.left, left);
+    assert.equal(live.right, 530);
+  }
+  const resized = fitPanels({ left: 390, right: 530 }, 1280, true);
+  const collapsed = fitPanels({ left: 88, right: resized.right }, 1280, true);
+  assert.equal(collapsed.right, 530);
+  const constrained = fitPanels({ left: 400, right: 530 }, 1280, true);
+  assert.equal(constrained.right, 520);
+  assert.equal(fitPanels({ left: 88, right: constrained.right }, 1280, true).right, 520);
+  assert.equal(fitPanels({ left: 400, right: 530 }, 880, true).left, 240);
+});
 test('right sidebar retains current 280/300 responsive minimum and a 530 maximum', () => {
   assert.equal(investmentMinWidth(1000), 280); assert.equal(investmentMinWidth(1001), 300);
   assert.equal(fitPanels({ left: 88, right: null }, 1280, true).right, 300);
@@ -42,8 +81,8 @@ test('right sidebar retains current 280/300 responsive minimum and a 530 maximum
 });
 test('keyboard separator can open a collapsed rail and reverses direction on right', () => {
   const left = { side: 'left', value: 88, maximum: 400, minimum: 88 };
-  assert.equal(keyboardPanelWidth({ ...left, key: 'ArrowRight' }), 241);
-  assert.equal(keyboardPanelWidth({ ...left, value: 241, key: 'ArrowLeft' }), 88);
+  assert.equal(keyboardPanelWidth({ ...left, key: 'ArrowRight' }), 240);
+  assert.equal(keyboardPanelWidth({ ...left, value: 240, key: 'ArrowLeft' }), 88);
   assert.equal(keyboardPanelWidth({ ...left, key: 'End' }), 400);
   assert.equal(keyboardPanelWidth({ ...left, key: 'Tab' }), null);
   assert.equal(keyboardPanelWidth({ side: 'right', value: 400, minimum: 300, maximum: 530, key: 'ArrowLeft' }), 410);

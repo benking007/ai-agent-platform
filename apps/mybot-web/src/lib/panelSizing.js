@@ -15,8 +15,23 @@ export function pointerPanelWidth({ side, start, startX, clientX, minimum, maxim
 }
 
 export function normalizeRailWidth(value) {
-  if (!finite(value) || value <= RAIL_COLLAPSE_AT) return RAIL_MIN;
-  return clamp(Math.round(value), RAIL_COLLAPSE_AT + 1, RAIL_MAX);
+  if (!finite(value) || value < RAIL_COLLAPSE_AT) return RAIL_MIN;
+  return clamp(Math.round(value), RAIL_COLLAPSE_AT, RAIL_MAX);
+}
+
+/** Only the left rail has a release snap. Opening and closing are different
+ * gestures: a short outward drag opens to 240; shrinking an open rail to that
+ * threshold closes it. Never apply this normalization to live pointer moves. */
+export function settlePanelWidth({ side, start, width, minimum, maximum }) {
+  const raw = clamp(width, minimum, maximum);
+  const bounded = Math.round(raw);
+  if (side !== 'left') return bounded;
+  if (start <= RAIL_MIN) {
+    if (raw <= RAIL_MIN || maximum < RAIL_COLLAPSE_AT) return RAIL_MIN;
+    return Math.max(RAIL_COLLAPSE_AT, bounded);
+  }
+  if (raw < start && raw <= RAIL_COLLAPSE_AT) return RAIL_MIN;
+  return normalizeRailWidth(bounded);
 }
 
 export function investmentMinWidth(viewport) { return viewport <= 1000 ? 280 : 300; }
@@ -40,18 +55,24 @@ export function writePanelPreferences(storage, preferences) {
 
 /** Keep saved preferences separate from responsive dimensions; a smaller window
  * must not permanently overwrite a user's preferred desktop layout. */
-export function fitPanels(preferences, viewport, rightOpen = false) {
+export function fitPanels(preferences, viewport, rightOpen = false, previewSide = null) {
   const screen = finite(viewport) ? Math.max(0, viewport) : 1280;
   const compact = screen <= MOBILE_BREAKPOINT;
   const rightMin = investmentMinWidth(screen);
-  const leftPreference = normalizeRailWidth(preferences?.left);
+  const leftPreference = previewSide === 'left' && finite(preferences?.left)
+    ? clamp(preferences.left, RAIL_MIN, RAIL_MAX) : normalizeRailWidth(preferences?.left);
   const rightPreference = normalizeInvestmentWidth(preferences?.right, rightMin);
   if (compact) return { left: leftPreference, right: rightPreference, leftMax: RAIL_MAX, rightMax: INVESTMENT_MAX, rightMin, compact };
   const availableLeft = Math.min(RAIL_MAX, screen - CENTER_MIN - (rightOpen ? rightMin : 0));
-  const leftMax = availableLeft <= RAIL_COLLAPSE_AT ? RAIL_MIN : Math.floor(availableLeft);
-  const left = normalizeRailWidth(Math.min(leftPreference, leftMax));
+  const availableLeftMax = availableLeft < RAIL_COLLAPSE_AT ? RAIL_MIN : Math.floor(availableLeft);
+  const left = previewSide === 'left' ? Math.min(leftPreference, availableLeftMax)
+    : normalizeRailWidth(Math.min(leftPreference, availableLeftMax));
   const rightMax = Math.max(rightMin, Math.min(INVESTMENT_MAX, screen - left - CENTER_MIN));
   const right = Math.min(rightPreference, rightMax);
+  // A drag may use free conversation space, but never borrow the other
+  // sidebar's width and later resurrect its old saved size on pointer-up.
+  const availableBesideRight = Math.min(RAIL_MAX, screen - CENTER_MIN - (rightOpen ? right : 0));
+  const leftMax = availableBesideRight < RAIL_COLLAPSE_AT ? RAIL_MIN : Math.floor(availableBesideRight);
   return { left, right, leftMax, rightMax, rightMin, compact };
 }
 
@@ -61,8 +82,8 @@ export function keyboardPanelWidth({ side, key, value, maximum, minimum }) {
   if (key !== 'ArrowLeft' && key !== 'ArrowRight') return null;
   const delta = (key === 'ArrowRight' ? 1 : -1) * (side === 'right' ? -1 : 1) * 10;
   if (side === 'left') {
-    if (delta > 0 && value === RAIL_MIN) return maximum > RAIL_COLLAPSE_AT ? RAIL_COLLAPSE_AT + 1 : RAIL_MIN;
-    return normalizeRailWidth(Math.min(maximum, value + delta));
+    if (delta > 0 && value === RAIL_MIN) return maximum >= RAIL_COLLAPSE_AT ? RAIL_COLLAPSE_AT : RAIL_MIN;
+    return settlePanelWidth({ side, start: value, width: value + delta, minimum, maximum });
   }
   return clamp(value + delta, minimum, maximum);
 }

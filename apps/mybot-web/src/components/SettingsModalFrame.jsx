@@ -51,7 +51,7 @@ export default function SettingsModalFrame({ title, onClose, closeLabel, classNa
   return createPortal(<div ref={layerRef} className={`settings-shade ${className}`} data-settings-layer="" onPointerDown={(event) => { if (!busy && isDialogBackdrop(event)) onClose?.(); }}>
     <section ref={panelRef} className="settings-modal" role="dialog" aria-modal="true" aria-label={title} aria-busy={busy} tabIndex={-1}>
       {sidebar ? <aside className="settings-nav">{sidebar}</aside> : null}
-      <div className="settings-main"><header className="settings-header"><h2>{title}</h2><button type="button" className="settings-close" onClick={onClose} disabled={busy} aria-label={closeLabel}>×</button></header><div className="settings-scroll">{children}</div></div>
+      <div className="settings-main"><header className="settings-header"><h2>{title}</h2><button type="button" className="wl-close-circle" onClick={onClose} disabled={busy} aria-label={closeLabel}>×</button></header><div className="settings-scroll">{children}</div></div>
     </section>
   </div>, document.body);
 }

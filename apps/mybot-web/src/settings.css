@@ -10,8 +10,6 @@
 .settings-main { min-width: 0; min-height: 0; height: 100%; display: flex; flex-direction: column; background: var(--surface); }
 .settings-header { flex: none; min-height: 86px; display: flex; align-items: center; justify-content: space-between; gap: 20px; padding: 20px 34px 12px; }
 .settings-header h2 { margin: 0; color: var(--ink); font-size: 21px; line-height: 1.4; font-weight: 600; }
-.settings-close { display: grid; place-items: center; flex: none; width: 34px; height: 34px; border: 0; border-radius: 50%; background: transparent; color: var(--muted); font-size: 29px; line-height: 1; cursor: pointer; }
-.settings-close:hover { background: var(--soft); }
 .settings-scroll { min-height: 0; min-width: 0; overflow: auto; overscroll-behavior: contain; padding: 10px 34px 34px; scrollbar-width: thin; }
 .settings-section { margin: 0 0 25px; }
 .settings-section > h3, .settings-section-heading h3 { margin: 0 0 12px; color: var(--muted); font-size: 13px; font-weight: 500; }
@@ -27,7 +25,7 @@
 .settings-button { flex: none; border: 1px solid var(--line); border-radius: 999px; padding: 9px 17px; min-height: 38px; background: var(--soft); color: var(--ink); font: inherit; font-size: 13px; line-height: 1.4; font-weight: 500; cursor: pointer; white-space: nowrap; }
 .settings-button:hover { background: var(--rail-plate-bg); }
 .settings-text-button { border: 0; padding: 7px 0; background: transparent; color: var(--muted); font: inherit; font-size: 12px; cursor: pointer; }
-.settings-button:disabled, .settings-text-button:disabled, .settings-nav-item:disabled, .settings-close:disabled { opacity: .5; cursor: default; }
+.settings-button:disabled, .settings-text-button:disabled, .settings-nav-item:disabled { opacity: .5; cursor: default; }
 .settings-rows { padding-top: 7px; padding-bottom: 7px; }
 .settings-row { min-width: 0; min-height: 62px; display: flex; align-items: center; justify-content: space-between; gap: 22px; font-size: 14px; }
 .settings-row > span { min-width: 0; }

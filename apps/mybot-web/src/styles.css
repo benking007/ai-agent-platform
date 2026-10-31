@@ -313,9 +313,10 @@ button {
 .panel-resize-handle:hover::after,
 .panel-resize-handle:focus-visible::after,
 .panel-resize-handle.dragging::after { background: var(--brand, var(--accent)); }
-.rail-head { display: flex; flex-direction: column; align-items: center; gap: 4px; width: 100%; padding: 0 0 14px; flex: none; }
-.rail-head .rail-btn { width: 40px; height: 40px; border-radius: 50%; color: var(--rail-control); }
-.rail-head .rail-btn:focus-visible { outline: 2px solid var(--brand); outline-offset: 3px; }
+.rail-head, .rail-bottom-actions { display: flex; flex-direction: column; align-items: center; gap: 4px; width: 100%; flex: none; }
+.rail-head { padding: 0 0 14px; }
+.rail-head .rail-btn, .rail-bottom-actions .rail-btn { width: 40px; height: 40px; border-radius: 50%; color: var(--rail-control); }
+.rail-head .rail-btn:focus-visible, .rail-bottom-actions .rail-btn:focus-visible { outline: 2px solid var(--brand); outline-offset: 3px; }
 .rail-copy, .rail-connectors-copy { display: none; }
 .rail-avatar img { display: block; width: 100%; height: 100%; object-fit: cover; border-radius: inherit; }
 .rail-avatar > .settings-avatar { width: 100%; height: 100%; min-width: 0; display: grid; place-items: center; border-radius: inherit; color: #fff; font-size: 13px; line-height: 1; }
@@ -333,6 +334,8 @@ button {
 .rail-expanded .rail-icon:hover { background-color: var(--rail-hover); }
 .rail-expanded .rail-unread-dot { top: 17px; bottom: auto; right: 8px; width: 7px; height: 7px; }
 .rail-expanded .rail-foot { flex-direction: row; justify-content: flex-start; gap: 10px; width: 100%; }
+.rail-expanded .rail-foot.has-bottom-actions { flex-wrap: wrap; }
+.rail-expanded .rail-bottom-actions { order: -1; flex-basis: 100%; flex-direction: row; justify-content: flex-end; gap: 8px; padding: 0 2px 2px; }
 .rail-expanded .rail-account { order: 0; margin-top: 0; flex: none; }
 .rail-expanded .rail-foot > .connectors { order: 1; display: flex; justify-content: center; gap: 8px; flex: 1; min-width: 0; width: auto; height: 44px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); font-size: 13px; }
 .rail-expanded .rail-foot > .connectors svg { width: 17px; height: 17px; flex: none; }
@@ -507,6 +510,8 @@ html[data-theme="dark"] .chat-shell > .reader-shade {
   outline: 2px solid var(--accent);
   outline-offset: 3px;
 }
+
+.rail-foot .rail-bottom-actions .rail-btn { width: 40px; height: 40px; border-radius: 50%; }
 
 .rail-account { position: relative; margin-top: 8px; }
 
@@ -4985,7 +4990,6 @@ html[data-theme="dark"] .library-badge.tone-json { color: #e6b15a; }
 .execution-drawer { display: flex; flex-direction: column; width: min(760px, 100%); max-height: min(100%, 860px); min-height: min(200px, 100%); padding: 0 0 env(safe-area-inset-bottom, 0px); border: 1px solid var(--line); border-radius: 22px; background: var(--surface); color: var(--ink); box-shadow: 0 16px 60px rgba(0,0,0,.16); font: 13px/1.65 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif; animation: execution-slide-in 180ms ease-out; overflow: hidden; }
 .execution-drawer-head { flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 22px; border-bottom: 1px solid var(--line); }
 .execution-drawer-head h2 { margin: 0; font: inherit; font-size: 16px; font-weight: 550; }
-.execution-close { border: 0; background: none; color: var(--muted); font: 26px/1 sans-serif; width: 38px; height: 38px; border-radius: 10px; cursor: pointer; }
 .execution-drawer-scroll { min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 20px 22px 28px; scrollbar-width: thin; }
 .execution-question { margin: 0 0 18px; line-height: 1.75; overflow-wrap: anywhere; color: var(--muted); }
 .execution-footer { flex: 0 0 auto; padding: 8px 22px 16px; text-align: center; }

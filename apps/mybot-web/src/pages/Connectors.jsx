@@ -35,7 +35,7 @@ export default function Connectors() {
           width={panels.left}
           maxWidth={panels.leftMax}
           compact={panels.compact}
-          onResize={(width, persist) => panels.update('left', width, persist)}
+          onResize={(width, persist, phase) => panels.update('left', width, persist, phase)}
           marketInitial
           open={drawerOpen}
           onClose={() => setDrawerOpen(false)}

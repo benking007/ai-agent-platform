@@ -132,7 +132,10 @@ export default function BotRail({
   const intro = introState.intro;
   const introBot = bots.find((item) => String(item.id) === String(intro?.id));
   const hasUnreadNotifications = bots.some((item) => isUnread(item.id));
-  const expanded = width > 240 || (compact && open);
+  const expanded = width >= 240 || (compact && open);
+  // Keep the bot list first in a narrow rail, including the mobile drawer.
+  // Expanded desktop rails keep their search/create controls in the header.
+  const bottomActions = compact || !expanded;
   const searchLabel = language === 'en' ? 'Search' : '搜索';
   const settingsLabel = language === 'en' ? 'Settings' : '设置';
 
@@ -308,23 +311,26 @@ export default function BotRail({
     || push.permission === 'denied'
     || push.permission === 'unsupported',
   );
+  const railActions = (
+    <div className={bottomActions ? 'rail-bottom-actions' : 'rail-head'}>
+      <button type="button" className="rail-btn search" data-rail="search" aria-label={searchLabel} title={searchLabel} aria-haspopup="dialog" onClick={() => { setAccountOpen(false); setSearchOpen(true); }}><SearchIcon /></button>
+      <button
+        type="button"
+        className={`rail-btn add${createOpen ? ' on' : ''}`}
+        data-rail="new"
+        aria-label={t('rail.newBot')}
+        title={t('rail.newBot')}
+        aria-haspopup="dialog"
+        aria-expanded={createOpen}
+        onClick={() => { setAccountOpen(false); onClose?.(); setCreateOpen(true); }}
+      ><AddIcon /></button>
+    </div>
+  );
 
   return (
     <>
       <aside id="bot-rail" className={`bot-rail${open ? ' open' : ''}${expanded ? ' rail-expanded' : ''}`} aria-label={t('rail.list')} aria-hidden={compact && !open ? true : undefined} inert={compact && !open ? '' : undefined}>
-        <div className="rail-head">
-          <button type="button" className="rail-btn search" data-rail="search" aria-label={searchLabel} title={searchLabel} aria-haspopup="dialog" onClick={() => { setAccountOpen(false); setSearchOpen(true); }}><SearchIcon /></button>
-          <button
-            type="button"
-            className={`rail-btn add${createOpen ? ' on' : ''}`}
-            data-rail="new"
-            aria-label={t('rail.newBot')}
-            title={t('rail.newBot')}
-            aria-haspopup="dialog"
-            aria-expanded={createOpen}
-            onClick={() => { setAccountOpen(false); onClose?.(); setCreateOpen(true); }}
-          ><AddIcon /></button>
-        </div>
+        {!bottomActions ? railActions : null}
         <div className="rail-list">
           {bots.map((item) => {
             const active = String(item.id) === String(activeId);
@@ -359,7 +365,8 @@ export default function BotRail({
             );
           })}
         </div>
-        <div className="rail-foot">
+        <div className={`rail-foot${bottomActions ? ' has-bottom-actions' : ''}`}>
+          {bottomActions ? railActions : null}
           {createOpen ? (
             <NewBot
               onClose={() => {

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { keyboardPanelWidth, pointerPanelWidth } from '../lib/panelSizing.js';
+import { keyboardPanelWidth, pointerPanelWidth, settlePanelWidth } from '../lib/panelSizing.js';
 
 export default function PanelResizeHandle({ side, value, minimum, maximum, onResize, label, controls }) {
   const drag = useRef(null);
@@ -8,11 +8,17 @@ export default function PanelResizeHandle({ side, value, minimum, maximum, onRes
   callback.current = onResize;
   const [active, setActive] = useState(false);
 
-  function end(cancel = false) {
+  function end(cancel = false, event) {
     const state = drag.current;
-    if (!state) return;
+    if (!state || (event && event.pointerId !== state.pointer)) return;
+    if (event?.type === 'pointerup') {
+      state.latest = pointerPanelWidth({ side, start: state.start, startX: state.x,
+        clientX: event.clientX, minimum: state.minimum, maximum: state.maximum });
+    }
     drag.current = null;
-    callback.current(cancel ? state.start : state.latest, !cancel);
+    const width = cancel ? state.start : settlePanelWidth({ side, start: state.start,
+      width: state.latest, minimum: state.minimum, maximum: state.maximum });
+    callback.current(width, !cancel, cancel ? 'cancel' : 'end');
     try { node.current?.releasePointerCapture(state.pointer); } catch { /* Pointer already released. */ }
     setActive(false);
   }
@@ -33,7 +39,7 @@ export default function PanelResizeHandle({ side, value, minimum, maximum, onRes
   }, [active]);
 
   useEffect(() => () => {
-    if (drag.current) callback.current(drag.current.start, false);
+    if (drag.current) callback.current(drag.current.start, false, 'cancel');
   }, []);
 
   return <div
@@ -48,23 +54,24 @@ export default function PanelResizeHandle({ side, value, minimum, maximum, onRes
     aria-valuenow={value}
     aria-controls={controls}
     onPointerDown={(event) => {
-      if (event.button !== 0 || maximum <= minimum) return;
+      if (drag.current || event.button !== 0 || maximum <= minimum) return;
       event.preventDefault();
       event.currentTarget.focus({ preventScroll: true });
       event.currentTarget.setPointerCapture(event.pointerId);
-      drag.current = { pointer: event.pointerId, x: event.clientX, start: value, latest: value };
+      drag.current = { pointer: event.pointerId, x: event.clientX, start: value, latest: value, minimum, maximum };
+      callback.current(value, false, 'start');
       setActive(true);
     }}
     onPointerMove={(event) => {
       const state = drag.current;
       if (!state || state.pointer !== event.pointerId) return;
-      state.latest = pointerPanelWidth({ side, start: state.start, startX: state.x, clientX: event.clientX, minimum, maximum });
+      state.latest = pointerPanelWidth({ side, start: state.start, startX: state.x,
+        clientX: event.clientX, minimum: state.minimum, maximum: state.maximum });
       callback.current(state.latest, false);
     }}
-    onPointerUp={() => end(false)}
-    onPointerCancel={() => end(true)}
-    onLostPointerCapture={() => end(true)}
-    onDoubleClick={() => onResize(minimum, true)}
+    onPointerUp={(event) => end(false, event)}
+    onPointerCancel={(event) => end(false, event)}
+    onLostPointerCapture={(event) => end(false, event)}
     onKeyDown={(event) => {
       if (drag.current) return;
       const next = keyboardPanelWidth({ side, key: event.key, value, maximum, minimum });

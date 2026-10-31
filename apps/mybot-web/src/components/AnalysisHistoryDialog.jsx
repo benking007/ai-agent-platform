@@ -109,7 +109,7 @@ export default function AnalysisHistoryDialog({ botId, anchorRef, triggerRef, on
       <div className="execution-region" style={regionStyle} onPointerDown={(event) => { if (isDialogBackdrop(event)) closeActiveRef.current?.(); }}>
         {selected ? <div ref={panelRef} className="analysis-history-reader" tabIndex={-1}><Reader reader={selected.reader} botId={botId} onClose={closeReader} /></div> : (
           <section ref={panelRef} className="execution-drawer analysis-history-dialog" role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1}>
-            <header className="execution-drawer-head"><h2 id={titleId}>{t('manage.analysisHistory')}</h2><button ref={closeRef} type="button" className="execution-close" onClick={onClose} aria-label={t('common.close')}>×</button></header>
+            <header className="execution-drawer-head"><h2 id={titleId}>{t('manage.analysisHistory')}</h2><button ref={closeRef} type="button" className="wl-close-circle" onClick={onClose} aria-label={t('common.close')}>×</button></header>
             <div className="execution-drawer-scroll" aria-busy={current.loading}>
               {current.loading && !current.items.length ? <p className="analysis-history-notice" role="status">{t('manage.loading')}</p> : null}
               {!current.loading && !current.error && !current.items.length ? <p className="analysis-history-notice">{t('analysisHistory.empty')}</p> : null}

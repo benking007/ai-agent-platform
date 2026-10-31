@@ -61,6 +61,8 @@
   border-radius: 999px;
   background: transparent;
   color: var(--thread-secondary);
+  /* Keep the connector's glyph even inside dialogs with a sans-serif body. */
+  font-family: "Noto Serif SC", "Songti SC", STSong, Georgia, serif;
   font-size: 18px;
   line-height: 1;
   display: inline-flex;
@@ -70,9 +72,19 @@
   cursor: pointer;
 }
 
-.wl-close-circle:hover {
+.wl-close-circle:hover:not(:disabled) {
   background: var(--soft);
   color: var(--thread-ink);
+}
+
+.wl-close-circle:focus-visible {
+  outline: 2px solid var(--focus-line, var(--brand));
+  outline-offset: 3px;
+}
+
+.wl-close-circle:disabled {
+  opacity: .5;
+  cursor: default;
 }
 
 .modal-desc {

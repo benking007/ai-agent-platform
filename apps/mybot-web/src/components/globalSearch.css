@@ -1,12 +1,11 @@
 .global-search-shade { position: fixed; inset: 0; z-index: 148; display: grid; place-items: center; padding: 24px; background: rgba(10, 15, 25, .27); }
 .global-search-dialog { position: relative; display: flex; flex-direction: column; width: min(700px, 100%); max-height: min(760px, calc(100dvh - 48px)); min-height: 280px; overflow: hidden; border: 1px solid var(--line); border-radius: 22px; background: var(--surface); color: var(--ink); box-shadow: 0 24px 80px rgba(0,0,0,.2); font: 14px/1.5 -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif; }
-.global-search-dialog button, .global-search-dialog input { font: inherit; }
+.global-search-dialog button:not(.wl-close-circle), .global-search-dialog input { font: inherit; }
 .global-search-dialog > .sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
 .global-search-input-row { display: flex; align-items: center; gap: 12px; padding: 20px 22px 15px; }
 .global-search-input-row > svg { flex: 0 0 22px; width: 22px; height: 22px; color: var(--muted); }
 .global-search-input-row input { flex: 1; min-width: 0; padding: 5px 0; border: 0; outline: none; background: transparent; color: var(--ink); font-size: 16px; }
 .global-search-input-row input::placeholder { color: var(--muted); font-size: 14px; }
-.global-search-close { flex: 0 0 30px; width: 30px; height: 30px; border: 0; border-radius: 50%; background: var(--soft); color: var(--muted); font-size: 22px !important; cursor: pointer; }
 .global-search-tabs { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 22px 16px; border-bottom: 1px solid var(--line); }
 .global-search-tabs button { border: 0; border-radius: 18px; padding: 6px 12px; background: transparent; color: var(--muted); cursor: pointer; }
 .global-search-tabs button[aria-pressed=true] { background: var(--soft); color: var(--ink); }
