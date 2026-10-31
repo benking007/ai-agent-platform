@@ -7,6 +7,13 @@ export function toolGroup(name) {
 }
 export function splitTools(value) { return [...new Set(value.split(/[\s,]+/).filter(Boolean))]; }
 
+export function filterOfficialSkills(items, query) {
+  const rows = Array.isArray(items) ? items : [];
+  const needle = String(query || '').trim().toLowerCase();
+  if (!needle) return rows;
+  return rows.filter((row) => `${row?.name || ''} ${row?.description || ''}`.toLowerCase().includes(needle));
+}
+
 export function draftContent(name, description, instructions) {
   return `---\nname: ${name}\ndescription: ${JSON.stringify(description)}\n---\n\n# ${name}\n\n${instructions}\n`;
 }
