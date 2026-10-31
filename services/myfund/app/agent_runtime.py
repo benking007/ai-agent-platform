@@ -922,6 +922,12 @@ async def _run_handler(
         return json.dumps({"ok": False, "code": "context_denied", "error": "工具授权拒绝: 当前 Bot 未获准使用此能力"}, ensure_ascii=False), None
     if allowlist is not None and name not in allowlist:
         return f"未知工具: {name}", None
+    if isinstance(context, dict) and context.get("_mybot_research"):
+        from .mybot_research import is_mybot_research, research_tools
+
+        if is_mybot_research(context) and name not in research_tools([name], context):
+            return json.dumps({"ok": False, "code": "research_readonly_boundary",
+                               "error": "研究只读工具边界拒绝此能力"}, ensure_ascii=False), None
     spec = TOOL_REGISTRY.get(name)
     if spec is None:
         surface = ""
@@ -1583,6 +1589,8 @@ def _accepts_short_final(context: dict | None) -> bool:
     """mybot light path answers in short Chinese; skip invest long-report heuristics."""
     if not isinstance(context, dict):
         return False
+    if context.get("_mybot_research") is True:
+        return False
     return context.get("surface") == "mybot_local" or bool(
         context.get("_accept_short_final")
     )
@@ -2155,6 +2163,17 @@ async def run_agent(
             from .skill_service import filter_tools
             visible = filter_tools(int(context.get("user_id") or 0), int(context.get("bot_id") or 0), [item.get("function", {}).get("name") for item in tools])
             tools = [item for item in tools if item.get("function", {}).get("name") in visible]
+            if context.get("_mybot_research"):
+                from .mybot_research import research_tools
+
+                # Account connectors are merged above, *after* the caller's
+                # snapshot. Re-apply the immutable research capability boundary
+                # here as well; skill approval alone does not imply read-only.
+                research_visible = set(research_tools(
+                    [item.get("function", {}).get("name") for item in tools], context,
+                ))
+                tools = [item for item in tools
+                         if item.get("function", {}).get("name") in research_visible]
         # Handler authorization must use the exact same concrete names exposed
         # in the schema.  This also prevents a model from guessing a hidden tool
         # when the caller used the default metadata policy.
@@ -2246,6 +2265,17 @@ async def run_agent(
             )
         except (TypeError, ValueError, OverflowError):
             mybot_input_tokens = DEFAULT_INPUT_TOKENS
+    mybot_request_context = None
+    request_tool_allowlist = tools_allowlist
+    if mybot_input_tokens is not None:
+        from .mybot_request_context import MybotRequestContext
+
+        try:
+            mybot_request_context = MybotRequestContext(
+                tools, token_limit=mybot_input_tokens, prompt=user_prompt,
+            )
+        except (TypeError, ValueError) as exc:
+            return _failed_result(events, usage, tool_names, str(exc), "tool_schema", on_event=on_event)
     messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
     if mybot_input_tokens is not None:
         prepared_history = _prepare_history(
@@ -2279,7 +2309,8 @@ async def run_agent(
             # never silently cut them at a separate 40K-character boundary.
             # Historical prose has already moved out of system authority.
             fit_mybot_request_context(
-                messages, tools or None, mybot_input_tokens, prepared_history,
+                messages, mybot_request_context.payload() or None,
+                mybot_input_tokens, prepared_history,
             )
             return
         _manage_context(
@@ -2357,7 +2388,9 @@ async def run_agent(
     ) -> Any:
         """Use upstream SSE for invest answers, with a same-round terminal fallback."""
 
-        nonlocal answer_stream_generation, active_answer_stream_id
+        nonlocal answer_stream_generation, active_answer_stream_id, request_tool_allowlist
+        if mybot_request_context is not None and tools_payload is not None:
+            tools_payload = mybot_request_context.payload() or None
         request_messages = messages
         if extra_messages:
             request_messages = [*messages, *extra_messages]
@@ -2365,18 +2398,75 @@ async def run_agent(
             fits = fit_mybot_request_context(
                 request_messages, tools_payload, mybot_input_tokens, prepared_history,
             )
+            if request_messages is not messages:
+                kept_ids = {id(item) for item in request_messages}
+                history_ids = {id(item) for item in prepared_history}
+                messages[:] = [item for item in messages
+                               if id(item) not in history_ids or id(item) in kept_ids]
+            recovered_rounds = 0
+            final_evidence_projection = False
+            if not fits and mybot_request_context is not None and tools_payload is None:
+                projected, recovered_rounds = mybot_request_context.project_final_context(
+                    request_messages, history=prepared_history,
+                )
+                if projected is not None:
+                    request_messages = projected
+                    final_evidence_projection = True
+                    fits = fit_mybot_request_context(
+                        request_messages, None, mybot_input_tokens, prepared_history,
+                    )
+                # Keep tools=None. A final evidence packet contains complete
+                # raw observations, not a preview that needs an unavailable
+                # reader, and never exposes reasoning_content as user data.
+            elif not fits and mybot_request_context is not None and tools_payload:
+                # Only fully completed protocol groups can become a new,
+                # explicitly marked evidence checkpoint. No partial calls or
+                # reasoning truncation is ever sent to the provider.
+                recovered_rounds = mybot_request_context.archive_completed(
+                    messages, history=prepared_history, extra_messages=extra_messages,
+                )
+                request_messages = [*messages, *extra_messages] if extra_messages else messages
+                tools_payload = mybot_request_context.payload() or None
+                fits = fit_mybot_request_context(
+                    request_messages, tools_payload, mybot_input_tokens, prepared_history,
+                )
+                if recovered_rounds:
+                    _emit(
+                        events, "thinking", "已保存本轮完整工具证据，继续研究",
+                        metadata={"context_checkpoint": True, "archived_rounds": recovered_rounds},
+                        on_event=on_event,
+                    )
             context["_mybot_context_budget"] = {
                 "input_tokens": mybot_input_tokens,
                 "estimated_input_tokens": estimate_mybot_request_tokens(request_messages, tools_payload),
+                "schema_tokens": estimate_mybot_request_tokens([], tools_payload),
+                "active_tools": len(tools_payload or []),
+                "catalog_tools": len(mybot_request_context.catalog),
+                "archived_tool_rounds": len(mybot_request_context.protocol_archive),
+                "archived_chars": mybot_request_context.archive_chars,
+                "archive_limit_reached": mybot_request_context.archive_limit_reached,
+                "final_evidence_projection": final_evidence_projection,
                 "estimator": "cjk1_other4_plus_10pct_and_1k; image8k",
             }
             if not fits:
+                if tools_payload is None:
+                    raise LLMError(
+                        "MyBot 输入预算已满：最终成稿所需的完整原始工具证据或本轮输入仍超出单次上限；"
+                        "未用截断预览冒充完整证据，未重新开启工具，也未截断当前问题或系统约束。"
+                        "已保留原始工具协议，请减少本轮材料或联系管理员核查配置。"
+                    )
                 raise LLMError(
-                    "MyBot 输入预算已满：当前问题、工具 schema 或活动工具推理链过长；"
-                    "请缩短附件或开启新会话，未向模型发送截断的工具协议。"
+                    "MyBot 输入预算已满：工具目录已按需加载，完整工具证据已尝试归档；"
+                    "本轮问题、系统约束或单项 schema 仍超出单次输入上限。"
+                    "请减少本轮附件内容或联系管理员核查配置，无需清空原会话；"
+                    "未截断当前问题或工具协议。"
                 )
+        request_tool_allowlist = [
+            item["function"]["name"] for item in tools_payload or []
+        ]
         regular_budget = (context or {}).get("_regular_token_budget")
         if isinstance(regular_budget, dict):
+            regular_request_messages = request_messages if mybot_input_tokens is not None else messages
             input_left = regular_budget["input_tokens"] - int(
                 usage.get("input_tokens") or 0
             )
@@ -2384,7 +2474,7 @@ async def run_agent(
                 usage.get("output_tokens") or 0
             )
             if (
-                _request_input_bound(messages, tools_payload) > input_left
+                _request_input_bound(regular_request_messages, tools_payload) > input_left
                 or output_left <= 0
             ):
                 raise LLMError(
@@ -2528,6 +2618,32 @@ async def run_agent(
                 exc,
             )
             return await chat_completion(effective_key, request_messages, **completion_kwargs)
+
+    async def _run_turn_handler(name, arguments, allowlist, tool_context):
+        if mybot_request_context is not None:
+            from .mybot_request_context import RESERVED_TOOLS
+
+            # The request's schema snapshot is authoritative. Activating a tool
+            # cannot make a guessed sibling call in the same batch executable.
+            if name not in (request_tool_allowlist or []):
+                return f"未知或本轮未挂载工具: {name}", None
+            if name in RESERVED_TOOLS:
+                return mybot_request_context.handle(name, arguments), None
+            allowlist = request_tool_allowlist
+        result = await _run_handler(name, arguments, allowlist, tool_context)
+        if isinstance(tool_context, dict) and tool_context.get("_mybot_research"):
+            # The evidence service independently verifies ownership, the
+            # immutable read-only scope and failure/empty results. It records
+            # raw tool receipts, never model assertions or derived catalog text.
+            try:
+                from .research_evidence import record_observation
+
+                record_observation(tool_context, name, arguments, result[0])
+            except Exception:
+                # Missing receipt remains unverified at the findings gate;
+                # don't turn a successful read into a forged success or rerun.
+                logger.warning("research evidence receipt was not recorded", exc_info=True)
+        return result
 
     async def _completion_with_retry(
         *,
@@ -3338,7 +3454,8 @@ async def run_agent(
                     "tool_calls": openai_calls,
                     **(
                         {"reasoning_content": resp["reasoning_content"]}
-                        if "reasoning_content" in resp and mode != "workflow"
+                        if "reasoning_content" in resp
+                        and (mode != "workflow" or mybot_input_tokens is not None)
                         else {}
                     ),
                 }
@@ -3431,7 +3548,12 @@ async def run_agent(
                         }
                     )
                     continue
-                resumed_result = _resume_tool_result(context, name, call["_args"])
+                resumed_result = (
+                    None
+                    if mybot_request_context is not None
+                    and name not in (request_tool_allowlist or [])
+                    else _resume_tool_result(context, name, call["_args"])
+                )
                 tool_trace_status = "completed"
                 if resumed_result is not None:
                     result_text = resumed_result
@@ -3459,7 +3581,7 @@ async def run_agent(
                     )
                     try:
                         result_text, icon = await _await_registered(
-                            _run_handler(
+                            _run_turn_handler(
                                 name,
                                 call["_args"],
                                 tools_allowlist,
@@ -3494,7 +3616,7 @@ async def run_agent(
                         tool_timeout = _tool_phase_timeout(context, tool_cap)
                         try:
                             result_text, icon = await _await_registered(
-                                _run_handler(
+                                _run_turn_handler(
                                     name,
                                     call["_args"],
                                     tools_allowlist,
@@ -3517,7 +3639,7 @@ async def run_agent(
                             spec = TOOL_REGISTRY.get(name)
                             icon = (spec.icon or None) if spec is not None else None
                     else:
-                        result_text, icon = await _run_handler(
+                        result_text, icon = await _run_turn_handler(
                             name, call["_args"], tools_allowlist, context
                         )
                 _observation_checkpoint(

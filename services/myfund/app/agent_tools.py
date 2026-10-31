@@ -5102,3 +5102,6 @@ _reg(
 
 # Bot-owned versioned skills; shared registry is administrator-only.
 from . import bot_skills as _bot_skills  # noqa: E402,F401
+
+from .mybot_research_state import register_research_tools as _register_research_tools
+_register_research_tools()

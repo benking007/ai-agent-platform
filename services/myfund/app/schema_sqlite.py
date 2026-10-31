@@ -1345,3 +1345,6 @@ SCHEMA += _skill_schema()
 
 from .skill_schema import skill_indexes as _skill_indexes
 SCHEMA += _skill_indexes()
+
+from .mybot_research_schema import research_schema as _research_schema
+SCHEMA += _research_schema()

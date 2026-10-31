@@ -34,6 +34,10 @@ from .automation_policy import (
 from .facade_compat import resolve_facade_dependency
 from .guides_files import guide_report_modules
 from .llm import chat_completion
+from .mybot_research import (
+    is_mybot_research, research_backend, research_images,
+    research_system_extra, research_tools, research_main_tools,
+)
 from .orchestration_core import (
     TokenBudget,
     UsageAccumulator,
@@ -386,6 +390,7 @@ def _normalize_chat_plan(
     output_budget: int = ORCHESTRATED_OUTPUT_BUDGET,
     goal_dimensions: Sequence[str] | None = None,
     feasibility_estimate: Mapping[str, Any] | None = None,
+    available_tools: Sequence[str] | None = None,
 ) -> dict[str, Any]:
     payload = _extract_json_object(raw)
     tasks = payload.get("tasks") if isinstance(payload, dict) else None
@@ -397,7 +402,7 @@ def _normalize_chat_plan(
         _chat_child_tools,
         _ORIGINAL_CHAT_CHILD_TOOLS,
     )
-    available = chat_child_tools(tool_groups)
+    available = list(available_tools) if available_tools is not None else chat_child_tools(tool_groups)
     available_set = set(available)
     normalized: list[dict[str, Any]] = []
     child_limit = max(1, int(max_children))
@@ -412,6 +417,8 @@ def _normalize_chat_plan(
             objective=objective,
             user_prompt=user_prompt,
         )
+        if available_tools is not None and "load_analysis_guide" not in available_set:
+            guide_type = None
         framework_objective = (
             f"按 {guide_type} 分析框架的维度收集材料" if guide_type else ""
         )
@@ -938,6 +945,8 @@ async def _run_main_agent_single_fast_path(
     guide_types, guide_modules, guide_statuses = _guide_modules_for_decision(
         research_decision
     )
+    if is_mybot_research(context):
+        guide_modules = []
     required_dimensions = normalize_string_list(
         research_decision.get("required_dimensions"), limit=64
     )
@@ -946,7 +955,7 @@ async def _run_main_agent_single_fast_path(
     )
     thresholds = dict(task_contract["thresholds"])
     evidence_surfaces = _main_agent_evidence_surfaces(research_decision, source_count)
-    report_tools = _chat_main_tools(tool_groups)
+    report_tools = research_main_tools(_chat_main_tools(tool_groups), context)
     execution_contract = {
         "guide_types": guide_types,
         "guide_statuses": guide_statuses,
@@ -973,6 +982,8 @@ async def _run_main_agent_single_fast_path(
 
     main_context = dict(context)
     main_context["_main_agent_single_fast_path"] = True
+    if is_mybot_research(main_context):
+        main_context["_mybot_research_finalizer"] = True
     chat_policy = (
         context.get("_chat_gate_config")
         if isinstance(context.get("_chat_gate_config"), Mapping)
@@ -998,11 +1009,12 @@ async def _run_main_agent_single_fast_path(
         max_iter=max(1, int(max_iter)) if max_iter is not None else 12,
         max_tokens=max(1, final_output_reserve),
         tools_allowlist=report_tools,
-        system_extra=(
+        system_extra=research_system_extra(context, (
             MAIN_AGENT_FAST_PATH_SYSTEM
             + "\n\n主代理执行契约："
             + json.dumps(execution_contract, ensure_ascii=False)
-        ),
+        )),
+        image_paths=research_images(context),
         on_event=main_event,
     )
     _add_usage(usage, result.usage)
@@ -1203,29 +1215,32 @@ async def _plan_orchestrated_chat(
         planner_prompt = _compat_callable(
             "_planner_prompt", _planner_prompt, _ORIGINAL_PLANNER_PROMPT
         )
+        planner_messages = [
+            {"role": "system", "content": research_system_extra(context, ORCHESTRATED_PLANNER_SYSTEM)},
+            {
+                "role": "user",
+                "content": planner_prompt(
+                    user_prompt, symbols, context.get("_research_decision"),
+                    context.get("_feasibility_estimate"),
+                    child_cap=int(_policy_number(automation_policy, "child_cap", 3, integer=True)),
+                ),
+            },
+        ]
+        if is_mybot_research(context):
+            from .agent_runtime_context import estimate_mybot_request_tokens
+            from .llm import LLMError
+            from .mybot_model_policy import DEFAULT_INPUT_TOKENS
+
+            input_limit = int(context.get("_mybot_input_tokens") or DEFAULT_INPUT_TOKENS)
+            if estimate_mybot_request_tokens(planner_messages, None) > input_limit:
+                # The existing bounded single-agent fallback applies runtime
+                # fitting. Never send an over-budget planner request or cut
+                # the current question merely to keep parallel planning alive.
+                raise LLMError("MyBot 研究规划输入超过预算，改由受控主代理核验")
         response = await asyncio.wait_for(
             completion(
-                "flash",
-                [
-                    {"role": "system", "content": ORCHESTRATED_PLANNER_SYSTEM},
-                    {
-                        "role": "user",
-                        "content": planner_prompt(
-                            user_prompt,
-                            symbols,
-                            context.get("_research_decision"),
-                            context.get("_feasibility_estimate"),
-                            child_cap=int(
-                                _policy_number(
-                                    automation_policy,
-                                    "child_cap",
-                                    3,
-                                    integer=True,
-                                )
-                            ),
-                        ),
-                    },
-                ],
+                research_backend(context, "flash"),
+                planner_messages,
                 stream=False,
                 tools=None,
                 max_tokens=max(1, planner_output_reserve),
@@ -1236,7 +1251,7 @@ async def _plan_orchestrated_chat(
             raise ValueError("planner 响应格式无效")
         response_usage = response.get("usage")
         _add_usage(usage, response_usage)
-        usage_ledger.add(response_usage, stage="planner", model="flash")
+        usage_ledger.add(response_usage, stage="planner", model=research_backend(context, "flash"))
         normalize_plan = _compat_callable(
             "_normalize_chat_plan",
             _normalize_chat_plan,
@@ -1279,11 +1294,20 @@ async def _plan_orchestrated_chat(
                 else None
             ),
         }
-        return normalize_plan(
+        if is_mybot_research(context):
+            normalize_kwargs["available_tools"] = research_tools(list(context.get("_mybot_research_tools") or []), context)
+        plan = normalize_plan(
             str(response.get("content") or ""),
             allocation,
             tool_groups,
             **normalize_kwargs,
         )
+        if is_mybot_research(context):
+            # The planner is untrusted output. Never let it enlarge Bot tools.
+            for task in plan.get("tasks") or []:
+                scope = task.get("tool_scope") or {}
+                scope["allowed_tools"] = research_tools(scope.get("allowed_tools") or [], context)
+                task["tool_scope"] = scope
+        return plan
     finally:
         budget.commit(reservation, response.get("usage") if response else {})

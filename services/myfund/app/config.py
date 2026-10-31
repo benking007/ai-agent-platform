@@ -496,6 +496,11 @@ PROPOSAL_ENABLED = _env_bool("MYFUND_PROPOSAL_ENABLED", True)
 # 明确专家活才走 ExpertCall。设 0 则回退 #106「每条消息都专家」。
 MYBOT_LOCAL_ROUTING = _env_bool("MYFUND_MYBOT_LOCAL_ROUTING", True)
 
+# Research rollout is independent from request-budget recovery. Empty Bot list
+# enables all owned Bots; a nonempty list is a fail-closed staged allowlist.
+MYBOT_RESEARCH_ENABLED = _env_bool("MYBOT_RESEARCH_ENABLED", True)
+MYBOT_RESEARCH_BOT_IDS = os.getenv("MYBOT_RESEARCH_BOT_IDS", "").strip()
+
 # 对话入口已降级 Jev（2026-10-28）：默认每一轮走 mybot agent
 # （execute_local_turn）。不跑 embed / LLM shadow / CUTOVER，不自动
 # ExpertCall，入口也不再调用 fulfill_price_alert_turn。

@@ -33,6 +33,7 @@ class AgentSurface(str, Enum):
     """Product surface that owns the user-visible terminal result."""
 
     CHAT = "chat"
+    MYBOT = "mybot_local"
     AUTOMATION = "automation"
 
 

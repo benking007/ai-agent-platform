@@ -1506,3 +1506,7 @@ MYSQL_TABLES[0:0] = list(CONNECTOR_TABLES)
 from .skill_schema import skill_schema as _skill_schema
 MYSQL_SCHEMA += _skill_schema(mysql=True)
 MYSQL_TABLES[:0] = ['skill_audit', 'skill_version', 'skill_package', 'skill_bot_policy']
+
+from .mybot_research_schema import research_schema as _research_schema
+MYSQL_SCHEMA += _research_schema(mysql=True)
+MYSQL_TABLES[:0] = ['mybot_research_revision']

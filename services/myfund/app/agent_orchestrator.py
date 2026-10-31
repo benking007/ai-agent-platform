@@ -95,6 +95,10 @@ from .chat_orchestration_planning import (
     report_writer_tools_for,
 )
 from .guide_bundle import observe_guide_snapshots
+from .mybot_research import (
+    is_mybot_research, research_backend, research_images,
+    research_system_extra, research_tools, research_main_tools,
+)
 from .guides_files import guide_report_modules
 from .llm import chat_completion
 from .orchestration_core import (
@@ -601,17 +605,19 @@ async def _run_orchestrated_child(
         child_context = dict(parent_context)
         child_context.pop("_agent_task", None)
         child_context["_orchestrated_chat_child"] = True
+        if is_mybot_research(child_context):
+            child_context["_mybot_research_finalizer"] = False
         child_context["_soft_deadline_monotonic"] = soft_at
         child_context["_hard_deadline_monotonic"] = hard_at
         child_context["_final_deadline_monotonic"] = hard_at
         child_record = build_subagent_run(
             parent=read_agent_run_context(parent_context),
             child_key=str(assignment.get("subtask_id") or public_label),
-            surface=AgentSurface.CHAT,
+            surface=AgentSurface.MYBOT if is_mybot_research(parent_context) else AgentSurface.CHAT,
             objective=objective_summary,
             status="running",
             role="executor",
-            backend="flash",
+            backend=research_backend(parent_context, "flash"),
         )
         parent_identity = read_agent_run_context(parent_context) or {}
         child_identity = AgentRunIdentity.create(
@@ -619,10 +625,10 @@ async def _run_orchestrated_child(
             trace_id=child_record["trace_id"],
             parent_run_id=parent_identity.get("run_id"),
             session_id=parent_identity.get("session_id"),
-            surface=AgentSurface.CHAT,
+            surface=AgentSurface.MYBOT if is_mybot_research(parent_context) else AgentSurface.CHAT,
             mode=AgentExecutionMode.SINGLE,
             role="executor",
-            backend="flash",
+            backend=research_backend(parent_context, "flash"),
         )
         bind_agent_run_context(child_context, child_identity)
 
@@ -637,7 +643,7 @@ async def _run_orchestrated_child(
         child_max_rounds = _orchestrated_child_max_iter(assignment, parent_context)
         task = asyncio.create_task(
             run_agent(
-                "flash",
+                research_backend(parent_context, "flash"),
                 _child_research_prompt(
                     user_prompt, assignment, max_rounds=child_max_rounds
                 ),
@@ -646,11 +652,13 @@ async def _run_orchestrated_child(
                 symbols=symbols,
                 max_iter=child_max_rounds,
                 max_tokens=max(1, int(child_budget.get("output_tokens") or 4_096)),
-                tools_allowlist=list(
+                tools_allowlist=research_tools(list(
                     (assignment.get("tool_scope") or {}).get("allowed_tools") or []
-                ),
-                history=None,
+                ), parent_context),
+                history=list(parent_context.get("_mybot_research_history") or []) if is_mybot_research(parent_context) else None,
                 context=child_context,
+                system_extra=research_system_extra(parent_context),
+                image_paths=research_images(parent_context),
                 mode="orchestrated_research",
                 on_event=correlated_event_callback(child_identity, child_event),
             )
@@ -720,7 +728,7 @@ async def _run_orchestrated_child(
         result.usage,
         stage="child",
         child_id=str(assignment.get("subtask_id") or public_label),
-        model="flash",
+        model=research_backend(parent_context, "flash"),
     )
     _emit_child_complete_card(
         topic=public_label,
@@ -839,6 +847,11 @@ def _deterministic_gate(
         for guide_type in guide_types
         for module in guide_report_modules(guide_type)
     ]
+    if is_mybot_research(context):
+        # A registered guide is methodology, not permission to enlarge a
+        # focused question into every chapter of a whole-company report.
+        # MyBot's request-specific questions remain the enforced dimensions.
+        guide_modules = []
     guide_material = "\n\n".join(
         part
         for item in usable
@@ -1051,12 +1064,12 @@ def _chat_subagent_runs(
             build_subagent_run(
                 parent=parent,
                 child_key=str(item.get("subtask_id") or f"child_{index:02d}"),
-                surface="chat",
+                surface="mybot_local" if is_mybot_research(context) else "chat",
                 objective=str(item.get("objective") or ""),
                 status=str(item.get("status") or "failed"),
                 summary=str(item.get("summary") or ""),
                 role="executor",
-                backend="flash",
+                backend=research_backend(context, "flash"),
                 tools=tools,
                 usage=(
                     item.get("usage")
@@ -1386,7 +1399,7 @@ async def _run_report_harness(
             integer=True,
         )
     )
-    report_tools = _chat_main_tools(automation_values.get("tool_groups"))
+    report_tools = research_main_tools(_chat_main_tools(automation_values.get("tool_groups")), context)
     output_contract = context.get("_automation_output_contract")
     material_prompt = _report_harness_prompt(user_prompt, gate, output_contract)
     all_tools: list[str] = []
@@ -1439,8 +1452,10 @@ async def _run_report_harness(
             harness_context = dict(context)
             harness_context.pop("_agent_task", None)
             harness_context["_report_harness"] = True
+            if is_mybot_research(harness_context):
+                harness_context["_mybot_research_finalizer"] = True
             response = await run_agent(
-                _summarize_backend(backend_key),
+                research_backend(context, _summarize_backend(backend_key)),
                 user_prompt,
                 role=role or "invest",
                 persona=persona,
@@ -1455,14 +1470,15 @@ async def _run_report_harness(
                 ),
                 max_tokens=max(1, final_output_reserve),
                 tools_allowlist=report_tools,
-                system_extra=ORCHESTRATED_REPORT_SYSTEM + "\n\n" + material_prompt,
+                system_extra=research_system_extra(context, ORCHESTRATED_REPORT_SYSTEM + "\n\n" + material_prompt),
+                image_paths=research_images(context),
                 on_event=harness_event,
             )
             _add_usage(usage, response.usage)
             usage_ledger.add(
                 response.usage,
                 stage="harness_repair" if attempt > 1 else "harness",
-                model=_summarize_backend(backend_key),
+                model=research_backend(context, _summarize_backend(backend_key)),
             )
             all_tools.extend(
                 str(item) for item in response.tool_calls or [] if str(item)
@@ -1524,6 +1540,19 @@ async def _run_report_harness(
                 }
                 for index, signal in enumerate(request_coverage["missing_signals"], 1)
             )
+            findings_missing = bool(
+                is_mybot_research(context)
+                and "research_record_findings" in report_tools
+                and not isinstance(
+                    (context.get("_mybot_research_findings_state") or {}).get("record"),
+                    dict,
+                )
+            )
+            if findings_missing:
+                self_check_gaps.append({
+                    "gap_id": "report-gap-structured-findings",
+                    "dimension": "调用 research_record_findings 提交本轮结构化证据、论点及未解决问题；禁止补造事实",
+                })
             if validation_error and not self_check_gaps:
                 self_check_gaps.append(
                     {
@@ -1567,6 +1596,7 @@ async def _run_report_harness(
                 last_valid_answer = answer
             goal_complete = (
                 not validation_error
+                and not findings_missing
                 and float(dimension_coverage.get("score") or 0.0)
                 >= float(thresholds.get("required_coverage", 1.0))
                 and guide_accountable
@@ -1576,7 +1606,7 @@ async def _run_report_harness(
             if strict_goal and goal_complete:
                 return finish(answer, "harness", None)
 
-            last_error = validation_error or (
+            last_error = validation_error or ("终稿尚未提交结构化研究记录" if findings_missing else None) or (
                 "终稿仍遗漏目标维度：" + "、".join(missing_dimensions)
                 if missing_dimensions
                 else "终稿仍未覆盖或明示框架模块缺口："
@@ -1610,7 +1640,7 @@ async def _run_report_harness(
                     or required_dimensions
                 ),
                 missing_request_signals=request_coverage["missing_signals"],
-                validation_error=validation_error,
+                validation_error=validation_error or ("请先调用 research_record_findings 提交结构化研究记录，再返回最终正文；无证据可诚实记录 unverified，不得编造。" if findings_missing else None),
                 output_contract=output_contract,
             )
         except Exception as exc:  # deterministic summary is the terminal guarantee
@@ -1701,6 +1731,8 @@ async def _fallback_single_after_planner_failure(
             on_event=on_event,
         )
 
+    if is_mybot_research(context):
+        context["_mybot_research_finalizer"] = True
     result = await run_agent(
         backend_key,
         user_prompt,
@@ -1710,6 +1742,9 @@ async def _fallback_single_after_planner_failure(
         history=history,
         context=context,
         max_iter=max(1, int(max_iter)) if max_iter is not None else 12,
+        tools_allowlist=research_main_tools(_chat_main_tools(), context) if is_mybot_research(context) else None,
+        system_extra=research_system_extra(context),
+        image_paths=research_images(context),
         on_event=single_event,
     )
     _add_usage(usage, result.usage)
@@ -1800,7 +1835,7 @@ async def run_orchestrated_chat(
             AgentRunIdentity.create(
                 run_id=ctx.get("run_id"),
                 parent_run_id=ctx.get("parent_run_id"),
-                surface=AgentSurface.CHAT,
+                surface=AgentSurface.MYBOT if is_mybot_research(ctx) else AgentSurface.CHAT,
                 mode=AgentExecutionMode.ORCHESTRATED,
                 role=role or "invest",
                 backend=backend_key,
@@ -2182,9 +2217,9 @@ async def run_orchestrated_chat(
     gap_handling_audit: list[dict[str, Any]] = []
     followup_attempts = 0
     max_followup_attempts = max(0, max_waves - 1)
-    main_gap_tools = _chat_main_tools(
+    main_gap_tools = research_main_tools(_chat_main_tools(
         tool_groups if isinstance(tool_groups, Mapping) else None
-    )
+    ), ctx)
     child_semaphore = asyncio.Semaphore(max(1, concurrency_cap))
 
     async def run_bounded_child(assignment: Mapping[str, Any]) -> dict[str, Any]:

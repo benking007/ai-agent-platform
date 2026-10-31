@@ -1,0 +1,17 @@
+{
+  "description": "固定信息截至日解析与防后见信息案例；now固定2026-10-31T10:00:00+08:00，不运行真实模型。",
+  "cases": [
+    {"text":"截至2026-09-30，深度分析600519","date":"2026-09-30","status":"explicit","clarify":false},
+    {"text":"Deep analysis of AAPL as of 2026-09-30","date":"2026-09-30","status":"explicit","clarify":false},
+    {"text":"截止2026年9月30日分析600519","date":"2026-09-30","status":"explicit","clarify":false},
+    {"text":"解读600519的2026-09-30财报期间，预测2027年利润","date":"2026-10-31","status":"current","clarify":false},
+    {"text":"深度分析600519未来2027年的目标估值","date":"2026-10-31","status":"current","clarify":false},
+    {"text":"截至2026-09-31分析600519","date":"2026-10-31","status":"needs_clarification","clarify":true},
+    {"text":"截至9月30日分析600519","date":"2026-10-31","status":"needs_clarification","clarify":true},
+    {"text":"截至2026-09-30或2026-10-20分析600519","date":"2026-09-30","status":"needs_clarification","clarify":true},
+    {"text":"比较截至2026-09-30和截至2026-10-20的判断","date":"2026-09-30","status":"needs_clarification","clarify":true},
+    {"text":"截至2027-12-31分析600519未来估值","date":"2026-10-31","status":"future_clamped","clarify":false},
+    {"text":"截至2026-10-31分析600519","date":"2026-10-31","status":"explicit","clarify":false},
+    {"text":"截至目前分析600519","date":"2026-10-31","status":"explicit","clarify":false}
+  ]
+}

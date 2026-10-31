@@ -275,6 +275,10 @@ def bind_tool_context_args(
         "_schedule_wake",
         "_peer_message",
         "_schedule_requeue",
+        "_research_model_context",
+        "_research_findings_context",
+        "_research_state_context",
+        "_research_evidence_context",
     }
     args = {
         str(key): value
@@ -361,6 +365,15 @@ def bind_tool_context_args(
             args["_image_paths"] = [
                 str(item).strip() for item in paths if str(item).strip()
             ]
+    if name == "research_calculate_model" and ctx.get("_mybot_research"):
+        # The only reference comes from the caller, never from model arguments.
+        args["_research_model_context"] = ctx
+    if name == "research_record_findings" and ctx.get("_mybot_research"):
+        args["_research_findings_context"] = ctx
+    if name == "research_state_read" and ctx.get("_mybot_research"):
+        args["_research_state_context"] = ctx
+    if name == "research_evidence_read" and ctx.get("_mybot_research"):
+        args["_research_evidence_context"] = ctx
     return args
 
 
