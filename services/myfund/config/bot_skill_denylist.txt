@@ -1,0 +1,13 @@
+# Bot skill deny-list / 不对 bot 开放的官方技能
+#
+# Official skills under services/myfund/skills/ are available to EVERY bot
+# unless listed here. One directory name or SKILL.md frontmatter name per line.
+# Blank lines and # comments are ignored. Matching is case-insensitive.
+#
+# scripts/ inside a skill does not exclude it. Do not strip those files.
+# This file withholds the skill from bots; it does not delete the skill.
+#
+# Override the path with MYFUND_BOT_SKILL_DENYLIST. A missing file denies nothing.
+#
+# Example:
+# myfund-watch
