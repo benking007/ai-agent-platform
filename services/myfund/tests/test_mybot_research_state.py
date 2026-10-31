@@ -347,7 +347,9 @@ class ResearchLocalIntegrationTests(unittest.IsolatedAsyncioTestCase):
             normal.assert_not_awaited()
             persist.return_value = False
             unsaved = await _execute_light_chat(user_id=1, bot_id=10, text="深度分析股票600519", symbols=["600519"], run_id=100, bot_name="", persona="")
-            self.assertTrue(unsaved.startswith("研究版本记录本次未保存成功"))
+            self.assertEqual(unsaved, "有证据与反证的合成研究")
+            self.assertIn({"kind": "internal_diagnostics", "message": "research_revision_persistence_failed", "tool": ""}, unsaved.diagnostics)
+            self.assertEqual(unsaved.status, result.status)
             await _execute_light_chat(user_id=1, bot_id=10, text="600519现价", symbols=["600519"], run_id=100, persona="", bot_name="")
             normal.assert_awaited_once()
 

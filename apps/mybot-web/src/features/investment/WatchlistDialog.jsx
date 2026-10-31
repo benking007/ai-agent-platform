@@ -1,11 +1,11 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from '../../components/PreferencesProvider.jsx';
 import ErrorNotice from '../../components/ErrorNotice.jsx';
 import FeatureDialog from '../automations/components/FeatureDialog.jsx';
 import { investmentApi, loadQuotes } from './api.js';
 import { isFundItem, isInvestmentItem, formatChange, finiteNumber, formatPrice, marketLabel, usableSearchResults, watchlistKey, fundCodeFallback } from './utils.js';
 
-export default function WatchlistDialog({ onClose, onChanged, initialGroup, onGroupChange }) {
+export default function WatchlistDialog({ onClose, onChanged = () => {}, initialGroup, onGroupChange, initialItem }) {
   const { t, language } = useTranslation();
   const [groups, setGroups] = useState(null);
   const [groupId, setGroupId] = useState(initialGroup);
@@ -25,6 +25,22 @@ export default function WatchlistDialog({ onClose, onChanged, initialGroup, onGr
   const [newGroup, setNewGroup] = useState(false);
   const [groupName, setGroupName] = useState('');
   const [remove, setRemove] = useState(null);
+  const located = useRef(null);
+  const targetId = initialItem && typeof initialItem === 'object' ? initialItem.id : initialItem;
+  const targetRow = useRef(null);
+
+  useEffect(() => {
+    if (loading || !targetId || String(located.current) === String(targetId)) return;
+    const item = items.find((row) => String(row.id) === String(targetId));
+    if (!item) return;
+    const desired = isFundItem(item) ? 'funds' : 'stocks';
+    if (tab !== desired) { setTab(desired); return; }
+    if (targetRow.current) {
+      located.current = targetId;
+      targetRow.current.scrollIntoView({ block: 'center', behavior: 'instant' });
+      targetRow.current.focus({ preventScroll: true });
+    }
+  }, [loading, items, tab, targetId]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -114,7 +130,7 @@ export default function WatchlistDialog({ onClose, onChanged, initialGroup, onGr
       </section> : null}
       {loading ? <div className="investment-table-skeleton" role="status" aria-label={t('manage.loading')} /> : rows.length ? <div className="investment-table-wrap"><table className="investment-table"><thead><tr><th>{t('invest.name')}</th><th>{t('invest.price')}</th><th>{t('invest.change')}</th><th><span className="sr-only">{t('invest.action')}</span></th></tr></thead><tbody>{rows.map((item) => {
         const quote = quotes[item.id]; const change = finiteNumber(quote?.change_pct);
-        return <tr key={item.id}><td><div className="investment-instrument"><strong>{item.name || item.symbol}</strong><small>{item.symbol} · {marketLabel(item)}</small></div></td><td><span>{formatPrice(item, quote, language)}</span>{quote?.nav_date || quote?.updated_at ? <small className="investment-data-time">{quote.nav_date || String(quote.updated_at).replace('T', ' ').slice(0, 16)}</small> : null}</td><td className={`investment-change${change > 0 ? ' up' : change < 0 ? ' down' : ''}`}>{formatChange(quote?.change_pct)}</td><td><button type="button" className="investment-remove" aria-label={`${t('invest.remove')} ${item.name || item.symbol}`} onClick={() => setRemove(item)} disabled={Boolean(busy)} title={t('invest.remove')}><span>{t('invest.remove')}</span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 6h18M9 6V4h6v2M5 6l1 14h12l1-14M10 10v6M14 10v6" /></svg></button></td></tr>;
+        return <tr key={item.id} ref={String(item.id) === String(targetId) ? targetRow : null} tabIndex={String(item.id) === String(targetId) ? -1 : undefined} className={String(item.id) === String(targetId) ? 'investment-search-target' : undefined}><td><div className="investment-instrument"><strong>{item.name || item.symbol}</strong><small>{item.symbol} · {marketLabel(item)}</small></div></td><td><span>{formatPrice(item, quote, language)}</span>{quote?.nav_date || quote?.updated_at ? <small className="investment-data-time">{quote.nav_date || String(quote.updated_at).replace('T', ' ').slice(0, 16)}</small> : null}</td><td className={`investment-change${change > 0 ? ' up' : change < 0 ? ' down' : ''}`}>{formatChange(quote?.change_pct)}</td><td><button type="button" className="investment-remove" aria-label={`${t('invest.remove')} ${item.name || item.symbol}`} onClick={() => setRemove(item)} disabled={Boolean(busy)} title={t('invest.remove')}><span>{t('invest.remove')}</span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 6h18M9 6V4h6v2M5 6l1 14h12l1-14M10 10v6M14 10v6" /></svg></button></td></tr>;
       })}</tbody></table></div> : <div className="investment-empty"><p>{t(funds ? 'invest.emptyFunds' : 'invest.emptyStocks')}</p></div>}
       <p className="investment-quote-note">{quoteError ? <>{t('invest.quoteUnavailable')} </> : null}{t('invest.quoteNote')}</p>
     </FeatureDialog>

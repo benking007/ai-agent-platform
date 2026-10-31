@@ -37,7 +37,9 @@ test('actual drawer shows only the current turn; the footer opens a separate rea
     const historyList = renderToStaticMarkup(React.createElement(ExecutionHistoryDialog, { turns: [turns[0]], titleId: 'history-title', onClose() {}, onSelect() {} }));
     assert.match(historyList, /id="work-turn-history"[^>]*role="dialog"/);
     assert.match(historyList, /aria-labelledby="history-title"/);
-    assert.match(historyList, /旧问题|阶段性结果/);
+    assert.match(historyList, /旧问题/);
+    assert.match(historyList, /已结束/);
+    assert.doesNotMatch(historyList, /阶段性结果|未完成/);
     assert.doesNotMatch(historyList, /当前问题|排队问题|turn-plan-controls|execution-supplement|<select/);
     assert.match(renderToStaticMarkup(React.createElement(ExecutionHistoryDialog, { turns: [], titleId: 'history-empty', onClose() {}, onSelect() {} })), /暂无历史执行记录/);
   } finally { await server.close(); }

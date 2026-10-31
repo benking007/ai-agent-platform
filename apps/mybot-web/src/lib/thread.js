@@ -1,4 +1,5 @@
 import { translate } from './i18n.js';
+import { parseIcon } from './botIcon.js';
 import { parseMessageAttachments } from './messageAttachments.js';
 import {
   shareMessagesFromRun,
@@ -821,7 +822,7 @@ export function resolveAgentIcon(agent) {
 function agentFace(agent, name) {
   const bot = agent?.bot;
   if (!bot || typeof bot !== 'object') return null;
-  const icon = bot.icon && typeof bot.icon === 'object' ? bot.icon : null;
+  const icon = parseIcon(bot.icon);
   return {
     id: bot.id ?? null,
     name: String(bot.name || name || '').trim() || name,
@@ -1094,7 +1095,7 @@ export function itemsForRun(run) {
     if (status === 'failed' && !answer) {
       items.push({
         role: 'bot',
-        text: String(run?.error || '这次没有完成。'),
+        text: translate('chat.incomplete'),
         ask: null,
         proposal: null,
         reader: null,
@@ -1106,7 +1107,7 @@ export function itemsForRun(run) {
   if (status === 'failed') {
     items.push({
       role: 'bot',
-      text: String(run?.error || '这次没有完成。'),
+      text: translate('chat.incomplete'),
       ask: null,
       proposal: null,
       reader: null,

@@ -19,6 +19,10 @@ from contextlib import ExitStack
 from unittest.mock import patch
 
 MODULES = [
+    "test_mybot_public_response", "test_mybot_output_badcase", "test_mybot_public_delivery",
+    "test_mybot_library_public", "test_mybot_library_diagnostics", "test_mybot_stream_publication", "test_mybot_public_edge_paths",
+    "test_mybot_progress", "test_mybot_peer_thread",
+    "test_mybot_search", "test_mybot_account_profile",
     "test_mybot_local_catalog", "test_mybot_page_context", "test_mybot_page_session_context",
     "test_mybot_page_context_integration", "test_mybot_library_page_read", "test_mybot_history", "test_mybot_partial_continuity",
     "test_mybot_session", "test_bot_skills", "test_mybot_model_policy", "test_mybot_aux_model_policy",

@@ -4,13 +4,13 @@ import { isTurnPlanTerminal, turnPlanProgress } from '../lib/turnPlan.js';
 const TASK_LABELS = {
   pending: ['待执行', 'Pending'], in_progress: ['进行中', 'In progress'], running: ['进行中', 'In progress'],
   completed: ['已验收', 'Validated'], done: ['已验收', 'Validated'], blocked: ['受阻', 'Blocked'],
-  waiting_user: ['等待你确认', 'Waiting for you'], failed: ['未完成', 'Not completed'],
+  waiting_user: ['等待你确认', 'Waiting for you'], failed: ['待重试', 'Retry'],
   not_applicable: ['不适用', 'Not applicable'], cancelled: ['已取消', 'Cancelled'], interrupted: ['待恢复', 'Interrupted'],
 };
 const PHASE_LABELS = {
   queued: ['排队中', 'Queued'], planning: ['规划中', 'Planning'], running: ['执行中', 'Working'],
   finalizing: ['整理结果', 'Finalizing'], paused: ['已暂停', 'Paused'], waiting_user: ['等待你确认', 'Waiting for you'],
-  completed: ['已完成', 'Completed'], partial: ['阶段性结果', 'Partial result'], failed: ['未完成', 'Not completed'],
+  completed: ['已完成', 'Completed'], partial: ['已结束', 'Ended'], failed: ['可重试', 'Retry'],
   cancelled: ['已停止', 'Stopped'], expired: ['已过期', 'Expired'],
 };
 
@@ -81,7 +81,6 @@ export default function TurnPlanCard({ plan, language = 'zh', onControl, onSteer
             </li>
           ))}
         </ol>
-        {progress.blocked > 0 ? <p className="turn-plan-limit">{label('未解决项保留在计划中，不代表已完成。', 'Unresolved items remain open; delivery does not mark them complete.')}</p> : null}
         <div className="turn-plan-meta">
           <span>{label('计划', 'Plan')} v{plan.plan_version} · {label('目标', 'Goal')} {plan.goal_revision}</span>
           {revisions.length ? (

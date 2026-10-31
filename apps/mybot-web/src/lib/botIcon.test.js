@@ -79,7 +79,7 @@ test('every catalog shape has a bot-face CSS rule', () => {
 
 test('boxed shapes use short soft eyes and capsule keeps the tall pill', () => {
   const css = readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
-  const face = css.match(/\.bot-face \{[^}]*\}/)[0];
+  const face = css.match(/^\.bot-face \{[^}]*\}/m)[0];
   assert.match(face, /--eye-w:\s*20%/);
   assert.match(face, /--eye-h:\s*22%/);
   assert.match(face, /--eye-min-w:\s*5px/);

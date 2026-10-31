@@ -1,0 +1,39 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mergeSearchGroups, searchFocusTarget, searchPage, searchText } from './globalSearch.js';
+
+test('focus returns to visible trigger, never Body, inert, stale lazy or offscreen rail', () => {
+  const node = (values = {}) => ({ isConnected: true, tagName: 'BUTTON', closest: () => false, getClientRects: () => [1], getBoundingClientRect: () => ({ width: 30, height: 30, right: 40, bottom: 40, left: 10, top: 10 }), ...values });
+  const trigger = node(), mobile = node();
+  assert.equal(searchFocusTarget(trigger, [mobile]), trigger);
+  for (const stale of [node({ tagName: 'BODY' }), node({ isConnected: false }), node({ closest: () => true }), node({ getClientRects: () => [] })]) assert.equal(searchFocusTarget(stale, [trigger]), trigger);
+  const offscreen = node({ getBoundingClientRect: () => ({ width: 30, height: 30, right: -10, bottom: 40, left: -40, top: 10 }) });
+  assert.equal(searchFocusTarget(null, [offscreen, mobile], { width: 390, height: 900 }), mobile);
+  assert.equal(searchFocusTarget(null, []), null);
+});
+
+test('search accepts only owned actionable identity shapes and distinct rows', () => {
+  const row = { id: 42, bot_id: 7, category: 'analysis', title: '黄金分析' };
+  const page = searchPage({ groups: { analysis: { items: [row, row, { ...row, id: 0 }, { ...row, bot_id: null }, { ...row, category: 'bot' }], has_more: true, next_offset: 12 } } });
+  assert.deepEqual(page.analysis.items, [row]);
+  assert.equal(page.analysis.nextOffset, 12);
+  assert.equal(page.analysis.hasMore, true);
+});
+test('search rejects invalid cursors and caps a page while allowing product identity', () => {
+  const items = Array.from({ length: 25 }, (_, index) => ({ id: index + 1, category: 'product' }));
+  const page = searchPage({ groups: { product: { items, has_more: true, next_offset: 'bad' } } }, 'product');
+  assert.equal(page.product.items.length, 20);
+  assert.equal(page.product.hasMore, false);
+  assert.deepEqual(Object.keys(page), ['product']);
+});
+test('append merges older pages without duplicates and query replacement clears prior groups', () => {
+  const old = { bot: { items: [{ id: 1, title: 'old' }], hasMore: true } };
+  const incoming = { bot: { items: [{ id: 1, title: 'new' }, { id: 2 }], hasMore: false } };
+  assert.deepEqual(mergeSearchGroups(old, incoming, true).bot.items, [{ id: 1, title: 'new' }, { id: 2 }]);
+  assert.deepEqual(Object.keys(mergeSearchGroups(old, { product: { items: [] } })), ['product']);
+});
+test('search copy covers both supported languages without raw server errors', () => {
+  assert.equal(searchText('zh').analysis, '分析历史');
+  assert.equal(searchText('en').product, 'Watchlist');
+  assert.equal(searchText('xx').title, '搜索');
+});

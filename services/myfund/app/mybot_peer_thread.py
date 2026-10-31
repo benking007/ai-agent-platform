@@ -135,9 +135,12 @@ def _reply_message(
     request_json: Any = None,
 ) -> dict[str, Any] | None:
     from .library_page import library_card_from_stored
+    from .mybot_public_delivery import public_reader_cards, public_run_text
 
+    run_answer = public_run_text(str(run_answer or "")).text
     library_lead, library_reader = library_card_from_stored(run_answer)
     if library_reader is not None:
+        library_reader = public_reader_cards([library_reader])[0]
         summary = str(library_reader.get("excerpt") or library_reader.get("title") or "").strip()
         return {
             "id": "reply",
@@ -148,8 +151,8 @@ def _reply_message(
             "reader": library_reader,
         }
     payload = _as_dict(answer_json)
-    cards = payload.get("cards") if isinstance(payload.get("cards"), list) else []
-    lead = str(payload.get("text") or "").strip()
+    cards = public_reader_cards(payload.get("cards") if isinstance(payload.get("cards"), list) else [])
+    lead = public_run_text(str(payload.get("text") or "").strip()).text
     reader = _reader_from_cards(cards)
     body = lead
     if reader is None:
@@ -162,7 +165,7 @@ def _reply_message(
             allow_reader=True,
             report_title=report_title,
         )
-        reader = _reader_from_cards(built)
+        reader = _reader_from_cards(public_reader_cards(built))
         body = str(display or "").strip() or source
     if reader is not None:
         summary = str(reader.get("excerpt") or reader.get("title") or "").strip()

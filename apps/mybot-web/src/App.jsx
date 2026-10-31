@@ -7,7 +7,7 @@ import Connectors from './pages/Connectors.jsx';
 import Login from './pages/Login.jsx';
 import BotManageHome from './pages/manage/BotManageHome.jsx';
 import BotEdit from './pages/manage/BotEdit.jsx';
-import ExpertAnalysis from './pages/manage/ExpertAnalysis.jsx';
+import LegacyAnalysisHistoryRoute from './pages/manage/LegacyAnalysisHistoryRoute.jsx';
 import LibraryList from './pages/manage/LibraryList.jsx';
 import MemoList from './pages/manage/MemoList.jsx';
 import ScheduleList from './pages/manage/ScheduleList.jsx';
@@ -39,7 +39,7 @@ export default function App() {
         <Route path="/connectors/oauth/done" element={<ConnectorOAuthDone />} />
         <Route path="/connectors" element={<Connectors />} />
         <Route path="/:id?" element={<Chat />}>
-          <Route path="manage/expert" element={<ExpertAnalysis />} />
+          <Route path="manage/expert" element={<LegacyAnalysisHistoryRoute />} />
           <Route path="manage/edit" element={<BotEdit />} />
           <Route path="manage/schedules" element={<ScheduleList />} />
           <Route path="manage/memos" element={<MemoList />} />

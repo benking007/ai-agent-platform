@@ -263,8 +263,9 @@ def _reply_snippet(raw) -> str:
     """折叠成一行卡片副文案。空的、只剩标记的回答不当作回复。"""
 
     from .mybot_history import sanitize_history_text
+    from .mybot_public_delivery import public_run_text
 
-    text = sanitize_history_text(str(raw or ""))
+    text = sanitize_history_text(public_run_text(str(raw or "")).text)
     text = re.sub(r"\s+", " ", text).strip()
     text = re.sub(r"^#{1,6}\s+", "", text).strip()
     if not text:
@@ -412,11 +413,13 @@ def _run_dict(
     # 不是用户气泡；列表接口把它抹掉，避免前端画成红气泡。
     from .mybot_wake import visible_chat_user_text
 
+    from .mybot_public_delivery import public_reader_cards, public_run_text, public_turn_plan
     display, cards = present_stored_answer(
-        stored,
+        public_run_text(stored, status=str(row["status"]), error=str(row["error"] or "")).text,
         allow_legacy_reader=is_expert,
         report_title=visible_user_text(stored_user) or None,
     )
+    cards = public_reader_cards(cards)
     return {
         "id": int(row["id"]),
         "bot_id": int(row["bot_id"]),
@@ -426,7 +429,7 @@ def _run_dict(
         "origin": origin or "message",
         "answer": display,
         "cards": cards,
-        "error": row["error"] or "",
+        "error": (row["error"] or "") if row["status"] == "cancelled" else "",
         "created_at": row["created_at"],
         "finished_at": row["finished_at"],
         "proposal_id": proposal_id,
@@ -438,7 +441,7 @@ def _run_dict(
         "peer": peer,
         "progress_notes": progress_notes_for_api(_row_get(row, "progress_json")),
         "task_approvals": list(task_approvals or []),
-        "turn_plan": _turn_plan_for_row(row) if turn_plan is _PLAN_UNSET else turn_plan,
+        "turn_plan": public_turn_plan(_turn_plan_for_row(row) if turn_plan is _PLAN_UNSET else turn_plan),
     }
 
 
@@ -1297,6 +1300,7 @@ async def stream_run(
 
 @router.get("/{bot_id}/runs/{run_id}/plan")
 def get_run_plan(bot_id: int, run_id: int, user: dict = Depends(get_current_user)):
+    from .mybot_public_delivery import public_turn_plan
     uid = _user_id(user)
     with get_conn() as conn:
         _own_bot(conn, uid, bot_id)
@@ -1305,12 +1309,13 @@ def get_run_plan(bot_id: int, run_id: int, user: dict = Depends(get_current_user
     if row is None:
         raise HTTPException(status_code=404, detail="运行不存在")
     plan = _turn_plan_for_row(row)
-    return {"plan": plan, "run": _run_dict(row, turn_plan=plan)}
+    return {"plan": public_turn_plan(plan), "run": _run_dict(row, turn_plan=plan)}
 
 
 @router.post("/{bot_id}/runs/{run_id}/control")
 async def control_run(bot_id: int, run_id: int, body: TurnControlIn,
                       user: dict = Depends(get_current_user)):
+    from .mybot_public_delivery import public_turn_plan
     from .mybot_turn_store import TurnConflict, TurnError, TurnOwnershipError, control_turn
     from .mybot_turn_worker import interrupt_local, publish_plan, drain_queue
     uid = _user_id(user)
@@ -1321,7 +1326,7 @@ async def control_run(bot_id: int, run_id: int, body: TurnControlIn,
     except TurnOwnershipError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except TurnConflict as exc:
-        raise HTTPException(status_code=409, detail={"code": exc.code, "message": str(exc), "plan": exc.plan}) from exc
+        raise HTTPException(status_code=409, detail={"code": exc.code, "message": str(exc), "plan": public_turn_plan(exc.plan)}) from exc
     except TurnError as exc:
         raise HTTPException(status_code=400, detail={"code": exc.code, "message": str(exc)}) from exc
     # The durable fence is committed before the old task is interrupted.
@@ -1334,7 +1339,7 @@ async def control_run(bot_id: int, run_id: int, body: TurnControlIn,
         await asyncio.to_thread(publish_run_finished_for, run_id=int(run_id), user_id=uid, bot_id=int(bot_id), status="cancelled")
     if body.action in {"resume", "steer", "pause", "cancel"}:
         await drain_queue(uid, int(bot_id))
-    return {"plan": plan, "run": await asyncio.to_thread(_owned_run_dict, uid, int(bot_id), int(run_id))}
+    return {"plan": public_turn_plan(plan), "run": await asyncio.to_thread(_owned_run_dict, uid, int(bot_id), int(run_id))}
 
 
 @router.post("/{bot_id}/runs/{run_id}/cancel")
@@ -1527,7 +1532,7 @@ def _fail_minted_invest_session(
     )
 
 
-def _finish_from_expert(run_id: int, envelope: dict) -> None:
+def _expert_finish_values(envelope: dict) -> dict:
     status = str(envelope.get("status") or "")
     answer = _expert_visible_answer(envelope)
     error = envelope.get("error") or {}
@@ -1538,11 +1543,20 @@ def _finish_from_expert(run_id: int, envelope: dict) -> None:
         error_text = str(error or "")
         code = ""
     if status in {"succeeded", "partial"} and answer:
-        _finish_run(run_id, status="succeeded", answer=answer)
-        return
+        return {"status": status, "answer": answer, "error": error_text,
+                "diagnostics": ({"kind": "research_partial"},) if status == "partial" else ()}
     if code:
         error_text = f"{code}: {error_text}" if error_text and code not in error_text else (error_text or code)
-    _finish_run(run_id, status="failed", error=error_text or status or "expert_internal")
+    return {"status": "failed", "error": error_text or status or "expert_internal"}
+
+
+def _finish_from_expert(run_id: int, envelope: dict) -> None:
+    _finish_run(run_id, **_expert_finish_values(envelope))
+
+
+async def _finish_from_expert_async(run_id: int, envelope: dict) -> None:
+    values = await asyncio.to_thread(_expert_finish_values, envelope)
+    await _finish_run_async(run_id, **values)
 
 
 def _normalize_message_attachments(attachments: list[dict], user_id: int) -> list[dict]:
@@ -1634,7 +1648,7 @@ async def _execute_demoted_local_turn(
         await sink.aclose_from_row()
         return
     await _finish_run_async(run_id, status=getattr(answer, "status", "succeeded"), answer=answer,
-                error=getattr(answer, "error", ""))
+                error=getattr(answer, "error", ""), diagnostics=getattr(answer, "diagnostics", ()))
     await sink.aclose_from_row()
 
 
@@ -2011,9 +2025,10 @@ async def _execute_mybot_run(run_id: int, sink: RunEventSink) -> None:
             await sink.aclose_from_row()
             return
         local_status, local_error = getattr(answer, "status", "succeeded"), getattr(answer, "error", "")
+        local_diagnostics = getattr(answer, "diagnostics", ())
         if on_mode_tip and on_mode_tip not in answer:
             answer = f"{answer}\n\n{on_mode_tip}"
-        await _finish_run_async(run_id, status=local_status, answer=answer, error=local_error)
+        await _finish_run_async(run_id, status=local_status, answer=answer, error=local_error, diagnostics=local_diagnostics)
         await sink.aclose_from_row()
         return
     system_extra = (
@@ -2142,7 +2157,7 @@ async def _execute_mybot_run(run_id: int, sink: RunEventSink) -> None:
             agent_answer=_expert_visible_answer(envelope),
             system_extra=system_extra,
         )
-    _finish_from_expert(run_id, envelope)
+    await _finish_from_expert_async(run_id, envelope)
     _record_invest_session_outcome(
         user_id=user_id,
         session_id=returned_session_id or invest_session_id,
@@ -2158,8 +2173,15 @@ def _finish_run(
     status: str,
     answer: str = "",
     error: str = "",
+    diagnostics=(),
     _loop_callbacks: list | None = None,
 ) -> None:
+    from .mybot_public_delivery import diagnostic_marker, public_run_text
+    shown = public_run_text(answer, status=status, error=error)
+    answer = shown.text
+    output_diagnostics = [*diagnostics, *({"kind": category} for category in shown.issue_categories)]
+    if error and status != "cancelled":
+        output_diagnostics.append({"kind": "internal_diagnostics", "message": diagnostic_marker(error)})
     def on_loop(callback, *args, **kwargs):
         if _loop_callbacks is None:
             return callback(*args, **kwargs)
@@ -2197,6 +2219,10 @@ def _finish_run(
                     run_id=int(run_id), answer=answer,
                     user_message=str(row["user_message"] or ""),
                 )
+                from .library_page import library_page_failed
+                if library_page_failed(answer):
+                    output_diagnostics.append({"kind": "internal_diagnostics", "message": "library_page_persistence_failed"})
+                    answer = public_run_text(answer, status=status).text
             result = ctrl.finalize(
                 outcome=status if status in {"failed", "partial"} else None,
                 answer=(answer or "")[:_ANSWER_LIMIT], error=(error or "")[:_ERROR_LIMIT],
@@ -2232,6 +2258,10 @@ def _finish_run(
                     user_id=int(row["user_id"]), bot_id=int(row["bot_id"]),
                     run_id=int(run_id), answer=answer,
                     user_message=str(row["user_message"] or ""))
+                from .library_page import library_page_failed
+                if library_page_failed(answer):
+                    output_diagnostics.append({"kind": "internal_diagnostics", "message": "library_page_persistence_failed"})
+                    answer = public_run_text(answer, status=status).text
             cur = conn.execute(
                 "UPDATE mybot_run SET status = ?, answer = ?, error = ?, "
                 "finished_at = CURRENT_TIMESTAMP, execution_owner = NULL, execution_lease_until = NULL "
@@ -2245,6 +2275,10 @@ def _finish_run(
         memory_answer = mark_partial_history(memory_answer)
     if not was_running or changed == 0:
         return
+    if row is not None:
+        from .mybot_output_badcase import record_mybot_output_badcase
+        record_mybot_output_badcase(user_id=int(row["user_id"]), bot_id=int(row["bot_id"]),
+            run_id=int(run_id), diagnostics=output_diagnostics, status=status)
     if was_running and changed != 0 and row is not None:
         on_loop(publish_run_finished_for,
             run_id=int(run_id),
@@ -2319,11 +2353,11 @@ def _finish_run(
             logger.exception("session transcript append failed run_id=%s", run_id)
 
 
-async def _finish_run_async(run_id: int, *, status: str, answer: str = "", error: str = "") -> None:
+async def _finish_run_async(run_id: int, *, status: str, answer: str = "", error: str = "", diagnostics=()) -> None:
     """Keep guarded DB/Page commits off-loop and spawn follow-ups on-loop."""
     callbacks = []
     pending = asyncio.create_task(asyncio.to_thread(_finish_run, run_id, status=status,
-        answer=answer, error=error, _loop_callbacks=callbacks))
+        answer=answer, error=error, diagnostics=diagnostics, _loop_callbacks=callbacks))
     cancelled = False
     try:
         await asyncio.shield(pending)

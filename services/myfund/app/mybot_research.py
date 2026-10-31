@@ -9,6 +9,7 @@ described in a prompt.
 from __future__ import annotations
 
 import hashlib
+import asyncio
 import json
 import re
 import time
@@ -174,7 +175,7 @@ def build_research_spec(
         ]
     questions += [
         "关键判断的证据与预期差：区分事实、外部预期、自有假设和推断",
-        "反证、失效条件与缺口：最强反对证据及哪些新事实会改变结论",
+        "反证与失效条件：最强反对证据及哪些新事实会改变结论",
     ]
     if intent.mode == "followup":
         questions.insert(0, "既有研究及变化：先检索本用户本 Bot 的相关资料正文，核对原论点与假设")
@@ -275,18 +276,25 @@ def _load_registered_guides(spec: ResearchSpec, allowed: Sequence[str]) -> tuple
 
 
 def bind_research_deadlines(context: dict[str, Any], *, now: float | None = None) -> None:
-    """Reserve a real, bounded writing window for legacy research.
+    """Use shared task policy, not MyBot's former hard-coded 300+60 gate.
 
-    Main work has 300 seconds; its finalization may use at most another 60.
-    A resumed/V2/child execution's existing deadlines are never extended, and
-    calling this twice cannot restart either clock.
+    Existing/resumed deadlines are never restarted. Durable and child budgets
+    remain authoritative; no independent per-finalization timer is installed.
     """
+    from . import config
+    import math
     started = time.monotonic() if now is None else float(now)
-    main = context.setdefault("_hard_deadline_monotonic", started + 300.0)
     if context.get("_mybot_work_turn") or context.get("_specialist_subagent") or context.get("_mybot_turn_subtask"):
         return
-    context.setdefault("_final_deadline_monotonic", float(main) + 60.0)
-    context.setdefault("_finalization_timeout_sec", 60.0)
+    policy = context.get("_chat_gate_config") or {}
+    def seconds(key, fallback, *, allow_zero=False):
+        try:
+            value = float(policy.get(key, fallback))
+            return value if math.isfinite(value) and (value >= 0 if allow_zero else value > 0) else float(fallback)
+        except (TypeError, ValueError, OverflowError, AttributeError):
+            return float(fallback)
+    main = context.setdefault("_hard_deadline_monotonic", started + seconds("main_wall_timeout_sec", config.CHAT_AGENT_TIMEOUT_SEC))
+    context.setdefault("_final_deadline_monotonic", float(main) + seconds("finalization_timeout_sec", config.CHAT_FINALIZATION_TIMEOUT_SEC, allow_zero=True))
 
 
 async def run_mybot_research(
@@ -299,6 +307,10 @@ async def run_mybot_research(
     """Run the existing bounded orchestrator under the original Bot authority."""
     if context.get("surface") != "mybot_local" or int(context.get("user_id") or 0) <= 0 or int(context.get("bot_id") or 0) <= 0:
         raise ValueError("MyBot 研究必须保留有效的用户、Bot 与执行面")
+    if not context.get("_mybot_work_turn") and not isinstance(context.get("_chat_gate_config"), Mapping):
+        from .chat_gate_config import get_chat_gate_config
+        # Resolve environment/DB overrides once for this task, outside the loop.
+        context["_chat_gate_config"] = (await asyncio.to_thread(get_chat_gate_config)).to_dict()
     bind_research_deadlines(context)
     from .agent_harness import AgentExecutionMode, AgentRunIdentity, AgentSurface, bind_agent_run_context
     from .skill_service import filter_tools
@@ -345,8 +357,10 @@ async def run_mybot_research(
     evidence_init = init_research_evidence(context)
     context["_mybot_research_evidence_init"] = {"ok": bool(evidence_init.get("ok")), "code": evidence_init.get("code")}
     context.setdefault("_mybot_research_prior_state", {})
+    from .mybot_public_delivery import PUBLICATION_RULES
     context["_mybot_research_system"] = "\n\n".join(part for part in (
         system_extra,
+        PUBLICATION_RULES,
         "本轮为只读深度研究，不适用闲聊的一两段短答要求。先完成下列研究约定，再输出直接回应用户问题的报告；禁止用过程式承诺提前收尾。",
         "研究约定（可信运行时生成）：" + json.dumps(asdict(spec), ensure_ascii=False),
         "最终成稿阶段：获准时先调用 research_state_read 读取同一用户同一 Bot 的既有研究；续研需成稿代理亲自读取指定前版（不只是主题索引），并在 research_record_findings 的 base_revision 明确提交该topic_key与version，不能把子代理读取的同行研究误关联为目标。涉及预测/估值时使用 research_calculate_model 保存可重算模型，不硬算不适用的模型。成稿前调用 research_record_findings 记录证据、论点、假设、证伪条件与未解决问题；缺证据可用 unverified/缺口状态，不可编造。分项研究阶段不提交最终记录。",

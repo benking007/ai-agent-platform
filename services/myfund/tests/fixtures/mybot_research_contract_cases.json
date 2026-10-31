@@ -28,7 +28,7 @@
     {"id":"context-01","group":"missing_conflict_followup","text":"原来的判断还成立吗","symbols":[],"history":[{"role":"assistant","content":"600519股票投资逻辑研究"}],"mode":"followup","research":true,"questions":["既有研究及变化"]},
     {"id":"context-02","group":"missing_conflict_followup","text":"继续研究上次那份","symbols":[],"history":[{"role":"assistant","content":"AAPL现金流与估值研究"}],"mode":"followup","research":true,"questions":["本用户本 Bot"]},
     {"id":"context-03","group":"missing_conflict_followup","text":"深度分析600519的财报；两个来源数字冲突，不能直接取平均","symbols":["600519"],"mode":"deep","research":true,"questions":["经营驱动","关键判断"]},
-    {"id":"context-04","group":"missing_conflict_followup","text":"分析600519的估值，缺少盈利预测时不要硬算","symbols":["600519"],"mode":"standard","research":true,"questions":["预期与估值","缺口"]},
+    {"id":"context-04","group":"missing_conflict_followup","text":"分析600519的估值，缺少盈利预测时不要硬算","symbols":["600519"],"mode":"standard","research":true,"questions":["预期与估值","假设","失效条件"]},
     {"id":"context-05","group":"missing_conflict_followup","text":"那三只设盯盘","symbols":[],"history":[{"role":"assistant","content":"600519、300750、000333三只股票研究"}],"mode":"standard","research":false,"questions":[]},
     {"id":"context-06","group":"missing_conflict_followup","text":"深度分析600519，然后设置到价提醒","symbols":["600519"],"mode":"standard","research":false,"questions":[]}
   ]

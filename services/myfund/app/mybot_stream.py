@@ -17,6 +17,7 @@ from typing import Any, AsyncIterator
 
 from .agent_types import AgentEvent
 from .db import get_conn, transaction_scope, _TRANSACTION_CONNECTION, _is_mysql_conn
+from .mybot_public_delivery import public_run_text, public_turn_plan
 
 logger = logging.getLogger(__name__)
 
@@ -520,6 +521,110 @@ def encode_sse(event: dict[str, Any]) -> str:
     return f"id: {seq}\nevent: {kind}\ndata: {data}\n\n"
 
 
+def _public_done(event: dict[str, Any]) -> dict[str, Any]:
+    """Project a terminal answer without exposing a private exception field."""
+    shown = dict(event)
+    response = public_run_text(str(event.get("answer") or ""),
+                               status=str(event.get("status") or ""),
+                               error=str(event.get("error") or ""))
+    if "answer" in event or response.text:
+        shown["answer"] = response.text
+    if "error" in event:
+        shown["error"] = ""
+    return shown
+
+
+def _public_replay_guard(events: list[dict[str, Any]]) -> tuple[bool, set[int]]:
+    """Inspect complete persisted drafts, not individual provider chunks.
+
+    A diagnostic split across two chunks must not evade the presentation
+    boundary. All answer drafts in this snapshot are withheld if any draft
+    contains one; the terminal full answer remains authoritative. This never
+    changes private persistence, original sequence IDs, or compaction metadata.
+    """
+    drafts: list[str] = []
+    current: list[str] = []
+    think_chunks: list[str] = []
+    think_sequences: list[int] = []
+    hidden_thinking: set[int] = set()
+
+    def flush_thinking():
+        if think_chunks and public_run_text("".join(think_chunks)).issue_categories:
+            hidden_thinking.update(think_sequences)
+        think_chunks.clear()
+        think_sequences.clear()
+
+    for event in events:
+        kind = event.get("kind")
+        if kind == "answer_delta":
+            current.append(str(event.get("text") or ""))
+        elif kind == "answer_reset":
+            drafts.append("".join(current))
+            current.clear()
+            # Reset reasons are presentation metadata, not a safe place to
+            # replay an old diagnostic discarded by the analysis runtime.
+            drafts.append(str(event.get("reason") or ""))
+        elif kind == "done":
+            drafts.append(str(event.get("answer") or ""))
+        if kind == "step" and event.get("step") == "think" and event.get("partial"):
+            think_chunks.append(str(event.get("text") or ""))
+            think_sequences.append(int(event.get("seq") or 0))
+        else:
+            flush_thinking()
+    flush_thinking()
+    drafts.append("".join(current))
+    hide_answers = any(public_run_text(draft).issue_categories for draft in drafts if draft)
+    return hide_answers, hidden_thinking
+
+
+def _public_stream_event(event: dict[str, Any], *, hide_answers: bool, hidden_thinking: set[int]):
+    """Pure outgoing-only projection; SQL and internal cancellation stay raw."""
+    kind = event.get("kind")
+    if kind in {"answer_delta", "answer_reset"} and hide_answers:
+        return None
+    if kind == "done":
+        return _public_done(event)
+    if kind != "step":
+        return event
+    if int(event.get("seq") or 0) in hidden_thinking:
+        return None
+    fields = [str(event.get(key) or "") for key in ("text", "label", "error")]
+    fields.extend(item for item in (event.get("items") or []) if isinstance(item, str))
+    technical = any(public_run_text(value).issue_categories for value in fields if value)
+    failed = event.get("step") == "error" or event.get("status") in {"error", "failed"}
+    if technical or failed:
+        shown = {key: value for key, value in event.items()
+                 if key in {"kind", "seq", "step", "status", "index", "total", "partial"}}
+        shown["text"] = "正在整理分析结果"
+        return shown
+    # Legacy step payloads may include an exception field not copied into text.
+    # Keep ordinary financial reasoning and task labels byte-for-byte.
+    return {key: value for key, value in event.items() if key not in {"error", "exception", "detail", "traceback"}}
+
+
+def _load_public_stream_snapshot(run_id: int, *, _cache: dict):
+    """Keep long historical-draft classification off the asyncio event loop."""
+    events, closed = load_run_stream(run_id, _cache=_cache)
+    # SQL replay already returns the identical cached event list when its
+    # durable head is unchanged. Avoid rescanning that long draft on each poll.
+    if _cache.get("public_events") is not events:
+        hide_answers, hidden_thinking = _public_replay_guard(events)
+        _cache["public_projection"] = [(event, _public_stream_event(event,
+            hide_answers=hide_answers, hidden_thinking=hidden_thinking)) for event in events]
+        _cache["public_events"] = events
+    return events, closed, _cache["public_projection"]
+
+
+def _public_initial_stream_plan(run_id: int):
+    plan, identity = _initial_stream_plan(run_id)
+    return public_turn_plan(plan), identity
+
+
+def _public_continuing_stream_plan(identity):
+    from .mybot_turn_store import get_turn
+    return public_turn_plan(get_turn(*identity))
+
+
 async def iter_run_sse(run_id: int, after: int = 0) -> AsyncIterator[str]:
     """同一进程里靠内存唤醒；别的 worker 靠短轮询读 ``stream_json``。"""
 
@@ -537,7 +642,8 @@ async def iter_run_sse(run_id: int, after: int = 0) -> AsyncIterator[str]:
     try:
         while True:
             waiter.clear()
-            events, closed = await asyncio.to_thread(_fresh_io, load_run_stream, rid, _cache=replay_cache)
+            events, closed, public_projection = await asyncio.to_thread(
+                _fresh_io, _load_public_stream_snapshot, rid, _cache=replay_cache)
             # Existing clients learn execution from meta before any optional
             # V2 projection. Independent plan events never consume this cursor.
             if events and events[0].get("kind") == "meta" and int(events[0].get("seq") or 0) > last:
@@ -550,11 +656,10 @@ async def iter_run_sse(run_id: int, after: int = 0) -> AsyncIterator[str]:
                 now = asyncio.get_running_loop().time()
                 if not plan_checked and now >= next_plan_poll:
                     next_plan_poll = now + 1.0
-                    plan, plan_identity = await asyncio.to_thread(_fresh_io, _initial_stream_plan, rid)
+                    plan, plan_identity = await asyncio.to_thread(_fresh_io, _public_initial_stream_plan, rid)
                     plan_checked = True
                 elif plan_identity is not None and (closed or now >= next_plan_poll):
-                    from .mybot_turn_store import get_turn
-                    plan = await asyncio.to_thread(_fresh_io, get_turn, *plan_identity)
+                    plan = await asyncio.to_thread(_fresh_io, _public_continuing_stream_plan, plan_identity)
                     next_plan_poll = now + 1.0
                 if plan is not None and int(plan["task_state_version"]) > plan_seq:
                     plan_seq = int(plan["task_state_version"])
@@ -564,12 +669,18 @@ async def iter_run_sse(run_id: int, after: int = 0) -> AsyncIterator[str]:
             except Exception:
                 logger.debug("turn-plan stream projection deferred run_id=%s", rid, exc_info=True)
             emitted = False
-            for event in events:
+            for event, projected in public_projection:
+                previous_last = last
                 outgoing = _event_after(event, last)
                 if outgoing is None:
                     continue
-                yield encode_sse(outgoing)
+                # Consumed private events still advance our local high-water
+                # mark. Never synthesize IDs or rewind a Last-Event-ID cursor.
                 last = int(outgoing["seq"])
+                outgoing = _event_after(projected, previous_last) if projected is not None else None
+                if outgoing is None:
+                    continue
+                yield encode_sse(outgoing)
                 emitted = True
             if closed and (not events or last >= int(events[-1].get("seq") or 0)):
                 break
@@ -678,12 +789,12 @@ class RunEventSink:
         self._closed = True
         publish_run_event(
             self.run_id,
-            {
+            _public_done({
                 "kind": "done",
                 "status": status or "failed",
                 "answer": str(answer or "")[:200_000],
                 "error": str(error or "")[:500],
-            },
+            }),
             closed=True,
             expected_bucket=self._bucket,
             controller=self.controller,

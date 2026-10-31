@@ -1715,6 +1715,15 @@ def _finalization_timeout(context: dict | None, cap: float, role_key: str) -> fl
     if wrapup is not None:
         return wrapup
     bounded_child = _bounded_child_runtime(role_key, context)
+    if not bounded_child and (context or {}).get("surface") == "mybot_local":
+        # MyBot has one task budget (durable ledger or shared chat policy).
+        # Do not reintroduce a 60/90-second gate around its final model call.
+        remaining = _deadline_remaining(context, "_final_deadline_monotonic")
+        if remaining is None:
+            remaining = _deadline_remaining(context, "_hard_deadline_monotonic")
+        if remaining is not None and not math.isfinite(remaining):
+            remaining = None
+        return max(0.0, remaining if remaining is not None else float(cap))
     if not bounded_child:
         try:
             cap = max(

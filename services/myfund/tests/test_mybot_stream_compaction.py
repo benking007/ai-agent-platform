@@ -119,8 +119,10 @@ class StreamCompactionTests(unittest.TestCase):
             "kind": "done", "seq": 3, "status": "failed", "error": "worker_restarted",
         }], True)
         self.assertEqual(self.read_after(2), [{
-            "kind": "done", "seq": 3, "status": "failed", "error": "worker_restarted",
+            "kind": "done", "seq": 3, "status": "failed", "error": "",
+            "answer": "这次暂时无法回复，请稍后再试。",
         }])
+        self.assertEqual(self.persisted[0][-1]["error"], "worker_restarted")
 
     def test_recovered_sink_cannot_recreate_stream_on_late_delta_or_close(self):
         sink = stream.RunEventSink(self.run_id)

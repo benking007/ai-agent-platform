@@ -20,10 +20,11 @@ const market = readFileSync(new URL('../components/ConnectorMarket.jsx', import.
 const memos = readFileSync(new URL('../pages/manage/MemoList.jsx', import.meta.url), 'utf8');
 const schedules = readFileSync(new URL('../pages/manage/ScheduleList.jsx', import.meta.url), 'utf8');
 const library = readFileSync(new URL('../pages/manage/LibraryList.jsx', import.meta.url), 'utf8');
-const expert = readFileSync(new URL('../pages/manage/ExpertAnalysis.jsx', import.meta.url), 'utf8');
+const history = readFileSync(new URL('../components/AnalysisHistoryDialog.jsx', import.meta.url), 'utf8');
 const viewers = readFileSync(new URL('../pages/manage/LibraryViewers.jsx', import.meta.url), 'utf8');
 
 const rail = readFileSync(new URL('../components/BotRail.jsx', import.meta.url), 'utf8');
+const settings = readFileSync(new URL('../components/SettingsDialog.jsx', import.meta.url), 'utf8');
 const provider = readFileSync(new URL('../components/PreferencesProvider.jsx', import.meta.url), 'utf8');
 const css = readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
 const html = readFileSync(new URL('../../index.html', import.meta.url), 'utf8');
@@ -60,6 +61,8 @@ test('language switch changes shell copy and Chinese stays the default', () => {
     assert.equal(localizeChrome('正在思考', 'en'), 'Thinking');
     assert.equal(localizeChrome('正在思考', 'zh'), '正在思考');
     assert.equal(localizeChrome('自定义模型句子', 'en'), '自定义模型句子');
+    assert.equal(localizeChrome('这次没有完成。', 'zh'), '这次暂时无法回复，请稍后再试。');
+    assert.equal(localizeChrome('这次暂时无法回复，请稍后再试。', 'en'), 'Unable to reply right now. Please try again later.');
     setActiveLanguage('en');
     assert.equal(translate('menu.logout'), 'Log out');
     assert.match(offlinePushNote({ supported: false, permission: 'unsupported' }), /cannot push/i);
@@ -77,18 +80,14 @@ test('language switch changes shell copy and Chinese stays the default', () => {
   }
 });
 
-test('account menu wires language, three themes, and system listening', () => {
-  assert.match(rail, /value: 'zh'/);
-  assert.match(rail, /value: 'en'/);
-  assert.match(rail, /value: 'light'/);
-  assert.match(rail, /value: 'dark'/);
-  assert.match(rail, /value: 'system'/);
-  assert.match(rail, /role="radiogroup"/);
-  assert.match(rail, /setLanguage/);
-  assert.match(rail, /setThemePreference/);
+test('account settings wire language, three themes, and system listening', () => {
+  for (const value of ['zh', 'en', 'light', 'dark', 'system']) assert.ok(settings.includes(`value="${value}"`));
+  assert.match(settings, /aria-label=\{text\('language'\)\}/);
+  assert.match(settings, /aria-label=\{text\('theme'\)\}/);
+  assert.match(settings, /setLanguage\(event\.target\.value\)/);
+  assert.match(settings, /setThemePreference\(event\.target\.value\)/);
   assert.match(rail, /data-rail="account"/);
-  assert.match(rail, /menu\.language/);
-  assert.match(rail, /menu\.appearance/);
+  assert.match(rail, /SettingsDialog/);
   assert.match(provider, /subscribeSystemTheme/);
   assert.match(provider, /applyDocumentTheme/);
   assert.match(provider, /writeLanguage/);
@@ -107,7 +106,7 @@ test('account menu wires language, three themes, and system listening', () => {
 });
 
 test('market, manage pages, tools, and delivery labels follow the language', () => {
-  for (const source of [market, memos, schedules, library, expert, viewers]) {
+  for (const source of [market, memos, schedules, library, history, viewers]) {
     assert.match(source, /useTranslation/);
   }
   assert.match(market, /connectors\.title/);
@@ -118,7 +117,7 @@ test('market, manage pages, tools, and delivery labels follow the language', () 
   assert.match(memos, /memo\.emptyTitle/);
   assert.match(schedules, /schedule\.advanced/);
   assert.match(library, /library\.emptyHint/);
-  assert.match(expert, /expert\.backToList/);
+  assert.match(history, /manage\.analysisHistory/);
   assert.match(viewers, /library\.officeNote/);
   const now = new Date('2026-10-27T08:00:00Z');
   setActiveLanguage(null);

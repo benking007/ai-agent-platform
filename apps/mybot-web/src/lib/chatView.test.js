@@ -508,7 +508,8 @@ test('chat uses an icon rail, floating glass chip/composer and enter-to-send', (
   assert.match(css, /\.bot-rail\s*\{[^}]*background:\s*var\(--rail-bg\)/s);
   assert.match(css, /\.rail-btn\.on\s*\{[^}]*background:\s*var\(--rail-hover\)/s);
   assert.match(css, /\.rail-icon\.on\s*\{[^}]*background-color:\s*var\(--rail-plate-bg\)/s);
-  assert.doesNotMatch(css, /\.rail-icon:hover\s*\{[^}]*background/);
+  assert.doesNotMatch(css, /^\.rail-icon:hover\s*\{[^}]*background/m);
+  assert.match(css, /\.rail-expanded \.rail-icon:hover\s*\{[^}]*background/);
   assert.doesNotMatch(
     css,
     /\.rail-btn\.on\s*\{[^}]*box-shadow/s,

@@ -155,6 +155,12 @@ export function installDemoSession() {
   const errorCheck = params.get('error-check');
   const automationDemo = params.has('automation-demo');
   const investmentDemo = params.has('investment-demo');
+  // Explicit, development-only account fixtures. Ordinary API traffic is untouched.
+  const settingsDemo = params.has('settings-qa') || params.has('layout-qa');
+  const settingsProfile = { id: 9001, username: 'settings-demo-only', display_name: '体验测试用户', email: 'qa.user@example.invalid', avatar_type: 'text', avatar_text: 'QA', avatar_color: '#111111', avatar_url: null, has_password: !params.has('settings-google-only'), google_sub: params.has('settings-google-only') ? 'synthetic-google-id' : null, preferences: { timezone: 'Asia/Shanghai', language: 'zh', theme: 'light' } };
+  const settingsRequests = [];
+  const settingsTransactions = Array.from({ length: 24 }, (_, i) => ({ id: i + 1, type: i % 5 === 0 ? 'grant' : 'consume', delta: i % 5 === 0 ? 5000 : -(i + 3), tokens_input: 900 + i, tokens_output: 250 + i, model_key: 'DeepSeek', note: i % 5 === 0 ? '合成充值记录（未付款）' : '合成分析记录', created_at: `2026-10-${String(31 - Math.floor(i / 2)).padStart(2, '0')} 08:30:00` }));
+  if (settingsDemo) window.__mybotSettingsQa = { profile: settingsProfile, requests: settingsRequests };
   const investmentProfile = { investment_goal: '', risk_preference: '', focus_areas: '', analysis_habits: '' };
   const investmentGroups = [{ id: 61, name: '默认', is_default: true }, { id: 62, name: '长期关注', is_default: false }];
   const investmentItems = [
@@ -608,6 +614,39 @@ export function installDemoSession() {
   window.fetch = async (url, options = {}) => {
     const path = String(url);
     const method = String(options.method || 'GET').toUpperCase();
+    if (settingsDemo && (/^\/api\/user\/(?:me|avatar|password|email\/(?:request|verify)|points(?:\/transactions)?)(?:\?|$)/.test(path) || path === '/api/auth/captcha')) {
+      const address = new URL(path, window.location.origin);
+      const route = address.pathname;
+      settingsRequests.push({ route, method });
+      const delay = Math.max(0, Math.min(20000, Number(params.get('settings-delay')) || 0));
+      if (delay) await new Promise((resolve, reject) => {
+        if (options.signal?.aborted) { reject(new DOMException('Aborted', 'AbortError')); return; }
+        const done = () => { options.signal?.removeEventListener('abort', abort); resolve(); };
+        const timer = setTimeout(done, delay);
+        const abort = () => { clearTimeout(timer); reject(new DOMException('Aborted', 'AbortError')); };
+        options.signal?.addEventListener('abort', abort, { once: true });
+      });
+      const failure = params.get('settings-error');
+      if ((failure === 'load' && route === '/api/user/me' && method === 'GET') || (failure === 'save' && method === 'PATCH') || (failure === 'transactions' && route.endsWith('/transactions')) || (failure === 'password' && route.endsWith('/password'))) return jsonResponse({ detail: 'Synthetic QA failure' }, 503);
+      const body = options.body && !(options.body instanceof FormData) ? JSON.parse(options.body) : {};
+      if (route === '/api/user/me') {
+        if (method === 'PATCH') { for (const key of ['display_name', 'avatar_type', 'avatar_text', 'avatar_color']) if (key in body) settingsProfile[key] = body[key]; if (body.preferences) settingsProfile.preferences = { ...settingsProfile.preferences, ...body.preferences }; }
+        return jsonResponse({ ...settingsProfile });
+      }
+      if (route === '/api/user/password') { settingsProfile.has_password = true; return jsonResponse({ ok: true }); }
+      if (route === '/api/user/email/request') return jsonResponse({ sent: true });
+      if (route === '/api/user/email/verify') { settingsProfile.email = body.email; return jsonResponse({ ok: true, email: body.email }); }
+      if (route === '/api/user/avatar') return jsonResponse({ ok: true, avatar_url: '/api/user/avatar' });
+      if (route === '/api/user/points') return jsonResponse({ balance: 18542, total_granted: 30000, total_consumed: 11458, recharge_total: 5000 });
+      if (route === '/api/user/points/transactions') {
+        const query = address.searchParams;
+        const page = Math.max(1, Number(query.get('page')) || 1), size = Math.max(1, Number(query.get('page_size')) || 10);
+        const rows = settingsTransactions.filter((item) => (!query.get('type') || item.type === query.get('type')) && (!query.get('date_from') || item.created_at.slice(0, 10) >= query.get('date_from')) && (!query.get('date_to') || item.created_at.slice(0, 10) <= query.get('date_to')) && (!query.get('min_points') || Math.abs(item.delta) >= Number(query.get('min_points'))) && (!query.get('max_points') || Math.abs(item.delta) <= Number(query.get('max_points'))));
+        return jsonResponse({ items: rows.slice((page - 1) * size, page * size), total: rows.length, page, page_size: size });
+      }
+      const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="48"><rect width="120" height="48" fill="#f7f8fa"/><text x="60" y="30" text-anchor="middle" fill="#667085" font-size="17">DEMO</text></svg>';
+      return jsonResponse({ captcha_id: 'settings-demo-only', captcha_image: `data:image/svg+xml,${encodeURIComponent(svg)}` });
+    }
     // Explicit local QA: skill requests use an isolated local backend, never fixtures in production.
     if (params.has('skills-live') && /^\/api\/mybots\/[^/]+\/skills(?:\/|$)/.test(path)) return original(url, options);
     if (investmentDemo && /^\/api\/(?:user\/investment-|watchlist|search\/local)/.test(path)) {

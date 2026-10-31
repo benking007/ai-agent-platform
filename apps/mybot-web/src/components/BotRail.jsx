@@ -12,45 +12,23 @@ import {
   setPushAllFinishes,
 } from '../lib/webPush.js';
 import { botBlurb } from '../lib/botIcon.js';
+import { railReplyTitle } from '../lib/railPreview.js';
 import { applyRailIntro, hoverFromTouch } from '../lib/railIntro.js';
 import BotFace from './BotFace.jsx';
 import ConnectorMarket from './ConnectorMarket.jsx';
 import NewBot from '../pages/NewBot.jsx';
 import { useBotActivity } from './BotActivityProvider.jsx';
 import { usePreferences } from './PreferencesProvider.jsx';
+import PanelResizeHandle from './PanelResizeHandle.jsx';
+import AccountAvatar from './AccountAvatar.jsx';
+import { accountApi, readAccountProfile } from '../lib/accountApi.js';
 
 const loadChannelsDialog = () => import('../features/automations/components/ChannelsDialog.jsx');
+const loadSettingsDialog = () => import('./SettingsDialog.jsx');
+const loadGlobalSearchDialog = () => import('./GlobalSearchDialog.jsx');
 
-const LANGUAGE_OPTIONS = [
-  { value: 'zh', labelKey: 'menu.langZh' },
-  { value: 'en', labelKey: 'menu.langEn' },
-];
-
-const THEME_OPTIONS = [
-  { value: 'light', labelKey: 'menu.themeLight' },
-  { value: 'dark', labelKey: 'menu.themeDark' },
-  { value: 'system', labelKey: 'menu.themeSystem' },
-];
-
-function ChoiceGroup({ label, value, options, onChange }) {
-  return (
-    <div className="rail-menu-setting">
-      <p className="rail-menu-label">{label}</p>
-      <div className="rail-choice" role="radiogroup" aria-label={label}>
-        {options.map((option) => (
-          <button
-            key={option.value}
-            type="button"
-            role="radio"
-            aria-checked={value === option.value}
-            onClick={() => onChange(option.value)}
-          >
-            {option.label}
-          </button>
-        ))}
-      </div>
-    </div>
-  );
+function SearchIcon() {
+  return <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" /><path d="m16 16 5 5" /></svg>;
 }
 
 function GridIcon() {
@@ -114,14 +92,21 @@ export default function BotRail({
   onMarketClose,
   onBotCreated,
   onLogout,
+  width = 88,
+  maxWidth = 400,
+  onResize,
+  compact = false,
 }) {
   const navigate = useNavigate();
   const { activity, isUnread, rememberBots } = useBotActivity();
-  const { t, language, themePreference, setLanguage, setThemePreference } = usePreferences();
+  const { t, language } = usePreferences();
   const [introState, setIntroState] = useState({ intro: null, suppressId: null });
   const [accountOpen, setAccountOpen] = useState(false);
   const [channelsOpen, setChannelsOpen] = useState(false);
   const [createOpen, setCreateOpen] = useState(creating);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [profile, setProfile] = useState(readAccountProfile);
 
   const [initial] = useState(accountInitial);
   const [connectedCount, setConnectedCount] = useState(0);
@@ -143,9 +128,22 @@ export default function BotRail({
   const touchTimer = useRef(0);
   const accountRef = useRef(null);
   const accountButtonRef = useRef(null);
+  const settingsFocusFrame = useRef(0);
   const intro = introState.intro;
   const introBot = bots.find((item) => String(item.id) === String(intro?.id));
   const hasUnreadNotifications = bots.some((item) => isUnread(item.id));
+  const expanded = width > 240 || (compact && open);
+  const searchLabel = language === 'en' ? 'Search' : '搜索';
+  const settingsLabel = language === 'en' ? 'Settings' : '设置';
+
+  useEffect(() => {
+    let cancelled = false;
+    const controller = new AbortController();
+    const updated = (event) => setProfile(event.detail || readAccountProfile());
+    window.addEventListener('mybot:profile-updated', updated);
+    accountApi.profile({ signal: controller.signal }).then((next) => { if (!cancelled) setProfile(next); }).catch(() => {});
+    return () => { cancelled = true; controller.abort(); window.removeEventListener('mybot:profile-updated', updated); };
+  }, []);
 
   useEffect(() => { if (creating) setCreateOpen(true); }, [creating]);
 
@@ -182,7 +180,10 @@ export default function BotRail({
     setIntroState((current) => applyRailIntro(current, { type: 'drawer', open }));
   }, [open]);
 
-  useEffect(() => () => window.clearTimeout(touchTimer.current), []);
+  useEffect(() => () => {
+    window.clearTimeout(touchTimer.current);
+    window.cancelAnimationFrame(settingsFocusFrame.current);
+  }, []);
 
   useEffect(() => {
     if (!accountOpen) return undefined;
@@ -214,6 +215,7 @@ export default function BotRail({
   }, [accountOpen]);
 
   function showIntro(id, event) {
+    if (expanded) return;
     const touch = hoverFromTouch(event, touchLock.current);
     let top;
     let left;
@@ -249,6 +251,14 @@ export default function BotRail({
       const next = !prev;
       if (next) setNotify(notifyControlState());
       return next;
+    });
+  }
+
+  function closeSettings() {
+    setSettingsOpen(false);
+    settingsFocusFrame.current = window.requestAnimationFrame(() => {
+      const target = compact ? document.querySelector('.rail-toggle') : accountButtonRef.current;
+      target?.focus({ preventScroll: true });
     });
   }
 
@@ -301,13 +311,27 @@ export default function BotRail({
 
   return (
     <>
-      <aside className={`bot-rail${open ? ' open' : ''}`} aria-label={t('rail.list')}>
+      <aside id="bot-rail" className={`bot-rail${open ? ' open' : ''}${expanded ? ' rail-expanded' : ''}`} aria-label={t('rail.list')} aria-hidden={compact && !open ? true : undefined} inert={compact && !open ? '' : undefined}>
+        <div className="rail-head">
+          <button type="button" className="rail-btn search" data-rail="search" aria-label={searchLabel} title={searchLabel} aria-haspopup="dialog" onClick={() => { setAccountOpen(false); setSearchOpen(true); }}><SearchIcon /></button>
+          <button
+            type="button"
+            className={`rail-btn add${createOpen ? ' on' : ''}`}
+            data-rail="new"
+            aria-label={t('rail.newBot')}
+            title={t('rail.newBot')}
+            aria-haspopup="dialog"
+            aria-expanded={createOpen}
+            onClick={() => { setAccountOpen(false); onClose?.(); setCreateOpen(true); }}
+          ><AddIcon /></button>
+        </div>
         <div className="rail-list">
           {bots.map((item) => {
             const active = String(item.id) === String(activeId);
             const shown = String(intro?.id) === String(item.id);
             const live = isRailBusy(activity, item.id, localBusyId);
             const unread = isUnread(item.id);
+            const preview = railReplyTitle(item.latest_reply) || (language === 'en' ? 'Start a conversation' : '开始对话');
             return (
               <div
                 key={item.id}
@@ -328,6 +352,7 @@ export default function BotRail({
                   onClick={() => chooseBot(item.id)}
                 >
                   <BotFace bot={item} size="md" animated={live} />
+                  <span className="rail-copy"><strong title={item.name}>{item.name}</strong><span title={preview}>{preview}</span></span>
                 </Link>
                 {unread ? <span className="rail-unread-dot" aria-hidden="true" /> : null}
               </div>
@@ -335,18 +360,6 @@ export default function BotRail({
           })}
         </div>
         <div className="rail-foot">
-          <button
-            type="button"
-            className={`rail-btn add${createOpen ? ' on' : ''}`}
-            data-rail="new"
-            aria-label={t('rail.newBot')}
-            title={t('rail.newBot')}
-            aria-haspopup="dialog"
-            aria-expanded={createOpen}
-            onClick={() => { setAccountOpen(false); onClose?.(); setCreateOpen(true); }}
-          >
-            <AddIcon />
-          </button>
           {createOpen ? (
             <NewBot
               onClose={() => {
@@ -375,6 +388,7 @@ export default function BotRail({
             }}
           >
             <GridIcon />
+            <span className="rail-connectors-copy">{t('rail.connectors')}</span>
           </button>
           <ConnectorMarket
             open={marketOpen}
@@ -395,11 +409,12 @@ export default function BotRail({
               title={t('menu.account')}
               onClick={toggleAccount}
             >
-              <span className="rail-avatar" aria-hidden="true">{initial || <ProfileIcon />}</span>
+              <span className="rail-avatar" aria-hidden="true">{profile ? <AccountAvatar profile={profile} /> : initial || <ProfileIcon />}</span>
               {hasUnreadNotifications ? <span className="rail-account-status" aria-hidden="true" /> : null}
             </button>
             {accountOpen ? (
               <div className="rail-menu" role="menu">
+                <button type="button" role="menuitem" onClick={() => { setAccountOpen(false); onClose?.(); setSettingsOpen(true); }}>{settingsLabel}</button>
                 <button
                   type="button"
                   role="menuitemcheckbox"
@@ -436,24 +451,6 @@ export default function BotRail({
                   </button>
                 ) : null}
                 {pushNote ? <p className="rail-menu-note">{pushNote}</p> : null}
-                <ChoiceGroup
-                  label={t('menu.language')}
-                  value={language}
-                  options={LANGUAGE_OPTIONS.map((option) => ({
-                    value: option.value,
-                    label: t(option.labelKey),
-                  }))}
-                  onChange={setLanguage}
-                />
-                <ChoiceGroup
-                  label={t('menu.appearance')}
-                  value={themePreference}
-                  options={THEME_OPTIONS.map((option) => ({
-                    value: option.value,
-                    label: t(option.labelKey),
-                  }))}
-                  onChange={setThemePreference}
-                />
                 <button type="button" role="menuitem" onClick={() => { setAccountOpen(false); onClose?.(); setChannelsOpen(true); }}>{t('schedule.manageChannels')}</button>
                 <button type="button" role="menuitem" onClick={() => { void logout(); }}>
                   {t('menu.logout')}
@@ -462,10 +459,13 @@ export default function BotRail({
             ) : null}
           </div>
         </div>
+        {!compact && onResize ? <PanelResizeHandle side="left" value={width} minimum={88} maximum={maxWidth} onResize={onResize} label={language === 'en' ? 'Resize bot sidebar' : '调整机器人侧栏宽度'} controls="bot-rail" /> : null}
       </aside>
+      {searchOpen ? <LazyDialog load={loadGlobalSearchDialog} title={searchLabel} onClose={() => setSearchOpen(false)} /> : null}
+      {settingsOpen ? <LazyDialog load={loadSettingsDialog} title={settingsLabel} onLogout={logout} onClose={closeSettings} /> : null}
       {channelsOpen ? <LazyDialog load={loadChannelsDialog} title={t('schedule.manageChannels')} onClose={() => setChannelsOpen(false)} /> : null}
       {open ? <div className="rail-backdrop" onClick={() => onClose?.()} /> : null}
-      {intro && introBot ? (
+      {!expanded && intro && introBot ? (
         <div
           id={`bot-intro-${introBot.id}`}
           className="bot-intro"

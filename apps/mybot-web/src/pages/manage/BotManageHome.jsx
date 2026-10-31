@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
-import { Link, useNavigate, useOutletContext, useParams } from 'react-router-dom';
+import { Link, useNavigate, useOutletContext, useParams, useSearchParams } from 'react-router-dom';
 import { mybotsApi } from '../../api.js';
 import BotFace from '../../components/BotFace.jsx';
 import DeleteBotDialog from '../../components/DeleteBotDialog.jsx';
+import AnalysisHistoryDialog from '../../components/AnalysisHistoryDialog.jsx';
 import { useTranslation } from '../../components/PreferencesProvider.jsx';
 import ManageScaffold from './ManageScaffold.jsx';
 import LazyDialog from '../../components/LazyDialog.jsx';
@@ -24,10 +25,10 @@ function RowIcon({ kind }) {
       </span>
     );
   }
-  if (kind === 'expert') {
+  if (kind === 'analysis') {
     return (
       <span className="manage-row-icon" aria-hidden="true">
-        {'<>'}
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"><path d="M4 5h16v14H4zM8 15v-3M12 15V9M16 15v-5" /></svg>
       </span>
     );
   }
@@ -62,10 +63,10 @@ function RowIcon({ kind }) {
   );
 }
 
-function ManageRow({ to, onClick, kind, label, badge }) {
+function ManageRow({ to, onClick, kind, label, badge, buttonRef }) {
   const Tag = to ? Link : 'button';
   return (
-    <Tag {...(to ? { to } : { type: 'button', onClick })} className="manage-row">
+    <Tag {...(to ? { to } : { type: 'button', onClick })} ref={buttonRef} className="manage-row">
       <RowIcon kind={kind} />
       <span className="manage-row-label">{label}</span>
       {badge ? <span className="manage-row-badge">{badge}</span> : null}
@@ -79,10 +80,13 @@ export default function BotManageHome() {
   const { id: botId } = useParams();
   const { bots, removeBot, directoryError } = useOutletContext();
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const analysisHistoryOpen = searchParams.get('analysis') === 'history';
+  const historyTriggerRef = useRef(null);
+  const historyAnchorRef = useRef(null);
   const [skillsOpen, setSkillsOpen] = useState(false);
   const [skillCount, setSkillCount] = useState(0);
   const [skillsRevision, setSkillsRevision] = useState(0);
-  const [stats, setStats] = useState({ in_progress: 0, completed: 0 });
   const [scheduleEnabled, setScheduleEnabled] = useState(0);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -126,26 +130,6 @@ export default function BotManageHome() {
   useEffect(() => {
     if (!botId) return undefined;
     let cancelled = false;
-    mybotsApi.expertCallStats(botId)
-      .then((data) => {
-        if (!cancelled) {
-          setStats({
-            in_progress: Number(data?.in_progress) || 0,
-            completed: Number(data?.completed) || 0,
-          });
-        }
-      })
-      .catch(() => {
-        if (!cancelled) setStats({ in_progress: 0, completed: 0 });
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [botId]);
-
-  useEffect(() => {
-    if (!botId) return undefined;
-    let cancelled = false;
     mybotsApi.schedules(botId)
       .then((data) => {
         if (!cancelled) setScheduleEnabled(Number(data?.enabled_count) || 0);
@@ -160,9 +144,14 @@ export default function BotManageHome() {
 
   useEffect(() => { const controller = new AbortController(); botSkillsApi(botId).list(controller.signal).then((data) => { if (!controller.signal.aborted) setSkillCount(data.enabled_count || 0); }).catch(() => {}); return () => controller.abort(); }, [botId, skillsRevision]);
 
-  const expertBadge = stats.in_progress > 0
-    ? t('manage.inProgress', { count: stats.in_progress })
-    : (stats.completed > 0 ? t('manage.completed', { count: stats.completed }) : null);
+  function setAnalysisHistoryOpen(open) {
+    setSearchParams((previous) => {
+      const next = new URLSearchParams(previous);
+      if (open) next.set('analysis', 'history');
+      else next.delete('analysis');
+      return next;
+    }, { replace: true });
+  }
 
   return (
     <ManageScaffold
@@ -188,12 +177,12 @@ export default function BotManageHome() {
           </span>
         )}
       </div>
-      <nav className="manage-menu" aria-label={t('manage.title')}>
+      <nav className="manage-menu" aria-label={t('manage.title')} ref={historyAnchorRef}>
         <ManageRow
-          to={`/${botId}/manage/expert`}
-          kind="expert"
-          label={t('manage.expert')}
-          badge={expertBadge}
+          onClick={() => setAnalysisHistoryOpen(true)}
+          buttonRef={historyTriggerRef}
+          kind="analysis"
+          label={t('manage.analysisHistory')}
         />
         <ManageRow
           to={`/${botId}/manage/schedules`}
@@ -229,6 +218,7 @@ export default function BotManageHome() {
       >
         {t('bot.delete')}
       </button>
+      {bot && analysisHistoryOpen ? <AnalysisHistoryDialog key={botId} botId={botId} anchorRef={historyAnchorRef} triggerRef={historyTriggerRef} onClose={() => setAnalysisHistoryOpen(false)} /> : null}
       {bot && skillsOpen ? <LazyDialog load={loadSkillsDialog} title={t('skills.title')} botId={botId} themeStyle={automationTheme(bot)} onClose={() => setSkillsOpen(false)} onChanged={() => setSkillsRevision((value) => value + 1)} /> : null}
       {bot && confirmDelete ? (
         <DeleteBotDialog

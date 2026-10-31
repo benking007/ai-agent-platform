@@ -10,7 +10,7 @@ function phaseLabel(turn, english) {
   const labels = {
     queued: ['排队', 'Queued'], planning: ['规划中', 'Planning'], running: ['执行中', 'Working'], finalizing: ['整理中', 'Finalizing'],
     paused: ['暂停', 'Paused'], waiting_user: ['待确认', 'Waiting for you'], completed: ['完成', 'Completed'], succeeded: ['完成', 'Completed'],
-    partial: ['阶段性结果', 'Partial'], failed: ['未完成', 'Not completed'], cancelled: ['停止', 'Stopped'], expired: ['过期', 'Expired'],
+    partial: ['已结束', 'Ended'], failed: ['可重试', 'Retry'], cancelled: ['停止', 'Stopped'], expired: ['过期', 'Expired'],
   };
   return labels[phase]?.[english ? 1 : 0] || (english ? 'History' : '历史');
 }

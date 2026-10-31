@@ -272,6 +272,8 @@ button {
 }
 
 .bot-rail {
+  position: relative;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
   width: var(--rail-w);
   min-width: var(--rail-w);
   flex: none;
@@ -283,6 +285,58 @@ button {
   padding: 14px 0 12px;
   z-index: 6;
 }
+
+/* Desktop split views keep one measured rail width across chat, management,
+   readers and dialogs. The handles overlay the border, never the composer. */
+.panel-resize-handle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 9px;
+  z-index: 12;
+  touch-action: none;
+  cursor: col-resize;
+  outline: none;
+}
+.panel-resize-left { right: -5px; }
+.panel-resize-right { left: -5px; }
+.panel-resize-handle::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 4px;
+  width: 2px;
+  background: transparent;
+  transition: background-color 120ms ease;
+}
+.panel-resize-handle:hover::after,
+.panel-resize-handle:focus-visible::after,
+.panel-resize-handle.dragging::after { background: var(--brand, var(--accent)); }
+.rail-head { display: flex; flex-direction: column; align-items: center; gap: 4px; width: 100%; padding: 0 0 14px; flex: none; }
+.rail-head .rail-btn { width: 40px; height: 40px; border-radius: 50%; color: var(--rail-control); }
+.rail-head .rail-btn:focus-visible { outline: 2px solid var(--brand); outline-offset: 3px; }
+.rail-copy, .rail-connectors-copy { display: none; }
+.rail-avatar img { display: block; width: 100%; height: 100%; object-fit: cover; border-radius: inherit; }
+.rail-avatar > .settings-avatar { width: 100%; height: 100%; min-width: 0; display: grid; place-items: center; border-radius: inherit; color: #fff; font-size: 13px; line-height: 1; }
+.bot-rail.rail-expanded { align-items: stretch; padding-left: 12px; padding-right: 12px; }
+.rail-expanded .rail-head { flex-direction: row; justify-content: flex-end; gap: 8px; padding: 0 2px 16px; }
+.rail-expanded .rail-head .rail-btn { width: 40px; height: 40px; border: 1px solid var(--line); background: var(--surface); }
+.rail-expanded .rail-list { align-items: stretch; gap: 6px; padding-bottom: 16px; }
+.rail-expanded .rail-item { display: block; min-width: 0; }
+.rail-expanded .rail-icon { width: 100%; min-height: 74px; height: auto; display: flex; align-items: center; gap: 13px; padding: 12px; border-radius: 16px; overflow: hidden; }
+.rail-expanded .rail-icon > .bot-face { flex: none; }
+.rail-expanded .rail-copy { display: flex; flex: 1; min-width: 0; flex-direction: column; gap: 5px; padding-right: 4px; line-height: 1.35; }
+.rail-copy strong, .rail-copy > span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.rail-copy strong { font-size: 14px; font-weight: 600; color: var(--ink); }
+.rail-copy > span { font-size: 12px; font-weight: 400; color: var(--muted); }
+.rail-expanded .rail-icon:hover { background-color: var(--rail-hover); }
+.rail-expanded .rail-unread-dot { top: 17px; bottom: auto; right: 8px; width: 7px; height: 7px; }
+.rail-expanded .rail-foot { flex-direction: row; justify-content: flex-start; gap: 10px; width: 100%; }
+.rail-expanded .rail-account { order: 0; margin-top: 0; flex: none; }
+.rail-expanded .rail-foot > .connectors { order: 1; display: flex; justify-content: center; gap: 8px; flex: 1; min-width: 0; width: auto; height: 44px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); font-size: 13px; }
+.rail-expanded .rail-foot > .connectors svg { width: 17px; height: 17px; flex: none; }
+.rail-expanded .rail-connectors-copy { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* Theme only the conversation and its reader; sidebar/account indicators keep
    their own meaning instead of changing with the selected bot. */
@@ -1976,8 +2030,9 @@ html[data-theme="dark"] .chat-shell > .reader-shade {
 }
 
 .delivery-pill .delivery-face .bot-face {
-  width: 16px;
-  height: 16px;
+  /* Keep the shared BotFace size/shape tokens. A fixed square here used to
+     turn a saved capsule into a circle and disagree with the running avatar. */
+  flex-shrink: 0;
 }
 
 .bot-mention {
@@ -3151,7 +3206,11 @@ html[data-theme="dark"] .error-notice-icon { background: #3a3021; color: #edc181
        Those use backdrop-filter and otherwise paint over this fixed rail. */
     z-index: 20;
     transform: translate3d(0, 0, 0);
+    width: min(360px, calc(100vw - 48px));
+    min-width: 0;
   }
+
+  .panel-resize-handle { display: none; }
 
   .bot-rail:not(.open) ~ .bot-intro {
     display: none;
@@ -3176,6 +3235,7 @@ html[data-theme="dark"] .error-notice-icon { background: #3a3021; color: #edc181
 
   /* Keep the name chip in the chat column, clear of the 88px avatar rail. */
   .chat-body:has(.bot-rail.open) .identity-chip {
+    visibility: hidden;
     left: calc(50% + var(--rail-w) / 2);
     max-width: calc(100% - var(--rail-w) - 32px);
     z-index: 4;
@@ -4913,7 +4973,7 @@ html[data-theme="dark"] .library-badge.tone-json { color: #e6b15a; }
 .turn-plan-error { margin: 0 14px 12px; color: var(--danger); overflow-wrap: anywhere; }
 .turn-connection-hint { margin: 0 6px 8px; padding: 8px 10px; border-radius: 10px; background: var(--surface); color: var(--muted); font-size: 12px; line-height: 1.6; }
 .execution-launcher { display: flex; align-items: center; gap: 7px; width: fit-content; min-height: 36px; margin: 0 0 8px 36px; padding: 2px 5px 2px 0; border: 0; background: transparent; cursor: pointer; color: var(--muted); }
-.execution-launcher .bot-face { width: 28px; height: 28px; }
+.execution-launcher .bot-face { flex-shrink: 0; }
 .execution-avatar { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; flex: 0 0 28px; pointer-events: none; transform-origin: 50% 70%; }
 .execution-avatar.is-working { animation: execution-avatar-sway 1.85s ease-in-out infinite; }
 .execution-status-mark { display: block; width: 13px; height: 13px; border: 1.5px solid var(--line); border-radius: 50%; box-sizing: border-box; }
@@ -4937,6 +4997,25 @@ html[data-theme="dark"] .library-badge.tone-json { color: #e6b15a; }
 .execution-history-list button:hover { background: var(--soft); }
 .execution-history-title { overflow-wrap: anywhere; }
 .execution-history-meta { color: var(--muted); font-size: 11px; }
+.analysis-history-shade { position: fixed; inset: 0; z-index: 180; background: rgba(0, 0, 0, .25); overscroll-behavior: contain; }
+.analysis-history-dialog { width: min(680px, 100%); }
+.analysis-history-list { display: grid; gap: 10px; list-style: none; margin: 0; padding: 0; }
+.analysis-history-list button, .analysis-history-static { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px 16px; width: 100%; padding: 16px 18px; border: 1px solid var(--line); border-radius: 13px; background: transparent; color: var(--ink); text-align: left; font: inherit; }
+.analysis-history-list button { cursor: pointer; }
+.analysis-history-list button:hover { background: var(--soft); }
+.analysis-history-list button:focus-visible, .analysis-history-notice button:focus-visible, .analysis-history-more button:focus-visible { outline: 2px solid var(--focus-line); outline-offset: 3px; }
+.analysis-history-title { grid-column: 1; overflow-wrap: anywhere; font-size: 14px; line-height: 1.65; font-weight: 450; }
+.analysis-history-meta { display: flex; flex-wrap: wrap; gap: 5px 12px; grid-column: 1; color: var(--muted); font-size: 11px; line-height: 1.6; }
+.analysis-history-list .manage-row-chevron { grid-column: 2; grid-row: 1 / 3; align-self: center; }
+.analysis-history-notice { margin: 10px 0 20px; color: var(--muted); }
+.analysis-history-notice p { margin: 0 0 10px; }
+.analysis-history-notice button, .analysis-history-more button { padding: 7px 13px; border: 1px solid var(--line); border-radius: 9px; background: transparent; color: var(--ink); font: inherit; cursor: pointer; }
+.analysis-history-more { padding-top: 20px; text-align: center; }
+.analysis-history-more button:disabled { color: var(--muted); cursor: default; }
+.analysis-history-reader { position: relative; display: flex; width: min(980px, 100%); height: 100%; min-width: 0; min-height: 0; border-radius: 20px; overflow: hidden; background: var(--surface); box-shadow: 0 16px 60px rgba(0,0,0,.16); }
+.analysis-history-reader .reader-shade { position: relative; inset: auto; z-index: auto; width: 100%; height: 100%; }
+.analysis-history-reader .reader-sheet { border-radius: 0; width: 100%; height: 100%; max-height: 100%; }
+@media (max-width: 480px) { .analysis-history-list button, .analysis-history-static { padding: 14px; } .analysis-history-reader { border-radius: 16px; } }
 .execution-drawer .turn-plan-card { width: 100%; }
 .execution-tool-progress { margin-top: 18px; color: var(--muted); font-size: 12px; }
 .execution-tool-progress summary { cursor: pointer; padding: 5px 0; }
@@ -4951,7 +5030,9 @@ html[data-theme="dark"] .library-badge.tone-json { color: #e6b15a; }
 .execution-drawer .turn-connection-hint { margin: 16px 0 0; }
 @keyframes execution-spin { to { transform: rotate(360deg); } }
 @keyframes execution-avatar-sway { 0%, 100% { transform: translateX(-1px) rotate(-2.5deg); } 50% { transform: translateX(1px) rotate(2.5deg); } }
-@keyframes execution-slide-in { from { transform: translateY(28px); opacity: .6; } to { transform: translateY(0); opacity: 1; } }
+/* Keep the paper opaque on every animation frame; fading the whole panel
+   makes underlying management text bleed through report/history rows. */
+@keyframes execution-slide-in { from { transform: translateY(28px); } to { transform: translateY(0); } }
 @media (prefers-reduced-motion: reduce) { .execution-avatar.is-working, .execution-status-mark.is-running, .execution-drawer { animation: none; } .execution-status-mark.is-running { border-color: var(--user, var(--ink)); } }
 @media (max-width: 480px) {
   .turn-plan-card { width: 100%; }

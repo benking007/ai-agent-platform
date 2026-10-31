@@ -84,13 +84,29 @@ def ensure_mybot_page_share_schema(conn) -> None:
         )
 
 
+def _public_share_title(title: str, source: str | None) -> str:
+    if source != "bot":
+        return title
+    from .mybot_public_response import NEUTRAL_UNAVAILABLE_RESPONSE, sanitize_public_response
+    shown = sanitize_public_response(title).text
+    return "分析结果" if not shown.strip() or shown == NEUTRAL_UNAVAILABLE_RESPONSE else shown
+
+
+def _source_metadata_columns() -> str:
+    # This correlated, primary-key lookup keeps source provenance private and
+    # verifies its owner/Bot instead of trusting a caller-supplied source flag.
+    return (_METADATA_COLUMNS + ", (SELECT source FROM library_item l WHERE "
+            "l.id=mybot_page_share.library_item_id AND l.user_id=mybot_page_share.user_id "
+            "AND l.bot_id=mybot_page_share.bot_id) AS page_source")
+
+
 def _metadata(row) -> dict:
     token = str(row["token"])
     return {
         "id": int(row["id"]),
         "bot_id": int(row["bot_id"]),
         "library_item_id": int(row["library_item_id"]),
-        "title": str(row["title"]),
+        "title": _public_share_title(str(row["title"]), row["page_source"] if "page_source" in row.keys() else None),
         "token": token,
         "status": "revoked" if row["revoked_at"] is not None else "active",
         "created_at": str(row["created_at"]),
@@ -109,7 +125,7 @@ def _own_bot(conn, user_id: int, bot_id: int) -> None:
 
 def _own_share(conn, user_id: int, bot_id: int, share_id: int):
     row = conn.execute(
-        f"SELECT {_METADATA_COLUMNS} FROM mybot_page_share WHERE id = ? AND user_id = ? AND bot_id = ?",
+        f"SELECT {_source_metadata_columns()} FROM mybot_page_share WHERE id = ? AND user_id = ? AND bot_id = ?",
         (share_id, user_id, bot_id),
     ).fetchone()
     if row is None:
@@ -140,10 +156,13 @@ def _page_snapshot(row, user_id: int) -> tuple[str, str]:
         raise HTTPException(status_code=415, detail="Page 必须是文本文件")
     if not markdown.strip():
         raise HTTPException(status_code=400, detail="Page 内容为空")
+    if row["source"] == "bot":
+        from .mybot_public_response import sanitize_public_response
+        markdown = sanitize_public_response(markdown).text
     title = str(row["title"] or "Page").strip()
     if Path(title).suffix.lower() in _PAGE_EXTENSIONS:
         title = str(Path(title).with_suffix(""))
-    return (title or "Page")[:191], markdown
+    return _public_share_title((title or "Page")[:191], str(row["source"] or "")), markdown
 
 
 @router.post("/api/mybots/{bot_id}/page-shares", status_code=201)
@@ -177,7 +196,7 @@ def list_page_shares(bot_id: int, user: CurrentUser):
     with get_conn() as conn:
         _own_bot(conn, uid, bot_id)
         rows = conn.execute(
-            f"SELECT {_METADATA_COLUMNS} FROM mybot_page_share WHERE user_id = ? AND bot_id = ? ORDER BY id DESC",
+            f"SELECT {_source_metadata_columns()} FROM mybot_page_share WHERE user_id = ? AND bot_id = ? ORDER BY id DESC",
             (uid, bot_id),
         ).fetchall()
     return JSONResponse({"items": [_metadata(row) for row in rows]}, headers=_PUBLIC_HEADERS)
@@ -218,13 +237,25 @@ def get_public_page_share(token: str):
     if _TOKEN_RE.fullmatch(token):
         with get_conn() as conn:
             row = conn.execute(
-                "SELECT s.title, s.markdown, s.created_at FROM mybot_page_share s "
+                "SELECT s.title, s.markdown, s.created_at, l.source AS page_source FROM mybot_page_share s "
                 "JOIN mybot b ON b.id = s.bot_id AND b.user_id = s.user_id "
+                "LEFT JOIN library_item l ON l.id=s.library_item_id AND l.user_id=s.user_id AND l.bot_id=s.bot_id "
                 "WHERE s.token = ? AND s.revoked_at IS NULL", (token,),
             ).fetchone()
     if row is None:
         return JSONResponse({"detail": "分享不存在或已停止"}, status_code=404, headers=_PUBLIC_HEADERS)
+    markdown = str(row["markdown"])
+    # Historical immutable snapshots can outlive their source library row.
+    # For those, only the exact old platform wrapper proves generated origin;
+    # don't apply a broad vocabulary filter to arbitrary uploaded documents.
+    legacy_wrapper = (row["page_source"] is None and (
+        re.match(r"^\s*(?:\*\*|__)?本次研究仍存在未解决的证据或核验缺口[，,]", markdown)
+        or all(f"## {heading}" in markdown for heading in ("本次请求目标", "执行情况", "未能回答的原因"))
+    ))
+    if row["page_source"] == "bot" or legacy_wrapper:
+        from .mybot_public_response import sanitize_public_response
+        markdown = sanitize_public_response(markdown).text
     return JSONResponse({
-        "title": str(row["title"]), "markdown": str(row["markdown"]),
+        "title": _public_share_title(str(row["title"]), row["page_source"]), "markdown": markdown,
         "created_at": str(row["created_at"]),
     }, headers=_PUBLIC_HEADERS)

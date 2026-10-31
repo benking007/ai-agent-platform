@@ -442,6 +442,21 @@ test('failed expert turn keeps to-pill 投递未完成 and never says 消息来�
   assert.equal(items[2].role, 'bot');
 });
 
+test('empty failed replies use neutral copy rather than exposing platform diagnostics', () => {
+  setActiveLanguage('zh');
+  try {
+    for (const extra of [{}, { cards: [{ type: 'reader', markdown: '# Owned report\n\nKept facts', title: 'Owned report' }] }]) {
+      const items = threadItems([{ id: 99, status: 'failed', user_message: '请分析现金流', answer: '', error: 'LLM provider schema failed: /private/platform/logs', ...extra }]);
+      assert.equal(items.at(-1).text, '这次暂时无法回复，请稍后再试。');
+      assert.equal(items.some((item) => /LLM provider|schema failed|private\/platform/.test(item.text || '')), false);
+    }
+    const kept = threadItems([{ id: 100, status: 'partial', user_message: '请分析现金流', answer: '现金流改善，但仍须关注应收账款周转风险。', error: 'INTERNAL_ERROR' }]);
+    assert.equal(kept.at(-1).text, '现金流改善，但仍须关注应收账款周转风险。');
+    setActiveLanguage('en');
+    assert.equal(threadItems([{ id: 101, status: 'failed', answer: '' }]).at(-1).text, 'Unable to reply right now. Please try again later.');
+  } finally { setActiveLanguage(null); }
+});
+
 test('deliveryOpenUrl keeps workbench query context', () => {
   const url = deliveryOpenUrl({
     call_id: 'exp_open',
@@ -493,7 +508,8 @@ test('peer_bot tips show 已发消息给 and 投递未完成 without expert quer
   assert.deepEqual(failedItems.map((item) => item.role), ['user', 'delivery', 'bot']);
   assert.equal(failedItems[1].delivery.status, 'failed');
   assert.equal(deliveryVerb(failedItems[1].delivery.direction, failedItems[1].delivery.status), '投递未完成');
-  assert.equal(failedItems.at(-1).text, '专家内部错误');
+  assert.equal(failedItems.at(-1).text, '这次暂时无法回复，请稍后再试。');
+  assert.equal(failedItems.some((item) => item.text === '专家内部错误'), false);
   assert.equal(deliveryOpenUrl(failedItems[1].delivery), 'https://invstbot.com/42');
   assert.equal(new URL(deliveryOpenUrl(failedItems[1].delivery)).searchParams.get('expert_call_id'), null);
 });
@@ -612,7 +628,7 @@ test('one bot pair keeps a single tip that follows the latest hop', () => {
   assert.equal(failedTips.length, 1);
   assert.equal(failedTips[0].delivery.call_id, 'peer-bad');
   assert.equal(deliveryVerb(failedTips[0].delivery.direction, failedTips[0].delivery.status), '投递未完成');
-  assert.equal(failedLater.at(-1).text, '发送失败');
+  assert.equal(failedLater.at(-1).text, '这次暂时无法回复，请稍后再试。');
   assert.equal(failedLater.some((item) => item.text === '恒生电子收盘 19.74'), true);
 
   const inbound = threadItems([

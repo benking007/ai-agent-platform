@@ -108,6 +108,16 @@ export function resolveIcon(bot) {
   };
 }
 
+/** One Bot ID has one current face across delivery chips and execution UI.
+ * Never match by display name: two independently owned Bots may share a name.
+ */
+export function currentBotIdentity(snapshot, directory = []) {
+  if (!snapshot || typeof snapshot !== 'object') return null;
+  const id = snapshot.id;
+  const current = id == null || !Array.isArray(directory) ? null : directory.find((item) => String(item?.id) === String(id));
+  return current || snapshot;
+}
+
 export function compactIcon(icon) {
   const parsed = parseIcon(icon);
   if (!parsed?.shape && !parsed?.color) return null;
