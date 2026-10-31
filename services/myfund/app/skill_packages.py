@@ -55,6 +55,8 @@ def path_name(raw: str) -> str:
         raise PackageError(
             f"Unsupported file: {raw}; scripts and binary files are not supported in phase one"
         )
+    # Untrusted uploads stay inert. Official skills/ packages, including
+    # scripts/, are loaded for bots by official_bot_skills and are not stripped.
     if "scripts" in path.parts or len(path.parts) > 5:
         raise PackageError(
             "Script directories or deeply nested paths are not supported"

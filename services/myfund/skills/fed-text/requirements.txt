@@ -1,0 +1,2 @@
+# Fed：仅标准库。ECB：需要 certifi（系统 CA 对 ecb.europa.eu 会 SSL 失败）
+certifi
