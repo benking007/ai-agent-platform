@@ -161,10 +161,10 @@ def load_recent_turns(
             cols = table_columns(conn, "mybot_run") or set()
             origin_sql = ", origin" if "origin" in cols else ""
             rows = conn.execute(
-                "SELECT user_message, answer"
+                "SELECT id,user_message,answer,status"
                 f"{origin_sql} FROM mybot_run "
                 "WHERE bot_id = ? AND user_id = ? AND id < ? "
-                "AND status = 'succeeded' "
+                "AND status IN ('succeeded','partial') "
                 "ORDER BY id DESC LIMIT ?",
                 (int(bot_id), int(user_id), int(before_run_id), cap),
             ).fetchall()
@@ -174,6 +174,8 @@ def load_recent_turns(
         )
         return ()
     from .mybot_wake import wake_origin_stays_local
+    from .library_page import split_library_page_marker
+    from .mybot_page_context import hydrate_turn_page_context, mark_partial_history
 
     lines: list[str] = []
     for row in reversed(list(rows or ())):
@@ -188,7 +190,19 @@ def load_recent_turns(
             user = _clip_snippet(str(row["user_message"] or "").strip())
         if user:
             lines.append(f"用户：{user}")
-        answer = _clip_snippet(str(row["answer"] or "").strip())
+        answer = str(row["answer"] or "").strip()
+        partial = str(row["status"] or "") == "partial"
+        # Ordinary briefs keep their single history SELECT. Only a compact
+        # partial Page card needs this bounded recovery; the marker cannot
+        # select a file (the reader rechecks the run and owned source_ref).
+        if partial and split_library_page_marker(answer)[1] is not None:
+            page = hydrate_turn_page_context(user_id=user_id, bot_id=bot_id,
+                run_id=int(row["id"]), max_chars=1200)
+            if page is not None:
+                answer = page
+        if partial:
+            answer = mark_partial_history(answer)
+        answer = _clip_snippet(answer)
         if answer:
             lines.append(f"助手：{answer}")
     return tuple(lines)

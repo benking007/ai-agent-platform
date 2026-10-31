@@ -50,6 +50,19 @@ test('a control conflict exposes the latest plan without pretending the action s
   } finally { mock.restore(); }
 });
 
+test('legacy cancellation targets one exact bot/run and does not abort the caller before acknowledgement', async () => {
+  const controller = new AbortController();
+  const mock = withFetch(() => jsonResponse({ run: { id: 7, bot_id: 2, status: 'cancelled' } }));
+  try {
+    const result = await mybotsApi.cancelRun('bot/2', 'run/7', { signal: controller.signal });
+    assert.equal(mock.calls[0].url, '/api/mybots/bot%2F2/runs/run%2F7/cancel');
+    assert.equal(mock.calls[0].options.method, 'POST');
+    assert.equal(mock.calls[0].options.signal, controller.signal);
+    assert.equal(controller.signal.aborted, false);
+    assert.equal(result.run.status, 'cancelled');
+  } finally { mock.restore(); }
+});
+
 test('bot deletion uses the bot-scoped DELETE route and propagates a busy response', async () => {
   const mock = withFetch((url) => url.endsWith('/busy')
     ? jsonResponse({ detail: 'still running' }, 409)

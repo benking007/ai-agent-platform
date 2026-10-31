@@ -1147,6 +1147,8 @@ async def plan_todo_items(
 
     MyBot 传入自己的 key，避免规划轮悄悄走 MyFund 默认模型。
     """
+    from .mybot_run_lifecycle import assert_legacy_execution_active
+    await asyncio.to_thread(assert_legacy_execution_active)
     prompt = (user_prompt or "").strip()
     if not prompt:
         return None
@@ -1992,6 +1994,8 @@ async def run_agent(
     ``image_paths is None`` 时才从本轮正文的 ``[图片附件]`` 标记里找图；
     传空列表表示本轮没有附件，近窗里的 ``bot.png`` / 旧标记不会被编进去。
     """
+    from .mybot_run_lifecycle import assert_legacy_execution_active
+    await asyncio.to_thread(assert_legacy_execution_active)
     run_started_at = time.monotonic()
     events: list[AgentEvent] = []
     usage = _empty_usage()
@@ -2706,6 +2710,8 @@ async def run_agent(
                                             stage="finalization" if active_model_final else str((context or {}).get("_mybot_turn_stage") or "main"), **completion_kwargs)
 
     async def _run_turn_handler(name, arguments, allowlist, tool_context):
+        from .mybot_run_lifecycle import assert_legacy_execution_active
+        await asyncio.to_thread(assert_legacy_execution_active)
         if work_executor is not None and name in {"dispatch_subagent", "dispatch_to_expert"}:
             return json.dumps({"ok": False, "code": "turn_legacy_delegation_denied"}), None
         signature = (name, json.dumps(arguments, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str))
@@ -3116,6 +3122,12 @@ async def run_agent(
         messages.append({"role": "system", "content": final_instruction})
         messages.append({"role": "user", "content": final_instruction})
         _manage_run_context()
+        # A reserved finalization window is not permission to keep executing
+        # after Stop. CancelledError must pass through all fallback handlers.
+        if _cancel_requested(context):
+            raise asyncio.CancelledError
+        from .mybot_run_lifecycle import assert_legacy_execution_active
+        await asyncio.to_thread(assert_legacy_execution_active)
         llm_started = time.monotonic()
         final_timeout = _finalization_timeout(
             context, single_llm_timeout, role_key
@@ -3283,9 +3295,13 @@ async def run_agent(
         if retryable_finalization_error:
             # Keep the provider retry signal while guaranteeing this attempt
             # itself already carries a non-empty deterministic answer.
-            return _pack_result(answer, finish_reason, error=final_error)
+            result = _pack_result(answer, finish_reason, error=final_error)
+            result.deterministic_fallback = True
+            return result
         _emit(events, "answer", answer, on_event=on_event)
-        return _pack_result(answer, finish_reason)
+        result = _pack_result(answer, finish_reason, error=final_error or reason)
+        result.deterministic_fallback = True
+        return result
 
     async def _finish_gracefully(reason: str) -> AgentResult:
         nonlocal finalization_attempted

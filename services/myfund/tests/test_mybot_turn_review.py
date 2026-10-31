@@ -44,6 +44,17 @@ class FinalTurnReviewTests(unittest.IsolatedAsyncioTestCase):
             ensure_turn(self.uid, self.bid, rid, text=text)
         return rid
 
+    def tearDown(self):
+        # Global queue draining deliberately considers every Bot. Keep each
+        # synthetic fixture terminal so later tests cannot execute this one's
+        # queued work when thread offloading adds scheduling boundaries.
+        with get_conn() as conn:
+            conn.execute("UPDATE mybot SET enabled=0 WHERE id=? AND user_id=?", (self.bid, self.uid))
+            conn.execute("UPDATE mybot_turn_state SET phase='cancelled',outcome='cancelled',execution_owner=NULL,lease_until=NULL,fencing_token=fencing_token+1 "
+                         "WHERE user_id=? AND bot_id=? AND phase NOT IN ('completed','partial','cancelled','failed')", (self.uid, self.bid))
+            conn.execute("UPDATE mybot_run SET status='cancelled',finished_at=CURRENT_TIMESTAMP,execution_owner=NULL,execution_lease_until=NULL "
+                         "WHERE user_id=? AND bot_id=? AND status IN ('running','queued')", (self.uid, self.bid))
+
     def row(self, rid):
         with get_conn() as conn:
             return dict(conn.execute("SELECT * FROM mybot_run WHERE id=?", (rid,)).fetchone())

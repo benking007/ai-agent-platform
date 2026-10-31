@@ -8,6 +8,8 @@ import re
 from collections.abc import Iterable
 from typing import Any
 
+from .text_quality import text_quality_issue
+
 logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
@@ -158,6 +160,8 @@ def _tool_result_failed(text: str) -> bool:
     value = str(text or "").strip()
     if not value:
         return True
+    if text_quality_issue(value):
+        return True
     try:
         payload = json.loads(value)
     except (TypeError, ValueError):
@@ -251,30 +255,43 @@ def build_deterministic_chat_summary(
     empty_events = [
         (label, text)
         for label, text in tool_events
-        if text
-        and not text.startswith("[工具跳过]")
-        and not _tool_result_failed(text)
-        and _tool_result_empty(text)
+        if not text or (
+            not text.startswith("[工具跳过]")
+            and not _tool_result_failed(text)
+            and _tool_result_empty(text)
+        )
     ]
-    tool_materials = [
-        f"{label}：{text[:220]}"
+    # Tool discovery/navigation is not financial evidence. In particular a
+    # successful catalog JSON must not become an "已确认" investment conclusion.
+    from .research_evidence import _EXCLUDED as navigation_tools
+    valid_tool_events = [
+        (label, text)
         for label, text in tool_events
         if text
+        and label not in navigation_tools
         and not _tool_result_failed(text)
         and not _tool_result_empty(text)
         and text != DEDUP_PLACEHOLDER
         and not text.startswith("[工具跳过]")
-    ][-3:]
+    ]
+    tool_materials: list[str] = []
+    for label, text in valid_tool_events[-3:]:
+        try:
+            structured = isinstance(json.loads(text), (dict, list))
+        except (ValueError, TypeError):
+            structured = False
+        excerpt = "已返回结构化数据，尚未完成核验与解读。" if structured else text[:220]
+        tool_materials.append(f"{label}：{excerpt}")
     materials = [*tool_materials, *specialist_materials][-6:]
     call_names = [str(name) for name in tool_calls or [] if str(name)]
     if not call_names:
         call_names.extend(specialist_calls)
     call_count = max(len(tool_events), len(call_names))
     unavailable_count = len(failed_events) + len(empty_events)
-    if specialist_materials:
-        data_line = f"- 数据获取：已取得 {len(materials)} 条可核验材料。"
-    elif tool_materials:
-        data_line = f"- 数据获取：已取得 {len(materials)} 条可用工具材料。"
+    material_count = len(valid_tool_events) + len(specialist_materials)
+    unreadable_count = sum(bool(text_quality_issue(text)) for _, text in tool_events)
+    if material_count:
+        data_line = f"- 数据获取：全程取得 {material_count} 条非空资料返回；返回成功不等于结论已核验。"
     else:
         data_line = "- 数据获取：未取得数据；没有可核验的工具材料可用于回答。"
 
@@ -286,7 +303,16 @@ def build_deterministic_chat_summary(
     diagnostic = " ".join([detail, *(text for _, text in failed_events)])
     diagnostic_lower = diagnostic.lower()
 
-    has_timeout = bool(re.search(r"超时|timeout|timed out|deadline", diagnostic_lower))
+    main_budget_exhausted = bool(re.search(
+        r"墙钟.{0,16}(?:耗尽|到期|截止)|wall_timeout|主执行.{0,16}(?:耗尽|截止)|"
+        r"执行窗口.{0,12}(?:耗尽|结束)|收尾.{0,12}独立截止|main.{0,8}deadline",
+        detail, re.I,
+    ))
+    timeout_pattern = r"超时|timeout|timed out|deadline"
+    has_timeout = bool(
+        (not main_budget_exhausted and re.search(timeout_pattern, detail, re.I))
+        or any(re.search(timeout_pattern, text, re.I) for _, text in failed_events)
+    )
     has_config_gap = bool(
         re.search(
             r"未配置|配置(?:缺失|缺口)|缺少配置|api[_ -]?key|模型(?:未找到|已禁用)|"
@@ -321,23 +347,26 @@ def build_deterministic_chat_summary(
             else []
         ),
         data_line,
+        *([f"- 编码损坏或不可读返回：{unreadable_count} 次，未作为可用资料。"] if unreadable_count else []),
         "",
         "## 未能回答的原因",
     ]
+    if main_budget_exhausted:
+        lines.append("- 研究执行时间预算已用尽，尚未完成完整分析；不能把阶段性资料当作最终报告。")
     if has_timeout:
-        lines.append("- 工具或上游调用超时，执行窗口内未返回可核验结果。")
+        lines.append("- 部分工具或模型调用超时，相关结果未能返回。" if main_budget_exhausted or material_count else "- 工具或上游调用超时，执行窗口内未返回可核验结果。")
     if has_upstream_failure:
         lines.append("- 数据源或模型上游调用失败，未获得稳定响应。")
     if has_config_gap:
         lines.append("- 运行所需的模型、数据源、权限或账户条件存在配置缺口。")
     if not materials:
         lines.append("- 查询无数据：本次未取得数据，无法据此形成事实性结论。")
-    if not any((has_timeout, has_upstream_failure, has_config_gap)):
+    if not any((main_budget_exhausted, has_timeout, has_upstream_failure, has_config_gap)):
         lines.append("- 执行未完整完成：本次运行未产出可核验结论，请稍后重试或缩小问题范围。")
 
     lines.extend(["", "## 已确认的有限结论"])
     if materials:
-        lines.append("- 仅确认以下已返回材料；未对缺失部分作推断：")
+        lines.append("- 以下仅为已返回资料的摘录，不代表事实已核验或研究已完成：")
         lines.extend(f"  - {item}" for item in materials)
     else:
         lines.append("- 无法确认请求中的事实、数值或投资结论；本总结未编造缺失数据。")
@@ -345,7 +374,9 @@ def build_deterministic_chat_summary(
     suggestions: list[str] = []
     if has_config_gap:
         suggestions.append("补齐模型/数据源配置、权限或账户条件后重试")
-    if has_timeout or has_upstream_failure:
+    if main_budget_exhausted:
+        suggestions.append("保留已有资料继续研究，或将问题拆分后重新核验")
+    elif has_timeout or has_upstream_failure:
         suggestions.append("待上游恢复后重试失败的数据源")
     if not materials:
         suggestions.append("核对标的代码、市场和日期范围，或缩小查询范围")

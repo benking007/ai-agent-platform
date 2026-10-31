@@ -285,7 +285,9 @@ def _release(conn, state, phase, outcome=None):
                  fencing_token=int(state["fencing_token"]) + 1)
     conn.execute("UPDATE mybot_turn_state SET phase=?,outcome=?,execution_owner=NULL,lease_until=NULL,fencing_token=? WHERE run_id=? AND user_id=? AND bot_id=?",
                  (phase, outcome, state["fencing_token"], state["run_id"], state["user_id"], state["bot_id"]))
-    legacy = "succeeded" if phase in {"completed", "partial"} else phase
+    # Partial research is terminal, but not a successful complete answer. Keep
+    # this projection consistent with the typed work-turn outcome and V1 rows.
+    legacy = "succeeded" if phase == "completed" else phase
     conn.execute("UPDATE mybot_run SET status=?,execution_owner=NULL,execution_lease_until=NULL WHERE id=? AND user_id=? AND bot_id=?",
                  (legacy, state["run_id"], state["user_id"], state["bot_id"]))
 
@@ -362,6 +364,8 @@ def control_turn(uid, bid, rid, action, *, expected_plan_version, client_request
             _release(conn, state, "cancelled", "cancelled")
             conn.execute("UPDATE mybot_turn_task SET status='cancelled',updated_at=? WHERE run_id=? AND status IN ('pending','in_progress','blocked','waiting_user')", (now, rid))
             conn.execute("UPDATE mybot_run SET finished_at=?,error=? WHERE id=?", (now, "用户停止本轮工作", rid))
+            from .mybot_wake import prevent_cancelled_one_shot
+            prevent_cancelled_one_shot(conn, rid)
             _event(conn, state, "turn.cancelled", {"reason": "user_cancel", "external_side_effects_not_undone": True})
         conn.execute("INSERT INTO mybot_turn_action(run_id,user_id,bot_id,action_id,kind,task_id,plan_version,fencing_token,status,payload_json,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
                      (rid, uid, bid, aid, "control", None, state["active_plan_version"], state["fencing_token"], "succeeded", canonical_json(payload), now, now))

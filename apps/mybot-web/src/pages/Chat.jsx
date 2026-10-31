@@ -38,7 +38,6 @@ import {
   shouldOpenRunStream,
   STREAM_IDLE_MS,
   streamFailureMessage,
-  stopTargetFromTurn,
   suppressLiveForFault,
   suppressLiveForStop,
   THINKING_ROTATE_MS,
@@ -47,7 +46,6 @@ import {
   thinkingStepLines,
   truncateThinkingLine,
   networkStallError,
-  userStopError,
 } from '../lib/liveStream.js';
 import AgentMark from '../components/AgentMark.jsx';
 import AttachmentRow from '../components/AttachmentRow.jsx';
@@ -59,6 +57,8 @@ import ShareDialog from '../components/ShareDialog.jsx';
 import BotPageShareDialog from '../components/BotPageShareDialog.jsx';
 import ExecutionDrawer from '../components/ExecutionDrawer.jsx';
 import ExecutionLauncher from '../components/ExecutionLauncher.jsx';
+import { currentExecutionTurn } from '../lib/executionView.js';
+import { confirmedLegacyCancellation, isLegacyCancelUnknown, legacyCancelTarget } from '../lib/legacyCancel.js';
 import { activeTurnPlan, confirmedTurnControlPlan, emptyTurnPlans, isTurnPlanTerminal, planForRun, reduceTurnPlans, turnControlOutcomeUnknown, turnControlRequest } from '../lib/turnPlan.js';
 import { readerShareKind } from '../lib/botPageShares.js';
 import { focusedBotReply, inkOnColor, resolveIcon } from '../lib/botIcon.js';
@@ -786,6 +786,9 @@ export default function Chat({ creating = false }) {
   const turnControlLocks = useRef(new Set());
   const turnControlAttempts = useRef(new Map());
   const [executionOpen, setExecutionOpen] = useState(false);
+  const executionAnchorRef = useRef(null);
+  const [legacyStopping, setLegacyStopping] = useState(false);
+  const legacyStopLocks = useRef(new Set());
   const [turnControlBusy, setTurnControlBusy] = useState(false);
   const [planConnectionHint, setPlanConnectionHint] = useState('');
   const [streamReconnect, setStreamReconnect] = useState(0);
@@ -941,6 +944,7 @@ export default function Chat({ creating = false }) {
     setLive(null);
     dispatchTurnPlans({ type: 'reset', botId: id });
     setExecutionOpen(false);
+    setLegacyStopping([...legacyStopLocks.current].some((key) => key.startsWith(String(id) + ':')));
     setTurnControlBusy(false);
     setPlanConnectionHint('');
     clearTimeout(reconnectTimer.current);
@@ -1011,9 +1015,15 @@ export default function Chat({ creating = false }) {
   });
   const visibleRuns = view.runs;
   const durableLivePlan = view.live?.turnPlan ? planForRun({ id: view.live.runId, turn_plan: view.live.turnPlan }, turnPlans, id) : null;
-  const currentTurnPlan = activeTurnPlan(visibleRuns, turnPlans, id)
-    || (durableLivePlan && !isTurnPlanTerminal(durableLivePlan) ? durableLivePlan : null);
   const scopedLive = view.live;
+  const planRuns = scopedLive?.runId && !visibleRuns.some((run) => Number(run.id) === Number(scopedLive.runId))
+    ? [...visibleRuns, { id: scopedLive.runId, status: scopedLive.status || (scopedLive.done ? 'succeeded' : 'running'), turn_plan: scopedLive.turnPlan }]
+    : visibleRuns;
+  const executionTurns = planRuns.map((run) => ({ run, plan: planForRun(run, turnPlans, id) }));
+  // A queued V2 plan must never hide an older executing V1 run during rollout.
+  const foregroundExecution = currentExecutionTurn(executionTurns);
+  const currentTurnPlan = foregroundExecution?.plan && !isTurnPlanTerminal(foregroundExecution.plan)
+    ? foregroundExecution.plan : null;
   const overlayLive = suppressLiveForStop(
     suppressLiveForFault(scopedLive, faultForBot, visibleRuns),
     stoppedRuns,
@@ -1073,19 +1083,15 @@ export default function Chat({ creating = false }) {
     faultOpen ? faultForBot : null,
     visibleRuns,
   );
-  const planRuns = scopedLive?.turnPlan && !visibleRuns.some((run) => Number(run.id) === Number(scopedLive.runId))
-    ? [...visibleRuns, { id: scopedLive.runId, turn_plan: scopedLive.turnPlan }]
-    : visibleRuns;
   // Execution is a separate projection, never appended to conversational text.
   const displayItems = rawDisplayItems.filter((item) => item.role !== 'status' && item.role !== 'turn_plan');
-  const executionTurns = planRuns.map((run) => ({ run, plan: planForRun(run, turnPlans, id) }));
   const turnInFlight = composerShowsStop({
     running,
     liveBusy: view.liveBusy,
     pending: showPendingStatus,
     retrying,
   });
-  const showStop = turnInFlight && !currentTurnPlan;
+  const showStop = turnInFlight && !currentTurnPlan && !isTurnPlanTerminal(durableLivePlan);
   const pinThreadEnd = shouldPinThreadEnd({
     itemCount: displayItems.length,
     fromEmpty,
@@ -1786,51 +1792,60 @@ export default function Chat({ creating = false }) {
     }
   }
 
-  function stopTurn() {
-    if (currentTurnPlan) {
-      controlTurn(currentTurnPlan, 'cancel').catch(setError);
+  async function stopTurn(requestedRunId = null) {
+    if (currentTurnPlan && (requestedRunId == null || Number(requestedRunId) === Number(currentTurnPlan.run_id))) {
+      await controlTurn(currentTurnPlan, 'cancel');
       return;
     }
     if (!turnInFlight) return;
-    stopEpochRef.current += 1;
-    sendGenRef.current += 1;
-    const live = liveForFocus(liveRef.current, focusIdRef.current);
-    const target = stopTargetFromTurn({ runs: runsRef.current, live });
-    const reason = userStopError();
-    for (const controller of [...turnAbortRef.current]) {
-      if (!controller.signal.aborted) controller.abort(reason);
-    }
-    if (target.ids.length) noteStopped(target.ids, target.answers);
-    setLive((prev) => {
-      if (!prev) return prev;
-      const focus = String(focusIdRef.current || '');
-      if (focus && prev.botId && String(prev.botId) !== focus) return prev;
-      return null;
-    });
-    if (sendAcceptedRef.current) {
+    const botId = String(focusIdRef.current || '');
+    const live = liveForFocus(liveRef.current, botId);
+    const candidates = requestedRunId == null ? runsRef.current : runsRef.current.filter((run) => Number(run.id) === Number(requestedRunId));
+    const targetLive = requestedRunId == null || Number(live?.runId) === Number(requestedRunId) ? live : null;
+    const target = legacyCancelTarget(candidates, targetLive);
+    if (!target) throw new Error(language === 'en' ? 'The submitted task is not confirmed yet. Retry Stop shortly; it has not been cancelled.' : '任务提交尚未确认，请稍后重试停止；当前不能视为已取消。');
+    const lock = botId + ':' + target.id;
+    if (legacyStopLocks.current.has(lock)) return;
+    const viewGen = historyGenRef.current;
+    const sendGen = sendGenRef.current;
+    const ownsView = () => String(focusIdRef.current) === botId && historyGenRef.current === viewGen && sendGenRef.current === sendGen;
+    legacyStopLocks.current.add(lock);
+    setLegacyStopping(true);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(networkStallError()), SEND_TIMEOUT_MS);
+    try {
+      const response = await mybotsApi.cancelRun(botId, target.id, { signal: controller.signal });
+      const confirmed = confirmedLegacyCancellation(response, { botId, runId: target.id });
+      if (!ownsView()) return;
+      const run = confirmed.status === 'cancelled' && !confirmed.answer && target.answer
+        ? { ...confirmed, answer: target.answer } : confirmed;
+      // Only a durable acknowledgement may end this run's local reception.
+      // Do not abort every controller: the next queued run may already be live.
+      stopEpochRef.current += 1;
+      sendGenRef.current += 1;
+      if (run.status === 'cancelled') noteStopped([target.id], { [target.id]: target.answer });
+      dispatchHistory({ type: 'upsert', botId, run });
+      setLive((prev) => prev && String(prev.botId) === botId && Number(prev.runId) === Number(target.id) ? null : prev);
       setHoldPendingQuiet(true);
-    } else {
-      const echo = pendingEchoRef.current;
-      if (echo?.text) {
-        setDraft((current) => (String(current || '').trim() ? current : echo.text));
-      }
-      setHoldPendingQuiet(false);
-      revokeHeldUrls(pendingUrlsRef);
-      setPendingText('');
-      setPendingBundle(null);
-      pendingBotRef.current = null;
+      setSending(false); setRetrying(false);
+      retryingRef.current = false;
+      sendBotRef.current = null; sendLockRef.current = false;
+      setError('');
+      loadRuns(botId).catch(() => {});
+    } catch (err) {
+      if (!ownsView()) return;
+      if (isLegacyCancelUnknown(err) || isRecoverableNetworkFailure(err)) throw new Error(language === 'en' ? 'Stop is not confirmed. The task may still be running; retry to check.' : '停止结果尚未确认，后台任务可能仍在运行；请重试核对。');
+      throw err;
+    } finally {
+      clearTimeout(timer);
+      legacyStopLocks.current.delete(lock);
+      if (String(focusIdRef.current) === botId) setLegacyStopping([...legacyStopLocks.current].some((key) => key.startsWith(botId + ':')));
     }
-    setSending(false);
-    setRetrying(false);
-    retryingRef.current = false;
-    sendBotRef.current = null;
-    sendLockRef.current = false;
-    setError('');
   }
 
   async function retryTurn() {
     const fault = turnFaultRef.current;
-    if (!fault || retryingRef.current || !id) return;
+    if (!fault || retryingRef.current || !id || legacyStopping) return;
     if (String(fault.botId || '') !== String(id)) return;
     const epoch = stopEpochRef.current;
     const controller = new AbortController();
@@ -1885,7 +1900,7 @@ export default function Chat({ creating = false }) {
 
   async function sendText(text, sourceRunId = null) {
     const value = String(text || '').trim();
-    if (!value || !id || sendLockRef.current || sending || retrying || turnControlBusy || (turnInFlight && !currentTurnPlan)) return;
+    if (!value || !id || sendLockRef.current || sending || retrying || turnControlBusy || legacyStopping || (turnInFlight && !currentTurnPlan)) return;
     const action = proposalReply(value);
     const target = openConfirmTarget(displayItems);
     if (target && action) {
@@ -1914,7 +1929,7 @@ export default function Chat({ creating = false }) {
   }
 
   async function deliverMessage(value, files, restoreDraft, attempt = createMessageAttempt()) {
-    if (sendLockRef.current) return;
+    if (sendLockRef.current || [...legacyStopLocks.current].some((key) => key.startsWith(String(id) + ':'))) return;
     sendLockRef.current = true;
     const epoch = stopEpochRef.current;
     const gen = ++sendGenRef.current;
@@ -2077,7 +2092,7 @@ export default function Chat({ creating = false }) {
   async function submitComposer() {
     const files = attachments;
     const value = composerOutgoingText({ draft, suggestion, attachments: files });
-    if ((!value && files.length === 0) || !id || sendLockRef.current || sending || retrying || turnControlBusy || (turnInFlight && !currentTurnPlan)) return;
+    if ((!value && files.length === 0) || !id || sendLockRef.current || sending || retrying || turnControlBusy || legacyStopping || (turnInFlight && !currentTurnPlan)) return;
     const typed = composerSendText({ draft, suggestion });
     const action = proposalReply(typed);
     const target = openConfirmTarget(displayItems);
@@ -2249,6 +2264,7 @@ export default function Chat({ creating = false }) {
         <div
           className={`chat-main${management ? ' chat-main-inactive' : ''}`}
           aria-hidden={management ? true : undefined}
+          ref={executionAnchorRef}
           inert={management ? '' : undefined}
         >
           {peer ? (
@@ -2389,7 +2405,7 @@ export default function Chat({ creating = false }) {
           ) : null}
           {peer ? null : (
           <div className="composer-float">
-            {bot ? <ExecutionLauncher plan={currentTurnPlan} turns={executionTurns} expanded={executionOpen} connectionHint={planConnectionHint} language={language} onClick={() => setExecutionOpen(true)}><FaceOrLetter bot={bot} size="sm" /></ExecutionLauncher> : null}
+            {bot ? <ExecutionLauncher plan={currentTurnPlan} turns={executionTurns} pending={turnInFlight && !scopedLive?.runId} expanded={executionOpen} connectionHint={planConnectionHint} language={language} onClick={() => setExecutionOpen(true)}><FaceOrLetter bot={bot} size="sm" /></ExecutionLauncher> : null}
             {showScrollToBottom && !mentionOpen ? (
               <button
                 type="button"
@@ -2471,12 +2487,13 @@ export default function Chat({ creating = false }) {
               <button
                 type={showStop ? 'button' : 'submit'}
                 className={showStop ? 'send stop' : (canSend ? 'send on' : 'send')}
-                disabled={showStop ? turnControlBusy : !canSend}
+                disabled={legacyStopping || (showStop ? turnControlBusy : !canSend)}
+                aria-busy={legacyStopping || undefined}
                 aria-label={showStop ? t('composer.stop') : t('composer.send')}
                 title={showStop ? t('composer.stop') : t('composer.send')}
                 onClick={showStop ? (event) => {
                   event.preventDefault();
-                  stopTurn();
+                  stopTurn().catch(setError);
                 } : undefined}
               >
                 {showStop ? <IconStop /> : <IconSend />}
@@ -2506,7 +2523,7 @@ export default function Chat({ creating = false }) {
           onClose={() => setGallery(null)}
         />
       ) : null}
-      <ExecutionDrawer open={executionOpen} onClose={() => setExecutionOpen(false)} turns={executionTurns} currentRunId={currentTurnPlan?.run_id} liveRunId={scopedLive?.runId} language={language} onControl={controlTurn} onLegacyStop={!currentTurnPlan && turnInFlight ? stopTurn : null} legacyStatus={<ThinkingLine lines={thinkingStepLines(scopedLive?.steps || [])} fallback={language === 'en' ? 'Working' : '正在处理'} />} legacySteps={thinkingStepLines(scopedLive?.steps || [])} connectionHint={planConnectionHint} onReconnect={() => setStreamReconnect((value) => value + 1)} />
+      <ExecutionDrawer open={executionOpen} onClose={() => setExecutionOpen(false)} legacyStopping={legacyStopping} anchorRef={executionAnchorRef} turns={executionTurns} currentRunId={foregroundExecution?.run.id} liveRunId={scopedLive?.runId} language={language} onControl={controlTurn} onLegacyStop={turnInFlight ? stopTurn : null} legacyStatus={<ThinkingLine lines={thinkingStepLines(scopedLive?.steps || [])} fallback={language === 'en' ? 'Working' : '正在处理'} />} legacySteps={thinkingStepLines(scopedLive?.steps || [])} connectionHint={planConnectionHint} onReconnect={() => setStreamReconnect((value) => value + 1)} />
     </div>
   );
 }

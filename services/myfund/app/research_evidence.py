@@ -12,6 +12,8 @@ import json
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
+from .text_quality import text_quality_issue
+
 EVIDENCE_STATE_KEY = "_mybot_research_evidence_state"
 MAX_TOTAL_BYTES = 600_000
 MAX_OBSERVATION_BYTES = 240_000
@@ -128,6 +130,8 @@ def record_observation(context: dict, name: str, arguments: Any, result: Any) ->
         raw_result = result if isinstance(result, str) else json.dumps(result, ensure_ascii=False, sort_keys=True, allow_nan=False, separators=(",", ":"))
         if not raw_result.strip() or raw_result.strip() in _EMPTY_RESULTS:
             return {"ok": False, "code": "empty_observation"}
+        if text_quality_issue(raw_result):
+            return {"ok": False, "code": "unreadable_observation"}
         try:
             parsed = json.loads(raw_result)
         except (ValueError, TypeError):

@@ -274,6 +274,21 @@ def _load_registered_guides(spec: ResearchSpec, allowed: Sequence[str]) -> tuple
     return "\n\n".join(parts), audit
 
 
+def bind_research_deadlines(context: dict[str, Any], *, now: float | None = None) -> None:
+    """Reserve a real, bounded writing window for legacy research.
+
+    Main work has 300 seconds; its finalization may use at most another 60.
+    A resumed/V2/child execution's existing deadlines are never extended, and
+    calling this twice cannot restart either clock.
+    """
+    started = time.monotonic() if now is None else float(now)
+    main = context.setdefault("_hard_deadline_monotonic", started + 300.0)
+    if context.get("_mybot_work_turn") or context.get("_specialist_subagent") or context.get("_mybot_turn_subtask"):
+        return
+    context.setdefault("_final_deadline_monotonic", float(main) + 60.0)
+    context.setdefault("_finalization_timeout_sec", 60.0)
+
+
 async def run_mybot_research(
     backend_key: str, text: str, *, history: list[dict] | None,
     context: dict[str, Any], tools_allowlist: list[str],
@@ -284,6 +299,7 @@ async def run_mybot_research(
     """Run the existing bounded orchestrator under the original Bot authority."""
     if context.get("surface") != "mybot_local" or int(context.get("user_id") or 0) <= 0 or int(context.get("bot_id") or 0) <= 0:
         raise ValueError("MyBot 研究必须保留有效的用户、Bot 与执行面")
+    bind_research_deadlines(context)
     from .agent_harness import AgentExecutionMode, AgentRunIdentity, AgentSurface, bind_agent_run_context
     from .skill_service import filter_tools
     from .agent_orchestrator import run_orchestrated_chat
@@ -338,7 +354,6 @@ async def run_mybot_research(
         research_financial_quality_rules(),
         guide_text,
     ) if part)
-    context.setdefault("_hard_deadline_monotonic", time.monotonic() + 300.0)
     bind_agent_run_context(context, AgentRunIdentity.create(
         run_id=context.get("run_id"), surface=AgentSurface.MYBOT,
         mode=AgentExecutionMode.ORCHESTRATED, role="invest", backend=backend_key,
@@ -369,6 +384,7 @@ async def run_mybot_research(
         if isinstance(summary, dict):
             summary["partial"] = True
             summary["research_state_gap"] = "information_cutoff_requires_clarification" if cutoff_limited else "evidence_ledger_incomplete" if evidence_limited else "unverified_thesis_or_blocking_gap" if findings_limited else "structured_findings_not_recorded"
-        if result.answer and not result.error:
+        if result.answer and not result.error and not getattr(result, "deterministic_fallback", False):
+            result.termination_reason = str(result.finish_reason or "")
             result.finish_reason = "mybot_research_partial"
     return result

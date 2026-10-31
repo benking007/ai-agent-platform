@@ -20,17 +20,17 @@ from unittest.mock import patch
 
 MODULES = [
     "test_mybot_local_catalog", "test_mybot_page_context", "test_mybot_page_session_context",
-    "test_mybot_page_context_integration", "test_mybot_library_page_read", "test_mybot_history",
+    "test_mybot_page_context_integration", "test_mybot_library_page_read", "test_mybot_history", "test_mybot_partial_continuity",
     "test_mybot_session", "test_bot_skills", "test_mybot_model_policy", "test_mybot_aux_model_policy",
     "test_mybot_model_stream", "test_mybot_runtime_budget", "test_mybot_request_context",
-    "test_agent_runtime", "test_agent_tools", "test_agent_harness", "test_agent_orchestrator",
+    "test_agent_runtime", "test_agent_tools", "test_agent_summary", "test_mybot_source_quality", "test_agent_harness", "test_agent_orchestrator",
     "test_chat_orchestration_m2", "test_orchestration_core", "test_report_quality",
     "test_report_output_format", "test_guide_bundle", "test_guides_files", "test_h3_skills",
-    "test_skills_files", "test_mybot_research", "test_mybot_research_state", "test_research_findings",
+    "test_skills_files", "test_mybot_research", "test_mybot_research_outcome", "test_mybot_research_state", "test_research_findings",
     "test_research_model", "test_research_evidence", "test_mybot_page_shares", "test_mybot_task_gate",
     "test_mybot_delete", "test_automation_orchestrator", "test_orchestrator_run_isolate",
     "test_mybot_turn_controller", "test_mybot_turn_executor", "test_mybot_turn_integration", "test_mybot_turn_context", "test_mybot_turn_review",
-    "test_mybot_run_reliability", "test_mybot_runs_page", "test_mybot_stream_compaction", "test_mybot_schedule_wake_routing",
+    "test_mybot_run_reliability", "test_mybot_runtime_hotpaths", "test_mybot_legacy_cancel", "test_mybot_cancel_schedule", "test_mybot_event_threads", "test_mybot_user_events", "test_mybot_runs_page", "test_mybot_stream_compaction", "test_mybot_stream_hotpath", "test_mybot_schedule_wake_routing",
 ]
 EXCLUDED = {"test_agent_tools.TestHandlersLocal.test_web_fetch_streams_and_caps_response_bytes"}
 
@@ -47,7 +47,8 @@ def main() -> int:
     backend = Path(__file__).resolve().parents[1]
     for path in (backend, backend / "tests", backend / "app" / "tests"):
         sys.path.insert(0, str(path))
-    logging.disable(logging.CRITICAL)
+    # Silence routine output without defeating assertLogs regressions.
+    logging.getLogger().setLevel(logging.CRITICAL)
     modules = sys.argv[1:] or MODULES
     started = time.monotonic()
     temp_root = "/private/tmp" if Path("/private/tmp").is_dir() else None

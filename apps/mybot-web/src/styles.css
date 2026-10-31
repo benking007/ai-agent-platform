@@ -4912,7 +4912,7 @@ html[data-theme="dark"] .library-badge.tone-json { color: #e6b15a; }
 .turn-plan-card button:focus-visible, .turn-plan-card summary:focus-visible, .turn-connection-hint button:focus-visible { outline: 2px solid var(--focus-line); outline-offset: 3px; }
 .turn-plan-error { margin: 0 14px 12px; color: var(--danger); overflow-wrap: anywhere; }
 .turn-connection-hint { margin: 0 6px 8px; padding: 8px 10px; border-radius: 10px; background: var(--surface); color: var(--muted); font-size: 12px; line-height: 1.6; }
-.execution-launcher { display: flex; align-items: center; gap: 7px; width: fit-content; min-height: 36px; margin: 0 0 8px 5px; padding: 2px 5px 2px 0; border: 0; background: transparent; cursor: pointer; color: var(--muted); }
+.execution-launcher { display: flex; align-items: center; gap: 7px; width: fit-content; min-height: 36px; margin: 0 0 8px 36px; padding: 2px 5px 2px 0; border: 0; background: transparent; cursor: pointer; color: var(--muted); }
 .execution-launcher .bot-face { width: 28px; height: 28px; }
 .execution-avatar { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; flex: 0 0 28px; pointer-events: none; transform-origin: 50% 70%; }
 .execution-avatar.is-working { animation: execution-avatar-sway 1.85s ease-in-out infinite; }
@@ -4920,16 +4920,23 @@ html[data-theme="dark"] .library-badge.tone-json { color: #e6b15a; }
 .execution-status-mark.is-running { border-color: var(--line); border-top-color: var(--user, var(--ink)); animation: execution-spin 1.1s linear infinite; }
 .execution-status-mark.is-disconnected { border: 0; color: var(--warn-ink); font: 600 13px/13px system-ui; text-align: center; animation: none; }
 .execution-launcher:focus-visible, .execution-drawer button:focus-visible, .execution-drawer select:focus-visible, .execution-drawer textarea:focus-visible { outline: 2px solid var(--focus-line); outline-offset: 3px; }
-.execution-shade { position: fixed; inset: 0; z-index: 180; display: flex; align-items: flex-end; justify-content: center; background: rgba(0, 0, 0, .25); overscroll-behavior: contain; }
-.execution-drawer { display: flex; flex-direction: column; width: min(760px, calc(100% - 32px)); max-height: min(82dvh, 860px); min-height: 200px; padding: 0 0 env(safe-area-inset-bottom, 0px); border: 1px solid var(--line); border-bottom: 0; border-radius: 22px 22px 0 0; background: var(--surface); color: var(--ink); box-shadow: 0 -12px 60px rgba(0,0,0,.12); font: 13px/1.65 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif; animation: execution-slide-in 180ms ease-out; overflow: hidden; }
-.execution-drawer-grip { flex: 0 0 4px; width: 34px; margin: 9px auto 0; border-radius: 10px; background: var(--line); }
-.execution-drawer-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 22px 10px; border-bottom: 1px solid var(--line); }
+.execution-shade { position: fixed; inset: 0; z-index: 180; background: rgba(0, 0, 0, .25); overscroll-behavior: contain; }
+.execution-region { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; padding: 24px; box-sizing: border-box; min-width: 0; min-height: 0; }
+.execution-drawer { display: flex; flex-direction: column; width: min(760px, 100%); max-height: min(100%, 860px); min-height: min(200px, 100%); padding: 0 0 env(safe-area-inset-bottom, 0px); border: 1px solid var(--line); border-radius: 22px; background: var(--surface); color: var(--ink); box-shadow: 0 16px 60px rgba(0,0,0,.16); font: 13px/1.65 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif; animation: execution-slide-in 180ms ease-out; overflow: hidden; }
+.execution-drawer-head { flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 22px; border-bottom: 1px solid var(--line); }
 .execution-drawer-head h2 { margin: 0; font: inherit; font-size: 16px; font-weight: 550; }
 .execution-close { border: 0; background: none; color: var(--muted); font: 26px/1 sans-serif; width: 38px; height: 38px; border-radius: 10px; cursor: pointer; }
 .execution-drawer-scroll { min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 20px 22px 28px; scrollbar-width: thin; }
-.execution-run-select { display: grid; gap: 6px; color: var(--muted); font-size: 12px; }
-.execution-run-select select { width: 100%; min-width: 0; max-width: 100%; padding: 9px 10px; border: 1px solid var(--line); border-radius: 10px; color: var(--ink); background: var(--surface); font: inherit; font-size: 13px; text-overflow: ellipsis; }
-.execution-question { margin: 14px 0 18px; line-height: 1.75; overflow-wrap: anywhere; color: var(--muted); }
+.execution-question { margin: 0 0 18px; line-height: 1.75; overflow-wrap: anywhere; color: var(--muted); }
+.execution-footer { flex: 0 0 auto; padding: 8px 22px 16px; text-align: center; }
+.execution-history-link { border: 0; padding: 4px 8px; background: transparent; color: var(--muted); font: inherit; font-size: 12px; cursor: pointer; }
+.execution-history-link:hover { color: var(--ink); text-decoration: underline; text-underline-offset: 3px; }
+.execution-history-dialog { width: min(640px, 100%); }
+.execution-history-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.execution-history-list button { display: grid; gap: 6px; width: 100%; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: transparent; color: var(--ink); text-align: left; font: inherit; cursor: pointer; }
+.execution-history-list button:hover { background: var(--soft); }
+.execution-history-title { overflow-wrap: anywhere; }
+.execution-history-meta { color: var(--muted); font-size: 11px; }
 .execution-drawer .turn-plan-card { width: 100%; }
 .execution-tool-progress { margin-top: 18px; color: var(--muted); font-size: 12px; }
 .execution-tool-progress summary { cursor: pointer; padding: 5px 0; }
@@ -4952,7 +4959,8 @@ html[data-theme="dark"] .library-badge.tone-json { color: #e6b15a; }
   .turn-plan-count { margin-left: auto; }
   .turn-plan-task-top { flex-wrap: wrap; gap: 0 8px; }
   .turn-plan-controls button, .turn-connection-hint button { min-height: 44px; }
-  .execution-drawer { width: 100%; max-height: 88dvh; border-left: 0; border-right: 0; }
+  .execution-region { padding: 12px; }
+  .execution-drawer { width: 100%; border-radius: 18px; }
   .execution-drawer-head { padding-inline: 16px; }
   .execution-drawer-scroll { padding: 16px 16px 24px; }
   .execution-drawer button { min-height: 44px; }

@@ -56,9 +56,17 @@ def prepare_new_turn(run_id):
             conn.execute("UPDATE mybot_run SET status='queued' WHERE id=? AND status='running' AND execution_owner IS NULL", (int(run_id),))
 
 
-async def drain_queue(uid=None, bid=None):
-    from .mybot import enqueue_mybot_run
+def _queue_heads(uid=None, bid=None):
+    """SQL-only phase; callers dispatch returned heads on their event loop.
+
+    A rollback may leave pinned V2 work even when new V2 submissions are off.
+    Inspect the additive schema, not the rollout flag, without trying to create
+    it on a runtime user's connection. Old databases can still serve legacy.
+    """
     from .mybot_run_lifecycle import legacy_queue_candidates
+    with get_conn() as conn:
+        if not table_columns(conn, "mybot_turn_state"):
+            return []
     # Both versions share the same submission order on a Bot during rollout
     # and rollback. Only dispatch its oldest eligible head in this pass.
     heads = {}
@@ -66,21 +74,52 @@ async def drain_queue(uid=None, bid=None):
         key = (int(row["user_id"]), int(row["bot_id"]))
         if key not in heads or int(row["run_id"]) < int(heads[key]["run_id"]):
             heads[key] = row
-    for row in sorted(heads.values(), key=lambda item: int(item["run_id"])):
-        enqueue_mybot_run(int(row["run_id"]), name=f"mybot-turn-{row['run_id']}")
+    return sorted(heads.values(), key=lambda item: int(item["run_id"]))
 
 
-async def recover_and_drain():
+async def drain_queue(uid=None, bid=None):
+    from .mybot import _prepare_run_enqueue, enqueue_mybot_run
+    # Locks/connection waits cannot monopolize asyncio. Enqueue must remain on
+    # this loop because it creates supervised asyncio tasks, not thread tasks.
+    for row in await asyncio.to_thread(_queue_heads, uid, bid):
+        await asyncio.to_thread(_prepare_run_enqueue, int(row["run_id"]))
+        enqueue_mybot_run(int(row["run_id"]), name=f"mybot-turn-{row['run_id']}", _prepared=True)
+
+
+def _recover_work_turns():
     from .mybot_events import publish_run_finished_for
     from .mybot_run_lifecycle import recover_expired_legacy_queue
     from .mybot_stream import invalidate_run_stream
+    with get_conn() as conn:
+        if not table_columns(conn, "mybot_turn_state"):
+            return
     recover_expired_legacy_queue()
     for row in requeue_expired():
         invalidate_run_stream(int(row["run_id"]))
         plan = get_turn(row["user_id"], row["bot_id"], row["run_id"])
         if plan["phase"] == "partial":
-            publish_run_finished_for(run_id=row["run_id"], user_id=row["user_id"], bot_id=row["bot_id"], status="succeeded")
+            publish_run_finished_for(run_id=row["run_id"], user_id=row["user_id"], bot_id=row["bot_id"], status="partial")
+
+
+async def recover_and_drain():
+    # Include every recovery lookup/write/notification SQL in the worker phase.
+    # Do not move drain_queue itself into a thread: its enqueue is loop-owned.
+    await asyncio.to_thread(_recover_work_turns)
     await drain_queue()
+
+
+def _heartbeat_state(ctrl, renew=False):
+    """One synchronous lease check, including snapshot and renewal SQL."""
+    plan = ctrl.snapshot()
+    if plan["phase"] not in {"planning", "running", "finalizing"}:
+        return False
+    if renew:
+        ctrl.heartbeat()
+    with get_conn() as conn:
+        row = conn.execute("SELECT execution_owner,fencing_token FROM mybot_turn_state WHERE run_id=?",
+                           (ctrl.run_id,)).fetchone()
+    return bool(row and row["execution_owner"] == ctrl.owner
+                and int(row["fencing_token"]) == ctrl.fencing_token)
 
 
 async def _heartbeat(ctrl, parent):
@@ -88,18 +127,11 @@ async def _heartbeat(ctrl, parent):
     while True:
         await asyncio.sleep(1)
         try:
-            plan = ctrl.snapshot()
-            if plan["phase"] not in {"planning", "running", "finalizing"}:
-                parent.cancel()
-                return
             tick += 1
+            active = await asyncio.to_thread(_heartbeat_state, ctrl, tick >= 20)
             if tick >= 20:
-                ctrl.heartbeat()
                 tick = 0
-            with get_conn() as conn:
-                row = conn.execute("SELECT execution_owner,fencing_token FROM mybot_turn_state WHERE run_id=?",
-                                   (ctrl.run_id,)).fetchone()
-            if not row or row["execution_owner"] != ctrl.owner or int(row["fencing_token"]) != ctrl.fencing_token:
+            if not active:
                 parent.cancel()
                 return
         except TurnConflict:
@@ -109,25 +141,49 @@ async def _heartbeat(ctrl, parent):
             logger.warning("work-turn heartbeat unavailable run_id=%s", ctrl.run_id, exc_info=True)
 
 
+def _load_work_turn(run_id):
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM mybot_run WHERE id=?", (int(run_id),)).fetchone()
+    if row is None:
+        return None, None
+    return dict(row), plan_for_run(row)
+
+
+async def _claim_work_turn(uid, bid, run_id):
+    # Cancellation cannot stop a synchronous SQL statement already in a worker
+    # thread. Keep ownership of its result so shutdown cannot strand a newly
+    # acquired lease before the execution try/finally has started.
+    task = asyncio.create_task(asyncio.to_thread(claim_turn, uid, bid, int(run_id)))
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        lease = await task
+        if lease is not None:
+            try:
+                await asyncio.to_thread(release_slot, uid, bid, int(run_id),
+                    lease.get("owner") or lease["execution_owner"], lease["fencing_token"], phase="queued")
+            except TurnConflict:
+                pass
+        raise
+
+
 async def execute_work_turn(run_id):
     """False means legacy; True means V2 owns all exits, including queueing."""
     from .mybot import _execute_mybot_run, _finish_run
     from .mybot_stream import RunEventSink
 
-    with get_conn() as conn:
-        row = conn.execute("SELECT * FROM mybot_run WHERE id=?", (int(run_id),)).fetchone()
+    row, plan = await asyncio.to_thread(_load_work_turn, run_id)
     if row is None:
         return False
-    plan = plan_for_run(row)
     if plan is None:
         return False
     uid, bid = int(row["user_id"]), int(row["bot_id"])
     from .mybot_run_lifecycle import legacy_queue_candidates
-    legacy_heads = legacy_queue_candidates(uid=uid, bid=bid, limit=1)
+    legacy_heads = await asyncio.to_thread(legacy_queue_candidates, uid=uid, bid=bid, limit=1)
     if legacy_heads and int(legacy_heads[0]["run_id"]) < int(run_id):
         await drain_queue(uid, bid)
         return True
-    lease = claim_turn(uid, bid, int(run_id))
+    lease = await _claim_work_turn(uid, bid, int(run_id))
     if lease is None:
         return True
     ctrl = TurnController.from_lease(uid, bid, int(run_id), lease, on_change=publish_plan)
@@ -138,12 +194,12 @@ async def execute_work_turn(run_id):
     sink = RunEventSink(int(run_id), controller=ctrl)
     heartbeat = asyncio.create_task(_heartbeat(ctrl, parent), name=f"work-turn-lease-{run_id}")
     try:
-        sink.open(execution="local")
-        publish_plan(ctrl.snapshot())
+        await sink.aopen(execution="local")
+        publish_plan(await asyncio.to_thread(ctrl.snapshot))
         await _execute_mybot_run(int(run_id), sink)
     except asyncio.CancelledError:
         try:
-            release_slot(uid, bid, int(run_id), ctrl.owner, ctrl.fencing_token, phase="queued")
+            await asyncio.to_thread(release_slot, uid, bid, int(run_id), ctrl.owner, ctrl.fencing_token, phase="queued")
         except TurnConflict:
             pass
         raise
@@ -152,14 +208,14 @@ async def execute_work_turn(run_id):
     except Exception as exc:
         logger.exception("work-turn execution failed run_id=%s", run_id)
         try:
-            _finish_run(int(run_id), status="failed", error=str(exc))
+            await asyncio.to_thread(_finish_run, int(run_id), status="failed", error=str(exc))
         except TurnConflict:
             pass
     finally:
         heartbeat.cancel()
         await asyncio.gather(heartbeat, return_exceptions=True)
         try:
-            sink.close_from_row()
+            await sink.aclose_from_row()
         finally:
             reset_turn_controller(token)
             if _ACTIVE.get(int(run_id)) is parent:

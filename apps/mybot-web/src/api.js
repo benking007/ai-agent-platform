@@ -160,6 +160,10 @@ export const mybotsApi = {
     `/api/mybots/${encodeURIComponent(botId)}/runs/${encodeURIComponent(runId)}/control`,
     { method: 'POST', body, signal },
   ),
+  cancelRun: (botId, runId, { signal } = {}) => request(
+    '/api/mybots/' + encodeURIComponent(botId) + '/runs/' + encodeURIComponent(runId) + '/cancel',
+    { method: 'POST', body: {}, signal },
+  ),
   peerThread: (botId, callId) => request(
     `/api/mybots/${encodeURIComponent(botId)}/deliveries/${encodeURIComponent(callId)}/thread`,
   ),

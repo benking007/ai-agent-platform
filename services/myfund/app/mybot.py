@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import inspect
 import json
 import logging
 import mimetypes
@@ -120,6 +121,7 @@ _ANSWER_LIMIT = 200_000
 _ERROR_LIMIT = 800
 _RUN_PAGE_DEFAULT = 30
 _RUN_PAGE_MAX = 100
+_PLAN_UNSET = object()
 _CALL_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _ICON_SHAPES = frozenset({
     "square",
@@ -394,6 +396,7 @@ def _run_dict(
     deliveries: list | None = None,
     peer: dict | None = None,
     task_approvals: list | None = None,
+    turn_plan=_PLAN_UNSET,
 ) -> dict:
     proposal_id = _optional_int(_row_get(row, "proposal_id"))
     proposal = _proposal_preview(task) if task else None
@@ -418,6 +421,7 @@ def _run_dict(
         "id": int(row["id"]),
         "bot_id": int(row["bot_id"]),
         "status": row["status"],
+        "outcome": "completed" if row["status"] == "succeeded" else row["status"],
         "user_message": visible_chat_user_text(origin, stored_user),
         "origin": origin or "message",
         "answer": display,
@@ -434,7 +438,7 @@ def _run_dict(
         "peer": peer,
         "progress_notes": progress_notes_for_api(_row_get(row, "progress_json")),
         "task_approvals": list(task_approvals or []),
-        "turn_plan": _turn_plan_for_row(row),
+        "turn_plan": _turn_plan_for_row(row) if turn_plan is _PLAN_UNSET else turn_plan,
     }
 
 
@@ -444,6 +448,22 @@ def _turn_plan_for_row(row):
     if not {"user_id", "bot_id", "id"}.issubset(set(row.keys())):
         return None
     return plan_for_run(row)
+
+
+def _plans_for_run_page(uid: int, bid: int, rows: list) -> dict:
+    """One membership query per page, not two legacy probes per run."""
+    if not rows:
+        return {}
+    ids = [int(row["id"]) for row in rows]
+    with get_conn() as conn:
+        if not table_columns(conn, "mybot_turn_state"):
+            return {}
+        marks = ",".join("?" for _ in ids)
+        pinned = conn.execute("SELECT run_id FROM mybot_turn_state WHERE user_id=? AND bot_id=? AND run_id IN (" + marks + ")",
+                              (uid, bid, *ids)).fetchall()
+    from .mybot_turn_store import get_turn
+    # Ownership remains checked by get_turn for each actual durable plan.
+    return {int(row["run_id"]): get_turn(uid, bid, int(row["run_id"])) for row in pinned}
 
 
 def _own_bot(conn, user_id: int, bot_id: int):
@@ -524,7 +544,7 @@ def create_bot(body: BotIn, user: dict = Depends(get_current_user)):
 async def stream_user_events(request: Request, user: dict = Depends(get_current_user)):
     """登录后的用户级 SSE。覆盖该用户全部 bot，不替代单条 run 的 token 流。"""
 
-    return user_events_response(request, user)
+    return await asyncio.to_thread(user_events_response, request, user)
 
 
 @router.get("/push")
@@ -758,6 +778,7 @@ def list_runs(
     with get_conn() as conn:
         tasks = _tasks_by_id(conn, uid, pending_ids)
     run_rows = [row for row, _ in bound]
+    turn_plans = _plans_for_run_page(uid, int(bot_id), run_rows)
     deliveries = load_deliveries_for_messages(
         (int(row["id"]) for row in run_rows),
         viewer_user_id=uid,
@@ -801,6 +822,7 @@ def list_runs(
                 peer=peer_tips.get(int(row["id"])),
                 execution="expert" if int(row["id"]) in expert_ids else "local",
                 task_approvals=approval_cards.get(int(row["id"])),
+                turn_plan=turn_plans.get(int(row["id"])),
             )
         )
     return {
@@ -1256,14 +1278,7 @@ async def stream_run(
     """
 
     uid = _user_id(user)
-    with get_conn() as conn:
-        _own_bot(conn, uid, bot_id)
-        row = conn.execute(
-            "SELECT id FROM mybot_run WHERE id = ? AND bot_id = ? AND user_id = ?",
-            (int(run_id), int(bot_id), uid),
-        ).fetchone()
-    if row is None:
-        raise HTTPException(status_code=404, detail="运行不存在")
+    await asyncio.to_thread(_require_owned_run, uid, int(bot_id), int(run_id))
     raw_after = request.headers.get("last-event-id") or request.query_params.get("after") or "0"
     try:
         after = max(0, int(str(raw_after).strip() or "0"))
@@ -1289,7 +1304,8 @@ def get_run_plan(bot_id: int, run_id: int, user: dict = Depends(get_current_user
                            (int(run_id), uid, int(bot_id))).fetchone()
     if row is None:
         raise HTTPException(status_code=404, detail="运行不存在")
-    return {"plan": _turn_plan_for_row(row), "run": _run_dict(row)}
+    plan = _turn_plan_for_row(row)
+    return {"plan": plan, "run": _run_dict(row, turn_plan=plan)}
 
 
 @router.post("/{bot_id}/runs/{run_id}/control")
@@ -1299,7 +1315,7 @@ async def control_run(bot_id: int, run_id: int, body: TurnControlIn,
     from .mybot_turn_worker import interrupt_local, publish_plan, drain_queue
     uid = _user_id(user)
     try:
-        plan, applied = control_turn(uid, int(bot_id), int(run_id), body.action,
+        plan, applied = await asyncio.to_thread(control_turn, uid, int(bot_id), int(run_id), body.action,
                             expected_plan_version=body.expected_plan_version,
                             client_request_id=body.client_request_id, text=body.text, return_applied=True)
     except TurnOwnershipError as exc:
@@ -1315,13 +1331,61 @@ async def control_run(bot_id: int, run_id: int, body: TurnControlIn,
         invalidate_run_stream(run_id)
     publish_plan(plan)
     if body.action == "cancel":
-        publish_run_finished_for(run_id=int(run_id), user_id=uid, bot_id=int(bot_id), status="cancelled")
+        await asyncio.to_thread(publish_run_finished_for, run_id=int(run_id), user_id=uid, bot_id=int(bot_id), status="cancelled")
     if body.action in {"resume", "steer", "pause", "cancel"}:
         await drain_queue(uid, int(bot_id))
+    return {"plan": plan, "run": await asyncio.to_thread(_owned_run_dict, uid, int(bot_id), int(run_id))}
+
+
+@router.post("/{bot_id}/runs/{run_id}/cancel")
+async def cancel_run(bot_id: int, run_id: int, user: dict = Depends(get_current_user)):
+    """Cancel exactly one owned legacy run; disconnecting SSE is not cancel."""
+    from .mybot_run_lifecycle import (LegacyCancelNotFound, LegacyCancelRequiresPlan,
+        cancel_legacy_run, interrupt_legacy_run)
+    from .mybot_stream import invalidate_run_stream
+    from .mybot_turn_worker import drain_queue
+    uid = _user_id(user)
+    try:
+        row, applied = await asyncio.to_thread(cancel_legacy_run, uid, int(bot_id), int(run_id))
+    except LegacyCancelNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except LegacyCancelRequiresPlan as exc:
+        raise HTTPException(status_code=409, detail={"code": "versioned_control_required", "message": str(exc)}) from exc
+    # Commit the terminal status/revoked lease before interrupting any process.
+    # A repeated request must not publish a second completion notification.
+    if applied:
+        interrupt_legacy_run(run_id)
+        invalidate_run_stream(run_id)
+        from .mybot_wake import finalize_schedule_wake
+        try:
+            await asyncio.to_thread(finalize_schedule_wake, int(run_id), "cancelled")
+        except Exception:
+            logger.exception("cancelled legacy wake finalization failed run_id=%s", run_id)
+        await asyncio.to_thread(publish_run_finished_for, run_id=int(run_id), user_id=uid, bot_id=int(bot_id), status="cancelled")
+    try:
+        await drain_queue(uid, int(bot_id))
+    except Exception:
+        # Cancellation is already committed; the periodic drain can retry a
+        # temporarily unavailable queue without hiding its authoritative ACK.
+        logger.exception("legacy cancellation queue drain deferred run_id=%s", run_id)
+    return {"run": await asyncio.to_thread(_run_dict, row), "cancelled": row["status"] == "cancelled",
+            "already_terminal": not applied}
+
+
+def _owned_run_dict(uid: int, bid: int, rid: int) -> dict:
     with get_conn() as conn:
-        row = conn.execute("SELECT * FROM mybot_run WHERE id=? AND user_id=? AND bot_id=?",
-                           (int(run_id), uid, int(bot_id))).fetchone()
-    return {"plan": plan, "run": _run_dict(row)}
+        row = conn.execute("SELECT * FROM mybot_run WHERE id=? AND user_id=? AND bot_id=?", (rid, uid, bid)).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="运行不存在")
+    return _run_dict(row)
+
+
+def _require_owned_run(uid: int, bid: int, rid: int) -> None:
+    with get_conn() as conn:
+        _own_bot(conn, uid, bid)
+        row = conn.execute("SELECT id FROM mybot_run WHERE id=? AND user_id=? AND bot_id=?", (rid, uid, bid)).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="运行不存在")
 
 
 @router.post("/{bot_id}/messages", status_code=202)
@@ -1333,14 +1397,25 @@ async def post_message(
     uid = _user_id(user)
     visible = (body.text or "").strip()
     payload = [item.model_dump() for item in (body.attachments or [])]
-    normalized = _normalize_message_attachments(payload, uid) if payload else []
-    stored, _has_image = apply_attachments(visible, normalized or None, uid)
+    normalized = await asyncio.to_thread(_normalize_message_attachments, payload, uid) if payload else []
+    stored, _has_image = await asyncio.to_thread(apply_attachments, visible, normalized or None, uid)
     if not stored.strip():
         raise HTTPException(status_code=400, detail="消息不能为空")
     fingerprint = hashlib.sha256(json.dumps(
         {"text": visible, "attachments": normalized},
         ensure_ascii=False, sort_keys=True, separators=(",", ":"),
     ).encode("utf-8")).hexdigest()
+    # If the HTTP request is disconnected during a committed DB submission,
+    # finish its durable enqueue before leaving. A retry finds the same ID.
+    submission = asyncio.create_task(_submit_message(uid, int(bot_id), body, stored, fingerprint))
+    try:
+        return await asyncio.shield(submission)
+    except asyncio.CancelledError:
+        await submission
+        raise
+
+
+def _accept_message(uid: int, bot_id: int, body: MessageIn, stored: str, fingerprint: str) -> dict:
     with transaction_scope() as conn:
         # The bot row is a cross-process serialization boundary. It also keeps
         # retries safe while a DBA-first rollout is still adding the unique index.
@@ -1387,13 +1462,24 @@ async def post_message(
             from .mybot_turn_store import ensure_turn
             ensure_turn(uid, int(bot_id), run_id, text=stored)
             conn.execute("UPDATE mybot_run SET status='queued' WHERE id=?", (run_id,))
-    publish_run_started_from_row(run_id)
-    if not enqueue_mybot_run(run_id, name=f"mybot-run-{run_id}"):
-        raise HTTPException(status_code=503, detail="暂时无法启动回复，请稍后重试")
-    with get_conn() as conn:
-        accepted = conn.execute("SELECT status FROM mybot_run WHERE id=?", (run_id,)).fetchone()
-    return {"run_id": run_id, "bot_id": int(bot["id"]), "status": accepted["status"]}
+    return {"run_id": run_id, "bot_id": int(bot["id"]), "status": "queued" if work_turn_enabled(bot_id) else "running"}
 
+
+async def _submit_message(uid: int, bot_id: int, body: MessageIn, stored: str, fingerprint: str) -> dict:
+    accepted = await asyncio.to_thread(_accept_message, uid, bot_id, body, stored, fingerprint)
+    if accepted.get("duplicate"):
+        return accepted
+    run_id = int(accepted["run_id"])
+    await asyncio.to_thread(publish_run_started_from_row, run_id)
+    await asyncio.to_thread(_prepare_run_enqueue, run_id)
+    if not enqueue_mybot_run(run_id, name=f"mybot-run-{run_id}", _prepared=True):
+        raise HTTPException(status_code=503, detail="暂时无法启动回复，请稍后重试")
+    def read_status():
+        with get_conn() as conn:
+            row = conn.execute("SELECT status FROM mybot_run WHERE id=?", (run_id,)).fetchone()
+        return str(row["status"])
+    accepted["status"] = await asyncio.to_thread(read_status)
+    return accepted
 
 def _expert_visible_answer(envelope: dict) -> str:
     """代理人回包里用户能看见的正文：reader markdown，否则导语。"""
@@ -1515,7 +1601,7 @@ async def _execute_demoted_local_turn(
     symbols, market = extract_symbols(text)
     decision = RouteDecision("local", "chat", "jev_demoted", symbols, market)
     try:
-        sink.open(execution="local")
+        await sink.aopen(execution="local")
         local_prompt, image_paths = await _model_turn_prompt(
             text, raw_message, user_id
         )
@@ -1544,11 +1630,12 @@ async def _execute_demoted_local_turn(
         )
     except Exception as exc:  # noqa: BLE001 - 运行失败要落成终态
         logger.exception("mybot local run failed run_id=%s", run_id)
-        _finish_run(run_id, status="failed", error=str(exc))
-        sink.close_from_row()
+        await _finish_run_async(run_id, status="failed", error=str(exc))
+        await sink.aclose_from_row()
         return
-    _finish_run(run_id, status="succeeded", answer=answer)
-    sink.close_from_row()
+    await _finish_run_async(run_id, status=getattr(answer, "status", "succeeded"), answer=answer,
+                error=getattr(answer, "error", ""))
+    await sink.aclose_from_row()
 
 
 async def _model_turn_prompt(exec_text: str, raw: str, user_id: int) -> tuple[str, list[str]]:
@@ -1566,13 +1653,18 @@ async def _model_turn_prompt(exec_text: str, raw: str, user_id: int) -> tuple[st
     return expanded, owned_image_paths(raw or exec_text, user_id)
 
 
-def enqueue_mybot_run(run_id: int, *, name: str, spawner=None) -> bool:
-    """Persist a queued lease and never leave an accepted-but-unstarted run stuck."""
-    from .mybot_run_lifecycle import RUN_INTERRUPTED_ERROR, reserve_queued_run
-
+def _prepare_run_enqueue(run_id: int) -> None:
+    from .mybot_run_lifecycle import reserve_queued_run
     from .mybot_turn_worker import prepare_new_turn
     prepare_new_turn(int(run_id))
     reserve_queued_run(int(run_id))
+
+
+def enqueue_mybot_run(run_id: int, *, name: str, spawner=None, _prepared=False) -> bool:
+    """DB preparation may run off-loop; coroutine spawning stays on the loop."""
+    from .mybot_run_lifecycle import RUN_INTERRUPTED_ERROR
+    if not _prepared:
+        _prepare_run_enqueue(int(run_id))
     coro = execute_mybot_run(int(run_id))
     try:
         task = (spawner or spawn_background_task)(coro, name=name)
@@ -1596,36 +1688,69 @@ def enqueue_mybot_run(run_id: int, *, name: str, spawner=None) -> bool:
 
 
 async def execute_mybot_run(run_id: int) -> None:
+    # A peer message can spawn a new V2 run from a legacy parent's tool task.
+    # Its independent lifecycle must never be cancelled with the parent's lease.
+    from .mybot_run_lifecycle import detached_legacy_execution
+    with detached_legacy_execution():
+        await _execute_owned_mybot_run(int(run_id))
+
+
+async def _execute_owned_mybot_run(run_id: int) -> None:
     """Own the lease and all cancellation/error exits of one persisted run."""
     from .mybot_turn_worker import execute_work_turn
     if await execute_work_turn(int(run_id)):
         return
-    from .mybot_run_lifecycle import RUN_INTERRUPTED_ERROR, claim_run, heartbeat_run
+    from .mybot_run_lifecycle import (RUN_INTERRUPTED_ERROR, claim_run, heartbeat_run,
+        assert_legacy_execution_active, bind_legacy_execution, reset_legacy_execution,
+        register_legacy_task, unregister_legacy_task)
 
-    owner = claim_run(int(run_id))
+    claiming = asyncio.create_task(asyncio.to_thread(claim_run, int(run_id)))
+    try:
+        owner = await asyncio.shield(claiming)
+    except asyncio.CancelledError:
+        # A DB transaction cannot be cancelled with its awaiting task. Reap
+        # its committed owner before reporting shutdown, never orphan a lease.
+        owner = await claiming
+        if owner is not None:
+            claim_token = bind_legacy_execution(int(run_id), owner)
+            try:
+                await _finish_run_async(int(run_id), status="failed", error=RUN_INTERRUPTED_ERROR)
+            finally:
+                reset_legacy_execution(claim_token)
+        raise
     if owner is None:
         return
+    token = bind_legacy_execution(int(run_id), owner)
+    register_legacy_task(int(run_id), owner, asyncio.current_task())
     sink = RunEventSink(int(run_id))
     heartbeat = asyncio.create_task(
         heartbeat_run(int(run_id), owner, asyncio.current_task()),
         name=f"mybot-lease-{int(run_id)}",
     )
     try:
+        await asyncio.to_thread(assert_legacy_execution_active, int(run_id))
         await _execute_mybot_run(int(run_id), sink)
     except asyncio.CancelledError:
         try:
-            _finish_run(int(run_id), status="failed", error=RUN_INTERRUPTED_ERROR)
-            sink.close_from_row()
+            await _finish_run_async(int(run_id), status="failed", error=RUN_INTERRUPTED_ERROR)
+            await sink.aclose_from_row()
         except Exception:
             logger.exception("mybot cancellation finalize failed run_id=%s", run_id)
         raise
     except Exception as exc:
         logger.exception("mybot run failed run_id=%s", run_id)
-        _finish_run(int(run_id), status="failed", error=str(exc))
-        sink.close_from_row()
+        await _finish_run_async(int(run_id), status="failed", error=str(exc))
+        await sink.aclose_from_row()
     finally:
         heartbeat.cancel()
         await asyncio.gather(heartbeat, return_exceptions=True)
+        try:
+            await sink.flush()
+        finally:
+            unregister_legacy_task(int(run_id), owner)
+            reset_legacy_execution(token)
+            from .mybot_turn_worker import drain_queue
+            await drain_queue()
 
 
 async def _execute_mybot_run(run_id: int, sink: RunEventSink) -> None:
@@ -1710,16 +1835,16 @@ async def _execute_mybot_run(run_id: int, sink: RunEventSink) -> None:
 
         fulfilled = fulfill_price_alert_turn(user_id, bot_id, text)
         if fulfilled is not None:
-            sink.open(execution="local")
+            await sink.aopen(execution="local")
             if fulfilled.get("error"):
-                _finish_run(run_id, status="failed", error=str(fulfilled["error"]))
+                await _finish_run_async(run_id, status="failed", error=str(fulfilled["error"]))
             else:
-                _finish_run(
+                await _finish_run_async(
                     run_id,
                     status="succeeded",
                     answer=str(fulfilled.get("answer") or ""),
                 )
-            sink.close_from_row()
+            await sink.aclose_from_row()
             return
     keyword_decision = None
     live_destination = "expert"
@@ -1860,7 +1985,7 @@ async def _execute_mybot_run(run_id: int, sink: RunEventSink) -> None:
                 "local", "chat", "jev", (), None
             )
             # 本地回合把 runtime 的计划 / 工具 / 思考增量 / 正文增量推到 SSE。
-            sink.open(execution="local")
+            await sink.aopen(execution="local")
             local_prompt, image_paths = await _model_turn_prompt(
                 exec_text, raw_message, user_id
             )
@@ -1882,13 +2007,14 @@ async def _execute_mybot_run(run_id: int, sink: RunEventSink) -> None:
             )
         except Exception as exc:  # noqa: BLE001 - 运行失败要落成终态
             logger.exception("mybot local run failed run_id=%s", run_id)
-            _finish_run(run_id, status="failed", error=str(exc))
-            sink.close_from_row()
+            await _finish_run_async(run_id, status="failed", error=str(exc))
+            await sink.aclose_from_row()
             return
+        local_status, local_error = getattr(answer, "status", "succeeded"), getattr(answer, "error", "")
         if on_mode_tip and on_mode_tip not in answer:
             answer = f"{answer}\n\n{on_mode_tip}"
-        _finish_run(run_id, status="succeeded", answer=answer)
-        sink.close_from_row()
+        await _finish_run_async(run_id, status=local_status, answer=answer, error=local_error)
+        await sink.aclose_from_row()
         return
     system_extra = (
         "你是用户在 mybot 里创建的一个 bot，只服务当前这条对话。"
@@ -1945,7 +2071,7 @@ async def _execute_mybot_run(run_id: int, sink: RunEventSink) -> None:
     # 阶段气泡仍由 progress_json 轮询；SSE 在终态补一条 done。
     # 幂等键仍是 mybot:{bot}:{run}。session_id 换成首页投资会话 uuid，
     # 让这一轮出现在 myfund 最近会话里。pill 仍按 expert_call 打开站内对话。
-    sink.open(execution="expert")
+    await sink.aopen(execution="expert")
     expert_prompt, image_paths = await _model_turn_prompt(
         brief.text, raw_message, user_id
     )
@@ -1973,24 +2099,26 @@ async def _execute_mybot_run(run_id: int, sink: RunEventSink) -> None:
             request_meta=brief_request_meta(brief),
             image_paths=image_paths,
         )
+        from .mybot_run_lifecycle import assert_legacy_execution_active
+        await asyncio.to_thread(assert_legacy_execution_active, run_id)
     except ExpertCallError as exc:
-        _finish_run(run_id, status="failed", error=f"{exc.code}: {exc.detail}")
+        await _finish_run_async(run_id, status="failed", error=f"{exc.code}: {exc.detail}")
         _fail_minted_invest_session(
             user_id=user_id,
             minted_session_id=minted_session_id,
             user_text=text,
         )
-        sink.close_from_row()
+        await sink.aclose_from_row()
         return
     except Exception as exc:  # noqa: BLE001 - 运行失败要落成终态
         logger.exception("mybot run failed run_id=%s", run_id)
-        _finish_run(run_id, status="failed", error=str(exc))
+        await _finish_run_async(run_id, status="failed", error=str(exc))
         _fail_minted_invest_session(
             user_id=user_id,
             minted_session_id=minted_session_id,
             user_text=text,
         )
-        sink.close_from_row()
+        await sink.aclose_from_row()
         return
     envelope = result.envelope or {}
     returned_session_id = str(envelope.get("session_id") or "")
@@ -2021,7 +2149,7 @@ async def _execute_mybot_run(run_id: int, sink: RunEventSink) -> None:
         user_text=text,
         envelope=envelope,
     )
-    sink.close_from_row()
+    await sink.aclose_from_row()
 
 
 def _finish_run(
@@ -2030,7 +2158,12 @@ def _finish_run(
     status: str,
     answer: str = "",
     error: str = "",
+    _loop_callbacks: list | None = None,
 ) -> None:
+    def on_loop(callback, *args, **kwargs):
+        if _loop_callbacks is None:
+            return callback(*args, **kwargs)
+        _loop_callbacks.append((callback, args, kwargs))
     from .mybot_turn_context import current_turn_controller
     ctrl = current_turn_controller()
     ctrl = ctrl if ctrl is not None and ctrl.run_id == int(run_id) else None
@@ -2055,45 +2188,50 @@ def _finish_run(
         with transaction_scope():
             ctrl.assert_active()
             pending_research = getattr(ctrl, "pending_research_result", None)
-            if status == "succeeded" and pending_research:
+            if status in {"succeeded", "partial"} and pending_research:
                 from .mybot_research_state import save_research_result
                 save_research_result(ctrl.user_id, ctrl.bot_id, ctrl.run_id, **pending_research)
-            if status == "succeeded" and answer and row is not None:
+            if status in {"succeeded", "partial"} and answer and row is not None:
                 answer = persist_turn_library_page(
                     user_id=int(row["user_id"]), bot_id=int(row["bot_id"]),
                     run_id=int(run_id), answer=answer,
                     user_message=str(row["user_message"] or ""),
                 )
             result = ctrl.finalize(
-                outcome="failed" if status == "failed" else None,
+                outcome=status if status in {"failed", "partial"} else None,
                 answer=(answer or "")[:_ANSWER_LIMIT], error=(error or "")[:_ERROR_LIMIT],
             )
         ctrl.flush_changes()
         changed = int(bool(result.get("changed")))
         was_running = row is not None and str(row["status"] or "") == "running"
-        status = "succeeded" if result["phase"] in {"completed", "partial"} else result["phase"]
+        status = "succeeded" if result["phase"] == "completed" else result["phase"]
     elif _turn_plan_for_row(row) is not None:
         # Unowned enqueue callbacks/old workers cannot bypass the V2 fence.
         return
     else:
         changed = None
-    if ctrl is None and (
-        status == "succeeded"
-        and answer
-        and row is not None
-        and str(row["status"] or "") == "running"
-    ):
-        answer = persist_turn_library_page(
-            user_id=int(row["user_id"]),
-            bot_id=int(row["bot_id"]),
-            run_id=int(run_id),
-            answer=answer,
-            user_message=str(row["user_message"] or ""),
-        )
-    memory_answer = strip_library_page_markup(answer)
     if ctrl is None:
-        with get_conn() as conn:
-            was_running = row is not None and str(row["status"] or "") == "running"
+        from .mybot_run_lifecycle import legacy_execution_owner
+        expected_owner = legacy_execution_owner(run_id)
+        with transaction_scope() as conn:
+            if row is None:
+                return
+            suffix = " FOR UPDATE" if _is_mysql_conn(conn) else ""
+            # Cancellation uses the same Bot -> run lock order. Page and answer
+            # are one transaction, so a late worker cannot create a ghost Page.
+            conn.execute("SELECT id FROM mybot WHERE id=? AND user_id=?" + suffix,
+                         (row["bot_id"], row["user_id"])).fetchone()
+            row = conn.execute("SELECT * FROM mybot_run WHERE id=?" + suffix, (int(run_id),)).fetchone()
+            if row is None or row["status"] != "running":
+                return
+            if expected_owner is not None and row["execution_owner"] != expected_owner:
+                return
+            was_running = True
+            if status in {"succeeded", "partial"} and answer:
+                answer = persist_turn_library_page(
+                    user_id=int(row["user_id"]), bot_id=int(row["bot_id"]),
+                    run_id=int(run_id), answer=answer,
+                    user_message=str(row["user_message"] or ""))
             cur = conn.execute(
                 "UPDATE mybot_run SET status = ?, answer = ?, error = ?, "
                 "finished_at = CURRENT_TIMESTAMP, execution_owner = NULL, execution_lease_until = NULL "
@@ -2101,10 +2239,14 @@ def _finish_run(
                 (status, (answer or "")[:_ANSWER_LIMIT], (error or "")[:_ERROR_LIMIT], int(run_id)),
             )
             changed = int(getattr(cur, "rowcount", -1) if cur is not None else 0)
+    memory_answer = strip_library_page_markup(answer)
+    if status == "partial":
+        from .mybot_page_context import mark_partial_history
+        memory_answer = mark_partial_history(memory_answer)
     if not was_running or changed == 0:
         return
     if was_running and changed != 0 and row is not None:
-        publish_run_finished_for(
+        on_loop(publish_run_finished_for,
             run_id=int(run_id),
             user_id=int(row["user_id"]),
             bot_id=int(row["bot_id"]),
@@ -2125,10 +2267,10 @@ def _finish_run(
         try:
             from .mybot_peer_message import reply_peer_to_sender
 
-            reply_peer_to_sender(int(run_id), memory_answer)
+            on_loop(reply_peer_to_sender, int(run_id), memory_answer)
         except Exception:  # noqa: BLE001 - 回执失败不得挡住接收方答案
             logger.exception("peer completion reply failed run_id=%s", run_id)
-    if status == "succeeded" and answer and row is not None:
+    if status in {"succeeded", "partial"} and answer and row is not None:
         _persist_run_proposal(
             int(row["user_id"]),
             int(run_id),
@@ -2147,11 +2289,13 @@ def _finish_run(
         except Exception:  # noqa: BLE001 - 焦点落库不得挡应答
             logger.exception("history focus persist failed run_id=%s", run_id)
         try:
-            schedule_history_summary_refresh(
-                user_id=int(row["user_id"]),
-                bot_id=int(row["bot_id"]),
-                after_run_id=int(run_id),
-            )
+            from .mybot_run_lifecycle import detached_legacy_execution
+            with detached_legacy_execution():
+                on_loop(schedule_history_summary_refresh,
+                    user_id=int(row["user_id"]),
+                    bot_id=int(row["bot_id"]),
+                    after_run_id=int(run_id),
+                )
         except Exception:  # noqa: BLE001 - 摘要刷新不得挡落库
             logger.exception(
                 "history summary schedule failed run_id=%s", run_id
@@ -2159,13 +2303,49 @@ def _finish_run(
         try:
             from .mybot_session import record_succeeded_user_turn
 
-            record_succeeded_user_turn(
+            transcript_inserted = record_succeeded_user_turn(
                 user_id=int(row["user_id"]),
                 bot_id=int(row["bot_id"]),
                 run_id=int(run_id),
                 user_text=str(row["user_message"] or ""),
                 answer=memory_answer,
                 origin=str(_row_get(row, "origin") or ""),
+                _defer_compact=_loop_callbacks is not None,
             )
+            if transcript_inserted and _loop_callbacks is not None:
+                from .mybot_session import enqueue_session_compact
+                on_loop(enqueue_session_compact, user_id=int(row["user_id"]), bot_id=int(row["bot_id"]))
         except Exception:  # noqa: BLE001 - transcript 失败不得挡落库
             logger.exception("session transcript append failed run_id=%s", run_id)
+
+
+async def _finish_run_async(run_id: int, *, status: str, answer: str = "", error: str = "") -> None:
+    """Keep guarded DB/Page commits off-loop and spawn follow-ups on-loop."""
+    callbacks = []
+    pending = asyncio.create_task(asyncio.to_thread(_finish_run, run_id, status=status,
+        answer=answer, error=error, _loop_callbacks=callbacks))
+    cancelled = False
+    try:
+        await asyncio.shield(pending)
+    except asyncio.CancelledError:
+        cancelled = True
+        await pending
+    finally:
+        # Publication/peer delivery include SQL and are thread-safe. Only the
+        # summary task spawn stays on-loop, after its DB eligibility check.
+        from .mybot_run_lifecycle import detached_legacy_execution
+        with detached_legacy_execution():
+            for callback, args, kwargs in callbacks:
+                try:
+                    if callback is schedule_history_summary_refresh:
+                        from .mybot_history import history_summary_refresh_needed
+                        if await asyncio.to_thread(history_summary_refresh_needed, **kwargs):
+                            callback(*args, **kwargs, _prechecked=True)
+                    elif inspect.iscoroutinefunction(callback):
+                        await callback(*args, **kwargs)
+                    else:
+                        await asyncio.to_thread(callback, *args, **kwargs)
+                except Exception:
+                    logger.exception("mybot completion side effect deferred run_id=%s", run_id)
+    if cancelled:
+        raise asyncio.CancelledError

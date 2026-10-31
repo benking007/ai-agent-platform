@@ -19,9 +19,10 @@ agent，不因「提醒 / 定时」等关键词自动进 ExpertCall。
 - 创建时间晚于本拍槽位时不补跑（槽位在任务存在前已经过去）
 
 一次性任务（plan_type=once）：
-- 不写终态 automation_run，失败后在冷却时间过后可以再唤醒
+- 不写终态 automation_run，失败或部分完成后在冷却时间过后可以再唤醒
 - mybot_run 成功后 finalize_schedule_wake 删除 automation_task 行
 - 删除失败则改为 enabled=0 且 status=completed，保证不会再触发
+- 用户取消时同事务暂停一次性任务但保留记录；重复任务只结束本拍
 """
 from __future__ import annotations
 
@@ -273,7 +274,7 @@ def prepare_wake(
                 }
             if (
                 latest is not None
-                and str(latest["status"] or "") == "failed"
+                and str(latest["status"] or "") in {"failed", "partial"}
                 and _plan_type(task) == "once"
             ):
                 failed_at = parse_timestamp(latest["created_at"])
@@ -416,8 +417,47 @@ def _close_running_schedule_run(conn, task_id: int, status: str) -> None:
     )
 
 
+def prevent_cancelled_one_shot(conn, run_id: int) -> bool:
+    """Apply once, inside the run's cancellation transaction and Bot/run locks.
+
+    Do not call on duplicate ACK/finalizer retries: the user may have explicitly
+    re-enabled or rescheduled this task after cancelling its previous run.
+    """
+    cols = table_columns(conn, "mybot_run")
+    if not {"origin", "schedule_task_id"}.issubset(cols):
+        return False  # Compatible with pre-schedule schemas/isolated fixtures.
+    row = conn.execute(
+        "SELECT user_id,bot_id,status,origin,schedule_task_id FROM mybot_run WHERE id=?",
+        (int(run_id),),
+    ).fetchone()
+    if row is None or row["status"] != "cancelled" or row["origin"] != "schedule" or row["schedule_task_id"] is None:
+        return False
+    if "bot_id" not in table_columns(conn, "automation_task"):
+        return False
+    from .db import _is_mysql_conn
+    task = conn.execute(
+        "SELECT * FROM automation_task WHERE id=? AND user_id=? AND bot_id=?"
+        + (" FOR UPDATE" if _is_mysql_conn(conn) else ""),
+        (row["schedule_task_id"], row["user_id"], row["bot_id"]),
+    ).fetchone()
+    if task is None:
+        return False
+    _close_running_schedule_run(conn, int(task["id"]), "failed")
+    if _plan_type(task) != "once":
+        return False
+    conn.execute(
+        "UPDATE automation_task SET enabled=0,status='paused' WHERE id=? AND user_id=? AND bot_id=?",
+        (task["id"], row["user_id"], row["bot_id"]),
+    )
+    return True
+
+
 def finalize_schedule_wake(run_id: int, status: str) -> None:
     """mybot_run 终态后收口。一次性成功则删除任务行。"""
+    if status == "cancelled":
+        # Both cancellation protocols already close this slot/disable once in
+        # the terminal transaction. A late callback must not alter a new plan.
+        return
     notification = None
     with get_conn() as conn:
         cols = table_columns(conn, "mybot_run")

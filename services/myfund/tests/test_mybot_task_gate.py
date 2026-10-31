@@ -462,12 +462,12 @@ class TaskWriteGateTests(unittest.IsolatedAsyncioTestCase):
             )
         self.assertEqual(self._tasks(bot_id), 0)
 
-    def _insert_run(self, bot_id: int, text: str) -> int:
+    def _insert_run(self, bot_id: int, text: str, *, status: str = "succeeded") -> int:
         with get_conn() as conn:
             cur = conn.execute(
                 "INSERT INTO mybot_run (user_id, bot_id, status, user_message, answer) "
-                "VALUES (?, ?, 'succeeded', ?, ?)",
-                (self.user_id, bot_id, text, "已记下"),
+                "VALUES (?, ?, ?, ?, ?)",
+                (self.user_id, bot_id, status, text, "已记下"),
             )
             return int(cur.lastrowid)
 
@@ -475,9 +475,9 @@ class TaskWriteGateTests(unittest.IsolatedAsyncioTestCase):
         from app.mybot_stream import load_run_stream, publish_run_event
 
         bot_id = self._bot("聊天卡")
-        first_id = self._insert_run(bot_id, "帮我设每天提醒")
-        second_id = self._insert_run(bot_id, "再设一次")
-        publish_run_event(second_id, {"kind": "meta", "execution": "local"})
+        # A tool emits an approval while its run is executing, not after a
+        # terminal result has been committed by a now-fenced old worker.
+        first_id = self._insert_run(bot_id, "帮我设每天提醒", status="running")
         first = self._bind(
             "create_bot_schedule",
             {"text": _DAILY},
@@ -489,6 +489,10 @@ class TaskWriteGateTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(pending["title"], "定时任务")
         self.assertTrue(pending["actions"])
         approval_id = int(pending["approval_id"])
+        with get_conn() as conn:
+            conn.execute("UPDATE mybot_run SET status='succeeded' WHERE id=?", (first_id,))
+        second_id = self._insert_run(bot_id, "再设一次", status="running")
+        publish_run_event(second_id, {"kind": "meta", "execution": "local"})
         moved = self._bind(
             "create_bot_schedule",
             {"text": _DAILY},
@@ -502,6 +506,11 @@ class TaskWriteGateTests(unittest.IsolatedAsyncioTestCase):
         cards = [event for event in events if event.get("kind") == "task_approval"]
         self.assertEqual(len(cards), 1)
         self.assertEqual(int(cards[0]["card"]["approval_id"]), approval_id)
+        with get_conn() as conn:
+            conn.execute("UPDATE mybot_run SET status='succeeded' WHERE id=?", (second_id,))
+        completed_events, closed = load_run_stream(second_id)
+        self.assertTrue(closed)
+        self.assertEqual(len([event for event in completed_events if event.get("kind") == "task_approval"]), 1)
 
         listed = self.client.get(
             f"/api/mybots/{bot_id}/runs",

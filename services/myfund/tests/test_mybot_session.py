@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+import threading
 import unittest
 import uuid
 from pathlib import Path
@@ -376,6 +377,53 @@ class SoftTriggerTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(
             open_primary_session(user_id=user_id, bot_id=bot_id).compact_pending
         )
+
+    async def test_real_async_finish_appends_then_spawns_compaction_on_loop(self):
+        """Exercise the actual finalizer and transcript writer, not a mock."""
+        from app import mybot
+        user_id, bot_id = _seed_bot()
+        loop_thread = threading.get_ident()
+        captured, spawn_threads = [], []
+        def capture(coro, *, name):
+            self.assertTrue(name.startswith("mybot-session-compact-"))
+            captured.append(coro)
+            spawn_threads.append(threading.get_ident())
+        first = _seed_run(_body("USERONE", 8), user_id=user_id, bot_id=bot_id, status="running")
+        second = _seed_run(_body("USERTWO", 8), user_id=user_id, bot_id=bot_id, status="running")
+        try:
+            with patch.dict(os.environ, {"MYBOT_SESSION_TRANSCRIPT": "1"}), \
+                 patch.object(mybot, "persist_turn_library_page", side_effect=lambda **kw: kw["answer"]), \
+                 patch.object(mybot, "publish_run_finished_for"), \
+                 patch.object(mybot, "_persist_run_proposal"), \
+                 patch.object(mybot, "persist_history_focus"), \
+                 patch.object(mybot, "schedule_history_summary_refresh"), \
+                 patch("app.mybot_history.history_summary_refresh_needed", return_value=False), \
+                 patch("app.mybot_wake.finalize_schedule_wake"), \
+                 patch("app.background_tasks.spawn_background_task", side_effect=capture):
+                await mybot._finish_run_async(first, status="succeeded", answer=_body("ANSWERONE", 8))
+                self.assertEqual(len(captured), 0)
+                with patch("app.mybot_session.SOFT_TRIGGER_TOKENS", 40), \
+                     patch("app.mybot_session.COMPACT_TARGET_HIGH", 24), \
+                     patch("app.mybot_session.COMPACT_TARGET_LOW", 8):
+                    await mybot._finish_run_async(second, status="succeeded", answer=_body("TAILKEEP", 8))
+                    pending = open_primary_session(user_id=user_id, bot_id=bot_id)
+                    self.assertTrue(pending.compact_pending)
+                    self.assertEqual(len(list_transcript_entries(user_id=user_id, bot_id=bot_id)), 4)
+                    self.assertEqual(len(captured), 1)
+                    self.assertEqual(spawn_threads, [loop_thread])
+                    await captured.pop(0)
+                    done = open_primary_session(user_id=user_id, bot_id=bot_id)
+                    self.assertFalse(done.compact_pending)
+                    self.assertGreater(done.first_kept_entry_id, 0)
+                    tail = [item for item in list_transcript_entries(user_id=user_id, bot_id=bot_id)
+                            if item.id > done.first_kept_entry_id]
+                    self.assertLessEqual(history_rail_tokens(done.compact_summary, tail), 24)
+                    self.assertEqual(captured, [])
+        finally:
+            for coro in captured:
+                coro.close()
+            with get_conn() as conn:
+                conn.execute("UPDATE mybot SET enabled=0 WHERE id=? AND user_id=?", (bot_id, user_id))
 
     async def test_soft_trigger_enqueues_and_compacts_later(self) -> None:
         user_id, bot_id = _seed_bot()

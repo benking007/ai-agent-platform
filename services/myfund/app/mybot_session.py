@@ -252,6 +252,7 @@ def record_succeeded_user_turn(
     user_text: str,
     answer: str,
     origin: str = "message",
+    _defer_compact: bool = False,
 ) -> bool:
     """成功的用户回合追加两条。跳过的 origin 不建会话。失败只记日志。"""
     if not session_transcript_enabled():
@@ -279,7 +280,7 @@ def record_succeeded_user_turn(
             run_id,
         )
         return False
-    if inserted:
+    if inserted and not _defer_compact:
         try:
             maybe_enqueue_compact(user_id=int(user_id), bot_id=int(bot_id))
         except Exception:  # noqa: BLE001
@@ -291,63 +292,81 @@ def record_succeeded_user_turn(
     return inserted
 
 
-def maybe_enqueue_compact(*, user_id: int, bot_id: int) -> bool:
-    """历史轨到达软触发下沿就入队。本函数不等待压缩完成。"""
+def _prepare_session_compact(*, user_id: int, bot_id: int) -> int | None:
+    """DB-only eligibility and CAS; safe for a background thread."""
     if not session_transcript_enabled():
-        return False
+        return None
     session = _load_session(int(user_id), int(bot_id))
     if session is None or session.compact_pending:
-        return False
+        return None
     entries = _load_entries(session.session_id, after_id=session.first_kept_entry_id)
     if history_rail_tokens(session.compact_summary, entries) < SOFT_TRIGGER_TOKENS:
-        return False
-    if not _set_compact_pending(session.session_id, True):
-        return False
+        return None
+    return session.session_id if _set_compact_pending(session.session_id, True) else None
 
+
+def _spawn_session_compact(*, user_id: int, bot_id: int, session_id: int) -> bool:
+    """Loop-only spawn. Caller releases the pending CAS if spawning fails."""
     async def _run() -> None:
         advanced = False
         try:
             advanced = await asyncio.to_thread(
-                apply_session_compact,
-                user_id=int(user_id),
-                bot_id=int(bot_id),
+                apply_session_compact, user_id=int(user_id), bot_id=int(bot_id),
             )
         except asyncio.CancelledError:
             raise
-        except Exception:  # noqa: BLE001
-            logger.exception(
-                "session compact failed bot_id=%s session_id=%s",
-                bot_id,
-                session.session_id,
-            )
+        except Exception:
+            logger.exception("session compact failed bot_id=%s session_id=%s", bot_id, session_id)
         finally:
-            _set_compact_pending(session.session_id, False)
+            await asyncio.to_thread(_set_compact_pending, session_id, False)
         if advanced:
             try:
-                maybe_enqueue_compact(user_id=int(user_id), bot_id=int(bot_id))
-            except Exception:  # noqa: BLE001
-                logger.exception(
-                    "session compact requeue failed bot_id=%s", bot_id
-                )
+                await enqueue_session_compact(user_id=int(user_id), bot_id=int(bot_id))
+            except Exception:
+                logger.exception("session compact requeue failed bot_id=%s", bot_id)
 
+    coro = _run()
     try:
         from .background_tasks import spawn_background_task
-
-        spawn_background_task(
-            _run(),
-            name=f"mybot-session-compact-{int(session.session_id)}",
-        )
-    except Exception:  # noqa: BLE001
-        logger.info(
-            "session compact not scheduled bot_id=%s session_id=%s",
-            bot_id,
-            session.session_id,
-            exc_info=True,
-        )
-        _set_compact_pending(session.session_id, False)
+        spawn_background_task(coro, name=f"mybot-session-compact-{int(session_id)}")
+    except Exception:
+        coro.close()
+        logger.info("session compact not scheduled bot_id=%s session_id=%s", bot_id, session_id, exc_info=True)
         return False
     return True
 
+
+def maybe_enqueue_compact(*, user_id: int, bot_id: int) -> bool:
+    """Compatible synchronous API for callers already on the event loop."""
+    session_id = _prepare_session_compact(user_id=user_id, bot_id=bot_id)
+    if session_id is None:
+        return False
+    if _spawn_session_compact(user_id=user_id, bot_id=bot_id, session_id=session_id):
+        return True
+    _set_compact_pending(session_id, False)
+    return False
+
+
+async def enqueue_session_compact(*, user_id: int, bot_id: int) -> bool:
+    """Prepare DB state off-loop, then spawn on the loop owning the task."""
+    preparing = asyncio.create_task(asyncio.to_thread(
+        _prepare_session_compact, user_id=int(user_id), bot_id=int(bot_id),
+    ))
+    try:
+        session_id = await asyncio.shield(preparing)
+    except asyncio.CancelledError:
+        # The CAS may commit after cancellation; reap and release it rather
+        # than leaving compact_pending set without any compaction task.
+        session_id = await preparing
+        if session_id is not None:
+            await asyncio.to_thread(_set_compact_pending, session_id, False)
+        raise
+    if session_id is None:
+        return False
+    if _spawn_session_compact(user_id=user_id, bot_id=bot_id, session_id=session_id):
+        return True
+    await asyncio.to_thread(_set_compact_pending, session_id, False)
+    return False
 
 def apply_session_compact(*, user_id: int, bot_id: int) -> bool:
     """把尾部之前的条目折进摘要，并前移 first_kept。没有可折的内容则不动。"""

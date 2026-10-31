@@ -16,15 +16,77 @@ from dataclasses import dataclass, field
 from typing import Any, AsyncIterator
 
 from .agent_types import AgentEvent
-from .db import get_conn, table_columns, transaction_scope
+from .db import get_conn, transaction_scope, _TRANSACTION_CONNECTION, _is_mysql_conn
 
 logger = logging.getLogger(__name__)
 
 _LOCK = threading.Lock()
 _RUNS: dict[int, dict[str, Any]] = {}
-_WAITERS: dict[int, list[asyncio.Event]] = {}
+_WAITERS: dict[int, list[tuple[asyncio.AbstractEventLoop, asyncio.Event]]] = {}
 _MAX_EVENTS = 1500
 _STREAM_CHARS = 180_000
+_WRITE_INTERVAL = 0.2
+# One latest snapshot per live run, not one task / database transaction per token.
+_PENDING_WRITES: dict[tuple[asyncio.AbstractEventLoop, int], dict[str, Any]] = {}
+
+
+def _fresh_io(fn, *args, **kwargs):
+    """A thread must never inherit and borrow an event-loop DB transaction."""
+    token = _TRANSACTION_CONNECTION.set(None)
+    try:
+        return fn(*args, **kwargs)
+    finally:
+        _TRANSACTION_CONNECTION.reset(token)
+
+
+async def _write_pending(key, state) -> None:
+    try:
+        while True:
+            # Coalesce a token burst before serializing its full replay snapshot.
+            if not state.get("urgent"):
+                try:
+                    await asyncio.wait_for(state["wake"].wait(), _WRITE_INTERVAL)
+                except asyncio.TimeoutError:
+                    pass
+            state["wake"].clear()
+            request = state.pop("latest", None)
+            state["urgent"] = False
+            if request is not None:
+                events, closed, controller = request
+                await asyncio.to_thread(_fresh_io, _persist, key[1], events, closed, controller)
+            if state.get("latest") is None:
+                return
+    finally:
+        if _PENDING_WRITES.get(key) is state:
+            _PENDING_WRITES.pop(key, None)
+
+
+def _schedule_persist(run_id, events, closed, controller) -> None:
+    loop = asyncio.get_running_loop()
+    key = (loop, int(run_id))
+    state = _PENDING_WRITES.get(key)
+    if state is None:
+        state = {"wake": asyncio.Event()}
+        _PENDING_WRITES[key] = state
+        state["task"] = loop.create_task(_write_pending(key, state))
+    state["latest"] = (events, closed, controller)
+    if closed:
+        state["urgent"] = True
+        state["wake"].set()
+
+
+async def flush_run_stream(run_id: int) -> None:
+    """Await the latest durable snapshot, including terminal writes.
+
+    Shield the writer from the cancelled analysis task: Stop / lease loss may
+    cancel its caller, but must not turn a terminal flush into a lost snapshot.
+    The SQL authority still rejects cancelled or stale-owner writes.
+    """
+    key = (asyncio.get_running_loop(), int(run_id))
+    while (state := _PENDING_WRITES.get(key)) is not None:
+        state["urgent"] = True
+        state["wake"].set()
+        await asyncio.shield(state["task"])
 
 
 @dataclass
@@ -199,16 +261,14 @@ def _event_after(event: dict[str, Any], after: int) -> dict[str, Any] | None:
 
 
 def _persist(run_id: int, events: list[dict[str, Any]], closed: bool, controller=None) -> None:
+    new_seq = max((int(e.get("seq") or 0) for e in events), default=0)
     payload = json.dumps(
-        {"events": events, "closed": closed},
+        {"events": events, "closed": closed, "last_seq": new_seq},
         ensure_ascii=False,
         separators=(",", ":"),
     )
     try:
         with transaction_scope() as conn:
-            cols = table_columns(conn, "mybot_run") or set()
-            if "stream_json" not in cols:
-                return
             if controller is not None:
                 from .mybot_turn_store import _owned, _state, ACTIVE_PHASES
                 _owned(conn, controller.user_id, controller.bot_id, run_id, locking=True)
@@ -219,19 +279,34 @@ def _persist(run_id: int, events: list[dict[str, Any]], closed: bool, controller
                             int(state["fencing_token"]) == controller.fencing_token + 1)
                 if not (active or released):
                     return
-            stored = conn.execute("SELECT stream_json FROM mybot_run WHERE id=?", (int(run_id),)).fetchone()
+            # New snapshots expose a tiny high-water projection. Old snapshots
+            # are parsed once on their first replacement, not on every token.
+            stored = conn.execute(
+                "SELECT CASE WHEN JSON_VALID(stream_json) THEN JSON_EXTRACT(stream_json, '$.last_seq') "
+                "ELSE NULL END AS stream_seq FROM mybot_run WHERE id=?" + (" FOR UPDATE" if _is_mysql_conn(conn) else ""),
+                (int(run_id),),
+            ).fetchone()
             try:
-                prior_events = json.loads(str(stored["stream_json"] or "{}" )).get("events", []) if stored else []
-                prior_seq = max((int(e.get("seq") or 0) for e in prior_events), default=0)
-                new_seq = max((int(e.get("seq") or 0) for e in events), default=0)
+                prior_seq = int(stored["stream_seq"]) if stored and stored["stream_seq"] is not None else None
+                if prior_seq is None:
+                    prior = conn.execute("SELECT stream_json FROM mybot_run WHERE id=?", (int(run_id),)).fetchone()
+                    prior_events = json.loads(str(prior["stream_json"] or "{}" )).get("events", []) if prior else []
+                    prior_seq = max((int(e.get("seq") or 0) for e in prior_events), default=0)
                 if prior_seq > new_seq:
                     return
             except (TypeError, ValueError, AttributeError):
                 pass
-            conn.execute(
-                "UPDATE mybot_run SET stream_json = ? WHERE id = ?",
-                (payload, int(run_id)),
-            )
+            from .mybot_run_lifecycle import legacy_execution_owner
+            legacy_owner = legacy_execution_owner(run_id) if controller is None else None
+            condition = "status <> 'cancelled'" if closed else "status IN ('running','queued')"
+            values = [payload, int(run_id)]
+            if legacy_owner:
+                if closed:
+                    condition += " AND (execution_owner=? OR (execution_owner IS NULL AND status IN ('succeeded','partial','failed')))"
+                else:
+                    condition += " AND execution_owner=?"
+                values.append(legacy_owner)
+            conn.execute("UPDATE mybot_run SET stream_json = ? WHERE id = ? AND " + condition, values)
     except Exception:  # noqa: BLE001 - 流式落库失败不挡回答
         logger.warning("mybot stream persist failed run_id=%s", run_id, exc_info=True)
 
@@ -239,8 +314,11 @@ def _persist(run_id: int, events: list[dict[str, Any]], closed: bool, controller
 def _kick(run_id: int) -> None:
     with _LOCK:
         waiters = list(_WAITERS.get(int(run_id), ()))
-    for waiter in waiters:
-        waiter.set()
+    for loop, waiter in waiters:
+        try:
+            loop.call_soon_threadsafe(waiter.set)
+        except RuntimeError:
+            pass  # The subscriber loop may close between registration and wake.
 
 
 def invalidate_run_stream(run_id: int) -> None:
@@ -259,16 +337,27 @@ def publish_run_event(
     run_id: int, payload: dict[str, Any], *, closed: bool = False,
     expected_bucket: dict[str, Any] | None = None,
     controller=None,
+    _defer_persist: bool = False,
 ) -> dict[str, Any]:
     rid = int(run_id)
+    lease_key = (controller.owner, controller.fencing_token) if controller else None
     # Restore the persisted high-water mark after close/restart. Never reset a
     # resumed run to seq=1 or clients using Last-Event-ID lose its new answer.
-    previous, previous_closed = load_run_stream(rid)
+    # The conditional SQL write below rejects cancelled runs. Publishers may
+    # use their existing bucket without an extra database read per token;
+    # readers still verify cross-worker cancellation before showing a bucket.
+    with _LOCK:
+        current = _RUNS.get(rid)
+        if expected_bucket is not None and current is not expected_bucket:
+            return {}
+        restore = current is None or (lease_key is not None and current.get("lease_key") != lease_key)
+    previous = []
+    if restore:
+        previous, _ = load_run_stream(rid, _verify_legacy_status=False)
     with _LOCK:
         bucket = _RUNS.get(rid)
         if expected_bucket is not None and bucket is not expected_bucket:
             return {}
-        lease_key = (controller.owner, controller.fencing_token) if controller else None
         if bucket is None or (lease_key is not None and bucket.get("lease_key") != lease_key):
             high = max((int(e.get("seq") or 0) for e in previous), default=0)
             bucket = {"events": [e for e in previous if e.get("kind") != "done"],
@@ -286,7 +375,9 @@ def publish_run_event(
         is_closed = bool(bucket["closed"])
         if is_closed:
             _RUNS.pop(rid, None)
-    if controller is None:
+    if _defer_persist:
+        _schedule_persist(rid, snapshot, is_closed, controller)
+    elif controller is None:
         _persist(rid, snapshot, is_closed)
     else:
         _persist(rid, snapshot, is_closed, controller=controller)
@@ -294,12 +385,23 @@ def publish_run_event(
     return event
 
 
-def load_run_stream(run_id: int) -> tuple[list[dict[str, Any]], bool]:
+def load_run_stream(run_id: int, *, _verify_legacy_status=True, _cache=None) -> tuple[list[dict[str, Any]], bool]:
     rid = int(run_id)
     with _LOCK:
         bucket = _RUNS.get(rid)
-        if bucket is not None and not bucket.get("lease_key"):
+    if bucket is not None and not bucket.get("lease_key"):
+        if not _verify_legacy_status:
             return list(bucket["events"]), bool(bucket["closed"])
+        # A cancel request may have committed in another web worker. Its
+        # durable terminal row must beat this process's old legacy SSE bucket.
+        with get_conn() as conn:
+            legacy = conn.execute("SELECT status FROM mybot_run WHERE id=?", (rid,)).fetchone()
+        if legacy is not None and legacy["status"] in {"running", "queued"}:
+            return list(bucket["events"]), bool(bucket["closed"])
+        with _LOCK:
+            if _RUNS.get(rid) is bucket:
+                _RUNS.pop(rid, None)
+        bucket = None
     if bucket is not None:
         # Another worker can replace the lease while this process still owns a
         # stale memory bucket. SQL authority must win on SSE readers as well.
@@ -310,11 +412,20 @@ def load_run_stream(run_id: int) -> tuple[list[dict[str, Any]], bool]:
         with _LOCK:
             if _RUNS.get(rid) is bucket:
                 _RUNS.pop(rid, None)
+    fingerprint = None
     try:
         with get_conn() as conn:
-            cols = table_columns(conn, "mybot_run") or set()
-            if "stream_json" not in cols:
-                return [], False
+            if _cache is not None:
+                head = conn.execute(
+                    "SELECT status, CASE WHEN JSON_VALID(stream_json) THEN JSON_EXTRACT(stream_json, '$.last_seq') "
+                    "ELSE NULL END AS stream_seq FROM mybot_run WHERE id=?", (rid,),
+                ).fetchone()
+                if head is not None and head["stream_seq"] is not None:
+                    fingerprint = (str(head["status"]), int(head["stream_seq"]))
+                    if _cache.get("fingerprint") == fingerprint:
+                        return _cache["result"]
+                else:
+                    _cache.pop("fingerprint", None)
             row = conn.execute(
                 "SELECT stream_json, status, answer, error FROM mybot_run WHERE id = ?",
                 (rid,),
@@ -338,7 +449,7 @@ def load_run_stream(run_id: int) -> tuple[list[dict[str, Any]], bool]:
                 events = [item for item in items if isinstance(item, dict)]
             closed = bool(parsed.get("closed"))
     status = str(row["status"] or "")
-    end_statuses = {"succeeded", "failed", "cancelled", "paused", "waiting_user"}
+    end_statuses = {"succeeded", "partial", "failed", "cancelled", "paused", "waiting_user"}
     if status in end_statuses and not any(item.get("kind") == "done" and item.get("status") == status for item in events):
         events = [
             *events,
@@ -351,7 +462,12 @@ def load_run_stream(run_id: int) -> tuple[list[dict[str, Any]], bool]:
             },
         ]
         closed = True
-    return events, status in end_statuses or (closed and status not in {"running", "queued"})
+    result = events, status in end_statuses or (closed and status not in {"running", "queued"})
+    if _cache is not None:
+        if fingerprint is not None:
+            _cache["fingerprint"] = fingerprint
+        _cache["result"] = result
+    return result
 
 
 def publish_task_approval_event(run_id: int, card: dict[str, Any]) -> None:
@@ -411,23 +527,35 @@ async def iter_run_sse(run_id: int, after: int = 0) -> AsyncIterator[str]:
     last = max(0, int(after or 0))
     waiter = asyncio.Event()
     with _LOCK:
-        _WAITERS.setdefault(rid, []).append(waiter)
+        _WAITERS.setdefault(rid, []).append((asyncio.get_running_loop(), waiter))
     misses = 0
     plan_seq = -1
+    plan_identity = None
+    plan_checked = False
+    next_plan_poll = 0.0
+    replay_cache = {}
     try:
         while True:
             waiter.clear()
-            events, closed = load_run_stream(rid)
+            events, closed = await asyncio.to_thread(_fresh_io, load_run_stream, rid, _cache=replay_cache)
             # Existing clients learn execution from meta before any optional
             # V2 projection. Independent plan events never consume this cursor.
             if events and events[0].get("kind") == "meta" and int(events[0].get("seq") or 0) > last:
                 yield encode_sse(events[0])
                 last = int(events[0]["seq"])
             try:
-                from .mybot_turn_worker import plan_for_run
-                with get_conn() as conn:
-                    row = conn.execute("SELECT id,user_id,bot_id FROM mybot_run WHERE id=?", (rid,)).fetchone()
-                plan = plan_for_run(row)
+                # Execution version is pinned before submission returns. A V1
+                # run with no durable plan never needs another schema/plan probe.
+                plan = None
+                now = asyncio.get_running_loop().time()
+                if not plan_checked and now >= next_plan_poll:
+                    next_plan_poll = now + 1.0
+                    plan, plan_identity = await asyncio.to_thread(_fresh_io, _initial_stream_plan, rid)
+                    plan_checked = True
+                elif plan_identity is not None and (closed or now >= next_plan_poll):
+                    from .mybot_turn_store import get_turn
+                    plan = await asyncio.to_thread(_fresh_io, get_turn, *plan_identity)
+                    next_plan_poll = now + 1.0
                 if plan is not None and int(plan["task_state_version"]) > plan_seq:
                     plan_seq = int(plan["task_state_version"])
                     # Deliberately no SSE id: this is not an answer cursor.
@@ -458,10 +586,20 @@ async def iter_run_sse(run_id: int, after: int = 0) -> AsyncIterator[str]:
     finally:
         with _LOCK:
             waiters = _WAITERS.get(rid, [])
-            if waiter in waiters:
-                waiters.remove(waiter)
+            waiters[:] = [entry for entry in waiters if entry[1] is not waiter]
             if not waiters:
                 _WAITERS.pop(rid, None)
+
+
+def _initial_stream_plan(run_id):
+    from .mybot_turn_worker import plan_for_run
+    with get_conn() as conn:
+        row = conn.execute("SELECT id,user_id,bot_id FROM mybot_run WHERE id=?", (run_id,)).fetchone()
+    # plan_for_run handles absent additive tables. Other DB failures propagate
+    # so the SSE retries later, rather than caching an outage as a V1 decision.
+    plan = plan_for_run(row)
+    identity = (int(row["user_id"]), int(row["bot_id"]), int(row["id"])) if plan is not None else None
+    return plan, identity
 
 
 class RunEventSink:
@@ -472,6 +610,8 @@ class RunEventSink:
         self.state = AdaptState()
         self._opened = False
         self._closed = False
+        self._deferred = False
+        self._opening: asyncio.Task | None = None
         self._bucket: dict[str, Any] | None = None
         self.controller = controller
 
@@ -491,22 +631,44 @@ class RunEventSink:
             else:
                 self._closed = True
 
+    async def aopen(self, *, execution: str) -> None:
+        if self._opened:
+            return
+        await flush_run_stream(self.run_id)
+        self._opening = asyncio.create_task(asyncio.to_thread(_fresh_io, self.open, execution=execution))
+        try:
+            await asyncio.shield(self._opening)
+        except asyncio.CancelledError:
+            # to_thread cannot stop its running function. Reap opening before
+            # the caller's finally closes the sink, or it could resurrect a
+            # bucket after that final close.
+            await asyncio.shield(self._opening)
+            raise
+        self._deferred = True
+
+    async def flush(self) -> None:
+        await flush_run_stream(self.run_id)
+
     def handle(self, event: AgentEvent) -> None:
         if self._closed:
             return
         try:
-            if self.controller is not None:
+            if self.controller is not None and not self._deferred:
                 self.controller.assert_active()
             if not self._opened:
                 self.open(execution="local")
             if self._closed:
                 return
             for payload in adapt_agent_event(self.state, event):
-                publish_run_event(self.run_id, payload, expected_bucket=self._bucket, controller=self.controller)
+                publish_run_event(self.run_id, payload, expected_bucket=self._bucket, controller=self.controller,
+                                  _defer_persist=self._deferred)
         except Exception:  # noqa: BLE001 - 流式失败不挡终态回答
             logger.exception("mybot stream event failed run_id=%s", self.run_id)
 
     def close(self, *, status: str, answer: str = "", error: str = "") -> None:
+        self._close(status=status, answer=answer, error=error, defer=False)
+
+    def _close(self, *, status: str, answer: str = "", error: str = "", defer: bool) -> None:
         if self._closed:
             return
         if not self._opened:
@@ -525,7 +687,16 @@ class RunEventSink:
             closed=True,
             expected_bucket=self._bucket,
             controller=self.controller,
+            _defer_persist=defer,
         )
+
+    async def aclose(self, *, status: str, answer: str = "", error: str = "") -> None:
+        if self._opening is not None:
+            await asyncio.shield(self._opening)
+        if not self._opened:
+            await self.aopen(execution="local")
+        self._close(status=status, answer=answer, error=error, defer=True)
+        await self.flush()
 
     def close_from_row(self) -> None:
         if self._closed:
@@ -551,3 +722,10 @@ class RunEventSink:
             status = "failed"
             error = error or "stream_closed"
         self.close(status=status, answer=answer, error=error)
+
+    async def aclose_from_row(self) -> None:
+        if self._opening is not None:
+            await asyncio.shield(self._opening)
+        if not self._closed:
+            await asyncio.to_thread(_fresh_io, self.close_from_row)
+        await self.flush()

@@ -1035,6 +1035,7 @@ async def _run_main_agent_single_fast_path(
     goal_reached = bool(
         answer
         and not result.error
+        and not getattr(result, "deterministic_fallback", False)
         and float(required_coverage.get("score") or 0.0)
         >= float(thresholds["required_coverage"])
         and float(guide_coverage.get("accountability_score") or 0.0)
@@ -1130,7 +1131,7 @@ async def _run_main_agent_single_fast_path(
         "finalization_method": "main_agent_single",
         "quality": quality,
     }
-    return AgentResult(
+    wrapped_result = AgentResult(
         answer=answer,
         events=events,
         usage=usage,
@@ -1147,6 +1148,9 @@ async def _run_main_agent_single_fast_path(
         ),
         error=result.error,
     )
+    wrapped_result.deterministic_fallback = bool(getattr(result, "deterministic_fallback", False))
+    wrapped_result.termination_reason = str(getattr(result, "termination_reason", "") or result.finish_reason or "")
+    return wrapped_result
 
 
 async def _plan_orchestrated_chat(

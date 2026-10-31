@@ -61,7 +61,7 @@ _PUSH_RESPONSE_LIMIT = 64 * 1024
 _STATUS_LABELS = {
     "succeeded": "已完成",
     "success": "已完成",
-    "partial": "已完成",
+    "partial": "部分完成",
     "failed": "未完成",
     "error": "未完成",
     "cancelled": "已取消",

@@ -305,7 +305,7 @@ def assemble_history_pack(
     summary_watermark: int | None = None,
     stored_focus: Sequence[FocusSymbol] | Sequence[Mapping[str, Any]] | None = None,
 ) -> HistoryPack:
-    """从同一 user×bot 已成功时间线组装 HistoryPack。
+    """从同一 user×bot 的成功/明确标记的阶段性时间线组装 HistoryPack。
 
     失败 run / 空答 / 纯系统不进窗。超预算先砍更早轮次。
     近窗正文先去掉 HTML/XML、工具 JSON 和链接壳。
@@ -661,13 +661,13 @@ def persist_history_focus(
         return False
 
 
-def schedule_history_summary_refresh(
+def history_summary_refresh_needed(
     *,
     user_id: int,
     bot_id: int,
     after_run_id: int,
 ) -> bool:
-    """成功轮之后异步折更早轮次。不阻塞 light chat；热路径不得调用。"""
+    """DB-only eligibility check; async callers run this in a worker thread."""
     if not history_summary_enabled():
         return False
     try:
@@ -683,6 +683,21 @@ def schedule_history_summary_refresh(
             bot_id,
             after_run_id,
         )
+        return False
+    return True
+
+
+def schedule_history_summary_refresh(
+    *,
+    user_id: int,
+    bot_id: int,
+    after_run_id: int,
+    _prechecked: bool = False,
+) -> bool:
+    """Spawn only on-loop after any DB eligibility check ran off-loop."""
+    if not _prechecked and not history_summary_refresh_needed(
+        user_id=user_id, bot_id=bot_id, after_run_id=after_run_id,
+    ):
         return False
 
     async def _run() -> None:
@@ -729,14 +744,14 @@ async def refresh_history_summary(
     if not history_summary_enabled():
         return None
     try:
-        older, watermark = _older_turns_to_fold(
+        older, watermark = await asyncio.to_thread(_older_turns_to_fold,
             user_id=int(user_id),
             bot_id=int(bot_id),
             after_run_id=int(after_run_id),
         )
         if not older or watermark <= 0:
-            return load_session_summary(user_id=int(user_id), bot_id=int(bot_id))
-        previous = load_session_summary(user_id=int(user_id), bot_id=int(bot_id))
+            return await asyncio.to_thread(load_session_summary, user_id=int(user_id), bot_id=int(bot_id))
+        previous = await asyncio.to_thread(load_session_summary, user_id=int(user_id), bot_id=int(bot_id))
         if previous.covered_run_id >= watermark:
             return previous
         new_turns = [
@@ -749,7 +764,7 @@ async def refresh_history_summary(
         text = await _compose_rolling_summary(previous.summary_text, new_turns)
         if not text:
             text = previous.summary_text
-        return save_session_summary(
+        return await asyncio.to_thread(save_session_summary,
             user_id=int(user_id),
             bot_id=int(bot_id),
             summary_text=text,
@@ -888,6 +903,7 @@ async def _llm_summarize(
         "请把下列材料压成一段中文滚动摘要，供后续指代，不要写成对用户的回复。\n"
         f"目标长度约 {SUMMARY_TARGET_CHARS} 字，最多 {SUMMARY_MAX_CHARS} 字。\n"
         "保留标的代码/简称、未决问题、用户偏好；不要保留具体价格或涨跌数字。"
+        "阶段性结果必须保留未完成/待核验属性，不得压成已证实的完整结论。"
         "那些会过期，本轮工具新鲜数优先。\n\n" + "\n\n".join(lines)
     )
     writer = (
@@ -932,7 +948,7 @@ def _load_succeeded_turns(
             sql = (
                 "SELECT id, user_message, answer, status"
                 f"{origin_sql} FROM mybot_run "
-                "WHERE bot_id = ? AND user_id = ? AND status = 'succeeded' "
+                "WHERE bot_id = ? AND user_id = ? AND status IN ('succeeded','partial') "
             )
             if before_run_id is not None:
                 sql += "AND id < ? "
@@ -950,7 +966,7 @@ def _load_succeeded_turns(
         return []
     from .mybot_wake import wake_origin_stays_local
     from .uploads import attachment_marker_block, visible_user_text
-    from .mybot_page_context import hydrate_turn_page_context, page_run_ids
+    from .mybot_page_context import hydrate_turn_page_context, mark_partial_history, page_run_ids
 
     page_runs = page_run_ids(
         user_id=user_id, bot_id=bot_id, run_ids=[int(row["id"]) for row in rows],
@@ -987,7 +1003,12 @@ def _load_succeeded_turns(
             else clip_window_text(str(row["answer"] or ""), role="assistant")
         )
         if answer:
+            partial = str(row["status"] or "") == "partial"
+            if partial:
+                answer = mark_partial_history(answer)
             item = {"role": "assistant", "content": answer}
+            if partial:
+                item["_partial"] = True
             if page_context is not None:
                 item["_library_page"] = True
             if include_run_id:
@@ -1109,6 +1130,7 @@ def _select_near_window(
     near_window: int,
     token_budget: int,
 ) -> list[dict[str, str]]:
+    from .mybot_page_context import PARTIAL_CONTEXT_NOTICE, mark_partial_history
     cleaned: list[dict[str, str]] = []
     for item in turns:
         role = str(item.get("role") or "").strip()
@@ -1119,6 +1141,8 @@ def _select_near_window(
         )
         if role not in {"user", "assistant"} or not content:
             continue
+        if role == "assistant" and (item.get("_partial") or PARTIAL_CONTEXT_NOTICE in str(item.get("content") or "")):
+            content = mark_partial_history(content)
         cleaned.append({"role": role, "content": content})
     cap = max(0, int(near_window))
     selected = cleaned[-cap:] if cap else []

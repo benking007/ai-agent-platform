@@ -870,7 +870,8 @@ class TestAgentRuntimeLoop(unittest.IsolatedAsyncioTestCase):
                 context=context,
             )
 
-        self.assertIsNone(result.error)
+        self.assertEqual(result.error, "chat_completion 返回非对象")
+        self.assertTrue(result.deterministic_fallback)
         self.assertEqual(result.finish_reason, "max_iter_partial")
         self.assertTrue(result.answer.strip())
         self.assertIn("## 本次请求目标", result.answer)

@@ -22,7 +22,17 @@ test('actual launcher SSR animates the real avatar inner wrapper only for observ
     for (const phase of ['queued', 'paused', 'waiting_user', 'completed', 'partial', 'failed', 'cancelled']) {
       assert.doesNotMatch(render(phase), /is-working|is-running/);
     }
-    assert.doesNotMatch(render('running', 'completed'), /is-working|is-running/);
+    for (const phase of ['completed', 'partial', 'failed', 'cancelled', 'expired']) assert.equal(render(phase), '');
+    assert.equal(render('running', 'completed'), '');
+    assert.equal(renderToStaticMarkup(React.createElement(ExecutionLauncher, { turns: [] }, avatar)), '');
+    assert.equal(renderToStaticMarkup(React.createElement(ExecutionLauncher, { turns: [{ run: { id: 3, status: 'succeeded' } }] }, avatar)), '');
+    assert.match(renderToStaticMarkup(React.createElement(ExecutionLauncher, { turns: [], pending: true }, avatar)), /is-working/);
+    assert.match(renderToStaticMarkup(React.createElement(ExecutionLauncher, { turns: [{ run: { id: 3, status: 'running' } }] }, avatar)), /is-working/);
+    for (const status of ['queued', 'waiting_user']) {
+      const waiting = renderToStaticMarkup(React.createElement(ExecutionLauncher, { turns: [{ run: { id: 3, status } }], pending: true }, avatar));
+      assert.match(waiting, /execution-launcher/);
+      assert.doesNotMatch(waiting, /is-working|is-running/);
+    }
   } finally { await server.close(); }
 });
 
@@ -33,4 +43,5 @@ test('avatar sway is subtle, layout-neutral, inside the existing button hit targ
   assert.match(css, /@keyframes execution-avatar-sway \{[^\n]*translateX\(-1px\) rotate\(-2\.5deg\)[^\n]*translateX\(1px\) rotate\(2\.5deg\)/);
   assert.match(css, /@media \(prefers-reduced-motion: reduce\) \{ \.execution-avatar\.is-working, \.execution-status-mark\.is-running, \.execution-drawer \{ animation: none;/);
   assert.doesNotMatch(css, /\.execution-launcher[^}]*animation:/);
+  assert.match(css, /\.execution-launcher \{[^}]*margin: 0 0 8px 36px;/);
 });

@@ -1485,6 +1485,9 @@ async def _run_report_harness(
             )
             answer = sanitize_report_body(str(response.answer or "").strip())
             validation_error = (
+                _public_text(response.error, fallback="成稿未完成，当前只有确定性执行摘要")
+                if getattr(response, "deterministic_fallback", False) or response.error
+                else
                 _validate_harness_report(
                     answer,
                     gate,
@@ -1791,7 +1794,7 @@ async def _fallback_single_after_planner_failure(
         },
     }
     context["_orchestration_summary"] = summary
-    return AgentResult(
+    wrapped_result = AgentResult(
         answer=sanitize_report_body(result.answer),
         events=events,
         usage=usage,
@@ -1810,6 +1813,9 @@ async def _fallback_single_after_planner_failure(
         ),
         error=result.error,
     )
+    wrapped_result.deterministic_fallback = bool(getattr(result, "deterministic_fallback", False))
+    wrapped_result.termination_reason = str(getattr(result, "termination_reason", "") or result.finish_reason or "")
+    return wrapped_result
 
 
 async def run_orchestrated_chat(
@@ -2666,11 +2672,13 @@ async def run_orchestrated_chat(
             ]
         )
     )
-    return AgentResult(
+    wrapped_result = AgentResult(
         answer=report,
         events=events,
         usage=usage,
         tool_calls=tool_calls,
         finish_reason="orchestrated_partial" if partial else "orchestrated_stop",
-        error=None,
+        error=(harness_error or "research_no_usable_report") if method == "deterministic" else None,
     )
+    wrapped_result.deterministic_fallback = method == "deterministic"
+    return wrapped_result

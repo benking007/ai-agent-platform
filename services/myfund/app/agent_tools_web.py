@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import asyncio
+import codecs
 import html
 import ipaddress
 import json
@@ -21,6 +22,7 @@ import httpx
 
 from . import config
 from .facade_compat import resolve_facade_dependency
+from .text_quality import text_quality_issue
 
 WEB_SEARCH_MAX_CHARS = 4000
 WEB_SEARCH_SNIPPET_MAX = 220
@@ -177,6 +179,52 @@ def _strip_html(raw: str) -> str:
     text = re.sub(r"(?is)<[^>]+>", " ", text)
     text = html.unescape(text)
     return re.sub(r"\s+", " ", text).strip()
+
+
+def _decode_web_body(body: bytes, content_type: str, *, truncated: bool = False) -> str:
+    """Decode bounded bytes without httpx's implicit UTF-8/replacement fallback.
+
+    Old Chinese finance pages often declare GB2312 only in HTML. A byte-cap
+    may cut one multibyte character; an incremental decoder ignores only that
+    incomplete tail, never malformed bytes elsewhere in the response.
+    """
+    candidates: list[str] = []
+    for mark, encoding in ((codecs.BOM_UTF32_LE, "utf-32"),
+                           (codecs.BOM_UTF32_BE, "utf-32"),
+                           (codecs.BOM_UTF8, "utf-8-sig"),
+                           (codecs.BOM_UTF16_LE, "utf-16"),
+                           (codecs.BOM_UTF16_BE, "utf-16")):
+        if body.startswith(mark):
+            candidates.append(encoding)
+            break
+    charset = re.search(r"charset\s*=\s*[\"']?\s*([\w.-]+)", content_type, re.I)
+    if charset:
+        candidates.append(charset.group(1))
+    # ASCII-compatible declarations can be read before the body is decoded.
+    head = body[:65536].decode("latin-1")
+    for tag in re.findall(r"<meta\b[^>]*>|<\?xml\b[^>]*\?>", head, re.I):
+        declaration = re.search(r"(?:charset|encoding)\s*=\s*[\"']?\s*([\w.-]+)", tag, re.I)
+        if declaration:
+            candidates.append(declaration.group(1))
+    candidates.extend(("utf-8", "gb18030"))
+    seen: set[str] = set()
+    for encoding in candidates:
+        try:
+            codec = codecs.lookup(encoding).name
+            if codec in {"gb2312", "gbk"}:
+                codec = "gb18030"
+            if codec in seen:
+                continue
+            seen.add(codec)
+            raw = codecs.getincrementaldecoder(codec)(errors="strict").decode(body, final=not truncated)
+        except (LookupError, UnicodeError, TypeError):
+            continue
+        if text_quality_issue(_strip_html(raw)):
+            # A successful strict decode containing replacements was already
+            # damaged upstream; another codec must not disguise that loss.
+            raise ValueError("页面编码损坏，未作为可用资料")
+        return raw
+    raise ValueError("无法可靠解码页面，未作为可用资料")
 
 
 def _decode_ddg_href(href: str) -> str:
@@ -469,7 +517,7 @@ async def _h_web_fetch(args: dict) -> str:
     validate_url = _agent_tools_compat_attr(
         "public_http_url_error", public_http_url_error
     )
-    blocked = validate_url(url)
+    blocked = await asyncio.to_thread(validate_url, url)
     if blocked:
         return error_text(blocked)
     headers = {
@@ -488,7 +536,7 @@ async def _h_web_fetch(args: dict) -> str:
             headers=headers,
         ) as client:
             for _ in range(5):
-                hop_err = validate_url(current)
+                hop_err = await asyncio.to_thread(validate_url, current)
                 if hop_err:
                     return error_text(hop_err)
                 from .mybot_turn_budget import record_external_io
@@ -508,9 +556,11 @@ async def _h_web_fetch(args: dict) -> str:
                     if type_err:
                         return error_text(type_err)
                     body, truncated = await _read_capped_body(resp, max_bytes)
-                    raw = body.decode(resp.encoding or "utf-8", errors="replace")
+                    raw = _decode_web_body(body, resp.headers.get("content-type") or "", truncated=truncated)
                 strip_html = _agent_tools_compat_attr("_strip_html", _strip_html)
                 text = strip_html(raw)
+                if text_quality_issue(text):
+                    return error_text("抓取失败: 页面编码损坏，未作为可用资料")
                 if not text:
                     return error_text("抓取失败: 空页面")
                 max_chars = _agent_tools_compat_attr(

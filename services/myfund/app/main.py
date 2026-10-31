@@ -272,21 +272,21 @@ async def lifespan(_app: FastAPI):
     # 首次启动自动建表（幂等）；退出时关闭复用的 httpx 客户端
     config.validate_runtime_config()
     if config.DB_ENGINE == "mysql":
-        warm_pool(config)
-    init_db()
+        await asyncio.to_thread(warm_pool, config)
+    await asyncio.to_thread(init_db)
     from .skill_service import bootstrap_creator
-    bootstrap_creator()
+    await asyncio.to_thread(bootstrap_creator)
     _set_component_status("database", "ready")
     from .notify import settle_interrupted_deliveries
 
-    settle_interrupted_deliveries()
-    cleanup_orphaned_automation_runs()
-    cleanup_orphaned_chat_jobs()
-    cleanup_orphaned_mybot_runs()
+    await asyncio.to_thread(settle_interrupted_deliveries)
+    await asyncio.to_thread(cleanup_orphaned_automation_runs)
+    await asyncio.to_thread(cleanup_orphaned_chat_jobs)
+    await asyncio.to_thread(cleanup_orphaned_mybot_runs)
     try:
         from .points import reconcile_point_reservations
 
-        reconcile_point_reservations()
+        await asyncio.to_thread(reconcile_point_reservations)
     except Exception:  # noqa: BLE001 - reservation reconcile must not block startup
         logger.warning("point reservation reconcile skipped", exc_info=True)
     from .automation_runner import validate_automation_agent_config

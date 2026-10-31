@@ -41,7 +41,7 @@ class _Bus:
         self.inflight: dict[int, dict[str, Any]] = {}
         self.finished: set[int] = set()
         self.finished_order: deque[int] = deque()
-        self.waiters: list[asyncio.Event] = []
+        self.waiters: list[tuple[asyncio.AbstractEventLoop | None, asyncio.Event]] = []
 
 
 def _gap(bus: _Bus, after: int) -> bool:
@@ -79,15 +79,19 @@ class UserEventHub:
             return len(bus.waiters)
 
     def add_waiter(self, user_id: int, waiter: asyncio.Event) -> None:
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = None
         with self._lock:
-            self._bus(user_id).waiters.append(waiter)
+            self._bus(user_id).waiters.append((loop, waiter))
 
     def remove_waiter(self, user_id: int, waiter: asyncio.Event) -> None:
         with self._lock:
             bus = self._buses.get(int(user_id))
             if bus is None:
                 return
-            bus.waiters = [item for item in bus.waiters if item is not waiter]
+            bus.waiters = [item for item in bus.waiters if item[1] is not waiter]
 
     def history(self, user_id: int) -> list[dict[str, Any]]:
         with self._lock:
@@ -195,8 +199,14 @@ class UserEventHub:
             bus.events.append(event)
             waiters = list(bus.waiters)
             snapshot = dict(event)
-        for waiter in waiters:
-            waiter.set()
+        for loop, waiter in waiters:
+            if loop is None:
+                waiter.set()
+            elif not loop.is_closed():
+                try:
+                    loop.call_soon_threadsafe(waiter.set)
+                except RuntimeError:
+                    pass  # subscriber loop closed concurrently
         return snapshot
 
 
@@ -438,7 +448,7 @@ async def iter_user_sse(
 
     hub = get_hub()
     uid = int(user_id)
-    backfill_running_runs(uid)
+    await asyncio.to_thread(backfill_running_runs, uid)
     waiter = asyncio.Event()
     hub.add_waiter(uid, waiter)
     try:
