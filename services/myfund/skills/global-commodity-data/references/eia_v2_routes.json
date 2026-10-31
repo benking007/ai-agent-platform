@@ -1,0 +1,1626 @@
+[
+  {
+    "route": "electricity/electric-power-operational-data",
+    "name": "Electric Power Operations (Annual and Monthly)",
+    "frequency": "monthly,quarterly,annual",
+    "facets": "location,sectorid,fueltypeid",
+    "coverage": "2001-01 → 2026-05"
+  },
+  {
+    "route": "electricity/facility-fuel",
+    "name": "Electric Power Operations for Individual Power Plants (Annual and M...",
+    "frequency": "monthly,quarterly,annual",
+    "facets": "plantCode,fuel2002,fuelType,state,primeMover",
+    "coverage": "2001-01 → 2026-05"
+  },
+  {
+    "route": "electricity/operating-generator-capacity",
+    "name": "Inventory of Operable Generators",
+    "frequency": "monthly",
+    "facets": "stateid,sector,entityid,plantid,generatorid,unit,technology,energy_source_code,prime_mover_code,balancing_authority_code,status",
+    "coverage": "2008-01 → 2026-05"
+  },
+  {
+    "route": "electricity/retail-sales",
+    "name": "Electricity Sales to Ultimate Customers",
+    "frequency": "monthly,quarterly,annual",
+    "facets": "stateid,sectorid",
+    "coverage": "2001-01 → 2026-05"
+  },
+  {
+    "route": "electricity/rto/daily-fuel-type-data",
+    "name": "Daily Generation by Energy Source",
+    "frequency": "daily",
+    "facets": "respondent,fueltype,timezone",
+    "coverage": "2019-01-01 → 2026-08-11"
+  },
+  {
+    "route": "electricity/rto/daily-interchange-data",
+    "name": "Daily Interchange by Neighboring Balancing Authority",
+    "frequency": "daily",
+    "facets": "fromba,toba,timezone",
+    "coverage": "2019-01-01 → 2026-08-10"
+  },
+  {
+    "route": "electricity/rto/daily-region-data",
+    "name": "Daily Demand, Demand Forecast, Generation, and Interchange",
+    "frequency": "daily",
+    "facets": "respondent,type,timezone",
+    "coverage": "2019-01-01 → 2026-08-12"
+  },
+  {
+    "route": "electricity/rto/daily-region-sub-ba-data",
+    "name": "Daily Demand by Subregion",
+    "frequency": "daily",
+    "facets": "subba,parent,timezone",
+    "coverage": "2019-01-01 → 2026-08-11"
+  },
+  {
+    "route": "electricity/rto/fuel-type-data",
+    "name": "Hourly Generation by Energy Source",
+    "frequency": "hourly,local-hourly",
+    "facets": "respondent,fueltype",
+    "coverage": "2019-01-01T00 → 2026-08-12T06"
+  },
+  {
+    "route": "electricity/rto/interchange-data",
+    "name": "Hourly Interchange by Neighboring Balancing Authority",
+    "frequency": "hourly,local-hourly",
+    "facets": "fromba,toba",
+    "coverage": "2019-01-01T00 → 2026-08-11T07"
+  },
+  {
+    "route": "electricity/rto/region-data",
+    "name": "Hourly Demand, Demand Forecast, Generation, and Interchange",
+    "frequency": "hourly,local-hourly",
+    "facets": "respondent,type",
+    "coverage": "2019-01-01T00 → 2026-08-12T07"
+  },
+  {
+    "route": "electricity/rto/region-sub-ba-data",
+    "name": "Hourly Demand by Subregion",
+    "frequency": "hourly,local-hourly",
+    "facets": "subba,parent",
+    "coverage": "2019-01-01T00 → 2026-08-12T07"
+  },
+  {
+    "route": "electricity/state-electricity-profiles/capability",
+    "name": "Generating Capacity",
+    "frequency": "annual",
+    "facets": "stateId,producertypeid,energysourceid",
+    "coverage": "1990 → 2024"
+  },
+  {
+    "route": "electricity/state-electricity-profiles/emissions-by-state-by-fuel",
+    "name": "Emissions from Energy Consumption at Conventional Power Plants and ...",
+    "frequency": "annual",
+    "facets": "stateid,fuelid",
+    "coverage": "1990 → 2024"
+  },
+  {
+    "route": "electricity/state-electricity-profiles/energy-efficiency",
+    "name": "Costs and Savings from Energy Efficiency Programs",
+    "frequency": "annual",
+    "facets": "state,timePeriod,sector",
+    "coverage": "2013 → 2024"
+  },
+  {
+    "route": "electricity/state-electricity-profiles/meters",
+    "name": "Advanced Metering Infrastructure",
+    "frequency": "annual",
+    "facets": "state,technology,sector",
+    "coverage": "2013 → 2024"
+  },
+  {
+    "route": "electricity/state-electricity-profiles/net-metering",
+    "name": "Electricity Net Metering: Customers and Capacity",
+    "frequency": "annual",
+    "facets": "state,technology,sector",
+    "coverage": "2013 → 2024"
+  },
+  {
+    "route": "electricity/state-electricity-profiles/source-disposition",
+    "name": "Supply and disposition of electricity",
+    "frequency": "annual",
+    "facets": "state",
+    "coverage": "1990 → 2024"
+  },
+  {
+    "route": "electricity/state-electricity-profiles/summary",
+    "name": "State Rankings for Key Statistics",
+    "frequency": "annual",
+    "facets": "stateID",
+    "coverage": "2008 → 2024"
+  },
+  {
+    "route": "natural-gas/cons/acct",
+    "name": "Natural Gas Delivered for the Account of Others",
+    "frequency": "annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1982 → 2024"
+  },
+  {
+    "route": "natural-gas/cons/heat",
+    "name": "Heat Content of Natural Gas Consumed",
+    "frequency": "monthly,annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "2012-01 → 2026-05"
+  },
+  {
+    "route": "natural-gas/cons/num",
+    "name": "Number of Natural Gas Consumers",
+    "frequency": "annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1967 → 2024"
+  },
+  {
+    "route": "natural-gas/cons/pns",
+    "name": "Share of Total U.S. Natural Gas Delivered to Consumers",
+    "frequency": "annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1993 → 2024"
+  },
+  {
+    "route": "natural-gas/cons/sum",
+    "name": "Natural Gas Consumption by End Use",
+    "frequency": "monthly,annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1973-01 → 2026-05"
+  },
+  {
+    "route": "natural-gas/enr/adng",
+    "name": "Associated-Dissolved Natural Gas Proved Reserves, Wet After Lease S...",
+    "frequency": "annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1979 → 2021"
+  },
+  {
+    "route": "natural-gas/enr/coalbed",
+    "name": "Coalbed Methane",
+    "frequency": "annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1989 → 2019"
+  },
+  {
+    "route": "natural-gas/enr/cplc",
+    "name": "Crude Oil plus Lease Condensate",
+    "frequency": "annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "2009 → 2021"
+  },
+  {
+    "route": "natural-gas/enr/deep",
+    "name": "Federal Offshore Gulf of America Proved Reserves",
+    "frequency": "annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1992 → 2007"
+  },
+  {
+    "route": "natural-gas/enr/drill",
+    "name": "Crude Oil and Natural Gas Drilling Activity",
+    "frequency": "monthly,annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1973-01 → 2026-02"
+  },
+  {
+    "route": "natural-gas/enr/dry",
+    "name": "Dry Natural Gas Proved Reserves",
+    "frequency": "annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1925 → 2021"
+  },
+  {
+    "route": "natural-gas/enr/lc",
+    "name": "Lease Condensate",
+    "frequency": "annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1979 → 2021"
+  },
+  {
+    "route": "natural-gas/enr/nang",
+    "name": "Nonassociated Natural Gas Proved Reserves, Wet After Lease Separati...",
+    "frequency": "annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1979 → 2021"
+  },
+  {
+    "route": "natural-gas/enr/ngl",
+    "name": "Natural Gas Liquids Proved Reserves",
+    "frequency": "annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1979 → 2008"
+  },
+  {
+    "route": "natural-gas/enr/ngpl",
+    "name": "Estimated Natural Gas Plant Liquids contained in Total Natural Gas ...",
+    "frequency": "annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1979 → 2021"
+  },
+  {
+    "route": "natural-gas/enr/nprod",
+    "name": "Proved Nonproducing Reserves",
+    "frequency": "annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1996 → 2021"
+  },
+  {
+    "route": "natural-gas/enr/seis",
+    "name": "Maximum U.S. Active Seismic Crew Counts",
+    "frequency": "monthly",
+    "facets": "duoarea,product,process,series",
+    "coverage": "2000-01 → 2011-07"
+  },
+  {
+    "route": "natural-gas/enr/shalegas",
+    "name": "Shale Gas",
+    "frequency": "annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "2007 → 2021"
+  },
+  {
+    "route": "natural-gas/enr/sum",
+    "name": "Natural Gas Reserves Summary as of Dec. 31",
+    "frequency": "annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1925 → 2021"
+  },
+  {
+    "route": "natural-gas/enr/wals",
+    "name": "Natural Gas Proved Reserves, Wet After Lease Separation",
+    "frequency": "annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1979 → 2021"
+  },
+  {
+    "route": "natural-gas/enr/wellcost",
+    "name": "Costs of Crude Oil and Natural Gas Wells Drilled",
+    "frequency": "annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1960 → 2007"
+  },
+  {
+    "route": "natural-gas/enr/welldep",
+    "name": "Average Depth of Crude Oil and Natural Gas Wells",
+    "frequency": "annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1949 → 2008"
+  },
+  {
+    "route": "natural-gas/enr/wellend",
+    "name": "Crude Oil and Natural Gas Exploratory and Development Wells",
+    "frequency": "monthly,annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1973-01 → 2012-12"
+  },
+  {
+    "route": "natural-gas/enr/wellfoot",
+    "name": "Footage Drilled for Crude Oil and Natural Gas Wells",
+    "frequency": "annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1949 → 2008"
+  },
+  {
+    "route": "natural-gas/move/expc",
+    "name": "U.S. Natural Gas Exports and Re-Exports by Country",
+    "frequency": "monthly,annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1973-01 → 2026-05"
+  },
+  {
+    "route": "natural-gas/move/impc",
+    "name": "U.S. Natural Gas Imports by Country",
+    "frequency": "monthly,annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1973-01 → 2026-05"
+  },
+  {
+    "route": "natural-gas/move/ist",
+    "name": "International & Interstate Movements of Natural Gas by State",
+    "frequency": "annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1930 → 2024"
+  },
+  {
+    "route": "natural-gas/move/poe1",
+    "name": "U.S. Natural Gas Imports by Point of Entry",
+    "frequency": "monthly,annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1973-01 → 2026-05"
+  },
+  {
+    "route": "natural-gas/move/poe2",
+    "name": "U.S. Natural Gas Exports and Re-Exports by Point of Exit",
+    "frequency": "monthly,annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1973-01 → 2026-05"
+  },
+  {
+    "route": "natural-gas/move/state",
+    "name": "U.S. Natural Gas Imports & Exports by State",
+    "frequency": "monthly,annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1973-01 → 2026-05"
+  },
+  {
+    "route": "natural-gas/pri/fut",
+    "name": "Natural Gas Spot and Futures Prices (NYMEX) (Futures prices after ...",
+    "frequency": "monthly,weekly,annual,daily",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1993-12-24 → 2026-07-31"
+  },
+  {
+    "route": "natural-gas/pri/rescom",
+    "name": "Average Price of Natural Gas Delivered to Residential and Commercia...",
+    "frequency": "monthly,annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1989-01 → 2026-05"
+  },
+  {
+    "route": "natural-gas/pri/sum",
+    "name": "Natural Gas Prices",
+    "frequency": "monthly,annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1973-01 → 2026-05"
+  },
+  {
+    "route": "natural-gas/prod/coalbed",
+    "name": "Coalbed Methane Production",
+    "frequency": "annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1989 → 2019"
+  },
+  {
+    "route": "natural-gas/prod/deep",
+    "name": "Gulf of America Federal Offshore Production",
+    "frequency": "annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1992 → 2007"
+  },
+  {
+    "route": "natural-gas/prod/lc",
+    "name": "Lease Condensate Production",
+    "frequency": "annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1979 → 2021"
+  },
+  {
+    "route": "natural-gas/prod/ngpl",
+    "name": "Natural Gas Plant Liquids Production",
+    "frequency": "annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1979 → 2021"
+  },
+  {
+    "route": "natural-gas/prod/off",
+    "name": "Offshore Gross Withdrawals of Natural Gas",
+    "frequency": "monthly,annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1997-01 → 2026-05"
+  },
+  {
+    "route": "natural-gas/prod/oilwells",
+    "name": "Number of Gas Producing Oil Wells",
+    "frequency": "annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "2011 → 2020"
+  },
+  {
+    "route": "natural-gas/prod/pp",
+    "name": "Natural Gas Plant Processing",
+    "frequency": "monthly,annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1973-01 → 2026-05"
+  },
+  {
+    "route": "natural-gas/prod/shalegas",
+    "name": "Shale Gas Production",
+    "frequency": "annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "2007 → 2021"
+  },
+  {
+    "route": "natural-gas/prod/ss",
+    "name": "Supplemental Gas Supplies",
+    "frequency": "monthly,annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1980-01 → 2026-05"
+  },
+  {
+    "route": "natural-gas/prod/sum",
+    "name": "Natural Gas Gross Withdrawals and Production",
+    "frequency": "monthly,annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1973-01 → 2026-05"
+  },
+  {
+    "route": "natural-gas/prod/wells",
+    "name": "Number of Producing Gas Wells",
+    "frequency": "annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1989 → 2020"
+  },
+  {
+    "route": "natural-gas/prod/whv",
+    "name": "Natural Gas Wellhead Value and Marketed Production",
+    "frequency": "monthly,annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1973-01 → 2026-05"
+  },
+  {
+    "route": "natural-gas/stor/cap",
+    "name": "Underground Natural Gas Storage Capacity",
+    "frequency": "monthly,annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1989-01 → 2026-05"
+  },
+  {
+    "route": "natural-gas/stor/lng",
+    "name": "Liquefied Natural Gas Additions to and Withdrawals from Storage",
+    "frequency": "annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1969 → 2024"
+  },
+  {
+    "route": "natural-gas/stor/sum",
+    "name": "Underground Natural Gas Storage by All Operators",
+    "frequency": "monthly,annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1973-01 → 2026-05"
+  },
+  {
+    "route": "natural-gas/stor/type",
+    "name": "U.S. Underground Natural Gas Storage by Storage Type",
+    "frequency": "monthly,annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1973-01 → 2026-05"
+  },
+  {
+    "route": "natural-gas/stor/wkly",
+    "name": "Weekly Working Gas in Underground Storage",
+    "frequency": "weekly",
+    "facets": "duoarea,product,process,series",
+    "coverage": "2010-01-01 → 2026-07-31"
+  },
+  {
+    "route": "natural-gas/sum/lsum",
+    "name": "Natural Gas Summary",
+    "frequency": "monthly,annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1973-01 → 2026-05"
+  },
+  {
+    "route": "natural-gas/sum/snd",
+    "name": "Natural Gas Annual Supply & Disposition by State",
+    "frequency": "monthly,annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1973-01 → 2026-05"
+  },
+  {
+    "route": "natural-gas/sum/sndm",
+    "name": "U.S. Natural Gas Monthly Supply and Disposition Balance",
+    "frequency": "monthly",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1973-01 → 2026-05"
+  },
+  {
+    "route": "petroleum/cons/821dst",
+    "name": "Sales of Distillate Fuel Oil by End Use",
+    "frequency": "annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1984 → 2020"
+  },
+  {
+    "route": "petroleum/cons/821dsta",
+    "name": "Adjusted Sales of Distillate Fuel Oil by End Use",
+    "frequency": "annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1984 → 2020"
+  },
+  {
+    "route": "petroleum/cons/821ker",
+    "name": "Sales of Kerosene by End Use",
+    "frequency": "annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1984 → 2020"
+  },
+  {
+    "route": "petroleum/cons/821kera",
+    "name": "Adjusted Sales of Kerosene by End Use",
+    "frequency": "annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1984 → 2020"
+  },
+  {
+    "route": "petroleum/cons/821rsd",
+    "name": "Sales of Residual Fuel Oil by End Use",
+    "frequency": "annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1984 → 2020"
+  },
+  {
+    "route": "petroleum/cons/821rsda",
+    "name": "Adjusted Sales of Residual Fuel Oil by End Use",
+    "frequency": "annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1984 → 2020"
+  },
+  {
+    "route": "petroleum/cons/821use",
+    "name": "Distillate Fuel Oil and Kerosene Sales by End Use",
+    "frequency": "annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1984 → 2020"
+  },
+  {
+    "route": "petroleum/cons/821usea",
+    "name": "Adjusted Distillate Fuel Oil and Kerosene Sales by End Use",
+    "frequency": "annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1984 → 2020"
+  },
+  {
+    "route": "petroleum/cons/prim",
+    "name": "Prime Supplier Sales Volumes",
+    "frequency": "monthly,annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1983-01 → 2022-03"
+  },
+  {
+    "route": "petroleum/cons/psup",
+    "name": "Product Supplied",
+    "frequency": "monthly,annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1936-01 → 2026-05"
+  },
+  {
+    "route": "petroleum/cons/refmg",
+    "name": "Refiner Motor Gasoline Sales Volumes",
+    "frequency": "monthly,annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1983-01 → 2022-03"
+  },
+  {
+    "route": "petroleum/cons/refoth",
+    "name": "Refiner Sales Volumes of Other Petroleum Products",
+    "frequency": "monthly,annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1983-01 → 2022-03"
+  },
+  {
+    "route": "petroleum/cons/refres",
+    "name": "Refiner Residual Fuel Oil and No. 4 Fuel Sales Volumes",
+    "frequency": "monthly,annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1983-01 → 2022-03"
+  },
+  {
+    "route": "petroleum/cons/wpsup",
+    "name": "U.S. Weekly Product Supplied",
+    "frequency": "weekly,four-week-average",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1990-11-09 → 2026-07-31"
+  },
+  {
+    "route": "petroleum/crd/api",
+    "name": "Crude Oil and Lease Condensate Production by API Gravity",
+    "frequency": "monthly",
+    "facets": "duoarea,product,process,series",
+    "coverage": "2015-01 → 2024-02"
+  },
+  {
+    "route": "petroleum/crd/cplc",
+    "name": "Crude Oil plus Lease Condensate Proved Reserves, Reserves Changes, ...",
+    "frequency": "annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "2009 → 2021"
+  },
+  {
+    "route": "petroleum/crd/crpdn",
+    "name": "Crude Oil Production",
+    "frequency": "monthly,annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1920-01 → 2026-05"
+  },
+  {
+    "route": "petroleum/crd/drill",
+    "name": "Crude Oil and Natural Gas Drilling Activity",
+    "frequency": "monthly,annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1973-01 → 2026-02"
+  },
+  {
+    "route": "petroleum/crd/gom",
+    "name": "Gulf of America Federal Offshore Production",
+    "frequency": "annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1992 → 2007"
+  },
+  {
+    "route": "petroleum/crd/nprod",
+    "name": "Proved Nonproducing Reserves",
+    "frequency": "annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1996 → 2021"
+  },
+  {
+    "route": "petroleum/crd/pres",
+    "name": "Crude Oil Proved Reserves, Reserves Changes, and Production",
+    "frequency": "annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1899 → 2021"
+  },
+  {
+    "route": "petroleum/crd/seis",
+    "name": "Maximum U.S. Active Seismic Crew Counts",
+    "frequency": "monthly",
+    "facets": "duoarea,product,process,series",
+    "coverage": "2000-01 → 2011-07"
+  },
+  {
+    "route": "petroleum/crd/wellcost",
+    "name": "Costs of Crude Oil and Natural Gas Wells Drilled",
+    "frequency": "annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1960 → 2007"
+  },
+  {
+    "route": "petroleum/crd/welldep",
+    "name": "Average Depth of Crude Oil and Natural Gas Wells",
+    "frequency": "annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1949 → 2008"
+  },
+  {
+    "route": "petroleum/crd/wellend",
+    "name": "Crude Oil and Natural Gas Exploratory and Development Wells",
+    "frequency": "monthly,annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1973-01 → 2012-12"
+  },
+  {
+    "route": "petroleum/crd/wellfoot",
+    "name": "Footage Drilled for Crude Oil and Natural Gas Wells",
+    "frequency": "annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1949 → 2008"
+  },
+  {
+    "route": "petroleum/move/exp",
+    "name": "Exports",
+    "frequency": "monthly,annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1920-01 → 2026-05"
+  },
+  {
+    "route": "petroleum/move/expc",
+    "name": "Exports by Destination",
+    "frequency": "monthly,annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1920-01 → 2026-05"
+  },
+  {
+    "route": "petroleum/move/expcp",
+    "name": "PAD District Exports by Destination",
+    "frequency": "monthly,annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1981-01 → 2026-05"
+  },
+  {
+    "route": "petroleum/move/imc1",
+    "name": "F.O.B. Costs of Imported Crude Oil by Area",
+    "frequency": "monthly,annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1973-10 → 2026-05"
+  },
+  {
+    "route": "petroleum/move/imc2",
+    "name": "F.O.B. Costs of Imported Crude Oil for Selected Crude Streams",
+    "frequency": "monthly,annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1983-01 → 2026-05"
+  },
+  {
+    "route": "petroleum/move/imc3",
+    "name": "F.O.B. Costs of Imported Crude Oil by API Gravity",
+    "frequency": "monthly,annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1983-01 → 2026-05"
+  },
+  {
+    "route": "petroleum/move/imp",
+    "name": "Imports by Area of Entry",
+    "frequency": "monthly,annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1920-01 → 2026-05"
+  },
+  {
+    "route": "petroleum/move/imp2",
+    "name": "Imports by Processing Area",
+    "frequency": "monthly,annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1981-01 → 2026-05"
+  },
+  {
+    "route": "petroleum/move/impcp",
+    "name": "PAD District Imports by Country of Origin",
+    "frequency": "monthly,annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1981-01 → 2026-05"
+  },
+  {
+    "route": "petroleum/move/impcus",
+    "name": "U.S. Imports by Country of Origin",
+    "frequency": "monthly,annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1920-01 → 2026-05"
+  },
+  {
+    "route": "petroleum/move/ipct",
+    "name": "Percentages of Total Imported Crude Oil by API Gravity",
+    "frequency": "monthly,annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1983-01 → 2026-05"
+  },
+  {
+    "route": "petroleum/move/land1",
+    "name": "Landed Costs of Imported Crude by Area",
+    "frequency": "monthly,annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1973-01 → 2026-05"
+  },
+  {
+    "route": "petroleum/move/land2",
+    "name": "Landed Costs of Imported Crude for Selected Crude Streams",
+    "frequency": "monthly,annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1983-01 → 2026-05"
+  },
+  {
+    "route": "petroleum/move/land3",
+    "name": "Landed Costs of Imported Crude by API Gravity",
+    "frequency": "monthly,annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1983-01 → 2026-05"
+  },
+  {
+    "route": "petroleum/move/neti",
+    "name": "U.S. Net Imports by Country",
+    "frequency": "monthly,annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1920-01 → 2026-05"
+  },
+  {
+    "route": "petroleum/move/netr",
+    "name": "Net Receipts by Pipeline, Tanker, Barge and Rail between PAD Distri...",
+    "frequency": "monthly,annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1981-01 → 2026-05"
+  },
+  {
+    "route": "petroleum/move/pipe",
+    "name": "Movements by Pipeline between PAD Districts",
+    "frequency": "monthly,annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1986-01 → 2026-05"
+  },
+  {
+    "route": "petroleum/move/ptb",
+    "name": "Movements by Pipeline, Tanker, Barge and Rail between PAD Districts",
+    "frequency": "monthly,annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1986-01 → 2026-05"
+  },
+  {
+    "route": "petroleum/move/rail",
+    "name": "Movements of Crude Oil and Selected Products by Rail between PAD Di...",
+    "frequency": "monthly,annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "2010-01 → 2026-05"
+  },
+  {
+    "route": "petroleum/move/railNA",
+    "name": "Movements of Crude Oil and Selected Products by Rail",
+    "frequency": "monthly,annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "2010-01 → 2026-05"
+  },
+  {
+    "route": "petroleum/move/res",
+    "name": "Imports of Residual Fuel",
+    "frequency": "monthly,annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1936-01 → 2026-05"
+  },
+  {
+    "route": "petroleum/move/tb",
+    "name": "Movements by Tanker and Barge between PAD Districts",
+    "frequency": "monthly,annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1986-01 → 2026-05"
+  },
+  {
+    "route": "petroleum/move/wimpc",
+    "name": "Weekly Preliminary Crude Imports by Top 10 Countries of Origin (ran...",
+    "frequency": "weekly,four-week-average",
+    "facets": "duoarea,product,process,series",
+    "coverage": "2010-06-04 → 2026-07-31"
+  },
+  {
+    "route": "petroleum/move/wkly",
+    "name": "Weekly Imports & Exports",
+    "frequency": "weekly,four-week-average",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1982-08-20 → 2026-07-31"
+  },
+  {
+    "route": "petroleum/pnp/bioplfuel",
+    "name": "Fuel Consumed at Biofuels Plants",
+    "frequency": "annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "2021 → 2024"
+  },
+  {
+    "route": "petroleum/pnp/cap1",
+    "name": "Number and Capacity of Petroleum Refineries",
+    "frequency": "annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1982 → 2026"
+  },
+  {
+    "route": "petroleum/pnp/capbio",
+    "name": "Biofuels Operable Production Capacity",
+    "frequency": "monthly",
+    "facets": "duoarea,product,process,series",
+    "coverage": "2021-01 → 2026-05"
+  },
+  {
+    "route": "petroleum/pnp/capchg",
+    "name": "Downstream Charge Capacity of Operable Petroleum Refineries",
+    "frequency": "annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1982 → 2026"
+  },
+  {
+    "route": "petroleum/pnp/capfuel",
+    "name": "Fuel Consumed at Refineries",
+    "frequency": "annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1985 → 2025"
+  },
+  {
+    "route": "petroleum/pnp/capprod",
+    "name": "Production Capacity of Operable Petroleum Refineries",
+    "frequency": "annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1982 → 2026"
+  },
+  {
+    "route": "petroleum/pnp/caprec",
+    "name": "Refinery Receipts of Crude Oil by Method of Transportation",
+    "frequency": "annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1981 → 2025"
+  },
+  {
+    "route": "petroleum/pnp/capshell",
+    "name": "Shell Storage Capacity at Operable Refineries",
+    "frequency": "annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1982 → 2026"
+  },
+  {
+    "route": "petroleum/pnp/capwork",
+    "name": "Working Storage Capacity at Operable Refineries",
+    "frequency": "annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1982 → 2026"
+  },
+  {
+    "route": "petroleum/pnp/crq",
+    "name": "Crude Oil Input Qualities",
+    "frequency": "monthly,annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1985-01 → 2026-05"
+  },
+  {
+    "route": "petroleum/pnp/dwns",
+    "name": "Downstream Processing of Fresh Feed Input",
+    "frequency": "monthly,annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1987-01 → 2026-05"
+  },
+  {
+    "route": "petroleum/pnp/feedbiofuel",
+    "name": "Feedstocks Consumed for Production of Biofuels",
+    "frequency": "monthly",
+    "facets": "duoarea,product,process,series",
+    "coverage": "2019-01 → 2026-05"
+  },
+  {
+    "route": "petroleum/pnp/feedng",
+    "name": "Natural Gas Used as Feedstock for Hydrogen Production at Refineries",
+    "frequency": "annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "2008 → 2025"
+  },
+  {
+    "route": "petroleum/pnp/gp",
+    "name": "Natural Gas Plant Field Production",
+    "frequency": "monthly,annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1973-01 → 2026-05"
+  },
+  {
+    "route": "petroleum/pnp/inpt",
+    "name": "Refinery & Blender Net Input",
+    "frequency": "monthly,annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1961-01 → 2026-05"
+  },
+  {
+    "route": "petroleum/pnp/inpt2",
+    "name": "Refinery Net Input",
+    "frequency": "monthly,annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1986-01 → 2026-05"
+  },
+  {
+    "route": "petroleum/pnp/inpt3",
+    "name": "Blender Net Input",
+    "frequency": "monthly,annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "2005-01 → 2026-05"
+  },
+  {
+    "route": "petroleum/pnp/oxy",
+    "name": "Oxygenate Production",
+    "frequency": "monthly,annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1981-01 → 2026-05"
+  },
+  {
+    "route": "petroleum/pnp/pct",
+    "name": "Refinery Yield",
+    "frequency": "monthly,annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1993-01 → 2026-05"
+  },
+  {
+    "route": "petroleum/pnp/refp",
+    "name": "Refinery & Blender Net Production",
+    "frequency": "monthly,annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1936-01 → 2026-05"
+  },
+  {
+    "route": "petroleum/pnp/refp2",
+    "name": "Refinery Net Production",
+    "frequency": "monthly,annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1993-01 → 2026-05"
+  },
+  {
+    "route": "petroleum/pnp/refp3",
+    "name": "Blender Net Production",
+    "frequency": "monthly,annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "2005-01 → 2026-05"
+  },
+  {
+    "route": "petroleum/pnp/unc",
+    "name": "Refinery Utilization and Capacity",
+    "frequency": "monthly,annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1985-01 → 2026-05"
+  },
+  {
+    "route": "petroleum/pnp/wiup",
+    "name": "Weekly Inputs & Utilization",
+    "frequency": "weekly,four-week-average",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1982-08-20 → 2026-07-31"
+  },
+  {
+    "route": "petroleum/pnp/wprodb",
+    "name": "Weekly Blender Net Production",
+    "frequency": "weekly,four-week-average",
+    "facets": "duoarea,product,process,series",
+    "coverage": "2010-06-04 → 2026-07-31"
+  },
+  {
+    "route": "petroleum/pnp/wprode",
+    "name": "Weekly Ethanol Plant Production",
+    "frequency": "weekly,four-week-average",
+    "facets": "duoarea,product,process,series",
+    "coverage": "2010-06-04 → 2026-07-31"
+  },
+  {
+    "route": "petroleum/pnp/wprodr",
+    "name": "Weekly Refiner Net Production",
+    "frequency": "weekly,four-week-average",
+    "facets": "duoarea,product,process,series",
+    "coverage": "2010-06-04 → 2026-07-31"
+  },
+  {
+    "route": "petroleum/pnp/wprodrb",
+    "name": "Weekly Refiner & Blender Net Production",
+    "frequency": "weekly,four-week-average",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1982-08-20 → 2026-07-31"
+  },
+  {
+    "route": "petroleum/pri/allmg",
+    "name": "Gasoline Prices by Formulation, Grade, Sales Type",
+    "frequency": "monthly,annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1983-01 → 2022-03"
+  },
+  {
+    "route": "petroleum/pri/dfp1",
+    "name": "Domestic Crude Oil First Purchase Prices by Area",
+    "frequency": "monthly,annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1974-01 → 2026-05"
+  },
+  {
+    "route": "petroleum/pri/dfp2",
+    "name": "Domestic Crude Oil First Purchase Prices for Selected Crude Streams",
+    "frequency": "monthly,annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1977-07 → 2026-05"
+  },
+  {
+    "route": "petroleum/pri/dfp3",
+    "name": "Domestic Crude Oil First Purchase Prices by API Gravity",
+    "frequency": "monthly,annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1993-10 → 2026-05"
+  },
+  {
+    "route": "petroleum/pri/dist",
+    "name": "No. 2 Distillate Prices by Sales Type",
+    "frequency": "monthly,annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1983-01 → 2022-03"
+  },
+  {
+    "route": "petroleum/pri/fut",
+    "name": "NYMEX Futures Prices (Futures prices after April 5, 2024, are not a...",
+    "frequency": "monthly,weekly,annual,daily",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1980-01-04 → 2024-04-05"
+  },
+  {
+    "route": "petroleum/pri/gnd",
+    "name": "Weekly Retail Gasoline and Diesel Prices",
+    "frequency": "monthly,weekly,annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1990-08-20 → 2026-08-10"
+  },
+  {
+    "route": "petroleum/pri/imc1",
+    "name": "F.O.B. Costs of Imported Crude Oil by Area",
+    "frequency": "monthly,annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1973-10 → 2026-05"
+  },
+  {
+    "route": "petroleum/pri/imc2",
+    "name": "F.O.B. Costs of Imported Crude Oil for Selected Crude Streams",
+    "frequency": "monthly,annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1983-01 → 2026-05"
+  },
+  {
+    "route": "petroleum/pri/imc3",
+    "name": "F.O.B. Costs of Imported Crude Oil by API Gravity",
+    "frequency": "monthly,annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1983-01 → 2026-05"
+  },
+  {
+    "route": "petroleum/pri/ipct",
+    "name": "Percentages of Total Imported Crude Oil by API Gravity",
+    "frequency": "monthly,annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1983-01 → 2026-05"
+  },
+  {
+    "route": "petroleum/pri/land1",
+    "name": "Landed Costs of Imported Crude by Area",
+    "frequency": "monthly,annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1973-01 → 2026-05"
+  },
+  {
+    "route": "petroleum/pri/land2",
+    "name": "Landed Costs of Imported Crude for Selected Crude Streams",
+    "frequency": "monthly,annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1983-01 → 2026-05"
+  },
+  {
+    "route": "petroleum/pri/land3",
+    "name": "Landed Costs of Imported Crude by API Gravity",
+    "frequency": "monthly,annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1983-01 → 2026-05"
+  },
+  {
+    "route": "petroleum/pri/prop",
+    "name": "Propane (Consumer Grade) Prices by Sales Type",
+    "frequency": "monthly,annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1993-10 → 2022-03"
+  },
+  {
+    "route": "petroleum/pri/rac2",
+    "name": "Refiner Acquisition Cost of Crude Oil",
+    "frequency": "monthly,annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1974-01 → 2026-06"
+  },
+  {
+    "route": "petroleum/pri/refmg",
+    "name": "Refiner Gasoline Prices by Grade and Sales Type",
+    "frequency": "monthly,annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1983-01 → 2022-03"
+  },
+  {
+    "route": "petroleum/pri/refmg2",
+    "name": "U.S. Refiner Gasoline Prices by Formulation, Grade, Sales Type",
+    "frequency": "monthly,annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1994-01 → 2022-03"
+  },
+  {
+    "route": "petroleum/pri/refoth",
+    "name": "Refiner Petroleum Product Prices by Sales Type",
+    "frequency": "monthly,annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1975-07 → 2022-03"
+  },
+  {
+    "route": "petroleum/pri/resid",
+    "name": "Residual Fuel Oil Prices by Sales Type",
+    "frequency": "monthly,annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1983-01 → 2022-03"
+  },
+  {
+    "route": "petroleum/pri/spt",
+    "name": "Spot Prices",
+    "frequency": "monthly,weekly,annual,daily",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1986-01-03 → 2026-07-31"
+  },
+  {
+    "route": "petroleum/pri/wfr",
+    "name": "Weekly Heating Oil and Propane Prices",
+    "frequency": "monthly,weekly",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1990-10-01 → 2026-03-30"
+  },
+  {
+    "route": "petroleum/stoc/cu",
+    "name": "Crude Oil Stocks at Tank Farms & Pipelines",
+    "frequency": "monthly,annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1981-01 → 2026-05"
+  },
+  {
+    "route": "petroleum/stoc/gp",
+    "name": "Natural Gas Plant Stocks",
+    "frequency": "monthly,annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1993-01 → 2026-05"
+  },
+  {
+    "route": "petroleum/stoc/ref",
+    "name": "Refinery Stocks",
+    "frequency": "monthly,annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1981-01 → 2026-05"
+  },
+  {
+    "route": "petroleum/stoc/st",
+    "name": "Refinery, Bulk Terminal, and Natural Gas Plant Stocks by State",
+    "frequency": "monthly,annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1993-01 → 2026-05"
+  },
+  {
+    "route": "petroleum/stoc/ts",
+    "name": "Stocks of Motor Gasoline, Distillate Fuel Oil, Residual Fuel Oil, P...",
+    "frequency": "monthly,annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1936-01 → 2026-05"
+  },
+  {
+    "route": "petroleum/stoc/typ",
+    "name": "Stocks by Type",
+    "frequency": "monthly,annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1920-01 → 2026-05"
+  },
+  {
+    "route": "petroleum/stoc/wstk",
+    "name": "Weekly Stocks",
+    "frequency": "weekly",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1982-08-20 → 2026-07-31"
+  },
+  {
+    "route": "petroleum/sum/b100",
+    "name": "U.S. Biodiesel Production, Capacity, Sales, and Stocks - discontinu...",
+    "frequency": "monthly,annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "2009-01 → 2020-12"
+  },
+  {
+    "route": "petroleum/sum/crdsnd",
+    "name": "U.S. Crude Oil Supply & Disposition",
+    "frequency": "monthly,annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1920-01 → 2026-05"
+  },
+  {
+    "route": "petroleum/sum/mkt",
+    "name": "Prices, Sales Volumes & Stocks by State",
+    "frequency": "monthly,annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1975-07 → 2026-05"
+  },
+  {
+    "route": "petroleum/sum/snd",
+    "name": "Supply and Disposition",
+    "frequency": "monthly,annual",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1920-01 → 2026-05"
+  },
+  {
+    "route": "petroleum/sum/sndw",
+    "name": "Weekly Supply Estimates",
+    "frequency": "weekly,four-week-average",
+    "facets": "duoarea,product,process,series",
+    "coverage": "1982-08-20 → 2026-07-31"
+  },
+  {
+    "route": "coal/aggregate-production",
+    "name": "Aggregate Production",
+    "frequency": "annual",
+    "facets": "stateRegionId,coalRankId,mineTypeId",
+    "coverage": "2001 → 2024"
+  },
+  {
+    "route": "coal/consumption-and-quality",
+    "name": "Consumption and Quality",
+    "frequency": "quarterly,annual",
+    "facets": "location,sector",
+    "coverage": "2000 → 2025"
+  },
+  {
+    "route": "coal/exports-imports-quantity-price",
+    "name": "Exports\\Imports Quantity\\Price",
+    "frequency": "quarterly,annual",
+    "facets": "exportImportType,coalRankId,countryId,customsDistrictId",
+    "coverage": "2000 → 2025"
+  },
+  {
+    "route": "coal/market-sales-price",
+    "name": "Market Sales Price",
+    "frequency": "annual",
+    "facets": "stateRegionId,marketTypeId",
+    "coverage": "2001 → 2024"
+  },
+  {
+    "route": "coal/mine-production",
+    "name": "Mine Production",
+    "frequency": "annual",
+    "facets": "mineMSHAId,stateId,regionId,supplyRegionId,censusRegionId,mississippiRegionId,mineCountyId,coalRankId,mineTypeId,mineStatusId",
+    "coverage": "2001 → 2024"
+  },
+  {
+    "route": "coal/price-by-rank",
+    "name": "Price by Rank",
+    "frequency": "annual",
+    "facets": "stateRegionId,coalRankId",
+    "coverage": "2001 → 2024"
+  },
+  {
+    "route": "coal/reserves-capacity",
+    "name": "Reserves Capacity",
+    "frequency": "annual",
+    "facets": "stateId,mineTypeId",
+    "coverage": "2001 → 2024"
+  },
+  {
+    "route": "coal/shipments/by-mine-by-plant",
+    "name": "By Mine, By Plant",
+    "frequency": "quarterly,annual",
+    "facets": "mineStateId,mineMSHAId,coalSupplier,plantStateId,plantId,coalType",
+    "coverage": "2008 → 2025"
+  },
+  {
+    "route": "coal/shipments/mine-aggregates",
+    "name": "Mine Aggregates",
+    "frequency": "quarterly,annual",
+    "facets": "mineStateId,mineMSHAId,coalRankId",
+    "coverage": "2008 → 2025"
+  },
+  {
+    "route": "coal/shipments/mine-state-aggregates",
+    "name": "Mine State Aggregates",
+    "frequency": "quarterly,annual",
+    "facets": "mineStateId,coalRankId",
+    "coverage": "2008 → 2025"
+  },
+  {
+    "route": "coal/shipments/plant-aggregates",
+    "name": "Plant Aggregates",
+    "frequency": "quarterly,annual",
+    "facets": "location,plant,rank",
+    "coverage": "2008 → 2025"
+  },
+  {
+    "route": "coal/shipments/plant-state-aggregates",
+    "name": "Plant State Aggregates",
+    "frequency": "quarterly,annual",
+    "facets": "plantStateId,coalRankId",
+    "coverage": "2008 → 2025"
+  },
+  {
+    "route": "coal/shipments/receipts",
+    "name": "Receipts",
+    "frequency": "quarterly,annual",
+    "facets": "plantStateId,mineStateId,mineTypeId,mineMSHAId,mineBasinId,mineCountyId,contractType,transportationMode,coalSupplier,coalRankId,plantId",
+    "coverage": "2008 → 2025"
+  },
+  {
+    "route": "steo",
+    "name": "Short Term Energy Outlook",
+    "frequency": "annual,quarterly,monthly",
+    "facets": "seriesId",
+    "coverage": "1974-01 → 2027-12"
+  },
+  {
+    "route": "aeo/2014",
+    "name": "2014",
+    "frequency": "annual",
+    "facets": "history,scenario,tableId,seriesId,regionId",
+    "coverage": "2011 → 2040"
+  },
+  {
+    "route": "aeo/2014-er",
+    "name": "2014-er",
+    "frequency": "annual",
+    "facets": "history,scenario,tableId,seriesId,regionId",
+    "coverage": "2011 → 2040"
+  },
+  {
+    "route": "aeo/2015",
+    "name": "2015",
+    "frequency": "annual",
+    "facets": "history,scenario,tableId,seriesId,regionId",
+    "coverage": "2012 → 2040"
+  },
+  {
+    "route": "aeo/2016",
+    "name": "2016",
+    "frequency": "annual",
+    "facets": "history,scenario,tableId,seriesId,regionId",
+    "coverage": "2013 → 2040"
+  },
+  {
+    "route": "aeo/2017",
+    "name": "2017",
+    "frequency": "annual",
+    "facets": "history,scenario,tableId,seriesId,regionId",
+    "coverage": "2015 → 2050"
+  },
+  {
+    "route": "aeo/2018",
+    "name": "2018",
+    "frequency": "annual",
+    "facets": "history,scenario,tableId,seriesId,regionId",
+    "coverage": "2016 → 2050"
+  },
+  {
+    "route": "aeo/2019",
+    "name": "2019",
+    "frequency": "annual",
+    "facets": "history,scenario,tableId,seriesId,regionId",
+    "coverage": "2017 → 2050"
+  },
+  {
+    "route": "aeo/2020",
+    "name": "2020",
+    "frequency": "annual",
+    "facets": "history,scenario,tableId,seriesId,regionId",
+    "coverage": "2018 → 2050"
+  },
+  {
+    "route": "aeo/2021",
+    "name": "2021",
+    "frequency": "annual",
+    "facets": "history,scenario,tableId,seriesId,regionId",
+    "coverage": "2020 → 2050"
+  },
+  {
+    "route": "aeo/2022",
+    "name": "2022",
+    "frequency": "annual",
+    "facets": "history,scenario,tableId,seriesId,regionId",
+    "coverage": "2021 → 2050"
+  },
+  {
+    "route": "aeo/2023",
+    "name": "2023",
+    "frequency": "annual",
+    "facets": "history,scenario,tableId,seriesId,regionId",
+    "coverage": "2022 → 2050"
+  },
+  {
+    "route": "aeo/2025",
+    "name": "2025",
+    "frequency": "annual",
+    "facets": "history,scenario,tableId,seriesId,regionId",
+    "coverage": "2024 → 2050"
+  },
+  {
+    "route": "aeo/2026",
+    "name": "2026",
+    "frequency": "annual",
+    "facets": "history,scenario,tableId,seriesId,regionId",
+    "coverage": "2025 → 2050"
+  },
+  {
+    "route": "ieo/2017",
+    "name": "2017",
+    "frequency": "annual",
+    "facets": "history,scenario,tableId,seriesId,regionId",
+    "coverage": "2010 → 2050"
+  },
+  {
+    "route": "ieo/2019",
+    "name": "2019",
+    "frequency": "annual",
+    "facets": "history,scenario,tableId,seriesId,regionId",
+    "coverage": "2010 → 2050"
+  },
+  {
+    "route": "ieo/2021",
+    "name": "2021",
+    "frequency": "annual",
+    "facets": "history,scenario,tableId,seriesId,regionId",
+    "coverage": "2010 → 2050"
+  },
+  {
+    "route": "ieo/2023",
+    "name": "2023",
+    "frequency": "annual",
+    "facets": "history,scenario,tableId,seriesId,regionId",
+    "coverage": "2020 → 2050"
+  },
+  {
+    "route": "international",
+    "name": "International",
+    "frequency": "monthly,quarterly,annual",
+    "facets": "productId,activityId,countryRegionId,countryRegionTypeId,dataFlagId,unit",
+    "coverage": "1949-01 → 2026-04"
+  },
+  {
+    "route": "seds",
+    "name": "State Energy Data System (SEDS)",
+    "frequency": "annual",
+    "facets": "seriesId,stateId",
+    "coverage": "1960 → 2024"
+  },
+  {
+    "route": "total-energy",
+    "name": "Total Energy",
+    "frequency": "annual,monthly",
+    "facets": "msn",
+    "coverage": "1949-01 → 2121-12"
+  },
+  {
+    "route": "co2-emissions/co2-emissions-aggregates",
+    "name": "Total CO2 Emissions by Sector and Fuel - deprecated: see SEDS",
+    "frequency": "annual",
+    "facets": "sectorId,fuelId,stateId",
+    "coverage": "1970 → 2022"
+  },
+  {
+    "route": "co2-emissions/co2-emissions-and-carbon-coefficients",
+    "name": "CO2 Emissions and Carbon Coefficients by Product - deprecated: see ...",
+    "frequency": "annual",
+    "facets": "seriesId,sectorId,fuelId,stateId",
+    "coverage": "1980 → 2018"
+  },
+  {
+    "route": "nuclear-outages/facility-nuclear-outages",
+    "name": "Facility Level Nuclear Outages",
+    "frequency": "daily",
+    "facets": "facility",
+    "coverage": "2007-01-01 → 2026-08-12"
+  },
+  {
+    "route": "nuclear-outages/generator-nuclear-outages",
+    "name": "Generator Level Nuclear Outages",
+    "frequency": "daily",
+    "facets": "facility,generator",
+    "coverage": "2007-01-01 → 2026-08-12"
+  },
+  {
+    "route": "nuclear-outages/us-nuclear-outages",
+    "name": "U.S. Nuclear Outages",
+    "frequency": "daily",
+    "facets": "",
+    "coverage": "2007-01-01 → 2026-08-12"
+  },
+  {
+    "route": "densified-biomass/capacity-by-region",
+    "name": "Capacity by Region",
+    "frequency": "monthly",
+    "facets": "region",
+    "coverage": "2016-01 → 2026-02"
+  },
+  {
+    "route": "densified-biomass/characteristics-by-region",
+    "name": "Characteristics by Region",
+    "frequency": "monthly",
+    "facets": "fuelTypeId,region",
+    "coverage": "2016-01 → 2026-02"
+  },
+  {
+    "route": "densified-biomass/export-sales-and-price",
+    "name": "Export Sales and Price",
+    "frequency": "monthly",
+    "facets": "",
+    "coverage": "2016-01 → 2026-02"
+  },
+  {
+    "route": "densified-biomass/feedstocks-and-cost",
+    "name": "Feedstocks and Costs",
+    "frequency": "monthly",
+    "facets": "fuelTypeId",
+    "coverage": "2016-01 → 2026-02"
+  },
+  {
+    "route": "densified-biomass/inventories-by-region",
+    "name": "Inventories by Region",
+    "frequency": "monthly",
+    "facets": "fuelTypeId,region",
+    "coverage": "2016-01 → 2026-02"
+  },
+  {
+    "route": "densified-biomass/production-by-region",
+    "name": "Production by Region",
+    "frequency": "monthly",
+    "facets": "fuelTypeId,region",
+    "coverage": "2016-01 → 2026-02"
+  },
+  {
+    "route": "densified-biomass/sales-and-price-by-region",
+    "name": "Sales and Price by Region",
+    "frequency": "monthly",
+    "facets": "region",
+    "coverage": "2016-01 → 2026-02"
+  },
+  {
+    "route": "densified-biomass/wood-pellet-plants",
+    "name": "Wood Pellet Plant Capacity",
+    "frequency": "annual",
+    "facets": "region,respondent,stateId,status",
+    "coverage": "2016 → 2026"
+  },
+  {
+    "route": "crude-oil-imports",
+    "name": "Crude Oil Imports",
+    "frequency": "monthly,annual",
+    "facets": "originId,originType,destinationId,destinationType,gradeId",
+    "coverage": "2009-01 → 2026-05"
+  }
+]

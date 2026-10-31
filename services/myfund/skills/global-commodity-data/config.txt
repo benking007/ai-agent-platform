@@ -1,0 +1,10 @@
+# ============================================================
+# Global Commodity Data - API Key
+# 把真实 key 填到 KEY= 后面。不要把填好的文件随技能分发。
+# 配置命令：python scripts/gcd.py config set <名称> <key>
+# 名称：eia_key / usda_nass_key / gie_key
+# 申请步骤见 references/api_key_guide.md
+# ============================================================
+EIA_API_KEY=
+USDA_NASS_API_KEY=
+GIE_API_KEY=
