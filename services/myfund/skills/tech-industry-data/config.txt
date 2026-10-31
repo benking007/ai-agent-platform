@@ -1,0 +1,9 @@
+# ============================================================
+# Tech Industry Data - API Key 配置
+# 配置命令：python scripts/tech.py config set <名称> <key>
+# 名称：fred_key / sa_key / eia_key
+# 申请说明见 references/api-keys.md
+# ============================================================
+FRED_API_KEY=
+SA_API_KEY=
+EIA_API_KEY=
