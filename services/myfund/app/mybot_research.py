@@ -63,6 +63,20 @@ class ResearchSpec:
     evidence_contract: tuple[str, ...]
 
 
+def research_financial_quality_rules() -> str:
+    """Shared analysis checks; evidence access alone is not financial validity."""
+    return (
+        "金融解释与反证检查（不是固定结论模板）：\n"
+        "1. 原始事实、算术结果、会计调整、因果解释和预测假设分开写。税前/税后、归母/合并、一次性损益及前期经常利润不明时，不能把简单相减冒充已核验扣非利润或扣非同比；只能列条件算式。\n"
+        "2. 增长率须核对分子和分母：剔除前期正的一次性收益会降低前期经常利润分母，在本期可比利润不变时提高而非降低同比；负的前期一次性损益方向相反。必要时列明确的代数和敏感性，不凭直觉判断方向。\n"
+        "3. 资产负债表存量变化不能自动解释期间收入或现金流：应收增量/收入增量只是两数之比，不等于新增收入未收现比例；没有现金流调节表及其他营运资本明细，不声称完成利润到现金的桥接。期末应收也不能冒充期间平均应收去给精确DSO。\n"
+        "4. 半年利润、年化、TTM和forward估值不得混比。同行PE口径未知就不报精确折溢价、目标价或低估结论；机械乘二只是假设场景，不是全年预测。\n"
+        "5. 减值政策不变不等于准备金额或覆盖率不变，也不证明计提不足；逾期、账龄、计提余额和核销等缺失时仅说明待验证风险。\n"
+        "6. 给最强的相反解释，而非把原观点的风险再写一遍；明确什么后续证据会推翻自己的判断，条件要有来源或标明主观敏感性假设。不能用未经验证的阈值冒充行业标准。\n"
+        "7. 成稿前逐项复核数字方向、期间、单位、可比口径及事实到因果的跳跃；资料不足时缩窄结论，而不是用更长篇幅或更多工具调用掩盖缺口。"
+    )
+
+
 def resolve_research_cutoff(text: str, *, now: datetime | None = None) -> dict[str, Any]:
     """Only explicit information-cutoff markers set a historical boundary.
 
@@ -275,7 +289,16 @@ async def run_mybot_research(
     from .agent_orchestrator import run_orchestrated_chat
     from .research_evidence import init_research_evidence
 
-    spec = build_research_spec(text, history=history, symbols=symbols, user_turn=bool(context.get("user_turn", True)))
+    from .time_semantics import parse_timestamp
+    # Queued/resumed research retains the information date of this user turn;
+    # a restart across midnight cannot silently introduce hindsight facts.
+    started_at = parse_timestamp(context.get("_mybot_turn_started_at")) if context.get("_mybot_work_turn") else None
+    if started_at is not None:
+        started_at = started_at.astimezone(ZoneInfo("Asia/Shanghai"))
+    spec = build_research_spec(text, history=history, symbols=symbols,
+                               user_turn=bool(context.get("user_turn", True)), now=started_at)
+    from .mybot_turn_context import seed_research_questions
+    seed_research_questions(context, spec.questions)
     approved = filter_tools(int(context["user_id"]), int(context["bot_id"]), list(tools_allowlist))
     # Legacy Bot tools deliberately use access=write to keep them out of other
     # products' default catalog, even for reads. These four reviewed handlers
@@ -312,6 +335,7 @@ async def run_mybot_research(
         "研究约定（可信运行时生成）：" + json.dumps(asdict(spec), ensure_ascii=False),
         "最终成稿阶段：获准时先调用 research_state_read 读取同一用户同一 Bot 的既有研究；续研需成稿代理亲自读取指定前版（不只是主题索引），并在 research_record_findings 的 base_revision 明确提交该topic_key与version，不能把子代理读取的同行研究误关联为目标。涉及预测/估值时使用 research_calculate_model 保存可重算模型，不硬算不适用的模型。成稿前调用 research_record_findings 记录证据、论点、假设、证伪条件与未解决问题；缺证据可用 unverified/缺口状态，不可编造。分项研究阶段不提交最终记录。",
         "证据真实性：使用 research_evidence_read 查看本轮实际工具回执及来源引用；模型自行填写 verified 不是真实性证明。来源未实际取回、冲突未解决或只有历史摘要时，不可冒充本轮已核验事实。",
+        research_financial_quality_rules(),
         guide_text,
     ) if part)
     context.setdefault("_hard_deadline_monotonic", time.monotonic() + 300.0)

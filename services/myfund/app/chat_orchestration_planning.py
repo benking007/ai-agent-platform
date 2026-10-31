@@ -964,14 +964,6 @@ async def _run_main_agent_single_fast_path(
         "feasibility_estimate": dict(feasibility_estimate),
         "task_contract": task_contract,
     }
-    _emit_orchestrated(
-        events,
-        "thinking",
-        "预算与时限允许，主代理正在直接完成核验与成稿",
-        label="主代理执行",
-        on_event=on_event,
-    )
-
     def main_event(ev: AgentEvent) -> None:
         _forward_public_event(
             ev,
@@ -1237,10 +1229,14 @@ async def _plan_orchestrated_chat(
                 # fitting. Never send an over-budget planner request or cut
                 # the current question merely to keep parallel planning alive.
                 raise LLMError("MyBot 研究规划输入超过预算，改由受控主代理核验")
+        from .mybot_turn_budget import metered_completion
+
         response = await asyncio.wait_for(
-            completion(
+            metered_completion(completion,
                 research_backend(context, "flash"),
                 planner_messages,
+                context=context,
+                stage="planner",
                 stream=False,
                 tools=None,
                 max_tokens=max(1, planner_output_reserve),

@@ -1827,6 +1827,17 @@ async def run_orchestrated_chat(
     """Run bounded goal-driven research, gap follow-ups, and report finalization."""
 
     ctx: dict[str, Any] = context if isinstance(context, dict) else {}
+    if ctx.get("_mybot_work_turn") is not None:
+        # V2 owns a persistent task DAG and a shared attempt ledger. The legacy
+        # planner/children/report-harness must not create a competing plan or
+        # silently reintroduce its four-step report ceiling.
+        ctx["_skip_todo_plan"] = True
+        capability_context = {**ctx, "_mybot_research_finalizer": True}
+        names = research_main_tools([], capability_context) if is_mybot_research(ctx) else None
+        return await run_agent(backend_key, user_prompt, role=role, persona=persona, symbols=symbols,
+            max_iter=max_iter or 12, max_tokens=ctx.get("_mybot_output_tokens"), history=history, context=ctx,
+            tools_allowlist=names, system_extra=research_system_extra(ctx), image_paths=research_images(ctx),
+            mode="orchestrated_research", on_event=on_event)
     started_at = time.monotonic()
     ctx["_orchestration_started_at"] = started_at
     if read_agent_run_context(ctx) is None:

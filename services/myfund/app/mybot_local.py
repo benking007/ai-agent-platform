@@ -559,6 +559,9 @@ async def _execute_light_chat(
     cleaned_images = [str(item).strip() for item in (image_paths or []) if str(item).strip()]
     if cleaned_images:
         context["_image_paths"] = cleaned_images
+    from .mybot_turn_context import attach_turn_context
+
+    attach_turn_context(context)
     try:
         from .agent_runtime import run_agent
         from .mybot_research import classify_research_intent, run_mybot_research
@@ -624,10 +627,7 @@ def _persist_research_result(context: dict, text: str, answer: str, result) -> b
                 topic = base_revision["topic_key"]
             else:
                 context["_mybot_research_continuity_unlinked"] = True
-        record = save_research_result(
-            int(context["user_id"]), int(context["bot_id"]), int(context["run_id"]),
-            topic_key=topic,
-            state={
+        state = {
                 "schema_version": 1, "spec": spec,
                 "guides": context.get("_mybot_research_guides") or [],
                 "findings": findings.get("record"),
@@ -640,7 +640,19 @@ def _persist_research_result(context: dict, text: str, answer: str, result) -> b
                 "report": answer,
                 "finish_reason": str(getattr(result, "finish_reason", "") or ""),
                 "audit": context.get("_orchestration_summary") or {},
-            },
+            }
+        controller = context.get("_mybot_work_turn")
+        if controller is not None:
+            # An immutable per-run revision cannot be written by a worker that
+            # loses its fence before final delivery. Stage it until the root's
+            # guarded Page/revision/answer transaction instead.
+            from copy import deepcopy
+            controller.assert_active()
+            controller.pending_research_result = {"topic_key": topic, "state": deepcopy(state)}
+            return True
+        record = save_research_result(
+            int(context["user_id"]), int(context["bot_id"]), int(context["run_id"]),
+            topic_key=topic, state=state,
         )
         context["_mybot_research_revision"] = record
         return True

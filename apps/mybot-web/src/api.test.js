@@ -27,6 +27,29 @@ function withFetch(handler) {
   };
 }
 
+test('work turn plans and controls remain bot/run scoped and preserve optimistic versions', async () => {
+  const mock = withFetch(() => jsonResponse({ plan: { run_id: 7, plan_version: 2 }, run: { id: 7 } }));
+  try {
+    await mybotsApi.runPlan('bot/2', 'run/7');
+    assert.equal(mock.calls[0].url, '/api/mybots/bot%2F2/runs/run%2F7/plan');
+    const body = { action: 'steer', expected_plan_version: 2, goal_revision: 1, text: '只研究现金流', client_request_id: 'control-1' };
+    await mybotsApi.controlRun(2, 7, body);
+    await mybotsApi.controlRun(2, 7, body);
+    assert.equal(mock.calls[1].url, '/api/mybots/2/runs/7/control');
+    assert.equal(mock.calls[1].options.method, 'POST');
+    assert.equal(mock.calls[1].options.body, mock.calls[2].options.body);
+    assert.deepEqual(JSON.parse(mock.calls[1].options.body), body);
+  } finally { mock.restore(); }
+});
+
+test('a control conflict exposes the latest plan without pretending the action succeeded', async () => {
+  const latest = { run_id: 7, plan_version: 3 };
+  const mock = withFetch(() => jsonResponse({ detail: { code: 'plan_version_conflict', message: '计划已更新', plan: latest } }, 409));
+  try {
+    await assert.rejects(mybotsApi.controlRun(2, 7, { action: 'pause', expected_plan_version: 2 }), (err) => err.status === 409 && err.message === '计划已更新' && err.detail.plan.plan_version === 3);
+  } finally { mock.restore(); }
+});
+
 test('bot deletion uses the bot-scoped DELETE route and propagates a busy response', async () => {
   const mock = withFetch((url) => url.endsWith('/busy')
     ? jsonResponse({ detail: 'still running' }, 409)

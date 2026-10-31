@@ -1510,3 +1510,7 @@ MYSQL_TABLES[:0] = ['skill_audit', 'skill_version', 'skill_package', 'skill_bot_
 from .mybot_research_schema import research_schema as _research_schema
 MYSQL_SCHEMA += _research_schema(mysql=True)
 MYSQL_TABLES[:0] = ['mybot_research_revision']
+
+from .mybot_turn_schema import turn_schema as _turn_schema, turn_tables as _turn_tables
+MYSQL_SCHEMA += _turn_schema(mysql=True)
+MYSQL_TABLES[:0] = list(_turn_tables())

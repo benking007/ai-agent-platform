@@ -501,6 +501,20 @@ MYBOT_LOCAL_ROUTING = _env_bool("MYFUND_MYBOT_LOCAL_ROUTING", True)
 MYBOT_RESEARCH_ENABLED = _env_bool("MYBOT_RESEARCH_ENABLED", True)
 MYBOT_RESEARCH_BOT_IDS = os.getenv("MYBOT_RESEARCH_BOT_IDS", "").strip()
 
+# Work-turn execution is pinned per accepted run. Disabling this flag changes
+# new runs only; a persisted V2 run must never be replayed through the old path.
+MYBOT_WORK_TURN_ENABLED = _env_bool("MYBOT_WORK_TURN_ENABLED", False)
+MYBOT_WORK_TURN_BOT_IDS = os.getenv("MYBOT_WORK_TURN_BOT_IDS", "").strip()
+MYBOT_WORK_TURN_ACTIVE_SECONDS = max(60, int(os.getenv("MYBOT_WORK_TURN_ACTIVE_SECONDS", "900")))
+MYBOT_WORK_TURN_FINAL_SECONDS = max(15, int(os.getenv("MYBOT_WORK_TURN_FINAL_SECONDS", "90")))
+MYBOT_WORK_TURN_INPUT_TOKENS = max(16000, int(os.getenv("MYBOT_WORK_TURN_INPUT_TOKENS", "512000")))
+MYBOT_WORK_TURN_OUTPUT_TOKENS = max(4000, int(os.getenv("MYBOT_WORK_TURN_OUTPUT_TOKENS", "128000")))
+MYBOT_WORK_TURN_MODEL_STEPS = max(8, int(os.getenv("MYBOT_WORK_TURN_MODEL_STEPS", "64")))
+MYBOT_WORK_TURN_API_ATTEMPTS = max(8, int(os.getenv("MYBOT_WORK_TURN_API_ATTEMPTS", "96")))
+MYBOT_WORK_TURN_TOOL_CALLS = max(8, int(os.getenv("MYBOT_WORK_TURN_TOOL_CALLS", "192")))
+MYBOT_WORK_TURN_PARALLEL_READS = max(1, min(8, int(os.getenv("MYBOT_WORK_TURN_PARALLEL_READS", "4"))))
+MYBOT_WORK_TURN_EXPIRES_SECONDS = max(60, int(os.getenv("MYBOT_WORK_TURN_EXPIRES_SECONDS", "86400")))
+
 # 对话入口已降级 Jev（2026-10-28）：默认每一轮走 mybot agent
 # （execute_local_turn）。不跑 embed / LLM shadow / CUTOVER，不自动
 # ExpertCall，入口也不再调用 fulfill_price_alert_turn。

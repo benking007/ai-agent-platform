@@ -140,10 +140,13 @@ test('stream completion keeps the reply until history holds that answer', () => 
   assert.match(chat, /if \(!historyHoldsLiveAnswer\(run\)\) return/);
 });
 
-test('weak network ends thinking with a retry and blocks another send', () => {
+test('legacy weak network offers retry; work turns reconnect without cancelling server execution', () => {
   const live = readFileSync(new URL('./liveStream.js', import.meta.url), 'utf8');
   assert.match(chat, /turnInFlight/);
-  assert.match(chat, /inFlight: turnInFlight/);
+  assert.match(chat, /inFlight: currentTurnPlan \? false : turnInFlight/);
+  assert.match(chat, /if \(!reconnect\(\)\) failTurnRef\.current/);
+  assert.match(chat, /mybotsApi\.runPlan\(openedBot, liveRunId/);
+  assert.match(chat, /after: Number\(liveRef\.current\?\.runId\) === Number\(liveRunId\) \? liveRef\.current\?\.lastSeq/);
   assert.match(chat, /idleMs: STREAM_IDLE_MS/);
   assert.match(chat, /shouldFailOpenTurn/);
   assert.match(chat, /failTurnRef\.current/);
@@ -172,13 +175,18 @@ test('expert handoff does not paint a raw stream failure under the thinking line
   assert.match(chat, /<ThinkingLine/);
 });
 
-test('the chat thread renders status text, not tool or step detail', () => {
+test('execution status and plans stay in the drawer, outside conversational text', () => {
   assert.match(chat, /threadItems/);
   assert.match(thread, /正在思考/);
   assert.equal(chat.includes('tool_calls'), false);
   assert.equal(chat.includes('events'), false);
   assert.equal(chat.includes('步骤'), false);
-  assert.match(chat, /item\.role === 'status'/);
+  assert.match(chat, /rawDisplayItems\.filter\(\(item\) => item\.role !== 'status' && item\.role !== 'turn_plan'\)/);
+  assert.match(chat, /<ExecutionDrawer/);
+  assert.doesNotMatch(chat, /<TurnPlanCard/);
+  assert.doesNotMatch(chat, /className="status-row"/);
+  assert.doesNotMatch(chat, /turn-compose-actions|composeMode|排队发送|新消息将排队处理/);
+  assert.match(chat, /const showStop = turnInFlight && !currentTurnPlan/);
   assert.equal(chat.includes('step-note'), false);
   assert.equal(chat.includes("role === 'step'"), false);
   assert.match(chat, /function ThinkingLine/);
@@ -603,15 +611,16 @@ test('rail hover intro and create/edit icon picker stay in the product', () => {
     /<BotFace[\s\S]*?animated=\{isRailBusy\(activity, introBot\.id, localBusyId\)\}/,
   );
   assert.match(chat, /<FaceOrLetter bot=\{bot\} size="lg"/);
-  assert.match(chat, /className="status-row"/);
-  assert.match(chat, /<FaceOrLetter bot=\{bot\} size="sm" busy=\{working\} \/>/);
+  assert.match(chat, /<ExecutionLauncher/);
+  assert.match(chat, /<FaceOrLetter bot=\{bot\} size="sm" \/>/);
   assert.match(chat, /<BotFace bot=\{bot\} size=\{size\} busy=\{busy\} animated=\{animated \|\| busy\} \/>/);
   assert.match(chat, /<FaceOrLetter bot=\{bot\} size="lg" animated=\{working\} \/>/);
   assert.equal(face.includes('<i'), false);
   assert.match(chat, /const working = view\.working/);
   assert.match(chat, /focusedRunView\(/);
   assert.match(chat, /localBusyId=\{working \? id : null\}/);
-  assert.match(chat, /busy=\{working\}/);
+  assert.match(chat, /<ExecutionLauncher plan=\{currentTurnPlan\}/);
+  assert.match(css, /\.execution-status-mark\.is-running/);
   assert.match(chat, /planRunStartedFollow/);
   assert.match(chat, /emptyLive\(plan\.runId, focusId\)/);
   assert.match(chat, /liveForFocus\(liveRef\.current, focusId\)/);
@@ -651,7 +660,7 @@ test('empty composer can send a follow-up placeholder without committing it', ()
   assert.match(chat, /composerSendText\(\{ draft, suggestion \}\)/);
   assert.match(chat, /placeholder=\{placeholder\}/);
   assert.match(chat, /value=\{draft\}/);
-  assert.match(chat, /disabled=\{showStop \? false : !canSend\}/);
+  assert.match(chat, /disabled=\{showStop \? turnControlBusy : !canSend\}/);
   assert.match(chat, /has-suggestion/);
   assert.equal(chat.includes('setDraft(suggestion)'), false);
   assert.equal(chat.includes('setDraft(placeholder)'), false);

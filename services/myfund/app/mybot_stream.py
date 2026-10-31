@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from typing import Any, AsyncIterator
 
 from .agent_types import AgentEvent
-from .db import get_conn, table_columns
+from .db import get_conn, table_columns, transaction_scope
 
 logger = logging.getLogger(__name__)
 
@@ -198,17 +198,36 @@ def _event_after(event: dict[str, Any], after: int) -> dict[str, Any] | None:
     return {"kind": "answer_delta", "seq": seq, "text": str(event.get("text") or "")[offset:]}
 
 
-def _persist(run_id: int, events: list[dict[str, Any]], closed: bool) -> None:
+def _persist(run_id: int, events: list[dict[str, Any]], closed: bool, controller=None) -> None:
     payload = json.dumps(
         {"events": events, "closed": closed},
         ensure_ascii=False,
         separators=(",", ":"),
     )
     try:
-        with get_conn() as conn:
+        with transaction_scope() as conn:
             cols = table_columns(conn, "mybot_run") or set()
             if "stream_json" not in cols:
                 return
+            if controller is not None:
+                from .mybot_turn_store import _owned, _state, ACTIVE_PHASES
+                _owned(conn, controller.user_id, controller.bot_id, run_id, locking=True)
+                state = _state(conn, controller.user_id, controller.bot_id, run_id, locking=True)
+                active = (state["phase"] in ACTIVE_PHASES and state["execution_owner"] == controller.owner
+                          and int(state["fencing_token"]) == controller.fencing_token)
+                released = (closed and not state["execution_owner"] and
+                            int(state["fencing_token"]) == controller.fencing_token + 1)
+                if not (active or released):
+                    return
+            stored = conn.execute("SELECT stream_json FROM mybot_run WHERE id=?", (int(run_id),)).fetchone()
+            try:
+                prior_events = json.loads(str(stored["stream_json"] or "{}" )).get("events", []) if stored else []
+                prior_seq = max((int(e.get("seq") or 0) for e in prior_events), default=0)
+                new_seq = max((int(e.get("seq") or 0) for e in events), default=0)
+                if prior_seq > new_seq:
+                    return
+            except (TypeError, ValueError, AttributeError):
+                pass
             conn.execute(
                 "UPDATE mybot_run SET stream_json = ? WHERE id = ?",
                 (payload, int(run_id)),
@@ -239,14 +258,21 @@ def invalidate_run_stream(run_id: int) -> None:
 def publish_run_event(
     run_id: int, payload: dict[str, Any], *, closed: bool = False,
     expected_bucket: dict[str, Any] | None = None,
+    controller=None,
 ) -> dict[str, Any]:
     rid = int(run_id)
+    # Restore the persisted high-water mark after close/restart. Never reset a
+    # resumed run to seq=1 or clients using Last-Event-ID lose its new answer.
+    previous, previous_closed = load_run_stream(rid)
     with _LOCK:
         bucket = _RUNS.get(rid)
         if expected_bucket is not None and bucket is not expected_bucket:
             return {}
-        if bucket is None:
-            bucket = {"events": [], "closed": False, "last_seq": 0}
+        lease_key = (controller.owner, controller.fencing_token) if controller else None
+        if bucket is None or (lease_key is not None and bucket.get("lease_key") != lease_key):
+            high = max((int(e.get("seq") or 0) for e in previous), default=0)
+            bucket = {"events": [e for e in previous if e.get("kind") != "done"],
+                      "closed": False, "last_seq": high, "lease_key": lease_key}
             _RUNS[rid] = bucket
         event = dict(payload)
         event["seq"] = int(bucket.get("last_seq") or (bucket["events"][-1]["seq"] if bucket["events"] else 0)) + 1
@@ -260,7 +286,10 @@ def publish_run_event(
         is_closed = bool(bucket["closed"])
         if is_closed:
             _RUNS.pop(rid, None)
-    _persist(rid, snapshot, is_closed)
+    if controller is None:
+        _persist(rid, snapshot, is_closed)
+    else:
+        _persist(rid, snapshot, is_closed, controller=controller)
     _kick(rid)
     return event
 
@@ -269,8 +298,18 @@ def load_run_stream(run_id: int) -> tuple[list[dict[str, Any]], bool]:
     rid = int(run_id)
     with _LOCK:
         bucket = _RUNS.get(rid)
-        if bucket is not None:
+        if bucket is not None and not bucket.get("lease_key"):
             return list(bucket["events"]), bool(bucket["closed"])
+    if bucket is not None:
+        # Another worker can replace the lease while this process still owns a
+        # stale memory bucket. SQL authority must win on SSE readers as well.
+        with get_conn() as conn:
+            state = conn.execute("SELECT execution_owner,fencing_token FROM mybot_turn_state WHERE run_id=?", (rid,)).fetchone()
+        if state and (state["execution_owner"], int(state["fencing_token"])) == bucket["lease_key"]:
+            return list(bucket["events"]), bool(bucket["closed"])
+        with _LOCK:
+            if _RUNS.get(rid) is bucket:
+                _RUNS.pop(rid, None)
     try:
         with get_conn() as conn:
             cols = table_columns(conn, "mybot_run") or set()
@@ -299,7 +338,8 @@ def load_run_stream(run_id: int) -> tuple[list[dict[str, Any]], bool]:
                 events = [item for item in items if isinstance(item, dict)]
             closed = bool(parsed.get("closed"))
     status = str(row["status"] or "")
-    if status in {"succeeded", "failed"} and not any(item.get("kind") == "done" for item in events):
+    end_statuses = {"succeeded", "failed", "cancelled", "paused", "waiting_user"}
+    if status in end_statuses and not any(item.get("kind") == "done" and item.get("status") == status for item in events):
         events = [
             *events,
             {
@@ -311,7 +351,7 @@ def load_run_stream(run_id: int) -> tuple[list[dict[str, Any]], bool]:
             },
         ]
         closed = True
-    return events, closed or status in {"succeeded", "failed"}
+    return events, status in end_statuses or (closed and status not in {"running", "queued"})
 
 
 def publish_task_approval_event(run_id: int, card: dict[str, Any]) -> None:
@@ -373,10 +413,28 @@ async def iter_run_sse(run_id: int, after: int = 0) -> AsyncIterator[str]:
     with _LOCK:
         _WAITERS.setdefault(rid, []).append(waiter)
     misses = 0
+    plan_seq = -1
     try:
         while True:
             waiter.clear()
             events, closed = load_run_stream(rid)
+            # Existing clients learn execution from meta before any optional
+            # V2 projection. Independent plan events never consume this cursor.
+            if events and events[0].get("kind") == "meta" and int(events[0].get("seq") or 0) > last:
+                yield encode_sse(events[0])
+                last = int(events[0]["seq"])
+            try:
+                from .mybot_turn_worker import plan_for_run
+                with get_conn() as conn:
+                    row = conn.execute("SELECT id,user_id,bot_id FROM mybot_run WHERE id=?", (rid,)).fetchone()
+                plan = plan_for_run(row)
+                if plan is not None and int(plan["task_state_version"]) > plan_seq:
+                    plan_seq = int(plan["task_state_version"])
+                    # Deliberately no SSE id: this is not an answer cursor.
+                    data = json.dumps({"kind": "turn_plan", "plan": plan}, ensure_ascii=False, separators=(",", ":"))
+                    yield f"event: turn_plan\ndata: {data}\n\n"
+            except Exception:
+                logger.debug("turn-plan stream projection deferred run_id=%s", rid, exc_info=True)
             emitted = False
             for event in events:
                 outgoing = _event_after(event, last)
@@ -409,12 +467,13 @@ async def iter_run_sse(run_id: int, after: int = 0) -> AsyncIterator[str]:
 class RunEventSink:
     """一次 mybot_run 的发布器。``handle`` 给 ``run_agent(..., on_event=)``。"""
 
-    def __init__(self, run_id: int) -> None:
+    def __init__(self, run_id: int, *, controller=None) -> None:
         self.run_id = int(run_id)
         self.state = AdaptState()
         self._opened = False
         self._closed = False
         self._bucket: dict[str, Any] | None = None
+        self.controller = controller
 
     def open(self, *, execution: str) -> None:
         if self._opened:
@@ -423,6 +482,7 @@ class RunEventSink:
         opened = publish_run_event(
             self.run_id,
             {"kind": "meta", "execution": "expert" if execution == "expert" else "local"},
+            controller=self.controller,
         )
         with _LOCK:
             bucket = _RUNS.get(self.run_id)
@@ -435,12 +495,14 @@ class RunEventSink:
         if self._closed:
             return
         try:
+            if self.controller is not None:
+                self.controller.assert_active()
             if not self._opened:
                 self.open(execution="local")
             if self._closed:
                 return
             for payload in adapt_agent_event(self.state, event):
-                publish_run_event(self.run_id, payload, expected_bucket=self._bucket)
+                publish_run_event(self.run_id, payload, expected_bucket=self._bucket, controller=self.controller)
         except Exception:  # noqa: BLE001 - 流式失败不挡终态回答
             logger.exception("mybot stream event failed run_id=%s", self.run_id)
 
@@ -462,6 +524,7 @@ class RunEventSink:
             },
             closed=True,
             expected_bucket=self._bucket,
+            controller=self.controller,
         )
 
     def close_from_row(self) -> None:
@@ -482,6 +545,8 @@ class RunEventSink:
                 error = str(row["error"] or "")
         except Exception:  # noqa: BLE001
             logger.debug("mybot stream close lookup failed", exc_info=True)
+        if self.controller is not None and status in {"running", "queued"}:
+            return  # Infrastructure suspension is not a terminal answer.
         if status == "running":
             status = "failed"
             error = error or "stream_closed"

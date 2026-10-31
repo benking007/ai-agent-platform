@@ -57,9 +57,11 @@ export async function request(path, { method = 'GET', body, signal } = {}) {
   }
   if (!response.ok) {
     const detail = data?.detail;
-    const message = typeof detail === 'string' ? detail : translate('api.requestFailed', { status: response.status });
+    const message = typeof detail === 'string' ? detail : typeof detail?.message === 'string' ? detail.message : translate('api.requestFailed', { status: response.status });
     const error = new Error(message);
     error.status = response.status;
+    error.detail = detail;
+    error.data = data;
     throw error;
   }
   return data;
@@ -151,6 +153,13 @@ export const mybotsApi = {
     const query = params.toString();
     return request(`/api/mybots/${encodeURIComponent(botId)}/runs${query ? `?${query}` : ''}`, { signal });
   },
+  runPlan: (botId, runId, { signal } = {}) => request(
+    `/api/mybots/${encodeURIComponent(botId)}/runs/${encodeURIComponent(runId)}/plan`, { signal },
+  ),
+  controlRun: (botId, runId, body, { signal } = {}) => request(
+    `/api/mybots/${encodeURIComponent(botId)}/runs/${encodeURIComponent(runId)}/control`,
+    { method: 'POST', body, signal },
+  ),
   peerThread: (botId, callId) => request(
     `/api/mybots/${encodeURIComponent(botId)}/deliveries/${encodeURIComponent(callId)}/thread`,
   ),

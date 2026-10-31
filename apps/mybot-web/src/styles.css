@@ -4853,3 +4853,107 @@ html[data-theme="dark"] .library-badge.tone-word { color: #8eb6ff; }
 html[data-theme="dark"] .library-badge.tone-sheet { color: #6dcea0; }
 html[data-theme="dark"] .library-badge.tone-csv { color: #5dcec2; }
 html[data-theme="dark"] .library-badge.tone-json { color: #e6b15a; }
+
+/* One keyed plan per user turn; status updates do not append thinking bubbles. */
+.turn-plan-card {
+  align-self: flex-start;
+  width: min(560px, 92%);
+  min-width: 0;
+  border: 1px solid var(--thread-card-line);
+  border-radius: 16px;
+  background: var(--thread-card);
+  color: var(--thread-ink);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-size: 13px;
+  line-height: 1.65;
+  overflow-anchor: none;
+}
+.turn-plan-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 13px 14px;
+  border: 0;
+  border-radius: 16px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.turn-plan-toggle > svg { flex: 0 0 15px; }
+.turn-plan-toggle > svg.is-open { transform: rotate(90deg); }
+.turn-plan-heading { font-weight: 550; white-space: nowrap; }
+.turn-plan-phase { min-width: 0; color: var(--muted); font-size: 12px; }
+.turn-plan-count { margin-left: auto; color: var(--muted); white-space: nowrap; font-size: 12px; font-variant-numeric: tabular-nums; }
+.turn-plan-body { padding: 0 15px 13px; }
+.turn-plan-body[hidden] { display: none; }
+.turn-plan-goal { margin: 0 0 12px; color: var(--muted); overflow-wrap: anywhere; }
+.turn-plan-tasks { list-style: none; padding: 0; margin: 0; display: grid; gap: 13px; }
+.turn-plan-task { display: flex; gap: 10px; min-width: 0; }
+.turn-plan-task-mark { flex: 0 0 17px; height: 20px; text-align: center; color: var(--muted); font-size: 17px; }
+.task-completed > .turn-plan-task-mark, .task-done > .turn-plan-task-mark { color: var(--ok); }
+.task-blocked > .turn-plan-task-mark, .task-failed > .turn-plan-task-mark, .task-waiting_user > .turn-plan-task-mark { color: var(--warn-ink); }
+.turn-plan-task-content { min-width: 0; flex: 1; }
+.turn-plan-task-top { display: flex; align-items: baseline; gap: 10px; justify-content: space-between; }
+.turn-plan-task-top > span:first-child { overflow-wrap: anywhere; }
+.turn-plan-task-state { flex: 0 0 auto; color: var(--muted); font-size: 11px; }
+.turn-plan-blocker, .turn-plan-limit { margin: 5px 0 0; color: var(--warn-ink); overflow-wrap: anywhere; font-size: 12px; }
+.turn-plan-task-details { margin-top: 3px; font-size: 12px; color: var(--muted); }
+.turn-plan-card summary { cursor: pointer; padding: 3px 0; }
+.turn-plan-task-details ul, .turn-plan-meta ul { margin: 5px 0 0; padding-left: 18px; }
+.turn-plan-task-details p { margin: 5px 0; overflow-wrap: anywhere; }
+.turn-plan-evidence { font-size: 11px; }
+.turn-plan-meta { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 13px; color: var(--muted); font-size: 11px; }
+.turn-plan-controls { display: flex; gap: 8px; flex-wrap: wrap; padding: 0 14px 12px; }
+.turn-plan-controls button, .turn-connection-hint button { border: 1px solid var(--line); border-radius: 8px; padding: 5px 9px; background: var(--surface); color: var(--ink); font: inherit; font-size: 12px; cursor: pointer; }
+.turn-plan-controls button:disabled { opacity: .45; cursor: default; }
+.turn-plan-card button:focus-visible, .turn-plan-card summary:focus-visible, .turn-connection-hint button:focus-visible { outline: 2px solid var(--focus-line); outline-offset: 3px; }
+.turn-plan-error { margin: 0 14px 12px; color: var(--danger); overflow-wrap: anywhere; }
+.turn-connection-hint { margin: 0 6px 8px; padding: 8px 10px; border-radius: 10px; background: var(--surface); color: var(--muted); font-size: 12px; line-height: 1.6; }
+.execution-launcher { display: flex; align-items: center; gap: 7px; width: fit-content; min-height: 36px; margin: 0 0 8px 5px; padding: 2px 5px 2px 0; border: 0; background: transparent; cursor: pointer; color: var(--muted); }
+.execution-launcher .bot-face { width: 28px; height: 28px; }
+.execution-avatar { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; flex: 0 0 28px; pointer-events: none; transform-origin: 50% 70%; }
+.execution-avatar.is-working { animation: execution-avatar-sway 1.85s ease-in-out infinite; }
+.execution-status-mark { display: block; width: 13px; height: 13px; border: 1.5px solid var(--line); border-radius: 50%; box-sizing: border-box; }
+.execution-status-mark.is-running { border-color: var(--line); border-top-color: var(--user, var(--ink)); animation: execution-spin 1.1s linear infinite; }
+.execution-status-mark.is-disconnected { border: 0; color: var(--warn-ink); font: 600 13px/13px system-ui; text-align: center; animation: none; }
+.execution-launcher:focus-visible, .execution-drawer button:focus-visible, .execution-drawer select:focus-visible, .execution-drawer textarea:focus-visible { outline: 2px solid var(--focus-line); outline-offset: 3px; }
+.execution-shade { position: fixed; inset: 0; z-index: 180; display: flex; align-items: flex-end; justify-content: center; background: rgba(0, 0, 0, .25); overscroll-behavior: contain; }
+.execution-drawer { display: flex; flex-direction: column; width: min(760px, calc(100% - 32px)); max-height: min(82dvh, 860px); min-height: 200px; padding: 0 0 env(safe-area-inset-bottom, 0px); border: 1px solid var(--line); border-bottom: 0; border-radius: 22px 22px 0 0; background: var(--surface); color: var(--ink); box-shadow: 0 -12px 60px rgba(0,0,0,.12); font: 13px/1.65 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif; animation: execution-slide-in 180ms ease-out; overflow: hidden; }
+.execution-drawer-grip { flex: 0 0 4px; width: 34px; margin: 9px auto 0; border-radius: 10px; background: var(--line); }
+.execution-drawer-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 22px 10px; border-bottom: 1px solid var(--line); }
+.execution-drawer-head h2 { margin: 0; font: inherit; font-size: 16px; font-weight: 550; }
+.execution-close { border: 0; background: none; color: var(--muted); font: 26px/1 sans-serif; width: 38px; height: 38px; border-radius: 10px; cursor: pointer; }
+.execution-drawer-scroll { min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 20px 22px 28px; scrollbar-width: thin; }
+.execution-run-select { display: grid; gap: 6px; color: var(--muted); font-size: 12px; }
+.execution-run-select select { width: 100%; min-width: 0; max-width: 100%; padding: 9px 10px; border: 1px solid var(--line); border-radius: 10px; color: var(--ink); background: var(--surface); font: inherit; font-size: 13px; text-overflow: ellipsis; }
+.execution-question { margin: 14px 0 18px; line-height: 1.75; overflow-wrap: anywhere; color: var(--muted); }
+.execution-drawer .turn-plan-card { width: 100%; }
+.execution-tool-progress { margin-top: 18px; color: var(--muted); font-size: 12px; }
+.execution-tool-progress summary { cursor: pointer; padding: 5px 0; }
+.execution-tool-progress ol { margin: 8px 0; padding-left: 22px; }
+.execution-tool-progress li { padding: 4px 0; overflow-wrap: anywhere; }
+.execution-supplement { margin-top: 18px; }
+.execution-supplement button, .execution-legacy button { padding: 7px 11px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); color: var(--ink); font: inherit; font-size: 12px; cursor: pointer; }
+.execution-supplement label { display: grid; gap: 8px; color: var(--muted); font-size: 12px; }
+.execution-supplement textarea { resize: vertical; width: 100%; box-sizing: border-box; padding: 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); color: var(--ink); font: inherit; font-size: 14px; line-height: 1.65; }
+.execution-supplement form > div { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; }
+.execution-supplement button:disabled { opacity: .45; cursor: default; }
+.execution-drawer .turn-connection-hint { margin: 16px 0 0; }
+@keyframes execution-spin { to { transform: rotate(360deg); } }
+@keyframes execution-avatar-sway { 0%, 100% { transform: translateX(-1px) rotate(-2.5deg); } 50% { transform: translateX(1px) rotate(2.5deg); } }
+@keyframes execution-slide-in { from { transform: translateY(28px); opacity: .6; } to { transform: translateY(0); opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .execution-avatar.is-working, .execution-status-mark.is-running, .execution-drawer { animation: none; } .execution-status-mark.is-running { border-color: var(--user, var(--ink)); } }
+@media (max-width: 480px) {
+  .turn-plan-card { width: 100%; }
+  .turn-plan-toggle { flex-wrap: wrap; gap: 5px 7px; }
+  .turn-plan-count { margin-left: auto; }
+  .turn-plan-task-top { flex-wrap: wrap; gap: 0 8px; }
+  .turn-plan-controls button, .turn-connection-hint button { min-height: 44px; }
+  .execution-drawer { width: 100%; max-height: 88dvh; border-left: 0; border-right: 0; }
+  .execution-drawer-head { padding-inline: 16px; }
+  .execution-drawer-scroll { padding: 16px 16px 24px; }
+  .execution-drawer button { min-height: 44px; }
+}

@@ -1,4 +1,5 @@
 import { dedupeTaskApprovals, normalizeTaskApproval, splitStructured } from './thread.js';
+import { mergeTurnPlan } from './turnPlan.js';
 
 /** 把 MyBot SSE 收成头像行上的一条思考文案，以及正在生长的回答。专家回合不在这里铺 token。 */
 
@@ -356,6 +357,18 @@ export function focusedRunView({
 export function reduceStreamEvent(state, event) {
   const base = state || emptyLive(null);
   const seq = Number(event?.seq) || 0;
+  if (event?.kind === 'turn_plan') {
+    // Plan/task versions are a different cursor from answer SSE sequence IDs.
+    // A GET snapshot must never advance/drop the answer token cursor.
+    const turnPlan = mergeTurnPlan(base.turnPlan, event.plan, { botId: base.botId, runId: base.runId });
+    if (turnPlan === base.turnPlan) return base;
+    // A paused/waiting transport emits `done`, but the WorkTurn is resumable.
+    // Reopen only on a newer authoritative active/queued snapshot, retaining
+    // both the answer and its independent cursor across the execution lease.
+    const resumed = base.done && ['paused', 'waiting_user'].includes(base.status)
+      && ['queued', 'planning', 'running', 'finalizing'].includes(turnPlan.phase);
+    return { ...base, turnPlan, ...(resumed ? { done: false, status: 'running' } : {}) };
+  }
   if (seq && base.lastSeq && seq <= base.lastSeq) return base;
   const next = {
     ...base,
@@ -378,6 +391,7 @@ export function reduceStreamEvent(state, event) {
   }
   if (kind === 'step') {
     if (event.step === 'plan' && Array.isArray(event.items) && event.items.length) {
+      if (next.turnPlan) return next;
       event.items.forEach((item) => {
         const text = String(item || '').trim();
         if (text) next.steps.push({ step: 'plan', text, partial: false, status: '' });
@@ -593,6 +607,7 @@ export function applyLiveOverlay(items, live, runs) {
       text: lines.length ? thinkingLineAt(live.steps, lines.length - 1) : '正在思考',
       lines: live.steps,
     };
+    if (live.turnPlan) status.runId = Number(live.runId);
     if (closesFollowUp) status.closesFollowUp = true;
     list.push(status);
   }
@@ -614,6 +629,7 @@ export function applyLiveOverlay(items, live, runs) {
       proposal: null,
       reader,
     };
+    if (live.turnPlan) bubble.runId = Number(live.runId);
     if (followUp) bubble.followUp = followUp;
     if (cards.length) bubble.taskApprovals = cards;
     if (closesFollowUp) bubble.closesFollowUp = true;

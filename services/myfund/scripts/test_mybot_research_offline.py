@@ -29,6 +29,8 @@ MODULES = [
     "test_skills_files", "test_mybot_research", "test_mybot_research_state", "test_research_findings",
     "test_research_model", "test_research_evidence", "test_mybot_page_shares", "test_mybot_task_gate",
     "test_mybot_delete", "test_automation_orchestrator", "test_orchestrator_run_isolate",
+    "test_mybot_turn_controller", "test_mybot_turn_executor", "test_mybot_turn_integration", "test_mybot_turn_context", "test_mybot_turn_review",
+    "test_mybot_run_reliability", "test_mybot_runs_page", "test_mybot_stream_compaction", "test_mybot_schedule_wake_routing",
 ]
 EXCLUDED = {"test_agent_tools.TestHandlersLocal.test_web_fetch_streams_and_caps_response_bytes"}
 
@@ -53,10 +55,14 @@ def main() -> int:
         stack.enter_context(patch.dict(os.environ, {
             "TMPDIR": directory, "DB_ENGINE": "sqlite", "DB_PATH": str(Path(directory) / "review.db"),
             "MYFUND_SESSIONS_DIR": str(Path(directory) / "sessions"), "MYFUND_DISABLE_DOTENV": "1",
+            "MYFUND_UPLOAD_DIR": str(Path(directory) / "uploads"),
             "MYFUND_ALLOW_DEV_SECRET": "1", "MYFUND_ALLOW_LEGACY_REGISTER": "1",
             "JWT_SECRET": "offline-regression-synthetic-secret-20261031",
             "MYFUND_AGIM_ENABLED": "0", "MYFUND_SCHEDULER_ENABLED": "0", "MYFUND_IFUND_MCP_ENABLED": "0",
             "MYBOT_HISTORY_SUMMARY_LLM": "0",
+            # Legacy regression fixtures intentionally retain their V1 path.
+            # V2 suites opt in explicitly and exercise both flag states.
+            "MYBOT_WORK_TURN_ENABLED": "0",
         }))
         # Also cover libraries consulting tempfile rather than TMPDIR directly.
         stack.enter_context(patch.object(tempfile, "tempdir", directory))

@@ -187,6 +187,15 @@ class WakeIn(BaseModel):
     task_id: int | None = Field(default=None, ge=1)
 
 
+class TurnControlIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    action: Literal["pause", "resume", "steer", "cancel"]
+    expected_plan_version: int = Field(ge=1)
+    goal_revision: int | None = Field(default=None, ge=1)
+    client_request_id: str = Field(min_length=1, max_length=100, pattern=r"^[A-Za-z0-9_-]+$")
+    text: str = Field(default="", max_length=8000)
+
+
 def _user_id(user: dict) -> int:
     return int(user["id"])
 
@@ -425,7 +434,16 @@ def _run_dict(
         "peer": peer,
         "progress_notes": progress_notes_for_api(_row_get(row, "progress_json")),
         "task_approvals": list(task_approvals or []),
+        "turn_plan": _turn_plan_for_row(row),
     }
+
+
+def _turn_plan_for_row(row):
+    from .mybot_turn_worker import plan_for_run
+    # Minimal legacy projections may not carry ownership fields.
+    if not {"user_id", "bot_id", "id"}.issubset(set(row.keys())):
+        return None
+    return plan_for_run(row)
 
 
 def _own_bot(conn, user_id: int, bot_id: int):
@@ -1262,6 +1280,50 @@ async def stream_run(
     )
 
 
+@router.get("/{bot_id}/runs/{run_id}/plan")
+def get_run_plan(bot_id: int, run_id: int, user: dict = Depends(get_current_user)):
+    uid = _user_id(user)
+    with get_conn() as conn:
+        _own_bot(conn, uid, bot_id)
+        row = conn.execute("SELECT * FROM mybot_run WHERE id=? AND user_id=? AND bot_id=?",
+                           (int(run_id), uid, int(bot_id))).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="运行不存在")
+    return {"plan": _turn_plan_for_row(row), "run": _run_dict(row)}
+
+
+@router.post("/{bot_id}/runs/{run_id}/control")
+async def control_run(bot_id: int, run_id: int, body: TurnControlIn,
+                      user: dict = Depends(get_current_user)):
+    from .mybot_turn_store import TurnConflict, TurnError, TurnOwnershipError, control_turn
+    from .mybot_turn_worker import interrupt_local, publish_plan, drain_queue
+    uid = _user_id(user)
+    try:
+        plan, applied = control_turn(uid, int(bot_id), int(run_id), body.action,
+                            expected_plan_version=body.expected_plan_version,
+                            client_request_id=body.client_request_id, text=body.text, return_applied=True)
+    except TurnOwnershipError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except TurnConflict as exc:
+        raise HTTPException(status_code=409, detail={"code": exc.code, "message": str(exc), "plan": exc.plan}) from exc
+    except TurnError as exc:
+        raise HTTPException(status_code=400, detail={"code": exc.code, "message": str(exc)}) from exc
+    # The durable fence is committed before the old task is interrupted.
+    if applied and body.action in {"pause", "cancel", "steer"}:
+        interrupt_local(run_id)
+        from .mybot_stream import invalidate_run_stream
+        invalidate_run_stream(run_id)
+    publish_plan(plan)
+    if body.action == "cancel":
+        publish_run_finished_for(run_id=int(run_id), user_id=uid, bot_id=int(bot_id), status="cancelled")
+    if body.action in {"resume", "steer", "pause", "cancel"}:
+        await drain_queue(uid, int(bot_id))
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM mybot_run WHERE id=? AND user_id=? AND bot_id=?",
+                           (int(run_id), uid, int(bot_id))).fetchone()
+    return {"plan": plan, "run": _run_dict(row)}
+
+
 @router.post("/{bot_id}/messages", status_code=202)
 async def post_message(
     bot_id: int,
@@ -1320,10 +1382,17 @@ async def post_message(
             (uid, int(bot["id"]), stored, body.client_request_id, fingerprint, queued_lease_until()),
         )
         run_id = int(cur.lastrowid)
+        from .mybot_turn_context import work_turn_enabled
+        if work_turn_enabled(bot_id):
+            from .mybot_turn_store import ensure_turn
+            ensure_turn(uid, int(bot_id), run_id, text=stored)
+            conn.execute("UPDATE mybot_run SET status='queued' WHERE id=?", (run_id,))
     publish_run_started_from_row(run_id)
     if not enqueue_mybot_run(run_id, name=f"mybot-run-{run_id}"):
         raise HTTPException(status_code=503, detail="暂时无法启动回复，请稍后重试")
-    return {"run_id": run_id, "bot_id": int(bot["id"]), "status": "running"}
+    with get_conn() as conn:
+        accepted = conn.execute("SELECT status FROM mybot_run WHERE id=?", (run_id,)).fetchone()
+    return {"run_id": run_id, "bot_id": int(bot["id"]), "status": accepted["status"]}
 
 
 def _expert_visible_answer(envelope: dict) -> str:
@@ -1501,6 +1570,8 @@ def enqueue_mybot_run(run_id: int, *, name: str, spawner=None) -> bool:
     """Persist a queued lease and never leave an accepted-but-unstarted run stuck."""
     from .mybot_run_lifecycle import RUN_INTERRUPTED_ERROR, reserve_queued_run
 
+    from .mybot_turn_worker import prepare_new_turn
+    prepare_new_turn(int(run_id))
     reserve_queued_run(int(run_id))
     coro = execute_mybot_run(int(run_id))
     try:
@@ -1526,6 +1597,9 @@ def enqueue_mybot_run(run_id: int, *, name: str, spawner=None) -> bool:
 
 async def execute_mybot_run(run_id: int) -> None:
     """Own the lease and all cancellation/error exits of one persisted run."""
+    from .mybot_turn_worker import execute_work_turn
+    if await execute_work_turn(int(run_id)):
+        return
     from .mybot_run_lifecycle import RUN_INTERRUPTED_ERROR, claim_run, heartbeat_run
 
     owner = claim_run(int(run_id))
@@ -1576,6 +1650,12 @@ async def _execute_mybot_run(run_id: int, sink: RunEventSink) -> None:
     user_id = int(row["user_id"])
     raw_message = str(row["user_message"] or "")
     text = visible_user_text(raw_message)
+    from .mybot_turn_context import current_turn_controller
+    controller = current_turn_controller()
+    if controller is not None and controller.run_id == int(run_id):
+        additions = [str(item.get("text") or "") for item in controller.inputs() if item.get("origin") == "user_steer"]
+        if additions:
+            text += "\n\n[本工作回合内用户后续补充，按提交顺序]\n" + "\n\n".join(additions)
     if not text and attachment_marker_block(raw_message):
         text = "请看附件"
     persona = (row["persona"] or "").strip()
@@ -1604,7 +1684,7 @@ async def _execute_mybot_run(run_id: int, sink: RunEventSink) -> None:
         except Exception:  # noqa: BLE001 - @bot 投递失败不得挡住本轮回答
             logger.exception("peer mention dispatch failed run_id=%s", run_id)
     # peer 往来留在本地 agent。不读 ROUTING / CUTOVER，也不因此打开 ExpertCall。
-    if jev_demoted() or peer_message:
+    if controller is not None or jev_demoted() or peer_message:
         await _execute_demoted_local_turn(
             run_id=int(run_id),
             sink=sink,
@@ -1951,12 +2031,53 @@ def _finish_run(
     answer: str = "",
     error: str = "",
 ) -> None:
+    from .mybot_turn_context import current_turn_controller
+    ctrl = current_turn_controller()
+    ctrl = ctrl if ctrl is not None and ctrl.run_id == int(run_id) else None
     with get_conn() as conn:
         row = conn.execute(
-            "SELECT user_id, bot_id, user_message, status, origin FROM mybot_run WHERE id = ?",
+            "SELECT id, user_id, bot_id, user_message, status, origin FROM mybot_run WHERE id = ?",
             (int(run_id),),
         ).fetchone()
-    if (
+    if ctrl is not None:
+        phase = ctrl.snapshot()["phase"]
+        if phase in {"completed", "partial", "cancelled", "failed"}:
+            return  # Duplicate final delivery is an idempotent no-op.
+        if phase == "waiting_user":
+            # A clarification is a resumable waiting projection, not success
+            # or failure. Only the controller that requested it may deliver.
+            with transaction_scope():
+                ctrl.deliver_waiting(answer=(answer or "")[:_ANSWER_LIMIT], error=(error or "")[:_ERROR_LIMIT])
+            ctrl.flush_changes()
+            return
+        # Page rows and the final answer commit under the same Bot/run/fence
+        # locks. A check before this transaction would allow a late Page write.
+        with transaction_scope():
+            ctrl.assert_active()
+            pending_research = getattr(ctrl, "pending_research_result", None)
+            if status == "succeeded" and pending_research:
+                from .mybot_research_state import save_research_result
+                save_research_result(ctrl.user_id, ctrl.bot_id, ctrl.run_id, **pending_research)
+            if status == "succeeded" and answer and row is not None:
+                answer = persist_turn_library_page(
+                    user_id=int(row["user_id"]), bot_id=int(row["bot_id"]),
+                    run_id=int(run_id), answer=answer,
+                    user_message=str(row["user_message"] or ""),
+                )
+            result = ctrl.finalize(
+                outcome="failed" if status == "failed" else None,
+                answer=(answer or "")[:_ANSWER_LIMIT], error=(error or "")[:_ERROR_LIMIT],
+            )
+        ctrl.flush_changes()
+        changed = int(bool(result.get("changed")))
+        was_running = row is not None and str(row["status"] or "") == "running"
+        status = "succeeded" if result["phase"] in {"completed", "partial"} else result["phase"]
+    elif _turn_plan_for_row(row) is not None:
+        # Unowned enqueue callbacks/old workers cannot bypass the V2 fence.
+        return
+    else:
+        changed = None
+    if ctrl is None and (
         status == "succeeded"
         and answer
         and row is not None
@@ -1970,20 +2091,16 @@ def _finish_run(
             user_message=str(row["user_message"] or ""),
         )
     memory_answer = strip_library_page_markup(answer)
-    with get_conn() as conn:
-        was_running = row is not None and str(row["status"] or "") == "running"
-        cur = conn.execute(
-            "UPDATE mybot_run SET status = ?, answer = ?, error = ?, "
-            "finished_at = CURRENT_TIMESTAMP, execution_owner = NULL, execution_lease_until = NULL "
-            "WHERE id = ? AND status = 'running'",
-            (
-                status,
-                (answer or "")[:_ANSWER_LIMIT],
-                (error or "")[:_ERROR_LIMIT],
-                int(run_id),
-            ),
-        )
-        changed = int(getattr(cur, "rowcount", -1) if cur is not None else 0)
+    if ctrl is None:
+        with get_conn() as conn:
+            was_running = row is not None and str(row["status"] or "") == "running"
+            cur = conn.execute(
+                "UPDATE mybot_run SET status = ?, answer = ?, error = ?, "
+                "finished_at = CURRENT_TIMESTAMP, execution_owner = NULL, execution_lease_until = NULL "
+                "WHERE id = ? AND status = 'running'",
+                (status, (answer or "")[:_ANSWER_LIMIT], (error or "")[:_ERROR_LIMIT], int(run_id)),
+            )
+            changed = int(getattr(cur, "rowcount", -1) if cur is not None else 0)
     if not was_running or changed == 0:
         return
     if was_running and changed != 0 and row is not None:

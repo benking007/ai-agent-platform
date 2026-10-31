@@ -470,6 +470,8 @@ async def _proxy_get(path: str, params: dict, timeout: float = _TIMEOUT) -> dict
     """请求 fin-data 上游；参数类 4xx 透传原状态码，超时 504，其余非 2xx 一律 502。"""
     url = f"{config.FIN_DATA_BASE_URL}{path}"
     try:
+        from .mybot_turn_budget import record_external_io
+        record_external_io(source="fin_data")
         resp = await _client().get(
             url,
             params=params,
@@ -937,6 +939,8 @@ async def _try_composite(code: str) -> tuple[dict | None, str | None]:
     """
     url = f"{config.FIN_DATA_BASE_URL}/api/v1/composite/stock-dossier"
     try:
+        from .mybot_turn_budget import record_external_io
+        record_external_io(source="fin_data_composite")
         resp = await _client().get(
             url,
             params={"code": code, "preset": "basic"},
@@ -987,6 +991,8 @@ async def _fetch_atomic(
     """单个原子请求：独立 8s 超时 + 独立容错。失败只记 warning、返回 None。"""
     url = f"{config.FIN_DATA_BASE_URL}{path}"
     try:
+        from .mybot_turn_budget import record_external_io
+        record_external_io(source="fin_data_atomic")
         resp = await client.get(
             url,
             params=params,

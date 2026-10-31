@@ -238,6 +238,10 @@ def prepare_wake(
 
     with get_conn() as conn:
         ensure_mybot_p2_schema(conn)
+    from .db import transaction_scope, _is_mysql_conn
+    with transaction_scope() as conn:
+        conn.execute("SELECT id FROM mybot WHERE id=? AND user_id=?" + (" FOR UPDATE" if _is_mysql_conn(conn) else ""),
+                     (int(bot_id), int(user_id))).fetchone()
         _require_bot(conn, user_id, bot_id)
         _guard_rate(conn, user_id, bot_id)
         task = None
@@ -254,7 +258,12 @@ def prepare_wake(
             raise HTTPException(status_code=400, detail="需要 text 或 task_id")
         if task is not None and origin == "schedule":
             latest = _latest_schedule_run(conn, user_id, bot_id, int(task["id"]))
-            if latest is not None and str(latest["status"] or "") == "running":
+            pending = conn.execute(
+                "SELECT id FROM mybot_run WHERE user_id=? AND bot_id=? AND schedule_task_id=? "
+                "AND origin='schedule' AND status IN ('running','queued','paused','waiting_user') LIMIT 1",
+                (int(user_id), int(bot_id), int(task["id"])),
+            ).fetchone()
+            if pending is not None:
                 return {
                     "skipped": True,
                     "reason": "inflight",

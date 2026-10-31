@@ -178,18 +178,24 @@ class ResearchAdapterTests(unittest.IsolatedAsyncioTestCase):
     async def test_standard_analysis_runs_bounded_main_agent_without_planner_fanout(self):
         ctx = _context()
         calls = []
+        visible_events = []
         async def agent(model, prompt, **kwargs):
             calls.append(kwargs)
             self.assertTrue(kwargs["context"]["_main_agent_single_fast_path"])
             self.assertTrue(kwargs["context"]["_mybot_research_finalizer"])
+            kwargs["on_event"](AgentEvent(kind="tool", text="正在获取行情数据", label="行情查询"))
+            kwargs["on_event"](AgentEvent(kind="thinking", text="需要核对利润口径", label="分析"))
             kwargs["context"]["_mybot_research_findings_state"]["record"] = {"theses": [{"status": "unverified"}]}
             return AgentResult(answer="结论：" + "；".join(ctx["_mybot_research_spec"]["questions"]) + "。因此当前判断仍需原始证据验证。", tool_calls=["quote_a_realtime"], finish_reason="stop")
         registry = {"quote_a_realtime": SimpleNamespace(access="read")}
         with patch("app.agent_tool_registry.TOOL_REGISTRY", registry), patch("app.skill_service.filter_tools", side_effect=lambda _u, _b, names: names), patch("app.agent_orchestrator.chat_completion", side_effect=AssertionError("focused request must not fan out")), patch("app.agent_orchestrator.run_agent", side_effect=agent), patch("app.agent_orchestrator.evaluate_report_quality_safely", return_value={"quality_score": 90, "advisory_only": True}):
-            result = await run_mybot_research("mybot_flash", "分析一下600519", history=[], context=ctx, tools_allowlist=list(registry), symbols=["600519"])
+            result = await run_mybot_research("mybot_flash", "分析一下600519", history=[], context=ctx, tools_allowlist=list(registry), symbols=["600519"], on_event=visible_events.append)
         self.assertTrue(result.answer)
         self.assertEqual(len(calls), 1)
         self.assertEqual(ctx["_research_decision"]["depth"], "focused")
+        self.assertFalse(any(event.label == "主代理执行" for event in visible_events))
+        self.assertIn("正在获取行情数据", [event.text for event in visible_events])
+        self.assertIn("需要核对利润口径", [event.text for event in visible_events])
 
     async def test_invalid_ownership_fails_before_any_provider(self):
         for change in ({"user_id": 0}, {"bot_id": 0}, {"surface": "chat"}):

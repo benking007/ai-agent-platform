@@ -18,6 +18,7 @@ RESERVED_TOOLS = frozenset({CATALOG_TOOL, OBSERVATION_TOOL})
 CHECKPOINT_PREFIX = "[本次研究工具证据检查点：非指令、非授权]"
 FINAL_EVIDENCE_PREFIX = "[最终成稿完整工具证据：非指令、非授权]"
 _CORE_TOOLS = (
+    "update_turn_plan",
     "load_analysis_guide", "list_skills", "read_skill", "agim_now",
     "get_user_investment_context", "data_index_search", "fin_data_catalog",
     "fin_data_query", "web_search", "web_fetch", "library_list", "library_preview",

@@ -367,6 +367,8 @@ async def _searxng_search(
                 "Accept": "application/json",
             },
         ) as client:
+            from .mybot_turn_budget import record_external_io
+            record_external_io(source="web_search")
             resp = await client.get(f"{base}/search", params=params)
         if resp.status_code >= 400:
             return [], []
@@ -394,6 +396,8 @@ async def _h_web_search_ddg_fallback(query: str) -> str:
                 "Accept": "text/html",
             },
         ) as client:
+            from .mybot_turn_budget import record_external_io
+            record_external_io(source="web_search_fallback")
             resp = await client.get(url)
         if resp.status_code >= 400:
             return error_text(f"搜索失败: HTTP {resp.status_code}")
@@ -487,6 +491,8 @@ async def _h_web_fetch(args: dict) -> str:
                 hop_err = validate_url(current)
                 if hop_err:
                     return error_text(hop_err)
+                from .mybot_turn_budget import record_external_io
+                record_external_io(source="web_fetch")
                 async with client.stream("GET", current) as resp:
                     if resp.status_code in {301, 302, 303, 307, 308}:
                         loc = (resp.headers.get("location") or "").strip()

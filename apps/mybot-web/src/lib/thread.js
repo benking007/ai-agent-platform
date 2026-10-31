@@ -1145,8 +1145,11 @@ export function runsEchoPending(runs, pending = {}) {
     && (lastUser.files || []).length >= files.length;
 }
 
-export function threadItems(runs) {
-  const items = (Array.isArray(runs) ? runs : []).flatMap(itemsForRun);
+export function threadItems(runs, { withRunId = false } = {}) {
+  const items = (Array.isArray(runs) ? runs : []).flatMap((run) => {
+    const rows = itemsForRun(run);
+    return withRunId ? rows.map((item) => ({ ...item, runId: Number(run.id) })) : rows;
+  });
   let laterUser = false;
   let laterUserText = '';
   for (let i = items.length - 1; i >= 0; i -= 1) {

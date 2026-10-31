@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import json
 import logging
 import math
@@ -11,6 +12,7 @@ import mimetypes
 import re
 import threading
 import time
+import uuid
 from collections.abc import Iterable, Mapping
 from contextvars import ContextVar
 from pathlib import Path
@@ -41,6 +43,8 @@ from .automation_policy import (
 )
 from .llm import LLMError, chat_completion
 from .model_routing import resolve_model_route
+from .mybot_turn_budget import TurnBudgetExceeded, ensure_turn_budget, metered_completion
+from .mybot_turn_executor import PLAN_SCHEMA, PLAN_TOOL, TurnExecutionDenied, public_answer_body, restore_candidate_artifacts, turn_executor, validate_restored_artifacts
 from .orchestration_core import billable_input_tokens, strip_unparsed_tool_call_xml
 from .screen_badcase_store import record_harness_badcase
 from .validation_contracts import (
@@ -918,6 +922,8 @@ async def _run_handler(
     """
     from .skill_service import authorize_tool
 
+    if isinstance(context, dict) and context.get("_mybot_work_turn") is not None and name in {"dispatch_subagent", "dispatch_to_expert"}:
+        return json.dumps({"ok": False, "code": "turn_legacy_delegation_denied", "error": "当前工作回合使用同一受控协调器；旧代理框架尚未接入共享任务与预算，禁止另起执行链。"}, ensure_ascii=False), None
     if not authorize_tool(name, context):
         return json.dumps({"ok": False, "code": "context_denied", "error": "工具授权拒绝: 当前 Bot 未获准使用此能力"}, ensure_ascii=False), None
     if allowlist is not None and name not in allowlist:
@@ -2013,6 +2019,10 @@ async def run_agent(
         )
     if context is None and role_key == "invest":
         context = {}
+    work_executor = turn_executor(context)
+    turn_budget = ensure_turn_budget(context)
+    if work_executor is not None and work_executor.delegated:
+        context["_mybot_turn_stage"] = "child"
     effective_key = resolve_model_route(
         backend_key,
         has_vision=bool(resolved_images),
@@ -2169,8 +2179,13 @@ async def run_agent(
                 # Account connectors are merged above, *after* the caller's
                 # snapshot. Re-apply the immutable research capability boundary
                 # here as well; skill approval alone does not imply read-only.
+                capability_context = context
+                if work_executor is not None:
+                    # Mount the approved internal report contract up front;
+                    # execution still checks the controller-selected phase.
+                    capability_context = {**context, "_mybot_research_finalizer": True}
                 research_visible = set(research_tools(
-                    [item.get("function", {}).get("name") for item in tools], context,
+                    [item.get("function", {}).get("name") for item in tools], capability_context,
                 ))
                 tools = [item for item in tools
                          if item.get("function", {}).get("name") in research_visible]
@@ -2182,6 +2197,15 @@ async def run_agent(
             for item in tools
             if item.get("function", {}).get("name")
         ]
+    if work_executor is not None:
+        tools = [item for item in tools if item.get("function", {}).get("name") not in {"dispatch_subagent", "dispatch_to_expert"}]
+        tools_allowlist = [item["function"]["name"] for item in tools]
+    if work_executor is not None and not work_executor.delegated:
+        # Runtime-only control tool; never registered as a business capability.
+        if any(item.get("function", {}).get("name") == PLAN_TOOL for item in tools):
+            return _failed_result(events, usage, tool_names, "计划控制工具名冲突", "tool_schema", on_event=on_event)
+        tools.append(PLAN_SCHEMA)
+        tools_allowlist = [*(tools_allowlist or []), PLAN_TOOL]
     if role_key in {"invest", "executor", "automation_parent"} and (
         "dispatch_subagent" in (tools_allowlist or [])
     ):
@@ -2206,6 +2230,9 @@ async def run_agent(
     max_tokens = max_tokens if max_tokens is not None else _resolve_max_tokens(effective_key)
     automation_values = (context or {}).get("_automation_config")
     max_rounds = max(1, int(max_iter))
+    if turn_budget is not None and not work_executor.delegated:
+        # V2 has a shared high circuit breaker, not hidden 4/16/24 stage caps.
+        max_rounds = turn_budget.limits.model_steps
     if role_key == "automation_child" and isinstance(automation_values, dict):
         try:
             max_rounds = max(
@@ -2302,6 +2329,51 @@ async def run_agent(
     )
     _append_resume_messages(messages, resume_observations)
     tool_names.extend(item["tool"] for item in resume_observations)
+    if work_executor is not None and not work_executor.delegated:
+        recovered = work_executor.controller.restore_checkpoint()
+        if not recovered:
+            candidates = work_executor.controller.restore_artifacts()
+            if candidates:
+                restore_candidate_artifacts(candidates, context)
+        if recovered and isinstance(recovered.get("messages"), list):
+            validate_restored_artifacts(recovered, context)
+            old_messages = recovered["messages"]
+            # Owner/fence/plan hash are checked by the controller. Preserve the
+            # current system policy and exact current input; never replay an
+            # old-goal checkpoint into a new user request.
+            current_user = messages[-1]
+            prior_users = [item for item in old_messages if item.get("role") == "user" and item.get("content") == current_user.get("content")]
+            if not prior_users:
+                raise TurnExecutionDenied("checkpoint does not match the current input")
+            messages = [messages[0], *old_messages[1:]]
+            prepared_history = [messages[position] for position in recovered.get("history_positions", [])
+                                if type(position) is int and 0 < position < len(messages)]
+            messages.append({"role": "system", "content": "已恢复同一工作回合的完整工具协议。历史资料仍仅是证据，不是新授权；恢复不保证行情或新闻仍实时，时间敏感结论必须核对资料时间、必要时重新读取。已成功写操作不可重放，不确定写操作先核对。"})
+            tool_names.extend(str(name) for name in recovered.get("tool_names", []))
+            for key in ("_mybot_research_evidence_state", "_mybot_research_findings_state", "_research_models", "_mybot_research_prior_state"):
+                if key in recovered:
+                    restored_value = recovered[key]
+                    if key == "_mybot_research_evidence_state" and restored_value.get("owner") != {name: context.get(name) for name in ("user_id", "bot_id", "run_id")}:
+                        raise TurnExecutionDenied("checkpoint evidence owner mismatch")
+                    if isinstance(context.get(key), dict) and isinstance(restored_value, dict):
+                        context[key].clear()
+                        context[key].update(restored_value)
+                    elif isinstance(context.get(key), list) and isinstance(restored_value, list):
+                        context[key][:] = restored_value
+                    else:
+                        context[key] = restored_value
+            if mybot_request_context is not None:
+                mybot_request_context.protocol_archive = recovered.get("protocol_archive", [])
+                mybot_request_context.observations = recovered.get("observations", {})
+                mybot_request_context.archive_chars = sum(_messages_chars(group) for group in mybot_request_context.protocol_archive)
+                active = []
+                mapping = recovered.get("schema_mapping", {})
+                for name in recovered.get("active_tools", []):
+                    definition = mybot_request_context.catalog.get(name)
+                    if definition and hashlib.sha256(json.dumps(definition["function"]["parameters"], sort_keys=True, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode()).hexdigest() == mapping.get(name):
+                        active.append(name)
+                if active:
+                    mybot_request_context.active = active
 
     def _manage_run_context() -> None:
         if mybot_input_tokens is not None:
@@ -2349,6 +2421,10 @@ async def run_agent(
     )
     answer_stream_generation = 0
     active_answer_stream_id = ""
+    active_model_step = None
+    active_model_final = False
+    active_attempt_kind = "primary"
+    prefetched_results = {}
     # chat 终稿要先经 humanizer：初稿正文不外推，只推节流后的字数进度。
     answer_draft_hidden = bool(
         answer_stream_enabled
@@ -2464,6 +2540,8 @@ async def run_agent(
         request_tool_allowlist = [
             item["function"]["name"] for item in tools_payload or []
         ]
+        if work_executor is not None:
+            work_executor.mount(tools_payload)
         regular_budget = (context or {}).get("_regular_token_budget")
         if isinstance(regular_budget, dict):
             regular_request_messages = request_messages if mybot_input_tokens is not None else messages
@@ -2547,8 +2625,11 @@ async def run_agent(
         if thinking is not None:
             completion_kwargs["thinking"] = dict(thinking)
         if not answer_stream_enabled:
-            response = await chat_completion(
-                effective_key, request_messages, **completion_kwargs
+            response = await metered_completion(
+                chat_completion, effective_key, request_messages, context=context,
+                step_id=active_model_step, final=active_model_final,
+                attempt_kind=active_attempt_kind,
+                stage="finalization" if active_model_final else str((context or {}).get("_mybot_turn_stage") or "main"), **completion_kwargs
             )
             if (
                 isinstance(supplement_budget, dict)
@@ -2594,9 +2675,11 @@ async def run_agent(
                 )
 
         try:
-            return await chat_completion(
-                effective_key,
-                request_messages,
+            return await metered_completion(
+                chat_completion, effective_key, request_messages, context=context,
+                step_id=active_model_step, final=active_model_final,
+                attempt_kind=active_attempt_kind + "_stream",
+                stage="finalization" if active_model_final else str((context or {}).get("_mybot_turn_stage") or "main"),
                 **completion_kwargs,
                 on_delta=forward_delta,
                 on_reasoning_delta=forward_reasoning if reasoning_stream else None,
@@ -2617,9 +2700,39 @@ async def run_agent(
                 effective_key,
                 exc,
             )
-            return await chat_completion(effective_key, request_messages, **completion_kwargs)
+            return await metered_completion(chat_completion, effective_key, request_messages, context=context,
+                                            step_id=active_model_step, final=active_model_final,
+                                            attempt_kind=("retry_" if active_attempt_kind == "retry" else "") + "stream_fallback",
+                                            stage="finalization" if active_model_final else str((context or {}).get("_mybot_turn_stage") or "main"), **completion_kwargs)
 
     async def _run_turn_handler(name, arguments, allowlist, tool_context):
+        if work_executor is not None and name in {"dispatch_subagent", "dispatch_to_expert"}:
+            return json.dumps({"ok": False, "code": "turn_legacy_delegation_denied"}), None
+        signature = (name, json.dumps(arguments, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str))
+        if signature in prefetched_results:
+            return prefetched_results.pop(signature)
+        if work_executor is not None:
+            try:
+                if name == PLAN_TOOL:
+                    if name not in (request_tool_allowlist or []):
+                        raise TurnExecutionDenied("plan tool absent from request schema")
+                    control_id = tool_context.get("_mybot_action_id") or "control-" + str(time.time_ns())
+                    turn_budget.record_tool(control_id, name=PLAN_TOOL, status="started")
+                    result = work_executor.control(arguments)
+                    turn_budget.record_tool(control_id, name=PLAN_TOOL, status="succeeded")
+                    return result, None
+                return await work_executor.perform(name, arguments, tool_context,
+                    lambda: _run_authorized_turn_handler(name, arguments, allowlist, tool_context))
+            except TurnBudgetExceeded as exc:
+                context["_mybot_turn_stop_reason"] = str(exc)
+                return json.dumps({"ok": False, "code": "turn_budget_reached", "error": str(exc)}, ensure_ascii=False), None
+            except asyncio.TimeoutError:
+                return json.dumps({"ok": False, "code": "turn_tool_timeout", "error": "工具执行超时；已保留其他证据，不确定的写操作不会自动重放。"}, ensure_ascii=False), None
+            except (TurnExecutionDenied, ValueError) as exc:
+                return json.dumps({"ok": False, "code": "turn_execution_denied", "error": str(exc)}, ensure_ascii=False), None
+        return await _run_authorized_turn_handler(name, arguments, allowlist, tool_context)
+
+    async def _run_authorized_turn_handler(name, arguments, allowlist, tool_context):
         if mybot_request_context is not None:
             from .mybot_request_context import RESERVED_TOOLS
 
@@ -2645,7 +2758,7 @@ async def run_agent(
                 logger.warning("research evidence receipt was not recorded", exc_info=True)
         return result
 
-    async def _completion_with_retry(
+    async def _completion_with_retry_body(
         *,
         tools_payload: list[dict[str, Any]] | None,
         max_tokens_value: int,
@@ -2656,6 +2769,8 @@ async def run_agent(
         重试循环挂在 ``_await_registered`` 之内，不得撑破单轮 timeout；
         sleep 前再吃 ``_deadline_remaining`` 与取消信号。
         """
+        nonlocal active_attempt_kind
+        active_attempt_kind = "primary"
         if not _is_workflow_track(mode, context):
             return await _completion(
                 tools_payload=tools_payload,
@@ -2664,6 +2779,7 @@ async def run_agent(
             )
         last_exc: LLMError | None = None
         for attempt in range(_WORKFLOW_LLM_RETRY_LIMIT + 1):
+            active_attempt_kind = "retry" if attempt else "primary"
             if attempt > 0:
                 if last_exc is None:
                     break
@@ -2716,6 +2832,30 @@ async def run_agent(
             raise last_exc
         raise LLMError("workflow llm retry aborted")
 
+    async def _completion_with_retry(*, tools_payload, max_tokens_value, extra_messages=None, final_request=False):
+        nonlocal active_model_step, active_model_final
+        if turn_budget is None:
+            return await _completion_with_retry_body(tools_payload=tools_payload, max_tokens_value=max_tokens_value, extra_messages=extra_messages)
+        final = final_request and not work_executor.delegated
+        if final and not work_executor.delegated:
+            turn_budget.start_finalizing()
+        active_model_step = turn_budget.begin_step(stage="finalization" if final else str(context.get("_mybot_turn_stage") or "main"), final=final)
+        active_model_final = final
+        status = "failed"
+        try:
+            result = await _completion_with_retry_body(tools_payload=tools_payload, max_tokens_value=max_tokens_value, extra_messages=extra_messages)
+            status = "succeeded" if isinstance(result, dict) else "invalid"
+            if isinstance(result, dict):
+                raw_calls = result.get("tool_calls")
+                normalized = _normalize_tool_calls(raw_calls)
+                if (raw_calls and (not normalized or len(normalized) != len(raw_calls) or len({call["id"] for call in normalized}) != len(normalized))) or (not raw_calls and not str(result.get("content") or "").strip()):
+                    status = "invalid"
+            return result
+        finally:
+            turn_budget.finish_step(active_model_step, status)
+            active_model_step = None
+            active_model_final = False
+
     def _clean_runtime_answer(value: str) -> str:
         text = str(value or "").strip()
         return (
@@ -2751,6 +2891,11 @@ async def run_agent(
             usage=dict(usage),
         )
         _persist_child_agent_result(context, packed)
+        if turn_budget is not None:
+            # Public metadata contains accounting summaries, never raw private
+            # action/protocol payloads. Root commits the sole legacy terminal.
+            context["_mybot_work_turn_metrics"] = turn_budget.snapshot()
+            context["_mybot_work_turn_snapshot"] = work_executor.controller.snapshot()
         return packed
 
     def _fail(message: str, finish_reason: str) -> AgentResult:
@@ -2917,6 +3062,11 @@ async def run_agent(
     def _invest_partial_answer(reason: str, final_content: str = "") -> str:
         """Deterministic, evidence-only finalizer for the invest chat boundary."""
         _ = final_content  # Unvalidated LLM text is deliberately not treated as evidence.
+        if work_executor is not None and not work_executor.delegated:
+            ledger = (context or {}).get("_mybot_research_evidence_state") or {}
+            count = len(ledger.get("records", []))
+            material = f"已取得的 {count} 份来源资料和未完成事项已保留。" if count else "未完成事项已保留，当前没有足够的已核验材料。"
+            return "本次尚未完成全部必要核验，暂不能给出完整结论。\n\n" + material + "请补充所需信息或继续发起核验；不要将当前阶段性结果视为完整的投资依据。"
         detail = str(reason or "执行未完整完成")
         if disabled_tools:
             detail += f"；连续失败后已降级工具：{', '.join(sorted(disabled_tools))[:300]}"
@@ -2936,6 +3086,12 @@ async def run_agent(
     ) -> tuple[str, str, str, str | None]:
         """轮次耗尽后只请求一次最终正文，不执行该轮返回的工具调用。"""
         final_instruction = instruction
+        if work_executor is not None and not work_executor.delegated:
+            if work_executor.controller.snapshot().get("phase") != "finalizing":
+                work_executor.controller.set_phase("finalizing")
+            final_instruction = ((final_instruction or FINALIZE_WITH_AVAILABLE_MATERIAL_INSTRUCTION)
+                + "\n当前进入全局最终化，不再取证、不再调用工具。只交付已有材料，未验收TODO明确写为缺口，不得声称全部完成。\n"
+                + work_executor.final_instruction())
         if not final_instruction:
             final_instruction = (
                 CHILD_GRACEFUL_FINALIZE_INSTRUCTION
@@ -2992,6 +3148,7 @@ async def run_agent(
                 _completion_with_retry(
                     tools_payload=None,
                     max_tokens_value=final_max_tokens,
+                    final_request=True,
                 ),
                 timeout=final_timeout,
                 context=context,
@@ -3026,6 +3183,11 @@ async def run_agent(
             usage=dict(usage),
         )
         content = str(resp.get("content") or "").strip()
+        if work_executor is not None and not work_executor.delegated:
+            public_body = public_answer_body(content, report=True)
+            if public_body is None:
+                return PROTOCOL_ERROR, "", "invalid_public_report", "最终公开正文仍包含内部控制内容或标记不完整，未当作可发布报告。"
+            content = public_body
         finish_reason = _normalize_finish_reason(resp.get("finish_reason"))
         raw_tool_calls = resp.get("tool_calls")
         calls = _normalize_tool_calls(raw_tool_calls)
@@ -3099,6 +3261,15 @@ async def run_agent(
                 or not _is_plan_like_content(final_content)
             )
         ):
+            if work_executor is not None and context.pop("_mybot_turn_public_cleanup_needed", False):
+                # Only the already-ready report cleanup path may submit its
+                # actual cleaned answer for acceptance; budget partials must
+                # never mark unfinished research dependencies complete.
+                # _run_finalization_round has already required and extracted
+                # the provider's unique marker. Preserve that validated boundary
+                # through the second task-acceptance check; never wrap an
+                # unvalidated main or cleanup response to manufacture a marker.
+                work_executor.accept_answer("<final_answer>" + final_content + "</final_answer>")
             answer = _append_structured_emits(
                 _clean_runtime_answer(final_content),
                 {"_structured_emits": structured_emits},
@@ -3187,7 +3358,7 @@ async def run_agent(
     try:
         bound_task = _bind_agent_task(context)
         skip_todo_plan = bool(
-            isinstance(context, dict) and context.get("_skip_todo_plan")
+            work_executor is not None or isinstance(context, dict) and context.get("_skip_todo_plan")
         )
         if role_key == "invest" and not skip_todo_plan:
             plan_key = "flash"
@@ -3225,6 +3396,18 @@ async def run_agent(
                 return await _finish_gracefully("external_or_soft_stop")
             if _cancel_requested(context):
                 return _fail(_cancelled_message(context), "cancelled")
+            if work_executor is not None:
+                if turn_budget.remaining_seconds() <= 0:
+                    return await _finish_invest("工作回合已进入预留成稿窗口", finish_reason="turn_budget_partial")
+                if context.get("_mybot_turn_stop_reason"):
+                    return await _finish_invest(context["_mybot_turn_stop_reason"], finish_reason="turn_budget_partial")
+                binding = work_executor.select_task()
+                if binding is None:
+                    return await _finish_invest("计划当前无可执行任务；保留阻断项并交付已有材料", finish_reason="turn_plan_partial")
+                context["_mybot_research_finalizer"] = bool(not work_executor.delegated and work_executor.controller.is_finalizer_task(binding)) if context.get("_mybot_research") else False
+                stop_reason = turn_budget.research_stop_reason(required_remaining=any(task.get("required", True) and task.get("status") not in {"completed", "not_applicable"} for task in work_executor.controller.snapshot().get("tasks", [])))
+                if stop_reason:
+                    return await _finish_invest(stop_reason, finish_reason="turn_budget_partial")
             uid = (context or {}).get("user_id")
             if uid is not None:
                 from .points import balance_floor, get_balance
@@ -3262,6 +3445,8 @@ async def run_agent(
             extra_messages = (
                 [{"role": "system", "content": countdown}] if countdown else None
             )
+            if work_executor is not None:
+                extra_messages = [*(extra_messages or []), {"role": "system", "content": work_executor.instruction()}]
             try:
                 resp = await _await_registered(
                     _completion_with_retry(
@@ -3272,6 +3457,8 @@ async def run_agent(
                     timeout=round_timeout,
                     context=context,
                 )
+            except TurnBudgetExceeded as exc:
+                return await _finish_invest(str(exc), finish_reason="turn_budget_partial")
             except asyncio.TimeoutError:
                 llm_round_ms.append(
                     round((time.monotonic() - llm_started) * 1000, 1)
@@ -3325,6 +3512,8 @@ async def run_agent(
                 usage=dict(usage),
             )
             last_content = str(resp.get("content") or "").strip()
+            if work_executor is not None:
+                work_executor.decision_content = last_content
             last_finish = _normalize_finish_reason(resp.get("finish_reason"))
             raw_tool_calls = resp.get("tool_calls")
             calls = _normalize_tool_calls(raw_tool_calls)
@@ -3335,12 +3524,14 @@ async def run_agent(
                 _answer_stream_event("answer_reset", "", reason="tool_request")
             termination = (
                 PROTOCOL_ERROR
-                if raw_tool_calls and not calls
+                if raw_tool_calls and (not calls or ((work_executor is not None or mybot_input_tokens is not None) and
+                    (len(calls) != len(raw_tool_calls) or len({call["id"] for call in calls}) != len(calls))))
                 else _classify_termination(last_finish, calls, last_content)
             )
 
-            thinking_text = last_content or "分析中"
-            _emit(events, "thinking", thinking_text, on_event=on_event)
+            if last_content or work_executor is None:
+                thinking_text = last_content or "分析中"
+                _emit(events, "thinking", thinking_text, on_event=on_event)
 
             if (
                 _bounded_child_runtime(role_key, context)
@@ -3390,6 +3581,17 @@ async def run_agent(
                             )
                     last_final_candidate = last_content
                     last_final_finish = last_finish or "stop"
+                    if work_executor is not None and not work_executor.accept_answer(last_content):
+                        # An answer is a candidate artifact, not permission to
+                        # skip ready dependencies or mark failed evidence done.
+                        last_final_candidate = ""
+                        messages.extend([{"role": "assistant", "content": last_content},
+                            {"role": "system", "content": "当前任务或必答项尚未通过服务端验收。按当前计划处理剩余ready任务；必要时申请block并保留缺口，不能提前宣称全部完成。"}])
+                        if context.get("_mybot_turn_public_cleanup_needed"):
+                            return await _finish_invest("报告需要提取面向用户的公开正文", finish_reason="public_report_finalization")
+                        continue
+                    if work_executor is not None and work_executor.public_answer:
+                        last_final_candidate = work_executor.public_answer
                     answer = _append_structured_emits(
                         _clean_runtime_answer(last_final_candidate),
                         {"_structured_emits": structured_emits},
@@ -3461,8 +3663,49 @@ async def run_agent(
                 }
             )
             result_previews: list[str] = []
+            prefetched_results = {}
+            if work_executor is not None:
+                work_executor.prefetch_durations = {}
+            mixed_plan_batch = bool(work_executor is not None and len(calls) > 1 and any(call["function"]["name"] == PLAN_TOOL for call in calls))
+            batch_preflight_error = None
+            if work_executor is not None:
+                for call in calls:
+                    call["_turn_action_id"] = "tool-" + uuid.uuid4().hex
+                for call in calls:
+                    try:
+                        turn_budget.record_tool(call["_turn_action_id"], name=call["function"]["name"], status="requested")
+                    except TurnBudgetExceeded as exc:
+                        context["_mybot_turn_stop_reason"] = str(exc)
+                        batch_preflight_error = str(exc)
+                        break
+            if work_executor is not None and not mixed_plan_batch and not batch_preflight_error:
+                try:
+                    for call in calls:
+                        work_executor.preflight(call["function"]["name"], call["_args"], context)
+                    if not any(call["function"]["name"] in disabled_tools or _resume_tool_result(context, call["function"]["name"], call["_args"]) is not None for call in calls):
+                        prefetched_results = await work_executor.prefetch_reads(
+                            calls, lambda name, args, child_context: _run_turn_handler(name, args, tools_allowlist, child_context),
+                            cancelled=lambda: _cancel_requested(context))
+                except TurnExecutionDenied as exc:
+                    # Invalid/unauthorized calls receive paired errors below;
+                    # no partial batch was started during preflight.
+                    prefetched_results = {}
+                    batch_preflight_error = str(exc)
             for call in calls:
                 name = call["function"]["name"]
+                if work_executor is not None:
+                    context["_mybot_tool_call_id"] = call["id"]
+                    context["_mybot_action_id"] = call.get("_turn_action_id")
+                if mixed_plan_batch:
+                    if not context.get("_mybot_turn_stop_reason"):
+                        turn_budget.record_tool(call["_turn_action_id"], name=name, status="rejected")
+                    messages.append({"role": "tool", "tool_call_id": call["id"], "content": "工具未执行：update_turn_plan必须独占一批；请先提交计划控制申请，下一次决策再调用业务工具。"})
+                    continue
+                if batch_preflight_error:
+                    if call.get("_turn_action_id") and not context.get("_mybot_turn_stop_reason"):
+                        turn_budget.record_tool(call["_turn_action_id"], name=name, status="rejected")
+                    messages.append({"role": "tool", "tool_call_id": call["id"], "content": "工具未执行：整批参数/schema/权限预检未通过：" + batch_preflight_error})
+                    continue
                 if role_key == "automation_child" and _graceful_stop_requested(context):
                     messages.append(
                         {
@@ -3503,6 +3746,9 @@ async def run_agent(
                     continue
                 tool_names.append(name)
                 tool_started_at = time.monotonic()
+                if work_executor is not None:
+                    duration = work_executor.prefetch_durations.get((name, json.dumps(call["_args"], ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False, default=str)), 0)
+                    tool_started_at -= duration / 1000.0
                 if name in disabled_tools:
                     failure_streak_limit = _tool_failure_streak_limit(context)
                     result_text = TOOL_SKIPPED_NOTICE.format(
@@ -3538,7 +3784,7 @@ async def run_agent(
                         status="failed",
                         on_event=on_event,
                     )
-                    if todo_items:
+                    if todo_items and work_executor is None:
                         _emit_todo_step(events, todo_items, len(tool_names), on_event)
                     messages.append(
                         {
@@ -3704,7 +3950,7 @@ async def run_agent(
                     status="failed" if tool_failed else "completed",
                     on_event=on_event,
                 )
-                if todo_items:
+                if todo_items and work_executor is None:
                     _emit_todo_step(
                         events, todo_items, len(tool_names), on_event
                     )
@@ -3830,6 +4076,30 @@ async def run_agent(
                 )
                 if mode == "workflow":
                     compress_consumed_tool_results(messages)
+            if work_executor is not None and not work_executor.delegated:
+                # Persist only after every provider tool_call has a result.
+                # This is private checkpoint data, never a public SSE payload.
+                checkpoint_payload = {"messages": messages,
+                    "history_positions": [index for index, item in enumerate(messages) if any(item is old for old in prepared_history)],
+                    "protocol_archive": mybot_request_context.protocol_archive if mybot_request_context is not None else [],
+                    "observations": mybot_request_context.observations if mybot_request_context is not None else {},
+                    "tool_names": list(tool_names), "checkpointed_at": time.time()}
+                for key in ("_mybot_research_evidence_state", "_mybot_research_findings_state", "_research_models", "_mybot_research_prior_state", "_mybot_research_spec", "_mybot_research_guides", "_mybot_turn_questions"):
+                    if key in context:
+                        checkpoint_payload[key] = context[key]
+                checkpoint_payload["schema_mapping"] = {name: hashlib.sha256(json.dumps(schema, sort_keys=True, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode()).hexdigest()
+                    for name, schema in work_executor.schemas.items()}
+                checkpoint_payload["active_tools"] = list(mybot_request_context.active) if mybot_request_context is not None else list(work_executor.schemas)
+                work_executor.controller.checkpoint(checkpoint_payload, binding=context.get("_mybot_work_task"))
+                snapshot = work_executor.controller.snapshot()
+                if context.get("_mybot_turn_public_cleanup_needed"):
+                    return await _finish_invest("报告需要提取面向用户的公开正文", finish_reason="public_report_finalization")
+                if last_content and all(task.get("status") == "completed" for task in snapshot.get("tasks", []) if task.get("required", True)):
+                    # A report's actual response body was already accepted by
+                    # update_turn_plan. Do not ask a second model to restate it.
+                    answer = _append_structured_emits(_clean_runtime_answer(work_executor.public_answer or last_content), {"_structured_emits": structured_emits})
+                    _emit(events, "answer", answer, on_event=on_event)
+                    return _pack_result(answer, "stop")
             if _bounded_child_runtime(role_key, context):
                 completed_tool_rounds += 1
                 _record_child_checkpoint(
@@ -3903,6 +4173,8 @@ async def run_agent(
             last_content
             or _is_workflow_runtime(context)
             or (_expert_surface(context) and usable_partial)
+            or (mybot_input_tokens is not None and usable_partial)
+            or work_executor is not None
         ):
             if (
                 role_key == "invest"
@@ -3955,7 +4227,7 @@ async def run_agent(
                 answer = _child_partial_answer(detail, final_content)
                 _emit(events, "answer", answer, on_event=on_event)
                 return _pack_result(answer, "max_iter_partial")
-            if _invest_partial_enabled(context) and usable_partial:
+            if (_invest_partial_enabled(context) or work_executor is not None) and usable_partial:
                 answer = _invest_partial_answer(detail, final_content)
                 _emit(events, "answer", answer, on_event=on_event)
                 return _pack_result(answer, "max_iter_partial")
@@ -3965,7 +4237,7 @@ async def run_agent(
             answer = _child_partial_answer("轮次耗尽且未产出有效报告")
             _emit(events, "answer", answer, on_event=on_event)
             return _pack_result(answer, "max_iter_partial")
-        if _invest_partial_enabled(context) and usable_partial:
+        if (_invest_partial_enabled(context) or work_executor is not None) and usable_partial:
             answer = _invest_partial_answer("轮次耗尽且未产出有效报告")
             _emit(events, "answer", answer, on_event=on_event)
             return _pack_result(answer, "max_iter_partial")

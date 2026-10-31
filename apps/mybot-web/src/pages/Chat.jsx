@@ -57,6 +57,9 @@ import BotRail from '../components/BotRail.jsx';
 import PeerThread from '../components/PeerThread.jsx';
 import ShareDialog from '../components/ShareDialog.jsx';
 import BotPageShareDialog from '../components/BotPageShareDialog.jsx';
+import ExecutionDrawer from '../components/ExecutionDrawer.jsx';
+import ExecutionLauncher from '../components/ExecutionLauncher.jsx';
+import { activeTurnPlan, confirmedTurnControlPlan, emptyTurnPlans, isTurnPlanTerminal, planForRun, reduceTurnPlans, turnControlOutcomeUnknown, turnControlRequest } from '../lib/turnPlan.js';
 import { readerShareKind } from '../lib/botPageShares.js';
 import { focusedBotReply, inkOnColor, resolveIcon } from '../lib/botIcon.js';
 import { botLinkColor } from '../lib/botTheme.js';
@@ -777,6 +780,16 @@ export default function Chat({ creating = false }) {
   }, [id, navigate]);
   const [live, setLive] = useState(null);
   liveRef.current = live;
+  const [turnPlans, dispatchTurnPlans] = useReducer(reduceTurnPlans, id, emptyTurnPlans);
+  const turnPlansRef = useRef(turnPlans);
+  turnPlansRef.current = turnPlans;
+  const turnControlLocks = useRef(new Set());
+  const turnControlAttempts = useRef(new Map());
+  const [executionOpen, setExecutionOpen] = useState(false);
+  const [turnControlBusy, setTurnControlBusy] = useState(false);
+  const [planConnectionHint, setPlanConnectionHint] = useState('');
+  const [streamReconnect, setStreamReconnect] = useState(0);
+  const reconnectTimer = useRef(null);
   const { markFocused, subscribe } = useBotActivity();
 
   const loadBots = useCallback(() => {
@@ -926,6 +939,11 @@ export default function Chat({ creating = false }) {
     setError('');
     setLoadError(null);
     setLive(null);
+    dispatchTurnPlans({ type: 'reset', botId: id });
+    setExecutionOpen(false);
+    setTurnControlBusy(false);
+    setPlanConnectionHint('');
+    clearTimeout(reconnectTimer.current);
     setHiddenAsks({});
     setProposalState({});
     setPendingText('');
@@ -992,6 +1010,9 @@ export default function Chat({ creating = false }) {
     ],
   });
   const visibleRuns = view.runs;
+  const durableLivePlan = view.live?.turnPlan ? planForRun({ id: view.live.runId, turn_plan: view.live.turnPlan }, turnPlans, id) : null;
+  const currentTurnPlan = activeTurnPlan(visibleRuns, turnPlans, id)
+    || (durableLivePlan && !isTurnPlanTerminal(durableLivePlan) ? durableLivePlan : null);
   const scopedLive = view.live;
   const overlayLive = suppressLiveForStop(
     suppressLiveForFault(scopedLive, faultForBot, visibleRuns),
@@ -1018,7 +1039,7 @@ export default function Chat({ creating = false }) {
     faultOpen ? faultForBot : null,
   );
   const items = withTaskApprovalState(
-    withProposalState(applyPendingChoice(threadItems(presentedRuns), pendingText), proposalState),
+    withProposalState(applyPendingChoice(threadItems(presentedRuns.map((run) => ({ ...run, progress_notes: [] })), { withRunId: true }), pendingText), proposalState),
     taskApprovalState,
   );
   const pendingImages = pendingBundle?.images || [];
@@ -1044,7 +1065,7 @@ export default function Chat({ creating = false }) {
       files: pendingFiles,
     }, ...(showPendingStatus ? [{ role: 'status', text: '正在思考' }] : [])]
     : items;
-  const displayItems = ensureTurnFaultRow(
+  const rawDisplayItems = ensureTurnFaultRow(
     withTaskApprovalState(
       applyLiveOverlay(baseItems, overlayLive, presentedRuns),
       taskApprovalState,
@@ -1052,13 +1073,19 @@ export default function Chat({ creating = false }) {
     faultOpen ? faultForBot : null,
     visibleRuns,
   );
+  const planRuns = scopedLive?.turnPlan && !visibleRuns.some((run) => Number(run.id) === Number(scopedLive.runId))
+    ? [...visibleRuns, { id: scopedLive.runId, turn_plan: scopedLive.turnPlan }]
+    : visibleRuns;
+  // Execution is a separate projection, never appended to conversational text.
+  const displayItems = rawDisplayItems.filter((item) => item.role !== 'status' && item.role !== 'turn_plan');
+  const executionTurns = planRuns.map((run) => ({ run, plan: planForRun(run, turnPlans, id) }));
   const turnInFlight = composerShowsStop({
     running,
     liveBusy: view.liveBusy,
     pending: showPendingStatus,
     retrying,
   });
-  const showStop = turnInFlight;
+  const showStop = turnInFlight && !currentTurnPlan;
   const pinThreadEnd = shouldPinThreadEnd({
     itemCount: displayItems.length,
     fromEmpty,
@@ -1072,12 +1099,18 @@ export default function Chat({ creating = false }) {
     suggestion,
     hasBot: Boolean(bot),
     sending: sending || retrying,
-    inFlight: turnInFlight,
+    inFlight: currentTurnPlan ? false : turnInFlight,
     enabled: Boolean(bot?.enabled),
     attachments,
   });
 
   failTurnRef.current = (message) => {
+    const knownPlan = liveRef.current?.turnPlan || turnPlansRef.current?.byRun?.[liveRef.current?.runId]
+      || activeTurnPlan(runsRef.current, turnPlansRef.current, focusIdRef.current);
+    if (knownPlan && !isTurnPlanTerminal(knownPlan)) {
+      setPlanConnectionHint(language === 'en' ? 'Connection interrupted. The task is still running on the server.' : '连接已中断，后台任务未停止，正在恢复连接。');
+      return;
+    }
     const raw = String(message || '').trim();
     const text = !raw || isRecoverableStreamError(raw) ? NETWORK_UNSTABLE : raw;
     const ids = inFlightRunIds(runsRef.current);
@@ -1099,6 +1132,34 @@ export default function Chat({ creating = false }) {
       return prev;
     });
   };
+
+  useEffect(() => {
+    for (const run of visibleRuns) {
+      if (run.turn_plan) dispatchTurnPlans({ type: 'snapshot', botId: id, runId: run.id, plan: run.turn_plan });
+    }
+  }, [visibleRuns, id]);
+
+  useEffect(() => {
+    if (!id || !currentTurnPlan || !['planning', 'running', 'finalizing'].includes(currentTurnPlan.phase)) return;
+    if (scopedLive) {
+      if (scopedLive.done && Number(scopedLive.runId) === Number(currentTurnPlan.run_id) && ['paused', 'waiting_user'].includes(scopedLive.status)) {
+        setLive((prev) => prev && Number(prev.runId) === Number(currentTurnPlan.run_id)
+          ? reduceStreamEvent(prev, { kind: 'turn_plan', plan: currentTurnPlan }) : prev);
+      }
+      return;
+    }
+    setLive(reduceStreamEvent(emptyLive(currentTurnPlan.run_id, id), { kind: 'turn_plan', plan: currentTurnPlan }));
+  }, [id, currentTurnPlan?.run_id, currentTurnPlan?.phase, scopedLive?.runId, scopedLive?.done]);
+
+  useEffect(() => {
+    if (!currentTurnPlan) setPlanConnectionHint('');
+  }, [currentTurnPlan?.run_id]);
+
+  useEffect(() => {
+    const reconnect = () => { clearTimeout(reconnectTimer.current); setStreamReconnect((value) => value + 1); };
+    window.addEventListener('online', reconnect);
+    return () => { window.removeEventListener('online', reconnect); clearTimeout(reconnectTimer.current); };
+  }, []);
 
   useEffect(() => {
     if (!faultForBot || faultStillOpen(faultForBot, visibleRuns)) return;
@@ -1310,13 +1371,41 @@ export default function Chat({ creating = false }) {
     let expertMeta = false;
     let sawDone = false;
     let cancelled = false;
-    mybotsApi.stream(openedBot, liveRunId, {
+    const reconnect = () => {
+      if (cancelled || String(focusIdRef.current) !== openedBot) return;
+      const known = turnPlansRef.current?.byRun?.[liveRunId] || liveRef.current?.turnPlan;
+      if (!known) return false;
+      setPlanConnectionHint(language === 'en' ? 'Connection interrupted. Reconnecting; the server task was not stopped.' : '连接已中断，后台任务未停止，正在恢复连接。');
+      clearTimeout(reconnectTimer.current);
+      reconnectTimer.current = setTimeout(() => setStreamReconnect((value) => value + 1), 3000);
+      return true;
+    };
+    const open = async () => {
+      // Restore the durable plan before resubscribing. This GET cursor never
+      // advances the answer SSE cursor or drops partially received text.
+      try {
+        const restored = await mybotsApi.runPlan(openedBot, liveRunId, { signal: controller.signal });
+        if (!cancelled && String(focusIdRef.current) === openedBot && restored?.plan) {
+          dispatchTurnPlans({ type: 'snapshot', botId: openedBot, runId: liveRunId, plan: restored.plan });
+          setLive((prev) => prev && Number(prev.runId) === Number(liveRunId) && String(prev.botId) === openedBot
+            ? reduceStreamEvent(prev, { kind: 'turn_plan', plan: restored.plan }) : prev);
+          if (restored.run) dispatchHistory({ type: 'upsert', botId: openedBot, run: restored.run });
+        }
+      } catch (err) {
+        if (controller.signal.aborted || cancelled) return;
+        if (err.status !== 404 && err.status !== 405 && !isRecoverableNetworkFailure(err)) throw err;
+      }
+      if (controller.signal.aborted || cancelled) return;
+      return mybotsApi.stream(openedBot, liveRunId, {
       signal: controller.signal,
       idleMs: STREAM_IDLE_MS,
+      after: Number(liveRef.current?.runId) === Number(liveRunId) ? liveRef.current?.lastSeq || 0 : 0,
       onEvent: (event) => {
         if (cancelled || String(focusIdRef.current) !== openedBot) return;
         if (isStoppedRun(stoppedRunsRef.current, liveRunId)) return;
         if (event?.kind === 'done') sawDone = true;
+        setPlanConnectionHint('');
+        if (event?.kind === 'turn_plan') dispatchTurnPlans({ type: 'snapshot', botId: openedBot, runId: liveRunId, plan: event.plan });
         const expertEvent = event?.kind === 'meta'
           && String(event.execution || '').toLowerCase() === 'expert';
         if (expertEvent) expertMeta = true;
@@ -1329,7 +1418,9 @@ export default function Chat({ creating = false }) {
         // 专家只发 meta + 终态 done，阶段气泡走轮询。主动断开不能当成弱网失败。
         if (expertEvent) controller.abort();
       },
-    }).then(() => {
+      });
+    };
+    open().then(() => {
       if (cancelled || String(focusIdRef.current) !== openedBot) return;
       if (shouldFailOpenTurn({
         sawDone,
@@ -1337,24 +1428,26 @@ export default function Chat({ creating = false }) {
         expert: expertMeta || expertHandoffRef.current,
         closed: true,
       })) {
-        failTurnRef.current(NETWORK_UNSTABLE);
+        if (!reconnect()) failTurnRef.current(NETWORK_UNSTABLE);
       }
     }).catch((err) => {
       if (cancelled || String(focusIdRef.current) !== openedBot) return;
+      if ([401, 403, 404].includes(err?.status)) { setError(err); return; }
       const stalled = isRecoverableNetworkFailure(err);
       const message = streamFailureMessage(err, {
         aborted: controller.signal.aborted && !stalled,
         expert: expertMeta || expertHandoffRef.current,
       });
-      // 超时、断流和请求失败都结束思考。专家转交和换 bot 的 abort 不进这里。
-      if (message) failTurnRef.current(message);
+      // V2只恢复传输，不取消后台工作；legacy仍展示显式重试入口。
+      if (message && !reconnect()) failTurnRef.current(message);
     });
     return () => {
       cancelled = true;
       releaseAbort();
       controller.abort();
+      clearTimeout(reconnectTimer.current);
     };
-  }, [id, liveRunId, liveBotId, liveDone, expertHandoff, streamOpen]);
+  }, [id, liveRunId, liveBotId, liveDone, expertHandoff, streamOpen, streamReconnect]);
 
   useEffect(() => {
     if (!id || !liveDone || !liveRunId) return undefined;
@@ -1647,7 +1740,57 @@ export default function Chat({ creating = false }) {
     setStoppedRuns(next);
   }
 
+  async function controlTurn(plan, action, text = '') {
+    const botId = String(plan?.bot_id || '');
+    if (!plan?.run_id || botId !== String(focusIdRef.current)) throw new Error('当前回合已切换，请刷新后重试');
+    const lock = `${botId}:${plan.run_id}`;
+    if (turnControlLocks.current.has(lock)) throw new Error('正在确认上一项操作，请稍候');
+    const attemptKey = JSON.stringify([lock, action, String(text || '').trim()]);
+    let body = turnControlAttempts.current.get(attemptKey);
+    if (!body) {
+      body = turnControlRequest(action, plan, text, createMessageAttempt().clientRequestId);
+      turnControlAttempts.current.set(attemptKey, body);
+    }
+    turnControlLocks.current.add(lock);
+    setTurnControlBusy(true);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(networkStallError()), SEND_TIMEOUT_MS);
+    try {
+      const response = await mybotsApi.controlRun(botId, plan.run_id, body, { signal: controller.signal });
+      confirmedTurnControlPlan(response, plan);
+      turnControlAttempts.current.delete(attemptKey);
+      if (String(focusIdRef.current) !== botId) return;
+      if (response?.plan) {
+        dispatchTurnPlans({ type: 'snapshot', botId, runId: plan.run_id, plan: response.plan });
+        setLive((prev) => prev && Number(prev.runId) === Number(plan.run_id) && String(prev.botId) === botId
+          ? reduceStreamEvent(prev, { kind: 'turn_plan', plan: response.plan }) : prev);
+      }
+      if (response?.run) dispatchHistory({ type: 'upsert', botId, run: response.run });
+      setPlanConnectionHint('');
+      if (action === 'resume') setStreamReconnect((value) => value + 1);
+      loadRuns(botId).catch(() => {});
+    } catch (err) {
+      const unknown = turnControlOutcomeUnknown(err) || isRecoverableNetworkFailure(err);
+      if (!unknown) turnControlAttempts.current.delete(attemptKey);
+      if (String(focusIdRef.current) === botId && err?.status === 409) {
+        const latest = err.detail?.plan || err.data?.plan;
+        if (latest) dispatchTurnPlans({ type: 'snapshot', botId, runId: plan.run_id, plan: latest });
+        throw new Error(language === 'en' ? 'The plan changed. Latest state loaded; review and retry.' : '计划已更新，已同步最新状态，请确认后重试。');
+      }
+      if (unknown) throw new Error(language === 'en' ? 'Action not confirmed. Do not assume the task stopped; retry to check.' : '操作结果尚未确认，不能视为已停止；请重试核对。');
+      throw err;
+    } finally {
+      clearTimeout(timer);
+      turnControlLocks.current.delete(lock);
+      if (String(focusIdRef.current) === botId) setTurnControlBusy(turnControlLocks.current.size > 0);
+    }
+  }
+
   function stopTurn() {
+    if (currentTurnPlan) {
+      controlTurn(currentTurnPlan, 'cancel').catch(setError);
+      return;
+    }
     if (!turnInFlight) return;
     stopEpochRef.current += 1;
     sendGenRef.current += 1;
@@ -1740,9 +1883,9 @@ export default function Chat({ creating = false }) {
     }
   }
 
-  async function sendText(text) {
+  async function sendText(text, sourceRunId = null) {
     const value = String(text || '').trim();
-    if (!value || !id || sendLockRef.current || sending || retrying || turnInFlight) return;
+    if (!value || !id || sendLockRef.current || sending || retrying || turnControlBusy || (turnInFlight && !currentTurnPlan)) return;
     const action = proposalReply(value);
     const target = openConfirmTarget(displayItems);
     if (target && action) {
@@ -1750,6 +1893,12 @@ export default function Chat({ creating = false }) {
       if (composerRef.current) composerRef.current.style.height = 'auto';
       if (target.kind === 'task') await decideTaskApproval(target.card, action);
       else await decideProposal(target.item, action);
+      return;
+    }
+    const sourcePlan = sourceRunId ? planForRun(visibleRuns.find((run) => Number(run.id) === Number(sourceRunId)) || { id: sourceRunId }, turnPlans, id) : null;
+    if (sourcePlan?.phase === 'waiting_user' && !isTurnPlanTerminal(sourcePlan)) {
+      try { await controlTurn(sourcePlan, 'steer', value); }
+      catch (err) { setError(err); }
       return;
     }
     await deliverMessage(value, [], value);
@@ -1832,7 +1981,7 @@ export default function Chat({ creating = false }) {
         return;
       }
       if (gen !== sendGenRef.current) return;
-      if (shouldApplySendLive({
+      if (!currentTurnPlan && shouldApplySendLive({
         sentBotId: id,
         focusBotId: focusIdRef.current,
         runId: sent?.run_id,
@@ -1925,10 +2074,10 @@ export default function Chat({ creating = false }) {
     }
   }
 
-  function submitComposer() {
+  async function submitComposer() {
     const files = attachments;
     const value = composerOutgoingText({ draft, suggestion, attachments: files });
-    if ((!value && files.length === 0) || !id || sendLockRef.current || sending || retrying || turnInFlight) return;
+    if ((!value && files.length === 0) || !id || sendLockRef.current || sending || retrying || turnControlBusy || (turnInFlight && !currentTurnPlan)) return;
     const typed = composerSendText({ draft, suggestion });
     const action = proposalReply(typed);
     const target = openConfirmTarget(displayItems);
@@ -2146,15 +2295,6 @@ export default function Chat({ creating = false }) {
                   />
                 );
               }
-              if (item.role === 'status') {
-                return (
-                  <div key={`status-${index}`} className="status-row">
-                    <FaceOrLetter bot={bot} size="sm" busy={working} />
-                    <ThinkingLine lines={item.lines} fallback={localizeChrome(item.text || '正在思考', language)} />
-                    <span className="dots" aria-hidden="true"><i /><i /><i /></span>
-                  </div>
-                );
-              }
               if (item.role === 'retry') {
                 return (
                   <ErrorNotice key={`retry-${index}`} error={faultForBot?.message || item.text || NETWORK_UNSTABLE} onRetry={retryTurn} pending={retrying} retryLabel={t('error.retryReply')} />
@@ -2201,7 +2341,7 @@ export default function Chat({ creating = false }) {
                       answered={Boolean(item.askAnswered)}
                       selected={item.askChoice || ''}
                       onDismiss={() => setHiddenAsks((prev) => ({ ...prev, [askKey]: true }))}
-                      onChoose={sendText}
+                      onChoose={(choice) => sendText(choice, item.runId)}
                     />
                   ) : null}
                   {showProposal ? (
@@ -2249,6 +2389,7 @@ export default function Chat({ creating = false }) {
           ) : null}
           {peer ? null : (
           <div className="composer-float">
+            {bot ? <ExecutionLauncher plan={currentTurnPlan} turns={executionTurns} expanded={executionOpen} connectionHint={planConnectionHint} language={language} onClick={() => setExecutionOpen(true)}><FaceOrLetter bot={bot} size="sm" /></ExecutionLauncher> : null}
             {showScrollToBottom && !mentionOpen ? (
               <button
                 type="button"
@@ -2330,7 +2471,7 @@ export default function Chat({ creating = false }) {
               <button
                 type={showStop ? 'button' : 'submit'}
                 className={showStop ? 'send stop' : (canSend ? 'send on' : 'send')}
-                disabled={showStop ? false : !canSend}
+                disabled={showStop ? turnControlBusy : !canSend}
                 aria-label={showStop ? t('composer.stop') : t('composer.send')}
                 title={showStop ? t('composer.stop') : t('composer.send')}
                 onClick={showStop ? (event) => {
@@ -2365,6 +2506,7 @@ export default function Chat({ creating = false }) {
           onClose={() => setGallery(null)}
         />
       ) : null}
+      <ExecutionDrawer open={executionOpen} onClose={() => setExecutionOpen(false)} turns={executionTurns} currentRunId={currentTurnPlan?.run_id} liveRunId={scopedLive?.runId} language={language} onControl={controlTurn} onLegacyStop={!currentTurnPlan && turnInFlight ? stopTurn : null} legacyStatus={<ThinkingLine lines={thinkingStepLines(scopedLive?.steps || [])} fallback={language === 'en' ? 'Working' : '正在处理'} />} legacySteps={thinkingStepLines(scopedLive?.steps || [])} connectionHint={planConnectionHint} onReconnect={() => setStreamReconnect((value) => value + 1)} />
     </div>
   );
 }

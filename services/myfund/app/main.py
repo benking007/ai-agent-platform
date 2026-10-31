@@ -247,6 +247,11 @@ async def mybot_run_sweeper_loop() -> None:
     while True:
         await asyncio.sleep(RUN_SWEEP_SECONDS)
         await asyncio.to_thread(cleanup_orphaned_mybot_runs)
+        try:
+            from .mybot_turn_worker import recover_and_drain
+            await recover_and_drain()
+        except Exception:
+            logger.warning("work-turn recovery deferred", exc_info=True)
 
 
 async def chat_job_sweeper_loop() -> None:
@@ -312,6 +317,8 @@ async def lifespan(_app: FastAPI):
     from .jobs import drain_chat_jobs, set_chat_jobs_accepting
 
     set_background_tasks_accepting(True)
+    from .mybot_turn_worker import recover_and_drain
+    await recover_and_drain()
     ext_watch_task = start_engine()
     set_chat_jobs_accepting(True)
     chat_sweeper = monitor_runtime_task(
