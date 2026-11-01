@@ -97,7 +97,7 @@ export default function InvestmentSidebar({ open, onOpenChange, width, minWidth 
     <section className="investment-section investment-preference-card">
       <h2><HeartIcon />{t(count ? 'invest.preferences' : 'invest.preferenceLead')}</h2>
       <p>{t('invest.preferenceHint')}</p>
-      <button type="button" className="investment-text-button" onClick={() => setDialog('preferences')}>{t('invest.editPreferences', { count: context ? count : '—' })} <span aria-hidden="true">›</span></button>
+      <button type="button" className="investment-text-button" onPointerEnter={() => { void loadPreferences(); }} onClick={() => setDialog('preferences')}>{t('invest.editPreferences', { count: context ? count : '—' })} <span aria-hidden="true">›</span></button>
     </section>
   </>;
 

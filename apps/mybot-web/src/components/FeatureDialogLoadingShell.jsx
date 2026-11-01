@@ -1,6 +1,9 @@
 import FeatureDialog from '../features/automations/components/FeatureDialog.jsx';
 import { useTranslation } from './PreferencesProvider.jsx';
 
+import '../features/investment/styles.css';
+import '../features/skills/styles.css';
+
 /** Lazy-load placeholder sized like the real FeatureDialog (overlay className; avoid wide unless real dialog uses wide). */
 export default function FeatureDialogLoadingShell({ title, onClose, className = '', wide = false, themeStyle }) {
   const { t } = useTranslation();
