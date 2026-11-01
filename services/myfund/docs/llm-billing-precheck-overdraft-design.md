@@ -337,7 +337,7 @@ reserved += estimate
 **新用户无历史**
 
 - 走 §2 全站 p75 → FLOOR。
-- 注册赠送 `MYFUND_SIGNUP_BONUS_POINTS` 默认 **10000**（`points.py:18,29-37`），普通 chat FLOOR=800 会通过。
+- 注册赠送 `MYFUND_SIGNUP_BONUS_POINTS` 默认 **2000**（`points.py` 中 `DEFAULT_SIGNUP_BONUS` / `_signup_bonus_points`），普通 chat FLOOR=800 会通过。
 - 不要用「新用户免检」。
 
 **0 余额**

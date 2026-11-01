@@ -310,11 +310,11 @@ if DB_ENGINE == "mysql":
             "生产请设 MYFUND_ALLOW_PROD_DB_NAME=1；测试库名须含 _test / test_。"
         )
 
-# 新用户注册赠送点数；无效配置回退为 10000。
+# 新用户注册赠送点数；无效配置回退为 2000。
 try:
-    MYFUND_SIGNUP_BONUS_POINTS = int(os.getenv("MYFUND_SIGNUP_BONUS_POINTS", "10000"))
+    MYFUND_SIGNUP_BONUS_POINTS = int(os.getenv("MYFUND_SIGNUP_BONUS_POINTS", "2000"))
 except (TypeError, ValueError):
-    MYFUND_SIGNUP_BONUS_POINTS = 10000
+    MYFUND_SIGNUP_BONUS_POINTS = 2000
 
 # 对话附件（uuid 文件名，目录自动创建；不进 git）
 UPLOAD_DIR = Path(os.getenv("MYFUND_UPLOAD_DIR", str(SERVICE_DIR / "data" / "uploads")))

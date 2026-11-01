@@ -76,7 +76,7 @@ class UserProfileApiTests(unittest.TestCase):
                 "email": None,
                 "role": "user",
                 "created_at": response.json()["created_at"],
-                "balance": 10000,
+                "balance": 2000,
                 "display_name": self.username,
                 "avatar_type": "text",
                 "avatar_text": "PR",
@@ -421,10 +421,10 @@ class UserProfileApiTests(unittest.TestCase):
         self.assertEqual(
             response.json(),
             {
-                "balance": 10227,
-                "total_granted": 10250,
+                "balance": 2227,
+                "total_granted": 2250,
                 "total_consumed": 3,
-                "recharge_total": 10250,
+                "recharge_total": 2250,
                 "reserved": 0,
                 "available": 10227,
             },

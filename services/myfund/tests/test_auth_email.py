@@ -408,7 +408,7 @@ class AuthEmailApiTests(unittest.TestCase):
         self.assertEqual(vbody["email"], email)
         self.assertEqual(vbody["username"], email)
         self.assertIn("token", vbody)
-        self.assertEqual(vbody["balance"], 10000)
+        self.assertEqual(vbody["balance"], 2000)
         with get_conn() as conn:
             row = conn.execute(
                 "SELECT id, username, email, display_name FROM user WHERE email = ?",
@@ -578,7 +578,7 @@ class AuthEmailApiTests(unittest.TestCase):
         self.assertEqual(body["email"], email)
         self.assertEqual(body["username"], email)
         self.assertIn("token", body)
-        self.assertEqual(body["balance"], 10000)
+        self.assertEqual(body["balance"], 2000)
         users = self._users_with_email(email)
         self.assertEqual(len(users), 1)
         self.assertEqual(int(users[0]["id"]), int(body["id"]))
