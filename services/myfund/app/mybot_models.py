@@ -91,8 +91,8 @@ class MybotModelWrite(BaseModel):
     temperature: float | None = Field(default=None, ge=0, le=2)
     top_p: float | None = Field(default=None, ge=0, le=1)
     seed: int | None = Field(default=None, ge=-1, le=4_294_967_295)
-    price_per_1k_input: float = Field(default=0.31, ge=0)
-    price_per_1k_output: float = Field(default=2.43, ge=0)
+    price_per_1k_input: float = Field(default=0.57, ge=0)
+    price_per_1k_output: float = Field(default=2.30, ge=0)
     extra_config: str = Field(default="{}", max_length=4096)
     sort_order: int = 0
 
@@ -246,8 +246,8 @@ def seed_mybot_models(conn) -> None:
                 item.get("top_p"),
                 item.get("seed"),
                 str(item.get("extra_config") or "{}"),
-                item.get("price_per_1k_input") or 0.31,
-                item.get("price_per_1k_output") or 2.43,
+                item.get("price_per_1k_input") or 0.57,
+                item.get("price_per_1k_output") or 2.30,
                 str(item.get("thinking_level") or "high"),
                 1 if item.get("step_reflect", True) else 0,
                 1 if item.get("enabled", True) else 0,
