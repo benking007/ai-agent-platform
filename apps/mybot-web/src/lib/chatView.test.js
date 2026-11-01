@@ -754,3 +754,12 @@ test('scrolled-up chat shows a centered jump-to-bottom button above the composer
   assert.match(css, /\.scroll-to-bottom:focus-visible/);
   assert.match(css, /@media \(prefers-reduced-motion: reduce\) \{\s*\.scroll-to-bottom:active \{\s*transform:\s*translateX\(-50%\);\s*\}/);
 });
+
+test('document shell locks page overscroll while chat stream keeps its scrollport', () => {
+  assert.match(css, /html, body, #root\s*\{[^}]*overflow:\s*hidden/s);
+  assert.match(css, /html, body, #root\s*\{[^}]*overscroll-behavior:\s*none/s);
+  assert.match(css, /#root\s*\{[^}]*display:\s*flex/s);
+  assert.match(css, /\.chat-shell\s*\{[^}]*overscroll-behavior:\s*none/s);
+  assert.match(css, /\.stream\s*\{[^}]*overflow-y:\s*auto/s);
+  assert.match(css, /\.stream\s*\{[^}]*overscroll-behavior:\s*contain/s);
+});

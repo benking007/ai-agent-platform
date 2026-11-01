@@ -125,6 +125,13 @@ test('public robots directive is scoped and restores an existing directive on cl
   assert.match(page, /current\.phase === 'unavailable' \? `\$\{botSharePageText/);
 });
 
+test('public share page scrolls inside its own column after the document shell is locked', () => {
+  const sharesCss = read('../styles/bot-page-shares.css');
+  assert.match(sharesCss, /\.public-page-share\s*\{[^}]*height:\s*100dvh/s);
+  assert.match(sharesCss, /\.public-page-share\s*\{[^}]*overflow-y:\s*auto/s);
+  assert.match(sharesCss, /\.public-page-share\s*\{[^}]*overscroll-behavior:\s*contain/s);
+});
+
 test('actual public Markdown SSR renders tables and text without HTML, images or Bot actions', async () => {
   const server = await createServer({
     root: fileURLToPath(new URL('../..', import.meta.url)),
