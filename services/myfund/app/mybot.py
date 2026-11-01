@@ -413,9 +413,13 @@ def _run_dict(
     # 不是用户气泡；列表接口把它抹掉，避免前端画成红气泡。
     from .mybot_wake import visible_chat_user_text
 
+    from .mybot_failure import failure_code_for_run
     from .mybot_public_delivery import public_reader_cards, public_run_text, public_turn_plan
+    stored_status = str(row["status"])
+    stored_error = str(row["error"] or "")
+    failure_code = failure_code_for_run(status=stored_status, error=stored_error)
     display, cards = present_stored_answer(
-        public_run_text(stored, status=str(row["status"]), error=str(row["error"] or "")).text,
+        public_run_text(stored, status=stored_status, error=stored_error).text,
         allow_legacy_reader=is_expert,
         report_title=visible_user_text(stored_user) or None,
     )
@@ -424,6 +428,7 @@ def _run_dict(
         "id": int(row["id"]),
         "bot_id": int(row["bot_id"]),
         "status": row["status"],
+        "failure_code": failure_code,
         "outcome": "completed" if row["status"] == "succeeded" else row["status"],
         "user_message": visible_chat_user_text(origin, stored_user),
         "origin": origin or "message",
@@ -1533,6 +1538,12 @@ def _fail_minted_invest_session(
 
 
 def _expert_finish_values(envelope: dict) -> dict:
+    from .mybot_failure import (
+        FAILURE_INSUFFICIENT_POINTS,
+        failure_code_from_envelope,
+        insufficient_points_error_text,
+    )
+
     status = str(envelope.get("status") or "")
     answer = _expert_visible_answer(envelope)
     error = envelope.get("error") or {}
@@ -1545,6 +1556,12 @@ def _expert_finish_values(envelope: dict) -> dict:
     if status in {"succeeded", "partial"} and answer:
         return {"status": status, "answer": answer, "error": error_text,
                 "diagnostics": ({"kind": "research_partial"},) if status == "partial" else ()}
+    if failure_code_from_envelope(envelope) == FAILURE_INSUFFICIENT_POINTS:
+        return {
+            "status": "failed",
+            "answer": "",
+            "error": insufficient_points_error_text(error_text or code or status),
+        }
     if code:
         error_text = f"{code}: {error_text}" if error_text and code not in error_text else (error_text or code)
     return {"status": "failed", "error": error_text or status or "expert_internal"}
@@ -2020,8 +2037,21 @@ async def _execute_mybot_run(run_id: int, sink: RunEventSink) -> None:
                 schedule_requeue=schedule_requeue,
             )
         except Exception as exc:  # noqa: BLE001 - 运行失败要落成终态
+            from .mybot_failure import (
+                FAILURE_INSUFFICIENT_POINTS,
+                insufficient_points_error_text,
+            )
+            from .points import InsufficientPointsError
+
             logger.exception("mybot local run failed run_id=%s", run_id)
-            await _finish_run_async(run_id, status="failed", error=str(exc))
+            if isinstance(exc, InsufficientPointsError):
+                await _finish_run_async(
+                    run_id,
+                    status="failed",
+                    error=insufficient_points_error_text(str(exc)),
+                )
+            else:
+                await _finish_run_async(run_id, status="failed", error=str(exc))
             await sink.aclose_from_row()
             return
         local_status, local_error = getattr(answer, "status", "succeeded"), getattr(answer, "error", "")
@@ -2117,7 +2147,15 @@ async def _execute_mybot_run(run_id: int, sink: RunEventSink) -> None:
         from .mybot_run_lifecycle import assert_legacy_execution_active
         await asyncio.to_thread(assert_legacy_execution_active, run_id)
     except ExpertCallError as exc:
-        await _finish_run_async(run_id, status="failed", error=f"{exc.code}: {exc.detail}")
+        from .mybot_failure import (
+            FAILURE_INSUFFICIENT_POINTS,
+            insufficient_points_error_text,
+        )
+
+        detail = f"{exc.code}: {exc.detail}"
+        if str(exc.code or "").strip().lower() == FAILURE_INSUFFICIENT_POINTS:
+            detail = insufficient_points_error_text(str(exc.detail or exc.code))
+        await _finish_run_async(run_id, status="failed", error=detail)
         _fail_minted_invest_session(
             user_id=user_id,
             minted_session_id=minted_session_id,

@@ -1462,6 +1462,25 @@ html[data-theme="dark"] .chat-shell > .reader-shade {
 
 .ask-block { display: flex; flex-direction: column; gap: 6px; }
 
+.insufficient-points-card .insufficient-points-hint {
+  margin: 0 0 12px;
+  color: var(--thread-secondary);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.insufficient-points-actions {
+  display: flex;
+  justify-content: flex-start;
+}
+
+.insufficient-points-actions .primary {
+  min-width: 88px;
+  padding: 8px 18px;
+  border-radius: 999px;
+  font-size: 14px;
+}
+
 .ask-card {
   background: var(--thread-card);
   border: 1px solid var(--thread-card-line);

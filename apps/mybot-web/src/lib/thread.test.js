@@ -450,6 +450,17 @@ test('empty failed replies use neutral copy rather than exposing platform diagno
       assert.equal(items.at(-1).text, '这次暂时无法回复，请稍后再试。');
       assert.equal(items.some((item) => /LLM provider|schema failed|private\/platform/.test(item.text || '')), false);
     }
+    const points = threadItems([{
+      id: 102,
+      status: 'failed',
+      user_message: '帮我分析一下贵州茅台',
+      answer: '',
+      failure_code: 'insufficient_points',
+    }]);
+    assert.equal(points.at(-1).role, 'insufficient_points');
+    assert.equal(points.at(-1).text, '点数不足，请充值点数');
+    assert.equal(points.at(-1).hint, '本次分析未开始，也未扣费。');
+    assert.notEqual(points.at(-1).text, '这次暂时无法回复，请稍后再试。');
     const kept = threadItems([{ id: 100, status: 'partial', user_message: '请分析现金流', answer: '现金流改善，但仍须关注应收账款周转风险。', error: 'INTERNAL_ERROR' }]);
     assert.equal(kept.at(-1).text, '现金流改善，但仍须关注应收账款周转风险。');
     setActiveLanguage('en');

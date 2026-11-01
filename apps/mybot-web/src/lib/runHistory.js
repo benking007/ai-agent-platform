@@ -124,6 +124,9 @@ export function mergeRunRecord(current, incoming) {
   if (!hasRunText(incoming.error) && hasRunText(current.error) && !hasRunText(incoming.answer)) {
     next.error = current.error;
   }
+  if (!String(incoming.failure_code || '').trim() && String(current.failure_code || '').trim()) {
+    next.failure_code = current.failure_code;
+  }
   if (isTerminal(current) && !isTerminal(incoming) && !isInFlight(incoming)) {
     next.status = current.status;
   }

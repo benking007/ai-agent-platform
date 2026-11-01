@@ -44,7 +44,7 @@ def public_run_text(answer: str, *, status: str = "", error: str = ""):
         if cleaned != marker:
             text = prose + "\n\n<!--library_page " + json.dumps(cleaned, ensure_ascii=False, separators=(",", ":")) + "-->"
             response = replace(response, text=text.strip(), issue_categories=tuple(sorted(categories)), changed=True)
-    if not response.text.strip() and status == "failed":
+    if not response.text.strip() and status in {"failed", "insufficient_points"}:
         response = replace(response, text=NEUTRAL_UNAVAILABLE_RESPONSE, changed=True)
     return response
 
