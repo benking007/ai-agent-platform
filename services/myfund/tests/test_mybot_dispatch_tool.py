@@ -15,7 +15,7 @@ from app.db import get_conn, init_db
 from app.mybot_dispatch import DispatchBrief
 from app.mybot_local import bot_chat_tool_allowlist, execute_local_turn
 from app.mybot_route import classify_mybot_intent
-from app.tests import set_points_balance
+from app.tests import patch_mybot_local_billing, set_points_balance
 
 
 def _unique(prefix: str) -> str:
@@ -117,7 +117,7 @@ class LightPromptTests(unittest.IsolatedAsyncioTestCase):
     async def test_allowlist_and_system_extra(self):
         decision = classify_mybot_intent("你好")
         light = AsyncMock(return_value=AgentResult(answer="在。"))
-        with patch("app.agent_runtime.run_agent", new=light):
+        with patch("app.agent_runtime.run_agent", new=light), patch_mybot_local_billing():
             await execute_local_turn(
                 decision,
                 user_id=4,

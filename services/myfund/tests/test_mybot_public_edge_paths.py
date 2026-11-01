@@ -18,7 +18,7 @@ from app.agent_types import AgentResult
 from app.auth import get_current_user
 from app.db import get_conn, init_db
 from app.mybot_local import LocalTurnAnswer, _execute_light_chat, dispatch_local_to_expert
-from app.mybot_progress import progress_notes_for_api
+from app.tests import patch_mybot_local_billing
 
 
 class ExpertOutcomeEdgeTests(unittest.IsolatedAsyncioTestCase):
@@ -40,6 +40,7 @@ class ExpertOutcomeEdgeTests(unittest.IsolatedAsyncioTestCase):
             stack.enter_context(patch("app.mybot_models.resolve_mybot_model", return_value=SimpleNamespace(key="mybot_pro", thinking_level="max")))
             stack.enter_context(patch("app.mybot_session.render_transcript_messages_for_prompt", return_value=[]))
             stack.enter_context(patch("app.mybot_research.classify_research_intent", return_value=SimpleNamespace(requires_research=False)))
+            stack.enter_context(patch_mybot_local_billing())
             stack.enter_context(patch("app.agent_runtime.run_agent", side_effect=agent))
             answer = await _execute_light_chat(user_id=1, bot_id=2, run_id=3,
                 text="你好", symbols=[], persona="", bot_name="", on_event=events.append)

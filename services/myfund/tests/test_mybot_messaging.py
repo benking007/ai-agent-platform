@@ -69,7 +69,7 @@ class MessagingTests(unittest.IsolatedAsyncioTestCase):
         from app.mybot_route import classify_mybot_intent
 
         runtime = AsyncMock(return_value=AgentResult(answer='本地演示回执'))
-        with patch('app.agent_runtime.run_agent', runtime), patch('app.mybot_local._mybot_local_system_base', return_value='旧版用户保存的系统模板'), patch('app.mybot_local.resolve_named_symbols', new=AsyncMock(return_value=([], 'a'))):
+        with patch('app.agent_runtime.run_agent', runtime), patch_mybot_local_billing(), patch('app.mybot_local._mybot_local_system_base', return_value='旧版用户保存的系统模板'), patch('app.mybot_local.resolve_named_symbols', new=AsyncMock(return_value=([], 'a'))):
             await execute_local_turn(classify_mybot_intent('请发一封邮件'), user_id=self.uid, bot_id=self.bid, run_id=self.rid, text='把摘要发给 recipient@example.com', bot_name='发送助手')
         sent = runtime.await_args.kwargs
         self.assertIn('旧版用户保存的系统模板', sent['system_extra'])

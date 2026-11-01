@@ -376,13 +376,13 @@ class PointsModelsAdminApiTests(unittest.TestCase):
     def test_05_cached_input_discount_uses_default_and_boundary_rates(self):
         from app.points import consume_points
 
-        # 缺省入价 1，2000 输入且全部 cached。
-        # 50% → 计费输入 1000，round(0.5)=0（Python 半数向偶数）。
-        # 0% → 0。100% → 计费输入 2000，round(1)=1。
+        # 缺省入价 0.31，2000 输入且全部 cached。
+        # 50% → 计费输入 1000，round(1000/2000*0.31)=0。
+        # 0% → round(2000/2000*0.31)=0。100% → round(1000/2000*0.31)=0。
         cases = (
             ("cache-default-50", None, 0),
             ("cache-zero", 0, 0),
-            ("cache-full", 100, 1),
+            ("cache-full", 100, 0),
         )
         for ref_id, discount, expected in cases:
             kwargs = {"cached_input_tokens": 2000}

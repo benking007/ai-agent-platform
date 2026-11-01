@@ -1,7 +1,9 @@
 # -*- coding: utf-8 -*-
 """mybot L1 本地执行面：对话回合走 LLM + 投资角色的完整工具目录。
 
-不在这里打 ``ensure_points_for_run``，也不因关键词自动创建 ExpertCall。
+本地 LLM 回合在 ``mybot_billing`` 走与 ExpertCall 相同的 ``ensure_points_for_run`` /
+``consume_points``（surface ``mybot_local``，ref ``mybot-run:{run_id}``）。
+不因关键词自动创建 ExpertCall。
 明确研究请求进入有界研究编排；显式专家派发仍走原来的 ExpertCall、
 投递 pill 和点数门控。身份只认调用方传入的 user_id。
 Bot 侧不再拼罐装行情 / 持仓 / 自选 / 日线 / 估值 / 身份卡片。
@@ -595,6 +597,9 @@ async def _execute_light_chat(
     attach_turn_context(context)
     diagnostic_token = bind_library_diagnostics(user_id=user_id, bot_id=bot_id,
         run_id=run_id, callback=bridge.note)
+    from .mybot_billing import charge_local_turn, gate_local_turn
+
+    gate_local_turn(int(user_id), route.key, run_id)
     try:
         from .agent_runtime import run_agent
         from .mybot_research import classify_research_intent, run_mybot_research
@@ -625,6 +630,7 @@ async def _execute_light_chat(
         raise
     finally:
         reset_library_diagnostics(diagnostic_token)
+    charge_local_turn(int(user_id), route.key, result, run_id, prompt=text)
     expert_answer = str(context.get("_mybot_expert_answer") or "").strip()
     if expert_answer:
         expert_status = str(context.get("_mybot_expert_status") or "succeeded")
