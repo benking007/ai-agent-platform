@@ -19,6 +19,7 @@ from app.agent_types import AgentResult
 from app.db import get_conn, init_db
 from app.mybot_local import LocalTurnAnswer, local_result_status
 from app.mybot_research import bind_research_deadlines
+from app.tests import patch_mybot_local_billing
 from test_mybot_runtime_budget import _answer, _context, _runtime
 
 
@@ -126,6 +127,7 @@ class ResearchFinalizationTests(unittest.IsolatedAsyncioTestCase):
                 stack.enter_context(patch("app.mybot_session.render_transcript_messages_for_prompt", return_value=[]))
                 stack.enter_context(patch("app.mybot_local._persist_research_result", return_value=True))
                 stack.enter_context(patch("app.mybot_research.run_mybot_research", side_effect=research))
+                stack.enter_context(patch_mybot_local_billing())
                 answer = await _execute_light_chat(user_id=1, bot_id=1, run_id=1,
                     text="深度分析合成股票600570", symbols=["600570"], persona="", bot_name="")
             self.assertIsInstance(answer, LocalTurnAnswer)

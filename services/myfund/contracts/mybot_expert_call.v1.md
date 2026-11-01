@@ -239,7 +239,7 @@ L1 **不得**把下列内容放进 `context` / `text` / `skill_args`：
 
 ## 6. Billing
 
-**闸门只在 L2 专家入口打一次。** L1 禁止再调 `ensure_points_for_run` / `consume_points`。
+**闸门在 L2 专家入口与 L1 本地 LLM 回合各打一次。** L1 纯工具/关键词路径不得再调 `ensure_points_for_run` / `consume_points`（本地 LLM 回合由 `mybot_billing` 统一处理）。
 
 目标顺序：
 
@@ -296,7 +296,7 @@ L1 若需要跨轮记忆，自己存；需要专家「知道」的事实，逐�
 | 执行核 | `create_expert_call` → `run_agent`（`app/expert.py`），`role=invest`，`max_iter=get_chat_gate_config().max_rounds`（与普通 chat 同一套门控：`MYFUND_CHAT_MAX_ITER` / `chat_gate_config`，默认 100；不再写死 8） | 同一核可以复用，但必须经专家入口：挂载检查、闸门、幂等、身份注入 |
 | Harness | myfund 聊天走 `execute_async_agent_run` / AgentHarness（`app/chat.py`） | 专家内部可走 harness；**对 L1 不可见**。本 PR 不改 harness |
 | 身份注入 | `context={_user_id, _mybot_id}`；工具绑定只认 `context.user_id` | 专家入口写入 `user_id`（JWT）+ `bot_id`（已校验）。禁止正文冒充 |
-| 计费 | mybot **无** `ensure_points_for_run`；chat 入口有，surface=`chat` | 单闸门 surface=`expert`；L1 不扣点 |
+| 计费 | L1 本地 LLM：`mybot_billing`（surface=`mybot_local`，ref=`mybot-run:{run_id}`）；ExpertCall：surface=`expert` | 二者均跑前 `ensure_points_for_run`、跑后 `consume_points`（allow_overdraft 与 chat/expert 一致）；纯非 LLM 路径不扣 |
 | 积分不足 | 聊天 402；自动化写 `insufficient_points` + 无渠道不通知；mybot 无此状态 | 专家返回 `insufficient_points`；L1 画在任务卡；无 `notification_channel` 不 notify |
 | 幂等 | 无 | 同 key 同结果 |
 | 卡片 | 正文里抠 `ask_user`（`thread.js`） | `answer.cards` 一级字段 |

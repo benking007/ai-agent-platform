@@ -14,6 +14,7 @@ from app.agent_types import AgentResult
 from app.db import get_conn
 from app.mybot_research_schema import research_schema
 from app.mybot_research_state import read_research_state, research_topic, save_research_result
+from app.tests import patch_mybot_local_billing
 
 
 def findings():
@@ -337,6 +338,7 @@ class ResearchLocalIntegrationTests(unittest.IsolatedAsyncioTestCase):
             stack.enter_context(patch("app.mybot_session.render_transcript_messages_for_prompt", return_value=[{"role": "user", "content": "历史股票研究证据"}]))
             stack.enter_context(patch("app.mybot_research.run_mybot_research", new=research))
             stack.enter_context(patch("app.agent_runtime.run_agent", new=normal))
+            stack.enter_context(patch_mybot_local_billing())
             result = await _execute_light_chat(user_id=1, bot_id=10, text="深度分析股票600519", symbols=["600519"], run_id=100, bot_name="my bot", persona="careful")
             self.assertIn("合成研究", result)
             self.assertEqual(research.await_args.args[0], "mybot_pro")

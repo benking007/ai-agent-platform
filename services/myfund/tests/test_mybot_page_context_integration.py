@@ -16,6 +16,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from app import config
+from app.tests import patch_mybot_local_billing
 from app.agent_tools import invoke_tool
 from app.agent_types import AgentResult
 from app.db import get_conn, init_db
@@ -127,7 +128,7 @@ class SavedPageContextIntegrationTests(unittest.IsolatedAsyncioTestCase):
     async def _local(self, text=_FOLLOW_UP, *, agent=None, **turn):
         rid = self._run(text, origin=turn.get("turn_origin", "message"))
         mocked = agent or AsyncMock(return_value=AgentResult(answer="请在确认卡上确认。"))
-        with patch("app.agent_runtime.run_agent", new=mocked):
+        with patch("app.agent_runtime.run_agent", new=mocked), patch_mybot_local_billing():
             await execute_local_turn(
                 _DECISION, user_id=self.uid, bot_id=self.bid, run_id=rid, text=text, **turn,
             )
@@ -177,6 +178,7 @@ class SavedPageContextIntegrationTests(unittest.IsolatedAsyncioTestCase):
         current = self._run(_FOLLOW_UP)
         with (
             _runtime(chat),
+            patch_mybot_local_billing(),
             patch("app.points.get_balance", return_value=1_000_000),
             patch("app.points.balance_floor", return_value=0),
         ):

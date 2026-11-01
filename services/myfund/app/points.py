@@ -17,8 +17,9 @@ from . import config
 from .db import get_conn, table_columns
 from .orchestration_core import billable_input_tokens, normalize_usage
 
-DEFAULT_INPUT_PRICE = 1.0
-DEFAULT_OUTPUT_PRICE = 2.0
+# Pricing scheme A（Flash 基准）：目录缺省 / 缺行回落价。
+DEFAULT_INPUT_PRICE = 0.31
+DEFAULT_OUTPUT_PRICE = 2.43
 # price_per_1k_* 列名是历史名称，表结构不改。
 # 扣点：round(计费输入 / TOKENS_PER_PRICE_UNIT × 入价)
 #     + round(输出 / TOKENS_PER_PRICE_UNIT × 出价)。
@@ -35,6 +36,7 @@ ESTIMATE_USER_MIN_SAMPLES = 3
 SURFACE_POINT_FLOOR = {
     "chat": 800,
     "expert": 800,
+    "mybot_local": 800,
     "automation": 400,
     "workflow": 400,
     "aux": 20,

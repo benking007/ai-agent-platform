@@ -20,6 +20,15 @@ def post_automation_ready(client, headers, payload):
         return client.post("/api/automations", headers=headers, json=payload)
 
 
+def patch_mybot_local_billing():
+    """单测直调 ``execute_local_turn(..., run_id=…)`` 时跳过真实积分闸门。"""
+    return patch.multiple(
+        "app.mybot_billing",
+        gate_local_turn=lambda *_args, **_kwargs: None,
+        charge_local_turn=lambda *_args, **_kwargs: False,
+    )
+
+
 def set_points_balance(user_id: int, balance: int) -> None:
     """把测试账户账面余额设成绝对值，并清掉预留。
 
