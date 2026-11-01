@@ -46,3 +46,56 @@ export function shouldShowScrollToBottom(metrics, threshold = STREAM_STICK_PX) {
   if (content - viewport <= 1) return false;
   return distance >= Math.max(0, tolerance);
 }
+
+const SCROLLABLE_OVERFLOW_Y = /^(auto|scroll|overlay)$/;
+
+/** Nearest ancestor between node and boundary that can scroll vertically on its own. */
+export function findVerticalScrollConsumer(node, boundary) {
+  if (!(node instanceof Element) || !(boundary instanceof Element)) return null;
+  for (let el = node; el && el !== boundary; el = el.parentElement) {
+    if (!(el instanceof HTMLElement)) continue;
+    const { overflowY } = getComputedStyle(el);
+    if (!SCROLLABLE_OVERFLOW_Y.test(overflowY)) continue;
+    if (el.scrollHeight - el.clientHeight > 1) return el;
+  }
+  return null;
+}
+
+/** @returns {boolean} whether delta was applied */
+export function applyRelayedWheelDelta(scrollTarget, deltaY) {
+  const top = Number(scrollTarget?.scrollTop);
+  const clientHeight = Number(scrollTarget?.clientHeight);
+  const scrollHeight = Number(scrollTarget?.scrollHeight);
+  const delta = Number(deltaY);
+  if (![top, clientHeight, scrollHeight, delta].every(Number.isFinite) || delta === 0) return false;
+
+  const maxTop = scrollHeight - clientHeight;
+  if (maxTop <= 1) return false;
+
+  const atTop = top <= 0;
+  const atBottom = top >= maxTop - 1;
+  if (delta < 0 && atTop) return false;
+  if (delta > 0 && atBottom) return false;
+
+  scrollTarget.scrollTop = Math.min(maxTop, Math.max(0, top + delta));
+  return true;
+}
+
+/**
+ * The conversation scrolls in `.stream`, but the composer, name chip, and side
+ * gutters live in `.chat-main` as siblings. Wheel over those regions never
+ * reaches the stream unless we relay it.
+ */
+export function relayWheelToScrollTarget(event, scrollTarget, boundary) {
+  if (!scrollTarget || !boundary || !(event?.target instanceof Node)) return false;
+  if (!boundary.contains(event.target)) return false;
+  if (scrollTarget.contains(event.target)) return false;
+
+  const consumer = findVerticalScrollConsumer(event.target, boundary);
+  if (consumer && consumer !== scrollTarget) return false;
+
+  if (!applyRelayedWheelDelta(scrollTarget, event.deltaY)) return false;
+
+  event.preventDefault();
+  return true;
+}

@@ -729,6 +729,8 @@ test('scrolled-up chat shows a centered jump-to-bottom button above the composer
   assert.match(chat, /node\.scrollTop = node\.scrollHeight/);
   assert.match(chat, /pinningToEndRef/);
   assert.match(chat, /onPointerDown=\{releaseStreamPin\}/);
+  assert.match(chat, /onWheel=\{onChatMainWheel\}/);
+  assert.match(chat, /relayWheelToScrollTarget/);
   assert.match(chat, /new ResizeObserver/);
   assert.match(chat, /if \(!stickRef\.current \|\| !pinThreadEnd\) return/);
   assert.match(chat, /prefers-reduced-motion: reduce/);

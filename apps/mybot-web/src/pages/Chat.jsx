@@ -81,6 +81,7 @@ import { createMessageAttempt, sendMessageAttempt } from '../lib/outgoingMessage
 import { peerForFocus } from '../lib/chatPeer.js';
 import {
   isStreamNearBottom,
+  relayWheelToScrollTarget,
   shouldPinThreadEnd,
   shouldShowScrollToBottom,
 } from '../lib/threadLayout.js';
@@ -1582,6 +1583,13 @@ export default function Chat({ creating = false }) {
     return near;
   }
 
+  function onChatMainWheel(event) {
+    if (peer || management) return;
+    const stream = streamRef.current;
+    if (!stream || stream.hidden) return;
+    relayWheelToScrollTarget(event, stream, event.currentTarget);
+  }
+
   function onStreamScroll(event) {
     const node = event.currentTarget;
     const top = node.scrollTop;
@@ -2274,6 +2282,7 @@ export default function Chat({ creating = false }) {
           aria-hidden={management ? true : undefined}
           ref={executionAnchorRef}
           inert={management ? '' : undefined}
+          onWheel={onChatMainWheel}
         >
           {peer ? (
             <PeerThread

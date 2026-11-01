@@ -3,6 +3,7 @@ import test from 'node:test';
 
 import {
   STREAM_STICK_PX,
+  applyRelayedWheelDelta,
   isStreamNearBottom,
   shouldPinThreadEnd,
   shouldShowScrollToBottom,
@@ -65,4 +66,17 @@ test('scroll-to-bottom shows only when the thread overflows and leaves the stick
   assert.equal(shouldShowScrollToBottom(metrics(704, 200, 1000)), true);
   assert.equal(shouldShowScrollToBottom(metrics(705, 200, 1000)), false);
   assert.equal(shouldShowScrollToBottom(metrics('bad', 100, 1000)), false);
+});
+
+test('wheel relay applies stream delta and respects scroll edges', () => {
+  const stream = { scrollTop: 100, clientHeight: 200, scrollHeight: 800 };
+  assert.equal(applyRelayedWheelDelta(stream, 40), true);
+  assert.equal(stream.scrollTop, 140);
+  stream.scrollTop = 0;
+  assert.equal(applyRelayedWheelDelta(stream, -20), false);
+  assert.equal(stream.scrollTop, 0);
+  stream.scrollTop = 600;
+  assert.equal(applyRelayedWheelDelta(stream, 40), false);
+  assert.equal(stream.scrollTop, 600);
+  assert.equal(applyRelayedWheelDelta({ scrollTop: 0, clientHeight: 400, scrollHeight: 400 }, 10), false);
 });
