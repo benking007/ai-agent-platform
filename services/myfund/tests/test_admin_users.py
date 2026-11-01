@@ -27,7 +27,7 @@ _prev = {
 os.environ["DB_PATH"] = _db.name
 os.environ["MYFUND_AGIM_ENABLED"] = "0"
 os.environ["MYFUND_SCHEDULER_ENABLED"] = "0"
-os.environ["MYFUND_SIGNUP_BONUS_POINTS"] = "10000"
+os.environ["MYFUND_SIGNUP_BONUS_POINTS"] = "2000"
 
 from fastapi.testclient import TestClient  # noqa: E402
 

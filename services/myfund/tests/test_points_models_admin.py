@@ -34,7 +34,7 @@ os.environ["DB_PATH"] = _db.name
 os.environ["MYFUND_ARTIFACTS_ROOT"] = _artifacts
 os.environ["MYFUND_AGIM_ENABLED"] = "0"
 os.environ["MYFUND_SCHEDULER_ENABLED"] = "0"
-os.environ["MYFUND_SIGNUP_BONUS_POINTS"] = "10000"
+os.environ["MYFUND_SIGNUP_BONUS_POINTS"] = "2000"
 
 from fastapi.testclient import TestClient  # noqa: E402
 
@@ -88,13 +88,13 @@ class PointsModelsAdminApiTests(unittest.TestCase):
             json={"username": "bonus_user", "password": "pass1234"},
         )
         self.assert_status(response, 201)
-        self.assertEqual(response.json()["balance"], 10000)
+        self.assertEqual(response.json()["balance"], 2000)
         me = self.client.get(
             "/api/user/me",
             headers={"Authorization": f"Bearer {response.json()['token']}"},
         )
         self.assert_status(me, 200)
-        self.assertEqual(me.json()["balance"], 10000)
+        self.assertEqual(me.json()["balance"], 2000)
         with get_conn() as conn:
             rows = conn.execute(
                 "SELECT delta, type FROM user_point_transaction "
@@ -102,7 +102,7 @@ class PointsModelsAdminApiTests(unittest.TestCase):
                 (response.json()["id"],),
             ).fetchall()
         self.assertEqual(
-            [(row["delta"], row["type"]) for row in rows], [(10000, "grant")]
+            [(row["delta"], row["type"]) for row in rows], [(2000, "grant")]
         )
 
     def test_02_models_fallback_has_contract_fields(self):
@@ -313,15 +313,15 @@ class PointsModelsAdminApiTests(unittest.TestCase):
         self.assertEqual(listed.json()["total"], 1)
         item = listed.json()["items"][0]
         self.assertEqual(item["username"], "feature_user")
-        self.assertEqual(item["balance"], 10000)
-        self.assertEqual(item["total_granted"], 10000)
+        self.assertEqual(item["balance"], 2000)
+        self.assertEqual(item["total_granted"], 2000)
         adjusted = self.client.post(
             f"/api/admin/users/{self.user_id}/points",
             headers=self.admin_headers,
             json={"delta": 250, "note": "测试充值"},
         )
         self.assert_status(adjusted, 200)
-        self.assertEqual(adjusted.json(), {"ok": True, "balance": 10250})
+        self.assertEqual(adjusted.json(), {"ok": True, "balance": 2250})
         patched = self.client.patch(
             f"/api/admin/users/{self.user_id}",
             headers=self.admin_headers,
@@ -415,7 +415,7 @@ class PointsModelsAdminApiTests(unittest.TestCase):
             self.client.post(
                 f"/api/admin/users/{target_id}/points",
                 headers=self.admin_headers,
-                json={"delta": -10000},
+                json={"delta": -2000},
             ),
             200,
         )
@@ -443,7 +443,7 @@ class PointsModelsAdminApiTests(unittest.TestCase):
         response = self.client.post(
             f"/api/admin/users/{target_id}/points",
             headers=self.admin_headers,
-            json={"delta": -10001, "note": "不允许透支"},
+            json={"delta": -2001, "note": "不允许透支"},
         )
         self.assert_status(response, 400)
         self.assertEqual(response.json()["detail"], "点数调整后余额不能小于 0")
@@ -457,7 +457,7 @@ class PointsModelsAdminApiTests(unittest.TestCase):
                 "WHERE user_id = ? AND type = 'admin_adjust'",
                 (target_id,),
             ).fetchone()[0]
-        self.assertEqual(balance, 10000)
+        self.assertEqual(balance, 2000)
         self.assertEqual(adjustments, 0)
 
     def test_06_concurrent_consumption_keeps_ledger_and_balance_consistent(self):
@@ -470,7 +470,7 @@ class PointsModelsAdminApiTests(unittest.TestCase):
         self.assert_status(target, 201)
         target_id = target.json()["id"]
         # 余额 5，恰为一次 round(5000/2000*2)=5，另一笔应不足。
-        adjust_points(target_id, -9995, "并发用例准备")
+        adjust_points(target_id, -1995, "并发用例准备")
         barrier = threading.Barrier(2)
 
         def consume_or_reject(ref_id: str) -> str:
@@ -519,7 +519,7 @@ class PointsModelsAdminApiTests(unittest.TestCase):
         )
         self.assert_status(target, 201)
         target_id = target.json()["id"]
-        adjust_points(target_id, -10000, "清空余额")
+        adjust_points(target_id, -2000, "清空余额")
         with self.assertRaises(InsufficientPointsError):
             consume_points(target_id, "missing-price-model", 0, 5000, "run-replay")
         with get_conn() as conn:
@@ -596,7 +596,7 @@ class PointsModelsAdminApiTests(unittest.TestCase):
         me = self.client.get("/api/user/me", headers=headers)
         self.assert_status(me, 200)
         # flash 1/2：round(1000/2000*1)+round(2000/2000*2)=2
-        self.assertEqual(me.json()["balance"], 9998)
+        self.assertEqual(me.json()["balance"], 1998)
 
     def test_08_automation_success_charges_actual_usage(self):
         from app.automation_runner import run_automation_task
@@ -690,14 +690,14 @@ class PointsModelsAdminApiTests(unittest.TestCase):
         self.assertEqual(
             [row[:2] for row in before_rows],
             [
-                ("grant", 10000),
+                ("grant", 2000),
                 ("admin_adjust", 100),
                 ("admin_adjust", -30),
                 ("admin_adjust", 5),
             ],
         )
         self.assertTrue(all(row[2] is None for row in before_rows[1:]))
-        self.assertEqual(before_balance, 10075)
+        self.assertEqual(before_balance, 2075)
 
         # 两次调用 == 两次服务重启；流水与余额都不能变。
         for _ in range(2):
@@ -738,7 +738,7 @@ class PointsModelsAdminApiTests(unittest.TestCase):
         self.assertEqual(
             rows,
             [
-                ("grant", 10000, f"signup:{target_id}"),
+                ("grant", 2000, f"signup:{target_id}"),
                 ("consume", -7, "legacy-dup"),
                 ("admin_adjust", 3, None),
                 ("admin_adjust", 4, None),
