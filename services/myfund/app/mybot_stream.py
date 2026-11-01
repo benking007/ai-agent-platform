@@ -450,18 +450,31 @@ def load_run_stream(run_id: int, *, _verify_legacy_status=True, _cache=None) -> 
                 events = [item for item in items if isinstance(item, dict)]
             closed = bool(parsed.get("closed"))
     status = str(row["status"] or "")
-    end_statuses = {"succeeded", "partial", "failed", "cancelled", "paused", "waiting_user"}
+    end_statuses = {
+        "succeeded",
+        "partial",
+        "failed",
+        "insufficient_points",
+        "cancelled",
+        "paused",
+        "waiting_user",
+    }
     if status in end_statuses and not any(item.get("kind") == "done" and item.get("status") == status for item in events):
-        events = [
-            *events,
-            {
-                "seq": (int(events[-1]["seq"]) + 1) if events else 1,
-                "kind": "done",
-                "status": status,
-                "answer": str(row["answer"] or ""),
-                "error": str(row["error"] or ""),
-            },
-        ]
+        from .mybot_failure import failure_code_for_run
+
+        failure_code = failure_code_for_run(
+            status=status, error=str(row["error"] or "")
+        )
+        done = {
+            "seq": (int(events[-1]["seq"]) + 1) if events else 1,
+            "kind": "done",
+            "status": status,
+            "answer": str(row["answer"] or ""),
+            "error": str(row["error"] or ""),
+        }
+        if failure_code:
+            done["failure_code"] = failure_code
+        events = [*events, done]
         closed = True
     result = events, status in end_statuses or (closed and status not in {"running", "queued"})
     if _cache is not None:

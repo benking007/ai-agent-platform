@@ -65,6 +65,9 @@ import { readerShareKind } from '../lib/botPageShares.js';
 import { currentBotIdentity, focusedBotReply, inkOnColor, resolveIcon } from '../lib/botIcon.js';
 import { botLinkColor } from '../lib/botTheme.js';
 import ErrorNotice from '../components/ErrorNotice.jsx';
+import InsufficientPointsCard from '../components/InsufficientPointsCard.jsx';
+import { RechargeDialog, useAccountRechargeText } from '../components/RechargeDialog.jsx';
+import { accountApi, readAccountProfile } from '../lib/accountApi.js';
 import { openBlobPreviewUrl } from '../lib/attachmentPreview.js';
 import {
   applyComposerEnter,
@@ -684,6 +687,21 @@ function revokeHeldUrls(bucket) {
 
 export default function Chat({ creating = false }) {
   const { t, language } = useTranslation();
+  const [rechargeOpen, setRechargeOpen] = useState(false);
+  const [rechargeProfile, setRechargeProfile] = useState(() => readAccountProfile());
+  const rechargeText = useAccountRechargeText(language);
+  const openRecharge = useCallback(async () => {
+    let profile = readAccountProfile();
+    if (!profile?.username) {
+      try {
+        profile = await accountApi.profile();
+      } catch {
+        profile = readAccountProfile();
+      }
+    }
+    setRechargeProfile(profile);
+    setRechargeOpen(true);
+  }, []);
   const [investmentOpen, setInvestmentOpen] = useState(false);
   const { id } = useParams();
   const focusIdRef = useRef(id);
@@ -2346,6 +2364,13 @@ export default function Chat({ creating = false }) {
                   />
                 );
               }
+              if (item.role === 'insufficient_points') {
+                return (
+                  <div key={`insufficient-${index}`} className="bot-turn">
+                    <InsufficientPointsCard onRecharge={openRecharge} disabled={sending} />
+                  </div>
+                );
+              }
               const askKey = `${index}:${item.ask?.question || ''}`;
               const cardKey = `${index}:${proposalKey(item)}`;
               const showAsk = item.ask && (item.askAnswered || !hiddenAsks[askKey]);
@@ -2542,6 +2567,14 @@ export default function Chat({ creating = false }) {
         />
       ) : null}
       <ExecutionDrawer open={executionOpen} onClose={() => setExecutionOpen(false)} legacyStopping={legacyStopping} anchorRef={executionAnchorRef} turns={executionTurns} currentRunId={foregroundExecution?.run.id} liveRunId={scopedLive?.runId} language={language} onControl={controlTurn} onLegacyStop={turnInFlight ? stopTurn : null} legacyStatus={<ThinkingLine lines={thinkingStepLines(scopedLive?.steps || [])} fallback={language === 'en' ? 'Working' : '正在处理'} />} legacySteps={thinkingStepLines(scopedLive?.steps || [])} connectionHint={planConnectionHint} onReconnect={() => setStreamReconnect((value) => value + 1)} />
+      {rechargeOpen ? (
+        <RechargeDialog
+          username={rechargeProfile?.username || ''}
+          text={rechargeText}
+          onClose={() => setRechargeOpen(false)}
+          onRefresh={() => {}}
+        />
+      ) : null}
     </div>
   );
 }

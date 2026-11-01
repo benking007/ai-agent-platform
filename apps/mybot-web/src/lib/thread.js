@@ -990,6 +990,41 @@ function progressBubble(note) {
 
 const WAKE_ORIGINS = new Set(['schedule', 'wake']);
 
+export const INSUFFICIENT_POINTS_FAILURE = 'insufficient_points';
+
+export function runFailureCode(run) {
+  const code = String(run?.failure_code || '').trim().toLowerCase();
+  if (code === INSUFFICIENT_POINTS_FAILURE) return INSUFFICIENT_POINTS_FAILURE;
+  if (String(run?.status || '').trim().toLowerCase() === INSUFFICIENT_POINTS_FAILURE) {
+    return INSUFFICIENT_POINTS_FAILURE;
+  }
+  const err = String(run?.error || '').trim();
+  if (err.toLowerCase().startsWith(`${INSUFFICIENT_POINTS_FAILURE}:`)) {
+    return INSUFFICIENT_POINTS_FAILURE;
+  }
+  return '';
+}
+
+function failedReplyItem(run) {
+  if (runFailureCode(run) === INSUFFICIENT_POINTS_FAILURE) {
+    return {
+      role: 'insufficient_points',
+      text: translate('chat.insufficientPointsTitle'),
+      hint: translate('chat.insufficientPointsHint'),
+      ask: null,
+      proposal: null,
+      reader: null,
+    };
+  }
+  return {
+    role: 'bot',
+    text: translate('chat.incomplete'),
+    ask: null,
+    proposal: null,
+    reader: null,
+  };
+}
+
 function isScheduleWake(run) {
   return WAKE_ORIGINS.has(String(run?.origin || '').trim().toLowerCase());
 }
@@ -1093,25 +1128,13 @@ export function itemsForRun(run) {
     items.push(withFollowUp(botItem, split.followUp));
     if (readout) items.push(progressBubble(readout));
     if (status === 'failed' && !answer) {
-      items.push({
-        role: 'bot',
-        text: translate('chat.incomplete'),
-        ask: null,
-        proposal: null,
-        reader: null,
-      });
+      items.push(failedReplyItem(run));
     }
     return finishItems(items, run, wake);
   }
   if (readout) items.push(progressBubble(readout));
   if (status === 'failed') {
-    items.push({
-      role: 'bot',
-      text: translate('chat.incomplete'),
-      ask: null,
-      proposal: null,
-      reader: null,
-    });
+    items.push(failedReplyItem(run));
   }
   return finishItems(items, run, wake);
 }
