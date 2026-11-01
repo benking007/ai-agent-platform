@@ -1017,7 +1017,7 @@ run
 
 使用 `agent_runtime._add_usage` 的兼容思路，但在新模块封装公开、带 lock 的 accumulator；不要让 orchestrator import chat 专用私有聚合器。
 
-### 8.3 cached 50% 折扣传导
+### 8.3 cached 95% 折扣传导
 
 真实 token 总量不因折扣改变。计费输入为：
 
@@ -1025,7 +1025,7 @@ run
 billable_input = input_tokens - cached_input_tokens
                + cached_input_tokens * cache_discount_percent / 100
 
-默认 cache_discount_percent = 50
+默认 cache_discount_percent = 95
 ```
 
 若所有 Agent 使用同一 automation backend，可合并为一条消费；若未来 parent/child 使用不同 model，必须按 `usage_by_model` 分开计价，ref id 使用：

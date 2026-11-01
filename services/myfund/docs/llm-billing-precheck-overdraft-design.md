@@ -20,19 +20,22 @@
 |---|---|---|
 | 模型表 | `model.price_per_1k_input` / `price_per_1k_output` | 列名仍是 per_1k（不改列）。实际扣点除数是 2000：点 / 2000 token（`points.TOKENS_PER_PRICE_UNIT`） |
 | 读取 | `points._model_prices` `87-108` | `SELECT ... FROM model WHERE key = ?` |
-| 缺行 / 非法 | 同函数 | 回落 `DEFAULT_INPUT_PRICE=0.31`、`DEFAULT_OUTPUT_PRICE=2.43` |
-| 目录默认 | `model_defaults.json` | flash / pro / vision / mybot_flash / mybot_pro 均为 **0.31 / 2.43** |
+| 缺行 / 非法 | 同函数 | 回落 `DEFAULT_INPUT_PRICE=0.57`、`DEFAULT_OUTPUT_PRICE=2.30` |
+| 目录默认 | `model_defaults.json` | flash / pro / vision / mybot_flash / mybot_pro 均为 **0.57 / 2.30** |
 
 **生产库迁移（Tokyo 等已有 `model` 行）**：代码 seed 不覆盖已存在 key 的目录价；部署后需手工或脚本 UPDATE，例如：
 
 ```sql
 UPDATE model
-SET price_per_1k_input = 0.31, price_per_1k_output = 2.43
-WHERE price_per_1k_input = 1 AND price_per_1k_output = 2;
+SET price_per_1k_input = 0.57, price_per_1k_output = 2.30
+WHERE (price_per_1k_input = 0.31 AND price_per_1k_output = 2.43)
+   OR (price_per_1k_input = 1 AND price_per_1k_output = 2);
 ```
 
-SQLite / MySQL 列类型分别为 REAL / DOUBLE，存 **0.31** 与 **2.43**（无需四舍五入）。`TOKENS_PER_PRICE_UNIT` 仍为 **2000**，充值 **200 点/元** 不变。
-| 缓存折扣 | `automation_config.cache_discount_percent`，默认 50（`automation_config.py:206`） | `points._configured_cache_discount_percent` `186-192` |
+同时将 automation 配置中的 `cache_discount_percent` 设为 **95**（seed/默认值不覆盖已持久化的配置行）。
+
+SQLite / MySQL 列类型分别为 REAL / DOUBLE，存 **0.57** 与 **2.30**（无需四舍五入）。`TOKENS_PER_PRICE_UNIT` 仍为 **2000**，充值 **200 点/元** 不变。
+| 缓存折扣 | `automation_config.cache_discount_percent`，默认 95（`automation_config.py:206`） | `points._configured_cache_discount_percent` `186-192` |
 
 **扣点公式（`points.py:234-248` + `orchestration_core.billable_input_tokens` `424-434`）：**
 
@@ -179,7 +182,7 @@ surface 用 `ref_id` 前缀区分（现网已有稳定约定）：
 
 ```
 price_in, price_out = _model_prices(conn, model_key)          # 现价
-discount = _configured_cache_discount_percent()               # 默认 50
+discount = _configured_cache_discount_percent()               # 默认 95
 billable_in = billable_input_tokens(in_tok, cached, discount)
 raw = round(billable_in/2000 * price_in) + round(out_tok/2000 * price_out)
 estimate = ceil(raw * SAFETY)                                 # SAFETY 建议 1.3

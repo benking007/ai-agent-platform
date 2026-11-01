@@ -496,7 +496,7 @@ class AutomationAdminApiTests(unittest.TestCase):
         self.assertEqual(saved.json()["config"]["notify"]["max_attempts"], 6)
         self.assertEqual(saved.json()["config"]["notify"]["backoff_seconds"], 90)
         self.assertTrue(saved.json()["config"]["notify"]["cross_channel_fallback"])
-        self.assertEqual(saved.json()["config"]["cache_discount_percent"], 50)
+        self.assertEqual(saved.json()["config"]["cache_discount_percent"], 95)
         self.assertEqual(saved.json()["config"]["compress_threshold_chars"], 80_000)
         self.assertEqual(
             saved.json()["config"]["tool_result_file_threshold_chars"], 2_000
@@ -522,7 +522,7 @@ class AutomationAdminApiTests(unittest.TestCase):
         )
         self.assertEqual(invalid.status_code, 422)
 
-        payload["cache_discount_percent"] = 50
+        payload["cache_discount_percent"] = 95
         payload["notify"]["retry_poll_interval_sec"] = 4
         invalid_notify = self.client.put(
             "/api/admin/automation-config",

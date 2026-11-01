@@ -1337,7 +1337,7 @@ async def run_child(
                         "input_tokens": child_input_limit,
                         "output_tokens": child_output_limit,
                         "cache_discount_percent": int(
-                            getattr(config, "cache_discount_percent", 50)
+                            getattr(config, "cache_discount_percent", 95)
                         ),
                         "final_input_reserve": min(20_000, child_input_limit // 4),
                         "final_output_reserve": min(1_024, child_output_limit // 4),

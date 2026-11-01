@@ -434,7 +434,7 @@ def _child_token_budget_state(
             output_limit, max(0, int(raw.get("final_output_reserve") or 0))
         )
         discount = max(
-            0, min(100, int(raw.get("cache_discount_percent", 50)))
+            0, min(100, int(raw.get("cache_discount_percent", 95)))
         )
     except (TypeError, ValueError, OverflowError):
         return None

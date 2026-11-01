@@ -35,8 +35,8 @@ class ModelCreate(BaseModel):
     top_p: Optional[float] = Field(default=None, ge=0, le=1)
     seed: Optional[int] = Field(default=None, ge=-1, le=4_294_967_295)
     extra_config: str = Field(default="{}", max_length=4096)
-    price_per_1k_input: float = Field(default=0.31, ge=0)
-    price_per_1k_output: float = Field(default=2.43, ge=0)
+    price_per_1k_input: float = Field(default=0.57, ge=0)
+    price_per_1k_output: float = Field(default=2.30, ge=0)
     thinking_level: str = Field(default="high", max_length=32)
     step_reflect: StrictBool = True
     enabled: StrictBool = True

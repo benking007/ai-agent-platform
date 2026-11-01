@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""MyBot L1 本地回合积分：闸门、扣点与定价 A。"""
+"""MyBot L1 本地回合积分：闸门、扣点与定价 B。"""
 from __future__ import annotations
 
 import unittest
@@ -19,16 +19,16 @@ class MybotLocalBillingTests(unittest.IsolatedAsyncioTestCase):
     def setUpClass(cls) -> None:
         init_db()
 
-    def test_pricing_a_consume_formula(self) -> None:
+    def test_pricing_b_consume_formula(self) -> None:
         user_id = 88001
         set_points_balance(user_id, 10_000)
-        # round(1000/2000*0.31)+round(2000/2000*2.43)=0+2=2
+        # round(1000/2000*0.57)+round(2000/2000*2.30)=0+2=2
         balance = consume_points(
             user_id,
             "mybot_flash",
             1000,
             2000,
-            "pricing-a-sample",
+            "pricing-b-sample",
         )
         self.assertEqual(balance, 9998)
         with get_conn() as conn:
@@ -36,8 +36,8 @@ class MybotLocalBillingTests(unittest.IsolatedAsyncioTestCase):
                 "SELECT price_per_1k_input, price_per_1k_output FROM model WHERE `key` = 'flash'"
             ).fetchone()
         if row is not None:
-            self.assertAlmostEqual(float(row["price_per_1k_input"]), 0.31)
-            self.assertAlmostEqual(float(row["price_per_1k_output"]), 2.43)
+            self.assertAlmostEqual(float(row["price_per_1k_input"]), 0.57)
+            self.assertAlmostEqual(float(row["price_per_1k_output"]), 2.30)
 
     async def test_gate_blocks_zero_balance_before_run_agent(self) -> None:
         user_id = 88002
@@ -77,7 +77,7 @@ class MybotLocalBillingTests(unittest.IsolatedAsyncioTestCase):
                 (user_id, ref),
             ).fetchall()
         self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0]["points"], 2)
+        self.assertEqual(rows[0]["points"], 3)
         before = get_balance(user_id)
         charge_local_turn(
             user_id,

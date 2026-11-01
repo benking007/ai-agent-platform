@@ -203,7 +203,7 @@ class AutomationEngineConfig:
             context_hard_limit_chars=max(1, int(config.AGENT_CONTEXT_CHAR_LIMIT)),
             compress_threshold_chars=80_000,
             tool_result_file_threshold_chars=2_000,
-            cache_discount_percent=50,
+            cache_discount_percent=95,
             retry_attempts=max(1, int(config.AUTOMATION_RETRY_ATTEMPTS)),
             stall_similarity=0.9,
             feasibility_history_percentile=0.75,

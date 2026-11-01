@@ -883,7 +883,7 @@ class TokenBudget:
         final_output_reserve: int = 4_096,
         fallback_input_reserve: int = 0,
         fallback_output_reserve: int = 0,
-        cache_discount_percent: int = 50,
+        cache_discount_percent: int = 95,
     ) -> None:
         self.input_limit = max(0, int(input_limit))
         self.output_limit = max(0, int(output_limit))
