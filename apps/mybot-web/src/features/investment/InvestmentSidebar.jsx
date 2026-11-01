@@ -2,15 +2,18 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from '../../components/PreferencesProvider.jsx';
 import ErrorNotice from '../../components/ErrorNotice.jsx';
 import LazyDialog from '../../components/LazyDialog.jsx';
-import { featureDialogShell } from '../../components/FeatureDialogLoadingShell.jsx';
+import {
+  investmentPreferencesLoadingShell,
+  investmentWatchlistLoadingShell,
+} from '../../components/lazyDialogShells.js';
 import FeatureDialog from '../automations/components/FeatureDialog.jsx';
 import PanelResizeHandle from '../../components/PanelResizeHandle.jsx';
 import { investmentApi, loadQuotes } from './api.js';
 import { formatChange, formatPrice, finiteNumber, marketLabel, profileCount } from './utils.js';
 import './styles.css';
 
-const watchlistLoadingShell = featureDialogShell({ className: 'investment-watchlist-dialog', wide: true });
-const preferencesLoadingShell = featureDialogShell({ className: 'investment-profile-dialog' });
+const loadWatchlist = () => import('./WatchlistDialog.jsx');
+const loadPreferences = () => import('./PreferencesDialog.jsx');
 
 export function PanelIcon({ open = false }) {
   return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3" /><path d="M15 4v16" /><path d={open ? 'm8 9 3 3-3 3' : 'm11 9-3 3 3 3'} /></svg>;
@@ -80,7 +83,7 @@ export default function InvestmentSidebar({ open, onOpenChange, width, minWidth 
   const count = profileCount(context?.preferences);
   const content = <>
     <section className="investment-section">
-      <header className="investment-section-heading"><h2>{t('invest.watchlist')} {context ? <span className="investment-count">{context.total}</span> : null}</h2><button className="investment-text-button" type="button" onClick={() => setDialog('watchlist')}>{t('invest.viewAll')} <span aria-hidden="true">↗</span></button></header>
+      <header className="investment-section-heading"><h2>{t('invest.watchlist')} {context ? <span className="investment-count">{context.total}</span> : null}</h2><button className="investment-text-button" type="button" onPointerEnter={() => { void loadWatchlist(); }} onClick={() => setDialog('watchlist')}>{t('invest.viewAll')} <span aria-hidden="true">↗</span></button></header>
       {error ? <ErrorNotice error={error} onRetry={refresh} pending={loading} /> : null}
       {!context && loading ? <div className="investment-skeleton" role="status" aria-label={t('manage.loading')}>{[1, 2, 3, 4].map((key) => <div key={key}><i /><i /></div>)}</div> : null}
       {context && !context.total ? <div className="investment-empty"><p>{t('invest.empty')}</p></div> : null}
@@ -88,7 +91,7 @@ export default function InvestmentSidebar({ open, onOpenChange, width, minWidth 
         <div className="investment-instrument"><strong title={item.name || item.symbol}>{item.name || item.symbol}</strong><small>{item.symbol} · {marketLabel(item)}</small></div>
         <div className="investment-preview-quote"><QuoteChange value={quotes[item.id]?.change_pct} /><small>{formatPrice(item, quotes[item.id], language)}</small></div>
       </li>)}</ul> : null}
-      <button type="button" className="investment-add" onClick={() => setDialog('watchlist')}><span aria-hidden="true">＋</span>{t('invest.add')}</button>
+      <button type="button" className="investment-add" onPointerEnter={() => { void loadWatchlist(); }} onClick={() => setDialog('watchlist')}><span aria-hidden="true">＋</span>{t('invest.add')}</button>
       {context?.watchlist?.length ? <small className="investment-quote-note">{t(quoteError ? 'invest.quoteUnavailable' : 'invest.previewQuoteNote')}</small> : null}
     </section>
     <section className="investment-section investment-preference-card">
@@ -106,7 +109,7 @@ export default function InvestmentSidebar({ open, onOpenChange, width, minWidth 
       <div className="investment-sidebar-scroll">{content}</div>
     </aside> : null}
     {open && compact ? <FeatureDialog title={t('invest.title')} className="investment-drawer" onClose={close}>{content}</FeatureDialog> : null}
-    {dialog === 'watchlist' ? <LazyDialog load={loadWatchlist} Fallback={watchlistLoadingShell} title={t('invest.watchlist')} initialGroup={activeGroup} onGroupChange={setActiveGroup} onChanged={refresh} onClose={() => setDialog(null)} /> : null}
-    {dialog === 'preferences' ? <LazyDialog load={loadPreferences} Fallback={preferencesLoadingShell} title={t('invest.preferences')} onSaved={updatedProfile} onClose={() => setDialog(null)} /> : null}
+    {dialog === 'watchlist' ? <LazyDialog load={loadWatchlist} Fallback={investmentWatchlistLoadingShell} title={t('invest.watchlist')} initialGroup={activeGroup} onGroupChange={setActiveGroup} onChanged={refresh} onClose={() => setDialog(null)} /> : null}
+    {dialog === 'preferences' ? <LazyDialog load={loadPreferences} Fallback={investmentPreferencesLoadingShell} title={t('invest.preferences')} onSaved={updatedProfile} onClose={() => setDialog(null)} /> : null}
   </>;
 }

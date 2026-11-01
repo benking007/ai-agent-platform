@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import LazyDialog from './LazyDialog.jsx';
-import GlobalSearchLoadingShell from './GlobalSearchLoadingShell.jsx';
-import SettingsLoadingShell from './SettingsLoadingShell.jsx';
+import { globalSearchLoadingShell, settingsLoadingShell } from './lazyDialogShells.js';
 import { Link, useNavigate } from 'react-router-dom';
 import { connectorsApi, getToken, subscribeConnections } from '../api.js';
 import { isRailBusy } from '../lib/botActivity.js';
@@ -470,8 +469,8 @@ export default function BotRail({
         </div>
         {!compact && onResize ? <PanelResizeHandle side="left" value={width} minimum={88} maximum={maxWidth} onResize={onResize} label={language === 'en' ? 'Resize bot sidebar' : '调整机器人侧栏宽度'} controls="bot-rail" /> : null}
       </aside>
-      {searchOpen ? <LazyDialog load={loadGlobalSearchDialog} Fallback={GlobalSearchLoadingShell} title={searchLabel} onClose={() => setSearchOpen(false)} /> : null}
-      {settingsOpen ? <LazyDialog load={loadSettingsDialog} Fallback={SettingsLoadingShell} title={settingsLabel} onLogout={logout} onClose={closeSettings} /> : null}
+      {searchOpen ? <LazyDialog load={loadGlobalSearchDialog} Fallback={globalSearchLoadingShell} title={searchLabel} onClose={() => setSearchOpen(false)} /> : null}
+      {settingsOpen ? <LazyDialog load={loadSettingsDialog} Fallback={settingsLoadingShell} title={settingsLabel} onLogout={logout} onClose={closeSettings} /> : null}
       {channelsOpen ? <LazyDialog load={loadChannelsDialog} title={t('schedule.manageChannels')} onClose={() => setChannelsOpen(false)} /> : null}
       {open ? <div className="rail-backdrop" onClick={() => onClose?.()} /> : null}
       {!expanded && intro && introBot ? (

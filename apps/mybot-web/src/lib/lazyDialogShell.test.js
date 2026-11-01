@@ -2,37 +2,115 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
-const lazyDialog = readFileSync(new URL('../components/LazyDialog.jsx', import.meta.url), 'utf8');
-const rail = readFileSync(new URL('../components/BotRail.jsx', import.meta.url), 'utf8');
-const searchShell = readFileSync(new URL('../components/GlobalSearchLoadingShell.jsx', import.meta.url), 'utf8');
-const settingsShell = readFileSync(new URL('../components/SettingsLoadingShell.jsx', import.meta.url), 'utf8');
-const featureShell = readFileSync(new URL('../components/FeatureDialogLoadingShell.jsx', import.meta.url), 'utf8');
-const searchCss = readFileSync(new URL('../components/globalSearch.css', import.meta.url), 'utf8');
-const settingsCss = readFileSync(new URL('../settings.css', import.meta.url), 'utf8');
-const investment = readFileSync(new URL('../features/investment/InvestmentSidebar.jsx', import.meta.url), 'utf8');
-const manage = readFileSync(new URL('../pages/manage/BotManageHome.jsx', import.meta.url), 'utf8');
+const read = (rel) => readFileSync(new URL(rel, import.meta.url), 'utf8');
 
-test('global search lazy load uses the same dialog shell width as the real dialog', () => {
-  assert.match(lazyDialog, /Fallback/);
-  assert.match(rail, /Fallback=\{GlobalSearchLoadingShell\}/);
-  assert.match(searchShell, /className="global-search-dialog"/);
-  assert.match(searchCss, /\.global-search-dialog \{[^}]*width: min\(700px, 100%\)/);
+const lazyDialog = read('../components/LazyDialog.jsx');
+const shells = read('../components/lazyDialogShells.js');
+const rail = read('../components/BotRail.jsx');
+const searchDialog = read('../components/GlobalSearchDialog.jsx');
+const investment = read('../features/investment/InvestmentSidebar.jsx');
+const manage = read('../pages/manage/BotManageHome.jsx');
+const schedule = read('../pages/manage/ScheduleList.jsx');
+const watchlist = read('../features/investment/WatchlistDialog.jsx');
+const skills = read('../features/skills/SkillsDialog.jsx');
+const channels = read('../features/automations/components/ChannelsDialog.jsx');
+const investmentCss = read('../features/investment/styles.css');
+const skillsCss = read('../features/skills/styles.css');
+
+/** Every LazyDialog mount site in mybot-web and its first-paint shell strategy. */
+const AUDIT = [
+  {
+    name: 'BotRail · global search',
+    source: rail,
+    load: 'loadGlobalSearchDialog',
+    fallback: 'globalSearchLoadingShell',
+    realWidth: 'global-search-dialog 700px',
+  },
+  {
+    name: 'BotRail · account settings',
+    source: rail,
+    load: 'loadSettingsDialog',
+    fallback: 'settingsLoadingShell',
+    realWidth: 'settings-modal 1020px',
+  },
+  {
+    name: 'BotRail · notification channels',
+    source: rail,
+    load: 'loadChannelsDialog',
+    fallback: null,
+    realWidth: 'feature-dialog-wide 1360px',
+  },
+  {
+    name: 'InvestmentSidebar · watchlist',
+    source: investment,
+    load: 'loadWatchlist',
+    fallback: 'investmentWatchlistLoadingShell',
+    realWidth: 'investment-watchlist-dialog 880px',
+  },
+  {
+    name: 'InvestmentSidebar · preferences',
+    source: investment,
+    load: 'loadPreferences',
+    fallback: 'investmentPreferencesLoadingShell',
+    realWidth: 'investment-profile-dialog 680px',
+  },
+  {
+    name: 'GlobalSearchDialog · product/watchlist result',
+    source: searchDialog,
+    load: 'loadWatchlist',
+    fallback: 'investmentWatchlistLoadingShell',
+    realWidth: 'investment-watchlist-dialog 880px',
+  },
+  {
+    name: 'BotManageHome · skills',
+    source: manage,
+    load: 'loadSkillsDialog',
+    fallback: 'botSkillsLoadingShell',
+    realWidth: 'bot-skills-dialog 1000px',
+  },
+  {
+    name: 'ScheduleList · automation editor',
+    source: schedule,
+    load: 'loadAutomationEditorDialog',
+    fallback: null,
+    realWidth: 'feature-dialog-wide 1360px',
+  },
+];
+
+test('lazy dialog audit: each entry uses a matching Fallback or intentional default wide shell', () => {
+  assert.match(shells, /investment\/styles\.css/);
+  assert.match(shells, /skills\/styles\.css/);
+  for (const entry of AUDIT) {
+    assert.match(entry.source, new RegExp(`load=\\{${entry.load}\\}|${entry.load}`));
+    if (entry.fallback) {
+      assert.match(entry.source, new RegExp(`Fallback=\\{${entry.fallback}\\}`));
+      assert.doesNotMatch(entry.source, new RegExp(`${entry.load}[\\s\\S]{0,400}Fallback=\\{${entry.fallback}\\}[\\s\\S]{0,80}wide`));
+    } else {
+      const chunk = entry.source.slice(Math.max(0, entry.source.indexOf(entry.load) - 20), entry.source.indexOf(entry.load) + 280);
+      assert.doesNotMatch(chunk, /Fallback=/);
+    }
+  }
 });
 
-test('settings lazy load reuses SettingsModalFrame instead of wide FeatureDialog', () => {
-  assert.match(rail, /Fallback=\{SettingsLoadingShell\}/);
-  assert.match(settingsShell, /SettingsModalFrame/);
-  assert.match(settingsCss, /\.settings-modal \{[^}]*width: min\(100%, 1020px\)/);
-  assert.match(rail, /onPointerEnter=\{\(\) => \{ void loadSettingsDialog\(\); \}\}/);
+test('real FeatureDialog consumers avoid wide when overlay class sets width', () => {
+  assert.doesNotMatch(watchlist, /investment-watchlist-dialog" wide/);
+  assert.doesNotMatch(skills, /bot-skills-dialog" wide/);
+  assert.match(channels, /FeatureDialog[\s\S]* wide/);
+  assert.match(investmentCss, /\.investment-watchlist-dialog \.modal-card\.feature-dialog \{[^}]*880px/);
+  assert.match(investmentCss, /\.investment-profile-dialog \.modal-card\.feature-dialog \{[^}]*680px/);
+  assert.match(skillsCss, /\.bot-skills-dialog \.modal-card\.feature-dialog \{[^}]*1000px/);
 });
 
-test('narrow FeatureDialog lazy loads use matching class shells', () => {
-  assert.match(featureShell, /featureDialogShell/);
-  assert.match(investment, /investment-watchlist-dialog.*wide: true/);
-  assert.match(investment, /investment-profile-dialog/);
-  assert.match(manage, /bot-skills-dialog.*wide: true/);
+test('shared shell registry exports all custom-width lazy dialogs', () => {
+  assert.match(shells, /export const investmentWatchlistLoadingShell/);
+  assert.match(shells, /export const investmentPreferencesLoadingShell/);
+  assert.match(shells, /export const botSkillsLoadingShell/);
+  assert.match(shells, /export \{ default as globalSearchLoadingShell/);
+  assert.match(shells, /export \{ default as settingsLoadingShell/);
 });
 
-test('search prefetch starts loading the dialog chunk before click', () => {
+test('watchlist entry points prefetch the dialog chunk before open', () => {
+  assert.match(investment, /onPointerEnter=\{\(\) => \{ void loadWatchlist\(\); \}\}/);
   assert.match(rail, /onPointerEnter=\{\(\) => \{ void loadGlobalSearchDialog\(\); \}\}/);
+  assert.match(rail, /onPointerEnter=\{\(\) => \{ void loadSettingsDialog\(\); \}\}/);
 });

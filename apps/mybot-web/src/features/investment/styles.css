@@ -52,9 +52,9 @@ html[data-theme="dark"] .investment-change.down { color: #69cba0; }
 .investment-sidebar .panel-resize-handle:focus-visible { outline: none; }
 
 .investment-watchlist-dialog .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
-.investment-watchlist-dialog .feature-dialog { width: min(880px, calc(100vw - 32px)); }
+.investment-watchlist-dialog .modal-card.feature-dialog { width: min(880px, calc(100vw - 32px)); }
 .investment-watchlist-dialog .feature-body { padding-top: 16px; }
-.investment-profile-dialog .feature-dialog { width: min(680px, calc(100vw - 32px)); }
+.investment-profile-dialog .modal-card.feature-dialog { width: min(680px, calc(100vw - 32px)); }
 .investment-intro { margin: 0 0 20px; color: var(--muted); font-size: 13px; line-height: 1.8; }
 .investment-profile-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
 .investment-profile-form label { min-width: 0; display: flex; flex-direction: column; gap: 9px; font-size: 14px; }
@@ -116,7 +116,7 @@ html[data-theme="dark"] .investment-change.down { color: #69cba0; }
   .investment-toggle { right: 10px; width: 38px; height: 38px; padding: 8px; }
   .investment-profile-form { grid-template-columns: minmax(0, 1fr); gap: 14px; }
   .investment-profile-form textarea { min-height: 98px; }
-  .investment-watchlist-dialog .feature-dialog, .investment-profile-dialog .feature-dialog { width: calc(100vw - 16px); }
+  .investment-watchlist-dialog .modal-card.feature-dialog, .investment-profile-dialog .modal-card.feature-dialog { width: calc(100vw - 16px); }
   .investment-tabs button { padding: 8px 12px; font-size: 12px; }
   .investment-table th, .investment-table td { padding-left: 4px; padding-right: 4px; }
   .investment-table th:first-child { width: 38%; }
