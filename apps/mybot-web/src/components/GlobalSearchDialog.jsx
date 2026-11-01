@@ -10,6 +10,7 @@ import { handleDialogKey, isDialogBackdrop } from '../lib/dialogFocus.js';
 import { mergeSearchGroups, searchFocusTarget, searchPage, searchText, SEARCH_KINDS } from '../lib/globalSearch.js';
 import BotFace from './BotFace.jsx';
 import LazyDialog from './LazyDialog.jsx';
+import { investmentWatchlistLoadingShell } from './lazyDialogShells.js';
 import { useTranslation } from './PreferencesProvider.jsx';
 import './globalSearch.css';
 
@@ -169,7 +170,7 @@ export default function GlobalSearchDialog({ onClose }) {
         {selected.loading ? <p className="global-search-opening" role="status">{copy.open}</p> : null}
         {selected.reader ? <Reader reader={selected.reader} botId={selectedItem.bot_id} onClose={() => closeRef.current?.()} /> : null}
         {selectedItem.category === 'library' ? <LibraryResult item={selectedItem} copy={copy} onClose={() => closeRef.current?.()} /> : null}
-        {selectedItem.category === 'product' ? <LazyDialog load={loadWatchlist} title={copy.product} initialGroup={selectedItem.group_id} initialItem={selectedItem} onChanged={noop} onClose={() => closeRef.current?.()} /> : null}
+        {selectedItem.category === 'product' ? <LazyDialog load={loadWatchlist} Fallback={investmentWatchlistLoadingShell} title={copy.product} initialGroup={selectedItem.group_id} initialItem={selectedItem} onChanged={noop} onClose={() => closeRef.current?.()} /> : null}
       </> : <>
         <div className="global-search-input-row"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" /><path d="m16 16 5 5" /></svg><input ref={inputRef} type="search" value={query} maxLength={120} placeholder={copy.placeholder} aria-label={copy.placeholder} onChange={(event) => setQuery(event.target.value)} onCompositionStart={() => setComposing(true)} onCompositionEnd={() => setComposing(false)} onKeyDown={(event) => { if (event.key === 'Enter' && !event.isComposing && items[0]) { event.preventDefault(); void open(items[0]); } }} /><button type="button" className="wl-close-circle" onClick={onClose} aria-label={copy.close}>×</button></div>
         <div className="global-search-tabs" aria-label={copy.title}>{['all', ...SEARCH_KINDS].map((value) => <button type="button" key={value} aria-pressed={kind === value} onClick={() => setKind(value)}>{copy[value]}</button>)}</div>

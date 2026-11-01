@@ -4,6 +4,7 @@ import ErrorNotice from '../../components/ErrorNotice.jsx';
 import FeatureDialog from '../automations/components/FeatureDialog.jsx';
 import { investmentApi, loadQuotes } from './api.js';
 import { isFundItem, isInvestmentItem, formatChange, finiteNumber, formatPrice, marketLabel, usableSearchResults, watchlistKey, fundCodeFallback } from './utils.js';
+import './styles.css';
 
 export default function WatchlistDialog({ onClose, onChanged = () => {}, initialGroup, onGroupChange, initialItem }) {
   const { t, language } = useTranslation();
@@ -112,7 +113,7 @@ export default function WatchlistDialog({ onClose, onChanged = () => {}, initial
   const rows = items.filter((item) => isFundItem(item) === funds);
   const existing = new Set(items.map(watchlistKey));
   return <>
-    <FeatureDialog title={t('invest.watchlist')} onClose={onClose} busy={Boolean(busy)} className="investment-watchlist-dialog" wide>
+    <FeatureDialog title={t('invest.watchlist')} onClose={onClose} busy={Boolean(busy)} className="investment-watchlist-dialog">
       {error ? <ErrorNotice error={error} onRetry={() => groups ? setRevision((value) => value + 1) : setGroupAttempt((value) => value + 1)} /> : null}
       <div className="investment-watchlist-toolbar">
         <div className="investment-tabs" role="tablist" aria-label={t('invest.watchlist')}>{['stocks', 'funds'].map((value) => <button type="button" key={value} role="tab" aria-selected={tab === value} disabled={Boolean(busy)} onClick={() => { setTab(value); setQuery(''); }}>{t(`invest.${value}`)}</button>)}</div>

@@ -4,6 +4,7 @@ import ErrorNotice from '../../components/ErrorNotice.jsx';
 import FeatureDialog from '../automations/components/FeatureDialog.jsx';
 import { investmentApi } from './api.js';
 import { emptyProfile, PROFILE_FIELDS, profileChanged } from './utils.js';
+import './styles.css';
 
 export default function PreferencesDialog({ onClose, onSaved }) {
   const { t } = useTranslation();
