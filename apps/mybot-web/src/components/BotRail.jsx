@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import LazyDialog from './LazyDialog.jsx';
+import GlobalSearchLoadingShell from './GlobalSearchLoadingShell.jsx';
 import { Link, useNavigate } from 'react-router-dom';
 import { connectorsApi, getToken, subscribeConnections } from '../api.js';
 import { isRailBusy } from '../lib/botActivity.js';
@@ -313,7 +314,7 @@ export default function BotRail({
   );
   const railActions = (
     <div className={bottomActions ? 'rail-bottom-actions' : 'rail-head'}>
-      <button type="button" className="rail-btn search" data-rail="search" aria-label={searchLabel} title={searchLabel} aria-haspopup="dialog" onClick={() => { setAccountOpen(false); setSearchOpen(true); }}><SearchIcon /></button>
+      <button type="button" className="rail-btn search" data-rail="search" aria-label={searchLabel} title={searchLabel} aria-haspopup="dialog" onPointerEnter={() => { void loadGlobalSearchDialog(); }} onClick={() => { setAccountOpen(false); setSearchOpen(true); }}><SearchIcon /></button>
       <button
         type="button"
         className={`rail-btn add${createOpen ? ' on' : ''}`}
@@ -468,7 +469,7 @@ export default function BotRail({
         </div>
         {!compact && onResize ? <PanelResizeHandle side="left" value={width} minimum={88} maximum={maxWidth} onResize={onResize} label={language === 'en' ? 'Resize bot sidebar' : '调整机器人侧栏宽度'} controls="bot-rail" /> : null}
       </aside>
-      {searchOpen ? <LazyDialog load={loadGlobalSearchDialog} title={searchLabel} onClose={() => setSearchOpen(false)} /> : null}
+      {searchOpen ? <LazyDialog load={loadGlobalSearchDialog} Fallback={GlobalSearchLoadingShell} title={searchLabel} onClose={() => setSearchOpen(false)} /> : null}
       {settingsOpen ? <LazyDialog load={loadSettingsDialog} title={settingsLabel} onLogout={logout} onClose={closeSettings} /> : null}
       {channelsOpen ? <LazyDialog load={loadChannelsDialog} title={t('schedule.manageChannels')} onClose={() => setChannelsOpen(false)} /> : null}
       {open ? <div className="rail-backdrop" onClick={() => onClose?.()} /> : null}
