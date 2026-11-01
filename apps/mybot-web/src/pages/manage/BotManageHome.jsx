@@ -7,10 +7,12 @@ import AnalysisHistoryDialog from '../../components/AnalysisHistoryDialog.jsx';
 import { useTranslation } from '../../components/PreferencesProvider.jsx';
 import ManageScaffold from './ManageScaffold.jsx';
 import LazyDialog from '../../components/LazyDialog.jsx';
+import { featureDialogShell } from '../../components/FeatureDialogLoadingShell.jsx';
 import { automationTheme } from '../../lib/automationTheme.js';
 import { botSkillsApi } from '../../features/skills/api.js';
 import { botSharePageText } from '../../lib/botSharePageStrings.js';
 const loadSkillsDialog = () => import('../../features/skills/SkillsDialog.jsx');
+const skillsLoadingShell = featureDialogShell({ className: 'bot-skills-dialog', wide: true });
 
 function RowIcon({ kind }) {
   if (kind === 'shares') {
@@ -219,7 +221,7 @@ export default function BotManageHome() {
         {t('bot.delete')}
       </button>
       {bot && analysisHistoryOpen ? <AnalysisHistoryDialog key={botId} botId={botId} anchorRef={historyAnchorRef} triggerRef={historyTriggerRef} onClose={() => setAnalysisHistoryOpen(false)} /> : null}
-      {bot && skillsOpen ? <LazyDialog load={loadSkillsDialog} title={t('skills.title')} botId={botId} themeStyle={automationTheme(bot)} onClose={() => setSkillsOpen(false)} onChanged={() => setSkillsRevision((value) => value + 1)} /> : null}
+      {bot && skillsOpen ? <LazyDialog load={loadSkillsDialog} Fallback={skillsLoadingShell} title={t('skills.title')} botId={botId} themeStyle={automationTheme(bot)} onClose={() => setSkillsOpen(false)} onChanged={() => setSkillsRevision((value) => value + 1)} /> : null}
       {bot && confirmDelete ? (
         <DeleteBotDialog
           bot={bot}

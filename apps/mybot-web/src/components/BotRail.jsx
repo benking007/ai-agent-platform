@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import LazyDialog from './LazyDialog.jsx';
 import GlobalSearchLoadingShell from './GlobalSearchLoadingShell.jsx';
+import SettingsLoadingShell from './SettingsLoadingShell.jsx';
 import { Link, useNavigate } from 'react-router-dom';
 import { connectorsApi, getToken, subscribeConnections } from '../api.js';
 import { isRailBusy } from '../lib/botActivity.js';
@@ -422,7 +423,7 @@ export default function BotRail({
             </button>
             {accountOpen ? (
               <div className="rail-menu" role="menu">
-                <button type="button" role="menuitem" onClick={() => { setAccountOpen(false); onClose?.(); setSettingsOpen(true); }}>{settingsLabel}</button>
+                <button type="button" role="menuitem" onPointerEnter={() => { void loadSettingsDialog(); }} onClick={() => { setAccountOpen(false); onClose?.(); setSettingsOpen(true); }}>{settingsLabel}</button>
                 <button
                   type="button"
                   role="menuitemcheckbox"
@@ -470,7 +471,7 @@ export default function BotRail({
         {!compact && onResize ? <PanelResizeHandle side="left" value={width} minimum={88} maximum={maxWidth} onResize={onResize} label={language === 'en' ? 'Resize bot sidebar' : '调整机器人侧栏宽度'} controls="bot-rail" /> : null}
       </aside>
       {searchOpen ? <LazyDialog load={loadGlobalSearchDialog} Fallback={GlobalSearchLoadingShell} title={searchLabel} onClose={() => setSearchOpen(false)} /> : null}
-      {settingsOpen ? <LazyDialog load={loadSettingsDialog} title={settingsLabel} onLogout={logout} onClose={closeSettings} /> : null}
+      {settingsOpen ? <LazyDialog load={loadSettingsDialog} Fallback={SettingsLoadingShell} title={settingsLabel} onLogout={logout} onClose={closeSettings} /> : null}
       {channelsOpen ? <LazyDialog load={loadChannelsDialog} title={t('schedule.manageChannels')} onClose={() => setChannelsOpen(false)} /> : null}
       {open ? <div className="rail-backdrop" onClick={() => onClose?.()} /> : null}
       {!expanded && intro && introBot ? (

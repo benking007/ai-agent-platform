@@ -2,14 +2,15 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from '../../components/PreferencesProvider.jsx';
 import ErrorNotice from '../../components/ErrorNotice.jsx';
 import LazyDialog from '../../components/LazyDialog.jsx';
+import { featureDialogShell } from '../../components/FeatureDialogLoadingShell.jsx';
 import FeatureDialog from '../automations/components/FeatureDialog.jsx';
 import PanelResizeHandle from '../../components/PanelResizeHandle.jsx';
 import { investmentApi, loadQuotes } from './api.js';
 import { formatChange, formatPrice, finiteNumber, marketLabel, profileCount } from './utils.js';
 import './styles.css';
 
-const loadWatchlist = () => import('./WatchlistDialog.jsx');
-const loadPreferences = () => import('./PreferencesDialog.jsx');
+const watchlistLoadingShell = featureDialogShell({ className: 'investment-watchlist-dialog', wide: true });
+const preferencesLoadingShell = featureDialogShell({ className: 'investment-profile-dialog' });
 
 export function PanelIcon({ open = false }) {
   return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3" /><path d="M15 4v16" /><path d={open ? 'm8 9 3 3-3 3' : 'm11 9-3 3 3 3'} /></svg>;
@@ -105,7 +106,7 @@ export default function InvestmentSidebar({ open, onOpenChange, width, minWidth 
       <div className="investment-sidebar-scroll">{content}</div>
     </aside> : null}
     {open && compact ? <FeatureDialog title={t('invest.title')} className="investment-drawer" onClose={close}>{content}</FeatureDialog> : null}
-    {dialog === 'watchlist' ? <LazyDialog load={loadWatchlist} title={t('invest.watchlist')} initialGroup={activeGroup} onGroupChange={setActiveGroup} onChanged={refresh} onClose={() => setDialog(null)} /> : null}
-    {dialog === 'preferences' ? <LazyDialog load={loadPreferences} title={t('invest.preferences')} onSaved={updatedProfile} onClose={() => setDialog(null)} /> : null}
+    {dialog === 'watchlist' ? <LazyDialog load={loadWatchlist} Fallback={watchlistLoadingShell} title={t('invest.watchlist')} initialGroup={activeGroup} onGroupChange={setActiveGroup} onChanged={refresh} onClose={() => setDialog(null)} /> : null}
+    {dialog === 'preferences' ? <LazyDialog load={loadPreferences} Fallback={preferencesLoadingShell} title={t('invest.preferences')} onSaved={updatedProfile} onClose={() => setDialog(null)} /> : null}
   </>;
 }

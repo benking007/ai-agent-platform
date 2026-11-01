@@ -15,7 +15,7 @@ export default function LazyDialog({ load, title, onClose, themeStyle, wide = tr
   const [attempt, setAttempt] = useState(0);
   const Dialog = useMemo(() => lazy(load), [load, attempt]);
   const pending = Fallback
-    ? <Fallback title={title} onClose={onClose} />
+    ? <Fallback title={title} onClose={onClose} themeStyle={themeStyle} />
     : <FeatureDialog title={title} onClose={onClose} style={themeStyle} wide={wide}><div className="feature-skeleton" role="status" aria-label={t('manage.loading')} /></FeatureDialog>;
   return <DialogBoundary key={attempt} fallback={(error) => <FeatureDialog title={title} onClose={onClose} style={themeStyle} wide={wide}>
     <ErrorNotice error={error} onRetry={() => setAttempt((value) => value + 1)} />
