@@ -667,6 +667,7 @@ export function normalizeTaskApproval(raw, { requireFlag = false } = {}) {
     reuse_task_id: Number.isInteger(reuse) && reuse > 0 ? reuse : null,
     task_id: Number.isInteger(taskId) && taskId > 0 ? taskId : null,
     choice: String(raw.choice || ''),
+    created: raw.created === true,
   };
 }
 
@@ -746,6 +747,7 @@ export function dedupeTaskApprovals(items) {
 }
 
 export function taskApprovalOpen(card) {
+  if (card?.created === true) return false;
   return String(card?.status || '').toLowerCase() === 'pending';
 }
 

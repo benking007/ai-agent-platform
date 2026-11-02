@@ -211,6 +211,71 @@ export function chartBars(points) {
   });
 }
 
+const CHART_PLOT = { left: 68, right: 728, top: 24, bottom: 214, width: 752, height: 270 };
+const CHART_GAP_DAYS = 14;
+
+function chartDayGap(previous, next) {
+  const start = Date.parse(`${previous}T00:00:00Z`);
+  const end = Date.parse(`${next}T00:00:00Z`);
+  if (!Number.isFinite(start) || !Number.isFinite(end)) return 0;
+  return Math.abs(end - start) / 86400000;
+}
+
+/** Y domain covers every wick and any latest print passed in. */
+export function chartScale(bars, extras = []) {
+  const values = [];
+  for (const bar of bars || []) {
+    for (const key of ['open', 'high', 'low', 'close']) {
+      const n = finiteNumber(bar?.[key]);
+      if (n != null && n > 0) values.push(n);
+    }
+  }
+  for (const extra of extras) {
+    const n = finiteNumber(extra);
+    if (n != null && n > 0) values.push(n);
+  }
+  if (!values.length) return null;
+  const low = Math.min(...values);
+  const high = Math.max(...values);
+  const spread = high - low || Math.abs(high) * 0.02 || 1;
+  const yMin = low - spread * 0.12;
+  const yMax = high + spread * 0.12;
+  const span = CHART_PLOT.bottom - CHART_PLOT.top;
+  return {
+    ...CHART_PLOT,
+    yMin,
+    yMax,
+    yOf: (v) => CHART_PLOT.bottom - ((v - yMin) / (yMax - yMin)) * span,
+  };
+}
+
+/** A long hole stays a gap. Connecting it would read as a crash. */
+export function chartSegments(bars, maxGapDays = CHART_GAP_DAYS) {
+  const segments = [];
+  let current = [];
+  let previous = null;
+  (bars || []).forEach((bar, index) => {
+    if (previous && chartDayGap(previous.date, bar.date) > maxGapDays) {
+      if (current.length) segments.push(current);
+      current = [];
+    }
+    current.push({ ...bar, index });
+    previous = bar;
+  });
+  if (current.length) segments.push(current);
+  return segments;
+}
+
+export function peersHeading(language = 'zh') {
+  if (language === 'en') {
+    return {
+      title: 'High and low valuation examples in the industry',
+      eyebrow: 'VALUATION SAMPLES',
+    };
+  }
+  return { title: '行业里估值偏高或偏低的例子', eyebrow: '估值样本' };
+}
+
 export function seriesStyle(history, bars) {
   if (history?.basis === 'unit_nav' || history?.style === 'line') return 'line';
   if (history?.style === 'candle') return 'candle';

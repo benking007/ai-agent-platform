@@ -295,8 +295,9 @@ class ExecuteExpertGateTests(unittest.IsolatedAsyncioTestCase):
                         (user_id, bot_id),
                     ).fetchone()
                 self.assertEqual(run["status"], "succeeded")
-                self.assertIn("确认", run["answer"])
-                self.assertIn("到价工作流", run["answer"])
+                self.assertIn("时提醒你", run["answer"])
+                self.assertNotIn("到价工作流", run["answer"])
+                self.assertNotIn("不调用模型", run["answer"])
                 self.assertNotIn("研报", run["answer"])
                 self.assertIsNone(task)
                 with get_conn() as conn:

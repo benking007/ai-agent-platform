@@ -476,17 +476,19 @@ function TaskApprovalCard({ card, disabled, onChoose, onDismiss, answered, selec
             </button>
           ) : null}
         </div>
-        <ChoiceButtons
-          choices={['确认', '取消']}
-          disabled={disabled || !open}
-          answered={answered}
-          selected={selected}
-          onChoose={onChoose}
-        />
+        {open ? (
+          <ChoiceButtons
+            choices={['确认', '取消']}
+            disabled={disabled || !open}
+            answered={answered}
+            selected={selected}
+            onChoose={onChoose}
+          />
+        ) : (
+          <p className="ask-hint">{localizeChrome(taskApprovalHint(card) || '这条确认已处理', language)}</p>
+        )}
       </div>
-      <p className="ask-hint">
-        {open ? t('chat.taskHint') : localizeChrome(taskApprovalHint(card) || '这条确认已处理', language)}
-      </p>
+      {open ? <p className="ask-hint">{t('chat.taskHint')}</p> : null}
     </div>
   );
 }

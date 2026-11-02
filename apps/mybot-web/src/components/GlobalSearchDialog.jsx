@@ -7,7 +7,7 @@ import { Reader } from '../pages/Chat.jsx';
 import LibraryViewer from '../pages/manage/LibraryViewers.jsx';
 import { libraryOpenMode, libraryRowType } from '../lib/libraryPresentation.js';
 import { handleDialogKey, isDialogBackdrop } from '../lib/dialogFocus.js';
-import { mergeSearchGroups, searchFocusTarget, searchPage, searchResultOrder, searchText, SEARCH_KINDS, searchItemKey } from '../lib/globalSearch.js';
+import { mergeSearchGroups, searchFocusTarget, searchPage, searchRequestKeepsGroups, searchResultOrder, searchText, SEARCH_KINDS, searchItemKey } from '../lib/globalSearch.js';
 import BotFace from './BotFace.jsx';
 import { useInstrumentDetails } from '../features/investment/InstrumentDetailsProvider.jsx';
 import { useTranslation } from './PreferencesProvider.jsx';
@@ -61,6 +61,7 @@ export default function GlobalSearchDialog({ onClose }) {
   const requestRef = useRef(null);
   const openRef = useRef(null);
   const generationRef = useRef(0);
+  const queryKeyRef = useRef(query);
   const retryPageRef = useRef(null);
   const closeRef = useRef(onClose);
   closeRef.current = selected ? () => { openRef.current?.abort(); openRef.current = null; setSelected(null); setOpenError(false); } : onClose;
@@ -69,7 +70,10 @@ export default function GlobalSearchDialog({ onClose }) {
     const generation = ++generationRef.current;
     requestRef.current?.abort();
     retryPageRef.current = null;
-    setGroups({}); setError(false); setLoading(true);
+    const keepGroups = searchRequestKeepsGroups(queryKeyRef.current, query);
+    queryKeyRef.current = query;
+    if (!keepGroups) setGroups({});
+    setError(false); setLoading(true);
     if (composing) return undefined;
     const controller = new AbortController();
     requestRef.current = controller;
@@ -197,7 +201,7 @@ export default function GlobalSearchDialog({ onClose }) {
             {category === 'bot' ? <BotFace bot={{ id: item.bot_id, name: item.title, icon: item.icon }} size="sm" animated={false} /> : <span className="global-search-glyph" aria-hidden="true">{category === 'analysis' ? '↗' : category === 'library' ? '▤' : '◇'}</span>}
             <span className="global-search-item-copy"><strong title={item.title}>{item.title}</strong><span>{item.summary || item.bot_name || '—'}</span>{category !== 'bot' && item.bot_name ? <small>{item.bot_name}</small> : null}</span><span className="global-search-chevron" aria-hidden="true">›</span>
           </button></li>)}</ul>{groups[category].hasMore ? <button type="button" className="global-search-more" onClick={() => { void more(category); }} disabled={loading}>{copy.more}</button> : null}</section> : null)}
-          {loading ? <p className="global-search-notice" role="status">{copy.loading}</p> : null}
+          {loading && !items.length ? <p className="global-search-notice" role="status">{copy.loading}</p> : null}
           {error || openError ? <div className="global-search-notice" role="alert"><p>{copy.failed}</p><button type="button" onClick={() => { setOpenError(false); if (retryPageRef.current) void more(retryPageRef.current); else setAttempt((value) => value + 1); }}>{copy.retry}</button></div> : null}
         </div>
       </>}

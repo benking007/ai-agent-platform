@@ -1,3 +1,5 @@
+import { validProductTarget } from './instrumentMentions.js';
+
 export const SEARCH_KINDS = ['bot', 'analysis', 'library', 'product'];
 
 /** A bare code should surface product hits before analysis history. */
@@ -11,7 +13,12 @@ export function searchResultOrder(query, kind = 'all') {
   if (kind !== 'all') return [kind];
   return searchQueryPrefersProducts(query) ? ['product', 'bot', 'analysis', 'library'] : SEARCH_KINDS;
 }
-import { validProductTarget } from './instrumentMentions.js';
+
+/** Filter changes keep the current hits; only a new query replaces them. */
+export function searchRequestKeepsGroups(previousQuery, nextQuery) {
+  return String(previousQuery ?? '') === String(nextQuery ?? '');
+}
+
 const positiveId = (value) => Number.isSafeInteger(Number(value)) && Number(value) > 0;
 export const searchItemKey = (item) => item?.category === 'product' ? JSON.stringify(validProductTarget(item) && [item.type, item.market || '', item.exchange || '', item.symbol || item.code]) : String(item?.id);
 

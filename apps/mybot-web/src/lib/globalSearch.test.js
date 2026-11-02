@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mergeSearchGroups, searchFocusTarget, searchPage, searchQueryPrefersProducts, searchResultOrder, searchText } from './globalSearch.js';
+import { readFileSync } from 'node:fs';
+import { mergeSearchGroups, searchFocusTarget, searchPage, searchQueryPrefersProducts, searchRequestKeepsGroups, searchResultOrder, searchText } from './globalSearch.js';
 
 test('focus returns to visible trigger, never Body, inert, stale lazy or offscreen rail', () => {
   const node = (values = {}) => ({ isConnected: true, tagName: 'BUTTON', closest: () => false, getClientRects: () => [1], getBoundingClientRect: () => ({ width: 30, height: 30, right: 40, bottom: 40, left: 10, top: 10 }), ...values });
@@ -44,6 +45,15 @@ test('search copy covers both supported languages without raw server errors', ()
   assert.equal(searchText('zh').analysis, '分析历史');
   assert.equal(searchText('en').product, 'Products');
   assert.equal(searchText('xx').title, '搜索');
+});
+test('a filter change keeps the current hits and the dialog height', () => {
+  assert.equal(searchRequestKeepsGroups('600519', '600519'), true);
+  assert.equal(searchRequestKeepsGroups('600519', '茅台'), false);
+  const dialog = readFileSync(new URL('../components/GlobalSearchDialog.jsx', import.meta.url), 'utf8');
+  const css = readFileSync(new URL('../components/globalSearch.css', import.meta.url), 'utf8');
+  assert.match(dialog, /if \(!keepGroups\) setGroups\(\{\}\)/);
+  assert.match(dialog, /loading && !items\.length/);
+  assert.match(css, /\.global-search-dialog \{[^}]*height: min\(680px, calc\(100dvh - 48px\)\)/);
 });
 test('catalogue products accept stable identities and deduplicate across watchlist and catalogue', () => {
   const target = { category: 'product', type: 'hk', market: 'HK', exchange: 'HKEX', symbol: '02268', name: '药明合联' };

@@ -292,6 +292,8 @@ test('task approval card is in the thread and confirms through the approval api'
   assert.match(chat, /cancelTaskApproval/);
   assert.match(chat, /decideTaskApproval/);
   assert.match(chat, /chat\.taskHint/);
+  const card = chat.slice(chat.indexOf('function TaskApprovalCard'), chat.indexOf('function DeliveryMark'));
+  assert.match(card, /\{open \? \([\s\S]*<ChoiceButtons[\s\S]*\) : \([\s\S]*taskApprovalHint\(card\)/);
   assert.match(thread, /task_approval/);
   assert.match(api, /task-approvals\/\$\{encodeURIComponent\(approvalId\)\}\/confirm/);
   assert.match(api, /task-approvals\/\$\{encodeURIComponent\(approvalId\)\}\/cancel/);

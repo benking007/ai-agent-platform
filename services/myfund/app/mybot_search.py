@@ -67,6 +67,54 @@ def _plain(value: str | None, limit: int = 180, *, generated: bool = False) -> s
     return text[:limit]
 
 
+_ANALYSIS_CANDIDATE_CAP = 200
+_GREETING_ONLY = re.compile(
+    r"^(?:你好|您好|嗨|hi|hello|hey|在吗|早上好|晚上好|早安|晚安|"
+    r"你是谁|你能做什么|你会做什么|你会什么|你有什么技能|你有什么功能|"
+    r"你能帮我做什么|介绍一下你自己|介绍下你自己)"
+    r"(?:呀|啊|呢|吧|哦|哈|！|!|？|\?|。|\.|~|～|,|，|\s)*$",
+    re.IGNORECASE,
+)
+_EXAMPLE_SPAN = re.compile(
+    r"(?:例如|比如|比方说|譬如|举例(?:来说)?|for example|e\.g\.|such as)"
+    r"\s*[:：]?\s*[^。！？!?\n]{0,220}",
+    re.IGNORECASE,
+)
+_SAMPLE_BLOCK = re.compile(
+    r"(?:你可以这样问|可以这样问我|你可以问我|可以这么问|试试这些问题|示例问题|举个例子)"
+    r"\s*[:：]?.*?(?:\n\s*\n|$)",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def strip_search_boilerplate(text: str) -> str:
+    """Drop canned examples so a ticker in a sample prompt is not a real hit."""
+    cleaned = _SAMPLE_BLOCK.sub(" ", str(text or ""))
+    return _EXAMPLE_SPAN.sub(" ", cleaned)
+
+
+def analysis_match_tier(user_message: str, answer: str, query: str) -> int | None:
+    """0 when the person asked about the query, 1 when the reply discusses it.
+
+    Greeting threads and matches that only survive inside an example are not
+    conversations about that name.
+    """
+    words = [word for word in str(query or "").lower().split() if word][:6]
+    if not words:
+        return 0
+    question = str(user_message or "")
+    folded = question.lower()
+    asked = all(word in folded for word in words)
+    if _GREETING_ONLY.match(question.strip()) and not asked:
+        return None
+    if asked:
+        return 0
+    body = strip_search_boilerplate(answer).lower()
+    if all(word in body for word in words):
+        return 1
+    return None
+
+
 def search_collections(conn, uid: int, *, query: str, kind: str, offset: int, limit: int) -> dict:
     groups = {}
     for category in KINDS if kind == "all" else (kind,):
@@ -96,9 +144,30 @@ def search_collections(conn, uid: int, *, query: str, kind: str, offset: int, li
         else:
             sql = "SELECT w.id,w.symbol,w.name,w.type,w.market,w.exchange,w.group_id,w.created_at FROM watchlist_item w WHERE w.user_id=?"
         alias = {"bot": "b", "analysis": "r", "library": "l", "product": "w"}[category]
-        rows = conn.execute(sql + match + f" ORDER BY {alias}.id DESC LIMIT ? OFFSET ?", (uid, *params, limit + 1, offset)).fetchall()
+        rank_query = category == "analysis" and bool(query.strip())
+        if rank_query:
+            rank_sql, rank_params = _where_match(("r.user_message",), query)
+            rank_cond = rank_sql.removeprefix(" AND ")
+            order_sql = f" ORDER BY CASE WHEN {rank_cond} THEN 0 ELSE 1 END, r.id DESC "
+            rows = conn.execute(
+                sql + match + order_sql + " LIMIT ? OFFSET ?",
+                (uid, *params, *rank_params, _ANALYSIS_CANDIDATE_CAP, 0),
+            ).fetchall()
+            ranked = []
+            for row in rows:
+                tier = analysis_match_tier(row["title"], row["summary"], query)
+                if tier is None:
+                    continue
+                ranked.append((tier, -int(row["id"]), row))
+            ranked.sort()
+            page = [row for _, _, row in ranked[offset:offset + limit]]
+            has_more = offset + limit < len(ranked)
+        else:
+            rows = conn.execute(sql + match + f" ORDER BY {alias}.id DESC LIMIT ? OFFSET ?", (uid, *params, limit + 1, offset)).fetchall()
+            page = list(rows[:limit])
+            has_more = len(rows) > limit
         items = []
-        for row in rows[:limit]:
+        for row in page:
             item = dict(row)
             item["category"] = category
             if category == "bot":
@@ -118,7 +187,6 @@ def search_collections(conn, uid: int, *, query: str, kind: str, offset: int, li
                 item["title"] = item["name"] or item["symbol"]
                 item["summary"] = item["symbol"]
             items.append(item)
-        has_more = len(rows) > limit
         groups[category] = {"items": items, "has_more": has_more, "next_offset": offset + limit if has_more else None}
     return {"query": query, "kind": kind, "offset": offset, "groups": groups}
 
