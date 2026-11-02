@@ -1173,12 +1173,15 @@ async def findata_proxy(path: str, request: Request):
 _RESONANCE_URL = RESONANCE_URL
 _RESONANCE_API_PREFIXES = (
     "etf/",
+    "etfs/",
     "signals/",
     "resonance/",
     "sentiment/",
     "realtime/",
     "calendar/",
     "data/",
+    "supply/",
+    "portfolio/",
 )
 _RESONANCE_API_EXACT = {"stats", "health"}
 _resonance_client: "httpx.AsyncClient | None" = None
