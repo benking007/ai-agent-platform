@@ -162,6 +162,7 @@ export default function BotManageHome() {
     <ManageScaffold
       title={t('manage.title')}
       backTo={`/${botId}`}
+      centered
     >
       <div className="manage-profile" aria-busy={!bot && !directoryError}>
         <div className="manage-profile-avatar">

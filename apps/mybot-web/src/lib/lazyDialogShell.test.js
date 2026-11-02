@@ -65,7 +65,7 @@ const AUDIT = [
     source: instrumentDetails,
     load: 'loadDetail',
     fallback: 'InstrumentDetailLoadingShell',
-    realWidth: 'instrument-detail-dialog 1260px',
+    realWidth: 'instrument-detail-dialog 800px',
   },
   {
     name: 'BotManageHome · skills',

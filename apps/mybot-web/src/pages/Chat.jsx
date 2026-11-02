@@ -1029,7 +1029,7 @@ export default function Chat({ creating = false }) {
   }, [draft]);
   // One source for bubbles, composer states, and readable link variants.
   const faceColor = bot ? resolveIcon(bot).color : '';
-  const panels = usePanelSizes(investmentVisibility.desktop && !management);
+  const panels = usePanelSizes(investmentVisibility.desktop);
   const investmentMode = panels.compact ? 'mobile' : 'desktop';
   const investmentOpen = investmentVisibility[investmentMode];
   const setInvestmentOpen = useCallback((open) => {
@@ -2575,7 +2575,7 @@ export default function Chat({ creating = false }) {
           )}
         </div>
         {management}
-        {!management ? <InvestmentSidebar open={investmentOpen} compact={panels.compact} onOpenChange={setInvestmentOpen} width={panels.right} minWidth={panels.rightMin} maxWidth={panels.rightMax} onResize={(width, persist, phase) => panels.update('right', width, persist, phase)} /> : null}
+        {!management || !panels.compact ? <InvestmentSidebar open={investmentOpen} compact={panels.compact} onOpenChange={setInvestmentOpen} width={panels.right} minWidth={panels.rightMin} maxWidth={panels.rightMax} onResize={(width, persist, phase) => panels.update('right', width, persist, phase)} /> : null}
       </div>
       {readerView ? (
         <Reader

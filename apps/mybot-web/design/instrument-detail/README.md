@@ -64,6 +64,7 @@
 入口位于投资侧栏、自选管理列表和搜索结果中的标的名称。详情使用当前聊天路由的 `instrument / assetType / assetMarket / assetExchange` 查询参数，不重新挂载聊天。关闭详情恢复原自选弹窗；“问 Bot”保留原草稿并追加问题，不自动发送。
 
 - React：`src/features/investment/InstrumentDetailDialog.jsx`；品牌、字体、中英/深浅主题沿用当前产品。
+- 桌面详情弹窗最大宽度 800px，图表和正文单列、指标两列，研究备忘置于正文下方；加载骨架使用同一宽度，手机仍为全屏。
 - API：MyFund `/api/instruments/{detail,quote,history,membership}`，均要求当前账户 JWT。服务凭据只存在后端。
 - 聊天、预览文档中的目录产品名称和代码显示下划线链接；有歧义时先选产品。只改显示层，保留代码块、现有外链和邮件，异步识别不改文档目录锚点；分享页不调用账户识别接口。
 - 全局搜索的「产品」查询公共产品目录与本人自选，结果直接打开详情并保留原搜索条件。`POST /api/instruments/mentions` 为已登录文本提供批量只读身份匹配；公共目录缓存不含个人数据，基金目录异步更新，不阻塞聊天。

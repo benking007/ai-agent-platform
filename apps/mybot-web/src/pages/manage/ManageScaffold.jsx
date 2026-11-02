@@ -21,6 +21,7 @@ export default function ManageScaffold({
   onBack,
   children,
   narrow = true,
+  centered = false,
 }) {
   const navigate = useNavigate();
   const { directoryError, retryDirectory } = useOutletContext();
@@ -33,7 +34,7 @@ export default function ManageScaffold({
     else navigate(-1);
   };
   return (
-    <div className="chat-main manage-main">
+    <div className={`chat-main manage-main${centered ? ' manage-main-centered' : ''}`}>
       <div className={narrow ? 'manage-card' : 'manage-wide'}>
         <ManageHeader title={title} onBack={handleBack} />
         {directoryError ? <ErrorNotice error={directoryError} onRetry={retryDirectory} /> : null}
