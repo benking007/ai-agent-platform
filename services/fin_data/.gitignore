@@ -27,6 +27,12 @@ data/fin_data.db-wal
 data/feeder_holdings.sqlite
 data/feeder_holdings.sqlite-shm
 data/feeder_holdings.sqlite-wal
+data/bank_indicator.sqlite
+data/bank_indicator.sqlite-shm
+data/bank_indicator.sqlite-wal
+data/us_sparse_fina.sqlite
+data/us_sparse_fina.sqlite-shm
+data/us_sparse_fina.sqlite-wal
 data/stooq_us_daily_import_manifest.json
 data/stooq_hk_daily_import_manifest.json
 data/eastmoney_org_trade/

@@ -6,8 +6,10 @@ Example:
     python3 scripts/backfill_feeder_holdings.py --codes 000216 --dry-run
 
 Writes ``data/feeder_holdings.sqlite`` (or ``FEEDER_HOLDINGS_DB``). The fund
-portfolio route reads that store before calling Eastmoney again. No figures
-are invented: an empty upstream response is stored as nothing.
+portfolio route reads that store before calling Eastmoney again. The daily
+job is cron_store ``feeder_holdings_daily`` (``crawl/crawl_detail_gap_refresh.py
+--job feeder``). No figures are invented: an empty upstream response is stored
+as nothing.
 """
 
 from __future__ import annotations

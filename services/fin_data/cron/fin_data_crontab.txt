@@ -49,3 +49,16 @@ FIN_DATA_DIR=/root/workspace/ai-agent-platform/services/fin_data
 0 20 * * 1-5 cd /root/workspace/ifund/backend && /usr/bin/env IFUND_WORKER_CONCURRENCY=8 venv/bin/python3.12 scripts/daily_nav_sync.py >> /root/workspace/ifund/backend/logs/daily_nav_cron.log 2>&1
 0 8 * * 2-6 cd /root/workspace/ifund/backend && /usr/bin/env IFUND_WORKER_CONCURRENCY=8 venv/bin/python3.12 scripts/daily_nav_sync.py --round morning >> /root/workspace/ifund/backend/logs/daily_nav_cron.log 2>&1
 0 12 * * 2-6 cd /root/workspace/ifund/backend && /usr/bin/env IFUND_WORKER_CONCURRENCY=8 venv/bin/python3.12 scripts/daily_nav_sync.py --round noon >> /root/workspace/ifund/backend/logs/daily_nav_cron.log 2>&1
+
+# ---- 标的详情缺口日更（银行四项 / 美股稀疏财务 / 联接持仓）----
+# 进程内任务已经在 cron_tasks 里启用（fin-data 重启后 APScheduler 会跑，时区 Asia/Shanghai）：
+#   bank_indicator_daily    40 18 * * 0-4
+#   feeder_holdings_daily   50 18 * * 0-4
+#   us_sparse_fina_daily    15 7 * * *
+# 东京主机若只装系统 crontab、不依赖进程内调度，取消下面三行注释。
+# 本文件是 vixie cron：1-5 = 周一至周五。若主机时区是 Asia/Tokyo 而不是 Asia/Shanghai，
+# 在 crontab 顶部加 CRON_TZ=Asia/Shanghai，或者把下面的钟点各减 1 小时。
+# 不要和已经在跑的 APScheduler 任务叠在一起，否则同一天会打两次上游。
+# 40 18 * * 1-5 source $ENV_FILE && cd $FIN_DATA_DIR && PYTHONPATH=$FIN_DATA_DIR python3 crawl/crawl_detail_gap_refresh.py --job bank >> $FIN_DATA_DIR/logs/bank_indicator_daily.log 2>&1
+# 50 18 * * 1-5 source $ENV_FILE && cd $FIN_DATA_DIR && PYTHONPATH=$FIN_DATA_DIR python3 crawl/crawl_detail_gap_refresh.py --job feeder >> $FIN_DATA_DIR/logs/feeder_holdings_daily.log 2>&1
+# 15 7 * * * source $ENV_FILE && cd $FIN_DATA_DIR && PYTHONPATH=$FIN_DATA_DIR python3 crawl/crawl_detail_gap_refresh.py --job us >> $FIN_DATA_DIR/logs/us_sparse_fina_daily.log 2>&1

@@ -208,10 +208,10 @@ def _attach_bank_indicator(code: str, raw: dict[str, Any]) -> bool:
     """Copy disclosed bank metrics onto the aggregate. Returns True when a fetch ran."""
     if not _bank_needs_fetch(raw):
         return False
-    from clients.eastmoney_bank_indicator import fetch_bank_indicator
+    from clients.eastmoney_bank_indicator import load_bank_indicator
 
     try:
-        items = fetch_bank_indicator(code)
+        items = load_bank_indicator(code)
     except Exception as exc:  # noqa: BLE001 - bank metrics are optional
         log.warning("onepage bank indicator failed code=%s error=%s", code, exc)
         raw["bank_indicator"] = {

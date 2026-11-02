@@ -14,9 +14,12 @@ from __future__ import annotations
 import json
 import os
 import re
+import sqlite3
 import time
 import urllib.error
 import urllib.request
+from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 SEC_SOURCE = "sec/companyfacts"
@@ -286,31 +289,247 @@ def _yf_frames(symbol: str) -> dict[str, list[dict[str, Any]]]:
     return parsed
 
 
-def bundle_for(ts_code: str, *, limit: int = 3) -> dict[str, list[dict[str, Any]]]:
-    """Cached wide rows keyed by indicator/income/balancesheet/cashflow."""
+def _db_path() -> Path:
+    raw = os.getenv("US_SPARSE_FINA_DB")
+    if raw:
+        return Path(raw)
+    return Path(__file__).resolve().parent.parent / "data" / "us_sparse_fina.sqlite"
+
+
+def _connect() -> sqlite3.Connection:
+    path = _db_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(path)
+    conn.row_factory = sqlite3.Row
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS us_sparse_fina (
+            ts_code TEXT NOT NULL,
+            table_name TEXT NOT NULL,
+            rows_json TEXT NOT NULL,
+            source TEXT,
+            PRIMARY KEY (ts_code, table_name)
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS us_sparse_fina_status (
+            ts_code TEXT PRIMARY KEY,
+            status TEXT NOT NULL,
+            row_count INTEGER,
+            source TEXT,
+            error TEXT,
+            fetched_at TEXT NOT NULL
+        )
+        """
+    )
+    return conn
+
+
+def _max_age_hours() -> float:
+    try:
+        return float(os.getenv("US_SPARSE_FINA_MAX_AGE_HOURS", "96"))
+    except ValueError:
+        return 96.0
+
+
+def _is_fresh(stamp: str | None) -> bool:
+    if not stamp:
+        return False
+    text = str(stamp).replace("Z", "+00:00")
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return False
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    age = datetime.now(timezone.utc) - parsed.astimezone(timezone.utc)
+    return age.total_seconds() <= _max_age_hours() * 3600
+
+
+def read_status(ts_code: str) -> dict[str, Any] | None:
+    key = str(ts_code or "").strip().upper()
+    if not key or not _db_path().exists():
+        return None
+    conn = _connect()
+    try:
+        row = conn.execute(
+            "SELECT * FROM us_sparse_fina_status WHERE ts_code = ?",
+            (key,),
+        ).fetchone()
+    finally:
+        conn.close()
+    return dict(row) if row else None
+
+
+def mark_status(
+    ts_code: str,
+    status: str,
+    *,
+    row_count: int | None = None,
+    source: str | None = None,
+    error: str | None = None,
+) -> None:
     key = str(ts_code or "").strip().upper()
     if not key:
+        return
+    conn = _connect()
+    try:
+        conn.execute(
+            """
+            INSERT INTO us_sparse_fina_status
+                (ts_code, status, row_count, source, error, fetched_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(ts_code) DO UPDATE SET
+                status=excluded.status,
+                row_count=excluded.row_count,
+                source=excluded.source,
+                error=excluded.error,
+                fetched_at=excluded.fetched_at
+            """,
+            (
+                key,
+                status,
+                row_count,
+                source,
+                error,
+                datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            ),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def read_store(ts_code: str) -> dict[str, list[dict[str, Any]]]:
+    key = str(ts_code or "").strip().upper()
+    if not key or not _db_path().exists():
         return {}
-    now = time.time()
-    cached = _cache.get(key)
-    if cached and now - cached[0] < _CACHE_TTL_S:
-        return cached[1]
+    conn = _connect()
+    try:
+        found = conn.execute(
+            "SELECT table_name, rows_json FROM us_sparse_fina WHERE ts_code = ?",
+            (key,),
+        ).fetchall()
+    finally:
+        conn.close()
     bundle: dict[str, list[dict[str, Any]]] = {}
-    frames = _yf_frames(key)
+    for row in found:
+        try:
+            parsed = json.loads(row["rows_json"])
+        except json.JSONDecodeError:
+            continue
+        if isinstance(parsed, list):
+            bundle[str(row["table_name"])] = parsed
+    return bundle
+
+
+def write_store(ts_code: str, bundle: dict[str, list[dict[str, Any]]]) -> int:
+    """Persist a live bundle. Refuses to store a bundle with no indicator rows."""
+    key = str(ts_code or "").strip().upper()
+    indicator = bundle.get("indicator") or []
+    if not key or not indicator:
+        return 0
+    source = str(indicator[0].get("_source") or "")
+    conn = _connect()
+    try:
+        conn.execute("DELETE FROM us_sparse_fina WHERE ts_code = ?", (key,))
+        for table, rows in bundle.items():
+            if not rows:
+                continue
+            conn.execute(
+                """
+                INSERT INTO us_sparse_fina (ts_code, table_name, rows_json, source)
+                VALUES (?, ?, ?, ?)
+                """,
+                (key, table, json.dumps(rows, ensure_ascii=False), source),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+    mark_status(key, "ok", row_count=len(indicator), source=source)
+    return len(indicator)
+
+
+def list_stored_codes() -> list[str]:
+    if not _db_path().exists():
+        return []
+    conn = _connect()
+    try:
+        found = conn.execute(
+            "SELECT ts_code FROM us_sparse_fina_status WHERE status = 'ok' ORDER BY ts_code"
+        ).fetchall()
+    finally:
+        conn.close()
+    return [str(row["ts_code"]) for row in found]
+
+
+def _live_bundle(ts_code: str, *, limit: int) -> dict[str, list[dict[str, Any]]]:
+    """yfinance annual, then SEC companyfacts. Does not touch Tushare."""
+    bundle: dict[str, list[dict[str, Any]]] = {}
+    frames = _yf_frames(ts_code)
     if frames:
         mapped = rows_from_concept_map(
-            _yf_label_map(frames), ts_code=key, source=YF_SOURCE, limit=limit
+            _yf_label_map(frames), ts_code=ts_code, source=YF_SOURCE, limit=limit
         )
         if mapped.get("indicator"):
             bundle = mapped
     if not bundle.get("indicator"):
-        try:
-            bundle = _sec_bundle(key, limit=max(limit, 3))
-        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError):
-            # 不把瞬时失败写进 6 小时缓存，否则一次 403 会把 BRK.B 钉成空财务。
-            return {}
-    _cache[key] = (now, bundle)
+        bundle = _sec_bundle(ts_code, limit=max(limit, 3))
     return bundle
+
+
+def bundle_for(ts_code: str, *, limit: int = 3, refresh: bool = False) -> dict[str, list[dict[str, Any]]]:
+    """Wide rows keyed by indicator/income/balancesheet/cashflow.
+
+    A fresh sqlite snapshot wins over a cold SEC call. ``refresh=True`` is the
+    daily preheat path and always pulls upstream.
+    """
+    key = str(ts_code or "").strip().upper()
+    if not key:
+        return {}
+    now = time.time()
+    if not refresh:
+        cached = _cache.get(key)
+        if cached and now - cached[0] < _CACHE_TTL_S:
+            return cached[1]
+        status = read_status(key)
+        if status and _is_fresh(status.get("fetched_at")):
+            if status.get("status") == "empty":
+                return {}
+            stored = read_store(key)
+            if stored.get("indicator") and status.get("status") in {"ok", "error"}:
+                _cache[key] = (now, stored)
+                return stored
+        if os.getenv("PYTEST_CURRENT_TEST") and os.getenv("US_SPARSE_FINA_LIVE") != "1":
+            return read_store(key)
+    try:
+        bundle = _live_bundle(key, limit=limit)
+    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError) as exc:
+        mark_status(key, "error", error=f"{type(exc).__name__}: {exc}")
+        # 日更必须把失败抛回去，cron 才能重试并记 failed。读路径才允许退回上次快照。
+        if refresh:
+            raise
+        stored = read_store(key)
+        if stored.get("indicator"):
+            return stored
+        return {}
+    if bundle.get("indicator"):
+        try:
+            write_store(key, bundle)
+        except sqlite3.Error:
+            pass
+        _cache[key] = (now, bundle)
+        return bundle
+    mark_status(key, "empty", row_count=0)
+    return {}
+
+
+def refresh_sparse_fina(ts_code: str, *, limit: int = 3) -> list[dict[str, Any]]:
+    """Daily preheat. Empty upstream does not invent rows or touch Tushare watermarks."""
+    bundle = bundle_for(ts_code, limit=limit, refresh=True)
+    return list(bundle.get("indicator") or [])
 
 
 def rows_for(ts_code: str, table: str, *, limit: int = 3) -> list[dict[str, Any]]:

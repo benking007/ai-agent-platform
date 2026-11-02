@@ -79,6 +79,17 @@ def _connect() -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row
     conn.execute(
         """
+        CREATE TABLE IF NOT EXISTS feeder_holdings_status (
+            fund_code TEXT PRIMARY KEY,
+            status TEXT NOT NULL,
+            row_count INTEGER,
+            error TEXT,
+            fetched_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
         CREATE TABLE IF NOT EXISTS feeder_holdings (
             fund_code TEXT NOT NULL,
             end_date TEXT NOT NULL,
@@ -221,6 +232,93 @@ def fetch_feeder_holdings(fund_code: str, *, opener=None) -> list[dict[str, Any]
     return parse_feeder_holdings(position, allocation, fund_code=code)
 
 
+def _max_age_hours() -> float:
+    try:
+        return float(os.getenv("FEEDER_HOLDINGS_MAX_AGE_HOURS", "96"))
+    except ValueError:
+        return 96.0
+
+
+def _is_fresh(stamp: str | None) -> bool:
+    if not stamp:
+        return False
+    text = str(stamp).replace("Z", "+00:00")
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return False
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    age = datetime.now(timezone.utc) - parsed.astimezone(timezone.utc)
+    return age.total_seconds() <= _max_age_hours() * 3600
+
+
+def read_status(fund_code: str) -> dict[str, Any] | None:
+    code = bare_fund_code(fund_code)
+    path = _db_path()
+    if not code or not path.exists():
+        return None
+    conn = _connect()
+    try:
+        row = conn.execute(
+            "SELECT * FROM feeder_holdings_status WHERE fund_code = ?",
+            (code,),
+        ).fetchone()
+    finally:
+        conn.close()
+    return dict(row) if row else None
+
+
+def mark_status(
+    fund_code: str,
+    status: str,
+    *,
+    row_count: int | None = None,
+    error: str | None = None,
+) -> None:
+    code = bare_fund_code(fund_code)
+    if not code:
+        return
+    conn = _connect()
+    try:
+        conn.execute(
+            """
+            INSERT INTO feeder_holdings_status
+                (fund_code, status, row_count, error, fetched_at)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(fund_code) DO UPDATE SET
+                status=excluded.status,
+                row_count=excluded.row_count,
+                error=excluded.error,
+                fetched_at=excluded.fetched_at
+            """,
+            (
+                code,
+                status,
+                row_count,
+                error,
+                datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            ),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def list_stored_codes() -> list[str]:
+    path = _db_path()
+    if not path.exists():
+        return []
+    conn = _connect()
+    try:
+        found = conn.execute(
+            "SELECT fund_code FROM feeder_holdings_status WHERE status = 'ok' ORDER BY fund_code"
+        ).fetchall()
+    finally:
+        conn.close()
+    return [str(row["fund_code"]) for row in found]
+
+
 def read_store(fund_code: str) -> list[dict[str, Any]]:
     code = bare_fund_code(fund_code)
     path = _db_path()
@@ -294,23 +392,51 @@ def write_store(fund_code: str, rows: list[dict[str, Any]]) -> int:
         conn.commit()
     finally:
         conn.close()
+    mark_status(code, "ok", row_count=len(rows))
     return len(rows)
 
 
 def load_feeder_holdings(fund_code: str) -> list[dict[str, Any]]:
-    """Store first, then live Eastmoney. Tests stay offline unless FEEDER_HOLDINGS_LIVE=1."""
+    """Prefer a fresh daily snapshot. Live Eastmoney runs only on a miss.
+
+    Tests stay offline unless FEEDER_HOLDINGS_LIVE=1. A fresh empty status
+    stays empty instead of replaying an older quarter as if it were current.
+    """
+    status = read_status(fund_code)
     stored = read_store(fund_code)
-    if stored:
+    if status and _is_fresh(status.get("fetched_at")):
+        if status.get("status") == "empty":
+            return []
+        if stored and status.get("status") in {"ok", "error"}:
+            return stored
+    elif stored and not status:
         return stored
     if os.getenv("PYTEST_CURRENT_TEST") and os.getenv("FEEDER_HOLDINGS_LIVE") != "1":
-        return []
+        return stored
     try:
         rows = fetch_feeder_holdings(fund_code)
-    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError):
-        return []
+    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError) as exc:
+        mark_status(fund_code, "error", error=f"{type(exc).__name__}: {exc}", row_count=len(stored))
+        return stored
     if rows:
         try:
             write_store(fund_code, rows)
         except sqlite3.Error:
             pass
+        return rows
+    mark_status(fund_code, "empty", row_count=0)
+    return []
+
+
+def refresh_feeder_holdings(fund_code: str) -> list[dict[str, Any]]:
+    """Daily job entry. An empty upstream records empty and writes no holding rows."""
+    try:
+        rows = fetch_feeder_holdings(fund_code)
+    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError) as exc:
+        mark_status(fund_code, "error", error=f"{type(exc).__name__}: {exc}")
+        raise
+    if rows:
+        write_store(fund_code, rows)
+    else:
+        mark_status(fund_code, "empty", row_count=0)
     return rows
