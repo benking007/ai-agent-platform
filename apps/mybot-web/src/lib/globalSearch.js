@@ -1,4 +1,16 @@
 export const SEARCH_KINDS = ['bot', 'analysis', 'library', 'product'];
+
+/** A bare code should surface product hits before analysis history. */
+export function searchQueryPrefersProducts(query) {
+  const text = String(query || '').trim().replace(/\s+/g, '');
+  if (!text || text.length > 12) return false;
+  return /^(?:\d{5,6}|[A-Za-z]{1,5}(?:[.-][A-Za-z])?|XAUUSD|XAGUSD)$/i.test(text);
+}
+
+export function searchResultOrder(query, kind = 'all') {
+  if (kind !== 'all') return [kind];
+  return searchQueryPrefersProducts(query) ? ['product', 'bot', 'analysis', 'library'] : SEARCH_KINDS;
+}
 import { validProductTarget } from './instrumentMentions.js';
 const positiveId = (value) => Number.isSafeInteger(Number(value)) && Number(value) > 0;
 export const searchItemKey = (item) => item?.category === 'product' ? JSON.stringify(validProductTarget(item) && [item.type, item.market || '', item.exchange || '', item.symbol || item.code]) : String(item?.id);

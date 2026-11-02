@@ -10,7 +10,8 @@ import asyncio
 import json
 import math
 import re
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -90,6 +91,115 @@ def iso_date(value):
         return date.fromisoformat(text[:10]).isoformat()
     except ValueError:
         return None
+
+
+def positive(value):
+    result = number(value)
+    return result if result is not None and result > 0 else None
+
+
+def session_day(stamp, market):
+    """Exchange session date. US quotes are stamped in Beijing time by the quote feed."""
+    text = str(stamp or "").strip()
+    if not text:
+        return None
+    if re.fullmatch(r"\d{8}", text) or re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
+        return iso_date(text)
+    shanghai = ZoneInfo("Asia/Shanghai")
+    if re.fullmatch(r"\d{14}", text):
+        try:
+            moment = datetime.strptime(text, "%Y%m%d%H%M%S").replace(tzinfo=shanghai)
+        except ValueError:
+            return None
+    else:
+        cleaned = text.replace("Z", "+00:00")
+        if " " in cleaned and "T" not in cleaned:
+            cleaned = cleaned.replace(" ", "T", 1)
+        try:
+            moment = datetime.fromisoformat(cleaned)
+        except ValueError:
+            return iso_date(text)
+        if moment.tzinfo is None:
+            moment = moment.replace(tzinfo=shanghai)
+    zone = ZoneInfo("America/New_York") if market == "US" else shanghai
+    return moment.astimezone(zone).date().isoformat()
+
+
+def history_points(
+    payload, *, value_keys=("close",), date_keys=("trade_date", "date", "nav_date")
+):
+    points = {}
+    for row in rows(payload):
+        day = iso_date(first(row, *date_keys))
+        close = positive(first(row, *value_keys))
+        if not day or close is None:
+            continue
+        point = {"date": day, "value": close}
+        open_ = positive(first(row, "open"))
+        high = positive(first(row, "high"))
+        low = positive(first(row, "low"))
+        if open_ is not None or high is not None or low is not None:
+            open_ = open_ if open_ is not None else close
+            high = max(high if high is not None else close, open_, close)
+            low = min(low if low is not None else close, open_, close)
+            point.update({"open": open_, "high": high, "low": low, "close": close})
+        points[day] = point
+    return [points[key] for key in sorted(points)]
+
+
+def candle_series(points):
+    if len(points) < 2:
+        return False
+    rich = [
+        point
+        for point in points
+        if positive(point.get("open"))
+        and positive(point.get("high"))
+        and positive(point.get("low"))
+    ]
+    return len(rich) >= max(2, int(len(points) * 0.8))
+
+
+def merge_live_candle(points, quote, market, start):
+    """Fold the realtime OHLC into the session bar. Daily mirrors omit the open session."""
+    last = positive((quote or {}).get("price"))
+    if not quote or not quote.get("available") or last is None:
+        return points, None
+    day = session_day(quote.get("as_of"), market)
+    if not day or day < start:
+        return points, None
+    open_ = positive(quote.get("open")) or last
+    high = positive(quote.get("high")) or max(open_, last)
+    low = positive(quote.get("low")) or min(open_, last)
+    high = max(high, open_, last)
+    low = min(low, open_, last)
+    candle = {
+        "date": day,
+        "value": last,
+        "open": open_,
+        "high": high,
+        "low": low,
+        "close": last,
+        "live": True,
+    }
+    if not points or day > points[-1]["date"]:
+        return [*points, candle], quote.get("as_of")
+    if points[-1]["date"] != day:
+        return points, None
+    previous = points[-1]
+    previous_open = positive(previous.get("open")) or open_
+    previous_high = positive(previous.get("high")) or last
+    previous_low = positive(previous.get("low")) or last
+    merged = {
+        **previous,
+        "value": last,
+        "close": last,
+        "open": previous_open,
+        "high": max(previous_high, high, last),
+        "low": min(previous_low, low, last),
+        "live": True,
+    }
+    return [*points[:-1], merged], quote.get("as_of")
 
 
 def identity(
@@ -369,18 +479,6 @@ async def instrument_quote(asset: AssetIdentity = Depends(identity)):
     }
 
 
-def history_points(
-    payload, *, value_keys=("close",), date_keys=("trade_date", "date", "nav_date")
-):
-    points = {}
-    for row in rows(payload):
-        day = iso_date(first(row, *date_keys))
-        value = number(first(row, *value_keys))
-        if day and value is not None and value > 0:
-            points[day] = {"date": day, "value": value}
-    return [points[k] for k in sorted(points)]
-
-
 @router.get("/history")
 async def instrument_history(
     asset: AssetIdentity = Depends(identity),
@@ -479,18 +577,47 @@ async def instrument_history(
             if fallback_error:
                 errors.append(fallback_error)
     elif asset.market == "US":
-        # This endpoint explicitly uses auto_adjust=True. Never call raw daily 'adjusted'.
-        path = "/api/v1/web/history"
+        # Maintained us_daily carries unadjusted OHLC. yfinance history is close-only
+        # and rate-limits; use it only when the daily feed has no chart.
+        path = "/api/v1/findata/us/quote/daily"
+        ts_code = asset.output("ts_code") or asset.normalized_code
         payload, error = await read(
             path,
             {
-                "symbol": asset.normalized_code,
-                "market": asset.market,
-                "days": RANGES[range],
+                "ts_code": ts_code,
+                "start_date": start.replace("-", ""),
+                "end_date": date.today().strftime("%Y%m%d"),
+                "limit": 1500,
             },
         )
-        points = history_points(payload)
-        basis, source = "adjusted", "yfinance · adjusted daily"
+        points = [
+            p
+            for p in history_points(payload)
+            if start <= p["date"] <= date.today().isoformat()
+        ]
+        source = path
+        if error:
+            errors.append(error)
+        error = None
+        if len(points) < 2:
+            fallback, fallback_error = await read(
+                "/api/v1/web/history",
+                {
+                    "symbol": asset.normalized_code,
+                    "market": "US",
+                    "days": RANGES[range],
+                },
+            )
+            fallback_points = [
+                p
+                for p in history_points(fallback)
+                if start <= p["date"] <= date.today().isoformat()
+            ]
+            if len(fallback_points) > 1:
+                payload, points = fallback, fallback_points
+                basis, source = "adjusted", "yfinance · adjusted daily"
+            if fallback_error:
+                errors.append(fallback_error)
     else:
         path = (
             "/api/v1/findata/etf/daily"
@@ -502,13 +629,33 @@ async def instrument_history(
         source = path
     if error:
         errors.append(error)
-    points = [p for p in points if p["date"] >= start]
+    points = [p for p in points if start <= p["date"] <= date.today().isoformat()]
+    live_as_of = None
+    # Minute candles were retired with XTick. The open session is the realtime
+    # quote's open/high/low/last, dated in the listing's exchange timezone.
+    if asset.asset_kind != "metal" and not otc(asset):
+        try:
+            live = await instrument_quote(asset)
+        except Exception:
+            live = {}
+        points, live_as_of = merge_live_candle(
+            points, (live or {}).get("quote"), asset.market, start
+        )
+    style = (
+        "candle"
+        if candle_series(points) and asset.asset_kind != "metal" and not otc(asset)
+        else "line"
+    )
     return {
         "instrument": subject(asset),
         "range": range,
         "points": points,
         "basis": basis,
+        "style": style,
         "source": source,
+        "live": bool(live_as_of),
+        "live_as_of": live_as_of,
+        "live_source": "fin-data · realtime/quotes OHLC" if live_as_of else None,
         "read_source": (
             payload.get("_read_source") if isinstance(payload, dict) else None
         ),
@@ -819,6 +966,47 @@ def stock_metrics(onepage, dossier, web):
     )
 
 
+def _statement_period(row):
+    return iso_date(row.get("end_date")) or str(row.get("end_date") or "").strip()
+
+
+def _prefer_statement(candidate, current):
+    """One row per report period. Consolidated filings beat parent and single-quarter copies."""
+
+    def rank(row):
+        code = str(row.get("report_type") or "").strip()
+        if code in {"1", "4", "5"}:
+            family = 0
+        elif code in {"", "None"}:
+            family = 1
+        elif code in {"2", "3"}:
+            family = 2
+        else:
+            family = 3
+        updated = 0 if str(row.get("update_flag") or "") in {"1", "Y"} else 1
+        announced = str(row.get("ann_date") or row.get("f_ann_date") or "")
+        return (family, updated, announced)
+
+    left, right = rank(candidate), rank(current)
+    if left[0] != right[0]:
+        return left[0] < right[0]
+    if left[2] != right[2]:
+        return left[2] > right[2]
+    return left[1] < right[1]
+
+
+def _unique_statements(data):
+    chosen = {}
+    for row in data:
+        period = _statement_period(row)
+        if not period:
+            continue
+        current = chosen.get(period)
+        if current is None or _prefer_statement(row, current):
+            chosen[period] = row
+    return sorted(chosen.values(), key=_statement_period, reverse=True)[:3]
+
+
 def financial_rows(onepage, statements, dossier, currency):
     raw = (onepage.get("statements") or {}) if onepage else statements
     definitions = {
@@ -846,11 +1034,7 @@ def financial_rows(onepage, statements, dossier, currency):
     }
     result = []
     for table, fields in definitions.items():
-        data = sorted(
-            rows(raw.get(table)),
-            key=lambda r: str(r.get("end_date") or ""),
-            reverse=True,
-        )[:3]
+        data = _unique_statements(rows(raw.get(table)))
         for key, keys in fields:
             values = [
                 {
@@ -1007,6 +1191,16 @@ async def stock_detail(asset):
         for r in segments
         if str(r.get("end_date") or "") == latest
     ][:10]
+    comparable = (
+        onepage.get("comparable")
+        if isinstance(onepage.get("comparable"), dict)
+        else {}
+    )
+    industry = (
+        comparable.get("industry")
+        if isinstance(comparable.get("industry"), dict)
+        else {}
+    )
     peers = [
         {
             "symbol": r.get("ts_code"),
@@ -1015,7 +1209,7 @@ async def stock_detail(asset):
             "pb": number(r.get("pb")),
             "roe": number(r.get("roe")),
         }
-        for r in rows(onepage.get("comparable"))[:5]
+        for r in rows(comparable)[:5]
     ]
     return {
         "instrument": info,
@@ -1027,13 +1221,71 @@ async def stock_detail(asset):
             "CNY" if is_cn else basic.get("currency") or web.get("financial_currency"),
         ),
         "peers": peers,
-        "peers_as_of": obj(onepage.get("comparable")).get("date"),
+        "peers_as_of": comparable.get("date"),
+        "peers_industry": industry.get("name") or None,
+        "peers_level": industry.get("level") or None,
+        "peers_basis": "industry_valuation_extremes" if peers else None,
         "segments": segments,
         "events": events_from(onepage),
         "errors": errors,
         "stale": bool((onepage.get("cache") or {}).get("stale") or web.get("_stale")),
         "as_of": onepage.get("as_of") or basic.get("end_date"),
     }
+
+
+_FUND_TYPE_BUCKETS = {"non_stock", "stock"}
+_INDEX_NAMES = {
+    "000001.SH": "上证指数",
+    "000016.SH": "上证50",
+    "000300.SH": "沪深300",
+    "000688.SH": "科创50",
+    "000852.SH": "中证1000",
+    "000905.SH": "中证500",
+    "399001.SZ": "深证成指",
+    "399006.SZ": "创业板指",
+    "399673.SZ": "创业板50",
+    "HSI": "恒生指数",
+    "HSTECH": "恒生科技",
+}
+
+
+def present_fund_type(*values):
+    texts = [str(value).strip() for value in values if value not in (None, "")]
+    for text in texts:
+        if text.lower() not in _FUND_TYPE_BUCKETS:
+            return text
+    return texts[0].lower() if texts else None
+
+
+def present_benchmark(value):
+    text = str(value or "").strip()
+    if not text:
+        return None
+    name = _INDEX_NAMES.get(text.upper())
+    if name and name not in text:
+        return f"{name}（{text}）"
+    return text
+
+
+def present_scale(value):
+    amount = number(value)
+    if amount is None:
+        return value
+    text = f"{amount:.2f}".rstrip("0").rstrip(".")
+    return f"{text} 亿元"
+
+
+def holding_period(row):
+    end = iso_date(first(row, "end_date"))
+    if end:
+        return end
+    quarter = str(first(row, "quarter", "period") or "").strip().upper()
+    match = re.fullmatch(r"(\d{4})Q([1-4])", quarter)
+    if match:
+        year, quarter_no = match.groups()
+        month_day = {"1": "03-31", "2": "06-30", "3": "09-30", "4": "12-31"}[quarter_no]
+        return f"{year}-{month_day}"
+    return iso_date(first(row, "period")) or (quarter or None)
 
 
 def fund_metrics_from_detail(detail, *, source="iFund"):
@@ -1076,7 +1328,12 @@ async def fund_detail(asset):
         info = {
             **subject(asset),
             "name": base.get("name") or first(detail, "name", "fund_name"),
-            "fund_type": first(base, "fund_type", "type"),
+            "fund_type": present_fund_type(
+                first(base, "type"),
+                first(detail, "type", "invest_type"),
+                first(base, "fund_type"),
+                first(detail, "fund_type"),
+            ),
         }
         metrics = fund_metrics_from_detail(detail)
         holding_rows = rows(done[1][0])
@@ -1094,20 +1351,17 @@ async def fund_detail(asset):
                 errors_extra = []
         else:
             errors_extra = []
-        period = max(
-            (str(first(r, "quarter", "period", "end_date") or "") for r in holding_rows),
-            default="",
-        )
         holdings = [
             {
                 "name": first(r, "name", "asset_name"),
                 "symbol": first(r, "asset_code", "symbol"),
                 "weight": number(first(r, "hold_ratio", "stk_mkv_ratio", "ratio")),
-                "period": first(r, "quarter", "period", "end_date"),
+                "period": holding_period(r),
             }
             for r in holding_rows
-            if str(first(r, "quarter", "period", "end_date") or "") == period
         ]
+        period = max((str(r.get("period") or "") for r in holdings), default="")
+        holdings = [r for r in holdings if str(r.get("period") or "") == period]
         holdings.sort(
             key=lambda r: r["weight"] if r["weight"] is not None else -1, reverse=True
         )
@@ -1119,11 +1373,12 @@ async def fund_detail(asset):
                 "benchmark",
                 "invest_strategy",
                 "target",
-                "scale",
                 "custodian_bank",
                 "trade_date",
             )
         }
+        facts["benchmark"] = present_benchmark(facts.get("benchmark"))
+        facts["scale"] = present_scale(detail.get("scale"))
         facts["target"] = first(detail, "target", "invest_target")
         return {
             "instrument": info,
@@ -1150,10 +1405,19 @@ async def fund_detail(asset):
     holdings = rows(done[1][0])
     master = obj(obj(done[2][0]).get("item"))
     ifund_base, ifund_detail = ifund_detail_blob(obj(done[3][0]))
-    period = max((str(r.get("end_date") or "") for r in holdings), default="")
-    benchmark = first(base, "track_index", "index_name") or ifund_detail.get(
-        "benchmark"
+    benchmark = present_benchmark(
+        first(base, "index_name", "track_index") or ifund_detail.get("benchmark")
     )
+    holdings = [
+        {
+            "name": r.get("name") or r.get("symbol"),
+            "symbol": r.get("symbol"),
+            "weight": number(r.get("stk_mkv_ratio")),
+            "period": holding_period(r),
+        }
+        for r in holdings
+    ]
+    period = max((str(r.get("period") or "") for r in holdings), default="")
     return {
         "instrument": {
             **subject(asset),
@@ -1161,7 +1425,7 @@ async def fund_detail(asset):
             or first(base, "name", "extname", "csname")
             or first(ifund_detail, "fund_name", "name")
             or ifund_base.get("name"),
-            "fund_type": first(base, "fund_type") or "ETF",
+            "fund_type": present_fund_type(first(base, "fund_type"), "ETF"),
         },
         "metrics": fund_metrics_from_detail(ifund_detail),
         "facts": {
@@ -1171,19 +1435,12 @@ async def fund_detail(asset):
             "custodian_bank": first(base, "custod_name")
             or ifund_detail.get("custodian_bank"),
             "management_fee": base.get("mgt_fee"),
-            "list_date": first(base, "list_date") or master.get("list_date"),
+            "list_date": iso_date(first(base, "list_date") or master.get("list_date"))
+            or first(base, "list_date")
+            or master.get("list_date"),
             "trade_date": ifund_detail.get("trade_date"),
         },
-        "holdings": [
-            {
-                "name": r.get("name") or r.get("symbol"),
-                "symbol": r.get("symbol"),
-                "weight": number(r.get("stk_mkv_ratio")),
-                "period": r.get("end_date"),
-            }
-            for r in holdings
-            if str(r.get("end_date") or "") == period
-        ][:10],
+        "holdings": [r for r in holdings if str(r.get("period") or "") == period][:10],
         "errors": [e for _, e in done if e],
         "as_of": ifund_detail.get("trade_date"),
     }
