@@ -27,6 +27,7 @@ from __future__ import annotations
 from typing import Optional
 
 from fastapi import APIRouter, Query
+from fastapi.responses import JSONResponse
 
 from routes.param_desc import (
     DESC_END_DATE,
@@ -256,9 +257,11 @@ def us_fina_indicator(
 def _sparse_us_fallback(ts_code: str, table: str, limit: int):
     """yfinance, then SEC companyfacts, when Tushare US finance is an empty success."""
     try:
-        from clients.us_sparse_fina import rows_for
+        from clients.us_sparse_fina import SecUserAgentError, rows_for
 
         rows = rows_for(ts_code, table, limit=limit)
+    except SecUserAgentError as exc:
+        return JSONResponse(status_code=503, content={"error": str(exc)})
     except Exception:
         return None
     if not rows:

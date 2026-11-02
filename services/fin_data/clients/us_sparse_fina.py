@@ -7,11 +7,17 @@
 2. SEC companyfacts (no API key): ``Revenues`` and ``NetIncomeLoss`` for BRK-B
 
 Figures are copied from the upstream filing or statement. Empty stays empty.
+
+SEC fair access requires ``SEC_USER_AGENT`` (application name plus a contact
+email). The variable is read only here. When it is missing, the SEC leg
+raises ``SecUserAgentError`` instead of sending an empty or placeholder
+User-Agent. yfinance does not need the variable.
 """
 
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import sqlite3
@@ -21,6 +27,22 @@ import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+logger = logging.getLogger("fin-data.us_sparse_fina")
+
+_SEC_UA_MESSAGE = (
+    "SEC_USER_AGENT 未配置或未包含联系邮箱。"
+    "SEC fair access 要求 User-Agent 同时写明应用名和可联系邮箱"
+    "（https://www.sec.gov/os/accessing-edgar-data）。"
+    "请在 fin-data 的 .env（生产也可写在 /etc/fin-data-prod.env）设置，例如 "
+    "SEC_USER_AGENT=ai-agent-platform fin-data ops@example.com。"
+    "未配置时不会发 SEC 请求，也不会把这次失败记成空数据。"
+)
+
+
+class SecUserAgentError(RuntimeError):
+    """``SEC_USER_AGENT`` is unset or has no contact email."""
+
 
 SEC_SOURCE = "sec/companyfacts"
 YF_SOURCE = "yfinance/annual"
@@ -89,13 +111,23 @@ def sec_ticker(ts_code: str) -> str:
     return text.replace(".", "-")
 
 
+def sec_user_agent() -> str:
+    """Return the configured SEC User-Agent, or raise if it cannot be used.
+
+    SEC rejects anonymous clients. A placeholder address is not a substitute:
+    operators set a real contact in the environment, and this function refuses
+    to invent one.
+    """
+    raw = os.getenv("SEC_USER_AGENT", "").strip()
+    if raw and "@" in raw:
+        return raw
+    logger.error(_SEC_UA_MESSAGE)
+    raise SecUserAgentError(_SEC_UA_MESSAGE)
+
+
 def _headers() -> dict[str, str]:
     return {
-        # SEC 拒绝不含联系邮箱的 UA（company_tickers 会 403）。可用 SEC_USER_AGENT 换成真实联系人。
-        "User-Agent": os.getenv(
-            "SEC_USER_AGENT",
-            "ai-agent-platform fin-data research@example.com",
-        ),
+        "User-Agent": sec_user_agent(),
         "Accept": "application/json",
     }
 
@@ -506,6 +538,9 @@ def bundle_for(ts_code: str, *, limit: int = 3, refresh: bool = False) -> dict[s
             return read_store(key)
     try:
         bundle = _live_bundle(key, limit=limit)
+    except SecUserAgentError as exc:
+        mark_status(key, "error", error=str(exc))
+        raise
     except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError) as exc:
         mark_status(key, "error", error=f"{type(exc).__name__}: {exc}")
         # 日更必须把失败抛回去，cron 才能重试并记 failed。读路径才允许退回上次快照。
