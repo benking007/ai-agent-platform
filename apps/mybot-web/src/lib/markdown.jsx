@@ -7,10 +7,6 @@ import { headingIdsInOrder, remarkHeadingIds } from './markdownHeadings.js';
 import { repairCjkEmphasisFlanking } from './markdownFlanking.js';
 import { botIdFromMentionHref, mentionBots, mentionHref, splitBotMentions } from './mentions.js';
 import { publicShareUrlTransform } from './publicShareSafety.js';
-import { useInstrumentDetails } from '../features/investment/InstrumentDetailsProvider.jsx';
-import ProductMention from '../features/investment/ProductMention.jsx';
-import useInstrumentMentions from '../features/investment/useInstrumentMentions.js';
-import { remarkInstrumentMentions, splitProductMentions } from './instrumentMentions.js';
 
 function PublicShareAnchor({ href, children }) {
   if (!href) return <span>{children}</span>;
@@ -55,9 +51,7 @@ export function BotMention({ bot, onOpenBot }) {
   );
 }
 
-function MarkdownAnchor({ href, children, node: _node, bots, onOpenBot, products = [], ...rest }) {
-  const productIndex = _node?.properties?.['data-instrument-mention'];
-  if (productIndex != null && products[Number(productIndex)]) return <ProductMention match={products[Number(productIndex)]}>{children}</ProductMention>;
+function MarkdownAnchor({ href, children, node: _node, bots, onOpenBot, ...rest }) {
   const mentionId = botIdFromMentionHref(href);
   if (mentionId) {
     const bot = mentionBots(bots).find((item) => String(item.id) === mentionId);
@@ -133,28 +127,21 @@ export function remarkBotMentions(bots) {
   };
 }
 
-export function PlainTextWithEmails({ text, bots = null, onOpenBot = null, resolveProducts = true }) {
-  const details = useInstrumentDetails();
-  const products = useInstrumentMentions(text, resolveProducts && Boolean(details));
+export function PlainTextWithEmails({ text, bots = null, onOpenBot = null }) {
   const mentions = splitBotMentions(text, bots);
   if (mentions.length === 1 && mentions[0].type === 'text') {
-    return renderEmailParts(mentions[0].value, 'mail', products);
+    return renderEmailParts(mentions[0].value, 'mail');
   }
   return mentions.map((part, index) => (
     part.type === 'mention'
       ? <BotMention key={`mention-${index}`} bot={part.bot} onOpenBot={onOpenBot} />
-      : <span key={`chunk-${index}`}>{renderEmailParts(part.value, `mail-${index}`, products)}</span>
+      : <span key={`chunk-${index}`}>{renderEmailParts(part.value, `mail-${index}`)}</span>
   ));
 }
 
-function renderEmailParts(text, keyPrefix, products = []) {
+function renderEmailParts(text, keyPrefix) {
   const parts = splitEmailSegments(text);
-  function productParts(value) {
-    return splitProductMentions(value, products).map((part, index) => part.type === 'product'
-      ? <ProductMention key={index} match={{ text: part.value, targets: part.targets }}>{part.value}</ProductMention>
-      : part.value);
-  }
-  if (parts.length === 1 && parts[0].type === 'text') return productParts(parts[0].value);
+  if (parts.length === 1 && parts[0].type === 'text') return parts[0].value;
   return parts.map((part, index) => (
     part.type === 'email'
       ? (
@@ -162,7 +149,7 @@ function renderEmailParts(text, keyPrefix, products = []) {
           {part.value}
         </a>
       )
-      : <span key={`${keyPrefix}-text-${index}`}>{productParts(part.value)}</span>
+      : <span key={`${keyPrefix}-text-${index}`}>{part.value}</span>
   ));
 }
 
@@ -201,9 +188,7 @@ function buildAnchoredComponents() {
   };
 }
 
-export function BotMarkdown({ text, withHeadingIds = false, bots = null, onOpenBot = null, publicShare = false, resolveProducts = true }) {
-  const details = useInstrumentDetails();
-  const products = useInstrumentMentions(text, !publicShare && resolveProducts && Boolean(details));
+export function BotMarkdown({ text, withHeadingIds = false, bots = null, onOpenBot = null, publicShare = false }) {
   const source = useMemo(() => repairCjkEmphasisFlanking(text), [text]);
   const ids = useMemo(
     () => (withHeadingIds ? headingIdsInOrder(text) : []),
@@ -211,15 +196,15 @@ export function BotMarkdown({ text, withHeadingIds = false, bots = null, onOpenB
   );
   const components = useMemo(() => {
     const anchor = function Anchor(props) {
-      return <MarkdownAnchor {...props} bots={bots} onOpenBot={onOpenBot} products={products} />;
+      return <MarkdownAnchor {...props} bots={bots} onOpenBot={onOpenBot} />;
     };
     const base = withHeadingIds ? buildAnchoredComponents() : baseMarkdownComponents;
     if (publicShare) return { ...base, a: PublicShareAnchor, img: PublicShareImage };
     return { ...base, a: anchor };
-  }, [withHeadingIds, ids, bots, onOpenBot, publicShare, products]);
+  }, [withHeadingIds, ids, bots, onOpenBot, publicShare]);
   const remarkPlugins = useMemo(
-    () => [remarkGfm, remarkMailtoEmails, remarkBotMentions(publicShare ? null : bots), remarkInstrumentMentions(products), ...(withHeadingIds ? [remarkHeadingIds(ids)] : [])],
-    [bots, publicShare, products, withHeadingIds, ids],
+    () => [remarkGfm, remarkMailtoEmails, remarkBotMentions(publicShare ? null : bots), ...(withHeadingIds ? [remarkHeadingIds(ids)] : [])],
+    [bots, publicShare, withHeadingIds, ids],
   );
   if (!text) return null;
   return (

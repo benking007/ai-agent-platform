@@ -1,6 +1,41 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { fitPanels, investmentMinWidth, keyboardPanelWidth, normalizeRailWidth, pointerPanelWidth, readPanelPreferences, settlePanelWidth, writePanelPreferences } from './panelSizing.js';
+import { fitPanels, investmentMinWidth, INVESTMENT_VISIBILITY_STORAGE_KEY, keyboardPanelWidth, normalizeRailWidth, PANEL_STORAGE_KEY, pointerPanelWidth, readInvestmentVisibility, readPanelPreferences, settlePanelWidth, writeInvestmentVisibility, writePanelPreferences } from './panelSizing.js';
+
+test('investment sidebar restores both open and closed choices across fresh reads', () => {
+  const rows = new Map();
+  const storage = { getItem: (key) => rows.get(key), setItem: (key, value) => rows.set(key, value) };
+  assert.deepEqual(readInvestmentVisibility(storage), { desktop: true, mobile: false });
+  for (const open of [false, true, false]) {
+    writeInvestmentVisibility('desktop', open, storage);
+    assert.deepEqual(readInvestmentVisibility(storage), { desktop: open, mobile: false });
+  }
+});
+test('mobile and desktop visibility choices do not overwrite each other or saved widths', () => {
+  const rows = new Map([[PANEL_STORAGE_KEY, '{"left":320,"right":410}']]);
+  const storage = { getItem: (key) => rows.get(key), setItem: (key, value) => rows.set(key, value) };
+  writeInvestmentVisibility('desktop', false, storage);
+  writeInvestmentVisibility('mobile', true, storage);
+  assert.deepEqual(readInvestmentVisibility(storage), { desktop: false, mobile: true });
+  writePanelPreferences(storage, { left: 390, right: 520 });
+  assert.deepEqual(readInvestmentVisibility(storage), { desktop: false, mobile: true });
+  writeInvestmentVisibility('mobile', false, storage);
+  assert.deepEqual(readInvestmentVisibility(storage), { desktop: false, mobile: false });
+  assert.deepEqual(readPanelPreferences(storage), { left: 390, right: 520 });
+});
+test('invalid or inaccessible sidebar visibility preferences fall back without breaking controls', () => {
+  for (const raw of ['invalid', 'null', '[]', '{"desktop":"false","mobile":1}']) {
+    assert.deepEqual(readInvestmentVisibility({ getItem: () => raw }), { desktop: true, mobile: false });
+  }
+  const blocked = { getItem() { throw new Error('blocked'); }, setItem() { throw new Error('blocked'); } };
+  assert.deepEqual(readInvestmentVisibility(blocked), { desktop: true, mobile: false });
+  assert.doesNotThrow(() => writeInvestmentVisibility('desktop', false, blocked));
+  const rows = new Map([[INVESTMENT_VISIBILITY_STORAGE_KEY, '{"desktop":false,"mobile":true}']]);
+  const storage = { getItem: (key) => rows.get(key), setItem: (key, value) => rows.set(key, value) };
+  writeInvestmentVisibility('unknown', true, storage);
+  writeInvestmentVisibility('desktop', 'false', storage);
+  assert.deepEqual(readInvestmentVisibility(storage), { desktop: false, mobile: true });
+});
 
 test('settled widths preserve the 240px expanded minimum and cap at 400', () => {
   for (const value of [null, undefined, NaN, Infinity, -3, 88, 239]) assert.equal(normalizeRailWidth(value), 88);

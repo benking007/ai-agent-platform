@@ -54,6 +54,7 @@ import BotFace from '../components/BotFace.jsx';
 import ImageGallery from '../components/ImageGallery.jsx';
 import BotRail from '../components/BotRail.jsx';
 import usePanelSizes from '../components/usePanelSizes.js';
+import { readInvestmentVisibility, writeInvestmentVisibility } from '../lib/panelSizing.js';
 import PeerThread from '../components/PeerThread.jsx';
 import ShareDialog from '../components/ShareDialog.jsx';
 import BotPageShareDialog from '../components/BotPageShareDialog.jsx';
@@ -362,7 +363,7 @@ export function Reader({ reader, botId = null, shareSessionId, shareMessages, on
           </div>
           <div className="reader-body" ref={readerBodyRef}>
             <div className="reader-content">
-              <h1 className="reader-doc-title"><PlainTextWithEmails text={title} resolveProducts={false} /></h1>
+              <h1 className="reader-doc-title"><PlainTextWithEmails text={title} /></h1>
               {phase === 'loading' ? (
                 <>
                   <p className="reader-sr" role="status">{t('chat.opening')}</p>
@@ -703,8 +704,8 @@ export default function Chat({ creating = false }) {
     setRechargeProfile(profile);
     setRechargeOpen(true);
   }, []);
-  // Desktop starts with three columns; mobile drawers stay closed until opened.
-  const [investmentVisibility, setInvestmentVisibility] = useState({ desktop: true, mobile: false });
+  // Read before first paint; desktop and mobile remember their own last choice.
+  const [investmentVisibility, setInvestmentVisibility] = useState(readInvestmentVisibility);
   const { id } = useParams();
   const focusIdRef = useRef(id);
   focusIdRef.current = id;
@@ -1034,6 +1035,7 @@ export default function Chat({ creating = false }) {
   const investmentOpen = investmentVisibility[investmentMode];
   const setInvestmentOpen = useCallback((open) => {
     setInvestmentVisibility((current) => ({ ...current, [investmentMode]: open }));
+    writeInvestmentVisibility(investmentMode, open);
   }, [investmentMode]);
   const shellStyle = {
     '--rail-w': `${panels.left}px`,
@@ -2408,7 +2410,7 @@ export default function Chat({ creating = false }) {
                 <div key={`bot-${index}`} className="bot-turn">
                   {item.text ? (
                     <div className={`bubble bot${item.streaming ? ' is-streaming' : ''}`}>
-                      <BotMarkdown text={item.text} bots={bots} onOpenBot={openBot} resolveProducts={!item.streaming} />
+                      <BotMarkdown text={item.text} bots={bots} onOpenBot={openBot} />
                       {item.streaming ? <span className="stream-caret" aria-hidden="true" /> : null}
                     </div>
                   ) : null}

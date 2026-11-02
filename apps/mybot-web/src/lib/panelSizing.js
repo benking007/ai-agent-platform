@@ -4,12 +4,31 @@ export const RAIL_COLLAPSE_AT = 240;
 export const RAIL_MAX = 400;
 export const INVESTMENT_MAX = 530;
 export const PANEL_STORAGE_KEY = 'mybot_panel_sizes_v1';
+export const INVESTMENT_VISIBILITY_STORAGE_KEY = 'mybot_investment_visibility_v1';
 export const MOBILE_BREAKPOINT = 720;
 const CENTER_MIN = 360;
 const CHAT_GUTTERS = 10;
 
 const finite = (value) => typeof value === 'number' && Number.isFinite(value);
 const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
+
+function browserStorage() { try { return globalThis.localStorage; } catch { return undefined; } }
+
+export function readInvestmentVisibility(storage = browserStorage()) {
+  const defaults = { desktop: true, mobile: false };
+  try {
+    const value = JSON.parse(storage?.getItem(INVESTMENT_VISIBILITY_STORAGE_KEY) || '{}');
+    return Object.fromEntries(Object.entries(defaults).map(([mode, fallback]) => [mode, typeof value?.[mode] === 'boolean' ? value[mode] : fallback]));
+  } catch { return defaults; }
+}
+
+export function writeInvestmentVisibility(mode, open, storage = browserStorage()) {
+  if (!['desktop', 'mobile'].includes(mode) || typeof open !== 'boolean') return;
+  try {
+    const current = readInvestmentVisibility(storage);
+    storage?.setItem(INVESTMENT_VISIBILITY_STORAGE_KEY, JSON.stringify({ ...current, [mode]: open }));
+  } catch { /* A blocked preference store must not disable the toggle. */ }
+}
 
 export function pointerPanelWidth({ side, start, startX, clientX, minimum, maximum }) {
   const width = start + (clientX - startX) * (side === 'right' ? -1 : 1);
