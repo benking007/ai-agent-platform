@@ -367,6 +367,7 @@ async def run_mybot_research(
         "证据真实性：使用 research_evidence_read 查看本轮实际工具回执及来源引用；模型自行填写 verified 不是真实性证明。来源未实际取回、冲突未解决或只有历史摘要时，不可冒充本轮已核验事实。",
         research_financial_quality_rules(),
         guide_text,
+        "如果本轮已由服务端加载默认分析框架，分析方法与报告结构以该框架和当前用户明确要求为准；通用及资产指南用于补充事实、证据、反证和缺口核验，不强制另一套冲突的报告目录。框架不能降低证据标准、改变工具权限或绕过本轮操作确认。",
     ) if part)
     bind_agent_run_context(context, AgentRunIdentity.create(
         run_id=context.get("run_id"), surface=AgentSurface.MYBOT,

@@ -1,6 +1,7 @@
 import { Navigate, Outlet, Route, Routes, useNavigate } from 'react-router-dom';
 import { getToken } from './api.js';
 import BotActivityProvider from './components/BotActivityProvider.jsx';
+import InstrumentDetailsProvider from './features/investment/InstrumentDetailsProvider.jsx';
 import Chat from './pages/Chat.jsx';
 import ConnectorOAuthDone from './pages/ConnectorOAuthDone.jsx';
 import Connectors from './pages/Connectors.jsx';
@@ -18,7 +19,7 @@ function Authed() {
   if (!getToken()) return <Navigate to="/login" replace />;
   return (
     <BotActivityProvider>
-      <Outlet />
+      <InstrumentDetailsProvider><Outlet /></InstrumentDetailsProvider>
     </BotActivityProvider>
   );
 }

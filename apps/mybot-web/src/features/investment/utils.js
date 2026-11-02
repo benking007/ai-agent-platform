@@ -5,7 +5,7 @@ const LISTED_FUND_EXCHANGES = new Set(['SH', 'SZ', 'XSHG', 'XSHE', 'SSE', 'SZSE'
 export function isFundItem(item) {
   return item?.type === 'fund' && !LISTED_FUND_EXCHANGES.has(String(item.exchange || '').toUpperCase());
 }
-export function isInvestmentItem(item) { return ['stock', 'hk', 'us', 'fund'].includes(item?.type); }
+export function isInvestmentItem(item) { return ['stock', 'hk', 'us', 'fund', 'etf', 'metal'].includes(item?.type); }
 export function emptyProfile(source = {}) { return Object.fromEntries(PROFILE_FIELDS.map((key) => [key, typeof source[key] === 'string' ? source[key] : ''])); }
 export function profileCount(source) { return PROFILE_FIELDS.filter((key) => source?.[key]?.trim()).length; }
 export function profileChanged(a, b) { return PROFILE_FIELDS.some((key) => (a?.[key] || '').trim() !== (b?.[key] || '').trim()); }
@@ -24,8 +24,10 @@ export function formatPrice(item, quote, language) {
 }
 export function marketLabel(item) { return item.type === 'us' ? 'US' : item.type === 'hk' ? 'HK' : item.market || 'CN'; }
 
-export function usableSearchResults(rows, funds) {
-  return (rows || []).filter((item) => isInvestmentItem(item) && isFundItem(item) === funds);
+export function usableSearchResults(rows, funds, query = '') {
+  const result = (rows || []).filter((item) => isInvestmentItem(item) && isFundItem(item) === funds);
+  if (!funds && /^(黄金|国际黄金|伦敦金|gold|xauusd)$/i.test(query.trim()) && !result.some((r) => r.type === 'metal' && (r.code || r.symbol) === 'XAUUSD')) result.push({ code: 'XAUUSD', name: 'XAUUSD', type: 'metal', market: 'GLOBAL' });
+  return result;
 }
 
 // myfund also accepts a six-digit OTC fund code when directory search is empty.

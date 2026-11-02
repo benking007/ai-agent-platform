@@ -188,7 +188,9 @@ def _period_for_days(days: int) -> str:
         return "6mo"
     if days <= 180:
         return "1y"
-    return "2y"
+    if days <= 500:
+        return "2y"
+    return "5y"
 
 
 def _close_series_from_hist(hist: Any) -> Any | None:
@@ -451,7 +453,7 @@ async def api_web_quote(
 async def api_web_history(
     symbol: str = Query(..., description="股票/ETF 代码。US: GDX / AAPL"),
     market: str = Query("US", description="HK / US / auto"),
-    days: int = Query(90, ge=1, le=365, description="返回最近 N 个交易日收盘价，默认 90，上限 365"),
+    days: int = Query(90, ge=1, le=1100, description="返回最近 N 个交易日收盘价，默认 90，上限 1100"),
 ):
     """yfinance 日线收盘价。成功 6h / 失败 10min 模块缓存。"""
     symbol = (symbol or "").strip()

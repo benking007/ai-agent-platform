@@ -10,10 +10,14 @@ import LazyDialog from '../../components/LazyDialog.jsx';
 import { botSkillsLoadingShell } from '../../components/lazyDialogShells.js';
 import { automationTheme } from '../../lib/automationTheme.js';
 import { botSkillsApi } from '../../features/skills/api.js';
+import { agreementCount, workAgreementText } from '../../lib/workAgreement.js';
 import { botSharePageText } from '../../lib/botSharePageStrings.js';
 const loadSkillsDialog = () => import('../../features/skills/SkillsDialog.jsx');
 
 function RowIcon({ kind }) {
+  if (kind === 'role') {
+    return <span className="manage-row-icon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"><circle cx="12" cy="8" r="4" /><path d="M4 21a8 8 0 0 1 16 0M18 3h4M20 1v4" /></svg></span>;
+  }
   if (kind === 'shares') {
     return <span className="manage-row-icon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"><circle cx="18" cy="5" r="3" /><circle cx="6" cy="12" r="3" /><circle cx="18" cy="19" r="3" /><path d="m8.6 10.5 6.8-4M8.6 13.5l6.8 4" /></svg></span>;
   }
@@ -179,6 +183,7 @@ export default function BotManageHome() {
         )}
       </div>
       <nav className="manage-menu" aria-label={t('manage.title')} ref={historyAnchorRef}>
+        <ManageRow to={`/${botId}/manage/edit`} kind="role" label={workAgreementText(language, 'title')} badge={workAgreementText(language, 'count', { count: agreementCount(bot?.work_agreement) })} />
         <ManageRow
           onClick={() => setAnalysisHistoryOpen(true)}
           buttonRef={historyTriggerRef}

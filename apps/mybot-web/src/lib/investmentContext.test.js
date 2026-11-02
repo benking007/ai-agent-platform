@@ -15,7 +15,7 @@ test('investment fields remain optional and all can be cleared', () => {
 
 test('exchange ETFs stay in stocks and OTC/QDII funds stay in funds, matching myfund', () => {
   const rows = [{ type: 'fund', exchange: 'SH', code: '510300' }, { type: 'fund', exchange: 'SZSE', code: '159915' }, { type: 'fund', code: '000001' }, { type: 'us', code: 'AAPL' }, { type: 'metal', code: 'XAUUSD' }];
-  assert.deepEqual(usableSearchResults(rows, false).map((row) => row.code), ['510300', '159915', 'AAPL']);
+  assert.deepEqual(usableSearchResults(rows, false).map((row) => row.code), ['510300', '159915', 'AAPL', 'XAUUSD']);
   assert.deepEqual(usableSearchResults(rows, true).map((row) => row.code), ['000001']);
   assert.equal(isFundItem({ type: 'fund', exchange: 'OTC' }), true);
 });

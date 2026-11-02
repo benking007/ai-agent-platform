@@ -18,6 +18,7 @@ from app.mybot_local import bot_chat_tool_allowlist
 from app.mybot_messaging import MAIL_ADDRESS, messaging_runtime_hint
 from app.mybot_wake import finalize_schedule_wake
 from app.notify import SendResult, _dump_channel_config
+from app.tests import patch_mybot_local_billing
 
 
 class MessagingTests(unittest.IsolatedAsyncioTestCase):

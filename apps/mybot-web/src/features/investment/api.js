@@ -19,10 +19,16 @@ export const investmentApi = {
   search: (text, funds, signal) => request(`/api/search/local${query({ q: text, limit: 12, type: funds ? 'fund' : undefined })}`, { signal }),
   add: (body) => request('/api/watchlist', { method: 'POST', body }),
   remove: (id) => request(`/api/watchlist/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  instrument: (section, target, signal, range) => request(`/api/instruments/${section}${query({ symbol: target.symbol, type: target.type, market: target.market, exchange: target.exchange, range })}`, { signal }),
 };
 
-export async function loadQuotes(groupId, signal) {
-  const results = await Promise.allSettled([investmentApi.quotes(groupId, signal), investmentApi.funds(groupId, signal)]);
+export async function loadQuotes(groupId, signal, items = []) {
+  const metals = items.filter((item) => item.type === 'metal');
+  const results = await Promise.allSettled([investmentApi.quotes(groupId, signal), investmentApi.funds(groupId, signal), ...metals.map(async (item) => {
+    const value = await investmentApi.instrument('quote', item, signal);
+    if (!value.quote?.available) throw new Error('Quote unavailable');
+    return { items: [{ id: item.id, price: value.quote.price, change_pct: value.quote.change_pct, updated_at: value.quote.as_of }] };
+  })]);
   const rows = results.filter((result) => result.status === 'fulfilled').flatMap((result) => result.value?.items || []);
   return { quotes: Object.fromEntries(rows.map((row) => [row.id, row])), error: results.find((result) => result.status === 'rejected')?.reason || null };
 }

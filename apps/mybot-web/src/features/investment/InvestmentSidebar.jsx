@@ -9,6 +9,8 @@ import {
 import FeatureDialog from '../automations/components/FeatureDialog.jsx';
 import PanelResizeHandle from '../../components/PanelResizeHandle.jsx';
 import { investmentApi, loadQuotes } from './api.js';
+import useQuotePolling from './useQuotePolling.js';
+import { useInstrumentDetails } from './InstrumentDetailsProvider.jsx';
 import { formatChange, formatPrice, finiteNumber, marketLabel, profileCount } from './utils.js';
 import './styles.css';
 
@@ -28,6 +30,7 @@ export function QuoteChange({ value }) {
 
 export default function InvestmentSidebar({ open, onOpenChange, width, minWidth = 300, maxWidth = 530, onResize }) {
   const { t, language } = useTranslation();
+  const details = useInstrumentDetails();
   const [compact, setCompact] = useState(() => window.matchMedia('(max-width: 720px)').matches);
   const [context, setContext] = useState(null);
   const [quotes, setQuotes] = useState({});
@@ -59,24 +62,19 @@ export default function InvestmentSidebar({ open, onOpenChange, width, minWidth 
     if (!open) return undefined;
     const controller = new AbortController();
     setLoading(true);
-    investmentApi.context(controller.signal).then(async (data) => {
+    investmentApi.context(controller.signal).then((data) => {
       if (controller.signal.aborted) return;
       setContext(data); setError(null); setLoading(false);
-      const groups = [...new Set((data.watchlist || []).slice(0, 4).map((item) => item.group_id))];
-      const results = await Promise.all(groups.map((id) => loadQuotes(id, controller.signal)));
-      if (controller.signal.aborted) return;
-      setQuotes(Object.assign({}, ...results.map((result) => result.quotes)));
-      setQuoteError(results.some((result) => Boolean(result.error)));
     }).catch((err) => { if (!controller.signal.aborted) { setError(err); setLoading(false); } });
     return () => controller.abort();
   }, [open, revision]);
-  useEffect(() => {
-    if (!open || dialog) return undefined;
-    const update = () => { if (document.visibilityState === 'visible') refresh(); };
-    const timer = window.setInterval(update, 60000);
-    window.addEventListener('focus', update);
-    return () => { window.clearInterval(timer); window.removeEventListener('focus', update); };
-  }, [open, dialog, refresh]);
+  const quoteGroups = [...new Set((context?.watchlist || []).slice(0, 4).map((item) => item.group_id))];
+  useQuotePolling(open && !dialog && !details?.detailOpen && !loading && quoteGroups.length > 0, JSON.stringify(quoteGroups), async (signal) => {
+    const results = await Promise.all(quoteGroups.map((id) => loadQuotes(id, signal, (context?.watchlist || []).filter((item) => item.group_id === id))));
+    if (signal.aborted) return;
+    setQuotes((prev) => Object.assign({}, prev, ...results.map((result) => result.quotes)));
+    setQuoteError(results.some((result) => Boolean(result.error)));
+  });
 
   function close() { onOpenChange(false); }
   function updatedProfile(profile) { if (alive.current) { setContext((prev) => prev ? { ...prev, preferences: profile } : prev); refresh(); } }
@@ -88,7 +86,7 @@ export default function InvestmentSidebar({ open, onOpenChange, width, minWidth 
       {!context && loading ? <div className="investment-skeleton" role="status" aria-label={t('manage.loading')}>{[1, 2, 3, 4].map((key) => <div key={key}><i /><i /></div>)}</div> : null}
       {context && !context.total ? <div className="investment-empty"><p>{t('invest.empty')}</p></div> : null}
       {context?.watchlist?.length ? <ul className="investment-preview-list">{context.watchlist.slice(0, 4).map((item) => <li key={item.id}>
-        <div className="investment-instrument"><strong title={item.name || item.symbol}>{item.name || item.symbol}</strong><small>{item.symbol} · {marketLabel(item)}</small></div>
+        <button type="button" className="investment-instrument instrument-instrument-link" onClick={() => details?.openInstrument(item, { groupId: item.group_id, onAdded: refresh, onAsk: () => onOpenChange(false) })}><strong title={item.name || item.symbol}>{item.name || item.symbol}</strong><small>{item.symbol} · {marketLabel(item)}</small></button>
         <div className="investment-preview-quote"><QuoteChange value={quotes[item.id]?.change_pct} /><small>{formatPrice(item, quotes[item.id], language)}</small></div>
       </li>)}</ul> : null}
       <button type="button" className="investment-add" onPointerEnter={() => { void loadWatchlist(); }} onClick={() => setDialog('watchlist')}><span aria-hidden="true">＋</span>{t('invest.add')}</button>
@@ -108,7 +106,8 @@ export default function InvestmentSidebar({ open, onOpenChange, width, minWidth 
       <header className="investment-sidebar-top"><span>{t('invest.title')}</span><button ref={collapse} type="button" aria-label={t('invest.collapse')} title={t('invest.collapse')} aria-expanded={true} aria-controls="investment-sidebar" onClick={close}><PanelIcon open /></button></header>
       <div className="investment-sidebar-scroll">{content}</div>
     </aside> : null}
-    {open && compact ? <FeatureDialog title={t('invest.title')} className="investment-drawer" onClose={close}>{content}</FeatureDialog> : null}
+    {/* Only one mobile modal at a time, including when crossing the breakpoint. */}
+    {open && compact && !dialog ? <FeatureDialog title={t('invest.title')} className="investment-drawer" onClose={close}>{content}</FeatureDialog> : null}
     {dialog === 'watchlist' ? <LazyDialog load={loadWatchlist} Fallback={investmentWatchlistLoadingShell} title={t('invest.watchlist')} initialGroup={activeGroup} onGroupChange={setActiveGroup} onChanged={refresh} onClose={() => setDialog(null)} /> : null}
     {dialog === 'preferences' ? <LazyDialog load={loadPreferences} Fallback={investmentPreferencesLoadingShell} title={t('invest.preferences')} onSaved={updatedProfile} onClose={() => setDialog(null)} /> : null}
   </>;

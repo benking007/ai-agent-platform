@@ -729,6 +729,7 @@ def _migrate_mysql(conn) -> None:
             "governance_flag": "VARCHAR(16) NULL",
         },
         "mybot": {
+            "work_agreement_json": "TEXT NULL",
             "expert_mounted": "TINYINT(1) NOT NULL DEFAULT 1",
             "delivery_peer_bot_id": "BIGINT NULL",
         },
@@ -1554,6 +1555,12 @@ def ensure_mybot_p2_schema(conn) -> None:
 
     ensure_mybot_page_share_schema(conn)
     ensure_mybot_message_request_schema(conn)
+    if _is_mysql_conn(conn):
+        _mysql_add_column_if_missing(conn, "mybot", "work_agreement_json", "TEXT NULL")
+    else:
+        bot_columns = table_columns(conn, "mybot")
+        if bot_columns and "work_agreement_json" not in bot_columns:
+            conn.execute("ALTER TABLE mybot ADD COLUMN work_agreement_json TEXT")
     if _is_mysql_conn(conn):
         if not table_columns(conn, "mybot_run"):
             return

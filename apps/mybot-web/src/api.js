@@ -138,6 +138,7 @@ export const authApi = {
 };
 
 export const mybotsApi = {
+  frameworks: (botId, options) => request(`/api/mybots/${encodeURIComponent(botId)}/frameworks`, options),
   list: () => request('/api/mybots'),
   get: (botId) => request(`/api/mybots/${encodeURIComponent(botId)}`),
   create: (body) => request('/api/mybots', { method: 'POST', body }),

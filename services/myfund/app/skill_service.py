@@ -113,10 +113,11 @@ def dumps(value):
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
 
 
-def owned_bot(uid, bid):
+def owned_bot(uid, bid, *, allow_disabled=False):
     with get_conn() as conn:
         row = conn.execute(
-            "SELECT id FROM mybot WHERE user_id = ? AND id = ? AND enabled = 1",
+            "SELECT id FROM mybot WHERE user_id = ? AND id = ?"
+            + ("" if allow_disabled else " AND enabled = 1"),
             (uid, bid),
         ).fetchone()
     if not row:
@@ -189,8 +190,8 @@ def tool_options(uid=None):
     return options
 
 
-def policy_tools(uid, bid):
-    owned_bot(uid, bid)
+def policy_tools(uid, bid, *, allow_disabled=False):
+    owned_bot(uid, bid, allow_disabled=allow_disabled)
     with get_conn() as conn:
         row = conn.execute(
             "SELECT tools_json FROM skill_bot_policy WHERE user_id = ? AND bot_id = ?",
@@ -673,15 +674,15 @@ def disable(sid, uid=None, bid=None, admin=False):
     return {"ok": True}
 
 
-def runtime_catalog(uid, bid):
-    owned_bot(uid, bid)
+def runtime_catalog(uid, bid, *, allow_disabled=False):
+    owned_bot(uid, bid, allow_disabled=allow_disabled)
     bootstrap_creator()
     with get_conn() as conn:
         rows = conn.execute(
             "SELECT p.*,v.files_json,v.tools_json,v.content_hash,v.status FROM skill_package p JOIN skill_version v ON v.id = p.active_version AND v.skill_id = p.id WHERE p.enabled = 1 AND v.status = 'passed' AND (p.scope = 'shared' OR (p.user_id = ? AND p.bot_id = ?))",
             (uid, bid),
         ).fetchall()
-    allowed = policy_tools(uid, bid)
+    allowed = policy_tools(uid, bid, allow_disabled=allow_disabled)
     from .official_bot_skills import visible_official_rows
 
     official_rows, suppressed = visible_official_rows()

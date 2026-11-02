@@ -520,6 +520,16 @@ async def _execute_light_chat(
     from .skill_service import filter_tools, runtime_hint
 
     system_extra += runtime_hint(int(user_id), int(bot_id), turn.user_message)
+    from .mybot_work_agreement import runtime_agreement, is_analysis_request
+    from .mybot_research import classify_research_intent
+    agreement_intent = classify_research_intent(
+        text, history=list(getattr(history_pack, "messages", ()) or ()),
+        symbols=symbols, user_turn=turn.user_message,
+    )
+    system_extra += "\n" + await asyncio.to_thread(
+        runtime_agreement, int(user_id), int(bot_id),
+        analysis=is_analysis_request(text, requires_research=agreement_intent.requires_research),
+    )
     tool_names = bot_chat_tool_allowlist(allow_task_writes=turn.user_message)
     tool_names = filter_tools(int(user_id), int(bot_id), tool_names)
     from .mybot_model_policy import input_tokens_for_effort

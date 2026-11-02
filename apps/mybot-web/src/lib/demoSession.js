@@ -647,7 +647,8 @@ export function installDemoSession() {
       const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="48"><rect width="120" height="48" fill="#f7f8fa"/><text x="60" y="30" text-anchor="middle" fill="#667085" font-size="17">DEMO</text></svg>';
       return jsonResponse({ captcha_id: 'settings-demo-only', captcha_image: `data:image/svg+xml,${encodeURIComponent(svg)}` });
     }
-    // Explicit local QA: skill requests use an isolated local backend, never fixtures in production.
+    // Explicit local QA uses an isolated backend, never fixtures in production.
+    if (params.has('role-live') && /^\/api\/mybots\/[^/]+(?:\/frameworks)?$/.test(path)) return original(url, options);
     if (params.has('skills-live') && /^\/api\/mybots\/[^/]+\/skills(?:\/|$)/.test(path)) return original(url, options);
     if (investmentDemo && /^\/api\/(?:user\/investment-|watchlist|search\/local)/.test(path)) {
       const address = new URL(path, window.location.origin);

@@ -4,6 +4,7 @@ import { automationsApi, mybotsApi, setToken } from '../api.js';
 import { useBotActivity } from '../components/BotActivityProvider.jsx';
 import { useTranslation } from '../components/PreferencesProvider.jsx';
 import InvestmentSidebar from '../features/investment/InvestmentSidebar.jsx';
+import { useInstrumentDetails } from '../features/investment/InstrumentDetailsProvider.jsx';
 import { choiceLabel, localizeChrome } from '../lib/i18n.js';
 import { BotMarkdown, PlainTextWithEmails } from '../lib/markdown.jsx';
 import {
@@ -767,6 +768,10 @@ export default function Chat({ creating = false }) {
   const runs = history.runs;
   const hasMore = history.hasMore;
   const [draft, setDraft] = useState('');
+  const instrumentDetails = useInstrumentDetails();
+  const registerInstrumentAsk = instrumentDetails?.registerAsk;
+  const instrumentPrefillRequested = useRef(false);
+
   const [mentionCursor, setMentionCursor] = useState(0);
   const [mentionIndex, setMentionIndex] = useState(0);
   const [mentionDismissed, setMentionDismissed] = useState(false);
@@ -859,6 +864,7 @@ export default function Chat({ creating = false }) {
     forgetRunTail(key);
   }, []);
   const management = useOutlet({ bots, updateBot, removeBot, directoryError, retryDirectory: loadBots });
+
 
   const loadRuns = useCallback(async (botId, { signal } = {}) => {
     const viewGen = historyGenRef.current;
@@ -1003,6 +1009,23 @@ export default function Chat({ creating = false }) {
   }, [id, loadRuns]);
 
   const bot = bots.find((item) => String(item.id) === String(id));
+  useEffect(() => {
+    if (!id || !bot?.enabled || management || !registerInstrumentAsk) return undefined;
+    return registerInstrumentAsk((question) => {
+      instrumentPrefillRequested.current = true;
+      setDraft((current) => current.trim() ? `${current}\n\n${question}` : question);
+      setInvestmentOpen(false);
+    });
+  }, [id, bot?.enabled, management, registerInstrumentAsk]);
+  useEffect(() => {
+    if (!instrumentPrefillRequested.current) return undefined;
+    const frame = window.requestAnimationFrame(() => {
+      instrumentPrefillRequested.current = false;
+      resizeComposer(composerRef.current);
+      composerRef.current?.focus({ preventScroll: true });
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [draft]);
   // One source for bubbles, composer states, and readable link variants.
   const faceColor = bot ? resolveIcon(bot).color : '';
   const panels = usePanelSizes(investmentOpen && !management);

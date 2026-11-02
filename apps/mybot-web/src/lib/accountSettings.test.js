@@ -78,6 +78,7 @@ test('general owns timezone and appearance, account management has no timezone e
   assert.match(settings, /profile\.email/);
   assert.equal(account.includes('timezoneChoice'), false);
   assert.match(account, /accountApi\.password/); assert.match(account, /accountApi\.emailRequest/); assert.match(account, /accountApi\.emailVerify/);
-  assert.match(account, /accountApi\.transactions/); assert.match(account, /bridge\.openCheckout/);
+  const recharge = readFileSync(new URL('../components/RechargeDialog.jsx', import.meta.url), 'utf8');
+  assert.match(account, /accountApi\.transactions/); assert.match(account, /<RechargeDialog/); assert.match(recharge, /bridge\.openCheckout/);
   assert.equal(accountSettingsText('zh', 'general'), '通用'); assert.equal(accountSettingsText('en', 'general'), 'General');
 });

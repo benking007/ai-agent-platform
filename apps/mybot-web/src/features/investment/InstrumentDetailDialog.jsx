@@ -1,0 +1,208 @@
+import { useEffect, useId, useState } from 'react';
+import FeatureDialog from '../automations/components/FeatureDialog.jsx';
+import ErrorNotice from '../../components/ErrorNotice.jsx';
+import { useTranslation } from '../../components/PreferencesProvider.jsx';
+import { DetailSkeleton } from './InstrumentDetailLoadingShell.jsx';
+import { investmentApi } from './api.js';
+import useQuotePolling from './useQuotePolling.js';
+import { finiteNumber, formatChange, watchlistKey } from './utils.js';
+import { defaultResearch, detailQuestion, metricValue, RESEARCH, selectResearchMetrics } from '../../lib/instrumentDetail.js';
+import './instrument-detail.css';
+
+const NAMES = {
+  turnover_rate: ['换手率', 'Turnover rate'], pe_percentile: ['PE 历史分位', 'Historical PE percentile'], pb_percentile: ['PB 历史分位', 'Historical PB percentile'], volatility_250d: ['250 日年化波动率', '250D annualized volatility'], max_drawdown_250d: ['250 日最大回撤', '250D max drawdown'], southbound_top10_net: ['南向 Top 10 净额', 'Southbound top 10 net flow'], ev_sales: ['企业价值 / 营收', 'EV / sales'], pe: ['市盈率 · TTM', 'PE · TTM'], pb: ['市净率', 'Price / book'], forward_pe: ['前瞻 PE', 'Forward PE'], roe: ['净资产收益率', 'Return on equity'], roic: ['投入资本回报率', 'Return on invested capital'],
+  revenue_growth: ['营收同比', 'Revenue growth YoY'], profit_growth: ['利润同比', 'Profit growth YoY'], gross_margin: ['毛利率', 'Gross margin'], net_margin: ['净利率', 'Net margin'], debt_ratio: ['资产负债率', 'Liabilities / assets'], dividend_yield: ['股息率', 'Dividend yield'], fcf_yield: ['自由现金流收益率', 'FCF yield'], market_cap: ['总市值', 'Market cap'], beta: ['贝塔系数', 'Beta'], nim: ['净息差', 'Net interest margin'], npl_ratio: ['不良贷款率', 'NPL ratio'], provision_coverage: ['拨备覆盖率', 'Provision coverage'],
+  revenue: ['营业收入', 'Revenue'], net_profit: ['净利润', 'Net income'], total_assets: ['总资产', 'Total assets'], total_liabilities: ['总负债', 'Total liabilities'], cash: ['现金', 'Cash'], operating_cashflow: ['经营现金流', 'Operating cash flow'], capex: ['资本开支', 'Capital expenditure'],
+  return_1m: ['近一月', '1 month'], return_3m: ['近三月', '3 months'], return_6m: ['近六月', '6 months'], return_1y: ['近一年', '1 year'], return_3y: ['近三年', '3 years'], return_ytd: ['今年以来', 'Year to date'], max_drawdown_1y: ['一年最大回撤', '1Y max drawdown'], sharpe_1y: ['一年夏普比率', '1Y Sharpe ratio'], volatility_1y: ['一年波动率', '1Y volatility'],
+  tips: ['10 年 TIPS 实际利率', '10Y TIPS real yield'], dxy: ['美元指数', 'US dollar index'], gold_silver: ['金银比', 'Gold / silver ratio'], cot: ['COMEX 非商业净多头', 'COMEX non-commercial net long'], gld_tons: ['GLD 黄金持仓', 'GLD gold holdings'], gld_change: ['GLD 持仓变化', 'GLD holdings change'],
+  fund_company: ['基金公司', 'Fund company'], fund_manager: ['基金经理', 'Fund manager'], benchmark: ['业绩基准 / 跟踪指数', 'Benchmark / tracked index'], invest_strategy: ['投资策略', 'Investment strategy'], target: ['投资目标', 'Investment objective'], scale: ['披露规模', 'Reported size'], custodian_bank: ['托管机构', 'Custodian'], trade_date: ['资料更新日期', 'Disclosure date'], management_fee: ['管理费率', 'Management fee'], list_date: ['上市日期', 'Listing date'],
+};
+
+function useCopy() {
+  const { language } = useTranslation();
+  const en = language === 'en';
+  return { language, en, L: (zh, english) => en ? english : zh, label: (key) => NAMES[key]?.[en ? 1 : 0] || key };
+}
+function sourceName(value) {
+  if (!value) return '';
+  if (value.includes('yfinance')) return 'Yahoo Finance';
+  if (value.startsWith('/api/') || value.startsWith('fin-data')) return 'fin-data';
+  return value;
+}
+function displayDate(value) {
+  if (!value) return '—';
+  const text = String(value);
+  if (/^\d{14}$/.test(text)) return `${text.slice(0, 4)}-${text.slice(4, 6)}-${text.slice(6, 8)} ${text.slice(8, 10)}:${text.slice(10, 12)}:${text.slice(12)}`;
+  return /^\d{8}$/.test(text) ? `${text.slice(0, 4)}-${text.slice(4, 6)}-${text.slice(6)}` : text.replace('T', ' ');
+}
+function Metric({ item }) {
+  const { language, L, label } = useCopy();
+  const note = item.missing_reason === 'loss_making' ? L('亏损期不适用', 'Not applicable: loss-making') : L('暂未披露 / 未覆盖', 'Not disclosed / unavailable');
+  return <div className={`instrument-metric${item.available ? '' : ' unavailable'}`}><span>{item.period && item.key === 'forward_pe' ? `${item.period} PE` : label(item.key)}</span><strong>{metricValue(item, language)}{item.available && item.unit === 'currency' ? <small> {item.currency}</small> : null}{item.available && ['contracts', 'tonnes'].includes(item.unit) ? <small> {item.unit === 'tonnes' ? L('吨', 't') : L('张', 'contracts')}</small> : null}</strong><small>{item.available ? <>{item.period && item.key !== 'forward_pe' ? displayDate(item.period === '1y' ? item.as_of : item.period) : item.period_unknown ? item.key === 'forward_pe' ? L('供应商预测口径，未提供期间', 'Provider forecast; period unspecified') : L('供应商口径，未提供报告期', 'Provider definition; reporting period unspecified') : displayDate(item.as_of)}{item.low_coverage ? L(' · 预测覆盖较低', ' · Low forecast coverage') : ''}</> : note}</small></div>;
+}
+function Section({ title, eyebrow, children, action, className = '' }) {
+  return <section className={`instrument-section ${className}`}><header>{eyebrow ? <span className="instrument-eyebrow">{eyebrow}</span> : null}<div><h3>{title}</h3>{action}</div></header>{children}</section>;
+}
+function Empty({ children }) { return <p className="instrument-empty">{children}</p>; }
+function Chart({ history, pending, error, range, setRange, retry, nav }) {
+  const { language, L } = useCopy();
+  const id = useId().replace(/:/g, '');
+  const [hover, setHover] = useState(null);
+  useEffect(() => setHover(null), [history]);
+  const points = history?.points || [];
+  const values = points.map((p) => p.value);
+  const low = Math.min(...values), high = Math.max(...values), spread = high - low || Math.abs(high) * .02 || 1;
+  const yMin = low - spread * .12, yMax = high + spread * .12;
+  const xy = points.map((p, index) => [88 + index / Math.max(1, points.length - 1) * 648, 230 - (p.value - yMin) / (yMax - yMin) * 204]);
+  const line = xy.map(([x, y], index) => `${index ? 'L' : 'M'}${x.toFixed(2)},${y.toFixed(2)}`).join(' ');
+  const activeIndex = Math.min(points.length - 1, Math.max(0, hover ?? points.length - 1));
+  const active = points[activeIndex];
+  const value = (v) => Number(v).toLocaleString(language === 'en' ? 'en-US' : 'zh-CN', { maximumFractionDigits: history?.basis === 'unit_nav' ? 4 : 2 });
+  return <Section title={(history?.basis === 'unit_nav' || nav) ? L('单位净值走势', 'Unit NAV history') : L('价格走势', 'Price history')} eyebrow={L('历史行情', 'MARKET HISTORY')} action={<div className="instrument-ranges" role="group" aria-label={L('走势周期', 'Chart range')}>{['1m', '3m', '6m', '1y', '3y'].map((key) => <button key={key} type="button" aria-pressed={range === key} onClick={() => setRange(key)}>{({ '1m': L('1月', '1M'), '3m': L('3月', '3M'), '6m': L('6月', '6M'), '1y': L('1年', '1Y'), '3y': L('3年', '3Y') })[key]}</button>)}</div>}>
+    {error ? <ErrorNotice error={error} onRetry={retry} /> : null}
+    <div className="instrument-chart" aria-busy={pending}>
+      {pending ? <div className="instrument-chart-skeleton" role="status" aria-label={L('正在加载走势', 'Loading chart')} /> : history?.available && points.length > 1 ? <>
+        <div className="instrument-chart-readout"><span>{displayDate(active?.date)}</span><strong>{value(active?.value)}</strong></div>
+        <svg viewBox="0 0 768 270" role="img" aria-label={L(`日线，从 ${points[0].date} 至 ${points.at(-1).date}，最新值 ${value(points.at(-1).value)}`, `Daily history, ${points[0].date} to ${points.at(-1).date}, latest ${value(points.at(-1).value)}`)} onPointerLeave={() => setHover(null)} onPointerMove={(event) => { const bounds = event.currentTarget.getBoundingClientRect(); const x = (event.clientX - bounds.left) / bounds.width * 768; setHover(Math.min(points.length - 1, Math.max(0, Math.round((x - 88) / 648 * (points.length - 1))))); }}>
+          <defs><linearGradient id={`chart-${id}`} x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="currentColor" stopOpacity=".14" /><stop offset="100%" stopColor="currentColor" stopOpacity="0" /></linearGradient></defs>
+          {[0, 1, 2, 3].map((i) => { const y = 26 + i * 68; const v = yMax - i / 3 * (yMax - yMin); return <g key={i}><line className="instrument-gridline" x1="88" y1={y} x2="736" y2={y} /><text x="80" y={y + 4} textAnchor="end">{Math.abs(v) >= 10000 ? Number(v).toLocaleString(language === 'en' ? 'en-US' : 'zh-CN', { notation: 'compact', maximumFractionDigits: 1 }) : value(v)}</text></g>; })}
+          <path d={`${line} L736,230 L88,230 Z`} fill={`url(#chart-${id})`} /><path d={line} fill="none" stroke="currentColor" strokeWidth="2.5" vectorEffect="non-scaling-stroke" />
+          {[0, Math.floor((points.length - 1) / 2), points.length - 1].map((i) => <text key={i} x={xy[i][0]} y="258" textAnchor={i === 0 ? 'start' : i === points.length - 1 ? 'end' : 'middle'}>{points[i].date}</text>)}
+          {hover != null && xy[activeIndex] ? <g><line x1={xy[activeIndex][0]} x2={xy[activeIndex][0]} y1="26" y2="230" stroke="currentColor" strokeDasharray="3 4" opacity=".5" /><circle cx={xy[activeIndex][0]} cy={xy[activeIndex][1]} r="4" fill="currentColor" /></g> : null}
+        </svg>
+        <details className="instrument-chart-data"><summary>{L('查看日线数据', 'View daily values')}</summary><div><table><thead><tr><th>{L('日期', 'Date')}</th><th>{L('价格 / 净值', 'Price / NAV')}</th></tr></thead><tbody>{points.slice().reverse().map((p) => <tr key={p.date}><td>{p.date}</td><td>{value(p.value)}</td></tr>)}</tbody></table></div></details>
+      </> : <Empty>{L('该周期暂无可用日线，不使用插值或模拟数据。', 'No daily history is available for this range. No simulated values are shown.')}{history?.errors?.length ? <button className="instrument-link" type="button" onClick={retry}>{L('重试', 'Retry')}</button> : null}</Empty>}
+    </div>
+    <p className="instrument-source">{L('日线', 'Daily')} · {history?.basis === 'unit_nav' ? L('单位净值，非含分红再投资收益', 'Unit NAV; not dividend-reinvested total return') : history?.basis === 'adjusted' ? L('复权收盘价', 'Adjusted close') : L('未复权价格', 'Unadjusted price')}{history?.source ? ` · ${sourceName(history.source)}` : ''}</p>
+  </Section>;
+}
+function Financials({ detail }) {
+  const { L, language, label } = useCopy();
+  return <Section title={L('经营与财务', 'Business & financials')} eyebrow={L('披露事实', 'REPORTED FACTS')}>
+    {detail.instrument?.business_summary ? <p className="instrument-description">{detail.instrument.business_summary}</p> : null}
+    {detail.financials?.length ? <div className="instrument-table-scroll"><table className="instrument-financial-table"><thead><tr><th>{L('指标', 'Metric')}</th><th>{L('报告期与数值', 'Reported periods & values')}</th></tr></thead><tbody>{detail.financials.map((r) => <tr key={r.key}><th>{label(r.key)}</th><td><div className="instrument-periods">{r.values.map((v, i) => <div key={i}><small>{displayDate(v.period)}</small><strong>{metricValue({ value: v.value, unit: 'currency' }, language)} <small>{v.currency || L('币种未披露', 'Currency unspecified')}</small></strong></div>)}</div></td></tr>)}</tbody></table><p className="instrument-source">{L('报告期数据，不默认年化；币种按财务披露。', 'Reported-period values, not automatically annualized; currencies follow disclosures.')}</p></div> : <Empty>{L('暂无可用的财务报表披露。', 'Financial statement disclosures are unavailable.')}</Empty>}
+    {detail.segments?.length ? <div className="instrument-segments"><h4>{L('主营业务构成', 'Business segments')}</h4>{detail.segments.map((s, i) => <div key={i}><span>{s.name}<small>{displayDate(s.period)}</small></span><strong>{metricValue({ value: s.value, unit: 'currency' }, language)} {s.currency}</strong></div>)}</div> : null}
+  </Section>;
+}
+function StockResearch({ detail, view, setView }) {
+  const { L, en } = useCopy();
+  const framework = RESEARCH[view];
+  return <>
+    <Section title={L('从合适的研究视角出发', 'Choose a research perspective')} eyebrow={L('研究框架', 'RESEARCH FRAMEWORK')} action={<label className="instrument-select"><span className="sr-only">{L('研究视角', 'Research perspective')}</span><select value={view} onChange={(e) => setView(e.target.value)}>{Object.entries(RESEARCH).map(([key, r]) => <option key={key} value={key}>{r.label[en ? 1 : 0]}</option>)}</select></label>}>
+      <p className="instrument-description">{L('切换视角以查看关键指标与验证问题，行业事实和财务数据保持原有口径。', 'Switch perspectives to focus on relevant metrics and questions. Industry facts and financial definitions remain unchanged.')}</p>
+      <div className="instrument-metric-grid">{selectResearchMetrics(detail.metrics, view).map((m) => <Metric key={`${m.key}:${m.period || ''}`} item={m} />)}</div>
+      <div className="instrument-boundary"><span aria-hidden="true">◇</span><p>{framework.boundary[en ? 1 : 0]}</p></div>
+    </Section>
+    <Financials detail={detail} />
+    {detail.peers?.length ? <Section title={L('同业估值参考', 'Industry valuation context')} eyebrow={L('可比观察', 'PEER CONTEXT')}><div className="instrument-table-scroll"><table className="instrument-financial-table"><thead><tr><th>{L('公司', 'Company')}</th><th>PE · TTM</th><th>PB</th><th>ROE</th></tr></thead><tbody>{detail.peers.map((p) => <tr key={p.symbol}><th>{p.name || p.symbol}<small className="instrument-data-label">{p.symbol}</small></th>{[['pe', 'x'], ['pb', 'x'], ['roe', '%']].map(([key, unit]) => <td key={key}>{metricValue({ value: p[key], unit }, en ? 'en' : 'zh')}</td>)}</tr>)}</tbody></table></div><p className="instrument-source">{L('行业样本来自 fin-data，非完整可比公司集；估值基准日', 'Industry samples from fin-data, not an exhaustive peer group; valuation date')} {displayDate(detail.peers_as_of)}</p></Section> : null}
+    <Section title={L('估值与经营指标', 'Valuation & operating metrics')} eyebrow={L('核对口径', 'METRIC DEFINITIONS')}>
+      <div className="instrument-metric-grid secondary">{(detail.metrics || []).filter((m) => m.available).map((m, i) => <div key={i}><Metric item={m} /><small className="instrument-source">{sourceName(m.source)}{m.sample_count != null ? L(` · ${m.sample_count} 个观测`, ` · ${m.sample_count} observations`) : ''}{m.key === 'southbound_top10_net' ? L(' · 上榜记录，非完整持股', ' · Top 10 observations, not total ownership') : ''}{m.coverage != null ? L(` · EPS 预测 ${m.coverage} 家`, ` · ${m.coverage} EPS estimates`) : ''}</small></div>)}</div>
+      {!(detail.metrics || []).some((m) => m.available) ? <Empty>{L('暂无估值或经营指标。', 'Valuation and operating metrics are unavailable.')}</Empty> : null}
+    </Section>
+    <Section title={L('公告与重要事件', 'Announcements & events')} eyebrow={L('信息跟踪', 'DISCLOSURES')}>
+      {detail.events?.length ? <ul className="instrument-events">{detail.events.map((event, i) => <li key={i}><time>{displayDate(event.date)}</time>{event.url ? <a href={event.url} target="_blank" rel="noreferrer">{event.title} ↗</a> : <span>{event.title}</span>}</li>)}</ul> : <Empty>{L('暂无该标的的可用公告与事件；未提供的财报日期不作推测。', 'No instrument-specific announcements or events are available. Earnings dates are not inferred.')}</Empty>}
+    </Section>
+  </>;
+}
+function FundResearch({ detail }) {
+  const { L, label } = useCopy();
+  return <>
+    <Section title={L('收益与风险', 'Returns & risk')} eyebrow={L('基金研究', 'FUND RESEARCH')}><div className="instrument-metric-grid">{(detail.metrics || []).map((m) => <Metric key={m.key} item={m} />)}</div>{!detail.metrics?.length ? <Empty>{L('暂无基金收益与风险数据。', 'Fund return and risk data is unavailable.')}</Empty> : null}<p className="instrument-source">{L('区间收益采用源端披露口径；历史业绩不预示未来收益。', 'Period returns follow source disclosures. Past performance does not predict future results.')}</p></Section>
+    <Section title={L('最近披露持仓', 'Latest disclosed holdings')} eyebrow={L('组合透视', 'PORTFOLIO')}>
+      {detail.holdings?.length ? <div className="instrument-holdings">{detail.holdings.map((h, i) => <div key={i}><span className="instrument-rank">{String(i + 1).padStart(2, '0')}</span><div><strong>{h.name || h.symbol || '—'}</strong><small>{h.symbol} · {displayDate(h.period)}</small></div><strong>{h.weight == null ? '—' : `${h.weight.toFixed(2)}%`}</strong></div>)}</div> : <Empty>{L('暂无披露持仓，可能与基金类型或报告期有关。', 'No disclosed holdings are available for this fund or reporting period.')}</Empty>}
+      <p className="instrument-source">{L('持仓属于披露报告期，并非实时组合。', 'Holdings reflect the disclosed reporting period, not a live portfolio.')}</p>
+    </Section>
+    <Section title={L('产品、经理与投资规则', 'Product, manager & investment rules')} eyebrow={L('产品档案', 'FUND PROFILE')}>
+      <dl className="instrument-facts">{Object.entries(detail.facts || {}).filter(([, v]) => v != null && v !== '').map(([key, value]) => <div key={key}><dt>{label(key)}</dt><dd>{typeof value === 'object' ? (Array.isArray(value) ? value.map((v) => typeof v === 'string' ? v : v.name || '').join('、') : value.name || '—') : String(value)}</dd></div>)}</dl>
+      <p className="instrument-source">{L('申赎费率、限额与开放状态以基金销售机构最新公告为准；未披露字段不推断。', 'Use current distributor disclosures for fees, limits and trading status. Missing fields are not inferred.')}</p>
+    </Section>
+  </>;
+}
+function GoldResearch({ detail }) {
+  const { L } = useCopy();
+  const [fx, setFx] = useState('');
+  const [dollars, setDollars] = useState('');
+  const rate = finiteNumber(fx), price = finiteNumber(dollars);
+  const converted = rate > 0 && price > 0 ? price * rate / 31.1034768 : null;
+  return <>
+    <Section title={L('利率、美元与资金持仓', 'Rates, dollar & positioning')} eyebrow={L('黄金驱动', 'GOLD DRIVERS')}><div className="instrument-metric-grid">{(detail.metrics || []).map((m) => <Metric key={m.key} item={m} />)}</div><p className="instrument-source">fin-data · {L('宏观与持仓各有披露日期，不等同于实时金价；不直接生成看涨 / 看跌结论。', 'Macro and position series have their own reporting dates; they are not live prices or trading signals.')}</p></Section>
+    <Section title={L('单位与汇率换算', 'Unit & currency conversion')} eyebrow={L('报价口径', 'QUOTE CONVENTIONS')}>
+      <p className="instrument-description">{L('1 金衡盎司 = 31.1034768 克。国际现货、期货与上金所产品各自报价，不能直接混用。', '1 troy ounce = 31.1034768 grams. International spot, futures and SGE products have distinct quotes.')}</p>
+      <div className="instrument-converter"><label>{L('参考金价 · USD / oz', 'Reference gold price · USD / oz')}<input type="number" min="0" step="any" inputMode="decimal" value={dollars} placeholder={L('输入参考价格', 'Enter reference price')} onChange={(e) => setDollars(e.target.value)} /></label><label>{L('参考汇率 · USD/CNY', 'Reference exchange rate · USD/CNY')}<input type="number" min="0" step="any" inputMode="decimal" value={fx} placeholder={L('输入参考汇率', 'Enter reference FX rate')} onChange={(e) => setFx(e.target.value)} /></label><output><small>{L('折合人民币 / 克', 'Equivalent CNY / gram')}</small><strong>{converted == null ? '—' : converted.toFixed(2)}</strong></output></div>
+      <p className="instrument-source">{L('按手动输入的参考值计算，不含升贴水、点差、税费或手续费。', 'Calculated from manually entered references, excluding premiums, spreads, taxes and fees.')}</p>
+    </Section>
+  </>;
+}
+
+export default function InstrumentDetailDialog({ target, onClose, canAsk, onAsk, onAdded, initialGroup, preview }) {
+  const { L, en, language } = useCopy();
+  const [detail, setDetail] = useState(null), [error, setError] = useState(null), [revision, setRevision] = useState(0);
+  const [quote, setQuote] = useState(null), [quoteError, setQuoteError] = useState(false);
+  const [history, setHistory] = useState(null), [historyError, setHistoryError] = useState(null), [historyPending, setHistoryPending] = useState(true), [historyAttempt, setHistoryAttempt] = useState(0);
+  const [range, setRange] = useState('1y'), [view, setView] = useState('quality'), [viewChosen, setViewChosen] = useState(false);
+  const [membershipError, setMembershipError] = useState(null);
+  const [groups, setGroups] = useState([]), [group, setGroup] = useState(initialGroup || ''), [items, setItems] = useState(null), [groupError, setGroupError] = useState(null), [groupAttempt, setGroupAttempt] = useState(0), [adding, setAdding] = useState(false);
+  const key = `${target.type}:${target.market}:${target.exchange}:${target.symbol}`;
+  useEffect(() => {
+    const controller = new AbortController();
+    setError(null);
+    investmentApi.instrument('detail', target, controller.signal).then((value) => { if (!controller.signal.aborted) setDetail(value); }).catch((err) => { if (!controller.signal.aborted) setError(err); });
+    return () => controller.abort();
+  }, [key, revision]);
+  useEffect(() => { if (detail && !viewChosen) setView(defaultResearch(detail.instrument)); }, [detail, viewChosen]);
+  useQuotePolling(true, key, async (signal) => {
+    try {
+      const value = await investmentApi.instrument('quote', target, signal);
+      if (!signal.aborted) { if (value.quote?.available) setQuote(value.quote); setQuoteError(!value.quote?.available || Boolean(value.errors?.length)); }
+    } catch { if (!signal.aborted) setQuoteError(true); }
+  });
+  useEffect(() => {
+    const controller = new AbortController(); setHistoryPending(true); setHistoryError(null); setHistory(null);
+    investmentApi.instrument('history', target, controller.signal, range).then((value) => { if (!controller.signal.aborted) { setHistory(value); setHistoryPending(false); } }).catch((err) => { if (!controller.signal.aborted) { setHistoryError(err); setHistoryPending(false); } });
+    return () => controller.abort();
+  }, [key, range, historyAttempt]);
+  useEffect(() => {
+    const controller = new AbortController();
+    investmentApi.groups(controller.signal).then((value) => { if (!controller.signal.aborted) { setGroups(value.groups || []); setGroup((prev) => (value.groups || []).some((g) => String(g.id) === String(prev)) ? prev : value.groups?.[0]?.id || ''); setGroupError(null); } }).catch((err) => { if (!controller.signal.aborted) setGroupError(err); });
+    return () => controller.abort();
+  }, [groupAttempt]);
+  useEffect(() => {
+    if (!group) return undefined;
+    const controller = new AbortController(); setItems(null);
+    investmentApi.instrument('membership', target, controller.signal).then((value) => { if (!controller.signal.aborted) { setItems(value.item ? [{ ...target, ...value.item }] : []); setMembershipError(null); } }).catch((err) => { if (!controller.signal.aborted) setMembershipError(err); });
+    return () => controller.abort();
+  }, [group, groupAttempt]);
+  const instrument = detail?.instrument || {};
+  const category = instrument.category || (target.type === 'metal' ? 'gold' : ['fund', 'etf'].includes(target.type) ? 'fund' : 'stock');
+  const name = instrument.name || quote?.name || target.name || target.symbol;
+  const navFields = category === 'fund' && (instrument.listing_type === 'off_exchange' || (target.type === 'fund' && (!target.exchange || target.exchange === 'OF')));
+  const quoteFields = navFields
+    ? [[L('累计净值', 'Accumulated NAV'), metricValue({ value: quote?.acc_nav, decimals: 4 }, language)], [L('前日净值', 'Previous NAV'), metricValue({ value: quote?.prev_close, decimals: 4 }, language)], [L('基金类型', 'Fund type'), instrument.fund_type || '—'], [L('净值日期', 'NAV date'), displayDate(quote?.as_of)]]
+    : [[L('今开', 'Open'), quote?.open], [L('最高', 'High'), quote?.high], [L('最低', 'Low'), quote?.low], [L('前收', 'Previous close'), quote?.prev_close]].map(([label, value]) => [label, metricValue({ value }, language)]);
+  const added = items?.some((item) => watchlistKey(item) === watchlistKey(target));
+  async function add() {
+    if (adding || added || items == null || !group) return;
+    setAdding(true); setGroupError(null);
+    try { const value = await investmentApi.add({ ...target, market: target.market || undefined, exchange: target.exchange || undefined, name, type: target.type === 'etf' ? 'fund' : target.type, group_id: Number(group) }); setItems((prev) => [...(prev || []), { ...target, id: value.id }]); onAdded?.(); }
+    catch (err) { setGroupError(err); }
+    finally { setAdding(false); }
+  }
+  const actions = <div className="instrument-action-content"><label className="instrument-select"><span className="sr-only">{L('自选分组', 'Watchlist group')}</span><select aria-label={L('自选分组', 'Watchlist group')} value={group} onChange={(e) => setGroup(e.target.value)} disabled={adding || !groups.length}>{groups.map((g) => <option key={g.id} value={g.id}>{g.is_default && g.name === '默认' ? L('默认分组', 'Default group') : g.name}</option>)}</select></label><button type="button" className="btn-secondary" disabled={adding || added || items == null || instrument.exchange === 'SGE'} onClick={add}>{adding ? L('正在添加…', 'Adding…') : instrument.exchange === 'SGE' ? L('暂不支持自选', 'Watchlist unavailable') : added ? L('✓ 已在自选', '✓ In watchlist') : L('＋ 加入自选', '＋ Watchlist')}</button>{canAsk ? <button type="button" className="btn-primary" onClick={() => onAsk(detailQuestion({ ...target, name }, category === 'stock' ? view : null, language))}>{L('问 Bot', 'Ask Bot')} <span aria-hidden="true">↗</span></button> : null}</div>;
+  const questions = category === 'stock' ? RESEARCH[view].questions : category === 'fund' ? [['收益来源与业绩基准是否匹配？', 'Do return drivers match the benchmark?'], ['回撤和波动是否适合持有期限？', 'Do drawdown and volatility fit your time horizon?'], ['持仓集中度、经理与费用是否变化？', 'Have concentration, management or fees changed?']] : [['实际利率与美元如何影响持有成本？', 'How do real yields and the dollar affect holding costs?'], ['ETF 资金和期货持仓是否拥挤？', 'Are ETF flows and futures positions crowded?'], ['所选产品的币种、单位与交易成本是什么？', 'What are this product’s currency, units and trading costs?']];
+  const color = finiteNumber(quote?.change_pct) > 0 ? 'up' : finiteNumber(quote?.change_pct) < 0 ? 'down' : '';
+  return <FeatureDialog title={L('单品详情', 'Instrument details')} onClose={onClose} wide className="instrument-detail-dialog" actions={actions}>
+    {preview ? <p className="instrument-preview-note">{L('开发预览 · 合成数据，不代表实际行情', 'Development preview · synthetic data, not live quotes')}</p> : null}
+    <div className="instrument-topline"><div><p className="instrument-eyebrow">{category === 'gold' ? L('黄金研究', 'GOLD RESEARCH') : category === 'fund' ? L('基金研究', 'FUND RESEARCH') : L('股票研究', 'EQUITY RESEARCH')}</p><h2>{name}</h2><p className="instrument-identity">{target.symbol} <span>·</span> {instrument.market || target.market || target.type.toUpperCase()} {instrument.exchange ? `· ${instrument.exchange}` : ''} <span>·</span> {instrument.currency || quote?.currency || '—'} {instrument.industry ? <span className="instrument-tag">{instrument.industry}</span> : null}</p></div><div className={`instrument-price ${color}`}><strong>{quote?.available ? metricValue({ value: quote.price, decimals: quote.unit === 'nav' ? 4 : 2 }, language) : '—'}</strong><span>{formatChange(quote?.change_pct)}</span><small>{quote?.unit === 'nav' ? L('单位净值', 'Unit NAV') : quote?.unit || instrument.currency || quote?.currency} · {L('数据时间', 'Data time')} {displayDate(quote?.as_of)}</small></div></div>
+    <div className="instrument-quote-grid">{quoteFields.map(([label, value]) => <div key={label}><small>{label}</small><strong>{value}</strong></div>)}</div>
+    {(instrument.market || target.market) === 'HK' || target.type === 'hk' ? <p className="instrument-market-note">{L('港股行情延迟 15 分钟。', 'Hong Kong quotes are delayed by 15 minutes.')}</p> : null}
+    {quoteError ? <p className="instrument-market-note" role="status">{L('行情暂未更新，保留上次成功数据；15 秒后自动重试。', 'Quote update unavailable. Last successful values are retained; retrying in 15 seconds.')}</p> : null}
+    {groupError || membershipError ? <ErrorNotice error={groupError || membershipError} onRetry={() => setGroupAttempt((v) => v + 1)} /> : null}
+    <div className="instrument-layout"><main className="instrument-main"><Chart nav={navFields} history={history} pending={historyPending} error={historyError} range={range} setRange={setRange} retry={() => setHistoryAttempt((v) => v + 1)} />
+      {error ? <ErrorNotice error={error} onRetry={() => setRevision((v) => v + 1)} /> : null}
+      {!detail && !error ? <DetailSkeleton /> : detail ? <>
+        {detail.errors?.length || detail.stale ? <div className="instrument-partial" role="status"><span>{detail.stale ? L('部分资料来自较早缓存，请核对下方披露日期。', 'Some information is from an older cache. Check the reporting dates below.') : L('部分研究资料暂不可用，其余内容仍可查看。', 'Some research data is unavailable. Other sections remain accessible.')}</span><button type="button" className="instrument-link" onClick={() => setRevision((v) => v + 1)}>{L('重试资料', 'Retry research')}</button></div> : null}
+        {category === 'stock' ? <StockResearch detail={detail} view={view} setView={(v) => { setView(v); setViewChosen(true); }} /> : category === 'fund' ? <FundResearch detail={detail} /> : <GoldResearch detail={detail} />}
+      </> : null}
+    </main><aside className="instrument-research-aside"><section><span className="instrument-eyebrow">{L('研究备忘', 'RESEARCH NOTES')}</span><h3>{L('先验证，再形成判断', 'Verify before drawing conclusions')}</h3><ol>{questions.map((q, i) => <li key={i}><span>{String(i + 1).padStart(2, '0')}</span><p>{q[en ? 1 : 0]}</p></li>)}</ol>{canAsk ? <button type="button" className="instrument-link" onClick={() => onAsk(detailQuestion({ ...target, name }, category === 'stock' ? view : null, language))}>{L('让 Bot 按此框架研究', 'Research with Bot')} ↗</button> : null}</section><section><h4>{L('数据与研究边界', 'Data & research limits')}</h4><p>{L('行情、预测和财务披露具有不同时间口径。空缺不是零值，预测不是已实现业绩。', 'Quotes, forecasts and financial disclosures use different dates. Missing is not zero; forecasts are not reported results.')}</p><p>{L('页面用于信息整理，不构成投资建议。', 'This page organizes information and does not provide investment advice.')}</p></section></aside></div>
+  </FeatureDialog>;
+}

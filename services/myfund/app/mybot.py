@@ -24,6 +24,7 @@ from .auth import get_current_user
 from .background_tasks import spawn_background_task
 from .chat_proposal import persist_proposal_from_answer, _proposal_view
 from .db import _is_mysql_conn, get_conn, table_columns, transaction_scope
+from .mybot_work_agreement import WorkAgreement, decode_agreement, validate_binding
 from .expert import ExpertCallError, create_expert_call
 from .invest_session import (
     finish_dispatch_invest_session,
@@ -143,6 +144,7 @@ _ICON_JSON_MAX = 191
 class BotIn(BaseModel):
     name: str = Field(min_length=1, max_length=64)
     persona: str = Field(default="", max_length=4000)
+    work_agreement: WorkAgreement = Field(default_factory=WorkAgreement)
     enabled: bool = True
     expert_mounted: bool = True
     delivery_peer_bot_id: int | None = Field(default=None, ge=1)
@@ -152,6 +154,7 @@ class BotIn(BaseModel):
 class BotPatch(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=64)
     persona: str | None = Field(default=None, max_length=4000)
+    work_agreement: WorkAgreement | None = None
     enabled: bool | None = None
     expert_mounted: bool | None = None
     delivery_peer_bot_id: int | None = None
@@ -309,6 +312,7 @@ def _bot_dict(row, latest_reply: str = "") -> dict:
         "id": int(row["id"]),
         "name": row["name"],
         "persona": row["persona"] or "",
+        "work_agreement": decode_agreement(_row_get(row, "work_agreement_json")),
         "enabled": _row_bool(row, "enabled", True),
         "expert_mounted": _row_bool(row, "expert_mounted", True),
         "delivery_peer_bot_id": _optional_int(_row_get(row, "delivery_peer_bot_id")),
@@ -507,7 +511,7 @@ def create_bot(body: BotIn, user: dict = Depends(get_current_user)):
     name = body.name.strip()
     if not name:
         raise HTTPException(status_code=400, detail="名称不能为空")
-    with get_conn() as conn:
+    with transaction_scope() as conn:
         cols = table_columns(conn, "mybot") or set()
         peer_id = None
         if "delivery_peer_bot_id" in cols:
@@ -541,11 +545,34 @@ def create_bot(body: BotIn, user: dict = Depends(get_current_user)):
             values,
         )
         bot_id = int(cur.lastrowid)
+        agreement = body.work_agreement.model_dump()
+        validate_binding(uid, bot_id, agreement)
+        conn.execute(
+            "UPDATE mybot SET work_agreement_json=? WHERE id=? AND user_id=?",
+            (json.dumps(agreement, ensure_ascii=False), bot_id, uid),
+        )
         row = conn.execute(
             "SELECT * FROM mybot WHERE id = ? AND user_id = ?",
             (bot_id, uid),
         ).fetchone()
     return _bot_dict(row)
+
+
+@router.get("/{bot_id}/frameworks")
+def bot_frameworks(bot_id: int, user: dict = Depends(get_current_user)):
+    from .mybot_work_agreement import owned_agreement, framework_rows
+    uid = _user_id(user)
+    agreement = owned_agreement(uid, bot_id)
+    rows = framework_rows(uid, bot_id, for_configuration=True)
+    return {
+        "items": [
+            {key: row[key] for key in ("id", "name", "description", "scope")}
+            | {"version": row["active_version"]}
+            for row in rows
+        ],
+        "selected_available": not agreement["default_skill_id"]
+        or any(row["id"] == agreement["default_skill_id"] for row in rows),
+    }
 
 
 @router.get("/events")
@@ -603,8 +630,8 @@ def update_bot(bot_id: int, body: BotPatch, user: dict = Depends(get_current_use
     if not updates:
         with get_conn() as conn:
             return _bot_dict(_own_bot(conn, uid, bot_id))
-    with get_conn() as conn:
-        _own_bot(conn, uid, bot_id)
+    with transaction_scope() as conn:
+        owned = _own_bot(conn, uid, bot_id)
         cols = table_columns(conn, "mybot") or set()
         assignments: list[str] = []
         values: list = []
@@ -614,6 +641,15 @@ def update_bot(bot_id: int, body: BotPatch, user: dict = Depends(get_current_use
                 raise HTTPException(status_code=400, detail="名称不能为空")
             assignments.append("name = ?")
             values.append(name)
+        if "work_agreement" in updates:
+            previous_agreement = decode_agreement(_row_get(owned, "work_agreement_json"))
+            agreement = WorkAgreement.model_validate(
+                {**previous_agreement, **updates["work_agreement"]}
+                if updates["work_agreement"] is not None else {}
+            ).model_dump()
+            validate_binding(uid, bot_id, agreement, previous_agreement)
+            assignments.append("work_agreement_json = ?")
+            values.append(json.dumps(agreement, ensure_ascii=False))
         if "persona" in updates:
             assignments.append("persona = ?")
             values.append(str(updates["persona"] or "").strip())

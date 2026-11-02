@@ -1033,6 +1033,7 @@ CREATE TABLE IF NOT EXISTS mybot (
     user_id         INTEGER NOT NULL,
     name            TEXT NOT NULL,
     persona         TEXT NOT NULL DEFAULT '',
+    work_agreement_json TEXT,
     enabled         INTEGER NOT NULL DEFAULT 1,
     expert_mounted  INTEGER NOT NULL DEFAULT 1,
     delivery_peer_bot_id INTEGER,

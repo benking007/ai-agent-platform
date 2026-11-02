@@ -1176,6 +1176,7 @@ CREATE TABLE IF NOT EXISTS mybot (
     user_id         BIGINT NOT NULL,
     name            VARCHAR(64) NOT NULL,
     persona         TEXT NOT NULL,
+    work_agreement_json TEXT,
     enabled         TINYINT(1) NOT NULL DEFAULT 1,
     expert_mounted  TINYINT(1) NOT NULL DEFAULT 1,
     delivery_peer_bot_id BIGINT NULL,

@@ -1,0 +1,394 @@
+"""Market contract tests: no network, no production account or model calls."""
+
+import unittest
+from datetime import date, timedelta
+from unittest.mock import AsyncMock, patch, MagicMock
+
+from fastapi import FastAPI, HTTPException
+from fastapi.testclient import TestClient
+from app import instrument_detail as api
+from app.auth import get_current_user
+
+
+class InstrumentDetailTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.app = FastAPI()
+        self.app.include_router(api.router)
+        self.app.dependency_overrides[get_current_user] = lambda: {"id": 123}
+        self.client = TestClient(self.app)
+
+    def get(self, section, symbol="600036", **params):
+        return self.client.get(
+            "/api/instruments/" + section, params={"symbol": symbol, **params}
+        )
+
+    def test_all_sections_require_auth_and_invalid_identifiers_never_reach_upstream(
+        self,
+    ):
+        with patch.object(api, "_proxy_get", new_callable=AsyncMock) as fetch:
+            for symbol in [
+                "../../config",
+                "https://example.com",
+                "AAPL;echo",
+                "600036,600519",
+            ]:
+                self.assertEqual(self.get("detail", symbol).status_code, 422)
+            self.assertEqual(self.get("detail", "AAPL", type="script").status_code, 422)
+            fetch.assert_not_called()
+        app = FastAPI()
+        app.include_router(api.router)
+        client = TestClient(app)
+        for section in ["detail", "quote", "history", "membership"]:
+            self.assertIn(
+                client.get(
+                    "/api/instruments/" + section, params={"symbol": "600036"}
+                ).status_code,
+                [401, 403],
+            )
+
+    def test_identity_retains_class_and_does_not_guess_us_venue(self):
+        us = api.identity("BRK.B", "us", "", "")
+        self.assertEqual(us.normalized_code, "BRK.B")
+        self.assertEqual(us.exchange, "")
+        self.assertEqual(
+            api.identity("000001", "fund", "", "").listing_type, "off_exchange"
+        )
+        self.assertEqual(api.identity("510300", "fund", "CN", "SH").asset_kind, "etf")
+        self.assertEqual(
+            api.subject(api.identity("XAUUSD", "metal", "", ""))["currency"], "USD"
+        )
+        with self.assertRaises(HTTPException):
+            api.identity("XAGUSD", "metal", "", "")
+
+    async def test_zero_move_and_source_time_are_preserved(self):
+        payload = {
+            "items": [
+                {
+                    "last": 15,
+                    "prev_close": 15,
+                    "change_percent": 0,
+                    "open": 0,
+                    "time": "20261102113000",
+                }
+            ],
+            "fetched_at": "not-a-quote-time",
+        }
+        with patch.object(api, "_proxy_get", new=AsyncMock(return_value=payload)):
+            result = await api.instrument_quote(api.identity("00700", "hk", "", ""))
+        self.assertEqual(result["quote"]["change_pct"], 0)
+        self.assertEqual(result["quote"]["open"], 0)
+        self.assertEqual(result["quote"]["as_of"], "20261102113000")
+        self.assertEqual(result["quote"]["delay_minutes"], 15)
+        with patch.object(
+            api,
+            "_proxy_get",
+            new=AsyncMock(return_value={"items": [{"last": 1}], "fetched_at": "today"}),
+        ):
+            self.assertIsNone(
+                (await api.instrument_quote(api.identity("AAPL", "us", "", "")))[
+                    "quote"
+                ]["as_of"]
+            )
+
+    async def test_fund_nav_is_ifund_authoritative_and_no_mirror_fallback(self):
+        mock = MagicMock()
+        mock.get.return_value = {
+            "items": [
+                {"trade_date": "20261101", "nav": 1.2345},
+                {"trade_date": "20261031", "nav": 1.2},
+            ]
+        }
+        with patch.object(api, "IfundClient", return_value=mock), patch.object(
+            api, "_proxy_get", new_callable=AsyncMock
+        ) as fetch:
+            result = await api.instrument_quote(api.identity("000001", "fund", "", ""))
+            fetch.assert_not_called()
+        self.assertEqual(result["quote"]["price"], 1.2345)
+        self.assertEqual(result["quote"]["as_of"], "20261101")
+        self.assertAlmostEqual(result["quote"]["change_pct"], (1.2345 / 1.2 - 1) * 100)
+        mock.get.side_effect = RuntimeError("private credentials: secret")
+        with patch.object(api, "IfundClient", return_value=mock), patch.object(
+            api, "_proxy_get", new_callable=AsyncMock
+        ) as fetch:
+            result = await api.instrument_quote(api.identity("000001", "fund", "", ""))
+            fetch.assert_not_called()
+        self.assertFalse(result["quote"]["available"])
+        self.assertNotIn("secret", str(result))
+
+    async def test_canonical_503_is_partial_failure_not_replaced_by_raw(self):
+        fetch = AsyncMock(
+            side_effect=HTTPException(
+                502, {"upstream_status": 503, "message": "internal secret"}
+            )
+        )
+        with patch.object(api, "_proxy_get", new=fetch):
+            result = await api.instrument_history(
+                api.identity("600036", "stock", "", ""), "1y"
+            )
+        self.assertFalse(result["available"])
+        self.assertEqual(result["errors"][0]["status"], 503)
+        self.assertEqual(fetch.await_count, 1)
+        path, params = fetch.call_args.args
+        self.assertEqual(path, "/api/v1/findata/stock/quote/daily")
+        self.assertEqual(params["ts_code"], "600036.SH")
+        self.assertNotIn("trade_date", params)
+        self.assertNotIn("secret", str(result))
+
+    async def test_daily_history_is_sorted_deduplicated_and_not_a_fabricated_intraday(
+        self,
+    ):
+        day = date.today()
+        raw = {
+            "points": [
+                {"date": str(day), "close": 12},
+                {"date": str(day - timedelta(days=1)), "close": 10},
+                {"date": str(day), "close": 13},
+                {"date": "not-date", "close": 999},
+                {"date": str(day - timedelta(days=2)), "close": None},
+            ]
+        }
+        with patch.object(api, "_proxy_get", new=AsyncMock(return_value=raw)) as fetch:
+            result = await api.instrument_history(
+                api.identity("BRK.B", "us", "", ""), "3y"
+            )
+        self.assertEqual([p["value"] for p in result["points"]], [10, 13])
+        self.assertEqual(result["basis"], "adjusted")
+        self.assertEqual(fetch.call_args.args[1]["symbol"], "BRK.B")
+        self.assertGreater(fetch.call_args.args[1]["days"], 1000)
+
+    def test_missing_pe_does_not_mean_loss_and_forecast_years_are_not_ntm(self):
+        page = {
+            "snapshot": {"price": 40, "pe_ttm": None, "pb": 0},
+            "cards": {
+                "price": {
+                    "metrics": [
+                        {
+                            "key": "forward_pe",
+                            "fallback_static_pe": True,
+                            "forecast_forward_pe": [
+                                {
+                                    "year": 2028,
+                                    "eps_avg": 4,
+                                    "n_institutions": 2,
+                                    "low_coverage": True,
+                                },
+                                {"year": 2027, "eps_avg": 2},
+                            ],
+                        }
+                    ]
+                }
+            },
+        }
+        metrics, profitability = api.stock_metrics(page, {}, {})
+        values = {m.get("period") or m["key"]: m for m in metrics}
+        self.assertEqual(profitability, "unknown")
+        self.assertEqual(values["2028E"]["value"], 10)
+        self.assertEqual(values["2027E"]["value"], 20)
+        self.assertTrue(values["2028E"]["low_coverage"])
+        self.assertEqual(values["pb"]["value"], 0)
+        self.assertFalse(any(m.get("period") == "NTM" for m in metrics))
+        self.assertFalse(next(m for m in metrics if m["key"] == "nim")["available"])
+        loss, status = api.stock_metrics(
+            {"statements": {"income": [{"n_income_attr_p": -1}]}}, {}, {}
+        )
+        self.assertEqual(status, "loss")
+        self.assertEqual(
+            next(m for m in loss if m["key"] == "pe")["missing_reason"], "loss_making"
+        )
+
+    def test_cross_currency_ratios_are_not_silently_combined(self):
+        web = {
+            "currency": "HKD",
+            "financial_currency": "CNY",
+            "enterprise_value": 100,
+            "total_revenue": 10,
+            "market_cap": 50,
+            "free_cashflow": 5,
+            "roe_ratio": 0.12,
+        }
+        metrics, _ = api.stock_metrics({}, {}, web)
+        self.assertFalse(any(m["key"] == "ev_sales" for m in metrics))
+        self.assertFalse(
+            next(m for m in metrics if m["key"] == "fcf_yield")["available"]
+        )
+        self.assertEqual(next(m for m in metrics if m["key"] == "roe")["value"], 12)
+        metrics, _ = api.stock_metrics({}, {}, {**web, "financial_currency": "HKD"})
+        self.assertEqual(
+            next(m for m in metrics if m["key"] == "ev_sales")["value"], 10
+        )
+
+    async def test_fund_holding_period_not_nav_date_and_returns_not_derived_from_accumulated_nav(
+        self,
+    ):
+        async def fake(path, *args, **kwargs):
+            if path.endswith("holdings"):
+                return {
+                    "holdings": [
+                        {"asset_name": "Old", "quarter": "2026Q2", "hold_ratio": 40},
+                        {"asset_name": "A", "quarter": "2026Q3", "hold_ratio": 2},
+                        {"asset_name": "B", "quarter": "2026Q3", "hold_ratio": 5},
+                    ]
+                }, None
+            return {
+                "fund": {
+                    "name": "Test",
+                    "type": "QDII",
+                    "detail": {
+                        "return_1y": 0,
+                        "sharpe_1y": 1.2,
+                        "trade_date": "20261101",
+                    },
+                }
+            }, None
+
+        with patch.object(api, "read", side_effect=fake):
+            result = await api.fund_detail(api.identity("000001", "fund", "", ""))
+        self.assertEqual([h["name"] for h in result["holdings"]], ["B", "A"])
+        self.assertEqual(result["holdings"][0]["period"], "2026Q3")
+        self.assertEqual(
+            next(m for m in result["metrics"] if m["key"] == "return_1y")["value"], 0
+        )
+        self.assertFalse(
+            next(m for m in result["metrics"] if m["key"] == "return_3y")["available"]
+        )
+
+    async def test_gold_preserves_units_dates_and_rejects_implied_previous_close(self):
+        payload = {
+            "items": [
+                {
+                    "product_key": "hf_XAU",
+                    "current_price": 2500,
+                    "last_close": 2400,
+                    "date": "2026-11-02",
+                    "update_time": "10:01:00",
+                    "field_flags": {
+                        "last_close": {"trusted": False, "status": "implied_from_pct"}
+                    },
+                }
+            ]
+        }
+        with patch.object(api, "_proxy_get", new=AsyncMock(return_value=payload)):
+            result = await api.instrument_quote(api.identity("XAUUSD", "metal", "", ""))
+        self.assertEqual(result["quote"]["unit"], "USD/oz")
+        self.assertIsNone(result["quote"]["prev_close"])
+        self.assertIsNone(result["quote"]["change_pct"])
+        self.assertEqual(result["quote"]["as_of"], "2026-11-02 10:01:00")
+        context = {
+            "real_rate_tips_10y": {
+                "available": True,
+                "tips_10y_pct": 0,
+                "as_of": "2026-10-30",
+            },
+            "dxy": {"available": False, "value": 100},
+            "gold_silver_ratio": {"available": True, "current_ratio": 75},
+            "summary": {"macro_flag": "MACRO_BULLISH"},
+        }
+        with patch.object(
+            api,
+            "read",
+            new=AsyncMock(side_effect=[(context, None), ({"items": []}, None)]),
+        ):
+            result = await api.gold_detail(api.identity("XAUUSD", "metal", "", ""))
+        self.assertEqual(result["metrics"][0]["value"], 0)
+        self.assertEqual(result["metrics"][0]["as_of"], "2026-10-30")
+        self.assertFalse(result["metrics"][1]["available"])
+        self.assertEqual(result["metrics"][2]["value"], 75)
+        self.assertNotIn("MACRO_BULLISH", str(result))
+
+    async def test_hk_partial_error_and_reporting_currency_are_preserved(self):
+        async def fake(path, params, **kwargs):
+            if "dossier" in path:
+                return {
+                    "fundamentals": {
+                        "operate_income": 123,
+                        "currency": "USD",
+                        "end_date": "20260630",
+                    },
+                    "_meta": {"failed_fields": ["quote_5d"]},
+                }
+            if "/instruments/" in path:
+                return {"item": {"name": "Master name"}}
+            if "/fina/" in path:
+                raise HTTPException(503, "private")
+            return {"success": True, "forward_pe": 18, "longname": "fallback"}
+
+        with patch.object(api, "_proxy_get", side_effect=fake):
+            result = await api.stock_detail(api.identity("00700", "hk", "", ""))
+        self.assertEqual(result["instrument"]["name"], "Master name")
+        self.assertEqual(result["financials"][0]["values"][0]["currency"], "USD")
+        self.assertTrue(result["errors"])
+        self.assertNotIn("private", str(result))
+
+    def test_missing_financial_period_does_not_become_today_quote_date(self):
+        metrics, _ = api.stock_metrics(
+            {
+                "snapshot": {"trade_date": "20261102", "pb": 1},
+                "fundamental": {"roe": 13},
+            },
+            {},
+            {},
+        )
+        values = {m["key"]: m for m in metrics}
+        self.assertIsNone(values["roe"]["period"])
+        self.assertIsNone(values["roe"]["as_of"])
+        self.assertEqual(values["pb"]["as_of"], "20261102")
+
+    def test_risk_fractions_are_percentages_and_peer_percentiles_keep_sample_size(self):
+        metrics, _ = api.stock_metrics(
+            {
+                "snapshot": {"trade_date": "20261102", "turnover_rate": 0},
+                "valuation": {"pe_percentile": 35, "sample_count": {"pe": 220}},
+                "risk": {"maximum_drawdown": -0.2, "volatility_250d_annualized": 0.3},
+            },
+            {},
+            {},
+        )
+        values = {m["key"]: m for m in metrics}
+        self.assertEqual(values["max_drawdown_250d"]["value"], -20)
+        self.assertEqual(values["volatility_250d"]["value"], 30)
+        self.assertEqual(values["pe_percentile"]["sample_count"], 220)
+        self.assertEqual(values["turnover_rate"]["value"], 0)
+
+    async def test_gold_three_year_history_pages_within_source_limit(self):
+        calls = []
+
+        async def source(path, params, **kwargs):
+            calls.append(params)
+            return {
+                "items": [
+                    {"trade_date": params["start_date"], "xau_usd": 2000},
+                    {"trade_date": params["end_date"], "xau_usd": 2100},
+                ]
+            }, None
+
+        with patch.object(api, "read", side_effect=source):
+            value = await api.instrument_history(
+                api.identity("XAUUSD", "metal", "", ""), "3y"
+            )
+        self.assertGreater(len(calls), 2)
+        self.assertTrue(all(p["limit"] <= 500 for p in calls))
+        self.assertEqual(
+            value["points"][0]["date"], str(date.today() - timedelta(days=1096))
+        )
+        self.assertEqual(value["points"][-1]["date"], str(date.today()))
+
+    def test_membership_is_account_scoped_and_not_selected_group_scoped(self):
+        cursor = MagicMock()
+        cursor.fetchone.return_value = {
+            "id": 7,
+            "group_id": 9,
+            "group_name": "Other group",
+        }
+        conn = MagicMock()
+        conn.execute.return_value = cursor
+        manager = MagicMock()
+        manager.__enter__.return_value = conn
+        with patch.object(api, "get_conn", return_value=manager):
+            response = self.get("membership", "BRK.B", type="us")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["item"]["group_id"], 9)
+        self.assertEqual(conn.execute.call_args.args[1], (123, "BRK.B"))
+
+
+if __name__ == "__main__":
+    unittest.main()

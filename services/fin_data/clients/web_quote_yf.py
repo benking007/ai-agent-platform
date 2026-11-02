@@ -28,6 +28,7 @@
 from __future__ import annotations
 
 import os
+import re
 import sqlite3
 import threading
 import time as _time
@@ -125,7 +126,9 @@ def normalize_symbol(symbol: str, market: str = "auto") -> str:
             core = core.zfill(4)
         return f"{core}.HK"
     if market_norm == "US":
-        return s.split(".", 1)[0]
+        # Keep share classes. Yahoo uses BRK-B / BF-B rather than BRK.B / BF.B.
+        s = re.sub(r"\.(US|NASDAQ|NYSE|AMEX)$", "", s)
+        return s.replace(".", "-")
     return s
 
 
@@ -160,6 +163,20 @@ def _fetch_from_yfinance(symbol: str) -> Dict[str, Any]:
         "beta": info.get("beta"),
         "recommendation": info.get("recommendationKey"),
         "quote_type": info.get("quoteType"),
+        "price_to_book": info.get("priceToBook"),
+        "enterprise_value": info.get("enterpriseValue"),
+        "total_revenue": info.get("totalRevenue"),
+        "free_cashflow": info.get("freeCashflow"),
+        "financial_currency": info.get("financialCurrency"),
+        "industry": info.get("industry"),
+        "business_summary": info.get("longBusinessSummary"),
+        "roe_ratio": info.get("returnOnEquity"),
+        "gross_margin_ratio": info.get("grossMargins"),
+        "net_margin_ratio": info.get("profitMargins"),
+        "revenue_growth_ratio": info.get("revenueGrowth"),
+        "annual_dividend_rate": info.get("trailingAnnualDividendRate"),
+        # Provider observation time is distinct from our cache insertion time.
+        "quote_time_epoch": info.get("regularMarketTime"),
     }
     # change_pct 自算
     if out["price"] and out["prev_close"]:
@@ -228,14 +245,14 @@ def fetch_web_quote(symbol: str, market: str = "auto") -> Dict[str, Any]:
             data["success"] = False
             data["error"] = "no_data_from_yahoo"
             return data
-        # 写缓存 + 重置失败计数
+        # Persist fetch provenance as well, including when read back from cache.
+        data["_fetched_at"] = datetime.now(BJ_TZ).isoformat()
         _cache_put(norm_sym, data)
         with _LOCK:
             _consec_failures = 0
         data["_cached"] = False
         data["_cache_age_h"] = 0.0
         data["_stale"] = False
-        data["_fetched_at"] = datetime.now(BJ_TZ).isoformat()
         return data
     except Exception as exc:
         exc_name = type(exc).__name__
