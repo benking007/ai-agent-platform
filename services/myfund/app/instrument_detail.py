@@ -690,10 +690,12 @@ def stock_metrics(onepage, dossier, web):
         "nim": "nim",
         "npl_ratio": "npl_ratio",
         "provision_coverage": "provision_coverage",
+        "cet1": "cet1",
     }
     for key, upstream in aliases.items():
         r = cards.get(upstream) or {}
-        if not r and key in out:
+        # CET1 只在银行卡片给出该科目时透出，避免非银标的多一个空字段。
+        if not r and (key in out or key == "cet1"):
             continue
         value = (
             r.get("value")
@@ -1078,19 +1080,33 @@ async def fund_detail(asset):
         }
         metrics = fund_metrics_from_detail(detail)
         holding_rows = rows(done[1][0])
+        # iFund stock/bond sync is empty for feeders such as 000216. The fund
+        # portfolio route then reads the disclosed target ETF / FOF sleeve.
+        if not holding_rows:
+            alt, alt_error = await read(
+                "/api/v1/findata/fund/portfolio",
+                {"ts_code": code, "limit": 30},
+            )
+            holding_rows = rows(alt)
+            if alt_error:
+                errors_extra = [alt_error]
+            else:
+                errors_extra = []
+        else:
+            errors_extra = []
         period = max(
-            (str(first(r, "quarter", "end_date") or "") for r in holding_rows),
+            (str(first(r, "quarter", "period", "end_date") or "") for r in holding_rows),
             default="",
         )
         holdings = [
             {
                 "name": first(r, "name", "asset_name"),
-                "symbol": r.get("asset_code"),
-                "weight": number(first(r, "hold_ratio", "stk_mkv_ratio")),
-                "period": first(r, "quarter", "end_date"),
+                "symbol": first(r, "asset_code", "symbol"),
+                "weight": number(first(r, "hold_ratio", "stk_mkv_ratio", "ratio")),
+                "period": first(r, "quarter", "period", "end_date"),
             }
             for r in holding_rows
-            if str(first(r, "quarter", "end_date") or "") == period
+            if str(first(r, "quarter", "period", "end_date") or "") == period
         ]
         holdings.sort(
             key=lambda r: r["weight"] if r["weight"] is not None else -1, reverse=True
@@ -1114,7 +1130,7 @@ async def fund_detail(asset):
             "metrics": metrics,
             "holdings": holdings[:10],
             "facts": facts,
-            "errors": [e for _, e in done if e],
+            "errors": [e for _, e in done if e] + errors_extra,
             "as_of": detail.get("trade_date"),
         }
     # Listed ETF: exchange price and OTC NAV are never conflated.

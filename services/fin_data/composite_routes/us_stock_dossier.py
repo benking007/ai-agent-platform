@@ -61,9 +61,10 @@ async def _fetch_fundamentals(symbol: str) -> dict[str, Any]:
     data = await fetch_json("/api/v1/tushare/us/fina/indicator",
                             {"ts_code": symbol, "limit": 1})
     items = (data or {}).get("items") or []
+    source = (data or {}).get("_source") or "tushare/us/fina/indicator"
     if not items:
         return {"error": "no_fundamentals", "symbol": symbol,
-                "_source": "tushare/us/fina/indicator"}
+                "_source": source}
     it = items[0]
     return {
         "name": it.get("security_name_abbr"),
@@ -84,7 +85,7 @@ async def _fetch_fundamentals(symbol: str) -> dict[str, Any]:
         "net_profit_ratio": it.get("net_profit_ratio"),
         "roe_avg": it.get("roe_avg"),
         "roa": it.get("roa"),
-        "_source": "tushare/us/fina/indicator",
+        "_source": it.get("_source") or source,
     }
 
 

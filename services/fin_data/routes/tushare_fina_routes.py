@@ -773,6 +773,30 @@ def fina_pledge_stat(
     rows = _df_to_records(df)[:limit]
     return {"count": len(rows), "items": rows}
 
+@router.get("/bank-indicator")
+def fina_bank_indicator(
+    ts_code: str = Query(..., description="A股代码，如 600036 或 600036.SH"),
+    limit: int = Query(8, ge=1, le=40, description=DESC_LIMIT),
+):
+    """银行专项：净息差 / 不良率 / 拨备覆盖率 / 核心一级资本充足率。
+
+    来源是东方财富 F10 主要指标（ZYZBAjaxNew），不是 Tushare。
+    非银行或源未披露时 ``items`` 为空，不补估算值。
+    """
+    from clients.eastmoney_bank_indicator import fetch_bank_indicator
+
+    try:
+        rows = fetch_bank_indicator(ts_code)
+    except Exception as exc:  # noqa: BLE001 - surface a sanitized upstream failure
+        return _err(f"bank indicator unavailable: {type(exc).__name__}", status=503)
+    rows = rows[:limit]
+    return {
+        "count": len(rows),
+        "items": rows,
+        "_source": "eastmoney/ZYZBAjaxNew",
+    }
+
+
 @router.get("/holdernumber")
 def fina_holdernumber(
     ts_code: str = Query(..., description="股票代码（必填）"),

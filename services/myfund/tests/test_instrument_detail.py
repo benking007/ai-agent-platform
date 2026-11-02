@@ -538,6 +538,103 @@ class InstrumentDetailTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(value["points"][-1]["date"], str(date.today()))
 
+    def test_bank_card_metrics_include_cet1(self):
+        metrics, _ = api.stock_metrics(
+            {
+                "cards": {
+                    "business": {
+                        "metrics": [
+                            {"key": "nim", "value": 1.82, "period": "2026-09-30"},
+                            {"key": "npl_ratio", "value": 0.94, "period": "2026-09-30"},
+                            {"key": "provision_coverage", "value": 389.39, "period": "2026-09-30"},
+                            {"key": "cet1", "value": 14.39, "period": "2026-09-30"},
+                        ]
+                    }
+                }
+            },
+            {},
+            {},
+        )
+        values = {m["key"]: m for m in metrics}
+        self.assertEqual(values["nim"]["value"], 1.82)
+        self.assertEqual(values["npl_ratio"]["value"], 0.94)
+        self.assertEqual(values["provision_coverage"]["value"], 389.39)
+        self.assertTrue(values["cet1"]["available"])
+        self.assertEqual(values["cet1"]["value"], 14.39)
+        self.assertEqual(values["cet1"]["period"], "2026-09-30")
+
+    async def test_us_sparse_statement_rows_fill_financials(self):
+        async def fake(path, params=None, **kwargs):
+            if "us-stock-dossier" in path:
+                return {"fundamentals": {"error": "no_fundamentals"}}, None
+            if str(path).endswith("/income"):
+                return {
+                    "items": [{
+                        "end_date": "20251231",
+                        "currency": "USD",
+                        "operate_income": 371444000000,
+                        "n_income": 66968000000,
+                    }],
+                    "_source": "sec/companyfacts",
+                }, None
+            if str(path).endswith("/balancesheet"):
+                return {
+                    "items": [{
+                        "end_date": "20251231",
+                        "currency": "USD",
+                        "total_assets": 1222176000000,
+                        "total_liab": 502473000000,
+                    }]
+                }, None
+            if str(path).endswith("/cashflow"):
+                return {"items": []}, None
+            if path == "/api/v1/web/quote":
+                return {"success": True, "longname": "Berkshire Hathaway", "currency": "USD"}, None
+            if "/instruments/" in path:
+                return {"item": {"name": "Berkshire Hathaway"}}, None
+            return {}, None
+
+        with patch.object(api, "read", side_effect=fake):
+            result = await api.stock_detail(api.identity("BRK.B", "us", "", ""))
+        keys = {row["key"]: row for row in result["financials"]}
+        self.assertEqual(keys["revenue"]["values"][0]["value"], 371444000000)
+        self.assertEqual(keys["net_profit"]["values"][0]["value"], 66968000000)
+        self.assertEqual(keys["total_assets"]["values"][0]["currency"], "USD")
+        self.assertEqual(result["instrument"]["name"], "Berkshire Hathaway")
+
+    async def test_empty_ifund_holdings_fall_back_to_fund_portfolio(self):
+        calls = []
+
+        async def fake(path, params=None, **kwargs):
+            calls.append(path)
+            if str(path).endswith("/holdings"):
+                return {"holdings": []}, None
+            if str(path).endswith("/portfolio"):
+                return {
+                    "items": [{
+                        "symbol": "518880",
+                        "name": "黄金ETF华安",
+                        "stk_mkv_ratio": 92.53,
+                        "period": "2026Q3",
+                        "end_date": "20260930",
+                    }]
+                }, None
+            return {
+                "fund": {
+                    "name": "华安黄金ETF联接A",
+                    "type": "指数型-其他",
+                    "detail": {"trade_date": "20261030"},
+                }
+            }, None
+
+        with patch.object(api, "read", side_effect=fake):
+            result = await api.fund_detail(api.identity("000216", "fund", "", ""))
+        self.assertEqual(result["holdings"][0]["symbol"], "518880")
+        self.assertEqual(result["holdings"][0]["name"], "黄金ETF华安")
+        self.assertEqual(result["holdings"][0]["weight"], 92.53)
+        self.assertEqual(result["holdings"][0]["period"], "2026Q3")
+        self.assertTrue(any(str(path).endswith("/portfolio") for path in calls))
+
     def test_membership_is_account_scoped_and_not_selected_group_scoped(self):
         cursor = MagicMock()
         cursor.fetchone.return_value = {

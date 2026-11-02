@@ -173,6 +173,39 @@ def test_portfolio_prefers_ifund_and_maps_holdings(harness):
     assert captured == []
 
 
+def test_portfolio_empty_ifund_uses_feeder_target_etf(harness, monkeypatch):
+    client, ifund, captured = harness
+    from routes import tushare_fund_routes
+
+    ifund.get_fund_holdings.return_value = []
+    monkeypatch.setattr(
+        tushare_fund_routes,
+        "_feeder_holdings",
+        lambda *args, **kwargs: [{
+            "ts_code": "000216.OF",
+            "symbol": "518880",
+            "name": "黄金ETF华安",
+            "ratio": 92.53,
+            "stk_mkv_ratio": 92.53,
+            "end_date": "20260930",
+            "period": "2026Q3",
+            "holding_type": "fund",
+        }],
+    )
+
+    response = client.get(
+        "/api/v1/tushare/fund/portfolio",
+        params={"ts_code": "000216.OF", "limit": 10},
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["meta"] == {"source": "eastmoney"}
+    assert body["items"][0]["symbol"] == "518880"
+    assert body["items"][0]["ratio"] == 92.53
+    assert captured == []
+
+
 def test_portfolio_ifund_failure_falls_back_to_tushare(harness):
     client, ifund, captured = harness
     from clients.ifund_client import IfundError

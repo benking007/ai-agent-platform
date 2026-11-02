@@ -342,13 +342,48 @@ def test_finance_marks_cfo_ni_and_bank_unavailable() -> None:
     ctx = _with_profile({"l1": "银行", "l2": "银行Ⅱ"})
     cards = build_cards(ctx)
     assert _metric(cards["finance"], "cfo_to_ni")["display"] == "不适用"
-    for key in ("nim", "npl_ratio", "provision_coverage"):
+    for key in ("nim", "npl_ratio", "provision_coverage", "cet1"):
         item = _metric(cards["business"], key)
         assert item["display"] == "暂不可用"
         assert item["value"] is None
         assert item["not_applicable"] is True
     assert _metric(cards["price"], "peg")["display"] == "不适用"
     assert "ev_ebitda" not in _keys(cards["price"])
+
+
+def test_bank_four_piece_uses_disclosed_indicator_rows() -> None:
+    ctx = _with_profile(
+        {"l1": "银行", "l2": "银行Ⅱ"},
+        bank_rows=[{
+            "end_date": "2026-06-30",
+            "nim": 1.90,
+            "npl_ratio": 0.95,
+            "provision_coverage": 380.0,
+            "cet1": 13.5,
+            "source": "eastmoney/ZYZBAjaxNew",
+        }, {
+            "end_date": "2026-09-30",
+            "nim": 1.82,
+            "npl_ratio": 0.94,
+            "provision_coverage": 389.39,
+            "cet1": 14.39,
+            "source": "eastmoney/ZYZBAjaxNew",
+        }],
+    )
+    cards = build_cards(ctx)
+    nim = _metric(cards["business"], "nim")
+    assert nim["value"] == 1.82
+    assert nim["not_applicable"] is False
+    assert nim["period"] == "2026-09-30"
+    assert _metric(cards["business"], "npl_ratio")["value"] == 0.94
+    assert _metric(cards["business"], "provision_coverage")["value"] == 389.39
+    assert _metric(cards["business"], "cet1")["value"] == 14.39
+    insurer = build_cards(_with_profile(
+        {"l1": "非银金融", "l2": "保险Ⅱ"},
+        bank_rows=ctx["bank_rows"],
+    ))
+    assert "cet1" not in _keys(insurer["business"])
+    assert _metric(insurer["business"], "nim")["display"] == "暂不可用"
 
 
 def test_utility_and_manufacturing_add_capex_to_depr() -> None:

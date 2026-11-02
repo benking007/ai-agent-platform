@@ -214,6 +214,37 @@ def test_indicator_passes_quarterly_report_type(client):
     assert cap[-1][1]["report_type"] == "Q4"
 
 
+def test_empty_us_indicator_uses_sparse_fallback(client, monkeypatch):
+    import data_mirror
+    from routes import tushare_us_routes
+
+    monkeypatch.setattr(data_mirror, "MIRROR_ENABLED", False)
+    monkeypatch.setattr(
+        tushare_us_routes,
+        "_us_fina_call",
+        lambda *_args, **_kwargs: [],
+    )
+    monkeypatch.setattr(
+        "clients.us_sparse_fina.rows_for",
+        lambda ts_code, table, limit=3: [{
+            "ts_code": ts_code,
+            "end_date": "20251231",
+            "operate_income": 371444000000,
+            "parent_holder_netprofit": 66968000000,
+            "currency": "USD",
+            "_source": "sec/companyfacts",
+        }] if table == "indicator" else [],
+    )
+    c, _cap = client
+    response = c.get("/api/v1/tushare/us/fina/indicator", params={"ts_code": "BRK.B", "limit": 2})
+    assert response.status_code == 200
+    body = response.json()
+    assert body["_fallback"] == "tushare_us_finance_empty"
+    assert body["_source"] == "sec/companyfacts"
+    assert body["items"][0]["operate_income"] == 371444000000
+    assert body["items"][0]["parent_holder_netprofit"] == 66968000000
+
+
 def test_income_passes_ind_name(client):
     c, cap = client
     r = c.get("/api/v1/tushare/us/fina/income",
