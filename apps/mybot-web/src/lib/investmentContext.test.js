@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { emptyProfile, finiteNumber, formatChange, formatPrice, isFundItem, profileChanged, profileCount, usableSearchResults, watchlistKey, fundCodeFallback } from '../features/investment/utils.js';
+import { emptyProfile, finiteNumber, formatChange, formatPrice, isFundItem, preferredWatchlistGroup, profileChanged, profileCount, usableSearchResults, watchlistKey, fundCodeFallback } from '../features/investment/utils.js';
 import { investmentEn, investmentZh } from '../features/investment/messages.js';
 
 test('investment fields remain optional and all can be cleared', () => {
@@ -50,4 +50,15 @@ test('six-digit fund-code fallback survives an empty catalogue without inventing
   assert.deepEqual(fundCodeFallback([], '161725', true, true), []);
   const known = [{ code: '161725', type: 'fund', name: 'known' }];
   assert.deepEqual(fundCodeFallback(known, '161725', true, false), known);
+});
+
+test('watchlist group choice keeps the current group, otherwise the default group', () => {
+  const groups = [{ id: 9, name: '长期关注', is_default: false }, { id: 61, name: '默认', is_default: true }];
+  assert.equal(preferredWatchlistGroup(groups, 9), 9);
+  assert.equal(preferredWatchlistGroup(groups, '61'), '61');
+  assert.equal(preferredWatchlistGroup(groups, ''), 61);
+  assert.equal(preferredWatchlistGroup(groups, 404), 61);
+  assert.equal(preferredWatchlistGroup([{ id: 3, name: '只有这个', is_default: false }], null), 3);
+  assert.equal(preferredWatchlistGroup([], 9), '');
+  assert.equal(preferredWatchlistGroup(null, 9), '');
 });
