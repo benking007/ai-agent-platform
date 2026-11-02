@@ -223,6 +223,7 @@ def us_fina_indicator(
     mirror_us_fina_indicator（精简 18 字段，end_date 主键）。
     """
     from data_mirror import MIRROR_ENABLED, get_or_fetch
+    rows = None
     if (MIRROR_ENABLED and ts_code and "," not in ts_code
             and not period and not report_type):
         try:
@@ -231,10 +232,13 @@ def us_fina_indicator(
                                 end_date=end_date,
                                 limit=limit,
                                 path="routes.us.fina.indicator")
-            return {"count": len(rows), "items": rows, "_mirror": "us_fina_indicator"}
         except Exception:
-            pass
+            rows = None
+        if rows:
+            return {"count": len(rows), "items": rows, "_mirror": "us_fina_indicator"}
 
+    # An empty mirror is not a Tushare answer. BRK.B is a known empty upstream;
+    # live empty success then falls through to yfinance / SEC companyfacts.
     df = _us_fina_call(
         "us_fina_indicator",
         ts_code=ts_code, period=period, report_type=report_type,
@@ -243,7 +247,29 @@ def us_fina_indicator(
     if hasattr(df, "status_code"):
         return df
     rows = _df_to_records(df)[:limit]
+    if not rows and not period and not report_type:
+        fallback = _sparse_us_fallback(ts_code, "indicator", limit)
+        if fallback is not None:
+            return fallback
     return {"count": len(rows), "items": rows}
+
+def _sparse_us_fallback(ts_code: str, table: str, limit: int):
+    """yfinance, then SEC companyfacts, when Tushare US finance is an empty success."""
+    try:
+        from clients.us_sparse_fina import rows_for
+
+        rows = rows_for(ts_code, table, limit=limit)
+    except Exception:
+        return None
+    if not rows:
+        return None
+    return {
+        "count": len(rows),
+        "items": rows,
+        "_source": rows[0].get("_source") or "sec/companyfacts",
+        "_fallback": "tushare_us_finance_empty",
+    }
+
 
 def _us_statement_route(api_name: str, *, ts_code, period, ind_name,
                         report_type, start_date, end_date, limit):
@@ -256,6 +282,15 @@ def _us_statement_route(api_name: str, *, ts_code, period, ind_name,
     if hasattr(df, "status_code"):
         return df
     rows = _df_to_records(df)[:limit]
+    table = {
+        "us_income": "income",
+        "us_balancesheet": "balancesheet",
+        "us_cashflow": "cashflow",
+    }.get(api_name)
+    if table and not rows and not period and not report_type and not ind_name:
+        fallback = _sparse_us_fallback(ts_code, table, limit)
+        if fallback is not None:
+            return fallback
     return {"count": len(rows), "items": rows}
 
 @router.get("/fina/income")

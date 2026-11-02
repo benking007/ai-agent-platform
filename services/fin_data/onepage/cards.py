@@ -217,6 +217,16 @@ def _label_matches(label: str, names: tuple[str, ...]) -> bool:
     return any(text == name or name in text for name in names)
 
 
+def is_bank_industry(industry: Mapping[str, Any] | None) -> bool:
+    """申万银行，不含非银金融。"""
+    if not isinstance(industry, Mapping):
+        return False
+    text = " ".join(
+        str(industry.get(key) or "") for key in ("l1", "l2", "l3", "label")
+    )
+    return "银行" in text
+
+
 def is_finance_na_industry(industry: Mapping[str, Any] | None) -> bool:
     """申万 L1 ∈ 银行/非银金融，或 L2 含银行/保险/证券/多元金融。"""
     if not isinstance(industry, Mapping):
@@ -446,6 +456,22 @@ def _enterprise_value(snapshot: Mapping[str, Any], balance: Mapping[str, Any] | 
     return total_mv * 10000.0 + _interest_bearing_sum(balance) - (cash or 0.0)
 
 
+_BANK_METRIC_SPECS = (
+    ("nim", "净息差"),
+    ("npl_ratio", "不良率"),
+    ("provision_coverage", "拨备覆盖率"),
+    ("cet1", "核心一级资本充足率"),
+)
+
+
+def _latest_bank_row(rows: Any) -> dict[str, Any]:
+    parsed = [row for row in _sorted_rows(rows) if isinstance(row, Mapping)]
+    if not parsed:
+        return {}
+    # Eastmoney pages are newest-first; _sorted_rows is ascending by end_date.
+    return parsed[-1]
+
+
 def _build_business_card(
     indicator_rows: list[dict[str, Any]],
     income_rows: list[dict[str, Any]],
@@ -454,6 +480,7 @@ def _build_business_card(
     mainbz_rows: list[dict[str, Any]],
     industry: Mapping[str, Any] | None = None,
     profile: Mapping[str, Any] | None = None,
+    bank_rows: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     latest_ind = _latest_row(indicator_rows)
     latest_income = _latest_row(income_rows)
@@ -691,14 +718,27 @@ def _build_business_card(
     if klass == "金融型":
         from .profile import unavailable_copy
         bank_reason = unavailable_copy("bank", "暂不可用")
-        for key, label in (
-            ("nim", "净息差"),
-            ("npl_ratio", "不良率"),
-            ("provision_coverage", "拨备覆盖率"),
-        ):
-            metrics.append(_unavailable_metric(
-                key, label, reason=bank_reason,
-                tooltip="银行专项无 fin-data 路由，禁止模拟",
+        is_bank = is_bank_industry(industry)
+        # 净息差/不良/拨备/CET1 只采信银行披露行。非银金融即使误传入 bank_rows
+        # 也不借用，避免保险/券商卡片被银行样本填上假的可用值。
+        disclosed = _latest_bank_row(bank_rows) if is_bank else {}
+        specs = _BANK_METRIC_SPECS if is_bank else _BANK_METRIC_SPECS[:3]
+        for key, label in specs:
+            value = _as_float(disclosed.get(key)) if disclosed else None
+            if value is None:
+                metrics.append(_unavailable_metric(
+                    key, label, reason=bank_reason,
+                    tooltip="东方财富主要指标未披露该科目，禁止模拟",
+                ))
+                continue
+            metrics.append(metric(
+                key, label, value, unit="%",
+                period=_normalise_date(disclosed.get("end_date")),
+                tooltip=(
+                    "eastmoney F10 ZYZBAjaxNew 披露值，非推算；"
+                    f"字段来源 {disclosed.get('source') or 'eastmoney/ZYZBAjaxNew'}"
+                ),
+                extra={"source": disclosed.get("source") or "eastmoney/ZYZBAjaxNew"},
             ))
     return {
         "key": "business",
@@ -1838,6 +1878,7 @@ def build_cards(context: Mapping[str, Any]) -> dict[str, Any]:
     return {
         "business": _build_business_card(
             indicator_rows, income_rows, balance_rows, cashflow_rows, mainbz_rows, industry, profile,
+            bank_rows=_bank_rows_from(context),
         ),
         "company": _build_company_card(indicator_rows, income_rows, risk, fund, industry, profile),
         "finance": _build_finance_card(
@@ -2063,6 +2104,16 @@ def build_rule_conclusion(
     return split_rule_conclusion(text)
 
 
+def _bank_rows_from(context: Mapping[str, Any]) -> list[dict[str, Any]]:
+    direct = context.get("bank_rows")
+    if isinstance(direct, list):
+        return [row for row in direct if isinstance(row, Mapping)]
+    packed = context.get("bank_indicator")
+    if isinstance(packed, Mapping) and isinstance(packed.get("items"), list):
+        return [row for row in packed["items"] if isinstance(row, Mapping)]
+    return []
+
+
 def context_from_aggregate(aggregate: Mapping[str, Any]) -> dict[str, Any]:
     """Recover a cards context from a persisted 1.0/2.0 aggregate."""
     fundamental = aggregate.get("fundamental") if isinstance(aggregate.get("fundamental"), Mapping) else {}
@@ -2088,6 +2139,7 @@ def context_from_aggregate(aggregate: Mapping[str, Any]) -> dict[str, Any]:
         "fund_portfolio": aggregate.get("fund_portfolio"),
         "research": aggregate.get("research"),
         "industry": aggregate.get("industry") or {},
+        "bank_rows": _bank_rows_from(aggregate),
     }
 
 

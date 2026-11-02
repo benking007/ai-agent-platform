@@ -278,6 +278,39 @@ def _fund_basic_tushare(ts_code, market, status, fields, limit, offset=None):
         return _err(str(e))
     return _source_response(_df_to_records(df)[:limit], "tushare")
 
+def _feeder_holdings(
+    ts_code,
+    *,
+    symbol,
+    period,
+    ann_date,
+    start_date,
+    end_date,
+    limit,
+):
+    """ETF feeder / FOF rows when iFund stock holdings are an empty success.
+
+    iFund sync stores stock/bond look-through. 000216's stock table is empty;
+    Eastmoney still discloses the target ETF. Failures fall through to Tushare.
+    """
+    try:
+        from clients.eastmoney_feeder_holdings import load_feeder_holdings
+
+        rows = load_feeder_holdings(ts_code)
+    except Exception as exc:  # noqa: BLE001 - optional disclosure source
+        _log.warning("feeder holdings unavailable ts_code=%s error=%s", ts_code, exc)
+        return []
+    rows = _filter_ifund_holdings(
+        rows,
+        symbol=symbol,
+        period=period,
+        ann_date=ann_date,
+        start_date=start_date,
+        end_date=end_date,
+    )
+    return rows[:limit]
+
+
 def _fund_portfolio_tushare(
     ts_code,
     symbol,
@@ -505,19 +538,31 @@ async def fund_portfolio(
                 _ifund_client.get_fund_holdings(ts_code, period=period)
             )
             rows = _payload_rows(payload, "holdings", "items", "records", "data")
-            rows = _filter_ifund_holdings(
-                rows,
+            if rows:
+                rows = _filter_ifund_holdings(
+                    rows,
+                    symbol=symbol,
+                    period=period,
+                    ann_date=ann_date,
+                    start_date=start_date,
+                    end_date=end_date,
+                )
+                mapped = [
+                    _map_ifund_holding(row, ts_code, period)
+                    for row in rows
+                ][:limit]
+                return _source_response(mapped, "ifund")
+            feeder = _feeder_holdings(
+                ts_code,
                 symbol=symbol,
                 period=period,
                 ann_date=ann_date,
                 start_date=start_date,
                 end_date=end_date,
+                limit=limit,
             )
-            mapped = [
-                _map_ifund_holding(row, ts_code, period)
-                for row in rows
-            ][:limit]
-            return _source_response(mapped, "ifund")
+            if feeder:
+                return _source_response(feeder, "eastmoney")
         except (IfundError, httpx.TimeoutException, asyncio.TimeoutError, TimeoutError) as exc:
             _log.warning("iFund fund_portfolio unavailable; falling back to Tushare: %s", exc)
         except Exception as exc:  # noqa: BLE001 - isolate optional upstream

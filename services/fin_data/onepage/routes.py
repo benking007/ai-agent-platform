@@ -48,6 +48,7 @@ from .cards import (
     build_rule_conclusion,
     ensure_v2_aggregate,
     infer_peers_reason,
+    is_bank_industry,
     score_from_cards,
 )
 from .profile import build_profile, profile_revision_changed
@@ -185,6 +186,46 @@ def _fund_backfill_enabled() -> bool:
     if explicit is not None:
         return explicit != "0"
     return "PYTEST_CURRENT_TEST" not in os.environ
+
+
+def _bank_indicator_enabled() -> bool:
+    explicit = os.getenv("ONEPAGE_BANK_INDICATOR")
+    if explicit is not None:
+        return explicit != "0"
+    return "PYTEST_CURRENT_TEST" not in os.environ
+
+
+def _bank_needs_fetch(raw: Any) -> bool:
+    if not isinstance(raw, dict) or not _bank_indicator_enabled():
+        return False
+    if not is_bank_industry(raw.get("industry") if isinstance(raw.get("industry"), dict) else {}):
+        return False
+    bank = raw.get("bank_indicator")
+    return not (isinstance(bank, dict) and bank.get("checked"))
+
+
+def _attach_bank_indicator(code: str, raw: dict[str, Any]) -> bool:
+    """Copy disclosed bank metrics onto the aggregate. Returns True when a fetch ran."""
+    if not _bank_needs_fetch(raw):
+        return False
+    from clients.eastmoney_bank_indicator import load_bank_indicator
+
+    try:
+        items = load_bank_indicator(code)
+    except Exception as exc:  # noqa: BLE001 - bank metrics are optional
+        log.warning("onepage bank indicator failed code=%s error=%s", code, exc)
+        raw["bank_indicator"] = {
+            "checked": False,
+            "items": [],
+            "error": type(exc).__name__,
+        }
+        return False
+    raw["bank_indicator"] = {
+        "checked": True,
+        "items": items,
+        "source": "eastmoney/ZYZBAjaxNew",
+    }
+    return True
 
 
 def _mark_aggregate_status(result: dict[str, Any]) -> dict[str, Any]:
@@ -1149,6 +1190,7 @@ async def onepage(
         cached = page_cache.load(code)
         if cached is not None and isinstance(cached.get("aggregate"), dict):
             raw = dict(cached["aggregate"])
+            bank_fetched = _attach_bank_indicator(code, raw)
             if _fund_backfill_enabled() and _fund_needs_backfill(raw.get("fund_portfolio")):
                 try:
                     fund = await asyncio.to_thread(fetch_stock_holdings, code)
@@ -1162,6 +1204,11 @@ async def onepage(
                 symbol=str((raw or {}).get("ts_code") or ""),
                 market="A",
             )
+            if bank_fetched:
+                persist = dict(payload)
+                for key in ("cache", "interpret", "interpret_stale"):
+                    persist.pop(key, None)
+                page_cache.save(code, aggregate=persist)
             if _is_unknown_stock(payload.get("name"), payload.get("snapshot") or {}, payload.get("kline") or {}):
                 page_cache.invalidate(code)
                 return _unknown_code_response(code)
@@ -1290,6 +1337,14 @@ async def onepage(
 
     industry = build_industry(_payload("sw_industry"), comparable)
     profile = build_profile(industry)
+    bank_carrier = {"industry": industry}
+    _attach_bank_indicator(code, bank_carrier)
+    if bank_carrier.get("bank_indicator", {}).get("error"):
+        errors["bank_indicator"] = {
+            "error": "unavailable",
+            "path": "eastmoney/ZYZBAjaxNew",
+            "reason": bank_carrier["bank_indicator"].get("error"),
+        }
     fund_payload = attach_float_ratio(
         _payload("fund_portfolio") if isinstance(_payload("fund_portfolio"), dict) else {},
         snapshot.get("circ_mv"),
@@ -1312,6 +1367,7 @@ async def onepage(
         "research": research_payload,
         "industry": industry,
         "profile": profile,
+        "bank_rows": (bank_carrier.get("bank_indicator") or {}).get("items") or [],
     })
     cards, industry_percentiles = await _attach_industry_percentiles(code, cards)
     score = score_from_cards(
@@ -1422,6 +1478,7 @@ async def onepage(
         "research": research_payload,
         "announcements": _payload("announcements"),
         "fund_portfolio": fund_payload,
+        "bank_indicator": bank_carrier.get("bank_indicator") or {"checked": False, "items": []},
         "statements": {
             "income": income_rows,
             "balancesheet": balance_rows,

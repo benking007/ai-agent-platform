@@ -85,7 +85,10 @@ PHASE_ORDER = tuple(PHASES)
 # Verified 2026-09-02: us_basic recognizes BRK.B as the canonical code while
 # us_fina_indicator and all three statement endpoints return no rows.  Common
 # aliases BRK-B and BRK/B are absent from us_basic too, so this is coverage, not
-# a ts_code mapping bug.
+# a ts_code mapping bug. The detail read path fills that hole from yfinance or
+# SEC companyfacts (clients/us_sparse_fina.py). The daily preheat is
+# cron_store us_sparse_fina_daily; it writes data/us_sparse_fina.sqlite only.
+# This backfill still must not advance a Tushare watermark for an empty upstream.
 KNOWN_UPSTREAM_UNSUPPORTED = {
     ("US", "BRK.B"): "Tushare US finance does not cover BRK.B (alias probe verified)",
 }

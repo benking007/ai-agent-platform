@@ -108,6 +108,10 @@ SOURCE_COMMANDS = {
     "aspd_f10_daily": [_PYTHON, "crawl/crawl_aspd_f10.py", "--limit", "200"],
     "health_probe_full": [_PYTHON, "strategies/health_probe.py", "--tier", "full"],
     "yahoo_cache_preheat": [_PYTHON, "strategies/yahoo_preheat.py"],
+    # 详情缺口日更。读路径先读 sqlite；这里批量刷新，避免等用户点开详情才冷打上游。
+    "bank_indicator_daily": [_PYTHON, "crawl/crawl_detail_gap_refresh.py", "--job", "bank"],
+    "us_sparse_fina_daily": [_PYTHON, "crawl/crawl_detail_gap_refresh.py", "--job", "us"],
+    "feeder_holdings_daily": [_PYTHON, "crawl/crawl_detail_gap_refresh.py", "--job", "feeder"],
     "us_temperature_daily_snapshot": [
         _PYTHON,
         "-u",
@@ -551,6 +555,24 @@ BUILTIN_CRON_TASKS = {
         # data/economy_flow/annual_macro_<year>.json（B 类字段数据源）。
         "label": "外储/顺差/保费年度数据爬取（每年2月1日 10:00）",
         "cron_expr": "0 10 1 2 *",
+        "enabled": 1,
+    },
+    # APScheduler 0=周一。40 18 * * 0-4 = 北京时间周一至周五 18:40，晚于 18:10 三大表。
+    # 系统 crontab 里同一时刻要写成 1-5。见 cron/fin_data_crontab.txt。
+    "bank_indicator_daily": {
+        "label": "银行四项日更（工作日 18:40，东财 ZYZB）",
+        "cron_expr": "40 18 * * 0-4",
+        "enabled": 1,
+    },
+    "feeder_holdings_daily": {
+        "label": "联接/FOF持仓日更（工作日 18:50）",
+        "cron_expr": "50 18 * * 0-4",
+        "enabled": 1,
+    },
+    # SEC 不跟 A 股日历。每天 07:15 预热，周一开盘前不用冷打 companyfacts。
+    "us_sparse_fina_daily": {
+        "label": "美股稀疏财务预热（每天 07:15，yfinance/SEC）",
+        "cron_expr": "15 7 * * *",
         "enabled": 1,
     },
 }
