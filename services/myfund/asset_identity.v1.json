@@ -8,6 +8,7 @@
   ],
   "market_aliases": {
     "A": "CN", "CN": "CN", "ASHARE": "CN", "CN-A": "CN", "O": "CN", "OF": "CN",
+    "SH": "CN", "SZ": "CN", "BJ": "CN",
     "HK": "HK", "HKG": "HK", "US": "US", "USA": "US", "GLOBAL": "GLOBAL"
   },
   "off_exchange_market_aliases": ["O", "OF"],
