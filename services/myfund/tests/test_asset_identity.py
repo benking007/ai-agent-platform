@@ -310,6 +310,13 @@ class AssetIdentityRuleTests(unittest.TestCase):
         self.assertEqual(result.reason, "declaration_conflict")
         self.assertIsNone(result.identity)
 
+    def test_venue_market_aliases_map_to_cn_without_conflict(self) -> None:
+        for market in ("SH", "SZ", "BJ"):
+            result = resolve_asset_identity("600519", market=market, asset_kind="equity")
+            self.assertTrue(result.resolved, market)
+            self.assertEqual(result.identity.market, "CN")
+            self.assertEqual(result.reason, "fallback")
+
 
 if __name__ == "__main__":
     unittest.main()

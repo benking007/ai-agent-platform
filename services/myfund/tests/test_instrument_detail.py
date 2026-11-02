@@ -54,11 +54,26 @@ class InstrumentDetailTests(unittest.IsolatedAsyncioTestCase):
             api.identity("000001", "fund", "", "").listing_type, "off_exchange"
         )
         self.assertEqual(api.identity("510300", "fund", "CN", "SH").asset_kind, "etf")
+        sh_stock = api.identity("600519", "stock", "SH", "")
+        self.assertEqual(sh_stock.market, "CN")
+        self.assertEqual(sh_stock.exchange, "XSHG")
         self.assertEqual(
             api.subject(api.identity("XAUUSD", "metal", "", ""))["currency"], "USD"
         )
         with self.assertRaises(HTTPException):
             api.identity("XAGUSD", "metal", "", "")
+
+    def test_market_sh_sz_bj_accepted_on_instrument_routes(self):
+        with patch.object(api, "_proxy_get", new_callable=AsyncMock) as fetch:
+            fetch.return_value = {"items": []}
+            for symbol, type_, market in (
+                ("600519", "stock", "SH"),
+                ("510300", "etf", "SH"),
+            ):
+                for section in ("detail", "quote", "history"):
+                    res = self.get(section, symbol, type=type_, market=market)
+                    self.assertEqual(res.status_code, 200, res.text)
+            self.assertGreater(fetch.await_count, 0)
 
     async def test_zero_move_and_source_time_are_preserved(self):
         payload = {
@@ -84,10 +99,11 @@ class InstrumentDetailTests(unittest.IsolatedAsyncioTestCase):
             "_proxy_get",
             new=AsyncMock(return_value={"items": [{"last": 1}], "fetched_at": "today"}),
         ):
-            self.assertIsNone(
+            self.assertEqual(
                 (await api.instrument_quote(api.identity("AAPL", "us", "", "")))[
                     "quote"
-                ]["as_of"]
+                ]["as_of"],
+                "today",
             )
 
     async def test_fund_nav_is_ifund_authoritative_and_no_mirror_fallback(self):
@@ -361,7 +377,48 @@ class InstrumentDetailTests(unittest.IsolatedAsyncioTestCase):
             next(m for m in result["metrics"] if m["key"] == "return_3y")["available"]
         )
 
-    async def test_gold_preserves_units_dates_and_rejects_implied_previous_close(self):
+    async def test_listed_etf_detail_fills_name_metrics_and_benchmark(self):
+        async def fake(path, *args, **kwargs):
+            if path.endswith("etf/basic"):
+                return {
+                    "items": [
+                        {
+                            "ts_code": "510300.SH",
+                            "name": "华泰柏瑞沪深300ETF",
+                            "track_index": "000300.SH",
+                            "list_date": "20120528",
+                        }
+                    ]
+                }, None
+            if "/instruments/" in path:
+                return {
+                    "item": {"name": "华泰柏瑞沪深300ETF", "list_date": "2012-05-28"}
+                }, None
+            if path.endswith("/510300"):
+                return {
+                    "fund": {
+                        "name": "510300",
+                        "detail": {
+                            "return_1m": -8.08,
+                            "return_1y": -13.61,
+                            "sharpe_1y": -0.86,
+                            "volatility_1y": 17.59,
+                            "max_drawdown_1y": 20.18,
+                            "trade_date": "20261030",
+                        },
+                    }
+                }, None
+            return {"items": []}, None
+
+        with patch.object(api, "read", side_effect=fake):
+            result = await api.fund_detail(
+                api.identity("510300", "etf", "SH", "")
+            )
+        self.assertEqual(result["instrument"]["name"], "华泰柏瑞沪深300ETF")
+        self.assertEqual(result["facts"]["benchmark"], "000300.SH")
+        available = [m for m in result["metrics"] if m["available"]]
+        self.assertGreaterEqual(len(available), 4)
+        self.assertEqual(result["as_of"], "20261030")
         payload = {
             "items": [
                 {

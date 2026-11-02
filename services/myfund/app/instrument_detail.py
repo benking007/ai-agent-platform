@@ -27,6 +27,18 @@ router = APIRouter(
     dependencies=[Depends(get_current_user)],
 )
 RANGES = {"1m": 31, "3m": 93, "6m": 186, "1y": 366, "3y": 1096}
+_CN_VENUE_MARKETS = {"SH": ("CN", "XSHG"), "SZ": ("CN", "XSHE"), "BJ": ("CN", "BSE")}
+_FUND_RETURN_METRIC_KEYS = (
+    "return_1m",
+    "return_3m",
+    "return_6m",
+    "return_1y",
+    "return_3y",
+    "return_ytd",
+    "max_drawdown_1y",
+    "sharpe_1y",
+    "volatility_1y",
+)
 
 
 def number(value):
@@ -105,9 +117,21 @@ def identity(
         if type == "metal"
         else "fund" if type == "fund" else "etf" if type == "etf" else "equity"
     )
-    market = {"hk": "HK", "us": "US"}.get(type, market.upper() or None)
+    raw_market = market.strip().upper()
+    exchange_hint = exchange.strip().upper() or None
+    if type in {"hk", "us"}:
+        market_hint = {"hk": "HK", "us": "US"}[type]
+    elif raw_market in _CN_VENUE_MARKETS:
+        market_hint, default_exchange = _CN_VENUE_MARKETS[raw_market]
+        if not exchange_hint:
+            exchange_hint = default_exchange
+    else:
+        market_hint = raw_market or None
     resolution = resolve_asset_identity(
-        symbol, market=market, exchange=exchange or None, asset_kind=kind
+        symbol,
+        market=market_hint,
+        exchange=exchange_hint,
+        asset_kind=kind,
     )
     if not resolution.resolved:
         raise HTTPException(422, "ambiguous_or_unsupported_instrument")
@@ -218,9 +242,9 @@ def quote_row(row, asset, source, *, nav=False):
         "time",
         "updated_at",
         "datetime",
-        "trade_date",
-        "nav_date",
-        "date",
+        "fetched_at",
+        "_fetched_at",
+        *(("nav_date", "date", "trade_date") if nav else ("date",)),
     )
     if row.get("update_time"):
         stamp = f"{row.get('date') or ''} {row['update_time']}".strip()
@@ -330,7 +354,14 @@ async def instrument_quote(asset: AssetIdentity = Depends(identity)):
             "/api/v1/realtime/quotes", {"symbols": symbol}, timeout=8
         )
         data = rows(payload)
-        result = quote_row(data[0] if data else {}, asset, "fin-data · quote")
+        row = dict(data[0] if data else {})
+        if isinstance(payload, dict) and not first(
+            row, "quote_time", "time", "updated_at", "datetime"
+        ):
+            fetched = payload.get("fetched_at")
+            if fetched:
+                row["_fetched_at"] = fetched
+        result = quote_row(row, asset, "fin-data · quote")
     return {
         "instrument": subject(asset),
         "quote": result,
@@ -1003,6 +1034,34 @@ async def stock_detail(asset):
     }
 
 
+def fund_metrics_from_detail(detail, *, source="iFund"):
+    detail = obj(detail)
+    return [
+        metric(
+            key,
+            detail.get(key),
+            "%"
+            if key.startswith(("return_", "max_drawdown", "volatility"))
+            else "",
+            source=source,
+            period="1y" if key.endswith("1y") else None,
+            as_of=detail.get("trade_date"),
+        )
+        for key in _FUND_RETURN_METRIC_KEYS
+    ]
+
+
+def ifund_detail_blob(payload):
+    base = obj(payload.get("fund")) or obj(payload.get("data")) or obj(payload)
+    detail = obj(base.get("detail")) or obj(base.get("details")) or base
+    if isinstance(detail.get("detail_json"), str):
+        try:
+            detail = {**detail, **obj(json.loads(detail["detail_json"]))}
+        except ValueError:
+            pass
+    return base, detail
+
+
 async def fund_detail(asset):
     code = asset.normalized_code
     if otc(asset):
@@ -1011,39 +1070,13 @@ async def fund_detail(asset):
             read(f"/api/fund/{code}/holdings", ifund=True),
         )
         payload = obj(done[0][0])
-        base = obj(payload.get("fund")) or obj(payload.get("data")) or payload
-        detail = obj(base.get("detail")) or obj(base.get("details")) or base
-        if isinstance(detail.get("detail_json"), str):
-            try:
-                detail = {**detail, **obj(json.loads(detail["detail_json"]))}
-            except ValueError:
-                pass
+        base, detail = ifund_detail_blob(payload)
         info = {
             **subject(asset),
             "name": base.get("name") or first(detail, "name", "fund_name"),
             "fund_type": first(base, "fund_type", "type"),
         }
-        metrics = [
-            metric(
-                k,
-                detail.get(k),
-                "%" if k.startswith(("return_", "max_drawdown", "volatility")) else "",
-                source="iFund",
-                period="1y" if k.endswith("1y") else None,
-                as_of=detail.get("trade_date"),
-            )
-            for k in (
-                "return_1m",
-                "return_3m",
-                "return_6m",
-                "return_1y",
-                "return_3y",
-                "return_ytd",
-                "max_drawdown_1y",
-                "sharpe_1y",
-                "volatility_1y",
-            )
-        ]
+        metrics = fund_metrics_from_detail(detail)
         holding_rows = rows(done[1][0])
         period = max(
             (str(first(r, "quarter", "end_date") or "") for r in holding_rows),
@@ -1085,29 +1118,45 @@ async def fund_detail(asset):
             "as_of": detail.get("trade_date"),
         }
     # Listed ETF: exchange price and OTC NAV are never conflated.
+    code = asset.normalized_code
+    ts_code = asset.output("ts_code")
+    master_market = ts_code.split(".")[-1] if "." in ts_code else "SH"
     done = await asyncio.gather(
-        read("/api/v1/findata/etf/basic", {"ts_code": asset.output("ts_code")}),
+        read("/api/v1/findata/etf/basic", {"ts_code": ts_code}),
         read(
             "/api/v1/findata/fund/portfolio",
-            {"ts_code": asset.output("ts_code"), "limit": 30},
+            {"ts_code": ts_code, "limit": 30},
         ),
+        read(f"/api/v1/instruments/{master_market}/{code}", timeout=6),
+        read(f"/api/fund/{code}", ifund=True),
     )
     base = next(iter(rows(done[0][0])), {})
     holdings = rows(done[1][0])
+    master = obj(obj(done[2][0]).get("item"))
+    ifund_base, ifund_detail = ifund_detail_blob(obj(done[3][0]))
     period = max((str(r.get("end_date") or "") for r in holdings), default="")
+    benchmark = first(base, "track_index", "index_name") or ifund_detail.get(
+        "benchmark"
+    )
     return {
         "instrument": {
             **subject(asset),
-            "name": first(base, "extname", "csname"),
-            "fund_type": "ETF",
+            "name": first(master, "name")
+            or first(base, "name", "extname", "csname")
+            or first(ifund_detail, "fund_name", "name")
+            or ifund_base.get("name"),
+            "fund_type": first(base, "fund_type") or "ETF",
         },
-        "metrics": [],
+        "metrics": fund_metrics_from_detail(ifund_detail),
         "facts": {
-            "fund_company": base.get("mgr_name"),
-            "benchmark": base.get("index_name"),
-            "custodian_bank": base.get("custod_name"),
+            "fund_company": first(base, "mgr_name")
+            or ifund_detail.get("fund_company"),
+            "benchmark": benchmark,
+            "custodian_bank": first(base, "custod_name")
+            or ifund_detail.get("custodian_bank"),
             "management_fee": base.get("mgt_fee"),
-            "list_date": base.get("list_date"),
+            "list_date": first(base, "list_date") or master.get("list_date"),
+            "trade_date": ifund_detail.get("trade_date"),
         },
         "holdings": [
             {
@@ -1120,6 +1169,7 @@ async def fund_detail(asset):
             if str(r.get("end_date") or "") == period
         ][:10],
         "errors": [e for _, e in done if e],
+        "as_of": ifund_detail.get("trade_date"),
     }
 
 

@@ -6,6 +6,20 @@ function query(values) {
   return `?${params}`;
 }
 
+const LISTED_CN_EXCHANGES = new Set(['SH', 'SZ', 'BJ', 'XSHG', 'XSHE', 'SSE', 'SZSE', 'BSE']);
+
+/** A-share / listed ETF callers often pass market=SH; MyFund identity expects CN. */
+export function instrumentQueryMarket(target) {
+  const market = String(target?.market || '').toUpperCase();
+  const exchange = String(target?.exchange || '').toUpperCase();
+  const listedCn = target?.type === 'stock' || target?.type === 'etf'
+    || (target?.type === 'fund' && LISTED_CN_EXCHANGES.has(exchange));
+  if (listedCn && (!market || ['SH', 'SZ', 'BJ', 'A', 'ASHARE', 'CN-A'].includes(market))) {
+    return 'CN';
+  }
+  return target?.market;
+}
+
 // Same account-owned APIs and security identity as myfund, using the mybot JWT.
 export const investmentApi = {
   context: (signal) => request('/api/user/investment-context?limit=100', { signal }),
@@ -19,7 +33,7 @@ export const investmentApi = {
   search: (text, funds, signal) => request(`/api/search/local${query({ q: text, limit: 12, type: funds ? 'fund' : undefined })}`, { signal }),
   add: (body) => request('/api/watchlist', { method: 'POST', body }),
   remove: (id) => request(`/api/watchlist/${encodeURIComponent(id)}`, { method: 'DELETE' }),
-  instrument: (section, target, signal, range) => request(`/api/instruments/${section}${query({ symbol: target.symbol, type: target.type, market: target.market, exchange: target.exchange, range })}`, { signal }),
+  instrument: (section, target, signal, range) => request(`/api/instruments/${section}${query({ symbol: target.symbol, type: target.type, market: instrumentQueryMarket(target), exchange: target.exchange, range })}`, { signal }),
 };
 
 export async function loadQuotes(groupId, signal, items = []) {
