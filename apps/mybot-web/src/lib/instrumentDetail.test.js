@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { defaultResearch, detailQuestion, instrumentTarget, metricValue, selectResearchMetrics } from './instrumentDetail.js';
+import { applyLiveCandle, chartBars, dedupeFinancialRows, defaultResearch, detailQuestion, displayDate, formatBenchmark, formatHoldingPeriod, formatMetricStamp, formatScale, fundTypeLabel, instrumentTarget, metricValue, researchBoundary, selectResearchMetrics, seriesStyle } from './instrumentDetail.js';
 
 test('instrument targets keep share classes, listing identity and canonical asset kinds', () => {
   assert.deepEqual(instrumentTarget({ code: 'BRK.B', type: 'us' }), { symbol: 'BRK.B', type: 'us', market: '', exchange: '', name: '' });
@@ -39,4 +39,54 @@ test('bot research request names the actual instrument and chosen framework in t
   assert.match(detailQuestion({ symbol: '600036', name: '招商银行' }, 'bank', 'zh'), /招商银行.*600036.*银行价值/);
   assert.match(detailQuestion({ symbol: 'XAUUSD' }, null, 'en'), /XAUUSD.*sources and reporting dates/);
   assert.doesNotMatch(detailQuestion({ symbol: 'AAPL' }, 'quality', 'en'), /质量/);
+});
+test('dividend period TTM is never rewritten into a stray TM token', () => {
+  assert.equal(displayDate('TTM'), 'TTM');
+  assert.equal(displayDate('TM'), 'TTM');
+  assert.equal(formatMetricStamp({ key: 'dividend_yield', period: 'TTM', as_of: '2026-11-02' }), 'TTM');
+  assert.equal(displayDate('20120528'), '2012-05-28');
+  assert.equal(displayDate('2026-11-02T15:30:00'), '2026-11-02 15:30:00');
+});
+test('bank copy stays quiet once the four disclosed ratios are present', () => {
+  const ready = (key, value) => ({ key, value, available: true });
+  const full = ['nim', 'npl_ratio', 'provision_coverage', 'cet1'].map((key) => ready(key, 1));
+  assert.match(researchBoundary('bank', full, 'zh'), /已按披露日期列出/);
+  assert.match(researchBoundary('bank', full.slice(0, 2), 'zh'), /还有缺项/);
+  assert.match(researchBoundary('bank', [], 'zh'), /需要补充/);
+  assert.match(researchBoundary('quality', full, 'en'), /Leverage can lift ROE/);
+});
+test('fund facts use Chinese labels, index names, scale units and quarter-end dates', () => {
+  assert.equal(fundTypeLabel('non_stock'), '非股票型');
+  assert.equal(fundTypeLabel('non_stock', 'en'), 'Non-equity');
+  assert.equal(fundTypeLabel('指数型'), '指数型');
+  assert.equal(formatBenchmark('000300.SH'), '沪深300（000300.SH）');
+  assert.equal(formatBenchmark('沪深300（000300.SH）'), '沪深300（000300.SH）');
+  assert.equal(formatScale(104.24), '104.24 亿元');
+  assert.equal(formatScale('104.24 亿元'), '104.24 亿元');
+  assert.equal(formatHoldingPeriod('2026Q3'), '2026-09-30');
+  assert.equal(formatHoldingPeriod('2026-09-30'), '2026-09-30');
+});
+test('live session candle follows the listing date and stock series prefer OHLC', () => {
+  const history = [{ date: '2026-11-01', value: 10, open: 9, high: 11, low: 8, close: 10 }];
+  const appended = applyLiveCandle(history, { available: true, price: 12, open: 0, high: 13, low: 11, as_of: '2026-11-03T04:00:00+08:00' }, 'US');
+  assert.equal(appended.at(-1).date, '2026-11-02');
+  assert.equal(appended.at(-1).open, 12);
+  assert.equal(appended.at(-1).live, true);
+  const updated = applyLiveCandle(
+    [{ date: '2026-11-02', value: 10, open: 9, high: 11, low: 8, close: 10 }],
+    { available: true, price: 12, open: 0, high: 13, low: 7, as_of: '2026-11-03T04:00:00+08:00' },
+    'US',
+  );
+  assert.equal(updated.at(-1).open, 9);
+  assert.equal(updated.at(-1).high, 13);
+  assert.equal(updated.at(-1).low, 7);
+  assert.equal(updated.at(-1).close, 12);
+  const bars = chartBars(updated);
+  assert.equal(seriesStyle({ style: 'candle', basis: 'unadjusted' }, bars), 'candle');
+  assert.equal(seriesStyle({ basis: 'unit_nav', style: 'line' }, bars), 'line');
+  assert.equal(seriesStyle({ style: 'line', basis: 'adjusted' }, chartBars([{ date: '2026-11-01', value: 10 }, { date: '2026-11-02', value: 11 }])), 'line');
+});
+test('duplicate financial periods collapse before display', () => {
+  const rows = dedupeFinancialRows([{ key: 'revenue', values: [{ period: '20260930', value: 1 }, { period: '2026-09-30', value: 2 }, { period: '20260630', value: 3 }] }]);
+  assert.deepEqual(rows[0].values.map((item) => item.value), [1, 3]);
 });

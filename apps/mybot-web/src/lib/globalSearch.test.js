@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mergeSearchGroups, searchFocusTarget, searchPage, searchText } from './globalSearch.js';
+import { mergeSearchGroups, searchFocusTarget, searchPage, searchQueryPrefersProducts, searchResultOrder, searchText } from './globalSearch.js';
 
 test('focus returns to visible trigger, never Body, inert, stale lazy or offscreen rail', () => {
   const node = (values = {}) => ({ isConnected: true, tagName: 'BUTTON', closest: () => false, getClientRects: () => [1], getBoundingClientRect: () => ({ width: 30, height: 30, right: 40, bottom: 40, left: 10, top: 10 }), ...values });
@@ -31,6 +31,14 @@ test('append merges older pages without duplicates and query replacement clears 
   const incoming = { bot: { items: [{ id: 1, title: 'new' }, { id: 2 }], hasMore: false } };
   assert.deepEqual(mergeSearchGroups(old, incoming, true).bot.items, [{ id: 1, title: 'new' }, { id: 2 }]);
   assert.deepEqual(Object.keys(mergeSearchGroups(old, { product: { items: [] } })), ['product']);
+});
+test('a code-like query lifts product hits ahead of analysis history', () => {
+  assert.deepEqual(searchResultOrder('600519'), ['product', 'bot', 'analysis', 'library']);
+  assert.deepEqual(searchResultOrder('brk.b'), ['product', 'bot', 'analysis', 'library']);
+  assert.equal(searchQueryPrefersProducts('AAPL'), true);
+  assert.equal(searchQueryPrefersProducts('茅台'), false);
+  assert.deepEqual(searchResultOrder('茅台'), ['bot', 'analysis', 'library', 'product']);
+  assert.deepEqual(searchResultOrder('600519', 'analysis'), ['analysis']);
 });
 test('search copy covers both supported languages without raw server errors', () => {
   assert.equal(searchText('zh').analysis, '分析历史');

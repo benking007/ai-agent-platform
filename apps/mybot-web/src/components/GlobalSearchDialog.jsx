@@ -7,7 +7,7 @@ import { Reader } from '../pages/Chat.jsx';
 import LibraryViewer from '../pages/manage/LibraryViewers.jsx';
 import { libraryOpenMode, libraryRowType } from '../lib/libraryPresentation.js';
 import { handleDialogKey, isDialogBackdrop } from '../lib/dialogFocus.js';
-import { mergeSearchGroups, searchFocusTarget, searchPage, searchText, SEARCH_KINDS, searchItemKey } from '../lib/globalSearch.js';
+import { mergeSearchGroups, searchFocusTarget, searchPage, searchResultOrder, searchText, SEARCH_KINDS, searchItemKey } from '../lib/globalSearch.js';
 import BotFace from './BotFace.jsx';
 import { useInstrumentDetails } from '../features/investment/InstrumentDetailsProvider.jsx';
 import { useTranslation } from './PreferencesProvider.jsx';
@@ -177,7 +177,7 @@ export default function GlobalSearchDialog({ onClose }) {
     finally { window.clearTimeout(timeout); }
   }
 
-  const items = Object.values(groups).flatMap((group) => group.items);
+  const items = searchResultOrder(query, kind).flatMap((category) => groups[category]?.items || []);
   const selectedItem = selected?.item;
   return createPortal(<div className="global-search-shade" onPointerDown={(event) => { if (isDialogBackdrop(event)) closeRef.current?.(); }}>
     <section ref={panelRef} className={`global-search-dialog${selected ? ' global-search-detail' : ''}`} role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1} inert={instruments?.detailOpen ? true : undefined} aria-hidden={instruments?.detailOpen ? true : undefined}>
@@ -193,10 +193,10 @@ export default function GlobalSearchDialog({ onClose }) {
         <div className="global-search-results" aria-busy={loading}>
           {!query.trim() && !loading && items.length ? <p className="global-search-recent">{copy.recent}</p> : null}
           {!loading && !error && !items.length ? <p className="global-search-notice">{groups.product?.pending ? copy.loading : copy.empty}</p> : null}
-          {Object.entries(groups).map(([category, group]) => group.items.length ? <section key={category} className="global-search-group"><h3>{copy[category]}</h3><ul>{group.items.map((item) => <li key={searchItemKey(item)}><button type="button" data-search-result="" onClick={() => { void open(item); }}>
+          {searchResultOrder(query, kind).map((category) => groups[category]?.items.length ? <section key={category} className="global-search-group"><h3>{copy[category]}</h3><ul>{groups[category].items.map((item) => <li key={searchItemKey(item)}><button type="button" data-search-result="" onClick={() => { void open(item); }}>
             {category === 'bot' ? <BotFace bot={{ id: item.bot_id, name: item.title, icon: item.icon }} size="sm" animated={false} /> : <span className="global-search-glyph" aria-hidden="true">{category === 'analysis' ? '↗' : category === 'library' ? '▤' : '◇'}</span>}
             <span className="global-search-item-copy"><strong title={item.title}>{item.title}</strong><span>{item.summary || item.bot_name || '—'}</span>{category !== 'bot' && item.bot_name ? <small>{item.bot_name}</small> : null}</span><span className="global-search-chevron" aria-hidden="true">›</span>
-          </button></li>)}</ul>{group.hasMore ? <button type="button" className="global-search-more" onClick={() => { void more(category); }} disabled={loading}>{copy.more}</button> : null}</section> : null)}
+          </button></li>)}</ul>{groups[category].hasMore ? <button type="button" className="global-search-more" onClick={() => { void more(category); }} disabled={loading}>{copy.more}</button> : null}</section> : null)}
           {loading ? <p className="global-search-notice" role="status">{copy.loading}</p> : null}
           {error || openError ? <div className="global-search-notice" role="alert"><p>{copy.failed}</p><button type="button" onClick={() => { setOpenError(false); if (retryPageRef.current) void more(retryPageRef.current); else setAttempt((value) => value + 1); }}>{copy.retry}</button></div> : null}
         </div>

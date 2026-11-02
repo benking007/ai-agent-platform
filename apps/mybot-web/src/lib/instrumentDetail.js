@@ -52,3 +52,180 @@ export function detailQuestion(target, view, language) {
     ? `Please analyze ${name}${framework ? ` using the ${framework} framework` : ''}. Verify sources and reporting dates, distinguish facts from assumptions, and explain key risks.`
     : `请分析 ${name}${framework ? `，采用「${framework}」研究框架` : ''}。请核实数据来源和报告日期，区分事实与假设，并说明关键风险。`;
 }
+
+export function displayDate(value) {
+  if (value == null || value === '') return '—';
+  const text = String(value).trim();
+  if (/^t+m$/i.test(text)) return 'TTM';
+  if (/^\d{14}$/.test(text)) return `${text.slice(0, 4)}-${text.slice(4, 6)}-${text.slice(6, 8)} ${text.slice(8, 10)}:${text.slice(10, 12)}:${text.slice(12, 14)}`;
+  if (/^\d{8}$/.test(text)) return `${text.slice(0, 4)}-${text.slice(4, 6)}-${text.slice(6, 8)}`;
+  if (/^\d{4}-\d{2}-\d{2}[T ]/.test(text)) return text.replace('T', ' ');
+  return text;
+}
+
+export function formatMetricStamp(item, language = 'zh') {
+  const period = String(item?.period || '').trim();
+  const en = language === 'en';
+  if (period && item?.key !== 'forward_pe') {
+    if (/^t+m$/i.test(period)) return 'TTM';
+    if (period === '1y') return displayDate(item.as_of);
+    return displayDate(period);
+  }
+  if (item?.period_unknown) {
+    return item?.key === 'forward_pe'
+      ? (en ? 'Forecast period unspecified' : '预测期间未提供')
+      : (en ? 'Reporting period unspecified' : '报告期未提供');
+  }
+  return displayDate(item?.as_of);
+}
+
+export function researchBoundary(view, metrics = [], language = 'zh') {
+  const en = language === 'en';
+  const spec = RESEARCH[view] || RESEARCH.quality;
+  if (view !== 'bank') return spec.boundary[en ? 1 : 0];
+  const ready = (key) => metrics.some((metric) => metric.key === key && metric.available !== false && finiteNumber(metric.value) !== null);
+  const present = ['nim', 'npl_ratio', 'provision_coverage', 'cet1'].filter(ready).length;
+  if (present === 4) {
+    return en
+      ? 'A low PB is not automatically cheap. NIM, NPL, provision coverage and CET1 above follow their disclosed dates.'
+      : '低 PB 不直接代表便宜。上方净息差、不良率、拨备覆盖率和核心一级资本充足率均已按披露日期列出。';
+  }
+  if (present > 0) {
+    return en
+      ? 'A low PB is not automatically cheap. Some of NIM, NPL, provision coverage and CET1 are still missing and need the disclosure filled in.'
+      : '低 PB 不直接代表便宜。净息差、不良率、拨备覆盖率和核心一级资本充足率里还有缺项，缺的那几项仍需要补充披露。';
+  }
+  return spec.boundary[en ? 1 : 0];
+}
+
+const FUND_TYPES = {
+  non_stock: ['非股票型', 'Non-equity'],
+  stock: ['股票型', 'Equity'],
+  hybrid: ['混合型', 'Hybrid'],
+  bond: ['债券型', 'Bond'],
+  money: ['货币型', 'Money market'],
+  qdii: ['QDII', 'QDII'],
+  etf: ['ETF', 'ETF'],
+  index: ['指数型', 'Index'],
+  fof: ['FOF', 'FOF'],
+  reit: ['REIT', 'REIT'],
+};
+
+export function fundTypeLabel(value, language = 'zh') {
+  const text = String(value || '').trim();
+  if (!text) return '—';
+  const mapped = FUND_TYPES[text.toLowerCase()];
+  return mapped ? mapped[language === 'en' ? 1 : 0] : text;
+}
+
+const INDEX_NAMES = {
+  '000001.SH': ['上证指数', 'SSE Composite'],
+  '000016.SH': ['上证50', 'SSE 50'],
+  '000300.SH': ['沪深300', 'CSI 300'],
+  '000688.SH': ['科创50', 'STAR 50'],
+  '000852.SH': ['中证1000', 'CSI 1000'],
+  '000905.SH': ['中证500', 'CSI 500'],
+  '399001.SZ': ['深证成指', 'SZSE Component'],
+  '399006.SZ': ['创业板指', 'ChiNext'],
+  '399673.SZ': ['创业板50', 'ChiNext 50'],
+  HSI: ['恒生指数', 'Hang Seng'],
+  HSTECH: ['恒生科技', 'Hang Seng TECH'],
+};
+
+export function formatBenchmark(value, language = 'zh') {
+  const text = String(value || '').trim();
+  if (!text) return '—';
+  const embedded = text.toUpperCase().match(/\d{6}\.(?:SH|SZ)|HSTECH|HSI/);
+  const known = INDEX_NAMES[embedded ? embedded[0] : text.toUpperCase()];
+  if (!known) return text;
+  if (text.includes(known[0]) || text.includes(known[1])) return text;
+  return `${known[language === 'en' ? 1 : 0]}（${embedded ? embedded[0] : text}）`;
+}
+
+export function formatHoldingPeriod(value) {
+  const text = String(value || '').trim();
+  const quarter = text.toUpperCase().match(/^(\d{4})Q([1-4])$/);
+  if (quarter) return `${quarter[1]}-${{ 1: '03-31', 2: '06-30', 3: '09-30', 4: '12-31' }[quarter[2]]}`;
+  return displayDate(text);
+}
+
+export function formatScale(value, language = 'zh') {
+  const text = String(value ?? '').trim();
+  if (!text) return '—';
+  if (/[亿万元%]/.test(text) || /100m|bn/i.test(text)) return text;
+  const amount = finiteNumber(value);
+  if (amount == null) return text;
+  return language === 'en' ? `${amount} (CNY 100m)` : `${amount} 亿元`;
+}
+
+export function formatFact(key, value, language = 'zh') {
+  if (value == null || value === '') return '—';
+  if (key === 'scale') return formatScale(value, language);
+  if (key === 'benchmark') return formatBenchmark(value, language);
+  if (key === 'list_date' || key === 'trade_date') return displayDate(value);
+  if (key === 'fund_type') return fundTypeLabel(value, language);
+  if (typeof value === 'object') return Array.isArray(value) ? value.map((item) => typeof item === 'string' ? item : item.name || '').filter(Boolean).join('、') : value.name || '—';
+  return String(value);
+}
+
+export function sessionDate(stamp, market) {
+  const text = String(stamp || '').trim();
+  if (!text) return '';
+  if (/^\d{8}$/.test(text) || /^\d{4}-\d{2}-\d{2}$/.test(text)) return displayDate(text) === '—' ? '' : (/^\d{8}$/.test(text) ? `${text.slice(0, 4)}-${text.slice(4, 6)}-${text.slice(6, 8)}` : text);
+  let ms;
+  if (/^\d{14}$/.test(text)) ms = Date.parse(`${text.slice(0, 4)}-${text.slice(4, 6)}-${text.slice(6, 8)}T${text.slice(8, 10)}:${text.slice(10, 12)}:${text.slice(12, 14)}+08:00`);
+  else ms = Date.parse(text.includes('T') ? text : text.replace(' ', 'T'));
+  if (!Number.isFinite(ms)) return '';
+  const zone = market === 'US' ? 'America/New_York' : 'Asia/Shanghai';
+  return new Intl.DateTimeFormat('en-CA', { timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(ms));
+}
+
+export function applyLiveCandle(points, quote, market) {
+  const price = finiteNumber(quote?.price);
+  const rows = Array.isArray(points) ? points.map((point) => ({ ...point })) : [];
+  if (!quote?.available || price == null || price <= 0) return rows;
+  const day = sessionDate(quote.as_of, market);
+  if (!day) return rows;
+  const open = finiteNumber(quote.open) > 0 ? finiteNumber(quote.open) : price;
+  const high = Math.max(finiteNumber(quote.high) > 0 ? finiteNumber(quote.high) : price, open, price);
+  const low = Math.min(finiteNumber(quote.low) > 0 ? finiteNumber(quote.low) : price, open, price);
+  const candle = { date: day, value: price, open, high, low, close: price, live: true };
+  if (!rows.length || day > rows[rows.length - 1].date) return [...rows, candle];
+  if (rows[rows.length - 1].date !== day) return rows;
+  const last = rows[rows.length - 1];
+  const previousOpen = finiteNumber(last.open) > 0 ? finiteNumber(last.open) : open;
+  const previousHigh = finiteNumber(last.high) > 0 ? finiteNumber(last.high) : price;
+  const previousLow = finiteNumber(last.low) > 0 ? finiteNumber(last.low) : price;
+  rows[rows.length - 1] = { ...last, value: price, close: price, open: previousOpen, high: Math.max(previousHigh, high, price), low: Math.min(previousLow, low, price), live: true };
+  return rows;
+}
+
+export function chartBars(points) {
+  return (points || []).flatMap((point) => {
+    const close = finiteNumber(point?.close ?? point?.value);
+    if (close == null || close <= 0) return [];
+    const open = finiteNumber(point?.open) > 0 ? finiteNumber(point.open) : close;
+    const high = Math.max(finiteNumber(point?.high) > 0 ? finiteNumber(point.high) : close, open, close);
+    const low = Math.min(finiteNumber(point?.low) > 0 ? finiteNumber(point.low) : close, open, close);
+    return [{ date: point.date, open, high, low, close, live: Boolean(point.live) }];
+  });
+}
+
+export function seriesStyle(history, bars) {
+  if (history?.basis === 'unit_nav' || history?.style === 'line') return 'line';
+  if (history?.style === 'candle') return 'candle';
+  const ranged = (bars || []).filter((bar) => bar.high !== bar.low || bar.open !== bar.close);
+  return ranged.length >= 2 ? 'candle' : 'line';
+}
+
+export function dedupeFinancialRows(rows) {
+  return (rows || []).map((row) => {
+    const seen = new Map();
+    for (const value of row.values || []) {
+      const key = displayDate(value?.period);
+      if (!key || key === '—') continue;
+      if (!seen.has(key)) seen.set(key, value);
+    }
+    return { ...row, values: [...seen.values()] };
+  });
+}

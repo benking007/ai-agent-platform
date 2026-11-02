@@ -143,9 +143,10 @@ class InstrumentDetailTests(unittest.IsolatedAsyncioTestCase):
             )
         self.assertFalse(result["available"])
         self.assertEqual(result["errors"][0]["status"], 503)
-        self.assertEqual(fetch.await_count, 1)
-        path, params = fetch.call_args.args
+        self.assertEqual(fetch.await_count, 2)
+        path, params = fetch.await_args_list[0].args
         self.assertEqual(path, "/api/v1/findata/stock/quote/daily")
+        self.assertEqual(fetch.await_args_list[1].args[0], "/api/v1/realtime/quotes")
         self.assertEqual(params["ts_code"], "600036.SH")
         self.assertNotIn("trade_date", params)
         self.assertNotIn("secret", str(result))
@@ -163,14 +164,27 @@ class InstrumentDetailTests(unittest.IsolatedAsyncioTestCase):
                 {"date": str(day - timedelta(days=2)), "close": None},
             ]
         }
-        with patch.object(api, "_proxy_get", new=AsyncMock(return_value=raw)) as fetch:
+        calls = []
+
+        async def fake(path, params=None, **kwargs):
+            calls.append((path, params))
+            if path == "/api/v1/realtime/quotes":
+                return {"items": []}
+            return raw
+
+        with patch.object(api, "_proxy_get", new=fake):
             result = await api.instrument_history(
                 api.identity("BRK.B", "us", "", ""), "3y"
             )
         self.assertEqual([p["value"] for p in result["points"]], [10, 13])
-        self.assertEqual(result["basis"], "adjusted")
-        self.assertEqual(fetch.call_args.args[1]["symbol"], "BRK.B")
-        self.assertGreater(fetch.call_args.args[1]["days"], 1000)
+        self.assertEqual(result["basis"], "unadjusted")
+        self.assertEqual(result["style"], "line")
+        self.assertFalse(result["live"])
+        self.assertEqual(calls[0][0], "/api/v1/findata/us/quote/daily")
+        self.assertEqual(calls[0][1]["ts_code"], "BRK.B")
+        self.assertNotIn("days", calls[0][1])
+        self.assertEqual(calls[1][0], "/api/v1/realtime/quotes")
+        self.assertEqual(calls[1][1]["symbols"], "usBRK.B")
 
     async def test_hk_history_uses_maintained_local_daily_without_yahoo(self):
         today = date.today()
@@ -190,14 +204,25 @@ class InstrumentDetailTests(unittest.IsolatedAsyncioTestCase):
         }
         for symbol in ("02268", "02268.HK", "00700"):
             for window in ("1m", "1y", "3y"):
+                calls = []
+
+                async def fake(path, params=None, **kwargs):
+                    calls.append((path, params))
+                    if path == "/api/v1/realtime/quotes":
+                        return {"items": []}
+                    return raw
+
                 with self.subTest(symbol=symbol, window=window), patch.object(
-                    api, "_proxy_get", new=AsyncMock(return_value=raw)
-                ) as fetch:
+                    api, "_proxy_get", new=fake
+                ):
                     result = await api.instrument_history(
                         api.identity(symbol, "hk", "", ""), window
                     )
-                    fetch.assert_awaited_once()
-                    path, params = fetch.call_args.args
+                    self.assertEqual(
+                        [path for path, _ in calls],
+                        ["/api/v1/xtick/kline-local", "/api/v1/realtime/quotes"],
+                    )
+                    path, params = calls[0]
                     self.assertEqual(path, "/api/v1/xtick/kline-local")
                     self.assertEqual(
                         params["symbol"], symbol.removesuffix(".HK") + ".HK"
@@ -215,6 +240,7 @@ class InstrumentDetailTests(unittest.IsolatedAsyncioTestCase):
                     self.assertTrue(result["available"])
                     self.assertEqual(result["basis"], "unadjusted")
                     self.assertEqual(result["source"], path)
+                    self.assertEqual(result["style"], "line")
                     self.assertEqual(result["as_of"], str(today))
                     self.assertEqual(result["errors"], [])
 
@@ -369,7 +395,7 @@ class InstrumentDetailTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(api, "read", side_effect=fake):
             result = await api.fund_detail(api.identity("000001", "fund", "", ""))
         self.assertEqual([h["name"] for h in result["holdings"]], ["B", "A"])
-        self.assertEqual(result["holdings"][0]["period"], "2026Q3")
+        self.assertEqual(result["holdings"][0]["period"], "2026-09-30")
         self.assertEqual(
             next(m for m in result["metrics"] if m["key"] == "return_1y")["value"], 0
         )
@@ -415,7 +441,8 @@ class InstrumentDetailTests(unittest.IsolatedAsyncioTestCase):
                 api.identity("510300", "etf", "SH", "")
             )
         self.assertEqual(result["instrument"]["name"], "华泰柏瑞沪深300ETF")
-        self.assertEqual(result["facts"]["benchmark"], "000300.SH")
+        self.assertEqual(result["facts"]["benchmark"], "沪深300（000300.SH）")
+        self.assertEqual(result["facts"]["list_date"], "2012-05-28")
         available = [m for m in result["metrics"] if m["available"]]
         self.assertGreaterEqual(len(available), 4)
         self.assertEqual(result["as_of"], "20261030")
@@ -537,6 +564,8 @@ class InstrumentDetailTests(unittest.IsolatedAsyncioTestCase):
             value["points"][0]["date"], str(date.today() - timedelta(days=1096))
         )
         self.assertEqual(value["points"][-1]["date"], str(date.today()))
+        self.assertEqual(value["style"], "line")
+        self.assertFalse(value["live"])
 
     def test_bank_card_metrics_include_cet1(self):
         metrics, _ = api.stock_metrics(
@@ -623,7 +652,8 @@ class InstrumentDetailTests(unittest.IsolatedAsyncioTestCase):
                 "fund": {
                     "name": "华安黄金ETF联接A",
                     "type": "指数型-其他",
-                    "detail": {"trade_date": "20261030"},
+                    "fund_type": "non_stock",
+                    "detail": {"trade_date": "20261030", "scale": 104.24},
                 }
             }, None
 
@@ -632,8 +662,260 @@ class InstrumentDetailTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["holdings"][0]["symbol"], "518880")
         self.assertEqual(result["holdings"][0]["name"], "黄金ETF华安")
         self.assertEqual(result["holdings"][0]["weight"], 92.53)
-        self.assertEqual(result["holdings"][0]["period"], "2026Q3")
+        self.assertEqual(result["holdings"][0]["period"], "2026-09-30")
+        self.assertEqual(result["instrument"]["fund_type"], "指数型-其他")
+        self.assertEqual(result["facts"]["scale"], "104.24 亿元")
         self.assertTrue(any(str(path).endswith("/portfolio") for path in calls))
+
+    def test_statement_rows_collapse_to_one_period_and_prefer_consolidated(self):
+        rows = api.financial_rows(
+            {},
+            {
+                "income": {
+                    "items": [
+                        {
+                            "end_date": "20260930",
+                            "report_type": "1",
+                            "ann_date": "20261028",
+                            "operate_income": 100,
+                            "n_income": 40,
+                        },
+                        {
+                            "end_date": "20260930",
+                            "report_type": "1",
+                            "ann_date": "20261030",
+                            "update_flag": "1",
+                            "operate_income": 120,
+                            "n_income": 48,
+                        },
+                        {
+                            "end_date": "20260930",
+                            "report_type": "6",
+                            "ann_date": "20261031",
+                            "operate_income": 90,
+                            "n_income": 30,
+                        },
+                        {
+                            "end_date": "20260630",
+                            "report_type": "1",
+                            "operate_income": 80,
+                            "n_income": 20,
+                        },
+                    ]
+                }
+            },
+            {},
+            "CNY",
+        )
+        revenue = next(row for row in rows if row["key"] == "revenue")
+        self.assertEqual(
+            [(item["period"], item["value"]) for item in revenue["values"]],
+            [("20260930", 120), ("20260630", 80)],
+        )
+
+    def test_fund_labels_scale_and_session_candle_helpers(self):
+        self.assertEqual(api.present_fund_type("指数型", "non_stock"), "指数型")
+        self.assertEqual(api.present_fund_type("non_stock"), "non_stock")
+        self.assertEqual(api.present_benchmark("000300.SH"), "沪深300（000300.SH）")
+        self.assertEqual(api.present_benchmark("沪深300（000300.SH）"), "沪深300（000300.SH）")
+        self.assertEqual(api.present_scale(104.24), "104.24 亿元")
+        self.assertIsNone(api.present_scale(None))
+        self.assertEqual(api.holding_period({"quarter": "2026Q3"}), "2026-09-30")
+        self.assertEqual(
+            api.holding_period({"period": "2026Q3", "end_date": "20260930"}),
+            "2026-09-30",
+        )
+        self.assertEqual(
+            api.session_day("2026-11-03T04:00:00+08:00", "US"), "2026-11-02"
+        )
+        self.assertEqual(
+            api.session_day("2026-11-03T04:00:00+08:00", "HK"), "2026-11-03"
+        )
+        self.assertEqual(api.session_day("20261102", "US"), "2026-11-02")
+        prior = [
+            {
+                "date": "2026-11-01",
+                "value": 10,
+                "open": 9,
+                "high": 11,
+                "low": 8,
+                "close": 10,
+            }
+        ]
+        appended, stamp = api.merge_live_candle(
+            prior,
+            {
+                "available": True,
+                "price": 12,
+                "open": 0,
+                "high": 13,
+                "low": 11,
+                "as_of": "2026-11-03T04:00:00+08:00",
+            },
+            "US",
+            "2020-01-01",
+        )
+        self.assertEqual(stamp, "2026-11-03T04:00:00+08:00")
+        self.assertEqual(appended[-1]["date"], "2026-11-02")
+        self.assertEqual(appended[-1]["open"], 12)
+        self.assertTrue(appended[-1]["live"])
+        same_day = [
+            {
+                "date": "2026-11-02",
+                "value": 10,
+                "open": 9,
+                "high": 11,
+                "low": 8,
+                "close": 10,
+            }
+        ]
+        updated, _ = api.merge_live_candle(
+            same_day,
+            {
+                "available": True,
+                "price": 12,
+                "open": 0,
+                "high": 13,
+                "low": 7,
+                "as_of": "2026-11-03T04:00:00+08:00",
+            },
+            "US",
+            "2020-01-01",
+        )
+        self.assertEqual(updated[-1]["open"], 9)
+        self.assertEqual(updated[-1]["high"], 13)
+        self.assertEqual(updated[-1]["low"], 7)
+        self.assertEqual(updated[-1]["close"], 12)
+        self.assertTrue(api.candle_series([*prior, updated[-1]]))
+        self.assertFalse(api.candle_series([{"date": "2026-11-01", "value": 10}]))
+
+    async def test_us_ohlc_history_appends_the_live_session_candle(self):
+        yesterday = date.today() - timedelta(days=1)
+        prior = yesterday - timedelta(days=1)
+
+        async def fake(path, params=None, **kwargs):
+            if path == "/api/v1/findata/us/quote/daily":
+                self.assertEqual(params["ts_code"], "AAPL")
+                return {
+                    "items": [
+                        {
+                            "trade_date": prior.strftime("%Y%m%d"),
+                            "open": 8,
+                            "high": 10,
+                            "low": 7,
+                            "close": 9,
+                        },
+                        {
+                            "trade_date": yesterday.strftime("%Y%m%d"),
+                            "open": 10,
+                            "high": 12,
+                            "low": 9,
+                            "close": 11,
+                        },
+                    ]
+                }
+            if path == "/api/v1/realtime/quotes":
+                self.assertEqual(params["symbols"], "usAAPL")
+                return {
+                    "items": [
+                        {
+                            "last": 13,
+                            "open": 11,
+                            "high": 14,
+                            "low": 10,
+                            "time": f"{date.today().strftime('%Y%m%d')}153000",
+                        }
+                    ]
+                }
+            raise AssertionError(path)
+
+        with patch.object(api, "_proxy_get", new=fake):
+            result = await api.instrument_history(
+                api.identity("AAPL", "us", "", ""), "1y"
+            )
+        self.assertEqual(result["basis"], "unadjusted")
+        self.assertEqual(result["style"], "candle")
+        self.assertTrue(result["live"])
+        self.assertEqual(result["live_source"], "fin-data · realtime/quotes OHLC")
+        self.assertEqual(result["points"][-1]["date"], str(date.today()))
+        self.assertEqual(result["points"][-1]["close"], 13)
+        self.assertEqual(result["points"][-1]["open"], 11)
+        self.assertTrue(result["points"][-1]["live"])
+        self.assertEqual(result["points"][-2]["close"], 11)
+
+    async def test_us_history_falls_back_to_adjusted_close_without_splicing(self):
+        today = date.today()
+
+        async def fake(path, params=None, **kwargs):
+            if path == "/api/v1/findata/us/quote/daily":
+                return {"success": False, "error": "yf_rate_limited: private token"}
+            if path == "/api/v1/web/history":
+                self.assertEqual(params["symbol"], "AAPL")
+                self.assertEqual(params["market"], "US")
+                return {
+                    "points": [
+                        {"date": str(today - timedelta(days=1)), "close": 10},
+                        {"date": str(today), "close": 11},
+                    ]
+                }
+            if path == "/api/v1/realtime/quotes":
+                return {"items": []}
+            raise AssertionError(path)
+
+        with patch.object(api, "_proxy_get", new=fake):
+            result = await api.instrument_history(
+                api.identity("AAPL", "us", "", ""), "1y"
+            )
+        self.assertEqual([point["value"] for point in result["points"]], [10, 11])
+        self.assertEqual(result["basis"], "adjusted")
+        self.assertEqual(result["style"], "line")
+        self.assertIn("yfinance", result["source"])
+        self.assertFalse(result["live"])
+        self.assertNotIn("private", str(result))
+
+    async def test_otc_nav_stays_a_line_and_skips_the_live_candle(self):
+        today = date.today()
+
+        async def fake(path, *args, **kwargs):
+            self.assertNotIn("realtime/quotes", path)
+            return {
+                "items": [
+                    {"nav_date": str(today - timedelta(days=1)), "unit_nav": 1.1},
+                    {"nav_date": str(today), "unit_nav": 1.2},
+                ]
+            }, None
+
+        with patch.object(api, "read", side_effect=fake):
+            result = await api.instrument_history(
+                api.identity("000216", "fund", "", ""), "1m"
+            )
+        self.assertEqual(result["basis"], "unit_nav")
+        self.assertEqual(result["style"], "line")
+        self.assertFalse(result["live"])
+        self.assertEqual([point["value"] for point in result["points"]], [1.1, 1.2])
+
+    async def test_peers_keep_industry_extremes_instead_of_inventing_leaders(self):
+        async def fake(path, params=None, **kwargs):
+            if str(path).endswith("onepage"):
+                return {
+                    "name": "贵州茅台",
+                    "comparable": {
+                        "date": "2026-11-01",
+                        "industry": {"name": "食品饮料", "level": "L1"},
+                        "items": [
+                            {"ts_code": "002582.SZ", "name": "好想你", "pe_ttm": 20}
+                        ],
+                    },
+                }, None
+            return {"item": {"name": "贵州茅台"}}, None
+
+        with patch.object(api, "read", side_effect=fake):
+            result = await api.stock_detail(api.identity("600519", "stock", "SH", ""))
+        self.assertEqual(result["peers"][0]["name"], "好想你")
+        self.assertEqual(result["peers_industry"], "食品饮料")
+        self.assertEqual(result["peers_level"], "L1")
+        self.assertEqual(result["peers_basis"], "industry_valuation_extremes")
+        self.assertEqual(result["peers_as_of"], "2026-11-01")
 
     def test_membership_is_account_scoped_and_not_selected_group_scoped(self):
         cursor = MagicMock()
