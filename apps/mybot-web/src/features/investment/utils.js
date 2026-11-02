@@ -37,6 +37,13 @@ export function fundCodeFallback(rows, query, funds, searching) {
   return [...rows, { code, name: '', type: 'fund', market: 'CN' }];
 }
 
+/** Keep a valid selection; otherwise the default group, then the first group. */
+export function preferredWatchlistGroup(groups, currentId) {
+  const list = Array.isArray(groups) ? groups : [];
+  if (currentId != null && currentId !== '' && list.some((group) => String(group.id) === String(currentId))) return currentId;
+  return (list.find((group) => group.is_default) || list[0])?.id || '';
+}
+
 export function watchlistKey(item) {
   const market = marketLabel(item).toUpperCase();
   let symbol = String(item.symbol || item.code || '').toUpperCase();

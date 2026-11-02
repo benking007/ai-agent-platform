@@ -113,9 +113,16 @@
 .instrument-converter output { grid-column: 1/-1; display: flex; justify-content: space-between; align-items: center; padding: 20px; background: var(--soft); border-radius: 14px; }
 .instrument-converter output strong { font-size: 30px; }
 .instrument-converter output small { font-size: 14px; color: var(--muted); }
-.instrument-action-content { display: flex; align-items: center; gap: 12px; width: 100%; }
-.instrument-action-content > .instrument-select { margin-right: auto; max-width: 42%; }
+.instrument-action-content { display: flex; align-items: center; justify-content: flex-end; gap: 12px; width: 100%; }
 .instrument-action-content > button { min-height: 46px; font-size: 15px; }
+.modal-overlay.instrument-group-dialog { z-index: 160; }
+.instrument-group-dialog .modal-card.feature-dialog { width: min(440px, calc(100vw - 32px)); }
+.instrument-group-lead { margin: 0 0 16px; color: var(--muted); font-size: 14px; line-height: 1.7; }
+.instrument-group-list { display: grid; gap: 8px; }
+.instrument-group-list label { display: flex; align-items: center; gap: 12px; min-height: 48px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); color: var(--ink); cursor: pointer; font-size: 15px; }
+.instrument-group-list label:has(input:checked) { border-color: var(--brand); background: var(--brand-soft); }
+.instrument-group-list input { width: 16px; height: 16px; margin: 0; accent-color: var(--brand); flex: none; }
+.instrument-group-list span { min-width: 0; overflow-wrap: anywhere; }
 .instrument-loading { min-height: 480px; display: grid; grid-template-columns: 1fr 1fr; gap: 20px; padding-block: 16px; }
 .instrument-loading > div, .instrument-chart-skeleton, .instrument-price-skeleton, .instrument-quote-skeleton > span { border-radius: 14px; background: linear-gradient(100deg, var(--soft) 25%, var(--surface) 45%, var(--soft) 65%); background-size: 300% 100%; animation: instrument-shimmer 1.8s ease infinite; }
 .instrument-loading > div:first-child { grid-column: 1/-1; min-height: 210px; }
@@ -176,9 +183,8 @@ html[data-theme="dark"] .instrument-detail-dialog { --candle-up: #ff7898; --cand
   .instrument-chart-skeleton { min-height: 170px; }
   .instrument-ranges button { min-height: 38px; padding: 7px 10px; }
   .instrument-action-content { gap: 8px; flex-wrap: wrap; }
-  .instrument-action-content > .instrument-select { max-width: 40%; flex: 1; }
-  .instrument-action-content > .instrument-select select { width: 100%; font-size: 14px; padding-inline: 8px; }
   .instrument-action-content > button { font-size: 14px; padding: 10px 13px; }
+  .instrument-group-dialog .modal-card.feature-dialog { width: min(440px, calc(100vw - 16px)); }
   .instrument-facts > div { grid-template-columns: 105px minmax(0, 1fr); gap: 16px; }
   .instrument-events li { flex-direction: column; gap: 6px; }
   .instrument-converter { grid-template-columns: minmax(0, 1fr); }
@@ -190,7 +196,6 @@ html[data-theme="dark"] .instrument-detail-dialog { --candle-up: #ff7898; --cand
   .instrument-metric > strong { font-size: 26px; }
   .instrument-quote-grid strong { font-size: 16px; }
   .instrument-chart text { font-size: 16px; }
-  .instrument-action-content > .instrument-select { flex-basis: 100%; max-width: none; }
   .instrument-action-content > button { flex: 1; }
 }
 @media (prefers-reduced-motion: reduce) { .instrument-loading > div, .instrument-chart-skeleton, .instrument-price-skeleton, .instrument-quote-skeleton > span { animation: none; } }

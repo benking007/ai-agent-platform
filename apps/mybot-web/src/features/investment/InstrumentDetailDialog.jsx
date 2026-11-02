@@ -5,7 +5,7 @@ import { useTranslation } from '../../components/PreferencesProvider.jsx';
 import { DetailSkeleton } from './InstrumentDetailLoadingShell.jsx';
 import { investmentApi } from './api.js';
 import useQuotePolling from './useQuotePolling.js';
-import { finiteNumber, formatChange, watchlistKey } from './utils.js';
+import { finiteNumber, formatChange, preferredWatchlistGroup, watchlistKey } from './utils.js';
 import { applyLiveCandle, chartBars, defaultResearch, dedupeFinancialRows, detailQuestion, displayDate, formatFact, formatHoldingPeriod, formatMetricStamp, fundTypeLabel, metricValue, RESEARCH, researchBoundary, selectResearchMetrics, seriesStyle } from '../../lib/instrumentDetail.js';
 import './instrument-detail.css';
 
@@ -148,6 +148,21 @@ function GoldResearch({ detail }) {
   </>;
 }
 
+function watchlistGroupLabel(group, L) {
+  return group.is_default && group.name === '默认' ? L('默认分组', 'Default group') : group.name;
+}
+
+export function WatchlistGroupDialog({ name, groups, ready, group, onGroup, adding, error, onRetry, onClose, onConfirm, L }) {
+  const list = groups || [];
+  return <FeatureDialog title={L('选择分组', 'Choose a group')} onClose={onClose} busy={adding} className="instrument-group-dialog" actions={<><button type="button" className="btn-secondary" onClick={onClose} disabled={adding}>{L('取消', 'Cancel')}</button><button type="button" className="btn-primary" onClick={onConfirm} disabled={adding || !ready || !group || !list.length}>{adding ? L('正在添加…', 'Adding…') : L('确认加入', 'Confirm')}</button></>}>
+    <p className="instrument-group-lead">{L(`把「${name}」加入哪个自选分组？`, `Add “${name}” to which watchlist group?`)}</p>
+    {error ? <ErrorNotice error={error} onRetry={onRetry} /> : null}
+    {!ready && !error ? <p className="instrument-empty" role="status">{L('正在加载分组…', 'Loading groups…')}</p> : null}
+    {ready && !list.length ? <p className="instrument-empty">{L('暂无可用分组。', 'No watchlist groups are available.')}</p> : null}
+    {ready && list.length ? <div className="instrument-group-list" role="radiogroup" aria-label={L('自选分组', 'Watchlist group')}>{list.map((item) => <label key={item.id}><input type="radio" name="instrument-watchlist-group" value={String(item.id)} checked={String(group) === String(item.id)} onChange={() => onGroup(item.id)} disabled={adding} /><span>{watchlistGroupLabel(item, L)}</span></label>)}</div> : null}
+  </FeatureDialog>;
+}
+
 export default function InstrumentDetailDialog({ target, onClose, canAsk, onAsk, onAdded, initialGroup, preview }) {
   const { L, en, language } = useCopy();
   const [detail, setDetail] = useState(null), [error, setError] = useState(null), [revision, setRevision] = useState(0);
@@ -155,7 +170,7 @@ export default function InstrumentDetailDialog({ target, onClose, canAsk, onAsk,
   const [history, setHistory] = useState(null), [historyError, setHistoryError] = useState(null), [historyPending, setHistoryPending] = useState(true), [historyAttempt, setHistoryAttempt] = useState(0);
   const [range, setRange] = useState('1y'), [view, setView] = useState('quality'), [viewChosen, setViewChosen] = useState(false);
   const [membershipError, setMembershipError] = useState(null);
-  const [groups, setGroups] = useState([]), [group, setGroup] = useState(initialGroup || ''), [items, setItems] = useState(null), [groupError, setGroupError] = useState(null), [groupAttempt, setGroupAttempt] = useState(0), [adding, setAdding] = useState(false);
+  const [groups, setGroups] = useState([]), [groupsReady, setGroupsReady] = useState(false), [group, setGroup] = useState(initialGroup || ''), [picker, setPicker] = useState(false), [items, setItems] = useState(null), [groupError, setGroupError] = useState(null), [groupAttempt, setGroupAttempt] = useState(0), [adding, setAdding] = useState(false);
   const key = `${target.type}:${target.market}:${target.exchange}:${target.symbol}`;
   useEffect(() => {
     const controller = new AbortController();
@@ -177,15 +192,14 @@ export default function InstrumentDetailDialog({ target, onClose, canAsk, onAsk,
   }, [key, range, historyAttempt]);
   useEffect(() => {
     const controller = new AbortController();
-    investmentApi.groups(controller.signal).then((value) => { if (!controller.signal.aborted) { setGroups(value.groups || []); setGroup((prev) => (value.groups || []).some((g) => String(g.id) === String(prev)) ? prev : value.groups?.[0]?.id || ''); setGroupError(null); } }).catch((err) => { if (!controller.signal.aborted) setGroupError(err); });
+    investmentApi.groups(controller.signal).then((value) => { if (!controller.signal.aborted) { const list = value.groups || []; setGroups(list); setGroupsReady(true); setGroup((prev) => preferredWatchlistGroup(list, prev)); setGroupError(null); } }).catch((err) => { if (!controller.signal.aborted) setGroupError(err); });
     return () => controller.abort();
   }, [groupAttempt]);
   useEffect(() => {
-    if (!group) return undefined;
     const controller = new AbortController(); setItems(null);
     investmentApi.instrument('membership', target, controller.signal).then((value) => { if (!controller.signal.aborted) { setItems(value.item ? [{ ...target, ...value.item }] : []); setMembershipError(null); } }).catch((err) => { if (!controller.signal.aborted) setMembershipError(err); });
     return () => controller.abort();
-  }, [group, groupAttempt]);
+  }, [key, groupAttempt]);
   const instrument = detail?.instrument || {};
   const category = instrument.category || (target.type === 'metal' ? 'gold' : ['fund', 'etf'].includes(target.type) ? 'fund' : 'stock');
   const name = instrument.name || quote?.name || target.name || target.symbol;
@@ -197,21 +211,22 @@ export default function InstrumentDetailDialog({ target, onClose, canAsk, onAsk,
   async function add() {
     if (adding || added || items == null || !group) return;
     setAdding(true); setGroupError(null);
-    try { const value = await investmentApi.add({ ...target, market: target.market || undefined, exchange: target.exchange || undefined, name, type: target.type === 'etf' ? 'fund' : target.type, group_id: Number(group) }); setItems((prev) => [...(prev || []), { ...target, id: value.id }]); onAdded?.(); }
+    try { const value = await investmentApi.add({ ...target, market: target.market || undefined, exchange: target.exchange || undefined, name, type: target.type === 'etf' ? 'fund' : target.type, group_id: Number(group) }); setItems((prev) => [...(prev || []), { ...target, id: value.id }]); setPicker(false); onAdded?.(); }
     catch (err) { setGroupError(err); }
     finally { setAdding(false); }
   }
-  const actions = <div className="instrument-action-content"><label className="instrument-select"><span className="sr-only">{L('自选分组', 'Watchlist group')}</span><select aria-label={L('自选分组', 'Watchlist group')} value={group} onChange={(e) => setGroup(e.target.value)} disabled={adding || !groups.length}>{groups.map((g) => <option key={g.id} value={g.id}>{g.is_default && g.name === '默认' ? L('默认分组', 'Default group') : g.name}</option>)}</select></label><button type="button" className="btn-secondary" disabled={adding || added || items == null || instrument.exchange === 'SGE'} onClick={add}>{adding ? L('正在添加…', 'Adding…') : instrument.exchange === 'SGE' ? L('暂不支持自选', 'Watchlist unavailable') : added ? L('✓ 已在自选', '✓ In watchlist') : L('＋ 加入自选', '＋ Watchlist')}</button>{canAsk ? <button type="button" className="btn-primary" onClick={() => onAsk(detailQuestion({ ...target, name }, category === 'stock' ? view : null, language))}>{L('问 Bot', 'Ask Bot')} <span aria-hidden="true">↗</span></button> : null}</div>;
+  const actions = <div className="instrument-action-content"><button type="button" className="btn-secondary" disabled={adding || added || items == null || instrument.exchange === 'SGE'} onClick={() => setPicker(true)}>{adding ? L('正在添加…', 'Adding…') : instrument.exchange === 'SGE' ? L('暂不支持自选', 'Watchlist unavailable') : added ? L('✓ 已在自选', '✓ In watchlist') : L('＋ 加入自选', '＋ Watchlist')}</button>{canAsk ? <button type="button" className="btn-primary" onClick={() => onAsk(detailQuestion({ ...target, name }, category === 'stock' ? view : null, language))}>{L('问 Bot', 'Ask Bot')} <span aria-hidden="true">↗</span></button> : null}</div>;
   const questions = category === 'stock' ? RESEARCH[view].questions : category === 'fund' ? [['收益来源与业绩基准是否匹配？', 'Do return drivers match the benchmark?'], ['回撤和波动是否适合持有期限？', 'Do drawdown and volatility fit your time horizon?'], ['持仓集中度、经理与费用是否变化？', 'Have concentration, management or fees changed?']] : [['实际利率与美元如何影响持有成本？', 'How do real yields and the dollar affect holding costs?'], ['ETF 资金和期货持仓是否拥挤？', 'Are ETF flows and futures positions crowded?'], ['所选产品的币种、单位与交易成本是什么？', 'What are this product’s currency, units and trading costs?']];
   const color = finiteNumber(quote?.change_pct) > 0 ? 'up' : finiteNumber(quote?.change_pct) < 0 ? 'down' : '';
   const quotePending = quote == null && !quoteError;
-  return <FeatureDialog title={L('单品详情', 'Instrument details')} onClose={onClose} wide className="instrument-detail-dialog" actions={actions}>
+  return <>
+    <FeatureDialog title={L('单品详情', 'Instrument details')} onClose={onClose} wide className="instrument-detail-dialog" actions={actions}>
     {preview ? <p className="instrument-preview-note">{L('开发预览 · 合成数据，不代表实际行情', 'Development preview · synthetic data, not live quotes')}</p> : null}
     <div className="instrument-topline"><div><p className="instrument-eyebrow">{category === 'gold' ? L('黄金研究', 'GOLD RESEARCH') : category === 'fund' ? L('基金研究', 'FUND RESEARCH') : L('股票研究', 'EQUITY RESEARCH')}</p><h2>{name}</h2><p className="instrument-identity">{target.symbol} <span>·</span> {instrument.market || target.market || target.type.toUpperCase()} {instrument.exchange ? `· ${instrument.exchange}` : ''} <span>·</span> {quotePending ? '' : (instrument.currency || quote?.currency || '—')} {instrument.industry ? <span className="instrument-tag">{instrument.industry}</span> : null}</p></div><div className={`instrument-price ${color}`}>{quotePending ? <span className="instrument-price-skeleton" role="status" aria-label={L('正在加载行情', 'Loading quote')} /> : <><strong>{quote?.available ? metricValue({ value: quote.price, decimals: quote.unit === 'nav' ? 4 : 2 }, language) : '—'}</strong><span>{formatChange(quote?.change_pct)}</span><small>{quote?.unit === 'nav' ? L('单位净值', 'Unit NAV') : quote?.unit || instrument.currency || quote?.currency} · {L('数据时间', 'Data time')} {displayDate(quote?.as_of)}</small></>}</div></div>
     {quotePending ? <div className="instrument-quote-skeleton" role="status" aria-label={L('正在加载行情', 'Loading quote')}><span /><span /><span /><span /></div> : <div className="instrument-quote-grid">{quoteFields.map(([label, value], index) => <div key={label}><small>{label}</small><strong className={navFields && index >= 2 ? 'instrument-quote-text' : undefined}>{value}</strong></div>)}</div>}
     {(instrument.market || target.market) === 'HK' || target.type === 'hk' ? <p className="instrument-market-note">{L('港股行情延迟 15 分钟。', 'Hong Kong quotes are delayed by 15 minutes.')}</p> : null}
     {quoteError ? <p className="instrument-market-note" role="status">{L('行情暂未更新，保留上次成功数据；15 秒后自动重试。', 'Quote update unavailable. Last successful values are retained; retrying in 15 seconds.')}</p> : null}
-    {groupError || membershipError ? <ErrorNotice error={groupError || membershipError} onRetry={() => setGroupAttempt((v) => v + 1)} /> : null}
+    {(!picker && groupError) || membershipError ? <ErrorNotice error={(!picker && groupError) || membershipError} onRetry={() => setGroupAttempt((v) => v + 1)} /> : null}
     <div className="instrument-layout"><main className="instrument-main"><Chart nav={navFields} history={history} pending={historyPending} error={historyError} range={range} setRange={setRange} retry={() => setHistoryAttempt((v) => v + 1)} quote={quote} market={instrument.market || target.market} />
       {error ? <ErrorNotice error={error} onRetry={() => setRevision((v) => v + 1)} /> : null}
       {!detail && !error ? <DetailSkeleton /> : detail ? <>
@@ -219,5 +234,7 @@ export default function InstrumentDetailDialog({ target, onClose, canAsk, onAsk,
         {category === 'stock' ? <StockResearch detail={detail} view={view} setView={(v) => { setView(v); setViewChosen(true); }} /> : category === 'fund' ? <FundResearch detail={detail} /> : <GoldResearch detail={detail} />}
       </> : null}
     </main><aside className="instrument-research-aside"><section><span className="instrument-eyebrow">{L('研究备忘', 'RESEARCH NOTES')}</span><h3>{L('先验证，再形成判断', 'Verify before drawing conclusions')}</h3><ol>{questions.map((q, i) => <li key={i}><span>{String(i + 1).padStart(2, '0')}</span><p>{q[en ? 1 : 0]}</p></li>)}</ol>{canAsk ? <button type="button" className="instrument-link" onClick={() => onAsk(detailQuestion({ ...target, name }, category === 'stock' ? view : null, language))}>{L('让 Bot 按此框架研究', 'Research with Bot')} ↗</button> : null}</section><section><h4>{L('数据与研究边界', 'Data & research limits')}</h4><p>{L('行情、预测和财务披露具有不同时间口径。空缺不是零值，预测不是已实现业绩。', 'Quotes, forecasts and financial disclosures use different dates. Missing is not zero; forecasts are not reported results.')}</p><p>{L('页面用于信息整理，不构成投资建议。', 'This page organizes information and does not provide investment advice.')}</p></section></aside></div>
-  </FeatureDialog>;
+    </FeatureDialog>
+    {picker ? <WatchlistGroupDialog name={name} groups={groups} ready={groupsReady} group={group} onGroup={setGroup} adding={adding} error={groupError} onRetry={() => setGroupAttempt((v) => v + 1)} onClose={() => setPicker(false)} onConfirm={add} L={L} /> : null}
+  </>;
 }
