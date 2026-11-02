@@ -20,7 +20,8 @@ Registered in cron_store (APScheduler timezone Asia/Shanghai, 0=Monday):
   BANK_INDICATOR_SW=0 可关申万成分；BANK_INDICATOR_SW_CODE 默认 801780.SI
   BANK_INDICATOR_MAX_AGE_HOURS 默认 96
   US_SPARSE_FINA_CODES 默认 BRK.B；US_SPARSE_FINA_DB；US_SPARSE_FINA_MAX_AGE_HOURS
-  SEC_USER_AGENT 需含联系邮箱，否则 SEC company_tickers 会 403
+  SEC_USER_AGENT 需含联系邮箱（应用名 + 邮箱）。未设置时 SEC 路径直接失败并写明原因，
+  不会用占位 User-Agent 发请求，也不会把失败记成空数据。yfinance 成功时不读该变量。
   FEEDER_HOLDINGS_CODES 默认 000216；FEEDER_HOLDINGS_DB；FEEDER_HOLDINGS_MAX_AGE_HOURS
   DETAIL_GAP_RETRIES 默认 2；DETAIL_GAP_PACE_S 默认 0.4
 

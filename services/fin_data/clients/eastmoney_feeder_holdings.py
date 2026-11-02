@@ -13,10 +13,11 @@ import json
 import os
 import sqlite3
 import urllib.error
-import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+from clients.eastmoney_http import get_json
 
 SOURCE = "eastmoney/FundMNInverstPosition"
 _POSITION_URL = (
@@ -208,16 +209,12 @@ def _portfolio_row(
 
 
 def _http_json(url: str, opener=None) -> Any:
-    request = urllib.request.Request(
+    return get_json(
         url,
-        headers={
-            "User-Agent": os.getenv("EASTMONEY_USER_AGENT", "ai-agent-platform fin-data"),
-            "Referer": "https://fund.eastmoney.com/",
-        },
+        opener=opener,
+        timeout=12,
+        referer="https://fund.eastmoney.com/",
     )
-    open_fn = opener or urllib.request.urlopen
-    with open_fn(request, timeout=12) as response:
-        return json.loads(response.read().decode("utf-8"))
 
 
 def fetch_feeder_holdings(fund_code: str, *, opener=None) -> list[dict[str, Any]]:

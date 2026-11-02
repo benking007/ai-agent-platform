@@ -269,6 +269,7 @@ Agent 通过 HTTP 调用 fin-data 的 API（本机 `localhost:8000` 免 token）
 - **管理密码**：定时任务与模拟交易写操作统一由 `FIN_DATA_ADMIN_PASSWORD` 保护（`X-Admin-Password` 头），未设置时相关写端点返回 **503**。
 - **CORS**：默认空白名单；通过 `FIN_DATA_CORS_ORIGINS` 显式开启，拒绝 `*`。
 - 所有第三方凭证仅从 env 读取，不落盘、不入 git。
+- **SEC User-Agent**：`us_sparse_fina` 的 SEC companyfacts 回退读取 `SEC_USER_AGENT`（应用名 + 可联系邮箱，见 `.env.example`）。未配置时该路径报错并记 `error`，不用占位邮箱发请求，也不把失败写成空结果。yfinance 能取到年报时不需要这个变量。真实邮箱只放运行环境的 `.env` / `/etc/fin-data-prod.env`。
 
 ## 9. 常见问题（简）
 
@@ -276,6 +277,7 @@ Agent 通过 HTTP 调用 fin-data 的 API（本机 `localhost:8000` 免 token）
 |------|------|
 | `/health` 返回 503 | 看响应 `errors` 字段，定位 db / industry_leaders / scheduler 组件 |
 | 定时任务写操作 503「未配置管理密码」 | `.env` 填 `FIN_DATA_ADMIN_PASSWORD` 后重启 |
+| 美股稀疏财务 SEC 日更失败，或接口 503 提示 `SEC_USER_AGENT` | 在 `.env` 设置 `SEC_USER_AGENT`（应用名 + 联系邮箱）后重跑 `crawl_detail_gap_refresh.py --job us`。yfinance 已有年报时不会走 SEC |
 | `database is locked` | SQLite 并发写冲突：迁 MySQL，或确认 WAL 已启用 |
 | Tushare 接口 403「频率超限」 | 降频或改用 `/api/v1/web/quote` 兜底 |
 | 金十列表空 | 检查 `JIN10_MCP_TOKEN`（不要带 `Bearer ` 前缀） |

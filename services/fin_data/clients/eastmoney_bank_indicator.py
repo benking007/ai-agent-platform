@@ -12,10 +12,11 @@ import os
 import sqlite3
 import time
 import urllib.error
-import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+from clients.eastmoney_http import get_json
 
 SOURCE = "eastmoney/ZYZBAjaxNew"
 _URL = (
@@ -305,22 +306,12 @@ def fetch_bank_indicator(code: str, *, opener=None, now=None, use_cache: bool = 
     if use_cache and cached and clock() - cached[0] < _CACHE_TTL_S:
         return list(cached[1])
     url = _URL.format(em_code=symbol)
-    request = urllib.request.Request(
+    payload = get_json(
         url,
-        headers={
-            "User-Agent": os.getenv(
-                "EASTMONEY_USER_AGENT",
-                "ai-agent-platform fin-data",
-            ),
-            "Referer": "https://emweb.securities.eastmoney.com/",
-        },
+        opener=opener,
+        timeout=12,
+        referer="https://emweb.securities.eastmoney.com/",
     )
-    open_fn = opener or urllib.request.urlopen
-    try:
-        with open_fn(request, timeout=12) as response:
-            payload = json.loads(response.read().decode("utf-8"))
-    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError):
-        raise
     rows = parse_bank_indicator(payload)
     _cache[symbol] = (clock(), rows)
     return list(rows)
