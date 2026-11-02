@@ -29,6 +29,24 @@ test('Markdown keeps fenced code, existing links and references intact; exact in
   assert.equal(tree.children[2].type, 'code');
   assert.equal(tree.children[3].type, 'inlineCode');
 });
+test('all heading levels and nested emphasis retain plain product names and ticker code', () => {
+  const protectedNodes = [
+    ...Array.from({ length: 6 }, (_, index) => ({ type: 'heading', depth: index + 1, children: [{ type: 'text', value: '贵州茅台' }, { type: 'strong', children: [{ type: 'inlineCode', value: '600519' }] }] })),
+    { type: 'strong', children: [{ type: 'text', value: '贵州茅台' }, { type: 'emphasis', children: [{ type: 'inlineCode', value: '600519' }] }] },
+    { type: 'emphasis', children: [{ type: 'text', value: '茅台' }, { type: 'strong', children: [{ type: 'text', value: '600519' }] }] },
+  ];
+  const originals = structuredClone(protectedNodes);
+  const body = { type: 'paragraph', children: [
+    { type: 'text', value: '研究贵州茅台，' },
+    ...protectedNodes.slice(6),
+    { type: 'text', value: '正文代码600519。' },
+  ] };
+  const tree = { type: 'root', children: [...protectedNodes.slice(0, 6), body] };
+  remarkInstrumentMentions(matches)()(tree);
+  assert.deepEqual(tree.children.slice(0, 6), originals.slice(0, 6));
+  assert.deepEqual(body.children.filter((node) => ['strong', 'emphasis'].includes(node.type)), originals.slice(6));
+  assert.deepEqual(body.children.filter((node) => node.type === 'link').map((node) => node.children[0].value), ['贵州茅台', '600519']);
+});
 test('async product annotation and repeat Markdown parsing retain document heading anchors', () => {
   const ids = ['贵州茅台', '结论', '风险'];
   const tree = { type: 'root', children: ids.map((id) => ({ type: 'heading', children: [{ type: 'text', value: id }] })) };

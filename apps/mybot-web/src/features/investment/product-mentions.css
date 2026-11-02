@@ -1,4 +1,4 @@
-.product-mention { display: inline; appearance: none; border: 0; border-radius: 2px; padding: 0; margin: 0; background: transparent; color: var(--thread-link, var(--brand-link)); font: inherit; line-height: inherit; text-align: inherit; cursor: pointer; }
+.product-mention { display: inline; appearance: none; border: 0; border-radius: 2px; padding: 0; margin: 0 .25em; background: transparent; color: var(--thread-link, var(--brand-link)); font: inherit; line-height: inherit; text-align: inherit; cursor: pointer; }
 .product-mention > span { text-decoration: underline; text-underline-offset: .18em; text-decoration-thickness: 1px; }
 .product-mention:hover > span { text-decoration-thickness: 2px; }
 .product-mention:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }

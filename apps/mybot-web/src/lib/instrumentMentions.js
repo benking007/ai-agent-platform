@@ -1,6 +1,6 @@
 import { instrumentTarget } from './instrumentDetail.js';
 
-const SKIP = new Set(['code', 'inlineCode', 'link', 'linkReference', 'definition', 'html', 'image', 'imageReference']);
+const SKIP = new Set(['heading', 'strong', 'emphasis', 'code', 'inlineCode', 'link', 'linkReference', 'definition', 'html', 'image', 'imageReference']);
 
 export function validProductTarget(value) {
   const target = instrumentTarget(value);
@@ -43,7 +43,7 @@ export function splitProductMentions(value, matches) {
   return parts.length ? parts : [{ type: 'text', value: text }];
 }
 
-/** Only ordinary Markdown text is annotated; code, existing links and URLs stay intact. */
+/** Annotate body text only; headings, emphasis, existing links and code stay intact. */
 export function remarkInstrumentMentions(matches) {
   return () => (tree) => {
     function rewrite(node) {

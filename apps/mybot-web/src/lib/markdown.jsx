@@ -133,9 +133,9 @@ export function remarkBotMentions(bots) {
   };
 }
 
-export function PlainTextWithEmails({ text, bots = null, onOpenBot = null }) {
+export function PlainTextWithEmails({ text, bots = null, onOpenBot = null, resolveProducts = true }) {
   const details = useInstrumentDetails();
-  const products = useInstrumentMentions(text, Boolean(details));
+  const products = useInstrumentMentions(text, resolveProducts && Boolean(details));
   const mentions = splitBotMentions(text, bots);
   if (mentions.length === 1 && mentions[0].type === 'text') {
     return renderEmailParts(mentions[0].value, 'mail', products);

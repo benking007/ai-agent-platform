@@ -362,7 +362,7 @@ export function Reader({ reader, botId = null, shareSessionId, shareMessages, on
           </div>
           <div className="reader-body" ref={readerBodyRef}>
             <div className="reader-content">
-              <h1 className="reader-doc-title"><PlainTextWithEmails text={title} /></h1>
+              <h1 className="reader-doc-title"><PlainTextWithEmails text={title} resolveProducts={false} /></h1>
               {phase === 'loading' ? (
                 <>
                   <p className="reader-sr" role="status">{t('chat.opening')}</p>
