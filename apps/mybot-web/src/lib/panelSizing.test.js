@@ -37,20 +37,30 @@ test('right release always keeps the pointer width except for minimum and maximu
     assert.equal(settlePanelWidth({ side: 'right', start, width: 600, minimum: 300, maximum: 530 }), 530);
   }
 });
+test('new desktop sessions expand both columns while retaining explicit saved widths', () => {
+  const preferences = readPanelPreferences();
+  assert.deepEqual(preferences, { left: 280, right: null });
+  const layout = fitPanels(preferences, 1280, true);
+  assert.equal(layout.left, 280);
+  assert.equal(layout.right, 300);
+  assert.ok(1280 - layout.left - layout.right - 10 >= 360);
+  assert.equal(fitPanels(preferences, 390, false).compact, true);
+  assert.equal(readPanelPreferences({ getItem: () => '{"left":88}' }).left, 88);
+});
 test('saved panel dimensions are validated and blocked storage is harmless', () => {
   const rows = new Map(); const storage = { getItem: (key) => rows.get(key), setItem: (key, value) => rows.set(key, value) };
   writePanelPreferences(storage, { left: 390, right: 720 });
   assert.deepEqual(readPanelPreferences(storage), { left: 390, right: 530 });
-  assert.deepEqual(readPanelPreferences({ getItem() { throw new Error('blocked'); } }), { left: 88, right: null });
+  assert.deepEqual(readPanelPreferences({ getItem() { throw new Error('blocked'); } }), { left: 280, right: null });
   writePanelPreferences({ setItem() { throw new Error('blocked'); } }, { left: 300 });
-  assert.deepEqual(readPanelPreferences({ getItem: () => '{"left":"400","right":false}' }), { left: 88, right: null });
+  assert.deepEqual(readPanelPreferences({ getItem: () => '{"left":"400","right":false}' }), { left: 280, right: null });
 });
 test('responsive sizing protects the conversation without changing saved preferences', () => {
   const preferences = { left: 400, right: 530 };
   assert.equal(fitPanels(preferences, 1600, true).right, 530);
   const narrow = fitPanels(preferences, 900, true);
-  assert.equal(narrow.left, 260); assert.equal(narrow.right, 280);
-  assert.ok(900 - narrow.left - narrow.right >= 360);
+  assert.equal(narrow.left, 250); assert.equal(narrow.right, 280);
+  assert.ok(900 - narrow.left - narrow.right - 10 >= 360);
   const edge = fitPanels(preferences, 721, true);
   assert.equal(edge.left, 88); assert.equal(edge.right, 280);
   assert.equal(fitPanels(preferences, 1600, true).left, 400);
@@ -59,19 +69,19 @@ test('responsive sizing protects the conversation without changing saved prefere
 test('a preview follows widths below 240 and drag limits never borrow space from the other panel', () => {
   const preferences = { left: 88, right: 530 };
   const start = fitPanels(preferences, 1280, true);
-  assert.equal(start.leftMax, 390);
-  for (const left of [120, 239, 240, 320, 390]) {
+  assert.equal(start.leftMax, 380);
+  for (const left of [120, 239, 240, 320, 380]) {
     const live = fitPanels({ left, right: start.right }, 1280, true, 'left');
     assert.equal(live.left, left);
     assert.equal(live.right, 530);
   }
-  const resized = fitPanels({ left: 390, right: 530 }, 1280, true);
+  const resized = fitPanels({ left: 380, right: 530 }, 1280, true);
   const collapsed = fitPanels({ left: 88, right: resized.right }, 1280, true);
   assert.equal(collapsed.right, 530);
   const constrained = fitPanels({ left: 400, right: 530 }, 1280, true);
-  assert.equal(constrained.right, 520);
-  assert.equal(fitPanels({ left: 88, right: constrained.right }, 1280, true).right, 520);
-  assert.equal(fitPanels({ left: 400, right: 530 }, 880, true).left, 240);
+  assert.equal(constrained.right, 510);
+  assert.equal(fitPanels({ left: 88, right: constrained.right }, 1280, true).right, 510);
+  assert.equal(fitPanels({ left: 400, right: 530 }, 890, true).left, 240);
 });
 test('right sidebar retains current 280/300 responsive minimum and a 530 maximum', () => {
   assert.equal(investmentMinWidth(1000), 280); assert.equal(investmentMinWidth(1001), 300);

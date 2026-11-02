@@ -156,6 +156,115 @@ class InstrumentDetailTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(fetch.call_args.args[1]["symbol"], "BRK.B")
         self.assertGreater(fetch.call_args.args[1]["days"], 1000)
 
+    async def test_hk_history_uses_maintained_local_daily_without_yahoo(self):
+        today = date.today()
+        yesterday = today - timedelta(days=1)
+        raw = {
+            "source": "market_daily_kline",
+            "rows": [
+                {"trade_date": str(today), "close": 67.4},
+                {"trade_date": yesterday.strftime("%Y%m%d"), "close": 66.5},
+                {"trade_date": str(today), "close": 67.2},
+                {"trade_date": "invalid", "close": 100},
+                {"trade_date": str(today - timedelta(days=2)), "close": 0},
+                {"trade_date": str(today - timedelta(days=3)), "close": "NaN"},
+                {"trade_date": str(today - timedelta(days=1200)), "close": 1},
+                {"trade_date": str(today + timedelta(days=1)), "close": 999},
+            ],
+        }
+        for symbol in ("02268", "02268.HK", "00700"):
+            for window in ("1m", "1y", "3y"):
+                with self.subTest(symbol=symbol, window=window), patch.object(
+                    api, "_proxy_get", new=AsyncMock(return_value=raw)
+                ) as fetch:
+                    result = await api.instrument_history(
+                        api.identity(symbol, "hk", "", ""), window
+                    )
+                    fetch.assert_awaited_once()
+                    path, params = fetch.call_args.args
+                    self.assertEqual(path, "/api/v1/xtick/kline-local")
+                    self.assertEqual(
+                        params["symbol"], symbol.removesuffix(".HK") + ".HK"
+                    )
+                    self.assertEqual(params["period"], "1d")
+                    self.assertEqual(params["limit"], 1000)
+                    self.assertEqual(
+                        params["start_date"],
+                        str(today - timedelta(days=api.RANGES[window])),
+                    )
+                    self.assertEqual(params["end_date"], str(today))
+                    self.assertEqual(
+                        [p["value"] for p in result["points"]], [66.5, 67.2]
+                    )
+                    self.assertTrue(result["available"])
+                    self.assertEqual(result["basis"], "unadjusted")
+                    self.assertEqual(result["source"], path)
+                    self.assertEqual(result["as_of"], str(today))
+                    self.assertEqual(result["errors"], [])
+
+    async def test_hk_yahoo_fallback_never_splices_or_relabels_local_prices(self):
+        today = date.today()
+        adjusted = {
+            "points": [
+                {"date": str(today - timedelta(days=1)), "close": 50},
+                {"date": str(today), "close": 51},
+            ]
+        }
+        for local in (
+            {"rows": []},
+            {"rows": [{"trade_date": str(today), "close": 67.2}]},
+            {
+                "rows": [
+                    {
+                        "trade_date": str(today - timedelta(days=400 + offset)),
+                        "close": 60,
+                    }
+                    for offset in (0, 1)
+                ]
+            },
+            HTTPException(502, {"upstream_status": 503, "message": "private secret"}),
+        ):
+            with self.subTest(local=type(local).__name__), patch.object(
+                api, "_proxy_get", new=AsyncMock(side_effect=[local, adjusted])
+            ) as fetch:
+                result = await api.instrument_history(
+                    api.identity("02268", "hk", "", ""), "1y"
+                )
+                self.assertTrue(result["available"])
+                self.assertEqual([p["value"] for p in result["points"]], [50, 51])
+                self.assertEqual(result["basis"], "adjusted")
+                self.assertIn("yfinance", result["source"])
+                self.assertEqual(
+                    fetch.await_args_list[1].args,
+                    (
+                        "/api/v1/web/history",
+                        {"symbol": "02268", "market": "HK", "days": 366},
+                    ),
+                )
+                self.assertNotIn("private secret", str(result))
+
+    async def test_hk_history_failure_is_distinct_from_a_valid_empty_window(self):
+        empty = {"rows": []}
+        failures = [
+            HTTPException(502, {"upstream_status": 503, "message": "private secret"}),
+            {"success": False, "error": "yf_rate_limited: private token"},
+        ]
+        with patch.object(api, "_proxy_get", new=AsyncMock(side_effect=failures)):
+            failed = await api.instrument_history(
+                api.identity("02268", "hk", "", ""), "1y"
+            )
+        self.assertFalse(failed["available"])
+        self.assertEqual(len(failed["errors"]), 2)
+        self.assertEqual(failed["errors"][0]["status"], 503)
+        self.assertNotIn("private", str(failed))
+        with patch.object(api, "_proxy_get", new=AsyncMock(return_value=empty)):
+            no_history = await api.instrument_history(
+                api.identity("02268", "hk", "", ""), "1y"
+            )
+        self.assertFalse(no_history["available"])
+        self.assertEqual(no_history["points"], [])
+        self.assertEqual(no_history["errors"], [])
+
     def test_missing_pe_does_not_mean_loss_and_forecast_years_are_not_ntm(self):
         page = {
             "snapshot": {"price": 40, "pe_ttm": None, "pb": 0},

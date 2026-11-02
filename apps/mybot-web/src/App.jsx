@@ -8,6 +8,7 @@ import Connectors from './pages/Connectors.jsx';
 import Login from './pages/Login.jsx';
 import BotManageHome from './pages/manage/BotManageHome.jsx';
 import BotEdit from './pages/manage/BotEdit.jsx';
+import BotWorkAgreement from './pages/manage/BotWorkAgreement.jsx';
 import LegacyAnalysisHistoryRoute from './pages/manage/LegacyAnalysisHistoryRoute.jsx';
 import LibraryList from './pages/manage/LibraryList.jsx';
 import MemoList from './pages/manage/MemoList.jsx';
@@ -42,6 +43,7 @@ export default function App() {
         <Route path="/:id?" element={<Chat />}>
           <Route path="manage/expert" element={<LegacyAnalysisHistoryRoute />} />
           <Route path="manage/edit" element={<BotEdit />} />
+          <Route path="manage/work-agreement" element={<BotWorkAgreement />} />
           <Route path="manage/schedules" element={<ScheduleList />} />
           <Route path="manage/memos" element={<MemoList />} />
           <Route path="manage/library" element={<LibraryList />} />

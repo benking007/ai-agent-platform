@@ -23,12 +23,6 @@ function useCopy() {
   const en = language === 'en';
   return { language, en, L: (zh, english) => en ? english : zh, label: (key) => NAMES[key]?.[en ? 1 : 0] || key };
 }
-function sourceName(value) {
-  if (!value) return '';
-  if (value.includes('yfinance')) return 'Yahoo Finance';
-  if (value.startsWith('/api/') || value.startsWith('fin-data')) return 'fin-data';
-  return value;
-}
 function displayDate(value) {
   if (!value) return '—';
   const text = String(value);
@@ -37,8 +31,9 @@ function displayDate(value) {
 }
 function Metric({ item }) {
   const { language, L, label } = useCopy();
+  const multiple = item.available && item.unit === 'x' && finiteNumber(item.value) !== null;
   const note = item.missing_reason === 'loss_making' ? L('亏损期不适用', 'Not applicable: loss-making') : L('暂未披露 / 未覆盖', 'Not disclosed / unavailable');
-  return <div className={`instrument-metric${item.available ? '' : ' unavailable'}`}><span>{item.period && item.key === 'forward_pe' ? `${item.period} PE` : label(item.key)}</span><strong>{metricValue(item, language)}{item.available && item.unit === 'currency' ? <small> {item.currency}</small> : null}{item.available && ['contracts', 'tonnes'].includes(item.unit) ? <small> {item.unit === 'tonnes' ? L('吨', 't') : L('张', 'contracts')}</small> : null}</strong><small>{item.available ? <>{item.period && item.key !== 'forward_pe' ? displayDate(item.period === '1y' ? item.as_of : item.period) : item.period_unknown ? item.key === 'forward_pe' ? L('供应商预测口径，未提供期间', 'Provider forecast; period unspecified') : L('供应商口径，未提供报告期', 'Provider definition; reporting period unspecified') : displayDate(item.as_of)}{item.low_coverage ? L(' · 预测覆盖较低', ' · Low forecast coverage') : ''}</> : note}</small></div>;
+  return <div className={`instrument-metric${item.available ? '' : ' unavailable'}`}><span>{item.period && item.key === 'forward_pe' ? `${item.period} PE` : label(item.key)}</span><strong>{metricValue(multiple ? { ...item, unit: '' } : item, language)}{multiple ? <small className="instrument-multiple-unit">{L('倍', ' times')}</small> : null}{item.available && item.unit === 'currency' ? <small> {item.currency}</small> : null}{item.available && ['contracts', 'tonnes'].includes(item.unit) ? <small> {item.unit === 'tonnes' ? L('吨', 't') : L('张', 'contracts')}</small> : null}</strong><small>{item.available ? <>{item.period && item.key !== 'forward_pe' ? displayDate(item.period === '1y' ? item.as_of : item.period) : item.period_unknown ? item.key === 'forward_pe' ? L('预测期间未提供', 'Forecast period unspecified') : L('报告期未提供', 'Reporting period unspecified') : displayDate(item.as_of)}{item.low_coverage ? L(' · 预测覆盖较低', ' · Low forecast coverage') : ''}</> : note}</small></div>;
 }
 function Section({ title, eyebrow, children, action, className = '' }) {
   return <section className={`instrument-section ${className}`}><header>{eyebrow ? <span className="instrument-eyebrow">{eyebrow}</span> : null}<div><h3>{title}</h3>{action}</div></header>{children}</section>;
@@ -53,27 +48,27 @@ function Chart({ history, pending, error, range, setRange, retry, nav }) {
   const values = points.map((p) => p.value);
   const low = Math.min(...values), high = Math.max(...values), spread = high - low || Math.abs(high) * .02 || 1;
   const yMin = low - spread * .12, yMax = high + spread * .12;
-  const xy = points.map((p, index) => [88 + index / Math.max(1, points.length - 1) * 648, 230 - (p.value - yMin) / (yMax - yMin) * 204]);
+  const plotLeft = 112, plotRight = 736, plotWidth = plotRight - plotLeft;
+  const xy = points.map((p, index) => [plotLeft + index / Math.max(1, points.length - 1) * plotWidth, 230 - (p.value - yMin) / (yMax - yMin) * 204]);
   const line = xy.map(([x, y], index) => `${index ? 'L' : 'M'}${x.toFixed(2)},${y.toFixed(2)}`).join(' ');
   const activeIndex = Math.min(points.length - 1, Math.max(0, hover ?? points.length - 1));
   const active = points[activeIndex];
   const value = (v) => Number(v).toLocaleString(language === 'en' ? 'en-US' : 'zh-CN', { maximumFractionDigits: history?.basis === 'unit_nav' ? 4 : 2 });
   return <Section title={(history?.basis === 'unit_nav' || nav) ? L('单位净值走势', 'Unit NAV history') : L('价格走势', 'Price history')} eyebrow={L('历史行情', 'MARKET HISTORY')} action={<div className="instrument-ranges" role="group" aria-label={L('走势周期', 'Chart range')}>{['1m', '3m', '6m', '1y', '3y'].map((key) => <button key={key} type="button" aria-pressed={range === key} onClick={() => setRange(key)}>{({ '1m': L('1月', '1M'), '3m': L('3月', '3M'), '6m': L('6月', '6M'), '1y': L('1年', '1Y'), '3y': L('3年', '3Y') })[key]}</button>)}</div>}>
-    {error ? <ErrorNotice error={error} onRetry={retry} /> : null}
     <div className="instrument-chart" aria-busy={pending}>
-      {pending ? <div className="instrument-chart-skeleton" role="status" aria-label={L('正在加载走势', 'Loading chart')} /> : history?.available && points.length > 1 ? <>
+      {pending ? <div className="instrument-chart-skeleton" role="status" aria-label={L('正在加载走势', 'Loading chart')} /> : !history?.available && (error || history?.errors?.length) ? <ErrorNotice error={error || { message: 'Service Unavailable' }} onRetry={retry} /> : history?.available && points.length > 1 ? <>
         <div className="instrument-chart-readout"><span>{displayDate(active?.date)}</span><strong>{value(active?.value)}</strong></div>
-        <svg viewBox="0 0 768 270" role="img" aria-label={L(`日线，从 ${points[0].date} 至 ${points.at(-1).date}，最新值 ${value(points.at(-1).value)}`, `Daily history, ${points[0].date} to ${points.at(-1).date}, latest ${value(points.at(-1).value)}`)} onPointerLeave={() => setHover(null)} onPointerMove={(event) => { const bounds = event.currentTarget.getBoundingClientRect(); const x = (event.clientX - bounds.left) / bounds.width * 768; setHover(Math.min(points.length - 1, Math.max(0, Math.round((x - 88) / 648 * (points.length - 1))))); }}>
+        <svg viewBox="0 0 768 270" role="img" aria-label={L(`日线，从 ${points[0].date} 至 ${points.at(-1).date}，最新值 ${value(points.at(-1).value)}`, `Daily history, ${points[0].date} to ${points.at(-1).date}, latest ${value(points.at(-1).value)}`)} onPointerLeave={() => setHover(null)} onPointerMove={(event) => { const bounds = event.currentTarget.getBoundingClientRect(); const x = (event.clientX - bounds.left) / bounds.width * 768; setHover(Math.min(points.length - 1, Math.max(0, Math.round((x - plotLeft) / plotWidth * (points.length - 1))))); }}>
           <defs><linearGradient id={`chart-${id}`} x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="currentColor" stopOpacity=".14" /><stop offset="100%" stopColor="currentColor" stopOpacity="0" /></linearGradient></defs>
-          {[0, 1, 2, 3].map((i) => { const y = 26 + i * 68; const v = yMax - i / 3 * (yMax - yMin); return <g key={i}><line className="instrument-gridline" x1="88" y1={y} x2="736" y2={y} /><text x="80" y={y + 4} textAnchor="end">{Math.abs(v) >= 10000 ? Number(v).toLocaleString(language === 'en' ? 'en-US' : 'zh-CN', { notation: 'compact', maximumFractionDigits: 1 }) : value(v)}</text></g>; })}
-          <path d={`${line} L736,230 L88,230 Z`} fill={`url(#chart-${id})`} /><path d={line} fill="none" stroke="currentColor" strokeWidth="2.5" vectorEffect="non-scaling-stroke" />
+          {[0, 1, 2, 3].map((i) => { const y = 26 + i * 68; const v = yMax - i / 3 * (yMax - yMin); return <g key={i}><line className="instrument-gridline" x1={plotLeft} y1={y} x2={plotRight} y2={y} /><text x={plotLeft - 10} y={y + 4} textAnchor="end">{Math.abs(v) >= 1000 ? Number(v).toLocaleString(language === 'en' ? 'en-US' : 'zh-CN', { notation: 'compact', maximumFractionDigits: 1 }) : value(v)}</text></g>; })}
+          <path d={`${line} L${plotRight},230 L${plotLeft},230 Z`} fill={`url(#chart-${id})`} /><path d={line} fill="none" stroke="currentColor" strokeWidth="2.5" vectorEffect="non-scaling-stroke" />
           {[0, Math.floor((points.length - 1) / 2), points.length - 1].map((i) => <text key={i} x={xy[i][0]} y="258" textAnchor={i === 0 ? 'start' : i === points.length - 1 ? 'end' : 'middle'}>{points[i].date}</text>)}
           {hover != null && xy[activeIndex] ? <g><line x1={xy[activeIndex][0]} x2={xy[activeIndex][0]} y1="26" y2="230" stroke="currentColor" strokeDasharray="3 4" opacity=".5" /><circle cx={xy[activeIndex][0]} cy={xy[activeIndex][1]} r="4" fill="currentColor" /></g> : null}
         </svg>
         <details className="instrument-chart-data"><summary>{L('查看日线数据', 'View daily values')}</summary><div><table><thead><tr><th>{L('日期', 'Date')}</th><th>{L('价格 / 净值', 'Price / NAV')}</th></tr></thead><tbody>{points.slice().reverse().map((p) => <tr key={p.date}><td>{p.date}</td><td>{value(p.value)}</td></tr>)}</tbody></table></div></details>
-      </> : <Empty>{L('该周期暂无可用日线，不使用插值或模拟数据。', 'No daily history is available for this range. No simulated values are shown.')}{history?.errors?.length ? <button className="instrument-link" type="button" onClick={retry}>{L('重试', 'Retry')}</button> : null}</Empty>}
+      </> : <Empty>{L('该周期暂无日线数据，可切换其他周期查看。', 'No daily history is available for this range. Try another range.')}</Empty>}
     </div>
-    <p className="instrument-source">{L('日线', 'Daily')} · {history?.basis === 'unit_nav' ? L('单位净值，非含分红再投资收益', 'Unit NAV; not dividend-reinvested total return') : history?.basis === 'adjusted' ? L('复权收盘价', 'Adjusted close') : L('未复权价格', 'Unadjusted price')}{history?.source ? ` · ${sourceName(history.source)}` : ''}</p>
+    <p className="instrument-source">{L('日线', 'Daily')} · {history?.basis === 'unit_nav' ? L('单位净值，非含分红再投资收益', 'Unit NAV; not dividend-reinvested total return') : history?.basis === 'adjusted' ? L('复权收盘价', 'Adjusted close') : L('未复权价格', 'Unadjusted price')}</p>
   </Section>;
 }
 function Financials({ detail }) {
@@ -94,9 +89,9 @@ function StockResearch({ detail, view, setView }) {
       <div className="instrument-boundary"><span aria-hidden="true">◇</span><p>{framework.boundary[en ? 1 : 0]}</p></div>
     </Section>
     <Financials detail={detail} />
-    {detail.peers?.length ? <Section title={L('同业估值参考', 'Industry valuation context')} eyebrow={L('可比观察', 'PEER CONTEXT')}><div className="instrument-table-scroll"><table className="instrument-financial-table"><thead><tr><th>{L('公司', 'Company')}</th><th>PE · TTM</th><th>PB</th><th>ROE</th></tr></thead><tbody>{detail.peers.map((p) => <tr key={p.symbol}><th>{p.name || p.symbol}<small className="instrument-data-label">{p.symbol}</small></th>{[['pe', 'x'], ['pb', 'x'], ['roe', '%']].map(([key, unit]) => <td key={key}>{metricValue({ value: p[key], unit }, en ? 'en' : 'zh')}</td>)}</tr>)}</tbody></table></div><p className="instrument-source">{L('行业样本来自 fin-data，非完整可比公司集；估值基准日', 'Industry samples from fin-data, not an exhaustive peer group; valuation date')} {displayDate(detail.peers_as_of)}</p></Section> : null}
+    {detail.peers?.length ? <Section title={L('同业估值参考', 'Industry valuation context')} eyebrow={L('可比观察', 'PEER CONTEXT')}><div className="instrument-table-scroll"><table className="instrument-financial-table"><thead><tr><th>{L('公司', 'Company')}</th><th>PE · TTM</th><th>PB</th><th>ROE</th></tr></thead><tbody>{detail.peers.map((p) => <tr key={p.symbol}><th>{p.name || p.symbol}<small className="instrument-data-label">{p.symbol}</small></th>{[['pe', 'x'], ['pb', 'x'], ['roe', '%']].map(([key, unit]) => <td key={key}>{metricValue({ value: p[key], unit }, en ? 'en' : 'zh')}</td>)}</tr>)}</tbody></table></div><p className="instrument-source">{L('行业样本并非完整可比公司集；估值基准日', 'Industry samples are not an exhaustive peer group; valuation date')} {displayDate(detail.peers_as_of)}</p></Section> : null}
     <Section title={L('估值与经营指标', 'Valuation & operating metrics')} eyebrow={L('核对口径', 'METRIC DEFINITIONS')}>
-      <div className="instrument-metric-grid secondary">{(detail.metrics || []).filter((m) => m.available).map((m, i) => <div key={i}><Metric item={m} /><small className="instrument-source">{sourceName(m.source)}{m.sample_count != null ? L(` · ${m.sample_count} 个观测`, ` · ${m.sample_count} observations`) : ''}{m.key === 'southbound_top10_net' ? L(' · 上榜记录，非完整持股', ' · Top 10 observations, not total ownership') : ''}{m.coverage != null ? L(` · EPS 预测 ${m.coverage} 家`, ` · ${m.coverage} EPS estimates`) : ''}</small></div>)}</div>
+      <div className="instrument-metric-grid secondary">{(detail.metrics || []).filter((m) => m.available).map((m, i) => <div key={i}><Metric item={m} />{m.sample_count != null || m.coverage != null || m.key === 'southbound_top10_net' ? <small className="instrument-source">{[m.sample_count != null ? L(`${m.sample_count} 个观测`, `${m.sample_count} observations`) : '', m.key === 'southbound_top10_net' ? L('上榜记录，非完整持股', 'Top 10 observations, not total ownership') : '', m.coverage != null ? L(`EPS 预测 ${m.coverage} 家`, `${m.coverage} EPS estimates`) : ''].filter(Boolean).join(' · ')}</small> : null}</div>)}</div>
       {!(detail.metrics || []).some((m) => m.available) ? <Empty>{L('暂无估值或经营指标。', 'Valuation and operating metrics are unavailable.')}</Empty> : null}
     </Section>
     <Section title={L('公告与重要事件', 'Announcements & events')} eyebrow={L('信息跟踪', 'DISCLOSURES')}>
@@ -125,7 +120,7 @@ function GoldResearch({ detail }) {
   const rate = finiteNumber(fx), price = finiteNumber(dollars);
   const converted = rate > 0 && price > 0 ? price * rate / 31.1034768 : null;
   return <>
-    <Section title={L('利率、美元与资金持仓', 'Rates, dollar & positioning')} eyebrow={L('黄金驱动', 'GOLD DRIVERS')}><div className="instrument-metric-grid">{(detail.metrics || []).map((m) => <Metric key={m.key} item={m} />)}</div><p className="instrument-source">fin-data · {L('宏观与持仓各有披露日期，不等同于实时金价；不直接生成看涨 / 看跌结论。', 'Macro and position series have their own reporting dates; they are not live prices or trading signals.')}</p></Section>
+    <Section title={L('利率、美元与资金持仓', 'Rates, dollar & positioning')} eyebrow={L('黄金驱动', 'GOLD DRIVERS')}><div className="instrument-metric-grid">{(detail.metrics || []).map((m) => <Metric key={m.key} item={m} />)}</div><p className="instrument-source">{L('宏观与持仓各有披露日期，不等同于实时金价；不直接生成看涨 / 看跌结论。', 'Macro and position series have their own reporting dates; they are not live prices or trading signals.')}</p></Section>
     <Section title={L('单位与汇率换算', 'Unit & currency conversion')} eyebrow={L('报价口径', 'QUOTE CONVENTIONS')}>
       <p className="instrument-description">{L('1 金衡盎司 = 31.1034768 克。国际现货、期货与上金所产品各自报价，不能直接混用。', '1 troy ounce = 31.1034768 grams. International spot, futures and SGE products have distinct quotes.')}</p>
       <div className="instrument-converter"><label>{L('参考金价 · USD / oz', 'Reference gold price · USD / oz')}<input type="number" min="0" step="any" inputMode="decimal" value={dollars} placeholder={L('输入参考价格', 'Enter reference price')} onChange={(e) => setDollars(e.target.value)} /></label><label>{L('参考汇率 · USD/CNY', 'Reference exchange rate · USD/CNY')}<input type="number" min="0" step="any" inputMode="decimal" value={fx} placeholder={L('输入参考汇率', 'Enter reference FX rate')} onChange={(e) => setFx(e.target.value)} /></label><output><small>{L('折合人民币 / 克', 'Equivalent CNY / gram')}</small><strong>{converted == null ? '—' : converted.toFixed(2)}</strong></output></div>
@@ -193,7 +188,7 @@ export default function InstrumentDetailDialog({ target, onClose, canAsk, onAsk,
   return <FeatureDialog title={L('单品详情', 'Instrument details')} onClose={onClose} wide className="instrument-detail-dialog" actions={actions}>
     {preview ? <p className="instrument-preview-note">{L('开发预览 · 合成数据，不代表实际行情', 'Development preview · synthetic data, not live quotes')}</p> : null}
     <div className="instrument-topline"><div><p className="instrument-eyebrow">{category === 'gold' ? L('黄金研究', 'GOLD RESEARCH') : category === 'fund' ? L('基金研究', 'FUND RESEARCH') : L('股票研究', 'EQUITY RESEARCH')}</p><h2>{name}</h2><p className="instrument-identity">{target.symbol} <span>·</span> {instrument.market || target.market || target.type.toUpperCase()} {instrument.exchange ? `· ${instrument.exchange}` : ''} <span>·</span> {instrument.currency || quote?.currency || '—'} {instrument.industry ? <span className="instrument-tag">{instrument.industry}</span> : null}</p></div><div className={`instrument-price ${color}`}><strong>{quote?.available ? metricValue({ value: quote.price, decimals: quote.unit === 'nav' ? 4 : 2 }, language) : '—'}</strong><span>{formatChange(quote?.change_pct)}</span><small>{quote?.unit === 'nav' ? L('单位净值', 'Unit NAV') : quote?.unit || instrument.currency || quote?.currency} · {L('数据时间', 'Data time')} {displayDate(quote?.as_of)}</small></div></div>
-    <div className="instrument-quote-grid">{quoteFields.map(([label, value]) => <div key={label}><small>{label}</small><strong>{value}</strong></div>)}</div>
+    <div className="instrument-quote-grid">{quoteFields.map(([label, value], index) => <div key={label}><small>{label}</small><strong className={navFields && index >= 2 ? 'instrument-quote-text' : undefined}>{value}</strong></div>)}</div>
     {(instrument.market || target.market) === 'HK' || target.type === 'hk' ? <p className="instrument-market-note">{L('港股行情延迟 15 分钟。', 'Hong Kong quotes are delayed by 15 minutes.')}</p> : null}
     {quoteError ? <p className="instrument-market-note" role="status">{L('行情暂未更新，保留上次成功数据；15 秒后自动重试。', 'Quote update unavailable. Last successful values are retained; retrying in 15 seconds.')}</p> : null}
     {groupError || membershipError ? <ErrorNotice error={groupError || membershipError} onRetry={() => setGroupAttempt((v) => v + 1)} /> : null}

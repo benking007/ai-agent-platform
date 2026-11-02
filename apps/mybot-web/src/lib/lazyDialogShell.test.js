@@ -7,9 +7,10 @@ const read = (rel) => readFileSync(new URL(rel, import.meta.url), 'utf8');
 const lazyDialog = read('../components/LazyDialog.jsx');
 const shells = read('../components/lazyDialogShells.js');
 const rail = read('../components/BotRail.jsx');
-const searchDialog = read('../components/GlobalSearchDialog.jsx');
+const instrumentDetails = read('../features/investment/InstrumentDetailsProvider.jsx');
 const investment = read('../features/investment/InvestmentSidebar.jsx');
 const manage = read('../pages/manage/BotManageHome.jsx');
+const agreement = read('../pages/manage/BotWorkAgreement.jsx');
 const schedule = read('../pages/manage/ScheduleList.jsx');
 const watchlist = read('../features/investment/WatchlistDialog.jsx');
 const skills = read('../features/skills/SkillsDialog.jsx');
@@ -60,15 +61,22 @@ const AUDIT = [
     realWidth: 'investment-profile-dialog 680px',
   },
   {
-    name: 'GlobalSearchDialog · product/watchlist result',
-    source: searchDialog,
-    load: 'loadWatchlist',
-    fallback: 'investmentWatchlistLoadingShell',
-    realWidth: 'investment-watchlist-dialog 880px',
+    name: 'InstrumentDetailsProvider · product result',
+    source: instrumentDetails,
+    load: 'loadDetail',
+    fallback: 'InstrumentDetailLoadingShell',
+    realWidth: 'instrument-detail-dialog 1260px',
   },
   {
     name: 'BotManageHome · skills',
     source: manage,
+    load: 'loadSkillsDialog',
+    fallback: 'botSkillsLoadingShell',
+    realWidth: 'bot-skills-dialog 1000px',
+  },
+  {
+    name: 'BotWorkAgreement · skills',
+    source: agreement,
     load: 'loadSkillsDialog',
     fallback: 'botSkillsLoadingShell',
     realWidth: 'bot-skills-dialog 1000px',

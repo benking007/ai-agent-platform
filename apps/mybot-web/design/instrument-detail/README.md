@@ -65,7 +65,11 @@
 
 - React：`src/features/investment/InstrumentDetailDialog.jsx`；品牌、字体、中英/深浅主题沿用当前产品。
 - API：MyFund `/api/instruments/{detail,quote,history,membership}`，均要求当前账户 JWT。服务凭据只存在后端。
+- 聊天、预览文档中的目录产品名称和代码显示下划线链接；有歧义时先选产品。只改显示层，保留代码块、现有外链和邮件，异步识别不改文档目录锚点；分享页不调用账户识别接口。
+- 全局搜索的「产品」查询公共产品目录与本人自选，结果直接打开详情并保留原搜索条件。`POST /api/instruments/mentions` 为已登录文本提供批量只读身份匹配；公共目录缓存不含个人数据，基金目录异步更新，不阻塞聊天。
+- 详情前台保留日期、币种、复权口径和样本量，不展示数据供应商名称或接口路径。
 - 股票：A 股 Onepage、港美 dossier / 财报和估值补充，八种研究视角可切换；保留实际预测年份、币种和披露日期。
+- 港股历史：优先经 fin-data `GET /api/v1/xtick/kline-local?period=1d` 读取持续维护的 `market_daily_kline`（未复权）；本地无可用序列时才尝试 Yahoo 复权序列，整段切换并注明口径，不混拼数据。请求失败与有效空窗口分开展示。
 - 基金：iFund 详情、权威单位净值、区间收益、风险与季度持仓；场内 ETF 价格和场外净值分开。
 - 黄金：国际现货与 SGE 报价、历史、实际利率、美元、COT 和 GLD 持仓；换算使用用户输入的参考汇率。
 - 确认的数据缺口（银行专项、REIT FFO/AFFO、通用经济日历、完整盘前盘后/分时等）不使用 Demo 值补齐。

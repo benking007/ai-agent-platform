@@ -15,6 +15,13 @@ test('missing data and zero are distinct, NAV retains four decimals', () => {
   assert.equal(metricValue({ value: 123, available: false }), '—');
   assert.equal(metricValue({ value: 2e9, unit: 'currency' }, 'en'), '2B');
 });
+test('valuation multiples use plain-language units in both locales and preserve missing values', () => {
+  assert.equal(metricValue({ value: 7.5, unit: 'x' }, 'zh'), '7.5倍');
+  assert.equal(metricValue({ value: 7.5, unit: 'x' }, 'en'), '7.5 times');
+  assert.equal(metricValue({ value: 0, unit: 'x' }, 'zh'), '0倍');
+  assert.equal(metricValue({ value: null, unit: 'x' }, 'zh'), '—');
+  assert.equal(metricValue({ value: 0.96, unit: 'x', available: false }, 'en'), '—');
+});
 test('framework recommendation does not confuse all financial firms with banks or missing PE with loss', () => {
   assert.equal(defaultResearch({ industry: '银行' }), 'bank');
   assert.equal(defaultResearch({ industry: 'Regional Banks' }), 'bank');

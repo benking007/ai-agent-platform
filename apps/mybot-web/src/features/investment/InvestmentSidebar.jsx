@@ -28,10 +28,9 @@ export function QuoteChange({ value }) {
   return <span className={`investment-change${number > 0 ? ' up' : number < 0 ? ' down' : ''}`}>{formatChange(value)}</span>;
 }
 
-export default function InvestmentSidebar({ open, onOpenChange, width, minWidth = 300, maxWidth = 530, onResize }) {
+export default function InvestmentSidebar({ open, compact, onOpenChange, width, minWidth = 300, maxWidth = 530, onResize }) {
   const { t, language } = useTranslation();
   const details = useInstrumentDetails();
-  const [compact, setCompact] = useState(() => window.matchMedia('(max-width: 720px)').matches);
   const [context, setContext] = useState(null);
   const [quotes, setQuotes] = useState({});
   const [error, setError] = useState(null);
@@ -43,19 +42,13 @@ export default function InvestmentSidebar({ open, onOpenChange, width, minWidth 
   const alive = useRef(true);
   const toggle = useRef(null);
   const collapse = useRef(null);
-  const wasOpen = useRef(false);
+  const wasOpen = useRef(open);
   useEffect(() => {
-    if (open && !compact) collapse.current?.focus({ preventScroll: true });
+    if (open && !wasOpen.current && !compact) collapse.current?.focus({ preventScroll: true });
     if (!open && wasOpen.current) toggle.current?.focus({ preventScroll: true });
     wasOpen.current = open;
   }, [open, compact]);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
-  useEffect(() => {
-    const media = window.matchMedia('(max-width: 720px)');
-    const sync = () => setCompact(media.matches);
-    media.addEventListener('change', sync);
-    return () => media.removeEventListener('change', sync);
-  }, []);
 
   const refresh = useCallback(() => setRevision((value) => value + 1), []);
   useEffect(() => {

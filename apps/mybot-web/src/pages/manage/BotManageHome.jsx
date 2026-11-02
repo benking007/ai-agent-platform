@@ -183,7 +183,7 @@ export default function BotManageHome() {
         )}
       </div>
       <nav className="manage-menu" aria-label={t('manage.title')} ref={historyAnchorRef}>
-        <ManageRow to={`/${botId}/manage/edit`} kind="role" label={workAgreementText(language, 'title')} badge={workAgreementText(language, 'count', { count: agreementCount(bot?.work_agreement) })} />
+        <ManageRow to={`/${botId}/manage/work-agreement`} kind="role" label={workAgreementText(language, 'title')} badge={workAgreementText(language, 'count', { count: agreementCount(bot?.work_agreement) })} />
         <ManageRow
           onClick={() => setAnalysisHistoryOpen(true)}
           buttonRef={historyTriggerRef}

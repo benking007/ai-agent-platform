@@ -1,9 +1,10 @@
 import { useEffect, useId, useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { mybotsApi } from '../api.js';
 import { frameworkChoices, workAgreementText } from '../lib/workAgreement.js';
 import ErrorNotice from './ErrorNotice.jsx';
 
-export default function WorkAgreementFields({ botId, value, onChange, language, disabled }) {
+export default function WorkAgreementFields({ botId, value, onChange, language, disabled, revision = 0, createSkillTo }) {
   const text = (key) => workAgreementText(language, key);
   const prefix = useId();
   const [items, setItems] = useState([]), [loading, setLoading] = useState(true);
@@ -11,9 +12,9 @@ export default function WorkAgreementFields({ botId, value, onChange, language, 
   useEffect(() => {
     const controller = new AbortController();
     setLoading(true); setError(null); setItems([]);
-    mybotsApi.frameworks(botId, { signal: controller.signal }).then((data) => { if (!controller.signal.aborted) setItems(data.items || []); }).catch((err) => { if (!controller.signal.aborted) setError(err); }).finally(() => { if (!controller.signal.aborted) setLoading(false); });
+    mybotsApi.frameworks(botId, { signal: controller.signal }).then((data) => { if (!controller.signal.aborted) setItems(frameworkChoices(data.items)); }).catch((err) => { if (!controller.signal.aborted) setError(err); }).finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
-  }, [botId, attempt]);
+  }, [botId, attempt, revision]);
   const filtered = useMemo(() => frameworkChoices(items, query), [items, query]);
   const selected = items.find((item) => item.id === value.default_skill_id);
   const unavailable = !loading && !error && value.default_skill_id && !selected;
@@ -30,13 +31,13 @@ export default function WorkAgreementFields({ botId, value, onChange, language, 
       {items.length > 8 ? <input type="search" value={query} onChange={(event) => setQuery(event.target.value)} aria-label={text('find')} placeholder={text('find')} disabled={disabled} /> : null}
       <select id={`${prefix}-framework`} value={value.default_skill_id} onChange={(event) => onChange({ ...value, default_skill_id: event.target.value })} disabled={disabled || loading || Boolean(error)} aria-describedby={`${prefix}-framework-hint`}>
         <option value="">{loading ? text('loading') : text('generic')}</option>
-        {value.default_skill_id && !selected ? <option value={value.default_skill_id}>{text('unavailable')}</option> : null}
+        {unavailable ? <option value={value.default_skill_id}>{text('unavailable')}</option> : null}
         {options.map((item) => <option key={item.id} value={item.id}>{item.name} · {text(item.scope)}</option>)}
       </select>
       {selected ? <p className="work-agreement-skill-description">{selected.description}</p> : null}
       {unavailable ? <p className="work-agreement-warning" role="status">{text('unavailableHint')}</p> : null}
       {!loading && !error && !filtered.length ? <p>{text('empty')}</p> : null}
-      <p id={`${prefix}-framework-hint`}>{text('frameworkHint')}</p>
+      <p id={`${prefix}-framework-hint`}>{text('frameworkHint')} {createSkillTo ? <Link className="work-agreement-create-skill" to={createSkillTo} aria-disabled={disabled || undefined} onClick={(event) => { if (disabled) event.preventDefault(); }}>{text('createSkill')}</Link> : null}</p>
       {error ? <ErrorNotice error={error} pending={loading} onRetry={() => setAttempt((current) => current + 1)} /> : null}
     </div>
     {field('expression_style', 'style', 'stylePlaceholder', 1000, 3)}

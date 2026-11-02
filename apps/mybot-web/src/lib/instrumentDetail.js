@@ -14,7 +14,7 @@ export function metricValue(metric, language = 'zh') {
     if (language === 'en') return `${(n / (Math.abs(n) >= 1e9 ? 1e9 : 1e6)).toLocaleString(locale, { maximumFractionDigits: 2 })}${Math.abs(n) >= 1e9 ? 'B' : 'M'}`;
     return `${(n / (Math.abs(n) >= 1e8 ? 1e8 : 1e4)).toLocaleString(locale, { maximumFractionDigits: 2 })}${Math.abs(n) >= 1e8 ? '亿' : '万'}`;
   }
-  return `${n.toLocaleString(locale, { maximumFractionDigits: metric.decimals ?? 2 })}${metric.unit === '%' ? '%' : metric.unit === 'x' ? '×' : ''}`;
+  return `${n.toLocaleString(locale, { maximumFractionDigits: metric.decimals ?? 2 })}${metric.unit === '%' ? '%' : metric.unit === 'x' ? language === 'en' ? ' times' : '倍' : ''}`;
 }
 
 // A missing PE says nothing about profitability. Industry evidence only selects a view,

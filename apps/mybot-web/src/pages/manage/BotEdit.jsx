@@ -6,19 +6,14 @@ import IconPicker from '../../components/IconPicker.jsx';
 import { useTranslation } from '../../components/PreferencesProvider.jsx';
 import { compactIcon, resolveIcon } from '../../lib/botIcon.js';
 import ManageScaffold from './ManageScaffold.jsx';
-import WorkAgreementFields from '../../components/WorkAgreementFields.jsx';
-import { normalizeWorkAgreement, workAgreementText } from '../../lib/workAgreement.js';
 
 export default function BotEdit() {
-  const { t, language } = useTranslation();
-  const text = (key) => workAgreementText(language, key);
+  const { t } = useTranslation();
   const { id: botId } = useParams();
   const navigate = useNavigate();
   const { bots, updateBot } = useOutletContext();
   const cachedBot = bots.find((item) => String(item.id) === String(botId));
   const [name, setName] = useState(cachedBot?.name || '');
-  const [persona, setPersona] = useState(cachedBot?.persona || '');
-  const [agreement, setAgreement] = useState(() => normalizeWorkAgreement(cachedBot?.work_agreement));
   const [icon, setIcon] = useState(() => cachedBot ? resolveIcon(cachedBot) : null);
   const [enabled, setEnabled] = useState(cachedBot?.enabled !== false);
   const [expertMounted, setExpertMounted] = useState(cachedBot?.expert_mounted !== false);
@@ -40,8 +35,6 @@ export default function BotEdit() {
         setLoadError(null);
         if (dirtyRef.current) return;
         setName(botData.name || '');
-        setPersona(botData.persona || '');
-        setAgreement(normalizeWorkAgreement(botData.work_agreement));
         setIcon(resolveIcon(botData));
         setEnabled(Boolean(botData.enabled));
         setExpertMounted(botData.expert_mounted !== false);
@@ -63,8 +56,6 @@ export default function BotEdit() {
     try {
       const body = {
         name: name.trim(),
-        persona: persona.trim(),
-        work_agreement: normalizeWorkAgreement(agreement),
         enabled,
         expert_mounted: expertMounted,
         icon: compactIcon(icon),
@@ -73,8 +64,7 @@ export default function BotEdit() {
       updateBot({ ...body, ...saved, id: botId });
       navigate(`/${botId}/manage`, { replace: true });
     } catch (err) {
-      const message = err.message || '';
-      setError(/framework.*48 KB/.test(message) ? text('largeFramework') : /framework.*not available/.test(message) ? text('invalidFramework') : err);
+      setError(err);
       setBusy(false);
     }
   }
@@ -94,11 +84,6 @@ export default function BotEdit() {
             maxLength={64}
             required
           />
-          <WorkAgreementFields botId={botId} value={agreement} language={language} disabled={busy || loading || Boolean(loadError)} onChange={(next) => { dirtyRef.current = true; setAgreement(next); }} />
-          <details className="work-agreement-additional" open={persona ? true : undefined}>
-            <summary>{text('additional')}</summary>
-            <textarea aria-label={text('additional')} value={persona} onChange={(event) => setPersona(event.target.value)} placeholder={text('additionalPlaceholder')} maxLength={4000} rows={4} disabled={busy || loading || Boolean(loadError)} />
-          </details>
           <label className="manage-toggle">
             <input
               type="checkbox"

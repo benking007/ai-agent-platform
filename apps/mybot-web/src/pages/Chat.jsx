@@ -362,7 +362,7 @@ export function Reader({ reader, botId = null, shareSessionId, shareMessages, on
           </div>
           <div className="reader-body" ref={readerBodyRef}>
             <div className="reader-content">
-              <h1 className="reader-doc-title">{title}</h1>
+              <h1 className="reader-doc-title"><PlainTextWithEmails text={title} /></h1>
               {phase === 'loading' ? (
                 <>
                   <p className="reader-sr" role="status">{t('chat.opening')}</p>
@@ -703,7 +703,8 @@ export default function Chat({ creating = false }) {
     setRechargeProfile(profile);
     setRechargeOpen(true);
   }, []);
-  const [investmentOpen, setInvestmentOpen] = useState(false);
+  // Desktop starts with three columns; mobile drawers stay closed until opened.
+  const [investmentVisibility, setInvestmentVisibility] = useState({ desktop: true, mobile: false });
   const { id } = useParams();
   const focusIdRef = useRef(id);
   focusIdRef.current = id;
@@ -1028,7 +1029,12 @@ export default function Chat({ creating = false }) {
   }, [draft]);
   // One source for bubbles, composer states, and readable link variants.
   const faceColor = bot ? resolveIcon(bot).color : '';
-  const panels = usePanelSizes(investmentOpen && !management);
+  const panels = usePanelSizes(investmentVisibility.desktop && !management);
+  const investmentMode = panels.compact ? 'mobile' : 'desktop';
+  const investmentOpen = investmentVisibility[investmentMode];
+  const setInvestmentOpen = useCallback((open) => {
+    setInvestmentVisibility((current) => ({ ...current, [investmentMode]: open }));
+  }, [investmentMode]);
   const shellStyle = {
     '--rail-w': `${panels.left}px`,
     '--investment-panel-w': `${panels.right}px`,
@@ -1568,13 +1574,13 @@ export default function Chat({ creating = false }) {
   useEffect(() => {
     if (!readerView && !peer) return undefined;
     function onKey(event) {
-      if (event.key !== 'Escape') return;
+      if (event.key !== 'Escape' || event.defaultPrevented || instrumentDetails?.detailOpen) return;
       if (readerView) setReaderView(null);
       else setPeer(null);
     }
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [readerView, peer]);
+  }, [readerView, peer, instrumentDetails?.detailOpen]);
 
   async function loadOlder(node) {
     if (!id || loadingOlderRef.current || !hasMore) return;
@@ -2402,7 +2408,7 @@ export default function Chat({ creating = false }) {
                 <div key={`bot-${index}`} className="bot-turn">
                   {item.text ? (
                     <div className={`bubble bot${item.streaming ? ' is-streaming' : ''}`}>
-                      <BotMarkdown text={item.text} bots={bots} onOpenBot={openBot} />
+                      <BotMarkdown text={item.text} bots={bots} onOpenBot={openBot} resolveProducts={!item.streaming} />
                       {item.streaming ? <span className="stream-caret" aria-hidden="true" /> : null}
                     </div>
                   ) : null}
@@ -2569,7 +2575,7 @@ export default function Chat({ creating = false }) {
           )}
         </div>
         {management}
-        {!management ? <InvestmentSidebar open={investmentOpen} onOpenChange={setInvestmentOpen} width={panels.right} minWidth={panels.rightMin} maxWidth={panels.rightMax} onResize={(width, persist, phase) => panels.update('right', width, persist, phase)} /> : null}
+        {!management ? <InvestmentSidebar open={investmentOpen} compact={panels.compact} onOpenChange={setInvestmentOpen} width={panels.right} minWidth={panels.rightMin} maxWidth={panels.rightMax} onResize={(width, persist, phase) => panels.update('right', width, persist, phase)} /> : null}
       </div>
       {readerView ? (
         <Reader

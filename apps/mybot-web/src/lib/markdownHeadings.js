@@ -41,6 +41,21 @@ export function headingIdsInOrder(markdown) {
   return ids;
 }
 
+/** Assign ids during parsing, so React retries and async product links cannot shift them. */
+export function remarkHeadingIds(ids) {
+  return () => (tree) => {
+    let index = 0;
+    function walk(node) {
+      if (node.type === 'heading') {
+        const id = ids[index++];
+        node.data = { ...node.data, hProperties: { ...node.data?.hProperties, id } };
+      }
+      for (const child of node.children || []) walk(child);
+    }
+    walk(tree);
+  };
+}
+
 export function headingIdByTitle(markdown, title) {
   const wanted = plainHeadingTitle(title);
   if (!wanted) return null;

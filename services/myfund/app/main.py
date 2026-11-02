@@ -22,6 +22,7 @@ from .auth import router as auth_router
 from .auth import user_router
 from .investment_context import router as investment_context_router
 from .instrument_detail import router as instrument_detail_router
+from .product_catalog import router as product_catalog_router
 from .automation import cancel_v1_router as automation_cancel_v1_router
 from .automation import router as automation_router
 from .automation_admin import (
@@ -528,6 +529,7 @@ app.include_router(ext_pick_router)
 app.include_router(user_router, prefix="/api")
 app.include_router(investment_context_router, prefix="/api")
 app.include_router(instrument_detail_router)
+app.include_router(product_catalog_router)
 app.include_router(watchlist_router, prefix="/api")
 app.include_router(watchlist_search_router, prefix="/api")
 app.include_router(holdings_router, prefix="/api")

@@ -44,6 +44,7 @@
 |---|---|---|
 | `GET /api/v1/instruments`、`GET /api/v1/instruments/{market}/{code}` | 标的主档 | `core_instruments` |
 | `GET /api/v1/kline/top`、`/stock/{code}`、`/summary`、`/dates` | 红 K / 统计 | `market.kline_stats`（优先） |
+| `GET /api/v1/xtick/kline-local`（`period=1d`） | 港股详情历史日线；兼容 URL，只读持续维护的本地日线，不请求已停采 XTick | `market_daily_kline`；`available` / `data_as_of` 表示实际返回覆盖，不承诺窗口完整；不复权 |
 | `POST /api/v1/screen/execute` | 条件筛选 | ScreenSpecV1 只读规范表 |
 
 主档运维见 [runbooks/product-master.md](./runbooks/product-master.md)。

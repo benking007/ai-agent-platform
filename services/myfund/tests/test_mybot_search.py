@@ -5,6 +5,7 @@ import inspect
 import json
 import unittest
 import uuid
+from unittest.mock import patch
 
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
@@ -12,6 +13,7 @@ from fastapi.testclient import TestClient
 from app.auth import get_current_user
 from app.db import get_conn, init_db
 from app.mybot_search import _where_match, analysis, router, search, search_collections
+from app import product_catalog
 
 
 class MybotSearchTests(unittest.TestCase):
@@ -20,6 +22,12 @@ class MybotSearchTests(unittest.TestCase):
         init_db()
 
     def setUp(self):
+        def index():
+            with get_conn() as conn:
+                return product_catalog.ProductIndex(product_catalog.local_products(conn)), False
+        mock = patch.object(product_catalog, "catalogue", side_effect=index)
+        mock.start()
+        self.addCleanup(mock.stop)
         with get_conn() as conn:
             self.uid = int(conn.execute("INSERT INTO user(username,password_hash) VALUES (?, 'unused')", ("search_" + uuid.uuid4().hex,)).lastrowid)
             self.other = int(conn.execute("INSERT INTO user(username,password_hash) VALUES (?, 'unused')", ("search_other_" + uuid.uuid4().hex,)).lastrowid)
@@ -71,6 +79,18 @@ class MybotSearchTests(unittest.TestCase):
         self.assertEqual(len(self._search("黄金 etf", "product")["groups"]["product"]["items"]), 1)
         self.assertEqual(len(self._search("黄金 不存在", "product")["groups"]["product"]["items"]), 0)
 
+    def test_public_product_search_includes_non_watchlist_codes_and_keeps_private_data_scoped(self):
+        with get_conn() as conn:
+            conn.execute("INSERT OR REPLACE INTO security_catalog(code,name,type,market,exchange,kw) VALUES ('02268','药明合联','hk','HK','HKEX','药明合联')")
+            conn.execute("INSERT OR REPLACE INTO security_catalog(code,name,type,market,exchange,kw) VALUES ('BRK.B','Berkshire Hathaway','us','US','NYSE','Berkshire Hathaway')")
+        for query, code in (("02268", "02268"), ("02268.HK", "02268"), ("药明合联", "02268"), ("BRK.B", "BRK.B")):
+            found = self._search(query, "product")["groups"]["product"]["items"]
+            self.assertEqual(len(found), 1)
+            self.assertEqual(found[0]["symbol"], code)
+            self.assertTrue(found[0]["id"].startswith("product:"))
+            self.assertNotIn("user_id", found[0])
+        self.assertEqual(self._search("PRIVATE", "product")["groups"]["product"]["items"], [])
+
     def test_like_wildcards_are_literal_and_sql_injection_is_not_executed(self):
         self._page(title="利润_同比100%!.md", summary="经营分析")
         self._page(title="利润X同比1000.md", summary="经营分析")
@@ -80,6 +100,14 @@ class MybotSearchTests(unittest.TestCase):
         clause, params = _where_match(("l.title",), "_%!")
         self.assertIn("ESCAPE '!'", clause)
         self.assertEqual(params, ["%!_!%!!%"])
+
+    def test_us_watchlist_without_venue_does_not_duplicate_known_catalogue_product(self):
+        with get_conn() as conn:
+            conn.execute("INSERT INTO watchlist_item(user_id,name,symbol,type,market) VALUES (?, '苹果', 'AAPL', 'us', 'US')", (self.uid,))
+            conn.execute("INSERT OR REPLACE INTO security_catalog(code,name,type,market,exchange,kw) VALUES ('AAPL','Apple Inc.','us','US','NASDAQ','Apple Inc.')")
+        found = self._search("AAPL", "product")["groups"]["product"]["items"]
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0]["exchange"], "NASDAQ")
 
     def test_generated_diagnostics_not_returned_but_uploaded_text_kept(self):
         self._run(answer="本次分析存在数据缺口，无法判断公司基本面。\n\n公司利润增速放缓，保持观望。")

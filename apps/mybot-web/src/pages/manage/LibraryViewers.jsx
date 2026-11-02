@@ -3,7 +3,7 @@ import { useState } from 'react';
 import BotPageShareDialog from '../../components/BotPageShareDialog.jsx';
 import { useTranslation } from '../../components/PreferencesProvider.jsx';
 import { canShareBotLibraryItem } from '../../lib/botPageShares.js';
-import { BotMarkdown } from '../../lib/markdown.jsx';
+import { BotMarkdown, PlainTextWithEmails } from '../../lib/markdown.jsx';
 import { safeHttpUrl } from '../../lib/libraryPresentation.js';
 import LibraryGlyph from './LibraryGlyph.jsx';
 
@@ -161,7 +161,7 @@ export default function LibraryViewer({ viewer, botId, onClose, onRetry }) {
           {error ? <ErrorNotice error={error} onRetry={onRetry} pending={loading} /> : null}
           {!loading && !error && mode === 'markdown' ? <BotMarkdown text={text || ''} /> : null}
           {!loading && !error && mode !== 'markdown' ? (
-            <pre className="library-plain">{text || t('library.previewFailed')}</pre>
+            <pre className="library-plain"><PlainTextWithEmails text={text || t('library.previewFailed')} /></pre>
           ) : null}
           {!loading && !error && mode === 'markdown' && !text ? (
             <p className="manage-muted">{t('library.previewFailed')}</p>

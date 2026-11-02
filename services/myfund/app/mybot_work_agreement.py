@@ -38,22 +38,21 @@ def owned_agreement(uid, bid):
 
 
 def framework_rows(uid, bid, *, for_configuration=False):
-    from .skill_service import runtime_catalog, CREATOR
+    from .skill_service import runtime_catalog
 
     return [
         row
         for row in runtime_catalog(uid, bid, allow_disabled=for_configuration)
-        if row["id"] != CREATOR["id"]
+        if row.get("scope") == "private"
+        and row.get("user_id") == uid
+        and row.get("bot_id") == bid
     ]
 
 
 def framework_files(row):
-    if row.get("scope") == "official":
-        from .official_bot_skills import read_official_files
-
-        files = read_official_files(row["id"])
-    else:
-        files = json.loads(row["files_json"])
+    if row.get("scope") != "private":
+        raise HTTPException(409, "Default framework is unavailable")
+    files = json.loads(row["files_json"])
     if not files or not files.get("SKILL.md"):
         raise HTTPException(409, "Default framework is unavailable")
     if len(files["SKILL.md"].encode("utf-8")) > MAX_FRAMEWORK_BYTES:
@@ -65,10 +64,16 @@ def validate_binding(uid, bid, agreement, previous=None):
     key = agreement.get("default_skill_id")
     if not key:
         return
-    # Preserve an unavailable old selection when editing unrelated defaults. It is
-    # shown as unavailable in the UI and never silently read by the runtime.
+    # An old disabled private selection can survive unrelated edits. Legacy
+    # shared/official bindings must be replaced; runtime never loads them here.
     if previous and key == previous.get("default_skill_id"):
-        return
+        with get_conn() as conn:
+            owned = conn.execute(
+                "SELECT id FROM skill_package WHERE id=? AND scope='private' AND user_id=? AND bot_id=?",
+                (key, uid, bid),
+            ).fetchone()
+        if owned:
+            return
     row = next(
         (
             row

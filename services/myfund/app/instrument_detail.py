@@ -402,7 +402,52 @@ async def instrument_history(
             )
             points = history_points(payload)
         source = path
-    elif asset.market in {"HK", "US"}:
+    elif asset.market == "HK":
+        # This compatibility URL reads maintained market_daily_kline, not the
+        # discontinued XTick feed. Its prices are explicitly unadjusted.
+        path = "/api/v1/xtick/kline-local"
+        payload, error = await read(
+            path,
+            {
+                "symbol": asset.output("ts_code"),
+                "period": "1d",
+                "start_date": start,
+                "end_date": date.today().isoformat(),
+                "limit": 1000,
+            },
+            timeout=8,
+        )
+        points = [
+            p
+            for p in history_points(payload)
+            if start <= p["date"] <= date.today().isoformat()
+        ]
+        source = path
+        if error:
+            errors.append(error)
+        error = None
+        if len(points) < 2:
+            # Optional auxiliary source, never splice adjusted Yahoo points into
+            # local unadjusted history or silently relabel their price basis.
+            fallback, fallback_error = await read(
+                "/api/v1/web/history",
+                {
+                    "symbol": asset.normalized_code,
+                    "market": "HK",
+                    "days": RANGES[range],
+                },
+            )
+            fallback_points = [
+                p
+                for p in history_points(fallback)
+                if start <= p["date"] <= date.today().isoformat()
+            ]
+            if len(fallback_points) > 1:
+                payload, points = fallback, fallback_points
+                basis, source = "adjusted", "yfinance · adjusted daily"
+            if fallback_error:
+                errors.append(fallback_error)
+    elif asset.market == "US":
         # This endpoint explicitly uses auto_adjust=True. Never call raw daily 'adjusted'.
         path = "/api/v1/web/history"
         payload, error = await read(

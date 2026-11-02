@@ -1,10 +1,12 @@
 export const RAIL_MIN = 88;
+export const RAIL_DEFAULT = 280;
 export const RAIL_COLLAPSE_AT = 240;
 export const RAIL_MAX = 400;
 export const INVESTMENT_MAX = 530;
 export const PANEL_STORAGE_KEY = 'mybot_panel_sizes_v1';
 export const MOBILE_BREAKPOINT = 720;
 const CENTER_MIN = 360;
+const CHAT_GUTTERS = 10;
 
 const finite = (value) => typeof value === 'number' && Number.isFinite(value);
 const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
@@ -43,8 +45,8 @@ export function normalizeInvestmentWidth(value, minimum = 280) {
 export function readPanelPreferences(storage) {
   try {
     const value = JSON.parse(storage?.getItem(PANEL_STORAGE_KEY) || '{}');
-    return { left: normalizeRailWidth(value?.left), right: finite(value?.right) ? normalizeInvestmentWidth(value.right) : null };
-  } catch { return { left: RAIL_MIN, right: null }; }
+    return { left: finite(value?.left) ? normalizeRailWidth(value.left) : RAIL_DEFAULT, right: finite(value?.right) ? normalizeInvestmentWidth(value.right) : null };
+  } catch { return { left: RAIL_DEFAULT, right: null }; }
 }
 
 export function writePanelPreferences(storage, preferences) {
@@ -63,15 +65,15 @@ export function fitPanels(preferences, viewport, rightOpen = false, previewSide 
     ? clamp(preferences.left, RAIL_MIN, RAIL_MAX) : normalizeRailWidth(preferences?.left);
   const rightPreference = normalizeInvestmentWidth(preferences?.right, rightMin);
   if (compact) return { left: leftPreference, right: rightPreference, leftMax: RAIL_MAX, rightMax: INVESTMENT_MAX, rightMin, compact };
-  const availableLeft = Math.min(RAIL_MAX, screen - CENTER_MIN - (rightOpen ? rightMin : 0));
+  const availableLeft = Math.min(RAIL_MAX, screen - CENTER_MIN - CHAT_GUTTERS - (rightOpen ? rightMin : 0));
   const availableLeftMax = availableLeft < RAIL_COLLAPSE_AT ? RAIL_MIN : Math.floor(availableLeft);
   const left = previewSide === 'left' ? Math.min(leftPreference, availableLeftMax)
     : normalizeRailWidth(Math.min(leftPreference, availableLeftMax));
-  const rightMax = Math.max(rightMin, Math.min(INVESTMENT_MAX, screen - left - CENTER_MIN));
+  const rightMax = Math.max(rightMin, Math.min(INVESTMENT_MAX, screen - left - CENTER_MIN - CHAT_GUTTERS));
   const right = Math.min(rightPreference, rightMax);
   // A drag may use free conversation space, but never borrow the other
   // sidebar's width and later resurrect its old saved size on pointer-up.
-  const availableBesideRight = Math.min(RAIL_MAX, screen - CENTER_MIN - (rightOpen ? right : 0));
+  const availableBesideRight = Math.min(RAIL_MAX, screen - CENTER_MIN - CHAT_GUTTERS - (rightOpen ? right : 0));
   const leftMax = availableBesideRight < RAIL_COLLAPSE_AT ? RAIL_MIN : Math.floor(availableBesideRight);
   return { left, right, leftMax, rightMax, rightMin, compact };
 }

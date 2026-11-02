@@ -200,7 +200,7 @@ class WorkAgreements(unittest.IsolatedAsyncioTestCase):
             200,
         )
 
-    def test_load_for_analysis_only_and_recheck_version_hash_assignment_and_policy(
+    def test_load_for_analysis_only_and_recheck_version_hash(
         self,
     ):
         key = self.published()
@@ -239,12 +239,54 @@ class WorkAgreements(unittest.IsolatedAsyncioTestCase):
             "Use the new report template",
             runtime_agreement(self.uid, self.bid, analysis=True),
         )
+
+    def test_shared_and_official_skills_remain_tools_but_cannot_be_default_frameworks(
+        self,
+    ):
+        private = self.published()
         shared = self.published("shared-method", shared=True)
-        self.save({"default_skill_id": shared})
-        svc.set_assignment(shared, {"mode": "exclude", "bot_ids": [self.bid]})
+        for assignment in (
+            {"mode": "all", "bot_ids": []},
+            {"mode": "exclude", "bot_ids": []},
+            {"mode": "include", "bot_ids": [self.bid]},
+        ):
+            svc.set_assignment(shared, assignment)
+            self.assertIn(
+                shared, {row["id"] for row in svc.runtime_catalog(self.uid, self.bid)}
+            )
+            response = self.client.get(
+                self.base + "/frameworks", headers=self.headers
+            ).json()
+            self.assertEqual({row["id"] for row in response["items"]}, {private})
+            self.assertTrue(all(row["scope"] == "private" for row in response["items"]))
+            for key in (shared, "factor-reading"):
+                self.assertEqual(self.save({"default_skill_id": key}).status_code, 422)
         self.assertIn(
-            "当前不可用", runtime_agreement(self.uid, self.bid, analysis=True)
+            "factor-reading",
+            {row["id"] for row in svc.runtime_catalog(self.uid, self.bid)},
         )
+
+    def test_legacy_public_bindings_are_unavailable_and_cannot_be_saved_unchanged(self):
+        shared = self.published("legacy-shared-method", shared=True)
+        for key in (shared, "factor-reading"):
+            with get_conn() as conn:
+                conn.execute(
+                    "UPDATE mybot SET work_agreement_json=? WHERE id=?",
+                    (
+                        json.dumps({"role": "Analyst", "default_skill_id": key}),
+                        self.bid,
+                    ),
+                )
+            response = self.client.get(
+                self.base + "/frameworks", headers=self.headers
+            ).json()
+            self.assertFalse(response["selected_available"])
+            runtime = runtime_agreement(self.uid, self.bid, analysis=True)
+            self.assertIn("Analyst", runtime)
+            self.assertIn("当前不可用", runtime)
+            self.assertNotIn("本轮默认分析框架已由服务端加载", runtime)
+            self.assertEqual(self.save({"role": "Updated"}).status_code, 422)
+            self.assertEqual(self.save({"default_skill_id": ""}).status_code, 200)
 
     def test_tool_permission_revocation_withholds_bound_framework(self):
         key = self.published("market-method", tools=["quote_precious_metals"])
@@ -265,7 +307,7 @@ class WorkAgreements(unittest.IsolatedAsyncioTestCase):
         )
 
     def test_disabled_bot_can_be_configured_without_runtime_permission(self):
-        key = self.published(shared=True)
+        key = self.published()
         self.client.patch(self.base, headers=self.headers, json={"enabled": False})
         self.assertIn(
             key,
@@ -289,28 +331,10 @@ class WorkAgreements(unittest.IsolatedAsyncioTestCase):
                     "work_agreement": {"default_skill_id": key},
                 },
             ).status_code,
-            201,
+            422,
         )
 
-    def test_official_denylist_is_authoritative_and_oversized_default_is_rejected(self):
-        self.assertEqual(
-            self.save({"default_skill_id": "factor-reading"}).status_code, 200
-        )
-        self.assertIn(
-            "factor-reading", runtime_agreement(self.uid, self.bid, analysis=True)
-        )
-        with patch(
-            "app.official_bot_skills.load_denylist",
-            return_value=(frozenset({"factor-reading"}), False),
-        ):
-            self.assertNotIn(
-                "本轮默认分析框架已由服务端加载",
-                runtime_agreement(self.uid, self.bid, analysis=True),
-            )
-            self.save({"default_skill_id": ""})
-            self.assertEqual(
-                self.save({"default_skill_id": "factor-reading"}).status_code, 422
-            )
+    def test_oversized_private_default_is_rejected(self):
         key = self.published("large-method", body="x" * 48000)
         self.assertEqual(self.save({"default_skill_id": key}).status_code, 422)
 

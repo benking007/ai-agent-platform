@@ -15,6 +15,7 @@ from .db import get_conn
 from .library_page import split_library_page_marker, visible_assistant_body
 from .mybot_public_delivery import public_run_text
 from .mybot_public_response import NEUTRAL_UNAVAILABLE_RESPONSE, sanitize_public_response
+from .product_catalog import search_products
 
 router = APIRouter(prefix="/api/mybot-search", tags=["mybot-search"])
 KINDS = ("bot", "analysis", "library", "product")
@@ -69,6 +70,9 @@ def _plain(value: str | None, limit: int = 180, *, generated: bool = False) -> s
 def search_collections(conn, uid: int, *, query: str, kind: str, offset: int, limit: int) -> dict:
     groups = {}
     for category in KINDS if kind == "all" else (kind,):
+        if category == "product":
+            groups[category] = search_products(conn, uid, query=query, offset=offset, limit=limit)
+            continue
         fields = {
             "bot": ("b.name", "b.persona"),
             "analysis": ("r.user_message", "r.answer", "b.name"),
