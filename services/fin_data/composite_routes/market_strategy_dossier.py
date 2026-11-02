@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import functools
 import copy
-import os
 import time
 from collections import defaultdict
 from datetime import datetime, timedelta
@@ -25,6 +24,13 @@ from fastapi import APIRouter, Query
 from fastapi.responses import JSONResponse
 
 from ._fetchers import fetch_json, gather_fields
+from ._resonance_client import (
+    RESONANCE_BASE_URL,
+    RESONANCE_UPSTREAM_TIP,
+    etf_overview_row,
+    summarize_supply,
+    resonance_get,
+)
 
 router = APIRouter()
 
@@ -37,14 +43,21 @@ RESONANCE_POOLS = [
     ("industry_leader_consensus", "行业龙头多源"),
 ]
 
-VALID_FIELDS = {"sentiment", "resonance", "sector_top", "flash", "etf_national"}
+VALID_FIELDS = {
+    "sentiment",
+    "resonance",
+    "sector_top",
+    "flash",
+    "etf_national",
+    "primary_supply",
+}
 # 注意：basic 保持原 4 字段（默认调用不依赖 Resonance 8002）；
 # etf_national 是"国家队资金面"增强维度，仅在 include=etf_national 或
 # include=etf_national,... 时拉取（8002 未启动时字段降级，整体仍 200）。
 PRESETS = {
     "basic": ["sentiment", "resonance", "sector_top", "flash"],
     "minimal": ["sentiment", "resonance"],
-    "national": ["sentiment", "resonance", "etf_national"],
+    "national": ["sentiment", "resonance", "etf_national", "primary_supply"],
 }
 RESONANCE_CACHE_TTL = 60
 _resonance_cache: dict[tuple[str, int], tuple[float, dict[str, Any]]] = {}
@@ -328,21 +341,12 @@ async def market_strategy(
 # ─── etf_national：国家队 ETF 五灯共振全景（Resonance 8002）───────────────
 # 投资学逻辑：国家队（中央汇金等）护盘/出货通常经由宽基 ETF 系统性进出。
 # 单只 ETF 的信号噪声大，多只宽基同时亮同色灯 = 系统性资金行为的可信观测。
-# 聚合 13 只宽基 ETF 的五灯判定（价格位置/份额流向/交易方向/成交额热度/融资杠杆），
+# 聚合 Resonance 动态 ETF 池的五灯判定（价格位置/份额流向/综合吸筹出货/成交额热度/融资杠杆），
 # 输出"此刻国家队大概率在买还是卖、信号多强"的市场层判断素材。
-RESONANCE_BASE_URL = os.getenv("RESONANCE_BASE_URL", "http://127.0.0.1:8002")
 _ETF_NATIONAL_CACHE_TTL = 60.0
 _etf_national_cache: dict[str, tuple[float, dict[str, Any]]] = {}
-
-_RESONANCE_VERDICT_MAP = {
-    "机会共振": "opportunity",
-    "危险共振": "danger",
-}
-
-
-def _resonance_verdict_class(verdict: str) -> str:
-    """中文判定 → 机器可聚合的类别。未知判定归中性。"""
-    return _RESONANCE_VERDICT_MAP.get(verdict, "neutral")
+_PRIMARY_SUPPLY_CACHE_TTL = 120.0
+_primary_supply_cache: dict[str, tuple[float, dict[str, Any]]] = {}
 
 
 async def _fetch_etf_national() -> dict[str, Any]:
@@ -359,51 +363,22 @@ async def _fetch_etf_national() -> dict[str, Any]:
         return out
 
     async with httpx.AsyncClient(base_url=RESONANCE_BASE_URL, timeout=8.0) as client:
-        try:
-            r = await client.get("/api/etf/list")
-            r.raise_for_status()
-            etfs = r.json()
-        except Exception as e:  # noqa: BLE001
+        etfs_raw = await resonance_get(client, "/api/etf/list")
+        if not isinstance(etfs_raw, list):
             return {
-                "error": f"resonance etf/list 失败: {e}",
+                "error": "resonance etf/list 失败（Resonance 8002 不可用或返回异常）",
                 "source": "resonance:8002/api/etf/list",
                 "_source": "resonance:8002",
             }
+        etfs = etfs_raw
 
         async def _one(etf: dict) -> dict[str, Any] | None:
-            try:
-                r = await client.get("/api/resonance/overview", params={"code": etf["code"]})
-                r.raise_for_status()
-                return r.json()
-            except Exception:  # noqa: BLE001
-                return None
+            raw = await resonance_get(client, "/api/resonance/overview", params={"code": etf["code"]})
+            return raw if isinstance(raw, dict) else None
 
         rows = await asyncio.gather(*[_one(e) for e in etfs])
-        # 按 code 对齐 etf/list 顺序，overview 失败者保留占位
-        detail = []
-        for etf, row in zip(etfs, rows):
-            if not row:
-                detail.append({"code": etf["code"], "name": etf["name"], "idx": etf.get("idx"),
-                               "verdict": None, "verdict_class": "unavailable",
-                               "error": "overview 拉取失败"})
-                continue
-            lights = {}
-            for it in row.get("indicators") or []:
-                lights[it["key"]] = {"state": it.get("state"), "value": it.get("value"),
-                                     "display": it.get("display"), "note": it.get("note")}
-            detail.append({
-                "code": etf["code"],
-                "name": etf["name"],
-                "idx": etf.get("idx"),
-                "verdict": row.get("verdict"),
-                "verdict_class": _resonance_verdict_class(row.get("verdict") or ""),
-                "red_count": row.get("red_count"),
-                "green_count": row.get("green_count"),
-                "composite_prob": row.get("composite_prob"),
-                "composite_signal": row.get("composite_signal"),
-                "lights": lights,
-                "as_of": row.get("date"),
-            })
+        detail = [etf_overview_row(etf, row if isinstance(row, dict) else None)
+                  for etf, row in zip(etfs, rows)]
 
     # 市场级灯（成交额热度/融资杠杆）跨 ETF 应一致，取第一只有数据的
     market_lights: dict[str, Any] = {}
@@ -433,18 +408,46 @@ async def _fetch_etf_national() -> dict[str, Any]:
     out = {
         "as_of": next((d["as_of"] for d in detail if d.get("as_of")), None),
         "etf_count": len(detail),
+        "pool_source": "resonance:8002/api/etf/list (动态 etfs 表)",
+        "resonance_upstream_tip": RESONANCE_UPSTREAM_TIP,
         "verdict_distribution": classes,
         "market_lights": market_lights,
         "top_opportunity": opp,
         "top_danger": danger,
         "detail": detail,
         "_source": "resonance:8002 (五灯共振 overview 聚合)",
-        "_hint": ("国家队资金行为观测：多只宽基 ETF 同时机会共振(绿灯≥3)≈系统性吸筹/护盘，"
+        "_hint": ("国家队资金行为观测：监控池内多只 ETF 同时机会共振(绿灯≥3)≈系统性吸筹/护盘，"
                   "同时危险共振(红灯≥3)≈系统性出货/过热；单只信号噪声大，看分布不看单只。"
                   "fin-data 只给事实矩阵，LLM 自行综合"),
     }
     _etf_national_cache["all"] = (time.time(), out)
     return out
 
+
+async def _fetch_primary_supply() -> dict[str, Any]:
+    """一级退出/供给监测（Resonance /api/supply/overview）。"""
+    import httpx
+
+    now = time.time()
+    cached = _primary_supply_cache.get("all")
+    if cached and now - cached[0] < _PRIMARY_SUPPLY_CACHE_TTL:
+        out = dict(cached[1])
+        out["_cached"] = "primary_supply_ttl120s"
+        out["_cache_age_sec"] = round(now - cached[0], 1)
+        return out
+
+    async with httpx.AsyncClient(base_url=RESONANCE_BASE_URL, timeout=8.0) as client:
+        raw = await resonance_get(client, "/api/supply/overview", params={"weeks": 8})
+    if not isinstance(raw, dict):
+        return {
+            "error": "resonance supply/overview 失败（Resonance 8002 不可用）",
+            "_source": "resonance:8002/api/supply/overview",
+        }
+    out = summarize_supply(raw)
+    _primary_supply_cache["all"] = (time.time(), out)
+    return out
+
+
 # 函数定义完成后注册（Python 执行到此时 _fetch_etf_national 已定义）
 _FETCHER_MAP["etf_national"] = (_fetch_etf_national, "resonance:8002 overview 聚合")
+_FETCHER_MAP["primary_supply"] = (_fetch_primary_supply, "resonance:8002 supply/overview")

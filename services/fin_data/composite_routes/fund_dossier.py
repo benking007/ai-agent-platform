@@ -9,13 +9,12 @@ Subject 输入：
   nav_5d       最近 5 个净值
   portfolio    最近一期持仓 top 12（按 stk_mkv_ratio 排）
   manager      当前在任经理（end_date 为空的）
-  resonance    [ETF only] 国家队五灯共振 + 买卖点 + 信号（Resonance 8002，仅 6 位场内 ETF 适用）
+  resonance    [ETF only] 国家队五灯共振 + stable 买卖点（Resonance 8002，仅 6 位场内 ETF 适用）
 """
 
 from __future__ import annotations
 
 import functools
-import os
 import time
 from typing import Any
 
@@ -25,6 +24,13 @@ from fastapi.responses import JSONResponse
 from core.dossier_identity import enrich_subject
 
 from ._fetchers import fetch_json, gather_fields
+from ._resonance_client import (
+    RESONANCE_BASE_URL,
+    RESONANCE_UPSTREAM_TIP,
+    composite_fields_from_overview,
+    lights_from_indicators,
+    resonance_get,
+)
 
 router = APIRouter()
 
@@ -184,13 +190,22 @@ async def _fetch_manager(ts_code: str) -> dict[str, Any]:
 # 高信噪比观测窗口。单只 ETF 的五灯判定（红=风险/出货, 绿=机会/吸筹）+ 综合概率
 # + 历史买卖点，构成"此刻国家队对该 ETF 在买还是卖"的事实信号矩阵。
 # 仅 6 位场内 ETF 适用（OF/场外无对应共振数据）。
-RESONANCE_BASE_URL = os.getenv("RESONANCE_BASE_URL", "http://127.0.0.1:8002")
 _RESONANCE_CACHE_TTL = 60.0
 _resonance_cache: dict[str, tuple[float, dict[str, Any]]] = {}
 
 
+def _latest_regime(trades_payload: dict[str, Any] | None) -> str | None:
+    regimes = (trades_payload or {}).get("regimes") or []
+    if not regimes:
+        return None
+    last = regimes[-1]
+    if isinstance(last, dict):
+        return last.get("regime")
+    return None
+
+
 async def _fetch_resonance(ts_code: str) -> dict[str, Any]:
-    """单 ETF 共振信号：overview（五灯）+ trades（最近买卖点）+ v2 最新信号。"""
+    """单 ETF 共振信号：overview（五灯）+ trades stable 买卖点 + 可用策略版本。"""
     import asyncio
     import httpx
 
@@ -208,51 +223,49 @@ async def _fetch_resonance(ts_code: str) -> dict[str, Any]:
         return out
 
     async with httpx.AsyncClient(base_url=RESONANCE_BASE_URL, timeout=8.0) as client:
-        async def _get(path: str, params: dict[str, Any] | None = None) -> dict[str, Any] | None:
-            try:
-                r = await client.get(path, params=params)
-                r.raise_for_status()
-                return r.json()
-            except Exception:  # noqa: BLE001
-                return None
-
-        overview, trades, v2 = await asyncio.gather(
-            _get("/api/resonance/overview", {"code": code6}),
-            _get("/api/resonance/trades", {"code": code6}),
-            _get(f"/api/resonance/v2/signals/{code6}"),
+        overview_raw, trades_raw, versions_raw = await asyncio.gather(
+            resonance_get(client, "/api/resonance/overview", params={"code": code6}),
+            resonance_get(client, "/api/resonance/trades", params={"code": code6, "version": "stable"}),
+            resonance_get(client, "/api/resonance/trades/versions"),
         )
+
+    overview = overview_raw if isinstance(overview_raw, dict) else None
+    trades = trades_raw if isinstance(trades_raw, dict) else None
+    versions_map = versions_raw if isinstance(versions_raw, dict) else {}
 
     if not overview:
         return {"applicable": True, "error": "overview 拉取失败（Resonance 8002 不可用或代码不在监控池）",
                 "_source": "resonance:8002"}
 
-    lights = {}
-    for it in overview.get("indicators") or []:
-        lights[it["key"]] = {"state": it.get("state"), "value": it.get("value"),
-                             "display": it.get("display"), "note": it.get("note")}
+    lights = lights_from_indicators(overview.get("indicators"))
+    composite_prob, composite_signal = composite_fields_from_overview(overview, lights)
 
     recent_trades = []
     if trades and trades.get("trades"):
         recent_trades = trades["trades"][-3:]
+
+    strategy_versions = versions_map.get(code6) or ["stable"]
 
     out = {
         "applicable": True,
         "code": code6,
         "name": overview.get("name"),
         "as_of": overview.get("date"),
+        "safe_end": overview.get("safe_end"),
         "verdict": overview.get("verdict"),
         "red_count": overview.get("red_count"),
         "green_count": overview.get("green_count"),
-        "composite_prob": overview.get("composite_prob"),
-        "composite_signal": overview.get("composite_signal"),
+        "composite_prob": composite_prob,
+        "composite_signal": composite_signal,
         "lights": lights,
         "recent_trades": recent_trades,
         "strategy_version": (trades or {}).get("version") or "stable",
-        "v2_latest": (v2 or {}).get("latest"),
-        "v2_signal_count": (v2 or {}).get("signal_count"),
-        "regime": (v2 or {}).get("regime_label"),
-        "_source": "resonance:8002 (overview+trades+v2)",
+        "strategy_versions": strategy_versions,
+        "latest_regime": _latest_regime(trades),
+        "resonance_upstream_tip": RESONANCE_UPSTREAM_TIP,
+        "_source": "resonance:8002 (overview+trades stable)",
         "_hint": ("五灯判定：红=风险/出货、绿=机会/吸筹；同色灯≥3 即共振。"
+                  "第 3 盏灯 upstream 口径为 composite_signal（综合吸筹/出货概率）。"
                   "recent_trades 为策略层历史买卖点(事实，非建议)。fin-data 只给信号矩阵，LLM 自行综合"),
     }
     _resonance_cache[code6] = (time.time(), out)
