@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { applyLiveCandle, chartBars, dedupeFinancialRows, defaultResearch, detailQuestion, displayDate, formatBenchmark, formatHoldingPeriod, formatMetricStamp, formatScale, fundTypeLabel, instrumentTarget, metricValue, researchBoundary, selectResearchMetrics, seriesStyle } from './instrumentDetail.js';
+import { applyLiveCandle, chartBars, chartScale, chartSegments, dedupeFinancialRows, defaultResearch, detailQuestion, displayDate, formatBenchmark, formatHoldingPeriod, formatMetricStamp, formatScale, fundTypeLabel, instrumentTarget, metricValue, peersHeading, researchBoundary, selectResearchMetrics, seriesStyle } from './instrumentDetail.js';
 
 test('instrument targets keep share classes, listing identity and canonical asset kinds', () => {
   assert.deepEqual(instrumentTarget({ code: 'BRK.B', type: 'us' }), { symbol: 'BRK.B', type: 'us', market: '', exchange: '', name: '' });
@@ -85,6 +85,31 @@ test('live session candle follows the listing date and stock series prefer OHLC'
   assert.equal(seriesStyle({ style: 'candle', basis: 'unadjusted' }, bars), 'candle');
   assert.equal(seriesStyle({ basis: 'unit_nav', style: 'line' }, bars), 'line');
   assert.equal(seriesStyle({ style: 'line', basis: 'adjusted' }, chartBars([{ date: '2026-11-01', value: 10 }, { date: '2026-11-02', value: 11 }])), 'line');
+});
+test('chart scale covers the latest print and a long hole is not one line', () => {
+  const nav = [
+    { date: '2026-06-01', open: 3.4, high: 3.5, low: 3.3032, close: 3.4 },
+    { date: '2026-08-01', open: 4.2, high: 4.4683, low: 4.1, close: 4.3 },
+    { date: '2026-11-02', open: 2.9, high: 2.95, low: 2.88, close: 2.8898 },
+  ];
+  const scale = chartScale(chartBars(nav), [2.8898]);
+  assert.ok(scale.yMin < 2.8898 && scale.yMax > 4.4683);
+  for (const price of [2.8898, 2.88, 4.4683]) {
+    assert.ok(scale.yOf(price) > scale.top && scale.yOf(price) < scale.bottom);
+  }
+  assert.equal(chartSegments(chartBars(nav)).length, 3);
+  const stock = chartScale(chartBars([
+    { date: '2025-11-03', open: 230, high: 240, low: 228, close: 235 },
+    { date: '2026-11-02', open: 342.67, high: 343.78, low: 339.61, close: 340.68 },
+  ]));
+  assert.ok(stock.yMin < 228 && stock.yMax > 343.78);
+  assert.ok(stock.yOf(340.68) > stock.top && stock.yOf(340.68) < stock.bottom);
+  assert.equal(chartSegments(chartBars([
+    { date: '2026-11-01', close: 10 },
+    { date: '2026-11-04', close: 9 },
+  ])).length, 1);
+  assert.deepEqual(peersHeading('zh'), { title: '行业里估值偏高或偏低的例子', eyebrow: '估值样本' });
+  assert.equal(peersHeading('en').eyebrow, 'VALUATION SAMPLES');
 });
 test('duplicate financial periods collapse before display', () => {
   const rows = dedupeFinancialRows([{ key: 'revenue', values: [{ period: '20260930', value: 1 }, { period: '2026-09-30', value: 2 }, { period: '20260630', value: 3 }] }]);

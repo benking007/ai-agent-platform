@@ -6,7 +6,7 @@ import { DetailSkeleton } from './InstrumentDetailLoadingShell.jsx';
 import { investmentApi } from './api.js';
 import useQuotePolling from './useQuotePolling.js';
 import { finiteNumber, formatChange, preferredWatchlistGroup, watchlistKey } from './utils.js';
-import { applyLiveCandle, chartBars, defaultResearch, dedupeFinancialRows, detailQuestion, displayDate, formatFact, formatHoldingPeriod, formatMetricStamp, fundTypeLabel, metricValue, RESEARCH, researchBoundary, selectResearchMetrics, seriesStyle } from '../../lib/instrumentDetail.js';
+import { applyLiveCandle, chartBars, chartScale, chartSegments, defaultResearch, dedupeFinancialRows, detailQuestion, displayDate, formatFact, formatHoldingPeriod, formatMetricStamp, fundTypeLabel, metricValue, peersHeading, RESEARCH, researchBoundary, selectResearchMetrics, seriesStyle } from '../../lib/instrumentDetail.js';
 import './instrument-detail.css';
 
 const NAMES = {
@@ -38,51 +38,56 @@ function Chart({ history, pending, error, range, setRange, retry, nav, quote, ma
   const id = useId().replace(/:/g, '');
   const [hover, setHover] = useState(null);
   useEffect(() => setHover(null), [history, quote?.as_of, quote?.price]);
-  const merged = applyLiveCandle(history?.points, nav ? null : quote, market);
+  const merged = applyLiveCandle(history?.points, quote, market);
   const bars = chartBars(merged);
   const candle = !nav && seriesStyle(history, bars) === 'candle';
   const locale = language === 'en' ? 'en-US' : 'zh-CN';
   const value = (v) => Number(v).toLocaleString(locale, { maximumFractionDigits: history?.basis === 'unit_nav' ? 4 : 2 });
-  const lows = bars.map((bar) => candle ? bar.low : bar.close);
-  const highs = bars.map((bar) => candle ? bar.high : bar.close);
-  const low = Math.min(...lows), high = Math.max(...highs), spread = high - low || Math.abs(high) * .02 || 1;
-  const yMin = low - spread * .12, yMax = high + spread * .12;
-  const plotLeft = 72;
-  const lineRight = 736;
-  const slot = candle ? Math.max(7, (lineRight - plotLeft) / Math.max(bars.length, 1)) : 0;
-  const plotRight = candle ? plotLeft + slot * Math.max(bars.length, 1) : lineRight;
-  const width = plotRight + 16;
-  const bodyWidth = Math.max(2.2, Math.min(8, slot * 0.62));
-  const yOf = (v) => 230 - (v - yMin) / (yMax - yMin) * 204;
-  const xOf = (index) => candle ? plotLeft + slot * index + slot / 2 : plotLeft + index / Math.max(1, bars.length - 1) * (lineRight - plotLeft);
-  const line = bars.map((bar, index) => `${index ? 'L' : 'M'}${xOf(index).toFixed(2)},${yOf(bar.close).toFixed(2)}`).join(' ');
+  const livePrice = quote?.available ? finiteNumber(quote.price) : null;
+  const scale = chartScale(bars, livePrice != null && livePrice > 0 ? [livePrice] : []);
+  const segments = chartSegments(bars);
+  const plotLeft = scale?.left ?? 68;
+  const plotRight = scale?.right ?? 728;
+  const width = scale?.width ?? 752;
+  const plotBottom = scale?.plotBottom ?? scale?.bottom ?? 214;
+  const yMin = scale?.yMin ?? 0;
+  const yMax = scale?.yMax ?? 1;
+  const yOf = scale?.yOf ?? ((v) => v);
+  const slot = candle ? (plotRight - plotLeft) / Math.max(bars.length, 1) : 0;
+  const bodyWidth = Math.max(0.8, Math.min(8, slot * 0.62));
+  const xOf = (index) => candle ? plotLeft + slot * index + slot / 2 : plotLeft + index / Math.max(1, bars.length - 1) * (plotRight - plotLeft);
   const activeIndex = Math.min(bars.length - 1, Math.max(0, hover ?? bars.length - 1));
   const active = bars[activeIndex];
   const failure = error || (history && !history.available && history.errors?.length ? { message: L('这只标的的日线暂时取不到。可以稍后重试，或切换周期。', 'Daily prices are temporarily unavailable for this listing. Retry shortly, or try another range.') } : null);
-  const caption = history?.basis === 'unit_nav'
+  const gapNote = segments.length > 1 ? L(' 中间有缺失，断开处不是下跌。', ' A break in the line is missing data, not a drop.') : '';
+  const caption = (history?.basis === 'unit_nav'
     ? L('日线 · 单位净值，非含分红再投资收益', 'Daily · unit NAV, not dividend-reinvested total return')
     : candle
       ? L(`日K · ${history?.basis === 'adjusted' ? '复权' : '未复权'}。交易时段最后一根用实时行情的开高低收更新；分钟K线源已停用。`, `Daily candles, ${history?.basis === 'adjusted' ? 'adjusted' : 'unadjusted'}. The session bar uses the live quote OHLC; minute candles are not available.`)
-      : `${L('日线', 'Daily')} · ${history?.basis === 'adjusted' ? L('复权收盘价', 'Adjusted close') : L('未复权价格', 'Unadjusted price')}`;
+      : `${L('日线', 'Daily')} · ${history?.basis === 'adjusted' ? L('复权收盘价', 'Adjusted close') : L('未复权价格', 'Unadjusted price')}`) + gapNote;
   function move(event) {
     const bounds = event.currentTarget.getBoundingClientRect();
     const x = (event.clientX - bounds.left) / bounds.width * width;
-    const index = candle ? Math.floor((x - plotLeft) / slot) : Math.round((x - plotLeft) / (lineRight - plotLeft) * (bars.length - 1));
+    const index = candle ? Math.floor((x - plotLeft) / slot) : Math.round((x - plotLeft) / (plotRight - plotLeft) * (bars.length - 1));
     setHover(Math.min(bars.length - 1, Math.max(0, index)));
   }
+  const lineOf = (segment) => segment.map((bar, index) => `${index ? 'L' : 'M'}${xOf(bar.index).toFixed(2)},${yOf(bar.close).toFixed(2)}`).join(' ');
   return <Section className="instrument-chart-section" title={(history?.basis === 'unit_nav' || nav) ? L('单位净值走势', 'Unit NAV history') : candle ? L('日K线', 'Daily candles') : L('价格走势', 'Price history')} eyebrow={L('历史行情', 'MARKET HISTORY')} action={<div className="instrument-ranges" role="group" aria-label={L('走势周期', 'Chart range')}>{['1m', '3m', '6m', '1y', '3y'].map((key) => <button key={key} type="button" aria-pressed={range === key} onClick={() => setRange(key)}>{({ '1m': L('1月', '1M'), '3m': L('3月', '3M'), '6m': L('6月', '6M'), '1y': L('1年', '1Y'), '3y': L('3年', '3Y') })[key]}</button>)}</div>}>
     <div className="instrument-chart" aria-busy={pending}>
       {pending ? <div className="instrument-chart-skeleton" role="status" aria-label={L('正在加载走势', 'Loading chart')} /> : failure ? <ErrorNotice error={failure} onRetry={retry} /> : history?.available && bars.length > 1 ? <>
-        <div className="instrument-chart-readout"><span>{displayDate(active?.date)}{active?.live ? L(' · 盘中', ' · Live session') : ''}</span>{candle ? <strong>{L('开', 'O')} {value(active?.open)} {L('高', 'H')} {value(active?.high)} {L('低', 'L')} {value(active?.low)} {L('收', 'C')} {value(active?.close)}</strong> : <strong>{value(active?.close)}</strong>}</div>
+        <div className="instrument-chart-readout"><span className="instrument-chart-crosshair">{displayDate(active?.date)}{active?.live ? L(' · 盘中', ' · Live session') : ''}</span>{candle ? <strong>{L('开', 'O')} {value(active?.open)} {L('高', 'H')} {value(active?.high)} {L('低', 'L')} {value(active?.low)} {L('收', 'C')} {value(active?.close)}</strong> : <strong>{value(active?.close)}</strong>}</div>
         <div className="instrument-chart-plot">
-          <svg viewBox={`0 0 ${width} 270`} preserveAspectRatio="none" role="img" aria-label={candle ? L(`日K，从 ${bars[0].date} 至 ${bars.at(-1).date}，最新收盘 ${value(bars.at(-1).close)}`, `Daily candles, ${bars[0].date} to ${bars.at(-1).date}, latest close ${value(bars.at(-1).close)}`) : L(`日线，从 ${bars[0].date} 至 ${bars.at(-1).date}，最新值 ${value(bars.at(-1).close)}`, `Daily history, ${bars[0].date} to ${bars.at(-1).date}, latest ${value(bars.at(-1).close)}`)} onPointerLeave={() => setHover(null)} onPointerMove={move}>
+          <svg viewBox={`0 0 ${width} ${scale?.height ?? 270}`} preserveAspectRatio="xMidYMid meet" role="img" aria-label={candle ? L(`日K，从 ${bars[0].date} 至 ${bars.at(-1).date}，最新收盘 ${value(bars.at(-1).close)}`, `Daily candles, ${bars[0].date} to ${bars.at(-1).date}, latest close ${value(bars.at(-1).close)}`) : L(`日线，从 ${bars[0].date} 至 ${bars.at(-1).date}，最新值 ${value(bars.at(-1).close)}`, `Daily history, ${bars[0].date} to ${bars.at(-1).date}, latest ${value(bars.at(-1).close)}`)} onPointerLeave={() => setHover(null)} onPointerMove={move}>
             {!candle ? <defs><linearGradient id={`chart-${id}`} x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="currentColor" stopOpacity=".14" /><stop offset="100%" stopColor="currentColor" stopOpacity="0" /></linearGradient></defs> : null}
-            {[0, 1, 2, 3].map((i) => { const y = 26 + i * 68; const v = yMax - i / 3 * (yMax - yMin); return <g key={i}><line className="instrument-gridline" x1={plotLeft} y1={y} x2={width - 12} y2={y} /><text x={plotLeft - 8} y={y + 4} textAnchor="end">{Math.abs(v) >= 1000 ? Number(v).toLocaleString(locale, { notation: 'compact', maximumFractionDigits: 1 }) : value(v)}</text></g>; })}
-            {candle ? bars.map((bar, index) => { const up = bar.close >= bar.open; const color = up ? 'var(--candle-up)' : 'var(--candle-down)'; const bodyTop = yOf(Math.max(bar.open, bar.close)); const bodyH = Math.max(1.2, Math.abs(yOf(bar.close) - yOf(bar.open))); return <g key={`${bar.date}-${index}`}><line x1={xOf(index)} x2={xOf(index)} y1={yOf(bar.high)} y2={yOf(bar.low)} stroke={color} strokeWidth="1.2" /><rect x={xOf(index) - bodyWidth / 2} y={bodyTop} width={bodyWidth} height={bodyH} fill={color} /></g>; }) : <>
-              <path d={`${line} L${xOf(bars.length - 1)},230 L${xOf(0)},230 Z`} fill={`url(#chart-${id})`} /><path d={line} fill="none" stroke="currentColor" strokeWidth="2.5" vectorEffect="non-scaling-stroke" />
-            </>}
-            {[0, Math.floor((bars.length - 1) / 2), bars.length - 1].map((i) => <text key={i} x={xOf(i)} y="258" textAnchor={i === 0 ? 'start' : i === bars.length - 1 ? 'end' : 'middle'}>{bars[i].date}</text>)}
-            {hover != null ? <line x1={xOf(activeIndex)} x2={xOf(activeIndex)} y1="26" y2="230" stroke="currentColor" strokeDasharray="3 4" opacity=".45" /> : null}
+            {[0, 1, 2, 3].map((i) => { const y = (scale?.top ?? 24) + i * ((plotBottom - (scale?.top ?? 24)) / 3); const v = yMax - i / 3 * (yMax - yMin); return <g key={i}><line className="instrument-gridline" x1={plotLeft} y1={y} x2={width - 12} y2={y} /><text x={plotLeft - 8} y={y + 4} textAnchor="end">{Math.abs(v) >= 1000 ? Number(v).toLocaleString(locale, { notation: 'compact', maximumFractionDigits: 1 }) : value(v)}</text></g>; })}
+            {candle ? bars.map((bar, index) => { const up = bar.close >= bar.open; const color = up ? 'var(--candle-up)' : 'var(--candle-down)'; const bodyTop = yOf(Math.max(bar.open, bar.close)); const bodyH = Math.max(1.2, Math.abs(yOf(bar.close) - yOf(bar.open))); return <g key={`${bar.date}-${index}`}><line x1={xOf(index)} x2={xOf(index)} y1={yOf(bar.high)} y2={yOf(bar.low)} stroke={color} strokeWidth="1.2" /><rect x={xOf(index) - bodyWidth / 2} y={bodyTop} width={bodyWidth} height={bodyH} fill={color} /></g>; }) : segments.map((segment) => {
+              const line = lineOf(segment);
+              const first = segment[0];
+              const last = segment[segment.length - 1];
+              return <g key={`${first.date}-${last.date}`}><path d={`${line} L${xOf(last.index)},${plotBottom} L${xOf(first.index)},${plotBottom} Z`} fill={`url(#chart-${id})`} /><path d={line} fill="none" stroke="currentColor" strokeWidth="2.5" vectorEffect="non-scaling-stroke" /></g>;
+            })}
+            {[0, Math.floor((bars.length - 1) / 2), bars.length - 1].map((i) => <text key={i} x={xOf(i)} y="248" textAnchor={i === 0 ? 'start' : i === bars.length - 1 ? 'end' : 'middle'}>{bars[i].date}</text>)}
+            {hover != null ? <line x1={xOf(activeIndex)} x2={xOf(activeIndex)} y1={scale?.top ?? 24} y2={plotBottom} stroke="currentColor" strokeDasharray="3 4" opacity=".45" /> : null}
           </svg>
         </div>
         <details className="instrument-chart-data"><summary>{candle ? L('查看日K数据', 'View daily candles') : L('查看日线数据', 'View daily values')}</summary><div><table><thead><tr><th>{L('日期', 'Date')}</th>{candle ? <><th>{L('开', 'Open')}</th><th>{L('高', 'High')}</th><th>{L('低', 'Low')}</th><th>{L('收', 'Close')}</th></> : <th>{L('价格 / 净值', 'Price / NAV')}</th>}</tr></thead><tbody>{bars.slice().reverse().map((bar) => <tr key={bar.date}><td>{bar.date}{bar.live ? L(' · 盘中', ' · Live') : ''}</td>{candle ? <><td>{value(bar.open)}</td><td>{value(bar.high)}</td><td>{value(bar.low)}</td><td>{value(bar.close)}</td></> : <td>{value(bar.close)}</td>}</tr>)}</tbody></table></div></details>
@@ -108,7 +113,7 @@ function StockResearch({ detail, view, setView }) {
       <div className="instrument-boundary"><span aria-hidden="true">◇</span><p>{researchBoundary(view, detail.metrics, en ? 'en' : 'zh')}</p></div>
     </Section>
     <Financials detail={detail} />
-    {detail.peers?.length ? <Section title={L('同业估值参考', 'Industry valuation context')} eyebrow={L('可比观察', 'PEER CONTEXT')}><div className="instrument-table-scroll"><table className="instrument-financial-table"><thead><tr><th>{L('公司', 'Company')}</th><th>PE · TTM</th><th>PB</th><th>ROE</th></tr></thead><tbody>{detail.peers.map((p) => <tr key={p.symbol}><th>{p.name || p.symbol}<small className="instrument-data-label">{p.symbol}</small></th>{[['pe', 'x'], ['pb', 'x'], ['roe', '%']].map(([key, unit]) => <td key={key}>{metricValue({ value: p[key], unit }, en ? 'en' : 'zh')}</td>)}</tr>)}</tbody></table></div><p className="instrument-source">{detail.peers_industry ? L(`「${detail.peers_industry}」${detail.peers_level === 'L2' ? '二级' : '一级'}行业里估值偏高或偏低的样本，不是同主营的龙头名单。估值基准日`, `Valuation extremes in the ${detail.peers_level === 'L2' ? 'level-2' : 'level-1'} industry (${detail.peers_industry}), not a same-business peer set. Valuation date`) : L('行业里估值偏高或偏低的样本，不是同主营的龙头名单。估值基准日', 'Valuation extremes in the broad industry, not a same-business peer set. Valuation date')} {displayDate(detail.peers_as_of)}</p></Section> : null}
+    {detail.peers?.length ? <Section title={peersHeading(en ? 'en' : 'zh').title} eyebrow={peersHeading(en ? 'en' : 'zh').eyebrow}><div className="instrument-table-scroll"><table className="instrument-financial-table"><thead><tr><th>{L('公司', 'Company')}</th><th>PE · TTM</th><th>PB</th><th>ROE</th></tr></thead><tbody>{detail.peers.map((p) => <tr key={p.symbol}><th>{p.name || p.symbol}<small className="instrument-data-label">{p.symbol}</small></th>{[['pe', 'x'], ['pb', 'x'], ['roe', '%']].map(([key, unit]) => <td key={key}>{metricValue({ value: p[key], unit }, en ? 'en' : 'zh')}</td>)}</tr>)}</tbody></table></div><p className="instrument-source">{detail.peers_industry ? L(`「${detail.peers_industry}」${detail.peers_level === 'L2' ? '二级' : '一级'}行业里估值偏高或偏低的样本，不是同主营的龙头名单。估值基准日`, `Valuation extremes in the ${detail.peers_level === 'L2' ? 'level-2' : 'level-1'} industry (${detail.peers_industry}), not a same-business peer set. Valuation date`) : L('行业里估值偏高或偏低的样本，不是同主营的龙头名单。估值基准日', 'Valuation extremes in the broad industry, not a same-business peer set. Valuation date')} {displayDate(detail.peers_as_of)}</p></Section> : null}
     <Section title={L('估值与经营指标', 'Valuation & operating metrics')} eyebrow={L('核对口径', 'METRIC DEFINITIONS')}>
       <div className="instrument-metric-grid secondary">{(detail.metrics || []).filter((m) => m.available).map((m, i) => <div key={i}><Metric item={m} />{m.sample_count != null || m.coverage != null || m.key === 'southbound_top10_net' ? <small className="instrument-source">{[m.sample_count != null ? L(`${m.sample_count} 个观测`, `${m.sample_count} observations`) : '', m.key === 'southbound_top10_net' ? L('上榜记录，非完整持股', 'Top 10 observations, not total ownership') : '', m.coverage != null ? L(`EPS 预测 ${m.coverage} 家`, `${m.coverage} EPS estimates`) : ''].filter(Boolean).join(' · ')}</small> : null}</div>)}</div>
       {!(detail.metrics || []).some((m) => m.available) ? <Empty>{L('暂无估值或经营指标。', 'Valuation and operating metrics are unavailable.')}</Empty> : null}

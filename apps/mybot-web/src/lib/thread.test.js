@@ -23,8 +23,10 @@ import {
   splitFollowUp,
   splitStructured,
   threadItems,
+  normalizeTaskApproval,
   openConfirmTarget,
   taskApprovalHint,
+  taskApprovalOpen,
   withTaskApprovalState,
   itemsForRun,
   runsEchoPending,
@@ -1306,6 +1308,21 @@ test('task approval cards come from the run and the same id is not stacked', () 
   assert.equal(openConfirmTarget(answered).card.approval_id, 5);
 });
 
+test('a created or consumed price alert no longer offers confirm', () => {
+  assert.equal(taskApprovalOpen({ status: 'pending' }), true);
+  assert.equal(taskApprovalOpen({ status: 'pending', created: true }), false);
+  assert.equal(taskApprovalOpen({ status: 'consumed' }), false);
+  const consumed = normalizeTaskApproval({
+    approval_id: 3,
+    approval_required: true,
+    status: 'consumed',
+    created: true,
+    message: '600988 现价跌破 27.7 元时提醒你',
+  });
+  assert.equal(consumed.created, true);
+  assert.equal(taskApprovalOpen(consumed), false);
+  assert.equal(taskApprovalOpen(normalizeTaskApproval({ approval_id: 4, type: 'task_approval', status: 'pending' })), true);
+});
 test('a running run still shows its pending task card', () => {
   const [bot, status] = itemsForRun({
     status: 'running',

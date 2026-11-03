@@ -1,5 +1,5 @@
 .global-search-shade { position: fixed; inset: 0; z-index: 148; display: grid; place-items: center; padding: 24px; background: rgba(10, 15, 25, .27); }
-.global-search-dialog { position: relative; display: flex; flex-direction: column; width: min(700px, 100%); max-height: min(760px, calc(100dvh - 48px)); min-height: 280px; overflow: hidden; border: 1px solid var(--line); border-radius: 22px; background: var(--surface); color: var(--ink); box-shadow: 0 24px 80px rgba(0,0,0,.2); font: 14px/1.5 -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif; }
+.global-search-dialog { position: relative; display: flex; flex-direction: column; width: min(700px, 100%); height: min(680px, calc(100dvh - 48px)); max-height: min(760px, calc(100dvh - 48px)); min-height: 0; overflow: hidden; border: 1px solid var(--line); border-radius: 22px; background: var(--surface); color: var(--ink); box-shadow: 0 24px 80px rgba(0,0,0,.2); font: 14px/1.5 -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif; }
 .global-search-dialog button:not(.wl-close-circle), .global-search-dialog input { font: inherit; }
 .global-search-dialog > .sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
 .global-search-input-row { display: flex; align-items: center; gap: 12px; padding: 20px 22px 15px; }
@@ -10,7 +10,7 @@
 .global-search-tabs { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 22px 16px; border-bottom: 1px solid var(--line); }
 .global-search-tabs button { border: 0; border-radius: 18px; padding: 6px 12px; background: transparent; color: var(--muted); cursor: pointer; }
 .global-search-tabs button[aria-pressed=true] { background: var(--soft); color: var(--ink); }
-.global-search-results { min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 12px 12px 20px; }
+.global-search-results { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 12px 12px 20px; }
 .global-search-group + .global-search-group { margin-top: 18px; }
 .global-search-group h3, .global-search-recent { margin: 8px 12px 9px; color: var(--muted); font-size: 12px; font-weight: 500; }
 .global-search-recent { margin-bottom: 18px; }

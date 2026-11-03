@@ -413,7 +413,7 @@ def create_bot_price_alert(
         if existing is not None:
             message = _reuse_card(existing, summary, kind="price")
         else:
-            message = f"请确认后才会创建任务。确认前不会写入。{summary}"
+            message = summary
         raise ApprovalRequired(
             stage_approval(
                 user_id=int(user_id),
@@ -478,18 +478,14 @@ def _price_payload(text: str, spec: PriceAlertSpec) -> dict[str, Any]:
 
 
 def _reuse_card(existing: dict, summary: str, *, kind: str) -> str:
-    task_id = int(existing["id"])
     paused = str(existing.get("status") or "") == "paused" or not bool(existing.get("enabled"))
-    if kind == "price":
-        follow = "确认后写回名称、提示词和检查间隔"
-    else:
-        follow = "确认后写回名称和提示词"
     if paused:
-        follow += "，并重新启用"
-    return (
-        f"请确认：将复用已有任务 #{task_id}，不另建一条。{follow}。"
-        f"{summary}"
-    )
+        lead = "这条提醒已经有了，只是停着。确认后会重新启用"
+    elif kind == "price":
+        lead = "这条提醒已经在了。确认后会按这句话更新检查方式"
+    else:
+        lead = "这条提醒已经在了。确认后会按这句话更新"
+    return f"{lead}：{summary}"
 
 
 def _write_price_alert(
@@ -1052,6 +1048,89 @@ def _spec_from_parts(
     )
 
 
+def _public_name(label: str, symbol: str) -> str:
+    raw = (label or "").strip()
+    bare = symbol
+    matched = re.fullmatch(r"(\d{5,6})\.(?:SH|SZ|HK)", symbol or "", re.IGNORECASE)
+    if matched:
+        bare = matched.group(1)
+    if not raw:
+        return bare
+    folded = raw.upper().replace(" ", "")
+    aliases = {symbol.upper().replace(" ", ""), bare.upper()}
+    if matched:
+        aliases.add(f"{bare.upper()}.SH")
+        aliases.add(f"{bare.upper()}.SZ")
+        aliases.add(f"{bare.upper()}.HK")
+    if folded in aliases:
+        return bare
+    return raw
+
+
+def _with_unit(number: str, unit: str) -> str:
+    text = (unit or "").strip()
+    if not number:
+        return text
+    if not text:
+        return number
+    return f"{number} {text}"
+
+
+def _every_phrase(seconds: int) -> str:
+    span = max(int(seconds or 0), 0)
+    if span >= 3600 and span % 3600 == 0:
+        return f"约每 {span // 3600} 小时"
+    if span >= 60 and span % 60 == 0:
+        return f"约每 {span // 60} 分钟"
+    return f"约每 {span} 秒"
+
+
+def _cool_phrase(seconds: int) -> str:
+    span = max(int(seconds or 0), 0)
+    if span >= 3600 and span % 3600 == 0:
+        amount, unit = span // 3600, "小时"
+    elif span >= 60 and span % 60 == 0:
+        amount, unit = span // 60, "分钟"
+    else:
+        amount, unit = span, "秒"
+    return f"触发后 {amount} {unit}内不再响"
+
+
+def _human_condition(spec: PriceAlertSpec) -> str:
+    kind = "metal" if spec.symbol in _METAL_SYMBOLS else "stock"
+    spec_field = field_spec(kind, spec.field)
+    name = _public_name(spec.label, spec.symbol)
+    subject = subject_label(spec_field) if spec_field is not None else "现价"
+    if spec_field is not None and spec_field.state:
+        return f"{name} {subject}为 {value_label(spec_field, spec.value)}"
+    spot = is_spot_field(spec.field)
+    if spec.op == "not_between":
+        low = _with_unit(_num_text(spec.value), spec.unit)
+        high = _with_unit(_num_text(spec.value2), spec.unit)
+        left = "跌破" if spot else "低于"
+        right = "涨过" if spot else "高于"
+        return f"{name} {subject}{left} {low}或{right} {high}"
+    if spec.op == "between":
+        low = _with_unit(_num_text(spec.value), spec.unit)
+        high = _with_unit(_num_text(spec.value2), spec.unit)
+        return f"{name} {subject}处在 {low}到 {high} 之间"
+    verbs = {"lt": "跌破", "lte": "跌到", "gt": "涨过", "gte": "涨到", "eq": "到", "ne": "不再是"}
+    verb = verbs.get(spec.op, "") if spot else _OP_WORD.get(spec.op, spec.op)
+    shown = _with_unit(
+        value_label(spec_field, spec.value) if spec_field is not None else _num_text(spec.value),
+        "" if spec_field is not None and spec_field.state else spec.unit,
+    )
+    return f"{name} {subject}{verb} {shown}"
+
+
+def _human_watch_sentence(spec: PriceAlertSpec) -> str:
+    when = "全天" if spec.off_hours else "只在交易时段"
+    return (
+        f"{_human_condition(spec)}时提醒你，{when}、{_every_phrase(spec.interval_sec)}看一次，"
+        f"{_cool_phrase(spec.cooldown_sec)}。"
+    )
+
+
 def _created_message(
     spec: PriceAlertSpec,
     text: str,
@@ -1061,33 +1140,20 @@ def _created_message(
     reenabled: bool = False,
     task_id: int | None = None,
 ) -> str:
-    noun = "到价工作流" if is_spot_field(spec.field) else "监控工作流"
-    if reused:
-        lead = f"已复用{noun} {task_id}，没有新建"
-        if reenabled:
-            lead += "，并重新启用"
-    elif built:
-        lead = f"已建成{noun}，不是定时提示词"
-    else:
-        lead = f"将建成{noun}，不是定时提示词"
-    hours = "贵金属全天检查。" if spec.off_hours else "只在交易时段检查。"
+    sentence = _human_watch_sentence(spec)
     extra = ""
     if text and any(cue in text for cue in ("写一篇", "研报", "走势分析")):
-        kept = "到价提醒" if is_spot_field(spec.field) else "监控条件"
-        extra = f"原话里的分析要求没有做成研报，只保留{kept}。"
-    if spec.action == "notify_only":
-        delivery = f"命中后直接发提醒到当前 bot（{spec.channel}），不调用模型。"
-        if spec.op == "not_between":
-            delivery += "低于和高于分成两条条件，提醒里会写清方向。"
-    elif is_spot_field(spec.field):
-        delivery = f"命中后用极短说明写清方向和现价，再发到当前 bot（{spec.channel}）。"
-    else:
-        delivery = f"命中后用极短说明写清条件和读数，再发到当前 bot（{spec.channel}）。"
-    return (
-        f"{lead}：{_condition_phrase(spec.label, spec.symbol, spec.field, spec.op, spec.value, spec.value2, spec.unit)}。"
-        f"每 {spec.interval_sec} 秒检查，冷却 {spec.cooldown_sec} 秒。"
-        f"未命中不写提醒。{delivery}{hours}{extra}"
-    )
+        extra = "没有另写研报。"
+    if reused:
+        lead = f"沿用已有提醒 {task_id}" if task_id else "沿用已有提醒"
+        lead += "，没有新建"
+        if reenabled:
+            lead += "，并重新启用"
+        return f"{lead}。{sentence}{extra}"
+    # built is kept so callers can tell a saved alert from a proposal; the
+    # sentence itself stays the same either way.
+    del built
+    return f"{sentence}{extra}"
 
 
 def _condition_phrase(

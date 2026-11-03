@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 
 from app.auth import get_current_user
 from app.db import get_conn, init_db
-from app.mybot_search import _where_match, analysis, router, search, search_collections
+from app.mybot_search import _where_match, analysis, analysis_match_tier, router, search, search_collections
 from app import product_catalog
 
 
@@ -90,6 +90,17 @@ class MybotSearchTests(unittest.TestCase):
             self.assertTrue(found[0]["id"].startswith("product:"))
             self.assertNotIn("user_id", found[0])
         self.assertEqual(self._search("PRIVATE", "product")["groups"]["product"]["items"], [])
+
+    def test_analysis_skips_greeting_examples_and_ranks_the_question_first(self):
+        asked = self._run(title="600519 今天怎么样", answer="贵州茅台收在 1439。")
+        discussed = self._run(title="食品饮料里看哪只", answer="贵州茅台 600519 的估值还在行业上沿。")
+        self._run(title="你好", answer="例如你可以问 600519 的行情。我是选股专家。")
+        self._run(title="你有什么技能?", answer="比如 600519、贵州茅台、中国海油。")
+        self._run(title="帮我选股", answer="例如 600519 只是举例。真正要看的是银行。")
+        found = [row["id"] for row in self._search("600519", "analysis")["groups"]["analysis"]["items"]]
+        self.assertEqual(found, [asked, discussed])
+        self.assertIsNone(analysis_match_tier("你好", "例如 600519 的估值", "600519"))
+        self.assertEqual(analysis_match_tier("600519 今天怎么样", "收到", "600519"), 0)
 
     def test_like_wildcards_are_literal_and_sql_injection_is_not_executed(self):
         self._page(title="利润_同比100%!.md", summary="经营分析")

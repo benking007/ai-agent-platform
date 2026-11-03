@@ -22,6 +22,7 @@ from app.mybot_task_dedupe import (
     schedule_condition_from_task,
 )
 from app.price_alert_compile import (
+    _created_message,
     compile_price_alert_definition,
     create_bot_price_alert,
     fulfill_price_alert_turn,
@@ -325,7 +326,10 @@ class CreateRouteTests(unittest.TestCase):
         self.assertEqual(item["kind"], "workflow")
         self.assertEqual(item["bot_id"], 3)
         self.assertFalse(item["degraded"])
-        self.assertIn("到价工作流", item["message"])
+        self.assertIn("伦敦金 现价跌破 4000 美元/盎司或涨过 4200 美元/盎司时提醒你", item["message"])
+        self.assertIn("全天、约每 5 分钟看一次", item["message"])
+        self.assertIn("触发后 30 分钟内不再响", item["message"])
+        self.assertNotIn("到价工作流", item["message"])
         self.assertNotIn("定时提示词任务", item["message"])
         self.assertEqual(item["plan_type"], "manual")
         self.assertEqual(item["schedule_type"], "none")
@@ -341,7 +345,24 @@ class CreateRouteTests(unittest.TestCase):
         indicators = [node["data"]["op"] for node in nodes if node["type"] == "indicator"]
         self.assertEqual(indicators, ["lt", "gt"])
         self.assertIn("watch-test", item["watch_test_path"])
-        self.assertIn("不调用模型", item["message"])
+        self.assertNotIn("不调用模型", item["message"])
+        self.assertNotIn("当前 bot", item["message"])
+        self.assertNotIn("秒检查", item["message"])
+
+    def test_stock_alert_card_is_one_human_sentence(self):
+        decision = interpret_price_alert(
+            "600988跌破27.7提醒我",
+            interval_sec=300,
+            cooldown_sec=14400,
+        )
+        self.assertEqual(decision.kind, "ready")
+        text = _created_message(decision.spec, "600988跌破27.7提醒我", built=False)
+        self.assertEqual(
+            text,
+            "600988 现价跌破 27.7 元时提醒你，只在交易时段、约每 5 分钟看一次，触发后 4 小时内不再响。",
+        )
+        self.assertNotIn("600988.SH", text)
+        self.assertNotIn("mybot", text)
 
     def test_schedule_tool_routes_golden_text_to_workflow(self):
         captured = {}
@@ -1151,7 +1172,8 @@ class IndicatorDedupeTests(unittest.TestCase):
         self.assertEqual(first["field"], "vol_state")
         self.assertEqual(first["value"], "heavy")
         self.assertEqual(third["value"], "light")
-        self.assertIn("监控工作流", first["message"])
+        self.assertIn("600519 量能状态为 放量时提醒你", first["message"])
+        self.assertNotIn("监控工作流", first["message"])
         with get_conn() as conn:
             row = conn.execute(
                 "SELECT COUNT(*) AS n FROM automation_task WHERE user_id = ? AND bot_id = ?",

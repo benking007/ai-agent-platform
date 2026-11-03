@@ -1,7 +1,7 @@
 .instrument-detail-dialog { --accent: var(--brand); --focus-line: var(--brand); --candle-up: #c51d46; --candle-down: #16805b; font-size: 15px; line-height: 1.8; }
 .instrument-detail-dialog .modal-card.feature-dialog { width: min(800px, calc(100vw - 48px)); max-width: 800px; height: min(940px, calc(100dvh - 48px)); max-height: calc(100dvh - 48px); padding: 24px 32px 18px; border-radius: 26px; }
-.instrument-detail-dialog .feature-body { padding: 28px 2px; overscroll-behavior: contain; scrollbar-gutter: stable; min-height: 0; }
-.instrument-detail-dialog .feature-actions { padding-top: 16px; }
+.instrument-detail-dialog .feature-body { padding: 28px 2px 84px; overscroll-behavior: contain; scrollbar-gutter: stable; min-height: 0; scroll-padding-bottom: 84px; }
+.instrument-detail-dialog .feature-actions { position: relative; z-index: 1; padding-top: 16px; background: var(--surface); }
 .instrument-detail-dialog .feature-header .modal-title { font-size: 17px; font-weight: 500; color: var(--muted); }
 .instrument-detail-dialog .feature-dialog:focus-visible { outline: none; }
 .instrument-topline { display: flex; align-items: center; justify-content: space-between; gap: 32px; margin-bottom: 28px; }
@@ -38,15 +38,15 @@
 .instrument-ranges { display: flex; flex-wrap: wrap; gap: 4px; padding: 4px; border-radius: 10px; background: var(--soft); }
 .instrument-ranges button { font: inherit; font-size: 14px; min-height: 36px; cursor: pointer; border: 0; background: transparent; color: var(--muted); border-radius: 7px; padding: 6px 10px; }
 .instrument-ranges button[aria-pressed=true] { color: var(--brand-link); background: var(--surface); box-shadow: 0 1px 4px #0001; }
-.instrument-chart { min-height: 320px; color: var(--brand); }
-.instrument-chart-section { scroll-margin-top: 12px; }
-.instrument-chart-plot { overflow-x: auto; min-height: 280px; }
-.instrument-chart-plot > svg { display: block; height: 280px; width: auto; min-width: 100%; max-width: none; }
+.instrument-chart { min-height: 0; color: var(--brand); }
+.instrument-chart-section { scroll-margin-top: 12px; scroll-margin-bottom: 24px; }
+.instrument-chart-plot { overflow: hidden; min-height: 0; }
+.instrument-chart-plot > svg { display: block; width: 100%; height: auto; min-width: 0; max-width: 100%; }
 .instrument-chart text { fill: var(--muted); font-size: 14px; font-family: inherit; font-variant-numeric: tabular-nums; }
 .instrument-gridline { stroke: var(--line); stroke-dasharray: 3 5; }
-.instrument-chart-readout { display: flex; gap: 14px; justify-content: flex-end; align-items: baseline; color: var(--ink); min-height: 36px; padding-right: 26px; font-variant-numeric: tabular-nums; }
-.instrument-chart-readout span { font-size: 13px; color: var(--muted); }
-.instrument-chart-readout strong { font-size: 19px; }
+.instrument-chart-readout { display: flex; gap: 14px; justify-content: flex-end; align-items: baseline; color: var(--ink); min-height: 36px; padding-right: 26px; font-variant-numeric: tabular-nums; min-width: 0; }
+.instrument-chart-readout .instrument-chart-crosshair { font-size: 13px; color: var(--muted); white-space: nowrap; }
+.instrument-chart-readout strong { font-size: 19px; white-space: nowrap; }
 .instrument-chart-data { color: var(--muted); font-size: 13px; }
 .instrument-chart-data summary { cursor: pointer; padding: 8px 0; width: fit-content; }
 .instrument-chart-data > div { max-height: 300px; overflow: auto; }
@@ -141,7 +141,7 @@ html[data-theme="dark"] .instrument-detail-dialog .down { color: #69cba0; }
 html[data-theme="dark"] .instrument-detail-dialog { --candle-up: #ff7898; --candle-down: #69cba0; }
 @media (max-height: 900px) {
   .instrument-detail-dialog .modal-card.feature-dialog { padding-top: 16px; padding-bottom: 12px; }
-  .instrument-detail-dialog .feature-body { padding-top: 12px; padding-bottom: 8px; }
+  .instrument-detail-dialog .feature-body { padding-top: 12px; padding-bottom: 84px; scroll-padding-bottom: 84px; }
   .instrument-topline { margin-bottom: 12px; gap: 16px; }
   .instrument-topline h2 { font-size: 26px; margin: 2px 0 6px; }
   .instrument-quote-grid, .instrument-quote-skeleton { padding: 10px 0; margin-bottom: 8px; }
@@ -150,13 +150,13 @@ html[data-theme="dark"] .instrument-detail-dialog { --candle-up: #ff7898; --cand
   .instrument-section { padding-bottom: 16px; margin-bottom: 16px; }
   .instrument-section > header { margin-bottom: 10px; }
   .instrument-section h3 { font-size: 20px; }
-  .instrument-chart, .instrument-chart-plot { min-height: 240px; }
-  .instrument-chart-plot > svg { height: 240px; }
+  .instrument-chart, .instrument-chart-plot { min-height: 0; }
+  .instrument-chart-plot > svg { height: auto; }
 }
 @media (max-width: 760px) {
   .modal-overlay.instrument-detail-dialog { padding: 0; }
   .instrument-detail-dialog .modal-card.feature-dialog { border: 0; width: 100vw; height: 100dvh; max-height: 100dvh; border-radius: 0; padding: calc(16px + env(safe-area-inset-top, 0px)) 20px calc(12px + env(safe-area-inset-bottom, 0px)); }
-  .instrument-detail-dialog .feature-body { padding-top: 24px; }
+  .instrument-detail-dialog .feature-body { padding-top: 24px; padding-bottom: 84px; scroll-padding-bottom: 84px; }
   .instrument-detail-dialog .feature-actions { padding-top: 12px; }
   .instrument-topline { flex-direction: column; gap: 24px; align-items: flex-start; margin-bottom: 24px; }
   .instrument-topline h2 { font-size: 30px; }
@@ -176,9 +176,11 @@ html[data-theme="dark"] .instrument-detail-dialog { --candle-up: #ff7898; --cand
   .instrument-section h3 { font-size: 22px; }
   .instrument-metric { padding: 16px; min-height: 160px; }
   .instrument-metric > strong { font-size: 28px; }
-  .instrument-chart, .instrument-chart-plot { min-height: 220px; }
-  .instrument-chart-plot > svg { height: 220px; }
+  .instrument-chart, .instrument-chart-plot { min-height: 0; }
+  .instrument-chart-plot > svg { height: auto; }
   .instrument-chart text { font-size: 16px; }
+  .instrument-chart-readout { justify-content: flex-start; overflow-x: auto; padding-right: 0; }
+  .instrument-chart-crosshair { display: none; }
   .instrument-price-skeleton { width: 140px; height: 44px; }
   .instrument-chart-skeleton { min-height: 170px; }
   .instrument-ranges button { min-height: 38px; padding: 7px 10px; }

@@ -25,4 +25,14 @@ test('instrument detail footer no longer keeps an always-on watchlist group sele
   assert.match(dialogSource, /export function WatchlistGroupDialog/);
   assert.match(dialogSource, /默认分组/);
   assert.match(dialogSource, /watchlistGroupLabel/);
+  assert.match(dialogSource, /preserveAspectRatio="xMidYMid meet"/);
+  assert.match(dialogSource, /chartScale\(/);
+  assert.match(dialogSource, /applyLiveCandle\(history\?\.points, quote, market\)/);
+  assert.doesNotMatch(dialogSource, /同业估值参考/);
+  assert.match(dialogSource, /peersHeading/);
+  assert.match(css, /\.instrument-chart-plot \{ overflow: hidden/);
+  assert.doesNotMatch(css, /\.instrument-chart-plot \{[^}]*overflow-x:\s*auto/);
+  assert.match(css, /\.instrument-detail-dialog \.feature-body \{[^}]*padding-bottom: 84px/);
+  assert.match(css, /\.instrument-chart-crosshair \{ display: none; \}/);
+  assert.match(css, /\.instrument-chart-readout strong \{[^}]*white-space: nowrap/);
 });
