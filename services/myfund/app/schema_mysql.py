@@ -1515,3 +1515,7 @@ MYSQL_TABLES[:0] = ['mybot_research_revision']
 from .mybot_turn_schema import turn_schema as _turn_schema, turn_tables as _turn_tables
 MYSQL_SCHEMA += _turn_schema(mysql=True)
 MYSQL_TABLES[:0] = list(_turn_tables())
+
+from .mybot_transcript_schema import MYSQL_DDL as _mybot_transcript_ddl
+MYSQL_SCHEMA += _mybot_transcript_ddl + ";\n"
+MYSQL_TABLES[:0] = ["mybot_transcript_compaction"]

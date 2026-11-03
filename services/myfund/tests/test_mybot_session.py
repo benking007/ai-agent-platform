@@ -357,6 +357,13 @@ class InjectShapeTests(unittest.IsolatedAsyncioTestCase):
 
 
 class SoftTriggerTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self) -> None:
+        # These cases cover the legacy extractive worker's rollback mode.
+        # New L2 is enabled by default and owns compaction on its own path.
+        legacy = patch("app.config.MYBOT_CTX_COMPACT", False)
+        legacy.start()
+        self.addCleanup(legacy.stop)
+
     @classmethod
     def setUpClass(cls) -> None:
         init_db()

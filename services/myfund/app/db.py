@@ -1022,6 +1022,9 @@ def init_db() -> None:
                     "mybot session schema unavailable; transcript inject falls back",
                     exc_info=True,
                 )
+            from .mybot_transcript_store import ensure_mybot_transcript_compaction_schema
+
+            ensure_mybot_transcript_compaction_schema(conn)
             try:
                 ensure_mybot_p2_schema(conn)
             except Exception:
@@ -1184,6 +1187,9 @@ def init_db() -> None:
                 "mybot session schema unavailable; transcript inject falls back",
                 exc_info=True,
             )
+        from .mybot_transcript_store import ensure_mybot_transcript_compaction_schema
+
+        ensure_mybot_transcript_compaction_schema(conn)
         try:
             from .mybot_push import ensure_mybot_push_schema
 

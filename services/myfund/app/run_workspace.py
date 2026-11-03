@@ -1454,3 +1454,154 @@ def read_run_file(
         return text
     note = f"\n…[已截断，原长 {len(text)} 字；可调大 max_chars 后重读]"
     return text[: max(0, limit - len(note))] + note
+
+
+# MyBot uses a separate canonical namespace. A Bot id is not an automation
+# task id, and binding one never creates/changes an automation task.
+def _mybot_id(name: str, value: Any) -> str:
+    text = str(value)
+    if isinstance(value, bool) or not re.fullmatch(r"[1-9][0-9]{0,18}", text):
+        raise RunWorkspacePathError(f"非法 MyBot {name}")
+    return text
+
+
+def _no_symlinks_below(base: Path, candidate: Path) -> None:
+    try:
+        relative = candidate.relative_to(base)
+    except ValueError as exc:
+        raise RunWorkspacePathError("MyBot 运行路径越界") from exc
+    current = base
+    for part in relative.parts:
+        current = current / part
+        if current.is_symlink():
+            raise RunWorkspacePathError("MyBot 运行路径不允许符号链接")
+
+
+def mybot_workspace_path(user_id: Any, bot_id: Any, run_id: Any) -> Path:
+    base = automation_workspace_root()
+    root = (base / _mybot_id("user_id", user_id) / "mybot"
+            / _mybot_id("bot_id", bot_id) / _mybot_id("run_id", run_id))
+    _no_symlinks_below(base, root)
+    return root
+
+
+def validate_mybot_workspace_root(run_root: str | Path, *, user_id: Any,
+                                  bot_id: Any, run_id: Any) -> Path:
+    expected = mybot_workspace_path(user_id, bot_id, run_id)
+    supplied = Path(os.path.abspath(Path(run_root).expanduser()))
+    if supplied != expected:
+        raise RunWorkspacePathError("MyBot workspace 身份不匹配")
+    _no_symlinks_below(automation_workspace_root(), supplied / "manifest.json")
+    manifest = supplied / "manifest.json"
+    if manifest.exists():
+        try:
+            data = json.loads(manifest.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise RunWorkspaceError("MyBot manifest 无法读取") from exc
+        identity = {"user_id": str(user_id), "bot_id": str(bot_id), "run_id": str(run_id)}
+        if not isinstance(data, dict) or data.get("kind") != "mybot_run" or any(
+                str(data.get(key)) != value for key, value in identity.items()):
+            raise RunWorkspacePathError("MyBot manifest 身份不匹配")
+    return supplied
+
+
+def create_mybot_workspace(user_id: Any, bot_id: Any, run_id: Any) -> Path:
+    root = mybot_workspace_path(user_id, bot_id, run_id)
+    with _manifest_lock(root):
+        validate_mybot_workspace_root(root, user_id=user_id, bot_id=bot_id, run_id=run_id)
+        output_dir = root / "derived" / "tool_outputs"
+        _no_symlinks_below(automation_workspace_root(), output_dir)
+        output_dir.mkdir(parents=True, exist_ok=True)
+        if not (root / "manifest.json").exists():
+            _write_json(root / "manifest.json", {
+                "schema_version": 1, "kind": "mybot_run", "user_id": int(user_id),
+                "bot_id": int(bot_id), "run_id": int(run_id), "created_at": _now_text(),
+                "files": [],
+            })
+    return root
+
+
+def record_mybot_tool_output(run_root: str | Path, *, user_id: Any, bot_id: Any,
+                            run_id: Any, tool_name: str, content: str,
+                            sequence: int = 0) -> dict[str, Any]:
+    """Keep original UTF-8 bytes in a unique, non-overwriting run-owned file."""
+    root = validate_mybot_workspace_root(run_root, user_id=user_id, bot_id=bot_id, run_id=run_id)
+    raw = str(content)
+    encoded = raw.encode("utf-8")
+    if len(encoded) > RUN_FILE_MAX_BYTES:
+        raise RunWorkspaceError("MyBot 工具原文超过运行文件读取上限")
+    with _manifest_lock(root):
+        validate_mybot_workspace_root(root, user_id=user_id, bot_id=bot_id, run_id=run_id)
+        directory = root / "derived" / "tool_outputs"
+        _no_symlinks_below(automation_workspace_root(), directory)
+        directory.mkdir(parents=True, exist_ok=True)
+        relative = f"derived/tool_outputs/{max(0, int(sequence)):04d}_{_safe_stem(tool_name)}_{os.urandom(12).hex()}.txt"
+        destination = root / relative
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(destination, flags, 0o600)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(encoded)
+            handle.flush()
+            os.fsync(handle.fileno())
+        # Re-check before publishing the path. A failed update leaves the
+        # private raw file, but the caller returns the full original response.
+        validate_mybot_workspace_root(root, user_id=user_id, bot_id=bot_id, run_id=run_id)
+        _no_symlinks_below(automation_workspace_root(), destination)
+        manifest = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
+        entry = {"path": relative, "size": len(encoded), "chars": len(raw),
+                 "sha256": hashlib.sha256(encoded).hexdigest(), "tool": str(tool_name),
+                 "sequence": max(0, int(sequence))}
+        manifest.setdefault("files", []).append(entry)
+        _write_json(root / "manifest.json", manifest)
+        return entry
+
+
+def read_mybot_run_file(run_root: str | Path, path: str | Path, *, user_id: Any,
+                       bot_id: Any, run_id: Any, max_chars: int = RUN_FILE_DEFAULT_CHARS,
+                       offset: int = 0, response_max_chars: int | None = None) -> str:
+    """Only a registered relative file from this exact owner/Bot/run is readable."""
+    root = validate_mybot_workspace_root(run_root, user_id=user_id, bot_id=bot_id, run_id=run_id)
+    candidate = Path(path)
+    if candidate.is_absolute() or not candidate.parts or any(part in {"..", "."} for part in candidate.parts):
+        raise RunWorkspacePathError("MyBot 运行文件只接受当前运行的相对路径")
+    relative = candidate.as_posix()
+    manifest = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
+    entries = {entry.get("path"): entry for entry in manifest.get("files", []) if isinstance(entry, dict)}
+    if relative != "manifest.json" and relative not in entries:
+        raise RunWorkspacePathError("MyBot 运行文件未在当前 manifest 注册")
+    target = root / candidate
+    _no_symlinks_below(automation_workspace_root(), target)
+    if not target.is_file() or target.stat().st_size > RUN_FILE_MAX_BYTES:
+        raise RunWorkspaceError("MyBot 运行文件不存在或超过读取上限")
+    raw = target.read_bytes()
+    if relative in entries and hashlib.sha256(raw).hexdigest() != entries[relative].get("sha256"):
+        raise RunWorkspaceError("MyBot 运行文件完整性校验失败")
+    text = raw.decode("utf-8")
+    start = max(0, int(offset))
+    limit = max(1, min(int(max_chars), 200000))
+    end = min(len(text), start + limit)
+    response_limit = max(1, int(response_max_chars)) if response_max_chars else None
+    if start == 0 and end == len(text) and (response_limit is None or len(text) <= response_limit):
+        return text
+
+    def page(endpoint: int) -> str:
+        return json.dumps({"path": relative, "content": text[start:endpoint], "offset": start,
+                           "total_chars": len(text), "next_offset": endpoint if endpoint < len(text) else None}, ensure_ascii=False)
+
+    result = page(end)
+    if response_limit is None or len(result) <= response_limit:
+        return result
+    # Escaped quotes, control characters and backslashes can expand JSON far
+    # beyond max_chars. Bound the final transport string without re-reading
+    # disk or losing characters; next_offset always follows the actual slice.
+    low, high, fitted = min(len(text), start + 1), end, None
+    while low <= high:
+        middle = (low + high) // 2
+        candidate_page = page(middle)
+        if len(candidate_page) <= response_limit:
+            fitted, low = candidate_page, middle + 1
+        else:
+            high = middle - 1
+    if fitted is None:
+        raise RunWorkspaceError("MyBot 文件响应预算过小，无法容纳分页引用")
+    return fitted

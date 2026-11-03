@@ -294,6 +294,9 @@ def record_succeeded_user_turn(
 
 def _prepare_session_compact(*, user_id: int, bot_id: int) -> int | None:
     """DB-only eligibility and CAS; safe for a background thread."""
+    from .mybot_transcript_store import transcript_compaction_enabled
+    if transcript_compaction_enabled():
+        return None
     if not session_transcript_enabled():
         return None
     session = _load_session(int(user_id), int(bot_id))
@@ -370,6 +373,9 @@ async def enqueue_session_compact(*, user_id: int, bot_id: int) -> bool:
 
 def apply_session_compact(*, user_id: int, bot_id: int) -> bool:
     """把尾部之前的条目折进摘要，并前移 first_kept。没有可折的内容则不动。"""
+    from .mybot_transcript_store import transcript_compaction_enabled
+    if transcript_compaction_enabled():
+        return False
     if not session_transcript_enabled():
         return False
     session = _load_session(int(user_id), int(bot_id))

@@ -40,6 +40,18 @@ def _inside(root: Path, candidate: Path) -> Path | None:
     return resolved if resolved.exists() else None
 
 
+def _private_mybot_root(user_id: int, bot_id: int) -> Path | None:
+    """Only the canonical owned Bot directory; never follow owner symlinks."""
+    base = Path(config.ARTIFACTS_ROOT).expanduser().resolve()
+    candidate = base / str(int(user_id)) / 'mybot' / str(int(bot_id))
+    current = base
+    for part in candidate.relative_to(base).parts:
+        current = current / part
+        if current.is_symlink():
+            return None
+    return candidate if candidate.is_dir() else None
+
+
 @contextmanager
 def _staged_files():
     """Move files aside before commit; a failed transaction restores them."""
@@ -158,6 +170,9 @@ def delete_owned_bot(user_id: int, bot_id: int) -> None:
 
             artifacts = Path(config.ARTIFACTS_ROOT) / str(uid) / 'artifacts'
             workspace = Path(config.ARTIFACTS_ROOT)
+            private_root = _private_mybot_root(uid, bid)
+            if private_root is not None:
+                files.add(private_root)
             for run in task_runs:
                 path = _inside(artifacts, workspace / str(run.get('output_path') or ''))
                 if path and path.is_file():
@@ -221,7 +236,7 @@ def delete_owned_bot(user_id: int, bot_id: int) -> None:
             for table in turn_tables():
                 if {'user_id', 'bot_id'}.issubset(cols(table)):
                     remove(table, 'user_id = ? AND bot_id = ?', (uid, bid))
-            for table in ('mybot_research_revision', 'mybot_task_approval', 'library_item', 'expert_call', 'mybot_memo', 'mybot_session', 'mybot_history_summary', 'mybot_history_focus', 'route_example', 'mybot_run'):
+            for table in ('mybot_transcript_compaction', 'mybot_research_revision', 'mybot_task_approval', 'library_item', 'expert_call', 'mybot_memo', 'mybot_session', 'mybot_history_summary', 'mybot_history_focus', 'route_example', 'mybot_run'):
                 if {'user_id', 'bot_id'}.issubset(cols(table)):
                     remove(table, 'user_id = ? AND bot_id = ?', (uid, bid))
             if 'bot_id' in cols('mybot_memo_config'):

@@ -449,6 +449,12 @@ def fit_mybot_request_context(
     item = latest_unit[0]
     text = str(item.get("content") or "")
     if item.get("role") == "user" and text.startswith(MYBOT_HISTORY_EVIDENCE_PREFIX):
+        # The fitter owns the outbound list, not its source dictionaries.
+        # Keep checkpoints/history immutable even during the binary search.
+        source_item = item
+        item = dict(source_item)
+        messages[:] = [item if row is source_item else row for row in messages]
+        latest_unit[0] = item
         original = text
         note = "\n…[较早正文因输入预算省略；可用 library_list / library_preview 检索完整资料]…\n"
         low, high, fitted = 0, len(original), ""

@@ -1265,6 +1265,24 @@ async def _h_read_run_file(args: dict) -> str:
         return _err("读取运行文件失败: 缺少当前 run workspace 上下文")
     if not path:
         return _err("读取运行文件失败: 缺少 path")
+    if args.get("_surface") == "mybot_local":
+        from .run_workspace import read_mybot_run_file
+        from . import config
+
+        offset = _int(args, "offset", 0, 0, 100_000_000)
+        if isinstance(offset, str):
+            return offset
+        try:
+            cap = getattr(config, "MYBOT_TOOL_RESULT_MAX_CHARS", 32000)
+            if cap:
+                max_chars = min(max_chars, max(256, cap - 2000))
+            return await asyncio.to_thread(
+                read_mybot_run_file, run_root, path, user_id=user_id,
+                bot_id=args.get("_bot_id"), run_id=run_id,
+                offset=offset, max_chars=max_chars, response_max_chars=cap or None,
+            )
+        except Exception as exc:
+            return _err(f"读取运行文件失败: {exc}")
     identity_values = (user_id, task_id, run_id)
     require_identity = bool(args.get("_orchestration_context"))
     if require_identity and not all(identity_values):
@@ -3804,7 +3822,8 @@ _reg(
 )
 _reg(
     "read_run_file",
-    "读取当前自动化 run 的 manifest、inputs、derived 或 final 文件。"
+    "读取当前 run 的已归档文件。MyBot 使用落盘提示中的相对 path 和 offset 分页；"
+    "自动化可读取 manifest、inputs、derived 或 final 文件。"
     "path 可为提示词给出的绝对路径或 manifest 中的相对路径；"
     "路径严格限制在当前 run workspace 内，不能读取其它 run。",
     _schema(
@@ -3817,6 +3836,8 @@ _reg(
                 "type": "integer",
                 "description": "返回最大字符数 256-200000，默认 16000",
             },
+            "offset": {"type": "integer", "minimum": 0,
+                       "description": "MyBot 归档文件的起始字符位置，默认 0；按 next_offset 继续读取"},
         },
         ["path"],
     ),

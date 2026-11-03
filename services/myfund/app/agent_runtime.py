@@ -2375,10 +2375,21 @@ async def run_agent(
                         context[key][:] = restored_value
                     else:
                         context[key] = restored_value
+            compact_state = recovered.get("_mybot_transcript_budget_state")
+            if isinstance(compact_state, dict) and compact_state.get("owner") == [context.get(key) for key in ("user_id", "bot_id", "run_id")]:
+                current_state = context.setdefault("_mybot_transcript_budget_state", {})
+                current_state.clear()
+                current_state.update(compact_state)
             if mybot_request_context is not None:
                 mybot_request_context.protocol_archive = recovered.get("protocol_archive", [])
                 mybot_request_context.observations = recovered.get("observations", {})
+                from .mybot_request_context import CHECKPOINT_PREFIX
+                mybot_request_context.checkpoint = next((row for row in messages
+                    if row.get("role") == "user" and isinstance(row.get("content"), str)
+                    and row["content"].startswith(CHECKPOINT_PREFIX)), None)
                 mybot_request_context.archive_chars = sum(_messages_chars(group) for group in mybot_request_context.protocol_archive)
+                mybot_request_context.archive_chars += sum(len(str(row.get("result") or ""))
+                    for row in mybot_request_context.observations.values() if row.get("recovery_only"))
                 active = []
                 mapping = recovered.get("schema_mapping", {})
                 for name in recovered.get("active_tools", []):
@@ -2387,16 +2398,26 @@ async def run_agent(
                         active.append(name)
                 if active:
                     mybot_request_context.active = active
+            if mybot_request_context is not None:
+                from .mybot_tool_clearing import resolve_context_budget_settings
+                if resolve_context_budget_settings(mybot_input_tokens).compact_enabled:
+                    from .mybot_transcript_store import load_run_compaction
+                    from .mybot_transcript_compaction import restore_committed_compaction
+
+                    committed = await asyncio.to_thread(load_run_compaction, context)
+                    if committed:
+                        # The final row was just appended as a fresh resume
+                        # warning. Exact-match against the restored protocol,
+                        # then retain that current warning after projection.
+                        resumed = messages[:-1]
+                        if restore_committed_compaction(resumed, committed, context=context,
+                                on_archived=mybot_request_context.register_compaction_source):
+                            messages[:] = [*resumed, messages[-1]]
 
     def _manage_run_context() -> None:
         if mybot_input_tokens is not None:
-            # All genuine system constraints count toward the same allowance;
-            # never silently cut them at a separate 40K-character boundary.
-            # Historical prose has already moved out of system authority.
-            fit_mybot_request_context(
-                messages, mybot_request_context.payload() or None,
-                mybot_input_tokens, prepared_history,
-            )
+            # MyBot uses L1 -> L2 -> hard fitting on an outbound copy. Fitting
+            # here would discard evidence before either recovery can inspect it.
             return
         _manage_context(
             messages,
@@ -2469,6 +2490,18 @@ async def run_agent(
             on_event=on_event,
         )
 
+    async def _measured_completion(*args, **kwargs):
+        response = await metered_completion(*args, **kwargs)
+        if mybot_input_tokens is not None and isinstance(response, dict):
+            from .mybot_transcript_compaction import run_budget_state
+            piece = response.get("usage") or {}
+            value = piece.get("prompt_tokens", piece.get("input_tokens")) if isinstance(piece, dict) else None
+            if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+                state = run_budget_state(context)
+                state["upstream_last_input_tokens"] = value
+                state["usage_measurement"] = "provider_usage"
+        return response
+
     async def _completion(
         *,
         tools_payload: list[dict[str, Any]] | None,
@@ -2484,20 +2517,58 @@ async def run_agent(
         if extra_messages:
             request_messages = [*messages, *extra_messages]
         if mybot_input_tokens is not None:
+            from .mybot_tool_clearing import apply_context_budget, resolve_context_budget_settings
+            from .mybot_transcript_compaction import compact_during_turn, run_budget_state
+
+            budget_settings = resolve_context_budget_settings(mybot_input_tokens)
+
+            def outbound_view():
+                raw = [*messages, *(extra_messages or [])]
+                if tools_payload is None:
+                    # Finalization has no reader. Keep complete live evidence
+                    # or a committed L2 summary, never unreadable L1 placeholders.
+                    return raw, None
+                projection = apply_context_budget(raw, budget_settings, tools=tools_payload)
+                if projection.cleared.applied and mybot_request_context is not None:
+                    refs = mybot_request_context.register_cleared_observations(raw, projection.cleared.cleared_calls)
+                    if refs:
+                        projection = apply_context_budget(raw, budget_settings, tools=tools_payload,
+                                                          recovery_references=refs)
+                return list(projection.messages), projection
+
+            request_messages, projection = outbound_view()
+            after_l1 = estimate_mybot_request_tokens(request_messages, tools_payload)
+            # Prior usage is a floor only while the same unshrunk projection
+            # grows. A stale large request must not undo actual L1 savings.
+            budget_state = run_budget_state(context)
+            if not projection or not projection.cleared.applied:
+                after_l1 = max(after_l1, int(budget_state.get("upstream_last_input_tokens") or 0))
+            # One accepted user message shares its latch across research phases.
+            # Delegated agents cannot compact the parent's transcript.
+            if role_key == "invest" and not context.get("_specialist_subagent") and not context.get("_mybot_turn_subtask"):
+                compacted = await compact_during_turn(messages, after_l1_tokens=after_l1,
+                    budget=budget_settings, model=effective_key, context=context,
+                    history=prepared_history, on_usage=lambda piece: _add_usage(usage, piece),
+                    on_archived=mybot_request_context.register_compaction_source if mybot_request_context else None,
+                    final=active_model_final)
+                if compacted:
+                    tools_payload = mybot_request_context.payload() or None if tools_payload is not None else None
+                    request_messages, projection = outbound_view()
             fits = fit_mybot_request_context(
                 request_messages, tools_payload, mybot_input_tokens, prepared_history,
             )
-            if request_messages is not messages:
-                kept_ids = {id(item) for item in request_messages}
-                history_ids = {id(item) for item in prepared_history}
-                messages[:] = [item for item in messages
-                               if id(item) not in history_ids or id(item) in kept_ids]
             recovered_rounds = 0
             final_evidence_projection = False
-            if not fits and mybot_request_context is not None and tools_payload is None:
+            needs_final_evidence = bool(mybot_request_context is not None
+                and any(not row.get("recovery_only") for row in mybot_request_context.observations.values()))
+            if mybot_request_context is not None and tools_payload is None and (not fits or needs_final_evidence):
                 projected, recovered_rounds = mybot_request_context.project_final_context(
                     request_messages, history=prepared_history,
                 )
+                # A small preview fitting the request does not make an old
+                # hard checkpoint complete. With no reader, expand its full
+                # receipts or fail closed; never finalize from an empty index.
+                fits = False
                 if projected is not None:
                     request_messages = projected
                     final_evidence_projection = True
@@ -2514,8 +2585,8 @@ async def run_agent(
                 recovered_rounds = mybot_request_context.archive_completed(
                     messages, history=prepared_history, extra_messages=extra_messages,
                 )
-                request_messages = [*messages, *extra_messages] if extra_messages else messages
                 tools_payload = mybot_request_context.payload() or None
+                request_messages, projection = outbound_view()
                 fits = fit_mybot_request_context(
                     request_messages, tools_payload, mybot_input_tokens, prepared_history,
                 )
@@ -2535,6 +2606,12 @@ async def run_agent(
                 "archived_chars": mybot_request_context.archive_chars,
                 "archive_limit_reached": mybot_request_context.archive_limit_reached,
                 "final_evidence_projection": final_evidence_projection,
+                "l1_emergency": bool(projection and projection.emergency),
+                "l1_cleared_results": projection.cleared.cleared_count if projection else 0,
+                "l1_chars_freed": projection.cleared.chars_freed if projection else 0,
+                "effective_compact_line": budget_settings.effective_compact_line,
+                "usage_measurement": budget_state.get("usage_measurement", "estimate"),
+                "upstream_last_input_tokens": budget_state.get("upstream_last_input_tokens"),
                 "estimator": "cjk1_other4_plus_10pct_and_1k; image8k",
             }
             if not fits:
@@ -2550,6 +2627,10 @@ async def run_agent(
                     "请减少本轮附件内容或联系管理员核查配置，无需清空原会话；"
                     "未截断当前问题或工具协议。"
                 )
+            if projection and projection.cleared.applied:
+                logger.info("mybot context L1 emergency=%s cleared=%s freedChars=%s estimatedInput=%s",
+                    projection.emergency, projection.cleared.cleared_count,
+                    projection.cleared.chars_freed, context["_mybot_context_budget"]["estimated_input_tokens"])
         request_tool_allowlist = [
             item["function"]["name"] for item in tools_payload or []
         ]
@@ -2638,7 +2719,7 @@ async def run_agent(
         if thinking is not None:
             completion_kwargs["thinking"] = dict(thinking)
         if not answer_stream_enabled:
-            response = await metered_completion(
+            response = await _measured_completion(
                 chat_completion, effective_key, request_messages, context=context,
                 step_id=active_model_step, final=active_model_final,
                 attempt_kind=active_attempt_kind,
@@ -2688,7 +2769,7 @@ async def run_agent(
                 )
 
         try:
-            return await metered_completion(
+            return await _measured_completion(
                 chat_completion, effective_key, request_messages, context=context,
                 step_id=active_model_step, final=active_model_final,
                 attempt_kind=active_attempt_kind + "_stream",
@@ -2713,7 +2794,7 @@ async def run_agent(
                 effective_key,
                 exc,
             )
-            return await metered_completion(chat_completion, effective_key, request_messages, context=context,
+            return await _measured_completion(chat_completion, effective_key, request_messages, context=context,
                                             step_id=active_model_step, final=active_model_final,
                                             attempt_kind=("retry_" if active_attempt_kind == "retry" else "") + "stream_fallback",
                                             stage="finalization" if active_model_final else str((context or {}).get("_mybot_turn_stage") or "main"), **completion_kwargs)
@@ -4092,6 +4173,14 @@ async def run_agent(
                         sequence=tool_output_sequence,
                         context=context,
                     )
+                if (isinstance(context, dict) and context.get("surface") == "mybot_local"
+                        and "read_run_file" in (tools_allowlist or [])):
+                    from .mybot_tool_results import prepare_mybot_tool_result
+
+                    tool_output_sequence += 1
+                    message_result = await asyncio.to_thread(prepare_mybot_tool_result,
+                        message_result, name=name, context=context, sequence=tool_output_sequence,
+                        child=name in {"dispatch_subagent", "dispatch_to_expert"}, raw_result_text=result_text)
                 messages.append(
                     {
                         "role": "tool",
@@ -4109,6 +4198,8 @@ async def run_agent(
                     "protocol_archive": mybot_request_context.protocol_archive if mybot_request_context is not None else [],
                     "observations": mybot_request_context.observations if mybot_request_context is not None else {},
                     "tool_names": list(tool_names), "checkpointed_at": time.time()}
+                if "_mybot_transcript_budget_state" in context:
+                    checkpoint_payload["_mybot_transcript_budget_state"] = context["_mybot_transcript_budget_state"]
                 for key in ("_mybot_research_evidence_state", "_mybot_research_findings_state", "_research_models", "_mybot_research_prior_state", "_mybot_research_spec", "_mybot_research_guides", "_mybot_turn_questions"):
                     if key in context:
                         checkpoint_payload[key] = context[key]

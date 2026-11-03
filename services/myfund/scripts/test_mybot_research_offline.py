@@ -19,6 +19,8 @@ from contextlib import ExitStack
 from unittest.mock import patch
 
 MODULES = [
+    "test_mybot_tool_clearing", "test_mybot_tool_results", "test_mybot_child_result_bypass",
+    "test_mybot_transcript_compaction", "test_mybot_transcript_store", "test_mybot_context_pipeline",
     "test_mybot_public_response", "test_mybot_output_badcase", "test_mybot_public_delivery",
     "test_mybot_library_public", "test_mybot_library_diagnostics", "test_mybot_stream_publication", "test_mybot_public_edge_paths",
     "test_mybot_progress", "test_mybot_peer_thread",
@@ -61,6 +63,7 @@ def main() -> int:
             "TMPDIR": directory, "DB_ENGINE": "sqlite", "DB_PATH": str(Path(directory) / "review.db"),
             "MYFUND_SESSIONS_DIR": str(Path(directory) / "sessions"), "MYFUND_DISABLE_DOTENV": "1",
             "MYFUND_UPLOAD_DIR": str(Path(directory) / "uploads"),
+            "MYFUND_ARTIFACTS_ROOT": str(Path(directory) / "workspaces"),
             "MYFUND_ALLOW_DEV_SECRET": "1", "MYFUND_ALLOW_LEGACY_REGISTER": "1",
             "JWT_SECRET": "offline-regression-synthetic-secret-20261031",
             "MYFUND_AGIM_ENABLED": "0", "MYFUND_SCHEDULER_ENABLED": "0", "MYFUND_IFUND_MCP_ENABLED": "0",

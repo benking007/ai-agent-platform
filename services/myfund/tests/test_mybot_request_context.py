@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import copy
 import json
+from pathlib import Path
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -196,8 +198,125 @@ class MybotRequestContextTests(unittest.TestCase):
             self.assertEqual(messages, original)
             self.assertEqual(state.protocol_archive, [])
 
+    def test_restored_mixed_hard_archive_and_l1_only_receipts_require_rebound_checkpoint(self):
+        from app.mybot_tool_clearing import ClearedToolCall
+        tools = [schema('agim_now')]
+        original = MybotRequestContext(tools, token_limit=6000)
+        full = '首部预览。' + '财报核验材料。' * 300 + '尾部关键财务数值731.25'
+        messages = [{'role': 'system', 'content': '当前平台约束'},
+                    {'role': 'user', 'content': '当前问题禁止下单'}, *group(1, result=full)]
+        self.assertEqual(original.archive_completed(messages, history=[]), 1)
+        recovery_only = group(9, result='RECOVERY_ONLY_ALREADY_SUMMARIZED_' * 3000)
+        original.register_cleared_observations(recovery_only, [ClearedToolCall(
+            1, 'web_fetch', recovery_only[1]['tool_call_id'], len(recovery_only[1]['content']))])
+        restored_messages = json.loads(json.dumps(messages, ensure_ascii=False))
+        restored = MybotRequestContext(tools, token_limit=6000)
+        restored.observations = copy.deepcopy(original.observations)
+        restored.protocol_archive = copy.deepcopy(original.protocol_archive)
+        untouched = copy.deepcopy(restored_messages)
+        # Recovered observation data must never make an unbound preview count
+        # as a complete final evidence packet.
+        projected, count = restored.project_final_context(restored_messages)
+        self.assertIsNone(projected)
+        self.assertEqual(count, 0)
+        self.assertEqual(restored_messages, untouched)
+        restored.checkpoint = next(row for row in restored_messages
+            if str(row.get('content', '')).startswith(CHECKPOINT_PREFIX))
+        projected, _ = restored.project_final_context(restored_messages)
+        self.assertIsNotNone(projected)
+        packet = next(row for row in projected if str(row.get('content', '')).startswith(FINAL_EVIDENCE_PREFIX))
+        facts = json.loads(packet['content'][packet['content'].index('{'):])['observations']
+        self.assertEqual([row['result'] for row in facts], [full])
+        rendered = json.dumps(projected, ensure_ascii=False)
+        self.assertIn('731.25', rendered)
+        self.assertNotIn('RECOVERY_ONLY_ALREADY_SUMMARIZED_', rendered)
+        self.assertNotIn('原始完整推理', rendered)
+        self.assertEqual(restored_messages, untouched)
+        self.assertLessEqual(estimate_mybot_request_tokens(projected, None), 6000)
+
+    def test_recovery_only_observations_do_not_require_missing_hard_checkpoint(self):
+        state = MybotRequestContext([], token_limit=6000)
+        state.observations['l1-a'] = {'id': 'l1-a', 'tool': 'web_fetch', 'call_id': 'a',
+            'arguments': '{}', 'result': 'RECOVERY_ONLY_RAW_' * 5000, 'recovery_only': True}
+        messages = [{'role': 'system', 'content': '平台约束'},
+                    {'role': 'user', 'content': '已有交接摘要以及当前问题'}]
+        original = copy.deepcopy(messages)
+        projected, count = state.project_final_context(messages)
+        self.assertEqual(projected, original)
+        self.assertEqual(count, 0)
+        self.assertNotIn('RECOVERY_ONLY_RAW_', str(projected))
+
 
 class MybotRequestRecoveryRuntimeTests(unittest.IsolatedAsyncioTestCase):
+    async def test_real_v2_restore_rebinds_mixed_checkpoint_before_no_tools_finalization(self):
+        await self._assert_restored_mixed_final_projection(reasoning_repeats=15000)
+
+    async def test_real_v2_restore_expands_hard_archive_even_when_raw_final_request_fits(self):
+        await self._assert_restored_mixed_final_projection(reasoning_repeats=500)
+
+    async def _assert_restored_mixed_final_projection(self, *, reasoning_repeats):
+        from app import config
+        from app.db import get_conn
+        from app.mybot_tool_clearing import ClearedToolCall
+        from app.mybot_turn_context import bind_turn_controller, reset_turn_controller
+        from app.mybot_turn_controller import TurnController
+        from app.mybot_turn_schema import turn_schema
+        from app.mybot_turn_store import claim_turn, ensure_turn
+        question = '核对恢复的完整资料，禁止下单。'
+        full = '首部预览。' + '历史财报完整核验材料。' * 300 + '尾部关键财务数值731.25'
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.multiple(config, DB_ENGINE='sqlite', DB_PATH=str(Path(directory) / 'restore.db'),
+                            MYBOT_CTX_CLEAR=False, MYBOT_CTX_COMPACT=False):
+            with get_conn() as conn:
+                conn.executescript("""
+CREATE TABLE mybot(id INTEGER PRIMARY KEY,user_id INTEGER,enabled INTEGER DEFAULT 1);
+CREATE TABLE mybot_run(id INTEGER PRIMARY KEY,user_id INTEGER,bot_id INTEGER,status TEXT,user_message TEXT,answer TEXT,error TEXT,execution_owner TEXT,execution_lease_until TEXT,created_at TEXT,finished_at TEXT);
+INSERT INTO mybot(id,user_id) VALUES(10,1);
+INSERT INTO mybot_run(id,user_id,bot_id,status,user_message,answer,created_at) VALUES
+ (100,1,10,'running','核对恢复的完整资料，禁止下单。','公开历史原文','2099-01-01 00:00:00');
+""" + turn_schema())
+            ensure_turn(1, 10, 100, text=question)
+            controller = TurnController.from_lease(1, 10, 100, claim_turn(1, 10, 100, owner='offline-recovery'))
+            archived = MybotRequestContext([schema('agim_now')], token_limit=6000)
+            messages = [{'role': 'system', 'content': '系统安全约束'},
+                        {'role': 'user', 'content': question}, *group(1, result=full)]
+            self.assertEqual(archived.archive_completed(messages, history=[]), 1)
+            l1 = group(9, result='RECOVERY_ONLY_OLD_RAW_' * 3000)
+            archived.register_cleared_observations(l1, [ClearedToolCall(
+                1, 'web_fetch', l1[1]['tool_call_id'], len(l1[1]['content']))])
+            original_ui = copy.deepcopy(messages)
+            controller.checkpoint({'messages': messages, 'history_positions': [],
+                'protocol_archive': archived.protocol_archive, 'observations': archived.observations,
+                'tool_names': ['agim_now']})
+            context = _context(20_000, user_id=1, bot_id=10, run_id=100, _mybot_work_turn=controller,
+                               _mybot_turn_limits={'model_steps': 2})
+            captured = []
+            live_response = _tool(2)
+            live_response['reasoning_content'] = 'PRIVATE_RESTORED_LIVE_REASONING_' + '复核' * reasoning_repeats
+            live_response['tool_calls'][0]['function']['arguments'] = '{"code":"alpha"}'
+            responses = [live_response, _answer('<final_answer>财务数值为731.25，相关经营表现应结合报告日期判断。</final_answer>')]
+            async def chat(key, current, **kwargs):
+                captured.append((copy.deepcopy(current), copy.deepcopy(kwargs)))
+                return responses.pop(0)
+            token = bind_turn_controller(controller, user_id=1, bot_id=10, run_id=100)
+            try:
+                with _runtime(chat, tools=[schema('agim_now')]):
+                    result = await run_agent('mybot_flash', question, context=context,
+                        tools_allowlist=['agim_now'], thinking={'type': 'enabled'}, max_iter=1)
+            finally:
+                reset_turn_controller(token)
+            self.assertIsNone(result.error)
+            self.assertEqual(len(captured), 2)
+            final_messages, final_kwargs = captured[-1]
+            self.assertIsNone(final_kwargs['tools'])
+            final_text = json.dumps(final_messages, ensure_ascii=False)
+            self.assertIn(full, final_text)
+            self.assertIn('731.25', final_text)
+            self.assertNotIn('RECOVERY_ONLY_OLD_RAW_', final_text)
+            self.assertNotIn('原始完整推理', final_text)
+            self.assertNotIn('PRIVATE_RESTORED_LIVE_REASONING_', final_text)
+            self.assertEqual(messages, original_ui)
+
     async def test_no_tools_finalization_recovers_complete_raw_evidence_without_reopening_tools(self):
         captured = []
         raw = '{"ok":true,"value":731.25,"source":"synthetic"}'

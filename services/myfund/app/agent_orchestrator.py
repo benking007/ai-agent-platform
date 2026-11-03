@@ -1041,6 +1041,62 @@ def _report_materials(gate: Mapping[str, Any]) -> list[dict[str, Any]]:
     ]
 
 
+async def _parent_report_materials(
+    gate: Mapping[str, Any], *, context: dict[str, Any],
+    tools: Sequence[str] | None,
+) -> list[dict[str, Any]]:
+    """Project long MyBot child reports once; keep the gate/evaluator intact.
+
+    A reader must be both requested and authorized. Tool-less writers retain
+    their complete material rather than receiving an unreadable file pointer.
+    """
+    materials = _report_materials(gate)
+    if (context.get("surface") != "mybot_local" or not tools
+            or "read_run_file" not in tools):
+        return materials
+    from . import config
+    try:
+        cap = max(0, min(int(getattr(config, "MYBOT_CHILD_RESULT_MAX_CHARS", 8000)), 20_000_000))
+    except (ValueError, TypeError, OverflowError):
+        cap = 8000
+    if cap == 0:
+        return materials
+    serialized = [json.dumps(material, ensure_ascii=False) for material in materials]
+    if all(len(raw) <= cap for raw in serialized):
+        return materials
+    from .skill_service import authorize_tool
+    try:
+        if not await asyncio.to_thread(authorize_tool, "read_run_file", context):
+            return materials
+    except Exception:
+        logger.warning("parent material recovery authorization unavailable", exc_info=True)
+        return materials
+    from .mybot_tool_results import prepare_mybot_tool_result
+    projected = []
+    for index, (material, raw) in enumerate(zip(materials, serialized), 1):
+        shown = await asyncio.to_thread(prepare_mybot_tool_result, raw,
+            name="child_research_report", context=context, sequence=index, child=True)
+        if shown == raw or "\n\n[结果已落盘]" not in shown:
+            projected.append(material)
+            continue
+        preview, pointer = shown.rsplit("\n\n[结果已落盘]", 1)
+        pointer = "\n\n[结果已落盘]" + pointer
+        def view(head):
+            return {"label": material.get("label"), "archived_material": head + pointer}
+        # The surrounding JSON escapes quotes/newlines in a preview. Count
+        # those bytes-as-characters too, preserving the complete recovery tail.
+        low, high, fitted = 0, len(preview), None
+        while low <= high:
+            keep = (low + high) // 2
+            candidate = view(preview[:keep])
+            if len(json.dumps(candidate, ensure_ascii=False)) <= cap:
+                fitted, low = candidate, keep + 1
+            else:
+                high = keep - 1
+        projected.append(fitted if fitted is not None else material)
+    return projected
+
+
 def _chat_subagent_runs(
     results: Sequence[Mapping[str, Any]],
     context: Mapping[str, Any] | None,
@@ -1224,9 +1280,11 @@ def _reader_gaps(gate: Mapping[str, Any]) -> list[dict[str, str]]:
     return gaps
 
 
-def _answer_first_claims(gate: Mapping[str, Any]) -> list[dict[str, Any]]:
+def _answer_first_claims(
+    gate: Mapping[str, Any], *, research_materials: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
     claims: list[dict[str, Any]] = []
-    for material in _report_materials(gate):
+    for material in _report_materials(gate) if research_materials is None else research_materials:
         for fact in material.get("facts") or []:
             if not isinstance(fact, Mapping) or fact.get("kind") != "inference":
                 continue
@@ -1249,11 +1307,20 @@ def _report_harness_prompt(
     user_prompt: str,
     gate: Mapping[str, Any],
     output_contract: Mapping[str, Any] | None = None,
+    *,
+    research_materials: list[dict[str, Any]] | None = None,
 ) -> str:
+    archived = bool(research_materials is not None and any(
+        "archived_material" in material for material in research_materials))
+    # Archived child claims share the child's input cap. Do not copy their
+    # potentially long reasoning chains from the raw gate into a second field.
+    # The writer can recover all claims from the same complete child JSON.
+    claims_materials = ([material for material in research_materials
+                         if "archived_material" not in material] if archived else None)
     contract = {
         "schema_version": 1,
         "reader_question": _public_text(user_prompt),
-        "answer_first_claims": _answer_first_claims(gate),
+        "answer_first_claims": _answer_first_claims(gate, research_materials=claims_materials),
         "guide_types": [
             guide_type
             for item in gate.get("guide_types") or []
@@ -1273,13 +1340,19 @@ def _report_harness_prompt(
             "数据不足只在相关结论后用一句从句披露；不得从缺失数据推出否定性事实",
             "不得补造材料中没有依据的具体数字；推断须保留置信度、截止时间以及什么证据会改变判断",
         ],
-        "research_sections": _report_materials(gate),
+        "research_sections": _report_materials(gate) if research_materials is None else research_materials,
         "questions_to_answer": list(
             (gate.get("coverage") or {}).get("required_dimensions") or []
         ),
         "output_format": report_output_format(output_contract),
         "known_data_limits_for_one_clause_only": _reader_gaps(gate),
     }
+    if archived:
+        contract["writing_brief"].append(
+            "research_sections 中 archived_material 仅是子研究预览及完整文件引用。"
+            "先用 read_run_file 按引用读取相关原文及完整 claims/reasoning_chain，再抽取结论；"
+            "不得把预览当完整研究，也不得跳过原文而自行补造推理或数字。"
+        )
     if contract["output_format"] == "html":
         contract["writing_brief"].append(
             "输出 HTML 正文，使用 HTML 标题、段落、列表或表格，不要 Markdown 或代码围栏"
@@ -1299,6 +1372,7 @@ def _report_repair_prompt(
     missing_request_signals: Sequence[str] = (),
     validation_error: str | None = None,
     output_contract: Mapping[str, Any] | None = None,
+    research_materials: list[dict[str, Any]] | None = None,
 ) -> str:
     """Build one bounded, evidence-preserving final-report repair request."""
 
@@ -1323,7 +1397,8 @@ def _report_repair_prompt(
         "previous_draft": sanitize_report_body(draft),
     }
     return (
-        _report_harness_prompt(user_prompt, gate, output_contract)
+        _report_harness_prompt(user_prompt, gate, output_contract,
+                               research_materials=research_materials)
         + "\n\n终稿质量修订要求：\n"
         + json.dumps(repair_contract, ensure_ascii=False)
     )
@@ -1401,7 +1476,9 @@ async def _run_report_harness(
     )
     report_tools = research_main_tools(_chat_main_tools(automation_values.get("tool_groups")), context)
     output_contract = context.get("_automation_output_contract")
-    material_prompt = _report_harness_prompt(user_prompt, gate, output_contract)
+    parent_materials = await _parent_report_materials(gate, context=context, tools=report_tools)
+    material_prompt = _report_harness_prompt(user_prompt, gate, output_contract,
+                                            research_materials=parent_materials)
     all_tools: list[str] = []
     audit: list[dict[str, Any]] = []
     last_valid_answer = ""
@@ -1645,6 +1722,7 @@ async def _run_report_harness(
                 missing_request_signals=request_coverage["missing_signals"],
                 validation_error=validation_error or ("请先调用 research_record_findings 提交结构化研究记录，再返回最终正文；无证据可诚实记录 unverified，不得编造。" if findings_missing else None),
                 output_contract=output_contract,
+                research_materials=parent_materials,
             )
         except Exception as exc:  # deterministic summary is the terminal guarantee
             last_error = _public_text(exc, fallback=exc.__class__.__name__)

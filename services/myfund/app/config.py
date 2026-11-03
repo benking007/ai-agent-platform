@@ -501,6 +501,31 @@ MYBOT_LOCAL_ROUTING = _env_bool("MYFUND_MYBOT_LOCAL_ROUTING", True)
 MYBOT_RESEARCH_ENABLED = _env_bool("MYBOT_RESEARCH_ENABLED", True)
 MYBOT_RESEARCH_BOT_IDS = os.getenv("MYBOT_RESEARCH_BOT_IDS", "").strip()
 
+# Outbound context projections are independent of routing, billing and V2.
+# None means window-scaled defaults; zero retains each documented disable meaning.
+def _mybot_optional_int(name: str) -> int | None:
+    value = os.getenv(name, "").strip()
+    try:
+        return int(value) if value else None
+    except ValueError:
+        return None
+
+
+MYBOT_CTX_CLEAR = _env_bool("MYBOT_CTX_CLEAR", True)
+MYBOT_CTX_CLEAR_TRIGGER_TOKENS = _mybot_optional_int("MYBOT_CTX_CLEAR_TRIGGER_TOKENS")
+MYBOT_CTX_CLEAR_KEEP_TOOL_USES = _mybot_optional_int("MYBOT_CTX_CLEAR_KEEP_TOOL_USES")
+MYBOT_CTX_CLEAR_AT_LEAST_CHARS = _mybot_optional_int("MYBOT_CTX_CLEAR_AT_LEAST_CHARS")
+MYBOT_CTX_CLEAR_EXCLUDE = os.getenv("MYBOT_CTX_CLEAR_EXCLUDE", "")
+MYBOT_CTX_COMPACT = _env_bool("MYBOT_CTX_COMPACT", True)
+MYBOT_CTX_COMPACT_AT_TOKENS = _mybot_optional_int("MYBOT_CTX_COMPACT_AT_TOKENS")
+MYBOT_CTX_COMPACT_RESERVE_TOKENS = _mybot_optional_int("MYBOT_CTX_COMPACT_RESERVE_TOKENS")
+MYBOT_CTX_COMPACT_KEEP_RECENT_TOKENS = _mybot_optional_int("MYBOT_CTX_COMPACT_KEEP_RECENT_TOKENS")
+MYBOT_CTX_COMPACT_INSTRUCTIONS = os.getenv("MYBOT_CTX_COMPACT_INSTRUCTIONS", "").strip()
+MYBOT_CTX_LOOKAHEAD_TOKENS = _mybot_optional_int("MYBOT_CTX_LOOKAHEAD_TOKENS")
+MYBOT_TOOL_RESULT_MAX_CHARS = max(0, int(os.getenv("MYBOT_TOOL_RESULT_MAX_CHARS", "32000")))
+MYBOT_CHILD_RESULT_MAX_CHARS = max(0, int(os.getenv("MYBOT_CHILD_RESULT_MAX_CHARS", "8000")))
+MYBOT_TOOL_RESULT_FILE_THRESHOLD_CHARS = max(0, int(os.getenv("MYBOT_TOOL_RESULT_FILE_THRESHOLD_CHARS", "2000")))
+
 # Work-turn execution is pinned per accepted run. Disabling this flag changes
 # new runs only; a persisted V2 run must never be replayed through the old path.
 MYBOT_WORK_TURN_ENABLED = _env_bool("MYBOT_WORK_TURN_ENABLED", False)

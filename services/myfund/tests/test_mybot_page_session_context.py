@@ -219,7 +219,9 @@ class PageSessionContextTests(unittest.TestCase):
                 "INSERT INTO mybot_session_entry(session_id,run_id,role,content) VALUES (?,?,'assistant',?)",
                 (session.session_id, new_run, "近期普通材料。" * 700),
             )
-        with patch.object(mybot_session, "SOFT_TRIGGER_TOKENS", 1000), patch.object(mybot_session, "COMPACT_TARGET_HIGH", 4000):
+        with patch.object(config, "MYBOT_CTX_COMPACT", False), \
+             patch.object(mybot_session, "SOFT_TRIGGER_TOKENS", 1000), \
+             patch.object(mybot_session, "COMPACT_TARGET_HIGH", 4000):
             self.assertTrue(apply_session_compact(user_id=self.uid, bot_id=self.bid))
         with get_conn() as conn:
             summary = conn.execute("SELECT compact_summary FROM mybot_session WHERE id=?", (session.session_id,)).fetchone()["compact_summary"]

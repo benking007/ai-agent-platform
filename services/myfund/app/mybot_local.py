@@ -642,27 +642,6 @@ async def _execute_light_chat(
     if memo_block:
         overhead_text = f"{overhead_text}\n{memo_block}"
     history_messages = None
-    try:
-        from .mybot_session import render_transcript_messages_for_prompt
-
-        history_messages = render_transcript_messages_for_prompt(
-            user_id=int(user_id),
-            bot_id=int(bot_id),
-            system_text=overhead_text,
-            tool_names=tool_names,
-            ceiling_tokens=input_token_limit,
-        )
-    except Exception:
-        logger.warning("mybot session inject skipped", exc_info=True)
-        history_messages = None
-    if history_messages is None:
-        from .agent_runtime_context import mybot_history_evidence
-
-        fallback_evidence = _append_history_pack_block("", history_pack).strip()
-        history_messages = (
-            [mybot_history_evidence(fallback_evidence, speaker="HistoryPack 摘录")]
-            if fallback_evidence else []
-        )
     if mention_hint:
         system_extra = f"{system_extra}\n{mention_hint}"
     if memo_block:
@@ -688,6 +667,8 @@ async def _execute_light_chat(
         "_research_models": [],
         "_mybot_research_findings_state": {},
         "_mybot_research_prior_state": {},
+        "_mybot_transcript_budget_state": {"owner": [int(user_id), int(bot_id), run_id],
+            "pre_attempted": False, "mid_attempted": False, "records": []},
     }
     cleaned_symbols = [item for item in (symbols or []) if str(item).strip()]
     if run_id is not None:
@@ -707,9 +688,42 @@ async def _execute_light_chat(
     from .mybot_billing import charge_local_turn, gate_local_turn
 
     gate_local_turn(int(user_id), route.key, run_id)
+    from .agent_types import _empty_usage
+    pre_compact_usage = _empty_usage()
     try:
-        from .agent_runtime import run_agent
+        from .agent_runtime import run_agent, _add_usage
         from .mybot_research import classify_research_intent, run_mybot_research
+        from .mybot_tool_results import bind_mybot_workspace
+        from .mybot_tool_clearing import resolve_context_budget_settings
+        from .mybot_transcript_compaction import compact_before_turn
+        from .agent_tools import openai_tools
+
+        # Filesystem/DB work must not occupy the asyncio event loop. A missing
+        # workspace fails open to the original full tool output.
+        try:
+            await asyncio.to_thread(bind_mybot_workspace, context)
+        except Exception:
+            logger.warning("mybot run workspace unavailable; retaining original results", exc_info=True)
+        await compact_before_turn(user_id=int(user_id), bot_id=int(bot_id), run_id=run_id,
+            model=route.key, context=context, current_input=text, system_text=overhead_text,
+            tools=[tool for tool in openai_tools() if tool["function"]["name"] in tool_names],
+            budget=resolve_context_budget_settings(input_token_limit),
+            on_usage=lambda piece: _add_usage(pre_compact_usage, piece))
+        try:
+            from .mybot_session import render_transcript_messages_for_prompt
+
+            history_messages = await asyncio.to_thread(render_transcript_messages_for_prompt,
+                user_id=int(user_id), bot_id=int(bot_id), system_text=overhead_text,
+                tool_names=tool_names, ceiling_tokens=input_token_limit)
+        except Exception:
+            logger.warning("mybot session inject skipped", exc_info=True)
+            history_messages = None
+        if history_messages is None:
+            from .agent_runtime_context import mybot_history_evidence
+
+            fallback_evidence = _append_history_pack_block("", history_pack).strip()
+            history_messages = ([mybot_history_evidence(fallback_evidence, speaker="HistoryPack 摘录")]
+                                if fallback_evidence else [])
 
         intent = classify_research_intent(
             text, history=history_messages, symbols=cleaned_symbols,
@@ -737,6 +751,11 @@ async def _execute_light_chat(
         raise
     finally:
         reset_library_diagnostics(diagnostic_token)
+    if pre_compact_usage.get("total_tokens"):
+        combined_usage = _empty_usage()
+        _add_usage(combined_usage, result.usage)
+        _add_usage(combined_usage, pre_compact_usage)
+        result.usage = combined_usage
     charge_local_turn(int(user_id), route.key, result, run_id, prompt=text)
     expert_answer = str(context.get("_mybot_expert_answer") or "").strip()
     if expert_answer:

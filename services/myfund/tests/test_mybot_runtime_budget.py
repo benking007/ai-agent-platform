@@ -145,11 +145,15 @@ class MybotBudgetUnitTests(unittest.TestCase):
 
     def test_single_large_page_keeps_reference_and_late_facts(self):
         page = mybot_history_evidence("Page id=71\n" + "资料" * 20_000 + "\n603233 601083 301520")
+        original_page = copy.deepcopy(page)
         messages = [{"role": "system", "content": "规则"}, page, {"role": "user", "content": "这三只"}]
         self.assertTrue(fit_mybot_request_context(messages, None, 6000, [page]))
-        self.assertIn("Page id=71", page["content"])
-        self.assertIn("603233 601083 301520", page["content"])
-        self.assertIn("library_preview", page["content"])
+        self.assertEqual(page, original_page)
+        fitted_page = messages[1]
+        self.assertIsNot(fitted_page, page)
+        self.assertIn("Page id=71", fitted_page["content"])
+        self.assertIn("603233 601083 301520", fitted_page["content"])
+        self.assertIn("library_preview", fitted_page["content"])
         self.assertLessEqual(estimate_mybot_request_tokens(messages), 6000)
 
     def test_live_tool_group_cannot_be_cut_to_fit(self):

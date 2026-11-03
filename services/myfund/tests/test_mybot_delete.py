@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 
 from app import config
 from app.auth import get_current_user
-from app.db import get_conn, init_db
+from app.db import get_conn, init_db, table_columns
 from app.mybot import router
 from app.uploads import resolve_upload_path, save_bytes
 
@@ -79,6 +79,86 @@ class MybotDeleteTests(unittest.TestCase):
 
     def delete(self, **kwargs):
         return self.client.delete(f'/api/mybots/{self.bot}', **kwargs)
+
+    def checkpoint(self, *, bot_id=None, user_id=1, run_id=1, scope='run'):
+        return self.insert('mybot_transcript_compaction', user_id=user_id,
+            bot_id=self.bot if bot_id is None else bot_id, run_id=run_id, scope=scope,
+            source_digest=uuid.uuid4().hex * 2, summary='private transcript summary',
+            tokens_before=250000, reason='mid_turn', source_json='{"source":"private protocol"}')
+
+    def workspace_file(self, *, bot_id=None, user_id=1, run_id=1):
+        path = (self.root / 'workspaces' / str(user_id) / 'mybot'
+                / str(self.bot if bot_id is None else bot_id) / str(run_id) / 'derived' / 'tool_outputs' / 'full.txt')
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('private complete tool output')
+        return path
+
+    def test_startup_installs_checkpoint_schema_idempotently(self):
+        self.checkpoint()
+        with patch.object(config, 'MYBOT_CTX_COMPACT', False):
+            init_db()
+        with get_conn() as conn:
+            self.assertTrue({'user_id', 'bot_id', 'run_id', 'scope', 'source_json'}.issubset(
+                table_columns(conn, 'mybot_transcript_compaction')))
+        self.assertEqual(self.count('mybot_transcript_compaction'), 1)
+
+    def test_private_transcript_records_and_bot_workspace_are_owner_scoped(self):
+        foreign = self.client.post('/api/mybots', json={'name': 'other account'}, headers={'x-user': '2'}).json()['id']
+        self.checkpoint(scope='session')
+        self.checkpoint(run_id=2)
+        self.checkpoint(bot_id=self.kept)
+        self.checkpoint(bot_id=foreign, user_id=2)
+        private = self.workspace_file()
+        kept = self.workspace_file(bot_id=self.kept)
+        other_account = self.workspace_file(bot_id=foreign, user_id=2)
+        private_root = self.root / 'workspaces' / '1' / 'mybot' / str(self.bot)
+        self.assertEqual(self.delete().status_code, 204)
+        self.assertEqual(self.count('mybot_transcript_compaction', 'user_id=1 AND bot_id=?', (self.bot,)), 0)
+        self.assertEqual(self.count('mybot_transcript_compaction'), 2)
+        self.assertFalse(private.exists())
+        self.assertFalse(private_root.exists())
+        self.assertTrue(kept.exists())
+        self.assertTrue(other_account.exists())
+
+    def test_private_transcript_and_workspace_rollback_with_bot_deletion(self):
+        self.checkpoint()
+        private = self.workspace_file()
+        with get_conn() as conn:
+            conn.execute("CREATE TRIGGER reject_delete BEFORE DELETE ON mybot BEGIN SELECT RAISE(ABORT, 'test failure'); END")
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.delete()
+        self.assertEqual(self.count('mybot_transcript_compaction'), 1)
+        self.assertTrue(private.exists())
+        self.assertEqual(list(private.parents[4].glob('.mybot-delete-*')), [])
+
+    def test_private_workspace_cleanup_never_follows_bot_symlink(self):
+        kept = self.workspace_file(bot_id=self.kept)
+        private_root = self.root / 'workspaces' / '1' / 'mybot' / str(self.bot)
+        private_root.symlink_to(kept.parents[3], target_is_directory=True)
+        self.assertEqual(self.delete().status_code, 204)
+        self.assertTrue(kept.exists())
+        self.assertTrue(private_root.is_symlink())
+
+    def test_private_workspace_cleanup_never_follows_owner_symlink(self):
+        foreign = self.workspace_file(user_id=2)
+        owner_root = self.root / 'workspaces' / '1'
+        owner_root.symlink_to(self.root / 'workspaces' / '2', target_is_directory=True)
+        self.assertEqual(self.delete().status_code, 204)
+        self.assertTrue(foreign.exists())
+        self.assertTrue(owner_root.is_symlink())
+
+    def test_late_compaction_or_tool_bypass_cannot_recreate_deleted_private_data(self):
+        from app.mybot_tool_results import prepare_mybot_tool_result
+        from app.mybot_transcript_store import append_run_compaction
+        self.checkpoint()
+        private = self.workspace_file()
+        self.assertEqual(self.delete().status_code, 204)
+        context = {'user_id': 1, 'bot_id': self.bot, 'run_id': 1, 'surface': 'mybot_local'}
+        self.assertIsNone(append_run_compaction(context, {'summary': 'late summary', 'source': []}))
+        raw = 'complete result ' * 500
+        self.assertEqual(prepare_mybot_tool_result(raw, name='web_fetch', context=context), raw)
+        self.assertFalse(private.parents[3].exists())
+        self.assertEqual(self.count('mybot_transcript_compaction'), 0)
 
     def test_deletes_associated_data_and_files_but_keeps_other_bot_and_account(self):
         run = self.insert('mybot_run', user_id=1, bot_id=self.bot, status='succeeded', user_message='private question')
