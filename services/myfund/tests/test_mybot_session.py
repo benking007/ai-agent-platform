@@ -492,7 +492,7 @@ class HardCeilingTests(unittest.IsolatedAsyncioTestCase):
     def setUpClass(cls) -> None:
         init_db()
 
-    async def test_inject_drops_older_entries_at_hard_ceiling(self) -> None:
+    async def test_legacy_ceiling_fits_but_runtime_receives_full_source_for_archival(self) -> None:
         user_id, bot_id = _seed_bot()
         old = _body("OLD_MARKER", 30)
         new = _body("NEW_MARKER", 6)
@@ -535,7 +535,11 @@ class HardCeilingTests(unittest.IsolatedAsyncioTestCase):
             )
         extra = "\n".join(item["content"] for item in light.await_args.kwargs["history"])
         self.assertIn("NEW_MARKER", extra)
-        self.assertNotIn("OLD_MARKER", extra)
+        # Runtime working memory now owns a separate history allowance. Do not
+        # lose the old source before it can create an exact recovery reference.
+        self.assertIn("OLD_MARKER", extra)
+        from app.agent_runtime_context import is_mybot_history_evidence
+        self.assertTrue(all(is_mybot_history_evidence(row) for row in light.await_args.kwargs["history"]))
         self.assertTrue(light.await_args.kwargs["history"])
         for banned in _UI_BANNED:
             self.assertNotIn(banned, extra)

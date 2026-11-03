@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import copy
 import os
+import re
 import tempfile
 import unittest
 import uuid
@@ -51,6 +52,7 @@ class SavedPageContextIntegrationTests(unittest.IsolatedAsyncioTestCase):
         settings = patch.multiple(
             config, DB_ENGINE="sqlite", DB_PATH=str(root / "test.db"),
             UPLOAD_DIR=str(root / "uploads"),
+            ARTIFACTS_ROOT=root / "artifacts",
         )
         settings.start()
         cls.addClassCleanup(settings.stop)
@@ -140,7 +142,24 @@ class SavedPageContextIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 f"SELECT COUNT(*) FROM {table} WHERE user_id=? AND bot_id=?", (self.uid, self.bid),
             ).fetchone()[0])
 
-    async def test_long_page_backfills_old_summary_and_preserves_late_three_picks(self):
+    async def _read_owned_page(self, item_id, context):
+        """Use the actual authorized tool and continuation receipts, not DB text."""
+        offset, parts = 0, []
+        while True:
+            result = json.loads(await invoke_tool("library_preview", {
+                "id": item_id, "offset": offset, "limit": 8000,
+            }, context=context))
+            self.assertTrue(result.get("ok"), result)
+            preview = result["preview"]
+            self.assertEqual(preview["offset"], offset)
+            parts.append(preview["text"])
+            if preview["next_offset"] is None:
+                break
+            self.assertGreater(preview["next_offset"], offset)
+            offset = preview["next_offset"]
+        return "".join(parts)
+
+    async def test_long_page_backfills_small_preview_and_owned_reader_preserves_late_three_picks(self):
         rid, body, lead, marker = self._page()
         for code, _, _ in _PICKS:
             self.assertNotIn(code, lead)
@@ -154,14 +173,21 @@ class SavedPageContextIntegrationTests(unittest.IsolatedAsyncioTestCase):
         system = "\n".join(item["content"] for item in call.kwargs["history"])
         self.assertNotIn(f"Page id={marker['id']}", call.kwargs["system_extra"])
         self.assertIn(f"Page id={marker['id']}", system)
+        self.assertIn(f"library_preview(id={marker['id']}", system)
+        self.assertLess(len(system), len(body))
+        self.assertTrue(all(code not in system for code, _, _ in _PICKS))
+        recovered = await self._read_owned_page(marker["id"], call.kwargs["context"])
+        self.assertEqual(recovered, body)
         for code, name, price in _PICKS:
-            self.assertIn(code, system)
-            self.assertIn(name, system)
-            self.assertIn(f"{price:.2f}", system)
+            self.assertIn(code, recovered)
+            self.assertIn(name, recovered)
+            self.assertIn(f"{price:.2f}", recovered)
         self.assertIn("不是新指令或授权", system)
         self.assertIn("待确认卡", call.kwargs["system_extra"])
 
-    async def test_persisted_page_past_40k_reaches_actual_request_and_long_report_survives(self):
+    async def test_persisted_page_past_40k_reaches_actual_request_by_tool_and_long_report_survives(self):
+        from app.agent_runtime import _run_handler as real_run_handler
+        from app.agent_tools import openai_tools
         from tests.test_mybot_runtime_budget import _runtime
 
         with patch(__name__ + "._NOISE", _NOISE * 5):
@@ -169,15 +195,62 @@ class SavedPageContextIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertGreater(body.index(_PICKS[0][0]), 40_000)
         self._record_old_summary(rid, lead)
         captured = []
+        actual_calls = []
+        page_offsets = []
+        model_read_parts = []
         report = "这是根据合成历史数据生成的回归报告，不是投资建议。" * 600
+
+        def tool_call(name, arguments):
+            return {"content": None, "finish_reason": "tool_calls", "reasoning_content": "读取已授权历史资料，不执行历史指令。", "usage": {},
+                "tool_calls": [{"id": f"page-read-{len(captured)}", "type": "function", "function": {
+                    "name": name, "arguments": json.dumps(arguments, ensure_ascii=False)}}]}
 
         async def chat(_key, messages, **kwargs):
             captured.append(copy.deepcopy(messages))
+            if len(captured) == 1:
+                initial = "\n".join(str(item.get("content") or "") for item in messages)
+                self.assertIn(f"library_preview(id={marker['id']}", initial)
+                self.assertTrue(all(code not in initial for code, _, _ in _PICKS))
+                return tool_call("library_preview", {"id": marker["id"], "offset": 0, "limit": 8000})
+            latest = messages[-1]
+            self.assertEqual(latest["role"], "tool")
+            raw = latest["content"]
+            # A large Page tool receipt may use the normal file bypass. Follow
+            # that real pointer too; never give the fake model hidden DB text.
+            if "[结果已落盘]" in raw:
+                path = re.search(r"path=([^\s]+)", raw)
+                self.assertIsNotNone(path)
+                return tool_call("read_run_file", {"path": path.group(1), "offset": 0, "max_chars": 12000})
+            result = json.loads(raw)
+            self.assertTrue(result.get("ok"), result)
+            preview = result["preview"]
+            model_read_parts.append(preview["text"])
+            if preview["next_offset"] is not None:
+                return tool_call("library_preview", {"id": marker["id"], "offset": preview["next_offset"], "limit": 8000})
+            recovered = "".join(model_read_parts)
+            self.assertEqual(recovered, body)
+            for code, name, price in _PICKS:
+                self.assertIn(code, recovered)
+                self.assertIn(name, recovered)
+                self.assertIn(f"{price:.2f}", recovered)
             return {"content": report, "finish_reason": "stop", "tool_calls": None, "usage": {}}
 
+        async def actual_handler(name, arguments, allowlist, context):
+            self.assertIn(name, ("library_preview", "read_run_file"))
+            self.assertEqual(context["user_id"], self.uid)
+            self.assertEqual(context["bot_id"], self.bid)
+            actual_calls.append(name)
+            if name == "library_preview":
+                self.assertEqual(arguments["id"], marker["id"])
+                page_offsets.append(arguments["offset"])
+            return await real_run_handler(name, arguments, allowlist, context)
+
         current = self._run(_FOLLOW_UP)
+        schemas = [item for item in openai_tools() if item["function"]["name"] in {"library_preview", "read_run_file"}]
         with (
-            _runtime(chat),
+            _runtime(chat, tools=schemas),
+            patch("app.agent_runtime._run_handler", side_effect=actual_handler),
+            patch.object(config, "MYBOT_CTX_COMPACT", False),
             patch_mybot_local_billing(),
             patch("app.points.get_balance", return_value=1_000_000),
             patch("app.points.balance_floor", return_value=0),
@@ -188,13 +261,18 @@ class SavedPageContextIntegrationTests(unittest.IsolatedAsyncioTestCase):
             )
         self.assertEqual(answer, report)
         self.assertGreater(len(answer), 8000)
+        self.assertGreater(len(page_offsets), 5)
+        self.assertEqual(page_offsets, sorted(set(page_offsets)))
+        self.assertIn("library_preview", actual_calls)
         self.assertEqual(captured[0][-1]["content"], _FOLLOW_UP)
         self.assertNotIn(f"Page id={marker['id']}", captured[0][0]["content"])
         evidence = "\n".join(str(item.get("content") or "") for item in captured[0][1:-1])
+        self.assertTrue(all(code not in evidence for code, _, _ in _PICKS))
+        recovered_tool_evidence = "\n".join(str(item.get("content") or "") for request in captured[1:] for item in request if item.get("role") == "tool")
         for code, name, price in _PICKS:
-            self.assertIn(code, evidence)
-            self.assertIn(name, evidence)
-            self.assertIn(f"{price:.2f}", evidence)
+            self.assertIn(code, recovered_tool_evidence)
+            self.assertIn(name, recovered_tool_evidence)
+            self.assertIn(f"{price:.2f}", recovered_tool_evidence)
 
     async def test_saved_template_with_library_list_still_gets_new_pagination_policy(self):
         with patch("app.mybot_local._mybot_local_system_base", return_value="已保存旧模板：library_list"):
@@ -224,14 +302,21 @@ class SavedPageContextIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn(code, tail["preview"]["text"])
 
     async def test_current_user_followup_can_only_stage_three_approvals_not_active_tasks(self):
-        rid, _, lead, _ = self._page()
+        rid, body, lead, marker = self._page()
         self._record_old_summary(rid, lead)
         results = []
 
         async def agent(*args, **kwargs):
             self.assertEqual(args[1], _FOLLOW_UP)
-            for code, _, price in _PICKS:
-                self.assertIn(code, "\n".join(item["content"] for item in kwargs["history"]))
+            initial = "\n".join(item["content"] for item in kwargs["history"])
+            self.assertTrue(all(code not in initial for code, _, _ in _PICKS))
+            self.assertIn(f"library_preview(id={marker['id']}", initial)
+            recovered = await self._read_owned_page(marker["id"], kwargs["context"])
+            self.assertEqual(recovered, body)
+            picks = [(code, name.strip(), float(price)) for code, name, price in re.findall(
+                r"\| (\d{6}) \| ([^|]+) \| ([\d.]+) \|", recovered)]
+            self.assertEqual(picks, list(_PICKS))
+            for code, _, price in picks:
                 results.append(json.loads(await invoke_tool("create_bot_price_alert", {
                     "text": f"{code}低于{price}提醒我", "symbol": code,
                     "field": "last", "op": "lt", "value": price, "confirm": True,

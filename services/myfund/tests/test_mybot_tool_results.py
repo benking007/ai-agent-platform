@@ -150,8 +150,14 @@ INSERT INTO mybot_run(id,user_id,bot_id,status,user_message,created_at) VALUES
                 self.assertLessEqual(len(result), 8000)
                 self.assertEqual(self.read(max_chars=200000), "a" * 30000)
 
-    def test_child_at_cap_remains_complete_without_file(self):
-        self.assertEqual(self.prepare("x" * 8000, child=True), "x" * 8000)
+    def test_child_below_cap_but_above_threshold_uses_small_recoverable_preview(self):
+        shown = self.prepare("x" * 8000, child=True)
+        self.assertLess(len(shown), 2600)
+        self.assertIn("read_run_file", shown)
+        self.assertEqual(self.read(), "x" * 8000)
+
+    def test_child_at_file_threshold_remains_complete_without_file(self):
+        self.assertEqual(self.prepare("x" * 2000, child=True), "x" * 2000)
         self.assertFalse(self.artifacts.exists())
 
     def test_child_zero_disables_only_child_bypass(self):

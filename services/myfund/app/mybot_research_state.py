@@ -209,6 +209,13 @@ def register_research_tools():
                 else:
                     result["recorded_for_run"] = False
                     result["state_recording_issue"] = "本轮10个模型版本记录已满；计算结果有效，但不得声称新版本已保存或在研究记录中引用。"
+            if result.get("recorded_for_run"):
+                # Complete deterministic inputs/results remain in the fenced
+                # run checkpoint. The input already appears in tool arguments;
+                # sending snapshot(spec+results) here repeats both copies.
+                result.pop("state_snapshot", None)
+                result["snapshot_ref"] = {"model_id": supplied.get("model_id"),
+                    "version": supplied.get("version"), "inputs_hash": result.get("inputs_hash")}
         return json.dumps(result, ensure_ascii=False, allow_nan=False)
 
     async def record_findings(args):

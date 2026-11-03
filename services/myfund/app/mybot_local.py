@@ -676,6 +676,8 @@ async def _execute_light_chat(
             context["run_id"] = int(run_id)
         except (TypeError, ValueError):
             pass
+    from .mybot_context_metrics import bind_context_audit
+    bind_context_audit(context)
     cleaned_images = [str(item).strip() for item in (image_paths or []) if str(item).strip()]
     if cleaned_images:
         context["_image_paths"] = cleaned_images

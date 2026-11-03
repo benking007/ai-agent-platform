@@ -96,7 +96,7 @@ INSERT INTO mybot_run(id,user_id,bot_id,status,user_message,answer,created_at) V
         ensure_mybot_session_schema()
         self.assertTrue(ensure_mybot_transcript_compaction_schema())
         for target in ("app.mybot_session._hydrate_session_entries", "app.mybot_transcript_store._hydrate_session_entries"):
-            hydration = patch(target, side_effect=lambda _session, entries: list(entries))
+            hydration = patch(target, side_effect=lambda _session, entries, **_kwargs: list(entries))
             hydration.start(); self.addCleanup(hydration.stop)
         self.owner_context = {"user_id": 1, "bot_id": 10, "run_id": 100}
 
@@ -409,6 +409,48 @@ INSERT INTO mybot_run(id,user_id,bot_id,status,user_message,answer,created_at) V
             state = json.loads(conn.execute("SELECT budget_json FROM mybot_turn_state WHERE run_id=100").fetchone()[0])
         self.assertTrue(all(item["final"] for item in state["attempts"].values()))
         self.assertEqual(len(self.checkpoints()), 1)
+
+
+    async def test_117k_historical_user_source_is_bounded_before_first_provider_request_and_readable(self):
+        import re
+        from app.agent_runtime_context import estimate_mybot_request_tokens, is_mybot_history_evidence
+        from app.mybot_context_metrics import AUDIT_KEY
+        self.bind_legacy()
+        facts = "2026-11-03，合成候选603233买点19.8—20.2；601083买点13.6—13.9；301520买点55—57；禁止下单。"
+        history = [mybot_history_evidence(f"历史{i}：{facts}" + "完整历史材料。" * 7_000) for i in range(3)]
+        original = deepcopy(history)
+        context = _context(131_072, **self.owner_context)
+        provider_requests = []
+        async def main(model, messages, **kwargs):
+            provider_requests.append(deepcopy(messages))
+            self.assertIn({"role": "user", "content": QUESTION}, messages)
+            assert_complete_protocol(self, messages)
+            if len(provider_requests) == 1:
+                live_history = [row for row in messages if is_mybot_history_evidence(row)]
+                # No-provider compression failure still has a fully recoverable
+                # fallback instead of injecting the entire 117k history rail.
+                self.assertLess(estimate_mybot_request_tokens(live_history), 13_500)
+                reference = re.findall(r"history-[0-9a-f]{32}", json.dumps(messages, ensure_ascii=False))[0]
+                response = tool_response(1)
+                response["tool_calls"][0]["function"] = {"name": "mybot_read_observation", "arguments": json.dumps({"observation_id": reference, "limit": 6000})}
+                return response
+            observed = next(row["content"] for row in messages if row.get("role") == "tool")
+            for fact in ("603233", "601083", "301520", "19.8", "13.6", "55", "2026-11-03"):
+                self.assertIn(fact, observed)
+            return {**_answer("已读回原始三只候选与买点，保留禁止下单约束。"), "usage": {"prompt_tokens": 500, "completion_tokens": 20}}
+        with _runtime(main, tools=[schema()]), patch.multiple(config,
+                MYBOT_CTX_HISTORY_TOKENS=12_000, MYBOT_CTX_COMPACT=False, create=True):
+            result = await run_agent("mybot_flash", QUESTION, context=context, history=history,
+                                    thinking={"type": "enabled"}, tools_allowlist=["agim_now"], max_iter=3)
+        self.assertIsNone(result.error)
+        self.assertEqual(len(provider_requests), 2)
+        self.assertEqual(history, original)
+        audit = context[AUDIT_KEY]
+        first = audit.recent[0]["projection"]
+        self.assertGreater(first["stages"]["raw"]["components"]["history"], 117_000)
+        self.assertLess(first["stages"]["outbound"]["components"]["history"], 12_000)
+        self.assertTrue(first["history_projection"]["applied"])
+        self.assertEqual(audit.totals["attempts"], 2)
 
 
 if __name__ == "__main__":

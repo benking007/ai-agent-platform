@@ -348,13 +348,44 @@ def _bind_deadlines(context, ledger):
     context["_finalization_timeout_sec"] = ledger.limits.final_seconds
 
 
-async def metered_completion(completion, model, messages, *, context, step_id=None, stage="main", final=False, attempt_kind="primary", **kwargs):
+async def metered_completion(completion, model, messages, *, context, step_id=None, stage="main", final=False, attempt_kind="primary", context_audit=None, **kwargs):
     """One invocation == one HTTP attempt; call again for fallback/retry."""
     from .mybot_run_lifecycle import assert_legacy_execution_active
     await asyncio.to_thread(assert_legacy_execution_active)
+
+    async def invoke():
+        ticket = None
+        if isinstance(context, dict) and context.get("surface") == "mybot_local":
+            try:
+                from .mybot_context_metrics import begin_attempt, describe_request
+                snapshot = await asyncio.to_thread(describe_request, messages, kwargs.get("tools"))
+                ticket = begin_attempt(context, model=model, messages=messages, tools=kwargs.get("tools"),
+                    stage=stage, attempt_kind=attempt_kind, final=final, projection=context_audit,
+                    role=kwargs.get("role"), request_snapshot=snapshot)
+            except Exception:
+                # Observability never changes authorization, billing or delivery.
+                pass
+        try:
+            result = await completion(model, messages, **kwargs)
+        except BaseException as exc:
+            if ticket is not None:
+                try:
+                    from .mybot_context_metrics import finish_attempt
+                    finish_attempt(ticket, status="cancelled" if isinstance(exc, asyncio.CancelledError) else "failed")
+                except Exception:
+                    pass
+            raise
+        if ticket is not None:
+            try:
+                from .mybot_context_metrics import finish_attempt
+                finish_attempt(ticket, result=result)
+            except Exception:
+                pass
+        return result
+
     ledger = ensure_turn_budget(context)
     if ledger is None:
-        return await completion(model, messages, **kwargs)
+        return await invoke()
     from .agent_runtime_context import estimate_mybot_request_tokens
 
     own_step = step_id is None
@@ -367,7 +398,7 @@ async def metered_completion(completion, model, messages, *, context, step_id=No
         controller.record_action("model", reservation["attempt_id"], {"step_id": step_id, "model": model, "stage": stage,
             "input_estimate": estimate_mybot_request_tokens(messages, kwargs.get("tools")), "max_output": kwargs["max_tokens"], "final": final, "attempt_kind": attempt_kind}, status="started")
     try:
-        result = await asyncio.wait_for(completion(model, messages, **kwargs), timeout=ledger.remaining_seconds(final=final))
+        result = await asyncio.wait_for(invoke(), timeout=ledger.remaining_seconds(final=final))
     except BaseException:
         ledger.settle_attempt(reservation["attempt_id"], status="failed")
         if controller is not None:

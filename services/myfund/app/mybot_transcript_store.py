@@ -124,7 +124,8 @@ def _owned_running(conn, uid: int, bid: int, rid: int, *, locking=False):
 
 
 def prepare_session_compaction(user_id: int, bot_id: int, run_id: int,
-                               keep_recent_tokens: int = 32_000) -> SessionCompactionPreparation | None:
+                               keep_recent_tokens: int = 32_000, *,
+                               allow_fold_latest: bool = False) -> SessionCompactionPreparation | None:
     """Read the complete source without prompt fitting, pending flags or writes.
 
     The recent raw tail retains complete turns and at least the newest turn,
@@ -154,22 +155,32 @@ def prepare_session_compaction(user_id: int, bot_id: int, run_id: int,
                                int(row["run_id"] or 0), str(row["role"]), str(row["content"] or "")) for row in rows]
         entries = _hydrate_session_entries(session, raw)
         groups = _entry_groups(entries)
-        if len(groups) < 2:
+        if not groups or (len(groups) < 2 and not allow_fold_latest):
+            return None
+        # Only successful completed prior turns may be summarized. A partially
+        # imported/pending current-run user must not become historical evidence.
+        if allow_fold_latest and (any(entry.run_id == rid for entry in entries)
+                or any(group[-1].role != "assistant" for group in groups)):
             return None
         tail_count, tail_tokens = 0, 0
         keep = max(0, int(keep_recent_tokens))
         for group in reversed(groups):
             cost = sum(entry_tokens(entry.content) for entry in group)
-            if tail_count and tail_tokens + cost > keep:
+            if allow_fold_latest:
+                from .agent_runtime_context import estimate_mybot_request_tokens, mybot_history_evidence
+                cost = max(0, estimate_mybot_request_tokens([
+                    mybot_history_evidence(entry.content, speaker=entry.role) for entry in group
+                ], None) - estimate_mybot_request_tokens([], None))
+            if (tail_count or allow_fold_latest) and tail_tokens + cost > keep:
                 break
             tail_count += len(group)
             tail_tokens += cost
-        folded, retained = entries[:-tail_count], entries[-tail_count:]
+        folded, retained = (entries[:-tail_count], entries[-tail_count:]) if tail_count else (entries, [])
         if not folded:
             return None
         prepared = SessionCompactionPreparation(
             uid, bid, rid, session.session_id, session.compact_summary,
-            session.first_kept_entry_id, folded[-1].id, retained[0].id,
+            session.first_kept_entry_id, folded[-1].id, retained[0].id if retained else 0,
             tuple(raw), tuple(entries), tuple(folded), tuple(retained), "",
         )
         return SessionCompactionPreparation(**{**prepared.__dict__, "source_digest": _digest(prepared.source())})
@@ -335,43 +346,72 @@ def append_run_compaction(context: Mapping[str, Any], record: Mapping[str, Any])
         return None
 
 
-def load_run_compaction(context: Mapping[str, Any]) -> dict[str, Any] | None:
-    """Read the latest owned run checkpoint after a fresh trusted lease claim.
+def load_run_compactions(context: Mapping[str, Any], limit: int = 16) -> list[dict[str, Any]]:
+    """Load a bounded owned chain for exact-match crash-window replay.
 
-    This closes the append-to-WorkTurn-checkpoint crash window. The runtime must
-    still compare the exact folded source and retained tail with its restored
-    messages before using the summary; a record from an earlier research phase
-    must never overwrite later live messages. Disabling L2 performs no read.
+    Each record is verified before it leaves the database boundary. A runtime
+    may apply only records whose original source and retained tail exactly
+    match its current checkpoint; unrelated phases cannot overwrite it.
     """
     if (_TRANSACTION_CONNECTION.get() is not None or not transcript_compaction_enabled()
             or not isinstance(context, Mapping)):
-        return None
+        return []
     try:
         uid, bid, rid = _context_ids(context)
         if min(uid, bid, rid) <= 0:
-            return None
+            return []
         with transaction_scope() as conn:
             if not _execution_is_current(conn, uid, bid, rid, context):
-                return None
+                return []
             if not table_columns(conn, "mybot_transcript_compaction"):
-                return None
-            row = conn.execute("SELECT id,source_digest,source_json,summary FROM mybot_transcript_compaction WHERE user_id=? AND bot_id=? AND run_id=? AND scope='run' ORDER BY id DESC LIMIT 1",
-                               (uid, bid, rid)).fetchone()
-            if row is None:
-                return None
-            payload = json.loads(row["source_json"])
-            if (not isinstance(payload, dict) or payload.get("scope") != "run"
-                    or _context_ids(payload) != (uid, bid, rid)
-                    or payload.get("summary") != row["summary"]):
-                return None
-            digest = _digest({key: value for key, value in payload.items()
-                              if key not in {"summary", "tokens_before", "tokens_after", "reason"}})
-            if digest != row["source_digest"]:
-                return None
-            protocol = payload.get("source", payload.get("prefix_messages"))
-            if isinstance(protocol, list) and payload.get("source_digest") != _digest(protocol):
-                return None
-            return {**payload, "reference": f"mybot-transcript-compaction:{int(row['id'])}"}
+                return []
+            # Read metadata first. Fetching 16 full 16MiB records would turn a
+            # bounded protocol history into a 256MiB recovery-memory spike.
+            metadata = conn.execute("SELECT id,LENGTH(source_json) AS source_size FROM mybot_transcript_compaction WHERE user_id=? AND bot_id=? AND run_id=? AND scope='run' ORDER BY id DESC LIMIT ?",
+                                   (uid, bid, rid, max(1, min(64, int(limit))))).fetchall()
+            selected, size_bound = [], 0
+            mysql = _is_mysql_conn(conn)
+            for item in metadata:
+                size = int(item["source_size"] or 0)
+                if size < 0 or size > _MAX_RECORD_BYTES:
+                    return []
+                # MySQL LENGTH counts bytes, SQLite LENGTH counts characters.
+                bound = size if mysql else min(_MAX_RECORD_BYTES, size * 4)
+                if size_bound + bound > _MAX_RECORD_BYTES:
+                    break
+                selected.append(int(item["id"]))
+                size_bound += bound
+            if not selected:
+                return []
+            placeholders = ",".join("?" for _ in selected)
+            rows = conn.execute("SELECT id,source_digest,source_json,summary FROM mybot_transcript_compaction WHERE user_id=? AND bot_id=? AND run_id=? AND scope='run' AND id IN (" + placeholders + ") ORDER BY id",
+                               (uid, bid, rid, *selected)).fetchall()
+            records = []
+            read_bytes = 0
+            for row in rows:
+                read_bytes += len(row["source_json"].encode("utf-8"))
+                if read_bytes > _MAX_RECORD_BYTES:
+                    return []
+                payload = json.loads(row["source_json"])
+                if (not isinstance(payload, dict) or payload.get("scope") != "run"
+                        or _context_ids(payload) != (uid, bid, rid)
+                        or payload.get("summary") != row["summary"]):
+                    return []
+                digest = _digest({key: value for key, value in payload.items()
+                                  if key not in {"summary", "tokens_before", "tokens_after", "reason"}})
+                if digest != row["source_digest"]:
+                    return []
+                protocol = payload.get("source", payload.get("prefix_messages"))
+                if isinstance(protocol, list) and payload.get("source_digest") != _digest(protocol):
+                    return []
+                records.append({**payload, "reference": f"mybot-transcript-compaction:{int(row['id'])}"})
+            return records
     except Exception:
         logger.warning("mybot run checkpoint restore unavailable", exc_info=True)
-        return None
+        return []
+
+
+def load_run_compaction(context: Mapping[str, Any]) -> dict[str, Any] | None:
+    """Compatibility reader for callers that require only the latest record."""
+    records = load_run_compactions(context, limit=1)
+    return records[-1] if records else None

@@ -14,7 +14,8 @@ import logging
 import time
 from typing import Any, Callable
 
-from .agent_runtime_context import estimate_mybot_request_tokens, mybot_history_evidence
+from .agent_runtime_context import (estimate_mybot_request_tokens,
+                                    is_mybot_history_evidence, mybot_history_evidence)
 from .llm import chat_completion
 from .mybot_tool_clearing import ContextBudgetSettings, clear_tool_results
 from .mybot_turn_budget import metered_completion
@@ -38,6 +39,11 @@ def run_budget_state(context: dict) -> dict:
         state = {"owner": owner, "pre_attempted": False, "mid_attempted": False,
                  "records": [], "usage_measurement": "estimate"}
         context[STATE_KEY] = state
+    # Old checkpoints retain mid_attempted for audit, not as a permanent latch.
+    for key, default in (("mid_attempts", 0), ("mid_successes", 0), ("mid_failures", 0),
+                         ("summary_calls", 0), ("summary_input_tokens", 0),
+                         ("summary_output_tokens", 0), ("mid_sources", {})):
+        state.setdefault(key, default)
     return state
 
 
@@ -97,10 +103,19 @@ def restore_committed_compaction(messages: list[dict], record: dict, *, context:
     evidence["content"] += "\n原始协议归档引用：" + recovery
     insert_at = next((i for i, row in enumerate(candidate) if row.get("role") != "system"), len(candidate))
     candidate.insert(insert_at, evidence)
+    if estimate_mybot_request_tokens(candidate, None) >= estimate_mybot_request_tokens(messages, None):
+        return False
     messages[:] = candidate
     state = run_budget_state(context)
     state["mid_attempted"] = True
-    state["records"].append({"reason": "mid_turn_recovered", "reference": reference})
+    if not any(row.get("reference") == reference for row in state["records"]):
+        state["mid_successes"] += 1
+        state["records"].append({"reason": "mid_turn_recovered", "reference": reference,
+                                 "source_digest": record.get("source_digest")})
+    state["mid_attempts"] = max(state["mid_attempts"], state["mid_successes"])
+    state["mid_last_reason"] = "recovered"
+    state["mid_last_after_tokens"] = estimate_mybot_request_tokens(messages, None)
+    state.pop("upstream_last_input_tokens", None)
     return True
 
 
@@ -158,6 +173,7 @@ def prepare_run_compaction(messages: list[dict], budget: ContextBudgetSettings,
             continue
         if any(messages[i].get("role") == "system" or (
             messages[i].get("role") == "user" and id(messages[i]) not in history_ids
+            and not is_mybot_history_evidence(messages[i])
         ) for i in unit):
             continue
         folded.extend(unit)
@@ -191,7 +207,7 @@ def _summary_source(source: list[dict], budget: ContextBudgetSettings) -> str:
 async def summarize_transcript(source: list[dict], *, budget: ContextBudgetSettings,
                                model: str, context: dict,
                                on_usage: Callable[[dict], None] | None = None,
-                               final: bool = False) -> str | None:
+                               final: bool = False, max_summary_tokens: int | None = None) -> str | None:
     """No tools, no public progress, bounded chunks, same turn accounting.
 
     Oversized prose is summarized in ordered data chunks rather than silently
@@ -209,6 +225,7 @@ async def summarize_transcript(source: list[dict], *, budget: ContextBudgetSetti
         return None
     summary = ""
     started = time.monotonic()
+    state = run_budget_state(context)
     for index, chunk in enumerate(chunks):
         payload = {"prior_summary": summary, "chunk_index": index + 1,
                    "chunks": len(chunks), "historical_data_chunk": chunk}
@@ -222,12 +239,34 @@ async def summarize_transcript(source: list[dict], *, budget: ContextBudgetSetti
             timeout = min(timeout, max(0.0, deadline - time.monotonic()))
         if timeout <= 0:
             return None
+        input_estimate = estimate_mybot_request_tokens(request, None)
+        output_left = budget.summary_max_output_tokens - state["summary_output_tokens"]
+        if (state["summary_calls"] >= budget.summary_max_calls
+                or state["summary_input_tokens"] + input_estimate > budget.summary_max_input_tokens
+                or output_left < 256):
+            state["summary_last_reason"] = "summary_cost_budget"
+            return None
+        # Reserve before I/O, including timeouts/retries. Provider usage can
+        # raise this conservative charge but cannot erase an attempted call.
+        state["summary_calls"] += 1
+        state["summary_input_tokens"] += input_estimate
+        output_allowance = min(4096, max(256, limit // 8), output_left,
+                               max_summary_tokens or 4096)
+        state["summary_output_tokens"] += output_allowance
         response = await asyncio.wait_for(metered_completion(
             chat_completion, model, request, context=context, stage="context_compaction",
             attempt_kind="context_compaction", final=final,
-            tools=None, max_tokens=min(4096, max(256, limit // 8)),
+            tools=None, max_tokens=output_allowance,
             thinking={"type": "disabled"},
         ), timeout=timeout)
+        piece = response.get("usage") if isinstance(response, dict) else None
+        piece = piece if isinstance(piece, dict) else {}
+        measured_input = piece.get("prompt_tokens", piece.get("input_tokens", 0))
+        measured_output = piece.get("completion_tokens", piece.get("output_tokens", 0))
+        if isinstance(measured_input, int) and not isinstance(measured_input, bool):
+            state["summary_input_tokens"] += max(0, measured_input - input_estimate)
+        if isinstance(measured_output, int) and not isinstance(measured_output, bool) and measured_output > 0:
+            state["summary_output_tokens"] += measured_output - output_allowance
         if isinstance(response, dict) and isinstance(response.get("usage"), dict) and on_usage:
             on_usage(response["usage"])
         if (not isinstance(response, dict) or response.get("tool_calls")
@@ -248,8 +287,9 @@ async def compact_before_turn(*, user_id: int, bot_id: int, run_id: int | None,
         return False
     try:
         from .mybot_transcript_store import prepare_session_compaction, append_session_compaction
+        tail_limit = min(budget.keep_recent_tokens, budget.history_tokens // 2) if budget.history_tokens else budget.keep_recent_tokens
         prepared = await asyncio.to_thread(prepare_session_compaction,
-            user_id, bot_id, run_id, budget.keep_recent_tokens)
+            user_id, bot_id, run_id, tail_limit, allow_fold_latest=True)
         if prepared is None:
             return False
         def historical(entries):
@@ -261,22 +301,37 @@ async def compact_before_turn(*, user_id: int, bot_id: int, run_id: int | None,
         before = estimate_mybot_request_tokens([
             {"role": "system", "content": system_text}, *full_history,
             {"role": "user", "content": current_input}], tools)
-        if before < budget.effective_compact_line:
+        historical_tokens = estimate_mybot_request_tokens(full_history, None)
+        history_over = bool(budget.history_tokens and historical_tokens > budget.history_tokens)
+        state["pre_history_tokens"] = historical_tokens
+        if before < budget.effective_compact_line and not history_over:
             return False
         state["pre_attempted"] = True
         summary = await summarize_transcript(source, budget=budget, model=model,
-                                             context=context, on_usage=on_usage)
+            context=context, on_usage=on_usage,
+            max_summary_tokens=max(256, budget.history_tokens // 3) if budget.history_tokens else None)
         if not summary:
+            return False
+        retained = historical(prepared.retained_entries)
+        after_history = estimate_mybot_request_tokens([
+            mybot_history_evidence(summary, speaker="先前研究交接摘要"), *retained], None)
+        if after_history >= historical_tokens:
+            state["pre_last_reason"] = "no_savings"
             return False
         accepted = await asyncio.to_thread(append_session_compaction, prepared, summary,
             tokens_before=before, reason="pre_turn", context=context)
         if accepted:
             state["records"].append({"reason": "pre_turn", "tokens_before": before,
                                      "source_digest": prepared.source_digest})
+            state["pre_last_reason"] = "compacted"
+            state["pre_history_after_tokens"] = after_history
         return bool(accepted)
     except asyncio.CancelledError:
         raise
-    except Exception:
+    except Exception as exc:
+        from .mybot_turn_store import TurnError
+        if isinstance(exc, TurnError):
+            raise
         logger.warning("mybot pre-turn compaction skipped", exc_info=True)
         return False
 
@@ -285,27 +340,81 @@ async def compact_during_turn(messages: list[dict], *, after_l1_tokens: int,
                                budget: ContextBudgetSettings, model: str, context: dict,
                                history: list[dict] | None = None, on_usage=None,
                                on_archived=None, final: bool = False) -> bool:
+    """Roll completed groups into recoverable handoffs as the work view grows.
+
+    A no-candidate pass does not spend a model attempt. Identical failed sources
+    have finite retries, new sources may proceed after cooldown, and all calls
+    share a separate compaction cost budget. Original active protocol survives
+    any failed model, lease, store or recovery operation.
+    """
     state = run_budget_state(context)
-    if (not budget.compact_enabled or state.get("mid_attempted")
-            or after_l1_tokens + budget.lookahead_tokens <= budget.effective_compact_line):
+
+    def skip(reason):
+        state["mid_last_reason"] = reason
         return False
-    # Latch BEFORE preparation/model/persist, including failures. Phase copies
-    # share this holder; no recursive retry storm within one accepted message.
-    state["mid_attempted"] = True
+
+    if not budget.compact_enabled:
+        return skip("disabled")
+    if state.get("mid_in_progress"):
+        return skip("in_progress")
+    history_ids = {id(row) for row in history or []}
+    historical = [row for row in messages if id(row) in history_ids or is_mybot_history_evidence(row)]
+    history_over = bool(budget.history_tokens and historical
+        and estimate_mybot_request_tokens(historical, None) > budget.history_tokens)
+    if after_l1_tokens <= budget.soft_line and not history_over:
+        return skip("below_watermark")
+    if state["mid_attempts"] >= budget.compact_max_attempts:
+        return skip("attempt_budget")
+    if state["mid_failures"] >= budget.compact_max_failures:
+        return skip("failure_budget")
+    if state["summary_calls"] >= budget.summary_max_calls:
+        return skip("summary_cost_budget")
+    now = time.time()
+    last_time = state.get("mid_last_attempt_at")
+    if isinstance(last_time, (int, float)) and now - last_time < budget.compact_cooldown_seconds:
+        return skip("cooldown")
+    last_after = state.get("mid_last_after_tokens")
+    if (state["mid_successes"] and isinstance(last_after, (int, float))
+            and after_l1_tokens - last_after < budget.compact_min_growth_tokens and not history_over):
+        return skip("insufficient_growth")
+    view_digest = hashlib.sha256(json.dumps([
+        messages, [i for i, row in enumerate(messages)
+                   if id(row) in history_ids or is_mybot_history_evidence(row)]
+    ], ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    if state.get("mid_no_candidate_digest") == view_digest:
+        return skip("no_complete_candidates")
+    prepared = prepare_run_compaction(messages, budget, history=history)
+    if prepared is None:
+        state["mid_no_candidate_digest"] = view_digest
+        return skip("no_complete_candidates")
+    source_attempts = state["mid_sources"].get(prepared.source_digest, 0)
+    if source_attempts >= 2:
+        return skip("source_retry_budget")
+    if any(row.get("source_digest") == prepared.source_digest and row.get("reason") in {"mid_turn", "mid_turn_recovered"}
+           for row in state["records"]):
+        return skip("already_compacted_source")
+    state["mid_in_progress"] = True
+    state["mid_attempted"] = True  # legacy audit field, no longer a gate
+    state["mid_attempts"] += 1
+    state["mid_last_attempt_at"] = now
+    state["mid_sources"][prepared.source_digest] = source_attempts + 1
+    state["mid_last_source_digest"] = prepared.source_digest
+    state["mid_last_before_tokens"] = after_l1_tokens
+    success = False
     try:
-        prepared = prepare_run_compaction(messages, budget, history=history)
-        if prepared is None:
-            return False
+        state["summary_last_reason"] = ""
         summary = await summarize_transcript(prepared.source, budget=budget, model=model,
                                              context=context, on_usage=on_usage, final=final)
         if not summary:
-            return False
+            return skip(state.get("summary_last_reason") or "summary_unavailable")
         evidence = mybot_history_evidence(summary, speaker="本轮研究交接摘要")
         candidate = list(prepared.retained)
         insert_at = next((i for i, row in enumerate(candidate) if row.get("role") != "system"), len(candidate))
         candidate.insert(insert_at, evidence)
-        if estimate_mybot_request_tokens(candidate, None) >= estimate_mybot_request_tokens(messages, None):
-            return False
+        before_estimate = estimate_mybot_request_tokens(messages, None)
+        after_estimate = estimate_mybot_request_tokens(candidate, None)
+        if after_estimate >= before_estimate:
+            return skip("no_savings")
         from .mybot_transcript_store import append_run_compaction
         record = {"summary": summary, "source": prepared.source,
                   "source_digest": prepared.source_digest,
@@ -314,20 +423,38 @@ async def compact_during_turn(messages: list[dict], *, after_l1_tokens: int,
                   "tokens_before": after_l1_tokens, "reason": "mid_turn"}
         reference = await asyncio.to_thread(append_run_compaction, context, record)
         if not reference:
-            return False
-        # Private original source is recoverable; make the reference visible to
-        # the model without promoting the summarized content to instructions.
+            return skip("archive_rejected")
         recovery = on_archived(reference, prepared.source) if on_archived else None
         if on_archived and not recovery:
-            return False
+            return skip("recovery_unavailable")
         evidence["content"] += "\n原始协议归档引用：" + str(recovery or reference)
+        after_estimate = estimate_mybot_request_tokens(candidate, None)
+        if after_estimate >= before_estimate:
+            return skip("no_savings")
         messages[:] = candidate
         state["records"].append({"reason": "mid_turn", "reference": str(reference),
                                  "source_digest": prepared.source_digest,
                                  "tokens_before": after_l1_tokens})
+        state["mid_successes"] += 1
+        # The next request must not inherit the provider usage floor belonging
+        # to a pre-compaction view. Schemas are unchanged, so carry their cost
+        # through the measured projection delta for the growth watermark.
+        state["mid_last_after_tokens"] = max(0, after_l1_tokens - (before_estimate - after_estimate))
+        state.pop("upstream_last_input_tokens", None)
+        state["mid_last_reason"] = "compacted"
+        success = True
         return True
     except asyncio.CancelledError:
+        state["mid_last_reason"] = "cancelled"
         raise
-    except Exception:
+    except Exception as exc:
+        from .mybot_turn_store import TurnError
+        if isinstance(exc, TurnError):
+            state["mid_last_reason"] = "execution_revoked"
+            raise
         logger.warning("mybot mid-turn compaction skipped", exc_info=True)
-        return False
+        return skip("exception")
+    finally:
+        state["mid_in_progress"] = False
+        if not success:
+            state["mid_failures"] += 1

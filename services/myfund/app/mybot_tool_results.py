@@ -77,8 +77,8 @@ def prepare_mybot_tool_result(result_text: str, *, name: str, context: dict | No
                               raw_result_text: str | None = None) -> str:
     """Call after business compaction; store full original before reducing it.
 
-    Ordinary results larger than 2k spill. Child/Expert text spills only beyond
-    its 8k visible cap. Setting child cap to zero disables that bypass; ordinary
+    Ordinary and child results larger than 2k spill. Child previews are at most
+    2k plus their pointer, within the configured visible cap. Zero disables the child bypass; ordinary
     max-chars=0 disables truncation, not the independent large-file bypass.
     """
     if not isinstance(context, dict) or context.get("surface") != "mybot_local":
@@ -93,7 +93,7 @@ def prepare_mybot_tool_result(result_text: str, *, name: str, context: dict | No
     cap = _setting("MYBOT_CHILD_RESULT_MAX_CHARS" if is_child else "MYBOT_TOOL_RESULT_MAX_CHARS", 8000 if is_child else 32000)
     threshold = _setting("MYBOT_TOOL_RESULT_FILE_THRESHOLD_CHARS", 2000)
     if is_child:
-        if cap == 0 or len(text) <= cap:
+        if cap == 0 or len(text) <= min(cap, threshold):
             return text
     elif len(text) <= threshold and (cap == 0 or len(text) <= cap):
         return text
@@ -116,8 +116,7 @@ def prepare_mybot_tool_result(result_text: str, *, name: str, context: dict | No
             # complete compact response to an unusable or misleading fragment.
             return text
         preview_limit = max(0, cap - len(pointer)) if cap else 1000
-        if not is_child:
-            preview_limit = min(preview_limit, 1000)
+        preview_limit = min(preview_limit, 2000 if is_child else 1000)
         shown = text[:preview_limit] + pointer
         files = context.get("_mybot_tool_result_files")
         if not isinstance(files, list):

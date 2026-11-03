@@ -37,6 +37,9 @@ _CHARS_PER_TOKEN = 2
 _ENTRY_ROLE_TOKENS = 4
 _PER_TOOL_RESERVE = 256
 _ENTRY_CHAR_CAP = 100_000
+# Prompt working memory is distinct from the durable transcript and the full
+# source used by L2. Keep the Page's owned reader/offset available for detail.
+_PROMPT_PAGE_CHARS = 4_096
 
 # 这些 origin 不是用户聊天。空串和 message 会写入。
 _SKIP_ORIGINS = frozenset(
@@ -592,22 +595,34 @@ def render_transcript_messages_for_prompt(
 
     if not session_transcript_enabled():
         return None
+    # Do not use load_session_inject's legacy hard-cap rail here: that method
+    # clips the last entry and can discard ordinary history without a reader.
+    # The request context owns the independent history allowance and archives
+    # exact originals before reducing them. L2 separately reads full Pages.
+    del system_text, tool_names, ceiling_tokens
     try:
-        view = load_session_inject(
-            user_id=int(user_id), bot_id=int(bot_id),
-            overhead_tokens=prompt_overhead_tokens(system_text, tool_names),
-            ceiling_tokens=ceiling_tokens,
+        session = _load_session(int(user_id), int(bot_id))
+        if session is None:
+            return None
+        entries = _hydrate_session_entries(
+            session, _load_entries(session.session_id, after_id=session.first_kept_entry_id),
+            page_max_chars=_PROMPT_PAGE_CHARS,
         )
     except Exception:
         logger.exception("session evidence inject failed user_id=%s bot_id=%s", user_id, bot_id)
         return None
-    if view is None:
+    if not session.compact_summary and not entries:
         return None
     messages = []
-    if view.compact_summary:
-        messages.append(mybot_history_evidence(view.compact_summary, speaker="较早会话摘要"))
-    for entry in view.entries:
+    if session.compact_summary:
+        messages.append(mybot_history_evidence(session.compact_summary, speaker="较早会话摘要"))
+    seen = set()
+    for entry in entries:
         if entry.role in {"user", "assistant"} and str(entry.content or "").strip():
+            identity = (entry.role, entry.run_id, entry.content)
+            if identity in seen:
+                continue
+            seen.add(identity)
             messages.append(mybot_history_evidence(
                 entry.content,
                 speaker=f"历史{'用户' if entry.role == 'user' else '助手'} run_id={entry.run_id}",
@@ -686,14 +701,15 @@ def _clean_assistant(raw: str) -> str:
     return _clip_store(sanitize_history_text(raw))
 
 
-def _assistant_page_text(*, user_id: int, bot_id: int, run_id: int, answer: str) -> str:
+def _assistant_page_text(*, user_id: int, bot_id: int, run_id: int, answer: str,
+                         max_chars: int = _ENTRY_CHAR_CAP) -> str:
     """Resolve only official owned run/Page evidence; helper failures keep the lead."""
     try:
         from .mybot_page_context import hydrate_turn_page_context
 
         hydrated = hydrate_turn_page_context(
             user_id=user_id, bot_id=bot_id, run_id=run_id,
-            answer=str(answer or ""), max_chars=_ENTRY_CHAR_CAP,
+            answer=str(answer or ""), max_chars=max_chars,
         )
     except Exception:
         logger.warning("session Page evidence unavailable bot_id=%s run_id=%s", bot_id, run_id, exc_info=True)
@@ -701,7 +717,8 @@ def _assistant_page_text(*, user_id: int, bot_id: int, run_id: int, answer: str)
     return str(answer or "") if hydrated is None else hydrated
 
 
-def _hydrate_session_entries(session: SessionMeta, entries: Sequence[TranscriptEntry]) -> list[TranscriptEntry]:
+def _hydrate_session_entries(session: SessionMeta, entries: Sequence[TranscriptEntry], *,
+                             page_max_chars: int = _ENTRY_CHAR_CAP) -> list[TranscriptEntry]:
     """Repair old summary-only assistant entries in memory before token fitting.
 
     The owner-scoped batch lookup keeps ordinary long conversations from doing
@@ -725,7 +742,7 @@ def _hydrate_session_entries(session: SessionMeta, entries: Sequence[TranscriptE
             continue
         content = _assistant_page_text(
             user_id=session.user_id, bot_id=session.bot_id,
-            run_id=entry.run_id, answer=entry.content,
+            run_id=entry.run_id, answer=entry.content, max_chars=page_max_chars,
         )
         hydrated.append(replace(entry, content=_clean_assistant(content)))
     return hydrated

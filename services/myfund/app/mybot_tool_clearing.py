@@ -6,7 +6,8 @@ request-size estimate, not provider usage or point accounting.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
+import json
 import math
 from collections import Counter
 from collections.abc import Mapping, Sequence
@@ -24,6 +25,14 @@ DEFAULT_CLEAR_EXCLUDE_TOOLS = (
     "create", "update", "delete", "save", "send", "set", "remove",
     "cancel", "approve", "reject", "dispatch", "notify", "write",
 )
+# These results were formerly permanent exemptions. Only the run-local planner
+# may consider them without a reference; an outbound replacement requires a
+# successfully registered original. Unknown dispatch/mutating tools stay pinned.
+RECOVERABLE_RESULT_TOOLS = frozenset({
+    "read_run_file", "read_child_result", "mybot_read_observation", "research_evidence_read",
+    "research_calculate_model", "expert_call", "dispatch_subagent", "dispatch_to_expert",
+    "call_agent", "call_agents",
+})
 
 
 @dataclass(frozen=True)
@@ -33,6 +42,7 @@ class ToolClearingSettings:
     keep_tool_uses: int = 8
     clear_at_least_chars: int = 8_000
     exclude_tools: tuple[str, ...] = DEFAULT_CLEAR_EXCLUDE_TOOLS
+    allow_recoverable_default_exclusions: bool = True
 
 
 @dataclass(frozen=True)
@@ -45,6 +55,14 @@ class ContextBudgetSettings:
     compact_at_tokens: int = 200_000
     lookahead_tokens: int = 16_384
     compact_instructions: str | None = None
+    history_tokens: int = 19_660
+    compact_min_growth_tokens: int = 4_096
+    compact_cooldown_seconds: int = 5
+    compact_max_attempts: int = 8
+    compact_max_failures: int = 3
+    summary_max_calls: int = 12
+    summary_max_input_tokens: int = 262_144
+    summary_max_output_tokens: int = 16_384
 
     @property
     def effective_compact_line(self) -> int:
@@ -71,6 +89,7 @@ class ToolClearingResult:
     chars_freed: int = 0
     applied: bool = False
     cleared_calls: tuple[ClearedToolCall, ...] = ()
+    stats: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -99,6 +118,11 @@ def _enabled(value: Any, default: bool = True) -> bool:
     if isinstance(value, bool):
         return value
     return str(value).strip().casefold() not in {"off", "0", "false", "no"}
+
+
+def _has_explicit_excludes(value: Any) -> bool:
+    items = value.split(",") if isinstance(value, str) else value
+    return isinstance(items, Sequence) and any(isinstance(item, str) and item.strip() for item in items)
 
 
 def _excludes(value: Any) -> tuple[str, ...]:
@@ -137,6 +161,7 @@ def resolve_context_budget_settings(
             keep_tool_uses=_integer(values.get("MYBOT_CTX_CLEAR_KEEP_TOOL_USES"), 8, 0, 100),
             clear_at_least_chars=_integer(values.get("MYBOT_CTX_CLEAR_AT_LEAST_CHARS"), 8_000, 0, 10_000_000),
             exclude_tools=_excludes(values.get("MYBOT_CTX_CLEAR_EXCLUDE")),
+            allow_recoverable_default_exclusions=not _has_explicit_excludes(values.get("MYBOT_CTX_CLEAR_EXCLUDE")),
         ),
         compact_enabled=_enabled(values.get("MYBOT_CTX_COMPACT")),
         reserve_tokens=reserve,
@@ -144,6 +169,14 @@ def resolve_context_budget_settings(
         compact_at_tokens=_integer(values.get("MYBOT_CTX_COMPACT_AT_TOKENS"), 200_000, 0, 4_000_000),
         lookahead_tokens=_integer(values.get("MYBOT_CTX_LOOKAHEAD_TOKENS"), min(24_000, reserve // 2), 0, 256_000),
         compact_instructions=instructions.strip() or None if isinstance(instructions, str) else None,
+        history_tokens=min(window // 2, _integer(values.get("MYBOT_CTX_HISTORY_TOKENS"), min(24_000, window * 15 // 100), 0, 200_000)),
+        compact_min_growth_tokens=_integer(values.get("MYBOT_CTX_COMPACT_MIN_GROWTH_TOKENS"), min(4_096, max(256, window // 32)), 0, 200_000),
+        compact_cooldown_seconds=_integer(values.get("MYBOT_CTX_COMPACT_COOLDOWN_SECONDS"), 5, 0, 300),
+        compact_max_attempts=_integer(values.get("MYBOT_CTX_COMPACT_MAX_ATTEMPTS"), 8, 1, 64),
+        compact_max_failures=_integer(values.get("MYBOT_CTX_COMPACT_MAX_FAILURES"), 3, 1, 16),
+        summary_max_calls=_integer(values.get("MYBOT_CTX_COMPACT_MAX_MODEL_CALLS"), 12, 1, 64),
+        summary_max_input_tokens=_integer(values.get("MYBOT_CTX_COMPACT_MAX_INPUT_TOKENS"), window * 2, 1, 8_000_000),
+        summary_max_output_tokens=_integer(values.get("MYBOT_CTX_COMPACT_MAX_OUTPUT_TOKENS"), 16_384, 1, 262_144),
     )
 
 
@@ -198,57 +231,126 @@ def _text(content: Any) -> str | None:
     return None
 
 
+def _receipt(text: str) -> str:
+    """Keep execution outcome scalars, never promote result text to authority."""
+    if len(text) > 256_000:
+        return ""
+    try:
+        data = json.loads(text)
+    except (ValueError, TypeError):
+        return ""
+    if not isinstance(data, dict):
+        return ""
+    receipt = {key: value for key in ("ok", "status", "success", "call_id", "task_id", "run_id")
+               if (value := data.get(key)) is not None
+               and isinstance(value, (str, int, bool)) and len(str(value)) <= 160}
+    return " receipt=" + json.dumps(receipt, ensure_ascii=False, separators=(",", ":")) if receipt else ""
+
+
 def clear_tool_results(
     messages: list[dict[str, Any]], settings: ToolClearingSettings, *,
     tools: list[dict[str, Any]] | None = None, estimated_tokens: int | None = None,
     recovery_references: Mapping[str, str] | None = None,
+    require_recovery: bool = False, plan_recovery: bool = False,
 ) -> ToolClearingResult:
-    """Return an outbound-only projection; no source message is ever changed."""
-    untouched = ToolClearingResult(messages)
+    """Project old results, with a private candidate phase for run-owned storage.
+
+    ``plan_recovery`` returns the ORIGINAL messages and candidate call IDs only;
+    it must never publish an unreadable placeholder. ``require_recovery`` makes
+    actual outbound clearing conditional on a confirmed recovery reference.
+    """
+    stats = {"attempted": False, "reason": "disabled" if not settings.enabled else "empty",
+             "candidates": 0, "candidate_chars": 0, "cleared": 0, "chars_freed": 0,
+             "skips": {}, "by_tool": {}}
+    def unchanged(reason):
+        stats["reason"] = reason
+        return ToolClearingResult(messages, stats=stats)
     if not settings.enabled or not messages:
-        return untouched
+        return unchanged(stats["reason"])
     estimated = estimate_mybot_request_tokens(messages, tools) if estimated_tokens is None else estimated_tokens
     if estimated <= settings.trigger_tokens:
-        return untouched
+        return unchanged("below_trigger")
+    stats["attempted"] = True
     indexes = [i for i, message in enumerate(messages) if isinstance(message, dict) and message.get("role") == "tool"]
     keep = max(0, settings.keep_tool_uses)
     retained = set(indexes[-keep:]) if keep else set()
     names = _complete_tool_names(messages)
     projected = None
     freed = 0
+    candidates = []
     cleared = []
+    def skip(reason, name=None, chars=0):
+        stats["skips"][reason] = stats["skips"].get(reason, 0) + 1
+        if name:
+            row = stats["by_tool"].setdefault(name, {"candidates": 0, "cleared": 0, "chars_freed": 0, "retained_chars": 0})
+            row["retained_chars"] += chars
     for index in indexes:
-        if index in retained or index not in names:
+        if index not in names:
+            skip("incomplete_protocol")
             continue
         name, identifier = names[index]
-        if is_excluded_tool_name(name, settings.exclude_tools):
+        original = _text(messages[index].get("content"))
+        if index in retained:
+            skip("recent", name, len(original or ""))
             continue
-        message = messages[index]
-        original = _text(message.get("content"))
         if original is None or len(original) < 200 or original.startswith(CLEARED_TOOL_RESULT_PREFIX):
+            skip("nontext_small_or_already_cleared", name, len(original or ""))
             continue
         reference = (recovery_references or {}).get(identifier)
-        recover = (f"原文恢复引用：{reference}。" if isinstance(reference, str) and reference else
-                   "如已有归档索引或文件路径，读取原文；否则仅在原权限内按原参数重取只读资料，不重放修改或发送操作。")
-        placeholder = (f"{CLEARED_TOOL_RESULT_PREFIX} {name}; originalChars={len(original)}; tool_call_id={identifier}] "
-                       + recover)
+        has_reference = isinstance(reference, str) and bool(reference.strip())
+        recoverable = name.casefold() in RECOVERABLE_RESULT_TOOLS
+        # Explicit operator exclusions remain absolute. Only the known default
+        # exemptions can be relaxed after obtaining a run-owned original.
+        excluded = is_excluded_tool_name(name, settings.exclude_tools)
+        if excluded and not (recoverable and settings.allow_recoverable_default_exclusions
+                             and settings.exclude_tools == DEFAULT_CLEAR_EXCLUDE_TOOLS
+                             and (plan_recovery or has_reference)):
+            skip("excluded", name, len(original))
+            continue
+        if not plan_recovery and not has_reference and (require_recovery or recoverable):
+            skip("recovery_unavailable", name, len(original))
+            continue
+        call = ClearedToolCall(index, name, identifier, len(original))
+        candidates.append(call)
+        stats["candidates"] += 1
+        stats["candidate_chars"] += len(original)
+        row = stats["by_tool"].setdefault(name, {"candidates": 0, "cleared": 0, "chars_freed": 0, "retained_chars": 0})
+        row["candidates"] += 1
+        if plan_recovery:
+            continue
+        recover = (f"原文恢复引用：{reference}。" if has_reference else
+                   "完整资料仍保留在当前运行记录；无确定恢复引用时不得凭此占位重做原工具操作。")
+        placeholder = (f"{CLEARED_TOOL_RESULT_PREFIX} {name}; originalChars={len(original)}; tool_call_id={identifier}]"
+                       + _receipt(original) + " 已读材料已归档，沿用已提取事实；不要仅因占位重复读取。"
+                       + recover + "仅确需核对尚未掌握的细节时读取该档案；禁止重新分派或重放原操作。")
         released = len(original) - len(placeholder)
         if released <= 0:
+            skip("no_net_savings", name, len(original))
             continue
         if projected is None:
             projected = list(messages)
+        message = messages[index]
         projected[index] = {**message, "content": placeholder if isinstance(message["content"], str) else [{"type": "text", "text": placeholder}]}
         freed += released
-        cleared.append(ClearedToolCall(index, name, identifier, len(original)))
+        cleared.append(call)
+        row["cleared"] += 1
+        row["chars_freed"] += released
+    if plan_recovery:
+        stats["reason"] = "planned" if candidates else "no_candidates"
+        return ToolClearingResult(messages, cleared_calls=tuple(candidates), stats=stats)
     if projected is None or freed < settings.clear_at_least_chars:
-        return untouched
-    return ToolClearingResult(projected, len(cleared), freed, True, tuple(cleared))
+        for row in stats["by_tool"].values():
+            row["cleared"] = row["chars_freed"] = 0
+        return unchanged("below_minimum_release" if projected is not None else "no_candidates")
+    stats.update(reason="applied", cleared=len(cleared), chars_freed=freed)
+    return ToolClearingResult(projected, len(cleared), freed, True, tuple(cleared), stats)
 
 
 def apply_context_budget(
     messages: list[dict[str, Any]], budget: ContextBudgetSettings, *,
     tools: list[dict[str, Any]] | None = None, estimated_tokens: int | None = None,
     recovery_references: Mapping[str, str] | None = None,
+    require_recovery: bool = False, plan_recovery: bool = False,
 ) -> ContextBudgetResult:
     """Normal L1 first, aggressive keep<=2 beyond the foresight soft line."""
     before = estimate_mybot_request_tokens(messages, tools) if estimated_tokens is None else estimated_tokens
@@ -256,6 +358,7 @@ def apply_context_budget(
     settings = replace(budget.clearing, trigger_tokens=0,
                        keep_tool_uses=min(2, budget.clearing.keep_tool_uses), clear_at_least_chars=0) if emergency else budget.clearing
     cleared = clear_tool_results(messages, settings, tools=tools, estimated_tokens=before,
-                                 recovery_references=recovery_references)
+                                 recovery_references=recovery_references,
+                                 require_recovery=require_recovery, plan_recovery=plan_recovery)
     after = estimate_mybot_request_tokens(cleared.messages, tools) if cleared.applied else before
     return ContextBudgetResult(cleared.messages, emergency, cleared, before, after)

@@ -134,7 +134,8 @@ def hydrate_turn_page_context(
         # Reserve the complete continuation instruction before cutting text.
         suffix = (
             f"\n【正文未完；继续读取 library_preview(id={item_id}, offset=0000000, limit=8000)，"
-            "按 next_offset 续读，不可把截断部分视为全文。】"
+            "仅在本轮需要未展示的具体细节时按 next_offset 续读；"
+            "已读过的相同页无需重复读取，不可把预览视为全文。】"
         )
         room = max(0, limit - len(prefix) - len(suffix))
         suffix = suffix.replace("offset=0000000", f"offset={room}")

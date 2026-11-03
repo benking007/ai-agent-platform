@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import tempfile
+import json
+import re
 import unittest
 import uuid
 from pathlib import Path
@@ -123,6 +125,43 @@ class PageSessionContextTests(unittest.TestCase):
                 "SELECT content FROM mybot_session_entry WHERE run_id=? AND role='assistant'", (rid,),
             ).fetchone()["content"]
         self.assertEqual(persisted, lead)
+
+    def test_prompt_page_preview_is_small_and_late_selection_remains_recoverable(self):
+        from app.agent_runtime_context import is_mybot_history_evidence
+        from app.mybot_library import _tool_library_preview
+
+        rid, stored, page_id = self._page_run()
+        _, lead = self._legacy_entries(rid, stored)
+        messages = mybot_session.render_transcript_messages_for_prompt(
+            user_id=self.uid, bot_id=self.bid, system_text="约束", ceiling_tokens=131072,
+        )
+        self.assertTrue(all(is_mybot_history_evidence(row) for row in messages))
+        restored = json.loads(messages[-1]["content"].split("\n", 2)[-1])["content"]
+        self.assertLessEqual(len(restored), 4096)
+        self.assertNotIn("PRICE_BAND_C", restored)
+        self.assertIn(f"Page id={page_id}", restored)
+        self.assertIn("已读过的相同页无需重复读取", restored)
+        offsets = re.findall(r"library_preview\(id=\d+, offset=(\d+)", restored)
+        self.assertGreater(len(offsets), 1)
+        offset = int(offsets[-1])
+        suffix = []
+        while True:
+            with get_conn() as conn:
+                page = _tool_library_preview(conn, self.uid, self.bid, page_id, offset=offset, limit=8000)
+            preview = page["preview"]
+            suffix.append(preview["text"])
+            if preview["next_offset"] is None:
+                break
+            offset = preview["next_offset"]
+        self._assert_selection("".join(suffix))
+        with get_conn() as conn:
+            persisted = conn.execute(
+                "SELECT content FROM mybot_session_entry WHERE run_id=? AND role='assistant'", (rid,),
+            ).fetchone()["content"]
+        self.assertEqual(persisted, lead)
+        # A future session-summary operation still receives full historical
+        # content; only the live prompt uses the small recoverable Page preview.
+        self._assert_selection(render_session_inject(load_session_inject(user_id=self.uid, bot_id=self.bid)))
 
     def test_budget_fitting_includes_recovered_page_body(self):
         rid, stored, _ = self._page_run()

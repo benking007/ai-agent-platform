@@ -118,6 +118,63 @@ INSERT INTO mybot_run(id,user_id,bot_id,status,user_message,answer,created_at) V
         self.assertEqual([entry.role for entry in prepared.retained_entries], ["user", "assistant"])
         self.assertEqual([entry.run_id for entry in prepared.retained_entries], [3, 3])
 
+    def test_preturn_can_archive_one_oversized_latest_completed_turn_and_empty_raw_tail(self):
+        with get_conn() as conn:
+            conn.execute("DELETE FROM mybot_session_entry WHERE id NOT IN (9,10)")
+            conn.execute("UPDATE mybot_session_entry SET content=? WHERE id=10", ("完整中文研究数值600570，2026-10-30。" * 3000,))
+        before = self.snapshot()
+        prepared = prepare_session_compaction(1, 10, 100, 2_000, allow_fold_latest=True)
+        self.assertIsNotNone(prepared)
+        self.assertEqual([entry.id for entry in prepared.folded_entries], [9, 10])
+        self.assertEqual(prepared.retained_entries, ())
+        self.assertEqual(prepared.new_cursor, 10)
+        self.assertEqual(prepared.first_kept_entry_id, 0)
+        self.assertTrue(self.append(prepared))
+        self.assertEqual(self.session()["first_kept_entry_id"], 10)
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(json.loads(self.checkpoints()[0]["source_json"])["retained_entry_ids"], [])
+        self.assertIsNone(prepare_session_compaction(1, 10, 100, 2_000, allow_fold_latest=True))
+
+    def test_preturn_never_folds_pending_user_or_current_running_turn(self):
+        for current in (False, True):
+            with self.subTest(current=current), get_conn() as conn:
+                conn.execute("INSERT INTO mybot_session_entry(id,session_id,run_id,role,content) VALUES(11,1,?,'user','尚未回答的当前要求')",
+                             (100 if current else 99,))
+                if current:
+                    conn.execute("INSERT INTO mybot_session_entry(id,session_id,run_id,role,content) VALUES(12,1,100,'assistant','旧进程可能已记录')")
+            self.assertIsNone(prepare_session_compaction(1, 10, 100, 0, allow_fold_latest=True))
+            with get_conn() as conn:
+                conn.execute("DELETE FROM mybot_session_entry WHERE id>=11")
+        self.assertEqual(self.checkpoints(), [])
+
+    def test_owned_chain_returns_committed_records_in_order_and_checks_every_hash(self):
+        from app.mybot_transcript_store import load_run_compactions
+        first = self.protocol_record()
+        first_ref = append_run_compaction(self.context, first)
+        second = self.protocol_record()
+        second["prefix_messages"][0]["content"] = "下一段完整协议"
+        second_ref = append_run_compaction(self.context, second)
+        records = load_run_compactions(self.context)
+        self.assertEqual([row["reference"] for row in records], [first_ref, second_ref])
+        self.assertEqual(load_run_compactions(self.context, limit=1)[0]["reference"], second_ref)
+        with get_conn() as conn:
+            conn.execute("UPDATE mybot_transcript_compaction SET source_json='{}' WHERE id=?", (int(first_ref.rsplit(':',1)[1]),))
+        self.assertEqual(load_run_compactions(self.context), [])
+
+    def test_recovery_chain_reads_bounded_latest_records_before_parsing_sources(self):
+        from app import mybot_transcript_store as store
+        first = self.protocol_record()
+        first_ref = append_run_compaction(self.context, first)
+        second = self.protocol_record()
+        second["prefix_messages"][0]["content"] = "later source"
+        second_ref = append_run_compaction(self.context, second)
+        rows = self.checkpoints()
+        maximum_char_size = max(len(row["source_json"]) for row in rows)
+        with patch.object(store, "_MAX_RECORD_BYTES", maximum_char_size * 4):
+            loaded = store.load_run_compactions(self.context)
+        self.assertEqual([row["reference"] for row in loaded], [second_ref])
+        self.assertNotEqual(first_ref, second_ref)
+
     def test_raw_and_hydrated_full_sources_are_both_persisted_without_caps(self):
         long_text = "未经截断的正文" * 30000
         with get_conn() as conn:
