@@ -1,4 +1,4 @@
-"""终稿去 AI 味：读取 humanizer-zh 技能，对 chat 终稿做一轮无工具改写。
+"""终稿去 AI 味：读取 humanizer-zh 技能，对 chat 与日常 Bot 终稿做一轮无工具改写。
 
 技能正文与 HARD_RULES 都从服务目录现读（管理端编辑器写的就是这两份文件），
 不在 import 期缓存。改写结果必须通过 ``validate_humanized_answer``，任何失败都
