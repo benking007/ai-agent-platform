@@ -70,6 +70,14 @@ ANALYSIS_GUIDE_RULE = (
     "分析任务应服从运行时注入的 strategy revision 或 asset registry/guide；"
     "状态为 generic_fallback 时只执行用户原目标和显式契约，不自行补写资产策略。"
 )
+# 常驻软指引：不按关键词预注入模块，只告诉模型框架在哪、何时按问题节选。
+ANALYSIS_FRAMEWORK_SOFT_HINT = (
+    "后台有分析框架（load_analysis_guide），需要写投资分析/研报式回答时，按问题深度自行节选相关模块成稿；"
+    "简单问候、查询、点价、盯盘、单字段查询不必套框架。"
+    "其中个股分析框架为STOCK_ANALYSIS_GUIDE；基金分析框架为FUND_ANALYSIS_GUIDE；"
+    "黄金分析框架为GOLD_ANALYSIS_GUIDE；债券分析框架为BOND_ANALYSIS_GUIDE；"
+    "宏观分析框架为MACRO_ANALYSIS_GUIDE"
+)
 _WATCHLIST_FUND_SCOPE_RE = re.compile(
     r"自选基金|我的(?:自选)?基金|我的持仓|基金持仓|自选.{0,8}基金",
     re.IGNORECASE,
@@ -93,9 +101,9 @@ def is_watchlist_fund_portfolio_review(value: str) -> bool:
 
 INVEST_SYSTEM_PROMPT = "\n".join(
     [
-        # 默认叙述顺序。分析框架文件只在模型自己调用 load_analysis_guide 时出现，
-        # 不在运行时替换成固定模块契约。
+        # 默认叙述顺序。不把框架正文或 A–L 模块清单预注入 system，也不按关键词改写这句。
         "输出结构：结论 → 分项分析 → 末尾单独一小节「主要公开来源」。",
+        ANALYSIS_FRAMEWORK_SOFT_HINT,
         "数据来源只在末尾单独一小节「主要公开来源」中呈现；正文不得穿插来源说明。该小节可写人类可读名称、时间和官方公开 http(s) URL。",
         "禁止输出内部端点、内网地址、IP、端口、API 路径；公开数据来源 URL 仅允许放在「主要公开来源」小节。",
         "禁止索取或询问任何密码、密钥、验证码、授权码、token。",
@@ -160,7 +168,8 @@ def strip_task_builder_section(prompt: str) -> str:
     out: list[str] = []
     skipping = False
     for line in lines:
-        if line == ANALYSIS_GUIDE_RULE:
+        # 软指引只服务 invest（日常 Bot 与 Expert）。自动化执行器按任务契约成稿，不抄对话场景说明。
+        if line in {ANALYSIS_GUIDE_RULE, ANALYSIS_FRAMEWORK_SOFT_HINT}:
             continue
         if line.startswith(("输出结构：", "数据来源只在末尾")):
             continue

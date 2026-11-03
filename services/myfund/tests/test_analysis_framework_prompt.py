@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""分析框架只作可选参考，不再预注入契约，也不按模块覆盖重写回答。"""
+"""分析框架以软指引常驻 invest 提示：写分析时按需节选，不预注入契约，也不按模块覆盖重写回答。"""
 from __future__ import annotations
 
 import os
@@ -18,7 +18,12 @@ os.environ["DB_PATH"] = _db.name
 os.environ.setdefault("MYFUND_AGIM_ENABLED", "0")
 os.environ.setdefault("MYFUND_SCHEDULER_ENABLED", "0")
 
-from app.agent_prompts import INVEST_SYSTEM_PROMPT  # noqa: E402
+from app.agent_prompts import (  # noqa: E402
+    ANALYSIS_FRAMEWORK_SOFT_HINT,
+    EXECUTOR_SYSTEM_PROMPT,
+    INVEST_SYSTEM_PROMPT,
+    resolve_system_prompt,
+)
 from app.agent_runtime import run_agent  # noqa: E402
 from app.agent_tools import TOOL_REGISTRY  # noqa: E402
 from app.analysis_framework_prompt import select_framed_guide_type  # noqa: E402
@@ -28,6 +33,14 @@ _EXPERT = {"surface": "expert"}
 _GENERIC_STRUCTURE_LINE = (
     "输出结构：结论 → 分项分析 → 末尾单独一小节「主要公开来源」。"
 )
+_GUIDE_NAMES = (
+    "STOCK_ANALYSIS_GUIDE",
+    "FUND_ANALYSIS_GUIDE",
+    "GOLD_ANALYSIS_GUIDE",
+    "BOND_ANALYSIS_GUIDE",
+    "MACRO_ANALYSIS_GUIDE",
+)
+_BOT_SYSTEM_EXTRA = "你是用户的 Bot「盯盘」。按当前问题需要的研究深度作答。"
 _CONTRACT_MARKERS = (
     "analysis-framework:start",
     "分析框架契约",
@@ -109,7 +122,17 @@ class TestFrameworkSelection(unittest.TestCase):
         self.assertIsNone(select_framed_guide_type("茅台现价多少"))
         self.assertIsNone(select_framed_guide_type("@auto 每天分析股票600519"))
         self.assertIsNone(select_framed_guide_type(_WATCH))
+        self.assertIsNone(select_framed_guide_type("你好"))
         self.assertIn(_GENERIC_STRUCTURE_LINE, INVEST_SYSTEM_PROMPT)
+        self.assertIn(ANALYSIS_FRAMEWORK_SOFT_HINT, INVEST_SYSTEM_PROMPT)
+        self.assertIn(ANALYSIS_FRAMEWORK_SOFT_HINT, resolve_system_prompt("invest"))
+        self.assertNotIn(ANALYSIS_FRAMEWORK_SOFT_HINT, EXECUTOR_SYSTEM_PROMPT)
+        for name in _GUIDE_NAMES:
+            self.assertIn(name, ANALYSIS_FRAMEWORK_SOFT_HINT)
+            self.assertEqual(INVEST_SYSTEM_PROMPT.count(name), 1)
+        self.assertIn("load_analysis_guide", ANALYSIS_FRAMEWORK_SOFT_HINT)
+        self.assertIn("按问题深度自行节选", ANALYSIS_FRAMEWORK_SOFT_HINT)
+        self.assertIn("不必套框架", ANALYSIS_FRAMEWORK_SOFT_HINT)
 
 
 class TestOptionalGuideRemains(unittest.TestCase):
@@ -118,7 +141,10 @@ class TestOptionalGuideRemains(unittest.TestCase):
         self.assertIn("### 模块 A：数据基准与分析边界", guide)
         self.assertIn("load_analysis_guide", TOOL_REGISTRY)
         description = TOOL_REGISTRY["load_analysis_guide"].description
-        self.assertIn("可选", description)
+        self.assertIn("写投资分析或研报式回答", description)
+        self.assertIn("按本轮问题节选相关章节", description)
+        self.assertIn("不要整篇倾倒框架", description)
+        self.assertNotIn("可选", description)
         self.assertNotIn("必须先调用", description)
         self.assertNotIn("严格按框架执行", description)
 
@@ -128,10 +154,16 @@ class TestOptionalGuideRemains(unittest.TestCase):
         prompt = (ROOT / "app" / "analysis_framework_prompt.py").read_text(
             encoding="utf-8"
         )
+        invest = (ROOT / "app" / "agent_prompts.py").read_text(encoding="utf-8")
         for name in _REMOVED_FORCE_SYMBOLS:
             self.assertNotIn(name, runtime, name)
             self.assertNotIn(name, chat, name)
             self.assertNotIn(name, prompt, name)
+            self.assertNotIn(name, invest, name)
+        local = (ROOT / "app" / "mybot_local.py").read_text(encoding="utf-8")
+        research = (ROOT / "app" / "mybot_research.py").read_text(encoding="utf-8")
+        self.assertIn('role="invest"', local)
+        self.assertIn('role="invest"', research)
 
 
 class TestChatFrameworkGate(unittest.IsolatedAsyncioTestCase):
@@ -146,6 +178,18 @@ class TestChatFrameworkGate(unittest.IsolatedAsyncioTestCase):
                 _EXPERT,
                 _BRIEF,
                 "## 盯盘\n600570 日涨幅超过 2% 时通知，不另写研报。\n",
+            ),
+            (
+                "bot-stock",
+                {"surface": "mybot_local", "_accept_short_final": True},
+                _STOCK,
+                "## 结论\n贵州茅台估值中性，这里只回答投资价值。\n",
+            ),
+            (
+                "bot-hello",
+                {"surface": "mybot_local", "_accept_short_final": True},
+                "你好",
+                "你好，直接说想看的标的就行。\n",
             ),
         )
         for name, context, prompt, answer in cases:
@@ -167,6 +211,7 @@ class TestChatFrameworkGate(unittest.IsolatedAsyncioTestCase):
                     role="invest",
                     tools_allowlist=[],
                     context=run_context,
+                    system_extra=_BOT_SYSTEM_EXTRA if name.startswith("bot-") else None,
                 )
 
             with self.subTest(name=name):
@@ -175,9 +220,19 @@ class TestChatFrameworkGate(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(result.answer.strip(), answer.strip())
                 self.assertNotIn("_analysis_framework", run_context)
                 blob = "\n".join(_message_text(item) for item in captured[0])
+                system = _message_text(captured[0][0])
+                self.assertEqual(captured[0][0].get("role"), "system")
                 self.assertIn(_GENERIC_STRUCTURE_LINE, blob)
+                self.assertIn(ANALYSIS_FRAMEWORK_SOFT_HINT, system)
+                self.assertNotRegex(system, r"### 模块 [A-L]")
                 for marker in _CONTRACT_MARKERS:
                     self.assertNotIn(marker, blob, marker)
+                for symbol in _REMOVED_FORCE_SYMBOLS:
+                    self.assertNotIn(symbol, blob, symbol)
+                if name.startswith("bot-"):
+                    self.assertEqual(run_context["surface"], "mybot_local")
+                    self.assertIn(_BOT_SYSTEM_EXTRA, system)
+                    self.assertNotIn(ANALYSIS_FRAMEWORK_SOFT_HINT, _BOT_SYSTEM_EXTRA)
                 self.assertFalse(
                     any(event.label == "分析框架" for event in result.events)
                 )
@@ -187,9 +242,9 @@ class TestChatFrameworkGate(unittest.IsolatedAsyncioTestCase):
                         for item in sink["events"]
                     )
                 )
-                if name == "expert-stock":
+                if name in {"expert-stock", "bot-stock"}:
                     self.assertEqual(select_framed_guide_type(prompt), "stock")
-                if name == "expert-watch":
+                if name in {"expert-watch", "bot-hello"}:
                     self.assertIsNone(select_framed_guide_type(prompt))
 
 
