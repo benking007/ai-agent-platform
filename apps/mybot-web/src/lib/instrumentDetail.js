@@ -211,7 +211,7 @@ export function chartBars(points) {
   });
 }
 
-const CHART_PLOT = { left: 68, right: 728, top: 24, bottom: 214, width: 752, height: 270 };
+const CHART_PLOT = { left: 68, right: 728, top: 24, bottom: 214, width: 752, height: 312 };
 const CHART_GAP_DAYS = 14;
 
 function chartDayGap(previous, next) {

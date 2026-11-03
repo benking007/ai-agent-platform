@@ -23,9 +23,11 @@ from app.mybot_task_dedupe import (
 )
 from app.price_alert_compile import (
     _created_message,
+    _price_payload,
     compile_price_alert_definition,
     create_bot_price_alert,
     fulfill_price_alert_turn,
+    humanize_stored_price_alert_card,
     interpret_price_alert,
     preview_price_alert,
     price_alert_preempts_expert,
@@ -363,6 +365,45 @@ class CreateRouteTests(unittest.TestCase):
         )
         self.assertNotIn("600988.SH", text)
         self.assertNotIn("mybot", text)
+
+    def test_stored_price_alert_card_uses_the_same_human_sentence(self):
+        decision = interpret_price_alert(
+            "600988跌破27.7提醒我",
+            interval_sec=300,
+            cooldown_sec=14400,
+        )
+        payload = _price_payload("600988跌破27.7提醒我", decision.spec)
+        legacy = (
+            "请确认后才会创建任务。确认前不会写入。将建成到价工作流，不是定时提示词："
+            "600988.SH（600988.SH）现价低于 27.7 元。每 300 秒检查，冷却 14400 秒。"
+            "未命中不写提醒。命中后直接发提醒到当前 bot（mybot），不调用模型。只在交易时段检查。"
+        )
+        human = (
+            "600988 现价跌破 27.7 元时提醒你，只在交易时段、约每 5 分钟看一次，触发后 4 小时内不再响。"
+        )
+        for status in ("consumed", "approved"):
+            shown = humanize_stored_price_alert_card(legacy, payload, status=status)
+            self.assertEqual(shown, human)
+            for banned in ("确认", "当前 bot", "秒检查", "冷却", "mybot", "600988.SH"):
+                self.assertNotIn(banned, shown)
+        self.assertEqual(humanize_stored_price_alert_card(legacy, status="consumed"), human)
+        self.assertEqual(
+            humanize_stored_price_alert_card(legacy, json.dumps(payload), status="consumed"),
+            human,
+        )
+        self.assertEqual(humanize_stored_price_alert_card(human, payload, status="consumed"), human)
+
+        paused = (
+            "这条提醒已经有了，只是停着。确认后会重新启用："
+            "600988.SH（600988.SH）现价低于 27.7 元。每 300 秒检查，冷却 14400 秒。"
+            "当前 bot（mybot）。"
+        )
+        again = humanize_stored_price_alert_card(paused, payload, status="pending")
+        self.assertIn("确认后会重新启用", again)
+        self.assertIn(human, again)
+        self.assertNotIn("当前 bot", again)
+        self.assertNotIn("秒检查", again)
+        self.assertNotIn("冷却", again.split("：", 1)[-1])
 
     def test_schedule_tool_routes_golden_text_to_workflow(self):
         captured = {}

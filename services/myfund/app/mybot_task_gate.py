@@ -306,6 +306,14 @@ def approval_card_view(row: dict) -> dict:
     summary = str(row.get("card_text") or row.get("message") or "").strip()
     if not summary:
         summary = "需要用户确认后才能写入自动化任务。"
+    if kind == "price_alert":
+        from .price_alert_compile import humanize_stored_price_alert_card
+
+        summary = humanize_stored_price_alert_card(
+            summary,
+            row.get("payload_json") if row.get("payload_json") is not None else row.get("payload"),
+            status=status,
+        )
     pending = status == "pending"
     try:
         approval_id = int(row.get("id") if row.get("id") is not None else row.get("approval_id"))

@@ -94,6 +94,9 @@ test('chart scale covers the latest print and a long hole is not one line', () =
   ];
   const scale = chartScale(chartBars(nav), [2.8898]);
   assert.ok(scale.yMin < 2.8898 && scale.yMax > 4.4683);
+  assert.equal(scale.height, 312);
+  assert.equal(scale.bottom, 214);
+  assert.ok(236 > scale.bottom && scale.height - 236 >= 70);
   for (const price of [2.8898, 2.88, 4.4683]) {
     assert.ok(scale.yOf(price) > scale.top && scale.yOf(price) < scale.bottom);
   }

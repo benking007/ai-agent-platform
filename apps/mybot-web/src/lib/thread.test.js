@@ -23,6 +23,7 @@ import {
   splitFollowUp,
   splitStructured,
   threadItems,
+  humanPriceAlertSummary,
   normalizeTaskApproval,
   openConfirmTarget,
   taskApprovalHint,
@@ -1308,6 +1309,26 @@ test('task approval cards come from the run and the same id is not stacked', () 
   assert.equal(openConfirmTarget(answered).card.approval_id, 5);
 });
 
+test('a stored price alert card uses the same human sentence', () => {
+  const legacy = '请确认后才会创建任务。确认前不会写入。将建成到价工作流，不是定时提示词：600988.SH（600988.SH）现价低于 27.7 元。每 300 秒检查，冷却 14400 秒。未命中不写提醒。命中后直接发提醒到当前 bot（mybot），不调用模型。只在交易时段检查。';
+  const human = '600988 现价跌破 27.7 元时提醒你，只在交易时段、约每 5 分钟看一次，触发后 4 小时内不再响。';
+  assert.equal(humanPriceAlertSummary(legacy, 'price_alert'), human);
+  assert.equal(humanPriceAlertSummary(human, 'price_alert'), human);
+  assert.equal(humanPriceAlertSummary(legacy, 'schedule'), legacy);
+  const card = normalizeTaskApproval({
+    approval_id: 9,
+    type: 'task_approval',
+    kind: 'price_alert',
+    status: 'consumed',
+    created: true,
+    summary: legacy,
+  });
+  assert.equal(card.summary, human);
+  assert.equal(card.message, human);
+  assert.equal(card.summary.includes('确认'), false);
+  assert.equal(card.summary.includes('当前 bot'), false);
+  assert.equal(taskApprovalOpen(card), false);
+});
 test('a created or consumed price alert no longer offers confirm', () => {
   assert.equal(taskApprovalOpen({ status: 'pending' }), true);
   assert.equal(taskApprovalOpen({ status: 'pending', created: true }), false);

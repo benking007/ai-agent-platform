@@ -1156,6 +1156,120 @@ def _created_message(
     return f"{sentence}{extra}"
 
 
+_LEGACY_CARD = re.compile(
+    r"秒检查|冷却\s*\d+|当前\s*bot|不调用模型|到价工作流|监控工作流|"
+    r"不是定时提示词|未命中不写提醒"
+)
+
+
+def humanize_stored_price_alert_card(
+    summary: str,
+    payload: Any = None,
+    *,
+    status: str = "",
+) -> str:
+    """已落库的旧确认卡仍是秒数和 bot id。展示时改成同一句人话。"""
+
+    text = str(summary or "").strip()
+    if not text or not _LEGACY_CARD.search(text):
+        return text
+    spec = _spec_from_stored_payload(payload)
+    sentence = _human_watch_sentence(spec) if spec is not None else _rewrite_legacy_price_alert_card(text)
+    state = str(status or "").lower()
+    pending_reuse = state == "pending" and ("重新启用" in text or "不另建" in text or "复用已有" in text)
+    if pending_reuse and "重新启用" not in sentence and "确认后会按这句话更新" not in sentence:
+        if "重新启用" in text:
+            return f"这条提醒已经有了，只是停着。确认后会重新启用：{sentence}"
+        return f"这条提醒已经在了。确认后会按这句话更新：{sentence}"
+    return sentence
+
+
+def _spec_from_stored_payload(payload: Any) -> PriceAlertSpec | None:
+    if isinstance(payload, str):
+        try:
+            payload = json.loads(payload)
+        except json.JSONDecodeError:
+            return None
+    if not isinstance(payload, dict) or not payload:
+        return None
+    try:
+        return _spec_from_payload(payload)
+    except HTTPException:
+        return None
+
+
+def _legacy_condition(text: str) -> str:
+    band = re.search(
+        r"([\u4e00-\u9fffA-Za-z0-9.]+)\s*[（(]\s*([A-Za-z0-9.]+)\s*[）)]\s*"
+        r"(现价|涨跌幅|金银比)?离开\s*([0-9.]+)\s*[–\-]\s*([0-9.]+)\s*([^（。]*)",
+        text,
+    )
+    if band:
+        name = _public_name(band.group(1), band.group(2))
+        subject = band.group(3) or "现价"
+        unit = (band.group(6) or "").strip()
+        low = _with_unit(band.group(4), unit)
+        high = _with_unit(band.group(5), unit)
+        left = "跌破" if subject == "现价" else "低于"
+        right = "涨过" if subject == "现价" else "高于"
+        return f"{name} {subject}{left} {low}或{right} {high}"
+    one = re.search(
+        r"([\u4e00-\u9fffA-Za-z0-9.]+)\s*[（(]\s*([A-Za-z0-9.]+)\s*[）)]\s*"
+        r"(现价|涨跌幅|金银比)(低于|高于|不高于|不低于|等于|不等于)\s*([^。]+)",
+        text,
+    )
+    if not one:
+        return ""
+    name = _public_name(one.group(1), one.group(2))
+    subject = one.group(3)
+    op = one.group(4)
+    shown = one.group(5).strip()
+    verbs = {
+        "低于": "跌破",
+        "高于": "涨过",
+        "不高于": "跌到",
+        "不低于": "涨到",
+        "等于": "到",
+        "不等于": "不再是",
+    }
+    verb = verbs.get(op, op) if subject == "现价" else op
+    return f"{name} {subject}{verb} {shown}"
+
+
+def _rewrite_legacy_price_alert_card(text: str) -> str:
+    cond = _legacy_condition(text)
+    interval = re.search(r"每\s*(\d+)\s*秒", text)
+    cooldown = re.search(r"冷却\s*(\d+)\s*秒", text)
+    if cond and interval and cooldown:
+        when = "全天" if "全天" in text else "只在交易时段"
+        return (
+            f"{cond}时提醒你，{when}、{_every_phrase(int(interval.group(1)))}看一次，"
+            f"{_cool_phrase(int(cooldown.group(1)))}。"
+        )
+    cleaned = text
+    if interval:
+        cleaned = re.sub(
+            r"每\s*\d+\s*秒检查",
+            f"{_every_phrase(int(interval.group(1)))}看一次",
+            cleaned,
+            count=1,
+        )
+    if cooldown:
+        cleaned = re.sub(
+            r"冷却\s*\d+\s*秒",
+            _cool_phrase(int(cooldown.group(1))),
+            cleaned,
+            count=1,
+        )
+    cleaned = re.sub(r"命中后直接发提醒到当前 bot（[^）]*），不调用模型。?", "", cleaned)
+    cleaned = re.sub(r"当前 bot（[^）]*）", "", cleaned)
+    cleaned = re.sub(r"不调用模型。?", "", cleaned)
+    cleaned = re.sub(r"请确认后才会创建任务。确认前不会写入(?:工作流)?。?", "", cleaned)
+    cleaned = re.sub(r"(?:将建成|已建成)(?:到价|监控)工作流，不是定时提示词：", "", cleaned)
+    cleaned = re.sub(r"未命中不写提醒。", "", cleaned)
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
 def _condition_phrase(
     label: str,
     symbol: str,

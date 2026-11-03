@@ -641,6 +641,68 @@ const TASK_APPROVAL_STATUSES = new Set([
   'submitting',
 ]);
 
+const LEGACY_PRICE_ALERT = /秒检查|冷却\s*\d+|当前\s*bot|不调用模型|到价工作流|监控工作流|不是定时提示词|未命中不写提醒/;
+
+function cadencePhrase(seconds, cool) {
+  const span = Math.max(Number(seconds) || 0, 0);
+  if (cool) {
+    if (span >= 3600 && span % 3600 === 0) return `触发后 ${span / 3600} 小时内不再响`;
+    if (span >= 60 && span % 60 === 0) return `触发后 ${span / 60} 分钟内不再响`;
+    return `触发后 ${span} 秒内不再响`;
+  }
+  if (span >= 3600 && span % 3600 === 0) return `约每 ${span / 3600} 小时`;
+  if (span >= 60 && span % 60 === 0) return `约每 ${span / 60} 分钟`;
+  return `约每 ${span} 秒`;
+}
+
+function alertPublicName(label, symbol) {
+  const raw = String(label || '').trim();
+  const matched = String(symbol || '').match(/^(\d{5,6})\.(?:SH|SZ|HK)$/i);
+  const bare = matched ? matched[1] : String(symbol || '');
+  if (!raw) return bare;
+  const folded = raw.toUpperCase().replace(/\s+/g, '');
+  const aliases = new Set([String(symbol || '').toUpperCase().replace(/\s+/g, ''), bare.toUpperCase()]);
+  if (matched) {
+    aliases.add(`${bare.toUpperCase()}.SH`);
+    aliases.add(`${bare.toUpperCase()}.SZ`);
+    aliases.add(`${bare.toUpperCase()}.HK`);
+  }
+  return aliases.has(folded) ? bare : raw;
+}
+
+function legacyAlertCondition(text) {
+  const band = text.match(/([\u4e00-\u9fffA-Za-z0-9.]+)\s*[（(]\s*([A-Za-z0-9.]+)\s*[）)]\s*(现价|涨跌幅|金银比)?离开\s*([0-9.]+)\s*[–-]\s*([0-9.]+)\s*([^（。]*)/);
+  if (band) {
+    const name = alertPublicName(band[1], band[2]);
+    const subject = band[3] || '现价';
+    const unit = String(band[6] || '').trim();
+    const withUnit = (number) => (unit ? `${number} ${unit}` : number);
+    const left = subject === '现价' ? '跌破' : '低于';
+    const right = subject === '现价' ? '涨过' : '高于';
+    return `${name} ${subject}${left} ${withUnit(band[4])}或${right} ${withUnit(band[5])}`;
+  }
+  const one = text.match(/([\u4e00-\u9fffA-Za-z0-9.]+)\s*[（(]\s*([A-Za-z0-9.]+)\s*[）)]\s*(现价|涨跌幅|金银比)(低于|高于|不高于|不低于|等于|不等于)\s*([^。]+)/);
+  if (!one) return '';
+  const name = alertPublicName(one[1], one[2]);
+  const subject = one[3];
+  const verbs = { 低于: '跌破', 高于: '涨过', 不高于: '跌到', 不低于: '涨到', 等于: '到', 不等于: '不再是' };
+  const verb = subject === '现价' ? (verbs[one[4]] || one[4]) : one[4];
+  return `${name} ${subject}${verb} ${one[5].trim()}`;
+}
+
+/** Old stored cards still say seconds and bot ids. Show the same sentence as a new alert. */
+export function humanPriceAlertSummary(summary, kind = '') {
+  const text = String(summary || '').trim();
+  if (!text || !LEGACY_PRICE_ALERT.test(text)) return text;
+  if (kind && kind !== 'price_alert') return text;
+  const cond = legacyAlertCondition(text);
+  const interval = text.match(/每\s*(\d+)\s*秒/);
+  const cooldown = text.match(/冷却\s*(\d+)\s*秒/);
+  if (!cond || !interval || !cooldown) return text;
+  const when = text.includes('全天') ? '全天' : '只在交易时段';
+  return `${cond}时提醒你，${when}、${cadencePhrase(interval[1])}看一次，${cadencePhrase(cooldown[1], true)}。`;
+}
+
 export function normalizeTaskApproval(raw, { requireFlag = false } = {}) {
   if (!raw || typeof raw !== 'object') return null;
   const id = Number(raw.approval_id ?? raw.id);
@@ -651,7 +713,7 @@ export function normalizeTaskApproval(raw, { requireFlag = false } = {}) {
   if (requireFlag && !typed && !flagged) return null;
   if (!typed && !flagged && !TASK_APPROVAL_STATUSES.has(status)) return null;
   const kind = String(raw.kind || '');
-  const summary = String(raw.summary || raw.message || raw.card_text || '').trim();
+  const summary = humanPriceAlertSummary(String(raw.summary || raw.message || raw.card_text || '').trim(), kind);
   const reuse = raw.reuse_task_id == null || raw.reuse_task_id === ''
     ? null
     : Number(raw.reuse_task_id);
