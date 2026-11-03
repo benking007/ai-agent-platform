@@ -5,7 +5,7 @@ import { useTranslation } from '../../components/PreferencesProvider.jsx';
 import { DetailSkeleton } from './InstrumentDetailLoadingShell.jsx';
 import { investmentApi } from './api.js';
 import useQuotePolling from './useQuotePolling.js';
-import { finiteNumber, formatChange, preferredWatchlistGroup, watchlistKey } from './utils.js';
+import { finiteNumber, formatChange, formatQuoteValue, preferredWatchlistGroup, watchlistKey } from './utils.js';
 import { applyLiveCandle, chartBars, chartScale, chartSegments, defaultResearch, dedupeFinancialRows, detailQuestion, displayDate, formatFact, formatHoldingPeriod, formatMetricStamp, fundTypeLabel, metricValue, peersHeading, RESEARCH, researchBoundary, selectResearchMetrics, seriesStyle } from '../../lib/instrumentDetail.js';
 import './instrument-detail.css';
 
@@ -41,17 +41,16 @@ function Chart({ history, pending, error, range, setRange, retry, nav, quote, ma
   const merged = applyLiveCandle(history?.points, quote, market);
   const bars = chartBars(merged);
   const candle = !nav && seriesStyle(history, bars) === 'candle';
-  const locale = language === 'en' ? 'en-US' : 'zh-CN';
-  const value = (v) => Number(v).toLocaleString(locale, { maximumFractionDigits: history?.basis === 'unit_nav' ? 4 : 2 });
+  const value = (v) => formatQuoteValue(v, nav || history?.basis === 'unit_nav' ? 'nav' : 'price', language);
   const livePrice = quote?.available ? finiteNumber(quote.price) : null;
   const scale = chartScale(bars, livePrice != null && livePrice > 0 ? [livePrice] : []);
   const segments = chartSegments(bars);
-  const plotLeft = scale?.left ?? 68;
   const plotRight = scale?.right ?? 728;
   const width = scale?.width ?? 752;
   const plotBottom = scale?.plotBottom ?? scale?.bottom ?? 214;
   const yMin = scale?.yMin ?? 0;
   const yMax = scale?.yMax ?? 1;
+  const plotLeft = Math.max(scale?.left ?? 68, Math.max(value(yMin).length, value(yMax).length) * 9 + 16);
   const yOf = scale?.yOf ?? ((v) => v);
   const slot = candle ? (plotRight - plotLeft) / Math.max(bars.length, 1) : 0;
   const bodyWidth = Math.max(0.8, Math.min(8, slot * 0.62));
@@ -79,7 +78,7 @@ function Chart({ history, pending, error, range, setRange, retry, nav, quote, ma
         <div className="instrument-chart-plot">
           <svg viewBox={`0 0 ${width} ${scale?.height ?? 270}`} preserveAspectRatio="xMidYMid meet" role="img" aria-label={candle ? L(`日K，从 ${bars[0].date} 至 ${bars.at(-1).date}，最新收盘 ${value(bars.at(-1).close)}`, `Daily candles, ${bars[0].date} to ${bars.at(-1).date}, latest close ${value(bars.at(-1).close)}`) : L(`日线，从 ${bars[0].date} 至 ${bars.at(-1).date}，最新值 ${value(bars.at(-1).close)}`, `Daily history, ${bars[0].date} to ${bars.at(-1).date}, latest ${value(bars.at(-1).close)}`)} onPointerLeave={() => setHover(null)} onPointerMove={move}>
             {!candle ? <defs><linearGradient id={`chart-${id}`} x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="currentColor" stopOpacity=".14" /><stop offset="100%" stopColor="currentColor" stopOpacity="0" /></linearGradient></defs> : null}
-            {[0, 1, 2, 3].map((i) => { const y = (scale?.top ?? 24) + i * ((plotBottom - (scale?.top ?? 24)) / 3); const v = yMax - i / 3 * (yMax - yMin); return <g key={i}><line className="instrument-gridline" x1={plotLeft} y1={y} x2={width - 12} y2={y} /><text x={plotLeft - 8} y={y + 4} textAnchor="end">{Math.abs(v) >= 1000 ? Number(v).toLocaleString(locale, { notation: 'compact', maximumFractionDigits: 1 }) : value(v)}</text></g>; })}
+            {[0, 1, 2, 3].map((i) => { const y = (scale?.top ?? 24) + i * ((plotBottom - (scale?.top ?? 24)) / 3); const v = yMax - i / 3 * (yMax - yMin); return <g key={i}><line className="instrument-gridline" x1={plotLeft} y1={y} x2={width - 12} y2={y} /><text x={plotLeft - 8} y={y + 4} textAnchor="end">{value(v)}</text></g>; })}
             {candle ? bars.map((bar, index) => { const up = bar.close >= bar.open; const color = up ? 'var(--candle-up)' : 'var(--candle-down)'; const bodyTop = yOf(Math.max(bar.open, bar.close)); const bodyH = Math.max(1.2, Math.abs(yOf(bar.close) - yOf(bar.open))); return <g key={`${bar.date}-${index}`}><line x1={xOf(index)} x2={xOf(index)} y1={yOf(bar.high)} y2={yOf(bar.low)} stroke={color} strokeWidth="1.2" /><rect x={xOf(index) - bodyWidth / 2} y={bodyTop} width={bodyWidth} height={bodyH} fill={color} /></g>; }) : segments.map((segment) => {
               const line = lineOf(segment);
               const first = segment[0];
@@ -138,7 +137,7 @@ function FundResearch({ detail }) {
   </>;
 }
 function GoldResearch({ detail }) {
-  const { L } = useCopy();
+  const { L, language } = useCopy();
   const [fx, setFx] = useState('');
   const [dollars, setDollars] = useState('');
   const rate = finiteNumber(fx), price = finiteNumber(dollars);
@@ -147,7 +146,7 @@ function GoldResearch({ detail }) {
     <Section title={L('利率、美元与资金持仓', 'Rates, dollar & positioning')} eyebrow={L('黄金驱动', 'GOLD DRIVERS')}><div className="instrument-metric-grid">{(detail.metrics || []).map((m) => <Metric key={m.key} item={m} />)}</div><p className="instrument-source">{L('宏观与持仓各有披露日期，不等同于实时金价；不直接生成看涨 / 看跌结论。', 'Macro and position series have their own reporting dates; they are not live prices or trading signals.')}</p></Section>
     <Section title={L('单位与汇率换算', 'Unit & currency conversion')} eyebrow={L('报价口径', 'QUOTE CONVENTIONS')}>
       <p className="instrument-description">{L('1 金衡盎司 = 31.1034768 克。国际现货、期货与上金所产品各自报价，不能直接混用。', '1 troy ounce = 31.1034768 grams. International spot, futures and SGE products have distinct quotes.')}</p>
-      <div className="instrument-converter"><label>{L('参考金价 · USD / oz', 'Reference gold price · USD / oz')}<input type="number" min="0" step="any" inputMode="decimal" value={dollars} placeholder={L('输入参考价格', 'Enter reference price')} onChange={(e) => setDollars(e.target.value)} /></label><label>{L('参考汇率 · USD/CNY', 'Reference exchange rate · USD/CNY')}<input type="number" min="0" step="any" inputMode="decimal" value={fx} placeholder={L('输入参考汇率', 'Enter reference FX rate')} onChange={(e) => setFx(e.target.value)} /></label><output><small>{L('折合人民币 / 克', 'Equivalent CNY / gram')}</small><strong>{converted == null ? '—' : converted.toFixed(2)}</strong></output></div>
+      <div className="instrument-converter"><label>{L('参考金价 · USD / oz', 'Reference gold price · USD / oz')}<input type="number" min="0" step="any" inputMode="decimal" value={dollars} placeholder={L('输入参考价格', 'Enter reference price')} onChange={(e) => setDollars(e.target.value)} /></label><label>{L('参考汇率 · USD/CNY', 'Reference exchange rate · USD/CNY')}<input type="number" min="0" step="any" inputMode="decimal" value={fx} placeholder={L('输入参考汇率', 'Enter reference FX rate')} onChange={(e) => setFx(e.target.value)} /></label><output><small>{L('折合人民币 / 克', 'Equivalent CNY / gram')}</small><strong>{formatQuoteValue(converted, 'price', language)}</strong></output></div>
       <p className="instrument-source">{L('按手动输入的参考值计算，不含升贴水、点差、税费或手续费。', 'Calculated from manually entered references, excluding premiums, spreads, taxes and fees.')}</p>
     </Section>
   </>;
@@ -210,8 +209,8 @@ export default function InstrumentDetailDialog({ target, onClose, canAsk, onAsk,
   const name = instrument.name || quote?.name || target.name || target.symbol;
   const navFields = category === 'fund' && (instrument.listing_type === 'off_exchange' || (target.type === 'fund' && (!target.exchange || target.exchange === 'OF')));
   const quoteFields = navFields
-    ? [[L('累计净值', 'Accumulated NAV'), metricValue({ value: quote?.acc_nav, decimals: 4 }, language)], [L('前日净值', 'Previous NAV'), metricValue({ value: quote?.prev_close, decimals: 4 }, language)], [L('基金类型', 'Fund type'), fundTypeLabel(instrument.fund_type, language)], [L('净值日期', 'NAV date'), displayDate(quote?.as_of)]]
-    : [[L('今开', 'Open'), quote?.open], [L('最高', 'High'), quote?.high], [L('最低', 'Low'), quote?.low], [L('前收', 'Previous close'), quote?.prev_close]].map(([label, value]) => [label, metricValue({ value }, language)]);
+    ? [[L('累计净值', 'Accumulated NAV'), formatQuoteValue(quote?.acc_nav, 'nav', language)], [L('前日净值', 'Previous NAV'), formatQuoteValue(quote?.prev_close, 'nav', language)], [L('基金类型', 'Fund type'), fundTypeLabel(instrument.fund_type, language)], [L('净值日期', 'NAV date'), displayDate(quote?.as_of)]]
+    : [[L('今开', 'Open'), quote?.open], [L('最高', 'High'), quote?.high], [L('最低', 'Low'), quote?.low], [L('前收', 'Previous close'), quote?.prev_close]].map(([label, value]) => [label, formatQuoteValue(value, 'price', language)]);
   const added = items?.some((item) => watchlistKey(item) === watchlistKey(target));
   async function add() {
     if (adding || added || items == null || !group) return;
@@ -227,7 +226,7 @@ export default function InstrumentDetailDialog({ target, onClose, canAsk, onAsk,
   return <>
     <FeatureDialog title={L('单品详情', 'Instrument details')} onClose={onClose} wide className="instrument-detail-dialog" actions={actions}>
     {preview ? <p className="instrument-preview-note">{L('开发预览 · 合成数据，不代表实际行情', 'Development preview · synthetic data, not live quotes')}</p> : null}
-    <div className="instrument-topline"><div><p className="instrument-eyebrow">{category === 'gold' ? L('黄金研究', 'GOLD RESEARCH') : category === 'fund' ? L('基金研究', 'FUND RESEARCH') : L('股票研究', 'EQUITY RESEARCH')}</p><h2>{name}</h2><p className="instrument-identity">{target.symbol} <span>·</span> {instrument.market || target.market || target.type.toUpperCase()} {instrument.exchange ? `· ${instrument.exchange}` : ''} <span>·</span> {quotePending ? '' : (instrument.currency || quote?.currency || '—')} {instrument.industry ? <span className="instrument-tag">{instrument.industry}</span> : null}</p></div><div className={`instrument-price ${color}`}>{quotePending ? <span className="instrument-price-skeleton" role="status" aria-label={L('正在加载行情', 'Loading quote')} /> : <><strong>{quote?.available ? metricValue({ value: quote.price, decimals: quote.unit === 'nav' ? 4 : 2 }, language) : '—'}</strong><span>{formatChange(quote?.change_pct)}</span><small>{quote?.unit === 'nav' ? L('单位净值', 'Unit NAV') : quote?.unit || instrument.currency || quote?.currency} · {L('数据时间', 'Data time')} {displayDate(quote?.as_of)}</small></>}</div></div>
+    <div className="instrument-topline"><div><p className="instrument-eyebrow">{category === 'gold' ? L('黄金研究', 'GOLD RESEARCH') : category === 'fund' ? L('基金研究', 'FUND RESEARCH') : L('股票研究', 'EQUITY RESEARCH')}</p><h2>{name}</h2><p className="instrument-identity">{target.symbol} <span>·</span> {instrument.market || target.market || target.type.toUpperCase()} {instrument.exchange ? `· ${instrument.exchange}` : ''} <span>·</span> {quotePending ? '' : (instrument.currency || quote?.currency || '—')} {instrument.industry ? <span className="instrument-tag">{instrument.industry}</span> : null}</p></div><div className={`instrument-price ${color}`}>{quotePending ? <span className="instrument-price-skeleton" role="status" aria-label={L('正在加载行情', 'Loading quote')} /> : <><strong>{quote?.available ? formatQuoteValue(quote.price, navFields || quote.unit === 'nav' ? 'nav' : 'price', language) : '—'}</strong><span>{formatChange(quote?.change_pct)}</span><small>{quote?.unit === 'nav' ? L('单位净值', 'Unit NAV') : quote?.unit || instrument.currency || quote?.currency} · {L('数据时间', 'Data time')} {displayDate(quote?.as_of)}</small></>}</div></div>
     {quotePending ? <div className="instrument-quote-skeleton" role="status" aria-label={L('正在加载行情', 'Loading quote')}><span /><span /><span /><span /></div> : <div className="instrument-quote-grid">{quoteFields.map(([label, value], index) => <div key={label}><small>{label}</small><strong className={navFields && index >= 2 ? 'instrument-quote-text' : undefined}>{value}</strong></div>)}</div>}
     {(instrument.market || target.market) === 'HK' || target.type === 'hk' ? <p className="instrument-market-note">{L('港股行情延迟 15 分钟。', 'Hong Kong quotes are delayed by 15 minutes.')}</p> : null}
     {quoteError ? <p className="instrument-market-note" role="status">{L('行情暂未更新，保留上次成功数据；15 秒后自动重试。', 'Quote update unavailable. Last successful values are retained; retrying in 15 seconds.')}</p> : null}

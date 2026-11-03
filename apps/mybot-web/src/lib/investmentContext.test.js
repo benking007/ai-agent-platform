@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { emptyProfile, finiteNumber, formatChange, formatPrice, isFundItem, preferredWatchlistGroup, profileChanged, profileCount, usableSearchResults, watchlistKey, fundCodeFallback } from '../features/investment/utils.js';
+import { emptyProfile, finiteNumber, formatChange, formatPrice, formatQuoteValue, isFundItem, preferredWatchlistGroup, profileChanged, profileCount, usableSearchResults, watchlistKey, fundCodeFallback } from '../features/investment/utils.js';
 import { investmentEn, investmentZh } from '../features/investment/messages.js';
 
 test('investment fields remain optional and all can be cleared', () => {
@@ -30,6 +30,33 @@ test('unavailable quotes never appear as zero or a fabricated move', () => {
   assert.equal(formatChange(-2.5), '-2.50%');
   assert.equal(formatPrice({ type: 'fund' }, { nav_current: 1.2345, price: 99 }, 'en'), '1.2345');
   assert.equal(formatPrice({ type: 'stock' }, {}, 'zh'), '—');
+});
+
+test('stock and gold prices use two decimals while fund NAV uses four in both languages', () => {
+  for (const language of ['zh', 'en']) {
+    for (const type of ['stock', 'hk', 'us', 'etf', 'metal']) {
+      assert.equal(formatPrice({ type }, { price: 12 }, language), '12.00');
+      assert.equal(formatPrice({ type }, { price: '12.3' }, language), '12.30');
+      assert.equal(formatPrice({ type }, { price: 12.346 }, language), '12.35');
+    }
+    assert.equal(formatPrice({ type: 'metal' }, { price: 4000 }, language), '4,000.00');
+    assert.equal(formatPrice({ type: 'fund', exchange: 'SH' }, { price: 1.2345, nav_current: 9 }, language), '1.23');
+    assert.equal(formatPrice({ type: 'fund' }, { nav_current: 1 }, language), '1.0000');
+    assert.equal(formatPrice({ type: 'fund' }, { unit_nav: '1.2' }, language), '1.2000');
+    assert.equal(formatPrice({ type: 'fund' }, { nav: 1.23456 }, language), '1.2346');
+    assert.equal(formatQuoteValue(40.1, 'price', language), '40.10');
+    assert.equal(formatQuoteValue(2.5, 'nav', language), '2.5000');
+    assert.equal(formatQuoteValue(0, 'price', language), '0.00');
+    assert.equal(formatQuoteValue(0, 'nav', language), '0.0000');
+    for (const unit of ['price', 'nav']) {
+      for (const value of [null, undefined, '', false, 'bad', NaN, Infinity]) {
+        assert.equal(formatQuoteValue(value, unit, language), '—');
+      }
+    }
+  }
+  const quote = Object.freeze({ price: 12.346789 });
+  formatPrice({ type: 'stock' }, quote, 'zh');
+  assert.equal(quote.price, 12.346789);
 });
 
 test('already-added markers match canonical symbols without confusing markets or fund codes', () => {

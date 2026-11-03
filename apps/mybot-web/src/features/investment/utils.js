@@ -18,9 +18,18 @@ export function formatChange(value) {
   const number = finiteNumber(value);
   return number === null ? '—' : `${number > 0 ? '+' : ''}${number.toFixed(2)}%`;
 }
+// Display precision only: retain the original quote for calculations and charts.
+export function formatQuoteValue(value, unit = 'price', language = 'zh') {
+  const number = finiteNumber(value);
+  const decimals = unit === 'nav' ? 4 : 2;
+  return number === null ? '—' : number.toLocaleString(language === 'en' ? 'en-US' : 'zh-CN', {
+    minimumFractionDigits: decimals,
+    maximumFractionDigits: decimals,
+  });
+}
 export function formatPrice(item, quote, language) {
-  const value = finiteNumber(isFundItem(item) ? (quote?.nav_current ?? quote?.unit_nav ?? quote?.nav) : quote?.price);
-  return value === null ? '—' : value.toLocaleString(language === 'en' ? 'en-US' : 'zh-CN', { maximumFractionDigits: isFundItem(item) ? 4 : 2 });
+  const nav = isFundItem(item);
+  return formatQuoteValue(nav ? (quote?.nav_current ?? quote?.unit_nav ?? quote?.nav) : quote?.price, nav ? 'nav' : 'price', language);
 }
 export function marketLabel(item) { return item.type === 'us' ? 'US' : item.type === 'hk' ? 'HK' : item.market || 'CN'; }
 
