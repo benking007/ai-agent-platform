@@ -76,6 +76,10 @@ AUTOMATION_TOOL_GROUPS: dict[str, tuple[str, ...]] = {
     ),
     "general_data_web": (
         *AUTOMATION_CHILD_INDEX_TOOLS,
+        # Typed research gateways still enforce each underlying data-category
+        # switch in their handlers; this group only exposes their schemas.
+        "product_analysis",
+        "product_analysis_section",
         "web_search",
         "web_fetch",
         "agim_now",

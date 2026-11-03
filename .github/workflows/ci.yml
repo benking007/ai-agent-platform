@@ -49,6 +49,9 @@ jobs:
             tests/test_market_shell_recreate_guard.py \
             tests/test_ifund_source.py \
             tests/test_hsgt_published_window.py \
+            tests/test_kaipanla*.py \
+            tests/test_product_analysis*.py \
+            tests/test_validate_product_analysis.py \
             -k "not test_main_reexports_security_symbols"
 
   dashboard-proxy:

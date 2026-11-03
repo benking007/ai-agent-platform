@@ -25,6 +25,8 @@ THS_FLASH_DATA_DIR = os.path.join(FIN_DATA_ROOT, "data", "ths_flash")
 _PYTHON = sys.executable  # 使用当前 venv 内的 Python，确保依赖可用
 
 SOURCE_COMMANDS = {
+    "kaipanla_daily": [_PYTHON, "crawl/crawl_kaipanla.py"],
+    "kaipanla_cleanup": [_PYTHON, "scripts/cleanup_kaipanla.py", "--apply"],
     # 同花快讯：本地环境普遍存在证书链不完整问题，定时任务默认跳过 SSL 校验
     "ths_flash": [
         _PYTHON,
@@ -229,6 +231,20 @@ SOURCE_SQLITE_FALLBACKS = {
 }
 
 BUILTIN_CRON_TASKS = {
+    "kaipanla_daily": {
+        "source_id": "kaipanla_daily",
+        "label": "开盘啦全A股采集（盘后分批续跑、匿名只读）",
+        "cron_expr": "*/6 16-23 * * 0-4",
+        "enabled": 1,
+        "preserve_enabled": True,
+    },
+    "kaipanla_cleanup": {
+        "source_id": "kaipanla_cleanup",
+        "label": "开盘啦七天存储清理（限批次）",
+        "cron_expr": "20 3 * * *",
+        "enabled": 1,
+        "preserve_enabled": True,
+    },
     # 盘中高频：*/N 会在 :00/:30 叠加（13:00 曾挤满 HTTP）。只改 minute，保持原频率。
     "ths_flash": {
         "label": "同花快讯",
@@ -636,10 +652,16 @@ def _ensure_builtin_cron_tasks(conn: Any) -> None:
         used_by_source[source_id] = row_index + 1
         if row:
             task_id = row["id"] if isinstance(row, dict) else row[0]
-            conn.execute(
-                "UPDATE cron_tasks SET label = ?, cron_expr = ?, enabled = ?, updated_at = ? WHERE id = ?",
-                (cfg["label"], cfg["cron_expr"], int(cfg["enabled"]), now, task_id),
-            )
+            if cfg.get("preserve_enabled"):
+                conn.execute(
+                    "UPDATE cron_tasks SET label = ?, updated_at = ? WHERE id = ?",
+                    (cfg["label"], now, task_id),
+                )
+            else:
+                conn.execute(
+                    "UPDATE cron_tasks SET label = ?, cron_expr = ?, enabled = ?, updated_at = ? WHERE id = ?",
+                    (cfg["label"], cfg["cron_expr"], int(cfg["enabled"]), now, task_id),
+                )
         else:
             conn.execute(
                 "INSERT INTO cron_tasks (source_id, label, cron_expr, enabled, created_at, updated_at) "

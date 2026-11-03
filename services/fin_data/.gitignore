@@ -30,6 +30,9 @@ data/feeder_holdings.sqlite-wal
 data/bank_indicator.sqlite
 data/bank_indicator.sqlite-shm
 data/bank_indicator.sqlite-wal
+data/product_analysis.sqlite
+data/product_analysis.sqlite-shm
+data/product_analysis.sqlite-wal
 data/us_sparse_fina.sqlite
 data/us_sparse_fina.sqlite-shm
 data/us_sparse_fina.sqlite-wal

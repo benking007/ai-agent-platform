@@ -52,18 +52,74 @@ from scripts.generate_fin_data_index import (
 
 
 class FinDataCatalogCoverageTests(unittest.TestCase):
-    def test_generated_coverage_is_243_calls_and_249_paths(self):
+    def test_product_analysis_package_sections_and_monitor_are_discoverable(self):
+        paths = {
+            "/api/v1/composite/product-analysis",
+            "/api/v1/composite/product-analysis/section",
+            "/api/v1/composite/product-analysis/monitor",
+        }
+        for path in paths:
+            self.assertIsNone(endpoint_policy_error(path))
+            record = endpoint_record(path)
+            self.assertEqual(set(record["automation_groups"]),
+                             {"market_quotes", "financials", "capital_flows", "research_news"})
+        query = "/api/v1/composite/product-analysis"
+        self.assertIn(query, json.dumps(data_index_search_payload("产品研究 股票分析 数据包", limit=20), ensure_ascii=False))
+        params = {p["name"]: p for p in endpoint_key_parameters(query)}
+        self.assertTrue(params["query"]["required"])
+        section = {p["name"]: p for p in endpoint_key_parameters(query + "/section")}
+        self.assertTrue(section["snapshot_id"]["required"])
+        self.assertTrue(section["section"]["required"])
+
+    def test_stock_deep_analysis_is_named_discoverable_and_read_only(self):
+        path = "/api/v1/kaipanla/stock-deep-analysis"
+        self.assertIsNone(endpoint_policy_error(path))
+        self.assertIn(path, json.dumps(data_index_search_payload("个股深度分析", limit=20), ensure_ascii=False))
+        params = {item["name"]: item for item in endpoint_key_parameters(path)}
+        self.assertTrue(params["symbol"]["required"])
+        self.assertFalse(params["date"]["required"])
+        entry = next(item for item in load_catalog(force=True)["query_endpoints"] if item["path"] == path)
+        self.assertIn("sections", entry["returns"]["fields"])
+        monitor = next(item for item in load_catalog(force=True)["query_endpoints"] if item["path"] == "/api/v1/kaipanla/monitor")
+        self.assertIn("health", monitor["returns"]["fields"])
+
+    def test_kaipanla_tag_pools_are_queryable_with_explicit_scope_and_semantic_limits(self):
+        path = "/api/v1/kaipanla/tag-stocks"
+        self.assertIsNone(endpoint_policy_error(path))
+        self.assertIn(path, json.dumps(data_index_search_payload("开盘啦 高股息 低PE 标签股票", limit=20), ensure_ascii=False))
+        params = {item["name"]: item for item in endpoint_key_parameters(path)}
+        self.assertEqual({name for name, item in params.items() if item["required"]}, {"plate_id", "tag_id", "date"})
+        entry = next(item for item in load_catalog(force=True)["query_endpoints"] if item["path"] == path)
+        self.assertIn("semantic_warnings", entry["returns"]["fields"])
+        self.assertEqual(endpoint_record(path)["automation_groups"], ["financials"])
+
+    def test_kaipanla_monitor_and_business_reads_are_discoverable_and_approved(self):
+        path = "/api/v1/kaipanla/monitor"
+        self.assertIsNone(endpoint_policy_error(path))
+        hits = data_index_search_payload("开盘啦 数据接入 健康监控", limit=20)
+        self.assertIn(path, json.dumps(hits, ensure_ascii=False))
+        entry = next(item for item in load_catalog(force=True)["query_endpoints"] if item["path"] == path)
+        self.assertIn("state_token", entry["returns"]["fields"])
+        ranking = "/api/v1/kaipanla/institution-ranking"
+        self.assertEqual(endpoint_record(ranking)["automation_groups"], ["capital_flows"])
+        self.assertIsNone(endpoint_policy_error(ranking))
+        params = {item["name"]: item for item in endpoint_key_parameters(ranking)}
+        self.assertTrue(params["plate_id"]["required"])
+        self.assertTrue(params["date"]["required"])
+        self.assertIsNotNone(endpoint_policy_error("/api/v1/kaipanla/refresh"))
+
+    def test_generated_coverage_is_243_calls_and_250_paths(self):
         catalog = load_catalog(force=True)
         counts = catalog["counts"]
         self.assertEqual(counts["tushare_calls"], 243)
         self.assertEqual(counts["tushare_business_paths"], 247)
-        self.assertEqual(counts["tushare_diagnostic_paths"], 2)
-        self.assertEqual(counts["tushare_paths"], 249)
+        self.assertEqual(counts["tushare_diagnostic_paths"], 3)
+        self.assertEqual(counts["tushare_paths"], 250)
         self.assertEqual(counts["raw_paths"], 90)
         self.assertEqual(counts["raw_get_paths"], 88)
         self.assertEqual(counts["raw_post_paths"], 2)
-        self.assertEqual(counts["query_source_paths"], 507)
-        self.assertEqual(counts["queryable_get_paths"], 422)
+        self.assertEqual(counts["query_source_paths"], 523)
+        self.assertEqual(counts["queryable_get_paths"], 438)
         self.assertEqual(counts["queryable_template_paths"], 11)
         self.assertEqual(counts["query_excluded_paths"], 85)
         self.assertEqual(counts["query_excluded_deprecated"], 20)
@@ -288,7 +344,7 @@ class FinDataCatalogCoverageTests(unittest.TestCase):
                 generated_index.read_bytes(), (ROOT / "FIN_DATA_INDEX.md").read_bytes()
             )
 
-    def test_inventory_hash_changes_when_501_members_become_502(self):
+    def test_inventory_hash_changes_when_a_query_member_is_added(self):
         entries, verified = parse_manifest(DEFAULT_MANIFEST)
         baseline, _captured_at = load_openapi_baseline(DEFAULT_OPENAPI)
         code_paths = scan_tushare_routes(FIN_DATA_DIR)
@@ -309,8 +365,7 @@ class FinDataCatalogCoverageTests(unittest.TestCase):
             baseline,
             generated_at="2026-09-03T00:00:00+08:00",
         )
-        self.assertEqual(old["counts"]["query_source_paths"], 506)
-        self.assertEqual(new["counts"]["query_source_paths"], 507)
+        self.assertEqual(new["counts"]["query_source_paths"], old["counts"]["query_source_paths"] + 1)
         self.assertEqual(
             new["counts"]["queryable_get_paths"],
             old["counts"]["queryable_get_paths"] + 1,
@@ -705,8 +760,8 @@ class FinDataCatalogCoverageTests(unittest.TestCase):
             self.assertTrue(payload["ok"])
         overview = json.loads(catalog_text())
         self.assertEqual(overview["coverage"]["tushare_calls"], 243)
-        self.assertEqual(overview["coverage"]["paths"], 249)
-        self.assertEqual(overview["coverage"]["queryable_get"], 422)
+        self.assertEqual(overview["coverage"]["paths"], 250)
+        self.assertEqual(overview["coverage"]["queryable_get"], 438)
         self.assertEqual(
             {item["name"] for item in overview["query_groups"]},
             QUERY_AUTOMATION_GROUPS,
@@ -742,6 +797,27 @@ class FinDataCatalogCoverageTests(unittest.TestCase):
 
 
 class FinDataToolIntegrationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_kaipanla_query_keeps_valid_json_warnings_and_page_continuation(self):
+        path = "/api/v1/kaipanla/tag-stocks"
+        params = {"plate_id": "801159", "tag_id": "20", "date": "2026-11-02", "offset": 5}
+        rows = [{"symbol": f"{600000+i}", "name": "样本股票" * 10,
+                 "raw_row": list(range(70)), "metrics": {"increase_ratio": 12.48}}
+                for i in range(50)]
+        reply = {"available": True, "items": rows, "offset": 5, "total_matches": 1310,
+                 "row_count": 1310, "is_complete": True, "semantic_status": "partial",
+                 "semantic_warnings": ["institution_period_conflict"],
+                 "institution_context": {"report_period": None, "increase_amount": None},
+                 "field_schema": [{"key": "increase_ratio", "label": "增仓比例", "unit": None}]}
+        with patch.object(at, "_proxy_get", new=AsyncMock(return_value=reply)) as mocked:
+            text = await invoke_tool("fin_data_query", {"path": path, "params": params})
+        mocked.assert_awaited_once()
+        result = json.loads(text)
+        self.assertLessEqual(len(text), at.MAX_CHARS)
+        self.assertEqual(result["semantic_warnings"], ["institution_period_conflict"])
+        self.assertIsNone(result["institution_context"]["report_period"])
+        self.assertEqual(result["next_offset"], 5 + result["displayed_count"])
+        self.assertNotIn("raw_row", result["items"][0])
+
     def test_catalog_tool_descriptions_are_rendered_at_mount_time(self):
         dynamic = {
             "version": "runtime-v9",

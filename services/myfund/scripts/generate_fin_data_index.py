@@ -982,8 +982,17 @@ def automation_groups_for(
 ) -> list[str]:
     """Map every query member to one or more of the six data switches."""
     haystack = f"{route} {call_name} {title} {category}".lower()
+    if route in {"/api/v1/kaipanla/institution-ranking", "/api/v1/kaipanla/dragon-tiger"}:
+        return ["capital_flows"]
+    if route in {"/api/v1/kaipanla/tag-stocks", "/api/v1/kaipanla/stock-deep-analysis", "/api/v1/kaipanla/stock-profile"}:
+        return ["financials"]
     if route.startswith("/api/v1/composite/stock-dossier"):
         return ["market_quotes", "financials", "capital_flows"]
+    if route.startswith("/api/v1/composite/product-analysis"):
+        # One package can include price, financials, events and specialty flows.
+        # Requiring every switch prevents the aggregate bypassing a disabled
+        # category through generic fin_data_query.
+        return ["market_quotes", "financials", "capital_flows", "research_news"]
     if any(token in haystack for token in ("watchlist", "p_get", "p_list", "自选组合")):
         return ["catalog_watchlist"]
     if any(
@@ -1111,6 +1120,12 @@ def _semantic_tags(
 ) -> list[str]:
     haystack = f"{route} {title} {purpose} {category}".casefold()
     tags: list[str] = [category]
+    if route.startswith("/api/v1/composite/product-analysis"):
+        tags.extend(["产品研究", "股票分析", "数据包", "个股分析"])
+        if route.endswith("/monitor"):
+            tags.extend(["健康监控", "缓存健康", "调用成本"])
+        elif route.endswith("/section"):
+            tags.extend(["研究明细", "证据续查"])
     for needles, values in _SEMANTIC_TAG_RULES:
         if any(needle.casefold() in haystack for needle in needles):
             tags.extend(values)
@@ -1298,8 +1313,8 @@ def build_catalog(
     diagnostic_paths = sorted(set(code_paths) - manifest_paths)
     if (
         len(manifest_paths) != 247
-        or len(code_paths) != 249
-        or len(diagnostic_paths) != 2
+        or len(code_paths) != 250
+        or len(diagnostic_paths) != 3
     ):
         raise ValueError(
             "Tushare path coverage mismatch: "
@@ -1609,7 +1624,7 @@ def render_index(catalog: dict[str, Any]) -> str:
         )
         deployment_status = (
             "- 升级指引：在维护窗口部署当前 fin-data 代码并重启后刷新 OpenAPI "
-            "快照，再运行本生成器核对 249/90。"
+            "快照，再运行本生成器核对当前路径及 raw 覆盖。"
         )
     category_rows = "\n".join(
         f"| {item['name']} | {item['count']} | {_CAPABILITIES.get(item['name'], '结构化金融数据')} |"
@@ -1629,13 +1644,13 @@ def render_index(catalog: dict[str, Any]) -> str:
 4. 索引给出路径后才用 `fin_data_query`；它只允许本地索引中的 GET，并做 OpenAPI 成员校验。404/禁写/自动化开关拒绝均为结构化错误，禁止反复猜路径。
 5. 所有内部路径仅用于工具参数，不得在面向用户的答案中展示；不得调用 admin/任务触发/写入端点。
 
-## Tushare 覆盖（243 调用名 / 249 路径）
+## Tushare 覆盖（{counts['tushare_calls']} 调用名 / {counts['tushare_paths']} 路径）
 
 | 分类 | 调用名数 | 代表能力 |
 |---|---:|---|
 {category_rows}
 
-口径：243 个唯一调用名对应 247 条业务路径，另有 2 条诊断路径，共 249；90 条 `raw` 为 88 GET + 2 POST。`p_save`/`p_delete` 是写操作，普通只读对话和自动化均不可调用。
+口径：{counts['tushare_calls']} 个唯一调用名对应 {counts['tushare_business_paths']} 条清单业务路径，另有 {counts['tushare_diagnostic_paths']} 条补充路径（诊断与银行指标），共 {counts['tushare_paths']}；90 条 `raw` 为 88 GET + 2 POST。`p_save`/`p_delete` 是写操作，普通只读对话和自动化均不可调用。
 
 ## 通用查询安全口径
 

@@ -22,6 +22,50 @@ fin-data 是 `ai-agent-platform` 生态下的**核心数据服务**，位于数�
 
 fin-data 对 resonance / ifund 均为**只读集成**，不反向写数据。
 
+开盘啦特色数据采用匿名只读采集，提供标签配置、板块排序、竞价过程、龙虎榜，
+以及低 PE、高股息、破净、百日新高等特色标签股票池与按响应表头对齐的研究指标。
+`GET /api/v1/kaipanla/monitor` 返回可供机器人轮询的采集健康度与稳定状态标识，
+不触发上游请求。接口、采集范围与部署说明见 [kaipanla/README.md](kaipanla/README.md)。
+该批记录按采集存储时间设置 7 天窗口，每天北京时间 03:20 由 `kaipanla_cleanup` 限批清理，
+严格小于截止时间才到期；预算积压后续续清，引用中的证据临时保护。24 小时 TTL 仅标记数据陈旧。
+可先运行 `python scripts/cleanup_kaipanla.py` 预览，
+加 `--apply` 才删除。删除空间先供数据库复用，周日满足条件时另尝试文件空间回收，结果在 `space` 中说明。
+
+股票研究数据包为 Bot 提供按需取数的公共事实入口，独立于 OnePage 的整页组装与 AI 解读：
+
+| GET API | 用途 |
+| --- | --- |
+| `/api/v1/composite/product-analysis?query=600570&focus=overview` | 主档解析身份后，按研究目的获取模块；`focus` 支持 `overview/fundamental/trading/risk`，可选 `market/exchange` 消歧 |
+| `/api/v1/composite/product-analysis/section?snapshot_id=…&section=fundamentals&offset=0&limit=10` | 从精确版本快照取模块明细；尚未加载的模块按需加载并派生新快照 ID |
+| `/api/v1/composite/product-analysis/monitor` | 缓存命中、缺项、模块异常、响应大小、平均耗时和存储量；不触发市场数据采集或模型调用 |
+
+本期支持股票身份（沪深京、港股、美股），基金和黄金明确返回不支持。A 股提供行情、财务、估值、公告、持有人、技术指标和特色观察模块；港美股先支持行情、财务比率和估值，其他模块返回 `unsupported`。产品身份来自主档；同名歧义返回候选，不猜市场。各模块及指标保留自己的 `as_of/period/unit/currency/status/missing/limitations`，快照 ID 不表示所有模块来自同一时点。无数据不填零，过期模块不伪装新数据。特色模块只读已采集缓存，只输出身份、日期、单位和语义均已核验的部分事实，并保留整体覆盖不完整提示。
+
+公共缓存默认位于 `data/product_analysis.sqlite`，可用 `PRODUCT_ANALYSIS_CACHE_PATH` 指向持久化可写目录；同一实例多 worker 需要共享此文件，跨主机副本不自动共享。公开事实跨用户与 Bot 复用，不存用户偏好、私有持仓、聊天内容或模型报告。模块 TTL 独立：报价与估值 15 秒、财务与持有人 6 小时、公告/技术/特色 5 分钟；部分结果最多 60 秒且不超过模块原 TTL，异常 30 秒。慢变盈利预测独立缓存 6 小时，失败或空页 30 秒，避免随行情刷新重复抓取；缓存写入时间不替代预测观察时间。并发请求通过请求内复用与 SQLite 短租合并。写入及 monitor 请求触发 7 日清理；模块、快照、慢变资源各最多 3,000 行，合计事实内容最多 64 MiB，SQLite 页与 WAL 另有空间开销。容量淘汰或到期的快照返回 404，需重新取包；读取旧版本只标记过期，不静默替换其指标。明细按 `metrics` 在前、`items` 在后的连续序列分页。
+
+MyFund 的 `product_analysis` 与 `product_analysis_section` 是对应的两个专用只读工具，普通 Bot 与股票研究自动化均可发现。自动化仍校验数据类别开关和既有 Bot 授权。工具默认最多输出 4,000 字符的合法 JSON，优先保留语义、单位、时点和缺项，再分配各模块的指标预算，未展示内容提供续查入口；无法容纳单行时明确报错，不循环翻页。数据层不额外调用 LLM，最终报告由 Bot 生成。监控的 `state_token` 是状态/模块类别/容量满状态的健康指纹，正常流量导致的累计计数增长不会改变它。`usage.internal_http_requests` 统计内部 HTTP，不等同于实际外部供应商请求；`model_tokens` 未测量，不用字符数估算 token 或费用。
+
+可在部署机器执行以下验收命令（从仓库根目录运行，使用服务现有的认证环境或 `FIN_DATA_TOKEN_FILE`）：
+
+```bash
+# 路由预检，不获取产品模块；缺服务、鉴权失败、路由未部署会分别记录。
+python services/fin_data/scripts/validate_product_analysis.py \
+  --base-url http://127.0.0.1:8000 --preflight-only --after-seconds 16 \
+  --output /tmp/product-analysis-preflight.json
+
+# 五标的首次/重复/16秒后查询，保存响应、模块缺口、缓存和调用量。
+python services/fin_data/scripts/validate_product_analysis.py \
+  --base-url http://127.0.0.1:8000 --after-seconds 16 \
+  --output /tmp/product-analysis-data.json
+
+# Bot 配置检查，默认不调用模型；配置现有模型凭证后加 --run 才执行。
+python services/myfund/scripts/validate_product_analysis_bot.py \
+  --fin-data-base-url http://127.0.0.1:8000 \
+  --output /tmp/product-analysis-bot.json
+```
+
+数据验收覆盖 `600570/002155/600036/00700.HK/AAPL`；`cold/warm` 是观察次序，不会清服务缓存，实际命中看 `cache/usage`。报告区分真实 HTTP、预检、模拟与未测，HTTP 200 的部分数据不会标成完整研究。Bot 验收仅开放两个注册的只读工具，默认三种问题、最多四轮工具调用；可用 `--case` 单独选样本。模型凭证显式通过 `--api-key-env`（默认 `DEEPSEEK_API_KEY`）或 `--model-db` 指定的只读 SQLite 模型配置提供，不自动连接用户 MySQL、不启动生产 Agent 任务。只有供应商实际返回的 usage 才计入 token，缺失值保持未知。财务和估值各来源有独立超时，可选来源失败保留已返回事实；中断的慢变预测短缓存 30 秒，避免随 15 秒估值刷新重复抓取。
+
 ## 2. 目录结构
 
 ```
@@ -36,6 +80,7 @@ fin-data/
 ├── config/                 # 静态配置：条件选股 / 题材关键词 / 清理策略（*.json）
 ├── tools/                  # 运维工具：verify_all_skills / aspd 冒烟 / 条件选股 CLI
 ├── onepage/                # 个股投研 OnePage（五维评分 / 五卡 / 直连 LLM / 缓存）
+├── product_analysis/       # 按模块规划的股票研究事实包 / 精确快照 / 有界共享缓存 / 监控
 ├── composite_routes/       # 复合综述层：dossier 家族（stock/fund/hk/us/market/industry/gold 等）
 ├── sentiment/              # 五因子市场情绪分析
 ├── strategies/             # 策略算法 + redk 红K短波 + yahoo 预热 + health_probe

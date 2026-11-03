@@ -118,6 +118,17 @@ from .agent_tools_web import (
 from .asset_identity import get_asset_identity_resolver, resolve_asset_identity
 from .dossier_identity import overlay_rows_from_master
 from .asset_registry import get_asset_registry
+from .kaipanla_tool_output import compact_kaipanla_response
+from .product_analysis_tool import (
+    ANALYSIS_PATH as _PRODUCT_ANALYSIS_PATH,
+    SECTION_PATH as _PRODUCT_ANALYSIS_SECTION_PATH,
+    FOCUSES as _PRODUCT_ANALYSIS_FOCUSES,
+    SECTIONS as _PRODUCT_ANALYSIS_SECTIONS,
+    analysis_params as _product_analysis_params,
+    section_params as _product_analysis_section_params,
+    compact_product_analysis,
+    error_json as _product_analysis_error_json,
+)
 from .db import get_conn, table_columns
 from .factor_insight import build_factor_insight
 from .factor_screen_tool import build_factor_screen
@@ -2377,6 +2388,38 @@ async def _h_stock_dossier(args: dict) -> str:
     )
 
 
+async def _product_analysis_read(args: dict, *, section: bool = False) -> str:
+    try:
+        params = (_product_analysis_section_params if section else _product_analysis_params)(args)
+    except ValueError as exc:
+        return _product_analysis_error_json("product_analysis_invalid_params", str(exc), max_chars=MAX_CHARS)
+    path = _PRODUCT_ANALYSIS_SECTION_PATH if section else _PRODUCT_ANALYSIS_PATH
+    role = str(args.get("_agent_role") or "").strip().lower()
+    if role in {"automation_child", "automation_parent", "executor"}:
+        groups = args.get("_automation_tool_groups")
+        policy_error = _fin_data_endpoint_policy_error(
+            path, automation_role=role,
+            automation_tool_groups=groups if isinstance(groups, dict) else None,
+        )
+        if policy_error:
+            return compact_product_analysis(policy_error, max_chars=MAX_CHARS)
+    try:
+        data = await _fin_get(path, params)
+    except HTTPException as exc:
+        return _product_analysis_error_json("product_analysis_upstream_error", _http_exc_user_text(exc), max_chars=MAX_CHARS)
+    except Exception:  # noqa: BLE001 - no raw connector exception/credentials in context
+        return _product_analysis_error_json("product_analysis_unavailable", "股票分析数据暂时无法读取", max_chars=MAX_CHARS)
+    return compact_product_analysis(data, max_chars=MAX_CHARS, section=section, params=params)
+
+
+async def _h_product_analysis(args: dict) -> str:
+    return await _product_analysis_read(args)
+
+
+async def _h_product_analysis_section(args: dict) -> str:
+    return await _product_analysis_read(args, section=True)
+
+
 async def _h_hk_ggt(args: dict) -> str:
     ts_code = _str(args, "ts_code")
     if ts_code:
@@ -3153,6 +3196,9 @@ async def _h_fin_data_query(args: dict) -> str:
         )
     if isinstance(data, dict):
         data = {"source": path, **data}
+    kaipanla_compact = compact_kaipanla_response(path, data, parsed, max_chars=MAX_CHARS)
+    if kaipanla_compact is not None:
+        return _with_ignored_params_note(path, parsed, kaipanla_compact)
     kline_compact = _compact_kline_response(path, data, parsed)
     if kline_compact is not None:
         return _with_ignored_params_note(path, parsed, kline_compact)
@@ -4211,6 +4257,45 @@ _reg(
     ),
     _h_stock_search,
     "🔍",
+)
+_reg(
+    "product_analysis",
+    "股票研究优先入口：按代码或名称取得行情、基本面、估值、事件、持仓、技术与特色数据的结构化摘要。"
+    "支持 A 股、港股、美股，非股票明确不支持。身份有歧义时返回候选，无需先调用 stock_search。"
+    "focus 选择研究目的；只取真实数据，不额外生成 AI 报告。必须保留日期、单位、缺项与限制；"
+    "需要更多证据时按 snapshot_id 和 section 调用 product_analysis_section。",
+    _schema(
+        {
+            "query": {"type": "string", "minLength": 1, "maxLength": 160, "description": "股票代码或名称"},
+            "market": {"type": "string", "enum": ["CN", "HK", "US"], "description": "可选市场；不确定时省略以消歧"},
+            "exchange": {"type": "string", "minLength": 1, "maxLength": 24, "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,23}$", "description": "可选交易所，如 SH、SZ、BJ、HKEX、NASDAQ、NYSE"},
+            "focus": {"type": "string", "enum": list(_PRODUCT_ANALYSIS_FOCUSES), "default": "overview"},
+        },
+        ["query"],
+    ),
+    _h_product_analysis,
+    "📊",
+    access="read",
+    external=True,
+)
+_reg(
+    "product_analysis_section",
+    "续查股票分析快照的单个章节，读取更多真实指标或证据；使用 product_analysis 返回的 snapshot_id。"
+    "按 next_offset 连续翻页；返回新 snapshot_id 时后续使用新值。只取数，不生成 AI 报告。"
+    "未覆盖或未命中不代表事实不存在；预算不足或首行过大时停止重复翻页。",
+    _schema(
+        {
+            "snapshot_id": {"type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[A-Za-z0-9_.:-]{1,128}$"},
+            "section": {"type": "string", "enum": list(_PRODUCT_ANALYSIS_SECTIONS)},
+            "offset": {"type": "integer", "minimum": 0, "maximum": 1000000, "default": 0},
+            "limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 10},
+        },
+        ["snapshot_id", "section"],
+    ),
+    _h_product_analysis_section,
+    "📑",
+    access="read",
+    external=True,
 )
 _reg(
     "stock_dossier",

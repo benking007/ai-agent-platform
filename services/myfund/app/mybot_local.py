@@ -548,7 +548,8 @@ async def _execute_light_chat(
 
     title = (bot_name or "").strip() or "Bot"
     extra = (persona or "").strip()
-    system_extra = _mybot_local_system_base(title)
+    from .product_analysis_tool import PREFERENCE_RULE
+    system_extra = _mybot_local_system_base(title) + "\n" + PREFERENCE_RULE
     turn = describe_turn(
         origin=turn_origin,
         schedule_wake=schedule_wake,

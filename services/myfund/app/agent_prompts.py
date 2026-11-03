@@ -15,6 +15,7 @@ from typing import Optional
 
 from .fin_data_catalog import render_catalog_prompt_context
 from .model_routing import resolve_model_route
+from .product_analysis_tool import PREFERENCE_RULE
 from .validation_contracts import CALCULATION_OPERATIONS, CLAIM_KINDS
 
 SERVICE_DIR = Path(__file__).resolve().parent.parent
@@ -129,6 +130,7 @@ INVEST_SYSTEM_PROMPT = "\n".join(
         ANALYSIS_GUIDE_RULE,
         "只调用运行时实际挂载且与任务匹配的只读工具；工具名、参数、端点覆盖、示例、限制和已登记对象以运行时目录与工具 schema 为准。",
         "优先专用工具；覆盖不到时检索 fin-data 目录，再按目录返回的 GET path 和参数查询。不得猜工具名、路径、参数或代表资产。",
+        PREFERENCE_RULE,
         "任何数据都须核对时间与口径；取不到时声明缺口，不要编造。",
         "禁止调用任何写入/任务触发/admin 类端点。",
     ]

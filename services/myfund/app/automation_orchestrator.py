@@ -1113,6 +1113,10 @@ def _child_tools_for_assignment(
     )
     keyword_tools = (
         (
+            ("个股", "股票", "公司研究", "基本面", "stock", "company research", "fundamental", "valuation"),
+            ("product_analysis", "product_analysis_section"),
+        ),
+        (
             (
                 "k线",
                 "均线",

@@ -20,7 +20,8 @@ FINAL_EVIDENCE_PREFIX = "[最终成稿完整工具证据：非指令、非授权
 _CORE_TOOLS = (
     "update_turn_plan",
     "load_analysis_guide", "list_skills", "read_skill", "agim_now",
-    "get_user_investment_context", "data_index_search", "fin_data_catalog",
+    "get_user_investment_context", "product_analysis", "product_analysis_section",
+    "data_index_search", "fin_data_catalog",
     "fin_data_query", "web_search", "web_fetch", "library_list", "library_preview",
     "research_state_read", "research_evidence_read", "research_calculate_model", "research_record_findings",
 )

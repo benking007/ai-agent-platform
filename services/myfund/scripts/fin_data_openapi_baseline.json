@@ -2950,6 +2950,167 @@
         "onepage"
       ]
     },
+    "/api/v1/composite/product-analysis": {
+      "description": "先解析产品身份，再按视角规划所需模块，复用共享持久缓存；不会调用大模型或生成报告。每模块独立保留数据时间、缺项与限制，不宣称整包同一时点或完整就绪。产品身份存在歧义时返回候选，不猜测市场。",
+      "methods": [
+        "get"
+      ],
+      "parameters_normalized": [
+        {
+          "description": "产品代码、代码后缀或名称",
+          "example": "600570",
+          "in": "query",
+          "name": "query",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "default": "",
+          "description": "可选市场，如 CN、HK、US",
+          "in": "query",
+          "name": "market",
+          "required": false,
+          "type": "string"
+        },
+        {
+          "default": "",
+          "description": "可选交易所，用于消除代码歧义",
+          "in": "query",
+          "name": "exchange",
+          "required": false,
+          "type": "string"
+        },
+        {
+          "default": "overview",
+          "description": "研究视角：概览、基本面、交易或风险",
+          "enum": [
+            "overview",
+            "fundamental",
+            "trading",
+            "risk"
+          ],
+          "in": "query",
+          "name": "focus",
+          "required": false,
+          "type": "string"
+        }
+      ],
+      "response": {
+        "description": "股票研究公共事实与分模块可用状态；结构化缺项、时点和调用计数，无额外模型生成。",
+        "fields": [
+          "subject",
+          "snapshot_id",
+          "status",
+          "schema_version",
+          "modules",
+          "missing_modules",
+          "available_sections",
+          "cache",
+          "usage"
+        ],
+        "source": "fin-data product_analysis service contract",
+        "type": "object"
+      },
+      "summary": "按研究视角获取产品分析事实包",
+      "tags": [
+        "composite"
+      ]
+    },
+    "/api/v1/composite/product-analysis/monitor": {
+      "description": "仅返回共享事实缓存的汇总计数、命中率、缺项率、延迟与存储占用，不返回查询词或用户信息。internal_http_requests 为内部 HTTP 请求次数，不等于实际外源请求次数；模型 token 未测量，不估算费用。监控请求同时按七日保留期与容量上限清理缓存。",
+      "methods": [
+        "get"
+      ],
+      "parameters_normalized": [],
+      "response": {
+        "description": "股票研究公共事实与分模块可用状态；结构化缺项、时点和调用计数，无额外模型生成。",
+        "fields": [
+          "status",
+          "state_token",
+          "counts",
+          "storage",
+          "module_states",
+          "cache_hit_ratio",
+          "mean_latency_ms",
+          "limitations"
+        ],
+        "source": "fin-data product_analysis service contract",
+        "type": "object"
+      },
+      "summary": "产品研究聚合服务健康监控",
+      "tags": [
+        "composite"
+      ]
+    },
+    "/api/v1/composite/product-analysis/section": {
+      "description": "按精确快照版本读取；未加载模块按需获取并派生新 snapshot_id，旧模块与旧快照保持原版本和真实时间。metrics 在前、items 在后组成连续序列分页。快照可能过期或因容量限制被淘汰，届时返回 404。",
+      "methods": [
+        "get"
+      ],
+      "parameters_normalized": [
+        {
+          "description": "必须使用产品研究包返回的snapshot_id；过期或淘汰需重新取包，不猜ID。",
+          "example": "<product_analysis返回的snapshot_id>",
+          "in": "query",
+          "name": "snapshot_id",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "description": "七类研究事实模块",
+          "enum": [
+            "quote",
+            "fundamentals",
+            "valuation",
+            "events",
+            "ownership",
+            "technicals",
+            "specialty"
+          ],
+          "in": "query",
+          "name": "section",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "default": 0,
+          "description": "连续序列起始偏移量",
+          "in": "query",
+          "name": "offset",
+          "required": false,
+          "type": "integer"
+        },
+        {
+          "default": 10,
+          "description": "本页最多事实行数，metrics 与 items 合计",
+          "in": "query",
+          "name": "limit",
+          "required": false,
+          "type": "integer"
+        }
+      ],
+      "response": {
+        "description": "股票研究公共事实与分模块可用状态；结构化缺项、时点和调用计数，无额外模型生成。",
+        "fields": [
+          "subject",
+          "snapshot_id",
+          "status",
+          "section",
+          "offset",
+          "total",
+          "next_offset",
+          "data",
+          "cache",
+          "usage"
+        ],
+        "source": "fin-data product_analysis service contract",
+        "type": "object"
+      },
+      "summary": "按需读取产品研究模块",
+      "tags": [
+        "composite"
+      ]
+    },
     "/api/v1/composite/silver-factors": {
       "description": "银因子第一期：SLV 5 日累计流量（份额×NAV，T-1）。读时现算。",
       "methods": [
@@ -3428,6 +3589,46 @@
       "summary": "Api List Strategies",
       "tags": [
         "decision_model"
+      ]
+    },
+    "/api/v1/findata/fina/bank-indicator": {
+      "description": "查询银行净息差、不良率、拨备覆盖率和核心一级资本充足率，按披露日期保留；非银行或未披露返回空，不估算。",
+      "methods": [
+        "get"
+      ],
+      "parameters_normalized": [
+        {
+          "description": "A股代码，如 600036 或 600036.SH",
+          "example": "600036.SH",
+          "in": "query",
+          "name": "ts_code",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "default": 8,
+          "description": "返回披露期数",
+          "in": "query",
+          "maximum": 40,
+          "minimum": 1,
+          "name": "limit",
+          "required": false,
+          "type": "integer"
+        }
+      ],
+      "response": {
+        "description": "items 包含披露日期、净息差、不良率、拨备覆盖率和核心一级资本充足率。",
+        "fields": [
+          "count",
+          "items",
+          "_source"
+        ],
+        "shape": "object",
+        "source": "services/fin_data/routes/tushare_fina_routes.py (reviewed)"
+      },
+      "summary": "银行专项披露指标",
+      "tags": [
+        "财务数据"
       ]
     },
     "/api/v1/finnhub/financials": {
@@ -4093,6 +4294,745 @@
       ],
       "summary": "",
       "tags": []
+    },
+    "/api/v1/kaipanla/auction": {
+      "description": "按股票和数据日期查询竞价原始顺序及价格。分钟标签可重复，不等同于逐分钟序列；上游未提供秒级时间，不插值。",
+      "methods": [
+        "get"
+      ],
+      "parameters_normalized": [
+        {
+          "description": "A股代码，例如 000785",
+          "example": "000785",
+          "in": "query",
+          "name": "symbol",
+          "pattern": "^\\d{6}$",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "description": "数据日期 YYYY-MM-DD，例如 2026-11-02",
+          "example": "2026-11-02",
+          "in": "query",
+          "name": "date",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "required": true,
+          "type": "string"
+        }
+      ],
+      "response": {
+        "description": "按股票和数据日期查询竞价原始顺序及价格。分钟标签可重复，不等同于逐分钟序列；上游未提供秒级时间，不插值。",
+        "fields": [
+          "items",
+          "data_date",
+          "row_count",
+          "available"
+        ],
+        "shape": "object",
+        "source": "services/fin_data/kaipanla/routes.py (reviewed)"
+      },
+      "summary": "开盘啦个股竞价过程",
+      "tags": [
+        "kaipanla",
+        "开盘啦特色数据"
+      ]
+    },
+    "/api/v1/kaipanla/capabilities": {
+      "description": "已实现的匿名数据查询和暂无有效样本的能力；登记状态与实时可用性分开。",
+      "methods": [
+        "get"
+      ],
+      "parameters_normalized": [],
+      "response": {
+        "description": "已实现的匿名数据查询和暂无有效样本的能力；登记状态与实时可用性分开。",
+        "fields": [
+          "source",
+          "datasets",
+          "unavailable_capabilities"
+        ],
+        "shape": "object",
+        "source": "services/fin_data/kaipanla/routes.py (reviewed)"
+      },
+      "summary": "开盘啦特色数据能力目录",
+      "tags": [
+        "kaipanla",
+        "开盘啦特色数据"
+      ]
+    },
+    "/api/v1/kaipanla/coverage": {
+      "description": "以本地股票主档沪深京上市及暂停上市股票为分母，逐股检查特色数据覆盖；包含全部行业，不按板块/自选池截取。报告denominator、observed_stocks、missing_stocks、certified_stocks、三市计数、分页股票观察维度和未知缺项。master陈旧/异常和扫描超限均标注，观察命中不等于完整认证。ready=false时不能生成完整分析。港股/美股未核验，不能将其他来源冒充该批特色数据。GET不触发采集。",
+      "methods": [
+        "get"
+      ],
+      "parameters_normalized": [
+        {
+          "description": "覆盖检查日期；省略时按交易日历和16:00更新宽限取应到日期。当前主档不冒充历史时点名单。",
+          "example": "2026-11-02",
+          "in": "query",
+          "name": "date",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "required": false,
+          "type": "string"
+        },
+        {
+          "default": 50,
+          "description": "每页最多100条；按next_offset继续读取。",
+          "in": "query",
+          "maximum": 100,
+          "minimum": 1,
+          "name": "limit",
+          "required": false,
+          "type": "integer"
+        },
+        {
+          "default": 0,
+          "description": "本地快照分页起点；不会请求上游。",
+          "in": "query",
+          "maximum": 30000,
+          "minimum": 0,
+          "name": "offset",
+          "required": false,
+          "type": "integer"
+        }
+      ],
+      "response": {
+        "description": "以本地股票主档沪深京上市及暂停上市股票为分母，逐股检查特色数据覆盖；包含全部行业，不按板块/自选池截取。报告denominator、observed_stocks、missing_stocks、certified_stocks、三市计数、分页股票观察维度和未知缺项。master陈旧/异常和扫描超限均标注，观察命中不等于完整认证。ready=false时不能生成完整分析。港股/美股未核验，不能将其他来源冒充该批特色数据。GET不触发采集。",
+        "fields": [
+          "analysis_name",
+          "status",
+          "ready",
+          "data_date",
+          "universe",
+          "coverage",
+          "reason_codes",
+          "support_status",
+          "scan",
+          "items",
+          "collection",
+          "total_matches",
+          "returned_count",
+          "next_offset"
+        ],
+        "shape": "object",
+        "source": "services/fin_data/kaipanla/routes.py (reviewed)"
+      },
+      "summary": "全A股特色数据覆盖监控",
+      "tags": [
+        "kaipanla",
+        "健康监控",
+        "全量A股",
+        "覆盖率"
+      ]
+    },
+    "/api/v1/kaipanla/dragon-tiger": {
+      "description": "按响应回显日期查询龙虎榜股票、涨跌幅和成交额，其他字段保留raw_row；不将机构席位净买与机构持仓变化混用。",
+      "methods": [
+        "get"
+      ],
+      "parameters_normalized": [
+        {
+          "description": "数据日期 YYYY-MM-DD，例如 2026-11-02",
+          "example": "2026-11-02",
+          "in": "query",
+          "name": "date",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "required": true,
+          "type": "string"
+        }
+      ],
+      "response": {
+        "description": "按响应回显日期查询龙虎榜股票、涨跌幅和成交额，其他字段保留raw_row；不将机构席位净买与机构持仓变化混用。",
+        "fields": [
+          "items",
+          "data_date",
+          "row_count",
+          "available"
+        ],
+        "shape": "object",
+        "source": "services/fin_data/kaipanla/routes.py (reviewed)"
+      },
+      "summary": "开盘啦龙虎榜列表",
+      "tags": [
+        "kaipanla",
+        "开盘啦特色数据"
+      ]
+    },
+    "/api/v1/kaipanla/institution-ranking": {
+      "description": "机构增仓排序及按响应表头对齐的扩展指标。metrics含增仓比例、机构总持仓、占流通股比例；field_schema标注单位与报告期。单位未核验或季度标签冲突时不得推算金额、换算百分比或跨期比较。只读采集快照。 支持limit/offset分页及symbol过滤；row_count/is_complete描述完整采集快照，returned_count描述本页。机器人按next_offset翻页，默认不带原始数组。",
+      "methods": [
+        "get"
+      ],
+      "parameters_normalized": [
+        {
+          "description": "开盘啦板块代码，例如 801159；非申万行业代码",
+          "example": "801159",
+          "in": "query",
+          "name": "plate_id",
+          "pattern": "^8\\d{5}$",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "description": "数据日期 YYYY-MM-DD，例如 2026-11-02",
+          "example": "2026-11-02",
+          "in": "query",
+          "name": "date",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "default": 50,
+          "description": "每页最多100条；按next_offset继续读取。",
+          "in": "query",
+          "maximum": 100,
+          "minimum": 1,
+          "name": "limit",
+          "required": false,
+          "type": "integer"
+        },
+        {
+          "default": 0,
+          "description": "本地快照分页起点；不会请求上游。",
+          "in": "query",
+          "maximum": 30000,
+          "minimum": 0,
+          "name": "offset",
+          "required": false,
+          "type": "integer"
+        },
+        {
+          "description": "可选六位股票代码，仅在当前标签池/排序快照内过滤。",
+          "in": "query",
+          "name": "symbol",
+          "pattern": "^\\d{6}$",
+          "required": false,
+          "type": "string"
+        },
+        {
+          "default": false,
+          "description": "需要审计原始数组时开启；默认只返回命名字段。",
+          "in": "query",
+          "name": "include_raw",
+          "required": false,
+          "type": "boolean"
+        }
+      ],
+      "response": {
+        "description": "机构增仓排序及按响应表头对齐的扩展指标。metrics含增仓比例、机构总持仓、占流通股比例；field_schema标注单位与报告期。单位未核验或季度标签冲突时不得推算金额、换算百分比或跨期比较。只读采集快照。 支持limit/offset分页及symbol过滤；row_count/is_complete描述完整采集快照，returned_count描述本页。机器人按next_offset翻页，默认不带原始数组。",
+        "fields": [
+          "items",
+          "data_date",
+          "row_count",
+          "upstream_total",
+          "is_complete",
+          "available",
+          "field_schema",
+          "semantic_status",
+          "semantic_warnings",
+          "institution_context",
+          "offset",
+          "total_matches",
+          "returned_count",
+          "next_offset"
+        ],
+        "shape": "object",
+        "source": "services/fin_data/kaipanla/routes.py (reviewed)"
+      },
+      "summary": "开盘啦机构增仓排序",
+      "tags": [
+        "kaipanla",
+        "开盘啦特色数据"
+      ]
+    },
+    "/api/v1/kaipanla/monitor": {
+      "description": "只读采集状态，GET不请求上游。区分健康、部分可用、过期、受限、失败、未采集和停用；返回覆盖范围、最近成功、连续失败、证据ID与稳定state_token。机器人仅在状态变化、恢复或持续异常时通知。 支持limit/offset分页；ready、counts、coverage和state_token始终描述完整配置范围，datasets和alerts为当前页，须按next_offset读取剩余范围。 health分别返回collection采集健康、semantics字段核验、analysis分析可用程度；采集ready=true不代表所有字段已经可计算。口径问题以semantic_contract_incomplete稳定事件标识提示。 顶层ready表示完整个股分析契约就绪；collection_ready仅表示配置采集健康，二者不可混淆。缺少完整覆盖产生analysis_coverage_incomplete全局告警，每一页均保留。 主监控增加全A股主档覆盖market_coverage及可恢复逐股任务full_market_collection；status_scope明确对应",
+      "methods": [
+        "get"
+      ],
+      "parameters_normalized": [
+        {
+          "default": 50,
+          "description": "每页最多100条；按next_offset继续读取。",
+          "in": "query",
+          "maximum": 100,
+          "minimum": 1,
+          "name": "limit",
+          "required": false,
+          "type": "integer"
+        },
+        {
+          "default": 0,
+          "description": "本地快照分页起点；不会请求上游。",
+          "in": "query",
+          "maximum": 30000,
+          "minimum": 0,
+          "name": "offset",
+          "required": false,
+          "type": "integer"
+        },
+        {
+          "description": "可选显式检查日期；默认全A采集目标按16点切换。",
+          "in": "query",
+          "name": "date",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "required": false,
+          "type": "string"
+        }
+      ],
+      "response": {
+        "description": "只读采集状态，GET不请求上游。区分健康、部分可用、过期、受限、失败、未采集和停用；返回覆盖范围、最近成功、连续失败、证据ID与稳定state_token。机器人仅在状态变化、恢复或持续异常时通知。 支持limit/offset分页；ready、counts、coverage和state_token始终描述完整配置范围，datasets和alerts为当前页，须按next_offset读取剩余范围。 health分别返回collection采集健康、semantics字段核验、analysis分析可用程度；采集ready=true不代表所有字段已经可计算。口径问题以semantic_contract_incomplete稳定事件标识提示。 顶层ready表示完整个股分析契约就绪；collection_ready仅表示配置采集健康，二者不可混淆。缺少完整覆盖产生analysis_coverage_incomplete全局告警，每一页均保留。 主监控增加全A股主档覆盖market_coverage及可恢复逐股任务full_market_collection；status_scope明确对应范围，配置池的counts单独标识。",
+        "fields": [
+          "ready",
+          "status",
+          "state_token",
+          "expected_data_date",
+          "coverage",
+          "counts",
+          "datasets",
+          "alerts",
+          "unavailable_capabilities",
+          "offset",
+          "total_matches",
+          "returned_count",
+          "next_offset",
+          "health",
+          "ready_for",
+          "collection_ready",
+          "status_scope",
+          "market_coverage",
+          "full_market_collection",
+          "counts_scope",
+          "scoped_expected_data_date"
+        ],
+        "shape": "object",
+        "source": "services/fin_data/kaipanla/routes.py (reviewed)"
+      },
+      "summary": "健康监控 API",
+      "tags": [
+        "kaipanla",
+        "开盘啦特色数据"
+      ]
+    },
+    "/api/v1/kaipanla/sector-members": {
+      "description": "按板块和日期查询最正宗排序范围，非全板块成分全集；返回价格、涨跌幅、成交额及raw_row。is_complete仅针对上游本次查询Count。",
+      "methods": [
+        "get"
+      ],
+      "parameters_normalized": [
+        {
+          "description": "开盘啦板块代码，例如 801159；非申万行业代码",
+          "example": "801159",
+          "in": "query",
+          "name": "plate_id",
+          "pattern": "^8\\d{5}$",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "description": "数据日期 YYYY-MM-DD，例如 2026-11-02",
+          "example": "2026-11-02",
+          "in": "query",
+          "name": "date",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "required": true,
+          "type": "string"
+        }
+      ],
+      "response": {
+        "description": "按板块和日期查询最正宗排序范围，非全板块成分全集；返回价格、涨跌幅、成交额及raw_row。is_complete仅针对上游本次查询Count。",
+        "fields": [
+          "items",
+          "data_date",
+          "row_count",
+          "upstream_total",
+          "is_complete",
+          "available"
+        ],
+        "shape": "object",
+        "source": "services/fin_data/kaipanla/routes.py (reviewed)"
+      },
+      "summary": "开盘啦板块最正宗排序",
+      "tags": [
+        "kaipanla",
+        "开盘啦特色数据"
+      ]
+    },
+    "/api/v1/kaipanla/stock-deep-analysis": {
+      "description": "个股深度分析API：仅在股票身份及全部十个研究维度/必需子项具备已核验完整范围、目标日期、分页数量、字段口径与证据时ready/available=true。配置池采全或单条样本命中不代表完整分析。未通过返回not_ready、analysis_coverage_incomplete及completeness缺项，has_evidence仅表示采集诊断，禁止拼接成完整报告。GET只读本地快照；section/plate_id仅筛选展示，不降低完整性要求。date选填，默认按交易日历与16:00更新宽限确定应到日期；日历缺失时须显式传date。 可从本股相关概念观察中发现已缓存的候选池，再以实际请求日/代码匹配；当前概念不冒充历史全集。",
+      "methods": [
+        "get"
+      ],
+      "parameters_normalized": [
+        {
+          "description": "六位A股股票代码，首版不覆盖港股/美股。",
+          "example": "601138",
+          "in": "query",
+          "name": "symbol",
+          "pattern": "^\\d{6}$",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "description": "分析日期 YYYY-MM-DD；省略时按交易日历确定应到日期。",
+          "example": "2026-11-02",
+          "in": "query",
+          "name": "date",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "required": false,
+          "type": "string"
+        },
+        {
+          "description": "可选，限定当前已配置的一个板块范围；不是全市场检索。 仅过滤展示，不缩减十维完整性验收门槛。",
+          "in": "query",
+          "name": "plate_id",
+          "pattern": "^8\\d{5}$",
+          "required": false,
+          "type": "string"
+        },
+        {
+          "description": "可选研究维度；大结果可按维度或板块缩小查询。 仅过滤展示，不缩减十维完整性验收门槛。",
+          "enum": [
+            "valuation",
+            "growth",
+            "income",
+            "institution",
+            "foreign_holding",
+            "innovation",
+            "momentum",
+            "themes",
+            "dragon_tiger",
+            "auction"
+          ],
+          "in": "query",
+          "name": "section",
+          "required": false,
+          "type": "string"
+        },
+        {
+          "default": 10,
+          "description": "每页维度数，默认10。",
+          "in": "query",
+          "maximum": 10,
+          "minimum": 1,
+          "name": "limit",
+          "required": false,
+          "type": "integer"
+        },
+        {
+          "default": 0,
+          "description": "维度分页起点，按工具实际next_offset继续。",
+          "in": "query",
+          "maximum": 100,
+          "minimum": 0,
+          "name": "offset",
+          "required": false,
+          "type": "integer"
+        }
+      ],
+      "response": {
+        "description": "个股深度分析API：仅在股票身份及全部十个研究维度/必需子项具备已核验完整范围、目标日期、分页数量、字段口径与证据时ready/available=true。配置池采全或单条样本命中不代表完整分析。未通过返回not_ready、analysis_coverage_incomplete及completeness缺项，has_evidence仅表示采集诊断，禁止拼接成完整报告。GET只读本地快照；section/plate_id仅筛选展示，不降低完整性要求。date选填，默认按交易日历与16:00更新宽限确定应到日期；日历缺失时须显式传date。 可从本股相关概念观察中发现已缓存的候选池，再以实际请求日/代码匹配；当前概念不冒充历史全集。",
+        "fields": [
+          "analysis_name",
+          "analysis_kind",
+          "available",
+          "status",
+          "stock",
+          "requested_date",
+          "data_date",
+          "coverage",
+          "warnings",
+          "sections",
+          "offset",
+          "total_matches",
+          "returned_count",
+          "next_offset",
+          "ready",
+          "has_evidence",
+          "reason_code",
+          "completeness",
+          "report_usage",
+          "scope_discovery"
+        ],
+        "shape": "object",
+        "source": "services/fin_data/kaipanla/routes.py (reviewed)"
+      },
+      "summary": "个股深度分析 API",
+      "tags": [
+        "kaipanla",
+        "个股深度分析",
+        "特色数据",
+        "股票研究"
+      ]
+    },
+    "/api/v1/kaipanla/stock-plates": {
+      "description": "按六位A股代码读取相关板块观察，保留plate_id、名称、原值与观察时间。无上游日期/总数/代码回显，scope绑定请求证据，不可认作历史概念全集或完整性证明。GET只读本地快照；支持limit/offset分页。",
+      "methods": [
+        "get"
+      ],
+      "parameters_normalized": [
+        {
+          "description": "A股代码，例如 000785",
+          "example": "000785",
+          "in": "query",
+          "name": "symbol",
+          "pattern": "^\\d{6}$",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "default": 50,
+          "description": "每页最多100条；按next_offset继续读取。",
+          "in": "query",
+          "maximum": 100,
+          "minimum": 1,
+          "name": "limit",
+          "required": false,
+          "type": "integer"
+        },
+        {
+          "default": 0,
+          "description": "本地快照分页起点；不会请求上游。",
+          "in": "query",
+          "maximum": 30000,
+          "minimum": 0,
+          "name": "offset",
+          "required": false,
+          "type": "integer"
+        }
+      ],
+      "response": {
+        "description": "按六位A股代码读取相关板块观察，保留plate_id、名称、原值与观察时间。无上游日期/总数/代码回显，scope绑定请求证据，不可认作历史概念全集或完整性证明。GET只读本地快照；支持limit/offset分页。",
+        "fields": [
+          "available",
+          "items",
+          "requested_symbol",
+          "scope_binding",
+          "observed_at",
+          "data_date",
+          "semantic_warnings",
+          "universe_complete",
+          "total_matches",
+          "returned_count",
+          "next_offset"
+        ],
+        "shape": "object",
+        "source": "services/fin_data/kaipanla/routes.py (reviewed)"
+      },
+      "summary": "个股相关板块观察",
+      "tags": [
+        "A股",
+        "kaipanla",
+        "概念板块"
+      ]
+    },
+    "/api/v1/kaipanla/stock-profile": {
+      "description": "按六位A股代码读取本地个股盘口和公开命名估值字段，不局限板块或自选池。响应代码和data_date已核验；指标原键名保留，未知定义/单位明确partial，不猜动静PE口径。GET只读快照，available表示存在原始观察，不表示完整个股分析就绪。",
+      "methods": [
+        "get"
+      ],
+      "parameters_normalized": [
+        {
+          "description": "A股代码，例如 000785",
+          "example": "000785",
+          "in": "query",
+          "name": "symbol",
+          "pattern": "^\\d{6}$",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "description": "数据日期 YYYY-MM-DD，例如 2026-11-02",
+          "example": "2026-11-02",
+          "in": "query",
+          "name": "date",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "required": true,
+          "type": "string"
+        }
+      ],
+      "response": {
+        "description": "按六位A股代码读取本地个股盘口和公开命名估值字段，不局限板块或自选池。响应代码和data_date已核验；指标原键名保留，未知定义/单位明确partial，不猜动静PE口径。GET只读快照，available表示存在原始观察，不表示完整个股分析就绪。",
+        "fields": [
+          "available",
+          "dataset",
+          "scope",
+          "items",
+          "data_date",
+          "fetched_at",
+          "field_schema",
+          "semantic_status",
+          "semantic_warnings",
+          "universe_complete"
+        ],
+        "shape": "object",
+        "source": "services/fin_data/kaipanla/routes.py (reviewed)"
+      },
+      "summary": "个股盘口与公开估值字段",
+      "tags": [
+        "A股",
+        "kaipanla",
+        "个股盘口",
+        "估值"
+      ]
+    },
+    "/api/v1/kaipanla/tag-stocks": {
+      "description": "板块特色标签股票池，支持最正宗3、低PE7、高股息8、出海9、三季报增长13、百日新高16、人气激增17、破净相关19、机构增仓20、研发费用21、外资持股66、机构预测69；实际可用性按板块开放配置和已采集结果。TSZB选择标签池，采用已验证的基础排序，不是按标签指标排序或自定义阈值筛选。指标按TSZBTitle表头与TSZBlist逐行对齐；无单位或报告期证据时保留null及警示，不用查询年份代替报告年份。GET仅查本地快照，不触发采集。 支持limit/offset分页及symbol过滤；row_count/is_complete描述完整采集快照，returned_count描述本页。机器人按next_offset翻页，默认不带原始数组。",
+      "methods": [
+        "get"
+      ],
+      "parameters_normalized": [
+        {
+          "description": "开盘啦板块代码，例如 801159；非申万行业代码",
+          "example": "801159",
+          "in": "query",
+          "name": "plate_id",
+          "pattern": "^8\\d{5}$",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "description": "标签编号，来自板块配置；配置关闭时不采集。不是TSZB_Type排序代码。",
+          "enum": [
+            "3",
+            "7",
+            "8",
+            "9",
+            "13",
+            "16",
+            "17",
+            "19",
+            "20",
+            "21",
+            "66",
+            "69"
+          ],
+          "example": "8",
+          "in": "query",
+          "name": "tag_id",
+          "pattern": "^\\d{1,2}$",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "description": "数据日期 YYYY-MM-DD，例如 2026-11-02",
+          "example": "2026-11-02",
+          "in": "query",
+          "name": "date",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "default": 50,
+          "description": "每页最多100条；按next_offset继续读取。",
+          "in": "query",
+          "maximum": 100,
+          "minimum": 1,
+          "name": "limit",
+          "required": false,
+          "type": "integer"
+        },
+        {
+          "default": 0,
+          "description": "本地快照分页起点；不会请求上游。",
+          "in": "query",
+          "maximum": 30000,
+          "minimum": 0,
+          "name": "offset",
+          "required": false,
+          "type": "integer"
+        },
+        {
+          "description": "可选六位股票代码，仅在当前标签池/排序快照内过滤。",
+          "in": "query",
+          "name": "symbol",
+          "pattern": "^\\d{6}$",
+          "required": false,
+          "type": "string"
+        },
+        {
+          "default": false,
+          "description": "需要审计原始数组时开启；默认只返回命名字段。",
+          "in": "query",
+          "name": "include_raw",
+          "required": false,
+          "type": "boolean"
+        }
+      ],
+      "response": {
+        "description": "板块特色标签股票池，支持最正宗3、低PE7、高股息8、出海9、三季报增长13、百日新高16、人气激增17、破净相关19、机构增仓20、研发费用21、外资持股66、机构预测69；实际可用性按板块开放配置和已采集结果。TSZB选择标签池，采用已验证的基础排序，不是按标签指标排序或自定义阈值筛选。指标按TSZBTitle表头与TSZBlist逐行对齐；无单位或报告期证据时保留null及警示，不用查询年份代替报告年份。GET仅查本地快照，不触发采集。 支持limit/offset分页及symbol过滤；row_count/is_complete描述完整采集快照，returned_count描述本页。机器人按next_offset翻页，默认不带原始数组。",
+        "fields": [
+          "available",
+          "items",
+          "field_schema",
+          "semantic_status",
+          "semantic_warnings",
+          "institution_context",
+          "selected_tag",
+          "query_mode",
+          "ordering",
+          "row_count",
+          "upstream_total",
+          "is_complete",
+          "data_date",
+          "fetched_at",
+          "stale",
+          "last_attempt_status",
+          "offset",
+          "total_matches",
+          "returned_count",
+          "next_offset"
+        ],
+        "shape": "object",
+        "source": "services/fin_data/kaipanla/routes.py (reviewed)"
+      },
+      "summary": "开盘啦特色标签股票池与研究指标",
+      "tags": [
+        "kaipanla",
+        "业绩增长",
+        "低PE",
+        "开盘啦特色数据",
+        "机构增仓",
+        "百日新高",
+        "研发费用",
+        "破净",
+        "高股息"
+      ]
+    },
+    "/api/v1/kaipanla/tags": {
+      "description": "按板块读取最正宗、低PE、高股息、机构增仓等标签；is_open和排序字段由上游配置决定，标签存在不代表可用。仅查询已采集快照。",
+      "methods": [
+        "get"
+      ],
+      "parameters_normalized": [
+        {
+          "description": "开盘啦板块代码，例如 801159；非申万行业代码",
+          "example": "801159",
+          "in": "query",
+          "name": "plate_id",
+          "pattern": "^8\\d{5}$",
+          "required": true,
+          "type": "string"
+        }
+      ],
+      "response": {
+        "description": "按板块读取最正宗、低PE、高股息、机构增仓等标签；is_open和排序字段由上游配置决定，标签存在不代表可用。仅查询已采集快照。",
+        "fields": [
+          "items",
+          "scope",
+          "fetched_at",
+          "stale",
+          "available"
+        ],
+        "shape": "object",
+        "source": "services/fin_data/kaipanla/routes.py (reviewed)"
+      },
+      "summary": "开盘啦板块特色标签配置",
+      "tags": [
+        "kaipanla",
+        "开盘啦特色数据"
+      ]
     },
     "/api/v1/kline/dates": {
       "description": "📅 有数据的日期列表",
