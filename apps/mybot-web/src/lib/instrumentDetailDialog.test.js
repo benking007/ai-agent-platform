@@ -33,6 +33,12 @@ test('instrument detail footer no longer keeps an always-on watchlist group sele
   assert.match(css, /\.instrument-chart-plot \{ overflow: hidden/);
   assert.doesNotMatch(css, /\.instrument-chart-plot \{[^}]*overflow-x:\s*auto/);
   assert.match(css, /\.instrument-detail-dialog \.feature-body \{[^}]*padding-bottom: 84px/);
+  assert.match(css, /@media \(max-width:\s*760px\)[\s\S]*\.instrument-detail-dialog \.feature-body \{[^}]*padding-bottom: 132px/);
+  assert.match(css, /@media \(max-width:\s*760px\)[\s\S]*\.instrument-chart-plot \{[^}]*padding-bottom: 20px/);
+  assert.match(css, /@media \(max-width:\s*760px\)[\s\S]*\.instrument-chart text \{[^}]*font-size: 12px/);
+  assert.match(css, /aspect-ratio: 752 \/ 312/);
+  assert.match(dialogSource, /y="236"/);
+  assert.match(dialogSource, /scale\?\.height \?\? 312/);
   assert.match(css, /\.instrument-chart-crosshair \{ display: none; \}/);
   assert.match(css, /\.instrument-chart-readout strong \{[^}]*white-space: nowrap/);
 });

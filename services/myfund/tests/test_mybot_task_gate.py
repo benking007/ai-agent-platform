@@ -23,12 +23,16 @@ from app.mybot_task_gate import (
     USER_TURN,
     ApprovalRequired,
     SelfTalkDenied,
+    approval_card_view,
     describe_turn,
 )
 from app.price_alert_compile import (
+    _price_payload,
     apply_schedule_price_route,
     create_bot_price_alert,
     fulfill_price_alert_turn,
+    humanize_stored_price_alert_card,
+    interpret_price_alert,
 )
 from app.price_alert_migrate import migrate_prompt_price_watch
 
@@ -629,4 +633,65 @@ class TaskWriteGateTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(older_page)
         self.assertTrue(
             all(not item["task_approvals"] for item in older_page)
+        )
+
+
+_STORED_LEGACY = (
+    "请确认后才会创建任务。确认前不会写入。将建成到价工作流，不是定时提示词："
+    "600988.SH（600988.SH）现价低于 27.7 元。每 300 秒检查，冷却 14400 秒。"
+    "未命中不写提醒。命中后直接发提醒到当前 bot（mybot），不调用模型。只在交易时段检查。"
+)
+_STORED_HUMAN = "600988 现价跌破 27.7 元时提醒你，只在交易时段、约每 5 分钟看一次，触发后 4 小时内不再响。"
+
+
+class StoredPriceAlertCardTests(unittest.TestCase):
+    def test_consumed_card_reads_back_as_the_human_sentence(self):
+        decision = interpret_price_alert(
+            "600988跌破27.7提醒我",
+            interval_sec=300,
+            cooldown_sec=14400,
+        )
+        payload = _price_payload("600988跌破27.7提醒我", decision.spec)
+        card = approval_card_view(
+            {
+                "id": 9,
+                "status": "consumed",
+                "kind": "price_alert",
+                "card_text": _STORED_LEGACY,
+                "payload_json": payload,
+                "task_id": 42,
+            }
+        )
+        self.assertEqual(card["summary"], _STORED_HUMAN)
+        self.assertEqual(card["message"], _STORED_HUMAN)
+        self.assertEqual(card["actions"], [])
+        self.assertTrue(card["created"])
+        self.assertFalse(card["approval_required"])
+        for banned in ("确认", "当前 bot", "秒检查", "冷却", "mybot"):
+            self.assertNotIn(banned, card["summary"])
+
+        plain = approval_card_view(
+            {
+                "id": 10,
+                "status": "consumed",
+                "kind": "price_alert",
+                "card_text": _STORED_LEGACY,
+            }
+        )
+        self.assertEqual(plain["summary"], _STORED_HUMAN)
+        self.assertEqual(plain["actions"], [])
+
+        fresh = approval_card_view(
+            {
+                "id": 11,
+                "status": "pending",
+                "kind": "price_alert",
+                "card_text": _STORED_HUMAN,
+            }
+        )
+        self.assertEqual(fresh["summary"], _STORED_HUMAN)
+        self.assertTrue(fresh["actions"])
+        self.assertEqual(
+            humanize_stored_price_alert_card(_STORED_HUMAN, status="consumed"),
+            _STORED_HUMAN,
         )
