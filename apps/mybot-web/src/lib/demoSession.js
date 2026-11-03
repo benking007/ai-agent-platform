@@ -142,6 +142,10 @@ export function installDemoSession() {
         return jsonResponse({ captcha_id: 'demo-only', captcha_image: `data:image/svg+xml,${encodeURIComponent(svg)}` });
       }
       if (path === '/api/auth/login/code') return jsonResponse({ ok: true });
+      if (path === '/api/auth/register') {
+        const body = JSON.parse(options.body || '{}');
+        return jsonResponse({ sent: true, email: String(body.email || '').trim().toLowerCase(), register_token: 'demo-registration-only' });
+      }
       if (path.startsWith('/api/auth/')) return jsonResponse({ detail: 'Demo preview only' }, 400);
       return originalFetch(url, options);
     };

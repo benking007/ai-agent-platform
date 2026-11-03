@@ -101,6 +101,53 @@ test('login posts email, password and captcha fields', async () => {
   }
 });
 
+test('registration binds email verification to the pending registration and preserves leading zeros', async () => {
+  const tokenStore = new Map();
+  const previousStorage = globalThis.localStorage;
+  globalThis.localStorage = {
+    getItem: (key) => tokenStore.get(key) || null,
+    setItem: (key, value) => tokenStore.set(key, value),
+    removeItem: (key) => tokenStore.delete(key),
+  };
+  const mock = withFetch((url) => url === '/api/auth/register'
+    ? jsonResponse({ sent: true, email: 'new@example.com', register_token: 'pending-session' })
+    : jsonResponse({ token: 'verified-login-token' }));
+  try {
+    const fields = {
+      email: 'new@example.com', password: 'Example1234', password_confirm: 'Example1234',
+      captcha_id: 'graphic-once', captcha_text: 'AB12', timezone: 'Asia/Shanghai',
+    };
+    const pending = await authApi.register(fields);
+    assert.equal(pending.sent, true);
+    assert.equal(tokenStore.size, 0, 'sending email must not establish a logged-in session');
+    assert.equal(mock.calls[0].url, '/api/auth/register');
+    assert.equal(mock.calls[0].options.method, 'POST');
+    assert.deepEqual(JSON.parse(mock.calls[0].options.body), fields);
+    const verified = await authApi.registerVerify({ email: fields.email, code: '00123456', register_token: pending.register_token });
+    assert.equal(verified.token, 'verified-login-token');
+    assert.equal(mock.calls[1].url, '/api/auth/register/verify');
+    assert.equal(mock.calls[1].options.method, 'POST');
+    assert.deepEqual(JSON.parse(mock.calls[1].options.body), {
+      email: fields.email, code: '00123456', register_token: 'pending-session',
+    });
+    assert.equal(tokenStore.size, 0, 'only the successful UI login handler should persist a session');
+  } finally {
+    mock.restore();
+    if (previousStorage === undefined) delete globalThis.localStorage;
+    else globalThis.localStorage = previousStorage;
+  }
+});
+
+test('registration surfaces an existing email and rejects a failed verification without logging in', async () => {
+  const mock = withFetch((url) => url === '/api/auth/register'
+    ? jsonResponse({ detail: '该邮箱已被注册' }, 409)
+    : jsonResponse({ detail: '邮箱验证码错误或已过期' }, 400));
+  try {
+    await assert.rejects(authApi.register({ email: 'taken@example.com' }), (err) => err.status === 409 && err.message === '该邮箱已被注册');
+    await assert.rejects(authApi.registerVerify({ email: 'new@example.com', code: '00000000', register_token: 'pending-session' }), (err) => err.status === 400 && err.message === '邮箱验证码错误或已过期');
+  } finally { mock.restore(); }
+});
+
 test('message retries send the stable client request ID without changing legacy sends', async () => {
   const mock = withFetch(() => jsonResponse({ run_id: 4, status: 'running' }, 202));
   try {

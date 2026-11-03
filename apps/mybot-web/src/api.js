@@ -135,6 +135,14 @@ export const authApi = {
     method: 'POST',
     body: { email, code },
   }),
+  register: ({ email, password, password_confirm, captcha_id, captcha_text, timezone }) => request('/api/auth/register', {
+    method: 'POST',
+    body: { email, password, password_confirm, captcha_id, captcha_text, timezone },
+  }),
+  registerVerify: ({ email, code, register_token }) => request('/api/auth/register/verify', {
+    method: 'POST',
+    body: { email, code, register_token },
+  }),
 };
 
 export const mybotsApi = {

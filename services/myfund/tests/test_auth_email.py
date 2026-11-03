@@ -447,6 +447,103 @@ class AuthEmailApiTests(unittest.TestCase):
             self.assertIsNone(row)
             self.assertEqual(auth._email_code_store[email]["purpose"], "register")
 
+    def test_register_verify_binds_email_code_and_registration_token(self):
+        sessions = {}
+        with patch("app.auth._send_email", return_value=True):
+            for email in ("register-first@example.com", "register-second@example.com"):
+                cid, ccode = self._captcha()
+                sent = self.client.post(
+                    "/api/auth/register",
+                    json={
+                        "email": email,
+                        "password": "secret123",
+                        "password_confirm": "secret123",
+                        "captcha_id": cid,
+                        "captcha_text": ccode,
+                    },
+                )
+                self.assertEqual(sent.status_code, 200, sent.text)
+                sessions[email] = (sent.json()["register_token"], self._email_code(email))
+                self.assertEqual(self._users_with_email(email), [])
+
+        first, second = sessions
+        first_token, first_code = sessions[first]
+        second_token, second_code = sessions[second]
+        wrong_token = self.client.post(
+            "/api/auth/register/verify",
+            json={"email": first, "code": first_code, "register_token": second_token},
+        )
+        self.assertEqual(wrong_token.status_code, 400, wrong_token.text)
+        self.assertEqual(self._users_with_email(first), [])
+        self.assertEqual(self._users_with_email(second), [])
+        self.assertEqual(self._email_code(first), first_code)
+        self.assertEqual(self._email_code(second), second_code)
+
+        # A mismatched registration session must not consume either valid code.
+        for email, token, code in ((first, first_token, first_code), (second, second_token, second_code)):
+            verified = self.client.post(
+                "/api/auth/register/verify",
+                json={"email": email, "code": code, "register_token": token},
+            )
+            self.assertEqual(verified.status_code, 200, verified.text)
+            self.assertEqual(verified.json()["email"], email)
+
+    def test_register_verify_replay_cannot_create_or_credit_second_account(self):
+        email = "register-replay@example.com"
+        with patch("app.auth._send_email", return_value=True):
+            cid, ccode = self._captcha()
+            sent = self.client.post(
+                "/api/auth/register",
+                json={
+                    "email": email,
+                    "password": "secret123",
+                    "password_confirm": "secret123",
+                    "captcha_id": cid,
+                    "captcha_text": ccode,
+                },
+            )
+        self.assertEqual(sent.status_code, 200, sent.text)
+        verification = {
+            "email": email,
+            "code": self._email_code(email),
+            "register_token": sent.json()["register_token"],
+        }
+        first = self.client.post("/api/auth/register/verify", json=verification)
+        self.assertEqual(first.status_code, 200, first.text)
+        replay = self.client.post("/api/auth/register/verify", json=verification)
+        self.assertEqual(replay.status_code, 400, replay.text)
+        self.assertEqual(len(self._users_with_email(email)), 1)
+        self.assertNotIn(email, auth._register_pending_store)
+        self.assertNotIn(email, auth._email_code_store)
+        me = self.client.get(
+            "/api/user/me",
+            headers={"Authorization": f"Bearer {first.json()['token']}"},
+        )
+        self.assertEqual(me.status_code, 200, me.text)
+        self.assertEqual(me.json()["balance"], first.json()["balance"])
+
+    def test_register_password_policy_rejects_before_sending_email_or_creating_user(self):
+        for index, password in enumerate(("short12", "onlyletters", "12345678")):
+            with self.subTest(password=password), patch("app.auth._send_email", return_value=True) as send:
+                email = f"register-policy-{index}@example.com"
+                cid, ccode = self._captcha()
+                result = self.client.post(
+                    "/api/auth/register",
+                    json={
+                        "email": email,
+                        "password": password,
+                        "password_confirm": password,
+                        "captcha_id": cid,
+                        "captcha_text": ccode,
+                    },
+                )
+                self.assertEqual(result.status_code, 400, result.text)
+                self.assertIn("密码", result.json()["detail"])
+                send.assert_not_called()
+                self.assertEqual(self._users_with_email(email), [])
+                self.assertNotIn(email, auth._register_pending_store)
+                self.assertNotIn(email, auth._email_code_store)
+
     def test_register_email_password_mismatch(self):
         with patch("app.auth._send_email", return_value=True):
             cid, ccode = self._captcha()

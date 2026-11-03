@@ -1,14 +1,18 @@
 import ErrorNotice from '../components/ErrorNotice.jsx';
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { authApi, setToken } from '../api.js';
 import CaptchaField from '../components/CaptchaField.jsx';
 import { usePreferences } from '../components/PreferencesProvider.jsx';
+import RegistrationForm from './RegistrationForm.jsx';
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export default function Login({ onDone }) {
   const { t, language, setLanguage } = usePreferences();
   const captchaRef = useRef(null);
+  const requestBusy = useRef(false);
+  const alive = useRef(true);
+  const [view, setView] = useState('login');
   const [tab, setTab] = useState('password');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -20,6 +24,11 @@ export default function Login({ onDone }) {
   const [error, setError] = useState('');
   const [info, setInfo] = useState('');
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    alive.current = true;
+    return () => { alive.current = false; };
+  }, []);
 
   function finishLogin(data) {
     if (!data?.token) {
@@ -35,6 +44,7 @@ export default function Login({ onDone }) {
 
   async function submitPassword(event) {
     event.preventDefault();
+    if (requestBusy.current) return;
     if (!email.trim() || !password) {
       setError(t('login.missingCredentials'));
       return;
@@ -43,6 +53,7 @@ export default function Login({ onDone }) {
       setError(t('login.missingCaptcha'));
       return;
     }
+    requestBusy.current = true;
     setBusy(true);
     setError('');
     setInfo('');
@@ -53,17 +64,20 @@ export default function Login({ onDone }) {
         captcha_id: captchaId || captchaRef.current?.getCaptchaId() || '',
         captcha_text: captchaText.trim(),
       });
-      finishLogin(data);
+      if (alive.current) finishLogin(data);
     } catch (err) {
+      if (!alive.current) return;
       setError(err);
       refreshCaptcha();
     } finally {
-      setBusy(false);
+      requestBusy.current = false;
+      if (alive.current) setBusy(false);
     }
   }
 
   async function sendCode(event) {
     event.preventDefault();
+    if (requestBusy.current) return;
     if (!email.trim()) {
       setError(t('login.missingEmail'));
       return;
@@ -76,6 +90,7 @@ export default function Login({ onDone }) {
       setError(t('login.missingCaptcha'));
       return;
     }
+    requestBusy.current = true;
     setBusy(true);
     setError('');
     setInfo('');
@@ -85,18 +100,22 @@ export default function Login({ onDone }) {
         captcha_id: captchaId || captchaRef.current?.getCaptchaId() || '',
         captcha_text: captchaText.trim(),
       });
+      if (!alive.current) return;
       setCodeSent(true);
       setInfo('login.codeSent');
     } catch (err) {
+      if (!alive.current) return;
       setError(err);
       refreshCaptcha();
     } finally {
-      setBusy(false);
+      requestBusy.current = false;
+      if (alive.current) setBusy(false);
     }
   }
 
   async function verifyCode(event) {
     event.preventDefault();
+    if (requestBusy.current) return;
     if (!email.trim()) {
       setError(t('login.missingEmail'));
       return;
@@ -105,6 +124,7 @@ export default function Login({ onDone }) {
       setError(t('login.badCode'));
       return;
     }
+    requestBusy.current = true;
     setBusy(true);
     setError('');
     setInfo('');
@@ -113,15 +133,17 @@ export default function Login({ onDone }) {
         email: email.trim(),
         code: code.trim(),
       });
-      finishLogin(data);
+      if (alive.current) finishLogin(data);
     } catch (err) {
-      setError(err);
+      if (alive.current) setError(err);
     } finally {
-      setBusy(false);
+      requestBusy.current = false;
+      if (alive.current) setBusy(false);
     }
   }
 
   function switchTab(next) {
+    if (requestBusy.current) return;
     setTab(next);
     setError('');
     setInfo('');
@@ -132,6 +154,7 @@ export default function Login({ onDone }) {
   }
 
   function resend() {
+    if (requestBusy.current) return;
     setCodeSent(false);
     setCode('');
     setInfo('');
@@ -162,6 +185,17 @@ export default function Login({ onDone }) {
         </section>
         <div className="login-body">
           <div className="login-card">
+            {view === 'register' ? <RegistrationForm initialEmail={email} onLogin={finishLogin} onBack={(address) => {
+              if (address) setEmail(address);
+              setError('');
+              setInfo('');
+              setCode('');
+              setCodeSent(false);
+              setCaptchaText('');
+              setCaptchaId('');
+              setCaptchaKey((key) => key + 1);
+              setView('login');
+            }} /> : <>
             <div className="login-lead">
               <h1>{t('login.title')}</h1>
               <p>
@@ -176,6 +210,7 @@ export default function Login({ onDone }) {
                 role="tab"
                 aria-selected={tab === 'password'}
                 className={`login-tab${tab === 'password' ? ' active' : ''}`}
+                disabled={busy}
                 onClick={() => switchTab('password')}
               >
                 {t('login.passwordTab')}
@@ -185,6 +220,7 @@ export default function Login({ onDone }) {
                 role="tab"
                 aria-selected={tab === 'code'}
                 className={`login-tab${tab === 'code' ? ' active' : ''}`}
+                disabled={busy}
                 onClick={() => switchTab('code')}
               >
                 {t('login.codeTab')}
@@ -201,6 +237,7 @@ export default function Login({ onDone }) {
                   autoComplete="username"
                   placeholder={t('login.email')}
                   value={email}
+                  disabled={busy}
                   onChange={(event) => setEmail(event.target.value)}
                   required
                 />
@@ -209,6 +246,7 @@ export default function Login({ onDone }) {
                   autoComplete="current-password"
                   placeholder={t('login.password')}
                   value={password}
+                  disabled={busy}
                   onChange={(event) => setPassword(event.target.value)}
                   required
                 />
@@ -234,6 +272,7 @@ export default function Login({ onDone }) {
                   autoComplete="email"
                   placeholder={t('login.email')}
                   value={email}
+                  disabled={busy}
                   onChange={(event) => setEmail(event.target.value)}
                   required
                 />
@@ -249,6 +288,7 @@ export default function Login({ onDone }) {
                 ) : (
                   <input
                     value={code}
+                    disabled={busy}
                     onChange={(event) => setCode(event.target.value.replace(/\D/g, '').slice(0, 8))}
                     inputMode="numeric"
                     autoComplete="one-time-code"
@@ -263,13 +303,20 @@ export default function Login({ onDone }) {
                       : (codeSent ? t('login.submit') : t('login.sendCode'))}
                   </button>
                   {codeSent ? (
-                    <button type="button" className="link" onClick={resend}>
+                    <button type="button" className="link" onClick={resend} disabled={busy}>
                       {t('login.resend')}
                     </button>
                   ) : null}
                 </div>
               </form>
             )}
+            <p className="registration-switch">
+              <span>{t('registration.noAccount')}</span>
+              <button type="button" className="link" disabled={busy} onClick={() => {
+                if (!requestBusy.current) { setError(''); setInfo(''); setView('register'); }
+              }}>{t('registration.entry')}</button>
+            </p>
+            </>}
           </div>
         </div>
       </div>

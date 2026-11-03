@@ -31,8 +31,14 @@ test('login preview mocks captcha and email delivery and cannot authenticate', a
   assert.equal(captcha.captcha_id, 'demo-only');
   assert.ok(captcha.captcha_image.startsWith('data:image/svg+xml,'));
   assert.equal((await window.fetch('/api/auth/login/code', { method: 'POST' })).status, 200);
-  for (const path of ['/api/auth/login', '/api/auth/login/code/verify']) {
+  const pending = await (await window.fetch('/api/auth/register', { method: 'POST', body: JSON.stringify({ email: ' New@Example.com ' }) })).json();
+  assert.equal(pending.sent, true);
+  assert.equal(pending.email, 'new@example.com');
+  assert.equal(pending.register_token, 'demo-registration-only');
+  assert.equal(pending.token, undefined);
+  for (const path of ['/api/auth/login', '/api/auth/login/code/verify', '/api/auth/register/verify']) {
     assert.equal((await window.fetch(path, { method: 'POST' })).status, 400);
   }
+  assert.deepEqual(tokens, ['']);
   assert.equal(requests.length, 0);
 });

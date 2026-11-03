@@ -3016,6 +3016,30 @@ html[data-theme="dark"] .chat-shell > .reader-shade {
   border-bottom-color: var(--brand);
 }
 
+.login-tab:disabled { cursor: wait; opacity: 0.65; }
+
+.registration-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.registration-heading h1 { margin: 0; font-size: 22px; letter-spacing: -0.3px; }
+.registration-heading > span { flex: none; color: var(--muted); font-size: 13px; }
+.registration-lead > p { margin: 6px 0 4px; color: var(--muted); font-size: 14px; line-height: 1.5; }
+.registration-fields { display: flex; flex-direction: column; gap: 12px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.registration-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.registration-field > span { color: var(--ink); font-size: 13px; }
+.registration-field input { min-height: 48px; font-size: 16px; }
+.registration-hint { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.5; }
+.registration-error { margin: 0; color: var(--auth-error); font-size: 14px; line-height: 1.5; }
+.registration-recipient { display: flex; flex-direction: column; gap: 6px; min-width: 0; padding: 14px 16px; background: var(--bg); border: 1px solid var(--line); border-radius: 16px; }
+.registration-recipient > span { color: var(--muted); font-size: 13px; }
+.registration-recipient > strong { overflow-wrap: anywhere; font-size: 15px; font-weight: 600; }
+.registration-code { text-align: center; letter-spacing: 0.14em; font-variant-numeric: tabular-nums; }
+.registration-code::placeholder { letter-spacing: normal; }
+.registration-secondary { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px 16px; }
+.registration-secondary .link { min-height: 36px; padding: 4px 0; font-size: 13px; }
+.registration-switch { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 6px; margin: 4px 0 0; color: var(--muted); font-size: 14px; }
+.registration-switch .link { min-height: 36px; padding: 4px 0; color: var(--brand-link); font-size: inherit; font-weight: 600; }
+.registration-fields:disabled .captcha-image { pointer-events: none; }
+.registration-secondary .link:disabled, .registration-switch .link:disabled { cursor: default; opacity: 0.55; }
+
 .captcha-row {
   display: flex;
   gap: 10px;
