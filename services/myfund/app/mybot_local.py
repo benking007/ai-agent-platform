@@ -3,6 +3,7 @@
 
 本地 LLM 回合在 ``mybot_billing`` 走与 ExpertCall 相同的 ``ensure_points_for_run`` /
 ``consume_points``（surface ``mybot_local``，ref ``mybot-run:{run_id}``）。
+终稿在 ``humanizer_enabled`` 打开时与 ``/api/chat`` 共用 ``humanize_chat_answer``。
 不因关键词自动创建 ExpertCall。
 明确研究请求进入有界研究编排；显式专家派发仍走原来的 ExpertCall、
 投递 pill 和点数门控。身份只认调用方传入的 user_id。
@@ -424,6 +425,101 @@ def _mybot_local_system_base(title: str) -> str:
     return rendered
 
 
+_LIBRARY_PAGE_MARK = "<!--library_page "
+
+
+def _split_trailing_library_marker(text: str) -> tuple[str, str]:
+    """末尾资料页标记是协议，不送进润色。"""
+    from .library_page import split_library_page_marker
+
+    start = text.rfind(_LIBRARY_PAGE_MARK)
+    if start < 0:
+        return text, ""
+    _prose, marker = split_library_page_marker(text)
+    if marker is None:
+        return text, ""
+    suffix = text[start:]
+    close = suffix.find("-->")
+    if close < 0 or suffix[close + 3 :].strip():
+        return text, ""
+    return text[:start].rstrip(), suffix
+
+
+async def _humanize_local_final(draft: str, *, backend: str, bridge: Any) -> str:
+    """日常 Bot 终稿与 /api/chat 共用 humanizer。
+
+    使用同一次聊天门控快照上的开关、超时和输出 token 上限。
+    关闭、超时、技能缺失或模型失败都交回原文，并把状态写进日志。
+    显式专家正文不走这里，仍由专家成稿自己交付。
+    """
+    from .agent_types import AgentEvent
+    from .answer_humanizer import STATUS_APPLIED, humanize_chat_answer
+    from .chat_gate_config import get_chat_gate_config
+    from .mybot_public_response import NEUTRAL_UNAVAILABLE_RESPONSE
+
+    text = str(draft or "")
+    if not text.strip() or text.strip() == NEUTRAL_UNAVAILABLE_RESPONSE:
+        return text
+    try:
+        gate = get_chat_gate_config()
+        enabled = bool(getattr(gate, "humanizer_enabled", 0))
+        timeout_sec = float(gate.humanizer_timeout_sec)
+        max_output_tokens = int(gate.humanizer_max_output_tokens)
+    except Exception:
+        logger.warning(
+            "[myfund] humanizer fallback_draft: 门控读取失败", exc_info=True
+        )
+        return text
+    if not enabled:
+        return text
+    target, suffix = _split_trailing_library_marker(text)
+    if not target.strip():
+        return text
+    try:
+        bridge(
+            AgentEvent(
+                kind="thinking",
+                text="正文已成稿，正在去 AI 味润色",
+                label="润色",
+            )
+        )
+    except Exception:
+        logger.warning("mybot humanizer progress event skipped", exc_info=True)
+    try:
+        outcome = await humanize_chat_answer(
+            target,
+            backend=backend,
+            timeout_sec=timeout_sec,
+            max_output_tokens=max_output_tokens,
+        )
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        logger.warning("[myfund] humanizer fallback_draft: %s", exc, exc_info=True)
+        return text
+    status = str(getattr(outcome, "status", "") or "")
+    if status != STATUS_APPLIED:
+        logger.warning(
+            "[myfund] humanizer %s: %s",
+            status or "fallback_draft",
+            getattr(outcome, "reason", "") or "",
+        )
+        return text
+    polished = str(getattr(outcome, "text", "") or "").strip()
+    if not polished:
+        logger.warning("[myfund] humanizer fallback_draft: 润色稿为空")
+        return text
+    logger.info(
+        "[myfund] humanizer applied draft_chars=%s final_chars=%s duration_ms=%s",
+        len(target),
+        len(polished),
+        int(getattr(outcome, "duration_ms", 0) or 0),
+    )
+    if suffix:
+        return f"{polished}\n\n{suffix.lstrip()}"
+    return polished
+
+
 async def _execute_light_chat(
     *,
     user_id: int,
@@ -664,6 +760,7 @@ async def _execute_light_chat(
         if status in {"partial", "failed"}:
             bridge.note("research_partial" if status == "partial" else "internal_diagnostics",
                 str(getattr(result, "error", "") or getattr(result, "finish_reason", "") or status))
+        answer = await _humanize_local_final(answer, backend=route.key, bridge=bridge)
         if context.get("_mybot_research"):
             if await asyncio.to_thread(_persist_research_result, context, text, answer, result) is False:
                 bridge.note("internal_diagnostics", "research_revision_persistence_failed")
