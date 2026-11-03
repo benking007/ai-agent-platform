@@ -31,7 +31,7 @@ MARKETS = ("SH", "SZ", "BJ")
 # a_stock_basic and normalization remain mandatory; a code regex is no master.
 EQUITY_CODES = {
     "SH": re.compile(r"(?:600|601|603|605|688|689)\d{3}"),
-    "SZ": re.compile(r"(?:000|001|002|003|300|301)\d{3}"),
+    "SZ": re.compile(r"(?:000|001|002|003|300|301|302)\d{3}"),
     "BJ": re.compile(r"(?:92\d{4}|[48]\d{5})"),
 }
 SCOPE_NOTE = ("分母为本地股票主档当前沪深京上市及暂停上市股票；当前名单不等于历史时点名单。"

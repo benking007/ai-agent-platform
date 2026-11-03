@@ -3,8 +3,9 @@
 
 不删除主数据行。两条计划分开：
 
-* ``plan_a_equity_master`` 只处理沪深京股票。每日上市快照不降级
-  core-only；只有同一次 L+D+P 且上市行数达到门槛才把缺席股票标成
+* ``plan_a_equity_master`` 只处理沪深京股票。每日上市快照及显式
+  upsert-only 状态刷新不降级 core-only；只有允许对账的同一次 L+D+P
+  且上市行数达到门槛才把缺席股票标成
   ``unclassified``。不把 ``stock_basic.industry`` 写进主表三级行业。
 * ``plan_a_etf_master`` 只按 ``etf_basic`` 的身份对齐 ETF：类型、名称、
   上市状态、交易所。不写跟踪指数、基金类型、份额。不降级缺席行。
@@ -316,9 +317,11 @@ def plan_a_equity_master(
     *,
     statuses_covered: Sequence[str] = ("L",),
     min_listed_rows: int = DEFAULT_MIN_A_LISTED_ROWS,
+    allow_reconcile: bool = True,
 ) -> dict[str, Any]:
     """纯函数。上市快照不降级；L+D+P 且上市行数够才把缺席股票标成 unclassified。
 
+    allow_reconcile=False 只回写真实返回的身份/状态，不降级缺席行。
     不删除。不写 industry。ETF / 指数 / REIT 不参与。
     """
     authoritative: dict[str, Mapping[str, Any]] = {}
@@ -334,9 +337,12 @@ def plan_a_equity_master(
 
     covered = {str(item).strip().upper() for item in statuses_covered if str(item).strip()}
     listed_n = sum(1 for record in authoritative.values() if record.get("list_status") == "L")
-    if not COMPLETE_STATUSES <= covered:
+    if not allow_reconcile:
         reconcile = False
-        blocked: Optional[str] = "not_complete_snapshot"
+        blocked: Optional[str] = "upsert_only"
+    elif not COMPLETE_STATUSES <= covered:
+        reconcile = False
+        blocked = "not_complete_snapshot"
     elif listed_n < int(min_listed_rows):
         reconcile = False
         blocked = "below_min_rows"

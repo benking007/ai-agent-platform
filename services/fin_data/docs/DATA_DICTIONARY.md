@@ -917,7 +917,7 @@ cleanup 误 DROP 后，于 **2026-08-21** 从 `/root/fin_data_archive_20260820/`
 | 项 | 结论 |
 |---|---|
 | 股票镜像 | `a_stock_basic`。DDL：`migrations/20261001_a_stock_basic.sql`。不写归档表 `tushare_a_stock_basic`，不 DELETE |
-| 股票日更 | `BUILTIN_CRON_TASKS['a_stock_basic']` 工作日 16:10，命令不带 `--backfill`。上市快照不降级 core-only。`event_a_stock_basic` seed 后 `enabled=0` |
+| 股票日更 | `BUILTIN_CRON_TASKS['a_stock_basic']` 工作日 16:10，使用 `--refresh-statuses` 拉取 L/D/P，不带 `--backfill`，不降级缺席 core-only。裸 CLI 仍只拉 L。`event_a_stock_basic` seed 后 `enabled=0` |
 | 降级 | 仅手工 `--backfill` 覆盖 L+D+P 且上市行 ≥ 4000 时，缺席股票改为 `unclassified`。`quarantine`、ETF、指数不动 |
 | ETF | `etf_basic` 仍是卫星表。`crawl/crawl_etf.py` 默认把沪深京身份 upsert 进主表（`instrument_type=etf`，上市且有名称则 active）。不写跟踪指数。不降级缺席行。`--no-apply-master` 可关 |
 | 生产 | 见 [`runbooks/a-share-product-master.md`](./runbooks/a-share-product-master.md) |

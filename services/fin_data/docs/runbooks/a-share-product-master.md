@@ -8,12 +8,22 @@
 
 | 任务 | 时刻（北京，周一到周五） | 谁打开 | 行为 |
 |---|---|---|---|
-| `cron_tasks.a_stock_basic` | 16:10 `10 16 * * 0-4` | `BUILTIN_CRON_TASKS`，`enabled=1` | `crawl/crawl_a_stock_basic.py`，只拉上市（L）。插入新股、改名称和状态。不降级 core-only |
+| `cron_tasks.a_stock_basic` | 16:10 `10 16 * * 0-4` | `BUILTIN_CRON_TASKS`，`enabled=1` | `crawl/crawl_a_stock_basic.py --refresh-statuses`，真实刷新 L/D/P。插入上市新股、更新已有名称和状态。不降级缺席 core-only |
 | `event_a_stock_basic` | 同一时刻 | seed 后 `registered + enabled=0` | 不要打开。打开会和上面的内置任务双跑 |
 | `cron_tasks.etf_daily` | 16:35，原任务 | 保持原 `enabled` | 刷新 `etf_basic` 后，把沪深京 ETF 身份 upsert 进主表。不降级缺席行 |
 | `event_etf` | 16:35 | seed 后仍 `enabled=0` | 不要为了这次对齐单独打开 |
 
 降级 A 股 core-only 只在手工 `--backfill`（L+D+P 且上市行数 ≥ 4000）发生。ETF 路径没有降级。
+
+日更使用独立 `--refresh-statuses`，避免已转暂停/退市的本地旧 L 行和已有 P 行永远得不到上游更新。三个状态请求全部成功返回后才写镜像；仅实际返回的行更新 `cached_at`，缺席行不刷时间戳、不删除、不猜测状态。全空或没有可写有效行时退出码为 1，cron 不应记为成功。D/P 状态桶可以合法为空。
+
+部署后若开盘啦报 `stock_master_stale`，在 fin-data 主机按既有生产环境加载流程执行一次：
+
+```bash
+python3 crawl/crawl_a_stock_basic.py --refresh-statuses
+```
+
+应返回 `ok=true`、`mode=refresh-statuses`、`statuses_covered=["L","D","P"]`、`written>0`、`reconcile_applied=false`、`reconcile_blocked=upsert_only`。相邻状态仍间隔 61 秒。裸 CLI 继续仅拉 L；`--refresh-statuses` 不与 `--backfill` 或 `--apply-only` 混用。没有真实上游返回的陈旧行仍需排查，禁止仅把 `cached_at` 改为当前时间来绕过门禁。
 
 ## 1. 建 A 股镜像表
 

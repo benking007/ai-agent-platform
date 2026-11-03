@@ -94,12 +94,13 @@ def test_stale_or_wrong_asof_inventory_is_uncertified(store, stamp, reason):
 
 def test_fresh_sane_master_can_plan_collection_but_is_not_full_market_proof(store):
     rows = [(f"{600000 + i:06d}.SH", f"Synthetic SH {i}", "L", STAMP) for i in range(2000)]
-    rows += [(f"{i:06d}.SZ", f"Synthetic SZ {i}", "L", STAMP) for i in range(2000)]
+    rows += [("302132.SZ" if i == 0 else f"{i:06d}.SZ", f"Synthetic SZ {i}", "L", STAMP) for i in range(2000)]
     rows += [("920001.BJ", "Synthetic BJ", "P", STAMP)]
     master(store, rows)
     data = universe.load_a_share_universe(store, DAY, now=NOW)
     assert data["ready_for_collection"] is True and data["reason_codes"] == []
     assert data["candidate_count"] == 4001 and data["certified"] is False
+    assert any(stock["ts_code"] == "302132.SZ" for stock in data["stocks"])
     assert data["certification_reasons"] == ["stock_master_full_run_manifest_missing"]
     first_fingerprint = data["fingerprint"]
     conn = store.connect()

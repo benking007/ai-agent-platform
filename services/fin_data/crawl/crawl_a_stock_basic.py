@@ -5,16 +5,18 @@
 也不删除主数据。旧表 ``tushare_a_stock_basic`` 不在这条链路上。
 
 Tushare ``stock_basic`` 省略 ``list_status`` 时默认只返回上市（L）。
-``--backfill`` 分别请求 L、D、P。增量只请求 L。
+``--backfill`` 分别请求 L、D、P。默认增量只请求 L。
+``--refresh-statuses`` 真实刷新 L/D/P 镜像及返回行的主档状态，不降级缺席行。
 
 用法（在 ``services/fin_data`` 下）：
 
     python3 crawl/crawl_a_stock_basic.py                 # 工作日增量：上市清单回写
     python3 crawl/crawl_a_stock_basic.py --apply-only    # 用本地镜像对账，不降级
     python3 crawl/crawl_a_stock_basic.py --backfill      # L+D+P，上市行数够才降级
+    python3 crawl/crawl_a_stock_basic.py --refresh-statuses  # L+D+P，只回写，不降级
     python3 crawl/crawl_a_stock_basic.py --no-apply-master
 
-已接入的每日任务不带 ``--backfill``，因此只做上市范围回写，不降级 core-only。
+每日任务使用 ``--refresh-statuses``，维护暂停/退市状态而不降级 core-only。
 """
 
 from __future__ import annotations
@@ -185,6 +187,7 @@ def collect_a_stock_basic(
     *,
     fetcher: StatusFetcher,
     status_sleep_s: float = 0,
+    strict_status: bool = False,
 ) -> tuple[list[dict[str, Any]], list[str]]:
     """按状态顺序拉取并去重。先出现的状态保留，避免 D 覆盖同一代码的 L。"""
     merged: list[dict[str, Any]] = []
@@ -201,6 +204,11 @@ def collect_a_stock_basic(
             if not isinstance(item, dict):
                 continue
             stamped = _stamp_status(item, token)
+            if strict_status and (_text(stamped.get("list_status")) or "").upper() != token:
+                # A successful HTTP response is not a valid status observation.
+                # Abort before persistence; never replace old identity with NULL
+                # or a status that contradicts the requested upstream bucket.
+                raise ValueError(f"stock_basic invalid status in requested {token} bucket")
             key = _text(stamped.get("ts_code")) or _text(stamped.get("symbol")) or ""
             key = key.upper()
             if not key or key in seen:
@@ -216,6 +224,7 @@ def _apply_master(
     *,
     statuses_covered: list[str],
     min_listed_rows: int,
+    allow_reconcile: bool = True,
 ) -> dict[str, Any]:
     from core.a_share_master import (
         apply_a_equity_master_plan,
@@ -232,6 +241,7 @@ def _apply_master(
             core_rows,
             statuses_covered=statuses_covered,
             min_listed_rows=min_listed_rows,
+            allow_reconcile=allow_reconcile,
         )
         if not basic_rows:
             stats = dict(plan["stats"])
@@ -259,7 +269,10 @@ def _summary_from_plan(
     stats = dict((plan or {}).get("stats") or {})
     stats.setdefault("deleted", 0)
     return {
-        "ok": fetched > 0,
+        # apply-only deliberately performs no mirror write. Fetch modes must
+        # actually persist at least one normalized row, not just receive a
+        # nonempty malformed upstream payload and make cron report success.
+        "ok": fetched > 0 and (mode == "apply-only" or written > 0),
         "mode": mode,
         "fetched": fetched,
         "written": written,
@@ -381,16 +394,64 @@ def run_incremental(
     )
 
 
+def run_refresh_statuses(
+    db_path: str | None = None,
+    *,
+    apply_master: bool = True,
+    fetcher: StatusFetcher | None = None,
+    status_sleep_s: float | None = None,
+    min_listed_rows: int = 4000,
+) -> dict[str, Any]:
+    """Refresh actual L/D/P rows without demoting absent core-only stocks.
+
+    Fetch every status before any write. A failed request must not make old
+    cached rows appear fresh; an absent row keeps its original timestamp.
+    Empty D/P buckets are legitimate, and are never synthesized or stamped.
+    """
+    sleep_s = STATUS_FETCH_SLEEP_S if status_sleep_s is None else status_sleep_s
+    rows, covered = collect_a_stock_basic(
+        ("L", "D", "P"),
+        fetcher=fetcher or fetch_a_stock_basic_status,
+        status_sleep_s=0 if fetcher is not None and status_sleep_s is None else sleep_s,
+        strict_status=True,
+    )
+    written = persist_a_stock_basic(rows, db_path) if rows else 0
+    plan = None
+    if apply_master and rows:
+        plan = _apply_master(
+            db_path, rows, statuses_covered=covered,
+            min_listed_rows=min_listed_rows, allow_reconcile=False,
+        )
+    elif apply_master:
+        plan = {
+            "reconcile_applied": False,
+            "reconcile_blocked": "empty_upstream",
+            "stats": {"deleted": 0, "reconcile_applied": False, "reconcile_blocked": "empty_upstream"},
+        }
+    return _summary_from_plan(
+        mode="refresh-statuses", fetched=len(rows), written=written,
+        statuses=covered, plan=plan,
+    )
+
+
 def run_a_stock_basic(
     full: bool = False,
     db_path: str | None = None,
     *,
     apply_master: bool = True,
     apply_only: bool = False,
+    refresh_statuses: bool = False,
     fetcher: StatusFetcher | None = None,
     status_sleep_s: float | None = None,
     min_listed_rows: int = 4000,
 ) -> dict[str, Any]:
+    if refresh_statuses and (full or apply_only):
+        raise ValueError("refresh_statuses cannot be combined with full or apply_only")
+    if refresh_statuses:
+        return run_refresh_statuses(
+            db_path, apply_master=apply_master, fetcher=fetcher,
+            status_sleep_s=status_sleep_s, min_listed_rows=min_listed_rows,
+        )
     if apply_only:
         return run_apply_only(db_path, min_listed_rows=min_listed_rows)
     if full:
@@ -421,6 +482,11 @@ def main(argv: list[str] | None = None) -> int:
         help="分别拉取 L/D/P。上市行数达到门槛时才把快照里没有的股票降为 unclassified",
     )
     parser.add_argument(
+        "--refresh-statuses",
+        action="store_true",
+        help="分别拉取 L/D/P 并刷新实际返回行的状态；不降级缺席的 core-only 股票",
+    )
+    parser.add_argument(
         "--apply-only",
         action="store_true",
         help="不访问 Tushare，用本地 a_stock_basic 对账。不降级 core-only",
@@ -442,16 +508,19 @@ def main(argv: list[str] | None = None) -> int:
         "--status-sleep",
         type=float,
         default=None,
-        help=f"--backfill 相邻状态请求的间隔秒数，默认 {STATUS_FETCH_SLEEP_S}",
+        help=f"--backfill / --refresh-statuses 相邻状态请求的间隔秒数，默认 {STATUS_FETCH_SLEEP_S}",
     )
     parser.set_defaults(apply_master=True)
     args = parser.parse_args(argv)
+    if args.refresh_statuses and (args.full or args.apply_only):
+        parser.error("--refresh-statuses 不能与 --backfill/--full 或 --apply-only 同时使用")
     try:
         summary = run_a_stock_basic(
             full=args.full,
             db_path=args.db_path,
             apply_master=args.apply_master,
             apply_only=args.apply_only,
+            refresh_statuses=args.refresh_statuses,
             status_sleep_s=args.status_sleep,
             min_listed_rows=args.min_listed,
         )
@@ -460,7 +529,7 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({"ok": False, "fetched": 0, "deleted": 0, "error": str(exc)}, ensure_ascii=False))
         return 1
     print(json.dumps(summary, ensure_ascii=False, default=str))
-    if args.apply_only and not summary.get("ok"):
+    if not summary.get("ok"):
         return 1
     return 0
 

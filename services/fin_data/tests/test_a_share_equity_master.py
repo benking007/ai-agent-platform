@@ -4,13 +4,17 @@
 from __future__ import annotations
 
 import inspect
+import json
 import sqlite3
+
+import pytest
 
 from core.a_share_master import (
     apply_a_equity_master_plan,
     plan_a_equity_master,
 )
-from crawl.crawl_a_stock_basic import run_a_stock_basic
+from crawl import crawl_a_stock_basic as crawler
+from crawl.crawl_a_stock_basic import run_a_stock_basic, run_refresh_statuses
 from cron.cron_store import BUILTIN_CRON_TASKS, SOURCE_COMMANDS
 from jobs.sync_definitions import SYNC_DEFINITIONS, validate_definition
 
@@ -263,9 +267,9 @@ def test_backfill_demotes_when_complete_and_empty_upstream_is_a_noop(tmp_path):
     assert empty["deleted"] == 0
 
 
-def test_schedule_is_builtin_incremental_and_phase2a_stays_disabled_in_seed():
+def test_schedule_refreshes_statuses_without_backfill_and_phase2a_stays_disabled_in_seed():
     command = SOURCE_COMMANDS["a_stock_basic"]
-    assert command[-1] == "crawl/crawl_a_stock_basic.py"
+    assert command[1:] == ["crawl/crawl_a_stock_basic.py", "--refresh-statuses"]
     assert "--backfill" not in command
     task = BUILTIN_CRON_TASKS["a_stock_basic"]
     assert task["enabled"] == 1
@@ -280,6 +284,211 @@ def test_schedule_is_builtin_incremental_and_phase2a_stays_disabled_in_seed():
     assert item.params["write_targets"]["canonical"] == ["core_instruments"]
     assert "DELETE FROM" not in inspect.getsource(plan_a_equity_master).upper()
     assert "DELETE FROM" not in inspect.getsource(apply_a_equity_master_plan).upper()
+
+
+def _db_snapshot(path):
+    with sqlite3.connect(path) as conn:
+        return (conn.execute('SELECT * FROM a_stock_basic ORDER BY ts_code').fetchall(),
+                conn.execute('SELECT * FROM core_instruments ORDER BY id').fetchall())
+
+
+def _seed_stale_mirror(path):
+    with sqlite3.connect(path) as conn:
+        conn.executemany('INSERT INTO a_stock_basic(ts_code,name,list_status,cached_at) VALUES(?,?,?,?)', [
+            ('600000.SH', 'Old listed to paused', 'L', '2026-10-01 09:00:00'),
+            ('600519.SH', 'Old listed to delisted', 'L', '2026-10-01 09:00:00'),
+            ('920001.BJ', 'Old paused', 'P', '2026-10-01 09:00:00'),
+            ('600099.SH', 'Not returned, do not forge freshness', 'P', '2026-10-01 09:00:00'),
+        ])
+
+
+def test_explicit_upsert_only_plan_never_demotes_even_with_all_statuses_and_floor_met():
+    plan = plan_a_equity_master([_listed('600000', 'Current listed')],
+        [_equity(1, '600000', 'SH', 'Old name'), _equity(2, '000002', 'SZ', 'Absent core-only')],
+        statuses_covered=('L', 'D', 'P'), min_listed_rows=1, allow_reconcile=False)
+    assert plan['reconcile_applied'] is False
+    assert plan['reconcile_blocked'] == 'upsert_only'
+    assert plan['stats']['core_only_demoted'] == 0
+    assert plan['core_only'][0]['action'] == 'keep'
+    assert plan['updates'][0]['fields']['name'] == 'Current listed'
+
+
+def test_refresh_statuses_really_updates_l_to_p_d_and_paused_without_demoting_absent_core(tmp_path, monkeypatch):
+    path = str(tmp_path / 'refresh.db')
+    _seed(path)
+    _seed_stale_mirror(path)
+    stamp = '2026-11-03 16:12:00'
+    monkeypatch.setattr(crawler, '_now_cached_at', lambda: stamp)
+    calls = []
+    def fetch(status):
+        calls.append(status)
+        return {
+            'L': [{'ts_code': '688001.SH', 'name': 'Synthetic new listed', 'list_status': 'L'}],
+            'D': [{'ts_code': '600519.SH', 'name': 'Synthetic now delisted', 'list_status': 'D', 'delist_date': '20261030'}],
+            # Missing list_status is stamped only from its actual P request.
+            'P': [{'ts_code': '600000.SH', 'name': 'Synthetic now paused'},
+                  {'ts_code': '920001.BJ', 'name': 'Synthetic still paused', 'list_status': 'P'}],
+        }[status]
+    summary = run_a_stock_basic(refresh_statuses=True, db_path=path, fetcher=fetch, min_listed_rows=1)
+    assert calls == ['L', 'D', 'P']
+    assert summary['ok'] is True and summary['mode'] == 'refresh-statuses'
+    assert summary['statuses_covered'] == ['L', 'D', 'P']
+    assert summary['written'] == 4 and summary['deleted'] == 0
+    assert summary['reconcile_applied'] is False and summary['reconcile_blocked'] == 'upsert_only'
+    assert summary['master']['core_only_demoted'] == 0
+    with sqlite3.connect(path) as conn:
+        conn.row_factory = sqlite3.Row
+        mirror = {row['ts_code']: dict(row) for row in conn.execute('SELECT * FROM a_stock_basic')}
+        core = {row['symbol']: dict(row) for row in conn.execute('SELECT * FROM core_instruments')}
+    for code in ('688001.SH', '600519.SH', '600000.SH', '920001.BJ'):
+        assert mirror[code]['cached_at'] == stamp
+    assert mirror['600000.SH']['list_status'] == 'P'
+    assert mirror['600519.SH']['list_status'] == 'D'
+    assert mirror['920001.BJ']['list_status'] == 'P'
+    assert mirror['600099.SH']['cached_at'] == '2026-10-01 09:00:00'
+    assert mirror['600099.SH']['list_status'] == 'P'
+    assert core['600000.SH']['list_status'] == 'P'
+    assert core['600519.SH']['list_status'] == 'D'
+    assert core['600519.SH']['governance_flag'] == 'quarantine'
+    assert core['000002.SZ']['governance_flag'] == 'active'
+    assert core['688001.SH']['instrument_type'] == 'equity'
+    assert core['000001.SH']['instrument_type'] == 'index'
+    assert core['510300.SH']['instrument_type'] == 'etf'
+    assert core['00700.HK']['name'] == '腾讯'
+
+
+def test_refresh_request_failure_never_partially_refreshes_cached_at(tmp_path, monkeypatch, capsys):
+    path = str(tmp_path / 'fetch-failure.db')
+    _seed(path)
+    _seed_stale_mirror(path)
+    before = _db_snapshot(path)
+    calls = []
+    def fetch(status):
+        calls.append(status)
+        if status == 'D':
+            raise RuntimeError('synthetic D request failure')
+        return [{'ts_code': '600000.SH', 'name': 'Fetched L must not be written', 'list_status': 'L'}]
+    with pytest.raises(RuntimeError, match='synthetic D request failure'):
+        run_refresh_statuses(db_path=path, fetcher=fetch)
+    assert calls == ['L', 'D']
+    assert _db_snapshot(path) == before
+    monkeypatch.setattr(crawler, 'fetch_a_stock_basic_status', fetch)
+    assert crawler.main(['--refresh-statuses', '--db-path', path, '--status-sleep', '0']) == 1
+    assert json.loads(capsys.readouterr().out)['ok'] is False
+    assert _db_snapshot(path) == before
+
+
+@pytest.mark.parametrize('mode', [[], ['--backfill'], ['--refresh-statuses']])
+def test_empty_upstream_modes_fail_cli_without_refreshing_or_deleting(tmp_path, monkeypatch, capsys, mode):
+    path = str(tmp_path / 'empty-source.db')
+    _seed(path)
+    _seed_stale_mirror(path)
+    before = _db_snapshot(path)
+    monkeypatch.setattr(crawler, 'fetch_a_stock_basic_status', lambda _status: [])
+    assert crawler.main([*mode, '--db-path', path, '--status-sleep', '0']) == 1
+    summary = json.loads(capsys.readouterr().out)
+    assert summary['ok'] is False and summary['fetched'] == summary['written'] == 0
+    assert summary['deleted'] == 0 and summary['reconcile_blocked'] == 'empty_upstream'
+    assert _db_snapshot(path) == before
+
+
+@pytest.mark.parametrize('source_status', ['invalid_status', 'P'])
+def test_refresh_rejects_unknown_or_wrong_bucket_status_before_any_write(tmp_path, monkeypatch, capsys, source_status):
+    path = str(tmp_path / 'invalid-status.db')
+    _seed(path)
+    _seed_stale_mirror(path)
+    before = _db_snapshot(path)
+    monkeypatch.setattr(crawler, 'fetch_a_stock_basic_status', lambda status: [
+        {'ts_code': '600000.SH', 'name': 'Synthetic invalid status', 'list_status': source_status}
+    ] if status == 'L' else [])
+    assert crawler.main(['--refresh-statuses', '--db-path', path, '--status-sleep', '0']) == 1
+    summary = json.loads(capsys.readouterr().out)
+    assert summary['ok'] is False and summary['fetched'] == 0
+    assert 'invalid status' in summary['error']
+    assert _db_snapshot(path) == before
+
+
+@pytest.mark.parametrize('mode', [[], ['--backfill'], ['--refresh-statuses']])
+def test_nonempty_but_unusable_source_fails_cli_without_forging_freshness(tmp_path, monkeypatch, capsys, mode):
+    path = str(tmp_path / 'malformed-source.db')
+    _seed(path)
+    _seed_stale_mirror(path)
+    before = _db_snapshot(path)
+    monkeypatch.setattr(crawler, 'fetch_a_stock_basic_status', lambda status: [
+        {'ts_code': 'not_a_stock', 'name': 'Synthetic unusable record', 'list_status': status}])
+    assert crawler.main([*mode, '--db-path', path, '--status-sleep', '0']) == 1
+    summary = json.loads(capsys.readouterr().out)
+    assert summary['ok'] is False and summary['fetched'] > 0 and summary['written'] == 0
+    assert summary['deleted'] == 0 and summary['reconcile_applied'] is False
+    assert _db_snapshot(path) == before
+
+
+def test_refresh_keeps_l_first_duplicate_and_empty_d_p_buckets_are_allowed(tmp_path):
+    path = str(tmp_path / 'duplicate.db')
+    _seed(path)
+    def fetch(status):
+        return [{'ts_code': '600000.SH', 'name': f'Synthetic {status}', 'list_status': status}] if status != 'P' else []
+    summary = run_refresh_statuses(db_path=path, fetcher=fetch, min_listed_rows=1)
+    assert summary['ok'] is True and summary['fetched'] == summary['written'] == 1
+    assert summary['statuses_covered'] == ['L', 'D', 'P']
+    with sqlite3.connect(path) as conn:
+        assert conn.execute("SELECT name,list_status FROM a_stock_basic WHERE ts_code='600000.SH'").fetchone() == ('Synthetic L', 'L')
+        assert conn.execute("SELECT governance_flag FROM core_instruments WHERE symbol='000002.SZ'").fetchone()[0] == 'active'
+
+
+def test_refresh_sleep_defaults_and_override_use_fake_fetches_without_waiting(tmp_path, monkeypatch):
+    path = str(tmp_path / 'sleep.db')
+    _seed(path)
+    sleeps = []
+    monkeypatch.setattr(crawler.time, 'sleep', sleeps.append)
+    def fetch(status):
+        return [_listed('600000', 'Synthetic current')] if status == 'L' else []
+    monkeypatch.setattr(crawler, 'fetch_a_stock_basic_status', fetch)
+    assert run_refresh_statuses(db_path=path, apply_master=False)['ok'] is True
+    assert sleeps == [crawler.STATUS_FETCH_SLEEP_S, crawler.STATUS_FETCH_SLEEP_S]
+    sleeps.clear()
+    assert run_refresh_statuses(db_path=path, apply_master=False, fetcher=fetch)['ok'] is True
+    assert sleeps == []
+    assert run_refresh_statuses(db_path=path, apply_master=False, fetcher=fetch, status_sleep_s=3.5)['ok'] is True
+    assert sleeps == [3.5, 3.5]
+
+
+def test_refresh_can_update_only_mirror_and_cli_passes_sleep_option(tmp_path, monkeypatch, capsys):
+    path = str(tmp_path / 'mirror-only.db')
+    _seed(path)
+    before_core = _db_snapshot(path)[1]
+    sleeps = []
+    monkeypatch.setattr(crawler.time, 'sleep', sleeps.append)
+    monkeypatch.setattr(crawler, 'fetch_a_stock_basic_status', lambda status: [
+        {'ts_code': '600000.SH', 'name': 'Mirror-only paused', 'list_status': 'P'}] if status == 'P' else [])
+    assert crawler.main(['--refresh-statuses', '--no-apply-master', '--db-path', path, '--status-sleep', '2']) == 0
+    summary = json.loads(capsys.readouterr().out)
+    assert summary['ok'] is True and summary['statuses_covered'] == ['L', 'D', 'P']
+    assert sleeps == [2.0, 2.0]
+    assert _db_snapshot(path)[1] == before_core
+    with sqlite3.connect(path) as conn:
+        assert conn.execute("SELECT list_status FROM a_stock_basic WHERE ts_code='600000.SH'").fetchone()[0] == 'P'
+
+
+def test_apply_only_nonempty_mirror_remains_successful_without_refreshing_cached_at(tmp_path):
+    path = str(tmp_path / 'apply-existing.db')
+    _seed(path)
+    _seed_stale_mirror(path)
+    original_mirror = _db_snapshot(path)[0]
+    summary = run_a_stock_basic(apply_only=True, db_path=path, min_listed_rows=1)
+    assert summary['ok'] is True and summary['mode'] == 'apply-only'
+    assert summary['fetched'] == 4 and summary['written'] == 0
+    assert summary['reconcile_applied'] is False
+    assert _db_snapshot(path)[0] == original_mirror
+
+
+@pytest.mark.parametrize('other', ['--backfill', '--full', '--apply-only'])
+def test_refresh_mode_cannot_accidentally_select_reconciling_or_apply_only_mode(other):
+    with pytest.raises(SystemExit) as error:
+        crawler.main(['--refresh-statuses', other])
+    assert error.value.code == 2
+    with pytest.raises(ValueError, match='cannot be combined'):
+        run_a_stock_basic(refresh_statuses=True, full=other != '--apply-only', apply_only=other == '--apply-only')
 
 
 def test_apply_only_empty_mirror_keeps_rows(tmp_path):

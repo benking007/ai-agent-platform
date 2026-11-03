@@ -49,9 +49,10 @@ SOURCE_COMMANDS = {
     # 增量 list_status=L，并回写 core 的上市插入和名称/状态/日期。
     # 不降级 core-only（那只在手工 --backfill 拉齐 L+D+P 时发生）。不新增调度。
     "hk_basic": [_PYTHON, "crawl/crawl_hk_basic.py"],
-    # A 股股票列表。工作日 16:10，命令不带 --backfill：只做上市范围回写，不降级。
+    # A 股股票列表。工作日 16:10 真实刷新 L/D/P，包含暂停/退市状态。
+    # 独立 refresh 模式只回写返回行，不执行 --backfill 的缺席降级。
     # event_a_stock_basic 仍 seed 为 enabled=0，避免和这条内置任务双跑。
-    "a_stock_basic": [_PYTHON, "crawl/crawl_a_stock_basic.py"],
+    "a_stock_basic": [_PYTHON, "crawl/crawl_a_stock_basic.py", "--refresh-statuses"],
     # 美股主数据。不进 BUILTIN_CRON_TASKS：那个表会在 init 时覆盖 enabled。
     # 启用只走 ops_sync_definitions（seed 默认 registered + enabled=0）。
     "us_basic": [_PYTHON, "crawl/crawl_us_basic.py", "--backfill"],
@@ -460,8 +461,8 @@ BUILTIN_CRON_TASKS = {
     },
     "a_stock_basic": {
         # APScheduler 0=周一。0-4 = 周一到周五 16:10，早于 16:20 港股和 16:35 ETF。
-        # 不带 --backfill，所以不会因为缺行降级。手工全量见 runbook。
-        "label": "A股股票列表增量（工作日 16:10）",
+        # 使用 --refresh-statuses，不带 --backfill，不会因为缺行降级。
+        "label": "A股股票状态刷新（工作日 16:10，不降级缺席行）",
         "cron_expr": "10 16 * * 0-4",
         "enabled": 1,
     },

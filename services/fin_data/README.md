@@ -242,7 +242,7 @@ sudo journalctl -u fin-data -f
 
 现行任务、cron 和生产开关以 [`docs/runbooks/product-master.md`](docs/runbooks/product-master.md) 为准。2026-10-01 验收后，`event_us_basic`、`event_us_etf`、`event_hk_etf_index` 在生产是 `active + enabled=1`。新库 seed 仍插入 `registered + enabled=0`，重启不覆盖已经打开的行。核对 SQL 和重载方式写在那一页，不要按旧文把这三条再关回去。
 
-A 股股票日更是内置 `a_stock_basic`（工作日 16:10，只拉上市，不降级 core-only），镜像 `a_stock_basic`。A 股 ETF 仍走内置 `etf_daily`：`etf_basic` 是卫星表，刷新后把沪深京 ETF 身份 upsert 进主表，不把跟踪指数折进去。港股股票走内置 `hk_basic`（每天 16:20）。`event_a_stock_basic`、`event_etf`、`event_hk_basic` 保持关闭，避免和内置任务双跑。
+A 股股票日更是内置 `a_stock_basic`（工作日 16:10，使用 `--refresh-statuses` 真实拉取 L/D/P，不降级 core-only），镜像 `a_stock_basic`。A 股 ETF 仍走内置 `etf_daily`：`etf_basic` 是卫星表，刷新后把沪深京 ETF 身份 upsert 进主表，不把跟踪指数折进去。港股股票走内置 `hk_basic`（每天 16:20）。`event_a_stock_basic`、`event_etf`、`event_hk_basic` 保持关闭，避免和内置任务双跑。
 
 港股 ETF 读港交所 List of Securities（`crawl/crawl_hk_etf_index.py --hkex-list`），镜像 `hk_etf_basic`。`Exchange Traded Funds` 与 `Leveraged and Inverse` 都是 `etf`。美股 ETF 是另一张镜像 `us_etf_basic`，不并进 `us_basic`。只读接口不 JOIN `us_etf_basic`。
 

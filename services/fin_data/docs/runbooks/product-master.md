@@ -47,7 +47,7 @@ ORDER BY definition_key;
 
 | 家族 | 生产任务 | 北京时间 | 命令 | 镜像 | 缺席时 |
 | --- | --- | --- | --- | --- | --- |
-| A 股股票 | `cron_tasks.a_stock_basic`，`enabled=1` | 工作日 16:10 | `crawl/crawl_a_stock_basic.py`（无 `--backfill`） | `a_stock_basic` | 日更不降级。手工 `--backfill` 拉齐 L+D+P 且上市行 ≥ 4000，才把缺席股票标成 `unclassified` |
+| A 股股票 | `cron_tasks.a_stock_basic`，`enabled=1` | 工作日 16:10 | `crawl/crawl_a_stock_basic.py --refresh-statuses`（无 `--backfill`） | `a_stock_basic` | 日更真实刷新 L/D/P，不降级缺席行。手工 `--backfill` 拉齐 L+D+P 且上市行 ≥ 4000，才把缺席股票标成 `unclassified` |
 | A 股 ETF | `cron_tasks.etf_daily`，`enabled=1` | 工作日 16:35 | `crawl/crawl_etf.py` | `etf_basic` / `etf_daily` | 身份 upsert 进主表。缺席 ETF 不降级。跟踪指数留在卫星表 |
 | 港股股票 | `cron_tasks.hk_basic`，`enabled=1` | 每天 16:20 | `crawl/crawl_hk_basic.py`（无 `--backfill`） | `hk_basic` | 日更不降级 core-only。不改 `instrument_type=etf` 的行。手工 `--backfill` 且上市行 ≥ 2000 才降级缺席股票 |
 | 港股 ETF | `event_hk_etf_index` | 工作日 16:45 | `crawl/crawl_hk_etf_index.py --hkex-list` | `hk_etf_basic` | 合格 ETF ≥ 30 才把缺席的港股 ETF 标成 `other + unclassified`。表头不对、整表数据行少于 1000、合格行为 0：不写主表 |

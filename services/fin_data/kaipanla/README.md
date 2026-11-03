@@ -175,6 +175,11 @@ python crawl/crawl_kaipanla.py --monitor
 默认全 A 股队列读取 `a_stock_basic` 的 SH/SZ/BJ、L/P 身份，校验名称、类型边界、时效和三市数量合理性；
 缺主档、主档陈旧、少于既有 4000 条合理性门槛等均不启动，不回退到机器人板块。
 该数量门槛只是拒绝明显残缺名单，不是全市场认证。
+深圳股票身份保护包含 `302xxx.SZ`；它仍须来自 `a_stock_basic`、有合法名称/后缀及 L/P 状态。
+`302` 属于深交所[证券代码区间表](https://www.szse.cn/marketServices/technicalservice/doc/P020240510623040090566.pdf)的创业板股票范围，不能因旧白名单只含 300/301 而阻塞整批采集。
+若门禁是 `stock_master_stale`，应通过 `crawl/crawl_a_stock_basic.py --refresh-statuses` 真实刷新 L/D/P，再检查门禁；
+日更 cron 已使用该模式，缺席的 core-only 不会被降级。仅补号段不会刷新旧记录，禁止直接刷 `cached_at` 伪装新观测。
+七天新鲜度、目标日/未来时间及三市门槛保持生效。具体主档刷新验收见[主数据 runbook](../docs/runbooks/a-share-product-master.md)。
 主档指纹变化阻止继续把旧计数当新名单全量，监控返回 `scope_changed`。
 网络/限流/明确 5xx 可重试；身份要求、占位行、参数/结构错误不自动反复请求，
 按日数据集断路器保留诊断，不登录或注入凭据。
