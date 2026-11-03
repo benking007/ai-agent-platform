@@ -22,6 +22,8 @@ CREATE/ALTER/INDEX/REFERENCES（无 DROP/TRUNCATE，详见 docs/myfund-ops.md §
 
 schema_migrations 台账（migrations/*.sql 是否已在本库执行；服务启动会对未登记文件打 WARNING）：
   scripts/migrate_schema.py --list-migrations                 # 逐文件显示 已登记 / 未登记
+  scripts/migrate_schema.py --reconcile-ledger               # 只标完整核验通过的4项遗留，不执行迁移SQL
+  scripts/migrate_schema.py --mark-present <文件名> [...]     # 指定文件：present才标，missing/unknown/changed不标
   scripts/migrate_schema.py --mark-applied 20260910_harness_badcase_scope.sql [...]
   scripts/migrate_schema.py --unmark-applied <文件名>           # 登记错了才用
   手工执行完 migrations/*.sql 后必须 --mark-applied 登记，不再把执行记录写在文件头注释里。
@@ -51,7 +53,10 @@ os.environ.setdefault("MYFUND_ALLOW_PROD_DB_NAME", "1")
 from app import config  # noqa: E402  # pylint: disable=wrong-import-position
 from app.schema_migrations import (  # noqa: E402
     MYSQL_LEDGER_DDL,
+    MIGRATIONS_DIR,
+    VERIFIED_MIGRATION_HASHES,
     list_migration_files,
+    probe_migration_cursor,
 )
 from app.schema_mysql import MYSQL_SCHEMA, MYSQL_TABLES  # noqa: E402
 
@@ -78,9 +83,45 @@ def _guard_db_name(host: str, name: str) -> None:
 
 def _ledger_command(cur, args, applied_by: str) -> int:
     """schema_migrations 台账子命令：列出 / 登记 / 撤销登记。只写台账表，不碰业务表。"""
-    cur.execute(MYSQL_LEDGER_DDL)
     files = list_migration_files()
     known = set(files)
+    cur.execute("SELECT TABLE_NAME FROM information_schema.TABLES "
+                "WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=%s", ("schema_migrations",))
+    ledger_exists = bool(cur.fetchall())
+    applied = {}
+    if ledger_exists:
+        cur.execute("SELECT name, applied_at, applied_by FROM schema_migrations")
+        applied = {r[0]: (r[1], r[2]) for r in cur.fetchall()}
+
+    mark_present = getattr(args, "mark_present", None)
+    reconcile = bool(getattr(args, "reconcile_ledger", False))
+    return_code = 0
+    if mark_present or reconcile:
+        names = (sorted(VERIFIED_MIGRATION_HASHES) if reconcile
+                 else list(dict.fromkeys(Path(n).name for n in mark_present)))
+        unknown = [n for n in names if n not in known]
+        if unknown:
+            print(f"[migrate_schema] migrations/ 目录下没有: {', '.join(unknown)}")
+            return 2
+        # Complete all read-only proofs before the first possible ledger write.
+        probes = [probe_migration_cursor(cur, MIGRATIONS_DIR / name) for name in names]
+        for result in probes:
+            name, state = result["name"], result["state"]
+            print(f"  [{state}] {name}")
+            for issue in result["issues"]:
+                print("    - " + issue)
+            if state != "present":
+                return_code = 1
+                continue
+            if name in applied:
+                print(f"[migrate_schema] 早已登记 {name}")
+                continue
+            if not ledger_exists:
+                cur.execute(MYSQL_LEDGER_DDL)
+                ledger_exists = True
+            cur.execute("INSERT IGNORE INTO schema_migrations (name, applied_by, note) VALUES (%s, %s, %s)",
+                        (name, applied_by, args.note or "verified present-only ledger reconciliation"))
+            print(f"[migrate_schema] 已核验登记 {name}" if cur.rowcount else f"[migrate_schema] 早已登记 {name}")
 
     if args.mark_applied or args.unmark_applied:
         names = [Path(n).name for n in (args.mark_applied or args.unmark_applied)]
@@ -88,6 +129,9 @@ def _ledger_command(cur, args, applied_by: str) -> int:
         if unknown:
             print(f"[migrate_schema] migrations/ 目录下没有: {', '.join(unknown)}")
             return 2
+        if not ledger_exists:
+            cur.execute(MYSQL_LEDGER_DDL)
+            ledger_exists = True
         for name in names:
             if args.mark_applied:
                 cur.execute(
@@ -108,8 +152,9 @@ def _ledger_command(cur, args, applied_by: str) -> int:
                     else f"[migrate_schema] 本就未登记 {name}"
                 )
 
-    cur.execute("SELECT name, applied_at, applied_by FROM schema_migrations")
-    applied = {r[0]: (r[1], r[2]) for r in cur.fetchall()}
+    if ledger_exists:
+        cur.execute("SELECT name, applied_at, applied_by FROM schema_migrations")
+        applied = {r[0]: (r[1], r[2]) for r in cur.fetchall()}
     pending = 0
     for name in files:
         if name in applied:
@@ -121,41 +166,50 @@ def _ledger_command(cur, args, applied_by: str) -> int:
     for name in sorted(set(applied) - known):
         print(f"  [orphan ] {name}  (台账有、目录无)")
     print(f"[migrate_schema] migrations: {len(files)}, 未登记: {pending}")
-    return 0
+    return return_code
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="myfund schema 迁移（myfund 账号执行）")
     ap.add_argument("--table", default=None, help="只迁移单表（默认全量）")
     ap.add_argument("--dry-run", action="store_true", help="只打印将执行的 DDL，不执行")
-    ap.add_argument(
+    mode = ap.add_mutually_exclusive_group()
+    mode.add_argument(
         "--verify-only",
         action="store_true",
         help="只读校验策略平台表、关联列和索引，不执行 DDL",
     )
-    ap.add_argument(
+    mode.add_argument(
         "--list-migrations",
         action="store_true",
         help="列出 migrations/*.sql 在 schema_migrations 台账中的登记状态，不执行 DDL",
     )
-    ap.add_argument(
+    mode.add_argument(
         "--mark-applied",
         nargs="+",
         metavar="FILE",
         help="把已手工执行的迁移文件登记到 schema_migrations（幂等），不执行 DDL",
     )
-    ap.add_argument(
+    mode.add_argument(
         "--unmark-applied",
         nargs="+",
         metavar="FILE",
         help="撤销登记（登记错了才用）",
     )
+    mode.add_argument("--reconcile-ledger", action="store_true",
+                     help="只核验4项已审阅遗留，完整present才登记；绝不执行迁移SQL")
+    mode.add_argument("--mark-present", nargs="+", metavar="FILE",
+                     help="指定迁移只在全部schema/data契约已验证present时登记，否则打印诊断并返回非零")
     ap.add_argument(
         "--note",
         default=None,
-        help="配合 --mark-applied：备注（如执行人/工单号）",
+        help="配合台账登记：备注（如执行人/工单号）",
     )
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
+    ledger_mode = bool(args.list_migrations or args.mark_applied or args.unmark_applied
+                       or args.reconcile_ledger or args.mark_present)
+    if (ledger_mode or args.verify_only) and (args.table or args.dry_run):
+        ap.error("台账/只读核验模式不能与 --table 或 --dry-run 混用")
 
     host = _dba_env("MYFUND_DBA_HOST")
     user = _dba_env("MYFUND_DBA_USER") or config.MYFUND_DB_USER or "myfund"
@@ -300,10 +354,11 @@ def main() -> int:
                     issues.append(f"missing index: {table}.{index_name}")
         return issues
 
-    if args.list_migrations or args.mark_applied or args.unmark_applied:
-        rc = _ledger_command(cur, args, user)
-        conn.close()
-        return rc
+    if ledger_mode:
+        try:
+            return _ledger_command(cur, args, user)
+        finally:
+            conn.close()
 
     if args.verify_only:
         issues = strategy_schema_issues()

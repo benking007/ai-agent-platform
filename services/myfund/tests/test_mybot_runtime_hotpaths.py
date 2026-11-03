@@ -22,6 +22,15 @@ from app import mybot_turn_worker as worker
 
 class WorkTurnRuntimeHotpathTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
+        from app import background_tasks, runtime_shutdown
+        from app.jobs import chat_jobs_accepting, set_chat_jobs_accepting
+        # The startup-failure case now closes all admission gates and latches
+        # shutdown. Restore fixture state without reopening a real service.
+        self.addCleanup(background_tasks.set_background_tasks_accepting, background_tasks._ACCEPTING)
+        self.addCleanup(set_chat_jobs_accepting, chat_jobs_accepting())
+        was_shutting_down = runtime_shutdown.is_shutting_down()
+        self.addCleanup(runtime_shutdown.begin_shutdown if was_shutting_down else runtime_shutdown.reset_shutdown_state)
+        runtime_shutdown.reset_shutdown_state()
         self.temp = tempfile.TemporaryDirectory(prefix="mybot-hotpath-")
         self.addCleanup(self.temp.cleanup)
         settings = patch.multiple(config, DB_ENGINE="sqlite",

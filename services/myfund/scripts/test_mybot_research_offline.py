@@ -19,6 +19,8 @@ from contextlib import ExitStack
 from unittest.mock import patch
 
 MODULES = [
+    "test_runtime_shutdown", "test_runtime_shutdown_lifespan", "test_ext_watch_shutdown",
+    "test_background_tasks", "test_runtime_components", "test_schema_migrations", "test_schema_migration_reconciliation",
     "test_mybot_tool_clearing", "test_mybot_tool_results", "test_mybot_child_result_bypass",
     "test_mybot_transcript_compaction", "test_mybot_transcript_store", "test_mybot_context_pipeline",
     "test_mybot_public_response", "test_mybot_output_badcase", "test_mybot_public_delivery",

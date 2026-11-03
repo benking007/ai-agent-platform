@@ -641,9 +641,14 @@ def _public_continuing_stream_plan(identity):
 async def iter_run_sse(run_id: int, after: int = 0) -> AsyncIterator[str]:
     """同一进程里靠内存唤醒；别的 worker 靠短轮询读 ``stream_json``。"""
 
+    from .runtime_shutdown import is_shutting_down, register_shutdown_waiter
+
+    if is_shutting_down():
+        return
     rid = int(run_id)
     last = max(0, int(after or 0))
     waiter = asyncio.Event()
+    unregister_shutdown = register_shutdown_waiter(waiter)
     with _LOCK:
         _WAITERS.setdefault(rid, []).append((asyncio.get_running_loop(), waiter))
     misses = 0
@@ -653,10 +658,12 @@ async def iter_run_sse(run_id: int, after: int = 0) -> AsyncIterator[str]:
     next_plan_poll = 0.0
     replay_cache = {}
     try:
-        while True:
+        while not is_shutting_down():
             waiter.clear()
             events, closed, public_projection = await asyncio.to_thread(
                 _fresh_io, _load_public_stream_snapshot, rid, _cache=replay_cache)
+            if is_shutting_down():
+                break
             # Existing clients learn execution from meta before any optional
             # V2 projection. Independent plan events never consume this cursor.
             if events and events[0].get("kind") == "meta" and int(events[0].get("seq") or 0) > last:
@@ -708,6 +715,7 @@ async def iter_run_sse(run_id: int, after: int = 0) -> AsyncIterator[str]:
                     misses = 0
                     yield ": ping\n\n"
     finally:
+        unregister_shutdown()
         with _LOCK:
             waiters = _WAITERS.get(rid, [])
             waiters[:] = [entry for entry in waiters if entry[1] is not waiter]

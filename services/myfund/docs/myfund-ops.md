@@ -30,6 +30,49 @@ systemctl is-active myfund; systemctl is-enabled myfund
 - `Restart=always` / `RestartSec=3`：崩溃 3 秒自动拉起（已实测 kill 后自愈）
 - `EnvironmentFile=-.env`：config.py 以 `SERVICE_DIR/.env` **绝对路径**加载（JWT_SECRET 64 字节密钥；旧 27 字节默认密钥 token 一律失效，用户需重新登录）
 
+### 2.1 SIGTERM 与长连接收敛（2026-11-03）
+
+Uvicorn 0.52.4 先排空 HTTP 连接/请求，再发 `lifespan.shutdown`。用户事件 SSE 长期保活，原默认请求排空没有期限，会阻止应用进入关闭阶段。当前应用在 lifespan 中链式注册已有 Uvicorn 信号处理器，SIGTERM/SIGINT 到来时先在事件循环中关闭任务接收、唤醒用户流和分析流，使生成器退出；原 Uvicorn 信号语义保留。单独断开 SSE 不把后台分析标为完成，也不改回放游标。
+
+关闭时先并发取消调度、sweeper、消息监听等生产循环，再收敛任务、关闭 MCP 和 HTTP 客户端。应用清理共享 25 秒期限，每一步有独立等待和耗时/超时日志。一个 stopper 无响应时其余资源仍可关闭。ext-watch 先置协作停止标志，停止后不发起下一项盯盘工作；已经发出的通知仍补写 receipt。
+
+`deploy.sh` 两种启动模板均增加 `--timeout-graceful-shutdown 15`，为仍未结束的请求提供 Uvicorn 取消兜底。应用信号通知对现有裸 `uvicorn app.main:app` unit 也生效。旧生产 unit 不会因修改模板自动更新；若补充此参数，只附加这一参数并保留现有 Host/Port/User/EnvironmentFile 等设置。systemd 的 TimeoutStopSec/KillMode/信号策略保持原值。
+
+本机验收命令（随机回环端口、合成 ASGI、真实两类 SSE 及 SIGTERM，不初始化生产组件或数据库）：
+
+```bash
+.venv/bin/python scripts/test_graceful_shutdown_local.py
+```
+
+该测试刻意保留 Uvicorn 无上限的请求排空配置，2026-11-03 本机约 0.24 秒完成 lifespan，未用 SIGKILL。该耗时仅代表本机合成流测试。取消 `to_thread` 不能终止物理线程，Python 默认 executor 退出仍会等待已经开始的同步 I/O；现有 MySQL/行情/通知超时继续约束其等待。日志中的 `thread_still_running`、`underlying_io_may_still_run` 明确保留这一状态，不把有界 await 当作线程已结束。
+
+上线验收仍需值班记录真实 restart 秒数、完整 shutdown 日志、前后 PID、是否 SIGKILL，以及 `/api/health`。本次代码修复未执行线上 restart，也未调整 systemd 超时或生产环境变量。
+
+本次隔离回归共 1366 项，失败仍为原 main 基线的 11 个断言失败及 8 个错误，没有新增失败；3 项真实 MySQL 条件测试跳过。新的信号/流清理、独立关闭步骤、ext-watch 停机及台账核验测试通过，尚不能替代真实主机的停机和 schema 验收。
+
+### 2.2 遗留迁移台账核验（2026-11-03）
+
+对象由启动自举或人工迁移建成后，仍需登记 `schema_migrations`。以下命令在部署后的既有 DBA 凭据环境中由值班执行；本次本地修复没有修改线上台账：
+
+```bash
+.venv/bin/python scripts/migrate_schema.py --list-migrations
+.venv/bin/python scripts/migrate_schema.py --reconcile-ledger --note 'verified deployed schema 2026-11-03'
+.venv/bin/python scripts/migrate_schema.py --list-migrations
+```
+
+`--reconcile-ledger` 只核验以下四个固定版本：
+
+- `20261026_mybot_model_stream.sql`
+- `20261027_mybot_web_push.sql`
+- `20261028_connector_notion_oauth.sql`
+- `20261103_mybot_transcript_compaction.sql`
+
+核验包括 SQL 文件指纹、所声明列的类型/可空性/默认值、自增及自动更新时间、主键和命名索引的顺序/唯一性/前缀，以及本迁移新建表的 InnoDB/utf8mb4 存储契约。仅 ALTER 的既有表不被强套新表存储要求。模型流迁移中的固定 PREPARE/EXECUTE 用只读 schema 后置条件核验，不执行动态 SQL。这四个版本没有真实数据 UPDATE；其它数据修复不会仅凭表存在被确认。
+
+完整 `present` 才写台账。`missing`、`unknown`、`changed` 会列出诊断并返回非零，已核验通过的其它条目可独立登记。也可用 `--mark-present FILE...` 精确选择；未审阅文件不会自动登记。重复执行保持幂等，已登记项不重复写。`--list-migrations`、`--verify-only` 不创建台账表、不执行 DDL；核验登记模式在台账表不存在时最多创建该台账表，不修改业务表。
+
+已知对象缺失或定义不兼容时，保留告警并单独安排迁移。旧 `--mark-applied` 继续保留人工登记语义；此遗留优先使用带核验的新模式。使用 `--unmark-applied FILE` 可撤销错误登记，该操作只影响台账。台账对齐无需重启服务，禁止为消告警裸跑默认全量迁移。
+
 ## 3. 发布流程（前端）
 
 前端 `apps/myfund-web/` build 后由后端直接 serve `dist/`（**无需重启后端**）：

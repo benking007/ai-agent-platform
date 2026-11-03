@@ -76,7 +76,8 @@ async def drain_background_tasks(timeout: float = 5.0) -> dict[str, int]:
             if task is not current and not task.done() and task.get_loop() is loop
         ]
     for task in tasks:
-        task.cancel()
+        if not task.cancelling():
+            task.cancel()
     if not tasks:
         return {"requested": 0, "completed": 0, "timed_out": 0}
     done, pending = await asyncio.wait(tasks, timeout=max(0.0, float(timeout)))

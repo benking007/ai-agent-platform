@@ -270,170 +270,277 @@ async def chat_job_sweeper_loop() -> None:
             logger.warning("chat job orphan sweep failed", exc_info=True)
 
 
+_RUNTIME_SHUTDOWN_SECONDS = 25.0
+_SHUTDOWN_CLEANUP_TASKS: set[asyncio.Task] = set()
+
+
+def _observe_shutdown_cleanup(task: asyncio.Task) -> None:
+    _SHUTDOWN_CLEANUP_TASKS.discard(task)
+    if not task.cancelled():
+        # Consume late completion errors after a step's bounded wait expired.
+        task.exception()
+
+
+async def _run_shutdown_step(
+    name: str, action: Callable[[], Awaitable[object]], *, deadline: float,
+    timeout: float = 5.0,
+) -> bool:
+    """Bound one cleanup without awaiting a cancellation-resistant stopper."""
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    allowance = min(max(0.0, float(timeout)), max(0.0, deadline - started))
+    logger.info("runtime shutdown step started name=%s timeout=%.3fs", name, allowance)
+    if allowance <= 0:
+        logger.warning("runtime shutdown step skipped name=%s reason=deadline duration=0.000s", name)
+        return False
+    task = None
+    try:
+        task = asyncio.create_task(action(), name=f"shutdown-{name}")
+        _SHUTDOWN_CLEANUP_TASKS.add(task)
+        task.add_done_callback(_observe_shutdown_cleanup)
+        done, _pending = await asyncio.wait({task}, timeout=allowance)
+        if not done:
+            if not task.cancelling():
+                task.cancel()
+            logger.warning("runtime shutdown step timed out name=%s duration=%.3fs", name, loop.time() - started)
+            return False
+        if task.cancelled():
+            logger.info("runtime shutdown step cancelled name=%s duration=%.3fs", name, loop.time() - started)
+            return False
+        if task.result() is False:
+            logger.warning("runtime shutdown step incomplete name=%s duration=%.3fs", name, loop.time() - started)
+            return False
+    except asyncio.CancelledError:
+        if task is not None and not task.done() and not task.cancelling():
+            task.cancel()
+        raise
+    except Exception:
+        logger.warning("runtime shutdown step failed name=%s duration=%.3fs", name, loop.time() - started, exc_info=True)
+        return False
+    logger.info("runtime shutdown step completed name=%s duration=%.3fs", name, loop.time() - started)
+    return True
+
+
+async def _shutdown_runtime_components(*, producers, ext_watch_task=None, wechat=None) -> None:
+    """Stop producers first, then drain work and close loop-owned resources."""
+    from .jobs import drain_chat_jobs
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    deadline = started + _RUNTIME_SHUTDOWN_SECONDS
+    tasks = [task for task in producers if task is not None]
+    for task in tasks:
+        if not task.done() and not task.cancelling():
+            task.cancel()
+    if ext_watch_task is not None:
+        # The engine owns cooperative thread-stop signaling in its finally.
+        # Invoke its stop API once while all other producers are also stopping.
+        task = asyncio.create_task(stop_engine(ext_watch_task), name="shutdown-ext-watch-stop")
+        _SHUTDOWN_CLEANUP_TASKS.add(task)
+        task.add_done_callback(_observe_shutdown_cleanup)
+        tasks.append(task)
+    if wechat is not None and hasattr(wechat, "stop"):
+        async def stop_wechat():
+            stopped = wechat.stop()
+            if asyncio.iscoroutine(stopped):
+                await stopped
+        # Stop inbound polling alongside the other producers, before draining
+        # accepted work. Calling stop a second time could interrupt its finally.
+        task = asyncio.create_task(stop_wechat(), name="shutdown-wechat-stop")
+        _SHUTDOWN_CLEANUP_TASKS.add(task)
+        task.add_done_callback(_observe_shutdown_cleanup)
+        tasks.append(task)
+    async def join_producers():
+        if not tasks:
+            return
+        done, pending = await asyncio.wait(tasks, timeout=min(3.0, max(0.0, deadline - loop.time())))
+        for task in done:
+            if not task.cancelled():
+                error = task.exception()
+                if error is not None:
+                    logger.warning("runtime producer stop failed name=%s error=%r", task.get_name(), error)
+        if pending:
+            logger.warning("runtime producers still stopping names=%s", sorted(task.get_name() for task in pending))
+            return False
+        return True
+    await _run_shutdown_step("producers", join_producers, deadline=deadline, timeout=3.2)
+    # Independent registries can drain concurrently after admission is closed.
+    await asyncio.gather(
+        _run_shutdown_step("chat_jobs", lambda: drain_chat_jobs(timeout=5.0), deadline=deadline, timeout=7.0),
+        _run_shutdown_step("background_tasks", lambda: drain_background_tasks(timeout=5.0), deadline=deadline, timeout=6.0),
+    )
+    stoppers = []
+    try:
+        from .agent_tools import shutdown_ifund_mcp, shutdown_user_data_mcp
+        stoppers.extend((("user_data_mcp", shutdown_user_data_mcp, 5.0),
+                         ("ifund_mcp", shutdown_ifund_mcp, 5.0)))
+    except Exception:
+        logger.warning("MCP shutdown functions could not be imported", exc_info=True)
+    stoppers.append(("fin_data_http", close_http_client, 3.0))
+    try:
+        from .llm import close_http_client as close_llm_http_client
+    except Exception:
+        logger.warning("LLM HTTP shutdown function could not be imported", exc_info=True)
+    else:
+        stoppers.append(("llm_http", close_llm_http_client, 3.0))
+    await asyncio.gather(*(_run_shutdown_step(name, stopper, deadline=deadline, timeout=timeout)
+                           for name, stopper, timeout in stoppers))
+    logger.info("runtime shutdown cleanup finished duration=%.3fs pending=%s",
+                loop.time() - started,
+                sorted(task.get_name() for task in _SHUTDOWN_CLEANUP_TASKS if not task.done()))
+
+
 @asynccontextmanager
-async def lifespan(_app: FastAPI):
-    # 首次启动自动建表（幂等）；退出时关闭复用的 httpx 客户端
-    config.validate_runtime_config()
-    if config.DB_ENGINE == "mysql":
-        await asyncio.to_thread(warm_pool, config)
-    await asyncio.to_thread(init_db)
-    from .skill_service import bootstrap_creator
-    await asyncio.to_thread(bootstrap_creator)
-    _set_component_status("database", "ready")
-    from .notify import settle_interrupted_deliveries
-
-    await asyncio.to_thread(settle_interrupted_deliveries)
-    await asyncio.to_thread(cleanup_orphaned_automation_runs)
-    await asyncio.to_thread(cleanup_orphaned_chat_jobs)
-    await asyncio.to_thread(cleanup_orphaned_mybot_runs)
+async def _service_lifespan(_app: FastAPI, *, on_shutdown: Callable[[], None]):
+    from .runtime_shutdown import begin_shutdown, is_shutting_down
+    sched = ext_watch_task = chat_sweeper = mybot_sweeper = None
+    notification_retries = skill_review_task = qq_listener = None
+    wechat = None
     try:
-        from .points import reconcile_point_reservations
+        # 首次启动自动建表（幂等）；退出时关闭复用的 httpx 客户端
+        config.validate_runtime_config()
+        if config.DB_ENGINE == "mysql":
+            await asyncio.to_thread(warm_pool, config)
+        await asyncio.to_thread(init_db)
+        from .skill_service import bootstrap_creator
+        await asyncio.to_thread(bootstrap_creator)
+        _set_component_status("database", "ready")
+        from .notify import settle_interrupted_deliveries
 
-        await asyncio.to_thread(reconcile_point_reservations)
-    except Exception:  # noqa: BLE001 - reservation reconcile must not block startup
-        logger.warning("point reservation reconcile skipped", exc_info=True)
-    from .automation_runner import validate_automation_agent_config
+        await asyncio.to_thread(settle_interrupted_deliveries)
+        await asyncio.to_thread(cleanup_orphaned_automation_runs)
+        await asyncio.to_thread(cleanup_orphaned_chat_jobs)
+        await asyncio.to_thread(cleanup_orphaned_mybot_runs)
+        try:
+            from .points import reconcile_point_reservations
 
-    validate_automation_agent_config()
-    try:
-        from .agent_tools import register_ifund_mcp, register_user_data_mcp
-    except Exception:  # noqa: BLE001 - import failure still must not block API startup
-        logger.warning("optional MCP components could not be imported", exc_info=True)
-        _set_component_status("user_data_mcp", "degraded")
-        _set_component_status("ifund_mcp", "degraded")
-    else:
-        await start_optional_components(
-            [
-                ("user_data_mcp", register_user_data_mcp),
-                ("ifund_mcp", register_ifund_mcp),
-            ]
-        )
-    sched = None
-    if config.SCHEDULER_ENABLED:
-        sched = monitor_runtime_task(
-            asyncio.create_task(scheduler_loop(), name="myfund-scheduler"),
-            "scheduler",
-        )
-        _set_component_status("scheduler", "ready")
-    else:
-        _set_component_status("scheduler", "disabled")
-    from .jobs import drain_chat_jobs, set_chat_jobs_accepting
+            await asyncio.to_thread(reconcile_point_reservations)
+        except Exception:  # noqa: BLE001 - reservation reconcile must not block startup
+            logger.warning("point reservation reconcile skipped", exc_info=True)
+        from .automation_runner import validate_automation_agent_config
 
-    set_background_tasks_accepting(True)
-    from .mybot_turn_worker import recover_and_drain
-    await recover_and_drain()
-    ext_watch_task = start_engine()
-    set_chat_jobs_accepting(True)
-    chat_sweeper = monitor_runtime_task(
-        asyncio.create_task(
-            chat_job_sweeper_loop(), name="myfund-chat-job-sweeper"
-        ),
-        "chat_job_sweeper",
-    )
-    _set_component_status("chat_job_sweeper", "ready")
-    mybot_sweeper = monitor_runtime_task(
-        asyncio.create_task(mybot_run_sweeper_loop(), name="myfund-mybot-run-sweeper"),
-        "mybot_run_sweeper",
-    )
-    _set_component_status("mybot_run_sweeper", "ready")
-    notification_retries = monitor_runtime_task(
-        asyncio.create_task(
-            notification_retry_loop(), name="myfund-notification-retries"
-        ),
-        "notification_retries",
-    )
-    _set_component_status("notification_retries", "ready")
-    from .skill_service import review_worker
-    skill_review_task = monitor_runtime_task(asyncio.create_task(review_worker(), name="skill-review-worker"), "skill_review")
-    _set_component_status("skill_review", "ready")
-    qq_listener = None
-    try:
-        # Lazy import keeps this optional dependency out of the default startup path.
-        import os
-
-        if os.getenv("MYFUND_QQ_LISTENER", "").strip().lower() in {"on", "1"}:
-            from .qq_listener import run_qq_listener
-
-            qq_listener = monitor_runtime_task(
-                asyncio.create_task(run_qq_listener(), name="myfund-qq-listener"),
-                "qq_listener",
-            )
-            _set_component_status("qq_listener", "ready")
+        validate_automation_agent_config()
+        try:
+            from .agent_tools import register_ifund_mcp, register_user_data_mcp
+        except Exception:  # noqa: BLE001 - import failure still must not block API startup
+            logger.warning("optional MCP components could not be imported", exc_info=True)
+            _set_component_status("user_data_mcp", "degraded")
+            _set_component_status("ifund_mcp", "degraded")
         else:
-            _set_component_status("qq_listener", "disabled")
-    except Exception as exc:  # noqa: BLE001 - listener must not block the API
-        logger.warning("qq listener startup failed error_type=%s", type(exc).__name__)
-        _set_component_status("qq_listener", "degraded")
-    wechat = ADAPTER_REGISTRY.get("wechat")
-    if wechat is not None and hasattr(wechat, "start"):
-        try:
-            wechat.start()
-            _set_component_status(
-                "wechat",
-                "ready" if getattr(wechat, "_running", True) else "disabled",
-            )
-        except Exception:  # noqa: BLE001 - optional notification adapter is isolated
-            logger.warning("wechat adapter start failed", exc_info=True)
-            _set_component_status("wechat", "degraded")
-    else:
-        _set_component_status("wechat", "disabled")
-    try:
-        yield
-    finally:
-        # Reject new submissions before any other service component begins shutdown.
-        skill_review_task.cancel()
-        await asyncio.gather(skill_review_task, return_exceptions=True)
-        set_chat_jobs_accepting(False)
-        set_background_tasks_accepting(False)
-        await stop_engine(ext_watch_task)
-        if qq_listener is not None:
-            qq_listener.cancel()
-            await asyncio.gather(qq_listener, return_exceptions=True)
-        try:
-            await drain_chat_jobs()
-        except Exception:  # noqa: BLE001 - continue closing remaining resources
-            logger.warning("chat job shutdown drain failed", exc_info=True)
-        try:
-            await drain_background_tasks()
-        except Exception:  # noqa: BLE001 - continue closing remaining resources
-            logger.warning("background task shutdown drain failed", exc_info=True)
-        chat_sweeper.cancel()
-        try:
-            await chat_sweeper
-        except asyncio.CancelledError:
-            pass
-        mybot_sweeper.cancel()
-        await asyncio.gather(mybot_sweeper, return_exceptions=True)
-        notification_retries.cancel()
-        try:
-            await notification_retries
-        except asyncio.CancelledError:
-            pass
-        if wechat is not None and hasattr(wechat, "stop"):
-            stop = wechat.stop()
-            if asyncio.iscoroutine(stop):
-                try:
-                    await stop
-                except asyncio.CancelledError:
-                    pass
-        if sched is not None:
-            sched.cancel()
-            try:
-                await sched
-            except asyncio.CancelledError:
-                pass
-        try:
-            from .agent_tools import shutdown_ifund_mcp, shutdown_user_data_mcp
-        except Exception:  # noqa: BLE001 - continue closing the shared HTTP client
-            logger.warning("MCP shutdown functions could not be imported", exc_info=True)
-        else:
-            await stop_optional_components(
+            await start_optional_components(
                 [
-                    ("user_data_mcp", shutdown_user_data_mcp),
-                    ("ifund_mcp", shutdown_ifund_mcp),
+                    ("user_data_mcp", register_user_data_mcp),
+                    ("ifund_mcp", register_ifund_mcp),
                 ]
             )
-        await close_http_client()
+        sched = None
+        if config.SCHEDULER_ENABLED:
+            sched = monitor_runtime_task(
+                asyncio.create_task(scheduler_loop(), name="myfund-scheduler"),
+                "scheduler",
+            )
+            _set_component_status("scheduler", "ready")
+        else:
+            _set_component_status("scheduler", "disabled")
+        from .jobs import set_chat_jobs_accepting
+
+        if is_shutting_down():
+            raise RuntimeError("shutdown requested during startup")
+        set_background_tasks_accepting(True)
+        from .mybot_turn_worker import recover_and_drain
+        await recover_and_drain()
+        if is_shutting_down():
+            raise RuntimeError("shutdown requested during startup")
+        ext_watch_task = start_engine()
+        set_chat_jobs_accepting(True)
+        chat_sweeper = monitor_runtime_task(
+            asyncio.create_task(
+                chat_job_sweeper_loop(), name="myfund-chat-job-sweeper"
+            ),
+            "chat_job_sweeper",
+        )
+        _set_component_status("chat_job_sweeper", "ready")
+        mybot_sweeper = monitor_runtime_task(
+            asyncio.create_task(mybot_run_sweeper_loop(), name="myfund-mybot-run-sweeper"),
+            "mybot_run_sweeper",
+        )
+        _set_component_status("mybot_run_sweeper", "ready")
+        notification_retries = monitor_runtime_task(
+            asyncio.create_task(
+                notification_retry_loop(), name="myfund-notification-retries"
+            ),
+            "notification_retries",
+        )
+        _set_component_status("notification_retries", "ready")
+        from .skill_service import review_worker
+        skill_review_task = monitor_runtime_task(asyncio.create_task(review_worker(), name="skill-review-worker"), "skill_review")
+        _set_component_status("skill_review", "ready")
+        qq_listener = None
+        try:
+            # Lazy import keeps this optional dependency out of the default startup path.
+            import os
+
+            if os.getenv("MYFUND_QQ_LISTENER", "").strip().lower() in {"on", "1"}:
+                from .qq_listener import run_qq_listener
+
+                qq_listener = monitor_runtime_task(
+                    asyncio.create_task(run_qq_listener(), name="myfund-qq-listener"),
+                    "qq_listener",
+                )
+                _set_component_status("qq_listener", "ready")
+            else:
+                _set_component_status("qq_listener", "disabled")
+        except Exception as exc:  # noqa: BLE001 - listener must not block the API
+            logger.warning("qq listener startup failed error_type=%s", type(exc).__name__)
+            _set_component_status("qq_listener", "degraded")
+        wechat = ADAPTER_REGISTRY.get("wechat")
+        if wechat is not None and hasattr(wechat, "start"):
+            try:
+                wechat.start()
+                _set_component_status(
+                    "wechat",
+                    "ready" if getattr(wechat, "_running", True) else "disabled",
+                )
+            except Exception:  # noqa: BLE001 - optional notification adapter is isolated
+                logger.warning("wechat adapter start failed", exc_info=True)
+                _set_component_status("wechat", "degraded")
+        else:
+            _set_component_status("wechat", "disabled")
+        if is_shutting_down():
+            raise RuntimeError("shutdown requested during startup")
+        yield
+    finally:
+        begin_shutdown("lifespan_cleanup")
+        on_shutdown()
+        await _shutdown_runtime_components(
+            producers=[skill_review_task, qq_listener, chat_sweeper,
+                       mybot_sweeper, notification_retries, sched],
+            ext_watch_task=ext_watch_task, wechat=wechat,
+        )
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    """Install pre-drain notification and always restore Uvicorn's handlers."""
+    from .jobs import set_chat_jobs_accepting
+    from .runtime_shutdown import (begin_shutdown, install_shutdown_signal_handlers,
+                                   reset_shutdown_state)
+    def close_admission():
+        # These setters do no DB/network work and are safe for the pre-drain hook.
+        set_chat_jobs_accepting(False)
+        set_background_tasks_accepting(False)
+    reset_shutdown_state()
+    close_admission()
+    restore_handlers = lambda: None
+    try:
+        restore_handlers = install_shutdown_signal_handlers(close_admission)
+        async with _service_lifespan(_app, on_shutdown=close_admission):
+            yield
+    finally:
+        try:
+            begin_shutdown("lifespan_exit")
+            close_admission()
+        finally:
+            restore_handlers()
 
 
 app = FastAPI(

@@ -19,6 +19,14 @@ from app.main import (
 
 class RuntimeComponentTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
+        from app import background_tasks, runtime_shutdown
+        from app.jobs import chat_jobs_accepting, set_chat_jobs_accepting
+        # Startup failure now performs real shutdown as well. Restore these
+        # process-wide gates so this fixture cannot stop later test modules.
+        self.addCleanup(background_tasks.set_background_tasks_accepting, background_tasks._ACCEPTING)
+        self.addCleanup(set_chat_jobs_accepting, chat_jobs_accepting())
+        self.addCleanup(runtime_shutdown.reset_shutdown_state)
+        runtime_shutdown.reset_shutdown_state()
         with _RUNTIME_COMPONENTS_LOCK:
             _RUNTIME_COMPONENTS.clear()
 

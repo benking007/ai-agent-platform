@@ -134,6 +134,7 @@ cmd_start() {
 
     nohup "${VENV_DIR}/bin/uvicorn" app.main:app \
         --host "$HOST" --port "$PORT" \
+        --timeout-graceful-shutdown 15 \
         --log-level info \
         >> "$LOG_FILE" 2>&1 &
     echo $! > "$PID_FILE"
@@ -237,7 +238,7 @@ StartLimitBurst=5
 Type=simple
 User=root
 WorkingDirectory=${MYFUND_DIR}
-ExecStart=${VENV_DIR}/bin/uvicorn app.main:app --host ${HOST} --port ${PORT} --log-level info
+ExecStart=${VENV_DIR}/bin/uvicorn app.main:app --host ${HOST} --port ${PORT} --log-level info --timeout-graceful-shutdown 15
 Restart=always
 RestartSec=5
 Environment=PYTHONPATH=${MYFUND_DIR}

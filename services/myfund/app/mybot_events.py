@@ -446,22 +446,31 @@ async def iter_user_sse(
 ) -> AsyncIterator[str]:
     """先补开局事件，再用一条带高水位 seq 的 ping 让客户端续传，之后注释行保活。"""
 
+    from .runtime_shutdown import is_shutting_down, register_shutdown_waiter
+
+    if is_shutting_down():
+        return
     hub = get_hub()
     uid = int(user_id)
     await asyncio.to_thread(backfill_running_runs, uid)
+    if is_shutting_down():
+        return
     waiter = asyncio.Event()
     hub.add_waiter(uid, waiter)
+    unregister_shutdown = register_shutdown_waiter(waiter)
     try:
         batch, cursor, _gap_flag = hub.open_batch(uid, max(0, int(after or 0)))
         emitted = 0
         for event in batch:
+            if is_shutting_down():
+                return
             yield encode_sse(event)
             emitted = max(emitted, int(event.get("seq") or 0))
         # 水位只用本进程高水位。客户端 after 超前（进程重启）时不能写回去，
         # 否则后续 seq 更小的新事件会被跳过，订阅卡死。
         last = max(emitted, int(cursor or 0))
         yield encode_sse({"seq": int(cursor or 0), "kind": "ping", "bot_id": 0})
-        while True:
+        while not is_shutting_down():
             waiter.clear()
             pending = hub.events_after(uid, last)
             if not pending:
@@ -472,10 +481,13 @@ async def iter_user_sse(
                     continue
                 pending = hub.events_after(uid, last)
             for event in pending:
+                if is_shutting_down():
+                    return
                 seq = int(event.get("seq") or 0)
                 if seq <= last:
                     continue
                 yield encode_sse(event)
                 last = seq
     finally:
+        unregister_shutdown()
         hub.remove_waiter(uid, waiter)
