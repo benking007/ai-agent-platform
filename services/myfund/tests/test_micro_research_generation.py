@@ -230,6 +230,67 @@ class GenerationTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(RuntimeError):
             settle_generation(1, "mybot_flash", rid, USAGE, success=True)
 
+    async def test_repeated_html_rewrites_do_not_exhaust_context_chars(self):
+        old_html = HTML.replace("</body>", "<!--" + ("O" * 12_000) + "--></body>")
+        new_html = HTML.replace("</body>", "<!--" + ("N" * 12_000) + "--></body>")
+        manifest_args = json.dumps({"path": "manifest.json", "content": json.dumps(MANIFEST)})
+        old_args = json.dumps({"path": "index.html", "content": old_html})
+        new_args = json.dumps({"path": "index.html", "content": new_html})
+        receipt = json.dumps({"ok": True, "path": "index.html", "bytes": 1, "self_tests_invalidated": True})
+
+        def assistant(pairs):
+            return {"role": "assistant", "content": "", "reasoning_content": "preserved protocol",
+                    "tool_calls": [{"id": str(i), "type": "function", "function": {
+                        "name": "invstbot_write_file", "arguments": args}} for i, args in pairs]}
+
+        base = [{"role": "system", "content": generation.SYSTEM_PROMPT},
+                {"role": "user", "content": self.app["prompt"]}]
+        round1 = [assistant([("0", manifest_args), ("1", old_args)]),
+                  {"role": "tool", "tool_call_id": "0", "content": receipt},
+                  {"role": "tool", "tool_call_id": "1", "content": receipt}]
+        round2 = [assistant([("2", new_args)]),
+                  {"role": "tool", "tool_call_id": "2", "content": receipt}]
+        call2 = len(json.dumps(base + round1, ensure_ascii=False))
+        call3 = len(json.dumps(base + round1 + round2, ensure_ascii=False))
+        elided = len(json.dumps(generation.elide_stale_tool_payloads(base + round1 + round2), ensure_ascii=False))
+        budget = call2 + 2_500
+        self.assertLess(call2, budget)
+        self.assertGreater(call3, budget)
+        self.assertLess(elided, budget)
+        self.set_limits(max_context_chars=budget)
+        calls = []
+
+        async def llm(model, messages, **kwargs):
+            calls.append(json.loads(json.dumps(messages)))
+            if len(calls) == 1:
+                return {"content": "", "usage": USAGE, "reasoning_content": "preserved protocol",
+                        "tool_calls": [{"id": str(i), "type": "function", "function": {
+                            "name": "invstbot_write_file", "arguments": args}}
+                            for i, args in enumerate((manifest_args, old_args))]}
+            if len(calls) == 2:
+                return {"content": "", "usage": USAGE, "reasoning_content": "preserved protocol",
+                        "tool_calls": [{"id": "2", "type": "function", "function": {
+                            "name": "invstbot_write_file", "arguments": new_args}}]}
+            return {"content": "已完成。", "usage": USAGE}
+
+        with patch.object(generation, "chat_completion", side_effect=llm), patch(
+            "app.micro_research_tools.run_browser_check", new=AsyncMock(return_value={"ok": True, "errors": []})):
+            result = await self.generate()
+        self.assertEqual(result["status"], "passed", result.get("error"))
+        self.assertEqual(len(calls), 3)
+        third = json.dumps(calls[2], ensure_ascii=False)
+        self.assertNotIn("O" * 200, third)
+        self.assertIn("N" * 200, third)
+        self.assertLessEqual(len(third), budget)
+        historical = json.loads(calls[2][2]["tool_calls"][1]["function"]["arguments"])
+        self.assertEqual(historical["path"], "index.html")
+        self.assertIn(f"chars={len(old_html)}", historical["content"])
+        manifest = json.loads(json.loads(calls[2][2]["tool_calls"][0]["function"]["arguments"])["content"])
+        self.assertEqual(manifest["title"], "公开行情")
+        self.assertNotIn("[elided", calls[2][2]["tool_calls"][0]["function"]["arguments"])
+        self.assertIn("reasoning_content", calls[2][2])
+        self.assertIn("N" * 200, calls[2][5]["tool_calls"][0]["function"]["arguments"])
+
     async def test_dead_worker_recovers_settled_debit(self):
         rid = self.run["id"]
         settle_generation(1, "mybot_flash", rid, USAGE, success=True)
