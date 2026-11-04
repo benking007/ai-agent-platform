@@ -76,6 +76,7 @@
 .micro-log { border-top: 1px solid var(--line); margin-top: 18px; padding-top: 13px; font-size: 13px; color: var(--muted); }
 .micro-log summary { cursor: pointer; }
 .micro-log :is(ul, ol) { padding-left: 20px; line-height: 1.8; margin-bottom: 0; overflow-wrap: anywhere; }
+.micro-edit-plan > p { margin: 9px 0 0; line-height: 1.8; overflow-wrap: anywhere; }
 .micro-failure-summary { color: var(--danger); font-size: 13px; line-height: 1.8; overflow-wrap: anywhere; }
 .micro-refund { color: var(--muted); font-size: 13px; line-height: 1.7; margin-bottom: 0; }
 .micro-runtime-layer .settings-modal { max-width: 1100px !important; height: min(860px, calc(100dvh - 56px)); }

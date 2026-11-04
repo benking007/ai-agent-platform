@@ -430,7 +430,13 @@ class GenerationTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("app_id", manifest)
         self.assertNotIn("version", manifest)
         calls = []
-        edit = json.dumps({"path": "index.html", "old_text": "<h1>公开行情</h1>", "new_text": "<h1>韭菜数据监控台</h1>"}, ensure_ascii=False)
+        edit = {"path": "index.html", "old_text": "<h1>公开行情</h1>", "new_text": "<h1>韭菜数据监控台</h1>"}
+        plan = {"diagnosis": "现有标题位于 index.html 的 h1，行情读取与标题分开。",
+                "steps": ["局部修改 h1 文案", "复测行情及标题"]}
+
+        def call(call_id, name, arguments):
+            return {"id": call_id, "type": "function", "function": {
+                "name": name, "arguments": json.dumps(arguments, ensure_ascii=False)}}
 
         async def llm(model, messages, **kwargs):
             calls.append(json.loads(json.dumps(messages)))
@@ -439,17 +445,30 @@ class GenerationTests(unittest.IsolatedAsyncioTestCase):
                 names = {tool["function"]["name"] for tool in kwargs["tools"]}
                 self.assertNotIn("invstbot_write_file", names)
                 self.assertIn("invstbot_edit_history", names)
+                self.assertIn("invstbot_plan_edit", names)
                 return {"content": "", "usage": USAGE, "tool_calls": [
-                    {"id": "read-1", "type": "function", "function": {
-                        "name": "invstbot_read_file", "arguments": '{"path":"index.html"}'}},
-                    {"id": "overwrite-1", "type": "function", "function": {
-                        "name": "invstbot_write_file", "arguments": '{"path":"index.html","content":"replacement"}'}},
+                    call("read-1", "invstbot_read_file", {"path": "index.html"}),
+                    call("read-2", "invstbot_read_file", {"path": "manifest.json"}),
+                    call("plan-early", "invstbot_plan_edit", plan),
+                    call("overwrite-1", "invstbot_write_file", {"path": "index.html", "content": "replacement"}),
                 ]}
             if len(calls) == 2:
-                self.assertIn("KEEP-MARKER", json.loads(messages[-2]["content"])["content"])
+                self.assertIn("KEEP-MARKER", json.loads(messages[-4]["content"])["content"])
+                self.assertEqual(json.loads(messages[-2]["content"])["error"],
+                                 "read_saved_files_and_wait_for_results_before_planning")
                 self.assertFalse(json.loads(messages[-1]["content"])["ok"])
-                return {"content": "", "usage": USAGE, "tool_calls": [{"id": "edit-1", "type": "function", "function": {
-                    "name": "invstbot_edit_file", "arguments": edit}}]}
+                return {"content": "", "usage": USAGE, "tool_calls": [
+                    call("plan-1", "invstbot_plan_edit", plan),
+                    call("edit-early", "invstbot_edit_file", edit),
+                ]}
+            if len(calls) == 3:
+                self.assertTrue(json.loads(messages[-2]["content"])["plan_accepted"])
+                self.assertEqual(json.loads(messages[-1]["content"])["error"],
+                                 "submit_edit_plan_and_wait_for_acceptance_before_editing")
+                self.assertEqual((workspace / "index.html").read_text(), seeded)
+                return {"content": "", "usage": USAGE, "tool_calls": [
+                    call("edit-1", "invstbot_edit_file", edit),
+                ]}
             return {"content": "已按要求改好。", "usage": USAGE}
 
         with patch.object(generation, "chat_completion", side_effect=llm), patch(
@@ -457,7 +476,7 @@ class GenerationTests(unittest.IsolatedAsyncioTestCase):
             await generation.generate_app(1, self.app["id"], follow["id"])
         result = store.get_run(1, self.app["id"], follow["id"])
         self.assertEqual(result["status"], "passed", result.get("error"))
-        self.assertEqual(len(calls), 3)
+        self.assertEqual(len(calls), 4)
         self.assertIn(generation.CONTINUE_SYSTEM, calls[0][0]["content"])
         user = calls[0][1]["content"]
         self.assertIn("原需求：\n查看600570价格", user)
@@ -468,6 +487,7 @@ class GenerationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("<h1>韭菜数据监控台</h1>", revised)
         self.assertIn("KEEP-MARKER", revised)
         self.assertEqual(result["progress"][0]["mode"], "continue")
+        self.assertEqual(result["progress"][0]["edit_plan"], plan)
         saved = store.save_run(1, self.app["id"], follow["id"])
         self.assertEqual(saved["id"], self.app["id"])
         self.assertEqual(saved["latest_version"], 2)

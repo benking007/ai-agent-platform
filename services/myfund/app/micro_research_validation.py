@@ -15,11 +15,13 @@ import re
 import secrets
 import sys
 from html.parser import HTMLParser
-from typing import Any
+from typing import Any, Callable
 
 MAX_FILE_BYTES = 256 * 1024
 MAX_PACKAGE_BYTES = 384 * 1024
 MAX_SCRIPT_ELEMENTS = 128
+MAX_ACTION_ASSERTIONS = 4
+ASSERTION_ACTIONS = ("click", "fill", "select", "press")
 ALLOWED_FILES = frozenset({"manifest.json", "index.html"})
 ALLOWED_PERMISSIONS = frozenset({"quote", "basic_analysis", "web_read", "mcp_read"})
 CSP = ("default-src 'none'; style-src 'unsafe-inline'; "
@@ -200,8 +202,9 @@ def validate_assertions(assertions: Any) -> list[dict[str, Any]]:
     if not isinstance(assertions, list) or len(assertions) > 20:
         _fail("assertions_limit_20")
     result = []
+    actions = 0
     for item in assertions:
-        if not isinstance(item, dict) or set(item) - {"selector", "text_contains", "visible", "min_count", "max_count"}:
+        if not isinstance(item, dict) or set(item) - {"selector", "text_contains", "visible", "min_count", "max_count", "after"}:
             _fail("invalid_assertion")
         selector = item.get("selector")
         if not isinstance(selector, str) or not selector.strip() or len(selector) > 200:
@@ -209,12 +212,42 @@ def validate_assertions(assertions: Any) -> list[dict[str, Any]]:
         for key in ("min_count", "max_count"):
             if key in item and (type(item[key]) is not int or not 0 <= item[key] <= 100):
                 _fail("invalid_assertion_count")
+        if item.get("min_count", 0) > item.get("max_count", 100):
+            _fail("invalid_assertion_count")
         if "visible" in item and type(item["visible"]) is not bool:
             _fail("invalid_assertion_visibility")
         if "text_contains" in item and (not isinstance(item["text_contains"], str) or len(item["text_contains"]) > 200):
             _fail("invalid_assertion_text")
+        if "after" in item:
+            actions += 1
+            if actions > MAX_ACTION_ASSERTIONS:
+                _fail(f"assertion_action_limit_{MAX_ACTION_ASSERTIONS}")
+            _validate_assertion_action(item)
         result.append(item)
     return result
+
+
+def _validate_assertion_action(item: dict[str, Any]) -> None:
+    after = item["after"]
+    if not isinstance(after, dict) or set(after) - {"action", "selector", "value"}:
+        _fail("invalid_assertion_action")
+    action = after.get("action")
+    if action not in ASSERTION_ACTIONS:
+        _fail("invalid_assertion_action")
+    selector = after.get("selector")
+    if not isinstance(selector, str) or not selector.strip() or len(selector) > 200:
+        _fail("invalid_assertion_action_selector")
+    value = after.get("value")
+    if action == "click" and "value" in after:
+        _fail("invalid_assertion_action_value")
+    if action in ("fill", "select") and (not isinstance(value, str) or len(value) > 200):
+        _fail("invalid_assertion_action_value")
+    if action == "press" and value != "Enter":
+        _fail("invalid_assertion_action_value")
+    if "text_contains" in item and not item["text_contains"].strip():
+        _fail("invalid_assertion_text")
+    if not {"text_contains", "visible", "min_count", "max_count"}.intersection(item):
+        _fail("assertion_action_postcondition_required")
 
 
 # Fixed, deterministic public-data fixtures. QA is a smoke/DOM check, not live
@@ -230,10 +263,11 @@ PUBLIC_DATA_FIXTURES = {
 }
 
 
-def _mock_bridge(permissions: list[str]) -> str:
+def _mock_bridge(permissions: list[str], request_marker: str) -> str:
     fixture_json = json.dumps(PUBLIC_DATA_FIXTURES, ensure_ascii=False).replace("<", "\\u003c")
     permission_json = json.dumps(permissions)
-    return "(()=>{const data=" + fixture_json + ";const permissions=" + permission_json + """;
+    return ("(()=>{const data=" + fixture_json + ";const permissions=" + permission_json +
+            ";const requestMarker=" + json.dumps(request_marker) + """;
 for (const key of ['RTCPeerConnection','webkitRTCPeerConnection','mozRTCPeerConnection',
     'RTCIceGatherer','RTCIceTransport','RTCDtlsTransport','RTCSctpTransport','RTCQuicTransport']) {
   const disabled={value:undefined,writable:false,configurable:false};
@@ -243,12 +277,13 @@ for (const key of ['RTCPeerConnection','webkitRTCPeerConnection','mozRTCPeerConn
   }
 }
 const reportError=console.error.bind(console);
+const reportRequest=console.debug.bind(console);
 const object=value=>value!==null && typeof value==='object' && !Array.isArray(value);
 const fields=(value,allowed)=>object(value) && Object.keys(value).every(key=>allowed.includes(key));
 const mcpId=value=>typeof value==='string' && /^[a-z0-9_.-]{1,80}$/i.test(value);
 const normalize=method=>method==='basicAnalysis'?'basic_analysis':method==='webRead'?'web_read':method==='mcp'?'mcp_read':method;
 const fail=(code)=>{reportError(code);throw new Error(code);};
-const request=async(method,params)=>{
+const lookup=(method,params)=>{
   method=normalize(method);
   if(!permissions.includes(method)||!Object.hasOwn(data,method)) fail('micro_data_permission_denied');
   const result=structuredClone(data[method]);
@@ -284,12 +319,24 @@ const request=async(method,params)=>{
   if(action==='list') return params.server?{server:params.server,tools:[]}:{servers:[]};
   return {...result,server:params.server,tool:params.tool};
 };
+let pending=0;
+let requests=0;
+const request=async(method,params)=>{
+  if(pending>=4 || requests>=30) fail('micro_data_request_limit');
+  const result=lookup(method,params);
+  pending++;requests++;
+  try {
+    await new Promise(resolve=>setTimeout(resolve,40));
+    reportRequest(requestMarker);
+    return result;
+  } finally {pending--;}
+};
 Object.defineProperty(window,'invstbotMicro',{value:Object.freeze({request,quote:p=>request('quote',p),basicAnalysis:p=>request('basic_analysis',p),webRead:p=>request('web_read',p),mcp:p=>request('mcp_read',p)}),writable:false,configurable:false});
 document.currentScript?.remove();
-})();"""
+})();""")
 
 
-async def _qa_srcdoc(page, html: str, permissions: list[str]) -> str:
+async def _qa_srcdoc(page, html: str, permissions: list[str], request_marker: str) -> str:
     # Match the runtime's inert parsing and hashed scripts, including when HTML
     # parsing normalizes script text. No generated code runs in the host page.
     marker = secrets.token_hex(24)
@@ -311,7 +358,7 @@ async def _qa_srcdoc(page, html: str, permissions: list[str]) -> str:
       doc.head.prepend(csp, bridge);
       return {html: '<!doctype html>' + doc.documentElement.outerHTML,
         sources: [...new Set([bridge, ...scripts].map(script => script.textContent))]};
-    }""", {"html": html, "bootstrap": f"/* {secrets.token_hex(24)} */\n" + _mock_bridge(permissions),
+    }""", {"html": html, "bootstrap": _mock_bridge(permissions, request_marker),
            "marker": marker, "limit": MAX_SCRIPT_ELEMENTS})
     if document is None:
         _fail("script_element_limit_128")
@@ -322,9 +369,52 @@ async def _qa_srcdoc(page, html: str, permissions: list[str]) -> str:
     return document["html"].replace(marker, CSP + "; script-src " + " ".join(hashes), 1)
 
 
+async def _assertion_errors(frame, assertion: dict) -> list[str]:
+    selector = assertion["selector"]
+    locator = frame.locator(selector)
+    count = await locator.count()
+    minimum = assertion.get("min_count", 0 if assertion.get("max_count") == 0 else 1)
+    errors = []
+    if count < minimum or count > assertion.get("max_count", 100):
+        errors.append("assertion_count:" + selector)
+    if "visible" in assertion and (count > 0 and await locator.first.is_visible()) != assertion["visible"]:
+        errors.append("assertion_visibility:" + selector)
+    if "text_contains" in assertion and (not count or assertion["text_contains"] not in await locator.first.inner_text(timeout=500)):
+        errors.append("assertion_text:" + selector)
+    return errors
+
+
+async def _interaction_errors(frame, assertion: dict, request_count: Callable[[], int]) -> list[str]:
+    action = assertion["after"]
+    locator = frame.locator(action["selector"])
+    already_matched = not await _assertion_errors(frame, assertion)
+    before_requests = request_count()
+    try:
+        if action["action"] == "click":
+            await locator.click(timeout=1500)
+        elif action["action"] == "fill":
+            await locator.fill(action["value"], timeout=1500)
+        elif action["action"] == "select":
+            await locator.select_option(value=action["value"], timeout=1500)
+        else:
+            await locator.press(action["value"], timeout=1500)
+    except Exception:
+        return ["interaction_failed:" + action["selector"]]
+
+    # Allow the user-visible result to settle after an asynchronous data read.
+    errors = []
+    for attempt in range(10):
+        errors = await _assertion_errors(frame, assertion)
+        if not errors and (not already_matched or request_count() > before_requests):
+            return []
+        if attempt < 9:
+            await asyncio.sleep(0.1)
+    return errors or ["interaction_outcome_unchanged:" + action["selector"]]
+
+
 async def _browser_check(payload: dict[str, Any]) -> dict[str, Any]:
     try:
-        from playwright.async_api import async_playwright
+        from playwright.async_api import TimeoutError as PlaywrightTimeoutError, async_playwright
     except ImportError:
         return {"ok": False, "errors": ["browser_runner_unavailable:install_playwright_and_chromium"]}
     errors: list[str] = []
@@ -339,35 +429,61 @@ async def _browser_check(payload: dict[str, Any]) -> dict[str, Any]:
                 await context.route("**/*", lambda route: route.abort("blockedbyclient"))
                 page = await context.new_page()
                 page.set_default_timeout(2500)
+                request_marker = secrets.token_hex(24)
+                completed_requests = 0
+
                 def collect_error(message):
                     if len(console_errors) < 10: console_errors.append(str(message)[:300])
+
+                def collect_console(message):
+                    nonlocal completed_requests
+                    if message.type == "debug" and message.text == request_marker:
+                        completed_requests += 1
+                    elif message.type == "error":
+                        collect_error(message.text)
+
                 page.on("pageerror", collect_error)
-                page.on("console", lambda msg: collect_error(msg.text) if msg.type == "error" else None)
+                page.on("console", collect_console)
                 page.on("dialog", lambda dialog: dialog.dismiss())
-                await page.set_content('<!doctype html><html><body style="margin:0"><iframe id="panel" sandbox="allow-scripts" style="display:block;width:100%;height:900px;border:0"></iframe></body></html>')
-                srcdoc = await _qa_srcdoc(page, payload["html"], payload.get("permissions", []))
-                await page.locator("#panel").evaluate("(node,html)=>node.srcdoc=html", srcdoc)
-                await page.wait_for_timeout(400)
-                frame = page.frames[-1]
-                for width in ([960, 360] if payload.get("mode") == "visual_qa" else [960]):
-                    await page.set_viewport_size({"width": width, "height": 900})
-                    await page.wait_for_timeout(100)
+                await page.set_content('<!doctype html><html><body style="margin:0"><iframe id="panel" sandbox="allow-scripts" style="display:block;width:100%;height:100vh;border:0"></iframe></body></html>')
+                srcdoc = await _qa_srcdoc(page, payload["html"], payload.get("permissions", []), request_marker)
+                visual = payload.get("mode") == "visual_qa"
+                assertions = payload.get("assertions", [])
+                sizes = [(960, 720), (360, 640)] if visual else [(960, 720)]
+                for width, height in sizes:
+                    await page.set_viewport_size({"width": width, "height": height})
+                    await page.locator("#panel").evaluate("(node,html)=>node.srcdoc=html", srcdoc)
+                    await page.wait_for_timeout(400)
+                    frame = page.frames[-1]
+                    for assertion in assertions:
+                        if "after" in assertion:
+                            errors.extend(await _interaction_errors(frame, assertion, lambda: completed_requests))
+                        else:
+                            errors.extend(await _assertion_errors(frame, assertion))
+                    try:
+                        await frame.locator('[aria-busy="true"]:visible').first.wait_for(state="hidden", timeout=1200)
+                    except PlaywrightTimeoutError:
+                        errors.append(f"loading_did_not_finish:{width}")
                     dom = await frame.evaluate("""() => {
-                      const visible=el=>{const r=el.getBoundingClientRect();const s=getComputedStyle(el);return r.width>0&&r.height>0&&s.visibility!=='hidden'&&s.display!=='none'};
+                      const visible=el=>{const r=el.getBoundingClientRect();return r.width>0&&r.height>0&&el.checkVisibility({opacityProperty:true,visibilityProperty:true})};
                       const name=el=>el.getAttribute('aria-label')||el.getAttribute('title')||el.innerText||el.value||'';
                       const interactive=[...document.querySelectorAll('button,input:not([type=hidden]),select,textarea,[role=button]')].filter(visible);
-                      return {text:(document.body?.innerText||'').trim().slice(0,300), headings:document.querySelectorAll('h1,h2,h3,[role=heading]').length,
+                      return {text:document.body&&visible(document.body)?document.body.innerText.trim().slice(0,300):'',
+                        headings:[...document.querySelectorAll('h1,h2,h3,[role=heading]')].filter(visible).length,
                         overflow: Math.max(document.documentElement.scrollWidth,document.body?.scrollWidth||0)>innerWidth+2,
                         bodyFont:parseFloat(getComputedStyle(document.body).fontSize),
                         unnamed:interactive.filter(el=>{if(el.matches('input,select,textarea'))return !(el.getAttribute('aria-label')||el.getAttribute('aria-labelledby')||el.labels?.length);return !name(el).trim()}).length,
                         undersized:interactive.filter(el=>el.getBoundingClientRect().height<31).length,
                         primaries:[...document.querySelectorAll('[data-primary]')].filter(visible).map(el=>getComputedStyle(el).backgroundColor),
+                        enabled:interactive.filter(el=>!el.matches(':disabled,[aria-disabled="true"],[readonly]')).length,
                         busy:document.querySelectorAll('[aria-busy=true]').length};
                     }""")
                     checks.append({"viewport": width, **dom})
                     if len(dom["text"]) < 4:
                         errors.append(f"blank_panel:{width}")
-                    if payload.get("mode") == "visual_qa":
+                    if not visual and dom["enabled"] and not any("after" in assertion for assertion in assertions):
+                        errors.append("interaction_assertion_required")
+                    if visual:
                         if not dom["headings"]: errors.append(f"semantic_heading_required:{width}")
                         if dom["overflow"]: errors.append(f"horizontal_overflow:{width}")
                         if dom["bodyFont"] < 14: errors.append(f"body_font_below_14px:{width}")
@@ -375,15 +491,6 @@ async def _browser_check(payload: dict[str, Any]) -> dict[str, Any]:
                         if dom["undersized"]: errors.append(f"interactive_height_below_32px:{width}")
                         if any(color not in {"rgb(243, 21, 73)", "rgb(216, 14, 61)"} for color in dom["primaries"]):
                             errors.append(f"primary_brand_color_mismatch:{width}")
-                for assertion in payload.get("assertions", []):
-                    locator = frame.locator(assertion["selector"])
-                    count = await locator.count()
-                    if count < assertion.get("min_count", 1) or count > assertion.get("max_count", 100):
-                        errors.append("assertion_count:" + assertion["selector"])
-                    if "visible" in assertion and (not count or await locator.first.is_visible() != assertion["visible"]):
-                        errors.append("assertion_visibility:" + assertion["selector"])
-                    if "text_contains" in assertion and (not count or assertion["text_contains"] not in await locator.first.inner_text()):
-                        errors.append("assertion_text:" + assertion["selector"])
                 if console_errors:
                     errors.append("browser_console_or_script_error")
             finally:

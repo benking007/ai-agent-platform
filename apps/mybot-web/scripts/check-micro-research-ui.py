@@ -42,6 +42,8 @@ def handler(route):
         state['polls']+=1
         prepare=state['app']['latest_run']['progress'][:1]
         prepare=[step for step in prepare if step.get('stage')=='prepare']
+        if prepare and state['polls']>=2:
+            prepare[0]['edit_plan']={'diagnosis':'现有行情区域可以继续使用。','steps':['定位指标说明','添加市净率说明']}
         state['app']['latest_run']={'id':run_id,'status':'passed' if state['polls']>=2 else 'running','progress':prepare+[{'stage':'generating','step':1,'message':'正在生成应用'},{'stage':'testing','message':'正在检查应用与交互'}],'self_test':{'test':{'ok':True},'visual_qa':{'ok':True}},'billing':{'status':'charged','points':2}}
         if state['error']:
             state['app']['latest_run'].update(status='failed',error=state['error'],billing={'status':'refunded','points':2,'refunded_points':2,'net_points':0})
@@ -127,6 +129,10 @@ with sync_playwright() as p:
     page.get_by_role('button',name='交给 Bot 修改',exact=True).click()
     save=page.locator('.micro-editor-layer').get_by_role('button',name='保存到应用库',exact=True)
     expect(save).to_be_visible(timeout=10000)
+    plan=page.locator('.micro-edit-plan')
+    plan.get_by_text('查看检查结论和修改计划',exact=True).click()
+    expect(plan.get_by_text('现有行情区域可以继续使用。')).to_be_visible()
+    expect(plan.locator('ol li')).to_have_text(['定位指标说明','添加市净率说明'])
     generated=[row for row in state['calls'][before:] if row['method']=='POST' and row['path'].endswith('/generate')]
     assert len(generated)==1 and generated[0]['body']=={'instruction':edit_prompt}, generated
     assert generated[0]['path'].endswith('/'+app_id+'/generate')

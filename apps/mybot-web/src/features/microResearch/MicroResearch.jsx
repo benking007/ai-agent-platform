@@ -29,7 +29,9 @@ function RunStatus({ run, copy }) {
   const generating = microIsGenerating(run);
   const passed = microPassed(run) || run?.status === 'published';
   const failed = run?.status === 'failed';
+  const continuing = microRunIsContinue(run);
   const entries = Array.isArray(run?.progress) ? run.progress : [];
+  const editPlan = continuing ? entries[0]?.edit_plan : null;
   const checks = Array.isArray(run?.self_test?.checks) ? run.self_test.checks : [
     ...(run?.self_test?.test ? [{ name: copy.stepTest, status: run.self_test.test.status, passed: run.self_test.test.passed ?? run.self_test.test.ok }] : []),
     ...(run?.self_test?.visual_qa ? [{ name: copy.stepVisual, status: run.self_test.visual_qa.status, passed: run.self_test.visual_qa.passed ?? run.self_test.visual_qa.ok }] : []),
@@ -37,14 +39,23 @@ function RunStatus({ run, copy }) {
   const billing = run?.billing || {};
   const refunded = billing.refunded === true || ['refunded', 'refund_complete'].includes(billing.status) || Number(billing.refunded_points) > 0;
   const nothingCharged = billing.status === 'not_charged' || (Object.hasOwn(billing, 'points') && Number(billing.points) === 0) || (Object.hasOwn(billing, 'charged_points') && Number(billing.charged_points) === 0);
-  const stages = ['prepare', 'generat', 'test', 'visual_qa'];
+  const stages = [
+    ...(continuing ? [['inspect', copy.stepInspect], ['edit', copy.stepEdit]] : [['prepare', copy.stepPrepare], ['generat', copy.stepBuild]]),
+    ['test', copy.stepTest], ['visual_qa', copy.stepVisual],
+  ];
   const entry = entries.at(-1);
   const latest = String(entry?.stage || entry?.step || '');
-  const current = stages.findIndex((step) => latest.includes(step));
+  const current = stages.findIndex(([step]) => latest.includes(step) || (step === 'edit' && latest.includes('generat')));
+  const pendingTitle = continuing ? copy.editPending : copy.pending;
   return <section className={`micro-run-state${passed ? ' is-passed' : failed ? ' is-failed' : ''}`} aria-live="polite" aria-busy={generating}>
-    <div className="micro-run-heading"><span className={generating ? 'micro-spinner' : 'micro-result-icon'} aria-hidden="true">{generating ? '' : passed ? '✓' : '!'}</span><div><h3>{generating ? copy.pending : passed ? copy.passedTitle : copy.failedTitle}</h3><p>{generating ? copy.pendingBody : passed ? copy.passedBody : copy.failedBody}</p></div></div>
-    {generating ? <ol className="micro-stages" aria-label={copy.steps}>{[copy.stepPrepare, copy.stepBuild, copy.stepTest, copy.stepVisual].map((label, index) => <li key={label} className={index <= Math.max(0, current) ? 'active' : ''}><span />{label}</li>)}</ol> : null}
+    <div className="micro-run-heading"><span className={generating ? 'micro-spinner' : 'micro-result-icon'} aria-hidden="true">{generating ? '' : passed ? '✓' : '!'}</span><div><h3>{generating ? pendingTitle : passed ? copy.passedTitle : copy.failedTitle}</h3><p>{generating ? copy.pendingBody : passed ? copy.passedBody : copy.failedBody}</p></div></div>
+    {generating ? <ol className="micro-stages" aria-label={continuing ? copy.editSteps : copy.steps}>{stages.map(([step, label], index) => <li key={step} className={index <= Math.max(0, current) ? 'active' : ''}><span />{label}</li>)}</ol> : null}
     {failed ? <><p className="micro-failure-summary">{microErrorMessage(run.error, copy)}</p><p className="micro-refund">{nothingCharged ? copy.refundNone : refunded ? copy.refundDone : copy.refundPending}</p></> : null}
+    {editPlan?.diagnosis && Array.isArray(editPlan.steps) ? <details className="micro-log micro-edit-plan">
+      <summary>{copy.editPlan}</summary>
+      <p>{editPlan.diagnosis}</p>
+      <ol>{editPlan.steps.map((step, index) => <li key={index}>{step}</li>)}</ol>
+    </details> : null}
     {checks.length ? <details className="micro-log"><summary>{copy.checks}</summary><ul>{checks.map((check, index) => <li key={index}><span aria-hidden="true">{['passed', 'pass', 'green'].includes(check.status) || check.passed === true ? '✓' : '–'}</span> {check.name || check.title || check.message}</li>)}</ul></details> : null}
     {entries.length ? <details className="micro-log"><summary>{copy.progress}</summary><ol>{entries.slice(-30).map((entry, index) => <li key={index}>{entry.message || entry.step}</li>)}</ol></details> : null}
   </section>;

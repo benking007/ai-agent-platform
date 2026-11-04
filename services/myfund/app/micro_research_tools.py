@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .micro_research_validation import (
-    ALLOWED_FILES, DESIGN_GUIDE, MAX_FILE_BYTES, MAX_PACKAGE_BYTES,
+    ALLOWED_FILES, ASSERTION_ACTIONS, DESIGN_GUIDE, MAX_ACTION_ASSERTIONS, MAX_FILE_BYTES, MAX_PACKAGE_BYTES,
     MicroPolicyError, package_fingerprint, run_browser_check, validate_assertions,
     validate_package,
 )
@@ -33,11 +33,27 @@ _PATH = {"type": "string", "enum": ["manifest.json", "index.html"]}
 _ASSERTIONS = {"type": "array", "maxItems": 20, "items": {"type": "object", "properties": {
     "selector": {"type": "string", "maxLength": 200}, "text_contains": {"type": "string", "maxLength": 200},
     "visible": {"type": "boolean"}, "min_count": {"type": "integer", "minimum": 0, "maximum": 100},
-    "max_count": {"type": "integer", "minimum": 0, "maximum": 100}}, "required": ["selector"], "additionalProperties": False}}
+    "max_count": {"type": "integer", "minimum": 0, "maximum": 100},
+    "after": {
+        "type": "object",
+        "description": (f"Perform one action before checking this assertion. At most {MAX_ACTION_ASSERTIONS} action "
+                        "assertions per check. Include nonempty text_contains, visible, min_count or max_count."),
+        "properties": {
+            "action": {"type": "string", "enum": list(ASSERTION_ACTIONS)},
+            "selector": {"type": "string", "minLength": 1, "maxLength": 200},
+            "value": {"type": "string", "maxLength": 200,
+                      "description": "Required for fill/select. For press use Enter. Omit for click."},
+        },
+        "required": ["action", "selector"],
+        "additionalProperties": False,
+    }}, "required": ["selector"], "additionalProperties": False}}
 _MAX_ASSERTION_ARTIFACTS = 32
 _MAX_READ_CHARS = 8000
 _DEFAULT_READ_CHARS = 4000
 _MAX_LOCAL_EDIT_CHARS = 8000
+_MAX_DIAGNOSIS_CHARS = 1200
+_MAX_PLAN_STEPS = 8
+_MAX_PLAN_STEP_CHARS = 400
 _OUTER_HTML = re.compile(r"<(html|body)(?:\s[^>]*)?>[\s\S]*</\1\s*>", re.IGNORECASE)
 MICRO_TOOL_SCHEMAS = [
     _schema("invstbot_write_file", "Write a UTF-8 artifact file in this run only. Only manifest.json and index.html; 256KiB/file, 384KiB total. No credentials, external dependencies or absolute paths.",
@@ -56,6 +72,24 @@ MICRO_TOOL_SCHEMAS = [
     _schema("invstbot_visual_qa", "Real sandboxed browser DOM checks at 960/360px: headings, text size, accessible controls, #F31549 primary buttons, overflow and console errors. No screenshot input. Missing browser fails closed. Must pass before saving.",
             {"assertions": _ASSERTIONS}, []),
 ]
+_EDIT_PLAN_SCHEMA = _schema(
+    "invstbot_plan_edit",
+    "After reading the current index.html and manifest.json, describe what you found and submit an ordered plan before editing.",
+    {"diagnosis": {"type": "string", "minLength": 1, "maxLength": _MAX_DIAGNOSIS_CHARS},
+     "steps": {"type": "array", "minItems": 1, "maxItems": _MAX_PLAN_STEPS,
+               "items": {"type": "string", "minLength": 1, "maxLength": _MAX_PLAN_STEP_CHARS}}},
+    ["diagnosis", "steps"],
+)
+
+
+def _edit_plan_text(value: Any, limit: int) -> str:
+    if not isinstance(value, str) or len(value) > limit or not value.strip() or "\x00" in value:
+        raise MicroPolicyError("invalid_edit_plan")
+    try:
+        value.encode("utf-8")
+    except UnicodeError:
+        raise MicroPolicyError("invalid_edit_plan") from None
+    return value.strip()
 
 
 class MicroWorkspace:
@@ -81,6 +115,8 @@ class MicroWorkspace:
         self.audit = audit
         self._edit_only = edit_only
         self._inspected_paths: set[str] = set()
+        self._read_paths: set[str] = set()
+        self._edit_plan: dict[str, Any] | None = None
         self._reports: dict[str, dict] = {}
         self._assertions: dict[str, dict[str, list[dict] | None]] = {}
         self._assertion_quota_exceeded = False
@@ -89,9 +125,21 @@ class MicroWorkspace:
     @staticmethod
     def schemas(*, edit_only: bool = False) -> list[dict]:
         # Return a copy: one session must not mutate another session's tool set.
-        schemas = [schema for schema in MICRO_TOOL_SCHEMAS
-                   if not edit_only or schema["function"]["name"] != "invstbot_write_file"]
+        schemas = MICRO_TOOL_SCHEMAS
+        if edit_only:
+            schemas = [schema for schema in schemas if schema["function"]["name"] != "invstbot_write_file"]
+            schemas.append(_EDIT_PLAN_SCHEMA)
         return json.loads(json.dumps(schemas))
+
+    @property
+    def edit_inspected(self) -> bool:
+        return self._edit_only and self._read_paths == ALLOWED_FILES
+
+    @property
+    def edit_plan(self) -> dict[str, Any] | None:
+        if self._edit_plan is None:
+            return None
+        return {"diagnosis": self._edit_plan["diagnosis"], "steps": list(self._edit_plan["steps"])}
 
     def _open_root(self) -> int:
         fd = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -247,11 +295,25 @@ class MicroWorkspace:
         if offset > len(content):
             raise MicroPolicyError("read_offset_out_of_bounds")
         end = min(offset + limit, len(content))
-        if end > offset:
-            self._inspected_paths.add(name)
-        return {"ok": True, "path": name, "content": content[offset:end], "offset": offset,
+        shown = content[offset:end]
+        self._record_read(name, shown)
+        return {"ok": True, "path": name, "content": shown, "offset": offset,
                 "total_chars": len(content), "next_offset": end if end < len(content) else None,
                 "truncated": end < len(content)}
+
+    def _record_read(self, name: str, shown: str) -> None:
+        if shown:
+            self._inspected_paths.add(name)
+            self._read_paths.add(name)
+
+    def _plan_edit(self, diagnosis: Any, steps: Any) -> dict:
+        if not self.edit_inspected:
+            raise MicroPolicyError("inspect_saved_files_before_plan")
+        if not isinstance(steps, list) or not 1 <= len(steps) <= _MAX_PLAN_STEPS:
+            raise MicroPolicyError("invalid_edit_plan")
+        self._edit_plan = {"diagnosis": _edit_plan_text(diagnosis, _MAX_DIAGNOSIS_CHARS),
+                           "steps": [_edit_plan_text(step, _MAX_PLAN_STEP_CHARS) for step in steps]}
+        return {"ok": True, "plan_accepted": True}
 
     def _file_content(self, name: str) -> str:
         files = self._files()
@@ -263,8 +325,11 @@ class MicroWorkspace:
         name = self._path(path)
         if not isinstance(old, str) or not old or not isinstance(new, str):
             raise MicroPolicyError("nonempty_exact_edit_required")
-        if self._edit_only and name not in self._inspected_paths:
-            raise MicroPolicyError("read_target_before_local_edit")
+        if self._edit_only:
+            if self._edit_plan is None:
+                raise MicroPolicyError("plan_required_before_local_edit")
+            if name not in self._inspected_paths:
+                raise MicroPolicyError("read_target_before_local_edit")
         content = self._file_content(name)
         if self._edit_only and (max(len(old), len(new)) > _MAX_LOCAL_EDIT_CHARS
                                 or old.strip() == content.strip()
@@ -318,7 +383,9 @@ class MicroWorkspace:
                 for assertion in assertions:
                     if assertion not in combined:
                         combined.append(dict(assertion))
-                retained = combined if len(combined) <= _ASSERTIONS["maxItems"] else None
+                action_count = sum("after" in assertion for assertion in combined)
+                within_quota = len(combined) <= _ASSERTIONS["maxItems"] and action_count <= MAX_ACTION_ASSERTIONS
+                retained = combined if within_quota else None
                 self._assertions.setdefault(fingerprint, {})[mode] = retained
         if self._assertion_quota_exceeded or retained is None:
             result = {"ok": False, "errors": ["assertion_quota_exceeded"]}
@@ -348,10 +415,10 @@ class MicroWorkspace:
         if words and words[0] == "cat" and len(words) == 2:
             name = self._path(words[1])
             content = self._file_content(name)
-            if content:
-                self._inspected_paths.add(name)
             limit = _MAX_READ_CHARS if self._edit_only else 20000
-            return {"ok": True, "stdout": content[:limit], "truncated": len(content) > limit}
+            shown = content[:limit]
+            self._record_read(name, shown)
+            return {"ok": True, "stdout": shown, "truncated": len(content) > limit}
         if words and words[0] == "grep" and len(words) in {2, 3} and not words[1].startswith("-"):
             return self._grep(words[1], words[2] if len(words) == 3 else None)
         if words == ["test"]: return await self._check("test")
@@ -364,6 +431,8 @@ class MicroWorkspace:
         async with self._lock:
             try:
                 allowed = {s["function"]["name"]: s["function"]["parameters"] for s in MICRO_TOOL_SCHEMAS}
+                if self._edit_only:
+                    allowed["invstbot_plan_edit"] = _EDIT_PLAN_SCHEMA["function"]["parameters"]
                 if name not in allowed: raise MicroPolicyError("unknown_micro_tool")
                 schema = allowed[name]
                 if set(args) - set(schema["properties"]) or any(key not in args for key in schema["required"]):
@@ -374,6 +443,8 @@ class MicroWorkspace:
                     result = self._write(args["path"], args["content"])
                 elif name == "invstbot_read_file":
                     result = self._read_file(**args)
+                elif name == "invstbot_plan_edit":
+                    result = self._plan_edit(**args)
                 elif name == "invstbot_edit_file":
                     result = self._edit(args["path"], args["old_text"], args["new_text"])
                 elif name == "invstbot_grep": result = self._grep(**args)
