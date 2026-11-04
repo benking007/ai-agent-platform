@@ -138,6 +138,8 @@ const data = await invstbotMicro.mcp({server: 'public-research', tool: 'quote', 
 
 ## 验证与上线验收
 
+云端浏览器验收和发布门禁见 [TestSprite 安装与验收手册](mybot-testsprite-installation.md)。
+
 ```sh
 # 后端离线合约；真实 browser 测试另用 MICRO_BROWSER_INTEGRATION=1。
 PYTHONPATH=. DB_ENGINE=sqlite python -m pytest -q tests/test_micro_research*.py
