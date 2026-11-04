@@ -119,6 +119,18 @@ cmd_init_db() {
     fi
 }
 
+# Run under the same non-root account as the sandboxed browser worker/service.
+# Deliberately never add --no-sandbox. System packages may need administrator
+# installation first: .venv/bin/python -m playwright install-deps chromium.
+cmd_install_micro_browser() {
+    _ensure_venv
+    info "安装微投研自测/网页读取使用的 Chromium..."
+    "${VENV_DIR}/bin/python3" -m playwright install chromium
+    if [ "$(id -u)" = "0" ] && [ "$(uname -s)" = "Linux" ]; then
+        warn "Chromium 沙箱必须由非 root 账号运行；当前 root 服务将拒绝生成，不会绕过沙箱。请参阅 docs/mybot-micro-research.md。"
+    fi
+}
+
 cmd_start() {
     _ensure_venv
     _load_env
@@ -266,6 +278,7 @@ UNIT
 # ---- 入口 ----
 case "${1:-help}" in
     install)         cmd_install ;;
+    install-micro-browser) cmd_install_micro_browser ;;
     init-db)         cmd_init_db ;;
     start)           cmd_start ;;
     stop)            cmd_stop ;;
@@ -279,6 +292,7 @@ case "${1:-help}" in
         echo ""
         echo "命令:"
         echo "  install          创建虚拟环境、安装依赖、初始化数据库"
+        echo "  install-micro-browser 安装微投研无头浏览器（非 root 沙箱运行）"
         echo "  init-db          仅初始化数据库（创建表和目录）"
         echo "  start            启动服务（后台 PID 模式）"
         echo "  stop             停止服务"

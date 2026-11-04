@@ -1,0 +1,68 @@
+const zh = {
+  title: '微投研', description: '把你的研究想法，变成随时可用的互动面板。', create: '新建应用', close: '关闭',
+  loading: '正在打开应用库…', empty: '你的第一个研究面板，从一个想法开始', emptyBody: '用自然语言描述关注的产品、指标和展示方式，交给 Bot 完成。',
+  ready: '可用', draft: '草稿', generating: '生成中', passed: '自测通过 · 待保存', failed: '未通过',
+  open: '打开', continue: '继续编辑', remove: '删除应用', cancel: '取消', removeTitle: '删除这个应用？',
+  removeBody: '应用、草稿和版本将被删除，已有分享链接也会失效。', confirmRemove: '确认删除',
+  editTitle: '创建微投研应用', regenerateTitle: '再生成', prompt: '你想研究什么？',
+  placeholder: '例如：做一个沪深港银行股对比面板，展示最新行情、市盈率和市净率，支持切换股票，并说明指标含义。',
+  permission: '按授权使用公开行情、基础分析、公开网页和已配置的只读 MCP。不会读取你的持仓或自选。', generate: '交给 Bot 生成',
+  cost: '按实际模型用量扣点；生成或自测失败，退还本次已扣点。打开应用不扣生成点。',
+  pending: 'Bot 正在制作你的面板', pendingBody: '你可以关闭弹窗，稍后回到应用库查看进度。',
+  steps: '生成与自测', stepPrepare: '准备工作区', stepBuild: '生成面板', stepTest: '功能自测', stepVisual: '界面检查',
+  passedTitle: '面板已通过自测', passedBody: '保存后即可反复打开，也可以分享给他人。', save: '保存到应用库',
+  saved: '已保存，可以打开了', failedTitle: '这次面板还没有准备好', failedBody: '草稿已保留。你可以调整提示词，再试一次。',
+  refundDone: '本次已扣点已退还。', refundPending: '本次已扣点将退还，请稍后查看流水。', refundNone: '本次没有扣点。',
+  checks: '查看自测结果', progress: '查看生成记录', saving: '正在保存…', running: '正在加载面板…', refresh: '刷新面板',
+  unavailable: '暂时无法打开这个应用', runtimeError: '面板运行出现问题，请刷新后重试。', runtimeTimeout: '面板未能正常加载，请刷新后重试。',
+  version: '版本', share: '分享', shareTitle: '分享微投研', shareBody: '任何获得链接的人都可以打开。链接会跟随你最新保存且自测通过的版本。',
+  sharePrivate: '分享只包含应用与公开数据，不包含你的提示词、持仓或自选。', createShare: '生成分享链接', copy: '复制链接', copied: '已复制',
+  revoke: '停用分享', revokeDone: '分享链接已停用', linkLabel: '分享链接', sharePublic: '微投研 · 公开分享', shareMissing: '这个分享已停用或不存在',
+  shareMissingBody: '请向分享者确认链接是否仍然有效。', latest: '当前最新可用版本', retry: '重试', newGeneration: '新一轮生成',
+  errors: {
+    generation_failed: '生成遇到问题，请调整提示词后重试。', browser_unavailable: '界面自测服务暂时不可用，请稍后重试。',
+    insufficient_points: '当前点数不足，请充值后重试。', self_test_failed: '面板尚未通过自测，请调整提示词后再生成。',
+    generation_timeout: '本次生成用时较长，已停止。请简化要求后重试。', interrupted: '本次生成已中断，可以重新尝试。',
+    generation_interrupted: '本次生成已中断，可以重新尝试。', token_budget_exceeded: '本次生成超出用量上限，请简化要求后重试。',
+    context_budget_exceeded: '内容较多，请缩小研究范围后重试。', context_limit_exceeded: '内容较多，请缩小研究范围后重试。',
+    generation_budget_exceeded: '本次生成已达到用量上限，请简化要求后重试。', model_usage_unavailable: '暂时无法核对本次模型用量，请稍后重试。',
+    tool_budget_exceeded: '本次生成步骤较多，请简化要求后重试。',
+  },
+};
+const en = {
+  title: 'Micro research', description: 'Turn a research idea into an interactive panel you can use anytime.', create: 'New app', close: 'Close',
+  loading: 'Opening your app library…', empty: 'Your first research panel starts with an idea', emptyBody: 'Describe the products, metrics and layout you need, and let your Bot build it.',
+  ready: 'Ready', draft: 'Draft', generating: 'Generating', passed: 'Tests passed · Unsaved', failed: 'Not passed',
+  open: 'Open', continue: 'Continue editing', remove: 'Delete app', cancel: 'Cancel', removeTitle: 'Delete this app?',
+  removeBody: 'The app, drafts and versions will be deleted. Existing share links will stop working.', confirmRemove: 'Delete app',
+  editTitle: 'Create a research app', regenerateTitle: 'Regenerate', prompt: 'What would you like to research?',
+  placeholder: 'For example: compare mainland and Hong Kong bank stocks using the latest prices, P/E and P/B ratios. Let me switch stocks and explain each metric.',
+  permission: 'Use permitted quotes, basic analysis, public webpages and configured read-only MCP tools. Your holdings and watchlist stay private.', generate: 'Let Bot generate',
+  cost: 'Points follow actual model usage. Failed generation or tests refund points charged for this run. Opening an app costs no generation points.',
+  pending: 'Your Bot is building the panel', pendingBody: 'You can close this window and check progress in your app library later.',
+  steps: 'Generation and testing', stepPrepare: 'Prepare workspace', stepBuild: 'Build panel', stepTest: 'Functional tests', stepVisual: 'Interface checks',
+  passedTitle: 'Your panel passed its tests', passedBody: 'Save it to reopen anytime or share with others.', save: 'Save to app library',
+  saved: 'Saved and ready to open', failedTitle: 'This panel is not ready yet', failedBody: 'Your draft is kept. Adjust the prompt and try again.',
+  refundDone: 'Points charged for this run have been refunded.', refundPending: 'Points charged for this run will be refunded. Check your transactions shortly.', refundNone: 'No points were charged for this run.',
+  checks: 'View test results', progress: 'View generation log', saving: 'Saving…', running: 'Loading the panel…', refresh: 'Refresh panel',
+  unavailable: 'This app could not be opened', runtimeError: 'The panel ran into a problem. Refresh to try again.', runtimeTimeout: 'The panel did not load correctly. Refresh to try again.',
+  version: 'Version', share: 'Share', shareTitle: 'Share research app', shareBody: 'Anyone with the link can open this app. The link follows the latest saved version that passed its tests.',
+  sharePrivate: 'Only the app and public data are shared. Your prompt, holdings and watchlist stay private.', createShare: 'Create share link', copy: 'Copy link', copied: 'Copied',
+  revoke: 'Disable sharing', revokeDone: 'Share link disabled', linkLabel: 'Share link', sharePublic: 'Micro research · Public share', shareMissing: 'This share is disabled or unavailable',
+  shareMissingBody: 'Ask the owner whether this link is still active.', latest: 'Latest available version', retry: 'Retry', newGeneration: 'New generation',
+  errors: {
+    generation_failed: 'Generation ran into a problem. Adjust the prompt and try again.', browser_unavailable: 'Interface testing is temporarily unavailable. Please try again later.',
+    insufficient_points: 'You need more points to generate this app. Top up and try again.', self_test_failed: 'The panel has not passed its tests. Adjust the prompt and regenerate it.',
+    generation_timeout: 'Generation took too long and was stopped. Try a simpler request.', interrupted: 'Generation was interrupted. You can try again.',
+    generation_interrupted: 'Generation was interrupted. You can try again.', token_budget_exceeded: 'Generation reached its usage limit. Try a simpler request.',
+    context_budget_exceeded: 'There is too much content. Narrow the research scope and retry.', context_limit_exceeded: 'There is too much content. Narrow the research scope and retry.',
+    generation_budget_exceeded: 'Generation reached its usage limit. Try a simpler request.', model_usage_unavailable: 'Model usage could not be verified. Please try again later.',
+    tool_budget_exceeded: 'Generation required too many steps. Try a simpler request.',
+  },
+};
+export const microCopy = (language) => language === 'en' ? en : zh;
+
+export function microErrorMessage(error, copy) {
+  const code = typeof error === 'string' ? error : error?.code;
+  return copy.errors[code] || copy.errors.generation_failed;
+}

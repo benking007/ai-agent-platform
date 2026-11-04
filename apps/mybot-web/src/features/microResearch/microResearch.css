@@ -1,0 +1,128 @@
+.micro-layer { --accent: var(--brand); --accent-hover: var(--brand-hover); --accent-soft: var(--brand-soft); font-family: "Noto Serif SC", "Songti SC", STSong, Georgia, serif; z-index: 570; }
+.micro-layer .settings-header { border-bottom: 1px solid var(--line); margin-bottom: 0; padding-bottom: 20px; }
+.micro-layer .settings-header h2 { font-family: inherit; font-size: 24px; }
+.micro-layer .settings-scroll { padding-top: 25px; }
+.micro-layer .settings-modal { height: min(760px, calc(100dvh - 56px)); }
+.micro-editor-layer, .micro-runtime-layer { z-index: 580 !important; }
+.micro-share-layer, .micro-confirm-layer { z-index: 590 !important; }
+.micro-share-layer .settings-modal, .micro-confirm-layer .settings-modal { max-width: 540px; height: auto; max-height: calc(100dvh - 56px); }
+.micro-share-layer .settings-scroll, .micro-confirm-layer .settings-scroll { max-height: calc(100dvh - 165px); }
+.micro-description { color: var(--muted); font-size: 16px; line-height: 1.8; margin: 0; }
+.micro-help { color: var(--muted); font-size: 13px; line-height: 1.8; margin: 0; }
+.micro-library-intro { display: flex; align-items: center; justify-content: space-between; gap: 24px; margin-bottom: 24px; }
+.micro-button, .micro-icon-button, .micro-text-button { font: inherit; cursor: pointer; }
+.micro-button { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 42px; padding: 9px 18px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); color: var(--ink); font-size: 14px; line-height: 1.5; white-space: nowrap; }
+.micro-button:hover { background: var(--soft); }
+.micro-button.primary { background: var(--brand); color: #fff; border-color: var(--brand); }
+.micro-button.primary:hover { background: var(--brand-hover); border-color: var(--brand-hover); }
+.micro-button:disabled, .micro-icon-button:disabled { opacity: .5; cursor: default; }
+.micro-layer :is(button, textarea, input):focus-visible, .micro-public-page button:focus-visible { outline: 2px solid var(--brand); outline-offset: 3px; }
+.micro-icon-button { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 38px; height: 38px; padding: 0; background: transparent; color: var(--muted); border: 0; border-radius: 50%; }
+.micro-icon-button:hover { color: var(--ink); background: var(--soft); }
+.micro-text-button { border: 0; background: transparent; color: var(--brand-link); font-size: 13px; padding: 5px 0; }
+.micro-button-row { display: flex; align-items: center; justify-content: flex-end; gap: 10px; }
+.micro-app-grid, .micro-loading-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
+.micro-app-card { display: flex; flex-direction: column; min-width: 0; padding: 22px; border: 1px solid var(--line); border-radius: 19px; background: var(--surface); }
+.micro-app-card > header, .micro-app-card > footer { display: flex; align-items: center; gap: 9px; }
+.micro-app-card > header { justify-content: space-between; }
+.micro-app-mark, .micro-empty-mark { display: inline-flex; align-items: center; justify-content: center; width: 43px; height: 43px; border-radius: 13px; background: var(--brand-soft); color: var(--brand); }
+.micro-app-card h3 { margin: 20px 0 8px; font-size: 19px; line-height: 1.5; overflow-wrap: anywhere; }
+.micro-app-card > p { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; margin: 0 0 22px; color: var(--muted); font-size: 14px; line-height: 1.8; }
+.micro-app-card > footer { margin-top: auto; flex-wrap: wrap; }
+.micro-app-card .micro-delete { margin-left: auto; }
+.micro-badge { font-size: 12px; padding: 4px 9px; border-radius: 7px; color: var(--muted); background: var(--soft); }
+.micro-badge--ready { color: var(--ok); background: color-mix(in srgb, var(--ok) 9%, var(--surface)); }
+.micro-badge--generating, .micro-badge--passed { color: var(--brand-link); background: var(--brand-soft); }
+.micro-badge--failed { color: var(--danger); background: color-mix(in srgb, var(--danger) 7%, var(--surface)); }
+.micro-draft-note { margin-bottom: 14px; color: var(--muted); font-size: 12px; }
+.micro-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; min-height: 300px; padding: 40px 15px; }
+.micro-empty-mark { width: 64px; height: 64px; border-radius: 20px; }
+.micro-empty h3, .micro-empty h2 { margin: 22px 0 8px; font-size: 22px; line-height: 1.6; }
+.micro-empty p { max-width: 400px; margin: 0; font-size: 15px; color: var(--muted); line-height: 1.9; }
+.micro-skeleton { border: 1px solid var(--line); border-radius: 19px; padding: 22px; min-height: 230px; }
+.micro-skeleton span { display: block; background: var(--soft); border-radius: 8px; width: 75%; height: 18px; margin: 20px 0; animation: micro-pulse 1.6s ease-in-out infinite; }
+.micro-skeleton span:first-child { width: 43px; height: 43px; margin-top: 0; }
+.micro-skeleton span:last-child { width: 90%; height: 48px; }
+.micro-editor { display: flex; flex-direction: column; gap: 15px; }
+.micro-prompt-label { font-size: 18px; color: var(--ink); }
+.micro-prompt { display: block; resize: vertical; min-height: 180px; max-height: 300px; width: 100%; padding: 18px; font: inherit; font-size: 16px; line-height: 1.9; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); color: var(--ink); }
+.micro-prompt::placeholder { color: var(--muted); opacity: .8; }
+.micro-prompt:disabled { opacity: .65; }
+.micro-editor-footer { display: flex; flex-direction: column; gap: 20px; border-top: 1px solid var(--line); padding-top: 20px; margin-top: 6px; }
+.micro-run-state { border: 1px solid var(--line); background: var(--soft); border-radius: 15px; padding: 21px; }
+.micro-run-heading { display: flex; align-items: flex-start; gap: 13px; }
+.micro-run-heading h3 { margin: 0 0 5px; color: var(--ink); font-size: 17px; line-height: 1.5; }
+.micro-run-heading p { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.7; }
+.micro-result-icon { flex: none; color: var(--danger); width: 24px; font-size: 22px; line-height: 1.3; }
+.is-passed .micro-result-icon { color: var(--ok); }
+.micro-spinner { display: inline-block; flex: none; width: 22px; height: 22px; border: 2px solid var(--line); border-top-color: var(--brand); border-radius: 50%; animation: micro-spin .8s linear infinite; }
+.micro-stages { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; list-style: none; padding: 20px 0 0; margin: 0; }
+.micro-stages li { min-width: 0; font-size: 12px; color: var(--muted); }
+.micro-stages li span { display: block; height: 3px; border-radius: 3px; margin-bottom: 9px; background: var(--line); }
+.micro-stages li.active { color: var(--brand-link); }
+.micro-stages li.active span { background: var(--brand); }
+.micro-log { border-top: 1px solid var(--line); margin-top: 18px; padding-top: 13px; font-size: 13px; color: var(--muted); }
+.micro-log summary { cursor: pointer; }
+.micro-log :is(ul, ol) { padding-left: 20px; line-height: 1.8; margin-bottom: 0; overflow-wrap: anywhere; }
+.micro-failure-summary { color: var(--danger); font-size: 13px; line-height: 1.8; overflow-wrap: anywhere; }
+.micro-refund { color: var(--muted); font-size: 13px; line-height: 1.7; margin-bottom: 0; }
+.micro-runtime-layer .settings-modal { max-width: 1100px !important; height: min(860px, calc(100dvh - 56px)); }
+.micro-runtime-layer .settings-scroll { display: flex; flex-direction: column; overflow: hidden; padding: 0; flex: 1; }
+.micro-runtime-toolbar { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 18px; padding: 14px 24px; border-bottom: 1px solid var(--line); }
+.micro-runtime-meta { display: flex; flex-wrap: wrap; align-items: baseline; gap: 10px; min-width: 0; }
+.micro-runtime-meta strong { font-size: 17px; max-width: 400px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.micro-runtime-meta > span { color: var(--muted); font-size: 12px; }
+.micro-runtime-actions { display: flex; align-items: center; gap: 9px; flex: none; }
+.micro-runtime-actions .micro-button { min-height: 36px; font-size: 13px; padding: 7px 13px; }
+.micro-sandbox-wrap { position: relative; display: flex; flex: 1; flex-direction: column; min-height: 0; background: #fff; }
+.micro-sandbox { display: block; border: 0; width: 100%; flex: 1; min-height: 250px; background: #fff; color-scheme: light; }
+.micro-runtime-loading { display: flex; align-items: center; justify-content: center; gap: 13px; flex: 1; min-height: 200px; color: var(--muted); font-size: 15px; }
+.micro-sandbox-wrap > .micro-runtime-loading { position: absolute; inset: 0; z-index: 1; background: var(--surface); pointer-events: none; }
+.micro-runtime-warning { flex: none; padding: 12px 24px; margin: 0; color: var(--danger); background: var(--soft); font-size: 13px; line-height: 1.6; }
+.micro-share-controls { display: grid; gap: 13px; margin-top: 24px; }
+.micro-share-controls label { font-size: 14px; color: var(--muted); }
+.micro-share-controls input { width: 100%; min-height: 46px; font-size: 13px; }
+.micro-share-create { text-align: right; margin-top: 25px; }
+.micro-success { font-size: 14px; color: var(--ok); }
+.danger-text { color: var(--danger); }
+.micro-confirm-layer .micro-button-row { margin-top: 26px; }
+.micro-public-page { min-height: 100dvh; background: var(--surface); padding: 0 24px 24px; }
+.micro-public-header { max-width: 1200px; margin: 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 20px; min-height: 80px; color: var(--muted); font-size: 14px; }
+.micro-public-brand { display: inline-flex; align-items: center; gap: 9px; font-size: 20px; font-weight: 600; text-decoration: none; color: var(--ink); }
+.micro-standalone-runtime { display: flex; flex-direction: column; margin: 0 auto; width: min(100%, 1200px); height: calc(100dvh - 104px); min-height: 450px; border: 1px solid var(--line); border-radius: 20px; overflow: hidden; background: var(--surface); }
+.rail-micro-copy { display: none; }
+.rail-expanded .rail-foot { flex-wrap: wrap; }
+.rail-expanded .rail-foot > .micro-research-entry { order: -1; display: flex; align-items: center; justify-content: flex-start; gap: 10px; flex-basis: 100%; width: 100%; min-height: 42px; padding: 9px 12px; }
+.rail-expanded .rail-foot > .micro-research-entry.on { color: var(--brand-link); background: var(--brand-soft); }
+.rail-expanded .rail-micro-copy { display: block; font-size: 14px; }
+@keyframes micro-spin { to { transform: rotate(360deg); } }
+@keyframes micro-pulse { 50% { opacity: .5; } }
+@media (max-width: 720px) {
+  .micro-layer { padding: 10px; }
+  .micro-layer .settings-modal { height: calc(100dvh - 20px); border-radius: 18px; }
+  .micro-layer .settings-header { padding: 16px 19px; }
+  .micro-layer .settings-header h2 { font-size: 21px; }
+  .micro-layer .settings-scroll { padding: 20px 18px; }
+  .micro-library-intro { flex-direction: column; align-items: flex-start; gap: 15px; }
+  .micro-description { font-size: 15px; }
+  .micro-app-grid, .micro-loading-grid { grid-template-columns: minmax(0, 1fr); gap: 14px; }
+  .micro-app-card { padding: 20px; }
+  .micro-app-card h3 { margin-top: 16px; }
+  .micro-app-card > p { -webkit-line-clamp: 2; }
+  .micro-empty { min-height: 280px; }
+  .micro-empty h3 { font-size: 20px; }
+  .micro-run-state { padding: 16px; }
+  .micro-prompt { min-height: 190px; font-size: 16px; padding: 14px; }
+  .micro-editor-footer .micro-button-row { flex-wrap: wrap; }
+  .micro-runtime-layer .settings-scroll { padding: 0; }
+  .micro-runtime-toolbar { align-items: flex-start; flex-direction: column; gap: 10px; padding: 13px 17px; }
+  .micro-runtime-actions { align-self: flex-end; }
+  .micro-runtime-meta strong { white-space: normal; overflow-wrap: anywhere; font-size: 16px; }
+  .micro-runtime-layer .settings-modal { height: calc(100dvh - 20px); }
+  .micro-share-layer .settings-modal, .micro-confirm-layer .settings-modal { height: auto; max-height: calc(100dvh - 20px); }
+  .micro-public-page { padding: 0; }
+  .micro-public-header { min-height: 70px; padding: 0 16px; font-size: 12px; gap: 10px; }
+  .micro-public-brand { font-size: 17px; }
+  .micro-standalone-runtime { height: calc(100dvh - 70px); min-height: 400px; border-left: 0; border-right: 0; border-bottom: 0; border-radius: 0; }
+}
+@media (prefers-reduced-motion: reduce) { .micro-spinner, .micro-skeleton span { animation: none; } }

@@ -1519,3 +1519,7 @@ MYSQL_TABLES[:0] = list(_turn_tables())
 from .mybot_transcript_schema import MYSQL_DDL as _mybot_transcript_ddl
 MYSQL_SCHEMA += _mybot_transcript_ddl + ";\n"
 MYSQL_TABLES[:0] = ["mybot_transcript_compaction"]
+
+from .micro_research_schema import schema as _micro_schema, TABLES as _micro_tables
+MYSQL_SCHEMA += _micro_schema(mysql=True)
+MYSQL_TABLES[:0] = list(_micro_tables)

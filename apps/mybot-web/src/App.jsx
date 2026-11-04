@@ -1,3 +1,4 @@
+import { lazy, Suspense } from 'react';
 import { Navigate, Outlet, Route, Routes, useNavigate } from 'react-router-dom';
 import { getToken } from './api.js';
 import BotActivityProvider from './components/BotActivityProvider.jsx';
@@ -15,6 +16,7 @@ import MemoList from './pages/manage/MemoList.jsx';
 import ScheduleList from './pages/manage/ScheduleList.jsx';
 import ShareList from './pages/manage/ShareList.jsx';
 import PublicPageShare from './pages/PublicPageShare.jsx';
+const PublicMicroShare = lazy(() => import('./features/microResearch/PublicMicroShare.jsx'));
 
 function Authed() {
   if (!getToken()) return <Navigate to="/login" replace />;
@@ -30,6 +32,7 @@ export default function App() {
   return (
     <Routes>
       <Route path="/share/:token" element={<PublicPageShare />} />
+      <Route path="/micro-share/:token" element={<Suspense fallback={<main className="micro-public-page" aria-busy="true" />}><PublicMicroShare /></Suspense>} />
       <Route
         path="/login"
         element={getToken() ? <Navigate to="/" replace /> : (

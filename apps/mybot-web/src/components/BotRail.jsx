@@ -23,10 +23,13 @@ import { usePreferences } from './PreferencesProvider.jsx';
 import PanelResizeHandle from './PanelResizeHandle.jsx';
 import AccountAvatar from './AccountAvatar.jsx';
 import { accountApi, readAccountProfile } from '../lib/accountApi.js';
+import MicroIcon from '../features/microResearch/MicroIcon.jsx';
+import '../features/microResearch/microResearch.css';
 
 const loadChannelsDialog = () => import('../features/automations/components/ChannelsDialog.jsx');
 const loadSettingsDialog = () => import('./SettingsDialog.jsx');
 const loadGlobalSearchDialog = () => import('./GlobalSearchDialog.jsx');
+const loadMicroResearch = () => import('../features/microResearch/MicroResearch.jsx');
 
 function SearchIcon() {
   return <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" /><path d="m16 16 5 5" /></svg>;
@@ -107,6 +110,7 @@ export default function BotRail({
   const [createOpen, setCreateOpen] = useState(creating);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
+  const [microOpen, setMicroOpen] = useState(false);
   const [profile, setProfile] = useState(readAccountProfile);
 
   const [initial] = useState(accountInitial);
@@ -381,6 +385,7 @@ export default function BotRail({
               }}
             />
           ) : null}
+          <button type="button" className={`rail-btn micro-research-entry${microOpen ? ' on' : ''}`} data-rail="micro-research" aria-label={language === 'en' ? 'Micro research' : '微投研'} title={language === 'en' ? 'Micro research' : '微投研'} aria-haspopup="dialog" aria-expanded={microOpen} onClick={() => { setAccountOpen(false); onClose?.(); setMicroOpen(true); }}><MicroIcon /><span className="rail-micro-copy">{language === 'en' ? 'Micro research' : '微投研'}</span></button>
           <button
             type="button"
             className={`rail-btn connectors${marketOpen || marketActive ? ' on' : ''}`}
@@ -472,6 +477,7 @@ export default function BotRail({
       {searchOpen ? <LazyDialog load={loadGlobalSearchDialog} Fallback={globalSearchLoadingShell} title={searchLabel} onClose={() => setSearchOpen(false)} /> : null}
       {settingsOpen ? <LazyDialog load={loadSettingsDialog} Fallback={settingsLoadingShell} title={settingsLabel} onLogout={logout} onClose={closeSettings} /> : null}
       {channelsOpen ? <LazyDialog load={loadChannelsDialog} title={t('schedule.manageChannels')} onClose={() => setChannelsOpen(false)} /> : null}
+      {microOpen ? <LazyDialog load={loadMicroResearch} title={language === 'en' ? 'Micro research' : '微投研'} botId={activeId} onClose={() => setMicroOpen(false)} /> : null}
       {open ? <div className="rail-backdrop" onClick={() => onClose?.()} /> : null}
       {!expanded && intro && introBot ? (
         <div

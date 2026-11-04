@@ -1355,3 +1355,6 @@ SCHEMA += _turn_schema()
 
 from .mybot_transcript_schema import SQLITE_DDL as _mybot_transcript_ddl, SQLITE_INDEX_DDL as _mybot_transcript_indexes
 SCHEMA += _mybot_transcript_ddl + ";\n" + ";\n".join(_mybot_transcript_indexes) + ";\n"
+
+from .micro_research_schema import schema as _micro_schema
+SCHEMA += _micro_schema()

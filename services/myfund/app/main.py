@@ -63,6 +63,7 @@ from .mybot_models import router as mybot_models_router
 from .expert import router as expert_router
 from .mybot import router as mybot_router
 from .mybot_page_shares import router as mybot_page_shares_router
+from .micro_research import router as micro_research_router
 from .mybot_search import router as mybot_search_router
 from .mybot_memo import admin_router as mybot_memo_admin_router
 from .connector_routes import router as connector_router
@@ -255,6 +256,11 @@ async def mybot_run_sweeper_loop() -> None:
             await recover_and_drain()
         except Exception:
             logger.warning("work-turn recovery deferred", exc_info=True)
+        try:
+            from .micro_research_generation import recover_expired_generations
+            await recover_expired_generations()
+        except Exception:
+            logger.warning("micro research recovery deferred", exc_info=True)
 
 
 async def chat_job_sweeper_loop() -> None:
@@ -410,6 +416,11 @@ async def _service_lifespan(_app: FastAPI, *, on_shutdown: Callable[[], None]):
         await asyncio.to_thread(cleanup_orphaned_automation_runs)
         await asyncio.to_thread(cleanup_orphaned_chat_jobs)
         await asyncio.to_thread(cleanup_orphaned_mybot_runs)
+        try:
+            from .micro_research_generation import recover_expired_generations
+            await recover_expired_generations()
+        except Exception:
+            logger.warning("micro research startup recovery deferred", exc_info=True)
         try:
             from .points import reconcile_point_reservations
 
@@ -657,6 +668,7 @@ app.include_router(proxy_router)  # 路由内已含 /api 前缀
 app.include_router(chat_router)   # 路由内已含 /api 前缀
 app.include_router(mybot_router)
 app.include_router(mybot_page_shares_router)
+app.include_router(micro_research_router)
 app.include_router(mybot_search_router)
 app.include_router(mybot_memo_admin_router)
 app.include_router(connector_router)

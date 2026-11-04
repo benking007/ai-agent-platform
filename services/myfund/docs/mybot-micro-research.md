@@ -1,0 +1,140 @@
+# MyBot 微投研
+
+账号级动态研究应用，与 Bot 资料库、普通聊天、ExpertCall 分开。入口位于左下「连接应用」上方；目录、生成、运行均用弹窗，手机自适应。目录与运行可叠放。
+
+## 本期能力
+
+- 输入需求，由当前 MyBot 模型在本次独立工作区生成单页应用。
+- 真实浏览器功能测试及结构化 DOM / 可访问性 / console 检查，不向模型发送截图。
+- 两项自测通过后才可手动保存。服务器再次核对测试证据与文件摘要；未通过只保留作者私有草稿。
+- 保存不可变版本，支持运行、刷新、再生成、删除。
+- 匿名分享跟随最新**已保存且自测通过**版本，可吊销；草稿和私有提示词不会出现在公开响应中。
+- 行情、基础分析、公开网页无头读取、管理员登记的公开只读 MCP 工具。
+- 普通聊天不注册 coding 工具。运行态也不提供 coding、持仓、自选、邮件或交易权限。
+
+## 部署
+
+更新依赖与数据库（遵循既有 DBA-first 部署流程）：
+
+```sh
+cd services/myfund
+.venv/bin/pip install -r requirements.txt
+.venv/bin/python scripts/migrate_schema.py
+bash deploy.sh install-micro-browser
+```
+
+新表 `micro_research_app/run/version/audit/rate` 已加入 SQLite / MySQL 主 schema 和迁移表清单。生产迁移仍需使用项目原有的数据库环境与生产库显式放行参数，不能把测试数据库配置用于生产。
+
+浏览器依赖为 `playwright==1.58.0`，必要的 Linux 系统库由运维安装：
+
+```sh
+.venv/bin/python -m playwright install-deps chromium
+```
+
+### 非 root 运行浏览器
+
+Chromium 始终启用操作系统沙箱，不使用 `--no-sandbox`。以下二选一：
+
+1. API 本身由专用非 root 账号运行，在该账号下安装 Chromium。
+2. 现有 API 保持 root，连接另一个由专用非 root 账号运行的 Playwright 浏览器服务：
+
+```sh
+# 在非 root 的专用浏览器账号下，同样安装 Playwright 1.58.0 和 Chromium。
+python -m playwright run-server --host 127.0.0.1 --port 9323 --max-clients 3
+```
+
+将它打印的完整 WebSocket 地址写入 **API 服务的服务器配置**：
+
+```sh
+MYBOT_MICRO_BROWSER_WS=ws://127.0.0.1:9323/
+```
+
+以实际输出的地址为准。该服务具有浏览器控制权限，应只监听本机/受保护网络，不能公开到互联网；跨主机连接要求 `wss://`。客户端固定传入启用沙箱的启动参数，只创建新的隔离 browser context，不复用已登录浏览器。浏览器服务的 Playwright 版本须与 API 一致。
+
+缺少浏览器、沙箱不可用或配置错误时，生成失败关闭，不能保存为可运行应用；依赖预检在模型调用前执行。预检不代替真实浏览器自测。普通聊天继续可用。
+
+## 外部 MCP 配置
+
+仅支持 Streamable HTTP JSON-RPC（JSON / SSE 响应），不执行外部 CLI、stdio 命令或用户上传服务代码。服务和工具都必须由管理员预先登记，且明确承诺该组工具只返回公开数据。
+
+```sh
+# 仅结构示例；不是可直接使用的真实服务。
+MYBOT_MICRO_MCP_SERVERS='{"public-research":{"name":"公开研究数据","url":"https://mcp.example.com/mcp","public_data":true,"read_only_tools":["quote","company_profile"],"bearer_env":"MICRO_PUBLIC_RESEARCH_TOKEN"}}'
+```
+
+`bearer_env` 可省略；若配置，只存服务器环境变量名，凭据正文留在服务器环境中，不进入 HTML、提示词、分享 JSON 或工作区。授权头只发往配置的 HTTPS 端点，MCP POST 不跟随重定向。`public_data` 不为 true 的配置不会开放。`read_only_tools` 是权威白名单，不依赖第三方工具自报的只读提示。
+
+未配置任何 MCP 时，列表为空，调用返回受控拒绝，不模拟服务。首期没有连接管理 UI；管理员通过部署配置维护，修改后重启服务。
+
+## 应用与数据契约
+
+应用包仅两个 UTF-8 文件，HTML / CSS / JS 内联：
+
+```json
+{"schema_version":1,"title":"公司观察","summary":"公开行情与基础指标","entry":"index.html","layout":"adaptive","permissions":["quote","basic_analysis","web_read","mcp_read"]}
+```
+
+按实际使用声明权限。app_id、版本、作者、账单、自测证据由服务器维护，模型不能提交这些字段。每文件 256 KiB、包合计 384 KiB。
+
+```js
+const result = await invstbotMicro.quote({symbol: '600570', market: 'CN'});
+// result = {instrument: {...}, quote: {price, change_pct, as_of, ...}}
+const facts = await invstbotMicro.basicAnalysis({symbol: '600570', market: 'CN'});
+// facts = {status, instrument, modules: {fundamentals, valuation, quote}}
+// 模块包含 metrics / items / missing / limitations，字段允许缺失。
+const page = await invstbotMicro.webRead({url: 'https://example.com/research', selector: 'main'});
+const servers = await invstbotMicro.mcp({action: 'list'});
+const tools = await invstbotMicro.mcp({action: 'list', server: 'public-research'});
+const data = await invstbotMicro.mcp({server: 'public-research', tool: 'quote', arguments: {symbol: '600570'}});
+```
+
+股票市场为 CN / HK / US，行情保留更新时间和港股延迟说明。基础分析只投影公开的行情、财务和估值，剔除内部数据源与请求端点。缺失时显示缺失，不补假行情或假零值。
+
+网页读取只支持公开 HTTP(S) GET、端口 80/443；不登录、不提交表单、不携带用户 cookie。地址在 DNS 解析及 socket 建连时核验并固定公开 IP；重定向和子资源也走相同 broker，拒绝内网、环回、metadata 等地址。浏览器 context 保持 offline，子请求经受控 HTTP broker 取回并 fulfill。禁下载和 WebSocket，限制时间、子请求数及字节数。返回提取文本，不返回可在宿主执行的网页脚本。
+
+数据桥有声明权限校验、请求结构白名单、前端会话随机标识与 frame.source 校验、客户端和跨 worker 数据库限频、响应大小和超时上限。面板以双层 opaque-origin iframe 运行；可信外层 CSP 也阻断内层的外部自导航。只读外网能力均通过宿主，不因新增网页/MCP能力放开 iframe 直连。
+
+## 生成与账单
+
+- 专用会话仅挂 `invstbot_write_file/edit_file/grep/bash/test/visual_qa` 和上述公开读取工具。
+- `invstbot_bash` 是受限工作区命令语法，支持 pwd / ls / cat / grep / 测试别名，**不启动任意 shell 或解释器**。
+- 拒绝工作区外路径、symlink / hardlink、敏感文件、额外包文件和超额内容；写操作记录审计摘要。
+- 最多 24 次模型调用、3 次修复（初次检查之外）、600 秒，累计输入输出最多 18 万 token，其中输出最多 4.8 万。
+- 累计实际 usage，按现有对话的模型单价和缓存折扣一次结算，避免逐次取整改变价格。不使用 ExpertCall 账本。
+- 成功扣点与 `passed` 状态在同一事务提交。失败不收生成点；已产生扣点以同一账单幂等退款，不增加购买/赠送累计值。
+- 取消、超时和进程恢复都先检查状态，成功提交后不会误退；退款失败标记 `refund_pending` 并由恢复扫描重试。
+- 运行和打开分享不调用模型，不扣生成点。网页/MCP服务自身可能有服务方配额，仍须由部署方维护。
+
+每账号最多 50 应用、2 个并发生成，每应用最多 1 个并发；每小时 20 次生成。每应用保存版本总量限 5 MiB；工作区保留最近 8 份终态草稿，审计保留 7 日。删除会释放版本和工作区；生成中或退款未结清时不允许删除。
+
+## API
+
+所有者接口（既有用户认证）：
+
+| 路径 | 方法 / 用途 |
+|---|---|
+| `/api/mybot/micro-apps` | GET 账号列表 / POST 创建 |
+| `/{id}` | GET 详情 / DELETE 删除 |
+| `/{id}/generate` | POST 生成或再生成，返回 queued run |
+| `/{id}/runs/{run_id}` | GET 进度、测试及账单状态 |
+| `/{id}/save` | POST `{run_id}`，只接受服务器验证通过版本 |
+| `/{id}/runtime` | GET 最新已保存绿版 |
+| `/{id}/data` | POST `{method,params}`，受限数据桥 |
+| `/{id}/share` | POST 创建分享 / DELETE 吊销 |
+
+表内 `/{id}` 路径以前述 `/api/mybot/micro-apps` 为前缀。公开接口 `GET /api/public/micro-apps/{token}`、`POST /api/public/micro-apps/{token}/data`；公开页面 `/micro-share/{token}`。两类运行壳共用组件。分享读取使用 no-store，下一次打开/刷新解析最新已保存绿版。
+
+## 验证与上线验收
+
+```sh
+# 后端离线合约；真实 browser 测试另用 MICRO_BROWSER_INTEGRATION=1。
+PYTHONPATH=. DB_ENGINE=sqlite python -m pytest -q tests/test_micro_research*.py
+# 前端
+cd ../../apps/mybot-web
+npm test
+npm run build
+```
+
+`scripts/check-micro-research-ui.py` 与 `scripts/check-micro-sandbox.py` 是可重复的浏览器 QA，使用明确标为 MOCK 的 API 夹具，不代表真实模型/行情/MCP已经验收。后端 browser 测试同样只使用隔离夹具，包含允许的公开网页 broker 和拒绝路径。
+
+上线环境还须配置 MyBot 模型、数据服务、浏览器及实际 MCP 服务，使用真实账号验证：创建应用 → 生成 → 两项自测通过 → 保存 → 作者打开 → 匿名分享打开 → 再生成保存后分享升级 → 吊销；并检查失败零扣点/已扣点退回、后台重启恢复、未声明权限拒绝和真实外部只读调用。没有真实配置时，不应把夹具通过称为真实数据或真实模型验收通过。

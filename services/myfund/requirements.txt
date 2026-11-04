@@ -26,3 +26,6 @@ xlrd>=2.0
 
 # Strict SKILL.md frontmatter parsing (safe loader, duplicate keys rejected).
 PyYAML==6.0.3
+
+# 微投研可信无头自测 / 公开网页读取；浏览器安装见 deploy.sh install-micro-browser。
+playwright==1.58.0
