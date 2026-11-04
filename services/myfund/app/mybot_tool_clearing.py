@@ -16,6 +16,7 @@ from typing import Any
 from .agent_runtime_context import estimate_mybot_request_tokens
 
 CLEARED_TOOL_RESULT_PREFIX = "[cleared tool_result:"
+EVIDENCE_READ_TOOLS = frozenset({"read_run_file", "research_evidence_read", "mybot_read_observation"})
 DEFAULT_CONTEXT_WINDOW = 131_072
 DEFAULT_CLEAR_EXCLUDE_TOOLS = (
     "memory", "memo", "goal", "ask_user", "request_user_input", "push_message",
@@ -251,6 +252,7 @@ def clear_tool_results(
     messages: list[dict[str, Any]], settings: ToolClearingSettings, *,
     tools: list[dict[str, Any]] | None = None, estimated_tokens: int | None = None,
     recovery_references: Mapping[str, str] | None = None,
+    delivered_read_receipts: Mapping[str, str | None] | None = None,
     require_recovery: bool = False, plan_recovery: bool = False,
 ) -> ToolClearingResult:
     """Project old results, with a private candidate phase for run-owned storage.
@@ -296,8 +298,18 @@ def clear_tool_results(
         if original is None or len(original) < 200 or original.startswith(CLEARED_TOOL_RESULT_PREFIX):
             skip("nontext_small_or_already_cleared", name, len(original or ""))
             continue
+        delivered_receipt = (delivered_read_receipts or {}).get(identifier)
+        if delivered_read_receipts is not None:
+            if identifier in delivered_read_receipts and not delivered_receipt:
+                skip("read_not_delivered", name, len(original))
+                continue
+            if "[结果已落盘]" in original:
+                # Keep the existing first-read pointer reachable. Archiving a
+                # preview of an archive creates observation/file alias chains.
+                skip("existing_file_pointer", name, len(original))
+                continue
         reference = (recovery_references or {}).get(identifier)
-        has_reference = isinstance(reference, str) and bool(reference.strip())
+        has_reference = bool(delivered_receipt) or (isinstance(reference, str) and bool(reference.strip()))
         recoverable = name.casefold() in RECOVERABLE_RESULT_TOOLS
         # Explicit operator exclusions remain absolute. Only the known default
         # exemptions can be relaxed after obtaining a run-owned original.
@@ -318,11 +330,14 @@ def clear_tool_results(
         row["candidates"] += 1
         if plan_recovery:
             continue
-        recover = (f"原文恢复引用：{reference}。" if has_reference else
-                   "完整资料仍保留在当前运行记录；无确定恢复引用时不得凭此占位重做原工具操作。")
-        placeholder = (f"{CLEARED_TOOL_RESULT_PREFIX} {name}; originalChars={len(original)}; tool_call_id={identifier}]"
-                       + _receipt(original) + " 已读材料已归档，沿用已提取事实；不要仅因占位重复读取。"
-                       + recover + "仅确需核对尚未掌握的细节时读取该档案；禁止重新分派或重放原操作。")
+        header = f"{CLEARED_TOOL_RESULT_PREFIX} {name}; originalChars={len(original)}; tool_call_id={identifier}]"
+        if delivered_receipt:
+            placeholder = header + " " + delivered_receipt
+        else:
+            recover = (f"原文恢复引用：{reference}。" if has_reference else
+                       "完整资料仍保留在当前运行记录；无确定恢复引用时不得凭此占位重做原工具操作。")
+            placeholder = (header + _receipt(original) + " 已读材料已归档，沿用已提取事实；不要仅因占位重复读取。"
+                           + recover + "仅确需核对尚未掌握的细节时读取该档案；禁止重新分派或重放原操作。")
         released = len(original) - len(placeholder)
         if released <= 0:
             skip("no_net_savings", name, len(original))
@@ -350,6 +365,7 @@ def apply_context_budget(
     messages: list[dict[str, Any]], budget: ContextBudgetSettings, *,
     tools: list[dict[str, Any]] | None = None, estimated_tokens: int | None = None,
     recovery_references: Mapping[str, str] | None = None,
+    delivered_read_receipts: Mapping[str, str | None] | None = None,
     require_recovery: bool = False, plan_recovery: bool = False,
 ) -> ContextBudgetResult:
     """Normal L1 first, aggressive keep<=2 beyond the foresight soft line."""
@@ -359,6 +375,7 @@ def apply_context_budget(
                        keep_tool_uses=min(2, budget.clearing.keep_tool_uses), clear_at_least_chars=0) if emergency else budget.clearing
     cleared = clear_tool_results(messages, settings, tools=tools, estimated_tokens=before,
                                  recovery_references=recovery_references,
+                                 delivered_read_receipts=delivered_read_receipts,
                                  require_recovery=require_recovery, plan_recovery=plan_recovery)
     after = estimate_mybot_request_tokens(cleared.messages, tools) if cleared.applied else before
     return ContextBudgetResult(cleared.messages, emergency, cleared, before, after)

@@ -216,10 +216,18 @@ INSERT INTO mybot_run VALUES(1,1,1,'running','offline-working-set','2099-01-01 0
                     raw_result = {"role": "tool", "tool_call_id": f"mixed-{index}", "content": result}
                     baseline.extend([deepcopy(call), deepcopy(raw_result)])
                     file_start = len(context.get("_mybot_tool_result_files", []))
-                    shown = prepare_mybot_tool_result(result, name=name, context=context, sequence=index + 1,
-                        child=name == "dispatch_subagent", raw_result_text=result)
+                    # The full fixture value serves the counterfactual replay.
+                    # The working view receives the same short receipt as the
+                    # runtime after it has delivered this exact range once.
+                    runtime_result = request.evidence_read_shortcut(name, arguments)
+                    reused_read = runtime_result is not None
+                    if not reused_read:
+                        runtime_result = result
+                    shown = prepare_mybot_tool_result(runtime_result, name=name, context=context, sequence=index + 1,
+                        child=name == "dispatch_subagent", raw_result_text=runtime_result)
+                    request.record_evidence_page(name, arguments, f"mixed-{index}", runtime_result, shown)
                     for archived in context.get("_mybot_tool_result_files", [])[file_start:]:
-                        expected_files[archived["path"]] = result
+                        expected_files[archived["path"]] = runtime_result
                     expected_calls[f"mixed-{index}"] = deepcopy(call)
                     expected_results[f"mixed-{index}"] = shown
                     working.extend([call, {**raw_result, "content": shown}])
@@ -243,11 +251,13 @@ INSERT INTO mybot_run VALUES(1,1,1,'running','offline-working-set','2099-01-01 0
                     _assert_protocol(working)
                     final_estimate = estimate_mybot_request_tokens(outbound, tools)
                     assert final_estimate <= budget.context_window
+                    request.note_evidence_delivery(outbound)
                     per_request.append({"step": index + 1, "tool": name,
                         "full_replay_input_estimate": raw_estimate, "working_before_l1": before,
                         "after_l1_input_estimate": after_l1, "outbound_input_estimate": final_estimate,
                         "pre_l2_l1_cleared_results": projection.cleared.cleared_count,
-                        "outbound_l1_cleared_results": outbound_projection.cleared.cleared_count, "l2_applied": compacted})
+                        "outbound_l1_cleared_results": outbound_projection.cleared.cleared_count,
+                        "reused_read_receipt": reused_read, "l2_applied": compacted})
                 return per_request, l1_cleared
 
             with patch.object(compaction, "chat_completion", new=synthetic_summary), \
@@ -319,6 +329,7 @@ INSERT INTO mybot_run VALUES(1,1,1,'running','offline-working-set','2099-01-01 0
                 "cumulative_reduction_including_summary": round(1 - (sum(optimized_values) + summary_cost["input_estimate"]) / sum(raw_values), 4),
                 "baseline_over_window_requests": sum(value > budget.context_window for value in raw_values),
                 "l1_cleared_results_across_outbound_requests": l1_cleared,
+                "reused_read_receipts": sum(bool(row.get("reused_read_receipt")) for row in per_request),
                 "l2_successes": state["mid_successes"], "l2_attempts": state["mid_attempts"],
                 "recovered": {"observations": observation_count, "spill_files": file_count,
                     "committed_l2_records": len(records), "exact_fact_markers": list(FACTS),

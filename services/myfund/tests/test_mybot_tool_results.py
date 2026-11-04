@@ -135,6 +135,18 @@ INSERT INTO mybot_run(id,user_id,bot_id,status,user_message,created_at) VALUES
                 self.assertEqual(self.prepare(text, name=name), text)
         self.assertFalse(self.artifacts.exists())
 
+    def test_bounded_library_page_keeps_text_and_next_cursor_without_a_file_read(self):
+        import json
+        text = "需要核对的原文" * 700
+        page = json.dumps({"ok": True, "preview": {"type": "text", "text": text,
+            "offset": 20, "end_offset": 20 + len(text), "total_chars": 30000,
+            "next_offset": 20 + len(text)}}, ensure_ascii=False)
+        self.assertEqual(self.prepare(page, name="library_preview"), page)
+        self.assertEqual(self.outputs(), [])
+        with patch.object(config, "MYBOT_TOOL_RESULT_MAX_CHARS", 2000):
+            self.assertIn("read_run_file", self.prepare(page, name="library_preview"))
+        self.assertEqual(self.read(max_chars=200000), page)
+
     def test_child_30k_total_visible_budget_includes_pointer(self):
         text = "子任务分析" * 6000
         result = self.prepare(text, child=True)

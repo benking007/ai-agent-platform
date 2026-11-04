@@ -6,7 +6,7 @@ No I/O beyond structured application logging runs in the request hot path.
 """
 from __future__ import annotations
 
-from collections import deque
+from collections import Counter, deque
 from dataclasses import dataclass, field
 import hashlib
 import json
@@ -20,7 +20,9 @@ import uuid
 from .agent_runtime_context import estimate_mybot_request_tokens
 from .automation_prompt_context import estimate_prompt_tokens
 
-logger = logging.getLogger(__name__)
+# MyFund's Uvicorn deployment already routes this namespace at INFO. A
+# module-named app logger inherits the default root WARNING level there.
+logger = logging.getLogger("uvicorn.error.mybot_context_metrics")
 AUDIT_KEY = "_mybot_context_audit"
 _RECENT_LIMIT = 64
 
@@ -49,6 +51,22 @@ def _label(value: Any) -> str:
     return re.sub(r"[^a-zA-Z0-9_.:-]", "_", str(value or "unknown"))[:96]
 
 
+def _mounted_tool_names(tools) -> set[str]:
+    names = set()
+    for tool in tools or []:
+        function = tool.get("function") if isinstance(tool, dict) else None
+        name = function.get("name") if isinstance(function, dict) else None
+        if isinstance(name, str) and name:
+            names.add(name)
+    return names
+
+
+def _tool_label(name: Any, mounted: set[str]) -> str:
+    if isinstance(name, str) and name in mounted:
+        return _label(name)
+    return "unknown_tool"
+
+
 def _text(value: Any) -> str:
     if value is None:
         return ""
@@ -74,10 +92,11 @@ def describe_request(messages: list[dict], tools=None, *, history=None) -> dict:
     parts = dict.fromkeys(("system", "history", "current_user", "assistant", "reasoning", "tool_arguments", "tool_results", "images"), 0)
     by_tool: dict[str, dict] = {}
     call_names = {}
+    mounted = _mounted_tool_names(tools)
     for row in messages:
         for call in row.get("tool_calls") or []:
             if isinstance(call, dict):
-                call_names[call.get("id")] = _label((call.get("function") or {}).get("name"))
+                call_names[call.get("id")] = _tool_label((call.get("function") or {}).get("name"), mounted)
     for row in messages:
         role = row.get("role")
         content = row.get("content")
@@ -97,7 +116,7 @@ def describe_request(messages: list[dict], tools=None, *, history=None) -> dict:
         cost = _tokens(content)
         parts[bucket] += cost
         if role == "tool":
-            name = call_names.get(row.get("tool_call_id"), "unknown")
+            name = call_names.get(row.get("tool_call_id"), "unknown_tool")
             aggregate = by_tool.setdefault(name, {"results": 0, "tokens_estimate": 0})
             aggregate["results"] += 1
             aggregate["tokens_estimate"] += cost
@@ -143,12 +162,18 @@ def projection_metrics(*, raw, after_l1, after_l2, final, tools=None, history=No
               "outbound": describe_request(final, tools, history=history)}
     result = {"stages": stages, "fits": bool(fits)}
     if clearing is not None:
+        mounted = _mounted_tool_names(tools)
+        cleared_tools = Counter(_tool_label(call.tool_name, mounted) for call in clearing.cleared_calls) if clearing.applied else {}
         result["l1"] = {"applied": bool(clearing.applied), "cleared_results": clearing.cleared_count,
-                        "chars_freed": clearing.chars_freed}
+                        "chars_freed": clearing.chars_freed, "cleared_tools": dict(cleared_tools)}
         stats = getattr(clearing, "stats", None)
         if isinstance(stats, dict):
-            # Stats must contain counters/reasons, never result bodies.
-            result["l1"]["stats"] = stats
+            # Candidate names originate in model output. Keep numeric counts
+            # but never let an unmounted name become a log label.
+            by_tool = {}
+            for name, counts in stats.get("by_tool", {}).items():
+                by_tool.setdefault(_tool_label(name, mounted), Counter()).update(counts)
+            result["l1"]["stats"] = {**stats, "by_tool": by_tool}
     if isinstance(compaction, dict):
         result["l2"] = {key: compaction[key] for key in (
             "mid_attempts", "mid_successes", "mid_failures", "mid_last_reason",

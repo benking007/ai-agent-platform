@@ -5,7 +5,7 @@ import json
 import unittest
 
 from app.agent_runtime_context import estimate_mybot_request_tokens, is_mybot_history_evidence, mybot_history_evidence
-from app.mybot_request_context import MybotRequestContext, OBSERVATION_TOOL
+from app.mybot_request_context import MybotRequestContext, OBSERVATION_TOOL, is_evidence_read_reuse
 from app.mybot_tool_clearing import DEFAULT_CLEAR_EXCLUDE_TOOLS, apply_context_budget, resolve_context_budget_settings
 
 
@@ -17,18 +17,34 @@ def schema(name):
 def protocol(name="read_run_file", count=12, *, repeated=False):
     rows = [{"role": "system", "content": "不可变平台规则"}, {"role": "user", "content": "原始当前问题"}]
     for i in range(count):
+        offset = 0 if repeated else i * 4000
+        path = "derived/tool_outputs/report.txt"
+        body = ("同一页" if repeated else f"第{i}页") + "财报证据数值123。" * 500
+        result = {"status": "succeeded", "text": body}
+        if name == "read_run_file":
+            result = {"path": path, "content": body, "offset": offset,
+                      "total_chars": 80_000, "next_offset": offset + len(body)}
         rows.extend([
             {"role": "assistant", "content": None, "reasoning_content": "完整活动推理" + str(i),
              "tool_calls": [{"id": f"c{i}", "type": "function", "function": {
-                 "name": name, "arguments": json.dumps({"path": "report.md", "offset": 0 if repeated else i * 4000})}}]},
+                 "name": name, "arguments": json.dumps({"path": path, "offset": offset})}}]},
             {"role": "tool", "tool_call_id": f"c{i}",
-             "content": json.dumps({"status": "succeeded", "text": ("同一页" if repeated else f"第{i}页") + "财报证据数值123。" * 500}, ensure_ascii=False)}])
+             "content": json.dumps(result, ensure_ascii=False)}])
     return rows
+
+
+def register_read_pages(state, messages):
+    for call, tool in zip(messages[2::2], messages[3::2]):
+        definition = call["tool_calls"][0]["function"]
+        state.record_evidence_page(definition["name"], json.loads(definition["arguments"]),
+                                   tool["tool_call_id"], tool["content"], tool["content"])
 
 
 class ContextWorkingSetTests(unittest.TestCase):
     def test_explicit_full_default_exclusion_list_is_still_an_operator_override(self):
         state, messages = self.reader(), protocol()
+        register_read_pages(state, messages)
+        state.note_evidence_delivery(messages)
         budget = resolve_context_budget_settings(131072, {
             "MYBOT_CTX_CLEAR_EXCLUDE": ",".join(DEFAULT_CLEAR_EXCLUDE_TOOLS),
             "MYBOT_CTX_CLEAR_TRIGGER_TOKENS": 0, "MYBOT_CTX_CLEAR_KEEP_TOOL_USES": 0,
@@ -54,19 +70,24 @@ class ContextWorkingSetTests(unittest.TestCase):
     def reader(self, *, cap=16_000_000):
         return MybotRequestContext([schema("read_run_file")], token_limit=131072, archive_char_limit=cap)
 
-    def test_old_recovery_pages_are_cleared_only_after_storage_and_latest_pages_survive(self):
+    def test_old_delivered_pages_keep_receipts_without_aliases_and_latest_pages_survive(self):
         state, messages = self.reader(), protocol()
         original = deepcopy(messages)
+        register_read_pages(state, messages)
+        pending = state.project_l1(messages, self.budget(), tools=state.payload())
+        self.assertFalse(pending.cleared.applied)
+        self.assertIs(pending.messages, messages)
+        state.note_evidence_delivery(messages)
         projection = state.project_l1(messages, self.budget(), tools=state.payload())
         self.assertEqual(projection.cleared.cleared_count, 10)
         self.assertEqual(messages, original)
         self.assertEqual(projection.messages[-4:], messages[-4:])
         for call in projection.cleared.cleared_calls:
-            ref = state.observations["l1-" + call.tool_call_id]
-            self.assertEqual(ref["result"], messages[call.message_index]["content"])
-            self.assertIn("不要仅因占位重复读取", projection.messages[call.message_index]["content"])
-            page = state._read({"observation_id": ref["id"], "limit": 12000})
-            self.assertEqual(page["content"], ref["result"])
+            receipt = projection.messages[call.message_index]["content"]
+            self.assertIn('"code":"already_read"', receipt)
+            self.assertIn("财报证据数值123", receipt)
+            self.assertNotIn("原文恢复引用", receipt)
+        self.assertFalse(state.observations)
         self.assertEqual(projection.cleared.stats["reason"], "applied")
         self.assertEqual(projection.cleared.stats["skips"]["recent"], 2)
 
@@ -78,7 +99,7 @@ class ContextWorkingSetTests(unittest.TestCase):
         self.assertEqual(len(plan.cleared.cleared_calls), 10)
 
     def test_full_archive_keeps_all_originals_and_does_not_advertise_reexecution(self):
-        state, messages = self.reader(cap=0), protocol()
+        state, messages = self.reader(cap=0), protocol("fin_data_query")
         projection = state.project_l1(messages, self.budget(), tools=state.payload())
         self.assertFalse(projection.cleared.applied)
         self.assertIs(projection.messages, messages)
@@ -102,8 +123,8 @@ class ContextWorkingSetTests(unittest.TestCase):
         self.assertIn("mybot_read_observation", text)
         self.assertNotIn("按原参数重取", text)
 
-    def test_identical_read_page_has_one_stable_recovery_reference(self):
-        state, messages = self.reader(), protocol(repeated=True)
+    def test_identical_other_tool_result_has_one_stable_recovery_reference(self):
+        state, messages = self.reader(), protocol("fin_data_query", repeated=True)
         projection = state.project_l1(messages, self.budget(), tools=state.payload())
         self.assertEqual(projection.cleared.cleared_count, 10)
         self.assertEqual(len(state.observations), 1)
@@ -115,11 +136,79 @@ class ContextWorkingSetTests(unittest.TestCase):
 
     def test_explicit_operator_exclusion_is_not_relaxed_by_a_recovery_reference(self):
         state, messages = self.reader(), protocol()
+        register_read_pages(state, messages)
+        state.note_evidence_delivery(messages)
         budget = self.budget()
         budget = replace(budget, clearing=replace(budget.clearing, exclude_tools=("read_run_file",)))
         projection = state.project_l1(messages, budget, tools=state.payload())
         self.assertFalse(projection.cleared.applied)
         self.assertFalse(state.observations)
+
+    def test_only_the_original_bytes_sent_to_provider_enable_reuse(self):
+        state, messages = self.reader(), protocol(count=1)
+        register_read_pages(state, messages)
+        args = {"path": "derived/tool_outputs/report.txt"}
+        self.assertIsNone(state.evidence_read_shortcut("read_run_file", args))
+        shortened = {**messages[-1], "content": "短预览 [结果已落盘]"}
+        state.note_evidence_delivery([shortened])
+        self.assertIsNone(state.evidence_read_shortcut("read_run_file", args))
+        state.note_evidence_delivery(messages)
+        result = state.evidence_read_shortcut("read_run_file", {**args, "offset": 0, "max_chars": 16000})
+        self.assertTrue(is_evidence_read_reuse("read_run_file", result))
+        self.assertFalse(is_evidence_read_reuse("read_run_file", str(result)))
+        self.assertFalse(is_evidence_read_reuse("other_tool", result))
+        self.assertEqual(json.loads(result)["next_offset"], json.loads(messages[-1]["content"])["next_offset"])
+        self.assertNotIn("财报证据数值123", result)
+        self.assertIsNone(state.evidence_read_shortcut("read_run_file", {**args, "offset": 1}))
+        self.assertIsNone(state.evidence_read_shortcut("read_run_file", {**args, "max_chars": 256}))
+
+    def test_page_recovery_is_bounded_across_checkpoint_restore(self):
+        state, messages = self.reader(), protocol(count=5)
+        register_read_pages(state, messages)
+        state.note_evidence_delivery(messages)
+        args = {"path": "derived/tool_outputs/report.txt", "recover": True}
+        for i in range(4):
+            self.assertIsNone(state.evidence_read_shortcut("read_run_file", {**args, "offset": i * 4000}))
+        restored = self.reader()
+        restored.restore_evidence_reads(json.loads(json.dumps(state.export_evidence_reads())))
+        for offset in (0, 16_000):
+            result = restored.evidence_read_shortcut("read_run_file", {**args, "offset": offset})
+            self.assertEqual(json.loads(result)["code"], "recovery_limit")
+        self.assertIsNone(restored.evidence_read_shortcut("read_run_file", {**args, "offset": 100}))
+
+    def test_observation_eof_equivalence_and_unread_bypass_preview(self):
+        state = self.reader()
+        state.observations["p"] = {"id": "p", "tool": "evidence", "arguments": {}, "result": "完整证据"}
+        args = {"observation_id": "p", "limit": 100}
+        result = state.handle(OBSERVATION_TOOL, args)
+        state.record_evidence_page(OBSERVATION_TOOL, args, "c", result, result[:10])
+        state.note_evidence_delivery([{"role": "tool", "tool_call_id": "c", "content": result}])
+        self.assertIsNone(state.evidence_read_shortcut(OBSERVATION_TOOL, args))
+        state.record_evidence_page(OBSERVATION_TOOL, args, "c", result, result)
+        state.note_evidence_delivery([{"role": "tool", "tool_call_id": "c", "content": result}])
+        self.assertEqual(json.loads(state.evidence_read_shortcut(OBSERVATION_TOOL, {**args, "limit": 200}))["code"], "already_read")
+        self.assertIsNone(state.evidence_read_shortcut(OBSERVATION_TOOL, {**args, "part": "arguments"}))
+        self.assertIsNone(state.evidence_read_shortcut(OBSERVATION_TOOL, {**args, "observation_id": "different-owner"}))
+
+    def test_bypass_preview_cannot_create_observation_to_file_alias(self):
+        state, messages = self.reader(), protocol("fin_data_query", count=1)
+        messages[-1]["content"] += "\n[结果已落盘] path=derived/tool_outputs/report.txt"
+        budget = self.budget()
+        budget = replace(budget, clearing=replace(budget.clearing, keep_tool_uses=0))
+        projection = state.project_l1(messages, budget, tools=state.payload())
+        self.assertIs(projection.messages, messages)
+        self.assertFalse(state.observations)
+
+    def test_mutable_manifest_is_not_reused_and_old_snapshot_can_be_archived(self):
+        state, messages = self.reader(), protocol(count=3)
+        for call in messages[2::2]:
+            call["tool_calls"][0]["function"]["arguments"] = '{"path":"manifest.json"}'
+        register_read_pages(state, messages)
+        state.note_evidence_delivery(messages)
+        self.assertIsNone(state.evidence_read_shortcut("read_run_file", {"path": "manifest.json"}))
+        projected = state.project_l1(messages, self.budget(), tools=state.payload())
+        self.assertEqual(projected.cleared.cleared_count, 1)
+        self.assertIn("l1-c0", state.observations)
 
     def test_117k_history_quota_preserves_current_and_supplement_and_all_originals(self):
         state = self.reader()

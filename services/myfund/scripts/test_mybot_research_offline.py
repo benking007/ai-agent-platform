@@ -22,6 +22,7 @@ MODULES = [
     "test_mybot_context_metrics",
     "test_mybot_history_working_set",
     "test_mybot_context_working_set",
+    "test_mybot_read_replay_pipeline",
     "test_runtime_shutdown", "test_runtime_shutdown_lifespan", "test_ext_watch_shutdown",
     "test_background_tasks", "test_runtime_components", "test_schema_migrations", "test_schema_migration_reconciliation",
     "test_mybot_tool_clearing", "test_mybot_tool_results", "test_mybot_child_result_bypass",

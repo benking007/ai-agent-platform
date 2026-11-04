@@ -145,6 +145,7 @@ HARNESS_BADCASE_CONTEXT: ContextVar[dict[str, Any] | None] = ContextVar(
     "harness_badcase_context",
     default=None,
 )
+_MYBOT_EVIDENCE_REPLAY: ContextVar[Any | None] = ContextVar("mybot_evidence_replay", default=None)
 
 ANSWER_STREAM_PHASE_DRAFT_HIDDEN = "draft_hidden"
 ANSWER_DRAFT_PROGRESS_INTERVAL_SEC = 1.0
@@ -218,6 +219,7 @@ LIVE_TOOLS = frozenset(
     }
 )
 LOOP_GUARD_STREAK = 3
+MYBOT_REPLAY_ONLY_STREAK = 3
 LOOP_GUARD_ANSWER = (
     "数据获取持续失败/重复，分析已提前结束。可能原因：行情数据源（fin-data）"
     "暂时不可用或网络异常。建议稍后重试；已获取的部分数据见上方记录。"
@@ -960,6 +962,13 @@ async def _run_handler(
             or str(spec.access) != "read"
         ):
             return f"工具授权拒绝: readonly specialist boundary ({name})", None
+    # Reuse only after the same mounted-tool, skill and specialist checks as a
+    # real read. This per-invocation binding is never passed to tool arguments.
+    replay = _MYBOT_EVIDENCE_REPLAY.get()
+    if replay is not None and (context or {}).get("surface") == "mybot_local":
+        shortcut = replay.evidence_read_shortcut(name, arguments)
+        if shortcut is not None:
+            return shortcut, (spec.icon or None)
     call_args = bind_tool_context_args(name, arguments, context)
     runtime_context = context if isinstance(context, dict) else {}
     agent_run = runtime_context.get("_agent_run")
@@ -2388,6 +2397,7 @@ async def run_agent(
             if mybot_request_context is not None:
                 mybot_request_context.protocol_archive = recovered.get("protocol_archive", [])
                 mybot_request_context.observations = recovered.get("observations", {})
+                mybot_request_context.restore_evidence_reads(recovered.get("evidence_reads"))
                 from .mybot_request_context import CHECKPOINT_PREFIX
                 mybot_request_context.checkpoint = next((row for row in messages
                     if row.get("role") == "user" and isinstance(row.get("content"), str)
@@ -2445,6 +2455,9 @@ async def run_agent(
     last_round_sig: tuple[tuple[str, str], ...] | None = None
     last_result_sig: tuple[str, ...] | None = None
     identical_streak = 0
+    replay_only_signature = None
+    replay_only_streak = 0
+    replay_guidance_sent = False
     upstream_streak = 0
     empty_streak = 0
     wrapup_injected = False
@@ -2508,6 +2521,10 @@ async def run_agent(
             sent_identity = await asyncio.to_thread(request_identity, args[2], kwargs.get("tools"))
         response = await metered_completion(*args, **kwargs)
         if mybot_input_tokens is not None and isinstance(response, dict):
+            # Failed requests and filtered completions do not establish that a
+            # full page was available for a subsequent model decision.
+            if mybot_request_context is not None and response.get("finish_reason") not in {"content_filter", "error"}:
+                await asyncio.to_thread(mybot_request_context.note_evidence_delivery, args[2])
             from .mybot_transcript_compaction import run_budget_state
             piece = response.get("usage") or {}
             value = piece.get("prompt_tokens", piece.get("input_tokens")) if isinstance(piece, dict) else None
@@ -2659,6 +2676,7 @@ async def run_agent(
                     clearing=initial_projection.cleared if initial_projection else None,
                     compaction=budget_state, fits=fits)
                 request_audit["history_projection"] = history_projection
+                request_audit["evidence_reads"] = dict(mybot_request_context.evidence_read_stats)
                 if not fits:
                     logger.info("mybot context rejected user=%s bot=%s run=%s metrics=%s",
                         context.get("user_id"), context.get("bot_id"), context.get("run_id"),
@@ -2891,17 +2909,26 @@ async def run_agent(
             if name not in (request_tool_allowlist or []):
                 return f"未知或本轮未挂载工具: {name}", None
             if name in RESERVED_TOOLS:
+                shortcut = mybot_request_context.evidence_read_shortcut(name, arguments)
+                if shortcut is not None:
+                    return shortcut, None
                 return mybot_request_context.handle(name, arguments), None
             allowlist = request_tool_allowlist
-        result = await _run_handler(name, arguments, allowlist, tool_context)
+        replay_token = _MYBOT_EVIDENCE_REPLAY.set(mybot_request_context)
+        try:
+            result = await _run_handler(name, arguments, allowlist, tool_context)
+        finally:
+            _MYBOT_EVIDENCE_REPLAY.reset(replay_token)
         if isinstance(tool_context, dict) and tool_context.get("_mybot_research"):
             # The evidence service independently verifies ownership, the
             # immutable read-only scope and failure/empty results. It records
             # raw tool receipts, never model assertions or derived catalog text.
             try:
                 from .research_evidence import record_observation
+                from .mybot_request_context import is_evidence_read_reuse
 
-                record_observation(tool_context, name, arguments, result[0])
+                if not is_evidence_read_reuse(name, result[0]):
+                    record_observation(tool_context, name, arguments, result[0])
             except Exception:
                 # Missing receipt remains unverified at the findings gate;
                 # don't turn a successful read into a forged success or rerun.
@@ -3784,7 +3811,11 @@ async def run_agent(
 
             round_sig = _round_tool_signature(calls)
             live_round = _round_is_live(calls)
-            if not _tool_timeout_policy_enabled(context) and not live_round:
+            # A verified already-read receipt is not a broken source. Give
+            # the next decision a chance to advance to a new range or finish.
+            if round_sig == replay_only_signature:
+                identical_streak = 0
+            elif not _tool_timeout_policy_enabled(context) and not live_round:
                 if round_sig == last_round_sig:
                     identical_streak += 1
                 else:
@@ -3823,6 +3854,7 @@ async def run_agent(
                 }
             )
             result_previews: list[str] = []
+            reused_evidence_count = 0
             prefetched_results = {}
             if work_executor is not None:
                 work_executor.prefetch_durations = {}
@@ -4074,6 +4106,11 @@ async def run_agent(
                             )
                     else:
                         tool_failure_streaks[name] = 0
+                if mybot_request_context is not None:
+                    from .mybot_request_context import is_evidence_read_reuse
+                    if is_evidence_read_reuse(name, result_text):
+                        tool_trace_status = "reused"
+                        reused_evidence_count += 1
                 tool_duration_ms = max(
                     0, round((time.monotonic() - tool_started_at) * 1000)
                 )
@@ -4235,6 +4272,9 @@ async def run_agent(
                     message_result = await asyncio.to_thread(prepare_mybot_tool_result,
                         message_result, name=name, context=context, sequence=tool_output_sequence,
                         child=name in {"dispatch_subagent", "dispatch_to_expert"}, raw_result_text=result_text)
+                if mybot_request_context is not None:
+                    mybot_request_context.record_evidence_page(
+                        name, call["_args"], call["id"], result_text, message_result)
                 messages.append(
                     {
                         "role": "tool",
@@ -4256,6 +4296,8 @@ async def run_agent(
                     "tool_names": list(tool_names), "checkpointed_at": time.time()}
                 if "_mybot_transcript_budget_state" in context:
                     checkpoint_payload["_mybot_transcript_budget_state"] = context["_mybot_transcript_budget_state"]
+                if mybot_request_context is not None:
+                    checkpoint_payload["evidence_reads"] = mybot_request_context.export_evidence_reads()
                 for key in ("_mybot_research_evidence_state", "_mybot_research_findings_state", "_research_models", "_mybot_research_prior_state", "_mybot_research_spec", "_mybot_research_guides", "_mybot_turn_questions"):
                     if key in context:
                         checkpoint_payload[key] = context[key]
@@ -4286,6 +4328,24 @@ async def run_agent(
                 and completed_tool_rounds >= child_evidence_round_limit
             ):
                 return await _finish_gracefully("evidence_round_budget")
+            if reused_evidence_count == len(calls):
+                replay_only_signature = round_sig
+                replay_only_streak += 1
+                if replay_only_streak >= MYBOT_REPLAY_ONLY_STREAK:
+                    _observation_checkpoint(context, "evidence_replay_stalled", round=_round + 1,
+                                            consecutive_rounds=replay_only_streak)
+                    if _bounded_child_runtime(role_key, context):
+                        return await _finish_gracefully("repeated_evidence")
+                    return await _finish_invest("连续重复已读资料，未获得新证据",
+                                                finish_reason="repeated_evidence")
+                if replay_only_streak >= 2 and not replay_guidance_sent:
+                    replay_guidance_sent = True
+                    messages.append({"role": "system", "content":
+                        "刚才的回执表示该页已读，并非取证失败。沿用已核对的事实，"
+                        "直接推进尚未完成的研究或作答；只读取确需核对的未读范围。"})
+                continue
+            replay_only_signature = None
+            replay_only_streak = 0
             if live_round and not _tool_timeout_policy_enabled(context):
                 # 分类：故障（上游不可达）> 全空结果（正常业务）> 正常结果签名比对
                 non_empty_previews = [
