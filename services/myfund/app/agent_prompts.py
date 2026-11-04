@@ -23,6 +23,7 @@ SERVICE_DIR = Path(__file__).resolve().parent.parent
 AGENTS_ROLE_BY_INPUT = {
     "default": "invest",
     "invest": "invest",
+    "mybot": "invest",
     "creator": "creator",
     "executor": "executor",
     "distill": "distill",
