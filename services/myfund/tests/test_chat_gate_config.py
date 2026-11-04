@@ -179,7 +179,9 @@ class ChatGateConfigTests(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 200, response.text)
         body = response.json()
-        self.assertEqual(set(body), {"chat_gate", "automation_engine", "tool_groups"})
+        self.assertEqual(
+            set(body), {"chat_gate", "automation_engine", "micro_research", "tool_groups"}
+        )
         self.assertEqual(body["chat_gate"], get_chat_gate_config_document().to_dict())
         automation_response = self.client.get(
             "/api/admin/automation-config", headers=self.admin_headers

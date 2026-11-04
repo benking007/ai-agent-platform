@@ -9,6 +9,7 @@ import {
 } from '../api/client.js';
 import AppShell from '../components/AppShell.jsx';
 import { AutomationEngineConfigFields } from '../components/AutomationEngineConfigForm.jsx';
+import MicroResearchConfigPanel from '../components/MicroResearchConfigPanel.jsx';
 import {
   automationConfigPayload,
   enabledModelItems,
@@ -55,6 +56,8 @@ export default function HarnessConfig() {
   const [automationNotice, setAutomationNotice] = useState('');
   const [chatFieldErrors, setChatFieldErrors] = useState({});
   const [automationFieldErrors, setAutomationFieldErrors] = useState({});
+  const [microRefreshKey, setMicroRefreshKey] = useState(0);
+  const [microBusy, setMicroBusy] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -205,7 +208,7 @@ export default function HarnessConfig() {
     }
   };
 
-  const busy = loading || chatSaving || automationSaving;
+  const busy = loading || chatSaving || automationSaving || microBusy;
 
   return (
     <AppShell>
@@ -227,7 +230,10 @@ export default function HarnessConfig() {
                 <h1 className="page-title">{t('admin.harnessTitle')}</h1>
                 <p className="page-sub">{t('admin.harnessSubtitle')}</p>
               </div>
-              <button type="button" className="btn-secondary" onClick={loadConfig} disabled={busy}>
+              <button type="button" className="btn-secondary" onClick={() => {
+                loadConfig();
+                setMicroRefreshKey((key) => key + 1);
+              }} disabled={busy}>
                 {t('common.refresh')}
               </button>
             </header>
@@ -435,6 +441,7 @@ export default function HarnessConfig() {
                 </section>
               </>
             )}
+            <MicroResearchConfigPanel refreshKey={microRefreshKey} onBusyChange={setMicroBusy} />
           </>
         )}
       </div>

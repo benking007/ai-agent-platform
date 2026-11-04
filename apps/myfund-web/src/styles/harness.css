@@ -121,6 +121,22 @@
   margin-top: 22px;
 }
 
+.micro-research-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  margin-bottom: 20px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.micro-research-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
 @media (max-width: 860px) {
   .harness-tool-grid {
     grid-template-columns: 1fr;
@@ -128,6 +144,15 @@
 }
 
 @media (max-width: 720px) {
+  .micro-research-actions {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .micro-research-buttons button {
+    flex: 1 1 auto;
+  }
+
   .harness-section-body {
     padding: 18px;
   }

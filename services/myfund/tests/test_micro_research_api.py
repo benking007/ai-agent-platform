@@ -123,7 +123,7 @@ class MicroResearchApiTests(unittest.TestCase):
         self.assertEqual(public.status_code, 200)
         self.assertEqual(public.json()["html"], "<main>one</main>")
         self.assertIn("no-store", public.headers["cache-control"])
-        for secret in ("owner_user_id", "prompt", "billing_run_id", "workspace", "usage"):
+        for secret in ("owner_user_id", "prompt", "billing_run_id", "workspace", "usage", "limits"):
             self.assertNotIn(secret, public.text)
         second, _ = self._green("<main>two</main>")
         self.assertEqual(second["latest_version"], 2)
@@ -160,7 +160,8 @@ class MicroResearchApiTests(unittest.TestCase):
         self.assertTrue(store.claim_run(1, self.app["id"], run["id"]))
         self.assertFalse(store.claim_run(1, self.app["id"], run["id"]))
         self.assertEqual(store.expired_run_contexts(), [])
-        self.assertEqual(store.expired_run_contexts(utc_now() + timedelta(minutes=12)),
+        self.assertEqual(store.expired_run_contexts(utc_now() + timedelta(minutes=12)), [])
+        self.assertEqual(store.expired_run_contexts(utc_now() + timedelta(seconds=run["limits"]["max_seconds"] + 121)),
                          [{"user_id": 1, "app_id": self.app["id"], "run_id": run["id"], "status": "running"}])
         store.finish_run(1, self.app["id"], run["id"], "failed", billing={"status": "refund_pending"})
         self.assertEqual(store.expired_run_contexts()[0]["status"], "failed")

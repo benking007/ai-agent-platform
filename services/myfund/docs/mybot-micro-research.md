@@ -99,7 +99,8 @@ const data = await invstbotMicro.mcp({server: 'public-research', tool: 'quote', 
 - 专用会话仅挂 `invstbot_write_file/edit_file/grep/bash/test/visual_qa` 和上述公开读取工具。
 - `invstbot_bash` 是受限工作区命令语法，支持 pwd / ls / cat / grep / 测试别名，**不启动任意 shell 或解释器**。
 - 拒绝工作区外路径、symlink / hardlink、敏感文件、额外包文件和超额内容；写操作记录审计摘要。
-- 最多 24 次模型调用、3 次修复（初次检查之外）、600 秒，累计输入输出最多 18 万 token，其中输出最多 4.8 万。
+- 默认最多 150 次模型调用、8 次修复（初次检查之外）、60 分钟，累计输入输出最多 400 万 token，其中输出最多 51.2 万；单次输出最多 32,768 token，且受所选模型自身输出上限约束。上下文最多 40 万字符，单轮最多 12 个工具调用。
+- 管理员在 Myfund 后台「Harness 配置 → 微投研面板开发预算」修改这些上限。保存后对新提交的任务生效；排队中和运行中的任务保留提交时的预算快照。任务开始执行时重新计算租期，覆盖完整生成时限与 120 秒结算宽限，不受旧的 10 分钟回收规则影响。升级前没有快照的任务沿用旧预算。
 - 累计实际 usage，按现有对话的模型单价和缓存折扣一次结算，避免逐次取整改变价格。不使用 ExpertCall 账本。
 - 成功扣点与 `passed` 状态在同一事务提交。失败不收生成点；已产生扣点以同一账单幂等退款，不增加购买/赠送累计值。
 - 取消、超时和进程恢复都先检查状态，成功提交后不会误退；退款失败标记 `refund_pending` 并由恢复扫描重试。
@@ -108,6 +109,12 @@ const data = await invstbotMicro.mcp({server: 'public-research', tool: 'quote', 
 每账号最多 50 应用、2 个并发生成，每应用最多 1 个并发；每小时 20 次生成。每应用保存版本总量限 5 MiB；工作区保留最近 8 份终态草稿，审计保留 7 日。删除会释放版本和工作区；生成中或退款未结清时不允许删除。
 
 ## API
+
+管理员接口（既有管理员认证）：`GET /api/admin/micro-research-config` 返回当前配置、默认值、可配置范围和更新信息；`PUT` 接受需要修改的预算字段并合并保存。不影响普通聊天配置，不需要新增数据库表或列，配置存于既有 `app_settings`。
+
+```json
+{"max_calls":150,"max_repairs":8,"max_seconds":3600,"max_total_tokens":4000000,"max_output_tokens":512000,"max_context_chars":400000,"max_reply_tokens":32768,"max_tool_calls":12}
+```
 
 所有者接口（既有用户认证）：
 

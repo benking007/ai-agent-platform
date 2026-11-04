@@ -17,13 +17,21 @@ from fastapi import HTTPException
 
 from . import config
 from .db import _is_mysql_conn, get_conn, table_columns, transaction_scope
+from .micro_research_config import MicroResearchLimits, get_micro_research_limits
 from .time_semantics import format_utc_storage, utc_now
 
 MAX_APPS = 50
 MAX_ACTIVE_RUNS = 2
 MAX_PACKAGE_BYTES = 1024 * 1024
 MAX_APP_RELEASE_BYTES = 5 * 1024 * 1024
-RUN_LEASE_SECONDS = 660
+RUN_LEASE_GRACE_SECONDS = 120
+# Runs created before budget snapshots keep the execution policy they started
+# with. In particular, current admin settings must never expand an old run.
+LEGACY_RUN_LIMITS = MicroResearchLimits(
+    max_calls=24, max_repairs=3, max_seconds=600, max_total_tokens=180_000,
+    max_output_tokens=48_000, max_context_chars=180_000,
+    max_reply_tokens=16_000, max_tool_calls=12,
+)
 ACTIVE = ("queued", "running")
 _ID = re.compile(r"^[a-f0-9]{32}$")
 _TOKEN = re.compile(r"^[A-Za-z0-9_-]{43}$")
@@ -53,6 +61,29 @@ def _decode(value: Any, fallback: Any) -> Any:
         return json.loads(value)
     except (TypeError, ValueError):
         return fallback
+
+
+def run_limits(run: dict) -> MicroResearchLimits:
+    """Read a complete server-owned snapshot without consulting live config.
+
+    Both raw database JSON and the decoded progress returned to a worker are
+    accepted. Partial or invalid snapshots belong to the legacy policy: filling
+    missing keys from today's defaults could silently increase an old budget.
+    """
+    progress = run.get("progress")
+    if isinstance(progress, str):
+        progress = _decode(progress, [])
+    if not isinstance(progress, list) or not progress or not isinstance(progress[0], dict):
+        return LEGACY_RUN_LIMITS
+    metadata = progress[0]
+    snapshot = metadata.get("limits")
+    if (metadata.get("stage") != "prepare" or not isinstance(snapshot, dict)
+            or set(snapshot) != set(LEGACY_RUN_LIMITS.to_dict())):
+        return LEGACY_RUN_LIMITS
+    try:
+        return MicroResearchLimits.from_dict(snapshot)
+    except (TypeError, ValueError, OverflowError):
+        return LEGACY_RUN_LIMITS
 
 
 def _workspace_base() -> Path:
@@ -104,6 +135,7 @@ def _run_info(row, *, private: bool = False) -> dict:
     result["run_id"] = row["id"]
     for key in _JSON_FIELDS:
         result[key] = _decode(row[key], [] if key == "progress" else {})
+    result["limits"] = run_limits(result).to_dict()
     if private:
         result.update({key: row[key] for key in ("user_id", "bot_id", "prompt", "workspace", "artifact_hash", "lease_expires_at")})
     return result
@@ -162,6 +194,10 @@ def create_app(uid: int, title: str, prompt: str, bot_id: int | None = None) -> 
 
 def create_run(uid: int, app_id: str, prompt: str | None = None) -> dict:
     _ensure()
+    # Config reads may fall back when an optional settings table is absent.
+    # Resolve them before opening the run's transaction, then freeze this run.
+    limits = get_micro_research_limits()
+    progress = [{"stage": "prepare", "message": "准备生成", "limits": limits.to_dict()}]
     with transaction_scope() as conn:
         # The user lock bounds concurrent generations across different apps.
         conn.execute("SELECT id FROM user WHERE id=?" + _lock(conn), (uid,)).fetchone()
@@ -187,9 +223,9 @@ def create_run(uid: int, app_id: str, prompt: str | None = None) -> dict:
         for item in old:
             _remove_workspace(uid, app_id, item["id"])
         workspace.mkdir(parents=True, exist_ok=False, mode=0o700)
-        lease = format_utc_storage(utc_now() + timedelta(seconds=RUN_LEASE_SECONDS))
-        conn.execute("INSERT INTO micro_research_run(id,app_id,user_id,bot_id,prompt,workspace,status,progress,`usage`,billing,self_test,created_at,updated_at,lease_expires_at) VALUES(?,?,?,?,?,?,'queued','[]','{}','{}','{}',?,?,?)",
-                     (rid, app_id, uid, app["bot_id"], text, str(workspace), now, now, lease))
+        lease = format_utc_storage(utc_now() + timedelta(seconds=limits.max_seconds + RUN_LEASE_GRACE_SECONDS))
+        conn.execute("INSERT INTO micro_research_run(id,app_id,user_id,bot_id,prompt,workspace,status,progress,`usage`,billing,self_test,created_at,updated_at,lease_expires_at) VALUES(?,?,?,?,?,?,'queued',?,'{}','{}','{}',?,?,?)",
+                     (rid, app_id, uid, app["bot_id"], text, str(workspace), _json(progress), now, now, lease))
         conn.execute("UPDATE micro_research_app SET latest_run_id=?,prompt=?,updated_at=? WHERE id=?", (rid, text, now, app_id))
         return _run_info(_run(conn, uid, app_id, rid), private=True)
 
@@ -212,8 +248,15 @@ def claim_run(uid: int, app_id: str, run_id: str) -> bool:
     _ensure()
     with transaction_scope() as conn:
         _own(conn, uid, app_id, lock=True)
-        return conn.execute("UPDATE micro_research_run SET status='running',updated_at=? WHERE id=? AND app_id=? AND user_id=? AND status='queued'",
-                            (format_utc_storage(), run_id, app_id, uid)).rowcount == 1
+        run = conn.execute("SELECT status,progress FROM micro_research_run WHERE id=? AND app_id=? AND user_id=?",
+                           (run_id, app_id, uid)).fetchone()
+        if run is None or run["status"] != "queued":
+            return False
+        limits = run_limits({"progress": run["progress"]})
+        now = utc_now()
+        lease = format_utc_storage(now + timedelta(seconds=limits.max_seconds + RUN_LEASE_GRACE_SECONDS))
+        return conn.execute("UPDATE micro_research_run SET status='running',updated_at=?,lease_expires_at=? WHERE id=? AND app_id=? AND user_id=? AND status='queued'",
+                            (format_utc_storage(now), lease, run_id, app_id, uid)).rowcount == 1
 
 
 def update_run(uid: int, app_id: str, run_id: str, **fields) -> dict:
@@ -276,11 +319,14 @@ def complete_run_with_billing(uid: int, app_id: str, run_id: str, finalize_billi
 
 
 def fail_run_with_billing(uid: int, app_id: str, run_id: str, finalize_billing,
-                         *, error: str, self_test=None, usage=None) -> dict:
+                         *, error: str, self_test=None, usage=None,
+                         only_if_expired: bool = False) -> dict:
     """Atomically fence a failed run and settle/refund it, ignoring green runs.
 
     Re-read the status under the same app lock used by successful completion;
     a sweeper's previously observed status is never sufficient to issue money.
+    Recovery also rechecks the current lease: a queued run may have been
+    claimed with a full new execution window since the sweeper selected it.
     If the callback raises, the unit of work rolls back. Callers can retry this
     same interface with a pending-status callback to durably schedule recovery.
     """
@@ -291,6 +337,13 @@ def fail_run_with_billing(uid: int, app_id: str, run_id: str, finalize_billing,
         run = _run(conn, uid, app_id, run_id)
         if run["status"] in {"passed", "published"}:
             return _run_info(run, private=True)
+        if only_if_expired:
+            expired = (run["status"] in ACTIVE
+                       and run["lease_expires_at"] < format_utc_storage(utc_now()))
+            pending = (run["status"] == "failed"
+                       and _decode(run["billing"], {}).get("status") == "refund_pending")
+            if not expired and not pending:
+                return _run_info(run, private=True)
         billing = finalize_billing()
         if not isinstance(billing, dict):
             raise ValueError("billing finalizer must return a mapping")

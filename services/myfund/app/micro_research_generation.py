@@ -17,12 +17,6 @@ from .micro_research_billing import gate_generation, refund_generation, settle_g
 from .mybot_models import resolve_mybot_model
 
 logger = logging.getLogger(__name__)
-MAX_CALLS = 24
-MAX_REPAIRS = 3
-MAX_SECONDS = 600
-MAX_TOTAL_TOKENS = 180_000
-MAX_OUTPUT_TOKENS = 48_000
-MAX_CONTEXT_CHARS = 180_000
 
 SYSTEM_PROMPT = """你是 MyBot 微投研应用生成器。当前是独立的微投研会话，不是普通聊天。
 依据用户要求在本次工作区创建真实可交互、可自测的单页面板，用提供的写文件工具，不在回答里贴代码代替写文件。
@@ -104,14 +98,25 @@ async def generate_app(user_id: int, app_id: str, run_id: str) -> None:
     completion_task = None
     progress = []
     try:
-        async with asyncio.timeout(MAX_SECONDS):
+        context = await asyncio.to_thread(store.load_run_context, user_id, app_id, run_id)
+        run = context["run"]
+        limits = store.run_limits(run)
+        # Keep the server-owned submission snapshot even when old progress
+        # entries are bounded. Admin edits only affect subsequently queued runs.
+        progress.append({"stage": "prepare", "message": "准备生成", "limits": limits.to_dict()})
+
+        def progress_tail():
+            return [progress[0], *progress[1:][-31:]]
+
+        async with asyncio.timeout(limits.max_seconds):
             from .micro_research_validation import browser_preflight
             if not (await asyncio.to_thread(browser_preflight))["ok"]:
                 raise RuntimeError("browser_unavailable")
-            context = await asyncio.to_thread(store.load_run_context, user_id, app_id, run_id)
-            run = context["run"]
             model_key = (await asyncio.to_thread(resolve_mybot_model)).key
             await asyncio.to_thread(gate_generation, user_id, model_key, run_id)
+            from .agent_runtime import _resolve_max_tokens
+            reply_limit = min(limits.max_reply_tokens,
+                              await asyncio.to_thread(_resolve_max_tokens, model_key))
 
             audit_failures = []
 
@@ -127,23 +132,28 @@ async def generate_app(user_id: int, app_id: str, run_id: str) -> None:
             messages = [{"role": "system", "content": SYSTEM_PROMPT},
                         {"role": "user", "content": str(run["prompt"])}]
             repairs = 0
-            for iteration in range(MAX_CALLS):
-                if len(json.dumps(messages, ensure_ascii=False)) > MAX_CONTEXT_CHARS:
+            for iteration in range(limits.max_calls):
+                if len(json.dumps(messages, ensure_ascii=False)) > limits.max_context_chars:
                     raise RuntimeError("context_budget_exceeded")
-                progress.append({"stage": "generating", "step": iteration + 1, "max_steps": MAX_CALLS,
+                remaining_total = limits.max_total_tokens - usage["input_tokens"] - usage["output_tokens"]
+                remaining_output = limits.max_output_tokens - usage["output_tokens"]
+                if min(remaining_total, remaining_output) <= 0:
+                    raise RuntimeError("token_budget_exceeded")
+                progress.append({"stage": "generating", "step": iteration + 1, "max_steps": limits.max_calls,
                                  "message": "正在生成应用" if repairs == 0 else "正在修复自测问题"})
                 await asyncio.to_thread(store.update_run, user_id, app_id, run_id,
-                                       progress=progress[-32:], usage=usage)
+                                       progress=progress_tail(), usage=usage)
                 response = await chat_completion(model_key, messages,
-                    tools=[*MICRO_TOOL_SCHEMAS, *PUBLIC_TOOLS], max_tokens=16_000,
+                    tools=[*MICRO_TOOL_SCHEMAS, *PUBLIC_TOOLS],
+                    max_tokens=min(reply_limit, remaining_total, remaining_output),
                     role="mybot")
                 _add_usage(usage, response.get("usage") or {})
                 await asyncio.to_thread(store.update_run, user_id, app_id, run_id, usage=usage)
-                if (usage["input_tokens"] + usage["output_tokens"] > MAX_TOTAL_TOKENS
-                        or usage["output_tokens"] > MAX_OUTPUT_TOKENS):
+                if (usage["input_tokens"] + usage["output_tokens"] > limits.max_total_tokens
+                        or usage["output_tokens"] > limits.max_output_tokens):
                     raise RuntimeError("token_budget_exceeded")
                 calls = response.get("tool_calls") or []
-                if len(calls) > 12:
+                if len(calls) > limits.max_tool_calls:
                     raise RuntimeError("tool_budget_exceeded")
                 message = {"role": "assistant", "content": response.get("content") or ""}
                 if "reasoning_content" in response:
@@ -172,7 +182,7 @@ async def generate_app(user_id: int, app_id: str, run_id: str) -> None:
                 if calls:
                     continue
                 progress.append({"stage": "testing", "message": "正在检查应用与交互"})
-                await asyncio.to_thread(store.update_run, user_id, app_id, run_id, progress=progress[-32:])
+                await asyncio.to_thread(store.update_run, user_id, app_id, run_id, progress=progress_tail())
                 test = await workspace.execute("invstbot_test", {})
                 visual = await workspace.execute("invstbot_visual_qa", {})
                 if audit_failures:
@@ -182,7 +192,7 @@ async def generate_app(user_id: int, app_id: str, run_id: str) -> None:
                 except (ValueError, RuntimeError):
                     repairs += 1
                     report = {"status": "failed", "test": test, "visual_qa": visual}
-                    if repairs > MAX_REPAIRS:
+                    if repairs > limits.max_repairs:
                         raise RuntimeError("self_test_failed")
                     messages.append({"role": "user", "content": "服务器自测未通过，请修复后重新提交：" +
                                      json.dumps(report, ensure_ascii=False, default=str)[:18_000]})
@@ -257,7 +267,8 @@ async def recover_expired_generations() -> int:
                 from .points import _user_account_lock
                 with _user_account_lock(uid):
                     return store.fail_run_with_billing(uid, aid, rid,
-                        lambda: refund_generation(uid, rid), error="generation_interrupted")
+                        lambda: refund_generation(uid, rid), error="generation_interrupted",
+                        only_if_expired=True)
             result = await asyncio.to_thread(abort_stale)
             if result["status"] == "failed":
                 count += 1

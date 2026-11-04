@@ -53,6 +53,7 @@ from .fund_strategy_admin import router as fund_strategy_admin_router
 from .guides_files import router as guides_files_router
 from .hard_rules import router as hard_rules_router
 from .harness_admin import router as harness_admin_router
+from .micro_research_admin import router as micro_research_admin_router
 from .holdings import router as holdings_router
 from .index_files import router as index_files_router
 from .knowledge_routes import router as knowledge_router
@@ -676,6 +677,7 @@ app.include_router(expert_router)
 app.include_router(share_router)  # 对话分享：鉴权管理 + token 公开只读
 app.include_router(chat_gate_admin_router)
 app.include_router(harness_admin_router)
+app.include_router(micro_research_admin_router)
 app.include_router(artifacts_router)  # 路由内已含 /api/artifacts 前缀
 app.include_router(templates_router)
 app.include_router(models_router)

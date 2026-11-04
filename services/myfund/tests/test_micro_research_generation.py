@@ -17,6 +17,7 @@ from app.db import get_conn
 from app.micro_research_billing import (
     generation_billing, refund_generation, settle_generation,
 )
+from app.micro_research_config import MicroResearchLimits
 from app.points import consume_points, reset_reserved_column_cache
 
 MANIFEST = {"schema_version": 1, "title": "公开行情", "summary": "行情观察",
@@ -81,6 +82,12 @@ class GenerationTests(unittest.IsolatedAsyncioTestCase):
         await generation.generate_app(1, self.app["id"], self.run["id"])
         return store.get_run(1, self.app["id"], self.run["id"])
 
+    def set_limits(self, **changes):
+        limits = MicroResearchLimits.from_dict(changes)
+        store.update_run(1, self.app["id"], self.run["id"], progress=[
+            {"stage": "prepare", "message": "准备生成", "limits": limits.to_dict()}])
+        return limits
+
     async def test_complete_generation_aggregate_charge_save_and_share(self):
         calls = []
         responses = model_responses()
@@ -124,11 +131,56 @@ class GenerationTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_red_tests_no_publish_and_bounded_repairs(self):
         replies = model_responses()
-        with patch.object(generation, "chat_completion", new=AsyncMock(side_effect=[replies[0]] + [replies[1]] * 4)), patch(
+        limits = self.set_limits(max_repairs=1)
+        with patch.object(generation, "chat_completion", new=AsyncMock(
+            side_effect=[replies[0]] + [replies[1]] * (limits.max_repairs + 1))) as llm, patch(
             "app.micro_research_tools.run_browser_check", new=AsyncMock(return_value={"ok": False, "errors": ["console_error"]})):
             result = await self.generate()
         self.assertEqual(result["status"], "failed")
         self.assertEqual(result["error"], "self_test_failed")
+        self.assertEqual(llm.await_count, 3)
+        self.assertEqual(self.balance(), 10000)
+
+    async def test_new_budget_can_finish_beyond_old_token_limits(self):
+        replies = model_responses()
+        for response in replies:
+            response["usage"] = {"input_tokens": 100000, "output_tokens": 30000}
+        with patch.object(generation, "chat_completion", new=AsyncMock(side_effect=replies)), patch(
+            "app.micro_research_tools.run_browser_check", new=AsyncMock(return_value={"ok": True, "errors": []})):
+            result = await self.generate()
+        self.assertEqual(result["status"], "passed")
+        self.assertEqual(result["usage"]["input_tokens"], 200000)
+        self.assertEqual(result["usage"]["output_tokens"], 60000)
+        self.assertEqual(result["progress"][0]["limits"], result["limits"])
+
+    async def test_output_request_respects_model_and_remaining_run_budget(self):
+        self.set_limits(max_total_tokens=10000, max_output_tokens=2048, max_reply_tokens=2048)
+        replies = model_responses()
+        replies[0]["usage"] = {"input_tokens": 200, "output_tokens": 1500}
+        replies[1]["usage"] = {"input_tokens": 200, "output_tokens": 500}
+        with patch("app.agent_runtime._resolve_max_tokens", return_value=1800), patch.object(
+            generation, "chat_completion", new=AsyncMock(side_effect=replies)) as llm, patch(
+            "app.micro_research_tools.run_browser_check", new=AsyncMock(return_value={"ok": True, "errors": []})):
+            result = await self.generate()
+        self.assertEqual(result["status"], "passed")
+        self.assertEqual([call.kwargs["max_tokens"] for call in llm.await_args_list], [1800, 548])
+
+    async def test_configured_model_call_limit_stops_unfinished_work(self):
+        self.set_limits(max_calls=2)
+        with patch.object(generation, "chat_completion", new=AsyncMock(
+            side_effect=[model_responses()[0], model_responses()[0]])) as llm:
+            result = await self.generate()
+        self.assertEqual(llm.await_count, 2)
+        self.assertEqual(result["error"], "generation_budget_exceeded")
+        self.assertEqual(result["limits"]["max_calls"], 2)
+        self.assertEqual(result["progress"][0]["limits"], result["limits"])
+        self.assertEqual(self.balance(), 10000)
+
+    async def test_configured_tool_batch_limit_is_enforced(self):
+        self.set_limits(max_tool_calls=1)
+        with patch.object(generation, "chat_completion", new=AsyncMock(return_value=model_responses()[0])):
+            result = await self.generate()
+        self.assertEqual(result["error"], "tool_budget_exceeded")
         self.assertEqual(self.balance(), 10000)
 
     async def test_missing_browser_before_model_is_free(self):

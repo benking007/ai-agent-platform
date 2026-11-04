@@ -584,6 +584,12 @@ export const harnessAdminApi = {
   get: () => api.get('/admin/harness-config'),
 };
 
+// 微投研面板开发预算；独立于普通对话与子代理，GET/PUT 均要求管理员权限。
+export const microResearchAdminApi = {
+  get: (options) => api.get('/admin/micro-research-config', options),
+  update: (payload) => api.put('/admin/micro-research-config', payload),
+};
+
 // Agent harness 约束文件管理接口；所有操作由后端校验 admin 权限。
 export const agentsFilesApi = {
   list: () => api.get('/admin/agents-files'),
