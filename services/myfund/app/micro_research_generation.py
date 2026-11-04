@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 from pathlib import Path
 
 from fastapi import HTTPException
@@ -84,6 +85,232 @@ async def _dispatch(workspace, name: str, arguments: dict):
     return await workspace.execute(name, arguments)
 
 
+# Older rounds keep path/symbol receipts. Bodies at or above this size are the
+# HTML and page dumps that exhaust the character budget before tokens do.
+STALE_TOOL_PAYLOAD_CHARS = 2_000
+_ARGUMENT_MARKER_RE = re.compile(r"^\[elided tool_arguments: [^;\]]{1,120}; chars=\d+\]$")
+_RESULT_MARKER_RE = re.compile(r"^\[elided tool_result: [^;\]]{1,120}; chars=\d+\]$")
+_KEEP_ARGUMENT_KEYS = ("path", "symbol", "market", "action", "server", "tool", "url", "selector")
+_RESULT_SUMMARY_KEYS = ("ok", "path", "error", "bytes", "status", "truncated")
+
+
+def _marker(kind: str, label: str, chars: int) -> str:
+    safe = re.sub(r"[^0-9A-Za-z_ ./:-]", "", label).strip()[:120] or "tool"
+    return f"[elided {kind}: {safe}; chars={int(chars)}]"
+
+
+def _is_large_payload(value) -> bool:
+    if isinstance(value, str):
+        return len(value) >= STALE_TOOL_PAYLOAD_CHARS
+    if isinstance(value, (dict, list)):
+        return len(json.dumps(value, ensure_ascii=False, separators=(",", ":"))) >= STALE_TOOL_PAYLOAD_CHARS
+    return False
+
+
+def _arguments_already_elided(payload: dict) -> bool:
+    """True when a previous pass already replaced bulky fields and left no new body."""
+    marker = payload.get("elided")
+    marked = isinstance(marker, str) and _ARGUMENT_MARKER_RE.fullmatch(marker) is not None
+    for key, value in payload.items():
+        if isinstance(value, str) and _ARGUMENT_MARKER_RE.fullmatch(value):
+            marked = True
+            continue
+        if key == "elided":
+            continue
+        if _is_large_payload(value):
+            return False
+    return marked
+
+
+def _collapsed_arguments(name: str, payload: dict, original_chars: int) -> str:
+    kept = {}
+    for key in _KEEP_ARGUMENT_KEYS:
+        value = payload.get(key)
+        if isinstance(value, str) and 0 < len(value) <= 200:
+            kept[key] = value
+    kept["elided"] = _marker("tool_arguments", name, original_chars)
+    return json.dumps(kept, ensure_ascii=False, separators=(",", ":"))
+
+
+def _elide_argument_value(name: str, key: str, value):
+    if isinstance(value, str) and _ARGUMENT_MARKER_RE.fullmatch(value):
+        return value
+    if not _is_large_payload(value):
+        return value
+    chars = len(value) if isinstance(value, str) else len(
+        json.dumps(value, ensure_ascii=False, separators=(",", ":")))
+    return _marker("tool_arguments", f"{name} {key}", chars)
+
+
+def _elide_arguments(name: str, arguments):
+    if not isinstance(arguments, str) or _ARGUMENT_MARKER_RE.fullmatch(arguments):
+        return arguments
+    if len(arguments) < STALE_TOOL_PAYLOAD_CHARS:
+        return arguments
+    try:
+        payload = json.loads(arguments)
+    except (ValueError, TypeError):
+        return _marker("tool_arguments", name, len(arguments))
+    if not isinstance(payload, dict):
+        return _marker("tool_arguments", name, len(arguments))
+    if _arguments_already_elided(payload):
+        return arguments
+    updated = {}
+    changed = False
+    for key, value in payload.items():
+        replacement = _elide_argument_value(name, str(key), value)
+        updated[key] = replacement
+        if replacement != value:
+            changed = True
+    if not changed:
+        return _collapsed_arguments(name, payload, len(arguments))
+    encoded = json.dumps(updated, ensure_ascii=False, separators=(",", ":"))
+    if len(encoded) < STALE_TOOL_PAYLOAD_CHARS:
+        return encoded
+    # Per-field markers are in place, but other fields still blow the budget.
+    return _collapsed_arguments(name, updated, len(arguments))
+
+
+def _result_already_elided(content: str) -> bool:
+    if _RESULT_MARKER_RE.fullmatch(content):
+        return True
+    try:
+        data = json.loads(content)
+    except (ValueError, TypeError):
+        return False
+    if not isinstance(data, dict):
+        return False
+    marker = data.get("elided")
+    if not isinstance(marker, str) or not _RESULT_MARKER_RE.fullmatch(marker):
+        return False
+    for key, value in data.items():
+        if key == "elided":
+            continue
+        if isinstance(value, (dict, list)) or (isinstance(value, str) and len(value) > 200):
+            return False
+    return True
+
+
+def _summary_scalar(value):
+    if isinstance(value, bool) or isinstance(value, int):
+        return value
+    if isinstance(value, str) and len(value) <= 200:
+        return value
+    return None
+
+
+def _elide_tool_content(name: str, content):
+    if not isinstance(content, str) or _result_already_elided(content):
+        return content
+    if len(content) < STALE_TOOL_PAYLOAD_CHARS:
+        return content
+    summary = {"elided": _marker("tool_result", name or "tool", len(content))}
+    try:
+        data = json.loads(content)
+    except (ValueError, TypeError):
+        data = None
+    if isinstance(data, dict):
+        for key in _RESULT_SUMMARY_KEYS:
+            if key not in data:
+                continue
+            value = _summary_scalar(data[key])
+            if value is not None:
+                summary[key] = value
+    return json.dumps(summary, ensure_ascii=False, separators=(",", ":"))
+
+
+def _tool_rounds(messages: list) -> list[tuple[int, int]]:
+    rounds = []
+    index = 0
+    while index < len(messages):
+        message = messages[index]
+        if not isinstance(message, dict) or message.get("role") != "assistant":
+            index += 1
+            continue
+        calls = message.get("tool_calls")
+        if isinstance(calls, list) and calls:
+            end = index + 1
+            while end < len(messages) and isinstance(messages[end], dict) and messages[end].get("role") == "tool":
+                end += 1
+            rounds.append((index, end))
+            index = end
+            continue
+        index += 1
+    return rounds
+
+
+def _elide_round(messages: list, start: int, end: int):
+    assistant = messages[start]
+    calls = assistant.get("tool_calls") if isinstance(assistant, dict) else None
+    names: dict = {}
+    new_calls = None
+    if isinstance(calls, list):
+        rebuilt = []
+        changed = False
+        for call in calls:
+            if not isinstance(call, dict):
+                rebuilt.append(call)
+                continue
+            function = call.get("function") if isinstance(call.get("function"), dict) else None
+            if function is None:
+                rebuilt.append(call)
+                continue
+            name = str(function.get("name") or "")
+            call_id = call.get("id")
+            if isinstance(call_id, str):
+                names[call_id] = name
+            arguments = function.get("arguments")
+            elided = _elide_arguments(name, arguments)
+            if elided == arguments:
+                rebuilt.append(call)
+                continue
+            changed = True
+            rebuilt.append({**call, "function": {**function, "arguments": elided}})
+        if changed:
+            new_calls = rebuilt
+    new_tools = {}
+    for index in range(start + 1, end):
+        tool = messages[index]
+        if not isinstance(tool, dict):
+            continue
+        name = names.get(tool.get("tool_call_id"), "")
+        content = tool.get("content")
+        elided = _elide_tool_content(name, content)
+        if elided != content:
+            new_tools[index] = {**tool, "content": elided}
+    if new_calls is None and not new_tools:
+        return None
+    output = []
+    for index in range(start, end):
+        if index == start and new_calls is not None:
+            output.append({**assistant, "tool_calls": new_calls})
+        elif index in new_tools:
+            output.append(new_tools[index])
+        else:
+            output.append(messages[index])
+    return output
+
+
+def elide_stale_tool_payloads(messages: list[dict]) -> list[dict]:
+    """Replace bulky tool arguments and results from every round except the latest.
+
+    The newest assistant/tool round stays intact so the model can keep editing.
+    Running this again is a no-op: placeholders are recognized and not rewritten.
+    """
+    rounds = _tool_rounds(messages)
+    if len(rounds) < 2:
+        return messages
+    projected = None
+    for start, end in rounds[:-1]:
+        replacement = _elide_round(messages, start, end)
+        if replacement is None:
+            continue
+        if projected is None:
+            projected = list(messages)
+        projected[start:end] = replacement
+    return projected if projected is not None else messages
+
+
 async def generate_app(user_id: int, app_id: str, run_id: str) -> None:
     from . import micro_research_store as store
     from .micro_research_tools import MICRO_TOOL_SCHEMAS, MicroWorkspace
@@ -133,6 +360,9 @@ async def generate_app(user_id: int, app_id: str, run_id: str) -> None:
                         {"role": "user", "content": str(run["prompt"])}]
             repairs = 0
             for iteration in range(limits.max_calls):
+                # Character budget counts serialized history. Full HTML kept in
+                # every prior tool call is what trips it while tokens stay low.
+                messages = elide_stale_tool_payloads(messages)
                 if len(json.dumps(messages, ensure_ascii=False)) > limits.max_context_chars:
                     raise RuntimeError("context_budget_exceeded")
                 remaining_total = limits.max_total_tokens - usage["input_tokens"] - usage["output_tokens"]
