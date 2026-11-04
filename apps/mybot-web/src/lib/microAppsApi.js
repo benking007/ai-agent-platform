@@ -23,6 +23,13 @@ export const microAppsApi = {
   generate: (id, body) => request(`${BASE}/${part(id)}/generate`, { method: 'POST', body }),
   run: (id, runId, options) => request(`${BASE}/${part(id)}/runs/${part(runId)}`, options),
   save: (id, runId) => request(`${BASE}/${part(id)}/save`, { method: 'POST', body: { run_id: runId } }),
+  history: (id, { beforeVersion, limit, signal } = {}) => {
+    const params = new URLSearchParams();
+    if (beforeVersion != null) params.set('before_version', String(beforeVersion));
+    if (limit != null) params.set('limit', String(limit));
+    const query = params.size ? `?${params}` : '';
+    return request(`${BASE}/${part(id)}/history${query}`, { signal });
+  },
   runtime: (id, options) => request(`${BASE}/${part(id)}/runtime`, options),
   delete: (id) => request(`${BASE}/${part(id)}`, { method: 'DELETE' }),
   share: (id) => request(`${BASE}/${part(id)}/share`, { method: 'POST', body: {} }),

@@ -16,7 +16,7 @@
 .micro-button.primary { background: var(--brand); color: #fff; border-color: var(--brand); }
 .micro-button.primary:hover { background: var(--brand-hover); border-color: var(--brand-hover); }
 .micro-button:disabled, .micro-icon-button:disabled { opacity: .5; cursor: default; }
-.micro-layer :is(button, textarea, input):focus-visible, .micro-public-page button:focus-visible { outline: 2px solid var(--brand); outline-offset: 3px; }
+.micro-layer :is(button, textarea, input, summary):focus-visible, .micro-public-page button:focus-visible { outline: 2px solid var(--brand); outline-offset: 3px; }
 .micro-icon-button { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 38px; height: 38px; padding: 0; background: transparent; color: var(--muted); border: 0; border-radius: 50%; }
 .micro-icon-button:hover { color: var(--ink); background: var(--soft); }
 .micro-text-button { border: 0; background: transparent; color: var(--brand-link); font-size: 13px; padding: 5px 0; }
@@ -48,6 +48,18 @@
 .micro-prompt { display: block; resize: vertical; min-height: 180px; max-height: 300px; width: 100%; padding: 18px; font: inherit; font-size: 16px; line-height: 1.9; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); color: var(--ink); }
 .micro-prompt::placeholder { color: var(--muted); opacity: .8; }
 .micro-prompt:disabled { opacity: .65; }
+.micro-history { padding: 11px 14px; border: 1px solid var(--line); border-radius: 12px; font-size: 13px; }
+.micro-history summary { color: var(--brand-link); cursor: pointer; }
+.micro-history > p, .micro-history > button { margin-top: 9px; }
+.micro-history-entries { list-style: none; padding: 0; margin: 9px 0 0; }
+.micro-history-entry { padding: 10px 0; border-top: 1px solid var(--line); line-height: 1.7; overflow-wrap: anywhere; }
+.micro-history-entry > header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; color: var(--muted); }
+.micro-history-entry strong { color: var(--ink); }
+.micro-history-summary, .micro-history-files, .micro-history-instruction { margin: 5px 0 0; }
+.micro-history-files { color: var(--muted); }
+.micro-history-files code { display: inline-block; padding: 0 5px; border-radius: 4px; background: var(--soft); }
+.micro-history-files code + code { margin-inline-start: 5px; }
+.micro-history-instruction p { margin: 5px 0 0; white-space: pre-wrap; }
 .micro-editor-footer { display: flex; flex-direction: column; gap: 20px; border-top: 1px solid var(--line); padding-top: 20px; margin-top: 6px; }
 .micro-run-state { border: 1px solid var(--line); background: var(--soft); border-radius: 15px; padding: 21px; }
 .micro-run-heading { display: flex; align-items: flex-start; gap: 13px; }

@@ -5,12 +5,16 @@ provide workspace paths, package bytes or test results at the publish boundary.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import secrets
 import uuid
+from collections.abc import Callable
+from contextlib import contextmanager
 from datetime import timedelta
 from pathlib import Path
+from time import time
 from typing import Any
 
 from fastapi import HTTPException
@@ -18,13 +22,17 @@ from fastapi import HTTPException
 from . import config
 from .db import _is_mysql_conn, get_conn, table_columns, transaction_scope
 from .micro_research_config import MicroResearchLimits, get_micro_research_limits
-from .time_semantics import format_utc_storage, utc_now
+from .time_semantics import format_utc_iso, format_utc_storage, parse_timestamp, utc_now
 
 MAX_APPS = 50
 MAX_ACTIVE_RUNS = 2
 MAX_PACKAGE_BYTES = 1024 * 1024
 MAX_APP_RELEASE_BYTES = 5 * 1024 * 1024
 RUN_LEASE_GRACE_SECONDS = 120
+QUEUED_ADMISSION_LEASE_SECONDS = 120
+PUBLIC_APP_RATE_LIMIT = 60
+PUBLIC_TOTAL_RATE_LIMIT = 3000
+VERSION_HISTORY_MAX_PAGE_SIZE = 50
 # Runs created before budget snapshots keep the execution policy they started
 # with. In particular, current admin settings must never expand an old run.
 LEGACY_RUN_LIMITS = MicroResearchLimits(
@@ -193,6 +201,36 @@ def create_app(uid: int, title: str, prompt: str, bot_id: int | None = None) -> 
 
 
 _MODEL_MANIFEST_KEYS = ("schema_version", "title", "summary", "entry", "layout", "permissions")
+_RELEASE_FILES = ("index.html", "manifest.json")
+
+
+class ReleaseStorageFull(ValueError):
+    pass
+
+
+def _model_manifest(manifest: dict) -> dict:
+    return {key: manifest[key] for key in _MODEL_MANIFEST_KEYS if key in manifest}
+
+
+def _release_bytes_used(conn, app_id: str) -> int:
+    sizes = ("OCTET_LENGTH(html) + OCTET_LENGTH(manifest)" if _is_mysql_conn(conn)
+             else "LENGTH(CAST(html AS BLOB)) + LENGTH(CAST(manifest AS BLOB))")
+    return int(conn.execute(
+        f"SELECT COALESCE(SUM({sizes}),0) FROM micro_research_version WHERE app_id=?", (app_id,),
+    ).fetchone()[0])
+
+
+def _release_manifest(conn, app, package: dict) -> str:
+    html, manifest = package["html"], package["manifest"]
+    if len(html.encode("utf-8")) + len(_json(manifest).encode("utf-8")) > MAX_PACKAGE_BYTES:
+        raise ValueError("package too large")
+    # Only server-owned runtime metadata accompanies the validated manifest.
+    public_manifest = _model_manifest(manifest)
+    public_manifest.update({"app_id": app["id"], "version": int(app["latest_version"]) + 1})
+    encoded = _json(public_manifest)
+    if _release_bytes_used(conn, app["id"]) + len(html.encode("utf-8")) + len(encoded.encode("utf-8")) > MAX_APP_RELEASE_BYTES:
+        raise ReleaseStorageFull()
+    return encoded
 
 
 def _continue_package(html: Any, manifest_raw: Any) -> dict[str, str]:
@@ -206,9 +244,8 @@ def _continue_package(html: Any, manifest_raw: Any) -> dict[str, str]:
         raise HTTPException(409, "已保存版本无法继续修改，请重新生成") from None
     if not isinstance(manifest, dict):
         raise HTTPException(409, "已保存版本无法继续修改，请重新生成")
-    model_manifest = {key: manifest[key] for key in _MODEL_MANIFEST_KEYS if key in manifest}
     files = {
-        "manifest.json": json.dumps(model_manifest, ensure_ascii=False, separators=(",", ":")),
+        "manifest.json": json.dumps(_model_manifest(manifest), ensure_ascii=False, separators=(",", ":")),
         "index.html": html,
     }
     try:
@@ -232,6 +269,10 @@ def create_run(uid: int, app_id: str, prompt: str | None = None, *, instruction:
         app = _own(conn, uid, app_id, lock=True)
         if conn.execute("SELECT id FROM micro_research_run WHERE app_id=? AND status IN ('queued','running')", (app_id,)).fetchone():
             raise HTTPException(409, "这个应用正在生成，请稍候")
+        if app["latest_run_id"] and _run(conn, uid, app_id, app["latest_run_id"])["status"] == "passed":
+            raise HTTPException(409, "请先保存当前自测通过的版本")
+        if _release_bytes_used(conn, app_id) >= MAX_APP_RELEASE_BYTES:
+            raise HTTPException(413, "这个应用的版本存储已达上限，请新建应用")
         if conn.execute("SELECT COUNT(*) FROM micro_research_run WHERE user_id=? AND status IN ('queued','running')", (uid,)).fetchone()[0] >= MAX_ACTIVE_RUNS:
             raise HTTPException(429, "最多同时生成两个应用，请稍候")
         since = format_utc_storage(utc_now() - timedelta(hours=1))
@@ -282,7 +323,9 @@ def create_run(uid: int, app_id: str, prompt: str | None = None, *, instruction:
             except (OSError, RuntimeError, ValueError) as exc:
                 _remove_workspace(uid, app_id, rid)
                 raise HTTPException(409, "已保存版本无法继续修改，请重新生成") from exc
-        lease = format_utc_storage(utc_now() + timedelta(seconds=limits.max_seconds + RUN_LEASE_GRACE_SECONDS))
+        # The in-process worker should claim promptly. Give the full snapshotted
+        # generation window only after a worker has actually started.
+        lease = format_utc_storage(utc_now() + timedelta(seconds=QUEUED_ADMISSION_LEASE_SECONDS))
         conn.execute("INSERT INTO micro_research_run(id,app_id,user_id,bot_id,prompt,workspace,status,progress,`usage`,billing,self_test,created_at,updated_at,lease_expires_at) VALUES(?,?,?,?,?,?,'queued',?,'{}','{}','{}',?,?,?)",
                      (rid, app_id, uid, app["bot_id"], text, str(workspace), _json(progress), now, now, lease))
         if continuing:
@@ -360,7 +403,7 @@ def finish_run(uid: int, app_id: str, run_id: str, status: str, *, self_test=Non
 
 
 def complete_run_with_billing(uid: int, app_id: str, run_id: str, finalize_billing,
-                             *, self_test: dict, artifact_hash: str, usage=None) -> dict:
+                             *, self_test: dict, package: dict, usage=None) -> dict:
     """Commit the successful debit and its publishable state in one unit of work.
 
     The callback is trusted synchronous DB code, not model or network work. All
@@ -375,11 +418,14 @@ def complete_run_with_billing(uid: int, app_id: str, run_id: str, finalize_billi
         run = _run(conn, uid, app_id, run_id)
         if run["status"] != "running" or app["latest_run_id"] != run_id:
             raise HTTPException(409, "生成记录已完成或被替换")
+        # Same app lock and byte accounting as save_run. Once passed, a new
+        # generation cannot move the draft pointer until the owner saves it.
+        _release_manifest(conn, app, package)
         billing = finalize_billing()
         if not isinstance(billing, dict):
             raise ValueError("billing finalizer must return a mapping")
         return finish_run(uid, app_id, run_id, "passed", self_test=self_test,
-                          artifact_hash=artifact_hash, usage=usage, billing=billing)
+                          artifact_hash=package["fingerprint"], usage=usage, billing=billing)
 
 
 def fail_run_with_billing(uid: int, app_id: str, run_id: str, finalize_billing,
@@ -402,8 +448,11 @@ def fail_run_with_billing(uid: int, app_id: str, run_id: str, finalize_billing,
         if run["status"] in {"passed", "published"}:
             return _run_info(run, private=True)
         if only_if_expired:
-            expired = (run["status"] in ACTIVE
-                       and run["lease_expires_at"] < format_utc_storage(utc_now()))
+            now = utc_now()
+            expired = (run["status"] in ACTIVE and (
+                run["lease_expires_at"] < format_utc_storage(now) or (
+                    run["status"] == "queued" and run["created_at"] <
+                    format_utc_storage(now - timedelta(seconds=QUEUED_ADMISSION_LEASE_SECONDS)))))
             pending = (run["status"] == "failed"
                        and _decode(run["billing"], {}).get("status") == "refund_pending")
             if not expired and not pending:
@@ -433,9 +482,17 @@ def append_audit(uid: int, app_id: str, run_id: str | None, event: str, details=
 
 def expired_run_contexts(now=None) -> list[dict]:
     _ensure()
+    now = utc_now() if now is None else now
     with get_conn() as conn:
-        rows = conn.execute("SELECT r.id,r.app_id,r.user_id,r.status,r.billing FROM micro_research_run r JOIN micro_research_app a ON a.id=r.app_id WHERE ((r.status IN ('queued','running') AND r.lease_expires_at<?) OR (r.status='failed' AND r.billing LIKE '%refund_pending%')) AND a.deleted_at IS NULL LIMIT 100",
-                            (format_utc_storage(now),)).fetchall()
+        rows = conn.execute(
+            "SELECT r.id,r.app_id,r.user_id,r.status,r.billing FROM micro_research_run r "
+            "JOIN micro_research_app a ON a.id=r.app_id WHERE a.deleted_at IS NULL AND ("
+            "(r.status IN ('queued','running') AND r.lease_expires_at<?) "
+            "OR (r.status='queued' AND r.created_at<?) "
+            "OR (r.status='failed' AND r.billing LIKE '%refund_pending%')) LIMIT 100",
+            (format_utc_storage(now),
+             format_utc_storage(now - timedelta(seconds=QUEUED_ADMISSION_LEASE_SECONDS))),
+        ).fetchall()
         return [{"user_id": row["user_id"], "app_id": row["app_id"], "run_id": row["id"], "status": row["status"]}
                 for row in rows if row["status"] != "failed" or _decode(row["billing"], {}).get("status") == "refund_pending"]
 
@@ -462,24 +519,88 @@ def save_run(uid: int, app_id: str, run_id: str) -> dict:
             # Only these exact tested in-memory bytes become the immutable release.
             if package["fingerprint"] != fingerprint:
                 raise ValueError("artifact changed during publish")
-            if len(html.encode("utf-8")) + len(_json(manifest).encode("utf-8")) > MAX_PACKAGE_BYTES:
-                raise ValueError("package too large")
+            public_manifest = _release_manifest(conn, app, package)
+        except ReleaseStorageFull:
+            raise HTTPException(413, "这个应用的版本存储已达上限，请新建应用") from None
         except (OSError, ValueError, KeyError, TypeError, RuntimeError) as exc:
             raise HTTPException(409, "文件已变更或自测尚未通过，请重新自测") from exc
         version, now = int(app["latest_version"]) + 1, format_utc_storage()
-        # Runtime metadata is generated by the server; never publish owner/prompt/billing.
-        public_manifest = {key: manifest[key] for key in ("schema_version", "title", "summary", "entry", "layout", "permissions") if key in manifest}
-        public_manifest.update({"app_id": app_id, "version": version})
-        used = sum(len(row["html"].encode("utf-8")) + len(row["manifest"].encode("utf-8"))
-                   for row in conn.execute("SELECT html,manifest FROM micro_research_version WHERE app_id=?", (app_id,)).fetchall())
-        if used + len(html.encode("utf-8")) + len(_json(public_manifest).encode("utf-8")) > MAX_APP_RELEASE_BYTES:
-            raise HTTPException(413, "这个应用的版本存储已达上限，请新建应用")
         conn.execute("INSERT INTO micro_research_version(id,app_id,version,run_id,html,manifest,artifact_hash,created_at) VALUES(?,?,?,?,?,?,?,?)",
-                     (uuid.uuid4().hex, app_id, version, run_id, html, _json(public_manifest), fingerprint, now))
+                     (uuid.uuid4().hex, app_id, version, run_id, html, public_manifest, fingerprint, now))
         conn.execute("UPDATE micro_research_app SET latest_version=?,summary=?,updated_at=? WHERE id=?",
                      (version, str(manifest.get("summary", ""))[:500], now, app_id))
         conn.execute("UPDATE micro_research_run SET status='published',updated_at=? WHERE id=?", (now, run_id))
         return _app_info(conn, _own(conn, uid, app_id))
+
+
+def _history_manifest(raw):
+    manifest = _decode(raw, None)
+    return _model_manifest(manifest) if isinstance(manifest, dict) else raw
+
+
+def _version_history_item(conn, app_id: str, row, binary: str) -> dict:
+    version = int(row["version"])
+    progress = _decode(row["progress"], [])
+    events = [event for event in progress if isinstance(event, dict)] if isinstance(progress, list) else []
+    prepare = next((event for event in events if event.get("stage") == "prepare"), {})
+    kind, base_version = ("create" if version == 1 else "regenerate"), None
+    if version > 1 and prepare.get("mode") == "continue":
+        kind = "continue"
+        base = prepare.get("base_version")
+        base_version = base if type(base) is int and 1 <= base < version else version - 1
+
+    report = next((event for event in reversed(events) if event.get("stage") == "edit_summary"), {})
+    files = report.get("changed_files")
+    if isinstance(files, list) and all(file in _RELEASE_FILES for file in files):
+        changed = [file for file in _RELEASE_FILES if file in files]
+    elif version == 1:
+        changed = list(_RELEASE_FILES)
+    else:
+        # Old records predate edit summaries. Compare the immutable releases,
+        # ignoring runtime-only manifest keys, without loading HTML into Python.
+        comparison = row
+        if base_version is not None and base_version != version - 1:
+            comparison = conn.execute(
+                f"SELECT CAST(v.html AS {binary}) <> CAST(p.html AS {binary}) AS html_changed, "
+                "v.manifest,p.manifest AS previous_manifest FROM micro_research_version v "
+                "JOIN micro_research_version p ON p.app_id=v.app_id AND p.version=? "
+                "WHERE v.app_id=? AND v.version=?", (base_version, app_id, version),
+            ).fetchone() or row
+        changed = []
+        if comparison["html_changed"]:
+            changed.append("index.html")
+        if _history_manifest(comparison["manifest"]) != _history_manifest(comparison["previous_manifest"]):
+            changed.append("manifest.json")
+
+    summary = report.get("summary")
+    saved_at = parse_timestamp(row["saved_at"])
+    return {"version": version, "base_version": base_version, "kind": kind,
+            "instruction": row["instruction"], "saved_at": format_utc_iso(saved_at) if saved_at else row["saved_at"],
+            "changed_files": changed,
+            "summary": (summary.strip()[:1200] or None) if isinstance(summary, str) else None}
+
+
+def list_version_history(uid: int, app_id: str, *, before_version: int | None = None, limit: int = 20) -> dict:
+    """Owner-only cursor page of saved releases and their original instructions."""
+    _ensure()
+    limit = max(1, min(limit, VERSION_HISTORY_MAX_PAGE_SIZE))
+    with get_conn() as conn:
+        app = _own(conn, uid, app_id)
+        before = int(app["latest_version"]) + 1
+        if before_version is not None:
+            before = min(before, before_version)
+        binary = "BINARY" if _is_mysql_conn(conn) else "BLOB"
+        rows = conn.execute(
+            "SELECT v.version,v.created_at AS saved_at,r.prompt AS instruction,r.progress,"
+            f"CAST(v.html AS {binary}) <> CAST(p.html AS {binary}) AS html_changed, "
+            "v.manifest,p.manifest AS previous_manifest FROM micro_research_version v "
+            "JOIN micro_research_run r ON r.id=v.run_id AND r.app_id=v.app_id AND r.user_id=? "
+            "LEFT JOIN micro_research_version p ON p.app_id=v.app_id AND p.version=v.version-1 "
+            "WHERE v.app_id=? AND v.version<? ORDER BY v.version DESC LIMIT ?",
+            (uid, app_id, before, limit + 1),
+        ).fetchall()
+        items = [_version_history_item(conn, app_id, row, binary) for row in rows[:limit]]
+    return {"items": items, "next_before_version": items[-1]["version"] if len(rows) > limit else None}
 
 
 def _runtime(conn, app) -> dict:
@@ -518,15 +639,74 @@ def revoke_share(uid: int, app_id: str) -> None:
         conn.execute("UPDATE micro_research_app SET share_token=NULL WHERE id=?", (app_id,))
 
 
-def public_runtime(token: str) -> dict:
-    _ensure()
+def _validate_share_token(token: str) -> None:
     if not _TOKEN.fullmatch(str(token)):
         raise HTTPException(404, "分享链接已失效")
+
+
+def _public_app(conn, token: str):
+    app = conn.execute("SELECT id,title,latest_version FROM micro_research_app WHERE share_token=? AND deleted_at IS NULL",
+                       (token,)).fetchone()
+    if app is None:
+        raise HTTPException(404, "分享链接已失效")
+    return app
+
+
+@contextmanager
+def _public_app_admission(token: str):
+    _validate_share_token(token)
+    _ensure()
+    # Unknown tokens never enter a writer transaction. Recheck under the app
+    # row lock in case the owner revoked or rotated the share in the meantime.
     with get_conn() as conn:
-        app = conn.execute("SELECT * FROM micro_research_app WHERE share_token=? AND deleted_at IS NULL", (token,)).fetchone()
-        if app is None:
+        app_id = _public_app(conn, token)["id"]
+    with transaction_scope() as conn:
+        app = conn.execute("SELECT id,title,latest_version,share_token FROM micro_research_app WHERE id=? AND deleted_at IS NULL"
+                           + _lock(conn), (app_id,)).fetchone()
+        if app is None or not secrets.compare_digest(app["share_token"] or "", token):
             raise HTTPException(404, "分享链接已失效")
-        return _runtime(conn, app)
+        yield conn, app
+
+
+def _public_app_rate_key(app_id: str, purpose: str) -> str:
+    # Rotation and revocation of share tokens cannot reset either app bucket.
+    return f"public-app:{app_id}:{purpose}"
+
+
+def public_runtime(token: str, *, admit_open: bool = False) -> dict:
+    if admit_open:
+        with _public_app_admission(token) as (conn, app):
+            _consume_public_budget(conn, app["id"], "open", "public-opens")
+            return _runtime(conn, app)
+    _validate_share_token(token)
+    _ensure()
+    with get_conn() as conn:
+        return _runtime(conn, _public_app(conn, token))
+
+
+def _require_data_permission(conn, app, permission: str, validate: Callable[[], None] | None) -> None:
+    row = conn.execute("SELECT manifest FROM micro_research_version WHERE app_id=? AND version=?",
+                       (app["id"], app["latest_version"])).fetchone()
+    if row is None:
+        raise HTTPException(409, "这个应用尚未保存通过自测的版本")
+    if permission not in _decode(row["manifest"], {}).get("permissions", []):
+        raise HTTPException(403, "这个应用未声明此项数据权限")
+    if validate is not None:
+        validate()
+
+
+def admit_owner_data(uid: int, app_id: str, permission: str, *, validate: Callable[[], None] | None = None) -> None:
+    _ensure()
+    with transaction_scope() as conn:
+        app = _own(conn, uid, app_id, lock=True)
+        _require_data_permission(conn, app, permission, validate)
+        _consume_rate_bucket(conn, f"owner:{uid}", 60, int(time()) // 60)
+
+
+def admit_public_data(token: str, permission: str, *, validate: Callable[[], None] | None = None) -> None:
+    with _public_app_admission(token) as (conn, app):
+        _require_data_permission(conn, app, permission, validate)
+        _consume_public_budget(conn, app["id"], "data", "public-global")
 
 
 def audit_public_open(token: str) -> None:
@@ -547,19 +727,40 @@ def delete_app(uid: int, app_id: str) -> None:
             raise HTTPException(409, "正在确认生成退款，请稍后删除")
         conn.execute("UPDATE micro_research_app SET deleted_at=?,share_token=NULL WHERE id=?", (format_utc_storage(), app_id))
         conn.execute("DELETE FROM micro_research_version WHERE app_id=?", (app_id,))
+        conn.execute("DELETE FROM micro_research_rate WHERE id IN (?,?)",
+                     tuple(_rate_id(_public_app_rate_key(app_id, purpose)) for purpose in ("open", "data")))
     _remove_workspace(uid, app_id)
 
 
+def _rate_id(key: str) -> str:
+    return hashlib.sha256(key.encode()).hexdigest()
+
+
+def _consume_rate_bucket(conn, key: str, limit: int, window: int) -> None:
+    identifier = _rate_id(key)
+    # A no-op upsert locks an existing MySQL row exclusively before the read.
+    # INSERT IGNORE followed by FOR UPDATE can deadlock on lock upgrades.
+    conn.execute("INSERT INTO micro_research_rate(id,window_start,request_count) VALUES(?,?,0) "
+                 "ON CONFLICT(id) DO UPDATE SET request_count=micro_research_rate.request_count", (identifier, window))
+    row = conn.execute("SELECT window_start,request_count FROM micro_research_rate WHERE id=?" + _lock(conn), (identifier,)).fetchone()
+    previous_window = int(row["window_start"])
+    count = int(row["request_count"]) if previous_window >= window else 0
+    if count >= limit:
+        raise HTTPException(429, "数据刷新较频繁，请稍后重试")
+    conn.execute("UPDATE micro_research_rate SET window_start=?,request_count=? WHERE id=?",
+                 (max(window, previous_window), count + 1, identifier))
+
+
+def _consume_public_budget(conn, app_id: str, purpose: str, total_key: str) -> None:
+    window = int(time()) // 60
+    # The local bucket rejects floods before they reach the shared bucket.
+    # A shared-limit rejection rolls back the local admission as well.
+    _consume_rate_bucket(conn, _public_app_rate_key(app_id, purpose), PUBLIC_APP_RATE_LIMIT, window)
+    _consume_rate_bucket(conn, total_key, PUBLIC_TOTAL_RATE_LIMIT, window)
+
+
 def consume_data_budget(key: str, limit: int = 60) -> None:
-    """A bounded row per account/share, shared by all API workers."""
-    import hashlib
-    import time
+    """Consume a single worker-shared bucket."""
     _ensure()
-    identifier, window = hashlib.sha256(key.encode()).hexdigest(), int(time.time()) // 60
     with transaction_scope() as conn:
-        conn.execute("INSERT INTO micro_research_rate(id,window_start,request_count) VALUES(?,?,0) ON CONFLICT(id) DO NOTHING", (identifier, window))
-        row = conn.execute("SELECT window_start,request_count FROM micro_research_rate WHERE id=?" + _lock(conn), (identifier,)).fetchone()
-        count = int(row["request_count"]) if int(row["window_start"]) == window else 0
-        if count >= limit:
-            raise HTTPException(429, "数据刷新较频繁，请稍后重试")
-        conn.execute("UPDATE micro_research_rate SET window_start=?,request_count=? WHERE id=?", (window, count + 1, identifier))
+        _consume_rate_bucket(conn, key, limit, int(time()) // 60)

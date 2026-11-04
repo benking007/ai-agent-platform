@@ -101,13 +101,41 @@ test('actual injected SDK rejects undeclared APIs and matches response source/se
   const host = { postMessage: (message) => messages.push(message) };
   const childWindow = {};
   const child = { contentWindow: childWindow, setAttribute() {}, style: {} };
-  const relayContext = { document: { createElement: () => child, body: { appendChild() {} } }, parent: host, addEventListener: (type, callback) => { relayListeners[type] = callback; } };
-  vm.runInNewContext(buildMicroSrcDoc('<main>Panel</main>', { session, permissions: ['quote'] }).match(/<script>([\s\S]*?)<\/script>/)[1], relayContext);
+  let bootstrap;
+  let policy;
+  const panel = {
+    querySelectorAll: () => [],
+    createElement: () => ({ setAttribute() {} }),
+    head: { prepend(_charset, csp, _referrer, _viewport, script) { policy = csp.content; bootstrap = script; } },
+    documentElement: { get outerHTML() { return `<script>${bootstrap.textContent}</script>`; } },
+  };
+  const relayContext = {
+    document: { createElement: () => child, body: { appendChild() {} } },
+    parent: host,
+    addEventListener: (type, callback) => { relayListeners[type] = callback; },
+    DOMParser: class { parseFromString() { return panel; } },
+    crypto, TextEncoder, btoa,
+  };
+  await vm.runInNewContext(buildMicroSrcDoc('<main>Panel</main>', { session, permissions: ['quote'] }).match(/<script>([\s\S]*?)<\/script>/)[1], relayContext);
+  assert.match(policy, /script-src 'sha256-[^']+'; script-src-attr 'none'/);
   const parent = { postMessage: (message) => relayListeners.message({ source: childWindow, data: message }) };
-  const context = { window: {}, parent, Map, Object, Promise, Error, setTimeout: (callback) => { timers.set(++timerId, callback); return timerId; }, clearTimeout: (id) => timers.delete(id), addEventListener: (type, callback) => { listeners[type] = callback; } };
+  function Peer() {}
+  let removed = false;
+  const context = {
+    window: Object.assign(Object.create({ webkitRTCPeerConnection: Peer }), { RTCPeerConnection: Peer }),
+    document: { currentScript: { remove() { removed = true; } } },
+    parent, Map, Object, Promise, Error,
+    setTimeout: (callback) => { timers.set(++timerId, callback); return timerId; },
+    clearTimeout: (id) => timers.delete(id),
+    addEventListener: (type, callback) => { listeners[type] = callback; },
+  };
   childWindow.postMessage = (data) => listeners.message({ source: parent, data });
   vm.runInNewContext(child.srcdoc.match(/<script>([\s\S]*?)<\/script>/)[1], context);
   assert.equal(messages[0].type, 'invstbot:ready');
+  assert.equal(removed, true);
+  assert.equal(Reflect.deleteProperty(context.window, 'RTCPeerConnection'), false);
+  assert.equal(context.window.RTCPeerConnection, undefined);
+  assert.equal(Object.getPrototypeOf(context.window).webkitRTCPeerConnection, undefined);
   const data = context.window.invstbotMicro.quote({ symbol: 'AAPL', market: 'US' });
   const sent = messages.at(-1);
   assert.equal(sent.method, 'quote');

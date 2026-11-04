@@ -167,6 +167,55 @@ class GenerationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["status"], "passed")
         self.assertEqual([call.kwargs["max_tokens"] for call in llm.await_args_list], [1800, 548])
 
+    async def test_next_request_reserves_prompt_and_schema_before_sending(self):
+        self.set_limits(max_total_tokens=10000, max_output_tokens=4096, max_reply_tokens=4096)
+        first = model_responses()[0]
+        first["usage"] = {"input_tokens": 9899, "output_tokens": 100}
+        with patch.object(generation, "chat_completion", new=AsyncMock(return_value=first)) as llm:
+            result = await self.generate()
+        self.assertEqual(llm.await_count, 1)
+        self.assertEqual(result["error"], "token_budget_exceeded")
+        self.assertEqual(result["usage"]["input_tokens"], 9899)
+        self.assertEqual(self.balance(), 10000)
+
+    async def test_missing_second_reply_usage_never_marks_the_run_paid(self):
+        replies = model_responses()
+        replies[1]["usage"] = {"input_tokens": 1000}
+        with patch.object(generation, "chat_completion", new=AsyncMock(side_effect=replies)):
+            result = await self.generate()
+        self.assertEqual(result["error"], "model_usage_unavailable")
+        self.assertEqual(result["usage"]["input_tokens"], 3000)
+        self.assertEqual(self.balance(), 10000)
+
+    async def test_paid_passed_draft_cannot_be_replaced_before_save(self):
+        self._publish_current()
+        self.run = store.create_run(1, self.app["id"], "补充一个筛选条件")
+        with patch.object(generation, "chat_completion", new=AsyncMock(side_effect=model_responses())), patch(
+            "app.micro_research_tools.run_browser_check", new=AsyncMock(return_value={"ok": True, "errors": []})):
+            result = await self.generate()
+        self.assertEqual(result["status"], "passed")
+        self.assertGreater(result["billing"]["net_points"], 0)
+        with self.assertRaises(HTTPException) as caught:
+            store.create_run(1, self.app["id"], "重新生成")
+        self.assertEqual(caught.exception.status_code, 409)
+        self.assertEqual(store.save_run(1, self.app["id"], self.run["id"])["latest_version"], 2)
+        self.assertEqual(store.create_run(1, self.app["id"])["status"], "queued")
+
+    async def test_release_storage_is_checked_before_debit(self):
+        self._publish_current()
+        with get_conn() as conn:
+            used = store._release_bytes_used(conn, self.app["id"])
+        with patch.object(store, "MAX_APP_RELEASE_BYTES", used + 1):
+            self.run = store.create_run(1, self.app["id"])
+            with patch.object(generation, "chat_completion", new=AsyncMock(side_effect=model_responses())), patch(
+                "app.micro_research_tools.run_browser_check", new=AsyncMock(return_value={"ok": True, "errors": []})):
+                result = await self.generate()
+        self.assertEqual(result["status"], "failed")
+        self.assertEqual(result["error"], "release_storage_full")
+        self.assertEqual(result["billing"]["net_points"], 0)
+        self.assertEqual(self.balance(), 10000)
+        self.assertEqual(store.get_runtime(1, self.app["id"])["version"], 1)
+
     async def test_configured_model_call_limit_stops_unfinished_work(self):
         self.set_limits(max_calls=2)
         with patch.object(generation, "chat_completion", new=AsyncMock(
@@ -351,6 +400,18 @@ class GenerationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(latest["latest_run"]["status"], "published")
         self.assertEqual(latest["prompt"], "查看600570价格")
 
+    async def test_continue_edit_unchanged_workspace_does_not_charge_or_create_a_version(self):
+        self._publish_current()
+        self.run = store.create_run(1, self.app["id"], instruction="微调面板标题")
+        with patch.object(generation, "chat_completion", new=AsyncMock(
+            return_value={"content": "已修改", "usage": USAGE})), patch(
+            "app.micro_research_tools.run_browser_check", new=AsyncMock(return_value={"ok": True, "errors": []})):
+            result = await self.generate()
+        self.assertEqual(result["error"], "no_changes")
+        self.assertEqual(result["billing"]["net_points"], 0)
+        self.assertEqual(self.balance(), 10000)
+        self.assertEqual(store.get_runtime(1, self.app["id"])["version"], 1)
+
     async def test_continue_edit_revises_the_saved_app_instead_of_creating_another(self):
         seeded = HTML.replace("<h1>公开行情</h1>", "<h1>公开行情</h1><p id=\"keep\">KEEP-MARKER</p>")
         published = self._publish_current(seeded)
@@ -375,6 +436,18 @@ class GenerationTests(unittest.IsolatedAsyncioTestCase):
             calls.append(json.loads(json.dumps(messages)))
             if len(calls) == 1:
                 self.assertIn("KEEP-MARKER", (workspace / "index.html").read_text())
+                names = {tool["function"]["name"] for tool in kwargs["tools"]}
+                self.assertNotIn("invstbot_write_file", names)
+                self.assertIn("invstbot_edit_history", names)
+                return {"content": "", "usage": USAGE, "tool_calls": [
+                    {"id": "read-1", "type": "function", "function": {
+                        "name": "invstbot_read_file", "arguments": '{"path":"index.html"}'}},
+                    {"id": "overwrite-1", "type": "function", "function": {
+                        "name": "invstbot_write_file", "arguments": '{"path":"index.html","content":"replacement"}'}},
+                ]}
+            if len(calls) == 2:
+                self.assertIn("KEEP-MARKER", json.loads(messages[-2]["content"])["content"])
+                self.assertFalse(json.loads(messages[-1]["content"])["ok"])
                 return {"content": "", "usage": USAGE, "tool_calls": [{"id": "edit-1", "type": "function", "function": {
                     "name": "invstbot_edit_file", "arguments": edit}}]}
             return {"content": "已按要求改好。", "usage": USAGE}
@@ -384,7 +457,7 @@ class GenerationTests(unittest.IsolatedAsyncioTestCase):
             await generation.generate_app(1, self.app["id"], follow["id"])
         result = store.get_run(1, self.app["id"], follow["id"])
         self.assertEqual(result["status"], "passed", result.get("error"))
-        self.assertEqual(len(calls), 2)
+        self.assertEqual(len(calls), 3)
         self.assertIn(generation.CONTINUE_SYSTEM, calls[0][0]["content"])
         user = calls[0][1]["content"]
         self.assertIn("原需求：\n查看600570价格", user)
@@ -404,6 +477,15 @@ class GenerationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(runtime["version"], 2)
         self.assertIn("韭菜数据监控台", runtime["html"])
         self.assertIn("KEEP-MARKER", runtime["html"])
+        history = generation._edit_history(1, self.app["id"], {"limit": 3})
+        self.assertEqual(history["items"][0]["instruction"], "把标题改成韭菜数据监控台")
+        self.assertEqual(history["items"][0]["changed_files"], ["index.html"])
+        self.assertEqual(history["items"][0]["summary"], "已按要求改好。")
+        next_run = store.create_run(1, self.app["id"], instruction="把字体调大")
+        self.assertIn("韭菜数据监控台", (Path(next_run["workspace"]) / "index.html").read_text())
+        next_prompt = generation.opening_user_message(saved["prompt"], next_run, history=history["items"])
+        self.assertIn("把标题改成韭菜数据监控台", next_prompt)
+        self.assertTrue(next_prompt.endswith("本次修改：\n把字体调大"))
         with get_conn() as conn:
             rows = conn.execute("SELECT version, html FROM micro_research_version WHERE app_id=? ORDER BY version", (self.app["id"],)).fetchall()
         self.assertEqual([row["version"] for row in rows], [1, 2])

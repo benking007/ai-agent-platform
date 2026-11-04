@@ -17,6 +17,6 @@ export default function PublicMicroShare() {
   }, [copy.title]);
   return <main className="micro-public-page">
     <header className="micro-public-header"><a href="/" className="micro-public-brand" rel="noreferrer" referrerPolicy="no-referrer"><img src="/favicon.svg" alt="" width="27" height="27" />InvstBot</a><span>{copy.sharePublic}</span></header>
-    <MicroRuntime publicToken={token} copy={copy} standalone />
+    <MicroRuntime key={token} publicToken={token} copy={copy} standalone />
   </main>;
 }

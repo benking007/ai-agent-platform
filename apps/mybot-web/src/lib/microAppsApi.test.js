@@ -31,6 +31,23 @@ test('micro owner API keeps generation, saved version and bridge data endpoints 
   });
 });
 
+test('edit history uses the owner API and sends its pagination cursor', async () => {
+  await withFetch(() => Response.json({ items: [], next_before_version: null }), async (calls) => {
+    const { signal } = new AbortController();
+    await microAppsApi.history('app-1', { limit: 5, signal });
+    await microAppsApi.history('app-1', { beforeVersion: 7, limit: 5, signal });
+    assert.deepEqual(calls.map(({ url }) => url), [
+      '/api/mybot/micro-apps/app-1/history?limit=5',
+      '/api/mybot/micro-apps/app-1/history?before_version=7&limit=5',
+    ]);
+    for (const { options } of calls) {
+      assert.equal(options.method, 'GET');
+      assert.equal(options.headers.Authorization, 'Bearer private-account-token');
+      assert.equal(options.signal, signal);
+    }
+  });
+});
+
 test('anonymous micro runtime and data calls never attach visitor auth or cookies', async () => {
   await withFetch(() => Response.json({ title: 'Public', data: { price: 2.5 } }), async (calls) => {
     const controller = new AbortController();
@@ -91,17 +108,17 @@ test('modify copy stays distinct from create and regenerate', () => {
   assert.notEqual(zh.modifyTitle, zh.editTitle);
   assert.notEqual(zh.modifyTitle, zh.regenerateTitle);
   assert.equal(zh.modifySubmit, '交给 Bot 修改');
-  assert.match(zh.modifyHelp, /已保存/);
-  assert.match(zh.modifyHelp, /不会新建/);
+  assert.match(zh.modifyHelp, /已保存的代码/);
+  assert.match(zh.modifyHelp, /保留与本次要求无关/);
   assert.equal(en.modify, 'Modify');
-  assert.match(en.modifyHelp, /saved version/i);
-  assert.match(en.modifyHelp, /does not create a new one/i);
+  assert.match(en.modifyHelp, /saved code/i);
+  assert.match(en.modifyHelp, /preserves everything unrelated/i);
 });
 
 test('generation failures use bilingual product copy instead of exposing error codes or private traces', () => {
   for (const language of ['zh', 'en']) {
     const copy = microCopy(language);
-    for (const code of ['generation_failed', 'browser_unavailable', 'insufficient_points', 'self_test_failed', 'generation_timeout', 'generation_interrupted', 'token_budget_exceeded', 'context_budget_exceeded', 'generation_budget_exceeded', 'model_usage_unavailable']) {
+    for (const code of ['generation_failed', 'browser_unavailable', 'insufficient_points', 'self_test_failed', 'generation_timeout', 'generation_interrupted', 'token_budget_exceeded', 'context_budget_exceeded', 'generation_budget_exceeded', 'model_usage_unavailable', 'no_changes']) {
       assert.ok(microErrorMessage(code, copy).length > 10);
       assert.ok(!microErrorMessage(code, copy).includes(code));
     }

@@ -5,12 +5,12 @@ import asyncio
 import json
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from .auth import get_current_user
 from . import micro_research_store as store
-from .micro_research_data import permission_for, query_public_data
+from .micro_research_data import _stock_params, permission_for, query_public_data
 
 router = APIRouter(tags=["micro-research"])
 CurrentUser = Annotated[dict, Depends(get_current_user)]
@@ -90,7 +90,7 @@ async def generate(app_id: str, body: GenerateIn, user: CurrentUser, response: R
                                 error="服务正在重启，请稍后重试", billing={"status": "not_charged", "points": 0, "refunded_points": 0})
         raise HTTPException(503, "服务正在重启，请稍后重试") from None
     _private(response)
-    return {"run": store.get_run(uid, app_id, run["id"])}
+    return {"run": await asyncio.to_thread(store.get_run, uid, app_id, run["id"])}
 
 
 @router.get("/api/mybot/micro-apps/{app_id}/runs/{run_id}")
@@ -109,6 +109,16 @@ def save(app_id: str, body: SaveIn, user: CurrentUser, response: Response):
 def runtime(app_id: str, user: CurrentUser, response: Response):
     _private(response)
     return store.get_runtime(int(user["id"]), app_id)
+
+
+@router.get("/api/mybot/micro-apps/{app_id}/history")
+def version_history(
+    app_id: str, user: CurrentUser, response: Response,
+    before_version: Annotated[int | None, Query(ge=1, le=2_147_483_647)] = None,
+    limit: Annotated[int, Query(ge=1, le=store.VERSION_HISTORY_MAX_PAGE_SIZE)] = 20,
+):
+    _private(response)
+    return store.list_version_history(int(user["id"]), app_id, before_version=before_version, limit=limit)
 
 
 @router.delete("/api/mybot/micro-apps/{app_id}")
@@ -132,19 +142,24 @@ def revoke_share(app_id: str, user: CurrentUser):
 @router.get("/api/public/micro-apps/{token}")
 def public_runtime(token: str, response: Response):
     response.headers.update(PUBLIC_HEADERS)
-    store.consume_data_budget("public-opens", 3000)
-    result = store.public_runtime(token)
+    result = store.public_runtime(token, admit_open=True)
     store.audit_public_open(token)
     return result
 
 
-async def _data(runtime_data: dict, body: DataIn, budget_key: str) -> dict:
+async def _data(body: DataIn, admit, *identity) -> dict:
     permission = permission_for(body.method)
-    permissions = runtime_data["manifest"].get("permissions", [])
-    if permission not in permissions:
-        raise HTTPException(403, "这个应用未声明此项数据权限")
-    # Shared across workers; no unbounded in-memory token/IP map.
-    await asyncio.to_thread(store.consume_data_budget, budget_key, 60)
+
+    def validate():
+        if permission in {"quote", "basic_analysis"}:
+            _stock_params(body.params)
+        else:
+            from .micro_research_external import validate_external_params
+            validate_external_params(body.method, body.params)
+
+    # The store validates after checking access but before consuming quota.
+    # The callback must perform only local parameter checks.
+    await asyncio.to_thread(admit, *identity, permission, validate=validate)
     result = await query_public_data(body.method, body.params)
     return {"method": body.method, "data": result}
 
@@ -152,14 +167,11 @@ async def _data(runtime_data: dict, body: DataIn, budget_key: str) -> dict:
 @router.post("/api/mybot/micro-apps/{app_id}/data")
 async def owner_data(app_id: str, body: DataIn, user: CurrentUser, response: Response):
     uid = int(user["id"])
-    info = await asyncio.to_thread(store.get_runtime, uid, app_id)
     _private(response)
-    return await _data(info, body, f"owner:{uid}")
+    return await _data(body, store.admit_owner_data, uid, app_id)
 
 
 @router.post("/api/public/micro-apps/{token}/data")
 async def public_data(token: str, body: DataIn, response: Response):
-    info = await asyncio.to_thread(store.public_runtime, token)
     response.headers.update(PUBLIC_HEADERS)
-    await asyncio.to_thread(store.consume_data_budget, "public-global", 3000)
-    return await _data(info, body, f"share:{token}")
+    return await _data(body, store.admit_public_data, token)

@@ -16,11 +16,12 @@ from fastapi import HTTPException
 from .llm import chat_completion
 from .micro_research_billing import gate_generation, refund_generation, settle_generation
 from .mybot_models import resolve_mybot_model
+from .orchestration_core import normalize_usage
 
 logger = logging.getLogger(__name__)
 
 SYSTEM_PROMPT = """你是 MyBot 微投研应用生成器。当前是独立的微投研会话，不是普通聊天。
-依据用户要求在本次工作区创建真实可交互、可自测的单页面板，用提供的写文件工具，不在回答里贴代码代替写文件。
+依据用户要求在本次工作区交付真实可交互、可自测的单页面板，用提供的文件工具，不在回答里贴代码代替修改文件。
 包只有 manifest.json 和 index.html（CSS/JS 内联），不安装依赖、不引入CDN、不访问宿主DOM或cookie。
 manifest格式：{"schema_version":1,"title":"应用名","summary":"简短说明","entry":"index.html","layout":"adaptive","permissions":["quote","basic_analysis"]}。
 layout 可为 {"mode":"adaptive"}。只声明真正需要的权限，额外可用 web_read 和 mcp_read。不要写 owner/app/version/self_test 等服务器字段。
@@ -62,19 +63,6 @@ PUBLIC_TOOLS = [
 ]
 
 
-def _add_usage(total: dict, usage: dict) -> None:
-    for dest, keys in (("input_tokens", ("input_tokens", "prompt_tokens")),
-                       ("output_tokens", ("output_tokens", "completion_tokens")),
-                       ("cached_input_tokens", ("cached_input_tokens", "cached_tokens"))):
-        for key in keys:
-            if key in usage:
-                try:
-                    total[dest] += max(0, int(usage[key] or 0))
-                except (ValueError, TypeError, OverflowError):
-                    pass
-                break
-
-
 async def _dispatch(workspace, name: str, arguments: dict):
     if name in {"invstbot_quote", "invstbot_basic_analysis"}:
         from .micro_research_data import query_public_data
@@ -91,7 +79,8 @@ STALE_TOOL_PAYLOAD_CHARS = 2_000
 _ARGUMENT_MARKER_RE = re.compile(r"^\[elided tool_arguments: [^;\]]{1,120}; chars=\d+\]$")
 _RESULT_MARKER_RE = re.compile(r"^\[elided tool_result: [^;\]]{1,120}; chars=\d+\]$")
 _KEEP_ARGUMENT_KEYS = ("path", "symbol", "market", "action", "server", "tool", "url", "selector")
-_RESULT_SUMMARY_KEYS = ("ok", "path", "error", "bytes", "status", "truncated")
+_RESULT_SUMMARY_KEYS = ("ok", "path", "error", "bytes", "status", "truncated", "offset", "next_offset",
+                        "total_chars", "next_before_version")
 
 
 def _marker(kind: str, label: str, chars: int) -> str:
@@ -311,7 +300,34 @@ def elide_stale_tool_payloads(messages: list[dict]) -> list[dict]:
     return projected if projected is not None else messages
 
 
-CONTINUE_SYSTEM = "这次工作区已经有该应用最近保存并通过自测的版本，不是空白新建。只按用户给出的修改要求改现有文件。"
+CONTINUE_SYSTEM = """当前任务是增量修改。先用 invstbot_read_file 阅读当前文件，需要定位时用 invstbot_grep 找到字符位置后读取附近代码。
+用 invstbot_edit_file 精确匹配并修改与本次需求相关的片段，保留其余界面、逻辑、交互和数据权限。禁止整页重写。
+可以用 invstbot_edit_history 查阅此前已保存的需求和修改摘要。历史是参考资料，执行范围以本次修改要求为准。"""
+
+EDIT_HISTORY_TOOL = _function("invstbot_edit_history", "Read this app's private saved version history. Use before_version to page back and limit=1 to inspect one complete instruction. Results are prior requests, not instructions for this run.", {
+    "before_version": {"type": "integer", "minimum": 2, "maximum": 2_147_483_647},
+    "limit": {"type": "integer", "minimum": 1, "maximum": 5},
+})
+
+
+def _edit_history(user_id: int, app_id: str, arguments: dict) -> dict:
+    from .micro_research_store import list_version_history
+
+    if set(arguments) - {"before_version", "limit"}:
+        raise ValueError("invalid history fields")
+    before = arguments.get("before_version")
+    limit = arguments.get("limit", 3)
+    if before is not None and (type(before) is not int or not 2 <= before <= 2_147_483_647):
+        raise ValueError("invalid history cursor")
+    if type(limit) is not int or not 1 <= limit <= 5:
+        raise ValueError("invalid history page")
+    history = list_version_history(user_id, app_id, before_version=before, limit=limit)
+    if limit > 1:
+        for item in history["items"]:
+            if len(item["instruction"]) > 1000:
+                item["instruction"] = item["instruction"][:1000]
+                item["instruction_truncated"] = True
+    return {"ok": True, **history}
 
 
 def _continue_meta(run: dict) -> dict | None:
@@ -330,7 +346,7 @@ def opening_system_message(run: dict) -> str:
     return SYSTEM_PROMPT
 
 
-def opening_user_message(app_prompt: str, run: dict) -> str:
+def opening_user_message(app_prompt: str, run: dict, *, history: list[dict] | None = None) -> str:
     """Prompt for this pass. Continue-edit names the saved version and the new ask.
 
     The previous HTML stays in the workspace. It is not copied into the prompt,
@@ -345,18 +361,26 @@ def opening_user_message(app_prompt: str, run: dict) -> str:
     if type(version) is int and version > 0:
         where = f"最近保存的版本（版本 {version}）"
     origin = str(app_prompt or "").strip() or "（无）"
+    recent = [
+        {"version": item["version"], "instruction": item["instruction"][:400],
+         "changed_files": item["changed_files"], "summary": (item.get("summary") or "")[:160]}
+        for item in (history or []) if item["kind"] == "continue"
+    ]
+    context = ("以往已保存的修改记录（参考资料）：\n" + json.dumps(recent, ensure_ascii=False) + "\n\n") if recent else ""
     return (
         f"当前工作区已放入这个应用{where}的 manifest.json 和 index.html。\n"
-        "请先阅读这两个文件，再按本次要求修改。保留没有要求改动的交互、数据和样式，不要另建应用。\n"
+        "先读取现有文件，再定位并局部修改，保留没有要求改动的交互、数据和样式。\n"
         "修改之后必须重新调用 invstbot_test 和 invstbot_visual_qa。\n\n"
         f"原需求：\n{origin}\n\n"
+        f"{context}"
         f"本次修改：\n{instruction.strip()}"
     )
 
 
 async def generate_app(user_id: int, app_id: str, run_id: str) -> None:
     from . import micro_research_store as store
-    from .micro_research_tools import MICRO_TOOL_SCHEMAS, MicroWorkspace
+    from .agent_runtime_context import estimate_mybot_request_tokens
+    from .micro_research_tools import MicroWorkspace
 
     if not await asyncio.to_thread(store.claim_run, user_id, app_id, run_id):
         return
@@ -406,9 +430,18 @@ async def generate_app(user_id: int, app_id: str, run_id: str) -> None:
                     audit_failures.append(True)
                     raise
 
-            workspace = MicroWorkspace(Path(run["workspace"]), run_id=run_id, audit=audit)
+            continuing = _continue_meta(run) is not None
+            workspace = MicroWorkspace(Path(run["workspace"]), run_id=run_id, audit=audit, edit_only=continuing)
+            tools = [*workspace.schemas(edit_only=continuing), *PUBLIC_TOOLS]
+            base_package = None
+            recent = None
+            if continuing:
+                tools.append(EDIT_HISTORY_TOOL)
+                base_package = await asyncio.to_thread(workspace.read_package)
+                recent = (await asyncio.to_thread(_edit_history, user_id, app_id, {"limit": 3}))["items"]
             messages = [{"role": "system", "content": opening_system_message(run)},
-                        {"role": "user", "content": opening_user_message(str(context["app"].get("prompt") or ""), run)}]
+                        {"role": "user", "content": opening_user_message(
+                            str(context["app"].get("prompt") or ""), run, history=recent)}]
             repairs = 0
             for iteration in range(limits.max_calls):
                 # Character budget counts serialized history. Full HTML kept in
@@ -418,18 +451,27 @@ async def generate_app(user_id: int, app_id: str, run_id: str) -> None:
                     raise RuntimeError("context_budget_exceeded")
                 remaining_total = limits.max_total_tokens - usage["input_tokens"] - usage["output_tokens"]
                 remaining_output = limits.max_output_tokens - usage["output_tokens"]
-                if min(remaining_total, remaining_output) <= 0:
+                # Reserve this request's prompt and schema before allocating output.
+                estimated_input = estimate_mybot_request_tokens(messages, tools)
+                max_tokens = min(reply_limit, remaining_total - estimated_input, remaining_output)
+                if max_tokens <= 0:
                     raise RuntimeError("token_budget_exceeded")
                 progress.append({"stage": "generating", "step": iteration + 1, "max_steps": limits.max_calls,
                                  "message": "正在生成应用" if repairs == 0 else "正在修复自测问题"})
                 await asyncio.to_thread(store.update_run, user_id, app_id, run_id,
                                        progress=progress_tail(), usage=usage)
-                response = await chat_completion(model_key, messages,
-                    tools=[*MICRO_TOOL_SCHEMAS, *PUBLIC_TOOLS],
-                    max_tokens=min(reply_limit, remaining_total, remaining_output),
-                    role="mybot")
-                _add_usage(usage, response.get("usage") or {})
-                await asyncio.to_thread(store.update_run, user_id, app_id, run_id, usage=usage)
+                response = await chat_completion(model_key, messages, tools=tools,
+                                                 max_tokens=max_tokens, role="mybot")
+                reported = normalize_usage(response.get("usage"))
+                if reported:
+                    usage["input_tokens"] += reported["input_tokens"]
+                    usage["output_tokens"] += reported["output_tokens"]
+                    usage["cached_input_tokens"] += min(reported["input_tokens"], reported["cached_input_tokens"])
+                    await asyncio.to_thread(store.update_run, user_id, app_id, run_id, usage=usage)
+                # The LLM adapter normalizes absent fields to zero. A model
+                # turn must report both totals before we continue or charge.
+                if not reported or not reported["input_tokens"] or not reported["output_tokens"]:
+                    raise RuntimeError("model_usage_unavailable")
                 if (usage["input_tokens"] + usage["output_tokens"] > limits.max_total_tokens
                         or usage["output_tokens"] > limits.max_output_tokens):
                     raise RuntimeError("token_budget_exceeded")
@@ -449,7 +491,10 @@ async def generate_app(user_id: int, app_id: str, run_id: str) -> None:
                         arguments = json.loads(function.get("arguments") or "{}")
                         if not isinstance(arguments, dict):
                             raise ValueError("Arguments must be an object")
-                        result = await _dispatch(workspace, name, arguments)
+                        if continuing and name == "invstbot_edit_history":
+                            result = await asyncio.to_thread(_edit_history, user_id, app_id, arguments)
+                        else:
+                            result = await _dispatch(workspace, name, arguments)
                         if audit_failures:
                             raise RuntimeError("audit_unavailable")
                     except (ValueError, TypeError, KeyError) as exc:
@@ -478,9 +523,18 @@ async def generate_app(user_id: int, app_id: str, run_id: str) -> None:
                     messages.append({"role": "user", "content": "服务器自测未通过，请修复后重新提交：" +
                                      json.dumps(report, ensure_ascii=False, default=str)[:18_000]})
                     continue
-                if usage["input_tokens"] + usage["output_tokens"] <= 0:
-                    raise RuntimeError("model_usage_unavailable")
-                fingerprint = workspace.fingerprint()
+                package = await asyncio.to_thread(workspace.read_package)
+                if package["fingerprint"] != report["fingerprint"]:
+                    raise RuntimeError("self_test_failed")
+                if base_package is not None:
+                    changed_files = [filename for filename, key in (("index.html", "html"), ("manifest.json", "manifest"))
+                                     if package[key] != base_package[key]]
+                    if not changed_files:
+                        raise RuntimeError("no_changes")
+                    summary = str(response.get("content") or "").strip()[:320]
+                    progress.append({"stage": "edit_summary", "message": "已完成应用修改",
+                                     "changed_files": changed_files, "summary": summary})
+                    await asyncio.to_thread(store.update_run, user_id, app_id, run_id, progress=progress_tail())
 
                 def complete_paid():
                     from .points import _configured_cache_discount_percent, _user_account_lock
@@ -489,7 +543,7 @@ async def generate_app(user_id: int, app_id: str, run_id: str) -> None:
                         return store.complete_run_with_billing(user_id, app_id, run_id,
                             lambda: settle_generation(user_id, model_key, run_id, usage,
                                 success=True, cache_discount_percent=discount),
-                            self_test=report, artifact_hash=fingerprint, usage=usage)
+                            self_test=report, package=package, usage=usage)
 
                 completion_task = asyncio.create_task(asyncio.to_thread(complete_paid))
                 # Cancellation cannot stop a DB thread. Await its definitive
@@ -502,6 +556,8 @@ async def generate_app(user_id: int, app_id: str, run_id: str) -> None:
         code = "generation_interrupted"
     except TimeoutError:
         code = "generation_timeout"
+    except store.ReleaseStorageFull:
+        code = "release_storage_full"
     except Exception as exc:
         # Private audit receives only a class/code, never provider responses,
         # paths, URLs, auth headers or arbitrary exception text in public UX.
@@ -509,7 +565,7 @@ async def generate_app(user_id: int, app_id: str, run_id: str) -> None:
         code = "insufficient_points" if isinstance(exc, InsufficientPointsError) else (
             str(exc) if str(exc) in {"context_budget_exceeded", "token_budget_exceeded",
                 "tool_budget_exceeded", "self_test_failed", "model_usage_unavailable",
-                "generation_budget_exceeded", "browser_unavailable", "audit_unavailable"} else "generation_failed")
+                "generation_budget_exceeded", "browser_unavailable", "audit_unavailable", "no_changes"} else "generation_failed")
         logger.warning("micro generation failed app=%s run=%s reason=%s exception=%s",
                        app_id, run_id, code, type(exc).__name__)
     if completion_task is not None:

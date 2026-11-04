@@ -4,6 +4,7 @@ import json
 import tempfile
 import threading
 import unittest
+from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -12,6 +13,7 @@ from app import config, micro_research_generation as generation, micro_research_
 from app.db import get_conn
 from app.micro_research_billing import generation_billing, refund_generation, settle_generation
 from app.points import reset_reserved_column_cache
+from app.time_semantics import format_utc_storage, utc_now
 
 
 class GenerationAtomicityTests(unittest.IsolatedAsyncioTestCase):
@@ -38,6 +40,7 @@ class GenerationAtomicityTests(unittest.IsolatedAsyncioTestCase):
         self.run = store.create_run(1, self.app["id"])
         manifest = {"schema_version": 1, "title": "观察", "summary": "行情", "entry": "index.html", "permissions": ["quote"], "layout": "adaptive"}
         html = '<!doctype html><html><head><title>观察</title></head><body><main><h1>行情</h1></main></body></html>'
+        self.package = {"manifest": manifest, "html": html, "fingerprint": "abc"}
         usage = {"input_tokens": 2000, "output_tokens": 2000}
         self.responses = [{"content": "", "usage": usage, "tool_calls": [{"id": str(i), "type": "function", "function": {"name": "invstbot_write_file", "arguments": json.dumps({"path": name, "content": value})}}
                           for i, (name, value) in enumerate((("manifest.json", json.dumps(manifest)), ("index.html", html)))]},
@@ -117,7 +120,7 @@ class GenerationAtomicityTests(unittest.IsolatedAsyncioTestCase):
 
         refund = unittest.mock.Mock(side_effect=lambda: refund_generation(1, self.run["id"]))
         completed = asyncio.create_task(asyncio.to_thread(store.complete_run_with_billing, 1, self.app["id"], self.run["id"],
-                                        charge_and_pause, self_test={}, artifact_hash="abc"))
+                                        charge_and_pause, self_test={}, package=self.package))
         try:
             self.assertTrue(await asyncio.to_thread(entered.wait, 5))
             failed = asyncio.create_task(asyncio.to_thread(store.fail_run_with_billing, 1, self.app["id"], self.run["id"],
@@ -143,6 +146,29 @@ class GenerationAtomicityTests(unittest.IsolatedAsyncioTestCase):
         finalizer = unittest.mock.Mock()
         with self.assertRaises(Exception):
             store.complete_run_with_billing(1, self.app["id"], self.run["id"], finalizer,
-                                            self_test={}, artifact_hash="abc")
+                                            self_test={}, package=self.package)
         finalizer.assert_not_called()
         self.assertEqual(generation_billing(1, self.run["id"])["net_points"], 0)
+
+    async def test_sweepers_refund_abandoned_legacy_queue_once_and_release_slot(self):
+        uid, app_id, run_id = 1, self.app["id"], self.run["id"]
+        now = utc_now()
+        with get_conn() as conn:
+            # Old queued records used the full worker lease before claim.
+            conn.execute("UPDATE micro_research_run SET created_at=?,lease_expires_at=? WHERE id=?",
+                         (format_utc_storage(now - timedelta(seconds=121)),
+                          format_utc_storage(now + timedelta(minutes=60)), run_id))
+        charged = settle_generation(uid, "mybot_flash", run_id, {"input_tokens": 4000, "output_tokens": 4000},
+                                    success=True, cache_discount_percent=0)
+        self.assertGreater(charged["net_points"], 0)
+        with patch.object(store, "utc_now", return_value=now), patch.object(
+            generation, "refund_generation", wraps=refund_generation,
+        ) as refund:
+            await asyncio.gather(generation.recover_expired_generations(), generation.recover_expired_generations())
+        refund.assert_called_once_with(uid, run_id)
+        failed = store.get_run(uid, app_id, run_id)
+        self.assertEqual(failed["status"], "failed")
+        self.assertEqual(failed["billing"]["refunded_points"], charged["points"])
+        self.assertEqual(generation_billing(uid, run_id)["net_points"], 0)
+        self.assertFalse(store.claim_run(uid, app_id, run_id))
+        self.assertNotEqual(store.create_run(uid, app_id)["id"], run_id)

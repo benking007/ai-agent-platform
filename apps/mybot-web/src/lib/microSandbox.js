@@ -81,6 +81,20 @@ export function createMicroQuota({ limit = 30, windowMs = 60000, maxConcurrent =
 }
 
 function sandboxBridge(session, permissions) {
+  // WebRTC ICE traffic bypasses connect-src. The opaque sandbox and frame-src
+  // isolate other realms. Remove peer-network constructors in this realm before
+  // executing any generated script. The generated script guard fails closed.
+  for (const name of [
+    'RTCPeerConnection', 'webkitRTCPeerConnection', 'mozRTCPeerConnection',
+    'RTCIceGatherer', 'RTCIceTransport', 'RTCDtlsTransport', 'RTCSctpTransport',
+    'RTCQuicTransport',
+  ]) {
+    const disabled = { value: undefined, writable: false, configurable: false };
+    Object.defineProperty(window, name, disabled);
+    for (let prototype = Object.getPrototypeOf(window); prototype; prototype = Object.getPrototypeOf(prototype)) {
+      if (Object.hasOwn(prototype, name)) Object.defineProperty(prototype, name, disabled);
+    }
+  }
   const pending = new Map();
   let nextId = 0;
   const send = (payload) => parent.postMessage({ ...payload, session }, '*');
@@ -110,13 +124,45 @@ function sandboxBridge(session, permissions) {
   addEventListener('error', () => send({ type: 'invstbot:error' }));
   addEventListener('unhandledrejection', () => send({ type: 'invstbot:error' }));
   addEventListener('keydown', (event) => { if (event.key === 'Escape' && !event.isComposing) send({ type: 'invstbot:escape' }); });
+  document.currentScript?.remove();
   send({ type: 'invstbot:ready' });
 }
 
-// The outer frame contains only this trusted relay. Its frame-src policy also
-// applies when the untrusted child tries to navigate itself, which connect-src
-// alone cannot prevent. Neither frame has the host's origin or credentials.
-function sandboxRelay(documentHtml, session) {
+// The outer frame contains only this trusted relay. It prepares the inner
+// document without executing any app code. Hashes deny new inline scripts in
+// descendants, and approved scripts cannot run in a fresh, unlocked realm.
+async function sandboxRelay(html, session, permissions, bridgeSource, policy) {
+  const panel = new DOMParser().parseFromString(html, 'text/html');
+  const scripts = [...panel.querySelectorAll('script')];
+  if (scripts.length > 128) return;
+  const guard = "if (Object.getOwnPropertyDescriptor(window, 'invstbotMicro')?.configurable !== false) throw new Error('Research panel script is outside its sandbox.');";
+  for (const script of scripts) {
+    const original = script.textContent;
+    const strict = /^(?:\s|\/\/[^\r\n]*(?:\r?\n|$)|\/\*[\s\S]*?\*\/)*(['"])use strict\1(?=\s*(?:;|[\r\n]|$))/.test(original);
+    script.textContent = (strict ? "'use strict';\n" : '') + guard + '\n' + original;
+  }
+  const bootstrap = panel.createElement('script');
+  const bootstrapSalt = crypto.getRandomValues(new Uint8Array(24));
+  // An app can see the CSP hashes but cannot reconstruct the removed bootstrap.
+  bootstrap.textContent = '/* ' + btoa(String.fromCharCode(...bootstrapSalt)) + ' */\n(' + bridgeSource + ')(' + JSON.stringify(session) + ',' + JSON.stringify(permissions) + ');';
+  const sources = [...new Set([bootstrap, ...scripts].map((script) => script.textContent))];
+  const encoder = new TextEncoder();
+  const hashes = await Promise.all(sources.map(async (source) => {
+    const digest = await crypto.subtle.digest('SHA-256', encoder.encode(source));
+    return "'sha256-" + btoa(String.fromCharCode(...new Uint8Array(digest))) + "'";
+  }));
+  const charset = panel.createElement('meta');
+  charset.setAttribute('charset', 'utf-8');
+  const csp = panel.createElement('meta');
+  csp.httpEquiv = 'Content-Security-Policy';
+  csp.content = policy.replace("script-src 'unsafe-inline'", 'script-src ' + hashes.join(' ') + "; script-src-attr 'none'");
+  const referrer = panel.createElement('meta');
+  referrer.name = 'referrer';
+  referrer.content = 'no-referrer';
+  const viewport = panel.createElement('meta');
+  viewport.name = 'viewport';
+  viewport.content = 'width=device-width, initial-scale=1';
+  panel.head.prepend(charset, csp, referrer, viewport, bootstrap);
   const child = document.createElement('iframe');
   child.setAttribute('sandbox', 'allow-scripts');
   child.setAttribute('referrerpolicy', 'no-referrer');
@@ -128,7 +174,7 @@ function sandboxRelay(documentHtml, session) {
     if (event.source === child.contentWindow && ['invstbot:request', 'invstbot:ready', 'invstbot:error', 'invstbot:escape'].includes(message.type)) parent.postMessage(message, '*');
     else if (event.source === parent && message.type === 'invstbot:response') child.contentWindow?.postMessage(message, '*');
   });
-  child.srcdoc = documentHtml;
+  child.srcdoc = '<!doctype html>' + panel.documentElement.outerHTML;
   document.body.appendChild(child);
 }
 
@@ -136,12 +182,8 @@ export function buildMicroSrcDoc(html, { session, permissions = [] }) {
   if (typeof html !== 'string' || !html.trim() || html.length > 1048576) throw new Error('Invalid app document.');
   if (!/^[a-f0-9]{48}$/.test(session)) throw new Error('Invalid sandbox session.');
   const allowed = permissions.filter((permission) => Object.hasOwn(MICRO_METHODS, permission));
-  const bridge = `(${sandboxBridge.toString()})(${JSON.stringify(session)},${JSON.stringify(allowed)});`;
-  // Policies appear before all app code. A second policy inside the generated
-  // document can only tighten this policy, and sandbox forbids top navigation.
-  const documentHtml = `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${MICRO_CSP}"><meta name="referrer" content="no-referrer"><meta name="viewport" content="width=device-width, initial-scale=1"><script>${bridge}</script></head><body>${html.replace(/<!doctype[^>]*>/gi, '')}</body></html>`;
-  const serialized = JSON.stringify(documentHtml).replace(/</g, '\\u003c');
-  const relay = `(${sandboxRelay.toString()})(${serialized},${JSON.stringify(session)});`;
+  const serialized = JSON.stringify([html, session, allowed, sandboxBridge.toString(), MICRO_CSP]).replace(/</g, '\\u003c');
+  const relay = `(${sandboxRelay.toString()})(...${serialized});`;
   const relayPolicy = MICRO_CSP.replace("frame-src 'none'", 'frame-src about:');
   return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${relayPolicy}"><meta name="referrer" content="no-referrer"><style>html,body{margin:0;width:100%;height:100%;overflow:hidden;background:white}</style></head><body><script>${relay}</script></body></html>`;
 }

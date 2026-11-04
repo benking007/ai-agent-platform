@@ -47,14 +47,14 @@ class MicroResearchApiTests(unittest.TestCase):
             item.stop()
         self.tmp.cleanup()
 
-    def _green(self, text="<main>one</main>"):
+    def _green(self, text="<main>one</main>", *, permissions=("quote",)):
         run = store.create_run(1, self.app["id"])
         self.assertTrue(store.claim_run(1, self.app["id"], run["id"]))
         report = {"status": "passed", "fingerprint": "abc", "test": {"ok": True, "fingerprint": "abc"},
                   "visual_qa": {"ok": True, "fingerprint": "abc"}}
         store.finish_run(1, self.app["id"], run["id"], "passed", self_test=report, artifact_hash="abc")
         package = {"html": text, "fingerprint": "abc", "manifest": {"schema_version": 1, "title": "价格观察", "summary": "市场观察",
-                   "entry": "index.html", "layout": "adaptive", "permissions": ["quote"],
+                   "entry": "index.html", "layout": "adaptive", "permissions": list(permissions),
                    "owner_user_id": 1, "prompt": "private", "billing_run_id": run["id"]}}
         fake = unittest.mock.MagicMock(spec=["assert_green", "fingerprint", "read_package"])
         fake.assert_green.return_value = report
@@ -169,6 +169,7 @@ class MicroResearchApiTests(unittest.TestCase):
     def test_billing_and_green_state_commit_or_rollback_together(self):
         run = store.create_run(1, self.app["id"])
         store.claim_run(1, self.app["id"], run["id"])
+        package = {"html": "<main>one</main>", "manifest": {}, "fingerprint": "abc"}
         with get_conn() as conn:
             conn.execute("CREATE TABLE balance(amount INTEGER)")
             conn.execute("INSERT INTO balance VALUES(100)")
@@ -179,7 +180,7 @@ class MicroResearchApiTests(unittest.TestCase):
             raise ValueError("fail after debit")
         with self.assertRaises(ValueError):
             store.complete_run_with_billing(1, self.app["id"], run["id"], charge_then_fail,
-                                            self_test={}, artifact_hash="abc")
+                                            self_test={}, package=package)
         with get_conn() as conn:
             self.assertEqual(conn.execute("SELECT amount FROM balance").fetchone()[0], 100)
         self.assertEqual(store.get_run(1, self.app["id"], run["id"])["status"], "running")
@@ -189,13 +190,13 @@ class MicroResearchApiTests(unittest.TestCase):
                 conn.execute("UPDATE balance SET amount=90")
             return {"status": "charged", "points": 10}
         result = store.complete_run_with_billing(1, self.app["id"], run["id"], charge,
-                                                self_test={}, artifact_hash="abc", usage={"input_tokens": 100})
+                                                self_test={}, package=package, usage={"input_tokens": 100})
         self.assertEqual(result["status"], "passed")
         with get_conn() as conn:
             self.assertEqual(conn.execute("SELECT amount FROM balance").fetchone()[0], 90)
         with self.assertRaises(HTTPException):
             store.complete_run_with_billing(1, self.app["id"], run["id"], charge,
-                                            self_test={}, artifact_hash="abc")
+                                            self_test={}, package=package)
 
     def test_bridge_permission_and_public_private_schema_identical(self):
         self._green()
@@ -211,21 +212,136 @@ class MicroResearchApiTests(unittest.TestCase):
             self.assertEqual(self.client.post(public, json={"method": "holdings", "params": {}}).status_code, 422)
             self.assertEqual(query.await_count, 2)
 
-    def _publish_real(self):
+    def test_invalid_and_locally_limited_share_opens_do_not_charge_shared_quota(self):
+        self._green()
+        first = store.create_share(1, self.app["id"])["token"]
+        other = store.create_app(1, "其他应用", "独立分享")
+        with patch.object(self, "app", other):
+            self._green()
+        second = store.create_share(1, other["id"])["token"]
+        prefix = "/api/public/micro-apps/"
+        with patch.multiple(store, PUBLIC_APP_RATE_LIMIT=2, PUBLIC_TOTAL_RATE_LIMIT=3, time=lambda: 1_800_000_000):
+            with patch.object(store, "transaction_scope", side_effect=AssertionError("invalid tokens must not lock a writer")):
+                for _ in range(4):
+                    self.assertEqual(self.client.get(prefix + "not-a-token").status_code, 404)
+                    self.assertEqual(self.client.get(prefix + "A" * 43).status_code, 404)
+            self.assertEqual(self.client.get(prefix + first).status_code, 200)
+            self.assertEqual(self.client.get(prefix + first).status_code, 200)
+            self.assertEqual(self.client.get(prefix + first).status_code, 429)
+            store.revoke_share(1, self.app["id"])
+            rotated = store.create_share(1, self.app["id"])["token"]
+            self.assertNotEqual(rotated, first)
+            self.assertEqual(self.client.get(prefix + rotated).status_code, 429)
+            self.assertEqual(self.client.get(prefix + second).status_code, 200)
+            self.assertEqual(self.client.get(prefix + second).status_code, 429)
+        # Global rejection cannot increment the accepted share's own count.
+        # Deleting the application also releases its stable share bucket.
+        store.delete_app(1, self.app["id"])
+        with get_conn() as conn:
+            rows = conn.execute("SELECT request_count FROM micro_research_rate ORDER BY request_count").fetchall()
+        self.assertEqual([row[0] for row in rows], [1, 3])
+
+    def test_data_checks_manifest_and_local_limit_before_shared_quota(self):
+        self._green(permissions=("quote", "web_read", "mcp_read"))
+        first = store.create_share(1, self.app["id"])["token"]
+        other = store.create_app(1, "其他应用", "独立分享")
+        with patch.object(self, "app", other):
+            self._green()
+        second = store.create_share(1, other["id"])["token"]
+        good = {"method": "quote", "params": {"symbol": "600570"}}
+        web = {"method": "web_read", "params": {"url": "https://example.com/"}}
+        mcp = {"method": "mcp_read", "params": {"server": "approved", "tool": "read"}}
+        disallowed = {"method": "mcp_read", "params": {"server": "approved", "tool": "write"}}
+        servers = {"approved": {"url": "https://example.com/mcp", "public_data": True, "read_only_tools": ["read"]}}
+
+        def request(token, body):
+            return self.client.post(f"/api/public/micro-apps/{token}/data", json=body)
+
+        with patch.multiple(store, PUBLIC_APP_RATE_LIMIT=2, PUBLIC_TOTAL_RATE_LIMIT=3, time=lambda: 1_800_000_000), \
+                patch.dict("os.environ", {"MYBOT_MICRO_MCP_SERVERS": json.dumps(servers)}), \
+                patch.object(store, "_runtime", side_effect=AssertionError("data admission must not load HTML")), \
+                patch.object(micro_research, "query_public_data", new=AsyncMock(return_value={})) as query:
+            for _ in range(4):
+                self.assertEqual(request("A" * 43, disallowed).status_code, 404)
+                self.assertEqual(request(first, {"method": "holdings"}).status_code, 422)
+                self.assertEqual(request(first, {"method": "basicAnalysis", "params": good["params"]}).status_code, 403)
+                self.assertEqual(request(first, {"method": "quote", "params": {"symbol": ""}}).status_code, 422)
+                self.assertEqual(request(first, {"method": "web_read", "params": {"url": "http://127.0.0.1/"}}).status_code, 422)
+                rejected = request(first, disallowed)
+                self.assertEqual(rejected.status_code, 422)
+                self.assertEqual(rejected.json()["detail"]["code"], "mcp_tool_not_approved")
+                self.assertEqual(request(second, disallowed).status_code, 403)
+            self.assertEqual(request(first, web).status_code, 200)
+            self.assertEqual(request(first, mcp).status_code, 200)
+            for _ in range(4):
+                self.assertEqual(request(first, good).status_code, 429)
+            self.assertEqual(request(second, good).status_code, 200)
+            self.assertEqual(request(second, good).status_code, 429)
+        self.assertEqual(query.await_count, 3)
+
+    def _publish_real(self, *, instruction=None, prompt=None, marker="KEEP-MARKER", title="价格观察", edit_summary=None):
         from app.micro_research_tools import MicroWorkspace
-        run = store.create_run(1, self.app["id"])
+        run = store.create_run(1, self.app["id"], prompt, instruction=instruction)
         path = Path(run["workspace"])
-        manifest = {"schema_version": 1, "title": "价格观察", "summary": "市场观察", "entry": "index.html",
+        manifest = {"schema_version": 1, "title": title, "summary": "市场观察", "entry": "index.html",
                     "layout": "adaptive", "permissions": ["quote"]}
-        html = "<!doctype html><html><head><title>价格观察</title></head><body><main><h1>KEEP-MARKER</h1></main></body></html>"
+        html = f"<!doctype html><html><head><title>价格观察</title></head><body><main><h1>{marker}</h1></main></body></html>"
         (path / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, separators=(",", ":")))
         (path / "index.html").write_text(html)
         fingerprint = MicroWorkspace(path).fingerprint()
         report = {"status": "passed", "fingerprint": fingerprint, "test": {"ok": True, "fingerprint": fingerprint},
                   "visual_qa": {"ok": True, "fingerprint": fingerprint}}
         self.assertTrue(store.claim_run(1, self.app["id"], run["id"]))
+        if edit_summary is not None:
+            store.update_run(1, self.app["id"], run["id"],
+                             progress=[*run["progress"], {"stage": "edit_summary", **edit_summary}])
         store.finish_run(1, self.app["id"], run["id"], "passed", self_test=report, artifact_hash=fingerprint)
         return store.save_run(1, self.app["id"], run["id"])
+
+    def test_saved_history_keeps_full_instructions_and_pages_only_saved_versions(self):
+        history = self.path + "/history"
+        self.assertEqual(self.client.get(history, headers=self.headers).json(),
+                         {"items": [], "next_before_version": None})
+        self._publish_real()
+        first_edit = "将英文标题改为小写\n" + "保留其它内容。" * 500
+        self._publish_real(instruction=first_edit, marker="keep-marker")
+        self._publish_real(prompt="从头制作价格监控", marker="keep-marker", title="价格监控")
+        self._publish_real(instruction="强调行情延迟", marker="行情有延迟", title="价格监控",
+                           edit_summary={"summary": "在页面标题中标明行情有延迟", "changed_files": ["index.html"]})
+        unsaved = store.create_run(1, self.app["id"], instruction="未通过的修改")
+        store.finish_run(1, self.app["id"], unsaved["id"], "failed", error="测试未通过")
+
+        self.assertEqual(self.client.get(history).status_code, 401)
+        self.assertEqual(self.client.get(history, headers={"X-User": "2"}).status_code, 404)
+        self.assertEqual(self.client.get(history + "?limit=51", headers=self.headers).status_code, 422)
+        self.assertEqual(self.client.get(history + "?before_version=0", headers=self.headers).status_code, 422)
+        newest = self.client.get(history + "?limit=2", headers=self.headers)
+        self.assertEqual(newest.status_code, 200, newest.text)
+        self.assertEqual(newest.headers["cache-control"], "no-store")
+        recent = newest.json()
+        self.assertEqual(recent["next_before_version"], 3)
+        latest, regenerated = recent["items"]
+        self.assertEqual(latest, {"version": 4, "base_version": 3, "kind": "continue", "instruction": "强调行情延迟",
+                                  "saved_at": latest["saved_at"], "changed_files": ["index.html"],
+                                  "summary": "在页面标题中标明行情有延迟"})
+        self.assertRegex(latest["saved_at"], r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+00:00$")
+        self.assertEqual((regenerated["version"], regenerated["base_version"], regenerated["kind"],
+                          regenerated["changed_files"]), (3, None, "regenerate", ["manifest.json"]))
+        older = self.client.get(history + "?limit=2&before_version=3", headers=self.headers).json()
+        self.assertIsNone(older["next_before_version"])
+        continued, original = older["items"]
+        self.assertEqual((continued["version"], continued["base_version"], continued["kind"], continued["instruction"],
+                          continued["changed_files"], continued["summary"]),
+                         (2, 1, "continue", first_edit, ["index.html"], None))
+        self.assertEqual((original["version"], original["base_version"], original["kind"], original["instruction"],
+                          original["changed_files"]), (1, None, "create", "显示600570的行情", ["index.html", "manifest.json"]))
+
+        public = "/api/public/micro-apps/" + store.create_share(1, self.app["id"])["token"]
+        runtime = self.client.get(public)
+        self.assertEqual(runtime.status_code, 200)
+        self.assertNotIn("instruction", runtime.text)
+        self.assertNotIn("edit_summary", runtime.text)
+        self.assertEqual(self.client.get(public + "/history").status_code, 404)
 
     def test_continue_edit_api_stays_on_the_same_app(self):
         denied = self.client.post(self.path + "/generate", headers=self.headers, json={"instruction": "改标题"})
@@ -272,10 +388,11 @@ class MicroResearchApiTests(unittest.TestCase):
         self.assertEqual(store.get_app(1, self.app["id"])["latest_run"]["status"], "published")
 
     def test_data_budget_shared_and_bounded(self):
-        for _ in range(3):
-            store.consume_data_budget("same-user", limit=3)
-        with self.assertRaises(HTTPException) as caught:
-            store.consume_data_budget("same-user", limit=3)
+        with patch.object(store, "time", return_value=1_800_000_000):
+            for _ in range(3):
+                store.consume_data_budget("same-user", limit=3)
+            with self.assertRaises(HTTPException) as caught:
+                store.consume_data_budget("same-user", limit=3)
         self.assertEqual(caught.exception.status_code, 429)
         with get_conn() as conn:
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM micro_research_rate").fetchone()[0], 1)

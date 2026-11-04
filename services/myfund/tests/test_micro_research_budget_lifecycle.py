@@ -68,7 +68,7 @@ class MicroResearchBudgetLifecycleTests(unittest.TestCase):
         }
         self.assertEqual(run["limits"], defaults)
         self.assertEqual(run["progress"], [{"stage": "prepare", "message": "准备生成", "limits": defaults}])
-        self.assertEqual(parse_timestamp(run["lease_expires_at"]), self.now + timedelta(seconds=3720))
+        self.assertEqual(parse_timestamp(run["lease_expires_at"]), self.now + timedelta(seconds=120))
         row = self._row(run["id"])
         self.assertEqual(store.run_limits(row).to_dict(), defaults)
         self.assertEqual(store.run_limits(run).to_dict(), defaults)
@@ -95,7 +95,7 @@ class MicroResearchBudgetLifecycleTests(unittest.TestCase):
         self._config(original)
         run = store.create_run(1, self.app["id"])
         self._config(MicroResearchLimits(max_calls=2, max_seconds=60))
-        claimed_at = self.now + timedelta(minutes=20)
+        claimed_at = self.now + timedelta(seconds=90)
         with patch.object(store, "utc_now", return_value=claimed_at), patch.object(
             store, "get_micro_research_limits", side_effect=AssertionError("claim must not read live config")
         ):
@@ -119,7 +119,7 @@ class MicroResearchBudgetLifecycleTests(unittest.TestCase):
         store.finish_run(1, self.app["id"], old["id"], "failed")
         new = store.create_run(1, self.app["id"])
         self.assertEqual(new["limits"], updated.to_dict())
-        self.assertEqual(parse_timestamp(new["lease_expires_at"]), self.now + timedelta(seconds=300))
+        self.assertEqual(parse_timestamp(new["lease_expires_at"]), self.now + timedelta(seconds=120))
 
     def test_legacy_claim_uses_legacy_budget_and_running_deadline_is_unchanged(self):
         run = store.create_run(1, self.app["id"])
@@ -148,7 +148,7 @@ class MicroResearchBudgetLifecycleTests(unittest.TestCase):
 
     def test_recovery_rechecks_lease_after_an_expired_queued_run_is_claimed(self):
         run = store.create_run(1, self.app["id"])
-        scanned_at = self.now + timedelta(seconds=3721)
+        scanned_at = self.now + timedelta(seconds=121)
         selected = store.expired_run_contexts(scanned_at)
         self.assertEqual(selected[0]["status"], "queued")
         finalize_billing = Mock(return_value={"status": "refunded", "points": 0})

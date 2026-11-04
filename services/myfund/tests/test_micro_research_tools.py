@@ -37,6 +37,43 @@ def test_restricted_commands(workspace):
     assert json.loads(call(workspace,'invstbot_bash',command='cat manifest.json')['stdout'])['title']=='行情面板'
     assert call(workspace,'invstbot_bash',command='grep refresh index.html')['matches']
 
+def test_read_file_uses_exact_unicode_offsets_and_bounded_pages(workspace):
+    text = '甲😀\r\n' * 2001
+    assert call(workspace, 'invstbot_write_file', path='index.html', content=text)['ok']
+    first = call(workspace, 'invstbot_read_file', path='index.html', limit=8000)
+    assert first == {'ok': True, 'path': 'index.html', 'offset': 0, 'content': text[:8000],
+                     'total_chars': len(text), 'next_offset': 8000, 'truncated': True}
+    last = call(workspace, 'invstbot_read_file', path='index.html', offset=first['next_offset'])
+    assert last['content'] == text[8000:] and last['next_offset'] is None
+    for args in ({'offset': -1}, {'offset': True}, {'offset': len(text) + 1}, {'limit': 8001}, {'limit': 0}):
+        assert not call(workspace, 'invstbot_read_file', path='index.html', **args)['ok']
+
+def test_saved_artifact_requires_target_read_and_local_edits(tmp_path):
+    ws = mt.MicroWorkspace(tmp_path / 'saved', edit_only=True)
+    ws.install_saved_package({'manifest.json': json.dumps(MANIFEST), 'index.html': HTML})
+    tool_names = {schema['function']['name'] for schema in mt.MicroWorkspace.schemas(edit_only=True)}
+    assert 'invstbot_read_file' in tool_names and 'invstbot_write_file' not in tool_names
+    assert call(ws, 'invstbot_write_file', path='index.html', content=HTML)['policy_reason'] == 'full_write_disabled_for_saved_artifact'
+    assert call(ws, 'invstbot_read_file', path='manifest.json')['ok']
+    assert call(ws, 'invstbot_read_file', path='index.html', offset=len(HTML))['content'] == ''
+    assert call(ws, 'invstbot_grep', pattern='absent', path='index.html')['matches'] == []
+
+    def edit(old, new):
+        return call(ws, 'invstbot_edit_file', path='index.html', old_text=old, new_text=new)
+
+    assert edit('等待加载', '正在加载')['policy_reason'] == 'read_target_before_local_edit'
+    assert call(ws, 'invstbot_bash', command='grep 等待加载 index.html')['matches']
+    assert edit(HTML, '<p>rewritten</p>')['policy_reason'] == 'localized_edit_required'
+    body = HTML[HTML.index('<body>'):HTML.index('</body>') + len('</body>')]
+    assert edit(body, '<body>rewritten</body>')['policy_reason'] == 'localized_edit_required'
+    assert edit('等待加载', 'x' * 8001)['policy_reason'] == 'localized_edit_required'
+    assert edit('等待加载', '正在加载')['ok']
+    assert edit('刷新行情', '更新行情')['policy_reason'] == 'read_target_before_local_edit'
+    assert call(ws, 'invstbot_bash', command='cat index.html')['ok']
+    assert edit('刷新行情', '更新行情')['ok']
+    assert (ws.root / 'index.html').read_text() == HTML.replace('等待加载', '正在加载').replace('刷新行情', '更新行情')
+    assert (ws.root / 'manifest.json').read_text() == json.dumps(MANIFEST)
+
 def test_symlink_and_hardlink(workspace,tmp_path):
     outside=tmp_path/'secret';outside.write_text('private')
     target=workspace.root/'index.html';target.unlink();target.symlink_to(outside)
@@ -82,6 +119,32 @@ def test_change_during_check(workspace,monkeypatch):
     result=call(workspace,'invstbot_test')
     assert not result['ok'] and result['errors']==['artifact_changed_during_test']
 
+def test_smoke_rerun_keeps_failed_assertions_for_same_artifact(workspace, monkeypatch):
+    seen = []
+    async def browser(html, **kwargs):
+        assertions = kwargs['assertions']
+        seen.append(assertions)
+        missing = any(row['selector'] == '#missing' for row in assertions)
+        return {'ok': not missing, 'errors': ['assertion_count:#missing'] if missing else []}
+    monkeypatch.setattr(mt, 'run_browser_check', browser)
+    missing = {'selector': '#missing'}
+    assert not call(workspace, 'invstbot_test', assertions=[missing])['ok']
+    assert not call(workspace, 'invstbot_test', assertions=[{'selector': 'h1'}])['ok']
+    assert call(workspace, 'invstbot_write_file', path='index.html', content=HTML)['ok']
+    assert not call(workspace, 'invstbot_test')['ok']
+    assert seen[-1] == [missing, {'selector': 'h1'}]
+    assert call(workspace, 'invstbot_visual_qa')['ok']
+    with pytest.raises(mv.MicroPolicyError):
+        workspace.assert_green()
+
+def test_assertion_quota_failure_cannot_be_cleared_by_smoke_rerun(workspace, monkeypatch):
+    async def browser(html, **kwargs):
+        return {'ok': True, 'errors': []}
+    monkeypatch.setattr(mt, 'run_browser_check', browser)
+    assert call(workspace, 'invstbot_test', assertions=[{'selector': f'.item{i}'} for i in range(20)])['ok']
+    assert call(workspace, 'invstbot_test', assertions=[{'selector': '.overflow'}])['errors'] == ['assertion_quota_exceeded']
+    assert call(workspace, 'invstbot_test')['errors'] == ['assertion_quota_exceeded']
+
 def test_missing_browser_fails(workspace,monkeypatch):
     async def browser(html,**kw): return {'ok':False,'errors':['browser_runner_unavailable']}
     monkeypatch.setattr(mt,'run_browser_check',browser)
@@ -106,9 +169,15 @@ def test_duplicate_manifest_keys():
     '<div style="background:url(https://evil.test)">x</div>','<script>fetch("https://evil.test")</script>',
     '<script>parent.document.body.textContent="x"</script>','<script>eval("alert(1)")</script>',
     '<meta http-equiv="refresh" content="0;url=https://evil.test">','<div onclick="alert(1)">x</div>',
-    '<svg><image href="https://evil.test"></image></svg>'])
+    '<svg><image href="https://evil.test"></image></svg>',
+    '<script>new webkitRTCPeerConnection()</script>'])
 def test_forbidden_html(injection):
     with pytest.raises(mv.MicroPolicyError): mv.validate_package({'manifest.json':json.dumps(MANIFEST),'index.html':HTML.replace('</body>',injection+'</body>')})
+
+def test_script_limit_matches_frontend_sandbox():
+    scripts = '<script>void 0</script>' * mv.MAX_SCRIPT_ELEMENTS
+    with pytest.raises(mv.MicroPolicyError, match='script_element_limit_128'):
+        mv.validate_package({'manifest.json': json.dumps(MANIFEST), 'index.html': HTML.replace('</body>', scripts + '</body>')})
 
 def test_assertions_not_code():
     for bad in ([{'selector':'body','javascript':'process.exit()'}],[{'selector':'x','max_count':True}],[{'selector':'x'}]*21):
@@ -160,6 +229,40 @@ def test_real_browser_enforces_manifest_permissions(workspace):
     result=call(workspace,'invstbot_test')
     assert not result['ok']
     assert 'browser_console_or_script_error' in result['errors']
+
+def test_real_browser_bridge_validates_params_and_projects_requested_instrument(workspace):
+    if os.getenv('MICRO_BROWSER_INTEGRATION') != '1':
+        pytest.skip('opt-in real sandboxed Chromium integration')
+    alias = HTML.replace("invstbotMicro.quote({symbol:'600036',market:'CN'})", "invstbotMicro.request('basicAnalysis',{symbol:'AAPL',market:'US'})")
+    alias = alias.replace('Number(q.quote.price).toFixed(2)', "[q.instrument.symbol,q.instrument.market,q.instrument.currency].join(' ')")
+    assert call(workspace, 'invstbot_write_file', path='index.html', content=alias)['ok']
+    assert call(workspace, 'invstbot_test', assertions=[{'selector': '#price', 'text_contains': 'AAPL US USD'}])['ok']
+    bad = HTML.replace("symbol:'600036'", 'symbol:[]').replace('refresh();</script>', 'refresh().catch(()=>{});</script>')
+    assert call(workspace, 'invstbot_write_file', path='index.html', content=bad)['ok']
+    report = call(workspace, 'invstbot_test')
+    assert not report['ok'] and 'micro_data_invalid_stock_params' in report['console_errors']
+
+def test_real_browser_hash_policy_preserves_static_scripts_and_denies_dynamic_code(workspace):
+    if os.getenv('MICRO_BROWSER_INTEGRATION') != '1':
+        pytest.skip('opt-in real sandboxed Chromium integration')
+    scripts = """<p id="state">pending</p><script>'use strict';
+function strict() { return this === undefined; }
+document.querySelector('#state').textContent = strict() ? 'strict' : 'sloppy';
+</script><script>document.querySelector('#state').textContent += ' ordered';</script>"""
+    html = HTML.replace('</body>', scripts + '</body>').replace('\n', '\r\n')
+    assert call(workspace, 'invstbot_write_file', path='index.html', content=html)['ok']
+    report = call(workspace, 'invstbot_test', assertions=[{'selector': '#state', 'text_contains': 'strict ordered'}])
+    assert report['ok'], report
+    dynamic = """<script>
+const script = document.createElement('script');
+script.textContent = "document.querySelector('#state').textContent = 'injected'";
+document.body.append(script);
+</script>"""
+    html = html.replace('</body>', dynamic + '</body>')
+    assert call(workspace, 'invstbot_write_file', path='index.html', content=html)['ok']
+    report = call(workspace, 'invstbot_test', assertions=[{'selector': '#state', 'text_contains': 'strict ordered'}])
+    assert not report['ok'] and 'browser_console_or_script_error' in report['errors'], report
+    assert not any(error.startswith('assertion_') for error in report['errors']), report
 
 
 @pytest.mark.parametrize('endpoint',['https://127.0.0.1:9323/','ws://8.8.8.8:9323/','ws://u:p@127.0.0.1:9323/','ws://127.0.0.1:9323/#x','ws://127.0.0.1:9323/?launch-options=%7B%22chromiumSandbox%22%3Afalse%7D'])

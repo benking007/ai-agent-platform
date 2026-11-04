@@ -22,6 +22,7 @@ from .micro_research_validation import browser_preflight, launch_micro_browser
 
 MAX_BODY = 2 * 1024 * 1024
 MAX_TEXT = 20_000
+_MAX_MCP_DISCOVERY_BYTES = 250_000
 _SLOTS = asyncio.Semaphore(3)
 _ID = re.compile(r"^[A-Za-z0-9_.-]{1,80}$")
 
@@ -139,7 +140,7 @@ async def bounded_request(client, method, url, *, headers=None, body=None, redir
     raise ExternalPolicyError("redirect_not_allowed")
 
 
-async def read_web(params: dict) -> dict:
+def _web_params(params: dict) -> tuple[str, str, int]:
     if not isinstance(params, dict) or set(params) - {"url", "selector", "wait_ms"}:
         raise ExternalPolicyError("invalid_web_parameters")
     url = validate_public_url(params.get("url"))
@@ -149,6 +150,11 @@ async def read_web(params: dict) -> dict:
         raise ExternalPolicyError("invalid_selector")
     if type(wait_ms) is not int or not 0 <= wait_ms <= 3000:
         raise ExternalPolicyError("invalid_wait")
+    return url, selector, wait_ms
+
+
+async def read_web(params: dict) -> dict:
+    url, selector, wait_ms = _web_params(params)
     preflight = browser_preflight()
     if not preflight["ok"]:
         raise ExternalPolicyError(preflight["reason"])
@@ -290,27 +296,41 @@ def _redact_transport_secrets(value, secrets):
     return value
 
 
-async def read_mcp(params: dict) -> dict:
+def _mcp_params(params: dict) -> tuple[str, str | None, str | None, dict, dict]:
     if not isinstance(params, dict) or set(params) - {"action", "server", "tool", "arguments"}:
         raise ExternalPolicyError("invalid_mcp_parameters")
     action = params.get("action", "call")
-    if action not in {"list", "call"}:
+    if action not in ("list", "call"):
         raise ExternalPolicyError("invalid_mcp_action")
     servers = _servers()
     server = params.get("server")
     if action == "list" and not server:
-        return {"servers": [{"id": sid, "name": str(config.get("name") or sid)[:100],
-                             "tools": config["read_only_tools"]} for sid, config in servers.items()]}
+        return action, None, None, {}, servers
     if not isinstance(server, str) or server not in servers:
         raise ExternalPolicyError("mcp_server_not_approved")
-    config = servers[server]
     tool = params.get("tool")
     arguments = params.get("arguments", {})
-    if action == "call" and (not isinstance(tool, str) or tool not in config["read_only_tools"]):
+    if action == "call" and (not isinstance(tool, str) or tool not in servers[server]["read_only_tools"]):
         raise ExternalPolicyError("mcp_tool_not_approved")
-    if not isinstance(arguments, dict) or len(json.dumps(arguments, allow_nan=False)) > 12_000:
+    if not isinstance(arguments, dict):
         raise ExternalPolicyError("invalid_mcp_arguments")
-    url = validate_public_url(config.get("url"))
+    try:
+        size = len(json.dumps(arguments, allow_nan=False))
+    except (TypeError, ValueError, RecursionError):
+        raise ExternalPolicyError("invalid_mcp_arguments") from None
+    if size > 12_000:
+        raise ExternalPolicyError("invalid_mcp_arguments")
+    validate_public_url(servers[server].get("url"))
+    return action, server, tool if action == "call" else None, arguments, servers
+
+
+async def read_mcp(params: dict) -> dict:
+    action, server, tool, arguments, servers = _mcp_params(params)
+    if server is None:
+        return {"servers": [{"id": sid, "name": str(config.get("name") or sid)[:100],
+                             "tools": config["read_only_tools"]} for sid, config in servers.items()]}
+    config = servers[server]
+    url = config["url"]
     headers = {"Accept": "application/json, text/event-stream", "Content-Type": "application/json"}
     # Secret remains server-side; env name rather than a value is configured.
     token_env = config.get("bearer_env")
@@ -346,15 +366,38 @@ async def read_mcp(params: dict) -> dict:
             headers["Mcp-Session-Id"] = session
             transport_secrets.append(session)
         await rpc({"jsonrpc": "2.0", "method": "notifications/initialized"})
-        _response_headers, data = await rpc({"jsonrpc": "2.0", "id": 2,
-            "method": "tools/list" if action == "list" else "tools/call",
-            "params": {} if action == "list" else {"name": tool, "arguments": arguments}})
-        result = _redact_transport_secrets(_rpc_payload(data, 2), transport_secrets)
         if action == "list":
-            return {"server": server, "tools": [
-                {key: item[key] for key in ("name", "description", "inputSchema") if key in item}
-                for item in result.get("tools", []) if isinstance(item, dict)
-                and item.get("name") in config["read_only_tools"]][:30]}
+            approved = set(config["read_only_tools"])
+            tools = {}
+            result_bytes = 0
+            cursor = None
+            seen_cursors = set()
+            for request_id in range(2, 7):
+                _response_headers, data = await rpc({"jsonrpc": "2.0", "id": request_id,
+                    "method": "tools/list", "params": {"cursor": cursor} if cursor else {}})
+                page = _rpc_payload(data, request_id)
+                items = page.get("tools", [])
+                if not isinstance(items, list):
+                    raise ExternalPolicyError("invalid_mcp_response")
+                for item in items:
+                    name = item.get("name") if isinstance(item, dict) else None
+                    if isinstance(name, str) and name in approved and name not in tools:
+                        tool_summary = _redact_transport_secrets({key: item[key]
+                            for key in ("name", "description", "inputSchema") if key in item}, transport_secrets)
+                        result_bytes += len(json.dumps(tool_summary, ensure_ascii=False, separators=(",", ":")).encode("utf-8")) + 1
+                        if result_bytes > _MAX_MCP_DISCOVERY_BYTES:
+                            return {"server": server, "tools": list(tools.values()), "truncated": True}
+                        tools[name] = tool_summary
+                cursor = page.get("nextCursor")
+                if cursor in (None, "") or tools.keys() == approved:
+                    return {"server": server, "tools": list(tools.values())}
+                if not isinstance(cursor, str) or len(cursor) > 2048 or cursor in seen_cursors:
+                    break
+                seen_cursors.add(cursor)
+            return {"server": server, "tools": list(tools.values()), "truncated": True}
+        _response_headers, data = await rpc({"jsonrpc": "2.0", "id": 2,
+            "method": "tools/call", "params": {"name": tool, "arguments": arguments}})
+        result = _redact_transport_secrets(_rpc_payload(data, 2), transport_secrets)
         if result.get("isError"):
             raise ExternalPolicyError("mcp_tool_failed")
         # Images/resources/links cannot smuggle browser capabilities into HTML.
@@ -362,6 +405,24 @@ async def read_mcp(params: dict) -> dict:
                    for item in result.get("content", [])[:10]
                    if isinstance(item, dict) and item.get("type") == "text"]
         return {"server": server, "tool": tool, "content": content, "read_only": True}
+
+
+def _policy_http_error(exc: ExternalPolicyError) -> HTTPException:
+    # Finite policy codes never contain remote errors or credentials.
+    return HTTPException(422, {"code": str(exc), "message": "无法读取此项外部数据，请检查公开访问条件与授权配置"})
+
+
+def validate_external_params(method: str, params: dict) -> None:
+    """Validate bridge inputs without DNS, a browser, or upstream I/O."""
+    try:
+        if method == "web_read":
+            _web_params(params)
+        elif method == "mcp_read":
+            _mcp_params(params)
+        else:
+            raise ExternalPolicyError("external_method_not_supported")
+    except ExternalPolicyError as exc:
+        raise _policy_http_error(exc) from None
 
 
 async def query_external_data(method: str, params: dict) -> dict:
@@ -374,8 +435,6 @@ async def query_external_data(method: str, params: dict) -> dict:
     except asyncio.CancelledError:
         raise
     except ExternalPolicyError as exc:
-        # The finite policy code is useful to the generator, never raw remote
-        # errors, internal endpoints or bearer tokens.
-        raise HTTPException(422, {"code": str(exc), "message": "无法读取此项外部数据，请检查公开访问条件与授权配置"}) from None
+        raise _policy_http_error(exc) from None
     except Exception:
         raise HTTPException(502, {"code": "external_data_unavailable", "message": "外部数据暂不可用，请稍后重试"}) from None

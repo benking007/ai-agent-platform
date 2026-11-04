@@ -7,21 +7,24 @@ runner is this trusted module, launched with a scrubbed environment and timeout.
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import json
 import os
 import re
+import secrets
 import sys
 from html.parser import HTMLParser
 from typing import Any
 
 MAX_FILE_BYTES = 256 * 1024
 MAX_PACKAGE_BYTES = 384 * 1024
+MAX_SCRIPT_ELEMENTS = 128
 ALLOWED_FILES = frozenset({"manifest.json", "index.html"})
 ALLOWED_PERMISSIONS = frozenset({"quote", "basic_analysis", "web_read", "mcp_read"})
-CSP = ("default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+CSP = ("default-src 'none'; style-src 'unsafe-inline'; "
        "img-src data:; connect-src 'none'; frame-src 'none'; object-src 'none'; "
-       "form-action 'none'; base-uri 'none'")
+       "form-action 'none'; base-uri 'none'; script-src-attr 'none'")
 DESIGN_GUIDE = """Use a white background, #F31549 brand primary and #cf103d links;
 font-family: \"Noto Serif SC\", \"Songti SC\", STSong, Georgia, serif. Body text
 at least 14px (prefer 16px), clear heading hierarchy, readable contrast, visible
@@ -61,6 +64,7 @@ class _Document(HTMLParser):
         self.has_html = False
         self.has_body = False
         self.title = False
+        self.script_count = 0
         self.scripts: list[str] = []
         self._script = False
 
@@ -74,6 +78,7 @@ class _Document(HTMLParser):
         if tag in {"iframe", "frame", "frameset", "object", "embed", "base", "link", "form", "portal", "svg", "math"}:
             self.errors.append("unsupported_element:" + tag)
         if tag == "script":
+            self.script_count += 1
             if attrs_dict.get("type", "").lower() not in {"", "text/javascript", "application/javascript"}:
                 self.errors.append("unsupported_script_type")
             self._script = True
@@ -103,7 +108,8 @@ class _Document(HTMLParser):
 # These are policy checks, not a replacement for the iframe/CSP/browser sandbox.
 # Static denial helps the model repair mistakes instead of silently hitting CSP.
 _DENIED_SCRIPT = re.compile(
-    r"\b(?:fetch|XMLHttpRequest|WebSocket|EventSource|Worker|SharedWorker|ServiceWorker|"
+    r"\b(?:fetch|XMLHttpRequest|WebSocket|EventSource|(?:webkit|moz)?RTCPeerConnection|"
+    r"RTC(?:IceGatherer|IceTransport|DtlsTransport|SctpTransport|QuicTransport)|Worker|SharedWorker|ServiceWorker|"
     r"eval|(?-i:Function)|importScripts|localStorage|sessionStorage|indexedDB|sendBeacon)\b|"
     r"\bimport\s*(?:\(|[\"'{*])|\b(?:parent|top|opener)\s*(?:\.|\[)|"
     r"\blocation\s*(?:\.|\[|=)|\bdocument\s*\.\s*(?:cookie|domain)|"
@@ -177,6 +183,8 @@ def validate_package(files: dict[str, str]) -> dict[str, Any]:
         _fail("invalid_html")
     if not doc.has_html or not doc.has_body or not doc.title:
         doc.errors.append("html_body_and_title_required")
+    if doc.script_count > MAX_SCRIPT_ELEMENTS:
+        doc.errors.append("script_element_limit_128")
     if re.search(r"url\s*\(|@import|expression\s*\(", files["index.html"], re.I):
         doc.errors.append("external_css_forbidden")
     if _DENIED_SCRIPT.search("\n".join(doc.scripts)):
@@ -225,9 +233,93 @@ PUBLIC_DATA_FIXTURES = {
 def _mock_bridge(permissions: list[str]) -> str:
     fixture_json = json.dumps(PUBLIC_DATA_FIXTURES, ensure_ascii=False).replace("<", "\\u003c")
     permission_json = json.dumps(permissions)
-    return "<script>(()=>{const data=" + fixture_json + ";const permissions=" + permission_json + """;
-const request=(method,params={})=>permissions.includes(method)&&Object.prototype.hasOwnProperty.call(data,method)?Promise.resolve(structuredClone(data[method])):Promise.reject(new Error('Permission denied'));
-Object.defineProperty(window,'invstbotMicro',{value:Object.freeze({request,quote:p=>request('quote',p),basicAnalysis:p=>request('basic_analysis',p),webRead:p=>request('web_read',p),mcp:p=>request('mcp_read',p)}),writable:false,configurable:false});})();</script>"""
+    return "(()=>{const data=" + fixture_json + ";const permissions=" + permission_json + """;
+for (const key of ['RTCPeerConnection','webkitRTCPeerConnection','mozRTCPeerConnection',
+    'RTCIceGatherer','RTCIceTransport','RTCDtlsTransport','RTCSctpTransport','RTCQuicTransport']) {
+  const disabled={value:undefined,writable:false,configurable:false};
+  Object.defineProperty(window,key,disabled);
+  for(let prototype=Object.getPrototypeOf(window);prototype;prototype=Object.getPrototypeOf(prototype)) {
+    if(Object.hasOwn(prototype,key)) Object.defineProperty(prototype,key,disabled);
+  }
+}
+const reportError=console.error.bind(console);
+const object=value=>value!==null && typeof value==='object' && !Array.isArray(value);
+const fields=(value,allowed)=>object(value) && Object.keys(value).every(key=>allowed.includes(key));
+const mcpId=value=>typeof value==='string' && /^[a-z0-9_.-]{1,80}$/i.test(value);
+const normalize=method=>method==='basicAnalysis'?'basic_analysis':method==='webRead'?'web_read':method==='mcp'?'mcp_read':method;
+const fail=(code)=>{reportError(code);throw new Error(code);};
+const request=async(method,params)=>{
+  method=normalize(method);
+  if(!permissions.includes(method)||!Object.hasOwn(data,method)) fail('micro_data_permission_denied');
+  const result=structuredClone(data[method]);
+  if(method==='quote'||method==='basic_analysis'){
+    if(!fields(params,['symbol','market'])||typeof params.symbol!=='string'||!/^[a-z0-9.:-]{1,32}$/i.test(params.symbol)||
+        (params.market!==undefined&&!['CN','HK','US'].includes(params.market))) fail('micro_data_invalid_stock_params');
+    const market=params.market||'CN', symbol=params.symbol.toUpperCase();
+    const currency={CN:'CNY',HK:'HKD',US:'USD'}[market];
+    const name=result.instrument.market===market&&result.instrument.symbol===symbol?result.instrument.name:symbol;
+    result.instrument={...result.instrument,market,symbol,name,currency};
+    if(method==='quote') result.quote.currency=currency;
+    return result;
+  }
+  if(method==='web_read'){
+    if(!fields(params,['url','selector','wait_ms'])||typeof params.url!=='string'||
+        (params.selector!==undefined&&(typeof params.selector!=='string'||params.selector.length>200))||
+        (params.wait_ms!==undefined&&(!Number.isInteger(params.wait_ms)||params.wait_ms<0||params.wait_ms>3000))) fail('micro_data_invalid_web_params');
+    let url;
+    try {url=new URL(params.url);} catch {fail('micro_data_invalid_web_params');}
+    if(!['http:','https:'].includes(url.protocol)||url.username||url.password||url.hash||url.href.length>2048||
+        !['','80','443'].includes(url.port)) fail('micro_data_invalid_web_params');
+    return {...result,url:url.href};
+  }
+  if(!fields(params,['action','server','tool','arguments'])) fail('micro_data_invalid_mcp_params');
+  const action=params.action||'call';
+  if(!['list','call'].includes(action)||
+      (params.arguments!==undefined&&!object(params.arguments))||
+      (params.server&&!mcpId(params.server))||
+      (action==='call'&&(!mcpId(params.server)||!mcpId(params.tool)))) fail('micro_data_invalid_mcp_params');
+  let jsonSize;
+  try {jsonSize=JSON.stringify(params).length;} catch {fail('micro_data_invalid_mcp_params');}
+  if(jsonSize>16384) fail('micro_data_invalid_mcp_params');
+  if(action==='list') return params.server?{server:params.server,tools:[]}:{servers:[]};
+  return {...result,server:params.server,tool:params.tool};
+};
+Object.defineProperty(window,'invstbotMicro',{value:Object.freeze({request,quote:p=>request('quote',p),basicAnalysis:p=>request('basic_analysis',p),webRead:p=>request('web_read',p),mcp:p=>request('mcp_read',p)}),writable:false,configurable:false});
+document.currentScript?.remove();
+})();"""
+
+
+async def _qa_srcdoc(page, html: str, permissions: list[str]) -> str:
+    # Match the runtime's inert parsing and hashed scripts, including when HTML
+    # parsing normalizes script text. No generated code runs in the host page.
+    marker = secrets.token_hex(24)
+    document = await page.evaluate(r"""({html, bootstrap, marker, limit}) => {
+      const doc = new DOMParser().parseFromString(html, 'text/html');
+      const scripts = [...doc.querySelectorAll('script')];
+      if (scripts.length > limit) return null;
+      const guard = "if (Object.getOwnPropertyDescriptor(window, 'invstbotMicro')?.configurable !== false) throw new Error('Research panel script is outside its sandbox.');";
+      for (const script of scripts) {
+        const original = script.textContent;
+        const strict = /^(?:\s|\/\/[^\r\n]*(?:\r?\n|$)|\/\*[\s\S]*?\*\/)*(['"])use strict\1(?=\s*(?:;|[\r\n]|$))/.test(original);
+        script.textContent = (strict ? "'use strict';\n" : '') + guard + '\n' + original;
+      }
+      const csp = doc.createElement('meta');
+      csp.httpEquiv = 'Content-Security-Policy';
+      csp.content = marker;
+      const bridge = doc.createElement('script');
+      bridge.textContent = bootstrap;
+      doc.head.prepend(csp, bridge);
+      return {html: '<!doctype html>' + doc.documentElement.outerHTML,
+        sources: [...new Set([bridge, ...scripts].map(script => script.textContent))]};
+    }""", {"html": html, "bootstrap": f"/* {secrets.token_hex(24)} */\n" + _mock_bridge(permissions),
+           "marker": marker, "limit": MAX_SCRIPT_ELEMENTS})
+    if document is None:
+        _fail("script_element_limit_128")
+    hashes = [
+        "'sha256-" + base64.b64encode(hashlib.sha256(source.encode("utf-8")).digest()).decode("ascii") + "'"
+        for source in document["sources"]
+    ]
+    return document["html"].replace(marker, CSP + "; script-src " + " ".join(hashes), 1)
 
 
 async def _browser_check(payload: dict[str, Any]) -> dict[str, Any]:
@@ -235,10 +327,6 @@ async def _browser_check(payload: dict[str, Any]) -> dict[str, Any]:
         from playwright.async_api import async_playwright
     except ImportError:
         return {"ok": False, "errors": ["browser_runner_unavailable:install_playwright_and_chromium"]}
-    html = payload["html"]
-    # Host CSP is always first; model-provided http-equiv has already been denied.
-    from html import escape
-    srcdoc = '<meta http-equiv="Content-Security-Policy" content="' + escape(CSP, quote=True) + '">' + _mock_bridge(payload.get('permissions', [])) + html
     errors: list[str] = []
     checks: list[dict[str, Any]] = []
     console_errors: list[str] = []
@@ -247,7 +335,7 @@ async def _browser_check(payload: dict[str, Any]) -> dict[str, Any]:
             browser = await launch_micro_browser(pw)
             context = None
             try:
-                context = await browser.new_context(service_workers="block", accept_downloads=False)
+                context = await browser.new_context(offline=True, service_workers="block", accept_downloads=False)
                 await context.route("**/*", lambda route: route.abort("blockedbyclient"))
                 page = await context.new_page()
                 page.set_default_timeout(2500)
@@ -257,6 +345,7 @@ async def _browser_check(payload: dict[str, Any]) -> dict[str, Any]:
                 page.on("console", lambda msg: collect_error(msg.text) if msg.type == "error" else None)
                 page.on("dialog", lambda dialog: dialog.dismiss())
                 await page.set_content('<!doctype html><html><body style="margin:0"><iframe id="panel" sandbox="allow-scripts" style="display:block;width:100%;height:900px;border:0"></iframe></body></html>')
+                srcdoc = await _qa_srcdoc(page, payload["html"], payload.get("permissions", []))
                 await page.locator("#panel").evaluate("(node,html)=>node.srcdoc=html", srcdoc)
                 await page.wait_for_timeout(400)
                 frame = page.frames[-1]

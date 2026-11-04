@@ -127,6 +127,11 @@ class MicroResearchConfigTests(unittest.TestCase):
         self.assertEqual(json.loads(rows[0]["v"])["updated_by"], 9)
 
     def test_concurrent_partial_updates_do_not_overwrite_each_other(self):
+        # Startup initializes SQLite before serving concurrent admin writes.
+        # Exercise the first config-row update without racing WAL bootstrap.
+        from app.maintenance import ensure_app_settings_table
+        with get_conn() as conn:
+            ensure_app_settings_table(conn)
         with ThreadPoolExecutor(max_workers=2) as workers:
             futures = [
                 workers.submit(save_micro_research_config, {"max_calls": 250}, updated_by=7),

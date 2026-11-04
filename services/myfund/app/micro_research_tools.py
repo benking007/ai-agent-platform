@@ -34,12 +34,20 @@ _ASSERTIONS = {"type": "array", "maxItems": 20, "items": {"type": "object", "pro
     "selector": {"type": "string", "maxLength": 200}, "text_contains": {"type": "string", "maxLength": 200},
     "visible": {"type": "boolean"}, "min_count": {"type": "integer", "minimum": 0, "maximum": 100},
     "max_count": {"type": "integer", "minimum": 0, "maximum": 100}}, "required": ["selector"], "additionalProperties": False}}
+_MAX_ASSERTION_ARTIFACTS = 32
+_MAX_READ_CHARS = 8000
+_DEFAULT_READ_CHARS = 4000
+_MAX_LOCAL_EDIT_CHARS = 8000
+_OUTER_HTML = re.compile(r"<(html|body)(?:\s[^>]*)?>[\s\S]*</\1\s*>", re.IGNORECASE)
 MICRO_TOOL_SCHEMAS = [
     _schema("invstbot_write_file", "Write a UTF-8 artifact file in this run only. Only manifest.json and index.html; 256KiB/file, 384KiB total. No credentials, external dependencies or absolute paths.",
             {"path": _PATH, "content": {"type": "string"}}, ["path", "content"]),
-    _schema("invstbot_edit_file", "Replace a unique exact string in a run artifact. old_text must match exactly once; cannot edit outside this run. Editing invalidates self-test evidence.",
+    _schema("invstbot_read_file", "Read an exact source slice by Unicode character offset. Defaults to 4000 characters, at most 8000. Use next_offset to continue reading. Read the target before editing a saved artifact.",
+            {"path": _PATH, "offset": {"type": "integer", "minimum": 0},
+             "limit": {"type": "integer", "minimum": 1, "maximum": _MAX_READ_CHARS}}, ["path"]),
+    _schema("invstbot_edit_file", "Replace a unique exact string in a run artifact. For a saved artifact, read the current target before each edit, use at most 8000 characters in each fragment, and preserve the outer document. Editing invalidates self-test evidence.",
             {"path": _PATH, "old_text": {"type": "string"}, "new_text": {"type": "string"}}, ["path", "old_text", "new_text"]),
-    _schema("invstbot_grep", "Literal, bounded content search within the two run files; never a shell/regex. Returns up to 50 matching lines.",
+    _schema("invstbot_grep", "Literal, bounded search within the two run files. Returns up to 50 matching lines with exact Unicode offsets for invstbot_read_file.",
             {"pattern": {"type": "string", "maxLength": 200}, "path": _PATH}, ["pattern"]),
     _schema("invstbot_bash", "Restricted command grammar, NOT a shell. Only pwd, ls, cat <manifest.json|index.html>, grep <literal> [file], test, visual_qa. No interpreters, scripts, network, pipes, redirects, substitutions or flags.",
             {"command": {"type": "string", "maxLength": 1000}}, ["command"]),
@@ -57,7 +65,7 @@ class MicroWorkspace:
     ``assert_green`` can consume the server's persisted report on a later request;
     callers must never accept such evidence from an HTTP client or generated file.
     """
-    def __init__(self, root: str | Path, *, run_id: str = "", audit: Callable | None = None):
+    def __init__(self, root: str | Path, *, run_id: str = "", audit: Callable | None = None, edit_only: bool = False):
         path = Path(root)
         if not path.is_absolute():
             raise MicroPolicyError("trusted_absolute_workspace_root_required")
@@ -71,13 +79,19 @@ class MicroWorkspace:
         self._identity = (st.st_dev, st.st_ino)
         self.run_id = str(run_id)[:100]
         self.audit = audit
+        self._edit_only = edit_only
+        self._inspected_paths: set[str] = set()
         self._reports: dict[str, dict] = {}
+        self._assertions: dict[str, dict[str, list[dict] | None]] = {}
+        self._assertion_quota_exceeded = False
         self._lock = asyncio.Lock()
 
     @staticmethod
-    def schemas() -> list[dict]:
+    def schemas(*, edit_only: bool = False) -> list[dict]:
         # Return a copy: one session must not mutate another session's tool set.
-        return json.loads(json.dumps(MICRO_TOOL_SCHEMAS))
+        schemas = [schema for schema in MICRO_TOOL_SCHEMAS
+                   if not edit_only or schema["function"]["name"] != "invstbot_write_file"]
+        return json.loads(json.dumps(schemas))
 
     def _open_root(self) -> int:
         fd = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -172,9 +186,10 @@ class MicroWorkspace:
         if not self.audit:
             return
         event = {"run_id": self.run_id, "tool": name, "ok": result.get("ok") is True}
-        if args.get("path") in ALLOWED_FILES:
+        path = args.get("path")
+        if isinstance(path, str) and path in ALLOWED_FILES:
             import hashlib
-            event["path_hash"] = hashlib.sha256(args["path"].encode()).hexdigest()
+            event["path_hash"] = hashlib.sha256(path.encode()).hexdigest()
         if result.get("policy_reason"):
             event["policy_reason"] = result["policy_reason"][:300]
         try:
@@ -193,6 +208,7 @@ class MicroWorkspace:
         if len(data) > MAX_FILE_BYTES:
             raise MicroPolicyError("file_quota_exceeded")
         files = self._files()
+        changed = files.get(name) != content
         files[name] = content
         if sum(len(v.encode("utf-8")) for v in files.values()) > MAX_PACKAGE_BYTES:
             raise MicroPolicyError("package_quota_exceeded")
@@ -218,8 +234,45 @@ class MicroWorkspace:
                 except FileNotFoundError: pass
         finally:
             os.close(fd)
+        if changed:
+            self._inspected_paths.discard(name)
         self._reports.clear()
         return {"ok": True, "path": name, "bytes": len(data), "self_tests_invalidated": True}
+
+    def _read_file(self, path: Any, offset: Any = 0, limit: Any = _DEFAULT_READ_CHARS) -> dict:
+        name = self._path(path)
+        if type(offset) is not int or offset < 0 or type(limit) is not int or not 1 <= limit <= _MAX_READ_CHARS:
+            raise MicroPolicyError("invalid_read_range")
+        content = self._file_content(name)
+        if offset > len(content):
+            raise MicroPolicyError("read_offset_out_of_bounds")
+        end = min(offset + limit, len(content))
+        if end > offset:
+            self._inspected_paths.add(name)
+        return {"ok": True, "path": name, "content": content[offset:end], "offset": offset,
+                "total_chars": len(content), "next_offset": end if end < len(content) else None,
+                "truncated": end < len(content)}
+
+    def _file_content(self, name: str) -> str:
+        files = self._files()
+        if name not in files:
+            raise MicroPolicyError("file_not_found:" + name)
+        return files[name]
+
+    def _edit(self, path: Any, old: Any, new: Any) -> dict:
+        name = self._path(path)
+        if not isinstance(old, str) or not old or not isinstance(new, str):
+            raise MicroPolicyError("nonempty_exact_edit_required")
+        if self._edit_only and name not in self._inspected_paths:
+            raise MicroPolicyError("read_target_before_local_edit")
+        content = self._file_content(name)
+        if self._edit_only and (max(len(old), len(new)) > _MAX_LOCAL_EDIT_CHARS
+                                or old.strip() == content.strip()
+                                or (name == "index.html" and (_OUTER_HTML.search(old) or _OUTER_HTML.search(new)))):
+            raise MicroPolicyError("localized_edit_required")
+        if content.count(old) != 1:
+            raise MicroPolicyError("edit_match_must_be_unique")
+        return self._write(name, content.replace(old, new, 1))
 
     def _grep(self, pattern: Any, path: str | None = None) -> dict:
         if not isinstance(pattern, str) or not pattern or len(pattern) > 200 or "\x00" in pattern:
@@ -232,12 +285,18 @@ class MicroWorkspace:
         matches = []
         truncated = False
         for name, content in files.items():
-            for line_number, line in enumerate(content.splitlines(), 1):
-                if pattern in line:
+            line_start = 0
+            for line_number, line in enumerate(content.splitlines(keepends=True), 1):
+                column = line.find(pattern)
+                if column >= 0:
                     if len(matches) >= 50:
                         truncated = True
                         break
-                    matches.append({"path": name, "line": line_number, "text": line[:400]})
+                    excerpt_start = max(0, column - 100)
+                    matches.append({"path": name, "line": line_number, "offset": line_start + column,
+                                    "text": line[excerpt_start:excerpt_start + 400].rstrip("\r\n")})
+                    self._inspected_paths.add(name)
+                line_start += len(line)
         return {"ok": True, "matches": matches, "truncated": truncated}
 
     async def _check(self, mode: str, assertions: Any = None) -> dict:
@@ -249,7 +308,25 @@ class MicroWorkspace:
             self._reports.pop(mode, None)
             return result
         fingerprint = package["fingerprint"]
-        result = await run_browser_check(package["html"], mode=mode, assertions=assertions, permissions=package["manifest"]["permissions"])
+        checks = self._assertions.get(fingerprint, {})
+        retained = checks.get(mode, [])
+        if assertions and not self._assertion_quota_exceeded and retained is not None:
+            if fingerprint not in self._assertions and len(self._assertions) >= _MAX_ASSERTION_ARTIFACTS:
+                self._assertion_quota_exceeded = True
+            else:
+                combined = list(retained)
+                for assertion in assertions:
+                    if assertion not in combined:
+                        combined.append(dict(assertion))
+                retained = combined if len(combined) <= _ASSERTIONS["maxItems"] else None
+                self._assertions.setdefault(fingerprint, {})[mode] = retained
+        if self._assertion_quota_exceeded or retained is None:
+            result = {"ok": False, "errors": ["assertion_quota_exceeded"]}
+        else:
+            # Server smoke checks must exercise every explicit assertion already
+            # submitted against this exact artifact, even after a same-byte write.
+            result = await run_browser_check(package["html"], mode=mode, assertions=retained,
+                                             permissions=package["manifest"]["permissions"])
         result.update({"fingerprint": fingerprint, "stage": mode})
         if self.fingerprint() != fingerprint:
             result.update({"ok": False, "errors": ["artifact_changed_during_test"]})
@@ -270,10 +347,11 @@ class MicroWorkspace:
             return {"ok": True, "stdout": "\n".join(self._files()) + "\n"}
         if words and words[0] == "cat" and len(words) == 2:
             name = self._path(words[1])
-            files = self._files()
-            if name not in files: raise MicroPolicyError("file_not_found:" + name)
-            content = files[name]
-            return {"ok": True, "stdout": content[:20000], "truncated": len(content) > 20000}
+            content = self._file_content(name)
+            if content:
+                self._inspected_paths.add(name)
+            limit = _MAX_READ_CHARS if self._edit_only else 20000
+            return {"ok": True, "stdout": content[:limit], "truncated": len(content) > limit}
         if words and words[0] == "grep" and len(words) in {2, 3} and not words[1].startswith("-"):
             return self._grep(words[1], words[2] if len(words) == 3 else None)
         if words == ["test"]: return await self._check("test")
@@ -290,17 +368,14 @@ class MicroWorkspace:
                 schema = allowed[name]
                 if set(args) - set(schema["properties"]) or any(key not in args for key in schema["required"]):
                     raise MicroPolicyError("invalid_tool_arguments")
-                if name == "invstbot_write_file": result = self._write(args["path"], args["content"])
+                if name == "invstbot_write_file":
+                    if self._edit_only:
+                        raise MicroPolicyError("full_write_disabled_for_saved_artifact")
+                    result = self._write(args["path"], args["content"])
+                elif name == "invstbot_read_file":
+                    result = self._read_file(**args)
                 elif name == "invstbot_edit_file":
-                    path = self._path(args["path"])
-                    old, new = args["old_text"], args["new_text"]
-                    if not isinstance(old, str) or not old or not isinstance(new, str):
-                        raise MicroPolicyError("nonempty_exact_edit_required")
-                    files = self._files()
-                    if path not in files: raise MicroPolicyError("file_not_found:" + path)
-                    content = files[path]
-                    if content.count(old) != 1: raise MicroPolicyError("edit_match_must_be_unique")
-                    result = self._write(path, content.replace(old, new, 1))
+                    result = self._edit(args["path"], args["old_text"], args["new_text"])
                 elif name == "invstbot_grep": result = self._grep(**args)
                 elif name == "invstbot_bash": result = await self._bash(args["command"])
                 else: result = await self._check("test" if name == "invstbot_test" else "visual_qa", args.get("assertions"))

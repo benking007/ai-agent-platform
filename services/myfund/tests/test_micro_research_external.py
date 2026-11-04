@@ -118,6 +118,64 @@ def test_remote_inventory_filtered_to_approved(monkeypatch):
     monkeypatch.setattr(ex,'public_client',lambda:client_for(handler))
     result=run(ex.read_mcp({'action':'list','server':'public'}));assert [t['name'] for t in result['tools']]==['quote'];assert 'credentials' not in result['tools'][0]
 
+def test_remote_inventory_follows_cursor_and_deduplicates_approved_tools(monkeypatch):
+    configured(monkeypatch)
+    seen = []
+    def handler(req):
+        body = json.loads(req.content)
+        if body['method'] == 'initialize':
+            return httpx.Response(200, json={'jsonrpc': '2.0', 'id': 1, 'result': {}})
+        if body['method'] == 'notifications/initialized':
+            return httpx.Response(202)
+        seen.append((body['id'], body['params']))
+        if body['id'] == 2:
+            page = {'tools': [{'name': 'quote'}, {'name': 'trade'}], 'nextCursor': 'page-two'}
+        else:
+            page = {'tools': [{'name': 'quote'}, {'name': 'search', 'description': 'real-fake-token'}]}
+        return httpx.Response(200, json={'jsonrpc': '2.0', 'id': body['id'], 'result': page})
+    monkeypatch.setattr(ex, 'public_client', lambda: client_for(handler))
+    result = run(ex.read_mcp({'action': 'list', 'server': 'public'}))
+    assert seen == [(2, {}), (3, {'cursor': 'page-two'})]
+    assert result == {'server': 'public', 'tools': [{'name': 'quote'}, {'name': 'search', 'description': '[redacted]'}]}
+
+@pytest.mark.parametrize('repeated', [False, True])
+def test_remote_inventory_bounds_cursor_walk(monkeypatch, repeated):
+    configured(monkeypatch)
+    ids = []
+    def handler(req):
+        body = json.loads(req.content)
+        if body['method'] == 'initialize':
+            return httpx.Response(200, json={'jsonrpc': '2.0', 'id': 1, 'result': {}})
+        if body['method'] == 'notifications/initialized':
+            return httpx.Response(202)
+        ids.append(body['id'])
+        page = {'tools': [{'name': 'quote'}], 'nextCursor': 'same' if repeated else str(body['id'])}
+        return httpx.Response(200, json={'jsonrpc': '2.0', 'id': body['id'], 'result': page})
+    monkeypatch.setattr(ex, 'public_client', lambda: client_for(handler))
+    assert run(ex.read_mcp({'action': 'list', 'server': 'public'})) == {
+        'server': 'public', 'tools': [{'name': 'quote'}], 'truncated': True,
+    }
+    assert ids == ([2, 3] if repeated else [2, 3, 4, 5, 6])
+
+def test_remote_inventory_bounds_aggregate_discovery_bytes(monkeypatch):
+    configured(monkeypatch)
+    monkeypatch.setattr(ex, '_MAX_MCP_DISCOVERY_BYTES', 100)
+
+    def handler(req):
+        body = json.loads(req.content)
+        if body['method'] == 'initialize':
+            return httpx.Response(200, json={'jsonrpc': '2.0', 'id': 1, 'result': {}})
+        if body['method'] == 'notifications/initialized':
+            return httpx.Response(202)
+        page = ({'tools': [{'name': 'quote'}], 'nextCursor': 'more'} if body['id'] == 2
+                else {'tools': [{'name': 'search', 'description': '中' * 30}]})
+        return httpx.Response(200, json={'jsonrpc': '2.0', 'id': body['id'], 'result': page})
+
+    monkeypatch.setattr(ex, 'public_client', lambda: client_for(handler))
+    assert run(ex.read_mcp({'action': 'list', 'server': 'public'})) == {
+        'server': 'public', 'tools': [{'name': 'quote'}], 'truncated': True,
+    }
+
 def test_bearer_requires_https(monkeypatch):
     monkeypatch.setenv('MYBOT_MICRO_MCP_SERVERS',json.dumps({'p':{'url':'http://example.com/mcp','public_data':True,'read_only_tools':['read'],'bearer_env':'MICRO_TEST_SECRET'}}));monkeypatch.setenv('MICRO_TEST_SECRET','fake')
     with pytest.raises(ex.ExternalPolicyError,match='mcp_requires_https'): run(ex.read_mcp({'server':'p','tool':'read'}))
@@ -134,9 +192,9 @@ def test_web_invalid_parameters_before_browser():
 
 
 def test_web_broker_offline_network_readonly_and_environment(monkeypatch):
-    from types import SimpleNamespace
+    import sys
+    from types import ModuleType, SimpleNamespace
     from unittest.mock import AsyncMock
-    from playwright import async_api
     calls=[];fulfilled=[];aborted=[];options={}
     class Route:
         def __init__(self,url,method='GET',kind='document'):
@@ -169,7 +227,10 @@ def test_web_broker_offline_network_readonly_and_environment(monkeypatch):
         async def __aexit__(self,*args): pass
     def remote(req):
         calls.append(req);return httpx.Response(200,content=b'<body>Readable</body>',headers={'content-type':'text/html','set-cookie':'private=secret','authorization':'secret'})
-    monkeypatch.setattr(async_api,'async_playwright',Runtime)
+    browser_api = ModuleType('playwright.async_api')
+    browser_api.async_playwright = Runtime
+    monkeypatch.setitem(sys.modules, 'playwright', ModuleType('playwright'))
+    monkeypatch.setitem(sys.modules, 'playwright.async_api', browser_api)
     monkeypatch.setattr(ex,'browser_preflight',lambda:{'ok':True})
     monkeypatch.setattr(ex,'public_client',lambda:client_for(remote))
     monkeypatch.setenv('MICRO_FAKE_SECRET','must-not-reach-browser')

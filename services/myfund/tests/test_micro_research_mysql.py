@@ -6,6 +6,7 @@ under /private/tmp/micro-mysql-qa.*. Never use application database credentials.
 from __future__ import annotations
 
 import os
+import json
 import re
 import sqlite3
 import tempfile
@@ -142,6 +143,38 @@ class MicroRealMysqlTests(unittest.TestCase):
                 result = store.get_run(1, app["id"], run["id"])
                 self.assertEqual(result["status"], "failed")
                 self.assertEqual(result["usage"], {"input_tokens": 456})
+
+                from fastapi import HTTPException
+                from app.micro_research_tools import MicroWorkspace
+                run = store.create_run(1, app["id"])
+                workspace = MicroWorkspace(Path(run["workspace"]), run_id=run["id"])
+                workspace.install_saved_package({
+                    "index.html": "<!doctype html><html><head><title>观察</title></head><body><main><h1>公开行情</h1></main></body></html>",
+                    "manifest.json": json.dumps({"schema_version": 1, "title": "观察", "summary": "行情",
+                                                 "entry": "index.html", "layout": "adaptive", "permissions": ["quote"]}),
+                })
+                package = workspace.read_package()
+                fingerprint = package["fingerprint"]
+                gate = {"ok": True, "fingerprint": fingerprint}
+                self.assertTrue(store.claim_run(1, app["id"], run["id"]))
+                store.complete_run_with_billing(
+                    1, app["id"], run["id"], lambda: {"status": "charged"},
+                    self_test={"status": "passed", "fingerprint": fingerprint, "test": gate, "visual_qa": gate},
+                    package=package,
+                )
+                store.save_run(1, app["id"], run["id"])
+                with borrowed() as sql:
+                    saved = sql.execute("SELECT html,manifest FROM micro_research_version WHERE app_id=?", (app["id"],)).fetchone()
+                    self.assertEqual(store._release_bytes_used(sql, app["id"]),
+                                     len(saved["html"].encode("utf-8")) + len(saved["manifest"].encode("utf-8")))
+                token = store.create_share(1, app["id"])["token"]
+                store.admit_owner_data(1, app["id"], "quote")
+                with patch.object(store, "PUBLIC_APP_RATE_LIMIT", 1):
+                    self.assertEqual(store.public_runtime(token, admit_open=True)["version"], 1)
+                    store.admit_public_data(token, "quote")
+                    with self.assertRaises(HTTPException) as caught:
+                        store.admit_public_data(token, "quote")
+                    self.assertEqual(caught.exception.status_code, 429)
         finally:
             raw.rollback()
             raw.autocommit(True)
