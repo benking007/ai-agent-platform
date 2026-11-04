@@ -14,7 +14,7 @@ def statements(mysql=False):
             created_at VARCHAR(32) NOT NULL, updated_at VARCHAR(32) NOT NULL""",
         "micro_research_run": f"""id VARCHAR(32) PRIMARY KEY, app_id VARCHAR(32) NOT NULL, user_id BIGINT NOT NULL,
             bot_id BIGINT, prompt {text} NOT NULL, workspace TEXT NOT NULL,
-            status VARCHAR(16) NOT NULL, progress {text} NOT NULL, usage TEXT NOT NULL,
+            status VARCHAR(16) NOT NULL, progress {text} NOT NULL, `usage` TEXT NOT NULL,
             billing TEXT NOT NULL, self_test {text} NOT NULL, error TEXT,
             artifact_hash VARCHAR(64), created_at VARCHAR(32) NOT NULL,
             updated_at VARCHAR(32) NOT NULL, lease_expires_at VARCHAR(32) NOT NULL""",

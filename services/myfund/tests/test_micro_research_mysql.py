@@ -1,0 +1,150 @@
+"""Reserved identifier regression across native MySQL DDL and store writes.
+
+Real-engine checks are opt-in and accept only a fresh socket-only QA instance
+under /private/tmp/micro-mysql-qa.*. Never use application database credentials.
+"""
+from __future__ import annotations
+
+import os
+import re
+import sqlite3
+import tempfile
+import unittest
+import uuid
+from contextlib import contextmanager
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+from app import config, micro_research_store as store
+from app.db import get_conn
+from app.db_engine import MysqlConnection, _split_script
+from app.micro_research_schema import schema
+from app.schema_mysql import MYSQL_SCHEMA
+
+
+def unquoted_usage(sql):
+    # SQL literals and quoted identifiers are not keywords. Also check raw DDL:
+    # executescript_native/migrate_schema bypass the dialect adapter entirely.
+    raw = re.sub(r"'(?:''|[^'])*'|`(?:``|[^`])*`", "", sql)
+    return re.search(r"\busage\b", raw, re.I)
+
+
+class MicroReservedIdentifierTests(unittest.TestCase):
+    def test_native_startup_and_migration_ddl_quote_reserved_identifier(self):
+        scripts = [schema(mysql=True), MYSQL_SCHEMA]
+        for script in scripts:
+            statements = [sql for sql in _split_script(script)
+                          if re.search(r"CREATE TABLE IF NOT EXISTS micro_research_", sql)]
+            self.assertEqual(len(statements), 5)
+            run = next(sql for sql in statements if "micro_research_run (" in sql)
+            self.assertRegex(run, r"`usage`\s+TEXT\s+NOT NULL")
+            self.assertIsNone(unquoted_usage(run))
+            raw = MagicMock()
+            MysqlConnection(raw).executescript_native(";".join(statements))
+            for call in raw.cursor.return_value.execute.call_args_list:
+                self.assertIsNone(unquoted_usage(call.args[0]))
+
+    def test_create_and_update_usage_survive_store_and_dialect_translation(self):
+        from app.db_engine import adapt_sql
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(config, "DB_ENGINE", "sqlite"), patch.object(
+            config, "DB_PATH", str(Path(tmp) / "db.sqlite")), patch.object(
+            config, "MICRO_RESEARCH_DIR", Path(tmp) / "workspace", create=True):
+            statements = []
+
+            class RecordingConnection(sqlite3.Connection):
+                def execute(self, sql, parameters=(), /):
+                    statements.append(sql)
+                    return super().execute(sql, parameters)
+
+                def __exit__(self, *exc):
+                    try:
+                        return super().__exit__(*exc)
+                    finally:
+                        self.close()
+
+            # Preserve transaction_scope's real connection handling and capture
+            # SQL before SQLite accepts otherwise invalid MySQL identifiers.
+            original_connect = sqlite3.connect
+
+            def connect(*args, **kwargs):
+                kwargs["factory"] = RecordingConnection
+                return original_connect(*args, **kwargs)
+
+            with patch("app.db.sqlite3.connect", side_effect=connect):
+                with get_conn() as conn:
+                    conn.executescript("CREATE TABLE user(id INTEGER PRIMARY KEY);INSERT INTO user VALUES(1)")
+                app = store.create_app(1, "标识符回归", "观察公开行情")
+                run = store.create_run(1, app["id"])
+                self.assertTrue(store.claim_run(1, app["id"], run["id"]))
+                store.update_run(1, app["id"], run["id"], usage={"input_tokens": 123}, progress=[])
+                self.assertEqual(store.get_run(1, app["id"], run["id"])["usage"], {"input_tokens": 123})
+                writes = [sql for sql in statements if sql.startswith((
+                    "INSERT INTO micro_research_run", "UPDATE micro_research_run SET"))]
+                self.assertGreaterEqual(len(writes), 3)
+                self.assertTrue(any("`usage`" in sql for sql in writes if sql.startswith("UPDATE")))
+                for sql in writes:
+                    self.assertIsNone(unquoted_usage(sql))
+                    self.assertIsNone(unquoted_usage(adapt_sql(sql)))
+
+
+@unittest.skipUnless(os.getenv("MICRO_MYSQL_QA_SOCKET"), "requires disposable socket-only MySQL/MariaDB")
+class MicroRealMysqlTests(unittest.TestCase):
+    def test_native_ddl_partial_migration_retry_and_usage_roundtrip(self):
+        import pymysql
+
+        socket = Path(os.environ["MICRO_MYSQL_QA_SOCKET"]).resolve()
+        if not str(socket).startswith("/private/tmp/micro-mysql-qa.") or socket.name != "server.sock":
+            raise ValueError("refusing non-disposable database socket")
+        raw = pymysql.connect(unix_socket=str(socket), user="root", password="", autocommit=True,
+                              charset="utf8mb4", cursorclass=pymysql.cursors.DictCursor,
+                              connect_timeout=3, read_timeout=10, write_timeout=10)
+        database = "myfund_test_micro_" + uuid.uuid4().hex[:12]
+        try:
+            with raw.cursor() as cursor:
+                cursor.execute("SELECT @@skip_networking AS disabled_tcp")
+                self.assertEqual(int(cursor.fetchone()["disabled_tcp"]), 1)
+                cursor.execute(f"CREATE DATABASE `{database}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci")
+                cursor.execute(f"USE `{database}`")
+                cursor.execute("CREATE TABLE user(id BIGINT PRIMARY KEY)")
+                cursor.execute("INSERT INTO user VALUES(1)")
+            conn = MysqlConnection(raw)
+            statements = _split_script(schema(mysql=True))
+            # Reproduce the partial deployment: the first table may exist when
+            # the run DDL fails. Retrying the corrected migration is idempotent.
+            conn.executescript_native(statements[0])
+            conn.executescript_native(schema(mysql=True))
+            conn.executescript_native(schema(mysql=True))
+            raw.autocommit(False)
+
+            @contextmanager
+            def borrowed():
+                from app.db import _TRANSACTION_CONNECTION
+                held = _TRANSACTION_CONNECTION.get()
+                if held is not None:
+                    yield held
+                    return
+                try:
+                    yield conn
+                    conn.commit()
+                except BaseException:
+                    conn.rollback()
+                    raise
+
+            with tempfile.TemporaryDirectory() as tmp, patch("app.db.get_conn", borrowed), patch(
+                "app.micro_research_store.get_conn", borrowed), patch.object(
+                config, "MICRO_RESEARCH_DIR", Path(tmp), create=True):
+                app = store.create_app(1, "真实 MySQL 回归", "公开行情")
+                run = store.create_run(1, app["id"])
+                self.assertTrue(store.claim_run(1, app["id"], run["id"]))
+                store.update_run(1, app["id"], run["id"], usage={"input_tokens": 456}, billing={"status": "not_charged"})
+                store.finish_run(1, app["id"], run["id"], "failed", usage={"input_tokens": 456}, error="test")
+                result = store.get_run(1, app["id"], run["id"])
+                self.assertEqual(result["status"], "failed")
+                self.assertEqual(result["usage"], {"input_tokens": 456})
+        finally:
+            raw.rollback()
+            raw.autocommit(True)
+            with raw.cursor() as cursor:
+                cursor.execute(f"DROP DATABASE IF EXISTS `{database}`")
+            raw.close()

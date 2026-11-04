@@ -188,7 +188,7 @@ def create_run(uid: int, app_id: str, prompt: str | None = None) -> dict:
             _remove_workspace(uid, app_id, item["id"])
         workspace.mkdir(parents=True, exist_ok=False, mode=0o700)
         lease = format_utc_storage(utc_now() + timedelta(seconds=RUN_LEASE_SECONDS))
-        conn.execute("INSERT INTO micro_research_run(id,app_id,user_id,bot_id,prompt,workspace,status,progress,usage,billing,self_test,created_at,updated_at,lease_expires_at) VALUES(?,?,?,?,?,?,'queued','[]','{}','{}','{}',?,?,?)",
+        conn.execute("INSERT INTO micro_research_run(id,app_id,user_id,bot_id,prompt,workspace,status,progress,`usage`,billing,self_test,created_at,updated_at,lease_expires_at) VALUES(?,?,?,?,?,?,'queued','[]','{}','{}','{}',?,?,?)",
                      (rid, app_id, uid, app["bot_id"], text, str(workspace), now, now, lease))
         conn.execute("UPDATE micro_research_app SET latest_run_id=?,prompt=?,updated_at=? WHERE id=?", (rid, text, now, app_id))
         return _run_info(_run(conn, uid, app_id, rid), private=True)
@@ -234,7 +234,7 @@ def update_run(uid: int, app_id: str, run_id: str, **fields) -> dict:
                 raise ValueError("run metadata too large")
             values.append(encoded)
         now = format_utc_storage()
-        conn.execute("UPDATE micro_research_run SET " + ",".join(f"{key}=?" for key in fields) + ",updated_at=? WHERE id=? AND app_id=? AND user_id=?",
+        conn.execute("UPDATE micro_research_run SET " + ",".join(f"`{key}`=?" for key in fields) + ",updated_at=? WHERE id=? AND app_id=? AND user_id=?",
                      (*values, now, run_id, app_id, uid))
         conn.execute("UPDATE micro_research_app SET updated_at=? WHERE id=?", (now, app_id))
         return _run_info(_run(conn, uid, app_id, run_id), private=True)
