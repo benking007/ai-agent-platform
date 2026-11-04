@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { microAppsApi, microHasVersion, microIsGenerating, microPassed, microShareUrl } from '../../lib/microAppsApi.js';
+import { microAppsApi, microGenerationBody, microHasVersion, microIsGenerating, microPassed, microRunIsContinue, microShareUrl } from '../../lib/microAppsApi.js';
 import { useTranslation } from '../../components/PreferencesProvider.jsx';
 import ErrorNotice from '../../components/ErrorNotice.jsx';
 import SettingsModalFrame from '../../components/SettingsModalFrame.jsx';
@@ -48,10 +48,18 @@ function RunStatus({ run, copy }) {
   </section>;
 }
 
-function GenerationDialog({ initial, botId, copy, onClose, onSaved, onChanged }) {
+function initialRun(app, mode) {
+  const latest = app?.latest_run;
+  if (!latest || latest.status === 'published') return null;
+  if (mode === 'continue' && !microRunIsContinue(latest)) return null;
+  return latest;
+}
+
+function GenerationDialog({ initial, mode = 'create', botId, copy, onClose, onSaved, onChanged }) {
+  const continuing = mode === 'continue';
   const [app, setApp] = useState(initial || null);
-  const [prompt, setPrompt] = useState(initial?.prompt || '');
-  const [run, setRun] = useState(initial?.latest_run?.status === 'published' ? null : initial?.latest_run || null);
+  const [prompt, setPrompt] = useState(continuing ? '' : (initial?.prompt || ''));
+  const [run, setRun] = useState(initialRun(initial, mode));
   const [error, setError] = useState(null);
   const [pollError, setPollError] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -85,17 +93,25 @@ function GenerationDialog({ initial, botId, copy, onClose, onSaved, onChanged })
 
   async function generate(event) {
     event?.preventDefault();
-    if (!prompt.trim() || locked.current || generating) return;
+    const request = microGenerationBody(prompt, { continueEdit: continuing });
+    if (!request || locked.current || generating) return;
     locked.current = true; setBusy(true); setError(null);
     try {
       let current = app;
+      if (continuing) {
+        if (!appId(current)) throw Object.assign(new Error(copy.modifyHelp), { status: 409 });
+        const result = await microAppsApi.generate(appId(current), request);
+        if (alive.current) { setRun(result.run || result); setPollError(null); }
+        onChanged();
+        return;
+      }
       const selectedBot = Number(botId);
-      const body = { prompt: prompt.trim(), ...(Number.isSafeInteger(selectedBot) && selectedBot > 0 ? { bot_id: selectedBot } : {}) };
+      const body = { ...request, ...(Number.isSafeInteger(selectedBot) && selectedBot > 0 ? { bot_id: selectedBot } : {}) };
       if (!current) {
         current = await microAppsApi.create({ ...body, title: prompt.trim().split('\n')[0].slice(0, 40) });
         if (alive.current) setApp(current);
       }
-      const result = await microAppsApi.generate(appId(current), { prompt: body.prompt });
+      const result = await microAppsApi.generate(appId(current), request);
       if (alive.current) { setRun(result.run || result); setPollError(null); }
       onChanged();
     } catch (failure) { if (alive.current) setError(failure); }
@@ -112,10 +128,13 @@ function GenerationDialog({ initial, botId, copy, onClose, onSaved, onChanged })
     finally { locked.current = false; if (alive.current) setBusy(false); }
   }
 
-  return <SettingsModalFrame title={initial ? copy.regenerateTitle : copy.editTitle} closeLabel={copy.close} className="micro-layer micro-editor-layer" onClose={onClose}>
+  const title = continuing ? copy.modifyTitle : initial ? copy.regenerateTitle : copy.editTitle;
+  const submitLabel = continuing ? copy.modifySubmit : copy.generate;
+  return <SettingsModalFrame title={title} closeLabel={copy.close} className="micro-layer micro-editor-layer" onClose={onClose}>
     <form className="micro-editor" onSubmit={generate}>
-      <label className="micro-prompt-label" htmlFor="micro-prompt">{copy.prompt}</label>
-      <textarea id="micro-prompt" className="micro-prompt" value={prompt} onChange={(event) => setPrompt(event.target.value)} placeholder={copy.placeholder} maxLength={8000} required disabled={generating || busy} autoFocus={!run} />
+      <label className="micro-prompt-label" htmlFor="micro-prompt">{continuing ? copy.modifyPrompt : copy.prompt}</label>
+      <textarea id="micro-prompt" className="micro-prompt" value={prompt} onChange={(event) => setPrompt(event.target.value)} placeholder={continuing ? copy.modifyPlaceholder : copy.placeholder} maxLength={8000} required disabled={generating || busy} autoFocus={!run} />
+      {continuing ? <p className="micro-help">{copy.modifyHelp}</p> : null}
       <p className="micro-help">{copy.permission}</p>
       {run ? <RunStatus run={run} copy={copy} /> : null}
       {pollError ? <ErrorNotice error={pollError} onRetry={() => setPollAttempt((value) => value + 1)} /> : null}
@@ -123,7 +142,7 @@ function GenerationDialog({ initial, botId, copy, onClose, onSaved, onChanged })
       <div className="micro-editor-footer"><p className="micro-help">{copy.cost}</p>
         <div className="micro-button-row"><button className="micro-button" type="button" onClick={onClose}>{copy.close}</button>
           {microPassed(run) ? <button className="micro-button primary" type="button" onClick={save} disabled={busy}>{busy ? copy.saving : copy.save}</button>
-            : <button className="micro-button primary" type="submit" disabled={!prompt.trim() || generating || busy}>{busy || generating ? copy.generating : copy.generate}</button>}
+            : <button className="micro-button primary" type="submit" disabled={!prompt.trim() || generating || busy}>{busy || generating ? copy.generating : submitLabel}</button>}
         </div>
       </div>
     </form>
@@ -161,7 +180,7 @@ function ShareDialog({ app, copy, onClose, onChanged }) {
   </SettingsModalFrame>;
 }
 
-export function MicroRuntime({ app, publicToken, copy, onRegenerate, onClose, standalone = false }) {
+export function MicroRuntime({ app, publicToken, copy, onRegenerate, onModify, onClose, standalone = false }) {
   const [runtime, setRuntime] = useState(null);
   const [error, setError] = useState(null);
   const [attempt, setAttempt] = useState(0);
@@ -180,6 +199,7 @@ export function MicroRuntime({ app, publicToken, copy, onRegenerate, onClose, st
   const content = <>
     <div className="micro-runtime-toolbar"><div className="micro-runtime-meta"><strong>{runtime?.title || app?.title || copy.title}</strong>{runtime ? <span>{copy.version} {runtime.version}</span> : null}</div><div className="micro-runtime-actions">
       <button type="button" className="micro-icon-button" aria-label={copy.refresh} title={copy.refresh} onClick={refresh}><MicroIcon name="refresh" /></button>
+      {!publicToken && onModify ? <button type="button" className="micro-button" onClick={onModify}>{copy.modify}</button> : null}
       {!publicToken && onRegenerate ? <button type="button" className="micro-button" onClick={onRegenerate}>{copy.regenerateTitle}</button> : null}
       {!publicToken && runtime ? <button type="button" className="micro-button" onClick={() => setShareOpen(true)}><MicroIcon name="share" size={16} />{copy.share}</button> : null}
     </div></div>
@@ -216,6 +236,12 @@ export default function MicroResearch({ botId, onClose }) {
     finally { if (alive.current && revision === loadingRequest.current) setLoading(false); }
   }, []);
   useEffect(() => { void load(true); }, [load]);
+  function openEditor(app, mode) {
+    const latest = app?.latest_run;
+    const resolved = mode || (microRunIsContinue(latest) && latest.status !== 'published' ? 'continue' : (app ? 'regenerate' : 'create'));
+    setEditor({ app, mode: resolved });
+  }
+  const savedAndIdle = (app) => microHasVersion(app) && !microIsGenerating(app.latest_run) && !microPassed(app.latest_run) && app.latest_run?.status !== 'failed';
   const anyGenerating = items.some((app) => microIsGenerating(app.latest_run));
   useEffect(() => {
     if (!anyGenerating || editor) return undefined;
@@ -233,20 +259,21 @@ export default function MicroResearch({ botId, onClose }) {
 
   return <>
     <SettingsModalFrame title={copy.title} closeLabel={copy.close} onClose={onClose} className="micro-layer micro-library-layer">
-      <div className="micro-library-intro"><p className="micro-description">{copy.description}</p><button className="micro-button primary" type="button" onClick={() => setEditor({ app: null })}><MicroIcon name="plus" size={17} />{copy.create}</button></div>
+      <div className="micro-library-intro"><p className="micro-description">{copy.description}</p><button className="micro-button primary" type="button" onClick={() => openEditor(null)}><MicroIcon name="plus" size={17} />{copy.create}</button></div>
       {error ? <ErrorNotice error={error} onRetry={() => load(true)} /> : null}
       {loading ? <Loading copy={copy} /> : !items.length && !error ? <div className="micro-empty"><div className="micro-empty-mark"><MicroIcon size={28} /></div><h3>{copy.empty}</h3><p>{copy.emptyBody}</p></div> : <div className="micro-app-grid">{items.map((app) => <article key={appId(app)} className="micro-app-card">
         <header><span className="micro-app-mark"><MicroIcon size={23} /></span><Badge app={app} copy={copy} /></header>
         <h3>{app.title || copy.title}</h3><p>{app.summary || app.prompt?.slice(0, 120) || copy.description}</p>
         {microHasVersion(app) && app.latest_run?.status === 'failed' ? <span className="micro-draft-note">{copy.newGeneration} · {copy.failed}</span> : null}
-        <footer><button type="button" className="micro-button" onClick={() => microHasVersion(app) ? setRuntime(app) : setEditor({ app })}>{microHasVersion(app) ? <MicroIcon name="play" size={14} /> : null}{microHasVersion(app) ? copy.open : copy.continue}</button>
-          {microHasVersion(app) && (microIsGenerating(app.latest_run) || microPassed(app.latest_run) || app.latest_run?.status === 'failed') ? <button className="micro-text-button" type="button" onClick={() => setEditor({ app })}>{microIsGenerating(app.latest_run) ? copy.generating : microPassed(app.latest_run) ? copy.save : copy.continue}</button> : null}
+        <footer><button type="button" className="micro-button" onClick={() => microHasVersion(app) ? setRuntime(app) : openEditor(app)}>{microHasVersion(app) ? <MicroIcon name="play" size={14} /> : null}{microHasVersion(app) ? copy.open : copy.continue}</button>
+          {savedAndIdle(app) ? <button type="button" className="micro-text-button" onClick={() => openEditor(app, 'continue')}>{copy.modify}</button> : null}
+          {microHasVersion(app) && (microIsGenerating(app.latest_run) || microPassed(app.latest_run) || app.latest_run?.status === 'failed') ? <button className="micro-text-button" type="button" onClick={() => openEditor(app)}>{microIsGenerating(app.latest_run) ? copy.generating : microPassed(app.latest_run) ? copy.save : copy.continue}</button> : null}
           <button type="button" className="micro-icon-button micro-delete" aria-label={`${copy.remove}: ${app.title}`} title={copy.remove} onClick={() => setDeleting(app)} disabled={microIsGenerating(app.latest_run)}><MicroIcon name="trash" size={18} /></button>
         </footer>
       </article>)}</div>}
     </SettingsModalFrame>
-    {editor ? <GenerationDialog initial={editor.app} botId={botId} copy={copy} onClose={() => { setEditor(null); void load(); }} onChanged={() => { void load(); }} onSaved={(app) => { setEditor(null); setRuntime(app); void load(); }} /> : null}
-    {runtime ? <MicroRuntime app={runtime} copy={copy} onClose={() => { setRuntime(null); void load(); }} onRegenerate={() => { setEditor({ app: runtime }); setRuntime(null); }} /> : null}
+    {editor ? <GenerationDialog initial={editor.app} mode={editor.mode} botId={botId} copy={copy} onClose={() => { setEditor(null); void load(); }} onChanged={() => { void load(); }} onSaved={(app) => { setEditor(null); setRuntime(app); void load(); }} /> : null}
+    {runtime ? <MicroRuntime app={runtime} copy={copy} onClose={() => { setRuntime(null); void load(); }} onModify={() => { const app = runtime; setRuntime(null); openEditor(app, 'continue'); }} onRegenerate={() => { const app = runtime; setRuntime(null); openEditor(app, 'regenerate'); }} /> : null}
     {deleting ? <SettingsModalFrame title={copy.removeTitle} closeLabel={copy.close} className="micro-layer micro-confirm-layer" onClose={() => { if (!deletingBusy) setDeleting(null); }} busy={deletingBusy}><p className="micro-description">{copy.removeBody}</p><div className="micro-button-row"><button type="button" className="micro-button" disabled={deletingBusy} onClick={() => setDeleting(null)}>{copy.cancel}</button><button type="button" className="micro-button primary" disabled={deletingBusy} onClick={remove}>{copy.confirmRemove}</button></div></SettingsModalFrame> : null}
   </>;
 }

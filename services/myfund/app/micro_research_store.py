@@ -192,12 +192,40 @@ def create_app(uid: int, title: str, prompt: str, bot_id: int | None = None) -> 
         return _app_info(conn, _own(conn, uid, app_id))
 
 
-def create_run(uid: int, app_id: str, prompt: str | None = None) -> dict:
+_MODEL_MANIFEST_KEYS = ("schema_version", "title", "summary", "entry", "layout", "permissions")
+
+
+def _continue_package(html: Any, manifest_raw: Any) -> dict[str, str]:
+    """Reduce a saved release to the two files a later coding session may edit."""
+    from .micro_research_validation import MicroPolicyError, validate_package
+    if not isinstance(html, str):
+        raise HTTPException(409, "已保存版本无法继续修改，请重新生成")
+    try:
+        manifest = json.loads(manifest_raw) if isinstance(manifest_raw, str) else manifest_raw
+    except (TypeError, ValueError):
+        raise HTTPException(409, "已保存版本无法继续修改，请重新生成") from None
+    if not isinstance(manifest, dict):
+        raise HTTPException(409, "已保存版本无法继续修改，请重新生成")
+    model_manifest = {key: manifest[key] for key in _MODEL_MANIFEST_KEYS if key in manifest}
+    files = {
+        "manifest.json": json.dumps(model_manifest, ensure_ascii=False, separators=(",", ":")),
+        "index.html": html,
+    }
+    try:
+        validate_package(files)
+    except (MicroPolicyError, TypeError, ValueError):
+        raise HTTPException(409, "已保存版本无法继续修改，请重新生成") from None
+    return files
+
+
+def create_run(uid: int, app_id: str, prompt: str | None = None, *, instruction: str | None = None) -> dict:
     _ensure()
+    if prompt is not None and instruction is not None:
+        raise HTTPException(422, "请只提交生成提示词或修改要求")
+    continuing = instruction is not None
     # Config reads may fall back when an optional settings table is absent.
     # Resolve them before opening the run's transaction, then freeze this run.
     limits = get_micro_research_limits()
-    progress = [{"stage": "prepare", "message": "准备生成", "limits": limits.to_dict()}]
     with transaction_scope() as conn:
         # The user lock bounds concurrent generations across different apps.
         conn.execute("SELECT id FROM user WHERE id=?" + _lock(conn), (uid,)).fetchone()
@@ -209,9 +237,33 @@ def create_run(uid: int, app_id: str, prompt: str | None = None) -> dict:
         since = format_utc_storage(utc_now() - timedelta(hours=1))
         if conn.execute("SELECT COUNT(*) FROM micro_research_run WHERE user_id=? AND created_at>=?", (uid, since)).fetchone()[0] >= 20:
             raise HTTPException(429, "生成请求较多，请稍后重试")
-        text = (prompt if prompt is not None else app["prompt"]).strip()
-        if not 1 <= len(text) <= 8000:
-            raise HTTPException(422, "请输入 8000 字以内的需求")
+        seed = None
+        base_version = 0
+        if continuing:
+            if not isinstance(instruction, str):
+                raise HTTPException(422, "请输入 8000 字以内的修改要求")
+            text = instruction.strip()
+            if not 1 <= len(text) <= 8000:
+                raise HTTPException(422, "请输入 8000 字以内的修改要求")
+            base_version = int(app["latest_version"])
+            if base_version <= 0:
+                raise HTTPException(409, "请先保存通过自测的版本，再继续修改")
+            saved = conn.execute(
+                "SELECT html, manifest FROM micro_research_version WHERE app_id=? AND version=?",
+                (app_id, base_version),
+            ).fetchone()
+            if saved is None:
+                raise HTTPException(409, "已保存版本无法继续修改，请重新生成")
+            seed = _continue_package(saved["html"], saved["manifest"])
+        else:
+            text = (prompt if prompt is not None else app["prompt"]).strip()
+            if not 1 <= len(text) <= 8000:
+                raise HTTPException(422, "请输入 8000 字以内的需求")
+        head = {"stage": "prepare", "message": "准备继续修改" if continuing else "准备生成", "limits": limits.to_dict()}
+        if continuing:
+            head["mode"] = "continue"
+            head["base_version"] = base_version
+        progress = [head]
         rid, now = uuid.uuid4().hex, format_utc_storage()
         base = _workspace_base()
         workspace = base / str(uid) / app_id / rid
@@ -223,10 +275,22 @@ def create_run(uid: int, app_id: str, prompt: str | None = None) -> dict:
         for item in old:
             _remove_workspace(uid, app_id, item["id"])
         workspace.mkdir(parents=True, exist_ok=False, mode=0o700)
+        if seed is not None:
+            from .micro_research_tools import MicroWorkspace
+            try:
+                MicroWorkspace(workspace, run_id=rid).install_saved_package(seed)
+            except (OSError, RuntimeError, ValueError) as exc:
+                _remove_workspace(uid, app_id, rid)
+                raise HTTPException(409, "已保存版本无法继续修改，请重新生成") from exc
         lease = format_utc_storage(utc_now() + timedelta(seconds=limits.max_seconds + RUN_LEASE_GRACE_SECONDS))
         conn.execute("INSERT INTO micro_research_run(id,app_id,user_id,bot_id,prompt,workspace,status,progress,`usage`,billing,self_test,created_at,updated_at,lease_expires_at) VALUES(?,?,?,?,?,?,'queued',?,'{}','{}','{}',?,?,?)",
                      (rid, app_id, uid, app["bot_id"], text, str(workspace), _json(progress), now, now, lease))
-        conn.execute("UPDATE micro_research_app SET latest_run_id=?,prompt=?,updated_at=? WHERE id=?", (rid, text, now, app_id))
+        if continuing:
+            # Keep the original brief. A follow-up instruction must not become
+            # the only prompt a later from-scratch regenerate would see.
+            conn.execute("UPDATE micro_research_app SET latest_run_id=?,updated_at=? WHERE id=?", (rid, now, app_id))
+        else:
+            conn.execute("UPDATE micro_research_app SET latest_run_id=?,prompt=?,updated_at=? WHERE id=?", (rid, text, now, app_id))
         return _run_info(_run(conn, uid, app_id, rid), private=True)
 
 

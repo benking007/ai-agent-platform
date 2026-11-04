@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import vm from 'node:vm';
-import { buildMicroSrcDoc, createMicroQuota, MICRO_CSP, microRequestTimeout, microSession, validateMicroRequest } from './microSandbox.js';
+import { buildMicroSrcDoc, createMicroQuota, MICRO_CSP, microRequestTimeout, microSession, nextSandboxFault, nextSandboxLoad, validateMicroRequest } from './microSandbox.js';
 
 const session = 'a'.repeat(48);
 const source = {};
@@ -52,6 +52,31 @@ test('bridge timeouts allow bounded analysis and browser/MCP queries to finish',
   assert.equal(microRequestTimeout('basic_analysis'), 20000);
   assert.equal(microRequestTimeout('web_read'), 28000);
   assert.equal(microRequestTimeout('mcp_read'), 28000);
+});
+
+test('a second srcdoc load is not a panel failure, and a real extra load reloads once without a prompt', () => {
+  let state = nextSandboxLoad({ loads: 0, recovered: false });
+  assert.equal(state.action, 'ignore');
+  state = nextSandboxLoad(state);
+  assert.equal(state.action, 'ignore');
+  assert.equal(state.loads, 2);
+  assert.equal(state.recovered, false);
+  state = nextSandboxLoad(state);
+  assert.equal(state.action, 'reload');
+  assert.equal(state.loads, 0);
+  assert.equal(state.recovered, true);
+  state = nextSandboxLoad(state);
+  state = nextSandboxLoad(state);
+  assert.equal(state.action, 'ignore');
+  state = nextSandboxLoad(state);
+  assert.equal(state.action, 'drop');
+  assert.equal(state.recovered, true);
+});
+
+test('panel script errors stay quiet once the sandbox is ready and reload at most once before that', () => {
+  assert.deepEqual(nextSandboxFault({ ready: true, faultRecovered: false }), { ready: true, faultRecovered: true, action: 'ignore' });
+  assert.equal(nextSandboxFault({ ready: false, faultRecovered: false }).action, 'reload');
+  assert.equal(nextSandboxFault({ ready: false, faultRecovered: true }).action, 'ignore');
 });
 
 test('srcdoc installs restrictive CSP before app code and a fresh unguessable channel', () => {

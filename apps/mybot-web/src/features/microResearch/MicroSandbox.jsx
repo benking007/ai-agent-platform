@@ -1,16 +1,19 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { buildMicroSrcDoc, createMicroQuota, MICRO_RESPONSE_LIMIT, microRequestTimeout, microSession, validateMicroRequest } from '../../lib/microSandbox.js';
+import { buildMicroSrcDoc, createMicroQuota, MICRO_RESPONSE_LIMIT, microRequestTimeout, microSession, nextSandboxFault, nextSandboxLoad, validateMicroRequest } from '../../lib/microSandbox.js';
 
 export default function MicroSandbox({ runtime, loadData, copy, onEscape }) {
   const frame = useRef(null);
-  const loadCount = useRef(0);
+  const loadState = useRef({ loads: 0, recovered: false });
+  const faultRecovered = useRef(false);
+  const readyRef = useRef(false);
   const callback = useRef(loadData);
   callback.current = loadData;
   const escapeCallback = useRef(onEscape);
   escapeCallback.current = onEscape;
   const [ready, setReady] = useState(false);
   const [failure, setFailure] = useState('');
-  const [navigated, setNavigated] = useState(false);
+  const [frameKey, setFrameKey] = useState(0);
+  const [dropped, setDropped] = useState(false);
   const session = useMemo(() => microSession(), [runtime]);
   const permissions = Array.isArray(runtime?.manifest?.permissions) ? runtime.manifest.permissions : [];
   const source = useMemo(() => {
@@ -21,16 +24,26 @@ export default function MicroSandbox({ runtime, loadData, copy, onEscape }) {
     const controllers = new Set();
     const quota = createMicroQuota();
     const seen = new Set();
-    loadCount.current = 0;
-    setReady(false); setNavigated(false); setFailure(source ? '' : copy.unavailable);
+    loadState.current = { loads: 0, recovered: false };
+    faultRecovered.current = false;
+    readyRef.current = false;
+    setReady(false); setDropped(false); setFrameKey(0); setFailure(source ? '' : copy.unavailable);
     const timeout = setTimeout(() => { if (alive) setFailure(copy.runtimeTimeout); }, 8000);
     function respond(id, payload) {
       if (alive) frame.current?.contentWindow?.postMessage({ type: 'invstbot:response', session, id, ...payload }, '*');
     }
     async function message(event) {
       if (!alive || event.source !== frame.current?.contentWindow || event.data?.session !== session) return;
-      if (event.data.type === 'invstbot:ready') { clearTimeout(timeout); setReady(true); return; }
-      if (event.data.type === 'invstbot:error') { setFailure(copy.runtimeError); return; }
+      if (event.data.type === 'invstbot:ready') { clearTimeout(timeout); readyRef.current = true; setReady(true); return; }
+      if (event.data.type === 'invstbot:error') {
+        const next = nextSandboxFault({ ready: readyRef.current, faultRecovered: faultRecovered.current });
+        faultRecovered.current = next.faultRecovered;
+        if (next.action === 'reload') {
+          loadState.current = { loads: 0, recovered: loadState.current.recovered };
+          setFrameKey((value) => value + 1);
+        }
+        return;
+      }
       if (event.data.type === 'invstbot:escape') { escapeCallback.current?.(); return; }
       if (event.data.type !== 'invstbot:request') return;
       const validated = validateMicroRequest(event, frame.current?.contentWindow, session, permissions);
@@ -64,6 +77,11 @@ export default function MicroSandbox({ runtime, loadData, copy, onEscape }) {
   return <div className="micro-sandbox-wrap">
     {!ready && !failure ? <div className="micro-runtime-loading" role="status"><span className="micro-spinner" />{copy.running}</div> : null}
     {failure ? <p className="micro-runtime-warning" role="alert">{failure}</p> : null}
-    {source && !navigated ? <iframe ref={frame} className="micro-sandbox" title={runtime.title || copy.title} srcDoc={source} sandbox="allow-scripts" tabIndex={0} referrerPolicy="no-referrer" onLoad={() => { loadCount.current += 1; if (loadCount.current > 1) { setNavigated(true); setFailure(copy.runtimeError); } }} allow="camera 'none'; microphone 'none'; geolocation 'none'; clipboard-read 'none'; clipboard-write 'none'" /> : null}
+    {source && !dropped ? <iframe key={frameKey} ref={frame} className="micro-sandbox" title={runtime.title || copy.title} srcDoc={source} sandbox="allow-scripts" tabIndex={0} referrerPolicy="no-referrer" onLoad={() => {
+      const next = nextSandboxLoad(loadState.current);
+      loadState.current = { loads: next.loads, recovered: next.recovered };
+      if (next.action === 'reload') setFrameKey((value) => value + 1);
+      else if (next.action === 'drop') setDropped(true);
+    }} allow="camera 'none'; microphone 'none'; geolocation 'none'; clipboard-read 'none'; clipboard-write 'none'" /> : null}
   </div>;
 }

@@ -18,9 +18,13 @@ def handler(route):
         state['app']={'id':app_id,'app_id':app_id,'title':'银行研究 · MOCK QA','summary':'浏览器验收夹具，展示行情和自测状态。','prompt':body['prompt'],'bot_id':body.get('bot_id'),'status':'draft','latest_version':0,'latest_run':None}
         data=state['app']
     elif path.endswith('/generate'):
-        assert set(body)=={'prompt'},body
-        state['polls']=0;state['fail']='FAIL_FIXTURE' in body['prompt']
-        state['app']['latest_run']={'id':run_id,'status':'queued','progress':[]}
+        assert set(body) in ({'prompt'}, {'instruction'}), body
+        state['polls']=0
+        text=body.get('prompt') or body.get('instruction') or ''
+        state['fail']='FAIL_FIXTURE' in text
+        if 'prompt' in body: state['app']['prompt']=body['prompt']
+        progress=[{'stage':'prepare','message':'准备继续修改','mode':'continue','base_version':state['app'].get('latest_version') or 1}] if 'instruction' in body else []
+        state['app']['latest_run']={'id':run_id,'status':'queued','progress':progress}
         data={'run':state['app']['latest_run']}
     elif '/runs/' in path:
         state['polls']+=1
@@ -30,9 +34,11 @@ def handler(route):
         data={'run':state['app']['latest_run']}
     elif path.endswith('/save'):
         assert state['app']['latest_run']['status']=='passed'
-        state['app']['latest_version']=1;state['app']['status']='ready';state['app']['latest_run']['status']='published'
+        state['app']['latest_version']=int(state['app'].get('latest_version') or 0)+1
+        state['app']['status']='ready';state['app']['latest_run']['status']='published'
         data=state['app']
-    elif path.endswith('/runtime') or path=='/api/public/micro-apps/public-token': data=runtime
+    elif path.endswith('/runtime') or path=='/api/public/micro-apps/public-token':
+        data={**runtime, 'version': (state['app'] or {}).get('latest_version') or runtime['version']}
     elif path.endswith('/data'):
         assert body['method']=='quote',body
         data={'method':'quote','data':{'quote':{'price':40.1}}}
@@ -66,7 +72,32 @@ with sync_playwright() as p:
     assert page.locator('iframe.micro-sandbox').get_attribute('sandbox')=='allow-scripts'
     assert panel.locator('body').evaluate("()=>{try{return parent.document.cookie}catch{return 'isolated'}}")=='isolated'
     page.screenshot(path=str(OUT/'desktop-runtime.png'))
+    panel.locator('body').evaluate("""() => {
+      const session = (document.documentElement.innerHTML.match(/[a-f0-9]{48}/) || [''])[0];
+      parent.postMessage({ type: 'invstbot:error', session }, '*');
+    }""")
+    page.locator('iframe.micro-sandbox').dispatch_event('load')
+    expect(panel.locator('#value')).to_have_text('40.10')
+    assert '面板运行出现问题' not in page.locator('.micro-runtime-layer').inner_text()
+    assert page.locator('.micro-runtime-warning').count()==0
     panel.get_by_role('button',name='刷新行情').click()
+    before=len(state['calls'])
+    page.locator('.micro-runtime-layer').get_by_role('button',name='修改',exact=True).click()
+    expect(page.get_by_role('heading',name='修改应用')).to_be_visible()
+    assert page.locator('#micro-prompt').input_value()==''
+    expect(page.get_by_text('不会新建另一个应用')).to_be_visible()
+    page.locator('#micro-prompt').fill('在现有面板上增加市净率说明。')
+    page.get_by_role('button',name='交给 Bot 修改',exact=True).click()
+    save=page.locator('.micro-editor-layer').get_by_role('button',name='保存到应用库',exact=True)
+    expect(save).to_be_visible(timeout=10000)
+    generated=[row for row in state['calls'][before:] if row['method']=='POST' and row['path'].endswith('/generate')]
+    assert len(generated)==1 and generated[0]['body']=={'instruction':'在现有面板上增加市净率说明。'}, generated
+    assert generated[0]['path'].endswith('/'+app_id+'/generate')
+    assert not any(row['path']=='/api/mybot/micro-apps' and row['method']=='POST' for row in state['calls'][before:])
+    save.click()
+    expect(page.locator('.micro-runtime-layer')).to_contain_text('版本 2')
+    expect(panel.locator('#value')).to_have_text('40.10',timeout=10000)
+    page.screenshot(path=str(OUT/'desktop-modified.png'))
     page.keyboard.press('Escape')
     expect(page.locator('.micro-runtime-layer')).to_have_count(0)
     expect(page.locator('.micro-library-layer')).to_be_visible()
@@ -89,7 +120,8 @@ with sync_playwright() as p:
     page.screenshot(path=str(OUT/'mobile-runtime.png'))
     assert page.evaluate('document.documentElement.scrollWidth')<=390
     assert page.locator('.micro-runtime-layer .settings-modal').bounding_box()['width']<=390
-    page.get_by_role('button',name='再生成',exact=True).click()
+    page.locator('.micro-runtime-layer').get_by_role('button',name='再生成',exact=True).click()
+    assert page.locator('#micro-prompt').input_value()=='比较银行的股价和估值，支持刷新数据。'
     page.locator('#micro-prompt').fill('FAIL_FIXTURE: 测试自测失败和退款。')
     page.get_by_role('button',name='交给 Bot 生成',exact=True).click()
     expect(page.get_by_text('本次已扣点已退还。')).to_be_visible()
@@ -101,6 +133,7 @@ with sync_playwright() as p:
     public.goto(BASE+'/micro-share/public-token',wait_until='networkidle')
     expect(public.frame_locator('iframe.micro-sandbox').frame_locator('iframe').locator('#value')).to_have_text('40.10')
     assert public.get_by_role('button',name='再生成',exact=True).count()==0
+    assert public.get_by_role('button',name='修改',exact=True).count()==0
     assert all(not row['auth'] for row in state['calls'] if row['path'].startswith('/api/public/'))
     assert errors==[],errors
     print(json.dumps({'status':'passed','polls':state['polls'],'micro_http_calls':len(state['calls']),'page_errors':errors,'screenshots':[str(x) for x in OUT.glob('*.png')]},ensure_ascii=False))

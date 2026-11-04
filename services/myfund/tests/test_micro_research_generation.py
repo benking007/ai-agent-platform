@@ -11,6 +11,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+from fastapi import HTTPException
+
 from app import config, micro_research_generation as generation
 from app import micro_research_store as store
 from app.db import get_conn
@@ -290,6 +292,123 @@ class GenerationTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("[elided", calls[2][2]["tool_calls"][0]["function"]["arguments"])
         self.assertIn("reasoning_content", calls[2][2])
         self.assertIn("N" * 200, calls[2][5]["tool_calls"][0]["function"]["arguments"])
+
+    def _publish_current(self, html=None):
+        from app.micro_research_tools import MicroWorkspace
+        path = Path(self.run["workspace"])
+        (path / "manifest.json").write_text(json.dumps(MANIFEST, ensure_ascii=False, separators=(",", ":")))
+        (path / "index.html").write_text(html or HTML)
+        fingerprint = MicroWorkspace(path).fingerprint()
+        report = {"status": "passed", "fingerprint": fingerprint,
+                  "test": {"ok": True, "fingerprint": fingerprint},
+                  "visual_qa": {"ok": True, "fingerprint": fingerprint}}
+        self.assertTrue(store.claim_run(1, self.app["id"], self.run["id"]))
+        store.finish_run(1, self.app["id"], self.run["id"], "passed", self_test=report, artifact_hash=fingerprint)
+        return store.save_run(1, self.app["id"], self.run["id"])
+
+    def test_continue_prompt_names_the_saved_version_without_inlining_html(self):
+        run = {"prompt": "增加市净率", "progress": [{"stage": "prepare", "mode": "continue", "base_version": 3}]}
+        text = generation.opening_user_message("查看600570价格\n" + ("H" * 50), run)
+        self.assertIn("版本 3", text)
+        self.assertIn("查看600570价格", text)
+        self.assertIn("本次修改：\n增加市净率", text)
+        self.assertNotIn("H" * 50, text[:80])
+        self.assertNotIn("<html", text)
+        self.assertNotIn("KEEP-MARKER", text)
+        scratch = {"prompt": "查看600570价格", "progress": [{"stage": "prepare"}]}
+        self.assertEqual(generation.opening_user_message("ignored", scratch), "查看600570价格")
+        self.assertEqual(generation.opening_system_message(scratch), generation.SYSTEM_PROMPT)
+        self.assertTrue(generation.opening_system_message(run).startswith(generation.SYSTEM_PROMPT))
+        self.assertIn(generation.CONTINUE_SYSTEM, generation.opening_system_message(run))
+
+    def test_regenerate_replaces_prompt_and_starts_from_an_empty_workspace(self):
+        store.finish_run(1, self.app["id"], self.run["id"], "failed", error="stop")
+        regenerated = store.create_run(1, self.app["id"], "全新需求")
+        self.assertEqual(store.get_app(1, self.app["id"])["prompt"], "全新需求")
+        self.assertEqual(list(Path(regenerated["workspace"]).iterdir()), [])
+        self.assertNotIn("mode", regenerated["progress"][0])
+
+    def test_continue_edit_requires_a_saved_version_and_rejects_a_mixed_request(self):
+        store.finish_run(1, self.app["id"], self.run["id"], "failed", error="stop")
+        with self.assertRaises(HTTPException) as missing:
+            store.create_run(1, self.app["id"], instruction="增加市净率")
+        self.assertEqual(missing.exception.status_code, 409)
+        self.assertIn("保存", missing.exception.detail)
+        self.assertEqual(store.get_app(1, self.app["id"])["prompt"], "查看600570价格")
+        with self.assertRaises(HTTPException) as mixed:
+            store.create_run(1, self.app["id"], "全新需求", instruction="增加市净率")
+        self.assertEqual(mixed.exception.status_code, 422)
+
+    def test_continue_edit_rejects_saved_bytes_that_cannot_be_edited(self):
+        self._publish_current()
+        with get_conn() as conn:
+            conn.execute("UPDATE micro_research_version SET html=? WHERE app_id=?", ("<main>broken</main>", self.app["id"]))
+        with self.assertRaises(HTTPException) as caught:
+            store.create_run(1, self.app["id"], instruction="改一下")
+        self.assertEqual(caught.exception.status_code, 409)
+        latest = store.get_app(1, self.app["id"])
+        self.assertEqual(latest["latest_version"], 1)
+        self.assertEqual(latest["latest_run"]["status"], "published")
+        self.assertEqual(latest["prompt"], "查看600570价格")
+
+    async def test_continue_edit_revises_the_saved_app_instead_of_creating_another(self):
+        seeded = HTML.replace("<h1>公开行情</h1>", "<h1>公开行情</h1><p id=\"keep\">KEEP-MARKER</p>")
+        published = self._publish_current(seeded)
+        self.assertEqual(published["latest_version"], 1)
+        self.assertEqual(published["prompt"], "查看600570价格")
+        follow = store.create_run(1, self.app["id"], instruction="把标题改成韭菜数据监控台")
+        self.assertEqual(follow["app_id"], self.app["id"])
+        self.assertEqual(follow["prompt"], "把标题改成韭菜数据监控台")
+        self.assertEqual(follow["progress"][0]["mode"], "continue")
+        self.assertEqual(follow["progress"][0]["base_version"], 1)
+        self.assertEqual(store.get_app(1, self.app["id"])["prompt"], "查看600570价格")
+        self.assertEqual(len(store.list_apps(1)), 1)
+        workspace = Path(follow["workspace"])
+        self.assertIn("KEEP-MARKER", (workspace / "index.html").read_text())
+        manifest = json.loads((workspace / "manifest.json").read_text())
+        self.assertNotIn("app_id", manifest)
+        self.assertNotIn("version", manifest)
+        calls = []
+        edit = json.dumps({"path": "index.html", "old_text": "<h1>公开行情</h1>", "new_text": "<h1>韭菜数据监控台</h1>"}, ensure_ascii=False)
+
+        async def llm(model, messages, **kwargs):
+            calls.append(json.loads(json.dumps(messages)))
+            if len(calls) == 1:
+                self.assertIn("KEEP-MARKER", (workspace / "index.html").read_text())
+                return {"content": "", "usage": USAGE, "tool_calls": [{"id": "edit-1", "type": "function", "function": {
+                    "name": "invstbot_edit_file", "arguments": edit}}]}
+            return {"content": "已按要求改好。", "usage": USAGE}
+
+        with patch.object(generation, "chat_completion", side_effect=llm), patch(
+            "app.micro_research_tools.run_browser_check", new=AsyncMock(return_value={"ok": True, "errors": []})):
+            await generation.generate_app(1, self.app["id"], follow["id"])
+        result = store.get_run(1, self.app["id"], follow["id"])
+        self.assertEqual(result["status"], "passed", result.get("error"))
+        self.assertEqual(len(calls), 2)
+        self.assertIn(generation.CONTINUE_SYSTEM, calls[0][0]["content"])
+        user = calls[0][1]["content"]
+        self.assertIn("原需求：\n查看600570价格", user)
+        self.assertIn("本次修改：\n把标题改成韭菜数据监控台", user)
+        self.assertIn("版本 1", user)
+        self.assertNotIn("KEEP-MARKER", user)
+        revised = (workspace / "index.html").read_text()
+        self.assertIn("<h1>韭菜数据监控台</h1>", revised)
+        self.assertIn("KEEP-MARKER", revised)
+        self.assertEqual(result["progress"][0]["mode"], "continue")
+        saved = store.save_run(1, self.app["id"], follow["id"])
+        self.assertEqual(saved["id"], self.app["id"])
+        self.assertEqual(saved["latest_version"], 2)
+        self.assertEqual(saved["prompt"], "查看600570价格")
+        self.assertEqual(len(store.list_apps(1)), 1)
+        runtime = store.get_runtime(1, self.app["id"])
+        self.assertEqual(runtime["version"], 2)
+        self.assertIn("韭菜数据监控台", runtime["html"])
+        self.assertIn("KEEP-MARKER", runtime["html"])
+        with get_conn() as conn:
+            rows = conn.execute("SELECT version, html FROM micro_research_version WHERE app_id=? ORDER BY version", (self.app["id"],)).fetchall()
+        self.assertEqual([row["version"] for row in rows], [1, 2])
+        self.assertIn("<h1>公开行情</h1>", rows[0]["html"])
+        self.assertNotIn("韭菜数据监控台", rows[0]["html"])
 
     async def test_dead_worker_recovers_settled_debit(self):
         rid = self.run["id"]

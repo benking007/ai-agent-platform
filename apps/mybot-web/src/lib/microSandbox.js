@@ -43,6 +43,28 @@ export function validateMicroRequest(event, source, session, permissions = []) {
   return { id: data.id, method: MICRO_METHODS[data.method], params: { symbol: params.symbol, ...(params.market ? { market: params.market } : {}) } };
 }
 
+export function nextSandboxLoad(state) {
+  // A srcdoc iframe fires load once for the empty document and again for the
+  // real document. That second event is not navigation. Only a further load
+  // is treated as the frame leaving the panel: remount once, then drop it
+  // quietly. Nothing here asks the user to refresh.
+  const loads = (state?.loads || 0) + 1;
+  const recovered = state?.recovered === true;
+  if (loads <= 2) return { loads, recovered, action: 'ignore' };
+  if (!recovered) return { loads: 0, recovered: true, action: 'reload' };
+  return { loads, recovered: true, action: 'drop' };
+}
+
+export function nextSandboxFault(state) {
+  // App code runs after the bridge reports ready. An uncaught error in a panel
+  // that is already up should not cover it with a banner. Before ready, reload
+  // once in case the document failed to start; never surface the failure.
+  const ready = state?.ready === true;
+  const faultRecovered = state?.faultRecovered === true;
+  if (ready || faultRecovered) return { ready, faultRecovered: true, action: 'ignore' };
+  return { ready, faultRecovered: true, action: 'reload' };
+}
+
 export function createMicroQuota({ limit = 30, windowMs = 60000, maxConcurrent = 4, clock = () => Date.now() } = {}) {
   let times = [];
   let concurrent = 0;

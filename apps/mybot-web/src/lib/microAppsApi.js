@@ -43,3 +43,13 @@ export function microShareUrl(result, origin = globalThis.location?.origin) {
 export function microIsGenerating(run) { return ['queued', 'running'].includes(run?.status); }
 export function microPassed(run) { return run?.status === 'passed'; }
 export function microHasVersion(app) { return Number(app?.latest_version || 0) > 0; }
+export function microRunIsContinue(run) {
+  const progress = run?.progress;
+  const head = Array.isArray(progress) ? progress[0] : null;
+  return head?.mode === 'continue';
+}
+export function microGenerationBody(text, { continueEdit = false } = {}) {
+  const value = String(text ?? '').trim();
+  if (!value) return null;
+  return continueEdit ? { instruction: value } : { prompt: value };
+}
