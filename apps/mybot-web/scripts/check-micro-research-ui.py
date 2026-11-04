@@ -72,6 +72,14 @@ with sync_playwright() as p:
     assert page.locator('iframe.micro-sandbox').get_attribute('sandbox')=='allow-scripts'
     assert panel.locator('body').evaluate("()=>{try{return parent.document.cookie}catch{return 'isolated'}}")=='isolated'
     page.screenshot(path=str(OUT/'desktop-runtime.png'))
+    panel.locator('body').evaluate("""() => {
+      const session = (document.documentElement.innerHTML.match(/[a-f0-9]{48}/) || [''])[0];
+      parent.postMessage({ type: 'invstbot:error', session }, '*');
+    }""")
+    page.locator('iframe.micro-sandbox').dispatch_event('load')
+    expect(panel.locator('#value')).to_have_text('40.10')
+    assert '面板运行出现问题' not in page.locator('.micro-runtime-layer').inner_text()
+    assert page.locator('.micro-runtime-warning').count()==0
     panel.get_by_role('button',name='刷新行情').click()
     before=len(state['calls'])
     page.locator('.micro-runtime-layer').get_by_role('button',name='修改',exact=True).click()
