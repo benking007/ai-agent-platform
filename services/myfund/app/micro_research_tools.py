@@ -139,6 +139,23 @@ class MicroWorkspace:
     def read_package(self) -> dict[str, Any]:
         return validate_package(self._files(complete=True))
 
+    def install_saved_package(self, files: dict[str, str]) -> None:
+        """Copy a server-owned saved package into an empty run workspace.
+
+        The caller supplies only the two model-owned files. Server fields such
+        as app id and version must already have been removed; this refuses a
+        workspace that already contains anything.
+        """
+        if set(files) != ALLOWED_FILES or any(not isinstance(files[name], str) for name in ALLOWED_FILES):
+            raise MicroPolicyError("saved_package_must_be_manifest_and_html")
+        if self._files():
+            raise MicroPolicyError("saved_package_requires_empty_workspace")
+        validate_package(files)
+        for name in ("manifest.json", "index.html"):
+            written = self._write(name, files[name])
+            if written.get("ok") is not True:
+                raise MicroPolicyError("saved_package_install_failed")
+
     def assert_green(self, report: dict | None = None) -> dict:
         fingerprint = self.fingerprint()
         evidence = report or {"status": "passed", "fingerprint": fingerprint, **self._reports}

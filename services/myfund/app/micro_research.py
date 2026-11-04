@@ -6,7 +6,7 @@ import json
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Response
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from .auth import get_current_user
 from . import micro_research_store as store
@@ -30,6 +30,13 @@ class CreateAppIn(StrictBody):
 
 class GenerateIn(StrictBody):
     prompt: str | None = Field(default=None, min_length=1, max_length=8000)
+    instruction: str | None = Field(default=None, min_length=1, max_length=8000)
+
+    @model_validator(mode="after")
+    def one_kind_of_request(self):
+        if self.prompt is not None and self.instruction is not None:
+            raise ValueError("请只提交生成提示词或修改要求")
+        return self
 
 
 class SaveIn(StrictBody):
@@ -75,7 +82,7 @@ async def generate(app_id: str, body: GenerateIn, user: CurrentUser, response: R
     from .micro_research_generation import generate_app
     from .background_tasks import BackgroundTaskRejected, spawn_background_task
     uid = int(user["id"])
-    run = await asyncio.to_thread(store.create_run, uid, app_id, body.prompt)
+    run = await asyncio.to_thread(store.create_run, uid, app_id, body.prompt, instruction=body.instruction)
     try:
         spawn_background_task(generate_app(uid, app_id, run["id"]), name=f"micro-research:{run['id']}")
     except BackgroundTaskRejected:

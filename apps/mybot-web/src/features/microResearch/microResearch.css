@@ -72,7 +72,7 @@
 .micro-runtime-meta { display: flex; flex-wrap: wrap; align-items: baseline; gap: 10px; min-width: 0; }
 .micro-runtime-meta strong { font-size: 17px; max-width: 400px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .micro-runtime-meta > span { color: var(--muted); font-size: 12px; }
-.micro-runtime-actions { display: flex; align-items: center; gap: 9px; flex: none; }
+.micro-runtime-actions { display: flex; align-items: center; justify-content: flex-end; gap: 9px; flex: none; flex-wrap: wrap; max-width: 100%; }
 .micro-runtime-actions .micro-button { min-height: 36px; font-size: 13px; padding: 7px 13px; }
 .micro-sandbox-wrap { position: relative; display: flex; flex: 1; flex-direction: column; min-height: 0; background: #fff; }
 .micro-sandbox { display: block; border: 0; width: 100%; flex: 1; min-height: 250px; background: #fff; color-scheme: light; }

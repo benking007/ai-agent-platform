@@ -211,6 +211,66 @@ class MicroResearchApiTests(unittest.TestCase):
             self.assertEqual(self.client.post(public, json={"method": "holdings", "params": {}}).status_code, 422)
             self.assertEqual(query.await_count, 2)
 
+    def _publish_real(self):
+        from app.micro_research_tools import MicroWorkspace
+        run = store.create_run(1, self.app["id"])
+        path = Path(run["workspace"])
+        manifest = {"schema_version": 1, "title": "价格观察", "summary": "市场观察", "entry": "index.html",
+                    "layout": "adaptive", "permissions": ["quote"]}
+        html = "<!doctype html><html><head><title>价格观察</title></head><body><main><h1>KEEP-MARKER</h1></main></body></html>"
+        (path / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, separators=(",", ":")))
+        (path / "index.html").write_text(html)
+        fingerprint = MicroWorkspace(path).fingerprint()
+        report = {"status": "passed", "fingerprint": fingerprint, "test": {"ok": True, "fingerprint": fingerprint},
+                  "visual_qa": {"ok": True, "fingerprint": fingerprint}}
+        self.assertTrue(store.claim_run(1, self.app["id"], run["id"]))
+        store.finish_run(1, self.app["id"], run["id"], "passed", self_test=report, artifact_hash=fingerprint)
+        return store.save_run(1, self.app["id"], run["id"])
+
+    def test_continue_edit_api_stays_on_the_same_app(self):
+        denied = self.client.post(self.path + "/generate", headers=self.headers, json={"instruction": "改标题"})
+        self.assertEqual(denied.status_code, 409)
+        self.assertIn("保存", denied.text)
+        saved = self._publish_real()
+        self.assertEqual(saved["id"], self.app["id"])
+        self.assertEqual(saved["latest_version"], 1)
+        mixed = self.client.post(self.path + "/generate", headers=self.headers, json={"prompt": "重做", "instruction": "改标题"})
+        self.assertEqual(mixed.status_code, 422)
+        spawned = []
+
+        def capture(coro, name=None):
+            spawned.append(name)
+            coro.close()
+
+        with patch("app.background_tasks.spawn_background_task", side_effect=capture):
+            response = self.client.post(self.path + "/generate", headers=self.headers, json={"instruction": "把标题改成韭菜数据监控台"})
+        self.assertEqual(response.status_code, 202, response.text)
+        body = response.json()["run"]
+        self.assertEqual(body["app_id"], self.app["id"])
+        self.assertEqual(body["status"], "queued")
+        self.assertEqual(body["progress"][0]["mode"], "continue")
+        self.assertEqual(body["progress"][0]["base_version"], 1)
+        self.assertNotIn("prompt", body)
+        self.assertNotIn("workspace", response.text)
+        self.assertNotIn("把标题改成韭菜数据监控台", response.text)
+        self.assertEqual(spawned, [f"micro-research:{body['id']}"])
+        app = store.get_app(1, self.app["id"])
+        self.assertEqual(app["prompt"], "显示600570的行情")
+        self.assertEqual(len(store.list_apps(1)), 1)
+        private = store.load_run_context(1, self.app["id"], body["id"])["run"]
+        self.assertEqual(private["prompt"], "把标题改成韭菜数据监控台")
+        self.assertIn("KEEP-MARKER", Path(private["workspace"]).joinpath("index.html").read_text())
+        seeded = json.loads(Path(private["workspace"]).joinpath("manifest.json").read_text())
+        self.assertNotIn("app_id", seeded)
+        self.assertNotIn("version", seeded)
+
+    def test_continue_edit_rejects_a_saved_package_that_cannot_be_edited(self):
+        self._green("<main>not a document</main>")
+        response = self.client.post(self.path + "/generate", headers=self.headers, json={"instruction": "改标题"})
+        self.assertEqual(response.status_code, 409)
+        self.assertNotIn("queued", response.text)
+        self.assertEqual(store.get_app(1, self.app["id"])["latest_run"]["status"], "published")
+
     def test_data_budget_shared_and_bounded(self):
         for _ in range(3):
             store.consume_data_budget("same-user", limit=3)

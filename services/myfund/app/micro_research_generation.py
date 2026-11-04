@@ -311,6 +311,49 @@ def elide_stale_tool_payloads(messages: list[dict]) -> list[dict]:
     return projected if projected is not None else messages
 
 
+CONTINUE_SYSTEM = "这次工作区已经有该应用最近保存并通过自测的版本，不是空白新建。只按用户给出的修改要求改现有文件。"
+
+
+def _continue_meta(run: dict) -> dict | None:
+    progress = run.get("progress")
+    if not isinstance(progress, list) or not progress or not isinstance(progress[0], dict):
+        return None
+    meta = progress[0]
+    if meta.get("mode") != "continue" or meta.get("stage") != "prepare":
+        return None
+    return meta
+
+
+def opening_system_message(run: dict) -> str:
+    if _continue_meta(run):
+        return SYSTEM_PROMPT + "\n" + CONTINUE_SYSTEM
+    return SYSTEM_PROMPT
+
+
+def opening_user_message(app_prompt: str, run: dict) -> str:
+    """Prompt for this pass. Continue-edit names the saved version and the new ask.
+
+    The previous HTML stays in the workspace. It is not copied into the prompt,
+    so a large panel does not consume the context budget before the model reads it.
+    """
+    instruction = str(run.get("prompt") or "")
+    meta = _continue_meta(run)
+    if not meta:
+        return instruction
+    version = meta.get("base_version")
+    where = "最近保存的版本"
+    if type(version) is int and version > 0:
+        where = f"最近保存的版本（版本 {version}）"
+    origin = str(app_prompt or "").strip() or "（无）"
+    return (
+        f"当前工作区已放入这个应用{where}的 manifest.json 和 index.html。\n"
+        "请先阅读这两个文件，再按本次要求修改。保留没有要求改动的交互、数据和样式，不要另建应用。\n"
+        "修改之后必须重新调用 invstbot_test 和 invstbot_visual_qa。\n\n"
+        f"原需求：\n{origin}\n\n"
+        f"本次修改：\n{instruction.strip()}"
+    )
+
+
 async def generate_app(user_id: int, app_id: str, run_id: str) -> None:
     from . import micro_research_store as store
     from .micro_research_tools import MICRO_TOOL_SCHEMAS, MicroWorkspace
@@ -330,7 +373,15 @@ async def generate_app(user_id: int, app_id: str, run_id: str) -> None:
         limits = store.run_limits(run)
         # Keep the server-owned submission snapshot even when old progress
         # entries are bounded. Admin edits only affect subsequently queued runs.
-        progress.append({"stage": "prepare", "message": "准备生成", "limits": limits.to_dict()})
+        loaded = run.get("progress") if isinstance(run.get("progress"), list) else []
+        loaded_meta = loaded[0] if loaded and isinstance(loaded[0], dict) else {}
+        prepare = {"stage": "prepare", "message": "准备生成", "limits": limits.to_dict()}
+        if loaded_meta.get("mode") == "continue":
+            prepare["message"] = "准备继续修改"
+            prepare["mode"] = "continue"
+            if type(loaded_meta.get("base_version")) is int:
+                prepare["base_version"] = loaded_meta["base_version"]
+        progress.append(prepare)
 
         def progress_tail():
             return [progress[0], *progress[1:][-31:]]
@@ -356,8 +407,8 @@ async def generate_app(user_id: int, app_id: str, run_id: str) -> None:
                     raise
 
             workspace = MicroWorkspace(Path(run["workspace"]), run_id=run_id, audit=audit)
-            messages = [{"role": "system", "content": SYSTEM_PROMPT},
-                        {"role": "user", "content": str(run["prompt"])}]
+            messages = [{"role": "system", "content": opening_system_message(run)},
+                        {"role": "user", "content": opening_user_message(str(context["app"].get("prompt") or ""), run)}]
             repairs = 0
             for iteration in range(limits.max_calls):
                 # Character budget counts serialized history. Full HTML kept in

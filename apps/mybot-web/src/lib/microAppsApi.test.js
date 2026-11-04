@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { microAppsApi, microHasVersion, microIsGenerating, microPassed, microShareUrl } from './microAppsApi.js';
+import { microAppsApi, microGenerationBody, microHasVersion, microIsGenerating, microPassed, microRunIsContinue, microShareUrl } from './microAppsApi.js';
 import { microCopy, microErrorMessage } from '../features/microResearch/copy.js';
 
 async function withFetch(handler, run) {
@@ -64,6 +64,38 @@ test('draft and failed states cannot be mistaken for a passing run or a saved ap
   assert.equal(microHasVersion({ latest_version: 1 }), true);
   assert.equal(microIsGenerating({ status: 'queued' }), true);
   assert.equal(microPassed({ status: 'published' }), false);
+});
+
+test('continue edit submits an instruction for the same app and does not look like a new create', async () => {
+  await withFetch(() => Response.json({ run: { id: 'r', status: 'queued' } }), async (calls) => {
+    const body = microGenerationBody('  增加市净率  ', { continueEdit: true });
+    assert.deepEqual(body, { instruction: '增加市净率' });
+    await microAppsApi.generate('app-1', body);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].url, '/api/mybot/micro-apps/app-1/generate');
+    assert.equal(calls[0].options.method, 'POST');
+    assert.deepEqual(JSON.parse(calls[0].options.body), { instruction: '增加市净率' });
+    assert.equal(calls[0].options.body.includes('prompt'), false);
+  });
+  assert.equal(microGenerationBody('   ', { continueEdit: true }), null);
+  assert.deepEqual(microGenerationBody('  重做  '), { prompt: '重做' });
+  assert.equal(microRunIsContinue({ status: 'queued', progress: [{ stage: 'prepare', mode: 'continue', base_version: 2 }] }), true);
+  assert.equal(microRunIsContinue({ status: 'queued', progress: [{ stage: 'prepare' }] }), false);
+  assert.equal(microRunIsContinue({ status: 'failed' }), false);
+});
+
+test('modify copy stays distinct from create and regenerate', () => {
+  const zh = microCopy('zh');
+  const en = microCopy('en');
+  assert.equal(zh.modify, '修改');
+  assert.notEqual(zh.modifyTitle, zh.editTitle);
+  assert.notEqual(zh.modifyTitle, zh.regenerateTitle);
+  assert.equal(zh.modifySubmit, '交给 Bot 修改');
+  assert.match(zh.modifyHelp, /已保存/);
+  assert.match(zh.modifyHelp, /不会新建/);
+  assert.equal(en.modify, 'Modify');
+  assert.match(en.modifyHelp, /saved version/i);
+  assert.match(en.modifyHelp, /does not create a new one/i);
 });
 
 test('generation failures use bilingual product copy instead of exposing error codes or private traces', () => {
