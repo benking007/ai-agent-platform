@@ -2,7 +2,16 @@
 import json
 from pathlib import Path
 
-from compat.registry import OPERATIONS, PREFIX, catalog
+from compat.registry import DRAFT_OPERATIONS, OPERATIONS, PREFIX, catalog
+
+
+def test_native_and_draft_states_partition_all_reference_identities():
+    native={(op.method,op.path) for op in OPERATIONS}
+    drafts={(op.method,op.path) for op in DRAFT_OPERATIONS}
+    assert len(native)==len(OPERATIONS)
+    assert len(drafts)==len(DRAFT_OPERATIONS)
+    assert not native & drafts
+    assert len(native | drafts)==300
 
 
 def test_published_routes_and_catalog_match_reference_order_and_hierarchy():

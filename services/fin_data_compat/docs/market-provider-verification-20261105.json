@@ -1,0 +1,597 @@
+{
+  "scope": "authorized_official_https_bounded_read_queries",
+  "remote_writes": false,
+  "results": [
+    {
+      "api_name": "index_basic",
+      "params": {
+        "ts_code": "000300.SH",
+        "limit": 3
+      },
+      "http_status": 200,
+      "provider_code": 0,
+      "message": "",
+      "fields": [
+        "ts_code",
+        "name",
+        "fullname",
+        "market",
+        "publisher",
+        "base_date",
+        "base_point",
+        "list_date",
+        "weight_rule",
+        "desc"
+      ],
+      "returned_rows": 1,
+      "sample_rows": [
+        {
+          "ts_code": "000300.SH",
+          "name": "沪深300",
+          "fullname": "沪深300指数",
+          "market": "SSE",
+          "publisher": "中证指数有限公司、上海证券交易所",
+          "base_date": "20041231",
+          "base_point": 1000.0,
+          "list_date": "20050408",
+          "weight_rule": "分档自由流通市值加权",
+          "desc": "沪深300指数由沪深市场中规模大、流动性好的最具代表性的300只证券组成，于2005年4月8日正式发布，以反映沪深市场上市公司证券的整体表现。"
+        }
+      ]
+    },
+    {
+      "api_name": "index_daily",
+      "params": {
+        "ts_code": "000300.SH",
+        "start_date": "20261102",
+        "end_date": "20261105",
+        "limit": 3
+      },
+      "http_status": 200,
+      "provider_code": 0,
+      "message": "",
+      "fields": [
+        "ts_code",
+        "trade_date",
+        "close",
+        "open",
+        "high",
+        "low",
+        "pre_close",
+        "change",
+        "pct_chg",
+        "vol",
+        "amount"
+      ],
+      "returned_rows": 3,
+      "sample_rows": [
+        {
+          "ts_code": "000300.SH",
+          "trade_date": "20261105",
+          "close": 4113.4112,
+          "open": 4065.7238,
+          "high": 4136.7983,
+          "low": 4065.7238,
+          "pre_close": 4101.335,
+          "change": 12.0762,
+          "pct_chg": 0.2944,
+          "vol": 241979946.0,
+          "amount": 622088649.1206
+        },
+        {
+          "ts_code": "000300.SH",
+          "trade_date": "20261104",
+          "close": 4101.335,
+          "open": 4007.3506,
+          "high": 4105.8575,
+          "low": 3987.1516,
+          "pre_close": 4008.8748,
+          "change": 92.4602,
+          "pct_chg": 2.3064,
+          "vol": 246371975.0,
+          "amount": 597260470.887
+        },
+        {
+          "ts_code": "000300.SH",
+          "trade_date": "20261103",
+          "close": 4008.8748,
+          "open": 4005.2511,
+          "high": 4028.7367,
+          "low": 3969.5471,
+          "pre_close": 4016.9179,
+          "change": -8.0431,
+          "pct_chg": -0.2002,
+          "vol": 248779950.0,
+          "amount": 553053604.2863
+        }
+      ]
+    },
+    {
+      "api_name": "index_classify",
+      "params": {
+        "level": "L1",
+        "src": "SW2021",
+        "limit": 3
+      },
+      "http_status": 200,
+      "provider_code": 0,
+      "message": "",
+      "fields": [
+        "index_code",
+        "industry_name",
+        "level",
+        "industry_code",
+        "is_pub",
+        "parent_code",
+        "src"
+      ],
+      "returned_rows": 3,
+      "sample_rows": [
+        {
+          "index_code": "801010.SI",
+          "industry_name": "农林牧渔",
+          "level": "L1",
+          "industry_code": "110000",
+          "is_pub": "1",
+          "parent_code": "0",
+          "src": "SW2021"
+        },
+        {
+          "index_code": "801030.SI",
+          "industry_name": "基础化工",
+          "level": "L1",
+          "industry_code": "220000",
+          "is_pub": "1",
+          "parent_code": "0",
+          "src": "SW2021"
+        },
+        {
+          "index_code": "801040.SI",
+          "industry_name": "钢铁",
+          "level": "L1",
+          "industry_code": "230000",
+          "is_pub": "1",
+          "parent_code": "0",
+          "src": "SW2021"
+        }
+      ]
+    },
+    {
+      "api_name": "index_member_all",
+      "params": {
+        "ts_code": "600570.SH",
+        "is_new": "Y",
+        "limit": 3
+      },
+      "http_status": 200,
+      "provider_code": 0,
+      "message": "",
+      "fields": [
+        "l1_code",
+        "l1_name",
+        "l2_code",
+        "l2_name",
+        "l3_code",
+        "l3_name",
+        "ts_code",
+        "name",
+        "in_date",
+        "out_date",
+        "is_new"
+      ],
+      "returned_rows": 1,
+      "sample_rows": [
+        {
+          "l1_code": "801750.SI",
+          "l1_name": "计算机",
+          "l2_code": "801104.SI",
+          "l2_name": "软件开发",
+          "l3_code": "851041.SI",
+          "l3_name": "垂直应用软件",
+          "ts_code": "600570.SH",
+          "name": "恒生电子",
+          "in_date": "20031211",
+          "out_date": null,
+          "is_new": "Y"
+        }
+      ]
+    },
+    {
+      "api_name": "stock_company",
+      "params": {
+        "ts_code": "600570.SH",
+        "limit": 3
+      },
+      "http_status": 200,
+      "provider_code": 0,
+      "message": "",
+      "fields": [
+        "ts_code",
+        "com_name",
+        "com_id",
+        "reg_capital",
+        "setup_date",
+        "main_business",
+        "business_scope",
+        "office",
+        "email",
+        "website",
+        "introduction"
+      ],
+      "returned_rows": 1,
+      "sample_rows": [
+        {
+          "ts_code": "600570.SH",
+          "com_name": "恒生电子股份有限公司",
+          "com_id": "913300002539329145",
+          "reg_capital": 189663.6406,
+          "setup_date": "20001213",
+          "main_business": "为金融机构提供IT软件产品与服务",
+          "business_scope": "计算机软件的技术开发、咨询、服务、成果转让；计算机系统集成；自动化控制工程设计、承包、安装；计算机及配件的销售；电子设备、通讯设备、计算机硬件及外部设备的生产、销售，自有房屋的租赁，经营进出口业务。（依法经批准的项目，经相关部门批准后方可开展经营活动）。",
+          "office": "浙江省杭州市滨江区滨兴路1888号数智恒生中心",
+          "email": "investor@hundsun.com",
+          "website": "www.hundsun.com",
+          "introduction": "恒生电子股份有限公司1995年成立于杭州,2003年在上海证券交易所主板上市,是中国领先的金融软件和网络服务供应商。"
+        }
+      ]
+    },
+    {
+      "api_name": "namechange",
+      "params": {
+        "ts_code": "600570.SH",
+        "limit": 3
+      },
+      "http_status": 200,
+      "provider_code": 0,
+      "message": "",
+      "fields": [
+        "ts_code",
+        "name",
+        "start_date",
+        "end_date",
+        "ann_date",
+        "change_reason"
+      ],
+      "returned_rows": 3,
+      "sample_rows": [
+        {
+          "ts_code": "600570.SH",
+          "name": "恒生电子",
+          "start_date": "20061009",
+          "end_date": null,
+          "ann_date": "20060928",
+          "change_reason": "其他"
+        },
+        {
+          "ts_code": "600570.SH",
+          "name": "G恒生",
+          "start_date": "20050809",
+          "end_date": "20061008",
+          "ann_date": "20050803",
+          "change_reason": "其他"
+        },
+        {
+          "ts_code": "600570.SH",
+          "name": "恒生电子",
+          "start_date": "20031216",
+          "end_date": "20050808",
+          "ann_date": "20031216",
+          "change_reason": "其他"
+        }
+      ]
+    },
+    {
+      "api_name": "moneyflow",
+      "params": {
+        "ts_code": "600570.SH",
+        "start_date": "20261102",
+        "end_date": "20261105",
+        "limit": 3
+      },
+      "http_status": 200,
+      "provider_code": 0,
+      "message": "",
+      "fields": [
+        "ts_code",
+        "trade_date",
+        "buy_sm_vol",
+        "buy_sm_amount",
+        "sell_sm_vol",
+        "sell_sm_amount",
+        "buy_md_vol",
+        "buy_md_amount",
+        "sell_md_vol",
+        "sell_md_amount",
+        "buy_lg_vol",
+        "buy_lg_amount",
+        "sell_lg_vol",
+        "sell_lg_amount",
+        "buy_elg_vol",
+        "buy_elg_amount",
+        "sell_elg_vol",
+        "sell_elg_amount",
+        "net_mf_vol",
+        "net_mf_amount"
+      ],
+      "returned_rows": 3,
+      "sample_rows": [
+        {
+          "ts_code": "600570.SH",
+          "trade_date": "20261105",
+          "buy_sm_vol": 144446,
+          "buy_sm_amount": 31264.97,
+          "sell_sm_vol": 115948,
+          "sell_sm_amount": 25111.43,
+          "buy_md_vol": 108703,
+          "buy_md_amount": 23541.98,
+          "sell_md_vol": 119473,
+          "sell_md_amount": 25866.18,
+          "buy_lg_vol": 82843,
+          "buy_lg_amount": 17937.54,
+          "sell_lg_vol": 88801,
+          "sell_lg_amount": 19223.63,
+          "buy_elg_vol": 27044,
+          "buy_elg_amount": 5852.64,
+          "sell_elg_vol": 38813,
+          "sell_elg_amount": 8395.89,
+          "net_mf_vol": -735,
+          "net_mf_amount": -136.88
+        },
+        {
+          "ts_code": "600570.SH",
+          "trade_date": "20261104",
+          "buy_sm_vol": 232735,
+          "buy_sm_amount": 49756.97,
+          "sell_sm_vol": 197084,
+          "sell_sm_amount": 42206.1,
+          "buy_md_vol": 151939,
+          "buy_md_amount": 32532.14,
+          "sell_md_vol": 180714,
+          "sell_md_amount": 38690.65,
+          "buy_lg_vol": 107297,
+          "buy_lg_amount": 23007.19,
+          "sell_lg_vol": 115935,
+          "sell_lg_amount": 24822.13,
+          "buy_elg_vol": 48184,
+          "buy_elg_amount": 10364.78,
+          "sell_elg_vol": 46421,
+          "sell_elg_amount": 9942.21,
+          "net_mf_vol": 14476,
+          "net_mf_amount": 3191.81
+        },
+        {
+          "ts_code": "600570.SH",
+          "trade_date": "20261103",
+          "buy_sm_vol": 298270,
+          "buy_sm_amount": 63601.35,
+          "sell_sm_vol": 253629,
+          "sell_sm_amount": 54131.05,
+          "buy_md_vol": 224433,
+          "buy_md_amount": 47865.06,
+          "sell_md_vol": 250195,
+          "sell_md_amount": 53373.37,
+          "buy_lg_vol": 163408,
+          "buy_lg_amount": 34841.71,
+          "sell_lg_vol": 173569,
+          "sell_lg_amount": 37012.06,
+          "buy_elg_vol": 95332,
+          "buy_elg_amount": 20332.29,
+          "sell_elg_vol": 104050,
+          "sell_elg_amount": 22123.93,
+          "net_mf_vol": 56963,
+          "net_mf_amount": 12177.17
+        }
+      ]
+    },
+    {
+      "api_name": "margin_detail",
+      "params": {
+        "ts_code": "600570.SH",
+        "start_date": "20261102",
+        "end_date": "20261105",
+        "limit": 3
+      },
+      "http_status": 200,
+      "provider_code": 0,
+      "message": "",
+      "fields": [
+        "trade_date",
+        "ts_code",
+        "rzye",
+        "rqye",
+        "rzmre",
+        "rqyl",
+        "rzche",
+        "rqchl",
+        "rqmcl",
+        "rzrqye"
+      ],
+      "returned_rows": 3,
+      "sample_rows": [
+        {
+          "trade_date": "20261104",
+          "ts_code": "600570.SH",
+          "rzye": 2313996619.0,
+          "rqye": 9037952.0,
+          "rzmre": 89377402.0,
+          "rqyl": 419200.0,
+          "rzche": 78657746.0,
+          "rqchl": 52800.0,
+          "rqmcl": 32000.0,
+          "rzrqye": 2323034571.0
+        },
+        {
+          "trade_date": "20261103",
+          "ts_code": "600570.SH",
+          "rzye": 2303276964.0,
+          "rqye": 9314800.0,
+          "rzmre": 103901584.0,
+          "rqyl": 440000.0,
+          "rzche": 107630673.0,
+          "rqchl": 78900.0,
+          "rqmcl": 41200.0,
+          "rzrqye": 2312591764.0
+        },
+        {
+          "trade_date": "20261102",
+          "ts_code": "600570.SH",
+          "rzye": 2307006054.0,
+          "rqye": 9917052.0,
+          "rzmre": 91278512.0,
+          "rqyl": 477700.0,
+          "rzche": 95206556.0,
+          "rqchl": 55600.0,
+          "rqmcl": 39100.0,
+          "rzrqye": 2316923106.0
+        }
+      ]
+    },
+    {
+      "api_name": "hk_adjfactor",
+      "params": {
+        "ts_code": "00700.HK",
+        "start_date": "20261102",
+        "end_date": "20261105",
+        "limit": 3
+      },
+      "http_status": 200,
+      "provider_code": 0,
+      "message": "",
+      "fields": [
+        "ts_code",
+        "trade_date",
+        "cum_adjfactor",
+        "close_price"
+      ],
+      "returned_rows": 3,
+      "sample_rows": [
+        {
+          "ts_code": "00700.HK",
+          "trade_date": "20261105",
+          "cum_adjfactor": 1.0,
+          "close_price": 430.4
+        },
+        {
+          "ts_code": "00700.HK",
+          "trade_date": "20261104",
+          "cum_adjfactor": 1.0,
+          "close_price": 401.6
+        },
+        {
+          "ts_code": "00700.HK",
+          "trade_date": "20261103",
+          "cum_adjfactor": 1.0,
+          "close_price": 397.2
+        }
+      ]
+    },
+    {
+      "api_name": "rt_k",
+      "params": {
+        "ts_code": "600570.SH"
+      },
+      "http_status": 200,
+      "provider_code": 0,
+      "message": "",
+      "fields": [
+        "ts_code",
+        "name",
+        "pre_close",
+        "open",
+        "high",
+        "low",
+        "close",
+        "vol",
+        "amount",
+        "trade_time"
+      ],
+      "returned_rows": 1,
+      "sample_rows": [
+        {
+          "ts_code": "600570.SH",
+          "name": "恒生电子",
+          "pre_close": 21.56,
+          "open": 21.46,
+          "high": 21.87,
+          "low": 21.4,
+          "close": 21.63,
+          "vol": 36279076,
+          "amount": 785441348,
+          "trade_time": "2026-11-05 16:29:56"
+        }
+      ]
+    },
+    {
+      "api_name": "rt_idx_k",
+      "params": {
+        "ts_code": "000300.SH"
+      },
+      "http_status": 200,
+      "provider_code": 0,
+      "message": "",
+      "fields": [
+        "ts_code",
+        "name",
+        "trade_time",
+        "close",
+        "pre_close",
+        "high",
+        "open",
+        "low",
+        "vol",
+        "amount"
+      ],
+      "returned_rows": 1,
+      "sample_rows": [
+        {
+          "ts_code": "000300.SH",
+          "name": "沪深300 ",
+          "trade_time": "2026-11-05 15:30:36",
+          "close": 4113.4112,
+          "pre_close": 4101.335,
+          "high": 4136.7983,
+          "open": 4065.7238,
+          "low": 4065.7238,
+          "vol": 241979946.0,
+          "amount": 622088649120.6
+        }
+      ]
+    },
+    {
+      "api_name": "rt_sw_k",
+      "params": {
+        "ts_code": "801780.SI"
+      },
+      "http_status": 200,
+      "provider_code": 0,
+      "message": "",
+      "fields": [
+        "trade_time",
+        "ts_code",
+        "name",
+        "vol",
+        "amount",
+        "pre_close",
+        "close",
+        "open",
+        "high",
+        "low"
+      ],
+      "returned_rows": 1,
+      "sample_rows": [
+        {
+          "trade_time": "2026-11-05 15:07:00",
+          "ts_code": "801780.SI",
+          "name": "银行",
+          "vol": 4926210258,
+          "amount": 39735894515,
+          "pre_close": 4315.4,
+          "close": 4289.792,
+          "open": 4304.938,
+          "high": 4307.589,
+          "low": 4235.545
+        }
+      ]
+    }
+  ]
+}

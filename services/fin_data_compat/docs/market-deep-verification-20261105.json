@@ -1,0 +1,169 @@
+{
+  "scope": "official_provider_snapshots_plus_readonly_actual_governed_master_and_calendar_copied_to_isolated_SQLite",
+  "remote_writes": false,
+  "master_count": 5999,
+  "calendar_count": 36,
+  "checks": [
+    {
+      "product": "market_distribution",
+      "result": "verified",
+      "total": 1,
+      "sample": [
+        {
+          "dataTime": "2026-11-05 15:00:00",
+          "upAmount": 4869,
+          "downAmount": 625,
+          "upTopAmount": 86,
+          "upOver8Amount": 194,
+          "upBx68Amount": 190,
+          "upBx26Amount": 2431,
+          "upBx02Amount": 2054,
+          "bxAmount": 77,
+          "downBx02Amount": 466,
+          "downBx26Amount": 129,
+          "downBx68Amount": 21,
+          "downOver8Amount": 9,
+          "downTopAmount": 0
+        }
+      ]
+    },
+    {
+      "product": "market_limit_list",
+      "result": "verified",
+      "total": 86,
+      "sample": [
+        {
+          "stockCode": "920007",
+          "stockName": "酉立智能",
+          "date": "2026-11-05",
+          "limitFlag": 1,
+          "prevClosePriceAdj": 30.38
+        }
+      ]
+    },
+    {
+      "product": "stock_factor_metrics",
+      "result": "verified",
+      "total": 5,
+      "sample": [
+        {
+          "stockCode": "600570",
+          "stockName": "恒生电子",
+          "date": "2026-11-05",
+          "closePriceReturn": 0.0032467532467532756,
+          "closePosition": -0.021276595744684067,
+          "volumeOpenPriceCorr": 0.5854957086760108
+        }
+      ]
+    },
+    {
+      "product": "stock_signals",
+      "result": "verified",
+      "total": 1,
+      "sample": [
+        {
+          "stockCode": "600570",
+          "stockName": "恒生电子",
+          "date": "2026-11-05",
+          "dif": 0.18918032154821773,
+          "dea": -0.04863249373666166,
+          "macd": 0.4756256305697588,
+          "rsi5": 73.49968229846569,
+          "rsi14": 61.80971785082258,
+          "kdjK": 77.11822486955026,
+          "kdjD": 63.407105930965216,
+          "kdjJ": 104.54046274672035,
+          "bollUp": 21.549451037310913,
+          "bollMid": 20.1442773365753,
+          "bollLow": 18.739103635839687,
+          "atr": 0.707602423058073,
+          "bias": 6.1681945528773845,
+          "bias6": 5.059499716668004,
+          "bias24": 8.22567746804516
+        }
+      ]
+    },
+    {
+      "product": "hk_income",
+      "result": "verified",
+      "total": 1,
+      "sample": [
+        {
+          "stockCode": "00700",
+          "stockName": "腾讯控股",
+          "reportDate": "2024-12-31",
+          "currencyCode": "CNY",
+          "totalOperatingRevenue": 660257000000.0,
+          "turnover": 652498000000.0,
+          "grossProfit": 349246000000.0,
+          "financeCosts": 11981000000.0,
+          "interestIncome": 16004000000.0,
+          "operatingProfitLoss": 208099000000.0,
+          "profitBeforeTax": 241485000000.0,
+          "profitAfterTax": 196467000000.0,
+          "minorityProfitLoss": 2394000000.0,
+          "profitAttributableToShareholders": 194073000000.0,
+          "eps": 20.94
+        }
+      ]
+    },
+    {
+      "product": "hk_balance",
+      "result": "verified",
+      "total": 1,
+      "sample": [
+        {
+          "stockCode": "00700",
+          "stockName": "腾讯控股",
+          "reportDate": "2024-12-31",
+          "currencyCode": "CNY",
+          "totalAssets": 1780995000000.0,
+          "currentAssets": 496180000000.0,
+          "tradeReceivables": 48203000000.0,
+          "inventory": 440000000.0,
+          "fixedAssets": 80185000000.0,
+          "intangibleAssets": 196127000000.0,
+          "investmentProperty": 801000000.0,
+          "totalNoncurrentAssets": 1284815000000.0,
+          "totalLiabilities": 727099000000.0,
+          "currentLiabilities": 396909000000.0,
+          "accountsPayable": 118712000000.0,
+          "totalNoncurrentLiab": 330190000000.0,
+          "totalEquity": 1053896000000.0,
+          "shareholdersEquity": 973548000000.0,
+          "minorityInterest": 80348000000.0
+        }
+      ]
+    },
+    {
+      "product": "hk_cashflow",
+      "result": "verified",
+      "total": 1,
+      "sample": [
+        {
+          "stockCode": "00700",
+          "stockName": "腾讯控股",
+          "reportDate": "2024-12-31",
+          "currencyCode": "CNY",
+          "operatingCashFlowAmount": 304705000000.0,
+          "cashFlowFromOperations": 258521000000.0,
+          "cashFlowFromInvesting": -122187000000.0,
+          "interestReceived": 14913000000.0,
+          "interestPaid": 12417000000.0,
+          "dividendPaid": 31244000000.0,
+          "newLoans": 114584000000.0,
+          "loanRepayment": 114691000000.0,
+          "saleFixedAssets": 203000000.0,
+          "cashEquivalentsBegin": 172320000000.0,
+          "cashEquivalentsEnd": 132519000000.0
+        }
+      ]
+    },
+    {
+      "product": "stock_offerings",
+      "result": "verified",
+      "total": 0,
+      "sample": []
+    }
+  ]
+}

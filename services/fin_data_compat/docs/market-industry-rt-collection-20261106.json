@@ -1,0 +1,38 @@
+{
+  "jobs": [
+    {
+      "dataset": "industry_tree",
+      "subject": "*",
+      "start": "2020-01-01",
+      "end": "2026-11-06",
+      "status": "cached",
+      "rows": 511
+    },
+    {
+      "dataset": "industry_members",
+      "subject": "801780.SI",
+      "start": "2020-01-01",
+      "end": "2026-11-06",
+      "status": "cached",
+      "rows": 42
+    },
+    {
+      "dataset": "rt_industry",
+      "subject": "801780.SI",
+      "start": "2026-11-06",
+      "end": "2026-11-06",
+      "status": "collected",
+      "snapshot_id": "8f70ba4dd6274dcba219d1a01dccdb36"
+    },
+    {
+      "dataset": "rt_industry_stocks",
+      "subject": "801780.SI",
+      "start": "2026-11-06",
+      "end": "2026-11-06",
+      "status": "collected",
+      "snapshot_id": "5226954bb6544caab041815cea1c8a68"
+    }
+  ],
+  "provider_calls": 2,
+  "database_scope": "local_sqlite"
+}

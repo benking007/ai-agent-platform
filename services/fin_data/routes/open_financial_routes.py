@@ -21,14 +21,14 @@ router = APIRouter(prefix="/api/open-data/v1", tags=["open-data-source"])
 # substitute parent profit for total profit, or vice versa, during ingestion.
 FIELDS = {
     "income": (
-        "total_revenue", "revenue", "int_income", "int_exp", "total_cogs", "oper_cost",
+        "ebit", "ebitda", "fin_exp_int_exp", "total_revenue", "revenue", "int_income", "int_exp", "total_cogs", "oper_cost",
         "sell_exp", "admin_exp", "fin_exp", "biz_tax_surchg", "assets_impair_loss",
         "fv_value_chg_gain", "invest_income", "operate_profit", "non_oper_income",
         "non_oper_exp", "total_profit", "income_tax", "n_income", "n_income_attr_p",
         "minority_gain", "basic_eps", "diluted_eps", "oth_compr_income", "t_compr_income",
     ),
     "bs": (
-        "total_assets", "total_cur_assets", "money_cap", "notes_receiv", "accounts_receiv",
+        "total_share", "total_assets", "total_cur_assets", "money_cap", "notes_receiv", "accounts_receiv",
         "prepayment", "oth_receiv", "inventories", "total_nca", "lt_eqt_invest",
         "invest_real_estate", "fix_assets", "cip", "intan_assets", "goodwill",
         "defer_tax_assets", "total_liab", "total_cur_liab", "st_borr", "notes_payable",
@@ -55,6 +55,24 @@ def _iso(value):
     return date.fromisoformat(raw[:10]).isoformat()
 
 
+class UnverifiedStatementIdentity(ValueError):
+    """A candidate has no usable raw identity; it is never a financial fact."""
+
+
+def _raw_statement_payload(raw, statement_type):
+    payload = json.loads(raw) if isinstance(raw, (str, bytes)) else raw
+    if isinstance(payload, dict) and "selected" in payload and "ts_code" not in payload:
+        # This exact envelope is produced by sync/tushare_financial_backfill.py
+        # _normalize_a_statements; selected remains the original provider row.
+        expected = {"income": "income", "bs": "balancesheet", "cf": "cashflow"}[statement_type]
+        if (type(payload.get("schema_version")) is int and payload["schema_version"] == 1
+                and payload.get("source") == "tushare" and payload.get("endpoint") in {expected, "a_" + expected}
+                and type(payload.get("raw_count")) is int and payload["raw_count"] > 0
+                and isinstance(payload.get("selected"), dict)):
+            return payload["selected"]
+    return payload
+
+
 def _verified_statement(row, symbol, name, statement_type):
     """A numeric DB identity is only a candidate; raw ts_code is authoritative.
 
@@ -64,14 +82,16 @@ def _verified_statement(row, symbol, name, statement_type):
     that security's statement quality. Missing/unparseable identity is unsafe.
     """
     raw = row["items_json"]
-    payload = json.loads(raw) if isinstance(raw, (str, bytes)) else raw
+    payload = _raw_statement_payload(raw, statement_type)
     if not isinstance(payload, dict) or not isinstance(payload.get("ts_code"), str):
-        raise ValueError("Raw statement identity is unverified")
+        raise UnverifiedStatementIdentity("Raw statement identity is unverified")
     raw_symbol = payload["ts_code"]
     if not re.fullmatch(r"(?:[0-9]{6}\.(?:SH|SZ|BJ)|[0-9]{5}\.HK|[A-Z][A-Z0-9]*(?:[.-][A-Z0-9]+)*)", raw_symbol):
-        raise ValueError("Invalid raw statement identity")
+        raise UnverifiedStatementIdentity("Invalid raw statement identity")
     if raw_symbol != symbol:
         return None
+    if payload.get('currency') not in (None, '', 'CNY', 'RMB', '人民币', '人民币元'):
+        raise ValueError('Financial currency does not match the CNY contract')
     period = _iso(row["end_date"])
     report_type = str(row["report_type"])
     if (str(payload.get("report_type")) != report_type or _iso(payload.get("end_date")) != period
@@ -101,6 +121,27 @@ def _verified_statement(row, symbol, name, statement_type):
     # large integers. JSON key order and 90 versus 90.0 are not conflicts.
     signature = (publish, tuple(comparable))
     return (period, report_type), item, signature
+
+
+def _merge_verified_statements(previous, current):
+    """Merge complementary original fields, reject contradictory known facts.
+
+    Different ingestion versions may request different non-default Tushare
+    fields. An omitted EBIT is unknown, not a conflicting zero. Both copies
+    must independently verify identity/report/publication first. Decimal
+    signatures retain exact comparisons for integers beyond float precision.
+    """
+    old_item, old_signature = previous
+    item, signature = current
+    if old_signature[0] != signature[0]:
+        raise ValueError('Conflicting raw statement publication')
+    old_values, new_values = dict(old_signature[1]), dict(signature[1])
+    for field, value in new_values.items():
+        if value is not None and old_values.get(field) is not None and old_values[field] != value:
+            raise ValueError('Conflicting raw statement values')
+    merged_values = {field: new_values.get(field) if new_values.get(field) is not None else old_values.get(field)
+                     for field in old_values.keys() | new_values.keys()}
+    return {**old_item, **item}, (signature[0], tuple(sorted(merged_values.items())))
 
 
 @router.get("/stock/financial-statements")
@@ -146,14 +187,20 @@ def financial_statements(
         # First establish real identity and validate every matching row; only
         # then deduplicate the legacy/canonical encodings and prefer revisions.
         verified = {}
+        unidentified = []
         for row in stored:
-            match = _verified_statement(row, master["symbol"], master["name"], statement_type)
+            try:
+                match = _verified_statement(row, master["symbol"], master["name"], statement_type)
+            except UnverifiedStatementIdentity:
+                unidentified.append((_iso(row["end_date"]), str(row["report_type"])))
+                continue
             if match is None:
                 continue
             key, item, signature = match
-            if key in verified and verified[key][1] != signature:
-                raise ValueError("Conflicting legacy and canonical statements")
-            verified[key] = item, signature
+            verified[key] = (_merge_verified_statements(verified[key], (item, signature))
+                             if key in verified else (item, signature))
+        if any(key not in verified for key in unidentified):
+            raise UnverifiedStatementIdentity("An unverified candidate has no independent raw counterpart")
         # Prefer adjusted consolidated (4) over original consolidated (1).
         # Parent-only and single-quarter reports are excluded by the fixed SQL.
         by_period = {}

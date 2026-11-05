@@ -113,6 +113,23 @@ def register_routers(app: FastAPI) -> bool:
 
     app.include_router(open_search_router)
 
+    from routes.open_fundamental_routes import router as open_fundamental_router
+    from routes.open_product_routes import router as open_product_router
+    from routes.open_economy_routes import router as open_economy_router
+    from routes.open_fund_market_routes import router as open_fund_market_router
+    from routes.open_text_product_routes import router as open_text_product_router
+    from routes.open_market_product_routes import router as open_market_product_router
+    from routes.open_cb_product_routes import router as open_cb_product_router
+    from routes.open_supplementary_routes import router as open_supplementary_router
+    app.include_router(open_fundamental_router)
+    app.include_router(open_product_router)
+    app.include_router(open_economy_router)
+    app.include_router(open_fund_market_router)
+    app.include_router(open_text_product_router)
+    app.include_router(open_market_product_router)
+    app.include_router(open_cb_product_router)
+    app.include_router(open_supplementary_router)
+
     from routes.strategy_routes import router as strategy_router
 
     app.include_router(strategy_router)

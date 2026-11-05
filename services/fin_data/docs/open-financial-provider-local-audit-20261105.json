@@ -1,0 +1,267 @@
+{
+  "kind": "official-provider-to-local-archive",
+  "remote_db_writes": 0,
+  "provider": {
+    "income": {
+      "status": "received",
+      "rows": 1,
+      "seconds": 0.19
+    },
+    "bs": {
+      "status": "received",
+      "rows": 1,
+      "seconds": 0.19
+    },
+    "cf": {
+      "status": "received",
+      "rows": 1,
+      "seconds": 0.71
+    },
+    "indicator": {
+      "status": "received",
+      "rows": 1,
+      "seconds": 0.34
+    },
+    "express": {
+      "status": "received",
+      "rows": 0,
+      "seconds": 0.23
+    },
+    "audit": {
+      "status": "received",
+      "rows": 1,
+      "seconds": 0.51
+    }
+  },
+  "products": {
+    "48": {
+      "status": 503,
+      "error": {
+        "error": "product_window_incomplete"
+      }
+    },
+    "62": {
+      "status": 200,
+      "total": 1,
+      "first": {
+        "stockCode": "600519",
+        "stockName": "贵州茅台",
+        "reportPeriodEnd": "2025-12-31",
+        "publishDate": "2026-04-17",
+        "auditReportDate": "2026-04-17",
+        "domesticAuditOpinion": "标准无保留意见",
+        "auditFirmDomestic": "天健会计师事务所",
+        "domesticCpa": "李青龙,梁正勇,曾志",
+        "totalAuditFee10k": 125.0
+      }
+    },
+    "56": {
+      "status": 200,
+      "total": 1,
+      "first": {
+        "stockCode": "600519",
+        "stockName": "贵州茅台",
+        "reportPeriodEnd": "2025-12-31",
+        "publishDate": "2026-04-17",
+        "isConsolidated": 1,
+        "isAdjusted": 2,
+        "sourceName": "tushare",
+        "totalAssets": 303834844021.44,
+        "totalLiability": 49875590112.37,
+        "totalShareholderEquity": 253959253909.07,
+        "inventories": 61427421796.18,
+        "cash": 51690610946.5
+      }
+    },
+    "57": {
+      "status": 200,
+      "total": 1,
+      "first": {
+        "stockCode": "600519",
+        "stockName": "贵州茅台",
+        "reportPeriodEnd": "2025-12-31",
+        "publishDate": "2026-04-17",
+        "isConsolidated": 1,
+        "isAdjusted": 2,
+        "sourceName": "tushare",
+        "totalOperatingRevenue": 172054171890.91,
+        "operatingRevenue": 168838102514.79,
+        "netProfit": 85310324833.67,
+        "npParentCompanyOwners": 82320067101.68,
+        "operatingProfit": 114808950164.24,
+        "totalProfit": 114755261605.08
+      }
+    },
+    "58": {
+      "status": 200,
+      "total": 1,
+      "first": {
+        "stockCode": "600519",
+        "stockName": "贵州茅台",
+        "reportPeriodEnd": "2025-12-31",
+        "publishDate": "2026-04-17",
+        "isConsolidated": 1,
+        "isAdjusted": 2,
+        "sourceName": "tushare",
+        "netOperateCashFlow": 61522204989.35,
+        "netInvestCashFlow": -31641898948.89,
+        "netFinanceCashFlow": -73427081208.87,
+        "cashEquivalentIncrease": -43544479810.11
+      }
+    },
+    "44": {
+      "status": 200,
+      "total": 1,
+      "first": {
+        "stockCode": "600519",
+        "stockName": "贵州茅台",
+        "reportPeriodEnd": "2025-12-31",
+        "publishDate": "2026-04-17",
+        "grossMargin": 91.17955168348007,
+        "netMargin": 50.52788651554344,
+        "roeDiluted": 33.64977259825608,
+        "roic": 31.5022,
+        "roaEbit": 37.8052
+      }
+    },
+    "42": {
+      "status": 200,
+      "total": 1,
+      "first": {
+        "stockCode": "600519",
+        "stockName": "贵州茅台",
+        "reportPeriodEnd": "2025-12-31",
+        "publishDate": "2026-04-17",
+        "epsBasic": 65.73666459173909,
+        "tRevPS": 137.39380672797523,
+        "cfps": 49.12853811615251,
+        "fcfToEquityPs": 58.6116450143534
+      }
+    },
+    "80": {
+      "status": 200,
+      "total": 3,
+      "first": {
+        "stockCode": "600519",
+        "stockName": "贵州茅台",
+        "reportPeriodEnd": "2025-12-31",
+        "publishDate": "2026-04-17",
+        "scenarioType": 1,
+        "forecastYears": 5,
+        "sumFcfPv": 366988086518.14,
+        "terminalGrowthRate": 0.03,
+        "terminalValue": 2221610705413.509,
+        "terminalValuePv": 1511990916454.7368,
+        "enterpriseValueEv": 1878979002972.877,
+        "wacc": 0.08
+      }
+    }
+  },
+  "archive_rows": [
+    {
+      "symbol": "600519.SH",
+      "kind": "audit",
+      "rows": 1
+    },
+    {
+      "symbol": "600519.SH",
+      "kind": "bs",
+      "rows": 1
+    },
+    {
+      "symbol": "600519.SH",
+      "kind": "cf",
+      "rows": 1
+    },
+    {
+      "symbol": "600519.SH",
+      "kind": "income",
+      "rows": 1
+    },
+    {
+      "symbol": "600519.SH",
+      "kind": "indicator",
+      "rows": 1
+    }
+  ],
+  "coverage": [
+    {
+      "symbol": "600519.SH",
+      "kind": "income",
+      "window_start": "2025-01-01",
+      "window_end": "2026-11-05",
+      "window_basis": "announcement_and_period",
+      "status": "partial",
+      "row_count": 1,
+      "observed_at": "2026-11-05 15:11:03",
+      "method_version": "provider-sample-v1"
+    },
+    {
+      "symbol": "600519.SH",
+      "kind": "bs",
+      "window_start": "2025-01-01",
+      "window_end": "2026-11-05",
+      "window_basis": "announcement_and_period",
+      "status": "partial",
+      "row_count": 1,
+      "observed_at": "2026-11-05 15:11:03",
+      "method_version": "provider-sample-v1"
+    },
+    {
+      "symbol": "600519.SH",
+      "kind": "cf",
+      "window_start": "2025-01-01",
+      "window_end": "2026-11-05",
+      "window_basis": "announcement_and_period",
+      "status": "partial",
+      "row_count": 1,
+      "observed_at": "2026-11-05 15:11:04",
+      "method_version": "provider-sample-v1"
+    },
+    {
+      "symbol": "600519.SH",
+      "kind": "indicator",
+      "window_start": "2025-01-01",
+      "window_end": "2026-11-05",
+      "window_basis": "announcement_and_period",
+      "status": "partial",
+      "row_count": 1,
+      "observed_at": "2026-11-05 15:11:04",
+      "method_version": "provider-sample-v1"
+    },
+    {
+      "symbol": "600519.SH",
+      "kind": "express",
+      "window_start": "2025-01-01",
+      "window_end": "2026-11-05",
+      "window_basis": "announcement_and_period",
+      "status": "partial",
+      "row_count": 0,
+      "observed_at": "2026-11-05 15:11:04",
+      "method_version": "provider-sample-v1"
+    },
+    {
+      "symbol": "600519.SH",
+      "kind": "audit",
+      "window_start": "2025-01-01",
+      "window_end": "2026-11-05",
+      "window_basis": "announcement_and_period",
+      "status": "partial",
+      "row_count": 1,
+      "observed_at": "2026-11-05 15:11:05",
+      "method_version": "provider-sample-v1"
+    },
+    {
+      "symbol": "000001.SZ",
+      "kind": "express",
+      "window_start": "2025-01-01",
+      "window_end": "2026-11-05",
+      "window_basis": "announcement_and_period",
+      "status": "partial",
+      "row_count": 0,
+      "observed_at": "2026-11-05 15:36:12",
+      "method_version": "provider-sample-v1"
+    }
+  ],
+  "sampling_note": "Bounded official FY2025 samples with explicit period, not full announcement-window coverage; markers partial/provider-sample-v1. Credentials not retained. Remote writes zero."
+}

@@ -63,6 +63,8 @@ def test_share_snapshot_is_exact_end_point_not_inferred_flow_or_aggregated_alias
         f.project('fundx_shares', {**raw, 'share_unit': 'shares'})
     with pytest.raises(APIError):
         f.project('fundx_shares', {**raw, 'share_type': 'exchange_float'})
+    real_decimal = validated('fundx_shares', {**raw, 'share_value': '170448.164700'})
+    assert real_decimal['endShare'] == 1704481647.0
 
 
 @pytest.mark.parametrize(('kind', 'expected'), [('股票型', 1), ('指数型-股票', 1), ('指数型-固收', 2),

@@ -1,0 +1,22 @@
+{
+  "jobs": [
+    {
+      "dataset": "stock_executive_changes",
+      "subject": "600570.SH",
+      "start": "2024-01-01",
+      "end": "2026-11-06",
+      "status": "collected",
+      "snapshot_id": "fe2993f41108401aab3aceeaa6a70668"
+    },
+    {
+      "dataset": "stock_executive_changes",
+      "subject": "000001.SZ",
+      "start": "2024-01-01",
+      "end": "2026-11-06",
+      "status": "collected",
+      "snapshot_id": "f563433bf04241a4ac677939e9a7c2e7"
+    }
+  ],
+  "provider_calls": 2,
+  "database_scope": "local_sqlite"
+}

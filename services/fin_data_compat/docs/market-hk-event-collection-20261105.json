@@ -1,0 +1,46 @@
+{
+  "jobs": [
+    {
+      "dataset": "hk_income",
+      "subject": "00700.HK",
+      "start": "2024-12-31",
+      "end": "2024-12-31",
+      "status": "collected",
+      "snapshot_id": "4ca723e863e04ac1aacb71691b5cbf08"
+    },
+    {
+      "dataset": "hk_balance",
+      "subject": "00700.HK",
+      "start": "2024-12-31",
+      "end": "2024-12-31",
+      "status": "collected",
+      "snapshot_id": "dd08eb02d113476db79afec894205c90"
+    },
+    {
+      "dataset": "hk_cashflow",
+      "subject": "00700.HK",
+      "start": "2024-12-31",
+      "end": "2024-12-31",
+      "status": "collected",
+      "snapshot_id": "da3f132a388c4601aa3c2e60957181fb"
+    },
+    {
+      "dataset": "stock_offerings",
+      "subject": "600570.SH",
+      "start": "2020-01-01",
+      "end": "2026-11-05",
+      "status": "collected",
+      "snapshot_id": "2110fc4d92524cb6801e1e4d8d91199b"
+    },
+    {
+      "dataset": "stock_margin_target",
+      "subject": "600570.SH",
+      "start": "2020-01-01",
+      "end": "2026-11-05",
+      "status": "failed",
+      "error_type": "CollectionError"
+    }
+  ],
+  "provider_calls": 5,
+  "database_scope": "local_sqlite"
+}

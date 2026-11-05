@@ -1,0 +1,24 @@
+{
+  "kind": "official-provider-to-local-archive",
+  "remote_db_writes": 0,
+  "provider": {
+    "business": {
+      "status": "received",
+      "rows": 5,
+      "seconds": 0.24
+    }
+  },
+  "products": {
+    "84": {
+      "status": 200,
+      "total": 1,
+      "first": {
+        "stockCode": "600519",
+        "stockName": "贵州茅台",
+        "operatingData": "产品：收入1720.54亿元、成本148.92亿元、利润1571.62亿元；其他业务：收入0.64亿元、成本0.86亿元、利润-0.23亿元；其他系列酒：收入222.75亿元、成本53.21亿元、利润169.54亿元；合计特别调整：收入32.16亿元；茅台酒：收入1465.00亿元、成本94.85亿元、利润1370.15亿元。〔来源：Tushare fina_mainbz，type=P，CNY元，证券600519.SH，报告期2025-12-31，本地观察2026-11-05 15:47:14 UTC；原始bz_item/bz_sales/bz_cost/bz_profit，版本12c3b83d2a2e,1c201f181a27,bfa0607cc67d,ec083443a551,f0a786e0e038；源不提供公告日〕",
+        "mainBusinessConclusion": "2025-12-31已存产品分部披露共5项：产品：收入1720.54亿元、成本148.92亿元、利润1571.62亿元；其他业务：收入0.64亿元、成本0.86亿元、利润-0.23亿元；其他系列酒：收入222.75亿元、成本53.21亿元、利润169.54亿元；合计特别调整：收入32.16亿元；茅台酒：收入1465.00亿元、成本94.85亿元、利润1370.15亿元。〔来源：Tushare fina_mainbz，type=P，CNY元，证券600519.SH，报告期2025-12-31，本地观察2026-11-05 15:47:14 UTC；原始bz_item/bz_sales/bz_cost/bz_profit，版本12c3b83d2a2e,1c201f181a27,bfa0607cc67d,ec083443a551,f0a786e0e038；源不提供公告日〕"
+      }
+    }
+  },
+  "sampling_note": "Official FY2025 period-only sample, five CNY product rows persisted only in isolated local cache. Not full announcement coverage. No remote database writes."
+}

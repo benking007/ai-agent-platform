@@ -15,6 +15,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from .errors import APIError
+from . import policies
 
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 
@@ -113,6 +114,8 @@ class Store:
             Path(self.settings.database).parent.mkdir(parents=True, exist_ok=True)
         with self.transaction() as conn:
             for statement in SCHEMA:
+                conn.execute(statement)
+            for statement in policies.SCHEMA:
                 conn.execute(statement)
             for name, (table, columns) in INDEXES.items():
                 if self.mysql:
@@ -232,13 +235,17 @@ class Store:
             if old["expires_at"] is not None:
                 expiry = min(expiry, old["expires_at"])
             conn.execute("UPDATE api_keys SET expires_at=? WHERE id=?", (expiry, key_id))
-            return self._new_key(conn, principal_id, old["name"])
+            new = self._new_key(conn, principal_id, old["name"])
+            scope = conn.execute("SELECT scopes_json FROM key_policies WHERE key_id=?",(key_id,)).fetchone()
+            if scope:
+                conn.execute("INSERT INTO key_policies(key_id,scopes_json) VALUES(?,?)",(new["key"]["id"],scope["scopes_json"]))
+            return new
 
     @staticmethod
     def _expire(conn, principal_id, now):
         conn.execute("UPDATE api_requests SET status='failed',http_status=503,completed_at=? WHERE principal_id=? AND status='pending' AND expires_at<=?", (now, principal_id, now))
 
-    def admit(self, raw, operation):
+    def admit(self, raw, operation, *, reference_id=None, level=1, default_units=1):
         key_id = raw[4:].split(".", 1)[0] if raw.startswith("ivk_") else ""
         if len(raw) > 256 or len(key_id) != 32:
             raise APIError(401, 40101, "apiKey 无效或已失效")
@@ -261,6 +268,7 @@ class Store:
                     retry = max(1, int(61 - (now - row["rate_start"])))
                     raise APIError(429, 42901, "请求过于频繁，请稍后重试", headers={"Retry-After": str(retry)})
             day, reset = day_info(now)
+            units = policies.admission(conn,principal,key,day,reference_id or operation,level,default_units)
             counts = conn.execute("SELECT status,COUNT(*) AS n FROM api_requests WHERE principal_id=? AND request_day=? GROUP BY status", (principal["id"], day)).fetchall()
             used = {row["status"]: row["n"] for row in counts}
             if used.get("succeeded", 0) + used.get("pending", 0) >= principal["daily_limit"]:
@@ -274,6 +282,8 @@ class Store:
             conn.execute("UPDATE api_keys SET last_used_at=? WHERE id=?", (now, key_id))
             conn.execute("INSERT INTO api_requests(id,principal_id,key_id,operation_id,request_day,status,created_at,expires_at) VALUES(?,?,?,?,?,'pending',?,?)",
                          (rid, principal["id"], key_id, operation, day, now, now + self.settings.upstream_timeout * 3 + 30))
+            conn.execute("INSERT INTO request_costs(request_id,units,reference_id) VALUES(?,?,?)",
+                         (rid,units,reference_id or operation))
             return rid
 
     def finalize(self, rid, status):
@@ -308,4 +318,5 @@ class Store:
             used, reserved = current.get("succeeded", 0), current.get("pending", 0)
             return {"daily_limit": principal["daily_limit"], "used": used, "reserved": reserved,
                     "remaining": max(0, principal["daily_limit"] - used - reserved), "reset_at": reset.isoformat(),
-                    "timezone": "Asia/Shanghai", "days": days, "operations": list(grouped.values())}
+                    "timezone": "Asia/Shanghai", "days": days, "operations": list(grouped.values()),
+                    "entitlement":policies.usage(conn,principal,day)}

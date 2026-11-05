@@ -1,0 +1,190 @@
+{
+  "cb_basic": [
+    {
+      "ts_code": "110059.SH",
+      "bond_full_name": "上海浦东发展银行股份有限公司公开发行可转换公司债券",
+      "bond_short_name": "浦发转债",
+      "cb_type": "CB",
+      "cb_code": "190059",
+      "stk_code": "600000.SH",
+      "stk_short_name": "浦发银行",
+      "maturity": 6.0,
+      "par": 100.0,
+      "issue_price": 100.0,
+      "issue_size": 50000000000.0,
+      "remain_size": 0.0,
+      "value_date": "20191028",
+      "maturity_date": "20251028",
+      "rate_type": null,
+      "coupon_rate": 4.0,
+      "add_rate": 6.0,
+      "pay_per_year": 1,
+      "list_date": "20191115",
+      "delist_date": "20251028",
+      "exchange": "SH",
+      "conv_start_date": "20200506",
+      "conv_end_date": "20251027",
+      "conv_stop_date": "20251028",
+      "first_conv_price": 15.05,
+      "conv_price": 12.51
+    }
+  ],
+  "cb_daily": [
+    {
+      "ts_code": "110059.SH",
+      "trade_date": "20250103",
+      "pre_close": 109.062,
+      "open": 109.09,
+      "high": 109.26,
+      "low": 109.0,
+      "close": 109.096,
+      "pct_chg": 0.0312,
+      "amount": 29492.953,
+      "bond_value": 108.5,
+      "bond_over_rate": 0.55,
+      "cb_value": 77.86,
+      "cb_over_rate": 40.11
+    },
+    {
+      "ts_code": "110059.SH",
+      "trade_date": "20250102",
+      "pre_close": 108.998,
+      "open": 109.1,
+      "high": 109.39,
+      "low": 109.0,
+      "close": 109.062,
+      "pct_chg": 0.0587,
+      "amount": 30276.2363,
+      "bond_value": 108.5,
+      "bond_over_rate": 0.52,
+      "cb_value": 78.41,
+      "cb_over_rate": 39.1
+    }
+  ],
+  "cb_rate": [
+    {
+      "ts_code": "110059.SH",
+      "rate_freq": 1,
+      "rate_start_date": "20191028",
+      "rate_end_date": "20201027",
+      "coupon_rate": 0.2
+    },
+    {
+      "ts_code": "110059.SH",
+      "rate_freq": 1,
+      "rate_start_date": "20201028",
+      "rate_end_date": "20211027",
+      "coupon_rate": 0.8
+    },
+    {
+      "ts_code": "110059.SH",
+      "rate_freq": 1,
+      "rate_start_date": "20211028",
+      "rate_end_date": "20221027",
+      "coupon_rate": 1.5
+    },
+    {
+      "ts_code": "110059.SH",
+      "rate_freq": 1,
+      "rate_start_date": "20221028",
+      "rate_end_date": "20231027",
+      "coupon_rate": 2.1
+    },
+    {
+      "ts_code": "110059.SH",
+      "rate_freq": 1,
+      "rate_start_date": "20231028",
+      "rate_end_date": "20241027",
+      "coupon_rate": 3.2
+    },
+    {
+      "ts_code": "110059.SH",
+      "rate_freq": 1,
+      "rate_start_date": "20241028",
+      "rate_end_date": "20251027",
+      "coupon_rate": 4.0
+    }
+  ],
+  "cb_rating": [
+    {
+      "ts_code": "110059.SH",
+      "ann_date": "20250528",
+      "rating_date": "20250526",
+      "rating_com_name": "上海新世纪资信评估投资服务有限公司",
+      "rating_way": "跟踪评级",
+      "rating_type": "长期",
+      "rating": "AAA",
+      "rating_outlook": null
+    },
+    {
+      "ts_code": "110059.SH",
+      "ann_date": "20240629",
+      "rating_date": "20240626",
+      "rating_com_name": "上海新世纪资信评估投资服务有限公司",
+      "rating_way": "跟踪评级",
+      "rating_type": "长期",
+      "rating": "AAA",
+      "rating_outlook": null
+    },
+    {
+      "ts_code": "110059.SH",
+      "ann_date": "20230620",
+      "rating_date": "20230615",
+      "rating_com_name": "上海新世纪资信评估投资服务有限公司",
+      "rating_way": "跟踪评级",
+      "rating_type": "长期",
+      "rating": "AAA",
+      "rating_outlook": null
+    },
+    {
+      "ts_code": "110059.SH",
+      "ann_date": "20220629",
+      "rating_date": "20220627",
+      "rating_com_name": "上海新世纪资信评估投资服务有限公司",
+      "rating_way": "跟踪评级",
+      "rating_type": "长期",
+      "rating": "AAA",
+      "rating_outlook": null
+    },
+    {
+      "ts_code": "110059.SH",
+      "ann_date": "20210526",
+      "rating_date": "20210524",
+      "rating_com_name": "上海新世纪资信评估投资服务有限公司",
+      "rating_way": "跟踪评级",
+      "rating_type": "长期",
+      "rating": "AAA",
+      "rating_outlook": null
+    },
+    {
+      "ts_code": "110059.SH",
+      "ann_date": "20200629",
+      "rating_date": "20190408",
+      "rating_com_name": "上海新世纪资信评估投资服务有限公司",
+      "rating_way": "首次评级",
+      "rating_type": "长期",
+      "rating": "AAA",
+      "rating_outlook": null
+    },
+    {
+      "ts_code": "110059.SH",
+      "ann_date": "20200629",
+      "rating_date": "20200624",
+      "rating_com_name": "上海新世纪资信评估投资服务有限公司",
+      "rating_way": "跟踪评级",
+      "rating_type": "长期",
+      "rating": "AAA",
+      "rating_outlook": null
+    },
+    {
+      "ts_code": "110059.SH",
+      "ann_date": "20191024",
+      "rating_date": "20191024",
+      "rating_com_name": "上海新世纪资信评估投资服务有限公司",
+      "rating_way": "首次评级",
+      "rating_type": "长期",
+      "rating": "AAA",
+      "rating_outlook": null
+    }
+  ]
+}

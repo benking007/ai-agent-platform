@@ -24,6 +24,7 @@ from core.cn_pmi_fields import (
     CN_PMI_MANUFACTURING,
     CN_PMI_NEW_ORDERS,
     CN_PMI_PRODUCTION,
+    DEFAULT_CN_PMI_FIELDS,
 )
 
 log = logging.getLogger("fin-data.macro-store")
@@ -360,10 +361,12 @@ def read_series(table: str, indicator: str, limit: int = 240) -> list[dict[str, 
 
         conn = get_connection()
         try:
+            verified_pmi=(table=='cn_macro_monthly' and indicator in {'pmi','pmi_production','pmi_new_orders'})
+            scope=" AND unit='指数' AND source='tushare/cn_pmi-v2'" if verified_pmi else ''
             rows = conn.execute(
                 f"SELECT indicator, obs_date, value, unit, source, revision, reported_at, collected_at "
                 f"FROM (SELECT indicator, obs_date, value, unit, source, revision, reported_at, collected_at "
-                f"FROM {table} WHERE indicator=%s ORDER BY obs_date DESC LIMIT %s) t "
+                f"FROM {table} WHERE indicator=%s{scope} ORDER BY obs_date DESC LIMIT %s) t "
                 f"ORDER BY obs_date ASC",
                 (indicator, int(limit)),
             ).fetchall()
@@ -523,6 +526,7 @@ def _ingest_cn_from_bond() -> list[dict[str, Any]]:
 
 
 def _tushare_records(api_name: str, **kwargs: Any) -> list[dict[str, Any]]:
+    if api_name=='cn_pmi':kwargs.setdefault('fields',DEFAULT_CN_PMI_FIELDS)
     try:
         from clients.tushare_client_pool import call
         from routes.tushare.routes_util import df_to_records
@@ -592,8 +596,8 @@ def _ingest_cn_from_tushare() -> list[dict[str, Any]]:
 
 # tushare cn_pmi：区间必须带 start_m/end_m；单月 YYYYMM01=YYYYMM01 常 0 行，回退 YYYYMM。
 # 响应列大小写不定（实测常为 MONTH / PMI020101）。fields= 必须小写，代码与
-# core.cn_pmi_fields.CANONICAL_COLUMNS 同一份。官方制造业 PMI 是 pmi020101，
-# 不是 pmi010000。
+# core.cn_pmi_fields.CANONICAL_COLUMNS 同一份。制造业 PMI 为 pmi010000，生产 pmi010400，新订单 pmi010500；
+# pmi020101/020301/020202 是另外的非制造业指标，不能互为别名。
 CN_PMI_FIELDS: list[tuple[str, tuple[str, ...]]] = [
     ("pmi", (CN_PMI_MANUFACTURING, CN_PMI_MANUFACTURING.upper())),
     ("pmi_production", (CN_PMI_PRODUCTION, CN_PMI_PRODUCTION.upper())),
@@ -612,7 +616,7 @@ def _pmi_rows_to_batch(rows: list[dict[str, Any]]) -> list[tuple[str, date, floa
             v = _as_float(_row_get(row, *keys))
             if v is None:
                 continue
-            batch.append((dest, d, v, "%", "tushare"))
+            batch.append((dest, d, v, "指数", "tushare/cn_pmi-v2"))
     return batch
 
 
@@ -648,7 +652,7 @@ def ingest_cn_pmi(months: int = 36) -> dict[str, Any]:
         "pmi_months": pmi_n,
         "fetched": fetched,
         "empty_months": empty_months,
-        "note": "官方制造业PMI pmi020101",
+        "note": "制造业PMI pmi010000；pmi-v2字段及指数单位",
     }
 
 

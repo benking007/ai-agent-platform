@@ -1,0 +1,16 @@
+{
+  "jobs": [
+    {
+      "dataset": "stock_margin_target",
+      "subject": "600570.SH",
+      "start": "2020-01-01",
+      "end": "2026-11-05",
+      "status": "failed",
+      "error_type": "CollectionError",
+      "provider_code": 40101,
+      "provider_reason": "provider_rejected"
+    }
+  ],
+  "provider_calls": 1,
+  "database_scope": "local_sqlite"
+}

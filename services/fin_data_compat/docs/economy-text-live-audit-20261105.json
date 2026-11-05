@@ -1,0 +1,167 @@
+{
+  "date": "2026-11-05",
+  "mode": "read-only; no migration, writes or provider requests",
+  "database": "fin-data",
+  "checks": [
+    {
+      "apiId": "api-188",
+      "status": "verified",
+      "records": 5,
+      "sample": {
+        "date": "2026-10-29",
+        "bnd3m": 1.1594,
+        "bnd6m": 1.1599,
+        "bnd10y": 1.6233,
+        "bnd30y": 2.0467
+      }
+    },
+    {
+      "apiId": "api-189",
+      "status": "verified",
+      "records": 1,
+      "sample": {
+        "date": "2026-09-30",
+        "m1YoyPct": 3.2,
+        "m2YoyPct": 7.2
+      }
+    },
+    {
+      "apiId": "api-202",
+      "status": "verified",
+      "records": 48,
+      "sample": {
+        "indicatorName": "SHIBOR:隔夜",
+        "indicatorCode": 601280001,
+        "endDate": "2026-10-29",
+        "dataValue": 1.282
+      }
+    },
+    {
+      "apiId": "api-203",
+      "status": "verified",
+      "records": 40,
+      "sample": {
+        "indicatorName": "AA+中短期票据:7天",
+        "indicatorCode": 600120401,
+        "endDate": "2026-10-29",
+        "dataValue": 1.41
+      }
+    },
+    {
+      "apiId": "api-204",
+      "status": "verified",
+      "records": 90,
+      "sample": {
+        "indicatorName": "国开债:2个月",
+        "indicatorCode": 600070001,
+        "endDate": "2026-10-29",
+        "dataValue": 1.2553
+      }
+    },
+    {
+      "apiId": "api-206",
+      "status": "rejected_legacy_mapping",
+      "records": 6,
+      "sample": null,
+      "reason": "legacy code mixed nonmanufacturing series; blocked until pmi-v2 refresh"
+    },
+    {
+      "apiId": "api-207",
+      "status": "unavailable",
+      "errorType": "LookupError",
+      "reason": "no local observations in test window"
+    },
+    {
+      "apiId": "api-208",
+      "status": "unavailable",
+      "errorType": "LookupError",
+      "reason": "no local observations in test window"
+    },
+    {
+      "apiId": "api-217",
+      "status": "verified",
+      "records": 93,
+      "sample": {
+        "indicatorName": "美国核心PCE同比",
+        "indicatorCode": 150011060,
+        "endDate": "2026-09-01",
+        "dataValue": 3.1212
+      }
+    },
+    {
+      "apiId": "api-294",
+      "status": "verified",
+      "records": 5,
+      "sample": {
+        "tradeDate": "2026-10-29",
+        "curveCode": "CNYYC",
+        "curveName": "中债国债到期收益率曲线",
+        "yield3m": 1.1594,
+        "yield6m": 1.1599,
+        "yield1y": 1.1649,
+        "yield3y": 1.2392,
+        "yield5y": 1.3297,
+        "yield7y": 1.4307,
+        "yield10y": 1.6233,
+        "yield30y": 2.0467
+      }
+    },
+    {
+      "apiId": "api-160",
+      "status": "verified",
+      "records": 2474,
+      "sample": [
+        {
+          "date": "2026-11-05 22:47:04",
+          "newsId": "393899",
+          "title": "APPLOVIN股价上涨30%，创2025年初以来最大涨幅",
+          "summary": "APPLOVIN股价上涨30%，创2025年初以来最大涨幅，此前市场对其前景持乐观态度。"
+        }
+      ]
+    },
+    {
+      "apiId": "api-162",
+      "status": "unavailable",
+      "records": 0,
+      "sample": [],
+      "reason": "local 600519 reports end 2026-08-21; no October coverage proof"
+    },
+    {
+      "apiId": "api-168",
+      "status": "verified",
+      "records": 45337,
+      "sample": [
+        {
+          "date": "2026-11-05",
+          "announcementId": 258473,
+          "title": "投资者关系活动记录表",
+          "attachmentUrl": "https://static.cninfo.com.cn/finalpage/2026-11-05/1225660121.PDF",
+          "guid": "1225660121"
+        }
+      ]
+    },
+    {
+      "apiId": "api-294",
+      "role": "USDYC",
+      "status": "verified",
+      "records": 5,
+      "sample": {
+        "tradeDate": "2026-10-29",
+        "curveCode": "USDYC",
+        "curveName": "美债到期收益率曲线",
+        "yield1m": 4.06,
+        "yield3m": 4.18,
+        "yield6m": 4.28,
+        "yield1y": 4.42,
+        "yield2y": 4.61,
+        "yield3y": 4.73,
+        "yield5y": 4.78,
+        "yield7y": 4.87,
+        "yield10y": 4.98,
+        "yield20y": 5.35,
+        "yield30y": 5.32,
+        "tipsYield10y": 2.63
+      }
+    }
+  ]
+}

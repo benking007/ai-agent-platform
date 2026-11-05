@@ -44,6 +44,8 @@ def gateway(tmp_path):
             {'symbol': '00700.HK', 'code': '00700', 'market': 'HK', 'name': '腾讯控股',
              'name_en': 'TENCENT', 'list_date': '20040616', 'currency': 'HKD', 'list_board': '主板'}]},
     }
+    data['/market-products/stock_turnover'] = {'source':'open_market_products','product':'stock_turnover','items':[{'stockCode':'000001','date':'2026-01-05','turnover':1.5}]}
+    data['/market-products/index_master'] = {'source':'open_market_products','product':'index_master','items':[{'indexCode':'000300','indexName':'沪深300','exchangeCode':'SH','currencyCode':'CNY'}]}
     def respond(request):
         assert request.headers['X-Fin-Data-Token'] == 'internal-findata'
         path = request.url.path.removeprefix('/api/open-data/v1')
@@ -151,7 +153,7 @@ def test_invalid_source_never_counts_as_success(gateway, change):
     body = deepcopy(data['/stock/daily-basic'])
     body.update(change)
     overrides['/stock/daily-basic'] = body
-    response = client.post('/api/compat/v1/stock/turnover-rates', json=_window(), headers=headers)
+    response = client.post('/api/compat/v1/stock/val-indicators', json=_window(), headers=headers)
     assert response.status_code == 503, response.text
     assert response.json()['code'] == 50302
     assert client.get('/console-api/usage').json()['used'] == 0

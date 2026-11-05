@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "jobs": [
+    {"dataset":"index_master","subject":"000300.SH","start":"2026-01-01","end":"2026-11-05"},
+    {"dataset":"index_daily","subject":"000300.SH","start":"2024-01-01","end":"2026-11-05"},
+    {"dataset":"a_daily","subject":"600570.SH","start":"2024-01-01","end":"2026-11-05"},
+    {"dataset":"a_factor","subject":"600570.SH","start":"2024-01-01","end":"2026-11-05"},
+    {"dataset":"hk_daily","subject":"00700.HK","start":"2024-01-01","end":"2026-11-05"},
+    {"dataset":"hk_factor","subject":"00700.HK","start":"2024-01-01","end":"2026-11-05"},
+    {"dataset":"hk_metrics","subject":"00700.HK","start":"2026-01-01","end":"2026-11-05"},
+    {"dataset":"stock_names","subject":"600570.SH","start":"1900-01-01","end":"2026-11-05"},
+    {"dataset":"stock_limits","subject":"600570.SH","start":"2024-01-01","end":"2026-11-05"}
+  ]
+}

@@ -1,0 +1,1319 @@
+{
+  "scope": "read_only_bounded_samples",
+  "statements": [
+    {
+      "label": "read_only_session",
+      "sql": "SELECT @@transaction_read_only AS read_only",
+      "parameters": [],
+      "rows": [
+        {
+          "read_only": 1
+        }
+      ]
+    },
+    {
+      "label": "market_tables",
+      "sql": "SELECT TABLE_NAME,TABLE_ROWS FROM information_schema.TABLES WHERE TABLE_SCHEMA=%s AND (TABLE_NAME IN ('core_instruments','market_daily_kline','market_daily_basic','market_adj_factor','a_stock_basic','hk_basic','mirror_sw_sector_daily','open_market_snapshot','open_market_record') OR TABLE_NAME LIKE '%%block%%' OR TABLE_NAME LIKE '%%limit%%' OR TABLE_NAME LIKE '%%margin%%' OR TABLE_NAME LIKE '%%holder%%' OR TABLE_NAME LIKE '%%industry%%' OR TABLE_NAME LIKE '%%manager%%' OR TABLE_NAME LIKE '%%repurchase%%') ORDER BY TABLE_NAME",
+      "parameters": [
+        "fin-data"
+      ],
+      "rows": [
+        {
+          "TABLE_NAME": "a_stock_basic",
+          "TABLE_ROWS": 5920
+        },
+        {
+          "TABLE_NAME": "core_industry_classification",
+          "TABLE_ROWS": 511
+        },
+        {
+          "TABLE_NAME": "core_instrument_industry_map",
+          "TABLE_ROWS": 17636
+        },
+        {
+          "TABLE_NAME": "core_instruments",
+          "TABLE_ROWS": 44604
+        },
+        {
+          "TABLE_NAME": "fina_repurchase",
+          "TABLE_ROWS": 1380
+        },
+        {
+          "TABLE_NAME": "flow_block_trade",
+          "TABLE_ROWS": 13172
+        },
+        {
+          "TABLE_NAME": "fundamental_shareholder_count",
+          "TABLE_ROWS": 49224
+        },
+        {
+          "TABLE_NAME": "fundamental_top_flow_holder",
+          "TABLE_ROWS": 81696
+        },
+        {
+          "TABLE_NAME": "fundamental_top_holder",
+          "TABLE_ROWS": 168998
+        },
+        {
+          "TABLE_NAME": "hk_basic",
+          "TABLE_ROWS": 2796
+        },
+        {
+          "TABLE_NAME": "industry_categories",
+          "TABLE_ROWS": 509
+        },
+        {
+          "TABLE_NAME": "industry_leader_history",
+          "TABLE_ROWS": 339976
+        },
+        {
+          "TABLE_NAME": "industry_leaders",
+          "TABLE_ROWS": 5467
+        },
+        {
+          "TABLE_NAME": "market_adj_factor",
+          "TABLE_ROWS": 2231181
+        },
+        {
+          "TABLE_NAME": "market_daily_basic",
+          "TABLE_ROWS": 675461
+        },
+        {
+          "TABLE_NAME": "market_daily_kline",
+          "TABLE_ROWS": 3323625
+        },
+        {
+          "TABLE_NAME": "market_limit_board_daily",
+          "TABLE_ROWS": 225
+        },
+        {
+          "TABLE_NAME": "mirror_sw_sector_daily",
+          "TABLE_ROWS": 28947
+        }
+      ]
+    },
+    {
+      "label": "core_instruments_columns",
+      "sql": "SELECT COLUMN_NAME,DATA_TYPE,COLUMN_COMMENT FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=%s AND TABLE_NAME=%s ORDER BY ORDINAL_POSITION",
+      "parameters": [
+        "fin-data",
+        "core_instruments"
+      ],
+      "rows": [
+        {
+          "COLUMN_NAME": "id",
+          "DATA_TYPE": "bigint",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "symbol",
+          "DATA_TYPE": "varchar",
+          "COLUMN_COMMENT": "归一码 600000.SH / 00700.HK / AAPL.US"
+        },
+        {
+          "COLUMN_NAME": "code",
+          "DATA_TYPE": "varchar",
+          "COLUMN_COMMENT": "纯代码"
+        },
+        {
+          "COLUMN_NAME": "market",
+          "DATA_TYPE": "varchar",
+          "COLUMN_COMMENT": "SH/SZ/BJ/HK/US"
+        },
+        {
+          "COLUMN_NAME": "exchange",
+          "DATA_TYPE": "varchar",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "name",
+          "DATA_TYPE": "varchar",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "name_en",
+          "DATA_TYPE": "varchar",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "industry_l1",
+          "DATA_TYPE": "varchar",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "industry_l2",
+          "DATA_TYPE": "varchar",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "industry_l3",
+          "DATA_TYPE": "varchar",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "list_status",
+          "DATA_TYPE": "char",
+          "COLUMN_COMMENT": "L上市/D退市/P暂停"
+        },
+        {
+          "COLUMN_NAME": "list_date",
+          "DATA_TYPE": "date",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "delist_date",
+          "DATA_TYPE": "date",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "currency",
+          "DATA_TYPE": "varchar",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "is_index",
+          "DATA_TYPE": "tinyint",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "asset_type",
+          "DATA_TYPE": "varchar",
+          "COLUMN_COMMENT": "Canonical asset class: EQUITY/EQUITY_B/ETF/LOF/REIT/INDEX/..."
+        },
+        {
+          "COLUMN_NAME": "instrument_type",
+          "DATA_TYPE": "varchar",
+          "COLUMN_COMMENT": "Optional subtype; populated only when authoritative classification exists"
+        },
+        {
+          "COLUMN_NAME": "governance_flag",
+          "DATA_TYPE": "varchar",
+          "COLUMN_COMMENT": "active/unclassified/quarantine"
+        },
+        {
+          "COLUMN_NAME": "list_board",
+          "DATA_TYPE": "varchar",
+          "COLUMN_COMMENT": "上市板块，卫星表对不齐则留空"
+        },
+        {
+          "COLUMN_NAME": "source_priority",
+          "DATA_TYPE": "int",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "updated_at",
+          "DATA_TYPE": "datetime",
+          "COLUMN_COMMENT": ""
+        }
+      ]
+    },
+    {
+      "label": "core_instruments_indexes",
+      "sql": "SELECT INDEX_NAME,COLUMN_NAME,SEQ_IN_INDEX FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=%s AND TABLE_NAME=%s ORDER BY INDEX_NAME,SEQ_IN_INDEX",
+      "parameters": [
+        "fin-data",
+        "core_instruments"
+      ],
+      "rows": [
+        {
+          "INDEX_NAME": "idx_instruments_governance",
+          "COLUMN_NAME": "governance_flag",
+          "SEQ_IN_INDEX": 1
+        },
+        {
+          "INDEX_NAME": "idx_instruments_list_status_market",
+          "COLUMN_NAME": "list_status",
+          "SEQ_IN_INDEX": 1
+        },
+        {
+          "INDEX_NAME": "idx_instruments_list_status_market",
+          "COLUMN_NAME": "market",
+          "SEQ_IN_INDEX": 2
+        },
+        {
+          "INDEX_NAME": "idx_instruments_market_type",
+          "COLUMN_NAME": "market",
+          "SEQ_IN_INDEX": 1
+        },
+        {
+          "INDEX_NAME": "idx_instruments_market_type",
+          "COLUMN_NAME": "instrument_type",
+          "SEQ_IN_INDEX": 2
+        },
+        {
+          "INDEX_NAME": "idx_instruments_name",
+          "COLUMN_NAME": "name",
+          "SEQ_IN_INDEX": 1
+        },
+        {
+          "INDEX_NAME": "idx_market_asset_type",
+          "COLUMN_NAME": "market",
+          "SEQ_IN_INDEX": 1
+        },
+        {
+          "INDEX_NAME": "idx_market_asset_type",
+          "COLUMN_NAME": "asset_type",
+          "SEQ_IN_INDEX": 2
+        },
+        {
+          "INDEX_NAME": "PRIMARY",
+          "COLUMN_NAME": "id",
+          "SEQ_IN_INDEX": 1
+        },
+        {
+          "INDEX_NAME": "uk_instruments_code_market",
+          "COLUMN_NAME": "code",
+          "SEQ_IN_INDEX": 1
+        },
+        {
+          "INDEX_NAME": "uk_instruments_code_market",
+          "COLUMN_NAME": "market",
+          "SEQ_IN_INDEX": 2
+        },
+        {
+          "INDEX_NAME": "uk_instruments_symbol",
+          "COLUMN_NAME": "symbol",
+          "SEQ_IN_INDEX": 1
+        }
+      ]
+    },
+    {
+      "label": "market_daily_kline_columns",
+      "sql": "SELECT COLUMN_NAME,DATA_TYPE,COLUMN_COMMENT FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=%s AND TABLE_NAME=%s ORDER BY ORDINAL_POSITION",
+      "parameters": [
+        "fin-data",
+        "market_daily_kline"
+      ],
+      "rows": [
+        {
+          "COLUMN_NAME": "id",
+          "DATA_TYPE": "bigint",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "instrument_id",
+          "DATA_TYPE": "bigint",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "trade_date",
+          "DATA_TYPE": "date",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "open",
+          "DATA_TYPE": "double",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "high",
+          "DATA_TYPE": "double",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "low",
+          "DATA_TYPE": "double",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "close",
+          "DATA_TYPE": "double",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "pre_close",
+          "DATA_TYPE": "double",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "change",
+          "DATA_TYPE": "double",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "pct_chg",
+          "DATA_TYPE": "double",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "vol",
+          "DATA_TYPE": "double",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "amount",
+          "DATA_TYPE": "double",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "vwap",
+          "DATA_TYPE": "double",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "cached_at",
+          "DATA_TYPE": "datetime",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "source",
+          "DATA_TYPE": "varchar",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "fetched_at",
+          "DATA_TYPE": "datetime",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "ingest_run_id",
+          "DATA_TYPE": "char",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "raw_hash",
+          "DATA_TYPE": "binary",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "quality_status",
+          "DATA_TYPE": "varchar",
+          "COLUMN_COMMENT": ""
+        }
+      ]
+    },
+    {
+      "label": "market_daily_kline_indexes",
+      "sql": "SELECT INDEX_NAME,COLUMN_NAME,SEQ_IN_INDEX FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=%s AND TABLE_NAME=%s ORDER BY INDEX_NAME,SEQ_IN_INDEX",
+      "parameters": [
+        "fin-data",
+        "market_daily_kline"
+      ],
+      "rows": [
+        {
+          "INDEX_NAME": "idx_daily_kline_trade_date",
+          "COLUMN_NAME": "trade_date",
+          "SEQ_IN_INDEX": 1
+        },
+        {
+          "INDEX_NAME": "PRIMARY",
+          "COLUMN_NAME": "id",
+          "SEQ_IN_INDEX": 1
+        },
+        {
+          "INDEX_NAME": "uk_daily_kline_inst_date",
+          "COLUMN_NAME": "instrument_id",
+          "SEQ_IN_INDEX": 1
+        },
+        {
+          "INDEX_NAME": "uk_daily_kline_inst_date",
+          "COLUMN_NAME": "trade_date",
+          "SEQ_IN_INDEX": 2
+        }
+      ]
+    },
+    {
+      "label": "market_daily_basic_columns",
+      "sql": "SELECT COLUMN_NAME,DATA_TYPE,COLUMN_COMMENT FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=%s AND TABLE_NAME=%s ORDER BY ORDINAL_POSITION",
+      "parameters": [
+        "fin-data",
+        "market_daily_basic"
+      ],
+      "rows": [
+        {
+          "COLUMN_NAME": "id",
+          "DATA_TYPE": "bigint",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "instrument_id",
+          "DATA_TYPE": "bigint",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "trade_date",
+          "DATA_TYPE": "date",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "close",
+          "DATA_TYPE": "double",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "pe",
+          "DATA_TYPE": "double",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "pe_ttm",
+          "DATA_TYPE": "double",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "pb",
+          "DATA_TYPE": "double",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "ps",
+          "DATA_TYPE": "double",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "ps_ttm",
+          "DATA_TYPE": "double",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "dv_ratio",
+          "DATA_TYPE": "double",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "dv_ttm",
+          "DATA_TYPE": "double",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "total_share",
+          "DATA_TYPE": "double",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "float_share",
+          "DATA_TYPE": "double",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "free_share",
+          "DATA_TYPE": "double",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "total_mv",
+          "DATA_TYPE": "double",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "circ_mv",
+          "DATA_TYPE": "double",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "turnover_rate",
+          "DATA_TYPE": "double",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "turnover_rate_f",
+          "DATA_TYPE": "double",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "volume_ratio",
+          "DATA_TYPE": "double",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "source",
+          "DATA_TYPE": "varchar",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "fetched_at",
+          "DATA_TYPE": "datetime",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "ingest_run_id",
+          "DATA_TYPE": "char",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "raw_hash",
+          "DATA_TYPE": "binary",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "quality_status",
+          "DATA_TYPE": "varchar",
+          "COLUMN_COMMENT": ""
+        }
+      ]
+    },
+    {
+      "label": "market_daily_basic_indexes",
+      "sql": "SELECT INDEX_NAME,COLUMN_NAME,SEQ_IN_INDEX FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=%s AND TABLE_NAME=%s ORDER BY INDEX_NAME,SEQ_IN_INDEX",
+      "parameters": [
+        "fin-data",
+        "market_daily_basic"
+      ],
+      "rows": [
+        {
+          "INDEX_NAME": "idx_daily_basic_trade_date",
+          "COLUMN_NAME": "trade_date",
+          "SEQ_IN_INDEX": 1
+        },
+        {
+          "INDEX_NAME": "PRIMARY",
+          "COLUMN_NAME": "id",
+          "SEQ_IN_INDEX": 1
+        },
+        {
+          "INDEX_NAME": "uk_daily_basic_inst_date",
+          "COLUMN_NAME": "instrument_id",
+          "SEQ_IN_INDEX": 1
+        },
+        {
+          "INDEX_NAME": "uk_daily_basic_inst_date",
+          "COLUMN_NAME": "trade_date",
+          "SEQ_IN_INDEX": 2
+        }
+      ]
+    },
+    {
+      "label": "market_adj_factor_columns",
+      "sql": "SELECT COLUMN_NAME,DATA_TYPE,COLUMN_COMMENT FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=%s AND TABLE_NAME=%s ORDER BY ORDINAL_POSITION",
+      "parameters": [
+        "fin-data",
+        "market_adj_factor"
+      ],
+      "rows": [
+        {
+          "COLUMN_NAME": "id",
+          "DATA_TYPE": "bigint",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "instrument_id",
+          "DATA_TYPE": "bigint",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "trade_date",
+          "DATA_TYPE": "date",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "adj_factor",
+          "DATA_TYPE": "double",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "source",
+          "DATA_TYPE": "varchar",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "fetched_at",
+          "DATA_TYPE": "datetime",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "ingest_run_id",
+          "DATA_TYPE": "char",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "raw_hash",
+          "DATA_TYPE": "binary",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "quality_status",
+          "DATA_TYPE": "varchar",
+          "COLUMN_COMMENT": ""
+        }
+      ]
+    },
+    {
+      "label": "market_adj_factor_indexes",
+      "sql": "SELECT INDEX_NAME,COLUMN_NAME,SEQ_IN_INDEX FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=%s AND TABLE_NAME=%s ORDER BY INDEX_NAME,SEQ_IN_INDEX",
+      "parameters": [
+        "fin-data",
+        "market_adj_factor"
+      ],
+      "rows": [
+        {
+          "INDEX_NAME": "idx_adj_factor_trade_date",
+          "COLUMN_NAME": "trade_date",
+          "SEQ_IN_INDEX": 1
+        },
+        {
+          "INDEX_NAME": "PRIMARY",
+          "COLUMN_NAME": "id",
+          "SEQ_IN_INDEX": 1
+        },
+        {
+          "INDEX_NAME": "uk_adj_factor_inst_date",
+          "COLUMN_NAME": "instrument_id",
+          "SEQ_IN_INDEX": 1
+        },
+        {
+          "INDEX_NAME": "uk_adj_factor_inst_date",
+          "COLUMN_NAME": "trade_date",
+          "SEQ_IN_INDEX": 2
+        }
+      ]
+    },
+    {
+      "label": "a_stock_basic_columns",
+      "sql": "SELECT COLUMN_NAME,DATA_TYPE,COLUMN_COMMENT FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=%s AND TABLE_NAME=%s ORDER BY ORDINAL_POSITION",
+      "parameters": [
+        "fin-data",
+        "a_stock_basic"
+      ],
+      "rows": [
+        {
+          "COLUMN_NAME": "ts_code",
+          "DATA_TYPE": "varchar",
+          "COLUMN_COMMENT": "600000.SH / 000001.SZ / 830000.BJ"
+        },
+        {
+          "COLUMN_NAME": "name",
+          "DATA_TYPE": "varchar",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "enname",
+          "DATA_TYPE": "varchar",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "exchange",
+          "DATA_TYPE": "varchar",
+          "COLUMN_COMMENT": "上游交易所，通常 SSE/SZSE/BSE"
+        },
+        {
+          "COLUMN_NAME": "list_board",
+          "DATA_TYPE": "varchar",
+          "COLUMN_COMMENT": "主板/创业板/科创板/北交所，来自 stock_basic.market"
+        },
+        {
+          "COLUMN_NAME": "industry",
+          "DATA_TYPE": "varchar",
+          "COLUMN_COMMENT": "卫星行业，不折进主表三级行业"
+        },
+        {
+          "COLUMN_NAME": "list_status",
+          "DATA_TYPE": "varchar",
+          "COLUMN_COMMENT": "L/D/P"
+        },
+        {
+          "COLUMN_NAME": "list_date",
+          "DATA_TYPE": "varchar",
+          "COLUMN_COMMENT": "YYYYMMDD"
+        },
+        {
+          "COLUMN_NAME": "delist_date",
+          "DATA_TYPE": "varchar",
+          "COLUMN_COMMENT": "YYYYMMDD"
+        },
+        {
+          "COLUMN_NAME": "cached_at",
+          "DATA_TYPE": "datetime",
+          "COLUMN_COMMENT": ""
+        }
+      ]
+    },
+    {
+      "label": "a_stock_basic_indexes",
+      "sql": "SELECT INDEX_NAME,COLUMN_NAME,SEQ_IN_INDEX FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=%s AND TABLE_NAME=%s ORDER BY INDEX_NAME,SEQ_IN_INDEX",
+      "parameters": [
+        "fin-data",
+        "a_stock_basic"
+      ],
+      "rows": [
+        {
+          "INDEX_NAME": "idx_a_stock_basic_list_status",
+          "COLUMN_NAME": "list_status",
+          "SEQ_IN_INDEX": 1
+        },
+        {
+          "INDEX_NAME": "PRIMARY",
+          "COLUMN_NAME": "ts_code",
+          "SEQ_IN_INDEX": 1
+        }
+      ]
+    },
+    {
+      "label": "hk_basic_columns",
+      "sql": "SELECT COLUMN_NAME,DATA_TYPE,COLUMN_COMMENT FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=%s AND TABLE_NAME=%s ORDER BY ORDINAL_POSITION",
+      "parameters": [
+        "fin-data",
+        "hk_basic"
+      ],
+      "rows": [
+        {
+          "COLUMN_NAME": "ts_code",
+          "DATA_TYPE": "varchar",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "name",
+          "DATA_TYPE": "varchar",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "enname",
+          "DATA_TYPE": "varchar",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "list_date",
+          "DATA_TYPE": "varchar",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "delist_date",
+          "DATA_TYPE": "varchar",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "list_status",
+          "DATA_TYPE": "varchar",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "list_board",
+          "DATA_TYPE": "varchar",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "market",
+          "DATA_TYPE": "varchar",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "cached_at",
+          "DATA_TYPE": "datetime",
+          "COLUMN_COMMENT": ""
+        }
+      ]
+    },
+    {
+      "label": "hk_basic_indexes",
+      "sql": "SELECT INDEX_NAME,COLUMN_NAME,SEQ_IN_INDEX FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=%s AND TABLE_NAME=%s ORDER BY INDEX_NAME,SEQ_IN_INDEX",
+      "parameters": [
+        "fin-data",
+        "hk_basic"
+      ],
+      "rows": [
+        {
+          "INDEX_NAME": "idx_hk_basic_list_date",
+          "COLUMN_NAME": "list_date",
+          "SEQ_IN_INDEX": 1
+        },
+        {
+          "INDEX_NAME": "PRIMARY",
+          "COLUMN_NAME": "ts_code",
+          "SEQ_IN_INDEX": 1
+        }
+      ]
+    },
+    {
+      "label": "mirror_sw_sector_daily_columns",
+      "sql": "SELECT COLUMN_NAME,DATA_TYPE,COLUMN_COMMENT FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=%s AND TABLE_NAME=%s ORDER BY ORDINAL_POSITION",
+      "parameters": [
+        "fin-data",
+        "mirror_sw_sector_daily"
+      ],
+      "rows": [
+        {
+          "COLUMN_NAME": "ts_code",
+          "DATA_TYPE": "varchar",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "trade_date",
+          "DATA_TYPE": "varchar",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "name",
+          "DATA_TYPE": "varchar",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "open",
+          "DATA_TYPE": "double",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "low",
+          "DATA_TYPE": "double",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "high",
+          "DATA_TYPE": "double",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "close",
+          "DATA_TYPE": "double",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "change",
+          "DATA_TYPE": "double",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "pct_change",
+          "DATA_TYPE": "double",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "vol",
+          "DATA_TYPE": "double",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "amount",
+          "DATA_TYPE": "double",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "pe",
+          "DATA_TYPE": "double",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "pb",
+          "DATA_TYPE": "double",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "float_mv",
+          "DATA_TYPE": "double",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "total_mv",
+          "DATA_TYPE": "double",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "cached_at",
+          "DATA_TYPE": "datetime",
+          "COLUMN_COMMENT": ""
+        }
+      ]
+    },
+    {
+      "label": "mirror_sw_sector_daily_indexes",
+      "sql": "SELECT INDEX_NAME,COLUMN_NAME,SEQ_IN_INDEX FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=%s AND TABLE_NAME=%s ORDER BY INDEX_NAME,SEQ_IN_INDEX",
+      "parameters": [
+        "fin-data",
+        "mirror_sw_sector_daily"
+      ],
+      "rows": [
+        {
+          "INDEX_NAME": "idx_mirror_sw_sector_trade_date",
+          "COLUMN_NAME": "trade_date",
+          "SEQ_IN_INDEX": 1
+        },
+        {
+          "INDEX_NAME": "PRIMARY",
+          "COLUMN_NAME": "ts_code",
+          "SEQ_IN_INDEX": 1
+        },
+        {
+          "INDEX_NAME": "PRIMARY",
+          "COLUMN_NAME": "trade_date",
+          "SEQ_IN_INDEX": 2
+        }
+      ]
+    },
+    {
+      "label": "governed_roles",
+      "sql": "SELECT id,symbol,code,name,market,instrument_type,is_index,governance_flag,currency,list_status FROM core_instruments WHERE code IN (%s,%s,%s,%s) ORDER BY code,symbol LIMIT 20",
+      "parameters": [
+        "000001",
+        "000300",
+        "600570",
+        "00700"
+      ],
+      "rows": [
+        {
+          "id": 1,
+          "symbol": "000001.SZ",
+          "code": "000001",
+          "name": "平安银行",
+          "market": "SZ",
+          "instrument_type": "equity",
+          "is_index": 0,
+          "governance_flag": "active",
+          "currency": "CNY",
+          "list_status": "L"
+        },
+        {
+          "id": 6395,
+          "symbol": "00700.HK",
+          "code": "00700",
+          "name": "腾讯控股",
+          "market": "HK",
+          "instrument_type": "equity",
+          "is_index": 0,
+          "governance_flag": "active",
+          "currency": "HKD",
+          "list_status": "L"
+        },
+        {
+          "id": 3555,
+          "symbol": "600570.SH",
+          "code": "600570",
+          "name": "恒生电子",
+          "market": "SH",
+          "instrument_type": "equity",
+          "is_index": 0,
+          "governance_flag": "active",
+          "currency": "CNY",
+          "list_status": "L"
+        }
+      ]
+    },
+    {
+      "label": "sw_roles",
+      "sql": "SELECT id,symbol,code,name,market,instrument_type,is_index,governance_flag,currency FROM core_instruments WHERE symbol IN (%s,%s,%s) ORDER BY symbol LIMIT 10",
+      "parameters": [
+        "801780.SI",
+        "801080.SI",
+        "801010.SI"
+      ],
+      "rows": [
+        {
+          "id": 71235,
+          "symbol": "801010.SI",
+          "code": "801010",
+          "name": "农林牧渔",
+          "market": "SI",
+          "instrument_type": "index",
+          "is_index": 1,
+          "governance_flag": "active",
+          "currency": "CNY"
+        },
+        {
+          "id": 71265,
+          "symbol": "801080.SI",
+          "code": "801080",
+          "name": "电子",
+          "market": "SI",
+          "instrument_type": "index",
+          "is_index": 1,
+          "governance_flag": "active",
+          "currency": "CNY"
+        },
+        {
+          "id": 71369,
+          "symbol": "801780.SI",
+          "code": "801780",
+          "name": "银行",
+          "market": "SI",
+          "instrument_type": "index",
+          "is_index": 1,
+          "governance_flag": "active",
+          "currency": "CNY"
+        }
+      ]
+    },
+    {
+      "label": "000001.SZ_market_daily_kline",
+      "sql": "SELECT trade_date,open,high,low,close,pre_close,vol,amount FROM market_daily_kline WHERE instrument_id=%s ORDER BY trade_date DESC LIMIT 3",
+      "parameters": [
+        1
+      ],
+      "rows": [
+        {
+          "trade_date": "2026-11-05",
+          "open": 11.71,
+          "high": 11.77,
+          "low": 11.56,
+          "close": 11.64,
+          "pre_close": 11.74,
+          "vol": 1228997.01,
+          "amount": 1429433.01632
+        },
+        {
+          "trade_date": "2026-11-04",
+          "open": 11.75,
+          "high": 11.86,
+          "low": 11.68,
+          "close": 11.74,
+          "pre_close": 11.77,
+          "vol": 1437905.91,
+          "amount": 1689183.95741
+        },
+        {
+          "trade_date": "2026-11-03",
+          "open": 11.56,
+          "high": 11.78,
+          "low": 11.42,
+          "close": 11.77,
+          "pre_close": 11.54,
+          "vol": 2139674.22,
+          "amount": 2488701.78997
+        }
+      ]
+    },
+    {
+      "label": "000001.SZ_market_daily_basic",
+      "sql": "SELECT trade_date,close,turnover_rate,turnover_rate_f,pe,pe_ttm,pb,ps,ps_ttm,total_share,float_share,total_mv,circ_mv FROM market_daily_basic WHERE instrument_id=%s ORDER BY trade_date DESC LIMIT 3",
+      "parameters": [
+        1
+      ],
+      "rows": [
+        {
+          "trade_date": "2026-11-05",
+          "close": 11.64,
+          "turnover_rate": 0.6333,
+          "turnover_rate_f": 1.506,
+          "pe": 5.2984,
+          "pe_ttm": 5.1951,
+          "pb": 0.4739,
+          "ps": 1.7185,
+          "ps_ttm": 1.6873,
+          "total_share": 1940591.8198,
+          "float_share": 1940568.4991,
+          "total_mv": 22588488.7848,
+          "circ_mv": 22588217.34
+        },
+        {
+          "trade_date": "2026-11-04",
+          "close": 11.74,
+          "turnover_rate": 0.741,
+          "turnover_rate_f": 1.762,
+          "pe": 5.3439,
+          "pe_ttm": 5.2398,
+          "pb": 0.4779,
+          "ps": 1.7333,
+          "ps_ttm": 1.7018,
+          "total_share": 1940591.8198,
+          "float_share": 1940568.4991,
+          "total_mv": 22782547.9668,
+          "circ_mv": 22782274.19
+        },
+        {
+          "trade_date": "2026-11-03",
+          "close": 11.77,
+          "turnover_rate": 1.1026,
+          "turnover_rate_f": 2.622,
+          "pe": 5.3575,
+          "pe_ttm": 5.2532,
+          "pb": 0.4791,
+          "ps": 1.7377,
+          "ps_ttm": 1.7061,
+          "total_share": 1940591.8198,
+          "float_share": 1940568.4991,
+          "total_mv": 22840765.7214,
+          "circ_mv": 22840491.245
+        }
+      ]
+    },
+    {
+      "label": "000001.SZ_market_adj_factor",
+      "sql": "SELECT trade_date,adj_factor FROM market_adj_factor WHERE instrument_id=%s ORDER BY trade_date DESC LIMIT 3",
+      "parameters": [
+        1
+      ],
+      "rows": [
+        {
+          "trade_date": "2026-11-05",
+          "adj_factor": 142.0699
+        },
+        {
+          "trade_date": "2026-11-04",
+          "adj_factor": 142.0699
+        },
+        {
+          "trade_date": "2026-11-03",
+          "adj_factor": 142.0699
+        }
+      ]
+    },
+    {
+      "label": "00700.HK_market_daily_kline",
+      "sql": "SELECT trade_date,open,high,low,close,pre_close,vol,amount FROM market_daily_kline WHERE instrument_id=%s ORDER BY trade_date DESC LIMIT 3",
+      "parameters": [
+        6395
+      ],
+      "rows": [
+        {
+          "trade_date": "2026-11-05",
+          "open": 413.8,
+          "high": 431.2,
+          "low": 410.2,
+          "close": 430.4,
+          "pre_close": 401.6,
+          "vol": 56903938.0,
+          "amount": 24168809665.446
+        },
+        {
+          "trade_date": "2026-11-04",
+          "open": 397.8,
+          "high": 402.2,
+          "low": 391.6,
+          "close": 401.6,
+          "pre_close": 397.2,
+          "vol": 18500105.0,
+          "amount": 7372563093.2
+        },
+        {
+          "trade_date": "2026-11-03",
+          "open": 393.2,
+          "high": 402.6,
+          "low": 391.8,
+          "close": 397.2,
+          "pre_close": 392.2,
+          "vol": 20140184.0,
+          "amount": 8008725526.16
+        }
+      ]
+    },
+    {
+      "label": "00700.HK_market_daily_basic",
+      "sql": "SELECT trade_date,close,turnover_rate,turnover_rate_f,pe,pe_ttm,pb,ps,ps_ttm,total_share,float_share,total_mv,circ_mv FROM market_daily_basic WHERE instrument_id=%s ORDER BY trade_date DESC LIMIT 3",
+      "parameters": [
+        6395
+      ],
+      "rows": []
+    },
+    {
+      "label": "00700.HK_market_adj_factor",
+      "sql": "SELECT trade_date,adj_factor FROM market_adj_factor WHERE instrument_id=%s ORDER BY trade_date DESC LIMIT 3",
+      "parameters": [
+        6395
+      ],
+      "rows": [
+        {
+          "trade_date": "2026-09-02",
+          "adj_factor": 1.0
+        },
+        {
+          "trade_date": "2026-09-01",
+          "adj_factor": 1.0
+        },
+        {
+          "trade_date": "2026-08-31",
+          "adj_factor": 1.0
+        }
+      ]
+    },
+    {
+      "label": "600570.SH_market_daily_kline",
+      "sql": "SELECT trade_date,open,high,low,close,pre_close,vol,amount FROM market_daily_kline WHERE instrument_id=%s ORDER BY trade_date DESC LIMIT 3",
+      "parameters": [
+        3555
+      ],
+      "rows": [
+        {
+          "trade_date": "2026-11-05",
+          "open": 21.46,
+          "high": 21.87,
+          "low": 21.4,
+          "close": 21.63,
+          "pre_close": 21.56,
+          "vol": 362790.76,
+          "amount": 785441.348
+        },
+        {
+          "trade_date": "2026-11-04",
+          "open": 21.3,
+          "high": 21.75,
+          "low": 20.93,
+          "close": 21.56,
+          "pre_close": 21.17,
+          "vol": 539990.62,
+          "amount": 1156257.306
+        },
+        {
+          "trade_date": "2026-11-03",
+          "open": 21.34,
+          "high": 21.72,
+          "low": 20.89,
+          "close": 21.17,
+          "pre_close": 20.76,
+          "vol": 781006.21,
+          "amount": 1665481.13
+        }
+      ]
+    },
+    {
+      "label": "600570.SH_market_daily_basic",
+      "sql": "SELECT trade_date,close,turnover_rate,turnover_rate_f,pe,pe_ttm,pb,ps,ps_ttm,total_share,float_share,total_mv,circ_mv FROM market_daily_basic WHERE instrument_id=%s ORDER BY trade_date DESC LIMIT 3",
+      "parameters": [
+        3555
+      ],
+      "rows": [
+        {
+          "trade_date": "2026-11-05",
+          "close": 21.63,
+          "turnover_rate": 1.9128,
+          "turnover_rate_f": 2.4139,
+          "pe": 33.321,
+          "pe_ttm": 30.349,
+          "pb": 4.0592,
+          "ps": 7.094,
+          "ps_ttm": 7.3449,
+          "total_share": 189663.6406,
+          "float_share": 189663.6406,
+          "total_mv": 4102424.5332,
+          "circ_mv": 4102424.5332
+        },
+        {
+          "trade_date": "2026-11-04",
+          "close": 21.56,
+          "turnover_rate": 2.8471,
+          "turnover_rate_f": 3.593,
+          "pe": 33.2132,
+          "pe_ttm": 30.2507,
+          "pb": 4.0461,
+          "ps": 7.0711,
+          "ps_ttm": 7.3212,
+          "total_share": 189663.6406,
+          "float_share": 189663.6406,
+          "total_mv": 4089148.0784,
+          "circ_mv": 4089148.0784
+        },
+        {
+          "trade_date": "2026-11-03",
+          "close": 21.17,
+          "turnover_rate": 4.1178,
+          "turnover_rate_f": 5.1967,
+          "pe": 32.6124,
+          "pe_ttm": 29.7035,
+          "pb": 3.9729,
+          "ps": 6.9432,
+          "ps_ttm": 7.1887,
+          "total_share": 189663.6406,
+          "float_share": 189663.6406,
+          "total_mv": 4015179.2588,
+          "circ_mv": 4015179.2588
+        }
+      ]
+    },
+    {
+      "label": "600570.SH_market_adj_factor",
+      "sql": "SELECT trade_date,adj_factor FROM market_adj_factor WHERE instrument_id=%s ORDER BY trade_date DESC LIMIT 3",
+      "parameters": [
+        3555
+      ],
+      "rows": [
+        {
+          "trade_date": "2026-11-05",
+          "adj_factor": 45.7336
+        },
+        {
+          "trade_date": "2026-11-04",
+          "adj_factor": 45.7336
+        },
+        {
+          "trade_date": "2026-11-03",
+          "adj_factor": 45.7336
+        }
+      ]
+    }
+  ]
+}

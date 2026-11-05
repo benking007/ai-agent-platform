@@ -1,0 +1,124 @@
+{
+  "verified_at": "2026-11-06",
+  "scope": "Second-batch fund products and integrity hardening",
+  "production_ddl_or_writes": 0,
+  "production_provider_proxy": false,
+  "added_native_partial_products": [
+    238,
+    241,
+    244,
+    248,
+    251,
+    262,
+    264,
+    265,
+    268,
+    269,
+    270,
+    274
+  ],
+  "independent_real_source_samples": [
+    238,
+    241,
+    244,
+    248,
+    251,
+    264,
+    265,
+    269,
+    270,
+    274
+  ],
+  "real_industry_source_isolated_complete_one_fund_catalog_only": [
+    262,
+    268
+  ],
+  "not_claimed_production_ready_full_catalog_reverse": [
+    262,
+    268
+  ],
+  "remaining_source_pending": [
+    234,
+    242,
+    260,
+    263,
+    267
+  ],
+  "source_contracts": "Only implemented actual field whitelists are public; full frozen reference remains separate",
+  "current_manager_directory": {
+    "declared_and_unique_ids": 4378,
+    "source_pages": 88,
+    "id_strictly_increasing": true,
+    "ambiguous_name_groups_rejected": 118,
+    "unique_sample": {
+      "name": "张坤",
+      "ids": [
+        "30189744"
+      ]
+    },
+    "freshness_max_seconds": 3600,
+    "expired_latest_does_not_resurrect_older_unique_identity": true,
+    "rejected_abbname_sorted_directory_unique_ids": 4376,
+    "identity_definition": "Entire current source-listed manager directory; not a claim of complete historic managers"
+  },
+  "stock_ytd_sample": {
+    "fundCode": "161725",
+    "disclosed_stocks": 15,
+    "valid_price_ytd_rows": 12,
+    "ipo_rows_with_only_actual_same_day_market_cap": 3,
+    "price_return": "unadjusted calendar-YTD",
+    "cap_conversion": "Tushare total_mv 10k CNY multiplied by 10000; source identity/date checked"
+  },
+  "pcf_sample": {
+    "fundCode": "510300",
+    "trade_day": "2026-11-05",
+    "prev_trade_day": "2026-11-04",
+    "previous_unit_nav": 4.1785,
+    "previous_nav_per_creation_unit_cny": 3760682.55,
+    "previous_cash_component_cny": 95477.55,
+    "current_estimated_cash_cny": 94551.55,
+    "creation_unit_shares": 900000,
+    "trade_day_not_published_date": true
+  },
+  "correctness_regressions": [
+    "new complete snapshot replaces its covered window, including removed rows and explicit empty snapshot",
+    "latest covering snapshot expires without reviving an older longer-lived snapshot",
+    "latest required capability missing cannot select an older apparent match",
+    "manifest row count checked against physical rows and byte bound before filtering or pagination",
+    "manager identity checked against whole current complete directory, both ingest and query",
+    "null pageNum/pageSize rejected by gateway before upstream call or quota debit",
+    "every added native response schema restricted to implemented reference-field subset"
+  ],
+  "checks": {
+    "ifund_source_targeted": {
+      "passed": 48,
+      "command": "PYTHONPATH=backend python -m pytest -q backend/tests/test_product_additional.py backend/tests/test_open_fund_products.py"
+    },
+    "gateway_targeted": {
+      "passed": 31,
+      "command": "python -m pytest -q tests/test_fund_products.py tests/test_fund_additional.py tests/test_reference_alignment.py tests/test_platform.py::test_published_fields_are_reference_fields"
+    },
+    "ifund_full_app_pylint": {
+      "score": "10.00/10",
+      "command": "pylint backend/app --score=y",
+      "akshare": "1.18.81 (project pinned version)"
+    },
+    "isolated_actual_mysql": "See ifund-mysql-verification-20261106.json; four-table migration, CTE/pagination, snapshot revision, TTL, physical completeness, manager identity verified by root"
+  },
+  "evidence_fixture_sha256": {
+    "additional-company-20261106.json": "791999e84b42a9bd93788ce95b5f22612875ffc7641da07df52dd48041b249bf",
+    "additional-complete-manager-directory-20261106.json": "0d7472645262bb3b5d41f80e55720fb1066eed40a38cb3262f4ea84095acd0ab",
+    "additional-holder-20261106.js": "d1359f649d2cf3c115af69fd24b5d41ca6199a82a9710209ffefc0d24b4e3cc0",
+    "additional-industry-20261106.json": "c0476820339cd9b51cf822091044a1aefc15199e3e0a22037d249df4d20f0caf",
+    "additional-manager-directory-page-1-20261106.js": "506b2c26d470abca21a72c56e22d33161b6206946eabc2029fd21cab7fb1f290",
+    "additional-manager-directory-page-2-20261106.js": "71b35dac75f372f97e134f55ca23dbcb9de73e60fc62b1ad096cb6a21ff02492",
+    "additional-manager-profile-20261106.html": "9b45506e0c5d77c051fcf7cb787c7b371d163f5452c11d94d9026c7bd02ee564",
+    "additional-manager_curve-20261106.json": "537895092bfdfef555473a230fd0633160c7e573704db8bfaefc9086d55668f4",
+    "additional-pcf-20261106.json": "61924524e0eaf2426f34b3e3dc1ed0ba87a6edc21a09caa4f5f13ce7eabf997d",
+    "additional-peer-curves-20261106.js": "925409a2df0e292b9bfa6795ea015a8ecf260ba0eae87dd1266a60b332636623",
+    "additional-profile-extract-20261106.html": "1a0abfa8754c20ff37a373743455235ee13bcc9829e82122ea56772dfc029188",
+    "additional-purchase-subset-20261106.js": "2f80154f2764b36afceecb7080d5a5ce57f1305868a6b46db6d5348ac7869cbb",
+    "additional-quarter_nav-20261106.json": "88fc73011a18332896157da1a5a16839a4bed5c495751537afc24fa543bfe5ae",
+    "additional-stock-ytd-20261106.json": "623aa777bb8f477d8b349b8ce00352bf879c99697b510c67d22d14422a836193"
+  }
+}

@@ -59,3 +59,5 @@ services/fin_data/data/*_stale_cache.json
 # 研究回测产物（大文件不入库）
 services/myfund/scripts/research/out/*.csv
 services/myfund/scripts/research/out/kline_cache*
+# User-supplied local provider credential; never a project artifact.
+/tushare.rtf

@@ -149,7 +149,7 @@ with tempfile.TemporaryDirectory(prefix='fin-api-fullstack-') as directory:
             response = httpx.post(origin + '/api/compat/v1/stock/basic-info', headers={'apiKey': rotated}, json={'stockCode': '000001'})
             assert response.status_code == 401 and response.json()['code'] == 40101
             page.get_by_role('link', name='用量与配额', exact=True).click()
-            expect(page.locator('.usage-metrics')).to_contain_text('成功调用')
+            expect(page.locator('.usage-metrics')).to_contain_text('已用额度')
             expect(page.locator('.usage-metrics .card').nth(1)).to_contain_text('3')
             page.screenshot(path=str(OUT / 'real-gateway-usage.png'), full_page=True)
             page.set_viewport_size({'width': 390, 'height': 844})

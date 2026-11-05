@@ -31,9 +31,12 @@ def client(monkeypatch):
         "cn_pmi": [
             {
                 "MONTH": "202604",
-                "PMI020101": 50.5,
-                "PMI020301": 51.2,
-                "PMI020202": 49.8,
+                "PMI010000": 49.3,
+                "PMI010400": 49.8,
+                "PMI010500": 49.4,
+                "PMI020101": 48.0,
+                "PMI020301": 52.4,
+                "PMI020202": 45.2,
             },
         ],
     }
@@ -153,106 +156,36 @@ def test_pmi_routes_to_cn_pmi(client):
     assert cap[-1][0] == "cn_pmi"
 
 
-def test_pmi_default_fields_hit_ingested_columns(client):
-    """缺省 fields 必须是 macro_store 正在读的列，而不是文档旧名 pmi010000。"""
+def test_pmi_default_matches_official_manufacturing_columns(client):
     from core.cn_pmi_fields import DEFAULT_CN_PMI_FIELDS
-    from core.macro_store import CN_PMI_FIELDS
-
     c, cap = client
-    r = c.get("/api/v1/tushare/macro/pmi", params={"m": "202604"})
-    assert r.status_code == 200
-    assert cap[-1][1]["fields"] == DEFAULT_CN_PMI_FIELDS
-    ingested = {names[0] for _indicator, names in CN_PMI_FIELDS}
-    assert ingested <= set(DEFAULT_CN_PMI_FIELDS.split(","))
-    assert "pmi010000" not in DEFAULT_CN_PMI_FIELDS
-    item = r.json()["items"][0]
-    assert item["pmi020101"] == 50.5
-    assert item["PMI020101"] == 50.5
-    assert item["PMI020301"] == 51.2
-    assert item["PMI020202"] == 49.8
-    # 旧读者仍能取到制造业 / 生产，且不覆盖已有规范列。
-    assert item["pmi010000"] == 50.5
-    assert item["pmi010400"] == 51.2
-    assert item["month"] == "202604"
+    response=c.get("/api/v1/tushare/macro/pmi",params={"m":"202604"})
+    assert response.status_code==200
+    assert cap[-1][1]["fields"]=="month,pmi010000,pmi010400,pmi010500"==DEFAULT_CN_PMI_FIELDS
+    item=response.json()["items"][0]
+    assert item["pmi010000"]==49.3
+    assert item["pmi010400"]==49.8
+    assert item["pmi010500"]==49.4
+    assert item["pmi020101"]==48.0
+    assert item["pmi020301"]==52.4
+    assert item["pmi020202"]==45.2
 
 
-def test_pmi_legacy_field_names_resolve_to_canonical(client):
-    c, cap = client
-    r = c.get(
-        "/api/v1/tushare/macro/pmi",
-        params={
-            "start_m": "202601",
-            "end_m": "202604",
-            "fields": "month,pmi010000,pmi010400",
-        },
-    )
-    assert r.status_code == 200
-    assert cap[-1][1]["fields"] == "month,pmi020101,pmi020301"
+def test_pmi_case_normalization_never_merges_distinct_indicators(client):
+    c,cap=client
+    fields="MONTH,PMI010000,PMI010400,PMI010500,PMI020101,PMI020301,PMI020202"
+    response=c.get("/api/v1/tushare/macro/pmi",params={"m":"202610","fields":fields})
+    assert response.status_code==200
+    assert cap[-1][1]["fields"]==fields.lower()
 
 
-def test_pmi_fields_forwarded_upstream_are_lowercase(client):
-    """fields 原样进 tushare。缺省和大写/旧名改写后都必须全是小写。"""
-    from core.cn_pmi_fields import DEFAULT_CN_PMI_FIELDS
-
-    c, cap = client
-    cases = [
-        ({"m": "202604"}, "month,pmi020101,pmi020301,pmi020202"),
-        (
-            {"m": "202604", "fields": "MONTH,PMI020101,PMI020301,PMI020202"},
-            "month,pmi020101,pmi020301,pmi020202",
-        ),
-        (
-            {
-                "start_m": "202601",
-                "end_m": "202604",
-                "fields": "MONTH,pmi010000,pmi010400,PMI020202",
-            },
-            "month,pmi020101,pmi020301,pmi020202",
-        ),
-        ({"m": "202604", "fields": "PMI030000"}, "pmi030000"),
-    ]
-    for params, expected in cases:
-        r = c.get("/api/v1/tushare/macro/pmi", params=params)
-        assert r.status_code == 200, params
-        forwarded = cap[-1][1]["fields"]
-        assert forwarded == expected
-        assert forwarded == forwarded.lower()
-        assert "PMI020101" not in forwarded.split(",")
-        assert "MONTH" not in forwarded.split(",")
-    assert DEFAULT_CN_PMI_FIELDS == "month,pmi020101,pmi020301,pmi020202"
-    assert "PMI020101" not in DEFAULT_CN_PMI_FIELDS
-    assert "MONTH" not in DEFAULT_CN_PMI_FIELDS
-
-
-def test_lowercase_upstream_rows_still_expose_friendly_names():
+def test_pmi_no_manufacturing_value_is_synthesized_from_construction():
     from core.cn_pmi_fields import with_legacy_pmi_keys
-
-    rows = with_legacy_pmi_keys(
-        [
-            {
-                "month": "202604",
-                "pmi020101": 50.5,
-                "pmi020301": 51.2,
-                "pmi020202": 49.8,
-            }
-        ]
-    )
-    item = rows[0]
-    assert item["month"] == "202604"
-    assert item["MONTH"] == "202604"
-    assert item["pmi020101"] == 50.5
-    assert item["PMI020101"] == 50.5
-    assert item["pmi010000"] == 50.5
-    assert item["PMI020301"] == 51.2
-    assert item["pmi010400"] == 51.2
-    assert item["PMI020202"] == 49.8
-
-    kept = with_legacy_pmi_keys(
-        [{"MONTH": "202604", "month": "keep", "PMI020101": 50.5, "pmi010000": 1.0}]
-    )[0]
-    assert kept["month"] == "keep"
-    assert kept["pmi010000"] == 1.0
-    assert kept["pmi020101"] == 50.5
+    item=with_legacy_pmi_keys([{"PMI020101":48.0,"PMI020301":52.4,"PMI020202":45.2}])[0]
+    assert item["pmi020101"]==48.0
+    assert "pmi010000" not in item
+    assert "pmi010400" not in item
+    assert "pmi010500" not in item
 
 
 # ---- error / limit -------------------------------------------------------

@@ -1,0 +1,201 @@
+{
+  "190": {
+    "http": 200,
+    "page_rows": 1,
+    "total": 1,
+    "first": {
+      "date": "2026-09-30",
+      "totalSocialFinStockBn": 4681700.0
+    }
+  },
+  "191": {
+    "http": 200,
+    "page_rows": 1,
+    "total": 1,
+    "first": {
+      "date": "2026-11-04",
+      "openRate": 1.27,
+      "closeRate": 1.2979,
+      "weightedAvgRate": 1.3028,
+      "weightedAvgRateBond": 1.2837,
+      "dealCount": 17395.0,
+      "volume": "71663.4693"
+    }
+  },
+  "193": {
+    "http": 200,
+    "page_rows": 3,
+    "total": 3,
+    "first": {
+      "currencyCode": "JPY",
+      "date": "2026-11-05",
+      "source": "CFETS中间价，CNY/1JPY；原始100JPY/CNY",
+      "exchangeRate": 0.042283
+    }
+  },
+  "196": {
+    "http": 200,
+    "page_rows": 1,
+    "total": 1,
+    "first": {
+      "indName": "社会融资规模增量",
+      "indCode": 150000075,
+      "endDt": "2026-09-30",
+      "dataVal": 35476.0
+    }
+  },
+  "200": {
+    "http": 200,
+    "page_rows": 1,
+    "total": 1,
+    "first": {
+      "indicatorName": "DR001存款类机构质押式回购加权利率",
+      "indicatorCode": 601180012,
+      "endDate": "2026-11-04",
+      "dataValue": 1.2591
+    }
+  },
+  "221": {
+    "http": 200,
+    "page_rows": 33,
+    "total": 33,
+    "first": {
+      "stockCode": "002594",
+      "stockName": "比亚迪",
+      "date": "2026-10-02",
+      "infoSource": "深交所互动易",
+      "question": "关于解决闪充车位被占用问题的建议（2）：这个办法成本低、威慑强、见效快，应该会有效解决当前闪充车位被占用的问题。",
+      "replyDate": "2026-10-26",
+      "reply": "感谢您的建议！"
+    }
+  },
+  "276": {
+    "http": 200,
+    "page_rows": 1,
+    "total": 1,
+    "first": {
+      "stockCode": "600519",
+      "stockName": "贵州茅台",
+      "marketName": "上海证券交易所",
+      "listDate": "2001-08-27"
+    }
+  },
+  "277": {
+    "http": 200,
+    "page_rows": 1,
+    "total": null,
+    "first": {
+      "industryCode": "110000",
+      "industryName": "农林牧渔",
+      "industrySystem": "SYWG2014",
+      "industryLevel": 1
+    }
+  },
+  "281": {
+    "http": 200,
+    "page_rows": 3,
+    "total": 3,
+    "first": {
+      "stockOde": "600519",
+      "reportDateEnd": "2026-06-30",
+      "productName": "其他业务",
+      "productIncome": 1619447645.91,
+      "productProfit": 1562364799.31
+    }
+  },
+  "286": {
+    "http": 200,
+    "page_rows": 66,
+    "total": 466,
+    "first": {
+      "tradeDate": "2026-11-04",
+      "futureCode": "CU2612.SHF",
+      "klineStartTime": "2026-11-03 22:51:00",
+      "klinePeriod": 1,
+      "openPrice": 106610.0,
+      "highPrice": 106650.0,
+      "lowPrice": 106600.0,
+      "closePrice": 106650.0,
+      "volumeLot": 67.0,
+      "amount": 35719800.0,
+      "openInterest": 190313.0
+    }
+  },
+  "287": {
+    "http": 200,
+    "page_rows": 1,
+    "total": 1,
+    "first": {
+      "reportType": "dailySummary",
+      "tradeDate": "2026-11-04",
+      "exchangeCode": "SHFE",
+      "futureCode": "CU",
+      "futureName": "铜",
+      "warehouseReceiptQuantity": 7845.0,
+      "warehouseReceiptChange": -1605.0,
+      "measureUnit": "吨"
+    }
+  },
+  "291": {
+    "http": 200,
+    "page_rows": 1,
+    "total": 1,
+    "first": {
+      "bondCode": "110059",
+      "bondName": "浦发转债",
+      "bondFullName": "上海浦东发展银行股份有限公司公开发行可转换公司债券",
+      "exchange": "上海证券交易所",
+      "listDate": "2019-11-15",
+      "delistDate": "2025-10-28",
+      "maturityYears": 6,
+      "bondTypeName": "可转债"
+    }
+  },
+  "299": {
+    "http": 200,
+    "page_rows": 1,
+    "total": 1,
+    "first": {
+      "tradeDate": "2026-10-29",
+      "spotCode": "XAUUSD",
+      "currencyCode": "USD",
+      "openPrice": 4021.33,
+      "highPrice": 4026.5,
+      "lowPrice": 3870.18,
+      "lastPrice": 3873.01
+    }
+  },
+  "218": {
+    "http": 200,
+    "page_rows": 5,
+    "total": 5,
+    "first": {
+      "indicatorName": "美国炼厂可运行产能利用率",
+      "indicatorCode": 990900003,
+      "endDate": "2026-10-02",
+      "dataValue": 92.7
+    }
+  },
+  "219": {
+    "http": 200,
+    "page_rows": 10,
+    "total": 10,
+    "first": {
+      "indicatorName": "美国总汽油库存",
+      "indicatorCode": 990900002,
+      "endDate": "2026-10-02",
+      "dataValue": 204744.0
+    }
+  },
+  "220": {
+    "http": 200,
+    "page_rows": 22,
+    "total": 22,
+    "first": {
+      "indicatorName": "库欣WTI原油现货FOB",
+      "indicatorCode": 888000001,
+      "endDate": "2026-10-01",
+      "dataValue": 99.77
+    }
+  }
+}

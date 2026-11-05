@@ -1,0 +1,1881 @@
+{
+  "mode": "remote-read-only",
+  "remote_writes": 0,
+  "symbol": "600519.SH",
+  "products": {
+    "36": {
+      "status": 200,
+      "total": 6,
+      "first": {
+        "stockCode": "600519",
+        "stockName": "贵州茅台",
+        "publishDate": "2025-04-30",
+        "reportType": "Q1",
+        "fiscalPeriod": "3",
+        "reportDate": "2025-03-31",
+        "totalOperatingRevenue": 51443450583.77,
+        "revenue": 50600957885.78,
+        "interestIncome": 842492697.99,
+        "interestExpense": 47946102.54,
+        "costOfRevenue": 14426048417.43,
+        "costOfGoodsSold": 4061430550.43,
+        "sellingExpense": 1495322480.9,
+        "adminExpense": 1919959143.43,
+        "financeExpense": -282549536.99,
+        "taxAndSurcharge": 7164819273.48,
+        "fairValueChangeIncome": 652973.61,
+        "investmentIncome": 265351.99,
+        "operatingProfit": 37036598228.0,
+        "nonOperatingIncome": 16421712.88,
+        "nonOperatingExpense": 21566291.09,
+        "profitBeforeTax": 37031453649.79,
+        "incomeTax": 9256817638.18,
+        "netProfit": 27774636011.61,
+        "netProfitParent": 26847474238.76,
+        "netProfitMinority": 927161772.85,
+        "epsBasic": 21.38,
+        "epsDiluted": 21.38,
+        "otherComprehensiveIncomeAt": 3280481.68,
+        "totalComprehensiveIncome": 27777916493.29
+      },
+      "last": {
+        "stockCode": "600519",
+        "stockName": "贵州茅台",
+        "publishDate": "2026-08-15",
+        "reportType": "Q2",
+        "fiscalPeriod": "6",
+        "reportDate": "2026-06-30",
+        "totalOperatingRevenue": 37575159697.98,
+        "revenue": 36794008743.96999,
+        "interestIncome": 781150954.01,
+        "interestExpense": 35654791.489999995,
+        "costOfRevenue": 13747208389.419998,
+        "costOfGoodsSold": 3953033365.5599995,
+        "sellingExpense": 1600543576.65,
+        "adminExpense": 1781591398.0100002,
+        "financeExpense": -127434381.98,
+        "taxAndSurcharge": 6454752292.509999,
+        "fairValueChangeIncome": 25159658.82,
+        "investmentIncome": 579241.09,
+        "operatingProfit": 23874282999.85,
+        "nonOperatingIncome": 28555499.96,
+        "nonOperatingExpense": 7668966.54,
+        "profitBeforeTax": 23895169533.270004,
+        "incomeTax": 6015670456.380001,
+        "netProfit": 17879499076.89,
+        "netProfitParent": 17274367535.41,
+        "netProfitMinority": 605131541.48,
+        "otherComprehensiveIncomeAt": 13097266.27,
+        "totalComprehensiveIncome": 17892596343.160004
+      },
+      "coverage": null,
+      "cache": {
+        "archive": {},
+        "coverage": [],
+        "query_writes": false,
+        "query_provider_calls": false
+      },
+      "seconds": 0.956
+    },
+    "37": {
+      "status": 200,
+      "total": 6,
+      "first": {
+        "stockCode": "600519",
+        "stockName": "贵州茅台",
+        "publishDate": "2025-04-30",
+        "reportType": "Q1",
+        "fiscalPeriod": "3",
+        "reportDate": "2025-03-31",
+        "cfo": 8809195646.38,
+        "cashInflowOperating": 50584251289.87,
+        "cashRecvSales": 56144062118.93,
+        "cashPaidGoodsServices": 2663148395.47,
+        "cashPaidEmployees": 7662338317.82,
+        "cashPaidTax": 22168159368.57,
+        "cashOutflowOperating": 41775055643.49,
+        "cfi": -624221953.78,
+        "cashPaidFixedAssets": 901104348.81,
+        "cff": -1607488478.75,
+        "fxEffectOnCash": 832584.65,
+        "netCashIncrease": 6578317798.5,
+        "cashBeginPeriod": 169970089257.83,
+        "cashEndPeriod": 176548407056.33
+      },
+      "last": {
+        "stockCode": "600519",
+        "stockName": "贵州茅台",
+        "publishDate": "2026-08-15",
+        "reportType": "I",
+        "fiscalPeriod": "6",
+        "reportDate": "2026-06-30",
+        "cfo": 43780858849.92999,
+        "cashInflowOperating": 53064764078.600006,
+        "cashRecvSales": 42029108246.47,
+        "cashPaidGoodsServices": 2907631986.6400003,
+        "cashPaidEmployees": 2944272857.25,
+        "cashPaidTax": 18232225067.62,
+        "cashOutflowOperating": 9283905228.669998,
+        "cfi": 1597023.25,
+        "cashPaidFixedAssets": 227351168.39,
+        "cff": -36938783622.53001,
+        "fxEffectOnCash": -803892.3799999999,
+        "netCashIncrease": 6842868358.270004
+      },
+      "coverage": null,
+      "cache": {
+        "archive": {},
+        "coverage": [],
+        "query_writes": false,
+        "query_provider_calls": false
+      },
+      "seconds": 1.2
+    },
+    "38": {
+      "status": 200,
+      "total": 6,
+      "first": {
+        "stockCode": "600519",
+        "stockName": "贵州茅台",
+        "reportPeriodEnd": "2025-03-31",
+        "publishDate": "2025-04-30",
+        "reportType": "Q1",
+        "fiscalPeriod": 3,
+        "totalAssets": 312368697395.05,
+        "totalCurrentAssets": 266506714239.54,
+        "cashAndEquiv": 52199240419.27,
+        "notesReceivable": 2127459387.2,
+        "accountsReceivable": 15199312.09,
+        "prepayments": 42883171.93,
+        "inventory": 54798455069.13,
+        "totalNonCurrentAssets": 45861983155.51,
+        "investmentProperty": 7389655.49,
+        "fixedAssets": 21548454010.53,
+        "constructionInProgress": 2798544583.47,
+        "intangibleAssets": 8782112970.74,
+        "deferredTaxAssets": 5161058373.53,
+        "totalLiabilities": 44178362224.66,
+        "totalCurrentLiab": 43870177560.85,
+        "accountsPayable": 3744537818.44,
+        "employeePayable": 796907587.53,
+        "taxPayable": 7669801805.67,
+        "totalNonCurrentLiab": 308184663.81,
+        "deferredTaxLiab": 66555097.25,
+        "totalEquity": 268190335170.39,
+        "equityParent": 258357842676.41,
+        "capitalReserve": 1374964415.72,
+        "surplusReserve": 46635793479.39,
+        "retainedEarnings": 209634889443.81,
+        "minorityInterest": 9832492493.98,
+        "totalLiabilitiesEquity": 312368697395.05
+      },
+      "last": {
+        "stockCode": "600519",
+        "stockName": "贵州茅台",
+        "reportPeriodEnd": "2026-06-30",
+        "publishDate": "2026-08-15",
+        "reportType": "I",
+        "fiscalPeriod": 6,
+        "totalAssets": 309050784569.31,
+        "totalCurrentAssets": 260724668103.4,
+        "cashAndEquiv": 53518798979.08,
+        "accountsReceivable": 570895.04,
+        "prepayments": 16190168.54,
+        "otherReceivables": 47328677.41,
+        "inventory": 61317208371.3,
+        "totalNonCurrentAssets": 48326116465.91,
+        "longTermEquityInvest": 147198786.54,
+        "investmentProperty": 2716218.3,
+        "fixedAssets": 22220890242.73,
+        "constructionInProgress": 2481191369.98,
+        "intangibleAssets": 8578743700.95,
+        "deferredTaxAssets": 6436890174.31,
+        "totalLiabilities": 46954432394.95,
+        "totalCurrentLiab": 46645073675.32,
+        "accountsPayable": 3509015535.31,
+        "employeePayable": 375947883.69,
+        "taxPayable": 6923321600.48,
+        "otherPayables": 6791660124.62,
+        "totalNonCurrentLiab": 309358719.63,
+        "deferredTaxLiab": 71049838.47,
+        "totalEquity": 262096352174.36,
+        "equityParent": 251253594419.5,
+        "capitalReserve": 1577095.18,
+        "surplusReserve": 49251429608.71,
+        "retainedEarnings": 199683216816.2,
+        "minorityInterest": 10842757754.86,
+        "totalLiabilitiesEquity": 309050784569.31
+      },
+      "coverage": null,
+      "cache": {
+        "archive": {},
+        "coverage": [],
+        "query_writes": false,
+        "query_provider_calls": false
+      },
+      "seconds": 0.929
+    },
+    "39": {
+      "status": 200,
+      "total": 7,
+      "first": {
+        "stockCode": "600519",
+        "stockName": "贵州茅台",
+        "reportPeriodEnd": "2025-03-31",
+        "publishDate": "2025-04-30",
+        "roe": 10.925513846460507,
+        "netMarginParent": 53.05724508093698,
+        "assetTurnover": 0.1655483686143123,
+        "equityMultiplier": 1.2438622002985495,
+        "netMargin": 54.88954591394266,
+        "netProfitParentRatio": 0.9666184005989334,
+        "revenue": 50600957885.78,
+        "totalAssetsAvg": 305656638656.875,
+        "equityParentAvg": 245731913537.94,
+        "taxBurden": 0.750028240162468,
+        "interestBurden": 1.007586260163735,
+        "ebitMargin": 72.63229809767753,
+        "netProfitParent": 26847474238.76,
+        "netProfit": 27774636011.61,
+        "totalAssetsEndPeriod": 312368697395.05,
+        "totalAssetsBeginPeriod": 298944579918.7,
+        "equityParentEndPeriod": 258357842676.41,
+        "equityParentBeginPeriod": 233105984399.47,
+        "profitBeforeTax": 37031453649.79,
+        "ebit": 36752638571.88,
+        "reportType": "Q1",
+        "fiscalPeriod": "3"
+      },
+      "last": {
+        "stockCode": "600519",
+        "stockName": "贵州茅台",
+        "reportPeriodEnd": "2026-09-30",
+        "publishDate": "2026-10-31",
+        "assetTurnover": 0.4285,
+        "netMargin": 50.9405,
+        "totalAssetsBeginPeriod": 303834844021.44,
+        "equityParentBeginPeriod": 244637811032.18,
+        "reportType": "T",
+        "fiscalPeriod": "9"
+      },
+      "coverage": null,
+      "cache": {
+        "archive": {},
+        "coverage": [],
+        "query_writes": false,
+        "query_provider_calls": false
+      },
+      "seconds": 1.001
+    },
+    "40": {
+      "status": 200,
+      "total": 10,
+      "first": {
+        "stockCode": "600519",
+        "stockName": "贵州茅台",
+        "industryLevel": 2,
+        "industryCode": "340500",
+        "industryName": "白酒Ⅱ",
+        "publishDate": "2025-04-30",
+        "reportPeriodEnd": "2025-03-31",
+        "reportType": "Q1",
+        "fiscalPeriod": "3",
+        "industryConstituentCount": 20,
+        "roeRank": 2
+      },
+      "last": {
+        "stockCode": "600519",
+        "stockName": "贵州茅台",
+        "industryLevel": 3,
+        "industryCode": "340501",
+        "industryName": "白酒Ⅲ",
+        "publishDate": "2026-04-30",
+        "reportPeriodEnd": "2026-03-31",
+        "reportType": "Q1",
+        "fiscalPeriod": "3",
+        "industryConstituentCount": 20,
+        "roeRank": 2
+      },
+      "coverage": [
+        {
+          "industryCode": "340500",
+          "period": "2025-03-31",
+          "constituents": 20,
+          "valid_metric_count": 20
+        },
+        {
+          "industryCode": "340500",
+          "period": "2025-06-30",
+          "constituents": 20,
+          "valid_metric_count": 20
+        },
+        {
+          "industryCode": "340500",
+          "period": "2025-09-30",
+          "constituents": 20,
+          "valid_metric_count": 20
+        },
+        {
+          "industryCode": "340500",
+          "period": "2025-12-31",
+          "constituents": 20,
+          "valid_metric_count": 20
+        },
+        {
+          "industryCode": "340500",
+          "period": "2026-03-31",
+          "constituents": 20,
+          "valid_metric_count": 20
+        },
+        {
+          "industryCode": "340501",
+          "period": "2025-03-31",
+          "constituents": 20,
+          "valid_metric_count": 20
+        },
+        {
+          "industryCode": "340501",
+          "period": "2025-06-30",
+          "constituents": 20,
+          "valid_metric_count": 20
+        },
+        {
+          "industryCode": "340501",
+          "period": "2025-09-30",
+          "constituents": 20,
+          "valid_metric_count": 20
+        },
+        {
+          "industryCode": "340501",
+          "period": "2025-12-31",
+          "constituents": 20,
+          "valid_metric_count": 20
+        },
+        {
+          "industryCode": "340501",
+          "period": "2026-03-31",
+          "constituents": 20,
+          "valid_metric_count": 20
+        }
+      ],
+      "cache": null,
+      "seconds": 0.703
+    },
+    "41": {
+      "status": 200,
+      "total": 7,
+      "first": {
+        "stockCode": "600519",
+        "stockName": "贵州茅台",
+        "reportPeriodEnd": "2025-03-31",
+        "publishDate": "2025-04-30",
+        "grossMargin": 91.9736093541989,
+        "operatingProfitMarginPct": 73.19347256548302,
+        "netMargin": 54.88954591394266,
+        "roeDiluted": 10.391584772747203,
+        "roa": 9.086874780033598,
+        "revGrowth1y": 10.541532142447597,
+        "debtAssetRatioPct": 14.143018360379436,
+        "currentRatio": 6.074894815957439,
+        "quickRatio": 4.825789886005378,
+        "epsDiluted": 21.372011827086464,
+        "revenuePs": 40.28104322884501,
+        "cfoPs": 7.0126,
+        "netOperatingCashFlow": 8809195646.38,
+        "ocfToNetProfitRatio": 0.31716691598398233,
+        "receivableTurnover": 2961.41458844758,
+        "assetTurnover": 0.1655483686143123,
+        "npGrowth1y": 11.623857857501175,
+        "ebit": 36752638571.88,
+        "cfoToCurrentLiab": 0.20080145867112642,
+        "cashReceivedSalesToRevenue": 1.1095454407337957,
+        "cfoToRevenue": 0.17409147997286392,
+        "opProfitGrowth1y": 11.699548702480334,
+        "cfoGrowth1y": -4.116788709842901,
+        "equityGrowth1y": 10.8328,
+        "receivablesToAssetsPct": 0.004865824334112954,
+        "sellingExpenseToRevenue": 0.02955126826403852,
+        "adminExpenseToRevenue": 0.037943138305086346,
+        "financeExpenseToRevenue": -0.005583877238604662
+      },
+      "last": {
+        "stockCode": "600519",
+        "stockName": "贵州茅台",
+        "reportPeriodEnd": "2026-09-30",
+        "publishDate": "2026-10-31",
+        "grossMargin": 89.5811,
+        "netMargin": 50.9405,
+        "debtAssetRatioPct": 11.9016,
+        "currentRatio": 7.1867,
+        "quickRatio": 5.5505,
+        "cfoPs": 67.2428,
+        "receivableTurnover": 713.4505,
+        "assetTurnover": 0.4285,
+        "opProfitGrowth1y": -0.5697,
+        "equityGrowth1y": 10.8597
+      },
+      "coverage": null,
+      "cache": {
+        "archive": {},
+        "coverage": [],
+        "query_writes": false,
+        "query_provider_calls": false
+      },
+      "seconds": 0.886
+    },
+    "42": {
+      "status": 200,
+      "total": 7,
+      "first": {
+        "stockCode": "600519",
+        "stockName": "贵州茅台",
+        "reportPeriodEnd": "2025-03-31",
+        "publishDate": "2025-04-30",
+        "epsBasic": 21.38,
+        "tRevPS": 40.951712050259914,
+        "cfps": 7.012586430560537
+      },
+      "last": {
+        "stockCode": "600519",
+        "stockName": "贵州茅台",
+        "reportPeriodEnd": "2026-09-30",
+        "publishDate": "2026-10-31",
+        "cfps": 67.2428
+      },
+      "coverage": null,
+      "cache": {
+        "archive": {},
+        "coverage": [],
+        "query_writes": false,
+        "query_provider_calls": false
+      },
+      "seconds": 1.311
+    },
+    "43": {
+      "status": 200,
+      "total": 7,
+      "first": {
+        "stockCode": "600519",
+        "stockName": "贵州茅台",
+        "reportPeriodEnd": "2025-03-31",
+        "publishDate": "2025-04-30",
+        "revenueYoy": 10.541532142447597,
+        "revGrowth1y": 10.541532142447597,
+        "npGrowth1y": 11.623857857501175,
+        "opProfitGrowth1y": 11.699548702480334,
+        "cfoGrowth1y": -4.116788709842901,
+        "equityGrowth1y": 10.8328,
+        "netProfitYoy": 11.623857857501175
+      },
+      "last": {
+        "stockCode": "600519",
+        "stockName": "贵州茅台",
+        "reportPeriodEnd": "2026-09-30",
+        "publishDate": "2026-10-31",
+        "revenueYoy": 1.9595,
+        "opProfitGrowth1y": -0.5697,
+        "equityGrowth1y": 10.8597,
+        "netProfitYoy": -0.2465
+      },
+      "coverage": null,
+      "cache": {
+        "archive": {},
+        "coverage": [],
+        "query_writes": false,
+        "query_provider_calls": false
+      },
+      "seconds": 0.947
+    },
+    "44": {
+      "status": 200,
+      "total": 7,
+      "first": {
+        "stockCode": "600519",
+        "stockName": "贵州茅台",
+        "reportPeriodEnd": "2025-03-31",
+        "publishDate": "2025-04-30",
+        "grossMargin": 91.9736093541989,
+        "netMargin": 54.88954591394266,
+        "roeDiluted": 10.391584772747203,
+        "roa": 9.086874780033598,
+        "roaEbit": 12.0224
+      },
+      "last": {
+        "stockCode": "600519",
+        "stockName": "贵州茅台",
+        "reportPeriodEnd": "2026-09-30",
+        "publishDate": "2026-10-31",
+        "grossMargin": 89.5811,
+        "netMargin": 50.9405,
+        "roaEbit": 28.4976
+      },
+      "coverage": null,
+      "cache": {
+        "archive": {},
+        "coverage": [],
+        "query_writes": false,
+        "query_provider_calls": false
+      },
+      "seconds": 0.993
+    },
+    "45": {
+      "status": 200,
+      "total": 7,
+      "first": {
+        "stockCode": "600519",
+        "stockName": "贵州茅台",
+        "reportPeriodEnd": "2025-03-31",
+        "publishDate": "2025-04-30",
+        "currentAssetTurnover": 0.1952825077346299,
+        "receivableTurnover": 2961.41458844758
+      },
+      "last": {
+        "stockCode": "600519",
+        "stockName": "贵州茅台",
+        "reportPeriodEnd": "2026-09-30",
+        "publishDate": "2026-10-31",
+        "receivableTurnover": 713.4505
+      },
+      "coverage": null,
+      "cache": {
+        "archive": {},
+        "coverage": [],
+        "query_writes": false,
+        "query_provider_calls": false
+      },
+      "seconds": 0.845
+    },
+    "46": {
+      "status": 200,
+      "total": 7,
+      "first": {
+        "stockCode": "600519",
+        "stockName": "贵州茅台",
+        "reportPeriodEnd": "2025-03-31",
+        "publishDate": "2025-04-30",
+        "cfoToCurrentLiab": 0.20080145867112642,
+        "interestCoverageEbit": 15121.02776104904,
+        "cfoToTotalLiabilities": 0.19940068401772434,
+        "cfoToNonCurrentLiab": 28.58414671734278,
+        "operatingProfitToCurrentLiab": 0.844231783120287,
+        "operatingProfitToTotalLiabilities": 0.8383424908252137,
+        "debtRatio": 14.143018360379436
+      },
+      "last": {
+        "stockCode": "600519",
+        "stockName": "贵州茅台",
+        "reportPeriodEnd": "2026-09-30",
+        "publishDate": "2026-10-31",
+        "debtRatio": 11.9016
+      },
+      "coverage": null,
+      "cache": {
+        "archive": {},
+        "coverage": [],
+        "query_writes": false,
+        "query_provider_calls": false
+      },
+      "seconds": 0.971
+    },
+    "47": {
+      "status": 200,
+      "total": 6,
+      "first": {
+        "stockCode": "600519",
+        "stockName": "贵州茅台",
+        "reportPeriodEnd": "2025-03-31",
+        "publishDate": "2025-04-30",
+        "cashReceivedSalesToRevenuePct": 110.95454407337957,
+        "cfoToOperatingRevenuePct": 17.409147997286393,
+        "operatingCashToAssets": 0.02820127535134894,
+        "operatingCashToParentProfit": 0.3281200893625243,
+        "operatingCashToOperatingProfit": 0.23785110047499364
+      },
+      "last": {
+        "stockCode": "600519",
+        "stockName": "贵州茅台",
+        "reportPeriodEnd": "2026-06-30",
+        "publishDate": "2026-08-15",
+        "cashReceivedSalesToRevenuePct": 108.50954678898765,
+        "cfoToOperatingRevenuePct": 77.9362829598188,
+        "operatingCashToAssets": 0.22873506118929257,
+        "operatingCashToParentProfit": 1.5879538154777648,
+        "operatingCashToOperatingProfit": 1.151103456351247
+      },
+      "coverage": null,
+      "cache": {
+        "archive": {},
+        "coverage": [],
+        "query_writes": false,
+        "query_provider_calls": false
+      },
+      "seconds": 0.865
+    },
+    "48": {
+      "status": 503,
+      "error": {
+        "error": "product_window_incomplete"
+      },
+      "seconds": 0.562
+    },
+    "49": {
+      "status": 200,
+      "total": 6,
+      "first": {
+        "stockCode": "600519",
+        "stockName": "贵州茅台",
+        "reportPeriodEnd": "2025-03-31",
+        "publishDate": "2025-04-30",
+        "revenueYoy": 10.541532142447597
+      },
+      "last": {
+        "stockCode": "600519",
+        "stockName": "贵州茅台",
+        "reportPeriodEnd": "2026-06-30",
+        "publishDate": "2026-08-15",
+        "revenueYoy": -5.14171238167318
+      },
+      "coverage": null,
+      "cache": {
+        "archive": {},
+        "coverage": [],
+        "query_writes": false,
+        "query_provider_calls": false
+      },
+      "seconds": 0.9
+    },
+    "50": {
+      "status": 200,
+      "total": 6,
+      "first": {
+        "stockCode": "600519",
+        "stockName": "贵州茅台",
+        "reportPeriodEnd": "2025-03-31",
+        "publishDate": "2025-04-30",
+        "grossMargin": 91.9736093541989,
+        "operatingProfitMarginPct": 73.19347256548302,
+        "netMargin": 54.88954591394266,
+        "roeDiluted": 10.391584772747203,
+        "roa": 9.086874780033598,
+        "revGrowth1y": 10.541532142447597,
+        "debtAssetRatioPct": 14.143018360379436,
+        "currentRatio": 6.074894815957439,
+        "quickRatio": 4.825789886005378,
+        "epsDiluted": 21.372011827086464,
+        "revenuePs": 40.28104322884501,
+        "netOperatingCashFlow": 8809195646.38,
+        "ocfToNetProfitRatio": 0.31716691598398233,
+        "receivableTurnover": 2961.41458844758,
+        "assetTurnover": 0.1655483686143123,
+        "npGrowth1y": 11.623857857501175,
+        "ebit": 36752638571.88,
+        "cfoToCurrentLiab": 0.20080145867112642,
+        "cashReceivedSalesToRevenue": 1.1095454407337957,
+        "cfoToRevenue": 0.17409147997286392,
+        "opProfitGrowth1y": 11.699548702480334,
+        "cfoGrowth1y": -4.116788709842901,
+        "receivablesToAssetsPct": 0.004865824334112954,
+        "sellingExpenseToRevenue": 0.02955126826403852,
+        "adminExpenseToRevenue": 0.037943138305086346,
+        "financeExpenseToRevenue": -0.005583877238604662
+      },
+      "last": {
+        "stockCode": "600519",
+        "stockName": "贵州茅台",
+        "reportPeriodEnd": "2026-06-30",
+        "publishDate": "2026-08-15",
+        "grossMargin": 89.25631237121495,
+        "operatingProfitMarginPct": 64.88633289723465,
+        "netMargin": 48.593506625776925,
+        "roeDiluted": 6.875271804696348,
+        "roa": 5.6853298598271325,
+        "revGrowth1y": -5.14171238167318,
+        "debtAssetRatioPct": 15.193112180700401,
+        "currentRatio": 5.589543494307952,
+        "quickRatio": 4.274995064218472,
+        "epsDiluted": 13.81859193959131,
+        "revenuePs": 29.433285566747568,
+        "netOperatingCashFlow": 43780858849.92999,
+        "ocfToNetProfitRatio": 2.4486624967317225,
+        "receivableTurnover": 2235.6657069658386,
+        "assetTurnover": 0.11699772777483178,
+        "npGrowth1y": -6.935994218137664,
+        "ebit": 23721100396.409996,
+        "cfoToCurrentLiab": 0.9385955557637918,
+        "cashReceivedSalesToRevenue": 1.1422813028862469,
+        "cfoToRevenue": 1.1898909725922442,
+        "opProfitGrowth1y": -7.22083420574614,
+        "cfoGrowth1y": 915.8289166713242,
+        "receivablesToAssetsPct": 0.0001847253165189642,
+        "sellingExpenseToRevenue": 0.04350011404811405,
+        "adminExpenseToRevenue": 0.04842069290158489,
+        "financeExpenseToRevenue": -0.003463454685428498,
+        "fcff": 33738043494.0288
+      },
+      "coverage": null,
+      "cache": {
+        "archive": {},
+        "coverage": [],
+        "query_writes": false,
+        "query_provider_calls": false
+      },
+      "seconds": 0.892
+    },
+    "51": {
+      "status": 200,
+      "total": 6,
+      "first": {
+        "stockCode": "600519",
+        "stockName": "贵州茅台",
+        "reportPeriodEnd": "2025-03-31",
+        "publishDate": "2025-04-30",
+        "tRevPS": 40.951712050259914,
+        "cfps": 7.012586430560537
+      },
+      "last": {
+        "stockCode": "600519",
+        "stockName": "贵州茅台",
+        "reportPeriodEnd": "2026-06-30",
+        "publishDate": "2026-08-15",
+        "tRevPS": 30.058165537291195,
+        "cfps": 35.02240078960253
+      },
+      "coverage": null,
+      "cache": {
+        "archive": {},
+        "coverage": [],
+        "query_writes": false,
+        "query_provider_calls": false
+      },
+      "seconds": 0.953
+    },
+    "52": {
+      "status": 200,
+      "total": 6,
+      "first": {
+        "stockCode": "600519",
+        "stockName": "贵州茅台",
+        "reportPeriodEnd": "2025-03-31",
+        "publishDate": "2025-04-30",
+        "grossMargin": 91.9736093541989,
+        "netMargin": 54.88954591394266,
+        "roeDiluted": 10.391584772747203,
+        "roa": 9.086874780033598
+      },
+      "last": {
+        "stockCode": "600519",
+        "stockName": "贵州茅台",
+        "reportPeriodEnd": "2026-06-30",
+        "publishDate": "2026-08-15",
+        "grossMargin": 89.25631237121495,
+        "netMargin": 48.593506625776925,
+        "roeDiluted": 6.875271804696348,
+        "roa": 5.6853298598271325
+      },
+      "coverage": null,
+      "cache": {
+        "archive": {},
+        "coverage": [],
+        "query_writes": false,
+        "query_provider_calls": false
+      },
+      "seconds": 1.001
+    },
+    "53": {
+      "status": 200,
+      "total": 6,
+      "first": {
+        "stockCode": "600519",
+        "stockName": "贵州茅台",
+        "reportPeriodEnd": "2025-03-31",
+        "publishDate": "2025-04-30",
+        "currentAssetTurnover": 0.1952825077346299,
+        "receivableTurnover": 2961.41458844758
+      },
+      "last": {
+        "stockCode": "600519",
+        "stockName": "贵州茅台",
+        "reportPeriodEnd": "2026-06-30",
+        "publishDate": "2026-08-15",
+        "currentAssetTurnover": 0.1382585787334865,
+        "receivableTurnover": 2235.6657069658386
+      },
+      "coverage": null,
+      "cache": {
+        "archive": {},
+        "coverage": [],
+        "query_writes": false,
+        "query_provider_calls": false
+      },
+      "seconds": 1.267
+    },
+    "54": {
+      "status": 200,
+      "total": 6,
+      "first": {
+        "stockCode": "600519",
+        "stockName": "贵州茅台",
+        "reportPeriodEnd": "2025-03-31",
+        "publishDate": "2025-04-30",
+        "cfoToCurrentLiab": 0.20080145867112642,
+        "interestCoverageEbit": 15121.02776104904,
+        "cfoToTotalLiabilities": 0.19940068401772434,
+        "cfoToNonCurrentLiab": 28.58414671734278,
+        "operatingProfitToCurrentLiab": 0.844231783120287,
+        "operatingProfitToTotalLiabilities": 0.8383424908252137,
+        "debtRatio": 14.143018360379436
+      },
+      "last": {
+        "stockCode": "600519",
+        "stockName": "贵州茅台",
+        "reportPeriodEnd": "2026-06-30",
+        "publishDate": "2026-08-15",
+        "cfoToCurrentLiab": 0.9385955557637918,
+        "interestCoverageEbit": 4185.191835302752,
+        "cfoToTotalLiabilities": 0.9324116301028628,
+        "cfoToNonCurrentLiab": 141.52133452806143,
+        "operatingProfitToCurrentLiab": 0.5118286052248627,
+        "operatingProfitToTotalLiabilities": 0.5084564285440645,
+        "debtRatio": 15.193112180700401
+      },
+      "coverage": null,
+      "cache": {
+        "archive": {},
+        "coverage": [],
+        "query_writes": false,
+        "query_provider_calls": false
+      },
+      "seconds": 0.983
+    },
+    "55": {
+      "status": 200,
+      "total": 6,
+      "first": {
+        "stockCode": "600519",
+        "stockName": "贵州茅台",
+        "reportPeriodEnd": "2025-03-31",
+        "publishDate": "2025-04-30",
+        "cashReceivedSalesToRevenuePct": 110.95454407337957,
+        "cfoToOperatingRevenuePct": 17.409147997286393,
+        "operatingCashToAssets": 0.02820127535134894,
+        "operatingCashToParentProfit": 0.3281200893625243,
+        "operatingCashToOperatingProfit": 0.23785110047499364
+      },
+      "last": {
+        "stockCode": "600519",
+        "stockName": "贵州茅台",
+        "reportPeriodEnd": "2026-06-30",
+        "publishDate": "2026-08-15",
+        "cashReceivedSalesToRevenuePct": 114.22813028862468,
+        "cfoToOperatingRevenuePct": 118.98909725922442,
+        "operatingCashToAssets": 0.14166234494742522,
+        "operatingCashToParentProfit": 2.534440624826666,
+        "operatingCashToOperatingProfit": 1.8338083221265773
+      },
+      "coverage": null,
+      "cache": {
+        "archive": {},
+        "coverage": [],
+        "query_writes": false,
+        "query_provider_calls": false
+      },
+      "seconds": 1.21
+    },
+    "56": {
+      "status": 503,
+      "error": {
+        "error": "product_window_incomplete"
+      },
+      "seconds": 0.512
+    },
+    "57": {
+      "status": 503,
+      "error": {
+        "error": "product_window_incomplete"
+      },
+      "seconds": 0.549
+    },
+    "58": {
+      "status": 503,
+      "error": {
+        "error": "product_window_incomplete"
+      },
+      "seconds": 0.575
+    },
+    "59": {
+      "status": 200,
+      "total": 6,
+      "first": {
+        "stockCode": "600519",
+        "stockName": "贵州茅台",
+        "publishDate": "2025-04-30",
+        "reportType": "Q1",
+        "fiscalPeriod": "3",
+        "reportDate": "2025-03-31",
+        "totalOperatingRevenue": 179102782407.78998,
+        "revenue": 175724593118.83,
+        "interestIncome": 3378189288.9599996,
+        "interestExpense": 133210671.0,
+        "costOfRevenue": 55616589760.22,
+        "costOfGoodsSold": 14469620579.39,
+        "sellingExpense": 5994046883.73,
+        "adminExpense": 9173355861.289999,
+        "financeExpense": -1265985452.31,
+        "taxAndSurcharge": 26892233507.25,
+        "fairValueChangeIncome": 47919620.41,
+        "investmentIncome": 8112076.289999999,
+        "operatingProfit": 123567838499.26999,
+        "nonOperatingIncome": 70956497.74,
+        "nonOperatingExpense": 142448292.76999998,
+        "profitBeforeTax": 123496346704.24,
+        "incomeTax": 31269329993.470005,
+        "netProfit": 92227016710.76999,
+        "netProfitParent": 89010358286.22998,
+        "netProfitMinority": 3216658424.54,
+        "otherComprehensiveIncomeAt": 1474055.53,
+        "totalComprehensiveIncome": 92228490766.30002
+      },
+      "last": {
+        "stockCode": "600519",
+        "stockName": "贵州茅台",
+        "publishDate": "2026-08-15",
+        "reportType": "Q2",
+        "fiscalPeriod": "6",
+        "reportDate": "2026-06-30",
+        "totalOperatingRevenue": 173238481420.15,
+        "revenue": 170152009062.43002,
+        "interestIncome": 3086472357.7200003,
+        "interestExpense": 160757307.59,
+        "costOfRevenue": 59917518486.55,
+        "costOfGoodsSold": 16588549052.86,
+        "sellingExpense": 7199344992.750001,
+        "adminExpense": 8260712750.74,
+        "financeExpense": -571833327.8100001,
+        "taxAndSurcharge": 28094002556.87,
+        "fairValueChangeIncome": 96487245.97,
+        "investmentIncome": 1515881.45,
+        "operatingProfit": 113451268476.14001,
+        "nonOperatingIncome": 77854375.02000001,
+        "nonOperatingExpense": 113442835.61000001,
+        "profitBeforeTax": 113415680015.54999,
+        "incomeTax": 29058706064.339996,
+        "netProfit": 84356973951.20999,
+        "netProfitParent": 81433985225.44,
+        "netProfitMinority": 2922988725.7699995,
+        "otherComprehensiveIncomeAt": 17205663.02,
+        "totalComprehensiveIncome": 84374179614.23
+      },
+      "coverage": null,
+      "cache": {
+        "archive": {},
+        "coverage": [],
+        "query_writes": false,
+        "query_provider_calls": false
+      },
+      "seconds": 0.828
+    },
+    "60": {
+      "status": 200,
+      "total": 6,
+      "first": {
+        "stockCode": "600519",
+        "stockName": "贵州茅台",
+        "publishDate": "2025-04-30",
+        "reportType": "Q1",
+        "fiscalPeriod": "3",
+        "reportDate": "2025-03-31",
+        "cfo": 92085465399.72,
+        "cashInflowOperating": 206124912913.81,
+        "cashRecvSales": 192532025941.56,
+        "cashPaidGoodsServices": 11972150706.53,
+        "cashPaidEmployees": 15815110665.339998,
+        "cashPaidTax": 78496289789.84,
+        "cashOutflowOperating": 114039447514.09,
+        "cfi": -1642909857.1599998,
+        "cashPaidFixedAssets": 4783725057.910001,
+        "cff": -72663238631.28,
+        "fxEffectOnCash": 421665.15,
+        "netCashIncrease": 17779738576.43
+      },
+      "last": {
+        "stockCode": "600519",
+        "stockName": "贵州茅台",
+        "publishDate": "2026-08-15",
+        "reportType": "I",
+        "fiscalPeriod": "6",
+        "reportDate": "2026-06-30",
+        "cfo": 119093894077.08,
+        "cashInflowOperating": 197371996891.78003,
+        "cashRecvSales": 187325485922.96002,
+        "cashPaidGoodsServices": 11492994251.650002,
+        "cashPaidEmployees": 15803761508.93,
+        "cashPaidTax": 78023901025.15,
+        "cashOutflowOperating": 78278102814.69998,
+        "cfi": -5687004464.600001,
+        "cashPaidFixedAssets": 2363741859.4599996,
+        "cff": -71478565379.20999,
+        "fxEffectOnCash": -2491407.3200000003,
+        "netCashIncrease": 41925832825.95
+      },
+      "coverage": null,
+      "cache": {
+        "archive": {},
+        "coverage": [],
+        "query_writes": false,
+        "query_provider_calls": false
+      },
+      "seconds": 0.919
+    },
+    "62": {
+      "status": 503,
+      "error": {
+        "error": "product_window_incomplete"
+      },
+      "seconds": 0.508
+    },
+    "64": {
+      "status": 200,
+      "total": 6,
+      "first": {
+        "stockCode": "600519",
+        "stockName": "贵州茅台",
+        "reportPeriodEnd": "2025-03-31",
+        "publishDate": "2025-04-30",
+        "cfoToCurrentLiab": 2.0990447388090265,
+        "interestCoverageEbit": 8467.520588005516,
+        "cfoToTotalLiabilities": 2.0844019733334216,
+        "cfoToNonCurrentLiab": 298.7996361054875,
+        "operatingProfitToCurrentLiab": 2.8166705805527137,
+        "operatingProfitToTotalLiabilities": 2.7970217155378254,
+        "debtRatio": 14.143018360379436
+      },
+      "last": {
+        "stockCode": "600519",
+        "stockName": "贵州茅台",
+        "reportPeriodEnd": "2026-06-30",
+        "publishDate": "2026-08-15",
+        "cfoToCurrentLiab": 2.5531933962855504,
+        "interestCoverageEbit": 2484.1167186597954,
+        "cfoToTotalLiabilities": 2.5363717119470213,
+        "cfoToNonCurrentLiab": 384.9702191020152,
+        "operatingProfitToCurrentLiab": 2.432224017177773,
+        "operatingProfitToTotalLiabilities": 2.416199338155386,
+        "ebitdaToTotalLiabilities": 2.4519195242795058,
+        "debtRatio": 15.193112180700401
+      },
+      "coverage": null,
+      "cache": {
+        "archive": {},
+        "coverage": [],
+        "query_writes": false,
+        "query_provider_calls": false
+      },
+      "seconds": 0.918
+    },
+    "65": {
+      "status": 200,
+      "total": 6,
+      "first": {
+        "stockCode": "600519",
+        "stockName": "贵州茅台",
+        "reportPeriodEnd": "2025-03-31",
+        "publishDate": "2025-04-30",
+        "grossMargin": 91.76573960276282,
+        "netMargin": 52.48384137580757,
+        "roeDiluted": 34.4523538995928,
+        "roa": 30.850663776842076
+      },
+      "last": {
+        "stockCode": "600519",
+        "stockName": "贵州茅台",
+        "reportPeriodEnd": "2026-06-30",
+        "publishDate": "2026-08-15",
+        "grossMargin": 90.25074746735811,
+        "netMargin": 49.577418695220224,
+        "roeDiluted": 32.411072730555865,
+        "roa": 28.057798490075097
+      },
+      "coverage": null,
+      "cache": {
+        "archive": {},
+        "coverage": [],
+        "query_writes": false,
+        "query_provider_calls": false
+      },
+      "seconds": 0.992
+    },
+    "66": {
+      "status": 200,
+      "total": 6,
+      "first": {
+        "stockCode": "600519",
+        "stockName": "贵州茅台",
+        "reportPeriodEnd": "2025-03-31",
+        "publishDate": "2025-04-30",
+        "grossMargin": 91.76573960276282,
+        "operatingProfitMarginPct": 70.31903520511207,
+        "netMargin": 52.48384137580757,
+        "roeDiluted": 34.4523538995928,
+        "roa": 30.850663776842076,
+        "revGrowth1y": 13.580785768441682,
+        "debtAssetRatioPct": 14.143018360379436,
+        "currentRatio": 6.074894815957439,
+        "quickRatio": 4.825789886005378,
+        "epsDiluted": 70.85696081160943,
+        "revenuePs": 139.88608570945593,
+        "netOperatingCashFlow": 92085465399.72,
+        "ocfToNetProfitRatio": 0.9984651860582903,
+        "receivableTurnover": 3979.0916017180048,
+        "assetTurnover": 0.5878126099028774,
+        "npGrowth1y": 14.030718715464218,
+        "ebit": 122244948741.89,
+        "cfoToCurrentLiab": 2.0990447388090265,
+        "cashReceivedSalesToRevenue": 1.0956464460917223,
+        "cfoToRevenue": 0.5240328844434949,
+        "opProfitGrowth1y": 14.224178059075143,
+        "cfoGrowth1y": 30.551250567427,
+        "receivablesToAssetsPct": 0.004865824334112954,
+        "sellingExpenseToRevenue": 0.034110461019401274,
+        "adminExpenseToRevenue": 0.052203028036529375,
+        "financeExpenseToRevenue": -0.00720437264836291
+      },
+      "last": {
+        "stockCode": "600519",
+        "stockName": "贵州茅台",
+        "reportPeriodEnd": "2026-06-30",
+        "publishDate": "2026-08-15",
+        "grossMargin": 90.25074746735811,
+        "operatingProfitMarginPct": 66.67642016175895,
+        "netMargin": 49.577418695220224,
+        "roeDiluted": 32.411072730555865,
+        "roa": 28.057798490075097,
+        "revGrowth1y": -4.600601952626315,
+        "debtAssetRatioPct": 15.193112180700401,
+        "currentRatio": 5.589543494307952,
+        "quickRatio": 4.274995064218472,
+        "epsDiluted": 65.14293559740186,
+        "revenuePs": 136.1127217025811,
+        "netOperatingCashFlow": 119093894077.08,
+        "ocfToNetProfitRatio": 1.4117848056754738,
+        "receivableTurnover": 8831.69325197904,
+        "assetTurnover": 0.5659390752584736,
+        "npGrowth1y": -9.434289344253289,
+        "ebitda": 115128489540.64001,
+        "ebit": 112778697590.13,
+        "cfoToCurrentLiab": 2.5531933962855504,
+        "cashReceivedSalesToRevenue": 1.1009302032644759,
+        "cfoToRevenue": 0.6999264641852309,
+        "opProfitGrowth1y": -9.171118757222407,
+        "cfoGrowth1y": 72.69765997247737,
+        "receivablesToAssetsPct": 0.0001847253165189642,
+        "sellingExpenseToRevenue": 0.04231125469760694,
+        "adminExpenseToRevenue": 0.048549016824768046,
+        "financeExpenseToRevenue": -0.003360720399135518,
+        "fcff": 69506415107.95891
+      },
+      "coverage": null,
+      "cache": {
+        "archive": {},
+        "coverage": [],
+        "query_writes": false,
+        "query_provider_calls": false
+      },
+      "seconds": 0.887
+    },
+    "68": {
+      "status": 200,
+      "total": 5,
+      "first": {
+        "stockCode": "600519",
+        "stockName": "贵州茅台",
+        "year": "2022",
+        "valueQ4": 124099843771.99,
+        "latestReportPeriod": "Q4"
+      },
+      "last": {
+        "stockCode": "600519",
+        "stockName": "贵州茅台",
+        "year": "2026",
+        "valueQ1": 53909252220.51,
+        "valueYoyQ1": 50600957885.78,
+        "yoyQ1Pct": 6.538007328236195,
+        "valueQ2": 90703260964.48,
+        "valueYoyQ2": 89389354416.84,
+        "yoyQ2Pct": 1.4698691541198405,
+        "latestReportPeriod": "Q2"
+      },
+      "coverage": null,
+      "cache": {
+        "archive": {},
+        "coverage": [],
+        "query_writes": false,
+        "query_provider_calls": false
+      },
+      "seconds": 0.931
+    },
+    "69": {
+      "status": 200,
+      "total": 1,
+      "first": {
+        "stockCode": "600519",
+        "stockName": "贵州茅台",
+        "reportPeriodEnd": "2026-06-30",
+        "publishDate": "2026-08-15",
+        "f2030": "90.25074746735811",
+        "f2040": "66.67642016175895",
+        "f2050": "49.577418695220224",
+        "f2060": "32.411072730555865",
+        "f2070": "28.057798490075097"
+      },
+      "last": {
+        "stockCode": "600519",
+        "stockName": "贵州茅台",
+        "reportPeriodEnd": "2026-06-30",
+        "publishDate": "2026-08-15",
+        "f2030": "90.25074746735811",
+        "f2040": "66.67642016175895",
+        "f2050": "49.577418695220224",
+        "f2060": "32.411072730555865",
+        "f2070": "28.057798490075097"
+      },
+      "coverage": null,
+      "cache": {
+        "archive": {},
+        "coverage": [],
+        "query_writes": false,
+        "query_provider_calls": false
+      },
+      "seconds": 0.909
+    },
+    "70": {
+      "status": 200,
+      "total": 4,
+      "first": {
+        "stockCode": "600519",
+        "stockName": "贵州茅台",
+        "year": "2025",
+        "type": "0112",
+        "f2030": "91.17955168348007",
+        "f2040": "67.99943167697167",
+        "f2050": "50.52788651554344",
+        "f2060": "33.64977259825608",
+        "f2070": "28.30565259710719"
+      },
+      "last": {
+        "stockCode": "600519",
+        "stockName": "贵州茅台",
+        "year": "2022",
+        "type": "0112",
+        "f2030": "91.86665485641154",
+        "f2040": "70.81356358824432",
+        "f2050": "52.67946741888285",
+        "f2060": "31.75408859733296"
+      },
+      "coverage": null,
+      "cache": {
+        "archive": {},
+        "coverage": [],
+        "query_writes": false,
+        "query_provider_calls": false
+      },
+      "seconds": 0.945
+    },
+    "71": {
+      "status": 200,
+      "total": 1,
+      "first": {
+        "stockCode": "600519",
+        "stockName": "贵州茅台",
+        "reportPeriodEnd": "2026-06-30",
+        "publishDate": "2026-08-15",
+        "f2140": "-4.600601952626315"
+      },
+      "last": {
+        "stockCode": "600519",
+        "stockName": "贵州茅台",
+        "reportPeriodEnd": "2026-06-30",
+        "publishDate": "2026-08-15",
+        "f2140": "-4.600601952626315"
+      },
+      "coverage": null,
+      "cache": {
+        "archive": {},
+        "coverage": [],
+        "query_writes": false,
+        "query_provider_calls": false
+      },
+      "seconds": 0.937
+    },
+    "72": {
+      "status": 200,
+      "total": 4,
+      "first": {
+        "stockCode": "600519",
+        "stockName": "贵州茅台",
+        "year": "2025",
+        "type": "0112",
+        "f2140Ext": 172054171890.91,
+        "f2180Ext": 195.3554
+      },
+      "last": {
+        "stockCode": "600519",
+        "stockName": "贵州茅台",
+        "year": "2022",
+        "type": "0112",
+        "f2140Ext": 127553959355.97,
+        "f2180Ext": 157.2258
+      },
+      "coverage": null,
+      "cache": {
+        "archive": {},
+        "coverage": [],
+        "query_writes": false,
+        "query_provider_calls": false
+      },
+      "seconds": 0.952
+    },
+    "73": {
+      "status": 200,
+      "total": 1,
+      "first": {
+        "stockCode": "600519",
+        "stockName": "贵州茅台",
+        "reportPeriodEnd": "2026-06-30",
+        "publishDate": "2026-08-15",
+        "f2190": "89.29046883859077",
+        "f2200": "81.29848133847788",
+        "f2210": "2484.1167186597954"
+      },
+      "last": {
+        "stockCode": "600519",
+        "stockName": "贵州茅台",
+        "reportPeriodEnd": "2026-06-30",
+        "publishDate": "2026-08-15",
+        "f2190": "89.29046883859077",
+        "f2200": "81.29848133847788",
+        "f2210": "2484.1167186597954"
+      },
+      "coverage": null,
+      "cache": {
+        "archive": {},
+        "coverage": [],
+        "query_writes": false,
+        "query_provider_calls": false
+      },
+      "seconds": 0.895
+    },
+    "74": {
+      "status": 200,
+      "total": 4,
+      "first": {
+        "stockCode": "600519",
+        "stockName": "贵州茅台",
+        "year": "2025",
+        "type": "0112",
+        "f2190": "-87.30619469765476",
+        "f2200": "80.51670696956575",
+        "f2210": "3964.297354249041"
+      },
+      "last": {
+        "stockCode": "600519",
+        "stockName": "贵州茅台",
+        "year": "2022",
+        "type": "0112",
+        "f2190": "-53.161510800243526",
+        "f2200": "77.6470126830983",
+        "f2210": "7188.072096686082"
+      },
+      "coverage": null,
+      "cache": {
+        "archive": {},
+        "coverage": [],
+        "query_writes": false,
+        "query_provider_calls": false
+      },
+      "seconds": 0.858
+    },
+    "77": {
+      "status": 200,
+      "total": 54,
+      "first": {
+        "stockCode": "600519",
+        "stockName": "贵州茅台",
+        "pubDt": "2022-06-30",
+        "f2250": "46.0788",
+        "f2280": "23.0987",
+        "f2290": "14.3072"
+      },
+      "last": {
+        "stockCode": "600519",
+        "stockName": "贵州茅台",
+        "pubDt": "2026-11-05",
+        "f2250": "22.0923",
+        "f2280": "10.5927",
+        "f2290": "6.6928"
+      },
+      "coverage": null,
+      "cache": {
+        "archive": {},
+        "coverage": [],
+        "query_writes": false,
+        "query_provider_calls": false
+      },
+      "seconds": 0.653
+    },
+    "78": {
+      "status": 200,
+      "total": 20,
+      "first": {
+        "stockCode": "000568",
+        "stockName": "泸州老窖",
+        "industryCode": "340501",
+        "industryName": "白酒Ⅲ",
+        "year": "2025",
+        "type": "0112",
+        "value": "86.6241"
+      },
+      "last": {
+        "stockCode": "603919",
+        "stockName": "金徽酒",
+        "industryCode": "340501",
+        "industryName": "白酒Ⅲ",
+        "year": "2025",
+        "type": "0112",
+        "value": "63.1687"
+      },
+      "coverage": [
+        {
+          "industryCode": "340501",
+          "period": "2025-12-31",
+          "constituents": 20,
+          "valid_metric_count": 20
+        }
+      ],
+      "cache": null,
+      "seconds": 0.66
+    },
+    "80": {
+      "status": 200,
+      "total": 3,
+      "first": {
+        "stockCode": "600519",
+        "stockName": "贵州茅台",
+        "reportPeriodEnd": "2025-12-31",
+        "publishDate": "2026-04-17",
+        "scenarioType": 1,
+        "forecastYears": 5,
+        "sumFcfPv": 366988086518.14,
+        "terminalGrowthRate": 0.03,
+        "terminalValue": 2221610705413.509,
+        "terminalValuePv": 1511990916454.7368,
+        "enterpriseValueEv": 1878979002972.877,
+        "wacc": 0.08
+      },
+      "last": {
+        "stockCode": "600519",
+        "stockName": "贵州茅台",
+        "reportPeriodEnd": "2025-12-31",
+        "publishDate": "2026-04-17",
+        "scenarioType": 3,
+        "forecastYears": 5,
+        "sumFcfPv": 264581984164.94412,
+        "terminalGrowthRate": 0.01,
+        "terminalValue": 673923577060.5845,
+        "terminalValuePv": 382402336326.1185,
+        "enterpriseValueEv": 646984320491.0626,
+        "wacc": 0.12
+      },
+      "coverage": null,
+      "cache": {
+        "archive": {},
+        "coverage": [],
+        "query_writes": false,
+        "query_provider_calls": false
+      },
+      "seconds": 0.942
+    },
+    "33": {
+      "status": 200,
+      "total": 6,
+      "first": {
+        "ts_code": "600519.SH",
+        "stock_name": "贵州茅台",
+        "end_date": "2025-03-31",
+        "publish_date": "2025-04-30",
+        "report_type": "1",
+        "ebit": 36752638571.88,
+        "fin_exp_int_exp": 2430564.85,
+        "total_revenue": 51443450583.77,
+        "revenue": 50600957885.78,
+        "int_income": 842492697.99,
+        "int_exp": 47946102.54,
+        "total_cogs": 14426048417.43,
+        "oper_cost": 4061430550.43,
+        "sell_exp": 1495322480.9,
+        "admin_exp": 1919959143.43,
+        "fin_exp": -282549536.99,
+        "biz_tax_surchg": 7164819273.48,
+        "fv_value_chg_gain": 652973.61,
+        "invest_income": 265351.99,
+        "operate_profit": 37036598228.0,
+        "non_oper_income": 16421712.88,
+        "non_oper_exp": 21566291.09,
+        "total_profit": 37031453649.79,
+        "income_tax": 9256817638.18,
+        "n_income": 27774636011.61,
+        "n_income_attr_p": 26847474238.76,
+        "minority_gain": 927161772.85,
+        "basic_eps": 21.38,
+        "diluted_eps": 21.38,
+        "oth_compr_income": 3280481.68,
+        "t_compr_income": 27777916493.29
+      },
+      "last": {
+        "ts_code": "600519.SH",
+        "stock_name": "贵州茅台",
+        "end_date": "2026-06-30",
+        "publish_date": "2026-08-15",
+        "report_type": "1",
+        "ebit": 61144817716.07,
+        "ebitda": 62352208332.29,
+        "fin_exp_int_exp": 21034591.16,
+        "total_revenue": 92278072083.21,
+        "revenue": 90703260964.48,
+        "int_income": 1574811118.73,
+        "int_exp": 76587662.57,
+        "total_cogs": 30913571116.17,
+        "oper_cost": 9473762565.88,
+        "sell_exp": 3206308341.53,
+        "admin_exp": 3635355263.82,
+        "fin_exp": -243237716.96,
+        "biz_tax_surchg": 14682159453.47,
+        "fv_value_chg_gain": 22082651.62,
+        "invest_income": 1013870.58,
+        "operate_profit": 61411291686.27,
+        "non_oper_income": 35315234.56,
+        "non_oper_exp": 8187743.54,
+        "total_profit": 61438419177.29,
+        "income_tax": 15405088610.51,
+        "n_income": 46033330566.78,
+        "n_income_attr_p": 44516880421.86,
+        "minority_gain": 1516450144.92,
+        "basic_eps": 35.57,
+        "diluted_eps": 35.57,
+        "oth_compr_income": 27974688.63,
+        "t_compr_income": 46061305255.41
+      },
+      "coverage": null,
+      "cache": null,
+      "seconds": 0.623
+    },
+    "34": {
+      "status": 200,
+      "total": 6,
+      "first": {
+        "ts_code": "600519.SH",
+        "stock_name": "贵州茅台",
+        "end_date": "2025-03-31",
+        "publish_date": "2025-04-30",
+        "report_type": "1",
+        "n_cashflow_act": 8809195646.38,
+        "c_inf_fr_operate_a": 50584251289.87,
+        "c_fr_sale_sg": 56144062118.93,
+        "c_paid_goods_s": 2663148395.47,
+        "c_paid_to_for_empl": 7662338317.82,
+        "c_paid_for_taxes": 22168159368.57,
+        "st_cash_out_act": 41775055643.49,
+        "n_cashflow_inv_act": -624221953.78,
+        "c_pay_acq_const_fiolta": 901104348.81,
+        "n_cash_flows_fnc_act": -1607488478.75,
+        "eff_fx_flu_cash": 832584.65,
+        "n_incr_cash_cash_equ": 6578317798.5,
+        "c_cash_equ_beg_period": 169970089257.83,
+        "c_cash_equ_end_period": 176548407056.33
+      },
+      "last": {
+        "ts_code": "600519.SH",
+        "stock_name": "贵州茅台",
+        "end_date": "2026-06-30",
+        "publish_date": "2026-08-15",
+        "report_type": "1",
+        "n_cashflow_act": 70690750119.06,
+        "c_inf_fr_operate_a": 109245728301.02,
+        "c_fr_sale_sg": 98421697395.39,
+        "c_paid_goods_s": 6118893646.05,
+        "c_paid_to_for_empl": 10296088177.23,
+        "c_paid_for_taxes": 42263192495.42,
+        "st_cash_out_act": 38554978181.96,
+        "n_cashflow_inv_act": 25640543520.6,
+        "c_pay_acq_const_fiolta": 832142752.28,
+        "n_cash_flows_fnc_act": -37944297802.12,
+        "eff_fx_flu_cash": -1509802.64,
+        "n_incr_cash_cash_equ": 58385486034.9,
+        "c_cash_equ_beg_period": 126425609447.72,
+        "c_cash_equ_end_period": 184811095482.62
+      },
+      "coverage": null,
+      "cache": null,
+      "seconds": 0.596
+    },
+    "35": {
+      "status": 200,
+      "total": 6,
+      "first": {
+        "ts_code": "600519.SH",
+        "stock_name": "贵州茅台",
+        "end_date": "2025-03-31",
+        "publish_date": "2025-04-30",
+        "report_type": "1",
+        "total_share": 1256197800.0,
+        "total_assets": 312368697395.05,
+        "total_cur_assets": 266506714239.54,
+        "money_cap": 52199240419.27,
+        "notes_receiv": 2127459387.2,
+        "accounts_receiv": 15199312.09,
+        "prepayment": 42883171.93,
+        "inventories": 54798455069.13,
+        "total_nca": 45861983155.51,
+        "invest_real_estate": 7389655.49,
+        "fix_assets": 21548454010.53,
+        "cip": 2798544583.47,
+        "intan_assets": 8782112970.74,
+        "defer_tax_assets": 5161058373.53,
+        "total_liab": 44178362224.66,
+        "total_cur_liab": 43870177560.85,
+        "acct_payable": 3744537818.44,
+        "payroll_payable": 796907587.53,
+        "taxes_payable": 7669801805.67,
+        "total_ncl": 308184663.81,
+        "defer_tax_liab": 66555097.25,
+        "total_hldr_eqy_inc_min_int": 268190335170.39,
+        "total_hldr_eqy_exc_min_int": 258357842676.41,
+        "cap_rese": 1374964415.72,
+        "surplus_rese": 46635793479.39,
+        "undistr_porfit": 209634889443.81,
+        "minority_int": 9832492493.98,
+        "total_liab_hldr_eqy": 312368697395.05
+      },
+      "last": {
+        "ts_code": "600519.SH",
+        "stock_name": "贵州茅台",
+        "end_date": "2026-06-30",
+        "publish_date": "2026-08-15",
+        "report_type": "1",
+        "total_share": 1250081601.0,
+        "total_assets": 309050784569.31,
+        "total_cur_assets": 260724668103.4,
+        "money_cap": 53518798979.08,
+        "accounts_receiv": 570895.04,
+        "prepayment": 16190168.54,
+        "oth_receiv": 47328677.41,
+        "inventories": 61317208371.3,
+        "total_nca": 48326116465.91,
+        "lt_eqt_invest": 147198786.54,
+        "invest_real_estate": 2716218.3,
+        "fix_assets": 22220890242.73,
+        "cip": 2481191369.98,
+        "intan_assets": 8578743700.95,
+        "defer_tax_assets": 6436890174.31,
+        "total_liab": 46954432394.95,
+        "total_cur_liab": 46645073675.32,
+        "acct_payable": 3509015535.31,
+        "payroll_payable": 375947883.69,
+        "taxes_payable": 6923321600.48,
+        "oth_payable": 6791660124.62,
+        "total_ncl": 309358719.63,
+        "defer_tax_liab": 71049838.47,
+        "total_hldr_eqy_inc_min_int": 262096352174.36,
+        "total_hldr_eqy_exc_min_int": 251253594419.5,
+        "cap_rese": 1577095.18,
+        "surplus_rese": 49251429608.71,
+        "undistr_porfit": 199683216816.2,
+        "minority_int": 10842757754.86,
+        "total_liab_hldr_eqy": 309050784569.31
+      },
+      "coverage": null,
+      "cache": null,
+      "seconds": 0.666
+    },
+    "67": {
+      "status": 200,
+      "total": 1,
+      "first": {
+        "stockCode": "600519",
+        "stockName": "贵州茅台",
+        "financeScore": "97.5",
+        "financeScoreAvg": "50.0",
+        "idu4Lv1Id": "340000",
+        "idu4Lv1Name": "食品饮料",
+        "idu4Lv2Id": "340500",
+        "idu4Lv2Name": "白酒Ⅱ",
+        "idu4Lv3Id": "340501",
+        "idu4Lv3Name": "白酒Ⅲ"
+      },
+      "last": {
+        "stockCode": "600519",
+        "stockName": "贵州茅台",
+        "financeScore": "97.5",
+        "financeScoreAvg": "50.0",
+        "idu4Lv1Id": "340000",
+        "idu4Lv1Name": "食品饮料",
+        "idu4Lv2Id": "340500",
+        "idu4Lv2Name": "白酒Ⅱ",
+        "idu4Lv3Id": "340501",
+        "idu4Lv3Name": "白酒Ⅲ"
+      },
+      "coverage": [
+        {
+          "industryCode": "340501",
+          "period": "2025-12-31",
+          "constituents": 20,
+          "valid_metric_count": 20
+        }
+      ],
+      "cache": null,
+      "seconds": 0.69
+    },
+    "75": {
+      "status": 200,
+      "total": 6,
+      "first": {
+        "stockCode": "600519",
+        "stockName": "贵州茅台",
+        "year": "2026",
+        "type": "0106",
+        "f2220": "3"
+      },
+      "last": {
+        "stockCode": "600519",
+        "stockName": "贵州茅台",
+        "year": "2025",
+        "type": "0103",
+        "f2220": "6"
+      },
+      "coverage": null,
+      "cache": {
+        "archive": {},
+        "coverage": [],
+        "query_writes": false,
+        "query_provider_calls": false
+      },
+      "seconds": 0.879
+    },
+    "79": {
+      "status": 200,
+      "total": 1,
+      "first": {
+        "stockCode": "600519",
+        "stockName": "贵州茅台",
+        "industryCode": "340501",
+        "industryName": "白酒Ⅲ",
+        "profitabilityScore": 97.5,
+        "industryProfitabilityScore": 50.0
+      },
+      "last": {
+        "stockCode": "600519",
+        "stockName": "贵州茅台",
+        "industryCode": "340501",
+        "industryName": "白酒Ⅲ",
+        "profitabilityScore": 97.5,
+        "industryProfitabilityScore": 50.0
+      },
+      "coverage": [
+        {
+          "industryCode": "340501",
+          "period": "2025-12-31",
+          "constituents": 20,
+          "valid_metric_count": 20
+        }
+      ],
+      "cache": null,
+      "seconds": 0.644
+    },
+    "81": {
+      "status": 200,
+      "total": 1,
+      "first": {
+        "stockCode": "600519",
+        "stockName": "贵州茅台",
+        "operationRisk": "经营现金流/净利润为1.54倍。〔来源：Tushare原始合并报表；证券600519.SH，报告期2026-06-30；利润表披露2026-08-15、现金流量表披露2026-08-15、资产负债表披露2026-08-15；分别核验revenue/n_income、n_cashflow_act、total_assets/total_liab字段〕",
+        "investmentRiskConclusion": "截至2026-06-30累计营业收入907.03亿元，净利润460.33亿元，经营活动现金流量净额706.91亿元。期末总资产3090.51亿元、总负债469.54亿元，资产负债率15.19%。经营现金流为正，报告期经营活动现金净流入。〔来源：Tushare原始合并报表；证券600519.SH，报告期2026-06-30；利润表披露2026-08-15、现金流量表披露2026-08-15、资产负债表披露2026-08-15；分别核验revenue/n_income、n_cashflow_act、total_assets/total_liab字段〕"
+      },
+      "last": {
+        "stockCode": "600519",
+        "stockName": "贵州茅台",
+        "operationRisk": "经营现金流/净利润为1.54倍。〔来源：Tushare原始合并报表；证券600519.SH，报告期2026-06-30；利润表披露2026-08-15、现金流量表披露2026-08-15、资产负债表披露2026-08-15；分别核验revenue/n_income、n_cashflow_act、total_assets/total_liab字段〕",
+        "investmentRiskConclusion": "截至2026-06-30累计营业收入907.03亿元，净利润460.33亿元，经营活动现金流量净额706.91亿元。期末总资产3090.51亿元、总负债469.54亿元，资产负债率15.19%。经营现金流为正，报告期经营活动现金净流入。〔来源：Tushare原始合并报表；证券600519.SH，报告期2026-06-30；利润表披露2026-08-15、现金流量表披露2026-08-15、资产负债表披露2026-08-15；分别核验revenue/n_income、n_cashflow_act、total_assets/total_liab字段〕"
+      },
+      "coverage": null,
+      "cache": {
+        "archive": {},
+        "coverage": [],
+        "query_writes": false,
+        "query_provider_calls": false
+      },
+      "seconds": 1.207
+    },
+    "82": {
+      "status": 200,
+      "total": 1,
+      "first": {
+        "stockCode": "600519",
+        "stockName": "贵州茅台",
+        "fundConclusion": "截至2026-06-30累计营业收入907.03亿元，净利润460.33亿元，经营活动现金流量净额706.91亿元。营业收入同比+1.47%，净利润同比-2.03%。〔来源：Tushare原始合并报表；证券600519.SH，报告期2026-06-30；利润表披露2026-08-15、现金流量表披露2026-08-15、资产负债表披露2026-08-15；分别核验revenue/n_income、n_cashflow_act、total_assets/total_liab字段〕",
+        "financialHealth": "期末总资产3090.51亿元、总负债469.54亿元，资产负债率15.19%。经营现金流/净利润为1.54倍。〔来源：Tushare原始合并报表；证券600519.SH，报告期2026-06-30；利润表披露2026-08-15、现金流量表披露2026-08-15、资产负债表披露2026-08-15；分别核验revenue/n_income、n_cashflow_act、total_assets/total_liab字段〕"
+      },
+      "last": {
+        "stockCode": "600519",
+        "stockName": "贵州茅台",
+        "fundConclusion": "截至2026-06-30累计营业收入907.03亿元，净利润460.33亿元，经营活动现金流量净额706.91亿元。营业收入同比+1.47%，净利润同比-2.03%。〔来源：Tushare原始合并报表；证券600519.SH，报告期2026-06-30；利润表披露2026-08-15、现金流量表披露2026-08-15、资产负债表披露2026-08-15；分别核验revenue/n_income、n_cashflow_act、total_assets/total_liab字段〕",
+        "financialHealth": "期末总资产3090.51亿元、总负债469.54亿元，资产负债率15.19%。经营现金流/净利润为1.54倍。〔来源：Tushare原始合并报表；证券600519.SH，报告期2026-06-30；利润表披露2026-08-15、现金流量表披露2026-08-15、资产负债表披露2026-08-15；分别核验revenue/n_income、n_cashflow_act、total_assets/total_liab字段〕"
+      },
+      "coverage": null,
+      "cache": {
+        "archive": {},
+        "coverage": [],
+        "query_writes": false,
+        "query_provider_calls": false
+      },
+      "seconds": 0.93
+    },
+    "83": {
+      "status": 200,
+      "total": 1,
+      "first": {
+        "stockCode": "600519",
+        "stockName": "贵州茅台",
+        "growthSpace": "已披露报告中的增长表现：营业收入同比+1.47%，净利润同比-2.03%。〔来源：Tushare原始合并报表；证券600519.SH，报告期2026-06-30；利润表披露2026-08-15、现金流量表披露2026-08-15、资产负债表披露2026-08-15；分别核验revenue/n_income、n_cashflow_act、total_assets/total_liab字段〕",
+        "devProspectConclusion": "截至2026-06-30累计营业收入907.03亿元，净利润460.33亿元，经营活动现金流量净额706.91亿元。最近已披露同期比较：营业收入同比+1.47%，净利润同比-2.03%。〔来源：Tushare原始合并报表；证券600519.SH，报告期2026-06-30；利润表披露2026-08-15、现金流量表披露2026-08-15、资产负债表披露2026-08-15；分别核验revenue/n_income、n_cashflow_act、total_assets/total_liab字段〕"
+      },
+      "last": {
+        "stockCode": "600519",
+        "stockName": "贵州茅台",
+        "growthSpace": "已披露报告中的增长表现：营业收入同比+1.47%，净利润同比-2.03%。〔来源：Tushare原始合并报表；证券600519.SH，报告期2026-06-30；利润表披露2026-08-15、现金流量表披露2026-08-15、资产负债表披露2026-08-15；分别核验revenue/n_income、n_cashflow_act、total_assets/total_liab字段〕",
+        "devProspectConclusion": "截至2026-06-30累计营业收入907.03亿元，净利润460.33亿元，经营活动现金流量净额706.91亿元。最近已披露同期比较：营业收入同比+1.47%，净利润同比-2.03%。〔来源：Tushare原始合并报表；证券600519.SH，报告期2026-06-30；利润表披露2026-08-15、现金流量表披露2026-08-15、资产负债表披露2026-08-15；分别核验revenue/n_income、n_cashflow_act、total_assets/total_liab字段〕"
+      },
+      "coverage": null,
+      "cache": {
+        "archive": {},
+        "coverage": [],
+        "query_writes": false,
+        "query_provider_calls": false
+      },
+      "seconds": 0.925
+    },
+    "84": {
+      "status": 503,
+      "error": {
+        "error": "data_source_unavailable"
+      },
+      "seconds": 0.586
+    }
+  },
+  "notes": [
+    "Remote connections declared READ ONLY before queries; no remote DDL, migration or writes.",
+    "600519.SH report window 2025-01-01 through 2026-10-31; latest stored evidence only, not all-market coverage acceptance.",
+    "048,056,057,058,062 require new archive migration/offline collection; current remote table absent.",
+    "040 only complete SW populations have ranks; 078 current complete SW industry contains 20 members.",
+    "080 independent financial-dcf-scenarios-v1, not provider-equivalent assumptions.",
+    "Additional independent 067/075/079/081/082/083 returned actual facts/scores200 on remote read-only database;084 needs new business cache migration, verified separately with five official product rows in local SQLite."
+  ]
+}

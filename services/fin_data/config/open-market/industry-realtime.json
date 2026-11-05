@@ -1,0 +1,1 @@
+{"version":1,"jobs":[{"dataset":"industry_tree","subject":"*","start":"2020-01-01","end":"2026-11-06"},{"dataset":"industry_members","subject":"801780.SI","start":"2020-01-01","end":"2026-11-06"},{"dataset":"rt_industry","subject":"801780.SI","start":"2026-11-06","end":"2026-11-06"},{"dataset":"rt_industry_stocks","subject":"801780.SI","start":"2026-11-06","end":"2026-11-06"}]}

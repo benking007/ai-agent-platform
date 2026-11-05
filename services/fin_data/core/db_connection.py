@@ -117,6 +117,14 @@ def _adapt_sql(sql: str, for_mysql: bool) -> str:
             "AUTO_INCREMENT", "INNODB", "UNIQUE", "SUBSTRING",
             "CURDATE", "DATE_SUB", "DATE_ADD", "NOW",
         }
+        # DATE is also a valid identifier used throughout legacy reads. Restore
+        # it as a type only in DDL constraint/type positions, retaining quoted
+        # date columns in SELECT/INSERT and existing statement rewrites.
+        if re.match(r"^\s*(?:CREATE|ALTER)\s+TABLE\b", sql, flags=re.IGNORECASE):
+            sql = re.sub(
+                r"`date`(?=\s*(?:NOT\s+NULL\b|NULL\b|DEFAULT\b|COMMENT\b|PRIMARY\b|UNIQUE\b|[,)]|;?\s*$))",
+                "DATE", sql, flags=re.IGNORECASE,
+            )
         for kw in _SQL_KW:
             sql = sql.replace(f"`{kw}`", kw)
             sql = sql.replace(f"`{kw.lower()}`", kw.lower())

@@ -1,0 +1,369 @@
+{
+  "scope": "actual_official_rows_isolated_sqlite_local_read_only_query_verification",
+  "remote_database_writes": false,
+  "master_roles": "Only previously read-only-verified core IDs/symbols copied into isolated SQLite",
+  "checks": [
+    {
+      "product": "stock_names",
+      "result": "verified",
+      "rows": 3,
+      "sample": [
+        {
+          "changeDate": "2006-10-09",
+          "changeReason": "其他",
+          "stockName": "恒生电子",
+          "stockCode": "600570"
+        }
+      ]
+    },
+    {
+      "product": "index_master",
+      "result": "verified",
+      "rows": 1,
+      "sample": [
+        {
+          "indexCode": "000300",
+          "indexName": "沪深300",
+          "exchangeCode": "SH",
+          "currencyCode": "CNY",
+          "publisherName": "中证指数有限公司、上海证券交易所",
+          "baseDate": "2004-12-31",
+          "basePoint": 1000.0,
+          "launchDate": "2005-04-08"
+        }
+      ]
+    },
+    {
+      "product": "index_daily",
+      "result": "verified",
+      "rows": 4,
+      "sample": [
+        {
+          "indexCode": "000300",
+          "indexName": "沪深300",
+          "date": "2026-11-05",
+          "previousClosePrice": 4101.335,
+          "prevClosePrice": 4101.335,
+          "openPrice": 4065.7238,
+          "highPrice": 4136.7983,
+          "lowPrice": 4065.7238,
+          "closePrice": 4113.4112,
+          "volume": 24197994600.0,
+          "tradingAmountCny": 622088649120.6
+        }
+      ]
+    },
+    {
+      "product": "index_trend",
+      "result": "verified",
+      "rows": 5,
+      "sample": [
+        {
+          "indexCode": "000300",
+          "indexName": "沪深300",
+          "date": "2026-11-05",
+          "ma5d": 4045.20798,
+          "ma10d": 4061.0171100000007,
+          "ma20d": 4126.013150000001,
+          "ma30d": 4229.408093333334,
+          "ma60d": 4414.793614999999,
+          "ma120d": 4611.40877,
+          "ma250d": 4634.564978399999,
+          "expma12": 4088.440561657972,
+          "macdDiff": -92.50632913346499,
+          "macdDea": -105.54453427406803,
+          "macd": 26.07641028120608,
+          "dma": -300.97691399999894,
+          "dmaDma": -300.97691399999894,
+          "dmaAma": -318.8160657999996,
+          "mtm": -38.69640000000072,
+          "mtmMtm": -38.69640000000072,
+          "trix": -0.38091540929770323,
+          "trixTrix": -0.38091540929770323,
+          "trixTrma": -0.4043290998100213,
+          "priceOscillator": -1.9584321974349628,
+          "rateOfChange": -0.9319700674423929,
+          "atr": 70.41351675134386,
+          "atrTr": 71.07450000000017,
+          "dmiAdx": 56.460133222385686,
+          "dmiAdxr": 48.27884687825837,
+          "dmiPdi": 14.274971519622701,
+          "dmiMdi": 31.737010166511503,
+          "macdBar": 26.07641028120608,
+          "bbi": 4085.9520541666666,
+          "bbibollBbi": 4085.9520541666666,
+          "bollMid": 4126.013150000001,
+          "bollUpper": 4310.543157849136,
+          "bollLower": 3941.483142150865,
+          "bbibollUpper": 4211.346185490717,
+          "bbibollLower": 3960.557922842616,
+          "bbiBollUpper": 4211.346185490717,
+          "bbiBollLower": 3960.557922842616,
+          "envUpper": 4304.678136600001,
+          "envLower": 3817.3560834000004,
+          "kdjK": 63.15165593480701,
+          "kdjD": 45.94369921539821,
+          "kdjJ": 97.5675693736246,
+          "rsi5d": 62.516316310807575,
+          "rsi6d": 57.817855211515166,
+          "rsi14d": 42.28168358130971,
+          "bias6d": 1.7001474479999275,
+          "bias": 1.2357546546410276,
+          "bias24d": -1.1537022942925335,
+          "obv": 8163441804.0,
+          "pvt": 100047122.61262614,
+          "wad": 1413.7476000000015,
+          "mfi": 53.82833367633888,
+          "wvad": 456140.8614346981,
+          "adtm": -0.46428822741272724,
+          "adtmMa": -0.621312875406689,
+          "dkx": 4079.295933730159,
+          "ar": 76.81023456958698,
+          "br": 39.83130238107807,
+          "psy": 41.66666666666667,
+          "volumeRatio": 1.0968421734533655
+        }
+      ]
+    },
+    {
+      "product": "stock_trend",
+      "result": "verified",
+      "rows": 5,
+      "sample": [
+        {
+          "stockCode": "600570",
+          "stockName": "恒生电子",
+          "date": "2026-11-05",
+          "ma5d": 20.798,
+          "ma10d": 20.47,
+          "ma20d": 20.1442773365753,
+          "ma30d": 20.01744672042728,
+          "ma60d": 20.824124873907433,
+          "ma120d": 21.760452570794044,
+          "ma250d": 25.394394345076716,
+          "expma12": 20.54662463073068,
+          "macdDiff": 0.18918032154821773,
+          "macdDea": -0.04863249373666166,
+          "macd": 0.4756256305697588,
+          "dma": -0.051474469536621825,
+          "dmaDma": -0.051474469536621825,
+          "dmaAma": -0.5331785551104652,
+          "mtm": 1.719579652596778,
+          "mtmMtm": 1.719579652596778,
+          "trix": 0.06666481134161976,
+          "trixTrix": 0.06666481134161976,
+          "trixTrma": -0.060850887007125966,
+          "priceOscillator": 3.2452028558887824,
+          "rateOfChange": 8.636581360880465,
+          "atr": 0.707602423058073,
+          "atrTr": 0.4700000000000024,
+          "dmiAdx": 20.26257267389879,
+          "dmiAdxr": 24.435374556105266,
+          "dmiPdi": 29.481221870363,
+          "dmiMdi": 17.24621754461327,
+          "macdBar": 0.4756256305697588,
+          "bbi": 20.60025367927884,
+          "bbibollBbi": 20.60025367927884,
+          "bollMid": 20.1442773365753,
+          "bollUpper": 21.549451037310913,
+          "bollLower": 18.739103635839687,
+          "bbibollUpper": 21.30519066963325,
+          "bbibollLower": 19.895316688924428,
+          "bbiBollUpper": 21.30519066963325,
+          "bbiBollLower": 19.895316688924428,
+          "envUpper": 21.6982,
+          "envLower": 19.241799999999998,
+          "kdjK": 77.11822486955026,
+          "kdjD": 63.407105930965216,
+          "kdjJ": 104.54046274672035,
+          "rsi5d": 73.49968229846569,
+          "rsi6d": 71.14238866227315,
+          "rsi14d": 61.80971785082258,
+          "bias6d": 5.059499716668004,
+          "bias": 6.1681945528773845,
+          "bias24d": 8.22567746804516,
+          "obv": 22298510.96999998,
+          "pvt": 1411390.0797831607,
+          "wad": 4.2629358283624725,
+          "mfi": 74.1848221891005,
+          "wvad": 626979.5968917074,
+          "adtm": 0.3374845146384508,
+          "adtmMa": 0.010041411237547163,
+          "dkx": 20.345239997351115,
+          "ar": 127.78906109982178,
+          "br": 119.89117369883853,
+          "psy": 58.333333333333336,
+          "volumeRatio": 0.8310247337905494
+        }
+      ]
+    },
+    {
+      "product": "stock_performance",
+      "result": "verified",
+      "rows": 5,
+      "sample": [
+        {
+          "stockCode": "600570",
+          "stockName": "恒生电子",
+          "date": "2026-11-05",
+          "changeStatus": 1,
+          "consecutiveChangeDays": 4
+        }
+      ]
+    },
+    {
+      "product": "stock_limit_status",
+      "result": "verified",
+      "rows": 5,
+      "sample": [
+        {
+          "stockCode": "600570",
+          "stockName": "恒生电子",
+          "date": "2026-11-05",
+          "limitFlag": 0,
+          "prevClosePriceAdj": 21.56,
+          "keepLimitUpDays": 0,
+          "keepLimitDownDays": 0
+        }
+      ]
+    },
+    {
+      "product": "hk_adjusted",
+      "result": "verified",
+      "rows": 5,
+      "sample": [
+        {
+          "stockCode": "00700",
+          "stockName": "腾讯控股",
+          "date": "2026-11-05",
+          "previousClosePrice": 401.6,
+          "prevClosePrice": 401.6,
+          "openPrice": 413.8,
+          "highPrice": 431.2,
+          "lowPrice": 410.2,
+          "closePrice": 430.4,
+          "volume": 56903938.0,
+          "tradingAmountCny": 24168809665446.0
+        }
+      ]
+    },
+    {
+      "product": "hk_trend",
+      "result": "verified",
+      "rows": 5,
+      "sample": [
+        {
+          "stockCode": "00700",
+          "stockName": "腾讯控股",
+          "date": "2026-11-05",
+          "ma5d": 401.0,
+          "ma10d": 392.7799999999999,
+          "ma20d": 403.03000000000003,
+          "ma30d": 412.41333333333347,
+          "ma60d": 426.49,
+          "ma120d": 440.1966666666667,
+          "ma250d": 500.76334329279985,
+          "expma12": 400.8540776554646,
+          "macdDiff": -6.649411792092053,
+          "macdDea": -10.415167986198677,
+          "macd": 7.5315123882132475,
+          "dma": -29.6280000000001,
+          "dmaDma": -29.6280000000001,
+          "dmaAma": -30.452400000000047,
+          "mtm": 20.0,
+          "mtmMtm": 20.0,
+          "trix": -0.3997311053201757,
+          "trixTrix": -0.3997311053201757,
+          "trixTrma": -0.43347846910243604,
+          "priceOscillator": -0.5036845892365406,
+          "rateOfChange": 4.873294346978558,
+          "atr": 12.331631150066723,
+          "atrTr": 29.599999999999966,
+          "dmiAdx": 20.892812299403367,
+          "dmiAdxr": 15.539796487461249,
+          "dmiPdi": 32.88656075217057,
+          "dmiMdi": 22.262725417347948,
+          "macdBar": 7.5315123882132475,
+          "bbi": 401.30833333333334,
+          "bbibollBbi": 401.30833333333334,
+          "bollMid": 403.03000000000003,
+          "bollUpper": 437.72738318663244,
+          "bollLower": 368.3326168133676,
+          "bbibollUpper": 417.10492622478637,
+          "bbibollLower": 385.5117404418803,
+          "bbiBollUpper": 417.10492622478637,
+          "bbiBollLower": 385.5117404418803,
+          "envUpper": 416.3467999999999,
+          "envLower": 369.2131999999999,
+          "kdjK": 73.4573259412294,
+          "kdjD": 49.9495167770537,
+          "kdjJ": 120.47294426958081,
+          "rsi5d": 85.63805781928822,
+          "rsi6d": 81.1823508837503,
+          "rsi14d": 61.51250936632938,
+          "bias6d": 8.385797028456281,
+          "bias": 9.79591836734695,
+          "bias24d": 5.905511811023593,
+          "obv": -228767266.0,
+          "pvt": 4570192.909344679,
+          "wad": -139.96113810000088,
+          "mfi": 58.99856659083177,
+          "wvad": 1650696.2938109785,
+          "adtm": -0.232876712328767,
+          "adtmMa": -0.5235884359452474,
+          "dkx": 397.66698412698406,
+          "ar": 103.91236306729279,
+          "br": 94.01595744680856,
+          "psy": 66.66666666666666,
+          "volumeRatio": 2.7222785377544096
+        }
+      ]
+    },
+    {
+      "product": "hk_turnover",
+      "result": "verified",
+      "rows": 1,
+      "sample": [
+        {
+          "stockCode": "00700",
+          "stockName": "腾讯控股",
+          "date": "2026-11-05",
+          "turnover": 0.63,
+          "turnover1w": 1.54,
+          "turnover1m": 5.63,
+          "turnover3m": 15.290000000000004,
+          "turnover6m": 38.63
+        }
+      ]
+    },
+    {
+      "product": "hk_valuation",
+      "result": "verified",
+      "rows": 1,
+      "sample": [
+        {
+          "stockCode": "00700",
+          "stockName": "腾讯控股",
+          "sharesTotal": 9092644829.0,
+          "sharesFloat": 9092644829.0,
+          "marketCap": 3913474334401.6,
+          "marketCapFloat": 3913474334401.6
+        }
+      ]
+    }
+  ],
+  "hk_unit_evidence": {
+    "day": "20261105",
+    "close": 430.4,
+    "volume_shares": 56903938.0,
+    "metrics": {
+      "total_share": 9092644829,
+      "free_share": 9092644829,
+      "total_mv": 3913474334401.6,
+      "free_mv": 3913474334401.6,
+      "turnover_ratio": 0.63
+    },
+    "total_mv_to_close_times_share": 1.0000000000000002,
+    "turnover_pct_from_total_shares": 0.6258238287116538
+  }
+}

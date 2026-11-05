@@ -1,0 +1,78 @@
+{
+  "jobs": [
+    {
+      "dataset": "index_master",
+      "subject": "000300.SH",
+      "start": "2026-01-01",
+      "end": "2026-11-05",
+      "status": "collected",
+      "snapshot_id": "d3b4036c1b5444fb9e8f47ac64a5309a"
+    },
+    {
+      "dataset": "index_daily",
+      "subject": "000300.SH",
+      "start": "2024-01-01",
+      "end": "2026-11-05",
+      "status": "collected",
+      "snapshot_id": "c179c98dbc214454b5e3743110731a12"
+    },
+    {
+      "dataset": "a_daily",
+      "subject": "600570.SH",
+      "start": "2024-01-01",
+      "end": "2026-11-05",
+      "status": "collected",
+      "snapshot_id": "f22f1a7d28014ada97ccc4eb4315941d"
+    },
+    {
+      "dataset": "a_factor",
+      "subject": "600570.SH",
+      "start": "2024-01-01",
+      "end": "2026-11-05",
+      "status": "collected",
+      "snapshot_id": "3ef44a454e934b3cbad9fb9975d72c3b"
+    },
+    {
+      "dataset": "hk_daily",
+      "subject": "00700.HK",
+      "start": "2024-01-01",
+      "end": "2026-11-05",
+      "status": "collected",
+      "snapshot_id": "3969db0bfaac43178139b9f7ef34aa6b"
+    },
+    {
+      "dataset": "hk_factor",
+      "subject": "00700.HK",
+      "start": "2024-01-01",
+      "end": "2026-11-05",
+      "status": "collected",
+      "snapshot_id": "9f1792c461824e7bb158a9ff1af734f7"
+    },
+    {
+      "dataset": "hk_metrics",
+      "subject": "00700.HK",
+      "start": "2026-01-01",
+      "end": "2026-11-05",
+      "status": "collected",
+      "snapshot_id": "5189bd86f4384a93afde54468ab5b4cc"
+    },
+    {
+      "dataset": "stock_names",
+      "subject": "600570.SH",
+      "start": "1900-01-01",
+      "end": "2026-11-05",
+      "status": "collected",
+      "snapshot_id": "f8c82366323f424d8a084b7f7737cf4b"
+    },
+    {
+      "dataset": "stock_limits",
+      "subject": "600570.SH",
+      "start": "2024-01-01",
+      "end": "2026-11-05",
+      "status": "collected",
+      "snapshot_id": "655aff381fc04e84804b58158667b2c3"
+    }
+  ],
+  "provider_calls": 9,
+  "database_scope": "local_sqlite"
+}

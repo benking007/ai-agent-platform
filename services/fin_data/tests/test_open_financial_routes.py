@@ -196,3 +196,39 @@ def test_invalid_financial_number_fails_before_emitting_a_success(data, value):
     client, path = data
     _copy_current_row(path, changes={'n_income': value})
     assert query(client).status_code == 503
+
+
+def test_canonical_backfill_selected_envelope_is_independently_verified(data):
+    client,path=data
+    with closing(get_connection(db_path=path)) as conn:
+        rows=conn.execute('SELECT rowid,statement_type,items_json FROM fundamental_financial_statement').fetchall()
+        for row in rows:
+            endpoint={'income':'a_income','bs':'a_balancesheet','cf':'a_cashflow'}[row['statement_type']]
+            envelope={'schema_version':1,'source':'tushare','endpoint':endpoint,'raw_count':2,'selected':json.loads(row['items_json'])}
+            conn.execute('UPDATE fundamental_financial_statement SET instrument_id=42,items_json=%s WHERE rowid=%s',(json.dumps(envelope),row['rowid']))
+        conn.commit()
+    for kind in ['income','bs','cf']:assert query(client,statement_type=kind).status_code==200
+
+
+def test_unidentified_duplicate_needs_independently_verified_exact_report(data):
+    client,path=data
+    with closing(get_connection(db_path=path)) as conn:
+        conn.execute("INSERT INTO fundamental_financial_statement VALUES(42,'income','2024-12-31','2025-04-28','4','{}',999,999)");conn.commit()
+    assert query(client).status_code==200
+    with closing(get_connection(db_path=path)) as conn:
+        conn.execute("INSERT INTO fundamental_financial_statement VALUES(42,'income','2024-09-30','2024-10-28','4','{}',999,999)");conn.commit()
+    assert query(client).status_code==503
+
+
+def test_verified_optional_nondefault_field_is_complementary_not_conflict(data):
+    client,path=data
+    _copy_current_row(path,changes={'ebit':110,'ebitda':120})
+    body=query(client).json()
+    assert body['total']==2 and body['items'][0]['n_income']==90
+    assert body['items'][0]['ebit']==110 and body['items'][0]['ebitda']==120
+    # An actual contradictory non-default field is still rejected.
+    with closing(get_connection(db_path=path)) as conn:
+        rows=conn.execute("SELECT rowid,items_json FROM fundamental_financial_statement WHERE instrument_id=600519 AND statement_type='income' AND report_type='4'").fetchall()
+        raw=json.loads(rows[0]['items_json']);raw['ebit']=111
+        conn.execute('UPDATE fundamental_financial_statement SET items_json=%s WHERE rowid=%s',(json.dumps(raw),rows[0]['rowid']));conn.commit()
+    assert query(client).status_code==503

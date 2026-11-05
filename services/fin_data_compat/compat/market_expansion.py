@@ -286,6 +286,11 @@ def map_response(op, request, body):
                     raise ValueError("Source date outside the requested window")
                 if op.mapper == "market_adjusted" and day > _day(body["anchor_date"]):
                     raise ValueError("Source date beyond the adjustment anchor")
+            if op.mapper in {"market_valuation_current","market_valuation_series","market_turnover"}:
+                # Malformed available facts are format errors even when the
+                # particular public subset does not project that numeric column.
+                for key in ("total_mv","circ_mv","turnover_rate_f","turnover_rate","pe","pe_ttm","pb","ps","ps_ttm"):
+                    if row.get(key) is not None:_number(row[key])
             if op.mapper == "market_valuation_current":
                 if day is None or _day(body.get("as_of")) != day:
                     raise ValueError("Missing or inconsistent valuation observation date")

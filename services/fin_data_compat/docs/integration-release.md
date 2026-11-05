@@ -11,7 +11,9 @@
 | 主站授权码接口 | `services/myfund/app/data_platform_sso.py` |
 | 主站授权页面 | `apps/shared/data-platform`，由 MyBot 和 MyFund 页面路由复用 |
 | fin-data 严格查询 | `services/fin_data/routes/open_data_routes.py` |
+| 原生产品读源与离线采集 | `services/fin_data/routes/open_*`、`financial_products`、`open_products` 与 `crawl_open_market_products.py` |
 | ifund 严格查询 | 独立项目 `backend/app/open_data/router.py` |
+| 隔离图表渲染 | `services/fin_data_chart` |
 
 ifund 基线为 `f2ddbeeaf5b4a9f3ce94cdabd7d4d98f818974ce`。本轮对应源码补丁见 `patches/ifund-open-data.patch`，包含查询蓝图、只读快照事务、测试和集成说明。目标 ifund 项目先执行 `git apply --check` 核对，出现冲突时按当前源码合并并重跑测试。
 
@@ -19,7 +21,7 @@ ifund 基线为 `f2ddbeeaf5b4a9f3ce94cdabd7d4d98f818974ce`。本轮对应源码�
 
 完整参考导入工具在开放服务目录运行。
 
-当前映射版本为 3，实际注册 33 项（3 full、30 partial）。300 项源码就绪表在 `docs/source-readiness.md`，真实第三方核验及可重复的双源比较工具见 `docs/reference-crosscheck-20261105.md`。发布条件仍包含目标环境实际数据的同标的、日期和披露期对照。
+当前映射版本为4，实际原生绑定及未发布项从 `compat/registry.py` 自动核对到 `docs/source-readiness.md`，不将完整目录草案计为已实现。真实第三方核验及可重复的双源比较工具见 `docs/reference-crosscheck-20261105.md`；本轮各域 `*-verification-*.json` 与 `*-audit-*.json` 分别列实际测试样本和边界。发布条件仍包含目标环境同标的、日期、披露期和数据水位验收。
 
 ```sh
 python scripts/import_reference.py /path/to/invetbot-api-reference-complete-20261105.md \
@@ -34,12 +36,14 @@ python scripts/import_reference.py /path/to/invetbot-api-reference-complete-2026
 
 1. 对目标环境固定主站、fin-data、ifund 和门户版本，备份各服务配置。
 2. ifund 部署严格只读蓝图，验证 JWT 保护和 `/api/open-data/v1/fund/nav` 的原始单位、累计、复权净值及分页。对货币及未核验类型确认整批拒绝，保持 50301，不用万份收益冒充单位净值。fin-data 部署严格查询路由，核对股票主档、日历和 market 权威读取。
+   按 [镜像缓存操作说明](mirror-cache-operations.md) 显式执行新表迁移与有限窗口采集。旧PMI未核验映射被阻断，使用新 `pmi-v2` 镜像；旧共享表修复默认dry-run，运维核对后再单独执行apply。代码上线本身不在生产自动迁移或回填。
 3. 主站执行 `20261105_data_platform_sso.sql` 对应的显式迁移，或使用现有 `scripts/migrate_schema.py --table data_platform_authorization_code` 运维流程，再按项目规范登记迁移。
 4. 主站配置 `DATA_PLATFORM_CLIENT_ID`、至少 32 字符的 `DATA_PLATFORM_CLIENT_SECRET`、精确 `DATA_PLATFORM_REDIRECT_URI`。授权入口为 `/data-platform/authorize`，服务端交换入口为 `/api/auth/data-platform/exchange`。
 5. 网关从 `.env.example` 配置自己的数据库、上游地址、服务凭证和共享 SSO 密钥。生产 MySQL 使用专用库，执行 `scripts/manage.py migrate`，运行时 `COMPAT_AUTO_MIGRATE=0`。
 6. `COMPAT_PUBLIC_ORIGIN` 为正式 API 门户源地址。`COMPAT_SSO_ORIGIN` 必须与主站 `MYBOT_WEB_PUBLIC_ORIGIN` 一致，`COMPAT_SSO_API_ORIGIN` 指向主站服务端 API。回调精确等于门户源加 `/console-api/callback`。
 7. 独立构建 API 门户以及提供主站授权页面的 MyBot/MyFund 前端。网关可通过 `COMPAT_WEB_DIST` 提供门户构建目录，也可由同源代理托管静态资源。
 8. TLS 与反向代理仅公开门户、控制台和已发布数据 API。内部服务凭证保持服务器端，正式 Key 从真实登录后的控制台创建。
+9. 如启用图表接口，部署内网图表服务，配置独立 `COMPAT_CHART_TOKEN`。核对worker内存/时限、中文字体与实际PNG输出，禁止远程资源配置。
 
 本机开发时可使用环回 HTTP。需显式让主站的 issuer、门户 SSO 源和实际浏览器使用的主机名称一致，避免把 localhost 与 127.0.0.1 混用。主站授权码 120 秒，门户发起的登录流程 10 分钟，SSO 数据持久化且支持多进程消费。
 
@@ -61,9 +65,9 @@ python scripts/import_reference.py /path/to/invetbot-api-reference-complete-2026
 # services/fin_data_compat
 PYTHONPATH=. python -m pytest -q tests
 # services/myfund
-PYTHONPATH=. DB_ENGINE=sqlite python -m pytest -q tests/test_data_platform_sso.py tests/test_data_platform_integration.py
+PYTHONPATH=. DB_ENGINE=sqlite MYFUND_DB_ENGINE=sqlite MYFUND_DB_NAME=myfund_test_data_platform python -m pytest -q tests/test_data_platform_sso.py tests/test_data_platform_integration.py
 # services/fin_data
-PYTHONPATH=. DB_TYPE=sqlite python -m pytest -q tests/test_open_data_routes.py tests/test_open_calendar_routes.py tests/test_open_financial_routes.py tests/test_open_search_routes.py
+PYTHONPATH=. DB_TYPE=sqlite python -m pytest -q tests/test_open*.py tests/test_supplementary_native.py tests/test_db_sql_adaptation.py tests/test_tushare_macro_routes.py tests/test_macro_leading_ingest.py
 # ifund/backend
 python -m pytest -q tests/test_open_data.py
 # apps/fin-data-api-web

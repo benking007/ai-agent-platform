@@ -1,0 +1,5417 @@
+{
+  "sf_month": [
+    {
+      "month": "202609",
+      "inc_month": 35476.0,
+      "inc_cumval": 274589.0,
+      "stk_endval": 468.17
+    },
+    {
+      "month": "202608",
+      "inc_month": 16581.0,
+      "inc_cumval": 239113.0,
+      "stk_endval": 464.8
+    },
+    {
+      "month": "202607",
+      "inc_month": 14068.0,
+      "inc_cumval": 222532.0,
+      "stk_endval": 463.28
+    },
+    {
+      "month": "202606",
+      "inc_month": 33671.0,
+      "inc_cumval": 208464.0,
+      "stk_endval": 462.06
+    },
+    {
+      "month": "202605",
+      "inc_month": 20293.0,
+      "inc_cumval": 174793.0,
+      "stk_endval": 458.81
+    },
+    {
+      "month": "202604",
+      "inc_month": 6238.0,
+      "inc_cumval": 154500.0,
+      "stk_endval": 456.88
+    },
+    {
+      "month": "202603",
+      "inc_month": 52240.0,
+      "inc_cumval": 148262.0,
+      "stk_endval": 456.46
+    },
+    {
+      "month": "202602",
+      "inc_month": 23837.0,
+      "inc_cumval": 96022.0,
+      "stk_endval": 451.4
+    },
+    {
+      "month": "202601",
+      "inc_month": 72185.0,
+      "inc_cumval": 72185.0,
+      "stk_endval": 449.11
+    },
+    {
+      "month": "202512",
+      "inc_month": 22075.0,
+      "inc_cumval": 356033.0,
+      "stk_endval": 442.12
+    },
+    {
+      "month": "202511",
+      "inc_month": 24926.0,
+      "inc_cumval": 333958.0,
+      "stk_endval": 440.07
+    },
+    {
+      "month": "202510",
+      "inc_month": 8178.0,
+      "inc_cumval": 309032.0,
+      "stk_endval": 437.71
+    },
+    {
+      "month": "202509",
+      "inc_month": 35299.0,
+      "inc_cumval": 300854.0,
+      "stk_endval": 437.08
+    }
+  ],
+  "repo_daily": [
+    {
+      "ts_code": "206180.SH",
+      "trade_date": "20261104",
+      "repo_maturity": "R6M",
+      "pre_close": 1.46,
+      "open": 1.51,
+      "high": 1.51,
+      "low": 1.51,
+      "close": 1.51,
+      "weight": 1.51,
+      "weight_r": null,
+      "amount": 29924.66268,
+      "num": 1
+    },
+    {
+      "ts_code": "206007.SH",
+      "trade_date": "20261104",
+      "repo_maturity": "R007",
+      "pre_close": 1.6,
+      "open": 2.5,
+      "high": 5.0,
+      "low": 0.1,
+      "close": 1.5,
+      "weight": 1.559,
+      "weight_r": null,
+      "amount": 6425326.748727,
+      "num": 6022
+    },
+    {
+      "ts_code": "206001.SH",
+      "trade_date": "20261104",
+      "repo_maturity": "R001",
+      "pre_close": 1.3,
+      "open": 2.6,
+      "high": 2.7,
+      "low": 1.25,
+      "close": 1.55,
+      "weight": 1.623,
+      "weight_r": null,
+      "amount": 1318908.56066,
+      "num": 1226
+    },
+    {
+      "ts_code": "206014.SH",
+      "trade_date": "20261104",
+      "repo_maturity": "R014",
+      "pre_close": 2.65,
+      "open": 2.55,
+      "high": 6.5,
+      "low": 0.1,
+      "close": 1.5,
+      "weight": 1.783,
+      "weight_r": null,
+      "amount": 2867971.555726,
+      "num": 1862
+    },
+    {
+      "ts_code": "206090.SH",
+      "trade_date": "20261104",
+      "repo_maturity": "R3M",
+      "pre_close": 1.44,
+      "open": 2.5,
+      "high": 2.5,
+      "low": 2.5,
+      "close": 2.5,
+      "weight": 2.5,
+      "weight_r": null,
+      "amount": 349.6,
+      "num": 4
+    },
+    {
+      "ts_code": "206030.SH",
+      "trade_date": "20261104",
+      "repo_maturity": "R1M",
+      "pre_close": 2.367,
+      "open": 1.5,
+      "high": 2.94,
+      "low": 0.1,
+      "close": 2.5,
+      "weight": 2.75,
+      "weight_r": null,
+      "amount": 103728.8177,
+      "num": 26
+    },
+    {
+      "ts_code": "206021.SH",
+      "trade_date": "20261104",
+      "repo_maturity": "R021",
+      "pre_close": 1.5,
+      "open": 2.5,
+      "high": 2.6,
+      "low": 1.5,
+      "close": 1.55,
+      "weight": 1.608,
+      "weight_r": null,
+      "amount": 40117.947,
+      "num": 27
+    },
+    {
+      "ts_code": "206365.SH",
+      "trade_date": "20261104",
+      "repo_maturity": "R1Y",
+      "pre_close": 3.712,
+      "open": 4.438,
+      "high": 4.438,
+      "low": 4.438,
+      "close": 4.438,
+      "weight": 4.438,
+      "weight_r": null,
+      "amount": 9999.89,
+      "num": 1
+    },
+    {
+      "ts_code": "131800.SZ",
+      "trade_date": "20261104",
+      "repo_maturity": "R-003",
+      "pre_close": 1.275,
+      "open": 1.2,
+      "high": 1.425,
+      "low": 1.1,
+      "close": 1.395,
+      "weight": 1.36,
+      "weight_r": null,
+      "amount": 267190.9,
+      "num": 7014
+    },
+    {
+      "ts_code": "131801.SZ",
+      "trade_date": "20261104",
+      "repo_maturity": "R-007",
+      "pre_close": 1.29,
+      "open": 1.16,
+      "high": 1.395,
+      "low": 1.16,
+      "close": 1.385,
+      "weight": 1.379,
+      "weight_r": null,
+      "amount": 1425940.3,
+      "num": 21838
+    },
+    {
+      "ts_code": "131802.SZ",
+      "trade_date": "20261104",
+      "repo_maturity": "R-014",
+      "pre_close": 1.3,
+      "open": 1.2,
+      "high": 1.355,
+      "low": 1.2,
+      "close": 1.345,
+      "weight": 1.322,
+      "weight_r": null,
+      "amount": 34959.6,
+      "num": 1555
+    },
+    {
+      "ts_code": "131803.SZ",
+      "trade_date": "20261104",
+      "repo_maturity": "R-028",
+      "pre_close": 1.295,
+      "open": 1.2,
+      "high": 1.42,
+      "low": 1.2,
+      "close": 1.335,
+      "weight": 1.357,
+      "weight_r": null,
+      "amount": 39492.5,
+      "num": 1588
+    },
+    {
+      "ts_code": "131805.SZ",
+      "trade_date": "20261104",
+      "repo_maturity": "R-091",
+      "pre_close": 1.28,
+      "open": 1.0,
+      "high": 1.35,
+      "low": 1.0,
+      "close": 1.32,
+      "weight": 1.296,
+      "weight_r": null,
+      "amount": 4402.9,
+      "num": 385
+    },
+    {
+      "ts_code": "131806.SZ",
+      "trade_date": "20261104",
+      "repo_maturity": "R-182",
+      "pre_close": 1.275,
+      "open": 1.275,
+      "high": 1.355,
+      "low": 1.2,
+      "close": 1.35,
+      "weight": 1.321,
+      "weight_r": null,
+      "amount": 3586.6,
+      "num": 343
+    },
+    {
+      "ts_code": "131809.SZ",
+      "trade_date": "20261104",
+      "repo_maturity": "R-004",
+      "pre_close": 1.285,
+      "open": 1.2,
+      "high": 1.4,
+      "low": 1.2,
+      "close": 1.38,
+      "weight": 1.335,
+      "weight_r": null,
+      "amount": 82226.5,
+      "num": 2392
+    },
+    {
+      "ts_code": "131810.SZ",
+      "trade_date": "20261104",
+      "repo_maturity": "R-001",
+      "pre_close": 1.085,
+      "open": 1.385,
+      "high": 1.55,
+      "low": 1.15,
+      "close": 1.445,
+      "weight": 1.438,
+      "weight_r": null,
+      "amount": 26561470.5,
+      "num": 859323
+    },
+    {
+      "ts_code": "131811.SZ",
+      "trade_date": "20261104",
+      "repo_maturity": "R-002",
+      "pre_close": 1.235,
+      "open": 1.1,
+      "high": 1.8,
+      "low": 1.1,
+      "close": 1.415,
+      "weight": 1.361,
+      "weight_r": null,
+      "amount": 381511.3,
+      "num": 14147
+    },
+    {
+      "ts_code": "131981.SZ",
+      "trade_date": "20261104",
+      "repo_maturity": "RR-001",
+      "pre_close": null,
+      "open": null,
+      "high": 2.6,
+      "low": 1.5,
+      "close": null,
+      "weight": 1.71,
+      "weight_r": null,
+      "amount": 28100.0,
+      "num": null
+    },
+    {
+      "ts_code": "131982.SZ",
+      "trade_date": "20261104",
+      "repo_maturity": "RR-007",
+      "pre_close": null,
+      "open": null,
+      "high": 3.9,
+      "low": 1.48,
+      "close": null,
+      "weight": 1.63,
+      "weight_r": null,
+      "amount": 298600.0,
+      "num": null
+    },
+    {
+      "ts_code": "131983.SZ",
+      "trade_date": "20261104",
+      "repo_maturity": "RR-014",
+      "pre_close": null,
+      "open": null,
+      "high": 6.5,
+      "low": 1.1,
+      "close": null,
+      "weight": 2.16,
+      "weight_r": null,
+      "amount": 92400.0,
+      "num": null
+    },
+    {
+      "ts_code": "131985.SZ",
+      "trade_date": "20261104",
+      "repo_maturity": "RR-1M",
+      "pre_close": null,
+      "open": null,
+      "high": 2.94,
+      "low": 2.94,
+      "close": null,
+      "weight": 2.94,
+      "weight_r": null,
+      "amount": 4700.0,
+      "num": null
+    },
+    {
+      "ts_code": "OR014.IB",
+      "trade_date": "20261104",
+      "repo_maturity": "OR014",
+      "pre_close": 1.2811,
+      "open": 1.3992,
+      "high": 1.3992,
+      "low": 1.3992,
+      "close": 1.3992,
+      "weight": 1.3992,
+      "weight_r": null,
+      "amount": 7056.298361,
+      "num": null
+    },
+    {
+      "ts_code": "OR001.IB",
+      "trade_date": "20261104",
+      "repo_maturity": "OR001",
+      "pre_close": 1.3877,
+      "open": 1.3532,
+      "high": 1.375,
+      "low": 1.2155,
+      "close": 1.25,
+      "weight": 1.2992,
+      "weight_r": null,
+      "amount": 8981704.627395,
+      "num": null
+    },
+    {
+      "ts_code": "OR007.IB",
+      "trade_date": "20261104",
+      "repo_maturity": "OR007",
+      "pre_close": 1.3525,
+      "open": 1.4,
+      "high": 1.4,
+      "low": 0.5018,
+      "close": 1.1989,
+      "weight": 1.322,
+      "weight_r": null,
+      "amount": 886659.509401,
+      "num": null
+    },
+    {
+      "ts_code": "R014.IB",
+      "trade_date": "20261104",
+      "repo_maturity": "R014",
+      "pre_close": 1.4251,
+      "open": 1.36,
+      "high": null,
+      "low": null,
+      "close": 1.4125,
+      "weight": 1.392,
+      "weight_r": 1.3526,
+      "amount": 6630677.0,
+      "num": 693
+    },
+    {
+      "ts_code": "R001.IB",
+      "trade_date": "20261104",
+      "repo_maturity": "R001",
+      "pre_close": 1.3259,
+      "open": 1.27,
+      "high": null,
+      "low": null,
+      "close": 1.2979,
+      "weight": 1.3028,
+      "weight_r": 1.2837,
+      "amount": 716634693.0,
+      "num": 17395
+    },
+    {
+      "ts_code": "R1M.IB",
+      "trade_date": "20261104",
+      "repo_maturity": "R1M",
+      "pre_close": 1.4098,
+      "open": 1.42,
+      "high": null,
+      "low": null,
+      "close": 1.4848,
+      "weight": 1.4242,
+      "weight_r": 1.41,
+      "amount": 362549.0,
+      "num": 44
+    },
+    {
+      "ts_code": "R021.IB",
+      "trade_date": "20261104",
+      "repo_maturity": "R021",
+      "pre_close": 1.434,
+      "open": 1.43,
+      "high": null,
+      "low": null,
+      "close": 1.3987,
+      "weight": 1.3868,
+      "weight_r": 1.3277,
+      "amount": 820459.0,
+      "num": 112
+    },
+    {
+      "ts_code": "R007.IB",
+      "trade_date": "20261104",
+      "repo_maturity": "R007",
+      "pre_close": 1.4218,
+      "open": 1.41,
+      "high": null,
+      "low": null,
+      "close": 1.3939,
+      "weight": 1.3789,
+      "weight_r": 1.346,
+      "amount": 65144622.0,
+      "num": 4539
+    },
+    {
+      "ts_code": "R2M.IB",
+      "trade_date": "20261104",
+      "repo_maturity": "R2M",
+      "pre_close": 1.4165,
+      "open": 1.42,
+      "high": null,
+      "low": null,
+      "close": 1.42,
+      "weight": 1.4111,
+      "weight_r": null,
+      "amount": 63000.0,
+      "num": 8
+    },
+    {
+      "ts_code": "R3M.IB",
+      "trade_date": "20261104",
+      "repo_maturity": "R3M",
+      "pre_close": 1.4263,
+      "open": 1.42,
+      "high": null,
+      "low": null,
+      "close": 1.42,
+      "weight": 1.42,
+      "weight_r": 1.42,
+      "amount": 509147.0,
+      "num": 72
+    },
+    {
+      "ts_code": "DR001.IB",
+      "trade_date": "20261104",
+      "repo_maturity": "DR001",
+      "pre_close": 1.2514,
+      "open": 1.25,
+      "high": 1.36,
+      "low": 1.2,
+      "close": 1.2564,
+      "weight": 1.2591,
+      "weight_r": 1.2591,
+      "amount": 217425816.1,
+      "num": 2544
+    },
+    {
+      "ts_code": "DR007.IB",
+      "trade_date": "20261104",
+      "repo_maturity": "DR007",
+      "pre_close": 1.3432,
+      "open": 1.32,
+      "high": 1.4,
+      "low": 1.25,
+      "close": 1.3257,
+      "weight": 1.3242,
+      "weight_r": 1.3242,
+      "amount": 6032846.0,
+      "num": 144
+    },
+    {
+      "ts_code": "DR014.IB",
+      "trade_date": "20261104",
+      "repo_maturity": "DR014",
+      "pre_close": 1.3585,
+      "open": 1.33,
+      "high": 1.36,
+      "low": 1.3,
+      "close": 1.3214,
+      "weight": 1.3225,
+      "weight_r": 1.3225,
+      "amount": 310000.0,
+      "num": 15
+    },
+    {
+      "ts_code": "DR021.IB",
+      "trade_date": "20261104",
+      "repo_maturity": "DR021",
+      "pre_close": 1.34,
+      "open": 1.32,
+      "high": 1.33,
+      "low": 1.31,
+      "close": 1.3167,
+      "weight": 1.3206,
+      "weight_r": 1.3206,
+      "amount": 203000.0,
+      "num": 14
+    },
+    {
+      "ts_code": "204001.SH",
+      "trade_date": "20261104",
+      "repo_maturity": "GC001",
+      "pre_close": 1.095,
+      "open": 1.38,
+      "high": 1.55,
+      "low": 1.2,
+      "close": 1.455,
+      "weight": 1.446,
+      "weight_r": null,
+      "amount": 221503624.6,
+      "num": 3372685
+    },
+    {
+      "ts_code": "204002.SH",
+      "trade_date": "20261104",
+      "repo_maturity": "GC002",
+      "pre_close": 1.25,
+      "open": 1.225,
+      "high": 1.425,
+      "low": 1.225,
+      "close": 1.405,
+      "weight": 1.371,
+      "weight_r": null,
+      "amount": 3113427.4,
+      "num": 63643
+    },
+    {
+      "ts_code": "204003.SH",
+      "trade_date": "20261104",
+      "repo_maturity": "GC003",
+      "pre_close": 1.305,
+      "open": 1.22,
+      "high": 1.415,
+      "low": 1.22,
+      "close": 1.4,
+      "weight": 1.353,
+      "weight_r": null,
+      "amount": 1641541.4,
+      "num": 23875
+    },
+    {
+      "ts_code": "204004.SH",
+      "trade_date": "20261104",
+      "repo_maturity": "GC004",
+      "pre_close": 1.285,
+      "open": 1.22,
+      "high": 1.415,
+      "low": 1.22,
+      "close": 1.4,
+      "weight": 1.365,
+      "weight_r": null,
+      "amount": 851159.0,
+      "num": 13041
+    },
+    {
+      "ts_code": "204007.SH",
+      "trade_date": "20261104",
+      "repo_maturity": "GC007",
+      "pre_close": 1.325,
+      "open": 1.33,
+      "high": 1.395,
+      "low": 1.33,
+      "close": 1.39,
+      "weight": 1.379,
+      "weight_r": null,
+      "amount": 12605336.9,
+      "num": 58225
+    },
+    {
+      "ts_code": "204014.SH",
+      "trade_date": "20261104",
+      "repo_maturity": "GC014",
+      "pre_close": 1.325,
+      "open": 1.21,
+      "high": 1.39,
+      "low": 1.21,
+      "close": 1.385,
+      "weight": 1.376,
+      "weight_r": null,
+      "amount": 1279562.1,
+      "num": 10661
+    },
+    {
+      "ts_code": "204028.SH",
+      "trade_date": "20261104",
+      "repo_maturity": "GC028",
+      "pre_close": 1.33,
+      "open": 1.33,
+      "high": 1.4,
+      "low": 1.21,
+      "close": 1.385,
+      "weight": 1.378,
+      "weight_r": null,
+      "amount": 412637.6,
+      "num": 9827
+    },
+    {
+      "ts_code": "204091.SH",
+      "trade_date": "20261104",
+      "repo_maturity": "GC091",
+      "pre_close": 1.29,
+      "open": 1.305,
+      "high": 1.355,
+      "low": 1.305,
+      "close": 1.35,
+      "weight": 1.33,
+      "weight_r": null,
+      "amount": 18979.5,
+      "num": 1159
+    },
+    {
+      "ts_code": "204182.SH",
+      "trade_date": "20261104",
+      "repo_maturity": "GC182",
+      "pre_close": 1.28,
+      "open": 1.3,
+      "high": 1.38,
+      "low": 1.265,
+      "close": 1.355,
+      "weight": 1.32,
+      "weight_r": null,
+      "amount": 17335.3,
+      "num": 1349
+    }
+  ],
+  "irm_qa_sz": [
+    {
+      "ts_code": "002594.SZ",
+      "name": "比亚迪",
+      "trade_date": "20261028",
+      "q": "董秘你好 两点 ：一 BYD车标太丑  二 车外观设计太丑 不管是王朝系 方程豹 仰望 腾势 设计的都太丑 除了个腾势还有点年轻情人买 公司这么多研发设计人员不能设计几款年轻时尚点的车吗？",
+      "a": "感谢您坦诚的反馈。不同用户审美偏好存在差异，王朝、海洋、腾势、方程豹、仰望各品牌均建立独立设计语言，面向不同圈层用户。设计团队持续研判年轻群体审美趋势，迭代造型方案、丰富产品序列，后续会推出更多贴合年轻用户喜好的车型，欢迎持续关注新品动态。",
+      "pub_time": "2026-10-28 15:54:11",
+      "industry": "制造业"
+    },
+    {
+      "ts_code": "002594.SZ",
+      "name": "比亚迪",
+      "trade_date": "20261027",
+      "q": "听说你们要发布一款鼎曜，可以用最好的钢材，增加防弹性，作为卖点。你们如果给车弄点差异化，比如更坚固，无论玻璃，还是钢材，都是增加卖点的。现在同质化内卷太严重了，你们要重视",
+      "a": "感谢您的关注与建议。仰望品牌即将推出全新车型，新车将依托仰望成熟的车身安全技术体系打造，在车身材料、结构安全等方面进行专项打磨。关于车型详细配置、设计亮点，敬请期待后续上市发布会。我们会持续挖掘差异化产品卖点，为用户带来更丰富的选择。",
+      "pub_time": "2026-10-28 15:54:56",
+      "industry": "制造业"
+    },
+    {
+      "ts_code": "002594.SZ",
+      "name": "比亚迪",
+      "trade_date": "20261027",
+      "q": "今年以来，人民币价格持续上涨\\n前两个季度比亚迪汇兑损益在逐渐扩大\\n\\n请问现在比亚迪财务方面有没有做好外汇套保？缓解汇兑损失",
+      "a": "感谢您的关注。公司开展外汇衍生品交易与日常经营需求紧密相关，是基于外币资产、负债状况以及外汇收支业务情况进行，目的为积极开展外汇风险管理，提高应对汇率波动风险的能力，增强财务稳健性。相关事项已经董事会审议，衍生品品种包括远期、掉期、期权及相关组合产品，交易不以投机为目的。外汇衍生品交易合约汇率、利率与到期日实际汇率、利率的差异将产生交易损益；在外汇衍生品的存续期内，以公允价值进行计量，每一会计期间将产生重估损益，至到期日重估损益的累计值等于交易损益。交易合约公允价值的变动与其对应的风险资产的价值变动形成一定的对冲，但仍有亏损的可能性。",
+      "pub_time": "2026-10-27 16:29:40",
+      "industry": "制造业"
+    },
+    {
+      "ts_code": "002594.SZ",
+      "name": "比亚迪",
+      "trade_date": "20261027",
+      "q": "希望公司出新车的时候，可以考虑露营需求。出一款像小米鹏程N90探索版一样的新车。",
+      "a": "感谢您的建议！",
+      "pub_time": "2026-10-27 16:19:16",
+      "industry": "制造业"
+    },
+    {
+      "ts_code": "002594.SZ",
+      "name": "比亚迪",
+      "trade_date": "20261027",
+      "q": "董秘，你好：贵司在新能源汽车、储能等产业取得了全球top的成就，而智驾与机器人技术贵司在新能源汽车的成就高度相似，所以也将会成为全球top的业务，苟富贵，勿相忘啊，要带带我们这些长期持有的散户。",
+      "a": "感谢您长期的信任与陪伴！公司在新能源汽车、储能领域的发展，根植于长期持续的技术研发与产业链积累。遵循 “技术为王、创新为本” 的理念，智驾等创新业务也将稳步推进，相关业务尚处在发展阶段，挑战与机遇并存。公司将踏实做好经营，努力以良好的经营回报回馈广大投资者。",
+      "pub_time": "2026-10-27 16:21:51",
+      "industry": "制造业"
+    },
+    {
+      "ts_code": "002594.SZ",
+      "name": "比亚迪",
+      "trade_date": "20261026",
+      "q": "董秘，你好：（1）市场关于“天神之眼”高阶智驾系统存在不同说法，部分信息提到贵司是采购 Momenta 方案。请问公司能否说明天神之眼各版本的技术来源、自研比例及合作模式？（2）在智能化和 AI 时代，公司是否已形成自主可控的核心技术体系，尤其在智能驾驶算法、车载 AI 大模型、机器人操作系统和关键零部件方面？",
+      "a": "您好投资人。关于（1）公司的供应链合作及相关技术参数，属于商业保密范畴，请咨询相关公开信息。（2）公司坚持 “技术为王、创新为本”，长期关注产业发展中的关键技术问题，实施整车智能战略，并持续布局智能驾驶、人工智能、智能制造、具身智能等前沿方向，为产品升级和未来业务发展积累深厚的技术基础。",
+      "pub_time": "2026-10-27 16:04:08",
+      "industry": "制造业"
+    },
+    {
+      "ts_code": "002594.SZ",
+      "name": "比亚迪",
+      "trade_date": "20261026",
+      "q": "车路云你们技术储备如何？",
+      "a": "感谢您的关注。公司依托璇玑架构推进整车智能建设，自研天神之眼智驾系统、车载计算平台，布局 AI 超算中心与端到端大模型研发，搭建车、云端技术底座，具备车辆端适配相关能力。",
+      "pub_time": "2026-10-27 16:11:54",
+      "industry": "制造业"
+    },
+    {
+      "ts_code": "002594.SZ",
+      "name": "比亚迪",
+      "trade_date": "20261026",
+      "q": "你好，感觉你们的闪充技术没有拉开和友商的差距，没有带来市值和销量爆发，",
+      "a": "尊敬的投资者，您好！相关信息已在您此前相似的提问下进行回复，您的建议及心情也已充分传递，感谢您对公司的关注及建议！",
+      "pub_time": "2026-10-27 16:09:10",
+      "industry": "制造业"
+    },
+    {
+      "ts_code": "002594.SZ",
+      "name": "比亚迪",
+      "trade_date": "20261026",
+      "q": "你们投入研发资金太大了，收益太小，不划算",
+      "a": "感谢您的关注与提醒。作为全球新能源汽车产业的先行者和领导者，拥有庞大技术研发团队和强大科技创新能力，开发出一系列全球领先的前瞻性技术，打造出长期、可持续的核心竞争优势。",
+      "pub_time": "2026-10-27 16:18:59",
+      "industry": "制造业"
+    },
+    {
+      "ts_code": "002594.SZ",
+      "name": "比亚迪",
+      "trade_date": "20261026",
+      "q": "现在宁德时代在大力推进换电模式，而对公司的闪充明里暗里说闪充伤电池，包括可以想象得到的等他们换电车型上市，换电站大规模铺开，固态电池越来越近之后，肯定会加大声量说公司的闪充伤电池，说他们可以保护好电池，说以后他们都车可以换固态电池，请问公司如何应对？在“闪充伤电池”一事上能否更多的发声，消除普通老百姓的疑虑，让这种真正突破性的技术更好的服务消费者，更好的促进公司经营！",
+      "a": "您好！公司始终秉持用技术创新，满足人们对美好生活的向往，持续深耕消费者核心需求，适时推出兼具市场竞争力与用户价值的产品及技术方案。后续相关动态，敬请关注公司官方发布的权威信息。感谢您对公司的关注与支持！",
+      "pub_time": "2026-10-27 16:19:44",
+      "industry": "制造业"
+    },
+    {
+      "ts_code": "002594.SZ",
+      "name": "比亚迪",
+      "trade_date": "20261023",
+      "q": "董秘您好，请问截至2025年末兼任董事长和总经理的王传福毕业于哪所高校？贵公司是否与该校开展过人才培养或产学研合作？如任职情况已有调整，烦请指正。",
+      "a": "感谢您的关注。比亚迪董事长兼总裁王传福先生本科毕业于中南工业大学（现中南大学），硕士毕业于北京有色金属研究总院。公司与中南大学长期开展产学研、人才培养等校企合作，包括课题联合研发、人才输送、学术交流等。比亚迪感恩国家科教兴国战略，感恩各大高校培养卓越人才。比亚迪捐资30亿聚焦教育慈善，用于高校奖学金及新能源技术科普，为中国科教事业发展注入动力，培育更多卓越科技人才。截至2025年12月，比亚迪30亿教育慈善基金已携手清华大学、北京大学、中南大学等127 所高校，搭建起覆盖全国的教育协作体系，相关奖学（教）项目年度累计激励优秀本科生、研究生超6000名。",
+      "pub_time": "2026-10-28 17:06:33",
+      "industry": "制造业"
+    },
+    {
+      "ts_code": "002594.SZ",
+      "name": "比亚迪",
+      "trade_date": "20261023",
+      "q": "现在网上各种针对新能源汽车的恶嘲，就是大量的花哨的功能，没啥用，建议你减少款式，多些质量控制",
+      "a": "感谢您的建议！",
+      "pub_time": "2026-10-23 16:58:45",
+      "industry": "制造业"
+    },
+    {
+      "ts_code": "002594.SZ",
+      "name": "比亚迪",
+      "trade_date": "20261023",
+      "q": "你好董秘，最近同行公司二级市场崩盘，叠加国际油价大涨，正是比亚迪二级市场做出成绩、打响自身公司价值的黄金窗口。请董秘考虑转达，有时候巨额宣发费用都没有二级市场涨出成绩的效果好，望加油。",
+      "a": "感谢您的支持，公司将努力做好自身提升建设，按战略推进各业务板块布局，持续完善产品矩阵、渠道网络及海内外品牌建设，相关进展请留意公司官方渠道发布信息。",
+      "pub_time": "2026-10-23 17:02:25",
+      "industry": "制造业"
+    },
+    {
+      "ts_code": "002594.SZ",
+      "name": "比亚迪",
+      "trade_date": "20261022",
+      "q": "比亚迪是否应该对市场做一下充分调研，对不同群体的用车习惯和要求做一下充分调研？感觉就是比亚迪储备了一些技术，技术积累远远超越小米几个档次，但是对产品定义和小米还是有一定的差距的。营销方法感觉就不需要向小米学习了，这个不适合比亚迪这种踏踏实实做产品的公司。但是希望比亚迪能够加强产品经理团队的建设。",
+      "a": "感谢您的关注与建议！公司正持续按照战略推进各业务板块布局，持续完善产品矩阵、提升产品的设计与定义。",
+      "pub_time": "2026-10-23 16:57:28",
+      "industry": "制造业"
+    },
+    {
+      "ts_code": "002594.SZ",
+      "name": "比亚迪",
+      "trade_date": "20261022",
+      "q": "请问比亚迪董秘，比亚迪股价跌成什么样了，有没有响应证监会的市值管理工作？有没有计划回购股份注销？",
+      "a": "感谢您的陪伴与支持。二级市场股价受宏观环境、行业周期、市场情绪等多重因素影响。公司管理层聚焦主业，持续推进技术创新与全球化布局，努力提升长期经营价值，也建议您理性看待短期波动，长期陪伴公司成长。",
+      "pub_time": "2026-10-23 16:58:24",
+      "industry": "制造业"
+    },
+    {
+      "ts_code": "002594.SZ",
+      "name": "比亚迪",
+      "trade_date": "20261021",
+      "q": "董秘：您好：建议贵司在二代刀片电池产能上来以后全面开启外供，搭载贵司的二代刀又可以在贵司闪充补能，提升闪充站的站台率。赚双份的钱，复制安卓手机全面替代诺基亚的时刻，谢谢回复。",
+      "a": "感谢您的建议！",
+      "pub_time": "2026-10-23 17:18:42",
+      "industry": "制造业"
+    },
+    {
+      "ts_code": "002594.SZ",
+      "name": "比亚迪",
+      "trade_date": "20261020",
+      "q": "你们能否开发一个可以缩小的车？解决停车紧张和停车位贵的问题。或者能增加空气动力学在造型上的应用，减少风阻",
+      "a": "感谢您的关注。公司持续关注城市停车痛点，同时在车型开发中重视空气动力学优化，今年已有多款低风阻车型推出，兼顾效率与造型。",
+      "pub_time": "2026-10-23 17:17:10",
+      "industry": "制造业"
+    },
+    {
+      "ts_code": "002594.SZ",
+      "name": "比亚迪",
+      "trade_date": "20261017",
+      "q": "贵司应该像蔚小理学习产品力，而不是一味的堆叠参数，努力发掘目标客户的需求，根据客户需求去搭配产品参数，而不是靠低价卷市场，做ToC的产品，了解客户需求至关重要，储能与半导体是做ToB的业务，卷技术非常支持，目前贵司除了方程豹有产品力，其它的几个品牌，产品力看不到一点，希望贵司好好反思。",
+      "a": "感谢您提出宝贵意见。公司始终坚持以用户需求为导向，依托多品牌矩阵差异化布局，腾势、仰望、方程豹及主流品牌面向不同圈层用户，基于目标客群诉求定义产品方案，并非简单参数堆砌或以低价参与市场竞争。ToC 乘用车、ToB 储能及半导体业务遵循不同的发展逻辑，乘用车板块持续打磨产品体验、深挖用户痛点，聚焦底层技术突破。我们会认真吸纳您的建议，持续打磨各品牌产品力，相关产品迭代信息，请关注公司官方发布。",
+      "pub_time": "2026-10-27 16:08:43",
+      "industry": "制造业"
+    },
+    {
+      "ts_code": "002594.SZ",
+      "name": "比亚迪",
+      "trade_date": "20261017",
+      "q": "弄点国际先进的东西，不论是冰箱彩电的车，还是续航800公里1000公里，市民已经麻木了，没什么炸裂技术吗？",
+      "a": "感谢您的关注。公司作为全球新能源汽车龙头，持续深耕底层核心技术，聚焦兆瓦闪充、新一代刀片电池、车身一体化等硬核技术攻关，不局限于座舱配置与长续航参数。相关重大技术落地进展，如达到披露标准，将通过官方渠道及时发布。",
+      "pub_time": "2026-10-23 17:14:14",
+      "industry": "制造业"
+    },
+    {
+      "ts_code": "002594.SZ",
+      "name": "比亚迪",
+      "trade_date": "20261016",
+      "q": "請問，貴司是否有類似Tesla Roadster飛行汽車的相關技術儲備？謝謝。",
+      "a": "感谢您对公司的关注与建议！",
+      "pub_time": "2026-10-26 17:20:08",
+      "industry": "制造业"
+    },
+    {
+      "ts_code": "002594.SZ",
+      "name": "比亚迪",
+      "trade_date": "20261016",
+      "q": "你们还是缺少划时代的产品，还是内卷一些冰箱显示器，没有差异化，那么多工程师，",
+      "a": "投资人您好，今年3月，比亚迪正式发布第二代刀片电池及闪充技术，创造全球量产最快充电速度新纪录，从10%到70%，只用5分钟就能充好；从10%到97%，只用9分钟就能充饱；零下30度，从20%到97%，只比常温多3分钟。这一举攻克了电动化上半场“充电慢”和“低温充电难”的世界性难题，回应消费者的现实痛点。如今，搭载公司第二代刀片电池及闪充技术的车型供不应求，公司上下正加紧努力、提升供应产能，尽快将车型交付给消费者手上。",
+      "pub_time": "2026-10-23 17:12:47",
+      "industry": "制造业"
+    },
+    {
+      "ts_code": "002594.SZ",
+      "name": "比亚迪",
+      "trade_date": "20261012",
+      "q": "强烈要求比亚迪海獭 RACCO在中国推出。超级好看",
+      "a": "感谢您的关注。比亚迪海獭 RACCO 已经在斯里兰卡上市，持续拓展海外市场，关于国内上市计划、请以官方发布为准。",
+      "pub_time": "2026-10-23 17:15:08",
+      "industry": "制造业"
+    },
+    {
+      "ts_code": "002594.SZ",
+      "name": "比亚迪",
+      "trade_date": "20261011",
+      "q": "公司今年即将完成2万座闪充站。第一个问题：在完成总量目标的基础上，公司是否提出结构目标以优化布局。比如：2027年实现县县通，2028年做到乡乡通？第二个问题：受限于二代刀片电池产能，今年公司汽车销量损失几十甚至上百万辆。等明年固态电池上车之后，固态电池产能布局能否满足市场需求，公司在这方面有哪些准备？",
+      "a": "尊敬的投资者，您好！相关信息已在您此前相似的提问下进行回复，您的建议及心情也已充分传递，感谢您对公司的关注及建议！",
+      "pub_time": "2026-10-27 16:06:48",
+      "industry": "制造业"
+    },
+    {
+      "ts_code": "002594.SZ",
+      "name": "比亚迪",
+      "trade_date": "20261008",
+      "q": "尊敬的董秘您好：\\n夜间道路景观灯、LED广告牌频闪光源日益增多。车辆开启辅助驾驶途经密集闪烁灯光路段时，摄像头易受干扰引发识别误判，已有相关事故出现，系统安全警示滞后。\\n请问天神之眼辅助驾驶系统针对频闪强光干扰场景，当前在算法上做了哪些识别抗干扰优化？当识别可靠性下降时，是否具备更及时的接管提醒机制？后续OTA迭代是否计划专项强化该工况安全识别能力？谢谢！",
+      "a": "尊敬的投资人，您的建议我们已收到并反馈，以持续提升产品力，感谢您！",
+      "pub_time": "2026-10-27 16:05:23",
+      "industry": "制造业"
+    },
+    {
+      "ts_code": "002594.SZ",
+      "name": "比亚迪",
+      "trade_date": "20261008",
+      "q": "假期试驾了腾势z9gt，后排车门下裙板设计不合理，乘客下车时裤脚无法避免的全蹭在这块板上。该车辅助驾驶很好，刹停时几乎没有顿挫感，很棒",
+      "a": "感谢您对公司旗下高端品牌腾势的厚爱，您的反馈我们也已收到，将反馈并优化产品力，谢谢您的支持！",
+      "pub_time": "2026-10-27 16:06:17",
+      "industry": "制造业"
+    },
+    {
+      "ts_code": "002594.SZ",
+      "name": "比亚迪",
+      "trade_date": "20261006",
+      "q": "关于解决闪充车位被占用问题的建议（补充）：仅在文字层面上将充电车位纳入交管范围还不够，交管部门还应向社会提供有效的实时举报通道，比如在“交管12123”APP中增设“充电车位占用”举报功能，举报人点开此功能，可以将手机拍摄的占位车辆实时视频直接接入交管电子警察系统，系统确认后立即向占位车主发出违停罚款扣分的短信警告或直接派附近的交管骑警去现场贴条。比亚迪也可在车主APP中植入此举报功能。",
+      "a": "感谢您的建议！",
+      "pub_time": "2026-10-26 17:23:02",
+      "industry": "制造业"
+    },
+    {
+      "ts_code": "002594.SZ",
+      "name": "比亚迪",
+      "trade_date": "20261006",
+      "q": "为什么甬莞高速上的服务区的闪充桩现在还不能开放使用，这个国庆去了陶河、坪上两个服务区都还挂着暂未开放的牌子？",
+      "a": "尊敬的投资人，您所反馈的问题我们将同步相关部门，感谢您对公司的关注！",
+      "pub_time": "2026-10-26 17:23:59",
+      "industry": "制造业"
+    },
+    {
+      "ts_code": "002594.SZ",
+      "name": "比亚迪",
+      "trade_date": "20261005",
+      "q": "我发现多地比亚迪闪充桩被油车或其他不充电车辆长时间占用，导致充电用户无法正常使用，严重影响体验和桩位周转效率，建议加强站位管理，车位识别，超时占位费，巡检提醒，或与停车场联动清障等！希望公司优化充电场站运营。",
+      "a": "尊敬的投资人，占位问题公司已在制定相关方案，感谢您反馈问题！",
+      "pub_time": "2026-10-26 17:22:45",
+      "industry": "制造业"
+    },
+    {
+      "ts_code": "002594.SZ",
+      "name": "比亚迪",
+      "trade_date": "20261004",
+      "q": "董秘您好，请问比亚迪在日本上市的RACCO海獭K-car，小巧代步，很喜欢，国内市场有没有计划？希望能在国内买到这款小车，谢谢！希望王总大刀一挥国内上线",
+      "a": "感谢您的关注，在日本上市的RACCO海獭K-car深受日本消费者喜爱，日前，比亚迪海獭 RACCO也已登陆斯里兰卡市场，持续拓展海外右舵市场。相关情况请留意公司官方信息！",
+      "pub_time": "2026-10-26 17:21:42",
+      "industry": "制造业"
+    },
+    {
+      "ts_code": "002594.SZ",
+      "name": "比亚迪",
+      "trade_date": "20261002",
+      "q": "请问比亚迪的进出口货物开始走平陆运河了吗",
+      "a": "感谢您对公司的关注与建议！",
+      "pub_time": "2026-10-26 17:15:16",
+      "industry": "制造业"
+    },
+    {
+      "ts_code": "002594.SZ",
+      "name": "比亚迪",
+      "trade_date": "20261002",
+      "q": "关于解决闪充车位被占用问题的建议（1）：目前闪充车位被非充电车辆占用的问题很严重。本人一个月前新买的闪充车目前只充过三次电，其中就有两次遇到充电车位被占用，无法及时充电的情况。对于解决此问题，我的建议是：尽快推动国家有关部门将充电车位被占用的情况纳入交管范围，出台相应法规，比如规定：非充电车辆占用充电车位属于违停案例，一经被举报查实，将处以扣分罚款甚至拖车处理的处罚。",
+      "a": "感谢您对公司的关注与建议！公司已注意到相关问题，并正制定相关措施。",
+      "pub_time": "2026-10-26 17:18:52",
+      "industry": "制造业"
+    },
+    {
+      "ts_code": "002594.SZ",
+      "name": "比亚迪",
+      "trade_date": "20261002",
+      "q": "关于解决闪充车位被占用问题的建议（2）：这个办法成本低、威慑强、见效快，应该会有效解决当前闪充车位被占用的问题。",
+      "a": "感谢您的建议！",
+      "pub_time": "2026-10-26 17:19:08",
+      "industry": "制造业"
+    },
+    {
+      "ts_code": "002594.SZ",
+      "name": "比亚迪",
+      "trade_date": "20261002",
+      "q": "技术追赶很快，尽快将先进二代刀片电池技术变现，包括合作，授权，许可使用，扩大使用群体。就算你自己卖车真的来不及变现",
+      "a": "感谢您对公司的关注与建议！",
+      "pub_time": "2026-10-26 17:19:34",
+      "industry": "制造业"
+    }
+  ],
+  "fut_wsr": [
+    {
+      "trade_date": "20261104",
+      "symbol": "CU",
+      "fut_name": "铜(BC)",
+      "warehouse": "上海吉开伊",
+      "pre_vol": null,
+      "vol": 0,
+      "vol_chg": 0,
+      "unit": "吨"
+    },
+    {
+      "trade_date": "20261104",
+      "symbol": "CU",
+      "fut_name": "铜(BC)",
+      "warehouse": "上海国储",
+      "pre_vol": null,
+      "vol": 0,
+      "vol_chg": 0,
+      "unit": "吨"
+    },
+    {
+      "trade_date": "20261104",
+      "symbol": "CU",
+      "fut_name": "铜",
+      "warehouse": "上港云仓安达",
+      "pre_vol": null,
+      "vol": 1021,
+      "vol_chg": 0,
+      "unit": "吨"
+    },
+    {
+      "trade_date": "20261104",
+      "symbol": "CU",
+      "fut_name": "铜",
+      "warehouse": "上港云仓常州",
+      "pre_vol": null,
+      "vol": 0,
+      "vol_chg": 0,
+      "unit": "吨"
+    },
+    {
+      "trade_date": "20261104",
+      "symbol": "CU",
+      "fut_name": "铜",
+      "warehouse": "上港云仓龙吴",
+      "pre_vol": null,
+      "vol": 0,
+      "vol_chg": 0,
+      "unit": "吨"
+    },
+    {
+      "trade_date": "20261104",
+      "symbol": "CU",
+      "fut_name": "铜(BC)",
+      "warehouse": "上港保税",
+      "pre_vol": null,
+      "vol": 0,
+      "vol_chg": 0,
+      "unit": "吨"
+    },
+    {
+      "trade_date": "20261104",
+      "symbol": "CU",
+      "fut_name": "铜",
+      "warehouse": "世天威临港",
+      "pre_vol": null,
+      "vol": 0,
+      "vol_chg": 0,
+      "unit": "吨"
+    },
+    {
+      "trade_date": "20261104",
+      "symbol": "CU",
+      "fut_name": "铜(BC)",
+      "warehouse": "世天威临港",
+      "pre_vol": null,
+      "vol": 0,
+      "vol_chg": 0,
+      "unit": "吨"
+    },
+    {
+      "trade_date": "20261104",
+      "symbol": "CU",
+      "fut_name": "铜",
+      "warehouse": "世天威外高桥",
+      "pre_vol": null,
+      "vol": 25,
+      "vol_chg": 0,
+      "unit": "吨"
+    },
+    {
+      "trade_date": "20261104",
+      "symbol": "CU",
+      "fut_name": "铜(BC)",
+      "warehouse": "世天威外高桥",
+      "pre_vol": null,
+      "vol": 75,
+      "vol_chg": 0,
+      "unit": "吨"
+    },
+    {
+      "trade_date": "20261104",
+      "symbol": "CU",
+      "fut_name": "铜(BC)",
+      "warehouse": "世天威广州",
+      "pre_vol": null,
+      "vol": 50,
+      "vol_chg": 0,
+      "unit": "吨"
+    },
+    {
+      "trade_date": "20261104",
+      "symbol": "CU",
+      "fut_name": "铜",
+      "warehouse": "中储临港(保税)",
+      "pre_vol": null,
+      "vol": 0,
+      "vol_chg": 0,
+      "unit": "吨"
+    },
+    {
+      "trade_date": "20261104",
+      "symbol": "CU",
+      "fut_name": "铜",
+      "warehouse": "中储临港保税",
+      "pre_vol": null,
+      "vol": 0,
+      "vol_chg": 0,
+      "unit": "吨"
+    },
+    {
+      "trade_date": "20261104",
+      "symbol": "CU",
+      "fut_name": "铜(BC)",
+      "warehouse": "中储临港物流",
+      "pre_vol": null,
+      "vol": 0,
+      "vol_chg": 0,
+      "unit": "吨"
+    },
+    {
+      "trade_date": "20261104",
+      "symbol": "CU",
+      "fut_name": "铜",
+      "warehouse": "中储吴淞",
+      "pre_vol": null,
+      "vol": 774,
+      "vol_chg": 0,
+      "unit": "吨"
+    },
+    {
+      "trade_date": "20261104",
+      "symbol": "CU",
+      "fut_name": "铜",
+      "warehouse": "中储大场",
+      "pre_vol": null,
+      "vol": 1968,
+      "vol_chg": -599,
+      "unit": "吨"
+    },
+    {
+      "trade_date": "20261104",
+      "symbol": "CU",
+      "fut_name": "铜",
+      "warehouse": "中储无锡",
+      "pre_vol": null,
+      "vol": 175,
+      "vol_chg": 0,
+      "unit": "吨"
+    },
+    {
+      "trade_date": "20261104",
+      "symbol": "CU",
+      "fut_name": "铜",
+      "warehouse": "中储晟世东江",
+      "pre_vol": null,
+      "vol": 0,
+      "vol_chg": 0,
+      "unit": "吨"
+    },
+    {
+      "trade_date": "20261104",
+      "symbol": "CU",
+      "fut_name": "铜",
+      "warehouse": "中储沪闵",
+      "pre_vol": null,
+      "vol": 25,
+      "vol_chg": 0,
+      "unit": "吨"
+    },
+    {
+      "trade_date": "20261104",
+      "symbol": "CU",
+      "fut_name": "铜",
+      "warehouse": "中铝中州佛山",
+      "pre_vol": null,
+      "vol": 0,
+      "vol_chg": 0,
+      "unit": "吨"
+    },
+    {
+      "trade_date": "20261104",
+      "symbol": "CU",
+      "fut_name": "铜",
+      "warehouse": "中铝中部陆港无锡",
+      "pre_vol": null,
+      "vol": 0,
+      "vol_chg": 0,
+      "unit": "吨"
+    },
+    {
+      "trade_date": "20261104",
+      "symbol": "CU",
+      "fut_name": "铜",
+      "warehouse": "五矿东莞",
+      "pre_vol": null,
+      "vol": 0,
+      "vol_chg": 0,
+      "unit": "吨"
+    },
+    {
+      "trade_date": "20261104",
+      "symbol": "CU",
+      "fut_name": "铜",
+      "warehouse": "五矿无锡",
+      "pre_vol": null,
+      "vol": 0,
+      "vol_chg": 0,
+      "unit": "吨"
+    },
+    {
+      "trade_date": "20261104",
+      "symbol": "CU",
+      "fut_name": "铜(BC)",
+      "warehouse": "亨睿保上海",
+      "pre_vol": null,
+      "vol": 0,
+      "vol_chg": 0,
+      "unit": "吨"
+    },
+    {
+      "trade_date": "20261104",
+      "symbol": "CU",
+      "fut_name": "铜(BC)",
+      "warehouse": "亨睿保广州",
+      "pre_vol": null,
+      "vol": 0,
+      "vol_chg": 0,
+      "unit": "吨"
+    },
+    {
+      "trade_date": "20261104",
+      "symbol": "CU",
+      "fut_name": "铜",
+      "warehouse": "八三O增城",
+      "pre_vol": null,
+      "vol": 0,
+      "vol_chg": 0,
+      "unit": "吨"
+    },
+    {
+      "trade_date": "20261104",
+      "symbol": "CU",
+      "fut_name": "铜",
+      "warehouse": "八三O黄埔",
+      "pre_vol": null,
+      "vol": 124,
+      "vol_chg": -227,
+      "unit": "吨"
+    },
+    {
+      "trade_date": "20261104",
+      "symbol": "CU",
+      "fut_name": "铜",
+      "warehouse": "四川中远海运宝山",
+      "pre_vol": null,
+      "vol": 0,
+      "vol_chg": 0,
+      "unit": "吨"
+    },
+    {
+      "trade_date": "20261104",
+      "symbol": "CU",
+      "fut_name": "铜",
+      "warehouse": "国储837处",
+      "pre_vol": null,
+      "vol": 25,
+      "vol_chg": -275,
+      "unit": "吨"
+    },
+    {
+      "trade_date": "20261104",
+      "symbol": "CU",
+      "fut_name": "铜",
+      "warehouse": "国储外高桥",
+      "pre_vol": null,
+      "vol": 0,
+      "vol_chg": 0,
+      "unit": "吨"
+    },
+    {
+      "trade_date": "20261104",
+      "symbol": "CU",
+      "fut_name": "铜",
+      "warehouse": "国储天威",
+      "pre_vol": null,
+      "vol": 0,
+      "vol_chg": 0,
+      "unit": "吨"
+    },
+    {
+      "trade_date": "20261104",
+      "symbol": "CU",
+      "fut_name": "铜",
+      "warehouse": "外运华东张华浜",
+      "pre_vol": null,
+      "vol": 0,
+      "vol_chg": 0,
+      "unit": "吨"
+    },
+    {
+      "trade_date": "20261104",
+      "symbol": "CU",
+      "fut_name": "铜",
+      "warehouse": "宁波九龙仓",
+      "pre_vol": null,
+      "vol": 0,
+      "vol_chg": 0,
+      "unit": "吨"
+    },
+    {
+      "trade_date": "20261104",
+      "symbol": "CU",
+      "fut_name": "铜",
+      "warehouse": "常州融达",
+      "pre_vol": null,
+      "vol": 2559,
+      "vol_chg": -402,
+      "unit": "吨"
+    },
+    {
+      "trade_date": "20261104",
+      "symbol": "CU",
+      "fut_name": "铜",
+      "warehouse": "广东炬申",
+      "pre_vol": null,
+      "vol": 723,
+      "vol_chg": 0,
+      "unit": "吨"
+    },
+    {
+      "trade_date": "20261104",
+      "symbol": "CU",
+      "fut_name": "铜",
+      "warehouse": "无锡国联",
+      "pre_vol": null,
+      "vol": 0,
+      "vol_chg": 0,
+      "unit": "吨"
+    },
+    {
+      "trade_date": "20261104",
+      "symbol": "CU",
+      "fut_name": "铜",
+      "warehouse": "江西国储",
+      "pre_vol": null,
+      "vol": 0,
+      "vol_chg": 0,
+      "unit": "吨"
+    },
+    {
+      "trade_date": "20261104",
+      "symbol": "CU",
+      "fut_name": "铜",
+      "warehouse": "浙江南湖",
+      "pre_vol": null,
+      "vol": 0,
+      "vol_chg": 0,
+      "unit": "吨"
+    },
+    {
+      "trade_date": "20261104",
+      "symbol": "CU",
+      "fut_name": "铜",
+      "warehouse": "添马行物流",
+      "pre_vol": null,
+      "vol": 0,
+      "vol_chg": 0,
+      "unit": "吨"
+    },
+    {
+      "trade_date": "20261104",
+      "symbol": "CU",
+      "fut_name": "铜(BC)",
+      "warehouse": "炬申广州",
+      "pre_vol": null,
+      "vol": 302,
+      "vol_chg": 0,
+      "unit": "吨"
+    },
+    {
+      "trade_date": "20261104",
+      "symbol": "CU",
+      "fut_name": "铜",
+      "warehouse": "炬申无锡",
+      "pre_vol": null,
+      "vol": 401,
+      "vol_chg": 0,
+      "unit": "吨"
+    },
+    {
+      "trade_date": "20261104",
+      "symbol": "CU",
+      "fut_name": "铜",
+      "warehouse": "裕强闵行",
+      "pre_vol": null,
+      "vol": 25,
+      "vol_chg": -102,
+      "unit": "吨"
+    }
+  ],
+  "ft_mins": [
+    {
+      "ts_code": "CU2612.SHF",
+      "trade_time": "2026-11-04 09:05:00",
+      "open": 106270.0,
+      "close": 106270.0,
+      "high": 106310.0,
+      "low": 106240.0,
+      "vol": 406.0,
+      "amount": 215740750.0,
+      "oi": 190494.0
+    },
+    {
+      "ts_code": "CU2612.SHF",
+      "trade_time": "2026-11-04 09:04:00",
+      "open": 106320.0,
+      "close": 106270.0,
+      "high": 106340.0,
+      "low": 106240.0,
+      "vol": 906.0,
+      "amount": 481494800.0,
+      "oi": 190541.0
+    },
+    {
+      "ts_code": "CU2612.SHF",
+      "trade_time": "2026-11-04 09:03:00",
+      "open": 106410.0,
+      "close": 106320.0,
+      "high": 106420.0,
+      "low": 106320.0,
+      "vol": 224.0,
+      "amount": 119149800.0,
+      "oi": 190323.0
+    },
+    {
+      "ts_code": "CU2612.SHF",
+      "trade_time": "2026-11-04 09:02:00",
+      "open": 106380.0,
+      "close": 106410.0,
+      "high": 106450.0,
+      "low": 106330.0,
+      "vol": 629.0,
+      "amount": 334530200.0,
+      "oi": 190342.0
+    },
+    {
+      "ts_code": "CU2612.SHF",
+      "trade_time": "2026-11-04 09:01:00",
+      "open": 106400.0,
+      "close": 106380.0,
+      "high": 106480.0,
+      "low": 106380.0,
+      "vol": 754.0,
+      "amount": 401209700.0,
+      "oi": 190468.0
+    }
+  ],
+  "fina_mainbz": [
+    {
+      "ts_code": "600519.SH",
+      "end_date": "20260630",
+      "bz_item": "其他业务",
+      "bz_code": "P",
+      "bz_sales": 1619447645.91,
+      "bz_profit": 1562364799.31,
+      "bz_cost": 57082846.6,
+      "curr_type": "CNY"
+    },
+    {
+      "ts_code": "600519.SH",
+      "end_date": "20260630",
+      "bz_item": "其他系列酒",
+      "bz_code": "P",
+      "bz_sales": 12934186511.82,
+      "bz_profit": 9518391021.24,
+      "bz_cost": 3415795490.58,
+      "curr_type": "CNY"
+    },
+    {
+      "ts_code": "600519.SH",
+      "end_date": "20260630",
+      "bz_item": "合计特别调整",
+      "bz_code": "P",
+      "bz_sales": 1574811118.73,
+      "bz_profit": null,
+      "bz_cost": null,
+      "curr_type": "CNY"
+    },
+    {
+      "ts_code": "600519.SH",
+      "end_date": "20260630",
+      "bz_item": "茅台酒",
+      "bz_code": "P",
+      "bz_sales": 77724437925.48,
+      "bz_profit": 71723553696.78,
+      "bz_cost": 6000884228.7,
+      "curr_type": "CNY"
+    }
+  ],
+  "fut_trade_cal": [
+    {
+      "exchange": "SHFE",
+      "cal_date": "20261110",
+      "is_open": 1,
+      "pretrade_date": "20261109"
+    },
+    {
+      "exchange": "SHFE",
+      "cal_date": "20261109",
+      "is_open": 1,
+      "pretrade_date": "20261106"
+    },
+    {
+      "exchange": "SHFE",
+      "cal_date": "20261108",
+      "is_open": 0,
+      "pretrade_date": "20261106"
+    },
+    {
+      "exchange": "SHFE",
+      "cal_date": "20261107",
+      "is_open": 0,
+      "pretrade_date": "20261106"
+    },
+    {
+      "exchange": "SHFE",
+      "cal_date": "20261106",
+      "is_open": 1,
+      "pretrade_date": "20261105"
+    },
+    {
+      "exchange": "SHFE",
+      "cal_date": "20261105",
+      "is_open": 1,
+      "pretrade_date": "20261104"
+    },
+    {
+      "exchange": "SHFE",
+      "cal_date": "20261104",
+      "is_open": 1,
+      "pretrade_date": "20261103"
+    },
+    {
+      "exchange": "SHFE",
+      "cal_date": "20261103",
+      "is_open": 1,
+      "pretrade_date": "20261102"
+    },
+    {
+      "exchange": "SHFE",
+      "cal_date": "20261102",
+      "is_open": 1,
+      "pretrade_date": "20261030"
+    },
+    {
+      "exchange": "SHFE",
+      "cal_date": "20261101",
+      "is_open": 0,
+      "pretrade_date": "20261030"
+    }
+  ],
+  "index_classify": [
+    {
+      "index_code": "801020.SI",
+      "industry_name": "采掘",
+      "level": "L1",
+      "industry_code": "210000",
+      "is_pub": null,
+      "parent_code": "0",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801030.SI",
+      "industry_name": "化工",
+      "level": "L1",
+      "industry_code": "220000",
+      "is_pub": null,
+      "parent_code": "0",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801040.SI",
+      "industry_name": "钢铁",
+      "level": "L1",
+      "industry_code": "230000",
+      "is_pub": null,
+      "parent_code": "0",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801050.SI",
+      "industry_name": "有色金属",
+      "level": "L1",
+      "industry_code": "240000",
+      "is_pub": null,
+      "parent_code": "0",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801710.SI",
+      "industry_name": "建筑材料",
+      "level": "L1",
+      "industry_code": "610000",
+      "is_pub": null,
+      "parent_code": "0",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801720.SI",
+      "industry_name": "建筑装饰",
+      "level": "L1",
+      "industry_code": "620000",
+      "is_pub": null,
+      "parent_code": "0",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801730.SI",
+      "industry_name": "电气设备",
+      "level": "L1",
+      "industry_code": "630000",
+      "is_pub": null,
+      "parent_code": "0",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801890.SI",
+      "industry_name": "机械设备",
+      "level": "L1",
+      "industry_code": "640000",
+      "is_pub": null,
+      "parent_code": "0",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801740.SI",
+      "industry_name": "国防军工",
+      "level": "L1",
+      "industry_code": "650000",
+      "is_pub": null,
+      "parent_code": "0",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801880.SI",
+      "industry_name": "汽车",
+      "level": "L1",
+      "industry_code": "280000",
+      "is_pub": null,
+      "parent_code": "0",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801110.SI",
+      "industry_name": "家用电器",
+      "level": "L1",
+      "industry_code": "330000",
+      "is_pub": null,
+      "parent_code": "0",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801130.SI",
+      "industry_name": "纺织服装",
+      "level": "L1",
+      "industry_code": "350000",
+      "is_pub": null,
+      "parent_code": "0",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801140.SI",
+      "industry_name": "轻工制造",
+      "level": "L1",
+      "industry_code": "360000",
+      "is_pub": null,
+      "parent_code": "0",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801200.SI",
+      "industry_name": "商业贸易",
+      "level": "L1",
+      "industry_code": "450000",
+      "is_pub": null,
+      "parent_code": "0",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801010.SI",
+      "industry_name": "农林牧渔",
+      "level": "L1",
+      "industry_code": "110000",
+      "is_pub": null,
+      "parent_code": "0",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801120.SI",
+      "industry_name": "食品饮料",
+      "level": "L1",
+      "industry_code": "340000",
+      "is_pub": null,
+      "parent_code": "0",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801210.SI",
+      "industry_name": "休闲服务",
+      "level": "L1",
+      "industry_code": "460000",
+      "is_pub": null,
+      "parent_code": "0",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801150.SI",
+      "industry_name": "医药生物",
+      "level": "L1",
+      "industry_code": "370000",
+      "is_pub": null,
+      "parent_code": "0",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801160.SI",
+      "industry_name": "公用事业",
+      "level": "L1",
+      "industry_code": "410000",
+      "is_pub": null,
+      "parent_code": "0",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801170.SI",
+      "industry_name": "交通运输",
+      "level": "L1",
+      "industry_code": "420000",
+      "is_pub": null,
+      "parent_code": "0",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801180.SI",
+      "industry_name": "房地产",
+      "level": "L1",
+      "industry_code": "430000",
+      "is_pub": null,
+      "parent_code": "0",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801080.SI",
+      "industry_name": "电子",
+      "level": "L1",
+      "industry_code": "270000",
+      "is_pub": null,
+      "parent_code": "0",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801750.SI",
+      "industry_name": "计算机",
+      "level": "L1",
+      "industry_code": "710000",
+      "is_pub": null,
+      "parent_code": "0",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801760.SI",
+      "industry_name": "传媒",
+      "level": "L1",
+      "industry_code": "720000",
+      "is_pub": null,
+      "parent_code": "0",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801770.SI",
+      "industry_name": "通信",
+      "level": "L1",
+      "industry_code": "730000",
+      "is_pub": null,
+      "parent_code": "0",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801780.SI",
+      "industry_name": "银行",
+      "level": "L1",
+      "industry_code": "480000",
+      "is_pub": null,
+      "parent_code": "0",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801790.SI",
+      "industry_name": "非银金融",
+      "level": "L1",
+      "industry_code": "490000",
+      "is_pub": null,
+      "parent_code": "0",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801230.SI",
+      "industry_name": "综合",
+      "level": "L1",
+      "industry_code": "510000",
+      "is_pub": null,
+      "parent_code": "0",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801023.SI",
+      "industry_name": "石油开采",
+      "level": "L2",
+      "industry_code": "210100",
+      "is_pub": null,
+      "parent_code": "210000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801021.SI",
+      "industry_name": "煤炭开采",
+      "level": "L2",
+      "industry_code": "210200",
+      "is_pub": null,
+      "parent_code": "210000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801022.SI",
+      "industry_name": "其他采掘",
+      "level": "L2",
+      "industry_code": "210300",
+      "is_pub": null,
+      "parent_code": "210000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801024.SI",
+      "industry_name": "采掘服务",
+      "level": "L2",
+      "industry_code": "210400",
+      "is_pub": null,
+      "parent_code": "210000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801035.SI",
+      "industry_name": "石油化工",
+      "level": "L2",
+      "industry_code": "220100",
+      "is_pub": null,
+      "parent_code": "220000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801033.SI",
+      "industry_name": "化学原料",
+      "level": "L2",
+      "industry_code": "220200",
+      "is_pub": null,
+      "parent_code": "220000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801034.SI",
+      "industry_name": "化学制品",
+      "level": "L2",
+      "industry_code": "220300",
+      "is_pub": null,
+      "parent_code": "220000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801032.SI",
+      "industry_name": "化学纤维",
+      "level": "L2",
+      "industry_code": "220400",
+      "is_pub": null,
+      "parent_code": "220000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801036.SI",
+      "industry_name": "塑料",
+      "level": "L2",
+      "industry_code": "220500",
+      "is_pub": null,
+      "parent_code": "220000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801037.SI",
+      "industry_name": "橡胶",
+      "level": "L2",
+      "industry_code": "220600",
+      "is_pub": null,
+      "parent_code": "220000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801041.SI",
+      "industry_name": "钢铁",
+      "level": "L2",
+      "industry_code": "230100",
+      "is_pub": null,
+      "parent_code": "230000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801055.SI",
+      "industry_name": "工业金属",
+      "level": "L2",
+      "industry_code": "240300",
+      "is_pub": null,
+      "parent_code": "240000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801053.SI",
+      "industry_name": "黄金",
+      "level": "L2",
+      "industry_code": "240400",
+      "is_pub": null,
+      "parent_code": "240000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801054.SI",
+      "industry_name": "稀有金属",
+      "level": "L2",
+      "industry_code": "240500",
+      "is_pub": null,
+      "parent_code": "240000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801051.SI",
+      "industry_name": "金属非金属新材料",
+      "level": "L2",
+      "industry_code": "240200",
+      "is_pub": null,
+      "parent_code": "240000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801711.SI",
+      "industry_name": "水泥制造",
+      "level": "L2",
+      "industry_code": "610100",
+      "is_pub": null,
+      "parent_code": "610000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801712.SI",
+      "industry_name": "玻璃制造",
+      "level": "L2",
+      "industry_code": "610200",
+      "is_pub": null,
+      "parent_code": "610000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801713.SI",
+      "industry_name": "其他建材",
+      "level": "L2",
+      "industry_code": "610300",
+      "is_pub": null,
+      "parent_code": "610000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801721.SI",
+      "industry_name": "房屋建设",
+      "level": "L2",
+      "industry_code": "620100",
+      "is_pub": null,
+      "parent_code": "620000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801722.SI",
+      "industry_name": "装修装饰",
+      "level": "L2",
+      "industry_code": "620200",
+      "is_pub": null,
+      "parent_code": "620000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801725.SI",
+      "industry_name": "园林工程",
+      "level": "L2",
+      "industry_code": "620500",
+      "is_pub": null,
+      "parent_code": "620000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801723.SI",
+      "industry_name": "基础建设",
+      "level": "L2",
+      "industry_code": "620300",
+      "is_pub": null,
+      "parent_code": "620000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801724.SI",
+      "industry_name": "专业工程",
+      "level": "L2",
+      "industry_code": "620400",
+      "is_pub": null,
+      "parent_code": "620000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801731.SI",
+      "industry_name": "电机",
+      "level": "L2",
+      "industry_code": "630100",
+      "is_pub": null,
+      "parent_code": "630000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801732.SI",
+      "industry_name": "电气自动化设备",
+      "level": "L2",
+      "industry_code": "630200",
+      "is_pub": null,
+      "parent_code": "630000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801733.SI",
+      "industry_name": "电源设备",
+      "level": "L2",
+      "industry_code": "630300",
+      "is_pub": null,
+      "parent_code": "630000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801734.SI",
+      "industry_name": "高低压设备",
+      "level": "L2",
+      "industry_code": "630400",
+      "is_pub": null,
+      "parent_code": "630000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801072.SI",
+      "industry_name": "通用机械",
+      "level": "L2",
+      "industry_code": "640100",
+      "is_pub": null,
+      "parent_code": "640000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801074.SI",
+      "industry_name": "专用设备",
+      "level": "L2",
+      "industry_code": "640200",
+      "is_pub": null,
+      "parent_code": "640000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801073.SI",
+      "industry_name": "仪器仪表",
+      "level": "L2",
+      "industry_code": "640300",
+      "is_pub": null,
+      "parent_code": "640000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801075.SI",
+      "industry_name": "金属制品",
+      "level": "L2",
+      "industry_code": "640400",
+      "is_pub": null,
+      "parent_code": "640000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801076.SI",
+      "industry_name": "运输设备",
+      "level": "L2",
+      "industry_code": "640500",
+      "is_pub": null,
+      "parent_code": "640000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801741.SI",
+      "industry_name": "航天装备",
+      "level": "L2",
+      "industry_code": "650100",
+      "is_pub": null,
+      "parent_code": "650000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801742.SI",
+      "industry_name": "航空装备",
+      "level": "L2",
+      "industry_code": "650200",
+      "is_pub": null,
+      "parent_code": "650000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801743.SI",
+      "industry_name": "地面兵装",
+      "level": "L2",
+      "industry_code": "650300",
+      "is_pub": null,
+      "parent_code": "650000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801744.SI",
+      "industry_name": "船舶制造",
+      "level": "L2",
+      "industry_code": "650400",
+      "is_pub": null,
+      "parent_code": "650000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801094.SI",
+      "industry_name": "汽车整车",
+      "level": "L2",
+      "industry_code": "280100",
+      "is_pub": null,
+      "parent_code": "280000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801093.SI",
+      "industry_name": "汽车零部件",
+      "level": "L2",
+      "industry_code": "280200",
+      "is_pub": null,
+      "parent_code": "280000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801092.SI",
+      "industry_name": "汽车服务",
+      "level": "L2",
+      "industry_code": "280300",
+      "is_pub": null,
+      "parent_code": "280000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801881.SI",
+      "industry_name": "其他交运设备",
+      "level": "L2",
+      "industry_code": "280400",
+      "is_pub": null,
+      "parent_code": "280000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801111.SI",
+      "industry_name": "白色家电",
+      "level": "L2",
+      "industry_code": "330100",
+      "is_pub": null,
+      "parent_code": "330000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801112.SI",
+      "industry_name": "视听器材",
+      "level": "L2",
+      "industry_code": "330200",
+      "is_pub": null,
+      "parent_code": "330000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801131.SI",
+      "industry_name": "纺织制造",
+      "level": "L2",
+      "industry_code": "350100",
+      "is_pub": null,
+      "parent_code": "350000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801132.SI",
+      "industry_name": "服装家纺",
+      "level": "L2",
+      "industry_code": "350200",
+      "is_pub": null,
+      "parent_code": "350000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801143.SI",
+      "industry_name": "造纸",
+      "level": "L2",
+      "industry_code": "360100",
+      "is_pub": null,
+      "parent_code": "360000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801141.SI",
+      "industry_name": "包装印刷",
+      "level": "L2",
+      "industry_code": "360200",
+      "is_pub": null,
+      "parent_code": "360000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801142.SI",
+      "industry_name": "家用轻工",
+      "level": "L2",
+      "industry_code": "360300",
+      "is_pub": null,
+      "parent_code": "360000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801144.SI",
+      "industry_name": "其他轻工制造",
+      "level": "L2",
+      "industry_code": "360400",
+      "is_pub": null,
+      "parent_code": "360000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801203.SI",
+      "industry_name": "一般零售",
+      "level": "L2",
+      "industry_code": "450300",
+      "is_pub": null,
+      "parent_code": "450000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801204.SI",
+      "industry_name": "专业零售",
+      "level": "L2",
+      "industry_code": "450400",
+      "is_pub": null,
+      "parent_code": "450000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801205.SI",
+      "industry_name": "商业物业经营",
+      "level": "L2",
+      "industry_code": "450500",
+      "is_pub": null,
+      "parent_code": "450000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801202.SI",
+      "industry_name": "贸易",
+      "level": "L2",
+      "industry_code": "450200",
+      "is_pub": null,
+      "parent_code": "450000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801016.SI",
+      "industry_name": "种植业",
+      "level": "L2",
+      "industry_code": "110100",
+      "is_pub": null,
+      "parent_code": "110000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801015.SI",
+      "industry_name": "渔业",
+      "level": "L2",
+      "industry_code": "110200",
+      "is_pub": null,
+      "parent_code": "110000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801011.SI",
+      "industry_name": "林业",
+      "level": "L2",
+      "industry_code": "110300",
+      "is_pub": null,
+      "parent_code": "110000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801014.SI",
+      "industry_name": "饲料",
+      "level": "L2",
+      "industry_code": "110400",
+      "is_pub": null,
+      "parent_code": "110000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801012.SI",
+      "industry_name": "农产品加工",
+      "level": "L2",
+      "industry_code": "110500",
+      "is_pub": null,
+      "parent_code": "110000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801013.SI",
+      "industry_name": "农业综合",
+      "level": "L2",
+      "industry_code": "110600",
+      "is_pub": null,
+      "parent_code": "110000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801017.SI",
+      "industry_name": "畜禽养殖",
+      "level": "L2",
+      "industry_code": "110700",
+      "is_pub": null,
+      "parent_code": "110000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801018.SI",
+      "industry_name": "动物保健",
+      "level": "L2",
+      "industry_code": "110800",
+      "is_pub": null,
+      "parent_code": "110000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801123.SI",
+      "industry_name": "饮料制造",
+      "level": "L2",
+      "industry_code": "340300",
+      "is_pub": null,
+      "parent_code": "340000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801124.SI",
+      "industry_name": "食品加工",
+      "level": "L2",
+      "industry_code": "340400",
+      "is_pub": null,
+      "parent_code": "340000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801212.SI",
+      "industry_name": "景点",
+      "level": "L2",
+      "industry_code": "460100",
+      "is_pub": null,
+      "parent_code": "460000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801213.SI",
+      "industry_name": "酒店",
+      "level": "L2",
+      "industry_code": "460200",
+      "is_pub": null,
+      "parent_code": "460000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801214.SI",
+      "industry_name": "旅游综合",
+      "level": "L2",
+      "industry_code": "460300",
+      "is_pub": null,
+      "parent_code": "460000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801211.SI",
+      "industry_name": "餐饮",
+      "level": "L2",
+      "industry_code": "460400",
+      "is_pub": null,
+      "parent_code": "460000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801215.SI",
+      "industry_name": "其他休闲服务",
+      "level": "L2",
+      "industry_code": "460500",
+      "is_pub": null,
+      "parent_code": "460000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801151.SI",
+      "industry_name": "化学制药",
+      "level": "L2",
+      "industry_code": "370100",
+      "is_pub": null,
+      "parent_code": "370000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801155.SI",
+      "industry_name": "中药",
+      "level": "L2",
+      "industry_code": "370200",
+      "is_pub": null,
+      "parent_code": "370000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801152.SI",
+      "industry_name": "生物制品",
+      "level": "L2",
+      "industry_code": "370300",
+      "is_pub": null,
+      "parent_code": "370000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801154.SI",
+      "industry_name": "医药商业",
+      "level": "L2",
+      "industry_code": "370400",
+      "is_pub": null,
+      "parent_code": "370000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801153.SI",
+      "industry_name": "医疗器械",
+      "level": "L2",
+      "industry_code": "370500",
+      "is_pub": null,
+      "parent_code": "370000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801156.SI",
+      "industry_name": "医疗服务",
+      "level": "L2",
+      "industry_code": "370600",
+      "is_pub": null,
+      "parent_code": "370000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801161.SI",
+      "industry_name": "电力",
+      "level": "L2",
+      "industry_code": "410100",
+      "is_pub": null,
+      "parent_code": "410000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801164.SI",
+      "industry_name": "水务",
+      "level": "L2",
+      "industry_code": "410200",
+      "is_pub": null,
+      "parent_code": "410000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801163.SI",
+      "industry_name": "燃气",
+      "level": "L2",
+      "industry_code": "410300",
+      "is_pub": null,
+      "parent_code": "410000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801162.SI",
+      "industry_name": "环保工程及服务",
+      "level": "L2",
+      "industry_code": "410400",
+      "is_pub": null,
+      "parent_code": "410000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801171.SI",
+      "industry_name": "港口",
+      "level": "L2",
+      "industry_code": "420100",
+      "is_pub": null,
+      "parent_code": "420000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801175.SI",
+      "industry_name": "高速公路",
+      "level": "L2",
+      "industry_code": "420200",
+      "is_pub": null,
+      "parent_code": "420000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801172.SI",
+      "industry_name": "公交",
+      "level": "L2",
+      "industry_code": "420300",
+      "is_pub": null,
+      "parent_code": "420000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801173.SI",
+      "industry_name": "航空运输",
+      "level": "L2",
+      "industry_code": "420400",
+      "is_pub": null,
+      "parent_code": "420000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801174.SI",
+      "industry_name": "机场",
+      "level": "L2",
+      "industry_code": "420500",
+      "is_pub": null,
+      "parent_code": "420000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801176.SI",
+      "industry_name": "航运",
+      "level": "L2",
+      "industry_code": "420600",
+      "is_pub": null,
+      "parent_code": "420000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801177.SI",
+      "industry_name": "铁路运输",
+      "level": "L2",
+      "industry_code": "420700",
+      "is_pub": null,
+      "parent_code": "420000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801178.SI",
+      "industry_name": "物流",
+      "level": "L2",
+      "industry_code": "420800",
+      "is_pub": null,
+      "parent_code": "420000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801181.SI",
+      "industry_name": "房地产开发",
+      "level": "L2",
+      "industry_code": "430100",
+      "is_pub": null,
+      "parent_code": "430000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801182.SI",
+      "industry_name": "园区开发",
+      "level": "L2",
+      "industry_code": "430200",
+      "is_pub": null,
+      "parent_code": "430000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801081.SI",
+      "industry_name": "半导体",
+      "level": "L2",
+      "industry_code": "270100",
+      "is_pub": null,
+      "parent_code": "270000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801083.SI",
+      "industry_name": "元件",
+      "level": "L2",
+      "industry_code": "270200",
+      "is_pub": null,
+      "parent_code": "270000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801084.SI",
+      "industry_name": "光学光电子",
+      "level": "L2",
+      "industry_code": "270300",
+      "is_pub": null,
+      "parent_code": "270000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801082.SI",
+      "industry_name": "其他电子",
+      "level": "L2",
+      "industry_code": "270400",
+      "is_pub": null,
+      "parent_code": "270000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801085.SI",
+      "industry_name": "电子制造",
+      "level": "L2",
+      "industry_code": "270500",
+      "is_pub": null,
+      "parent_code": "270000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801101.SI",
+      "industry_name": "计算机设备",
+      "level": "L2",
+      "industry_code": "710100",
+      "is_pub": null,
+      "parent_code": "710000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801222.SI",
+      "industry_name": "计算机应用",
+      "level": "L2",
+      "industry_code": "710200",
+      "is_pub": null,
+      "parent_code": "710000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801761.SI",
+      "industry_name": "文化传媒",
+      "level": "L2",
+      "industry_code": "720100",
+      "is_pub": null,
+      "parent_code": "720000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801751.SI",
+      "industry_name": "营销传播",
+      "level": "L2",
+      "industry_code": "720200",
+      "is_pub": null,
+      "parent_code": "720000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801752.SI",
+      "industry_name": "互联网传媒",
+      "level": "L2",
+      "industry_code": "720300",
+      "is_pub": null,
+      "parent_code": "720000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801223.SI",
+      "industry_name": "通信运营",
+      "level": "L2",
+      "industry_code": "730100",
+      "is_pub": null,
+      "parent_code": "730000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801102.SI",
+      "industry_name": "通信设备",
+      "level": "L2",
+      "industry_code": "730200",
+      "is_pub": null,
+      "parent_code": "730000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801192.SI",
+      "industry_name": "银行",
+      "level": "L2",
+      "industry_code": "480100",
+      "is_pub": null,
+      "parent_code": "480000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801193.SI",
+      "industry_name": "证券",
+      "level": "L2",
+      "industry_code": "490100",
+      "is_pub": null,
+      "parent_code": "490000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801194.SI",
+      "industry_name": "保险",
+      "level": "L2",
+      "industry_code": "490200",
+      "is_pub": null,
+      "parent_code": "490000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801191.SI",
+      "industry_name": "多元金融",
+      "level": "L2",
+      "industry_code": "490300",
+      "is_pub": null,
+      "parent_code": "490000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "801231.SI",
+      "industry_name": "综合",
+      "level": "L2",
+      "industry_code": "510100",
+      "is_pub": null,
+      "parent_code": "510000",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850211.SI",
+      "industry_name": "石油开采",
+      "level": "L3",
+      "industry_code": "210101",
+      "is_pub": null,
+      "parent_code": "210100",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850221.SI",
+      "industry_name": "煤炭开采",
+      "level": "L3",
+      "industry_code": "210201",
+      "is_pub": null,
+      "parent_code": "210200",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850222.SI",
+      "industry_name": "焦炭加工",
+      "level": "L3",
+      "industry_code": "210202",
+      "is_pub": null,
+      "parent_code": "210200",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850231.SI",
+      "industry_name": "其他采掘",
+      "level": "L3",
+      "industry_code": "210301",
+      "is_pub": null,
+      "parent_code": "210300",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850241.SI",
+      "industry_name": "油气钻采服务",
+      "level": "L3",
+      "industry_code": "210401",
+      "is_pub": null,
+      "parent_code": "210400",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850242.SI",
+      "industry_name": "其他采掘服务",
+      "level": "L3",
+      "industry_code": "210402",
+      "is_pub": null,
+      "parent_code": "210400",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850311.SI",
+      "industry_name": "石油加工",
+      "level": "L3",
+      "industry_code": "220101",
+      "is_pub": null,
+      "parent_code": "220100",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850313.SI",
+      "industry_name": "石油贸易",
+      "level": "L3",
+      "industry_code": "220103",
+      "is_pub": null,
+      "parent_code": "220100",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850321.SI",
+      "industry_name": "纯碱",
+      "level": "L3",
+      "industry_code": "220201",
+      "is_pub": null,
+      "parent_code": "220200",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850322.SI",
+      "industry_name": "氯碱",
+      "level": "L3",
+      "industry_code": "220202",
+      "is_pub": null,
+      "parent_code": "220200",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850323.SI",
+      "industry_name": "无机盐",
+      "level": "L3",
+      "industry_code": "220203",
+      "is_pub": null,
+      "parent_code": "220200",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850324.SI",
+      "industry_name": "其他化学原料",
+      "level": "L3",
+      "industry_code": "220204",
+      "is_pub": null,
+      "parent_code": "220200",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850331.SI",
+      "industry_name": "氮肥",
+      "level": "L3",
+      "industry_code": "220301",
+      "is_pub": null,
+      "parent_code": "220300",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850332.SI",
+      "industry_name": "磷肥",
+      "level": "L3",
+      "industry_code": "220302",
+      "is_pub": null,
+      "parent_code": "220300",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850336.SI",
+      "industry_name": "钾肥",
+      "level": "L3",
+      "industry_code": "220306",
+      "is_pub": null,
+      "parent_code": "220300",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850381.SI",
+      "industry_name": "复合肥",
+      "level": "L3",
+      "industry_code": "220310",
+      "is_pub": null,
+      "parent_code": "220300",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850333.SI",
+      "industry_name": "农药",
+      "level": "L3",
+      "industry_code": "220303",
+      "is_pub": null,
+      "parent_code": "220300",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850334.SI",
+      "industry_name": "日用化学产品",
+      "level": "L3",
+      "industry_code": "220304",
+      "is_pub": null,
+      "parent_code": "220300",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850335.SI",
+      "industry_name": "涂料油漆油墨制造",
+      "level": "L3",
+      "industry_code": "220305",
+      "is_pub": null,
+      "parent_code": "220300",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850337.SI",
+      "industry_name": "民爆用品",
+      "level": "L3",
+      "industry_code": "220307",
+      "is_pub": null,
+      "parent_code": "220300",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850338.SI",
+      "industry_name": "纺织化学用品",
+      "level": "L3",
+      "industry_code": "220308",
+      "is_pub": null,
+      "parent_code": "220300",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850382.SI",
+      "industry_name": "氟化工及制冷剂",
+      "level": "L3",
+      "industry_code": "220311",
+      "is_pub": null,
+      "parent_code": "220300",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850383.SI",
+      "industry_name": "磷化工及磷酸盐",
+      "level": "L3",
+      "industry_code": "220312",
+      "is_pub": null,
+      "parent_code": "220300",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850339.SI",
+      "industry_name": "其他化学制品",
+      "level": "L3",
+      "industry_code": "220309",
+      "is_pub": null,
+      "parent_code": "220300",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850372.SI",
+      "industry_name": "聚氨酯",
+      "level": "L3",
+      "industry_code": "220313",
+      "is_pub": null,
+      "parent_code": "220300",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850373.SI",
+      "industry_name": "玻纤",
+      "level": "L3",
+      "industry_code": "220314",
+      "is_pub": null,
+      "parent_code": "220300",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850341.SI",
+      "industry_name": "涤纶",
+      "level": "L3",
+      "industry_code": "220401",
+      "is_pub": null,
+      "parent_code": "220400",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850342.SI",
+      "industry_name": "维纶",
+      "level": "L3",
+      "industry_code": "220402",
+      "is_pub": null,
+      "parent_code": "220400",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850343.SI",
+      "industry_name": "粘胶",
+      "level": "L3",
+      "industry_code": "220403",
+      "is_pub": null,
+      "parent_code": "220400",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850345.SI",
+      "industry_name": "氨纶",
+      "level": "L3",
+      "industry_code": "220405",
+      "is_pub": null,
+      "parent_code": "220400",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850344.SI",
+      "industry_name": "其他纤维",
+      "level": "L3",
+      "industry_code": "220404",
+      "is_pub": null,
+      "parent_code": "220400",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850352.SI",
+      "industry_name": "合成革",
+      "level": "L3",
+      "industry_code": "220502",
+      "is_pub": null,
+      "parent_code": "220500",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850353.SI",
+      "industry_name": "改性塑料",
+      "level": "L3",
+      "industry_code": "220503",
+      "is_pub": null,
+      "parent_code": "220500",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850351.SI",
+      "industry_name": "其他塑料制品",
+      "level": "L3",
+      "industry_code": "220501",
+      "is_pub": null,
+      "parent_code": "220500",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850361.SI",
+      "industry_name": "轮胎",
+      "level": "L3",
+      "industry_code": "220601",
+      "is_pub": null,
+      "parent_code": "220600",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850362.SI",
+      "industry_name": "其他橡胶制品",
+      "level": "L3",
+      "industry_code": "220602",
+      "is_pub": null,
+      "parent_code": "220600",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850363.SI",
+      "industry_name": "炭黑",
+      "level": "L3",
+      "industry_code": "220603",
+      "is_pub": null,
+      "parent_code": "220600",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850411.SI",
+      "industry_name": "普钢",
+      "level": "L3",
+      "industry_code": "230101",
+      "is_pub": null,
+      "parent_code": "230100",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850412.SI",
+      "industry_name": "特钢",
+      "level": "L3",
+      "industry_code": "230102",
+      "is_pub": null,
+      "parent_code": "230100",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850551.SI",
+      "industry_name": "铝",
+      "level": "L3",
+      "industry_code": "240301",
+      "is_pub": null,
+      "parent_code": "240300",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850552.SI",
+      "industry_name": "铜",
+      "level": "L3",
+      "industry_code": "240302",
+      "is_pub": null,
+      "parent_code": "240300",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850553.SI",
+      "industry_name": "铅锌",
+      "level": "L3",
+      "industry_code": "240303",
+      "is_pub": null,
+      "parent_code": "240300",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850531.SI",
+      "industry_name": "黄金",
+      "level": "L3",
+      "industry_code": "240401",
+      "is_pub": null,
+      "parent_code": "240400",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850541.SI",
+      "industry_name": "稀土",
+      "level": "L3",
+      "industry_code": "240501",
+      "is_pub": null,
+      "parent_code": "240500",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850542.SI",
+      "industry_name": "钨",
+      "level": "L3",
+      "industry_code": "240502",
+      "is_pub": null,
+      "parent_code": "240500",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850543.SI",
+      "industry_name": "锂",
+      "level": "L3",
+      "industry_code": "240503",
+      "is_pub": null,
+      "parent_code": "240500",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850544.SI",
+      "industry_name": "其他稀有小金属",
+      "level": "L3",
+      "industry_code": "240504",
+      "is_pub": null,
+      "parent_code": "240500",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850521.SI",
+      "industry_name": "金属新材料",
+      "level": "L3",
+      "industry_code": "240201",
+      "is_pub": null,
+      "parent_code": "240200",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850522.SI",
+      "industry_name": "磁性材料",
+      "level": "L3",
+      "industry_code": "240202",
+      "is_pub": null,
+      "parent_code": "240200",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850523.SI",
+      "industry_name": "非金属新材料",
+      "level": "L3",
+      "industry_code": "240203",
+      "is_pub": null,
+      "parent_code": "240200",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850612.SI",
+      "industry_name": "水泥制造",
+      "level": "L3",
+      "industry_code": "610101",
+      "is_pub": null,
+      "parent_code": "610100",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850611.SI",
+      "industry_name": "玻璃制造",
+      "level": "L3",
+      "industry_code": "610201",
+      "is_pub": null,
+      "parent_code": "610200",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850615.SI",
+      "industry_name": "耐火材料",
+      "level": "L3",
+      "industry_code": "610301",
+      "is_pub": null,
+      "parent_code": "610300",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850616.SI",
+      "industry_name": "管材",
+      "level": "L3",
+      "industry_code": "610302",
+      "is_pub": null,
+      "parent_code": "610300",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850614.SI",
+      "industry_name": "其他建材",
+      "level": "L3",
+      "industry_code": "610303",
+      "is_pub": null,
+      "parent_code": "610300",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850623.SI",
+      "industry_name": "房屋建设",
+      "level": "L3",
+      "industry_code": "620101",
+      "is_pub": null,
+      "parent_code": "620100",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "857221.SI",
+      "industry_name": "装修装饰",
+      "level": "L3",
+      "industry_code": "620201",
+      "is_pub": null,
+      "parent_code": "620200",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "857251.SI",
+      "industry_name": "园林工程",
+      "level": "L3",
+      "industry_code": "620501",
+      "is_pub": null,
+      "parent_code": "620500",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "857231.SI",
+      "industry_name": "城轨建设",
+      "level": "L3",
+      "industry_code": "620301",
+      "is_pub": null,
+      "parent_code": "620300",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "857232.SI",
+      "industry_name": "路桥施工",
+      "level": "L3",
+      "industry_code": "620302",
+      "is_pub": null,
+      "parent_code": "620300",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "857233.SI",
+      "industry_name": "水利工程",
+      "level": "L3",
+      "industry_code": "620303",
+      "is_pub": null,
+      "parent_code": "620300",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "857234.SI",
+      "industry_name": "铁路建设",
+      "level": "L3",
+      "industry_code": "620304",
+      "is_pub": null,
+      "parent_code": "620300",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "857235.SI",
+      "industry_name": "其他基础建设",
+      "level": "L3",
+      "industry_code": "620305",
+      "is_pub": null,
+      "parent_code": "620300",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "857241.SI",
+      "industry_name": "钢结构",
+      "level": "L3",
+      "industry_code": "620401",
+      "is_pub": null,
+      "parent_code": "620400",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "857242.SI",
+      "industry_name": "化学工程",
+      "level": "L3",
+      "industry_code": "620402",
+      "is_pub": null,
+      "parent_code": "620400",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "857243.SI",
+      "industry_name": "国际工程承包",
+      "level": "L3",
+      "industry_code": "620403",
+      "is_pub": null,
+      "parent_code": "620400",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "857244.SI",
+      "industry_name": "其他专业工程",
+      "level": "L3",
+      "industry_code": "620404",
+      "is_pub": null,
+      "parent_code": "620400",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850741.SI",
+      "industry_name": "电机",
+      "level": "L3",
+      "industry_code": "630101",
+      "is_pub": null,
+      "parent_code": "630100",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "857321.SI",
+      "industry_name": "电网自动化",
+      "level": "L3",
+      "industry_code": "630201",
+      "is_pub": null,
+      "parent_code": "630200",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "857322.SI",
+      "industry_name": "工控自动化",
+      "level": "L3",
+      "industry_code": "630202",
+      "is_pub": null,
+      "parent_code": "630200",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "857323.SI",
+      "industry_name": "计量仪表",
+      "level": "L3",
+      "industry_code": "630203",
+      "is_pub": null,
+      "parent_code": "630200",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "857331.SI",
+      "industry_name": "综合电力设备商",
+      "level": "L3",
+      "industry_code": "630301",
+      "is_pub": null,
+      "parent_code": "630300",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "857332.SI",
+      "industry_name": "风电设备",
+      "level": "L3",
+      "industry_code": "630302",
+      "is_pub": null,
+      "parent_code": "630300",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "857333.SI",
+      "industry_name": "光伏设备",
+      "level": "L3",
+      "industry_code": "630303",
+      "is_pub": null,
+      "parent_code": "630300",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "857334.SI",
+      "industry_name": "火电设备",
+      "level": "L3",
+      "industry_code": "630304",
+      "is_pub": null,
+      "parent_code": "630300",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "857335.SI",
+      "industry_name": "储能设备",
+      "level": "L3",
+      "industry_code": "630305",
+      "is_pub": null,
+      "parent_code": "630300",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "857336.SI",
+      "industry_name": "其它电源设备",
+      "level": "L3",
+      "industry_code": "630306",
+      "is_pub": null,
+      "parent_code": "630300",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "857341.SI",
+      "industry_name": "高压设备",
+      "level": "L3",
+      "industry_code": "630401",
+      "is_pub": null,
+      "parent_code": "630400",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "857342.SI",
+      "industry_name": "中压设备",
+      "level": "L3",
+      "industry_code": "630402",
+      "is_pub": null,
+      "parent_code": "630400",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "857343.SI",
+      "industry_name": "低压设备",
+      "level": "L3",
+      "industry_code": "630403",
+      "is_pub": null,
+      "parent_code": "630400",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "857344.SI",
+      "industry_name": "线缆部件及其他",
+      "level": "L3",
+      "industry_code": "630404",
+      "is_pub": null,
+      "parent_code": "630400",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850711.SI",
+      "industry_name": "机床工具",
+      "level": "L3",
+      "industry_code": "640101",
+      "is_pub": null,
+      "parent_code": "640100",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850712.SI",
+      "industry_name": "机械基础件",
+      "level": "L3",
+      "industry_code": "640102",
+      "is_pub": null,
+      "parent_code": "640100",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850713.SI",
+      "industry_name": "磨具磨料",
+      "level": "L3",
+      "industry_code": "640103",
+      "is_pub": null,
+      "parent_code": "640100",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850714.SI",
+      "industry_name": "内燃机",
+      "level": "L3",
+      "industry_code": "640104",
+      "is_pub": null,
+      "parent_code": "640100",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850715.SI",
+      "industry_name": "制冷空调设备",
+      "level": "L3",
+      "industry_code": "640105",
+      "is_pub": null,
+      "parent_code": "640100",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850716.SI",
+      "industry_name": "其它通用机械",
+      "level": "L3",
+      "industry_code": "640106",
+      "is_pub": null,
+      "parent_code": "640100",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850722.SI",
+      "industry_name": "工程机械",
+      "level": "L3",
+      "industry_code": "640201",
+      "is_pub": null,
+      "parent_code": "640200",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850724.SI",
+      "industry_name": "重型机械",
+      "level": "L3",
+      "industry_code": "640202",
+      "is_pub": null,
+      "parent_code": "640200",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850725.SI",
+      "industry_name": "冶金矿采化工设备",
+      "level": "L3",
+      "industry_code": "640203",
+      "is_pub": null,
+      "parent_code": "640200",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850728.SI",
+      "industry_name": "楼宇设备",
+      "level": "L3",
+      "industry_code": "640204",
+      "is_pub": null,
+      "parent_code": "640200",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850729.SI",
+      "industry_name": "环保设备",
+      "level": "L3",
+      "industry_code": "640205",
+      "is_pub": null,
+      "parent_code": "640200",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850721.SI",
+      "industry_name": "纺织服装设备",
+      "level": "L3",
+      "industry_code": "640206",
+      "is_pub": null,
+      "parent_code": "640200",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850723.SI",
+      "industry_name": "农用机械",
+      "level": "L3",
+      "industry_code": "640207",
+      "is_pub": null,
+      "parent_code": "640200",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850726.SI",
+      "industry_name": "印刷包装机械",
+      "level": "L3",
+      "industry_code": "640208",
+      "is_pub": null,
+      "parent_code": "640200",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850727.SI",
+      "industry_name": "其它专用机械",
+      "level": "L3",
+      "industry_code": "640209",
+      "is_pub": null,
+      "parent_code": "640200",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850731.SI",
+      "industry_name": "仪器仪表",
+      "level": "L3",
+      "industry_code": "640301",
+      "is_pub": null,
+      "parent_code": "640300",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850751.SI",
+      "industry_name": "金属制品",
+      "level": "L3",
+      "industry_code": "640401",
+      "is_pub": null,
+      "parent_code": "640400",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850936.SI",
+      "industry_name": "铁路设备",
+      "level": "L3",
+      "industry_code": "640501",
+      "is_pub": null,
+      "parent_code": "640500",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "857411.SI",
+      "industry_name": "航天装备",
+      "level": "L3",
+      "industry_code": "650101",
+      "is_pub": null,
+      "parent_code": "650100",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "857421.SI",
+      "industry_name": "航空装备",
+      "level": "L3",
+      "industry_code": "650201",
+      "is_pub": null,
+      "parent_code": "650200",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "857431.SI",
+      "industry_name": "地面兵装",
+      "level": "L3",
+      "industry_code": "650301",
+      "is_pub": null,
+      "parent_code": "650300",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850935.SI",
+      "industry_name": "船舶制造",
+      "level": "L3",
+      "industry_code": "650401",
+      "is_pub": null,
+      "parent_code": "650400",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850911.SI",
+      "industry_name": "乘用车",
+      "level": "L3",
+      "industry_code": "280101",
+      "is_pub": null,
+      "parent_code": "280100",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850912.SI",
+      "industry_name": "商用载货车",
+      "level": "L3",
+      "industry_code": "280102",
+      "is_pub": null,
+      "parent_code": "280100",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850913.SI",
+      "industry_name": "商用载客车",
+      "level": "L3",
+      "industry_code": "280103",
+      "is_pub": null,
+      "parent_code": "280100",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850921.SI",
+      "industry_name": "汽车零部件",
+      "level": "L3",
+      "industry_code": "280201",
+      "is_pub": null,
+      "parent_code": "280200",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850941.SI",
+      "industry_name": "汽车服务",
+      "level": "L3",
+      "industry_code": "280301",
+      "is_pub": null,
+      "parent_code": "280300",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "858811.SI",
+      "industry_name": "其他交运设备",
+      "level": "L3",
+      "industry_code": "280401",
+      "is_pub": null,
+      "parent_code": "280400",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "851111.SI",
+      "industry_name": "冰箱",
+      "level": "L3",
+      "industry_code": "330101",
+      "is_pub": null,
+      "parent_code": "330100",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "851112.SI",
+      "industry_name": "空调",
+      "level": "L3",
+      "industry_code": "330102",
+      "is_pub": null,
+      "parent_code": "330100",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "851113.SI",
+      "industry_name": "洗衣机",
+      "level": "L3",
+      "industry_code": "330103",
+      "is_pub": null,
+      "parent_code": "330100",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "851114.SI",
+      "industry_name": "小家电",
+      "level": "L3",
+      "industry_code": "330104",
+      "is_pub": null,
+      "parent_code": "330100",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "851115.SI",
+      "industry_name": "家电零部件",
+      "level": "L3",
+      "industry_code": "330105",
+      "is_pub": null,
+      "parent_code": "330100",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "851121.SI",
+      "industry_name": "彩电",
+      "level": "L3",
+      "industry_code": "330201",
+      "is_pub": null,
+      "parent_code": "330200",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "851122.SI",
+      "industry_name": "其它视听器材",
+      "level": "L3",
+      "industry_code": "330202",
+      "is_pub": null,
+      "parent_code": "330200",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "851311.SI",
+      "industry_name": "毛纺",
+      "level": "L3",
+      "industry_code": "350101",
+      "is_pub": null,
+      "parent_code": "350100",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "851312.SI",
+      "industry_name": "棉纺",
+      "level": "L3",
+      "industry_code": "350102",
+      "is_pub": null,
+      "parent_code": "350100",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "851313.SI",
+      "industry_name": "丝绸",
+      "level": "L3",
+      "industry_code": "350103",
+      "is_pub": null,
+      "parent_code": "350100",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "851314.SI",
+      "industry_name": "印染",
+      "level": "L3",
+      "industry_code": "350104",
+      "is_pub": null,
+      "parent_code": "350100",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "851315.SI",
+      "industry_name": "辅料",
+      "level": "L3",
+      "industry_code": "350105",
+      "is_pub": null,
+      "parent_code": "350100",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "851316.SI",
+      "industry_name": "其他纺织",
+      "level": "L3",
+      "industry_code": "350106",
+      "is_pub": null,
+      "parent_code": "350100",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "851322.SI",
+      "industry_name": "男装",
+      "level": "L3",
+      "industry_code": "350202",
+      "is_pub": null,
+      "parent_code": "350200",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "851323.SI",
+      "industry_name": "女装",
+      "level": "L3",
+      "industry_code": "350203",
+      "is_pub": null,
+      "parent_code": "350200",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "851324.SI",
+      "industry_name": "休闲服装",
+      "level": "L3",
+      "industry_code": "350204",
+      "is_pub": null,
+      "parent_code": "350200",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "851325.SI",
+      "industry_name": "鞋帽",
+      "level": "L3",
+      "industry_code": "350205",
+      "is_pub": null,
+      "parent_code": "350200",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "851326.SI",
+      "industry_name": "家纺",
+      "level": "L3",
+      "industry_code": "350206",
+      "is_pub": null,
+      "parent_code": "350200",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "851327.SI",
+      "industry_name": "其他服装",
+      "level": "L3",
+      "industry_code": "350207",
+      "is_pub": null,
+      "parent_code": "350200",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "851411.SI",
+      "industry_name": "造纸",
+      "level": "L3",
+      "industry_code": "360101",
+      "is_pub": null,
+      "parent_code": "360100",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "851421.SI",
+      "industry_name": "包装印刷",
+      "level": "L3",
+      "industry_code": "360201",
+      "is_pub": null,
+      "parent_code": "360200",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "851432.SI",
+      "industry_name": "家具",
+      "level": "L3",
+      "industry_code": "360302",
+      "is_pub": null,
+      "parent_code": "360300",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "851433.SI",
+      "industry_name": "其他家用轻工",
+      "level": "L3",
+      "industry_code": "360303",
+      "is_pub": null,
+      "parent_code": "360300",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "851434.SI",
+      "industry_name": "珠宝首饰",
+      "level": "L3",
+      "industry_code": "360304",
+      "is_pub": null,
+      "parent_code": "360300",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "851435.SI",
+      "industry_name": "文娱用品",
+      "level": "L3",
+      "industry_code": "360305",
+      "is_pub": null,
+      "parent_code": "360300",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "851441.SI",
+      "industry_name": "其他轻工制造",
+      "level": "L3",
+      "industry_code": "360401",
+      "is_pub": null,
+      "parent_code": "360400",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "852031.SI",
+      "industry_name": "百货",
+      "level": "L3",
+      "industry_code": "450301",
+      "is_pub": null,
+      "parent_code": "450300",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "852032.SI",
+      "industry_name": "超市",
+      "level": "L3",
+      "industry_code": "450302",
+      "is_pub": null,
+      "parent_code": "450300",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "852033.SI",
+      "industry_name": "多业态零售",
+      "level": "L3",
+      "industry_code": "450303",
+      "is_pub": null,
+      "parent_code": "450300",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "852041.SI",
+      "industry_name": "专业连锁",
+      "level": "L3",
+      "industry_code": "450401",
+      "is_pub": null,
+      "parent_code": "450400",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "852051.SI",
+      "industry_name": "一般物业经营",
+      "level": "L3",
+      "industry_code": "450501",
+      "is_pub": null,
+      "parent_code": "450500",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "852052.SI",
+      "industry_name": "专业市场",
+      "level": "L3",
+      "industry_code": "450502",
+      "is_pub": null,
+      "parent_code": "450500",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "852021.SI",
+      "industry_name": "贸易",
+      "level": "L3",
+      "industry_code": "450201",
+      "is_pub": null,
+      "parent_code": "450200",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850111.SI",
+      "industry_name": "种子生产",
+      "level": "L3",
+      "industry_code": "110101",
+      "is_pub": null,
+      "parent_code": "110100",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850112.SI",
+      "industry_name": "粮食种植",
+      "level": "L3",
+      "industry_code": "110102",
+      "is_pub": null,
+      "parent_code": "110100",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850113.SI",
+      "industry_name": "其他种植业",
+      "level": "L3",
+      "industry_code": "110103",
+      "is_pub": null,
+      "parent_code": "110100",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850121.SI",
+      "industry_name": "海洋捕捞",
+      "level": "L3",
+      "industry_code": "110201",
+      "is_pub": null,
+      "parent_code": "110200",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850122.SI",
+      "industry_name": "水产养殖",
+      "level": "L3",
+      "industry_code": "110202",
+      "is_pub": null,
+      "parent_code": "110200",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850131.SI",
+      "industry_name": "林业",
+      "level": "L3",
+      "industry_code": "110301",
+      "is_pub": null,
+      "parent_code": "110300",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850141.SI",
+      "industry_name": "饲料",
+      "level": "L3",
+      "industry_code": "110401",
+      "is_pub": null,
+      "parent_code": "110400",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850151.SI",
+      "industry_name": "果蔬加工",
+      "level": "L3",
+      "industry_code": "110501",
+      "is_pub": null,
+      "parent_code": "110500",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850152.SI",
+      "industry_name": "粮油加工",
+      "level": "L3",
+      "industry_code": "110502",
+      "is_pub": null,
+      "parent_code": "110500",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850154.SI",
+      "industry_name": "其他农产品加工",
+      "level": "L3",
+      "industry_code": "110504",
+      "is_pub": null,
+      "parent_code": "110500",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850161.SI",
+      "industry_name": "农业综合",
+      "level": "L3",
+      "industry_code": "110601",
+      "is_pub": null,
+      "parent_code": "110600",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850171.SI",
+      "industry_name": "畜禽养殖",
+      "level": "L3",
+      "industry_code": "110701",
+      "is_pub": null,
+      "parent_code": "110700",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850181.SI",
+      "industry_name": "动物保健",
+      "level": "L3",
+      "industry_code": "110801",
+      "is_pub": null,
+      "parent_code": "110800",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "851231.SI",
+      "industry_name": "白酒",
+      "level": "L3",
+      "industry_code": "340301",
+      "is_pub": null,
+      "parent_code": "340300",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "851232.SI",
+      "industry_name": "啤酒",
+      "level": "L3",
+      "industry_code": "340302",
+      "is_pub": null,
+      "parent_code": "340300",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "851233.SI",
+      "industry_name": "其他酒类",
+      "level": "L3",
+      "industry_code": "340303",
+      "is_pub": null,
+      "parent_code": "340300",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "851234.SI",
+      "industry_name": "软饮料",
+      "level": "L3",
+      "industry_code": "340304",
+      "is_pub": null,
+      "parent_code": "340300",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "851235.SI",
+      "industry_name": "葡萄酒",
+      "level": "L3",
+      "industry_code": "340305",
+      "is_pub": null,
+      "parent_code": "340300",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "851236.SI",
+      "industry_name": "黄酒",
+      "level": "L3",
+      "industry_code": "340306",
+      "is_pub": null,
+      "parent_code": "340300",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "851241.SI",
+      "industry_name": "肉制品",
+      "level": "L3",
+      "industry_code": "340401",
+      "is_pub": null,
+      "parent_code": "340400",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "851242.SI",
+      "industry_name": "调味发酵品",
+      "level": "L3",
+      "industry_code": "340402",
+      "is_pub": null,
+      "parent_code": "340400",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "851243.SI",
+      "industry_name": "乳品",
+      "level": "L3",
+      "industry_code": "340403",
+      "is_pub": null,
+      "parent_code": "340400",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "851244.SI",
+      "industry_name": "食品综合",
+      "level": "L3",
+      "industry_code": "340404",
+      "is_pub": null,
+      "parent_code": "340400",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "852111.SI",
+      "industry_name": "人工景点",
+      "level": "L3",
+      "industry_code": "460101",
+      "is_pub": null,
+      "parent_code": "460100",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "852112.SI",
+      "industry_name": "自然景点",
+      "level": "L3",
+      "industry_code": "460102",
+      "is_pub": null,
+      "parent_code": "460100",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "852121.SI",
+      "industry_name": "酒店",
+      "level": "L3",
+      "industry_code": "460201",
+      "is_pub": null,
+      "parent_code": "460200",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "852131.SI",
+      "industry_name": "旅游综合",
+      "level": "L3",
+      "industry_code": "460301",
+      "is_pub": null,
+      "parent_code": "460300",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "852141.SI",
+      "industry_name": "餐饮",
+      "level": "L3",
+      "industry_code": "460401",
+      "is_pub": null,
+      "parent_code": "460400",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "852151.SI",
+      "industry_name": "其他休闲服务",
+      "level": "L3",
+      "industry_code": "460501",
+      "is_pub": null,
+      "parent_code": "460500",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "851511.SI",
+      "industry_name": "化学原料药",
+      "level": "L3",
+      "industry_code": "370101",
+      "is_pub": null,
+      "parent_code": "370100",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "851512.SI",
+      "industry_name": "化学制剂",
+      "level": "L3",
+      "industry_code": "370102",
+      "is_pub": null,
+      "parent_code": "370100",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "851521.SI",
+      "industry_name": "中药",
+      "level": "L3",
+      "industry_code": "370201",
+      "is_pub": null,
+      "parent_code": "370200",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "851531.SI",
+      "industry_name": "生物制品",
+      "level": "L3",
+      "industry_code": "370301",
+      "is_pub": null,
+      "parent_code": "370300",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "851541.SI",
+      "industry_name": "医药商业",
+      "level": "L3",
+      "industry_code": "370401",
+      "is_pub": null,
+      "parent_code": "370400",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "851551.SI",
+      "industry_name": "医疗器械",
+      "level": "L3",
+      "industry_code": "370501",
+      "is_pub": null,
+      "parent_code": "370500",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "851561.SI",
+      "industry_name": "医疗服务",
+      "level": "L3",
+      "industry_code": "370601",
+      "is_pub": null,
+      "parent_code": "370600",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "851611.SI",
+      "industry_name": "火电",
+      "level": "L3",
+      "industry_code": "410101",
+      "is_pub": null,
+      "parent_code": "410100",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "851612.SI",
+      "industry_name": "水电",
+      "level": "L3",
+      "industry_code": "410102",
+      "is_pub": null,
+      "parent_code": "410100",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "851613.SI",
+      "industry_name": "燃机发电",
+      "level": "L3",
+      "industry_code": "410103",
+      "is_pub": null,
+      "parent_code": "410100",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "851614.SI",
+      "industry_name": "热电",
+      "level": "L3",
+      "industry_code": "410104",
+      "is_pub": null,
+      "parent_code": "410100",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "851615.SI",
+      "industry_name": "新能源发电",
+      "level": "L3",
+      "industry_code": "410105",
+      "is_pub": null,
+      "parent_code": "410100",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "851621.SI",
+      "industry_name": "水务",
+      "level": "L3",
+      "industry_code": "410201",
+      "is_pub": null,
+      "parent_code": "410200",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "851631.SI",
+      "industry_name": "燃气",
+      "level": "L3",
+      "industry_code": "410301",
+      "is_pub": null,
+      "parent_code": "410300",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "851641.SI",
+      "industry_name": "环保工程及服务",
+      "level": "L3",
+      "industry_code": "410401",
+      "is_pub": null,
+      "parent_code": "410400",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "851711.SI",
+      "industry_name": "港口",
+      "level": "L3",
+      "industry_code": "420101",
+      "is_pub": null,
+      "parent_code": "420100",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "851731.SI",
+      "industry_name": "高速公路",
+      "level": "L3",
+      "industry_code": "420201",
+      "is_pub": null,
+      "parent_code": "420200",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "851721.SI",
+      "industry_name": "公交",
+      "level": "L3",
+      "industry_code": "420301",
+      "is_pub": null,
+      "parent_code": "420300",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "851741.SI",
+      "industry_name": "航空运输",
+      "level": "L3",
+      "industry_code": "420401",
+      "is_pub": null,
+      "parent_code": "420400",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "851751.SI",
+      "industry_name": "机场",
+      "level": "L3",
+      "industry_code": "420501",
+      "is_pub": null,
+      "parent_code": "420500",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "851761.SI",
+      "industry_name": "航运",
+      "level": "L3",
+      "industry_code": "420601",
+      "is_pub": null,
+      "parent_code": "420600",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "851771.SI",
+      "industry_name": "铁路运输",
+      "level": "L3",
+      "industry_code": "420701",
+      "is_pub": null,
+      "parent_code": "420700",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "851781.SI",
+      "industry_name": "物流",
+      "level": "L3",
+      "industry_code": "420801",
+      "is_pub": null,
+      "parent_code": "420800",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "851811.SI",
+      "industry_name": "房地产开发",
+      "level": "L3",
+      "industry_code": "430101",
+      "is_pub": null,
+      "parent_code": "430100",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "851821.SI",
+      "industry_name": "园区开发",
+      "level": "L3",
+      "industry_code": "430201",
+      "is_pub": null,
+      "parent_code": "430200",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850811.SI",
+      "industry_name": "集成电路",
+      "level": "L3",
+      "industry_code": "270101",
+      "is_pub": null,
+      "parent_code": "270100",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850812.SI",
+      "industry_name": "分立器件",
+      "level": "L3",
+      "industry_code": "270102",
+      "is_pub": null,
+      "parent_code": "270100",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850813.SI",
+      "industry_name": "半导体材料",
+      "level": "L3",
+      "industry_code": "270103",
+      "is_pub": null,
+      "parent_code": "270100",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850822.SI",
+      "industry_name": "印制电路板",
+      "level": "L3",
+      "industry_code": "270202",
+      "is_pub": null,
+      "parent_code": "270200",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850823.SI",
+      "industry_name": "被动元件",
+      "level": "L3",
+      "industry_code": "270203",
+      "is_pub": null,
+      "parent_code": "270200",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850831.SI",
+      "industry_name": "显示器件",
+      "level": "L3",
+      "industry_code": "270301",
+      "is_pub": null,
+      "parent_code": "270300",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850832.SI",
+      "industry_name": "LED",
+      "level": "L3",
+      "industry_code": "270302",
+      "is_pub": null,
+      "parent_code": "270300",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850833.SI",
+      "industry_name": "光学元件",
+      "level": "L3",
+      "industry_code": "270303",
+      "is_pub": null,
+      "parent_code": "270300",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850841.SI",
+      "industry_name": "其他电子",
+      "level": "L3",
+      "industry_code": "270401",
+      "is_pub": null,
+      "parent_code": "270400",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850851.SI",
+      "industry_name": "电子系统组装",
+      "level": "L3",
+      "industry_code": "270501",
+      "is_pub": null,
+      "parent_code": "270500",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "850852.SI",
+      "industry_name": "电子零部件制造",
+      "level": "L3",
+      "industry_code": "270502",
+      "is_pub": null,
+      "parent_code": "270500",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "851021.SI",
+      "industry_name": "计算机设备",
+      "level": "L3",
+      "industry_code": "710101",
+      "is_pub": null,
+      "parent_code": "710100",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "852225.SI",
+      "industry_name": "软件开发",
+      "level": "L3",
+      "industry_code": "710201",
+      "is_pub": null,
+      "parent_code": "710200",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "852226.SI",
+      "industry_name": "IT服务",
+      "level": "L3",
+      "industry_code": "710202",
+      "is_pub": null,
+      "parent_code": "710200",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "852241.SI",
+      "industry_name": "平面媒体",
+      "level": "L3",
+      "industry_code": "720101",
+      "is_pub": null,
+      "parent_code": "720100",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "852242.SI",
+      "industry_name": "影视动漫",
+      "level": "L3",
+      "industry_code": "720102",
+      "is_pub": null,
+      "parent_code": "720100",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "852224.SI",
+      "industry_name": "有线电视网络",
+      "level": "L3",
+      "industry_code": "720103",
+      "is_pub": null,
+      "parent_code": "720100",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "852244.SI",
+      "industry_name": "其他文化传媒",
+      "level": "L3",
+      "industry_code": "720104",
+      "is_pub": null,
+      "parent_code": "720100",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "852243.SI",
+      "industry_name": "营销服务",
+      "level": "L3",
+      "industry_code": "720201",
+      "is_pub": null,
+      "parent_code": "720200",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "852221.SI",
+      "industry_name": "互联网信息服务",
+      "level": "L3",
+      "industry_code": "720301",
+      "is_pub": null,
+      "parent_code": "720300",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "852222.SI",
+      "industry_name": "移动互联网服务",
+      "level": "L3",
+      "industry_code": "720302",
+      "is_pub": null,
+      "parent_code": "720300",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "852223.SI",
+      "industry_name": "其他互联网服务",
+      "level": "L3",
+      "industry_code": "720303",
+      "is_pub": null,
+      "parent_code": "720300",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "852211.SI",
+      "industry_name": "通信运营",
+      "level": "L3",
+      "industry_code": "730101",
+      "is_pub": null,
+      "parent_code": "730100",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "851012.SI",
+      "industry_name": "终端设备",
+      "level": "L3",
+      "industry_code": "730201",
+      "is_pub": null,
+      "parent_code": "730200",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "851013.SI",
+      "industry_name": "通信传输设备",
+      "level": "L3",
+      "industry_code": "730202",
+      "is_pub": null,
+      "parent_code": "730200",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "851014.SI",
+      "industry_name": "通信配套服务",
+      "level": "L3",
+      "industry_code": "730203",
+      "is_pub": null,
+      "parent_code": "730200",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "851911.SI",
+      "industry_name": "银行",
+      "level": "L3",
+      "industry_code": "480101",
+      "is_pub": null,
+      "parent_code": "480100",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "851931.SI",
+      "industry_name": "证券",
+      "level": "L3",
+      "industry_code": "490101",
+      "is_pub": null,
+      "parent_code": "490100",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "851941.SI",
+      "industry_name": "保险",
+      "level": "L3",
+      "industry_code": "490201",
+      "is_pub": null,
+      "parent_code": "490200",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "851921.SI",
+      "industry_name": "多元金融",
+      "level": "L3",
+      "industry_code": "490301",
+      "is_pub": null,
+      "parent_code": "490300",
+      "src": "SW2014"
+    },
+    {
+      "index_code": "852311.SI",
+      "industry_name": "综合",
+      "level": "L3",
+      "industry_code": "510101",
+      "is_pub": null,
+      "parent_code": "510100",
+      "src": "SW2014"
+    }
+  ],
+  "fx_daily": [
+    {
+      "ts_code": "XAUUSD.FXCM",
+      "trade_date": "20261029",
+      "bid_open": 4020.88,
+      "bid_close": 3872.86,
+      "bid_high": 4026.35,
+      "bid_low": 3870.03,
+      "ask_open": 4021.78,
+      "ask_close": 3873.16,
+      "ask_high": 4026.65,
+      "ask_low": 3870.33,
+      "tick_qty": 1157727
+    }
+  ],
+  "futures_master": [
+    {
+      "ts_code": "CU2612.SHF",
+      "symbol": "CU2612",
+      "exchange": "SHFE",
+      "name": "沪铜2612",
+      "fut_code": "CU",
+      "multiplier": null,
+      "trade_unit": "吨",
+      "per_unit": 5.0,
+      "quote_unit": "人民币元/吨",
+      "quote_unit_desc": "10人民币元/吨",
+      "d_mode_desc": "实物交割",
+      "list_date": "20251216",
+      "delist_date": "20261215",
+      "d_month": "202612",
+      "last_ddate": "20261217"
+    }
+  ],
+  "cfets": {
+    "head": {
+      "version": "2.0",
+      "provider": "CWAP",
+      "req_code": "",
+      "rep_code": "200",
+      "rep_message": "",
+      "ts": 1793841940616,
+      "producer": ""
+    },
+    "data": {
+      "lastDateEn": "05/11/2026 9:15",
+      "pairChange": "美元/人民币欧元/人民币100日元/人民币港元/人民币英镑/人民币澳元/人民币新西兰元/人民币新加坡元/人民币瑞士法郎/人民币加元/人民币人民币/澳门元人民币/马来西亚林吉特人民币/俄罗斯卢布人民币/南非兰特人民币/韩元人民币/阿联酋迪拉姆人民币/沙特里亚尔人民币/匈牙利福林人民币/波兰兹罗提人民币/丹麦克朗人民币/瑞典克朗人民币/挪威克朗人民币/土耳其里拉人民币/墨西哥比索人民币/泰铢",
+      "lastDate": "2026-11-05 9:15"
+    },
+    "records": [
+      {
+        "vrtCode": "1",
+        "price": "6.7156",
+        "bp": "24.00",
+        "vrtName": "美元/人民币",
+        "vrtEName": "USD/CNY",
+        "foreignCName": "USD",
+        "bpDouble": -24.0,
+        "approvedTime": "",
+        "approvedTimeEn": "",
+        "showDate": "",
+        "showDateForCn": "",
+        "lastMonthAvgPrice": "---",
+        "monthPrice": "---",
+        "quarterPrice": "---",
+        "yearPrice": "---",
+        "isShowBp": true,
+        "show": true,
+        "url": "",
+        "bannerPic": "/r/cms/www/chinamoney/assets/images/flag/USD.jpg",
+        "bannerCss": ""
+      },
+      {
+        "vrtCode": "2",
+        "price": "7.5243",
+        "bp": "200.00",
+        "vrtName": "欧元/人民币",
+        "vrtEName": "EUR/CNY",
+        "foreignCName": "EUR",
+        "bpDouble": 200.0,
+        "approvedTime": "",
+        "approvedTimeEn": "",
+        "showDate": "",
+        "showDateForCn": "",
+        "lastMonthAvgPrice": "---",
+        "monthPrice": "---",
+        "quarterPrice": "---",
+        "yearPrice": "---",
+        "isShowBp": true,
+        "show": true,
+        "url": "",
+        "bannerPic": "/r/cms/www/chinamoney/assets/images/flag/EUR.jpg",
+        "bannerCss": ""
+      },
+      {
+        "vrtCode": "3",
+        "price": "4.2283",
+        "bp": "6.00",
+        "vrtName": "100日元/人民币",
+        "vrtEName": "100JPY/CNY",
+        "foreignCName": "JPY",
+        "bpDouble": 6.0,
+        "approvedTime": "",
+        "approvedTimeEn": "",
+        "showDate": "",
+        "showDateForCn": "",
+        "lastMonthAvgPrice": "---",
+        "monthPrice": "---",
+        "quarterPrice": "---",
+        "yearPrice": "---",
+        "isShowBp": true,
+        "show": true,
+        "url": "",
+        "bannerPic": "/r/cms/www/chinamoney/assets/images/flag/JPY.jpg",
+        "bannerCss": ""
+      },
+      {
+        "vrtCode": "4",
+        "price": "0.85601",
+        "bp": "1.90",
+        "vrtName": "港元/人民币",
+        "vrtEName": "HKD/CNY",
+        "foreignCName": "HKD",
+        "bpDouble": -1.9,
+        "approvedTime": "",
+        "approvedTimeEn": "",
+        "showDate": "",
+        "showDateForCn": "",
+        "lastMonthAvgPrice": "---",
+        "monthPrice": "---",
+        "quarterPrice": "---",
+        "yearPrice": "---",
+        "isShowBp": true,
+        "show": true,
+        "url": "",
+        "bannerPic": "/r/cms/www/chinamoney/assets/images/flag/HKD.jpg",
+        "bannerCss": ""
+      },
+      {
+        "vrtCode": "5",
+        "price": "9.0230",
+        "bp": "326.00",
+        "vrtName": "英镑/人民币",
+        "vrtEName": "GBP/CNY",
+        "foreignCName": "GBP",
+        "bpDouble": 326.0,
+        "approvedTime": "",
+        "approvedTimeEn": "",
+        "showDate": "",
+        "showDateForCn": "",
+        "lastMonthAvgPrice": "---",
+        "monthPrice": "---",
+        "quarterPrice": "---",
+        "yearPrice": "---",
+        "isShowBp": true,
+        "show": true,
+        "url": "",
+        "bannerPic": "/r/cms/www/chinamoney/assets/images/flag/GBP.jpg",
+        "bannerCss": ""
+      },
+      {
+        "vrtCode": "6",
+        "price": "4.6898",
+        "bp": "232.00",
+        "vrtName": "澳元/人民币",
+        "vrtEName": "AUD/CNY",
+        "foreignCName": "AUD",
+        "bpDouble": 232.0,
+        "approvedTime": "",
+        "approvedTimeEn": "",
+        "showDate": "",
+        "showDateForCn": "",
+        "lastMonthAvgPrice": "---",
+        "monthPrice": "---",
+        "quarterPrice": "---",
+        "yearPrice": "---",
+        "isShowBp": true,
+        "show": true,
+        "url": "",
+        "bannerPic": "/r/cms/www/chinamoney/assets/images/flag/AUD.jpg",
+        "bannerCss": ""
+      },
+      {
+        "vrtCode": "7",
+        "price": "3.7650",
+        "bp": "220.00",
+        "vrtName": "新西兰元/人民币",
+        "vrtEName": "NZD/CNY",
+        "foreignCName": "NZD",
+        "bpDouble": 220.0,
+        "approvedTime": "",
+        "approvedTimeEn": "",
+        "showDate": "",
+        "showDateForCn": "",
+        "lastMonthAvgPrice": "---",
+        "monthPrice": "---",
+        "quarterPrice": "---",
+        "yearPrice": "---",
+        "isShowBp": true,
+        "show": true,
+        "url": "",
+        "bannerPic": "/r/cms/www/chinamoney/assets/images/flag/NZD.jpg",
+        "bannerCss": ""
+      },
+      {
+        "vrtCode": "8",
+        "price": "5.2373",
+        "bp": "100.00",
+        "vrtName": "新加坡元/人民币",
+        "vrtEName": "SGD/CNY",
+        "foreignCName": "SGD",
+        "bpDouble": 100.0,
+        "approvedTime": "",
+        "approvedTimeEn": "",
+        "showDate": "",
+        "showDateForCn": "",
+        "lastMonthAvgPrice": "---",
+        "monthPrice": "---",
+        "quarterPrice": "---",
+        "yearPrice": "---",
+        "isShowBp": true,
+        "show": true,
+        "url": "",
+        "bannerPic": "/r/cms/www/chinamoney/assets/images/flag/SGD.jpg",
+        "bannerCss": ""
+      },
+      {
+        "vrtCode": "12",
+        "price": "8.2030",
+        "bp": "343.00",
+        "vrtName": "瑞士法郎/人民币",
+        "vrtEName": "CHF/CNY",
+        "foreignCName": "CHF",
+        "bpDouble": 343.0,
+        "approvedTime": "",
+        "approvedTimeEn": "",
+        "showDate": "",
+        "showDateForCn": "",
+        "lastMonthAvgPrice": "---",
+        "monthPrice": "---",
+        "quarterPrice": "---",
+        "yearPrice": "---",
+        "isShowBp": true,
+        "show": true,
+        "url": "",
+        "bannerPic": "/r/cms/www/chinamoney/assets/images/flag/CHF.jpg",
+        "bannerCss": ""
+      },
+      {
+        "vrtCode": "9",
+        "price": "4.7909",
+        "bp": "104.00",
+        "vrtName": "加元/人民币",
+        "vrtEName": "CAD/CNY",
+        "foreignCName": "CAD",
+        "bpDouble": 104.0,
+        "approvedTime": "",
+        "approvedTimeEn": "",
+        "showDate": "",
+        "showDateForCn": "",
+        "lastMonthAvgPrice": "---",
+        "monthPrice": "---",
+        "quarterPrice": "---",
+        "yearPrice": "---",
+        "isShowBp": true,
+        "show": true,
+        "url": "",
+        "bannerPic": "/r/cms/www/chinamoney/assets/images/flag/CAD.jpg",
+        "bannerCss": ""
+      },
+      {
+        "vrtCode": "76",
+        "price": "1.2038",
+        "bp": "3.00",
+        "vrtName": "人民币/澳门元",
+        "vrtEName": "CNY/MOP",
+        "foreignCName": "MOP",
+        "bpDouble": 3.0,
+        "approvedTime": "",
+        "approvedTimeEn": "",
+        "showDate": "",
+        "showDateForCn": "",
+        "lastMonthAvgPrice": "---",
+        "monthPrice": "---",
+        "quarterPrice": "---",
+        "yearPrice": "---",
+        "isShowBp": true,
+        "show": true,
+        "url": "",
+        "bannerPic": "/r/cms/www/chinamoney/assets/images/flag/MOP.jpg",
+        "bannerCss": ""
+      },
+      {
+        "vrtCode": "10",
+        "price": "0.60617",
+        "bp": "15.50",
+        "vrtName": "人民币/马来西亚林吉特",
+        "vrtEName": "CNY/MYR",
+        "foreignCName": "MYR",
+        "bpDouble": -15.5,
+        "approvedTime": "",
+        "approvedTimeEn": "",
+        "showDate": "",
+        "showDateForCn": "",
+        "lastMonthAvgPrice": "---",
+        "monthPrice": "---",
+        "quarterPrice": "---",
+        "yearPrice": "---",
+        "isShowBp": true,
+        "show": true,
+        "url": "",
+        "bannerPic": "/r/cms/www/chinamoney/assets/images/flag/MYR.jpg",
+        "bannerCss": ""
+      },
+      {
+        "vrtCode": "11",
+        "price": "12.2459",
+        "bp": "358.00",
+        "vrtName": "人民币/俄罗斯卢布",
+        "vrtEName": "CNY/RUB",
+        "foreignCName": "RUB",
+        "bpDouble": 358.0,
+        "approvedTime": "",
+        "approvedTimeEn": "",
+        "showDate": "",
+        "showDateForCn": "",
+        "lastMonthAvgPrice": "---",
+        "monthPrice": "---",
+        "quarterPrice": "---",
+        "yearPrice": "---",
+        "isShowBp": true,
+        "show": true,
+        "url": "",
+        "bannerPic": "/r/cms/www/chinamoney/assets/images/flag/RUB.jpg",
+        "bannerCss": ""
+      },
+      {
+        "vrtCode": "41",
+        "price": "2.4496",
+        "bp": "285.00",
+        "vrtName": "人民币/南非兰特",
+        "vrtEName": "CNY/ZAR",
+        "foreignCName": "ZAR",
+        "bpDouble": -285.0,
+        "approvedTime": "",
+        "approvedTimeEn": "",
+        "showDate": "",
+        "showDateForCn": "",
+        "lastMonthAvgPrice": "---",
+        "monthPrice": "---",
+        "quarterPrice": "---",
+        "yearPrice": "---",
+        "isShowBp": true,
+        "show": true,
+        "url": "",
+        "bannerPic": "/r/cms/www/chinamoney/assets/images/flag/ZAR.jpg",
+        "bannerCss": ""
+      },
+      {
+        "vrtCode": "42",
+        "price": "200.54",
+        "bp": "56.00",
+        "vrtName": "人民币/韩元",
+        "vrtEName": "CNY/KRW",
+        "foreignCName": "KRW",
+        "bpDouble": -56.0,
+        "approvedTime": "",
+        "approvedTimeEn": "",
+        "showDate": "",
+        "showDateForCn": "",
+        "lastMonthAvgPrice": "---",
+        "monthPrice": "---",
+        "quarterPrice": "---",
+        "yearPrice": "---",
+        "isShowBp": true,
+        "show": true,
+        "url": "",
+        "bannerPic": "/r/cms/www/chinamoney/assets/images/flag/KRW.jpg",
+        "bannerCss": ""
+      },
+      {
+        "vrtCode": "61",
+        "price": "0.54869",
+        "bp": "2.80",
+        "vrtName": "人民币/阿联酋迪拉姆",
+        "vrtEName": "CNY/AED",
+        "foreignCName": "AED",
+        "bpDouble": 2.8,
+        "approvedTime": "",
+        "approvedTimeEn": "",
+        "showDate": "",
+        "showDateForCn": "",
+        "lastMonthAvgPrice": "---",
+        "monthPrice": "---",
+        "quarterPrice": "---",
+        "yearPrice": "---",
+        "isShowBp": true,
+        "show": true,
+        "url": "",
+        "bannerPic": "/r/cms/www/chinamoney/assets/images/flag/AED.jpg",
+        "bannerCss": ""
+      },
+      {
+        "vrtCode": "62",
+        "price": "0.56072",
+        "bp": "2.40",
+        "vrtName": "人民币/沙特里亚尔",
+        "vrtEName": "CNY/SAR",
+        "foreignCName": "SAR",
+        "bpDouble": 2.4,
+        "approvedTime": "",
+        "approvedTimeEn": "",
+        "showDate": "",
+        "showDateForCn": "",
+        "lastMonthAvgPrice": "---",
+        "monthPrice": "---",
+        "quarterPrice": "---",
+        "yearPrice": "---",
+        "isShowBp": true,
+        "show": true,
+        "url": "",
+        "bannerPic": "/r/cms/www/chinamoney/assets/images/flag/SAR.jpg",
+        "bannerCss": ""
+      },
+      {
+        "vrtCode": "63",
+        "price": "48.1488",
+        "bp": "4166.00",
+        "vrtName": "人民币/匈牙利福林",
+        "vrtEName": "CNY/HUF",
+        "foreignCName": "HUF",
+        "bpDouble": -4166.0,
+        "approvedTime": "",
+        "approvedTimeEn": "",
+        "showDate": "",
+        "showDateForCn": "",
+        "lastMonthAvgPrice": "---",
+        "monthPrice": "---",
+        "quarterPrice": "---",
+        "yearPrice": "---",
+        "isShowBp": true,
+        "show": true,
+        "url": "",
+        "bannerPic": "/r/cms/www/chinamoney/assets/images/flag/HUF.jpg",
+        "bannerCss": ""
+      },
+      {
+        "vrtCode": "64",
+        "price": "0.58242",
+        "bp": "52.10",
+        "vrtName": "人民币/波兰兹罗提",
+        "vrtEName": "CNY/PLN",
+        "foreignCName": "PLN",
+        "bpDouble": -52.1,
+        "approvedTime": "",
+        "approvedTimeEn": "",
+        "showDate": "",
+        "showDateForCn": "",
+        "lastMonthAvgPrice": "---",
+        "monthPrice": "---",
+        "quarterPrice": "---",
+        "yearPrice": "---",
+        "isShowBp": true,
+        "show": true,
+        "url": "",
+        "bannerPic": "/r/cms/www/chinamoney/assets/images/flag/PLN.jpg",
+        "bannerCss": ""
+      },
+      {
+        "vrtCode": "65",
+        "price": "0.9935",
+        "bp": "23.00",
+        "vrtName": "人民币/丹麦克朗",
+        "vrtEName": "CNY/DKK",
+        "foreignCName": "DKK",
+        "bpDouble": -23.0,
+        "approvedTime": "",
+        "approvedTimeEn": "",
+        "showDate": "",
+        "showDateForCn": "",
+        "lastMonthAvgPrice": "---",
+        "monthPrice": "---",
+        "quarterPrice": "---",
+        "yearPrice": "---",
+        "isShowBp": true,
+        "show": true,
+        "url": "",
+        "bannerPic": "/r/cms/www/chinamoney/assets/images/flag/DKK.jpg",
+        "bannerCss": ""
+      },
+      {
+        "vrtCode": "66",
+        "price": "1.4535",
+        "bp": "83.00",
+        "vrtName": "人民币/瑞典克朗",
+        "vrtEName": "CNY/SEK",
+        "foreignCName": "SEK",
+        "bpDouble": -83.0,
+        "approvedTime": "",
+        "approvedTimeEn": "",
+        "showDate": "",
+        "showDateForCn": "",
+        "lastMonthAvgPrice": "---",
+        "monthPrice": "---",
+        "quarterPrice": "---",
+        "yearPrice": "---",
+        "isShowBp": true,
+        "show": true,
+        "url": "",
+        "bannerPic": "/r/cms/www/chinamoney/assets/images/flag/SEK.jpg",
+        "bannerCss": ""
+      },
+      {
+        "vrtCode": "67",
+        "price": "1.3894",
+        "bp": "37.00",
+        "vrtName": "人民币/挪威克朗",
+        "vrtEName": "CNY/NOK",
+        "foreignCName": "NOK",
+        "bpDouble": 37.0,
+        "approvedTime": "",
+        "approvedTimeEn": "",
+        "showDate": "",
+        "showDateForCn": "",
+        "lastMonthAvgPrice": "---",
+        "monthPrice": "---",
+        "quarterPrice": "---",
+        "yearPrice": "---",
+        "isShowBp": true,
+        "show": true,
+        "url": "",
+        "bannerPic": "/r/cms/www/chinamoney/assets/images/flag/NOK.jpg",
+        "bannerCss": ""
+      },
+      {
+        "vrtCode": "68",
+        "price": "7.47187",
+        "bp": "74.90",
+        "vrtName": "人民币/土耳其里拉",
+        "vrtEName": "CNY/TRY",
+        "foreignCName": "TRY",
+        "bpDouble": 74.9,
+        "approvedTime": "",
+        "approvedTimeEn": "",
+        "showDate": "",
+        "showDateForCn": "",
+        "lastMonthAvgPrice": "---",
+        "monthPrice": "---",
+        "quarterPrice": "---",
+        "yearPrice": "---",
+        "isShowBp": true,
+        "show": true,
+        "url": "",
+        "bannerPic": "/r/cms/www/chinamoney/assets/images/flag/TRY.jpg",
+        "bannerCss": ""
+      },
+      {
+        "vrtCode": "69",
+        "price": "2.7755",
+        "bp": "314.00",
+        "vrtName": "人民币/墨西哥比索",
+        "vrtEName": "CNY/MXN",
+        "foreignCName": "MXN",
+        "bpDouble": -314.0,
+        "approvedTime": "",
+        "approvedTimeEn": "",
+        "showDate": "",
+        "showDateForCn": "",
+        "lastMonthAvgPrice": "---",
+        "monthPrice": "---",
+        "quarterPrice": "---",
+        "yearPrice": "---",
+        "isShowBp": true,
+        "show": true,
+        "url": "",
+        "bannerPic": "/r/cms/www/chinamoney/assets/images/flag/MXN.jpg",
+        "bannerCss": ""
+      },
+      {
+        "vrtCode": "13",
+        "price": "5.0249",
+        "bp": "241.00",
+        "vrtName": "人民币/泰铢",
+        "vrtEName": "CNY/THB",
+        "foreignCName": "THB",
+        "bpDouble": -241.0,
+        "approvedTime": "",
+        "approvedTimeEn": "",
+        "showDate": "",
+        "showDateForCn": "",
+        "lastMonthAvgPrice": "---",
+        "monthPrice": "---",
+        "quarterPrice": "---",
+        "yearPrice": "---",
+        "isShowBp": true,
+        "show": true,
+        "url": "",
+        "bannerPic": "/r/cms/www/chinamoney/assets/images/flag/THB.jpg",
+        "bannerCss": ""
+      }
+    ]
+  }
+}

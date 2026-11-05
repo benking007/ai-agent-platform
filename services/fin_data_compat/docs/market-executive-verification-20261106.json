@@ -1,0 +1,47 @@
+{
+  "provider": "official Tushare HTTPS; complete G per-security cached history, isolated local SQLite",
+  "remote_writes": false,
+  "source_api": "stk_holdertrade",
+  "source_document": "https://tushare.pro/document/2?doc_id=175",
+  "single_day_actual_sample": {
+    "after_ratio": 28.3973,
+    "after_share": null,
+    "ann_date": "20261104",
+    "avg_price": 34.8327,
+    "begin_date": "20261103",
+    "change_ratio": 0.1242,
+    "change_vol": 287000.0,
+    "close_date": "20261103",
+    "cur_stage": "实施",
+    "holder_name": "郑红",
+    "holder_type": "G",
+    "in_de": "IN",
+    "total_share": 65620760.0,
+    "ts_code": "603267.SH"
+  },
+  "same_day_share_unit_check": {
+    "float_share_10k_shares": 23108.0892,
+    "computed_float_percentage": 0.12419893203458814,
+    "source_change_ratio_percentage": 0.1242
+  },
+  "filter_semantics": "Actual changeDate=begin_date=close_date; announcement date does not replace execution date; multi-day intervals/plans omitted",
+  "query": {
+    "source": "open_market_products",
+    "product": "stock_executive_changes",
+    "methodology": "audited-provider-facts-v1",
+    "items": [
+      {
+        "stockCode": "603267",
+        "stockName": "鸿远电子",
+        "managerName": "郑红",
+        "holderName": "郑红",
+        "changeDate": "2026-11-03",
+        "sharesChange": 287000.0,
+        "avgPrice": 34.8327
+      }
+    ],
+    "total": 1,
+    "page": 1,
+    "page_size": 100
+  }
+}

@@ -2,13 +2,14 @@
 from dataclasses import dataclass, replace
 from functools import lru_cache
 import json
-from pathlib import Path
 
 from pydantic import BaseModel
 from . import contracts as c
+from .catalog_source import reference_catalog
+from .reference_models import request_schema
 
 PREFIX = "/api/compat/v1"
-MAPPING_VERSION = "3"
+MAPPING_VERSION = "4"
 
 
 @dataclass(frozen=True)
@@ -19,7 +20,7 @@ class Operation:
     upstream: str
     source_path: str
     mapper: str
-    request: type[BaseModel]
+    request: type[BaseModel] | None
     row: type[BaseModel] | None
     method: str = "POST"
     paginated: bool = True
@@ -69,22 +70,43 @@ OPERATIONS = [
 
 # Domain modules own their verified schemas and mappings, while this registry
 # remains the one place that publishes method/path bindings.
-from . import calendar_expansion, market_expansion, fund_expansion, financial_expansion, search_expansion
+from . import calendar_expansion, market_expansion, fund_expansion, financial_expansion, search_expansion, financial_products, reviewed_products, chart_products, economy_products, fund_products, text_products, market_products, cb_products, supplementary_products
 
-EXPANSIONS = [calendar_expansion, market_expansion, fund_expansion, financial_expansion, search_expansion]
+EXPANSIONS = [calendar_expansion, market_expansion, fund_expansion, financial_expansion, search_expansion, financial_products, economy_products, text_products, market_products, cb_products, reviewed_products, chart_products, fund_products, supplementary_products]
+DRAFT_OPERATIONS = []
 for expansion in EXPANSIONS:
     overrides = getattr(expansion, "OVERRIDES", {})
     OPERATIONS = [replace(op, **overrides.get(op.id, {})) for op in OPERATIONS]
-    OPERATIONS.extend(Operation(**spec) for spec in expansion.OPERATIONS)
+    for spec in expansion.OPERATIONS:
+        operation=Operation(**spec)
+        if operation.coverage=="source_pending":
+            DRAFT_OPERATIONS.append(operation)
+            continue
+        previous=next((op for op in OPERATIONS if (op.method,op.path)==(operation.method,operation.path)),None)
+        if previous:
+            raise ValueError("duplicate runtime binding: "+operation.path)
+        OPERATIONS.append(operation)
+
+# A native implementation may supersede a reviewed-source draft in this build.
+# Count only unpublished draft identities, never both states for one API.
+active_identities = {(op.method, op.path) for op in OPERATIONS}
+draft_by_identity = {(op.method, op.path): op for op in DRAFT_OPERATIONS}
+DRAFT_OPERATIONS = [
+    op for identity, op in draft_by_identity.items()
+    if identity not in active_identities
+]
 
 
 @lru_cache(maxsize=1)
 def reference():
-    source = Path(__file__).resolve().parents[1] / "contracts" / "reference_catalog.json"
-    return json.loads(source.read_text())
+    return reference_catalog()
 
 
 def example_for(op):
+    for expansion in EXPANSIONS:
+        handler=getattr(expansion,"example_for",None)
+        value=handler(op) if handler else None
+        if value is not None:return value
     fields = op.request.model_fields
     example = {}
     if "pageNum" in fields:
@@ -109,21 +131,49 @@ def example_for(op):
         example["tradeDate"] = "2026-01-05"
     if "type" in fields and "key" in fields:
         example.update(type="11", key="茅台")
+    if op.mapper.startswith("chart_"):
+        example={"options":'{"xAxis":{"data":["A","B"]},"yAxis":{},"series":[{"type":"bar","data":[2,5]}]}'}
+        if "id" in fields:example["id"]="nex-line-bar"
+    try:
+        op.request.model_validate(example)
+    except ValueError:
+        seed=op.reference_entry
+        candidates=seed.get("requestExamples",[])
+        if op.method=="GET":
+            query=dict(example)
+            for p in seed.get("parameters",[]):
+                if p.get("example") not in (None,"—"):query[p["name"]]=p["example"]
+                elif p.get("required")=="是" and p["name"] not in query:
+                    try:query[p["name"]]=json.loads(p.get("enum","[]"))[0]
+                    except (ValueError,IndexError,TypeError):pass
+            candidates=[query,*candidates]
+        for candidate in candidates:
+            if not isinstance(candidate,dict):continue
+            filtered={k:v for k,v in candidate.items() if k in fields}
+            try:
+                op.request.model_validate(filtered)
+                return filtered
+            except ValueError:
+                continue
     return example
 
 
 def operation_info(seed, *, detail=False):
     op = next((op for op in OPERATIONS if (op.method, op.path) == (seed["method"], seed["path"])), None)
+    if op is None:
+        op=next((draft for draft in DRAFT_OPERATIONS if (draft.method,draft.path)==(seed["method"],seed["path"])),None)
+    ready=op is not None and op.coverage!="source_pending"
     info = {"id": seed["id"], "number": seed["number"], "operationId": seed["operationId"],
             "name": seed["title"] or seed["operationId"], "category": seed["categoryPath"][0],
             "categoryPath": seed["categoryPath"], "method": seed["method"], "path": PREFIX + seed["path"],
-            "status": "available" if op else "unavailable", "coverage": ("完整" if op.coverage == "full" else "部分") if op else "未实现",
+            "status": "available" if op and op.coverage!="source_pending" else "unavailable",
+            "coverage": ("完整" if op.coverage == "full" else "待验证数据源" if op.coverage=="source_pending" else "部分") if op else "未实现",
             "source": op.upstream if op else None, "level": seed["level"], "mappingVersion": MAPPING_VERSION,
             "description": seed["description"], "implementationNote": op.description if op else "尚未发布，调用返回 40401。",
-            "has_detail": True, "example": example_for(op) if op else None}
+            "has_detail": True, "example": example_for(op) if ready else None}
     if detail:
-        info.update(requestSchema=op.request.model_json_schema() if op else seed["requestSchema"],
-                    responseSchema=op.response.model_json_schema() if op else seed["responseSchema"],
+        info.update(requestSchema=op.request.model_json_schema() if ready else request_schema(seed),
+                    responseSchema=op.response.model_json_schema() if ready else seed["responseSchema"],
                     referenceRequestSchema=seed["requestSchema"], referenceResponseSchema=seed["responseSchema"],
                     parameters=seed["parameters"], requestFields=seed["requestFields"], responseFields=seed["responseFields"],
                     requestExamples=seed["requestExamples"], responseExamples=seed["responseExamples"], sourceWarnings=seed["sourceWarnings"])
@@ -134,7 +184,8 @@ def catalog():
     ref = reference()
     return {"version": MAPPING_VERSION, "operations": [operation_info(seed) for seed in ref["operations"]],
             "reference_total": len(ref["operations"]), "imported_reference_operations": len(ref["operations"]),
-            "categoryCounts": ref["categoryCounts"], "available_operations": len(OPERATIONS),
+            "categoryCounts": ref["categoryCounts"], "available_operations": sum(op.coverage!="source_pending" for op in OPERATIONS),
+            "registered_operations":len(OPERATIONS), "draft_operations":len(DRAFT_OPERATIONS),
             "sourceSha256": ref["sourceSha256"], "coverage_note": "完整参照目录已导入；已实现接口当前提供明确标注的字段和筛选子集。"}
 
 

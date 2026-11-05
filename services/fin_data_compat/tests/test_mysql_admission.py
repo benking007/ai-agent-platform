@@ -70,3 +70,31 @@ def test_mysql_revocation_rotation_and_failed_reservations(mysql_store):
     with pytest.raises(APIError) as error:
         store.admit(fresh['api_key'],'test_operation')
     assert error.value.code==40101
+
+
+def test_mysql_weighted_units_and_rotated_scopes_are_shared(mysql_store):
+    import json
+    store,principal=mysql_store
+    old=store.create_key(principal,'scoped')
+    with store.transaction() as conn:
+        conn.execute('UPDATE principals SET daily_limit=100 WHERE id=?',(principal,))
+        conn.execute('INSERT INTO principal_policies(principal_id,max_level,daily_units) VALUES(?,?,?)',(principal,2,10))
+        conn.execute('INSERT INTO key_policies(key_id,scopes_json) VALUES(?,?)',(old['key']['id'],json.dumps(['api-001'])))
+    rotated=store.rotate_key(principal,old['key']['id'],24)
+    with pytest.raises(APIError) as error:store.admit(rotated['api_key'],'x',reference_id='api-002')
+    assert error.value.code==40301
+    with pytest.raises(APIError):store.admit(old['api_key'],'x',reference_id='api-001',level=3)
+    keys=[old['api_key'],rotated['api_key']];barrier=threading.Barrier(8)
+    def admit(index):
+        barrier.wait(timeout=10)
+        try:return store.admit(keys[index%2],'x',reference_id='api-001',level=2,default_units=5)
+        except APIError as exc:
+            assert exc.code==42902
+            return None
+    with ThreadPoolExecutor(max_workers=8) as pool:accepted=[r for r in pool.map(admit,range(8)) if r]
+    assert len(accepted)==2
+    assert store.usage(principal)['entitlement']['reserved_units']==10
+    store.finalize(accepted[0],503)
+    store.finalize(accepted[0],200)
+    assert store.usage(principal)['entitlement']['reserved_units']==5
+    store.admit(rotated['api_key'],'x',reference_id='api-001',level=1,default_units=5)

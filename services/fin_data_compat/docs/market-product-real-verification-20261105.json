@@ -1,0 +1,220 @@
+{
+  "scope": "readonly_real_product_execution",
+  "results": [
+    {
+      "product": "stock_holders",
+      "status": "actual_rows",
+      "total": 4,
+      "rows": [
+        {
+          "stockCode": "600570",
+          "stockName": "恒生电子",
+          "publishDate": "2025-10-31",
+          "endDate": "2025-09-30",
+          "holderCount": 213767.0
+        },
+        {
+          "stockCode": "600570",
+          "stockName": "恒生电子",
+          "publishDate": "2026-03-28",
+          "endDate": "2025-12-31",
+          "holderCount": 224921.0
+        },
+        {
+          "stockCode": "600570",
+          "stockName": "恒生电子",
+          "publishDate": "2026-03-28",
+          "endDate": "2026-02-28",
+          "holderCount": 239927.0
+        }
+      ],
+      "window": [
+        "2025-09-01",
+        "2026-11-05"
+      ]
+    },
+    {
+      "product": "stock_block",
+      "status": "actual_rows",
+      "total": 116,
+      "rows": [
+        {
+          "stockCode": "600570",
+          "stockName": "恒生电子",
+          "date": "2020-03-12",
+          "tradePrice": 91.17,
+          "marginShortBalance": 981.9009,
+          "tradeVolume": 10.77,
+          "buyerBroker": "中国国际金融股份有限公司上海黄浦区湖滨路证券营业部",
+          "sellerBroker": "中国国际金融股份有限公司上海黄浦区湖滨路证券营业部",
+          "currencyCode": "CNY"
+        },
+        {
+          "stockCode": "600570",
+          "stockName": "恒生电子",
+          "date": "2020-06-03",
+          "tradePrice": 110.0,
+          "marginShortBalance": 6875.0,
+          "tradeVolume": 62.5,
+          "buyerBroker": "海通证券股份有限公司杭州解放路证券营业部",
+          "sellerBroker": "海通证券股份有限公司杭州解放路证券营业部",
+          "currencyCode": "CNY"
+        },
+        {
+          "stockCode": "600570",
+          "stockName": "恒生电子",
+          "date": "2020-06-17",
+          "tradePrice": 94.2,
+          "marginShortBalance": 5699.1,
+          "tradeVolume": 60.5,
+          "buyerBroker": "海通证券股份有限公司杭州解放路证券营业部",
+          "sellerBroker": "海通证券股份有限公司杭州解放路证券营业部",
+          "currencyCode": "CNY"
+        }
+      ],
+      "window": [
+        "2020-01-01",
+        "2026-11-05"
+      ]
+    },
+    {
+      "product": "stock_repurchase",
+      "status": "actual_rows",
+      "total": 1,
+      "rows": [
+        {
+          "stockCode": "600570",
+          "stockName": "恒生电子",
+          "planAnnounceDate": "2026-10-31",
+          "buybackProgress": "预案",
+          "buybackPriceUpper": 19.54,
+          "buybackPriceLower": 18.99
+        }
+      ],
+      "window": [
+        "2026-10-01",
+        "2026-11-05"
+      ]
+    },
+    {
+      "product": "stock_industry",
+      "status": "actual_rows",
+      "total": 1,
+      "rows": [
+        {
+          "stockCode": "600570",
+          "stockName": "恒生电子",
+          "industryCodeSwL1": "710000",
+          "industryNameSwL1": "计算机",
+          "industryCodeSwL2": "710400",
+          "industryNameSwL2": "软件开发",
+          "industryCodeSwL3": "710401",
+          "industryNameSwL3": "垂直应用软件"
+        }
+      ],
+      "window": [
+        "2020-01-01",
+        "2026-11-05"
+      ]
+    },
+    {
+      "product": "industries",
+      "status": "actual_rows",
+      "total": 511,
+      "rows": [
+        {
+          "industryCode": "110000",
+          "industryName": "农林牧渔",
+          "industryLevel": "1",
+          "industryType": "INDUS4_CL-申万行业体系"
+        },
+        {
+          "industryCode": "110100",
+          "industryName": "种植业",
+          "industryLevel": "2",
+          "industryType": "INDUS4_CL-申万行业体系"
+        },
+        {
+          "industryCode": "110101",
+          "industryName": "种子",
+          "industryLevel": "3",
+          "industryType": "INDUS4_CL-申万行业体系"
+        }
+      ],
+      "window": [
+        "2020-01-01",
+        "2026-11-05"
+      ]
+    },
+    {
+      "product": "stock_turnover",
+      "status": "actual_rows",
+      "total": 4,
+      "rows": [
+        {
+          "stockCode": "600570",
+          "stockName": "恒生电子",
+          "date": "2026-11-02",
+          "turnover": 2.5131,
+          "turnoverAvg10d": 1.2982999999999998,
+          "turnoverAvg1w": 1.3659400000000002,
+          "turnoverAvg2w": 1.2982999999999998,
+          "turnoverAvg4w": 1.087675,
+          "turnoverAvg13w": 1.2567384615384611,
+          "turnoverAvg26w": 1.4419315384615383,
+          "turnoverAvg52w": 1.6374607692307683
+        },
+        {
+          "stockCode": "600570",
+          "stockName": "恒生电子",
+          "date": "2026-11-03",
+          "turnover": 4.1178,
+          "turnoverAvg10d": 1.61929,
+          "turnoverAvg1w": 1.96862,
+          "turnoverAvg2w": 1.61929,
+          "turnoverAvg4w": 1.265475,
+          "turnoverAvg13w": 1.3044984615384614,
+          "turnoverAvg26w": 1.4663261538461534,
+          "turnoverAvg52w": 1.644703461538461
+        },
+        {
+          "stockCode": "600570",
+          "stockName": "恒生电子",
+          "date": "2026-11-04",
+          "turnover": 2.8471,
+          "turnoverAvg10d": 1.78294,
+          "turnoverAvg1w": 2.30174,
+          "turnoverAvg2w": 1.78294,
+          "turnoverAvg4w": 1.381465,
+          "turnoverAvg13w": 1.3262430769230766,
+          "turnoverAvg26w": 1.4762561538461536,
+          "turnoverAvg52w": 1.642091153846153
+        }
+      ],
+      "window": [
+        "2026-11-02",
+        "2026-11-05"
+      ]
+    },
+    {
+      "product": "stock_trend",
+      "status": "not_ready",
+      "error_type": "ProductUnavailable",
+      "reason": "Adjustment factor window is incomplete",
+      "window": [
+        "2026-11-04",
+        "2026-11-05"
+      ]
+    },
+    {
+      "product": "hk_trend",
+      "status": "not_ready",
+      "error_type": "ProgrammingError",
+      "reason": "(1146, \"Table 'fin-data.open_market_snapshot' doesn't exist\")",
+      "window": [
+        "2026-11-04",
+        "2026-11-05"
+      ]
+    }
+  ]
+}

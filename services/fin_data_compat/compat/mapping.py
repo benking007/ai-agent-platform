@@ -1,5 +1,6 @@
 """Verified field subsets preserve reference names, units and response outer shape."""
 from datetime import date
+from decimal import Decimal
 from pydantic import ValidationError
 from .errors import APIError
 from .registry import EXPANSIONS
@@ -15,6 +16,14 @@ def date_text(value):
         return date.fromisoformat(raw[:10]).isoformat()
     except ValueError as exc:
         raise APIError(503, 50302, "数据服务日期格式不符合合同") from exc
+
+
+def scaled(value,factor):
+    if value is None:return None
+    if isinstance(value,bool):raise APIError(503,50302,"数据单位不符合合同")
+    number=Decimal(str(value))*Decimal(factor)
+    if not number.is_finite():raise APIError(503,50302,"数据单位不符合合同")
+    return float(number)
 
 
 def source_params(op, request):
@@ -72,11 +81,11 @@ def project(mapper, row):
             ("return1y", "return_1y"), ("return3y", "return_3y"), ("returnYtd", "return_ytd"))}}
     if mapper == "stock_holding":
         return {"fundCode": code, "stockCode": row.get("asset_code"), "stockName": row.get("asset_name"), "navRatio": row.get("hold_ratio"),
-                "holdingShares": float(row["hold_amount"]) * 10000 if row.get("hold_amount") is not None else None,
-                "marketValue": float(row["hold_market_value"]) * 10000 if row.get("hold_market_value") is not None else None}
+                "holdingShares": scaled(row.get("hold_amount"),10000),
+                "marketValue": scaled(row.get("hold_market_value"),10000)}
     if mapper == "bond_holding":
         return {"fundCode": code, "bondName": row.get("asset_name"), "weightNavPct": row.get("hold_ratio"),
-                "marketValue": float(row["hold_market_value"]) * 10000 if row.get("hold_market_value") is not None else None}
+                "marketValue": scaled(row.get("hold_market_value"),10000)}
     if mapper == "current_manager":
         return {"fundCode": code, "fundManagerName": row.get("managers"), "employmentBeginDate": date_text(row.get("start_date")), "tenureReturn": row.get("tenure_return")}
     if mapper == "manager":
@@ -87,8 +96,8 @@ def project(mapper, row):
         return {"stockCode": stock.split(".")[0], "date": date_text(row.get("trade_date")),
                 "prevClosePrice": row.get("pre_close"), "openPrice": row.get("open"), "highPrice": row.get("high"),
                 "lowPrice": row.get("low"), "closePrice": row.get("close"),
-                "volume": float(row["vol"]) * 100 if row.get("vol") is not None else None,
-                "amount": float(row["amount"]) * 1000 if row.get("amount") is not None else None}
+                "volume": scaled(row.get("vol"),100),
+                "amount": scaled(row.get("amount"),1000)}
     raise APIError(503, 50302, "接口映射尚未就绪")
 
 

@@ -6,6 +6,7 @@ existing bindings. These are partial contracts; absent source facts remain
 absent rather than being inferred from an unrelated snapshot.
 """
 from datetime import date
+from decimal import Decimal, InvalidOperation
 from math import isfinite
 from typing import Literal
 
@@ -208,6 +209,14 @@ def _number(value):
     return number
 
 
+def _scaled(value, multiplier):
+    _number(value)
+    try:
+        return _number(Decimal(str(value))*multiplier)
+    except InvalidOperation as exc:
+        raise APIError(503, 50301, "基金数值单位换算未通过核验") from exc
+
+
 def _facts(values, fields):
     if not any(values.get(field) is not None for field in fields):
         raise APIError(503, 50301, "当前基金记录尚无可提供的对应指标")
@@ -310,7 +319,7 @@ def project(mapper, row):
     if mapper == "fundx_shares":
         if row.get("share_unit") != "10k_shares" or row.get("share_type") != "fund_total" or row.get("source_field") != "fd_share":
             raise APIError(503, 50301, "基金份额尚未通过当前数据口径核验")
-        return {**base, "endDate": _date(row.get("trade_date")), "endShare": _number(row.get("share_value")) * 10000,
+        return {**base, "endDate": _date(row.get("trade_date")), "endShare": _scaled(row.get("share_value"), 10000),
                 "dataSource": 7, "dataSourceDesc": "截止时点"}
     if mapper in {"fundx_manager", "fundx_current_manager", "fundx_manager_basic"}:
         current = _status(row.get("is_current"))

@@ -1,0 +1,1313 @@
+{
+  "scope": "read_only_native_market_tables",
+  "statements": [
+    {
+      "label": "session",
+      "sql": "SELECT @@transaction_read_only AS read_only",
+      "parameters": [],
+      "rows": [
+        {
+          "read_only": 1
+        }
+      ]
+    },
+    {
+      "label": "index_tables",
+      "sql": "SELECT TABLE_NAME,TABLE_ROWS FROM information_schema.TABLES WHERE TABLE_SCHEMA=%s AND (TABLE_NAME LIKE '%%index%%' OR TABLE_NAME LIKE '%%company%%' OR TABLE_NAME LIKE '%%moneyflow%%' OR TABLE_NAME LIKE '%%pledge%%') ORDER BY TABLE_NAME",
+      "parameters": [
+        "fin-data"
+      ],
+      "rows": [
+        {
+          "TABLE_NAME": "hk_index_basic",
+          "TABLE_ROWS": 3
+        },
+        {
+          "TABLE_NAME": "index_valuation_daily",
+          "TABLE_ROWS": 6200
+        },
+        {
+          "TABLE_NAME": "index_valuation_danjuan",
+          "TABLE_ROWS": 2
+        }
+      ]
+    },
+    {
+      "label": "core_industry_classification_columns",
+      "sql": "SELECT COLUMN_NAME,DATA_TYPE,COLUMN_COMMENT FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=%s AND TABLE_NAME=%s ORDER BY ORDINAL_POSITION",
+      "parameters": [
+        "fin-data",
+        "core_industry_classification"
+      ],
+      "rows": [
+        {
+          "COLUMN_NAME": "id",
+          "DATA_TYPE": "bigint",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "standard",
+          "DATA_TYPE": "varchar",
+          "COLUMN_COMMENT": "SW/CSI/GICS"
+        },
+        {
+          "COLUMN_NAME": "level",
+          "DATA_TYPE": "tinyint",
+          "COLUMN_COMMENT": "1/2/3"
+        },
+        {
+          "COLUMN_NAME": "code",
+          "DATA_TYPE": "varchar",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "name",
+          "DATA_TYPE": "varchar",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "parent_id",
+          "DATA_TYPE": "bigint",
+          "COLUMN_COMMENT": ""
+        }
+      ]
+    },
+    {
+      "label": "core_industry_classification_indexes",
+      "sql": "SELECT INDEX_NAME,COLUMN_NAME,SEQ_IN_INDEX FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=%s AND TABLE_NAME=%s ORDER BY INDEX_NAME,SEQ_IN_INDEX",
+      "parameters": [
+        "fin-data",
+        "core_industry_classification"
+      ],
+      "rows": [
+        {
+          "INDEX_NAME": "PRIMARY",
+          "COLUMN_NAME": "id",
+          "SEQ_IN_INDEX": 1
+        },
+        {
+          "INDEX_NAME": "uk_industry_std_level_code",
+          "COLUMN_NAME": "standard",
+          "SEQ_IN_INDEX": 1
+        },
+        {
+          "INDEX_NAME": "uk_industry_std_level_code",
+          "COLUMN_NAME": "level",
+          "SEQ_IN_INDEX": 2
+        },
+        {
+          "INDEX_NAME": "uk_industry_std_level_code",
+          "COLUMN_NAME": "code",
+          "SEQ_IN_INDEX": 3
+        }
+      ]
+    },
+    {
+      "label": "core_industry_classification_sample",
+      "sql": "SELECT * FROM `core_industry_classification` ORDER BY `id` LIMIT 3",
+      "parameters": [],
+      "rows": [
+        {
+          "id": 1,
+          "standard": "SW",
+          "level": 1,
+          "code": "110000",
+          "name": "农林牧渔",
+          "parent_id": null
+        },
+        {
+          "id": 2,
+          "standard": "SW",
+          "level": 1,
+          "code": "220000",
+          "name": "基础化工",
+          "parent_id": null
+        },
+        {
+          "id": 3,
+          "standard": "SW",
+          "level": 1,
+          "code": "230000",
+          "name": "钢铁",
+          "parent_id": null
+        }
+      ]
+    },
+    {
+      "label": "core_instrument_industry_map_columns",
+      "sql": "SELECT COLUMN_NAME,DATA_TYPE,COLUMN_COMMENT FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=%s AND TABLE_NAME=%s ORDER BY ORDINAL_POSITION",
+      "parameters": [
+        "fin-data",
+        "core_instrument_industry_map"
+      ],
+      "rows": [
+        {
+          "COLUMN_NAME": "id",
+          "DATA_TYPE": "bigint",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "instrument_id",
+          "DATA_TYPE": "bigint",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "industry_id",
+          "DATA_TYPE": "bigint",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "standard",
+          "DATA_TYPE": "varchar",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "level",
+          "DATA_TYPE": "tinyint",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "effective_date",
+          "DATA_TYPE": "date",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "expire_date",
+          "DATA_TYPE": "date",
+          "COLUMN_COMMENT": ""
+        }
+      ]
+    },
+    {
+      "label": "core_instrument_industry_map_indexes",
+      "sql": "SELECT INDEX_NAME,COLUMN_NAME,SEQ_IN_INDEX FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=%s AND TABLE_NAME=%s ORDER BY INDEX_NAME,SEQ_IN_INDEX",
+      "parameters": [
+        "fin-data",
+        "core_instrument_industry_map"
+      ],
+      "rows": [
+        {
+          "INDEX_NAME": "PRIMARY",
+          "COLUMN_NAME": "id",
+          "SEQ_IN_INDEX": 1
+        },
+        {
+          "INDEX_NAME": "uk_inst_ind_map",
+          "COLUMN_NAME": "instrument_id",
+          "SEQ_IN_INDEX": 1
+        },
+        {
+          "INDEX_NAME": "uk_inst_ind_map",
+          "COLUMN_NAME": "standard",
+          "SEQ_IN_INDEX": 2
+        },
+        {
+          "INDEX_NAME": "uk_inst_ind_map",
+          "COLUMN_NAME": "level",
+          "SEQ_IN_INDEX": 3
+        },
+        {
+          "INDEX_NAME": "uk_inst_ind_map",
+          "COLUMN_NAME": "effective_date",
+          "SEQ_IN_INDEX": 4
+        }
+      ]
+    },
+    {
+      "label": "core_instrument_industry_map_sample",
+      "sql": "SELECT * FROM `core_instrument_industry_map` WHERE instrument_id=%s LIMIT 3",
+      "parameters": [
+        3555
+      ],
+      "rows": [
+        {
+          "id": 2198,
+          "instrument_id": 3555,
+          "industry_id": 25,
+          "standard": "SW",
+          "level": 1,
+          "effective_date": "2021-01-01",
+          "expire_date": null
+        },
+        {
+          "id": 2199,
+          "instrument_id": 3555,
+          "industry_id": 146,
+          "standard": "SW",
+          "level": 2,
+          "effective_date": "2021-01-01",
+          "expire_date": null
+        },
+        {
+          "id": 2200,
+          "instrument_id": 3555,
+          "industry_id": 467,
+          "standard": "SW",
+          "level": 3,
+          "effective_date": "2021-01-01",
+          "expire_date": null
+        }
+      ]
+    },
+    {
+      "label": "flow_block_trade_columns",
+      "sql": "SELECT COLUMN_NAME,DATA_TYPE,COLUMN_COMMENT FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=%s AND TABLE_NAME=%s ORDER BY ORDINAL_POSITION",
+      "parameters": [
+        "fin-data",
+        "flow_block_trade"
+      ],
+      "rows": [
+        {
+          "COLUMN_NAME": "id",
+          "DATA_TYPE": "bigint",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "instrument_id",
+          "DATA_TYPE": "bigint",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "trade_date",
+          "DATA_TYPE": "date",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "seq",
+          "DATA_TYPE": "int",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "price",
+          "DATA_TYPE": "double",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "vol",
+          "DATA_TYPE": "double",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "amount",
+          "DATA_TYPE": "double",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "premium",
+          "DATA_TYPE": "double",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "ts_code",
+          "DATA_TYPE": "varchar",
+          "COLUMN_COMMENT": "Tushare 股票代码"
+        },
+        {
+          "COLUMN_NAME": "name",
+          "DATA_TYPE": "varchar",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "buy_rate",
+          "DATA_TYPE": "double",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "sell_rate",
+          "DATA_TYPE": "double",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "buyer",
+          "DATA_TYPE": "varchar",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "seller",
+          "DATA_TYPE": "varchar",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "pre_close",
+          "DATA_TYPE": "double",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "pct_change",
+          "DATA_TYPE": "double",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "raw_json",
+          "DATA_TYPE": "longtext",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "source",
+          "DATA_TYPE": "varchar",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "collected_at",
+          "DATA_TYPE": "datetime",
+          "COLUMN_COMMENT": ""
+        }
+      ]
+    },
+    {
+      "label": "flow_block_trade_indexes",
+      "sql": "SELECT INDEX_NAME,COLUMN_NAME,SEQ_IN_INDEX FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=%s AND TABLE_NAME=%s ORDER BY INDEX_NAME,SEQ_IN_INDEX",
+      "parameters": [
+        "fin-data",
+        "flow_block_trade"
+      ],
+      "rows": [
+        {
+          "INDEX_NAME": "idx_block_trade_trade_date",
+          "COLUMN_NAME": "trade_date",
+          "SEQ_IN_INDEX": 1
+        },
+        {
+          "INDEX_NAME": "idx_block_trade_ts_code_date",
+          "COLUMN_NAME": "ts_code",
+          "SEQ_IN_INDEX": 1
+        },
+        {
+          "INDEX_NAME": "idx_block_trade_ts_code_date",
+          "COLUMN_NAME": "trade_date",
+          "SEQ_IN_INDEX": 2
+        },
+        {
+          "INDEX_NAME": "PRIMARY",
+          "COLUMN_NAME": "id",
+          "SEQ_IN_INDEX": 1
+        },
+        {
+          "INDEX_NAME": "uk_block_trade_ts_code",
+          "COLUMN_NAME": "ts_code",
+          "SEQ_IN_INDEX": 1
+        },
+        {
+          "INDEX_NAME": "uk_block_trade_ts_code",
+          "COLUMN_NAME": "trade_date",
+          "SEQ_IN_INDEX": 2
+        },
+        {
+          "INDEX_NAME": "uk_block_trade_ts_code",
+          "COLUMN_NAME": "seq",
+          "SEQ_IN_INDEX": 3
+        }
+      ]
+    },
+    {
+      "label": "flow_block_trade_sample",
+      "sql": "SELECT * FROM `flow_block_trade` WHERE ts_code=%s LIMIT 3",
+      "parameters": [
+        "600570.SH"
+      ],
+      "rows": [
+        {
+          "id": 13155,
+          "instrument_id": 600570,
+          "trade_date": "2010-11-05",
+          "seq": 0,
+          "price": 18.05,
+          "vol": 200.0,
+          "amount": 3610.0,
+          "premium": null,
+          "ts_code": "600570.SH",
+          "name": null,
+          "buy_rate": null,
+          "sell_rate": null,
+          "buyer": "中信证券股份有限公司北京北三环中路证券营业部",
+          "seller": "中信证券股份有限公司北京北三环中路证券营业部",
+          "pre_close": null,
+          "pct_change": null,
+          "raw_json": "{\"ts_code\":\"600570.SH\",\"trade_date\":\"20101105\",\"price\":18.05,\"vol\":200.0,\"amount\":3610.0,\"buyer\":\"中信证券股份有限公司北京北三环中路证券营业部\",\"seller\":\"中信证券股份有限公司北京北三环中路证券营业部\"}",
+          "source": "tushare",
+          "collected_at": "2026-09-06 13:23:22"
+        },
+        {
+          "id": 13153,
+          "instrument_id": 600570,
+          "trade_date": "2011-01-04",
+          "seq": 0,
+          "price": 18.23,
+          "vol": 32.0,
+          "amount": 583.36,
+          "premium": null,
+          "ts_code": "600570.SH",
+          "name": null,
+          "buy_rate": null,
+          "sell_rate": null,
+          "buyer": "平安证券有限责任公司石家庄中山西路证券营业部",
+          "seller": "海通证券股份有限公司杭州解放路证券营业部",
+          "pre_close": null,
+          "pct_change": null,
+          "raw_json": "{\"ts_code\":\"600570.SH\",\"trade_date\":\"20110104\",\"price\":18.23,\"vol\":32.0,\"amount\":583.36,\"buyer\":\"平安证券有限责任公司石家庄中山西路证券营业部\",\"seller\":\"海通证券股份有限公司杭州解放路证券营业部\"}",
+          "source": "tushare",
+          "collected_at": "2026-09-06 13:23:22"
+        },
+        {
+          "id": 13154,
+          "instrument_id": 600570,
+          "trade_date": "2011-01-04",
+          "seq": 1,
+          "price": 18.23,
+          "vol": 32.0,
+          "amount": 583.36,
+          "premium": null,
+          "ts_code": "600570.SH",
+          "name": null,
+          "buy_rate": null,
+          "sell_rate": null,
+          "buyer": "平安证券有限责任公司石家庄中山西路证券营业部",
+          "seller": "海通证券股份有限公司杭州解放路证券营业部",
+          "pre_close": null,
+          "pct_change": null,
+          "raw_json": "{\"ts_code\":\"600570.SH\",\"trade_date\":\"20110104\",\"price\":18.23,\"vol\":32.0,\"amount\":583.36,\"buyer\":\"平安证券有限责任公司石家庄中山西路证券营业部\",\"seller\":\"海通证券股份有限公司杭州解放路证券营业部\"}",
+          "source": "tushare",
+          "collected_at": "2026-09-06 13:23:22"
+        }
+      ]
+    },
+    {
+      "label": "fundamental_shareholder_count_columns",
+      "sql": "SELECT COLUMN_NAME,DATA_TYPE,COLUMN_COMMENT FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=%s AND TABLE_NAME=%s ORDER BY ORDINAL_POSITION",
+      "parameters": [
+        "fin-data",
+        "fundamental_shareholder_count"
+      ],
+      "rows": [
+        {
+          "COLUMN_NAME": "id",
+          "DATA_TYPE": "bigint",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "instrument_id",
+          "DATA_TYPE": "bigint",
+          "COLUMN_COMMENT": "标的 id（core_instruments.id）"
+        },
+        {
+          "COLUMN_NAME": "report_date",
+          "DATA_TYPE": "date",
+          "COLUMN_COMMENT": "报告期"
+        },
+        {
+          "COLUMN_NAME": "public_date",
+          "DATA_TYPE": "date",
+          "COLUMN_COMMENT": "披露日"
+        },
+        {
+          "COLUMN_NAME": "holder",
+          "DATA_TYPE": "double",
+          "COLUMN_COMMENT": "股东总户数"
+        },
+        {
+          "COLUMN_NAME": "holder_a",
+          "DATA_TYPE": "double",
+          "COLUMN_COMMENT": "A股户数"
+        },
+        {
+          "COLUMN_NAME": "holder_b",
+          "DATA_TYPE": "double",
+          "COLUMN_COMMENT": "B股户数"
+        },
+        {
+          "COLUMN_NAME": "holder_h",
+          "DATA_TYPE": "double",
+          "COLUMN_COMMENT": "H股户数"
+        },
+        {
+          "COLUMN_NAME": "holder_flow",
+          "DATA_TYPE": "double",
+          "COLUMN_COMMENT": "流通股股东户数"
+        },
+        {
+          "COLUMN_NAME": "holder_other",
+          "DATA_TYPE": "double",
+          "COLUMN_COMMENT": "其他"
+        },
+        {
+          "COLUMN_NAME": "source",
+          "DATA_TYPE": "varchar",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "cached_at",
+          "DATA_TYPE": "datetime",
+          "COLUMN_COMMENT": ""
+        }
+      ]
+    },
+    {
+      "label": "fundamental_shareholder_count_indexes",
+      "sql": "SELECT INDEX_NAME,COLUMN_NAME,SEQ_IN_INDEX FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=%s AND TABLE_NAME=%s ORDER BY INDEX_NAME,SEQ_IN_INDEX",
+      "parameters": [
+        "fin-data",
+        "fundamental_shareholder_count"
+      ],
+      "rows": [
+        {
+          "INDEX_NAME": "idx_holder_count_date",
+          "COLUMN_NAME": "report_date",
+          "SEQ_IN_INDEX": 1
+        },
+        {
+          "INDEX_NAME": "PRIMARY",
+          "COLUMN_NAME": "id",
+          "SEQ_IN_INDEX": 1
+        },
+        {
+          "INDEX_NAME": "uk_holder_count",
+          "COLUMN_NAME": "instrument_id",
+          "SEQ_IN_INDEX": 1
+        },
+        {
+          "INDEX_NAME": "uk_holder_count",
+          "COLUMN_NAME": "report_date",
+          "SEQ_IN_INDEX": 2
+        }
+      ]
+    },
+    {
+      "label": "fundamental_shareholder_count_sample",
+      "sql": "SELECT * FROM `fundamental_shareholder_count` WHERE instrument_id=%s LIMIT 3",
+      "parameters": [
+        3555
+      ],
+      "rows": [
+        {
+          "id": 38101,
+          "instrument_id": 3555,
+          "report_date": "2025-09-30",
+          "public_date": "2025-10-31",
+          "holder": 213767.0,
+          "holder_a": 213767.0,
+          "holder_b": 0.0,
+          "holder_h": 0.0,
+          "holder_flow": 0.0,
+          "holder_other": 0.0,
+          "source": "xtick",
+          "cached_at": "2026-08-23 20:56:43"
+        },
+        {
+          "id": 38102,
+          "instrument_id": 3555,
+          "report_date": "2025-12-31",
+          "public_date": "2026-03-28",
+          "holder": 224921.0,
+          "holder_a": 224921.0,
+          "holder_b": 0.0,
+          "holder_h": 0.0,
+          "holder_flow": 0.0,
+          "holder_other": 0.0,
+          "source": "xtick",
+          "cached_at": "2026-08-23 20:56:43"
+        },
+        {
+          "id": 38103,
+          "instrument_id": 3555,
+          "report_date": "2026-02-28",
+          "public_date": "2026-03-28",
+          "holder": 239927.0,
+          "holder_a": 239927.0,
+          "holder_b": 0.0,
+          "holder_h": 0.0,
+          "holder_flow": 0.0,
+          "holder_other": 0.0,
+          "source": "xtick",
+          "cached_at": "2026-08-23 20:56:43"
+        }
+      ]
+    },
+    {
+      "label": "fundamental_top_flow_holder_columns",
+      "sql": "SELECT COLUMN_NAME,DATA_TYPE,COLUMN_COMMENT FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=%s AND TABLE_NAME=%s ORDER BY ORDINAL_POSITION",
+      "parameters": [
+        "fin-data",
+        "fundamental_top_flow_holder"
+      ],
+      "rows": [
+        {
+          "COLUMN_NAME": "id",
+          "DATA_TYPE": "bigint",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "instrument_id",
+          "DATA_TYPE": "bigint",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "report_date",
+          "DATA_TYPE": "date",
+          "COLUMN_COMMENT": "报告期"
+        },
+        {
+          "COLUMN_NAME": "public_date",
+          "DATA_TYPE": "date",
+          "COLUMN_COMMENT": "披露日"
+        },
+        {
+          "COLUMN_NAME": "rank",
+          "DATA_TYPE": "int",
+          "COLUMN_COMMENT": "排名"
+        },
+        {
+          "COLUMN_NAME": "holder_name",
+          "DATA_TYPE": "varchar",
+          "COLUMN_COMMENT": "股东名称"
+        },
+        {
+          "COLUMN_NAME": "hold_num",
+          "DATA_TYPE": "double",
+          "COLUMN_COMMENT": "持股数（股）"
+        },
+        {
+          "COLUMN_NAME": "hold_ratio",
+          "DATA_TYPE": "double",
+          "COLUMN_COMMENT": "持股比例（%）"
+        },
+        {
+          "COLUMN_NAME": "nature",
+          "DATA_TYPE": "varchar",
+          "COLUMN_COMMENT": "股份性质"
+        },
+        {
+          "COLUMN_NAME": "reason",
+          "DATA_TYPE": "varchar",
+          "COLUMN_COMMENT": "变动原因"
+        },
+        {
+          "COLUMN_NAME": "source",
+          "DATA_TYPE": "varchar",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "cached_at",
+          "DATA_TYPE": "datetime",
+          "COLUMN_COMMENT": ""
+        }
+      ]
+    },
+    {
+      "label": "fundamental_top_flow_holder_indexes",
+      "sql": "SELECT INDEX_NAME,COLUMN_NAME,SEQ_IN_INDEX FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=%s AND TABLE_NAME=%s ORDER BY INDEX_NAME,SEQ_IN_INDEX",
+      "parameters": [
+        "fin-data",
+        "fundamental_top_flow_holder"
+      ],
+      "rows": [
+        {
+          "INDEX_NAME": "idx_top_flow_holder_date",
+          "COLUMN_NAME": "report_date",
+          "SEQ_IN_INDEX": 1
+        },
+        {
+          "INDEX_NAME": "PRIMARY",
+          "COLUMN_NAME": "id",
+          "SEQ_IN_INDEX": 1
+        },
+        {
+          "INDEX_NAME": "uk_top_flow_holder",
+          "COLUMN_NAME": "instrument_id",
+          "SEQ_IN_INDEX": 1
+        },
+        {
+          "INDEX_NAME": "uk_top_flow_holder",
+          "COLUMN_NAME": "report_date",
+          "SEQ_IN_INDEX": 2
+        },
+        {
+          "INDEX_NAME": "uk_top_flow_holder",
+          "COLUMN_NAME": "rank",
+          "SEQ_IN_INDEX": 3
+        }
+      ]
+    },
+    {
+      "label": "fundamental_top_flow_holder_sample",
+      "sql": "SELECT * FROM `fundamental_top_flow_holder` WHERE instrument_id=%s LIMIT 3",
+      "parameters": [
+        3555
+      ],
+      "rows": []
+    },
+    {
+      "label": "fina_dividend_columns",
+      "sql": "SELECT COLUMN_NAME,DATA_TYPE,COLUMN_COMMENT FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=%s AND TABLE_NAME=%s ORDER BY ORDINAL_POSITION",
+      "parameters": [
+        "fin-data",
+        "fina_dividend"
+      ],
+      "rows": [
+        {
+          "COLUMN_NAME": "ts_code",
+          "DATA_TYPE": "varchar",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "end_date",
+          "DATA_TYPE": "date",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "ann_date",
+          "DATA_TYPE": "date",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "record_date",
+          "DATA_TYPE": "date",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "ex_date",
+          "DATA_TYPE": "date",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "imp_ann_date",
+          "DATA_TYPE": "date",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "pay_date",
+          "DATA_TYPE": "date",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "div_proc",
+          "DATA_TYPE": "varchar",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "cash_div",
+          "DATA_TYPE": "decimal",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "cash_div_tax",
+          "DATA_TYPE": "decimal",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "stk_div",
+          "DATA_TYPE": "decimal",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "div_listdate",
+          "DATA_TYPE": "date",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "base_share",
+          "DATA_TYPE": "decimal",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "raw_json",
+          "DATA_TYPE": "longtext",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "collected_at",
+          "DATA_TYPE": "datetime",
+          "COLUMN_COMMENT": ""
+        }
+      ]
+    },
+    {
+      "label": "fina_dividend_indexes",
+      "sql": "SELECT INDEX_NAME,COLUMN_NAME,SEQ_IN_INDEX FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=%s AND TABLE_NAME=%s ORDER BY INDEX_NAME,SEQ_IN_INDEX",
+      "parameters": [
+        "fin-data",
+        "fina_dividend"
+      ],
+      "rows": [
+        {
+          "INDEX_NAME": "idx_fina_dividend_ann_date",
+          "COLUMN_NAME": "ann_date",
+          "SEQ_IN_INDEX": 1
+        },
+        {
+          "INDEX_NAME": "idx_fina_dividend_ex_date",
+          "COLUMN_NAME": "ex_date",
+          "SEQ_IN_INDEX": 1
+        },
+        {
+          "INDEX_NAME": "idx_fina_dividend_record_date",
+          "COLUMN_NAME": "record_date",
+          "SEQ_IN_INDEX": 1
+        },
+        {
+          "INDEX_NAME": "PRIMARY",
+          "COLUMN_NAME": "ts_code",
+          "SEQ_IN_INDEX": 1
+        },
+        {
+          "INDEX_NAME": "PRIMARY",
+          "COLUMN_NAME": "end_date",
+          "SEQ_IN_INDEX": 2
+        },
+        {
+          "INDEX_NAME": "PRIMARY",
+          "COLUMN_NAME": "ann_date",
+          "SEQ_IN_INDEX": 3
+        }
+      ]
+    },
+    {
+      "label": "fina_dividend_sample",
+      "sql": "SELECT * FROM `fina_dividend` WHERE ts_code=%s LIMIT 3",
+      "parameters": [
+        "600570.SH"
+      ],
+      "rows": []
+    },
+    {
+      "label": "fina_repurchase_columns",
+      "sql": "SELECT COLUMN_NAME,DATA_TYPE,COLUMN_COMMENT FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=%s AND TABLE_NAME=%s ORDER BY ORDINAL_POSITION",
+      "parameters": [
+        "fin-data",
+        "fina_repurchase"
+      ],
+      "rows": [
+        {
+          "COLUMN_NAME": "ts_code",
+          "DATA_TYPE": "varchar",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "ann_date",
+          "DATA_TYPE": "date",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "end_date",
+          "DATA_TYPE": "date",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "exp_date",
+          "DATA_TYPE": "date",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "proc",
+          "DATA_TYPE": "varchar",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "progress",
+          "DATA_TYPE": "varchar",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "vol",
+          "DATA_TYPE": "decimal",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "amount",
+          "DATA_TYPE": "decimal",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "price",
+          "DATA_TYPE": "decimal",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "high_limit",
+          "DATA_TYPE": "decimal",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "low_limit",
+          "DATA_TYPE": "decimal",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "completion_date",
+          "DATA_TYPE": "date",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "raw_json",
+          "DATA_TYPE": "longtext",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "collected_at",
+          "DATA_TYPE": "datetime",
+          "COLUMN_COMMENT": ""
+        }
+      ]
+    },
+    {
+      "label": "fina_repurchase_indexes",
+      "sql": "SELECT INDEX_NAME,COLUMN_NAME,SEQ_IN_INDEX FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=%s AND TABLE_NAME=%s ORDER BY INDEX_NAME,SEQ_IN_INDEX",
+      "parameters": [
+        "fin-data",
+        "fina_repurchase"
+      ],
+      "rows": [
+        {
+          "INDEX_NAME": "idx_fina_repurchase_ann_date",
+          "COLUMN_NAME": "ann_date",
+          "SEQ_IN_INDEX": 1
+        },
+        {
+          "INDEX_NAME": "idx_fina_repurchase_end_date",
+          "COLUMN_NAME": "end_date",
+          "SEQ_IN_INDEX": 1
+        },
+        {
+          "INDEX_NAME": "PRIMARY",
+          "COLUMN_NAME": "ts_code",
+          "SEQ_IN_INDEX": 1
+        },
+        {
+          "INDEX_NAME": "PRIMARY",
+          "COLUMN_NAME": "ann_date",
+          "SEQ_IN_INDEX": 2
+        }
+      ]
+    },
+    {
+      "label": "fina_repurchase_sample",
+      "sql": "SELECT * FROM `fina_repurchase` WHERE ts_code=%s LIMIT 3",
+      "parameters": [
+        "600570.SH"
+      ],
+      "rows": [
+        {
+          "ts_code": "600570.SH",
+          "ann_date": "2026-10-31",
+          "end_date": null,
+          "exp_date": null,
+          "proc": "预案",
+          "progress": "预案",
+          "vol": null,
+          "amount": "1335162.1200",
+          "price": null,
+          "high_limit": "19.54000000",
+          "low_limit": "18.99000000",
+          "completion_date": null,
+          "raw_json": "{\"ts_code\":\"600570.SH\",\"ann_date\":\"20261031\",\"end_date\":null,\"proc\":\"预案\",\"exp_date\":null,\"vol\":null,\"amount\":1335162.12,\"high_limit\":19.54,\"low_limit\":18.99}",
+          "collected_at": "2026-11-02 17:25:06"
+        }
+      ]
+    },
+    {
+      "label": "market_limit_board_daily_columns",
+      "sql": "SELECT COLUMN_NAME,DATA_TYPE,COLUMN_COMMENT FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=%s AND TABLE_NAME=%s ORDER BY ORDINAL_POSITION",
+      "parameters": [
+        "fin-data",
+        "market_limit_board_daily"
+      ],
+      "rows": [
+        {
+          "COLUMN_NAME": "id",
+          "DATA_TYPE": "bigint",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "instrument_id",
+          "DATA_TYPE": "bigint",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "trade_date",
+          "DATA_TYPE": "date",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "flag",
+          "DATA_TYPE": "tinyint",
+          "COLUMN_COMMENT": "1涨停 2跌停 3炸板"
+        },
+        {
+          "COLUMN_NAME": "days",
+          "DATA_TYPE": "int",
+          "COLUMN_COMMENT": "连板数"
+        },
+        {
+          "COLUMN_NAME": "count",
+          "DATA_TYPE": "int",
+          "COLUMN_COMMENT": "当日涨停/炸板次数"
+        },
+        {
+          "COLUMN_NAME": "first_time",
+          "DATA_TYPE": "datetime",
+          "COLUMN_COMMENT": "首次封板时间"
+        },
+        {
+          "COLUMN_NAME": "last_time",
+          "DATA_TYPE": "datetime",
+          "COLUMN_COMMENT": "最后封板时间"
+        },
+        {
+          "COLUMN_NAME": "price",
+          "DATA_TYPE": "decimal",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "amount",
+          "DATA_TYPE": "double",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "bv1",
+          "DATA_TYPE": "double",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "sv1",
+          "DATA_TYPE": "double",
+          "COLUMN_COMMENT": "封单量/卖一量"
+        },
+        {
+          "COLUMN_NAME": "bp1",
+          "DATA_TYPE": "decimal",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "sp1",
+          "DATA_TYPE": "decimal",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "cached_at",
+          "DATA_TYPE": "datetime",
+          "COLUMN_COMMENT": ""
+        }
+      ]
+    },
+    {
+      "label": "market_limit_board_daily_indexes",
+      "sql": "SELECT INDEX_NAME,COLUMN_NAME,SEQ_IN_INDEX FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=%s AND TABLE_NAME=%s ORDER BY INDEX_NAME,SEQ_IN_INDEX",
+      "parameters": [
+        "fin-data",
+        "market_limit_board_daily"
+      ],
+      "rows": [
+        {
+          "INDEX_NAME": "idx_limit_date",
+          "COLUMN_NAME": "trade_date",
+          "SEQ_IN_INDEX": 1
+        },
+        {
+          "INDEX_NAME": "PRIMARY",
+          "COLUMN_NAME": "id",
+          "SEQ_IN_INDEX": 1
+        },
+        {
+          "INDEX_NAME": "uk_limit",
+          "COLUMN_NAME": "instrument_id",
+          "SEQ_IN_INDEX": 1
+        },
+        {
+          "INDEX_NAME": "uk_limit",
+          "COLUMN_NAME": "trade_date",
+          "SEQ_IN_INDEX": 2
+        },
+        {
+          "INDEX_NAME": "uk_limit",
+          "COLUMN_NAME": "flag",
+          "SEQ_IN_INDEX": 3
+        }
+      ]
+    },
+    {
+      "label": "market_limit_board_daily_sample",
+      "sql": "SELECT * FROM `market_limit_board_daily` WHERE instrument_id=%s LIMIT 3",
+      "parameters": [
+        3555
+      ],
+      "rows": []
+    },
+    {
+      "label": "mirror_sw_sector_daily_columns",
+      "sql": "SELECT COLUMN_NAME,DATA_TYPE,COLUMN_COMMENT FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=%s AND TABLE_NAME=%s ORDER BY ORDINAL_POSITION",
+      "parameters": [
+        "fin-data",
+        "mirror_sw_sector_daily"
+      ],
+      "rows": [
+        {
+          "COLUMN_NAME": "ts_code",
+          "DATA_TYPE": "varchar",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "trade_date",
+          "DATA_TYPE": "varchar",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "name",
+          "DATA_TYPE": "varchar",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "open",
+          "DATA_TYPE": "double",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "low",
+          "DATA_TYPE": "double",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "high",
+          "DATA_TYPE": "double",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "close",
+          "DATA_TYPE": "double",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "change",
+          "DATA_TYPE": "double",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "pct_change",
+          "DATA_TYPE": "double",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "vol",
+          "DATA_TYPE": "double",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "amount",
+          "DATA_TYPE": "double",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "pe",
+          "DATA_TYPE": "double",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "pb",
+          "DATA_TYPE": "double",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "float_mv",
+          "DATA_TYPE": "double",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "total_mv",
+          "DATA_TYPE": "double",
+          "COLUMN_COMMENT": ""
+        },
+        {
+          "COLUMN_NAME": "cached_at",
+          "DATA_TYPE": "datetime",
+          "COLUMN_COMMENT": ""
+        }
+      ]
+    },
+    {
+      "label": "mirror_sw_sector_daily_indexes",
+      "sql": "SELECT INDEX_NAME,COLUMN_NAME,SEQ_IN_INDEX FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=%s AND TABLE_NAME=%s ORDER BY INDEX_NAME,SEQ_IN_INDEX",
+      "parameters": [
+        "fin-data",
+        "mirror_sw_sector_daily"
+      ],
+      "rows": [
+        {
+          "INDEX_NAME": "idx_mirror_sw_sector_trade_date",
+          "COLUMN_NAME": "trade_date",
+          "SEQ_IN_INDEX": 1
+        },
+        {
+          "INDEX_NAME": "PRIMARY",
+          "COLUMN_NAME": "ts_code",
+          "SEQ_IN_INDEX": 1
+        },
+        {
+          "INDEX_NAME": "PRIMARY",
+          "COLUMN_NAME": "trade_date",
+          "SEQ_IN_INDEX": 2
+        }
+      ]
+    },
+    {
+      "label": "mirror_sw_sector_daily_sample",
+      "sql": "SELECT * FROM `mirror_sw_sector_daily` WHERE ts_code=%s LIMIT 3",
+      "parameters": [
+        "801780.SI"
+      ],
+      "rows": [
+        {
+          "ts_code": "801780.SI",
+          "trade_date": "20260605",
+          "name": "银行",
+          "open": 3909.16,
+          "low": 3909.16,
+          "high": 3959.07,
+          "close": 3954.25,
+          "change": 51.98,
+          "pct_change": 1.33,
+          "vol": 332440.0,
+          "amount": 2568545.0,
+          "pe": 6.05,
+          "pb": 0.5,
+          "float_mv": 246343803.0,
+          "total_mv": 1046759151.0,
+          "cached_at": "2026-06-08 21:05:27"
+        },
+        {
+          "ts_code": "801780.SI",
+          "trade_date": "20260608",
+          "name": "银行",
+          "open": 3949.2,
+          "low": 3940.34,
+          "high": 3993.47,
+          "close": 3977.95,
+          "change": 23.7,
+          "pct_change": 0.6,
+          "vol": 411228.0,
+          "amount": 3142326.0,
+          "pe": 6.08,
+          "pb": 0.51,
+          "float_mv": 247820213.0,
+          "total_mv": 1062132263.0,
+          "cached_at": "2026-06-09 21:04:27"
+        },
+        {
+          "ts_code": "801780.SI",
+          "trade_date": "20260609",
+          "name": "银行",
+          "open": 3960.98,
+          "low": 3960.98,
+          "high": 4021.6,
+          "close": 3998.1,
+          "change": 20.15,
+          "pct_change": 0.51,
+          "vol": 404116.0,
+          "amount": 3096555.0,
+          "pe": 6.11,
+          "pb": 0.51,
+          "float_mv": 249075806.0,
+          "total_mv": 1066271042.0,
+          "cached_at": "2026-06-10 21:04:36"
+        }
+      ]
+    }
+  ]
+}

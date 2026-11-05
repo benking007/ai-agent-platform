@@ -1,0 +1,92 @@
+{
+  "money": [
+    {
+      "month": "202609",
+      "m0": 150169.14,
+      "m0_yoy": 10.6,
+      "m0_mom": 1.25,
+      "m1": 1167563.84,
+      "m1_yoy": 3.2,
+      "m1_mom": 0.85,
+      "m2": 3596289.7,
+      "m2_yoy": 7.2,
+      "m2_mom": 0.79
+    }
+  ],
+  "cpi": [
+    {
+      "month": "202609",
+      "nt_val": 100.9,
+      "nt_yoy": 0.9,
+      "nt_mom": 0.2,
+      "nt_accu": 0.9,
+      "town_val": 100.9,
+      "town_yoy": 0.9,
+      "town_mom": 0.2,
+      "town_accu": 100.9,
+      "cnt_val": 100.8,
+      "cnt_yoy": 0.8,
+      "cnt_mom": 0.4,
+      "cnt_accu": 100.7
+    }
+  ],
+  "ppi": [
+    {
+      "month": "202609",
+      "ppi_yoy": 5.0,
+      "ppi_mp_yoy": 6.5,
+      "ppi_mp_qm_yoy": 25.4,
+      "ppi_mp_rm_yoy": 9.4,
+      "ppi_mp_p_yoy": 3.4,
+      "ppi_cg_yoy": -0.1,
+      "ppi_cg_f_yoy": -1.8,
+      "ppi_cg_c_yoy": -1.2,
+      "ppi_cg_adu_yoy": -0.6,
+      "ppi_cg_dcg_yoy": 1.6,
+      "ppi_mom": 1.2,
+      "ppi_mp_mom": 1.4,
+      "ppi_mp_qm_mom": 7.7,
+      "ppi_mp_rm_mom": 2.6,
+      "ppi_mp_p_mom": 0.2,
+      "ppi_cg_mom": 0.1,
+      "ppi_cg_f_mom": 0.2,
+      "ppi_cg_c_mom": 0.0,
+      "ppi_cg_adu_mom": 0.0,
+      "ppi_cg_dcg_mom": 0.2,
+      "ppi_accu": 2.3,
+      "ppi_mp_accu": 3.3,
+      "ppi_mp_qm_accu": 9.7,
+      "ppi_mp_rm_accu": 4.9,
+      "ppi_mp_p_accu": 1.9,
+      "ppi_cg_accu": -1.0,
+      "ppi_cg_f_accu": -1.9,
+      "ppi_cg_c_accu": -1.0,
+      "ppi_cg_adu_accu": -1.2,
+      "ppi_cg_dcg_accu": -0.2
+    }
+  ],
+  "pmi": [
+    {
+      "month": "202610",
+      "pmi010000": 49.3,
+      "pmi010400": 49.8,
+      "pmi020101": 48.0,
+      "pmi020301": 52.4,
+      "pmi020202": 45.2,
+      "pmi010500": 49.4,
+      "pmi010600": 50.2,
+      "pmi010700": 48.4
+    },
+    {
+      "month": "202609",
+      "pmi010000": 50.1,
+      "pmi010400": 51.7,
+      "pmi020101": 50.3,
+      "pmi020301": 54.0,
+      "pmi020202": 46.7,
+      "pmi010500": 50.5,
+      "pmi010600": 50.1,
+      "pmi010700": 48.2
+    }
+  ]
+}

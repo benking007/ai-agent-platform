@@ -1,0 +1,16 @@
+{
+  "status": "passed",
+  "scope": "isolated localhost MariaDB migration/write/read; no production access",
+  "fixture": "minimal genuine provider observations already archived in repository",
+  "counts": {
+    "basic": 1,
+    "daily": 2,
+    "coupons": 6,
+    "ratings": 8,
+    "money": 1,
+    "cpi": 1,
+    "ppi": 1,
+    "pmi": 10
+  },
+  "reviewed_publication_migration": "passed"
+}

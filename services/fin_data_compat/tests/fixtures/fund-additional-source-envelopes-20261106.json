@@ -1,0 +1,550 @@
+{
+  "purpose": "Actual fixed-source parsers -> isolated SQLite -> query_product source envelopes",
+  "production_writes": 0,
+  "products": {
+    "238": {
+      "query": {
+        "fundCode": "110011"
+      },
+      "source": {
+        "items": [
+          {
+            "fundCode": "110011",
+            "fundName": "易方达优质精选混合(QDII)",
+            "subscribeLimit": 50000.0,
+            "remark": "当前申购状态：限大额；当前赎回状态：开放赎回"
+          }
+        ],
+        "total": 1,
+        "page": 1,
+        "page_size": 100,
+        "source": "ifund_products",
+        "method_version": [
+          "reviewed-additional-source-v1"
+        ],
+        "coverage": "partial",
+        "window_start": "2026-11-06",
+        "window_end": "2026-11-06",
+        "verified_windows": [
+          [
+            "110011",
+            "2026-11-06",
+            "2026-11-06"
+          ]
+        ]
+      }
+    },
+    "241": {
+      "query": {
+        "fundCode": "110011"
+      },
+      "source": {
+        "items": [
+          {
+            "fundCode": "110011",
+            "description": "1、内地市场投资工具,包括依法发行上市的股票(包括创业板、科创板以及其他依法发行上市的股票、存托凭证)、债券(包括国债、央行票据、地方政府债、金融债、企业债、公司债、次级债、中期票据、短期融资券、可转换债券、可交换债券等),资产支持证券、债券回购、银行存款、同业存单、货币市场工具、衍生工具(包括股指期货、国债期货、股票期权等),以及法律法规或中国证监会允许基金投资的其他金融工具;\n2、香港市场投资工具,包括内地与香港股票市场交易互联互通机制允许买卖的香港证券市场股票(以下简称“港股通”或“港股通股票”),港股通以外的香港证券市场挂牌交易的普通股、优先股、存托凭证,以及法律法规或中国证监会允许基金投资的其他金融工具。\n如法律法规或监管机构以后允许基金投资其他品种,基金管理人在履行适当程序后,可以将其纳入投资范围。"
+          }
+        ],
+        "total": 1,
+        "page": 1,
+        "page_size": 100,
+        "source": "ifund_products",
+        "method_version": [
+          "reviewed-additional-source-v1"
+        ],
+        "coverage": "partial",
+        "window_start": "2026-11-06",
+        "window_end": "2026-11-06",
+        "verified_windows": [
+          [
+            "110011",
+            "2026-11-06",
+            "2026-11-06"
+          ]
+        ]
+      }
+    },
+    "244": {
+      "query": {
+        "fundCode": "110011"
+      },
+      "source": {
+        "items": [
+          {
+            "fundCode": "110011",
+            "fundName": "易方达优质精选混合(QDII)",
+            "companyName": "易方达基金",
+            "companyNameFull": "易方达基金管理有限公司",
+            "establishDate": "2001-04-17"
+          }
+        ],
+        "total": 1,
+        "page": 1,
+        "page_size": 100,
+        "source": "ifund_products",
+        "method_version": [
+          "reviewed-additional-source-v1"
+        ],
+        "coverage": "partial",
+        "window_start": "2026-11-06",
+        "window_end": "2026-11-06",
+        "verified_windows": [
+          [
+            "110011",
+            "2026-11-06",
+            "2026-11-06"
+          ]
+        ]
+      }
+    },
+    "248": {
+      "query": {
+        "fundCode": "110011"
+      },
+      "source": {
+        "items": [
+          {
+            "fundCode": "110011",
+            "date": "2026-11-05",
+            "return1m": 3.9189517107498073,
+            "return1mPeerAvg": -8.563421216524814,
+            "return3m": -1.1426592797783908,
+            "return3mPeerAvg": -9.204287775716335,
+            "return6m": -14.349999999999996,
+            "return6mPeerAvg": -11.909999999999998
+          }
+        ],
+        "total": 1,
+        "page": 1,
+        "page_size": 100,
+        "source": "ifund_products",
+        "method_version": [
+          "reviewed-additional-source-v1"
+        ],
+        "coverage": "partial",
+        "window_start": "2026-11-06",
+        "window_end": "2026-11-06",
+        "verified_windows": [
+          [
+            "110011",
+            "2026-11-06",
+            "2026-11-06"
+          ]
+        ]
+      }
+    },
+    "251": {
+      "query": {
+        "fundManagerName": "张坤"
+      },
+      "source": {
+        "items": [
+          {
+            "fundManagerName": "张坤",
+            "return1m": -3.7151629730928195,
+            "return3m": -5.920952507935286,
+            "return6m": -13.69764721330695,
+            "return1y": -16.945051775772978
+          }
+        ],
+        "total": 1,
+        "page": 1,
+        "page_size": 100,
+        "source": "ifund_products",
+        "method_version": [
+          "reviewed-additional-source-v1"
+        ],
+        "coverage": "partial",
+        "window_start": "2026-11-06",
+        "window_end": "2026-11-06",
+        "verified_windows": [
+          [
+            "张坤",
+            "2026-11-06",
+            "2026-11-06"
+          ]
+        ]
+      }
+    },
+    "264": {
+      "query": {
+        "fundCode": "110011"
+      },
+      "source": {
+        "items": [
+          {
+            "fundCode": "110011",
+            "industryCode": "20",
+            "industryName": "工业",
+            "holdingRatioLatest": 2.91
+          },
+          {
+            "fundCode": "110011",
+            "industryCode": "30",
+            "industryName": "必需消费品",
+            "holdingRatioLatest": 23.55
+          },
+          {
+            "fundCode": "110011",
+            "industryCode": "40",
+            "industryName": "金融",
+            "holdingRatioLatest": 2.46
+          },
+          {
+            "fundCode": "110011",
+            "industryCode": "35",
+            "industryName": "保健",
+            "holdingRatioLatest": 3.09
+          },
+          {
+            "fundCode": "110011",
+            "industryCode": "15",
+            "industryName": "材料",
+            "holdingRatioLatest": 0.45
+          },
+          {
+            "fundCode": "110011",
+            "industryCode": "55",
+            "industryName": "公用事业",
+            "holdingRatioLatest": 1.12
+          },
+          {
+            "fundCode": "110011",
+            "industryCode": "50",
+            "industryName": "电信服务",
+            "holdingRatioLatest": 11.01
+          },
+          {
+            "fundCode": "110011",
+            "industryCode": "10",
+            "industryName": "能源",
+            "holdingRatioLatest": 9.55
+          },
+          {
+            "fundCode": "110011",
+            "industryCode": "99",
+            "industryName": "其他-GICS未分类",
+            "holdingRatioLatest": 0.01
+          },
+          {
+            "fundCode": "110011",
+            "industryCode": "45",
+            "industryName": "信息技术",
+            "holdingRatioLatest": 6.4
+          },
+          {
+            "fundCode": "110011",
+            "industryCode": "25",
+            "industryName": "非必需消费品",
+            "holdingRatioLatest": 27.09
+          }
+        ],
+        "total": 11,
+        "page": 1,
+        "page_size": 100,
+        "source": "ifund_products",
+        "method_version": [
+          "reviewed-additional-source-v1"
+        ],
+        "coverage": "partial",
+        "window_start": "2026-11-06",
+        "window_end": "2026-11-06",
+        "verified_windows": [
+          [
+            "110011",
+            "2026-11-06",
+            "2026-11-06"
+          ]
+        ]
+      }
+    },
+    "265": {
+      "query": {
+        "fundCode": "110011"
+      },
+      "source": {
+        "items": [
+          {
+            "fundCode": "110011",
+            "instHoldingRatio": 0.43,
+            "retailHoldingRatio": 99.57
+          }
+        ],
+        "total": 1,
+        "page": 1,
+        "page_size": 100,
+        "source": "ifund_products",
+        "method_version": [
+          "reviewed-additional-source-v1"
+        ],
+        "coverage": "partial",
+        "window_start": "2026-11-06",
+        "window_end": "2026-11-06",
+        "verified_windows": [
+          [
+            "110011",
+            "2026-11-06",
+            "2026-11-06"
+          ]
+        ]
+      }
+    },
+    "270": {
+      "query": {
+        "fundCode": "510300"
+      },
+      "source": {
+        "items": [
+          {
+            "fundCode": "510300",
+            "fundName": "华泰柏瑞沪深300交易型开放式指数证券投资基金",
+            "prevTradeDate": "2026-11-04",
+            "nav": 4.1785,
+            "navPerCreationUnit": 3760682.55,
+            "cashBalance": 95477.55,
+            "estimatedCashComponent": 94551.55,
+            "creationUnit": 900000.0,
+            "redeemShareLimit": 5400000000.0,
+            "iopvPublishDesc": 1,
+            "isIopvPublished": 1,
+            "isSubscribeAllowed": 1,
+            "isRedeemAllowed": 1
+          }
+        ],
+        "total": 1,
+        "page": 1,
+        "page_size": 100,
+        "source": "ifund_products",
+        "method_version": [
+          "reviewed-additional-source-v1"
+        ],
+        "coverage": "partial",
+        "window_start": "2026-11-06",
+        "window_end": "2026-11-06",
+        "verified_windows": [
+          [
+            "510300",
+            "2026-11-06",
+            "2026-11-06"
+          ]
+        ]
+      }
+    },
+    "274": {
+      "query": {
+        "fundCode": "110011"
+      },
+      "source": {
+        "items": [
+          {
+            "fundCode": "110011",
+            "reportPeriodEnd": "2026-09-30",
+            "reportType": "Q3",
+            "navPerShareEnd": 4.0054
+          }
+        ],
+        "total": 1,
+        "page": 1,
+        "page_size": 100,
+        "source": "ifund_products",
+        "method_version": [
+          "reviewed-additional-source-v1"
+        ],
+        "coverage": "partial",
+        "window_start": "2026-09-30",
+        "window_end": "2026-09-30",
+        "verified_windows": [
+          [
+            "110011",
+            "2026-09-30",
+            "2026-09-30"
+          ]
+        ]
+      }
+    },
+    "269": {
+      "query": {
+        "fundCode": "161725"
+      },
+      "source": {
+        "items": [
+          {
+            "fundCode": "161725",
+            "stockCode": "603369",
+            "endDate": "2026-11-05",
+            "returnYtd": 0.5175388154111449
+          },
+          {
+            "fundCode": "161725",
+            "stockCode": "001248",
+            "endDate": "2026-11-05",
+            "marketCap": 144139851578.0
+          },
+          {
+            "fundCode": "161725",
+            "stockCode": "603198",
+            "endDate": "2026-11-05",
+            "returnYtd": 16.68351870576339
+          },
+          {
+            "fundCode": "161725",
+            "stockCode": "688801",
+            "endDate": "2026-11-05",
+            "marketCap": 169941582813.0
+          },
+          {
+            "fundCode": "161725",
+            "stockCode": "000799",
+            "endDate": "2026-11-05",
+            "returnYtd": -34.353242946134124
+          },
+          {
+            "fundCode": "161725",
+            "stockCode": "601658",
+            "endDate": "2026-11-05",
+            "returnYtd": 1.284403669724754
+          },
+          {
+            "fundCode": "161725",
+            "stockCode": "000568",
+            "endDate": "2026-11-05",
+            "returnYtd": -30.21855102392016
+          },
+          {
+            "fundCode": "161725",
+            "stockCode": "688981",
+            "endDate": "2026-11-05",
+            "returnYtd": -9.883578930228776
+          },
+          {
+            "fundCode": "161725",
+            "stockCode": "000858",
+            "endDate": "2026-11-05",
+            "returnYtd": -28.431187464602615
+          },
+          {
+            "fundCode": "161725",
+            "stockCode": "600809",
+            "endDate": "2026-11-05",
+            "returnYtd": -24.100174723354684
+          },
+          {
+            "fundCode": "161725",
+            "stockCode": "000596",
+            "endDate": "2026-11-05",
+            "returnYtd": -20.663650075414775
+          },
+          {
+            "fundCode": "161725",
+            "stockCode": "600519",
+            "endDate": "2026-11-05",
+            "returnYtd": 5.4328410229599555
+          },
+          {
+            "fundCode": "161725",
+            "stockCode": "600779",
+            "endDate": "2026-11-05",
+            "returnYtd": -24.72698907956319
+          },
+          {
+            "fundCode": "161725",
+            "stockCode": "002304",
+            "endDate": "2026-11-05",
+            "returnYtd": -36.63154428712545
+          },
+          {
+            "fundCode": "161725",
+            "stockCode": "688825",
+            "endDate": "2026-11-05",
+            "marketCap": 2887110734723.0
+          }
+        ],
+        "total": 15,
+        "page": 1,
+        "page_size": 100,
+        "source": "ifund_products",
+        "method_version": [
+          "disclosed-stock-unadjusted-price-ytd-v1"
+        ],
+        "coverage": "partial",
+        "window_start": "2026-11-06",
+        "window_end": "2026-11-06",
+        "verified_windows": [
+          [
+            "161725",
+            "2026-11-06",
+            "2026-11-06"
+          ]
+        ]
+      }
+    },
+    "262": {
+      "query": {
+        "industryCode": "25"
+      },
+      "source": {
+        "items": [
+          {
+            "fundCode": "110011",
+            "industryCode": "25",
+            "industryName": "非必需消费品",
+            "holdingRatioLatest": 27.09
+          }
+        ],
+        "total": 1,
+        "page": 1,
+        "page_size": 100,
+        "source": "ifund_products",
+        "method_version": [
+          "complete-active-catalog-industry-nav-reverse-v1:b2a3081139c8"
+        ],
+        "coverage": "partial",
+        "window_start": "2026-11-06",
+        "window_end": "2026-11-06",
+        "verified_windows": [
+          [
+            "*",
+            "2026-11-06",
+            "2026-11-06"
+          ]
+        ]
+      }
+    },
+    "268": {
+      "query": {
+        "industryCodes": [
+          "25"
+        ],
+        "matchType": 4,
+        "threshold": 20
+      },
+      "source": {
+        "items": [
+          {
+            "fundCode": "110011",
+            "industryCode": "25",
+            "industryName": "非必需消费品",
+            "holdingRatioLatest": 27.09
+          }
+        ],
+        "total": 1,
+        "page": 1,
+        "page_size": 100,
+        "source": "ifund_products",
+        "method_version": [
+          "complete-active-catalog-industry-nav-reverse-v1:b2a3081139c8"
+        ],
+        "coverage": "partial",
+        "window_start": "2026-11-06",
+        "window_end": "2026-11-06",
+        "verified_windows": [
+          [
+            "*",
+            "2026-11-06",
+            "2026-11-06"
+          ]
+        ]
+      }
+    }
+  }
+}

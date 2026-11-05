@@ -35,6 +35,15 @@ def test_sqlite_adaptation_only_changes_placeholders():
     )
 
 
+def test_date_ddl_type_is_not_quoted_like_an_identifier():
+    sql='CREATE TABLE sample (`date` DATE NOT NULL, period_end DATE, value DOUBLE, PRIMARY KEY (`date`))'
+    adapted=db_connection._adapt_sql(sql,True)
+    assert '`date` DATE NOT NULL' in adapted
+    assert 'period_end DATE,' in adapted
+    assert '`DATE` NOT NULL' not in adapted
+    assert db_connection._adapt_sql('ALTER TABLE sample ADD COLUMN extra DATE',True).endswith('extra DATE')
+
+
 def test_repeated_sql_uses_lru_cache_and_dialect_is_part_of_key():
     sql = "SELECT date FROM demo WHERE id = ?"
     mysql_first = db_connection._adapt_sql(sql, True)

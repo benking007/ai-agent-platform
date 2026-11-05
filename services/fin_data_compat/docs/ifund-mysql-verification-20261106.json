@@ -1,0 +1,12 @@
+{
+  "status": "passed",
+  "scope": "isolated-local-MariaDB; no production writes",
+  "checks": [
+    "explicit migration",
+    "actual CTE and pagination query",
+    "corrected complete snapshot replaces old row",
+    "expired new snapshot does not revive older facts",
+    "deleted fact rejected",
+    "manager directory transaction and exact identity"
+  ]
+}

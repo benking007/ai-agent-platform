@@ -297,9 +297,9 @@ function Usage({ usage }) {
     <>
       <div className="usage-metrics">
         {[
-          ['当日额度', usage.daily_limit],
-          ['成功调用', usage.used],
-          ['剩余额度', usage.remaining],
+          ['当日额度', usage.entitlement?.daily_units ?? usage.daily_limit],
+          ['已用额度', usage.entitlement?.used_units ?? usage.used],
+          ['剩余额度', usage.entitlement?.remaining_units ?? usage.remaining],
         ].map(([label, value]) => (
           <div className="card" key={label}>
             <span>{label}</span>
@@ -326,7 +326,7 @@ function Usage({ usage }) {
             </div>
           ))}
         </div>
-        <p className="help">总调用量包含成功和失败请求，配额消耗以成功调用为准。</p>
+        <p className="help">总调用量包含成功和失败请求。成功请求按接口标示的 x1 / x2 / x5 / x10 消耗额度，失败不扣额度。</p>
       </section>
       <div className="table-scroll">
         <table>

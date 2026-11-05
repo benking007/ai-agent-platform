@@ -1,0 +1,363 @@
+{
+  "scope": "actual_official_source_snapshots_through_real_source_router_and_gateway_models",
+  "clock": "explicit replay 2026-11-05 23:00+08:00",
+  "issuer": "local isolated acceptance session, not production login",
+  "remote_writes": false,
+  "successful_calls": 7,
+  "accounted_successful_calls": 7,
+  "checks": [
+    {
+      "method": "GET",
+      "path": "/industry-quote/stock-realtime",
+      "http_status": 200,
+      "response": {
+        "code": 0,
+        "message": "ok",
+        "data": [
+          {
+            "industryCode": "480000",
+            "industryName": "银行",
+            "price": 4289.792,
+            "changeRatio": -0.005934096491634455,
+            "volume": 4926210258.0,
+            "dataTime": "2026-11-05 15:07:00",
+            "industryAmount": 42,
+            "stockUpAmount": 9,
+            "stockDownAmount": 32,
+            "stockBxAmount": 1,
+            "stockAmount": 42,
+            "leadUpStockCode": "002142",
+            "leadUpStockName": "宁波银行",
+            "stockRealQuotes": [
+              {
+                "stockCode": "601169",
+                "stockName": "北京银行",
+                "marketType": "sh",
+                "openPrice": 5.85,
+                "closePriceYDay": 5.85,
+                "currentPrice": 5.77,
+                "changeRatio": -0.013675213675213738,
+                "highPrice": 5.88,
+                "lowPrice": 5.72,
+                "dataTime": "2026-11-05 16:29:55"
+              },
+              {
+                "stockCode": "601658",
+                "stockName": "邮储银行",
+                "marketType": "sh",
+                "openPrice": 5.57,
+                "closePriceYDay": 5.59,
+                "currentPrice": 5.52,
+                "changeRatio": -0.012522361359570744,
+                "highPrice": 5.57,
+                "lowPrice": 5.45,
+                "dataTime": "2026-11-05 16:29:54"
+              },
+              {
+                "stockCode": "600016",
+                "stockName": "民生银行",
+                "marketType": "sh",
+                "openPrice": 3.45,
+                "closePriceYDay": 3.45,
+                "currentPrice": 3.41,
+                "changeRatio": -0.011594202898550732,
+                "highPrice": 3.46,
+                "lowPrice": 3.41,
+                "dataTime": "2026-11-05 16:29:57"
+              },
+              {
+                "stockCode": "002839",
+                "stockName": "张家港行",
+                "marketType": "sz",
+                "openPrice": 4.43,
+                "closePriceYDay": 4.43,
+                "currentPrice": 4.38,
+                "changeRatio": -0.011286681715575564,
+                "highPrice": 4.44,
+                "lowPrice": 4.33,
+                "dataTime": "2026-11-05 16:59:39"
+              },
+              {
+                "stockCode": "601229",
+                "stockName": "上海银行",
+                "marketType": "sh",
+                "openPrice": 8.26,
+                "closePriceYDay": 8.26,
+                "currentPrice": 8.17,
+                "changeRatio": -0.010895883777239712,
+                "highPrice": 8.29,
+                "lowPrice": 8.13,
+                "dataTime": "2026-11-05 16:29:32"
+              },
+              {
+                "stockCode": "601916",
+                "stockName": "浙商银行",
+                "marketType": "sh",
+                "openPrice": 2.96,
+                "closePriceYDay": 2.96,
+                "currentPrice": 2.93,
+                "changeRatio": -0.010135135135135087,
+                "highPrice": 2.97,
+                "lowPrice": 2.92,
+                "dataTime": "2026-11-05 16:29:45"
+              },
+              {
+                "stockCode": "603323",
+                "stockName": "苏农银行",
+                "marketType": "sh",
+                "openPrice": 4.47,
+                "closePriceYDay": 4.47,
+                "currentPrice": 4.43,
+                "changeRatio": -0.008948545861297563,
+                "highPrice": 4.48,
+                "lowPrice": 4.38,
+                "dataTime": "2026-11-05 16:29:34"
+              },
+              {
+                "stockCode": "601988",
+                "stockName": "中国银行",
+                "marketType": "sh",
+                "openPrice": 6.79,
+                "closePriceYDay": 6.83,
+                "currentPrice": 6.77,
+                "changeRatio": -0.008784773060029338,
+                "highPrice": 6.81,
+                "lowPrice": 6.66,
+                "dataTime": "2026-11-05 16:29:53"
+              },
+              {
+                "stockCode": "000001",
+                "stockName": "平安银行",
+                "marketType": "sz",
+                "openPrice": 11.71,
+                "closePriceYDay": 11.74,
+                "currentPrice": 11.64,
+                "changeRatio": -0.008517887563884163,
+                "highPrice": 11.77,
+                "lowPrice": 11.56,
+                "dataTime": "2026-11-05 17:00:03"
+              },
+              {
+                "stockCode": "601288",
+                "stockName": "农业银行",
+                "marketType": "sh",
+                "openPrice": 7.27,
+                "closePriceYDay": 7.31,
+                "currentPrice": 7.25,
+                "changeRatio": -0.008207934336525224,
+                "highPrice": 7.29,
+                "lowPrice": 7.12,
+                "dataTime": "2026-11-05 16:29:34"
+              }
+            ]
+          }
+        ],
+        "totalCount": 42,
+        "pages": 5,
+        "page": 2,
+        "pageSize": 10,
+        "hasNextPage": true,
+        "nextPage": 3,
+        "lastPage": false
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/hk-stock/income-state",
+      "http_status": 200,
+      "response": {
+        "code": 0,
+        "message": "ok",
+        "data": [
+          {
+            "stockCode": "00700",
+            "stockName": "腾讯控股",
+            "reportDate": "2024-12-31",
+            "currencyCode": "CNY",
+            "totalOperatingRevenue": 660257000000.0,
+            "turnover": 652498000000.0,
+            "grossProfit": 349246000000.0,
+            "financeCosts": 11981000000.0,
+            "interestIncome": 16004000000.0,
+            "operatingProfitLoss": 208099000000.0,
+            "profitBeforeTax": 241485000000.0,
+            "profitAfterTax": 196467000000.0,
+            "minorityProfitLoss": 2394000000.0,
+            "profitAttributableToShareholders": 194073000000.0,
+            "eps": 20.94
+          }
+        ],
+        "pageNum": 1,
+        "pageSize": 100,
+        "totalCount": 1
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/hk-stock/balance-sheets",
+      "http_status": 200,
+      "response": {
+        "code": 0,
+        "message": "ok",
+        "data": [
+          {
+            "stockName": "腾讯控股",
+            "reportDate": "2024-12-31",
+            "currencyCode": "CNY",
+            "totalAssets": 1780995000000.0,
+            "currentAssets": 496180000000.0,
+            "tradeReceivables": 48203000000.0,
+            "inventory": 440000000.0,
+            "fixedAssets": 80185000000.0,
+            "intangibleAssets": 196127000000.0,
+            "investmentProperty": 801000000.0,
+            "totalNoncurrentAssets": 1284815000000.0,
+            "totalLiabilities": 727099000000.0,
+            "currentLiabilities": 396909000000.0,
+            "accountsPayable": 118712000000.0,
+            "totalNoncurrentLiab": 330190000000.0,
+            "totalEquity": 1053896000000.0,
+            "shareholdersEquity": 973548000000.0,
+            "minorityInterest": 80348000000.0
+          }
+        ],
+        "pageNum": 1,
+        "pageSize": 100,
+        "totalCount": 1
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/hk-stock/cash-flows",
+      "http_status": 200,
+      "response": {
+        "code": 0,
+        "message": "ok",
+        "data": [
+          {
+            "stockCode": "00700",
+            "stockName": "腾讯控股",
+            "reportDate": "2024-12-31",
+            "currencyCode": "CNY",
+            "operatingCashFlowAmount": 304705000000.0,
+            "cashFlowFromOperations": 258521000000.0,
+            "cashFlowFromInvesting": -122187000000.0,
+            "interestReceived": 14913000000.0,
+            "interestPaid": 12417000000.0,
+            "dividendPaid": 31244000000.0,
+            "newLoans": 114584000000.0,
+            "loanRepayment": 114691000000.0,
+            "saleFixedAssets": 203000000.0,
+            "cashEquivalentsBegin": 172320000000.0,
+            "cashEquivalentsEnd": 132519000000.0
+          }
+        ],
+        "pageNum": 1,
+        "pageSize": 100,
+        "totalCount": 1
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/stock/market-technical-indicators",
+      "http_status": 200,
+      "response": {
+        "code": 0,
+        "message": "ok",
+        "data": [
+          {
+            "stockCode": "600570",
+            "stockName": "恒生电子",
+            "date": "2026-10-30",
+            "closePriceReturn": -0.03428863868986687,
+            "closePosition": -0.9746835443037934,
+            "volumeOpenPriceCorr": 0.19249016109740022
+          },
+          {
+            "stockCode": "600570",
+            "stockName": "恒生电子",
+            "date": "2026-11-02",
+            "closePriceReturn": 0.10015898251192379,
+            "closePosition": 1.0,
+            "volumeOpenPriceCorr": 0.038303858430033665
+          },
+          {
+            "stockCode": "600570",
+            "stockName": "恒生电子",
+            "date": "2026-11-03",
+            "closePriceReturn": 0.019749518304431612,
+            "closePosition": -0.325301204819273,
+            "volumeOpenPriceCorr": 0.5270219444661485
+          },
+          {
+            "stockCode": "600570",
+            "stockName": "恒生电子",
+            "date": "2026-11-04",
+            "closePriceReturn": 0.018422295701464142,
+            "closePosition": 0.5365853658536556,
+            "volumeOpenPriceCorr": 0.604562050340082
+          },
+          {
+            "stockCode": "600570",
+            "stockName": "恒生电子",
+            "date": "2026-11-05",
+            "closePriceReturn": 0.0032467532467532756,
+            "closePosition": -0.021276595744684067,
+            "volumeOpenPriceCorr": 0.5854957086760108
+          }
+        ],
+        "pageNum": 1,
+        "pageSize": 100,
+        "totalCount": 5
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/market/change-ratio-status",
+      "http_status": 200,
+      "response": {
+        "code": 0,
+        "message": "ok",
+        "data": {
+          "dataTime": "2026-11-05 15:00:00",
+          "upAmount": 4869,
+          "downAmount": 625,
+          "upTopAmount": 86,
+          "upOver8Amount": 194,
+          "upBx68Amount": 190,
+          "upBx26Amount": 2431,
+          "upBx02Amount": 2054,
+          "bxAmount": 77,
+          "downBx02Amount": 466,
+          "downBx26Amount": 129,
+          "downBx68Amount": 21,
+          "downOver8Amount": 9,
+          "downTopAmount": 0
+        }
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/stock/exec-shrhld-chg",
+      "http_status": 200,
+      "response": {
+        "code": 0,
+        "message": "ok",
+        "data": [
+          {
+            "stockCode": "603267",
+            "stockName": "鸿远电子",
+            "managerName": "郑红",
+            "holderName": "郑红",
+            "changeDate": "2026-11-03",
+            "sharesChange": 287000.0,
+            "avgPrice": 34.8327
+          }
+        ],
+        "pageNum": 1,
+        "pageSize": 100,
+        "totalCount": 1
+      }
+    }
+  ]
+}

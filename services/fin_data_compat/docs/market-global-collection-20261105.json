@@ -1,0 +1,22 @@
+{
+  "jobs": [
+    {
+      "dataset": "market_daily",
+      "subject": "*",
+      "start": "2026-11-05",
+      "end": "2026-11-05",
+      "status": "collected",
+      "snapshot_id": "2cbe8e4d16794d10b7aa2a389cbbf965"
+    },
+    {
+      "dataset": "market_limits",
+      "subject": "*",
+      "start": "2026-11-05",
+      "end": "2026-11-05",
+      "status": "collected",
+      "snapshot_id": "f81448189e9e4db786cb4a57861ab717"
+    }
+  ],
+  "provider_calls": 12,
+  "database_scope": "local_sqlite"
+}

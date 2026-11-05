@@ -22,7 +22,13 @@ class Upstreams:
 
     async def _json(self, method, url, **kwargs):
         try:
-            response = await self.client.request(method, url, **kwargs)
+            async with self.client.stream(method, url, **kwargs) as incoming:
+                payload = bytearray()
+                async for chunk in incoming.aiter_bytes(chunk_size=65536):
+                    if len(payload) + len(chunk) > 4_000_000:
+                        raise APIError(503, 50302, "数据服务返回超过单次查询上限")
+                    payload.extend(chunk)
+                response = httpx.Response(incoming.status_code, content=bytes(payload))
         except httpx.HTTPError as exc:
             raise APIError(503, 50302, "数据服务暂不可用，请稍后重试") from exc
         if response.status_code == 401:
@@ -45,7 +51,7 @@ class Upstreams:
                 except (ValueError, AttributeError):
                     pass
             raise APIError(503, code, "当前数据窗口尚未就绪" if code == 50301 else "数据服务暂不可用，请稍后重试")
-        if response.status_code != 200 or len(response.content) > 4_000_000:
+        if response.status_code != 200:
             raise APIError(503, 50302, "数据服务返回不可用")
         try:
             return response.json()
@@ -70,6 +76,11 @@ class Upstreams:
     async def query(self, upstream, path, params):
         async with asyncio.timeout(self.settings.upstream_timeout * 3):
             async with self.semaphore:
+                if upstream == "chart":
+                    if not self.settings.chart_token:
+                        raise APIError(503,50302,"图表服务尚未配置")
+                    return await self._json("POST",self.settings.chart_url.rstrip("/")+"/api/open-data/v1"+path,
+                        headers={"X-Fin-Data-Token":self.settings.chart_token},json=params)
                 if upstream == "findata":
                     if not self.settings.findata_token:
                         raise APIError(503, 50302, "行情数据服务尚未配置")

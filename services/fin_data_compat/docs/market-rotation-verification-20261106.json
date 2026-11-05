@@ -1,0 +1,22 @@
+{
+  "scope": "actual_official_SW_history_and_complete_closing_A_market_snapshots",
+  "methodology": "platform-industry-rotation-v1",
+  "remote_writes": false,
+  "response": {
+    "source": "open_market_products",
+    "product": "industry_rotation",
+    "methodology": "platform-industry-rotation-v1",
+    "items": [
+      {
+        "industryCode": "480000",
+        "industryName": "银行",
+        "date": "2026-11-05",
+        "marketSentiment": 87.39903069466882,
+        "hlStyleCorrXMomentum": 0.00877251672714043
+      }
+    ],
+    "total": 1,
+    "page": 1,
+    "page_size": 100
+  }
+}

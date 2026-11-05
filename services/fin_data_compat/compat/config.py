@@ -22,6 +22,8 @@ class Settings:
     findata_token: str = ""
     ifund_url: str = "http://127.0.0.1:8003"
     ifund_pat: str = ""
+    chart_url: str = "http://127.0.0.1:8021"
+    chart_token: str = ""
     daily_limit: int = 1000
     requests_per_minute: int = 60
     session_seconds: int = 28800
@@ -34,7 +36,7 @@ class Settings:
         if self.database_engine not in {"sqlite", "mysql"}:
             raise ValueError("COMPAT_DB_ENGINE must be sqlite or mysql")
         for value in (self.public_origin, self.sso_origin, self.sso_api_origin,
-                      self.findata_url, self.ifund_url):
+                      self.findata_url, self.ifund_url, self.chart_url):
             parts = urlsplit(value)
             if parts.scheme not in {"http", "https"} or not parts.hostname or parts.username or parts.password or parts.query or parts.fragment:
                 raise ValueError("Configured origins must be HTTP(S) URLs without credentials or query")
@@ -89,6 +91,8 @@ class Settings:
             findata_token=os.getenv("COMPAT_FINDATA_TOKEN", ""),
             ifund_url=os.getenv("COMPAT_IFUND_URL", "http://127.0.0.1:8003"),
             ifund_pat=os.getenv("COMPAT_IFUND_PAT", ""),
+            chart_url=os.getenv("COMPAT_CHART_URL","http://127.0.0.1:8021"),
+            chart_token=os.getenv("COMPAT_CHART_TOKEN",""),
             daily_limit=int(os.getenv("COMPAT_DAILY_LIMIT", "1000")),
             requests_per_minute=int(os.getenv("COMPAT_REQUESTS_PER_MINUTE", "60")),
             upstream_timeout=float(os.getenv("COMPAT_UPSTREAM_TIMEOUT", "8")),

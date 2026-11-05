@@ -1,0 +1,14 @@
+{
+  "jobs": [
+    {
+      "dataset": "industry_daily",
+      "subject": "801780.SI",
+      "start": "2024-01-01",
+      "end": "2026-11-05",
+      "status": "collected",
+      "snapshot_id": "783387dca1dd408dac619fb266f6aa50"
+    }
+  ],
+  "provider_calls": 1,
+  "database_scope": "local_sqlite"
+}

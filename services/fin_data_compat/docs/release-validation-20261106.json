@@ -1,0 +1,82 @@
+{
+  "mappingVersion": "4",
+  "scope": "本机隔离代码、真实归档样本与只读远端抽样；非生产部署声明",
+  "reference": {
+    "categories": 19,
+    "operations": 300,
+    "native": 224,
+    "full": 3,
+    "partial": 221,
+    "unpublished": 76
+  },
+  "checks": {
+    "gateway_full_suite": {
+      "passed": 239,
+      "skipped": 3,
+      "skip_reason": "独立MySQL用例在另一次本机隔离库运行"
+    },
+    "fin_data_source_and_pmi_suite": {
+      "passed": 215,
+      "skipped": 1,
+      "skip_reason": "独立MySQL缓存迁移用例另行运行"
+    },
+    "isolated_mysql": {
+      "admission": "3 passed",
+      "cache_migrations_and_real_observations": "1 passed",
+      "ifund_product_sql": "passed: migration, CTE, revisions, expiry, missing facts and manager directory"
+    },
+    "myfund_pmi_parameter_contract": {
+      "passed": 81
+    },
+    "portal_unit": {
+      "passed": 10
+    },
+    "portal_production_build": "passed",
+    "chart_real_png_and_private_http": {
+      "passed": 3
+    },
+    "browser": {
+      "status": "passed",
+      "catalog": 300,
+      "page_errors": [],
+      "scope": "真实本地网关/数据库/门户/浏览器，外部身份源和市场源是明确夹具"
+    },
+    "actual_native_http": {
+      "market": "7/7",
+      "supplementary": "16/16",
+      "scope": "官方真实样本归档/本地查询/真实鉴权网关HTTP；不代表全市场、全历史或生产覆盖"
+    },
+    "independent_review": "docs/open-platform-final-review-20261106.md",
+    "changed_text_secret_scan": "passed; user-provided Tushare token not present",
+    "diff_whitespace": "passed",
+    "ifund_new_products": {
+      "passed": 48,
+      "scope": "新增产品、经理身份、完整批次、过期版本及精确分页的隔离测试"
+    },
+    "production_database_version_readonly": "8.0.30-txsql (SELECT VERSION only)",
+    "ifund_all_open_data_regressions": {
+      "passed": 90
+    },
+    "ifund_entire_app_pylint": "10.00/10",
+    "ifund_full_baseline_patch": "git apply --check passed on clean baseline archive"
+  },
+  "local_import_measurement": {
+    "platform": "macOS ARM64 / Python 3.11; fresh process import, not production total RSS",
+    "gateway_before_max_rss_mb": 324.2,
+    "gateway_after_max_rss_mb": 123.0,
+    "source_contract_before_max_rss_mb": 109.6,
+    "source_contract_after_max_rss_mb": 65.6
+  },
+  "production": {
+    "remote_database_writes": 0,
+    "deployment_performed": false,
+    "remote_main_push_performed": false
+  },
+  "limitations": [
+    "字段子集不是完整参照合同；76项仍未发布，逐项原因见source_readiness.json。",
+    "上线仍需在目标环境显式迁移、有限窗口采集、调度和数据水位验收。",
+    "ifund为独立仓库，本仓库交付完整基线补丁与对应版本；最终验收见ifund产品文档。"
+  ],
+  "ifund_commit": "22a00273d4a18d694793dbfe00fe43a3486dc874",
+  "ifund_patch_base": "f2ddbeeaf5b4a9f3ce94cdabd7d4d98f818974ce"
+}

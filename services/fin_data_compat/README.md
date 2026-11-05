@@ -2,7 +2,9 @@
 
 独立 FastAPI 服务提供开发者会话、API Key、配额统计和公开金融查询。公网请求通过已审阅的固定映射访问 fin-data 与 ifund 的严格只读接口。
 
-完整参照文档的 300 项接口已纳入目录，保留原始顺序和全部分类层级。映射版本 3 当前注册 33 项，其中 3 项完整交易日历合同、30 项明确范围的字段子集。其他 267 项目录条目保持未发布，调用返回 HTTP 404、业务码 40401。门户把当前实现 schema 与完整参照 schema 分开展示。逐项源码去向和建设顺序见 [300 项就绪盘点](docs/source-readiness.md)。
+完整参照文档的 300 项接口已纳入目录，保留原始顺序和全部分类层级。当前映射版本为4；原生绑定数量和实际字段见自动核对的 [300 项就绪盘点](docs/source-readiness.md)。完整交易日历合同、字段子集与未发布合同分别标注，未发布接口返回 HTTP 404、业务码40401。门户将实际 schema 与完整参照 schema 分开展示，代码实现数量不等于生产数据覆盖或已上线数量。
+
+本轮增加财报及透明计算、市场与行业、基金、宏观、债券、期货和现货的固定本地读源；Tushare 和公开官方数据通过独立离线任务镜像，查询不触发网络回填。采集、迁移、PMI旧字段修复及调度见 [镜像缓存操作说明](docs/mirror-cache-operations.md)。图表使用独立 `services/fin_data_chart` 的隔离 PNG 渲染服务。
 
 ## 本地运行
 
@@ -41,6 +43,7 @@ fin-data 与 ifund 需要同时部署本轮新增的 `/api/open-data/v1` 严格�
 | `COMPAT_FINDATA_TOKEN` | 服务端 X-Fin-Data-Token |
 | `COMPAT_IFUND_URL` | ifund 内网源地址 |
 | `COMPAT_IFUND_PAT` | 在 `/api/auth/token/exchange` 换取 JWT，再访问基金数据 |
+| `COMPAT_CHART_URL` / `COMPAT_CHART_TOKEN` | 内网图表渲染地址与独立服务凭证 |
 | `COMPAT_PUBLIC_ORIGIN` | API 门户正式源地址，本地环回之外要求 HTTPS |
 | `COMPAT_SSO_ORIGIN` | 主站登录与授权页面源地址，同时验证返回的 issuer |
 | `COMPAT_SSO_API_ORIGIN` | 主站授权码交换 API 的服务地址 |
@@ -68,6 +71,8 @@ fin-data 与 ifund 需要同时部署本轮新增的 `/api/open-data/v1` 严格�
 | 现任经理及任职段回报 | 按基金任职段，保留共管名字，回报为百分数。参照 returnAnn 的文字定义为任职收益 |
 
 数据 API 要求请求头 `apiKey`，本机调用也校验。相同账号的多个 Key 共享日限额，轮换后额度连续。参数错误、权威数据未就绪和上游故障不消耗成功调用配额。
+
+账号等级、Key接口作用域、产品开关与整数额度由运维显式维护。参考目录的 x1/x2/x5/x10 作为调用额度单位，不代表货币价格；控制台显示剩余额度。公网请求正文上限512KB，上游 JSON 上限4MB，超限立即中止，失败释放预占。
 
 ```sh
 curl -sS http://127.0.0.1:8020/api/compat/v1/stock/basic-info \

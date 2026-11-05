@@ -13,11 +13,13 @@ def test_row_get_case_insensitive():
     assert _row_get(row, "missing") is None
 
 
-def test_pmi_maps_official_manufacturing_not_pmi010000():
+def test_pmi_never_substitutes_nonmanufacturing_series():
     rows = [
         {
             "MONTH": "202607",
             "PMI010000": 49.2,
+            "PMI010400": 49.8,
+            "PMI010500": 49.4,
             "PMI020101": 47.0,
             "PMI020301": 48.7,
             "PMI020202": 45.2,
@@ -25,9 +27,10 @@ def test_pmi_maps_official_manufacturing_not_pmi010000():
     ]
     batch = _pmi_rows_to_batch(rows)
     by_ind = {ind: (d, v) for ind, d, v, *_ in batch}
-    assert by_ind["pmi"] == (date(2026, 7, 1), 47.0)
-    assert by_ind["pmi_production"][1] == 48.7
-    assert by_ind["pmi_new_orders"][1] == 45.2
+    assert by_ind["pmi"] == (date(2026, 7, 1), 49.2)
+    assert by_ind["pmi_production"][1] == 49.8
+    assert by_ind["pmi_new_orders"][1] == 49.4
+    assert all(unit=='指数' and source=='tushare/cn_pmi-v2' for _,_,_,unit,source in batch)
 
 
 def test_parse_te_description_latest_and_prev():

@@ -118,8 +118,8 @@ def macro_pmi(
 ):
     """采购经理指数（cn_pmi，月度）。
 
-    交给上游的 fields 是小写 month,pmi020101,pmi020301,pmi020202。
-    旧文档名 pmi010000 / pmi010400 以及大写别名会先改写成这些列。
+    交给上游的 fields 是小写 month,pmi010000,pmi010400,pmi010500。
+    仅做同一字段的大小写归一；非制造业分项保持独立。
     """
     if not _need_one(m, start_m, end_m):
         return _err("m / start_m / end_m 至少提供一个", status=400)

@@ -4,6 +4,7 @@ import base64
 from contextlib import asynccontextmanager
 import hashlib
 import logging
+import re
 from pathlib import Path
 import secrets
 from urllib.parse import urlencode
@@ -22,6 +23,7 @@ from .mapping import map_page, source_params
 from .registry import MAPPING_VERSION, OPERATIONS, PREFIX, catalog, catalog_detail
 from .store import Store
 from .upstream import Upstreams
+from .limits import BodyLimitMiddleware
 
 logger = logging.getLogger("fin_data_compat")
 
@@ -42,6 +44,7 @@ def create_app(settings=None, *, http_client=None):
 
     app = FastAPI(title="Invstbot 金融数据开放平台", version="1.0.0", lifespan=lifespan,
                   docs_url=PREFIX + "/docs", redoc_url=None)
+    app.add_middleware(BodyLimitMiddleware)
     app.state.store = store
     app.state.upstream = upstream
     app.state.settings = settings
@@ -61,7 +64,10 @@ def create_app(settings=None, *, http_client=None):
                     if request.url.path in paths:
                         raise APIError(405, 40501, "此接口不支持该请求方法")
                     raise APIError(404, 40401, "该接口尚未开放或不存在")
-                reservation = await asyncio.to_thread(store.admit, request.headers.get("apiKey", ""), op.id)
+                policy = re.fullmatch(r"L([1-5])\(x([1-9][0-9]*)\)",op.reference_entry["level"] or "")
+                level, units = (int(policy[1]),int(policy[2])) if policy else (1,1)
+                reservation = await asyncio.to_thread(store.admit, request.headers.get("apiKey", ""), op.id,
+                    reference_id=op.reference_entry["id"],level=level,default_units=units)
             response = await call_next(request)
             status = response.status_code
         except APIError as exc:
@@ -142,8 +148,10 @@ def create_app(settings=None, *, http_client=None):
         if op.method == "GET":
             schema = op.request.model_json_schema()
             kwargs["openapi_extra"] = {"parameters": [{"name": name, "in": "query", "required": name in schema.get("required", []), "schema": value} for name, value in schema["properties"].items()]}
+        repeated=sum(other.id==op.id for other in OPERATIONS)>1
+        public_id=op.id+'_'+op.reference_entry['id'].replace('-','_') if repeated else op.id
         app.add_api_route(PREFIX + op.path, endpoint, methods=[op.method], name=op.id,
-                         operation_id=op.id, summary=op.name, description=op.description,
+                         operation_id=public_id, summary=op.name, description=op.description,
                          tags=[op.category], response_model=op.response, response_model_exclude_none=True,
                          responses={400: {"description": "40001 参数错误"}, 401: {"description": "40101 apiKey 无效"},
                                     403: {"description": "40301 无权访问"}, 404: {"description": "40402 对象不存在"},
@@ -165,6 +173,7 @@ def create_app(settings=None, *, http_client=None):
             item["x-mapping-version"] = MAPPING_VERSION
             item["x-coverage"] = op.coverage
             item["x-reference-id"] = op.reference_entry["id"]
+            item["x-reference-operation-id"] = op.id
             item["x-category-path"] = op.reference_entry["categoryPath"]
         result["servers"] = [{"url": settings.public_origin.rstrip("/")}]
         return result

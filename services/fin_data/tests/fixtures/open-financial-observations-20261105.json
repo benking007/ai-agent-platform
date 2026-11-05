@@ -1,0 +1,18 @@
+{
+  "purpose": "Read-only cross-validation, never a production fallback",
+  "provider": "Official Tushare annual records and separately observed reference response",
+  "symbol": "600519.SH",
+  "period": "2025-12-31",
+  "raw": {
+    "n_incr_cash_cash_equ": -43544479810.11,
+    "total_liab": 49875590112.37,
+    "n_cashflow_act": 61522204989.35
+  },
+  "reference_074_type1": {"f2190": "-87.31", "f2200": "80.52"},
+  "reference_history_semantics": {
+    "070": {"type1": "annual", "type2": "single_quarter", "maximum_rows": 10},
+    "072": {"type1": "annual", "type2": "cumulative_ytd", "f2140Ext": "total_operating_revenue", "f2180Ext": "book_value_per_share"},
+    "074": {"type1": "annual", "type2": "single_quarter", "maximum_rows": 10},
+    "077": {"type1": "last_observation_per_month", "type2": "last_observation_per_iso_week", "type1_maximum_rows": 121, "type2_maximum_rows": 130}
+  }
+}
