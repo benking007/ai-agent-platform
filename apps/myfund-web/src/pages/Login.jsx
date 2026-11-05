@@ -31,7 +31,8 @@ export default function Login() {
   const [loading, setLoading] = useState(false);
   const [googleBusy, setGoogleBusy] = useState(false);
 
-  const from = location.state?.from?.pathname || '/';
+  const from = location.state?.from?.pathname
+    ? location.state.from.pathname + (location.state.from.search || '') : '/';
 
   const finishLogin = (data, fallbackName) => {
     const token = persistAuthSession(data, fallbackName);

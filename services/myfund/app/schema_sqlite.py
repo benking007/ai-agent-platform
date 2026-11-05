@@ -1358,3 +1358,6 @@ SCHEMA += _mybot_transcript_ddl + ";\n" + ";\n".join(_mybot_transcript_indexes) 
 
 from .micro_research_schema import schema as _micro_schema
 SCHEMA += _micro_schema()
+
+from .data_platform_sso_schema import schema as _data_platform_sso_schema
+SCHEMA += _data_platform_sso_schema()

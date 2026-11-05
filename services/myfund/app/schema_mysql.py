@@ -1523,3 +1523,7 @@ MYSQL_TABLES[:0] = ["mybot_transcript_compaction"]
 from .micro_research_schema import schema as _micro_schema, TABLES as _micro_tables
 MYSQL_SCHEMA += _micro_schema(mysql=True)
 MYSQL_TABLES[:0] = list(_micro_tables)
+
+from .data_platform_sso_schema import schema as _data_platform_sso_schema
+MYSQL_SCHEMA += _data_platform_sso_schema(mysql=True)
+MYSQL_TABLES[:0] = ["data_platform_authorization_code"]

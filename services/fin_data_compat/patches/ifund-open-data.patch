@@ -1,0 +1,662 @@
+diff --git a/INTEGRATION.md b/INTEGRATION.md
+index 31bd3a6..2b19865 100644
+--- a/INTEGRATION.md
++++ b/INTEGRATION.md
+@@ -91,3 +91,7 @@ As verified on 2026-09-01 (post SQLite→MySQL migration):
+   skipped for 7 days, then auto-reprobed.
+ - Direct health is `/api/health`; through the dashboard it is
+   `/ifund/api/health`.
++
++## Strict gateway read APIs
++
++The independent open API gateway can use the authenticated `/api/open-data/v1` source views. See [the source contract](backend/app/open_data/README.md) for exact NAV, master, holdings, event, tenure and share schemas. These endpoints retain separate unit and accumulated NAV and never substitute a different explicitly requested holdings quarter.
+diff --git a/backend/app/db/mysql.py b/backend/app/db/mysql.py
+index cc3f6c6..e71d69e 100644
+--- a/backend/app/db/mysql.py
++++ b/backend/app/db/mysql.py
+@@ -746,8 +746,8 @@ class MysqlDatabase(Database):
+         return getattr(self._local, "transaction_depth", 0) > 0
+ 
+     @contextmanager
+-    def transaction(self) -> Iterator:
+-        """Run an atomic transaction, with savepoints for nested calls."""
++    def transaction(self, *, read_only: bool = False) -> Iterator:
++        """Run an atomic transaction, optionally READ ONLY, with nested savepoints."""
+         depth = getattr(self._local, "transaction_depth", 0)
+         if depth:
+             connection = self._local.transaction_connection
+@@ -774,7 +774,11 @@ class MysqlDatabase(Database):
+         discard_connection = False
+         try:
+             try:
+-                connection.begin()
++                if read_only:
++                    with connection.cursor() as cursor:
++                        cursor.execute("START TRANSACTION READ ONLY")
++                else:
++                    connection.begin()
+             except BaseException:
+                 discard_connection = True
+                 raise
+diff --git a/backend/app/db/sqlite.py b/backend/app/db/sqlite.py
+index c950fbb..5022505 100644
+--- a/backend/app/db/sqlite.py
++++ b/backend/app/db/sqlite.py
+@@ -316,12 +316,13 @@ class SqliteDatabase(Database):
+         return tuple(row) if row else ()
+ 
+     @contextmanager
+-    def transaction(self) -> Iterator[sqlite3.Connection]:
++    def transaction(self, *, read_only: bool = False) -> Iterator[sqlite3.Connection]:
+         """在当前线程的连接上执行原子事务。
+ 
+         使用 ``BEGIN IMMEDIATE`` 在读-改-写前取得 SQLite 写锁，配合连接上的
+         ``busy_timeout`` 串行化并发写事务；嵌套调用使用 savepoint。事务内的
+-        CRUD 方法不会自行提交，异常时由这里统一回滚。
++        CRUD 方法不会自行提交，异常时由这里统一回滚。read_only 使用延迟 BEGIN，
++        允许同步任务并发写入，同时保持本次查询的快照一致。
+         """
+         conn = self._conn()
+         depth = getattr(self._local, "transaction_depth", 0)
+@@ -341,7 +342,7 @@ class SqliteDatabase(Database):
+                 self._local.transaction_depth = depth
+             return
+ 
+-        conn.execute("BEGIN IMMEDIATE")
++        conn.execute("BEGIN" if read_only else "BEGIN IMMEDIATE")
+         self._local.transaction_depth = 1
+         try:
+             yield conn
+diff --git a/backend/app/main.py b/backend/app/main.py
+index df8f211..489c14d 100644
+--- a/backend/app/main.py
++++ b/backend/app/main.py
+@@ -67,6 +67,7 @@ def create_app() -> Flask:
+ 
+     # 注册蓝图
+     from app.routers.auth import bp as auth_bp
++    from app.open_data.router import bp as open_data_bp
+     from app.fund.api.router import bp as fund_bp
+     from app.fund_detail.api.router import bp as fund_detail_bp
+     from app.fund_holdings.api.router import bp as holdings_bp
+@@ -81,7 +82,7 @@ def create_app() -> Flask:
+     from app.fund_manager.api.router import bp as fund_manager_bp
+     from app.fund_etf_linkage.api.router import bp as fund_linkage_bp
+     from app.trade_dates.api.router import bp as trade_dates_bp
+-    for blueprint in (auth_bp, fund_bp, fund_detail_bp, holdings_bp, nav_bp,
++    for blueprint in (auth_bp, open_data_bp, fund_bp, fund_detail_bp, holdings_bp, nav_bp,
+                       calendar_bp, industry_bp, cluster_bp, position_bp, reconcile_bp,
+                       ai_analyze_bp, perpetual_bp, fund_manager_bp, fund_linkage_bp,
+                       trade_dates_bp):
+diff --git a/backend/app/open_data/README.md b/backend/app/open_data/README.md
+new file mode 100644
+index 0000000..896ac07
+--- /dev/null
++++ b/backend/app/open_data/README.md
+@@ -0,0 +1,39 @@
++# 开放平台只读查询
++
++`/api/open-data/v1` 供独立金融数据网关访问。所有接口使用 iFund 的 Bearer JWT。网关先用服务账号 PAT 调 `/api/auth/token/exchange`，再用得到的 JWT 请求这些数据接口。原有图表和详情接口保留原来的语义。
++
++单基金接口接受 `fund_code`，批量接受互斥的 `fund_codes` 逗号列表，最多 20 个六位代码。指定批量持仓时需要明确共同的报告季度。
++
++所有接口返回 `items`、真实 `total`、`page`、`page_size` 和 `source=ifund`。`page` 从 1 开始，`page_size` 为 1–500。日期使用真实的 `YYYY-MM-DD` 并包含起止日。字段投影只包含公共产品数据。非法或重复参数返回 400。
++
++| GET 路径 | 查询参数与行为 |
++|---|---|
++| `/fund/nav` | `fund_code`、可选 `start_date/end_date`，按日期升序分页，分别返回经过类型审定的原始单位 `nav`、累计 `acc_nav` 和复权 `adj_nav/adj_src` |
++| `/fund/basic-info` | 精确 `fund_code`，合并主档、详情快照和扩展主档的公开字段 |
++| `/fund/list` | 可选精确 `fund_code`，按代码升序分页 |
++| `/fund/categories` | 分页查询实际分类字典，不接受基金或日期筛选 |
++| `/fund/returns` | `fund_code`，可选详情快照日期筛选，收益单位为百分数 |
++| `/fund/fees` | `fund_code`，返回实际管理、托管和销售服务费快照，未知可选字段为 null |
++| `/fund/events` | `fund_code`、`event_type=div` 或 `split`、可选日期窗口，按除权日升序 |
++| `/fund/holdings` | `fund_code`、`holding_type=stock` 或 `bond`、可选 `quarter=YYYYQn`，明确指定的报告期没有记录时返回空列表，省略时返回实际最新季度 |
++| `/fund/manager-tenure` | `fund_code`、可选 `is_current=0/1`，按任职段顺序分页，返回真实共管情况与任职收益 |
++| `/fund/shares` | `fund_code`、可选日期窗口，返回份额快照及 `share_unit`，不推断申赎分量 |
++
++`scale` 使用亿元，区间与任职收益使用百分数。`share_value` 的源单位是万份并保留显式单位字段。股票持股数的源单位为万股，持仓市值为万元，`units` 返回对应标记。分红为每份派息元数，源数据没有确定的税前或税后标记。事件与持仓仅代表已入库记录的覆盖范围。完整性和对外字段能力由网关契约继续约束。
++
++净值接口先在同一个只读事务中核对整批基金的 `funds.type`。该字段来自既有 `fund_name_em` 主档同步；`fund_type=stock/non_stock` 只是本项目的选基分组，不能作为净值类型依据。代码内 `_UNIT_NAV_TYPES` 明确列出目前审定的股票、混合、债券、股票/固收指数、FOF、QDII 及 REITs 类型。货币类型、空类型、新增未知类型、主档缺失均返回 HTTP 503、`error=product_window_incomplete`、`reason=nav_type_unverified`，网关按质量错误 `50301` 处理。批量中任一基金未通过时整批拒绝，不静默删除记录或改变总数。
++
++此限制适用于单位、累计及复权净值：既有采集器会把货币基金的 `Data_millionCopiesIncome` 写入 `fund_nav.nav`，部分 `adj_src=calc` 的复权值也可能建立在该字段上。每万份收益不能当作单位净值，也不能根据产品名称一律补成 1。参考接口 api-247 单独定义了货币基金收益。日后需先补齐来源及收益类型元信息，再审定相应查询能力。本次仅限制新的开放只读出口，既有采集、走势图和详情接口保持原行为。
++
++查询复用 SQLite/MySQL 访问抽象。总数与本页记录在一致读事务中取得，SQLite 使用延迟读事务，MySQL 使用 `START TRANSACTION READ ONLY`。这些请求不会调用采集器、触发回补或修改业务数据。
++
++安装与验证遵循 iFund 既有依赖和部署流程。合并此模块及 `main.py` 的蓝图注册后，在隔离数据库运行以下检查。
++
++```sh
++PYTHONPATH=backend python -m pytest -q backend/tests/test_open_data.py
++python -m pylint backend/app/open_data backend/app/db/sqlite.py backend/app/db/mysql.py backend/app/main.py
++```
++
++本机测试覆盖超过原走势图 2000 条限制的净值分页、单位与累计净值区别、货币和未知类型拒绝、混合批次分页前核验、历史季度精确匹配、Key/JWT 拒绝、字段投影和实际总数。生产验证需要核对部署的数据库字段、服务账号 JWT 和实际数据窗口。
++
++持仓单位核对依据为 [AKShare 基金持仓与债券持仓字段](https://akshare.akfamily.xyz/data/fund/fund_public.html)，分红单位依据为 [Tushare fund_div](https://tushare.pro/document/2?doc_id=120)。
+diff --git a/backend/app/open_data/__init__.py b/backend/app/open_data/__init__.py
+new file mode 100644
+index 0000000..84c1fb7
+--- /dev/null
++++ b/backend/app/open_data/__init__.py
+@@ -0,0 +1,2 @@
++"""Strict public-data read models for the independent API gateway."""
++from __future__ import annotations
+diff --git a/backend/app/open_data/router.py b/backend/app/open_data/router.py
+new file mode 100644
+index 0000000..8a256fd
+--- /dev/null
++++ b/backend/app/open_data/router.py
+@@ -0,0 +1,262 @@
++"""Authenticated, bounded read models. These endpoints never fetch or write data."""
++from __future__ import annotations
++
++from datetime import date
++import re
++
++from flask import Blueprint, jsonify, request
++from flask_jwt_extended import verify_jwt_in_request
++
++from app import db as database
++
++bp = Blueprint("open_data", __name__, url_prefix="/api/open-data/v1")
++_CODE = re.compile(r"^[0-9]{6}$")
++_QUARTER = re.compile(r"^[0-9]{4}Q[1-4]$")
++_COMMON = {"fund_code", "fund_codes", "start_date", "end_date", "page", "page_size"}
++_MASTER = ("code", "name", "type", "fund_type")
++_DETAILS = ("fund_code", "trade_date", "fund_full_name", "establish_date", "scale", "fund_company",
++            "fund_manager", "custodian_bank", "benchmark", "position_stock", "position_bond",
++            "position_cash", "position_other", "return_1m", "return_3m", "return_6m", "return_1y",
++            "return_3y", "return_5y", "return_ytd", "return_since_inception")
++_EXT = ("ts_code", "market", "status", "list_date", "delist_date", "found_date", "issue_date",
++        "fund_category", "management_fee", "custodian_fee", "sales_service_fee")
++# funds.type is the source's actual classification (fund_name_em), whereas
++# fund_type=stock/non_stock is merely this app's screening bucket.  In legacy
++# fund_nav, money-fund Data_millionCopiesIncome is also stored in nav; it is
++# income per ten thousand shares, never a verified unit or adjusted NAV.
++# Keep this list explicit: a new/empty classification is not evidence of NAV
++# semantics and must be reviewed before the public source serves its values.
++_UNIT_NAV_TYPES = frozenset({
++    "股票型", "混合型", "混合型-偏股", "混合型-偏债", "混合型-灵活", "混合型-股债平衡",
++    "债券型", "债券型-长债", "债券型-中短债", "债券型-利率债", "债券型-信用债",
++    "债券型-混合一级", "债券型-混合二级", "指数型-股票", "指数型-固收",
++    "FOF-稳健型", "FOF-均衡型", "FOF-进取型", "REITs",
++    "QDII-混合偏股", "QDII-普通股票", "QDII-纯债", "QDII-混合灵活", "QDII-混合债",
++    "QDII-商品", "QDII-FOF", "QDII-混合平衡", "QDII-REITs",
++})
++
++
++@bp.before_request
++def authenticate():
++    """Reuse the existing PAT exchange and short-lived JWT authentication."""
++    verify_jwt_in_request()
++
++
++@bp.errorhandler(ValueError)
++def invalid_request(exc):
++    """Return validation errors without database or deployment details."""
++    return jsonify({"error": "invalid_request", "message": str(exc)}), 400
++
++
++def _arguments(extra=(), *, require_code=True):
++    allowed = _COMMON | set(extra)
++    if set(request.args) - allowed or any(len(values) != 1 for _, values in request.args.lists()):
++        raise ValueError("Unknown or repeated query parameter")
++    code = request.args.get("fund_code")
++    codes = request.args.get("fund_codes")
++    if code is not None and codes is not None:
++        raise ValueError("Provide fund_code or fund_codes, not both")
++    selected = codes.split(",") if codes is not None else ([code] if code is not None else [])
++    if (require_code and not selected) or len(selected) > 20 or any(not _CODE.fullmatch(item) for item in selected):
++        raise ValueError("Provide one to twenty six-digit fund codes")
++    code = ",".join(sorted(set(selected))) if selected else None
++    try:
++        page = int(request.args.get("page", "1"))
++        page_size = int(request.args.get("page_size", "100"))
++    except ValueError as exc:
++        raise ValueError("page and page_size must be integers") from exc
++    if not 1 <= page <= 100000 or not 1 <= page_size <= 500:
++        raise ValueError("page or page_size is out of range")
++    start, end = request.args.get("start_date"), request.args.get("end_date")
++    for value in (start, end):
++        if value is not None and (date.fromisoformat(value).isoformat() != value):
++            raise ValueError("Dates must use YYYY-MM-DD")
++    if start and end and start > end:
++        raise ValueError("start_date must not be later than end_date")
++    return code, start, end, page, page_size
++
++
++def _filters(code, start=None, end=None, *, date_field="trade_date"):
++    result = [("fund_code", f"in.({code})" if "," in code else f"eq.{code}")]
++    if start:
++        result.append((date_field, f"gte.{start}"))
++    if end:
++        result.append((date_field, f"lte.{end}"))
++    return result
++
++
++def _project(row, fields):
++    return {field: row.get(field) for field in fields}
++
++
++def _page(table, filters, fields, order, page, page_size):
++    params = [*filters, ("select", ",".join(fields)), ("order", order),
++              ("limit", page_size), ("offset", (page - 1) * page_size)]
++    with database.get_db().transaction(read_only=True):
++        total = database.count(table, filters)
++        items = database.select(table, params)
++    return {"items": items, "total": total, "page": page, "page_size": page_size, "source": "ifund"}
++
++
++@bp.get("/fund/nav")
++def nav_history():
++    """Return independent unit, accumulated and adjusted NAV with exact pagination."""
++    code, start, end, page, size = _arguments()
++    with database.get_db().transaction(read_only=True):
++        selected = set(code.split(","))
++        masters = database.select("funds", {
++            "code": f"in.({code})", "select": "code,type",
++        })
++        if ({row["code"] for row in masters} != selected
++                or any(row.get("type") not in _UNIT_NAV_TYPES for row in masters)):
++            # Reject the complete requested set before pagination; silently
++            # dropping unsafe funds would falsify total and batch semantics.
++            return jsonify({"error": "product_window_incomplete",
++                            "reason": "nav_type_unverified"}), 503
++        result = _page("fund_nav", _filters(code, start, end),
++                       ("fund_code", "trade_date", "nav", "acc_nav", "daily_return", "adj_nav", "adj_src"),
++                       "trade_date.asc,fund_code.asc", page, size)
++    return jsonify(result)
++
++
++def _funds(*, require_code):
++    code, _, _, page, size = _arguments(require_code=require_code)
++    if request.args.get("start_date") or request.args.get("end_date"):
++        raise ValueError("Fund master does not support date filtering")
++    filters = [("code", f"in.({code})" if "," in code else f"eq.{code}")] if code else []
++    with database.get_db().transaction(read_only=True):
++        result = _page("funds", filters, _MASTER, "code.asc", page, size)
++        codes = [row["code"] for row in result["items"]]
++        if codes:
++            selected = [("fund_code", f"in.({','.join(codes)})")]
++            details = database.select("fund_details", [*selected, ("select", ",".join(_DETAILS))])
++            extensions = database.select("fund_basic_ext", selected)
++            by_code = {row["fund_code"]: row for row in details}
++            by_ext = {row["fund_code"]: row for row in extensions}
++            result["items"] = [
++                {**row, **_project(by_code.get(row["code"], {}), _DETAILS),
++                 **_project(by_ext.get(row["code"], {}), _EXT), "fund_code": row["code"]}
++                for row in result["items"]
++            ]
++    result["units"] = {"scale": "100m_CNY", "returns": "percent", "asset_ratios": "percent"}
++    return jsonify(result)
++
++
++@bp.get("/fund/basic-info")
++def fund_basic():
++    """Return only public master/detail/extension fields for one fund."""
++    return _funds(require_code=True)
++
++
++@bp.get("/fund/list")
++def fund_list():
++    """Return the complete public fund master with stable code ordering."""
++    return _funds(require_code=False)
++
++
++@bp.get("/fund/categories")
++def fund_categories():
++    """Return the actual iFund classification dictionary."""
++    _, start, end, page, size = _arguments(require_code=False)
++    if request.args.get("fund_code") or request.args.get("fund_codes") or start or end:
++        raise ValueError("Categories support pagination only")
++    return jsonify(_page("fund_types", [], ("type_name", "category"), "type_name.asc", page, size))
++
++
++@bp.get("/fund/returns")
++def fund_returns():
++    """Return stored return snapshots, without relabeling them as manager returns."""
++    code, start, end, page, size = _arguments()
++    fields = ("fund_code", "trade_date", "return_1m", "return_3m", "return_6m", "return_1y",
++              "return_3y", "return_5y", "return_ytd", "return_since_inception")
++    result = _page("fund_details", _filters(code, start, end), fields, "fund_code.asc", page, size)
++    result["units"] = {"returns": "percent"}
++    return jsonify(result)
++
++
++@bp.get("/fund/fees")
++def fund_fees():
++    """Return supported fee snapshots. Tiered subscription fees remain unavailable."""
++    code, start, end, page, size = _arguments()
++    if start or end:
++        raise ValueError("Fee snapshots do not support historical dates")
++    # sales_service_fee is an optional deployment migration; project it after
++    # selecting the bounded master row so older databases remain readable.
++    result = _page("fund_basic_ext", _filters(code), ("*",), "fund_code.asc", page, size)
++    result["items"] = [_project(row, ("fund_code", "management_fee", "custodian_fee", "sales_service_fee"))
++                       for row in result["items"]]
++    result["coverage"] = "management_custodian_sales_service_fee_snapshot"
++    return jsonify(result)
++
++
++@bp.get("/fund/events")
++def fund_events():
++    """Return actual dividend or split events with exact date filtering."""
++    code, start, end, page, size = _arguments({"event_type"})
++    kind = request.args.get("event_type")
++    if kind not in {"div", "split"}:
++        raise ValueError("event_type must be div or split")
++    result = _page("fund_div_split", [*_filters(code, start, end, date_field="ex_date"),
++                                    ("event_type", f"eq.{kind}")],
++                   ("*",), "ex_date.asc,event_type.asc,fund_code.asc", page, size)
++    fields = ("fund_code", "ex_date", "event_type", "cash_per_unit", "split_ratio", "source",
++              "ann_date", "record_date", "pay_date")
++    result["items"] = [_project(row, fields) for row in result["items"]]
++    result["coverage"] = "stored_events_only"
++    result["units"] = {"cash_per_unit": "CNY_per_share", "split_ratio": "ratio"}
++    return jsonify(result)
++
++
++@bp.get("/fund/holdings")
++def fund_holdings():
++    """Read the requested report period exactly, never substitute a later quarter."""
++    code, start, end, page, size = _arguments({"holding_type", "quarter"})
++    kind = request.args.get("holding_type", "stock")
++    quarter = request.args.get("quarter")
++    if kind not in {"stock", "bond"} or (quarter is not None and not _QUARTER.fullmatch(quarter)):
++        raise ValueError("holding_type must be stock or bond and quarter must be YYYYQ1..YYYYQ4")
++    if start or end:
++        raise ValueError("Holdings use a report quarter, not a date window")
++    if quarter is None and "," in code:
++        raise ValueError("Batch holdings require an explicit quarter")
++    if quarter is None:
++        latest = database.select_one("fund_holdings", {"fund_code": f"eq.{code}",
++                                                      "holding_type": f"eq.{kind}", "order": "quarter.desc"})
++        quarter = latest["quarter"] if latest else ""
++    result = _page("fund_holdings", [*_filters(code), ("quarter", f"eq.{quarter}"),
++                                   ("holding_type", f"eq.{kind}")],
++                   ("fund_code", "quarter", "holding_type", "asset_code", "asset_name",
++                    "hold_ratio", "hold_amount", "hold_market_value"),
++                   "hold_ratio.desc,asset_code.asc,fund_code.asc", page, size)
++    result["coverage"] = "disclosed_holdings"
++    result["units"] = {"hold_ratio": "percent", "hold_amount": "10k_shares", "hold_market_value": "10k_CNY"}
++    result["quarter"] = quarter or None
++    return jsonify(result)
++
++
++@bp.get("/fund/manager-tenure")
++def manager_tenure():
++    """Return fund-level tenure segments and their actual percentage returns."""
++    code, start, end, page, size = _arguments({"is_current"})
++    if start or end:
++        raise ValueError("Manager tenure does not support NAV date filtering")
++    filters = _filters(code)
++    current = request.args.get("is_current")
++    if current is not None:
++        if current not in {"0", "1"}:
++            raise ValueError("is_current must be 0 or 1")
++        filters.append(("is_current", f"eq.{current}"))
++    result = _page("fund_manager_tenure", filters,
++                   ("fund_code", "seq", "managers", "start_date", "end_date", "is_current",
++                    "tenure_days", "tenure_return"), "seq.asc,fund_code.asc", page, size)
++    result["units"] = {"tenure_return": "percent"}
++    return jsonify(result)
++
++
++@bp.get("/fund/shares")
++def fund_shares():
++    """Return dated share snapshots, preserving the source's ten-thousand-share unit."""
++    code, start, end, page, size = _arguments()
++    return jsonify(_page("fund_share", _filters(code, start, end),
++                         ("fund_code", "ts_code", "trade_date", "share_type", "share_value", "share_unit"),
++                         "trade_date.asc,ts_code.asc,share_type.asc", page, size))
+diff --git a/backend/tests/test_open_data.py b/backend/tests/test_open_data.py
+new file mode 100644
+index 0000000..7cb689b
+--- /dev/null
++++ b/backend/tests/test_open_data.py
+@@ -0,0 +1,245 @@
++"""Gateway source contracts against a temporary SQLite database."""
++from __future__ import annotations
++
++from datetime import date, timedelta
++from pathlib import Path
++
++import pytest
++from flask import Flask
++from flask_jwt_extended import JWTManager, create_access_token
++
++from app import db as database
++from app.db.sqlite import SqliteDatabase
++from app.open_data.router import bp
++
++
++@pytest.fixture
++def client(tmp_path, monkeypatch):
++    db = SqliteDatabase(str(tmp_path / 'test.db'))
++    monkeypatch.setitem(database._STATE, 'db', db)  # pylint: disable=protected-access
++    database.init_db((Path(__file__).parents[1] / 'schema_sqlite.sql').read_text())
++    database.insert('funds', {'code': '110011', 'name': '样例基金', 'type': '混合型', 'fund_type': 'stock'})
++    database.insert('fund_details', {'fund_code': '110011', 'return_1m': 5.2, 'scale': 40.3,
++                                   'trade_date': '2026-11-04', 'detail_json': 'PRIVATE RAW DETAILS'})
++    database.insert('fund_basic_ext', {'fund_code': '110011', 'ts_code': '110011.OF',
++                                     'list_date': '2010-01-01', 'management_fee': 1.2})
++    app = Flask(__name__)
++    app.config['JWT_SECRET_KEY'] = 'x' * 64
++    JWTManager(app)
++    app.register_blueprint(bp)
++    with app.app_context():
++        token = create_access_token(identity='gateway-service')
++    http = app.test_client()
++    http.environ_base['HTTP_AUTHORIZATION'] = f'Bearer {token}'
++    yield http
++
++
++def test_requires_existing_service_jwt(client):
++    result = client.get('/api/open-data/v1/fund/list', headers={'Authorization': ''})
++    assert result.status_code == 401
++
++
++def test_nav_has_real_unit_and_accumulated_values_beyond_chart_limit(client):
++    start = date(2010, 1, 1)
++    database.batch_insert('fund_nav', [{'fund_code': '110011', 'trade_date': (start + timedelta(days=i)).isoformat(),
++                                      'nav': 1 + i / 10000, 'acc_nav': 2 + i / 10000,
++                                      'adj_nav': 3 + i / 10000, 'adj_src': 'calc'} for i in range(2101)])
++    result = client.get('/api/open-data/v1/fund/nav?fund_code=110011&page=5&page_size=500')
++    assert result.status_code == 200
++    data = result.json
++    assert data['total'] == 2101
++    assert len(data['items']) == 101
++    assert data['items'][0]['nav'] == 1.2
++    assert data['items'][0]['acc_nav'] == 2.2
++    assert data['items'][0]['adj_nav'] == 3.2
++    assert data['items'][0]['adj_src'] == 'calc'
++    assert 'fetch_time' not in data['items'][0]
++    day = (start + timedelta(days=2000)).isoformat()
++    sliced = client.get(f'/api/open-data/v1/fund/nav?fund_code=110011&start_date={day}&end_date={day}')
++    assert sliced.json['total'] == 1
++    assert sliced.json['items'][0]['trade_date'] == day
++
++
++@pytest.mark.parametrize('fund_type', ['货币型', '货币型-普通货币', '货币型-浮动净值',
++                                      '', None, '未分类', '未来新类型'])
++def test_nav_rejects_money_or_unverified_type_without_relabeling_income(client, fund_type):
++    database.insert('funds', {'code': '000009', 'name': '待审定基金', 'type': fund_type,
++                              'fund_type': 'non_stock'})
++    # The legacy money-fund JS collector stores Data_millionCopiesIncome in
++    # nav. A calc adjusted value can be derived from that same field, so both
++    # raw and adjusted mappings must be barred rather than replacing nav by 1.
++    database.insert('fund_nav', {'fund_code': '000009', 'trade_date': '2026-11-04',
++                                'nav': .3556, 'adj_nav': .3667, 'adj_src': 'calc'})
++    response = client.get('/api/open-data/v1/fund/nav?fund_code=000009')
++    assert response.status_code == 503
++    assert response.json == {'error': 'product_window_incomplete', 'reason': 'nav_type_unverified'}
++    assert 'items' not in response.json
++
++
++def test_nav_type_check_covers_entire_batch_before_pagination(client):
++    database.insert('funds', {'code': '999999', 'name': '货币基金', 'type': '货币型'})
++    database.batch_insert('fund_nav', [
++        {'fund_code': '110011', 'trade_date': '2026-11-04', 'nav': 1.5},
++        {'fund_code': '999999', 'trade_date': '2026-11-04', 'nav': .3556},
++    ])
++    response = client.get('/api/open-data/v1/fund/nav?fund_codes=110011,999999&page_size=1')
++    assert response.status_code == 503
++    assert 'total' not in response.json
++    # Absence from the master is also an unverified type, even when NAV rows
++    # exist; neither an orphan row nor an empty page proves its semantics.
++    database.insert('fund_nav', {'fund_code': '000001', 'trade_date': '2026-11-04', 'nav': .4})
++    assert client.get('/api/open-data/v1/fund/nav?fund_code=000001&page=2').status_code == 503
++
++
++@pytest.mark.parametrize('fund_type', ['股票型', '混合型-灵活', '债券型-长债',
++                                      '指数型-股票', 'QDII-普通股票', 'FOF-稳健型', 'REITs'])
++def test_verified_nav_types_preserve_unit_and_adjusted_values(client, fund_type):
++    database.update('funds', {'code': 'eq.110011'}, {'type': fund_type, 'fund_type': 'non_stock'})
++    database.insert('fund_nav', {'fund_code': '110011', 'trade_date': '2026-11-04',
++                                'nav': 1.2, 'acc_nav': 2.3, 'adj_nav': 3.4, 'adj_src': 'tushare'})
++    response = client.get('/api/open-data/v1/fund/nav?fund_code=110011')
++    assert response.status_code == 200
++    assert response.json['items'][0]['nav'] == 1.2
++    assert response.json['items'][0]['acc_nav'] == 2.3
++    assert response.json['items'][0]['adj_nav'] == 3.4
++
++
++def test_master_joins_extension_and_excludes_private_payloads(client):
++    data = client.get('/api/open-data/v1/fund/basic-info?fund_code=110011').json
++    assert data['items'][0]['list_date'] == '2010-01-01'
++    assert data['items'][0]['scale'] == 40.3
++    assert data['units']['scale'] == '100m_CNY'
++    assert 'detail_json' not in data['items'][0]
++    assert 'holdings' not in data['items'][0]
++    assert 'ai' not in data['items'][0]
++    assert client.get('/api/open-data/v1/fund/list?page=2').json['total'] == 1
++    assert client.get('/api/open-data/v1/fund/list?page=2').json['items'] == []
++
++
++def test_return_snapshot_has_percentage_units(client):
++    data = client.get('/api/open-data/v1/fund/returns?fund_code=110011').json
++    assert data['items'][0]['return_1m'] == 5.2
++    assert data['units']['returns'] == 'percent'
++    assert data['items'][0]['trade_date'] == '2026-11-04'
++
++
++def test_exact_holdings_never_substitutes_missing_quarter(client):
++    database.batch_insert('fund_holdings', [
++        {'fund_code': '110011', 'quarter': '2026Q3', 'holding_type': 'stock',
++         'asset_code': '600570', 'hold_ratio': 5, 'raw_data': 'private'},
++        {'fund_code': '110011', 'quarter': '2026Q3', 'holding_type': 'stock',
++         'asset_code': '000001', 'hold_ratio': 5},
++    ])
++    missing = client.get('/api/open-data/v1/fund/holdings?fund_code=110011&quarter=2025Q4')
++    assert missing.json['total'] == 0
++    assert missing.json['quarter'] == '2025Q4'
++    latest = client.get('/api/open-data/v1/fund/holdings?fund_code=110011&page_size=1')
++    assert latest.json['quarter'] == '2026Q3'
++    assert latest.json['total'] == 2
++    assert latest.json['items'][0]['asset_code'] == '000001'
++    assert 'raw_data' not in latest.json['items'][0]
++
++
++def test_events_preserve_actual_event_types_and_dates(client):
++    database.batch_insert('fund_div_split', [
++        {'fund_code': '110011', 'ex_date': '2026-01-01', 'event_type': 'div', 'cash_per_unit': .1, 'split_ratio': None},
++        {'fund_code': '110011', 'ex_date': '2026-02-01', 'event_type': 'split', 'cash_per_unit': None, 'split_ratio': 2},
++    ])
++    data = client.get('/api/open-data/v1/fund/events?fund_code=110011&event_type=split').json
++    assert data['total'] == 1
++    assert data['items'][0]['event_type'] == 'split'
++    assert data['items'][0]['split_ratio'] == 2
++    assert client.get('/api/open-data/v1/fund/events?fund_code=110011&event_type=unknown').status_code == 400
++
++
++def test_manager_current_filter_happens_before_count_and_paging(client):
++    database.batch_insert('fund_manager_tenure', [
++        {'fund_code': '110011', 'seq': 0, 'managers': '甲 乙', 'is_current': 1,
++         'tenure_return': 25.5, 'tenure_days': 400},
++        {'fund_code': '110011', 'seq': 1, 'managers': '丙', 'is_current': 0, 'tenure_return': 10},
++    ])
++    data = client.get('/api/open-data/v1/fund/manager-tenure?fund_code=110011&is_current=1').json
++    assert data['total'] == 1
++    assert data['items'][0]['managers'] == '甲 乙'
++    assert data['items'][0]['tenure_return'] == 25.5
++    assert 'returnAnn' not in data['items'][0]
++
++
++def test_share_snapshots_retain_units(client):
++    database.insert('fund_share', {'fund_code': '110011', 'ts_code': '110011.OF',
++                                  'trade_date': '2026-11-04', 'share_value': 1234})
++    row = client.get('/api/open-data/v1/fund/shares?fund_code=110011').json['items'][0]
++    assert row['share_value'] == 1234
++    assert row['share_unit'] == '10k_shares'
++    assert 'subscribeShare' not in row
++
++
++def test_categories_and_fee_supported_subset(client):
++    database.insert('fund_types', {'type_name': '混合型', 'category': 'stock'})
++    assert client.get('/api/open-data/v1/fund/categories').json['items'][0]['type_name'] == '混合型'
++    row = client.get('/api/open-data/v1/fund/fees?fund_code=110011').json['items'][0]
++    assert row['management_fee'] == 1.2
++    assert row['sales_service_fee'] is None
++
++
++@pytest.mark.parametrize('query', [
++    'fund_code=110011&fund_code=000001', 'fund_code=110011&table=users',
++    'fund_code=110011&page_size=501', 'fund_code=110011&page=0',
++    'fund_code=110011&start_date=20261104', 'fund_code=110011&start_date=2026-02-30',
++    'fund_code=110011&start_date=2026-11-05&end_date=2026-11-04',
++    'fund_code=110011%27%20OR%201=1',
++])
++def test_query_validation(client, query):
++    assert client.get('/api/open-data/v1/fund/nav?' + query).status_code == 400
++
++
++def test_batch_funds_count_and_filter_before_global_paging(client):
++    database.insert('funds', {'code': '000001', 'name': '第二基金', 'type': '债券型'})
++    database.batch_insert('fund_nav', [
++        {'fund_code': '110011', 'trade_date': '2026-11-04', 'nav': 1, 'acc_nav': 2},
++        {'fund_code': '000001', 'trade_date': '2026-11-04', 'nav': 3, 'acc_nav': 4},
++    ])
++    data = client.get('/api/open-data/v1/fund/nav?fund_codes=110011,000001&page_size=1').json
++    assert data['total'] == 2
++    assert data['items'][0]['fund_code'] == '000001'
++    second = client.get('/api/open-data/v1/fund/nav?fund_codes=110011,000001&page_size=1&page=2').json
++    assert second['total'] == 2
++    assert second['items'][0]['fund_code'] == '110011'
++    assert client.get('/api/open-data/v1/fund/nav?fund_code=110011&fund_codes=000001').status_code == 400
++    assert client.get('/api/open-data/v1/fund/list?fund_codes=110011,000001&page_size=1').json['total'] == 2
++
++
++def test_read_snapshot_does_not_take_sqlite_writer_lock(client):
++    import sqlite3
++
++    db = database.get_db()
++    with db.transaction(read_only=True):
++        assert database.count('funds') == 1
++        with sqlite3.connect(db._db_path, timeout=.1) as writer:  # pylint: disable=protected-access
++            writer.execute("INSERT INTO funds(code,name) VALUES('000001','Concurrent writer')")
++        # Both COUNT and SELECT retain the same snapshot despite a committed sync.
++        assert len(database.select('funds')) == 1
++    assert database.count('funds') == 2
++
++
++def test_mysql_read_snapshot_uses_read_only_transaction():
++    from unittest.mock import MagicMock, patch
++    from app.db.mysql import MysqlDatabase
++
++    connection = MagicMock()
++    cursor = connection.cursor.return_value.__enter__.return_value
++    cursor.fetchall.return_value = []
++    cursor.fetchone.return_value = {'n': 0}
++    with patch('app.db.mysql.pymysql.connect', return_value=connection):
++        db = MysqlDatabase()
++        try:
++            with db.transaction(read_only=True):
++                database_rows = db.select('fund_nav', {'fund_code': 'eq.110011'})
++                count = db.count('fund_nav', {'fund_code': 'eq.110011'})
++            assert database_rows == []
++            assert count == 0
++            assert cursor.execute.call_args_list[0].args == ('START TRANSACTION READ ONLY',)
++            connection.begin.assert_not_called()
++            connection.commit.assert_called_once()
++        finally:
++            db.close()

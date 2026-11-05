@@ -97,6 +97,10 @@ def register_routers(app: FastAPI) -> bool:
 
     app.include_router(instrument_router)
 
+    from routes.open_data_routes import router as open_data_router
+
+    app.include_router(open_data_router)
+
     from routes.strategy_routes import router as strategy_router
 
     app.include_router(strategy_router)

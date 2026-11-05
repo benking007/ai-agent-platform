@@ -1,6 +1,8 @@
 import { lazy, Suspense } from 'react';
-import { Navigate, Outlet, Route, Routes, useNavigate } from 'react-router-dom';
-import { getToken } from './api.js';
+import { Navigate, Outlet, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
+import { getToken, request } from './api.js';
+import DataPlatformAuthorization from '../../shared/data-platform/DataPlatformAuthorization.jsx';
+import { authorizationReturn } from '../../shared/data-platform/authorization.js';
 import BotActivityProvider from './components/BotActivityProvider.jsx';
 import InstrumentDetailsProvider from './features/investment/InstrumentDetailsProvider.jsx';
 import Chat from './pages/Chat.jsx';
@@ -18,6 +20,8 @@ import ShareList from './pages/manage/ShareList.jsx';
 import PublicPageShare from './pages/PublicPageShare.jsx';
 const PublicMicroShare = lazy(() => import('./features/microResearch/PublicMicroShare.jsx'));
 
+const authorizeDataPlatform = (body) => request('/api/auth/data-platform/authorize', { method: 'POST', body });
+
 function Authed() {
   if (!getToken()) return <Navigate to="/login" replace />;
   return (
@@ -29,8 +33,12 @@ function Authed() {
 
 export default function App() {
   const navigate = useNavigate();
+  const location = useLocation();
+  const pendingAuthorization = getToken() && location.pathname === '/' ? authorizationReturn() : '';
+  if (pendingAuthorization) return <Navigate to={pendingAuthorization} replace />;
   return (
     <Routes>
+      <Route path="/data-platform/authorize" element={<DataPlatformAuthorization signedIn={Boolean(getToken())} authorize={authorizeDataPlatform} />} />
       <Route path="/share/:token" element={<PublicPageShare />} />
       <Route path="/micro-share/:token" element={<Suspense fallback={<main className="micro-public-page" aria-busy="true" />}><PublicMicroShare /></Suspense>} />
       <Route

@@ -251,6 +251,10 @@ MYBOT_WEB_PUBLIC_ORIGIN = (
     os.getenv("MYBOT_WEB_PUBLIC_ORIGIN") or MYBOT_WEB_PUBLIC_ORIGIN_DEFAULT
 ).rstrip("/")
 
+DATA_PLATFORM_CLIENT_ID = os.getenv("DATA_PLATFORM_CLIENT_ID", "api-docs")
+DATA_PLATFORM_CLIENT_SECRET = os.getenv("DATA_PLATFORM_CLIENT_SECRET", "")
+DATA_PLATFORM_REDIRECT_URI = os.getenv("DATA_PLATFORM_REDIRECT_URI", "")
+
 # CORS 仍读 MYFUND_CORS_ORIGINS（逗号分隔）。未设置时默认放行 mybot 公开站。
 # main 还会并入 MYFUND_PUBLIC_BASE_URL（myfund 主站，不在这里改）。
 # 本地 Vite 代理 /api 时浏览器是同源，不必为了本地再加 origin。

@@ -1,6 +1,8 @@
 import { Component, lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import { Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { api, getToken, setMaintenanceHandler } from './api/client.js';
+import DataPlatformAuthorization from '../../shared/data-platform/DataPlatformAuthorization.jsx';
+import { authorizationReturn } from '../../shared/data-platform/authorization.js';
 import MaintenancePage from './components/MaintenancePage.jsx';
 import { useTranslation } from './lib/i18n.js';
 
@@ -42,6 +44,7 @@ const Settings = lazy(() => import('./pages/Settings.jsx'));
 const Account = lazy(() => import('./pages/Account.jsx'));
 const SharePage = lazy(() => import('./pages/SharePage.jsx'));
 const DesktopQA = import.meta.env.DEV ? lazy(() => import('./desktop/DesktopQA.jsx')) : null;
+const authorizeDataPlatform = (body) => api.post('/auth/data-platform/authorize', body);
 
 function PageLoadingFallback() {
   const { t } = useTranslation();
@@ -93,6 +96,8 @@ function RequireAuth({ children }) {
 }
 
 function HomeRoute() {
+  const pendingAuthorization = getToken() ? authorizationReturn() : '';
+  if (pendingAuthorization) return <Navigate to={pendingAuthorization} replace />;
   return getToken() ? <NewTask /> : window.myfundDesktop ? <Navigate to="/login" replace /> : <Landing />;
 }
 
@@ -125,6 +130,7 @@ export default function App() {
     <ErrorBoundary>
     <Suspense fallback={<PageLoadingFallback />}>
       <Routes>
+      <Route path="/data-platform/authorize" element={<DataPlatformAuthorization signedIn={Boolean(getToken())} authorize={authorizeDataPlatform} />} />
       {DesktopQA && <Route path="/desktop-qa" element={<DesktopQA />} />}
       <Route path="/login" element={<Login />} />
       <Route path="/register" element={<Register />} />
