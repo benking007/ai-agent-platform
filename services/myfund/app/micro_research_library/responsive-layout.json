@@ -1,0 +1,33 @@
+{
+  "id": "component.responsive_layout",
+  "version": "1.0.0",
+  "sections": {
+    "overview": "桌面双列、窄屏单列的研究容器；使用品牌色、系统衬线字体、可访问说明折叠。示例说明文字是容器引导，不是市场结论。",
+    "html": "<main class=\"research-layout\"><header><h1>研究面板</h1><p class=\"muted\">先呈现研究问题，再呈现现有数据和可验证结论。</p></header><section class=\"panel\"><h2>研究内容</h2><p id=\"layout-summary\">将已核实的数据组件放入这个容器。</p><button id=\"toggle-details\" data-primary aria-expanded=\"false\" aria-controls=\"layout-notes\">查看使用说明</button><div id=\"layout-notes\" hidden><p>缺失数据应明确标注；来源时间和计算口径需要可读。</p></div></section><aside class=\"panel\"><h2>范围与口径</h2><p>这里只放用户需要理解的范围、单位、时间和限制。</p></aside></main>",
+    "css": "*{box-sizing:border-box}body{margin:0;background:#fff;color:#151719;font:16px/1.6 \"Noto Serif SC\",\"Songti SC\",STSong,Georgia,serif}main{max-width:960px;margin:auto;padding:24px}h1{font-size:26px;margin:0 0 8px}h2{font-size:20px}p{margin:8px 0}.muted{color:#68748b}.panel{border:1px solid #e4e7ec;border-radius:12px;padding:20px;min-width:0}label{display:block}input,select,button{font:inherit;min-height:40px;border:1px solid #e4e7ec;border-radius:6px;padding:8px;max-width:100%}input,select{width:100%;background:#fff;color:#151719}button{cursor:pointer;background:#fff;color:#151719}button[data-primary]{background:#F31549;border-color:#F31549;color:#fff}button:disabled{opacity:.65;cursor:wait}:focus-visible{outline:2px solid #F31549;outline-offset:3px}.controls{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,120px) auto;gap:12px;align-items:end;margin:16px 0}.number{font-variant-numeric:tabular-nums}.price{font-size:32px;margin:8px 0}.state{color:#68748b;min-height:26px;overflow-wrap:anywhere}@media(max-width:600px){main{padding:16px}.panel{padding:16px}.controls{grid-template-columns:minmax(0,1fr)}h1{font-size:24px}}.research-layout{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr);gap:20px}.research-layout>header{grid-column:1/-1}.research-layout>*{min-width:0;overflow-wrap:anywhere}#layout-notes{border-top:1px solid #e4e7ec;margin-top:16px;padding-top:8px}@media(max-width:600px){.research-layout{grid-template-columns:minmax(0,1fr);gap:16px}}",
+    "javascript": "(()=>{const button=document.querySelector('#toggle-details'),notes=document.querySelector('#layout-notes');button.addEventListener('click',()=>{notes.hidden=!notes.hidden;button.setAttribute('aria-expanded',String(!notes.hidden));button.textContent=notes.hidden?'查看使用说明':'收起使用说明';});})();",
+    "bridge": "",
+    "acceptance": [
+      {
+        "id": "responsive_layout_normal",
+        "function_id": "responsive_layout",
+        "description": "responsive_layout：normal",
+        "scenario": "normal",
+        "actions": [
+          {
+            "action": "click",
+            "selector": "#toggle-details"
+          }
+        ],
+        "checks": [
+          {
+            "kind": "visible",
+            "selector": "#layout-notes",
+            "visible": true
+          }
+        ]
+      }
+    ],
+    "notes": "manifest无需数据权限；functions id=responsive_layout，data_needs=[]。布局由现有visual_qa在960/360px验证，建议另加320px人工检查。合并其他组件时只保留一个main与一个h1，避免重复ID，样式应限制在相应组件类下。"
+  }
+}

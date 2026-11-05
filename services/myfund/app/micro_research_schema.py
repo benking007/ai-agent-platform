@@ -1,5 +1,5 @@
 """DDL shared by service startup and DBA-first migration scripts."""
-TABLES = ("micro_research_app", "micro_research_run", "micro_research_version", "micro_research_audit", "micro_research_rate")
+TABLES = ("micro_research_app", "micro_research_run", "micro_research_version", "micro_research_candidate", "micro_research_session", "micro_research_audit", "micro_research_rate")
 
 
 def statements(mysql=False):
@@ -9,7 +9,7 @@ def statements(mysql=False):
     columns = {
         "micro_research_app": f"""id VARCHAR(32) PRIMARY KEY, user_id BIGINT NOT NULL, bot_id BIGINT,
             title VARCHAR(160) NOT NULL, prompt {text} NOT NULL, summary TEXT NOT NULL,
-            latest_version INTEGER NOT NULL DEFAULT 0, latest_run_id VARCHAR(32),
+            latest_version INTEGER NOT NULL DEFAULT 0, published_version INTEGER NOT NULL DEFAULT -1, latest_run_id VARCHAR(32),
             share_token {token_type} UNIQUE, deleted_at VARCHAR(32),
             created_at VARCHAR(32) NOT NULL, updated_at VARCHAR(32) NOT NULL""",
         "micro_research_run": f"""id VARCHAR(32) PRIMARY KEY, app_id VARCHAR(32) NOT NULL, user_id BIGINT NOT NULL,
@@ -21,6 +21,15 @@ def statements(mysql=False):
         "micro_research_version": f"""id VARCHAR(32) PRIMARY KEY, app_id VARCHAR(32) NOT NULL, version INTEGER NOT NULL,
             run_id VARCHAR(32) NOT NULL UNIQUE, html {text} NOT NULL, manifest {text} NOT NULL,
             artifact_hash VARCHAR(64) NOT NULL, created_at VARCHAR(32) NOT NULL, UNIQUE(app_id, version)""",
+        "micro_research_candidate": f"""run_id VARCHAR(32) PRIMARY KEY, app_id VARCHAR(32) NOT NULL,
+            user_id BIGINT NOT NULL, html {text} NOT NULL, manifest {text} NOT NULL,
+            artifact_hash VARCHAR(64) NOT NULL, created_at VARCHAR(32) NOT NULL""",
+        "micro_research_session": f"""run_id VARCHAR(32) PRIMARY KEY, app_id VARCHAR(32) NOT NULL,
+            user_id BIGINT NOT NULL, state {text} NOT NULL, files {text} NOT NULL,
+            public_info VARCHAR(2000) NOT NULL DEFAULT '{{}}',
+            revision INTEGER NOT NULL DEFAULT 0, worker_token VARCHAR(64), epoch INTEGER NOT NULL DEFAULT 0,
+            workspace TEXT NOT NULL, lease_expires_at VARCHAR(32) NOT NULL,
+            deadline VARCHAR(32) NOT NULL, created_at VARCHAR(32) NOT NULL, updated_at VARCHAR(32) NOT NULL""",
         "micro_research_audit": f"""id VARCHAR(32) PRIMARY KEY, app_id VARCHAR(32) NOT NULL, user_id BIGINT NOT NULL,
             run_id VARCHAR(32), event VARCHAR(64) NOT NULL, details {text} NOT NULL, created_at VARCHAR(32) NOT NULL""",
         "micro_research_rate": "id VARCHAR(64) PRIMARY KEY, window_start BIGINT NOT NULL, request_count INTEGER NOT NULL",

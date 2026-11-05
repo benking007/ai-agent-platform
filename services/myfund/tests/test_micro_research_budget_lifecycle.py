@@ -67,7 +67,8 @@ class MicroResearchBudgetLifecycleTests(unittest.TestCase):
             "max_tool_calls": 12,
         }
         self.assertEqual(run["limits"], defaults)
-        self.assertEqual(run["progress"], [{"stage": "prepare", "message": "准备生成", "limits": defaults}])
+        self.assertEqual(run["progress"], [{"stage": "prepare", "message": "准备生成", "limits": defaults,
+                                            "quality_version": 2, "quality": {"vision_mode": "advisory"}}])
         self.assertEqual(parse_timestamp(run["lease_expires_at"]), self.now + timedelta(seconds=120))
         row = self._row(run["id"])
         self.assertEqual(store.run_limits(row).to_dict(), defaults)

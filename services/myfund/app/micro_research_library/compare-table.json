@@ -1,0 +1,231 @@
+{
+  "id": "component.compare_table",
+  "version": "1.0.0",
+  "sections": {
+    "overview": "固定三个标的的有界比较表，真实查询后在浏览器内筛选与排序；未请求全市场选股、私有持仓或新增数据接口。",
+    "html": "<main><h1>标的比较</h1><p class=\"muted\">比较固定公开标的，不代表全市场覆盖或投资推荐。</p><section class=\"panel\"><div class=\"controls\"><label for=\"compare-filter\">按代码筛选<input id=\"compare-filter\" placeholder=\"例如 AAPL\"></label><button id=\"compare-sort\">价格升序</button><button id=\"compare-refresh\" data-primary>刷新比较</button></div><p id=\"compare-state\" class=\"state\" role=\"status\" aria-live=\"polite\">查询中</p><table aria-label=\"公开标的价格比较\"><thead><tr><th scope=\"col\">标的 / 市场</th><th scope=\"col\">价格</th><th scope=\"col\">涨跌幅</th></tr></thead><tbody id=\"compare-rows\"></tbody></table><p class=\"muted\">不同货币的价格不代表估值高低；排序仅按原始显示数值。</p></section></main>",
+    "css": "*{box-sizing:border-box}body{margin:0;background:#fff;color:#151719;font:16px/1.6 \"Noto Serif SC\",\"Songti SC\",STSong,Georgia,serif}main{max-width:960px;margin:auto;padding:24px}h1{font-size:26px;margin:0 0 8px}h2{font-size:20px}p{margin:8px 0}.muted{color:#68748b}.panel{border:1px solid #e4e7ec;border-radius:12px;padding:20px;min-width:0}label{display:block}input,select,button{font:inherit;min-height:40px;border:1px solid #e4e7ec;border-radius:6px;padding:8px;max-width:100%}input,select{width:100%;background:#fff;color:#151719}button{cursor:pointer;background:#fff;color:#151719}button[data-primary]{background:#F31549;border-color:#F31549;color:#fff}button:disabled{opacity:.65;cursor:wait}:focus-visible{outline:2px solid #F31549;outline-offset:3px}.controls{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,120px) auto;gap:12px;align-items:end;margin:16px 0}.number{font-variant-numeric:tabular-nums}.price{font-size:32px;margin:8px 0}.state{color:#68748b;min-height:26px;overflow-wrap:anywhere}@media(max-width:600px){main{padding:16px}.panel{padding:16px}.controls{grid-template-columns:minmax(0,1fr)}h1{font-size:24px}}table{border-collapse:collapse;table-layout:fixed;width:100%}th,td{text-align:left;padding:12px 6px;border-bottom:1px solid #e4e7ec;overflow-wrap:anywhere}th{font-weight:600}td{font-variant-numeric:tabular-nums}",
+    "javascript": "function microFinite(value){if(value==null||value===''||typeof value==='boolean')return null;const n=Number(value);return Number.isFinite(n)?n:null;}\nfunction microFormat(value,unit='price'){const n=microFinite(value);if(n===null)return '—';const digits=unit==='nav'?4:2;return n.toLocaleString('zh-CN',{minimumFractionDigits:digits,maximumFractionDigits:digits});}\n(()=>{const targets=[{symbol:'600036',market:'CN'},{symbol:'00700',market:'HK'},{symbol:'AAPL',market:'US'}],body=document.querySelector('#compare-rows'),filter=document.querySelector('#compare-filter'),state=document.querySelector('#compare-state');let rows=[],ascending=true,revision=0;\nfunction render(){body.replaceChildren();const query=filter.value.trim().toUpperCase();const shown=rows.filter(row=>row.symbol.includes(query)).slice().sort((a,b)=>a.price===null?1:b.price===null?-1:(ascending?1:-1)*(a.price-b.price));for(const row of shown){const tr=document.createElement('tr');tr.setAttribute('data-symbol',row.symbol);if(row.price!==null)tr.setAttribute('data-value',String(row.price));for(const value of [row.symbol+' · '+row.market+' '+row.currency,microFormat(row.price),row.change===null?'—':microFormat(row.change)+'%']){const td=document.createElement('td');td.textContent=value;tr.append(td);}body.append(tr);}if(!shown.length&&rows.length)state.textContent='筛选后暂无标的';}\nasync function load(){const ticket=++revision;state.textContent='查询中';state.setAttribute('aria-busy','true');const settled=await Promise.allSettled(targets.map(params=>window.invstbotMicro.quote(params)));if(ticket!==revision)return;rows=settled.map((entry,index)=>{const target=targets[index],result=entry.status==='fulfilled'?entry.value:null;return {...target,price:microFinite(result?.quote?.price),change:microFinite(result?.quote?.change_pct),currency:result?.instrument?.currency||'',failed:entry.status==='rejected'};});render();state.textContent=rows.every(row=>row.failed)?'暂时无法读取，请重试':rows.every(row=>row.price===null)?'暂无数据':rows.some(row=>row.price===null)?'部分数据暂不可用':'已更新';state.setAttribute('aria-busy','false');}\nfilter.addEventListener('input',render);document.querySelector('#compare-sort').addEventListener('click',()=>{ascending=true;render();});document.querySelector('#compare-refresh').addEventListener('click',load);load();})();",
+    "bridge": "const targets=[{symbol:'600036',market:'CN'},{symbol:'00700',market:'HK'},{symbol:'AAPL',market:'US'}];const results=await Promise.allSettled(targets.map(params=>window.invstbotMicro.quote(params))); // 并发3，不超过bridge并发4。",
+    "acceptance": [
+      {
+        "id": "comparison_normal",
+        "function_id": "comparison",
+        "description": "comparison：normal",
+        "scenario": "normal",
+        "actions": [],
+        "checks": [
+          {
+            "kind": "data_value",
+            "method": "quote",
+            "params": {
+              "symbol": "AAPL",
+              "market": "US"
+            },
+            "field": "quote.price",
+            "selector": "#compare-rows [data-symbol=\"AAPL\"] td:nth-child(2)",
+            "decimals": 2
+          }
+        ]
+      },
+      {
+        "id": "comparison_empty",
+        "function_id": "comparison",
+        "description": "comparison：empty",
+        "scenario": "empty",
+        "actions": [],
+        "checks": [
+          {
+            "kind": "request",
+            "method": "quote",
+            "params": {
+              "symbol": "AAPL",
+              "market": "US"
+            },
+            "min_count": 1
+          },
+          {
+            "kind": "text",
+            "selector": "#compare-state",
+            "text_contains": "暂无数据"
+          },
+          {
+            "kind": "text",
+            "selector": "#compare-rows [data-symbol=\"AAPL\"] td:nth-child(2)",
+            "text_contains": "—"
+          }
+        ]
+      },
+      {
+        "id": "comparison_missing",
+        "function_id": "comparison",
+        "description": "comparison：missing",
+        "scenario": "missing",
+        "actions": [],
+        "checks": [
+          {
+            "kind": "request",
+            "method": "quote",
+            "params": {
+              "symbol": "AAPL",
+              "market": "US"
+            },
+            "min_count": 1
+          },
+          {
+            "kind": "text",
+            "selector": "#compare-state",
+            "text_contains": "暂无数据"
+          },
+          {
+            "kind": "text",
+            "selector": "#compare-rows [data-symbol=\"AAPL\"] td:nth-child(2)",
+            "text_contains": "—"
+          }
+        ]
+      },
+      {
+        "id": "comparison_upstream_error",
+        "function_id": "comparison",
+        "description": "comparison：upstream_error",
+        "scenario": "upstream_error",
+        "actions": [],
+        "checks": [
+          {
+            "kind": "request",
+            "method": "quote",
+            "params": {
+              "symbol": "AAPL",
+              "market": "US"
+            },
+            "min_count": 1
+          },
+          {
+            "kind": "text",
+            "selector": "#compare-state",
+            "text_contains": "暂时无法读取"
+          },
+          {
+            "kind": "text",
+            "selector": "#compare-rows [data-symbol=\"AAPL\"] td:nth-child(2)",
+            "text_contains": "—"
+          }
+        ]
+      },
+      {
+        "id": "comparison_slow",
+        "function_id": "comparison",
+        "description": "comparison：slow",
+        "scenario": "slow",
+        "actions": [],
+        "checks": [
+          {
+            "kind": "text",
+            "selector": "#compare-state",
+            "text_contains": "查询中",
+            "phase": "initial"
+          },
+          {
+            "kind": "data_value",
+            "method": "quote",
+            "params": {
+              "symbol": "AAPL",
+              "market": "US"
+            },
+            "field": "quote.price",
+            "selector": "#compare-rows [data-symbol=\"AAPL\"] td:nth-child(2)",
+            "decimals": 2
+          }
+        ]
+      },
+      {
+        "id": "comparison_sort",
+        "function_id": "comparison",
+        "description": "comparison：normal",
+        "scenario": "normal",
+        "actions": [
+          {
+            "action": "click",
+            "selector": "#compare-sort"
+          }
+        ],
+        "checks": [
+          {
+            "kind": "ordered",
+            "selector": "#compare-rows tr",
+            "attribute": "data-value",
+            "order": "asc",
+            "min_count": 3
+          }
+        ]
+      },
+      {
+        "id": "comparison_filter",
+        "function_id": "comparison",
+        "description": "comparison：normal",
+        "scenario": "normal",
+        "actions": [
+          {
+            "action": "fill",
+            "selector": "#compare-filter",
+            "value": "AAPL"
+          }
+        ],
+        "checks": [
+          {
+            "kind": "count",
+            "selector": "#compare-rows tr",
+            "min_count": 1,
+            "max_count": 1
+          },
+          {
+            "kind": "data_value",
+            "method": "quote",
+            "params": {
+              "symbol": "AAPL",
+              "market": "US"
+            },
+            "field": "quote.price",
+            "selector": "#compare-rows [data-symbol=\"AAPL\"] td:nth-child(2)",
+            "decimals": 2
+          }
+        ]
+      },
+      {
+        "id": "comparison_refresh",
+        "function_id": "comparison",
+        "description": "comparison：normal",
+        "scenario": "normal",
+        "actions": [
+          {
+            "action": "click",
+            "selector": "#compare-refresh"
+          }
+        ],
+        "checks": [
+          {
+            "kind": "request",
+            "method": "quote",
+            "params": {
+              "symbol": "AAPL",
+              "market": "US"
+            },
+            "min_count": 2
+          },
+          {
+            "kind": "data_value",
+            "method": "quote",
+            "params": {
+              "symbol": "AAPL",
+              "market": "US"
+            },
+            "field": "quote.price",
+            "selector": "#compare-rows [data-symbol=\"AAPL\"] td:nth-child(2)",
+            "decimals": 2
+          }
+        ]
+      }
+    ],
+    "notes": "manifest需quote；functions id=comparison，data_needs kind=stock_quote。比较价格跨币种仅为显示数值排序，不可解释为收益或估值比较。更改标的时更新明确验收params，不使用模拟行情。缺值排末尾，缺值不写data-value。"
+  }
+}

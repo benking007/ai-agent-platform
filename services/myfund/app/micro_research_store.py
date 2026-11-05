@@ -49,10 +49,27 @@ _RUN_FIELDS = _JSON_FIELDS | {"status", "error", "artifact_hash"}
 
 def ensure_micro_research_schema(conn) -> None:
     from .micro_research_schema import TABLES, statements
-    if all(table_columns(conn, name) for name in TABLES):
-        return
-    for statement in statements(mysql=_is_mysql_conn(conn)):
-        conn.execute(statement)
+    if not all(table_columns(conn, name) for name in TABLES):
+        for statement in statements(mysql=_is_mysql_conn(conn)):
+            conn.execute(statement)
+    if "published_version" not in table_columns(conn, "micro_research_app"):
+        # Old latest_version was public. Migrate once; never turn subsequently
+        # saved private drafts public during an ordinary schema check.
+        try:
+            conn.execute("ALTER TABLE micro_research_app ADD COLUMN published_version INTEGER NOT NULL DEFAULT -1")
+        except Exception:
+            if "published_version" not in table_columns(conn, "micro_research_app"):
+                raise
+    # MySQL DDL commits implicitly. The sentinel survives a crash between the
+    # ALTER and backfill, and concurrent readers can finish this idempotently.
+    if conn.execute("SELECT id FROM micro_research_app WHERE published_version<0 LIMIT 1").fetchone():
+        conn.execute("UPDATE micro_research_app SET published_version=latest_version WHERE published_version<0")
+    if "public_info" not in table_columns(conn, "micro_research_session"):
+        try:
+            conn.execute("ALTER TABLE micro_research_session ADD COLUMN public_info VARCHAR(2000) NOT NULL DEFAULT '{}'")
+        except Exception:
+            if "public_info" not in table_columns(conn, "micro_research_session"):
+                raise
 
 
 def _ensure() -> None:
@@ -144,6 +161,9 @@ def _run_info(row, *, private: bool = False) -> dict:
     for key in _JSON_FIELDS:
         result[key] = _decode(row[key], [] if key == "progress" else {})
     result["limits"] = run_limits(result).to_dict()
+    from .micro_research_session import session_recovery_info
+    with get_conn() as conn:
+        result["recovery"] = session_recovery_info(conn, row)
     if private:
         result.update({key: row[key] for key in ("user_id", "bot_id", "prompt", "workspace", "artifact_hash", "lease_expires_at")})
     return result
@@ -159,9 +179,13 @@ def _app_info(conn, row) -> dict:
         status = latest["status"]
     elif not row["latest_version"] and latest:
         status = latest["status"]
+    candidate = conn.execute("SELECT * FROM micro_research_run WHERE app_id=? AND user_id=? AND status='passed' "
+                             "ORDER BY CASE WHEN id=? THEN 0 ELSE 1 END,created_at DESC,id DESC LIMIT 1",
+                             (row["id"], row["user_id"], row["latest_run_id"])).fetchone()
     return {"id": row["id"], "app_id": row["id"], "title": row["title"], "summary": row["summary"],
             "prompt": row["prompt"], "bot_id": row["bot_id"], "status": status,
-            "latest_version": int(row["latest_version"]), "latest_run": latest,
+            "latest_version": int(row["latest_version"]), "published_version": int(row["published_version"]), "latest_run": latest,
+            "candidate_run": _run_info(candidate) if candidate else None,
             "share": _share_info(row["share_token"]) if row["share_token"] else None,
             "created_at": row["created_at"], "updated_at": row["updated_at"]}
 
@@ -195,7 +219,7 @@ def create_app(uid: int, title: str, prompt: str, bot_id: int | None = None) -> 
             raise HTTPException(429, "应用数量已达上限，请先删除不用的应用")
         if bot_id is not None and conn.execute("SELECT id FROM mybot WHERE id=? AND user_id=?", (bot_id, uid)).fetchone() is None:
             raise HTTPException(404, "机器人不存在")
-        conn.execute("INSERT INTO micro_research_app(id,user_id,bot_id,title,prompt,summary,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)",
+        conn.execute("INSERT INTO micro_research_app(id,user_id,bot_id,title,prompt,summary,created_at,updated_at,published_version) VALUES(?,?,?,?,?,?,?,?,0)",
                      (app_id, uid, bot_id, title, prompt, "", now, now))
         return _app_info(conn, _own(conn, uid, app_id))
 
@@ -212,25 +236,97 @@ def _model_manifest(manifest: dict) -> dict:
     return {key: manifest[key] for key in _MODEL_MANIFEST_KEYS if key in manifest}
 
 
-def _release_bytes_used(conn, app_id: str) -> int:
+def _release_bytes_used(conn, app_id: str, *, exclude_run_id: str | None = None) -> int:
     sizes = ("OCTET_LENGTH(html) + OCTET_LENGTH(manifest)" if _is_mysql_conn(conn)
              else "LENGTH(CAST(html AS BLOB)) + LENGTH(CAST(manifest AS BLOB))")
-    return int(conn.execute(
+    saved = int(conn.execute(
         f"SELECT COALESCE(SUM({sizes}),0) FROM micro_research_version WHERE app_id=?", (app_id,),
     ).fetchone()[0])
+    clause, params = (" AND run_id<>?", (app_id, exclude_run_id)) if exclude_run_id else ("", (app_id,))
+    return saved + int(conn.execute(f"SELECT COALESCE(SUM({sizes}),0) FROM micro_research_candidate WHERE app_id=?" + clause, params).fetchone()[0])
 
 
-def _release_manifest(conn, app, package: dict) -> str:
+def _release_manifest(conn, app, package: dict, *, exclude_run_id: str | None = None) -> str:
     html, manifest = package["html"], package["manifest"]
     if len(html.encode("utf-8")) + len(_json(manifest).encode("utf-8")) > MAX_PACKAGE_BYTES:
         raise ValueError("package too large")
     # Only server-owned runtime metadata accompanies the validated manifest.
     public_manifest = _model_manifest(manifest)
-    public_manifest.update({"app_id": app["id"], "version": int(app["latest_version"]) + 1})
+    public_manifest.update({"app_id": app["id"], "version": _next_version(conn, app["id"])})
     encoded = _json(public_manifest)
-    if _release_bytes_used(conn, app["id"]) + len(html.encode("utf-8")) + len(encoded.encode("utf-8")) > MAX_APP_RELEASE_BYTES:
+    if _release_bytes_used(conn, app["id"], exclude_run_id=exclude_run_id) + len(html.encode("utf-8")) + len(encoded.encode("utf-8")) > MAX_APP_RELEASE_BYTES:
         raise ReleaseStorageFull()
     return encoded
+
+
+def _next_version(conn, app_id: str) -> int:
+    return int(conn.execute("SELECT COALESCE(MAX(version),0) FROM micro_research_version WHERE app_id=?", (app_id,)).fetchone()[0]) + 1
+
+
+def _acceptance_gate(run, report: dict) -> None:
+    progress = _decode(run["progress"], [])
+    meta = progress[0] if isinstance(progress, list) and progress and isinstance(progress[0], dict) else {}
+    base = meta.get("base_acceptance")
+    if meta.get("quality_version") in {1, 2} or report.get("requirements") is not None or report.get("acceptance_suite") is not None or base is not None:
+        from .micro_research_requirements import validate_acceptance_report
+        validate_acceptance_report(report, base_acceptance=base)
+
+
+def _green_report_gate(report: dict, fingerprint: str) -> None:
+    if not isinstance(report, dict) or report.get("status") != "passed" or report.get("fingerprint") != fingerprint:
+        raise ValueError("self_test_not_green_for_current_artifact")
+    for key in ("test", "visual_qa"):
+        check = report.get(key)
+        if not isinstance(check, dict) or check.get("ok") is not True or check.get("fingerprint") != fingerprint:
+            raise ValueError("self_test_not_green_for_current_artifact:" + key)
+
+
+def _visual_review_gate(run, report: dict, fingerprint: str, html: str) -> None:
+    progress = _decode(run["progress"], [])
+    meta = progress[0] if isinstance(progress, list) and progress and isinstance(progress[0], dict) else {}
+    quality = meta.get("quality")
+    if isinstance(quality, dict) and quality.get("vision_mode") == "required":
+        from .micro_research_vision import validate_visual_review_report
+        validate_visual_review_report(report.get("visual_review"), fingerprint=fingerprint, html=html)
+
+
+def _legacy_candidate(run) -> dict:
+    """Read pre-migration passed workspaces once using their original gates."""
+    from .micro_research_tools import MicroWorkspace
+    try:
+        workspace = MicroWorkspace(Path(run["workspace"]), run_id=run["id"])
+        green = workspace.assert_green(_decode(run["self_test"], {}))
+        package = workspace.read_package()
+        if package["fingerprint"] != run["artifact_hash"] or green["fingerprint"] != package["fingerprint"]:
+            raise ValueError("tested artifact changed")
+        return {"html": package["html"], "manifest": _json(_model_manifest(package["manifest"])),
+                "artifact_hash": package["fingerprint"]}
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError) as exc:
+        raise HTTPException(409, "候选文件已变更或自测尚未通过，请重新自测") from exc
+
+
+def _candidate(conn, uid: int, app_id: str, run_id: str):
+    run = _run(conn, uid, app_id, run_id)
+    if run["status"] != "passed":
+        raise HTTPException(409, "只能预览通过自测的候选")
+    candidate = conn.execute("SELECT * FROM micro_research_candidate WHERE run_id=? AND app_id=? AND user_id=?",
+                             (run_id, app_id, uid)).fetchone()
+    if candidate is None:
+        candidate = _legacy_candidate(run)
+    report = _decode(run["self_test"], {})
+    if (report.get("status") != "passed" or report.get("fingerprint") != candidate["artifact_hash"]
+            or candidate["artifact_hash"] != run["artifact_hash"]):
+        raise HTTPException(409, "候选自测证据不匹配")
+    for key in ("test", "visual_qa"):
+        check = report.get(key, {})
+        if check.get("ok") is not True or check.get("fingerprint") != candidate["artifact_hash"]:
+            raise HTTPException(409, "候选自测尚未通过")
+    try:
+        _acceptance_gate(run, report)
+        _visual_review_gate(run, report, candidate["artifact_hash"], candidate["html"])
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(409, "候选业务验收尚未通过") from exc
+    return run, candidate
 
 
 def _continue_package(html: Any, manifest_raw: Any) -> dict[str, str]:
@@ -255,22 +351,25 @@ def _continue_package(html: Any, manifest_raw: Any) -> dict[str, str]:
     return files
 
 
-def create_run(uid: int, app_id: str, prompt: str | None = None, *, instruction: str | None = None) -> dict:
+def create_run(uid: int, app_id: str, prompt: str | None = None, *, instruction: str | None = None,
+               base_run_id: str | None = None, base_version: int | None = None) -> dict:
     _ensure()
     if prompt is not None and instruction is not None:
         raise HTTPException(422, "请只提交生成提示词或修改要求")
     continuing = instruction is not None
+    if (base_run_id is not None and base_version is not None) or ((base_run_id is not None or base_version is not None) and not continuing):
+        raise HTTPException(422, "修改来源必须唯一且只能用于继续修改")
     # Config reads may fall back when an optional settings table is absent.
     # Resolve them before opening the run's transaction, then freeze this run.
     limits = get_micro_research_limits()
+    from .micro_research_quality_config import get_micro_research_quality
+    quality = get_micro_research_quality()
     with transaction_scope() as conn:
         # The user lock bounds concurrent generations across different apps.
         conn.execute("SELECT id FROM user WHERE id=?" + _lock(conn), (uid,)).fetchone()
         app = _own(conn, uid, app_id, lock=True)
         if conn.execute("SELECT id FROM micro_research_run WHERE app_id=? AND status IN ('queued','running')", (app_id,)).fetchone():
             raise HTTPException(409, "这个应用正在生成，请稍候")
-        if app["latest_run_id"] and _run(conn, uid, app_id, app["latest_run_id"])["status"] == "passed":
-            raise HTTPException(409, "请先保存当前自测通过的版本")
         if _release_bytes_used(conn, app_id) >= MAX_APP_RELEASE_BYTES:
             raise HTTPException(413, "这个应用的版本存储已达上限，请新建应用")
         if conn.execute("SELECT COUNT(*) FROM micro_research_run WHERE user_id=? AND status IN ('queued','running')", (uid,)).fetchone()[0] >= MAX_ACTIVE_RUNS:
@@ -279,31 +378,51 @@ def create_run(uid: int, app_id: str, prompt: str | None = None, *, instruction:
         if conn.execute("SELECT COUNT(*) FROM micro_research_run WHERE user_id=? AND created_at>=?", (uid, since)).fetchone()[0] >= 20:
             raise HTTPException(429, "生成请求较多，请稍后重试")
         seed = None
-        base_version = 0
+        selected_version = 0
+        source_run = None
+        source_candidate = None
         if continuing:
             if not isinstance(instruction, str):
                 raise HTTPException(422, "请输入 8000 字以内的修改要求")
             text = instruction.strip()
             if not 1 <= len(text) <= 8000:
                 raise HTTPException(422, "请输入 8000 字以内的修改要求")
-            base_version = int(app["latest_version"])
-            if base_version <= 0:
-                raise HTTPException(409, "请先保存通过自测的版本，再继续修改")
-            saved = conn.execute(
-                "SELECT html, manifest FROM micro_research_version WHERE app_id=? AND version=?",
-                (app_id, base_version),
-            ).fetchone()
-            if saved is None:
-                raise HTTPException(409, "已保存版本无法继续修改，请重新生成")
-            seed = _continue_package(saved["html"], saved["manifest"])
+            if base_run_id is not None:
+                source_run = _run(conn, uid, app_id, base_run_id)
+            elif base_version is None and app["latest_run_id"]:
+                latest = _run(conn, uid, app_id, app["latest_run_id"])
+                if latest["status"] == "passed":
+                    source_run = latest
+            if source_run is not None:
+                if source_run["status"] != "passed":
+                    raise HTTPException(409, "只能继续修改通过自测的候选")
+                source_run, source_candidate = _candidate(conn, uid, app_id, source_run["id"])
+                seed = _continue_package(source_candidate["html"], source_candidate["manifest"])
+            else:
+                selected_version = base_version if base_version is not None else int(app["latest_version"])
+                saved = conn.execute("SELECT * FROM micro_research_version WHERE app_id=? AND version=?",
+                                     (app_id, selected_version)).fetchone()
+                if saved is None:
+                    raise HTTPException(409, "请先生成通过自测的候选或保存草稿，再继续修改")
+                source_run = _run(conn, uid, app_id, saved["run_id"])
+                seed = _continue_package(saved["html"], saved["manifest"])
         else:
             text = (prompt if prompt is not None else app["prompt"]).strip()
             if not 1 <= len(text) <= 8000:
                 raise HTTPException(422, "请输入 8000 字以内的需求")
-        head = {"stage": "prepare", "message": "准备继续修改" if continuing else "准备生成", "limits": limits.to_dict()}
+        head = {"stage": "prepare", "message": "准备继续修改" if continuing else "准备生成", "limits": limits.to_dict(), "quality_version": 2, "quality": quality}
         if continuing:
             head["mode"] = "continue"
-            head["base_version"] = base_version
+            if selected_version:
+                head["base_version"] = selected_version
+            else:
+                head["base_run_id"] = source_run["id"]
+            source_report = _decode(source_run["self_test"], {})
+            if isinstance(source_report.get("requirements"), dict):
+                head["requirements"] = source_report["requirements"]
+            suite = source_report.get("acceptance_suite") or source_report.get("business_acceptance", {}).get("suite")
+            if isinstance(suite, dict):
+                head["base_acceptance"] = suite
         progress = [head]
         rid, now = uuid.uuid4().hex, format_utc_storage()
         base = _workspace_base()
@@ -315,6 +434,7 @@ def create_run(uid: int, app_id: str, prompt: str | None = None, *, instruction:
         old = conn.execute("SELECT id FROM micro_research_run WHERE app_id=? AND status NOT IN ('queued','running') ORDER BY created_at DESC,id DESC LIMIT 1000 OFFSET 8", (app_id,)).fetchall()
         for item in old:
             _remove_workspace(uid, app_id, item["id"])
+            conn.execute("DELETE FROM micro_research_session WHERE run_id=? AND app_id=? AND user_id=?", (item["id"], app_id, uid))
         workspace.mkdir(parents=True, exist_ok=False, mode=0o700)
         if seed is not None:
             from .micro_research_tools import MicroWorkspace
@@ -366,15 +486,31 @@ def claim_run(uid: int, app_id: str, run_id: str) -> bool:
                             (format_utc_storage(now), lease, run_id, app_id, uid)).rowcount == 1
 
 
-def update_run(uid: int, app_id: str, run_id: str, **fields) -> dict:
+def run_is_active(uid: int, app_id: str, run_id: str) -> bool:
+    """Polling fence for a worker; never disclose another owner's run state."""
+    with get_conn() as conn:
+        return conn.execute(
+            "SELECT r.id FROM micro_research_run r JOIN micro_research_app a ON a.id=r.app_id "
+            "WHERE r.id=? AND r.app_id=? AND r.user_id=? AND a.user_id=? "
+            "AND a.deleted_at IS NULL AND r.status='running'", (run_id, app_id, uid, uid),
+        ).fetchone() is not None
+
+
+def update_run(uid: int, app_id: str, run_id: str, *, worker=None, **fields) -> dict:
     if not fields or set(fields) - _RUN_FIELDS:
         raise ValueError("unsupported run fields")
-    if "status" in fields and fields["status"] not in {"queued", "running", "passed", "failed", "published"}:
+    if "status" in fields and fields["status"] not in {"queued", "running", "passed", "failed", "published", "saved", "stopped", "discarded"}:
         raise ValueError("invalid run status")
     _ensure()
     with transaction_scope() as conn:
         _own(conn, uid, app_id, lock=True)
         run = _run(conn, uid, app_id, run_id)
+        from .micro_research_session import assert_worker
+        session = assert_worker(conn, run, worker)
+        if session is not None and "usage" in fields:
+            fields["usage"] = _decode(session["state"], {})["usage"]
+        if run["status"] in {"stopped", "discarded", "saved", "published"}:
+            raise HTTPException(409, "生成记录已完成")
         if run["status"] in {"passed", "failed", "published"} and "status" in fields and fields["status"] != run["status"]:
             raise HTTPException(409, "生成记录已完成")
         values = []
@@ -391,7 +527,7 @@ def update_run(uid: int, app_id: str, run_id: str, **fields) -> dict:
 
 
 def finish_run(uid: int, app_id: str, run_id: str, status: str, *, self_test=None,
-               artifact_hash=None, error=None, usage=None, billing=None) -> dict:
+               artifact_hash=None, error=None, usage=None, billing=None, worker=None) -> dict:
     if status not in {"passed", "failed"}:
         raise ValueError("finish status must be passed or failed")
     fields = {"status": status, "self_test": self_test or {}, "artifact_hash": artifact_hash, "error": error}
@@ -399,11 +535,11 @@ def finish_run(uid: int, app_id: str, run_id: str, status: str, *, self_test=Non
         fields["usage"] = usage
     if billing is not None:
         fields["billing"] = billing
-    return update_run(uid, app_id, run_id, **fields)
+    return update_run(uid, app_id, run_id, worker=worker, **fields)
 
 
 def complete_run_with_billing(uid: int, app_id: str, run_id: str, finalize_billing,
-                             *, self_test: dict, package: dict, usage=None) -> dict:
+                             *, self_test: dict, package: dict, usage=None, worker=None) -> dict:
     """Commit the successful debit and its publishable state in one unit of work.
 
     The callback is trusted synchronous DB code, not model or network work. All
@@ -416,21 +552,42 @@ def complete_run_with_billing(uid: int, app_id: str, run_id: str, finalize_billi
         conn.execute("SELECT id FROM user WHERE id=?" + _lock(conn), (uid,)).fetchone()
         app = _own(conn, uid, app_id, lock=True)
         run = _run(conn, uid, app_id, run_id)
+        from .micro_research_session import assert_worker
+        session = assert_worker(conn, run, worker)
         if run["status"] != "running" or app["latest_run_id"] != run_id:
             raise HTTPException(409, "生成记录已完成或被替换")
         # Same app lock and byte accounting as save_run. Once passed, a new
         # generation cannot move the draft pointer until the owner saves it.
         _release_manifest(conn, app, package)
+        _green_report_gate(self_test, package["fingerprint"])
+        _acceptance_gate(run, self_test)
+        _visual_review_gate(run, self_test, package["fingerprint"], package["html"])
+        if session is not None:
+            state = _decode(session["state"], {})
+            if state.get("inflight") or state.get("usage") != usage:
+                raise ValueError("coding_session_usage_not_final")
+            from .micro_research_session import _budget
+            reserved = _budget(state)
+            limits = run_limits({"progress": run["progress"]})
+            if (sum(state["usage"][key] + reserved[key] for key in ("input_tokens", "output_tokens")) > limits.max_total_tokens
+                    or state["usage"]["output_tokens"] + reserved["output_tokens"] > limits.max_output_tokens):
+                raise ValueError("coding_session_budget_exceeded")
         billing = finalize_billing()
         if not isinstance(billing, dict):
             raise ValueError("billing finalizer must return a mapping")
-        return finish_run(uid, app_id, run_id, "passed", self_test=self_test,
-                          artifact_hash=package["fingerprint"], usage=usage, billing=billing)
+        conn.execute("INSERT INTO micro_research_candidate(run_id,app_id,user_id,html,manifest,artifact_hash,created_at) VALUES(?,?,?,?,?,?,?)",
+                     (run_id, app_id, uid, package["html"], _json(_model_manifest(package["manifest"])),
+                      package["fingerprint"], format_utc_storage()))
+        finish_run(uid, app_id, run_id, "passed", self_test=self_test,
+                   artifact_hash=package["fingerprint"], usage=usage, billing=billing, worker=worker)
+        from .micro_research_session import purge_terminal_session
+        purge_terminal_session(conn, run_id, "passed")
+        return _run_info(_run(conn, uid, app_id, run_id), private=True)
 
 
 def fail_run_with_billing(uid: int, app_id: str, run_id: str, finalize_billing,
                          *, error: str, self_test=None, usage=None,
-                         only_if_expired: bool = False) -> dict:
+                         only_if_expired: bool = False, worker=None) -> dict:
     """Atomically fence a failed run and settle/refund it, ignoring green runs.
 
     Re-read the status under the same app lock used by successful completion;
@@ -445,8 +602,22 @@ def fail_run_with_billing(uid: int, app_id: str, run_id: str, finalize_billing,
         conn.execute("SELECT id FROM user WHERE id=?" + _lock(conn), (uid,)).fetchone()
         _own(conn, uid, app_id, lock=True)
         run = _run(conn, uid, app_id, run_id)
-        if run["status"] in {"passed", "published"}:
+        if run["status"] in {"passed", "saved", "published", "discarded"}:
             return _run_info(run, private=True)
+        if run["status"] == "stopped":
+            if _decode(run["billing"], {}).get("status") == "refund_pending":
+                billing = finalize_billing()
+                if not isinstance(billing, dict):
+                    raise ValueError("billing finalizer must return a mapping")
+                conn.execute("UPDATE micro_research_run SET billing=?,updated_at=? WHERE id=?", (_json(billing), format_utc_storage(), run_id))
+            return _run_info(_run(conn, uid, app_id, run_id), private=True)
+        from .micro_research_session import assert_worker
+        session = None
+        if not only_if_expired:
+            try:
+                session = assert_worker(conn, run, worker, require_live=False)
+            except HTTPException:
+                return _run_info(run, private=True)  # a successor owns recovery
         if only_if_expired:
             now = utc_now()
             expired = (run["status"] in ACTIVE and (
@@ -457,23 +628,74 @@ def fail_run_with_billing(uid: int, app_id: str, run_id: str, finalize_billing,
                        and _decode(run["billing"], {}).get("status") == "refund_pending")
             if not expired and not pending:
                 return _run_info(run, private=True)
+            session = conn.execute("SELECT * FROM micro_research_session WHERE run_id=?", (run_id,)).fetchone()
+            if session is not None and session["deadline"] > format_utc_storage(now) and run["status"] == "running":
+                return _run_info(run, private=True)  # expired worker, resumable run
         billing = finalize_billing()
         if not isinstance(billing, dict):
             raise ValueError("billing finalizer must return a mapping")
         fields = {"status": "failed", "error": error, "billing": billing}
         if self_test is not None:
             fields["self_test"] = self_test
-        if usage is not None:
+        if session is not None:
+            fields["usage"] = _decode(session["state"], {})["usage"]
+        elif usage is not None:
             fields["usage"] = usage
-        return update_run(uid, app_id, run_id, **fields)
+        # The app lock already fenced the worker (or authorized deadline recovery).
+        # Terminal maintenance must not re-run the worker lease check.
+        values = [_json(value) if key in _JSON_FIELDS else value for key, value in fields.items()]
+        conn.execute("UPDATE micro_research_run SET " + ",".join(f"`{key}`=?" for key in fields) + ",updated_at=? WHERE id=?",
+                     (*values, format_utc_storage(), run_id))
+        from .micro_research_session import purge_terminal_session
+        purge_terminal_session(conn, run_id, "failed")
+        return _run_info(_run(conn, uid, app_id, run_id), private=True)
 
 
-def append_audit(uid: int, app_id: str, run_id: str | None, event: str, details=None) -> None:
+def stop_run(uid: int, app_id: str, run_id: str, finalize_billing) -> dict:
+    """Compete with successful settlement under the same locks and transaction."""
+    _ensure()
+    with transaction_scope() as conn:
+        conn.execute("SELECT id FROM user WHERE id=?" + _lock(conn), (uid,)).fetchone()
+        _own(conn, uid, app_id, lock=True)
+        run = _run(conn, uid, app_id, run_id)
+        if run["status"] not in ACTIVE:
+            return _run_info(run)
+        billing = finalize_billing()
+        if not isinstance(billing, dict):
+            raise ValueError("billing finalizer must return a mapping")
+        conn.execute("UPDATE micro_research_run SET status='stopped',error='generation_stopped',billing=?,updated_at=? WHERE id=?",
+                     (_json(billing), format_utc_storage(), run_id))
+        from .micro_research_session import purge_terminal_session
+        purge_terminal_session(conn, run_id, "stopped")
+        return _run_info(_run(conn, uid, app_id, run_id))
+
+
+def discard_run(uid: int, app_id: str, run_id: str) -> dict:
+    _ensure()
+    with transaction_scope() as conn:
+        _own(conn, uid, app_id, lock=True)
+        run = _run(conn, uid, app_id, run_id)
+        if run["status"] == "discarded":
+            return _run_info(run)
+        if run["status"] != "passed":
+            raise HTTPException(409, "只能丢弃未保存的候选")
+        conn.execute("DELETE FROM micro_research_candidate WHERE run_id=? AND app_id=? AND user_id=?", (run_id, app_id, uid))
+        conn.execute("UPDATE micro_research_run SET status='discarded',updated_at=? WHERE id=?", (format_utc_storage(), run_id))
+        return _run_info(_run(conn, uid, app_id, run_id))
+
+
+def append_audit(uid: int, app_id: str, run_id: str | None, event: str, details=None, *, worker=None) -> None:
     _ensure()
     encoded = _json(details or {})
     if len(encoded) > 16000:
         encoded = _json({"truncated": True})
-    with get_conn() as conn:
+    scope = transaction_scope if run_id is not None else get_conn
+    with scope() as conn:
+        if run_id is not None:
+            _own(conn, uid, app_id, lock=True)
+            run = _run(conn, uid, app_id, run_id)
+            from .micro_research_session import assert_worker
+            assert_worker(conn, run, worker, include_state=False)
         conn.execute("DELETE FROM micro_research_audit WHERE user_id=? AND created_at<?",
                      (uid, format_utc_storage(utc_now() - timedelta(days=7))))
         conn.execute("INSERT INTO micro_research_audit(id,app_id,user_id,run_id,event,details,created_at) VALUES(?,?,?,?,?,?,?)",
@@ -489,16 +711,15 @@ def expired_run_contexts(now=None) -> list[dict]:
             "JOIN micro_research_app a ON a.id=r.app_id WHERE a.deleted_at IS NULL AND ("
             "(r.status IN ('queued','running') AND r.lease_expires_at<?) "
             "OR (r.status='queued' AND r.created_at<?) "
-            "OR (r.status='failed' AND r.billing LIKE '%refund_pending%')) LIMIT 100",
+            "OR (r.status IN ('failed','stopped') AND r.billing LIKE '%refund_pending%')) LIMIT 100",
             (format_utc_storage(now),
              format_utc_storage(now - timedelta(seconds=QUEUED_ADMISSION_LEASE_SECONDS))),
         ).fetchall()
         return [{"user_id": row["user_id"], "app_id": row["app_id"], "run_id": row["id"], "status": row["status"]}
-                for row in rows if row["status"] != "failed" or _decode(row["billing"], {}).get("status") == "refund_pending"]
+                for row in rows if row["status"] not in {"failed", "stopped"} or _decode(row["billing"], {}).get("status") == "refund_pending"]
 
 
 def save_run(uid: int, app_id: str, run_id: str) -> dict:
-    from .micro_research_tools import MicroWorkspace
     _ensure()
     with transaction_scope() as conn:
         app = _own(conn, uid, app_id, lock=True)
@@ -506,30 +727,45 @@ def save_run(uid: int, app_id: str, run_id: str) -> dict:
         old = conn.execute("SELECT version FROM micro_research_version WHERE run_id=?", (run_id,)).fetchone()
         if old:
             return _app_info(conn, app)
-        if run["status"] != "passed" or app["latest_run_id"] != run_id:
-            raise HTTPException(409, "只能保存当前自测通过的版本")
+        run, candidate = _candidate(conn, uid, app_id, run_id)
+        html, manifest = candidate["html"], _decode(candidate["manifest"], {})
+        fingerprint = candidate["artifact_hash"]
+        package = {"html": html, "manifest": manifest, "fingerprint": fingerprint}
         try:
-            workspace = MicroWorkspace(Path(run["workspace"]), run_id=run_id)
-            green = workspace.assert_green(_decode(run["self_test"], {}))
-            fingerprint = green["fingerprint"]
-            if fingerprint != run["artifact_hash"]:
-                raise ValueError("tested artifact changed")
-            package = workspace.read_package()
-            html, manifest = package["html"], package["manifest"]
-            # Only these exact tested in-memory bytes become the immutable release.
-            if package["fingerprint"] != fingerprint:
-                raise ValueError("artifact changed during publish")
-            public_manifest = _release_manifest(conn, app, package)
+            public_manifest = _release_manifest(conn, app, package, exclude_run_id=run_id)
         except ReleaseStorageFull:
             raise HTTPException(413, "这个应用的版本存储已达上限，请新建应用") from None
         except (OSError, ValueError, KeyError, TypeError, RuntimeError) as exc:
             raise HTTPException(409, "文件已变更或自测尚未通过，请重新自测") from exc
-        version, now = int(app["latest_version"]) + 1, format_utc_storage()
+        version, now = _next_version(conn, app_id), format_utc_storage()
         conn.execute("INSERT INTO micro_research_version(id,app_id,version,run_id,html,manifest,artifact_hash,created_at) VALUES(?,?,?,?,?,?,?,?)",
                      (uuid.uuid4().hex, app_id, version, run_id, html, public_manifest, fingerprint, now))
         conn.execute("UPDATE micro_research_app SET latest_version=?,summary=?,updated_at=? WHERE id=?",
                      (version, str(manifest.get("summary", ""))[:500], now, app_id))
-        conn.execute("UPDATE micro_research_run SET status='published',updated_at=? WHERE id=?", (now, run_id))
+        conn.execute("UPDATE micro_research_run SET status='saved',updated_at=? WHERE id=?", (now, run_id))
+        conn.execute("DELETE FROM micro_research_candidate WHERE run_id=?", (run_id,))
+        return _app_info(conn, _own(conn, uid, app_id))
+
+
+def publish_version(uid: int, app_id: str, version: int) -> dict:
+    _ensure()
+    with transaction_scope() as conn:
+        app = _own(conn, uid, app_id, lock=True)
+        saved = conn.execute("SELECT * FROM micro_research_version WHERE app_id=? AND version=?", (app_id, version)).fetchone()
+        if saved is None:
+            raise HTTPException(404, "版本不存在")
+        run = _run(conn, uid, app_id, saved["run_id"])
+        try:
+            if run["status"] not in {"saved", "published"} or saved["artifact_hash"] != run["artifact_hash"]:
+                raise ValueError("saved_artifact_not_green")
+            _green_report_gate(_decode(run["self_test"], {}), saved["artifact_hash"])
+            _acceptance_gate(run, _decode(run["self_test"], {}))
+            _visual_review_gate(run, _decode(run["self_test"], {}), saved["artifact_hash"], saved["html"])
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(409, "版本业务验收尚未通过") from exc
+        now = format_utc_storage()
+        conn.execute("UPDATE micro_research_app SET published_version=?,updated_at=? WHERE id=?", (version, now, app_id))
+        conn.execute("UPDATE micro_research_run SET status='published',updated_at=? WHERE id=? AND status='saved'", (now, run["id"]))
         return _app_info(conn, _own(conn, uid, app_id))
 
 
@@ -599,34 +835,46 @@ def list_version_history(uid: int, app_id: str, *, before_version: int | None = 
             "WHERE v.app_id=? AND v.version<? ORDER BY v.version DESC LIMIT ?",
             (uid, app_id, before, limit + 1),
         ).fetchall()
-        items = [_version_history_item(conn, app_id, row, binary) for row in rows[:limit]]
+        items = [{**_version_history_item(conn, app_id, row, binary), "is_published": int(row["version"]) == int(app["published_version"])} for row in rows[:limit]]
     return {"items": items, "next_before_version": items[-1]["version"] if len(rows) > limit else None}
 
 
-def _runtime(conn, app) -> dict:
-    row = conn.execute("SELECT * FROM micro_research_version WHERE app_id=? AND version=?", (app["id"], app["latest_version"])).fetchone()
+def _runtime(conn, app, version: int | None = None, *, public: bool = False) -> dict:
+    selected = int(app["published_version"] if public else app["latest_version"]) if version is None else version
+    row = conn.execute("SELECT * FROM micro_research_version WHERE app_id=? AND version=?", (app["id"], selected)).fetchone()
     if row is None:
         raise HTTPException(409, "这个应用尚未保存通过自测的版本")
     manifest = _decode(row["manifest"], {})
     return {"app_id": app["id"], "version": int(row["version"]), "title": manifest.get("title") or app["title"],
-            "html": row["html"], "manifest": manifest}
+            "html": row["html"], "manifest": manifest,
+            **({} if public else {"source": "version", "run_id": row["run_id"], "published": selected == int(app["published_version"])})}
 
 
-def get_runtime(uid: int, app_id: str) -> dict:
+def get_runtime(uid: int, app_id: str, version: int | None = None) -> dict:
     _ensure()
     with get_conn() as conn:
-        return _runtime(conn, _own(conn, uid, app_id))
+        return _runtime(conn, _own(conn, uid, app_id), version)
+
+
+def get_candidate_runtime(uid: int, app_id: str, run_id: str) -> dict:
+    _ensure()
+    with get_conn() as conn:
+        app = _own(conn, uid, app_id)
+        run, candidate = _candidate(conn, uid, app_id, run_id)
+        manifest = _decode(candidate["manifest"], {})
+        return {"app_id": app_id, "run_id": run_id, "version": 0, "source": "candidate", "published": False,
+                "title": manifest.get("title") or app["title"], "html": candidate["html"], "manifest": manifest}
 
 
 def _share_info(token: str) -> dict:
-    return {"token": token, "share_path": f"/micro-share/{token}", "status": "active", "version_policy": "latest_green"}
+    return {"token": token, "share_path": f"/micro-share/{token}", "status": "active", "version_policy": "published_version"}
 
 
 def create_share(uid: int, app_id: str) -> dict:
     _ensure()
     with transaction_scope() as conn:
         app = _own(conn, uid, app_id, lock=True)
-        _runtime(conn, app)
+        _runtime(conn, app, public=True)
         token = app["share_token"] or secrets.token_urlsafe(32)
         conn.execute("UPDATE micro_research_app SET share_token=? WHERE id=?", (token, app_id))
         return _share_info(token)
@@ -645,7 +893,7 @@ def _validate_share_token(token: str) -> None:
 
 
 def _public_app(conn, token: str):
-    app = conn.execute("SELECT id,title,latest_version FROM micro_research_app WHERE share_token=? AND deleted_at IS NULL",
+    app = conn.execute("SELECT id,title,latest_version,published_version FROM micro_research_app WHERE share_token=? AND deleted_at IS NULL",
                        (token,)).fetchone()
     if app is None:
         raise HTTPException(404, "分享链接已失效")
@@ -661,7 +909,7 @@ def _public_app_admission(token: str):
     with get_conn() as conn:
         app_id = _public_app(conn, token)["id"]
     with transaction_scope() as conn:
-        app = conn.execute("SELECT id,title,latest_version,share_token FROM micro_research_app WHERE id=? AND deleted_at IS NULL"
+        app = conn.execute("SELECT id,title,latest_version,published_version,share_token FROM micro_research_app WHERE id=? AND deleted_at IS NULL"
                            + _lock(conn), (app_id,)).fetchone()
         if app is None or not secrets.compare_digest(app["share_token"] or "", token):
             raise HTTPException(404, "分享链接已失效")
@@ -677,16 +925,17 @@ def public_runtime(token: str, *, admit_open: bool = False) -> dict:
     if admit_open:
         with _public_app_admission(token) as (conn, app):
             _consume_public_budget(conn, app["id"], "open", "public-opens")
-            return _runtime(conn, app)
+            return _runtime(conn, app, public=True)
     _validate_share_token(token)
     _ensure()
     with get_conn() as conn:
-        return _runtime(conn, _public_app(conn, token))
+        return _runtime(conn, _public_app(conn, token), public=True)
 
 
-def _require_data_permission(conn, app, permission: str, validate: Callable[[], None] | None) -> None:
+def _require_data_permission(conn, app, permission: str, validate: Callable[[], None] | None, *, version: int | None = None, public: bool = False) -> None:
+    selected = int(app["published_version"] if public else app["latest_version"]) if version is None else version
     row = conn.execute("SELECT manifest FROM micro_research_version WHERE app_id=? AND version=?",
-                       (app["id"], app["latest_version"])).fetchone()
+                       (app["id"], selected)).fetchone()
     if row is None:
         raise HTTPException(409, "这个应用尚未保存通过自测的版本")
     if permission not in _decode(row["manifest"], {}).get("permissions", []):
@@ -695,25 +944,41 @@ def _require_data_permission(conn, app, permission: str, validate: Callable[[], 
         validate()
 
 
-def admit_owner_data(uid: int, app_id: str, permission: str, *, validate: Callable[[], None] | None = None) -> None:
+def admit_owner_data(uid: int, app_id: str, permission: str, *, validate: Callable[[], None] | None = None, version: int | None = None) -> None:
     _ensure()
     with transaction_scope() as conn:
         app = _own(conn, uid, app_id, lock=True)
-        _require_data_permission(conn, app, permission, validate)
+        _require_data_permission(conn, app, permission, validate, version=version)
         _consume_rate_bucket(conn, f"owner:{uid}", 60, int(time()) // 60)
 
 
 def admit_public_data(token: str, permission: str, *, validate: Callable[[], None] | None = None) -> None:
     with _public_app_admission(token) as (conn, app):
-        _require_data_permission(conn, app, permission, validate)
+        _require_data_permission(conn, app, permission, validate, public=True)
         _consume_public_budget(conn, app["id"], "data", "public-global")
 
 
 def audit_public_open(token: str) -> None:
     with get_conn() as conn:
-        row = conn.execute("SELECT id,user_id,latest_version FROM micro_research_app WHERE share_token=? AND deleted_at IS NULL", (token,)).fetchone()
+        row = conn.execute("SELECT id,user_id,published_version FROM micro_research_app WHERE share_token=? AND deleted_at IS NULL", (token,)).fetchone()
     if row is not None:
-        append_audit(int(row["user_id"]), row["id"], None, "share_open", {"version": int(row["latest_version"])})
+        append_audit(int(row["user_id"]), row["id"], None, "share_open", {"version": int(row["published_version"])})
+
+
+def admit_version_data(uid: int, app_id: str, version: int, permission: str, *, validate: Callable[[], None] | None = None) -> None:
+    return admit_owner_data(uid, app_id, permission, validate=validate, version=version)
+
+
+def admit_candidate_data(uid: int, app_id: str, run_id: str, permission: str, *, validate: Callable[[], None] | None = None) -> None:
+    _ensure()
+    with transaction_scope() as conn:
+        _own(conn, uid, app_id, lock=True)
+        _run_row, candidate = _candidate(conn, uid, app_id, run_id)
+        if permission not in _decode(candidate["manifest"], {}).get("permissions", []):
+            raise HTTPException(403, "候选未声明此项数据权限")
+        if validate is not None:
+            validate()
+        _consume_rate_bucket(conn, f"owner:{uid}", 60, int(time()) // 60)
 
 
 def delete_app(uid: int, app_id: str) -> None:
@@ -727,6 +992,8 @@ def delete_app(uid: int, app_id: str) -> None:
             raise HTTPException(409, "正在确认生成退款，请稍后删除")
         conn.execute("UPDATE micro_research_app SET deleted_at=?,share_token=NULL WHERE id=?", (format_utc_storage(), app_id))
         conn.execute("DELETE FROM micro_research_version WHERE app_id=?", (app_id,))
+        conn.execute("DELETE FROM micro_research_candidate WHERE app_id=?", (app_id,))
+        conn.execute("DELETE FROM micro_research_session WHERE app_id=? AND user_id=?", (app_id, uid))
         conn.execute("DELETE FROM micro_research_rate WHERE id IN (?,?)",
                      tuple(_rate_id(_public_app_rate_key(app_id, purpose)) for purpose in ("open", "data")))
     _remove_workspace(uid, app_id)
@@ -764,3 +1031,12 @@ def consume_data_budget(key: str, limit: int = 60) -> None:
     _ensure()
     with transaction_scope() as conn:
         _consume_rate_bucket(conn, key, limit, int(time()) // 60)
+
+
+# Internal worker APIs are exported here alongside run lifecycle operations;
+# the session module imports this store lazily to avoid a module cycle.
+from .micro_research_session import (  # noqa: E402
+    claim_coding_session, coding_session_is_active, coding_session_resumable,
+    heartbeat_coding_session, checkpoint_coding_session, reserve_model_call,
+    complete_model_call, recoverable_coding_sessions, release_coding_session,
+)

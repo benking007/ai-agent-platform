@@ -588,6 +588,8 @@ export const harnessAdminApi = {
 export const microResearchAdminApi = {
   get: (options) => api.get('/admin/micro-research-config', options),
   update: (payload) => api.put('/admin/micro-research-config', payload),
+  getQuality: (options) => api.get('/admin/micro-research-config/quality', options),
+  updateQuality: (payload) => api.put('/admin/micro-research-config/quality', payload),
 };
 
 // Agent harness 约束文件管理接口；所有操作由后端校验 admin 权限。

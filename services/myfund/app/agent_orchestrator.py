@@ -85,6 +85,7 @@ from .chat_orchestration_planning import (
     _request_target_aliases,
     _requirement_is_answered,
     _run_main_agent_single_fast_path,
+    _reserve_mybot_main_budget,
     _single_fast_path_eligible,
     child_tools_for,
     default_store,
@@ -172,6 +173,7 @@ from .orchestration_shared import (
     _is_substantive_child_finding,
     _public_label,
     _public_text,
+    _child_contract_answer,
     _strip_fence,
     _summarize_backend,
     _with_specialist_terminal_counts,
@@ -405,7 +407,7 @@ def _child_result_contract(
     elapsed_ms: int,
     data_status: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    answer = _public_text(result.answer)
+    answer = _child_contract_answer(result.answer)
     material, facts, declared_gaps, _ = _child_material_contract(
         answer, result.tool_calls
     )
@@ -571,10 +573,12 @@ async def _run_orchestrated_child(
             on_event=on_event,
         )
     child_budget = assignment.get("budget") or {}
+    child_input_limit = max(0, int(child_budget.get("input_tokens") or 0))
+    child_output_limit = max(0, int(child_budget.get("output_tokens") or 0))
     reservation = budget.reserve(
-        int(child_budget.get("input_tokens") or 0),
-        int(child_budget.get("output_tokens") or 0),
-    )
+        child_input_limit,
+        child_output_limit,
+    ) if child_input_limit > 0 and child_output_limit > 0 else None
     if reservation is None:
         result = AgentResult(
             answer="",
@@ -605,6 +609,18 @@ async def _run_orchestrated_child(
         child_context = dict(parent_context)
         child_context.pop("_agent_task", None)
         child_context["_orchestrated_chat_child"] = True
+        child_context["_skip_todo_plan"] = True
+        # Reservation alone cannot stop a multi-call executor from consuming
+        # the report layer. Enforce its entire allocation before every model
+        # request, with a closure turn inside that same raw-token allowance.
+        child_context["_child_token_budget"] = {
+            "input_tokens": child_input_limit, "output_tokens": child_output_limit,
+            "final_input_reserve": min(child_input_limit, max(4096, child_input_limit // 3)),
+            "final_output_reserve": min(child_output_limit, max(1024, child_output_limit // 4)),
+            "cache_discount_percent": 100,
+        }
+        child_context["_regular_token_budget"] = {"input_tokens": child_input_limit, "output_tokens": child_output_limit}
+        child_context["_automation_assignment"] = dict(assignment)
         if is_mybot_research(child_context):
             child_context["_mybot_research_finalizer"] = False
         child_context["_soft_deadline_monotonic"] = soft_at
@@ -651,7 +667,7 @@ async def _run_orchestrated_child(
                 persona=None,
                 symbols=symbols,
                 max_iter=child_max_rounds,
-                max_tokens=max(1, int(child_budget.get("output_tokens") or 4_096)),
+                max_tokens=max(1, child_output_limit),
                 tools_allowlist=research_tools(list(
                     (assignment.get("tool_scope") or {}).get("allowed_tools") or []
                 ), parent_context),
@@ -1023,19 +1039,16 @@ def _build_chat_followup_assignments(
 
 
 def _report_materials(gate: Mapping[str, Any]) -> list[dict[str, Any]]:
+    from .report_contract_text import project_internal_contract_json, research_material_notes
+
     return [
         {
             "label": _public_label(item.get("public_label")),
             "objective": _public_text(item.get("objective"))[:500],
             "guide_type": _analysis_guide_type(item.get("guide_type")),
-            "coverage": dict(item.get("coverage") or {}),
-            **(
-                {"answers": list(item.get("answers") or [])}
-                if item.get("answers")
-                else {}
-            ),
+            "research_notes": research_material_notes(item.get("coverage"), item.get("answers")),
             "facts": list(item.get("facts") or []),
-            "full_material": _public_text(item.get("material")),
+            "full_material": project_internal_contract_json(_public_text(item.get("material"))),
         }
         for item in gate.get("usable_results") or []
     ]
@@ -1483,6 +1496,22 @@ async def _run_report_harness(
     audit: list[dict[str, Any]] = []
     last_valid_answer = ""
     last_error = "报告 harness 未产出正文"
+    budget_failure: dict[str, Any] | None = None
+    mybot_harness = is_mybot_research(context)
+    harness_max_iter = (
+        min(24, max(1, int(max_iter))) if max_iter is not None else 16
+    ) if mybot_harness else min(
+        ORCHESTRATED_HARNESS_MAX_ITER,
+        max(1, int(max_iter)) if max_iter is not None else ORCHESTRATED_HARNESS_MAX_ITER,
+    )
+    harness_allowance = {"input_tokens": final_input_reserve, "output_tokens": final_output_reserve}
+    harness_used = {"input_tokens": 0, "output_tokens": 0}
+    inherited = context.get("_regular_token_budget")
+    if mybot_harness and isinstance(inherited, Mapping):
+        for key in harness_allowance:
+            if key in inherited:
+                prior_limit = inherited[key]
+                harness_allowance[key] = min(harness_allowance[key], max(0, prior_limit) if type(prior_limit) is int else 0)
 
     def finish(
         answer: str,
@@ -1494,6 +1523,8 @@ async def _run_report_harness(
             "max_attempts": max_attempts,
             "attempts": audit,
         }
+        if budget_failure is not None:
+            context["_report_harness_audit"]["budget_failure"] = budget_failure
         return answer, method, list(dict.fromkeys(all_tools)), error
 
     def harness_event(ev: AgentEvent) -> None:
@@ -1505,18 +1536,38 @@ async def _run_report_harness(
         )
 
     for attempt in range(1, max_attempts + 1):
+        phase_input = max(1, min(final_input_reserve, len(material_prompt) // 2 + 4_000))
+        phase_output = final_output_reserve
+        if mybot_harness:
+            # The allowance covers this entire tool loop, not every individual
+            # completion. Keep retries/repairs inside the same parent ledger.
+            snapshot = budget.snapshot()
+            phase_limits = {}
+            for key, maximum in harness_allowance.items():
+                remaining = (snapshot["limit"][key] - snapshot["fallback_reserve"][key]
+                    - max(snapshot["actual"][key], snapshot["accounted"][key]) - snapshot["reserved"][key])
+                phase_limits[key] = max(0, min(maximum - harness_used[key], remaining))
+            phase_input, phase_output = phase_limits["input_tokens"], phase_limits["output_tokens"]
         reservation = budget.reserve(
-            max(
-                1,
-                min(
-                    final_input_reserve,
-                    len(material_prompt) // 2 + 4_000,
-                ),
-            ),
-            final_output_reserve,
+            phase_input,
+            phase_output,
             final=True,
-        )
+        ) if phase_input > 0 and phase_output > 0 else None
         if reservation is None:
+            snapshot = budget.snapshot()
+            exhausted = next((key for key in ("input_tokens", "output_tokens")
+                              if max(snapshot["actual"][key], snapshot["accounted"][key])
+                              + snapshot["reserved"][key] >= snapshot["limit"][key]), None)
+            budget_failure = {
+                "reason": f"{exhausted}_total_exhausted" if exhausted else "phase_reservation_denied",
+                "attempt": attempt, "requested": {"input_tokens": phase_input, "output_tokens": phase_output},
+                "limit": snapshot["limit"], "actual": snapshot["actual"],
+                "accounted": snapshot["accounted"], "reserved": snapshot["reserved"],
+                "final_reserve": snapshot["final_reserve"],
+            }
+            logger.warning("research_report_budget_denied surface=%s run=%s user=%s bot=%s detail=%s",
+                           context.get("surface"), context.get("run_id"), context.get("user_id"),
+                           context.get("bot_id"), json.dumps(budget_failure, ensure_ascii=False, separators=(",", ":")))
             last_error = (
                 "报告修订 token 预算不足" if attempt > 1 else "报告预留 token 预算不足"
             )
@@ -1529,8 +1580,21 @@ async def _run_report_harness(
             harness_context = dict(context)
             harness_context.pop("_agent_task", None)
             harness_context["_report_harness"] = True
-            if is_mybot_research(harness_context):
+            if mybot_harness:
                 harness_context["_mybot_research_finalizer"] = True
+                # The parent already supplied a plan and accepted research
+                # materials. Do not start a separate, unmetered todo-planning
+                # completion before this phase's deadline/budget checks.
+                harness_context["_skip_todo_plan"] = True
+                harness_context["_regular_token_budget"] = {"input_tokens": phase_input, "output_tokens": phase_output}
+                # Research may have consumed its main window. Reuse the
+                # existing final window for this read-only phase; never start
+                # another timer or mutate the parent/child deadlines.
+                import math
+                final_deadline = harness_context.get("_final_deadline_monotonic")
+                if (isinstance(final_deadline, (int, float)) and not isinstance(final_deadline, bool)
+                        and math.isfinite(final_deadline)):
+                    harness_context["_hard_deadline_monotonic"] = final_deadline
             response = await run_agent(
                 research_backend(context, _summarize_backend(backend_key)),
                 user_prompt,
@@ -1539,13 +1603,8 @@ async def _run_report_harness(
                 symbols=symbols,
                 history=history,
                 context=harness_context,
-                max_iter=min(
-                    ORCHESTRATED_HARNESS_MAX_ITER,
-                    max(1, int(max_iter))
-                    if max_iter is not None
-                    else ORCHESTRATED_HARNESS_MAX_ITER,
-                ),
-                max_tokens=max(1, final_output_reserve),
+                max_iter=harness_max_iter,
+                max_tokens=max(1, phase_output),
                 tools_allowlist=report_tools,
                 system_extra=research_system_extra(context, ORCHESTRATED_REPORT_SYSTEM + "\n\n" + material_prompt),
                 image_paths=research_images(context),
@@ -1560,7 +1619,9 @@ async def _run_report_harness(
             all_tools.extend(
                 str(item) for item in response.tool_calls or [] if str(item)
             )
-            answer = sanitize_report_body(str(response.answer or "").strip())
+            from .report_contract_text import project_internal_contract_json
+
+            answer = sanitize_report_body(project_internal_contract_json(str(response.answer or "").strip()))
             validation_error = (
                 _public_text(response.error, fallback="成稿未完成，当前只有确定性执行摘要")
                 if getattr(response, "deterministic_fallback", False) or response.error
@@ -1770,6 +1831,10 @@ async def _run_report_harness(
             return finish("", "deterministic", last_error)
         finally:
             budget.commit(reservation, response.usage if response is not None else {})
+            if mybot_harness and response is not None:
+                measured = normalize_usage(response.usage) or {}
+                for key in harness_used:
+                    harness_used[key] += int(measured.get(key) or 0)
 
     return finish(last_valid_answer, "harness_partial", last_error)
 
@@ -1789,6 +1854,7 @@ async def _fallback_single_after_planner_failure(
     events: list[AgentEvent],
     on_event: EventCallback | None,
     planner_error: str,
+    budget: TokenBudget,
 ) -> AgentResult:
     _emit_orchestrated(
         events,
@@ -1812,22 +1878,32 @@ async def _fallback_single_after_planner_failure(
             on_event=on_event,
         )
 
-    if is_mybot_research(context):
-        context["_mybot_research_finalizer"] = True
-    result = await run_agent(
-        backend_key,
-        user_prompt,
-        role=role or "invest",
-        persona=persona,
-        symbols=symbols,
-        history=history,
-        context=context,
-        max_iter=max(1, int(max_iter)) if max_iter is not None else 12,
-        tools_allowlist=research_main_tools(_chat_main_tools(), context) if is_mybot_research(context) else None,
-        system_extra=research_system_extra(context),
-        image_paths=research_images(context),
-        on_event=single_event,
-    )
+    single_context = dict(context)
+    reservation = None
+    if is_mybot_research(single_context):
+        single_context["_mybot_research_finalizer"] = True
+        single_context["_skip_todo_plan"] = True
+        reservation, limits = _reserve_mybot_main_budget(single_context, budget)
+        single_context["_regular_token_budget"] = limits
+    result = None
+    try:
+        result = await run_agent(
+            backend_key,
+            user_prompt,
+            role=role or "invest",
+            persona=persona,
+            symbols=symbols,
+            history=history,
+            context=single_context,
+            max_iter=max(1, int(max_iter)) if max_iter is not None else 12,
+            tools_allowlist=research_main_tools(_chat_main_tools(), context) if is_mybot_research(context) else None,
+            system_extra=research_system_extra(context),
+            image_paths=research_images(context),
+            on_event=single_event,
+        )
+    finally:
+        if reservation is not None:
+            budget.commit(reservation, result.usage if result is not None else {})
     _add_usage(usage, result.usage)
     usage_ledger.add(result.usage, stage="single_fallback", model=backend_key)
     asset_goal = bool(
@@ -2164,6 +2240,7 @@ async def run_orchestrated_chat(
             feasibility_estimate=feasibility_estimate,
             source_count=source_count,
             tool_groups=tool_groups if isinstance(tool_groups, Mapping) else None,
+            budget=budget,
         )
     initial_child_count = max(
         1,
@@ -2272,6 +2349,7 @@ async def run_orchestrated_chat(
                 events=events,
                 on_event=on_event,
                 planner_error=planner_error,
+                budget=budget,
             )
         gate = _deterministic_gate(
             [], [], context=ctx, user_prompt=user_prompt
@@ -2488,7 +2566,14 @@ async def run_orchestrated_chat(
     method = "deterministic"
     harness_tools: list[str] = []
     harness_error: str | None = None
-    if gate["usable"]:
+    # MyBot's gap decision already checked remaining time, token overruns and
+    # the parent's approved read-only tools. A rejected/empty child packet must
+    # not cancel that selected recovery path before the main agent can try it.
+    main_recovery_selected = bool(
+        is_mybot_research(ctx)
+        and (gate.get("gap_handling_decision") or {}).get("action") == "self_supplement"
+    )
+    if gate["usable"] or main_recovery_selected:
         report, method, harness_tools, harness_error = await _run_report_harness(
             backend_key,
             user_prompt,

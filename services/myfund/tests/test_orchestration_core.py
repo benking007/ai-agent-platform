@@ -34,6 +34,9 @@ from app.orchestration_core import (
 class TokenBudgetCacheTests(unittest.TestCase):
     @staticmethod
     def budget(**kwargs):
+        # These arithmetic examples use a 50% cached-token price. Make that
+        # fixture explicit instead of inheriting the production default.
+        kwargs.setdefault("cache_discount_percent", 50)
         return TokenBudget(
             450_000,
             24_000,

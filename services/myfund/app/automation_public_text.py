@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 
 from .orchestration_core import sanitize_report_body
+from .report_contract_text import project_internal_contract_json
 
 INTERNAL_MECHANISM_RE = re.compile(
     r"主代理|子代理|[主子]\s*agent|编排|轮次|第\s*\d+\s*轮|工具|证据核验|"
@@ -234,7 +235,7 @@ def prepare_public_artifact_text(value: object) -> str:
     Empty means the remainder is unqualified. Callers must fall back instead of
     emitting an empty artifact. Fail-open here is "return empty, do not raise".
     """
-    cleaned = strip_leading_draft_before_heading(value)
+    cleaned = strip_leading_draft_before_heading(project_internal_contract_json(str(value or "")))
     cleaned = strip_leading_process_preamble(cleaned)
     if not public_artifact_has_body(cleaned):
         return ""

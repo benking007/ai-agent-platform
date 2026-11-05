@@ -64,6 +64,7 @@ class ContextBudgetSettings:
     summary_max_calls: int = 12
     summary_max_input_tokens: int = 262_144
     summary_max_output_tokens: int = 16_384
+    adaptive_enabled: bool = True
 
     @property
     def effective_compact_line(self) -> int:
@@ -178,6 +179,7 @@ def resolve_context_budget_settings(
         summary_max_calls=_integer(values.get("MYBOT_CTX_COMPACT_MAX_MODEL_CALLS"), 12, 1, 64),
         summary_max_input_tokens=_integer(values.get("MYBOT_CTX_COMPACT_MAX_INPUT_TOKENS"), window * 2, 1, 8_000_000),
         summary_max_output_tokens=_integer(values.get("MYBOT_CTX_COMPACT_MAX_OUTPUT_TOKENS"), 16_384, 1, 262_144),
+        adaptive_enabled=_enabled(values.get("MYBOT_CTX_ADAPTIVE")),
     )
 
 

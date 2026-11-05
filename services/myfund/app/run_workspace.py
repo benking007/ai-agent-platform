@@ -1550,6 +1550,7 @@ def record_mybot_tool_output(run_root: str | Path, *, user_id: Any, bot_id: Any,
         manifest = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
         entry = {"path": relative, "size": len(encoded), "chars": len(raw),
                  "sha256": hashlib.sha256(encoded).hexdigest(), "tool": str(tool_name),
+                 "complete": True, "encoding": "utf-8", "offset_unit": "chars",
                  "sequence": max(0, int(sequence))}
         manifest.setdefault("files", []).append(entry)
         _write_json(root / "manifest.json", manifest)
@@ -1574,22 +1575,34 @@ def read_mybot_run_file(run_root: str | Path, path: str | Path, *, user_id: Any,
     if not target.is_file() or target.stat().st_size > RUN_FILE_MAX_BYTES:
         raise RunWorkspaceError("MyBot 运行文件不存在或超过读取上限")
     raw = target.read_bytes()
-    if relative in entries and hashlib.sha256(raw).hexdigest() != entries[relative].get("sha256"):
+    digest = hashlib.sha256(raw).hexdigest()
+    if relative in entries and digest != entries[relative].get("sha256"):
         raise RunWorkspaceError("MyBot 运行文件完整性校验失败")
     text = raw.decode("utf-8")
-    start = max(0, int(offset))
+    start = min(len(text), max(0, int(offset)))
     limit = max(1, min(int(max_chars), 200000))
     end = min(len(text), start + limit)
     response_limit = max(1, int(response_max_chars)) if response_max_chars else None
     if start == 0 and end == len(text) and (response_limit is None or len(text) <= response_limit):
         return text
 
-    def page(endpoint: int) -> str:
-        return json.dumps({"path": relative, "content": text[start:endpoint], "offset": start,
-                           "total_chars": len(text), "next_offset": endpoint if endpoint < len(text) else None}, ensure_ascii=False)
+    def page(endpoint: int, *, metadata: bool = True) -> str:
+        result = {"path": relative, "content": text[start:endpoint], "offset": start,
+                  "total_chars": len(text), "next_offset": endpoint if endpoint < len(text) else None}
+        if metadata:
+            result.update(end_offset=endpoint, offset_unit="chars", size_bytes=len(raw),
+                          sha256=digest, source_complete=True,
+                          complete=start == 0 and endpoint == len(text))
+        return json.dumps(result, ensure_ascii=False)
 
     result = page(end)
     if response_limit is None or len(result) <= response_limit:
+        return result
+    # Extra integrity/range metadata is an enhancement, never a new minimum
+    # transport budget. Keep the original lightweight pagination contract when
+    # the configured cap is tight, then fit content using that same contract.
+    result = page(end, metadata=False)
+    if len(result) <= response_limit:
         return result
     # Escaped quotes, control characters and backslashes can expand JSON far
     # beyond max_chars. Bound the final transport string without re-reading
@@ -1597,7 +1610,7 @@ def read_mybot_run_file(run_root: str | Path, path: str | Path, *, user_id: Any,
     low, high, fitted = min(len(text), start + 1), end, None
     while low <= high:
         middle = (low + high) // 2
-        candidate_page = page(middle)
+        candidate_page = page(middle, metadata=False)
         if len(candidate_page) <= response_limit:
             fitted, low = candidate_page, middle + 1
         else:

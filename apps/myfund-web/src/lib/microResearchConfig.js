@@ -9,6 +9,16 @@ export const MICRO_RESEARCH_FIELDS = Object.freeze([
   { key: 'max_tool_calls', labelKey: 'admin.microResearchToolCalls', hintKey: 'admin.microResearchToolCallsHint' },
 ]);
 
+export const MICRO_VISION_MODES = Object.freeze(['off', 'advisory', 'required']);
+
+export function normalizeMicroResearchQualityDocument(document) {
+  if (!MICRO_VISION_MODES.includes(document?.config?.vision_mode)
+    || !MICRO_VISION_MODES.includes(document?.defaults?.vision_mode)) {
+    throw new TypeError('invalid micro research quality payload');
+  }
+  return document;
+}
+
 // Defaults and bounds belong to the runtime; an incomplete response must not
 // silently turn into a different budget in the admin form.
 export function normalizeMicroResearchDocument(document) {

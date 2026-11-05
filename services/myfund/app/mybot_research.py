@@ -38,6 +38,10 @@ _TOPICS = (
     (re.compile(r"行业|竞争|护城河|商业模式|客户|收入结构|产品结构|渠道"), "商业模式与竞争：收入来源、行业约束及竞争优势的证据"),
     (re.compile(r"短线|明天|下周|技术|走势|买点|事件|催化"), "交易与事件：时间窗口、价格量能验证及触发失效条件"),
 )
+_HISTORICAL = re.compile(r"历史上|历史样本|历史回顾|历次|历届|以往")
+_POLITICAL_EVENT = re.compile(r"中期\s*选举|总统(?:大选|选举)|美国大选|国会选举|参议院|众议院|参众两院")
+_EVENT_WINDOW = re.compile(r"(?:之后|此后|随后|后)的?\s*(?:\d+|[一二两三四五六七八九十百]+)\s*(?:个)?(?:交易日|天|周|月|年)")
+_EXPLICIT_TRADING = re.compile(r"短线|明天|下周|技术|买点|催化")
 
 
 @dataclass(frozen=True)
@@ -164,7 +168,16 @@ def build_research_spec(
 
     registry = get_asset_registry()
     guides = tuple(name for name in registry.resolve_types(text, symbols=list(symbols or [])) if name in registry.guide_types)
-    questions = [question for pattern, question in _TOPICS if pattern.search(text)]
+    historical_event = bool(_HISTORICAL.search(text) and _POLITICAL_EVENT.search(text) and _FINANCE.search(text))
+    topics = _TOPICS[:-1] if historical_event and not _EXPLICIT_TRADING.search(text) else _TOPICS
+    questions = [question for pattern, question in topics if pattern.search(text)]
+    if historical_event:
+        questions = [
+            "历史样本与事件条件：按用户限定的政治事件和条件核对全部符合样本、事件日期与排除理由，不把一般事件样本替代限定条件样本",
+            "资产表现与观察窗口：对原问题指定资产逐样本比较事件后指定窗口的收益与路径，列明起止日期和来源，资料不足时明示缺口",
+            "比较口径与样本局限：区分价格与总回报、币种及历史可比性，说明样本规模、异常值和同期政策或宏观因素，区分相关性与因果",
+            *questions,
+        ]
     if _SELECTION.search(text):
         questions.insert(0, "候选范围与筛选证据：按用户市场、期限和约束筛选，逐项验证入选理由，并说明剔除理由与不可交易情形")
     if not questions:
@@ -181,7 +194,9 @@ def build_research_spec(
         questions.insert(0, "既有研究及变化：先检索本用户本 Bot 的相关资料正文，核对原论点与假设")
         if _MODEL_PARAMETER.search(text) and _PARAMETER_CHANGE.search(text):
             questions.insert(1, "假设变更与重算：读取原模型和版本，明确本次修改的参数，使用受控计算重算并保存新版本，解释结果变化而非临时编写估值")
-    horizon_match = re.search(r"明天|下周|短线|中期|长期|未来\s*\d+\s*(?:天|周|个月|年)", text)
+    horizon_match = _EVENT_WINDOW.search(text) if historical_event else None
+    if horizon_match is None:
+        horizon_match = re.search(r"明天|下周|短线|中期(?!\s*选举)|长期|未来\s*\d+\s*(?:天|周|个月|年)", text)
     cutoff = resolve_research_cutoff(text, now=now)
     if cutoff["cutoff_requires_clarification"]:
         questions.insert(0, "信息截至日待确认：先说明日期歧义与临时安全边界，不把受限历史判断宣称为已完成")
@@ -337,7 +352,8 @@ async def run_mybot_research(
         "_mybot_research": True, "_mybot_research_spec": asdict(spec),
         "_mybot_research_tools": tuple(allowed), "_mybot_research_guides": guide_audit,
         "_mybot_research_history": list(history or []),
-        "_mybot_research_findings_state": {},
+        "_mybot_research_findings_state": {
+            "owner": {key: context.get(key) for key in ("user_id", "bot_id", "run_id")}},
         "_mybot_research_finalizer": False,
         "_mybot_model": backend_key, "_mybot_full_catalog": False,
         "_accept_short_final": False, "_image_paths": list(image_paths or []),

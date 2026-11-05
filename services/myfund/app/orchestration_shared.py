@@ -181,6 +181,22 @@ def _is_substantive_child_finding(value: Any) -> bool:
     return True
 
 
+def _child_contract_answer(value: Any) -> str:
+    """Keep recognized internal JSON intact until its public leaves are read."""
+    raw = str(value or "").strip()
+    payload = _extract_json_object(raw)
+    if (
+        isinstance(payload, dict)
+        and type(payload.get("schema_version")) is int
+        and payload["schema_version"] == 1
+        and isinstance(payload.get("status"), str)
+        and payload["status"] in {"success", "partial"}
+        and isinstance(payload.get("claims"), list)
+    ):
+        return raw
+    return _public_text(raw)
+
+
 def _child_material_contract(
     answer: str,
     source_tools: Sequence[str] | None,
@@ -326,7 +342,14 @@ def _assess_child_result(
 ) -> tuple[str, str, dict[str, Any]]:
     """Return terminal status, confidence, and explainable data status."""
 
-    answer = _public_text(result.answer) if result is not None else ""
+    answer = _child_contract_answer(result.answer) if result is not None else ""
+    payload = _extract_json_object(answer)
+    declared_partial = bool(
+        isinstance(payload, dict)
+        and payload.get("schema_version") == 1
+        and payload.get("status") == "partial"
+        and isinstance(payload.get("claims"), list)
+    )
     error_text = _public_text(error or (result.error if result is not None else ""))
     finish_reason = str(result.finish_reason or "") if result is not None else ""
     timed_out = bool(
@@ -361,7 +384,7 @@ def _assess_child_result(
         reasons.append(
             ("insufficient_findings", "分项为空或仅返回执行统计，未形成实质研究结论")
         )
-    elif status_hint == "partial" or error_text or not answer:
+    elif status_hint == "partial" or declared_partial or error_text or not answer:
         status = "partial"
         reasons.append(
             ("insufficient_evidence", error_text[:160] or "未取得完整可核验材料")
@@ -409,7 +432,7 @@ def _emit_child_complete_card(
 ) -> None:
     """Emit one public M2 result card after a child reaches a terminal state."""
 
-    answer = _public_text(result.answer) if result is not None else ""
+    answer = _child_contract_answer(result.answer) if result is not None else ""
     error_text = _public_text(
         error or (result.error if result is not None else "子研究未返回结果") or ""
     )

@@ -36,6 +36,8 @@ class HardReserveTests(unittest.TestCase):
             final_output_reserve=s["final_reserve"]["output_tokens"],
             fallback_input_reserve=s["fallback_reserve"]["input_tokens"],
             fallback_output_reserve=s["fallback_reserve"]["output_tokens"],
+            # Replay the recorded run's price rather than today's default.
+            cache_discount_percent=s["cache_discount_percent"],
         )
 
     def replay(self, budget):

@@ -119,12 +119,18 @@ class ResearchFinalizationTests(unittest.IsolatedAsyncioTestCase):
             with ExitStack() as stack:
                 stack.enter_context(patch.multiple(config, MYBOT_RESEARCH_ENABLED=True, MYBOT_RESEARCH_BOT_IDS=""))
                 for target in ("app.mybot_local._mybot_local_system_base", "app.mybot_messaging.messaging_runtime_hint",
-                               "app.mybot_mentions.load_turn_mention_hint", "app.mybot_memo.memo_injection_text", "app.skill_service.runtime_hint"):
+                               "app.mybot_mentions.load_turn_mention_hint", "app.mybot_memo.memo_injection_text", "app.skill_service.runtime_hint",
+                               "app.mybot_work_agreement.runtime_agreement"):
                     stack.enter_context(patch(target, return_value=""))
                 stack.enter_context(patch("app.mybot_local.bot_chat_tool_allowlist", return_value=[]))
                 stack.enter_context(patch("app.skill_service.filter_tools", side_effect=lambda u,b,n:n))
                 stack.enter_context(patch("app.mybot_models.resolve_mybot_model", return_value=SimpleNamespace(key="mybot_pro", thinking_level="max")))
+                # This outcome-only test has no persisted run. Preparation must
+                # not resolve the synthetic run_id against an unrelated DB row.
+                stack.enter_context(patch("app.mybot_tool_results.bind_mybot_workspace", return_value=None))
+                stack.enter_context(patch("app.mybot_transcript_compaction.compact_before_turn", new=AsyncMock(return_value=False)))
                 stack.enter_context(patch("app.mybot_session.render_transcript_messages_for_prompt", return_value=[]))
+                stack.enter_context(patch("app.mybot_local._humanize_local_final", new=AsyncMock(side_effect=lambda text, **_: text)))
                 stack.enter_context(patch("app.mybot_local._persist_research_result", return_value=True))
                 stack.enter_context(patch("app.mybot_research.run_mybot_research", side_effect=research))
                 stack.enter_context(patch_mybot_local_billing())

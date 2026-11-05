@@ -73,6 +73,7 @@ INSERT INTO mybot_run VALUES(100,1,10,'running','replay-test','2099-01-01 00:00:
         tools = [row for row in openai_tools() if row.get("function", {}).get("name") in names]
         self.assertEqual({row["function"]["name"] for row in tools}, set(names))
         requests, results = [], {}
+        tool_free_requests = []
         guidance_counts = []
         from app.skill_service import authorize_tool
         real_handler = agent_runtime._run_handler
@@ -82,6 +83,8 @@ INSERT INTO mybot_run VALUES(100,1,10,'running','replay-test','2099-01-01 00:00:
             assert_complete_protocol(self, messages)
             step = len(requests)
             requests.append(estimate_mybot_request_tokens(messages, kwargs.get("tools")))
+            if kwargs.get("tools") is None:
+                tool_free_requests.append(step)
             results.update({row["tool_call_id"]: row["content"] for row in messages if row.get("role") == "tool"})
             if finalize_after is not None:
                 guidance_counts.append(sum(row.get("role") == "system" and "回执表示该页已读" in row.get("content", "")
@@ -126,6 +129,7 @@ INSERT INTO mybot_run VALUES(100,1,10,'running','replay-test','2099-01-01 00:00:
         self.assertEqual(len(requests), expected_calls + 1)
         self.assertEqual(len(results), expected_calls)
         output = {"results": [results[f"replay-{index}"] for index in range(expected_calls)],
+                  "tool_free_requests": tool_free_requests,
                   "model_requests": len(requests), "tool_calls": expected_calls,
                   "input_estimate": sum(requests), "peak_input_estimate": max(requests)}
         if finalize_after is not None:
@@ -259,3 +263,18 @@ INSERT INTO mybot_run VALUES(100,1,10,'running','replay-test','2099-01-01 00:00:
         self.assertIn(_FIRST, data["results"][0])
         self.assertTrue(all(_is_shortcut(item) for item in data["results"][1:]))
         self.assertEqual(data["guidance_counts"], [0, 0, 0, 1, 1])
+
+    async def test_research_rechecking_distinct_read_pages_does_not_force_finalization(self):
+        context = self._context(_mybot_research=True,
+            _mybot_research_tools=("fin_data_query", "research_evidence_read"))
+        recorded = record_observation(context, "fin_data_query", {"api_name": "synthetic"}, _BODY)
+        self.assertTrue(recorded["ok"])
+        pages = [{"observation_id": recorded["receipt_id"], "offset": offset,
+                  "limit": 1000, "part": "result"} for offset in (0, 1000, 2000)]
+        plans = [("research_evidence_read", page) for page in [*pages, *pages]]
+        spec = TOOL_REGISTRY["research_evidence_read"]
+        with patch.object(spec, "handler", new=AsyncMock(wraps=spec.handler)) as read:
+            data = await self._run(context, plans, ["research_evidence_read"])
+        self.assertEqual(read.call_count, 3)
+        self.assertTrue(all(_is_shortcut(item) for item in data["results"][3:]))
+        self.assertEqual(data["tool_free_requests"], [])

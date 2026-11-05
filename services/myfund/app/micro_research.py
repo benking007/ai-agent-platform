@@ -31,16 +31,24 @@ class CreateAppIn(StrictBody):
 class GenerateIn(StrictBody):
     prompt: str | None = Field(default=None, min_length=1, max_length=8000)
     instruction: str | None = Field(default=None, min_length=1, max_length=8000)
+    base_run_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
+    base_version: int | None = Field(default=None, ge=1)
 
     @model_validator(mode="after")
     def one_kind_of_request(self):
         if self.prompt is not None and self.instruction is not None:
             raise ValueError("请只提交生成提示词或修改要求")
+        if (self.base_run_id is not None and self.base_version is not None) or ((self.base_run_id is not None or self.base_version is not None) and self.instruction is None):
+            raise ValueError("修改来源必须唯一且只能用于继续修改")
         return self
 
 
 class SaveIn(StrictBody):
     run_id: str = Field(pattern=r"^[a-f0-9]{32}$")
+
+
+class VersionIn(StrictBody):
+    version: int = Field(ge=1)
 
 
 class DataIn(StrictBody):
@@ -82,7 +90,8 @@ async def generate(app_id: str, body: GenerateIn, user: CurrentUser, response: R
     from .micro_research_generation import generate_app
     from .background_tasks import BackgroundTaskRejected, spawn_background_task
     uid = int(user["id"])
-    run = await asyncio.to_thread(store.create_run, uid, app_id, body.prompt, instruction=body.instruction)
+    run = await asyncio.to_thread(store.create_run, uid, app_id, body.prompt, instruction=body.instruction,
+                                  base_run_id=body.base_run_id, base_version=body.base_version)
     try:
         spawn_background_task(generate_app(uid, app_id, run["id"]), name=f"micro-research:{run['id']}")
     except BackgroundTaskRejected:
@@ -99,10 +108,67 @@ def get_run(app_id: str, run_id: str, user: CurrentUser, response: Response):
     return {"run": store.get_run(int(user["id"]), app_id, run_id)}
 
 
+@router.post("/api/mybot/micro-apps/{app_id}/runs/{run_id}/resume", status_code=202)
+async def resume(app_id: str, run_id: str, user: CurrentUser, response: Response):
+    from .micro_research_generation import generate_app
+    from .background_tasks import BackgroundTaskRejected, spawn_background_task
+    uid = int(user["id"])
+    if not await asyncio.to_thread(store.coding_session_resumable, uid, app_id, run_id):
+        raise HTTPException(409, "当前任务不可恢复，可能仍在运行或已经完成")
+    try:
+        spawn_background_task(generate_app(uid, app_id, run_id), name=f"micro-research-resume:{run_id}")
+    except BackgroundTaskRejected:
+        raise HTTPException(503, "服务正在重启，请稍后恢复") from None
+    _private(response)
+    return {"run": await asyncio.to_thread(store.get_run, uid, app_id, run_id)}
+
+
 @router.post("/api/mybot/micro-apps/{app_id}/save")
 def save(app_id: str, body: SaveIn, user: CurrentUser, response: Response):
     _private(response)
     return store.save_run(int(user["id"]), app_id, body.run_id)
+
+
+@router.post("/api/mybot/micro-apps/{app_id}/publish")
+@router.post("/api/mybot/micro-apps/{app_id}/rollback")
+def publish(app_id: str, body: VersionIn, user: CurrentUser, response: Response):
+    _private(response)
+    return store.publish_version(int(user["id"]), app_id, body.version)
+
+
+@router.post("/api/mybot/micro-apps/{app_id}/runs/{run_id}/discard")
+def discard(app_id: str, run_id: str, user: CurrentUser, response: Response):
+    _private(response)
+    return {"run": store.discard_run(int(user["id"]), app_id, run_id)}
+
+
+@router.post("/api/mybot/micro-apps/{app_id}/runs/{run_id}/stop")
+def stop(app_id: str, run_id: str, user: CurrentUser, response: Response):
+    from .micro_research_billing import refund_generation
+    from .points import _user_account_lock
+    _private(response)
+    uid = int(user["id"])
+    with _user_account_lock(uid):
+        try:
+            run = store.stop_run(uid, app_id, run_id, lambda: refund_generation(uid, run_id))
+        except HTTPException:
+            raise
+        except Exception:
+            # Persist the stop fence even if the ledger is temporarily down.
+            run = store.stop_run(uid, app_id, run_id, lambda: {"status": "refund_pending"})
+    return {"run": run}
+
+
+@router.get("/api/mybot/micro-apps/{app_id}/runs/{run_id}/runtime")
+def candidate_runtime(app_id: str, run_id: str, user: CurrentUser, response: Response):
+    _private(response)
+    return store.get_candidate_runtime(int(user["id"]), app_id, run_id)
+
+
+@router.get("/api/mybot/micro-apps/{app_id}/versions/{version}/runtime")
+def version_runtime(app_id: str, version: int, user: CurrentUser, response: Response):
+    _private(response)
+    return store.get_runtime(int(user["id"]), app_id, version)
 
 
 @router.get("/api/mybot/micro-apps/{app_id}/runtime")
@@ -169,6 +235,18 @@ async def owner_data(app_id: str, body: DataIn, user: CurrentUser, response: Res
     uid = int(user["id"])
     _private(response)
     return await _data(body, store.admit_owner_data, uid, app_id)
+
+
+@router.post("/api/mybot/micro-apps/{app_id}/runs/{run_id}/data")
+async def candidate_data(app_id: str, run_id: str, body: DataIn, user: CurrentUser, response: Response):
+    _private(response)
+    return await _data(body, store.admit_candidate_data, int(user["id"]), app_id, run_id)
+
+
+@router.post("/api/mybot/micro-apps/{app_id}/versions/{version}/data")
+async def version_data(app_id: str, version: int, body: DataIn, user: CurrentUser, response: Response):
+    _private(response)
+    return await _data(body, store.admit_version_data, int(user["id"]), app_id, version)
 
 
 @router.post("/api/public/micro-apps/{token}/data")

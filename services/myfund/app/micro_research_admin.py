@@ -23,6 +23,24 @@ def get_admin_micro_research_config(_admin: AdminUser) -> dict[str, Any]:
     return get_micro_research_config_document()
 
 
+@router.get("/quality")
+def get_admin_micro_research_quality(_admin: AdminUser):
+    from .micro_research_quality_config import get_micro_research_quality_document
+    return get_micro_research_quality_document()
+
+
+@router.put("/quality")
+def put_admin_micro_research_quality(admin: AdminUser, body: Annotated[dict[str, Any], Body()]):
+    from .micro_research_quality_config import save_micro_research_quality
+    try:
+        return save_micro_research_quality(body, updated_by=int(admin["id"]))
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except Exception:
+        logger.warning("micro research quality settings save failed", exc_info=True)
+        raise HTTPException(503, "微投研视觉评审设置暂时无法保存") from None
+
+
 @router.put("")
 def put_admin_micro_research_config(
     admin: AdminUser,

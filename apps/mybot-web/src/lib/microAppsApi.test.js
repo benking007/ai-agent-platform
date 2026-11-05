@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { microAppsApi, microGenerationBody, microHasVersion, microIsGenerating, microPassed, microRunIsContinue, microShareUrl } from './microAppsApi.js';
+import { microAppsApi, microCanResume, microCandidateRun, microEditorState, microGenerationBody, microHasVersion, microIsGenerating, microPassed, microPublishedVersion, microRunIsContinue, microShareUrl } from './microAppsApi.js';
 import { microCopy, microErrorMessage } from '../features/microResearch/copy.js';
 
 async function withFetch(handler, run) {
@@ -46,6 +46,101 @@ test('edit history uses the owner API and sends its pagination cursor', async ()
       assert.equal(options.signal, signal);
     }
   });
+});
+
+test('private candidates, saved versions and public publication use separate authenticated endpoints', async () => {
+  await withFetch(() => Response.json({ ok: true }), async (calls) => {
+    const body = { method: 'quote', params: { symbol: '600036' } };
+    const { signal } = new AbortController();
+    await microAppsApi.candidateRuntime('a', 'r', { signal });
+    await microAppsApi.candidateData('a', 'r', body, { signal });
+    await microAppsApi.versionRuntime('a', 3, { signal });
+    await microAppsApi.versionData('a', 3, body, { signal });
+    await microAppsApi.publish('a', 3);
+    await microAppsApi.rollback('a', 1);
+    await microAppsApi.stop('a', 'r');
+    await microAppsApi.discard('a', 'r');
+    assert.deepEqual(calls.map(({ url }) => url), [
+      '/api/mybot/micro-apps/a/runs/r/runtime', '/api/mybot/micro-apps/a/runs/r/data',
+      '/api/mybot/micro-apps/a/versions/3/runtime', '/api/mybot/micro-apps/a/versions/3/data',
+      '/api/mybot/micro-apps/a/publish', '/api/mybot/micro-apps/a/rollback',
+      '/api/mybot/micro-apps/a/runs/r/stop', '/api/mybot/micro-apps/a/runs/r/discard',
+    ]);
+    assert.ok(calls.every(({ options }) => options.headers.Authorization === 'Bearer private-account-token'));
+    assert.equal(calls[0].options.signal, signal);
+    assert.equal(calls[1].options.signal, signal);
+    assert.deepEqual(JSON.parse(calls[4].options.body), { version: 3 });
+    assert.deepEqual(JSON.parse(calls[5].options.body), { version: 1 });
+  });
+});
+
+test('candidate editing pins its exact source and saved does not imply published', () => {
+  assert.deepEqual(microGenerationBody('  继续修改  ', { continueEdit: true, baseRunId: 'candidate' }), { instruction: '继续修改', base_run_id: 'candidate' });
+  assert.deepEqual(microGenerationBody('恢复编辑', { continueEdit: true, baseVersion: 2 }), { instruction: '恢复编辑', base_version: 2 });
+  assert.throws(() => microGenerationBody('修改', { continueEdit: true, baseRunId: 'r', baseVersion: 2 }), /one edit base/);
+  assert.equal(microPublishedVersion({ latest_version: 4, published_version: 1 }), 1);
+  assert.equal(microPublishedVersion({ latest_version: 4, published_version: 0 }), 0);
+  assert.equal(microPublishedVersion({ latest_version: 4 }), 4); // compatibility with old releases
+  assert.equal(microIsGenerating({ status: 'stopped' }), false);
+  for (const status of ['saved', 'published', 'discarded', 'stopped']) assert.equal(microPassed({ status }), false);
+  const previous = { id: 'passing', status: 'passed' };
+  assert.equal(microCandidateRun({ latest_run: { status: 'failed' }, candidate_run: previous }), previous);
+  assert.equal(microCandidateRun({ latest_run: { status: 'stopped' }, candidate_run: previous }), previous);
+  assert.equal(microCandidateRun({ latest_run: { status: 'failed' }, candidate_run: { status: 'discarded' } }), null);
+});
+
+test('candidate and publication actions have bilingual copy with truthful test scope', () => {
+  for (const language of ['zh', 'en']) {
+    const copy = microCopy(language);
+    for (const key of ['candidatePreview', 'candidatePrivate', 'saveDraft', 'publishCandidate', 'stop', 'confirmDiscard', 'restoreConfirm', 'acceptanceScope']) assert.ok(copy[key]);
+    assert.notEqual(copy.saveDraft, copy.publishCandidate);
+    assert.ok(copy.capabilityStatus.unsupported);
+    for (const scenario of ['normal', 'empty', 'missing', 'upstream_error', 'slow']) assert.ok(copy.scenarios[scenario]);
+  }
+  assert.match(microCopy('zh').acceptanceScope, /隔离模拟数据/);
+  assert.match(microCopy('en').acceptanceScope, /mock-data/);
+});
+
+test('editor source survives a later stop while saved-version edits remain explicitly pinned', () => {
+  const candidate = { id: 'paid', status: 'passed', progress: [{ mode: 'continue' }] };
+  const app = { latest_version: 3, latest_run: { status: 'stopped', progress: [{ mode: 'continue' }] }, candidate_run: candidate };
+  const recovered = microEditorState(app);
+  assert.equal(recovered.app.latest_run, candidate);
+  assert.equal(recovered.mode, 'continue');
+  const saved = microEditorState(app, 'continue');
+  assert.equal(saved.baseVersion, 3);
+  assert.equal(saved.app.latest_run, null);
+  assert.equal(app.latest_run.status, 'stopped');
+  assert.equal(microEditorState({ latest_version: 0, latest_run: app.latest_run, candidate_run: null }).mode, 'regenerate');
+  assert.equal(microEditorState({ latest_version: 0, latest_run: { status: 'discarded', progress: [{ mode: 'continue' }] } }).mode, 'regenerate');
+  assert.equal(microEditorState(null).mode, 'create');
+});
+
+test('resume continues one existing run without a new prompt, task, or billing request', async () => {
+  await withFetch(() => Response.json({ run: { id: 'same-run', status: 'running' } }), async (calls) => {
+    const result = await microAppsApi.resume('app', 'same-run');
+    assert.equal(result.run.id, 'same-run');
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].url, '/api/mybot/micro-apps/app/runs/same-run/resume');
+    assert.equal(calls[0].options.method, 'POST');
+    assert.equal(calls[0].options.body, undefined);
+  });
+  const recovery = { status: 'resumable', resumable: true, remaining_seconds: 120 };
+  assert.equal(microCanResume({ status: 'running', recovery }), true);
+  assert.equal(microCanResume({ status: 'running', recovery: { ...recovery, remaining_seconds: 0 } }), false);
+  for (const status of ['passed', 'saved', 'stopped', 'failed']) assert.equal(microCanResume({ status, recovery }), false);
+  assert.equal(microCanResume({ status: 'running', recovery: { ...recovery, status: 'running' } }), false);
+});
+
+test('visual evidence copy distinguishes image review, DOM checks and advisory policy', () => {
+  for (const language of ['zh', 'en']) {
+    const copy = microCopy(language);
+    assert.ok(copy.visualReviewTitle && copy.visualScope && copy.visualStatus.unverified);
+    assert.ok(copy.visualPolicy.off && copy.visualPolicy.advisory && copy.visualPolicy.required);
+    assert.ok(copy.resumeTask && copy.resumeBudgetHint);
+  }
+  assert.match(microCopy('zh').visualPrivacy, /不包含图片内容/);
+  assert.match(microCopy('en').resumeBudgetHint, /does not create a new task/);
 });
 
 test('anonymous micro runtime and data calls never attach visitor auth or cookies', async () => {
@@ -118,7 +213,7 @@ test('modify copy stays distinct from create and regenerate', () => {
 test('generation failures use bilingual product copy instead of exposing error codes or private traces', () => {
   for (const language of ['zh', 'en']) {
     const copy = microCopy(language);
-    for (const code of ['generation_failed', 'browser_unavailable', 'insufficient_points', 'self_test_failed', 'generation_timeout', 'generation_interrupted', 'token_budget_exceeded', 'context_budget_exceeded', 'generation_budget_exceeded', 'model_usage_unavailable', 'no_changes']) {
+    for (const code of ['generation_failed', 'generation_no_progress', 'generation_stopped', 'browser_unavailable', 'insufficient_points', 'self_test_failed', 'generation_timeout', 'generation_interrupted', 'token_budget_exceeded', 'context_budget_exceeded', 'generation_budget_exceeded', 'model_usage_unavailable', 'no_changes']) {
       assert.ok(microErrorMessage(code, copy).length > 10);
       assert.ok(!microErrorMessage(code, copy).includes(code));
     }

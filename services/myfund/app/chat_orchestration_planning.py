@@ -921,6 +921,25 @@ def _forward_public_event(
             logger.exception("orchestrated chat public event callback failed")
 
 
+def _reserve_mybot_main_budget(context: Mapping[str, Any], budget: TokenBudget) -> tuple[int, dict[str, int]]:
+    """Allocate the remaining run to one researcher/writer without new tokens."""
+    snapshot = budget.snapshot()
+    limits = {}
+    inherited = context.get("_regular_token_budget")
+    for key in ("input_tokens", "output_tokens"):
+        available = max(0, snapshot["limit"][key] - snapshot["fallback_reserve"][key]
+                        - max(snapshot["actual"][key], snapshot["accounted"][key]) - snapshot["reserved"][key])
+        if isinstance(inherited, Mapping) and key in inherited:
+            available = min(available, max(0, int(inherited[key])))
+        limits[key] = available
+    reservation = budget.reserve(limits["input_tokens"], limits["output_tokens"], final=True) if all(limits.values()) else None
+    if reservation is None:
+        raise RuntimeError("main research token budget exhausted")
+    limits["final_input_reserve"] = min(limits["input_tokens"], budget.final_input_reserve)
+    limits["final_output_reserve"] = min(limits["output_tokens"], budget.final_output_reserve)
+    return reservation, limits
+
+
 async def _run_main_agent_single_fast_path(
     backend_key: str,
     user_prompt: str,
@@ -939,6 +958,7 @@ async def _run_main_agent_single_fast_path(
     feasibility_estimate: Mapping[str, Any],
     source_count: int,
     tool_groups: Mapping[str, Any] | None,
+    budget: TokenBudget,
 ) -> AgentResult:
     """Let the main agent execute a feasible low-complexity request directly."""
 
@@ -974,8 +994,12 @@ async def _run_main_agent_single_fast_path(
 
     main_context = dict(context)
     main_context["_main_agent_single_fast_path"] = True
+    reservation = None
     if is_mybot_research(main_context):
         main_context["_mybot_research_finalizer"] = True
+        main_context["_skip_todo_plan"] = True
+        reservation, limits = _reserve_mybot_main_budget(main_context, budget)
+        main_context["_regular_token_budget"] = limits
     chat_policy = (
         context.get("_chat_gate_config")
         if isinstance(context.get("_chat_gate_config"), Mapping)
@@ -990,25 +1014,30 @@ async def _run_main_agent_single_fast_path(
         )
     )
     agent_runner = _compat_callable("run_agent", run_agent, _ORIGINAL_RUN_AGENT)
-    result = await agent_runner(
-        backend_key,
-        user_prompt,
-        role=role or "invest",
-        persona=persona,
-        symbols=symbols,
-        history=history,
-        context=main_context,
-        max_iter=max(1, int(max_iter)) if max_iter is not None else 12,
-        max_tokens=max(1, final_output_reserve),
-        tools_allowlist=report_tools,
-        system_extra=research_system_extra(context, (
-            MAIN_AGENT_FAST_PATH_SYSTEM
-            + "\n\n主代理执行契约："
-            + json.dumps(execution_contract, ensure_ascii=False)
-        )),
-        image_paths=research_images(context),
-        on_event=main_event,
-    )
+    result = None
+    try:
+        result = await agent_runner(
+            backend_key,
+            user_prompt,
+            role=role or "invest",
+            persona=persona,
+            symbols=symbols,
+            history=history,
+            context=main_context,
+            max_iter=max(1, int(max_iter)) if max_iter is not None else 12,
+            max_tokens=max(1, final_output_reserve),
+            tools_allowlist=report_tools,
+            system_extra=research_system_extra(context, (
+                MAIN_AGENT_FAST_PATH_SYSTEM
+                + "\n\n主代理执行契约："
+                + json.dumps(execution_contract, ensure_ascii=False)
+            )),
+            image_paths=research_images(context),
+            on_event=main_event,
+        )
+    finally:
+        if reservation is not None:
+            budget.commit(reservation, result.usage if result is not None else {})
     _add_usage(usage, result.usage)
     usage_ledger.add(result.usage, stage="main_agent_single", model=backend_key)
     answer = sanitize_report_body(str(result.answer or "").strip())
@@ -1222,6 +1251,16 @@ async def _plan_orchestrated_chat(
                 ),
             },
         ]
+        from .agent_runtime import _request_input_bound
+        request_bound = _request_input_bound(planner_messages, None)
+        if request_bound > planner_input_reserve:
+            # Full authorized guides can exceed the configured estimate. Book
+            # the actual outbound upper bound from regular work only; the
+            # final report reserve remains unavailable to the planner.
+            budget.commit(reservation, {})
+            reservation = budget.reserve(request_bound, planner_output_reserve)
+            if reservation is None:
+                raise RuntimeError("planner input allowance cannot fit request")
         if is_mybot_research(context):
             from .agent_runtime_context import estimate_mybot_request_tokens
             from .llm import LLMError
@@ -1308,6 +1347,12 @@ async def _plan_orchestrated_chat(
                 scope = task.get("tool_scope") or {}
                 scope["allowed_tools"] = research_tools(scope.get("allowed_tools") or [], context)
                 task["tool_scope"] = scope
+        tasks = plan.get("tasks") or []
+        if tasks:
+            available = budget.allocate_children(len(tasks))
+            for task in tasks:
+                for key in ("input_tokens", "output_tokens"):
+                    task["budget"][key] = min(task["budget"][key], available[key])
         return plan
     finally:
         budget.commit(reservation, response.get("usage") if response else {})

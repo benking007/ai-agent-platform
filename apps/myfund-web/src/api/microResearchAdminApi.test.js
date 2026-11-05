@@ -50,4 +50,16 @@ describe('microResearchAdminApi', () => {
       });
     }
   });
+
+  it('reads and updates visual policy independently without mixing numeric budget fields', async () => {
+    const document = { config: { vision_mode: 'required' }, defaults: { vision_mode: 'advisory' } };
+    const requests = captureRequests(document);
+    await microResearchAdminApi.getQuality();
+    assert.deepEqual(await microResearchAdminApi.updateQuality({ vision_mode: 'required' }), document);
+    assert.deepEqual(requests.map(({ url }) => url), ['/api/admin/micro-research-config/quality', '/api/admin/micro-research-config/quality']);
+    assert.equal(requests[0].options.method, 'GET');
+    assert.equal(requests[1].options.method, 'PUT');
+    assert.deepEqual(JSON.parse(requests[1].options.body), { vision_mode: 'required' });
+    assert.equal(requests[1].options.headers.Authorization, 'Bearer admin-test-token');
+  });
 });

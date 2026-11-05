@@ -179,6 +179,21 @@ def projection_metrics(*, raw, after_l1, after_l2, final, tools=None, history=No
             "mid_attempts", "mid_successes", "mid_failures", "mid_last_reason",
             "mid_last_before_tokens", "mid_last_after_tokens",
         ) if key in compaction}
+        adaptive = compaction.get("adaptive_context")
+        if isinstance(adaptive, dict):
+            numeric = ("remaining_input", "remaining_output", "horizon", "fixed_tokens", "target_tokens",
+                "keep_recent_tokens", "summary_max_tokens", "summary_input_estimate", "summary_input_bound",
+                "summary_output_reservation", "expected_after_tokens", "next_request_risk_estimate", "expected_input_saving")
+            public_stats = {key: adaptive[key] for key in numeric
+                            if type(adaptive.get(key)) is int and adaptive[key] >= 0}
+            reasons = {"below_target", "insufficient_allowance", "fixed_floor", "cumulative_budget",
+                       "source_too_large", "summary_request_too_large", "summary_and_next_request_unaffordable",
+                       "summary_not_cost_effective", "admitted", "provider_context_overflow"}
+            public_stats.update({key: adaptive[key] for key in ("reason", "admission")
+                                 if isinstance(adaptive.get(key), str) and adaptive[key] in reasons})
+            if type(adaptive.get("pressure")) is bool:
+                public_stats["pressure"] = adaptive["pressure"]
+            result["l2"]["adaptive_context"] = public_stats
     return result
 
 

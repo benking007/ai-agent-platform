@@ -15,6 +15,7 @@ import time
 import uuid
 from collections.abc import Iterable, Mapping
 from contextvars import ContextVar
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -140,6 +141,11 @@ from .agent_runtime_context import (  # noqa: F401
 )
 
 logger = logging.getLogger(__name__)
+
+
+class _RegularTokenBudgetReached(LLMError):
+    """Regular work must hand off to its already-reserved finalization layer."""
+
 
 HARNESS_BADCASE_CONTEXT: ContextVar[dict[str, Any] | None] = ContextVar(
     "harness_badcase_context",
@@ -672,6 +678,10 @@ def _record_child_checkpoint(
     tool_round: int,
     evidence: list[dict[str, Any]],
 ) -> str:
+    # Chat children share a MyBot run, whose manifest and unique evidence
+    # namespace are owned by mybot_tool_results rather than automation jobs.
+    if (context or {}).get("_orchestrated_chat_child"):
+        return ""
     run_root = (context or {}).get("_run_workspace")
     if not run_root:
         return ""
@@ -1581,7 +1591,8 @@ def _bounded_child_runtime(role_key: str, context: dict | None) -> bool:
     """Whether this invocation must obey child JSON, deadline and token rules."""
 
     return role_key == "automation_child" or bool(
-        isinstance(context, dict) and context.get("_specialist_subagent")
+        isinstance(context, dict)
+        and (context.get("_specialist_subagent") or context.get("_orchestrated_chat_child"))
     )
 
 
@@ -1742,6 +1753,7 @@ def _finalization_timeout(context: dict | None, cap: float, role_key: str) -> fl
             )
         except (TypeError, ValueError, OverflowError):
             pass
+
     key = (
         "_hard_deadline_monotonic"
         if bounded_child
@@ -1755,6 +1767,49 @@ def _finalization_timeout(context: dict | None, cap: float, role_key: str) -> fl
         values.append(max(0.0, remaining))
     return min(values)
 
+
+class _ChildTokenBudgetReached(LLMError):
+    """A projected child request cannot fit its unchanged hard allowance."""
+
+
+def _compaction_remaining_tokens(context, usage, *, final=False,
+                                 turn_snapshot=None, usage_at_snapshot=None,
+                                 turn_final=False):
+    """Intersect local allowances and a fenced ledger's raw exposure snapshot.
+
+    This is a working-set hint, never an authorization or replacement ledger.
+    The async caller obtains the snapshot once; callbacks only subtract newly
+    reported summary usage, avoiding synchronous database access per chunk.
+    Unknown/in-flight exposure remains charged in the ledger snapshot.
+    """
+    candidates = []
+    regular = (context or {}).get("_regular_token_budget")
+    if isinstance(regular, dict):
+        candidates.append({key: max(0, int(regular[key]) - int(usage.get(key) or 0)
+            - (0 if final else max(0, int(regular.get(reserve, 0)))))
+            for key, reserve in (("input_tokens", "final_input_reserve"),
+                                 ("output_tokens", "final_output_reserve"))})
+    child = _child_token_budget_state(context, usage)
+    if child is not None:
+        candidates.append({
+            "input_tokens": max(0, child["input_limit"] - child["used_input"]) if final else child["evidence_input_remaining"],
+            "output_tokens": child["final_output_remaining"] if final else child["evidence_output_remaining"],
+        })
+    if isinstance(turn_snapshot, dict):
+        limits = turn_snapshot.get("limits")
+        if isinstance(limits, dict):
+            baseline = usage_at_snapshot or {}
+            candidates.append({key: max(0, int(limits[key])
+                - int(turn_snapshot.get(exposure) or 0)
+                - (0 if turn_final else int(limits.get(reserve) or 0))
+                - max(0, int(usage.get(key) or 0) - int(baseline.get(key) or 0)))
+                for key, exposure, reserve in (
+                    ("input_tokens", "input_token_exposure", "final_input_tokens"),
+                    ("output_tokens", "output_token_exposure", "final_output_tokens"))})
+    if not candidates:
+        return None
+    return {key: min(candidate[key] for candidate in candidates)
+            for key in ("input_tokens", "output_tokens")}
 
 def _observation_checkpoint(context: dict | None, event: str, **payload: Any) -> None:
     sink = (context or {}).get("_observation_sink")
@@ -2481,7 +2536,14 @@ async def run_agent(
     active_answer_stream_id = ""
     active_model_step = None
     active_model_final = False
+    active_request_final = False
+    current_model_round = 0
     active_attempt_kind = "primary"
+    last_provider_request = {}
+    overflow_recovery_attempted = False
+    overflow_retry_ceiling = None
+    overflow_retry_nonstream = False
+    overflow_working_target = None
     prefetched_results = {}
     # chat 终稿要先经 humanizer：初稿正文不外推，只推节流后的字数进度。
     answer_draft_hidden = bool(
@@ -2515,10 +2577,30 @@ async def run_agent(
         )
 
     async def _measured_completion(*args, **kwargs):
+        nonlocal last_provider_request
         sent_identity = None
         if mybot_input_tokens is not None:
             from .mybot_context_metrics import request_identity
             sent_identity = await asyncio.to_thread(request_identity, args[2], kwargs.get("tools"))
+            request_bound = _request_input_bound(args[2], kwargs.get("tools"))
+            if overflow_retry_ceiling is not None:
+                # Compaction/storage can outlive the original phase. Recheck
+                # at the actual retry boundary, after all projection I/O.
+                if _cancel_requested(context):
+                    raise asyncio.CancelledError
+                from .mybot_run_lifecycle import assert_legacy_execution_active
+                await asyncio.to_thread(assert_legacy_execution_active)
+                deadline = ("_final_deadline_monotonic" if active_request_final
+                            and not _bounded_child_runtime(role_key, context) else "_hard_deadline_monotonic")
+                left = _deadline_remaining(context, deadline)
+                if left is None and deadline != "_hard_deadline_monotonic":
+                    left = _deadline_remaining(context, "_hard_deadline_monotonic")
+                if left is not None and left <= 0:
+                    raise LLMError("上下文整理后已达到本阶段时限，材料已保留")
+                if request_bound >= overflow_retry_ceiling:
+                    raise LLMError("上下文整理未能缩小完整请求，已保留材料，停止重复请求")
+            last_provider_request = {"input_bound": request_bound,
+                "input_estimate": estimate_mybot_request_tokens(args[2], kwargs.get("tools"))}
         response = await metered_completion(*args, **kwargs)
         if mybot_input_tokens is not None and isinstance(response, dict):
             # Failed requests and filtered completions do not establish that a
@@ -2555,6 +2637,13 @@ async def run_agent(
             from .mybot_transcript_compaction import compact_during_turn, run_budget_state
 
             budget_settings = resolve_context_budget_settings(mybot_input_tokens)
+            if overflow_working_target is not None:
+                budget_settings = replace(budget_settings,
+                    compact_at_tokens=min(budget_settings.effective_compact_line, overflow_working_target),
+                    lookahead_tokens=min(budget_settings.lookahead_tokens, overflow_working_target // 8),
+                    clearing=replace(budget_settings.clearing,
+                        trigger_tokens=min(budget_settings.clearing.trigger_tokens, overflow_working_target),
+                        keep_tool_uses=0))
             raw_budget_messages = list(request_messages)
             history_projection = {}
             if tools_payload is not None and mybot_request_context is not None:
@@ -2565,6 +2654,44 @@ async def run_agent(
                     messages[:] = history_view
                     prepared_history[:] = [row for row in messages
                         if id(row) in old_history_ids or is_mybot_history_evidence(row)]
+
+            compaction_eligible = bool(context.get("_orchestrated_chat_child") or (
+                role_key == "invest" and not context.get("_specialist_subagent")
+                and not context.get("_mybot_turn_subtask")))
+            remaining_compaction_tokens = None
+            fixed_tokens = 0
+            fixed_input_bound = None
+            adaptive_plan = None
+            remaining_rounds = 1 if active_request_final else max(1, max_rounds - current_model_round)
+            if compaction_eligible:
+                # Snapshot once outside the synchronous per-chunk callback.
+                # Unknown/in-flight ledger attempts keep their full exposure.
+                turn_snapshot = await asyncio.to_thread(turn_budget.snapshot) if turn_budget is not None else None
+                snapshot_usage = dict(usage)
+                def phase_remaining():
+                    return _compaction_remaining_tokens(context, usage, final=active_request_final,
+                        turn_snapshot=turn_snapshot, usage_at_snapshot=snapshot_usage,
+                        turn_final=active_model_final)
+                if phase_remaining() is not None:
+                    remaining_compaction_tokens = phase_remaining
+                historical_ids = {id(row) for row in prepared_history}
+                fixed_messages = [row for row in messages if row.get("role") == "system" or (
+                    row.get("role") == "user" and id(row) not in historical_ids
+                    and not is_mybot_history_evidence(row))]
+                fixed_messages.extend(extra_messages or [])
+                fixed_tokens = estimate_mybot_request_tokens(fixed_messages, tools_payload)
+                fixed_input_bound = _request_input_bound(fixed_messages, tools_payload)
+                from .mybot_adaptive_context import plan_adaptive_context
+                adaptive_plan = plan_adaptive_context(budget=budget_settings,
+                    current_tokens=estimate_mybot_request_tokens([*messages, *(extra_messages or [])], tools_payload),
+                    remaining=phase_remaining(), remaining_rounds=remaining_rounds,
+                    fixed_tokens=fixed_tokens)
+                if adaptive_plan is not None and adaptive_plan.pressure:
+                    # Only earlier recoverable clearing. Existing net-release,
+                    # authorization and archive-success requirements still apply.
+                    budget_settings = replace(budget_settings, clearing=replace(budget_settings.clearing,
+                        trigger_tokens=min(budget_settings.clearing.trigger_tokens, adaptive_plan.target_tokens),
+                        keep_tool_uses=min(budget_settings.clearing.keep_tool_uses, 2)))
 
             def outbound_view():
                 raw = [*messages, *(extra_messages or [])]
@@ -2587,14 +2714,16 @@ async def run_agent(
                 floor = await asyncio.to_thread(growing_request_usage_floor,
                     budget_state, request_messages, tools_payload)
                 after_l1 = max(after_l1, floor)
-            # The accepted message shares digest/cost guards across phases.
-            # Delegated agents cannot compact the parent's transcript.
-            if role_key == "invest" and not context.get("_specialist_subagent") and not context.get("_mybot_turn_subtask"):
+            # A child may compact its own working projection and scoped audit;
+            # restored history was copied, never the parent's live messages.
+            if compaction_eligible and not overflow_retry_nonstream:
                 compacted = await compact_during_turn(messages, after_l1_tokens=after_l1,
                     budget=budget_settings, model=effective_key, context=context,
                     history=prepared_history, on_usage=lambda piece: _add_usage(usage, piece),
                     on_archived=mybot_request_context.register_compaction_source if mybot_request_context else None,
-                    final=active_model_final)
+                    final=active_model_final, remaining_tokens=remaining_compaction_tokens,
+                    remaining_rounds=remaining_rounds, fixed_tokens=fixed_tokens,
+                    fixed_input_bound=fixed_input_bound)
                 if compacted:
                     tools_payload = mybot_request_context.payload() or None if tools_payload is not None else None
                     request_messages, projection = outbound_view()
@@ -2663,6 +2792,7 @@ async def run_agent(
                 "l1_initial_chars_freed": initial_projection.cleared.chars_freed if initial_projection else 0,
                 "history_projection": history_projection,
                 "effective_compact_line": budget_settings.effective_compact_line,
+                "adaptive_context": adaptive_plan.audit() if adaptive_plan is not None else None,
                 "usage_measurement": budget_state.get("usage_measurement", "estimate"),
                 "upstream_last_input_tokens": budget_state.get("upstream_last_input_tokens"),
                 "estimator": "cjk1_other4_plus_10pct_and_1k; image8k",
@@ -2705,6 +2835,18 @@ async def run_agent(
         ]
         if work_executor is not None:
             work_executor.mount(tools_payload)
+        if mybot_input_tokens is not None and _bounded_child_runtime(role_key, context):
+            # Admit the actual complete projection, after recoverable L1/L2 and
+            # no-reader final evidence expansion, never just a small preview.
+            if not _child_request_fits(context, usage, request_messages, tools_payload,
+                                       final=active_request_final):
+                raise _ChildTokenBudgetReached("child input allowance cannot fit projected request")
+            child = _child_token_budget_state(context, usage)
+            if child is not None:
+                output_left = child["final_output_remaining"] if active_request_final else child["evidence_output_remaining"]
+                if output_left <= 0:
+                    raise _ChildTokenBudgetReached("child output allowance cannot fit projected request")
+                max_tokens_value = min(max_tokens_value, output_left)
         regular_budget = (context or {}).get("_regular_token_budget")
         if isinstance(regular_budget, dict):
             regular_request_messages = request_messages if mybot_input_tokens is not None else messages
@@ -2714,11 +2856,17 @@ async def run_agent(
             output_left = regular_budget["output_tokens"] - int(
                 usage.get("output_tokens") or 0
             )
+            protected_final = not active_model_final and bool(
+                regular_budget.get("final_input_reserve") or regular_budget.get("final_output_reserve")
+            )
+            if protected_final:
+                input_left -= max(0, int(regular_budget.get("final_input_reserve") or 0))
+                output_left -= max(0, int(regular_budget.get("final_output_reserve") or 0))
             if (
                 _request_input_bound(regular_request_messages, tools_payload) > input_left
                 or output_left <= 0
             ):
-                raise LLMError(
+                raise (_RegularTokenBudgetReached if protected_final else LLMError)(
                     "parent regular token allowance exhausted before request"
                 )
             max_tokens_value = min(max_tokens_value, output_left)
@@ -2787,7 +2935,7 @@ async def run_agent(
         }
         if thinking is not None:
             completion_kwargs["thinking"] = dict(thinking)
-        if not answer_stream_enabled:
+        if not answer_stream_enabled or overflow_retry_nonstream:
             response = await _measured_completion(
                 chat_completion, effective_key, request_messages, context=context,
                 context_audit=request_audit,
@@ -2850,6 +2998,10 @@ async def run_agent(
                 on_reasoning_delta=forward_reasoning if reasoning_stream else None,
             )
         except LLMError as exc:
+            from .mybot_context_overflow import classify_context_overflow
+            if mybot_input_tokens is not None and classify_context_overflow(exc):
+                _answer_stream_event("answer_reset", "", reason="context_overflow")
+                raise
             # Streaming support differs between OpenAI-compatible providers.
             # Reset any partial draft and preserve the proven non-stream terminal
             # behavior instead of failing the chat.
@@ -3009,10 +3161,123 @@ async def run_agent(
             raise last_exc
         raise LLMError("workflow llm retry aborted")
 
+    async def _recover_provider_context(exc, *, tools_payload, extra_messages=None):
+        """Prepare one strictly smaller, recoverable projection of this run.
+
+        This never executes tools, starts a new timer, or changes the original
+        token allowance. No usable projection means no repeat of the request.
+        """
+        nonlocal overflow_recovery_attempted, overflow_working_target
+        from . import config
+        from .mybot_context_overflow import classify_context_overflow
+        if (mybot_input_tokens is None or overflow_recovery_attempted
+                or not (context.get("_orchestrated_chat_child") or (role_key == "invest"
+                    and not context.get("_specialist_subagent") and not context.get("_mybot_turn_subtask")))
+                or not getattr(config, "MYBOT_CTX_OVERFLOW_RECOVERY", True)
+                or not classify_context_overflow(exc) or not last_provider_request):
+            return False
+        overflow_recovery_attempted = True
+        state = context["_mybot_context_overflow_recovery"] = {"attempts": 1, "status": "unavailable"}
+        if _cancel_requested(context):
+            raise asyncio.CancelledError
+        from .mybot_run_lifecycle import assert_legacy_execution_active
+        await asyncio.to_thread(assert_legacy_execution_active)
+        deadline = "_final_deadline_monotonic" if active_request_final and not _bounded_child_runtime(role_key, context) else "_hard_deadline_monotonic"
+        left = _deadline_remaining(context, deadline)
+        if left is None and deadline != "_hard_deadline_monotonic":
+            left = _deadline_remaining(context, "_hard_deadline_monotonic")
+        if left is not None and left <= 0:
+            state["reason"] = "deadline"
+            return False
+        from .mybot_tool_clearing import resolve_context_budget_settings
+        from .mybot_transcript_compaction import compact_during_turn
+        budget_settings = resolve_context_budget_settings(mybot_input_tokens)
+        if not budget_settings.compact_enabled:
+            state["reason"] = "disabled"
+            return False
+        effective_tools = mybot_request_context.payload() or None if tools_payload is not None else None
+        historical_ids = {id(row) for row in prepared_history}
+        fixed = [row for row in messages if row.get("role") == "system" or (
+            row.get("role") == "user" and id(row) not in historical_ids and not is_mybot_history_evidence(row))]
+        fixed.extend(extra_messages or [])
+        fixed_tokens = estimate_mybot_request_tokens(fixed, effective_tools)
+        failed_tokens = last_provider_request["input_estimate"]
+        target = max(fixed_tokens + 2048, min(budget_settings.soft_line, failed_tokens // 2))
+        state.update(failed_input_estimate=failed_tokens, target_tokens=target)
+        if target >= failed_tokens:
+            state["reason"] = "fixed_floor"
+            return False
+        recovery_budget = replace(budget_settings, clearing=replace(budget_settings.clearing,
+            trigger_tokens=0, keep_tool_uses=0))
+        if effective_tools is not None:
+            projection = mybot_request_context.project_l1([*messages, *(extra_messages or [])],
+                recovery_budget, tools=effective_tools)
+            projected_tokens = estimate_mybot_request_tokens(projection.messages, effective_tools)
+            if (projection.cleared.applied and projected_tokens <= target
+                    and _request_input_bound(projection.messages, effective_tools) < last_provider_request["input_bound"]):
+                overflow_working_target = target
+                state.update(status="prepared", method="recoverable_l1", projected_input_estimate=projected_tokens)
+                return True
+        turn_snapshot = await asyncio.to_thread(turn_budget.snapshot) if turn_budget is not None else None
+        usage_baseline = dict(usage)
+        def remaining():
+            return _compaction_remaining_tokens(context, usage, final=active_request_final,
+                turn_snapshot=turn_snapshot, usage_at_snapshot=usage_baseline,
+                turn_final=active_model_final)
+        changed = await compact_during_turn(messages, after_l1_tokens=failed_tokens,
+            budget=recovery_budget, model=effective_key, context=context, history=prepared_history,
+            on_usage=lambda piece: _add_usage(usage, piece),
+            on_archived=mybot_request_context.register_compaction_source,
+            final=active_model_final, remaining_tokens=remaining if remaining() is not None else None,
+            remaining_rounds=1, fixed_tokens=fixed_tokens,
+            fixed_input_bound=_request_input_bound(fixed, effective_tools), recovery_target_tokens=target)
+        if not changed:
+            state["reason"] = "no_committed_smaller_context"
+            return False
+        overflow_working_target = target
+        state.update(status="prepared", method="committed_l2")
+        return True
+
+    async def _completion_with_context_recovery(**kwargs):
+        nonlocal active_attempt_kind, overflow_retry_ceiling, overflow_retry_nonstream
+        try:
+            return await _completion_with_retry_body(**kwargs)
+        except LLMError as exc:
+            failed_bound = last_provider_request.get("input_bound")
+            if not await _recover_provider_context(exc, tools_payload=kwargs.get("tools_payload"),
+                                                   extra_messages=kwargs.get("extra_messages")):
+                raise
+            if _cancel_requested(context):
+                raise asyncio.CancelledError
+            overflow_retry_ceiling = failed_bound
+            overflow_retry_nonstream = True
+            active_attempt_kind = "context_overflow_retry"
+            try:
+                # One request, same step, same tools/final marker. Streaming
+                # fallback cannot add a third attempt to overflow recovery.
+                result = await _completion(**kwargs)
+                context["_mybot_context_overflow_recovery"]["status"] = "recovered"
+                return result
+            except BaseException as retry_error:
+                context["_mybot_context_overflow_recovery"]["status"] = (
+                    "cancelled" if isinstance(retry_error, asyncio.CancelledError) else "retry_failed")
+                raise
+            finally:
+                _observation_checkpoint(context, "context_overflow_recovery",
+                    **context["_mybot_context_overflow_recovery"])
+                overflow_retry_ceiling = None
+                overflow_retry_nonstream = False
+
     async def _completion_with_retry(*, tools_payload, max_tokens_value, extra_messages=None, final_request=False):
-        nonlocal active_model_step, active_model_final
+        nonlocal active_model_step, active_model_final, active_request_final
+        active_request_final = final_request
         if turn_budget is None:
-            return await _completion_with_retry_body(tools_payload=tools_payload, max_tokens_value=max_tokens_value, extra_messages=extra_messages)
+            active_model_final = final_request
+            try:
+                return await _completion_with_context_recovery(tools_payload=tools_payload, max_tokens_value=max_tokens_value, extra_messages=extra_messages)
+            finally:
+                active_model_final = False
+                active_request_final = False
         final = final_request and not work_executor.delegated
         if final and not work_executor.delegated:
             turn_budget.start_finalizing()
@@ -3020,7 +3285,7 @@ async def run_agent(
         active_model_final = final
         status = "failed"
         try:
-            result = await _completion_with_retry_body(tools_payload=tools_payload, max_tokens_value=max_tokens_value, extra_messages=extra_messages)
+            result = await _completion_with_context_recovery(tools_payload=tools_payload, max_tokens_value=max_tokens_value, extra_messages=extra_messages)
             status = "succeeded" if isinstance(result, dict) else "invalid"
             if isinstance(result, dict):
                 raw_calls = result.get("tool_calls")
@@ -3032,6 +3297,7 @@ async def run_agent(
             turn_budget.finish_step(active_model_step, status)
             active_model_step = None
             active_model_final = False
+            active_request_final = False
 
     def _clean_runtime_answer(value: str) -> str:
         text = str(value or "").strip()
@@ -3307,7 +3573,7 @@ async def run_agent(
             return PROTOCOL_ERROR, "", "hard_timeout", "收尾阶段已到独立截止"
         final_max_tokens = max_tokens
         if _bounded_child_runtime(role_key, context):
-            if not _child_request_fits(context, usage, messages, final=True):
+            if mybot_input_tokens is None and not _child_request_fits(context, usage, messages, final=True):
                 return (
                     PROTOCOL_ERROR,
                     "",
@@ -3336,6 +3602,8 @@ async def run_agent(
                 timeout=final_timeout,
                 context=context,
             )
+        except _ChildTokenBudgetReached as exc:
+            return PROTOCOL_ERROR, "", "child_token_budget", str(exc)
         except asyncio.TimeoutError:
             llm_round_ms.append(round((time.monotonic() - llm_started) * 1000, 1))
             _observation_checkpoint(
@@ -3575,6 +3843,7 @@ async def run_agent(
                     on_event=on_event,
                 )
         for _round in range(max_rounds):
+            current_model_round = _round
             if _bounded_child_runtime(role_key, context) and _child_token_budget_exhausted(
                 context, usage
             ):
@@ -3618,7 +3887,7 @@ async def run_agent(
                 return await _finish_on_main_deadline("主执行墙钟已耗尽")
             round_max_tokens = max_tokens
             if _bounded_child_runtime(role_key, context):
-                if not _child_request_fits(context, usage, messages, tools or None):
+                if mybot_input_tokens is None and not _child_request_fits(context, usage, messages, tools or None):
                     return await _finish_gracefully("child_token_budget")
                 child_budget_state = _child_token_budget_state(context, usage)
                 if child_budget_state is not None:
@@ -3644,6 +3913,10 @@ async def run_agent(
                     timeout=round_timeout,
                     context=context,
                 )
+            except _ChildTokenBudgetReached:
+                return await _finish_gracefully("child_token_budget")
+            except _RegularTokenBudgetReached as exc:
+                return await _finish_invest(str(exc), finish_reason="token_budget_partial")
             except TurnBudgetExceeded as exc:
                 return await _finish_invest(str(exc), finish_reason="turn_budget_partial")
             except asyncio.TimeoutError:
@@ -4161,6 +4434,7 @@ async def run_agent(
                     )
                 ) and (
                     (context or {}).get("_run_workspace")
+                    and not (context or {}).get("_orchestrated_chat_child")
                     and (
                         name not in {"read_run_file", "read_child_result"}
                         or isinstance(supplement_observation, dict)
@@ -4329,8 +4603,9 @@ async def run_agent(
             ):
                 return await _finish_gracefully("evidence_round_budget")
             if reused_evidence_count == len(calls):
+                # Rechecking distinct delivered pages is not a stalled loop.
+                replay_only_streak = replay_only_streak + 1 if round_sig == replay_only_signature else 1
                 replay_only_signature = round_sig
-                replay_only_streak += 1
                 if replay_only_streak >= MYBOT_REPLAY_ONLY_STREAK:
                     _observation_checkpoint(context, "evidence_replay_stalled", round=_round + 1,
                                             consecutive_rounds=replay_only_streak)

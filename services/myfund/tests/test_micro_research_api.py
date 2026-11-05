@@ -16,6 +16,7 @@ from app import config, micro_research, micro_research_data as data, micro_resea
 from app.auth import get_current_user
 from app.db import get_conn
 from app.time_semantics import utc_now
+from tests.micro_p1_fixtures import green_report
 
 
 class MicroResearchApiTests(unittest.TestCase):
@@ -50,8 +51,7 @@ class MicroResearchApiTests(unittest.TestCase):
     def _green(self, text="<main>one</main>", *, permissions=("quote",)):
         run = store.create_run(1, self.app["id"])
         self.assertTrue(store.claim_run(1, self.app["id"], run["id"]))
-        report = {"status": "passed", "fingerprint": "abc", "test": {"ok": True, "fingerprint": "abc"},
-                  "visual_qa": {"ok": True, "fingerprint": "abc"}}
+        report = green_report("abc")
         store.finish_run(1, self.app["id"], run["id"], "passed", self_test=report, artifact_hash="abc")
         package = {"html": text, "fingerprint": "abc", "manifest": {"schema_version": 1, "title": "价格观察", "summary": "市场观察",
                    "entry": "index.html", "layout": "adaptive", "permissions": list(permissions),
@@ -62,6 +62,7 @@ class MicroResearchApiTests(unittest.TestCase):
         fake.read_package.return_value = package
         with patch("app.micro_research_tools.MicroWorkspace", return_value=fake):
             result = store.save_run(1, self.app["id"], run["id"])
+        result = store.publish_version(1, self.app["id"], result["latest_version"])
         return result, run
 
     def test_owner_only_and_no_workspace_leak(self):
@@ -180,7 +181,7 @@ class MicroResearchApiTests(unittest.TestCase):
             raise ValueError("fail after debit")
         with self.assertRaises(ValueError):
             store.complete_run_with_billing(1, self.app["id"], run["id"], charge_then_fail,
-                                            self_test={}, package=package)
+                                            self_test=green_report("abc"), package=package)
         with get_conn() as conn:
             self.assertEqual(conn.execute("SELECT amount FROM balance").fetchone()[0], 100)
         self.assertEqual(store.get_run(1, self.app["id"], run["id"])["status"], "running")
@@ -190,13 +191,13 @@ class MicroResearchApiTests(unittest.TestCase):
                 conn.execute("UPDATE balance SET amount=90")
             return {"status": "charged", "points": 10}
         result = store.complete_run_with_billing(1, self.app["id"], run["id"], charge,
-                                                self_test={}, package=package, usage={"input_tokens": 100})
+                                                self_test=green_report("abc"), package=package, usage={"input_tokens": 100})
         self.assertEqual(result["status"], "passed")
         with get_conn() as conn:
             self.assertEqual(conn.execute("SELECT amount FROM balance").fetchone()[0], 90)
         with self.assertRaises(HTTPException):
             store.complete_run_with_billing(1, self.app["id"], run["id"], charge,
-                                            self_test={}, package=package)
+                                            self_test=green_report("abc"), package=package)
 
     def test_bridge_permission_and_public_private_schema_identical(self):
         self._green()
@@ -289,14 +290,14 @@ class MicroResearchApiTests(unittest.TestCase):
         (path / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, separators=(",", ":")))
         (path / "index.html").write_text(html)
         fingerprint = MicroWorkspace(path).fingerprint()
-        report = {"status": "passed", "fingerprint": fingerprint, "test": {"ok": True, "fingerprint": fingerprint},
-                  "visual_qa": {"ok": True, "fingerprint": fingerprint}}
+        report = green_report(fingerprint)
         self.assertTrue(store.claim_run(1, self.app["id"], run["id"]))
         if edit_summary is not None:
             store.update_run(1, self.app["id"], run["id"],
                              progress=[*run["progress"], {"stage": "edit_summary", **edit_summary}])
         store.finish_run(1, self.app["id"], run["id"], "passed", self_test=report, artifact_hash=fingerprint)
-        return store.save_run(1, self.app["id"], run["id"])
+        saved = store.save_run(1, self.app["id"], run["id"])
+        return store.publish_version(1, self.app["id"], saved["latest_version"])
 
     def test_saved_history_keeps_full_instructions_and_pages_only_saved_versions(self):
         history = self.path + "/history"
@@ -323,7 +324,7 @@ class MicroResearchApiTests(unittest.TestCase):
         latest, regenerated = recent["items"]
         self.assertEqual(latest, {"version": 4, "base_version": 3, "kind": "continue", "instruction": "强调行情延迟",
                                   "saved_at": latest["saved_at"], "changed_files": ["index.html"],
-                                  "summary": "在页面标题中标明行情有延迟"})
+                                  "summary": "在页面标题中标明行情有延迟", "is_published": True})
         self.assertRegex(latest["saved_at"], r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+00:00$")
         self.assertEqual((regenerated["version"], regenerated["base_version"], regenerated["kind"],
                           regenerated["changed_files"]), (3, None, "regenerate", ["manifest.json"]))

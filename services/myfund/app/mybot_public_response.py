@@ -10,6 +10,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 import re
 
+from .report_contract_text import project_internal_contract_json
+
 
 NEUTRAL_UNAVAILABLE_RESPONSE = "这次暂时无法回复，请稍后再试。"
 
@@ -191,7 +193,8 @@ def sanitize_public_response(text: str | None) -> PublicResponse:
     original = str(text or "")
     if not original.strip():
         return PublicResponse(original)
-    lines = original.splitlines()
+    projected = project_internal_contract_json(original)
+    lines = projected.splitlines()
     protected = _protected_lines(lines)
     public_source = "\n".join(line for line, code in zip(lines, protected) if not code)
     template_titles = {
@@ -206,7 +209,7 @@ def sanitize_public_response(text: str | None) -> PublicResponse:
         categories.update(_diagnostic_categories(public_source))
         return PublicResponse(NEUTRAL_UNAVAILABLE_RESPONSE, tuple(sorted(categories)), original != NEUTRAL_UNAVAILABLE_RESPONSE)
 
-    categories: set[str] = set()
+    categories: set[str] = {"internal_contract"} if projected != original else set()
     retained: list[str] = []
     skip_level: int | None = None
     traceback_open = False

@@ -23,6 +23,15 @@ export const microAppsApi = {
   generate: (id, body) => request(`${BASE}/${part(id)}/generate`, { method: 'POST', body }),
   run: (id, runId, options) => request(`${BASE}/${part(id)}/runs/${part(runId)}`, options),
   save: (id, runId) => request(`${BASE}/${part(id)}/save`, { method: 'POST', body: { run_id: runId } }),
+  publish: (id, version) => request(`${BASE}/${part(id)}/publish`, { method: 'POST', body: { version } }),
+  rollback: (id, version) => request(`${BASE}/${part(id)}/rollback`, { method: 'POST', body: { version } }),
+  stop: (id, runId) => request(`${BASE}/${part(id)}/runs/${part(runId)}/stop`, { method: 'POST', body: {} }),
+  resume: (id, runId) => request(`${BASE}/${part(id)}/runs/${part(runId)}/resume`, { method: 'POST' }),
+  discard: (id, runId) => request(`${BASE}/${part(id)}/runs/${part(runId)}/discard`, { method: 'POST', body: {} }),
+  candidateRuntime: (id, runId, options) => request(`${BASE}/${part(id)}/runs/${part(runId)}/runtime`, options),
+  candidateData: (id, runId, body, options = {}) => request(`${BASE}/${part(id)}/runs/${part(runId)}/data`, { ...options, method: 'POST', body }),
+  versionRuntime: (id, version, options) => request(`${BASE}/${part(id)}/versions/${part(version)}/runtime`, options),
+  versionData: (id, version, body, options = {}) => request(`${BASE}/${part(id)}/versions/${part(version)}/data`, { ...options, method: 'POST', body }),
   history: (id, { beforeVersion, limit, signal } = {}) => {
     const params = new URLSearchParams();
     if (beforeVersion != null) params.set('before_version', String(beforeVersion));
@@ -48,15 +57,34 @@ export function microShareUrl(result, origin = globalThis.location?.origin) {
 }
 
 export function microIsGenerating(run) { return ['queued', 'running'].includes(run?.status); }
+export function microCanResume(run) { return microIsGenerating(run) && run?.recovery?.status === 'resumable' && run.recovery.resumable === true && Number(run.recovery.remaining_seconds) > 0; }
 export function microPassed(run) { return run?.status === 'passed'; }
+export function microCandidateRun(app) { return microPassed(app?.candidate_run) ? app.candidate_run : microPassed(app?.latest_run) ? app.latest_run : null; }
 export function microHasVersion(app) { return Number(app?.latest_version || 0) > 0; }
+export function microPublishedVersion(app) { return Number(app?.published_version ?? app?.latest_version ?? 0); }
+export function microEditorState(app, mode) {
+  let baseVersion;
+  if ((mode === 'candidate' || !mode) && !microIsGenerating(app?.latest_run) && microCandidateRun(app)) {
+    app = { ...app, latest_run: microCandidateRun(app) };
+    mode = 'continue';
+  } else if (mode === 'continue') {
+    baseVersion = app?.latest_version || undefined;
+    app = { ...app, latest_run: null };
+  }
+  const latest = app?.latest_run;
+  const resumable = latest && !['saved', 'published', 'discarded'].includes(latest.status);
+  const hasEditBase = microHasVersion(app) || microCandidateRun(app) || microIsGenerating(latest);
+  return { app, mode: mode || (resumable && hasEditBase && microRunIsContinue(latest) ? 'continue' : app ? 'regenerate' : 'create'), baseVersion };
+}
 export function microRunIsContinue(run) {
   const progress = run?.progress;
   const head = Array.isArray(progress) ? progress[0] : null;
   return head?.mode === 'continue';
 }
-export function microGenerationBody(text, { continueEdit = false } = {}) {
+export function microGenerationBody(text, { continueEdit = false, baseRunId, baseVersion } = {}) {
   const value = String(text ?? '').trim();
   if (!value) return null;
-  return continueEdit ? { instruction: value } : { prompt: value };
+  if (!continueEdit) return { prompt: value };
+  if (baseRunId && baseVersion) throw new TypeError('Choose one edit base');
+  return { instruction: value, ...(baseRunId ? { base_run_id: baseRunId } : {}), ...(baseVersion ? { base_version: baseVersion } : {}) };
 }

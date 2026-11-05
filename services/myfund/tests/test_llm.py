@@ -291,6 +291,30 @@ class TestChatCompletion(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ctx.exception.status_code, 401)
         self.assertIn("Invalid API key", ctx.exception.reason)
 
+    async def test_context_error_preserves_structured_code_without_changing_public_text(self):
+        from app.mybot_context_overflow import classify_context_overflow
+
+        payload = {"error": {"message": "Request rejected", "code": "context_length_exceeded",
+                             "type": "invalid_request_error"}, "private_metadata": "DO_NOT_RETAIN"}
+        for streaming in (False, True):
+            with self.subTest(streaming=streaming):
+                client = FakeClient(FakeResp(400, payload))
+                if streaming:
+                    client.stream = lambda *_args, **_kwargs: FakeStreamResp([], 400, payload)
+                with (
+                    patch.object(llm, "_load_model", return_value=_row()),
+                    patch.object(llm, "_client", return_value=client),
+                    self.assertRaises(llm.LLMError) as raised,
+                ):
+                    await llm.chat_completion("pro", [{"role": "user", "content": "x"}],
+                                              on_delta=(lambda _text: None) if streaming else None)
+                error = raised.exception
+                self.assertEqual(error.error_code, "context_length_exceeded")
+                self.assertEqual(error.error_type, "invalid_request_error")
+                self.assertEqual(str(error), "LLMError 400: Request rejected")
+                self.assertTrue(classify_context_overflow(error))
+                self.assertNotIn("DO_NOT_RETAIN", repr(vars(error)))
+
     async def test_stream_yields_text_deltas(self):
         stream = FakeStreamResp(
             [

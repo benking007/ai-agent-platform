@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { microResearchAdminApi } from '../api/client.js';
 import { useTranslation } from '../lib/i18n.js';
+import MicroResearchQualityConfig from './MicroResearchQualityConfig.jsx';
 import {
   MICRO_RESEARCH_FIELDS,
   microResearchConfigPayload,
@@ -21,6 +22,7 @@ export default function MicroResearchConfigPanel({ refreshKey = 0, onBusyChange 
   const [notice, setNotice] = useState('');
   const [fieldErrors, setFieldErrors] = useState({});
   const [retryKey, setRetryKey] = useState(0);
+  const [qualityBusy, setQualityBusy] = useState(true);
 
   const acceptDocument = useCallback((payload) => {
     const next = normalizeMicroResearchDocument(payload);
@@ -51,9 +53,9 @@ export default function MicroResearchConfigPanel({ refreshKey = 0, onBusyChange 
   }, [acceptDocument, refreshKey, retryKey, t]);
 
   useEffect(() => {
-    onBusyChange?.(loading || saving);
+    onBusyChange?.(loading || saving || qualityBusy);
     return () => onBusyChange?.(false);
-  }, [loading, saving, onBusyChange]);
+  }, [loading, saving, qualityBusy, onBusyChange]);
 
   const setField = (key, value) => {
     setForm((current) => ({ ...current, [key]: value }));
@@ -105,7 +107,7 @@ export default function MicroResearchConfigPanel({ refreshKey = 0, onBusyChange 
           <h2 id="micro-research-config-title">{t('admin.microResearchTitle')}</h2>
           <p>{t('admin.microResearchHint')}</p>
         </div>
-        <button type="button" className="btn-secondary" disabled={busy} onClick={() => setRetryKey((key) => key + 1)}>
+        <button type="button" className="btn-secondary" disabled={busy || qualityBusy} onClick={() => setRetryKey((key) => key + 1)}>
           {t('common.refresh')}
         </button>
       </div>
@@ -170,6 +172,7 @@ export default function MicroResearchConfigPanel({ refreshKey = 0, onBusyChange 
           </div>
         </form>
       )}
+      <MicroResearchQualityConfig refreshKey={`${refreshKey}:${retryKey}`} onBusyChange={setQualityBusy} />
     </section>
   );
 }

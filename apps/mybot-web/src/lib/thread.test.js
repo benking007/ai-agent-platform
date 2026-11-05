@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { setActiveLanguage } from './i18n.js';
+import { setActiveLanguage, translate } from './i18n.js';
 
 import {
   allowsPageCard,
@@ -469,6 +469,42 @@ test('empty failed replies use neutral copy rather than exposing platform diagno
     setActiveLanguage('en');
     assert.equal(threadItems([{ id: 101, status: 'failed', answer: '' }]).at(-1).text, 'Unable to reply right now. Please try again later.');
   } finally { setActiveLanguage(null); }
+});
+
+test('failed replies with retained content carry failure status without hiding the answer or reader', () => {
+  const answer = '已确认部分历史样本，资产回报仍待核验。';
+  const run = { id: 716, status: 'failed', execution: 'local', user_message: '分析选举后资产表现', answer,
+    error: '报告预留 token 预算不足 /private/platform/logs',
+    cards: [{ type: 'reader', kind: 'library', library_item_id: 718, markdown: '', title: '已保留的资料' }] };
+  for (const language of ['zh', 'en']) {
+    setActiveLanguage(language);
+    try {
+      const items = threadItems([run], { withRunId: true });
+      const kept = items.find((item) => item.role === 'bot');
+      assert.equal(kept.status, 'failed');
+      assert.equal(kept.text, answer);
+      assert.equal(kept.reader.title, '已保留的资料');
+      assert.equal(kept.reader.libraryItemId, 718);
+      assert.equal(kept.runId, 716);
+      assert.equal(items.some((item) => item.role === 'retry' || item.fault), false);
+      assert.equal(/token|private\/platform/.test(JSON.stringify(items)), false);
+      assert.equal(translate('chat.incompleteWithContent'), language === 'zh'
+        ? '本次分析未完成，以下为已保留内容。'
+        : 'This analysis is incomplete. The content below has been preserved.');
+      assert.equal(run.status, 'failed');
+      assert.equal(run.answer, answer);
+      const plain = threadItems([{ ...run, cards: [] }]).find((item) => item.role === 'bot');
+      assert.equal(plain.status, 'failed');
+      assert.equal(plain.text, answer);
+      assert.equal(plain.reader, null);
+    } finally { setActiveLanguage(null); }
+  }
+  for (const status of ['partial', 'succeeded']) {
+    const kept = threadItems([{ ...run, status }]).find((item) => item.role === 'bot');
+    assert.equal(kept.text, answer);
+    assert.equal(kept.reader.title, '已保留的资料');
+    assert.equal(kept.status, undefined);
+  }
 });
 
 test('deliveryOpenUrl keeps workbench query context', () => {

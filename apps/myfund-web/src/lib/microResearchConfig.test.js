@@ -5,6 +5,7 @@ import {
   microResearchConfigPayload,
   microResearchFormValues,
   normalizeMicroResearchDocument,
+  normalizeMicroResearchQualityDocument,
   validateMicroResearchForm,
 } from './microResearchConfig.js';
 
@@ -31,6 +32,14 @@ const bounds = Object.fromEntries(Object.entries({
 const t = (key, args = {}) => `${key}:${JSON.stringify(args)}`;
 
 describe('Micro-research admin budget', () => {
+  it('accepts only the closed server visual modes independently from numeric budgets', () => {
+    for (const mode of ['off', 'advisory', 'required']) {
+      const document = { config: { vision_mode: mode }, defaults: { vision_mode: 'advisory' }, source: 'db' };
+      assert.equal(normalizeMicroResearchQualityDocument(document), document);
+    }
+    assert.throws(() => normalizeMicroResearchQualityDocument({ config: { vision_mode: 'auto' }, defaults: { vision_mode: 'advisory' } }), /invalid/);
+    assert.throws(() => normalizeMicroResearchQualityDocument({ config: { vision_mode: 'required' } }), /invalid/);
+  });
   it('uses the server document for every field, default, and bound', () => {
     const document = { config: { ...defaults, max_calls: 200 }, defaults, bounds, source: 'db' };
     assert.equal(normalizeMicroResearchDocument(document), document);

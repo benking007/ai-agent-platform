@@ -1,0 +1,129 @@
+{
+  "id": "component.state_feedback",
+  "version": "1.0.0",
+  "sections": {
+    "overview": "状态控制器本身不读取数据；set仅更新本iframe的文本、aria-busy及重试按钮。bridge节展示如何接现有公开行情接口。",
+    "html": "<main><h1>研究数据状态</h1><section class=\"panel\"><p id=\"panel-feedback\" class=\"state\" role=\"status\" aria-live=\"polite\">选择标的后读取</p><button id=\"panel-retry\" data-primary hidden>重试读取</button></section></main>",
+    "css": "*{box-sizing:border-box}body{margin:0;background:#fff;color:#151719;font:16px/1.6 \"Noto Serif SC\",\"Songti SC\",STSong,Georgia,serif}main{max-width:960px;margin:auto;padding:24px}h1{font-size:26px;margin:0 0 8px}h2{font-size:20px}p{margin:8px 0}.muted{color:#68748b}.panel{border:1px solid #e4e7ec;border-radius:12px;padding:20px;min-width:0}label{display:block}input,select,button{font:inherit;min-height:40px;border:1px solid #e4e7ec;border-radius:6px;padding:8px;max-width:100%}input,select{width:100%;background:#fff;color:#151719}button{cursor:pointer;background:#fff;color:#151719}button[data-primary]{background:#F31549;border-color:#F31549;color:#fff}button:disabled{opacity:.65;cursor:wait}:focus-visible{outline:2px solid #F31549;outline-offset:3px}.controls{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,120px) auto;gap:12px;align-items:end;margin:16px 0}.number{font-variant-numeric:tabular-nums}.price{font-size:32px;margin:8px 0}.state{color:#68748b;min-height:26px;overflow-wrap:anywhere}@media(max-width:600px){main{padding:16px}.panel{padding:16px}.controls{grid-template-columns:minmax(0,1fr)}h1{font-size:24px}}",
+    "javascript": "(()=>{const message=document.querySelector('#panel-feedback'),retry=document.querySelector('#panel-retry');const defaults={idle:'选择标的后读取',loading:'加载中',empty:'暂无数据',error:'暂时无法读取，请重试',ready:'已更新'};window.microPanelStatus=Object.freeze({set(kind,text){if(!Object.hasOwn(defaults,kind))throw new Error('unknown_panel_state');message.textContent=text||defaults[kind];message.setAttribute('aria-busy',kind==='loading'?'true':'false');retry.hidden=kind!=='error';}});retry.addEventListener('click',()=>document.dispatchEvent(new CustomEvent('micro:retry')));})();",
+    "bridge": "function microFinite(value){if(value==null||value===''||typeof value==='boolean')return null;const n=Number(value);return Number.isFinite(n)?n:null;}\nfunction microFormat(value,unit='price'){const n=microFinite(value);if(n===null)return '—';const digits=unit==='nav'?4:2;return n.toLocaleString('zh-CN',{minimumFractionDigits:digits,maximumFractionDigits:digits});}\nasync function loadPanelStatus(){window.microPanelStatus.set('loading');try{const result=await window.invstbotMicro.quote({symbol:'600036',market:'CN'});const price=microFinite(result?.quote?.price);window.microPanelStatus.set(price===null?'empty':'ready',price===null?'暂无数据':'已读取价格 '+microFormat(price));}catch(error){window.microPanelStatus.set('error');}}\ndocument.addEventListener('micro:retry',loadPanelStatus);loadPanelStatus();",
+    "acceptance": [
+      {
+        "id": "state_feedback_normal",
+        "function_id": "state_feedback",
+        "description": "state_feedback：normal",
+        "scenario": "normal",
+        "actions": [],
+        "checks": [
+          {
+            "kind": "data_value",
+            "method": "quote",
+            "params": {
+              "symbol": "600036",
+              "market": "CN"
+            },
+            "field": "quote.price",
+            "selector": "#panel-feedback",
+            "decimals": 2
+          }
+        ]
+      },
+      {
+        "id": "state_feedback_empty",
+        "function_id": "state_feedback",
+        "description": "state_feedback：empty",
+        "scenario": "empty",
+        "actions": [],
+        "checks": [
+          {
+            "kind": "request",
+            "method": "quote",
+            "params": {
+              "symbol": "600036",
+              "market": "CN"
+            },
+            "min_count": 1
+          },
+          {
+            "kind": "text",
+            "selector": "#panel-feedback",
+            "text_contains": "暂无数据"
+          }
+        ]
+      },
+      {
+        "id": "state_feedback_missing",
+        "function_id": "state_feedback",
+        "description": "state_feedback：missing",
+        "scenario": "missing",
+        "actions": [],
+        "checks": [
+          {
+            "kind": "request",
+            "method": "quote",
+            "params": {
+              "symbol": "600036",
+              "market": "CN"
+            },
+            "min_count": 1
+          },
+          {
+            "kind": "text",
+            "selector": "#panel-feedback",
+            "text_contains": "暂无数据"
+          }
+        ]
+      },
+      {
+        "id": "state_feedback_upstream_error",
+        "function_id": "state_feedback",
+        "description": "state_feedback：upstream_error",
+        "scenario": "upstream_error",
+        "actions": [],
+        "checks": [
+          {
+            "kind": "request",
+            "method": "quote",
+            "params": {
+              "symbol": "600036",
+              "market": "CN"
+            },
+            "min_count": 1
+          },
+          {
+            "kind": "text",
+            "selector": "#panel-feedback",
+            "text_contains": "暂时无法读取"
+          }
+        ]
+      },
+      {
+        "id": "state_feedback_slow",
+        "function_id": "state_feedback",
+        "description": "state_feedback：slow",
+        "scenario": "slow",
+        "actions": [],
+        "checks": [
+          {
+            "kind": "text",
+            "selector": "#panel-feedback",
+            "text_contains": "加载中",
+            "phase": "initial"
+          },
+          {
+            "kind": "data_value",
+            "method": "quote",
+            "params": {
+              "symbol": "600036",
+              "market": "CN"
+            },
+            "field": "quote.price",
+            "selector": "#panel-feedback",
+            "decimals": 2
+          }
+        ]
+      }
+    ],
+    "notes": "基础组件manifest permissions=[]且无任何外部请求。要采用bridge接线示例，追加bridge到javascript之后、声明quote权限并使用functions id=state_feedback/data_needs kind=stock_quote。acceptance模板专用于该接线示例，不是基础空态组件的通过凭证。不要直接显示异常堆栈。"
+  }
+}

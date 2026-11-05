@@ -2410,6 +2410,9 @@ export default function Chat({ creating = false }) {
               const showProposal = item.proposal && (item.proposalAnswered || !hiddenAsks[cardKey]);
               return (
                 <div key={`bot-${index}`} className="bot-turn">
+                  {item.status === 'failed' ? (
+                    <p className="turn-connection-hint turn-failure-notice" role="status">{t('chat.incompleteWithContent')}</p>
+                  ) : null}
                   {item.text ? (
                     <div className={`bubble bot${item.streaming ? ' is-streaming' : ''}`}>
                       <BotMarkdown text={item.text} bots={bots} onOpenBot={openBot} />

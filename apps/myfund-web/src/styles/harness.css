@@ -137,6 +137,13 @@
   gap: 10px;
 }
 
+.micro-research-quality { margin: 0 22px 22px; padding-top: 22px; border-top: 1px solid var(--border); }
+.micro-research-quality-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 18px; }
+.micro-research-quality-head h3 { margin: 0 0 8px; font-size: 16px; }
+.micro-research-quality-head p { margin: 0; }
+.micro-research-quality > .chat-gate-field { max-width: 560px; }
+.micro-research-quality .chat-gate-effect-note { margin-top: 20px; }
+
 @media (max-width: 860px) {
   .harness-tool-grid {
     grid-template-columns: 1fr;

@@ -5,6 +5,7 @@ exercise real workspaces, persisted self-test gates, versions and point ledger.
 """
 import asyncio
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -22,6 +23,7 @@ from app.micro_research_billing import (
 )
 from app.micro_research_config import MicroResearchLimits
 from app.points import consume_points, reset_reserved_column_cache
+from micro_p1_fixtures import browser_check, green_report, plan_call, requirements_plan
 
 MANIFEST = {"schema_version": 1, "title": "公开行情", "summary": "行情观察",
             "entry": "index.html", "layout": "adaptive", "permissions": ["quote"]}
@@ -40,9 +42,9 @@ def brief_response(**overrides):
 
 def model_responses():
     return [{"content": "", "usage": USAGE, "reasoning_content": "preserved protocol",
-             "tool_calls": [{"id": str(i), "type": "function", "function": {
+             "tool_calls": [plan_call(), *[{"id": str(i), "type": "function", "function": {
                  "name": "invstbot_write_file", "arguments": json.dumps({"path": name, "content": value})}}
-                 for i, (name, value) in enumerate((('manifest.json', json.dumps(MANIFEST)), ('index.html', HTML)))]},
+                 for i, (name, value) in enumerate((('manifest.json', json.dumps(MANIFEST)), ('index.html', HTML)))]]},
             {"content": "已完成。", "usage": USAGE}]
 
 
@@ -51,7 +53,9 @@ class GenerationTests(unittest.IsolatedAsyncioTestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.patches = [patch.object(config, "DB_ENGINE", "sqlite"),
                         patch.object(config, "DB_PATH", str(Path(self.temp.name) / "test.db")),
-                        patch.object(config, "MICRO_RESEARCH_DIR", Path(self.temp.name) / "work", create=True)]
+                        patch.object(config, "MICRO_RESEARCH_DIR", Path(self.temp.name) / "work", create=True),
+                        patch("app.micro_research_tools.run_business_acceptance", new=AsyncMock(side_effect=browser_check)),
+                        patch("app.micro_research_quality_config.get_micro_research_quality", return_value={"vision_mode": "off"})]
         for item in self.patches:
             item.start()
         reset_reserved_column_cache()
@@ -87,6 +91,11 @@ class GenerationTests(unittest.IsolatedAsyncioTestCase):
         with get_conn() as conn:
             return conn.execute("SELECT balance FROM user_point_account WHERE user_id=1").fetchone()[0]
 
+    def active_workspace(self, rid):
+        with get_conn() as conn:
+            row = conn.execute("SELECT workspace FROM micro_research_session WHERE run_id=?", (rid,)).fetchone()
+        return Path(row["workspace"]) if row else Path(self.run["workspace"])
+
     async def generate(self):
         await generation.generate_app(1, self.app["id"], self.run["id"])
         return store.get_run(1, self.app["id"], self.run["id"])
@@ -107,7 +116,7 @@ class GenerationTests(unittest.IsolatedAsyncioTestCase):
             return responses.pop(0)
 
         with patch.object(generation, "chat_completion", side_effect=llm), patch(
-            "app.micro_research_tools.run_browser_check", new=AsyncMock(return_value={"ok": True, "errors": []})):
+            "app.micro_research_tools.run_browser_check", new=AsyncMock(side_effect=browser_check)):
             result = await self.generate()
         self.assertEqual(result["status"], "passed")
         self.assertEqual(result["usage"], {"input_tokens": 4300, "output_tokens": 4100, "cached_input_tokens": 1025})
@@ -121,7 +130,7 @@ class GenerationTests(unittest.IsolatedAsyncioTestCase):
                          {"original_request": self.app["prompt"], "supplemental_brief": BRIEF})
         self.assertNotIn("private planner trace", json.dumps(calls[1][0]))
         self.assertIn("reasoning_content", calls[2][0][2])
-        self.assertEqual([m["role"] for m in calls[2][0][-3:]], ["assistant", "tool", "tool"])
+        self.assertEqual([m["role"] for m in calls[2][0][-4:]], ["assistant", "tool", "tool", "tool"])
         self.assertEqual([event["stage"] for event in result["progress"]][:3], ["prepare", "refining", "generating"])
         self.assertNotIn(BRIEF, json.dumps(result["progress"], ensure_ascii=False))
         before_save = self.balance()
@@ -131,6 +140,7 @@ class GenerationTests(unittest.IsolatedAsyncioTestCase):
         history = store.list_version_history(1, self.app["id"])
         self.assertEqual(history["items"][0]["instruction"], self.app["prompt"])
         self.assertEqual(self.balance(), before_save)
+        store.publish_version(1, self.app["id"], saved["latest_version"])
         share = store.create_share(1, self.app["id"])
         public = store.public_runtime(share["token"])
         self.assertEqual(public["version"], 1)
@@ -158,7 +168,7 @@ class GenerationTests(unittest.IsolatedAsyncioTestCase):
                 self.run = store.create_run(1, self.app["id"])
                 llm = AsyncMock(side_effect=[response, *model_responses()])
                 with patch.object(generation, "chat_completion", llm), patch(
-                    "app.micro_research_tools.run_browser_check", new=AsyncMock(return_value={"ok": True, "errors": []}),
+                    "app.micro_research_tools.run_browser_check", new=AsyncMock(side_effect=browser_check),
                 ):
                     result = await self.generate()
                 self.assertEqual(result["status"], "passed", result.get("error"))
@@ -198,7 +208,7 @@ class GenerationTests(unittest.IsolatedAsyncioTestCase):
         for response in replies:
             response["usage"] = {"input_tokens": 100000, "output_tokens": 30000}
         with patch.object(generation, "chat_completion", new=AsyncMock(side_effect=[brief_response(), *replies])), patch(
-            "app.micro_research_tools.run_browser_check", new=AsyncMock(return_value={"ok": True, "errors": []})):
+            "app.micro_research_tools.run_browser_check", new=AsyncMock(side_effect=browser_check)):
             result = await self.generate()
         self.assertEqual(result["status"], "passed")
         self.assertEqual(result["usage"]["input_tokens"], 200300)
@@ -212,7 +222,7 @@ class GenerationTests(unittest.IsolatedAsyncioTestCase):
         replies[1]["usage"] = {"input_tokens": 200, "output_tokens": 500}
         with patch("app.agent_runtime._resolve_max_tokens", return_value=1800), patch.object(
             generation, "chat_completion", new=AsyncMock(side_effect=replies)) as llm, patch(
-            "app.micro_research_tools.run_browser_check", new=AsyncMock(return_value={"ok": True, "errors": []})):
+            "app.micro_research_tools.run_browser_check", new=AsyncMock(side_effect=browser_check)):
             result = await self.generate()
         self.assertEqual(result["status"], "passed")
         self.assertEqual([call.kwargs["max_tokens"] for call in llm.await_args_list], [1800, 548])
@@ -237,20 +247,19 @@ class GenerationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["usage"]["input_tokens"], 3300)
         self.assertEqual(self.balance(), 10000)
 
-    async def test_paid_passed_draft_cannot_be_replaced_before_save(self):
+    async def test_paid_candidate_can_be_saved_or_used_as_incremental_base(self):
         self._publish_current()
         self.run = store.create_run(1, self.app["id"], "补充一个筛选条件")
         with patch.object(generation, "chat_completion", new=AsyncMock(side_effect=model_responses())) as llm, patch(
-            "app.micro_research_tools.run_browser_check", new=AsyncMock(return_value={"ok": True, "errors": []})):
+            "app.micro_research_tools.run_browser_check", new=AsyncMock(side_effect=browser_check)):
             result = await self.generate()
         self.assertEqual(result["status"], "passed")
         self.assertEqual(llm.await_count, 2)
         self.assertNotIn("refining", [event["stage"] for event in result["progress"]])
         self.assertGreater(result["billing"]["net_points"], 0)
-        with self.assertRaises(HTTPException) as caught:
-            store.create_run(1, self.app["id"], "重新生成")
-        self.assertEqual(caught.exception.status_code, 409)
-        self.assertEqual(store.save_run(1, self.app["id"], self.run["id"])["latest_version"], 2)
+        saved = store.save_run(1, self.app["id"], self.run["id"])
+        self.assertEqual(saved["latest_version"], 2)
+        self.assertEqual(saved["published_version"], 1)
         self.assertEqual(store.create_run(1, self.app["id"])["status"], "queued")
 
     async def test_release_storage_is_checked_before_debit(self):
@@ -260,7 +269,7 @@ class GenerationTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(store, "MAX_APP_RELEASE_BYTES", used + 1):
             self.run = store.create_run(1, self.app["id"])
             with patch.object(generation, "chat_completion", new=AsyncMock(side_effect=model_responses())), patch(
-                "app.micro_research_tools.run_browser_check", new=AsyncMock(return_value={"ok": True, "errors": []})):
+                "app.micro_research_tools.run_browser_check", new=AsyncMock(side_effect=browser_check)):
                 result = await self.generate()
         self.assertEqual(result["status"], "failed")
         self.assertEqual(result["error"], "release_storage_full")
@@ -293,12 +302,375 @@ class GenerationTests(unittest.IsolatedAsyncioTestCase):
         llm.assert_not_awaited()
         self.assertEqual(result["error"], "browser_unavailable")
 
-    async def test_cancelled_generation_refunds_and_marks_failed(self):
+    async def test_transient_model_failure_retries_within_the_same_call_budget(self):
+        self.set_limits(max_calls=4)
+        replies = [brief_response(), LLMError("private provider endpoint", status_code=502), *model_responses()]
+        with patch.object(generation, "chat_completion", new=AsyncMock(side_effect=replies)) as llm, patch(
+            "app.micro_research_tools.run_browser_check", new=AsyncMock(side_effect=browser_check)):
+            result = await self.generate()
+        self.assertEqual(result["status"], "passed", result.get("error"))
+        self.assertEqual(llm.await_count, 4)
+        self.assertEqual(result["usage"]["input_tokens"], 4300)
+        self.assertEqual([event["attempt"] for event in result["progress"] if event["stage"] == "retrying"], [1])
+        self.assertNotIn("private provider", json.dumps(result))
+
+    async def test_transient_retries_cannot_escape_the_model_call_limit(self):
+        self.set_limits(max_calls=2)
+        with patch.object(generation, "chat_completion", new=AsyncMock(
+            side_effect=LLMError("private", status_code=503))) as llm:
+            result = await self.generate()
+        self.assertEqual(llm.await_count, 2)
+        self.assertEqual(result["status"], "failed")
+        self.assertEqual(result["billing"]["net_points"], 0)
+
+    async def test_authentication_failure_is_not_retried(self):
+        self.set_limits(max_calls=2)
+        with patch.object(generation, "chat_completion", new=AsyncMock(
+            side_effect=LLMError("private", status_code=401))) as llm:
+            result = await self.generate()
+        self.assertEqual(llm.await_count, 1)
+        self.assertEqual(result["status"], "failed")
+
+    async def test_stop_interrupts_pending_model_and_preserves_the_stop_fence(self):
+        self.set_limits(max_calls=2)
+        entered, closed = asyncio.Event(), asyncio.Event()
+
+        async def pending(*args, **kwargs):
+            try:
+                entered.set()
+                await asyncio.Event().wait()
+            finally:
+                closed.set()
+
+        with patch.object(generation, "chat_completion", side_effect=pending):
+            task = asyncio.create_task(self.generate())
+            await asyncio.wait_for(entered.wait(), 3)
+            stopped = await asyncio.to_thread(store.stop_run, 1, self.app["id"], self.run["id"],
+                                             lambda: refund_generation(1, self.run["id"]))
+            result = await asyncio.wait_for(task, 3)
+        self.assertEqual(stopped["status"], "stopped")
+        self.assertEqual(result["status"], "stopped")
+        self.assertTrue(closed.is_set())
+        self.assertEqual(result["billing"]["net_points"], 0)
+        self.assertEqual(self.balance(), 10000)
+
+    async def test_missing_requirement_plan_cannot_write_or_pass(self):
+        self.set_limits(max_calls=2, max_repairs=0)
+        replies = model_responses()
+        replies[0]["tool_calls"] = replies[0]["tool_calls"][1:]
+        with patch.object(generation, "chat_completion", new=AsyncMock(side_effect=replies)), patch(
+            "app.micro_research_tools.run_browser_check", new=AsyncMock(side_effect=browser_check)):
+            result = await self.generate()
+        self.assertEqual(result["status"], "failed")
+        self.assertEqual(result["billing"]["net_points"], 0)
+        self.assertEqual(list(self.active_workspace(self.run["id"]).iterdir()), [])
+
+    async def test_unsupported_requirement_is_exposed_instead_of_passed(self):
+        self.set_limits(max_calls=2, max_repairs=0)
+        replies = model_responses()
+        args = json.loads(replies[0]["tool_calls"][0]["function"]["arguments"])
+        args["data_needs"].append({"id": "nav", "kind": "fund", "description": "基金净值"})
+        replies[0]["tool_calls"][0]["function"]["arguments"] = json.dumps(args)
+        with patch.object(generation, "chat_completion", new=AsyncMock(side_effect=replies)), patch(
+            "app.micro_research_tools.run_browser_check", new=AsyncMock(side_effect=browser_check)):
+            result = await self.generate()
+        self.assertEqual(result["status"], "failed")
+        business = result["self_test"]["business_acceptance"]
+        self.assertFalse(business["ok"])
+        self.assertEqual(business["status"], "unverified")
+        self.assertTrue(any(row["id"] == "nav" for row in business["unverified"]))
+        self.assertEqual(result["billing"]["net_points"], 0)
+
+    async def test_large_failure_evidence_does_not_prevent_refund(self):
+        self.set_limits(max_calls=2, max_repairs=0)
+        charged = settle_generation(1, "mybot_flash", self.run["id"], USAGE, success=True)
+        self.assertGreater(charged["points"], 0)
+        large = {"ok": False, "status": "failed", "errors": ["x" * 150_000], "unverified": []}
+        with patch.object(generation, "chat_completion", new=AsyncMock(side_effect=model_responses())), patch(
+            "app.micro_research_tools.run_browser_check", new=AsyncMock(side_effect=browser_check)), patch(
+            "app.micro_research_tools.MicroWorkspace.run_business_acceptance", new=AsyncMock(return_value=large)):
+            result = await self.generate()
+        self.assertEqual(result["status"], "failed")
+        self.assertTrue(result["self_test"]["evidence_truncated"])
+        self.assertEqual(result["billing"]["net_points"], 0)
+        self.assertEqual(self.balance(), 10000)
+
+    async def test_repeating_an_ineffective_tool_call_is_stopped(self):
+        self.set_limits(max_calls=10)
+        invalid = {"content": "", "usage": USAGE, "tool_calls": [{"id": "bad", "type": "function", "function": {
+            "name": "invstbot_unknown_tool", "arguments": "{}"}}]}
+        replies = [brief_response(), *[invalid for _ in range(6)]]
+        with patch.object(generation, "chat_completion", new=AsyncMock(side_effect=replies)) as llm:
+            result = await self.generate()
+        self.assertEqual(result["error"], "generation_no_progress")
+        self.assertEqual(llm.await_count, 6)
+        self.assertEqual(result["billing"]["net_points"], 0)
+
+    @unittest.skipUnless(os.getenv("MICRO_BROWSER_INTEGRATION") == "1", "requires real sandboxed Chromium")
+    async def test_scripted_generation_runs_real_browser_business_gate_before_private_publish(self):
+        self.set_limits(max_calls=4)
+        replies = model_responses()
+        safe_html = HTML.replace("Number(data.quote.price).toFixed(2)",
+                                 "typeof data?.quote?.price === 'number' && Number.isFinite(data.quote.price) ? data.quote.price.toFixed(2) : '暂不可用'")
+        args = json.loads(replies[0]["tool_calls"][2]["function"]["arguments"])
+        args["content"] = safe_html
+        replies[0]["tool_calls"][2]["function"]["arguments"] = json.dumps(args)
+        interaction = {"content": "", "usage": USAGE, "tool_calls": [{"id": "exercise-refresh", "type": "function", "function": {
+            "name": "invstbot_test", "arguments": json.dumps({"assertions": [{"selector": "#price", "text_contains": "40.10",
+                "after": {"action": "click", "selector": "#refresh"}}]})}}]}
+        # setUp stubs the business runner for transaction tests; restore the
+        # actual runner here, including its isolated subprocess and Chromium.
+        from app.micro_research_validation import run_business_acceptance
+        with patch.object(generation, "chat_completion", new=AsyncMock(side_effect=[brief_response(), replies[0], interaction, replies[1]])), patch(
+            "app.micro_research_tools.run_business_acceptance", run_business_acceptance):
+            result = await self.generate()
+        self.assertEqual(result["status"], "passed", result.get("self_test"))
+        business = result["self_test"]["business_acceptance"]
+        self.assertEqual(len(business["results"]), 6)
+        self.assertTrue(all(case["status"] == "passed" for case in business["results"]))
+        candidate = store.get_candidate_runtime(1, self.app["id"], self.run["id"])
+        self.assertEqual(candidate["source"], "candidate")
+        saved = store.save_run(1, self.app["id"], self.run["id"])
+        self.assertEqual(saved["published_version"], 0)
+        with self.assertRaises(HTTPException):
+            store.create_share(1, self.app["id"])
+        store.publish_version(1, self.app["id"], saved["latest_version"])
+        share = store.create_share(1, self.app["id"])
+        self.assertEqual(store.public_runtime(share["token"])["version"], 1)
+
+    async def test_service_shutdown_preserves_a_resumable_unpaid_session(self):
         with patch.object(generation, "chat_completion", new=AsyncMock(side_effect=asyncio.CancelledError)):
             with self.assertRaises(asyncio.CancelledError):
                 await self.generate()
-        self.assertEqual(store.get_run(1, self.app["id"], self.run["id"])["status"], "failed")
+        stopped = store.get_run(1, self.app["id"], self.run["id"])
+        self.assertEqual(stopped["status"], "running")
+        self.assertTrue(stopped["recovery"]["resumable"])
         self.assertEqual(self.balance(), 10000)
+
+    async def test_shutdown_restores_committed_files_and_context_without_resetting_calls_or_usage(self):
+        self.set_limits(max_calls=6)
+        entered = asyncio.Event()
+        replies = [brief_response(), model_responses()[0]]
+
+        async def original_worker(*args, **kwargs):
+            if replies:
+                return replies.pop(0)
+            entered.set()
+            await asyncio.Event().wait()
+
+        with patch.object(generation, "chat_completion", side_effect=original_worker):
+            task = asyncio.create_task(self.generate())
+            await asyncio.wait_for(entered.wait(), 4)
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+        interrupted = store.get_run(1, self.app["id"], self.run["id"])
+        self.assertTrue(interrupted["recovery"]["resumable"])
+        self.assertEqual(interrupted["usage"]["input_tokens"], 2300)
+        import shutil
+        shutil.rmtree(self.run["workspace"])
+        seen = []
+
+        async def resumed_worker(model, messages, **kwargs):
+            seen.append(messages)
+            self.assertIn("公开行情", (self.active_workspace(self.run["id"]) / "index.html").read_text())
+            return model_responses()[1]
+
+        with patch.object(generation, "chat_completion", side_effect=resumed_worker), patch(
+            "app.micro_research_tools.run_browser_check", new=AsyncMock(side_effect=browser_check)):
+            passed = await self.generate()
+        self.assertEqual(passed["status"], "passed", passed.get("error"))
+        self.assertEqual(len(seen), 1)
+        self.assertTrue(any(item.get("tool_calls") for item in seen[0]))
+        self.assertEqual(passed["usage"]["input_tokens"], 4300)
+        with get_conn() as conn:
+            state = json.loads(conn.execute("SELECT state FROM micro_research_session WHERE run_id=?", (self.run["id"],)).fetchone()[0])
+            charges = conn.execute("SELECT COUNT(*) FROM user_point_transaction WHERE ref_id=? AND type='consume'",
+                                   (f"micro-run:{self.run['id']}",)).fetchone()[0]
+        self.assertEqual(state["calls_used"], 4)
+        self.assertEqual(len(state["unknown_reservations"]), 1)
+        self.assertEqual(charges, 1)
+        self.assertIn("公开行情", store.get_candidate_runtime(1, self.app["id"], self.run["id"])["html"])
+
+    async def test_resume_revalidates_completed_code_even_when_model_budget_is_exhausted(self):
+        self.set_limits(max_calls=3)
+        entered = asyncio.Event()
+
+        async def interrupted_validation(*args, **kwargs):
+            entered.set()
+            await asyncio.Event().wait()
+
+        with patch.object(generation, "chat_completion", new=AsyncMock(side_effect=[brief_response(), *model_responses()])), patch(
+            "app.micro_research_tools.run_browser_check", new=AsyncMock(side_effect=browser_check)), patch(
+            "app.micro_research_tools.MicroWorkspace.run_business_acceptance", side_effect=interrupted_validation):
+            task = asyncio.create_task(self.generate())
+            await asyncio.wait_for(entered.wait(), 4)
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+        with patch.object(generation, "chat_completion", new=AsyncMock()) as llm, patch(
+            "app.micro_research_tools.run_browser_check", new=AsyncMock(side_effect=browser_check)) as browser:
+            result = await self.generate()
+        llm.assert_not_awaited()
+        self.assertGreaterEqual(browser.await_count, 2)
+        self.assertEqual(result["status"], "passed", result.get("error"))
+
+    async def test_required_visual_review_uses_same_model_budget_and_private_image_evidence(self):
+        from test_micro_research_vision import captures, response
+        current = store.get_run(1, self.app["id"], self.run["id"])
+        current["progress"][0]["quality"] = {"vision_mode": "required"}
+        store.update_run(1, self.app["id"], self.run["id"], progress=current["progress"])
+        images = captures()
+        import hashlib
+        images["html_hash"] = hashlib.sha256(HTML.encode()).hexdigest()
+        reply = response()
+        reply["usage"] = USAGE
+        with patch.object(generation, "chat_completion", new=AsyncMock(side_effect=[brief_response(), *model_responses(), reply])) as llm, patch(
+            "app.micro_research_tools.run_browser_check", new=AsyncMock(side_effect=browser_check)), patch(
+            "app.micro_research_vision.capture_screenshots", new=AsyncMock(return_value=images)):
+            result = await self.generate()
+        self.assertEqual(result["status"], "passed", result.get("error"))
+        self.assertEqual(result["usage"]["input_tokens"], 6300)
+        self.assertEqual(llm.await_count, 4)
+        visual = result["self_test"]["visual_review"]
+        self.assertTrue(visual["ok"])
+        self.assertEqual(len(visual["evidence"]), 2)
+        serialized = json.dumps(result)
+        self.assertNotIn("data:image/", serialized)
+        self.assertNotIn("data_base64", serialized)
+        store.save_run(1, self.app["id"], self.run["id"])
+        store.publish_version(1, self.app["id"], 1)
+
+    async def test_visual_model_retries_are_bounded_and_unknown_usage_is_not_billed(self):
+        from test_micro_research_vision import captures, response
+        import hashlib
+        for errors, passed, expected_calls in [
+            ([503], True, 5), ([503, 503, 503], False, 6), ([401], False, 4),
+        ]:
+            with self.subTest(errors=errors):
+                if self.run["status"] != "queued":
+                    self.run = store.create_run(1, self.app["id"])
+                current = store.get_run(1, self.app["id"], self.run["id"])
+                current["progress"][0]["quality"] = {"vision_mode": "required"}
+                store.update_run(1, self.app["id"], self.run["id"], progress=current["progress"])
+                images = captures()
+                images["html_hash"] = hashlib.sha256(HTML.encode()).hexdigest()
+                reply = response()
+                reply["usage"] = USAGE
+                failures = [LLMError("private provider response", status_code=status) for status in errors]
+                with patch.object(generation, "chat_completion", new=AsyncMock(
+                    side_effect=[brief_response(), *model_responses(), *failures, reply]
+                )) as llm, patch("app.micro_research_tools.run_browser_check", new=AsyncMock(side_effect=browser_check)), patch(
+                    "app.micro_research_vision.capture_screenshots", new=AsyncMock(return_value=images)):
+                    result = await self.generate()
+                self.run = result
+                self.assertEqual(result["status"], "passed" if passed else "failed", result.get("error"))
+                self.assertEqual(llm.await_count, expected_calls)
+                self.assertEqual(result["recovery"]["unknown_calls"], len(errors))
+                self.assertNotIn("private provider response", json.dumps(result))
+                if passed:
+                    self.assertEqual(result["usage"]["input_tokens"], 6300)
+                    self.assertEqual(result["billing"]["net_points"], generation_billing(1, result["id"])["points"])
+                    with get_conn() as conn:
+                        debit = conn.execute("SELECT tokens_input FROM user_point_transaction WHERE ref_id=?",
+                                             (f"micro-run:{result['id']}",)).fetchone()
+                    self.assertEqual(debit["tokens_input"], 6300)
+                else:
+                    self.assertEqual(result["error"], "visual_review_unverified")
+                    self.assertEqual(result["billing"]["net_points"], 0)
+
+    async def test_visual_retry_limit_survives_service_shutdown(self):
+        from test_micro_research_vision import captures
+        import hashlib
+        current = store.get_run(1, self.app["id"], self.run["id"])
+        current["progress"][0]["quality"] = {"vision_mode": "required"}
+        store.update_run(1, self.app["id"], self.run["id"], progress=current["progress"])
+        images = captures()
+        images["html_hash"] = hashlib.sha256(HTML.encode()).hexdigest()
+        with patch.object(generation, "chat_completion", new=AsyncMock(side_effect=[
+            brief_response(), *model_responses(), LLMError("busy", status_code=503), asyncio.CancelledError()
+        ])), patch("app.micro_research_tools.run_browser_check", new=AsyncMock(side_effect=browser_check)), patch(
+            "app.micro_research_vision.capture_screenshots", new=AsyncMock(return_value=images)):
+            with self.assertRaises(asyncio.CancelledError):
+                await self.generate()
+        with get_conn() as conn:
+            state = json.loads(conn.execute("SELECT state FROM micro_research_session WHERE run_id=?", (self.run["id"],)).fetchone()[0])
+        self.assertEqual(state["vision_retries"], 1)
+        with patch.object(generation, "chat_completion", new=AsyncMock(side_effect=[
+            LLMError("busy", status_code=503), LLMError("busy", status_code=503)
+        ])) as llm, patch("app.micro_research_tools.run_browser_check", new=AsyncMock(side_effect=browser_check)), patch(
+            "app.micro_research_vision.capture_screenshots", new=AsyncMock(return_value=images)):
+            result = await self.generate()
+        self.assertEqual(llm.await_count, 2)
+        self.assertEqual(result["error"], "visual_review_unverified")
+        self.assertEqual(result["billing"]["net_points"], 0)
+
+    async def test_required_visual_review_cannot_silently_publish_when_unverified(self):
+        current = store.get_run(1, self.app["id"], self.run["id"])
+        current["progress"][0]["quality"] = {"vision_mode": "required"}
+        store.update_run(1, self.app["id"], self.run["id"], progress=current["progress"])
+        with patch.object(generation, "chat_completion", new=AsyncMock(side_effect=[brief_response(), *model_responses()])), patch(
+            "app.micro_research_tools.run_browser_check", new=AsyncMock(side_effect=browser_check)), patch(
+            "app.micro_research_vision.capture_screenshots", new=AsyncMock(return_value={"ok": False})):
+            result = await self.generate()
+        self.assertEqual(result["status"], "failed")
+        self.assertEqual(result["error"], "visual_review_unverified")
+        self.assertEqual(result["self_test"]["visual_review"]["status"], "unverified")
+        self.assertEqual(result["billing"]["net_points"], 0)
+        with self.assertRaises(HTTPException):
+            store.save_run(1, self.app["id"], self.run["id"])
+
+    async def test_advisory_visual_issues_preserve_candidate_when_no_repair_budget_remains(self):
+        from test_micro_research_vision import captures, response
+        self.set_limits(max_calls=6, max_total_tokens=30000, max_output_tokens=8192, max_reply_tokens=2048)
+        current = store.get_run(1, self.app["id"], self.run["id"])
+        current["progress"][0]["quality"] = {"vision_mode": "advisory"}
+        store.update_run(1, self.app["id"], self.run["id"], progress=current["progress"])
+        images = captures()
+        import hashlib
+        images["html_hash"] = hashlib.sha256(HTML.encode()).hexdigest()
+        reply = response(status="failed", issues=[{"severity": "major", "viewport": "narrow", "category": "layout",
+            "description": "Controls are crowded.", "suggestion": "Stack the controls."}])
+        reply["usage"] = {"input_tokens": 16000, "output_tokens": 2048}
+        with patch.object(generation, "chat_completion", new=AsyncMock(side_effect=[brief_response(), *model_responses(), reply])) as llm, patch(
+            "app.micro_research_tools.run_browser_check", new=AsyncMock(side_effect=browser_check)), patch(
+            "app.micro_research_vision.capture_screenshots", new=AsyncMock(return_value=images)):
+            result = await self.generate()
+        self.assertEqual(result["status"], "passed", result.get("error"))
+        self.assertEqual(result["self_test"]["visual_review"]["status"], "failed")
+        self.assertEqual(llm.await_count, 4)
+        self.assertIn("公开行情", store.get_candidate_runtime(1, self.app["id"], self.run["id"])["html"])
+
+    async def test_long_session_compacts_semantic_history_and_keeps_accepted_contract(self):
+        from app.micro_research_context import SUMMARY_SYSTEM
+        self.set_limits(max_context_chars=18000, max_calls=40)
+        turns, summaries = 0, 0
+
+        async def coding(model, messages, **kwargs):
+            nonlocal turns, summaries
+            if not kwargs.get("tools"):
+                if messages[0]["content"] == SUMMARY_SYSTEM:
+                    summaries += 1
+                    return {"content": json.dumps({"decisions": ["保留公开行情"], "completed": ["创建页面"],
+                        "pending": ["继续检查"], "cautions": ["缺失值不补零"]}), "usage": USAGE}
+                return brief_response()
+            turns += 1
+            if turns == 1:
+                return model_responses()[0]
+            if turns < 24:
+                return {"content": "正在核对当前状态和展示逻辑。" * 30, "usage": USAGE, "tool_calls": [{
+                    "id": f"read-{turns}", "type": "function", "function": {"name": "invstbot_read_file",
+                    "arguments": json.dumps({"path": "index.html", "limit": 200})}}]}
+            return model_responses()[1]
+
+        with patch.object(generation, "chat_completion", side_effect=coding), patch(
+            "app.micro_research_tools.run_browser_check", new=AsyncMock(side_effect=browser_check)):
+            result = await self.generate()
+        self.assertEqual(result["status"], "passed", result.get("error"))
+        self.assertGreater(summaries, 0)
+        self.assertGreater(result["progress"][0]["compaction_count"], 0)
+        self.assertEqual(result["self_test"]["requirements"]["original_request"], self.app["prompt"])
+        self.assertEqual(len(result["self_test"]["acceptance_suite"]["cases"]), 6)
 
     async def test_duplicate_worker_does_not_call_model(self):
         store.claim_run(1, self.app["id"], self.run["id"])
@@ -346,11 +718,18 @@ class GenerationTests(unittest.IsolatedAsyncioTestCase):
                     "tool_calls": [{"id": str(i), "type": "function", "function": {
                         "name": "invstbot_write_file", "arguments": args}} for i, args in pairs]}
 
-        base = [{"role": "system", "content": generation.SYSTEM_PROMPT},
+        from app.micro_research_requirements import capability_catalog, normalize_requirements
+        spec = normalize_requirements(requirements_plan(), original_request=self.app["prompt"])
+        plan_receipt = json.dumps({"ok": True, "requirements_registered": True, "goal": spec["goal"],
+                                  "acceptance_case_count": len(spec["acceptance"]), "capability_gaps": [],
+                                  "message": "验收计划已登记，未验证或不支持的数据需求不能算作通过。"}, ensure_ascii=False)
+        base = [{"role": "system", "content": generation.SYSTEM_PROMPT + "\n数据能力目录：" + json.dumps(capability_catalog(), ensure_ascii=False)},
                 {"role": "user", "content": self.app["prompt"]}]
         round1 = [assistant([("0", manifest_args), ("1", old_args)]),
+                  {"role": "tool", "tool_call_id": "requirements-plan", "content": plan_receipt},
                   {"role": "tool", "tool_call_id": "0", "content": receipt},
                   {"role": "tool", "tool_call_id": "1", "content": receipt}]
+        round1[0]["tool_calls"].insert(0, plan_call())
         round2 = [assistant([("2", new_args)]),
                   {"role": "tool", "tool_call_id": "2", "content": receipt}]
         call2 = len(json.dumps(base + round1, ensure_ascii=False))
@@ -369,9 +748,9 @@ class GenerationTests(unittest.IsolatedAsyncioTestCase):
             calls.append(json.loads(json.dumps(messages)))
             if len(calls) == 1:
                 return {"content": "", "usage": USAGE, "reasoning_content": "preserved protocol",
-                        "tool_calls": [{"id": str(i), "type": "function", "function": {
+                        "tool_calls": [plan_call(), *[{"id": str(i), "type": "function", "function": {
                             "name": "invstbot_write_file", "arguments": args}}
-                            for i, args in enumerate((manifest_args, old_args))]}
+                            for i, args in enumerate((manifest_args, old_args))]]}
             if len(calls) == 2:
                 return {"content": "", "usage": USAGE, "reasoning_content": "preserved protocol",
                         "tool_calls": [{"id": "2", "type": "function", "function": {
@@ -379,7 +758,7 @@ class GenerationTests(unittest.IsolatedAsyncioTestCase):
             return {"content": "已完成。", "usage": USAGE}
 
         with patch.object(generation, "chat_completion", side_effect=llm), patch(
-            "app.micro_research_tools.run_browser_check", new=AsyncMock(return_value={"ok": True, "errors": []})):
+            "app.micro_research_tools.run_browser_check", new=AsyncMock(side_effect=browser_check)):
             result = await self.generate()
         self.assertEqual(result["status"], "passed", result.get("error"))
         self.assertEqual(len(calls), 3)
@@ -387,14 +766,14 @@ class GenerationTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("O" * 200, third)
         self.assertIn("N" * 200, third)
         self.assertLessEqual(len(third), budget)
-        historical = json.loads(calls[2][2]["tool_calls"][1]["function"]["arguments"])
+        historical = json.loads(calls[2][2]["tool_calls"][2]["function"]["arguments"])
         self.assertEqual(historical["path"], "index.html")
         self.assertIn(f"chars={len(old_html)}", historical["content"])
-        manifest = json.loads(json.loads(calls[2][2]["tool_calls"][0]["function"]["arguments"])["content"])
+        manifest = json.loads(json.loads(calls[2][2]["tool_calls"][1]["function"]["arguments"])["content"])
         self.assertEqual(manifest["title"], "公开行情")
-        self.assertNotIn("[elided", calls[2][2]["tool_calls"][0]["function"]["arguments"])
+        self.assertNotIn("[elided", calls[2][2]["tool_calls"][1]["function"]["arguments"])
         self.assertIn("reasoning_content", calls[2][2])
-        self.assertIn("N" * 200, calls[2][5]["tool_calls"][0]["function"]["arguments"])
+        self.assertIn("N" * 200, calls[2][6]["tool_calls"][0]["function"]["arguments"])
 
     def _publish_current(self, html=None):
         from app.micro_research_tools import MicroWorkspace
@@ -402,12 +781,11 @@ class GenerationTests(unittest.IsolatedAsyncioTestCase):
         (path / "manifest.json").write_text(json.dumps(MANIFEST, ensure_ascii=False, separators=(",", ":")))
         (path / "index.html").write_text(html or HTML)
         fingerprint = MicroWorkspace(path).fingerprint()
-        report = {"status": "passed", "fingerprint": fingerprint,
-                  "test": {"ok": True, "fingerprint": fingerprint},
-                  "visual_qa": {"ok": True, "fingerprint": fingerprint}}
+        report = green_report(fingerprint, original_request=self.app["prompt"])
         self.assertTrue(store.claim_run(1, self.app["id"], self.run["id"]))
         store.finish_run(1, self.app["id"], self.run["id"], "passed", self_test=report, artifact_hash=fingerprint)
-        return store.save_run(1, self.app["id"], self.run["id"])
+        saved = store.save_run(1, self.app["id"], self.run["id"])
+        return store.publish_version(1, self.app["id"], saved["latest_version"])
 
     def test_continue_prompt_names_the_saved_version_without_inlining_html(self):
         run = {"prompt": "增加市净率", "progress": [{"stage": "prepare", "mode": "continue", "base_version": 3}]}
@@ -458,12 +836,50 @@ class GenerationTests(unittest.IsolatedAsyncioTestCase):
         self._publish_current()
         self.run = store.create_run(1, self.app["id"], instruction="微调面板标题")
         with patch.object(generation, "chat_completion", new=AsyncMock(
-            return_value={"content": "已修改", "usage": USAGE})), patch(
-            "app.micro_research_tools.run_browser_check", new=AsyncMock(return_value={"ok": True, "errors": []})):
+            side_effect=[{"content": "", "usage": USAGE, "tool_calls": [plan_call()]}, {"content": "已修改", "usage": USAGE}])), patch(
+            "app.micro_research_tools.run_browser_check", new=AsyncMock(side_effect=browser_check)):
             result = await self.generate()
         self.assertEqual(result["error"], "no_changes")
         self.assertEqual(result["billing"]["net_points"], 0)
         self.assertEqual(self.balance(), 10000)
+        self.assertEqual(store.get_runtime(1, self.app["id"])["version"], 1)
+
+    async def test_continue_edit_resume_before_first_checkpoint_rejects_unchanged_code_without_charge(self):
+        self._publish_current()
+        self.run = store.create_run(1, self.app["id"], instruction="微调面板标题")
+        with patch("app.micro_research_validation.browser_preflight", side_effect=asyncio.CancelledError), patch.object(
+            generation, "chat_completion", new=AsyncMock()
+        ) as model:
+            with self.assertRaises(asyncio.CancelledError):
+                await self.generate()
+        model.assert_not_awaited()
+        interrupted = store.get_run(1, self.app["id"], self.run["id"])
+        self.assertTrue(interrupted["recovery"]["resumable"])
+        self.assertEqual(interrupted["recovery"]["checkpoint_revision"], 0)
+        with get_conn() as conn:
+            state = json.loads(conn.execute("SELECT state FROM micro_research_session WHERE run_id=?",
+                                            (self.run["id"],)).fetchone()[0])
+        self.assertNotIn("base_hashes", state)
+        self.assertNotIn("messages", state)
+
+        with patch.object(generation, "chat_completion", new=AsyncMock(side_effect=[
+            {"content": "", "usage": USAGE, "tool_calls": [plan_call()]},
+            {"content": "已修改", "usage": USAGE},
+        ])) as model, patch("app.micro_research_tools.run_browser_check", new=AsyncMock(side_effect=browser_check)):
+            result = await self.generate()
+        self.assertEqual(model.await_count, 2)
+        self.assertEqual(result["status"], "failed")
+        self.assertEqual(result["error"], "no_changes")
+        self.assertEqual(result["usage"]["input_tokens"], 4000)
+        self.assertEqual(result["billing"]["net_points"], 0)
+        self.assertEqual(self.balance(), 10000)
+        with get_conn() as conn:
+            charges = conn.execute("SELECT COUNT(*) FROM user_point_transaction WHERE ref_id=? AND type='consume'",
+                                   (f"micro-run:{self.run['id']}",)).fetchone()[0]
+            versions = conn.execute("SELECT COUNT(*) FROM micro_research_version WHERE app_id=?",
+                                    (self.app["id"],)).fetchone()[0]
+        self.assertEqual(charges, 0)
+        self.assertEqual(versions, 1)
         self.assertEqual(store.get_runtime(1, self.app["id"])["version"], 1)
 
     async def test_continue_edit_revises_the_saved_app_instead_of_creating_another(self):
@@ -493,6 +909,7 @@ class GenerationTests(unittest.IsolatedAsyncioTestCase):
                 "name": name, "arguments": json.dumps(arguments, ensure_ascii=False)}}
 
         async def llm(model, messages, **kwargs):
+            workspace = self.active_workspace(follow["id"])
             calls.append(json.loads(json.dumps(messages)))
             if len(calls) == 1:
                 self.assertIn("KEEP-MARKER", (workspace / "index.html").read_text())
@@ -501,6 +918,7 @@ class GenerationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("invstbot_edit_history", names)
                 self.assertIn("invstbot_plan_edit", names)
                 return {"content": "", "usage": USAGE, "tool_calls": [
+                    plan_call(),
                     call("read-1", "invstbot_read_file", {"path": "index.html"}),
                     call("read-2", "invstbot_read_file", {"path": "manifest.json"}),
                     call("plan-early", "invstbot_plan_edit", plan),
@@ -526,7 +944,7 @@ class GenerationTests(unittest.IsolatedAsyncioTestCase):
             return {"content": "已按要求改好。", "usage": USAGE}
 
         with patch.object(generation, "chat_completion", side_effect=llm), patch(
-            "app.micro_research_tools.run_browser_check", new=AsyncMock(return_value={"ok": True, "errors": []})):
+            "app.micro_research_tools.run_browser_check", new=AsyncMock(side_effect=browser_check)):
             await generation.generate_app(1, self.app["id"], follow["id"])
         result = store.get_run(1, self.app["id"], follow["id"])
         self.assertEqual(result["status"], "passed", result.get("error"))
@@ -537,7 +955,7 @@ class GenerationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("本次修改：\n把标题改成韭菜数据监控台", user)
         self.assertIn("版本 1", user)
         self.assertNotIn("KEEP-MARKER", user)
-        revised = (workspace / "index.html").read_text()
+        revised = (self.active_workspace(follow["id"]) / "index.html").read_text()
         self.assertIn("<h1>韭菜数据监控台</h1>", revised)
         self.assertIn("KEEP-MARKER", revised)
         self.assertEqual(result["progress"][0]["mode"], "continue")
@@ -565,6 +983,37 @@ class GenerationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([row["version"] for row in rows], [1, 2])
         self.assertIn("<h1>公开行情</h1>", rows[0]["html"])
         self.assertNotIn("韭菜数据监控台", rows[0]["html"])
+
+    async def test_sweeper_resumes_same_run_without_new_budget_or_double_charge(self):
+        rid = self.run["id"]
+        claim = store.claim_coding_session(1, self.app["id"], rid)
+        self.assertTrue(store.release_coding_session(1, self.app["id"], rid, claim["worker"]))
+        scheduled = []
+
+        def schedule(awaitable, **kwargs):
+            task = asyncio.create_task(awaitable)
+            scheduled.append(task)
+            return task
+
+        with patch("app.background_tasks.spawn_background_task", side_effect=schedule), patch.object(
+            generation, "chat_completion", new=AsyncMock(side_effect=model_responses())
+        ) as model, patch("app.micro_research_tools.run_browser_check", new=AsyncMock(side_effect=browser_check)):
+            self.assertEqual(await generation.recover_expired_generations(), 1)
+            await asyncio.gather(*scheduled)
+            self.assertEqual(await generation.recover_expired_generations(), 0)
+
+        result = store.get_run(1, self.app["id"], rid)
+        self.assertEqual(result["status"], "passed")
+        self.assertEqual(result["recovery"]["attempt"], 2)
+        self.assertEqual(model.await_count, 2)  # takeover does not repeat refinement
+        self.assertEqual(result["usage"]["input_tokens"], 4000)
+        with get_conn() as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM micro_research_run WHERE app_id=?",
+                                          (self.app["id"],)).fetchone()[0], 1)
+            debits = conn.execute("SELECT delta FROM user_point_transaction WHERE ref_id=?",
+                                 (f"micro-run:{rid}",)).fetchall()
+        self.assertEqual(len(debits), 1)
+        self.assertLess(debits[0]["delta"], 0)
 
     async def test_dead_worker_recovers_settled_debit(self):
         rid = self.run["id"]

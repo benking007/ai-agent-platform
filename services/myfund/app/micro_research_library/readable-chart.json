@@ -1,0 +1,199 @@
+{
+  "id": "component.readable_chart",
+  "version": "1.0.0",
+  "sections": {
+    "overview": "使用纯HTML/CSS绘制同一估值指标的可访问条形对比。标签包含真实数值，缺失不画零；没有历史数据就不画时间序列。",
+    "html": "<main><h1>公开市盈率比较</h1><p class=\"muted\">只比较同一指标；当前快照不是历史走势。</p><section class=\"panel\"><div class=\"controls\"><button id=\"chart-sort\">指标升序</button><button id=\"chart-refresh\" data-primary>刷新指标</button></div><p id=\"chart-state\" class=\"state\" role=\"status\" aria-live=\"polite\">加载中</p><div id=\"chart-rows\" role=\"list\" aria-label=\"公开市盈率对比\"></div><p class=\"muted\">零线居中，负值向左、正值向右；缺失数据保留空态。</p></section></main>",
+    "css": "*{box-sizing:border-box}body{margin:0;background:#fff;color:#151719;font:16px/1.6 \"Noto Serif SC\",\"Songti SC\",STSong,Georgia,serif}main{max-width:960px;margin:auto;padding:24px}h1{font-size:26px;margin:0 0 8px}h2{font-size:20px}p{margin:8px 0}.muted{color:#68748b}.panel{border:1px solid #e4e7ec;border-radius:12px;padding:20px;min-width:0}label{display:block}input,select,button{font:inherit;min-height:40px;border:1px solid #e4e7ec;border-radius:6px;padding:8px;max-width:100%}input,select{width:100%;background:#fff;color:#151719}button{cursor:pointer;background:#fff;color:#151719}button[data-primary]{background:#F31549;border-color:#F31549;color:#fff}button:disabled{opacity:.65;cursor:wait}:focus-visible{outline:2px solid #F31549;outline-offset:3px}.controls{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,120px) auto;gap:12px;align-items:end;margin:16px 0}.number{font-variant-numeric:tabular-nums}.price{font-size:32px;margin:8px 0}.state{color:#68748b;min-height:26px;overflow-wrap:anywhere}@media(max-width:600px){main{padding:16px}.panel{padding:16px}.controls{grid-template-columns:minmax(0,1fr)}h1{font-size:24px}}.chart-row{display:grid;grid-template-columns:100px minmax(0,1fr) 90px;gap:10px;align-items:center;padding:12px 0;border-bottom:1px solid #e4e7ec}.chart-track{position:relative;height:16px;background:#f4f5f7}.chart-track:before{content:\"\";position:absolute;left:50%;top:0;height:100%;border-left:1px solid #68748b}.chart-bar{position:absolute;top:2px;height:12px;background:#F31549}.metric{text-align:right;font-variant-numeric:tabular-nums}@media(max-width:600px){.chart-row{grid-template-columns:80px minmax(0,1fr) 70px;gap:6px}}",
+    "javascript": "function microFinite(value){if(value==null||value===''||typeof value==='boolean')return null;const n=Number(value);return Number.isFinite(n)?n:null;}\nfunction microFormat(value,unit='price'){const n=microFinite(value);if(n===null)return '—';const digits=unit==='nav'?4:2;return n.toLocaleString('zh-CN',{minimumFractionDigits:digits,maximumFractionDigits:digits});}\n(()=>{const targets=[{symbol:'600036',market:'CN'},{symbol:'AAPL',market:'US'}],container=document.querySelector('#chart-rows'),state=document.querySelector('#chart-state');let rows=[],revision=0;\nfunction render(){container.replaceChildren();const max=Math.max(1,...rows.map(row=>Math.abs(row.value||0)));for(const row of rows){const item=document.createElement('div');item.className='chart-row';item.setAttribute('role','listitem');if(row.value!==null)item.setAttribute('data-value',String(row.value));const name=document.createElement('span');name.textContent=row.symbol;const track=document.createElement('span');track.className='chart-track';track.setAttribute('aria-hidden','true');if(row.value!==null){const bar=document.createElement('span');bar.className='chart-bar';const width=Math.abs(row.value)/max*45;bar.style.width=width+'%';bar.style.left=(row.value<0?50-width:50)+'%';track.append(bar);}const value=document.createElement('span');value.className='metric';value.id='metric-'+row.symbol;value.textContent=microFormat(row.value);item.append(name,track,value);container.append(item);}}\nasync function load(){const ticket=++revision;state.textContent='加载中';state.setAttribute('aria-busy','true');const settled=await Promise.allSettled(targets.map(params=>window.invstbotMicro.basicAnalysis(params)));if(ticket!==revision)return;rows=settled.map((entry,index)=>{const metrics=entry.status==='fulfilled'?entry.value?.modules?.valuation?.metrics:null;const metric=Array.isArray(metrics)?metrics.find(item=>item.key==='pe_ttm'):null;return {...targets[index],value:microFinite(metric?.value),failed:entry.status==='rejected'};});render();state.textContent=rows.every(row=>row.failed)?'暂时无法读取，请重试':rows.every(row=>row.value===null)?'当前数据未提供市盈率':rows.some(row=>row.value===null)?'部分指标暂不可用':'已更新';state.setAttribute('aria-busy','false');}\ndocument.querySelector('#chart-sort').addEventListener('click',()=>{rows.sort((a,b)=>a.value===null?1:b.value===null?-1:a.value-b.value);render();});document.querySelector('#chart-refresh').addEventListener('click',load);load();})();",
+    "bridge": "const result=await window.invstbotMicro.basicAnalysis({symbol:'AAPL',market:'US'});const metrics=result?.modules?.valuation?.metrics;const pe=Array.isArray(metrics)?metrics.find(row=>row.key==='pe_ttm')?.value:null;",
+    "acceptance": [
+      {
+        "id": "readable_chart_normal",
+        "function_id": "readable_chart",
+        "description": "readable_chart：normal",
+        "scenario": "normal",
+        "actions": [],
+        "checks": [
+          {
+            "kind": "data_value",
+            "method": "basic_analysis",
+            "params": {
+              "symbol": "AAPL",
+              "market": "US"
+            },
+            "field": "modules.valuation.metrics.0.value",
+            "selector": "#metric-AAPL",
+            "decimals": 2
+          }
+        ]
+      },
+      {
+        "id": "readable_chart_empty",
+        "function_id": "readable_chart",
+        "description": "readable_chart：empty",
+        "scenario": "empty",
+        "actions": [],
+        "checks": [
+          {
+            "kind": "request",
+            "method": "basic_analysis",
+            "params": {
+              "symbol": "AAPL",
+              "market": "US"
+            },
+            "min_count": 1
+          },
+          {
+            "kind": "text",
+            "selector": "#chart-state",
+            "text_contains": "当前数据未提供市盈率"
+          },
+          {
+            "kind": "text",
+            "selector": "#metric-AAPL",
+            "text_contains": "—"
+          }
+        ]
+      },
+      {
+        "id": "readable_chart_missing",
+        "function_id": "readable_chart",
+        "description": "readable_chart：missing",
+        "scenario": "missing",
+        "actions": [],
+        "checks": [
+          {
+            "kind": "request",
+            "method": "basic_analysis",
+            "params": {
+              "symbol": "AAPL",
+              "market": "US"
+            },
+            "min_count": 1
+          },
+          {
+            "kind": "text",
+            "selector": "#chart-state",
+            "text_contains": "当前数据未提供市盈率"
+          },
+          {
+            "kind": "text",
+            "selector": "#metric-AAPL",
+            "text_contains": "—"
+          }
+        ]
+      },
+      {
+        "id": "readable_chart_upstream_error",
+        "function_id": "readable_chart",
+        "description": "readable_chart：upstream_error",
+        "scenario": "upstream_error",
+        "actions": [],
+        "checks": [
+          {
+            "kind": "request",
+            "method": "basic_analysis",
+            "params": {
+              "symbol": "AAPL",
+              "market": "US"
+            },
+            "min_count": 1
+          },
+          {
+            "kind": "text",
+            "selector": "#chart-state",
+            "text_contains": "暂时无法读取"
+          },
+          {
+            "kind": "text",
+            "selector": "#metric-AAPL",
+            "text_contains": "—"
+          }
+        ]
+      },
+      {
+        "id": "readable_chart_slow",
+        "function_id": "readable_chart",
+        "description": "readable_chart：slow",
+        "scenario": "slow",
+        "actions": [],
+        "checks": [
+          {
+            "kind": "text",
+            "selector": "#chart-state",
+            "text_contains": "加载中",
+            "phase": "initial"
+          },
+          {
+            "kind": "data_value",
+            "method": "basic_analysis",
+            "params": {
+              "symbol": "AAPL",
+              "market": "US"
+            },
+            "field": "modules.valuation.metrics.0.value",
+            "selector": "#metric-AAPL",
+            "decimals": 2
+          }
+        ]
+      },
+      {
+        "id": "readable_chart_refresh",
+        "function_id": "readable_chart",
+        "description": "readable_chart：normal",
+        "scenario": "normal",
+        "actions": [
+          {
+            "action": "click",
+            "selector": "#chart-refresh"
+          }
+        ],
+        "checks": [
+          {
+            "kind": "request",
+            "method": "basic_analysis",
+            "params": {
+              "symbol": "AAPL",
+              "market": "US"
+            },
+            "min_count": 2
+          },
+          {
+            "kind": "data_value",
+            "method": "basic_analysis",
+            "params": {
+              "symbol": "AAPL",
+              "market": "US"
+            },
+            "field": "modules.valuation.metrics.0.value",
+            "selector": "#metric-AAPL",
+            "decimals": 2
+          }
+        ]
+      },
+      {
+        "id": "readable_chart_sort",
+        "function_id": "readable_chart",
+        "description": "readable_chart：normal",
+        "scenario": "normal",
+        "actions": [
+          {
+            "action": "click",
+            "selector": "#chart-sort"
+          }
+        ],
+        "checks": [
+          {
+            "kind": "ordered",
+            "selector": ".chart-row",
+            "attribute": "data-value",
+            "order": "asc",
+            "min_count": 2
+          }
+        ]
+      }
+    ],
+    "notes": "manifest需basic_analysis；functions id=readable_chart，data_needs kind=stock_basic_analysis。真实业务按key找pe_ttm；模板data_value中的metrics.0.value对应服务器当前fixture，增加指标必须扩充可信field契约与明确验收，不能猜字段。此图不是K线、历史回测或收益率。"
+  }
+}

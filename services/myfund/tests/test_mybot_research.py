@@ -222,6 +222,8 @@ class ResearchAdapterTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(ctx["_mybot_full_catalog"])
         self.assertFalse(ctx["_accept_short_final"])
         self.assertEqual(ctx["_mybot_research_history"], history)
+        self.assertEqual(ctx["_mybot_research_findings_state"]["owner"],
+                         {"user_id": 71, "bot_id": 93, "run_id": 109})
         kwargs = runner.await_args.kwargs
         self.assertIs(kwargs["on_event"], callback)
         self.assertIs(kwargs["history"], history)

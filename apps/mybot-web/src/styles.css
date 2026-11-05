@@ -5045,6 +5045,7 @@ html[data-theme="dark"] .library-badge.tone-json { color: #e6b15a; }
 .turn-plan-card button:focus-visible, .turn-plan-card summary:focus-visible, .turn-connection-hint button:focus-visible { outline: 2px solid var(--focus-line); outline-offset: 3px; }
 .turn-plan-error { margin: 0 14px 12px; color: var(--danger); overflow-wrap: anywhere; }
 .turn-connection-hint { margin: 0 6px 8px; padding: 8px 10px; border-radius: 10px; background: var(--surface); color: var(--muted); font-size: 12px; line-height: 1.6; }
+.turn-failure-notice { margin: 0; background: var(--warn-bg); color: var(--warn-ink); font-size: 13px; }
 .execution-launcher { display: flex; align-items: center; gap: 7px; width: fit-content; min-height: 36px; margin: 0 0 8px 36px; padding: 2px 5px 2px 0; border: 0; background: transparent; cursor: pointer; color: var(--muted); }
 .execution-launcher .bot-face { flex-shrink: 0; }
 .execution-avatar { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; flex: 0 0 28px; pointer-events: none; transform-origin: 50% 70%; }

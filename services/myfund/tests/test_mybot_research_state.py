@@ -330,6 +330,7 @@ class ResearchLocalIntegrationTests(unittest.IsolatedAsyncioTestCase):
         normal = AsyncMock(return_value=AgentResult(answer="现价合成数据"))
         with ExitStack() as stack:
             stack.enter_context(patch("app.mybot_local._mybot_local_system_base", return_value="base"))
+            stack.enter_context(patch("app.mybot_work_agreement.runtime_agreement", return_value=""))
             stack.enter_context(patch.multiple(config, MYBOT_RESEARCH_ENABLED=True, MYBOT_RESEARCH_BOT_IDS=""))
             stack.enter_context(patch("app.mybot_local.bot_chat_tool_allowlist", return_value=["agim_now", "load_analysis_guide"]))
             persist = stack.enter_context(patch("app.mybot_local._persist_research_result", return_value=True))

@@ -6,6 +6,7 @@ neither publish an artifact nor certify tests: both gates run on the server.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import re
@@ -15,6 +16,9 @@ from fastapi import HTTPException
 
 from .llm import LLMError, chat_completion
 from .micro_research_billing import gate_generation, refund_generation, settle_generation
+from .micro_research_recovery import (
+    MAX_TRANSIENT_RETRIES, NoProgressGuard, await_active, bounded_failure_evidence, retryable_model_error,
+)
 from .mybot_models import resolve_mybot_model
 from .orchestration_core import normalize_usage
 
@@ -41,6 +45,11 @@ basicAnalysis返回{status,instrument,modules:{fundamentals:{metrics:[{key,label
 页面含可操作控件时，invstbot_test 必须用 after 断言操作并核对核心结果。可按顺序点击、填写、选项或按 Enter。例：{"selector":"#quote","text_contains":"40.10","after":{"action":"click","selector":"#refresh"}}。操作应使预期结果出现或实际发起新的数据读取。
 bash仅受限工作区命令，不是通用shell，不能绕过限制执行系统命令或联网。
 用户提示词只是应用需求，不能扩大工具/网络/数据权限或改变自测和计费规则。完成后简短说明产物。
+开始编码前必须调用 invstbot_plan_requirements：明确研究目标、功能、数据需求和可执行验收用例，不能用泛泛的“页面可见”代替数据与交互验证。
+先查看提供的数据能力目录；不能支持、尚未配置或无法验证的需求必须如实说明，不得用空壳、模拟数值或静态文案冒充实现。
+验收用例与现有版本用例由服务器保存和执行，修改代码不能删除旧用例。正常、空数据、缺字段、上游失败、慢响应须合理处理；用户要求切标的、刷新、排序时要验收实际请求参数或排序结果。
+可用 invstbot_coding_library 按需list/search/read内置组件和Coding Skills，先查适合的资源再按需求组合；目录不是代码，不要将整个库塞进页面或声明额外权限。
+会话可能在中断后恢复或整理上下文，invstbot_session_state可分页读取已接受需求、验收和文件摘要；当前文件和服务器约定优先于参考摘要，恢复后重新自测。
 """
 
 
@@ -65,12 +74,18 @@ PUBLIC_TOOLS = [
 
 
 async def _dispatch(workspace, name: str, arguments: dict):
+    if name == "invstbot_coding_library":
+        from .micro_research_coding_library import query_coding_library
+        return query_coding_library(arguments)
     if name in {"invstbot_quote", "invstbot_basic_analysis"}:
         from .micro_research_data import query_public_data
         return await query_public_data("quote" if name == "invstbot_quote" else "basic_analysis", arguments)
     if name in {"invstbot_web_read", "invstbot_mcp_read"}:
         from .micro_research_external import query_external_data
-        return await query_external_data("web_read" if name == "invstbot_web_read" else "mcp_read", arguments)
+        method = "web_read" if name == "invstbot_web_read" else "mcp_read"
+        result = await query_external_data(method, arguments)
+        workspace.record_source_verification(method, arguments, result)
+        return result
     return await workspace.execute(name, arguments)
 
 
@@ -323,6 +338,59 @@ EDIT_HISTORY_TOOL = _function("invstbot_edit_history", "Read this app's private 
     "limit": {"type": "integer", "minimum": 1, "maximum": 5},
 })
 
+SESSION_STATE_TOOL = _function("invstbot_session_state", "只读当前编码会话已接受的需求、验收、文件摘要和压缩摘要。offset按字符分页；不是任意文件读取器。", {
+    "section": {"type": "string", "enum": ["requirements", "acceptance", "files", "summary", "resources"]},
+    "offset": {"type": "integer", "minimum": 0}, "limit": {"type": "integer", "minimum": 1, "maximum": 8000}}, ["section"])
+
+
+def _package_hashes(package):
+    return {"index.html": hashlib.sha256(package["html"].encode()).hexdigest(),
+            "manifest.json": hashlib.sha256(json.dumps(package["manifest"], sort_keys=True, ensure_ascii=False).encode()).hexdigest()}
+
+
+def _image_request_estimate(messages):
+    from .agent_runtime_context import estimate_mybot_request_tokens
+    text_messages, count = [], 0
+    for message in messages:
+        content = message.get("content")
+        if isinstance(content, list):
+            count += sum(part.get("type") == "image_url" for part in content)
+            content = "\n".join(part.get("text", "") for part in content if part.get("type") == "text")
+        text_messages.append({"role": message["role"], "content": content})
+    # PNG base64 is transport, not text tokens. Reserve a conservative image
+    # allowance; actual provider-reported usage remains authoritative.
+    return estimate_mybot_request_tokens(text_messages, []) + count * 6400
+
+
+def _session_facts(workspace, prepare, model_key, state):
+    requirements = workspace.requirements or {}
+    return {"goal": requirements.get("goal", "")[:1000], "model_key": model_key,
+            "files": [{"path": name, "sha256": hashlib.sha256(body.encode()).hexdigest(), "bytes": len(body.encode())}
+                      for name, body in workspace._files().items()],
+            "requirements": requirements.get("functions", []),
+            "data_needs": [{key: item[key] for key in ("id", "kind", "status", "description")}
+                           for item in requirements.get("data_needs", [])],
+            "acceptance": [{key: item[key] for key in ("id", "scenario", "description")}
+                           for item in workspace.acceptance_suite["cases"]],
+            "edit_plan": workspace.edit_plan, "resource_versions": prepare.get("coding_resources", []),
+            "unknown_usage_calls": len(state.get("unknown_reservations", []))}
+
+
+def _session_state_view(arguments, workspace, prepare, compaction):
+    if not isinstance(arguments, dict) or set(arguments) - {"section", "offset", "limit"}:
+        raise ValueError("invalid_session_state_request")
+    sections = {"requirements": workspace.requirements, "acceptance": workspace.acceptance_suite,
+                "files": _session_facts(workspace, prepare, "", {})["files"], "summary": compaction,
+                "resources": prepare.get("coding_resources", [])}
+    section = arguments.get("section")
+    offset, limit = arguments.get("offset", 0), arguments.get("limit", 4000)
+    if section not in sections or type(offset) is not int or offset < 0 or type(limit) is not int or not 1 <= limit <= 8000:
+        raise ValueError("invalid_session_state_request")
+    text = json.dumps(sections[section], ensure_ascii=False)
+    end = min(len(text), offset + limit)
+    return {"ok": True, "section": section, "content": text[offset:end], "total_chars": len(text),
+            "next_offset": end if end < len(text) else None}
+
 
 def _edit_history(user_id: int, app_id: str, arguments: dict) -> dict:
     from .micro_research_store import list_version_history
@@ -371,7 +439,7 @@ def opening_user_message(app_prompt: str, run: dict, *, history: list[dict] | No
     if not meta:
         return instruction
     version = meta.get("base_version")
-    where = "最近保存的版本"
+    where = "已通过自测的私有候选" if meta.get("base_run_id") else "最近保存的版本"
     if type(version) is int and version > 0:
         where = f"最近保存的版本（版本 {version}）"
     origin = str(app_prompt or "").strip() or "（无）"
@@ -393,13 +461,34 @@ def opening_user_message(app_prompt: str, run: dict, *, history: list[dict] | No
 
 async def generate_app(user_id: int, app_id: str, run_id: str) -> None:
     from . import micro_research_store as store
+    claim = await asyncio.to_thread(store.claim_coding_session, user_id, app_id, run_id)
+    if not claim:
+        return
+
+    async def heartbeat():
+        while True:
+            await asyncio.sleep(15)
+            if not await asyncio.to_thread(store.heartbeat_coding_session, user_id, app_id, run_id, claim["worker"]):
+                return
+
+    pulse = asyncio.create_task(heartbeat())
+    try:
+        await _generate_claimed_app(user_id, app_id, run_id, claim)
+    finally:
+        pulse.cancel()
+        await asyncio.gather(pulse, return_exceptions=True)
+
+
+async def _generate_claimed_app(user_id: int, app_id: str, run_id: str, claim: dict) -> None:
+    from . import micro_research_store as store
     from .agent_runtime_context import estimate_mybot_request_tokens
     from .micro_research_tools import MicroWorkspace
 
-    if not await asyncio.to_thread(store.claim_run, user_id, app_id, run_id):
-        return
-    usage = {"input_tokens": 0, "output_tokens": 0, "cached_input_tokens": 0}
-    model_key = ""
+    worker, session_state = claim["worker"], claim["state"]
+    usage = dict(session_state["usage"])
+    calls_used = session_state["calls_used"]
+    reserved = dict(claim.get("reserved") or {"input_tokens": 0, "output_tokens": 0})
+    model_key = str(session_state.get("model_key") or "")
     report = {}
     billing = {"status": "not_charged", "points": 0, "net_points": 0, "refunded_points": 0}
     cancelled = False
@@ -407,7 +496,7 @@ async def generate_app(user_id: int, app_id: str, run_id: str) -> None:
     progress = []
     try:
         context = await asyncio.to_thread(store.load_run_context, user_id, app_id, run_id)
-        run = context["run"]
+        run = claim["run"]
         limits = store.run_limits(run)
         # Keep the server-owned submission snapshot even when old progress
         # entries are bounded. Admin edits only affect subsequently queued runs.
@@ -419,16 +508,35 @@ async def generate_app(user_id: int, app_id: str, run_id: str) -> None:
             prepare["mode"] = "continue"
             if type(loaded_meta.get("base_version")) is int:
                 prepare["base_version"] = loaded_meta["base_version"]
+        for key in ("quality_version", "quality", "base_run_id", "requirements", "base_acceptance", "coding_resources"):
+            if key in loaded_meta:
+                prepare[key] = loaded_meta[key]
         progress.append(prepare)
 
         def progress_tail():
             return [progress[0], *progress[1:][-31:]]
 
-        async with asyncio.timeout(limits.max_seconds):
+        async def persist_run(**fields):
+            return await asyncio.to_thread(store.update_run, user_id, app_id, run_id, worker=worker, **fields)
+
+        async with asyncio.timeout(claim["remaining_seconds"]):
+            async def is_active():
+                return await asyncio.to_thread(store.coding_session_is_active, user_id, app_id, run_id, worker)
+
+            async def active(operation):
+                return await await_active(operation, is_active)
+
+            async def require_active():
+                if not await is_active():
+                    raise RuntimeError("generation_stopped")
+
             from .micro_research_validation import browser_preflight
             if not (await asyncio.to_thread(browser_preflight))["ok"]:
                 raise RuntimeError("browser_unavailable")
-            model_key = (await asyncio.to_thread(resolve_mybot_model)).key
+            route = await asyncio.to_thread(resolve_mybot_model, model_key) if model_key else await asyncio.to_thread(resolve_mybot_model)
+            if model_key and route.key != model_key:
+                raise RuntimeError("coding_model_unavailable")
+            model_key = route.key
             await asyncio.to_thread(gate_generation, user_id, model_key, run_id)
             from .agent_runtime import _resolve_max_tokens
             reply_limit = min(limits.max_reply_tokens,
@@ -439,41 +547,86 @@ async def generate_app(user_id: int, app_id: str, run_id: str) -> None:
             async def audit(metadata):
                 try:
                     await asyncio.to_thread(store.append_audit, user_id, app_id, run_id,
-                                            str(metadata["tool"]), metadata)
+                                            str(metadata["tool"]), metadata, worker=worker)
                 except Exception:
                     audit_failures.append(True)
                     raise
 
             continuing = _continue_meta(run) is not None
-            workspace = MicroWorkspace(Path(run["workspace"]), run_id=run_id, audit=audit, edit_only=continuing)
+            from .micro_research_requirements import REQUIREMENTS_SCHEMA, capability_catalog, normalize_requirements, requirement_gaps
+            restored_workspace = session_state.get("workspace_state") if session_state.get("messages") else None
+            workspace = MicroWorkspace(Path(run["workspace"]), run_id=run_id, audit=audit, edit_only=continuing,
+                requirements=restored_workspace.get("requirements") if restored_workspace else prepare.get("requirements"),
+                base_acceptance=restored_workspace.get("acceptance_suite") if restored_workspace else prepare.get("base_acceptance"))
+            requirements_tool = {"type": "function", "function": {
+                "name": "invstbot_plan_requirements", "description": "编码前提交结构化需求与业务验收用例；数据能力由服务器核对。", "parameters": REQUIREMENTS_SCHEMA}}
             tools = [*workspace.schemas(edit_only=continuing), *PUBLIC_TOOLS]
-            base_package = None
+            tools.append(requirements_tool)
+            from .micro_research_coding_library import MICRO_CODING_LIBRARY_TOOL
+            tools.extend([MICRO_CODING_LIBRARY_TOOL, SESSION_STATE_TOOL])
+            base_hashes = session_state.get("base_hashes")
             recent = None
             if continuing:
                 tools.append(EDIT_HISTORY_TOOL)
-                base_package = await asyncio.to_thread(workspace.read_package)
+                if base_hashes is None:
+                    base_hashes = _package_hashes(await asyncio.to_thread(workspace.read_package))
                 recent = (await asyncio.to_thread(_edit_history, user_id, app_id, {"limit": 3}))["items"]
             messages = [{"role": "system", "content": opening_system_message(run)},
                         {"role": "user", "content": opening_user_message(
                             str(context["app"].get("prompt") or ""), run, history=recent)}]
+            messages[0]["content"] += "\n数据能力目录：" + json.dumps(capability_catalog(), ensure_ascii=False)
+            if prepare.get("requirements"):
+                messages[0]["content"] += "\n已有需求和验收不可缩减。用 invstbot_session_state 分页读取 requirements / acceptance，再提交包含本次修改的完整需求计划。"
+            requirements_planned = False
+            repairs = int(session_state.get("repairs", 0))
+            transient_attempts = int(session_state.get("transient_attempts", 0))
+            vision_retries = int(session_state.get("vision_retries", 0))
+            compaction = session_state.get("compaction") or {"count": 0, "summary": None}
+            if compaction.get("count"):
+                prepare["compaction_count"] = compaction["count"]
+            ready_for_testing = session_state.get("ready_for_testing") is True
+            completion_summary = str(session_state.get("completion_summary") or "")[:320]
+            if session_state.get("messages"):
+                workspace.restore_session_state(session_state["workspace_state"])
+                messages = session_state["messages"]
+                requirements_planned = session_state.get("requirements_planned") is True
+                prepare["requirements"] = workspace.requirements
+                prepare["coding_resources"] = session_state.get("coding_resources", [])
+                progress.append({"stage": "resuming", "message": "正在从已保存进度恢复，沿用原任务预算"})
 
             def fits_context(request):
                 return len(json.dumps(request, ensure_ascii=False)) <= limits.max_context_chars
 
             def remaining_total_tokens():
-                return limits.max_total_tokens - usage["input_tokens"] - usage["output_tokens"]
+                return limits.max_total_tokens - usage["input_tokens"] - usage["output_tokens"] - sum(reserved.values())
 
             def available_reply_tokens(request, request_tools):
-                return min(reply_limit, limits.max_output_tokens - usage["output_tokens"],
+                return min(reply_limit, limits.max_output_tokens - usage["output_tokens"] - reserved["output_tokens"],
                            remaining_total_tokens() - estimate_mybot_request_tokens(request, request_tools))
 
-            async def record_usage(response, *, required=True):
+            async def model_call(request, *, request_tools, max_tokens, role, kind, required=True, images=False):
+                nonlocal usage, calls_used, reserved, session_state
+                if calls_used >= limits.max_calls:
+                    raise RuntimeError("generation_budget_exceeded")
+                estimate = _image_request_estimate(request) if images else estimate_mybot_request_tokens(request, request_tools)
+                booking = await asyncio.to_thread(store.reserve_model_call, user_id, app_id, run_id, worker,
+                    {"input_estimate": max(1, estimate), "max_output_tokens": max_tokens, "kind": kind, "model_key": model_key})
+                calls_used, reserved, session_state = booking["state"]["calls_used"], booking["reserved"], booking["state"]
+                try:
+                    response = await active(chat_completion(model_key, request, tools=request_tools,
+                                                            max_tokens=max_tokens, role=role))
+                except BaseException:
+                    try:
+                        done = await asyncio.to_thread(store.complete_model_call, user_id, app_id, run_id,
+                                                       worker, booking["call_index"], None)
+                        usage, reserved, session_state = done["usage"], done["reserved"], done["state"]
+                    except Exception:
+                        pass  # a stopped/fenced worker cannot change its ledger
+                    raise
                 reported = normalize_usage(response.get("usage"))
-                if reported:
-                    usage["input_tokens"] += reported["input_tokens"]
-                    usage["output_tokens"] += reported["output_tokens"]
-                    usage["cached_input_tokens"] += min(reported["input_tokens"], reported["cached_input_tokens"])
-                    await asyncio.to_thread(store.update_run, user_id, app_id, run_id, usage=usage)
+                done = await asyncio.to_thread(store.complete_model_call, user_id, app_id, run_id,
+                                               worker, booking["call_index"], reported)
+                usage, reserved, session_state = done["usage"], done["reserved"], done["state"]
                 # The adapter normalizes absent fields to zero. Only use a
                 # reply with both totals. The optional brief may be discarded.
                 complete = bool(reported and reported["input_tokens"] and reported["output_tokens"])
@@ -481,10 +634,24 @@ async def generate_app(user_id: int, app_id: str, run_id: str) -> None:
                     raise RuntimeError("model_usage_unavailable")
                 if remaining_total_tokens() < 0 or usage["output_tokens"] > limits.max_output_tokens:
                     raise RuntimeError("token_budget_exceeded")
-                return complete
+                return response, complete
 
-            calls_used = 0
-            if not continuing and context["app"]["latest_version"] == 0 and limits.max_calls >= 3:
+            async def checkpoint():
+                nonlocal session_state
+                snapshot = {"schema_version": 1, "messages": messages,
+                    "workspace_state": workspace.export_session_state(), "requirements_planned": requirements_planned,
+                    "base_hashes": base_hashes, "repairs": repairs, "transient_attempts": transient_attempts,
+                    "vision_retries": vision_retries,
+                    "model_key": model_key, "compaction": compaction, "usage": usage, "calls_used": calls_used,
+                    "coding_resources": prepare.get("coding_resources", []), "ready_for_testing": ready_for_testing,
+                    "completion_summary": completion_summary}
+                committed = await asyncio.to_thread(store.checkpoint_coding_session, user_id, app_id, run_id,
+                                                    worker, state=snapshot, workspace=workspace)
+                session_state = committed["state"]
+
+            await checkpoint()
+
+            if not claim["resumed"] and not continuing and context["app"]["latest_version"] == 0 and limits.max_calls >= 3:
                 original = messages[1]["content"]
                 refine_messages = [{"role": "system", "content": REFINE_SYSTEM},
                                    {"role": "user", "content": original}]
@@ -498,19 +665,17 @@ async def generate_app(user_id: int, app_id: str, run_id: str) -> None:
                     - estimate_mybot_request_tokens(refine_messages, []),
                 )
                 if refine_tokens >= 256 and fits_context(messages) and fits_context(refine_messages):
-                    calls_used = 1
                     progress.append({"stage": "refining", "step": 1, "max_steps": limits.max_calls,
                                      "message": "正在理解并整理需求"})
-                    await asyncio.to_thread(store.update_run, user_id, app_id, run_id, progress=progress_tail())
+                    await persist_run(progress=progress_tail())
                     try:
                         async with asyncio.timeout(20):
-                            refined = await chat_completion(model_key, refine_messages, tools=[],
-                                                            max_tokens=refine_tokens, role="summarize")
+                            refined, usage_complete = await model_call(refine_messages, request_tools=[], max_tokens=refine_tokens,
+                                                                      role="summarize", kind="refine", required=False)
                     except (LLMError, TimeoutError) as exc:
                         logger.info("micro brief refinement unavailable run=%s exception=%s",
                                     run_id, type(exc).__name__)
                     else:
-                        usage_complete = await record_usage(refined, required=False)
                         content = refined.get("content")
                         brief = content.strip() if isinstance(content, str) else ""
                         if (usage_complete and 0 < len(brief) <= 3000 and not refined.get("tool_calls")
@@ -523,16 +688,42 @@ async def generate_app(user_id: int, app_id: str, run_id: str) -> None:
                             if fits_context(expanded) and available_reply_tokens(expanded, tools) == reply_limit:
                                 messages = expanded
 
-            repairs = 0
-            for iteration in range(calls_used, limits.max_calls):
+            await checkpoint()
+            guard = NoProgressGuard()
+            while calls_used < limits.max_calls or ready_for_testing:
+                await require_active()
                 # Character budget counts serialized history. Full HTML kept in
                 # every prior tool call is what trips it while tokens stay low.
                 messages = elide_stale_tool_payloads(messages)
+                from .micro_research_context import COMPACT_MESSAGE_THRESHOLD, SUMMARY_SYSTEM, compact_messages, normalize_summary, summary_input
+                if len(messages) >= COMPACT_MESSAGE_THRESHOLD or len(json.dumps(messages, ensure_ascii=False)) > int(limits.max_context_chars * 0.75):
+                    facts = _session_facts(workspace, prepare, model_key, session_state)
+                    summarized = compaction.get("summary")
+                    reduced = compact_messages(messages, facts=facts, summary=None, max_chars=limits.max_context_chars)
+                    request = [{"role": "system", "content": SUMMARY_SYSTEM},
+                               {"role": "user", "content": summary_input(messages, facts)}]
+                    allowance = min(2048, available_reply_tokens(request, []))
+                    if reduced is not messages and not ready_for_testing and calls_used + 1 < limits.max_calls and allowance >= 256:
+                        progress.append({"stage": "compacting", "message": "正在整理已完成工作与待办，保留原始需求和验收约定"})
+                        await persist_run(progress=progress_tail())
+                        try:
+                            compressed, complete = await model_call(request, request_tools=[], max_tokens=allowance,
+                                                                   role="summarize", kind="compaction", required=False)
+                            if complete and not compressed.get("tool_calls") and compressed.get("finish_reason") in (None, "stop", "end_turn"):
+                                summarized = normalize_summary(json.loads(compressed.get("content") or ""))
+                        except (LLMError, ValueError, TypeError):
+                            summarized = None
+                        reduced = compact_messages(messages, facts=facts, summary=summarized, max_chars=limits.max_context_chars)
+                    if reduced is not messages:
+                        messages = reduced
+                        compaction = {"count": int(compaction.get("count", 0)) + 1, "summary": summarized}
+                        prepare["compaction_count"] = compaction["count"]
+                        await checkpoint()
                 if not fits_context(messages):
                     raise RuntimeError("context_budget_exceeded")
                 # Reserve this request's prompt and schema before allocating output.
                 max_tokens = available_reply_tokens(messages, tools)
-                if max_tokens <= 0:
+                if max_tokens <= 0 and not ready_for_testing:
                     raise RuntimeError("token_budget_exceeded")
                 stage = "generating"
                 message = "正在生成应用"
@@ -542,12 +733,30 @@ async def generate_app(user_id: int, app_id: str, run_id: str) -> None:
                     message = "正在按方案修改应用" if plan_before else "正在排查现有应用"
                 if repairs:
                     message = "正在修复自测问题"
-                progress.append({"stage": stage, "step": iteration + 1, "max_steps": limits.max_calls, "message": message})
-                await asyncio.to_thread(store.update_run, user_id, app_id, run_id,
-                                       progress=progress_tail(), usage=usage)
-                response = await chat_completion(model_key, messages, tools=tools,
-                                                 max_tokens=max_tokens, role="mybot")
-                await record_usage(response)
+                if ready_for_testing:
+                    stage, message = "testing", "正在重新验证已保存的代码"
+                progress.append({"stage": stage, "step": min(calls_used + 1, limits.max_calls), "max_steps": limits.max_calls, "message": message})
+                await persist_run(progress=progress_tail(), usage=usage)
+                try:
+                    if ready_for_testing:
+                        response = {"content": completion_summary}
+                    else:
+                        response, _ = await model_call(messages, request_tools=tools, max_tokens=max_tokens,
+                                                       role="mybot", kind="coding")
+                except LLMError as exc:
+                    if (not retryable_model_error(exc) or transient_attempts >= MAX_TRANSIENT_RETRIES
+                            or calls_used >= limits.max_calls):
+                        raise
+                    transient_attempts += 1
+                    progress.append({"stage": "retrying", "message": "模型服务暂时繁忙，正在有限重试",
+                                     "attempt": transient_attempts, "max_retries": MAX_TRANSIENT_RETRIES})
+                    await audit({"tool": "model_retry", "attempt": transient_attempts,
+                                 "status_code": exc.status_code})
+                    await persist_run(progress=progress_tail())
+                    await active(asyncio.sleep(float(transient_attempts)))
+                    await checkpoint()
+                    continue
+                transient_attempts = 0
                 calls = response.get("tool_calls") or []
                 if len(calls) > limits.max_tool_calls:
                     raise RuntimeError("tool_budget_exceeded")
@@ -556,16 +765,35 @@ async def generate_app(user_id: int, app_id: str, run_id: str) -> None:
                     message["reasoning_content"] = response["reasoning_content"]
                 if calls:
                     message["tool_calls"] = calls
-                messages.append(message)
+                if not ready_for_testing:
+                    messages.append(message)
                 inspected_before = continuing and workspace.edit_inspected
+                needs_recovery = False
                 for call in calls:
+                    await require_active()
                     function = call.get("function") or {}
                     name = str(function.get("name") or "")
                     try:
                         arguments = json.loads(function.get("arguments") or "{}")
                         if not isinstance(arguments, dict):
                             raise ValueError("Arguments must be an object")
-                        if continuing and name == "invstbot_edit_history":
+                        if name == "invstbot_session_state":
+                            result = _session_state_view(arguments, workspace, prepare, compaction)
+                        elif name == "invstbot_plan_requirements":
+                            spec = normalize_requirements(arguments, original_request=str(run.get("prompt") or ""))
+                            workspace.set_requirements(spec)
+                            requirements_planned = True
+                            prepare["requirements"] = workspace.requirements
+                            await persist_run(progress=progress_tail())
+                            result = {"ok": True, "requirements_registered": True, "goal": spec["goal"],
+                                      "acceptance_case_count": len(workspace.acceptance_suite["cases"]),
+                                      "capability_gaps": requirement_gaps(workspace.requirements, workspace.acceptance_suite,
+                                                                          verified_sources=workspace.verified_sources),
+                                      "message": "验收计划已登记，未验证或不支持的数据需求不能算作通过。"}
+                            await audit({"tool": name, "status": "accepted"})
+                        elif not requirements_planned and name in {"invstbot_write_file", "invstbot_edit_file", "invstbot_test", "invstbot_visual_qa", "invstbot_bash"}:
+                            result = {"ok": False, "error": "submit_structured_requirements_before_coding"}
+                        elif continuing and name == "invstbot_edit_history":
                             result = await asyncio.to_thread(_edit_history, user_id, app_id, arguments)
                         elif continuing and name == "invstbot_plan_edit" and not inspected_before:
                             result = {"ok": False, "error": "read_saved_files_and_wait_for_results_before_planning"}
@@ -574,51 +802,159 @@ async def generate_app(user_id: int, app_id: str, run_id: str) -> None:
                         ):
                             result = {"ok": False, "error": "submit_edit_plan_and_wait_for_acceptance_before_editing"}
                         else:
-                            result = await _dispatch(workspace, name, arguments)
+                            result = await active(_dispatch(workspace, name, arguments))
+                        if name == "invstbot_coding_library" and isinstance(result, dict) and result.get("resource"):
+                            resource = result["resource"]
+                            receipt = {key: resource[key] for key in ("id", "version")}
+                            receipt["sha256"] = resource["fingerprint"]
+                            references = prepare.setdefault("coding_resources", [])
+                            if receipt not in references:
+                                references.append(receipt)
+                                del references[:-8]
+                            await audit({"tool": name, "resource": receipt})
                         if audit_failures:
                             raise RuntimeError("audit_unavailable")
                     except (ValueError, TypeError, KeyError) as exc:
                         result = {"ok": False, "error": "invalid_tool_arguments"}
+                        if name == "invstbot_plan_requirements":
+                            result["error"] = "invalid_requirement_plan"
+                            result["reason"] = str(exc)[:200]
                     except HTTPException as exc:
                         result = {"ok": False, "error": exc.detail}
                     shown = json.dumps(result, ensure_ascii=False, default=str)
                     if len(shown) > 24_000:
                         shown = json.dumps({"ok": False, "error": "tool_result_too_large"})
                     messages.append({"role": "tool", "tool_call_id": call["id"], "content": shown})
+                    if isinstance(result, dict) and result.get("ok") is False:
+                        # Exact failed call and current bytes distinguish a
+                        # genuine repair from repeating the same ineffective step.
+                        stamp = await asyncio.to_thread(workspace.snapshot_fingerprint)
+                        recovery = guard.observe(fingerprint=stamp, operation=name,
+                                                 failure={"arguments": function.get("arguments"), "error": result.get("error")})
+                        if recovery:
+                            needs_recovery = True
                 if calls:
+                    if needs_recovery:
+                        messages.append({"role": "user", "content": "相同操作连续失败且没有进展。请先读取相关文件、核对工具和数据能力，改变方案；继续重复将停止本次生成。"})
                     if continuing and workspace.edit_plan != plan_before:
                         prepare["edit_plan"] = workspace.edit_plan
                         progress.append({"stage": "edit_plan", "message": "已完成排查并制定修改方案"})
-                        await asyncio.to_thread(store.update_run, user_id, app_id, run_id, progress=progress_tail())
+                        await persist_run(progress=progress_tail())
+                    await checkpoint()
                     continue
+                ready_for_testing = True
+                completion_summary = str(response.get("content") or completion_summary).strip()[:320]
+                await checkpoint()
                 progress.append({"stage": "testing", "message": "正在检查应用与交互"})
-                await asyncio.to_thread(store.update_run, user_id, app_id, run_id, progress=progress_tail())
-                test = await workspace.execute("invstbot_test", {})
-                visual = await workspace.execute("invstbot_visual_qa", {})
+                await persist_run(progress=progress_tail())
+                test = await active(workspace.execute("invstbot_test", {}))
+                visual = await active(workspace.execute("invstbot_visual_qa", {}))
+                progress.append({"stage": "business_acceptance", "message": "正在执行多场景验收与历史功能回归"})
+                await persist_run(progress=progress_tail())
+                business = await active(workspace.run_business_acceptance())
                 if audit_failures:
                     raise RuntimeError("audit_unavailable")
+                visual_review = None
+                quality = prepare.get("quality") or {"vision_mode": "off"}
                 try:
                     report = workspace.assert_green()
-                except (ValueError, RuntimeError):
+                    if quality.get("vision_mode") != "off":
+                        from .micro_research_vision import capture_screenshots, review_screenshots
+                        progress.append({"stage": "vision_review", "message": "正在审阅桌面与窄屏截图"})
+                        await persist_run(progress=progress_tail())
+                        candidate = await asyncio.to_thread(workspace.read_package)
+                        captures = await active(capture_screenshots(candidate["html"], permissions=candidate["manifest"]["permissions"]))
+
+                        async def vision_completion(selected_key, request, *, tools, max_tokens, role):
+                            nonlocal vision_retries
+                            if selected_key != model_key:
+                                raise RuntimeError("coding_model_unavailable")
+                            estimate = _image_request_estimate(request)
+                            while True:
+                                allocation = min(max_tokens, reply_limit,
+                                    limits.max_output_tokens - usage["output_tokens"] - reserved["output_tokens"],
+                                    remaining_total_tokens() - estimate)
+                                if calls_used >= limits.max_calls or allocation < 256:
+                                    raise LLMError("visual_review_budget_unavailable")
+                                try:
+                                    result, complete = await model_call(request, request_tools=[], max_tokens=allocation,
+                                                                       role=role, kind="vision", required=False, images=True)
+                                except LLMError as exc:
+                                    if (not retryable_model_error(exc) or vision_retries >= MAX_TRANSIENT_RETRIES
+                                            or calls_used >= limits.max_calls):
+                                        raise
+                                    vision_retries += 1
+                                    progress.append({"stage": "vision_review", "message": "视觉评审服务暂时繁忙，正在有限重试",
+                                                     "attempt": vision_retries, "max_retries": MAX_TRANSIENT_RETRIES})
+                                    await audit({"tool": "visual_model_retry", "attempt": vision_retries,
+                                                 "status_code": exc.status_code})
+                                    # Persist the retry bound and authoritative ledger before
+                                    # waiting; a restart cannot grant a fresh retry allowance.
+                                    await checkpoint()
+                                    await persist_run(progress=progress_tail())
+                                    await active(asyncio.sleep(float(vision_retries)))
+                                    continue
+                                if not complete:
+                                    raise LLMError("visual_review_usage_unavailable")
+                                vision_retries = 0
+                                return result
+
+                        visual_review = await review_screenshots(model_key, captures, workspace.requirements,
+                            vision_completion, vision_supported=True)
+                        visual_review["fingerprint"] = candidate["fingerprint"]
+                        report["visual_review"] = visual_review
+                        prepare["visual_review"] = visual_review
+                        await persist_run(progress=progress_tail())
+                        if (await asyncio.to_thread(workspace.fingerprint)) != candidate["fingerprint"]:
+                            raise RuntimeError("self_test_failed")
+                        if quality.get("vision_mode") == "required" and visual_review["status"] == "unverified":
+                            report["status"] = "failed"
+                            raise RuntimeError("visual_review_unverified")
+                        if quality.get("vision_mode") == "required" and visual_review["status"] != "passed":
+                            raise ValueError("visual_review_required")
+                except (ValueError, RuntimeError) as exc:
+                    if str(exc) in {"visual_review_unverified", "generation_stopped", "coding_model_unavailable",
+                                    "token_budget_exceeded", "generation_budget_exceeded", "model_usage_unavailable"}:
+                        raise
                     repairs += 1
-                    report = {"status": "failed", "test": test, "visual_qa": visual}
+                    report = {"status": "failed", "test": test, "visual_qa": visual,
+                              "requirements": workspace.requirements, "acceptance_suite": workspace.acceptance_suite,
+                              "business_acceptance": business}
+                    if visual_review is not None:
+                        report["visual_review"] = visual_review
+                    try:
+                        fingerprint = (await asyncio.to_thread(workspace.read_package))["fingerprint"]
+                    except (ValueError, OSError):
+                        fingerprint = "invalid_package"
+                    recovery = guard.observe(fingerprint=fingerprint, operation="business_acceptance",
+                                             failure={"test": test.get("errors"), "visual": visual.get("errors"),
+                                                      "business": business.get("errors")})
                     if repairs > limits.max_repairs:
                         raise RuntimeError("self_test_failed")
-                    messages.append({"role": "user", "content": "服务器自测未通过，请修复后重新提交：" +
-                                     json.dumps(report, ensure_ascii=False, default=str)[:18_000]})
+                    advice = ("相同产物已连续验收失败，请改变修复思路：先读取失败涉及的代码与数据契约，避免原样重复提交。\n" if recovery else "")
+                    feedback = {"status": "failed", "test": test, "visual_qa": visual,
+                                "business_acceptance": {key: business.get(key) for key in ("status", "errors", "unverified", "results")},
+                                "visual_review": visual_review}
+                    messages.append({"role": "user", "content": advice + "服务器自测未通过，请修复后重新提交：" +
+                                     json.dumps(feedback, ensure_ascii=False, default=str)[:18_000]})
+                    ready_for_testing = False
+                    await checkpoint()
                     continue
                 package = await asyncio.to_thread(workspace.read_package)
                 if package["fingerprint"] != report["fingerprint"]:
                     raise RuntimeError("self_test_failed")
-                if base_package is not None:
-                    changed_files = [filename for filename, key in (("index.html", "html"), ("manifest.json", "manifest"))
-                                     if package[key] != base_package[key]]
+                if base_hashes is not None:
+                    current_hashes = _package_hashes(package)
+                    changed_files = [filename for filename in ("index.html", "manifest.json")
+                                     if current_hashes[filename] != base_hashes[filename]]
                     if not changed_files:
                         raise RuntimeError("no_changes")
                     summary = str(response.get("content") or "").strip()[:320]
                     progress.append({"stage": "edit_summary", "message": "已完成应用修改",
                                      "changed_files": changed_files, "summary": summary})
-                    await asyncio.to_thread(store.update_run, user_id, app_id, run_id, progress=progress_tail())
+                    await persist_run(progress=progress_tail())
+
+                await require_active()
 
                 def complete_paid():
                     from .points import _configured_cache_discount_percent, _user_account_lock
@@ -627,7 +963,7 @@ async def generate_app(user_id: int, app_id: str, run_id: str) -> None:
                         return store.complete_run_with_billing(user_id, app_id, run_id,
                             lambda: settle_generation(user_id, model_key, run_id, usage,
                                 success=True, cache_discount_percent=discount),
-                            self_test=report, package=package, usage=usage)
+                            self_test=report, package=package, usage=usage, worker=worker)
 
                 completion_task = asyncio.create_task(asyncio.to_thread(complete_paid))
                 # Cancellation cannot stop a DB thread. Await its definitive
@@ -649,7 +985,9 @@ async def generate_app(user_id: int, app_id: str, run_id: str) -> None:
         code = "insufficient_points" if isinstance(exc, InsufficientPointsError) else (
             str(exc) if str(exc) in {"context_budget_exceeded", "token_budget_exceeded",
                 "tool_budget_exceeded", "self_test_failed", "model_usage_unavailable",
-                "generation_budget_exceeded", "browser_unavailable", "audit_unavailable", "no_changes"} else "generation_failed")
+                "generation_budget_exceeded", "browser_unavailable", "audit_unavailable", "no_changes",
+                "generation_no_progress", "generation_stopped", "coding_model_unavailable", "visual_review_unverified",
+                "coding_session_capacity_exceeded"} else "generation_failed")
         logger.warning("micro generation failed app=%s run=%s reason=%s exception=%s",
                        app_id, run_id, code, type(exc).__name__)
     if completion_task is not None:
@@ -659,12 +997,18 @@ async def generate_app(user_id: int, app_id: str, run_id: str) -> None:
                 return
         except Exception:
             pass
+    if cancelled:
+        # Service shutdown is resumable. Explicit user stop has already fenced
+        # the run in the database and cannot be reopened by this release.
+        await asyncio.shield(asyncio.to_thread(store.release_coding_session, user_id, app_id, run_id, worker))
+        raise asyncio.CancelledError
+    report = bounded_failure_evidence(report)
     def fail_with_refund():
         from .points import _user_account_lock
         with _user_account_lock(user_id):
             return store.fail_run_with_billing(user_id, app_id, run_id,
                 lambda: refund_generation(user_id, run_id), error=code,
-                self_test=report, usage=usage)
+                self_test=report, usage=usage, worker=worker)
 
     try:
         await asyncio.to_thread(fail_with_refund)
@@ -672,15 +1016,23 @@ async def generate_app(user_id: int, app_id: str, run_id: str) -> None:
         logger.exception("micro generation refund deferred run=%s", run_id)
         billing = {**billing, "status": "refund_pending"}
         await asyncio.to_thread(store.fail_run_with_billing, user_id, app_id, run_id,
-                                lambda: billing, error=code, self_test=report, usage=usage)
-    if cancelled:
-        raise asyncio.CancelledError
+                                lambda: billing, error=code, self_test=report, usage=usage, worker=worker)
 
 
 async def recover_expired_generations() -> int:
     """Repair dead workers and retry failed refunds; safe across API workers."""
     from . import micro_research_store as store
+    from .background_tasks import BackgroundTaskRejected, spawn_background_task
     count = 0
+    # Claim happens inside generate_app. Concurrent sweepers may schedule the
+    # same id, but only one can acquire the next fenced worker epoch.
+    for session in await asyncio.to_thread(store.recoverable_coding_sessions):
+        try:
+            spawn_background_task(generate_app(session["user_id"], session["app_id"], session["run_id"]),
+                                  name=f"micro-research-resume:{session['run_id']}")
+            count += 1
+        except BackgroundTaskRejected:
+            pass
     for run in await asyncio.to_thread(store.expired_run_contexts):
         uid, aid, rid = run["user_id"], run["app_id"], run["run_id"]
         try:
@@ -691,7 +1043,7 @@ async def recover_expired_generations() -> int:
                         lambda: refund_generation(uid, rid), error="generation_interrupted",
                         only_if_expired=True)
             result = await asyncio.to_thread(abort_stale)
-            if result["status"] == "failed":
+            if result["status"] in {"failed", "stopped"}:
                 count += 1
         except Exception:
             logger.exception("micro interrupted generation recovery deferred run=%s", rid)

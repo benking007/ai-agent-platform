@@ -1,0 +1,13 @@
+{
+  "id": "skill.research_panel",
+  "version": "1.0.0",
+  "sections": {
+    "overview": "这是微应用内部Coding Skill，不是Codex技能，也不授予任何工具权限。按用户问题选取组件，保留既有交互与回归用例；组件只是开发参考，不能自证产物完成。",
+    "html": "",
+    "css": "",
+    "javascript": "function microFinite(value){if(value==null||value===''||typeof value==='boolean')return null;const n=Number(value);return Number.isFinite(n)?n:null;}\nfunction microFormat(value,unit='price'){const n=microFinite(value);if(n===null)return '—';const digits=unit==='nav'?4:2;return n.toLocaleString('zh-CN',{minimumFractionDigits:digits,maximumFractionDigits:digits});}",
+    "bridge": "// 仅使用已经存在的公开bridge，不改注册表或权限。\nconst quote=await window.invstbotMicro.quote({symbol:'AAPL',market:'US'});\nconst analysis=await window.invstbotMicro.basicAnalysis({symbol:'AAPL',market:'US'});\n// webRead / mcp须先通过生成器真实probe并绑定对应来源，不能猜MCP工具或字段。",
+    "acceptance": [],
+    "notes": "1. 先读原需求和可信capability catalog，再用invstbot_plan_requirements登记goal/functions/data_needs/acceptance。静态标题不能代替数据绑定和交互验收。\n2. 用库list/search发现资源，只read需要的资源/sections；选片段合并到manifest.json与index.html，不新增文件、依赖、CDN、fetch、存储、表单、导航或SVG。\n3. quote/basicAnalysis仅公开股票CN/HK/US能力。网页只读文本、MCP仅管理员登记只读工具；基金净值、黄金专用数据、私有持仓、视频OCR、定时任务不能由本库补出来。\n4. microFinite区分null/空串/布尔与真实0。股票/ETF/黄金价格若已有合法输入则显示2位；单位净值若由其他已授权上下文明确提供则显示4位。format(unit='nav')只是格式函数，不代表此微应用新增净值接口。计算、排序与图表使用原始数值，不用显示字符串反算。\n5. 先渲染标题与加载状态，再异步取数；区分空数据、缺字段与上游错误；保留来源时间、单位、货币及必要口径，不伪造0、随机值或历史走势。读取参数与显示标的要一致。\n6. 继续修改先read/grep现有文件、提交edit plan，再做唯一精确片段替换。已接受需求与旧case不可静默删除；确需变更范围时明确暴露冲突。\n7. 先运行test与visual_qa，再由服务器执行P1 business_acceptance。数据功能覆盖normal/empty/missing/upstream_error/slow，正常场景必须data_value；切标的、刷新、筛选、排序分别验证参数、次数、行数、数值顺序。\n8. 来源probe证明当次只读访问成功；模拟浏览器用例证明已声明行为，不证明全部自然语言需求或线上数据准确性。未验证与不支持要如实展示，不宣称全验收。"
+  }
+}

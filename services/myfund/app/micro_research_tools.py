@@ -18,8 +18,12 @@ from typing import Any, Callable
 
 from .micro_research_validation import (
     ALLOWED_FILES, ASSERTION_ACTIONS, DESIGN_GUIDE, MAX_ACTION_ASSERTIONS, MAX_FILE_BYTES, MAX_PACKAGE_BYTES,
-    MicroPolicyError, package_fingerprint, run_browser_check, validate_assertions,
+    MicroPolicyError, package_fingerprint, run_browser_check, run_business_acceptance, validate_assertions,
     validate_package,
+)
+from .micro_research_requirements import (
+    merge_acceptance, normalize_requirements, requirement_gaps, validate_acceptance_report,
+    validate_acceptance_suite, validate_observed_sources, validate_requirement_capacity, validate_verified_sources,
 )
 
 
@@ -99,7 +103,8 @@ class MicroWorkspace:
     ``assert_green`` can consume the server's persisted report on a later request;
     callers must never accept such evidence from an HTTP client or generated file.
     """
-    def __init__(self, root: str | Path, *, run_id: str = "", audit: Callable | None = None, edit_only: bool = False):
+    def __init__(self, root: str | Path, *, run_id: str = "", audit: Callable | None = None, edit_only: bool = False,
+                 requirements: dict | None = None, base_acceptance: dict | None = None):
         path = Path(root)
         if not path.is_absolute():
             raise MicroPolicyError("trusted_absolute_workspace_root_required")
@@ -121,6 +126,176 @@ class MicroWorkspace:
         self._assertions: dict[str, dict[str, list[dict] | None]] = {}
         self._assertion_quota_exceeded = False
         self._lock = asyncio.Lock()
+        self._requirements: dict | None = None
+        self._base_acceptance = validate_acceptance_suite({"schema_version": 1, "cases": []} if base_acceptance is None else base_acceptance)
+        self._acceptance_suite = self._base_acceptance
+        self._verified_sources: list[dict] = []
+        if requirements is not None:
+            self.set_requirements(requirements)
+
+    @property
+    def requirements(self) -> dict | None:
+        return json.loads(json.dumps(self._requirements))
+
+    @property
+    def acceptance_suite(self) -> dict:
+        return json.loads(json.dumps(self._acceptance_suite))
+
+    @property
+    def verified_sources(self) -> list[dict]:
+        return json.loads(json.dumps(self._verified_sources))
+
+    def export_session_state(self) -> dict:
+        """Private server checkpoint; green reports must be rerun after restore."""
+        fingerprint = self.snapshot_fingerprint()
+        assertions = self._assertions.get(fingerprint, {})
+        state = {"schema_version": 1, "fingerprint": fingerprint,
+                "requirements": self.requirements, "acceptance_suite": self.acceptance_suite,
+                "read_paths": sorted(self._read_paths), "inspected_paths": sorted(self._inspected_paths),
+                "edit_plan": self.edit_plan, "verified_sources": self.verified_sources,
+                "assertions": json.loads(json.dumps(assertions)),
+                "assertion_quota_exceeded": self._assertion_quota_exceeded}
+        raw = json.dumps(state, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+        if len(raw.encode()) > 256 * 1024:
+            raise MicroPolicyError("coding_checkpoint_capacity_exceeded")
+        return json.loads(raw)
+
+    def restore_session_state(self, state: dict) -> None:
+        if (not isinstance(state, dict) or set(state) != {"schema_version", "fingerprint", "requirements",
+                "acceptance_suite", "read_paths", "inspected_paths", "edit_plan", "verified_sources", "assertions", "assertion_quota_exceeded"}
+                or type(state.get("schema_version")) is not int or state["schema_version"] != 1
+                or state.get("fingerprint") != self.snapshot_fingerprint()):
+            raise MicroPolicyError("coding_checkpoint_artifact_mismatch")
+        raw = json.dumps(state, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+        if len(raw.encode()) > 256 * 1024:
+            raise MicroPolicyError("coding_checkpoint_capacity_exceeded")
+        state = json.loads(raw)
+        suite = validate_acceptance_suite(state["acceptance_suite"])
+        retained_cases = {row["id"]: row for row in suite["cases"]}
+        if any(retained_cases.get(row["id"]) != row for row in self._acceptance_suite["cases"]):
+            raise MicroPolicyError("coding_checkpoint_acceptance_regression")
+        requirements = None
+        if state["requirements"] is not None:
+            requirements = normalize_requirements(state["requirements"], original_request=state["requirements"].get("original_request"))
+            merge_acceptance(suite, requirements)
+            for row in requirements["acceptance"]:
+                if row not in suite["cases"]:
+                    raise MicroPolicyError("coding_checkpoint_acceptance_incomplete")
+            if self._requirements is not None:
+                for field in ("functions", "data_needs", "acceptance"):
+                    current = {row["id"]: row for row in requirements[field]}
+                    if any(current.get(row["id"]) != row for row in self._requirements[field]):
+                        raise MicroPolicyError("coding_checkpoint_requirements_regression")
+            validate_requirement_capacity(requirements, suite)
+        elif suite["cases"]:
+            raise MicroPolicyError("coding_checkpoint_requirements_missing")
+        elif self._requirements is not None:
+            raise MicroPolicyError("coding_checkpoint_requirements_regression")
+        for field in ("read_paths", "inspected_paths"):
+            paths = state[field]
+            if (not isinstance(paths, list) or len(paths) > 2 or any(not isinstance(path, str) or path not in ALLOWED_FILES for path in paths)
+                    or len(set(paths)) != len(paths)):
+                raise MicroPolicyError("coding_checkpoint_invalid_paths")
+        plan = state["edit_plan"]
+        if plan is not None:
+            if not self._edit_only or not isinstance(plan, dict) or set(plan) != {"diagnosis", "steps"}:
+                raise MicroPolicyError("coding_checkpoint_invalid_edit_plan")
+            if not isinstance(plan["steps"], list) or not 1 <= len(plan["steps"]) <= _MAX_PLAN_STEPS:
+                raise MicroPolicyError("coding_checkpoint_invalid_edit_plan")
+            plan = {"diagnosis": _edit_plan_text(plan["diagnosis"], _MAX_DIAGNOSIS_CHARS),
+                    "steps": [_edit_plan_text(step, _MAX_PLAN_STEP_CHARS) for step in plan["steps"]]}
+        sources = validate_verified_sources(state["verified_sources"])
+        assertions = state["assertions"]
+        if not isinstance(assertions, dict) or set(assertions) - {"test", "visual_qa"}:
+            raise MicroPolicyError("coding_checkpoint_invalid_assertions")
+        restored = {name: None if items is None else validate_assertions(items) for name, items in assertions.items()}
+        quota_exceeded = state["assertion_quota_exceeded"]
+        if type(quota_exceeded) is not bool:
+            raise MicroPolicyError("coding_checkpoint_invalid_assertions")
+        # Commit only after every field has validated. No persisted green result
+        # survives a takeover, even when the artifact bytes are unchanged.
+        self._base_acceptance = suite
+        self._acceptance_suite = suite
+        self._requirements = requirements
+        self._read_paths = set(state["read_paths"])
+        self._inspected_paths = set(state["inspected_paths"])
+        self._edit_plan = plan
+        self._verified_sources = sources
+        self._assertions = {state["fingerprint"]: restored} if restored else {}
+        self._assertion_quota_exceeded = quota_exceeded
+        self._reports.clear()
+
+    def set_requirements(self, requirements: dict) -> dict:
+        normalized = normalize_requirements(requirements, original_request=requirements.get("original_request"))
+        if self._requirements is not None:
+            # Accepted requirements are an append-only contract within this
+            # run, including a saved version's inherited needs/functions.
+            for field in ("functions", "data_needs"):
+                retained = {row["id"]: row for row in self._requirements[field]}
+                for row in normalized[field]:
+                    if row["id"] in retained and retained[row["id"]] != row:
+                        raise ValueError("accepted_requirement_cannot_be_replaced:" + row["id"])
+                    retained[row["id"]] = row
+                normalized[field] = list(retained.values())
+            normalized["acceptance"] = merge_acceptance(
+                {"schema_version": 1, "cases": self._requirements["acceptance"]}, normalized)["cases"]
+            normalized = normalize_requirements(normalized, original_request=normalized["original_request"])
+        suite = merge_acceptance(self._acceptance_suite, normalized)
+        validate_requirement_capacity(normalized, suite)
+        self._requirements, self._acceptance_suite = normalized, suite
+        self._reports.pop("business_acceptance", None)
+        return self.requirements
+
+    def record_source_verification(self, method: str, params: dict, result: dict) -> None:
+        """Called only after the trusted external dispatcher returns successfully."""
+        import hashlib
+        if method not in {"web_read", "mcp_read"} or not isinstance(params, dict) or not isinstance(result, dict) or result.get("read_only") is not True:
+            return
+        if method == "web_read":
+            if not isinstance(result.get("text"), str) or not result["text"].strip():
+                return
+            source = {"url": params.get("url")}
+        else:
+            if (params.get("action", "call") != "call" or result.get("server") != params.get("server")
+                    or result.get("tool") != params.get("tool") or not isinstance(result.get("content"), list)
+                    or not any(isinstance(row, dict) and row.get("type") == "text" and str(row.get("text", "")).strip()
+                               for row in result["content"])):
+                return
+            source = {"server": params.get("server"), "tool": params.get("tool"), "arguments": params.get("arguments", {})}
+        evidence = {"method": method, "source": source, "scope": "read_only_source",
+                    "result_fingerprint": hashlib.sha256(json.dumps(result, sort_keys=True, ensure_ascii=False).encode()).hexdigest()}
+        verified = validate_verified_sources([evidence])[0]
+        if verified not in self._verified_sources and len(self._verified_sources) < 32:
+            self._verified_sources.append(verified)
+        self._reports.pop("business_acceptance", None)
+
+    async def run_business_acceptance(self) -> dict:
+        try:
+            package = self.read_package()
+        except MicroPolicyError as exc:
+            report = {"schema_version": 1, "scope": "deterministic_browser", "fingerprint": self.snapshot_fingerprint(),
+                      "suite": self.acceptance_suite, "sources": [], "status": "failed", "ok": False,
+                      "results": [], "errors": [str(exc)], "unverified": []}
+            self._reports["business_acceptance"] = report
+            return report
+        fingerprint = package["fingerprint"]
+        gaps = requirement_gaps(self._requirements, self._acceptance_suite, verified_sources=self._verified_sources)
+        report = {"schema_version": 1, "scope": "deterministic_browser", "fingerprint": fingerprint,
+                  "suite": self.acceptance_suite, "sources": json.loads(json.dumps(self._verified_sources)),
+                  "status": "unverified", "ok": False, "results": [], "errors": [], "unverified": gaps, "observed_sources": []}
+        if not gaps:
+            outcome = await run_business_acceptance(package["html"], suite=self.acceptance_suite,
+                                                   permissions=package["manifest"]["permissions"], verified_sources=self._verified_sources)
+            report.update(results=outcome.get("results", []), errors=outcome.get("errors", []),
+                          status="passed" if outcome.get("ok") is True else "failed", ok=outcome.get("ok") is True)
+            try:
+                report["observed_sources"] = validate_observed_sources(outcome.get("observed_sources", []), self._verified_sources)
+            except ValueError:
+                report.update(ok=False, status="failed", errors=[*report["errors"], "external_source_not_verified"])
+        if self.fingerprint() != fingerprint:
+            report.update(ok=False, status="failed", errors=["artifact_changed_during_business_acceptance"])
+        self._reports["business_acceptance"] = report
+        return json.loads(json.dumps(report))
 
     @staticmethod
     def schemas(*, edit_only: bool = False) -> list[dict]:
@@ -198,6 +373,9 @@ class MicroWorkspace:
     def fingerprint(self) -> str:
         return package_fingerprint(self._files(complete=True))
 
+    def snapshot_fingerprint(self) -> str:
+        return package_fingerprint(self._files())
+
     def read_package(self) -> dict[str, Any]:
         return validate_package(self._files(complete=True))
 
@@ -228,6 +406,15 @@ class MicroWorkspace:
             check = evidence.get(key)
             if not isinstance(check, dict) or check.get("ok") is not True or check.get("fingerprint") != fingerprint:
                 raise MicroPolicyError("self_test_not_green_for_current_artifact:" + key)
+        if self._requirements is not None or self._base_acceptance["cases"] or "business_acceptance" in evidence or "requirements" in evidence:
+            if report is None:
+                evidence.update(requirements=self.requirements, acceptance_suite=self.acceptance_suite)
+            if self._requirements is not None and evidence.get("requirements") != self._requirements:
+                raise MicroPolicyError("requirement_plan_changed_since_acceptance")
+            try:
+                validate_acceptance_report(evidence, base_acceptance=self._base_acceptance)
+            except (TypeError, ValueError) as exc:
+                raise MicroPolicyError(str(exc)) from None
         return json.loads(json.dumps(evidence))
 
     async def _audit(self, name: str, args: dict, result: dict):

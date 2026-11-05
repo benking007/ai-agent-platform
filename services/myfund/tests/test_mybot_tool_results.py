@@ -40,6 +40,7 @@ class MyBotToolResultsTests(unittest.TestCase):
             conn.executescript("""
 CREATE TABLE mybot(id INTEGER PRIMARY KEY,user_id INTEGER,enabled INTEGER DEFAULT 1);
 CREATE TABLE mybot_run(id INTEGER PRIMARY KEY,user_id INTEGER,bot_id INTEGER,status TEXT,user_message TEXT,answer TEXT,error TEXT,execution_owner TEXT,execution_lease_until TEXT,created_at TEXT,finished_at TEXT);
+CREATE TABLE skill_bot_policy(user_id INTEGER,bot_id INTEGER,tools_json TEXT);
 CREATE TABLE automation_task(id INTEGER PRIMARY KEY);
 INSERT INTO mybot(id,user_id) VALUES(10,1),(11,1),(20,2);
 INSERT INTO mybot_run(id,user_id,bot_id,status,user_message,created_at) VALUES

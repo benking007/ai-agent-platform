@@ -14,6 +14,7 @@ from app.db import get_conn
 from app.micro_research_billing import generation_billing, refund_generation, settle_generation
 from app.points import reset_reserved_column_cache
 from app.time_semantics import format_utc_storage, utc_now
+from tests.micro_p1_fixtures import browser_check, green_report, plan_call
 
 
 class GenerationAtomicityTests(unittest.IsolatedAsyncioTestCase):
@@ -24,7 +25,9 @@ class GenerationAtomicityTests(unittest.IsolatedAsyncioTestCase):
                         patch.object(config, "MICRO_RESEARCH_DIR", Path(self.temp.name) / "work", create=True),
                         patch.object(generation, "resolve_mybot_model", return_value=SimpleNamespace(key="mybot_flash")),
                         patch("app.micro_research_validation.browser_preflight", return_value={"ok": True}),
-                        patch.object(generation, "gate_generation")]
+                        patch("app.micro_research_tools.run_business_acceptance", new=AsyncMock(side_effect=browser_check)),
+                        patch.object(generation, "gate_generation"),
+                        patch("app.micro_research_quality_config.get_micro_research_quality", return_value={"vision_mode": "off"})]
         for item in self.patches:
             item.start()
         reset_reserved_column_cache()
@@ -43,6 +46,7 @@ class GenerationAtomicityTests(unittest.IsolatedAsyncioTestCase):
         self.package = {"manifest": manifest, "html": html, "fingerprint": "abc"}
         usage = {"input_tokens": 2000, "output_tokens": 2000}
         self.responses = [{"content": "展示 600570 的最新行情。", "usage": {"input_tokens": 300, "output_tokens": 100}},
+                          {"content": "", "usage": usage, "tool_calls": [plan_call()]},
                           {"content": "", "usage": usage, "tool_calls": [{"id": str(i), "type": "function", "function": {"name": "invstbot_write_file", "arguments": json.dumps({"path": name, "content": value})}}
                           for i, (name, value) in enumerate((("manifest.json", json.dumps(manifest)), ("index.html", html)))]},
                           {"content": "完成", "usage": usage}]
@@ -64,7 +68,7 @@ class GenerationAtomicityTests(unittest.IsolatedAsyncioTestCase):
             return original(*args, **kwargs)
 
         with patch.object(generation, "chat_completion", new=AsyncMock(side_effect=self.responses)), patch(
-                "app.micro_research_tools.run_browser_check", new=AsyncMock(return_value={"ok": True, "errors": []})), patch.object(
+                "app.micro_research_tools.run_browser_check", new=AsyncMock(side_effect=browser_check)), patch.object(
                 store, "complete_run_with_billing", side_effect=blocked_complete):
             task = asyncio.create_task(generation.generate_app(1, self.app["id"], self.run["id"]))
             try:
@@ -96,7 +100,7 @@ class GenerationAtomicityTests(unittest.IsolatedAsyncioTestCase):
             return finish(*args, **kwargs)
 
         with patch.object(generation, "chat_completion", new=AsyncMock(side_effect=self.responses)), patch(
-                "app.micro_research_tools.run_browser_check", new=AsyncMock(return_value={"ok": True, "errors": []})), patch.object(
+                "app.micro_research_tools.run_browser_check", new=AsyncMock(side_effect=browser_check)), patch.object(
                 store, "finish_run", side_effect=reject_passed):
             await generation.generate_app(1, self.app["id"], self.run["id"])
         result = store.get_run(1, self.app["id"], self.run["id"])
@@ -121,7 +125,7 @@ class GenerationAtomicityTests(unittest.IsolatedAsyncioTestCase):
 
         refund = unittest.mock.Mock(side_effect=lambda: refund_generation(1, self.run["id"]))
         completed = asyncio.create_task(asyncio.to_thread(store.complete_run_with_billing, 1, self.app["id"], self.run["id"],
-                                        charge_and_pause, self_test={}, package=self.package))
+                                        charge_and_pause, self_test=green_report("abc"), package=self.package))
         try:
             self.assertTrue(await asyncio.to_thread(entered.wait, 5))
             failed = asyncio.create_task(asyncio.to_thread(store.fail_run_with_billing, 1, self.app["id"], self.run["id"],
@@ -150,6 +154,50 @@ class GenerationAtomicityTests(unittest.IsolatedAsyncioTestCase):
                                             self_test={}, package=self.package)
         finalizer.assert_not_called()
         self.assertEqual(generation_billing(1, self.run["id"])["net_points"], 0)
+
+    async def test_user_stop_fences_late_billing_and_metadata_with_real_refund(self):
+        store.claim_run(1, self.app["id"], self.run["id"])
+        store.update_run(1, self.app["id"], self.run["id"], usage={"input_tokens": 123})
+        stopped = store.stop_run(1, self.app["id"], self.run["id"], lambda: refund_generation(1, self.run["id"]))
+        self.assertEqual(stopped["status"], "stopped")
+        self.assertEqual(generation_billing(1, self.run["id"])["net_points"], 0)
+        charge = unittest.mock.Mock(side_effect=lambda: settle_generation(1, "mybot_flash", self.run["id"],
+                                        {"input_tokens": 4000, "output_tokens": 4000}, success=True, cache_discount_percent=0))
+        with self.assertRaises(Exception):
+            store.complete_run_with_billing(1, self.app["id"], self.run["id"], charge,
+                                           self_test=green_report("abc"), package=self.package)
+        charge.assert_not_called()
+        with self.assertRaises(Exception):
+            store.update_run(1, self.app["id"], self.run["id"], usage={"input_tokens": 999})
+        unchanged = store.get_run(1, self.app["id"], self.run["id"])
+        self.assertEqual(unchanged["usage"], {"input_tokens": 123})
+
+    async def test_successful_settlement_wins_concurrent_user_stop_without_refund(self):
+        store.claim_run(1, self.app["id"], self.run["id"])
+        entered, release = threading.Event(), threading.Event()
+
+        def charge_and_pause():
+            result = settle_generation(1, "mybot_flash", self.run["id"], {"input_tokens": 4000, "output_tokens": 4000},
+                                       success=True, cache_discount_percent=0)
+            entered.set()
+            if not release.wait(5):
+                raise RuntimeError("test release timeout")
+            return result
+
+        refund = unittest.mock.Mock(side_effect=lambda: refund_generation(1, self.run["id"]))
+        complete = asyncio.create_task(asyncio.to_thread(store.complete_run_with_billing, 1, self.app["id"], self.run["id"],
+                                                       charge_and_pause, self_test=green_report("abc"), package=self.package))
+        try:
+            self.assertTrue(await asyncio.to_thread(entered.wait, 5))
+            stopping = asyncio.create_task(asyncio.to_thread(store.stop_run, 1, self.app["id"], self.run["id"], refund))
+            await asyncio.sleep(0)
+            release.set()
+            passed, stopped = await asyncio.wait_for(asyncio.gather(complete, stopping), 5)
+        finally:
+            release.set()
+        self.assertEqual((passed["status"], stopped["status"]), ("passed", "passed"))
+        refund.assert_not_called()
+        self.assertGreater(generation_billing(1, self.run["id"])["net_points"], 0)
 
     async def test_sweepers_refund_abandoned_legacy_queue_once_and_release_slot(self):
         uid, app_id, run_id = 1, self.app["id"], self.run["id"]

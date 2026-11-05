@@ -72,9 +72,15 @@ class LLMError(Exception):
         reason: str,
         *,
         status_code: int | None = None,
+        error_code: str | None = None,
+        error_type: str | None = None,
     ) -> None:
         self.reason = (reason or "llm error").strip()[:300]
         self.status_code = status_code
+        # Preserve structured provider classification without expanding the
+        # public error text or retaining a request/response payload.
+        self.error_code = error_code[:128] if isinstance(error_code, str) else None
+        self.error_type = error_type[:128] if isinstance(error_type, str) else None
         super().__init__(self.reason)
 
     def __str__(self) -> str:
@@ -504,7 +510,10 @@ def _unify_response(
 
 def _raise_http_error(status_code: int, payload: Any, text: str) -> None:
     fallback = text.strip()[:200] or f"http {status_code}"
-    raise LLMError(_short_reason(payload, fallback), status_code=status_code)
+    error = payload.get("error") if isinstance(payload, dict) else None
+    details = error if isinstance(error, dict) else payload if isinstance(payload, dict) else {}
+    raise LLMError(_short_reason(payload, fallback), status_code=status_code,
+                   error_code=details.get("code"), error_type=details.get("type"))
 
 
 async def _post_json(

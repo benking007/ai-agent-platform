@@ -1,233 +1,285 @@
-"""Isolated frontend QA. All micro APIs are deterministic fixtures, not live data."""
-import json, os
+"""Isolated browser acceptance for private candidates and explicit publication.
+
+All API/data responses are MOCK fixtures; this does not verify live research.
+Run against a local Vite dev/preview server with BASE_URL and optional OUT_DIR.
+"""
+import json
+import os
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import urlsplit
 from playwright.sync_api import sync_playwright, expect
-BASE=os.environ.get('BASE_URL', 'http://127.0.0.1:5191').rstrip('/')
-OUT=Path(os.environ.get('OUT_DIR', '/tmp/mybot-micro-qa'))
+
+BASE = os.environ.get('BASE_URL', 'http://127.0.0.1:5191').rstrip('/')
+OUT = Path(os.environ.get('OUT_DIR', '/tmp/mybot-micro-qa'))
 OUT.mkdir(parents=True, exist_ok=True)
-state={'app':None,'polls':0,'calls':[],'share':False,'error':None,'instruction':'','history':[],'history_error':True}
-app_id='a'*32; run_id='b'*32
-initial_prompt='比较银行的股价和估值，支持刷新数据。'
-edit_prompt='在现有面板上增加市净率说明。\n保留股票切换和行情刷新。'
-edit_summary='增加市净率说明，保留现有交互。'
-saved_at='2026-11-04T06:10:00+00:00'
-runtime={'app_id':app_id,'version':1,'title':'银行研究 · MOCK QA','manifest':{'permissions':['quote']},'html':'''<!doctype html><html><head><style>body{margin:0;padding:26px;font-family:"Songti SC",Georgia,serif;color:#151719}main{max-width:640px;margin:auto}h1{font-size:26px}button{background:#F31549;color:white;border:0;border-radius:24px;padding:12px 22px;font:inherit}#value{font-size:32px;padding:24px 0}</style></head><body><main><h1>银行研究 · MOCK QA</h1><p>这是一份浏览器交互测试夹具，不是真实行情。</p><div id="value">加载中</div><button id="refresh">刷新行情</button></main><script>async function load(){try{const result=await invstbotMicro.quote({symbol:'600036',market:'CN'});document.getElementById('value').textContent=result.quote.price.toFixed(2)}catch{document.getElementById('value').textContent='数据暂不可用'}}document.getElementById('refresh').onclick=load;load()</script></body></html>'''}
+APP = 'a' * 32
+state = {'app': None, 'runs': {}, 'versions': {}, 'history': [], 'calls': [], 'share': False, 'publish_error': False}
+
+
+def requirements():
+    return {'schema_version': 1, 'original_request': '比较银行行情并说明指标', 'goal': '银行行情互动研究 · MOCK',
+            'functions': [{'id': 'f1', 'description': '刷新银行行情'}],
+            'data_needs': [{'id': 'd1', 'kind': 'stock_quote', 'description': '公开银行股行情', 'status': 'supported'},
+                           {'id': 'd2', 'kind': 'public_web', 'method': 'web_read', 'source': {'url': 'https://example.com/research'}, 'description': '公开研究网页', 'status': 'unverified'}],
+            'acceptance': [{'id': 'a1', 'description': '点击刷新显示最新价格'}]}
+
+
+def runtime(version=0, rid=None):
+    return {'app_id': APP, 'version': version, 'run_id': rid, 'source': 'candidate' if rid else 'version',
+            'published': bool(version and version == state['app']['published_version']), 'title': '银行研究 · MOCK QA',
+            'manifest': {'permissions': ['quote']}, 'html': '''<!doctype html><html><head><style>body{margin:0;padding:24px;font-family:"Songti SC",Georgia,serif;color:#151719}h1{font-size:24px}button{background:#F31549;color:white;border:0;border-radius:24px;padding:12px 18px;font:inherit}#value{font-size:30px;padding:20px 0}</style></head><body><main><h1>银行研究 · MOCK QA</h1><p>测试夹具，不是真实行情。</p><p id="revision">REVISION</p><div id="value">加载中</div><button id="refresh">刷新行情</button></main><script>async function load(){try{let r=await invstbotMicro.quote({symbol:'600036',market:'CN'});document.getElementById('value').textContent=r.quote.price.toFixed(2)}catch{document.getElementById('value').textContent='数据不可用'}}document.getElementById('refresh').onclick=load;load()</script></body></html>'''.replace('REVISION', f'候选 {rid[-2:]}' if rid else f'保存版本 {version}')}
+
 
 def handler(route):
-    req=route.request
-    url=urlsplit(req.url)
-    path, method=url.path, req.method
-    if url.netloc != urlsplit(BASE).netloc or not path.startswith(('/api/mybot/micro-apps','/api/public/micro-apps/')):
-        route.fulfill(status=404, json={'detail':'Outside the micro-research fixture'})
+    req = route.request
+    url = urlsplit(req.url)
+    path, method = url.path, req.method
+    if url.netloc != urlsplit(BASE).netloc or not path.startswith(('/api/mybot/micro-apps', '/api/public/micro-apps/')):
+        route.fulfill(status=404, json={'detail': 'Outside isolated micro fixture'})
         return
-    body=req.post_data_json if req.post_data else {}
-    query=parse_qs(url.query)
-    state['calls'].append({'path':path,'method':method,'body':body,'query':query,'auth':req.headers.get('authorization')})
-    if path=='/api/mybot/micro-apps' and method=='GET': data={'items':[state['app']] if state['app'] else []}
-    elif path=='/api/mybot/micro-apps' and method=='POST':
-        state['app']={'id':app_id,'app_id':app_id,'title':'银行研究 · MOCK QA','summary':'浏览器验收夹具，展示行情和自测状态。','prompt':body['prompt'],'bot_id':body.get('bot_id'),'status':'draft','latest_version':0,'latest_run':None}
-        data=state['app']
+    body = req.post_data_json if req.post_data else {}
+    state['calls'].append({'path': path, 'method': method, 'body': body, 'auth': req.headers.get('authorization')})
+    data = {}
+    if path == '/api/mybot/micro-apps':
+        if method == 'GET': data = {'items': [state['app']] if state['app'] else []}
+        else:
+            state['app'] = {'id': APP, 'title': '银行研究 · MOCK QA', 'summary': '隔离验收夹具', 'prompt': body['prompt'], 'latest_version': 0, 'published_version': 0, 'latest_run': None}
+            data = state['app']
     elif path.endswith('/generate'):
-        assert set(body) in ({'prompt'}, {'instruction'}), body
-        state['polls']=0
-        text=body.get('prompt') or body.get('instruction') or ''
-        state['instruction']=text
-        state['error']={'FAIL_FIXTURE':'self_test_failed','NO_CHANGES_FIXTURE':'no_changes'}.get(text.split(':', 1)[0])
-        if 'prompt' in body: state['app']['prompt']=body['prompt']
-        progress=[{'stage':'prepare','message':'准备继续修改','mode':'continue','base_version':state['app'].get('latest_version') or 1}] if 'instruction' in body else []
-        state['app']['latest_run']={'id':run_id,'status':'queued','progress':progress}
-        data={'run':state['app']['latest_run']}
+        assert 'prompt' in body or 'instruction' in body
+        if 'base_run_id' in body: assert state['runs'][body['base_run_id']]['status'] == 'passed'
+        rid = f'{len(state["runs"]) + 1:032x}'
+        run = {'id': rid, 'status': 'queued', 'prompt': body.get('instruction', body.get('prompt')), 'polls': 0,
+               'progress': [{'stage': 'prepare', 'mode': 'continue' if 'instruction' in body else 'create', 'requirements': requirements(), 'quality': {'vision_mode': 'advisory'}, 'compaction_count': 1, 'coding_resources': [{'id': 'visual-guide', 'version': 1, 'sha256': 'd' * 64}]}]}
+        state['runs'][rid] = run
+        state['app']['latest_run'] = run
+        data = {'run': run}
     elif '/runs/' in path:
-        state['polls']+=1
-        prepare=state['app']['latest_run']['progress'][:1]
-        prepare=[step for step in prepare if step.get('stage')=='prepare']
-        if prepare and state['polls']>=2:
-            prepare[0]['edit_plan']={'diagnosis':'现有行情区域可以继续使用。','steps':['定位指标说明','添加市净率说明']}
-        if not prepare and not state['app'].get('latest_version') and state['polls']==1:
-            data={'run':{'id':run_id,'status':'running','progress':[{'stage':'refining','message':'正在理解并整理需求'}]}}
-            route.fulfill(status=200,json=data)
-            return
-        state['app']['latest_run']={'id':run_id,'status':'passed' if state['polls']>=2 else 'running','progress':prepare+[{'stage':'generating','step':1,'message':'正在生成应用'},{'stage':'testing','message':'正在检查应用与交互'}],'self_test':{'test':{'ok':True},'visual_qa':{'ok':True}},'billing':{'status':'charged','points':2}}
-        if state['error']:
-            state['app']['latest_run'].update(status='failed',error=state['error'],billing={'status':'refunded','points':2,'refunded_points':2,'net_points':0})
-        data={'run':state['app']['latest_run']}
+        rid = path.split('/runs/')[1].split('/')[0]
+        run = state['runs'][rid]
+        if path.endswith('/resume'):
+            assert req.post_data is None
+            run['resumed'] = True
+            run['recovery'] = {'status': 'running', 'resumable': False, 'attempt': 2, 'checkpoint_revision': 1, 'checkpoint_at': '2026-11-05T06:00:00Z', 'remaining_seconds': 300}
+            data = {'run': run}
+        elif path.endswith('/stop'):
+            run.update(status='stopped', billing={'status': 'not_charged', 'points': 0})
+            data = {'run': run}
+        elif path.endswith('/discard'):
+            run['status'] = 'discarded'
+            data = {'run': run}
+        elif path.endswith('/runtime'):
+            assert run['status'] == 'passed'
+            data = runtime(rid=rid)
+        elif path.endswith('/data'):
+            assert run['status'] == 'passed' and body['method'] == 'quote'
+            data = {'data': {'quote': {'price': 40.1}}}
+        else:
+            run['polls'] += 1
+            if run['status'] in ['queued', 'running']:
+                waiting_resume = rid == f'{1:032x}' and not run.get('resumed')
+                run['status'] = 'passed' if run['polls'] >= 2 and not waiting_resume else 'running'
+                if waiting_resume:
+                    run['recovery'] = {'status': 'resumable', 'resumable': True, 'attempt': 1, 'checkpoint_revision': 1, 'checkpoint_at': '2026-11-05T06:00:00Z', 'remaining_seconds': 300}
+                run['progress'][0]['edit_plan'] = {'diagnosis': '现有行情交互可保留', 'steps': ['局部增加说明', '重新自测']}
+                run['self_test'] = {'test': {'ok': True}, 'visual_qa': {'ok': True}, 'requirements': requirements(),
+                    'business_acceptance': {'status': 'passed', 'scope': 'deterministic_browser', 'sources': [{'method': 'web_read', 'source': {'url': 'https://example.com/research'}, 'scope': 'read_only_source', 'result_fingerprint': 'a' * 64}], 'results': [
+                        {'id': 'a1', 'description': '点击刷新显示最新价格', 'scenario': name, 'status': 'passed'}
+                        for name in ['normal', 'empty', 'missing', 'upstream_error', 'slow']], 'unverified': []}}
+                run['self_test']['visual_review'] = {'schema_version': 1, 'scope': 'multimodal_screenshot_review', 'status': 'passed', 'ok': True,
+                    'summary': '桌面与窄屏文字清晰，主要操作可辨认。', 'issues': [{'severity': 'minor', 'viewport': 'narrow', 'category': 'layout', 'description': '工具栏留白可以更均衡。', 'suggestion': '略微增加操作按钮间距。'}],
+                    'suggestions': ['保留清晰的指标说明。'], 'limitations': ['截图不验证线上行情。'], 'errors': [],
+                    'evidence': [{'name': 'desktop', 'viewport': {'width': 960, 'height': 720}, 'sha256': 'e' * 64}, {'name': 'narrow', 'viewport': {'width': 360, 'height': 640}, 'sha256': 'f' * 64}]}
+                if run['polls'] >= 2 and 'UNSUPPORTED_FIXTURE' in run['prompt']:
+                    run.update(status='failed', error='generation_failed', billing={'status': 'not_charged', 'points': 0})
+                    run['self_test']['requirements']['data_needs'] = [{'id': 'd2', 'kind': 'video_ocr', 'description': '视频 OCR', 'status': 'unsupported'}]
+                    run['self_test']['business_acceptance'].update(status='failed', results=[], sources=[])
+            data = {'run': run}
+    elif '/versions/' in path:
+        version = int(path.split('/versions/')[1].split('/')[0])
+        assert version in state['versions']
+        data = {'data': {'quote': {'price': 40.1}}} if path.endswith('/data') else runtime(version)
     elif path.endswith('/save'):
-        assert state['app']['latest_run']['status']=='passed'
-        state['app']['latest_version']=int(state['app'].get('latest_version') or 0)+1
-        version=state['app']['latest_version']
-        modified=state['app']['latest_run']['progress'][0].get('mode')=='continue'
-        state['history'].insert(0, {
-            'version':version,
-            'base_version':version-1 if modified else None,
-            'kind':'continue' if modified else 'create',
-            'instruction':state['instruction'],
-            'saved_at':saved_at,
-            'summary':edit_summary if modified else None,
-            'changed_files':['index.html'] if modified else ['index.html','manifest.json'],
-        })
-        state['app']['status']='ready';state['app']['latest_run']['status']='published'
-        data=state['app']
-    elif path==f'/api/mybot/micro-apps/{app_id}/history' and method=='GET':
-        assert req.headers.get('authorization')=='Bearer demo-token'
-        if state['history_error']:
-            state['history_error']=False
-            route.fulfill(status=500, json={'detail':'History fixture unavailable'})
+        run = state['runs'][body['run_id']]
+        assert run['status'] == 'passed'
+        version = state['app']['latest_version'] + 1
+        state['versions'][version] = body['run_id']
+        state['app']['latest_version'] = version
+        run['status'] = 'saved'
+        state['history'].insert(0, {'version': version, 'kind': 'continue' if version > 1 else 'create', 'instruction': run['prompt'],
+            'saved_at': '2026-11-05T06:00:00Z', 'changed_files': ['index.html'], 'summary': '增加指标说明'})
+        data = state['app']
+    elif path.endswith('/publish') or path.endswith('/rollback'):
+        if state['publish_error']:
+            state['publish_error'] = False
+            route.fulfill(status=503, json={'detail': 'MOCK 发布暂不可用，私有草稿已保存'})
             return
-        before_version=int(query.get('before_version',[state['app']['latest_version']+1])[0])
-        entries=[row for row in state['history'] if row['version']<before_version]
-        # Serve short fixture pages to exercise the cursor with two saved versions.
-        data={'items':entries[:1],'next_before_version':entries[0]['version'] if len(entries)>1 else None}
-    elif path.endswith('/runtime') or path=='/api/public/micro-apps/public-token':
-        data={**runtime, 'version': (state['app'] or {}).get('latest_version') or runtime['version']}
-    elif path.endswith('/data'):
-        assert body['method']=='quote',body
-        data={'method':'quote','data':{'quote':{'price':40.1}}}
+        assert body['version'] in state['versions']
+        state['app']['published_version'] = body['version']
+        data = state['app']
+    elif path.endswith('/history'):
+        data = {'items': [{**row, 'is_published': row['version'] == state['app']['published_version']} for row in state['history']], 'next_before_version': None}
     elif path.endswith('/share'):
-        if method=='DELETE': state['share']=False;data={'ok':True}
-        else: state['share']=True;data={'token':'public-token','share_path':'/micro-share/public-token','status':'active'}
-    else:data={}
-    route.fulfill(status=200,content_type='application/json',body=json.dumps(data,ensure_ascii=False))
+        state['share'] = method != 'DELETE'
+        data = {'token': 'public-token', 'share_path': '/micro-share/public-token'} if state['share'] else {'ok': True}
+    elif path.startswith('/api/public/'):
+        assert state['app']['published_version'] > 0
+        assert not req.headers.get('authorization')
+        data = {'data': {'quote': {'price': 40.1}}} if path.endswith('/data') else runtime(state['app']['published_version'])
+    elif path.endswith('/runtime'): data = runtime(state['app']['latest_version'])
+    elif path == f'/api/mybot/micro-apps/{APP}': data = state['app']
+    if state['app'] is not None:
+        state['app']['candidate_run'] = next((run for run in reversed(list(state['runs'].values())) if run['status'] == 'passed'), None)
+    route.fulfill(status=200, content_type='application/json', body=json.dumps(data, ensure_ascii=False))
 
-def history_calls():
-    return [row for row in state['calls'] if row['path'].endswith('/history')]
+
+def button(layer, name): return layer.get_by_role('button', name=name, exact=True)
+def panel(page): return page.frame_locator('iframe.micro-sandbox').frame_locator('iframe')
+def wait_candidate(page):
+    expect(button(page, '保存私有草稿')).to_be_visible(timeout=12000)
+    expect(page.locator('.micro-candidate-preview')).to_be_visible(timeout=12000)
+    expect(panel(page).locator('#value')).to_have_text('40.10', timeout=10000)
+
 
 with sync_playwright() as p:
-    browser=p.chromium.launch(headless=True)
-    ctx=browser.new_context(viewport={'width':1440,'height':1000})
-    ctx.route('**/api/**',handler)
-    page=ctx.new_page(); errors=[]
-    page.on('pageerror',lambda e:errors.append(str(e)))
-    page.goto(BASE+'/1?demo=1',wait_until='networkidle')
-    page.get_by_role('button',name='微投研',exact=True).click()
-    expect(page.get_by_text('你的第一个研究面板，从一个想法开始')).to_be_visible()
-    page.screenshot(path=str(OUT/'desktop-empty.png'))
-    page.get_by_role('button',name='新建应用',exact=True).click()
-    page.locator('#micro-prompt').fill(initial_prompt)
-    page.get_by_role('button',name='交给 Bot 生成',exact=True).click()
-    expect(page.get_by_role('heading',name='正在理解并整理需求',exact=True)).to_be_visible(timeout=10000)
-    expect(page.get_by_role('button',name='保存到应用库',exact=True)).to_be_visible(timeout=10000)
-    page.screenshot(path=str(OUT/'desktop-passed.png'))
-    page.get_by_role('button',name='保存到应用库',exact=True).click()
-    panel=page.frame_locator('iframe.micro-sandbox').frame_locator('iframe')
-    expect(panel.locator('#value')).to_have_text('40.10',timeout=10000)
-    assert page.locator('.micro-library-layer').count()==1
-    assert page.locator('.micro-runtime-layer').count()==1
-    assert page.locator('.micro-runtime-layer').get_by_role('button',name='再生成',exact=True).count()==0
-    assert page.locator('iframe.micro-sandbox').get_attribute('sandbox')=='allow-scripts'
-    assert panel.locator('body').evaluate("()=>{try{return parent.document.cookie}catch{return 'isolated'}}")=='isolated'
-    page.screenshot(path=str(OUT/'desktop-runtime.png'))
-    panel.locator('body').evaluate("() => dispatchEvent(new Event('error'))")
-    page.locator('iframe.micro-sandbox').dispatch_event('load')
-    expect(panel.locator('#value')).to_have_text('40.10')
-    assert '面板运行出现问题' not in page.locator('.micro-runtime-layer').inner_text()
-    assert page.locator('.micro-runtime-warning').count()==0
-    panel.get_by_role('button',name='刷新行情').click()
-    before=len(state['calls'])
-    page.locator('.micro-runtime-layer').get_by_role('button',name='修改',exact=True).click()
-    expect(page.get_by_role('heading',name='修改应用')).to_be_visible()
-    assert page.locator('#micro-prompt').input_value()==''
-    expect(page.get_by_text('Bot 会基于当前已保存的代码修改，保留与本次要求无关的内容。')).to_be_visible()
-    expect(page.get_by_text('修改历史',exact=True)).to_be_visible()
-    assert not history_calls()
-    page.locator('#micro-prompt').fill(edit_prompt)
-    page.get_by_role('button',name='交给 Bot 修改',exact=True).click()
-    save=page.locator('.micro-editor-layer').get_by_role('button',name='保存到应用库',exact=True)
-    expect(save).to_be_visible(timeout=10000)
-    plan=page.locator('.micro-edit-plan')
-    plan.get_by_text('查看检查结论和修改计划',exact=True).click()
-    expect(plan.get_by_text('现有行情区域可以继续使用。')).to_be_visible()
-    expect(plan.locator('ol li')).to_have_text(['定位指标说明','添加市净率说明'])
-    generated=[row for row in state['calls'][before:] if row['method']=='POST' and row['path'].endswith('/generate')]
-    assert len(generated)==1 and generated[0]['body']=={'instruction':edit_prompt}, generated
-    assert generated[0]['path'].endswith('/'+app_id+'/generate')
-    assert not any(row['path']=='/api/mybot/micro-apps' and row['method']=='POST' for row in state['calls'][before:])
-    page.keyboard.press('Escape')
-    library=page.locator('.micro-library-layer')
-    pending_save=library.get_by_role('button',name='保存到应用库',exact=True)
-    expect(pending_save).to_be_visible()
-    expect(library.get_by_role('button',name='再生成',exact=True)).to_have_count(0)
-    pending_save.click()
-    expect(page.get_by_role('heading',name='修改应用')).to_be_visible()
-    save.click()
-    expect(page.locator('.micro-runtime-layer')).to_contain_text('版本 2')
-    expect(panel.locator('#value')).to_have_text('40.10',timeout=10000)
-    page.screenshot(path=str(OUT/'desktop-modified.png'))
-    page.locator('.micro-runtime-layer').get_by_role('button',name='修改',exact=True).click()
-    history=page.locator('.micro-history')
-    expect(history).not_to_have_attribute('open','')
-    assert not history_calls()
-    history.get_by_text('修改历史',exact=True).click()
-    expect(history.get_by_role('alert')).to_have_text('暂时无法加载修改历史。')
-    history.get_by_role('button',name='重试',exact=True).click()
-    latest=history.locator('.micro-history-entry').first
-    expect(latest).to_contain_text('版本 2')
-    expect(latest).to_contain_text(edit_summary)
-    expect(latest.locator('time')).to_have_attribute('datetime',saved_at)
-    expect(latest.locator('code')).to_have_text('index.html')
-    latest.get_by_text('查看提示词',exact=True).click()
-    prompt=latest.locator('.micro-history-instruction p')
-    expect(prompt).to_be_visible()
-    assert prompt.text_content()==edit_prompt
-    expect(prompt).to_have_css('white-space','pre-wrap')
-    history.get_by_role('button',name='加载更早的版本',exact=True).click()
-    expect(history.locator('.micro-history-entry').last).to_contain_text('版本 1')
-    expect(history.get_by_role('button',name='加载更早的版本',exact=True)).to_have_count(0)
-    assert [row['query'].get('before_version') for row in history_calls()]==[None,None,['2']]
-    page.screenshot(path=str(OUT/'desktop-edit-history.png'))
-    page.keyboard.press('Escape')
+    browser = p.chromium.launch(headless=True)
+    ctx = browser.new_context(viewport={'width': 1440, 'height': 1000})
+    ctx.route('**/api/**', handler)
+    page = ctx.new_page()
+    errors = []
+    page.on('pageerror', lambda error: errors.append(str(error)))
+    page.goto(BASE + '/1?demo=1', wait_until='networkidle')
+    button(page, '微投研').click()
+    button(page, '新建应用').click()
+    page.locator('#micro-prompt').fill('比较银行行情并说明指标')
+    button(page, '交给 Bot 生成').click()
+    expect(page.get_by_role('heading', name='本次任务可恢复')).to_be_visible(timeout=10000)
+    button(page, '恢复同一任务').click()
+    wait_candidate(page)
+    resumes = [row for row in state['calls'] if row['path'].endswith('/resume')]
+    assert len(resumes) == 1 and resumes[0]['path'].endswith('/' + f'{1:032x}' + '/resume')
+    visual = page.locator('.micro-visual-evidence')
+    visual.locator('summary').click()
+    expect(visual.get_by_text('桌面与窄屏文字清晰，主要操作可辨认。')).to_be_visible()
+    expect(visual.get_by_text('工具栏留白可以更均衡。')).to_be_visible()
+    expect(visual.locator('code')).to_have_count(2)
+    page.screenshot(path=str(OUT / 'desktop-visual-review.png'))
+    visual.locator('summary').click()
+    evidence = page.locator('.micro-evidence')
+    evidence.nth(0).locator('summary').click()
+    expect(page.get_by_text('公开研究网页', exact=True)).to_be_visible()
+    expect(page.get_by_text('来源已读取', exact=True)).to_be_visible()
+    evidence.nth(1).locator('summary').click()
+    expect(page.get_by_text('空数据', exact=False)).to_be_visible()
+    evidence.nth(0).locator('summary').click()
+    evidence.nth(1).locator('summary').click()
+    page.screenshot(path=str(OUT / 'desktop-private-candidate.png'))
+    assert state['app']['latest_version'] == state['app']['published_version'] == 0
+    first_run = state['app']['latest_run']['id']
+    page.locator('#micro-prompt').fill('保留行情，增加市净率说明')
+    button(page, '交给 Bot 修改').click()
+    wait_candidate(page)
+    generate_calls = [row for row in state['calls'] if row['path'].endswith('/generate')]
+    assert generate_calls[-1]['body'] == {'instruction': '保留行情，增加市净率说明', 'base_run_id': first_run}
+    assert len([row for row in state['calls'] if row['method'] == 'POST' and row['path'] == '/api/mybot/micro-apps']) == 1
+    page.locator('#micro-prompt').fill('停止这次编辑并保留已有候选')
+    button(page, '交给 Bot 修改').click()
+    button(page, '停止生成').click()
+    expect(page.get_by_role('heading', name='本次生成已停止')).to_be_visible()
+    button(page, '回到已通过候选').click()
+    button(page, '丢弃候选').click()
+    button(page, '确认丢弃').click()
     expect(page.locator('.micro-editor-layer')).to_have_count(0)
-    expect(page.locator('.micro-library-layer')).to_be_visible()
-    page.get_by_role('button',name='打开',exact=True).click()
-    expect(panel.locator('#value')).to_have_text('40.10')
-    page.get_by_role('button',name='分享',exact=True).click()
-    page.get_by_role('button',name='生成分享链接',exact=True).click()
-    expect(page.locator('#micro-share-link')).to_have_value(BASE+'/micro-share/public-token')
-    page.screenshot(path=str(OUT/'desktop-share.png'))
-    page.get_by_role('button',name='停用分享',exact=True).click()
-    expect(page.get_by_text('分享链接已停用')).to_be_visible()
-    page.locator('.micro-share-layer').get_by_role('button',name='关闭',exact=True).click()
-    page.locator('.micro-runtime-layer').get_by_role('button',name='关闭',exact=True).click()
-    page.set_viewport_size({'width':390,'height':844})
-    expect(page.locator('.micro-library-layer .settings-modal')).to_be_visible()
-    assert page.evaluate('document.documentElement.scrollWidth')<=390
-    page.screenshot(path=str(OUT/'mobile-library.png'))
-    page.get_by_role('button',name='打开',exact=True).click()
-    expect(page.frame_locator('iframe.micro-sandbox').frame_locator('iframe').locator('#value')).to_have_text('40.10')
-    page.screenshot(path=str(OUT/'mobile-runtime.png'))
-    assert page.evaluate('document.documentElement.scrollWidth')<=390
-    assert page.locator('.micro-runtime-layer .settings-modal').bounding_box()['width']<=390
-    expect(page.locator('.micro-runtime-layer').get_by_role('button',name='再生成',exact=True)).to_have_count(0)
-    page.locator('.micro-runtime-layer').get_by_role('button',name='关闭',exact=True).click()
-    page.locator('.micro-library-layer').get_by_role('button',name='再生成',exact=True).click()
-    assert page.locator('#micro-prompt').input_value()==initial_prompt
-    expect(page.locator('.micro-history')).to_have_count(0)
-    page.locator('#micro-prompt').fill('FAIL_FIXTURE: 测试自测失败和退款。')
-    page.get_by_role('button',name='交给 Bot 生成',exact=True).click()
-    expect(page.get_by_text('本次已扣点已退还。')).to_be_visible()
-    assert page.get_by_role('button',name='保存到应用库',exact=True).count()==0
-    assert 'self_test_failed' not in page.locator('.micro-editor-layer').inner_text()
-    page.screenshot(path=str(OUT/'mobile-failed.png'))
-    page.keyboard.press('Escape')
-    library.get_by_role('button',name='打开',exact=True).click()
-    page.locator('.micro-runtime-layer').get_by_role('button',name='修改',exact=True).click()
-    page.locator('#micro-prompt').fill('NO_CHANGES_FIXTURE: 保持现有面板。')
-    page.get_by_role('button',name='交给 Bot 修改',exact=True).click()
-    expect(page.get_by_text('未产生代码改动，已保存版本仍可使用。')).to_be_visible()
-    page.keyboard.press('Escape')
-    library.get_by_role('button',name='打开',exact=True).click()
-    expect(page.locator('.micro-runtime-layer')).to_contain_text('版本 2')
-    expect(panel.locator('#value')).to_have_text('40.10')
-    # Anonymous opening never uses the visitor's existing bearer token.
-    before_public=len(history_calls())
-    public=ctx.new_page()
-    public.goto(BASE+'/micro-share/public-token',wait_until='networkidle')
-    expect(public.frame_locator('iframe.micro-sandbox').frame_locator('iframe').locator('#value')).to_have_text('40.10')
-    assert public.get_by_role('button',name='再生成',exact=True).count()==0
-    assert public.get_by_role('button',name='修改',exact=True).count()==0
-    assert public.locator('.micro-history').count()==0
-    assert len(history_calls())==before_public
+    # The older paid candidate still has a recovery entry after a later stop.
+    button(page, '候选预览').click()
+    expect(panel(page).locator('#revision')).to_have_text('候选 01')
+    button(page, '丢弃候选').click()
+    button(page, '确认丢弃').click()
+    button(page, '继续编辑').click()
+    page.locator('#micro-prompt').fill('准备可停止任务')
+    button(page, '交给 Bot 生成').click()
+    button(page, '停止生成').click()
+    expect(page.get_by_role('heading', name='本次生成已停止')).to_be_visible()
+    page.locator('#micro-prompt').fill('制作银行行情面板')
+    button(page, '交给 Bot 生成').click()
+    wait_candidate(page)
+    button(page, '保存私有草稿').click()
+    expect(page.locator('.micro-runtime-layer')).to_contain_text('私有草稿')
+    assert state['app']['latest_version'] == 1 and state['app']['published_version'] == 0
+    expect(button(page.locator('.micro-runtime-layer'), '分享')).to_have_count(0)
+    button(page, '发布此版本').click()
+    expect(page.get_by_text('版本已发布，公开分享已更新。')).to_be_visible()
+    button(page, '分享').click()
+    button(page, '生成分享链接').click()
+    expect(page.locator('#micro-share-link')).to_have_value(BASE + '/micro-share/public-token')
+    button(page.locator('.micro-share-layer'), '关闭').click()
+    public = ctx.new_page()
+    public.goto(BASE + '/micro-share/public-token', wait_until='networkidle')
+    expect(public.locator('.micro-runtime-meta')).to_contain_text('版本 1')
+    button(page.locator('.micro-runtime-layer'), '修改').click()
+    page.locator('#micro-prompt').fill('添加第二版说明')
+    button(page, '交给 Bot 修改').click()
+    wait_candidate(page)
+    # Save-and-publish failure leaves a durable private version and a publish retry.
+    state['publish_error'] = True
+    button(page, '保存并发布').click()
+    expect(page.get_by_text('私有草稿已保存；发布状态暂未确认，可刷新检查或重试发布。')).to_be_visible()
+    expect(page.locator('.micro-runtime-layer .error-notice')).to_be_visible()
+    assert state['app']['latest_version'] == 2 and state['app']['published_version'] == 1
+    public.reload(wait_until='networkidle')
+    expect(public.locator('.micro-runtime-meta')).to_contain_text('版本 1')
+    button(page, '发布此版本').click()
+    assert state['app']['published_version'] == 2
+    public.reload(wait_until='networkidle')
+    expect(public.locator('.micro-runtime-meta')).to_contain_text('版本 2')
+    history = page.locator('.micro-owner-history .micro-history')
+    history.locator('summary').first.click()
+    older = history.locator('.micro-history-entry').filter(has_text='版本 1')
+    button(older, '预览此版本').click()
+    expect(panel(page).locator('#revision')).to_have_text('保存版本 1')
+    button(older, '恢复并发布').click()
+    button(history, '确认恢复并发布').click()
+    expect(page.get_by_text('历史版本已恢复发布。')).to_be_visible()
+    assert state['app']['latest_version'] == 2 and state['app']['published_version'] == 1
+    public.reload(wait_until='networkidle')
+    expect(public.locator('.micro-runtime-meta')).to_contain_text('版本 1')
+    page.screenshot(path=str(OUT / 'desktop-restored-publication.png'))
+    assert public.locator('.micro-owner-history').count() == 0
+    assert button(public, '修改').count() == button(public, '分享').count() == 0
+    # Candidate review and explicit decisions remain usable at a narrow viewport.
+    button(page, '返回最新草稿').click()
+    button(page.locator('.micro-runtime-layer'), '修改').click()
+    page.locator('#micro-prompt').fill('调整指标说明')
+    button(page, '交给 Bot 修改').click()
+    wait_candidate(page)
+    page.set_viewport_size({'width': 390, 'height': 844})
+    expect(panel(page).locator('#value')).to_have_text('40.10')
+    assert page.evaluate('document.documentElement.scrollWidth') <= 390
+    assert page.locator('.micro-editor-layer .settings-modal').bounding_box()['width'] <= 390
+    button(page, '保存私有草稿').scroll_into_view_if_needed()
+    page.screenshot(path=str(OUT / 'mobile-candidate-decisions.png'))
+    english_ctx = browser.new_context(viewport={'width': 1280, 'height': 900})
+    english_ctx.add_init_script("localStorage.setItem('mybot_lang','en')")
+    english_ctx.route('**/api/**', handler)
+    english = english_ctx.new_page()
+    english.goto(BASE + '/1?demo=1', wait_until='networkidle')
+    english.locator('.micro-research-entry').click()
+    button(english, 'Candidate preview').click()
+    expect(button(english, 'Save private draft')).to_be_visible()
+    expect(button(english, 'Save and publish')).to_be_visible()
+    english.locator('.micro-evidence').first.locator('summary').click()
+    expect(english.get_by_text('Source read completed', exact=True)).to_be_visible()
+    english.locator('.micro-evidence').first.locator('summary').click()
+    english.screenshot(path=str(OUT / 'english-private-candidate.png'))
+    page.locator('#micro-prompt').fill('UNSUPPORTED_FIXTURE: 需要视频 OCR')
+    button(page, '交给 Bot 修改').click()
+    expect(page.get_by_role('heading', name='这次面板还没有准备好')).to_be_visible(timeout=12000)
+    page.locator('.micro-evidence').first.locator('summary').click()
+    expect(page.get_by_text('视频 OCR', exact=True)).to_be_visible()
+    expect(page.get_by_text('未支持', exact=True)).to_be_visible()
+    expect(button(page, '保存私有草稿')).to_have_count(0)
+    page.screenshot(path=str(OUT / 'mobile-unsupported-failed.png'))
+    assert errors == [], errors
     assert all(not row['auth'] for row in state['calls'] if row['path'].startswith('/api/public/'))
-    assert errors==[],errors
-    print(json.dumps({'status':'passed','polls':state['polls'],'micro_http_calls':len(state['calls']),'page_errors':errors,'screenshots':[str(x) for x in OUT.glob('*.png')]},ensure_ascii=False))
+    print(json.dumps({'status': 'passed', 'fixture': True, 'micro_http_calls': len(state['calls']), 'saved_version': state['app']['latest_version'], 'published_version': state['app']['published_version'], 'page_errors': errors, 'screenshots': [str(path) for path in OUT.glob('*.png')]}, ensure_ascii=False))
     browser.close()

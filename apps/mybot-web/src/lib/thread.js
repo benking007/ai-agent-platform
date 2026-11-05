@@ -1184,6 +1184,7 @@ export function itemsForRun(run) {
       proposal: split.proposal,
       reader: split.reader,
     };
+    if (status === 'failed' && answer) botItem.status = 'failed';
     if (split.taskApprovals.length) botItem.taskApprovals = split.taskApprovals;
     if (shareSessionId) {
       botItem.shareSessionId = shareSessionId;

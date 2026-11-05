@@ -1,0 +1,223 @@
+{
+  "id": "component.quote_card",
+  "version": "1.0.0",
+  "sections": {
+    "overview": "可独立组装为单页的公开股票行情卡。展示真实返回值、标的和时间；请求竞态使用递增序号，旧结果不会覆盖新选择。",
+    "html": "<main><h1>公开行情</h1><p class=\"muted\">按标的读取当前公开数据，不构成买卖建议。</p><section class=\"panel\" aria-label=\"行情查询\"><div class=\"controls\"><label for=\"quote-symbol\">标的代码<input id=\"quote-symbol\" value=\"600036\" maxlength=\"32\"></label><label for=\"quote-market\">市场<select id=\"quote-market\"><option>CN</option><option>HK</option><option>US</option></select></label><button id=\"quote-refresh\" data-primary>读取 / 刷新</button></div><p id=\"quote-state\" class=\"state\" role=\"status\" aria-live=\"polite\">加载中</p><h2 id=\"quote-identity\">600036 · CN</h2><p id=\"quote-price\" class=\"price number\">—</p><p id=\"quote-time\" class=\"muted\">数据时间尚不可用</p></section></main>",
+    "css": "*{box-sizing:border-box}body{margin:0;background:#fff;color:#151719;font:16px/1.6 \"Noto Serif SC\",\"Songti SC\",STSong,Georgia,serif}main{max-width:960px;margin:auto;padding:24px}h1{font-size:26px;margin:0 0 8px}h2{font-size:20px}p{margin:8px 0}.muted{color:#68748b}.panel{border:1px solid #e4e7ec;border-radius:12px;padding:20px;min-width:0}label{display:block}input,select,button{font:inherit;min-height:40px;border:1px solid #e4e7ec;border-radius:6px;padding:8px;max-width:100%}input,select{width:100%;background:#fff;color:#151719}button{cursor:pointer;background:#fff;color:#151719}button[data-primary]{background:#F31549;border-color:#F31549;color:#fff}button:disabled{opacity:.65;cursor:wait}:focus-visible{outline:2px solid #F31549;outline-offset:3px}.controls{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,120px) auto;gap:12px;align-items:end;margin:16px 0}.number{font-variant-numeric:tabular-nums}.price{font-size:32px;margin:8px 0}.state{color:#68748b;min-height:26px;overflow-wrap:anywhere}@media(max-width:600px){main{padding:16px}.panel{padding:16px}.controls{grid-template-columns:minmax(0,1fr)}h1{font-size:24px}}",
+    "javascript": "function microFinite(value){if(value==null||value===''||typeof value==='boolean')return null;const n=Number(value);return Number.isFinite(n)?n:null;}\nfunction microFormat(value,unit='price'){const n=microFinite(value);if(n===null)return '—';const digits=unit==='nav'?4:2;return n.toLocaleString('zh-CN',{minimumFractionDigits:digits,maximumFractionDigits:digits});}\n(()=>{const symbol=document.querySelector('#quote-symbol'),market=document.querySelector('#quote-market'),state=document.querySelector('#quote-state'),price=document.querySelector('#quote-price'),identity=document.querySelector('#quote-identity'),time=document.querySelector('#quote-time');let revision=0;\nasync function refresh(){const params={symbol:symbol.value.trim().toUpperCase(),market:market.value},ticket=++revision;identity.textContent=params.symbol+' · '+params.market;price.textContent='—';time.textContent='数据时间尚不可用';if(!/^[A-Z0-9.:-]{1,32}$/.test(params.symbol)){state.textContent='请输入有效标的代码';return;}state.textContent='加载中';state.setAttribute('aria-busy','true');try{const result=await window.invstbotMicro.quote(params);if(ticket!==revision)return;const value=microFinite(result?.quote?.price);if(value===null){state.textContent='暂无数据';return;}price.textContent=microFormat(value);identity.textContent=(result.instrument?.symbol||params.symbol)+' · '+(result.instrument?.market||params.market);time.textContent=result.quote.as_of?'数据时间：'+result.quote.as_of:'数据时间尚不可用';state.textContent='已更新';}catch(error){if(ticket===revision)state.textContent='暂时无法读取，请重试';}finally{if(ticket===revision)state.setAttribute('aria-busy','false');}}\ndocument.querySelector('#quote-refresh').addEventListener('click',refresh);symbol.addEventListener('keydown',event=>{if(event.key==='Enter')refresh();});market.addEventListener('change',refresh);refresh();})();",
+    "bridge": "const result=await window.invstbotMicro.quote({symbol:'600036',market:'CN'});const price=result?.quote?.price; // 缺字段显示—，不填0。",
+    "acceptance": [
+      {
+        "id": "quote_card_normal",
+        "function_id": "quote_card",
+        "description": "quote_card：normal",
+        "scenario": "normal",
+        "actions": [],
+        "checks": [
+          {
+            "kind": "data_value",
+            "method": "quote",
+            "params": {
+              "symbol": "600036",
+              "market": "CN"
+            },
+            "field": "quote.price",
+            "selector": "#quote-price",
+            "decimals": 2
+          }
+        ]
+      },
+      {
+        "id": "quote_card_empty",
+        "function_id": "quote_card",
+        "description": "quote_card：empty",
+        "scenario": "empty",
+        "actions": [],
+        "checks": [
+          {
+            "kind": "request",
+            "method": "quote",
+            "params": {
+              "symbol": "600036",
+              "market": "CN"
+            },
+            "min_count": 1
+          },
+          {
+            "kind": "text",
+            "selector": "#quote-state",
+            "text_contains": "暂无数据"
+          },
+          {
+            "kind": "text",
+            "selector": "#quote-price",
+            "text_contains": "—"
+          }
+        ]
+      },
+      {
+        "id": "quote_card_missing",
+        "function_id": "quote_card",
+        "description": "quote_card：missing",
+        "scenario": "missing",
+        "actions": [],
+        "checks": [
+          {
+            "kind": "request",
+            "method": "quote",
+            "params": {
+              "symbol": "600036",
+              "market": "CN"
+            },
+            "min_count": 1
+          },
+          {
+            "kind": "text",
+            "selector": "#quote-state",
+            "text_contains": "暂无数据"
+          },
+          {
+            "kind": "text",
+            "selector": "#quote-price",
+            "text_contains": "—"
+          }
+        ]
+      },
+      {
+        "id": "quote_card_upstream_error",
+        "function_id": "quote_card",
+        "description": "quote_card：upstream_error",
+        "scenario": "upstream_error",
+        "actions": [],
+        "checks": [
+          {
+            "kind": "request",
+            "method": "quote",
+            "params": {
+              "symbol": "600036",
+              "market": "CN"
+            },
+            "min_count": 1
+          },
+          {
+            "kind": "text",
+            "selector": "#quote-state",
+            "text_contains": "暂时无法读取"
+          },
+          {
+            "kind": "text",
+            "selector": "#quote-price",
+            "text_contains": "—"
+          }
+        ]
+      },
+      {
+        "id": "quote_card_slow",
+        "function_id": "quote_card",
+        "description": "quote_card：slow",
+        "scenario": "slow",
+        "actions": [],
+        "checks": [
+          {
+            "kind": "text",
+            "selector": "#quote-state",
+            "text_contains": "加载中",
+            "phase": "initial"
+          },
+          {
+            "kind": "data_value",
+            "method": "quote",
+            "params": {
+              "symbol": "600036",
+              "market": "CN"
+            },
+            "field": "quote.price",
+            "selector": "#quote-price",
+            "decimals": 2
+          }
+        ]
+      },
+      {
+        "id": "quote_card_refresh",
+        "function_id": "quote_card",
+        "description": "quote_card：normal",
+        "scenario": "normal",
+        "actions": [
+          {
+            "action": "click",
+            "selector": "#quote-refresh"
+          }
+        ],
+        "checks": [
+          {
+            "kind": "request",
+            "method": "quote",
+            "params": {
+              "symbol": "600036",
+              "market": "CN"
+            },
+            "min_count": 2
+          },
+          {
+            "kind": "data_value",
+            "method": "quote",
+            "params": {
+              "symbol": "600036",
+              "market": "CN"
+            },
+            "field": "quote.price",
+            "selector": "#quote-price",
+            "decimals": 2
+          }
+        ]
+      },
+      {
+        "id": "quote_card_identity",
+        "function_id": "quote_card",
+        "description": "quote_card：normal",
+        "scenario": "normal",
+        "actions": [
+          {
+            "action": "fill",
+            "selector": "#quote-symbol",
+            "value": "AAPL"
+          },
+          {
+            "action": "select",
+            "selector": "#quote-market",
+            "value": "US"
+          },
+          {
+            "action": "click",
+            "selector": "#quote-refresh"
+          }
+        ],
+        "checks": [
+          {
+            "kind": "data_value",
+            "method": "quote",
+            "params": {
+              "symbol": "AAPL",
+              "market": "US"
+            },
+            "field": "quote.price",
+            "selector": "#quote-price",
+            "decimals": 2
+          },
+          {
+            "kind": "data_value",
+            "method": "quote",
+            "params": {
+              "symbol": "AAPL",
+              "market": "US"
+            },
+            "field": "instrument.symbol",
+            "selector": "#quote-identity"
+          }
+        ]
+      }
+    ],
+    "notes": "将html/css/javascript置于唯一index.html中；manifest只需quote权限。requirements functions使用id=quote_card，data_needs kind=stock_quote。验收默认600036/CN，可按用户要求同步调整代码与用例；继承用例不能静默删改。只格式化显示，原始数值用于计算。"
+  }
+}

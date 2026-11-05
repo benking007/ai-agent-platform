@@ -20,6 +20,10 @@ from typing import Any, Callable
 MAX_FILE_BYTES = 256 * 1024
 MAX_PACKAGE_BYTES = 384 * 1024
 MAX_SCRIPT_ELEMENTS = 128
+SCREENSHOT_VIEWPORTS = (("desktop", 960, 720), ("narrow", 360, 640))
+MAX_SCREENSHOT_BYTES = 1024 * 1024
+MAX_CAPTURE_BYTES = 2 * MAX_SCREENSHOT_BYTES
+MAX_CAPTURE_OUTPUT_BYTES = 4 * MAX_CAPTURE_BYTES // 3 + 16_000
 MAX_ACTION_ASSERTIONS = 4
 ASSERTION_ACTIONS = ("click", "fill", "select", "press")
 ALLOWED_FILES = frozenset({"manifest.json", "index.html"})
@@ -263,11 +267,12 @@ PUBLIC_DATA_FIXTURES = {
 }
 
 
-def _mock_bridge(permissions: list[str], request_marker: str) -> str:
+def _mock_bridge(permissions: list[str], request_marker: str, *, scenario: str = "normal", trace_marker: str = "") -> str:
     fixture_json = json.dumps(PUBLIC_DATA_FIXTURES, ensure_ascii=False).replace("<", "\\u003c")
     permission_json = json.dumps(permissions)
     return ("(()=>{const data=" + fixture_json + ";const permissions=" + permission_json +
-            ";const requestMarker=" + json.dumps(request_marker) + """;
+            ";const requestMarker=" + json.dumps(request_marker) + ";const scenario=" + json.dumps(scenario) +
+            ";const traceMarker=" + json.dumps(trace_marker) + """;
 for (const key of ['RTCPeerConnection','webkitRTCPeerConnection','mozRTCPeerConnection',
     'RTCIceGatherer','RTCIceTransport','RTCDtlsTransport','RTCSctpTransport','RTCQuicTransport']) {
   const disabled={value:undefined,writable:false,configurable:false};
@@ -326,8 +331,36 @@ const request=async(method,params)=>{
   const result=lookup(method,params);
   pending++;requests++;
   try {
-    await new Promise(resolve=>setTimeout(resolve,40));
+    await new Promise(resolve=>setTimeout(resolve,scenario==='slow'?800:40));
+    if(scenario==='upstream_error'){
+      if(traceMarker) reportRequest(traceMarker+JSON.stringify({method:normalize(method),params,error:'upstream_unavailable'}));
+      throw new Error('upstream_unavailable');
+    }
+    if(traceMarker && (normalize(method)==='quote'||normalize(method)==='basic_analysis')){
+      // Values vary with identity and request count, making a hard-coded price
+      // or a refresh that never updates its result observable.
+      const identity=String(params.symbol||'');
+      const seed=[...identity].reduce((total,char,index)=>total+char.charCodeAt(0)*(index+1),0);
+      if(normalize(method)==='quote') result.quote.price=Number((17+(seed%700)/10+requests*.37).toFixed(2));
+      else result.modules.valuation.metrics[0].value=Number((3+(seed%200)/10+requests*.11).toFixed(2));
+    }
+    if(scenario==='empty'){
+      if(normalize(method)==='quote') result.quote=null;
+      if(normalize(method)==='basic_analysis') result.modules={};
+      if(normalize(method)==='web_read') result.text='';
+      if(normalize(method)==='mcp_read') result.content=[];
+    }
+    if(scenario==='missing'){
+      if(normalize(method)==='quote'){delete result.quote.price;delete result.quote.change_pct;}
+      if(normalize(method)==='basic_analysis'){
+        delete result.modules.fundamentals.metrics[0].value;
+        delete result.modules.valuation.metrics[0].value;
+      }
+      if(normalize(method)==='web_read'){delete result.text;delete result.title;}
+      if(normalize(method)==='mcp_read') result.content=[{type:'text'}];
+    }
     reportRequest(requestMarker);
+    if(traceMarker) reportRequest(traceMarker+JSON.stringify({method:normalize(method),params,result}));
     return result;
   } finally {pending--;}
 };
@@ -336,7 +369,7 @@ document.currentScript?.remove();
 })();""")
 
 
-async def _qa_srcdoc(page, html: str, permissions: list[str], request_marker: str) -> str:
+async def _qa_srcdoc(page, html: str, permissions: list[str], request_marker: str, *, scenario: str = "normal", trace_marker: str = "") -> str:
     # Match the runtime's inert parsing and hashed scripts, including when HTML
     # parsing normalizes script text. No generated code runs in the host page.
     marker = secrets.token_hex(24)
@@ -358,7 +391,7 @@ async def _qa_srcdoc(page, html: str, permissions: list[str], request_marker: st
       doc.head.prepend(csp, bridge);
       return {html: '<!doctype html>' + doc.documentElement.outerHTML,
         sources: [...new Set([bridge, ...scripts].map(script => script.textContent))]};
-    }""", {"html": html, "bootstrap": _mock_bridge(permissions, request_marker),
+    }""", {"html": html, "bootstrap": _mock_bridge(permissions, request_marker, scenario=scenario, trace_marker=trace_marker),
            "marker": marker, "limit": MAX_SCRIPT_ELEMENTS})
     if document is None:
         _fail("script_element_limit_128")
@@ -505,6 +538,223 @@ async def _browser_check(payload: dict[str, Any]) -> dict[str, Any]:
     return {"ok": not errors, "errors": errors[:30], "checks": checks, "console_errors": console_errors[:10], "data_mode": "deterministic_public_fixture"}
 
 
+async def _capture_browser_screenshots(payload: dict[str, Any]) -> dict[str, Any]:
+    """Render only the isolated, mocked artifact; return bounded transient PNGs.
+
+    This is screenshot collection, not a visual verdict. No DOM assertion can
+    turn it into a passed visual review. The caller must discard image bodies
+    after a dedicated multimodal request and persist only their hashes.
+    """
+    html_hash = hashlib.sha256(payload["html"].encode("utf-8")).hexdigest()
+    unavailable = {"ok": False, "html_hash": html_hash, "screenshots": [],
+                   "scope": "isolated_mock_screenshot", "data_mode": "deterministic_public_fixture"}
+    try:
+        from playwright.async_api import async_playwright
+        screenshots = []
+        total_bytes = 0
+        async with async_playwright() as pw:
+            browser = await launch_micro_browser(pw)
+            context = None
+            try:
+                context = await browser.new_context(offline=True, service_workers="block", accept_downloads=False,
+                                                    device_scale_factor=1)
+                await context.route("**/*", lambda route: route.abort("blockedbyclient"))
+                page = await context.new_page()
+                page.set_default_timeout(2500)
+                page.on("dialog", lambda dialog: dialog.dismiss())
+                # No console/page error bodies leave this browser: application
+                # code can put arbitrary content (including data URLs) in them.
+                await page.set_content('<!doctype html><html><body style="margin:0"><iframe id="panel" sandbox="allow-scripts" style="display:block;width:100%;height:100vh;border:0"></iframe></body></html>')
+                srcdoc = await _qa_srcdoc(page, payload["html"], payload.get("permissions", []), secrets.token_hex(24))
+                for name, width, height in SCREENSHOT_VIEWPORTS:
+                    await page.set_viewport_size({"width": width, "height": height})
+                    await page.locator("#panel").evaluate("(node,html)=>node.srcdoc=html", srcdoc)
+                    await page.wait_for_timeout(400)
+                    frame = page.frames[-1]
+                    try:
+                        await frame.locator('[aria-busy="true"]:visible').first.wait_for(state="hidden", timeout=1200)
+                    except Exception:
+                        return {**unavailable, "errors": ["screenshot_loading_not_settled"]}
+                    png = await page.screenshot(type="png", full_page=False, animations="disabled", timeout=4000)
+                    total_bytes += len(png)
+                    if not png or len(png) > MAX_SCREENSHOT_BYTES or total_bytes > MAX_CAPTURE_BYTES:
+                        return {**unavailable, "errors": ["screenshot_byte_limit_exceeded"]}
+                    screenshots.append({"name": name, "viewport": {"width": width, "height": height},
+                                        "mime_type": "image/png", "sha256": hashlib.sha256(png).hexdigest(),
+                                        "bytes": len(png), "data_base64": base64.b64encode(png).decode("ascii")})
+            finally:
+                try:
+                    if context is not None:
+                        await context.close()
+                finally:
+                    await browser.close()
+        return {"ok": True, "html_hash": html_hash, "screenshots": screenshots,
+                "scope": "isolated_mock_screenshot", "data_mode": "deterministic_public_fixture", "errors": []}
+    except Exception:
+        return {**unavailable, "errors": ["screenshot_browser_unavailable"]}
+
+
+def _matching_requests(receipts, check):
+    def matches(row):
+        if row.get("method") != check["method"] or not isinstance(row.get("params"), dict):
+            return False
+        params = dict(row["params"])
+        if row["method"] in {"quote", "basic_analysis"}:
+            params["market"] = params.get("market", "CN")
+            params["symbol"] = str(params.get("symbol", "")).upper()
+        return all(params.get(key) == value for key, value in check["params"].items())
+    return [row for row in receipts if matches(row)]
+
+
+async def _business_check_errors(frame, check, receipts):
+    kind = check["kind"]
+    if kind == "request":
+        return [] if len(_matching_requests(receipts, check)) >= check["min_count"] else ["data_request_not_observed"]
+    if kind in {"text", "visible", "count"}:
+        assertion = {key: value for key, value in check.items() if key in {
+            "selector", "text_contains", "visible", "min_count", "max_count"}}
+        return await _assertion_errors(frame, assertion)
+    locator = frame.locator(check["selector"])
+    if kind == "ordered":
+        count = await locator.count()
+        if count < max(2, check["min_count"]):
+            return ["ordered_rows_missing"]
+        import math
+        try:
+            values = [float((await locator.nth(index).get_attribute(check["attribute"]) or "").replace(",", ""))
+                      for index in range(min(count, 100))]
+        except (TypeError, ValueError):
+            return ["ordered_numeric_value_missing"]
+        if not all(math.isfinite(value) for value in values) or len(set(values)) < 2:
+            return ["ordered_values_not_distinct"]
+        for index, value in enumerate(values):
+            row = locator.nth(index)
+            if not await row.is_visible():
+                return ["ordered_row_not_visible"]
+            numbers = re.findall(r"[-+]?\d+(?:\.\d+)?", (await row.inner_text(timeout=500)).replace(",", ""))
+            if not any(float(number) == value for number in numbers):
+                return ["ordered_value_not_displayed"]
+        expected = sorted(values, reverse=check["order"] == "desc")
+        return [] if values == expected else ["business_order_incorrect"]
+    matching = _matching_requests(receipts, check)
+    if not matching or not isinstance(matching[-1].get("result"), dict):
+        return ["data_binding_request_missing"]
+    value = matching[-1]["result"]
+    try:
+        for key in check["field"].split("."):
+            value = value[int(key)] if isinstance(value, list) else value[key]
+    except (KeyError, IndexError, TypeError, ValueError):
+        return ["fixture_field_unavailable"]
+    if value is None or isinstance(value, (dict, list, bool)):
+        return ["fixture_field_unavailable"]
+    if not await locator.count() or not await locator.first.is_visible():
+        return ["data_binding_target_missing"]
+    text = (await locator.first.inner_text(timeout=500)).replace(",", "")
+    if isinstance(value, (int, float)):
+        expected = f"{value:.{check['decimals']}f}" if "decimals" in check else str(value)
+        matched = re.search(r"(?<![\d.])" + re.escape(expected) + r"(?![\d.])", text) is not None
+    else:
+        matched = str(value) in text
+    return [] if matched else ["displayed_data_does_not_match_request"]
+
+
+async def _business_browser_check(payload):
+    """Execute the closed acceptance DSL in real, isolated Chromium contexts."""
+    from .micro_research_requirements import (
+        external_request_verified, request_source, validate_acceptance_suite, validate_verified_sources,
+    )
+    suite = validate_acceptance_suite(payload.get("suite"))
+    verified_sources = validate_verified_sources(payload.get("verified_sources", []))
+    results, observed_sources = [], []
+    try:
+        from playwright.async_api import async_playwright
+        async with async_playwright() as pw:
+            browser = await launch_micro_browser(pw)
+            try:
+                for case in suite["cases"]:
+                    context = await browser.new_context(offline=True, service_workers="block", accept_downloads=False)
+                    errors, receipts, console_errors = [], [], []
+                    try:
+                        await context.route("**/*", lambda route: route.abort("blockedbyclient"))
+                        page = await context.new_page()
+                        page.set_default_timeout(1500)
+                        trace_marker = secrets.token_hex(24)
+
+                        def console(message):
+                            if message.type == "debug" and message.text.startswith(trace_marker):
+                                try:
+                                    row = json.loads(message.text[len(trace_marker):])
+                                    if isinstance(row, dict) and len(receipts) < 30:
+                                        receipts.append(row)
+                                except (ValueError, TypeError):
+                                    pass
+                            elif message.type == "error" and len(console_errors) < 10:
+                                console_errors.append("browser_console_error")
+
+                        page.on("console", console)
+                        page.on("pageerror", lambda _error: console_errors.append("browser_script_error") if len(console_errors) < 10 else None)
+                        await page.set_viewport_size({"width": 960, "height": 720})
+                        await page.set_content('<iframe id="panel" sandbox="allow-scripts" style="width:100%;height:100vh;border:0"></iframe>')
+                        srcdoc = await _qa_srcdoc(page, payload["html"], payload.get("permissions", []),
+                            secrets.token_hex(24), scenario=case["scenario"], trace_marker=trace_marker)
+                        await page.locator("#panel").evaluate("(node,html)=>node.srcdoc=html", srcdoc)
+                        await page.wait_for_timeout(80)
+                        frame = page.frames[-1]
+                        for check in case["checks"]:
+                            if check["phase"] == "initial":
+                                errors.extend(await _business_check_errors(frame, check, receipts))
+                        await page.wait_for_timeout(900 if case["scenario"] == "slow" else 120)
+                        for action in case["actions"]:
+                            target = frame.locator(action["selector"])
+                            if action["action"] == "click":
+                                await target.click(timeout=1500)
+                            elif action["action"] == "fill":
+                                await target.fill(action["value"], timeout=1500)
+                            elif action["action"] == "select":
+                                await target.select_option(value=action["value"], timeout=1500)
+                            else:
+                                await target.press(action["value"], timeout=1500)
+                            await page.wait_for_timeout(100)
+                        settled = [check for check in case["checks"] if check["phase"] == "settled"]
+                        remaining = []
+                        for attempt in range(12):
+                            remaining = []
+                            for check in settled:
+                                remaining.extend(await _business_check_errors(frame, check, receipts))
+                            if not remaining:
+                                break
+                            if attempt < 11:
+                                await page.wait_for_timeout(100)
+                        errors.extend(remaining)
+                        errors.extend(console_errors)
+                        for receipt in receipts:
+                            method = receipt.get("method")
+                            if method not in {"web_read", "mcp_read"}:
+                                continue
+                            params = receipt.get("params")
+                            source = request_source(method, params)
+                            if source is None:
+                                continue
+                            observed = {"method": method, "source": source}
+                            if observed not in observed_sources:
+                                observed_sources.append(observed)
+                            if len(observed_sources) > 32 or not external_request_verified(method, params, verified_sources):
+                                errors.append("external_source_not_verified")
+                    except Exception as exc:
+                        errors.append("business_browser_check_failed:" + type(exc).__name__)
+                    finally:
+                        await context.close()
+                    results.append({"id": case["id"], "description": case["description"], "scenario": case["scenario"],
+                                    "status": "failed" if errors else "passed", "errors": list(dict.fromkeys(errors))[:12]})
+            finally:
+                await browser.close()
+    except Exception as exc:
+        return {"ok": False, "results": results, "observed_sources": observed_sources[:32],
+                "errors": ["business_browser_unavailable:" + type(exc).__name__]}
+    return {"ok": all(row["status"] == "passed" for row in results) and bool(results),
+            "results": results, "observed_sources": observed_sources[:32], "errors": [], "data_mode": "deterministic_public_fixture"}
+
+
 def browser_ws_endpoint() -> str | None:
     """Read deployment-owned Playwright endpoint, never any request parameter."""
     from urllib.parse import parse_qsl, urlsplit
@@ -604,6 +854,31 @@ async def run_browser_check(html: str, *, mode: str, assertions: list[dict] | No
     if permissions is None: permissions = []
     if not isinstance(permissions, list) or any(p not in ALLOWED_PERMISSIONS for p in permissions):
         _fail("permission_not_allowed")
+    return await _run_browser_payload({"html": html, "mode": mode, "assertions": assertions, "permissions": permissions}, timeout)
+
+
+async def run_business_acceptance(html: str, *, suite: dict, permissions: list[str], verified_sources: list[dict] | None = None, timeout: float = 95) -> dict:
+    from .micro_research_requirements import validate_acceptance_suite, validate_verified_sources
+    suite = validate_acceptance_suite(suite)
+    verified_sources = validate_verified_sources([] if verified_sources is None else verified_sources)
+    if not isinstance(permissions, list) or any(item not in ALLOWED_PERMISSIONS for item in permissions):
+        _fail("permission_not_allowed")
+    return await _run_browser_payload({"html": html, "mode": "business", "suite": suite,
+                                      "permissions": permissions, "verified_sources": verified_sources}, timeout)
+
+
+async def capture_screenshots(html: str, permissions: list[str] | None = None, *, timeout: float = 25) -> dict:
+    """Capture fixed desktop/narrow PNGs through the same disposable worker."""
+    permissions = [] if permissions is None else permissions
+    if not isinstance(html, str) or not html.strip() or len(html.encode("utf-8")) > MAX_FILE_BYTES:
+        _fail("invalid_screenshot_html")
+    if not isinstance(permissions, list) or any(item not in ALLOWED_PERMISSIONS for item in permissions):
+        _fail("permission_not_allowed")
+    return await _run_browser_payload({"html": html, "mode": "screenshots", "permissions": permissions}, timeout,
+                                      max_output_bytes=MAX_CAPTURE_OUTPUT_BYTES)
+
+
+async def _run_browser_payload(payload: dict, timeout: float, *, max_output_bytes: int = 100_000) -> dict:
     env = {"PATH": os.defpath, "PYTHONIOENCODING": "utf-8", "PYTHONNOUSERSITE": "1"}
     # Browser locations are deployment configuration, never model input.
     for key in ("HOME", "PLAYWRIGHT_BROWSERS_PATH", "MYBOT_MICRO_BROWSER_WS", "SYSTEMROOT", "WINDIR", "TMPDIR"):
@@ -617,9 +892,9 @@ async def run_browser_check(html: str, *, mode: str, assertions: list[dict] | No
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
             cwd=package_root, env=env, start_new_session=True,
         )
-        raw = json.dumps({"html": html, "mode": mode, "assertions": assertions, "permissions": permissions}, ensure_ascii=False).encode("utf-8")
+        raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         stdout, _ = await asyncio.wait_for(proc.communicate(raw), timeout)
-        if proc.returncode or len(stdout) > 100_000:
+        if proc.returncode or len(stdout) > max_output_bytes:
             return {"ok": False, "errors": ["browser_runner_failed"]}
         result = json.loads(stdout)
         if not isinstance(result, dict) or type(result.get("ok")) is not bool:
@@ -644,8 +919,19 @@ if __name__ == "__main__" and sys.argv[1:] == ["--browser-runner"]:
         payload = json.loads(sys.stdin.buffer.read(MAX_FILE_BYTES * 6 + 32000))
         if not isinstance(payload, dict) or not isinstance(payload.get("html"), str) or len(payload["html"].encode()) > MAX_FILE_BYTES:
             raise ValueError("invalid payload")
-        payload["assertions"] = validate_assertions(payload.get("assertions"))
-        result = asyncio.run(asyncio.wait_for(_browser_check(payload), 20))
+        permissions = payload.get("permissions", [])
+        if not isinstance(permissions, list) or any(item not in ALLOWED_PERMISSIONS for item in permissions):
+            raise ValueError("invalid permissions")
+        if payload.get("mode") == "screenshots":
+            result = asyncio.run(asyncio.wait_for(_capture_browser_screenshots(payload), 20))
+        elif payload.get("mode") == "business":
+            from .micro_research_requirements import validate_acceptance_suite, validate_verified_sources
+            payload["suite"] = validate_acceptance_suite(payload.get("suite"))
+            payload["verified_sources"] = validate_verified_sources(payload.get("verified_sources", []))
+            result = asyncio.run(asyncio.wait_for(_business_browser_check(payload), 90))
+        else:
+            payload["assertions"] = validate_assertions(payload.get("assertions"))
+            result = asyncio.run(asyncio.wait_for(_browser_check(payload), 20))
     except Exception as exc:
         result = {"ok": False, "errors": ["browser_runner_failed:" + type(exc).__name__]}
     print(json.dumps(result, ensure_ascii=False))
