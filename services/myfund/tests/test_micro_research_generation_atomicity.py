@@ -42,7 +42,8 @@ class GenerationAtomicityTests(unittest.IsolatedAsyncioTestCase):
         html = '<!doctype html><html><head><title>观察</title></head><body><main><h1>行情</h1></main></body></html>'
         self.package = {"manifest": manifest, "html": html, "fingerprint": "abc"}
         usage = {"input_tokens": 2000, "output_tokens": 2000}
-        self.responses = [{"content": "", "usage": usage, "tool_calls": [{"id": str(i), "type": "function", "function": {"name": "invstbot_write_file", "arguments": json.dumps({"path": name, "content": value})}}
+        self.responses = [{"content": "展示 600570 的最新行情。", "usage": {"input_tokens": 300, "output_tokens": 100}},
+                          {"content": "", "usage": usage, "tool_calls": [{"id": str(i), "type": "function", "function": {"name": "invstbot_write_file", "arguments": json.dumps({"path": name, "content": value})}}
                           for i, (name, value) in enumerate((("manifest.json", json.dumps(manifest)), ("index.html", html)))]},
                           {"content": "完成", "usage": usage}]
 

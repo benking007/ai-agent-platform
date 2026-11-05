@@ -46,7 +46,7 @@ function RunStatus({ run, copy }) {
   const entry = entries.at(-1);
   const latest = String(entry?.stage || entry?.step || '');
   const current = stages.findIndex(([step]) => latest.includes(step) || (step === 'edit' && latest.includes('generat')));
-  const pendingTitle = continuing ? copy.editPending : copy.pending;
+  const pendingTitle = latest === 'refining' ? copy.refining : continuing ? copy.editPending : copy.pending;
   return <section className={`micro-run-state${passed ? ' is-passed' : failed ? ' is-failed' : ''}`} aria-live="polite" aria-busy={generating}>
     <div className="micro-run-heading"><span className={generating ? 'micro-spinner' : 'micro-result-icon'} aria-hidden="true">{generating ? '' : passed ? '✓' : '!'}</span><div><h3>{generating ? pendingTitle : passed ? copy.passedTitle : copy.failedTitle}</h3><p>{generating ? copy.pendingBody : passed ? copy.passedBody : copy.failedBody}</p></div></div>
     {generating ? <ol className="micro-stages" aria-label={continuing ? copy.editSteps : copy.steps}>{stages.map(([step, label], index) => <li key={step} className={index <= Math.max(0, current) ? 'active' : ''}><span />{label}</li>)}</ol> : null}
@@ -57,7 +57,7 @@ function RunStatus({ run, copy }) {
       <ol>{editPlan.steps.map((step, index) => <li key={index}>{step}</li>)}</ol>
     </details> : null}
     {checks.length ? <details className="micro-log"><summary>{copy.checks}</summary><ul>{checks.map((check, index) => <li key={index}><span aria-hidden="true">{['passed', 'pass', 'green'].includes(check.status) || check.passed === true ? '✓' : '–'}</span> {check.name || check.title || check.message}</li>)}</ul></details> : null}
-    {entries.length ? <details className="micro-log"><summary>{copy.progress}</summary><ol>{entries.slice(-30).map((entry, index) => <li key={index}>{entry.message || entry.step}</li>)}</ol></details> : null}
+    {entries.length ? <details className="micro-log"><summary>{copy.progress}</summary><ol>{entries.slice(-30).map((entry, index) => <li key={index}>{entry.stage === 'refining' ? copy.refining : entry.message || entry.step}</li>)}</ol></details> : null}
   </section>;
 }
 

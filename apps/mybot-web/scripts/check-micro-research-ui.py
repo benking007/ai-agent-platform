@@ -44,6 +44,10 @@ def handler(route):
         prepare=[step for step in prepare if step.get('stage')=='prepare']
         if prepare and state['polls']>=2:
             prepare[0]['edit_plan']={'diagnosis':'现有行情区域可以继续使用。','steps':['定位指标说明','添加市净率说明']}
+        if not prepare and not state['app'].get('latest_version') and state['polls']==1:
+            data={'run':{'id':run_id,'status':'running','progress':[{'stage':'refining','message':'正在理解并整理需求'}]}}
+            route.fulfill(status=200,json=data)
+            return
         state['app']['latest_run']={'id':run_id,'status':'passed' if state['polls']>=2 else 'running','progress':prepare+[{'stage':'generating','step':1,'message':'正在生成应用'},{'stage':'testing','message':'正在检查应用与交互'}],'self_test':{'test':{'ok':True},'visual_qa':{'ok':True}},'billing':{'status':'charged','points':2}}
         if state['error']:
             state['app']['latest_run'].update(status='failed',error=state['error'],billing={'status':'refunded','points':2,'refunded_points':2,'net_points':0})
@@ -101,6 +105,7 @@ with sync_playwright() as p:
     page.get_by_role('button',name='新建应用',exact=True).click()
     page.locator('#micro-prompt').fill(initial_prompt)
     page.get_by_role('button',name='交给 Bot 生成',exact=True).click()
+    expect(page.get_by_role('heading',name='正在理解并整理需求',exact=True)).to_be_visible(timeout=10000)
     expect(page.get_by_role('button',name='保存到应用库',exact=True)).to_be_visible(timeout=10000)
     page.screenshot(path=str(OUT/'desktop-passed.png'))
     page.get_by_role('button',name='保存到应用库',exact=True).click()
