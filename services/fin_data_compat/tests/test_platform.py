@@ -103,7 +103,7 @@ def test_unknown_and_invalid_inputs_fail(environment):
     _, _, client, csrf, _, _ = environment
     path = "/api/compat/v1/stock/basic-info"
     assert client.post(path, json={"stockCode": "000001"}).json()["code"] == 40101
-    assert client.post("/api/compat/v1/fund/performance-attribution", json={}).json()["code"] == 40401
+    assert client.post("/api/compat/v1/fund/not-an-operation", json={}).json()["code"] == 40401
     assert client.get(path).json()["code"] == 40501
     headers = {"apiKey": create_key(client, csrf)["api_key"]}
     assert client.post(path, json={"stockCode": "000001", "unknown": "x"}, headers=headers).status_code == 400
@@ -213,7 +213,9 @@ def test_published_fields_are_reference_fields(environment):
         entry = refs[(op.method, op.path)]
         assert op.id == entry["operationId"]
         if op.row:
-            fields = {item["path"][7:] for item in entry["responseFields"] if item["path"].startswith("data[].")}
+            data_schema = entry['responseSchema']['properties']['data']
+            prefix = 'data[].' if data_schema.get('type') == 'array' else 'data.'
+            fields = {item['path'][len(prefix):] for item in entry['responseFields'] if item['path'].startswith(prefix)}
             assert set(op.row.model_fields) <= fields
         detail = client.get("/catalog/" + entry["id"]).json()
         assert detail["referenceRequestSchema"] == entry["requestSchema"]
@@ -238,7 +240,7 @@ def test_units_batch_selectors_and_wrong_source_are_checked():
             "units": {"hold_amount": "10k_shares", "hold_market_value": "10k_CNY"}}
     row = map_page(holdings, c.SingleFundRequest(fundCode="110011"), body)["data"][0]
     assert row["holdingShares"] == 30000 and row["marketValue"] == 40000
-    nav = next(op for op in OPERATIONS if op.mapper == "nav")
+    nav = next(op for op in OPERATIONS if op.id == "list_fund_nav_history")
     params = source_params(nav, c.WindowRequest(fundCodes=["110011", "000001"]))
     assert params["fund_codes"] == "110011,000001"
     with pytest.raises(ValueError):
@@ -250,7 +252,7 @@ def test_units_batch_selectors_and_wrong_source_are_checked():
 def test_manager_reference_return_ann_is_tenure_return():
     from compat import contracts as c
     from compat.mapping import map_page
-    op = next(item for item in OPERATIONS if item.mapper == "manager")
+    op = next(item for item in OPERATIONS if item.id == "list_fund_mgr_perf")
     result = map_page(op, c.FundSelector(fundCode="110011"), {
         "items": [{"fund_code": "110011", "managers": "经理甲/经理乙", "tenure_return": 25,
                    "tenure_days": 730, "is_current": 1, "end_date": None}],

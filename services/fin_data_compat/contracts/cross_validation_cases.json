@@ -1,0 +1,275 @@
+{
+  "schema_version": 1,
+  "note": "Fixed bounded read samples. Aliases and normalization reflect observed documentation/runtime differences; no credentials are stored.",
+  "cases": [
+    {
+      "id": "calendar_closed",
+      "method": "GET",
+      "path": "/trade-calender/cn/is-trade-date",
+      "parameters": {
+        "tDate": "2026-10-01"
+      },
+      "scalar": true
+    },
+    {
+      "id": "calendar_open",
+      "method": "GET",
+      "path": "/trade-calender/cn/is-trade-date",
+      "parameters": {
+        "tDate": "2026-10-09"
+      },
+      "scalar": true
+    },
+    {
+      "id": "calendar_derived",
+      "method": "GET",
+      "path": "/trade-calender/special-date",
+      "parameters": {
+        "tradeDate": "2025-05-19"
+      },
+      "fields": [
+        "pubDate",
+        "before1Day",
+        "before2Day",
+        "before3Day",
+        "before4Day",
+        "before1Week",
+        "before2Week",
+        "before1Month",
+        "before2Month",
+        "before3Month",
+        "before6Month",
+        "before1Year",
+        "before2Year",
+        "before3Year",
+        "firstCtWeek",
+        "lastCtWeek",
+        "firstCtMonth",
+        "lastCtMonth",
+        "firstCtYear",
+        "lastCtYear",
+        "after1Day",
+        "after2Day",
+        "after3Day"
+      ]
+    },
+    {
+      "id": "stock_master",
+      "method": "POST",
+      "path": "/stock/basic-info",
+      "parameters": {
+        "stockCode": "600519",
+        "pageNum": 1,
+        "pageSize": 5
+      },
+      "keys": [
+        "stockCode"
+      ],
+      "fields": [
+        "stockName",
+        "exchangeCode",
+        "listDate"
+      ],
+      "dateFields": [
+        "listDate"
+      ],
+      "upperFields": [
+        "exchangeCode"
+      ]
+    },
+    {
+      "id": "stock_unadjusted",
+      "method": "POST",
+      "path": "/stock/unadjusted-quotes",
+      "parameters": {
+        "stockCode": "600519",
+        "beginDate": "2026-10-29",
+        "endDate": "2026-10-30",
+        "pageNum": 1,
+        "pageSize": 5
+      },
+      "keys": [
+        "stockCode",
+        "date"
+      ],
+      "fields": [
+        "openPrice",
+        "highPrice",
+        "lowPrice",
+        "closePrice",
+        "prevClosePrice",
+        "volume",
+        "amount"
+      ],
+      "dateFields": [
+        "date"
+      ],
+      "absoluteTolerance": 1
+    },
+    {
+      "id": "stock_valuation",
+      "method": "POST",
+      "path": "/stock/val-indicators",
+      "parameters": {
+        "stockCode": "600519",
+        "beginDate": "2026-10-29",
+        "endDate": "2026-10-30",
+        "pageNum": 1,
+        "pageSize": 5
+      },
+      "keys": [
+        "stockCode",
+        "date"
+      ],
+      "fields": [
+        "marketCap",
+        "marketCapFloat",
+        "pe",
+        "pb",
+        "ps",
+        "turnoverFree"
+      ],
+      "dateFields": [
+        "date"
+      ]
+    },
+    {
+      "id": "stock_income",
+      "method": "POST",
+      "path": "/stock/income-statements",
+      "parameters": {
+        "stockCode": "600519",
+        "beginDate": "2025-12-31",
+        "endDate": "2025-12-31",
+        "pageNum": 1,
+        "pageSize": 5
+      },
+      "keys": [
+        "stockCode",
+        "reportDate"
+      ],
+      "fields": [
+        "netProfit",
+        "netProfitParent",
+        "totalOperatingRevenue",
+        "revenue",
+        "epsBasic",
+        "fiscalPeriod"
+      ],
+      "dateFields": [
+        "reportDate"
+      ],
+      "referenceAliases": {
+        "reportDate": "reportPeriodEnd"
+      },
+      "numericStringFields": [
+        "fiscalPeriod"
+      ]
+    },
+    {
+      "id": "stock_balance",
+      "method": "POST",
+      "path": "/stock/balance-sheets",
+      "parameters": {
+        "stockCode": "600519",
+        "beginDate": "2025-12-31",
+        "endDate": "2025-12-31",
+        "pageNum": 1,
+        "pageSize": 5
+      },
+      "keys": [
+        "stockCode",
+        "reportPeriodEnd"
+      ],
+      "fields": [
+        "totalAssets",
+        "totalLiabilities",
+        "totalEquity",
+        "equityParent",
+        "fiscalPeriod"
+      ],
+      "dateFields": [
+        "reportPeriodEnd"
+      ]
+    },
+    {
+      "id": "stock_cashflow",
+      "method": "POST",
+      "path": "/stock/cash-flows",
+      "parameters": {
+        "stockCode": "600519",
+        "beginDate": "2025-12-31",
+        "endDate": "2025-12-31",
+        "pageNum": 1,
+        "pageSize": 5
+      },
+      "keys": [
+        "stockCode",
+        "reportDate"
+      ],
+      "fields": [
+        "cfo",
+        "cfi",
+        "cff",
+        "fiscalPeriod"
+      ],
+      "dateFields": [
+        "reportDate"
+      ],
+      "numericStringFields": [
+        "fiscalPeriod"
+      ]
+    },
+    {
+      "id": "fund_nav",
+      "method": "POST",
+      "path": "/fund/nav/history",
+      "parameters": {
+        "fundCode": "110011",
+        "beginDate": "2026-10-29",
+        "endDate": "2026-10-30",
+        "pageNum": 1,
+        "pageSize": 5
+      },
+      "keys": [
+        "fundCode",
+        "date"
+      ],
+      "fields": [
+        "nav",
+        "navAcc"
+      ],
+      "dateFields": [
+        "date"
+      ],
+      "absoluteTolerance": 1e-05
+    },
+    {
+      "id": "fund_shares",
+      "method": "POST",
+      "path": "/fund/shares-changes",
+      "parameters": {
+        "fundCode": "110011",
+        "beginDate": "2026-09-30",
+        "endDate": "2026-09-30",
+        "pageNum": 1,
+        "pageSize": 5
+      },
+      "keys": [
+        "fundCode",
+        "endDate"
+      ],
+      "fields": [
+        "endShare",
+        "dataSource"
+      ],
+      "dateFields": [
+        "endDate"
+      ],
+      "referenceFilters": {
+        "dataSource": 7,
+        "isConsolidated": 0
+      }
+    }
+  ]
+}

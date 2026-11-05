@@ -90,10 +90,10 @@ index df8f211..489c14d 100644
                        trade_dates_bp):
 diff --git a/backend/app/open_data/README.md b/backend/app/open_data/README.md
 new file mode 100644
-index 0000000..896ac07
+index 0000000..06efefa
 --- /dev/null
 +++ b/backend/app/open_data/README.md
-@@ -0,0 +1,39 @@
+@@ -0,0 +1,67 @@
 +# 开放平台只读查询
 +
 +`/api/open-data/v1` 供独立金融数据网关访问。所有接口使用 iFund 的 Bearer JWT。网关先用服务账号 PAT 调 `/api/auth/token/exchange`，再用得到的 JWT 请求这些数据接口。原有图表和详情接口保留原来的语义。
@@ -133,6 +133,34 @@ index 0000000..896ac07
 +本机测试覆盖超过原走势图 2000 条限制的净值分页、单位与累计净值区别、货币和未知类型拒绝、混合批次分页前核验、历史季度精确匹配、Key/JWT 拒绝、字段投影和实际总数。生产验证需要核对部署的数据库字段、服务账号 JWT 和实际数据窗口。
 +
 +持仓单位核对依据为 [AKShare 基金持仓与债券持仓字段](https://akshare.akfamily.xyz/data/fund/fund_public.html)，分红单位依据为 [Tushare fund_div](https://tushare.pro/document/2?doc_id=120)。
++
++## 第二批基金查询
++
++以下新增路径均位于 `/api/open-data/v1`，沿用现有 JWT，只读、单值或最多 20 代码批次及稳定分页；这些是完整参考合同的部分能力，不声明完整覆盖。
++
++| 内部 GET 路径 | 对应公开参考 | 已实现的真实内容 |
++|---|---|---|
++| `/fund/reference-categories` | api-235 `/fund/categories` | 按基金主档实际 `type` 映射审定的一级分类；原文名称供网关校验，不推断二三级分类 |
++| `/fund/reference-fees` | api-243 `/fund/fee-structures` | 当前管理、托管、可选销售服务固定费率；每类费用一条，单位为百分数，真实零费率保留，先展开再计算 total 与分页 |
++| `/fund/reference-listings` | api-237 `/fund/listings-record` | 发行日期、面值、日常申赎开放起始日及管理/托管费率；不把实际发行份额当作募集目标 |
++| `/fund/manager-tenure` | api-239 `/fund-manager/basic-info` | 原始任职段姓名、起止日期与在任状态；`is_current=0/1`、`manager_name` 精确筛选均在计数和分页前执行 |
++| `/fund/reference-shares` | api-266 `/fund/shares-changes` | 唯一主代码角色的时点基金总份额、日期和单位；网关万份乘 10000 转为份，公开 `dataSource=7` 截止时点 |
++| `/fund/reference-performance` | api-253 `/fund/performance-attribution` | 已存区间收益及 1/3/5 年年化波动率、夏普和最大回撤；不推断 alpha、择时或选股归因 |
++
++费率、分类、发行和风险快照不具备已核实的历史发布日期，传入日期筛选返回 400。份额按真实 `trade_date` 包含起止日期。数据表没有匹配记录时可以返回合法空集合；存在快照但不含任何对应实值时，费用、发行、风险接口返回 503 质量错误，不把仅代码或名称的占位记录计作成功。基金经理共管段保持整个姓名字段和对应任职段，不拆成人名后套用共管收益；个人履历、学历、生日和个人全局编号尚未开放。
++
++`reference-shares` 必须存在该基金的 `fund_basic_ext.ts_code` 主映射，仅选择该角色的 `share_type=fund_total`、`source_field=fd_share` 记录。它不会合并同一六位码的 `.OF` 和 `.SH/.SZ` 角色。主映射缺失、单位不为 `10k_shares` 或数值异常返回 503 质量错误。期初份额、申赎、转入转出、红利再投、拆分、转换和是否合并披露均没有来源，保持未提供。
++
++年化风险口径依据 [AKShare 官方雪球映射源码](https://github.com/akfamily/akshare/blob/main/akshare/fund/fund_xq.py) 及[接口说明](https://akshare.akfamily.xyz/data/fund/fund_public.html)：年化波动率和最大回撤已为百分数，不再乘 100；夏普比率无量纲。源 `fund_details.trade_date` 是刷新基准交易日，不能证明每项风险统计的原始截止日期，所以不公开为 `endDate`。这是当前观测快照，不能用于时点回测（PIT）或历史时点归因。基金发行及费率字段来自 [Tushare fund_basic](https://tushare.pro/document/1?doc_id=19) 的原始映射；没有证据时不补币种、执行状态、公告日期或阶梯收费条件。
++
++主档输出补充了公开的管理人、托管人、完整名称、到期日、投资目标与策略；净值、回报及任职记录通过有界批量主档查询补基金名称。旧的图表与产品 API 没有改变。
++
++### 发布条件与仍未开放的内容
++
++- 部署需合入本目录全部源路由及网关新合同；现有 phase3 主档、份额表及对应同步应已完成。无需新增业务表、后台任务或临时按需采集。
++- 用真实只读服务 JWT 对同基金和同日期核验固定费率、主代码角色、份额乘数、风险样本与源库一致；隔离测试夹具通过不能替代目标环境数据覆盖核验。
++- 资产配置仍不发布：既有详情采集调用持仓比例接口时没有传入报告季度，接口默认季度与当前 `trade_date` 可能不同，且分母与报告时间尚未完整留存。不能把这些比例、前十大持仓合计或最新规模快照冒充报告期净资产配置。
++- 基金规模仅有来源快照，没有经审定的独立规模历史或报表口径；不拿它填主要财务指标的 `navEnd`。经理个人履历、发行募集结果、阶梯申赎费、完整行业与穿透配置均需新增确切来源和采集后再开放。
 diff --git a/backend/app/open_data/__init__.py b/backend/app/open_data/__init__.py
 new file mode 100644
 index 0000000..84c1fb7
@@ -143,14 +171,15 @@ index 0000000..84c1fb7
 +from __future__ import annotations
 diff --git a/backend/app/open_data/router.py b/backend/app/open_data/router.py
 new file mode 100644
-index 0000000..8a256fd
+index 0000000..fe8eca7
 --- /dev/null
 +++ b/backend/app/open_data/router.py
-@@ -0,0 +1,262 @@
+@@ -0,0 +1,402 @@
 +"""Authenticated, bounded read models. These endpoints never fetch or write data."""
 +from __future__ import annotations
 +
 +from datetime import date
++import math
 +import re
 +
 +from flask import Blueprint, jsonify, request
@@ -163,12 +192,12 @@ index 0000000..8a256fd
 +_QUARTER = re.compile(r"^[0-9]{4}Q[1-4]$")
 +_COMMON = {"fund_code", "fund_codes", "start_date", "end_date", "page", "page_size"}
 +_MASTER = ("code", "name", "type", "fund_type")
-+_DETAILS = ("fund_code", "trade_date", "fund_full_name", "establish_date", "scale", "fund_company",
++_DETAILS = ("fund_code", "trade_date", "fund_name", "fund_full_name", "establish_date", "scale", "fund_company",
 +            "fund_manager", "custodian_bank", "benchmark", "position_stock", "position_bond",
 +            "position_cash", "position_other", "return_1m", "return_3m", "return_6m", "return_1y",
-+            "return_3y", "return_5y", "return_ytd", "return_since_inception")
-+_EXT = ("ts_code", "market", "status", "list_date", "delist_date", "found_date", "issue_date",
-+        "fund_category", "management_fee", "custodian_fee", "sales_service_fee")
++            "return_3y", "return_5y", "return_ytd", "return_since_inception", "invest_target", "invest_strategy")
++_EXT = ("ts_code", "market", "status", "list_date", "delist_date", "found_date", "issue_date", "due_date",
++        "fund_category", "management", "custodian", "management_fee", "custodian_fee", "sales_service_fee")
 +# funds.type is the source's actual classification (fund_name_em), whereas
 +# fund_type=stock/non_stock is merely this app's screening bucket.  In legacy
 +# fund_nav, money-fund Data_millionCopiesIncome is also stored in nav; it is
@@ -247,6 +276,31 @@ index 0000000..8a256fd
 +    return {"items": items, "total": total, "page": page, "page_size": page_size, "source": "ifund"}
 +
 +
++def _rows_page(rows, page, size, **metadata):
++    offset = (page - 1) * size
++    return {"items": rows[offset:offset + size], "total": len(rows), "page": page,
++            "page_size": size, "source": "ifund", **metadata}
++
++
++def _valid_amount(value):
++    if isinstance(value, bool):
++        return False
++    try:
++        return math.isfinite(float(value)) and float(value) >= 0
++    except (TypeError, ValueError):
++        return False
++
++
++def _add_names(result):
++    codes = sorted({row["fund_code"] for row in result["items"]})
++    if codes:
++        names = database.select("funds", {"code": f"in.({','.join(codes)})", "select": "code,name"})
++        by_code = {row["code"]: row["name"] for row in names}
++        for row in result["items"]:
++            row["fund_name"] = by_code.get(row["fund_code"])
++    return result
++
++
 +@bp.get("/fund/nav")
 +def nav_history():
 +    """Return independent unit, accumulated and adjusted NAV with exact pagination."""
@@ -265,6 +319,7 @@ index 0000000..8a256fd
 +        result = _page("fund_nav", _filters(code, start, end),
 +                       ("fund_code", "trade_date", "nav", "acc_nav", "daily_return", "adj_nav", "adj_src"),
 +                       "trade_date.asc,fund_code.asc", page, size)
++        _add_names(result)
 +    return jsonify(result)
 +
 +
@@ -318,7 +373,8 @@ index 0000000..8a256fd
 +    code, start, end, page, size = _arguments()
 +    fields = ("fund_code", "trade_date", "return_1m", "return_3m", "return_6m", "return_1y",
 +              "return_3y", "return_5y", "return_ytd", "return_since_inception")
-+    result = _page("fund_details", _filters(code, start, end), fields, "fund_code.asc", page, size)
++    with database.get_db().transaction(read_only=True):
++        result = _add_names(_page("fund_details", _filters(code, start, end), fields, "fund_code.asc", page, size))
 +    result["units"] = {"returns": "percent"}
 +    return jsonify(result)
 +
@@ -386,7 +442,7 @@ index 0000000..8a256fd
 +@bp.get("/fund/manager-tenure")
 +def manager_tenure():
 +    """Return fund-level tenure segments and their actual percentage returns."""
-+    code, start, end, page, size = _arguments({"is_current"})
++    code, start, end, page, size = _arguments({"is_current", "manager_name"})
 +    if start or end:
 +        raise ValueError("Manager tenure does not support NAV date filtering")
 +    filters = _filters(code)
@@ -395,9 +451,15 @@ index 0000000..8a256fd
 +        if current not in {"0", "1"}:
 +            raise ValueError("is_current must be 0 or 1")
 +        filters.append(("is_current", f"eq.{current}"))
-+    result = _page("fund_manager_tenure", filters,
-+                   ("fund_code", "seq", "managers", "start_date", "end_date", "is_current",
-+                    "tenure_days", "tenure_return"), "seq.asc,fund_code.asc", page, size)
++    name = request.args.get("manager_name")
++    if name is not None:
++        if not name.strip() or len(name) > 80:
++            raise ValueError("manager_name must be one to eighty characters")
++        filters.append(("managers", f"eq.{name}"))
++    with database.get_db().transaction(read_only=True):
++        result = _add_names(_page("fund_manager_tenure", filters,
++                                 ("fund_code", "seq", "managers", "start_date", "end_date", "is_current",
++                                  "tenure_days", "tenure_return"), "seq.asc,fund_code.asc", page, size))
 +    result["units"] = {"tenure_return": "percent"}
 +    return jsonify(result)
 +
@@ -409,12 +471,118 @@ index 0000000..8a256fd
 +    return jsonify(_page("fund_share", _filters(code, start, end),
 +                         ("fund_code", "ts_code", "trade_date", "share_type", "share_value", "share_unit"),
 +                         "trade_date.asc,ts_code.asc,share_type.asc", page, size))
++
++
++@bp.get("/fund/reference-categories")
++def reference_categories():
++    """Expose actual fund types for the reviewed public first-level taxonomy."""
++    code, start, end, page, size = _arguments()
++    if start or end:
++        raise ValueError("Current classifications do not support historical dates")
++    result = _page("funds", [("code", f"in.({code})")], ("code", "name", "type"), "code.asc", page, size)
++    result["items"] = [{"fund_code": row["code"], "fund_name": row["name"], "type": row["type"]}
++                       for row in result["items"]]
++    result["coverage"] = "first_level_classification_from_funds_type"
++    return jsonify(result)
++
++
++@bp.get("/fund/reference-fees")
++def reference_fees():
++    """Return real fixed fee rows, never manufacture subscription fee tiers."""
++    code, start, end, page, size = _arguments()
++    if start or end:
++        raise ValueError("Current fee snapshots have no verified publication date")
++    with database.get_db().transaction(read_only=True):
++        masters = database.select("fund_basic_ext", _filters(code))
++        rows = []
++        for master in sorted(masters, key=lambda row: row["fund_code"]):
++            if all(master.get(field) is None for field in ("management_fee", "custodian_fee", "sales_service_fee")):
++                return jsonify({"error": "product_window_incomplete", "reason": "fee_facts_unavailable"}), 503
++            for field, label in (("management_fee", "管理费"), ("custodian_fee", "托管费"),
++                                 ("sales_service_fee", "销售服务费")):
++                value = master.get(field)
++                if value is None:
++                    continue
++                if not _valid_amount(value):
++                    return jsonify({"error": "product_window_incomplete", "reason": "fee_value_unverified"}), 503
++                rows.append({"fund_code": master["fund_code"], "fee_kind": label,
++                             "fee_percent": value, "source": master.get("source")})
++        result = _add_names(_rows_page(rows, page, size, units={"fee_percent": "percent"},
++                                      coverage="fixed_management_custodian_sales_service_rates"))
++    return jsonify(result)
++
++
++@bp.get("/fund/reference-listings")
++def reference_listings():
++    """Read documented issue/open dates, par value and fees from the extension."""
++    code, start, end, page, size = _arguments()
++    if start or end:
++        raise ValueError("Issue snapshots have no verified first publication date")
++    fields = ("fund_code", "issue_date", "par_value", "purchase_start_date", "redemption_start_date",
++              "management_fee", "custodian_fee")
++    with database.get_db().transaction(read_only=True):
++        masters = database.select("fund_basic_ext", [*_filters(code), ("select", ",".join(fields)),
++                                                   ("order", "fund_code.asc")])
++        if any(all(row.get(field) is None for field in fields[1:]) for row in masters):
++            return jsonify({"error": "product_window_incomplete", "reason": "issue_facts_unavailable"}), 503
++        result = _add_names(_rows_page(masters, page, size, units={"fees": "percent"},
++                                      coverage="issue_open_dates_par_value_and_fixed_rates"))
++    return jsonify(result)
++
++
++@bp.get("/fund/reference-shares")
++def reference_shares():
++    """Return canonical end-point total shares with explicit unit provenance."""
++    code, start, end, page, size = _arguments()
++    filters = [*_filters(code, start, end), ("share_type", "eq.fund_total"), ("source_field", "eq.fd_share")]
++    with database.get_db().transaction(read_only=True):
++        masters = database.select("fund_basic_ext", [*_filters(code), ("select", "fund_code,ts_code")])
++        if {row["fund_code"] for row in masters} != set(code.split(",")):
++            return jsonify({"error": "product_window_incomplete", "reason": "share_role_unverified"}), 503
++        # A six-digit code can have OF and exchange aliases. Use the unique
++        # canonical extension role, never sum the two or discard their suffix
++        # only after projecting them into indistinguishable public records.
++        roles = sorted({row["ts_code"] for row in masters})
++        filters.append(("ts_code", f"in.({','.join(roles)})"))
++        if database.count("fund_share", [*filters, ("share_unit", "neq.10k_shares")]):
++            return jsonify({"error": "product_window_incomplete", "reason": "share_unit_unverified"}), 503
++        result = _add_names(_page("fund_share", filters,
++                                 ("fund_code", "ts_code", "trade_date", "share_type", "share_value",
++                                  "share_unit", "source_field"),
++                                 "trade_date.asc,fund_code.asc,ts_code.asc", page, size))
++        if any(not _valid_amount(row["share_value"]) for row in result["items"]):
++            return jsonify({"error": "product_window_incomplete", "reason": "share_value_unverified"}), 503
++    result["coverage"] = "canonical_role_point_in_time_total_shares_only"
++    result["units"] = {"share_value": "10k_shares"}
++    return jsonify(result)
++
++
++@bp.get("/fund/reference-performance")
++def reference_performance():
++    """Expose observed return/risk snapshots without inventing attribution."""
++    code, start, end, page, size = _arguments()
++    if start or end:
++        raise ValueError("Risk snapshots have no verified historical measurement cutoff")
++    periods = ("since_inception", "ytd", "1m", "3m", "6m", "1y", "3y", "5y")
++    fields = ("fund_code", *(f"return_{period}" for period in periods),
++              *(f"{metric}_{period}" for metric in ("volatility", "sharpe", "max_drawdown")
++                for period in ("1y", "3y", "5y")))
++    with database.get_db().transaction(read_only=True):
++        snapshots = database.select("fund_details", [*_filters(code), ("select", ",".join(fields)),
++                                                     ("order", "fund_code.asc")])
++        if any(all(row.get(field) is None for field in fields[1:]) for row in snapshots):
++            return jsonify({"error": "product_window_incomplete", "reason": "risk_facts_unavailable"}), 503
++        result = _add_names(_rows_page(snapshots, page, size))
++    result["coverage"] = "observed_return_annual_volatility_sharpe_and_drawdown_only"
++    result["units"] = {"returns": "percent", "volatility": "percent", "sharpe": "ratio",
++                       "max_drawdown": "percent"}
++    return jsonify(result)
 diff --git a/backend/tests/test_open_data.py b/backend/tests/test_open_data.py
 new file mode 100644
-index 0000000..7cb689b
+index 0000000..131da83
 --- /dev/null
 +++ b/backend/tests/test_open_data.py
-@@ -0,0 +1,245 @@
+@@ -0,0 +1,337 @@
 +"""Gateway source contracts against a temporary SQLite database."""
 +from __future__ import annotations
 +
@@ -511,7 +679,7 @@ index 0000000..7cb689b
 +@pytest.mark.parametrize('fund_type', ['股票型', '混合型-灵活', '债券型-长债',
 +                                      '指数型-股票', 'QDII-普通股票', 'FOF-稳健型', 'REITs'])
 +def test_verified_nav_types_preserve_unit_and_adjusted_values(client, fund_type):
-+    database.update('funds', {'code': 'eq.110011'}, {'type': fund_type, 'fund_type': 'non_stock'})
++    database.update('funds', {'code': '110011'}, {'type': fund_type, 'fund_type': 'non_stock'})
 +    database.insert('fund_nav', {'fund_code': '110011', 'trade_date': '2026-11-04',
 +                                'nav': 1.2, 'acc_nav': 2.3, 'adj_nav': 3.4, 'adj_src': 'tushare'})
 +    response = client.get('/api/open-data/v1/fund/nav?fund_code=110011')
@@ -660,3 +828,95 @@ index 0000000..7cb689b
 +            connection.commit.assert_called_once()
 +        finally:
 +            db.close()
++
++
++def test_reference_fee_rows_paginate_after_expansion_and_preserve_zero(client):
++    database.update('fund_basic_ext', {'fund_code': '110011'}, {'custodian_fee': 0})
++    first = client.get('/api/open-data/v1/fund/reference-fees?fund_code=110011&page_size=1').json
++    second = client.get('/api/open-data/v1/fund/reference-fees?fund_code=110011&page_size=1&page=2').json
++    assert first['total'] == second['total'] == 2
++    assert first['items'][0]['fee_kind'] == '管理费'
++    assert first['items'][0]['fee_percent'] == 1.2
++    assert second['items'][0]['fee_kind'] == '托管费'
++    assert second['items'][0]['fee_percent'] == 0
++    assert first['units']['fee_percent'] == 'percent'
++    assert first['items'][0]['fund_name'] == '样例基金'
++    assert client.get('/api/open-data/v1/fund/reference-fees?fund_code=110011&start_date=2026-01-01').status_code == 400
++
++
++def test_reference_share_snapshots_use_unique_canonical_role_and_real_count(client):
++    database.batch_insert('fund_share', [
++        {'fund_code': '110011', 'ts_code': '110011.OF', 'trade_date': '2026-11-03',
++         'share_value': 10, 'share_unit': '10k_shares'},
++        {'fund_code': '110011', 'ts_code': '110011.OF', 'trade_date': '2026-11-04',
++         'share_value': 20, 'share_unit': '10k_shares'},
++        {'fund_code': '110011', 'ts_code': '110011.SH', 'trade_date': '2026-11-04',
++         'share_value': 999, 'share_unit': '10k_shares'},
++    ])
++    data = client.get('/api/open-data/v1/fund/reference-shares?fund_code=110011&page_size=1&page=2').json
++    assert data['total'] == 2
++    assert data['items'][0]['share_value'] == 20
++    assert data['items'][0]['ts_code'] == '110011.OF'
++    assert data['items'][0]['source_field'] == 'fd_share'
++    assert data['items'][0]['share_unit'] == '10k_shares'
++    sliced = client.get('/api/open-data/v1/fund/reference-shares?fund_code=110011&start_date=2026-11-04').json
++    assert sliced['total'] == 1
++    assert 'subscribeShare' not in sliced['items'][0]
++
++
++def test_reference_share_rejects_unknown_role_and_unit_before_pagination(client):
++    assert client.get('/api/open-data/v1/fund/reference-shares?fund_code=000001').status_code == 503
++    database.batch_insert('fund_share', [
++        {'fund_code': '110011', 'ts_code': '110011.OF', 'trade_date': '2026-11-03',
++         'share_value': 10, 'share_unit': '10k_shares'},
++        {'fund_code': '110011', 'ts_code': '110011.OF', 'trade_date': '2026-11-04',
++         'share_value': 20, 'share_unit': 'shares'},
++    ])
++    response = client.get('/api/open-data/v1/fund/reference-shares?fund_code=110011&page_size=1')
++    assert response.status_code == 503
++    assert response.json['reason'] == 'share_unit_unverified'
++
++
++def test_reference_listings_and_risk_use_actual_source_values(client):
++    database.update('fund_basic_ext', {'fund_code': '110011'},
++                    {'issue_date': '2010-01-01', 'purchase_start_date': '2010-03-01',
++                     'redemption_start_date': '2010-03-02', 'par_value': 1})
++    row = client.get('/api/open-data/v1/fund/reference-listings?fund_code=110011').json['items'][0]
++    assert row['issue_date'] == '2010-01-01'
++    assert row['par_value'] == 1
++    assert 'issue_amount' not in row
++    database.update('fund_details', {'fund_code': '110011'},
++                    {'volatility_1y': 23.5, 'sharpe_1y': 1.2, 'max_drawdown_1y': 8.5})
++    row = client.get('/api/open-data/v1/fund/reference-performance?fund_code=110011').json['items'][0]
++    assert row['volatility_1y'] == 23.5
++    assert row['sharpe_1y'] == 1.2
++    assert row['max_drawdown_1y'] == 8.5
++    assert 'trade_date' not in row
++    assert 'detail_json' not in row
++    assert client.get('/api/open-data/v1/fund/reference-performance?fund_code=110011&end_date=2026-11-01').status_code == 400
++
++
++def test_reference_categories_keep_actual_type_and_manager_filters_apply_before_paging(client):
++    categories = client.get('/api/open-data/v1/fund/reference-categories?fund_codes=110011').json
++    assert categories['items'] == [{'fund_code': '110011', 'fund_name': '样例基金', 'type': '混合型'}]
++    database.batch_insert('fund_manager_tenure', [
++        {'fund_code': '110011', 'seq': 0, 'managers': '甲 乙', 'is_current': 1},
++        {'fund_code': '110011', 'seq': 1, 'managers': '甲', 'is_current': 0},
++        {'fund_code': '110011', 'seq': 2, 'managers': '甲丙', 'is_current': 0},
++    ])
++    data = client.get('/api/open-data/v1/fund/manager-tenure?fund_code=110011&manager_name=甲&is_current=0').json
++    assert data['total'] == 1
++    assert data['items'][0]['managers'] == '甲'
++    assert data['items'][0]['fund_name'] == '样例基金'
++
++
++def test_empty_tables_remain_empty_but_existing_placeholder_snapshots_fail_quality(client):
++    assert client.get('/api/open-data/v1/fund/reference-performance?fund_code=000001').json['items'] == []
++    assert client.get('/api/open-data/v1/fund/reference-listings?fund_code=000001').json['items'] == []
++    assert client.get('/api/open-data/v1/fund/reference-fees?fund_code=000001').json['items'] == []
++    database.insert('fund_details', {'fund_code': '000001'})
++    database.insert('fund_basic_ext', {'fund_code': '000001', 'ts_code': '000001.OF'})
++    for path in ('reference-performance', 'reference-listings', 'reference-fees'):
++        response = client.get('/api/open-data/v1/fund/' + path + '?fund_code=000001')
++        assert response.status_code == 503
++        assert response.json['error'] == 'product_window_incomplete'

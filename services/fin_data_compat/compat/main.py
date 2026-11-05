@@ -163,7 +163,7 @@ def create_app(settings=None, *, http_client=None):
             item["security"] = [{"ApiKeyAuth": []}]
             item["x-data-source"] = op.upstream
             item["x-mapping-version"] = MAPPING_VERSION
-            item["x-coverage"] = "partial"
+            item["x-coverage"] = op.coverage
             item["x-reference-id"] = op.reference_entry["id"]
             item["x-category-path"] = op.reference_entry["categoryPath"]
         result["servers"] = [{"url": settings.public_origin.rstrip("/")}]

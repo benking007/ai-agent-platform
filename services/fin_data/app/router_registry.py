@@ -101,6 +101,18 @@ def register_routers(app: FastAPI) -> bool:
 
     app.include_router(open_data_router)
 
+    from routes.open_calendar_routes import router as open_calendar_router
+
+    app.include_router(open_calendar_router)
+
+    from routes.open_financial_routes import router as open_financial_router
+
+    app.include_router(open_financial_router)
+
+    from routes.open_search_routes import router as open_search_router
+
+    app.include_router(open_search_router)
+
     from routes.strategy_routes import router as strategy_router
 
     app.include_router(strategy_router)

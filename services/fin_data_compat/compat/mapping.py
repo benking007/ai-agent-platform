@@ -2,6 +2,7 @@
 from datetime import date
 from pydantic import ValidationError
 from .errors import APIError
+from .registry import EXPANSIONS
 
 
 def date_text(value):
@@ -17,6 +18,11 @@ def date_text(value):
 
 
 def source_params(op, request):
+    for expansion in EXPANSIONS:
+        handler = getattr(expansion, "source_params", None)
+        result = handler(op, request) if handler else None
+        if result is not None:
+            return result
     values = request.model_dump(mode="json", exclude_none=True)
     params = {"page": values.get("pageNum", 1), "page_size": values.get("pageSize", 100)}
     for external, internal in (("fundCode", "fund_code"), ("stockCode", "stock_code"),
@@ -38,6 +44,11 @@ def source_params(op, request):
 
 
 def project(mapper, row):
+    for expansion in EXPANSIONS:
+        handler = getattr(expansion, "project", None)
+        result = handler(mapper, row) if handler else None
+        if result is not None:
+            return result
     code = row.get("fund_code") or row.get("code")
     stock = row.get("ts_code") or row.get("stock_code") or row.get("code") or ""
     if mapper == "stock":
@@ -82,6 +93,11 @@ def project(mapper, row):
 
 
 def map_page(op, request, body):
+    for expansion in EXPANSIONS:
+        handler = getattr(expansion, "map_response", None)
+        result = handler(op, request, body) if handler else None
+        if result is not None:
+            return result
     if (not isinstance(body, dict) or not isinstance(body.get("items"), list)
             or type(body.get("total")) is not int or body["total"] < 0):
         raise APIError(503, 50302, "数据服务分页格式不符合合同")
@@ -97,7 +113,8 @@ def map_page(op, request, body):
             raise APIError(503, 50301, "当前交易日历尚未覆盖该日期")
         row = body["items"][0]
         value = row.get("is_trade_day")
-        if date_text(row.get("trade_date")) != request.tDate.isoformat() or value not in (0, 1, "0", "1", True, False):
+        if (date_text(row.get("trade_date")) != request.tDate.isoformat()
+                or type(value) not in {int, str, bool} or value not in (0, 1, "0", "1", True, False)):
             raise APIError(503, 50302, "交易日历数据不符合合同")
         return {"code": 0, "message": "ok", "data": str(value) in {"True", "1"}}
     if not op.paginated and body["total"] != len(body["items"]):

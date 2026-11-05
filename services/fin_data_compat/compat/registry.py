@@ -1,5 +1,5 @@
 """Reviewed runtime bindings and the complete reference directory share identities."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 import json
 from pathlib import Path
@@ -8,7 +8,7 @@ from pydantic import BaseModel
 from . import contracts as c
 
 PREFIX = "/api/compat/v1"
-MAPPING_VERSION = "2"
+MAPPING_VERSION = "3"
 
 
 @dataclass(frozen=True)
@@ -23,6 +23,8 @@ class Operation:
     row: type[BaseModel] | None
     method: str = "POST"
     paginated: bool = True
+    response_model: type[BaseModel] | None = None
+    coverage: str = "partial"
     description: str = "仅支持本页已实现 schema 中列出的字段及筛选条件，其余参照字段尚未开放。"
 
     @property
@@ -36,6 +38,8 @@ class Operation:
 
     @property
     def response(self):
+        if self.response_model is not None:
+            return self.response_model
         if self.mapper == "calendar":
             return c.BooleanResponse
         return c.PageResponse[self.row] if self.paginated else c.ListResponse[self.row]
@@ -43,7 +47,8 @@ class Operation:
 
 OPERATIONS = [
     Operation("get_stock_basic_info", "股票基本信息", "/stock/basic-info", "findata", "/stock/basic-info", "stock", c.StockRequest, c.StockRow),
-    Operation("is_trade_date", "是否为交易日", "/trade-calender/cn/is-trade-date", "findata", "/calendar", "calendar", c.CalendarRequest, None, "GET", False),
+    Operation("is_trade_date", "是否为交易日", "/trade-calender/cn/is-trade-date", "findata", "/calendar", "calendar", c.CalendarRequest, None, "GET", False,
+              coverage="full", description="使用实际上海市场交易日历返回布尔值，日期覆盖缺失返回50301。"),
     Operation("list_stock_unadjusted_quotes", "股票未复权日行情", "/stock/unadjusted-quotes", "findata", "/stock/daily", "price", c.StockWindowRequest, c.PriceRow),
     Operation("list_fund_nav_history", "基金历史净值", "/fund/nav/history", "ifund", "/fund/nav", "nav", c.WindowRequest, c.NavRow,
               description="支持已确认类型的非货币基金单位与累计净值。货币基金万份收益不作为单位净值，未核验类型返回 50301。"),
@@ -62,6 +67,16 @@ OPERATIONS = [
     Operation("list_fund_mgr_perf", "基金经理任职收益", "/fund-manager/performance", "ifund", "/fund/manager-tenure", "manager", c.FundSelector, c.ManagerRow, paginated=False),
 ]
 
+# Domain modules own their verified schemas and mappings, while this registry
+# remains the one place that publishes method/path bindings.
+from . import calendar_expansion, market_expansion, fund_expansion, financial_expansion, search_expansion
+
+EXPANSIONS = [calendar_expansion, market_expansion, fund_expansion, financial_expansion, search_expansion]
+for expansion in EXPANSIONS:
+    overrides = getattr(expansion, "OVERRIDES", {})
+    OPERATIONS = [replace(op, **overrides.get(op.id, {})) for op in OPERATIONS]
+    OPERATIONS.extend(Operation(**spec) for spec in expansion.OPERATIONS)
+
 
 @lru_cache(maxsize=1)
 def reference():
@@ -78,10 +93,22 @@ def example_for(op):
         example["fundCode"] = "110011"
     if "stockCode" in fields:
         example["stockCode"] = "000001.SZ"
-    if op.request is c.StockWindowRequest:
+    if "beginDate" in fields and "stockCode" in fields:
         example.update(beginDate="2026-01-05", endDate="2026-01-09")
+        if op.mapper.startswith("financial_"):
+            example.update(beginDate="2025-01-01", endDate="2025-12-31")
+    if "stockCodes" in fields and "stockCode" not in fields:
+        example["stockCodes"] = ["00700.HK"]
+    if "indexCode" in fields:
+        example["indexCode"] = "000300.SH"
     if op.request is c.CalendarRequest:
         example = {"tDate": "2026-01-05"}
+    if "cycle" in fields:
+        example["cycle"] = "Y1"
+    if "tradeDate" in fields:
+        example["tradeDate"] = "2026-01-05"
+    if "type" in fields and "key" in fields:
+        example.update(type="11", key="茅台")
     return example
 
 
@@ -90,7 +117,7 @@ def operation_info(seed, *, detail=False):
     info = {"id": seed["id"], "number": seed["number"], "operationId": seed["operationId"],
             "name": seed["title"] or seed["operationId"], "category": seed["categoryPath"][0],
             "categoryPath": seed["categoryPath"], "method": seed["method"], "path": PREFIX + seed["path"],
-            "status": "available" if op else "unavailable", "coverage": "部分" if op else "未实现",
+            "status": "available" if op else "unavailable", "coverage": ("完整" if op.coverage == "full" else "部分") if op else "未实现",
             "source": op.upstream if op else None, "level": seed["level"], "mappingVersion": MAPPING_VERSION,
             "description": seed["description"], "implementationNote": op.description if op else "尚未发布，调用返回 40401。",
             "has_detail": True, "example": example_for(op) if op else None}

@@ -19,6 +19,8 @@ ifund 基线为 `f2ddbeeaf5b4a9f3ce94cdabd7d4d98f818974ce`。本轮对应源码�
 
 完整参考导入工具在开放服务目录运行。
 
+当前映射版本为 3，实际注册 33 项（3 full、30 partial）。300 项源码就绪表在 `docs/source-readiness.md`，真实第三方核验及可重复的双源比较工具见 `docs/reference-crosscheck-20261105.md`。发布条件仍包含目标环境实际数据的同标的、日期和披露期对照。
+
 ```sh
 python scripts/import_reference.py /path/to/invetbot-api-reference-complete-20261105.md \
   --output contracts/reference_catalog.json
@@ -61,7 +63,7 @@ PYTHONPATH=. python -m pytest -q tests
 # services/myfund
 PYTHONPATH=. DB_ENGINE=sqlite python -m pytest -q tests/test_data_platform_sso.py tests/test_data_platform_integration.py
 # services/fin_data
-PYTHONPATH=. DB_TYPE=sqlite python -m pytest -q tests/test_open_data_routes.py
+PYTHONPATH=. DB_TYPE=sqlite python -m pytest -q tests/test_open_data_routes.py tests/test_open_calendar_routes.py tests/test_open_financial_routes.py tests/test_open_search_routes.py
 # ifund/backend
 python -m pytest -q tests/test_open_data.py
 # apps/fin-data-api-web

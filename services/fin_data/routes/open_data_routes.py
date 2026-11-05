@@ -7,6 +7,8 @@ Authentication remains the enclosing fin-data service token middleware.
 from __future__ import annotations
 
 from datetime import date
+from decimal import Decimal, DecimalException
+import math
 import re
 from typing import Literal
 
@@ -43,7 +45,7 @@ def _stock_symbol(stock_code):
         column = "symbol" if "." in stock_code else "code"
         cur.execute("SELECT symbol FROM core_instruments WHERE " + column + "=%s "
                     "AND instrument_type='equity' AND governance_flag='active' AND is_index=0 "
-                    "AND market IN ('SH','SZ','BJ') ORDER BY symbol LIMIT 2", (stock_code,))
+                    "AND market IN ('SH','SZ','BJ') AND currency='CNY' ORDER BY symbol LIMIT 2", (stock_code,))
         rows = cur.fetchall()
         if len(rows) != 1:
             raise HTTPException(400, "stock_code must resolve to one governed A-share equity")
@@ -71,7 +73,8 @@ def stock_basic_info(stock_code: str | None = Query(None, pattern=_SYMBOL),
         cur = conn.cursor()
         columns = ("symbol", "code", "market", "exchange", "name", "name_en", "list_status", "list_date",
                    "delist_date", "currency", "asset_type", "list_board")
-        where = "instrument_type='equity' AND governance_flag='active' AND is_index=0 AND market IN ('SH','SZ','BJ')"
+        where = ("instrument_type='equity' AND governance_flag='active' AND is_index=0 "
+                 "AND market IN ('SH','SZ','BJ') AND currency='CNY'")
         params = ()
         if symbols:
             where += " AND symbol IN (" + ",".join(["%s"] * len(symbols)) + ")"
@@ -145,7 +148,8 @@ def _market_series(source, stock_code, start_date, end_date, page, page_size):
         return JSONResponse(status_code=503, content={"error": "product_window_incomplete"})
     offset = (page - 1) * page_size
     return _page(market[offset:offset + page_size], len(market), page, page_size, "market",
-                 units={"vol": "100_shares", "amount": "1000_CNY", "ratios": "percent"})
+                 units={"vol": "100_shares", "amount": "1000_CNY", "ratios": "percent",
+                        "market_value": "10k_CNY", "shares": "10k_shares"})
 
 
 @router.get("/stock/daily")
@@ -167,3 +171,164 @@ def stock_daily_basic(stock_code: str = Query(pattern=_SYMBOL), *, start_date: d
                       page: int = Query(1, ge=1, le=100000), page_size: int = Query(100, ge=1, le=500)):
     """Local market daily valuation metrics with exact bounded pagination."""
     return _market_series("a_daily_basic", stock_code, start_date, end_date, page, page_size)
+
+
+def _master_rows(kind, codes, page, page_size):
+    """A fixed-domain master read; bare codes must resolve without guessing a venue."""
+    domains = {
+        "hk_equity": ("instrument_type='equity' AND is_index=0 AND market='HK'", r"^[0-9]{5}(?:\.HK)?$"),
+        "cn_index": ("instrument_type='index' AND is_index=1 AND market IN ('SH','SZ','BJ')",
+                     _SYMBOL),
+    }
+    predicate, pattern = domains[kind]
+    selected = codes.split(",") if codes else []
+    if not selected or len(selected) > 20 or any(not re.fullmatch(pattern, code) for code in selected):
+        raise HTTPException(400, "Provide one to twenty valid product codes")
+    conn = None
+    try:
+        conn = get_connection()
+        conn.execute("START TRANSACTION READ ONLY" if is_mysql() else "BEGIN")
+        cur = conn.cursor()
+        predicate += " AND governance_flag='active'"
+        symbols = set()
+        for code in selected:
+            column = "symbol" if "." in code else "code"
+            cur.execute("SELECT symbol FROM core_instruments WHERE " + predicate + " AND " + column
+                        + "=%s ORDER BY symbol LIMIT 2", (code,))
+            matches = cur.fetchall()
+            if len(matches) != 1:
+                raise HTTPException(400, "Product code must resolve to one governed instrument")
+            symbols.add(matches[0]["symbol"])
+        symbols = sorted(symbols)
+        where = predicate + " AND symbol IN (" + ",".join(["%s"] * len(symbols)) + ")"
+        params = tuple(symbols)
+        cur.execute("SELECT COUNT(*) AS total FROM core_instruments WHERE " + where, params)
+        total = int(cur.fetchone()["total"])
+        cur.execute("SELECT symbol,code,market,exchange,name,name_en,list_board,currency,list_date,delist_date "
+                    "FROM core_instruments WHERE " + where + " ORDER BY symbol LIMIT %s OFFSET %s",
+                    (*params, page_size, (page - 1) * page_size))
+        return jsonable_encoder(_page([dict(row) for row in cur.fetchall()], total, page, page_size,
+                                      "core_instruments"))
+    except HTTPException:
+        raise
+    except Exception:
+        return _unavailable()
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+@router.get("/hk-stock/basic-info")
+def hk_stock_basic_info(stock_codes: str = Query(max_length=200),
+                        page: int = Query(1, ge=1, le=100000), page_size: int = Query(100, ge=1, le=500)):
+    """Only governed HK equities; ETF/index satellites are not mixed into the result."""
+    return _master_rows("hk_equity", stock_codes, page, page_size)
+
+
+@router.get("/index/basic-info")
+def index_basic_info(index_codes: str = Query(max_length=250),
+                     page: int = Query(1, ge=1, le=100000), page_size: int = Query(100, ge=1, le=500)):
+    """Only governed mainland indexes; a shared stock code never resolves to an equity."""
+    return _master_rows("cn_index", index_codes, page, page_size)
+
+
+def _product_incomplete():
+    return JSONResponse(status_code=503, content={"error": "product_window_incomplete"})
+
+
+def _verified_rows(source, symbol, start=None, end=None, *, latest=False, entire_window=False):
+    from data_mirror._read_source import compare_rows, query_canonical_rows, query_mirror_rows
+
+    kwargs = dict(ts_code=symbol, start_date=start, end_date=end,
+                  limit=1 if latest else None, descending=latest)
+    market = query_canonical_rows(source, **kwargs)
+    mirror = query_mirror_rows(source, **kwargs)
+    quality = compare_rows(source, mirror, market, limit=kwargs["limit"])
+    if (quality["missing_in_canonical"] or quality["value_diff"]
+            or (entire_window and (quality.get("historical_missing", 0)
+                                   or quality.get("historical_value_diff", 0)))):
+        raise ValueError("Product window is incomplete")
+    return market
+
+
+@router.get("/stock/valuation")
+def stock_valuation(stock_code: str = Query(pattern=_SYMBOL),
+                     page: Literal[1] = 1, page_size: Literal[100] = 100):
+    """The latest stored local valuation snapshot, never a live provider fallback."""
+    try:
+        symbol = _stock_symbol(stock_code)
+        rows = _verified_rows("a_daily_basic", symbol, latest=True)
+        if not rows or not any(rows[0].get(field) is not None for field in ("pe_ttm", "ps_ttm", "pb")):
+            return _product_incomplete()
+        snapshot = {field: rows[0].get(field) for field in ("ts_code", "trade_date", "pe_ttm", "ps_ttm", "pb")}
+        for field in ("pe_ttm", "ps_ttm", "pb"):
+            if snapshot[field] is not None and (isinstance(snapshot[field], bool)
+                                                or not Decimal(str(snapshot[field])).is_finite()):
+                raise ValueError("Invalid valuation ratio")
+        return _page([snapshot], 1, page, page_size, "market",
+                     as_of=rows[0].get("trade_date"), units={"valuation": "ratio"})
+    except HTTPException:
+        raise
+    except (ValueError, DecimalException):
+        return _product_incomplete()
+    except Exception:
+        return _unavailable()
+
+
+def _positive_decimal(value):
+    number = Decimal(str(value))
+    if not number.is_finite() or number <= 0:
+        raise ValueError("Invalid adjustment factor or price")
+    return number
+
+
+@router.get("/stock/adjusted-daily")
+def stock_adjusted_daily(stock_code: str = Query(pattern=_SYMBOL), *, start_date: date, end_date: date,
+                         page: int = Query(1, ge=1, le=100000), page_size: int = Query(100, ge=1, le=500)):
+    """Forward-adjust OHLC to the final traded day at/before end_date, before pagination.
+
+    Historical mirror differences, missing/invalid per-day factors and duplicate
+    dates fail closed. Volume and amount keep their original units. We omit
+    pre_close: source pre_close's ex-right convention has not been verified.
+    """
+    start, end = _window(start_date, end_date)
+    try:
+        symbol = _stock_symbol(stock_code)
+        prices = _verified_rows("a_daily", symbol, start, end, entire_window=True)
+        factors = _verified_rows("adj_factor", symbol, start, end, entire_window=True)
+        if not prices:
+            return _page([], 0, page, page_size, "market", adjustment="qfq_end_date",
+                         anchor_date=None, units={"prices": "CNY_qfq_end_date", "vol": "100_shares", "amount": "1000_CNY"})
+        by_date = {}
+        for row in factors:
+            day = row["trade_date"]
+            if row.get("ts_code") != symbol or day in by_date:
+                raise ValueError("Invalid or duplicate factor identity")
+            by_date[day] = _positive_decimal(row["adj_factor"])
+        days = [row["trade_date"] for row in prices]
+        if len(set(days)) != len(days) or days != sorted(days):
+            raise ValueError("Invalid or duplicate price dates")
+        anchor_date = days[-1]
+        anchor = by_date[anchor_date]
+        adjusted = []
+        for row in prices:
+            if row.get("ts_code") != symbol:
+                raise ValueError("Invalid price identity")
+            factor = by_date[row["trade_date"]] / anchor
+            item = {"ts_code": symbol, "trade_date": row["trade_date"],
+                    "vol": row.get("vol"), "amount": row.get("amount")}
+            for field in ("open", "high", "low", "close"):
+                item[field] = float(_positive_decimal(row[field]) * factor)
+                if not math.isfinite(item[field]):
+                    raise ValueError("Adjusted price is not finite")
+            adjusted.append(item)
+        offset = (page - 1) * page_size
+        return _page(adjusted[offset:offset + page_size], len(adjusted), page, page_size, "market",
+                     adjustment="qfq_end_date", anchor_date=anchor_date,
+                     units={"prices": "CNY_qfq_end_date", "vol": "100_shares", "amount": "1000_CNY"})
+    except HTTPException:
+        raise
+    except (ValueError, KeyError, TypeError, DecimalException, OverflowError):
+        return _product_incomplete()
+    except Exception:
+        return _unavailable()
