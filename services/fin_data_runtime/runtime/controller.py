@@ -24,6 +24,8 @@ import uuid
 from zoneinfo import ZoneInfo
 
 MAX_OUTPUT = 256_000
+STDERR_TAIL = 65_536
+MAX_STDERR_FILES = 200
 NAME = re.compile(r"^[a-zA-Z0-9_.-]{1,100}$")
 DDL = """
 CREATE TABLE IF NOT EXISTS job_config(job TEXT PRIMARY KEY, spec_hash TEXT NOT NULL, universe_hash TEXT NOT NULL,
@@ -95,7 +97,11 @@ def environment(root):
                 if len(value) >= 2 and value[0] in "\"'" and value[-1] == value[0]:
                     value = value[1:-1]
                 values.setdefault(key, value)
-    values["PYTHONPATH"] = str(root)
+    # A service root is only one of the import roots: systemd may inject sibling
+    # roots (ifund keeps its package under backend/). Prepending keeps the
+    # service root first while preserving everything the unit declared.
+    existing_path = values.get("PYTHONPATH", "")
+    values["PYTHONPATH"] = str(root) + (os.pathsep + existing_path if existing_path else "")
     values["PYTHONUNBUFFERED"] = "1"
     return values
 
@@ -116,6 +122,77 @@ def command(vector, context, root, env):
     if not Path(result[0]).is_absolute():
         raise ValueError("collection executable must be absolute")
     return result
+
+
+_STDERR_CONTEXT = threading.local()
+
+
+def set_stderr_context(directory, label):
+    """Ambient (stderr dir, label) for the current worker thread."""
+    _STDERR_CONTEXT.directory = str(directory) if directory else None
+    _STDERR_CONTEXT.label = str(label or "job")
+
+
+def clear_stderr_context():
+    _STDERR_CONTEXT.directory = None
+    _STDERR_CONTEXT.label = None
+
+
+def _safe_stem(label):
+    stem = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(label or "job")).strip("._-") or "job"
+    return stem[:60]
+
+
+def _prune_stderr(directory, keep=MAX_STDERR_FILES):
+    try:
+        entries = sorted(directory.glob("*.log"), key=lambda path: path.stat().st_mtime, reverse=True)
+    except OSError:
+        return
+    for stale in entries[keep:]:
+        try:
+            stale.unlink()
+        except OSError:
+            return
+
+
+def preserve_stderr(errors, directory=None, label=None, tail=STDERR_TAIL):
+    """Keep the tail of a failed child's stderr on disk and return a short fingerprint.
+
+    The body never reaches sqlite: scope_work/audit stay free of provider payloads
+    and credentials, while the operator still gets a file to open. Identical bodies
+    collapse to the same fingerprint, so a repeated failure points at one file.
+    """
+    directory = directory or getattr(_STDERR_CONTEXT, "directory", None)
+    label = label or getattr(_STDERR_CONTEXT, "label", None)
+    if not directory:
+        return ""
+    errors.seek(0, os.SEEK_END)
+    if errors.tell() <= 0:
+        return ""
+    errors.seek(max(0, errors.tell() - tail))
+    body = errors.read()
+    fingerprint = hashlib.sha256(body).hexdigest()[:8]
+    target = Path(directory)
+    target.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(target, 0o700)
+    except OSError:
+        pass
+    name = target / f"{_safe_stem(label)}-{int(time.time())}-{os.getpid()}-{fingerprint}.log"
+    try:
+        descriptor = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        descriptor = None
+    if descriptor is not None:
+        with os.fdopen(descriptor, "wb") as handle:
+            handle.write(body)
+        _prune_stderr(target)
+    return fingerprint
+
+
+def _fail(code, errors):
+    fingerprint = preserve_stderr(errors)
+    raise RuntimeError(code + (("_s" + fingerprint) if fingerprint else ""))
 
 
 def run_json(argv, root, env, timeout, stopped, max_output=MAX_OUTPUT):
@@ -151,11 +228,11 @@ def run_json(argv, root, env, timeout, stopped, max_output=MAX_OUTPUT):
                     except ProcessLookupError:
                         pass
                     process.wait()
-                raise RuntimeError(error)
+                _fail(error, errors)
         if process.returncode:
-            raise RuntimeError("collector_exit_" + str(process.returncode))
+            _fail("collector_exit_" + str(process.returncode), errors)
         if output.tell() > max_output:
-            raise RuntimeError("output_budget")
+            _fail("output_budget", errors)
         output.seek(0)
         lines = output.read(max_output + 1).decode("utf-8", errors="strict").splitlines()
         if not lines:
@@ -179,8 +256,9 @@ def context_for(job, now):
 
 
 class Controller:
-    def __init__(self, database, jobs, roots, *, clock=time.time, runner=run_json, workers=4):
+    def __init__(self, database, jobs, roots, *, clock=time.time, runner=run_json, workers=4, stderr_dir=None):
         self.database, self.jobs, self.roots = str(database), {j["id"]: j for j in jobs}, roots
+        self.stderr_dir = Path(stderr_dir) if stderr_dir else Path(database).parent / "stderr"
         self.clock, self.runner, self.workers = clock, runner, workers
         self.stopped = threading.Event()
         Path(database).parent.mkdir(parents=True, exist_ok=True)
@@ -230,7 +308,11 @@ class Controller:
             scopes = [{"scope_id": "*"}]
             metadata = {'universe': 'global'}
         else:
-            raw = self.runner(command(job["universe_command"], ctx, root, env), root, env, 60, self.stopped, 16_000_000)
+            try:
+                set_stderr_context(self.stderr_dir, f"universe-{job['id']}")
+                raw = self.runner(command(job["universe_command"], ctx, root, env), root, env, 60, self.stopped, 16_000_000)
+            finally:
+                clear_stderr_context()
             scopes = raw.get("members")
             if raw.get("complete") is not True or not isinstance(scopes, list) or not 1 <= len(scopes) <= min(job.get("max_members", 100000), 100000):
                 raise ValueError("universe_not_complete")
@@ -335,6 +417,7 @@ class Controller:
         job, now = self.jobs[item["job"]], self.clock()
         root = self.roots[job["service"]]
         error, quality, result_state = None, None, 'failed'
+        set_stderr_context(self.stderr_dir, f"{item['job']}-{item['scope']}")
         try:
             env = environment(root)
             ctx = {**context_for(job, now), **json.loads(item["context"])}
@@ -371,7 +454,11 @@ class Controller:
             result_state = 'partial' if partial else 'ready'
         except Exception as exc:
             # No provider payload, credentials, command args or stderr are logged.
+            # Run-time stderr bodies land in <database>/stderr/ and are referenced
+            # only by the _s<fingerprint> suffix of the error code.
             error = str(exc) if isinstance(exc, (ValueError, RuntimeError)) and NAME.fullmatch(str(exc)) else type(exc).__name__
+        finally:
+            clear_stderr_context()
         completed = self.clock()
         with self.connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
