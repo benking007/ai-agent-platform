@@ -245,7 +245,7 @@ native-226-sz-fund-realtime  [1, 1, 1, 0, 1034]
 |---|---|---|---|---|
 | C1 | `/root/workspace/ai-agent-platform/services/fin_data_runtime/runtime/controller.py` 第 101 行 | `values["PYTHONPATH"] = str(root)` → 改为追加语义：保留既有 `PYTHONPATH`，并把 `str(root)` 前置。避免 `--root` 一味覆盖导致 `-m` 模块不可导入 | 全部 runtime 子进程环境；影响面大，需全量回归 | 是 |
 | C2 | `/root/workspace/ai-agent-platform/services/fin_data_runtime/runtime/controller.py` 第 121–160 行 `run_json` | 失败时把 stderr（有界，例如末 64 KB）落盘到 `<database 同级>/stderr/<job>-<timestamp>.log`，并把落盘路径写进 `scope_work.error` / `audit` 摘要 | 仅诊断路径，不改成功路径 | 是 |
-| C3 | `/etc/systemd/system/ifund-collector.service` | `--root ifund=/root/workspace/ifund` → `/root/workspace/ifund/backend`（若 C1 已落地则可二者兼容；但**先改 root 更小、更可回滚**） | ifund 采集链全部 job | 是（systemd 改动） |
+| C3 | `/etc/systemd/system/ifund-collector.service` | ~~`--root ifund=/root/workspace/ifund` → `/root/workspace/ifund/backend`~~ **不做：已被 C1 取代**（见 §11.5） | ifund 采集链全部 job | 否 |
 | C4 | `/etc/systemd/system/ifund-collector.service.d/debug.conf` + `/var/lib/financial-data/debug-python.sh` | C2 落地后移除临时 wrapper，改由 runtime 原生保全；**在此之前保留**，它是当前唯一 stderr 通道 | ifund 采集诊断 | 是 |
 | C5 | `/root/workspace/ai-agent-platform/services/fin_data/cron/cron_store.py` 第 946、949、993 行 | `_OUTPUT_SUMMARY_LIMIT` 提到 ≥ 4000；`stdout` / `stderr` 分列存储（新增列或分文件）；`_output_summary` 改为保留首尾 | 全 cron 任务日志（不影响业务表） | 是 |
 
@@ -421,6 +421,19 @@ T00018.SH 上港集箱(退市)    in_date=20000719
 - `T00018.SH`：等待申万修正成分表口径（`T00018.SH` → `T600018.SH` 或直接移除重复项），不新建 instrument 行。
 - 期间 `base-industry-members` 保持 344/346 完成度，`850711.SI` / `851711.SI` 两个 scope 保持 failed，**属预期状态，不得用 quarantine 放宽或手工补录绕过**。
 - 已被否决的替代方案：B1（把缺失当前成分降级为 partial，削弱主数据完整性校验）、B3（维护别名白名单，引入长期维护负担）。
+
+### 11.5 C1–C5 最终状态（2026-11-06 17:50）
+
+| 编号 | 状态 | 依据 |
+|---|---|---|
+| C1 | **已闭环** | `226a0142`；ifund 17:37:20 / 17:38:09 两个 job succeeded，此前连续 11 次 `collector_exit_1` |
+| C2 | 代码就绪，**失败路径待真实样本** | `226a0142`；ifund 与 financial-collection 均已加载，`stderr/` 目录尚未产生（因无失败） |
+| C3 | **不做** | 已被 C1 从根上取代：`controller.py` 前置追加 `PYTHONPATH` 保留 systemd 注入值，无需改 `--root`（改 `--root` 还会连带改变 cwd 与 `.env`/venv 探测） |
+| C4 | **已完成** | 删除 `debug.conf` 与 `debug-python.sh`，备份于 `backups/ifund-debug-wrapper-20261106/`；17:39:31 重启复核 PID 3314611 |
+| C5 第一刀 | 已上线 | `0e23e5aa`；`fin-data` 17:47:08 重启（PID 3317362），`/health`=200、`/ops/status`=404、`cron_tasks` 70 项 / enabled 59 不变 |
+| C5 第二刀 | **未做** | `cron_logs` 加 `stderr_output` 列需 DDL，按约定单独审批 |
+
+**C3 关闭理由**：E1/E2 观测到的症状（`ModuleNotFoundError: No module named 'app'`）成因是 `controller.py:101` 用 `str(root)` 整段覆盖了 systemd `Environment=PYTHONPATH=...`，而非 `--root` 取值错误。C1 修正覆盖逻辑后 systemd 声明的兄弟根自然生效，实测已验证。改 `--root` 属于绕开症状且副作用更大，故不做。
 
 ### 上游监视口径
 
