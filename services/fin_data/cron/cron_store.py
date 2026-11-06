@@ -945,6 +945,10 @@ def get_log(log_id: int, db_path: Optional[str] = None) -> Optional[dict]:
 
 _OUTPUT_SUMMARY_LIMIT = 4000
 _SUMMARY_HEAD_RATIO = 0.6
+# cron_logs.error_msg 在 MySQL 侧是 varchar(512)：超过列宽会抛
+# 1406 (Data too long)，把真正的失败原因整个盖掉。摘要必须先收敛到列宽内。
+ERROR_MSG_COLUMN_WIDTH = 512
+ERROR_MSG_MIN_ROOM = 16
 
 
 def _output_summary(output: Optional[str], limit: int = _OUTPUT_SUMMARY_LIMIT) -> str:
@@ -965,7 +969,16 @@ def _output_summary(output: Optional[str], limit: int = _OUTPUT_SUMMARY_LIMIT) -
 
 
 def _error_with_output(prefix: str, output: Optional[str]) -> str:
-    summary = _output_summary(output)
+    """把失败前缀与输出摘要拼成 error_msg，且保证不超过列宽。
+
+    `error_msg` 是 varchar(512)。历史上摘要上限 200 从未触边；把上限提到 4000
+    后必须同时按列宽收敛，否则 MySQL 抛 1406，真实原因反而丢失（见 2026-11-06
+    17:48 的 task 72）。完整输出仍在 `output`（longtext）里，不受此限。
+    """
+    room = ERROR_MSG_COLUMN_WIDTH - len(prefix) - 2
+    if room < ERROR_MSG_MIN_ROOM:
+        return prefix[:ERROR_MSG_COLUMN_WIDTH]
+    summary = _output_summary(output, room)
     if not summary:
         return prefix
     return f"{prefix}: {summary}"

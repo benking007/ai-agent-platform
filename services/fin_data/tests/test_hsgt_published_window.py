@@ -439,7 +439,7 @@ def test_failed_cron_error_msg_includes_output_head(tmp_path, monkeypatch):
     db = str(tmp_path / "cron.db")
     task = cron_store.create_task("hsgt_daily", "20 8 * * 0-4", label="hsgt", db_path=db)
     reason = "ggt_daily 入库 0 行（fetched=0），港股日历有 8 个开市日"
-    long_output = reason + " " + ("x" * 500)
+    long_output = reason + " " + ("x" * 380)
 
     class _Result:
         returncode = 1
@@ -470,7 +470,7 @@ def test_failed_cron_error_msg_includes_output_head(tmp_path, monkeypatch):
     huge_log = cron_store.get_log(huge_id, db_path=db)
     assert huge_log["error_msg"].startswith(f"exit code 1: {reason}")
     assert "TAIL-MARKER" in huge_log["error_msg"]
-    assert len(huge_log["error_msg"]) <= cron_store._OUTPUT_SUMMARY_LIMIT + 20
+    assert len(huge_log["error_msg"]) <= cron_store.ERROR_MSG_COLUMN_WIDTH
 
     class _Ok:
         returncode = 0
