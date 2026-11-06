@@ -943,17 +943,25 @@ def get_log(log_id: int, db_path: Optional[str] = None) -> Optional[dict]:
         conn.close()
 
 
-_OUTPUT_SUMMARY_LIMIT = 200
+_OUTPUT_SUMMARY_LIMIT = 4000
+_SUMMARY_HEAD_RATIO = 0.6
 
 
 def _output_summary(output: Optional[str], limit: int = _OUTPUT_SUMMARY_LIMIT) -> str:
-    """把任务输出收成一行。超长时保留开头，失败原因通常打在最前面。"""
+    """把任务输出收成一行。超长时首尾都保留。
+
+    失败原因既可能打在最前面（参数/口径错误、业务提示），也可能只在最后面
+    （Python traceback、被 merge 到末尾的 stderr）。只留开头会把真正的堆栈丢掉，
+    历史上 aspd_f10_daily 的 215 字 error_msg 就是这么被截在「执行超时: …」之后的。
+    """
     text = " ".join((output or "").split())
     if not text:
         return ""
     if len(text) <= limit:
         return text
-    return text[: limit - 1] + "…"
+    head = max(1, int(limit * _SUMMARY_HEAD_RATIO))
+    tail = max(1, limit - head - 1)
+    return text[:head] + "…" + text[-tail:]
 
 
 def _error_with_output(prefix: str, output: Optional[str]) -> str:
