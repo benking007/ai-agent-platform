@@ -452,10 +452,25 @@ def test_failed_cron_error_msg_includes_output_head(tmp_path, monkeypatch):
 
     assert log["status"] == "failed"
     assert log["error_msg"].startswith(f"exit code 1: {reason}")
-    assert log["error_msg"].endswith("…")
-    assert "traceback-tail" not in log["error_msg"]
-    assert len(log["error_msg"]) < 230
+    # 500 字输出低于保留预算：stderr 尾部不再被丢弃，也不需要截断标记
+    assert "traceback-tail" in log["error_msg"]
+    assert "…" not in log["error_msg"]
     assert "traceback-tail" in log["output"]
+
+    # 超长输出：首尾都保留，堆栈尾部与业务原因同时可见
+    huge = reason + " " + ("y" * 20000) + " TAIL-MARKER"
+
+    class _Huge:
+        returncode = 1
+        stdout = huge
+        stderr = ""
+
+    monkeypatch.setattr(cron_store.subprocess, "run", lambda *_args, **_kwargs: _Huge())
+    huge_id = cron_store.run_task_impl(task["id"], db_path=db)
+    huge_log = cron_store.get_log(huge_id, db_path=db)
+    assert huge_log["error_msg"].startswith(f"exit code 1: {reason}")
+    assert "TAIL-MARKER" in huge_log["error_msg"]
+    assert len(huge_log["error_msg"]) <= cron_store._OUTPUT_SUMMARY_LIMIT + 20
 
     class _Ok:
         returncode = 0

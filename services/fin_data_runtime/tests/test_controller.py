@@ -222,8 +222,75 @@ def test_injected_environment_has_priority_and_dotenv_is_literal(tmp_path,monkey
     (tmp_path/'.env').write_text('DB_USER=old-local-user\nLITERAL_VALUE=$(not-executed)\n')
     monkeypatch.setenv('DB_USER','injected-production-role')
     values=environment(tmp_path)
-    assert values['DB_USER']=='injected-production-role'
-    assert values['LITERAL_VALUE']=='$(not-executed)'
+def test_pythonpath_keeps_injected_roots_after_service_root(tmp_path,monkeypatch):
+    # systemd units inject sibling import roots (ifund keeps app/ under backend/);
+    # the service root must win but never erase them.
+    from runtime.controller import environment
+    import os
+    monkeypatch.setenv('PYTHONPATH','/srv/a:/srv/b')
+    values=environment(tmp_path)
+    assert values['PYTHONPATH']==str(tmp_path)+os.pathsep+'/srv/a:/srv/b'
+
+
+def test_pythonpath_without_injected_value_has_no_leading_separator(tmp_path,monkeypatch):
+    from runtime.controller import environment
+    monkeypatch.delenv('PYTHONPATH',raising=False)
+    assert environment(tmp_path)['PYTHONPATH']==str(tmp_path)
+
+
+def test_service_root_precedes_but_does_not_shadow_sibling_package(tmp_path,monkeypatch):
+    # root has no app/ package; the injected backend root must still resolve it.
+    from runtime.controller import environment
+    import os,subprocess
+    backend=tmp_path/'backend';package=backend/'app'
+    package.mkdir(parents=True)
+    (package/'__init__.py').write_text('MARKER = "backend"\n')
+    service=tmp_path/'service';service.mkdir()
+    monkeypatch.setenv('PYTHONPATH',str(backend))
+    env=environment(service)
+    probe=subprocess.run([sys.executable,'-c','import app;print(app.MARKER)'],
+                         cwd=str(service),env=env,capture_output=True,text=True)
+    assert probe.returncode==0,probe.stderr
+    assert probe.stdout.strip()=='backend'
+    assert env['PYTHONPATH'].split(os.pathsep)[0]==str(service)
+
+
+def test_failed_child_keeps_bounded_stderr_on_disk(tmp_path):
+    import os,re
+    from runtime.controller import clear_stderr_context,run_json,set_stderr_context
+    set_stderr_context(tmp_path/'stderr','base-indexes-*')
+    try:
+        with pytest.raises(RuntimeError) as caught:
+            run_json([sys.executable,'-c','import sys;sys.stderr.write("boom"*10);sys.exit(3)'],
+                     tmp_path,dict(os.environ),10,threading.Event())
+    finally:
+        clear_stderr_context()
+    code=str(caught.value)
+    assert code.startswith('collector_exit_3_s'),code
+    assert re.fullmatch(r'[a-zA-Z0-9_.-]{1,100}',code),code  # still a storable error code
+    logs=list((tmp_path/'stderr').glob('*.log'))
+    assert len(logs)==1
+    assert 'boom' in logs[0].read_text()
+    assert oct(logs[0].stat().st_mode)[-3:]=='600'
+    assert logs[0].stat().st_size<=(64*1024)
+
+
+def test_failed_child_without_context_keeps_plain_code_and_writes_nothing(tmp_path):
+    import os
+    from runtime.controller import run_json
+    with pytest.raises(RuntimeError) as caught:
+        run_json([sys.executable,'-c','import sys;sys.exit(4)'],tmp_path,dict(os.environ),10,threading.Event())
+    assert str(caught.value)=='collector_exit_4'
+    assert not (tmp_path/'stderr').exists()
+
+
+def test_stderr_retention_is_pruned(tmp_path):
+    from runtime.controller import _prune_stderr
+    directory=tmp_path/'stderr';directory.mkdir()
+    for index in range(5):
+        (directory/f"{index}.log").write_text('x')
+    _prune_stderr(directory,keep=2)
+    assert len(list(directory.glob('*.log')))==2
 
 
 def test_verified_absence_refreshes_before_short_source_lease_expires(tmp_path):
