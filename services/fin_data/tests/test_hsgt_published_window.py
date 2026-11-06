@@ -456,6 +456,8 @@ def test_failed_cron_error_msg_includes_output_head(tmp_path, monkeypatch):
     assert "traceback-tail" in log["error_msg"]
     assert "…" not in log["error_msg"]
     assert "traceback-tail" in log["output"]
+    # stderr 已分离落库，不再只能从合并视图里推断
+    assert log["stderr_output"] == "traceback-tail"
 
     # 超长输出：首尾都保留，堆栈尾部与业务原因同时可见
     huge = reason + " " + ("y" * 20000) + " TAIL-MARKER"
