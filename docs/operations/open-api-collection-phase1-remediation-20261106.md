@@ -431,15 +431,38 @@ T00018.SH 上港集箱(退市)    in_date=20000719
 
 ---
 
-## 附录 A：仅新建、不执行——本轮实际写动作清单
+## 附录 A：实际写动作清单
+
+### A.1 初始阶段（仅文档，2026-11-06 16:03）
 
 | 路径 | 动作 | 说明 |
 |---|---|---|
-| `/root/workspace/ai-agent-platform/docs/operations/` | 新建目录（如不存在） | `docs/operations` 本轮核查时不存在 |
-| `/root/workspace/ai-agent-platform/docs/operations/open-api-collection-phase1-remediation-20261106.md` | 新建文件 | 本文档生产副本 |
-| `/root/.agim-workspaces/agim/PROJECTS/open-api-collection-phase1-remediation-20261106.md` | 新建文件 | 同名备份 |
+| `/root/workspace/ai-agent-platform/docs/operations/` | 新建目录（如不存在） | `docs/operations` 当时不存在 |
+| `.../docs/operations/open-api-collection-phase1-remediation-20261106.md` | 新建文件 | 本文档生产副本 |
 
-除此以外，本轮**没有**修改任何代码、配置、systemd 单元、数据库或服务状态。
+### A.2 执行阶段（2026-11-06 16:10–17:40，分支 `fix/open-collection-phase1`）
+
+代码变更（4 个文件，674 插入 / 14 删除，含测试与文档）：
+
+| 提交 | 内容 |
+|---|---|
+| `226a0142` | `runtime/controller.py`：PYTHONPATH 前置追加（C1）+ stderr 末 64KB 落盘与 `_s<指纹>` 错误码（C2）；`tests/test_controller.py` 新增 3 个用例 |
+| `0e23e5aa` | `cron/cron_store.py`：输出摘要 200→4000、首 60% + 尾 40%（C5 第一刀）；重写 `test_failed_cron_error_msg_includes_output_head` |
+| `1118156c` | 本文档 E8/E9 更正 + §11（E12–E14） |
+
+服务与系统变更：
+
+| 对象 | 动作 | 结果 |
+|---|---|---|
+| `ifund-collector.service` | 16:59:47 重启（加载 C1+C2） | 采集链打通：`ifund-base-master` 17:37:20 succeeded、`ifund-base-categories` 17:38:09 succeeded（此前连续 11 次 `collector_exit_1`） |
+| `ifund-collector.service` | 17:39:31 重启（移除 wrapper 后复核） | PID 3314611，NRestarts=0 |
+| `/etc/systemd/system/ifund-collector.service.d/debug.conf` | 删除（C4） | 备份于 `backups/ifund-debug-wrapper-20261106/debug.conf` |
+| `/var/lib/financial-data/debug-python.sh` | 删除（C4） | 备份于 `backups/ifund-debug-wrapper-20261106/debug-python.sh` |
+| `financial-collection.service` | 17:39:39 重启（加载 C2） | PID 3314654，NRestarts=0；`base-indexes` 的 `next_at` 仍为 18:12:25 |
+
+**未执行**（按本文档边界）：`fin-data` 重启（C5 未生效）、主数据写入（按 B2 不补录）、`cron_logs` 加列 DDL、合 main 与部署。
+
+数据库写入：**零**。全部核查走只读会话（`SET SESSION TRANSACTION READ ONLY`）或只读 URI（`mode=ro`）。
 
 ## 附录 B：只读复核命令（供他人复现本文档结论）
 
