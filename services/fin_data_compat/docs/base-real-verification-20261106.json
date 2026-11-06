@@ -1,0 +1,130 @@
+{
+  "equity": {
+    "status": "verified",
+    "observed_at": 1793926107.5845928,
+    "valid_until": 1794098907.5845928,
+    "row_count": 5921
+  },
+  "etf": {
+    "status": "verified",
+    "observed_at": 1793926110.554962,
+    "valid_until": 1794098910.554962,
+    "row_count": 1913
+  },
+  "hk": {
+    "status": "verified",
+    "observed_at": 1793926113.654539,
+    "valid_until": 1794098913.654539,
+    "row_count": 3559
+  },
+  "indexes": {
+    "status": "verified",
+    "observed_at": 1793926126.6943161,
+    "valid_until": 1794098926.6943161,
+    "row_count": 10717
+  },
+  "calendar_SH": {
+    "status": "verified",
+    "observed_at": 1793926127.531714,
+    "valid_until": 1794098927.531714,
+    "row_count": 4
+  },
+  "calendar_SZ": {
+    "status": "verified",
+    "observed_at": 1793926128.530761,
+    "valid_until": 1794098928.530761,
+    "row_count": 4
+  },
+  "calendar_HK": {
+    "status": "verified",
+    "observed_at": 1793926129.536103,
+    "valid_until": 1794098929.536103,
+    "row_count": 4
+  },
+  "industry_2014": {
+    "status": "verified",
+    "observed_at": 1793926132.577201,
+    "valid_until": 1794098932.577201,
+    "row_count": 359
+  },
+  "industry_2021": {
+    "status": "verified",
+    "observed_at": 1793926135.564343,
+    "valid_until": 1794098935.564343,
+    "row_count": 511
+  },
+  "physical_master_counts": [
+    {
+      "market": "BJ",
+      "instrument_type": "equity",
+      "governance_flag": "active",
+      "n": 354
+    },
+    {
+      "market": "CSI",
+      "instrument_type": "index",
+      "governance_flag": "active",
+      "n": 9063
+    },
+    {
+      "market": "HK",
+      "instrument_type": "equity",
+      "governance_flag": "active",
+      "n": 2781
+    },
+    {
+      "market": "SH",
+      "instrument_type": "equity",
+      "governance_flag": "active",
+      "n": 2318
+    },
+    {
+      "market": "SH",
+      "instrument_type": "etf",
+      "governance_flag": "active",
+      "n": 957
+    },
+    {
+      "market": "SH",
+      "instrument_type": "etf",
+      "governance_flag": "unclassified",
+      "n": 111
+    },
+    {
+      "market": "SH",
+      "instrument_type": "index",
+      "governance_flag": "active",
+      "n": 208
+    },
+    {
+      "market": "SI",
+      "instrument_type": "index",
+      "governance_flag": "active",
+      "n": 961
+    },
+    {
+      "market": "SZ",
+      "instrument_type": "equity",
+      "governance_flag": "active",
+      "n": 2906
+    },
+    {
+      "market": "SZ",
+      "instrument_type": "etf",
+      "governance_flag": "active",
+      "n": 776
+    },
+    {
+      "market": "SZ",
+      "instrument_type": "etf",
+      "governance_flag": "unclassified",
+      "n": 62
+    },
+    {
+      "market": "SZ",
+      "instrument_type": "index",
+      "governance_flag": "active",
+      "n": 485
+    }
+  ]
+}

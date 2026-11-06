@@ -1,0 +1,11 @@
+{
+  "number": 169,
+  "source": "announcement-pdf",
+  "source_ref": "announcement-pdf@www.cninfo.com.cn",
+  "units": {
+    "content": "original PDF Unicode characters"
+  },
+  "ttl_seconds": 604800,
+  "method_version": "official-remaining-v1",
+  "require_catalog": true
+}

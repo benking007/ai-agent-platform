@@ -1,0 +1,917 @@
+[
+  {
+    "number": 234,
+    "label": "real_source",
+    "request": {
+      "fundCode": "006581"
+    },
+    "body": {
+      "coverage": "partial",
+      "items": [
+        {
+          "endDate": "2026-09-30",
+          "fundCode": "006581",
+          "relatedFundCode": "017257",
+          "relationType": 10
+        }
+      ],
+      "method_version": [
+        "real-source-test"
+      ],
+      "page": 1,
+      "page_size": 100,
+      "source": "ifund_products",
+      "total": 1,
+      "verified_windows": [
+        [
+          "006581",
+          "2026-09-30",
+          "2026-09-30"
+        ]
+      ],
+      "window_end": "2026-09-30",
+      "window_start": "2026-09-30"
+    }
+  },
+  {
+    "number": 260,
+    "label": "real_source",
+    "request": {
+      "fundCode": "006581",
+      "pageNum": 2,
+      "pageSize": 3
+    },
+    "body": {
+      "coverage": "partial",
+      "items": [
+        {
+          "date": "2026-10-26",
+          "fundCode": "006581",
+          "holdingFundCode": "100050",
+          "holdingRatio": 4.64,
+          "holdingShares": 9933016.76,
+          "holdingValue": 12123246.96
+        },
+        {
+          "date": "2026-10-26",
+          "fundCode": "006581",
+          "holdingFundCode": "001711",
+          "holdingRatio": 2.72,
+          "holdingShares": 5464480.87,
+          "holdingValue": 7103825.13
+        },
+        {
+          "date": "2026-10-26",
+          "fundCode": "006581",
+          "holdingFundCode": "968103",
+          "holdingRatio": 12.73,
+          "holdingShares": 3588746.09,
+          "holdingValue": 33273059.37
+        }
+      ],
+      "method_version": [
+        "real-source-test"
+      ],
+      "page": 2,
+      "page_size": 3,
+      "source": "ifund_products",
+      "total": 10,
+      "verified_windows": [
+        [
+          "006581",
+          "2026-10-26",
+          "2026-10-26"
+        ]
+      ],
+      "window_end": "2026-10-26",
+      "window_start": "2026-10-26"
+    }
+  },
+  {
+    "number": 265,
+    "label": "real_source",
+    "request": {
+      "fundCode": "110011",
+      "beginDate": "2026-06-30",
+      "endDate": "2026-06-30"
+    },
+    "body": {
+      "coverage": "partial",
+      "items": [
+        {
+          "avgHoldingShare": 1271.0,
+          "fundCode": "110011",
+          "holderCount": 1341053.0,
+          "infoSource": "中报",
+          "infoSourceCode": 3,
+          "instHoldingRatio": 0.43,
+          "instHoldingShare": 7378020.58,
+          "publishDate": "2026-08-31",
+          "reportDate": "2026-06-30",
+          "retailHoldingRatio": 99.57,
+          "retailHoldingShare": 1697103626.43,
+          "staffHoldingRatio": 0.1727,
+          "staffHoldingShare": 2942978.1
+        }
+      ],
+      "method_version": [
+        "real-source-test"
+      ],
+      "page": 1,
+      "page_size": 100,
+      "source": "ifund_products",
+      "total": 1,
+      "verified_windows": [
+        [
+          "110011",
+          "2026-06-30",
+          "2026-06-30"
+        ]
+      ],
+      "window_end": "2026-06-30",
+      "window_start": "2026-06-30"
+    }
+  },
+  {
+    "number": 266,
+    "label": "real_source",
+    "request": {
+      "fundCode": "110011"
+    },
+    "body": {
+      "coverage": "partial",
+      "items": [
+        {
+          "beginShare": 1704481647.01,
+          "endDate": "2026-09-30",
+          "endShare": 1668647351.15,
+          "fundCode": "110011",
+          "redeemShare": 91334981.41,
+          "subscribeShare": 55500685.55
+        }
+      ],
+      "method_version": [
+        "real-source-test"
+      ],
+      "page": 1,
+      "page_size": 100,
+      "source": "ifund_products",
+      "total": 1,
+      "verified_windows": [
+        [
+          "110011",
+          "2026-09-30",
+          "2026-09-30"
+        ]
+      ],
+      "window_end": "2026-09-30",
+      "window_start": "2026-09-30"
+    }
+  },
+  {
+    "number": 274,
+    "label": "real_source",
+    "request": {
+      "fundCode": "110011",
+      "beginDate": "2026-09-30",
+      "endDate": "2026-09-30"
+    },
+    "body": {
+      "coverage": "partial",
+      "items": [
+        {
+          "fairValueChangeIncome": 705076452.17,
+          "fundCode": "110011",
+          "navEnd": 6683580588.62,
+          "navPerShareEnd": 4.0054,
+          "profitCurrent": 51926427.85,
+          "profitExclFairValueChange": -653150024.32,
+          "profitPerShareWeightedAvg": 0.0309,
+          "publishDate": "2026-10-27",
+          "reportPeriodEnd": "2026-09-30",
+          "reportType": "Q3"
+        }
+      ],
+      "method_version": [
+        "real-source-test"
+      ],
+      "page": 1,
+      "page_size": 100,
+      "source": "ifund_products",
+      "total": 1,
+      "verified_windows": [
+        [
+          "110011",
+          "2026-09-30",
+          "2026-09-30"
+        ]
+      ],
+      "window_end": "2026-09-30",
+      "window_start": "2026-09-30"
+    }
+  },
+  {
+    "number": 243,
+    "label": "real_source",
+    "request": {
+      "fundCode": "110011"
+    },
+    "body": {
+      "coverage": "partial",
+      "items": [
+        {
+          "chargeCategoryDesc": "赎回费率",
+          "chargeCriteria1Desc": "大于等于7天，小于等于29天",
+          "chargeCriteria1Unit": 3,
+          "chargeCriteriaRangeEnd1": 29.0,
+          "chargeCriteriaRangeStart1": 7.0,
+          "chargeDesc": "0.75%",
+          "chargeDivisionDesc": "原费率，不采用渠道优惠价",
+          "chargeRangeDesc": "大于等于7天，小于等于29天",
+          "chargeRateMax": 0.75,
+          "chargeRateMin": 0.75,
+          "chargeUnit": 6,
+          "dataSource": "东方财富F10原费率披露",
+          "fundCode": "110011",
+          "isIncludeRangeStart1": 3
+        },
+        {
+          "chargeCategoryDesc": "认购费率",
+          "chargeCriteria1Desc": "大于等于100万元，小于500万元",
+          "chargeCriteria1Unit": 4,
+          "chargeCriteriaRangeEnd1": 500.0,
+          "chargeCriteriaRangeStart1": 100.0,
+          "chargeDesc": "1.00%",
+          "chargeDivisionDesc": "原费率，不采用渠道优惠价",
+          "chargeRangeDesc": "大于等于100万元，小于500万元",
+          "chargeRateMax": 1.0,
+          "chargeRateMin": 1.0,
+          "chargeUnit": 6,
+          "dataSource": "东方财富F10原费率披露",
+          "fundCode": "110011",
+          "isIncludeRangeStart1": 2
+        },
+        {
+          "chargeCategoryDesc": "申购费率",
+          "chargeCriteria1Desc": "大于等于500万元",
+          "chargeCriteria1Unit": 4,
+          "chargeCriteriaRangeStart1": 500.0,
+          "chargeDesc": "每笔1000元",
+          "chargeDivisionDesc": "原费率，不采用渠道优惠价",
+          "chargeRangeDesc": "大于等于500万元",
+          "chargeRateMax": 1000.0,
+          "chargeRateMin": 1000.0,
+          "chargeUnit": 7,
+          "dataSource": "东方财富F10原费率披露",
+          "fundCode": "110011",
+          "isIncludeRangeStart1": 2
+        },
+        {
+          "chargeCategoryDesc": "赎回费率",
+          "chargeCriteria1Desc": "大于等于730天",
+          "chargeCriteria1Unit": 3,
+          "chargeCriteriaRangeStart1": 730.0,
+          "chargeDesc": "0.00%",
+          "chargeDivisionDesc": "原费率，不采用渠道优惠价",
+          "chargeRangeDesc": "大于等于730天",
+          "chargeRateMax": 0.0,
+          "chargeRateMin": 0.0,
+          "chargeUnit": 6,
+          "dataSource": "东方财富F10原费率披露",
+          "fundCode": "110011",
+          "isIncludeRangeStart1": 2
+        },
+        {
+          "chargeCategoryDesc": "认购费率",
+          "chargeCriteria1Desc": "小于100万元",
+          "chargeCriteria1Unit": 4,
+          "chargeCriteriaRangeEnd1": 100.0,
+          "chargeDesc": "1.20%",
+          "chargeDivisionDesc": "原费率，不采用渠道优惠价",
+          "chargeRangeDesc": "小于100万元",
+          "chargeRateMax": 1.2,
+          "chargeRateMin": 1.2,
+          "chargeUnit": 6,
+          "dataSource": "东方财富F10原费率披露",
+          "fundCode": "110011",
+          "isIncludeRangeStart1": 0
+        },
+        {
+          "chargeCategoryDesc": "申购费率",
+          "chargeCriteria1Desc": "小于100万元",
+          "chargeCriteria1Unit": 4,
+          "chargeCriteriaRangeEnd1": 100.0,
+          "chargeDesc": "1.50%  |  0.15%",
+          "chargeDivisionDesc": "原费率，不采用渠道优惠价",
+          "chargeRangeDesc": "小于100万元",
+          "chargeRateMax": 1.5,
+          "chargeRateMin": 1.5,
+          "chargeUnit": 6,
+          "dataSource": "东方财富F10原费率披露",
+          "fundCode": "110011",
+          "isIncludeRangeStart1": 0
+        },
+        {
+          "chargeCategoryDesc": "赎回费率",
+          "chargeCriteria1Desc": "大于等于365天，小于等于729天",
+          "chargeCriteria1Unit": 3,
+          "chargeCriteriaRangeEnd1": 729.0,
+          "chargeCriteriaRangeStart1": 365.0,
+          "chargeDesc": "0.25%",
+          "chargeDivisionDesc": "原费率，不采用渠道优惠价",
+          "chargeRangeDesc": "大于等于365天，小于等于729天",
+          "chargeRateMax": 0.25,
+          "chargeRateMin": 0.25,
+          "chargeUnit": 6,
+          "dataSource": "东方财富F10原费率披露",
+          "fundCode": "110011",
+          "isIncludeRangeStart1": 3
+        },
+        {
+          "chargeCategoryDesc": "赎回费率",
+          "chargeCriteria1Desc": "小于等于6天",
+          "chargeCriteria1Unit": 3,
+          "chargeCriteriaRangeEnd1": 6.0,
+          "chargeDesc": "1.50%",
+          "chargeDivisionDesc": "原费率，不采用渠道优惠价",
+          "chargeRangeDesc": "小于等于6天",
+          "chargeRateMax": 1.5,
+          "chargeRateMin": 1.5,
+          "chargeUnit": 6,
+          "dataSource": "东方财富F10原费率披露",
+          "fundCode": "110011",
+          "isIncludeRangeStart1": 1
+        },
+        {
+          "chargeCategoryDesc": "认购费率",
+          "chargeCriteria1Desc": "大于等于1000万元",
+          "chargeCriteria1Unit": 4,
+          "chargeCriteriaRangeStart1": 1000.0,
+          "chargeDesc": "每笔1000元",
+          "chargeDivisionDesc": "原费率，不采用渠道优惠价",
+          "chargeRangeDesc": "大于等于1000万元",
+          "chargeRateMax": 1000.0,
+          "chargeRateMin": 1000.0,
+          "chargeUnit": 7,
+          "dataSource": "东方财富F10原费率披露",
+          "fundCode": "110011",
+          "isIncludeRangeStart1": 2
+        },
+        {
+          "chargeCategoryDesc": "赎回费率",
+          "chargeCriteria1Desc": "大于等于30天，小于等于364天",
+          "chargeCriteria1Unit": 3,
+          "chargeCriteriaRangeEnd1": 364.0,
+          "chargeCriteriaRangeStart1": 30.0,
+          "chargeDesc": "0.50%",
+          "chargeDivisionDesc": "原费率，不采用渠道优惠价",
+          "chargeRangeDesc": "大于等于30天，小于等于364天",
+          "chargeRateMax": 0.5,
+          "chargeRateMin": 0.5,
+          "chargeUnit": 6,
+          "dataSource": "东方财富F10原费率披露",
+          "fundCode": "110011",
+          "isIncludeRangeStart1": 3
+        },
+        {
+          "chargeCategoryDesc": "认购费率",
+          "chargeCriteria1Desc": "大于等于500万元，小于1000万元",
+          "chargeCriteria1Unit": 4,
+          "chargeCriteriaRangeEnd1": 1000.0,
+          "chargeCriteriaRangeStart1": 500.0,
+          "chargeDesc": "0.20%",
+          "chargeDivisionDesc": "原费率，不采用渠道优惠价",
+          "chargeRangeDesc": "大于等于500万元，小于1000万元",
+          "chargeRateMax": 0.2,
+          "chargeRateMin": 0.2,
+          "chargeUnit": 6,
+          "dataSource": "东方财富F10原费率披露",
+          "fundCode": "110011",
+          "isIncludeRangeStart1": 2
+        },
+        {
+          "chargeCategoryDesc": "申购费率",
+          "chargeCriteria1Desc": "大于等于100万元，小于500万元",
+          "chargeCriteria1Unit": 4,
+          "chargeCriteriaRangeEnd1": 500.0,
+          "chargeCriteriaRangeStart1": 100.0,
+          "chargeDesc": "1.20%  |  0.12%",
+          "chargeDivisionDesc": "原费率，不采用渠道优惠价",
+          "chargeRangeDesc": "大于等于100万元，小于500万元",
+          "chargeRateMax": 1.2,
+          "chargeRateMin": 1.2,
+          "chargeUnit": 6,
+          "dataSource": "东方财富F10原费率披露",
+          "fundCode": "110011",
+          "isIncludeRangeStart1": 2
+        }
+      ],
+      "method_version": [
+        "em-disclosed-original-fee-tiers-v1"
+      ],
+      "page": 1,
+      "page_size": 100,
+      "source": "ifund_products",
+      "total": 12,
+      "verified_windows": [
+        [
+          "110011",
+          "2026-11-06",
+          "2026-11-06"
+        ]
+      ],
+      "window_end": "2026-11-06",
+      "window_start": "2026-11-06"
+    }
+  },
+  {
+    "number": 243,
+    "label": "actual_fee_amendment",
+    "request": {
+      "fundCode": "110011",
+      "beginDate": "2023-07-08",
+      "endDate": "2023-07-08"
+    },
+    "body": {
+      "coverage": "partial",
+      "items": [
+        {
+          "chargeCategoryDesc": "托管费率",
+          "chargeDesc": "年费率由0.25%调整为0.20%",
+          "chargeDivisionDesc": "原公告调整后年费率；非渠道优惠或申购折扣",
+          "chargeRateMax": 0.2,
+          "chargeRateMin": 0.2,
+          "chargeUnit": 6,
+          "dataSource": "基金管理人原始费率变更公告",
+          "executeDate": "2023-07-10",
+          "fundCode": "110011",
+          "publishDate": "2023-07-08"
+        },
+        {
+          "chargeCategoryDesc": "管理费率",
+          "chargeDesc": "年费率由1.50%调整为1.20%",
+          "chargeDivisionDesc": "原公告调整后年费率；非渠道优惠或申购折扣",
+          "chargeRateMax": 1.2,
+          "chargeRateMin": 1.2,
+          "chargeUnit": 6,
+          "dataSource": "基金管理人原始费率变更公告",
+          "executeDate": "2023-07-10",
+          "fundCode": "110011",
+          "publishDate": "2023-07-08"
+        }
+      ],
+      "method_version": [
+        "issuer-fee-change-original-table-published-executed-v1"
+      ],
+      "page": 1,
+      "page_size": 100,
+      "source": "ifund_products",
+      "total": 2,
+      "verified_windows": [
+        [
+          "110011",
+          "2023-07-08",
+          "2023-07-08"
+        ]
+      ],
+      "window_end": "2023-07-08",
+      "window_start": "2023-07-08"
+    }
+  },
+  {
+    "number": 242,
+    "label": "real_source",
+    "request": {
+      "fundCode": "110029"
+    },
+    "body": {
+      "coverage": "partial",
+      "items": [
+        {
+          "awardName": "第22届基金业金牛奖·七年期开放式混合型持续优胜金牛基金",
+          "awardObjectTypeCode": 2,
+          "awardOrgName": "中国证券报",
+          "fundCode": "110029",
+          "fundName": "易方达科讯混合",
+          "publishDate": "2025-12-31"
+        }
+      ],
+      "method_version": [
+        "real-source-test"
+      ],
+      "page": 1,
+      "page_size": 100,
+      "source": "ifund_products",
+      "total": 1,
+      "verified_windows": [
+        [
+          "110029",
+          "2025-12-31",
+          "2025-12-31"
+        ]
+      ],
+      "window_end": "2025-12-31",
+      "window_start": "2025-12-31"
+    }
+  },
+  {
+    "number": 253,
+    "label": "real_source",
+    "request": {
+      "fundCode": "110011"
+    },
+    "body": {
+      "coverage": "partial",
+      "items": [
+        {
+          "beta1m": 0.34817939962278843,
+          "beta1y": 0.21766497778223273,
+          "beta3m": 0.2899708715152481,
+          "beta3y": 0.7058350897244382,
+          "beta6m": -0.030399144754087934,
+          "betaYtd": 0.17483040486384177,
+          "calmarRatio1m": 11.740443290630326,
+          "calmarRatio1y": -0.8788164223472941,
+          "calmarRatio3m": -0.47251581098343975,
+          "calmarRatio3y": -0.3360149378828016,
+          "calmarRatio6m": -1.4180842919915815,
+          "calmarRatioYtd": -0.9779600805049159,
+          "endDate": "2026-11-05",
+          "fundCode": "110011",
+          "informationRatio1m": 5.953665037520332,
+          "informationRatio1y": -1.3729005834217878,
+          "informationRatio3m": 2.815452719941833,
+          "informationRatio3y": -0.9942418841819732,
+          "informationRatio6m": -1.2512127725108555,
+          "informationRatioYtd": -1.3703349408442234,
+          "m2Ratio1m": 47.33530407964738,
+          "m2Ratio1y": -32.69639267685899,
+          "m2Ratio3m": -4.365583170583809,
+          "m2Ratio3y": -11.673240809147648,
+          "m2Ratio6m": -42.822256497259154,
+          "m2RatioYtd": -35.14029584977311,
+          "maxDrawdown1m": 4.073061630218689,
+          "maxDrawdown1w": 0.01957234427752974,
+          "maxDrawdown1y": 52.33128623163699,
+          "maxDrawdown3m": 9.397957986151862,
+          "maxDrawdown3y": 52.33128623163699,
+          "maxDrawdown6m": 42.75811297535,
+          "maxDrawdownYtd": 50.17644008071296,
+          "omegaRatio1m": 1.584031303010853,
+          "omegaRatio1y": 0.5937433370315293,
+          "omegaRatio3m": 0.9542633656974783,
+          "omegaRatio3y": 0.8715479078550588,
+          "omegaRatio6m": 0.4794607630687992,
+          "omegaRatioYtd": 0.5746471046482153,
+          "return1m": 3.9271982823188667,
+          "return1w": 6.253669244709914,
+          "return1y": -45.96681682903683,
+          "return3m": -1.1376050919108982,
+          "return3y": -44.08662243851834,
+          "return6m": -38.27082119180577,
+          "returnAnn1m": 47.81954908882482,
+          "returnAnn1w": 2269.1304142472395,
+          "returnAnn1y": -45.989593742919425,
+          "returnAnn3m": -4.440683739414841,
+          "returnAnn3y": -17.584093892450614,
+          "returnAnn6m": -60.63460836554526,
+          "returnAnnYtd": -49.07055538078413,
+          "returnSimpleAnn1m": 39.84469923936017,
+          "returnSimpleAnn1w": 326.3075273757566,
+          "returnSimpleAnn1y": -45.998300950152604,
+          "returnSimpleAnn3m": -4.516415867613648,
+          "returnSimpleAnn3y": -14.665426999698383,
+          "returnSimpleAnn6m": -73.95988063654528,
+          "returnSimpleAnnYtd": -51.411233863446334,
+          "returnYtd": -43.493692714044954,
+          "sharpeRatio1m": 2.8022032686941167,
+          "sharpeRatio1y": -1.8250458487118348,
+          "sharpeRatio3m": -0.287931429067317,
+          "sharpeRatio3y": -0.6372333835672608,
+          "sharpeRatio6m": -2.1169797018539787,
+          "sharpeRatioYtd": -1.8776647186978892,
+          "sortinoRatio1m": 4.704090371458277,
+          "sortinoRatio1y": -1.9405574436765944,
+          "sortinoRatio3m": -0.4432514525792417,
+          "sortinoRatio3y": -0.7853197254314296,
+          "sortinoRatio6m": -2.1772870939237494,
+          "sortinoRatioYtd": -1.9787331491243614,
+          "trackingError1m": 19.382536404578946,
+          "trackingError1y": 34.57516972732818,
+          "trackingError3m": 16.744272231068233,
+          "trackingError3y": 23.09229842469931,
+          "trackingError6m": 46.09496368070808,
+          "trackingErrorYtd": 37.406483567850074,
+          "treynorRatio1m": 1.3682818980819933,
+          "treynorRatio1y": -2.6702269379792933,
+          "treynorRatio3m": -0.13462172055386917,
+          "treynorRatio3y": -0.23392988564885256,
+          "treynorRatio6m": 28.634408005436043,
+          "treynorRatioYtd": -3.675918162553265,
+          "volatilityAnn1m": 17.001178148326602,
+          "volatilityAnn1y": 31.846591006961223,
+          "volatilityAnn3m": 13.557525748521575,
+          "volatilityAnn3y": 25.91137345972981,
+          "volatilityAnn6m": 41.11808503135595,
+          "volatilityAnnYtd": 34.22667818199226,
+          "volatilityDownsideAnn1m": 10.127517376780977,
+          "volatilityDownsideAnn1y": 29.950924102901492,
+          "volatilityDownsideAnn3m": 8.806824525162487,
+          "volatilityDownsideAnn3y": 21.02531191808228,
+          "volatilityDownsideAnn6m": 39.97917942627316,
+          "volatilityDownsideAnnYtd": 32.478470423863406
+        }
+      ],
+      "method_version": [
+        "aligned-adjusted-nav-benchmark-calendar-risk-v3-rf0-252"
+      ],
+      "page": 1,
+      "page_size": 100,
+      "source": "ifund_products",
+      "total": 1,
+      "verified_windows": [
+        [
+          "110011",
+          "2026-11-05",
+          "2026-11-05"
+        ]
+      ],
+      "window_end": "2026-11-05",
+      "window_start": "2026-11-05"
+    }
+  },
+  {
+    "number": 252,
+    "label": "real_source",
+    "request": {
+      "fundManagerName": "张坤",
+      "pageNum": 2,
+      "pageSize": 1
+    },
+    "body": {
+      "coverage": "partial",
+      "items": [
+        {
+          "fundCode": "110011",
+          "fundManagerName": "张坤",
+          "isIncumbent": 0,
+          "returnTenure": 288.98,
+          "tenureEndDate": "2026-06-26",
+          "tenureStartDate": "2012-09-28"
+        }
+      ],
+      "method_version": [
+        "exact-manager-team-historical-tenures-source-percentage-v2:bef26854ab99d036"
+      ],
+      "page": 2,
+      "page_size": 1,
+      "source": "ifund_products",
+      "total": 2,
+      "verified_windows": [
+        [
+          "*",
+          "2026-11-06",
+          "2026-11-06"
+        ]
+      ],
+      "window_end": "2026-11-06",
+      "window_start": "2026-11-06"
+    }
+  },
+  {
+    "number": 263,
+    "label": "real_source",
+    "request": {
+      "conceptCode": "883300.TI"
+    },
+    "body": {
+      "coverage": "complete_active_catalog_direct_A_equity_current_THS_only",
+      "items": [
+        {
+          "conceptCode": "883300.TI",
+          "conceptName": "沪深300样本股",
+          "fundCode": "110011",
+          "holdingWeightAnnual": 40.31,
+          "holdingWeightLatest": 40.31
+        }
+      ],
+      "method_version": [
+        "complete-issuer-portfolio-current-ths-nav-weight-v1"
+      ],
+      "page": 1,
+      "page_size": 100,
+      "source": "ifund_products",
+      "total": 1
+    }
+  },
+  {
+    "number": 267,
+    "label": "real_source",
+    "request": {
+      "conceptCodes": [
+        "883300.TI"
+      ],
+      "matchType": 3,
+      "threshold": 0
+    },
+    "body": {
+      "coverage": "complete_active_catalog_direct_A_equity_current_THS_only",
+      "items": [
+        {
+          "conceptCode": "883300.TI",
+          "conceptName": "沪深300样本股",
+          "endDate": "2026-06-30",
+          "fundCode": "110011",
+          "holdingWeightAnnual": 40.31,
+          "holdingWeightLatest": 40.31
+        }
+      ],
+      "method_version": [
+        "complete-issuer-portfolio-current-ths-nav-weight-v1"
+      ],
+      "page": 1,
+      "page_size": 5000,
+      "source": "ifund_products",
+      "total": 1
+    }
+  },
+  {
+    "number": 142,
+    "label": "real_issuer_governed_current_classification",
+    "request": {
+      "fundCodes": [
+        "510300"
+      ],
+      "minAnnualWeight": 1,
+      "pageNum": 2,
+      "pageSize": 5
+    },
+    "body": {
+      "coverage": "partial",
+      "items": [
+        {
+          "endDate": "2025-12-31",
+          "fundCode": "510300",
+          "fundName": "华泰柏瑞沪深300ETF",
+          "holdingAssetAnnual": 13.61283222,
+          "holdingNavAnnual": 13.63,
+          "industryCode": "270000",
+          "industryLevel": 1,
+          "industryName": "电子",
+          "publishDate": "2026-03-31"
+        },
+        {
+          "endDate": "2025-12-31",
+          "fundCode": "510300",
+          "fundName": "华泰柏瑞沪深300ETF",
+          "holdingAssetAnnual": 4.72795176,
+          "holdingNavAnnual": 4.75,
+          "industryCode": "370000",
+          "industryLevel": 1,
+          "industryName": "医药生物",
+          "publishDate": "2026-03-31"
+        },
+        {
+          "endDate": "2025-12-31",
+          "fundCode": "510300",
+          "fundName": "华泰柏瑞沪深300ETF",
+          "holdingAssetAnnual": 2.82209611,
+          "holdingNavAnnual": 2.85,
+          "industryCode": "410000",
+          "industryLevel": 1,
+          "industryName": "公用事业",
+          "publishDate": "2026-03-31"
+        },
+        {
+          "endDate": "2025-12-31",
+          "fundCode": "510300",
+          "fundName": "华泰柏瑞沪深300ETF",
+          "holdingAssetAnnual": 2.19535143,
+          "holdingNavAnnual": 2.19,
+          "industryCode": "220000",
+          "industryLevel": 1,
+          "industryName": "基础化工",
+          "publishDate": "2026-03-31"
+        },
+        {
+          "endDate": "2025-12-31",
+          "fundCode": "510300",
+          "fundName": "华泰柏瑞沪深300ETF",
+          "holdingAssetAnnual": 3.19548785,
+          "holdingNavAnnual": 3.18,
+          "industryCode": "330000",
+          "industryLevel": 1,
+          "industryName": "家用电器",
+          "publishDate": "2026-03-31"
+        }
+      ],
+      "method_version": [
+        "annual-full-domestic-portfolio-current-sw1-gross-assets-v1"
+      ],
+      "page": 2,
+      "page_size": 5,
+      "scope_metadata": [
+        {}
+      ],
+      "source": "ifund_products",
+      "total": 20,
+      "valid_until": 1794017778.434887,
+      "verified_windows": [
+        [
+          "510300",
+          "2025-12-31",
+          "2025-12-31"
+        ]
+      ],
+      "window_end": "2025-12-31",
+      "window_start": "2025-12-31"
+    }
+  },
+  {
+    "number": 143,
+    "label": "real_issuer_governed_current_classification",
+    "request": {
+      "fundCodes": [
+        "510300"
+      ],
+      "minAnnualWeight": 1,
+      "pageNum": 2,
+      "pageSize": 5
+    },
+    "body": {
+      "coverage": "partial",
+      "items": [
+        {
+          "conceptCategory": "C01",
+          "conceptCode": "CLS80053",
+          "conceptName": "核电",
+          "endDate": "2026-06-30",
+          "fundCode": "510300",
+          "fundName": "华泰柏瑞沪深300ETF",
+          "holdingWeightAnnual": 2.74,
+          "publishDate": "2026-08-29"
+        },
+        {
+          "conceptCategory": "C01",
+          "conceptCode": "CLS82010",
+          "conceptName": "工业金属",
+          "endDate": "2026-06-30",
+          "fundCode": "510300",
+          "fundName": "华泰柏瑞沪深300ETF",
+          "holdingWeightAnnual": 2.32,
+          "publishDate": "2026-08-29"
+        },
+        {
+          "conceptCategory": "C01",
+          "conceptCode": "CLS82064",
+          "conceptName": "人形机器人",
+          "endDate": "2026-06-30",
+          "fundCode": "510300",
+          "fundName": "华泰柏瑞沪深300ETF",
+          "holdingWeightAnnual": 2.6,
+          "publishDate": "2026-08-29"
+        },
+        {
+          "conceptCategory": "C01",
+          "conceptCode": "CLS80501",
+          "conceptName": "军工央企",
+          "endDate": "2026-06-30",
+          "fundCode": "510300",
+          "fundName": "华泰柏瑞沪深300ETF",
+          "holdingWeightAnnual": 2.71,
+          "publishDate": "2026-08-29"
+        },
+        {
+          "conceptCategory": "C01",
+          "conceptCode": "CLS80339",
+          "conceptName": "腾讯概念",
+          "endDate": "2026-06-30",
+          "fundCode": "510300",
+          "fundName": "华泰柏瑞沪深300ETF",
+          "holdingWeightAnnual": 1.65,
+          "publishDate": "2026-08-29"
+        }
+      ],
+      "method_version": [
+        "full-domestic-etf-portfolio-current-cls-nav-association-v1"
+      ],
+      "page": 2,
+      "page_size": 5,
+      "scope_metadata": [
+        {}
+      ],
+      "source": "ifund_products",
+      "total": 248,
+      "valid_until": 1794017783.862946,
+      "verified_windows": [
+        [
+          "510300",
+          "2026-06-30",
+          "2026-06-30"
+        ]
+      ],
+      "window_end": "2026-06-30",
+      "window_start": "2026-06-30"
+    }
+  }
+]

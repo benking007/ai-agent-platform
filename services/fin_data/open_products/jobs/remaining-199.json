@@ -1,0 +1,15 @@
+{
+  "number": 199,
+  "source": "credit",
+  "source_ref": "credit@www.pbc.gov.cn",
+  "units": {
+    "value": "see-source-method"
+  },
+  "ttl_seconds": 604800,
+  "method_version": "official-remaining-v1",
+  "url": "https://www.pbc.gov.cn/diaochatongjisi/attachDir/2026/10/2026101418463778094.pdf",
+  "query": {},
+  "discovery_url": "https://www.pbc.gov.cn/diaochatongjisi/116219/116319/{year}ntjsj/jrjgxdsztj/index.html",
+  "table_label": "金融机构人民币信贷收支表",
+  "max_observation_lag_days": 75
+}

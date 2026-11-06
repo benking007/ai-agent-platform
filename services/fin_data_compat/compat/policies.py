@@ -19,7 +19,7 @@ SCHEMA = [
 ]
 
 
-def admission(conn, principal, key, day, reference_id, level, default_units):
+def admission(conn, principal, key, day, reference_id, level, default_units, *, no_additional_charge=False):
     policy = conn.execute("SELECT max_level,daily_units FROM principal_policies WHERE principal_id=?",
                           (principal["id"],)).fetchone()
     # Public beta retains the existing default access, without manufacturing a
@@ -42,8 +42,8 @@ def admission(conn, principal, key, day, reference_id, level, default_units):
         if reference_id not in scopes:
             raise APIError(403,40301,"此 apiKey 未获准调用该接口")
     op = conn.execute("SELECT units,enabled FROM operation_policies WHERE reference_id=?",(reference_id,)).fetchone()
-    units = op["units"] if op else default_units
-    if not isinstance(units,int) or not 1<=units<=100000 or not 1<=max_level<=5 or limit<1:
+    units = 0 if no_additional_charge else op["units"] if op else default_units
+    if not isinstance(units,int) or not (0 if no_additional_charge else 1)<=units<=100000 or not 1<=max_level<=5 or limit<1:
         raise APIError(503,50302,"数据额度配置暂不可用")
     if op and not op["enabled"]:
         raise APIError(403,40301,"此数据产品暂未开放")

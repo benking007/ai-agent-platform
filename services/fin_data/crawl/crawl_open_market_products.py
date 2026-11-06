@@ -56,10 +56,13 @@ def collect(dataset, subject, start, end, *, call=None, sync_mirrors=False):
     if dataset not in store.DATASETS:
         raise ValueError("Dataset is not approved")
     start, end = store.iso(start), store.iso(end)
-    if start > end or end > date.today().isoformat() or ((date.fromisoformat(end) - date.fromisoformat(start)).days > 3660 and store.DATASETS[dataset][2] is not False):
+    if start > end or end > date.today().isoformat() or ((date.fromisoformat(end) - date.fromisoformat(start)).days > (15000 if dataset in {'etf_daily','etf_factor'} else 3660) and store.DATASETS[dataset][2] is not False):
         raise ValueError("Collection window must be ordered and at most3660 days")
     if not isinstance(subject, str) or not re.fullmatch(r"\*|[0-9]{5,6}\.(?:SH|SZ|BJ|HK|CSI|SI|TI)", subject):
         raise ValueError("Invalid reviewed provider subject")
+    if dataset=='hk_dividends':
+        from crawl.open_hk_dividends import collect as collect_dividends
+        return collect_dividends(subject,start,end)
     if call is None:
         from clients.tushare_client_pool import call
     api, _, mode = store.DATASETS[dataset]
@@ -107,6 +110,11 @@ def collect(dataset, subject, start, end, *, call=None, sync_mirrors=False):
         if dataset == "stock_concepts":
             if subject == '*':raise ValueError('Stock concepts require a security')
             params['con_code']=params.pop('ts_code')
+        if dataset in {'stock_float_holders','stock_major_holders'}:
+            params['fields']='ts_code,ann_date,end_date,holder_name,hold_amount,hold_ratio'+(',hold_float_ratio' if dataset=='stock_float_holders' else '')
+        if dataset=='etf_daily':params['fields']='ts_code,trade_date,pre_close,open,high,low,close,vol,amount'
+        if dataset=='etf_factor':params['fields']='ts_code,trade_date,adj_factor'
+        if dataset=='stock_forecasts':params['fields']='ts_code,name,report_date,report_title,report_type,classify,org_name,author_name,quarter,op_rt,op_pr,tp,np,eps,pe,rd,roe,ev_ebitda,rating,max_price,min_price,create_time'
         if dataset == "concept_tree":
             params.update(exchange="A", type="N")
         if mode:
@@ -155,7 +163,7 @@ class OfficialClient:
         self.interval = interval_seconds
         self.last = 0.0
         self.calls = 0
-        self.allowed = {spec[0] for spec in store.DATASETS.values() if spec[2]!='computed'}
+        self.allowed = {spec[0] for dataset,spec in store.DATASETS.items() if spec[2]!='computed' and dataset!='hk_dividends'}
 
     def __call__(self, api, **params):
         if api not in self.allowed or self.remaining <= 0:
@@ -167,7 +175,8 @@ class OfficialClient:
         params.pop("ttl", None)
         fields=params.pop("fields","")
         try:
-            response = self._http.post("https://api.tushare.pro", json={"api_name": api, "token": self._token, "params": params, "fields": fields})
+            from clients.tushare_transport import post
+            response = post(self._http, json={"api_name": api, "token": self._token, "params": params, "fields": fields})
             response.raise_for_status()
             body = response.json()
             if body.get("code") != 0:

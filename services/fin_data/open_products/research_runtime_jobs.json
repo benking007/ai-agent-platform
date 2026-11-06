@@ -1,0 +1,102 @@
+{
+  "version": 1,
+  "service": "findata",
+  "jobs": [
+    {
+      "id": "native-research-metadata",
+      "service": "findata",
+      "products": [
+        161,
+        162,
+        163,
+        164,
+        166,
+        167
+      ],
+      "command": [
+        "python",
+        "-m",
+        "open_products.research_worker",
+        "collect",
+        "--stock-code",
+        "{stock_code}",
+        "--begin-date",
+        "2020-01-01",
+        "--end-date",
+        "{end}"
+      ],
+      "interval_seconds": 86400,
+      "ttl_seconds": 604800,
+      "timeout_seconds": 1800,
+      "universe": "stock",
+      "universe_command": [
+        "python",
+        "-m",
+        "open_products.research_worker",
+        "universe",
+        "--kind",
+        "stock"
+      ],
+      "lookback_days": 3660,
+      "depends_on": [
+        "base-equity"
+      ],
+      "env_required": [],
+      "dependency_mode": "all"
+    },
+    {
+      "id": "native-research-pdf",
+      "service": "findata",
+      "products": [
+        165
+      ],
+      "command": [
+        "python",
+        "-m",
+        "open_products.research_worker",
+        "collect-pdf",
+        "--stock-code",
+        "{stock_code}",
+        "--guid",
+        "{guid}"
+      ],
+      "interval_seconds": 86400,
+      "ttl_seconds": 604800,
+      "timeout_seconds": 1800,
+      "universe": "reports",
+      "universe_command": [
+        "python",
+        "-m",
+        "open_products.research_worker",
+        "universe",
+        "--kind",
+        "reports"
+      ],
+      "lookback_days": 3660,
+      "depends_on": [],
+      "env_required": [],
+      "prerequisite_facts": "universe enumerates only verified fresh stock metadata snapshots"
+    },
+    {
+      "id": "native-news-rolling",
+      "service": "findata",
+      "products": [
+        160,
+        161
+      ],
+      "command": [
+        "python",
+        "-m",
+        "open_products.text_catalog_worker",
+        "news"
+      ],
+      "universe": "global",
+      "interval_seconds": 60,
+      "ttl_seconds": 180,
+      "timeout_seconds": 180,
+      "lane": "realtime",
+      "depends_on": [],
+      "require_source_expiry": true
+    }
+  ]
+}

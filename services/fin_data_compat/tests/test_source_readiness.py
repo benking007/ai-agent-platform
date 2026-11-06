@@ -145,8 +145,9 @@ def test_local_evidence_files_and_anchors_exist_without_external_checkouts():
 def test_next_thirty_priorities_are_unique_unpublished_and_consistently_ranked():
     audit = _read(AUDIT_PATH)
     priorities = audit["priority_next_30"]
-    assert len(priorities) == len(set(priorities)) == 30
-    assert audit["summary"]["priority_count"] == 30
+    unpublished_count = sum(row["published"]["status"] == "unpublished" for row in audit["operations"])
+    assert len(priorities) == len(set(priorities)) == min(30, unpublished_count)
+    assert audit["summary"]["priority_count"] == len(priorities)
     indexed = {row["id"]: row for row in audit["operations"]}
 
     for rank, identifier in enumerate(priorities, 1):

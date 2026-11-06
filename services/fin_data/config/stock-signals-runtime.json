@@ -1,0 +1,57 @@
+{
+  "version": 1,
+  "service": "findata",
+  "jobs": [
+    {
+      "id": "native-031-whole-market-flow",
+      "service": "findata",
+      "products": [
+        31
+      ],
+      "command": [
+        "python",
+        "-m",
+        "open_products.stock_signals_worker",
+        "flow-market"
+      ],
+      "interval_seconds": 60,
+      "ttl_seconds": 120,
+      "timeout_seconds": 90,
+      "depends_on": [
+        "base-equity"
+      ],
+      "dependency_mode": "all",
+      "universe": "global",
+      "lane": "realtime"
+    },
+    {
+      "id": "native-093-huazheng-latest",
+      "service": "findata",
+      "products": [
+        93
+      ],
+      "command": [
+        "python",
+        "-m",
+        "open_products.stock_signals_worker",
+        "esg",
+        "--stock-code",
+        "{stock_code}"
+      ],
+      "universe_command": [
+        "python",
+        "-m",
+        "open_products.stock_signals_worker",
+        "universe"
+      ],
+      "interval_seconds": 86400,
+      "ttl_seconds": 172800,
+      "timeout_seconds": 180,
+      "depends_on": [
+        "base-equity"
+      ],
+      "dependency_mode": "all",
+      "universe": "governed-stocks"
+    }
+  ]
+}

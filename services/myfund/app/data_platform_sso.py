@@ -51,6 +51,20 @@ def _client(client_id, redirect_uri):
         raise HTTPException(400, "登录请求无效")
 
 
+@router.get("/readiness", include_in_schema=False)
+def readiness(request: Request, client_id: str, redirect_uri: str):
+    """Server credential/configuration/schema probe; never creates grants or users."""
+    credential = request.headers.get("X-Data-Platform-Secret", "")
+    if not config.DATA_PLATFORM_CLIENT_SECRET or not secrets.compare_digest(credential, config.DATA_PLATFORM_CLIENT_SECRET):
+        raise HTTPException(401, "客户端验证失败")
+    _client(client_id, redirect_uri)
+    with transaction_scope() as conn:
+        conn.execute("SELECT code_hash FROM data_platform_authorization_code LIMIT 1").fetchone()
+    return JSONResponse({"service": "data-platform-sso", "issuer": config.MYBOT_WEB_PUBLIC_ORIGIN,
+                         "client_id": config.DATA_PLATFORM_CLIENT_ID, "status": "ready"},
+                        headers={"Cache-Control": "no-store"})
+
+
 @router.post("/authorize")
 def authorize(body: AuthorizationInput, user=Depends(get_current_user)):
     _client(body.client_id, body.redirect_uri)

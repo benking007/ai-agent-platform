@@ -1,0 +1,222 @@
+name: financial-data-platform
+
+x-hardening: &hardening
+  restart: unless-stopped
+  init: true
+  security_opt: ['no-new-privileges:true']
+  cap_drop: [ALL]
+  pids_limit: 128
+  logging:
+    driver: json-file
+    options: {max-size: '10m', max-file: '3'}
+
+x-findata-env: &findata-env
+  DB_TYPE: mysql
+  DB_HOST: ${FINDATA_DB_HOST:?Set FINDATA_DB_HOST}
+  DB_PORT: ${FINDATA_DB_PORT:-3306}
+  DB_NAME: ${FINDATA_DB_NAME:?Set FINDATA_DB_NAME}
+  DB_USER: ${FINDATA_DB_USER:?Set FINDATA_DB_USER}
+  DB_PASSWORD: ${FINDATA_DB_PASSWORD:?Set FINDATA_DB_PASSWORD}
+  FIN_DATA_ALLOW_PROD_DB_NAME: '1'
+  FIN_DATA_TOKEN: ${FIN_DATA_TOKEN:?Set FIN_DATA_TOKEN}
+  TUSHARE_TOKEN_FILE: /run/secrets/tushare_token
+  FIN_DATA_TUSHARE_TOKEN_FILE: /run/secrets/tushare_token
+  OPEN_COLLECTION_PYTHON: /usr/local/bin/python
+  FIN_DATA_TUSHARE_LIMITER_STATE: /runtime/tushare-global-rate.json
+  FIN_DATA_TUSHARE_GLOBAL_RATE_PER_MIN: ${TUSHARE_REQUESTS_PER_MINUTE:-100}
+
+x-ifund-env: &ifund-env
+  DB_BACKEND: mysql
+  IFUND_DB_HOST: ${IFUND_DB_HOST:?Set IFUND_DB_HOST}
+  IFUND_DB_PORT: ${IFUND_DB_PORT:-3306}
+  IFUND_DB_NAME: ${IFUND_DB_NAME:?Set IFUND_DB_NAME}
+  IFUND_DB_USER: ${IFUND_DB_USER:?Set IFUND_DB_USER}
+  IFUND_DB_PASSWORD: ${IFUND_DB_PASSWORD:?Set IFUND_DB_PASSWORD}
+  SECRET_KEY: ${IFUND_SECRET_KEY:?Set IFUND_SECRET_KEY}
+  IFUND_AUTO_MIGRATE: '0'
+  TUSHARE_ENDPOINT: https://api.tushare.pro
+  FIN_DATA_OPEN_BASE_URL: http://fin-data:8002/api/open-data/v1
+  FIN_DATA_OPEN_TOKEN: ${FIN_DATA_TOKEN:?Set FIN_DATA_TOKEN}
+  OPEN_COLLECTION_PYTHON: /usr/local/bin/python
+  FIN_DATA_TUSHARE_LIMITER_STATE: /runtime/tushare-global-rate.json
+  FIN_DATA_TUSHARE_GLOBAL_RATE_PER_MIN: ${TUSHARE_REQUESTS_PER_MINUTE:-100}
+
+x-gateway-env: &gateway-env
+  COMPAT_DB_ENGINE: mysql
+  COMPAT_DB_HOST: ${PLATFORM_DB_HOST:?Set PLATFORM_DB_HOST}
+  COMPAT_DB_PORT: ${PLATFORM_DB_PORT:-3306}
+  COMPAT_DB_NAME: ${PLATFORM_DB_NAME:?Set PLATFORM_DB_NAME}
+  COMPAT_DB_USER: ${PLATFORM_DB_USER:?Set PLATFORM_DB_USER}
+  COMPAT_DB_PASSWORD: ${PLATFORM_DB_PASSWORD:?Set PLATFORM_DB_PASSWORD}
+  COMPAT_AUTO_MIGRATE: '0'
+  COMPAT_PUBLIC_ORIGIN: ${COMPAT_PUBLIC_ORIGIN:?Set HTTPS public portal origin}
+  COMPAT_SSO_ORIGIN: ${COMPAT_SSO_ORIGIN:?Set public issuer origin}
+  COMPAT_SSO_API_ORIGIN: ${COMPAT_SSO_API_ORIGIN:?Set private issuer API origin}
+  DATA_PLATFORM_CLIENT_ID: api-docs
+  DATA_PLATFORM_CLIENT_SECRET: ${DATA_PLATFORM_CLIENT_SECRET:?Set SSO client secret}
+  COMPAT_FINDATA_URL: http://fin-data:8002
+  COMPAT_FINDATA_TOKEN: ${FIN_DATA_TOKEN:?Set FIN_DATA_TOKEN}
+  COMPAT_IFUND_URL: http://ifund:8000
+  COMPAT_IFUND_PAT: ${COMPAT_IFUND_PAT:?Set service PAT}
+  COMPAT_CHART_URL: http://chart:8021
+  COMPAT_CHART_TOKEN: ${CHART_SERVICE_TOKEN:?Set chart secret}
+  COMPAT_OPS_TOKEN: ${COMPAT_OPS_TOKEN:?Set operator secret}
+  COMPAT_RUNTIME_STATUS_FILE: /runtime/findata.json,/runtime/ifund.json
+
+services:
+  findata-migrate:
+    image: financial-data-source:${RELEASE_VERSION:-local}
+    profiles: [migrate]
+    environment: *findata-env
+    command: [python, scripts/migrate_open_platform.py, --base-schema]
+    networks: [private]
+  ifund-migrate:
+    image: financial-fund-source:${RELEASE_VERSION:-local}
+    profiles: [migrate]
+    environment: *ifund-env
+    command: [python, -m, app.open_data.product_worker, migrate, --base-schema]
+    networks: [private]
+  gateway-migrate:
+    image: financial-data-portal:${RELEASE_VERSION:-local}
+    profiles: [migrate]
+    environment: *gateway-env
+    command: [python, scripts/manage.py, migrate]
+    networks: [private]
+  fin-data:
+    <<: *hardening
+    image: financial-data-source:${RELEASE_VERSION:-local}
+    build: {context: ../../.., dockerfile: services/fin_data/Dockerfile.open}
+    environment:
+      <<: *findata-env
+      DB_USER: ${FINDATA_READ_DB_USER:?Set restricted reader user}
+      DB_PASSWORD: ${FINDATA_READ_DB_PASSWORD:?Set reader password}
+    networks: [private]
+    mem_limit: 1g
+    healthcheck:
+      test: [CMD, python, -c, "import os,urllib.request; r=urllib.request.Request('http://127.0.0.1:8002/health',headers={'X-Fin-Data-Token':os.environ['FIN_DATA_TOKEN']});urllib.request.urlopen(r,timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+  ifund:
+    <<: *hardening
+    image: financial-fund-source:${RELEASE_VERSION:-local}
+    build:
+      context: ${IFUND_SOURCE_DIR:?Set absolute independent ifund checkout path}
+      dockerfile: Dockerfile.open-data
+      additional_contexts:
+        collection_runtime: ..
+    environment:
+      <<: *ifund-env
+      IFUND_DB_USER: ${IFUND_READ_DB_USER:?Set restricted reader user}
+      IFUND_DB_PASSWORD: ${IFUND_READ_DB_PASSWORD:?Set reader password}
+    networks: [private]
+    mem_limit: 1g
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8000/api/health',timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+  chart:
+    <<: *hardening
+    image: financial-chart:${RELEASE_VERSION:-local}
+    build: {context: ../../fin_data_chart}
+    environment: {CHART_SERVICE_TOKEN: '${CHART_SERVICE_TOKEN:?Set chart secret}'}
+    networks: [private]
+    mem_limit: 512m
+    healthcheck:
+      test: [CMD, node, -e, "fetch('http://127.0.0.1:8021/health').then(r=>{if(!r.ok)process.exit(1)})"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+  gateway:
+    <<: *hardening
+    image: financial-data-portal:${RELEASE_VERSION:-local}
+    build: {context: ../../.., dockerfile: apps/fin-data-api-web/Dockerfile}
+    environment: *gateway-env
+    volumes: [runtime-status:/runtime:ro]
+    networks: [private]
+    mem_limit: 1g
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8020/live',timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+  findata-collector:
+    <<: *hardening
+    image: financial-data-source:${RELEASE_VERSION:-local}
+    environment:
+      <<: *findata-env
+      PYTHONPATH: /app/services/fin_data_runtime
+    command: [python, -m, runtime, run, --manifest, /app/services/fin_data/config/open-base-runtime.json, --manifest, /app/services/fin_data/config/hk-margin-runtime.json, --manifest, /app/services/fin_data/config/stock-signals-runtime.json, --manifest, /app/services/fin_data/config/etf-realtime-runtime.json, --manifest, /app/services/fin_data/config/open-financial-runtime.json, --manifest, /app/services/fin_data/config/open-market-runtime.json, --manifest, /app/services/fin_data/open_products/remaining_runtime_jobs.json, --manifest, /app/services/fin_data/open_products/research_runtime_jobs.json, --manifest, /app/services/fin_data/open_products/chain_runtime_jobs.json, --manifest, /app/services/fin_data/open_products/tail_runtime_jobs.json, --manifest, /app/services/fin_data/open_products/economy_runtime_jobs.json, --root, findata=/app/services/fin_data, --database, /runtime/findata.sqlite3, --snapshot, /runtime/findata.json, --workers, '4']
+    secrets: [tushare_token]
+    volumes: [runtime-status:/runtime]
+    networks: [private]
+    mem_limit: 2g
+    stop_grace_period: 30s
+  ifund-collector:
+    <<: *hardening
+    image: financial-fund-source:${RELEASE_VERSION:-local}
+    environment:
+      <<: *ifund-env
+      PYTHONPATH: /opt/collection-runtime
+      TUSHARE_TOKEN_FILE: /run/secrets/tushare_token
+      IFUND_OPEN_BENCHMARK_ROLES_FILE: /etc/open-data/fund-benchmark-roles.json
+      IFUND_OPEN_REPORT_CACHE_DIR: /cache
+    command: [python, -m, runtime, run, --manifest, /srv/ifund/config/open-data/collection-plan.json, --root, ifund=/srv/ifund, --database, /runtime/ifund.sqlite3, --snapshot, /runtime/ifund.json, --workers, '4']
+    secrets: [tushare_token]
+    volumes: [runtime-status:/runtime, ifund-report-cache:/cache, '${FUND_BENCHMARK_ROLES_FILE:?Set verified fund benchmark roles file}:/etc/open-data/fund-benchmark-roles.json:ro']
+    networks: [private]
+    mem_limit: 2g
+    stop_grace_period: 30s
+  edge:
+    <<: *hardening
+    image: nginx:1.28-alpine
+    ports: ['127.0.0.1:${PORTAL_BIND_PORT:-8020}:8080']
+    volumes: ['./nginx.conf:/etc/nginx/nginx.conf:ro']
+    networks: [private]
+    mem_limit: 128m
+    depends_on: [gateway]
+    # nginx master can start unprivileged because it only binds 8080.
+    user: '101:101'
+    tmpfs: ['/var/cache/nginx:uid=101,gid=101,mode=0700', '/var/run:uid=101,gid=101,mode=0700']
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, 'http://127.0.0.1:8080/live']
+      interval: 15s
+      timeout: 5s
+      retries: 3
+  prometheus:
+    <<: *hardening
+    image: prom/prometheus:v3.5.0
+    volumes: ['./prometheus.yml:/etc/prometheus/prometheus.yml:ro', './alerts.yml:/etc/prometheus/alerts.yml:ro', prometheus-data:/prometheus]
+    secrets: [ops_token]
+    networks: [private]
+    mem_limit: 512m
+  alertmanager:
+    <<: *hardening
+    image: prom/alertmanager:v0.28.1
+    volumes: ['./alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro', alertmanager-data:/alertmanager]
+    secrets: [ops_token]
+    networks: [private]
+    mem_limit: 128m
+  operations-alert-receiver:
+    <<: *hardening
+    image: financial-data-operations:${RELEASE_VERSION:-local}
+    build: {context: ..}
+    environment: {OPS_TOKEN_FILE: /run/secrets/ops_token}
+    secrets: [ops_token]
+    volumes: [alert-inbox:/data]
+    networks: [private]
+    mem_limit: 128m
+
+networks:
+  # No host listener for DBs, source auth, SSO service tokens or metrics.
+  private:
+volumes:
+  runtime-status:
+  ifund-report-cache:
+  prometheus-data:
+  alertmanager-data:
+  alert-inbox:
+secrets:
+  ops_token: {file: '${OPS_TOKEN_FILE:?Set operator-token secret file}'}
+  tushare_token: {file: '${TUSHARE_TOKEN_FILE:?Set plain Tushare token file}'}

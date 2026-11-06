@@ -1,0 +1,1009 @@
+{
+  "version": 1,
+  "service": "findata",
+  "jobs": [
+    {
+      "id": "native-192",
+      "service": "findata",
+      "products": [
+        192
+      ],
+      "command": [
+        "python",
+        "-m",
+        "open_products.remaining_worker",
+        "collect",
+        "--job-file",
+        "open_products/jobs/remaining-192.json",
+        "--begin-date",
+        "{start}",
+        "--end-date",
+        "{end}"
+      ],
+      "interval_seconds": 86400,
+      "ttl_seconds": 604800,
+      "timeout_seconds": 1800,
+      "depends_on": [],
+      "env_required": [],
+      "universe": "global",
+      "lookback_days": 3660
+    },
+    {
+      "id": "native-194",
+      "service": "findata",
+      "products": [
+        194
+      ],
+      "command": [
+        "python",
+        "-m",
+        "open_products.remaining_worker",
+        "collect",
+        "--job-file",
+        "open_products/jobs/remaining-194.json",
+        "--begin-date",
+        "{start}",
+        "--end-date",
+        "{end}"
+      ],
+      "interval_seconds": 86400,
+      "ttl_seconds": 604800,
+      "timeout_seconds": 1800,
+      "depends_on": [],
+      "env_required": [],
+      "universe": "global",
+      "lookback_days": 3660
+    },
+    {
+      "id": "native-195",
+      "service": "findata",
+      "products": [
+        195
+      ],
+      "command": [
+        "python",
+        "-m",
+        "open_products.remaining_worker",
+        "collect",
+        "--job-file",
+        "open_products/jobs/remaining-195.json",
+        "--begin-date",
+        "{start}",
+        "--end-date",
+        "{end}"
+      ],
+      "interval_seconds": 86400,
+      "ttl_seconds": 604800,
+      "timeout_seconds": 1800,
+      "depends_on": [],
+      "env_required": [],
+      "universe": "global",
+      "lookback_days": 3660
+    },
+    {
+      "id": "native-197",
+      "service": "findata",
+      "products": [
+        197
+      ],
+      "command": [
+        "python",
+        "-m",
+        "open_products.remaining_worker",
+        "collect",
+        "--job-file",
+        "open_products/jobs/remaining-197.json",
+        "--begin-date",
+        "{start}",
+        "--end-date",
+        "{end}"
+      ],
+      "interval_seconds": 86400,
+      "ttl_seconds": 604800,
+      "timeout_seconds": 1800,
+      "depends_on": [],
+      "env_required": [],
+      "universe": "global",
+      "lookback_days": 3660
+    },
+    {
+      "id": "native-198",
+      "service": "findata",
+      "products": [
+        198
+      ],
+      "command": [
+        "python",
+        "-m",
+        "open_products.remaining_worker",
+        "collect",
+        "--job-file",
+        "open_products/jobs/remaining-198.json",
+        "--begin-date",
+        "{start}",
+        "--end-date",
+        "{end}"
+      ],
+      "interval_seconds": 86400,
+      "ttl_seconds": 604800,
+      "timeout_seconds": 1800,
+      "depends_on": [],
+      "env_required": [],
+      "universe": "global",
+      "lookback_days": 3660
+    },
+    {
+      "id": "native-199",
+      "service": "findata",
+      "products": [
+        199
+      ],
+      "command": [
+        "python",
+        "-m",
+        "open_products.remaining_worker",
+        "collect",
+        "--job-file",
+        "open_products/jobs/remaining-199.json",
+        "--begin-date",
+        "{start}",
+        "--end-date",
+        "{end}"
+      ],
+      "interval_seconds": 86400,
+      "ttl_seconds": 604800,
+      "timeout_seconds": 1800,
+      "depends_on": [],
+      "env_required": [],
+      "universe": "global",
+      "lookback_days": 3660
+    },
+    {
+      "id": "native-201",
+      "service": "findata",
+      "products": [
+        201
+      ],
+      "command": [
+        "python",
+        "-m",
+        "open_products.remaining_worker",
+        "collect",
+        "--job-file",
+        "open_products/jobs/remaining-201.json",
+        "--begin-date",
+        "{start}",
+        "--end-date",
+        "{end}"
+      ],
+      "interval_seconds": 86400,
+      "ttl_seconds": 604800,
+      "timeout_seconds": 1800,
+      "depends_on": [],
+      "env_required": [],
+      "universe": "global",
+      "lookback_days": 3660
+    },
+    {
+      "id": "native-205",
+      "service": "findata",
+      "products": [
+        205
+      ],
+      "command": [
+        "python",
+        "-m",
+        "open_products.remaining_worker",
+        "collect",
+        "--job-file",
+        "open_products/jobs/remaining-205.json",
+        "--begin-date",
+        "{start}",
+        "--end-date",
+        "{end}"
+      ],
+      "interval_seconds": 86400,
+      "ttl_seconds": 604800,
+      "timeout_seconds": 1800,
+      "depends_on": [],
+      "env_required": [],
+      "universe": "global",
+      "lookback_days": 3660
+    },
+    {
+      "id": "native-209",
+      "service": "findata",
+      "products": [
+        209
+      ],
+      "command": [
+        "python",
+        "-m",
+        "open_products.remaining_worker",
+        "collect",
+        "--job-file",
+        "open_products/jobs/remaining-209.json",
+        "--begin-date",
+        "{start}",
+        "--end-date",
+        "{end}",
+        "--fund-code",
+        "{fund_code}"
+      ],
+      "interval_seconds": 3600,
+      "ttl_seconds": 604800,
+      "timeout_seconds": 1800,
+      "depends_on": [],
+      "env_required": [],
+      "universe": "fund",
+      "lookback_days": 31,
+      "universe_command": [
+        "python",
+        "-m",
+        "open_products.remaining_worker",
+        "universe",
+        "--kind",
+        "fund"
+      ],
+      "dependencies": [
+        "core_instruments"
+      ]
+    },
+    {
+      "id": "native-210",
+      "service": "findata",
+      "products": [
+        210
+      ],
+      "command": [
+        "python",
+        "-m",
+        "open_products.remaining_worker",
+        "collect",
+        "--job-file",
+        "open_products/jobs/remaining-210.json",
+        "--begin-date",
+        "{start}",
+        "--end-date",
+        "{end}"
+      ],
+      "interval_seconds": 3600,
+      "ttl_seconds": 604800,
+      "timeout_seconds": 1800,
+      "depends_on": [],
+      "env_required": [
+        "FIN_DATA_TUSHARE_TOKEN_FILE"
+      ],
+      "universe": "global",
+      "lookback_days": 3660
+    },
+    {
+      "id": "native-211",
+      "service": "findata",
+      "products": [
+        211
+      ],
+      "command": [
+        "python",
+        "-m",
+        "open_products.remaining_worker",
+        "collect",
+        "--job-file",
+        "open_products/jobs/remaining-211.json",
+        "--begin-date",
+        "{start}",
+        "--end-date",
+        "{end}"
+      ],
+      "interval_seconds": 86400,
+      "ttl_seconds": 604800,
+      "timeout_seconds": 1800,
+      "depends_on": [],
+      "env_required": [],
+      "universe": "global",
+      "lookback_days": 3660
+    },
+    {
+      "id": "native-213",
+      "service": "findata",
+      "products": [
+        213
+      ],
+      "command": [
+        "python",
+        "-m",
+        "open_products.remaining_worker",
+        "collect",
+        "--job-file",
+        "open_products/jobs/remaining-213.json",
+        "--begin-date",
+        "{start}",
+        "--end-date",
+        "{end}"
+      ],
+      "interval_seconds": 86400,
+      "ttl_seconds": 604800,
+      "timeout_seconds": 1800,
+      "depends_on": [],
+      "env_required": [],
+      "universe": "global",
+      "lookback_days": 3660
+    },
+    {
+      "id": "native-214",
+      "service": "findata",
+      "products": [
+        214
+      ],
+      "command": [
+        "python",
+        "-m",
+        "open_products.remaining_worker",
+        "collect",
+        "--job-file",
+        "open_products/jobs/remaining-214.json",
+        "--begin-date",
+        "{start}",
+        "--end-date",
+        "{end}"
+      ],
+      "interval_seconds": 86400,
+      "ttl_seconds": 604800,
+      "timeout_seconds": 1800,
+      "depends_on": [],
+      "env_required": [],
+      "universe": "global",
+      "lookback_days": 3660
+    },
+    {
+      "id": "native-215",
+      "service": "findata",
+      "products": [
+        215
+      ],
+      "command": [
+        "python",
+        "-m",
+        "open_products.remaining_worker",
+        "collect",
+        "--job-file",
+        "open_products/jobs/remaining-215.json",
+        "--begin-date",
+        "{start}",
+        "--end-date",
+        "{end}"
+      ],
+      "interval_seconds": 86400,
+      "ttl_seconds": 604800,
+      "timeout_seconds": 1800,
+      "depends_on": [],
+      "env_required": [],
+      "universe": "global",
+      "lookback_days": 3660
+    },
+    {
+      "id": "native-216",
+      "service": "findata",
+      "products": [
+        216
+      ],
+      "command": [
+        "python",
+        "-m",
+        "open_products.remaining_worker",
+        "collect",
+        "--job-file",
+        "open_products/jobs/remaining-216.json",
+        "--begin-date",
+        "{start}",
+        "--end-date",
+        "{end}"
+      ],
+      "interval_seconds": 86400,
+      "ttl_seconds": 604800,
+      "timeout_seconds": 1800,
+      "depends_on": [],
+      "env_required": [],
+      "universe": "global",
+      "lookback_days": 3660
+    },
+    {
+      "id": "native-212-CA",
+      "service": "findata",
+      "products": [
+        212
+      ],
+      "command": [
+        "python",
+        "-m",
+        "open_products.remaining_worker",
+        "collect",
+        "--job-file",
+        "open_products/jobs/remaining-212-CA.json",
+        "--begin-date",
+        "{start}",
+        "--end-date",
+        "{end}"
+      ],
+      "interval_seconds": 86400,
+      "ttl_seconds": 604800,
+      "timeout_seconds": 1800,
+      "depends_on": [],
+      "env_required": [],
+      "universe": "global",
+      "lookback_days": 3660
+    },
+    {
+      "id": "native-212-SE",
+      "service": "findata",
+      "products": [
+        212
+      ],
+      "command": [
+        "python",
+        "-m",
+        "open_products.remaining_worker",
+        "collect",
+        "--job-file",
+        "open_products/jobs/remaining-212-SE.json",
+        "--begin-date",
+        "{start}",
+        "--end-date",
+        "{end}"
+      ],
+      "interval_seconds": 86400,
+      "ttl_seconds": 604800,
+      "timeout_seconds": 1800,
+      "depends_on": [],
+      "env_required": [],
+      "universe": "global",
+      "lookback_days": 3660
+    },
+    {
+      "id": "native-169",
+      "service": "findata",
+      "products": [
+        169,
+        170,
+        222
+      ],
+      "command": [
+        "python",
+        "-m",
+        "open_products.remaining_worker",
+        "collect",
+        "--job-file",
+        "open_products/jobs/remaining-169.json",
+        "--announcement-id",
+        "{announcement_id}"
+      ],
+      "interval_seconds": 86400,
+      "ttl_seconds": 604800,
+      "timeout_seconds": 3600,
+      "depends_on": [],
+      "env_required": [],
+      "universe": "announcements",
+      "lookback_days": 3660,
+      "universe_command": [
+        "python",
+        "-m",
+        "open_products.remaining_worker",
+        "universe",
+        "--kind",
+        "announcements",
+        "--begin-date",
+        "{start}",
+        "--end-date",
+        "{end}"
+      ],
+      "dependencies": [
+        "core_instruments"
+      ],
+      "prerequisite_facts": "market-announcement-catalog: latest complete day batch, issuer row-count/checksum checked by universe and collector; no all-history barrier"
+    },
+    {
+      "id": "native-190",
+      "service": "findata",
+      "products": [
+        190
+      ],
+      "command": [
+        "python",
+        "-m",
+        "open_products.remaining_worker",
+        "collect",
+        "--job-file",
+        "open_products/jobs/remaining-190.json",
+        "--begin-date",
+        "{start}",
+        "--end-date",
+        "{end}"
+      ],
+      "interval_seconds": 86400,
+      "ttl_seconds": 604800,
+      "timeout_seconds": 1800,
+      "depends_on": [],
+      "env_required": [
+        "FIN_DATA_TUSHARE_TOKEN_FILE"
+      ],
+      "universe": "global",
+      "lookback_days": 3660
+    },
+    {
+      "id": "native-191",
+      "service": "findata",
+      "products": [
+        191
+      ],
+      "command": [
+        "python",
+        "-m",
+        "open_products.remaining_worker",
+        "collect",
+        "--job-file",
+        "open_products/jobs/remaining-191.json",
+        "--begin-date",
+        "{start}",
+        "--end-date",
+        "{end}"
+      ],
+      "interval_seconds": 86400,
+      "ttl_seconds": 604800,
+      "timeout_seconds": 1800,
+      "depends_on": [],
+      "env_required": [
+        "FIN_DATA_TUSHARE_TOKEN_FILE"
+      ],
+      "universe": "global",
+      "lookback_days": 31
+    },
+    {
+      "id": "native-193",
+      "service": "findata",
+      "products": [
+        193
+      ],
+      "command": [
+        "python",
+        "-m",
+        "open_products.remaining_worker",
+        "collect",
+        "--job-file",
+        "open_products/jobs/remaining-193.json"
+      ],
+      "interval_seconds": 1800,
+      "ttl_seconds": 604800,
+      "timeout_seconds": 1800,
+      "depends_on": [],
+      "env_required": [],
+      "universe": "global",
+      "lookback_days": 3660
+    },
+    {
+      "id": "native-196",
+      "service": "findata",
+      "products": [
+        196
+      ],
+      "command": [
+        "python",
+        "-m",
+        "open_products.remaining_worker",
+        "collect",
+        "--job-file",
+        "open_products/jobs/remaining-196.json",
+        "--begin-date",
+        "{start}",
+        "--end-date",
+        "{end}"
+      ],
+      "interval_seconds": 86400,
+      "ttl_seconds": 604800,
+      "timeout_seconds": 1800,
+      "depends_on": [],
+      "env_required": [
+        "FIN_DATA_TUSHARE_TOKEN_FILE"
+      ],
+      "universe": "global",
+      "lookback_days": 3660
+    },
+    {
+      "id": "native-200",
+      "service": "findata",
+      "products": [
+        200
+      ],
+      "command": [
+        "python",
+        "-m",
+        "open_products.remaining_worker",
+        "collect",
+        "--job-file",
+        "open_products/jobs/remaining-200.json",
+        "--begin-date",
+        "{start}",
+        "--end-date",
+        "{end}"
+      ],
+      "interval_seconds": 86400,
+      "ttl_seconds": 604800,
+      "timeout_seconds": 1800,
+      "depends_on": [],
+      "env_required": [
+        "FIN_DATA_TUSHARE_TOKEN_FILE"
+      ],
+      "universe": "global",
+      "lookback_days": 31
+    },
+    {
+      "id": "native-218",
+      "service": "findata",
+      "products": [
+        218
+      ],
+      "command": [
+        "python",
+        "-m",
+        "open_products.remaining_worker",
+        "collect",
+        "--job-file",
+        "open_products/jobs/remaining-218.json",
+        "--begin-date",
+        "{start}",
+        "--end-date",
+        "{end}"
+      ],
+      "interval_seconds": 86400,
+      "ttl_seconds": 604800,
+      "timeout_seconds": 1800,
+      "depends_on": [],
+      "env_required": [],
+      "universe": "global",
+      "lookback_days": 3660
+    },
+    {
+      "id": "native-219",
+      "service": "findata",
+      "products": [
+        219
+      ],
+      "command": [
+        "python",
+        "-m",
+        "open_products.remaining_worker",
+        "collect",
+        "--job-file",
+        "open_products/jobs/remaining-219.json",
+        "--begin-date",
+        "{start}",
+        "--end-date",
+        "{end}"
+      ],
+      "interval_seconds": 86400,
+      "ttl_seconds": 604800,
+      "timeout_seconds": 1800,
+      "depends_on": [],
+      "env_required": [],
+      "universe": "global",
+      "lookback_days": 3660
+    },
+    {
+      "id": "native-220",
+      "service": "findata",
+      "products": [
+        220
+      ],
+      "command": [
+        "python",
+        "-m",
+        "open_products.remaining_worker",
+        "collect",
+        "--job-file",
+        "open_products/jobs/remaining-220.json",
+        "--begin-date",
+        "{start}",
+        "--end-date",
+        "{end}"
+      ],
+      "interval_seconds": 86400,
+      "ttl_seconds": 604800,
+      "timeout_seconds": 1800,
+      "depends_on": [],
+      "env_required": [],
+      "universe": "global",
+      "lookback_days": 3660
+    },
+    {
+      "id": "native-221",
+      "service": "findata",
+      "products": [
+        221
+      ],
+      "command": [
+        "python",
+        "-m",
+        "open_products.remaining_worker",
+        "collect",
+        "--job-file",
+        "open_products/jobs/remaining-221.json",
+        "--begin-date",
+        "{start}",
+        "--end-date",
+        "{end}",
+        "--stock-code",
+        "{stock_code}"
+      ],
+      "interval_seconds": 86400,
+      "ttl_seconds": 604800,
+      "timeout_seconds": 1800,
+      "depends_on": [],
+      "env_required": [
+        "FIN_DATA_TUSHARE_TOKEN_FILE"
+      ],
+      "universe": "stock",
+      "lookback_days": 31,
+      "universe_command": [
+        "python",
+        "-m",
+        "open_products.remaining_worker",
+        "universe",
+        "--kind",
+        "stock"
+      ],
+      "dependencies": [
+        "core_instruments"
+      ]
+    },
+    {
+      "id": "native-276",
+      "service": "findata",
+      "products": [
+        276
+      ],
+      "command": [
+        "python",
+        "-m",
+        "open_products.remaining_worker",
+        "collect",
+        "--job-file",
+        "open_products/jobs/remaining-276.json",
+        "--stock-code",
+        "{stock_code}"
+      ],
+      "interval_seconds": 86400,
+      "ttl_seconds": 604800,
+      "timeout_seconds": 1800,
+      "depends_on": [],
+      "env_required": [],
+      "universe": "stock",
+      "lookback_days": 3660,
+      "universe_command": [
+        "python",
+        "-m",
+        "open_products.remaining_worker",
+        "universe",
+        "--kind",
+        "stock"
+      ],
+      "dependencies": [
+        "core_instruments"
+      ]
+    },
+    {
+      "id": "native-277",
+      "service": "findata",
+      "products": [
+        277
+      ],
+      "command": [
+        "python",
+        "-m",
+        "open_products.remaining_worker",
+        "collect",
+        "--job-file",
+        "open_products/jobs/remaining-277.json"
+      ],
+      "interval_seconds": 86400,
+      "ttl_seconds": 604800,
+      "timeout_seconds": 1800,
+      "depends_on": [],
+      "env_required": [
+        "FIN_DATA_TUSHARE_TOKEN_FILE"
+      ],
+      "universe": "global",
+      "lookback_days": 3660
+    },
+    {
+      "id": "native-281",
+      "service": "findata",
+      "products": [
+        281
+      ],
+      "command": [
+        "python",
+        "-m",
+        "open_products.remaining_worker",
+        "collect",
+        "--job-file",
+        "open_products/jobs/remaining-281.json",
+        "--begin-date",
+        "{start}",
+        "--end-date",
+        "{end}",
+        "--stock-code",
+        "{stock_code}"
+      ],
+      "interval_seconds": 86400,
+      "ttl_seconds": 604800,
+      "timeout_seconds": 1800,
+      "depends_on": [],
+      "env_required": [
+        "FIN_DATA_TUSHARE_TOKEN_FILE"
+      ],
+      "universe": "stock",
+      "lookback_days": 3660,
+      "universe_command": [
+        "python",
+        "-m",
+        "open_products.remaining_worker",
+        "universe",
+        "--kind",
+        "stock"
+      ],
+      "dependencies": [
+        "core_instruments"
+      ]
+    },
+    {
+      "id": "native-286",
+      "service": "findata",
+      "products": [
+        286
+      ],
+      "command": [
+        "python",
+        "-m",
+        "open_products.remaining_worker",
+        "collect",
+        "--job-file",
+        "open_products/jobs/remaining-286.json",
+        "--begin-date",
+        "{start}",
+        "--end-date",
+        "{end}",
+        "--future-code",
+        "{future_code}"
+      ],
+      "interval_seconds": 1800,
+      "ttl_seconds": 604800,
+      "timeout_seconds": 3600,
+      "depends_on": [],
+      "env_required": [
+        "FIN_DATA_TUSHARE_TOKEN_FILE"
+      ],
+      "universe": "futures",
+      "lookback_days": 3,
+      "universe_command": [
+        "python",
+        "-m",
+        "open_products.remaining_worker",
+        "universe",
+        "--kind",
+        "futures"
+      ]
+    },
+    {
+      "id": "native-287",
+      "service": "findata",
+      "products": [
+        287
+      ],
+      "command": [
+        "python",
+        "-m",
+        "open_products.remaining_worker",
+        "collect",
+        "--job-file",
+        "open_products/jobs/remaining-287.json",
+        "--begin-date",
+        "{start}",
+        "--end-date",
+        "{end}",
+        "--future-code",
+        "{future_code}"
+      ],
+      "interval_seconds": 86400,
+      "ttl_seconds": 604800,
+      "timeout_seconds": 1800,
+      "depends_on": [],
+      "env_required": [
+        "FIN_DATA_TUSHARE_TOKEN_FILE"
+      ],
+      "universe": "warehouse",
+      "lookback_days": 31,
+      "universe_command": [
+        "python",
+        "-m",
+        "open_products.remaining_worker",
+        "universe",
+        "--kind",
+        "warehouse"
+      ]
+    },
+    {
+      "id": "native-291",
+      "service": "findata",
+      "products": [
+        291
+      ],
+      "command": [
+        "python",
+        "-m",
+        "open_products.remaining_worker",
+        "collect",
+        "--job-file",
+        "open_products/jobs/remaining-291.json",
+        "--bond-code",
+        "{bond_code}"
+      ],
+      "interval_seconds": 86400,
+      "ttl_seconds": 604800,
+      "timeout_seconds": 1800,
+      "depends_on": [
+        "cb-master"
+      ],
+      "env_required": [
+        "FIN_DATA_TUSHARE_TOKEN_FILE"
+      ],
+      "universe": "bond",
+      "lookback_days": 3660,
+      "universe_command": [
+        "python",
+        "-m",
+        "open_products.remaining_worker",
+        "universe",
+        "--kind",
+        "bond"
+      ],
+      "dependency_mode": "all"
+    },
+    {
+      "id": "native-299",
+      "service": "findata",
+      "products": [
+        299
+      ],
+      "command": [
+        "python",
+        "-m",
+        "open_products.remaining_worker",
+        "collect",
+        "--job-file",
+        "open_products/jobs/remaining-299.json",
+        "--begin-date",
+        "{start}",
+        "--end-date",
+        "{end}",
+        "--spot-code",
+        "{spot_code}"
+      ],
+      "interval_seconds": 86400,
+      "ttl_seconds": 604800,
+      "timeout_seconds": 1800,
+      "depends_on": [],
+      "env_required": [
+        "FIN_DATA_TUSHARE_TOKEN_FILE"
+      ],
+      "universe": "spot",
+      "lookback_days": 31,
+      "universe_command": [
+        "python",
+        "-m",
+        "open_products.remaining_worker",
+        "universe",
+        "--kind",
+        "spot"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,55 @@
+{
+  "scope": "actual issuer annual PDF original top5 figures, explicit units and fiscal year",
+  "remote_database_writes": false,
+  "checks": [
+    {
+      "symbol": "000078.SZ",
+      "status": "verified",
+      "response": {
+        "source": "issuer_disclosure_events",
+        "product": 63,
+        "methodology": "issuer-official-disclosure-excerpt-v1",
+        "items": [
+          {
+            "publishDate": "2026-04-30",
+            "reportPeriodEnd": "2025-12-31",
+            "supplierPurchaseRatio": 12.29,
+            "customerSalesRatio": 7.91,
+            "totalSupplierPurchase": 309837.41303,
+            "totalCustomerSales": 211072.888963,
+            "stockCode": "000078",
+            "stockName": "ST海王"
+          }
+        ],
+        "total": 1,
+        "page": 1,
+        "page_size": 100
+      }
+    },
+    {
+      "symbol": "000677.SZ",
+      "status": "verified",
+      "response": {
+        "source": "issuer_disclosure_events",
+        "product": 63,
+        "methodology": "issuer-official-disclosure-excerpt-v1",
+        "items": [
+          {
+            "publishDate": "2026-04-30",
+            "reportPeriodEnd": "2025-12-31",
+            "supplierPurchaseRatio": 63.33,
+            "customerSalesRatio": 57.83,
+            "totalSupplierPurchase": 49608.14686,
+            "totalCustomerSales": 66241.27495199999,
+            "stockCode": "000677",
+            "stockName": "ST海龙"
+          }
+        ],
+        "total": 1,
+        "page": 1,
+        "page_size": 100
+      }
+    }
+  ],
+  "download_bytes": 4433068
+}

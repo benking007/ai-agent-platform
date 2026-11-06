@@ -156,7 +156,7 @@ class GlobalAdaptiveLimiter:
     def wait(self) -> float:
         """Reserve one global slot, sleep until it, and return slept seconds."""
 
-        def reserve(state: dict[str, Any]) -> tuple[float, dict[str, Any] | None]:
+        def reserve(state: dict[str, Any]) -> tuple[float, dict[str, Any] | None, int]:
             now = self._clock()
             current = float(state["current_rate_per_min"])
             recovery_event = None
@@ -177,14 +177,21 @@ class GlobalAdaptiveLimiter:
             slot = max(now, float(state.get("next_at") or 0.0))
             state["next_at"] = slot + 60.0 / effective_rate
             state["updated_at"] = now
-            return max(0.0, slot - now), recovery_event
+            return max(0.0, slot - now), recovery_event, int(state.get("rate_limit_count") or 0)
 
-        wait_s, recovery_event = self._locked_update(reserve)
-        if recovery_event:
-            self._remember_event(recovery_event)
-        if wait_s > 0:
-            self._sleep(wait_s)
-        return wait_s
+        slept = 0.0
+        while True:
+            wait_s, recovery_event, generation = self._locked_update(reserve)
+            if recovery_event:
+                self._remember_event(recovery_event)
+            if wait_s > 0:
+                self._sleep(wait_s)
+                slept += wait_s
+            # A different collector may have received 429 while this slot slept.
+            # Re-reserve after its backoff instead of releasing the stale slot.
+            current = self._locked_update(lambda state: int(state.get("rate_limit_count") or 0))
+            if current == generation:
+                return slept
 
     def on_rate_limit(
         self,

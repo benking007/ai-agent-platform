@@ -1,0 +1,44 @@
+{
+  "192": {
+    "status": "verified",
+    "rows": 8,
+    "latest_observation": "2026-09-30",
+    "source": "https://www.stats.gov.cn/sj/zxfb/202610/t20261019_1965614.html"
+  },
+  "194": {
+    "status": "verified",
+    "rows": 4,
+    "latest_observation": "2026-09-30",
+    "source": "https://www.stats.gov.cn/sj/zxfb/202610/t20261019_1965616.html"
+  },
+  "195": {
+    "status": "verified",
+    "rows": 14,
+    "latest_observation": "2026-09-30",
+    "source": "https://www.stats.gov.cn/sj/zxfb/202610/t20261019_1965618.html"
+  },
+  "197": {
+    "status": "verified",
+    "rows": 2,
+    "latest_observation": "2026-09-30",
+    "source": "https://gks.mof.gov.cn/tongjishuju/202610/t20261023_4003380.htm"
+  },
+  "198": {
+    "status": "verified",
+    "rows": 8,
+    "latest_observation": "2026-09-30",
+    "source": "https://www.stats.gov.cn/sj/zxfb/202610/t20261019_1965615.html"
+  },
+  "199": {
+    "status": "verified",
+    "rows": 360,
+    "latest_observation": "2026-09-30",
+    "source": "https://www.pbc.gov.cn/diaochatongjisi/attachDir/2026/10/2026101418463778094.pdf"
+  },
+  "213": {
+    "status": "verified",
+    "rows": 1,
+    "latest_observation": "2026-09-30",
+    "source": "https://www.semiconductors.org/global-semiconductor-sales-increase-24-1-from-q2-2026-to-q3-2026/"
+  }
+}

@@ -1,0 +1,80 @@
+{
+  "275": {
+    "http": 200,
+    "total": null,
+    "page_rows": 1,
+    "first": {
+      "companyId": "invstbot:issuer:9131000013221158XC",
+      "creditCode": "9131000013221158XC",
+      "companyName": "上海浦东发展银行股份有限公司",
+      "isBondIssuer": 1,
+      "isListed": 1
+    },
+    "trace_id_present": true,
+    "source_evidence": "official source responses and original issuer PDF, replayed through local source+gateway+admission"
+  },
+  "288": {
+    "http": 200,
+    "total": 5,
+    "page_rows": 5,
+    "first": {
+      "reportType": "weeklyDetail",
+      "tradeDate": "2026-09-11",
+      "futureCode": "CU",
+      "exchangeCode": "SHFE",
+      "statType": 1,
+      "regionName": "上海",
+      "futureName": "铜",
+      "inventoryLwk": 39150.0,
+      "warehouseReceiptLwk": 15662.0,
+      "inventoryCwk": 38313.0,
+      "warehouseReceiptCwk": 13460.0,
+      "inventoryChange": -837.0,
+      "warehouseReceiptChange": -2202.0,
+      "capacityLwk": 675436.0,
+      "capacityCwk": 677638.0,
+      "capacityChange": 2202.0,
+      "measureUnit": "吨"
+    },
+    "trace_id_present": true,
+    "source_evidence": "official source responses and original issuer PDF, replayed through local source+gateway+admission"
+  },
+  "295": {
+    "http": 200,
+    "total": 1,
+    "page_rows": 1,
+    "first": {
+      "stockCode": "301132",
+      "stockName": "满坤科技",
+      "cbType": 1,
+      "firstPublishDate": "2025-10-16",
+      "processName": "发行预案公告",
+      "proposalDate": "2025-10-16",
+      "plannedSizeMax": 760.0
+    },
+    "trace_id_present": true,
+    "source_evidence": "official source responses and original issuer PDF, replayed through local source+gateway+admission"
+  },
+  "298": {
+    "http": 200,
+    "total": 1,
+    "page_rows": 1,
+    "first": {
+      "publishDate": "2026-11-05",
+      "bondCode": "020005",
+      "currencyCode": "CNY",
+      "bondName": "02国债05",
+      "bondType": "国债",
+      "dirtyPrice": 109.9389,
+      "cleanPrice": 108.6387,
+      "yieldRate": 1.2828,
+      "couponType": "固定利率",
+      "modifiedDuration": 5.09,
+      "convexity": 29.91,
+      "basisPointValue": 0.056,
+      "recommendation": "推荐"
+    },
+    "trace_id_present": true,
+    "source_evidence": "official source responses and original issuer PDF, replayed through local source+gateway+admission"
+  }
+}

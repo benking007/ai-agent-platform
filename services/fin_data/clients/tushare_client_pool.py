@@ -105,6 +105,19 @@ def _read_env_token() -> str:
     ``services/fin_data/.env``. systemd EnvironmentFile already injects
     that file, so preferring it keeps service and CLI on the same key.
     """
+    secret_file = os.environ.get("FIN_DATA_TUSHARE_TOKEN_FILE") or os.environ.get("TUSHARE_TOKEN_FILE")
+    if secret_file:
+        import re
+        try:
+            path = Path(secret_file)
+            if path.stat().st_size > 4096:
+                raise ValueError("provider secret file too large")
+            value = path.read_text(encoding="utf-8").strip()
+            if not re.fullmatch(r"[a-fA-F0-9]{40,80}", value):
+                raise ValueError("provider secret file must contain one plain token")
+            return value
+        except (OSError, ValueError) as exc:
+            raise TushareSkillUnavailable("Configured Tushare secret file is unavailable or invalid") from exc
     env_path = Path(__file__).resolve().parent.parent / ".env"
     token = _read_env_file_token(env_path)
     if token:

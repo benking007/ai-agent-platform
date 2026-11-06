@@ -1,0 +1,101 @@
+{
+  "161": {
+    "http": 200,
+    "query": {
+      "stockCode": "600519"
+    },
+    "page_rows": 3,
+    "total": 3,
+    "first": {
+      "date": "2026-11-03 09:27:44",
+      "newsId": "368057",
+      "title": "白酒板块局部高开，皇台酒业3连板",
+      "summary": "白酒板块局部高开，皇台酒业3连板，水井坊、金徽酒、金种子酒、贵州茅台、老白干酒跟涨。",
+      "entityCode": "600519",
+      "entityName": "贵州茅台",
+      "relevance": 5
+    }
+  },
+  "164": {
+    "http": 200,
+    "query": {
+      "stockCode": "600519"
+    },
+    "page_rows": 45,
+    "total": 45,
+    "first": {
+      "date": "2026-01-05",
+      "guid": "AP202601051815430375",
+      "title": "全面推进市场化转型，解决供需适配问题",
+      "comScore": 3.0,
+      "sentiment": 4,
+      "keyReason": "原报告评级：优于大市",
+      "sentimentAnalysis": "依据原报告评级措辞作规则分类；不代表全文结论或投资回报预测。",
+      "analysisFramework": "publisher-rating-tone-v1",
+      "stockName": "贵州茅台",
+      "stockCode": "600519"
+    }
+  },
+  "165": {
+    "http": 200,
+    "query": {
+      "query": "贵州茅台盈利预测"
+    },
+    "page_rows": 11,
+    "total": null,
+    "first": {
+      "reportId": "AP202611041831416424",
+      "pubDate": "2026-11-04",
+      "chunk": "请务必阅读正文之后的免责声明及其项下所有内容\n证券研究报告 | 2026年11月04日\n优于大市贵州茅台（600519.SH）\n2026Q3 收入同比增长 3%，以销定产、全面向 C 持续推进\n核心观点 公司研究·财报点评\n食品饮料·白酒Ⅱ\n证券分析师：张向伟 证券分析师：王新雨\n021-60875135\nzhangxiangwei@guosen.com.cn wangxinyu8@guosen.com.cn\nS0980523090001 S0980526070003\n基础数据\n投资评级 优于大市(维持)\n合理估值\n收盘价 1480.00 元\n总市值/流通市值 1850121/1850121 ",
+      "blockStart": 0,
+      "blockEnd": 768,
+      "position": 0
+    }
+  },
+  "166": {
+    "http": 200,
+    "query": {
+      "stockCode": "600519",
+      "beginDate": "2026-11-04",
+      "endDate": "2026-11-04"
+    },
+    "page_rows": 1,
+    "total": 1,
+    "first": {
+      "date": "2026-11-04",
+      "stockCode": "600519",
+      "stockName": "贵州茅台",
+      "guid": "AP202611041831416424",
+      "institutionCode": 80000007,
+      "institutionName": "国信证券",
+      "reportTitle": "2026Q3收入同比增长3%，以销定产、全面向C持续推进",
+      "tYear": "2025",
+      "epsForecastT1": 64.62,
+      "epsForecastT2": 70.01,
+      "epsForecastT3": 73.98,
+      "reportDatePrev": "2026-08-17",
+      "ratingDescription": "优于大市",
+      "ratingDescriptionPrev": "优于大市",
+      "peForwardT1": 22.9,
+      "peForwardT2": 21.1,
+      "peForwardT3": 20.0
+    }
+  },
+  "167": {
+    "http": 200,
+    "query": {
+      "stockCode": "600519"
+    },
+    "page_rows": 37,
+    "total": 37,
+    "first": {
+      "stockCode": "600519",
+      "stockName": "贵州茅台",
+      "guid": "AP202603171820594543",
+      "securityType": "股票",
+      "marketType": "上交所",
+      "reportId": "AP202603171820594543",
+      "investRatingChg": 3
+    }
+  }
+}

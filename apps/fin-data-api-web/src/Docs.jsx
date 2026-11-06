@@ -223,6 +223,7 @@ function OperationDetail({ operation, spec }) {
       {available(operation) && operation.implementationNote ? (
         <p className="notice">{operation.implementationNote}</p>
       ) : null}
+      {available(operation) ? <DataWatermark value={operation.dataReadiness} /> : null}
       {!available(operation) ? (
         <p className="notice">此接口尚未开放调用。开放状态更新后可在本站查看并试调。</p>
       ) : (
@@ -335,6 +336,23 @@ function OperationDetail({ operation, spec }) {
         )}
       </section>
     </article>
+  );
+}
+
+function DataWatermark({ value }) {
+  if (!value) return null;
+  const stamp = (epoch) => epoch ? new Intl.DateTimeFormat('zh-CN', {
+    timeZone: 'Asia/Shanghai', dateStyle: 'medium', timeStyle: 'short',
+  }).format(new Date(epoch * 1000)) : '尚未采集';
+  return (
+    <section className="card data-watermark" aria-label="数据更新状态">
+      <strong>{{ready: '数据已更新', partial: '可用数据已更新', stale: '等待刷新', not_disclosed: '所选范围尚未披露', not_applicable: '所选范围不适用'}[value.status] || '采集准备中'}</strong>
+      <p className="help">最近成功更新：{stamp(value.last_success)}</p>
+      {value.coverage_start && value.coverage_end ? <p className="help">覆盖区间：{value.coverage_start} 至 {value.coverage_end}</p> : null}
+      {Number.isInteger(value.expected_scope_count) ? <p className="help">已核验范围：{value.scope_count || 0} / {value.expected_scope_count}</p> : null}
+      {value.scope_states?.not_disclosed ? <p className="help">尚未披露：{value.scope_states.not_disclosed}</p> : null}
+      {Number.isInteger(value.universe?.total) ? <p className="help">原始范围：{value.universe.total}；已排除：{value.universe.excluded || 0}；待确认：{value.universe.unknown || 0}</p> : null}
+    </section>
   );
 }
 

@@ -1,0 +1,39 @@
+{
+  "read_only": true,
+  "source": "official Tushare SW2021 dictionary + actual 851251.SI Y/N member snapshots",
+  "membership_method": "current-SW2021-observation",
+  "historical_point_in_time": false,
+  "date": "2026-11-06",
+  "stock_industry_http": {
+    "status": 200,
+    "source": "open_market_products",
+    "product": "stock_industry",
+    "methodology": "audited-provider-facts-v1",
+    "items": [
+      {
+        "stockCode": "600519",
+        "stockName": "贵州茅台",
+        "industryCodeSwL1": "340000",
+        "industryNameSwL1": "食品饮料",
+        "industryCodeSwL2": "340500",
+        "industryNameSwL2": "白酒Ⅱ",
+        "industryCodeSwL3": "340501",
+        "industryNameSwL3": "白酒Ⅲ"
+      }
+    ],
+    "total": 1,
+    "page": 1,
+    "page_size": 100
+  },
+  "dictionary_http": {
+    "status": 200,
+    "total": 511
+  },
+  "current_leaf_population": {
+    "code": "340501",
+    "name": "白酒Ⅲ",
+    "governed_active_members": 19,
+    "effective_dates_fabricated": false,
+    "600519_present": true
+  }
+}

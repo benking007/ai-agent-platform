@@ -100,3 +100,5 @@ MA=3/5/6/10/12/20/24/30/50/60/120/250实际交易日算术均值。EMA以首N日
 
 - `market-actual-http-verification-20261106.json`：真实官方镜像经真实源router→gateway模型与计费链路7项HTTP通过，含105真实单日高管变动（实时域使用明确历史回放时钟、隔离测试会话）。
 - `market-industry-rt-verification-20261106.json`、`market-rotation-verification-20261106.json`：42只银行成员完整实数分页与透明轮动计算。
+
+指数估值150/151经2026-11-06官方doc128与000300.SH实数再次核验：index_dailybasic.total_mv是人民币元，保持原值；只有股票daily_basic.total_mv才是万元。两条来源同名列不得共用转换倍率。

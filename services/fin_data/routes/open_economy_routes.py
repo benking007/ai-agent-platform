@@ -8,6 +8,7 @@ from fastapi.responses import JSONResponse
 from core.db_connection import get_connection
 from core.db_config import is_mysql
 from open_products import tushare_macro_cache
+from open_products import economy_runtime as native_cache
 
 router=APIRouter(prefix="/api/open-data/v1/economy",tags=["open-data-source"])
 SHIBOR={str(601280001+i):(term,label) for i,(term,label) in enumerate(zip(
@@ -37,6 +38,8 @@ def day(value):
 
 
 def read_rows(conn,kind,start,end,codes):
+    native=native_cache.read(conn,kind,start,end,codes)
+    if native is not None:return native
     cur=conn.cursor()
     if kind=='us-yield-curve':
         cur.execute('SELECT * FROM bond_curve_daily WHERE trade_date>=%s AND trade_date<=%s ORDER BY trade_date LIMIT 20001',(start,end))

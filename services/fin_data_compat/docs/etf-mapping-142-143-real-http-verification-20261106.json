@@ -1,0 +1,42 @@
+[
+  {
+    "product": 142,
+    "collector_quality": {
+      "status": "ready",
+      "complete": true,
+      "row_count": 29,
+      "verified_empty": false,
+      "coverage_start": "2025-12-31",
+      "coverage_end": "2025-12-31",
+      "source": "issuer:complete-etf-portfolio+governed-classification",
+      "method_version": "annual-full-domestic-portfolio-current-sw1-gross-assets-v1",
+      "observed_at": 1793931378.434887,
+      "valid_until": 1794017778.434887,
+      "dataset_scope": {}
+    },
+    "http": 200,
+    "filtered_total": 20,
+    "page_rows": 5,
+    "period": "2025-12-31"
+  },
+  {
+    "product": 143,
+    "collector_quality": {
+      "status": "ready",
+      "complete": true,
+      "row_count": 552,
+      "verified_empty": false,
+      "coverage_start": "2026-06-30",
+      "coverage_end": "2026-06-30",
+      "source": "issuer:complete-etf-portfolio+governed-classification",
+      "method_version": "full-domestic-etf-portfolio-current-cls-nav-association-v1",
+      "observed_at": 1793931383.862946,
+      "valid_until": 1794017783.862946,
+      "dataset_scope": {}
+    },
+    "http": 200,
+    "filtered_total": 248,
+    "page_rows": 5,
+    "period": "2026-06-30"
+  }
+]

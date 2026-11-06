@@ -1,6 +1,6 @@
 """Offline Tushare convertible-bond mirror with atomic complete batches."""
 from __future__ import annotations
-from datetime import date,datetime,timezone
+from datetime import date,datetime,timezone,timedelta
 from decimal import Decimal
 import hashlib,json,math,re,uuid
 import httpx
@@ -23,6 +23,7 @@ def initialize(conn,mysql=False):
 
 
 def fetch(kind,symbol,start,end,token,client=None):
+    from clients.tushare_transport import post as tushare_post
     if kind not in APIS or not re.fullmatch(r'\d{6}\.(SH|SZ)',symbol):raise ValueError('explicit convertible symbol required')
     params={'ts_code':symbol}
     if start and end:
@@ -35,9 +36,9 @@ def fetch(kind,symbol,start,end,token,client=None):
     payload={'api_name':APIS[kind],'token':token,'params':params,'fields':fields}
     if client is None:
         with httpx.Client(timeout=30,follow_redirects=False) as client:
-            response=client.post('https://api.tushare.pro',json=payload);response.raise_for_status();body=response.json()
+            response=tushare_post(client,json=payload);response.raise_for_status();body=response.json()
     else:
-        response=client.post('https://api.tushare.pro',json=payload,timeout=30);response.raise_for_status();body=response.json()
+        response=tushare_post(client,json=payload,timeout=30);response.raise_for_status();body=response.json()
     if body.get('code')!=0:raise RuntimeError('Tushare rejected bond request; inspect source permission/status')
     data=body.get('data') or {};fields=data.get('fields');items=data.get('items')
     if not isinstance(fields,list) or not isinstance(items,list) or len(items)>=2000:raise ValueError('source page incomplete')
@@ -75,7 +76,9 @@ def publish(conn,kind,symbol,start,end,rows):
                     (batch,api,symbol,symbol[:6],start or '0001-01-01',end or '9999-12-31',stamp,len(rows)))
         conn.commit()
     except BaseException:conn.rollback();raise
-    return dict(batch=batch,source=api,rows=len(rows),observedAt=stamp)
+    return dict(batch=batch,source=api,rows=len(rows),observedAt=stamp,
+                observed_at=datetime.fromisoformat(stamp).timestamp(),
+                valid_until=(datetime.fromisoformat(stamp)+timedelta(days=2)).timestamp())
 
 
 def project(kind,raw):
@@ -114,13 +117,16 @@ def read(conn,kind,codes,start=None,end=None,page=1,page_size=100):
     cur=conn.cursor();batches=[]
     for code in codes:
         bare=code.split('.')[0]
-        cur.execute('SELECT batch_id,symbol,row_count FROM open_cb_batch WHERE source_api=%s AND short_code=%s AND window_start<=%s AND window_end>=%s ORDER BY observed_at DESC LIMIT 2',
+        cur.execute('SELECT batch_id,symbol,row_count,observed_at FROM open_cb_batch WHERE source_api=%s AND short_code=%s AND window_start<=%s AND window_end>=%s ORDER BY observed_at DESC LIMIT 2',
                     (APIS[kind],bare,start or '0001-01-01',end or '9999-12-31'))
         found=[dict(row) for row in cur.fetchall()]
         if not found:raise LookupError('product_window_incomplete')
         if len({row['symbol'] for row in found})>1 and '.' not in code:raise LookupError('ambiguous_security')
         selected=next((row for row in found if '.' not in code or row['symbol']==code),None)
         if selected is None:raise LookupError('security_not_cached')
+        observed=datetime.fromisoformat(str(selected['observed_at']))
+        if observed.tzinfo is None:observed=observed.replace(tzinfo=timezone.utc)
+        if not timedelta(0)<=datetime.now(timezone.utc)-observed<timedelta(days=2):raise LookupError('convertible_cache_expired')
         cur.execute('SELECT COUNT(*) AS n FROM open_cb_row WHERE batch_id=%s',(selected['batch_id'],))
         if cur.fetchone()['n']!=selected['row_count']:raise ValueError('incomplete immutable CB batch')
         batches.append(selected['batch_id'])

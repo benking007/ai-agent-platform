@@ -31,6 +31,8 @@ class Settings:
     max_inflight: int = 16
     web_dist: str = ""
     cors_origins: tuple[str, ...] = ()
+    ops_token: str = ""
+    runtime_status_file: str = ""
 
     def __post_init__(self):
         if self.database_engine not in {"sqlite", "mysql"}:
@@ -52,6 +54,8 @@ class Settings:
             raise ValueError("Upstream timeout must be within 0..60 seconds")
         if self.client_secret and len(self.client_secret) < 32:
             raise ValueError("DATA_PLATFORM_CLIENT_SECRET must contain at least 32 characters")
+        if self.ops_token and len(self.ops_token) < 32:
+            raise ValueError("COMPAT_OPS_TOKEN must contain at least 32 characters")
         public = urlsplit(self.public_origin)
         if public.scheme == "http" and public.hostname not in {"localhost", "127.0.0.1", "::1"}:
             raise ValueError("The public portal requires HTTPS outside localhost")
@@ -98,5 +102,7 @@ class Settings:
             upstream_timeout=float(os.getenv("COMPAT_UPSTREAM_TIMEOUT", "8")),
             max_inflight=int(os.getenv("COMPAT_MAX_INFLIGHT", "16")),
             web_dist=os.getenv("COMPAT_WEB_DIST", ""),
+            ops_token=os.getenv("COMPAT_OPS_TOKEN", ""),
+            runtime_status_file=os.getenv("COMPAT_RUNTIME_STATUS_FILE", ""),
             cors_origins=tuple(origin.strip() for origin in os.getenv("COMPAT_CORS_ORIGINS", "").split(",") if origin.strip()),
         )

@@ -1,0 +1,24 @@
+{
+  "number": 194,
+  "source": "nbs",
+  "source_ref": "nbs@www.stats.gov.cn",
+  "units": {
+    "value": "see-source-method"
+  },
+  "ttl_seconds": 604800,
+  "method_version": "official-remaining-v1",
+  "url": "https://www.stats.gov.cn/zwfwck/sjfb/202609/t20260915_1965309.html",
+  "query": {},
+  "discovery_url": "https://www.stats.gov.cn/sj/zxfb/",
+  "title_keywords": [
+    "固定资产投资"
+  ],
+  "required_codes": [
+    "110115280",
+    "110114481",
+    "110114479",
+    "110114672"
+  ],
+  "max_observation_lag_days": 90,
+  "title_regex": "^20\\d{2}年.*固定资产投资"
+}

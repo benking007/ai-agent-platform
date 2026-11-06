@@ -1,0 +1,17 @@
+Table 1: U.S. Long-Term Securities Held by Foreign Residents																	
+All Countries and International and Regional Organizations																	
+A positive number for net U.S. sales to foreigners denotes an increase in a foreign position																	
+Millions of dollars																	
+Link: https://ticdata.treasury.gov/resource-center/data-chart-center/tic/Documents/slt_table1.txt																	
+																	
+			Total U.S. Securities	Total U.S. Securities	Total U.S. Securities	U.S. Treasuries	U.S. Treasuries	U.S. Treasuries	U.S. Agency Bonds	U.S. Agency Bonds	U.S. Agency Bonds	U.S. Corp. & Other Bonds	U.S. Corp. & Other Bonds	U.S. Corp. & Other Bonds	U.S. Corp. Equity	U.S. Corp. Equity	U.S. Corp. Equity
+Country	Country Code	Date	Holdings	Net U.S. Sales	Valuation Change	Holdings	Net U.S. Sales	Valuation Change	Holdings	Net U.S. Sales	Valuation Change	Holdings	Net U.S. Sales	Valuation Change	Holdings	Net U.S. Sales	Valuation Change
+country	country_code	date	for_lt_total_pos	for_lt_total_net	for_lt_total_valchg	for_lt_treas_pos	for_lt_treas_net	for_lt_treas_valchg	for_lt_agcy_pos	for_lt_agcy_net	for_lt_agcy_valchg	for_lt_corp_pos	for_lt_corp_net	for_lt_corp_valchg	for_lt_eqty_pos	for_lt_eqty_net	for_lt_eqty_valchg
+Grand Total	99996	2026-08	39916341	300724	739981	7914335	108908	10217	1423279	-3746	9805	5397113	41620	2135	25181614	153942	717824
+Grand Total	99996	2026-07	38826409	40616	-527089	7783259	-3560	-101562	1423305	13551	-29503	5278644	26920	-91689	24341201	3705	-304335
+Grand Total	99996	2026-06	39196390	209917	-217711	7872402	6207	-39252	1439298	-18307	1038	5377768	39378	-26618	24506922	182639	-152879
+Grand Total	99996	2026-05	39159071	262845	1225893	7913365	56581	-22622	1449651	19120	14044	5322525	52524	8190	24473530	134620	1226281
+Grand Total	99996	2026-04	37738637	207412	1974067	7851532	50565	-38980	1416275	26567	-4028	5249044	20704	34113	23221786	109576	1982962
+Grand Total	99996	2026-03	35632510	95461	-1304387	7833807	13120	-142294	1402187	-4301	-22070	5199583	76819	-121909	21196933	9823	-1018114
+Grand Total	99996	2026-02	36854177	100340	-92108	7956031	2631	74911	1425315	21080	13714	5259359	53935	17556	22213472	22694	-198289
+Grand Total	99996	2026-01	36801299	61070	249111	7849688	48461	-15166	1393329	9926	-10921	5185077	11924	18222	22373205	-9241	256976

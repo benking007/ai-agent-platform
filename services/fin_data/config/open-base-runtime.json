@@ -1,0 +1,275 @@
+{
+  "version": 1,
+  "service": "findata",
+  "jobs": [
+    {
+      "id": "base-equity",
+      "service": "findata",
+      "products": [
+        7,
+        10
+      ],
+      "command": [
+        "python",
+        "scripts/open_base_runtime.py",
+        "equity"
+      ],
+      "interval_seconds": 86400,
+      "ttl_seconds": 172800,
+      "timeout_seconds": 1800,
+      "universe": "global",
+      "lookback_days": 3660,
+      "env_required": [
+        "FIN_DATA_TUSHARE_TOKEN_FILE"
+      ],
+      "depends_on": [],
+      "dependency_mode": "all"
+    },
+    {
+      "id": "base-etf",
+      "service": "findata",
+      "products": [],
+      "command": [
+        "python",
+        "scripts/open_base_runtime.py",
+        "etf"
+      ],
+      "interval_seconds": 86400,
+      "ttl_seconds": 172800,
+      "timeout_seconds": 1800,
+      "universe": "global",
+      "lookback_days": 3660,
+      "env_required": [
+        "FIN_DATA_TUSHARE_TOKEN_FILE"
+      ],
+      "depends_on": [],
+      "dependency_mode": "all"
+    },
+    {
+      "id": "base-hk",
+      "service": "findata",
+      "products": [
+        176
+      ],
+      "command": [
+        "python",
+        "scripts/open_base_runtime.py",
+        "hk"
+      ],
+      "interval_seconds": 86400,
+      "ttl_seconds": 172800,
+      "timeout_seconds": 1800,
+      "universe": "global",
+      "lookback_days": 3660,
+      "env_required": [
+        "FIN_DATA_TUSHARE_TOKEN_FILE"
+      ],
+      "depends_on": [],
+      "dependency_mode": "all"
+    },
+    {
+      "id": "base-indexes",
+      "service": "findata",
+      "products": [
+        156
+      ],
+      "command": [
+        "python",
+        "scripts/open_base_runtime.py",
+        "indexes"
+      ],
+      "interval_seconds": 86400,
+      "ttl_seconds": 172800,
+      "timeout_seconds": 1800,
+      "universe": "global",
+      "lookback_days": 3660,
+      "env_required": [
+        "FIN_DATA_TUSHARE_TOKEN_FILE"
+      ],
+      "depends_on": [],
+      "dependency_mode": "all"
+    },
+    {
+      "id": "base-calendar-SH",
+      "service": "findata",
+      "products": [
+        1,
+        2,
+        5
+      ],
+      "command": [
+        "python",
+        "scripts/open_base_runtime.py",
+        "calendar",
+        "--market",
+        "SH",
+        "--start",
+        "2020-01-01",
+        "--end",
+        "{end}"
+      ],
+      "interval_seconds": 86400,
+      "ttl_seconds": 172800,
+      "timeout_seconds": 1800,
+      "universe": "global",
+      "lookback_days": 3660,
+      "env_required": [
+        "FIN_DATA_TUSHARE_TOKEN_FILE"
+      ],
+      "depends_on": [],
+      "dependency_mode": "all"
+    },
+    {
+      "id": "base-calendar-SZ",
+      "service": "findata",
+      "products": [],
+      "command": [
+        "python",
+        "scripts/open_base_runtime.py",
+        "calendar",
+        "--market",
+        "SZ",
+        "--start",
+        "2020-01-01",
+        "--end",
+        "{end}"
+      ],
+      "interval_seconds": 86400,
+      "ttl_seconds": 172800,
+      "timeout_seconds": 1800,
+      "universe": "global",
+      "lookback_days": 3660,
+      "env_required": [
+        "FIN_DATA_TUSHARE_TOKEN_FILE"
+      ],
+      "depends_on": [],
+      "dependency_mode": "all"
+    },
+    {
+      "id": "base-calendar-BJ",
+      "service": "findata",
+      "products": [],
+      "command": [
+        "python",
+        "scripts/open_base_runtime.py",
+        "calendar",
+        "--market",
+        "BJ",
+        "--start",
+        "2020-01-01",
+        "--end",
+        "{end}"
+      ],
+      "interval_seconds": 86400,
+      "ttl_seconds": 172800,
+      "timeout_seconds": 1800,
+      "universe": "global",
+      "lookback_days": 3660,
+      "env_required": [
+        "FIN_DATA_TUSHARE_TOKEN_FILE"
+      ],
+      "depends_on": [],
+      "dependency_mode": "all"
+    },
+    {
+      "id": "base-calendar-HK",
+      "service": "findata",
+      "products": [],
+      "command": [
+        "python",
+        "scripts/open_base_runtime.py",
+        "calendar",
+        "--market",
+        "HK",
+        "--start",
+        "2020-01-01",
+        "--end",
+        "{end}"
+      ],
+      "interval_seconds": 86400,
+      "ttl_seconds": 172800,
+      "timeout_seconds": 1800,
+      "universe": "global",
+      "lookback_days": 3660,
+      "env_required": [
+        "FIN_DATA_TUSHARE_TOKEN_FILE"
+      ],
+      "depends_on": [],
+      "dependency_mode": "all"
+    },
+    {
+      "id": "base-industry-SW2014",
+      "service": "findata",
+      "products": [],
+      "command": [
+        "python",
+        "scripts/open_base_runtime.py",
+        "industry",
+        "--version",
+        "SW2014"
+      ],
+      "interval_seconds": 86400,
+      "ttl_seconds": 172800,
+      "timeout_seconds": 1800,
+      "universe": "global",
+      "lookback_days": 3660,
+      "env_required": [
+        "FIN_DATA_TUSHARE_TOKEN_FILE"
+      ],
+      "depends_on": [],
+      "dependency_mode": "all"
+    },
+    {
+      "id": "base-industry-SW2021",
+      "service": "findata",
+      "products": [],
+      "command": [
+        "python",
+        "scripts/open_base_runtime.py",
+        "industry",
+        "--version",
+        "SW2021"
+      ],
+      "interval_seconds": 86400,
+      "ttl_seconds": 172800,
+      "timeout_seconds": 1800,
+      "universe": "global",
+      "lookback_days": 3660,
+      "env_required": [
+        "FIN_DATA_TUSHARE_TOKEN_FILE"
+      ],
+      "depends_on": [],
+      "dependency_mode": "all"
+    },
+    {
+      "id": "base-industry-members",
+      "service": "findata",
+      "products": [],
+      "command": [
+        "python",
+        "scripts/open_base_runtime.py",
+        "industry-members",
+        "--index-code",
+        "{index_code}"
+      ],
+      "interval_seconds": 86400,
+      "ttl_seconds": 172800,
+      "timeout_seconds": 1800,
+      "universe": "sw2021-level3",
+      "lookback_days": 3660,
+      "env_required": [
+        "FIN_DATA_TUSHARE_TOKEN_FILE"
+      ],
+      "depends_on": [
+        "base-equity",
+        "base-industry-SW2021"
+      ],
+      "dependency_mode": "all",
+      "universe_command": [
+        "python",
+        "scripts/open_base_runtime.py",
+        "industry-universe"
+      ]
+    }
+  ]
+}

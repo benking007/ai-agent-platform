@@ -7,13 +7,14 @@ import logging
 import re
 from pathlib import Path
 import secrets
+import time
 from urllib.parse import urlencode
 import uuid
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, PlainTextResponse
 from starlette.exceptions import HTTPException
 
 from .config import Settings
@@ -24,6 +25,7 @@ from .registry import MAPPING_VERSION, OPERATIONS, PREFIX, catalog, catalog_deta
 from .store import Store
 from .upstream import Upstreams
 from .limits import BodyLimitMiddleware
+from .runtime_status import runtime_status, decorate_catalog
 
 logger = logging.getLogger("fin_data_compat")
 
@@ -43,7 +45,7 @@ def create_app(settings=None, *, http_client=None):
             await upstream.close()
 
     app = FastAPI(title="Invstbot 金融数据开放平台", version="1.0.0", lifespan=lifespan,
-                  docs_url=PREFIX + "/docs", redoc_url=None)
+                  docs_url=None, redoc_url=None)
     app.add_middleware(BodyLimitMiddleware)
     app.state.store = store
     app.state.upstream = upstream
@@ -55,10 +57,15 @@ def create_app(settings=None, *, http_client=None):
     async def request_boundary(request, call_next):
         trace = uuid.uuid4().hex
         request.state.trace_id = trace
+        request.state.business_code = 0
         reservation = None
+        op = None
+        started = time.monotonic()
         status = 503
+        accounted = request.url.path.startswith(PREFIX + "/") and request.url.path not in {
+            PREFIX + "/health", PREFIX + "/docs", PREFIX + "/openapi.json"}
         try:
-            if request.url.path.startswith(PREFIX + "/") and request.url.path not in {PREFIX + "/health", PREFIX + "/docs", PREFIX + "/openapi.json"}:
+            if accounted:
                 op = operation_lookup.get((request.method, request.url.path))
                 if op is None:
                     if request.url.path in paths:
@@ -67,52 +74,133 @@ def create_app(settings=None, *, http_client=None):
                 policy = re.fullmatch(r"L([1-5])\(x([1-9][0-9]*)\)",op.reference_entry["level"] or "")
                 level, units = (int(policy[1]),int(policy[2])) if policy else (1,1)
                 reservation = await asyncio.to_thread(store.admit, request.headers.get("apiKey", ""), op.id,
-                    reference_id=op.reference_entry["id"],level=level,default_units=units)
+                    reference_id=op.reference_entry["id"],level=level,default_units=units,
+                    no_additional_charge=op.charge_policy == "no_additional_charge")
             response = await call_next(request)
             status = response.status_code
+            if status >= 400 and not request.state.business_code:
+                request.state.business_code = {401: 40101, 403: 40301, 404: 40401, 405: 40501,
+                                               429: 42901, 503: 50302}.get(status, 40001)
         except APIError as exc:
             status = exc.status
+            request.state.business_code = exc.code
             response = error_response(exc, trace)
+        except asyncio.CancelledError:
+            status = 499
+            request.state.business_code = 49901
+            raise
         except Exception:
             logger.exception("gateway request failed trace=%s", trace)
+            request.state.business_code = 50302
             response = error_response(APIError(503, 50302, "平台服务暂不可用"), trace)
         finally:
-            if reservation:
+            if accounted:
                 try:
-                    await asyncio.shield(asyncio.to_thread(store.finalize, reservation, status))
+                    outcome = dict(trace_id=trace, reference_id=op.reference_entry["id"] if op else "unknown",
+                                   upstream=op.upstream if op else "none", code=request.state.business_code,
+                                   elapsed=time.monotonic() - started)
+                    if reservation:
+                        await asyncio.shield(asyncio.to_thread(store.finalize, reservation, status, outcome=outcome))
+                    else:
+                        await asyncio.shield(asyncio.to_thread(store.record_outcome, status, **outcome))
                 except Exception:
                     logger.exception("request accounting unavailable trace=%s", trace)
                     response = error_response(APIError(503, 50302, "平台用量记录暂不可用"), trace)
         response.headers["X-Trace-ID"] = trace
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "no-referrer"
-        if request.url.path.startswith(("/console-api", PREFIX)):
+        response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+        response.headers["Content-Security-Policy"] = ("default-src 'self'; script-src 'self'; "
+            "style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; "
+            "connect-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'")
+        if settings.secure_cookie:
+            response.headers["Strict-Transport-Security"] = "max-age=31536000"
+        if request.url.path.startswith(("/console-api", "/ops/", "/catalog", PREFIX)):
             response.headers["Cache-Control"] = "no-store"
         return response
 
     @app.exception_handler(APIError)
     async def api_error(request, error):
+        request.state.business_code = error.code
         return error_response(error, request.state.trace_id)
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(request, error):
+        request.state.business_code = 40001
         return error_response(APIError(400, 40001, "请检查请求参数的格式、范围和必填字段"), request.state.trace_id)
 
     @app.exception_handler(HTTPException)
     async def http_error(request, error):
         status = error.status_code
         code = 40401 if status == 404 else 40501 if status == 405 else 40001
+        request.state.business_code = code
         return error_response(APIError(status, code, "接口不存在" if status == 404 else "请求无法处理"), request.state.trace_id)
 
     @app.get("/catalog", include_in_schema=False)
     async def get_catalog():
-        return catalog()
+        return decorate_catalog(catalog(), await asyncio.to_thread(runtime_status, settings.runtime_status_file))
 
     @app.get("/catalog/{operation_id}", include_in_schema=False)
     async def operation_detail(operation_id: str):
         result = catalog_detail(operation_id)
         if result is None:
             raise APIError(404, 40401, "接口不存在")
+        return decorate_catalog(result, await asyncio.to_thread(runtime_status, settings.runtime_status_file))
+
+    @app.get("/live", include_in_schema=False)
+    async def live():
+        return {"service": "fin-data-compat", "status": "ok"}
+
+    def operator(request):
+        supplied = request.headers.get("Authorization", "")
+        if not settings.ops_token or not secrets.compare_digest(supplied, "Bearer " + settings.ops_token):
+            raise APIError(401, 40101, "无效的运维凭证")
+
+    @app.get("/ops/metrics", include_in_schema=False)
+    async def metrics(request: Request):
+        operator(request)
+        text = await asyncio.to_thread(store.metrics)
+        status = await asyncio.to_thread(runtime_status, settings.runtime_status_file)
+        text += "# TYPE fin_data_collection_ready gauge\n"
+        text += f"fin_data_collection_ready {int(status['status'] == 'ready')}\n"
+        text += '# TYPE fin_data_collection_online gauge\n'
+        text += f"fin_data_collection_online {int(status.get('worker_status') == 'online')}\n"
+        text += "# TYPE fin_data_product_ready gauge\n# TYPE fin_data_product_last_success_seconds gauge\n"
+        for op in catalog()["operations"]:
+            item = status["products"].get(op["id"], {})
+            text += f'fin_data_product_ready{{api="{op["id"]}"}} {int(item.get("status") == "ready")}\n'
+            if isinstance(item.get("last_success"), (int, float)):
+                text += f'fin_data_product_last_success_seconds{{api="{op["id"]}"}} {item["last_success"]}\n'
+        return PlainTextResponse(text,
+                                 media_type="text/plain; version=0.0.4")
+
+    @app.get("/ops/readiness", include_in_schema=False)
+    async def readiness(request: Request):
+        operator(request)
+        try:
+            await asyncio.to_thread(store.readiness)
+            database = "ok"
+        except Exception:
+            database = "unavailable"
+        dependencies = await upstream.readiness()
+        runtime = await asyncio.to_thread(runtime_status, settings.runtime_status_file)
+        ready = database == "ok" and all(item.get("status") == "ok" for item in dependencies.values()) and runtime.get('worker_status') == 'online'
+        required_data = {op.reference_entry['id'] for op in OPERATIONS if op.reference_entry['number'] not in {3, 4, 186, 187}}
+        missing_data = required_data - {key for key, item in runtime['products'].items() if item.get('status') == 'ready'}
+        return JSONResponse({"service": "fin-data-compat", "status": "ready" if ready else "not_ready",
+                             "data_status": 'complete' if runtime['status'] == 'ready' and not missing_data else 'partial',
+                             "data_api_expected": len(required_data), "data_api_not_ready": len(missing_data),
+                             "database": database, "dependencies": dependencies, "collection": runtime},
+                            status_code=200 if ready else 503)
+
+    @app.get("/ops/requests/{trace_id}", include_in_schema=False)
+    async def diagnostic(trace_id: str, request: Request):
+        operator(request)
+        if not re.fullmatch(r"[a-f0-9]{32}", trace_id):
+            raise APIError(400, 40001, "无效的请求标识")
+        result = await asyncio.to_thread(store.diagnostic, trace_id)
+        if result is None:
+            raise APIError(404, 40401, "未找到请求记录")
         return result
 
     @app.get(PREFIX + "/health", include_in_schema=False)
@@ -124,17 +212,38 @@ def create_app(settings=None, *, http_client=None):
     async def public_openapi():
         return app.openapi()
 
+    @app.get(PREFIX + "/docs", include_in_schema=False)
+    async def public_docs():
+        return RedirectResponse("/docs", status_code=302)
+
     def register(op):
-        async def run_query(payload):
+        async def run_query(payload, request):
             try:
-                body = await upstream.query(op.upstream, op.source_path, source_params(op, payload))
+                body = await upstream.query(op.upstream, op.source_path, source_params(op, payload),
+                                            trace_id=request.state.trace_id)
             except TimeoutError as exc:
                 raise APIError(503, 50302, "数据服务响应超时，请稍后重试") from exc
             return map_page(op, payload, body)
 
-        if op.method == "POST":
-            async def endpoint(payload: op.request):
-                return await run_query(payload)
+        if op.method == 'POST' and op.query_fields:
+            async def endpoint(request: Request):
+                if len(request.query_params.multi_items()) != len(set(request.query_params.keys())):
+                    raise APIError(400, 40001, '查询参数不能重复')
+                if set(request.query_params) - set(op.query_fields):
+                    raise APIError(400, 40001, '包含未支持的查询参数')
+                try:
+                    body = await request.json()
+                    if not isinstance(body, dict) or set(body).intersection(op.query_fields):
+                        raise ValueError('query fields belong in the URL')
+                    payload = op.request.model_validate({**body, **dict(request.query_params)})
+                except (ValueError, UnicodeError) as exc:
+                    raise APIError(400, 40001, '请按接口文档分别提供查询和正文参数') from exc
+                return await run_query(payload, request)
+        elif op.method == "POST":
+            async def endpoint(payload: op.request, request: Request):
+                if request.query_params:
+                    raise APIError(400, 40001, '此接口参数应放在JSON正文中')
+                return await run_query(payload, request)
         else:
             async def endpoint(request: Request):
                 if len(request.query_params.multi_items()) != len(set(request.query_params.keys())):
@@ -143,11 +252,19 @@ def create_app(settings=None, *, http_client=None):
                     payload = op.request.model_validate(dict(request.query_params))
                 except ValueError as exc:
                     raise APIError(400, 40001, "请检查查询参数") from exc
-                return await run_query(payload)
+                return await run_query(payload, request)
         kwargs = {}
         if op.method == "GET":
             schema = op.request.model_json_schema()
             kwargs["openapi_extra"] = {"parameters": [{"name": name, "in": "query", "required": name in schema.get("required", []), "schema": value} for name, value in schema["properties"].items()]}
+        elif op.query_fields:
+            schema = op.request.model_json_schema()
+            body_schema = {**schema, 'properties': {k:v for k,v in schema['properties'].items() if k not in op.query_fields},
+                           'required': [k for k in schema.get('required',[]) if k not in op.query_fields]}
+            kwargs['openapi_extra'] = {'parameters': [{'name': name, 'in': 'query',
+                'required': name in schema.get('required', []), 'schema': schema['properties'][name]}
+                for name in op.query_fields], 'requestBody': {'required': True,
+                'content': {'application/json': {'schema': body_schema}}}}
         repeated=sum(other.id==op.id for other in OPERATIONS)>1
         public_id=op.id+'_'+op.reference_entry['id'].replace('-','_') if repeated else op.id
         app.add_api_route(PREFIX + op.path, endpoint, methods=[op.method], name=op.id,
@@ -175,6 +292,7 @@ def create_app(settings=None, *, http_client=None):
             item["x-reference-id"] = op.reference_entry["id"]
             item["x-reference-operation-id"] = op.id
             item["x-category-path"] = op.reference_entry["categoryPath"]
+            item["x-charge-policy"] = op.charge_policy
         result["servers"] = [{"url": settings.public_origin.rstrip("/")}]
         return result
 

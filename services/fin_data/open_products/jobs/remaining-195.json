@@ -1,0 +1,22 @@
+{
+  "number": 195,
+  "source": "national",
+  "source_ref": "national@www.stats.gov.cn",
+  "units": {
+    "value": "see-source-method"
+  },
+  "ttl_seconds": 604800,
+  "method_version": "official-remaining-v1",
+  "url": "https://www.stats.gov.cn/sj/zxfb/202610/t20261019_1965618.html",
+  "query": {},
+  "discovery_url": "https://www.stats.gov.cn/sj/zxfb/",
+  "title_keywords": [
+    "经济"
+  ],
+  "max_observation_lag_days": 75,
+  "discovery_pages": [
+    "https://www.stats.gov.cn/sj/zxfb/index_1.html",
+    "https://www.stats.gov.cn/sj/zxfb/index_2.html"
+  ],
+  "title_regex": "^(?:前[一二三四]季度|[一二三四]季度|[0-9]{1,2}月份|20[0-9]{2}年)(?:国民)?经济"
+}

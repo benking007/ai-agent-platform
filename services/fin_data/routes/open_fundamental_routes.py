@@ -101,9 +101,10 @@ def _statements(conn,master,start,end,archived,asof):
         rank=lambda value:(value['report_type']=='4',value['publish_date'])
         if current is None or rank(item)>rank(current): result[kind][period]=item
         elif rank(item)==rank(current):
-            fields=set(item)|set(current)
-            if any(item.get(field)!=current.get(field) for field in fields if field not in {'stock_name'}):
+            common=set(item)&set(current)-{'stock_name'}
+            if any(item.get(field) is not None and current.get(field) is not None and item[field]!=current[field] for field in common):
                 raise ValueError('Conflicting archived and current financial version')
+            result[kind][period]={**current,**{field:value for field,value in item.items() if value is not None}}
     return result
 
 
@@ -170,22 +171,26 @@ def _metric_products(product,master,statements,indicators,begin,end,asof):
 
 
 def _version_products(product,master,archived,begin,end,asof):
-    kind={56:'bs',57:'income',58:'cf'}[product]; result=[]; seen={}
+    kind={56:'bs',57:'income',58:'cf'}[product]; seen={}
     for record in archived:
         if record['kind']!=kind: continue
         raw=record['payload']; period=e.iso(raw.get('end_date')); publish=e.iso(raw.get('f_ann_date') or raw.get('ann_date'))
         if raw.get('ts_code')!=master['symbol'] or publish!=str(record['publish_date'])[:10] or period!=str(record['period_end'])[:10]: raise ValueError('PIT raw identity mismatch')
         if not begin<=period<=end or publish>asof: continue
         report=str(raw.get('report_type'))
-        if report not in {'1','4'}: continue
+        if report not in {'1','4','5','6','9','10','11','12'}: continue
         values={public:e.number(raw[private]) for public,private in e.PIT_FIELDS[product].items() if raw.get(private) is not None}
         if not values: continue
-        identity=(period,publish,report); signature=json.dumps(values,sort_keys=True)
+        identity=(period,publish,report)
         if identity in seen:
-            if seen[identity]!=signature: raise ValueError('Conflicting PIT observation at same publication date')
+            previous=seen[identity]
+            if any(key in previous and previous[key]!=value for key,value in values.items()):raise ValueError('Conflicting PIT observation at same publication date')
+            previous.update(values)
             continue
-        seen[identity]=signature
-        result.append({**_header(master,period,publish),'isConsolidated':1,'isAdjusted':1 if report=='4' else 2,'sourceName':'tushare',**values})
+        seen[identity]=values
+    result=[{**_header(master,period,publish),'isConsolidated':1 if report in {'1','4','5'} else 2,
+             'isAdjusted':1 if report in {'4','9'} else 2,'sourceName':'tushare',**values}
+            for (period,publish,report),values in sorted(seen.items())]
     return sorted(result,key=lambda row:(row['reportPeriodEnd'],row['publishDate'],row['isAdjusted']))
 
 
@@ -290,15 +295,16 @@ def _dcf_products(master,indicators,begin,end,asof):
     return out
 
 
-@router.get('/stock/fundamental-products')
-def fundamental_products(product:int=Query(ge=33,le=84),stock_code:str=Query(pattern=r'^[0-9]{6}(\.(SH|SZ|BJ))?$'),
-    report_start:date=date(2020,1,1),report_end:date|None=None,filter_type:Literal['1','2']|None=None,page:int=Query(1,ge=1,le=100000),page_size:int=Query(100,ge=1,le=500)):
+def _single_fundamental_product(product:int,stock_code:str,
+    report_start:date=date(2020,1,1),report_end:date|None=None,filter_type:Literal['1','2']|None=None,page:int=1,page_size:int=100,_connection=None,_all=False):
     as_of=datetime.now(ZoneInfo('Asia/Shanghai')).date().isoformat()
     end=report_end or date.fromisoformat(as_of); begin=report_start
     if begin>end or (end-begin).days>(4500 if product in {70,72,74,77} else 3660): raise HTTPException(400,'Invalid financial date window')
-    conn=None
+    conn=_connection
     try:
-        conn=get_connection(); conn.execute('START TRANSACTION READ ONLY' if is_mysql() else 'BEGIN'); cur=conn.cursor()
+        if conn is None:
+            conn=get_connection();conn.execute('START TRANSACTION READ ONLY' if is_mysql() else 'BEGIN')
+        cur=conn.cursor()
         column='symbol' if '.' in stock_code else 'code'
         cur.execute('SELECT id,symbol,code,name FROM core_instruments WHERE '+column+"=%s AND instrument_type='equity' AND governance_flag='active' AND is_index=0 AND market IN ('SH','SZ','BJ') AND currency='CNY' LIMIT 2",(stock_code,))
         masters=cur.fetchall()
@@ -332,7 +338,7 @@ def fundamental_products(product:int=Query(ge=33,le=84),stock_code:str=Query(pat
         for row in rows:
             if any(isinstance(value,float) and not math.isfinite(value) for value in row.values()): raise ValueError('Nonfinite computed product')
         offset=(page-1)*page_size
-        return jsonable_encoder({'items':rows[offset:offset+page_size],'total':len(rows),'page':page,'page_size':page_size,
+        return jsonable_encoder({'items':rows if _all else rows[offset:offset+page_size],'total':len(rows),'page':page,'page_size':page_size,
                 'source':'fundamental_products','symbol':master['symbol'],'product':product,'method_version':e.VERSION,
                 'units':{'amount':'CNY','ratios':'percent_where_named_pct','per_share':'CNY_per_share'},
                 'dcf_method_version':'financial-dcf-scenarios-v1' if product==80 else None,
@@ -345,23 +351,45 @@ def fundamental_products(product:int=Query(ge=33,le=84),stock_code:str=Query(pat
     except (ValueError,TypeError,KeyError,DecimalException,OverflowError): return JSONResponse(status_code=503,content={'error':'product_window_incomplete'})
     except Exception: return JSONResponse(status_code=503,content={'error':'data_source_unavailable'})
     finally:
-        if conn is not None: conn.close()
+        if conn is not None and _connection is None: conn.close()
 
 
-@router.get('/stock/financial-industry')
-def financial_industry(product:int=Query(ge=40,le=79),stock_code:str|None=Query(None,pattern=r'^[0-9]{6}(\.(SH|SZ|BJ))?$'),
+@router.get('/stock/fundamental-products')
+def fundamental_products(product:int=Query(ge=33,le=84),stock_code:str|None=Query(None,pattern=r'^[0-9]{6}(\.(SH|SZ|BJ))?$'),
+                         stock_codes:str|None=Query(None,max_length=250),report_start:date=date(2020,1,1),
+                         report_end:date|None=None,filter_type:Literal['1','2']|None=None,
+                         page:int=Query(1,ge=1,le=100000),page_size:int=Query(100,ge=1,le=500)):
+    from financial_products.batch import selectors,combine
+    codes=selectors(stock_code,stock_codes)
+    end=report_end or datetime.now(ZoneInfo('Asia/Shanghai')).date()
+    if report_start>end or (end-report_start).days>(4500 if product in {70,72,74,77} else 3660):raise HTTPException(400,'Invalid financial date window')
+    conn=None
+    try:
+        conn=get_connection();conn.execute('START TRANSACTION READ ONLY' if is_mysql() else 'BEGIN')
+        return combine(codes,lambda code:_single_fundamental_product(product,code,report_start,report_end,
+            filter_type,page=1,page_size=500,_connection=conn,_all=True),page,page_size)
+    except HTTPException:raise
+    except (LookupError,ValueError,TypeError,DecimalException):return JSONResponse(status_code=503,content={'error':'product_window_incomplete'})
+    except Exception:return JSONResponse(status_code=503,content={'error':'data_source_unavailable'})
+    finally:
+        if conn is not None:conn.close()
+
+
+def _single_financial_industry(product:int=Query(ge=40,le=79),stock_code:str|None=Query(None,pattern=r'^[0-9]{6}(\.(SH|SZ|BJ))?$'),
                        industry_code:str|None=Query(None,pattern=r'^[0-9]{6}$'),
-                       level:int=Query(3,ge=1,le=3),metric:Literal['f2030','f2050','f2060','f2070']='f2030',
+                       level:int=Query(3,ge=1,le=3),metric:str='f2030',
                        report_start:date=date(2020,1,1),report_end:date|None=None,
-                       page:int=Query(1,ge=1,le=100000),page_size:int=Query(100,ge=1,le=500)):
+                       page:int=1,page_size:int=100,_connection=None,_all=False):
     from financial_products import industry
     if product not in {40,67,78,79}:raise HTTPException(400,'Unsupported industry product')
     end=(report_end or datetime.now(ZoneInfo('Asia/Shanghai')).date()).isoformat();start=report_start.isoformat()
     if (stock_code is None)==(industry_code is None) or (product in {67,78,79} and stock_code is None):raise HTTPException(400,'Specify one stock or industry')
     if start>end or (date.fromisoformat(end)-report_start).days>3660:raise HTTPException(400,'Invalid industry financial window')
-    conn=None
+    conn=_connection
     try:
-        conn=get_connection();conn.execute('START TRANSACTION READ ONLY' if is_mysql() else 'BEGIN');cur=conn.cursor();master=None
+        if conn is None:
+            conn=get_connection();conn.execute('START TRANSACTION READ ONLY' if is_mysql() else 'BEGIN')
+        cur=conn.cursor();master=None
         if stock_code:
             column='symbol' if '.' in stock_code else 'code'
             cur.execute('SELECT id,symbol,code,name FROM core_instruments WHERE '+column+"=%s AND instrument_type='equity' AND governance_flag='active' AND is_index=0 AND market IN ('SH','SZ','BJ') AND currency='CNY' LIMIT 2",(stock_code,))
@@ -373,14 +401,53 @@ def financial_industry(product:int=Query(ge=40,le=79),stock_code:str|None=Query(
         else:rows,coverage,mappings=industry.scores(conn,master,product,start,end)
         if not rows:return JSONResponse(status_code=503,content={'error':'product_window_incomplete'})
         offset=(page-1)*page_size
-        return {'items':rows[offset:offset+page_size],'total':len(rows),'page':page,'page_size':page_size,
+        return {'items':rows if _all else rows[offset:offset+page_size],'total':len(rows),'page':page,'page_size':page_size,
                 'source':'fundamental_products','product':product,'method_version':e.VERSION,
                 'symbol':master['symbol'] if master else None,'members':sorted({row['symbol'] for row in mappings if product==40 or industry.active(row,end)}),
-                'coverage':coverage,'industry_method_version':'complete-sw-financial-v1',
+                'coverage':coverage,'industry_method_version':'complete-current-sw2021-financial-v1' if any(row.get('current_population') for row in mappings) else 'complete-sw-financial-v1',
+                **({'population_as_of':datetime.now(ZoneInfo('Asia/Shanghai')).date().isoformat(),'membership_basis':'current-SW2021-observation','historical_point_in_time':False} if any(row.get('current_population') for row in mappings) else {}),
                 'score_method_version':'complete-sw-profitability-midrank-v1' if product in {67,79} else None,
                 'units':{'amount':'CNY','ratios':'percent_where_named_pct','per_share':'CNY_per_share'}}
     except HTTPException:raise
     except (ValueError,TypeError,KeyError,DecimalException):return JSONResponse(status_code=503,content={'error':'product_window_incomplete'})
+    except Exception:return JSONResponse(status_code=503,content={'error':'data_source_unavailable'})
+    finally:
+        if conn is not None and _connection is None:conn.close()
+
+
+@router.get('/stock/financial-industry')
+def financial_industry(product:int=Query(ge=40,le=79),stock_code:str|None=Query(None,pattern=r'^[0-9]{6}(\.(SH|SZ|BJ))?$'),
+                       stock_codes:str|None=Query(None,max_length=250),industry_code:str|None=Query(None,pattern=r'^[0-9]{6}$'),
+                       level:int=Query(3,ge=1,le=3),metric:str='f2030',
+                       report_start:date=date(2020,1,1),report_end:date|None=None,
+                       page:int=Query(1,ge=1,le=100000),page_size:int=Query(100,ge=1,le=500)):
+    from financial_products.batch import selectors,combine
+    if industry_code is not None:
+        if stock_code is not None or stock_codes is not None:raise HTTPException(400,'Conflicting industry selector')
+        return _single_financial_industry(product,stock_code=None,industry_code=industry_code,level=level,metric=metric,
+            report_start=report_start,report_end=report_end,page=page,page_size=page_size)
+    codes=selectors(stock_code,stock_codes)
+    if product!=40 and len(codes)>1:raise HTTPException(400,'This current industry product requires a single stock')
+    conn=None
+    try:
+        conn=get_connection();conn.execute('START TRANSACTION READ ONLY' if is_mysql() else 'BEGIN')
+        bodies=[]
+        def read(code):
+            body=_single_financial_industry(product,stock_code=code,industry_code=None,level=level,metric=metric,
+                report_start=report_start,report_end=report_end,page=1,page_size=500,_connection=conn,_all=True)
+            bodies.append(body);return body
+        result=combine(codes,read,page,page_size)
+        if isinstance(result,JSONResponse):return result
+        cover={}
+        for body in bodies:
+            for item in body['coverage']:
+                key=(item['industryCode'],item['period'])
+                if key in cover and cover[key]!=item:raise ValueError('Conflicting industry denominators')
+                cover[key]=item
+        result['coverage']=list(cover.values());result['members']=sorted({symbol for body in bodies for symbol in body['members']})
+        return result
+    except HTTPException:raise
+    except (LookupError,ValueError,TypeError,KeyError,DecimalException):return JSONResponse(status_code=503,content={'error':'product_window_incomplete'})
     except Exception:return JSONResponse(status_code=503,content={'error':'data_source_unavailable'})
     finally:
         if conn is not None:conn.close()

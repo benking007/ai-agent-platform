@@ -1,0 +1,8 @@
+{
+  "status": "passed",
+  "server": "13.0.2-MariaDB",
+  "retained_flow_versions": 2,
+  "flow_source_expiry": 1793928054.0,
+  "expected_source_expiry": 1793928054,
+  "scope": "isolated local schema, archived real fixtures with frozen clock; no production writes"
+}

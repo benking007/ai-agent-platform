@@ -1,0 +1,65 @@
+{
+  "source": {
+    "quality": {
+      "status": "partial",
+      "complete": false,
+      "row_count": 772,
+      "source_count": 1088,
+      "issue_count": 320,
+      "coverage_start": "2026-11-06",
+      "coverage_end": "2026-11-06",
+      "source": "tushare:rt_etf_sz_iopv",
+      "method_version": "official-sz-fund-trades-v2",
+      "observed_at": 1793932689.480789,
+      "valid_until": 1793932719.480789,
+      "source_tick_min": 1793932638.0,
+      "source_tick_max": 1793932686.0
+    }
+  },
+  "actual_sample": {
+    "ts_code": "159220.SZ",
+    "price": 0.593,
+    "iopv": 0.594,
+    "trade_time": "2026-11-06 10:38:06.000000"
+  },
+  "remote_writes": false,
+  "securities": "governed SZ exchange funds only; SH not supported",
+  "units": "price CNY, IOPV indicative unit NAV; no substitution",
+  "source_http_status": 200,
+  "source_response": {
+    "items": [
+      {
+        "fundCode": "159220",
+        "fundName": "华宝标普港股通低波红利ETF",
+        "marketType": "sz",
+        "currentPrice": 0.593,
+        "dataTime": "2026-11-06 10:38:06",
+        "sysTime": "2026-11-06 10:38:09"
+      }
+    ],
+    "total": 1,
+    "page": 1,
+    "page_size": 100,
+    "source": "market",
+    "method_version": "sz-etf-trade-snapshot-v1",
+    "history_anchor": {},
+    "units": {
+      "volume": "shares",
+      "amount": "CNY"
+    }
+  },
+  "gateway_http_status": 200,
+  "gateway_response": {
+    "code": 0,
+    "message": "ok",
+    "data": {
+      "fundCode": "159220",
+      "fundName": "华宝标普港股通低波红利ETF",
+      "marketType": "sz",
+      "currentPrice": 0.593,
+      "dataTime": "2026-11-06 10:38:06",
+      "sysTime": "2026-11-06 10:38:09"
+    }
+  },
+  "sh_realtime_status": 503
+}

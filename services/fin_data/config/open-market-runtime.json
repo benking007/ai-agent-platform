@@ -1,0 +1,2403 @@
+{
+  "service": "findata",
+  "jobs": [
+    {
+      "id": "market-market_moneyflow",
+      "service": "findata",
+      "command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "market",
+        "--dataset",
+        "market_moneyflow",
+        "--subject",
+        "*",
+        "--start",
+        "{start}",
+        "--end",
+        "{end}"
+      ],
+      "interval_seconds": 21600,
+      "ttl_seconds": 172800,
+      "timeout_seconds": 900,
+      "products": [
+        89
+      ],
+      "depends_on": [],
+      "universe": "global",
+      "lookback_days": 0
+    },
+    {
+      "id": "market-a_daily",
+      "service": "findata",
+      "command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "market",
+        "--dataset",
+        "a_daily",
+        "--subject",
+        "{symbol}",
+        "--start",
+        "{start}",
+        "--end",
+        "{end}"
+      ],
+      "interval_seconds": 21600,
+      "ttl_seconds": 172800,
+      "timeout_seconds": 900,
+      "products": [
+        12,
+        13,
+        15,
+        17,
+        18,
+        20,
+        21,
+        22,
+        23,
+        25,
+        85,
+        90,
+        91,
+        92
+      ],
+      "depends_on": [],
+      "universe": "a",
+      "lookback_days": 3660,
+      "universe_command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "universe",
+        "--kind",
+        "a"
+      ]
+    },
+    {
+      "id": "market-market_daily",
+      "service": "findata",
+      "command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "market",
+        "--dataset",
+        "market_daily",
+        "--subject",
+        "*",
+        "--start",
+        "{start}",
+        "--end",
+        "{end}"
+      ],
+      "interval_seconds": 21600,
+      "ttl_seconds": 172800,
+      "timeout_seconds": 900,
+      "products": [
+        6,
+        26,
+        89
+      ],
+      "depends_on": [],
+      "universe": "global",
+      "lookback_days": 0
+    },
+    {
+      "id": "market-market_limits",
+      "service": "findata",
+      "command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "market",
+        "--dataset",
+        "market_limits",
+        "--subject",
+        "*",
+        "--start",
+        "{start}",
+        "--end",
+        "{end}"
+      ],
+      "interval_seconds": 21600,
+      "ttl_seconds": 172800,
+      "timeout_seconds": 900,
+      "products": [
+        6,
+        26,
+        89
+      ],
+      "depends_on": [],
+      "universe": "global",
+      "lookback_days": 0
+    },
+    {
+      "id": "market-a_daily_basic",
+      "service": "findata",
+      "command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "market",
+        "--dataset",
+        "a_daily_basic",
+        "--subject",
+        "{symbol}",
+        "--start",
+        "{start}",
+        "--end",
+        "{end}"
+      ],
+      "interval_seconds": 21600,
+      "ttl_seconds": 172800,
+      "timeout_seconds": 900,
+      "products": [
+        16,
+        24,
+        77,
+        131,
+        133,
+        300
+      ],
+      "depends_on": [
+        "market-a_daily"
+      ],
+      "universe": "a",
+      "lookback_days": 3660,
+      "universe_command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "universe",
+        "--kind",
+        "a"
+      ]
+    },
+    {
+      "id": "market-a_factor",
+      "service": "findata",
+      "command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "market",
+        "--dataset",
+        "a_factor",
+        "--subject",
+        "{symbol}",
+        "--start",
+        "{start}",
+        "--end",
+        "{end}"
+      ],
+      "interval_seconds": 21600,
+      "ttl_seconds": 172800,
+      "timeout_seconds": 900,
+      "products": [
+        13,
+        15,
+        17,
+        18,
+        20,
+        21,
+        22,
+        23,
+        25,
+        85,
+        90,
+        91,
+        92
+      ],
+      "depends_on": [
+        "market-a_daily"
+      ],
+      "universe": "a",
+      "lookback_days": 3660,
+      "universe_command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "universe",
+        "--kind",
+        "a"
+      ]
+    },
+    {
+      "id": "market-stock_names",
+      "service": "findata",
+      "command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "market",
+        "--dataset",
+        "stock_names",
+        "--subject",
+        "{symbol}",
+        "--start",
+        "{start}",
+        "--end",
+        "{end}"
+      ],
+      "interval_seconds": 86400,
+      "ttl_seconds": 172800,
+      "timeout_seconds": 900,
+      "products": [
+        8,
+        9
+      ],
+      "depends_on": [],
+      "universe": "a",
+      "lookback_days": 0,
+      "universe_command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "universe",
+        "--kind",
+        "a"
+      ]
+    },
+    {
+      "id": "market-stock_company",
+      "service": "findata",
+      "command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "market",
+        "--dataset",
+        "stock_company",
+        "--subject",
+        "{symbol}",
+        "--start",
+        "{start}",
+        "--end",
+        "{end}"
+      ],
+      "interval_seconds": 86400,
+      "ttl_seconds": 172800,
+      "timeout_seconds": 900,
+      "products": [
+        11
+      ],
+      "depends_on": [],
+      "universe": "a",
+      "lookback_days": 0,
+      "universe_command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "universe",
+        "--kind",
+        "a"
+      ]
+    },
+    {
+      "id": "market-stock_moneyflow",
+      "service": "findata",
+      "command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "market",
+        "--dataset",
+        "stock_moneyflow",
+        "--subject",
+        "{symbol}",
+        "--start",
+        "{start}",
+        "--end",
+        "{end}"
+      ],
+      "interval_seconds": 21600,
+      "ttl_seconds": 172800,
+      "timeout_seconds": 900,
+      "products": [
+        19
+      ],
+      "depends_on": [],
+      "universe": "a",
+      "lookback_days": 3660,
+      "universe_command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "universe",
+        "--kind",
+        "a"
+      ]
+    },
+    {
+      "id": "market-stock_top",
+      "service": "findata",
+      "command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "market",
+        "--dataset",
+        "stock_top",
+        "--subject",
+        "{symbol}",
+        "--start",
+        "{start}",
+        "--end",
+        "{end}"
+      ],
+      "interval_seconds": 21600,
+      "ttl_seconds": 172800,
+      "timeout_seconds": 900,
+      "products": [
+        27
+      ],
+      "depends_on": [],
+      "universe": "a",
+      "lookback_days": 0,
+      "universe_command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "universe",
+        "--kind",
+        "a"
+      ]
+    },
+    {
+      "id": "market-stock_brokers",
+      "service": "findata",
+      "command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "market",
+        "--dataset",
+        "stock_brokers",
+        "--subject",
+        "{symbol}",
+        "--start",
+        "{start}",
+        "--end",
+        "{end}"
+      ],
+      "interval_seconds": 21600,
+      "ttl_seconds": 172800,
+      "timeout_seconds": 900,
+      "products": [
+        28
+      ],
+      "depends_on": [],
+      "universe": "a",
+      "lookback_days": 0,
+      "universe_command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "universe",
+        "--kind",
+        "a"
+      ]
+    },
+    {
+      "id": "market-stock_limits",
+      "service": "findata",
+      "command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "market",
+        "--dataset",
+        "stock_limits",
+        "--subject",
+        "{symbol}",
+        "--start",
+        "{start}",
+        "--end",
+        "{end}"
+      ],
+      "interval_seconds": 21600,
+      "ttl_seconds": 172800,
+      "timeout_seconds": 900,
+      "products": [
+        18
+      ],
+      "depends_on": [],
+      "universe": "a",
+      "lookback_days": 3660,
+      "universe_command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "universe",
+        "--kind",
+        "a"
+      ]
+    },
+    {
+      "id": "market-hk_metrics",
+      "service": "findata",
+      "command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "market",
+        "--dataset",
+        "hk_metrics",
+        "--subject",
+        "{symbol}",
+        "--start",
+        "{start}",
+        "--end",
+        "{end}"
+      ],
+      "interval_seconds": 21600,
+      "ttl_seconds": 172800,
+      "timeout_seconds": 900,
+      "products": [
+        179,
+        180
+      ],
+      "depends_on": [],
+      "universe": "hk",
+      "lookback_days": 3660,
+      "universe_command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "universe",
+        "--kind",
+        "hk"
+      ]
+    },
+    {
+      "id": "market-hk_income",
+      "service": "findata",
+      "command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "market",
+        "--dataset",
+        "hk_income",
+        "--subject",
+        "{symbol}",
+        "--start",
+        "{start}",
+        "--end",
+        "{end}"
+      ],
+      "interval_seconds": 21600,
+      "ttl_seconds": 172800,
+      "timeout_seconds": 900,
+      "products": [
+        173
+      ],
+      "depends_on": [],
+      "universe": "hk",
+      "lookback_days": 3660,
+      "universe_command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "universe",
+        "--kind",
+        "hk"
+      ]
+    },
+    {
+      "id": "market-hk_balance",
+      "service": "findata",
+      "command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "market",
+        "--dataset",
+        "hk_balance",
+        "--subject",
+        "{symbol}",
+        "--start",
+        "{start}",
+        "--end",
+        "{end}"
+      ],
+      "interval_seconds": 21600,
+      "ttl_seconds": 172800,
+      "timeout_seconds": 900,
+      "products": [
+        172
+      ],
+      "depends_on": [],
+      "universe": "hk",
+      "lookback_days": 3660,
+      "universe_command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "universe",
+        "--kind",
+        "hk"
+      ]
+    },
+    {
+      "id": "market-hk_cashflow",
+      "service": "findata",
+      "command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "market",
+        "--dataset",
+        "hk_cashflow",
+        "--subject",
+        "{symbol}",
+        "--start",
+        "{start}",
+        "--end",
+        "{end}"
+      ],
+      "interval_seconds": 21600,
+      "ttl_seconds": 172800,
+      "timeout_seconds": 900,
+      "products": [
+        171
+      ],
+      "depends_on": [],
+      "universe": "hk",
+      "lookback_days": 3660,
+      "universe_command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "universe",
+        "--kind",
+        "hk"
+      ]
+    },
+    {
+      "id": "market-stock_executive_changes",
+      "service": "findata",
+      "command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "market",
+        "--dataset",
+        "stock_executive_changes",
+        "--subject",
+        "{symbol}",
+        "--start",
+        "{start}",
+        "--end",
+        "{end}"
+      ],
+      "interval_seconds": 21600,
+      "ttl_seconds": 172800,
+      "timeout_seconds": 900,
+      "products": [
+        105
+      ],
+      "depends_on": [],
+      "universe": "a",
+      "lookback_days": 0,
+      "universe_command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "universe",
+        "--kind",
+        "a"
+      ]
+    },
+    {
+      "id": "market-stock_offerings",
+      "service": "findata",
+      "command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "market",
+        "--dataset",
+        "stock_offerings",
+        "--subject",
+        "{symbol}",
+        "--start",
+        "{start}",
+        "--end",
+        "{end}"
+      ],
+      "interval_seconds": 21600,
+      "ttl_seconds": 172800,
+      "timeout_seconds": 900,
+      "products": [
+        111,
+        113
+      ],
+      "depends_on": [],
+      "universe": "a",
+      "lookback_days": 3660,
+      "universe_command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "universe",
+        "--kind",
+        "a"
+      ]
+    },
+    {
+      "id": "market-stock_disclosure",
+      "service": "findata",
+      "command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "market",
+        "--dataset",
+        "stock_disclosure",
+        "--subject",
+        "{symbol}",
+        "--start",
+        "{start}",
+        "--end",
+        "{end}"
+      ],
+      "interval_seconds": 86400,
+      "ttl_seconds": 172800,
+      "timeout_seconds": 900,
+      "products": [
+        94
+      ],
+      "depends_on": [],
+      "universe": "a",
+      "lookback_days": 0,
+      "universe_command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "universe",
+        "--kind",
+        "a"
+      ]
+    },
+    {
+      "id": "market-stock_holders",
+      "service": "findata",
+      "command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "market",
+        "--dataset",
+        "stock_holders",
+        "--subject",
+        "{symbol}",
+        "--start",
+        "{start}",
+        "--end",
+        "{end}"
+      ],
+      "interval_seconds": 86400,
+      "ttl_seconds": 172800,
+      "timeout_seconds": 900,
+      "products": [
+        97
+      ],
+      "depends_on": [],
+      "universe": "a",
+      "lookback_days": 0,
+      "universe_command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "universe",
+        "--kind",
+        "a"
+      ]
+    },
+    {
+      "id": "market-stock_block",
+      "service": "findata",
+      "command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "market",
+        "--dataset",
+        "stock_block",
+        "--subject",
+        "{symbol}",
+        "--start",
+        "{start}",
+        "--end",
+        "{end}"
+      ],
+      "interval_seconds": 21600,
+      "ttl_seconds": 172800,
+      "timeout_seconds": 900,
+      "products": [
+        100
+      ],
+      "depends_on": [],
+      "universe": "a",
+      "lookback_days": 3660,
+      "universe_command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "universe",
+        "--kind",
+        "a"
+      ]
+    },
+    {
+      "id": "market-stock_margin",
+      "service": "findata",
+      "command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "market",
+        "--dataset",
+        "stock_margin",
+        "--subject",
+        "{symbol}",
+        "--start",
+        "{start}",
+        "--end",
+        "{end}"
+      ],
+      "interval_seconds": 21600,
+      "ttl_seconds": 172800,
+      "timeout_seconds": 900,
+      "products": [
+        101
+      ],
+      "depends_on": [],
+      "universe": "a",
+      "lookback_days": 3660,
+      "universe_command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "universe",
+        "--kind",
+        "a"
+      ]
+    },
+    {
+      "id": "market-market_margin",
+      "service": "findata",
+      "command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "market",
+        "--dataset",
+        "market_margin",
+        "--subject",
+        "*",
+        "--start",
+        "{start}",
+        "--end",
+        "{end}"
+      ],
+      "interval_seconds": 21600,
+      "ttl_seconds": 172800,
+      "timeout_seconds": 900,
+      "products": [
+        102
+      ],
+      "depends_on": [],
+      "universe": "global",
+      "lookback_days": 0
+    },
+    {
+      "id": "market-stock_managers",
+      "service": "findata",
+      "command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "market",
+        "--dataset",
+        "stock_managers",
+        "--subject",
+        "{symbol}",
+        "--start",
+        "{start}",
+        "--end",
+        "{end}"
+      ],
+      "interval_seconds": 86400,
+      "ttl_seconds": 172800,
+      "timeout_seconds": 900,
+      "products": [
+        106,
+        107
+      ],
+      "depends_on": [],
+      "universe": "a",
+      "lookback_days": 0,
+      "universe_command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "universe",
+        "--kind",
+        "a"
+      ]
+    },
+    {
+      "id": "market-stock_dividend",
+      "service": "findata",
+      "command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "market",
+        "--dataset",
+        "stock_dividend",
+        "--subject",
+        "{symbol}",
+        "--start",
+        "{start}",
+        "--end",
+        "{end}"
+      ],
+      "interval_seconds": 86400,
+      "ttl_seconds": 172800,
+      "timeout_seconds": 900,
+      "products": [
+        14,
+        110
+      ],
+      "depends_on": [],
+      "universe": "a",
+      "lookback_days": 0,
+      "universe_command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "universe",
+        "--kind",
+        "a"
+      ]
+    },
+    {
+      "id": "market-stock_float_holders",
+      "service": "findata",
+      "command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "market",
+        "--dataset",
+        "stock_float_holders",
+        "--subject",
+        "{symbol}",
+        "--start",
+        "{start}",
+        "--end",
+        "{end}"
+      ],
+      "interval_seconds": 86400,
+      "ttl_seconds": 172800,
+      "timeout_seconds": 900,
+      "products": [
+        115,
+        118
+      ],
+      "depends_on": [],
+      "universe": "a",
+      "lookback_days": 0,
+      "universe_command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "universe",
+        "--kind",
+        "a"
+      ]
+    },
+    {
+      "id": "market-stock_pledges",
+      "service": "findata",
+      "command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "market",
+        "--dataset",
+        "stock_pledges",
+        "--subject",
+        "{symbol}",
+        "--start",
+        "{start}",
+        "--end",
+        "{end}"
+      ],
+      "interval_seconds": 21600,
+      "ttl_seconds": 172800,
+      "timeout_seconds": 900,
+      "products": [
+        116
+      ],
+      "depends_on": [],
+      "universe": "a",
+      "lookback_days": 3660,
+      "universe_command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "universe",
+        "--kind",
+        "a"
+      ]
+    },
+    {
+      "id": "market-stock_repurchase",
+      "service": "findata",
+      "command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "market",
+        "--dataset",
+        "stock_repurchase",
+        "--subject",
+        "{symbol}",
+        "--start",
+        "{start}",
+        "--end",
+        "{end}"
+      ],
+      "interval_seconds": 21600,
+      "ttl_seconds": 172800,
+      "timeout_seconds": 900,
+      "products": [
+        119
+      ],
+      "depends_on": [],
+      "universe": "a",
+      "lookback_days": 3660,
+      "universe_command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "universe",
+        "--kind",
+        "a"
+      ]
+    },
+    {
+      "id": "market-stock_research",
+      "service": "findata",
+      "command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "market",
+        "--dataset",
+        "stock_research",
+        "--subject",
+        "{symbol}",
+        "--start",
+        "{start}",
+        "--end",
+        "{end}"
+      ],
+      "interval_seconds": 21600,
+      "ttl_seconds": 172800,
+      "timeout_seconds": 900,
+      "products": [
+        122
+      ],
+      "depends_on": [],
+      "universe": "a",
+      "lookback_days": 3660,
+      "universe_command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "universe",
+        "--kind",
+        "a"
+      ]
+    },
+    {
+      "id": "market-industry_tree",
+      "service": "findata",
+      "command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "market",
+        "--dataset",
+        "industry_tree",
+        "--subject",
+        "*",
+        "--start",
+        "{start}",
+        "--end",
+        "{end}"
+      ],
+      "interval_seconds": 86400,
+      "ttl_seconds": 172800,
+      "timeout_seconds": 900,
+      "products": [
+        25,
+        30,
+        99,
+        123,
+        126,
+        128,
+        129,
+        131,
+        132,
+        133,
+        134,
+        136,
+        138,
+        139,
+        140,
+        141,
+        157,
+        158
+      ],
+      "depends_on": [],
+      "universe": "global",
+      "lookback_days": 0,
+      "prerequisite_facts": [
+        "Industry source dictionary/membership is self-attested independently of financial indicators; actual requesting cohorts validate roles and member coverage."
+      ]
+    },
+    {
+      "id": "market-concept_tree",
+      "service": "findata",
+      "command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "market",
+        "--dataset",
+        "concept_tree",
+        "--subject",
+        "*",
+        "--start",
+        "{start}",
+        "--end",
+        "{end}"
+      ],
+      "interval_seconds": 86400,
+      "ttl_seconds": 172800,
+      "timeout_seconds": 900,
+      "products": [
+        135,
+        137
+      ],
+      "depends_on": [],
+      "universe": "global",
+      "lookback_days": 0
+    },
+    {
+      "id": "market-stock_concepts",
+      "service": "findata",
+      "command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "market",
+        "--dataset",
+        "stock_concepts",
+        "--subject",
+        "{symbol}",
+        "--start",
+        "{start}",
+        "--end",
+        "{end}"
+      ],
+      "interval_seconds": 86400,
+      "ttl_seconds": 172800,
+      "timeout_seconds": 900,
+      "products": [
+        135
+      ],
+      "depends_on": [],
+      "universe": "a",
+      "lookback_days": 0,
+      "universe_command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "universe",
+        "--kind",
+        "a"
+      ]
+    },
+    {
+      "id": "market-industry_daily",
+      "service": "findata",
+      "command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "market",
+        "--dataset",
+        "industry_daily",
+        "--subject",
+        "{symbol}",
+        "--start",
+        "{start}",
+        "--end",
+        "{end}"
+      ],
+      "interval_seconds": 21600,
+      "ttl_seconds": 172800,
+      "timeout_seconds": 900,
+      "products": [
+        25,
+        128,
+        132,
+        134,
+        141
+      ],
+      "depends_on": [
+        "market-industry_tree"
+      ],
+      "universe": "industry",
+      "lookback_days": 3660,
+      "universe_command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "universe",
+        "--kind",
+        "industry"
+      ]
+    },
+    {
+      "id": "market-industry_members",
+      "service": "findata",
+      "command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "market",
+        "--dataset",
+        "industry_members",
+        "--subject",
+        "{symbol}",
+        "--start",
+        "{start}",
+        "--end",
+        "{end}"
+      ],
+      "interval_seconds": 86400,
+      "ttl_seconds": 172800,
+      "timeout_seconds": 900,
+      "products": [
+        25,
+        30,
+        99,
+        129,
+        131,
+        133,
+        138,
+        139,
+        140,
+        141,
+        157,
+        158
+      ],
+      "depends_on": [
+        "market-industry_tree"
+      ],
+      "universe": "industry",
+      "lookback_days": 0,
+      "universe_command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "universe",
+        "--kind",
+        "industry"
+      ],
+      "prerequisite_facts": [
+        "Industry source dictionary/membership is self-attested independently of financial indicators; actual requesting cohorts validate roles and member coverage."
+      ]
+    },
+    {
+      "id": "market-index_master",
+      "service": "findata",
+      "command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "market",
+        "--dataset",
+        "index_master",
+        "--subject",
+        "{symbol}",
+        "--start",
+        "{start}",
+        "--end",
+        "{end}"
+      ],
+      "interval_seconds": 86400,
+      "ttl_seconds": 172800,
+      "timeout_seconds": 900,
+      "products": [
+        156
+      ],
+      "depends_on": [],
+      "universe": "index",
+      "lookback_days": 0,
+      "universe_command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "universe",
+        "--kind",
+        "index"
+      ]
+    },
+    {
+      "id": "market-index_daily",
+      "service": "findata",
+      "command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "market",
+        "--dataset",
+        "index_daily",
+        "--subject",
+        "{symbol}",
+        "--start",
+        "{start}",
+        "--end",
+        "{end}"
+      ],
+      "interval_seconds": 21600,
+      "ttl_seconds": 172800,
+      "timeout_seconds": 900,
+      "products": [
+        134,
+        148,
+        149,
+        152,
+        153,
+        154,
+        155
+      ],
+      "depends_on": [],
+      "universe": "index",
+      "lookback_days": 3660,
+      "universe_command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "universe",
+        "--kind",
+        "index"
+      ]
+    },
+    {
+      "id": "market-index_valuation",
+      "service": "findata",
+      "command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "market",
+        "--dataset",
+        "index_valuation",
+        "--subject",
+        "{symbol}",
+        "--start",
+        "{start}",
+        "--end",
+        "{end}"
+      ],
+      "interval_seconds": 21600,
+      "ttl_seconds": 172800,
+      "timeout_seconds": 900,
+      "products": [
+        150,
+        151
+      ],
+      "depends_on": [],
+      "universe": "index",
+      "lookback_days": 3660,
+      "universe_command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "universe",
+        "--kind",
+        "index"
+      ]
+    },
+    {
+      "id": "market-hk_daily",
+      "service": "findata",
+      "command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "market",
+        "--dataset",
+        "hk_daily",
+        "--subject",
+        "{symbol}",
+        "--start",
+        "{start}",
+        "--end",
+        "{end}"
+      ],
+      "interval_seconds": 21600,
+      "ttl_seconds": 172800,
+      "timeout_seconds": 900,
+      "products": [
+        177,
+        178,
+        181,
+        182,
+        183
+      ],
+      "depends_on": [],
+      "universe": "hk",
+      "lookback_days": 3660,
+      "universe_command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "universe",
+        "--kind",
+        "hk"
+      ]
+    },
+    {
+      "id": "market-hk_factor",
+      "service": "findata",
+      "command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "market",
+        "--dataset",
+        "hk_factor",
+        "--subject",
+        "{symbol}",
+        "--start",
+        "{start}",
+        "--end",
+        "{end}"
+      ],
+      "interval_seconds": 21600,
+      "ttl_seconds": 172800,
+      "timeout_seconds": 900,
+      "products": [
+        177,
+        178,
+        181,
+        182,
+        183
+      ],
+      "depends_on": [
+        "market-hk_daily"
+      ],
+      "universe": "hk",
+      "lookback_days": 3660,
+      "universe_command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "universe",
+        "--kind",
+        "hk"
+      ]
+    },
+    {
+      "id": "market-rt_stock",
+      "service": "findata",
+      "command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "rt-feed",
+        "--kind",
+        "a"
+      ],
+      "interval_seconds": 60,
+      "ttl_seconds": 180,
+      "timeout_seconds": 60,
+      "products": [
+        29,
+        30,
+        32,
+        129
+      ],
+      "depends_on": [
+        "base-equity",
+        "base-calendar-SH"
+      ],
+      "universe": "global",
+      "lookback_days": 0,
+      "max_parallel": 1,
+      "prerequisite_facts": [
+        "One fixed official whole-market feed per domain; exact governed roles/ticks validated, valid observations committed atomically in 50-record SQL batches. Missing/historical/invalid roles explicitly keep scope partial and return unavailable; no per-industry stock refetch."
+      ]
+    },
+    {
+      "id": "market-rt_index",
+      "service": "findata",
+      "command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "rt-feed",
+        "--kind",
+        "index"
+      ],
+      "interval_seconds": 60,
+      "ttl_seconds": 180,
+      "timeout_seconds": 60,
+      "products": [
+        147
+      ],
+      "depends_on": [
+        "base-indexes",
+        "base-calendar-SH"
+      ],
+      "universe": "global",
+      "lookback_days": 0,
+      "max_parallel": 1,
+      "prerequisite_facts": [
+        "One fixed official whole-market feed per domain; exact governed roles/ticks validated, valid observations committed atomically in 50-record SQL batches. Missing/historical/invalid roles explicitly keep scope partial and return unavailable; no per-industry stock refetch."
+      ]
+    },
+    {
+      "id": "market-rt_industry",
+      "service": "findata",
+      "command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "rt-feed",
+        "--kind",
+        "industry"
+      ],
+      "interval_seconds": 60,
+      "ttl_seconds": 180,
+      "timeout_seconds": 60,
+      "products": [
+        30,
+        123,
+        126,
+        129
+      ],
+      "depends_on": [
+        "market-industry_tree",
+        "base-calendar-SH"
+      ],
+      "universe": "global",
+      "lookback_days": 0,
+      "max_parallel": 1,
+      "prerequisite_facts": [
+        "One fixed official whole-market feed per domain; exact governed roles/ticks validated, valid observations committed atomically in 50-record SQL batches. Missing/historical/invalid roles explicitly keep scope partial and return unavailable; no per-industry stock refetch."
+      ]
+    },
+    {
+      "id": "market-daily-screen",
+      "service": "findata",
+      "command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "screen",
+        "--date",
+        "{end}"
+      ],
+      "interval_seconds": 21600,
+      "ttl_seconds": 172800,
+      "timeout_seconds": 3600,
+      "products": [
+        86,
+        87,
+        88
+      ],
+      "depends_on": [
+        "market-market_daily",
+        "market-market_limits"
+      ],
+      "universe": "global",
+      "prerequisite_facts": [
+        "Screen builder reads the complete governed current stock cohort and validates every required bar/factor locally; no unrelated controller all-scope gate."
+      ]
+    },
+    {
+      "id": "market-index_weights",
+      "service": "findata",
+      "command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "market",
+        "--dataset",
+        "index_weights",
+        "--subject",
+        "{symbol}",
+        "--start",
+        "{start}",
+        "--end",
+        "{end}"
+      ],
+      "interval_seconds": 21600,
+      "ttl_seconds": 172800,
+      "timeout_seconds": 900,
+      "products": [
+        158
+      ],
+      "depends_on": [],
+      "universe": "index",
+      "lookback_days": 3660,
+      "universe_command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "universe",
+        "--kind",
+        "index"
+      ]
+    },
+    {
+      "id": "market-hk_dividends",
+      "service": "findata",
+      "command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "market",
+        "--dataset",
+        "hk_dividends",
+        "--subject",
+        "{symbol}",
+        "--start",
+        "{start}",
+        "--end",
+        "{end}"
+      ],
+      "interval_seconds": 86400,
+      "ttl_seconds": 172800,
+      "timeout_seconds": 900,
+      "products": [
+        184
+      ],
+      "depends_on": [],
+      "universe": "hk",
+      "lookback_days": 0,
+      "universe_command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "universe",
+        "--kind",
+        "hk"
+      ]
+    },
+    {
+      "id": "market-issuer_event_95",
+      "service": "findata",
+      "command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "events",
+        "--product",
+        "95",
+        "--stock-code",
+        "{symbol}",
+        "--start",
+        "{start}",
+        "--end",
+        "{end}"
+      ],
+      "interval_seconds": 21600,
+      "ttl_seconds": 172800,
+      "timeout_seconds": 3600,
+      "products": [
+        95
+      ],
+      "depends_on": [],
+      "universe": "a",
+      "lookback_days": 3660,
+      "universe_command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "universe",
+        "--kind",
+        "a"
+      ],
+      "prerequisite_facts": [
+        "Collector checks physical complete announcement day batches across this exact issuer request window, scope denominator and checksums before any result including verified empty. Missing relevant day keeps only this issuer pending."
+      ]
+    },
+    {
+      "id": "market-issuer_event_96",
+      "service": "findata",
+      "command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "events",
+        "--product",
+        "96",
+        "--stock-code",
+        "{symbol}",
+        "--start",
+        "{start}",
+        "--end",
+        "{end}"
+      ],
+      "interval_seconds": 21600,
+      "ttl_seconds": 172800,
+      "timeout_seconds": 3600,
+      "products": [
+        96
+      ],
+      "depends_on": [],
+      "universe": "a",
+      "lookback_days": 3660,
+      "universe_command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "universe",
+        "--kind",
+        "a"
+      ],
+      "prerequisite_facts": [
+        "Collector checks physical complete announcement day batches across this exact issuer request window, scope denominator and checksums before any result including verified empty. Missing relevant day keeps only this issuer pending."
+      ]
+    },
+    {
+      "id": "market-issuer_event_98",
+      "service": "findata",
+      "command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "events",
+        "--product",
+        "98",
+        "--stock-code",
+        "{symbol}",
+        "--start",
+        "{start}",
+        "--end",
+        "{end}"
+      ],
+      "interval_seconds": 21600,
+      "ttl_seconds": 172800,
+      "timeout_seconds": 3600,
+      "products": [
+        98
+      ],
+      "depends_on": [],
+      "universe": "a",
+      "lookback_days": 3660,
+      "universe_command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "universe",
+        "--kind",
+        "a"
+      ],
+      "prerequisite_facts": [
+        "Collector checks physical complete announcement day batches across this exact issuer request window, scope denominator and checksums before any result including verified empty. Missing relevant day keeps only this issuer pending."
+      ]
+    },
+    {
+      "id": "market-issuer_event_108",
+      "service": "findata",
+      "command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "events",
+        "--product",
+        "108",
+        "--stock-code",
+        "{symbol}",
+        "--start",
+        "{start}",
+        "--end",
+        "{end}"
+      ],
+      "interval_seconds": 21600,
+      "ttl_seconds": 172800,
+      "timeout_seconds": 3600,
+      "products": [
+        108
+      ],
+      "depends_on": [],
+      "universe": "a",
+      "lookback_days": 3660,
+      "universe_command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "universe",
+        "--kind",
+        "a"
+      ],
+      "prerequisite_facts": [
+        "Collector checks physical complete announcement day batches across this exact issuer request window, scope denominator and checksums before any result including verified empty. Missing relevant day keeps only this issuer pending."
+      ]
+    },
+    {
+      "id": "market-issuer_event_117",
+      "service": "findata",
+      "command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "events",
+        "--product",
+        "117",
+        "--stock-code",
+        "{symbol}",
+        "--start",
+        "{start}",
+        "--end",
+        "{end}"
+      ],
+      "interval_seconds": 21600,
+      "ttl_seconds": 172800,
+      "timeout_seconds": 3600,
+      "products": [
+        117
+      ],
+      "depends_on": [],
+      "universe": "a",
+      "lookback_days": 3660,
+      "universe_command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "universe",
+        "--kind",
+        "a"
+      ],
+      "prerequisite_facts": [
+        "Collector checks physical complete announcement day batches across this exact issuer request window, scope denominator and checksums before any result including verified empty. Missing relevant day keeps only this issuer pending."
+      ]
+    },
+    {
+      "id": "market-issuer_event_120",
+      "service": "findata",
+      "command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "events",
+        "--product",
+        "120",
+        "--stock-code",
+        "{symbol}",
+        "--start",
+        "{start}",
+        "--end",
+        "{end}"
+      ],
+      "interval_seconds": 21600,
+      "ttl_seconds": 172800,
+      "timeout_seconds": 3600,
+      "products": [
+        120
+      ],
+      "depends_on": [],
+      "universe": "a",
+      "lookback_days": 3660,
+      "universe_command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "universe",
+        "--kind",
+        "a"
+      ],
+      "prerequisite_facts": [
+        "Collector checks physical complete announcement day batches across this exact issuer request window, scope denominator and checksums before any result including verified empty. Missing relevant day keeps only this issuer pending."
+      ]
+    },
+    {
+      "id": "market-issuer_event_121",
+      "service": "findata",
+      "command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "events",
+        "--product",
+        "121",
+        "--stock-code",
+        "{symbol}",
+        "--start",
+        "{start}",
+        "--end",
+        "{end}"
+      ],
+      "interval_seconds": 21600,
+      "ttl_seconds": 172800,
+      "timeout_seconds": 3600,
+      "products": [
+        121
+      ],
+      "depends_on": [],
+      "universe": "a",
+      "lookback_days": 3660,
+      "universe_command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "universe",
+        "--kind",
+        "a"
+      ],
+      "prerequisite_facts": [
+        "Collector checks physical complete announcement day batches across this exact issuer request window, scope denominator and checksums before any result including verified empty. Missing relevant day keeps only this issuer pending."
+      ]
+    },
+    {
+      "id": "market-stock_major_holders",
+      "service": "findata",
+      "command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "market",
+        "--dataset",
+        "stock_major_holders",
+        "--subject",
+        "{symbol}",
+        "--start",
+        "{start}",
+        "--end",
+        "{end}"
+      ],
+      "interval_seconds": 86400,
+      "ttl_seconds": 172800,
+      "timeout_seconds": 900,
+      "products": [
+        118
+      ],
+      "depends_on": [],
+      "universe": "a",
+      "lookback_days": 0,
+      "universe_command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "universe",
+        "--kind",
+        "a"
+      ]
+    },
+    {
+      "id": "market-announcement-catalog",
+      "service": "findata",
+      "command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "catalog",
+        "--day",
+        "{day}"
+      ],
+      "interval_seconds": 86400,
+      "ttl_seconds": 172800,
+      "timeout_seconds": 900,
+      "lookback_days": 3660,
+      "products": [
+        63,
+        95,
+        96,
+        98,
+        108,
+        109,
+        112,
+        114,
+        117,
+        120,
+        121,
+        168,
+        169,
+        170,
+        222
+      ],
+      "depends_on": [],
+      "universe": "catalog_days",
+      "universe_command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "catalog-universe",
+        "--start",
+        "{start}",
+        "--end",
+        "{end}"
+      ]
+    },
+    {
+      "id": "market-issuer_event_63",
+      "service": "findata",
+      "command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "events",
+        "--product",
+        "63",
+        "--stock-code",
+        "{symbol}",
+        "--start",
+        "{start}",
+        "--end",
+        "{end}"
+      ],
+      "interval_seconds": 21600,
+      "ttl_seconds": 172800,
+      "timeout_seconds": 3600,
+      "products": [
+        63
+      ],
+      "depends_on": [],
+      "universe": "a",
+      "lookback_days": 3660,
+      "universe_command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "universe",
+        "--kind",
+        "a"
+      ],
+      "prerequisite_facts": [
+        "Collector checks physical complete announcement day batches across this exact issuer request window, scope denominator and checksums before any result including verified empty. Missing relevant day keeps only this issuer pending."
+      ]
+    },
+    {
+      "id": "market-stock_forecasts",
+      "service": "findata",
+      "command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "market",
+        "--dataset",
+        "stock_forecasts",
+        "--subject",
+        "{symbol}",
+        "--start",
+        "{start}",
+        "--end",
+        "{end}"
+      ],
+      "interval_seconds": 21600,
+      "ttl_seconds": 172800,
+      "timeout_seconds": 900,
+      "products": [
+        125,
+        146,
+        282,
+        283,
+        284,
+        285
+      ],
+      "depends_on": [],
+      "universe": "a",
+      "lookback_days": 3660,
+      "universe_command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "universe",
+        "--kind",
+        "a"
+      ]
+    },
+    {
+      "id": "market-issuer-event-109",
+      "service": "findata",
+      "command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "events",
+        "--product",
+        "109",
+        "--stock-code",
+        "{symbol}",
+        "--start",
+        "{start}",
+        "--end",
+        "{end}"
+      ],
+      "interval_seconds": 21600,
+      "ttl_seconds": 172800,
+      "timeout_seconds": 3600,
+      "products": [
+        109
+      ],
+      "depends_on": [],
+      "universe": "a",
+      "lookback_days": 3660,
+      "universe_command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "universe",
+        "--kind",
+        "a"
+      ],
+      "prerequisite_facts": [
+        "Collector checks physical complete announcement day batches across this exact issuer request window, scope denominator and checksums before any result including verified empty. Missing relevant day keeps only this issuer pending."
+      ]
+    },
+    {
+      "id": "market-issuer-event-112",
+      "service": "findata",
+      "command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "events",
+        "--product",
+        "112",
+        "--stock-code",
+        "{symbol}",
+        "--start",
+        "{start}",
+        "--end",
+        "{end}"
+      ],
+      "interval_seconds": 21600,
+      "ttl_seconds": 172800,
+      "timeout_seconds": 3600,
+      "products": [
+        112
+      ],
+      "depends_on": [],
+      "universe": "a",
+      "lookback_days": 3660,
+      "universe_command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "universe",
+        "--kind",
+        "a"
+      ],
+      "prerequisite_facts": [
+        "Collector checks physical complete announcement day batches across this exact issuer request window, scope denominator and checksums before any result including verified empty. Missing relevant day keeps only this issuer pending."
+      ]
+    },
+    {
+      "id": "market-issuer-event-114",
+      "service": "findata",
+      "command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "events",
+        "--product",
+        "114",
+        "--stock-code",
+        "{symbol}",
+        "--start",
+        "{start}",
+        "--end",
+        "{end}"
+      ],
+      "interval_seconds": 21600,
+      "ttl_seconds": 172800,
+      "timeout_seconds": 3600,
+      "products": [
+        114
+      ],
+      "depends_on": [],
+      "universe": "a",
+      "lookback_days": 3660,
+      "universe_command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "universe",
+        "--kind",
+        "a"
+      ],
+      "prerequisite_facts": [
+        "Collector checks physical complete announcement day batches across this exact issuer request window, scope denominator and checksums before any result including verified empty. Missing relevant day keeps only this issuer pending."
+      ]
+    },
+    {
+      "id": "market-aggregate-125",
+      "service": "findata",
+      "command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "aggregate",
+        "--product",
+        "125",
+        "--code",
+        "{symbol}",
+        "--start",
+        "{start}",
+        "--end",
+        "{end}"
+      ],
+      "interval_seconds": 21600,
+      "ttl_seconds": 172800,
+      "timeout_seconds": 3600,
+      "products": [
+        125
+      ],
+      "depends_on": [
+        "market-industry_tree",
+        "market-industry_members"
+      ],
+      "universe": "industry",
+      "lookback_days": 0,
+      "universe_command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "universe",
+        "--kind",
+        "industry"
+      ],
+      "prerequisite_facts": [
+        "market-industry_tree",
+        "market-industry_members",
+        "financial-income",
+        "financial-bs",
+        "market-stock_forecasts"
+      ],
+      "dependency_mode": "scope"
+    },
+    {
+      "id": "market-aggregate-144",
+      "service": "findata",
+      "command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "aggregate",
+        "--product",
+        "144",
+        "--code",
+        "{symbol}",
+        "--start",
+        "{start}",
+        "--end",
+        "{end}"
+      ],
+      "interval_seconds": 21600,
+      "ttl_seconds": 172800,
+      "timeout_seconds": 3600,
+      "products": [
+        144
+      ],
+      "depends_on": [
+        "market-industry_tree",
+        "market-industry_members"
+      ],
+      "universe": "industry",
+      "lookback_days": 0,
+      "universe_command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "universe",
+        "--kind",
+        "industry"
+      ],
+      "prerequisite_facts": [
+        "market-industry_tree",
+        "market-industry_members",
+        "market-concept_tree",
+        "market-stock_concepts",
+        "market-a_daily_basic"
+      ],
+      "dependency_mode": "scope"
+    },
+    {
+      "id": "market-aggregate-145",
+      "service": "findata",
+      "command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "aggregate",
+        "--product",
+        "145",
+        "--code",
+        "{symbol}",
+        "--start",
+        "{start}",
+        "--end",
+        "{end}"
+      ],
+      "interval_seconds": 21600,
+      "ttl_seconds": 172800,
+      "timeout_seconds": 3600,
+      "products": [
+        145
+      ],
+      "depends_on": [
+        "market-industry_tree",
+        "market-industry_members"
+      ],
+      "universe": "industry",
+      "lookback_days": 1095,
+      "universe_command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "universe",
+        "--kind",
+        "industry"
+      ],
+      "prerequisite_facts": [
+        "market-industry_tree",
+        "market-industry_members",
+        "financial-income",
+        "financial-bs"
+      ],
+      "dependency_mode": "scope"
+    },
+    {
+      "id": "market-aggregate-146",
+      "service": "findata",
+      "command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "aggregate",
+        "--product",
+        "146",
+        "--code",
+        "{symbol}",
+        "--start",
+        "{start}",
+        "--end",
+        "{end}"
+      ],
+      "interval_seconds": 21600,
+      "ttl_seconds": 172800,
+      "timeout_seconds": 3600,
+      "products": [
+        146
+      ],
+      "depends_on": [
+        "market-industry_tree",
+        "market-industry_members"
+      ],
+      "universe": "industry",
+      "lookback_days": 1095,
+      "universe_command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "universe",
+        "--kind",
+        "industry"
+      ],
+      "prerequisite_facts": [
+        "market-industry_tree",
+        "market-industry_members",
+        "financial-income",
+        "financial-bs",
+        "market-stock_forecasts"
+      ],
+      "dependency_mode": "scope"
+    },
+    {
+      "id": "market-aggregate-159",
+      "service": "findata",
+      "command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "aggregate",
+        "--product",
+        "159",
+        "--code",
+        "{symbol}",
+        "--start",
+        "{start}",
+        "--end",
+        "{end}"
+      ],
+      "interval_seconds": 21600,
+      "ttl_seconds": 172800,
+      "timeout_seconds": 3600,
+      "products": [
+        159
+      ],
+      "depends_on": [
+        "base-indexes"
+      ],
+      "universe": "index",
+      "lookback_days": 1095,
+      "universe_command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "universe",
+        "--kind",
+        "index"
+      ],
+      "prerequisite_facts": [
+        "market-index_weights",
+        "financial-income",
+        "financial-bs"
+      ],
+      "dependency_mode": "scope"
+    },
+    {
+      "id": "market-etf_daily",
+      "service": "findata",
+      "command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "market",
+        "--dataset",
+        "etf_daily",
+        "--subject",
+        "{symbol}",
+        "--start",
+        "{start}",
+        "--end",
+        "{end}"
+      ],
+      "interval_seconds": 21600,
+      "ttl_seconds": 172800,
+      "timeout_seconds": 1800,
+      "products": [
+        224,
+        225,
+        227,
+        228,
+        229,
+        230,
+        231,
+        232
+      ],
+      "depends_on": [
+        "base-etf"
+      ],
+      "universe": "etf",
+      "lookback_days": 3660,
+      "universe_command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "universe",
+        "--kind",
+        "etf"
+      ]
+    },
+    {
+      "id": "market-etf_factor",
+      "service": "findata",
+      "command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "market",
+        "--dataset",
+        "etf_factor",
+        "--subject",
+        "{symbol}",
+        "--start",
+        "{start}",
+        "--end",
+        "{end}"
+      ],
+      "interval_seconds": 21600,
+      "ttl_seconds": 172800,
+      "timeout_seconds": 1800,
+      "products": [
+        225
+      ],
+      "depends_on": [
+        "base-etf"
+      ],
+      "universe": "etf",
+      "lookback_days": 3660,
+      "universe_command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "universe",
+        "--kind",
+        "etf"
+      ]
+    },
+    {
+      "id": "market-cls-membership",
+      "service": "findata",
+      "command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "cls",
+        "--kind",
+        "membership",
+        "--scope",
+        "{symbol}"
+      ],
+      "interval_seconds": 86400,
+      "ttl_seconds": 172800,
+      "timeout_seconds": 120,
+      "products": [
+        143
+      ],
+      "depends_on": [
+        "base-equity"
+      ],
+      "universe": "a",
+      "lookback_days": 0,
+      "universe_command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "universe",
+        "--kind",
+        "a"
+      ]
+    },
+    {
+      "id": "market-cls-plate",
+      "service": "findata",
+      "command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "cls",
+        "--kind",
+        "plate",
+        "--scope",
+        "{symbol}"
+      ],
+      "interval_seconds": 60,
+      "ttl_seconds": 300,
+      "timeout_seconds": 120,
+      "products": [
+        124,
+        127,
+        130
+      ],
+      "depends_on": [
+        "base-equity"
+      ],
+      "universe": "cls",
+      "lookback_days": 0,
+      "universe_command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "cls-universe"
+      ],
+      "prerequisite_facts": [
+        "individual latest complete cls_memberships; quote own full  breadth==stocks denominator"
+      ],
+      "inventory_semantics": "known collected CLS scopes, not all vendor market; public127 requires explicit codes"
+    }
+  ]
+}

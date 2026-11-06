@@ -13,6 +13,7 @@ from open_products.contracts import compile_model
 
 NUMBERS = {190,191,193,196,200,218,219,220,221,276,277,281,286,287,291,299}
 DATES = {190:'date',191:'date',193:'date',196:'endDt',200:'endDate',218:'endDate',219:'endDate',220:'endDate',221:'date',281:'reportDateEnd',286:'tradeDate',287:'tradeDate',299:'tradeDate'}
+EXTENSIONS = {}
 ROWS = {}
 for _n in NUMBERS:
     _data = reviewed.ENTRIES['api-'+str(_n)]['responseSchema']['properties']['data']
@@ -67,10 +68,17 @@ def _rows(conn, sql, params=()):
 
 
 def scopes(number, query):
-    kinds = {221:('stock','stockCode','stockCodes'),276:('stock','stockCode','stockCodes'),
+    profile=EXTENSIONS.get(number,{})
+    if profile.get('indicator_selector'):
+        selector=profile['indicator_selector'];values=query.get(selector) or sorted(profile['allowed'][selector])
+        if not values or len(values)>50 or len(values)!=len(set(values)):
+            raise ValueError('Invalid indicator scope')
+        return 'indicator',[str(value) for value in values]
+    kinds = {number: profile['scope'] for number,profile in EXTENSIONS.items() if profile.get('scope')}
+    kinds.update({221:('stock','stockCode','stockCodes'),276:('stock','stockCode','stockCodes'),
              281:('stock','stockCode','stockCodes'),286:('future','futureCode','futureCodes'),
              287:('future','futureCode','futureCodes'),291:('bond','bondCode','bondCodes'),
-             299:('spot','spotCode','spotCodes')}
+             299:('spot','spotCode','spotCodes')})
     if number not in kinds:
         return 'global',['*']
     kind,single,multiple = kinds[number]
@@ -86,7 +94,8 @@ def scopes(number, query):
 def validate_query(number, query):
     if number not in NUMBERS:
         raise ValueError('Unsupported native product')
-    parsed = reviewed.MODELS['api-'+str(number)][0].model_validate(query).model_dump(mode='json',exclude_none=True)
+    request_model = EXTENSIONS[number]['request'] if number in EXTENSIONS else reviewed.MODELS['api-'+str(number)][0]
+    parsed = request_model.model_validate(query).model_dump(mode='json',exclude_none=True)
     if any(isinstance(query.get(key),bool) for key in ('pageNum','pageSize','klinePeriod')):
         raise ValueError('Boolean query number')
     if number == 281 and parsed.get('productCodes'):
@@ -112,18 +121,27 @@ def validate_query(number, query):
         from .supplementary_eia import SERIES
         if not set(parsed.get('indicatorCodes') or SERIES[number])<=set(SERIES[number]):
             raise ValueError('Unsupported official EIA indicator')
+    if number in EXTENSIONS:
+        profile=EXTENSIONS[number]
+        for field, allowed in profile.get('allowed',{}).items():
+            values=parsed.get(field)
+            if values and not set(values if isinstance(values,list) else [values])<=set(allowed):
+                raise ValueError('Unsupported source indicator/market')
+        scope=profile.get('scope')
+        if scope and parsed.get(scope[1]) is not None and parsed.get(scope[2]) is not None:
+            raise ValueError('Conflicting product selectors')
     scopes(number,parsed)
     return parsed
 
 
-def publish(conn, number, records, *, scope_kind,scope_key,start,end,source,method,evidence,units,ttl=86400):
+def publish(conn, number, records, *, scope_kind,scope_key,start,end,source,method,evidence,units,ttl=86400,commit=True,source_expiry=None):
     """Atomic validated publication of real observations; no arbitrary SQL."""
     if number not in NUMBERS or not 0<ttl<=604800 or isinstance(ttl,bool):
         raise ValueError('Invalid product/freshness')
     start,end = date.fromisoformat(start).isoformat(),date.fromisoformat(end).isoformat()
     if start>end or not source or not method or not units or len(records)>100000:
         raise ValueError('Invalid source window')
-    if scope_kind not in {'global','stock','future','bond','spot'} or len(scope_key)>128:
+    if scope_kind not in {'global','stock','future','bond','spot','fund','market','indicator'} or len(scope_key)>128:
         raise ValueError('Invalid source role')
     if not records:
         raise ValueError('An unobserved upstream empty result is not a ready dataset')
@@ -138,7 +156,9 @@ def publish(conn, number, records, *, scope_kind,scope_key,start,end,source,meth
         when = row.get(DATES.get(number,''))
         if when is not None and not start<=date.fromisoformat(when).isoformat()<=end:
             raise ValueError('Observation outside verified window')
-        code = row.get('stockCode',row.get('stockOde',row.get('futureCode',row.get('bondCode',row.get('spotCode')))))
+        code = next((row[key] for key in ('stockCode','stockOde','futureCode','bondCode','spotCode','fundCode','marketName') if key in row),None)
+        if scope_kind=='indicator':
+            code=str(row.get('indCode',row.get('indicatorCode',row.get('indexCode'))))
         if scope_kind!='global' and code!=scope_key:
             raise ValueError('Observation role mismatch')
         if any(isinstance(v,float) and not math.isfinite(v) for v in row.values()):
@@ -147,22 +167,27 @@ def publish(conn, number, records, *, scope_kind,scope_key,start,end,source,meth
         size += len(payload.encode())
         if size>12000000 or len(payload.encode())>1000000:
             raise ValueError('Observation budget exceeded')
-        prepared.append((key,when,code,str(row.get('indCode',row.get('indicatorCode',''))) or None,
+        prepared.append((key,when,code,str(row.get('indCode',row.get('indicatorCode',row.get('indexCode','')))) or None,
                          row.get('currencyCode'),row.get('industryCode'),row.get('industryName'),payload))
     stamp,batch = time.time(),uuid.uuid4().hex
+    expiry = stamp + ttl
+    if source_expiry is not None:
+        if type(source_expiry) not in (int,float) or not math.isfinite(source_expiry) or source_expiry <= stamp:
+            raise ValueError('Invalid or expired source evidence')
+        expiry = min(expiry, source_expiry)
     try:
         conn.execute('INSERT INTO open_supplementary_batch VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)',
                      (batch,number,scope_kind,scope_key,start,end,source,method,
-                      hashlib.sha256(canonical(evidence).encode()).hexdigest(),canonical(units),stamp,stamp+ttl,len(prepared)))
+                      hashlib.sha256(canonical(evidence).encode()).hexdigest(),canonical(units),stamp,expiry,len(prepared)))
         for row in prepared:
             values = (batch, *row)
             conn.execute('INSERT INTO open_supplementary_fact VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)',
                          (*values, _checksum(values)))
-        conn.commit()
+        if commit:conn.commit()
     except BaseException:
         conn.rollback()
         raise
-    return {'batch':batch,'rows':len(records),'product':number}
+    return {'batch':batch,'rows':len(records),'product':number,'observed_at':stamp,'valid_until':expiry}
 
 
 MEASURES = {
@@ -172,6 +197,19 @@ MEASURES = {
     276: ('stockName',), 277: ('industryName',), 281: ('productIncome','productProfit'),
     286: ('closePrice',), 287: ('warehouseReceiptQuantity',), 291: ('bondName',), 299: ('lastPrice',),
 }
+
+
+def register(profiles):
+    """Register finite source-owned profiles at import, never from HTTP input."""
+    for number,profile in profiles.items():
+        if number in NUMBERS and number not in EXTENSIONS:
+            raise ValueError('Existing source profile cannot be replaced')
+        NUMBERS.add(number)
+        EXTENSIONS[number]=profile
+        ROWS[number]=profile['row']
+        MEASURES[number]=profile['measures']
+        if profile.get('date'):
+            DATES[number]=profile['date']
 
 
 def _business_fact(number, row):
@@ -279,7 +317,7 @@ def read(conn, number, query):
     conditions=['revision_rank=1']
     if strict and number in DATES:
         conditions.extend(['event_date>=%s','event_date<=%s']);params.extend((start,end))
-    for key,column in (('indCodes','indicator_code'),('indicatorCodes','indicator_code'),('currencyCode','currency_code')):
+    for key,column in (('indCodes','indicator_code'),('indicatorCodes','indicator_code'),('indexCodes','indicator_code'),('currencyCode','currency_code')):
         values=query.get(key)
         if values:
             conditions.append(column+' IN ('+','.join('%s' for _ in values)+')');params.extend(values)
@@ -288,6 +326,22 @@ def read(conn, number, query):
     if query.get('industryName'):
         conditions.append("match_text LIKE %s ESCAPE '!'")
         params.append('%'+query['industryName'].replace('!','!!').replace('%','!%').replace('_','!_')+'%')
+    for argument, field, mode in EXTENSIONS.get(number, {}).get('string_filters', ()):
+        value = query.get(argument)
+        if value is None:
+            continue
+        if not isinstance(value, str) or not 1 <= len(value) <= 200:
+            raise ValueError('Invalid text selector')
+        from core.db_config import is_mysql
+        expression = "JSON_EXTRACT(payload_json,'$." + field + "')"
+        if is_mysql():
+            expression = 'JSON_UNQUOTE(' + expression + ')'
+        if mode == 'contains':
+            conditions.append(expression + " LIKE %s ESCAPE '!'")
+            params.append('%' + value.replace('!', '!!').replace('%', '!%').replace('_', '!_') + '%')
+        else:
+            conditions.append(expression + '=%s')
+            params.append(value)
     if number==286:
         conditions.append("JSON_EXTRACT(payload_json,'$.klinePeriod')=%s");params.append(query.get('klinePeriod',1))
     cte=('WITH ranked AS (SELECT f.*,ROW_NUMBER() OVER(PARTITION BY f.record_key ORDER BY b.recorded_at DESC,f.batch_id DESC) revision_rank '

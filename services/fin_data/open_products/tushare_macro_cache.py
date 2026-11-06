@@ -4,6 +4,7 @@ Raw provider columns, checksums, revisions and complete request windows are
 retained. No economic series is inferred from a similarly named column.
 """
 from __future__ import annotations
+from clients.tushare_transport import post as tushare_post
 from calendar import monthrange
 from datetime import date,datetime,timezone
 import hashlib
@@ -66,10 +67,10 @@ def fetch(kind,start_month,end_month,token,client=None):
     validate_window(kind,start_month,end_month)
     payload={'api_name':APIS[kind],'token':token,'params':{'start_m':start_month,'end_m':end_month},'fields':FIELDS[kind]}
     if client is not None:
-        response=client.post('https://api.tushare.pro',json=payload,timeout=30);response.raise_for_status();body=response.json()
+        response=tushare_post(client,json=payload,timeout=30);response.raise_for_status();body=response.json()
     else:
         with httpx.Client(timeout=30,follow_redirects=False) as http:
-            response=http.post('https://api.tushare.pro',json=payload);response.raise_for_status();body=response.json()
+            response=tushare_post(http,json=payload);response.raise_for_status();body=response.json()
     if body.get('code')!=0:raise RuntimeError('Tushare request rejected; check API permission and provider status')
     data=body.get('data') or {};fields=data.get('fields');items=data.get('items')
     if not isinstance(fields,list) or not isinstance(items,list) or 'month' not in [str(f).lower() for f in fields] or len(items)>=2000:
@@ -114,6 +115,9 @@ def read(conn,kind,start,end,codes):
                 (APIS[kind],start[:7].replace('-',''),end[:7].replace('-','')))
     window=cur.fetchone()
     if not window:return None
+    observed=datetime.fromisoformat(str(window["collected_at"]))
+    if observed.tzinfo is None:observed=observed.replace(tzinfo=timezone.utc)
+    if not 0<=(datetime.now(timezone.utc)-observed).total_seconds()<604800:raise LookupError("Monthly source snapshot expired")
     first=window['start_month'][:4]+'-'+window['start_month'][4:]+'-01'
     last_month=window['end_month'];year,month=int(last_month[:4]),int(last_month[4:])
     last=date(year,month,monthrange(year,month)[1]).isoformat()

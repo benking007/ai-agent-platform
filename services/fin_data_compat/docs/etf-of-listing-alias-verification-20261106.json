@@ -1,0 +1,32 @@
+{
+  "source": "existing audited official etf_basic raw snapshot; offline reapply, no network",
+  "raw_source": {
+    "cname": "华夏国证储能电池交易型开放式指数证券投资基金",
+    "csname": "华夏国证储能电池ETF",
+    "custod_name": "中信银行股份有限公司",
+    "etf_type": "纯境内",
+    "exchange": "SZ",
+    "extname": "华夏国证储能电池ETF",
+    "index_code": "980027.SZ",
+    "index_name": "国证储能电池",
+    "list_date": "20260828",
+    "list_status": "L",
+    "mgr_name": "华夏基金",
+    "mgt_fee": 0.15,
+    "setup_date": "20260819",
+    "ts_code": "158008.OF"
+  },
+  "governed": {
+    "symbol": "158008.SZ",
+    "code": "158008",
+    "name": "华夏国证储能电池ETF",
+    "asset_type": "ETF",
+    "instrument_type": "etf",
+    "governance_flag": "active",
+    "source_priority": "1"
+  },
+  "audit_raw_count": 1913,
+  "canonical_unique_count": 1906,
+  "normalization_rule": "exact source exchange SZ and actual list_date 20260828+statusL; raw same-field OF/SZ duplicate collapses; no prefix inference",
+  "remote_writes": false
+}

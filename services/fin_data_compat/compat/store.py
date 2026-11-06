@@ -15,7 +15,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from .errors import APIError
-from . import policies
+from . import policies, telemetry
 
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 
@@ -117,6 +117,8 @@ class Store:
                 conn.execute(statement)
             for statement in policies.SCHEMA:
                 conn.execute(statement)
+            for statement in telemetry.DDL:
+                conn.execute(statement)
             for name, (table, columns) in INDEXES.items():
                 if self.mysql:
                     found = conn.execute("SELECT 1 FROM information_schema.statistics WHERE table_schema=? AND table_name=? AND index_name=?", (self.settings.database, table, name)).fetchone()
@@ -124,6 +126,13 @@ class Store:
                         conn.execute(f"CREATE INDEX {name} ON {table} ({columns})")
                 else:
                     conn.execute(f"CREATE INDEX IF NOT EXISTS {name} ON {table} ({columns})")
+            name = "ix_request_outcomes_recorded"
+            if self.mysql:
+                if not conn.execute("SELECT 1 FROM information_schema.statistics WHERE table_schema=? AND table_name=? AND index_name=?",
+                                    (self.settings.database, "request_outcomes", name)).fetchone():
+                    conn.execute(f"CREATE INDEX {name} ON request_outcomes(recorded_at)")
+            else:
+                conn.execute(f"CREATE INDEX IF NOT EXISTS {name} ON request_outcomes(recorded_at)")
 
     def _principal(self, conn, principal_id):
         lock = " FOR UPDATE" if self.mysql else ""
@@ -245,7 +254,7 @@ class Store:
     def _expire(conn, principal_id, now):
         conn.execute("UPDATE api_requests SET status='failed',http_status=503,completed_at=? WHERE principal_id=? AND status='pending' AND expires_at<=?", (now, principal_id, now))
 
-    def admit(self, raw, operation, *, reference_id=None, level=1, default_units=1):
+    def admit(self, raw, operation, *, reference_id=None, level=1, default_units=1, no_additional_charge=False):
         key_id = raw[4:].split(".", 1)[0] if raw.startswith("ivk_") else ""
         if len(raw) > 256 or len(key_id) != 32:
             raise APIError(401, 40101, "apiKey 无效或已失效")
@@ -268,7 +277,8 @@ class Store:
                     retry = max(1, int(61 - (now - row["rate_start"])))
                     raise APIError(429, 42901, "请求过于频繁，请稍后重试", headers={"Retry-After": str(retry)})
             day, reset = day_info(now)
-            units = policies.admission(conn,principal,key,day,reference_id or operation,level,default_units)
+            units = policies.admission(conn,principal,key,day,reference_id or operation,level,default_units,
+                                       no_additional_charge=no_additional_charge)
             counts = conn.execute("SELECT status,COUNT(*) AS n FROM api_requests WHERE principal_id=? AND request_day=? GROUP BY status", (principal["id"], day)).fetchall()
             used = {row["status"]: row["n"] for row in counts}
             if used.get("succeeded", 0) + used.get("pending", 0) >= principal["daily_limit"]:
@@ -286,10 +296,39 @@ class Store:
                          (rid,units,reference_id or operation))
             return rid
 
-    def finalize(self, rid, status):
+    def finalize(self, rid, status, *, outcome=None):
         with self.transaction() as conn:
-            conn.execute("UPDATE api_requests SET status=?,http_status=?,completed_at=? WHERE id=? AND status='pending'",
+            changed = conn.execute("UPDATE api_requests SET status=?,http_status=?,completed_at=? WHERE id=? AND status='pending'",
                          ("succeeded" if status == 200 else "failed", status, time.time(), rid))
+            if outcome and changed.rowcount == 1:
+                telemetry.record(conn, reservation_id=rid, status=status, **outcome)
+
+    def record_outcome(self, status, **outcome):
+        with self.transaction() as conn:
+            telemetry.record(conn, reservation_id=None, status=status, **outcome)
+
+    def metrics(self):
+        with self.transaction() as conn:
+            return telemetry.prometheus([dict(row) for row in conn.execute("SELECT * FROM request_metrics").fetchall()])
+
+    def diagnostic(self, trace_id):
+        with self.transaction() as conn:
+            row = conn.execute("SELECT * FROM request_outcomes WHERE trace_id=?", (trace_id,)).fetchone()
+            return dict(row) if row else None
+
+    def readiness(self):
+        """Validate explicit migrations, not merely that the DB accepts TCP."""
+        with self.transaction() as conn:
+            for table in ("principals", "api_keys", "api_requests", "request_costs", "request_outcomes", "request_metrics"):
+                conn.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone()
+        return True
+
+    def prune_diagnostics(self, days=30):
+        if not 7 <= days <= 365:
+            raise ValueError("diagnostic retention must be 7..365 days")
+        with self.transaction() as conn:
+            # Cumulative metric buckets remain intact after raw traces expire.
+            conn.execute("DELETE FROM request_outcomes WHERE recorded_at<?", (time.time() - days * 86400,))
 
     def usage(self, principal_id):
         now = time.time()

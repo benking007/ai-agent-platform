@@ -1,0 +1,57 @@
+{
+  "version": 1,
+  "service": "findata",
+  "jobs": [
+    {
+      "id": "native-issuer-chain",
+      "service": "findata",
+      "products": [
+        278,
+        279,
+        280
+      ],
+      "command": [
+        "python",
+        "-m",
+        "open_products.chain_worker",
+        "issuer",
+        "--announcement-id",
+        "{announcement_id}"
+      ],
+      "interval_seconds": 86400,
+      "ttl_seconds": 604800,
+      "timeout_seconds": 1800,
+      "universe": "issuer-disclosures",
+      "universe_command": [
+        "python",
+        "-m",
+        "open_products.chain_worker",
+        "universe"
+      ],
+      "lookback_days": 3660,
+      "depends_on": [],
+      "prerequisite_facts": "verified nonexpired issuer PDF archive, finite literal-pattern evidence",
+      "env_required": []
+    },
+    {
+      "id": "native-lme-closing-stock",
+      "service": "findata",
+      "products": [
+        289
+      ],
+      "command": [
+        "python",
+        "-m",
+        "open_products.chain_worker",
+        "lme"
+      ],
+      "interval_seconds": 86400,
+      "ttl_seconds": 604800,
+      "timeout_seconds": 1800,
+      "universe": "global",
+      "lookback_days": 3660,
+      "depends_on": [],
+      "env_required": []
+    }
+  ]
+}

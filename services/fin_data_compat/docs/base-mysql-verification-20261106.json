@@ -1,0 +1,11 @@
+{
+  "status": "passed",
+  "server": "13.0.2-MariaDB",
+  "table_count": 21,
+  "existing_role": {
+    "instrument_type": "etf",
+    "governance_flag": "active",
+    "asset_type": "ETF"
+  },
+  "schema_scope": "isolated local empty database only"
+}

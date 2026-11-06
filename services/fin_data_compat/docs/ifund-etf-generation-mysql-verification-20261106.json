@@ -1,0 +1,40 @@
+{
+  "status": "passed",
+  "engine": "isolated_local_mariadb",
+  "schema_version": 6,
+  "production_database_writes": false,
+  "checks": [
+    "complete_base_and_fourteen_product_tables_migration_idempotent_mysql",
+    "actual_29_and_552_mapping_rows_consistent_snapshot_forward_reverse_authenticated_http_mysql",
+    "physical_other_page_missing_rejected_and_rebuilt_not_reblessed_mysql",
+    "real_full_1733_etf_denominator_missing_scopes_refuses_publication_mysql"
+  ],
+  "controlled_real_fact_http": [
+    {
+      "product": 142,
+      "forward_total": 29,
+      "reverse_total": 1,
+      "http": [
+        200,
+        200
+      ],
+      "one_generation": true,
+      "controlled_test_cohort": 2,
+      "cohort_not_claimed_as_national": true
+    },
+    {
+      "product": 143,
+      "forward_total": 552,
+      "reverse_total": 1,
+      "http": [
+        200,
+        200
+      ],
+      "one_generation": true,
+      "controlled_test_cohort": 2,
+      "cohort_not_claimed_as_national": true
+    }
+  ],
+  "national_denominator": 1733,
+  "national_data_warmup_claimed_complete": false
+}

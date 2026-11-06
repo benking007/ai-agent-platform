@@ -1,0 +1,18 @@
+{
+  "number": 192,
+  "source": "nbs",
+  "source_ref": "nbs@www.stats.gov.cn",
+  "units": {
+    "value": "see-source-method"
+  },
+  "ttl_seconds": 604800,
+  "method_version": "official-remaining-v1",
+  "url": "https://www.stats.gov.cn/sj/zxfb/202610/t20261019_1965614.html",
+  "query": {},
+  "discovery_url": "https://www.stats.gov.cn/sj/zxfb/",
+  "title_keywords": [
+    "社会消费品零售总额"
+  ],
+  "max_observation_lag_days": 75,
+  "title_regex": "^20\\d{2}年.*社会消费品零售"
+}

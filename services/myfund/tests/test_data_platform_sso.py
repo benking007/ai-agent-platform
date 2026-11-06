@@ -56,6 +56,17 @@ def exchange(client, redirect, **updates):
                        headers={'X-Data-Platform-Secret':SECRET})
 
 
+def test_readiness_checks_client_secret_callback_and_real_schema(client):
+    endpoint = '/api/auth/data-platform/readiness'
+    params = {'client_id': 'api-docs', 'redirect_uri': CALLBACK}
+    assert client.get(endpoint, params=params).status_code == 401
+    headers = {'X-Data-Platform-Secret': SECRET}
+    assert client.get(endpoint, params={**params, 'redirect_uri': 'https://bad.example'}, headers=headers).status_code == 400
+    result = client.get(endpoint, params=params, headers=headers)
+    assert result.status_code == 200
+    assert result.json()['service'] == 'data-platform-sso'
+
+
 def test_code_is_one_time_and_contains_no_user_token(client):
     grant = authorization(client)
     assert grant.status_code == 200, grant.text

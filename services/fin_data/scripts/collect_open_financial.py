@@ -22,12 +22,18 @@ def collect(conn,kind,symbol,start,end,*,client=None,max_pages=20):
     if kind=='business':
         from financial_products.business import collect as collect_business
         return collect_business(conn,symbol,start,end,client)
-    from financial_products.engine import STATEMENTS,INDICATORS
+    from financial_products.engine import STATEMENTS,INDICATORS,STATEMENT_CONTRACT
     fields={'ts_code','end_date','ann_date','f_ann_date','report_type'}
-    if kind in STATEMENTS:fields.update(STATEMENTS[kind].values())
-    if kind=='income':fields.update({'ebit','ebitda','fin_exp_int_exp'})
+    if kind in STATEMENTS:
+        fields.update(STATEMENTS[kind].values())
+        fields.update(STATEMENT_CONTRACT['pit'][kind].values())
+    if kind=='income':fields.update({'ebit','ebitda','fin_exp_int_exp','rd_exp'})
     if kind=='bs':fields.add('total_share')
-    if kind=='indicator':fields.update(set(INDICATORS.values())-{'apturnover_days'});fields.update({'diluted2_eps','q_eps','q_roe','bps','total_revenue_ps','revenue_ps','ocfps','ebit','ebitda','fcff','fcfe','profit_dedt'})
+    if kind=='indicator':
+        from financial_products.industry import QUARTER_RANKS,KEYS
+        fields.update(set(INDICATORS.values())-{'apturnover_days'});fields.update({'diluted2_eps','q_eps','q_roe','bps','total_revenue_ps','revenue_ps','ocfps','ebit','ebitda','fcff','fcfe','profit_dedt'})
+        fields.update(QUARTER_RANKS.values())
+        fields.update(KEYS.values())
     if kind=='audit':fields={'ts_code','end_date','ann_date','audit_result','audit_fees','audit_agency','audit_sign'}
     if kind=='express':fields={'ts_code','end_date','ann_date','revenue','operate_profit','total_profit','total_assets','total_hldr_eqy_exc_min_int','bps','yoy_sales','yoy_op','yoy_tp','or_last_year','op_last_year','tp_last_year','open_bps'}
     # Indicator and supplemental APIs have no f_ann_date/report_type fields.

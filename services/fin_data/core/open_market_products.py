@@ -27,7 +27,7 @@ CREATE TABLE IF NOT EXISTS open_market_snapshot (
 );
 CREATE TABLE IF NOT EXISTS open_market_record (
  snapshot_id VARCHAR(64) NOT NULL, record_key VARCHAR(64) NOT NULL,
- payload LONGTEXT NOT NULL, PRIMARY KEY(snapshot_id,record_key)
+ payload LONGTEXT NOT NULL, payload_hash VARCHAR(64), PRIMARY KEY(snapshot_id,record_key)
 );
 CREATE TABLE IF NOT EXISTS open_market_snapshot_meta (
  snapshot_id VARCHAR(64) PRIMARY KEY, provider_api VARCHAR(64) NOT NULL,
@@ -38,6 +38,7 @@ CREATE TABLE IF NOT EXISTS open_market_snapshot_meta (
 
 # api, date field, dated query. All names and arguments are operator-reviewed.
 DATASETS = {
+ 'hk_dividends': ('ths_hk_implemented_cash_dividend','ann_date',False),
  'screen_trend': ('platform_daily_screen_v1','trade_date','computed'),
  'screen_pattern': ('platform_daily_screen_v1','trade_date','computed'),
  'screen_volume': ('platform_daily_screen_v1','trade_date','computed'),
@@ -68,6 +69,10 @@ DATASETS = {
  'stock_managers': ('stk_managers','begin_date',False),
  'stock_dividend': ('dividend','ann_date',False),
  'stock_float_holders': ('top10_floatholders','end_date',False),
+ 'stock_major_holders': ('top10_holders','end_date',False),
+ 'stock_forecasts': ('report_rc','report_date',True),
+ 'etf_daily': ('fund_daily','trade_date',True),
+ 'etf_factor': ('fund_adj','trade_date',True),
  'stock_pledges': ('pledge_detail','ann_date',True),
  'stock_repurchase': ('repurchase','ann_date',True),
  'stock_research': ('stk_surv','ann_date',True),
@@ -89,11 +94,26 @@ DATASETS = {
  'rt_index': ('rt_idx_k',None,'realtime'),
  'rt_industry': ('rt_sw_k',None,'realtime'),
 }
+DATASETS.update({'cls_memberships':('cls_public_stock_detail',None,'computed'),'cls_plate':('cls_public_plate_complete',None,'computed')})
+for _aggregate_number in (125,144,145,146,159):
+    DATASETS['aggregate_'+str(_aggregate_number)]=('platform_complete_observed_cohort',None,'computed')
+for _event_number in (63,95,96,98,108,109,112,114,117,120,121):
+    DATASETS['issuer_event_'+str(_event_number)]=('issuer_official_disclosure_excerpt','observed_date','computed')
+
+
+def expected_provider(dataset):
+    return 'cls' if dataset.startswith('cls_') else 'official' if dataset.startswith('eco_') else 'platform' if dataset.startswith('aggregate_') else 'ths' if dataset=='hk_dividends' else 'issuer' if dataset.startswith('issuer_event_') else 'tushare'
 
 
 # Original provider units retained in the raw mirror. Public conversions occur
 # only in a reviewed field mapping; unspecified columns are not inferred.
+DATASETS.update({'rt_feed_stock':('rt_k',None,'computed'),'rt_feed_index':('rt_idx_k',None,'computed'),'rt_feed_industry':('rt_sw_k',None,'computed')})
+
 DATASET_UNITS={
+ 'etf_daily':{'ohlc':'人民币元/份','vol':'Tushare手，公开接口乘100份','amount':'Tushare千元，公开接口乘1000元','history_anchor':'固定1990查询起点的完整已存上市基金历史，不随请求开始日改变'},
+ 'etf_factor':{'adj_factor':'fund_adj官方累计复权因子，不以A股adj_factor替代'},
+ 'stock_forecasts':{'np/op_rt/op_pr/tp':'Tushare原始万元，公开预测统计转CNY元','eps':'元/股','quarter':'原始明确预测报告期YYYYQ4，不从发布日期猜财年','create_time':'供应商更新时间，非首次录入证明'},
+ 'hk_dividends':{'cash_original':'原币/股，currency明确币种','date':'公告/除净/派息/过户原文日期','coverage':'仅实施完成的简单每股现金方案，不含实物/供股/复杂多币种分配'},
  'hk_income':{'monetary_ind_value':'人民币元','eps':'人民币元/股'},
  'hk_balance':{'monetary_ind_value':'人民币元'},
  'hk_cashflow':{'monetary_ind_value':'人民币元'},
@@ -108,7 +128,7 @@ DATASET_UNITS={
  'hk_daily':{'vol':'股','amount':'港币元','price':'港币元'},
  'hk_factor':{'cum_adjfactor':'累计复权因子'},
  'index_daily':{'vol':'手','amount':'千元'},
- 'index_valuation':{'total_mv':'万元','turnover_rate':'百分数'},
+ 'index_valuation':{'total_mv':'人民币元','turnover_rate':'百分数'},
  'stock_block':{'vol':'万股','amount':'万元','price':'人民币元'},
  'stock_moneyflow':{'amount':'万元','vol':'手'},
  'stock_pledges':{'pledge_amount':'万股','holding_amount':'万股','pledged_amount':'万股'},
@@ -139,15 +159,19 @@ def initialize(conn=None):
     try:
         for sql in SCHEMA.split(';'):
             if sql.strip():conn.execute(sql)
+        from core.db_config import is_mysql
+        cur=conn.cursor();cur.execute('SHOW COLUMNS FROM open_market_record' if is_mysql() else 'PRAGMA table_info(open_market_record)')
+        columns={dict(row).get('Field',dict(row).get('name')) for row in cur.fetchall()}
+        if 'payload_hash' not in columns:conn.execute('ALTER TABLE open_market_record ADD COLUMN payload_hash VARCHAR(64)')
         conn.commit()
     finally:
         if owned:conn.close()
 
 
-def save_snapshot(dataset, subject, start, end, rows, *, provider='tushare', conn=None):
+def save_snapshot(dataset, subject, start, end, rows, *, provider='tushare', conn=None, commit=True, captured_at=None):
     """Atomically publish a complete, independently collected source result."""
     if dataset not in DATASETS or len(rows)>200000 or iso(start)>iso(end):raise ValueError('Invalid snapshot')
-    if provider!='tushare':raise ValueError('Only reviewed provider facts are accepted')
+    if provider!=expected_provider(dataset):raise ValueError('Only reviewed provider facts are accepted')
     encoded={};encoded_bytes=0
     for row in rows:
         if not isinstance(row,dict):raise ValueError('Expected provider objects')
@@ -156,41 +180,57 @@ def save_snapshot(dataset, subject, start, end, rows, *, provider='tushare', con
         if len(raw)>200000 or encoded_bytes>MAX_SNAPSHOT_BYTES:raise ValueError('Source snapshot exceeds bounded size')
         encoded[hashlib.sha256((str(len(encoded))+':'+raw).encode()).hexdigest()]=raw
     identity=uuid.uuid4().hex
+    if not commit and conn is None:raise ValueError('External transaction requires a connection')
     owned=conn is None;conn=conn or get_connection()
     try:
-        conn.execute('BEGIN')
+        if commit:conn.execute('BEGIN')
         cur=conn.cursor()
         for key,payload in encoded.items():
-            cur.execute('INSERT INTO open_market_record (snapshot_id,record_key,payload) VALUES (%s,%s,%s)',(identity,key,payload))
+            digest=hashlib.sha256((identity+'\n'+key+'\n'+payload).encode()).hexdigest()
+            cur.execute('INSERT INTO open_market_record (snapshot_id,record_key,payload,payload_hash) VALUES (%s,%s,%s,%s)',(identity,key,payload,digest))
         cur.execute('INSERT INTO open_market_snapshot (snapshot_id,dataset,subject,start_date,end_date,captured_at,row_count,provider) VALUES (%s,%s,%s,%s,%s,%s,%s,%s)',
-                    (identity,dataset,subject,iso(start),iso(end),datetime.now(timezone.utc).isoformat(),len(encoded),provider))
+                    (identity,dataset,subject,iso(start),iso(end),captured_at or datetime.now(timezone.utc).isoformat(),len(encoded),provider))
         cur.execute('INSERT INTO open_market_snapshot_meta (snapshot_id,provider_api,unit_spec,coverage_spec,schema_version) VALUES (%s,%s,%s,%s,%s)',
-                    (identity,DATASETS[dataset][0],json.dumps(DATASET_UNITS.get(dataset,{}),ensure_ascii=False),json.dumps({'start':iso(start),'end':iso(end),'scope':subject,'complete_provider_window':True,'historical_point_in_time':False}), 'market-snapshot-v1'))
-        conn.commit()
+                    (identity,DATASETS[dataset][0],json.dumps(DATASET_UNITS.get(dataset,{}),ensure_ascii=False),json.dumps({'start':iso(start),'end':iso(end),'scope':subject,'complete_provider_window':not dataset.startswith('issuer_event_'),
+                     **({'complete_local_governed_announcement_catalog_window':True} if dataset.startswith('issuer_event_') else {}),'historical_point_in_time':False}), 'market-snapshot-v1'))
+        if commit:conn.commit()
     except BaseException:
-        conn.rollback();raise
+        if commit:conn.rollback()
+        raise
     finally:
         if owned:conn.close()
     return identity
 
 
-def snapshot(dataset, subject, start, end):
-    conn=get_connection()
+def snapshot(dataset, subject, start, end, *, connection=None):
+    owned=connection is None
+    conn=connection or get_connection()
     try:
         cur=conn.cursor()
         cur.execute('SELECT snapshot_id,row_count,provider FROM open_market_snapshot WHERE dataset=%s AND subject=%s AND start_date<=%s AND end_date>=%s ORDER BY captured_at DESC,snapshot_id DESC LIMIT 1',
                     (dataset,subject,iso(start),iso(end)))
         header=cur.fetchone()
-        if not header or header['provider']!='tushare':raise ProductUnavailable('No complete source snapshot')
+        if not header or header['provider']!=expected_provider(dataset):raise ProductUnavailable('No complete source snapshot')
         if type(header['row_count']) is not int or not 0<=header['row_count']<=200000:raise ProductUnavailable('Invalid snapshot manifest size')
-        cur.execute('SELECT COUNT(*) AS n,COALESCE(SUM(LENGTH(payload)),0) AS bytes FROM open_market_record WHERE snapshot_id=%s',(header['snapshot_id'],))
+        from core.db_config import is_mysql
+        byte_length='LENGTH(payload)' if is_mysql() else 'LENGTH(CAST(payload AS BLOB))'
+        cur.execute('SELECT COUNT(*) AS n,COALESCE(SUM('+byte_length+'),0) AS bytes FROM open_market_record WHERE snapshot_id=%s',(header['snapshot_id'],))
         measured=cur.fetchone()
         if measured['n']!=header['row_count'] or measured['bytes']>MAX_SNAPSHOT_BYTES:raise ProductUnavailable('Snapshot exceeds bounded size')
-        cur.execute('SELECT payload FROM open_market_record WHERE snapshot_id=%s ORDER BY record_key',(header['snapshot_id'],))
-        records=[json.loads(r['payload']) for r in cur.fetchall()]
+        cur.execute('SELECT record_key,payload,payload_hash FROM open_market_record WHERE snapshot_id=%s ORDER BY record_key',(header['snapshot_id'],))
+        records=[]
+        for row in cur.fetchall():
+            records.append(verified_payload(header['snapshot_id'],row))
         if len(records)!=header['row_count']:raise ProductUnavailable('Snapshot row count mismatch')
         return records
-    finally:conn.close()
+    finally:
+        if owned:conn.close()
+
+
+def verified_payload(snapshot_id,row):
+    digest=hashlib.sha256((snapshot_id+'\n'+row['record_key']+'\n'+row['payload']).encode()).hexdigest()
+    if not row['payload_hash'] or row['payload_hash']!=digest:raise ProductUnavailable('Snapshot content integrity failed; recollect source')
+    return json.loads(row['payload'])
 
 
 def resolve(code, domain='stock'):
@@ -237,6 +277,7 @@ def mapped(raw, mapping):
 
 # Explicit facts only. Unknown classifications and inferred event dates stay absent.
 RAW_PRODUCTS = {
+ 'hk_dividends':('hk_dividends',{'announceDate':'ann_date','cashDividendPerShareOrig':('cash_original',1),'currencyCode':'currency','reportType':'report_type','exDate':'ex_date','payDate':'pay_date','transferStartDate':'transfer_start','transferEndDate':'transfer_end'}),
  'stock_names':('stock_names',{'changeDate':'start_date','changeReason':'change_reason','stockName':'name'}),
  'stock_company':('stock_company',{'companyCode':'com_id','companyName':'com_name','establishDate':'setup_date','mainBusiness':'main_business','otherBusiness':'business_scope','officeAddress':'office','email':'email','website':'website','businessSummary':'introduction'}),
  'stock_public_placements':('stock_offerings',{'announceDate':'offer_intent_pub_dt','originalHolderShares':('old_sh_pre_plac_qty',1),'onlineIssueShares':('pub_plac_qty',1),'onlineSubscribeShares':('onl_pch_vol',1),'onlineSubscribeCount':('onl_pch_num',1),'onlineSuccessRate':('onl_winning_rate',1),'onlineOversubscription':('onl_pch_excess',1),'backShares':('clw_between_inst_pub',1)}),
@@ -254,7 +295,7 @@ RAW_PRODUCTS = {
  'stock_pledges':('stock_pledges',{'announceDate':'ann_date','shareholderName':'holder_name','pledgeShares':('pledge_amount',1),'holdingShares':('holding_amount',1),'cumPledgeShares':('pledged_amount',1),'holdingRatio':('h_total_ratio',1),'pledgeStartDate':'start_date','pledgeEndDate':'end_date','unpledgeDate':'release_date'}),
  'stock_repurchase':('stock_repurchase',{'planAnnounceDate':'ann_date','buybackProgress':'proc','buybackPriceUpper':('high_limit',1),'buybackPriceLower':('low_limit',1),'buybackEndDate':'end_date'}),
  'stock_research':('stock_research',{'publishDate':'ann_date','researchStartDate':'surv_date','title':'rece_mode','companyReceptionPerson':'recep','researchLocation':'place','researchInstitutionName':'org','irActivityContent':'content'}),
- 'index_valuation':('index_valuation',{'date':'trade_date','indexMarketValue':('total_mv',10000),'pe':('pe_ttm',1),'pb':('pb',1),'turnoverRate':('turnover_rate',1)}),
+ 'index_valuation':('index_valuation',{'date':'trade_date','indexMarketValue':('total_mv',1),'pe':('pe_ttm',1),'pb':('pb',1),'turnoverRate':('turnover_rate',1)}),
 }
 
 
@@ -499,19 +540,29 @@ def dictionaries(product,start,end,filters):
 
 
 def stock_industry(masters,start,end):
-    native=native_stock_industry(masters,end)
-    if native is not None:return native
-    out=[]
+    # Resolve each security independently. One missing native role must not
+    # invalidate verified native roles belonging to the other batch members.
+    out=[];tree=None
     for master in masters:
+        native=native_stock_industry([master],end)
+        if native is not None:out.extend(native);continue
+        from core.current_industry import today
+        if end!=today():raise ProductUnavailable('Current producer membership cannot establish historical parent membership')
         rows=snapshot('stock_industry',master['symbol'],start,end)
-        eligible=[r for r in rows if r.get('ts_code')==master['symbol'] and (not r.get('out_date') or iso(r['out_date'])>=end)]
-        if len(eligible)>1:raise ProductUnavailable('Ambiguous current industry membership')
-        for raw in eligible:
-            row=identity_row(master,'stock')
-            for n in (1,2,3):
-                for suffix,key in [('Code',f'l{n}_code'),('Name',f'l{n}_name')]:
-                    if raw.get(key):row[f'industry{suffix}SwL{n}']=str(raw[key])
-            out.append(row)
+        eligible=[r for r in rows if r.get('ts_code')==master['symbol'] and not r.get('out_date') and r.get('is_new') in (None,'Y')]
+        if len(eligible)!=1:raise ProductUnavailable('Ambiguous/missing current industry membership')
+        if tree is None:tree=snapshot('industry_tree','*','2020-01-01',end)
+        raw=eligible[0];row=identity_row(master,'stock')
+        for n in (1,2,3):
+            key=raw.get('l'+str(n)+'_code')
+            if key is None:continue
+            matches=[node for node in tree if node.get('index_code')==key and node.get('level')=='L'+str(n)]
+            if len(matches)!=1:raise ProductUnavailable('Industry index identity must resolve to one exact taxonomy code and level')
+            node=matches[0]
+            if raw.get('l'+str(n)+'_name') not in (None,node['industry_name']):raise ProductUnavailable('Taxonomy name conflict')
+            row['industryCodeSwL'+str(n)]=node['industry_code'];row['industryNameSwL'+str(n)]=node['industry_name']
+        if len(row)<=2:raise ProductUnavailable('No verified current classification')
+        out.append(row)
     return out
 
 
@@ -535,6 +586,7 @@ def turnover(masters,start,end):
 
 TECH_PRODUCTS={'stock_trend','stock_oscillator','stock_pressure','stock_volume','index_trend','index_oscillator','index_pressure','hk_trend','hk_oscillator','hk_pressure'}
 PRODUCTS=set(RAW_PRODUCTS)|TECH_PRODUCTS|{'stock_executive_changes','industry_financial_overview','industry_financial_ttm','industry_solvency','screen_trend','screen_pattern','screen_volume','flow_screen','market_distribution','market_limit_list','industry_rotation','industry_members_realtime','stock_realtime_merged','stock_adjustment_events','stock_factor_metrics','stock_signals','stock_performance','stock_limit_status','stock_valuation_factors','stock_core_managers','stock_industry_returns','stock_concepts','stock_margin_target','index_members','hk_income','hk_balance','hk_cashflow','hk_turnover','hk_valuation','entities','stock_realtime','stock_realtime_ext','index_realtime','industry_realtime','industry_daily','industry_valuation','industry_turnover','industry_stats','industry_excess','index_summary','index_master','index_daily','hk_adjusted','index_returns','hk_returns','stock_moneyflow','industries','concepts','stock_industry','stock_turnover'}
+PRODUCTS|={'stock_special_notices','stock_unwind_details','stock_unwind_statistics','index_industry_exposure','stock_holding_statistics'}
 
 
 def query(product, codes=(), start='2020-01-01', end=None, page=1, page_size=100, filters=None):
@@ -544,6 +596,7 @@ def query(product, codes=(), start='2020-01-01', end=None, page=1, page_size=100
     if end>datetime.now(timezone(timedelta(hours=8))).date().isoformat():raise ValueError('Future data is not supported')
     domain='index' if product.startswith('index_') else 'hk' if product.startswith('hk_') else 'stock'
     allowed_filters={'screen_trend':{'date','cycleType','signalCodes','matchMode','minTrendScore'},'screen_pattern':{'date','cycleType','patternCodes','statusCodes'},'screen_volume':{'date','cycleType','minVolumePriceScore','priceFeedbacks','signalCodes','matchMode'},'flow_screen':{'date','signalCodes','minAmount','maxAmount','matchMode'},'stock_signals':{'date','signalCodes','signalMatchMode'},'market_limit_list':{'limitFlag'},'stock_managers':{'positionStatus'},'stock_core_managers':{'positionStatus'},'industries':{'industryCode','industryName'},'concepts':{'conceptName'},'entities':{'input'},'industry_members_realtime':{'sortColumn','order'},'industry_realtime':{'sortColumn','order','industryLevel'}}.get(product,set())
+    if product=='index_industry_exposure':allowed_filters={'queryDate','industryLevel','minIndustryWeight'}
     if set(filters)-allowed_filters:raise ValueError('Unsupported filters')
     validate_product_filters(product,filters)
     if 'positionStatus' in filters and filters['positionStatus'] not in {'0','1'}:raise ValueError('Unsupported manager status')
@@ -567,7 +620,13 @@ def query(product, codes=(), start='2020-01-01', end=None, page=1, page_size=100
         masters=[resolve(code,domain) for code in codes]
         if len({x['symbol'] for x in masters})!=len(masters):raise ValueError('Duplicate resolved roles')
     try:
-        if product in {'industry_financial_overview','industry_financial_ttm','industry_solvency'}:items=industry_finance(product,codes,start,end)
+        if product=='stock_holding_statistics':items=holding_statistics(masters,start,end)
+        elif product=='index_industry_exposure':items=index_exposure(masters,iso(filters['queryDate']),filters)
+        elif product.startswith('stock_unwind_'):
+            from core.open_market_unwind import query as unwind_query
+            items=unwind_query(product,masters,start,end)
+        elif product=='stock_special_notices':items=special_notices(masters,start,end)
+        elif product in {'industry_financial_overview','industry_financial_ttm','industry_solvency'}:items=industry_finance(product,codes,start,end)
         elif product.startswith('screen_'):
             from core.open_market_screening import query as screen_query
             items=screen_query(product,iso(filters.get('date') or current_exchange_clock()[1]),filters)
@@ -620,7 +679,7 @@ def query(product, codes=(), start='2020-01-01', end=None, page=1, page_size=100
             items.sort(key=lambda row:(row.get(column),row['industryCode']),reverse=order=='desc')
         else:items.sort(key=lambda r:tuple(str(r.get(k,'')) for k in ('date','publishDate','announceDate','changeDate','startDate','stockCode','indexCode','industryCode','conceptCode'))+(json.dumps(r,sort_keys=True,ensure_ascii=False),))
         total=len(items);offset=(page-1)*page_size
-        return {'source':'open_market_products','product':product,'methodology':TECH_VERSION if product in TECH_PRODUCTS or product=='stock_signals' else 'platform-daily-screen-v1' if product.startswith('screen_') else 'platform-industry-rotation-v1' if product=='industry_rotation' else 'platform-factor-v1' if product=='stock_factor_metrics' else 'industry-annual-complete-mean-v1' if product in {'industry_financial_overview','industry_financial_ttm','industry_solvency'} else 'audited-provider-facts-v1',
+        return {'source':'open_market_products','product':product,'methodology':'platform-recovery-breakout20-v1' if product.startswith('stock_unwind_') else TECH_VERSION if product in TECH_PRODUCTS or product=='stock_signals' else 'platform-daily-screen-v1' if product.startswith('screen_') else 'platform-industry-rotation-v1' if product=='industry_rotation' else 'platform-factor-v1' if product=='stock_factor_metrics' else 'industry-annual-complete-mean-v1' if product in {'industry_financial_overview','industry_financial_ttm','industry_solvency'} else 'audited-provider-facts-v1',
                 'items':items[offset:offset+page_size],'total':total,'page':page,'page_size':page_size}
     except ProductUnavailable:
         raise
@@ -846,9 +905,9 @@ def realtime_product(product,masters):
     current,last_session,intraday=current_exchange_clock();out=[]
     for master in masters:
         dataset='rt_industry' if product=='industry_realtime' else 'rt_index' if product=='index_realtime' else 'rt_stock'
-        rows=latest_snapshot(dataset,master['symbol'])
-        if len(rows)!=1:raise ProductUnavailable('A realtime scope must be one snapshot')
-        out.append(realtime_value(product,master,rows[0],current,last_session,intraday))
+        from core.open_market_realtime import latest_quotes
+        raw=latest_quotes(dataset,[master['symbol']])[master['symbol']]
+        out.append(realtime_value(product,master,raw,current,last_session,intraday))
     return out
 
 NATIVE_TABLES={
@@ -909,37 +968,44 @@ def native_product(product,masters,start,end):
 
 
 def native_stock_industry(masters,end):
+    from core.current_industry import CurrentIndustry,IndustryUnavailable,missing
     conn=get_connection();out=[]
     try:
-        cur=conn.cursor()
+        resolver=CurrentIndustry(conn)
         for master in masters:
-            cur.execute("SELECT c.code,c.name,m.level,m.effective_date,m.expire_date FROM core_instrument_industry_map m JOIN core_industry_classification c ON c.id=m.industry_id JOIN core_instruments i ON i.id=m.instrument_id WHERE i.symbol=%s AND i.governance_flag=%s AND m.standard=%s AND c.standard=%s AND m.effective_date<=%s AND (m.expire_date IS NULL OR m.expire_date>=%s) ORDER BY m.level,c.code LIMIT 7",(master['symbol'],'active','SW','SW',end,end))
-            rows=[dict(r) for r in cur.fetchall()]
+            rows=resolver.levels(master['symbol'],end)
             if not rows:return None
-            if len({int(r['level']) for r in rows})!=len(rows) or any(int(r['level']) not in (1,2,3) for r in rows):raise ProductUnavailable('Ambiguous industry levels')
             row=identity_row(master,'stock')
             for raw in rows:
                 row['industryCodeSwL'+str(raw['level'])]=raw['code'];row['industryNameSwL'+str(raw['level'])]=raw['name']
             out.append(row)
         return out
+    except IndustryUnavailable as exc:raise ProductUnavailable(str(exc)) from exc
     except Exception as exc:
-        if 'no such table' in str(exc).lower() or "doesn't exist" in str(exc).lower():return None
+        if missing(exc):return None
         raise
     finally:conn.close()
 
 
 def native_industries(filters):
+    from core.current_industry import CurrentIndustry,IndustryUnavailable,missing
     conn=get_connection()
     try:
         where='standard=%s';args=['SW']
         if filters.get('industryCode'):where+=' AND code=%s';args.append(filters['industryCode'])
-        if filters.get('industryName'):where+=' AND name LIKE %s';args.append('%'+filters['industryName'].replace('%','\\%').replace('_','\\_')+'%')
+        if filters.get('industryName'):where+=" AND name LIKE %s ESCAPE '!'";args.append('%'+filters['industryName'].replace('!','!!').replace('%','!%').replace('_','!_')+'%')
         rows=conn.execute('SELECT code,name,level FROM core_industry_classification WHERE '+where+' ORDER BY level,code LIMIT 2001',tuple(args)).fetchall()
         if len(rows)>2000:raise ProductUnavailable('Industry dictionary exceeds bound')
-        if not rows and not filters:return None
+        if not rows:
+            count=conn.execute("SELECT COUNT(*) AS n FROM core_industry_classification WHERE standard='SW2021'").fetchone()['n']
+            if not count:return None
+            rows=list(CurrentIndustry(conn).dictionary().values())
+            if filters.get('industryCode'):rows=[r for r in rows if r['code']==filters['industryCode']]
+            if filters.get('industryName'):rows=[r for r in rows if filters['industryName'] in r['name']]
         return [{'industryCode':r['code'],'industryName':r['name'],'industryLevel':str(r['level']),'industryType':'INDUS4_CL-申万行业体系'} for r in rows]
+    except IndustryUnavailable as exc:raise ProductUnavailable(str(exc)) from exc
     except Exception as exc:
-        if 'no such table' in str(exc).lower() or "doesn't exist" in str(exc).lower():return None
+        if missing(exc):return None
         raise
     finally:conn.close()
 
@@ -1134,9 +1200,174 @@ def stock_concepts(masters,end):
         for raw in snapshot('stock_concepts',master['symbol'],'2020-01-01',end):
             if raw.get('con_code')!=master['symbol']:raise ProductUnavailable('Different concept membership role')
             code=raw.get('ts_code')
-            if code not in dictionary:raise ProductUnavailable('Concept dictionary incomplete')
+            # ths_member also returns non-N sector/region/history indices.
+            # Only current type=N dictionary members are this product's domain.
+            if code not in dictionary:continue
             output.append({**identity_row(master,'stock'),'conceptCode':code,'conceptName':dictionary[code]})
     return output
+
+
+def special_notices(masters,start,end):
+    """Only explicit ST additions/removals from official namechange history."""
+    output=[]
+    for master in masters:
+        for raw in snapshot('stock_names',master['symbol'],'1900-01-01',end):
+            if raw.get('ts_code')!=master['symbol']:raise ProductUnavailable('Special notice identity mismatch')
+            reason=str(raw.get('change_reason') or '');name=str(raw.get('name') or '')
+            removed=reason in {'撤销ST','撤销*ST','撤销特别处理','撤销退市风险警示','撤销其他风险警示'}
+            st=3 if name.startswith(('*ST','S*ST')) else 2 if name.startswith(('ST','SST')) else None
+            if st is None and not removed:continue
+            if not raw.get('start_date'):raise ProductContractError('ST history effective date absent')
+            day=iso(raw['start_date'])
+            if not start<=day<=end:continue
+            row={**identity_row(master,'stock'),'stockName':name,'changeDate':day,'changeReason':reason,
+                 'stStatus':1 if removed and st is None else st,'listStatus':'7' if removed and st is None else '6'}
+            if raw.get('ann_date'):row['publishDate']=iso(raw['ann_date'])
+            output.append(row)
+    return output
+
+
+def index_exposure(masters,day,filters):
+    """Sum actual index weights only on their observed day, across all members."""
+    level=filters.get('industryLevel',1);minimum=number(filters.get('minIndustryWeight',0))
+    if level!=1 or minimum is None or not 0<=minimum<=100:raise ValueError('Unsupported exposure filter')
+    output=[]
+    for master in masters:
+        raw=[r for r in snapshot('index_weights',master['symbol'],day,day) if iso(r['trade_date'])==day]
+        if not raw:raise ProductUnavailable('Index weight observation absent on relationship day')
+        weights={}
+        for row in raw:
+            code=row.get('con_code');value=number(row.get('weight'))
+            if row.get('index_code')!=master['symbol'] or not re.fullmatch(r'[0-9]{6}\.(SH|SZ|BJ)',str(code)) or code in weights or value is None or not 0<=value<=100:raise ProductContractError('Invalid index constituent weight')
+            weights[code]=value
+        if abs(sum(weights.values())-100)>.05:raise ProductUnavailable('Index weight population is not complete to 100 percent')
+        conn=get_connection()
+        try:
+            from core.current_industry import CurrentIndustry,IndustryUnavailable
+            resolver=CurrentIndustry(conn);classifications={}
+            for symbol in weights:
+                rows=[row for row in resolver.levels(symbol,day,1) if row['level']==1]
+                if len(rows)!=1:raise ProductUnavailable('Not every actual index member has a verified relationship-day SW1 role')
+                classifications[symbol]=rows[0]
+            if set(classifications)!=set(weights):raise ProductUnavailable('Not every actual index member has an as-of governed SW1 role')
+        finally:conn.close()
+        totals={}
+        for symbol,weight in weights.items():
+            entry=classifications[symbol];identity=(entry['code'],entry['name']);totals[identity]=totals.get(identity,0)+weight
+        for (code,name),weight in sorted(totals.items()):
+            if weight>=minimum:output.append({'startDate':day,'endDate':day,'indexCode':master['code'],'indexName':master['name'],
+                         'industryCode':code,'industryName':name,'industryLevel':1,'industrySystemInt':4,'industryWeight':weight})
+    return output
+
+
+def holding_statistics(masters,start,end):
+    """Actual top-ten tables only, never relabel them all institutional holdings."""
+    output=[]
+    for master in masters:
+        periods={}
+        for dataset,sharefield,ratiofields in [
+            ('stock_major_holders','top10HoldingShares',{'hold_ratio':'top10HoldingRatio'}),
+            ('stock_float_holders','top10UnrestrictedHoldingShares',{'hold_ratio':'top10UnrestrictedHoldingRatioToTotalCapital','hold_float_ratio':'top10UnrestrictedHoldingRatioToUnrestrictedCapital'})]:
+            groups={}
+            for raw in snapshot(dataset,master['symbol'],'1900-01-01',end):
+                if raw.get('ts_code')!=master['symbol'] or not raw.get('holder_name') or not raw.get('end_date') or not raw.get('ann_date'):raise ProductContractError('Unverified top-ten holding identity/publication')
+                period=iso(raw['end_date']);announced=iso(raw['ann_date'])
+                if not start<=period<=end or announced>datetime.now(timezone(timedelta(hours=8))).date().isoformat():continue
+                if announced<period:raise ProductContractError('Top-ten publication precedes period')
+                group=groups.setdefault((period,announced),{})
+                name=raw['holder_name']
+                if name in group and group[name]!=raw:raise ProductContractError('Ambiguous top-ten holding revision')
+                group[name]=raw
+            latest={}
+            for (period,published),holders in groups.items():
+                if not 1<=len(holders)<=10:raise ProductContractError('Invalid top-ten disclosure population')
+                if period in latest and latest[period][0]>published:continue
+                latest[period]=(published,list(holders.values()))
+            for period,(_,rows) in latest.items():
+                amounts=[number(row.get('hold_amount')) for row in rows]
+                if any(value is None or value<0 for value in amounts):raise ProductUnavailable('Top-ten holding amount incomplete')
+                entry=periods.setdefault(period,{**identity_row(master,'stock'),'date':period,'infoSource':'Tushare披露十大股东及十大流通股东表'})
+                entry[sharefield]=sum(amounts)
+                for private,public in ratiofields.items():
+                    values=[number(row.get(private)) for row in rows]
+                    if any(value is None for value in values):continue
+                    if any(not 0<=value<=100 for value in values) or sum(values)>100.05:raise ProductContractError('Invalid top-ten holding percentage')
+                    entry[public]=sum(values)
+        output.extend(periods.values())
+    return output
+
+
+def concept_membership_evidence(codes,end):
+    """Internal current-THS coverage proof, including genuinely empty members.
+
+    A complete subject snapshot is mandatory; an uncollected stock is never an
+    empty membership. The retained source observation must be at most 48 hours
+    old. Latest authority is selected before expiry is checked, so old data
+    cannot revive when a newer observation is stale or incomplete.
+    """
+    masters=[resolve(code,'stock') for code in codes]
+    if not masters or len(masters)>20 or len({m['symbol'] for m in masters})!=len(masters):raise ValueError('Invalid concept membership roles')
+    conn=get_connection();items=[];proof=[]
+    try:
+        from core.db_config import is_mysql
+        conn.execute('START TRANSACTION READ ONLY' if is_mysql() else 'BEGIN')
+        cur=conn.cursor();now=datetime.now(timezone.utc)
+        cur.execute("SELECT snapshot_id,row_count,captured_at,provider FROM open_market_snapshot WHERE dataset='concept_tree' AND subject='*' AND start_date<=%s AND end_date>=%s ORDER BY captured_at DESC,snapshot_id DESC LIMIT 1",('2020-01-01',end))
+        dictionary_header=cur.fetchone()
+        if not dictionary_header or dictionary_header['provider']!='tushare':raise ProductUnavailable('Current THS N dictionary unavailable')
+        stamp=datetime.fromisoformat(str(dictionary_header['captured_at']).replace('Z','+00:00'))
+        if stamp.tzinfo is None:stamp=stamp.replace(tzinfo=timezone.utc)
+        if not timedelta(0)<=now-stamp<=timedelta(hours=48):raise ProductUnavailable('Stale THS N dictionary')
+        cur.execute('SELECT record_key,payload,payload_hash FROM open_market_record WHERE snapshot_id=%s ORDER BY record_key',(dictionary_header['snapshot_id'],))
+        dictionary_records=cur.fetchall()
+        if len(dictionary_records)!=dictionary_header['row_count'] or not 1<=len(dictionary_records)<=20000 or sum(len(r['payload'].encode()) for r in dictionary_records)>MAX_SNAPSHOT_BYTES:raise ProductUnavailable('THS N dictionary incomplete')
+        dictionary={}
+        for record in dictionary_records:
+            row=verified_payload(dictionary_header['snapshot_id'],record);code=row.get('ts_code')
+            if not re.fullmatch(r'[0-9]{6}\.TI',str(code)) or code in dictionary or not isinstance(row.get('name'),str):raise ProductContractError('Malformed current THS N dictionary')
+            dictionary[code]=row['name']
+        for master in masters:
+            cur.execute("SELECT snapshot_id,row_count,captured_at,provider FROM open_market_snapshot WHERE dataset='stock_concepts' AND subject=%s AND start_date<=%s AND end_date>=%s ORDER BY captured_at DESC,snapshot_id DESC LIMIT 1",(master['symbol'],'2020-01-01',end))
+            header=cur.fetchone()
+            if not header or header['provider']!='tushare':raise ProductUnavailable('Uncollected concept membership')
+            stamp=datetime.fromisoformat(str(header['captured_at']).replace('Z','+00:00'))
+            if stamp.tzinfo is None:stamp=stamp.replace(tzinfo=timezone.utc)
+            if not timedelta(0)<=now-stamp<=timedelta(hours=48):raise ProductUnavailable('Stale concept membership observation')
+            cur.execute('SELECT record_key,payload,payload_hash FROM open_market_record WHERE snapshot_id=%s ORDER BY record_key',(header['snapshot_id'],))
+            raw=cur.fetchall()
+            if type(header['row_count']) is not int or len(raw)!=header['row_count'] or len(raw)>20000 or sum(len(r['payload'].encode()) for r in raw)>MAX_SNAPSHOT_BYTES:raise ProductUnavailable('Concept membership snapshot incomplete')
+            seen=set()
+            for record in raw:
+                row=verified_payload(header['snapshot_id'],record)
+                if row.get('con_code')!=master['symbol'] or not re.fullmatch(r'[0-9A-Z]{6,12}\.TI',str(row.get('ts_code',''))) or row['ts_code'] in seen:raise ProductContractError('Concept membership source role mismatch')
+                seen.add(row['ts_code'])
+                if row['ts_code'] in dictionary:items.append({'stockCode':master['code'],'stockName':master['name'],'conceptCode':row['ts_code'],'conceptName':dictionary[row['ts_code']]})
+            proof.append({'symbol':master['symbol'],'snapshotId':header['snapshot_id'],'observedAt':stamp.isoformat(),'rowCount':len(raw),
+                          'conceptRowCount':len(seen&dictionary.keys()),'excludedNonCurrentNCount':len(seen-dictionary.keys())})
+        return {'source':'open_market_products','product':'concept_memberships','conceptSource':'THS',
+                'requestedSymbols':[m['symbol'] for m in masters],'coveredSymbols':[m['symbol'] for m in masters],
+                'completeSubjectSnapshots':True,'subjectSnapshots':proof,'items':items,'total':len(items),
+                'dictionarySnapshotId':dictionary_header['snapshot_id'],'dictionaryRowCount':len(dictionary),'conceptType':'N',
+                'methodology':'current-ths-membership-v1','historicalPointInTime':False}
+    finally:conn.close()
+
+
+def fund_role_evidence(codes):
+    """Exact governed exchange-fund roles; not a name-based ETF classifier."""
+    if not codes or len(codes)>20 or any(not re.fullmatch(r'[0-9]{6}(?:\.(?:SH|SZ|BJ))?',code) for code in codes):raise ValueError('Invalid fund role request')
+    conn=get_connection();roles=[]
+    try:
+        for code in codes:
+            column='symbol' if '.' in code else 'code';cur=conn.cursor()
+            cur.execute('SELECT symbol,asset_type FROM core_instruments WHERE '+column+"=%s AND governance_flag='active' AND asset_type IN ('ETF','LOF','REIT') AND is_index=0 AND currency='CNY' AND market IN ('SH','SZ','BJ') LIMIT 2",(code,))
+            rows=cur.fetchall()
+            if len(rows)!=1:raise ProductUnavailable('Exchange fund role unverified')
+            roles.append({'symbol':rows[0]['symbol'],'assetType':rows[0]['asset_type'],'isETF':rows[0]['asset_type']=='ETF'})
+        symbols=[row['symbol'] for row in roles]
+        if len(set(symbols))!=len(symbols):raise ValueError('Duplicate governed fund role')
+        return {'source':'open_market_products','product':'etf_roles','methodology':'governed-exchange-fund-role-v1',
+                'requestedSymbols':symbols,'coveredSymbols':symbols,'completeSubjectRoles':True,'roles':roles}
+    finally:conn.close()
 
 
 def index_members(masters,start,end):
@@ -1368,7 +1599,7 @@ def validate_product_filters(product,filters):
             if not isinstance(value,list) or any(not isinstance(v,str) for v in value) or len(value)>20 or len(value)!=len(set(value)):raise ValueError('Invalid filter list')
         elif key in {'industryLevel','limitFlag','cycleType','signalMatchMode'}:
             if type(value) is not int:raise ValueError('Integer filter required')
-        elif key in {'minAmount','maxAmount','minVolumePriceScore'}:
+        elif key in {'minAmount','maxAmount','minVolumePriceScore','minIndustryWeight'}:
             if number(value) is None or number(value)<0:raise ValueError('Invalid numeric filter')
         elif not isinstance(value,str) and key!='matchMode':raise ValueError('String filter required')
     if filters.get('cycleType',1) not in CYCLE_VALUES:raise ValueError('Unsupported cycle')
@@ -1452,12 +1683,10 @@ def industry_member_quotes(code,end,page,page_size,filters):
     symbols={r['ts_code'] for r in members if r['in_date']<=session and (r['out_date'] is None or r['out_date']>=session)}
     roles=governed_market()
     if not symbols or len(symbols)>2000 or not symbols<=set(roles):raise ProductUnavailable('Industry constituent governance incomplete')
-    collected=latest_snapshot('rt_industry_stocks',master['symbol']);by_symbol={}
-    for raw in collected:
-        symbol=raw.get('ts_code')
-        if symbol in by_symbol:raise ProductUnavailable('Duplicate constituent realtime observation')
-        by_symbol[symbol]=raw
-    if set(by_symbol)!=symbols:raise ProductUnavailable('Constituent realtime scope incomplete')
+    # All industries reuse the same governed stock batches; no per-industry
+    # provider fetch can multiply the whole A-share feed.
+    from core.open_market_realtime import latest_quotes
+    by_symbol=latest_quotes('rt_stock',sorted(symbols))
     quotes=[realtime_value('stock_realtime',roles[symbol],by_symbol[symbol],current,session,intraday) for symbol in sorted(symbols)]
     industry=realtime_product('industry_realtime',[master])[0]
     industry.update(industryAmount=len(symbols),stockAmount=len(symbols),stockUpAmount=sum(row['changeRatio']>0 for row in quotes),stockDownAmount=sum(row['changeRatio']<0 for row in quotes),stockBxAmount=sum(row['changeRatio']==0 for row in quotes))
@@ -1466,7 +1695,7 @@ def industry_member_quotes(code,end,page,page_size,filters):
     sort=filters.get('sortColumn','changeRatio');order=filters.get('order','desc')
     if sort not in {'stockCode','changeRatio','currentPrice'} or order not in {'asc','desc'}:raise ValueError('Unsupported constituent order')
     quotes.sort(key=lambda row:(row[sort],row['stockCode']),reverse=order=='desc')
-    return {'source':'open_market_products','product':'industry_members_realtime','industry':industry,'items':quotes[(page-1)*page_size:page*page_size],'total':len(quotes),'page':page,'page_size':page_size,'methodology':'complete-effective-industry-rt-v1'}
+    return {'source':'open_market_products','product':'industry_members_realtime','industry':industry,'items':quotes[(page-1)*page_size:page*page_size],'total':len(quotes),'page':page,'page_size':page_size,'methodology':'complete-effective-industry-shared-stock-rt-v2'}
 
 
 def industry_rotation(codes,start,end):

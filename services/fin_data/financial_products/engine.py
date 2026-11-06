@@ -37,6 +37,10 @@ STATEMENTS = {
         'fxEffectOnCash':'eff_fx_flu_cash','netCashIncrease':'n_incr_cash_cash_equ','cashBeginPeriod':'c_cash_equ_beg_period',
         'cashEndPeriod':'c_cash_equ_end_period'},
 }
+from pathlib import Path
+STATEMENT_CONTRACT=json.loads(Path(__file__).with_name('statement_fields.json').read_text())
+STATEMENTS={kind:dict(fields) for kind,fields in STATEMENT_CONTRACT['raw'].items()}
+
 # Proven raw fina_indicator fields; source ratios are percent, not fractions.
 INDICATORS = {'grossMargin':'grossprofit_margin','netMargin':'netprofit_margin',
     'roic':'roic','revenueYoy':'or_yoy','netProfitYoy':'netprofit_yoy', 'opProfitGrowth1y':'op_yoy',
@@ -82,6 +86,9 @@ FLOW_PRODUCTS = {36:('income','quarter'),37:('cf','quarter'),38:('bs','point'),5
 PIT_FIELDS = {56: {'totalAssets':'total_assets','totalLiability':'total_liab','totalShareholderEquity':'total_hldr_eqy_inc_min_int','inventories':'inventories','cash':'money_cap'},
     57:{'totalOperatingRevenue':'total_revenue','operatingRevenue':'revenue','netProfit':'n_income','npParentCompanyOwners':'n_income_attr_p','operatingProfit':'operate_profit','totalProfit':'total_profit'},
     58:{'netOperateCashFlow':'n_cashflow_act','netInvestCashFlow':'n_cashflow_inv_act','netFinanceCashFlow':'n_cash_flows_fnc_act','cashEquivalentIncrease':'n_incr_cash_cash_equ'}}
+
+PIT_FIELDS={number:dict(STATEMENT_CONTRACT['pit'][kind]) for number,kind in [(56,'bs'),(57,'income'),(58,'cf')]}
+FLOW_PRODUCTS[61]=('bs','point')
 
 def number(value):
     if value is None: return None
@@ -212,6 +219,10 @@ def metrics(period, statements, indicators, mode='cumulative', asof=None):
         indflow=flow(indicators,period,mode,asof=asof) or {}
         for public,private in [('ebit','ebit'),('ebitda','ebitda'),('fcff','fcff'),('fcfe','fcfe')]:
             if indflow.get(private) is not None: values[public]=number(indflow[private])
+    # Quarter/TTM FCFE only exists after additive indicator transformation.
+    # FCFF is an enterprise flow and must never substitute for equity FCFE.
+    if shares is not None and shares>0 and values.get('fcfe') is not None:
+        values['fcfToEquityPs']=values['fcfe']/shares
     for public,value in [('ebitdaToTotalLiabilities',ratio(values.get('ebitda'),liabilities)),
                                                                                         ('ebitdaToInterestBearingDebt',ratio(values.get('ebitda'),values.get('interestBearingDebt'))),
                                                                                         ('ebitInterestCoverage',ratio(values.get('ebit'),get(inc,'fin_exp_int_exp'))),

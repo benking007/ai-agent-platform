@@ -1,0 +1,101 @@
+{
+  "remote_writes": false,
+  "institutions_scope": "current platform observed report publishers, not global universe",
+  "results": {
+    "160": {
+      "source_http": 200,
+      "source_total": 52,
+      "gateway_http": 200,
+      "first": [
+        {
+          "date": "2026-11-06 10:53:35",
+          "newsId": "ths:5592525",
+          "title": "科创综指收复跌幅，多只科创50ETF一度翻红",
+          "summary": "科创综指收复跌幅，科创50ETF富国、科创50ETF广发、科创50ETF汇添富、科创50ETF景顺等多只科创50ETF一度翻红，早盘曾一度跌超5%。"
+        }
+      ]
+    },
+    "162": {
+      "source_http": 200,
+      "source_total": 628,
+      "gateway_http": 200,
+      "first": [
+        {
+          "reportId": "AP202611041831416424",
+          "title": "2026Q3收入同比增长3%，以销定产、全面向C持续推进",
+          "date": "2026-11-04",
+          "institutionName": "国信证券"
+        }
+      ]
+    },
+    "163": {
+      "source_http": 200,
+      "source_total": 31,
+      "gateway_http": 200,
+      "first": [
+        {
+          "institutionCode": "80000007",
+          "institutionName": "国信证券"
+        }
+      ]
+    },
+    "168": {
+      "source_http": 200,
+      "source_total": 0,
+      "gateway_http": 200,
+      "first": []
+    },
+    "168-global": {
+      "source_http": 200,
+      "source_total": 1028,
+      "gateway_http": 200,
+      "first": [
+        {
+          "date": "2026-11-05",
+          "announcementId": 234,
+          "stockCode": "688128",
+          "title": "中国电研2026年第三次临时股东会会议资料",
+          "attachmentUrl": "https://static.cninfo.com.cn/finalpage/2026-11-05/1225657242.PDF",
+          "guid": "1225657242"
+        }
+      ]
+    }
+  },
+  "news_collection": {
+    "quality": {
+      "status": "ready",
+      "complete": true,
+      "row_count": 52,
+      "coverage_start": "2026-11-06",
+      "coverage_end": "2026-11-06",
+      "source": "THS-official-flash-rolling",
+      "method_version": "publisher-seq-complete-window-v1",
+      "observed_at": 1793935387.004317,
+      "valid_until": 1793935567.004317
+    }
+  },
+  "research_collection": {
+    "quality": {
+      "status": "ready",
+      "complete": true,
+      "row_count": 628,
+      "coverage_start": "2020-01-01",
+      "coverage_end": "2026-11-06",
+      "source": "EastMoney report list + persisted original news",
+      "method_version": "publisher-original-rating-and-explicit-year-v1",
+      "observed_at": 1793935388.6896472,
+      "valid_until": 1794540188.6896472
+    }
+  },
+  "announcement_collection": {
+    "batch_id": "5411104ed703448f8111d69407cdb751",
+    "rows": 1028,
+    "provider_rows": 1029,
+    "excluded_non_target_rows": 1,
+    "duplicate_natural_rows": 0,
+    "day": "2026-11-05",
+    "observed_at": 1793935390.970751,
+    "method_version": "tushare-anns-d-governed-day-v1"
+  },
+  "explicit_uncollected_news_http": 503
+}

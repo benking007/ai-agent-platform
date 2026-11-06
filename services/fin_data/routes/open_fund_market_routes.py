@@ -57,6 +57,33 @@ def _masters(codes):
 
 
 def _read(source, symbol, start, end):
+    # The new independent collector retains a fixed full-history provider
+    # window. Prefer it as one complete generation; do not splice it with an
+    # older canonical/mirror window or silently fall back after corruption.
+    from core import open_market_products as snapshots
+    dataset={'etf_daily':'etf_daily','adj_factor':'etf_factor'}[source]
+    conn=get_connection()
+    try:
+        cur=conn.cursor()
+        try:
+            cur.execute('SELECT start_date,end_date,captured_at FROM open_market_snapshot WHERE dataset=%s AND subject=%s ORDER BY captured_at DESC,snapshot_id DESC LIMIT 1',(dataset,symbol))
+            header=cur.fetchone()
+        except Exception as exc:
+            if not ('no such table' in str(exc).lower() or "doesn't exist" in str(exc).lower()):raise
+            header=None
+        if header:
+            stamp=datetime.fromisoformat(str(header['captured_at']).replace('Z','+00:00'))
+            if stamp.tzinfo is None:stamp=stamp.replace(tzinfo=ZoneInfo('UTC'))
+            if (datetime.now(ZoneInfo('UTC'))-stamp).total_seconds()>172800:raise ValueError('Fund source collection expired')
+            if _day(header['start_date'])!='1990-01-01' or _day(header['end_date'])<end:raise ValueError('Full fixed fund history window missing')
+            raw=snapshots.snapshot(dataset,symbol,_day(header['start_date']),_day(header['end_date']),connection=conn)
+            if any(row.get('ts_code')!=symbol for row in raw):raise ValueError('Fund snapshot identity differs')
+            days=[_day(row['trade_date']) for row in raw]
+            if len(set(days))!=len(days):raise ValueError('Duplicate fund observation')
+            rows=[{**row,'trade_date':_day(row['trade_date'])} for row in raw if (start is None or _day(row['trade_date'])>=start) and _day(row['trade_date'])<=end]
+            if not rows:raise ValueError('Full retained fund history has no requested observation')
+            return sorted(rows,key=lambda row:row['trade_date'])
+    finally:conn.close()
     from data_mirror._read_source import compare_rows, query_canonical_rows, query_mirror_rows
     kwargs = dict(ts_code=symbol, start_date=start, end_date=end, limit=10001, descending=False)
     canonical = query_canonical_rows(source, **kwargs)
@@ -91,6 +118,9 @@ def _realtime(master):
         cursor.execute("SELECT trade_time,price,fetched_at,session_date FROM rt_etf_iopv_snapshot "
                        "WHERE ts_code=%s LIMIT 2", (master["symbol"],))
         rows = cursor.fetchall()
+        if len(rows)==1:
+            from open_products.etf_realtime import verify
+            verify(conn,master["symbol"],rows[0],now=datetime.now(ZoneInfo("Asia/Shanghai")).timestamp())
     finally:
         conn.close()
     if len(rows) != 1:

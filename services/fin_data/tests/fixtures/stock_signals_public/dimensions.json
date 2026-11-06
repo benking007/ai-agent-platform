@@ -1,0 +1,1 @@
+{"data":{"stockCode":"600519.SH","date":"2026/07/31","indicator":[{"text":"环境","max":100},{"text":"社会","max":100},{"text":"公司治理","max":100}],"esgFraction":["82.7","87.7","92.1"],"industryAverageScore":["69.5","82.2","80.4"],"weights":["38.0%","24.9%","36.9%"],"industryRanking":["6/56","13/56","1/56"]},"msg":"SUCCESS","code":200,"requestId":"259e497cb80d47a8874b41197f43cac1"}

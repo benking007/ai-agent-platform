@@ -1,5 +1,6 @@
 """Offline native supplementary collection. Public requests never invoke this module."""
 from __future__ import annotations
+from clients.tushare_transport import post as tushare_post
 
 import argparse
 from datetime import date,datetime,timedelta
@@ -16,7 +17,7 @@ from . import supplementary_mappings as m
 from . import supplementary_eia as eia
 from .tushare_macro_cache import token_from_file
 
-APIS={'sf_month','repo_daily','irm_qa_sh','irm_qa_sz','index_classify','fut_basic','fut_trade_cal','ft_mins','fut_wsr','fx_obasic','fx_daily'}
+APIS={'sf_month','repo_daily','irm_qa_sh','irm_qa_sz','index_classify','fut_basic','fut_trade_cal','ft_mins','fut_wsr','fx_obasic','fx_daily','index_dailybasic'}
 CFETS='https://www.chinamoney.com.cn/r/cms/www/chinamoney/data/fx/ccpr.json'
 FX={'XAUUSD':('XAUUSD.FXCM','黄金美元'),'SILVER':('XAGUSD.FXCM','白银美元')}
 
@@ -25,7 +26,7 @@ def post(api,params,token,fields='',client=None):
     if api not in APIS|{'fina_mainbz','cb_basic'}:
         raise ValueError('Unreviewed official operation')
     def invoke(http):
-        response=http.post('https://api.tushare.pro',json={'api_name':api,'token':token,'params':params,'fields':fields},timeout=30)
+        response=tushare_post(http,json={'api_name':api,'token':token,'params':params,'fields':fields},timeout=30)
         response.raise_for_status()
         if len(response.content)>12000000:
             raise ValueError('Provider response budget exceeded')
@@ -89,7 +90,13 @@ def _emit(conn,number,records,query,*,start,end,source,method,evidence,units,sco
         if len(scopes)!=1:
             raise ValueError('Publish one verified source scope at a time')
         scope_key=scopes[0]
-    return cache.publish(conn,number,_scope_records(number,records,start,end),scope_kind=kind,scope_key=scope_key,
+    selected=_scope_records(number,records,start,end)
+    limit={190:75,191:10,193:10,196:75,200:10,218:21,219:21,220:10,286:10,287:10,299:10}.get(number)
+    field=cache.DATES.get(number)
+    if limit is not None and selected and field:
+        newest=max(date.fromisoformat(row['data'][field]) for row in selected)
+        if (date.today()-newest).days>limit:raise ValueError('Observed source period stale; preserve previous cache without refresh')
+    return cache.publish(conn,number,selected,scope_kind=kind,scope_key=scope_key,
                          start=start,end=end,source=source,method=method,evidence=evidence,units=units)
 
 

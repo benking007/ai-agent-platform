@@ -129,3 +129,29 @@ def test_fund_source_bounds_concurrency_and_releases_slot_on_failure(client, mon
     assert client.get('/api/open-data/v1/fund-market/224?fund_code=510300').status_code == 503
     assert slots.acquire(blocking=False)
     slots.release()
+
+
+def test_fixed_full_history_etf_cache_has_priority_and_corruption_never_revives_legacy(tmp_path,monkeypatch):
+    from core import open_market_products as store
+    from core.db_connection import get_connection
+    from routes import open_fund_market_routes as routes
+    from contextlib import closing
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    path=str(tmp_path/'fixed-fund-cache.db');factory=lambda:get_connection(db_path=path)
+    monkeypatch.setattr(routes,'get_connection',factory);monkeypatch.setattr(store,'get_connection',factory)
+    with closing(factory()) as conn:
+        conn.execute('CREATE TABLE core_instruments(id INTEGER,symbol TEXT,code TEXT,name TEXT,asset_type TEXT,is_index INTEGER,governance_flag TEXT,currency TEXT,market TEXT)')
+        conn.execute("INSERT INTO core_instruments VALUES(1,'510300.SH','510300','沪深300ETF','ETF',0,'active','CNY','SH')");store.initialize(conn);conn.commit()
+    bars=[dict(ts_code='510300.SH',trade_date=day,pre_close=9,open=10,high=11,low=9,close=10,vol=1,amount=2) for day in ['20261029','20261030']]
+    store.save_snapshot('etf_daily','510300.SH','1990-01-01','2026-10-30',bars)
+    store.save_snapshot('etf_factor','510300.SH','1990-01-01','2026-10-30',[dict(ts_code='510300.SH',trade_date=day,adj_factor=value) for day,value in [('20261029',1),('20261030',2)]])
+    app=FastAPI();app.include_router(routes.router)
+    with TestClient(app) as client:
+        params={'fund_code':'510300','start_date':'2026-10-29','end_date':'2026-10-30'}
+        raw=client.get('/api/open-data/v1/fund-market/224',params=params)
+        assert raw.status_code==200 and raw.json()['items'][0]['volume']==100 and raw.json()['items'][0]['amount']==2000
+        adjusted=client.get('/api/open-data/v1/fund-market/225',params=params)
+        assert adjusted.status_code==200 and [r['closePrice'] for r in adjusted.json()['items']]==[5,10]
+        with closing(factory()) as conn:conn.execute('UPDATE open_market_record SET payload_hash=NULL');conn.commit()
+        assert client.get('/api/open-data/v1/fund-market/224',params=params).status_code==503

@@ -1,0 +1,119 @@
+{
+  "version": 1,
+  "service": "findata",
+  "jobs": [
+    {
+      "id": "native-103-broker-rates",
+      "service": "findata",
+      "products": [
+        103
+      ],
+      "command": [
+        "python",
+        "-m",
+        "open_products.hk_margin_worker",
+        "rates"
+      ],
+      "interval_seconds": 43200,
+      "ttl_seconds": 86400,
+      "timeout_seconds": 900,
+      "universe": "global",
+      "depends_on": [
+        "base-equity"
+      ],
+      "dependency_mode": "all"
+    },
+    {
+      "id": "native-104-sse-targets",
+      "service": "findata",
+      "products": [
+        104
+      ],
+      "command": [
+        "python",
+        "-m",
+        "open_products.hk_margin_worker",
+        "targets"
+      ],
+      "interval_seconds": 43200,
+      "ttl_seconds": 172800,
+      "timeout_seconds": 900,
+      "universe": "global",
+      "depends_on": [
+        "base-equity"
+      ],
+      "dependency_mode": "all"
+    },
+    {
+      "id": "native-174-hk-names",
+      "service": "findata",
+      "products": [
+        174
+      ],
+      "command": [
+        "python",
+        "-m",
+        "open_products.hk_margin_worker",
+        "names"
+      ],
+      "interval_seconds": 86400,
+      "ttl_seconds": 172800,
+      "timeout_seconds": 1800,
+      "universe": "global",
+      "depends_on": [
+        "base-hk"
+      ],
+      "dependency_mode": "all"
+    },
+    {
+      "id": "native-175-hk-transfers",
+      "service": "findata",
+      "products": [
+        175
+      ],
+      "command": [
+        "python",
+        "-m",
+        "open_products.hk_margin_worker",
+        "transfers"
+      ],
+      "interval_seconds": 86400,
+      "ttl_seconds": 172800,
+      "timeout_seconds": 900,
+      "universe": "global",
+      "depends_on": [
+        "base-hk"
+      ],
+      "dependency_mode": "all"
+    },
+    {
+      "id": "native-185-hk-shares",
+      "service": "findata",
+      "products": [
+        185
+      ],
+      "command": [
+        "python",
+        "-m",
+        "open_products.hk_margin_worker",
+        "shares",
+        "--stock-code",
+        "{stock_code}"
+      ],
+      "universe_command": [
+        "python",
+        "-m",
+        "open_products.hk_margin_worker",
+        "universe"
+      ],
+      "interval_seconds": 43200,
+      "ttl_seconds": 86400,
+      "timeout_seconds": 900,
+      "depends_on": [
+        "base-hk"
+      ],
+      "dependency_mode": "all",
+      "universe": "governed-stocks"
+    }
+  ]
+}

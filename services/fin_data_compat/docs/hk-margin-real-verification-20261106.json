@@ -1,0 +1,133 @@
+{
+  "103": {
+    "quality": {
+      "status": "ready",
+      "complete": true,
+      "row_count": 45,
+      "coverage_start": "2026-11-02",
+      "coverage_end": "2026-11-05",
+      "source": "minsheng-public-collateral-adjustments",
+      "method_version": "hk-margin-primary-facts-v1",
+      "observed_at": 1793927597.015842,
+      "valid_until": 1794013997.015842
+    }
+  },
+  "104": {
+    "quality": {
+      "status": "ready",
+      "complete": true,
+      "row_count": 3358,
+      "coverage_start": "2026-11-06",
+      "coverage_end": "2026-11-06",
+      "source": "SSE-official-margin-targets",
+      "method_version": "hk-margin-primary-facts-v1",
+      "observed_at": 1793927597.2183921,
+      "valid_until": 1794100397.2183921
+    }
+  },
+  "175": {
+    "quality": {
+      "status": "ready",
+      "complete": true,
+      "row_count": 2,
+      "coverage_start": "2026-04-17",
+      "coverage_end": "2026-06-30",
+      "source": "HKEX-official-new-listing-report",
+      "method_version": "hk-margin-primary-facts-v1",
+      "observed_at": 1793927599.534152,
+      "valid_until": 1794100399.534152
+    }
+  },
+  "185": {
+    "quality": {
+      "status": "ready",
+      "complete": true,
+      "row_count": 411,
+      "coverage_start": "2020-01-31",
+      "coverage_end": "2026-10-14",
+      "source": "THS-public-HK-ordinary-share-history",
+      "method_version": "hk-margin-primary-facts-v1",
+      "observed_at": 1793927599.699736,
+      "valid_until": 1794013999.699736
+    }
+  },
+  "174": {
+    "quality": {
+      "status": "ready",
+      "complete": true,
+      "row_count": 17,
+      "coverage_start": "2026-01-20",
+      "coverage_end": "2026-09-10",
+      "source": "HKEX-official-designated-stock-name-events",
+      "method_version": "hk-margin-primary-facts-v1",
+      "observed_at": 1793927617.361793,
+      "valid_until": 1794100417.361793
+    }
+  },
+  "gateway": {
+    "103": {
+      "http": 200,
+      "query": {
+        "stockCode": "920038"
+      },
+      "total": 1,
+      "first": {
+        "stockCode": "920038",
+        "stockName": "森合高科",
+        "publishDate": "2026-11-05",
+        "publisher": "民生证券股份有限公司",
+        "conversionRatePct": 50.0
+      }
+    },
+    "104": {
+      "http": 200,
+      "query": {
+        "stockCode": "600519"
+      },
+      "total": 2,
+      "first": {
+        "stockCode": "600519",
+        "stockName": "贵州茅台",
+        "targetType": "2"
+      }
+    },
+    "174": {
+      "http": 200,
+      "query": {
+        "stockCode": "02490"
+      },
+      "total": 1,
+      "first": {
+        "stockCode": "02490",
+        "stockNameEn": "LC HOLDING",
+        "stockNameEnPrev": "LC LOGISTICS",
+        "effectiveDate": "2026-09-10"
+      }
+    },
+    "175": {
+      "http": 200,
+      "query": {
+        "stockCode": "03774"
+      },
+      "total": 1,
+      "first": {
+        "stockCode": "03774",
+        "mainBoardListDate": "2026-06-30"
+      }
+    },
+    "185": {
+      "http": 200,
+      "query": {
+        "stockCode": "00700"
+      },
+      "total": 411,
+      "first": {
+        "pubDate": "2020-02-06",
+        "stockCode": "00700",
+        "stockName": "腾讯控股",
+        "changeDate": "2020-01-31",
+        "commonStockNum": 9552940000.0
+      }
+    }
+  }
+}

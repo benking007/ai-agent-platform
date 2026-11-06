@@ -1,8 +1,8 @@
 {
-  "mapping_version": "4",
+  "mapping_version": "5",
   "scope": "A股市场/技术/公司行为/行业/指数/港股及300",
-  "native_source_count": 88,
-  "source_pending_count": 33,
+  "native_source_count": 121,
+  "source_pending_count": 0,
   "operations": [
     {
       "id": "api-003",
@@ -192,13 +192,37 @@
       ],
       "method": "POST",
       "path": "/api/compat/v1/stock/special-notices",
-      "status": "unavailable",
-      "coverage": "待验证数据源",
-      "native_source_implemented": false,
-      "actual_fields": [],
-      "actual_parameters": [],
-      "implementation_note": "需要证券状态变更公告的生效日/撤销日和事件类别；当前master/list_status及namechange不能证明完整上市状态事件。",
-      "evidence": []
+      "status": "available",
+      "coverage": "部分",
+      "native_source_implemented": true,
+      "actual_fields": [
+        "stockCode",
+        "stockName",
+        "publishDate",
+        "changeDate",
+        "listStatus",
+        "stStatus",
+        "changeReason"
+      ],
+      "actual_parameters": [
+        "stockCode",
+        "stockCodes",
+        "beginDate",
+        "endDate",
+        "pageNum",
+        "pageSize"
+      ],
+      "implementation_note": "仅提供Tushare namechange明确ST/*ST新增及撤销事实，真实生效日/公告日分别保留。简称前缀确认特别处理状态，撤销原因仅固定官方字面值；不把L/D/P现态误当发行/恢复/终止上市事件，不编造撤销公告日。",
+      "evidence": [
+        {
+          "path": "services/fin_data_compat/compat/market_products.py",
+          "anchor": " 8:("
+        },
+        {
+          "path": "services/fin_data/core/open_market_products.py",
+          "anchor": "def query("
+        }
+      ]
     },
     {
       "id": "api-009",
@@ -1202,13 +1226,27 @@
       ],
       "method": "GET",
       "path": "/api/compat/v1/stock-quote/capital-flow",
-      "status": "unavailable",
-      "coverage": "待验证数据源",
-      "native_source_implemented": false,
-      "actual_fields": [],
-      "actual_parameters": [],
-      "implementation_note": "需要实时逐笔/分组资金流及明确更新时间；收盘moneyflow不能冒充盘中实时资金。",
-      "evidence": []
+      "status": "available",
+      "coverage": "部分",
+      "native_source_implemented": true,
+      "actual_fields": [
+        "stockCode",
+        "stockName",
+        "date",
+        "largeNetInflow",
+        "mainNetInflow",
+        "superLargeNetInflow"
+      ],
+      "actual_parameters": [
+        "stockCode"
+      ],
+      "implementation_note": "东方财富ulist实时快照：原始人民币元，主力=超大单+大单；date为真实f124时点的上海日期。离线18股票批量采集，120秒源时点TTL，过期拒绝而不把日线历史冒充实时。",
+      "evidence": [
+        {
+          "path": "services/fin_data_compat/compat/registry.py",
+          "anchor": "OPERATIONS"
+        }
+      ]
     },
     {
       "id": "api-032",
@@ -1560,13 +1598,44 @@
       ],
       "method": "POST",
       "path": "/api/compat/v1/stock/unwind-signal-details",
-      "status": "unavailable",
-      "coverage": "待验证数据源",
-      "native_source_implemented": false,
-      "actual_fields": [],
-      "actual_parameters": [],
-      "implementation_note": "原文解套算法/获利盘成本/规则参数未给出，不能从买卖信号改名。需定义可验收平台方法或接授权算法。",
-      "evidence": []
+      "status": "available",
+      "coverage": "部分",
+      "native_source_implemented": true,
+      "actual_fields": [
+        "stockCode",
+        "stockName",
+        "publishDate",
+        "generationDate",
+        "buyDate",
+        "sellDate",
+        "buyPrice",
+        "sellPrice",
+        "returnSignal",
+        "buyPriceReference",
+        "takeProfitPrice",
+        "stopLossPrice",
+        "stockPosition",
+        "stopReason"
+      ],
+      "actual_parameters": [
+        "stockCode",
+        "stockCodes",
+        "beginDate",
+        "endDate",
+        "pageNum",
+        "pageSize"
+      ],
+      "implementation_note": "独立实验策略platform-recovery-breakout20-v1，不复现供应商解套模型：收盘突破前20日最高价且MA5>MA20，下一实际交易日开盘成交，8%止损/20%止盈、持有21交易日后第22日开盘退出；买入当日不卖出。日线同时触及两边先止损，跳空按实际开盘，无费用/滑点。价格为统一末日锚前复权，收益和仓位为小数比率。未闭环不编造退出和收益，非未来回报承诺。",
+      "evidence": [
+        {
+          "path": "services/fin_data_compat/compat/market_products.py",
+          "anchor": " 91:("
+        },
+        {
+          "path": "services/fin_data/core/open_market_products.py",
+          "anchor": "def query("
+        }
+      ]
     },
     {
       "id": "api-092",
@@ -1580,13 +1649,43 @@
       ],
       "method": "POST",
       "path": "/api/compat/v1/stock/unwind-signal-stat",
-      "status": "unavailable",
-      "coverage": "待验证数据源",
-      "native_source_implemented": false,
-      "actual_fields": [],
-      "actual_parameters": [],
-      "implementation_note": "解套统计依赖91的已确认信号及持有期/成本规则，不能用普通涨幅凑数。",
-      "evidence": []
+      "status": "available",
+      "coverage": "部分",
+      "native_source_implemented": true,
+      "actual_fields": [
+        "stockCode",
+        "stockName",
+        "isSignalPeriod",
+        "signalCount3m",
+        "signalCount6m",
+        "signalCount1y",
+        "winRate3m",
+        "winRate6m",
+        "winRate1y",
+        "returnAvg3m",
+        "returnAvg6m",
+        "returnAvg1y",
+        "holdingDaysAvg3m",
+        "holdingDaysAvg6m",
+        "holdingDaysAvg1y"
+      ],
+      "actual_parameters": [
+        "stockCode",
+        "stockCodes",
+        "pageNum",
+        "pageSize"
+      ],
+      "implementation_note": "独立platform-recovery-breakout20-v1策略的91/183/366自然日信号数及已闭环交易统计，胜率/收益小数、持有期交易日。取消入场不计入已成交胜率；没有闭环时不以0伪造收益。不是供应商原厂回测或未来收益预测。",
+      "evidence": [
+        {
+          "path": "services/fin_data_compat/compat/market_products.py",
+          "anchor": " 92:("
+        },
+        {
+          "path": "services/fin_data/core/open_market_products.py",
+          "anchor": "def query("
+        }
+      ]
     },
     {
       "id": "api-093",
@@ -1600,13 +1699,40 @@
       ],
       "method": "POST",
       "path": "/api/compat/v1/stock/esg_rating",
-      "status": "unavailable",
-      "coverage": "待验证数据源",
-      "native_source_implemented": false,
-      "actual_fields": [],
-      "actual_parameters": [],
-      "implementation_note": "需要指定评级机构/评级日期/等级/版本与分发授权，普通财务得分不是ESG。",
-      "evidence": []
+      "status": "available",
+      "coverage": "部分",
+      "native_source_implemented": true,
+      "actual_fields": [
+        "publishDate",
+        "dataSource",
+        "stockCode",
+        "stockName",
+        "marketCode",
+        "esgScore",
+        "esgLevel",
+        "environmentScore",
+        "environmentLevel",
+        "socialScore",
+        "socialLevel",
+        "governanceScore",
+        "governanceLevel"
+      ],
+      "actual_parameters": [
+        "dataSource",
+        "stockCode",
+        "stockCodes",
+        "beginDate",
+        "endDate",
+        "pageNum",
+        "pageSize"
+      ],
+      "implementation_note": "仅dataSource=1华证官网公开latest总分/等级。总分与分项更新日期不同则不拼接；原评级发布时间未知，publishDate省略，日期筛选暂不支持；不把数据更新日当发布日。dataSource=2需真实MSCI订阅源，未接入50301。",
+      "evidence": [
+        {
+          "path": "services/fin_data_compat/compat/registry.py",
+          "anchor": "OPERATIONS"
+        }
+      ]
     },
     {
       "id": "api-094",
@@ -1661,13 +1787,30 @@
       ],
       "method": "POST",
       "path": "/api/compat/v1/stock/violation-penalties",
-      "status": "unavailable",
-      "coverage": "待验证数据源",
-      "native_source_implemented": false,
-      "actual_fields": [],
-      "actual_parameters": [],
-      "implementation_note": "需结构化处罚公告、当事方、违法事实和罚款数，不把负面新闻或情绪识别当法定处罚。",
-      "evidence": []
+      "status": "available",
+      "coverage": "部分",
+      "native_source_implemented": true,
+      "actual_fields": [
+        "date",
+        "stockCode",
+        "stockName",
+        "violationAction"
+      ],
+      "actual_parameters": [
+        "pageNum",
+        "pageSize",
+        "stockCode",
+        "stockCodes",
+        "beginDate",
+        "endDate"
+      ],
+      "implementation_note": "issuer-official-disclosure-excerpt-v1：从治理本地公告目录中的交易所/巨潮原始PDF离线提取，每条为一份真实披露。日期筛选按该公告实际发布日期，正文为原文前12000字摘录；不是供应商标准化事件全集，不把更新公告当首次披露。未证实的金额、法律结论、角色关系不推断，累计诉讼公告不伪装已拆分的单个案件。",
+      "evidence": [
+        {
+          "path": "services/fin_data_compat/compat/registry.py",
+          "anchor": "OPERATIONS"
+        }
+      ]
     },
     {
       "id": "api-096",
@@ -1681,13 +1824,31 @@
       ],
       "method": "POST",
       "path": "/api/compat/v1/stock/major-contracts",
-      "status": "unavailable",
-      "coverage": "待验证数据源",
-      "native_source_implemented": false,
-      "actual_fields": [],
-      "actual_parameters": [],
-      "implementation_note": "需重大合同事件的签订日期/金额/履约对象，不把经营收入或新闻提及当合同。",
-      "evidence": []
+      "status": "available",
+      "coverage": "部分",
+      "native_source_implemented": true,
+      "actual_fields": [
+        "stockCode",
+        "stockName",
+        "publishDate",
+        "source",
+        "eventContent"
+      ],
+      "actual_parameters": [
+        "pageNum",
+        "pageSize",
+        "stockCode",
+        "stockCodes",
+        "beginDate",
+        "endDate"
+      ],
+      "implementation_note": "issuer-official-disclosure-excerpt-v1：从治理本地公告目录中的交易所/巨潮原始PDF离线提取，每条为一份真实披露。日期筛选按该公告实际发布日期，正文为原文前12000字摘录；不是供应商标准化事件全集，不把更新公告当首次披露。未证实的金额、法律结论、角色关系不推断，累计诉讼公告不伪装已拆分的单个案件。",
+      "evidence": [
+        {
+          "path": "services/fin_data_compat/compat/registry.py",
+          "anchor": "OPERATIONS"
+        }
+      ]
     },
     {
       "id": "api-097",
@@ -1743,13 +1904,31 @@
       ],
       "method": "POST",
       "path": "/api/compat/v1/stock/arbitration-cases",
-      "status": "unavailable",
-      "coverage": "待验证数据源",
-      "native_source_implemented": false,
-      "actual_fields": [],
-      "actual_parameters": [],
-      "implementation_note": "需诉讼仲裁案号/当事方/涉案金额/进展，普通公告索引不足以还原事实。",
-      "evidence": []
+      "status": "available",
+      "coverage": "部分",
+      "native_source_implemented": true,
+      "actual_fields": [
+        "stockCode",
+        "stockName",
+        "announceDate",
+        "infoSource",
+        "eventContent"
+      ],
+      "actual_parameters": [
+        "pageNum",
+        "pageSize",
+        "stockCode",
+        "stockCodes",
+        "beginDate",
+        "endDate"
+      ],
+      "implementation_note": "issuer-official-disclosure-excerpt-v1：从治理本地公告目录中的交易所/巨潮原始PDF离线提取，每条为一份真实披露。日期筛选按该公告实际发布日期，正文为原文前12000字摘录；不是供应商标准化事件全集，不把更新公告当首次披露。未证实的金额、法律结论、角色关系不推断，累计诉讼公告不伪装已拆分的单个案件。",
+      "evidence": [
+        {
+          "path": "services/fin_data_compat/compat/registry.py",
+          "anchor": "OPERATIONS"
+        }
+      ]
     },
     {
       "id": "api-099",
@@ -1940,13 +2119,33 @@
       ],
       "method": "POST",
       "path": "/api/compat/v1/stock/margin-requirement-ratios",
-      "status": "unavailable",
-      "coverage": "待验证数据源",
-      "native_source_implemented": false,
-      "actual_fields": [],
-      "actual_parameters": [],
-      "implementation_note": "margin_secs只有当日名单，没有担保证券折算率和发布/生效日期；需交易所折算率原始表适配。",
-      "evidence": []
+      "status": "available",
+      "coverage": "部分",
+      "native_source_implemented": true,
+      "actual_fields": [
+        "stockCode",
+        "stockName",
+        "publishDate",
+        "publisher",
+        "conversionRatePct",
+        "changeDate",
+        "nextChangeDate"
+      ],
+      "actual_parameters": [
+        "stockCode",
+        "stockCodes",
+        "beginDate",
+        "endDate",
+        "pageNum",
+        "pageSize"
+      ],
+      "implementation_note": "民生证券公开调整公告的公司折算率，百分数原值；publishDate为真实公告日，日期过滤按公告日，不将日快照或采集时间伪装changeDate/nextChangeDate；不是全券商完整历史。 离线不可变校验，未知身份/范围/源过期返回50301。",
+      "evidence": [
+        {
+          "path": "services/fin_data_compat/compat/registry.py",
+          "anchor": "OPERATIONS"
+        }
+      ]
     },
     {
       "id": "api-104",
@@ -1960,13 +2159,33 @@
       ],
       "method": "POST",
       "path": "/api/compat/v1/stock/margin-securities",
-      "status": "unavailable",
-      "coverage": "待验证数据源",
-      "native_source_implemented": false,
-      "actual_fields": [],
-      "actual_parameters": [],
-      "implementation_note": "margin_target采集和映射代码已建，但官方实测返回40101，尚未取得可核验的B/S类别及in/out真实记录；margin_secs不能替代纳入/退出事件。",
-      "evidence": []
+      "status": "available",
+      "coverage": "部分",
+      "native_source_implemented": true,
+      "actual_fields": [
+        "stockCode",
+        "stockName",
+        "targetType",
+        "entryDate",
+        "exitDate"
+      ],
+      "actual_parameters": [
+        "stockCode",
+        "stockCodes",
+        "pageNum",
+        "pageSize"
+      ],
+      "implementation_note": "上交所每日公开融资买入(1)/融券卖出(2)股票名单；仅确证仍在名单的记录，未披露原始entryDate/exitDate则省略；不将快照日期当纳入日。担保名单原文无独立日期暂不混入。 离线不可变校验，未知身份/范围/源过期返回50301。",
+      "evidence": [
+        {
+          "path": "services/fin_data_compat/compat/market_products.py",
+          "anchor": " 104:("
+        },
+        {
+          "path": "services/fin_data/core/open_market_products.py",
+          "anchor": "def query("
+        }
+      ]
     },
     {
       "id": "api-105",
@@ -2114,13 +2333,30 @@
       ],
       "method": "POST",
       "path": "/api/compat/v1/stock/related-txns",
-      "status": "unavailable",
-      "coverage": "待验证数据源",
-      "native_source_implemented": false,
-      "actual_fields": [],
-      "actual_parameters": [],
-      "implementation_note": "需关联交易对象/关联关系/交易金额/审批事件源，不由股东重合推断。",
-      "evidence": []
+      "status": "available",
+      "coverage": "部分",
+      "native_source_implemented": true,
+      "actual_fields": [
+        "announceDate",
+        "stockCode",
+        "stockName",
+        "transactionIntro"
+      ],
+      "actual_parameters": [
+        "pageNum",
+        "pageSize",
+        "stockCode",
+        "stockCodes",
+        "beginDate",
+        "endDate"
+      ],
+      "implementation_note": "issuer-official-disclosure-excerpt-v1：从治理本地公告目录中的交易所/巨潮原始PDF离线提取，每条为一份真实披露。日期筛选按该公告实际发布日期，正文为原文前12000字摘录；不是供应商标准化事件全集，不把更新公告当首次披露。未证实的金额、法律结论、角色关系不推断，累计诉讼公告不伪装已拆分的单个案件。",
+      "evidence": [
+        {
+          "path": "services/fin_data_compat/compat/registry.py",
+          "anchor": "OPERATIONS"
+        }
+      ]
     },
     {
       "id": "api-109",
@@ -2134,13 +2370,34 @@
       ],
       "method": "POST",
       "path": "/api/compat/v1/stock/rights-issues",
-      "status": "unavailable",
-      "coverage": "待验证数据源",
-      "native_source_implemented": false,
-      "actual_fields": [],
-      "actual_parameters": [],
-      "implementation_note": "需配股公告的每股比例、配股价、登记/上市日；dividend送转不是配股。",
-      "evidence": []
+      "status": "available",
+      "coverage": "部分",
+      "native_source_implemented": true,
+      "actual_fields": [
+        "announceDate",
+        "stockCode",
+        "stockName",
+        "rightsRatio",
+        "rightsPrice",
+        "currencyCode",
+        "recordDate",
+        "rightsShares"
+      ],
+      "actual_parameters": [
+        "pageNum",
+        "pageSize",
+        "stockCode",
+        "stockCodes",
+        "beginDate",
+        "endDate"
+      ],
+      "implementation_note": "原始发行人公告的逐字数字事实：109每股配股比例由每N股配M股相除、人民币每股价与计划股数；112只取实际有效认购股数/总额、日期为结果原文明确引用的配股说明书公告日，绝不以结果公告日代替；114仅已完成注销的原文总股本和明确实际办理完成日，不把每日股本观测日或公告日当变动日。112/114查询实际业务日期，离线检索最多90日后续公告（截至实际采集日），未证明的股份细类、承销或大股东数量省略。",
+      "evidence": [
+        {
+          "path": "services/fin_data_compat/compat/registry.py",
+          "anchor": "OPERATIONS"
+        }
+      ]
     },
     {
       "id": "api-110",
@@ -2251,13 +2508,31 @@
       ],
       "method": "POST",
       "path": "/api/compat/v1/stock/rights-issue-res",
-      "status": "unavailable",
-      "coverage": "待验证数据源",
-      "native_source_implemented": false,
-      "actual_fields": [],
-      "actual_parameters": [],
-      "implementation_note": "需配股认购实际股份/承销余额/募集金额，不把公开增发配售当配股结果。",
-      "evidence": []
+      "status": "available",
+      "coverage": "部分",
+      "native_source_implemented": true,
+      "actual_fields": [
+        "announceDate",
+        "stockCode",
+        "stockName",
+        "rightsSharesActual",
+        "rightsProceeds"
+      ],
+      "actual_parameters": [
+        "pageNum",
+        "pageSize",
+        "stockCode",
+        "stockCodes",
+        "beginDate",
+        "endDate"
+      ],
+      "implementation_note": "原始发行人公告的逐字数字事实：109每股配股比例由每N股配M股相除、人民币每股价与计划股数；112只取实际有效认购股数/总额、日期为结果原文明确引用的配股说明书公告日，绝不以结果公告日代替；114仅已完成注销的原文总股本和明确实际办理完成日，不把每日股本观测日或公告日当变动日。112/114查询实际业务日期，离线检索最多90日后续公告（截至实际采集日），未证明的股份细类、承销或大股东数量省略。",
+      "evidence": [
+        {
+          "path": "services/fin_data_compat/compat/registry.py",
+          "anchor": "OPERATIONS"
+        }
+      ]
     },
     {
       "id": "api-113",
@@ -2338,13 +2613,30 @@
       ],
       "method": "POST",
       "path": "/api/compat/v1/stock/capital-stock-changes",
-      "status": "unavailable",
-      "coverage": "待验证数据源",
-      "native_source_implemented": false,
-      "actual_fields": [],
-      "actual_parameters": [],
-      "implementation_note": "daily_basic总股本是日度观察，不能证明法律意义的股本变更生效日与A/B股拆分。",
-      "evidence": []
+      "status": "available",
+      "coverage": "部分",
+      "native_source_implemented": true,
+      "actual_fields": [
+        "changeDate",
+        "stockCode",
+        "stockName",
+        "sharesTotal"
+      ],
+      "actual_parameters": [
+        "pageNum",
+        "pageSize",
+        "stockCode",
+        "stockCodes",
+        "beginDate",
+        "endDate"
+      ],
+      "implementation_note": "原始发行人公告的逐字数字事实：109每股配股比例由每N股配M股相除、人民币每股价与计划股数；112只取实际有效认购股数/总额、日期为结果原文明确引用的配股说明书公告日，绝不以结果公告日代替；114仅已完成注销的原文总股本和明确实际办理完成日，不把每日股本观测日或公告日当变动日。112/114查询实际业务日期，离线检索最多90日后续公告（截至实际采集日），未证明的股份细类、承销或大股东数量省略。",
+      "evidence": [
+        {
+          "path": "services/fin_data_compat/compat/registry.py",
+          "anchor": "OPERATIONS"
+        }
+      ]
     },
     {
       "id": "api-115",
@@ -2451,13 +2743,30 @@
       ],
       "method": "POST",
       "path": "/api/compat/v1/stock/freeze-details",
-      "status": "unavailable",
-      "coverage": "待验证数据源",
-      "native_source_implemented": false,
-      "actual_fields": [],
-      "actual_parameters": [],
-      "implementation_note": "股权质押和冻结是不同法律事件，需要冻结/解冻/司法主体事实源。",
-      "evidence": []
+      "status": "available",
+      "coverage": "部分",
+      "native_source_implemented": true,
+      "actual_fields": [
+        "announceDate",
+        "stockCode",
+        "stockName",
+        "remark"
+      ],
+      "actual_parameters": [
+        "pageNum",
+        "pageSize",
+        "stockCode",
+        "stockCodes",
+        "beginDate",
+        "endDate"
+      ],
+      "implementation_note": "issuer-official-disclosure-excerpt-v1：从治理本地公告目录中的交易所/巨潮原始PDF离线提取，每条为一份真实披露。日期筛选按该公告实际发布日期，正文为原文前12000字摘录；不是供应商标准化事件全集，不把更新公告当首次披露。未证实的金额、法律结论、角色关系不推断，累计诉讼公告不伪装已拆分的单个案件。",
+      "evidence": [
+        {
+          "path": "services/fin_data_compat/compat/registry.py",
+          "anchor": "OPERATIONS"
+        }
+      ]
     },
     {
       "id": "api-118",
@@ -2471,13 +2780,39 @@
       ],
       "method": "POST",
       "path": "/api/compat/v1/stock/insti_holding",
-      "status": "unavailable",
-      "coverage": "待验证数据源",
-      "native_source_implemented": false,
-      "actual_fields": [],
-      "actual_parameters": [],
-      "implementation_note": "需完整机构持股总体及机构类别映射，十大股东子集不能冒充全体机构流通A股比例。",
-      "evidence": []
+      "status": "available",
+      "coverage": "部分",
+      "native_source_implemented": true,
+      "actual_fields": [
+        "stockCode",
+        "stockName",
+        "date",
+        "infoSource",
+        "top10HoldingShares",
+        "top10HoldingRatio",
+        "top10UnrestrictedHoldingShares",
+        "top10UnrestrictedHoldingRatioToUnrestrictedCapital",
+        "top10UnrestrictedHoldingRatioToTotalCapital"
+      ],
+      "actual_parameters": [
+        "stockCode",
+        "stockCodes",
+        "beginDate",
+        "endDate",
+        "pageNum",
+        "pageSize"
+      ],
+      "implementation_note": "真实披露前十大普通/流通股东表逐报告期加总，股数保持股，比例保持百分数；每份实际披露至多10名、报告期/公告日/名称唯一性核验，按最新公告修订。仅支持原文中十大股东/十大无限售统计字段，不把这部分持股冒充“全部机构”或按股东名字猜基金/QFII/保险身份，缺少流通分母比例时省略。",
+      "evidence": [
+        {
+          "path": "services/fin_data_compat/compat/market_products.py",
+          "anchor": " 118:("
+        },
+        {
+          "path": "services/fin_data/core/open_market_products.py",
+          "anchor": "def query("
+        }
+      ]
     },
     {
       "id": "api-119",
@@ -2535,13 +2870,29 @@
       ],
       "method": "POST",
       "path": "/api/compat/v1/stock/absorp-mergers",
-      "status": "unavailable",
-      "coverage": "待验证数据源",
-      "native_source_implemented": false,
-      "actual_fields": [],
-      "actual_parameters": [],
-      "implementation_note": "需吸收合并公告方案、主体、换股/对价及实施节点；增发目的文本不等于合并事实。",
-      "evidence": []
+      "status": "available",
+      "coverage": "部分",
+      "native_source_implemented": true,
+      "actual_fields": [
+        "stockCode",
+        "stockName",
+        "planChangeDescription"
+      ],
+      "actual_parameters": [
+        "pageNum",
+        "pageSize",
+        "stockCode",
+        "stockCodes",
+        "beginDate",
+        "endDate"
+      ],
+      "implementation_note": "issuer-official-disclosure-excerpt-v1：从治理本地公告目录中的交易所/巨潮原始PDF离线提取，每条为一份真实披露。日期筛选按该公告实际发布日期，正文为原文前12000字摘录；不是供应商标准化事件全集，不把更新公告当首次披露。未证实的金额、法律结论、角色关系不推断，累计诉讼公告不伪装已拆分的单个案件。",
+      "evidence": [
+        {
+          "path": "services/fin_data_compat/compat/registry.py",
+          "anchor": "OPERATIONS"
+        }
+      ]
     },
     {
       "id": "api-121",
@@ -2555,13 +2906,31 @@
       ],
       "method": "POST",
       "path": "/api/compat/v1/stock/tender-offers",
-      "status": "unavailable",
-      "coverage": "待验证数据源",
-      "native_source_implemented": false,
-      "actual_fields": [],
-      "actual_parameters": [],
-      "implementation_note": "需要要约收购公告的期限/价格/对手方/收购比例，不把普通股东增持当要约。",
-      "evidence": []
+      "status": "available",
+      "coverage": "部分",
+      "native_source_implemented": true,
+      "actual_fields": [
+        "stockCode",
+        "stockName",
+        "latestPublishDate",
+        "source",
+        "eventContent"
+      ],
+      "actual_parameters": [
+        "pageNum",
+        "pageSize",
+        "stockCode",
+        "stockCodes",
+        "beginDate",
+        "endDate"
+      ],
+      "implementation_note": "issuer-official-disclosure-excerpt-v1：从治理本地公告目录中的交易所/巨潮原始PDF离线提取，每条为一份真实披露。日期筛选按该公告实际发布日期，正文为原文前12000字摘录；不是供应商标准化事件全集，不把更新公告当首次披露。未证实的金额、法律结论、角色关系不推断，累计诉讼公告不伪装已拆分的单个案件。",
+      "evidence": [
+        {
+          "path": "services/fin_data_compat/compat/registry.py",
+          "anchor": "OPERATIONS"
+        }
+      ]
     },
     {
       "id": "api-122",
@@ -2656,13 +3025,33 @@
       ],
       "method": "GET",
       "path": "/api/compat/v1/concept-quote/realtime",
-      "status": "unavailable",
-      "coverage": "待验证数据源",
-      "native_source_implemented": false,
-      "actual_fields": [],
-      "actual_parameters": [],
-      "implementation_note": "现有THS概念日线不是原文jy/cls概念实时口径；需完整RT概念报价及角色桥。",
-      "evidence": []
+      "status": "available",
+      "coverage": "部分",
+      "native_source_implemented": true,
+      "actual_fields": [
+        "conceptCode",
+        "conceptName",
+        "changeRatio",
+        "changeRatio1W",
+        "conceptAmount",
+        "limitUpAmount",
+        "stockUpAmount",
+        "stockDownAmount",
+        "stockBxAmount",
+        "leadUpStockCode",
+        "leadUpStockName"
+      ],
+      "actual_parameters": [
+        "conceptType",
+        "conceptCode"
+      ],
+      "implementation_note": "财联社官网原生CLS板块代码和原名，非THS/聚源代码映射；公开web_quote/plate/info与stocks完整响应，涨跌幅是小数比例，成份总数严格等于上涨/下跌/平盘总分母，真实治理成份身份逐条核验。仅官网最近一次完整页面观察，有效5分钟；源未给交易所行情时钟，因此不把抓取时间冒充dataTime。未证实总市值/全市场排名/一周领涨ETF等字段不填。127仅支持明确1..20个CLS代码，不声称空数组全市场。130分页作用于stockRealQuotes内部成份列表，totalCount为其完整成份数；只支持实际股价/涨幅/代码排序。",
+      "evidence": [
+        {
+          "path": "services/fin_data_compat/compat/registry.py",
+          "anchor": "OPERATIONS"
+        }
+      ]
     },
     {
       "id": "api-125",
@@ -2675,13 +3064,55 @@
       ],
       "method": "GET",
       "path": "/api/compat/v1/industry/forecasts",
-      "status": "unavailable",
-      "coverage": "待验证数据源",
-      "native_source_implemented": false,
-      "actual_fields": [],
-      "actual_parameters": [],
-      "implementation_note": "需要行业预测方法及独立未来输入，不把行业实际走势当预测。",
-      "evidence": []
+      "status": "available",
+      "coverage": "部分",
+      "native_source_implemented": true,
+      "actual_fields": [
+        "industryCode",
+        "industryName",
+        "indSystem",
+        "tYear",
+        "tYearNetProfitGrowthRate",
+        "tPlus1YNetProfitGrowthRate",
+        "tPlus2YNetProfitGrowthRate",
+        "tPlus3YNetProfitGrowthRate",
+        "t1YNetProfitGrowthRate",
+        "tMinus2YNetProfitGrowthRate",
+        "t3yNetIncomeGrowthRate",
+        "tYearBizIncomeGrowthRatePct",
+        "tPlus1YBusinessIncomeGrowthRatePct",
+        "tPlus2YBusinessIncomeGrowthRatePct",
+        "tPlus3YBusinessIncomeGrowthRatePct",
+        "t1YBusinessIncomeGrowthRatePct",
+        "t2YBusinessIncomeGrowthRatePct",
+        "t3YBusinessIncomeGrowthRatePct",
+        "netProfitTY",
+        "tPlus1YNetProfit",
+        "tPlus2YNetProfit",
+        "tPlus3YNetProfit",
+        "pre1YNetIncome",
+        "pre2YNetIncome",
+        "pre3YNetIncome",
+        "pre4YNetIncome",
+        "tYearBusinessIncome",
+        "tPlus1YBusinessIncome",
+        "tPlus2YBusinessIncome",
+        "tPlus3YBusinessIncome",
+        "tMinus1YBusinessIncome",
+        "t2YBusinessIncome",
+        "t3YBusinessIncome",
+        "t4YBusinessIncome"
+      ],
+      "actual_parameters": [
+        "industryCode"
+      ],
+      "implementation_note": "独立complete-observed-cohort-aggregate-v1，离线物化；当前已观察的完整成份人口，不冒充历史调仓PIT。收入统一营业总收入，利润明确归母口径（145净利率用合并净利润），CNY元；先逐成员核验完整源窗口及原始披露日期/证券，再聚合，不用未采集成份缩小分母。实际字段子集，非供应商闭源算法复刻。申万当前完整成份均需完整研报采集（真实无研报可明确空）；仅其中有研报覆盖的公司构成研究人口，T为该人口共同已披露最近年报年度。各FY指标要求所有该研究人口都有该财年非空预测，再求和；历史年报金额使用同公司人口，不编造全市场排名/滚动12月。",
+      "evidence": [
+        {
+          "path": "services/fin_data_compat/compat/registry.py",
+          "anchor": "OPERATIONS"
+        }
+      ]
     },
     {
       "id": "api-126",
@@ -2737,13 +3168,33 @@
       ],
       "method": "POST",
       "path": "/api/compat/v1/concept-quote/realtime-v2",
-      "status": "unavailable",
-      "coverage": "待验证数据源",
-      "native_source_implemented": false,
-      "actual_fields": [],
-      "actual_parameters": [],
-      "implementation_note": "同124，批量概念RT还需原文概念体系编码、实时完整范围。",
-      "evidence": []
+      "status": "available",
+      "coverage": "部分",
+      "native_source_implemented": true,
+      "actual_fields": [
+        "conceptCode",
+        "conceptName",
+        "changeRatio",
+        "changeRatio1W",
+        "conceptAmount",
+        "leadUpStockCode",
+        "leadUpStockName",
+        "limitUpAmount",
+        "stockBxAmount",
+        "stockDownAmount",
+        "stockUpAmount"
+      ],
+      "actual_parameters": [
+        "conceptCodes",
+        "pageNum"
+      ],
+      "implementation_note": "财联社官网原生CLS板块代码和原名，非THS/聚源代码映射；公开web_quote/plate/info与stocks完整响应，涨跌幅是小数比例，成份总数严格等于上涨/下跌/平盘总分母，真实治理成份身份逐条核验。仅官网最近一次完整页面观察，有效5分钟；源未给交易所行情时钟，因此不把抓取时间冒充dataTime。未证实总市值/全市场排名/一周领涨ETF等字段不填。127仅支持明确1..20个CLS代码，不声称空数组全市场。130分页作用于stockRealQuotes内部成份列表，totalCount为其完整成份数；只支持实际股价/涨幅/代码排序。",
+      "evidence": [
+        {
+          "path": "services/fin_data_compat/compat/registry.py",
+          "anchor": "OPERATIONS"
+        }
+      ]
     },
     {
       "id": "api-128",
@@ -2849,13 +3300,38 @@
       ],
       "method": "GET",
       "path": "/api/compat/v1/concept-quote/stock-realtime",
-      "status": "unavailable",
-      "coverage": "待验证数据源",
-      "native_source_implemented": false,
-      "actual_fields": [],
-      "actual_parameters": [],
-      "implementation_note": "需原文jy/cls概念成员与全部成员RT完整性，不按名字把THS集合替代。",
-      "evidence": []
+      "status": "available",
+      "coverage": "部分",
+      "native_source_implemented": true,
+      "actual_fields": [
+        "conceptCode",
+        "conceptName",
+        "changeRatio",
+        "changeRatio1W",
+        "conceptAmount",
+        "limitUpAmount",
+        "stockUpAmount",
+        "stockDownAmount",
+        "stockBxAmount",
+        "leadUpStockCode",
+        "leadUpStockName",
+        "stockRealQuotes"
+      ],
+      "actual_parameters": [
+        "conceptType",
+        "conceptCode",
+        "sortColumn",
+        "order",
+        "page",
+        "pageSize"
+      ],
+      "implementation_note": "财联社官网原生CLS板块代码和原名，非THS/聚源代码映射；公开web_quote/plate/info与stocks完整响应，涨跌幅是小数比例，成份总数严格等于上涨/下跌/平盘总分母，真实治理成份身份逐条核验。仅官网最近一次完整页面观察，有效5分钟；源未给交易所行情时钟，因此不把抓取时间冒充dataTime。未证实总市值/全市场排名/一周领涨ETF等字段不填。127仅支持明确1..20个CLS代码，不声称空数组全市场。130分页作用于stockRealQuotes内部成份列表，totalCount为其完整成份数；只支持实际股价/涨幅/代码排序。",
+      "evidence": [
+        {
+          "path": "services/fin_data_compat/compat/registry.py",
+          "anchor": "OPERATIONS"
+        }
+      ]
     },
     {
       "id": "api-131",
@@ -3332,13 +3808,34 @@
       ],
       "method": "POST",
       "path": "/api/compat/v1/industry/etf-mapping",
-      "status": "unavailable",
-      "coverage": "待验证数据源",
-      "native_source_implemented": false,
-      "actual_fields": [],
-      "actual_parameters": [],
-      "implementation_note": "需ETF完整持仓分母与报告期、NAV/资产口径、基金角色和行业有效关系；只有前十大不够总体行业暴露。",
-      "evidence": []
+      "status": "available",
+      "coverage": "部分",
+      "native_source_implemented": true,
+      "actual_fields": [
+        "publishDate",
+        "endDate",
+        "industryCode",
+        "industryName",
+        "industryLevel",
+        "fundCode",
+        "fundName",
+        "holdingAssetAnnual",
+        "holdingNavAnnual"
+      ],
+      "actual_parameters": [
+        "industryCodes",
+        "fundCodes",
+        "minAnnualWeight",
+        "pageNum",
+        "pageSize"
+      ],
+      "implementation_note": "独立采集的事实产品；未通过来源、窗口、披露期、角色与单位校验时返回50301。 独立annual-full-domestic-portfolio-current-sw1-gross-assets-v1：完整官方目录治理ETF，真实完整年度股票明细公允价值/报告总资产计算行业占比；同时保留披露NAV比，当前申万一级分类非历史PIT。严格年报下限过滤；不把NAV作总资产、不推定主题跟踪，基金正向和行业反向共用完整分母原子版本；missing/陈旧阻塞发布不假空。",
+      "evidence": [
+        {
+          "path": "services/fin_data_compat/compat/registry.py",
+          "anchor": "OPERATIONS"
+        }
+      ]
     },
     {
       "id": "api-143",
@@ -3351,13 +3848,33 @@
       ],
       "method": "POST",
       "path": "/api/compat/v1/concept/etf-mapping",
-      "status": "unavailable",
-      "coverage": "待验证数据源",
-      "native_source_implemented": false,
-      "actual_fields": [],
-      "actual_parameters": [],
-      "implementation_note": "需原文CLS概念成员与ETF完整持仓报告；THS名字不能替代CLS代码。",
-      "evidence": []
+      "status": "available",
+      "coverage": "部分",
+      "native_source_implemented": true,
+      "actual_fields": [
+        "publishDate",
+        "endDate",
+        "conceptCode",
+        "conceptCategory",
+        "conceptName",
+        "fundCode",
+        "fundName",
+        "holdingWeightAnnual"
+      ],
+      "actual_parameters": [
+        "conceptCodes",
+        "fundCodes",
+        "minAnnualWeight",
+        "pageNum",
+        "pageSize"
+      ],
+      "implementation_note": "独立采集的事实产品；未通过来源、窗口、披露期、角色与单位校验时返回50301。 独立full-domestic-etf-portfolio-current-cls-nav-association-v1：真实治理ETF身份及完整年/中报所有股票明细，匹配官网CLS完整所属板块快照聚合披露NAV比例，C01仅原生CLS代码；当前所属板块观察非历史PIT、持仓关联不等于专门跟踪该主题。完整官方ETF目录逐成员解释后原子发布，同一代支持基金正向/概念反向、年/中报权重下限和索引分页；未披露/不适用留真实ledger，missing阻塞发布不假空。",
+      "evidence": [
+        {
+          "path": "services/fin_data_compat/compat/registry.py",
+          "anchor": "OPERATIONS"
+        }
+      ]
     },
     {
       "id": "api-144",
@@ -3370,13 +3887,36 @@
       ],
       "method": "POST",
       "path": "/api/compat/v1/industry/concept-mappings",
-      "status": "unavailable",
-      "coverage": "待验证数据源",
-      "native_source_implemented": false,
-      "actual_fields": [],
-      "actual_parameters": [],
-      "implementation_note": "可建设“完整概念成员∩行业有效成员”市值加权，但需原文概念体系桥及同日完整市值分母，当前最新关系不证明历史。",
-      "evidence": []
+      "status": "available",
+      "coverage": "部分",
+      "native_source_implemented": true,
+      "actual_fields": [
+        "date",
+        "industryCode",
+        "industryType",
+        "industryName",
+        "industryLevel",
+        "conceptCode",
+        "conceptName",
+        "weightTotalCap",
+        "weightFreeFloatCap"
+      ],
+      "actual_parameters": [
+        "pageNum",
+        "pageSize",
+        "industryCodes",
+        "industryLevel",
+        "beginDate",
+        "endDate",
+        "minTotalCapWeight"
+      ],
+      "implementation_note": "独立complete-observed-cohort-aggregate-v1，离线物化；当前已观察的完整成份人口，不冒充历史调仓PIT。收入统一营业总收入，利润明确归母口径（145净利率用合并净利润），CNY元；先逐成员核验完整源窗口及原始披露日期/证券，再聚合，不用未采集成份缩小分母。实际字段子集，非供应商闭源算法复刻。仅industryCodes正向、当前观察日，申万完整有效成份与THS当前N概念交叉；概念为THS原始代码（不是CLS C01）。分母为同一实际最近交易日完整行业总市值/流通市值，返回0..1比例，minTotalCapWeight同口径；不把最新分类回灌历史。",
+      "evidence": [
+        {
+          "path": "services/fin_data_compat/compat/registry.py",
+          "anchor": "OPERATIONS"
+        }
+      ]
     },
     {
       "id": "api-145",
@@ -3389,13 +3929,40 @@
       ],
       "method": "GET",
       "path": "/api/compat/v1/industry/prosperity-index",
-      "status": "unavailable",
-      "coverage": "待验证数据源",
-      "native_source_implemented": false,
-      "actual_fields": [],
-      "actual_parameters": [],
-      "implementation_note": "需要完整行业季度TTM与滞后季度全体分母；年报均值不能生成环比/短期景气标签。",
-      "evidence": []
+      "status": "available",
+      "coverage": "部分",
+      "native_source_implemented": true,
+      "actual_fields": [
+        "industryCode",
+        "industryName",
+        "reportYear",
+        "reportPeriod",
+        "roeTtmQoqGrowth",
+        "roeTtmQoqGrowthLabel",
+        "grossMarginTTMMoMGrowth",
+        "grossMarginTTMMoMGrowthLabel",
+        "ttmNetProfitMarginQoq",
+        "ttmNetProfitMarginQoqLabel",
+        "latestQtrNetProfitYoyQoq",
+        "latestQtrNetProfitYoyQoqLabel",
+        "latestQtrOpIncomeYoyQoq",
+        "latestQtrOpIncomeYoyQoqLabel",
+        "totalTag"
+      ],
+      "actual_parameters": [
+        "pageNum",
+        "pageSize",
+        "industryCode",
+        "beginDate",
+        "endDate"
+      ],
+      "implementation_note": "独立complete-observed-cohort-aggregate-v1，离线物化；当前已观察的完整成份人口，不冒充历史调仓PIT。收入统一营业总收入，利润明确归母口径（145净利率用合并净利润），CNY元；先逐成员核验完整源窗口及原始披露日期/证券，再聚合，不用未采集成份缩小分母。实际字段子集，非供应商闭源算法复刻。所有当前成份完整同报告期合计后算比率：TTM净利率=TTM合并净利润/TTM营业总收入，毛利率=(TTM营业总收入−TTM营业成本)/TTM营业总收入；ROE=TTM归母净利/期初末归母权益均值。同比/环比增长=(新−旧)/绝对旧值，零基省略；各环比≥1%标签1、≤−1%标签−1、其余0，总标签为已计算项标签和。扣非底层未证不填。",
+      "evidence": [
+        {
+          "path": "services/fin_data_compat/compat/registry.py",
+          "anchor": "OPERATIONS"
+        }
+      ]
     },
     {
       "id": "api-146",
@@ -3408,13 +3975,45 @@
       ],
       "method": "POST",
       "path": "/api/compat/v1/industry/prosperity-index",
-      "status": "unavailable",
-      "coverage": "待验证数据源",
-      "native_source_implemented": false,
-      "actual_fields": [],
-      "actual_parameters": [],
-      "implementation_note": "依赖分析师一致预测跨月版本及证券身份，当前实际财报不是未来T+1/T+2一致预测。",
-      "evidence": []
+      "status": "available",
+      "coverage": "部分",
+      "native_source_implemented": true,
+      "actual_fields": [
+        "industryCode",
+        "industryName",
+        "publishDate",
+        "industrySystem",
+        "netProfitT1Mom",
+        "netProfitT1MomTag",
+        "epsT1Mom",
+        "epsT1MomTag",
+        "roeT1Mom",
+        "roeT1MomTag",
+        "revenueT1Mom",
+        "revenueT1MomTag",
+        "netProfitT2Mom",
+        "netProfitT2MomTag",
+        "epsT2Mom",
+        "epsT2MomTag",
+        "roeT2Mom",
+        "roeT2MomTag",
+        "revenueT2Mom",
+        "revenueT2MomTag"
+      ],
+      "actual_parameters": [
+        "pageNum",
+        "pageSize",
+        "industryCode",
+        "beginDate",
+        "endDate"
+      ],
+      "implementation_note": "独立complete-observed-cohort-aggregate-v1，离线物化；当前已观察的完整成份人口，不冒充历史调仓PIT。收入统一营业总收入，利润明确归母口径（145净利率用合并净利润），CNY元；先逐成员核验完整源窗口及原始披露日期/证券，再聚合，不用未采集成份缩小分母。实际字段子集，非供应商闭源算法复刻。180日机构最新报告等权；月度修正按同一财年、同公司、同机构交集的预测比较，全部被研究公司须有可比原始数字。净利润/收入采用公司金额合计，EPS/ROE是明确独立的等公司算术均值修正（不把异股本EPS相加当金额）；≥1%上调1、≤−1%下调−1，否则0。不伪造未知prosperity综合分。",
+      "evidence": [
+        {
+          "path": "services/fin_data_compat/compat/registry.py",
+          "anchor": "OPERATIONS"
+        }
+      ]
     },
     {
       "id": "api-147",
@@ -3592,7 +4191,7 @@
         "pageNum",
         "pageSize"
       ],
-      "implementation_note": "指数估值只覆盖已采集index_dailybasic支持的指数，PE_TTM/PB及换手率，市值万元乘10000为元；非全指数估值，不输出未经核验5年分位。",
+      "implementation_note": "指数估值只覆盖已采集index_dailybasic支持的指数，PE_TTM/PB及换手率，指数total_mv原生人民币元（不同于股票daily_basic万元），不乘10000；非全指数估值，不输出未经核验5年分位。",
       "evidence": [
         {
           "path": "services/fin_data_compat/compat/market_products.py",
@@ -3635,7 +4234,7 @@
         "pageNum",
         "pageSize"
       ],
-      "implementation_note": "指数估值只覆盖已采集index_dailybasic支持的指数，PE_TTM/PB及换手率，市值万元乘10000为元；非全指数估值，不输出未经核验5年分位。",
+      "implementation_note": "指数估值只覆盖已采集index_dailybasic支持的指数，PE_TTM/PB及换手率，指数total_mv原生人民币元（不同于股票daily_basic万元），不乘10000；非全指数估值，不输出未经核验5年分位。",
       "evidence": [
         {
           "path": "services/fin_data_compat/compat/market_products.py",
@@ -3944,13 +4543,39 @@
       ],
       "method": "POST",
       "path": "/api/compat/v1/index/industry-exposure",
-      "status": "unavailable",
-      "coverage": "待验证数据源",
-      "native_source_implemented": false,
-      "actual_fields": [],
-      "actual_parameters": [],
-      "implementation_note": "指数行业权重需要真实生效的完整指数权重及当日行业关系；月度观察点不是合同startDate/endDate有效期。",
-      "evidence": []
+      "status": "available",
+      "coverage": "部分",
+      "native_source_implemented": true,
+      "actual_fields": [
+        "startDate",
+        "endDate",
+        "indexCode",
+        "indexName",
+        "industryCode",
+        "industryName",
+        "industrySystemInt",
+        "industryLevel",
+        "industryWeight"
+      ],
+      "actual_parameters": [
+        "queryDate",
+        "indexCodes",
+        "industryLevel",
+        "minIndustryWeight",
+        "pageNum",
+        "pageSize"
+      ],
+      "implementation_note": "实际index_weight完整成份百分比权重按该日有效治理SW1分类求和，所有成份唯一分类且权重和100%±0.05才发布；不按只找到的子样本归一化。queryDate必须是来源真实权重观察日，起止均只证明当日，月度权重不会向未来静默沿用。当前实际请求仅indexCodes正向查询、SW1，不开放缺少全指数全集覆盖证明的industryCodes反查；不承诺历史PIT分类。",
+      "evidence": [
+        {
+          "path": "services/fin_data_compat/compat/market_products.py",
+          "anchor": " 158:("
+        },
+        {
+          "path": "services/fin_data/core/open_market_products.py",
+          "anchor": "def query("
+        }
+      ]
     },
     {
       "id": "api-159",
@@ -3963,13 +4588,36 @@
       ],
       "method": "POST",
       "path": "/api/compat/v1/index/finance",
-      "status": "unavailable",
-      "coverage": "待验证数据源",
-      "native_source_implemented": false,
-      "actual_fields": [],
-      "actual_parameters": [],
-      "implementation_note": "需要完整同日/同报告期指数成员和财务分母，再复用财务TTM内核；部分成员指标不能当整指数财务。",
-      "evidence": []
+      "status": "available",
+      "coverage": "部分",
+      "native_source_implemented": true,
+      "actual_fields": [
+        "indexCode",
+        "reportYear",
+        "reportPeriod",
+        "reportDate",
+        "operatingRevenue",
+        "netProfit",
+        "roePct",
+        "roeTtmPct",
+        "operatingRevenueYoyPct",
+        "netProfitYoyPct"
+      ],
+      "actual_parameters": [
+        "pageNum",
+        "pageSize",
+        "indexCode",
+        "indexCodes",
+        "beginDate",
+        "endDate"
+      ],
+      "implementation_note": "独立complete-observed-cohort-aggregate-v1，离线物化；当前已观察的完整成份人口，不冒充历史调仓PIT。收入统一营业总收入，利润明确归母口径（145净利率用合并净利润），CNY元；先逐成员核验完整源窗口及原始披露日期/证券，再聚合，不用未采集成份缩小分母。实际字段子集，非供应商闭源算法复刻。成份以最近真实完整指数权重日的全部证券身份为准，权重合100%才接受；重算该固定人口历史财报合计，不用单股指标算术平均冒充指数总体。ROE为归母利润合计/归母权益期初末均值合计，按累计或TTM分别计算；同比取上年同报告期且同人口，负利润分母取绝对值。",
+      "evidence": [
+        {
+          "path": "services/fin_data_compat/compat/registry.py",
+          "anchor": "OPERATIONS"
+        }
+      ]
     },
     {
       "id": "api-171",
@@ -4142,13 +4790,28 @@
       ],
       "method": "GET",
       "path": "/api/compat/v1/hk-stock/name-change",
-      "status": "unavailable",
-      "coverage": "待验证数据源",
-      "native_source_implemented": false,
-      "actual_fields": [],
-      "actual_parameters": [],
-      "implementation_note": "hk_basic只有当前简称，不能生成中英文曾用名及变更公告/生效日期。",
-      "evidence": []
+      "status": "available",
+      "coverage": "部分",
+      "native_source_implemented": true,
+      "actual_fields": [
+        "announceDate",
+        "stockCode",
+        "stockName",
+        "stockNamePrev",
+        "stockNameEn",
+        "stockNameEnPrev",
+        "effectiveDate"
+      ],
+      "actual_parameters": [
+        "stockCode"
+      ],
+      "implementation_note": "HKEX卖空证券历史CSV中明确标记改名的治理港股，提供前后英文交易简称；effectiveDate取正式名单生效日，目录更新日只入来源证据，未知发行人原公告日省略；仅此公开子集，不推测中文简称或全市场完整沿革。 离线不可变校验，未知身份/范围/源过期返回50301。",
+      "evidence": [
+        {
+          "path": "services/fin_data_compat/compat/registry.py",
+          "anchor": "OPERATIONS"
+        }
+      ]
     },
     {
       "id": "api-175",
@@ -4161,13 +4824,27 @@
       ],
       "method": "GET",
       "path": "/api/compat/v1/hk-stock/transfers",
-      "status": "unavailable",
-      "coverage": "待验证数据源",
-      "native_source_implemented": false,
-      "actual_fields": [],
-      "actual_parameters": [],
-      "implementation_note": "需港股转板公告前后证券角色、上市日期及GEM最后交易日，不从当前主板标识猜事件。",
-      "evidence": []
+      "status": "available",
+      "coverage": "部分",
+      "native_source_implemented": true,
+      "actual_fields": [
+        "announceDate",
+        "stockCode",
+        "stockName",
+        "stockCodePre",
+        "mainBoardListDate",
+        "gemLastTradeDate"
+      ],
+      "actual_parameters": [
+        "stockCode"
+      ],
+      "implementation_note": "HKEX年度Main Board New Listing Report明确Transfer of Listing from GEM to Main Board记录的真实主板上市日期；未知原GEM代码/末日/公告日省略，不把prospectus日期挪用为公告日。 离线不可变校验，未知身份/范围/源过期返回50301。",
+      "evidence": [
+        {
+          "path": "services/fin_data_compat/compat/registry.py",
+          "anchor": "OPERATIONS"
+        }
+      ]
     },
     {
       "id": "api-176",
@@ -4535,13 +5212,39 @@
       ],
       "method": "GET",
       "path": "/api/compat/v1/hk-stock/dividends",
-      "status": "unavailable",
-      "coverage": "待验证数据源",
-      "native_source_implemented": false,
-      "actual_fields": [],
-      "actual_parameters": [],
-      "implementation_note": "Tushare当前公开HK目录没有逐次每股分红/除净/派息日接口；HK cashflow总派息金额不是每股分红事件。需香港交易所/公司公告或许可事件源适配。",
-      "evidence": []
+      "status": "available",
+      "coverage": "部分",
+      "native_source_implemented": true,
+      "actual_fields": [
+        "stockCode",
+        "stockName",
+        "announceDate",
+        "cashDividendPerShareOrig",
+        "currencyCode",
+        "reportType",
+        "exDate",
+        "payDate",
+        "transferStartDate",
+        "transferEndDate"
+      ],
+      "actual_parameters": [
+        "stockCode",
+        "beginDate",
+        "endDate",
+        "pageNum",
+        "pageSize"
+      ],
+      "implementation_note": "同花顺公开F10已实施现金派息表的固定离线采集，逐页证券身份和表头校验。只公开简单“每股金额+原币”方案及真实公告/除净/派息/过户日期；不把公告年份猜成财年，不自行换汇，也不把供股/实物分配或多币种复杂方案归类普通现金股息。现金金额为原币/股；尚不覆盖全部分派类型。",
+      "evidence": [
+        {
+          "path": "services/fin_data_compat/compat/market_products.py",
+          "anchor": " 184:("
+        },
+        {
+          "path": "services/fin_data/core/open_market_products.py",
+          "anchor": "def query("
+        }
+      ]
     },
     {
       "id": "api-185",
@@ -4555,13 +5258,37 @@
       ],
       "method": "GET",
       "path": "/api/compat/v1/hk-stock/cap_changes",
-      "status": "unavailable",
-      "coverage": "待验证数据源",
-      "native_source_implemented": false,
-      "actual_fields": [],
-      "actual_parameters": [],
-      "implementation_note": "需港股股本变更事件与普通股/H股/特殊股等明确拆分；hk_daily_adj日度total_share观察不是全部股本事件。",
-      "evidence": []
+      "status": "available",
+      "coverage": "部分",
+      "native_source_implemented": true,
+      "actual_fields": [
+        "pubDate",
+        "stockCode",
+        "stockName",
+        "changeDate",
+        "pstkNum",
+        "commonStockNum",
+        "hStockNum",
+        "otherMainlandStockNum",
+        "specialStockNum",
+        "hongKongStockNumPrt",
+        "mainlandStockNum",
+        "totalNum"
+      ],
+      "actual_parameters": [
+        "stockCode",
+        "beginDate",
+        "endDate",
+        "pageNum",
+        "pageSize"
+      ],
+      "implementation_note": "THS港股股本历史中明确普通股(百万股)×1000000为股，保留原表精度而不声称精确到单股，真实公告日/变动日；只提供commonStockNum，不将港股上市股数混作公司全部类别总股本，不编H股或优先股数量。 离线不可变校验，未知身份/范围/源过期返回50301。",
+      "evidence": [
+        {
+          "path": "services/fin_data_compat/compat/registry.py",
+          "anchor": "OPERATIONS"
+        }
+      ]
     },
     {
       "id": "api-300",

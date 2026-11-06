@@ -1,0 +1,4 @@
+
+# Preserve original upstream fixture bytes, including publisher whitespace.
+services/fin_data/tests/fixtures/** -whitespace
+services/fin_data_compat/tests/fixtures/** -whitespace

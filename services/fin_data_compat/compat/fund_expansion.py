@@ -162,6 +162,10 @@ OPERATIONS = [
 
 
 OVERRIDES = {
+    "list_fund_portfolio_stock_holdings": dict(request=c.FundRequest,
+        description="单只或批量基金逐只取实际最新披露期，保持原始万股/万元至股/元转换，全局排序、计数和分页。任一基金无持仓披露则拒绝。不同基金最新报告期可不同，内部源元信息明确逐基金季度，不冒充共同报告期。"),
+    "list_fund_portfolio_bond_holdings": dict(request=c.FundRequest,
+        description="单只或批量基金逐只取实际最新债券披露期，金额元；全局计数和分页，不拿股票持仓代替债券披露。任一基金无披露则拒绝。"),
     "get_fund_basic_info": dict(row=FundRow, mapper="fundx_fund"),
     "list_fund_all": dict(row=AllFundRow, mapper="fundx_fund_all"),
     "list_fund_nav_history": dict(row=NavRow, mapper="fundx_nav"),

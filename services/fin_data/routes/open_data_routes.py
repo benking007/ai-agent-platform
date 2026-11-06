@@ -135,11 +135,44 @@ def _market_series(source, stock_code, start_date, end_date, page, page_size):
     start, end = _window(start_date, end_date)
     try:
         stock_code = _stock_symbol(stock_code)
-        market = query_canonical_rows(source, ts_code=stock_code, start_date=start, end_date=end,
-                                      limit=None, descending=False)
-        mirror = query_mirror_rows(source, ts_code=stock_code, start_date=start, end_date=end,
-                                    limit=None, descending=False)
-        quality = compare_rows(source, mirror, market, limit=None)
+        # New independent deployments collect immutable complete snapshots.
+        # Prefer their checked latest facts; a corrupt/insufficient new authority
+        # must not silently revive older canonical rows.
+        from core import open_market_products as snapshots
+        dataset={'a_daily':'a_daily','a_daily_basic':'a_daily_basic','adj_factor':'a_factor'}[source]
+        probe=None
+        try:
+            probe=get_connection();cur=probe.cursor()
+            cur.execute('SELECT COUNT(*) AS n FROM open_market_snapshot WHERE dataset=%s AND subject=%s',(dataset,stock_code))
+            has_new=cur.fetchone()['n']>0
+        except Exception as exc:
+            if 'no such table' not in str(exc).lower() and "doesn't exist" not in str(exc).lower():raise
+            has_new=False
+        finally:
+            if probe is not None:probe.close()
+        if has_new:
+            market=snapshots.snapshot(dataset,stock_code,start,end)
+            seen=set();filtered=[]
+            for row in market:
+                if row.get('ts_code')!=stock_code:raise ValueError('Snapshot security identity mismatch')
+                when=date.fromisoformat(str(row['trade_date'])).isoformat()
+                if when in seen:raise ValueError('Duplicate stock observation')
+                seen.add(when)
+                if not start<=when<=end:continue
+                fields=('open','high','low','close','vol','amount') if source=='a_daily' else ('adj_factor',) if source=='adj_factor' else ('close',)
+                if any(type(row.get(key)) is bool or not isinstance(row.get(key),(int,float,Decimal)) or not math.isfinite(float(row[key])) for key in fields):raise ValueError('Invalid actual market measurement')
+                if source=='adj_factor' and row['adj_factor']<=0:raise ValueError('Nonpositive adjustment factor')
+                if source in {'a_daily','a_daily_basic'} and row['close']<=0:raise ValueError('Nonpositive stock price')
+                if source=='a_daily' and (min(row[key] for key in ('open','high','low'))<=0 or row['high']<max(row['open'],row['close'],row['low']) or row['low']>min(row['open'],row['close']) or min(row['vol'],row['amount'])<0):raise ValueError('Inconsistent OHLCV')
+                filtered.append({**row,'trade_date':when})
+            market=sorted(filtered,key=lambda row:str(row['trade_date']))
+            quality={'missing_in_canonical':0,'value_diff':0}
+        else:
+            market = query_canonical_rows(source, ts_code=stock_code, start_date=start, end_date=end,
+                                          limit=None, descending=False)
+            mirror = query_mirror_rows(source, ts_code=stock_code, start_date=start, end_date=end,
+                                        limit=None, descending=False)
+            quality = compare_rows(source, mirror, market, limit=None)
     except HTTPException:
         raise
     except Exception:

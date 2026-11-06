@@ -17,7 +17,7 @@ def operation(number):
 def test_all_remaining_fund_contracts_match_frozen_directory_and_examples():
     source = json.loads((Path(__file__).parents[1]/'contracts/reference_catalog.json').read_text())
     indexed = {row['number']: row for row in source['operations']}
-    assert len(f.OPERATIONS) == 35
+    assert len(f.OPERATIONS) == 37
     for spec in f.OPERATIONS:
         op = Operation(**spec)
         n = int(op.mapper[6:])
@@ -135,3 +135,16 @@ def test_null_page_is_400_before_source_call_or_quota(tmp_path, field):
         assert result.status_code == 400
         assert calls == []
         assert http.get('/console-api/usage').json()['used'] == 0
+
+
+@pytest.mark.parametrize('sample', json.loads((Path(__file__).parent/'fixtures/fund-final-native-source-20261106.json').read_text()))
+def test_actual_authenticated_issuer_sources_pass_final_gateway_fields(sample):
+    from compat.registry import OPERATIONS
+    op = next(value for value in OPERATIONS if value.mapper == 'fundp_'+str(sample['number']))
+    request = op.request.model_validate(sample['request'])
+    result = f.map_response(op, request, sample['body'])
+    if op.paginated:
+        assert result['totalCount'] == sample['body']['total']
+    if op.response_model:
+        op.response_model.model_validate(result)
+    assert result['data']

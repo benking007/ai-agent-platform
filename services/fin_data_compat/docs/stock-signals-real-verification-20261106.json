@@ -1,0 +1,59 @@
+{
+  "31": {
+    "http": 200,
+    "query": {
+      "stockCode": "600519"
+    },
+    "data": {
+      "stockCode": "600519",
+      "stockName": "贵州茅台",
+      "date": "2026-11-06",
+      "largeNetInflow": 47919417.0,
+      "mainNetInflow": 6621177.0,
+      "superLargeNetInflow": -41298240.0
+    },
+    "real_collector_quality": {
+      "status": "ready",
+      "complete": true,
+      "row_count": 1,
+      "coverage_start": "2026-11-06",
+      "coverage_end": "2026-11-06",
+      "source": "EastMoney-ulist-real-time",
+      "method_version": "producer-stock-signals-v1",
+      "observed_at": 1793928648,
+      "valid_until": 1793928768
+    }
+  },
+  "93": {
+    "http": 200,
+    "query": {
+      "stockCode": "600519",
+      "dataSource": 1
+    },
+    "data": [
+      {
+        "dataSource": 1,
+        "stockCode": "600519",
+        "stockName": "贵州茅台",
+        "marketCode": "SH",
+        "esgScore": 95.5,
+        "esgLevel": "AAA"
+      }
+    ],
+    "real_collector_quality": {
+      "status": "ready",
+      "complete": true,
+      "row_count": 1,
+      "coverage_start": "2026-09-24",
+      "coverage_end": "2026-09-24",
+      "source": "Chindices-Huazheng-public-latest-ESG",
+      "method_version": "producer-stock-signals-v1",
+      "observed_at": 1793928651.39716,
+      "valid_until": 1794101451.39716
+    }
+  },
+  "msci_unentitled": {
+    "http": 503,
+    "code": 50301
+  }
+}

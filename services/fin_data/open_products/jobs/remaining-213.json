@@ -1,0 +1,18 @@
+{
+  "number": 213,
+  "source": "sia",
+  "source_ref": "sia@www.semiconductors.org",
+  "units": {
+    "value": "see-source-method"
+  },
+  "ttl_seconds": 604800,
+  "method_version": "official-remaining-v1",
+  "url": "https://www.semiconductors.org/global-semiconductor-sales-increase-24-1-from-q2-2026-to-q3-2026/",
+  "query": {},
+  "discovery_url": "https://www.semiconductors.org/news-events/latest-news/",
+  "title_keywords": [
+    "Global Semiconductor Sales"
+  ],
+  "max_observation_lag_days": 90,
+  "discovery_order": "document"
+}

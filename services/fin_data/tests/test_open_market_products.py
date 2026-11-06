@@ -81,12 +81,45 @@ def test_completed_empty_snapshot_is_distinct_from_no_source_or_incomplete_windo
     assert client.get(endpoint,params=params).status_code==503
 
 
+def test_internal_concept_coverage_attests_true_empty_and_rejects_stale_or_broken_scope(source):
+    client,path=source;endpoint='/api/open-data/v1/market-products/concept_memberships'
+    params={'codes':'000001.SZ','end_date':'2026-10-31'}
+    assert client.get(endpoint,params=params).status_code==503
+    save('concept_tree',[{'ts_code':'885001.TI','name':'当前概念'}],subject='*')
+    key=save('stock_concepts',[])
+    result=client.get(endpoint,params=params)
+    assert result.status_code==200,result.text
+    body=result.json();assert body['items']==[] and body['completeSubjectSnapshots'] is True
+    assert body['requestedSymbols']==body['coveredSymbols']==['000001.SZ']
+    assert body['subjectSnapshots'][0]['rowCount']==0 and body['conceptSource']=='THS'
+    with closing(get_connection(db_path=path)) as conn:
+        conn.execute('UPDATE open_market_snapshot SET row_count=1 WHERE snapshot_id=%s',(key,));conn.commit()
+    assert client.get(endpoint,params=params).status_code==503
+    newer=save('stock_concepts',[{'ts_code':'885001.TI','con_code':'000001.SZ'}])
+    assert client.get(endpoint,params=params).json()['total']==1
+    with closing(get_connection(db_path=path)) as conn:
+        conn.execute("UPDATE open_market_snapshot SET captured_at='2020-01-01T00:00:00+00:00' WHERE snapshot_id=%s",(newer,));conn.commit()
+    assert client.get(endpoint,params=params).status_code==503
+
+
 def test_identical_event_records_are_not_silently_deduplicated(source):
     client,_=source
     row={'ts_code':'000001.SZ','trade_date':'20261030','price':10,'vol':1,'amount':10}
     save('stock_block',[row,row])
     response=client.get('/api/open-data/v1/market-products/stock_block',params={'codes':'000001','end_date':'2026-10-31'})
     assert response.json()['total']==2
+
+
+def test_snapshot_same_size_payload_corruption_and_missing_legacy_hash_are_rejected(source):
+    client,path=source;row={'ts_code':'000001.SZ','trade_date':'20261030','price':10,'vol':1,'amount':10}
+    identity=save('stock_block',[row,row]);params={'codes':'000001','end_date':'2026-10-31'}
+    with closing(get_connection(db_path=path)) as conn:
+        conn.execute("UPDATE open_market_record SET payload=REPLACE(payload,'10','99') WHERE snapshot_id=%s",(identity,));conn.commit()
+    assert client.get('/api/open-data/v1/market-products/stock_block',params=params).status_code==503
+    newer=save('stock_block',[row])
+    with closing(get_connection(db_path=path)) as conn:
+        conn.execute('UPDATE open_market_record SET payload_hash=NULL WHERE snapshot_id=%s',(newer,));conn.commit()
+    assert client.get('/api/open-data/v1/market-products/stock_block',params=params).status_code==503
 
 
 def test_corrupt_source_does_not_become_a_user_parameter_error(source):
@@ -376,3 +409,12 @@ def test_executive_collector_queries_all_history_and_only_g_identity(source):
     assert calls[0][0]=='stk_holdertrade' and calls[0][1]['holder_type']=='G'
     assert 'start_date' not in calls[0][1] and 'end_date' not in calls[0][1]
     assert store.snapshot('stock_executive_changes','000001.SZ','1900-01-01','2026-10-31')==[row]
+
+
+def test_index_dailybasic_capitalization_is_yuan_not_equity_dailybasic_10k_yuan(source):
+    client,_=source
+    raw={'ts_code':'000300.SH','trade_date':'20261030','pe_ttm':13.5949,'pb':1.3393,'total_mv':64759976169328.24,'turnover_rate':.7203}
+    save('index_valuation',[raw],subject='000300.SH')
+    result=client.get('/api/open-data/v1/market-products/index_valuation',params={'codes':'000300.SH','end_date':'2026-10-31'})
+    assert result.status_code==200,result.text
+    assert result.json()['items'][0]['indexMarketValue']==raw['total_mv']

@@ -1,0 +1,13 @@
+{
+  "number": 216,
+  "source": "steo-tight",
+  "source_ref": "steo-tight@www.eia.gov",
+  "units": {
+    "value": "see-source-method"
+  },
+  "ttl_seconds": 604800,
+  "method_version": "official-remaining-v1",
+  "url": "https://www.eia.gov/outlooks/steo/xls/Fig42.xlsx",
+  "query": {},
+  "max_observation_lag_days": 90
+}

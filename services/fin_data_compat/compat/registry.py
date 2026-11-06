@@ -9,7 +9,7 @@ from .catalog_source import reference_catalog
 from .reference_models import request_schema
 
 PREFIX = "/api/compat/v1"
-MAPPING_VERSION = "4"
+MAPPING_VERSION = "5"
 
 
 @dataclass(frozen=True)
@@ -26,6 +26,8 @@ class Operation:
     paginated: bool = True
     response_model: type[BaseModel] | None = None
     coverage: str = "partial"
+    charge_policy: str = "quota_units"
+    query_fields: tuple[str, ...] = ()
     description: str = "仅支持本页已实现 schema 中列出的字段及筛选条件，其余参照字段尚未开放。"
 
     @property
@@ -70,9 +72,9 @@ OPERATIONS = [
 
 # Domain modules own their verified schemas and mappings, while this registry
 # remains the one place that publishes method/path bindings.
-from . import calendar_expansion, market_expansion, fund_expansion, financial_expansion, search_expansion, financial_products, reviewed_products, chart_products, economy_products, fund_products, text_products, market_products, cb_products, supplementary_products
+from . import calendar_expansion, market_expansion, fund_expansion, financial_expansion, search_expansion, financial_products, reviewed_products, chart_products, economy_products, fund_products, text_products, market_products, cb_products, supplementary_products, remaining_products, tail_products, research_products, market_disclosures, chain_native_products, market_consensus, market_aggregates, hk_margin_products, stock_signals_products, cls_products
 
-EXPANSIONS = [calendar_expansion, market_expansion, fund_expansion, financial_expansion, search_expansion, financial_products, economy_products, text_products, market_products, cb_products, reviewed_products, chart_products, fund_products, supplementary_products]
+EXPANSIONS = [calendar_expansion, market_expansion, fund_expansion, financial_expansion, search_expansion, financial_products, economy_products, text_products, market_products, cb_products, reviewed_products, chart_products, fund_products, supplementary_products, remaining_products, tail_products, research_products, market_disclosures, chain_native_products, market_consensus, market_aggregates, hk_margin_products, stock_signals_products, cls_products]
 DRAFT_OPERATIONS = []
 for expansion in EXPANSIONS:
     overrides = getattr(expansion, "OVERRIDES", {})
@@ -169,6 +171,8 @@ def operation_info(seed, *, detail=False):
             "status": "available" if op and op.coverage!="source_pending" else "unavailable",
             "coverage": ("完整" if op.coverage == "full" else "待验证数据源" if op.coverage=="source_pending" else "部分") if op else "未实现",
             "source": op.upstream if op else None, "level": seed["level"], "mappingVersion": MAPPING_VERSION,
+            "chargePolicy": op.charge_policy if op else None,
+            "queryFields": list(op.query_fields) if op else [],
             "description": seed["description"], "implementationNote": op.description if op else "尚未发布，调用返回 40401。",
             "has_detail": True, "example": example_for(op) if ready else None}
     if detail:

@@ -10,7 +10,7 @@ from .errors import APIError
 
 
 class NewsRequest(PageRequest):
-    beginTime:datetime=datetime(2020,1,1)
+    beginTime:datetime|None=None
     endTime:datetime|None=None
     title:str|None=Field(None,max_length=200)
     @model_validator(mode='after')
@@ -21,7 +21,7 @@ class NewsRequest(PageRequest):
 
 
 class TextRequest(PageRequest):
-    beginDate:date=date(2020,1,1)
+    beginDate:date|None=None
     endDate:date|None=None
     stockCode:str|None=Field(None,pattern=r'^\d{6}(?:\.(?:SH|SZ|BJ))?$')
 
@@ -55,18 +55,17 @@ for entry in reference_catalog()['operations']:
     row=compile_model('NativeTextRow'+str(entry['number']),{'type':'object','properties':{k:v for k,v in raw['properties'].items() if k in fields}},response=True)
     OPERATIONS.append(dict(id=entry['operationId'],name=entry['title'],path=entry['path'],method=entry['method'],upstream='findata',
         source_path='/text-products/'+kind,mapper='native_text_'+kind,request=request,row=row,
-        description='只读平台已采集的新闻快讯/研究报告元数据/公告列表，支持本页字段与筛选子集。公告ID为本平台记录ID；摘要不冒充全文，未生成舆情、实体相关性或向量结果。'))
+        description='读取独立采集的官方滚动快讯、经批次核验的研报元数据/机构字典和公告目录。默认只展示实际已归档窗口，快讯保留连续6小时；显式日期超出归档范围时不可用。机构为已观察研报的发布者集合，不冒充全球全部机构。支持本页字段与筛选子集。公告ID为本平台记录ID；摘要不冒充全文，未生成舆情、实体相关性或向量结果。'))
 
 
 def source_params(op,request):
     if not op.mapper.startswith('native_text_'):return None
     start=getattr(request,'beginTime',getattr(request,'beginDate',None))
     end=getattr(request,'endTime',getattr(request,'endDate',None))
-    if end and start>end:raise APIError(400,40001,'日期窗口有误')
-    if start is None:start=date(2020,1,1)
-    values=dict(start=start.isoformat(sep=' ') if isinstance(start,datetime) else start.isoformat(),
-                end=end.isoformat(sep=' ') if isinstance(end,datetime) else end.isoformat() if end else datetime.now(ZoneInfo('Asia/Shanghai')).replace(tzinfo=None).isoformat(sep=' ',timespec='seconds'),
-                page=request.pageNum,page_size=request.pageSize)
+    if end and start and start>end:raise APIError(400,40001,'日期窗口有误')
+    values=dict(page=request.pageNum,page_size=request.pageSize)
+    if start is not None:values['start']=start.isoformat(sep=' ') if isinstance(start,datetime) else start.isoformat()
+    if end is not None:values['end']=end.isoformat(sep=' ') if isinstance(end,datetime) else end.isoformat()
     for public,private in (('stockCode','stock_code'),('institutionCode','institution'),('title','title'),('announcementId','record_id')):
         value=getattr(request,public,None)
         if value is not None:values[private]=value

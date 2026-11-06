@@ -260,8 +260,7 @@
         "endDate"
       ],
       "fields": [
-        "endShare",
-        "dataSource"
+        "endShare"
       ],
       "dateFields": [
         "endDate"

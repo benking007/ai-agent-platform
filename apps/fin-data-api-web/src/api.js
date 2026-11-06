@@ -77,11 +77,12 @@ export function requestSchema(operation, spec) {
   if (operation.requestSchema) return dereference(operation.requestSchema, spec);
   const contract = openapiOperation(operation, spec);
   const body = contract.requestBody?.content?.['application/json']?.schema;
-  if (body) return dereference(body, spec);
+  const resolvedBody = body ? dereference(body, spec) : null;
   const parameters = (contract.parameters || []).filter((parameter) => parameter.in === 'query');
   return {
     type: 'object',
-    properties: Object.fromEntries(
+    ...(resolvedBody || {}),
+    properties: {...(resolvedBody?.properties || {}), ...Object.fromEntries(
       parameters.map((parameter) => [
         parameter.name,
         {
@@ -89,10 +90,10 @@ export function requestSchema(operation, spec) {
           description: parameter.description || parameter.schema?.description,
         },
       ]),
-    ),
-    required: parameters
+    )},
+    required: [...(resolvedBody?.required || []), ...parameters
       .filter((parameter) => parameter.required)
-      .map((parameter) => parameter.name),
+      .map((parameter) => parameter.name)],
   };
 }
 
@@ -140,9 +141,18 @@ export function dataRequest(operation, parameters, key) {
     };
   }
   headers['Content-Type'] = 'application/json';
+  const query = new URLSearchParams();
+  const body = {...parameters};
+  for (const name of operation.queryFields || []) {
+    const value = body[name];
+    delete body[name];
+    if (value === undefined || value === null) continue;
+    if (typeof value === 'object') throw new Error('查询参数须为单个字符串、数字或布尔值。');
+    query.set(name, String(value));
+  }
   return {
-    path,
-    options: { method, headers, credentials: 'omit', body: JSON.stringify(parameters) },
+    path: `${path}${query.size ? `?${query}` : ''}`,
+    options: { method, headers, credentials: 'omit', body: JSON.stringify(body) },
   };
 }
 

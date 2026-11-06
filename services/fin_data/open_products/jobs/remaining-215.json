@@ -1,0 +1,13 @@
+{
+  "number": 215,
+  "source": "eia-crude",
+  "source_ref": "eia-crude@www.eia.gov",
+  "units": {
+    "value": "see-source-method"
+  },
+  "ttl_seconds": 604800,
+  "method_version": "official-remaining-v1",
+  "url": "https://www.eia.gov/dnav/pet/hist/LeafHandler.ashx?n=PET&s=MCRFPUS2&f=M",
+  "query": {},
+  "max_observation_lag_days": 120
+}

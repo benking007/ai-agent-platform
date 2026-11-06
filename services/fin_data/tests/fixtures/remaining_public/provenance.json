@@ -1,0 +1,102 @@
+{
+  "date": "2026-11-06",
+  "source_index": {
+    "nbs_retail": {
+      "status": 200,
+      "bytes": 246688,
+      "mime": "text/html",
+      "url": "https://www.stats.gov.cn/sj/zxfbhjd/202610/t20261019_1965614.html"
+    },
+    "nbs_fai": {
+      "status": 200,
+      "bytes": 190421,
+      "mime": "text/html",
+      "url": "https://www.stats.gov.cn/sj/zxfb/202601/t20260119_1962326.html"
+    },
+    "nbs_property": {
+      "status": 200,
+      "bytes": 250668,
+      "mime": "text/html",
+      "url": "https://www.stats.gov.cn/sj/zxfbhjd/202610/t20261019_1965615.html"
+    },
+    "mof_fiscal": {
+      "status": 200,
+      "bytes": 30104,
+      "mime": "text/html",
+      "url": "https://bgt.mof.gov.cn/zhuantilanmu/rdwyh/ysbgjyszx/202609/t20260918_3997709.htm"
+    },
+    "pboc_credit": {
+      "status": 200,
+      "bytes": 193171,
+      "mime": "application/pdf",
+      "url": "https://www.pbc.gov.cn/diaochatongjisi/attachDir/2025/11/2025111817164135629.pdf"
+    },
+    "eia_crude": {
+      "status": 200,
+      "bytes": 45705,
+      "mime": "text/html; charset=utf-8",
+      "url": "https://www.eia.gov/dnav/pet/hist/LeafHandler.ashx?n=PET&s=MCRFPUS2&f=M"
+    },
+    "eia_tight": {
+      "error_type": "HTTPError",
+      "error": "HTTP Error 404: Not Found"
+    },
+    "eia_liquids": {
+      "error_type": "HTTPError",
+      "error": "HTTP Error 404: Not Found"
+    },
+    "safe_bpm6": {
+      "status": 200,
+      "bytes": 202898,
+      "mime": "text/html",
+      "url": "https://www.safe.gov.cn/safe/2026/0929/27942.html"
+    },
+    "sia_sales": {
+      "status": 200,
+      "bytes": 61477,
+      "mime": "text/html; charset=UTF-8",
+      "url": "https://www.semiconductors.org/global-semiconductor-sales-increase-24-1-from-q2-2026-to-q3-2026/"
+    },
+    "fred_canada": {
+      "error_type": "TimeoutError",
+      "error": "The read operation timed out"
+    },
+    "fred_sweden": {
+      "error_type": "RemoteDisconnected",
+      "error": "Remote end closed connection without response"
+    },
+    "cninfo_pdf": {
+      "status": 200,
+      "bytes": 156872,
+      "mime": "application/pdf",
+      "url": "https://static.cninfo.com.cn/finalpage/2026-11-05/1225660121.PDF"
+    },
+    "customs": {
+      "error_type": "URLError",
+      "error": "<urlopen error [SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol (_ssl.c:101"
+    },
+    "em_etf": {
+      "status": 200,
+      "bytes": 1389,
+      "mime": "application/json; charset=UTF-8",
+      "url": "https://push2his.eastmoney.com/api/qt/stock/fflow/daykline/get?lmt=10&klt=101&secid=1.510300&fields1=f1,f2,f3,f7&fields2=f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61,f62,f63,f64,f65"
+    },
+    "bb_series": {
+      "error_type": "HTTPError",
+      "error": "HTTP Error 404: Not Found"
+    },
+    "tic": {
+      "status": 200,
+      "bytes": 972020,
+      "mime": "text/plain",
+      "url": "https://ticdata.treasury.gov/Publish/slt_table1.txt"
+    },
+    "mohrss": {
+      "status": 200,
+      "bytes": 57648,
+      "mime": "text/html; charset=utf-8",
+      "url": "https://chinajob.mohrss.gov.cn/c/2026-11-02/633558.shtml"
+    }
+  },
+  "note": "Government statistical tables/public provider facts; website navigation removed in HTML fixtures. No credential included."
+}

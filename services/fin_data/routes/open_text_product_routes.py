@@ -18,6 +18,24 @@ def stamp(value):
 
 
 def query_rows(conn,kind,*,start,end,stock_code=None,title=None,record_id=None,institution=None,page=1,page_size=100):
+    from open_products import text_native
+    authority={'news':'open_text_news_batch','research':'open_research_snapshot',
+               'institutions':'open_research_snapshot','announcements':'open_announcement_catalog_batch'}.get(kind)
+    if authority is None:raise ValueError('unsupported text product')
+    probe=conn.cursor()
+    try:
+        probe.execute('SELECT 1 FROM '+authority+' LIMIT 1')
+    except Exception as exc:
+        missing=(getattr(exc,'args',())[0:1]==(1146,) or ('no such table: '+authority) in str(exc))
+        if not missing:raise
+    else:
+        # Once native authority exists, absent/corrupt subordinate indexes and
+        # empty/expired generations cannot escape through an old legacy table.
+        return text_native.read(conn,kind,start=start,end=end,stock_code=stock_code,title=title,record_id=record_id,institution=institution,page=page,page_size=page_size)
+    finally:
+        close=getattr(probe,'close',None)
+        if close:close()
+    start=start or '2020-01-01';end=end or datetime.now().isoformat(sep=' ',timespec='seconds')
     if kind=='institutions':
         expression="JSON_EXTRACT(summary_json,'$.orgCode')"
         if is_mysql():expression='JSON_UNQUOTE('+expression+')'
@@ -94,13 +112,14 @@ def query_rows(conn,kind,*,start,end,stock_code=None,title=None,record_id=None,i
 
 
 @router.get('/{kind}')
-def text_product(kind:str,start:str=Query('2020-01-01',max_length=19),end:str=Query(...,max_length=19),
+def text_product(kind:str,start:str|None=Query(None,max_length=19),end:str|None=Query(None,max_length=19),
                  stock_code:str|None=Query(None,pattern=r'^\d{6}(?:\.(?:SH|SZ|BJ))?$'),
                  title:str|None=Query(None,max_length=200),record_id:int|None=Query(None,ge=1,le=2147483647),
                  institution:str|None=Query(None,max_length=64),page:int=Query(1,ge=1,le=100000),page_size:int=Query(100,ge=1,le=500)):
     try:
-        datetime.fromisoformat(start);datetime.fromisoformat(end)
-        if start>end:raise ValueError('reversed window')
+        if start is not None:datetime.fromisoformat(start)
+        if end is not None:datetime.fromisoformat(end)
+        if start is not None and end is not None and start>end:raise ValueError('reversed window')
     except ValueError:return JSONResponse(status_code=400,content={'error':'invalid_window'})
     conn=None
     try:

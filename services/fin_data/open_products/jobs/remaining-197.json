@@ -1,0 +1,18 @@
+{
+  "number": 197,
+  "source": "fiscal",
+  "source_ref": "fiscal@bgt.mof.gov.cn",
+  "units": {
+    "value": "see-source-method"
+  },
+  "ttl_seconds": 604800,
+  "method_version": "official-remaining-v1",
+  "url": "https://bgt.mof.gov.cn/zhuantilanmu/rdwyh/ysbgjyszx/202609/t20260918_3997709.htm",
+  "query": {},
+  "max_observation_lag_days": 90,
+  "discovery_url": "https://gks.mof.gov.cn/tongjishuju/",
+  "title_keywords": [
+    "财政收支情况"
+  ],
+  "title_regex": "^20\\d{2}年"
+}

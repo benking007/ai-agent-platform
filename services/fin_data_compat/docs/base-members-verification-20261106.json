@@ -1,0 +1,19 @@
+{
+  "proof": {
+    "observed_at": 1793926688.433393,
+    "valid_until": 1794099488.433393,
+    "row_count": 20,
+    "mapped_count": 20
+  },
+  "maotai": [
+    {
+      "symbol": "600519.SH",
+      "standard": "SW2021",
+      "level": 3,
+      "effective_date": "2001-07-31",
+      "expire_date": null,
+      "name": "白酒Ⅲ"
+    }
+  ],
+  "method": "SW2021 L3 source-reported in/out dates only; no parent first-entry inference"
+}

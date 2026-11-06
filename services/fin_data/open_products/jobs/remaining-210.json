@@ -1,0 +1,15 @@
+{
+  "number": 210,
+  "source": "index-pe",
+  "source_ref": "index-pe@api.tushare.pro",
+  "units": {
+    "value": "see-source-method"
+  },
+  "ttl_seconds": 604800,
+  "method_version": "official-remaining-v1",
+  "url": "https://api.tushare.pro",
+  "query": {
+    "marketName": "China"
+  },
+  "max_observation_lag_days": 10
+}

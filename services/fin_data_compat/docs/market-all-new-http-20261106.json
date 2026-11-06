@@ -1,0 +1,212 @@
+{
+  "scope": "actual native source cache through source routes and gateway typed models, auth/quota",
+  "issuer": "isolated acceptance session; production SSO outside this check",
+  "remote_database_writes": false,
+  "accounted_successful_calls": 13,
+  "checks": [
+    {
+      "method": "POST",
+      "path": "/stock/special-notices",
+      "status": 200,
+      "rows": 6,
+      "fields": [
+        "changeDate",
+        "changeReason",
+        "listStatus",
+        "publishDate",
+        "stStatus",
+        "stockCode",
+        "stockName"
+      ],
+      "response_sha256": "0dbbe970d82b40511bd2457b7ed20066718d340fc74f45d4825daab424d19616"
+    },
+    {
+      "method": "POST",
+      "path": "/stock/unwind-signal-details",
+      "status": 200,
+      "rows": 5,
+      "fields": [
+        "buyDate",
+        "buyPrice",
+        "buyPriceReference",
+        "generationDate",
+        "publishDate",
+        "returnSignal",
+        "sellDate",
+        "sellPrice",
+        "stockCode",
+        "stockName",
+        "stockPosition",
+        "stopLossPrice",
+        "stopReason",
+        "takeProfitPrice"
+      ],
+      "response_sha256": "1aa1cfb176034069725d6edee3ccdace4210d5839dfa1b1f346c6a39935b6bc4"
+    },
+    {
+      "method": "POST",
+      "path": "/index/industry-exposure",
+      "status": 200,
+      "rows": 26,
+      "fields": [
+        "endDate",
+        "indexCode",
+        "indexName",
+        "industryCode",
+        "industryLevel",
+        "industryName",
+        "industrySystemInt",
+        "industryWeight",
+        "startDate"
+      ],
+      "response_sha256": "a5d3b25cb9e0ed598de0df3ab0f06a062002e3592a8cd754e4e2b432203aebb8"
+    },
+    {
+      "method": "GET",
+      "path": "/hk-stock/dividends",
+      "status": 200,
+      "rows": 7,
+      "fields": [
+        "announceDate",
+        "cashDividendPerShareOrig",
+        "currencyCode",
+        "exDate",
+        "payDate",
+        "reportType",
+        "stockCode",
+        "stockName",
+        "transferEndDate",
+        "transferStartDate"
+      ],
+      "response_sha256": "8b17a7a4f61f462918239a037d05d5b22eb8a7e117508528a81185ac9bf2d224"
+    },
+    {
+      "method": "POST",
+      "path": "/stock/insti_holding",
+      "status": 200,
+      "rows": 3,
+      "fields": [
+        "date",
+        "infoSource",
+        "stockCode",
+        "stockName",
+        "top10HoldingRatio",
+        "top10HoldingShares",
+        "top10UnrestrictedHoldingRatioToTotalCapital",
+        "top10UnrestrictedHoldingRatioToUnrestrictedCapital",
+        "top10UnrestrictedHoldingShares"
+      ],
+      "response_sha256": "7c7e64e96c7796fad42e5d11cd6ce052365bee24024b306a864106b7b606415e"
+    },
+    {
+      "method": "POST",
+      "path": "/stock/violation-penalties",
+      "status": 200,
+      "rows": 1,
+      "fields": [
+        "date",
+        "stockCode",
+        "stockName",
+        "violationAction"
+      ],
+      "response_sha256": "d58939c4ade2886d67d3b9f7f572205953e9093f178c104d347be5559891bdc0"
+    },
+    {
+      "method": "POST",
+      "path": "/stock/major-contracts",
+      "status": 200,
+      "rows": 1,
+      "fields": [
+        "eventContent",
+        "publishDate",
+        "source",
+        "stockCode",
+        "stockName"
+      ],
+      "response_sha256": "62794bd37ca9f0cee77b8e78411bf4659ac599192635348fc5fb3edb1f27f699"
+    },
+    {
+      "method": "POST",
+      "path": "/stock/arbitration-cases",
+      "status": 200,
+      "rows": 1,
+      "fields": [
+        "announceDate",
+        "eventContent",
+        "infoSource",
+        "stockCode",
+        "stockName"
+      ],
+      "response_sha256": "b4ba009e22a80cdd099ef26b02ac89a6404fedee0383c8c9bb5882317e658e9b"
+    },
+    {
+      "method": "POST",
+      "path": "/stock/related-txns",
+      "status": 200,
+      "rows": 1,
+      "fields": [
+        "announceDate",
+        "stockCode",
+        "stockName",
+        "transactionIntro"
+      ],
+      "response_sha256": "752f004274f333cf7001b84c8fb9b5b9eb2be6e96bc8aff032ef7c8a72affc9b"
+    },
+    {
+      "method": "POST",
+      "path": "/stock/freeze-details",
+      "status": 200,
+      "rows": 1,
+      "fields": [
+        "announceDate",
+        "remark",
+        "stockCode",
+        "stockName"
+      ],
+      "response_sha256": "632c5a7605b34957b37b57f637e8122434e21bdba3daa9334c83bb85ffb30d29"
+    },
+    {
+      "method": "POST",
+      "path": "/stock/absorp-mergers",
+      "status": 200,
+      "rows": 1,
+      "fields": [
+        "planChangeDescription",
+        "stockCode",
+        "stockName"
+      ],
+      "response_sha256": "b64e412d4ff8602bd2674efd06b57661dd9bf6a005d3c71c0d13bde0ff3caa64"
+    },
+    {
+      "method": "POST",
+      "path": "/stock/tender-offers",
+      "status": 200,
+      "rows": 1,
+      "fields": [
+        "eventContent",
+        "latestPublishDate",
+        "source",
+        "stockCode",
+        "stockName"
+      ],
+      "response_sha256": "ae53d2c3e82878405ec4c1f80595197486e3b02a36afbf4f6ebd4926b549c99e"
+    },
+    {
+      "method": "POST",
+      "path": "/stock/major-sup-cust",
+      "status": 200,
+      "rows": 2,
+      "fields": [
+        "customerSalesRatio",
+        "publishDate",
+        "reportPeriodEnd",
+        "stockCode",
+        "stockName",
+        "supplierPurchaseRatio",
+        "totalCustomerSales",
+        "totalSupplierPurchase"
+      ],
+      "response_sha256": "ff08dbdae8f64b1ab86fbde0e0654e29276ee1e31fa4c9d81e86846da20cadc8"
+    }
+  ]
+}

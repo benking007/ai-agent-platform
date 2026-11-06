@@ -1,0 +1,67 @@
+{
+  "scope": "actual official original PDFs, issuer/title checks, original numeric field extraction, snapshot and native query; 90-day historical full global catalog collector not executed in this check",
+  "remote_database_writes": false,
+  "checks": [
+    {
+      "number": 109,
+      "symbol": "002142.SZ",
+      "source_url": "https://static.cninfo.com.cn/finalpage/2021-11-19/1211627064.PDF",
+      "document_sha256": "eeb07c5bac99234b7453815cc92b3d49fb780fd25dce2f96ae3ba36280ef9079",
+      "rows": [
+        {
+          "announceDate": "2021-11-19",
+          "rightsRatio": 0.1,
+          "rightsPrice": 19.97,
+          "currencyCode": "CNY",
+          "recordDate": "2021-11-23",
+          "rightsShares": 600801628.0,
+          "stockCode": "002142",
+          "stockName": "宁波银行"
+        }
+      ]
+    },
+    {
+      "number": 112,
+      "symbol": "002142.SZ",
+      "source_url": "https://static.cninfo.com.cn/finalpage/2021-12-02/1211763892.PDF",
+      "document_sha256": "4375dadafc13620b5069c538b488c4f90f41bddabd6afa71d3aa1bd42e8eff80",
+      "rows": [
+        {
+          "announceDate": "2021-11-19",
+          "rightsSharesActual": 595574506.0,
+          "rightsProceeds": 11893622884.82,
+          "stockCode": "002142",
+          "stockName": "宁波银行"
+        }
+      ]
+    },
+    {
+      "number": 114,
+      "symbol": "002422.SZ",
+      "source_url": "https://static.cninfo.com.cn/finalpage/2026-04-30/1225255166.PDF",
+      "document_sha256": "d0c77baf874894dffd2038a5fae5e824b16be4a2029444e6b4fd7519f8e127db",
+      "rows": [
+        {
+          "changeDate": "2026-04-28",
+          "sharesTotal": 1590781208.0,
+          "stockCode": "002422",
+          "stockName": "科伦药业"
+        }
+      ]
+    },
+    {
+      "number": 114,
+      "symbol": "000951.SZ",
+      "source_url": "https://static.cninfo.com.cn/finalpage/2026-04-30/1225255167.PDF",
+      "document_sha256": "b3a69d0fc4a810ee59111197569b43271bbe9e523f4f162d7f890c0e99b4e2a3",
+      "rows": [
+        {
+          "changeDate": "2026-04-28",
+          "sharesTotal": 1168994951.0,
+          "stockCode": "000951",
+          "stockName": "中国重汽"
+        }
+      ]
+    }
+  ]
+}

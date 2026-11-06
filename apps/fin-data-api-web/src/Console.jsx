@@ -4,6 +4,8 @@ import { request } from './api.js';
 import { Copy, ErrorNotice, Icon, Modal, date } from './components.jsx';
 
 export function SignIn() {
+  const { pathname, search } = useLocation();
+  const returnTo = pathname.startsWith('/console') ? pathname + search : '/console/keys';
   return (
     <main className="signin card">
       <div className="signin-icon">
@@ -11,7 +13,7 @@ export function SignIn() {
       </div>
       <h1>进入开发者控制台</h1>
       <p>使用你的 Invstbot 账号管理 API Key 和查看用量。</p>
-      <a className="button primary" href="/console-api/login?return_to=%2Fconsole%2Fkeys">
+      <a className="button primary" href={`/console-api/login?return_to=${encodeURIComponent(returnTo)}`}>
         使用 Invstbot 账号登录
         <Icon />
       </a>

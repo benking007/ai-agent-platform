@@ -72,3 +72,10 @@ def test_cache_is_thread_safe_for_hot_queries():
     assert info.misses >= 1
     assert info.hits + info.misses == 64
     assert info.currsize == 1
+
+
+def test_read_only_transaction_grammar_is_not_quoted_as_a_column():
+    for statement in ('START TRANSACTION READ ONLY','SET SESSION TRANSACTION READ ONLY',
+                      'SET TRANSACTION READ ONLY','START TRANSACTION READ WRITE'):
+        assert db_connection._adapt_sql(statement,True)==statement
+    assert db_connection._adapt_sql('SELECT read FROM inbox',True)=='SELECT `read` FROM inbox'

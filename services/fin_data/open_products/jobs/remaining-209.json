@@ -1,0 +1,13 @@
+{
+  "number": 209,
+  "source": "etf-flow",
+  "source_ref": "etf-flow@push2his.eastmoney.com",
+  "units": {
+    "value": "see-source-method"
+  },
+  "ttl_seconds": 604800,
+  "method_version": "official-remaining-v1",
+  "url": "https://push2his.eastmoney.com/api/qt/stock/fflow/daykline/get",
+  "query": {},
+  "max_observation_lag_days": 10
+}

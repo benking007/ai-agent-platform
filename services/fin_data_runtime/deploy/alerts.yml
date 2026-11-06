@@ -1,0 +1,33 @@
+groups:
+  - name: financial-data-platform
+    rules:
+      - alert: FinancialDataGatewayDown
+        expr: up{job="financial-data-platform"} == 0
+        for: 1m
+        labels: {severity: critical}
+        annotations: {summary: 'Financial data gateway cannot be scraped'}
+      - alert: FinancialDataCollectionIncomplete
+        expr: fin_data_collection_ready == 0
+        for: 1h
+        labels: {severity: warning}
+        annotations: {summary: 'Required source collection is missing, expired or failed'}
+      - alert: FinancialDataCollectorOffline
+        expr: fin_data_collection_online == 0
+        for: 2m
+        labels: {severity: critical}
+        annotations: {summary: 'Collection supervisor heartbeat is absent or expired'}
+      - alert: FinancialDataUpstreamFailures
+        expr: sum(rate(fin_data_requests_total{code="50302"}[5m])) / clamp_min(sum(rate(fin_data_requests_total[5m])), 0.01) > 0.05
+        for: 5m
+        labels: {severity: critical}
+        annotations: {summary: 'Upstream service failures exceed 5 percent'}
+      - alert: FinancialDataWindowNotReady
+        expr: sum(rate(fin_data_requests_total{code="50301"}[5m])) > 0.1
+        for: 10m
+        labels: {severity: warning}
+        annotations: {summary: 'Queries are reaching unready source windows'}
+      - alert: FinancialDataSlowRequests
+        expr: histogram_quantile(0.95, sum by (le) (rate(fin_data_request_seconds_bucket[5m]))) > 5
+        for: 5m
+        labels: {severity: warning}
+        annotations: {summary: 'Financial data p95 response latency exceeds 5 seconds'}

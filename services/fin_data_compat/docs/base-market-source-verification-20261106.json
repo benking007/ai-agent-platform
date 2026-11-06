@@ -1,0 +1,55 @@
+{
+  "a_daily": {
+    "http": 200,
+    "snapshot_id": "f62100546c364624aa5eb2656f8d338e",
+    "total": 2,
+    "first": {
+      "amount": 9536447.975,
+      "change": -33.56,
+      "close": 1446.44,
+      "high": 1480.6,
+      "low": 1439.0,
+      "open": 1470.0,
+      "pct_chg": -2.2676,
+      "pre_close": 1480.0,
+      "trade_date": "2026-11-04",
+      "ts_code": "600519.SH",
+      "vol": 65434.29
+    }
+  },
+  "a_daily_basic": {
+    "http": 200,
+    "snapshot_id": "d73795e4bad9456ba16ba6bfb3578a3f",
+    "total": 2,
+    "first": {
+      "circ_mv": 180816802.9504,
+      "close": 1446.44,
+      "dv_ratio": 3.5767,
+      "dv_ttm": 3.5966,
+      "float_share": 125008.1601,
+      "free_share": 56879.8666,
+      "pb": 6.6672,
+      "pe": 21.9651,
+      "pe_ttm": 22.0077,
+      "ps": 10.7095,
+      "ps_ttm": 10.5522,
+      "total_mv": 180816802.9504,
+      "total_share": 125008.1601,
+      "trade_date": "2026-11-04",
+      "ts_code": "600519.SH",
+      "turnover_rate": 0.5234,
+      "turnover_rate_f": 1.1504,
+      "volume_ratio": 1.1
+    }
+  },
+  "a_factor": {
+    "http": 200,
+    "snapshot_id": "fe1d3bc0ee834a32982091238723e63e",
+    "total": 2,
+    "first": {
+      "adj_factor": 8.6463,
+      "trade_date": "2026-11-04",
+      "ts_code": "600519.SH"
+    }
+  }
+}

@@ -204,3 +204,10 @@ test('duplicate reference tool IDs retain distinct navigation identities', () =>
     operationKey({ id: 'api-156', operationId: 'get_index_valuation' }),
   );
 });
+
+test('mixed POST places declared selectors in the URL and pagination in the JSON body', () => {
+  const mixedOperation={...operation,path:'/api/compat/v1/stock/basic-info',queryFields:['stockCode']};
+  const result=dataRequest(mixedOperation,{stockCode:'600519',pageSize:5},'test-key');
+  assert.equal(result.path,'/api/compat/v1/stock/basic-info?stockCode=600519');
+  assert.deepEqual(JSON.parse(result.options.body),{pageSize:5});
+});

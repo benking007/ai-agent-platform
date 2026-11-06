@@ -10,6 +10,7 @@ export function createServer(token=process.env.CHART_SERVICE_TOKEN) {
     if (req.method==='GET' && req.url==='/health') return reply(200,{status:'ok'});
     const provided=String(req.headers['x-fin-data-token']||'');
     if (!token || Buffer.byteLength(provided)!==Buffer.byteLength(token) || !timingSafeEqual(Buffer.from(provided),Buffer.from(token))) return reply(401,{error:'unauthorized'});
+    if (req.method==='GET' && req.url==='/ready') return reply(200,{service:'fin-data-chart',status:'ready',capacity:2,inflight});
     if (req.method!=='POST' || !['/api/open-data/v1/chart/standard','/api/open-data/v1/chart/component'].includes(req.url)) return reply(404,{error:'not_found'});
     if (inflight>=2) return reply(503,{error:'render_busy'});
     inflight++;

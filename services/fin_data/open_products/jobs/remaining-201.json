@@ -1,0 +1,14 @@
+{
+  "number": 201,
+  "source": "safe-full",
+  "source_ref": "safe-full@www.safe.gov.cn",
+  "units": {
+    "value": "see-source-method"
+  },
+  "ttl_seconds": 604800,
+  "method_version": "official-remaining-v1",
+  "url": "https://www.safe.gov.cn/safe/file/file/20260929/6674650e17de4f20a45c64610118a96f.xlsx",
+  "query": {},
+  "landing_url": "https://www.safe.gov.cn/safe/2019/0627/13519.html",
+  "max_observation_lag_days": 160
+}

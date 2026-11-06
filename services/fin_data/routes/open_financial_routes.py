@@ -48,6 +48,10 @@ FIELDS = {
 }
 
 
+from pathlib import Path
+_STATEMENT_CONTRACT=json.loads((Path(__file__).resolve().parents[1]/'financial_products/statement_fields.json').read_text())
+FIELDS={kind:tuple(sorted(set(FIELDS[kind])|set(_STATEMENT_CONTRACT['raw'][kind].values())|set(_STATEMENT_CONTRACT['pit'][kind].values()))) for kind in FIELDS}
+
 def _iso(value):
     raw = str(value)
     if len(raw) == 8 and raw.isascii() and raw.isdigit():
@@ -144,11 +148,10 @@ def _merge_verified_statements(previous, current):
     return {**old_item, **item}, (signature[0], tuple(sorted(merged_values.items())))
 
 
-@router.get("/stock/financial-statements")
-def financial_statements(
+def _single_financial_statements(
     stock_code: str = Query(pattern=r"^[0-9]{6}(\.(SH|SZ|BJ))?$"), *,
     statement_type: Literal["income", "bs", "cf"], report_start: date, report_end: date,
-    page: int = Query(1, ge=1, le=100000), page_size: int = Query(100, ge=1, le=500),
+    page: int = 1, page_size: int = 100, _connection=None, _all=False,
 ):
     """Period-end filter, cumulative consolidated reports, latest stored restatement.
 
@@ -158,10 +161,11 @@ def financial_statements(
     """
     if report_start > report_end or (report_end-report_start).days > 3660:
         raise HTTPException(400, "Report window must be ordered and at most 3660 days")
-    conn = None
+    conn = _connection
     try:
-        conn = get_connection()
-        conn.execute("START TRANSACTION READ ONLY" if is_mysql() else "BEGIN")
+        if conn is None:
+            conn = get_connection()
+            conn.execute("START TRANSACTION READ ONLY" if is_mysql() else "BEGIN")
         cur = conn.cursor()
         column = "symbol" if "." in stock_code else "code"
         cur.execute(
@@ -209,8 +213,8 @@ def financial_statements(
                 by_period[period] = item
         rows = [item for _, item in sorted(by_period.items())]
         offset = (page-1)*page_size
-        return jsonable_encoder({"items": rows[offset:offset+page_size], "total": len(rows), "page": page,
-                                 "page_size": page_size, "source": "financial_statements",
+        return jsonable_encoder({"items": rows if _all else rows[offset:offset+page_size], "total": len(rows), "page": page,
+                                 "page_size": page_size, "source": "financial_statements", "symbol":master['symbol'],
                                  "statement_type": statement_type, "units": {"amount": "CNY", "eps": "CNY_per_share"},
                                  "value_basis": "raw_consolidated_latest_revision", "date_filter": "report_period_end"})
     except HTTPException:
@@ -220,5 +224,25 @@ def financial_statements(
     except Exception:
         return JSONResponse(status_code=503, content={"error": "data_source_unavailable"})
     finally:
-        if conn is not None:
+        if conn is not None and _connection is None:
             conn.close()
+
+
+@router.get('/stock/financial-statements')
+def financial_statements(statement_type:Literal['income','bs','cf'], report_start:date, report_end:date,
+                         stock_code:str|None=Query(None,pattern=r'^[0-9]{6}(\.(SH|SZ|BJ))?$'),
+                         stock_codes:str|None=Query(None,max_length=250),
+                         page:int=Query(1,ge=1,le=100000),page_size:int=Query(100,ge=1,le=500)):
+    from financial_products.batch import selectors,combine
+    codes=selectors(stock_code,stock_codes)
+    if report_start>report_end or (report_end-report_start).days>3660:raise HTTPException(400,'Invalid statement window')
+    conn=None
+    try:
+        conn=get_connection();conn.execute('START TRANSACTION READ ONLY' if is_mysql() else 'BEGIN')
+        return combine(codes,lambda code:_single_financial_statements(code,statement_type=statement_type,
+            report_start=report_start,report_end=report_end,page=1,page_size=500,_connection=conn,_all=True),page,page_size)
+    except HTTPException:raise
+    except (LookupError,ValueError,TypeError,DecimalException):return JSONResponse(status_code=503,content={'error':'product_window_incomplete'})
+    except Exception:return JSONResponse(status_code=503,content={'error':'data_source_unavailable'})
+    finally:
+        if conn is not None:conn.close()

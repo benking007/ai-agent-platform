@@ -29,6 +29,8 @@ def main():
     product.add_argument("--units",type=int,required=True)
     product.add_argument("--enabled",choices=("0","1"),default="1")
     commands.add_parser("export", help="Export the active public OpenAPI and catalog to stdout")
+    prune = commands.add_parser("prune-diagnostics", help="Delete old raw traces; preserve cumulative metrics")
+    prune.add_argument("--days", type=int, default=30)
     args = parser.parse_args()
     settings = Settings.from_env()
     if args.command == "export":
@@ -41,6 +43,10 @@ def main():
     if args.command == "migrate":
         store.initialize()
         print("Platform schema is ready")
+        return
+    if args.command == "prune-diagnostics":
+        store.prune_diagnostics(args.days)
+        print("Expired raw diagnostic traces removed; cumulative metrics retained")
         return
     if args.command == "product-policy":
         from compat.registry import reference

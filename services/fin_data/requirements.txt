@@ -25,3 +25,6 @@ tushare
 mootdx>=0.11.7
 # 私有港股实时 watchlist（仅 FIN_DATA_FUTU_ENABLED=1 时连接本机 OpenD）
 futu-api>=10.11.7108,<10.12
+# Official document parsing is isolated to offline open-data workers.
+lxml>=6.1.3
+pypdf>=6.21.4

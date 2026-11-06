@@ -1,0 +1,253 @@
+{
+  "service": "findata",
+  "version": 1,
+  "jobs": [
+    {
+      "id": "base-economy-yield-curve",
+      "service": "findata",
+      "products": [
+        188,
+        294
+      ],
+      "universe": "global",
+      "lookback_days": 365,
+      "depends_on": [
+        "base-calendar-SH"
+      ],
+      "interval_seconds": 86400,
+      "ttl_seconds": 604800,
+      "timeout_seconds": 3600,
+      "command": [
+        "python",
+        "-m",
+        "open_products.economy_runtime",
+        "--kind",
+        "yield-curve",
+        "--start",
+        "{start}",
+        "--end",
+        "{end}"
+      ]
+    },
+    {
+      "id": "base-economy-money",
+      "service": "findata",
+      "products": [
+        189
+      ],
+      "universe": "global",
+      "lookback_days": 3650,
+      "depends_on": [],
+      "interval_seconds": 86400,
+      "ttl_seconds": 604800,
+      "timeout_seconds": 3600,
+      "command": [
+        "python",
+        "-m",
+        "open_products.economy_runtime",
+        "--kind",
+        "money",
+        "--start",
+        "{start}",
+        "--end",
+        "{end}"
+      ]
+    },
+    {
+      "id": "base-economy-shibor",
+      "service": "findata",
+      "products": [
+        202
+      ],
+      "universe": "global",
+      "lookback_days": 3660,
+      "depends_on": [],
+      "interval_seconds": 86400,
+      "ttl_seconds": 604800,
+      "timeout_seconds": 3600,
+      "command": [
+        "python",
+        "-m",
+        "open_products.economy_runtime",
+        "--kind",
+        "shibor",
+        "--start",
+        "{start}",
+        "--end",
+        "{end}"
+      ]
+    },
+    {
+      "id": "base-economy-credit-note",
+      "service": "findata",
+      "products": [
+        203
+      ],
+      "universe": "global",
+      "lookback_days": 365,
+      "depends_on": [
+        "base-calendar-SH"
+      ],
+      "interval_seconds": 86400,
+      "ttl_seconds": 604800,
+      "timeout_seconds": 3600,
+      "command": [
+        "python",
+        "-m",
+        "open_products.economy_runtime",
+        "--kind",
+        "credit-note",
+        "--start",
+        "{start}",
+        "--end",
+        "{end}"
+      ]
+    },
+    {
+      "id": "base-economy-cdb",
+      "service": "findata",
+      "products": [
+        204
+      ],
+      "universe": "global",
+      "lookback_days": 365,
+      "depends_on": [
+        "base-calendar-SH"
+      ],
+      "interval_seconds": 86400,
+      "ttl_seconds": 604800,
+      "timeout_seconds": 3600,
+      "command": [
+        "python",
+        "-m",
+        "open_products.economy_runtime",
+        "--kind",
+        "cdb",
+        "--start",
+        "{start}",
+        "--end",
+        "{end}"
+      ]
+    },
+    {
+      "id": "base-economy-pmi",
+      "service": "findata",
+      "products": [
+        206
+      ],
+      "universe": "global",
+      "lookback_days": 3650,
+      "depends_on": [],
+      "interval_seconds": 86400,
+      "ttl_seconds": 604800,
+      "timeout_seconds": 3600,
+      "command": [
+        "python",
+        "-m",
+        "open_products.economy_runtime",
+        "--kind",
+        "pmi",
+        "--start",
+        "{start}",
+        "--end",
+        "{end}"
+      ]
+    },
+    {
+      "id": "base-economy-cpi",
+      "service": "findata",
+      "products": [
+        207
+      ],
+      "universe": "global",
+      "lookback_days": 3650,
+      "depends_on": [],
+      "interval_seconds": 86400,
+      "ttl_seconds": 604800,
+      "timeout_seconds": 3600,
+      "command": [
+        "python",
+        "-m",
+        "open_products.economy_runtime",
+        "--kind",
+        "cpi",
+        "--start",
+        "{start}",
+        "--end",
+        "{end}"
+      ]
+    },
+    {
+      "id": "base-economy-ppi",
+      "service": "findata",
+      "products": [
+        208
+      ],
+      "universe": "global",
+      "lookback_days": 3650,
+      "depends_on": [],
+      "interval_seconds": 86400,
+      "ttl_seconds": 604800,
+      "timeout_seconds": 3600,
+      "command": [
+        "python",
+        "-m",
+        "open_products.economy_runtime",
+        "--kind",
+        "ppi",
+        "--start",
+        "{start}",
+        "--end",
+        "{end}"
+      ]
+    },
+    {
+      "id": "base-economy-fred",
+      "service": "findata",
+      "products": [
+        217
+      ],
+      "universe": "global",
+      "lookback_days": 3660,
+      "depends_on": [],
+      "interval_seconds": 86400,
+      "ttl_seconds": 604800,
+      "timeout_seconds": 3600,
+      "command": [
+        "python",
+        "-m",
+        "open_products.economy_runtime",
+        "--kind",
+        "fred",
+        "--start",
+        "{start}",
+        "--end",
+        "{end}"
+      ]
+    },
+    {
+      "id": "base-economy-us-yield-curve",
+      "service": "findata",
+      "products": [
+        294
+      ],
+      "universe": "global",
+      "lookback_days": 3660,
+      "depends_on": [],
+      "interval_seconds": 86400,
+      "ttl_seconds": 604800,
+      "timeout_seconds": 3600,
+      "command": [
+        "python",
+        "-m",
+        "open_products.economy_runtime",
+        "--kind",
+        "us-yield-curve",
+        "--start",
+        "{start}",
+        "--end",
+        "{end}"
+      ]
+    }
+  ]
+}

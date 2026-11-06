@@ -1,0 +1,11 @@
+{
+  "number": 221,
+  "source": "legacy-supplementary",
+  "source_ref": "fixed-reviewed-native",
+  "units": {
+    "value": "see-source-method"
+  },
+  "ttl_seconds": 604800,
+  "method_version": "official-remaining-v1",
+  "query": {}
+}

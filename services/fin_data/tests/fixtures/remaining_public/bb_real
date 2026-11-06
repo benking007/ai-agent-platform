@@ -1,0 +1,20 @@
+﻿"";BBSEI.M.ERZ.GVB.DE._Z.R10XX;BBSEI.M.ERZ.GVB.DE._Z.R10XX_FLAGS
+"";Erwartete Realzinsen Deutschland für Bundeswertpapiere mit 10-jähriger Restlaufzeit;
+Dezimalstellen;3;
+Dimension;Eins;
+Einheit;%;
+Format der Zeitangabe;P1M;
+Kategorie;ZRRZ;
+Kommentar;Berechnet aus den Umlaufsrenditen von Bundeswertpapieren mit 10-jähriger Restlaufzeit und aus gewichteten Inflationserwartungen (Consensus Forecast);
+Kommentar (englisch);Based on the average yield to maturity of German Government Bonds (10 years maturity) and weighted inflation rates (Consensus Forecast);
+Stand vom;19.10.2026 09:31:20 Uhr;
+2026-01;0,778;
+2026-02;0,745;
+2026-03;0,859;
+2026-04;0,941;
+2026-05;0,998;
+2026-06;0,944;
+2026-07;0,986;
+2026-08;1,050;
+2026-09;1,339;
+2026-10;1,272;

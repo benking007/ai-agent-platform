@@ -73,14 +73,14 @@ class Upstreams:
             self.jwt_expiry = time.monotonic() + 300
             return token
 
-    async def query(self, upstream, path, params):
+    async def query(self, upstream, path, params, *, trace_id=None):
         async with asyncio.timeout(self.settings.upstream_timeout * 3):
             async with self.semaphore:
                 if upstream == "chart":
                     if not self.settings.chart_token:
                         raise APIError(503,50302,"图表服务尚未配置")
                     return await self._json("POST",self.settings.chart_url.rstrip("/")+"/api/open-data/v1"+path,
-                        headers={"X-Fin-Data-Token":self.settings.chart_token},json=params)
+                        headers={"X-Fin-Data-Token":self.settings.chart_token, **({"X-Trace-ID": trace_id} if trace_id else {})},json=params)
                 if upstream == "findata":
                     if not self.settings.findata_token:
                         raise APIError(503, 50302, "行情数据服务尚未配置")
@@ -89,6 +89,8 @@ class Upstreams:
                 else:
                     headers = {"Authorization": "Bearer " + await self._ifund_jwt()}
                     base = self.settings.ifund_url
+                if trace_id:
+                    headers["X-Trace-ID"] = trace_id
                 # `path` is a constant from our reviewed registry.
                 url = base.rstrip("/") + "/api/open-data/v1" + path
                 try:
@@ -134,3 +136,37 @@ class Upstreams:
         values = await asyncio.gather(probe(self.settings.findata_url, "/health"),
                                       probe(self.settings.ifund_url, "/api/health"))
         return {"findata": values[0], "ifund": values[1]}
+
+    async def readiness(self):
+        """Verify authenticated service identities and schema probes, never an SPA's HTTP 200."""
+        async def probe(name):
+            try:
+                if name == "findata":
+                    if not self.settings.findata_token:
+                        return {"status": "unconfigured"}
+                    body = await self._json("GET", self.settings.findata_url.rstrip("/") + "/api/open-data/v1/_ready",
+                        headers={"X-Fin-Data-Token": self.settings.findata_token}, timeout=3)
+                    valid = body.get("service") == "fin-data-open-data" and body.get("schemaVersion") == 6 and body.get("status") == "ready"
+                elif name == "ifund":
+                    body = await self._json("GET", self.settings.ifund_url.rstrip("/") + "/api/open-data/v1/_ready",
+                        headers={"Authorization": "Bearer " + await self._ifund_jwt()}, timeout=3)
+                    valid = body.get("service") == "ifund-open-data" and body.get("schemaVersion") == 6 and body.get("status") == "ready"
+                elif name == "sso":
+                    if not self.settings.client_secret:
+                        return {"status": "unconfigured"}
+                    body = await self._json("GET", self.settings.sso_api_origin.rstrip("/") + "/api/auth/data-platform/readiness",
+                        headers={"X-Data-Platform-Secret": self.settings.client_secret},
+                        params={"client_id": self.settings.client_id, "redirect_uri": self.settings.redirect_uri}, timeout=3)
+                    valid = body.get("service") == "data-platform-sso" and body.get("issuer") == self.settings.sso_origin.rstrip("/") and body.get("status") == "ready"
+                else:
+                    if not self.settings.chart_token:
+                        return {"status": "unconfigured"}
+                    body = await self._json("GET", self.settings.chart_url.rstrip("/") + "/ready",
+                        headers={"X-Fin-Data-Token": self.settings.chart_token}, timeout=3)
+                    valid = body.get("service") == "fin-data-chart" and body.get("status") == "ready"
+                return {"status": "ok" if valid else "not_ready"}
+            except (APIError, TimeoutError, ValueError, AttributeError, httpx.HTTPError):
+                return {"status": "unavailable"}
+        names = ("findata", "ifund", "sso", "chart")
+        values = await asyncio.gather(*(probe(name) for name in names))
+        return dict(zip(names, values))

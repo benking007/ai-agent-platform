@@ -1,0 +1,13 @@
+{
+  "number": 205,
+  "source": "employment",
+  "source_ref": "employment@rst.hubei.gov.cn",
+  "units": {
+    "value": "see-source-method"
+  },
+  "ttl_seconds": 604800,
+  "method_version": "official-remaining-v1",
+  "url": "https://rst.hubei.gov.cn/zfxxgk/fdzdgknr/tjxx/2026_tjxx/202608/t20260805_5989346.shtml",
+  "query": {},
+  "max_observation_lag_days": 160
+}

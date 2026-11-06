@@ -189,7 +189,9 @@ def test_industry_complete_denominator_and_population(product):
     http,path=product
     params={'product':40,'stock_code':'600519.SH','report_start':'2024-01-01','report_end':'2025-12-31'}
     body=http.get('/api/open-data/v1/stock/financial-industry',params=params).json()
-    assert body['items'][0]['roeRank']==1 and body['items'][0]['industryConstituentCount']==1
+    annual=next(row for row in body['items'] if row['reportPeriodEnd']=='2024-12-31')
+    assert annual['roeRank']==1 and annual['industryConstituentCount']==1
+    assert all(row['revenueRank']==1 for row in body['items'] if 'revenueRank' in row)
     with closing(get_connection(db_path=path)) as conn:
         conn.execute("INSERT INTO core_instruments VALUES(43,'600570.SH','600570','同行','equity','active',0,'SH','CNY')")
         conn.execute("INSERT INTO core_instrument_industry_map VALUES(1,43,'SW',3,'2020-01-01',NULL)");conn.commit()

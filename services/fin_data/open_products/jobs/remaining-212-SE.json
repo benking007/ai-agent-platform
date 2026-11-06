@@ -1,0 +1,13 @@
+{
+  "number": 212,
+  "source": "bis",
+  "source_ref": "bis@stats.bis.org",
+  "units": {
+    "value": "2020=100 monthly broad nominal period average"
+  },
+  "ttl_seconds": 604800,
+  "method_version": "official-remaining-v1",
+  "url": "https://stats.bis.org/api/v2/data/dataflow/BIS/WS_EER/1.0/M.N.B.SE?startPeriod=2020-01",
+  "country": "SE",
+  "max_observation_lag_days": 90
+}

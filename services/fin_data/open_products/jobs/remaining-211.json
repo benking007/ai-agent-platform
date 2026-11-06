@@ -1,0 +1,13 @@
+{
+  "number": 211,
+  "source": "tic",
+  "source_ref": "tic@ticdata.treasury.gov",
+  "units": {
+    "value": "see-source-method"
+  },
+  "ttl_seconds": 604800,
+  "method_version": "official-remaining-v1",
+  "url": "https://ticdata.treasury.gov/Publish/slt_table1.txt",
+  "query": {},
+  "max_observation_lag_days": 120
+}

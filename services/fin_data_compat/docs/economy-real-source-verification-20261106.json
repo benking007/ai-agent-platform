@@ -1,0 +1,144 @@
+{
+  "shibor": {
+    "status": "passed",
+    "rows": 8,
+    "read_rows": 8,
+    "first": {
+      "dataValue": 1.263,
+      "endDate": "2026-11-05",
+      "indicatorCode": 601280001,
+      "indicatorName": "SHIBOR:隔夜"
+    },
+    "snapshot_id": "92a78822419840a1bfae76af22b3eb9b"
+  },
+  "us-yield-curve": {
+    "status": "passed",
+    "rows": 1,
+    "read_rows": 1,
+    "first": {
+      "curveCode": "USDYC",
+      "curveName": "美债到期收益率曲线",
+      "tipsYield10y": 2.6,
+      "tradeDate": "2026-11-05",
+      "yield10y": 4.84,
+      "yield1m": 4.03,
+      "yield1y": 4.28,
+      "yield20y": 5.27,
+      "yield2y": 4.46,
+      "yield30y": 5.25,
+      "yield3m": 4.17,
+      "yield3y": 4.53,
+      "yield5y": 4.59,
+      "yield6m": 4.19,
+      "yield7y": 4.7
+    },
+    "snapshot_id": "782922a6b0e1421f8fbfa77817dafc6f"
+  },
+  "fred": {
+    "status": "passed",
+    "rows": 95,
+    "read_rows": 95,
+    "first": {
+      "dataValue": 0.81,
+      "endDate": "2026-09-01",
+      "indicatorCode": 150011061,
+      "indicatorName": "美国投资级信用利差"
+    },
+    "coverage": "actual observation periods 2026-09-01..2026-11-04; core PCE is month-end statistic, not publication date"
+  },
+  "yield-curve": {
+    "status": "passed",
+    "rows": 1,
+    "read_rows": 1,
+    "first": {
+      "curveCode": "CNYYC",
+      "curveName": "中债国债到期收益率曲线",
+      "tradeDate": "2026-11-05",
+      "yield10y": 1.6038,
+      "yield1y": 1.171,
+      "yield20y": 2.0332,
+      "yield2y": 1.2214,
+      "yield30y": 2.0425,
+      "yield3m": 1.1612,
+      "yield3y": 1.2397,
+      "yield5y": 1.3236,
+      "yield6m": 1.1652,
+      "yield7y": 1.4161
+    },
+    "snapshot_id": "e81df91f1a3d4840b159851331af5358"
+  },
+  "credit-note": {
+    "status": "passed",
+    "rows": 8,
+    "read_rows": 8,
+    "first": {
+      "dataValue": 1.405,
+      "endDate": "2026-11-05",
+      "indicatorCode": 600120401,
+      "indicatorName": "AA+中短期票据:7天"
+    },
+    "snapshot_id": "9d2d01aa8ce44642a31b7b2e7cfc0d87"
+  },
+  "cdb": {
+    "status": "passed",
+    "rows": 18,
+    "read_rows": 18,
+    "first": {
+      "dataValue": 1.2728,
+      "endDate": "2026-11-05",
+      "indicatorCode": 600070001,
+      "indicatorName": "国开债:2个月"
+    },
+    "snapshot_id": "3dc15c461d064d3eb2724faceb33eecf"
+  },
+  "money": {
+    "status": "passed",
+    "rows": 1,
+    "read_rows": 1,
+    "first": {
+      "date": "2026-09-30",
+      "m0": 150169.14,
+      "m1": 1167563.84,
+      "m2": 3596289.7,
+      "m0YoyPct": 10.6,
+      "m1YoyPct": 3.2,
+      "m2YoyPct": 7.2,
+      "m0QoqPct": 1.25,
+      "m1QoqPct": 0.85,
+      "m2QoqPct": 0.79
+    }
+  },
+  "cpi": {
+    "status": "passed",
+    "rows": 1,
+    "read_rows": 1,
+    "first": {
+      "date": "2026-09-30",
+      "currentMonthData": 100.9,
+      "yoy": 0.9,
+      "mom": 0.2
+    }
+  },
+  "ppi": {
+    "status": "passed",
+    "rows": 1,
+    "read_rows": 1,
+    "first": {
+      "date": "2026-09-30",
+      "yoy": 5.0,
+      "mom": 1.2,
+      "accuYoy": 2.3
+    }
+  },
+  "pmi": {
+    "status": "passed",
+    "rows": 2,
+    "read_rows": 28,
+    "first": {
+      "indicatorCode": 110166523,
+      "indicatorName": "制造业采购经理指数（PMI）",
+      "endDate": "2026-09-30",
+      "dataValue": 50.1
+    }
+  }
+}

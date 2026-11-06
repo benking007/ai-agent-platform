@@ -1,0 +1,67 @@
+{
+  "278": {
+    "http": 200,
+    "query": {
+      "productName": "茅台酒"
+    },
+    "page_rows": 1,
+    "total": null,
+    "first": {
+      "productName": "茅台酒",
+      "productCode": "invstbot:product:efcf68bd86d1abb98ec6",
+      "productLevel": 1
+    }
+  },
+  "279": {
+    "http": 200,
+    "query": {
+      "productName": "茅台酒"
+    },
+    "page_rows": 3,
+    "total": 3,
+    "first": {
+      "productCode": "invstbot:product:efcf68bd86d1abb98ec6",
+      "productName": "茅台酒",
+      "relatedCode": "invstbot:product:15d96a683ca0eebeb323",
+      "relatedName": "高粱",
+      "primaryType": "P",
+      "relatedType": "M",
+      "relationship": -1
+    }
+  },
+  "280": {
+    "http": 200,
+    "query": {
+      "stockCodes": [
+        "600519"
+      ]
+    },
+    "page_rows": 5,
+    "total": 5,
+    "first": {
+      "stockCode": "600519",
+      "stockName": "贵州茅台",
+      "publishDate": "2026-08-15",
+      "reportDateEnd": "2026-06-30",
+      "productCode": "invstbot:product:efcf68bd86d1abb98ec6",
+      "productName": "茅台酒",
+      "relatedCode": "invstbot:product:15d96a683ca0eebeb323",
+      "relatedName": "高粱",
+      "relatedType": "M",
+      "relationship": "-1"
+    }
+  },
+  "289": {
+    "http": 200,
+    "query": {
+      "futureCode": "CA"
+    },
+    "page_rows": 22,
+    "total": 22,
+    "first": {
+      "tradeDate": "2026-09-01",
+      "futureCode": "CA",
+      "inventoryClose": 233850.0
+    }
+  }
+}

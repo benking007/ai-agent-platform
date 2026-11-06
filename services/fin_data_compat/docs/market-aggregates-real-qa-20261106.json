@@ -1,0 +1,112 @@
+{
+  "scope": "actual official complete bank6 and SSE50 constituents; native cache, source query and gateway strict mapping models, HTTP transport separately",
+  "remote_database_writes": false,
+  "checks": [
+    {
+      "number": 125,
+      "status": "verified",
+      "rows": 1,
+      "fields": [
+        "indSystem",
+        "industryCode",
+        "industryName",
+        "netProfitTY",
+        "pre1YNetIncome",
+        "tMinus1YBusinessIncome",
+        "tPlus1YBusinessIncome",
+        "tPlus1YNetProfit",
+        "tPlus2YBusinessIncome",
+        "tPlus2YNetProfit",
+        "tPlus3YBusinessIncome",
+        "tPlus3YNetProfit",
+        "tYear",
+        "tYearBusinessIncome"
+      ],
+      "sha256": "0eec3e5c23eb9330eddbcd4617b92c8ee96f903a9fdb851b1ffa367bef9880ab"
+    },
+    {
+      "number": 144,
+      "status": "verified",
+      "rows": 10,
+      "fields": [
+        "conceptCode",
+        "conceptName",
+        "date",
+        "industryCode",
+        "industryLevel",
+        "industryName",
+        "industryType",
+        "weightFreeFloatCap",
+        "weightTotalCap"
+      ],
+      "sha256": "e9e8026b5111a74ff2c4f80a008775b01e24fb1d65f43f212fb44e0519ee2ed2"
+    },
+    {
+      "number": 145,
+      "status": "verified",
+      "rows": 7,
+      "fields": [
+        "industryCode",
+        "industryName",
+        "latestQtrNetProfitYoyQoq",
+        "latestQtrNetProfitYoyQoqLabel",
+        "latestQtrOpIncomeYoyQoq",
+        "latestQtrOpIncomeYoyQoqLabel",
+        "reportPeriod",
+        "reportYear",
+        "roeTtmQoqGrowth",
+        "roeTtmQoqGrowthLabel",
+        "totalTag",
+        "ttmNetProfitMarginQoq",
+        "ttmNetProfitMarginQoqLabel"
+      ],
+      "sha256": "db34fb6954584344dbacbdf8e74468368dfe787db70c00b5936bff44a6954fd8"
+    },
+    {
+      "number": 146,
+      "status": "verified",
+      "rows": 6,
+      "fields": [
+        "epsT1Mom",
+        "epsT1MomTag",
+        "epsT2Mom",
+        "epsT2MomTag",
+        "industryCode",
+        "industryName",
+        "industrySystem",
+        "netProfitT1Mom",
+        "netProfitT1MomTag",
+        "netProfitT2Mom",
+        "netProfitT2MomTag",
+        "publishDate",
+        "revenueT1Mom",
+        "revenueT1MomTag",
+        "revenueT2Mom",
+        "revenueT2MomTag",
+        "roeT1Mom",
+        "roeT1MomTag",
+        "roeT2Mom",
+        "roeT2MomTag"
+      ],
+      "sha256": "74080fd0bfc79aab44ded442f98a2a335b3fec497b0a0a0ae5be254aba92d6e1"
+    },
+    {
+      "number": 159,
+      "status": "verified",
+      "rows": 4,
+      "fields": [
+        "indexCode",
+        "netProfit",
+        "netProfitYoyPct",
+        "operatingRevenue",
+        "operatingRevenueYoyPct",
+        "reportDate",
+        "reportPeriod",
+        "reportYear",
+        "roePct",
+        "roeTtmPct"
+      ],
+      "sha256": "e396d804ea03a6cc63bbe16afc84f840d79d1c041c150af3c05fabb6b8604a35"
+    }
+  ]
+}

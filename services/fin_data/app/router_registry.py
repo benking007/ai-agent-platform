@@ -101,6 +101,31 @@ def register_routers(app: FastAPI) -> bool:
 
     app.include_router(open_data_router)
 
+    from routes.open_readiness_routes import router as open_readiness_router
+    app.include_router(open_readiness_router)
+    from routes.open_tail_routes import router as open_tail_router
+    app.include_router(open_tail_router)
+    from routes.open_remaining_macro_routes import router as open_remaining_macro_router
+    from routes.open_remaining_text_routes import router as open_remaining_text_router
+    from routes.open_research_product_routes import router as open_research_product_router
+    app.include_router(open_remaining_macro_router)
+    app.include_router(open_remaining_text_router)
+    app.include_router(open_research_product_router)
+    from routes.open_market_disclosure_routes import router as open_market_disclosure_router
+    from routes.open_chain_native_routes import router as open_chain_native_router
+    app.include_router(open_market_disclosure_router)
+    app.include_router(open_chain_native_router)
+    from routes.open_market_consensus_routes import router as open_market_consensus_router
+    app.include_router(open_market_consensus_router)
+    from routes.open_market_aggregate_routes import router as open_market_aggregate_router
+    app.include_router(open_market_aggregate_router)
+    from routes.open_hk_margin_routes import router as open_hk_margin_router
+    app.include_router(open_hk_margin_router)
+    from routes.open_stock_signals_routes import router as open_stock_signals_router
+    app.include_router(open_stock_signals_router)
+    from routes.open_cls_market_routes import router as open_cls_market_router
+    app.include_router(open_cls_market_router)
+
     from routes.open_calendar_routes import router as open_calendar_router
 
     app.include_router(open_calendar_router)
@@ -112,6 +137,10 @@ def register_routers(app: FastAPI) -> bool:
     from routes.open_search_routes import router as open_search_router
 
     app.include_router(open_search_router)
+
+    from routes.open_etf_directory_routes import router as open_etf_directory_router
+
+    app.include_router(open_etf_directory_router)
 
     from routes.open_fundamental_routes import router as open_fundamental_router
     from routes.open_product_routes import router as open_product_router

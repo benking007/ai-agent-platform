@@ -11,13 +11,16 @@ from .calendar_expansion import today
 
 
 class FinancialRequest(PageRequest):
-    stockCode: StockCode
+    stockCode: StockCode|None=None
+    stockCodes: list[StockCode]|None=Field(default=None,min_length=1,max_length=20)
     beginDate: date = Field(default=date(2020, 1, 1), ge=date(2020, 1, 1))
     endDate: date | None = None
     _as_of: date = PrivateAttr(default_factory=lambda: today())
 
     @model_validator(mode="after")
     def ordered_window(self):
+        if (self.stockCode is None)==(self.stockCodes is None):raise ValueError('Provide exactly one stockCode or stockCodes')
+        if self.stockCodes and len({value.split('.')[0] for value in self.stockCodes})!=len(self.stockCodes):raise ValueError('Duplicate security roles')
         if self.endDate and (self.beginDate > self.endDate or (self.endDate-self.beginDate).days > 3660):
             raise ValueError("Window must be ordered and at most 3660 days")
         return self
@@ -86,6 +89,11 @@ MAPS = {
     },
 }
 
+from pathlib import Path
+import json
+STATEMENT_CONTRACT=json.loads((Path(__file__).resolve().parents[1]/'contracts/financial_statement_fields.json').read_text())
+MAPS={kind:dict(fields) for kind,fields in STATEMENT_CONTRACT['raw'].items()}
+
 ROWS = {kind: create_model(name, __base__=BalanceStatementRow if kind=='bs' else FlowStatementRow,
                           **{public:(float | None, Field(default=None,description='元/股' if public in {'epsBasic','epsDiluted'} else '元')) for public in fields})
         for kind,name,fields in [('income','IncomeStatementRow',MAPS['income']),
@@ -107,7 +115,7 @@ def source_params(op, request):
     end=request.endDate or request._as_of
     if request.beginDate>end or (end-request.beginDate).days>3660:
         raise APIError(400,40001,'报告期范围须有序且不超过3660天')
-    return dict(stock_code=request.stockCode,statement_type=op.mapper.removeprefix('financial_'),
+    return dict(**({'stock_code':request.stockCode} if request.stockCode else {'stock_codes':','.join(request.stockCodes)}),statement_type=op.mapper.removeprefix('financial_'),
                 report_start=request.beginDate.isoformat(),report_end=end.isoformat(),
                 page=request.pageNum,page_size=request.pageSize)
 
@@ -128,17 +136,20 @@ def map_response(op, request, body):
     rows=[]; periods=set()
     try:
         from .mapping import date_text
+        selected=request.stockCodes or [request.stockCode]
+        if request.stockCodes:
+            symbols=body.get('symbols')
+            if not isinstance(symbols,list) or len(symbols)!=len(selected) or len(set(symbols))!=len(symbols) or any(not isinstance(symbol,str) or not re.fullmatch(r'[0-9]{6}\.(SH|SZ|BJ)',symbol) or not any(symbol.split('.')[0]==code.split('.')[0] and ('.' not in code or symbol==code) for code in selected) for symbol in symbols):raise ValueError('Unverified batch identities')
         for raw in body['items']:
             symbol=raw['ts_code']
             if (not isinstance(symbol,str) or not re.fullmatch(r'[0-9]{6}\.(SH|SZ|BJ)',symbol)
-                    or symbol.split('.')[0]!=request.stockCode.split('.')[0]
-                    or ('.' in request.stockCode and symbol!=request.stockCode)):
+                    or not any(symbol.split('.')[0]==value.split('.')[0] and ('.' not in value or symbol==value) for value in selected)):
                 raise ValueError('Different security')
             period=date_text(raw['end_date']); publish=date_text(raw['publish_date'])
-            if (period in periods or not params['report_start']<=period<=params['report_end']
+            if ((symbol,period) in periods or not params['report_start']<=period<=params['report_end']
                     or raw.get('report_type') not in {'1','4'} or publish<period):
                 raise ValueError('Invalid statement period')
-            periods.add(period)
+            periods.add((symbol,period))
             quarter={'03-31':('Q1',3),'06-30':('I',6),'09-30':('T',9),'12-31':('F',12)}[period[5:]]
             values={public:raw.get(private) for public,private in MAPS[kind].items()}
             if not any(value is not None for value in values.values()):

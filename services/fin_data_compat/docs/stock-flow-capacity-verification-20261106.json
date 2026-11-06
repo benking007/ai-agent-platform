@@ -1,0 +1,25 @@
+{
+  "actual_status": "provider_unavailable",
+  "raw_facts": 0,
+  "capacity_achieved": false,
+  "finite_public_probes": {
+    "18": {
+      "seconds": 0.12664291681721807,
+      "error_type": "RemoteProtocolError"
+    },
+    "50": {
+      "seconds": 0.13803358399309218,
+      "error_type": "RemoteProtocolError"
+    },
+    "clist": {
+      "seconds": 0.13802179181948304,
+      "error_type": "RemoteProtocolError"
+    }
+  },
+  "controlled_test": {
+    "pages": 56,
+    "governed_fixture_rows": 5600,
+    "meaning": "hermetic page completeness/atomic publication/source HTTP, not actual full-market source performance"
+  },
+  "production_design": "one global clist job; fixed identity sort,100 rows/page,max4 HTTP workers,SQL executemany atomic generation"
+}

@@ -1,0 +1,347 @@
+{
+  "169": {
+    "http": 200,
+    "query": {
+      "announcementId": 258473,
+      "contentLength": 300
+    },
+    "page_rows": 1,
+    "total": null,
+    "first": {
+      "date": "2026-11-05",
+      "announcementId": 258473,
+      "title": "投资者关系活动记录表",
+      "content": "证券代码：920002        证券简称：万达轴承        公告编号：2026-071 \n \n江苏万达特种轴承股份有限公司 \n投资者关系活动记录表 \n \n本公司及董事会全体成员保证公告内容的真实、 准确和完整， 没有虚假记载、\n误导性陈述或者重大遗漏， 并对其内容的真实性、 准确性和完整性承担个别及连\n带法律责任。 \n \n一、 投资者关系活动类别 \n□特定对象调研  \n√业绩说明会  \n□媒体采访  \n□现场参观  \n□新闻发布会  \n□分析师会议  \n□路演活动  \n□其他  \n \n二、 投资者关系活动情况 \n活动时间：2026 年 11 月 5 日 15:00-16:00 \n活",
+      "guid": "1225660121"
+    }
+  },
+  "170": {
+    "http": 200,
+    "query": {
+      "query": "投资者关系"
+    },
+    "page_rows": 20,
+    "total": null,
+    "first": {
+      "announcementId": 2225,
+      "guid": "1225475868",
+      "title": "贵州茅台2026年半年度报告",
+      "publishDate": "2026-08-15",
+      "chunk": "并，在购买日应当按照《企业会计准则第 20 号——企业合并》的有关\n规定确定的合并成本作为长期股权投资的初始投资成本。\nB.对于以企业合并以外的其他方式取得的长期股权投资\n支付现金取得的长期股权投资，按照实际支付的购买价款作为初始投资成本；发行权益性证\n券取得的长期股权投资，以发行权益性证券的公允价值作为初始投资成本。\n（3）后续计量及损益确认方法\n公司对子公司的投资采用成本法核算，按照初始投资成本计价，编制合并财务报表时按照权\n益法进行调整。追加或收回投资调整长期股权投资的成本。子公司宣告分派的现金股利或利润，\n确认为当期投资收益。\n采用权益法核算的长期股权投资，初始投资成本大于投资时应享有",
+      "position": 65,
+      "blockStart": 49920,
+      "blockEnd": 50688,
+      "embeddingStatus": 1
+    }
+  },
+  "192": {
+    "http": 200,
+    "query": {
+      "indCodes": [
+        "110232466"
+      ],
+      "beginDate": "2026-09-30",
+      "endDate": "2026-09-30"
+    },
+    "page_rows": 1,
+    "total": 1,
+    "first": {
+      "indName": "乡村社会消费品零售总额累计增长率",
+      "pubDt": "2026-10-19",
+      "indCode": 110232466,
+      "endDt": "2026-09-30",
+      "dataVal": 2.3
+    }
+  },
+  "194": {
+    "http": 200,
+    "query": {
+      "indCodes": [
+        "110114672"
+      ],
+      "beginDate": "2026-08-31",
+      "endDate": "2026-08-31"
+    },
+    "page_rows": 1,
+    "total": 1,
+    "first": {
+      "indName": "其他费用固定资产投资累计增长率",
+      "pubDt": "2026-09-15",
+      "indCode": 110114672,
+      "endDt": "2026-08-31",
+      "dataVal": -12.0
+    }
+  },
+  "195": {
+    "http": 200,
+    "query": {
+      "indCodes": [
+        "210032347"
+      ],
+      "beginDate": "2026-09-30",
+      "endDate": "2026-09-30"
+    },
+    "page_rows": 1,
+    "total": 1,
+    "first": {
+      "indName": "进出口差额累计值",
+      "pubDt": "2026-10-19",
+      "indCode": 210032347,
+      "endDt": "2026-09-30",
+      "dataVal": 64559.0
+    }
+  },
+  "197": {
+    "http": 200,
+    "query": {
+      "indCodes": [
+        "110002481"
+      ],
+      "beginDate": "2026-08-31",
+      "endDate": "2026-08-31"
+    },
+    "page_rows": 1,
+    "total": 1,
+    "first": {
+      "indName": "国家财政支出累计增长率",
+      "pubDt": "2026-09-18",
+      "indCode": 110002481,
+      "endDt": "2026-08-31",
+      "dataVal": 1.2
+    }
+  },
+  "198": {
+    "http": 200,
+    "query": {
+      "indCodes": [
+        "110116443"
+      ],
+      "beginDate": "2026-09-30",
+      "endDate": "2026-09-30"
+    },
+    "page_rows": 1,
+    "total": 1,
+    "first": {
+      "indName": "房地产商业营业用房累计增长率",
+      "pubDt": "2026-10-19",
+      "indCode": 110116443,
+      "endDt": "2026-09-30",
+      "dataVal": -25.9
+    }
+  },
+  "199": {
+    "http": 200,
+    "query": {
+      "indCodes": [
+        "110138330"
+      ],
+      "beginDate": "2026-09-30",
+      "endDate": "2026-09-30"
+    },
+    "page_rows": 1,
+    "total": 1,
+    "first": {
+      "indName": "资金运用总计",
+      "indCode": 110138330,
+      "endDt": "2026-09-30",
+      "dataVal": 4205820.57
+    }
+  },
+  "201": {
+    "http": 200,
+    "query": {
+      "indicatorCodes": [
+        "110349030"
+      ],
+      "beginDate": "2026-06-30",
+      "endDate": "2026-06-30"
+    },
+    "page_rows": 1,
+    "total": 1,
+    "first": {
+      "indicatorName": "储备资产差额（亿美元，BPM6单季）",
+      "publishDate": "2026-09-29",
+      "indicatorCode": 110349030,
+      "endDate": "2026-06-30",
+      "dataValue": -745.9062
+    }
+  },
+  "205": {
+    "http": 200,
+    "query": {
+      "indicatorCodes": [
+        "110417614"
+      ],
+      "beginDate": "2026-06-30",
+      "endDate": "2026-06-30"
+    },
+    "page_rows": 1,
+    "total": 1,
+    "first": {
+      "indicatorName": "工伤保险基金支出",
+      "publishDate": "2026-08-05",
+      "indicatorCode": 110417614,
+      "endDate": "2026-06-30",
+      "dataValue": 654.2
+    }
+  },
+  "209": {
+    "http": 200,
+    "query": {
+      "fundCode": "510300",
+      "beginDate": "2026-11-05",
+      "endDate": "2026-11-05"
+    },
+    "page_rows": 1,
+    "total": 1,
+    "first": {
+      "fundCode": "510300",
+      "fundName": "沪深300ETF华泰柏瑞",
+      "pubDate": "2026-11-05",
+      "mainNetInflowAmount": -19373.6576
+    }
+  },
+  "210": {
+    "http": 200,
+    "query": {
+      "marketName": "China",
+      "beginDate": "2026-11-05",
+      "endDate": "2026-11-05"
+    },
+    "page_rows": 1,
+    "total": 1,
+    "first": {
+      "endDate": "2026-11-05",
+      "marketName": "China",
+      "indexCode": "000300.SH",
+      "indexName": "沪深300",
+      "peTtm": 13.5949
+    }
+  },
+  "211": {
+    "http": 200,
+    "query": {
+      "indCodes": [
+        "150011007"
+      ],
+      "beginDate": "2026-01-31",
+      "endDate": "2026-01-31"
+    },
+    "page_rows": 1,
+    "total": 1,
+    "first": {
+      "indName": "外国及国际组织净买入美国长期国债（百万美元，不含Bills）",
+      "indCode": 150011007,
+      "endDt": "2026-01-31",
+      "dataVal": 48461.0
+    }
+  },
+  "212": {
+    "http": 200,
+    "query": {
+      "indexCodes": [
+        "150010008"
+      ],
+      "beginDate": "2026-09-30",
+      "endDate": "2026-09-30"
+    },
+    "page_rows": 1,
+    "total": 1,
+    "first": {
+      "indexName": "加拿大广义名义有效汇率（2020=100）",
+      "indexCode": 150010008,
+      "endDate": "2026-09-30",
+      "dataVal": 97.15
+    }
+  },
+  "213": {
+    "http": 200,
+    "query": {
+      "indexCodes": [
+        "150011009"
+      ],
+      "beginDate": "2026-09-30",
+      "endDate": "2026-09-30"
+    },
+    "page_rows": 1,
+    "total": 1,
+    "first": {
+      "indexName": "全球半导体销售额：3个月移动平均（百万美元）",
+      "pubDate": "2026-11-03",
+      "indexCode": 150011009,
+      "endDate": "2026-09-30",
+      "dataVal": 172600.0
+    }
+  },
+  "214": {
+    "http": 200,
+    "query": {
+      "indexCodes": [
+        "150011050"
+      ],
+      "beginDate": "2026-10-31",
+      "endDate": "2026-10-31"
+    },
+    "page_rows": 1,
+    "total": 1,
+    "first": {
+      "indexName": "德国10年期预期实际收益率（%，Bundesbank/Consensus）",
+      "indexCode": 150011050,
+      "endDate": "2026-10-31",
+      "dataVal": 1.272
+    }
+  },
+  "215": {
+    "http": 200,
+    "query": {
+      "indexCodes": [
+        "150011055"
+      ],
+      "beginDate": "2026-08-31",
+      "endDate": "2026-08-31"
+    },
+    "page_rows": 1,
+    "total": 1,
+    "first": {
+      "indexName": "美国原油月度日均产量（千桶/日）",
+      "indexCode": 150011055,
+      "endDate": "2026-08-31",
+      "dataVal": 13965.0
+    }
+  },
+  "216": {
+    "http": 200,
+    "query": {
+      "indexCodes": [
+        "150011054"
+      ],
+      "beginDate": "2026-09-30",
+      "endDate": "2026-09-30"
+    },
+    "page_rows": 1,
+    "total": 1,
+    "first": {
+      "indicatorName": "美国致密油历史估计产量（百万桶/日；Short-Term Energy Outlook, October 2026)",
+      "indicatorCode": 150011054,
+      "endDate": "2026-09-30",
+      "dataVal": 9.471
+    }
+  },
+  "222": {
+    "http": 200,
+    "query": {
+      "stockCode": "600519",
+      "pageSize": 5
+    },
+    "page_rows": 1,
+    "total": 1,
+    "first": {
+      "stockCode": "600519",
+      "stockName": "贵州茅台",
+      "reportPeriodEnd": "2026-06-30",
+      "publishDate": "2026-08-15",
+      "announcementId": "2225",
+      "operationalReview": "第三节 管理层讨论与分析\n一、报告期内公司所属行业及主营业务情况说明\n公司主要业务是茅台酒及系列酒的生产与销售。公司经营模式为：采购原料—生产产品—销\n售产品。原料采购模式为:茅台酒用高粱采取“公司+地方政府+供应商+合作社或农户”的模式，\n小麦采取“公司+供应商+合作社或农场”的模式，其他原辅料及包装材料采购主要根据公司生产\n和销售计划，通过集中采购方式向市场采购；产品生产工艺流程为：制曲—制酒—贮存—勾兑—\n包装；销售模式为：公司产品通过直销和批发代理渠道进行销售。直销渠道指线下自营门店、i 茅\n台平台、代售等，批发代理渠道指社会经销商、商超、电商等。白酒行业正经历着深刻的周期性\n与结构性"
+    }
+  }
+}

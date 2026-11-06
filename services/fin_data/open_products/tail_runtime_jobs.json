@@ -1,0 +1,254 @@
+{
+  "service": "findata",
+  "version": 1,
+  "jobs": [
+    {
+      "id": "cb-master",
+      "service": "findata",
+      "products": [
+        290
+      ],
+      "universe": "global",
+      "command": [
+        "python",
+        "-m",
+        "open_products.tail_worker",
+        "cb-master",
+        "--start",
+        "{start}",
+        "--end",
+        "{end}"
+      ],
+      "interval_seconds": 21600,
+      "ttl_seconds": 172800,
+      "timeout_seconds": 1800,
+      "lookback_days": 365,
+      "depends_on": []
+    },
+    {
+      "id": "bond-issuers",
+      "service": "findata",
+      "products": [
+        275
+      ],
+      "universe": "global",
+      "command": [
+        "python",
+        "-m",
+        "open_products.tail_worker",
+        "issuers",
+        "--start",
+        "{start}",
+        "--end",
+        "{end}"
+      ],
+      "interval_seconds": 86400,
+      "ttl_seconds": 604800,
+      "timeout_seconds": 1800,
+      "lookback_days": 365,
+      "depends_on": [
+        "cb-master"
+      ]
+    },
+    {
+      "id": "cb-coupons",
+      "service": "findata",
+      "products": [
+        292
+      ],
+      "universe": "cb",
+      "command": [
+        "python",
+        "-m",
+        "open_products.tail_worker",
+        "cb-coupons",
+        "--start",
+        "{start}",
+        "--end",
+        "{end}",
+        "--code",
+        "{code}"
+      ],
+      "interval_seconds": 21600,
+      "ttl_seconds": 172800,
+      "timeout_seconds": 1800,
+      "lookback_days": 365,
+      "depends_on": [
+        "cb-master"
+      ],
+      "universe_command": [
+        "python",
+        "-m",
+        "open_products.tail_worker",
+        "cb-universe",
+        "--start",
+        "{start}",
+        "--end",
+        "{end}"
+      ]
+    },
+    {
+      "id": "cb-ratings",
+      "service": "findata",
+      "products": [
+        293
+      ],
+      "universe": "cb",
+      "command": [
+        "python",
+        "-m",
+        "open_products.tail_worker",
+        "cb-ratings",
+        "--start",
+        "{start}",
+        "--end",
+        "{end}",
+        "--code",
+        "{code}"
+      ],
+      "interval_seconds": 21600,
+      "ttl_seconds": 172800,
+      "timeout_seconds": 1800,
+      "lookback_days": 365,
+      "depends_on": [
+        "cb-master"
+      ],
+      "universe_command": [
+        "python",
+        "-m",
+        "open_products.tail_worker",
+        "cb-universe",
+        "--start",
+        "{start}",
+        "--end",
+        "{end}"
+      ]
+    },
+    {
+      "id": "cb-daily",
+      "service": "findata",
+      "products": [
+        296,
+        297
+      ],
+      "universe": "cb",
+      "command": [
+        "python",
+        "-m",
+        "open_products.tail_worker",
+        "cb-daily",
+        "--start",
+        "{start}",
+        "--end",
+        "{end}",
+        "--code",
+        "{code}"
+      ],
+      "interval_seconds": 21600,
+      "ttl_seconds": 172800,
+      "timeout_seconds": 1800,
+      "lookback_days": 365,
+      "depends_on": [
+        "cb-master"
+      ],
+      "universe_command": [
+        "python",
+        "-m",
+        "open_products.tail_worker",
+        "cb-universe",
+        "--start",
+        "{start}",
+        "--end",
+        "{end}"
+      ]
+    },
+    {
+      "id": "shfe-weekly-inventory",
+      "service": "findata",
+      "products": [
+        288
+      ],
+      "universe": "weekly",
+      "command": [
+        "python",
+        "-m",
+        "open_products.tail_worker",
+        "weekly",
+        "--start",
+        "{start}",
+        "--end",
+        "{end}",
+        "--code",
+        "{code}"
+      ],
+      "interval_seconds": 86400,
+      "ttl_seconds": 604800,
+      "timeout_seconds": 1800,
+      "lookback_days": 92,
+      "depends_on": [],
+      "universe_command": [
+        "python",
+        "-m",
+        "open_products.tail_worker",
+        "weekly-universe",
+        "--start",
+        "{start}",
+        "--end",
+        "{end}"
+      ]
+    },
+    {
+      "id": "cfets-public-valuation",
+      "service": "findata",
+      "products": [
+        298
+      ],
+      "universe": "global",
+      "command": [
+        "python",
+        "-m",
+        "open_products.tail_worker",
+        "valuation-latest",
+        "--end",
+        "{previous_day}"
+      ],
+      "interval_seconds": 21600,
+      "ttl_seconds": 172800,
+      "timeout_seconds": 1800,
+      "lookback_days": 0,
+      "depends_on": []
+    },
+    {
+      "id": "cb-initial-proposals",
+      "service": "findata",
+      "products": [
+        295
+      ],
+      "universe": "a",
+      "command": [
+        "python",
+        "-m",
+        "open_products.tail_worker",
+        "proposals",
+        "--start",
+        "{start}",
+        "--end",
+        "{end}",
+        "--code",
+        "{symbol}"
+      ],
+      "interval_seconds": 86400,
+      "ttl_seconds": 604800,
+      "timeout_seconds": 1800,
+      "lookback_days": 3660,
+      "depends_on": [],
+      "universe_command": [
+        "python",
+        "scripts/open_market_runtime.py",
+        "universe",
+        "--kind",
+        "a"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,195 @@
+{
+  "scope": "official-namechange-facts-and-native-causal-calculation-real-source-through-gateway",
+  "production_database_writes": false,
+  "replay_clock": "2026-11-05T23:00:00+08:00",
+  "issuer": "isolated session, actual SSO not retested here",
+  "accounted_successful_calls": 3,
+  "checks": [
+    {
+      "path": "/stock/special-notices",
+      "status": 200,
+      "body": {
+        "code": 0,
+        "message": "ok",
+        "data": [
+          {
+            "stockCode": "000504",
+            "stockName": "ST生物",
+            "publishDate": "2020-06-11",
+            "changeDate": "2020-06-12",
+            "listStatus": "6",
+            "stStatus": 2,
+            "changeReason": "撤消*ST并实行ST"
+          },
+          {
+            "stockCode": "000504",
+            "stockName": "南华生物",
+            "publishDate": "2021-04-27",
+            "changeDate": "2021-04-28",
+            "listStatus": "7",
+            "stStatus": 1,
+            "changeReason": "撤销ST"
+          },
+          {
+            "stockCode": "002310",
+            "stockName": "*ST东园",
+            "publishDate": "2024-04-27",
+            "changeDate": "2024-04-30",
+            "listStatus": "6",
+            "stStatus": 3,
+            "changeReason": "*ST"
+          },
+          {
+            "stockCode": "000504",
+            "stockName": "*ST生物",
+            "publishDate": "2025-04-29",
+            "changeDate": "2025-04-30",
+            "listStatus": "6",
+            "stStatus": 3,
+            "changeReason": "*ST"
+          },
+          {
+            "stockCode": "002310",
+            "stockName": "东方园林",
+            "publishDate": "2025-05-28",
+            "changeDate": "2025-05-29",
+            "listStatus": "7",
+            "stStatus": 1,
+            "changeReason": "撤销*ST"
+          },
+          {
+            "stockCode": "000504",
+            "stockName": "南华生物",
+            "publishDate": "2026-06-11",
+            "changeDate": "2026-06-12",
+            "listStatus": "7",
+            "stStatus": 1,
+            "changeReason": "撤销*ST"
+          }
+        ],
+        "pageNum": 1,
+        "pageSize": 100,
+        "totalCount": 6
+      }
+    },
+    {
+      "path": "/stock/unwind-signal-details",
+      "status": 200,
+      "body": {
+        "code": 0,
+        "message": "ok",
+        "data": [
+          {
+            "stockCode": "600570",
+            "stockName": "恒生电子",
+            "publishDate": "2026-01-05",
+            "generationDate": "2026-01-05",
+            "buyDate": "2026-01-06",
+            "sellDate": "2026-02-04",
+            "buyPrice": 30.506754027673303,
+            "sellPrice": 30.002591858064964,
+            "returnSignal": -0.016526247569669472,
+            "buyPriceReference": 30.38812763482428,
+            "takeProfitPrice": 36.46575316178913,
+            "stopLossPrice": 27.95707742403834,
+            "stockPosition": 0.0,
+            "stopReason": 3.0
+          },
+          {
+            "stockCode": "600570",
+            "stockName": "恒生电子",
+            "publishDate": "2026-05-11",
+            "generationDate": "2026-05-11",
+            "buyDate": "2026-05-12",
+            "sellDate": "2026-05-22",
+            "buyPrice": 27.570750804660026,
+            "sellPrice": 25.474227021708327,
+            "returnSignal": -0.0760415919684474,
+            "buyPriceReference": 27.68937719750905,
+            "takeProfitPrice": 33.22725263701086,
+            "stopLossPrice": 25.474227021708327,
+            "stockPosition": 0.0,
+            "stopReason": 2.0
+          },
+          {
+            "stockCode": "600570",
+            "stockName": "恒生电子",
+            "publishDate": "2026-07-31",
+            "generationDate": "2026-07-31",
+            "buyDate": "2026-08-03",
+            "sellDate": "2026-08-19",
+            "buyPrice": 22.883018174821135,
+            "sellPrice": 21.034022425525215,
+            "returnSignal": -0.08080209241499559,
+            "buyPriceReference": 22.863067853831755,
+            "takeProfitPrice": 27.435681424598105,
+            "stopLossPrice": 21.034022425525215,
+            "stockPosition": 0.0,
+            "stopReason": 2.0
+          },
+          {
+            "stockCode": "600570",
+            "stockName": "恒生电子",
+            "publishDate": "2026-10-26",
+            "generationDate": "2026-10-26",
+            "buyDate": "2026-10-27",
+            "sellDate": "2026-10-30",
+            "buyPrice": 20.8,
+            "sellPrice": 19.172800000000002,
+            "returnSignal": -0.0782307692307691,
+            "buyPriceReference": 20.84,
+            "takeProfitPrice": 25.008,
+            "stopLossPrice": 19.172800000000002,
+            "stockPosition": 0.0,
+            "stopReason": 2.0
+          },
+          {
+            "stockCode": "600570",
+            "stockName": "恒生电子",
+            "publishDate": "2026-11-03",
+            "generationDate": "2026-11-03",
+            "buyDate": "2026-11-04",
+            "buyPrice": 21.3,
+            "buyPriceReference": 21.17,
+            "takeProfitPrice": 25.404,
+            "stopLossPrice": 19.4764,
+            "stockPosition": 1.0
+          }
+        ],
+        "pageNum": 1,
+        "pageSize": 100,
+        "totalCount": 5
+      }
+    },
+    {
+      "path": "/stock/unwind-signal-stat",
+      "status": 200,
+      "body": {
+        "code": 0,
+        "message": "ok",
+        "data": [
+          {
+            "stockCode": "600570",
+            "stockName": "恒生电子",
+            "isSignalPeriod": 1,
+            "signalCount3m": 2,
+            "signalCount6m": 4,
+            "signalCount1y": 5,
+            "winRate3m": 0.0,
+            "winRate6m": 0.0,
+            "winRate1y": 0.0,
+            "returnAvg3m": -0.0782307692307691,
+            "returnAvg6m": -0.07835815120473737,
+            "returnAvg1y": -0.06290017529597039,
+            "holdingDaysAvg3m": 3,
+            "holdingDaysAvg6m": 8,
+            "holdingDaysAvg1y": 11
+          }
+        ],
+        "pageNum": 1,
+        "pageSize": 100,
+        "totalCount": 1
+      }
+    }
+  ]
+}

@@ -1,0 +1,622 @@
+{
+  "operations": [
+    {
+      "id": "api-031",
+      "number": 31,
+      "title": "股票实时资金流向",
+      "category": "沪深京数据",
+      "categoryPath": [
+        "沪深京数据",
+        "股票行情",
+        "实时行情"
+      ],
+      "method": "GET",
+      "path": "/stock-quote/capital-flow",
+      "operationId": "get_stock_realtime_fund_flow",
+      "level": "L3(x5)",
+      "entitlement": "资源包",
+      "description": "通过股票代码获取指定股票的实时资金流向数据，包括超大单净流入、大单净流入、主力净流入等关键指标，以及股票名称和行情日期，用于实时监控和分析个股的资金动向。",
+      "parameters": [
+        {
+          "name": "stockCode",
+          "location": "query",
+          "required": "是",
+          "type": "string",
+          "description": "股票代码",
+          "enum": "—",
+          "default": "—",
+          "example": "002594"
+        }
+      ],
+      "requestFields": [],
+      "responseFields": [
+        {
+          "path": "$",
+          "type": "object",
+          "required": "未标注",
+          "description": "文档未说明",
+          "constraints": "—",
+          "example": "—"
+        },
+        {
+          "path": "code",
+          "type": "integer<int32>",
+          "required": "未标注",
+          "description": "响应状态码",
+          "constraints": "—",
+          "example": "0"
+        },
+        {
+          "path": "message",
+          "type": "string",
+          "required": "未标注",
+          "description": "响应消息",
+          "constraints": "—",
+          "example": "success"
+        },
+        {
+          "path": "data",
+          "type": "object",
+          "required": "未标注",
+          "description": "文档未说明",
+          "constraints": "—",
+          "example": "—"
+        },
+        {
+          "path": "data.stockCode",
+          "type": "string",
+          "required": "未标注",
+          "description": "股票代码",
+          "constraints": "—",
+          "example": "002594"
+        },
+        {
+          "path": "data.stockName",
+          "type": "string",
+          "required": "未标注",
+          "description": "股票名称",
+          "constraints": "—",
+          "example": "比亚迪"
+        },
+        {
+          "path": "data.date",
+          "type": "string",
+          "required": "未标注",
+          "description": "行情日期",
+          "constraints": "—",
+          "example": "—"
+        },
+        {
+          "path": "data.largeNetInflow",
+          "type": "number",
+          "required": "未标注",
+          "description": "大单净流入",
+          "constraints": "—",
+          "example": "—"
+        },
+        {
+          "path": "data.mainNetInflow",
+          "type": "number",
+          "required": "未标注",
+          "description": "主力净流入（超大单+大单）",
+          "constraints": "—",
+          "example": "—"
+        },
+        {
+          "path": "data.superLargeNetInflow",
+          "type": "number",
+          "required": "未标注",
+          "description": "超大单净流入",
+          "constraints": "—",
+          "example": "—"
+        }
+      ],
+      "requestBodyRequired": false,
+      "requestSchema": {},
+      "responseSchema": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "integer",
+            "format": "int32",
+            "description": "响应状态码"
+          },
+          "message": {
+            "type": "string",
+            "description": "响应消息"
+          },
+          "data": {
+            "type": "object",
+            "properties": {
+              "stockCode": {
+                "type": "string",
+                "description": "股票代码"
+              },
+              "stockName": {
+                "type": "string",
+                "description": "股票名称"
+              },
+              "date": {
+                "type": "string",
+                "description": "行情日期"
+              },
+              "largeNetInflow": {
+                "type": "number",
+                "description": "大单净流入"
+              },
+              "mainNetInflow": {
+                "type": "number",
+                "description": "主力净流入（超大单+大单）"
+              },
+              "superLargeNetInflow": {
+                "type": "number",
+                "description": "超大单净流入"
+              }
+            }
+          }
+        }
+      },
+      "requestExamples": [],
+      "responseExamples": [
+        {
+          "code": 0,
+          "message": "success",
+          "data": {
+            "stockCode": "002594",
+            "stockName": "比亚迪",
+            "date": "<string>",
+            "largeNetInflow": 123,
+            "mainNetInflow": 123,
+            "superLargeNetInflow": 123
+          }
+        }
+      ],
+      "sourceWarnings": []
+    },
+    {
+      "id": "api-093",
+      "number": 93,
+      "title": "股票ESG综合评级",
+      "category": "沪深京数据",
+      "categoryPath": [
+        "沪深京数据",
+        "特色数据",
+        "esg"
+      ],
+      "method": "POST",
+      "path": "/stock/esg_rating",
+      "operationId": "list_stock_esg_rating",
+      "level": "L5(x10)",
+      "entitlement": "资源包",
+      "description": "支持通过单个股票代码、批量股票代码列表、指定数据来源机构（如中证、MSCI）、发布日期范围（格式yyyy-MM-dd），并可配合分页参数，查询沪深京市场股票的ESG综合评级数据，包括评级发布日期、数据来源、股票代码及名称、市场代码，以及ESG总分与等级、环境维度得分与等级、社会维度得分与等级、公司治理维度得分与等级，可用于ESG投资分析、企业社会责任评估等场景",
+      "parameters": [],
+      "requestFields": [
+        {
+          "path": "$",
+          "type": "object",
+          "required": "是",
+          "description": "文档未说明",
+          "constraints": "—",
+          "example": "—"
+        },
+        {
+          "path": "dataSource",
+          "type": "enum<integer>",
+          "required": "是",
+          "description": "数据来源机构\n\n1代表华证;\n\n2代表MSCI;",
+          "constraints": "枚举：[1,2]",
+          "example": "1"
+        },
+        {
+          "path": "stockCode",
+          "type": "string",
+          "required": "否",
+          "description": "股票代码【与stockCodes组成多选一参数，必须且只能传递其中一个】",
+          "constraints": "—",
+          "example": "002594"
+        },
+        {
+          "path": "stockCodes",
+          "type": "string[]",
+          "required": "否",
+          "description": "股票代码列表【与stockCode组成多选一参数，必须且只能传递其中一个】",
+          "constraints": "—",
+          "example": "[\"000001\",\"600519\"]"
+        },
+        {
+          "path": "stockCodes[]",
+          "type": "string",
+          "required": "未标注",
+          "description": "文档未说明",
+          "constraints": "—",
+          "example": "—"
+        },
+        {
+          "path": "beginDate",
+          "type": "string",
+          "required": "否",
+          "description": "开始日期（格式yyyy-MM-dd）。\n最小值:2020-01-01;",
+          "constraints": "—",
+          "example": "2020-01-01"
+        },
+        {
+          "path": "endDate",
+          "type": "string",
+          "required": "否",
+          "description": "结束日期（格式yyyy-MM-dd）",
+          "constraints": "—",
+          "example": "2020-01-01"
+        },
+        {
+          "path": "pageNum",
+          "type": "integer<int32>",
+          "required": "否",
+          "description": "页码。\n最小值:1;",
+          "constraints": "—",
+          "example": "1"
+        },
+        {
+          "path": "pageSize",
+          "type": "integer<int32>",
+          "required": "否",
+          "description": "页长。\n最小值:1;\n最大值:500;",
+          "constraints": "—",
+          "example": "10"
+        }
+      ],
+      "responseFields": [
+        {
+          "path": "$",
+          "type": "object",
+          "required": "未标注",
+          "description": "文档未说明",
+          "constraints": "—",
+          "example": "—"
+        },
+        {
+          "path": "code",
+          "type": "integer<int32>",
+          "required": "未标注",
+          "description": "响应状态码",
+          "constraints": "—",
+          "example": "0"
+        },
+        {
+          "path": "message",
+          "type": "string",
+          "required": "未标注",
+          "description": "响应消息",
+          "constraints": "—",
+          "example": "success"
+        },
+        {
+          "path": "data",
+          "type": "object[]",
+          "required": "未标注",
+          "description": "文档未说明",
+          "constraints": "—",
+          "example": "—"
+        },
+        {
+          "path": "data[]",
+          "type": "object",
+          "required": "未标注",
+          "description": "文档未说明",
+          "constraints": "—",
+          "example": "—"
+        },
+        {
+          "path": "data[].publishDate",
+          "type": "string",
+          "required": "未标注",
+          "description": "评级发布日期",
+          "constraints": "—",
+          "example": "—"
+        },
+        {
+          "path": "data[].dataSource",
+          "type": "enum<integer>",
+          "required": "未标注",
+          "description": "数据来源机构\n\n1代表华证;\n\n2代表MSCI;",
+          "constraints": "枚举：[1,2]",
+          "example": "—"
+        },
+        {
+          "path": "data[].stockCode",
+          "type": "string",
+          "required": "未标注",
+          "description": "股票代码",
+          "constraints": "—",
+          "example": "—"
+        },
+        {
+          "path": "data[].stockName",
+          "type": "string",
+          "required": "未标注",
+          "description": "股票名称",
+          "constraints": "—",
+          "example": "—"
+        },
+        {
+          "path": "data[].marketCode",
+          "type": "string",
+          "required": "未标注",
+          "description": "市场代码",
+          "constraints": "—",
+          "example": "—"
+        },
+        {
+          "path": "data[].esgScore",
+          "type": "number",
+          "required": "未标注",
+          "description": "ESG评分",
+          "constraints": "—",
+          "example": "—"
+        },
+        {
+          "path": "data[].esgLevel",
+          "type": "string",
+          "required": "未标注",
+          "description": "ESG等级",
+          "constraints": "—",
+          "example": "—"
+        },
+        {
+          "path": "data[].environmentScore",
+          "type": "number",
+          "required": "未标注",
+          "description": "环境得分",
+          "constraints": "—",
+          "example": "—"
+        },
+        {
+          "path": "data[].environmentLevel",
+          "type": "string",
+          "required": "未标注",
+          "description": "环境等级",
+          "constraints": "—",
+          "example": "—"
+        },
+        {
+          "path": "data[].socialScore",
+          "type": "number",
+          "required": "未标注",
+          "description": "社会得分",
+          "constraints": "—",
+          "example": "—"
+        },
+        {
+          "path": "data[].socialLevel",
+          "type": "string",
+          "required": "未标注",
+          "description": "社会等级",
+          "constraints": "—",
+          "example": "—"
+        },
+        {
+          "path": "data[].governanceScore",
+          "type": "number",
+          "required": "未标注",
+          "description": "公司治理得分",
+          "constraints": "—",
+          "example": "—"
+        },
+        {
+          "path": "data[].governanceLevel",
+          "type": "string",
+          "required": "未标注",
+          "description": "公司治理等级",
+          "constraints": "—",
+          "example": "—"
+        },
+        {
+          "path": "pageNum",
+          "type": "integer<int32>",
+          "required": "未标注",
+          "description": "page number",
+          "constraints": "—",
+          "example": "1"
+        },
+        {
+          "path": "pageSize",
+          "type": "integer<int32>",
+          "required": "未标注",
+          "description": "page size",
+          "constraints": "—",
+          "example": "100"
+        },
+        {
+          "path": "totalCount",
+          "type": "integer<int32>",
+          "required": "未标注",
+          "description": "total count",
+          "constraints": "—",
+          "example": "0"
+        }
+      ],
+      "requestBodyRequired": true,
+      "requestSchema": {
+        "type": "object",
+        "properties": {
+          "dataSource": {
+            "type": "integer",
+            "description": "数据来源机构\n\n1代表华证;\n\n2代表MSCI;",
+            "enum": [
+              1,
+              2
+            ]
+          },
+          "stockCode": {
+            "type": "string",
+            "description": "股票代码【与stockCodes组成多选一参数，必须且只能传递其中一个】"
+          },
+          "stockCodes": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "description": "股票代码列表【与stockCode组成多选一参数，必须且只能传递其中一个】"
+            },
+            "description": "股票代码列表【与stockCode组成多选一参数，必须且只能传递其中一个】"
+          },
+          "beginDate": {
+            "type": "string",
+            "description": "开始日期（格式yyyy-MM-dd）。\n最小值:2020-01-01;"
+          },
+          "endDate": {
+            "type": "string",
+            "description": "结束日期（格式yyyy-MM-dd）"
+          },
+          "pageNum": {
+            "type": "integer",
+            "format": "int32",
+            "description": "页码。\n最小值:1;"
+          },
+          "pageSize": {
+            "type": "integer",
+            "format": "int32",
+            "description": "页长。\n最小值:1;\n最大值:500;"
+          }
+        },
+        "required": [
+          "dataSource"
+        ]
+      },
+      "responseSchema": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "integer",
+            "format": "int32",
+            "description": "响应状态码"
+          },
+          "message": {
+            "type": "string",
+            "description": "响应消息"
+          },
+          "data": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "publishDate": {
+                  "type": "string",
+                  "description": "评级发布日期"
+                },
+                "dataSource": {
+                  "type": "integer",
+                  "description": "数据来源机构\n\n1代表华证;\n\n2代表MSCI;",
+                  "enum": [
+                    1,
+                    2
+                  ]
+                },
+                "stockCode": {
+                  "type": "string",
+                  "description": "股票代码"
+                },
+                "stockName": {
+                  "type": "string",
+                  "description": "股票名称"
+                },
+                "marketCode": {
+                  "type": "string",
+                  "description": "市场代码"
+                },
+                "esgScore": {
+                  "type": "number",
+                  "description": "ESG评分"
+                },
+                "esgLevel": {
+                  "type": "string",
+                  "description": "ESG等级"
+                },
+                "environmentScore": {
+                  "type": "number",
+                  "description": "环境得分"
+                },
+                "environmentLevel": {
+                  "type": "string",
+                  "description": "环境等级"
+                },
+                "socialScore": {
+                  "type": "number",
+                  "description": "社会得分"
+                },
+                "socialLevel": {
+                  "type": "string",
+                  "description": "社会等级"
+                },
+                "governanceScore": {
+                  "type": "number",
+                  "description": "公司治理得分"
+                },
+                "governanceLevel": {
+                  "type": "string",
+                  "description": "公司治理等级"
+                }
+              }
+            }
+          },
+          "pageNum": {
+            "type": "integer",
+            "format": "int32",
+            "description": "page number"
+          },
+          "pageSize": {
+            "type": "integer",
+            "format": "int32",
+            "description": "page size"
+          },
+          "totalCount": {
+            "type": "integer",
+            "format": "int32",
+            "description": "total count"
+          }
+        }
+      },
+      "requestExamples": [
+        {
+          "dataSource": 1,
+          "stockCode": "002594",
+          "stockCodes": [
+            "000001",
+            "600519"
+          ],
+          "beginDate": "2020-01-01",
+          "endDate": "2020-01-01",
+          "pageNum": 1,
+          "pageSize": 10
+        }
+      ],
+      "responseExamples": [
+        {
+          "code": 0,
+          "message": "success",
+          "data": [
+            {
+              "publishDate": "",
+              "dataSource": 1,
+              "stockCode": "",
+              "stockName": "<string>",
+              "marketCode": "",
+              "esgScore": 123,
+              "esgLevel": "",
+              "environmentScore": 123,
+              "environmentLevel": "",
+              "socialScore": 123,
+              "socialLevel": "",
+              "governanceScore": 123,
+              "governanceLevel": ""
+            }
+          ],
+          "pageNum": 1,
+          "pageSize": 100,
+          "totalCount": 0
+        }
+      ],
+      "sourceWarnings": [
+        "原文请求示例同时填写互斥参数 stockCode、stockCodes；调用时只能选择其中一个。"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,281 @@
+{
+  "method_version": "official-base-economy-v2",
+  "remote_writes": false,
+  "source_date_verification": "actual searchYc.worktime+ycDefId+ycDefName, each XLS standard tenor/value crosschecked",
+  "results": {
+    "shibor": {
+      "status": "passed",
+      "rows": 8,
+      "read_rows": 8,
+      "first": {
+        "dataValue": 1.263,
+        "endDate": "2026-11-05",
+        "indicatorCode": 601280001,
+        "indicatorName": "SHIBOR:隔夜"
+      },
+      "snapshot_id": "dad5df2060514972af185551d3fd57e3",
+      "observed_at": 1793931057.579015,
+      "coverage_start": "2026-11-05",
+      "coverage_end": "2026-11-05",
+      "observation_watermarks": {
+        "601280001": "2026-11-05",
+        "601280002": "2026-11-05",
+        "601280003": "2026-11-05",
+        "601280004": "2026-11-05",
+        "601280005": "2026-11-05",
+        "601280006": "2026-11-05",
+        "601280007": "2026-11-05",
+        "601280008": "2026-11-05"
+      },
+      "source_http_status": 200,
+      "source_http_total": 8
+    },
+    "us-yield-curve": {
+      "status": "passed",
+      "rows": 1,
+      "read_rows": 1,
+      "first": {
+        "curveCode": "USDYC",
+        "curveName": "美债到期收益率曲线",
+        "tipsYield10y": 2.6,
+        "tradeDate": "2026-11-05",
+        "yield10y": 4.84,
+        "yield1m": 4.03,
+        "yield1y": 4.28,
+        "yield20y": 5.27,
+        "yield2y": 4.46,
+        "yield30y": 5.25,
+        "yield3m": 4.17,
+        "yield3y": 4.53,
+        "yield5y": 4.59,
+        "yield6m": 4.19,
+        "yield7y": 4.7
+      },
+      "snapshot_id": "a751fae4dac64aae84cf22143e2cd1f6",
+      "observed_at": 1793931059.59273,
+      "coverage_start": "2026-11-05",
+      "coverage_end": "2026-11-05",
+      "observation_watermarks": {
+        "us-yield-curve": "2026-11-05"
+      },
+      "source_http_status": 200,
+      "source_http_total": 1
+    },
+    "fred": {
+      "status": "passed",
+      "rows": 95,
+      "read_rows": 95,
+      "first": {
+        "dataValue": 0.81,
+        "endDate": "2026-09-01",
+        "indicatorCode": 150011061,
+        "indicatorName": "美国投资级信用利差"
+      },
+      "snapshot_id": "67b16fbf1cde4d8a9f42dcd35266d40f",
+      "observed_at": 1793931065.55409,
+      "coverage_start": "2026-09-01",
+      "coverage_end": "2026-11-04",
+      "observation_watermarks": {
+        "150011060": "2026-09-30",
+        "150011061": "2026-11-04",
+        "150011062": "2026-11-04"
+      },
+      "source_http_status": 200,
+      "source_http_total": 95
+    },
+    "yield-curve": {
+      "status": "passed",
+      "rows": 1,
+      "read_rows": 1,
+      "first": {
+        "curveCode": "CNYYC",
+        "curveName": "中债国债到期收益率曲线",
+        "tradeDate": "2026-11-05",
+        "yield10y": 1.6038,
+        "yield1m": 1.0512,
+        "yield1y": 1.171,
+        "yield20y": 2.0332,
+        "yield2y": 1.2214,
+        "yield30y": 2.0425,
+        "yield3m": 1.1612,
+        "yield3y": 1.2397,
+        "yield5y": 1.3236,
+        "yield6m": 1.1652,
+        "yield7y": 1.4161
+      },
+      "snapshot_id": "981f72aa99364181ac9006615a79bac6",
+      "observed_at": 1793931066.638957,
+      "coverage_start": "2026-11-05",
+      "coverage_end": "2026-11-05",
+      "observation_watermarks": {
+        "yield-curve": "2026-11-05"
+      },
+      "source_http_status": 200,
+      "source_http_total": 1
+    },
+    "government": {
+      "status": "passed",
+      "rows": 1,
+      "read_rows": 1,
+      "first": {
+        "bnd10y": 1.6038,
+        "bnd2y": 1.2214,
+        "bnd30y": 2.0425,
+        "bnd3m": 1.1612,
+        "bnd6m": 1.1652,
+        "date": "2026-11-05"
+      },
+      "snapshot_id": "c192961ed93f48bca5913454fa058f9e",
+      "observed_at": 1793931067.66024,
+      "coverage_start": "2026-11-05",
+      "coverage_end": "2026-11-05",
+      "observation_watermarks": {
+        "government": "2026-11-05"
+      },
+      "source_http_status": 200,
+      "source_http_total": 1
+    },
+    "credit-note": {
+      "status": "passed",
+      "rows": 8,
+      "read_rows": 8,
+      "first": {
+        "dataValue": 1.405,
+        "endDate": "2026-11-05",
+        "indicatorCode": 600120401,
+        "indicatorName": "AA+中短期票据:7天"
+      },
+      "snapshot_id": "76585f2f7cb745348703fc42d4387e8b",
+      "observed_at": 1793931068.771232,
+      "coverage_start": "2026-11-05",
+      "coverage_end": "2026-11-05",
+      "observation_watermarks": {
+        "600120401": "2026-11-05",
+        "600120402": "2026-11-05",
+        "600120403": "2026-11-05",
+        "600120404": "2026-11-05",
+        "600120405": "2026-11-05",
+        "600120406": "2026-11-05",
+        "600120407": "2026-11-05",
+        "600120408": "2026-11-05"
+      },
+      "source_http_status": 200,
+      "source_http_total": 8
+    },
+    "cdb": {
+      "status": "passed",
+      "rows": 18,
+      "read_rows": 18,
+      "first": {
+        "dataValue": 1.2728,
+        "endDate": "2026-11-05",
+        "indicatorCode": 600070001,
+        "indicatorName": "国开债:2个月"
+      },
+      "snapshot_id": "c9b16ef5c6894bd6bd57a4fd371545b2",
+      "observed_at": 1793931069.747378,
+      "coverage_start": "2026-11-05",
+      "coverage_end": "2026-11-05",
+      "observation_watermarks": {
+        "600070001": "2026-11-05",
+        "600070002": "2026-11-05",
+        "600070003": "2026-11-05",
+        "600070004": "2026-11-05",
+        "600070005": "2026-11-05",
+        "600070006": "2026-11-05",
+        "600070007": "2026-11-05",
+        "600070008": "2026-11-05",
+        "600070009": "2026-11-05",
+        "600070010": "2026-11-05",
+        "600070011": "2026-11-05",
+        "600070012": "2026-11-05",
+        "600070013": "2026-11-05",
+        "600070014": "2026-11-05",
+        "600070015": "2026-11-05",
+        "600070016": "2026-11-05",
+        "600070017": "2026-11-05",
+        "600070018": "2026-11-05"
+      },
+      "source_http_status": 200,
+      "source_http_total": 18
+    },
+    "money": {
+      "status": "passed",
+      "rows": 1,
+      "read_rows": 1,
+      "first": {
+        "date": "2026-09-30",
+        "m0": 150169.14,
+        "m1": 1167563.84,
+        "m2": 3596289.7,
+        "m0YoyPct": 10.6,
+        "m1YoyPct": 3.2,
+        "m2YoyPct": 7.2,
+        "m0QoqPct": 1.25,
+        "m1QoqPct": 0.85,
+        "m2QoqPct": 0.79
+      },
+      "coverage_start": "2026-09-30",
+      "coverage_end": "2026-09-30",
+      "observation_watermarks": {
+        "money": "2026-09-30"
+      },
+      "source_http_status": 200,
+      "source_http_total": 1
+    },
+    "cpi": {
+      "status": "passed",
+      "rows": 1,
+      "read_rows": 1,
+      "first": {
+        "date": "2026-09-30",
+        "currentMonthData": 100.9,
+        "yoy": 0.9,
+        "mom": 0.2
+      },
+      "coverage_start": "2026-09-30",
+      "coverage_end": "2026-09-30",
+      "observation_watermarks": {
+        "cpi": "2026-09-30"
+      },
+      "source_http_status": 200,
+      "source_http_total": 1
+    },
+    "ppi": {
+      "status": "passed",
+      "rows": 1,
+      "read_rows": 1,
+      "first": {
+        "date": "2026-09-30",
+        "yoy": 5.0,
+        "mom": 1.2,
+        "accuYoy": 2.3
+      },
+      "coverage_start": "2026-09-30",
+      "coverage_end": "2026-09-30",
+      "observation_watermarks": {
+        "ppi": "2026-09-30"
+      },
+      "source_http_status": 200,
+      "source_http_total": 1
+    },
+    "pmi": {
+      "status": "passed",
+      "rows": 2,
+      "read_rows": 28,
+      "first": {
+        "indicatorCode": 110166523,
+        "indicatorName": "制造业采购经理指数（PMI）",
+        "endDate": "2026-09-30",
+        "dataValue": 50.1
+      },
+      "coverage_start": "2026-09-30",
+      "coverage_end": "2026-10-31",
+      "observation_watermarks": {
+        "pmi": "2026-10-31"
+      },
+      "source_http_status": 200,
+      "source_http_total": 28
+    }
+  }
+}

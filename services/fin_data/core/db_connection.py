@@ -65,6 +65,11 @@ def _adapt_sql(sql: str, for_mysql: bool) -> str:
     """
     if for_mysql:
         import re
+        # READ is also a legacy column name. Transaction characteristics are
+        # SQL grammar, so they must bypass identifier quoting as whole fixed
+        # statements; SELECT read still receives its required backticks.
+        if re.fullmatch(r"\s*(?:START\s+TRANSACTION|SET\s+(?:(?:SESSION|GLOBAL)\s+)?TRANSACTION)\s+READ\s+(?:ONLY|WRITE)\s*;?\s*", sql, flags=re.IGNORECASE):
+            return sql
         # ? → %s（SQLite 风格 → PyMySQL 风格）
         sql = sql.replace("?", "%s")
         # INSERT OR REPLACE / IGNORE
@@ -782,7 +787,7 @@ def get_connection(
         return _SQLiteConnectionWrapper(conn)
 
 
-def adapt_schema(sqlite_sql: str) -> str:
+def adapt_schema(sqlite_sql: str, *, mysql: bool | None = None) -> str:
     """
     将 SQLite 建表 SQL 适配为 MySQL。
 
@@ -795,7 +800,7 @@ def adapt_schema(sqlite_sql: str) -> str:
     - 移除 PRAGMA 语句
     - UNIQUE(...) 保留
     """
-    if not is_mysql():
+    if not (is_mysql() if mysql is None else mysql):
         return sqlite_sql
 
     import re

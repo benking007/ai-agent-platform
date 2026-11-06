@@ -1,0 +1,15 @@
+{
+  "source": "official_tushare_index_dailybasic",
+  "provider_calls": 1,
+  "rows": [
+    {
+      "ts_code": "000300.SH",
+      "trade_date": "20261105",
+      "pe": 13.9789,
+      "pe_ttm": 13.5949,
+      "pb": 1.3393,
+      "total_mv": 64759976169328.24,
+      "turnover_rate": 0.7203
+    }
+  ]
+}

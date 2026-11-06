@@ -156,7 +156,7 @@ def refresh(ifund):
              f"当前原生绑定 {len(native)} 项：完整合同 {publication.get('full', 0)} 项、字段子集 {publication.get('partial', 0)} 项；未发布 {publication.get('unpublished', 0)} 项。", "",
              "完整合同草案、原生实现、真实样例验证、生产上线是四个独立状态。草案不计入原生数量；字段子集不代表与外部供应商全部字段或专有方法等价。", "",
              "公开查询只读本地事实或镜像；迁移与采集由运维离线执行。未覆盖窗口返回50301，数据契约损坏返回50302，失败不扣额度。实数样本、许可和来源水位分别记录在各域审计中。", "",
-             "逐项源码、当前字段、原文字段、来源警告与下一步详见 [source_readiness.json](../contracts/source_readiness.json)。", "",
+             "逐项源码、当前字段、原文字段、来源说明与字段边界详见 [source_readiness.json](../contracts/source_readiness.json)。", "",
              "重新生成（不连接生产）：", "", "```sh",
              "python scripts/audit_market_catalog.py --write",
              "python scripts/refresh_source_readiness.py --ifund-checkout /path/to/ifund",

@@ -13,6 +13,12 @@ REFERENCE=reference_catalog()['operations']
 
 # Stable reference identity -> implemented source recipe. No unmatched placeholders.
 SPECS={
+ 118:('stock_holding_statistics','stockCode stockName date infoSource top10HoldingShares top10HoldingRatio top10UnrestrictedHoldingShares top10UnrestrictedHoldingRatioToUnrestrictedCapital top10UnrestrictedHoldingRatioToTotalCapital'),
+ 184:('hk_dividends','stockCode stockName announceDate cashDividendPerShareOrig currencyCode reportType exDate payDate transferStartDate transferEndDate'),
+ 158:('index_industry_exposure','startDate endDate indexCode indexName industryCode industryName industrySystemInt industryLevel industryWeight'),
+ 8:('stock_special_notices','stockCode stockName publishDate changeDate listStatus stStatus changeReason'),
+ 91:('stock_unwind_details','stockCode stockName publishDate generationDate buyDate sellDate buyPrice sellPrice returnSignal buyPriceReference takeProfitPrice stopLossPrice stockPosition stopReason'),
+ 92:('stock_unwind_statistics','stockCode stockName isSignalPeriod signalCount3m signalCount6m signalCount1y winRate3m winRate6m winRate1y returnAvg3m returnAvg6m returnAvg1y holdingDaysAvg3m holdingDaysAvg6m holdingDaysAvg1y'),
  105:('stock_executive_changes','stockCode stockName managerName holderName changeDate sharesChange avgPrice'),
  141:('industry_rotation','industryCode industryName date marketSentiment hlStyleCorrXMomentum'),
  129:('industry_members_realtime','industryCode industryName price changeRatio volume dataTime industryAmount stockUpAmount stockDownAmount stockBxAmount stockAmount leadUpStockCode leadUpStockName stockRealQuotes'),
@@ -113,6 +119,7 @@ class ProductRequest(RequestModel):
         if begin>end or (end-begin).days>3660 or end>self._as_of:raise ValueError('Invalid or future date window')
         if 'beginDate' in fields and '最小值:2020-01-01' in (fields['beginDate'].description or '') and begin<date(2020,1,1):raise ValueError('Date precedes supported history')
         values=self.model_dump(exclude_none=True)
+        if values.get('queryDate') and values['queryDate']>self._as_of:raise ValueError('Future relationship date')
         if values.get('date') and values['date']>self._as_of:raise ValueError('Future screening date')
         if 'minTrendScore' in values and not 0<=float(values['minTrendScore'])<=100:raise ValueError('Invalid trend score')
         if 'minVolumePriceScore' in values and not 0<=values['minVolumePriceScore']<=100:raise ValueError('Invalid volume score')
@@ -126,7 +133,9 @@ def request_model(seed,number):
     definitions={f['path']:f for f in seed['requestFields'] if '.' not in f['path'] and '[' not in f['path'] and f['path']!='$'}
     definitions.update({p['name']:{'type':p['type'],'description':p['description'],'required':p['required']} for p in seed['parameters']})
     for name,spec in definitions.items():
-        if name not in supported or (number==135 and name in {'beginDate','endDate'}):continue
+        if number==158 and name in {'queryDate','minIndustryWeight'}:
+            fields[name]=(date,Field(...)) if name=='queryDate' else (float,Field(default=0,ge=0,le=100));continue
+        if name not in supported or (number==135 and name in {'beginDate','endDate'}) or (number==158 and name=='industryCodes'):continue
         description=spec.get('description','')
         if name=='cycleType':fields[name]=(Literal[1,2,3],Field(default=1))
         elif name in {'minTrendScore','minVolumePriceScore'}:fields[name]=(str if name=='minTrendScore' else float,Field(default='0' if name=='minTrendScore' else 0))
@@ -145,7 +154,7 @@ def request_model(seed,number):
         elif name=='input':fields[name]=(str,Field(min_length=1,max_length=2000))
         elif name=='order':fields[name]=(Literal['asc','desc'],Field(default='asc'))
         elif name=='sortColumn':fields[name]=(Literal['stockCode','changeRatio','currentPrice'],Field(default='changeRatio')) if number==129 else (Literal['industryCode','changeRatio','price'],Field(default='industryCode'))
-        elif name=='industryLevel':fields[name]=(int|None,Field(default=None,ge=1,le=3))
+        elif name=='industryLevel':fields[name]=(Literal[1],Field(default=1)) if number==158 else (int|None,Field(default=None,ge=1,le=3))
         elif name in {'pageNum','pageSize','page'}:
             fields[name]=(int,Field(default=1 if name in {'pageNum','page'} else 100,ge=1,le=100000 if name in {'pageNum','page'} else 500))
         elif name in {'beginDate','endDate'}:
@@ -182,7 +191,7 @@ def row_model(seed,number,names):
     for name in names.split():
         if name not in source:raise ValueError(('Unreferenced field',number,name))
         spec=source[name];kind=spec['type']
-        typ=int if kind.startswith(('integer','enum<integer')) else float if kind.startswith('number') else str
+        typ=int if kind.startswith(('integer','enum<integer')) else float if kind.startswith(('number','enum<number')) else str
         if name=='entities':typ=list[EntityRow]
         if number==129 and name=='stockRealQuotes':
             from .reference_models import compile_model
@@ -204,6 +213,12 @@ def note(number,product):
     if product in {'stock_trend','stock_oscillator','stock_pressure','stock_volume','index_trend','index_oscillator','index_pressure','hk_trend','hk_oscillator','hk_pressure'}:
         return '固定本地OHLC计算，daily-technical-v1。A/HK按查询末日因子前复权；指数不复权。MA/EMA/MACD/ATR等周期见方法文档，800自然日热身，不使用未来观察值；热身不足的字段不返回，不声称复刻原提供方未公开算法。成交量依各市场源单位；仅开放实际schema字段，支持单只/至多20只及精确分页。'
     overrides={
+      118:'真实披露前十大普通/流通股东表逐报告期加总，股数保持股，比例保持百分数；每份实际披露至多10名、报告期/公告日/名称唯一性核验，按最新公告修订。仅支持原文中十大股东/十大无限售统计字段，不把这部分持股冒充“全部机构”或按股东名字猜基金/QFII/保险身份，缺少流通分母比例时省略。',
+      184:'同花顺公开F10已实施现金派息表的固定离线采集，逐页证券身份和表头校验。只公开简单“每股金额+原币”方案及真实公告/除净/派息/过户日期；不把公告年份猜成财年，不自行换汇，也不把供股/实物分配或多币种复杂方案归类普通现金股息。现金金额为原币/股；尚不覆盖全部分派类型。',
+      158:'实际index_weight完整成份百分比权重按该日有效治理SW1分类求和，所有成份唯一分类且权重和100%±0.05才发布；不按只找到的子样本归一化。queryDate必须是来源真实权重观察日，起止均只证明当日，月度权重不会向未来静默沿用。当前实际请求仅indexCodes正向查询、SW1，不开放缺少全指数全集覆盖证明的industryCodes反查；不承诺历史PIT分类。',
+      8:'仅提供Tushare namechange明确ST/*ST新增及撤销事实，真实生效日/公告日分别保留。简称前缀确认特别处理状态，撤销原因仅固定官方字面值；不把L/D/P现态误当发行/恢复/终止上市事件，不编造撤销公告日。',
+      91:'独立实验策略platform-recovery-breakout20-v1，不复现供应商解套模型：收盘突破前20日最高价且MA5>MA20，下一实际交易日开盘成交，8%止损/20%止盈、持有21交易日后第22日开盘退出；买入当日不卖出。日线同时触及两边先止损，跳空按实际开盘，无费用/滑点。价格为统一末日锚前复权，收益和仓位为小数比率。未闭环不编造退出和收益，非未来回报承诺。',
+      92:'独立platform-recovery-breakout20-v1策略的91/183/366自然日信号数及已闭环交易统计，胜率/收益小数、持有期交易日。取消入场不计入已成交胜率；没有闭环时不以0伪造收益。不是供应商原厂回测或未来收益预测。',
       105:'Tushare stk_holdertrade明确holder_type=G、cur_stage=实施且begin_date=close_date的单日真实变动子集；sharesChange为股，IN正/DE负，avgPrice人民币元。日期只按真实changeDate筛选，不以公告日或区间结束日代替。区间交易、计划、职务/亲属关系及变动前股数不推断；当前已披露事实，不声称公告时点PIT。',
       141:'platform-industry-rotation-v1独立透明版本：市场温度=完整当日A股上涨家数/实际交易家数×100；高低价风格相关×动量=行业近20日Pearson(H,L)×20交易日收益小数。不是供应商未公开公式。须显式日期、区间最多31天和完整市场/行业窗口。',
       129:'基于SW2021明确in/out有效期成员，批量RT必须全体覆盖且逐项核验时效后汇总。只按成分股分页，行业涨/跌/平/领涨来自同一完整集合；不输出缺法定限价或全市场分母的涨停/排名，非部分成员冒充全行业。',
@@ -246,8 +261,8 @@ def note(number,product):
       100:'大宗交易：tradeVolume万股、marginShortBalance为成交金额万元（按原字段名保留，非两融余额）；价格元，不乘错10000。',
       115:'按原路径提供十大流通股东事实；原标题与路径口径存在歧义，明示流通股东源，不混入普通十大股东。持股股数/比例保留源定义。',
       116:'质押和累计质押按参照合同万股；holdingShares保留源万股，比例为百分数。缺少的质押人角色/比例不推断。',
-      150:'指数估值只覆盖已采集index_dailybasic支持的指数，PE_TTM/PB及换手率，市值万元乘10000为元；非全指数估值，不输出未经核验5年分位。',
-      151:'指数估值只覆盖已采集index_dailybasic支持的指数，PE_TTM/PB及换手率，市值万元乘10000为元；非全指数估值，不输出未经核验5年分位。',
+      150:'指数估值只覆盖已采集index_dailybasic支持的指数，PE_TTM/PB及换手率，指数total_mv原生人民币元（不同于股票daily_basic万元），不乘10000；非全指数估值，不输出未经核验5年分位。',
+      151:'指数估值只覆盖已采集index_dailybasic支持的指数，PE_TTM/PB及换手率，指数total_mv原生人民币元（不同于股票daily_basic万元），不乘10000；非全指数估值，不输出未经核验5年分位。',
       24:'单日及10/5/10/20/65/130/260交易日换手率算术均值；百分数不除100。热身不足省略对应均值，保留同一流通分母口径。',
       99:'当前已存SW2021成员事实；不根据最新分类回填历史，未提供历史PIT字段。',
       128:'SW2021行业历史OHLC；不把指数总成交量与行业全成员成交量混用，量额单位尚未核验的列不开放。',
@@ -289,8 +304,11 @@ def source_params(op,request):
     for prefix in ('stock','index','industry'):
         if values.get(prefix+'Code') and not (prefix=='industry' and info[1]=='industries'):codes=[values[prefix+'Code']]
         elif values.get(prefix+'Codes'):codes=values[prefix+'Codes']
-    filters={name:values[name] for name in ('cycleType','matchMode','minTrendScore','patternCodes','statusCodes','minVolumePriceScore','priceFeedbacks','minAmount','maxAmount','date','signalCodes','signalMatchMode','limitFlag','positionStatus','industryCode','industryName','conceptName','input','order','sortColumn','industryLevel') if name in values}
+    filters={name:values[name] for name in ('cycleType','matchMode','minTrendScore','patternCodes','statusCodes','minVolumePriceScore','priceFeedbacks','minAmount','maxAmount','date','signalCodes','signalMatchMode','limitFlag','positionStatus','industryCode','industryName','conceptName','input','order','sortColumn','industryLevel','queryDate','minIndustryWeight') if name in values}
     if info[1]!='industries':filters.pop('industryCode',None)
+    if info[0]==158:
+        return dict(codes=','.join(codes),start_date=values['queryDate'],end_date=values['queryDate'],
+                    page=values.get('pageNum',1),page_size=values.get('pageSize',100),filters=json.dumps(filters,ensure_ascii=False))
     return dict(codes=','.join(codes),start_date=values.get('beginDate','1900-01-01' if info[1] in {'stock_names','stock_managers'} else '2020-01-01'),
                 end_date=values.get('endDate',request._as_of.isoformat()),page=values.get('pageNum',values.get('page',1)),
                 page_size=values.get('pageSize',500 if not op.paginated else 100),filters=json.dumps(filters,ensure_ascii=False))
@@ -352,6 +370,7 @@ def example_for(op):
         elif prefix+'Codes' in fields:example[prefix+'Codes']=[code]
     if product=='industries':example.pop('industryCode',None)
     if 'date' in fields:example['date']='2026-01-09'
+    if 'queryDate' in fields:example['queryDate']='2026-01-09'
     if 'signalCodes' in fields:example['signalCodes']=[]
     if 'patternCodes' in fields:example['patternCodes']=['5']
     if 'limitFlag' in fields:example['limitFlag']=1

@@ -1,0 +1,13 @@
+{
+  "number": 214,
+  "source": "bundesbank",
+  "source_ref": "bundesbank@api.statistiken.bundesbank.de",
+  "units": {
+    "value": "see-source-method"
+  },
+  "ttl_seconds": 604800,
+  "method_version": "official-remaining-v1",
+  "url": "https://api.statistiken.bundesbank.de/rest/data/BBSEI/M.ERZ.GVB.DE._Z.R10XX?startPeriod=2020-01&format=csv",
+  "query": {},
+  "max_observation_lag_days": 90
+}
