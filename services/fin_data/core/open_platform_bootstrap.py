@@ -224,7 +224,7 @@ def indexes(conn,call):
             if len(existing)!=1 or existing[0]['instrument_type']!='index' or existing[0]['is_index']!=1 or existing[0]['governance_flag']=='quarantine':continue
             conn.execute('UPDATE core_instruments SET name=%s WHERE id=%s',(str(row['name'])[:64],existing[0]['id']))
         else:
-            conn.execute('INSERT INTO core_instruments(symbol,code,market,exchange,name,currency,is_index,asset_type,instrument_type,governance_flag,source_priority) VALUES(%s,%s,%s,%s,%s,%s,1,%s,%s,%s,%s)',(symbol,code,market,{'SH':'SSE','SZ':'SZSE'}.get(market),str(row['name'])[:64],'CNY','SW_INDEX' if market=='SI' else 'INDEX','index','active','index_basic'))
+            conn.execute('INSERT INTO core_instruments(symbol,code,market,exchange,name,currency,is_index,asset_type,instrument_type,governance_flag,source_priority) VALUES(%s,%s,%s,%s,%s,%s,1,%s,%s,%s,%s)',(symbol,code,market,{'SH':'SSE','SZ':'SZSE'}.get(market),str(row['name'])[:64],'CNY','SW_INDEX' if market=='SI' else 'INDEX','index','active',1))
     conn.commit();return save_audit(conn,'index_basic','CN',source)
 
 

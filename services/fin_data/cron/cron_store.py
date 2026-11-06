@@ -611,6 +611,7 @@ CREATE TABLE IF NOT EXISTS cron_logs (
     finished_at  TEXT,
     status       TEXT NOT NULL,
     output       TEXT,
+    stderr_output TEXT,
     error_msg    TEXT,
     FOREIGN KEY (task_id) REFERENCES cron_tasks(id)
 );
@@ -632,11 +633,39 @@ def init_cron_tables(db_path: Optional[str] = None) -> None:
     try:
         from core.db_connection import execute_schema
         execute_schema(conn, CRON_SCHEMA)
+        _ensure_cron_log_stderr_column(conn)
         if db_path is None:
             _ensure_builtin_cron_tasks(conn)
         conn.commit()
     finally:
         conn.close()
+
+
+def _ensure_cron_log_stderr_column(conn: Any) -> None:
+    """`cron_logs.stderr_output` 是增量列：老库需要补一次。"""
+    try:
+        from core.db_config import is_mysql
+        if is_mysql():
+            row = conn.execute(
+                "SELECT COUNT(*) AS n FROM information_schema.columns "
+                "WHERE table_schema = DATABASE() AND table_name = 'cron_logs' "
+                "AND column_name = 'stderr_output'"
+            ).fetchone()
+            present = bool(int(row["n"])) if isinstance(row, dict) else bool(row[0])
+        else:
+            present = any(r[1] == "stderr_output" for r in conn.execute("PRAGMA table_info(cron_logs)"))
+    except Exception:
+        return
+    if present:
+        return
+    try:
+        conn.execute("ALTER TABLE cron_logs ADD COLUMN stderr_output TEXT")
+        conn.commit()
+    except Exception:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
 
 
 def _ensure_builtin_cron_tasks(conn: Any) -> None:
@@ -888,14 +917,16 @@ def update_log(
     status: str,
     output: Optional[str] = None,
     error_msg: Optional[str] = None,
+    stderr_output: Optional[str] = None,
     db_path: Optional[str] = None,
 ) -> None:
     now = _now_iso()
     conn = get_connection(db_path)
     try:
         conn.execute(
-            "UPDATE cron_logs SET finished_at = ?, status = ?, output = ?, error_msg = ? WHERE id = ?",
-            (now, status, output or "", error_msg or "", log_id),
+            "UPDATE cron_logs SET finished_at = ?, status = ?, output = ?, "
+            "stderr_output = ?, error_msg = ? WHERE id = ?",
+            (now, status, output or "", stderr_output or "", error_msg or "", log_id),
         )
         conn.commit()
     finally:
@@ -922,7 +953,7 @@ def list_logs(
         where_sql = " AND ".join(where) if where else "1=1"
         params.extend([limit, offset])
         cur = conn.execute(
-            f"SELECT id, task_id, started_at, finished_at, status, output, error_msg FROM cron_logs WHERE {where_sql} ORDER BY id DESC LIMIT ? OFFSET ?",
+            f"SELECT id, task_id, started_at, finished_at, status, output, stderr_output, error_msg FROM cron_logs WHERE {where_sql} ORDER BY id DESC LIMIT ? OFFSET ?",
             params,
         )
         return [dict(r) for r in cur.fetchall()]
@@ -934,7 +965,8 @@ def get_log(log_id: int, db_path: Optional[str] = None) -> Optional[dict]:
     conn = get_connection(db_path)
     try:
         cur = conn.execute(
-            "SELECT id, task_id, started_at, finished_at, status, output, error_msg FROM cron_logs WHERE id = ?",
+            "SELECT id, task_id, started_at, finished_at, status, output, "
+            "stderr_output, error_msg FROM cron_logs WHERE id = ?",
             (log_id,),
         )
         row = cur.fetchone()
@@ -945,6 +977,11 @@ def get_log(log_id: int, db_path: Optional[str] = None) -> Optional[dict]:
 
 _OUTPUT_SUMMARY_LIMIT = 4000
 _SUMMARY_HEAD_RATIO = 0.6
+# cron_logs.error_msg 在 MySQL 侧长期是 varchar(512)。列已由 DDL 扩成 TEXT，
+# 但仍有未迁移的库（测试环境/旧副本），摘要继续按 512 收敛：完整输出在
+# output（合并视图）与 stderr_output（独立 stderr）两列，error_msg 只做一行摘要。
+ERROR_MSG_COLUMN_WIDTH = 512
+ERROR_MSG_MIN_ROOM = 16
 
 
 def _output_summary(output: Optional[str], limit: int = _OUTPUT_SUMMARY_LIMIT) -> str:
@@ -965,7 +1002,16 @@ def _output_summary(output: Optional[str], limit: int = _OUTPUT_SUMMARY_LIMIT) -
 
 
 def _error_with_output(prefix: str, output: Optional[str]) -> str:
-    summary = _output_summary(output)
+    """把失败前缀与输出摘要拼成 error_msg，且保证不超过列宽。
+
+    `error_msg` 是 varchar(512)。历史上摘要上限 200 从未触边；把上限提到 4000
+    后必须同时按列宽收敛，否则 MySQL 抛 1406，真实原因反而丢失（见 2026-11-06
+    17:48 的 task 72）。完整输出仍在 `output`（longtext）里，不受此限。
+    """
+    room = ERROR_MSG_COLUMN_WIDTH - len(prefix) - 2
+    if room < ERROR_MSG_MIN_ROOM:
+        return prefix[:ERROR_MSG_COLUMN_WIDTH]
+    summary = _output_summary(output, room)
     if not summary:
         return prefix
     return f"{prefix}: {summary}"
@@ -1000,28 +1046,39 @@ def run_task_impl(task_id: int, log_id: Optional[int] = None, db_path: Optional[
         )
         out = (result.stdout or "") + (result.stderr or "")
         if result.returncode == 0:
-            update_log(log_id, "success", output=out, db_path=db_path)
+            update_log(
+                log_id,
+                "success",
+                output=out,
+                stderr_output=result.stderr or "",
+                db_path=db_path,
+            )
         else:
             update_log(
                 log_id,
                 "failed",
                 output=out,
+                stderr_output=result.stderr or "",
                 error_msg=_error_with_output(f"exit code {result.returncode}", out),
                 db_path=db_path,
             )
     except subprocess.TimeoutExpired as exc:
         chunks: list[str] = []
+        stderr_text = ""
         for part in (exc.stdout, exc.stderr):
             if not part:
                 continue
             if isinstance(part, bytes):
                 part = part.decode("utf-8", errors="replace")
             chunks.append(part)
+        if exc.stderr:
+            stderr_text = exc.stderr.decode("utf-8", errors="replace") if isinstance(exc.stderr, bytes) else exc.stderr
         timeout_output = "".join(chunks)
         update_log(
             log_id,
             "failed",
             output=timeout_output,
+            stderr_output=stderr_text,
             error_msg=_error_with_output("执行超时", timeout_output),
             db_path=db_path,
         )

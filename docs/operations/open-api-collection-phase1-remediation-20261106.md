@@ -350,7 +350,7 @@ C5 落地，回看最近 7 天 `cron_logs` 是否已能区分 stdout/stderr。
 验收顺序（由内到外，任一失败即停）：
 
 1. 本机直连：`http://127.0.0.1:8000/health` = 200；`http://127.0.0.1:8020/health` = 200；`http://127.0.0.1:8003/api/health` = 200。
-2. 网关自身：`http://127.0.0.1:8020/ops/*` 应 404（确认运维端点未暴露）。
+2. 网关自身：`https://api.invstbot.com/ops/*` 应 404（Caddy `@ops` 规则显式拦截）。**注意**：直连 `http://127.0.0.1:8020/ops/*` 实测返回 200，是 SPA fallback 吐出的 HTML，不是后端运维端点——本机端口是否有该路由没有意义，**以域名层 404 为准**（2026-11-06 实测：`api.invstbot.com/ops/status` 404）。
 3. 域名层：`https://data-api.invstbot.com/api/compat/v1/<已发布路由>` 返回结构符合契约；非 `/api/compat/v1/` 路径必须 404。
 4. 契约层：只挑**已有发布记录**的 product 路由验证；本阶段未发布的能力（含 `base-indexes` 相关）一律返回未就绪错误码，**不得用 mock 数据冒充**。
 5. 鉴权层：验收只使用「已存在的只读 Key 引用路径」，**不在任何命令、日志、文档中写入 Key 明文**；Key 值由执行人从既有安全位置注入。
@@ -427,11 +427,12 @@ T00018.SH 上港集箱(退市)    in_date=20000719
 | 编号 | 状态 | 依据 |
 |---|---|---|
 | C1 | **已闭环** | `226a0142`；ifund 17:37:20 / 17:38:09 两个 job succeeded，此前连续 11 次 `collector_exit_1` |
-| C2 | 代码就绪，**失败路径待真实样本** | `226a0142`；ifund 与 financial-collection 均已加载，`stderr/` 目录尚未产生（因无失败） |
+| C2 | **已闭环** | `226a0142`；18:38 / 18:55 起 `stderr/` 目录产出三份日志，错误码带 `_s<8位指纹>`（`collector_exit_1_s8cc79622`、`collector_exit_1_sdbbf3e09`），权限 0600 |
 | C3 | **不做** | 已被 C1 从根上取代：`controller.py` 前置追加 `PYTHONPATH` 保留 systemd 注入值，无需改 `--root`（改 `--root` 还会连带改变 cwd 与 `.env`/venv 探测） |
 | C4 | **已完成** | 删除 `debug.conf` 与 `debug-python.sh`，备份于 `backups/ifund-debug-wrapper-20261106/`；17:39:31 重启复核 PID 3314611 |
 | C5 第一刀 | 已上线 | `0e23e5aa`；`fin-data` 17:47:08 重启（PID 3317362），`/health`=200、`/ops/status`=404、`cron_tasks` 70 项 / enabled 59 不变 |
-| C5 第二刀 | **未做** | `cron_logs` 加 `stderr_output` 列需 DDL，按约定单独审批 |
+| C5 第二刀 | **已完成** | `2a8e12e6` + DDL（见 §13.1）；`fin-data` 18:09:15 重启（PID 3325615），18:12 记录证明新列可写 |
+| C6 | **已完成** | `f192228c`（见 §13.2）；`financial-collection` 19:11 重启（PID 3347142），18:38/18:55 三份 `-stdout` 日志验证 |
 
 **C3 关闭理由**：E1/E2 观测到的症状（`ModuleNotFoundError: No module named 'app'`）成因是 `controller.py:101` 用 `str(root)` 整段覆盖了 systemd `Environment=PYTHONPATH=...`，而非 `--root` 取值错误。C1 修正覆盖逻辑后 systemd 声明的兄弟根自然生效，实测已验证。改 `--root` 属于绕开症状且副作用更大，故不做。
 
@@ -441,6 +442,134 @@ T00018.SH 上港集箱(退市)    in_date=20000719
 |---|---|---|
 | 钶锐锶可收录 | `new_share(688827.SH).issue_date` 非空 且 `stock_basic` 命中 | `stock_basic?ts_code=688827.SH` |
 | 申万口径修正 | `index_member_all(851711.SI, is_new=Y)` 不再含 `T00018.SH` | 同上接口 |
+
+---
+
+## 12. S6 阶段一允许重跑清单（2026-11-06 17:56）
+
+清单口径：**只有 `phase1-findata.json` 内的 11 个 job 属阶段一范围**；manifest 之外的 job 一律不动（E11：禁止切全量 manifest）。
+
+### 12.1 manifest 内 11 个 job
+
+| job | scope 数 | 状态 | 阶段一是否重跑 |
+|---|---|---|---|
+| base-equity | 1 | ready | 否，已完成 |
+| base-etf | 1 | ready | 否，已完成 |
+| base-hk | 1 | ready | 否，已完成 |
+| base-calendar-SH / SZ / BJ / HK | 各 1 | ready | 否，已完成 |
+| base-industry-SW2014 | 1 | ready | 否，已完成 |
+| base-industry-SW2021 | 1 | ready | 否，已完成 |
+| **base-indexes** | 1 | failed（attempts≥12） | **是**，已在退避中自动重试（`next_at` 18:12:25），无需人工触发 |
+| base-industry-members | 346 | 344 ready / 2 failed | **否**：`850711.SI` 缺钶锐锶（IPO 未发行）、`851711.SI` 缺 `T00018.SH`（同实体退市别名），按 B2 等上游，重跑必然再失败 |
+
+### 12.2 manifest 外 15 个 job（一律排除）
+
+| 分组 | job | scopes | 排除依据 |
+|---|---|---|---|
+| financial-* 全组 | financial-income / bs / cf / indicator / audit / business | 5999–6000 各 | E10 人工停止，需书面重新授权 |
+| 人为停止 | native-226-sz-fund-realtime | 1（failed，row_count=1034） | E10 明确列出 |
+| 其它 native | native-103 / 104 / 174 / 175 / 185 / 031 | 1 / 1 / 1 / 1 / 2799 / 1 | 不在 manifest，切换即触发全量，E11 禁止 |
+| 行情 | market-a_daily / market-market_daily | 6000 / 1 | 同上 |
+
+另：`a_eod_bundle`、`us_daily@1` 不在 `job_config` 中，已于 `ops_sync_definitions` 层面 `enabled=0`，同样排除。
+
+### 12.3 结论
+
+阶段一允许重跑的对象**只有 `base-indexes` 一条**，且由 runtime 按退避自动重试，不需要人工介入。其余 25 个 job 在本次阶段内不得重跑。
+
+### 12.4 附：C5 第一刀引发的 1406 回归（已修复）
+
+17:47:08 `fin-data` 加载 C5 改动后，`error_msg` 摘要上限提到 4000，而 `cron_logs.error_msg` 是 `varchar(512)`，MySQL 直接抛 `1406 Data too long`，把真实失败原因盖成插入错误（task 72，17:48 与 17:54 两条）。
+
+修复：`cron_store._error_with_output()` 按列宽分配预算（`ERROR_MSG_COLUMN_WIDTH = 512`，先减去前缀长度），摘要首尾保留，完整输出仍在 `output`（longtext）。分支 `hotfix/cron-error-msg-width`，提交 `3ba21181`，17:56:07 重启 `fin-data`（PID 3320954）生效。
+
+教训：**「无 DDL 的第一刀」这个判断当时没有核对目标列宽**，4000 字写进 512 列必然失败。真正的 4000 字摘要依赖 C5 第二刀的 `ALTER TABLE`。
+
+---
+
+## 13. C5 第二刀 / C6 / U1 定因（2026-11-06 19:15）
+
+### 13.1 C5 第二刀：cron_logs 列变更（已执行）
+
+**DDL**（`2a8e12e6` 配套，2026-11-06 18:07 执行，0.7 秒完成，28239 行无损）：
+
+```sql
+ALTER TABLE cron_logs MODIFY COLUMN error_msg TEXT NULL,
+                  ADD COLUMN stderr_output LONGTEXT NULL AFTER output;
+```
+
+**执行前备份**：`backups/cron-logs-ddl-20261106/cron_logs.before.sql`（`SHOW CREATE TABLE` 原文）。执行前基线 `COUNT(*)=28239`、`MAX(LENGTH(error_msg))=514`；执行后行数与最大长度均未变。
+
+**代码配套**：
+- `update_log()` 增加 `stderr_output` 参数，`get_log()` / `list_logs()` 查询列表带上新列；
+- `run_task_impl()` 把 `result.stderr` 单独传入，`output` 保持 stdout+stderr 合并视图（不破坏既有读取方）；
+- `init_cron_tables()` 调用新增的 `_ensure_cron_log_stderr_column()`，对老库幂等补列：MySQL 查 `information_schema.columns`，SQLite 查 `PRAGMA table_info`；
+- `error_msg` 摘要**仍限 512 字符**（`ERROR_MSG_COLUMN_WIDTH`）：列虽已扩为 TEXT，但仍有未迁移的库（测试环境、旧副本），超宽会重演 1406；完整内容在 `output` 与 `stderr_output`。
+
+**验证**：`fin-data` 18:09:15 重启（PID 3325615）；18:12 的 task 72 记录 `error_msg` 514 字节、`output` 4070、`stderr_output` 0（该任务不写 stderr），新列可写且未回归。
+
+### 13.2 C6：失败时保全 stdout 尾部（`f192228c`）
+
+**问题**：C2 假定失败信息在 stderr，但 `scripts/open_base_runtime.py` 的异常处理只往 stdout 打印 JSON：
+
+```python
+except Exception as exc:
+    print(json.dumps({'quality': {'status': 'failed', 'complete': False,
+                                 'row_count': 0}, 'error_type': type(exc).__name__}))
+    return 1
+```
+
+stderr 为空 → `preserve_stderr()` 在 `errors.tell() <= 0` 处直接返回空串 → 错误码没有指纹、磁盘上没有文件，且 `_fail()` 抛出时这段 JSON 被一并丢弃。18:12 的第 13 次失败仍只有裸 `collector_exit_1`，即此原因。
+
+**改动**：
+
+```python
+def _fail(code, errors, fallback=None):
+    fingerprint = preserve_stderr(errors)
+    if not fingerprint and fallback is not None:
+        fingerprint = preserve_stderr(fallback, suffix="-stdout")
+    raise RuntimeError(code + (("_s" + fingerprint) if fingerprint else ""))
+```
+
+`run_json()` 的超时/关闭/输出超预算分支与 `collector_exit_*` 分支都把 stdout 临时文件作为 `fallback` 传入。stderr 有内容时仍优先保 stderr，仅当 stderr 为空才回退，文件名带 `-stdout` 区分；指纹、0600、64KB 上限、200 文件剪枝全部复用。
+
+**验证**：`financial-collection` 19:11 重启（PID 3347142）。18:38 与 18:55 产出三份日志：
+
+```
+base-indexes-_-stdout-1793962534-3328072-dbbf3e09.log
+  {"quality": {"status": "failed", "complete": false, "row_count": 0}, "error_type": "DataError"}
+base-industry-members-850711.SI-stdout-...-8cc79622.log   error_type: LookupError
+base-industry-members-851711.SI-stdout-...-8cc79622.log   error_type: LookupError
+```
+
+两个 industry scope 同为 `LookupError` 且同一指纹，与 E14 的成分级比对完全一致，再次确认是上游数据问题。
+
+### 13.3 U1 定因：`base-indexes` 的 `DataError`
+
+**根因**：`core/open_platform_bootstrap.py:227` 的 SELECT 列表与参数错位。
+
+```sql
+INSERT INTO core_instruments(symbol,code,market,exchange,name,currency,is_index,
+                             asset_type,instrument_type,governance_flag,source_priority)
+VALUES(..., 'active', 'index_basic')   -- 最后一个参数落进 source_priority
+```
+
+`core_instruments.source_priority` 是 `int NOT NULL DEFAULT 1`，而生产 `sql_mode` 含 `STRICT_TRANS_TABLES`，把字符串写进 int 列触发 MySQL **1366 Incorrect integer value**，pymysql 包装为 `DataError`。
+
+这解释了它为何**从未成功过一次**：不是偶发，而是每次都在同一条语句上崩；`open_base_snapshot` 里没有 `index_basic` 数据集、`SW_INDEX` 只有 439 条（源 961）、`INDEX` 只有 3 条（源 9063），全部由此而来。`indexes()` 前半段（分页、market 过滤、正则、去重、existing 查询）此前已用只读会话复现确认无误，问题只在写入这一步。
+
+**修复**（`7b64d871`）：参数改为整数 `1`，与表内 44367 条既有记录取值一致；索引类记录本来就是 1。来源溯源不丢——`save_audit` 的 `dataset` 名即 `index_basic`。
+
+**状态**：`financial-collection` 19:11 重启加载；`base-indexes` 下次尝试 19:38:14（`attempts=14`）。**该修复为静态推理，尚未经真实运行验证**（生产用户 `findata` 无 CREATE 权限，连临时表都建不了，无法离线复现 1366）。验收判据：`result_state=ready`、快照出现 `index_basic`、`SW_INDEX` 439→961、`INDEX` 3→约 9000+。
+
+### 13.4 本轮两次失误
+
+| 失误 | 表现 | 教训 |
+|---|---|---|
+| C5 第一刀未核对目标列宽 | 4000 字摘要写进 `varchar(512)`，17:47–17:56 期间 task 72 两条日志被 `1406` 覆盖，真实原因丢失 9 分钟 | 判断“无需 DDL”时必须先确认落地列的约束，而不是只看写入侧 |
+| C2 假定失败信息在 stderr | `open_base_runtime.py` 只写 stdout，C2 上线后第 13 次失败仍无证据，白盯一轮监控 | 设计保全机制前先读被调用方的错误输出方式，不能只读调用方 |
+
+两次失误的共同点：改动前只读了调用方，没读落地层约束与被调用方行为。
 
 ---
 

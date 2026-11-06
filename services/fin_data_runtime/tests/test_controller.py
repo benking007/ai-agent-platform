@@ -275,6 +275,29 @@ def test_failed_child_keeps_bounded_stderr_on_disk(tmp_path):
     assert logs[0].stat().st_size<=(64*1024)
 
 
+def test_failed_child_with_stdout_only_keeps_stdout_tail(tmp_path):
+    """open_base_runtime.py 这类脚本失败时只往 stdout 打 JSON，stderr 为空。"""
+    import os,re
+    from runtime.controller import clear_stderr_context,run_json,set_stderr_context
+    set_stderr_context(tmp_path/'stderr','base-indexes-*')
+    payload='{"quality":{"status":"failed","complete":false},"error_type":"IntegrityError"}'
+    try:
+        with pytest.raises(RuntimeError) as caught:
+            run_json([sys.executable,'-c',
+                      f'import sys;sys.stdout.write({payload!r});sys.exit(1)'],
+                     tmp_path,dict(os.environ),10,threading.Event())
+    finally:
+        clear_stderr_context()
+    code=str(caught.value)
+    assert code.startswith('collector_exit_1_s'),code
+    assert re.fullmatch(r'[a-zA-Z0-9_.-]{1,100}',code),code
+    logs=list((tmp_path/'stderr').glob('*.log'))
+    assert len(logs)==1,logs
+    assert '-stdout-' in logs[0].name,logs[0].name
+    assert 'IntegrityError' in logs[0].read_text()
+    assert oct(logs[0].stat().st_mode)[-3:]=='600'
+
+
 def test_failed_child_without_context_keeps_plain_code_and_writes_nothing(tmp_path):
     import os
     from runtime.controller import run_json

@@ -155,7 +155,7 @@ def _prune_stderr(directory, keep=MAX_STDERR_FILES):
             return
 
 
-def preserve_stderr(errors, directory=None, label=None, tail=STDERR_TAIL):
+def preserve_stderr(errors, directory=None, label=None, tail=STDERR_TAIL, suffix=""):
     """Keep the tail of a failed child's stderr on disk and return a short fingerprint.
 
     The body never reaches sqlite: scope_work/audit stay free of provider payloads
@@ -178,7 +178,7 @@ def preserve_stderr(errors, directory=None, label=None, tail=STDERR_TAIL):
         os.chmod(target, 0o700)
     except OSError:
         pass
-    name = target / f"{_safe_stem(label)}-{int(time.time())}-{os.getpid()}-{fingerprint}.log"
+    name = target / f"{_safe_stem(f'{label}{suffix}')}-{int(time.time())}-{os.getpid()}-{fingerprint}.log"
     try:
         descriptor = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     except FileExistsError:
@@ -190,8 +190,13 @@ def preserve_stderr(errors, directory=None, label=None, tail=STDERR_TAIL):
     return fingerprint
 
 
-def _fail(code, errors):
+def _fail(code, errors, fallback=None):
     fingerprint = preserve_stderr(errors)
+    if not fingerprint and fallback is not None:
+        # Some collectors report failures only as a JSON payload on stdout and
+        # write nothing to stderr (scripts/open_base_runtime.py is one). Keep the
+        # stdout tail too, otherwise the error code has no file to point at.
+        fingerprint = preserve_stderr(fallback, suffix="-stdout")
     raise RuntimeError(code + (("_s" + fingerprint) if fingerprint else ""))
 
 
@@ -228,9 +233,9 @@ def run_json(argv, root, env, timeout, stopped, max_output=MAX_OUTPUT):
                     except ProcessLookupError:
                         pass
                     process.wait()
-                _fail(error, errors)
+                _fail(error, errors, output)
         if process.returncode:
-            _fail("collector_exit_" + str(process.returncode), errors)
+            _fail("collector_exit_" + str(process.returncode), errors, output)
         if output.tell() > max_output:
             _fail("output_budget", errors)
         output.seek(0)
