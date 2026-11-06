@@ -444,6 +444,48 @@ T00018.SH 上港集箱(退市)    in_date=20000719
 
 ---
 
+## 12. S6 阶段一允许重跑清单（2026-11-06 17:56）
+
+清单口径：**只有 `phase1-findata.json` 内的 11 个 job 属阶段一范围**；manifest 之外的 job 一律不动（E11：禁止切全量 manifest）。
+
+### 12.1 manifest 内 11 个 job
+
+| job | scope 数 | 状态 | 阶段一是否重跑 |
+|---|---|---|---|
+| base-equity | 1 | ready | 否，已完成 |
+| base-etf | 1 | ready | 否，已完成 |
+| base-hk | 1 | ready | 否，已完成 |
+| base-calendar-SH / SZ / BJ / HK | 各 1 | ready | 否，已完成 |
+| base-industry-SW2014 | 1 | ready | 否，已完成 |
+| base-industry-SW2021 | 1 | ready | 否，已完成 |
+| **base-indexes** | 1 | failed（attempts≥12） | **是**，已在退避中自动重试（`next_at` 18:12:25），无需人工触发 |
+| base-industry-members | 346 | 344 ready / 2 failed | **否**：`850711.SI` 缺钶锐锶（IPO 未发行）、`851711.SI` 缺 `T00018.SH`（同实体退市别名），按 B2 等上游，重跑必然再失败 |
+
+### 12.2 manifest 外 15 个 job（一律排除）
+
+| 分组 | job | scopes | 排除依据 |
+|---|---|---|---|
+| financial-* 全组 | financial-income / bs / cf / indicator / audit / business | 5999–6000 各 | E10 人工停止，需书面重新授权 |
+| 人为停止 | native-226-sz-fund-realtime | 1（failed，row_count=1034） | E10 明确列出 |
+| 其它 native | native-103 / 104 / 174 / 175 / 185 / 031 | 1 / 1 / 1 / 1 / 2799 / 1 | 不在 manifest，切换即触发全量，E11 禁止 |
+| 行情 | market-a_daily / market-market_daily | 6000 / 1 | 同上 |
+
+另：`a_eod_bundle`、`us_daily@1` 不在 `job_config` 中，已于 `ops_sync_definitions` 层面 `enabled=0`，同样排除。
+
+### 12.3 结论
+
+阶段一允许重跑的对象**只有 `base-indexes` 一条**，且由 runtime 按退避自动重试，不需要人工介入。其余 25 个 job 在本次阶段内不得重跑。
+
+### 12.4 附：C5 第一刀引发的 1406 回归（已修复）
+
+17:47:08 `fin-data` 加载 C5 改动后，`error_msg` 摘要上限提到 4000，而 `cron_logs.error_msg` 是 `varchar(512)`，MySQL 直接抛 `1406 Data too long`，把真实失败原因盖成插入错误（task 72，17:48 与 17:54 两条）。
+
+修复：`cron_store._error_with_output()` 按列宽分配预算（`ERROR_MSG_COLUMN_WIDTH = 512`，先减去前缀长度），摘要首尾保留，完整输出仍在 `output`（longtext）。分支 `hotfix/cron-error-msg-width`，提交 `3ba21181`，17:56:07 重启 `fin-data`（PID 3320954）生效。
+
+教训：**「无 DDL 的第一刀」这个判断当时没有核对目标列宽**，4000 字写进 512 列必然失败。真正的 4000 字摘要依赖 C5 第二刀的 `ALTER TABLE`。
+
+---
+
 ## 附录 A：实际写动作清单
 
 ### A.1 初始阶段（仅文档，2026-11-06 16:03）
