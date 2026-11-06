@@ -98,6 +98,12 @@ def _norm_path(path: str) -> str:
     return stripped or "/"
 
 
+def is_open_data_path(path: str) -> bool:
+    """严格开放接口按现有大小写规则匹配，不参与旧参数兼容。"""
+    path = _norm_path(path)
+    return path == "/api/open-data" or path.startswith("/api/open-data/")
+
+
 def _compact_name(name: str) -> str:
     return _COMPACT_RE.sub("", name.lower())
 
@@ -483,6 +489,9 @@ class ParamCompatMiddleware(BaseHTTPMiddleware):
         self.state = state
 
     async def dispatch(self, request: Request, call_next):
+        if is_open_data_path(request.scope.get("path") or ""):
+            return await call_next(request)
+
         notes: list[str] = []
         try:
             if request.app is not None:
