@@ -115,6 +115,56 @@ class UsFinaRow(Row):
     indValue: float | str | None = None
 
 
+class UsFinaStatementRequest(UsCodeRequest):
+    """US financial statement (long table): income / balancesheet / cashflow."""
+    period: str | None = Field(default=None, max_length=16)
+    reportType: str | None = Field(default=None, max_length=16)
+    beginDate: date | None = None
+    endDate: date | None = None
+    indName: str | None = Field(default=None, max_length=128)
+
+    @model_validator(mode="after")
+    def _order(self):
+        if self.beginDate is not None and self.endDate is not None and self.beginDate > self.endDate:
+            raise ValueError("beginDate must not exceed endDate")
+        return self
+
+
+class UsFinaIndicatorRequest(UsCodeRequest):
+    """US financial indicators (wide table)."""
+    period: str | None = Field(default=None, max_length=16)
+    reportType: str | None = Field(default=None, max_length=16)
+    beginDate: date | None = None
+    endDate: date | None = None
+
+    @model_validator(mode="after")
+    def _order(self):
+        if self.beginDate is not None and self.endDate is not None and self.beginDate > self.endDate:
+            raise ValueError("beginDate must not exceed endDate")
+        return self
+
+
+class UsFinaIndicatorRow(Row):
+    model_config = ConfigDict(extra="allow")
+    tsCode: str
+    endDate: str | None = None
+    securityNameAbbr: str | None = None
+    reportType: str | None = None
+    indType: str | None = None
+    dateType: str | None = None
+    currency: str | None = None
+    noticeDate: str | None = None
+    operateIncome: float | None = None
+    grossProfit: float | None = None
+    parentHolderNetprofit: float | None = None
+    basicEps: float | None = None
+    dilutedEps: float | None = None
+    grossProfitRatio: float | None = None
+    netProfitRatio: float | None = None
+    roeAvg: float | None = None
+    roa: float | None = None
+
+
 NOTE = "直连 fin-data /api/v1/tushare/us；无 open 快照采集。美股代码无交易所后缀。"
 
 OPERATIONS = [
@@ -140,8 +190,20 @@ OPERATIONS = [
          description=NOTE + " 透传 us_adjfactor。"),
     dict(id="list_us_income", name="美股利润表", path="/us-stock/income",
          upstream="findata", source_path="/api/v1/tushare/us/fina/income", mapper="us_income",
-         request=UsCodeRequest, row=UsFinaRow, method="GET", paginated=True, coverage="partial",
+         request=UsFinaStatementRequest, row=UsFinaRow, method="GET", paginated=True, coverage="partial",
          description=NOTE + " 透传 us_income（长表）。"),
+    dict(id="list_us_financial_indicators", name="美股财务指标", path="/us-stock/financial-indicators",
+         upstream="findata", source_path="/api/v1/tushare/us/fina/indicator", mapper="us_fina_indicator",
+         request=UsFinaIndicatorRequest, row=UsFinaIndicatorRow, method="GET", paginated=True, coverage="partial",
+         description=NOTE + " 透传 us_fina_indicator（宽表子集）。"),
+    dict(id="list_us_balance_sheet", name="美股资产负债表", path="/us-stock/balance-sheet",
+         upstream="findata", source_path="/api/v1/tushare/us/fina/balancesheet", mapper="us_balancesheet",
+         request=UsFinaStatementRequest, row=UsFinaRow, method="GET", paginated=True, coverage="partial",
+         description=NOTE + " 透传 us_balancesheet（长表）。"),
+    dict(id="list_us_cash_flow", name="美股现金流量表", path="/us-stock/cash-flow",
+         upstream="findata", source_path="/api/v1/tushare/us/fina/cashflow", mapper="us_cashflow",
+         request=UsFinaStatementRequest, row=UsFinaRow, method="GET", paginated=True, coverage="partial",
+         description=NOTE + " 透传 us_cashflow（长表）。"),
 ]
 
 _MAPPERS = {item["mapper"] for item in OPERATIONS}
@@ -161,9 +223,16 @@ def source_params(op, request):
         params["ts_code"] = values["tsCode"]
     if "beginDate" in values:
         params["start_date"] = _ymd(date.fromisoformat(values["beginDate"]))
+    if "endDate" in values:
         params["end_date"] = _ymd(date.fromisoformat(values["endDate"]))
     if "isOpen" in values:
         params["is_open"] = values["isOpen"]
+    if "period" in values:
+        params["period"] = values["period"]
+    if "reportType" in values:
+        params["report_type"] = values["reportType"]
+    if "indName" in values:
+        params["ind_name"] = values["indName"]
     return params
 
 
@@ -215,13 +284,33 @@ def project(mapper, row):
             "tradeDate": _day(row.get("trade_date")),
             "adjFactor": row.get("adj_factor"),
         }
-    if mapper == "us_income":
+    if mapper in {"us_income", "us_balancesheet", "us_cashflow"}:
         return {
             "tsCode": code,
             "endDate": _day(row.get("end_date") or row.get("period")),
             "indName": row.get("ind_name"),
             "indValue": row.get("ind_value"),
             **{k: v for k, v in row.items() if k not in {"ts_code", "end_date", "period", "ind_name", "ind_value"}},
+        }
+    if mapper == "us_fina_indicator":
+        return {
+            "tsCode": code,
+            "endDate": _day(row.get("end_date") or row.get("period")),
+            "securityNameAbbr": row.get("security_name_abbr"),
+            "reportType": row.get("report_type"),
+            "indType": row.get("ind_type"),
+            "dateType": row.get("date_type"),
+            "currency": row.get("currency"),
+            "noticeDate": _day(row.get("notice_date")),
+            "operateIncome": row.get("operate_income"),
+            "grossProfit": row.get("gross_profit"),
+            "parentHolderNetprofit": row.get("parent_holder_netprofit"),
+            "basicEps": row.get("basic_eps"),
+            "dilutedEps": row.get("diluted_eps"),
+            "grossProfitRatio": row.get("gross_profit_ratio"),
+            "netProfitRatio": row.get("net_profit_ratio"),
+            "roeAvg": row.get("roe_avg"),
+            "roa": row.get("roa"),
         }
     return None
 
@@ -264,7 +353,7 @@ def example_for(op):
         return {"beginDate": "2026-01-02", "endDate": "2026-01-10", "pageNum": 1, "pageSize": 20}
     if op.mapper == "us_basic":
         return {"tsCode": "AAPL", "pageNum": 1, "pageSize": 20}
-    if op.mapper == "us_income":
+    if op.mapper in {"us_income", "us_balancesheet", "us_cashflow", "us_fina_indicator"}:
         return {"tsCode": "AAPL", "pageNum": 1, "pageSize": 50}
     return {"tsCode": "AAPL", "beginDate": "2026-01-02", "endDate": "2026-01-10", "pageNum": 1, "pageSize": 20}
 
@@ -597,7 +686,8 @@ def _seed_adjustment_factors():
     )
 
 
-def _seed_income():
+
+def _statement_params(*, with_ind_name: bool):
     parameters = [
         _param(
             "tsCode",
@@ -606,6 +696,79 @@ def _seed_income():
             description="美股代码（裸 ticker，无交易所后缀），例如 AAPL",
             example="AAPL",
         ),
+        _param("period", required="否", typ="string", description="报告期（与上游 period 一致，如 20241231）", example="20241231"),
+        _param("reportType", required="否", typ="string", description="报告类型：Q1/Q2/Q3/Q4 等", example="Q4"),
+        _param("beginDate", required="否", typ="string", description="开始日期（格式 yyyy-MM-dd）", example="2024-01-01"),
+        _param("endDate", required="否", typ="string", description="结束日期（格式 yyyy-MM-dd）", example="2024-12-31"),
+    ]
+    if with_ind_name:
+        parameters.append(
+            _param("indName", required="否", typ="string", description="科目/指标名称筛选（长表 ind_name）", example="存货")
+        )
+    parameters.extend(_page_params(page_size_example="50"))
+    return parameters
+
+
+def _statement_request_schema(*, with_ind_name: bool):
+    props = {
+        "tsCode": {"type": "string", "description": "美股代码（裸 ticker，无交易所后缀）"},
+        "period": {"type": "string", "description": "报告期"},
+        "reportType": {"type": "string", "description": "报告类型 Q1/Q2/Q3/Q4"},
+        "beginDate": {"type": "string", "format": "date", "description": "开始日期（yyyy-MM-dd）"},
+        "endDate": {"type": "string", "format": "date", "description": "结束日期（yyyy-MM-dd）"},
+        "pageNum": {"type": "integer", "format": "int32", "description": "页码", "default": 1},
+        "pageSize": {"type": "integer", "format": "int32", "description": "页长", "default": 100},
+    }
+    if with_ind_name:
+        props["indName"] = {"type": "string", "description": "科目/指标名称筛选"}
+    return {"type": "object", "required": ["tsCode"], "properties": props}
+
+
+def _statement_row_fields():
+    return [
+        _field("data[].tsCode", "string", "美股代码", "AAPL"),
+        _field("data[].endDate", "string", "报告期（yyyy-MM-dd）", "2024-12-31"),
+        _field("data[].indName", "string", "指标名称（长表）", "营业总收入"),
+        _field("data[].indValue", "number", "指标值", "100"),
+    ]
+
+
+def _seed_income():
+    return _base_seed(
+        number=306,
+        op_id="list_us_income",
+        title="美股利润表",
+        path="/us-stock/income",
+        category_path=["美股", "财务"],
+        description=NOTE + " 透传 us_income（长表）。按 tsCode 查询利润表指标；可选 period/reportType/日期/indName。",
+        parameters=_statement_params(with_ind_name=True),
+        request_schema=_statement_request_schema(with_ind_name=True),
+        response_fields=_envelope_fields(_statement_row_fields()),
+        request_example={"tsCode": "AAPL", "pageNum": 1, "pageSize": 50},
+        response_example={
+            "code": 0,
+            "message": "ok",
+            "data": [{"tsCode": "AAPL", "endDate": "2024-12-31", "indName": "营业总收入", "indValue": 100}],
+            "pageNum": 1,
+            "pageSize": 50,
+            "totalCount": 1,
+        },
+    )
+
+
+def _seed_financial_indicators():
+    parameters = [
+        _param(
+            "tsCode",
+            required="是",
+            typ="string",
+            description="美股代码（裸 ticker，无交易所后缀），例如 AAPL",
+            example="AAPL",
+        ),
+        _param("period", required="否", typ="string", description="报告期（与上游 period 一致）", example="20241231"),
+        _param("reportType", required="否", typ="string", description="报告类型：Q1/Q2/Q3/Q4 等", example="Q4"),
+        _param("beginDate", required="否", typ="string", description="开始日期（格式 yyyy-MM-dd）", example="2024-01-01"),
+        _param("endDate", required="否", typ="string", description="结束日期（格式 yyyy-MM-dd）", example="2024-12-31"),
         *_page_params(page_size_example="50"),
     ]
     request_schema = {
@@ -613,6 +776,10 @@ def _seed_income():
         "required": ["tsCode"],
         "properties": {
             "tsCode": {"type": "string", "description": "美股代码（裸 ticker，无交易所后缀）"},
+            "period": {"type": "string", "description": "报告期"},
+            "reportType": {"type": "string", "description": "报告类型 Q1/Q2/Q3/Q4"},
+            "beginDate": {"type": "string", "format": "date", "description": "开始日期（yyyy-MM-dd）"},
+            "endDate": {"type": "string", "format": "date", "description": "结束日期（yyyy-MM-dd）"},
             "pageNum": {"type": "integer", "format": "int32", "description": "页码", "default": 1},
             "pageSize": {"type": "integer", "format": "int32", "description": "页长", "default": 100},
         },
@@ -620,16 +787,29 @@ def _seed_income():
     response_fields = _envelope_fields([
         _field("data[].tsCode", "string", "美股代码", "AAPL"),
         _field("data[].endDate", "string", "报告期（yyyy-MM-dd）", "2024-12-31"),
-        _field("data[].indName", "string", "指标名称（长表）", "营业总收入"),
-        _field("data[].indValue", "number", "指标值", "100"),
+        _field("data[].securityNameAbbr", "string", "证券简称", "苹果"),
+        _field("data[].reportType", "string", "报告类型", "2024/FY"),
+        _field("data[].indType", "string", "指标期类型", "Q4"),
+        _field("data[].dateType", "string", "日期类型", "年报"),
+        _field("data[].currency", "string", "币种", "美元"),
+        _field("data[].noticeDate", "string", "公告日期（yyyy-MM-dd）", "2024-11-01"),
+        _field("data[].operateIncome", "number", "营业收入"),
+        _field("data[].grossProfit", "number", "毛利"),
+        _field("data[].parentHolderNetprofit", "number", "归母净利润"),
+        _field("data[].basicEps", "number", "基本每股收益"),
+        _field("data[].dilutedEps", "number", "稀释每股收益"),
+        _field("data[].grossProfitRatio", "number", "毛利率"),
+        _field("data[].netProfitRatio", "number", "净利率"),
+        _field("data[].roeAvg", "number", "平均净资产收益率"),
+        _field("data[].roa", "number", "总资产收益率"),
     ])
     return _base_seed(
-        number=306,
-        op_id="list_us_income",
-        title="美股利润表",
-        path="/us-stock/income",
+        number=307,
+        op_id="list_us_financial_indicators",
+        title="美股财务指标",
+        path="/us-stock/financial-indicators",
         category_path=["美股", "财务"],
-        description=NOTE + " 透传 us_income（长表）。按 tsCode 查询利润表指标。",
+        description=NOTE + " 透传 us_fina_indicator（宽表子集）。按 tsCode 查询财务指标；可选 period/reportType/日期。",
         parameters=parameters,
         request_schema=request_schema,
         response_fields=response_fields,
@@ -641,8 +821,13 @@ def _seed_income():
                 {
                     "tsCode": "AAPL",
                     "endDate": "2024-12-31",
-                    "indName": "营业总收入",
-                    "indValue": 100,
+                    "securityNameAbbr": "苹果",
+                    "reportType": "2024/FY",
+                    "indType": "Q4",
+                    "dateType": "年报",
+                    "currency": "美元",
+                    "roeAvg": 1.5,
+                    "roa": 0.25,
                 }
             ],
             "pageNum": 1,
@@ -652,7 +837,52 @@ def _seed_income():
     )
 
 
-# Synthetic reference seeds (compat catalog originally has 0 US ops).
+def _seed_balance_sheet():
+    return _base_seed(
+        number=308,
+        op_id="list_us_balance_sheet",
+        title="美股资产负债表",
+        path="/us-stock/balance-sheet",
+        category_path=["美股", "财务"],
+        description=NOTE + " 透传 us_balancesheet（长表）。按 tsCode 查询资产负债科目；可选 period/reportType/日期/indName。",
+        parameters=_statement_params(with_ind_name=True),
+        request_schema=_statement_request_schema(with_ind_name=True),
+        response_fields=_envelope_fields(_statement_row_fields()),
+        request_example={"tsCode": "AAPL", "pageNum": 1, "pageSize": 50},
+        response_example={
+            "code": 0,
+            "message": "ok",
+            "data": [{"tsCode": "AAPL", "endDate": "2024-12-31", "indName": "存货", "indValue": 100}],
+            "pageNum": 1,
+            "pageSize": 50,
+            "totalCount": 1,
+        },
+    )
+
+
+def _seed_cash_flow():
+    return _base_seed(
+        number=309,
+        op_id="list_us_cash_flow",
+        title="美股现金流量表",
+        path="/us-stock/cash-flow",
+        category_path=["美股", "财务"],
+        description=NOTE + " 透传 us_cashflow（长表）。按 tsCode 查询现金流量科目；可选 period/reportType/日期/indName。",
+        parameters=_statement_params(with_ind_name=True),
+        request_schema=_statement_request_schema(with_ind_name=True),
+        response_fields=_envelope_fields(_statement_row_fields()),
+        request_example={"tsCode": "AAPL", "pageNum": 1, "pageSize": 50},
+        response_example={
+            "code": 0,
+            "message": "ok",
+            "data": [{"tsCode": "AAPL", "endDate": "2024-12-31", "indName": "经营现金流", "indValue": 100}],
+            "pageNum": 1,
+            "pageSize": 50,
+            "totalCount": 1,
+        },
+    )
+
+
 REFERENCE_SEEDS = [
     _seed_basic(),
     _seed_trade_cal(),
@@ -660,4 +890,7 @@ REFERENCE_SEEDS = [
     _seed_adjusted_quotes(),
     _seed_adjustment_factors(),
     _seed_income(),
+    _seed_financial_indicators(),
+    _seed_balance_sheet(),
+    _seed_cash_flow(),
 ]
