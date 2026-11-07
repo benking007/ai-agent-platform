@@ -92,7 +92,11 @@ class Upstreams:
                 if trace_id:
                     headers["X-Trace-ID"] = trace_id
                 # `path` is a constant from our reviewed registry.
-                url = base.rstrip("/") + "/api/open-data/v1" + path
+                # Absolute /api/... paths (e.g. /api/v1/tushare/us/*) skip the open-data prefix.
+                if path.startswith("/api/"):
+                    url = base.rstrip("/") + path
+                else:
+                    url = base.rstrip("/") + "/api/open-data/v1" + path
                 try:
                     return await self._json("GET", url, headers=headers, params=params)
                 except APIError as exc:

@@ -72,9 +72,9 @@ OPERATIONS = [
 
 # Domain modules own their verified schemas and mappings, while this registry
 # remains the one place that publishes method/path bindings.
-from . import calendar_expansion, market_expansion, fund_expansion, financial_expansion, search_expansion, financial_products, reviewed_products, chart_products, economy_products, fund_products, text_products, market_products, cb_products, supplementary_products, remaining_products, tail_products, research_products, market_disclosures, chain_native_products, market_consensus, market_aggregates, hk_margin_products, stock_signals_products, cls_products
+from . import calendar_expansion, market_expansion, fund_expansion, financial_expansion, search_expansion, financial_products, reviewed_products, chart_products, economy_products, fund_products, text_products, market_products, cb_products, supplementary_products, remaining_products, tail_products, research_products, market_disclosures, chain_native_products, market_consensus, market_aggregates, hk_margin_products, stock_signals_products, cls_products, us_products
 
-EXPANSIONS = [calendar_expansion, market_expansion, fund_expansion, financial_expansion, search_expansion, financial_products, economy_products, text_products, market_products, cb_products, reviewed_products, chart_products, fund_products, supplementary_products, remaining_products, tail_products, research_products, market_disclosures, chain_native_products, market_consensus, market_aggregates, hk_margin_products, stock_signals_products, cls_products]
+EXPANSIONS = [calendar_expansion, market_expansion, fund_expansion, financial_expansion, search_expansion, financial_products, economy_products, text_products, market_products, cb_products, reviewed_products, chart_products, fund_products, supplementary_products, remaining_products, tail_products, research_products, market_disclosures, chain_native_products, market_consensus, market_aggregates, hk_margin_products, stock_signals_products, cls_products, us_products]
 DRAFT_OPERATIONS = []
 for expansion in EXPANSIONS:
     overrides = getattr(expansion, "OVERRIDES", {})
