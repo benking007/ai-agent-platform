@@ -105,3 +105,40 @@ def test_us_daily_and_income_routes(environment):
     assert income.status_code == 200, income.text
     assert income.json()["data"][0]["indName"] == "营业总收入"
     assert seen[-1].url.path == "/api/v1/tushare/us/fina/income"
+
+
+def test_us_catalog_portal_docs():
+    from compat.catalog_source import reference_catalog
+    from compat.registry import catalog, catalog_detail
+
+    reference_catalog.cache_clear()
+    summary = catalog()
+    assert summary["categoryCounts"].get("美股") == 6
+
+    us_ops = [
+        op
+        for op in summary["operations"]
+        if (op.get("categoryPath") or [None])[0] == "美股" or op.get("category") == "美股"
+    ]
+    assert len(us_ops) == 6
+    assert {op["status"] for op in us_ops} == {"available"}
+    assert {op["id"] for op in us_ops} == {f"api-{n}" for n in range(301, 307)}
+
+    basic = catalog_detail("api-301")
+    assert basic is not None
+    assert basic["parameters"], "portal needs query parameters for US basic-info"
+    assert any(p["name"] == "tsCode" for p in basic["parameters"])
+    paths = {field["path"] for field in basic["responseFields"]}
+    assert "data[].tsCode" in paths
+    assert "code" in paths
+    assert basic["requestExamples"]
+    assert basic["responseExamples"]
+    assert basic["responseExamples"][0]["message"] == "ok"
+    assert basic["categoryPath"] == ["美股", "基础数据"]
+
+    quotes = catalog_detail("api-304")
+    assert quotes is not None
+    assert quotes["parameters"]
+    assert {p["name"] for p in quotes["parameters"]} >= {"tsCode", "beginDate", "endDate"}
+    assert any(f["path"] == "data[].tsCode" for f in quotes["responseFields"])
+    assert quotes["categoryPath"] == ["美股", "美股行情"]

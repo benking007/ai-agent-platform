@@ -270,35 +270,394 @@ def example_for(op):
 
 
 # Synthetic reference seeds (compat catalog originally has 0 US ops).
-REFERENCE_SEEDS = [
-    {
+def _param(name, *, required, typ, description, example, default="—"):
+    return {
+        "name": name,
+        "location": "query",
+        "required": required,
+        "type": typ,
+        "description": description,
+        "enum": "—",
+        "default": default,
+        "example": example,
+    }
+
+
+def _field(path, typ, description, example="—", required="未标注"):
+    return {
+        "path": path,
+        "type": typ,
+        "required": required,
+        "description": description,
+        "constraints": "—",
+        "example": example,
+    }
+
+
+def _envelope_fields(row_fields):
+    return [
+        _field("$", "object", "响应根对象"),
+        _field("code", "integer<int32>", "响应状态码", "0"),
+        _field("message", "string", "响应消息", "ok"),
+        _field("data", "object[]", "数据列表"),
+        _field("data[]", "object", "单条记录"),
+        *row_fields,
+        _field("pageNum", "integer<int32>", "page number", "1"),
+        _field("pageSize", "integer<int32>", "page size", "20"),
+        _field("totalCount", "integer<int32>", "total count", "1"),
+    ]
+
+
+def _response_schema():
+    return {
+        "type": "object",
+        "properties": {
+            "code": {"type": "integer", "format": "int32", "description": "响应状态码"},
+            "message": {"type": "string", "description": "响应消息"},
+            "data": {"type": "array", "items": {"type": "object"}, "description": "数据列表"},
+            "pageNum": {"type": "integer", "format": "int32", "description": "page number"},
+            "pageSize": {"type": "integer", "format": "int32", "description": "page size"},
+            "totalCount": {"type": "integer", "format": "int32", "description": "total count"},
+        },
+    }
+
+
+def _base_seed(*, number, op_id, title, path, category_path, description, parameters, request_schema, response_fields, request_example, response_example):
+    return {
         "id": f"api-{number}",
         "number": number,
         "title": title,
         "category": "美股",
-        "categoryPath": ["美股", "基础数据" if "日历" not in title and "行情" not in title and "利润" not in title else ("市场数据" if "行情" in title or "日历" in title else "财务")],
+        "categoryPath": category_path,
         "method": "GET",
         "path": path,
         "operationId": op_id,
         "level": "L2(x2)",
         "entitlement": "资源包",
-        "description": NOTE,
+        "description": description,
         "requestBodyRequired": False,
         "sourceWarnings": ["compat 直连 fin-data tushare/us，非 open 快照"],
-        "parameters": [],
+        "parameters": parameters,
         "requestFields": [],
-        "responseFields": [],
-        "requestSchema": {"type": "object"},
-        "responseSchema": {"type": "object", "properties": {"code": {"type": "integer"}, "data": {"type": "array"}}},
-        "requestExamples": [],
-        "responseExamples": [],
+        "responseFields": response_fields,
+        "requestSchema": request_schema,
+        "responseSchema": _response_schema(),
+        "requestExamples": [request_example],
+        "responseExamples": [response_example],
     }
-    for number, op_id, title, path in [
-        (301, "list_us_stock_basic_info", "美股基本信息", "/us-stock/basic-info"),
-        (302, "list_us_trade_cal", "美股交易日历", "/us-stock/trade-cal"),
-        (303, "list_us_unadjusted_quotes", "美股未复权日行情", "/us-stock/unadjusted-quotes"),
-        (304, "list_us_adjusted_quotes", "美股复权日行情", "/us-stock/adjusted-quotes"),
-        (305, "list_us_adjustment_factors", "美股复权因子", "/us-stock/adjustment-factors"),
-        (306, "list_us_income", "美股利润表", "/us-stock/income"),
+
+
+def _page_params(*, page_size_default="100", page_size_example="20"):
+    return [
+        _param("pageNum", required="否", typ="integer<int32>", description="页码。\n最小值:1;", example="1", default="1"),
+        _param(
+            "pageSize",
+            required="否",
+            typ="integer<int32>",
+            description=f"页长。\n最小值:1;\n默认:{page_size_default};",
+            example=page_size_example,
+            default=page_size_default,
+        ),
     ]
+
+
+def _seed_basic():
+    parameters = [
+        _param(
+            "tsCode",
+            required="否",
+            typ="string",
+            description="美股代码（裸 ticker，无交易所后缀），例如 AAPL。省略则按上游分页返回。",
+            example="AAPL",
+        ),
+        *_page_params(),
+    ]
+    request_schema = {
+        "type": "object",
+        "properties": {
+            "tsCode": {"type": "string", "description": "美股代码（裸 ticker，无交易所后缀）"},
+            "pageNum": {"type": "integer", "format": "int32", "description": "页码", "default": 1},
+            "pageSize": {"type": "integer", "format": "int32", "description": "页长", "default": 100},
+        },
+    }
+    response_fields = _envelope_fields([
+        _field("data[].tsCode", "string", "美股代码", "AAPL"),
+        _field("data[].name", "string", "证券名称", "苹果"),
+        _field("data[].enName", "string", "英文名称", "Apple"),
+        _field("data[].classify", "string", "市场分类（如 NAS/NYS）", "NAS"),
+        _field("data[].listDate", "string", "上市日期（yyyy-MM-dd）", "1980-12-12"),
+        _field("data[].delistDate", "string", "摘牌日期（yyyy-MM-dd）"),
+    ])
+    return _base_seed(
+        number=301,
+        op_id="list_us_stock_basic_info",
+        title="美股基本信息",
+        path="/us-stock/basic-info",
+        category_path=["美股", "基础数据"],
+        description=NOTE + " 透传 us_basic。通过 tsCode（裸 ticker）查询美股基本信息。",
+        parameters=parameters,
+        request_schema=request_schema,
+        response_fields=response_fields,
+        request_example={"tsCode": "AAPL", "pageNum": 1, "pageSize": 20},
+        response_example={
+            "code": 0,
+            "message": "ok",
+            "data": [
+                {
+                    "tsCode": "AAPL",
+                    "name": "苹果",
+                    "enName": "Apple",
+                    "classify": "NAS",
+                    "listDate": "1980-12-12",
+                }
+            ],
+            "pageNum": 1,
+            "pageSize": 20,
+            "totalCount": 1,
+        },
+    )
+
+
+def _seed_trade_cal():
+    parameters = [
+        _param("beginDate", required="是", typ="string", description="开始日期（格式 yyyy-MM-dd）", example="2026-01-02"),
+        _param("endDate", required="是", typ="string", description="结束日期（格式 yyyy-MM-dd）", example="2026-01-10"),
+        _param(
+            "isOpen",
+            required="否",
+            typ="string",
+            description="是否交易日。1=开市；0=休市。",
+            example="1",
+        ),
+        *_page_params(page_size_default="2000", page_size_example="20"),
+    ]
+    request_schema = {
+        "type": "object",
+        "required": ["beginDate", "endDate"],
+        "properties": {
+            "beginDate": {"type": "string", "format": "date", "description": "开始日期（yyyy-MM-dd）"},
+            "endDate": {"type": "string", "format": "date", "description": "结束日期（yyyy-MM-dd）"},
+            "isOpen": {"type": "string", "description": "是否交易日：1 开市，0 休市", "pattern": "^[01]$"},
+            "pageNum": {"type": "integer", "format": "int32", "description": "页码", "default": 1},
+            "pageSize": {"type": "integer", "format": "int32", "description": "页长", "default": 2000},
+        },
+    }
+    response_fields = _envelope_fields([
+        _field("data[].calDate", "string", "日历日期（yyyy-MM-dd）", "2026-01-02"),
+        _field("data[].isOpen", "integer<int32>", "是否开市：1=是，0=否", "1"),
+        _field("data[].pretradeDate", "string", "上一交易日（yyyy-MM-dd）", "2025-12-31"),
+    ])
+    return _base_seed(
+        number=302,
+        op_id="list_us_trade_cal",
+        title="美股交易日历",
+        path="/us-stock/trade-cal",
+        category_path=["美股", "市场数据"],
+        description=NOTE + " 透传 us_tradecal。按日期区间查询美股交易日历。",
+        parameters=parameters,
+        request_schema=request_schema,
+        response_fields=response_fields,
+        request_example={"beginDate": "2026-01-02", "endDate": "2026-01-10", "pageNum": 1, "pageSize": 20},
+        response_example={
+            "code": 0,
+            "message": "ok",
+            "data": [{"calDate": "2026-01-02", "isOpen": 1, "pretradeDate": "2025-12-31"}],
+            "pageNum": 1,
+            "pageSize": 20,
+            "totalCount": 1,
+        },
+    )
+
+
+def _quote_params():
+    return [
+        _param(
+            "tsCode",
+            required="是",
+            typ="string",
+            description="美股代码（裸 ticker，无交易所后缀），例如 AAPL",
+            example="AAPL",
+        ),
+        _param("beginDate", required="是", typ="string", description="开始日期（格式 yyyy-MM-dd）", example="2026-01-02"),
+        _param("endDate", required="是", typ="string", description="结束日期（格式 yyyy-MM-dd）", example="2026-01-10"),
+        *_page_params(),
+    ]
+
+
+def _quote_request_schema():
+    return {
+        "type": "object",
+        "required": ["tsCode", "beginDate", "endDate"],
+        "properties": {
+            "tsCode": {"type": "string", "description": "美股代码（裸 ticker，无交易所后缀）"},
+            "beginDate": {"type": "string", "format": "date", "description": "开始日期（yyyy-MM-dd）"},
+            "endDate": {"type": "string", "format": "date", "description": "结束日期（yyyy-MM-dd）"},
+            "pageNum": {"type": "integer", "format": "int32", "description": "页码", "default": 1},
+            "pageSize": {"type": "integer", "format": "int32", "description": "页长", "default": 100},
+        },
+    }
+
+
+def _daily_row_fields():
+    return [
+        _field("data[].tsCode", "string", "美股代码", "AAPL"),
+        _field("data[].tradeDate", "string", "交易日期（yyyy-MM-dd）", "2026-01-05"),
+        _field("data[].open", "number", "开盘价", "1"),
+        _field("data[].high", "number", "最高价", "2"),
+        _field("data[].low", "number", "最低价", "0.5"),
+        _field("data[].close", "number", "收盘价", "1.5"),
+        _field("data[].preClose", "number", "前收盘价", "1.2"),
+        _field("data[].change", "number", "涨跌额"),
+        _field("data[].pctChg", "number", "涨跌幅（%）"),
+        _field("data[].vol", "number", "成交量", "10"),
+        _field("data[].amount", "number", "成交额", "100"),
+    ]
+
+
+def _daily_response_example():
+    return {
+        "code": 0,
+        "message": "ok",
+        "data": [
+            {
+                "tsCode": "AAPL",
+                "tradeDate": "2026-01-05",
+                "open": 1,
+                "high": 2,
+                "low": 0.5,
+                "close": 1.5,
+                "preClose": 1.2,
+                "vol": 10,
+                "amount": 100,
+            }
+        ],
+        "pageNum": 1,
+        "pageSize": 20,
+        "totalCount": 1,
+    }
+
+
+def _seed_unadjusted_quotes():
+    return _base_seed(
+        number=303,
+        op_id="list_us_unadjusted_quotes",
+        title="美股未复权日行情",
+        path="/us-stock/unadjusted-quotes",
+        category_path=["美股", "美股行情"],
+        description=NOTE + " 透传 us_daily。按代码与日期区间查询未复权日行情。",
+        parameters=_quote_params(),
+        request_schema=_quote_request_schema(),
+        response_fields=_envelope_fields(_daily_row_fields()),
+        request_example={"tsCode": "AAPL", "beginDate": "2026-01-02", "endDate": "2026-01-10", "pageNum": 1, "pageSize": 20},
+        response_example=_daily_response_example(),
+    )
+
+
+def _seed_adjusted_quotes():
+    return _base_seed(
+        number=304,
+        op_id="list_us_adjusted_quotes",
+        title="美股复权日行情",
+        path="/us-stock/adjusted-quotes",
+        category_path=["美股", "美股行情"],
+        description=NOTE + " 透传 us_daily_adj。按代码与日期区间查询复权日行情。",
+        parameters=_quote_params(),
+        request_schema=_quote_request_schema(),
+        response_fields=_envelope_fields(_daily_row_fields()),
+        request_example={"tsCode": "AAPL", "beginDate": "2026-01-02", "endDate": "2026-01-10", "pageNum": 1, "pageSize": 20},
+        response_example=_daily_response_example(),
+    )
+
+
+def _seed_adjustment_factors():
+    response_fields = _envelope_fields([
+        _field("data[].tsCode", "string", "美股代码", "AAPL"),
+        _field("data[].tradeDate", "string", "交易日期（yyyy-MM-dd）", "2026-01-05"),
+        _field("data[].adjFactor", "number", "复权因子", "1.1"),
+    ])
+    return _base_seed(
+        number=305,
+        op_id="list_us_adjustment_factors",
+        title="美股复权因子",
+        path="/us-stock/adjustment-factors",
+        category_path=["美股", "美股行情"],
+        description=NOTE + " 透传 us_adjfactor。按代码与日期区间查询复权因子。",
+        parameters=_quote_params(),
+        request_schema=_quote_request_schema(),
+        response_fields=response_fields,
+        request_example={"tsCode": "AAPL", "beginDate": "2026-01-02", "endDate": "2026-01-10", "pageNum": 1, "pageSize": 20},
+        response_example={
+            "code": 0,
+            "message": "ok",
+            "data": [{"tsCode": "AAPL", "tradeDate": "2026-01-05", "adjFactor": 1.1}],
+            "pageNum": 1,
+            "pageSize": 20,
+            "totalCount": 1,
+        },
+    )
+
+
+def _seed_income():
+    parameters = [
+        _param(
+            "tsCode",
+            required="是",
+            typ="string",
+            description="美股代码（裸 ticker，无交易所后缀），例如 AAPL",
+            example="AAPL",
+        ),
+        *_page_params(page_size_example="50"),
+    ]
+    request_schema = {
+        "type": "object",
+        "required": ["tsCode"],
+        "properties": {
+            "tsCode": {"type": "string", "description": "美股代码（裸 ticker，无交易所后缀）"},
+            "pageNum": {"type": "integer", "format": "int32", "description": "页码", "default": 1},
+            "pageSize": {"type": "integer", "format": "int32", "description": "页长", "default": 100},
+        },
+    }
+    response_fields = _envelope_fields([
+        _field("data[].tsCode", "string", "美股代码", "AAPL"),
+        _field("data[].endDate", "string", "报告期（yyyy-MM-dd）", "2024-12-31"),
+        _field("data[].indName", "string", "指标名称（长表）", "营业总收入"),
+        _field("data[].indValue", "number", "指标值", "100"),
+    ])
+    return _base_seed(
+        number=306,
+        op_id="list_us_income",
+        title="美股利润表",
+        path="/us-stock/income",
+        category_path=["美股", "财务"],
+        description=NOTE + " 透传 us_income（长表）。按 tsCode 查询利润表指标。",
+        parameters=parameters,
+        request_schema=request_schema,
+        response_fields=response_fields,
+        request_example={"tsCode": "AAPL", "pageNum": 1, "pageSize": 50},
+        response_example={
+            "code": 0,
+            "message": "ok",
+            "data": [
+                {
+                    "tsCode": "AAPL",
+                    "endDate": "2024-12-31",
+                    "indName": "营业总收入",
+                    "indValue": 100,
+                }
+            ],
+            "pageNum": 1,
+            "pageSize": 50,
+            "totalCount": 1,
+        },
+    )
+
+
+# Synthetic reference seeds (compat catalog originally has 0 US ops).
+REFERENCE_SEEDS = [
+    _seed_basic(),
+    _seed_trade_cal(),
+    _seed_unadjusted_quotes(),
+    _seed_adjusted_quotes(),
+    _seed_adjustment_factors(),
+    _seed_income(),
 ]
