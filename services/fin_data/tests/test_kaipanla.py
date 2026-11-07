@@ -31,6 +31,7 @@ def fixture(name):
 @pytest.fixture
 def store(tmp_path, monkeypatch):
     monkeypatch.setenv("KAIPANLA_TAG_IDS", "")
+    monkeypatch.setattr("kaipanla.service.time.time", lambda: NOW)
     return Store(lambda: get_connection(str(tmp_path / "kpl.sqlite")))
 
 

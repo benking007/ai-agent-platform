@@ -41,6 +41,7 @@ def canonical_stack(tmp_path, monkeypatch):
         MIRROR_A_DAILY_DDL,
         MIRROR_ADJ_FACTOR_DDL,
         MIRROR_HK_DAILY_DDL,
+        MIRROR_HK_FINA_INDICATOR_DDL,
         MIRROR_SW_SECTOR_DAILY_DDL,
         MIRROR_US_DAILY_DDL,
         MIRROR_US_FINA_INDICATOR_DDL,
@@ -56,6 +57,8 @@ def canonical_stack(tmp_path, monkeypatch):
         open_readiness_routes,
         open_search_routes,
         open_text_product_routes,
+        tushare_hk_routes,
+        tushare_us_routes,
     )
 
     findata_db = str(tmp_path / "findata.sqlite3")
@@ -77,6 +80,8 @@ def canonical_stack(tmp_path, monkeypatch):
         open_economy_routes,
         open_text_product_routes,
         open_readiness_routes,
+        tushare_hk_routes,
+        tushare_us_routes,
     ):
         if hasattr(mod, "get_connection"):
             monkeypatch.setattr(mod, "get_connection", factory)
@@ -95,6 +100,7 @@ def canonical_stack(tmp_path, monkeypatch):
             MIRROR_A_DAILY_BASIC_DDL,
             MIRROR_ADJ_FACTOR_DDL,
             MIRROR_HK_DAILY_DDL,
+            MIRROR_HK_FINA_INDICATOR_DDL,
             MIRROR_SW_SECTOR_DAILY_DDL,
             MIRROR_US_DAILY_DDL,
             MIRROR_US_FINA_INDICATOR_DDL,
@@ -118,6 +124,8 @@ def canonical_stack(tmp_path, monkeypatch):
             VALUES
               ('SH', '2026-01-05', 1, NULL),
               ('SH', '2026-01-06', 1, NULL),
+              ('HK', '2026-01-05', 1, NULL),
+              ('HK', '2026-01-06', 1, NULL),
               ('US', '2026-01-05', 1, NULL),
               ('US', '2026-01-06', 1, NULL);
 
@@ -189,6 +197,52 @@ def canonical_stack(tmp_path, monkeypatch):
 
             INSERT INTO mirror_us_fina_indicator (ts_code, end_date, security_name_abbr, report_type, ind_type, date_type, currency, notice_date, operate_income, gross_profit, parent_holder_netprofit, basic_eps, diluted_eps, gross_profit_ratio, net_profit_ratio, roe_avg, roa)
             VALUES ('AAPL', '20251231', '苹果', '2025/FY', 'Q4', '年报', 'USD', '20260130', 391035000000.0, 180683000000.0, 93736000000.0, 6.11, 6.08, 46.21, 23.97, 157.41, 25.68);
+
+            INSERT INTO mirror_hk_fina_indicator (ts_code, end_date, name, report_type, std_report_date, operate_income, operate_income_yoy, gross_profit, gross_profit_ratio, holder_profit, holder_profit_yoy, basic_eps, diluted_eps, bps, per_netcash_operate)
+            VALUES ('00700.HK', '20251231', '腾讯控股', 'Q4', '20251231', 660257000000.0, 8.4, 349246000000.0, 52.89, 194073000000.0, 68.4, 20.938, 20.491, 105.6, 28.5);
+
+            CREATE TABLE IF NOT EXISTS flow_hsgt_flow (
+              market TEXT,
+              trade_date TEXT,
+              direction TEXT,
+              net_buy REAL,
+              buy REAL,
+              sell REAL,
+              record_type TEXT,
+              type TEXT,
+              code TEXT,
+              name TEXT,
+              close REAL,
+              close_pct REAL,
+              amount REAL,
+              net_amount REAL,
+              buy_amount REAL,
+              sell_amount REAL,
+              volume REAL,
+              net_volume REAL,
+              buy_volume REAL,
+              sell_volume REAL,
+              market_type TEXT,
+              rank INTEGER,
+              sh_amount REAL,
+              sh_net_amount REAL,
+              sh_buy REAL,
+              sh_sell REAL,
+              sz_amount REAL,
+              sz_net_amount REAL,
+              sz_buy REAL,
+              sz_sell REAL,
+              raw_json TEXT,
+              source TEXT,
+              collected_at TEXT
+            );
+            INSERT INTO flow_hsgt_flow (market, trade_date, direction, record_type, type, code, name, close, close_pct, amount, net_amount, market_type, rank, sh_amount, sh_net_amount, sh_buy, sh_sell, source)
+            VALUES ('HK', '2026-01-05', 'southbound', 'top10', 'southbound', '00700.HK', '腾讯控股', 405.0, 1.76, 5200000000.0, 1500000000.0, '2', 1, 3200000000.0, 1000000000.0, 2100000000.0, 1100000000.0, 'tushare');
+
+            INSERT INTO flow_hsgt_flow (market, trade_date, direction, record_type, type, code, amount, net_amount, buy_amount, sell_amount, volume, net_volume, buy_volume, sell_volume, market_type, source)
+            VALUES
+              ('HK', '2026-01-05', 'southbound', 'daily', 'southbound', 'GGT_DAILY', 450.0, 50.0, 250.0, 200.0, 120.0, 10.0, 65.0, 55.0, 'ALL', 'tushare'),
+              ('HK', '2026-01-06', 'southbound', 'daily', 'southbound', 'GGT_DAILY', 510.0, 70.0, 290.0, 220.0, 140.0, 20.0, 80.0, 60.0, 'ALL', 'tushare');
             """
         )
         conn.commit()
@@ -524,3 +578,110 @@ def test_us_endpoints_on_open_service_with_pagination_pct_change_and_brk_b(canon
     )
     assert us_fina.status_code == 200, us_fina.text
     assert us_fina.json()["data"][0]["roeAvg"] == 157.41
+
+
+def test_hk_native_9_endpoints_api_310_to_318_on_open_service(canonical_stack):
+    client, headers, _ = canonical_stack
+    # api-310: /hk-stock/trade-cal
+    cal = client.get(
+        "/api/compat/v1/hk-stock/trade-cal",
+        params={"beginDate": "2026-01-05", "endDate": "2026-01-06"},
+        headers=headers,
+    )
+    assert cal.status_code == 200, cal.text
+    assert cal.json()["totalCount"] == 2
+    assert cal.json()["data"][0]["calDate"] == "2026-01-05"
+
+    # api-311: /hk-stock/unadjusted-quotes (page 1 & page 2 + bare 5-digit code '00700')
+    q1 = client.get(
+        "/api/compat/v1/hk-stock/unadjusted-quotes",
+        params={"tsCode": "00700", "beginDate": "2026-01-05", "endDate": "2026-01-06", "pageNum": 1, "pageSize": 1},
+        headers=headers,
+    )
+    assert q1.status_code == 200, q1.text
+    assert q1.json()["totalCount"] == 2
+    assert q1.json()["data"][0]["close"] == 405.0
+    assert q1.json()["data"][0]["pctChg"] == 1.76
+
+    q2 = client.get(
+        "/api/compat/v1/hk-stock/unadjusted-quotes",
+        params={"tsCode": "00700.HK", "beginDate": "2026-01-05", "endDate": "2026-01-06", "pageNum": 2, "pageSize": 1},
+        headers=headers,
+    )
+    assert q2.status_code == 200, q2.text
+    assert q2.json()["totalCount"] == 2
+    assert q2.json()["data"][0]["tradeDate"] == "2026-01-06"
+    assert q2.json()["data"][0]["close"] == 412.0
+
+    # api-312: /hk-stock/adjustment-factors
+    fac = client.get(
+        "/api/compat/v1/hk-stock/adjustment-factors",
+        params={"tsCode": "00700.HK", "beginDate": "2026-01-05", "endDate": "2026-01-06"},
+        headers=headers,
+    )
+    assert fac.status_code == 200, fac.text
+    assert fac.json()["totalCount"] == 2
+    assert fac.json()["data"][0]["adjFactor"] == 1.0
+
+    # api-313: /hk-stock/minute-quotes
+    mins = client.get(
+        "/api/compat/v1/hk-stock/minute-quotes",
+        params={"tsCode": "00700.HK", "freq": "5min", "beginTime": "2026-01-05 09:30:00", "endTime": "2026-01-06 16:00:00"},
+        headers=headers,
+    )
+    assert mins.status_code == 200, mins.text
+    assert mins.json()["totalCount"] == 2
+    assert mins.json()["data"][0]["close"] == 405.0
+
+    # api-314: /hk-stock/realtime-quotes
+    rt = client.get(
+        "/api/compat/v1/hk-stock/realtime-quotes",
+        params={"tsCode": "00700"},
+        headers=headers,
+    )
+    assert rt.status_code == 200, rt.text
+    assert rt.json()["data"][0]["tsCode"] == "00700.HK"
+    assert rt.json()["data"][0]["close"] == 412.0
+
+    # api-315: /hk-stock/financial-indicators
+    fina = client.get(
+        "/api/compat/v1/hk-stock/financial-indicators",
+        params={"tsCode": "00700.HK", "reportType": "Q4"},
+        headers=headers,
+    )
+    assert fina.status_code == 200, fina.text
+    assert fina.json()["data"][0]["basicEps"] == 20.938
+    assert fina.json()["data"][0]["grossProfitRatio"] == 52.89
+
+    # api-316: /hk-stock/ggt-top10
+    top10 = client.get(
+        "/api/compat/v1/hk-stock/ggt-top10",
+        params={"tsCode": "00700", "tradeDate": "2026-01-05"},
+        headers=headers,
+    )
+    assert top10.status_code == 200, top10.text
+    assert top10.json()["totalCount"] == 1
+    assert top10.json()["data"][0]["rank"] == 1
+    assert top10.json()["data"][0]["netAmount"] == 1500000000.0
+
+    # api-317: /hk-stock/ggt-daily
+    ggt_d = client.get(
+        "/api/compat/v1/hk-stock/ggt-daily",
+        params={"beginDate": "2026-01-05", "endDate": "2026-01-06"},
+        headers=headers,
+    )
+    assert ggt_d.status_code == 200, ggt_d.text
+    assert ggt_d.json()["totalCount"] == 2
+    assert ggt_d.json()["data"][0]["buyAmount"] in {250.0, 290.0}
+
+    # api-318: /hk-stock/ggt-monthly (aggregated from flow_hsgt_flow daily)
+    ggt_m = client.get(
+        "/api/compat/v1/hk-stock/ggt-monthly",
+        params={"month": "202601"},
+        headers=headers,
+    )
+    assert ggt_m.status_code == 200, ggt_m.text
+    assert ggt_m.json()["totalCount"] == 1
+    assert ggt_m.json()["data"][0]["month"] == "202601"
+    assert ggt_m.json()["data"][0]["totalBuyAmt"] == 540.0
+    assert ggt_m.json()["data"][0]["dayBuyAmt"] == 270.0

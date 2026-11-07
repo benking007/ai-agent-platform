@@ -29,6 +29,7 @@ MODULES = (
     "open_stock_signals_routes",
     "open_cls_market_routes",
     "tushare_us_routes",
+    "tushare_hk_routes",
 )
 
 

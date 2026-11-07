@@ -713,16 +713,23 @@ def query(product, codes=(), start='2020-01-01', end=None, page=1, page_size=100
 
 
 def industry_master(code,end):
-    rows=[]
+    rows=[];has_snapshot_table=False
+    conn=get_connection()
     try:
-        rows=snapshot('industry_tree','*','2020-01-01',end)
+        cur=conn.cursor()
+        cur.execute("SELECT COUNT(*) AS n FROM open_market_snapshot WHERE dataset='industry_tree'")
+        has_snapshot_table=int((dict(cur.fetchone() or {})).get('n') or 0)>0
     except Exception as exc:
-        if not (isinstance(exc,ProductUnavailable) or 'no such table' in str(exc).lower() or "doesn't exist" in str(exc).lower()):raise
-    matches=[row for row in rows if code in {row.get('industry_code'),row.get('index_code')}]
-    if not matches:
+        if 'no such table' not in str(exc).lower() and "doesn't exist" not in str(exc).lower():raise
+    finally:conn.close()
+    if has_snapshot_table:
+        rows=snapshot('industry_tree','*','2020-01-01',end)
+        matches=[row for row in rows if code in {row.get('industry_code'),row.get('index_code')}]
+    else:
+        matches=[]
         conn=get_connection()
         try:
-            from core.current_industry import CurrentIndustry,IndustryUnavailable,missing
+            from core.current_industry import CurrentIndustry,IndustryUnavailable
             try:
                 nodes=list(CurrentIndustry(conn).dictionary().values())
                 for node in nodes:
@@ -746,7 +753,10 @@ def industry_master(code,end):
                     matches.append(d)
         except Exception as exc:
             if 'no such table' not in str(exc).lower() and "doesn't exist" not in str(exc).lower():raise
+            raise ProductUnavailable('No complete source snapshot') from exc
         finally:conn.close()
+        if not matches:
+            raise ProductUnavailable('No complete source snapshot')
     if len(matches)!=1:raise ValueError('Industry must resolve to one SW2021 category')
     row=matches[0]
     if not row.get('index_code') or str(row.get('level')) not in {'L1','L2','L3'}:

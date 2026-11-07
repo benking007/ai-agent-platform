@@ -12,7 +12,7 @@ def test_native_and_draft_states_partition_all_reference_identities():
     assert len(native)==len(OPERATIONS)
     assert len(drafts)==len(DRAFT_OPERATIONS)
     assert not native & drafts
-    assert len(native | drafts)==len(reference()['operations'])==309
+    assert len(native | drafts)==len(reference()['operations'])==318
 
 
 def test_published_routes_and_catalog_match_reference_order_and_hierarchy():
@@ -20,7 +20,7 @@ def test_published_routes_and_catalog_match_reference_order_and_hierarchy():
     reference=full_reference()['operations']
     indexed={(op['method'],op['path']):op for op in reference}
     rows=catalog()['operations']
-    assert len(rows)==len(reference)==309
+    assert len(rows)==len(reference)==318
     assert [row['id'] for row in rows]==[row['id'] for row in reference]
     for row,source in zip(rows,reference):
         assert row['path']==PREFIX+source['path']

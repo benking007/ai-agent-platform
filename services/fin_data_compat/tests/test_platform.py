@@ -197,7 +197,7 @@ def test_catalog_openapi_and_runtime_agree(environment):
     from compat.registry import reference
     _, _, client, _, _, _ = environment
     catalog = client.get("/catalog").json()
-    assert catalog["imported_reference_operations"] == len(reference()["operations"]) == 309
+    assert catalog["imported_reference_operations"] == len(reference()["operations"]) == 318
     available = {(item["method"].lower(), item["path"]) for item in catalog["operations"] if item["status"] == "available"}
     schema = client.get("/openapi.json").json()
     actual = {(method, path) for path, methods in schema["paths"].items() for method in methods if method in {"get", "post"}}

@@ -19,7 +19,8 @@ from tests.test_kaipanla import FakeClient, fixture, seed_tags, NOW
 
 
 @pytest.fixture
-def store(tmp_path):
+def store(tmp_path, monkeypatch):
+    monkeypatch.setattr("kaipanla.service.time.time", lambda: NOW)
     return Store(lambda: get_connection(str(tmp_path / "tags.sqlite")))
 
 

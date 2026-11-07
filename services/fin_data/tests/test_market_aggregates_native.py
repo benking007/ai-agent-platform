@@ -13,6 +13,7 @@ source=fixture.source
 
 def prepare(source):
     _,path=source
+    horizon=max('2026-11-06',a.current_day())
     with closing(get_connection(db_path=path)) as conn:
         conn.execute("INSERT INTO core_instruments VALUES(7,'000002.SZ','000002','万科A','SZ','equity','active',0,'CNY')")
         migrate(conn)
@@ -23,12 +24,12 @@ def prepare(source):
                     period=f'{year}{month}{day}';publish=(datetime(year,int(month),int(day))+timedelta(days=20)).strftime('%Y%m%d')
                     append(conn,'income',dict(ts_code=symbol,end_date=period,ann_date=publish,report_type='1',total_revenue=(year-2022)*quarter*100*scale,n_income_attr_p=(year-2022)*quarter*10*scale,n_income=(year-2022)*quarter*11*scale,oper_cost=(year-2022)*quarter*50*scale))
                     append(conn,'bs',dict(ts_code=symbol,end_date=period,ann_date=publish,report_type='1',total_hldr_eqy_exc_min_int=scale*(1000+(year-2023)*100)))
-            coverage(conn,'income',symbol,'2020-01-01','2026-11-06','complete',15)
-            coverage(conn,'bs',symbol,'2020-01-01','2026-11-06','complete',15)
+            coverage(conn,'income',symbol,'2020-01-01',horizon,'complete',15)
+            coverage(conn,'bs',symbol,'2020-01-01',horizon,'complete',15)
         conn.commit()
-    m.save_snapshot('industry_tree','*','1900-01-01','2026-11-06',[dict(index_code='801780.SI',industry_code='480000',industry_name='银行',level='L1')])
-    m.save_snapshot('industry_members','801780.SI','1900-01-01','2026-11-06',[dict(ts_code=symbol,l1_code='801780.SI',in_date='20200101',out_date=None) for symbol in ['000001.SZ','000002.SZ']])
-    m.save_snapshot('index_weights','000300.SH','2026-10-01','2026-11-06',[dict(index_code='000300.SH',con_code=symbol,trade_date='20261030',weight=weight) for symbol,weight in [('000001.SZ',90),('000002.SZ',10)]])
+    m.save_snapshot('industry_tree','*','1900-01-01',horizon,[dict(index_code='801780.SI',industry_code='480000',industry_name='银行',level='L1')])
+    m.save_snapshot('industry_members','801780.SI','1900-01-01',horizon,[dict(ts_code=symbol,l1_code='801780.SI',in_date='20200101',out_date=None) for symbol in ['000001.SZ','000002.SZ']])
+    m.save_snapshot('index_weights','000300.SH','2026-10-01',horizon,[dict(index_code='000300.SH',con_code=symbol,trade_date='20261030',weight=weight) for symbol,weight in [('000001.SZ',90),('000002.SZ',10)]])
     return path
 
 
@@ -57,13 +58,14 @@ def test_sector_prosperity_requires_real_previous_quarter_and_no_opaque_tag(sour
 
 def test_sector_forecasts_same_explicit_year_and_current_complete_coverage(source):
     path=prepare(source)
+    horizon=max('2026-11-06',a.current_day())
     for symbol,mult in [('000001.SZ',1),('000002.SZ',2)]:
         rows=[]
         for report,scale in [('20260901',1),('20261030',1.1)]:
             for year in [2026,2027,2028]:rows.append(dict(ts_code=symbol,report_date=report,report_title='明确年度',org_name='机构甲',quarter=str(year)+'Q4',np=mult*scale*10,op_rt=mult*scale*100,eps=scale,roe=scale*10))
-        m.save_snapshot('stock_forecasts',symbol,'2020-01-01','2026-11-06',rows)
+        m.save_snapshot('stock_forecasts',symbol,'2020-01-01',horizon,rows)
     with closing(get_connection(db_path=path)) as conn:
-        a.collect(conn,125,'480000','2026-11-06','2026-11-06')
+        a.collect(conn,125,'480000','2026-11-06',horizon)
         row=a.query(conn,125,{'industryCode':'480000'})['items'][0]
         assert row['tYear']=='2025' and row['tPlus1YNetProfit']==pytest.approx(330000)
         a.collect(conn,146,'480000','2026-10-30','2026-10-30')
