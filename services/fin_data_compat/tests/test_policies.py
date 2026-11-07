@@ -58,7 +58,7 @@ def test_emergency_disable_and_cost_change_preserve_existing_reservation(tmp_pat
 
 @pytest.mark.parametrize('raw',[
     '{"api-001":false}', '"prefix-api-001"', 'null', 'true', '{broken',
-    '["api-001","api-001"]', '["api-000"]', '["api-301"]', '[1]',
+    '["api-001","api-001"]', '["api-000"]', '["api-319"]', '[1]',
 ])
 def test_malformed_scope_configuration_fails_closed_without_quota(tmp_path,raw):
     store,principal,key=environment(tmp_path)
