@@ -22,8 +22,12 @@ def source_params(op,request):
  if not op.mapper.startswith('stock_signals_'):return None
  q=request.model_dump(mode='json',exclude_none=True);n=int(op.mapper.rsplit('_',1)[1])
  if (q.get('stockCode') is None)==(q.get('stockCodes') is None):raise APIError(400,40001,'证券单值与列表必须且只能提供一个')
- codes=q.get('stockCodes') or [q['stockCode']]
- if not 1<=len(codes)<=20 or len(codes)!=len(set(codes)) or any(not re.fullmatch(r'\d{6}',code) for code in codes):raise APIError(400,40001,'需要规范股票代码，列表最多20项')
+ raw_codes=q.get('stockCodes') or [q['stockCode']]
+ if not 1<=len(raw_codes)<=20 or any(not re.fullmatch(r'\d{6}(?:\.(?:SH|SZ|BJ))?',str(code),re.I) for code in raw_codes):raise APIError(400,40001,'需要规范股票代码，列表最多20项')
+ codes=[str(c).split('.')[0] for c in raw_codes]
+ if len(codes)!=len(set(codes)):raise APIError(400,40001,'需要规范股票代码，列表最多20项')
+ if 'stockCode' in q:q['stockCode']=codes[0]
+ else:q['stockCodes']=codes
  if n==93 and q.get('dataSource')!=1:raise APIError(503,50301,'该评级来源暂不可用')
  if n==93 and (q.get('beginDate') or q.get('endDate')):raise APIError(400,40001,'当前公开评级子集缺少确证发布时间，不支持历史日期筛选')
  return {'query_json':json.dumps(q,ensure_ascii=False,separators=(',',':'))}
@@ -39,7 +43,7 @@ def map_response(op,request,body):
   if type(total) is not int or total<0:raise ValueError('Invalid total')
   if n==31 and (total!=1 or len(raw)!=1):raise ValueError('One current stock snapshot required')
   if n==93 and (body.get('page')!=page or body.get('page_size')!=size or len(raw)!=min(size,max(0,total-(page-1)*size))):raise ValueError('Pagination')
-  selected=q.get('stockCodes') or [q['stockCode']];rows=[]
+  selected={str(v).split('.')[0] for v in (q.get('stockCodes') or [q['stockCode']])};rows=[]
   for item in raw:
    row=op.row.model_validate(item).model_dump(mode='json',exclude_none=True)
    if row.get('stockCode') not in selected:raise ValueError('Wrong stock identity')

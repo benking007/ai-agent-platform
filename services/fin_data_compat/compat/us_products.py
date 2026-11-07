@@ -13,8 +13,22 @@ class Row(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+def _normalize_us_code(value: str) -> str:
+    import re
+    code = value.strip().upper()
+    if code.endswith(".US"):
+        code = code[:-3]
+    if not code or " " in code:
+        raise ValueError("tsCode must be a valid US ticker such as AAPL or BRK.B")
+    if code.endswith((".SH", ".SZ", ".BJ", ".HK")):
+        raise ValueError("tsCode must be a US ticker without non-US exchange suffix")
+    if not re.fullmatch(r"[A-Z0-9]+(?:[.-][A-Z0-9]+)?", code):
+        raise ValueError("tsCode must be a valid US ticker such as AAPL or BRK.B")
+    return code
+
+
 class UsCodeRequest(BaseModel):
-    """Single US ticker (no exchange suffix), e.g. AAPL."""
+    """Single US ticker (no exchange suffix), e.g. AAPL or BRK.B."""
     model_config = ConfigDict(extra="forbid")
     tsCode: str = Field(min_length=1, max_length=32)
     pageNum: int = Field(default=1, ge=1)
@@ -23,10 +37,7 @@ class UsCodeRequest(BaseModel):
     @field_validator("tsCode")
     @classmethod
     def _code(cls, value: str) -> str:
-        code = value.strip().upper()
-        if not code or "." in code or " " in code:
-            raise ValueError("tsCode must be a bare US ticker such as AAPL")
-        return code
+        return _normalize_us_code(value)
 
 
 class UsWindowRequest(UsCodeRequest):
@@ -51,10 +62,7 @@ class UsBasicRequest(BaseModel):
     def _code(cls, value: str | None) -> str | None:
         if value is None:
             return None
-        code = value.strip().upper()
-        if not code or "." in code or " " in code:
-            raise ValueError("tsCode must be a bare US ticker such as AAPL")
-        return code
+        return _normalize_us_code(value)
 
 
 class UsTradeCalRequest(BaseModel):
@@ -218,7 +226,10 @@ def source_params(op, request):
     if op.mapper not in _MAPPERS:
         return None
     values = request.model_dump(mode="json", exclude_none=True)
-    params: dict[str, Any] = {"limit": values.get("pageSize", 100)}
+    page = int(values.get("pageNum", 1))
+    size = int(values.get("pageSize", 100))
+    max_limit = 20000 if op.mapper == "us_trade_cal" else 15000 if op.mapper == "us_basic" else 5000 if op.mapper in {"us_income", "us_balancesheet", "us_cashflow", "us_fina_indicator"} else 6000
+    params: dict[str, Any] = {"limit": min(max_limit, max(size, page * size))}
     if "tsCode" in values:
         params["ts_code"] = values["tsCode"]
     if "beginDate" in values:
@@ -265,6 +276,9 @@ def project(mapper, row):
             "pretradeDate": _day(row.get("pretrade_date")),
         }
     if mapper in {"us_daily", "us_daily_adj"}:
+        pct = row.get("pct_chg")
+        if pct is None:
+            pct = row.get("pct_change")
         return {
             "tsCode": code,
             "tradeDate": _day(row.get("trade_date")),
@@ -274,45 +288,108 @@ def project(mapper, row):
             "close": row.get("close"),
             "preClose": row.get("pre_close"),
             "change": row.get("change"),
-            "pctChg": row.get("pct_chg"),
+            "pctChg": pct,
             "vol": row.get("vol"),
             "amount": row.get("amount"),
         }
     if mapper == "us_adj_factor":
+        factor = row.get("adj_factor")
+        if factor is None:
+            factor = row.get("cum_adjfactor")
         return {
             "tsCode": code,
             "tradeDate": _day(row.get("trade_date")),
-            "adjFactor": row.get("adj_factor"),
+            "adjFactor": factor,
         }
     if mapper in {"us_income", "us_balancesheet", "us_cashflow"}:
+        val = row.get("ind_value")
+        if val is None and "value" in row:
+            val = row.get("value")
         return {
             "tsCode": code,
             "endDate": _day(row.get("end_date") or row.get("period")),
             "indName": row.get("ind_name"),
-            "indValue": row.get("ind_value"),
-            **{k: v for k, v in row.items() if k not in {"ts_code", "end_date", "period", "ind_name", "ind_value"}},
+            "indValue": val,
+            **{k: v for k, v in row.items() if k not in {"ts_code", "end_date", "period", "ind_name", "ind_value", "value"}},
         }
     if mapper == "us_fina_indicator":
         return {
             "tsCode": code,
             "endDate": _day(row.get("end_date") or row.get("period")),
-            "securityNameAbbr": row.get("security_name_abbr"),
+            "securityNameAbbr": row.get("security_name_abbr") or row.get("name"),
             "reportType": row.get("report_type"),
             "indType": row.get("ind_type"),
             "dateType": row.get("date_type"),
             "currency": row.get("currency"),
-            "noticeDate": _day(row.get("notice_date")),
+            "noticeDate": _day(row.get("notice_date") or row.get("ann_date")),
             "operateIncome": row.get("operate_income"),
             "grossProfit": row.get("gross_profit"),
             "parentHolderNetprofit": row.get("parent_holder_netprofit"),
             "basicEps": row.get("basic_eps"),
             "dilutedEps": row.get("diluted_eps"),
-            "grossProfitRatio": row.get("gross_profit_ratio"),
-            "netProfitRatio": row.get("net_profit_ratio"),
-            "roeAvg": row.get("roe_avg"),
+            "grossProfitRatio": row.get("gross_profit_ratio") if row.get("gross_profit_ratio") is not None else row.get("grossprofit_margin"),
+            "netProfitRatio": row.get("net_profit_ratio") if row.get("net_profit_ratio") is not None else row.get("netprofit_margin"),
+            "roeAvg": row.get("roe_avg") if row.get("roe_avg") is not None else row.get("roe"),
             "roa": row.get("roa"),
         }
     return None
+
+
+_WIDE_STATEMENT_LABELS = {
+    "us_income": (
+        ("operate_income", "营业总收入"),
+        ("total_revenue", "营业总收入"),
+        ("revenue", "营业收入"),
+        ("gross_profit", "毛利"),
+        ("parent_holder_netprofit", "归母净利润"),
+        ("n_income", "净利润"),
+        ("basic_eps", "基本每股收益"),
+        ("diluted_eps", "稀释每股收益"),
+    ),
+    "us_balancesheet": (
+        ("total_assets", "总资产"),
+        ("total_liab", "总负债"),
+        ("money_cap", "现金及现金等价物"),
+    ),
+    "us_cashflow": (
+        ("n_cashflow_act", "经营活动产生的现金流量净额"),
+        ("c_pay_acq_const_fiolta", "资本性支出"),
+    ),
+}
+
+
+def _expand_wide_statement_rows(mapper: str, items: list[Any], ind_name_filter: str | None = None) -> list[dict[str, Any]]:
+    labels = _WIDE_STATEMENT_LABELS.get(mapper)
+    if not labels:
+        return items
+    expanded: list[dict[str, Any]] = []
+    for row in items:
+        if not isinstance(row, dict):
+            expanded.append(row)
+            continue
+        if row.get("ind_name") is not None or row.get("ind_value") is not None or row.get("value") is not None:
+            expanded.append(row)
+            continue
+        seen_labels: set[str] = set()
+        matched_any = False
+        for col, label in labels:
+            if label in seen_labels or row.get(col) is None:
+                continue
+            if ind_name_filter and ind_name_filter not in label and ind_name_filter != col:
+                continue
+            seen_labels.add(label)
+            matched_any = True
+            expanded.append({
+                "ts_code": row.get("ts_code") or row.get("symbol"),
+                "end_date": row.get("end_date") or row.get("period"),
+                "ind_name": label,
+                "ind_value": row[col],
+                **({"report_type": row["report_type"]} if row.get("report_type") else {}),
+                **({"currency": row["currency"]} if row.get("currency") else {}),
+            })
+        if not matched_any and not any(row.get(col) is not None for col, _ in labels):
+            expanded.append(row)
+    return expanded
 
 
 def map_response(op, request, body):
@@ -321,8 +398,12 @@ def map_response(op, request, body):
     if not isinstance(body, dict) or not isinstance(body.get("items"), list):
         raise APIError(503, 50302, "数据服务返回不符合合同")
     items = body["items"]
-    total = body.get("count")
+    if op.mapper in {"us_income", "us_balancesheet", "us_cashflow"}:
+        items = _expand_wide_statement_rows(op.mapper, items, getattr(request, "indName", None))
+    total = body.get("total")
     if type(total) is not int:
+        total = body.get("count")
+    if type(total) is not int or total < len(items):
         total = len(items)
     page = getattr(request, "pageNum", 1)
     size = getattr(request, "pageSize", 100)
@@ -397,13 +478,21 @@ def _envelope_fields(row_fields):
     ]
 
 
-def _response_schema():
+def _response_schema(row_fields=()):
+    props = {}
+    for field in row_fields:
+        path = field.get("path", "")
+        if path.startswith("data[]."):
+            name = path[7:]
+            raw_type = field.get("type", "string")
+            typ = "integer" if raw_type.startswith("integer") else "number" if raw_type.startswith("number") else "string"
+            props[name] = {"type": typ, "description": field.get("description", "")}
     return {
         "type": "object",
         "properties": {
             "code": {"type": "integer", "format": "int32", "description": "响应状态码"},
             "message": {"type": "string", "description": "响应消息"},
-            "data": {"type": "array", "items": {"type": "object"}, "description": "数据列表"},
+            "data": {"type": "array", "items": {"type": "object", "properties": props}, "description": "数据列表"},
             "pageNum": {"type": "integer", "format": "int32", "description": "page number"},
             "pageSize": {"type": "integer", "format": "int32", "description": "page size"},
             "totalCount": {"type": "integer", "format": "int32", "description": "total count"},
@@ -430,7 +519,7 @@ def _base_seed(*, number, op_id, title, path, category_path, description, parame
         "requestFields": [],
         "responseFields": response_fields,
         "requestSchema": request_schema,
-        "responseSchema": _response_schema(),
+        "responseSchema": _response_schema(response_fields),
         "requestExamples": [request_example],
         "responseExamples": [response_example],
     }

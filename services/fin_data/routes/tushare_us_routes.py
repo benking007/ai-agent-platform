@@ -47,6 +47,190 @@ router = APIRouter(prefix="/api/v1/tushare/us", tags=["tushare-us"])
 def _need_one(*vals):
     return any(vals)
 
+
+def _compact_ymd(value: Optional[str]) -> Optional[str]:
+    if not value:
+        return None
+    digits = "".join(ch for ch in str(value) if ch.isdigit())
+    return digits[:8] if len(digits) >= 8 else str(value)
+
+
+def _iso_ymd(value: Optional[str]) -> Optional[str]:
+    if not value:
+        return None
+    raw = str(value).strip()
+    if len(raw) == 8 and raw.isdigit():
+        return f"{raw[:4]}-{raw[4:6]}-{raw[6:]}"
+    return raw[:10]
+
+
+def _local_us_basic(ts_code: Optional[str], classify: Optional[str], offset: Optional[str], limit: int) -> Optional[dict]:
+    if not ts_code and not classify:
+        return None
+    from core.db_connection import get_connection
+    conn = None
+    try:
+        conn = get_connection()
+        cur = conn.cursor()
+        off = int(offset) if offset and str(offset).isdigit() else 0
+        # 1. Try us_basic table if present
+        try:
+            where, params = ["1=1"], []
+            if ts_code:
+                where.append("ts_code = %s")
+                params.append(ts_code.strip().upper().removesuffix(".US"))
+            if classify:
+                where.append("classify = %s")
+                params.append(classify)
+            wsql = " AND ".join(where)
+            cur.execute(f"SELECT COUNT(*) AS n FROM us_basic WHERE {wsql}", tuple(params))
+            row0 = cur.fetchone()
+            total = int((dict(row0) if row0 else {}).get("n") or 0)
+            if total > 0:
+                cur.execute(
+                    f"SELECT ts_code, name, enname, classify, list_date, delist_date "
+                    f"FROM us_basic WHERE {wsql} ORDER BY ts_code LIMIT %s OFFSET %s",
+                    (*params, limit, off),
+                )
+                rows = [dict(r) for r in cur.fetchall()]
+                return enrich_items_response({"count": total, "total": total, "items": rows, "source": "local"})
+        except Exception:
+            pass
+        # 2. Fallback to core_instruments (market='US')
+        where, params = ["market = 'US'", "is_index = 0", "governance_flag = 'active'"], []
+        if ts_code:
+            where.append("code = %s")
+            params.append(ts_code.strip().upper().removesuffix(".US"))
+        if classify:
+            where.append("(exchange = %s OR list_board = %s)")
+            params.extend([classify, classify])
+        wsql = " AND ".join(where)
+        cur.execute(f"SELECT COUNT(*) AS n FROM core_instruments WHERE {wsql}", tuple(params))
+        row0 = cur.fetchone()
+        total = int((dict(row0) if row0 else {}).get("n") or 0)
+        if total > 0:
+            cur.execute(
+                f"SELECT code AS ts_code, name, name_en AS enname, COALESCE(exchange, list_board) AS classify, "
+                f"REPLACE(list_date, '-', '') AS list_date, REPLACE(delist_date, '-', '') AS delist_date "
+                f"FROM core_instruments WHERE {wsql} ORDER BY code LIMIT %s OFFSET %s",
+                (*params, limit, off),
+            )
+            rows = [dict(r) for r in cur.fetchall()]
+            return enrich_items_response({"count": total, "total": total, "items": rows, "source": "local"})
+    except Exception:
+        return None
+    finally:
+        if conn is not None:
+            conn.close()
+    return None
+
+
+def _local_us_tradecal(start_date: Optional[str], end_date: Optional[str], is_open: Optional[str], limit: int) -> Optional[dict]:
+    from core.db_connection import get_connection
+    conn = None
+    try:
+        conn = get_connection()
+        cur = conn.cursor()
+        where, params = ["market = 'US'"], []
+        if start_date:
+            where.append("trade_date >= %s")
+            params.append(_iso_ymd(start_date))
+        if end_date:
+            where.append("trade_date <= %s")
+            params.append(_iso_ymd(end_date))
+        if is_open in {"0", "1"}:
+            where.append("is_trade_day = %s")
+            params.append(int(is_open))
+        wsql = " AND ".join(where)
+        cur.execute(f"SELECT COUNT(*) AS n FROM core_trade_calendar WHERE {wsql}", tuple(params))
+        row0 = cur.fetchone()
+        total = int((dict(row0) if row0 else {}).get("n") or 0)
+        if total > 0:
+            cur.execute(
+                f"SELECT REPLACE(trade_date, '-', '') AS cal_date, is_trade_day AS is_open "
+                f"FROM core_trade_calendar WHERE {wsql} ORDER BY trade_date ASC LIMIT %s",
+                (*params, limit),
+            )
+            rows = [dict(r) for r in cur.fetchall()]
+            return {"count": total, "total": total, "items": rows, "source": "local"}
+    except Exception:
+        return None
+    finally:
+        if conn is not None:
+            conn.close()
+    return None
+
+
+def _local_us_daily(ts_code: Optional[str], trade_date: Optional[str], start_date: Optional[str], end_date: Optional[str], limit: int) -> Optional[dict]:
+    from data_mirror._read_source import query_canonical_rows, query_mirror_rows
+    code = ts_code.strip().upper().removesuffix(".US") if ts_code else None
+    s_date = _iso_ymd(trade_date or start_date)
+    e_date = _iso_ymd(trade_date or end_date)
+    for fn in (query_canonical_rows, query_mirror_rows):
+        try:
+            rows = fn("us_daily", ts_code=code, start_date=s_date, end_date=e_date, limit=None, descending=False)
+            if rows:
+                return {"count": len(rows), "total": len(rows), "items": rows[:limit], "_mirror": "us_daily"}
+        except Exception:
+            continue
+    return None
+
+
+def _local_us_adj_factor(ts_code: Optional[str], trade_date: Optional[str], start_date: Optional[str], end_date: Optional[str], limit: int) -> Optional[dict]:
+    from data_mirror._read_source import query_canonical_rows
+    if not ts_code:
+        return None
+    code = ts_code.strip().upper().removesuffix(".US")
+    s_date = _iso_ymd(trade_date or start_date)
+    e_date = _iso_ymd(trade_date or end_date)
+    try:
+        rows = query_canonical_rows("adj_factor", ts_code=code, start_date=s_date, end_date=e_date, limit=None, descending=False)
+        if rows:
+            return {"count": len(rows), "total": len(rows), "items": rows[:limit], "source": "local"}
+    except Exception:
+        pass
+    return None
+
+
+def _local_us_daily_adj(ts_code: Optional[str], trade_date: Optional[str], start_date: Optional[str], end_date: Optional[str], limit: int) -> Optional[dict]:
+    daily = _local_us_daily(ts_code, trade_date, start_date, end_date, limit=6000)
+    if not daily or not daily.get("items"):
+        return None
+    factors = _local_us_adj_factor(ts_code, trade_date, start_date, end_date, limit=6000)
+    f_map = {str(r["trade_date"]): float(r["adj_factor"]) for r in (factors or {}).get("items", []) if r.get("adj_factor") is not None}
+    items = []
+    if f_map:
+        anchor = f_map.get(str(daily["items"][-1]["trade_date"]), 1.0) or 1.0
+        for row in daily["items"]:
+            d = str(row["trade_date"])
+            ratio = (f_map.get(d, anchor) / anchor) if anchor else 1.0
+            adj_row = dict(row)
+            for k in ("open", "high", "low", "close", "pre_close"):
+                if adj_row.get(k) is not None:
+                    adj_row[k] = round(float(adj_row[k]) * ratio, 6)
+            adj_row["adj_factor"] = f_map.get(d, anchor)
+            items.append(adj_row)
+    else:
+        items = list(daily["items"])
+    return {"count": len(items), "total": len(items), "items": items[:limit], "source": "local"}
+
+
+def _local_us_fina_indicator(ts_code: str, period: Optional[str], report_type: Optional[str], start_date: Optional[str], end_date: Optional[str], limit: int) -> Optional[dict]:
+    from data_mirror._read_source import query_canonical_rows, query_mirror_rows
+    code = ts_code.strip().upper().removesuffix(".US")
+    s_date = _iso_ymd(period or start_date)
+    e_date = _iso_ymd(period or end_date)
+    for fn in (query_canonical_rows, query_mirror_rows):
+        try:
+            rows = fn("us_fina_indicator", ts_code=code, start_date=s_date, end_date=e_date, limit=None, descending=True)
+            if report_type and rows:
+                rows = [r for r in rows if r.get("report_type") in (None, report_type) or r.get("ind_type") == report_type]
+            if rows:
+                return {"count": len(rows), "total": len(rows), "items": rows[:limit], "_mirror": "us_fina_indicator"}
+        except Exception:
+            continue
+    return None
+
 # ---------------------------------------------------------------------------
 # us-quote skill: 基础 / 日历 / 日线 / 复权 / 因子
 # ---------------------------------------------------------------------------
@@ -69,8 +253,15 @@ def us_basic(
             offset=offset, limit=page_limit,
         )
     except _pool.TushareSkillUnavailable as e:
+        local = _local_us_basic(ts_code, classify, offset, limit)
+        if local is not None:
+            return local
         return _err(str(e))
     rows = _df_to_records(df)[:limit]
+    if not rows:
+        local = _local_us_basic(ts_code, classify, offset, limit)
+        if local is not None:
+            return local
     return enrich_items_response({"count": len(rows), "items": rows})
 
 @router.get("/trade-cal")
@@ -87,8 +278,15 @@ def us_tradecal(
             start_date=start_date, end_date=end_date, is_open=is_open,
         )
     except _pool.TushareSkillUnavailable as e:
+        local = _local_us_tradecal(start_date, end_date, is_open, limit)
+        if local is not None:
+            return local
         return _err(str(e))
     rows = _df_to_records(df)[:limit]
+    if not rows:
+        local = _local_us_tradecal(start_date, end_date, is_open, limit)
+        if local is not None:
+            return local
     return {"count": len(rows), "items": rows}
 
 @router.get("/quote/daily")
@@ -119,9 +317,13 @@ def us_quote_daily(
                                 end_date=end_date,
                                 limit=limit,
                                 path="routes.us.quote.daily")
-            return {"count": len(rows), "items": rows, "_mirror": "us_daily"}
+            if rows:
+                return {"count": len(rows), "items": rows, "_mirror": "us_daily"}
         except Exception:
             pass
+    local = _local_us_daily(ts_code, trade_date, start_date, end_date, limit)
+    if local is not None:
+        return local
 
     try:
         df = _wrap(
@@ -166,8 +368,15 @@ def us_quote_daily_adj(
             exchange=exchange, offset=offset, limit=page_limit,
         )
     except _pool.TushareSkillUnavailable as e:
+        local = _local_us_daily_adj(ts_code, trade_date, start_date, end_date, limit)
+        if local is not None:
+            return local
         return _err(str(e))
     rows = _df_to_records(df)[:limit]
+    if not rows:
+        local = _local_us_daily_adj(ts_code, trade_date, start_date, end_date, limit)
+        if local is not None:
+            return local
     return {"count": len(rows), "items": rows}
 
 @router.get("/quote/adj-factor")
@@ -191,8 +400,15 @@ def us_quote_adj_factor(
             start_date=start_date, end_date=end_date,
         )
     except _pool.TushareSkillUnavailable as e:
+        local = _local_us_adj_factor(ts_code, trade_date, start_date, end_date, limit)
+        if local is not None:
+            return local
         return _err(str(e))
     rows = _df_to_records(df)[:limit]
+    if not rows:
+        local = _local_us_adj_factor(ts_code, trade_date, start_date, end_date, limit)
+        if local is not None:
+            return local
     return {"count": len(rows), "items": rows}
 
 # ---------------------------------------------------------------------------
@@ -246,8 +462,15 @@ def us_fina_indicator(
         start_date=start_date, end_date=end_date,
     )
     if hasattr(df, "status_code"):
+        local = _local_us_fina_indicator(ts_code, period, report_type, start_date, end_date, limit)
+        if local is not None:
+            return local
         return df
     rows = _df_to_records(df)[:limit]
+    if not rows:
+        local = _local_us_fina_indicator(ts_code, period, report_type, start_date, end_date, limit)
+        if local is not None:
+            return local
     if not rows and not period and not report_type:
         fallback = _sparse_us_fallback(ts_code, "indicator", limit)
         if fallback is not None:

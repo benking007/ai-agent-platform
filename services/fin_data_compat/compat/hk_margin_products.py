@@ -21,13 +21,22 @@ def example_for(op):
  return {'stockCode':{103:'920038',104:'600519',174:'02490',175:'03774',185:'00700'}[int(op.mapper.rsplit('_',1)[1])]}
 
 
+def _normalize_selector(n, value):
+ import re
+ pattern=r'\d{5}(?:\.HK)?' if n>=174 else r'\d{6}(?:\.(?:SH|SZ|BJ))?'
+ if not isinstance(value,str) or not re.fullmatch(pattern,value,re.I):
+  raise APIError(400,40001,'需要有效规范证券代码，列表最多20项')
+ return value.split('.')[0]
+
+
 def source_params(op,request):
  if not op.mapper.startswith('hk_margin_'):return None
  n=int(op.mapper.rsplit('_',1)[1]);q=request.model_dump(mode='json',exclude_none=True)
  if (q.get('stockCode') is None)==(q.get('stockCodes') is None):raise APIError(400,40001,'证券单值与列表必须且只能提供一个')
- import re
- values=q.get('stockCodes') or [q['stockCode']];pattern=r'\d{5}' if n>=174 else r'\d{6}'
- if not 1<=len(values)<=20 or len(values)!=len(set(values)) or any(not re.fullmatch(pattern,value) for value in values):raise APIError(400,40001,'需要有效规范证券代码，列表最多20项')
+ values=[_normalize_selector(n,v) for v in (q.get('stockCodes') or [q['stockCode']])]
+ if not 1<=len(values)<=20 or len(values)!=len(set(values)):raise APIError(400,40001,'需要有效规范证券代码，列表最多20项')
+ if 'stockCode' in q:q['stockCode']=values[0]
+ else:q['stockCodes']=values
  return {'query_json':json.dumps(q,ensure_ascii=False,separators=(',',':'))}
 
 
@@ -41,7 +50,7 @@ def map_response(op,request,body):
   if type(total) is not int or total<0:raise ValueError('Invalid row count')
   if op.paginated and (body.get('page')!=page or body.get('page_size')!=size or len(raw)!=min(size,max(0,total-(page-1)*size))):raise ValueError('Pagination mismatch')
   if not op.paginated and total!=len(raw):raise ValueError('Unpaginated truncation')
-  rows=[];selected=q.get('stockCodes') or [q['stockCode']]
+  rows=[];selected={v.split('.')[0] for v in (q.get('stockCodes') or [q['stockCode']])}
   for item in raw:
    row=op.row.model_validate(item).model_dump(mode='json',exclude_none=True)
    if row.get('stockCode') not in selected:raise ValueError('Security selector mismatch')

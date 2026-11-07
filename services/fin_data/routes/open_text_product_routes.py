@@ -22,19 +22,20 @@ def query_rows(conn,kind,*,start,end,stock_code=None,title=None,record_id=None,i
     authority={'news':'open_text_news_batch','research':'open_research_snapshot',
                'institutions':'open_research_snapshot','announcements':'open_announcement_catalog_batch'}.get(kind)
     if authority is None:raise ValueError('unsupported text product')
-    probe=conn.cursor()
+    probe=conn.cursor();has_native=False
     try:
         probe.execute('SELECT 1 FROM '+authority+' LIMIT 1')
+        has_native=probe.fetchone() is not None
     except Exception as exc:
         missing=(getattr(exc,'args',())[0:1]==(1146,) or ('no such table: '+authority) in str(exc))
         if not missing:raise
-    else:
-        # Once native authority exists, absent/corrupt subordinate indexes and
-        # empty/expired generations cannot escape through an old legacy table.
-        return text_native.read(conn,kind,start=start,end=end,stock_code=stock_code,title=title,record_id=record_id,institution=institution,page=page,page_size=page_size)
     finally:
         close=getattr(probe,'close',None)
         if close:close()
+    if has_native:
+        # Once native authority exists, absent/corrupt subordinate indexes and
+        # empty/expired generations cannot escape through an old legacy table.
+        return text_native.read(conn,kind,start=start,end=end,stock_code=stock_code,title=title,record_id=record_id,institution=institution,page=page,page_size=page_size)
     start=start or '2020-01-01';end=end or datetime.now().isoformat(sep=' ',timespec='seconds')
     if kind=='institutions':
         expression="JSON_EXTRACT(summary_json,'$.orgCode')"

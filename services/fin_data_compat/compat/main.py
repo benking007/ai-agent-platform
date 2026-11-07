@@ -185,7 +185,7 @@ def create_app(settings=None, *, http_client=None):
         dependencies = await upstream.readiness()
         runtime = await asyncio.to_thread(runtime_status, settings.runtime_status_file)
         ready = database == "ok" and all(item.get("status") == "ok" for item in dependencies.values()) and runtime.get('worker_status') == 'online'
-        required_data = {op.reference_entry['id'] for op in OPERATIONS if op.reference_entry['number'] not in {3, 4, 186, 187}}
+        required_data = {op.reference_entry['id'] for op in OPERATIONS if op.reference_entry['number'] <= 300 and op.reference_entry['number'] not in {3, 4, 186, 187}}
         missing_data = required_data - {key for key, item in runtime['products'].items() if item.get('status') == 'ready'}
         return JSONResponse({"service": "fin-data-compat", "status": "ready" if ready else "not_ready",
                              "data_status": 'complete' if runtime['status'] == 'ready' and not missing_data else 'partial',

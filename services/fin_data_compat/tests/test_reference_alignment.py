@@ -6,19 +6,21 @@ from compat.registry import DRAFT_OPERATIONS, OPERATIONS, PREFIX, catalog
 
 
 def test_native_and_draft_states_partition_all_reference_identities():
+    from compat.registry import reference
     native={(op.method,op.path) for op in OPERATIONS}
     drafts={(op.method,op.path) for op in DRAFT_OPERATIONS}
     assert len(native)==len(OPERATIONS)
     assert len(drafts)==len(DRAFT_OPERATIONS)
     assert not native & drafts
-    assert len(native | drafts)==300
+    assert len(native | drafts)==len(reference()['operations'])==309
 
 
 def test_published_routes_and_catalog_match_reference_order_and_hierarchy():
-    reference=json.loads((Path(__file__).parents[1]/'contracts/reference_catalog.json').read_text())['operations']
+    from compat.registry import reference as full_reference
+    reference=full_reference()['operations']
     indexed={(op['method'],op['path']):op for op in reference}
     rows=catalog()['operations']
-    assert len(rows)==300
+    assert len(rows)==len(reference)==309
     assert [row['id'] for row in rows]==[row['id'] for row in reference]
     for row,source in zip(rows,reference):
         assert row['path']==PREFIX+source['path']

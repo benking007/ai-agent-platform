@@ -148,14 +148,17 @@ def _row_alert(row: Any) -> dict[str, Any]:
 
 
 def seed_default_checks() -> int:
-    """INSERT IGNORE 默认五维规则。返回新插入行数（约数）。"""
+    """INSERT OR IGNORE 默认五维规则。返回新插入行数（约数）。"""
+    from jobs.sync_definitions import ensure_sqlite_ops_schema
+
+    ensure_sqlite_ops_schema()
     conn = get_connection()
     inserted = 0
     try:
         cur = conn.cursor()
         for item in DEFAULT_CHECKS:
             cur.execute(
-                "INSERT IGNORE INTO `ops_quality_checks` "
+                "INSERT OR IGNORE INTO `ops_quality_checks` "
                 "(`scope`, `name`, `check_type`, `rule`, `threshold`, `schedule`, `enabled`) "
                 "VALUES (%s, %s, %s, %s, %s, %s, 1)",
                 (

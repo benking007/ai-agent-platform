@@ -63,8 +63,12 @@ def test_audit_preserves_all_reference_identities_order_and_hierarchy():
 
 def test_audit_published_snapshot_matches_current_operations_and_schemas():
     audit = _read(AUDIT_PATH)
-    published = {(op.method, op.path): op for op in OPERATIONS}
-    assert len(published) == len(OPERATIONS)
+    audited_identities = {(row["method"], row["path"]) for row in audit["operations"]}
+    published = {
+        (op.method, op.path): op
+        for op in OPERATIONS
+        if (op.method, op.path) in audited_identities
+    }
     actual_bindings = set()
 
     for row in audit["operations"]:

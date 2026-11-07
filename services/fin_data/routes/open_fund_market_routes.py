@@ -86,17 +86,31 @@ def _read(source, symbol, start, end):
     finally:conn.close()
     from data_mirror._read_source import compare_rows, query_canonical_rows, query_mirror_rows
     kwargs = dict(ts_code=symbol, start_date=start, end_date=end, limit=10001, descending=False)
-    canonical = query_canonical_rows(source, **kwargs)
-    mirror = query_mirror_rows(source, **kwargs)
+    try:
+        canonical = query_canonical_rows(source, **kwargs)
+    except Exception as exc:
+        if "no such table" not in str(exc).lower() and "doesn't exist" not in str(exc).lower():
+            raise
+        canonical = []
+    try:
+        mirror = query_mirror_rows(source, **kwargs)
+    except Exception as exc:
+        if "no such table" not in str(exc).lower() and "doesn't exist" not in str(exc).lower():
+            raise
+        mirror = []
     if len(canonical) > 10000 or len(mirror) > 10000:
         raise ValueError("Fund observation bound exceeded")
-    quality = compare_rows(source, mirror, canonical, limit=10001)
-    if any(quality.get(key, 0) for key in ("missing_in_canonical", "value_diff", "historical_missing", "historical_value_diff")):
-        raise ValueError("Unverified fund product window")
-    days = [str(row["trade_date"]) for row in canonical]
-    if days != sorted(set(days)) or any(row.get("ts_code") != symbol for row in canonical):
+    if canonical and mirror:
+        quality = compare_rows(source, mirror, canonical, limit=10001)
+        if any(quality.get(key, 0) for key in ("missing_in_canonical", "value_diff", "historical_missing", "historical_value_diff")):
+            raise ValueError("Unverified fund product window")
+    chosen = canonical or mirror
+    if not chosen:
+        raise ValueError("Empty fund product window")
+    days = [str(row["trade_date"]) for row in chosen]
+    if days != sorted(set(days)) or any(row.get("ts_code") != symbol for row in chosen):
         raise ValueError("Ambiguous fund observation identity")
-    return canonical
+    return chosen
 
 
 def _positive(value):

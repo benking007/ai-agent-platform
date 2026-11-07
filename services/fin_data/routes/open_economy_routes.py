@@ -75,33 +75,39 @@ def read_rows(conn,kind,start,end,codes):
     if kind in {'money','pmi','cpi','ppi'}:
         try:
             cached=tushare_macro_cache.read(conn,kind,start,end,codes)
+        except LookupError:
+            cached=None
         except Exception as exc:
             # Absence of the explicit new cache schema may fall back to proven
             # old fields. Integrity/permission/query errors must not be hidden.
             if (getattr(exc,'args',()) and exc.args[0]==1146) or 'no such table: open_tushare' in str(exc):cached=None
             else:raise
         if cached is not None:return cached
-        if kind=='pmi':
-            raise LookupError('legacy_pmi_mapping_not_verified')
         definitions={'money':{'m1_yoy':'m1YoyPct','m2_yoy':'m2YoyPct'},'cpi':{'cpi_yoy':'yoy'},'ppi':{'ppi_yoy':'yoy'}}
         names=[PMI[code][0] for code in (codes or PMI)] if kind=='pmi' else list(definitions[kind])
         if kind=='pmi' and codes and not set(codes)<=set(PMI):raise LookupError('unsupported_indicator')
         result={}
         month_start=start[:8]+'01'
-        for name in names:
-            cur.execute('SELECT obs_date,value,unit,source FROM cn_macro_monthly WHERE indicator=%s AND obs_date>=%s AND obs_date<=%s ORDER BY obs_date LIMIT 20001',(name,month_start,end))
-            source=[dict(row) for row in cur.fetchall()]
-            if len(source)>20000:raise LookupError('window_too_large')
-            for row in source:
-                if row['unit']!='%' or row['source'] not in {'tushare','问财'}:raise ValueError('macro source/unit mismatch')
-                observed=date.fromisoformat(day(row['obs_date']))
-                period_end=date(observed.year,observed.month,monthrange(observed.year,observed.month)[1]).isoformat()
-                if not start<=period_end<=end:continue
-                if kind=='pmi':
-                    code=next(code for code,(indicator,_) in PMI.items() if indicator==name)
-                    result[(period_end,code)]=dict(indicatorCode=int(code),indicatorName=PMI[code][1],endDate=period_end,dataValue=number(row['value']))
-                else:
-                    result.setdefault(period_end,{'date':period_end})[definitions[kind][name]]=number(row['value'])
+        try:
+            for name in names:
+                cur.execute('SELECT obs_date,value,unit,source FROM cn_macro_monthly WHERE indicator=%s AND obs_date>=%s AND obs_date<=%s ORDER BY obs_date LIMIT 20001',(name,month_start,end))
+                source=[dict(row) for row in cur.fetchall()]
+                if len(source)>20000:raise LookupError('window_too_large')
+                for row in source:
+                    if row['unit']!='%' or row['source'] not in {'tushare','问财'}:raise ValueError('macro source/unit mismatch')
+                    observed=date.fromisoformat(day(row['obs_date']))
+                    period_end=date(observed.year,observed.month,monthrange(observed.year,observed.month)[1]).isoformat()
+                    if not start<=period_end<=end:continue
+                    if kind=='pmi':
+                        code=next(code for code,(indicator,_) in PMI.items() if indicator==name)
+                        result[(period_end,code)]=dict(indicatorCode=int(code),indicatorName=PMI[code][1],endDate=period_end,dataValue=number(row['value']))
+                    else:
+                        result.setdefault(period_end,{'date':period_end})[definitions[kind][name]]=number(row['value'])
+        except Exception as exc:
+            if (getattr(exc,'args',()) and exc.args[0]==1146) or 'no such table: cn_macro_monthly' in str(exc):
+                raise LookupError('window_not_ready') from exc
+            raise
+        if not result:raise LookupError('window_not_ready')
         return [result[key] for key in sorted(result)]
     if kind=='shibor':
         selected=codes or list(SHIBOR)

@@ -524,9 +524,166 @@ def validate_definition(item: SyncDefinition) -> list[str]:
     return errors
 
 
+_SQLITE_OPS_DDL = """
+CREATE TABLE IF NOT EXISTS ops_jobs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    type TEXT NOT NULL,
+    scope TEXT,
+    status TEXT NOT NULL DEFAULT 'pending',
+    progress INTEGER NOT NULL DEFAULT 0,
+    total INTEGER NOT NULL DEFAULT 0,
+    done INTEGER NOT NULL DEFAULT 0,
+    error TEXT,
+    last_cursor TEXT,
+    processed_key TEXT,
+    retry_count INTEGER NOT NULL DEFAULT 0,
+    max_retry INTEGER NOT NULL DEFAULT 3,
+    priority INTEGER NOT NULL DEFAULT 0,
+    depends_on TEXT,
+    cron_expr TEXT,
+    params TEXT,
+    started_at TEXT,
+    finished_at TEXT,
+    heartbeat_at TEXT,
+    log TEXT,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_jobs_status ON ops_jobs(status);
+CREATE INDEX IF NOT EXISTS idx_jobs_type_status ON ops_jobs(type, status);
+CREATE TABLE IF NOT EXISTS ops_job_steps (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    job_id INTEGER NOT NULL,
+    step_name TEXT NOT NULL,
+    status TEXT,
+    progress INTEGER NOT NULL DEFAULT 0,
+    details TEXT,
+    started_at TEXT,
+    finished_at TEXT,
+    UNIQUE(job_id, step_name)
+);
+CREATE TABLE IF NOT EXISTS ops_job_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    job_id INTEGER NOT NULL,
+    step_id INTEGER,
+    level TEXT,
+    message TEXT,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_job_logs_job_id ON ops_job_logs(job_id);
+CREATE TABLE IF NOT EXISTS ops_quality_checks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    scope TEXT NOT NULL,
+    name TEXT NOT NULL,
+    check_type TEXT NOT NULL,
+    rule TEXT,
+    threshold TEXT,
+    schedule TEXT,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    UNIQUE(scope, name)
+);
+CREATE TABLE IF NOT EXISTS ops_quality_results (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    check_id INTEGER NOT NULL,
+    run_at TEXT NOT NULL,
+    scope TEXT,
+    result TEXT NOT NULL,
+    score REAL,
+    details TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_quality_results_check_run ON ops_quality_results(check_id, run_at);
+CREATE TABLE IF NOT EXISTS ops_quality_alerts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    result_id INTEGER NOT NULL,
+    level TEXT,
+    message TEXT,
+    channel TEXT,
+    sent_at TEXT,
+    status TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_quality_alerts_result_id ON ops_quality_alerts(result_id);
+CREATE TABLE IF NOT EXISTS ops_sync_definitions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    definition_key TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    dataset TEXT NOT NULL,
+    market TEXT NOT NULL,
+    handler TEXT NOT NULL,
+    cron_expr TEXT,
+    concurrency_key TEXT NOT NULL,
+    source_policy TEXT NOT NULL,
+    watermark_spec TEXT NOT NULL,
+    retry_policy TEXT NOT NULL,
+    rate_limit TEXT NOT NULL,
+    sla TEXT NOT NULL,
+    params TEXT NOT NULL,
+    activation_state TEXT NOT NULL DEFAULT 'registered',
+    enabled INTEGER NOT NULL DEFAULT 0,
+    is_current INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(definition_key, version)
+);
+CREATE INDEX IF NOT EXISTS ix_sync_definition_active
+    ON ops_sync_definitions(is_current, enabled, activation_state);
+CREATE TABLE IF NOT EXISTS ops_sync_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    job_id INTEGER NOT NULL UNIQUE,
+    definition_id INTEGER NOT NULL,
+    definition_key TEXT NOT NULL,
+    definition_version INTEGER NOT NULL,
+    run_key TEXT NOT NULL,
+    dataset TEXT NOT NULL,
+    market TEXT NOT NULL,
+    concurrency_key TEXT NOT NULL,
+    trigger_kind TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    dry_run INTEGER NOT NULL DEFAULT 0,
+    gap_count INTEGER NOT NULL DEFAULT 0,
+    error_class TEXT,
+    error_message TEXT,
+    summary TEXT,
+    started_at TEXT,
+    finished_at TEXT,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(definition_key, definition_version, run_key)
+);
+CREATE TABLE IF NOT EXISTS ops_job_leases (
+    concurrency_key TEXT PRIMARY KEY,
+    owner_token TEXT NOT NULL,
+    job_id INTEGER NOT NULL,
+    acquired_at TEXT NOT NULL,
+    heartbeat_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL
+);
+"""
+
+
+def ensure_sqlite_ops_schema() -> None:
+    """Create the Phase 2a/3 ops tables on the local SQLite database.
+
+    Production MySQL already receives these tables from the checked-in
+    migrations. SQLite development has no equivalent apply step, so the
+    scheduler seed and job poller otherwise fail closed.
+    """
+
+    from core.db_config import is_mysql
+
+    if is_mysql():
+        return
+    conn = get_connection()
+    try:
+        conn.executescript(_SQLITE_OPS_DDL)
+        conn.commit()
+    finally:
+        conn.close()
+
+
 def seed_sync_definitions() -> dict[str, int]:
     """Persist reviewed versions without changing activation/enabled flags."""
 
+    ensure_sqlite_ops_schema()
     conn = get_connection()
     inserted = 0
     updated = 0
@@ -542,12 +699,13 @@ def seed_sync_definitions() -> dict[str, int]:
                 "`concurrency_key`,`source_policy`,`watermark_spec`,`retry_policy`,"
                 "`rate_limit`,`sla`,`params`,`activation_state`,`enabled`,`is_current`) "
                 "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'registered',0,1) "
-                "ON DUPLICATE KEY UPDATE `dataset`=VALUES(`dataset`),`market`=VALUES(`market`),"
-                "`handler`=VALUES(`handler`),`cron_expr`=VALUES(`cron_expr`),"
-                "`concurrency_key`=VALUES(`concurrency_key`),"
-                "`source_policy`=VALUES(`source_policy`),`watermark_spec`=VALUES(`watermark_spec`),"
-                "`retry_policy`=VALUES(`retry_policy`),`rate_limit`=VALUES(`rate_limit`),"
-                "`sla`=VALUES(`sla`),`params`=VALUES(`params`),`is_current`=1",
+                "ON CONFLICT(`definition_key`,`version`) DO UPDATE SET "
+                "`dataset`=excluded.dataset,`market`=excluded.market,"
+                "`handler`=excluded.handler,`cron_expr`=excluded.cron_expr,"
+                "`concurrency_key`=excluded.concurrency_key,"
+                "`source_policy`=excluded.source_policy,`watermark_spec`=excluded.watermark_spec,"
+                "`retry_policy`=excluded.retry_policy,`rate_limit`=excluded.rate_limit,"
+                "`sla`=excluded.sla,`params`=excluded.params,`is_current`=1",
                 (
                     item.key,
                     item.version,

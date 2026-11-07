@@ -321,6 +321,13 @@ def _start_ops_engine(sched) -> None:
 
 def start_scheduler(db_path: Optional[str] = None) -> None:
     # 先清掉上次进程留下的 running，再挂周期扫描。
+    try:
+        from jobs.sync_definitions import ensure_sqlite_ops_schema, seed_sync_definitions
+
+        ensure_sqlite_ops_schema()
+        seed_sync_definitions()
+    except Exception:
+        _log.exception("ops schema/seed before scheduler reload failed")
     _sweep_stale_cron_logs()
     sched = get_scheduler()
     if not sched.running:

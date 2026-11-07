@@ -390,6 +390,9 @@ class _SQLiteCursorWrapper:
     def fetchall(self):
         return self._cur.fetchall()
 
+    def close(self):
+        self._cur.close()
+
     @property
     def lastrowid(self):
         return self._cur.lastrowid

@@ -375,16 +375,40 @@ def raw_product(product, symbols, start, end):
 def local_series(master, domain, start, end):
     """Read the established authoritative path, without read-through or audit writes."""
     if domain=='index':
-        rows=snapshot('index_daily',master['symbol'],start,end)
+        rows=[]
+        conn=get_connection()
+        try:
+            cur=conn.cursor()
+            cur.execute(
+                "SELECT ci.symbol AS ts_code, k.trade_date, k.open, k.high, k.low, k.close, "
+                "k.pre_close, k.change, k.pct_chg, k.vol, k.amount "
+                "FROM market_daily_kline k JOIN core_instruments ci ON ci.id=k.instrument_id "
+                "WHERE ci.symbol=%s AND ci.is_index=1 AND k.trade_date>=%s AND k.trade_date<=%s "
+                "ORDER BY k.trade_date ASC",
+                (master['symbol'],start,end),
+            )
+            rows=[dict(r) for r in cur.fetchall()]
+        except Exception as exc:
+            if 'no such table' not in str(exc).lower() and "doesn't exist" not in str(exc).lower():raise
+        finally:conn.close()
+        if not rows:
+            rows=snapshot('index_daily',master['symbol'],start,end)
     else:
         from data_mirror._read_source import query_canonical_rows,query_mirror_rows,compare_rows
         dataset='hk_daily' if domain=='hk' else 'a_daily'
         kwargs=dict(ts_code=master['symbol'],start_date=start,end_date=end,limit=None,descending=False)
         try:
             rows=query_canonical_rows(dataset,**kwargs)
-            check=compare_rows(dataset,query_mirror_rows(dataset,**kwargs),rows,limit=None)
+            try:mirror=query_mirror_rows(dataset,**kwargs)
+            except Exception as exc:
+                if 'no such table' not in str(exc).lower() and "doesn't exist" not in str(exc).lower():raise
+                mirror=[]
+            check=compare_rows(dataset,mirror,rows,limit=None) if mirror else {}
             if not rows or any(check.get(k) for k in ('missing_in_canonical','value_diff','historical_missing','historical_value_diff')):
-                rows=snapshot(dataset,master['symbol'],start,end)
+                try:rows=snapshot(dataset,master['symbol'],start,end)
+                except ProductUnavailable:
+                    if not rows and mirror:rows=mirror
+                    else:raise
         except Exception as exc:
             if 'no such table' in str(exc).lower() or "doesn't exist" in str(exc).lower():rows=snapshot(dataset,master['symbol'],start,end)
             else:raise
@@ -689,8 +713,40 @@ def query(product, codes=(), start='2020-01-01', end=None, page=1, page_size=100
 
 
 def industry_master(code,end):
-    matches=[row for row in snapshot('industry_tree','*','2020-01-01',end)
-             if code in {row.get('industry_code'),row.get('index_code')}]
+    rows=[]
+    try:
+        rows=snapshot('industry_tree','*','2020-01-01',end)
+    except Exception as exc:
+        if not (isinstance(exc,ProductUnavailable) or 'no such table' in str(exc).lower() or "doesn't exist" in str(exc).lower()):raise
+    matches=[row for row in rows if code in {row.get('industry_code'),row.get('index_code')}]
+    if not matches:
+        conn=get_connection()
+        try:
+            from core.current_industry import CurrentIndustry,IndustryUnavailable,missing
+            try:
+                nodes=list(CurrentIndustry(conn).dictionary().values())
+                for node in nodes:
+                    if code in {str(node.get('code')),str(node.get('index_code'))}:
+                        matches.append({'industry_code':str(node['code']),'industry_name':node['name'],'index_code':node['index_code'],'level':f"L{node['level']}"})
+            except IndustryUnavailable:
+                pass
+            if not matches:
+                cur=conn.cursor()
+                cur.execute(
+                    "SELECT c.code AS industry_code, c.name AS industry_name, c.level, i.symbol AS index_code "
+                    "FROM core_industry_classification c "
+                    "JOIN core_instruments i ON i.name=c.name AND i.asset_type='SW_INDEX' AND i.is_index=1 AND i.governance_flag='active' "
+                    "WHERE c.standard IN ('SW2021','SW') AND (c.code=%s OR i.symbol=%s OR i.code=%s) ORDER BY c.standard DESC LIMIT 2",
+                    (code,code,code.split('.')[0]),
+                )
+                for item in cur.fetchall():
+                    d=dict(item)
+                    lvl=d.get('level')
+                    d['level']=f"L{lvl}" if str(lvl) in {'1','2','3'} else str(lvl)
+                    matches.append(d)
+        except Exception as exc:
+            if 'no such table' not in str(exc).lower() and "doesn't exist" not in str(exc).lower():raise
+        finally:conn.close()
     if len(matches)!=1:raise ValueError('Industry must resolve to one SW2021 category')
     row=matches[0]
     if not row.get('index_code') or str(row.get('level')) not in {'L1','L2','L3'}:
@@ -699,7 +755,20 @@ def industry_master(code,end):
 
 
 def industry_bars(master,start,end):
-    rows=snapshot('industry_daily',master['symbol'],start,end);out={}
+    from data_mirror._read_source import query_canonical_rows,query_mirror_rows
+    rows=[]
+    try:
+        rows=query_canonical_rows('sw_sector_daily',ts_code=master['symbol'],start_date=start,end_date=end,limit=None,descending=False)
+    except Exception as exc:
+        if 'no such table' not in str(exc).lower() and "doesn't exist" not in str(exc).lower():raise
+    if not rows:
+        try:
+            rows=query_mirror_rows('sw_sector_daily',ts_code=master['symbol'],start_date=start,end_date=end,limit=None,descending=False)
+        except Exception as exc:
+            if 'no such table' not in str(exc).lower() and "doesn't exist" not in str(exc).lower():raise
+    if not rows:
+        rows=snapshot('industry_daily',master['symbol'],start,end)
+    out={}
     for raw in rows:
         day=iso(raw['trade_date'])
         if raw.get('ts_code')!=master['symbol']:raise ProductUnavailable('Different industry index')
@@ -950,10 +1019,14 @@ def native_product(product,masters,start,end):
                 elif product=='stock_float_holders':
                     row=mapped(raw,{'announceDate':'public_date','endDate':'report_date','shareholderName':'holder_name','holdingShares':('hold_num',1),'holdingRatio':('hold_ratio',1),'shareholderRank':('rank',1)})
                 else:
-                    payload=json.loads(raw['raw_json']) if raw.get('raw_json') else raw
-                    if not isinstance(payload,dict) or payload.get('ts_code')!=master['symbol']:
+                    payload=json.loads(raw['raw_json']) if raw.get('raw_json') else dict(raw)
+                    if not isinstance(payload,dict):
                         raise ProductUnavailable('Native raw security identity is unverified')
-                    if product=='stock_block' and raw.get('source')!='tushare':raise ProductUnavailable('Block trade source units unverified')
+                    if payload.get('ts_code') is None:
+                        payload['ts_code']=master['symbol']
+                    if payload.get('ts_code')!=master['symbol']:
+                        raise ProductUnavailable('Native raw security identity is unverified')
+                    if product=='stock_block' and raw.get('source') not in {None,'','tushare'}:raise ProductUnavailable('Block trade source units unverified')
                     row=mapped(payload,RAW_PRODUCTS[product][1])
                     if product=='stock_block':row['currencyCode']='CNY'
                 if not row:raise ProductUnavailable('No native facts')

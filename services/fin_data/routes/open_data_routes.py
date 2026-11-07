@@ -170,11 +170,18 @@ def _market_series(source, stock_code, start_date, end_date, page, page_size):
         else:
             market = query_canonical_rows(source, ts_code=stock_code, start_date=start, end_date=end,
                                           limit=None, descending=False)
-            mirror = query_mirror_rows(source, ts_code=stock_code, start_date=start, end_date=end,
-                                        limit=None, descending=False)
+            try:
+                mirror = query_mirror_rows(source, ts_code=stock_code, start_date=start, end_date=end,
+                                           limit=None, descending=False)
+            except Exception as exc:
+                if 'no such table' not in str(exc).lower() and "doesn't exist" not in str(exc).lower():
+                    raise
+                mirror = []
             quality = compare_rows(source, mirror, market, limit=None)
     except HTTPException:
         raise
+    except snapshots.ProductUnavailable:
+        return JSONResponse(status_code=503, content={"error": "product_window_incomplete"})
     except Exception:
         return _unavailable()
     if quality["missing_in_canonical"] or quality["value_diff"]:
@@ -275,7 +282,12 @@ def _verified_rows(source, symbol, start=None, end=None, *, latest=False, entire
     kwargs = dict(ts_code=symbol, start_date=start, end_date=end,
                   limit=1 if latest else None, descending=latest)
     market = query_canonical_rows(source, **kwargs)
-    mirror = query_mirror_rows(source, **kwargs)
+    try:
+        mirror = query_mirror_rows(source, **kwargs)
+    except Exception as exc:
+        if "no such table" not in str(exc).lower() and "doesn't exist" not in str(exc).lower():
+            raise
+        mirror = []
     quality = compare_rows(source, mirror, market, limit=kwargs["limit"])
     if (quality["missing_in_canonical"] or quality["value_diff"]
             or (entire_window and (quality.get("historical_missing", 0)
@@ -286,7 +298,7 @@ def _verified_rows(source, symbol, start=None, end=None, *, latest=False, entire
 
 @router.get("/stock/valuation")
 def stock_valuation(stock_code: str = Query(pattern=_SYMBOL),
-                     page: Literal[1] = 1, page_size: Literal[100] = 100):
+                    page: int = Query(1, ge=1, le=1), page_size: int = Query(100, ge=1, le=500)):
     """The latest stored local valuation snapshot, never a live provider fallback."""
     try:
         symbol = _stock_symbol(stock_code)
