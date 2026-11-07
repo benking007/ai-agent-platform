@@ -52,7 +52,7 @@ def pages(call, api, kwargs):
     raise CollectionError("Collection exceeds bounded record count")
 
 
-def collect(dataset, subject, start, end, *, call=None, sync_mirrors=False):
+def collect(dataset, subject, start, end, *, call=None, sync_mirrors=False, metadata_only=False):
     if dataset not in store.DATASETS:
         raise ValueError("Dataset is not approved")
     start, end = store.iso(start), store.iso(end)
@@ -132,7 +132,8 @@ def collect(dataset, subject, start, end, *, call=None, sync_mirrors=False):
         raise CollectionError("Collection exceeds bounded record count")
     if sync_mirrors:
         sync_existing_mirrors(dataset, output)
-    return store.save_snapshot(dataset, subject, start, end, output)
+    use_watermark = metadata_only or (sync_mirrors and dataset in store.CANONICAL_BACKED_DATASETS)
+    return store.save_snapshot(dataset, subject, start, end, output, metadata_only=use_watermark)
 
 
 def sync_existing_mirrors(dataset, rows):
@@ -267,6 +268,10 @@ def main():
     parser.add_argument("--init", action="store_true")
     parser.add_argument("--init-mirrors", action="store_true", help="Explicitly initialize existing mirror worker tables")
     parser.add_argument("--sync-mirrors", action="store_true")
+    parser.add_argument("--metadata-only", action="store_true", help="Store only lightweight canonical watermark metadata without open_market_record JSON rows")
+    parser.add_argument("--prune", action="store_true", help="Prune superseded snapshots and redundant canonical JSON rows")
+    parser.add_argument("--max-age-hours", type=float, default=48.0)
+    parser.add_argument("--keep-latest", type=int, default=1)
     parser.add_argument("--sqlite", help="Isolated local database; never selects configured remote DB")
     parser.add_argument("--token-file", help="Operator-managed token text/RTF; token stays in memory")
     parser.add_argument("--build-screenings",help="Offline full traded-universe daily calculation (YYYY-MM-DD)")
@@ -298,18 +303,21 @@ def main():
             if args.build_screenings:
                 from core.open_market_screening import build
                 print(json.dumps({"methodology":"platform-daily-screen-v1","snapshots":build(args.build_screenings)}))
+            if args.prune:
+                pruned = store.prune_snapshots(max_age_hours=args.max_age_hours, keep_latest=args.keep_latest, drop_canonical_records=True)
+                print(json.dumps({"prune": pruned}, ensure_ascii=False))
             if jobs:
                 call = client
                 if call is None:
                     from clients.tushare_client_pool import call
-                report = {"jobs": run_jobs(jobs, call=call, force=args.force, sync_mirrors=args.sync_mirrors), "provider_calls": client.calls if client else None, "database_scope": "local_sqlite" if args.sqlite else "configured_database"}
+                report = {"jobs": run_jobs(jobs, call=call, force=args.force, sync_mirrors=args.sync_mirrors), "provider_calls": client.calls if client else None, "database_scope": "local_sqlite" if args.sqlite else "local_configured"}
                 if args.report:
                     Path(args.report).write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
                 print(json.dumps(report, ensure_ascii=False))
                 if any(job["status"] == "failed" for job in report["jobs"]):
                     raise SystemExit(1)
-            elif not args.init and not args.init_mirrors and not args.build_screenings:
-                parser.error("Specify --init, --dataset or --config")
+            elif not args.init and not args.init_mirrors and not args.build_screenings and not args.prune:
+                parser.error("Specify --init, --prune, --dataset or --config")
     finally:
         if client:
             client.close()

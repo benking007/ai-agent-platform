@@ -685,3 +685,93 @@ def test_hk_native_9_endpoints_api_310_to_318_on_open_service(canonical_stack):
     assert ggt_m.json()["data"][0]["month"] == "202601"
     assert ggt_m.json()["data"][0]["totalBuyAmt"] == 540.0
     assert ggt_m.json()["data"][0]["dayBuyAmt"] == 270.0
+
+
+def test_batch3_canonical_watermark_mode_and_snapshot_pruning(canonical_stack):
+    import core.open_market_products as omp
+    from scripts.open_market_runtime import collect_market
+
+    client, headers, settings = canonical_stack
+
+    # 1. Simulate legacy duplicate snapshots in open_market_record (2 versions of a_daily, 1 of hk_daily, 2 of stock_names)
+    omp.save_snapshot(
+        "a_daily",
+        "000001.SZ",
+        "2026-01-05",
+        "2026-01-05",
+        [{"ts_code": "000001.SZ", "trade_date": "20260105", "open": 10.0, "high": 10.5, "low": 9.8, "close": 10.2, "vol": 1000.0, "amount": 1020.0}],
+        captured_at="2026-01-05T10:00:00+00:00",
+    )
+    omp.save_snapshot(
+        "a_daily",
+        "000001.SZ",
+        "2026-01-05",
+        "2026-01-06",
+        [
+            {"ts_code": "000001.SZ", "trade_date": "20260105", "open": 10.0, "high": 10.5, "low": 9.8, "close": 10.2, "vol": 1000.0, "amount": 1020.0},
+            {"ts_code": "000001.SZ", "trade_date": "20260106", "open": 10.2, "high": 10.8, "low": 10.1, "close": 10.5, "vol": 1200.0, "amount": 1260.0},
+        ],
+        captured_at="2026-01-06T10:00:00+00:00",
+    )
+    omp.save_snapshot(
+        "stock_names",
+        "000001.SZ",
+        "1900-01-01",
+        "2026-01-05",
+        [{"ts_code": "000001.SZ", "start_date": "19910403", "name": "深发展A", "change_reason": "首发"}],
+        captured_at="2026-01-05T10:00:00+00:00",
+    )
+    omp.save_snapshot(
+        "stock_names",
+        "000001.SZ",
+        "1900-01-01",
+        "2026-01-06",
+        [
+            {"ts_code": "000001.SZ", "start_date": "19910403", "name": "深发展A", "change_reason": "首发"},
+            {"ts_code": "000001.SZ", "start_date": "20120802", "name": "平安银行", "change_reason": "更名"},
+        ],
+        captured_at="2026-01-06T10:00:00+00:00",
+    )
+
+    with closing(omp.get_connection()) as conn:
+        before_records = conn.execute("SELECT COUNT(*) AS n FROM open_market_record").fetchone()["n"]
+        assert before_records == 6
+
+    # 2. Prune superseded snapshots and drop canonical-backed open_market_record JSON rows
+    pruned = omp.prune_snapshots(max_age_hours=0, keep_latest=1, drop_canonical_records=True)
+    assert pruned["deleted_snapshots"] == 2
+    assert pruned["converted_canonical_watermarks"] == 1
+    assert pruned["deleted_records"] == 4  # 1 old a_daily + 2 converted a_daily + 1 old stock_names
+
+    with closing(omp.get_connection()) as conn:
+        # Only the 2 latest stock_names JSON rows remain in open_market_record; a_daily has 0 JSON rows!
+        remaining_records = conn.execute("SELECT COUNT(*) AS n FROM open_market_record").fetchone()["n"]
+        assert remaining_records == 2
+        a_daily_records = conn.execute(
+            "SELECT COUNT(*) AS n FROM open_market_record r JOIN open_market_snapshot s ON s.snapshot_id=r.snapshot_id WHERE s.dataset='a_daily'"
+        ).fetchone()["n"]
+        assert a_daily_records == 0
+
+    # 3. Runtime collector on canonical dataset writes watermark-only (0 open_market_record rows) without Tushare call
+    quality_report = collect_market("a_daily", "000001.SZ", "2026-01-05", "2026-01-06")
+    assert quality_report["quality"]["status"] == "ready"
+    assert quality_report["quality"]["row_count"] == 2
+    with closing(omp.get_connection()) as conn:
+        a_daily_records_after = conn.execute(
+            "SELECT COUNT(*) AS n FROM open_market_record r JOIN open_market_snapshot s ON s.snapshot_id=r.snapshot_id WHERE s.dataset='a_daily'"
+        ).fetchone()["n"]
+        assert a_daily_records_after == 0
+
+    # 4. Verify API endpoints continue to serve both canonical-watermark datasets and non-canonical snapshot datasets
+    r_quote = client.post(
+        "/api/compat/v1/stock/unadjusted-quotes",
+        json={"stockCode": "000001.SZ", "beginDate": "2026-01-05", "endDate": "2026-01-06"},
+        headers=headers,
+    )
+    assert r_quote.status_code == 200, r_quote.text
+    assert len(r_quote.json()["data"]) == 2
+    assert r_quote.json()["data"][1]["closePrice"] == 10.5
+
+    r_ready = client.get("/ops/readiness", headers={"Authorization": "Bearer " + settings.ops_token})
+    assert r_ready.status_code == 200
+    assert r_ready.json()["status"] == "ready"

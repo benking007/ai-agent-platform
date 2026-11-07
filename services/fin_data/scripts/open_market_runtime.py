@@ -72,7 +72,15 @@ def financial(kind,symbol,start,end):
 def collect_market(dataset,subject,start,end):
     from crawl.crawl_open_market_products import collect
     if dataset in {'etf_daily','etf_factor'}:start='1990-01-01'
-    snapshot_id=collect(dataset,subject,start,end,sync_mirrors=dataset in {'a_daily','a_daily_basic','a_factor','hk_daily','industry_daily'})
+    is_canonical = dataset in market.CANONICAL_BACKED_DATASETS
+    local_rows = market.canonical_dataset_rows(dataset, subject, start, end) if is_canonical else []
+    snapshot_id = None
+    if is_canonical and local_rows:
+        latest_day = max(market.iso(r.get('trade_date')) for r in local_rows if r.get('trade_date'))
+        if latest_day >= end:
+            snapshot_id = market.save_snapshot(dataset, subject, start, end, local_rows, metadata_only=True)
+    if snapshot_id is None:
+        snapshot_id=collect(dataset,subject,start,end,sync_mirrors=dataset in {'a_daily','a_daily_basic','a_factor','hk_daily','industry_daily'},metadata_only=is_canonical and bool(local_rows))
     with get_connection() as conn:
         cur=conn.cursor();cur.execute('SELECT * FROM open_market_snapshot WHERE snapshot_id=%s',(snapshot_id,));batch=dict(cur.fetchone())
     # The same whole-window reader used by APIs checks manifest count/bytes.
@@ -103,6 +111,7 @@ def collect_market(dataset,subject,start,end):
 def main():
     parser=argparse.ArgumentParser(description=__doc__);sub=parser.add_subparsers(dest='command',required=True)
     sub.add_parser('migrate')
+    pr=sub.add_parser('prune');pr.add_argument('--max-age-hours',type=float,default=48.0);pr.add_argument('--keep-latest',type=int,default=1);pr.add_argument('--keep-canonical-records',action='store_true')
     cls=sub.add_parser('cls');cls.add_argument('--kind',choices=['membership','plate'],required=True);cls.add_argument('--scope',required=True)
     sub.add_parser('cls-universe')
     rf=sub.add_parser('rt-feed');rf.add_argument('--kind',choices=['a','index','industry'],required=True)
@@ -123,6 +132,9 @@ def main():
         from core.open_announcement_catalog import migrate as catalog_migrate
         with get_connection() as conn:market.initialize(conn);financial_migrate(conn);catalog_migrate(conn)
         print(json.dumps({'schemas_installed':['market-snapshot-v1','financial-archive-v1','announcement-catalog-v1']}));return
+    elif args.command=='prune':
+        pruned=market.prune_snapshots(max_age_hours=args.max_age_hours,keep_latest=args.keep_latest,drop_canonical_records=not args.keep_canonical_records)
+        print(json.dumps({'prune':pruned},ensure_ascii=False,separators=(',',':')));return
     elif args.command=='rt-feed':
         from core.open_market_realtime import collect_feed
         result=collect_feed(args.kind)

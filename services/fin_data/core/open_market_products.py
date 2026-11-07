@@ -139,6 +139,38 @@ DATASET_UNITS={
  'rt_index':{'vol':'待核验，不发布股数','amount':'人民币元'},
 }
 
+CANONICAL_BACKED_DATASETS = {
+ 'a_daily': 'a_daily',
+ 'a_daily_basic': 'a_daily_basic',
+ 'a_factor': 'adj_factor',
+ 'hk_daily': 'hk_daily',
+ 'industry_daily': 'sw_sector_daily',
+ 'etf_daily': 'etf_daily',
+ 'etf_factor': 'adj_factor',
+}
+
+
+def canonical_dataset_rows(dataset, subject, start, end):
+    """Read authoritative canonical/mirror rows for a canonical-backed dataset."""
+    source = CANONICAL_BACKED_DATASETS.get(dataset)
+    if source is None:
+        return []
+    from data_mirror._read_source import query_canonical_rows, query_mirror_rows
+    s_date, e_date = iso(start), iso(end)
+    rows = []
+    try:
+        rows = query_canonical_rows(source, ts_code=subject, start_date=s_date, end_date=e_date, limit=None, descending=False)
+    except Exception as exc:
+        if 'no such table' not in str(exc).lower() and "doesn't exist" not in str(exc).lower():
+            raise
+    if not rows:
+        try:
+            rows = query_mirror_rows(source, ts_code=subject, start_date=s_date, end_date=e_date, limit=None, descending=False)
+        except Exception as exc:
+            if 'no such table' not in str(exc).lower() and "doesn't exist" not in str(exc).lower():
+                raise
+    return rows
+
 class ProductUnavailable(ValueError):
     """Data coverage is not attested by a completed collection snapshot."""
 
@@ -168,8 +200,15 @@ def initialize(conn=None):
         if owned:conn.close()
 
 
-def save_snapshot(dataset, subject, start, end, rows, *, provider='tushare', conn=None, commit=True, captured_at=None):
-    """Atomically publish a complete, independently collected source result."""
+def save_snapshot(dataset, subject, start, end, rows, *, provider='tushare', conn=None, commit=True, captured_at=None, metadata_only=False):
+    """Atomically publish a complete, independently collected source result.
+
+    When ``metadata_only=True`` (used for datasets backed by canonical ``market_*``
+    / ``mirror_*`` tables), only the lightweight watermark header and metadata are
+    persisted in ``open_market_snapshot`` / ``open_market_snapshot_meta``, and any
+    redundant JSON rows for ``(dataset, subject)`` in ``open_market_record`` are
+    purged.
+    """
     if dataset not in DATASETS or len(rows)>200000 or iso(start)>iso(end):raise ValueError('Invalid snapshot')
     if provider!=expected_provider(dataset):raise ValueError('Only reviewed provider facts are accepted')
     encoded={};encoded_bytes=0
@@ -185,14 +224,30 @@ def save_snapshot(dataset, subject, start, end, rows, *, provider='tushare', con
     try:
         if commit:conn.execute('BEGIN')
         cur=conn.cursor()
-        for key,payload in encoded.items():
-            digest=hashlib.sha256((identity+'\n'+key+'\n'+payload).encode()).hexdigest()
-            cur.execute('INSERT INTO open_market_record (snapshot_id,record_key,payload,payload_hash) VALUES (%s,%s,%s,%s)',(identity,key,payload,digest))
+        if metadata_only:
+            cur.execute(
+                'DELETE FROM open_market_record WHERE snapshot_id IN '
+                '(SELECT snapshot_id FROM open_market_snapshot WHERE dataset=%s AND subject=%s)',
+                (dataset, subject),
+            )
+        else:
+            for key,payload in encoded.items():
+                digest=hashlib.sha256((identity+'\n'+key+'\n'+payload).encode()).hexdigest()
+                cur.execute('INSERT INTO open_market_record (snapshot_id,record_key,payload,payload_hash) VALUES (%s,%s,%s,%s)',(identity,key,payload,digest))
         cur.execute('INSERT INTO open_market_snapshot (snapshot_id,dataset,subject,start_date,end_date,captured_at,row_count,provider) VALUES (%s,%s,%s,%s,%s,%s,%s,%s)',
                     (identity,dataset,subject,iso(start),iso(end),captured_at or datetime.now(timezone.utc).isoformat(),len(encoded),provider))
+        coverage_meta = {
+            'start': iso(start),
+            'end': iso(end),
+            'scope': subject,
+            'complete_provider_window': not dataset.startswith('issuer_event_'),
+            **({'complete_local_governed_announcement_catalog_window': True} if dataset.startswith('issuer_event_') else {}),
+            **({'storage_mode': 'canonical_watermark'} if metadata_only else {}),
+            'historical_point_in_time': False,
+        }
+        schema_ver = 'market-watermark-v1' if metadata_only else 'market-snapshot-v1'
         cur.execute('INSERT INTO open_market_snapshot_meta (snapshot_id,provider_api,unit_spec,coverage_spec,schema_version) VALUES (%s,%s,%s,%s,%s)',
-                    (identity,DATASETS[dataset][0],json.dumps(DATASET_UNITS.get(dataset,{}),ensure_ascii=False),json.dumps({'start':iso(start),'end':iso(end),'scope':subject,'complete_provider_window':not dataset.startswith('issuer_event_'),
-                     **({'complete_local_governed_announcement_catalog_window':True} if dataset.startswith('issuer_event_') else {}),'historical_point_in_time':False}), 'market-snapshot-v1'))
+                    (identity,DATASETS[dataset][0],json.dumps(DATASET_UNITS.get(dataset,{}),ensure_ascii=False),json.dumps(coverage_meta,ensure_ascii=False),schema_ver))
         if commit:conn.commit()
     except BaseException:
         if commit:conn.rollback()
@@ -207,11 +262,29 @@ def snapshot(dataset, subject, start, end, *, connection=None):
     conn=connection or get_connection()
     try:
         cur=conn.cursor()
-        cur.execute('SELECT snapshot_id,row_count,provider FROM open_market_snapshot WHERE dataset=%s AND subject=%s AND start_date<=%s AND end_date>=%s ORDER BY captured_at DESC,snapshot_id DESC LIMIT 1',
+        cur.execute('SELECT snapshot_id,row_count,provider,start_date,end_date FROM open_market_snapshot WHERE dataset=%s AND subject=%s AND start_date<=%s AND end_date>=%s ORDER BY captured_at DESC,snapshot_id DESC LIMIT 1',
                     (dataset,subject,iso(start),iso(end)))
         header=cur.fetchone()
         if not header or header['provider']!=expected_provider(dataset):raise ProductUnavailable('No complete source snapshot')
         if type(header['row_count']) is not int or not 0<=header['row_count']<=200000:raise ProductUnavailable('Invalid snapshot manifest size')
+        cur.execute('SELECT schema_version,coverage_spec FROM open_market_snapshot_meta WHERE snapshot_id=%s',(header['snapshot_id'],))
+        meta=cur.fetchone()
+        is_watermark=False
+        if meta:
+            meta_dict=dict(meta)
+            if meta_dict.get('schema_version')=='market-watermark-v1':
+                is_watermark=True
+            else:
+                try:
+                    cov=json.loads(meta_dict.get('coverage_spec') or '{}')
+                    is_watermark=cov.get('storage_mode')=='canonical_watermark'
+                except Exception:
+                    is_watermark=False
+        if is_watermark and dataset in CANONICAL_BACKED_DATASETS:
+            rows=canonical_dataset_rows(dataset,subject,header['start_date'],header['end_date'])
+            if header['row_count']>0 and not rows:
+                raise ProductUnavailable('Canonical authority missing attested watermark rows')
+            return rows
         from core.db_config import is_mysql
         byte_length='LENGTH(payload)' if is_mysql() else 'LENGTH(CAST(payload AS BLOB))'
         cur.execute('SELECT COUNT(*) AS n,COALESCE(SUM('+byte_length+'),0) AS bytes FROM open_market_record WHERE snapshot_id=%s',(header['snapshot_id'],))
@@ -225,6 +298,99 @@ def snapshot(dataset, subject, start, end, *, connection=None):
         return records
     finally:
         if owned:conn.close()
+
+
+def prune_snapshots(*, max_age_hours=48, keep_latest=1, drop_canonical_records=True, conn=None, commit=True):
+    """Prune superseded snapshots and redundant JSON rows for canonical-backed datasets."""
+    if keep_latest < 1:
+        raise ValueError('keep_latest must be at least 1')
+    owned = conn is None
+    conn = conn or get_connection()
+    deleted_snapshots = 0
+    deleted_records = 0
+    converted_watermarks = 0
+    try:
+        if commit:
+            conn.execute('BEGIN')
+        cur = conn.cursor()
+        cur.execute('SELECT snapshot_id, dataset, subject, start_date, end_date, row_count, captured_at FROM open_market_snapshot ORDER BY dataset, subject, captured_at DESC, snapshot_id DESC')
+        all_snaps = [dict(r) for r in cur.fetchall()]
+        by_scope: dict[tuple[str, str], list[dict]] = {}
+        for snap in all_snaps:
+            by_scope.setdefault((snap['dataset'], snap['subject']), []).append(snap)
+
+        now = datetime.now(timezone.utc)
+        stale_ids: list[str] = []
+        retained_snaps: list[dict] = []
+        for (_ds, _subj), group in by_scope.items():
+            for idx, snap in enumerate(group):
+                if idx < keep_latest:
+                    retained_snaps.append(snap)
+                    continue
+                if max_age_hours is not None and max_age_hours > 0:
+                    try:
+                        stamp = datetime.fromisoformat(str(snap['captured_at']).replace('Z', '+00:00'))
+                        if stamp.tzinfo is None:
+                            stamp = stamp.replace(tzinfo=timezone.utc)
+                        if (now - stamp).total_seconds() < max_age_hours * 3600:
+                            retained_snaps.append(snap)
+                            continue
+                    except Exception:
+                        pass
+                stale_ids.append(snap['snapshot_id'])
+
+        for sid in stale_ids:
+            cur.execute('SELECT COUNT(*) AS n FROM open_market_record WHERE snapshot_id=%s', (sid,))
+            deleted_records += int((dict(cur.fetchone() or {})).get('n') or 0)
+            cur.execute('DELETE FROM open_market_record WHERE snapshot_id=%s', (sid,))
+            cur.execute('DELETE FROM open_market_snapshot_meta WHERE snapshot_id=%s', (sid,))
+            cur.execute('DELETE FROM open_market_snapshot WHERE snapshot_id=%s', (sid,))
+            deleted_snapshots += 1
+
+        if drop_canonical_records:
+            for snap in retained_snaps:
+                ds = snap['dataset']
+                if ds not in CANONICAL_BACKED_DATASETS:
+                    continue
+                sid = snap['snapshot_id']
+                cur.execute('SELECT COUNT(*) AS n FROM open_market_record WHERE snapshot_id=%s', (sid,))
+                rec_count = int((dict(cur.fetchone() or {})).get('n') or 0)
+                if rec_count == 0:
+                    continue
+                c_rows = canonical_dataset_rows(ds, snap['subject'], snap['start_date'], snap['end_date'])
+                if snap['row_count'] > 0 and not c_rows:
+                    continue
+                cur.execute('DELETE FROM open_market_record WHERE snapshot_id=%s', (sid,))
+                deleted_records += rec_count
+                cur.execute('SELECT coverage_spec FROM open_market_snapshot_meta WHERE snapshot_id=%s', (sid,))
+                meta_row = cur.fetchone()
+                cov = {}
+                if meta_row:
+                    try:
+                        cov = json.loads(dict(meta_row).get('coverage_spec') or '{}')
+                    except Exception:
+                        cov = {}
+                cov['storage_mode'] = 'canonical_watermark'
+                cur.execute(
+                    'UPDATE open_market_snapshot_meta SET schema_version=%s, coverage_spec=%s WHERE snapshot_id=%s',
+                    ('market-watermark-v1', json.dumps(cov, ensure_ascii=False), sid),
+                )
+                converted_watermarks += 1
+
+        if commit:
+            conn.commit()
+        return {
+            'deleted_snapshots': deleted_snapshots,
+            'deleted_records': deleted_records,
+            'converted_canonical_watermarks': converted_watermarks,
+        }
+    except BaseException:
+        if commit:
+            conn.rollback()
+        raise
+    finally:
+        if owned:
+            conn.close()
 
 
 def verified_payload(snapshot_id,row):
