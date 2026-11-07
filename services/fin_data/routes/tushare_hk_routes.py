@@ -601,8 +601,12 @@ def hk_quote_daily(
             status=400,
         )
 
-    from data_mirror import MIRROR_ENABLED, get_or_fetch
     norm_code = _norm_hk_symbol(ts_code)
+    local = _local_hk_daily(norm_code, trade_date, start_date, end_date, limit)
+    if local is not None:
+        return local
+
+    from data_mirror import MIRROR_ENABLED, get_or_fetch
     if (MIRROR_ENABLED and norm_code and "," not in norm_code
             and trade_date is None):
         try:
@@ -615,9 +619,6 @@ def hk_quote_daily(
                 return {"count": len(rows), "items": rows, "_mirror": "hk_daily"}
         except Exception:
             pass
-    local = _local_hk_daily(norm_code, trade_date, start_date, end_date, limit)
-    if local is not None:
-        return local
 
     try:
         df = _wrap(

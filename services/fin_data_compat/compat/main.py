@@ -245,11 +245,28 @@ def create_app(settings=None, *, http_client=None):
                     raise APIError(400, 40001, '此接口参数应放在JSON正文中')
                 return await run_query(payload, request)
         else:
+            schema = op.request.model_json_schema()
+            defs = schema.get("$defs", {})
+            array_fields = set()
+            for fname, fspec in schema.get("properties", {}).items():
+                resolved = defs.get(fspec.get("$ref", "").rsplit("/", 1)[-1], fspec)
+                branches = resolved.get("anyOf") or resolved.get("oneOf") or [resolved]
+                if any(b.get("type") == "array" for b in branches if isinstance(b, dict)):
+                    array_fields.add(fname)
+
             async def endpoint(request: Request):
-                if len(request.query_params.multi_items()) != len(set(request.query_params.keys())):
+                non_array_items = [k for k, _ in request.query_params.multi_items() if k not in array_fields]
+                if len(non_array_items) != len(set(non_array_items)):
                     raise APIError(400, 40001, "查询参数不能重复")
                 try:
-                    payload = op.request.model_validate(dict(request.query_params))
+                    qdict = dict(request.query_params)
+                    for af in array_fields:
+                        if af in request.query_params:
+                            vals = request.query_params.getlist(af)
+                            if len(vals) == 1 and "," in vals[0]:
+                                vals = [v for v in vals[0].split(",") if v]
+                            qdict[af] = vals
+                    payload = op.request.model_validate(qdict)
                 except ValueError as exc:
                     raise APIError(400, 40001, "请检查查询参数") from exc
                 return await run_query(payload, request)

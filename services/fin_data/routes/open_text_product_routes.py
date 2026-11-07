@@ -129,6 +129,9 @@ def text_product(kind:str,start:str|None=Query(None,max_length=19),end:str|None=
                           institution=institution,page=page,page_size=page_size)
     except LookupError:return JSONResponse(status_code=503,content={'code':50301,'error':'product_window_incomplete'})
     except ValueError:return JSONResponse(status_code=400,content={'error':'invalid_product_query'})
-    except Exception:return JSONResponse(status_code=503,content={'error':'data_source_unavailable'})
+    except Exception as exc:
+        if (getattr(exc,'args',()) and exc.args[0]==1146) or 'no such table' in str(exc).lower():
+            return JSONResponse(status_code=503,content={'code':50301,'error':'product_window_incomplete'})
+        return JSONResponse(status_code=503,content={'error':'data_source_unavailable'})
     finally:
         if conn is not None:conn.close()

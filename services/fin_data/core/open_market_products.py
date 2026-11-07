@@ -645,7 +645,8 @@ def technical_product(product,masters,domain,start,end):
     for master in masters:
         bars=adjusted_bars(master,domain,warm,end,required_start=start)
         for row in calculate(bars):
-            relevant=({'rateOfChange','atr','atrTr','adtm','adtmMa','dkx','kdjK','kdjD','kdjJ','rsi5d','rsi14d','bias','bias6d','bias24d'} if product.endswith('oscillator') else
+            relevant=({'rateOfChange','atr','atrTr','adtm','adtmMa','dkx','kdjK','kdjD','kdjJ','rsi5d','rsi14d','bias','bias6d','bias24d'} if product=='hk_oscillator' else
+                      {'rateOfChange','atr','adtm','kdjK','kdjD','kdjJ','rsi5d','rsi14d','bias','bias6d','bias24d'} if product.endswith('oscillator') else
                       {'bollMid','bollUpper','bollLower','bbibollBbi','bbi','obv','pvt','mfi','ar','br','psy','wad'} if product.endswith('pressure') else
                       {'volumeRatio'} if product.endswith('volume') else
                       {key for key in row if key.startswith('ma') or key in {'expma12','dma','dmaDma','dmaAma','mtm','mtmMtm','trix','trixTrix','trixTrma','priceOscillator','bbi','dmiPdi','dmiMdi','dmiAdx','dmiAdxr'}})
@@ -676,7 +677,8 @@ def return_product(masters,domain,end):
     for master in masters:
         rows=adjusted_bars(master,domain,start,end)
         last=rows[-1];base=date.fromisoformat(last['trade_date']);row=identity_row(master,domain)
-        for label,months in [('1d',0),('1w',0),('1m',1),('3m',3),('6m',6),('1y',12)]:
+        periods=[('1w',0),('1m',1),('3m',3),('6m',6),('1y',12)] if domain=='hk' else [('1d',0),('1w',0),('1m',1),('3m',3),('6m',6),('1y',12)]
+        for label,months in periods:
             year,month=divmod(base.year*12+base.month-1-months,12)
             target=base-timedelta(days=7) if label=='1w' else date(year,month+1,min(base.day,monthrange(year,month+1)[1]))
             candidates=rows[:-1] if label=='1d' else [r for r in rows if r['trade_date']<=target.isoformat()]
@@ -785,7 +787,7 @@ def query(product, codes=(), start='2020-01-01', end=None, page=1, page_size=100
     if start>end or ((date.fromisoformat(end)-date.fromisoformat(start)).days>3660 and product not in {'stock_names','stock_managers'}):raise ValueError('Window must be ordered and at most 3660 days')
     if end>datetime.now(timezone(timedelta(hours=8))).date().isoformat():raise ValueError('Future data is not supported')
     domain='index' if product.startswith('index_') else 'hk' if product.startswith('hk_') else 'stock'
-    allowed_filters={'screen_trend':{'date','cycleType','signalCodes','matchMode','minTrendScore'},'screen_pattern':{'date','cycleType','patternCodes','statusCodes'},'screen_volume':{'date','cycleType','minVolumePriceScore','priceFeedbacks','signalCodes','matchMode'},'flow_screen':{'date','signalCodes','minAmount','maxAmount','matchMode'},'stock_signals':{'date','signalCodes','signalMatchMode'},'market_limit_list':{'limitFlag'},'stock_managers':{'positionStatus'},'stock_core_managers':{'positionStatus'},'industries':{'industryCode','industryName'},'concepts':{'conceptName'},'entities':{'input'},'industry_members_realtime':{'sortColumn','order'},'industry_realtime':{'sortColumn','order','industryLevel'}}.get(product,set())
+    allowed_filters={'screen_trend':{'date','cycleType','signalCodes','matchMode','minTrendScore'},'screen_pattern':{'date','cycleType','patternCodes','statusCodes'},'screen_volume':{'date','cycleType','minVolumePriceScore','priceFeedbacks','signalCodes','matchMode'},'flow_screen':{'date','signalCodes','minAmount','maxAmount','matchMode'},'stock_signals':{'date','signalCodes','signalMatchMode'},'market_limit_list':{'limitFlag'},'stock_managers':{'positionStatus'},'stock_core_managers':{'positionStatus'},'industries':{'industryCode','industryName'},'concepts':{'conceptName'},'entities':{'input'},'industry_members_realtime':{'sortColumn','order'},'industry_realtime':{'sortColumn','order','industryLevel'},'stock_realtime_ext':{'sortColumn','order'}}.get(product,set())
     if product=='index_industry_exposure':allowed_filters={'queryDate','industryLevel','minIndustryWeight'}
     if set(filters)-allowed_filters:raise ValueError('Unsupported filters')
     validate_product_filters(product,filters)
@@ -912,11 +914,15 @@ def industry_master(code,end):
                     "WHERE c.standard IN ('SW2021','SW') AND (c.code=%s OR i.symbol=%s OR i.code=%s) ORDER BY c.standard DESC LIMIT 2",
                     (code,code,code.split('.')[0]),
                 )
+                seen_ind=set()
                 for item in cur.fetchall():
                     d=dict(item)
                     lvl=d.get('level')
                     d['level']=f"L{lvl}" if str(lvl) in {'1','2','3'} else str(lvl)
-                    matches.append(d)
+                    key_ind=(d['industry_code'],d['industry_name'],d['index_code'],d['level'])
+                    if key_ind not in seen_ind:
+                        seen_ind.add(key_ind)
+                        matches.append(d)
         except Exception as exc:
             if 'no such table' not in str(exc).lower() and "doesn't exist" not in str(exc).lower():raise
             raise ProductUnavailable('No complete source snapshot') from exc
@@ -1061,7 +1067,8 @@ def index_summary(masters,end):
                    '1Y':('sharpeRatio1Y','annualVolatility1Y','latest1YAnnualYield'),
                    '3Y':('sharpeRatio3Y','last3YAnnualVolatility','last3YAnnualizedYield')}[label]
             row[names[1]]=vol*100
-            row[names[2]]=((bars[-1]['close']/bars[-n-1]['close'])**(252/n)-1)*100
+            yield_val=((bars[-1]['close']/bars[-n-1]['close'])**(252/n)-1)*100
+            row[names[2]]=str(yield_val) if names[2]=='latest6MAnnualizedYield' else yield_val
             if vol>0:row[names[0]]=mean(sample)*252/vol
         for name,n in [('oneDayReturn',1),('weeklyReturn',5),('oneMRETURNPct',21),('threeMonthReturn',63),('halfYearReturn',126),('oneYearReturn',252),('return3Y',756)]:
             if len(bars)>n:row[name]=(bars[-1]['close']/bars[-n-1]['close']-1)*100
@@ -1211,7 +1218,8 @@ def native_product(product,masters,start,end):
     except Exception as exc:
         # A new deployment can legitimately omit a legacy store; this does not
         # invoke any network fallback and still requires a completed snapshot.
-        if 'no such table' in str(exc).lower() or "doesn't exist" in str(exc).lower():return None
+        msg=str(exc).lower()
+        if any(k in msg for k in ('no such table',"doesn't exist",'no such column','unknown column')):return None
         raise
     finally:conn.close()
 

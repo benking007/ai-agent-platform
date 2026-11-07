@@ -64,6 +64,12 @@ def canonical_stack(tmp_path, monkeypatch):
     findata_db = str(tmp_path / "findata.sqlite3")
     monkeypatch.setenv("DB_TYPE", "sqlite")
     monkeypatch.setenv("DB_SQLITE_PATH", findata_db)
+    monkeypatch.delenv("TUSHARE_TOKEN", raising=False)
+    monkeypatch.delenv("TUSHARE_TOKEN_FILE", raising=False)
+    monkeypatch.delenv("FIN_DATA_TUSHARE_TOKEN_FILE", raising=False)
+    import clients.tushare_client_pool as tcp
+    tcp.reset_for_test()
+    monkeypatch.setattr(tcp, "_read_env_token", lambda: "")
     monkeypatch.setattr(db_conn, "DB_SQLITE_PATH", findata_db)
     monkeypatch.setattr(db_conn, "is_mysql", lambda: False)
 

@@ -31,9 +31,9 @@ def admission(conn, principal, key, day, reference_id, level, default_units, *, 
     if scope:
         try:
             scopes=json.loads(scope["scopes_json"])
-            if (not isinstance(scopes,list) or len(scopes)>300
+            if (not isinstance(scopes,list) or len(scopes)>318
                     or any(not isinstance(item,str) or not re.fullmatch(r"api-[0-9]{3}",item)
-                           or not 1<=int(item[4:])<=300 for item in scopes)
+                           or not 1<=int(item[4:])<=318 for item in scopes)
                     or len(scopes)!=len(set(scopes))):
                 raise ValueError("invalid explicit scope list")
         except (ValueError,TypeError) as exc:

@@ -20,6 +20,7 @@ def read(number:int,query_json:str=Query(max_length=20000)):
   result['source']='native_hk_margin_v1'
   return result
  except (ValueError,TypeError,KeyError):return JSONResponse(status_code=400,content={'error':'invalid_product_query'})
+ except LookupError:return JSONResponse(status_code=503,content={'code':50301,'error':'product_window_incomplete'})
  except Exception:return JSONResponse(status_code=503,content={'error':'verified_product_unavailable'})
  finally:
   if conn is not None:conn.close()

@@ -163,6 +163,7 @@ def query(conn,number,values):
     for code in codes:
         master=market.resolve(code,'stock');symbols.append(master['symbol'])
         try:rows.extend(company(conn,number,master,start,end,subject))
+        except market.ProductUnavailable:raise
         except ValueError as exc:raise market.ProductContractError('Stored forecast violates its original source contract') from exc
         if len(rows)>20000:raise ValueError('Split consensus window, never truncate')
     rows.sort(key=lambda row:(row['publishDate'],row['stockCode'],row.get('forecastYear',0)));offset=(page-1)*size

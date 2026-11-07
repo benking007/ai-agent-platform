@@ -22,6 +22,7 @@ def read(number:int,query_json:str=Query(max_length=20000)):
   if result is None:result=cache.read(conn,number,q)
   result['source']='native_stock_signals_v1';return result
  except (ValueError,TypeError,KeyError):return JSONResponse(status_code=400,content={'error':'invalid_stock_signal_query'})
+ except LookupError:return JSONResponse(status_code=503,content={'code':50301,'error':'product_window_incomplete'})
  except Exception:return JSONResponse(status_code=503,content={'error':'verified_stock_signal_unavailable'})
  finally:
   if conn is not None:conn.close()

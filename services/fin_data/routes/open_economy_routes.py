@@ -178,7 +178,9 @@ def economy(kind:str,start_date:date=date(2020,1,1),end_date:date|None=None,
                     items=rows[(page-1)*page_size:page*page_size])
     except LookupError:
         return JSONResponse(status_code=503,content={'code':50301,'error':'product_window_incomplete'})
-    except Exception:
+    except Exception as exc:
+        if (getattr(exc,'args',()) and exc.args[0]==1146) or 'no such table' in str(exc).lower():
+            return JSONResponse(status_code=503,content={'code':50301,'error':'product_window_incomplete'})
         return JSONResponse(status_code=503,content={'error':'data_source_unavailable'})
     finally:
         if conn is not None:conn.close()

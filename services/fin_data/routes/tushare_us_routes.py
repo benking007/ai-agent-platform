@@ -308,6 +308,10 @@ def us_quote_daily(
             status=400,
         )
 
+    local = _local_us_daily(ts_code, trade_date, start_date, end_date, limit)
+    if local is not None:
+        return local
+
     from data_mirror import MIRROR_ENABLED, get_or_fetch
     if (MIRROR_ENABLED and ts_code and "," not in ts_code
             and trade_date is None):
@@ -321,9 +325,6 @@ def us_quote_daily(
                 return {"count": len(rows), "items": rows, "_mirror": "us_daily"}
         except Exception:
             pass
-    local = _local_us_daily(ts_code, trade_date, start_date, end_date, limit)
-    if local is not None:
-        return local
 
     try:
         df = _wrap(

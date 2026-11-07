@@ -163,6 +163,7 @@ def query(number,values):
     output=[];proof=[]
     for code in codes:
         try:row,stocks,evidence=quote(code)
+        except market.ProductUnavailable:raise
         except (ValueError,TypeError,KeyError):raise market.ProductContractError('Stored CLS quote contract invalid') from None
         proof.append(dict(conceptCode=row['conceptCode'],**evidence))
         if number==130:
