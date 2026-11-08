@@ -546,8 +546,8 @@ def local_series(master, domain, start, end):
         try:
             cur=conn.cursor()
             cur.execute(
-                "SELECT ci.symbol AS ts_code, k.trade_date, k.open, k.high, k.low, k.close, "
-                "k.pre_close, k.change, k.pct_chg, k.vol, k.amount "
+                "SELECT ci.symbol AS ts_code, k.trade_date, k.`open`, k.`high`, k.`low`, k.`close`, "
+                "k.pre_close, k.`change`, k.pct_chg, k.vol, k.amount "
                 "FROM market_daily_kline k JOIN core_instruments ci ON ci.id=k.instrument_id "
                 "WHERE ci.symbol=%s AND ci.is_index=1 AND k.trade_date>=%s AND k.trade_date<=%s "
                 "ORDER BY k.trade_date ASC",

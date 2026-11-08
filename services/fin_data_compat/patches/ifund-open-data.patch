@@ -32607,10 +32607,10 @@ index 0000000..24eddc9
 +        return 273, list(unique.values()), evidence, 'em-semiannual-reported-indicators-yuan-v1'
 diff --git a/backend/app/open_data/product_routes.py b/backend/app/open_data/product_routes.py
 new file mode 100644
-index 0000000..162f208
+index 0000000..54da955
 --- /dev/null
 +++ b/backend/app/open_data/product_routes.py
-@@ -0,0 +1,35 @@
+@@ -0,0 +1,115 @@
 +"""Fixed internal reads for persisted, independently collected fund products."""
 +from __future__ import annotations
 +
@@ -32620,6 +32620,77 @@ index 0000000..162f208
 +
 +from .product_contracts import contracts
 +from .product_store import query_product
++
++
++def _base_fallback(product, query):
++    """Fallback to canonical iFund base tables when open_fund_product_batch has no batch."""
++    from app import db as database  # pylint: disable=import-outside-toplevel
++    from .product_contracts import validate_query  # pylint: disable=import-outside-toplevel
++    validate_query(product, query)
++    if query.get("beginDate") or query.get("endDate"):
++        raise LookupError("Historical window requires explicit product batch")
++    codes = query.get("fundCodes") or ([query["fundCode"]] if query.get("fundCode") else [])
++    if not codes:
++        raise LookupError("No fund selector")
++    page, size = query.get("pageNum", 1), query.get("pageSize", 100)
++    with database.get_db().transaction(read_only=True):
++        code_filter = [("fund_code", f"in.({','.join(codes)})" if len(codes) > 1 else f"eq.{codes[0]}")]
++        master_filter = [("code", f"in.({','.join(codes)})" if len(codes) > 1 else f"eq.{codes[0]}")]
++        masters = {r["code"]: r for r in database.select("funds", master_filter)}
++        exts = {r["fund_code"]: r for r in database.select("fund_basic_ext", code_filter)}
++        details = {r["fund_code"]: r for r in database.select("fund_details", code_filter)}
++    rows = []
++    if product == 243:
++        for code in sorted(codes):
++            ext = exts.get(code)
++            if not ext:
++                raise LookupError("Missing fund_basic_ext")
++            found = False
++            for field, label in (("management_fee", "管理费"), ("custodian_fee", "托管费"), ("sales_service_fee", "销售服务费")):
++                val = ext.get(field)
++                if val is not None:
++                    found = True
++                    rows.append({"fundCode": code, "chargeCategoryDesc": label, "chargeRateMin": float(val),
++                                 "chargeRateMax": float(val), "chargeUnit": 6, "dataSource": ext.get("source") or "ifund"})
++            if not found:
++                raise LookupError("No fee facts in fund_basic_ext")
++        method = ["base-fund_basic_ext-v1"]
++    elif product == 244:
++        for code in sorted(codes):
++            ext = exts.get(code, {})
++            det = details.get(code, {})
++            mst = masters.get(code, {})
++            company = ext.get("management") or det.get("fund_company")
++            est = ext.get("found_date") or det.get("establish_date")
++            if not company or not est:
++                raise LookupError("Missing company or establish_date in base tables")
++            rows.append({"fundCode": code, "fundName": mst.get("name") or det.get("fund_name"),
++                         "companyName": company, "companyNameFull": company, "establishDate": str(est)[:10]})
++        method = ["base-company-profile-v1"]
++    elif product == 253:
++        for code in sorted(codes):
++            det = details.get(code)
++            if not det:
++                raise LookupError("Missing fund_details")
++            item = {"fundCode": code}
++            if det.get("trade_date"):
++                item["endDate"] = str(det["trade_date"])[:10]
++            for period, target in (("1m", "1m"), ("3m", "3m"), ("6m", "6m"), ("1y", "1y"), ("3y", "3y"), ("5y", "5y"), ("ytd", "Ytd")):
++                if det.get(f"return_{period}") is not None:
++                    item[f"return{target}"] = float(det[f"return_{period}"])
++            for metric, prefix in (("volatility", "volatilityAnn"), ("sharpe", "sharpeRatio"), ("max_drawdown", "maxDrawdown")):
++                for period in ("1y", "3y", "5y"):
++                    if det.get(f"{metric}_{period}") is not None:
++                        item[f"{prefix}{period}"] = float(det[f"{metric}_{period}"])
++            if len(item) <= 2:
++                raise LookupError("No return/risk measures in fund_details")
++            rows.append(item)
++        method = ["base-fund_details-v1"]
++    else:
++        raise LookupError("No base fallback for product")
++    offset = (page - 1) * size
++    return {"items": rows[offset:offset + size], "total": len(rows), "page": page, "page_size": size,
++            "source": "ifund_products", "method_version": method}
 +
 +
 +def register_product_routes(bp):
@@ -32637,7 +32708,21 @@ index 0000000..162f208
 +            query = json.loads(text)
 +            if not isinstance(query, dict):
 +                raise ValueError("Expected object")
-+            return jsonify(query_product(product, query))
++            if product in {142, 143}:
++                from .product_etf_generation import query as etf_query  # pylint: disable=import-outside-toplevel
++                return jsonify(etf_query(product, query))
++            if product == 252:
++                from .product_manager_history import query as history_query  # pylint: disable=import-outside-toplevel
++                return jsonify(history_query(query))
++            if product in {263, 267}:
++                from .product_concepts import query as concept_query  # pylint: disable=import-outside-toplevel
++                return jsonify(concept_query(product, query))
++            try:
++                return jsonify(query_product(product, query))
++            except LookupError:
++                if product in {243, 244, 253}:
++                    return jsonify(_base_fallback(product, query))
++                raise
 +        except (ValueError, KeyError, TypeError):
 +            return jsonify({"error": "invalid_request"}), 400
 +        except LookupError:

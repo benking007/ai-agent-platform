@@ -682,11 +682,35 @@ def ensure_sqlite_ops_schema() -> None:
 
 def seed_sync_definitions() -> dict[str, int]:
     """Persist reviewed versions without changing activation/enabled flags."""
+    from core.db_config import is_mysql
 
     ensure_sqlite_ops_schema()
     conn = get_connection()
     inserted = 0
     updated = 0
+    upsert_sql = (
+        "INSERT INTO `ops_sync_definitions` "
+        "(`definition_key`,`version`,`dataset`,`market`,`handler`,`cron_expr`,"
+        "`concurrency_key`,`source_policy`,`watermark_spec`,`retry_policy`,"
+        "`rate_limit`,`sla`,`params`,`activation_state`,`enabled`,`is_current`) "
+        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'registered',0,1) "
+        + (
+            "ON DUPLICATE KEY UPDATE `dataset`=VALUES(`dataset`),`market`=VALUES(`market`),"
+            "`handler`=VALUES(`handler`),`cron_expr`=VALUES(`cron_expr`),"
+            "`concurrency_key`=VALUES(`concurrency_key`),"
+            "`source_policy`=VALUES(`source_policy`),`watermark_spec`=VALUES(`watermark_spec`),"
+            "`retry_policy`=VALUES(`retry_policy`),`rate_limit`=VALUES(`rate_limit`),"
+            "`sla`=VALUES(`sla`),`params`=VALUES(`params`),`is_current`=1"
+            if is_mysql()
+            else "ON CONFLICT(`definition_key`,`version`) DO UPDATE SET "
+            "`dataset`=excluded.dataset,`market`=excluded.market,"
+            "`handler`=excluded.handler,`cron_expr`=excluded.cron_expr,"
+            "`concurrency_key`=excluded.concurrency_key,"
+            "`source_policy`=excluded.source_policy,`watermark_spec`=excluded.watermark_spec,"
+            "`retry_policy`=excluded.retry_policy,`rate_limit`=excluded.rate_limit,"
+            "`sla`=excluded.sla,`params`=excluded.params,`is_current`=1"
+        )
+    )
     try:
         cur = conn.cursor()
         for item in SYNC_DEFINITIONS:
@@ -694,18 +718,7 @@ def seed_sync_definitions() -> dict[str, int]:
             if errors:
                 raise ValueError(f"invalid sync definition {item.key}: {errors}")
             cur.execute(
-                "INSERT INTO `ops_sync_definitions` "
-                "(`definition_key`,`version`,`dataset`,`market`,`handler`,`cron_expr`,"
-                "`concurrency_key`,`source_policy`,`watermark_spec`,`retry_policy`,"
-                "`rate_limit`,`sla`,`params`,`activation_state`,`enabled`,`is_current`) "
-                "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'registered',0,1) "
-                "ON CONFLICT(`definition_key`,`version`) DO UPDATE SET "
-                "`dataset`=excluded.dataset,`market`=excluded.market,"
-                "`handler`=excluded.handler,`cron_expr`=excluded.cron_expr,"
-                "`concurrency_key`=excluded.concurrency_key,"
-                "`source_policy`=excluded.source_policy,`watermark_spec`=excluded.watermark_spec,"
-                "`retry_policy`=excluded.retry_policy,`rate_limit`=excluded.rate_limit,"
-                "`sla`=excluded.sla,`params`=excluded.params,`is_current`=1",
+                upsert_sql,
                 (
                     item.key,
                     item.version,
