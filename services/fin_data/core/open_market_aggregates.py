@@ -290,7 +290,37 @@ def query(conn,number,values):
     end=values.get('endDate') or current_day();start=values.get('beginDate') or (end if number in {125,144} else '2020-01-01');rows=[]
     for code in codes:
         master=market.resolve(code,'index') if number==159 else market.industry_master(code,end)
-        for raw in market.snapshot('aggregate_'+str(number),master['symbol'],start,end):
+        try:
+            snap_rows=market.snapshot('aggregate_'+str(number),master['symbol'],start,end)
+        except market.ProductUnavailable:
+            if number!=145:raise
+            own_conn=conn is None
+            c=conn or market.get_connection()
+            try:
+                _,members=industry(code,current_day())
+                cur=c.cursor()
+                ph=','.join(['%s']*len(members))
+                warm=str(int(start[:4])-2)+'-01-01'
+                cur.execute("SELECT i.symbol,f.statement_type,f.end_date,f.ann_date,f.report_type,f.items_json FROM fundamental_financial_statement f JOIN core_instruments i ON i.id=f.instrument_id WHERE i.symbol IN ("+ph+") AND f.statement_type IN ('income','bs') AND f.end_date>=%s AND f.end_date<=%s ORDER BY f.ann_date",(*members,warm,end))
+                fetched=cur.fetchall()
+                if not fetched:raise
+                history={symbol:{'income':{},'bs':{}} for symbol in members}
+                fields_map={'income':('total_revenue','revenue','n_income','n_income_attr_p','oper_cost','total_cogs'),'bs':('total_hldr_eqy_exc_min_int','total_hldr_eqy_inc_min_int')}
+                for r in fetched:
+                    d=dict(r);sym=d['symbol'];k=d['statement_type']
+                    payload=json.loads(d['items_json']) if isinstance(d.get('items_json'),str) else dict(d.get('items_json') or {})
+                    per=e.iso(d.get('end_date') or payload.get('end_date'))
+                    pub=e.iso(d.get('ann_date') or payload.get('ann_date'))
+                    clean={key:e.number(payload[key]) for key in fields_map[k] if payload.get(key) is not None}
+                    clean.update(publish_date=pub,end_date=per,report_type=str(d.get('report_type') or payload.get('report_type') or '1'))
+                    history[sym][k][per]=clean
+                computed_rows=prosperity145(history,members,master,start,end)
+                if not computed_rows:raise
+                now_ts=datetime.now(timezone.utc).timestamp()
+                snap_rows=[{'method_version':VERSION,'number':145,'scope_code':master['code'],'row':r,'source_observed_at':now_ts} for r in computed_rows]
+            finally:
+                if own_conn:c.close()
+        for raw in snap_rows:
             if raw.get('method_version')!=VERSION or raw.get('number')!=number or raw.get('scope_code')!=master['code'] or not isinstance(raw.get('row'),dict):raise market.ProductContractError('Aggregate provenance mismatch')
             if type(raw.get('source_observed_at')) not in {int,float} or raw['source_observed_at']+172800<datetime.now(timezone.utc).timestamp():raise market.ProductUnavailable('Underlying aggregate dependencies expired')
             row=raw['row'];businessday=row.get('reportDate') or row.get('publishDate') or row.get('date')

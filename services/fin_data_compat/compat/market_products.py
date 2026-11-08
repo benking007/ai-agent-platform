@@ -375,8 +375,8 @@ def example_for(op):
     if 'patternCodes' in fields:example['patternCodes']=['5']
     if 'limitFlag' in fields:example['limitFlag']=1
     if 'input' in fields:example['input']='分析600570恒生电子'
-    if 'beginDate' in fields:example['beginDate']='2026-01-05'
-    if 'endDate' in fields:example['endDate']='2026-01-09'
+    if 'beginDate' in fields:example['beginDate']='2025-01-01' if product in {'industry_financial_ttm','industry_solvency'} else '2026-01-05'
+    if 'endDate' in fields:example['endDate']='2025-12-31' if product in {'industry_financial_ttm','industry_solvency'} else '2026-01-09'
     if 'page' in fields:example['page']=1
     if 'pageNum' in fields:example['pageNum']=1
     if 'pageSize' in fields:example['pageSize']=20

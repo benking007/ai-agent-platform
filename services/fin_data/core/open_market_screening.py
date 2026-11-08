@@ -80,7 +80,25 @@ def match(actual,wanted,mode):
 
 def query(product,day,filters):
     if product not in DATASETS:raise ValueError('Unknown screening product')
-    rows=store.snapshot(product,'*',day,day);output=[];seen=set()
+    try:
+        rows=store.snapshot(product,'*',day,day)
+    except store.ProductUnavailable:
+        rows=[]
+        warm=(date.fromisoformat(day)-timedelta(days=800)).isoformat()
+        try:
+            roles=store.governed_market()
+        except store.ProductUnavailable:
+            roles={}
+        for symbol,master in sorted(roles.items()):
+            try:
+                bars=store.adjusted_bars(master,'stock',warm,day,required_start=day)
+            except store.ProductUnavailable:
+                continue
+            if not bars or bars[-1]['trade_date']!=day:continue
+            computed=describe(master,bars)
+            rows.append({'ts_code':symbol,'trade_date':day,'methodology':VERSION,'eligible':bool(computed[product]),'items':computed[product]})
+        if not rows:raise
+    output=[];seen=set()
     for raw in rows:
         symbol=raw.get('ts_code')
         if symbol in seen or raw.get('trade_date')!=day or raw.get('methodology')!=VERSION:raise store.ProductUnavailable('Screening scope/methodology mismatch')

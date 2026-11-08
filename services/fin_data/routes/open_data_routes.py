@@ -143,8 +143,19 @@ def _market_series(source, stock_code, start_date, end_date, page, page_size):
         probe=None
         try:
             probe=get_connection();cur=probe.cursor()
-            cur.execute('SELECT COUNT(*) AS n FROM open_market_snapshot WHERE dataset=%s AND subject=%s',(dataset,stock_code))
-            has_new=cur.fetchone()['n']>0
+            cur.execute(
+                "SELECT s.snapshot_id, s.start_date, s.end_date, m.schema_version "
+                "FROM open_market_snapshot s LEFT JOIN open_market_snapshot_meta m ON m.snapshot_id=s.snapshot_id "
+                "WHERE s.dataset=%s AND s.subject=%s ORDER BY s.captured_at DESC, s.snapshot_id DESC",
+                (dataset,stock_code),
+            )
+            snaps=[dict(r) for r in cur.fetchall()]
+            if not snaps:
+                has_new=False
+            elif all(r.get('schema_version')=='market-watermark-v1' for r in snaps) and not any(str(r['start_date'])<=start and str(r['end_date'])>=end for r in snaps):
+                has_new=False
+            else:
+                has_new=True
         except Exception as exc:
             if 'no such table' not in str(exc).lower() and "doesn't exist" not in str(exc).lower():raise
             has_new=False

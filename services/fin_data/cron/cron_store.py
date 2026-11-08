@@ -218,6 +218,36 @@ SOURCE_COMMANDS = {
         "'sample_promote':[{'code':x['stock_code'],'name':x['stock_name'],'score':x['score']} for x in p[:10]],"
         "'sample_retire':[{'code':x['stock_code'],'name':x['stock_name'],'score':x['score']} for x in q[:10]]}, ensure_ascii=False))",
     ],
+    # ---- OpenAPI 318 项接口全量空表定时采集与维护任务组（7大组） ----
+    "rt_a_stock_feed": [_PYTHON, "scripts/open_market_runtime.py", "rt-feed", "--kind", "a"],
+    "rt_index_feed": [_PYTHON, "scripts/open_market_runtime.py", "rt-feed", "--kind", "index"],
+    "rt_industry_feed": [_PYTHON, "scripts/open_market_runtime.py", "rt-feed", "--kind", "industry"],
+    "rt_cls_concept_feed": [_PYTHON, "scripts/open_market_runtime.py", "cls", "--kind", "plate", "--scope", "CLS80006"],
+    "rt_stock_moneyflow": [_PYTHON, "-m", "open_products.stock_signals_worker", "flow-market"],
+    "rt_sz_etf_iopv": [_PYTHON, "-m", "open_products.etf_realtime_worker"],
+    "eod_daily_screens": [
+        _PYTHON, "-c",
+        "import datetime, subprocess, sys; "
+        "d = datetime.date.today().isoformat(); "
+        "sys.exit(subprocess.call([sys.executable, 'scripts/open_market_runtime.py', 'screen', '--date', d]))",
+    ],
+    "eod_cb_and_tail_daily": [
+        _PYTHON, "-c",
+        "import datetime, subprocess, sys; "
+        "d = (datetime.date.today() - datetime.timedelta(days=1)).isoformat(); "
+        "sys.exit(subprocess.call([sys.executable, '-m', 'open_products.tail_worker', 'valuation-latest', '--end', d]))",
+    ],
+    "gov_margin_targets_esg": [_PYTHON, "-m", "open_products.hk_margin_worker", "rates"],
+    "text_news_rolling": [_PYTHON, "-m", "open_products.text_catalog_worker", "news"],
+    "macro_economy_curves": [
+        _PYTHON, "-c",
+        "import datetime, subprocess, sys; "
+        "d = datetime.date.today().isoformat(); "
+        "sys.exit(subprocess.call([sys.executable, '-m', 'open_products.economy_runtime', '--kind', 'yield-curve', '--start', '2020-01-01', '--end', d]))",
+    ],
+    "open_market_prune_daily": [
+        _PYTHON, "scripts/open_market_runtime.py", "prune", "--max-age-hours", "48", "--keep-latest", "1",
+    ],
 }
 
 SOURCE_SQLITE_FALLBACKS = {
@@ -590,6 +620,67 @@ BUILTIN_CRON_TASKS = {
     "us_sparse_fina_daily": {
         "label": "美股稀疏财务预热（每天 07:15，yfinance/SEC）",
         "cron_expr": "15 7 * * *",
+        "enabled": 1,
+    },
+    # ---- 开放平台空表定时采集与维护任务（APScheduler 0-4 = 周一至周五） ----
+    "rt_a_stock_feed": {
+        "label": "开放平台-A股实时日行情流（盘中每2分钟）",
+        "cron_expr": "*/2 9-11,13-15 * * 0-4",
+        "enabled": 1,
+    },
+    "rt_index_feed": {
+        "label": "开放平台-指数实时日行情流（盘中每2分钟）",
+        "cron_expr": "*/2 9-11,13-15 * * 0-4",
+        "enabled": 1,
+    },
+    "rt_industry_feed": {
+        "label": "开放平台-申万行业实时日行情流（盘中每2分钟）",
+        "cron_expr": "*/2 9-11,13-15 * * 0-4",
+        "enabled": 1,
+    },
+    "rt_cls_concept_feed": {
+        "label": "开放平台-财联社概念实时日行情流（盘中每3分钟）",
+        "cron_expr": "*/3 9-11,13-15 * * 0-4",
+        "enabled": 1,
+    },
+    "rt_stock_moneyflow": {
+        "label": "开放平台-全市场个股实时资金流（盘中每2分钟）",
+        "cron_expr": "*/2 9-11,13-15 * * 0-4",
+        "enabled": 1,
+    },
+    "rt_sz_etf_iopv": {
+        "label": "开放平台-深交所ETF实时日行情（盘中每1分钟）",
+        "cron_expr": "*/1 9-11,13-15 * * 0-4",
+        "enabled": 1,
+    },
+    "eod_daily_screens": {
+        "label": "开放平台-趋势/形态/量价每日选股快照（工作日 17:10）",
+        "cron_expr": "10 17 * * 0-4",
+        "enabled": 1,
+    },
+    "eod_cb_and_tail_daily": {
+        "label": "开放平台-可转债与中债久期估值日更（工作日 18:15）",
+        "cron_expr": "15 18 * * 0-4",
+        "enabled": 1,
+    },
+    "gov_margin_targets_esg": {
+        "label": "开放平台-两融标的与ESG评级日更（工作日 19:35）",
+        "cron_expr": "35 19 * * 0-4",
+        "enabled": 1,
+    },
+    "text_news_rolling": {
+        "label": "开放平台-新闻与资讯滚动批次（每5分钟）",
+        "cron_expr": "*/5 * * * *",
+        "enabled": 1,
+    },
+    "macro_economy_curves": {
+        "label": "开放平台-宏观利率与收益率曲线日更（每日 07:30）",
+        "cron_expr": "30 7 * * *",
+        "enabled": 1,
+    },
+    "open_market_prune_daily": {
+        "label": "开放平台-过期快照与权威表冗余JSON清理（每日 03:30）",
+        "cron_expr": "30 3 * * *",
         "enabled": 1,
     },
 }

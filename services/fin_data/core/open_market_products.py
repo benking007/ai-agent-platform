@@ -573,7 +573,8 @@ def local_series(master, domain, start, end):
             if not rows or any(check.get(k) for k in ('missing_in_canonical','value_diff','historical_missing','historical_value_diff')):
                 try:rows=snapshot(dataset,master['symbol'],start,end)
                 except ProductUnavailable:
-                    if not rows and mirror:rows=mirror
+                    if rows:pass
+                    elif mirror:rows=mirror
                     else:raise
         except Exception as exc:
             if 'no such table' in str(exc).lower() or "doesn't exist" in str(exc).lower():rows=snapshot(dataset,master['symbol'],start,end)
@@ -962,7 +963,30 @@ def industry_bars(master,start,end):
 
 
 def member_rows(master,start,end):
-    rows=snapshot('industry_members',master['symbol'],start,end)
+    try:
+        rows=snapshot('industry_members',master['symbol'],start,end)
+    except ProductUnavailable:
+        rows=[]
+        conn=get_connection()
+        try:
+            cur=conn.cursor()
+            cur.execute(
+                "SELECT i.symbol AS ts_code, m.effective_date AS in_date, m.expire_date AS out_date "
+                "FROM core_instrument_industry_map m "
+                "JOIN core_industry_classification c ON c.id=m.industry_id "
+                "JOIN core_instruments i ON i.id=m.instrument_id "
+                "WHERE c.code=%s AND m.level=%s AND i.instrument_type='equity' "
+                "AND i.governance_flag='active' AND i.is_index=0 AND i.market IN ('SH','SZ','BJ') AND i.currency='CNY' "
+                "ORDER BY i.symbol LIMIT 2001",
+                (master['code'],master['level']),
+            )
+            for item in cur.fetchall():
+                d=dict(item)
+                rows.append({'ts_code':d['ts_code'],'l'+str(master['level'])+'_code':master['symbol'],'in_date':d['in_date'],'out_date':d['out_date']})
+        except Exception as exc:
+            if 'no such table' not in str(exc).lower() and "doesn't exist" not in str(exc).lower():raise
+        finally:conn.close()
+        if not rows:raise
     selected=[]
     for raw in rows:
         if raw.get('l'+str(master['level'])+'_code')!=master['symbol']:
@@ -1142,7 +1166,9 @@ def realtime_value(product,master,raw,current,last_session,intraday):
         row={code:master['code'],'industryName' if is_index else 'stockName':master['name'],
              'currentPrice':close,'closePriceYDay':previous,'changeRatio':close/previous-1,'dataTime':observed}
         for public,private in [('openPrice','open'),('highPrice','high'),('lowPrice','low'),('dealMoney','amount')]:
-            if raw.get(private) is not None:row[public]=number(raw[private])
+            if raw.get(private) is not None:
+                val=number(raw[private])
+                row[public]=str(val) if is_index and public=='dealMoney' else val
         # rt_idx_k volume is not documented consistently with the reference
         # shares field. Do not publish an unverified 100x unit conversion.
         if raw.get('vol') is not None and not is_index:
@@ -1928,7 +1954,7 @@ def adjustment_events(masters,start,end):
             row={**identity_row(master,'stock'),'exDate':iso(raw['ex_date'])}
             for public,private in [('cashDividendPerShare','cash_div_tax'),('stockDividendRatio','stk_bo_rate'),('stockTransferRatio','stk_co_rate')]:
                 value=number(raw.get(private))
-                if value is not None:row[public]=value
+                if value is not None:row[public]=value if public=='cashDividendPerShare' else str(value)
             if len(row)<=3:raise ProductUnavailable('No reviewed corporate-action facts')
             output.append(row)
     return output

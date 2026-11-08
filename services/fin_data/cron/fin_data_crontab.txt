@@ -62,3 +62,26 @@ FIN_DATA_DIR=/root/workspace/ai-agent-platform/services/fin_data
 # 40 18 * * 1-5 source $ENV_FILE && cd $FIN_DATA_DIR && PYTHONPATH=$FIN_DATA_DIR python3 crawl/crawl_detail_gap_refresh.py --job bank >> $FIN_DATA_DIR/logs/bank_indicator_daily.log 2>&1
 # 50 18 * * 1-5 source $ENV_FILE && cd $FIN_DATA_DIR && PYTHONPATH=$FIN_DATA_DIR python3 crawl/crawl_detail_gap_refresh.py --job feeder >> $FIN_DATA_DIR/logs/feeder_holdings_daily.log 2>&1
 # 15 7 * * * source $ENV_FILE && cd $FIN_DATA_DIR && PYTHONPATH=$FIN_DATA_DIR python3 crawl/crawl_detail_gap_refresh.py --job us >> $FIN_DATA_DIR/logs/us_sparse_fina_daily.log 2>&1
+
+# ---- 开放平台 (Compat OpenAPI 318项) 定时采集与维护任务组 (UTC+8, vixie 1-5=周一至周五) ----
+# 1. 盘中实时流（09:15-15:05）
+*/2 9-11,13-15 * * 1-5 source $ENV_FILE && cd $FIN_DATA_DIR && PYTHONPATH=$FIN_DATA_DIR python3 scripts/open_market_runtime.py rt-feed --kind a >> $FIN_DATA_DIR/logs/rt_a_stock_feed.log 2>&1
+*/2 9-11,13-15 * * 1-5 source $ENV_FILE && cd $FIN_DATA_DIR && PYTHONPATH=$FIN_DATA_DIR python3 scripts/open_market_runtime.py rt-feed --kind index >> $FIN_DATA_DIR/logs/rt_index_feed.log 2>&1
+*/2 9-11,13-15 * * 1-5 source $ENV_FILE && cd $FIN_DATA_DIR && PYTHONPATH=$FIN_DATA_DIR python3 scripts/open_market_runtime.py rt-feed --kind industry >> $FIN_DATA_DIR/logs/rt_industry_feed.log 2>&1
+*/2 9-11,13-15 * * 1-5 source $ENV_FILE && cd $FIN_DATA_DIR && PYTHONPATH=$FIN_DATA_DIR python3 -m open_products.stock_signals_worker flow-market >> $FIN_DATA_DIR/logs/rt_stock_moneyflow.log 2>&1
+*/1 9-11,13-15 * * 1-5 source $ENV_FILE && cd $FIN_DATA_DIR && PYTHONPATH=$FIN_DATA_DIR python3 -m open_products.etf_realtime_worker >> $FIN_DATA_DIR/logs/rt_sz_etf_iopv.log 2>&1
+# 2. 日终行情与横截面筛选（16:10-20:30）
+10 17 * * 1-5 source $ENV_FILE && cd $FIN_DATA_DIR && PYTHONPATH=$FIN_DATA_DIR python3 scripts/open_market_runtime.py screen --date $(date +\%F) >> $FIN_DATA_DIR/logs/eod_daily_screens.log 2>&1
+15 18 * * 1-5 source $ENV_FILE && cd $FIN_DATA_DIR && PYTHONPATH=$FIN_DATA_DIR python3 -m open_products.tail_worker valuation-latest --end $(date -d '1 day ago' +\%F) >> $FIN_DATA_DIR/logs/eod_cb_and_tail_daily.log 2>&1
+# 3. 两融标的与ESG/概念/一致预期（19:35-20:10）
+35 19 * * 1-5 source $ENV_FILE && cd $FIN_DATA_DIR && PYTHONPATH=$FIN_DATA_DIR python3 -m open_products.hk_margin_worker rates >> $FIN_DATA_DIR/logs/gov_margin_targets_esg.log 2>&1
+# 4. 新闻快讯滚动采集（每5分钟）
+*/5 * * * * source $ENV_FILE && cd $FIN_DATA_DIR && PYTHONPATH=$FIN_DATA_DIR python3 -m open_products.text_catalog_worker news >> $FIN_DATA_DIR/logs/text_news_rolling.log 2>&1
+# 5. 宏观利率与收益率曲线（每日 07:30）
+30 7 * * * source $ENV_FILE && cd $FIN_DATA_DIR && PYTHONPATH=$FIN_DATA_DIR python3 -m open_products.economy_runtime --kind yield-curve --start 2020-01-01 --end $(date +\%F) >> $FIN_DATA_DIR/logs/macro_economy_curves.log 2>&1
+# 6. iFund 公募基金开放产品批次（20:30-22:00）
+30 20 * * 1-5 cd /root/workspace/ifund/backend && venv/bin/python3.12 -m app.open_data.product_worker collect --kind base-master --ttl-seconds 86400 --end $(date +\%F) >> /root/workspace/ifund/backend/logs/open_fund_cron.log 2>&1
+0 21 * * 1-5 cd /root/workspace/ifund/backend && venv/bin/python3.12 -m app.open_data.product_worker collect --kind purchase-status-all --ttl-seconds 300 --end $(date +\%F) >> /root/workspace/ifund/backend/logs/open_fund_cron.log 2>&1
+# 7. 开放平台冗余快照清理与网关诊断清理（每日凌晨 03:30 / 03:45）
+30 3 * * * source $ENV_FILE && cd $FIN_DATA_DIR && PYTHONPATH=$FIN_DATA_DIR python3 scripts/open_market_runtime.py prune --max-age-hours 48 --keep-latest 1 >> $FIN_DATA_DIR/logs/open_market_prune.log 2>&1
+45 3 * * * cd /root/workspace/ai-agent-platform/services/fin_data_compat && PYTHONPATH=. python3 scripts/manage.py prune-diagnostics --days 30 >> $FIN_DATA_DIR/logs/compat_diagnostics_prune.log 2>&1

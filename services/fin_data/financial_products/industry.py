@@ -41,10 +41,12 @@ def load(conn,master,industry_code,start,end,level=None):
         cur.execute('SELECT * FROM fundamental_fina_indicator LIMIT 0')
         columns={item[0] for item in cur.description}
         selected=['instrument_id','end_date','ann_date','q_roe','grossprofit_margin','netprofit_margin','roe','npta','debt_to_assets']
-        selected+=sorted((set(QUARTER_RANKS.values())|set(KEYS.values()))&columns-set(selected))
+        selected+=sorted((set(QUARTER_RANKS.values())|set(KEYS.values())|{'roa'})&columns-set(selected))
         cur.execute('SELECT '+','.join(selected)+' FROM fundamental_fina_indicator WHERE instrument_id IN ('+ph+') AND end_date>=%s AND end_date<=%s ORDER BY end_date LIMIT 100001',(*member_ids,start,end))
         raw=list(cur.fetchall())
         if len(raw)>100000:raise ValueError('Industry metric window exceeds bound')
+        if raw and all(dict(r).get('npta') is None for r in raw):
+            raw=[{**dict(r),'npta':dict(r).get('roa')} if dict(r).get('npta') is None and dict(r).get('roa') is not None else r for r in raw]
     except Exception as exc:
         from core.current_industry import missing
         if not missing(exc):raise
@@ -142,8 +144,27 @@ def income_quarters(conn,mappings,start,end):
                     ','.join('%s' for _ in symbols)+') AND period_end>=%s AND period_end<=%s ORDER BY publish_date LIMIT 100001',
                     (*symbols,warm,end));rows=cur.fetchall()
     except Exception as exc:
-        if getattr(exc,'args',())[0:1]==(1146,) or 'no such table:' in str(exc).lower():return {}
-        raise
+        if getattr(exc,'args',())[0:1]==(1146,) or 'no such table:' in str(exc).lower():rows=[]
+        else:raise
+    if not rows:
+        try:
+            member_ids=sorted({row['instrument_id'] for row in mappings})
+            id_to_symbol={row['instrument_id']:row['symbol'] for row in mappings}
+            ph=','.join(['%s']*len(member_ids))
+            cur.execute("SELECT instrument_id,end_date,ann_date,report_type,items_json FROM fundamental_financial_statement WHERE statement_type='income' AND instrument_id IN ("+ph+") AND end_date>=%s AND end_date<=%s ORDER BY ann_date LIMIT 100001",(*member_ids,warm,end))
+            fallback_rows=[]
+            for raw_stmt in cur.fetchall():
+                stmt=dict(raw_stmt)
+                payload=json.loads(stmt['items_json']) if isinstance(stmt.get('items_json'),str) else dict(stmt.get('items_json') or {})
+                if not isinstance(payload,dict):continue
+                sym=id_to_symbol.get(stmt['instrument_id'])
+                per=e.iso(stmt.get('end_date') or payload.get('end_date'))
+                pub=e.iso(stmt.get('ann_date') or payload.get('ann_date'))
+                fallback_rows.append({'symbol':sym,'period_end':per,'publish_date':pub,'ts_code':payload.get('ts_code') or sym,'end_date':payload.get('end_date') or per,'report_type':stmt.get('report_type') or payload.get('report_type') or '1',**{k:payload.get(k) for k in fields}})
+            rows=fallback_rows
+        except Exception as exc:
+            if getattr(exc,'args',())[0:1]==(1146,) or 'no such table:' in str(exc).lower():return {}
+            raise
     if len(rows)>100000:raise ValueError('Quarterly industry income window exceeds bound')
     now=datetime.now(ZoneInfo('Asia/Shanghai')).date().isoformat();stored={}
     def scalar(value):

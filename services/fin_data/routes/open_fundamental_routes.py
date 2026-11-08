@@ -170,9 +170,27 @@ def _metric_products(product,master,statements,indicators,begin,end,asof):
     return result
 
 
-def _version_products(product,master,archived,begin,end,asof):
+def _version_products(product,master,archived,begin,end,asof,conn=None):
     kind={56:'bs',57:'income',58:'cf'}[product]; seen={}
-    for record in archived:
+    records=list(archived)
+    if not any(r.get('kind')==kind for r in records) and conn is not None:
+        try:
+            cur=conn.cursor()
+            cur.execute('SELECT end_date,ann_date,report_type,items_json FROM fundamental_financial_statement WHERE instrument_id=%s AND statement_type=%s AND end_date>=%s AND end_date<=%s ORDER BY end_date,ann_date LIMIT 1001',(master['id'],kind,begin,end))
+            for raw_stmt in cur.fetchall():
+                stmt=dict(raw_stmt)
+                payload=json.loads(stmt['items_json']) if isinstance(stmt.get('items_json'),str) else dict(stmt.get('items_json') or {})
+                if not isinstance(payload,dict):continue
+                payload.setdefault('ts_code',master['symbol'])
+                payload.setdefault('end_date',stmt.get('end_date'))
+                payload.setdefault('ann_date',stmt.get('ann_date'))
+                payload.setdefault('report_type',stmt.get('report_type') or '1')
+                pub_day=e.iso(payload.get('f_ann_date') or payload.get('ann_date'))
+                per_day=e.iso(payload.get('end_date'))
+                records.append({'kind':kind,'payload':payload,'publish_date':pub_day,'period_end':per_day})
+        except Exception as exc:
+            if not _missing_table(exc):raise
+    for record in records:
         if record['kind']!=kind: continue
         raw=record['payload']; period=e.iso(raw.get('end_date')); publish=e.iso(raw.get('f_ann_date') or raw.get('ann_date'))
         if raw.get('ts_code')!=master['symbol'] or publish!=str(record['publish_date'])[:10] or period!=str(record['period_end'])[:10]: raise ValueError('PIT raw identity mismatch')
@@ -319,7 +337,7 @@ def _single_fundamental_product(product:int,stock_code:str,
                 rows=[];evidence=None
         elif product==77: rows=_valuation_history(conn,master,filter_type,as_of)
         elif product in {48,62}: rows=_supplement_products(product,master,archived,begin.isoformat(),stop,as_of)
-        elif product in e.PIT_FIELDS: rows=_version_products(product,master,archived,begin.isoformat(),stop,as_of)
+        elif product in e.PIT_FIELDS: rows=_version_products(product,master,archived,begin.isoformat(),stop,as_of,conn=conn)
         else:
             statements=_statements(conn,master,start,stop,archived,as_of); indicators=_indicators(conn,master,start,stop,archived,as_of)
             if product==75:

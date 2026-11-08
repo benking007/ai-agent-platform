@@ -272,7 +272,7 @@ def example_for(op):
         return None
     number = int(op.mapper[6:])
     fields, result = op.request.model_fields, {}
-    for single, multiple, value in (("fundCode", "fundCodes", "510300" if number in MARKET | {226, 231, 270, 271, 272} else "110011"),
+    for single, multiple, value in (("fundCode", "fundCodes", "159919" if number == 226 else "510300" if number in MARKET | {231, 270, 271, 272} else "110011"),
                                      ("benchmarkIndexCode", "benchmarkIndexCodes", "000300"),
                                      ("industryCode", "industryCodes", "370000"),
                                      ("conceptCode", "conceptCodes", "CLS82591")):
@@ -295,6 +295,13 @@ def example_for(op):
         result.pop('industryCodes', None)
         result.pop('conceptCodes', None)
         result['fundCodes'] = ['510300']
+    if number in {263, 267}:
+        if 'conceptCode' in fields:
+            result['conceptCode'] = '885338.TI'
+        elif 'conceptCodes' in fields:
+            result['conceptCodes'] = ['885338.TI']
+        if number == 267:
+            result['threshold'] = 10
     if number == 251:
         result["fundManagerName"] = "张坤"
     if number in MARKET and "beginDate" in fields:
