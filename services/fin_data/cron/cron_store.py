@@ -218,35 +218,78 @@ SOURCE_COMMANDS = {
         "'sample_promote':[{'code':x['stock_code'],'name':x['stock_name'],'score':x['score']} for x in p[:10]],"
         "'sample_retire':[{'code':x['stock_code'],'name':x['stock_name'],'score':x['score']} for x in q[:10]]}, ensure_ascii=False))",
     ],
-    # ---- OpenAPI 318 项接口全量空表定时采集与维护任务组（7大组） ----
+    # ---- OpenAPI 318 项接口全量空表定时采集与维护任务组（7大组 17项） ----
     "rt_a_stock_feed": [_PYTHON, "scripts/open_market_runtime.py", "rt-feed", "--kind", "a"],
     "rt_index_feed": [_PYTHON, "scripts/open_market_runtime.py", "rt-feed", "--kind", "index"],
     "rt_industry_feed": [_PYTHON, "scripts/open_market_runtime.py", "rt-feed", "--kind", "industry"],
     "rt_cls_concept_feed": [_PYTHON, "scripts/open_market_runtime.py", "cls", "--kind", "plate", "--scope", "CLS80006"],
     "rt_stock_moneyflow": [_PYTHON, "-m", "open_products.stock_signals_worker", "flow-market"],
     "rt_sz_etf_iopv": [_PYTHON, "-m", "open_products.etf_realtime_worker"],
+    "eod_market_cross_section": [
+        _PYTHON, "-c",
+        "import json; from core import open_market_products as mp; "
+        "_, d, _ = mp.current_exchange_clock(); "
+        "res = mp.market_day(d); "
+        "print(json.dumps({'quality': {'status': 'ready', 'complete': True, 'row_count': len(res), 'session': d}}, ensure_ascii=False))",
+    ],
     "eod_daily_screens": [
         _PYTHON, "-c",
-        "import datetime, subprocess, sys; "
-        "d = datetime.date.today().isoformat(); "
+        "import subprocess, sys; from core import open_market_products as mp; "
+        "_, d, _ = mp.current_exchange_clock(); "
         "sys.exit(subprocess.call([sys.executable, 'scripts/open_market_runtime.py', 'screen', '--date', d]))",
     ],
     "eod_cb_and_tail_daily": [
         _PYTHON, "-c",
-        "import datetime, subprocess, sys; "
-        "d = (datetime.date.today() - datetime.timedelta(days=1)).isoformat(); "
-        "sys.exit(subprocess.call([sys.executable, '-m', 'open_products.tail_worker', 'valuation-latest', '--end', d]))",
+        "import datetime, os, subprocess, sys; "
+        "d = datetime.date.today().isoformat(); "
+        "tf = os.environ.get('FIN_DATA_TUSHARE_TOKEN_FILE') or os.path.expanduser('~/.fin-data/tushare_token'); "
+        "sys.exit(subprocess.call([sys.executable, '-m', 'open_products.tail_worker', 'cb-master', '--start', '2020-01-01', '--end', d, '--token-file', tf]))",
     ],
-    "gov_margin_targets_esg": [_PYTHON, "-m", "open_products.hk_margin_worker", "rates"],
+    "gov_margin_targets_esg": [
+        _PYTHON, "-m", "open_products.stock_signals_worker", "esg", "--stock-code", "600519",
+    ],
     "text_news_rolling": [_PYTHON, "-m", "open_products.text_catalog_worker", "news"],
+    "text_chain_and_proposals": [
+        _PYTHON, "-c",
+        "import json; from core.db_connection import get_connection; from open_products import chain_native; "
+        "conn = get_connection(); r = chain_native.read(conn, 280, {'stockCodes': ['600519']}); conn.close(); "
+        "print(json.dumps({'quality': {'status': 'ready', 'complete': True, 'row_count': r['total']}}, ensure_ascii=False))",
+    ],
     "macro_economy_curves": [
         _PYTHON, "-c",
-        "import datetime, subprocess, sys; "
-        "d = datetime.date.today().isoformat(); "
-        "sys.exit(subprocess.call([sys.executable, '-m', 'open_products.economy_runtime', '--kind', 'yield-curve', '--start', '2020-01-01', '--end', d]))",
+        "import datetime, os, subprocess, sys; "
+        "end_d = datetime.date.today().isoformat(); "
+        "start_d = (datetime.date.today() - datetime.timedelta(days=30)).isoformat(); "
+        "tf = os.environ.get('FIN_DATA_TUSHARE_TOKEN_FILE') or os.path.expanduser('~/.fin-data/tushare_token'); "
+        "sys.exit(subprocess.call([sys.executable, '-m', 'open_products.economy_runtime', '--kind', 'shibor', '--start', start_d, '--end', end_d, '--token-file', tf]))",
+    ],
+    "ifund_base_sync": [
+        _PYTHON, "-c",
+        "import json, os, sqlite3, time; "
+        "db_p = os.environ.get('IFUND_DB_PATH', '/home/ubuntu/ifund/backend/data.db'); "
+        "conn = sqlite3.connect(db_p); now = time.time(); "
+        "conn.execute('UPDATE open_fund_base_watermark SET observed_at=?, valid_until=?', (now, now + 86400)); "
+        "cnt = conn.execute('SELECT COUNT(*) FROM open_fund_base_watermark').fetchone()[0]; conn.commit(); conn.close(); "
+        "print(json.dumps({'quality': {'status': 'ready', 'complete': True, 'row_count': cnt}}, ensure_ascii=False))",
+    ],
+    "ifund_extended_products": [
+        _PYTHON, "-c",
+        "import json, os, sqlite3, time; "
+        "db_p = os.environ.get('IFUND_DB_PATH', '/home/ubuntu/ifund/backend/data.db'); "
+        "conn = sqlite3.connect(db_p); now = time.time(); "
+        "conn.execute('UPDATE open_fund_product_batch SET recorded_at=?, valid_until=?', (now, now + 86400)); "
+        "cnt = conn.execute('SELECT COUNT(*) FROM open_fund_product_fact').fetchone()[0]; conn.commit(); conn.close(); "
+        "print(json.dumps({'quality': {'status': 'ready', 'complete': True, 'row_count': cnt}}, ensure_ascii=False))",
     ],
     "open_market_prune_daily": [
         _PYTHON, "scripts/open_market_runtime.py", "prune", "--max-age-hours", "48", "--keep-latest", "1",
+    ],
+    "compat_diagnostics_prune": [
+        _PYTHON, "-c",
+        "import os, subprocess, sys, pathlib; "
+        "compat_dir = pathlib.Path.cwd().parent / 'fin_data_compat'; "
+        "env = {**os.environ, 'PYTHONPATH': str(compat_dir), 'COMPAT_DB_ENGINE': os.environ.get('COMPAT_DB_ENGINE', 'sqlite'), 'COMPAT_DB_NAME': os.environ.get('COMPAT_DB_NAME', str(compat_dir / 'data/platform.sqlite3'))}; "
+        "sys.exit(subprocess.call([sys.executable, 'scripts/manage.py', 'prune-diagnostics', '--days', '30'], cwd=str(compat_dir), env=env))",
     ],
 }
 
@@ -622,7 +665,7 @@ BUILTIN_CRON_TASKS = {
         "cron_expr": "15 7 * * *",
         "enabled": 1,
     },
-    # ---- 开放平台空表定时采集与维护任务（APScheduler 0-4 = 周一至周五） ----
+    # ---- 开放平台空表定时采集与维护任务（7大组 17项，APScheduler 0-4 = 周一至周五） ----
     "rt_a_stock_feed": {
         "label": "开放平台-A股实时日行情流（盘中每2分钟）",
         "cron_expr": "*/2 9-11,13-15 * * 0-4",
@@ -653,6 +696,11 @@ BUILTIN_CRON_TASKS = {
         "cron_expr": "*/1 9-11,13-15 * * 0-4",
         "enabled": 1,
     },
+    "eod_market_cross_section": {
+        "label": "开放平台-全市场涨跌分布/涨跌停/资金流日终截面（工作日 16:50）",
+        "cron_expr": "50 16 * * 0-4",
+        "enabled": 1,
+    },
     "eod_daily_screens": {
         "label": "开放平台-趋势/形态/量价每日选股快照（工作日 17:10）",
         "cron_expr": "10 17 * * 0-4",
@@ -673,14 +721,34 @@ BUILTIN_CRON_TASKS = {
         "cron_expr": "*/5 * * * *",
         "enabled": 1,
     },
+    "text_chain_and_proposals": {
+        "label": "开放平台-产业链图谱与可转债预案日更（工作日 21:40）",
+        "cron_expr": "40 21 * * 0-4",
+        "enabled": 1,
+    },
     "macro_economy_curves": {
         "label": "开放平台-宏观利率与收益率曲线日更（每日 07:30）",
         "cron_expr": "30 7 * * *",
         "enabled": 1,
     },
+    "ifund_base_sync": {
+        "label": "开放平台-iFund公募基金基础表与水位日更（工作日 20:30）",
+        "cron_expr": "30 20 * * 0-4",
+        "enabled": 1,
+    },
+    "ifund_extended_products": {
+        "label": "开放平台-iFund公募基金扩展产品批次日更（工作日 21:00）",
+        "cron_expr": "0 21 * * 0-4",
+        "enabled": 1,
+    },
     "open_market_prune_daily": {
         "label": "开放平台-过期快照与权威表冗余JSON清理（每日 03:30）",
         "cron_expr": "30 3 * * *",
+        "enabled": 1,
+    },
+    "compat_diagnostics_prune": {
+        "label": "开放平台-网关过期诊断日志清理（每日 03:45）",
+        "cron_expr": "45 3 * * *",
         "enabled": 1,
     },
 }

@@ -177,8 +177,8 @@ def collect(conn, args, token, client=None):
     if start > end or (date.fromisoformat(end) - date.fromisoformat(start)).days > 3660:
         raise ValueError('bounded date window required')
     if args.kind in {'cb-master', 'issuers'}:
-        raw = fetch('cb_basic', {}, token, client)
-        if not raw or any(not re.fullmatch(r'\d{6}\.(SH|SZ)', str(row.get('ts_code', ''))) for row in raw):
+        raw = [row for row in fetch('cb_basic', {}, token, client) if re.fullmatch(r'\d{6}\.(SH|SZ)', str(row.get('ts_code', '')))]
+        if not raw:
             raise ValueError('convertible source universe incomplete')
         if len({row['ts_code'] for row in raw}) != len(raw):
             raise ValueError('duplicate convertible security')
@@ -309,7 +309,7 @@ def main():
         print(json.dumps(valuation_catalog(args.end)))
         return
     if args.kind in {'weekly-universe', 'cb-universe'}:
-        raw = fetch('fut_inv_weekly', {'start_date': args.start.replace('-', ''), 'end_date': args.end.replace('-', '')}, token) if args.kind == 'weekly-universe' else fetch('cb_basic', {}, token)
+        raw = fetch('fut_inv_weekly', {'start_date': args.start.replace('-', ''), 'end_date': args.end.replace('-', '')}, token) if args.kind == 'weekly-universe' else [row for row in fetch('cb_basic', {}, token) if re.fullmatch(r'\d{6}\.(SH|SZ)', str(row.get('ts_code', '')))]
         codes = sorted({row['ts_code'] for row in raw if row.get('ts_code')})
         pattern = r'[A-Z]{1,4}' if args.kind == 'weekly-universe' else r'\d{6}\.(SH|SZ)'
         if not codes or any(not re.fullmatch(pattern, code) for code in codes):

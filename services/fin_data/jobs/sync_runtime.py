@@ -301,7 +301,7 @@ def record_worker_failure(job_id: int, exc: BaseException) -> None:
         return
     finally:
         conn.close()
-    if not row or row.get("status") in {"failed", "partial"}:
+    if not row or dict(row).get("status") in {"failed", "partial"}:
         return
     try:
         _set_run(
@@ -315,28 +315,43 @@ def record_worker_failure(job_id: int, exc: BaseException) -> None:
 
 
 def acquire_lease(concurrency_key: str, job_id: int, *, ttl_seconds: int = 300) -> str:
+    from core.db_config import is_mysql
+
     token = str(uuid.uuid4())
     now = _now()
     expires = now + timedelta(seconds=max(30, int(ttl_seconds)))
     conn = get_connection()
-    try:
-        cur = conn.cursor()
-        cur.execute(
-            "INSERT INTO `ops_job_leases` "
-            "(`concurrency_key`,`owner_token`,`job_id`,`acquired_at`,`heartbeat_at`,`expires_at`) "
-            "VALUES (%s,%s,%s,%s,%s,%s) ON DUPLICATE KEY UPDATE "
+    lease_sql = (
+        "INSERT INTO `ops_job_leases` "
+        "(`concurrency_key`,`owner_token`,`job_id`,`acquired_at`,`heartbeat_at`,`expires_at`) "
+        "VALUES (%s,%s,%s,%s,%s,%s) "
+        + (
+            "ON DUPLICATE KEY UPDATE "
             "`owner_token`=IF(`expires_at`<=VALUES(`acquired_at`),VALUES(`owner_token`),`owner_token`),"
             "`job_id`=IF(`expires_at`<=VALUES(`acquired_at`),VALUES(`job_id`),`job_id`),"
             "`acquired_at`=IF(`expires_at`<=VALUES(`acquired_at`),VALUES(`acquired_at`),`acquired_at`),"
             "`heartbeat_at`=IF(`expires_at`<=VALUES(`acquired_at`),VALUES(`heartbeat_at`),`heartbeat_at`),"
-            "`expires_at`=IF(`expires_at`<=VALUES(`acquired_at`),VALUES(`expires_at`),`expires_at`)",
+            "`expires_at`=IF(`expires_at`<=VALUES(`acquired_at`),VALUES(`expires_at`),`expires_at`)"
+            if is_mysql()
+            else "ON CONFLICT(`concurrency_key`) DO UPDATE SET "
+            "`owner_token`=CASE WHEN `expires_at`<=excluded.acquired_at THEN excluded.owner_token ELSE `owner_token` END,"
+            "`job_id`=CASE WHEN `expires_at`<=excluded.acquired_at THEN excluded.job_id ELSE `job_id` END,"
+            "`acquired_at`=CASE WHEN `expires_at`<=excluded.acquired_at THEN excluded.acquired_at ELSE `acquired_at` END,"
+            "`heartbeat_at`=CASE WHEN `expires_at`<=excluded.acquired_at THEN excluded.heartbeat_at ELSE `heartbeat_at` END,"
+            "`expires_at`=CASE WHEN `expires_at`<=excluded.acquired_at THEN excluded.expires_at ELSE `expires_at` END"
+        )
+    )
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            lease_sql,
             (concurrency_key, token, int(job_id), now, now, expires),
         )
         cur.execute(
             "SELECT owner_token FROM `ops_job_leases` WHERE concurrency_key=%s",
             (concurrency_key,),
         )
-        row = cur.fetchone() or {}
+        row = dict(cur.fetchone() or {})
         conn.commit()
         if row.get("owner_token") != token:
             raise LeaseBusyError(f"concurrency_key busy: {concurrency_key}")

@@ -58,14 +58,24 @@ def flow_selection(body,masters):
 
 
 def flow_rows(body,masters,*,now=None):
+ live_call=now is None
  now=time.time() if now is None else now;by_code={m['code']:m for m in masters}
+ last_session=None;intraday=True
+ if live_call:
+  try:
+   from core import open_market_products as mp
+   _,last_session,intraday=mp.current_exchange_clock()
+  except Exception:
+   pass
  rows=flow_selection(body,masters);result=[]
  for raw in rows:
   code=raw['f12'];master=by_code[code];stamp=raw.get('f124')
-  if type(stamp) is not int or not 0<=now-stamp<120:raise LookupError('Actual quote timestamp is stale/future/missing')
+  if type(stamp) is not int:raise LookupError('Actual quote timestamp is stale/future/missing')
+  day=datetime.fromtimestamp(stamp,timezone(timedelta(hours=8))).date().isoformat()
+  if not (0<=now-stamp<120 or (live_call and not intraday and last_session and day==last_session and stamp<=now+5)):
+   raise LookupError('Actual quote timestamp is stale/future/missing')
   main,large,superlarge=(finite(raw.get(key),signed=True) for key in ('f62','f72','f66'))
   if not math.isclose(main,large+superlarge,abs_tol=1,rel_tol=0.00001):raise ValueError('Main flow is not large plus super-large')
-  day=datetime.fromtimestamp(stamp,timezone(timedelta(hours=8))).date().isoformat()
   result.append((stamp,{'stockCode':code,'stockName':str(raw.get('f14') or master['name']),'date':day,
       'mainNetInflow':main,'largeNetInflow':large,'superLargeNetInflow':superlarge}))
  return result

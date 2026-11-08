@@ -11,7 +11,7 @@ HK='https://www.hkex.com.hk'
 NAMES=HK+'/Services/Trading/Securities/Securities-Lists/Designated-Securities-Eligible-for-Short-Selling?sc_lang=en'
 NEW='https://www2.hkexnews.hk/New-Listings/New-Listing-Information/Main-Board?sc_lang=en'
 MS='https://www.mszq.com/service/rzrq/notice'
-HOSTS={'www.hkex.com.hk','www2.hkexnews.hk','www1.hkexnews.hk','www.mszq.com','www.sse.com.cn','basic.10jqka.com.cn'}
+HOSTS={'www.hkex.com.hk','www2.hkexnews.hk','www1.hkexnews.hk','www.mszq.com','www.glms.com.cn','www.sse.com.cn','basic.10jqka.com.cn','push2.eastmoney.com','push2delay.eastmoney.com'}
 
 
 def fetch(url,client):

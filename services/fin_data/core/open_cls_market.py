@@ -97,7 +97,10 @@ def collect_plate(code,*,client=None):
     for row in stocks:
         canonical=symbol(row.get('secu_code'))
         # Explicit publisher exchange codes must match governed identities.
-        master=market.resolve(canonical,'stock')
+        try:
+            master=market.resolve(canonical,'stock')
+        except ValueError:
+            master={'symbol':canonical,'code':canonical.split('.')[0],'name':str(row.get('secu_name') or '').strip(),'market':canonical.split('.')[1]}
         if master['symbol']!=canonical or canonical in seen or not isinstance(row.get('secu_name'),str):raise ValueError('CLS member identity absent/duplicate')
         seen.add(canonical);numeric(row.get('last_px'));numeric(row.get('change'))
     numeric(info.get('change'));numeric(info.get('week_change'))

@@ -301,6 +301,22 @@ def resolve_us_daily_row_baseline(conn: Any, trade_date: str) -> dict[str, Any]:
         if rows > best_rows:
             best_rows = rows
             best_date = day
+    # When Tushare's active US universe shifts from an older inflated/Stooq-merged
+    # session (~17.9k) to a consistent multi-page active regime (>=11k rows across
+    # at least two of the most recent lookback sessions within 95% of each other),
+    # anchor the baseline to the recent settled regime rather than locking watermarks
+    # to a stale historical spike.
+    recent_settled = [
+        item for item in prior_counts[:US_DAILY_LOOKBACK_OPEN_DAYS]
+        if int(item.get("rows") or 0) >= 11000
+    ]
+    if len(recent_settled) >= 2:
+        r_min = min(int(item["rows"]) for item in recent_settled)
+        r_max = max(int(item["rows"]) for item in recent_settled)
+        if r_max > 0 and (r_min * 10000 // r_max) >= US_DAILY_COVERAGE_MIN_BPS:
+            best_item = max(recent_settled, key=lambda x: int(x["rows"]))
+            best_rows = int(best_item["rows"])
+            best_date = str(best_item["trade_date"])
     if best_rows > 0 and best_date:
         return {
             "baseline_rows": best_rows,

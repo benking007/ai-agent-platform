@@ -316,15 +316,107 @@ US_POOL = [
 ]
 
 
+_TICKER_ALIASES: dict[str, tuple[str, ...]] = {
+    "MMC": ("MRSH",),
+}
+
+
+def _fetch_tushare_or_eastmoney(sym: str, session: requests.Session) -> list[dict]:
+    """Fallback when Google Finance returns HTTP 403 on datacenter IPs."""
+    from datetime import date, timedelta
+    end_d = date.today().strftime("%Y%m%d")
+    start_d = (date.today() - timedelta(days=370)).strftime("%Y%m%d")
+    candidates = (sym, *_TICKER_ALIASES.get(sym, ()))
+    # 1. Try Tushare us_daily
+    for qsym in candidates:
+        try:
+            from routes.tushare.routes_util import call as _tushare_call, df_to_records
+            df = _tushare_call("us_daily", ts_code=qsym, start_date=start_d, end_date=end_d)
+            recs = df_to_records(df)
+            if recs:
+                ordered = sorted(recs, key=lambda x: str(x.get("trade_date") or ""))
+                return [
+                    {
+                        "ts_code": sym,
+                        "trade_date": str(r["trade_date"]).replace("-", ""),
+                        "open": r.get("open"),
+                        "close": r.get("close"),
+                        "high": r.get("high"),
+                        "low": r.get("low"),
+                        "pre_close": r.get("pre_close"),
+                        "pct_change": r.get("pct_change") if r.get("pct_change") is not None else r.get("pct_chg"),
+                        "vol": r.get("vol"),
+                        "amount": r.get("amount"),
+                        "vwap": r.get("vwap"),
+                    }
+                    for r in ordered
+                    if r.get("close") is not None
+                ]
+        except Exception:  # noqa: BLE001
+            pass
+    # 2. Try EastMoney US K-line (105=NASDAQ, 106=NYSE, 107=AMEX/NYSEARCA)
+    exch = exchange_of(sym)
+    mkt_order = (107, 105, 106) if exch == "NYSEARCA" else (106, 105, 107) if exch == "NYSE" else (105, 106, 107)
+    for qsym in candidates:
+        for mkt in mkt_order:
+            try:
+                r = session.get(
+                    "https://push2his.eastmoney.com/api/qt/stock/kline/get",
+                    params={
+                        "secid": f"{mkt}.{qsym}",
+                        "fields1": "f1,f2,f3,f4,f5,f6",
+                        "fields2": "f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61",
+                        "klt": "101",
+                        "fqt": "0",
+                        "end": "20500101",
+                        "lmt": "260",
+                    },
+                    timeout=15,
+                )
+                data = (r.json() or {}).get("data") or {}
+                klines = data.get("klines") or []
+                if not klines:
+                    continue
+                rows = []
+                for line in klines:
+                    parts = str(line).split(",")
+                    if len(parts) < 9:
+                        continue
+                    rows.append(
+                        {
+                            "ts_code": sym,
+                            "trade_date": parts[0].replace("-", ""),
+                            "open": float(parts[1]),
+                            "close": float(parts[2]),
+                            "high": float(parts[3]),
+                            "low": float(parts[4]),
+                            "pre_close": None,
+                            "pct_change": float(parts[8]),
+                            "vol": float(parts[5]),
+                            "amount": float(parts[6]),
+                            "vwap": None,
+                        }
+                    )
+                for idx in range(1, len(rows)):
+                    rows[idx]["pre_close"] = rows[idx - 1]["close"]
+                if rows:
+                    return rows
+            except Exception:  # noqa: BLE001
+                continue
+    return []
+
+
 def fetch_daily(sym: str, session: requests.Session) -> list[dict]:
     url = URL.format(sym=sym, exch=exchange_of(sym))
     last_err = None
-    for attempt in range(3):
+    for attempt in range(2):
         try:
-            r = session.get(url, timeout=25)
+            r = session.get(url, timeout=15)
             if r.status_code != 200:
                 last_err = f"HTTP {r.status_code}"
-                time.sleep(2 + random.uniform(0, 2))
+                if r.status_code == 403:
+                    break
+                time.sleep(1 + random.uniform(0, 1))
                 continue
             rows = []
             for m in ROW_RE.findall(r.text):
@@ -351,7 +443,6 @@ def fetch_daily(sym: str, session: requests.Session) -> list[dict]:
                         "vwap": None,
                     }
                 )
-            # 按日期去重 + 排序（升序），计算 pre_close / pct_change
             seen: dict[str, dict] = {}
             for row in rows:
                 seen[row["trade_date"]] = row
@@ -363,12 +454,14 @@ def fetch_daily(sym: str, session: requests.Session) -> list[dict]:
                     row["pct_change"] = round((row["close"] - prev) / prev * 100.0, 4)
             if not ordered:
                 last_err = "no rows parsed"
-                time.sleep(2 + random.uniform(0, 2))
-                continue
+                break
             return ordered
         except Exception as exc:  # noqa: BLE001
             last_err = f"{type(exc).__name__}: {str(exc)[:80]}"
-            time.sleep(2 + random.uniform(0, 2))
+            time.sleep(1 + random.uniform(0, 1))
+    fallback = _fetch_tushare_or_eastmoney(sym, session)
+    if fallback:
+        return fallback
     print(f"  [skip] {sym} failed: {last_err}", flush=True)
     return []
 
@@ -383,7 +476,9 @@ def main() -> int:
     if args.limit:
         symbols = symbols[: args.limit]
 
-    require_mysql_production("backfill_us_daily_google.py")
+    from core.db_config import is_mysql
+    if is_mysql():
+        require_mysql_production("backfill_us_daily_google.py")
     ensure_mirror_tables_inner()
     table, cols = TABLE_COLS["us_daily"]
     session = requests.Session()

@@ -100,10 +100,10 @@ def news(conn,*,start,end,title,page,page_size,**kwargs):
  return result('news',rows,page,page_size,coverage={'start':batch['window_start'],'end':batch['window_end'],'historical_archive':False})
 
 
-def publish_news(conn,rows,start,end,*,observed_at=None,publication_deadline=None):
+def publish_news(conn,rows,start,end,*,observed_at=None,publication_deadline=None,ttl=600):
  observed_at=time.time() if observed_at is None else observed_at
  if not rows or len(rows)>100000 or start>end or any(not start<=r['date']<=end for r in rows) or len({r['newsId'] for r in rows})!=len(rows):raise ValueError('Invalid complete rolling news window')
- expiry=min(observed_at+180,publication_deadline) if publication_deadline is not None else observed_at+180
+ expiry=min(observed_at+ttl,publication_deadline) if publication_deadline is not None else observed_at+ttl
  if expiry<=observed_at:raise LookupError('News source publication watermark stale')
  encoded=canonical(sorted(rows,key=lambda r:(r['date'],r['newsId'])));version=uuid.uuid4().hex
  conn.execute('INSERT INTO open_text_news_batch VALUES(%s,%s,%s,%s,%s,%s,%s,%s)',(version,start,end,observed_at,expiry,len(rows),encoded,hashlib.sha256(encoded.encode()).hexdigest()))

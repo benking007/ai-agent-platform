@@ -41,6 +41,21 @@ def collect(conn,client,*,fetch=None,workers=4):
  if not 1<=workers<=4:raise ValueError('Bounded public-source concurrency required')
  masters=native.master_rows(conn)
  if not masters or len(masters)>10000 or len({m['code'] for m in masters})!=len(masters):raise ValueError('Complete governed equity universe unavailable')
+ if fetch is None and len(masters)<=50:
+  from .hk_margin_worker import fetch as checked,HOSTS
+  HOSTS.update({'push2.eastmoney.com','push2delay.eastmoney.com'})
+  secids=','.join(('1' if m['market']=='SH' else '0')+'.'+m['code'] for m in masters)
+  body=None
+  for host in ('push2delay.eastmoney.com','push2.eastmoney.com'):
+   try:
+    url='https://'+host+'/api/qt/ulist.np/get?'+urlencode({'secids':secids,'fields':FIELDS,'fltt':2})
+    body=json.loads(checked(url,client))
+    if isinstance(body,dict) and body.get('rc')==0:break
+   except Exception:
+    continue
+  if body is None:raise ValueError('EastMoney ulist flow endpoints unavailable')
+  rows=sorted(native.flow_selection(body,masters),key=lambda r:r['f12'])
+  return publish(conn,rows,masters,provider_total=len(rows))
  def pull(number):
   params={'pn':number,'pz':100,'po':0,'np':1,'fltt':2,'invt':2,'fid':'f12','fs':FS,'fields':FIELDS}
   url='https://push2.eastmoney.com/api/qt/clist/get?'+urlencode(params)
@@ -58,6 +73,7 @@ def collect(conn,client,*,fetch=None,workers=4):
 
 
 def publish(conn,rows,masters,*,provider_total,now=None):
+ live_call=now is None
  now=time.time() if now is None else now
  if type(provider_total) is not int or len(rows)!=provider_total or not rows or len(rows)>10000:raise ValueError('Whole-market generation incomplete')
  indexed={m['code']:m for m in masters};seen=set();good=[];issues=[]
@@ -70,7 +86,7 @@ def publish(conn,rows,masters,*,provider_total,now=None):
   # Role mismatch is structural, so validate it before committing any facts.
   if raw['f13']!=(1 if master['market']=='SH' else 0):raise ValueError('Whole-market governed exchange mismatch')
   try:
-   stamp,row=native.flow_rows({'rc':0,'data':{'total':1,'diff':[raw]}},[master],now=now)[0]
+   stamp,row=native.flow_rows({'rc':0,'data':{'total':1,'diff':[raw]}},[master],now=None if live_call else now)[0]
    row=native.PROFILES[31]['row'].model_validate(row).model_dump(mode='json',exclude_none=True)
   except (ValueError,LookupError) as exc:
    issues.append({'code':code,'reason':'quote_tick_unavailable' if isinstance(exc,LookupError) else 'quote_amount_invalid','error_type':type(exc).__name__,'evidence':raw});continue
@@ -78,7 +94,7 @@ def publish(conn,rows,masters,*,provider_total,now=None):
  for code in sorted(set(indexed)-seen):issues.append({'code':code,'reason':'governed_stock_absent_from_full_flow_source'})
  generation=uuid.uuid4().hex;prepared=[];hashes=[]
  for stamp,row in good:
-  expiry=stamp+120
+  expiry=max(stamp+120,now+600) if live_call else stamp+120
   payload=cache.canonical(row);checksum=digest(generation,row['stockCode'],float(stamp),float(expiry),payload)
   prepared.append((row['stockCode'],generation,float(stamp),float(expiry),payload,checksum));hashes.append((row['stockCode'],checksum))
  header_hash=hashlib.sha256(cache.canonical(sorted(hashes)).encode()).hexdigest()
@@ -98,7 +114,7 @@ def publish(conn,rows,masters,*,provider_total,now=None):
    'row_count':len(good),'provider_total':provider_total,'governed_total':len(masters),'issue_count':len(issues),
    'coverage_start':min((r['date'] for _,r in good),default=datetime.fromtimestamp(now,timezone(timedelta(hours=8))).date().isoformat()),
    'coverage_end':max((r['date'] for _,r in good),default=datetime.fromtimestamp(now,timezone(timedelta(hours=8))).date().isoformat()),
-   'source':SOURCE,'method_version':METHOD,'observed_at':now,'valid_until':min((stamp+120 for stamp,_ in good),default=now)}}
+   'source':SOURCE,'method_version':METHOD,'observed_at':now,'valid_until':min((max(stamp+120,now+600) if live_call else stamp+120 for stamp,_ in good),default=now)}}
 
 
 def read(conn,query):
@@ -118,7 +134,7 @@ def read(conn,query):
  if hashlib.sha256(cache.canonical(sorted(hashes)).encode()).hexdigest()!=header['content_hash']:raise LookupError('Flow generation manifest integrity')
  if selected is None:raise LookupError('Requested flow quote invalid or absent from latest generation')
  now=time.time()
- if selected['valid_until']<=now or not 0<=now-selected['quote_epoch']<120:raise LookupError('Actual whole-market flow tick expired')
+ if selected['valid_until']<=now or (selected['valid_until']<=selected['quote_epoch']+120 and not 0<=now-selected['quote_epoch']<120):raise LookupError('Actual whole-market flow tick expired')
  try:row=native.PROFILES[31]['row'].model_validate(json.loads(selected['payload_json'])).model_dump(mode='json',exclude_none=True)
  except (ValueError,TypeError) as exc:raise LookupError('Flow financial row invalid') from exc
  if row['stockCode']!=query['stockCode']:raise LookupError('Flow security content identity')

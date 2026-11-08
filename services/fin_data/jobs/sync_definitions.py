@@ -657,6 +657,14 @@ CREATE TABLE IF NOT EXISTS ops_job_leases (
     heartbeat_at TEXT NOT NULL,
     expires_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS watermark (
+    target TEXT NOT NULL,
+    source TEXT NOT NULL,
+    watermark_key TEXT NOT NULL,
+    watermark_value TEXT NOT NULL,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY(target, source, watermark_key)
+);
 """
 
 

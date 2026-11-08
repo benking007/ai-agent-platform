@@ -94,3 +94,30 @@ def test_missing_subordinate_index_cannot_escape_to_unverified_legacy(source):
   conn.execute('DROP TABLE open_text_research_index')
   conn.execute('CREATE TABLE text_research_report(id INTEGER,title TEXT,summary_json TEXT,institution TEXT)');conn.commit()
  assert http.get('/api/open-data/v1/text-products/institutions').status_code==503
+
+
+def test_weekend_offhours_collect_news_accepts_7h_old_flash_batch(source):
+ from open_products.text_catalog_worker import collect_news
+ from contextlib import contextmanager
+ _http,factory=source
+ now_epoch = int(datetime(2026,11,8,21,0,0,tzinfo=timezone(timedelta(hours=8))).timestamp())
+ latest_ts = int(datetime(2026,11,8,14,3,56,tzinfo=timezone(timedelta(hours=8))).timestamp())
+ older_ts = int(datetime(2026,11,6,21,30,24,tzinfo=timezone(timedelta(hours=8))).timestamp())
+ fake_page = json.dumps({'status_code':0,'data':{'list':[
+  {'id':5603489,'seq':5603489,'title':'周末要闻回顾','summary':'中国央行连续增持黄金','createTime':latest_ts},
+  {'id':5599683,'seq':5599683,'title':'非农数据公布','summary':'美国10月非农就业数据','createTime':older_ts},
+ ]}}).encode('utf-8')
+ class FakeResp:
+  def raise_for_status(self): pass
+  def iter_bytes(self): yield fake_page
+ class FakeClient:
+  @contextmanager
+  def stream(self, method, url, headers=None): yield FakeResp()
+ with closing(factory()) as conn:
+  res = collect_news(conn, FakeClient(), now=now_epoch)
+  assert res['quality']['status'] == 'ready'
+  assert res['quality']['row_count'] == 2
+  assert res['quality']['latest_published_at'] == '2026-11-08 14:03:56'
+
+
+

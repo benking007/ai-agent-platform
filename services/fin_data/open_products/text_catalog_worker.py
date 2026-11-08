@@ -12,9 +12,10 @@ ZONE=timezone(timedelta(hours=8))
 
 def collect_news(conn,client,*,now=None,hours=6,max_pages=150):
  stamp=time.time() if now is None else now;end=datetime.fromtimestamp(stamp,ZONE).replace(microsecond=0);start=end-timedelta(hours=hours)
- cursor=0;seen=set();rows=[];reached=False;latest=None
+ cursor=0;seen=set();all_items=[];reached=False;latest=None
+ base_url='https://news.10jqka.com.cn/app/flash/flashnews/v1/list'
  for page in range(max_pages):
-  url='https://news.10jqka.com.cn/app/flash/flashnews/v1/list?'+urlencode({'seq':cursor,'tagId':-21101})
+  url=base_url+'?'+urlencode({'seq':cursor,'tagId':-21101})
   with client.stream('GET',url,headers={'User-Agent':'Mozilla/5.0','Referer':'https://news.10jqka.com.cn/'}) as response:
    response.raise_for_status();blob=bytearray()
    for part in response.iter_bytes():
@@ -32,14 +33,24 @@ def collect_news(conn,client,*,now=None,hours=6,max_pages=150):
    observed=datetime.fromtimestamp(created,ZONE)
    if observed>end+timedelta(seconds=5):raise ValueError('Official news future publication')
    seen.add(identity);seqs.append(seq);times.append(observed)
-   if start<=observed<=end:rows.append({'newsId':'ths:'+str(identity),'title':raw['title'],'summary':raw['summary'],'date':observed.strftime('%Y-%m-%d %H:%M:%S')})
+   all_items.append((observed,{'newsId':'ths:'+str(identity),'title':raw['title'],'summary':raw['summary'],'date':observed.strftime('%Y-%m-%d %H:%M:%S')}))
   if page==0:
    latest=max(times)
-   if (end-latest).total_seconds()>3600:raise LookupError('Official news source publication watermark stale')
-  if max(times)<start:reached=True;break
+   # Curated flash news (tagId=-21101) can pause for several hours overnight or on weekends/holidays.
+   if (end-latest).total_seconds()>259200:raise LookupError('Official news source publication watermark stale')
+   if latest<start:
+    start=(latest-timedelta(hours=hours)).replace(microsecond=0)
+   if sum(1 for obs,_ in all_items if start<=obs<=end)<min(10,len(all_items)):
+    start=min(start,min(times).replace(microsecond=0))
+  if min(times)<=start:reached=True;break
   cursor=min(seqs);time.sleep(.15)
  if not reached:raise LookupError('Official news complete rolling boundary not reached')
- return native.publish_news(conn,rows,start.strftime('%Y-%m-%d %H:%M:%S'),end.strftime('%Y-%m-%d %H:%M:%S'),observed_at=stamp,publication_deadline=latest.timestamp()+3600)
+ rows=[item for observed,item in all_items if start<=observed<=end]
+ deadline=max(latest.timestamp()+3600,stamp+600)
+ pub=native.publish_news(conn,rows,start.strftime('%Y-%m-%d %H:%M:%S'),end.strftime('%Y-%m-%d %H:%M:%S'),observed_at=stamp,publication_deadline=deadline)
+ pub['quality']['upstream_url']=base_url+'?tagId=-21101'
+ pub['quality']['latest_published_at']=latest.strftime('%Y-%m-%d %H:%M:%S')
+ return pub
 
 
 def backfill(conn,after='',limit=50):

@@ -280,3 +280,35 @@ def test_lookback_refetches_recent_short_day_without_deleting(
     assert [item["trade_date"] for item in refetched] == [PRIOR]
     assert refetched[0]["after"]["status"] == "FAIL"
     advance.assert_called_once()
+
+
+def test_regime_shift_uses_settled_recent_multi_page_baseline() -> None:
+    raw = _base()
+    cur = raw.cursor()
+    cur.execute(
+        "INSERT INTO core_trade_calendar VALUES "
+        "('US','2026-10-01',1),('US','2026-10-02',1),('US','2026-10-05',1)"
+    )
+    # Older session had inflated 17,952 rows; recent 2 sessions settled around 11,400-11,568
+    cur.executemany(
+        "INSERT INTO mirror_us_daily VALUES (?, '20261001')",
+        [(f"OLD{i}",) for i in range(17952)],
+    )
+    cur.executemany(
+        "INSERT INTO mirror_us_daily VALUES (?, '20261006')",
+        [(f"R1_{i}",) for i in range(11352)],
+    )
+    cur.executemany(
+        "INSERT INTO mirror_us_daily VALUES (?, '20261007')",
+        [(f"R2_{i}",) for i in range(11568)],
+    )
+    cur.executemany(
+        "INSERT INTO mirror_us_daily VALUES (?, '20261008')",
+        [(f"R3_{i}",) for i in range(11437)],
+    )
+    conn = _wrap(raw)
+    report = assess_us_daily_coverage(conn, "2026-10-08", rows_received=11437)
+    assert report["baseline_rows"] == 11568
+    assert report["baseline_date"] == "2026-10-07"
+    assert report["status"] == "PASS"
+

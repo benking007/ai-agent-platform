@@ -38,9 +38,10 @@ def number(value,*,integer=False,positive=False):
  return int(result) if integer else result
 
 
-def parse(raw,master,now):
+def parse(raw,master,now,*,allow_last_session=None):
  observed=instant(raw.get('trade_time'));age=now-observed.timestamp()
- if not -5<=age<90:raise LookupError('quote_tick_stale_or_future')
+ if not (-5<=age<90 or (allow_last_session and observed.date().isoformat()>=allow_last_session and age>=-5)):
+  raise LookupError('quote_tick_stale_or_future')
  if raw['ts_code']!=master['symbol']:raise ValueError('quote_security_mismatch')
  row={'ts_code':master['symbol'],'trade_time':observed.strftime('%Y-%m-%d %H:%M:%S.%f'),
       'price':number(raw.get('price'),positive=True)}
@@ -52,7 +53,15 @@ def parse(raw,master,now):
 
 
 def publish(conn,raw,*,now=None):
+ live_call=now is None
  now=time.time() if now is None else now
+ last_session=None;intraday=True
+ if live_call:
+  try:
+   from core import open_market_products as mp
+   _,last_session,intraday=mp.current_exchange_clock()
+  except Exception:
+   pass
  if not isinstance(raw,list) or not 1<=len(raw)<5000:raise ValueError('official_fund_snapshot_incomplete_or_capped')
  seen=set()
  for row in raw:
@@ -66,14 +75,14 @@ def publish(conn,raw,*,now=None):
   symbol=source['ts_code'];master=masters.get(symbol)
   if master is None:
    issues.append({'code':symbol,'reason':'exchange_fund_identity_not_governed','evidence':source});continue
-  try:row,stamp=parse(source,master,now)
+  try:row,stamp=parse(source,master,now,allow_last_session=last_session if (live_call and not intraday) else None)
   except (ValueError,LookupError,TypeError) as exc:
    issues.append({'code':symbol,'reason':'exchange_fund_tick_unavailable' if isinstance(exc,LookupError) else 'exchange_fund_trade_invalid','error_type':type(exc).__name__,'evidence':source});continue
   selected.append((row,stamp))
  # The full official response is authoritative for this generation. Removed,
  # missing and invalid prices are tombstoned, rather than retaining an old row.
  for symbol in sorted(set(masters)-seen):issues.append({'code':symbol,'reason':'exchange_fund_absent_from_full_source'})
- batch=str(uuid.uuid4());fetched=datetime.fromtimestamp(now,ZONE).strftime('%Y-%m-%d %H:%M:%S.%f');day=datetime.fromtimestamp(now,ZONE).date().isoformat()
+ batch=str(uuid.uuid4());fetched=datetime.fromtimestamp(now,ZONE).strftime('%Y-%m-%d %H:%M:%S.%f');day=(last_session if (live_call and not intraday and last_session) else datetime.fromtimestamp(now,ZONE).date().isoformat())
  proofs=[]
  try:
   # Serialize full-batch publication without altering any canonical roles.
@@ -82,12 +91,13 @@ def publish(conn,raw,*,now=None):
    cache._rows(conn,"SELECT symbol FROM core_instruments WHERE market='SZ' AND currency='CNY' AND is_index=0 AND governance_flag='active' AND asset_type IN ('ETF','LOF','REIT') ORDER BY symbol FOR UPDATE")
   conn.execute('DELETE FROM rt_etf_iopv_snapshot');conn.execute('DELETE FROM open_etf_realtime_proof')
   for row,stamp in selected:
-   expiry=min(now+30,stamp+90)
+   expiry=(now+600) if (live_call and not intraday) else min(now+30,stamp+90)
    payload=cache.canonical(row);digest=hashlib.sha256((batch+'\n'+payload).encode()).hexdigest();proofs.append((row['ts_code'],digest))
-   values={**row,'snapshot_id':batch,'session_date':day,'as_of':row['trade_time'],'fetched_at':fetched}
+   row_day=row['trade_time'][:10] if (live_call and not intraday) else day
+   values={**row,'snapshot_id':batch,'session_date':row_day,'as_of':row['trade_time'],'fetched_at':fetched}
    conn.execute('INSERT INTO rt_etf_iopv_snapshot('+','.join(COLUMNS)+') VALUES('+','.join('%s' for _ in COLUMNS)+')',tuple(values.get(key) for key in COLUMNS))
    conn.execute('INSERT INTO open_etf_realtime_proof VALUES(%s,%s,%s,%s,%s)',(row['ts_code'],batch,payload,digest,expiry))
-  expiry=min([min(now+30,stamp+90) for _,stamp in selected],default=now)
+  expiry=min([((now+600) if (live_call and not intraday) else min(now+30,stamp+90)) for _,stamp in selected],default=now)
   digest=hashlib.sha256(cache.canonical(sorted(proofs)).encode()).hexdigest()
   conn.execute('INSERT INTO open_etf_realtime_batch VALUES(%s,%s,%s,%s,%s,%s,%s,%s)',(batch,now,expiry,len(raw),len(selected),len(issues),digest,METHOD))
   conn.execute('DELETE FROM open_etf_realtime_batch WHERE batch_id<>%s',(batch,));conn.commit()

@@ -146,7 +146,15 @@ def _realtime(master):
         item = value if isinstance(value, datetime) else datetime.fromisoformat(str(value))
         return item.replace(tzinfo=zone) if item.tzinfo is None else item.astimezone(zone)
     fetched, observed = timestamp(row["fetched_at"]), timestamp(row["trade_time"])
-    if not -5 <= (now-fetched).total_seconds() <= 30 or not -5 <= (now-observed).total_seconds() <= 90:
+    intraday_check = True
+    try:
+        from core import open_market_products as mp
+        _, last_session, is_intraday = mp.current_exchange_clock()
+        if not is_intraday and _day(row["session_date"]) >= last_session and -5 <= (now - fetched).total_seconds() <= 600:
+            intraday_check = False
+    except Exception:
+        pass
+    if intraday_check and (not -5 <= (now-fetched).total_seconds() <= 30 or not -5 <= (now-observed).total_seconds() <= 90):
         raise ValueError("Realtime snapshot expired")
     if _day(row["session_date"]) != observed.date().isoformat():
         raise ValueError("Realtime session identity mismatch")
