@@ -109,6 +109,10 @@ jobs:
           python -m venv .venv
           .venv/bin/pip install -U pip
           .venv/bin/pip install -r requirements.txt -r ../fin_data_compat/requirements-dev.txt
+      - name: Grant throwaway migration databases
+        # tests/test_migrate_schema.py 在一次性库 myfund_test_migrate_<随机> 上跑空库迁移。
+        run: |
+          .venv/bin/python -c "import pymysql; pymysql.connect(host='127.0.0.1', port=3306, user='root', password='root').cursor().execute(r\"GRANT ALL ON \`myfund\_test\_migrate\_%\`.* TO 'myfund_test'@'%'\")"
       - name: Run tests
         env:
           MYFUND_DB_HOST: 127.0.0.1
