@@ -16,6 +16,7 @@ from __future__ import annotations
 import atexit
 import logging
 import os
+import re
 import sqlite3
 import threading
 import time
@@ -49,27 +50,146 @@ except ValueError:
     _ADAPT_SQL_CACHE_MAXSIZE = 2048
 
 
+# ---------- SQL 词法切分：字符串字面量 / 注释内的文本不参与任何改写 ----------
+
+def _sql_token_re(mysql: bool) -> re.Pattern[str]:
+    if mysql:
+        # MySQL 默认开启反斜杠转义，`#` 也是行注释。`--` 按 SQLite 规则一律视为
+        # 注释（MySQL 要求后跟空白），以免 SQLite 风格的 `--don't` 吞掉后续语句。
+        quoted = r"'(?:[^'\\]|\\.|'')*(?:'|\Z)|\"(?:[^\"\\]|\\.|\"\")*(?:\"|\Z)"
+        line_comment = r"--[^\n]*|\#[^\n]*"
+    else:
+        quoted = r"'(?:[^']|'')*(?:'|\Z)|\"(?:[^\"]|\"\")*(?:\"|\Z)"
+        line_comment = r"--[^\n]*"
+    return re.compile(
+        rf"(?P<literal>{quoted})"
+        r"|(?P<ident>`(?:[^`]|``)*(?:`|\Z))"
+        rf"|(?P<comment>/\*.*?(?:\*/|\Z)|{line_comment})",
+        re.DOTALL,
+    )
+
+
+_SQL_TOKEN_RE = {True: _sql_token_re(True), False: _sql_token_re(False)}
+_SQL_MASK_RE = re.compile("\ue000(\\d+)\ue001")
+
+
+def _sql_segments(sql: str, *, mysql: bool) -> list[tuple[str, str]]:
+    """切成 (kind, text)；kind ∈ code / literal / ident / comment，拼回即原文。"""
+    segments: list[tuple[str, str]] = []
+    pos = 0
+    for match in _SQL_TOKEN_RE[mysql].finditer(sql):
+        if match.start() > pos:
+            segments.append(("code", sql[pos:match.start()]))
+        segments.append((match.lastgroup or "code", match.group(0)))
+        pos = match.end()
+    if pos < len(sql):
+        segments.append(("code", sql[pos:]))
+    return segments
+
+
+def _mask_sql_literals(sql: str, *, mysql: bool) -> tuple[str, list[str]]:
+    """把字符串字面量和注释替换成占位标记，供正则改写后用 _unmask_sql 还原。
+
+    多行字面量/注释按行分别打标记，保留换行，逐行处理的 adapt_schema 不会串行。
+    反引号标识符保持原样（保留字加引号的逻辑本身依赖它们）。
+    """
+    saved: list[str] = []
+    out: list[str] = []
+    for kind, text in _sql_segments(sql, mysql=mysql):
+        if kind in ("code", "ident"):
+            out.append(text)
+            continue
+        pieces = []
+        for piece in text.split("\n"):
+            if piece:
+                pieces.append(f"\ue000{len(saved)}\ue001")
+                saved.append(piece)
+            else:
+                pieces.append("")
+        out.append("\n".join(pieces))
+    return "".join(out), saved
+
+
+def _unmask_sql(sql: str, saved: list[str]) -> str:
+    if not saved:
+        return sql
+    return _SQL_MASK_RE.sub(lambda m: saved[int(m.group(1))], sql)
+
+
+def _split_sql_statements(sql: str, *, mysql: bool) -> list[str]:
+    """按字面量/注释外的 `;` 切分多语句脚本。"""
+    statements: list[str] = []
+    current: list[str] = []
+    for kind, text in _sql_segments(sql, mysql=mysql):
+        if kind != "code":
+            current.append(text)
+            continue
+        parts = text.split(";")
+        current.append(parts[0])
+        for part in parts[1:]:
+            statements.append("".join(current))
+            current = [part]
+    statements.append("".join(current))
+    return statements
+
+
+_PERCENT_IN_CODE_RE = re.compile(r"%(?:%|s|\([^()]*\)s)?")
+_PERCENT_IN_TEXT_RE = re.compile(r"%%?")
+
+
+@lru_cache(maxsize=_ADAPT_SQL_CACHE_MAXSIZE)
+def _escape_mysql_percent(sql: str) -> str:
+    """PyMySQL 在传了 args 时执行 ``query % args``，字面 `%` 必须写成 `%%`。
+
+    代码区保留 `%s` / `%(name)s` 占位符和已转义的 `%%`；字面量、标识符、
+    注释里的单个 `%` 一律加倍（已是 `%%` 的不再加倍）。
+    """
+    if "%" not in sql:
+        return sql
+    out: list[str] = []
+    for kind, text in _sql_segments(sql, mysql=True):
+        if kind == "code":
+            out.append(_PERCENT_IN_CODE_RE.sub(
+                lambda m: "%%" if m.group(0) == "%" else m.group(0), text,
+            ))
+        else:
+            out.append(_PERCENT_IN_TEXT_RE.sub("%%", text))
+    return "".join(out)
+
+
 # ---------- SQLite 包装：让 ? 占位符自动适配 %s 风格的 SQL ----------
 
 @lru_cache(maxsize=_ADAPT_SQL_CACHE_MAXSIZE)
 def _adapt_sql(sql: str, for_mysql: bool) -> str:
     """
-    SQL 语法自动适配。
+    SQL 语法自动适配（字符串字面量和注释内的文本保持原样）。
     - SQLite 模式：%s → ?
     - MySQL 模式：
+      - ? → %s
       - INSERT OR REPLACE INTO → REPLACE INTO
       - INSERT OR IGNORE INTO → INSERT IGNORE INTO
       - ON CONFLICT(...) DO UPDATE SET ... → ON DUPLICATE KEY UPDATE ...
       - substr( → SUBSTRING(
       - date('now', ...) → DATE_ADD(CURDATE(), ...)
+      - 保留字列名加反引号
+    字面 `%` 的转义依赖是否绑定参数，由 _escape_mysql_percent 在执行时处理。
     """
     if for_mysql:
-        import re
         # READ is also a legacy column name. Transaction characteristics are
         # SQL grammar, so they must bypass identifier quoting as whole fixed
         # statements; SELECT read still receives its required backticks.
         if re.fullmatch(r"\s*(?:START\s+TRANSACTION|SET\s+(?:(?:SESSION|GLOBAL)\s+)?TRANSACTION)\s+READ\s+(?:ONLY|WRITE)\s*;?\s*", sql, flags=re.IGNORECASE):
             return sql
+        # date('now', ...) 的改写要读取其中的字面量，必须在屏蔽字面量之前完成
+        # date('now', '-N days') → DATE_SUB(CURDATE(), INTERVAL N DAY)
+        sql = re.sub(
+            r"date\('now',\s*'(-?\d+)\s+days?'\)",
+            lambda m: f"DATE_SUB(CURDATE(), INTERVAL {abs(int(m.group(1)))} DAY)",
+            sql, flags=re.IGNORECASE,
+        )
+        # date('now') → CURDATE()
+        sql = re.sub(r"date\('now'\)", "CURDATE()", sql, flags=re.IGNORECASE)
+        sql, literals = _mask_sql_literals(sql, mysql=True)
         # ? → %s（SQLite 风格 → PyMySQL 风格）
         sql = sql.replace("?", "%s")
         # INSERT OR REPLACE / IGNORE
@@ -86,21 +206,13 @@ def _adapt_sql(sql: str, for_mysql: bool) -> str:
         sql = re.sub(r"\bexcluded\.(\w+)", r"VALUES(\1)", sql)
         # substr( → SUBSTRING( (MySQL 兼容)
         sql = re.sub(r"\bsubstr\(", "SUBSTRING(", sql, flags=re.IGNORECASE)
-        # date('now', '-N days') → DATE_SUB(CURDATE(), INTERVAL N DAY)
-        sql = re.sub(
-            r"date\('now',\s*'(-?\d+)\s+days?'\)",
-            lambda m: f"DATE_SUB(CURDATE(), INTERVAL {abs(int(m.group(1)))} DAY)",
-            sql, flags=re.IGNORECASE,
-        )
-        # date('now') → CURDATE()
-        sql = re.sub(r"date\('now'\)", "CURDATE()", sql, flags=re.IGNORECASE)
 
         # MySQL 保留字列名加反引号（运行时 SQL 中的列引用）
         _COL_RESERVED = {"rank", "date", "name", "level", "action", "status",
                          "type", "source", "open", "close", "time", "change",
                          "signal", "read", "check"}
         for word in _COL_RESERVED:
-            # 不匹配：已有反引号、表.列、函数名(、字符串内
+            # 不匹配：已有反引号、表.列、函数名(；字符串/注释已被屏蔽
             # 匹配独立的列名词（前后是空格/逗号/括号/运算符）
             sql = re.sub(
                 rf'(?<![`.\w])({word})(?![`\w(])',
@@ -134,8 +246,10 @@ def _adapt_sql(sql: str, for_mysql: bool) -> str:
             sql = sql.replace(f"`{kw}`", kw)
             sql = sql.replace(f"`{kw.lower()}`", kw.lower())
         sql = sql.replace("``", "`")
+        sql = _unmask_sql(sql, literals)
     else:
-        sql = sql.replace("%s", "?")
+        sql, literals = _mask_sql_literals(sql, mysql=False)
+        sql = _unmask_sql(sql.replace("%s", "?"), literals)
     return sql
 
 
@@ -182,10 +296,18 @@ class _MySQLCursorWrapper:
         sql = _adapt_sql(sql, for_mysql=True)
         if params is None:
             return self._cur.execute(sql)
-        return self._cur.execute(sql, params)
+        return self._cur.execute(_escape_mysql_percent(sql), params)
 
     def executemany(self, sql, params_list):
         sql = _adapt_sql(sql, for_mysql=True)
+        from pymysql.cursors import RE_INSERT_VALUES
+        # INSERT ... VALUES(...) 走 PyMySQL 批量路径：前缀做 `% ()`、VALUES(...)
+        # 按行格式化、ON DUPLICATE 后缀原样发送，所以只能转义前缀。
+        bulk = RE_INSERT_VALUES.match(sql)
+        if bulk:
+            sql = sql[:bulk.start(1)] + _escape_mysql_percent(bulk.group(1)) + sql[bulk.end(1):]
+        else:
+            sql = _escape_mysql_percent(sql)
         return self._cur.executemany(sql, params_list)
 
     # 代理其余常用接口（MySQL DictCursor 返回 dict，包成 _Row 兼容 r[0] / r['col']）
@@ -260,7 +382,7 @@ class _MySQLConnectionWrapper:
         import sys
         _IDEMPOTENT_ERRNO = {1050, 1061, 1091}
         cur = self._conn.cursor()
-        for statement in sql.split(";"):
+        for statement in _split_sql_statements(sql, mysql=True):
             statement = statement.strip()
             if statement:
                 try:
@@ -372,7 +494,7 @@ class _SQLiteCursorWrapper:
         self._cur = cur
 
     def execute(self, sql: str, params: Any = None) -> "_SQLiteCursorWrapper":
-        sql = sql.replace("%s", "?")
+        sql = _adapt_sql(sql, for_mysql=False)
         if params is None:
             self._cur.execute(sql)
         else:
@@ -380,7 +502,7 @@ class _SQLiteCursorWrapper:
         return self
 
     def executemany(self, sql: str, params_list: Any) -> "_SQLiteCursorWrapper":
-        sql = sql.replace("%s", "?")
+        sql = _adapt_sql(sql, for_mysql=False)
         self._cur.executemany(sql, params_list)
         return self
 
@@ -806,7 +928,8 @@ def adapt_schema(sqlite_sql: str, *, mysql: bool | None = None) -> str:
     if not (is_mysql() if mysql is None else mysql):
         return sqlite_sql
 
-    import re
+    # DEFAULT 'x' / CHECK (... IN ('a','b')) / 注释里的文本不参与下面任何改写
+    sqlite_sql, literals = _mask_sql_literals(sqlite_sql, mysql=True)
 
     # MySQL 8.0 保留字——在列定义、UNIQUE、INDEX 中出现的列名都需要反引号
     _MYSQL_RESERVED = {
@@ -1009,7 +1132,7 @@ def adapt_schema(sqlite_sql: str, *, mysql: bool | None = None) -> str:
             _prefix_index_cols, result, flags=re.IGNORECASE,
         )
 
-    return result
+    return _unmask_sql(result, literals)
 
 
 _SCHEMA_EXECUTED: set[object] = set()
@@ -1073,7 +1196,7 @@ def execute_schema(conn, schema_sql: str) -> None:
         #   1091 列或索引不存在
         _IDEMPOTENT_ERRNO = {1050, 1061, 1091}
         cursor = conn.cursor()
-        for statement in sql.split(";"):
+        for statement in _split_sql_statements(sql, mysql=True):
             statement = statement.strip()
             if not statement or statement.upper().startswith("PRAGMA"):
                 continue

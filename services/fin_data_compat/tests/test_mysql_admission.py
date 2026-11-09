@@ -98,3 +98,11 @@ def test_mysql_weighted_units_and_rotated_scopes_are_shared(mysql_store):
     store.finalize(accepted[0],200)
     assert store.usage(principal)['entitlement']['reserved_units']==5
     store.admit(rotated['api_key'],'x',reference_id='api-001',level=1,default_units=5)
+
+
+def test_mysql_placeholders_skip_literals_and_escape_percent(mysql_store):
+    store,principal=mysql_store
+    with store.transaction() as conn:
+        conn.execute("UPDATE principals SET display_name='why? 100%' WHERE id=?",(principal,))
+        row=conn.execute("SELECT display_name FROM principals WHERE display_name LIKE '%? 100%%' AND id=?",(principal,)).fetchone()
+    assert row['display_name']=='why? 100%'

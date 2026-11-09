@@ -67,6 +67,42 @@ INDEXES = {
 }
 
 
+def _mysql_sql(sql, bound):
+    """`?` → `%s` outside quotes and comments; with bound params PyMySQL runs
+    ``sql % args``, so every other `%` is doubled."""
+    out = []
+    i, n = 0, len(sql)
+    while i < n:
+        ch = sql[i]
+        if ch in "'\"`":
+            end = i + 1
+            while end < n:
+                if sql[end] == "\\" and ch != "`":
+                    end += 2
+                elif sql[end] != ch:
+                    end += 1
+                elif sql[end + 1:end + 2] == ch:
+                    end += 2
+                else:
+                    end += 1
+                    break
+            end = min(end, n)
+        elif sql.startswith("--", i) or ch == "#":
+            end = sql.find("\n", i)
+            end = n if end < 0 else end
+        elif sql.startswith("/*", i):
+            end = sql.find("*/", i + 2)
+            end = n if end < 0 else end + 2
+        else:
+            out.append("%s" if ch == "?" else "%%" if ch == "%" and bound else ch)
+            i += 1
+            continue
+        token = sql[i:end]
+        out.append(token.replace("%", "%%") if bound else token)
+        i = end
+    return "".join(out)
+
+
 class Connection:
     def __init__(self, raw, mysql=False):
         self.raw = raw
@@ -74,7 +110,7 @@ class Connection:
 
     def execute(self, sql, params=()):
         cursor = self.raw.cursor()
-        cursor.execute(sql.replace("?", "%s") if self.mysql else sql, params)
+        cursor.execute(_mysql_sql(sql, params is not None) if self.mysql else sql, params)
         return cursor
 
 
