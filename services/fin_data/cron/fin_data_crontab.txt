@@ -1,33 +1,28 @@
-# fin-data production cron (updated 2026-07-21)
-# 
-# 修复说明：
-#   1. cwd 改为 fin_data workspace 目录（确保 .env 可被 tushare_client_pool 读取）
-#   2. 所有 cron 前显式 source .env，确保 TUSHARE_TOKEN 等环境变量就绪
-#   3. kline_stats 之前因 token 问题停摆 3 个月，此修复后恢复
-#   4. 直跑 crawl/*.py 时 sys.path[0] 是 crawl/，需 PYTHONPATH=$FIN_DATA_DIR 才能 import core
+# fin-data 系统 crontab（updated 2026-11-09）
 #
+# fin-data 进程内 APScheduler（cron/cron_store.py 的 cron_tasks 表）是 fin-data 采集与维护任务的唯一调度源。
+# BUILTIN_CRON_TASKS / SOURCE_COMMANDS 里已有的命令不要再写进本文件，否则会双跑、并发写同一张表。
+# 这里只放 fin-data 调度器之外的任务：黄金 Agent、iFund 净值与持仓同步、Yahoo SQLite fallback。
+#
+# 2026-11-09 起已从本文件删除、改由 APScheduler 调度的命令（主机 live crontab 里若还有，请一并删掉）：
+#   crawl_ths_flash / crawl_yp_topic / crawl_xuangubao_pool / crawl_eastmoney_org_trade /
+#   crawl_emo_mover_interpret / crawl_sentiment_popular / crawl_sentiment（sentiment_analysis）/
+#   crawl_kline_stats（15:30 与 22:30 二次校准）/ crawl_hk_kline_stats / strategies/health_probe /
+#   open_market_runtime rt-feed a|index|industry / stock_signals_worker flow-market / etf_realtime_worker /
+#   open_market_runtime screen / tail_worker valuation-latest / hk_margin_worker rates /
+#   text_catalog_worker news / economy_runtime yield-curve /
+#   iFund product_worker collect base-master|purchase-status-all（ifund_base_sync / ifund_extended_products）/
+#   open_market_runtime prune / fin_data_compat manage.py prune-diagnostics /
+#   crawl_detail_gap_refresh bank|feeder|us
+#
+# 本文件是 vixie cron：星期 1-5 = 周一至周五（0 或 7 = 周日）。APScheduler 里 0-4 才是周一至周五，两边不要互抄。
+# 下面的钟点都是北京时间。CRON_TZ 只有 cronie（RHEL / Alibaba Cloud Linux 等）认；
+# Debian / Ubuntu 的 cron 3.0 会忽略它，按主机时区触发，那类主机必须把系统时区设成 Asia/Shanghai。
+#
+SHELL=/bin/bash
+CRON_TZ=Asia/Shanghai
 ENV_FILE=/root/workspace/ai-agent-platform/services/fin_data/.env
 FIN_DATA_DIR=/root/workspace/ai-agent-platform/services/fin_data
-
-# ---- 原有数据采集 ----
-*/15 9-16 * * 1-5 source $ENV_FILE && cd $FIN_DATA_DIR && PYTHONPATH=$FIN_DATA_DIR python3 crawl/crawl_ths_flash.py --no-verify-ssl >> $FIN_DATA_DIR/logs/ths_flash.log 2>&1
-*/53 9-16 * * 1-5 source $ENV_FILE && cd $FIN_DATA_DIR && PYTHONPATH=$FIN_DATA_DIR python3 crawl/crawl_yp_topic.py >> $FIN_DATA_DIR/logs/yp_topic.log 2>&1
-*/38 9-16 * * 1-5 source $ENV_FILE && cd $FIN_DATA_DIR && PYTHONPATH=$FIN_DATA_DIR python3 crawl/crawl_xuangubao_pool.py >> $FIN_DATA_DIR/logs/xuangubao_pool.log 2>&1
-*/32 9-16 * * 1-5 source $ENV_FILE && cd $FIN_DATA_DIR && PYTHONPATH=$FIN_DATA_DIR python3 crawl/crawl_eastmoney_org_trade.py >> $FIN_DATA_DIR/logs/eastmoney_org_trade.log 2>&1
-*/47 9-16 * * 1-5 source $ENV_FILE && cd $FIN_DATA_DIR && PYTHONPATH=$FIN_DATA_DIR python3 crawl/crawl_emo_mover_interpret.py >> $FIN_DATA_DIR/logs/emo_mover_interpret.log 2>&1
-*/45 9-16 * * 1-5 source $ENV_FILE && cd $FIN_DATA_DIR && PYTHONPATH=$FIN_DATA_DIR python3 crawl/crawl_sentiment_popular.py >> $FIN_DATA_DIR/logs/sentiment_popular.log 2>&1
-# ---- 情绪分析（交易时段每15分钟） ----
-2,17,32,47 9-11,13-15 * * 1-5 source $ENV_FILE && cd $FIN_DATA_DIR && PYTHONPATH=$FIN_DATA_DIR python3 crawl/crawl_sentiment.py >> $FIN_DATA_DIR/logs/sentiment.log 2>&1
-# ---- 红K线统计：主调度在 APScheduler cron_tasks（15:30 UTC+8, 0=周一 → 30 15 * * 0-4） ----
-# 本 crontab 22:30 为 Tushare / incremental 日线齐备后的二次校准（系统 cron 星期 1-5=周一至周五）
-30 22 * * 1-5 source $ENV_FILE && cd $FIN_DATA_DIR && PYTHONPATH=$FIN_DATA_DIR python3 crawl/crawl_kline_stats.py >> $FIN_DATA_DIR/logs/kline_stats.log 2>&1
-# ---- 港股红K线统计（每天 22:40，晚于 A 股 22:30） ----
-# 本文件是系统 crontab：1-5 = 周一至周五（0 或 7 = 周日）。不要把 1-5 抄进 APScheduler。
-# 进程内任务是 cron_store.BUILTIN_CRON_TASKS["hk_kline_stats"] = "40 22 * * 0-4"
-# （APScheduler 0=周一，0-4 才是周一至周五）。us_daily 的 "0 10 * * 1-5" 是故意的周二至周六。
-40 22 * * 1-5 source $ENV_FILE && cd $FIN_DATA_DIR && PYTHONPATH=$FIN_DATA_DIR python3 crawl/crawl_hk_kline_stats.py >> $FIN_DATA_DIR/logs/hk_kline_stats.log 2>&1
-# ---- 全量端点健康探针（独立 probe_stats，不污染 usage_stats） ----
-*/5 * * * * source $ENV_FILE && cd $FIN_DATA_DIR && PYTHONPATH=$FIN_DATA_DIR python3 strategies/health_probe.py >> $FIN_DATA_DIR/logs/health_probe.log 2>&1
 
 # ---- 黄金跟踪 Agent ----
 0 8 * * 1-5 cd /root/workspace/ai-agent-platform/agents/gold-tracker && bash scripts/run_daily.sh
@@ -49,39 +44,3 @@ FIN_DATA_DIR=/root/workspace/ai-agent-platform/services/fin_data
 0 20 * * 1-5 cd /root/workspace/ifund/backend && /usr/bin/env IFUND_WORKER_CONCURRENCY=8 venv/bin/python3.12 scripts/daily_nav_sync.py >> /root/workspace/ifund/backend/logs/daily_nav_cron.log 2>&1
 0 8 * * 2-6 cd /root/workspace/ifund/backend && /usr/bin/env IFUND_WORKER_CONCURRENCY=8 venv/bin/python3.12 scripts/daily_nav_sync.py --round morning >> /root/workspace/ifund/backend/logs/daily_nav_cron.log 2>&1
 0 12 * * 2-6 cd /root/workspace/ifund/backend && /usr/bin/env IFUND_WORKER_CONCURRENCY=8 venv/bin/python3.12 scripts/daily_nav_sync.py --round noon >> /root/workspace/ifund/backend/logs/daily_nav_cron.log 2>&1
-
-# ---- 标的详情缺口日更（银行四项 / 美股稀疏财务 / 联接持仓）----
-# 进程内任务已经在 cron_tasks 里启用（fin-data 重启后 APScheduler 会跑，时区 Asia/Shanghai）：
-#   bank_indicator_daily    40 18 * * 0-4
-#   feeder_holdings_daily   50 18 * * 0-4
-#   us_sparse_fina_daily    15 7 * * *
-# 东京主机若只装系统 crontab、不依赖进程内调度，取消下面三行注释。
-# 本文件是 vixie cron：1-5 = 周一至周五。若主机时区是 Asia/Tokyo 而不是 Asia/Shanghai，
-# 在 crontab 顶部加 CRON_TZ=Asia/Shanghai，或者把下面的钟点各减 1 小时。
-# 不要和已经在跑的 APScheduler 任务叠在一起，否则同一天会打两次上游。
-# 40 18 * * 1-5 source $ENV_FILE && cd $FIN_DATA_DIR && PYTHONPATH=$FIN_DATA_DIR python3 crawl/crawl_detail_gap_refresh.py --job bank >> $FIN_DATA_DIR/logs/bank_indicator_daily.log 2>&1
-# 50 18 * * 1-5 source $ENV_FILE && cd $FIN_DATA_DIR && PYTHONPATH=$FIN_DATA_DIR python3 crawl/crawl_detail_gap_refresh.py --job feeder >> $FIN_DATA_DIR/logs/feeder_holdings_daily.log 2>&1
-# 15 7 * * * source $ENV_FILE && cd $FIN_DATA_DIR && PYTHONPATH=$FIN_DATA_DIR python3 crawl/crawl_detail_gap_refresh.py --job us >> $FIN_DATA_DIR/logs/us_sparse_fina_daily.log 2>&1
-
-# ---- 开放平台 (Compat OpenAPI 318项) 定时采集与维护任务组 (UTC+8, vixie 1-5=周一至周五) ----
-# 1. 盘中实时流（09:15-15:05）
-*/2 9-11,13-15 * * 1-5 source $ENV_FILE && cd $FIN_DATA_DIR && PYTHONPATH=$FIN_DATA_DIR python3 scripts/open_market_runtime.py rt-feed --kind a >> $FIN_DATA_DIR/logs/rt_a_stock_feed.log 2>&1
-*/2 9-11,13-15 * * 1-5 source $ENV_FILE && cd $FIN_DATA_DIR && PYTHONPATH=$FIN_DATA_DIR python3 scripts/open_market_runtime.py rt-feed --kind index >> $FIN_DATA_DIR/logs/rt_index_feed.log 2>&1
-*/2 9-11,13-15 * * 1-5 source $ENV_FILE && cd $FIN_DATA_DIR && PYTHONPATH=$FIN_DATA_DIR python3 scripts/open_market_runtime.py rt-feed --kind industry >> $FIN_DATA_DIR/logs/rt_industry_feed.log 2>&1
-*/2 9-11,13-15 * * 1-5 source $ENV_FILE && cd $FIN_DATA_DIR && PYTHONPATH=$FIN_DATA_DIR python3 -m open_products.stock_signals_worker flow-market >> $FIN_DATA_DIR/logs/rt_stock_moneyflow.log 2>&1
-*/1 9-11,13-15 * * 1-5 source $ENV_FILE && cd $FIN_DATA_DIR && PYTHONPATH=$FIN_DATA_DIR python3 -m open_products.etf_realtime_worker >> $FIN_DATA_DIR/logs/rt_sz_etf_iopv.log 2>&1
-# 2. 日终行情与横截面筛选（16:10-20:30）
-10 17 * * 1-5 source $ENV_FILE && cd $FIN_DATA_DIR && PYTHONPATH=$FIN_DATA_DIR python3 scripts/open_market_runtime.py screen --date $(date +\%F) >> $FIN_DATA_DIR/logs/eod_daily_screens.log 2>&1
-15 18 * * 1-5 source $ENV_FILE && cd $FIN_DATA_DIR && PYTHONPATH=$FIN_DATA_DIR python3 -m open_products.tail_worker valuation-latest --end $(date -d '1 day ago' +\%F) >> $FIN_DATA_DIR/logs/eod_cb_and_tail_daily.log 2>&1
-# 3. 两融标的与ESG/概念/一致预期（19:35-20:10）
-35 19 * * 1-5 source $ENV_FILE && cd $FIN_DATA_DIR && PYTHONPATH=$FIN_DATA_DIR python3 -m open_products.hk_margin_worker rates >> $FIN_DATA_DIR/logs/gov_margin_targets_esg.log 2>&1
-# 4. 新闻快讯滚动采集（每5分钟）
-*/5 * * * * source $ENV_FILE && cd $FIN_DATA_DIR && PYTHONPATH=$FIN_DATA_DIR python3 -m open_products.text_catalog_worker news >> $FIN_DATA_DIR/logs/text_news_rolling.log 2>&1
-# 5. 宏观利率与收益率曲线（每日 07:30）
-30 7 * * * source $ENV_FILE && cd $FIN_DATA_DIR && PYTHONPATH=$FIN_DATA_DIR python3 -m open_products.economy_runtime --kind yield-curve --start 2020-01-01 --end $(date +\%F) >> $FIN_DATA_DIR/logs/macro_economy_curves.log 2>&1
-# 6. iFund 公募基金开放产品批次（20:30-22:00）
-30 20 * * 1-5 cd /root/workspace/ifund/backend && venv/bin/python3.12 -m app.open_data.product_worker collect --kind base-master --ttl-seconds 86400 --end $(date +\%F) >> /root/workspace/ifund/backend/logs/open_fund_cron.log 2>&1
-0 21 * * 1-5 cd /root/workspace/ifund/backend && venv/bin/python3.12 -m app.open_data.product_worker collect --kind purchase-status-all --ttl-seconds 300 --end $(date +\%F) >> /root/workspace/ifund/backend/logs/open_fund_cron.log 2>&1
-# 7. 开放平台冗余快照清理与网关诊断清理（每日凌晨 03:30 / 03:45）
-30 3 * * * source $ENV_FILE && cd $FIN_DATA_DIR && PYTHONPATH=$FIN_DATA_DIR python3 scripts/open_market_runtime.py prune --max-age-hours 48 --keep-latest 1 >> $FIN_DATA_DIR/logs/open_market_prune.log 2>&1
-45 3 * * * cd /root/workspace/ai-agent-platform/services/fin_data_compat && PYTHONPATH=. python3 scripts/manage.py prune-diagnostics --days 30 >> $FIN_DATA_DIR/logs/compat_diagnostics_prune.log 2>&1

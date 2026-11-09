@@ -406,7 +406,7 @@ def test_hsgt_daily_schedule_moves_to_weekday_morning():
     assert event.cron_expr == "30 17 * * 0-4"
 
 
-def test_builtin_seed_rewrites_hsgt_daily_cron(tmp_path):
+def test_builtin_seed_keeps_existing_hsgt_daily_row(tmp_path):
     from cron import cron_store
 
     db = str(tmp_path / "cron.db")
@@ -416,11 +416,33 @@ def test_builtin_seed_rewrites_hsgt_daily_cron(tmp_path):
         conn.execute(
             "INSERT INTO cron_tasks (source_id, label, cron_expr, enabled, created_at, updated_at) "
             "VALUES (?, ?, ?, ?, ?, ?)",
-            ("hsgt_daily", "南向资金增量入库（工作日 17:30）", "30 17 * * 0-4", 1, "t", "t"),
+            ("hsgt_daily", "南向资金增量入库（工作日 17:30）", "30 17 * * 0-4", 0, "t", "t"),
         )
         conn.commit()
         cron_store._ensure_builtin_cron_tasks(conn)
         conn.commit()
+        rows = conn.execute(
+            "SELECT label, cron_expr, enabled, updated_at FROM cron_tasks WHERE source_id = ?",
+            ("hsgt_daily",),
+        ).fetchall()
+    finally:
+        conn.close()
+
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["cron_expr"] == "30 17 * * 0-4"
+    assert row["enabled"] == 0
+    assert "17:30" in row["label"]
+    assert row["updated_at"] == "t"
+
+
+def test_builtin_seed_inserts_missing_hsgt_daily_with_new_window(tmp_path):
+    from cron import cron_store
+
+    db = str(tmp_path / "cron.db")
+    cron_store.seed_builtin_cron_tasks(db)
+    conn = cron_store.get_connection(db)
+    try:
         row = conn.execute(
             "SELECT label, cron_expr, enabled FROM cron_tasks WHERE source_id = ?",
             ("hsgt_daily",),

@@ -434,7 +434,6 @@ def test_openapi_cron_commands_do_not_hardcode_test_paths_or_single_stocks():
     )
     for key in openapi_keys:
         assert key in cron_store.BUILTIN_CRON_TASKS
-        assert cron_store.BUILTIN_CRON_TASKS[key].get("preserve_enabled") is True
         cmd_str = " ".join(cron_store.SOURCE_COMMANDS[key])
         assert "/home/ubuntu" not in cmd_str
         assert "600519" not in cmd_str

@@ -72,6 +72,17 @@ def _build_stub_router(err_msg: str) -> APIRouter:
 
     return stub
 
+def _is_integrity_error(exc: BaseException) -> bool:
+    import sqlite3
+
+    if isinstance(exc, sqlite3.IntegrityError):
+        return True
+    try:
+        import pymysql
+    except ImportError:
+        return False
+    return isinstance(exc, pymysql.err.IntegrityError)
+
 def build_router() -> Tuple[APIRouter, bool]:
     """构造 /api/v1/cron/* router。返回 (router, available)。
 
@@ -88,7 +99,7 @@ def build_router() -> Tuple[APIRouter, bool]:
             run_task_now,
             update_task,
         )
-        from cron.scheduler import reload_jobs
+        from cron.scheduler import reschedule_task, unschedule_task, validate_cron_expr
     except Exception as e:
         return _build_stub_router(str(e)), False
 
@@ -121,16 +132,17 @@ def build_router() -> Tuple[APIRouter, bool]:
     @router.post("/tasks")
     def _cron_create_task(body: TaskCreate):
         try:
+            validate_cron_expr(body.cron_expr)
             task = create_task(
                 source_id=body.source_id,
                 cron_expr=body.cron_expr,
                 label=body.label or None,
                 enabled=body.enabled,
             )
-            reload_jobs()
-            return task
         except Exception as ex:
             return JSONResponse(status_code=400, content={"error": str(ex)})
+        reschedule_task(task["id"])
+        return task
 
     @router.get("/tasks/{task_id:int}")
     def _cron_get_task(task_id: int):
@@ -141,20 +153,32 @@ def build_router() -> Tuple[APIRouter, bool]:
 
     @router.patch("/tasks/{task_id:int}")
     def _cron_update_task(task_id: int, body: TaskUpdate):
+        if body.cron_expr is not None:
+            try:
+                validate_cron_expr(body.cron_expr)
+            except Exception as ex:
+                return JSONResponse(status_code=400, content={"error": f"cron_expr 无效: {ex}"})
         task = update_task(
             task_id, cron_expr=body.cron_expr, enabled=body.enabled, label=body.label
         )
         if not task:
             return JSONResponse(status_code=404, content={"error": "任务不存在"})
-        reload_jobs()
+        reschedule_task(task_id)
         return task
 
     @router.delete("/tasks/{task_id:int}")
     def _cron_delete_task(task_id: int):
-        ok = delete_task(task_id)
+        try:
+            ok = delete_task(task_id)
+        except Exception as ex:
+            if _is_integrity_error(ex):
+                return JSONResponse(
+                    status_code=409, content={"error": "任务仍被其它记录引用，无法删除", "detail": str(ex)}
+                )
+            raise
         if not ok:
             return JSONResponse(status_code=404, content={"error": "任务不存在"})
-        reload_jobs()
+        unschedule_task(task_id)
         return {"ok": True}
 
     @router.post("/tasks/{task_id:int}/run")

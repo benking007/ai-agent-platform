@@ -6,9 +6,18 @@
 - 表 cron_tasks：任务（分类 source_id、cron 表达式、是否启用）
 - 表 cron_logs：每次执行的开始/结束时间、状态、输出
 - 执行：按 source_id 映射到具体命令（如同花快讯 -> crawl_ths_flash.py），subprocess 执行并记录日志
+
+内置任务（BUILTIN_CRON_TASKS）只在进程启动时由 seed_builtin_cron_tasks() 补缺：
+- 缺的行才插入；enabled 只在插入时写，之后永不改。
+- 已有行的 label / cron_expr 只在「内置定义变了」且「运维没改过这一行」时跟进。
+  是否改过看 builtin_seed_hash：它记的是上次 seed 写入的 label + cron_expr。
+- 命令不落库，始终按 source_id 取 SOURCE_COMMANDS，随代码走。
 """
 
+import hashlib
+import logging
 import os
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -16,6 +25,8 @@ from datetime import datetime, timezone, timedelta
 from typing import Any, Optional
 
 from core.db import get_connection, get_db_path
+
+_log = logging.getLogger("fin-data.cron")
 
 BEIJING_TZ = timezone(timedelta(hours=8))
 FIN_DATA_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -53,7 +64,7 @@ SOURCE_COMMANDS = {
     # 独立 refresh 模式只回写返回行，不执行 --backfill 的缺席降级。
     # event_a_stock_basic 仍 seed 为 enabled=0，避免和这条内置任务双跑。
     "a_stock_basic": [_PYTHON, "crawl/crawl_a_stock_basic.py", "--refresh-statuses"],
-    # 美股主数据。不进 BUILTIN_CRON_TASKS：那个表会在 init 时覆盖 enabled。
+    # 美股主数据。不进 BUILTIN_CRON_TASKS。
     # 启用只走 ops_sync_definitions（seed 默认 registered + enabled=0）。
     "us_basic": [_PYTHON, "crawl/crawl_us_basic.py", "--backfill"],
     # 美股 ETF 目录。单独镜像 us_etf_basic，不并进 us_basic，也不进内置 cron。
@@ -298,14 +309,12 @@ BUILTIN_CRON_TASKS = {
         "label": "开盘啦全A股采集（盘后分批续跑、匿名只读）",
         "cron_expr": "*/6 16-23 * * 0-4",
         "enabled": 1,
-        "preserve_enabled": True,
     },
     "kaipanla_cleanup": {
         "source_id": "kaipanla_cleanup",
         "label": "开盘啦七天存储清理（限批次）",
         "cron_expr": "20 3 * * *",
         "enabled": 1,
-        "preserve_enabled": True,
     },
     # 盘中高频：*/N 会在 :00/:30 叠加（13:00 曾挤满 HTTP）。只改 minute，保持原频率。
     "ths_flash": {
@@ -340,6 +349,12 @@ BUILTIN_CRON_TASKS = {
         "cron_expr": "11,41 * * * *",
         "enabled": 1,
     },
+    # 原先只在系统 crontab 里（2,17,32,47 9-11,13-15 * * 1-5）。
+    "sentiment_analysis": {
+        "label": "情绪分析（交易时段每15分钟）",
+        "cron_expr": "2,17,32,47 9-11,13-15 * * 0-4",
+        "enabled": 1,
+    },
     "health_probe": {
         "label": "健康探针(local-only,5min)",
         "cron_expr": "2,7,12,17,22,27,32,37,42,47,52,57 * * * *",
@@ -354,6 +369,13 @@ BUILTIN_CRON_TASKS = {
     "kline_stats": {
         "label": "红K线统计（T日15:30 UTC+8）",
         "cron_expr": "30 15 * * 0-4",
+        "enabled": 1,
+    },
+    # Tushare / incremental 日线齐备后的二次校准，原先只在系统 crontab 里（30 22 * * 1-5）。
+    "kline_stats_recalibrate": {
+        "source_id": "kline_stats",
+        "label": "红K线统计-二次校准（工作日 22:30）",
+        "cron_expr": "30 22 * * 0-4",
         "enabled": 1,
     },
     # APScheduler 0=周一：30 18/19 * * 0-4 = 北京时间周一至周五 18:30 / 19:30
@@ -658,117 +680,94 @@ BUILTIN_CRON_TASKS = {
         "label": "开放平台-A股实时日行情流（盘中每2分钟）",
         "cron_expr": "*/2 9-11,13-15 * * 0-4",
         "enabled": 1,
-        "preserve_enabled": True,
     },
     "rt_index_feed": {
         "label": "开放平台-指数实时日行情流（盘中每2分钟）",
         "cron_expr": "*/2 9-11,13-15 * * 0-4",
         "enabled": 1,
-        "preserve_enabled": True,
     },
     "rt_industry_feed": {
         "label": "开放平台-申万行业实时日行情流（盘中每2分钟）",
         "cron_expr": "*/2 9-11,13-15 * * 0-4",
         "enabled": 1,
-        "preserve_enabled": True,
     },
     "rt_cls_concept_feed": {
         "label": "开放平台-财联社概念实时日行情流（盘中每3分钟）",
         "cron_expr": "*/3 9-11,13-15 * * 0-4",
         "enabled": 1,
-        "preserve_enabled": True,
     },
     "rt_stock_moneyflow": {
         "label": "开放平台-全市场个股实时资金流（盘中每2分钟）",
         "cron_expr": "*/2 9-11,13-15 * * 0-4",
         "enabled": 1,
-        "preserve_enabled": True,
     },
     "rt_sz_etf_iopv": {
         "label": "开放平台-深交所ETF实时日行情（盘中每1分钟）",
         "cron_expr": "*/1 9-11,13-15 * * 0-4",
         "enabled": 1,
-        "preserve_enabled": True,
     },
     "eod_market_cross_section": {
         "label": "开放平台-全市场涨跌分布/涨跌停/资金流日终截面（工作日 16:50）",
         "cron_expr": "50 16 * * 0-4",
         "enabled": 1,
-        "preserve_enabled": True,
     },
     "eod_daily_screens": {
         "label": "开放平台-趋势/形态/量价每日选股快照（工作日 17:10）",
         "cron_expr": "10 17 * * 0-4",
         "enabled": 1,
-        "preserve_enabled": True,
     },
     "eod_cb_and_tail_daily": {
         "label": "开放平台-可转债与中债久期估值日更（工作日 18:15）",
         "cron_expr": "15 18 * * 0-4",
         "enabled": 1,
-        "preserve_enabled": True,
     },
     "gov_margin_targets_esg": {
         "label": "开放平台-两融标的与ESG评级日更（工作日 19:35）",
         "cron_expr": "35 19 * * 0-4",
         "enabled": 1,
-        "preserve_enabled": True,
     },
     "text_news_rolling": {
         "label": "开放平台-新闻与资讯滚动批次（每5分钟）",
         "cron_expr": "*/5 * * * *",
         "enabled": 1,
-        "preserve_enabled": True,
     },
     "text_chain_and_proposals": {
         "label": "开放平台-产业链图谱与可转债预案日更（工作日 21:40）",
         "cron_expr": "40 21 * * 0-4",
         "enabled": 1,
-        "preserve_enabled": True,
     },
     "macro_economy_curves": {
         "label": "开放平台-宏观利率与收益率曲线日更（每日 07:30）",
         "cron_expr": "30 7 * * *",
         "enabled": 1,
-        "preserve_enabled": True,
     },
     "ifund_base_sync": {
         "label": "开放平台-iFund公募基金基础表与水位日更（工作日 20:30）",
         "cron_expr": "30 20 * * 0-4",
         "enabled": 1,
-        "preserve_enabled": True,
     },
     "ifund_extended_products": {
         "label": "开放平台-iFund公募基金扩展产品批次日更（工作日 21:00）",
         "cron_expr": "0 21 * * 0-4",
         "enabled": 1,
-        "preserve_enabled": True,
     },
     "open_market_prune_daily": {
         "label": "开放平台-过期快照与权威表冗余JSON清理（每日 03:30）",
         "cron_expr": "30 3 * * *",
         "enabled": 1,
-        "preserve_enabled": True,
     },
     "compat_diagnostics_prune": {
         "label": "开放平台-网关过期诊断日志清理（每日 03:45）",
         "cron_expr": "45 3 * * *",
         "enabled": 1,
-        "preserve_enabled": True,
     },
 }
 
-CRON_SCHEMA = """
-CREATE TABLE IF NOT EXISTS cron_tasks (
-    id           INTEGER PRIMARY KEY AUTOINCREMENT,
-    source_id     TEXT NOT NULL,
-    label         TEXT,
-    cron_expr     TEXT NOT NULL,
-    enabled       INTEGER NOT NULL DEFAULT 1,
-    created_at    TEXT NOT NULL,
-    updated_at    TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS cron_logs (
+_CRON_LOGS_COLUMNS = (
+    "id", "task_id", "started_at", "finished_at", "status",
+    "output", "stderr_output", "error_msg",
+)
+_CRON_LOGS_BODY = """(
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
     task_id      INTEGER NOT NULL,
     started_at   TEXT NOT NULL,
@@ -777,11 +776,38 @@ CREATE TABLE IF NOT EXISTS cron_logs (
     output       TEXT,
     stderr_output TEXT,
     error_msg    TEXT,
-    FOREIGN KEY (task_id) REFERENCES cron_tasks(id)
+    FOREIGN KEY (task_id) REFERENCES cron_tasks(id) ON DELETE CASCADE
+)"""
+_CRON_LOGS_INDEXES = (
+    "CREATE INDEX IF NOT EXISTS idx_cron_logs_task_id ON cron_logs(task_id)",
+    "CREATE INDEX IF NOT EXISTS idx_cron_logs_started_at ON cron_logs(started_at)",
+)
+
+CRON_SCHEMA = f"""
+CREATE TABLE IF NOT EXISTS cron_tasks (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    source_id     TEXT NOT NULL,
+    label         TEXT,
+    cron_expr     TEXT NOT NULL,
+    enabled       INTEGER NOT NULL DEFAULT 1,
+    created_at    TEXT NOT NULL,
+    updated_at    TEXT NOT NULL,
+    builtin_key   TEXT,
+    builtin_seed_hash TEXT
 );
-CREATE INDEX IF NOT EXISTS idx_cron_logs_task_id ON cron_logs(task_id);
-CREATE INDEX IF NOT EXISTS idx_cron_logs_started_at ON cron_logs(started_at);
+CREATE TABLE IF NOT EXISTS cron_logs {_CRON_LOGS_BODY};
+{_CRON_LOGS_INDEXES[0]};
+{_CRON_LOGS_INDEXES[1]};
 """
+
+# 增量列：(SQLite 类型, MySQL 类型)
+_CRON_TASK_TRACKING_COLUMNS = {
+    "builtin_key": ("TEXT", "VARCHAR(512)"),
+    "builtin_seed_hash": ("TEXT", "VARCHAR(512)"),
+}
+_CRON_LOG_EXTRA_COLUMNS = {
+    "stderr_output": ("TEXT", "LONGTEXT"),
+}
 
 
 def _project_root() -> str:
@@ -793,75 +819,234 @@ def _now_iso() -> str:
 
 
 def init_cron_tables(db_path: Optional[str] = None) -> None:
+    """只做 DDL 与增量迁移，不写任何任务行。内置任务见 seed_builtin_cron_tasks()。"""
     conn = get_connection(db_path)
     try:
-        from core.db_connection import execute_schema
+        from core.db_connection import _schema_cache_key, execute_schema
         execute_schema(conn, CRON_SCHEMA)
-        _ensure_cron_log_stderr_column(conn)
-        if db_path is None:
-            _ensure_builtin_cron_tasks(conn)
+        key = ("cron_store.migrations", _schema_cache_key(conn, CRON_SCHEMA, _is_mysql_conn(conn)))
+        if key not in _MIGRATED:
+            _ensure_columns(conn, "cron_logs", _CRON_LOG_EXTRA_COLUMNS)
+            _ensure_columns(conn, "cron_tasks", _CRON_TASK_TRACKING_COLUMNS)
+            _ensure_cron_logs_cascade(conn)
+            _MIGRATED.add(key)
         conn.commit()
     finally:
         conn.close()
 
 
-def _ensure_cron_log_stderr_column(conn: Any) -> None:
-    """`cron_logs.stderr_output` 是增量列：老库需要补一次。"""
+_MIGRATED: set[object] = set()
+
+
+def seed_builtin_cron_tasks(db_path: Optional[str] = None) -> dict[str, int]:
+    """进程启动时调用一次：补缺失的内置任务，规则见模块 docstring。"""
+    init_cron_tables(db_path)
+    conn = get_connection(db_path)
     try:
-        from core.db_config import is_mysql
-        if is_mysql():
-            row = conn.execute(
-                "SELECT COUNT(*) AS n FROM information_schema.columns "
-                "WHERE table_schema = DATABASE() AND table_name = 'cron_logs' "
-                "AND column_name = 'stderr_output'"
-            ).fetchone()
-            present = bool(int(row["n"])) if isinstance(row, dict) else bool(row[0])
-        else:
-            present = any(r[1] == "stderr_output" for r in conn.execute("PRAGMA table_info(cron_logs)"))
+        stats = _ensure_builtin_cron_tasks(conn)
+        conn.commit()
+        return stats
     except Exception:
-        return
-    if present:
-        return
+        _rollback_quietly(conn)
+        raise
+    finally:
+        conn.close()
+
+
+def _rollback_quietly(conn: Any) -> None:
     try:
-        conn.execute("ALTER TABLE cron_logs ADD COLUMN stderr_output TEXT")
+        conn.rollback()
+    except Exception:
+        pass
+
+
+def _is_mysql_conn(conn: Any) -> bool:
+    if isinstance(conn, sqlite3.Connection):
+        return False
+    from core.db_connection import _schema_uses_mysql
+    return _schema_uses_mysql(conn)
+
+
+def _cell(row: Any, key: str, index: int) -> Any:
+    if isinstance(row, dict):
+        return row[key]
+    try:
+        return row[key]
+    except (IndexError, KeyError, TypeError):
+        return row[index]
+
+
+def _column_names(conn: Any, table: str) -> set[str]:
+    if _is_mysql_conn(conn):
+        rows = conn.execute(
+            "SELECT column_name AS col FROM information_schema.columns "
+            "WHERE table_schema = DATABASE() AND table_name = ?",
+            (table,),
+        ).fetchall()
+        return {str(_cell(r, "col", 0)).lower() for r in rows}
+    return {str(r[1]).lower() for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+
+
+def _ensure_columns(conn: Any, table: str, columns: dict[str, tuple[str, str]]) -> None:
+    """老库补增量列。没有 ALTER 权限时只告警，调用方要能在缺列时降级。"""
+    try:
+        present = _column_names(conn, table)
+    except Exception as exc:
+        _log.warning("cron: 读取 %s 列信息失败: %s", table, exc)
+        _rollback_quietly(conn)
+        return
+    mysql = _is_mysql_conn(conn)
+    for name, (sqlite_type, mysql_type) in columns.items():
+        if name in present:
+            continue
+        try:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {mysql_type if mysql else sqlite_type}")
+            conn.commit()
+        except Exception as exc:
+            _log.warning("cron: 补列 %s.%s 失败: %s", table, name, exc)
+            _rollback_quietly(conn)
+
+
+def _ensure_cron_logs_cascade(conn: Any) -> None:
+    """把老库 cron_logs.task_id 外键改成 ON DELETE CASCADE。幂等；失败只告警。"""
+    try:
+        if _is_mysql_conn(conn):
+            _ensure_cron_logs_cascade_mysql(conn)
+        else:
+            _ensure_cron_logs_cascade_sqlite(conn)
+    except Exception as exc:
+        _log.warning("cron: cron_logs 外键未改成 ON DELETE CASCADE: %s", exc)
+        _rollback_quietly(conn)
+
+
+def _ensure_cron_logs_cascade_sqlite(conn: Any) -> None:
+    fks = conn.execute("PRAGMA foreign_key_list(cron_logs)").fetchall()
+    if any(str(r[2]) == "cron_tasks" and str(r[6]).upper() == "CASCADE" for r in fks):
+        return
+    present = {str(r[1]) for r in conn.execute("PRAGMA table_info(cron_logs)").fetchall()}
+    cols = ", ".join(c for c in _CRON_LOGS_COLUMNS if c in present)
+    conn.commit()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        conn.execute("DROP TABLE IF EXISTS cron_logs__cascade")
+        conn.execute(f"CREATE TABLE cron_logs__cascade {_CRON_LOGS_BODY}")
+        # 外键开着时孤儿日志插不进新表；它们指向的任务已经不存在。
+        conn.execute(
+            f"INSERT INTO cron_logs__cascade ({cols}) SELECT {cols} FROM cron_logs "
+            "WHERE task_id IN (SELECT id FROM cron_tasks)"
+        )
+        conn.execute("DROP TABLE cron_logs")
+        conn.execute("ALTER TABLE cron_logs__cascade RENAME TO cron_logs")
+        for ddl in _CRON_LOGS_INDEXES:
+            conn.execute(ddl)
         conn.commit()
     except Exception:
-        try:
-            conn.rollback()
-        except Exception:
-            pass
+        _rollback_quietly(conn)
+        raise
+    _log.info("cron: cron_logs 已重建为 ON DELETE CASCADE (sqlite)")
 
 
-def _ensure_builtin_cron_tasks(conn: Any) -> None:
-    now = _now_iso()
+def _ensure_cron_logs_cascade_mysql(conn: Any) -> None:
+    rows = conn.execute(
+        "SELECT constraint_name AS fk, delete_rule AS on_delete "
+        "FROM information_schema.referential_constraints "
+        "WHERE constraint_schema = DATABASE() AND table_name = 'cron_logs' "
+        "AND referenced_table_name = 'cron_tasks'"
+    ).fetchall()
+    if any(str(_cell(r, "on_delete", 1)).upper() == "CASCADE" for r in rows):
+        return
+    clauses = [f"DROP FOREIGN KEY `{_cell(r, 'fk', 0)}`" for r in rows]
+    clauses.append(
+        "ADD CONSTRAINT fk_cron_logs_task_id FOREIGN KEY (task_id) "
+        "REFERENCES cron_tasks(id) ON DELETE CASCADE"
+    )
+    # 关掉外键检查才能走 INPLACE：cron_logs 很大，COPY 会整表重建并长时间挡住写日志。
+    conn.execute("SET SESSION foreign_key_checks = 0")
+    try:
+        conn.execute("ALTER TABLE cron_logs " + ", ".join(clauses) + ", ALGORITHM=INPLACE")
+    finally:
+        conn.execute("SET SESSION foreign_key_checks = 1")
+    conn.commit()
+    _log.info("cron: cron_logs 外键已改为 ON DELETE CASCADE (mysql)")
+
+
+def _builtin_seed_hash(label: Any, cron_expr: Any) -> str:
+    raw = f"{label or ''}\x1f{cron_expr or ''}".encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()[:32]
+
+
+def _ensure_builtin_cron_tasks(conn: Any) -> dict[str, int]:
+    tracking = set(_CRON_TASK_TRACKING_COLUMNS) <= _column_names(conn, "cron_tasks")
+    fields = ["id", "source_id", "label", "cron_expr"]
+    if tracking:
+        fields += ["builtin_key", "builtin_seed_hash"]
+    rows = [
+        {name: _cell(r, name, i) for i, name in enumerate(fields)}
+        for r in conn.execute(f"SELECT {', '.join(fields)} FROM cron_tasks ORDER BY id ASC").fetchall()
+    ]
+    by_key = {r["builtin_key"]: r for r in rows if r.get("builtin_key")}
+    unclaimed_by_source: dict[str, list[dict]] = {}
+    for r in rows:
+        if not r.get("builtin_key"):
+            unclaimed_by_source.setdefault(str(r["source_id"]), []).append(r)
+    # 还没有任何行带 builtin_key：老库首次升级，沿用旧版「同 source_id 第 N 行」的对应关系认领。
+    # 之后运维自建的同 source_id 行不会被认领。缺列（无 ALTER 权限）时每次都按旧对应关系只补缺。
+    adopt_legacy = not by_key
     used_by_source: dict[str, int] = {}
+    now = _now_iso()
+    stats = {"inserted": 0, "adopted": 0, "upgraded": 0, "kept_operator_edit": 0}
+
     for task_key, cfg in BUILTIN_CRON_TASKS.items():
         source_id = str(cfg.get("source_id") or task_key)
-        rows = conn.execute(
-            "SELECT id FROM cron_tasks WHERE source_id = ? ORDER BY id ASC",
-            (source_id,),
-        ).fetchall()
-        row_index = used_by_source.get(source_id, 0)
-        row = rows[row_index] if row_index < len(rows) else None
-        used_by_source[source_id] = row_index + 1
-        if row:
-            task_id = row["id"] if isinstance(row, dict) else row[0]
-            if cfg.get("preserve_enabled"):
+        spec_hash = _builtin_seed_hash(cfg["label"], cfg["cron_expr"])
+        row = by_key.get(task_key)
+        if row is None and adopt_legacy:
+            idx = used_by_source.get(source_id, 0)
+            used_by_source[source_id] = idx + 1
+            pool = unclaimed_by_source.get(source_id, [])
+            legacy = pool[idx] if idx < len(pool) else None
+            if legacy is not None:
+                # 无法区分老行是运维改的还是旧代码写的：与当前定义一致才算「没改过」，否则冻结。
+                if tracking:
+                    conn.execute(
+                        "UPDATE cron_tasks SET builtin_key = ?, builtin_seed_hash = ? WHERE id = ?",
+                        (task_key, spec_hash, legacy["id"]),
+                    )
+                    stats["adopted"] += 1
+                continue
+        if row is None:
+            if tracking:
                 conn.execute(
-                    "UPDATE cron_tasks SET label = ?, updated_at = ? WHERE id = ?",
-                    (cfg["label"], now, task_id),
+                    "INSERT INTO cron_tasks (source_id, label, cron_expr, enabled, created_at, updated_at, "
+                    "builtin_key, builtin_seed_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    (source_id, cfg["label"], cfg["cron_expr"], int(cfg["enabled"]), now, now,
+                     task_key, spec_hash),
                 )
             else:
                 conn.execute(
-                    "UPDATE cron_tasks SET label = ?, cron_expr = ?, enabled = ?, updated_at = ? WHERE id = ?",
-                    (cfg["label"], cfg["cron_expr"], int(cfg["enabled"]), now, task_id),
+                    "INSERT INTO cron_tasks (source_id, label, cron_expr, enabled, created_at, updated_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?)",
+                    (source_id, cfg["label"], cfg["cron_expr"], int(cfg["enabled"]), now, now),
                 )
-        else:
-            conn.execute(
-                "INSERT INTO cron_tasks (source_id, label, cron_expr, enabled, created_at, updated_at) "
-                "VALUES (?, ?, ?, ?, ?, ?)",
-                (source_id, cfg["label"], cfg["cron_expr"], int(cfg["enabled"]), now, now),
+            stats["inserted"] += 1
+            continue
+        seeded = row.get("builtin_seed_hash")
+        if seeded == spec_hash:
+            continue
+        if not seeded or _builtin_seed_hash(row["label"], row["cron_expr"]) != seeded:
+            stats["kept_operator_edit"] += 1
+            _log.info(
+                "cron: 内置任务 %s (id=%s) 已被运维修改，保留 cron_expr=%r，不跟进新定义 %r",
+                task_key, row["id"], row["cron_expr"], cfg["cron_expr"],
             )
+            continue
+        conn.execute(
+            "UPDATE cron_tasks SET label = ?, cron_expr = ?, builtin_seed_hash = ?, updated_at = ? "
+            "WHERE id = ?",
+            (cfg["label"], cfg["cron_expr"], spec_hash, now, row["id"]),
+        )
+        stats["upgraded"] += 1
+    return stats
 
 
 def list_tasks(db_path: Optional[str] = None) -> list[dict]:
@@ -1003,9 +1188,14 @@ def update_task(
 def delete_task(task_id: int, db_path: Optional[str] = None) -> bool:
     conn = get_connection(db_path)
     try:
+        # 外键已是 ON DELETE CASCADE；运行账号没有 ALTER 权限的老库迁移不了，这里显式先删日志。
+        conn.execute("DELETE FROM cron_logs WHERE task_id = ?", (task_id,))
         cur = conn.execute("DELETE FROM cron_tasks WHERE id = ?", (task_id,))
         conn.commit()
         return cur.rowcount > 0
+    except Exception:
+        _rollback_quietly(conn)
+        raise
     finally:
         conn.close()
 

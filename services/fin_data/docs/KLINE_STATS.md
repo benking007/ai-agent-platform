@@ -75,22 +75,13 @@ curl http://localhost:8000/api/v1/sources/kline_stats/latest?limit=5
 
 ## 日常定时任务
 
-初始化完成后，日常更新只需每天收盘后跑一次。已在 `fin_data_crontab.txt` 中配置：
+初始化完成后由 fin-data 进程内 APScheduler 调度，不再写进系统 crontab：
 
-```cron
-# 红K线统计 — 工作日收盘后 16:10 执行
-10 16 * * 1-5 cd /root/.openclaw/extensions/fin-data && python3 crawl_kline_stats.py >> logs/kline_stats.log 2>&1
-```
+- `kline_stats`：`30 15 * * 0-4`（APScheduler 0=周一，即工作日 15:30）
+- `kline_stats_recalibrate`：`30 22 * * 0-4`，同一命令，日线齐备后的二次校准
 
-部署定时任务：
-
-```bash
-crontab fin_data_crontab.txt
-```
-
-或通过 Web 管理面板添加：
-- source_id: `kline_stats`
-- cron_expr: `10 16 * * 1-5`
+两条都在 `cron/cron_store.py` 的 `BUILTIN_CRON_TASKS` 里，首次启动时插入 `cron_tasks`。
+之后改时间或停用请走 `PATCH /api/v1/cron/tasks/{id}`，重启不会覆盖。
 
 ---
 

@@ -82,7 +82,7 @@ def test_cli_errors_are_json_and_do_not_expose_private_exception_details(monkeyp
 def test_cleanup_cron_is_daily_enabled_and_uses_apply_with_existing_python():
     from cron import cron_store
     cfg = cron_store.BUILTIN_CRON_TASKS["kaipanla_cleanup"]
-    assert cfg["cron_expr"] == "20 3 * * *" and cfg["enabled"] == 1 and cfg["preserve_enabled"] is True
+    assert cfg["cron_expr"] == "20 3 * * *" and cfg["enabled"] == 1
     assert cron_store.SOURCE_COMMANDS["kaipanla_cleanup"] == [cron_store._PYTHON, "scripts/cleanup_kaipanla.py", "--apply"]
     assert (ROOT / cron_store.SOURCE_COMMANDS["kaipanla_cleanup"][1]).is_file()
 

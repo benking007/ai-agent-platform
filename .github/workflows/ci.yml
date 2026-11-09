@@ -27,7 +27,8 @@ jobs:
             'pydantic>=2' \
             'httpx>=0.24' \
             'uvicorn>=0.22' \
-            'requests>=2'
+            'requests>=2' \
+            'apscheduler>=3.10,<4'
       - name: Pytest
         run: |
           # test_main_reexports_security_symbols imports app.main, which loads
@@ -49,6 +50,7 @@ jobs:
             tests/test_market_shell_recreate_guard.py \
             tests/test_ifund_source.py \
             tests/test_hsgt_published_window.py \
+            tests/test_cron_seed_semantics.py \
             tests/test_kaipanla*.py \
             tests/test_product_analysis*.py \
             tests/test_validate_product_analysis.py \

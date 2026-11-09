@@ -194,8 +194,9 @@ def test_jobs_are_registered_on_the_existing_scheduler():
     assert BUILTIN_CRON_TASKS["us_sparse_fina_daily"]["cron_expr"] == "15 7 * * *"
     assert BUILTIN_CRON_TASKS["bank_indicator_daily"]["enabled"] == 1
     text = (Path(__file__).resolve().parents[1] / "cron" / "fin_data_crontab.txt").read_text(encoding="utf-8")
-    assert "crawl_detail_gap_refresh.py --job bank" in text
-    assert "CRON_TZ=Asia/Shanghai" in text
+    jobs = [line for line in text.splitlines() if line.strip() and not line.lstrip().startswith("#")]
+    assert not any("crawl_detail_gap_refresh.py" in line for line in jobs)
+    assert "CRON_TZ=Asia/Shanghai" in jobs
 
 
 def test_sparse_preheat_does_not_touch_tushare_watermarks():

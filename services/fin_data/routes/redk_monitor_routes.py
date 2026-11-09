@@ -455,9 +455,10 @@ def _set_redk_tasks_enabled(enabled: bool) -> dict[str, Any]:
     finally:
         conn.close()
     try:
-        from cron.scheduler import reload_jobs
+        from cron.scheduler import reschedule_task
 
-        reload_jobs()
+        for task in tasks:
+            reschedule_task(int(task["id"]))
     except Exception:
         pass
     return {"ok": True, "enabled": enabled, "count": len(tasks), "tasks": tasks}

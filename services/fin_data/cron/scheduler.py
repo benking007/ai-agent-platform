@@ -43,10 +43,52 @@ def _job_run_task(task_id: int) -> None:
     run_task_impl(task_id)
 
 
-def reload_jobs(db_path: Optional[str] = None) -> None:
-    """从数据库加载所有 enabled=1 的任务并替换当前调度器中的 job。"""
+def _task_job_id(task_id: int) -> str:
+    return f"task_{task_id}"
+
+
+def validate_cron_expr(cron_expr: str) -> None:
+    """与调度器同一套解析；不合法时抛 ValueError。"""
     from apscheduler.triggers.cron import CronTrigger
 
+    CronTrigger.from_crontab(cron_expr, timezone="Asia/Shanghai")
+
+
+def _add_task_job(sched, task: dict) -> None:
+    from apscheduler.triggers.cron import CronTrigger
+
+    sched.add_job(
+        _job_run_task,
+        CronTrigger.from_crontab(task["cron_expr"], timezone="Asia/Shanghai"),
+        id=_task_job_id(task["id"]),
+        args=[task["id"]],
+        replace_existing=True,
+        # [2026-08-20] 业务 cron 增加 misfire 宽限：服务重启错过整点后 1h 内补火
+        # （此前 29/31/32 因错过整点 + 无宽限从未执行）
+        misfire_grace_time=3600,
+    )
+
+
+def unschedule_task(task_id: int) -> None:
+    sched = get_scheduler()
+    if sched.get_job(_task_job_id(task_id)) is not None:
+        sched.remove_job(_task_job_id(task_id))
+
+
+def reschedule_task(task_id: int, db_path: Optional[str] = None) -> bool:
+    """按库里的当前行同步一个任务的 job，不 seed、不动其它 job。返回是否已挂上。"""
+    from cron.cron_store import get_task
+
+    task = get_task(task_id, db_path)
+    if not task or int(task.get("enabled") or 0) != 1:
+        unschedule_task(task_id)
+        return False
+    _add_task_job(get_scheduler(), task)
+    return True
+
+
+def reload_jobs(db_path: Optional[str] = None) -> None:
+    """从数据库加载所有 enabled=1 的任务并替换当前调度器中的 job。不写 cron_tasks。"""
     from cron.cron_store import init_cron_tables, list_tasks
 
     init_cron_tables(db_path)
@@ -55,22 +97,12 @@ def reload_jobs(db_path: Optional[str] = None) -> None:
     sched = get_scheduler()
     sched.remove_all_jobs()
     for t in enabled:
-        job_id = f"task_{t['id']}"
         try:
-            sched.add_job(
-                _job_run_task,
-                CronTrigger.from_crontab(t["cron_expr"], timezone="Asia/Shanghai"),
-                id=job_id,
-                args=[t["id"]],
-                replace_existing=True,
-                # [2026-08-20] 业务 cron 增加 misfire 宽限：服务重启错过整点后 1h 内补火
-                # （此前 29/31/32 因错过整点 + 无宽限从未执行）
-                misfire_grace_time=3600,
-            )
+            _add_task_job(sched, t)
         except Exception as e:
-            import logging
-            logging.getLogger("fin-data.scheduler").warning(
-                "跳过任务 %s (cron=%s): %s", t.get("label", job_id), t.get("cron_expr"), e
+            _log.warning(
+                "跳过任务 %s (cron=%s): %s",
+                t.get("label", _task_job_id(t["id"])), t.get("cron_expr"), e,
             )
     registration_health: dict[str, Any] = {
         "status": "ok",
@@ -331,6 +363,13 @@ def start_scheduler(db_path: Optional[str] = None) -> None:
     _sweep_stale_cron_logs()
     sched = get_scheduler()
     if not sched.running:
+        if db_path is None:
+            try:
+                from cron.cron_store import seed_builtin_cron_tasks
+
+                _log.info("builtin cron seed: %s", seed_builtin_cron_tasks())
+            except Exception:
+                _log.exception("builtin cron seed failed")
         reload_jobs(db_path)
         sched.start()
     _start_ops_engine(sched)
