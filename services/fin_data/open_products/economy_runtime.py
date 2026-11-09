@@ -180,13 +180,36 @@ def collect(kind,start,end,client):
         # Every response must prove its actual worktime, curve identity and
         # all XLS values; no request-date echo or current-curve fallback.
         conn=get_connection()
+        existing_by_day={}
         try:
             cur=conn.cursor();cur.execute("SELECT trade_date FROM core_trade_calendar WHERE market='SH' AND is_trade_day=1 AND trade_date>=%s AND trade_date<=%s ORDER BY trade_date",(start,end));days=[str(r['trade_date'])[:10] for r in cur.fetchall()]
+            try:
+                cur.execute('SELECT snapshot_id,start_date,end_date FROM open_market_snapshot WHERE dataset=%s AND subject=%s ORDER BY captured_at DESC,snapshot_id DESC LIMIT 1',('eco_'+kind,'*'))
+                hdr=cur.fetchone()
+                if hdr:
+                    for ex in market.snapshot('eco_'+kind,'*',hdr['start_date'],hdr['end_date'],connection=conn):
+                        d=ex.get('date',ex.get('tradeDate',ex.get('endDate')))
+                        if d and start<=d<=end:
+                            existing_by_day.setdefault(d,[]).append(ex)
+            except Exception:
+                existing_by_day={}
         finally:conn.close()
         if not days:raise LookupError('official trading calendar not collected')
         key='gov' if kind in {'government','yield-curve'} else 'mtn_aaplus' if kind=='credit-note' else 'cdb'
+        fetch_from=max(max(existing_by_day),(date.fromisoformat(end)-timedelta(days=10)).isoformat()) if existing_by_day else start
         for when in days:
-            points=official_china_curve(key,when)
+            if existing_by_day and when<fetch_from:
+                if when in existing_by_day:
+                    rows.extend(existing_by_day[when])
+                continue
+            try:
+                points=official_china_curve(key,when)
+            except (LookupError,ValueError):
+                if when in existing_by_day:
+                    rows.extend(existing_by_day[when]);continue
+                if when>=date.today().isoformat() or (date.fromisoformat(end)-date.fromisoformat(when)).days>10:
+                    continue
+                raise
             if kind in {'government','yield-curve'}:
                 row={'date':when} if kind=='government' else dict(tradeDate=when,curveCode='CNYYC',curveName='中债国债到期收益率曲线')
                 terms={'m1':1/12,'m3':.25,'m6':.5,'y1':1,'y2':2,'y3':3,'y5':5,'y7':7,'y10':10,'y20':20,'y30':30}
@@ -253,7 +276,8 @@ def main():
             observed=datetime.fromisoformat(result['collectedAt']).timestamp();count=result['rows']
         else:
             from crawl.crawl_open_market_products import OfficialClient
-            client=OfficialClient(monthly.token_from_file(args.token_file) if args.token_file else '',max_calls=500,interval_seconds=1)
+            tok=monthly.token_from_file(args.token_file) if args.kind in {'shibor','us-yield-curve'} or args.token_file else ''
+            client=OfficialClient(tok,max_calls=500,interval_seconds=1)
             client.allowed.update({'shibor','us_tycr','us_trycr'})
             rows=collect(args.kind,start,end,client)
             result=publish(conn,args.kind,start,end,rows);observed=result['observed_at'];first,last,watermarks=result['coverage_start'],result['coverage_end'],result['observation_watermarks'];count=len(rows)

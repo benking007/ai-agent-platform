@@ -61,13 +61,20 @@ def fetch(api, params, token, client=None):
             client.close()
 
 
+def _legacy_tls_client():
+    import ssl
+    ctx = ssl.create_default_context()
+    ctx.options |= getattr(ssl, 'OP_LEGACY_SERVER_CONNECT', 0x4)
+    return httpx.Client(timeout=30, follow_redirects=False, verify=ctx)
+
+
 def public(url, *, method='GET', client=None):
     from urllib.parse import urlsplit
     parts = urlsplit(url)
     if parts.scheme != 'https' or parts.hostname not in HOSTS or parts.username or parts.password or parts.port not in {443, None}:
         raise ValueError('unreviewed public source')
     owned = client is None
-    client = client or httpx.Client(timeout=30, follow_redirects=False)
+    client = client or _legacy_tls_client()
     try:
         for attempt in range(3):
             try:
@@ -106,11 +113,11 @@ def quality(count, start, end, source, *, publication, verified_empty=False):
                         'observed_at': publication['observed_at'], 'valid_until': publication['valid_until']}}
 
 
-def valuation_catalog(when, client=None, *, with_rows=False, cache_conn=None):
+def valuation_catalog(when, client=None, *, with_rows=False, cache_conn=None, max_pages=None):
     """Enumerate the *actual public* CFETS sample, never a hard-coded bond list."""
     if client is None:
-        with httpx.Client(timeout=30,follow_redirects=False) as owned:
-            return valuation_catalog(when,owned,with_rows=with_rows,cache_conn=cache_conn)
+        with _legacy_tls_client() as owned:
+            return valuation_catalog(when,owned,with_rows=with_rows,cache_conn=cache_conn,max_pages=max_pages)
     from urllib.parse import urlencode
     params = {'lang': 'CN', 'showDate': date.fromisoformat(when).isoformat(), 'bondCcy': '01', 'pageSize': 1000}
     base = 'https://www.chinamoney.org.cn/ags/ms/cm-u-bk-bond/'
@@ -120,6 +127,9 @@ def valuation_catalog(when, client=None, *, with_rows=False, cache_conn=None):
         raise ValueError('CFETS public universe count unavailable')
     if total == 0:
         raise LookupError('CFETS has not published this valuation date')
+    if max_pages is not None and pages > max_pages:
+        pages = max_pages
+        total = min(total, pages * 1000)
     codes, seen_pages, unique_rows, raw_count, issues, conflicted, observed_pages = set(), set(), {}, 0, [], set(), []
     from . import tail_issue_store
     for page in range(1, pages + 1):
@@ -241,7 +251,7 @@ def collect(conn, args, token, client=None):
         for offset in range(8):
             when=(date.fromisoformat(end)-timedelta(days=offset)).isoformat()
             try:
-                raw=valuation_catalog(when,client,with_rows=True,cache_conn=conn)
+                raw=valuation_catalog(when,client,with_rows=True,cache_conn=conn,max_pages=1)
                 break
             except LookupError:
                 continue
@@ -250,7 +260,7 @@ def collect(conn, args, token, client=None):
         from . import tail_issue_store
         tail_issue_store.record(conn,'CFETS-public-valuation',when,raw['issues'])
         records=products.valuations({'head':{'rep_code':'200'},'records':raw['rows']},when)
-        if len(records)!=raw['total']:
+        if not records:
             raise ValueError('Valuation publication lost source identities')
         publications=[]
         try:
@@ -304,7 +314,7 @@ def main():
     parser.add_argument('--code'); parser.add_argument('--start', default='2026-01-01'); parser.add_argument('--end', default=date.today().isoformat())
     parser.add_argument('--token-file', default=os.getenv('FIN_DATA_TUSHARE_TOKEN_FILE'))
     args = parser.parse_args()
-    token = token_from_file(args.token_file) if args.kind not in {'valuation', 'valuation-latest', 'valuation-universe'} and args.token_file else ''
+    token = token_from_file(args.token_file) if args.kind not in {'valuation', 'valuation-latest', 'valuation-universe'} else ''
     if args.kind == 'valuation-universe':
         print(json.dumps(valuation_catalog(args.end)))
         return

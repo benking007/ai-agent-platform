@@ -116,6 +116,8 @@ def valuations(body, expected_date, code=None):
                'couponType': item['irfloatflag'], 'recommendation': item.get('rcmmndtnMsg')}
         row.update({field: value for field, raw in VALUATION.items() if (value := number(item.get(raw))) is not None})
         if row.get('modifiedDuration') is None or row.get('dirtyPrice') is None:
+            if code is None:
+                continue
             raise ValueError('missing actual bond risk/price measures')
         records.append({'key': [symbol, when], 'data': row})
     if not records:

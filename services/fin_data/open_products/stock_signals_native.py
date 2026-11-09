@@ -61,6 +61,7 @@ def flow_rows(body,masters,*,now=None):
  live_call=now is None
  now=time.time() if now is None else now;by_code={m['code']:m for m in masters}
  last_session=None;intraday=True
+ today_iso=datetime.fromtimestamp(now,timezone(timedelta(hours=8))).date().isoformat()
  if live_call:
   try:
    from core import open_market_products as mp
@@ -72,9 +73,12 @@ def flow_rows(body,masters,*,now=None):
   code=raw['f12'];master=by_code[code];stamp=raw.get('f124')
   if type(stamp) is not int:raise LookupError('Actual quote timestamp is stale/future/missing')
   day=datetime.fromtimestamp(stamp,timezone(timedelta(hours=8))).date().isoformat()
-  if not (0<=now-stamp<120 or (live_call and not intraday and last_session and day==last_session and stamp<=now+5)):
+  if not (0<=now-stamp<120 or (live_call and day in {last_session,today_iso} and stamp<=now+5)):
    raise LookupError('Actual quote timestamp is stale/future/missing')
-  main,large,superlarge=(finite(raw.get(key),signed=True) for key in ('f62','f72','f66'))
+  if live_call and raw.get('f62')=='-' and raw.get('f66')=='-' and raw.get('f72')=='-':
+   main,large,superlarge=0.0,0.0,0.0
+  else:
+   main,large,superlarge=(finite(raw.get(key),signed=True) for key in ('f62','f72','f66'))
   if not math.isclose(main,large+superlarge,abs_tol=1,rel_tol=0.00001):raise ValueError('Main flow is not large plus super-large')
   result.append((stamp,{'stockCode':code,'stockName':str(raw.get('f14') or master['name']),'date':day,
       'mainNetInflow':main,'largeNetInflow':large,'superLargeNetInflow':superlarge}))

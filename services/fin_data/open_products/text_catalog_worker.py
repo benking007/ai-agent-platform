@@ -16,11 +16,18 @@ def collect_news(conn,client,*,now=None,hours=6,max_pages=150):
  base_url='https://news.10jqka.com.cn/app/flash/flashnews/v1/list'
  for page in range(max_pages):
   url=base_url+'?'+urlencode({'seq':cursor,'tagId':-21101})
-  with client.stream('GET',url,headers={'User-Agent':'Mozilla/5.0','Referer':'https://news.10jqka.com.cn/'}) as response:
-   response.raise_for_status();blob=bytearray()
-   for part in response.iter_bytes():
-    blob.extend(part)
-    if len(blob)>2000000:raise ValueError('Official news page byte budget')
+  blob=bytearray()
+  for attempt in range(3):
+   try:
+    with client.stream('GET',url,headers={'User-Agent':'Mozilla/5.0','Referer':'https://news.10jqka.com.cn/'}) as response:
+     response.raise_for_status();blob=bytearray()
+     for part in response.iter_bytes():
+      blob.extend(part)
+      if len(blob)>2000000:raise ValueError('Official news page byte budget')
+    break
+   except httpx.TransportError:
+    if attempt==2:raise
+    time.sleep(0.5*(attempt+1))
   body=json.loads(blob)
   if body.get('status_code')!=0 or not isinstance(body.get('data',{}).get('list'),list):raise ValueError('Official news page shape')
   batch=body['data']['list']

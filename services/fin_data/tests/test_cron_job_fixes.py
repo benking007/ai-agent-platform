@@ -374,3 +374,95 @@ def test_symbol_regex_accepts_shenwan_index():
     assert re.search(SYMBOL_RE, "801010.SI")
     assert re.search(SYMBOL_RE, "600519.SH")
     assert not re.search(SYMBOL_RE, "NOT_A_SYMBOL")
+
+
+def test_ifund_open_sync_uses_mysql_backend_when_db_type_is_mysql(monkeypatch):
+    from unittest.mock import MagicMock
+    from scripts import run_ifund_open_sync as sync_mod
+
+    env = {
+        "DB_TYPE": "mysql",
+        "DB_HOST": "10.0.0.10",
+        "DB_PORT": "3306",
+        "DB_USER": "ifund_rw",
+        "DB_PASSWORD": "secret",
+        "IFUND_DB_NAME": "ifund",
+    }
+    assert sync_mod._resolve_db_backend(env) == "mysql"
+
+    fake_conn = MagicMock()
+    fake_cur = MagicMock()
+    fake_cur.fetchone.return_value = {"n": 42}
+    fake_conn.cursor.return_value.__enter__.return_value = fake_cur
+    connect_calls = []
+
+    def fake_connect(**kwargs):
+        connect_calls.append(kwargs)
+        return fake_conn
+
+    import pymysql
+    monkeypatch.setattr(pymysql, "connect", fake_connect)
+    count_base = sync_mod._refresh_mysql("base", env)
+    assert count_base == 42
+    assert connect_calls[-1]["host"] == "10.0.0.10"
+    assert connect_calls[-1]["database"] == "ifund"
+    executed_sql = [c.args[0] for c in fake_cur.execute.call_args_list]
+    assert any("UPDATE `open_fund_base_watermark` SET `observed_at`=%s" in s for s in executed_sql)
+
+
+def test_openapi_cron_commands_do_not_hardcode_test_paths_or_single_stocks():
+    from cron import cron_store
+
+    openapi_keys = (
+        "rt_a_stock_feed",
+        "rt_index_feed",
+        "rt_industry_feed",
+        "rt_cls_concept_feed",
+        "rt_stock_moneyflow",
+        "rt_sz_etf_iopv",
+        "eod_market_cross_section",
+        "eod_daily_screens",
+        "eod_cb_and_tail_daily",
+        "gov_margin_targets_esg",
+        "text_news_rolling",
+        "text_chain_and_proposals",
+        "macro_economy_curves",
+        "ifund_base_sync",
+        "ifund_extended_products",
+        "open_market_prune_daily",
+        "compat_diagnostics_prune",
+    )
+    for key in openapi_keys:
+        assert key in cron_store.BUILTIN_CRON_TASKS
+        assert cron_store.BUILTIN_CRON_TASKS[key].get("preserve_enabled") is True
+        cmd_str = " ".join(cron_store.SOURCE_COMMANDS[key])
+        assert "/home/ubuntu" not in cmd_str
+        assert "600519" not in cmd_str
+    assert "valuation-latest" in " ".join(cron_store.SOURCE_COMMANDS["eod_cb_and_tail_daily"])
+    assert "hk_margin_worker" in " ".join(cron_store.SOURCE_COMMANDS["gov_margin_targets_esg"])
+    assert "yield-curve" in " ".join(cron_store.SOURCE_COMMANDS["macro_economy_curves"])
+
+
+def test_preopen_call_auction_realtime_value_accepts_today_session_and_zero_close():
+    from core import open_market_products as store
+
+    current = datetime(2026, 11, 9, 9, 18, 0, tzinfo=timezone(timedelta(hours=8)))
+    last_session = "2026-11-06"
+    intraday = False
+    master = {"symbol": "000563.SZ", "code": "000563", "name": "陕国投Ａ", "market": "SZ"}
+    raw = {
+        "ts_code": "000563.SZ",
+        "trade_time": "2026-11-09 09:17:45",
+        "pre_close": 2.86,
+        "open": 0.0,
+        "high": 0.0,
+        "low": 0.0,
+        "close": 0.0,
+        "vol": 0,
+        "amount": 0.0,
+    }
+    row = store.realtime_value("stock_realtime", master, raw, current, last_session, intraday)
+    assert row["currentPrice"] == 2.86
+    assert row["closePriceYDay"] == 2.86
+    assert row["changeRatio"] == 0.0
+

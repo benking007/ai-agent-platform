@@ -11,37 +11,59 @@ HK='https://www.hkex.com.hk'
 NAMES=HK+'/Services/Trading/Securities/Securities-Lists/Designated-Securities-Eligible-for-Short-Selling?sc_lang=en'
 NEW='https://www2.hkexnews.hk/New-Listings/New-Listing-Information/Main-Board?sc_lang=en'
 MS='https://www.mszq.com/service/rzrq/notice'
-HOSTS={'www.hkex.com.hk','www2.hkexnews.hk','www1.hkexnews.hk','www.mszq.com','www.glms.com.cn','www.sse.com.cn','basic.10jqka.com.cn','push2.eastmoney.com','push2delay.eastmoney.com'}
+GLMS='https://www.glms.com.cn/ms/wealth/margin/announcement'
+HOSTS={'www.hkex.com.hk','www2.hkexnews.hk','www1.hkexnews.hk','www.mszq.com','www.glms.com.cn','cdninfo.glsc.com.cn','www.sse.com.cn','basic.10jqka.com.cn','push2.eastmoney.com','push2delay.eastmoney.com','push2his.eastmoney.com'}
 
 
 def fetch(url,client):
- for _ in range(4):
-  part=urlsplit(url)
-  if part.scheme!='https' or part.hostname not in HOSTS or part.username or part.password or part.port not in (None,443):raise ValueError('Unreviewed financial publisher URL')
-  with client.stream('GET',url,headers={'User-Agent':'Mozilla/5.0','Referer':'https://'+part.hostname+'/'},timeout=30,follow_redirects=False) as response:
-   if response.status_code in {301,302,303,307,308}:url=urljoin(url,response.headers['location']);continue
-   response.raise_for_status();content=bytearray()
-   for chunk in response.iter_bytes():
-    content.extend(chunk)
-    if len(content)>6000000:raise ValueError('Public source body budget')
-   if not content:raise ValueError('Empty public source')
-   return bytes(content)
- raise ValueError('Financial publisher redirect budget')
+ for attempt in range(3):
+  try:
+   cur_url=url
+   for _ in range(4):
+    part=urlsplit(cur_url)
+    if part.scheme!='https' or part.hostname not in HOSTS or part.username or part.password or part.port not in (None,443):raise ValueError('Unreviewed financial publisher URL')
+    with client.stream('GET',cur_url,headers={'User-Agent':'Mozilla/5.0','Referer':'https://'+part.hostname+'/'},timeout=15,follow_redirects=False) as response:
+     if response.status_code in {301,302,303,307,308}:cur_url=urljoin(cur_url,response.headers['location']);continue
+     response.raise_for_status();content=bytearray()
+     for chunk in response.iter_bytes():
+      content.extend(chunk)
+      if len(content)>6000000:raise ValueError('Public source body budget')
+     if not content:raise ValueError('Empty public source')
+     return bytes(content)
+   raise ValueError('Financial publisher redirect budget')
+  except httpx.TransportError:
+   if attempt==2:raise
+   import time as _t;_t.sleep(0.5*(attempt+1))
 
 
 def collect(conn,kind,client,*,stock_code=None,year=None):
  evidence=[]
  if kind=='rates':
-  raw=fetch(MS,client);tree=native.document(raw)
   links=[]
-  for anchor in tree.xpath('//a[@href]'):
-   if '可充抵保证金证券、标的券调整通知' not in anchor.text_content():continue
-   target=urljoin(MS,anchor.get('href'))
-   if target not in links:links.append(target)
+  for entry_url in ((GLMS,MS) if isinstance(client,httpx.Client) else (MS,GLMS)):
+   try:
+    raw=fetch(entry_url,client);tree=native.document(raw)
+   except Exception:
+    continue
+   for anchor in tree.xpath('//a[@href]'):
+    if '可充抵保证金证券' not in anchor.text_content():continue
+    target=urljoin(entry_url,anchor.get('href'))
+    if target not in links and ('notice' in target or '/ms/news/' in target or 'rzrq' in target):links.append(target)
+   if links:break
   if not links:raise ValueError('Latest broker notices unavailable')
   authority=native.masters(conn);records=[];newest=None
   for target in links[:8]:
-   body=fetch(target,client);day,rows=native.margin_notice(body,authority);newest=max(day,newest or day)
+   body=fetch(target,client)
+   if b'.docx' in body and b'<table' not in body:
+    import re as _re
+    docx_m=_re.search(r'(https?:)?//cdninfo\.glsc\.com\.cn/[^\s"\'<>]+\.docx',body.decode('utf-8','ignore'))
+    if docx_m:
+     docx_url=docx_m.group(0) if docx_m.group(1) else 'https:'+docx_m.group(0)
+     day,rows=native.margin_notice_docx(fetch(docx_url,client),body,authority)
+     newest=max(day,newest or day)
+     records.extend(rows);evidence.append({'url':docx_url,'sha256':hashlib.sha256(body).hexdigest()})
+     continue
+   day,rows=native.margin_notice(body,authority);newest=max(day,newest or day)
    records.extend(rows);evidence.append({'url':target,'sha256':hashlib.sha256(body).hexdigest()})
   if (date.today()-date.fromisoformat(newest)).days>10:raise ValueError('Broker publication watermark stale')
   return native.publish(conn,103,records,'minsheng-public-collateral-adjustments',evidence)

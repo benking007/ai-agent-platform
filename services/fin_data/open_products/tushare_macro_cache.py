@@ -47,7 +47,29 @@ def initialize(conn,mysql=False):
     conn.commit()
 
 
-def token_from_file(path):
+def token_from_file(path=None):
+    if not path:
+        import os
+        path = os.environ.get("FIN_DATA_TUSHARE_TOKEN_FILE") or os.environ.get("TUSHARE_TOKEN_FILE")
+    if not path:
+        try:
+            from clients.tushare_client_pool import _read_env_token
+            tok = _read_env_token()
+            if tok and re.fullmatch(r"[0-9a-fA-F]{40,80}", tok):
+                return tok
+        except Exception:
+            pass
+        for candidate in (
+            Path.home() / ".fin-data/tushare_token",
+            Path("/root/.fin-data/tushare_token"),
+            Path("/etc/financial-data/secrets/tushare_token"),
+            Path("/home/ubuntu/.fin-data/tushare_token"),
+        ):
+            if candidate.is_file():
+                path = candidate
+                break
+    if not path:
+        raise ValueError("Tushare token not configured in env or token file")
     path=Path(path)
     if path.suffix.lower()=='.rtf':
         text=subprocess.run(['/usr/bin/textutil','-convert','txt','-stdout',str(path)],capture_output=True,text=True,check=True).stdout

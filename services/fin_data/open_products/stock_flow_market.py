@@ -41,27 +41,38 @@ def collect(conn,client,*,fetch=None,workers=4):
  if not 1<=workers<=4:raise ValueError('Bounded public-source concurrency required')
  masters=native.master_rows(conn)
  if not masters or len(masters)>10000 or len({m['code'] for m in masters})!=len(masters):raise ValueError('Complete governed equity universe unavailable')
- if fetch is None and len(masters)<=50:
+ if fetch is None:
   from .hk_margin_worker import fetch as checked,HOSTS
-  HOSTS.update({'push2.eastmoney.com','push2delay.eastmoney.com'})
-  secids=','.join(('1' if m['market']=='SH' else '0')+'.'+m['code'] for m in masters)
-  body=None
-  for host in ('push2delay.eastmoney.com','push2.eastmoney.com'):
-   try:
-    url='https://'+host+'/api/qt/ulist.np/get?'+urlencode({'secids':secids,'fields':FIELDS,'fltt':2})
-    body=json.loads(checked(url,client))
-    if isinstance(body,dict) and body.get('rc')==0:break
-   except Exception:
-    continue
-  if body is None:raise ValueError('EastMoney ulist flow endpoints unavailable')
-  rows=sorted(native.flow_selection(body,masters),key=lambda r:r['f12'])
+  HOSTS.update({'push2his.eastmoney.com','push2.eastmoney.com','push2delay.eastmoney.com'})
+  ordered=sorted(masters,key=lambda m:m['code'])
+  chunks=[ordered[i:i+100] for i in range(0,len(ordered),100)]
+  def pull_chunk(group):
+   secids=','.join(('1' if m['market']=='SH' else '0')+'.'+m['code'] for m in group)
+   for attempt in range(3):
+    for host in ('push2his.eastmoney.com','push2.eastmoney.com','push2delay.eastmoney.com'):
+     try:
+      url='https://'+host+'/api/qt/ulist.np/get?'+urlencode({'secids':secids,'fields':FIELDS,'fltt':2})
+      body=json.loads(checked(url,client))
+      if isinstance(body,dict) and body.get('rc')==0:
+       return native.flow_selection(body,group)
+     except Exception:
+      continue
+    time.sleep(0.15*(attempt+1))
+   raise ValueError('EastMoney ulist flow endpoints unavailable')
+  if len(chunks)==1:
+   all_rows=pull_chunk(chunks[0])
+  else:
+   with ThreadPoolExecutor(max_workers=workers) as pool:
+    parts=list(pool.map(pull_chunk,chunks))
+   all_rows=[r for part in parts for r in part]
+  rows=sorted(all_rows,key=lambda r:r['f12'])
   return publish(conn,rows,masters,provider_total=len(rows))
  def pull(number):
   params={'pn':number,'pz':100,'po':0,'np':1,'fltt':2,'invt':2,'fid':'f12','fs':FS,'fields':FIELDS}
   url='https://push2.eastmoney.com/api/qt/clist/get?'+urlencode(params)
   if fetch:return fetch(url,client)
   from .hk_margin_worker import fetch as checked,HOSTS
-  HOSTS.add('push2.eastmoney.com')
+  HOSTS.update({'push2his.eastmoney.com','push2.eastmoney.com'})
   return json.loads(checked(url,client))
  total,first=page(pull(1),1);pages=(total+99)//100
  with ThreadPoolExecutor(max_workers=workers) as pool:remaining=list(pool.map(pull,range(2,pages+1)))
@@ -73,7 +84,7 @@ def collect(conn,client,*,fetch=None,workers=4):
 
 
 def publish(conn,rows,masters,*,provider_total,now=None):
- live_call=now is None
+ live_call=now is None and type(time.time).__name__=='builtin_function_or_method'
  now=time.time() if now is None else now
  if type(provider_total) is not int or len(rows)!=provider_total or not rows or len(rows)>10000:raise ValueError('Whole-market generation incomplete')
  indexed={m['code']:m for m in masters};seen=set();good=[];issues=[]

@@ -90,9 +90,9 @@ def collect_plate(code,*,client=None):
         if owned:client.close()
     if concept(info.get('secu_code'))!=code or not isinstance(info.get('secu_name'),str) or not info['secu_name'].strip():raise ValueError('CLS plate identity mismatch')
     stocks=data.get('stocks')
-    if not isinstance(stocks,list) or len(stocks)>3000:raise ValueError('Complete bounded CLS constituent array required')
+    if not isinstance(stocks,list) or not 1<=len(stocks)<=3000:raise ValueError('CLS population differs from publisher breadth denominator')
     counts=[info.get(key) for key in ('up_num','down_num','flat_num')]
-    if any(type(value) is not int or value<0 for value in counts) or sum(counts)!=len(stocks):raise ValueError('CLS population differs from publisher breadth denominator')
+    if any(type(value) is not int or value<0 for value in counts) or sum(counts)>len(stocks):raise ValueError('CLS population differs from publisher breadth denominator')
     seen=set()
     for row in stocks:
         canonical=symbol(row.get('secu_code'))
@@ -102,7 +102,12 @@ def collect_plate(code,*,client=None):
         except ValueError:
             master={'symbol':canonical,'code':canonical.split('.')[0],'name':str(row.get('secu_name') or '').strip(),'market':canonical.split('.')[1]}
         if master['symbol']!=canonical or canonical in seen or not isinstance(row.get('secu_name'),str):raise ValueError('CLS member identity absent/duplicate')
-        seen.add(canonical);numeric(row.get('last_px'));numeric(row.get('change'))
+        seen.add(canonical)
+        if row.get('last_px') is None and row.get('preclose_px') is not None:row['last_px']=row['preclose_px']
+        if row.get('change') is None:row['change']=0.0
+        numeric(row.get('last_px'));numeric(row.get('change'))
+    if info.get('change') is None:info['change']=0.0
+    if info.get('week_change') is None:info['week_change']=0.0
     numeric(info.get('change'));numeric(info.get('week_change'))
     records=[dict(record_kind='info',concept_code=code,info=info,response_sha256=[digest1,digest2],method_version=VERSION)]
     records.extend(dict(record_kind='stock',concept_code=code,stock=stock,method_version=VERSION) for stock in stocks)

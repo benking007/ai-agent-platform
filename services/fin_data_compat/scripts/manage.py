@@ -2,15 +2,79 @@
 """Explicit local operator commands. No public bootstrap or admin endpoint."""
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+
+def _prepare_operator_env() -> None:
+    """Load fin_data_compat/.env (if present) and fall back to DB_TYPE/DB_* when running under cron."""
+    for env_path in (ROOT / ".env", ROOT.parent / "fin_data/.env"):
+        if not env_path.is_file():
+            continue
+        for raw in env_path.read_text(encoding="utf-8", errors="ignore").splitlines():
+            line = raw.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, _, v = line.partition("=")
+            k = k.strip()
+            v = v.strip().strip("'").strip('"')
+            if k and k not in os.environ:
+                os.environ[k] = v
+    if "COMPAT_DB_ENGINE" not in os.environ:
+        db_type = (os.environ.get("DB_TYPE") or os.environ.get("DB_BACKEND") or "").strip().lower()
+        if db_type in {"mysql", "sqlite"}:
+            os.environ["COMPAT_DB_ENGINE"] = db_type
+    if os.environ.get("COMPAT_DB_ENGINE") == "mysql":
+        os.environ.setdefault("COMPAT_AUTO_MIGRATE", "0")
+        for compat_key, fallback_key in (
+            ("COMPAT_DB_HOST", "DB_HOST"),
+            ("COMPAT_DB_PORT", "DB_PORT"),
+            ("COMPAT_DB_USER", "DB_USER"),
+            ("COMPAT_DB_PASSWORD", "DB_PASSWORD"),
+        ):
+            if not os.environ.get(compat_key) and os.environ.get(fallback_key):
+                os.environ[compat_key] = os.environ[fallback_key]
+        if not os.environ.get("COMPAT_DB_NAME"):
+            # Auto-detect the compat MySQL database schema (fin_data_open / financial_open_platform)
+            chosen = "fin_data_open"
+            try:
+                import pymysql
+                conn = pymysql.connect(
+                    host=os.environ.get("COMPAT_DB_HOST", "127.0.0.1"),
+                    port=int(os.environ.get("COMPAT_DB_PORT", "3306")),
+                    user=os.environ.get("COMPAT_DB_USER", ""),
+                    password=os.environ.get("COMPAT_DB_PASSWORD", ""),
+                    charset="utf8mb4",
+                )
+                try:
+                    with conn.cursor() as cur:
+                        cur.execute("SHOW DATABASES")
+                        dbs = {row[0] for row in cur.fetchall()}
+                        for candidate in ("fin_data_open", "financial_open_platform", os.environ.get("DB_NAME", "")):
+                            if candidate and candidate in dbs:
+                                chosen = candidate
+                                break
+                finally:
+                    conn.close()
+            except Exception:
+                pass
+            os.environ["COMPAT_DB_NAME"] = chosen
+    else:
+        db_name = os.environ.get("COMPAT_DB_NAME", "data/platform.sqlite3")
+        if not Path(db_name).is_absolute():
+            os.environ["COMPAT_DB_NAME"] = str(ROOT / db_name)
+
+
 from compat.config import Settings
 from compat.store import Store
 
 
 def main():
+    _prepare_operator_env()
     parser = argparse.ArgumentParser()
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("migrate", help="Create the platform's own schema using configured DB credentials")

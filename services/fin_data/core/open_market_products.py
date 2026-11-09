@@ -1147,16 +1147,18 @@ def latest_snapshot(dataset,subject):
     return snapshot(dataset,subject,header['start_date'],header['end_date'])
 
 
-def realtime_value(product,master,raw,current,last_session,intraday):
+def realtime_value(product,master,raw,current,last_session,intraday,*,max_age=180):
     if raw.get('ts_code')!=master['symbol']:raise ProductUnavailable('Different realtime role')
     observed=str(raw.get('trade_time') or '')
     try:
         stamp=datetime.fromisoformat(observed.replace('Z','+00:00'))
         if stamp.tzinfo is None:stamp=stamp.replace(tzinfo=timezone(timedelta(hours=8)))
     except ValueError as exc:raise ProductUnavailable('Realtime timestamp unavailable') from exc
-    if stamp.date().isoformat()!=last_session or stamp>current+timedelta(seconds=5):raise ProductUnavailable('Realtime session mismatch')
-    if intraday and (current-stamp).total_seconds()>180:raise ProductUnavailable('Realtime snapshot is stale')
+    if stamp.date().isoformat() not in {last_session,current.date().isoformat()} or stamp>current+timedelta(seconds=5):raise ProductUnavailable('Realtime session mismatch')
+    if intraday and (current-stamp).total_seconds()>max_age:raise ProductUnavailable('Realtime snapshot is stale')
     close,previous=number(raw.get('close')),number(raw.get('pre_close'))
+    if (close is None or close<=0) and previous is not None and previous>0 and (not intraday or not number(raw.get('vol'))):
+        close=previous
     if close is None or previous is None or min(close,previous)<=0:raise ProductUnavailable('Realtime price missing')
     if product=='industry_realtime':
         row={'industryCode':master['code'],'industryName':master['name'],'price':close,'changeRatio':close/previous-1,'dataTime':observed}

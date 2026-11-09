@@ -73,6 +73,34 @@ def margin_notice(raw,authority):
  return day,records
 
 
+def margin_notice_docx(docx_bytes,page_bytes,authority):
+ import zipfile,xml.etree.ElementTree as ET
+ page_text=page_bytes.decode('utf-8','ignore') if isinstance(page_bytes,bytes) else str(page_bytes)
+ match=re.search(r'(\d{4}-\d{2}-\d{2})\s+\d{2}:\d{2}:\d{2}',page_text) or re.search(r'(\d{4}-\d{2}-\d{2})',page_text)
+ if not match:raise ValueError('Actual broker publication date missing')
+ day=observed_date(match[1]);records=[]
+ with zipfile.ZipFile(io.BytesIO(docx_bytes)) as zf:
+  root=ET.fromstring(zf.read('word/document.xml'))
+ ns={'w':'http://schemas.openxmlformats.org/wordprocessingml/2006/main'}
+ for tbl in root.findall('.//w:tbl',ns):
+  rows=[]
+  for tr in tbl.findall('.//w:tr',ns):
+   rows.append([''.join((t.text or '') for t in tc.findall('.//w:t',ns)).strip() for tc in tr.findall('./w:tc',ns)])
+  if not rows or '调整后公司折算率(%)' not in rows[0]:continue
+  headers=rows[0];index=headers.index('调整后公司折算率(%)')
+  for cells in rows[1:]:
+   if len(cells)!=len(headers):continue
+   symbol=cells[0].upper();master=authority.get(symbol)
+   if master is None and re.fullmatch(r'\d{6}\.(?:SH|SZ|BJ)',symbol):
+    master={'code':symbol.split('.')[0],'symbol':symbol,'name':cells[1]}
+   if master is None:continue
+   rate=number(cells[index])
+   if rate is None or rate>100:continue
+   records.append({'key':symbol+':'+day+':minsheng','data':{'stockCode':master['code'],'stockName':cells[1],
+    'publishDate':day,'publisher':'民生证券股份有限公司','conversionRatePct':rate}})
+ return day,records
+
+
 def sse_targets(raw,target_type,authority):
  text=raw.decode('utf-8');title={1:'融资买入标的证券一览表',2:'融券卖出标的证券一览表',3:'融资融券可充抵保证金证券一览表'}[target_type]
  if title not in text:raise ValueError('Official list business role mismatch')
