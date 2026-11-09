@@ -79,6 +79,14 @@ def _window(query):
     return start,end
 
 
+def cfets_snapshot_day(query, observed):
+    """Keep the CFETS publication day. A wider request may contain that day; other days are not invented."""
+    start, end = query.get('beginDate'), query.get('endDate')
+    if (start and start > observed) or (end and end < observed):
+        raise ValueError('Current CFETS snapshot requires the actual publication day, not an invented history')
+    return observed
+
+
 def _scope_records(number,records,start,end):
     field=cache.DATES.get(number)
     return [row for row in records if field is None or start<=row['data'][field]<=end]
@@ -152,9 +160,7 @@ def collect(conn,number,query,token='',client=None):
     if number==193:
         with httpx.Client(timeout=20,follow_redirects=False) as http:
             response=http.get(CFETS);response.raise_for_status();raw=response.json()
-        records=m.cfets(raw);observed=records[0]['data']['date']
-        if (query.get('beginDate') and start!=observed) or (query.get('endDate') and end!=observed):
-            raise ValueError('Current CFETS snapshot requires the actual publication day, not an invented history')
+        records=m.cfets(raw);observed=cfets_snapshot_day(query, records[0]['data']['date'])
         allowed=set(cache.reviewed.ENTRIES['api-193']['requestSchema']['properties']['currencyCode']['items']['enum'])
         if not set(query.get('currencyCode') or [])<=allowed:
             raise ValueError('Unsupported currency selector')
