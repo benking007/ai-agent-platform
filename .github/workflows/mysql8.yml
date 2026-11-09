@@ -1,0 +1,203 @@
+name: mysql 8 (TDSQL parity)
+
+# 生产是 TDSQL MySQL 8.0.30；ci.yml / financial-data-platform.yml 的 MariaDB 10.11 只是本地快测，
+# 不等价于生产。这里在真实 MySQL 8.0.30 上跑 myfund 迁移、CRUD 冒烟与测试套件，
+# 以及 fin_data / fin_data_compat 的 MySQL 用例。
+#
+# 服务端参数（见 .github/scripts/start-mysql8.sh）：
+#   sql_mode = ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,
+#              ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION（腾讯云 MySQL 8.0 默认值）
+#   character_set_server=utf8mb4（collation 用 8.0 默认 utf8mb4_0900_ai_ci）、
+#   transaction_isolation=REPEATABLE-READ、time_zone=+08:00、
+#   default_authentication_plugin=caching_sha2_password（8.0 默认）。
+#
+# 已知 MySQL 8 失败尚未修复前，两个 job 都是 continue-on-error：失败照常显示在检查结果里，
+# 但不阻塞合并。修完后去掉 continue-on-error 改为必过。
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'services/myfund/**'
+      - 'services/fin_data/**'
+      - 'services/fin_data_compat/**'
+      - '.github/workflows/mysql8.yml'
+      - '.github/scripts/start-mysql8.sh'
+  push:
+    branches: [main]
+    paths:
+      - 'services/myfund/**'
+      - 'services/fin_data/**'
+      - 'services/fin_data_compat/**'
+      - '.github/workflows/mysql8.yml'
+      - '.github/scripts/start-mysql8.sh'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  MYSQL8_IMAGE: mysql:8.0.30
+
+jobs:
+  myfund-mysql8:
+    name: myfund on MySQL 8.0.30
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    continue-on-error: true
+    defaults:
+      run:
+        working-directory: services/myfund
+    env:
+      MYFUND_DB_HOST: 127.0.0.1
+      MYFUND_DB_PORT: "3306"
+      MYFUND_DB_USER: myfund_test
+      MYFUND_DB_PASSWORD: myfund_test
+      MYFUND_DB_NAME: myfund_test_local
+      MYFUND_ALLOW_DEV_SECRET: "1"
+      LOG_DIR: ${{ runner.temp }}/mysql8-logs
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Start MySQL 8.0.30
+        working-directory: .
+        run: |
+          mkdir -p "$LOG_DIR"
+          .github/scripts/start-mysql8.sh tcp mysql8 3306 myfund_test_local myfund_test myfund_test
+      - name: Install backend
+        run: |
+          python -m venv .venv
+          .venv/bin/pip install -U pip
+          .venv/bin/pip install -r requirements.txt -r ../fin_data_compat/requirements-dev.txt
+
+      # 空库上只跑生产迁移入口，验证它自己能把 schema 建齐，不借 init_db。
+      - name: migrate_schema.py on empty database
+        if: ${{ !cancelled() }}
+        env:
+          MYFUND_DBA_HOST: 127.0.0.1
+          MYFUND_DBA_PORT: "3306"
+          MYFUND_DBA_USER: myfund_test
+          MYFUND_DBA_PASSWORD: myfund_test
+          MYFUND_DBA_NAME: myfund_test_local
+        run: |
+          set -o pipefail
+          .venv/bin/python scripts/migrate_schema.py 2>&1 | tee "$LOG_DIR/migrate-1.log"
+      - name: migrate_schema.py rerun (idempotency) and --verify-only
+        if: ${{ !cancelled() }}
+        env:
+          MYFUND_DBA_HOST: 127.0.0.1
+          MYFUND_DBA_PORT: "3306"
+          MYFUND_DBA_USER: myfund_test
+          MYFUND_DBA_PASSWORD: myfund_test
+          MYFUND_DBA_NAME: myfund_test_local
+        run: |
+          set -o pipefail
+          rc=0
+          .venv/bin/python scripts/migrate_schema.py 2>&1 | tee "$LOG_DIR/migrate-2.log" || rc=1
+          .venv/bin/python scripts/migrate_schema.py --verify-only 2>&1 | tee "$LOG_DIR/migrate-verify.log" || rc=1
+          exit $rc
+      # 不清库（MYFUND_TEST_RESET=0），直接在迁移脚本建出的 schema 上做连接/事务/读写冒烟。
+      - name: CRUD smoke on migrated schema
+        if: ${{ !cancelled() }}
+        env:
+          MYFUND_TEST_RESET: "0"
+        run: |
+          set -o pipefail
+          ./run_tests.sh tests/test_db_mysql.py 2>&1 | tee "$LOG_DIR/crud-smoke.log"
+      - name: run_tests.sh suite (same modules as the MariaDB job)
+        if: ${{ !cancelled() }}
+        run: |
+          set -o pipefail
+          mapfile -t keep < <(find tests app/tests -name 'test_*.py' | sort \
+            | grep -vxF -f <(grep -v '^#' tests/ci_exclude.txt))
+          ./run_tests.sh "${keep[@]}" 2>&1 | tee "$LOG_DIR/run-tests.log"
+
+      # 这几组 opt-in 用例只接受 /private/tmp/<前缀>.*/ 下的 socket-only 一次性实例。
+      - name: Start socket-only MySQL 8.0.30 instances
+        if: ${{ !cancelled() }}
+        working-directory: .
+        run: |
+          .github/scripts/start-mysql8.sh socket mysql8-research /private/tmp/mybot-research-qa.ci mysqld.sock
+          .github/scripts/start-mysql8.sh socket mysql8-policy /private/tmp/mybot-model-qa.ci mysqld.sock
+          .github/scripts/start-mysql8.sh socket mysql8-micro /private/tmp/micro-mysql-qa.ci server.sock
+      - name: Socket-only MySQL tests
+        if: ${{ !cancelled() }}
+        env:
+          DB_ENGINE: sqlite
+          PYTHONPATH: tests
+          MYBOT_RESEARCH_MYSQL_SOCKET: /private/tmp/mybot-research-qa.ci/mysqld.sock
+          MYBOT_POLICY_MYSQL_SOCKET: /private/tmp/mybot-model-qa.ci/mysqld.sock
+          MICRO_MYSQL_QA_SOCKET: /private/tmp/micro-mysql-qa.ci/server.sock
+        run: |
+          set -o pipefail
+          ./run_tests.sh \
+            tests/test_mybot_research_mysql.py \
+            tests/test_mybot_legacy_cancel_mysql.py \
+            tests/test_mybot_turn_mysql.py \
+            tests/test_mybot_model_policy_mysql.py \
+            tests/test_micro_research_mysql.py 2>&1 | tee "$LOG_DIR/socket-tests.log"
+
+      - name: Summary
+        if: ${{ always() }}
+        run: |
+          {
+            echo "## myfund on MySQL 8.0.30"
+            for f in "$LOG_DIR"/*.log; do
+              [ -f "$f" ] || continue
+              echo "### $(basename "$f")"
+              echo '```'
+              grep -E '^(FAIL:|modules:)|^\[migrate_schema\] (strategy schema|done|DDL)|Error: \(' "$f" | sort | uniq -c | sort -rn | head -200 || true
+              echo '```'
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() }}
+        with:
+          name: myfund-mysql8-logs
+          path: ${{ runner.temp }}/mysql8-logs
+          if-no-files-found: ignore
+
+  fin-data-mysql8:
+    name: fin_data + fin_data_compat on MySQL 8.0.30
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    continue-on-error: true
+    env:
+      PYTHONPATH: .
+      COMPAT_TEST_MYSQL_HOST: 127.0.0.1
+      COMPAT_TEST_MYSQL_PORT: '3306'
+      COMPAT_TEST_MYSQL_DATABASE: fin_data_open_test
+      COMPAT_TEST_MYSQL_USER: compat_test
+      COMPAT_TEST_MYSQL_PASSWORD: isolated-compat-test-password
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Start MySQL 8.0.30
+        run: .github/scripts/start-mysql8.sh tcp mysql8 3306 fin_data_open_test compat_test isolated-compat-test-password
+      - name: Install test dependencies
+        run: python -m pip install -r services/fin_data_compat/requirements-dev.txt -r services/fin_data/requirements-open.txt
+      # 这些用例没设 COMPAT_TEST_MYSQL_HOST 时会 skip；这里要求它们真的跑过。
+      - name: fin_data_compat shared MySQL admission and concurrency
+        if: ${{ !cancelled() }}
+        working-directory: services/fin_data_compat
+        run: |
+          set -o pipefail
+          python -m pytest -rA tests/test_mysql_admission.py | tee "$RUNNER_TEMP/compat-admission.log"
+          ! grep -q '^SKIPPED' "$RUNNER_TEMP/compat-admission.log"
+      - name: fin_data_compat full suite with MySQL configured
+        if: ${{ !cancelled() }}
+        working-directory: services/fin_data_compat
+        run: python -m pytest -q -rs tests
+      - name: fin_data cache migrations on MySQL
+        if: ${{ !cancelled() }}
+        working-directory: services/fin_data
+        env:
+          DB_TYPE: sqlite
+        run: |
+          set -o pipefail
+          python -m pytest -rA tests/test_open_cache_mysql.py | tee "$RUNNER_TEMP/fin-data-cache.log"
+          ! grep -q '^SKIPPED' "$RUNNER_TEMP/fin-data-cache.log"
