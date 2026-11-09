@@ -97,6 +97,19 @@ FLUSH PRIVILEGES;
 
 > **注意**：`ifund` 的 ETF 映射表包含不可变事实触发器守卫。若生产 MySQL 开启了 binlog，请确保 `log_bin_trust_function_creators=1` 或由 DBA 账号执行首次 `migrate`（详见 `DEPLOYMENT.md` §4.3）。
 
+> **`cron_tasks` / `cron_logs` 升级迁移（DBA 执行）**：已有 `fin-data` 库在换上带 seed 跟踪的 `:8000` 版本**之前**，由 DBA 用 `fin_data_migrate` 在 `fin-data` 库上执行 `services/fin_data/migrations/20261109_cron_seed_tracking.sql`。脚本不改任何已有行，作用如下：
+>
+> - 给 `cron_tasks` 加 `builtin_key`、`builtin_seed_hash` 两列。
+> - 把 `cron_logs.task_id` 的外键改成 `ON DELETE CASCADE`（`ALGORITHM=INPLACE`）。
+>
+> 执行时逐段进行，不要整文件管道导入：
+>
+> 1. 第 1 段：列已存在时报 1060 Duplicate column，可以忽略。
+> 2. 第 2 段：查出当前外键名；`DELETE_RULE` 已是 `CASCADE` 就跳过第 3 段。
+> 3. 第 3 段：把查到的外键名（通常是 `cron_logs_ibfk_1`）填进 `DROP FOREIGN KEY`。
+>
+> `:8000` 启动时的 `init_cron_tables()` 也会尝试同样的补列和改外键，失败只告警、不阻止启动。运行账号没有 `ALTER` 时（方式 B 按上面第 4 条授权就有），日志出现 `cron: 补列 cron_tasks.builtin_key 失败`，seed 退化为**只补缺失任务**：不再跟进内置定义的 `label` / `cron_expr` 变化，`enabled` 照样不改，删除任务仍会先删日志。全新库由 `:8000` 首次启动建表，表结构里已带这两列和级联外键，不需要执行此脚本。
+
 ---
 
 ## 3. 生产环境变量配置模板
@@ -492,6 +505,7 @@ npm ci && npm run build
 
 - 第 3 步的 `service_pat` 参数属 ifund 仓库；stdout 不含完整 PAT，记录输出中的 `user_id` / `token_id` 以便轮换。服务用户已存在时改用 `--user-id N`，不要重复创建同名用户。
 - 迁移完成后由 DBA 执行 §2.2 第 5 条 `ifund_reader` 列权限。
+- 升级已有 `fin-data` 库时，DBA 还要在启动新版 `:8000` 之前执行 §2.2 末尾的 `20261109_cron_seed_tracking.sql`。两种部署方式都需要，`:8000` 不在 Compose 里。
 - 把 PAT 写入网关配置，不经过终端输出：
 
 ```bash
@@ -549,29 +563,42 @@ PY
 
 | 机制 | 负责什么 | 配置 |
 |---|---|---|
-| **APScheduler**（`:8000` 进程内） | **全部定时任务的唯一归属**。时区固定 `Asia/Shanghai`，不受主机时区影响；星期字段 `0`=周一，`0-4`=周一至周五 | `services/fin_data/cron/cron_store.py`：`BUILTIN_CRON_TASKS`（何时跑）+ `SOURCE_COMMANDS`（跑什么，cwd 为 `services/fin_data`）；运行时状态在 `fin-data` 库 `cron_tasks` / `cron_logs` |
+| **APScheduler**（`:8000` 进程内） | **全部定时任务的唯一归属**。时区固定 `Asia/Shanghai`，不受主机时区影响；星期字段 `0`=周一，`0-4`=周一至周五 | `services/fin_data/cron/cron_store.py`：`BUILTIN_CRON_TASKS`（80 项内置，何时跑，完整清单见 §5.5）+ `SOURCE_COMMANDS`（跑什么，cwd 为 `services/fin_data`）；运行时状态在 `fin-data` 库 `cron_tasks` / `cron_logs` |
 | **版本化同步**（同在 APScheduler 内） | `ops_sync_definitions` 中 `activation_state='active' AND enabled=1 AND is_current=1` 的定义 | `services/fin_data/jobs/sync_definitions.py`；seed 新定义一律为 `registered`、`enabled=0`，代码中没有自动激活路径（§5.2 末尾） |
 | **持久采集器**（findata-collector / ifund-collector） | 非定时：按 manifest 的 `interval`、依赖和租约持续推进逐代码/逐日期的范围（`{symbol}`、`{start}`、`{end}` 等由 universe 展开） | §1 列出的 11 个 fin-data manifest 与 ifund 的 `collection-plan.json` |
 | **系统 crontab** | **只放不在 APScheduler 里的条目**（§5.3） | `services/fin_data/cron/fin_data_crontab.txt` |
 
-方式 A 的 Compose 不包含 `:8000` 主服务，只提供两个持久采集器；§5.2 的定时任务仍由按原流程部署的 `:8000` 进程执行。持久采集器与 APScheduler 都覆盖的范围（例如实时日行情）要按 `DEPLOYMENT.md` §10.2 核对归属，同一采集只保留一处。
+方式 A 的 Compose 不包含 `:8000` 主服务，只提供两个持久采集器；§5.2 / §5.5 的定时任务仍由按原流程部署的 `:8000` 进程执行。持久采集器与 APScheduler 都覆盖的范围（例如实时日行情）要按 `DEPLOYMENT.md` §10.2 核对归属，同一采集只保留一处。
 
-**内置任务的 seed 语义**：`:8000` 每次启动执行 `init_cron_tables()`，只插入 `cron_tasks` 中缺失的内置任务；已有任务的 `enabled` 永远不被启动改写，`cron_expr` 仅在运维没有改过时随版本升级。停用或改点用管理接口，重启后保持：
+**内置任务的 seed 语义**（`cron_store.seed_builtin_cron_tasks()`）：
+
+- **何时执行**：`:8000` 启动调度器时执行一次，启动日志出现 `builtin cron seed: {'inserted': N, 'adopted': N, 'upgraded': N, 'kept_operator_edit': N}`。`init_cron_tables()` 只做建表和补列，不写任务行。
+- **缺失的内置任务**：插入，`enabled` 取代码里的默认值（§5.5 的“默认”列）。这是 seed 唯一写 `enabled` 的时机。
+- **已有任务的 `enabled`**：seed 永远不改。
+- **已有任务的 `label` / `cron_expr`**：只有当这一行仍是上次 seed 写入的值（按 `builtin_seed_hash` 判断）、且代码里的内置定义变了时，才跟进新定义。运维改过的行（`kept_operator_edit`）永久保留。
+- **首次升级（老库各行还没有 `builtin_key`）**：已有行按“同 `source_id` 的第 N 行”被认领（`adopted`），`label` / `cron_expr` / `enabled` 都**原样保留**，不会被改成 §5.5 的值。认领时与当前内置定义不一致的行，以后一律按“运维改过”处理，不再跟进代码。要让某行重新跟随代码，把它的 `label` 和 `cron_expr` 都 PATCH 成 §5.5 的值。这次新增的 `sentiment_analysis`、`kline_stats_recalibrate` 在老库里通常没有对应行，会按默认值插入并启用（`inserted`）。例外：如果运维此前自建过第二条 `source_id=kline_stats` 的任务，它会被认领为 `kline_stats_recalibrate`。
+- **命令**：不落库，始终按 `source_id` 取 `SOURCE_COMMANDS`，随代码版本走。
+- **停用而不是删除**：删掉的内置任务会在下次重启时被 seed 重新插入，并按默认值恢复启用。要停掉内置任务，PATCH `enabled=false`，不要 DELETE。DELETE 只用于运维自建的任务；它会连带删除该任务的 `cron_logs`，任务不存在返回 404，仍被引用时返回 409。
+- **修改即时生效**：PATCH 先校验 `cron_expr`，非法时返回 400，合法则立即重新挂载该任务的 job，不需要重启。
 
 ```bash
 ADMIN=$(sed -n 's/^FIN_DATA_ADMIN_PASSWORD=//p' /opt/ai-platform/services/fin_data/.env)
 curl -sS -H "X-Admin-Password: $ADMIN" http://127.0.0.1:8000/api/v1/cron/tasks \
-  | jq '.tasks[] | {id, source_id, cron_expr, enabled}'
+  | jq '.tasks[] | {id, source_id, label, cron_expr, enabled}'
+# 停用（不要 DELETE 内置任务）
 curl -sS -X PATCH -H "X-Admin-Password: $ADMIN" -H 'Content-Type: application/json' \
-  --data '{"enabled": 0}' http://127.0.0.1:8000/api/v1/cron/tasks/<TASK_ID>
+  --data '{"enabled": false}' http://127.0.0.1:8000/api/v1/cron/tasks/<TASK_ID>
+# 改点（APScheduler 语义，0=周一）
+curl -sS -X PATCH -H "X-Admin-Password: $ADMIN" -H 'Content-Type: application/json' \
+  --data '{"cron_expr": "40 8 * * 0-4"}' http://127.0.0.1:8000/api/v1/cron/tasks/<TASK_ID>
 unset ADMIN
 ```
 
 （`:8000` 对不带 `X-Forwarded-*` 头的回环请求默认免 token；设置了 `FIN_DATA_ALLOW_LOCALHOST_BYPASS=0` 时另加 `-H "X-Fin-Data-Token: $(cat ~/.fin-data/token)"`，令牌文件以 `:8000` 运行用户为准。）
 
-### 5.2 APScheduler 内置任务清单（北京时间）
+### 5.2 开放平台相关内置任务与持久采集器分工（北京时间）
 
-下表 `cron_expr` 列是 `cron_store.py` 中的原值，**APScheduler 语义（0=周一）**，不要直接抄进系统 crontab。“实际执行命令”列即 `SOURCE_COMMANDS` 中的命令，`python3` 代表 `:8000` 所用解释器。表中未覆盖的部分由持久采集器负责（第 5 列注明），手工补跑命令见 §5.4。
+本节只列与开放平台产品相关的内置任务，并注明哪些部分由持久采集器补全。全部 80 项内置任务（含默认停用的 8 项）见 §5.5。下表 `cron_expr` 列是 `cron_store.py` 中的原值，**APScheduler 语义（0=周一）**，不要直接抄进系统 crontab。“实际执行命令”列即 `SOURCE_COMMANDS` 中的命令，`python3` 代表 `:8000` 所用解释器。表中未覆盖的部分由持久采集器负责（第 5 列注明），手工补跑命令见 §5.4。
 
 | 组别 | `source_id` | `cron_expr` | 实际执行命令（cwd=`services/fin_data`） | 覆盖范围 / 由谁补全其余部分 |
 |---|---|---|---|---|
@@ -638,18 +665,54 @@ WHERE definition_key='hk_daily' AND is_current=1;
 
 ### 5.3 系统 crontab：只放非调度器条目
 
-- 系统 crontab 只承载**不在 `BUILTIN_CRON_TASKS` 中**的作业，例如黄金跟踪 Agent 脚本、ifund 仓库自己的净值/持仓同步脚本、MySQL 不可写时的 Yahoo SQLite 回退。凡是与 §5.2 某个内置任务执行同一命令的行都不能出现在 crontab 中，否则同一天会打两次上游。
-- 文件顶部必须有：
+系统 crontab 只承载**不在 `BUILTIN_CRON_TASKS` / `SOURCE_COMMANDS` 中**的作业，仓库样例 `services/fin_data/cron/fin_data_crontab.txt` 现在只剩以下几类：
 
-  ```cron
-  SHELL=/bin/bash
-  CRON_TZ=Asia/Shanghai
-  ENV_FILE=/opt/ai-platform/services/fin_data/.env
-  FIN_DATA_DIR=/opt/ai-platform/services/fin_data
-  ```
+- 黄金跟踪 Agent（`agents/gold-tracker`、`agents/gold-intraday`）；
+- ifund 仓库自己的净值和持仓同步（`daily_nav_sync.py`、`quarterly_holdings_sync.sh`）；
+- MySQL 不可写时的 Yahoo SQLite 回退（`0 6 * * 2-6`）。
 
-  条目用 `source $ENV_FILE`，`/bin/sh`（dash）下没有 `source`；缺 `CRON_TZ` 时钟点随主机时区偏移。仓库样例 `fin_data_crontab.txt` 里的 `/root/workspace/...` 路径要换成实际部署目录。
-- crontab 是 vixie 语义：星期 `1-5` = 周一至周五，与 APScheduler 的 `0-4` 对应。安装前对照 `crontab -l` 与 §5.2，确认没有重复条目。
+凡是与 §5.5 某个内置任务执行同一命令的行都不能出现在 crontab 中，否则会双跑，同一天打两次上游、并发写同一张表。
+
+**仓库样例已删除的 24 行**：其中 23 行与内置任务重复，另有 `crawl_sentiment.py` 一行原先只在 crontab 里调度，现在成了内置任务 `sentiment_analysis`。§5.5 的备注列标出了对应的内置任务。
+
+| 删除的 crontab 命令 | 现由哪个内置任务调度 |
+|---|---|
+| `crawl_ths_flash.py`、`crawl_yp_topic.py`（`*/53`）、`crawl_xuangubao_pool.py`（`*/38`）、`crawl_eastmoney_org_trade.py`、`crawl_emo_mover_interpret.py`、`crawl_sentiment_popular.py` | 同名的 `ths_flash` / `yp_topic` / `xuangubao_pool` / `eastmoney_org_trade` / `emo_mover_interpret` / `sentiment_popular` |
+| `crawl_sentiment.py`（交易时段每 15 分钟） | **新增** `sentiment_analysis`（`2,17,32,47 9-11,13-15 * * 0-4`） |
+| `crawl_kline_stats.py`（22:30 二次校准） | **新增** `kline_stats_recalibrate`（`30 22 * * 0-4`，`source_id=kline_stats`；15:30 主调度仍是 `kline_stats`） |
+| `crawl_hk_kline_stats.py`、`strategies/health_probe.py` | `hk_kline_stats`、`health_probe` |
+| `open_market_runtime.py rt-feed --kind a/index/industry`、`stock_signals_worker flow-market`、`etf_realtime_worker` | `rt_a_stock_feed`、`rt_index_feed`、`rt_industry_feed`、`rt_stock_moneyflow`、`rt_sz_etf_iopv` |
+| `open_market_runtime.py screen`、`tail_worker valuation-latest`、`hk_margin_worker rates`、`text_catalog_worker news`、`economy_runtime --kind yield-curve` | `eod_daily_screens`、`eod_cb_and_tail_daily`、`gov_margin_targets_esg`、`text_news_rolling`、`macro_economy_curves` |
+| ifund `product_worker collect --kind base-master` / `purchase-status-all` | `ifund_base_sync`、`ifund_extended_products` |
+| `open_market_runtime.py prune`、`fin_data_compat/scripts/manage.py prune-diagnostics` | `open_market_prune_daily`、`compat_diagnostics_prune` |
+
+**生产主机的 crontab 要由运维手工清理。** 仓库文件只是参考，不会自动安装；主机 live crontab 里若还留着上面这些行，任务会执行两次。原样例中注释掉的 `crawl_detail_gap_refresh.py --job bank|feeder|us` 三行如果在主机上被取消过注释，同样要删，它们对应内置任务 `bank_indicator_daily` / `feeder_holdings_daily` / `us_sparse_fina_daily`。清理时机：在把 `:8000` 重启到新版本的同一维护窗口内，重启前清理。旧版 `:8000` 没有 `sentiment_analysis` 和 `kline_stats_recalibrate`，提前太久会漏跑；新版一启动就会插入并启用这两项，晚清理则双跑。按 crontab 所属用户（通常是 root）逐台执行：
+
+```bash
+BAK=/root/crontab.before-$(date +%Y%m%d-%H%M%S)
+crontab -l > "$BAK"
+DUP='crawl/crawl_(ths_flash|yp_topic|xuangubao_pool|eastmoney_org_trade|emo_mover_interpret|sentiment_popular|sentiment|kline_stats|hk_kline_stats|detail_gap_refresh)\.py|strategies/health_probe\.py|open_market_runtime\.py (rt-feed|screen|prune)|stock_signals_worker flow-market|etf_realtime_worker|tail_worker valuation-latest|hk_margin_worker rates|text_catalog_worker news|economy_runtime --kind yield-curve|product_worker collect --kind (base-master|purchase-status-all)|manage\.py prune-diagnostics'
+grep -nE "$DUP" "$BAK"                   # 逐行确认要删的就是这些
+grep -vE "$DUP" "$BAK" > /root/crontab.after
+diff "$BAK" /root/crontab.after          # 只应少掉上面确认过的行
+crontab /root/crontab.after
+```
+
+这个匹配式按仓库样例核对过：对旧样例的有效行恰好命中被删的 24 行（另命中 3 行注释掉的 `crawl_detail_gap_refresh`），对新样例的有效行命中 0 行。主机上若有自行改写过的同类命令（例如换了解释器路径或参数），以 `grep -n` 的输出为准人工核对。清理后在 `:8000` 的 `GET /api/v1/cron/tasks` 中确认对应内置任务是 `enabled=true`。
+
+**文件头与时区**：
+
+```cron
+SHELL=/bin/bash
+CRON_TZ=Asia/Shanghai
+ENV_FILE=/opt/ai-platform/services/fin_data/.env
+FIN_DATA_DIR=/opt/ai-platform/services/fin_data
+```
+
+- `SHELL=/bin/bash`：条目用 `source $ENV_FILE`，`/bin/sh`（dash）下没有 `source`。
+- `CRON_TZ` 只有 cronie（RHEL / Alibaba Cloud Linux 等）认。Debian / Ubuntu 自带的 cron 3.0pl1 会忽略它，按主机时区触发，所以这类主机的系统时区必须保持 `Asia/Shanghai`：`timedatectl show -p Timezone --value` 应输出 `Asia/Shanghai`，否则执行 `timedatectl set-timezone Asia/Shanghai` 后 `systemctl restart cron`。APScheduler 自带 `Asia/Shanghai`，不受主机时区影响。
+- 仓库样例里的 `/root/workspace/...` 路径要换成实际部署目录。
+- crontab 是 vixie 语义：星期 `1-5` = 周一至周五（`0` 或 `7` = 周日），与 APScheduler 的 `0-4` 对应，两边不要互抄。样例里 ifund 净值同步的 `2-6`（周二至周六）是有意的。
 
 ### 5.4 手工补跑与排障命令（参数已按各脚本 argparse 核对）
 
@@ -695,6 +758,100 @@ fd() { (cd /opt/ai-platform/services/fin_data && \
 | 详情缺口（`:8000` 侧） | `fd crawl/crawl_detail_gap_refresh.py --job us` | `--job {bank,us,feeder}` |
 | iFund 同步 | `cd /opt/ai-platform/services/fin_data && run_with_env .env env PYTHONPATH=. .venv/bin/python scripts/run_ifund_open_sync.py --kind base` | `--kind {base,extended}`；需要 §3.2 的 `IFUND_*` 变量，所以用 `:8000` 的 `.env` |
 | 网关诊断清理 | `cd /opt/ai-platform/services/fin_data_compat && run_with_env .env env PYTHONPATH=. .venv/bin/python scripts/manage.py prune-diagnostics --days 30 --dry-run` | 先 `--dry-run` 看待删行数，再去掉该参数执行；方式 A 为 `dc exec -T gateway python scripts/manage.py prune-diagnostics --days 30 --dry-run` |
+
+### 5.5 内置任务完整清单（80 项，APScheduler 语义）
+
+本表按 `cron_store.py` 的 `BUILTIN_CRON_TASKS` 与 `SOURCE_COMMANDS` 逐项生成，顺序与代码一致。
+
+- **`cron_expr` 列**：星期 `0` = 周一，`0-4` = 周一至周五，时区 `Asia/Shanghai`。
+- **“默认”列**：seed 插入缺失任务时写入的 `enabled`，已有行以 `GET /api/v1/cron/tasks` 为准。默认停用的 8 项是已退役的 `xtick_*`。
+- **`source_id` 列**：多个任务可以共用一个 `source_id`，例如 `kline_stats_recalibrate` 与 `kline_stats` 执行同一命令，只是钟点不同。
+- **命令中的路径**：`python3` 代表 `:8000` 的解释器（`sys.executable`）；`data/ths_flash` 是 `services/fin_data/data/ths_flash`。
+
+| 任务键 | `source_id` | `cron_expr`（0=周一） | 默认 | 说明（`label`） | 执行命令（cwd=`services/fin_data`） | 备注 |
+|---|---|---|---|---|---|---|
+| `kaipanla_daily` | 同左 | `*/6 16-23 * * 0-4` | 启用 | 开盘啦全A股采集（盘后分批续跑、匿名只读） | `python3 crawl/crawl_kaipanla.py` |  |
+| `kaipanla_cleanup` | 同左 | `20 3 * * *` | 启用 | 开盘啦七天存储清理（限批次） | `python3 scripts/cleanup_kaipanla.py --apply` |  |
+| `ths_flash` | 同左 | `3,13,23,33,43,53 * * * *` | 启用 | 同花快讯 | `python3 crawl/crawl_ths_flash.py --no-verify-ssl --data-dir data/ths_flash` | 原 crontab 同名行已删 |
+| `yp_topic` | 同左 | `20 15,18,21 * * 0-4` | 启用 | 优品题材 | `python3 crawl/crawl_yp_topic.py` | 原 crontab 同名行已删 |
+| `xuangubao_pool` | 同左 | `6,25,44,59 * * * *` | 启用 | 选股通全池 | `python3 crawl/crawl_xuangubao_pool.py` | 原 crontab 同名行已删 |
+| `eastmoney_org_trade` | 同左 | `8,33,58 * * * *` | 启用 | 东财机构买卖 | `python3 crawl/crawl_eastmoney_org_trade.py` | 原 crontab 同名行已删 |
+| `emo_mover_interpret` | 同左 | `1,9,17,25,33,41,49,57 * * * *` | 启用 | 情绪异动解读 | `python3 crawl/crawl_emo_mover_interpret.py` | 原 crontab 同名行已删 |
+| `sentiment_popular` | 同左 | `11,41 * * * *` | 启用 | 人气股 | `python3 crawl/crawl_sentiment_popular.py` | 原 crontab 同名行已删 |
+| `sentiment_analysis` | 同左 | `2,17,32,47 9-11,13-15 * * 0-4` | 启用 | 情绪分析（交易时段每15分钟） | `python3 crawl/crawl_sentiment.py` | #295 新增内置任务；原 crontab 同名行已删 |
+| `health_probe` | 同左 | `2,7,12,17,22,27,32,37,42,47,52,57 * * * *` | 启用 | 健康探针(local-only,5min) | `python3 strategies/health_probe.py --tier safe` | 原 crontab 同名行已删 |
+| `health_probe_full` | 同左 | `14 * * * *` | 启用 | 健康探针(full+external,每小时) | `python3 strategies/health_probe.py --tier full` |  |
+| `kline_stats` | 同左 | `30 15 * * 0-4` | 启用 | 红K线统计（T日15:30 UTC+8） | `python3 crawl/crawl_kline_stats.py` |  |
+| `kline_stats_recalibrate` | `kline_stats` | `30 22 * * 0-4` | 启用 | 红K线统计-二次校准（工作日 22:30） | `python3 crawl/crawl_kline_stats.py` | #295 新增内置任务；原 crontab 同名行已删 |
+| `aspd_research_daily` | 同左 | `30 18 * * 0-4` | 启用 | ASPD研报列表入库（每日18:30） | `python3 crawl/crawl_aspd_research.py --limit 800` |  |
+| `aspd_consensus_daily` | 同左 | `30 19 * * 0-4` | 启用 | ASPD一致预期入库（每日19:30） | `python3 crawl/crawl_aspd_consensus.py --limit 800` |  |
+| `aspd_announcements_daily` | 同左 | `0 19 * * 0-4` | 启用 | ASPD巨潮公告入库（每日19:00） | `python3 crawl/crawl_aspd_announcements.py --limit 800` |  |
+| `tushare_announcements_daily` | 同左 | `30 17 * * *` | 启用 | tushare公告离线沉淀（每日17:30） | `python3 crawl/crawl_tushare_announcements.py --days 2` |  |
+| `aspd_f10_daily` | 同左 | `0 20 * * 0-4` | 启用 | ASPD F10公司资料入库（每日20:00） | `python3 crawl/crawl_aspd_f10.py --limit 200` |  |
+| `redk_weekly_buy` | 同左 | `30 10 * * 2` | 启用 | 红K短波-周三盘中选股建仓 | `/bin/bash strategies/redk/run_redk_weekly.sh` |  |
+| `redk_daily_check` | 同左 | `0 10,11 * * 0-4` | 启用 | 红K短波-盘中风控(10:00/11:00) | `python3 strategies/redk/daily_stop_check.py` |  |
+| `redk_daily_check_pm` | `redk_daily_check` | `30 13,14 * * 0-4` | 启用 | 红K短波-盘中风控(13:30/14:30) | `python3 strategies/redk/daily_stop_check.py` |  |
+| `redk_friday_close` | 同左 | `55 14 * * 4` | 启用 | 红K短波-周五14:55强清 | `python3 strategies/redk/friday_force_close.py` |  |
+| `us_temperature_daily_snapshot` | 同左 | `30 13 * * 1-5` | 启用 | 美股温度日报(周二~六13:30, us_daily入库后) | `python3 -c ...`：`composite_routes.us_temperature.refresh_temperature_cache(force=True)` |  |
+| `danjuan_pe_refresh` | 同左 | `0 4 1 * *` | 启用 | 蛋卷PE估值刷新(NDX+SP500,每月) | `python3 -c ...`：`composite_routes.us_temperature.refresh_danjuan_pe_cache()` |  |
+| `gold_pm_daily` | 同左 | `40 8 * * 0-4` | 启用 | 贵金属每日快照采集（GLD/SLV/DXY/仓单/CFTC） | `python3 crawl/crawl_gold_pm.py` |  |
+| `gold_pm_freshness` | 同左 | `30 9 * * 0-4` | 启用 | 贵金属快照新鲜度巡检（工作日 9:30） | `python3 crawl/crawl_gold_pm_freshness.py` |  |
+| `gold_daily_brief` | 同左 | `50 8 * * 0-4` | 启用 | 贵金属每日晨报（08:50 工作日） | `python3 crawl/crawl_gold_daily_brief.py` |  |
+| `bond_daily` | 同左 | `40 8 * * 0-4` | 启用 | 债券日快照（工作日 8:40） | `python3 crawl/crawl_bond_daily.py` |  |
+| `hsgt_daily` | 同左 | `20 8 * * 0-4` | 启用 | 南向资金增量入库（工作日 08:20） | `python3 crawl/crawl_hsgt.py` |  |
+| `block_trade_daily` | 同左 | `40 17 * * 0-4` | 启用 | 大宗交易增量入库（工作日 17:40） | `python3 crawl/crawl_block_trade.py` |  |
+| `rate_daily` | 同左 | `45 17 * * 0-4` | 启用 | Shibor/LPR/国债曲线增量入库（工作日 17:45） | `python3 crawl/crawl_rate.py` |  |
+| `fina_event_daily` | 同左 | `25 17 * * 0-4` | 启用 | 财务事件增量（工作日 17:25） | `python3 crawl/crawl_fina_event.py` |  |
+| `financial_statement_daily` | 同左 | `10 18 * * 0-4` | 启用 | 财务三大表增量（工作日 18:10） | `python3 crawl/crawl_financial_statement.py` |  |
+| `local_freshness` | 同左 | `5 9 * * *` | 启用 | 本地财务数据新鲜度巡检（每日 09:05） | `python3 crawl/crawl_local_freshness.py` |  |
+| `fund_market_snapshot` | 同左 | `42 8 * * 0-4` | 启用 | fund_market_snapshot | `python3 crawl/crawl_fund_market.py` |  |
+| `a_share_market_preview` | 同左 | `5 9 * * 0-4` | 启用 | A股智能日报-盘初预览（工作日 09:05） | `python3 crawl/crawl_a_share.py --stage preview` |  |
+| `a_share_market_snapshot` | 同左 | `30 16 * * 0-4` | 启用 | A股市场快照-收盘版（工作日 16:30） | `python3 crawl/crawl_a_share.py --stage close --force` |  |
+| `hk_basic` | 同左 | `20 16 * * *` | 启用 | 港股基础信息增量（每日 16:20） | `python3 crawl/crawl_hk_basic.py` |  |
+| `hk_etf_daily` | 同左 | `20 21 * * 0-4` | 启用 | 港股ETF日线（周一至周五 21:20） | `python3 scripts/run_hk_etf_daily.py` |  |
+| `hk_kline_stats` | 同左 | `40 22 * * 0-4` | 启用 | 港股红K线统计（周一至周五 22:40） | `python3 crawl/crawl_hk_kline_stats.py` | 原 crontab 同名行已删 |
+| `a_stock_basic` | 同左 | `10 16 * * 0-4` | 启用 | A股股票状态刷新（工作日 16:10，不降级缺席行） | `python3 crawl/crawl_a_stock_basic.py --refresh-statuses` |  |
+| `etf_daily` | 同左 | `35 16 * * 0-4` | 启用 | ETF基础与日线增量（工作日 16:35） | `python3 crawl/crawl_etf.py` |  |
+| `eastmoney_org_trade_eod` | 同左 | `0 17 * * 0-4` | 启用 | 东财机构买卖-盘后T日刷新（工作日 17:00） | `python3 crawl/crawl_eastmoney_org_trade.py` |  |
+| `a_share_market_evening` | 同左 | `35 20 * * 0-4` | 启用 | A股智能日报-盘后定稿（工作日 20:35） | `python3 crawl/crawl_a_share.py --stage evening` |  |
+| `bond_freshness` | 同左 | `30 9 * * 0-4` | 启用 | 债券快照新鲜度巡检（工作日 9:30） | `python3 crawl/crawl_bond_freshness.py` |  |
+| `bond_daily_brief` | 同左 | `55 8 * * 0-4` | 启用 | 债券晨报（工作日 8:55） | `python3 crawl/crawl_bond_daily_brief.py` |  |
+| `fred_macro_daily` | 同左 | `45 8 * * *` | 启用 | 宏观看板采集（每日 8:45，FRED+中国汇聚） | `python3 crawl/crawl_fred_macro.py` |  |
+| `macro_daily_brief` | 同左 | `55 8 * * *` | 启用 | 宏观每日简报（08:55） | `python3 crawl/crawl_macro_brief.py` |  |
+| `xtick_news` | 同左 | `8,18,28,38,48,58 9-15 * * 0-4` | **停用** | [已退役] XTick 多源新闻（历史任务） | `python3 crawl/crawl_xtick.py --task news` |  |
+| `xtick_limitboard` | 同左 | `1,6,11,16,21,26,31,36,41,46,51,56 9-11,13-14 * * 0-4` | **停用** | [已退役] XTick 涨跌停/炸板（历史任务） | `python3 crawl/crawl_xtick.py --task limitboard` |  |
+| `xtick_emotion` | 同左 | `4,9,14,19,24,29,34,39,44,49,54,59 9-11,13-14 * * 0-4` | **停用** | [已退役] XTick 打板情绪（历史任务） | `python3 crawl/crawl_xtick.py --task emotion` |  |
+| `xtick_auction` | 同左 | `26 9 * * 0-4` | **停用** | [已退役] XTick 集合竞价详情（历史任务） | `python3 crawl/crawl_xtick.py --task auction` |  |
+| `xtick_minute1m` | 同左 | `40 15 * * 0-4` | **停用** | [已退役] XTick 1 分钟 K 线（历史任务） | `python3 crawl/crawl_xtick.py --task minute1m` |  |
+| `xtick_moneyflow` | 同左 | `40 15 * * 0-4` | **停用** | [已退役] XTick 个股资金流（历史任务） | `python3 crawl/crawl_xtick.py --task moneyflow` |  |
+| `xtick_amount` | 同左 | `40 15 * * 0-4` | **停用** | [已退役] XTick 成交统计（历史任务） | `python3 crawl/crawl_xtick.py --task amount` |  |
+| `xtick_fundamental` | 同左 | `0 9 * * 0` | **停用** | [已退役] XTick 基本面（历史任务） | `/bin/bash -lc ...`：对 `shareholdercount` / `topholder` / `topflowholder` / `sharecapital` 逐个 `crawl/crawl_xtick.py --task <t> --start-date <7 天前>` |  |
+| `economy_flow_year_snapshot` | 同左 | `0 9 5 1 *` | 启用 | 资金流全景图-年度切片生成（每年1月5日 09:00） | `python3 -c ...`：`scripts.build_economy_flow_year.build(<去年>)` |  |
+| `mof_fiscal_yearly` | 同左 | `30 9 1 2 *` | 启用 | 财政部年度财政收支爬取（每年2月1日 09:30） | `python3 crawl/crawl_mof_fiscal.py` |  |
+| `insurance_assets_yearly` | 同左 | `30 10 1 3 *` | 启用 | 险资配置年度数据爬取（每年3月1日 10:30） | `python3 crawl/crawl_insurance_assets.py` |  |
+| `annual_macro_yearly` | 同左 | `0 10 1 2 *` | 启用 | 外储/顺差/保费年度数据爬取（每年2月1日 10:00） | `python3 crawl/crawl_annual_macro.py` |  |
+| `bank_indicator_daily` | 同左 | `40 18 * * 0-4` | 启用 | 银行四项日更（工作日 18:40，东财 ZYZB） | `python3 crawl/crawl_detail_gap_refresh.py --job bank` |  |
+| `feeder_holdings_daily` | 同左 | `50 18 * * 0-4` | 启用 | 联接/FOF持仓日更（工作日 18:50） | `python3 crawl/crawl_detail_gap_refresh.py --job feeder` |  |
+| `us_sparse_fina_daily` | 同左 | `15 7 * * *` | 启用 | 美股稀疏财务预热（每天 07:15，yfinance/SEC） | `python3 crawl/crawl_detail_gap_refresh.py --job us` |  |
+| `rt_a_stock_feed` | 同左 | `*/2 9-11,13-15 * * 0-4` | 启用 | 开放平台-A股实时日行情流（盘中每2分钟） | `python3 scripts/open_market_runtime.py rt-feed --kind a` | 原 crontab 同名行已删 |
+| `rt_index_feed` | 同左 | `*/2 9-11,13-15 * * 0-4` | 启用 | 开放平台-指数实时日行情流（盘中每2分钟） | `python3 scripts/open_market_runtime.py rt-feed --kind index` | 原 crontab 同名行已删 |
+| `rt_industry_feed` | 同左 | `*/2 9-11,13-15 * * 0-4` | 启用 | 开放平台-申万行业实时日行情流（盘中每2分钟） | `python3 scripts/open_market_runtime.py rt-feed --kind industry` | 原 crontab 同名行已删 |
+| `rt_cls_concept_feed` | 同左 | `*/3 9-11,13-15 * * 0-4` | 启用 | 开放平台-财联社概念实时日行情流（盘中每3分钟） | `python3 scripts/open_market_runtime.py cls --kind plate --scope CLS80006` |  |
+| `rt_stock_moneyflow` | 同左 | `*/2 9-11,13-15 * * 0-4` | 启用 | 开放平台-全市场个股实时资金流（盘中每2分钟） | `python3 -m open_products.stock_signals_worker flow-market` | 原 crontab 同名行已删 |
+| `rt_sz_etf_iopv` | 同左 | `*/1 9-11,13-15 * * 0-4` | 启用 | 开放平台-深交所ETF实时日行情（盘中每1分钟） | `python3 -m open_products.etf_realtime_worker` | 原 crontab 同名行已删 |
+| `eod_market_cross_section` | 同左 | `50 16 * * 0-4` | 启用 | 开放平台-全市场涨跌分布/涨跌停/资金流日终截面（工作日 16:50） | `python3 -c ...`：`core.open_market_products.market_day(<最新交易日>)` |  |
+| `eod_daily_screens` | 同左 | `10 17 * * 0-4` | 启用 | 开放平台-趋势/形态/量价每日选股快照（工作日 17:10） | `python3 -c ...` → `scripts/open_market_runtime.py screen --date <最新交易日>` | 原 crontab 同名行已删 |
+| `eod_cb_and_tail_daily` | 同左 | `15 18 * * 0-4` | 启用 | 开放平台-可转债与中债久期估值日更（工作日 18:15） | `python3 -c ...` → `python3 -m open_products.tail_worker valuation-latest --end <昨天>` | 原 crontab 同名行已删 |
+| `gov_margin_targets_esg` | 同左 | `35 19 * * 0-4` | 启用 | 开放平台-两融标的与ESG评级日更（工作日 19:35） | `python3 -m open_products.hk_margin_worker rates` | 原 crontab 同名行已删 |
+| `text_news_rolling` | 同左 | `*/5 * * * *` | 启用 | 开放平台-新闻与资讯滚动批次（每5分钟） | `python3 -m open_products.text_catalog_worker news` | 原 crontab 同名行已删 |
+| `text_chain_and_proposals` | 同左 | `40 21 * * 0-4` | 启用 | 开放平台-产业链图谱与可转债预案日更（工作日 21:40） | `python3 -c ...`：`chain_worker.universe()` 后逐个 `chain_worker.collect()` |  |
+| `macro_economy_curves` | 同左 | `30 7 * * *` | 启用 | 开放平台-宏观利率与收益率曲线日更（每日 07:30） | `python3 -c ...` → `python3 -m open_products.economy_runtime --kind yield-curve --start 2020-01-01 --end <今天>` | 原 crontab 同名行已删 |
+| `ifund_base_sync` | 同左 | `30 20 * * 0-4` | 启用 | 开放平台-iFund公募基金基础表与水位日更（工作日 20:30） | `python3 scripts/run_ifund_open_sync.py --kind base` | 原 crontab 同名行已删 |
+| `ifund_extended_products` | 同左 | `0 21 * * 0-4` | 启用 | 开放平台-iFund公募基金扩展产品批次日更（工作日 21:00） | `python3 scripts/run_ifund_open_sync.py --kind extended` | 原 crontab 同名行已删 |
+| `open_market_prune_daily` | 同左 | `30 3 * * *` | 启用 | 开放平台-过期快照与权威表冗余JSON清理（每日 03:30） | `python3 scripts/open_market_runtime.py prune --max-age-hours 48 --keep-latest 1` | 原 crontab 同名行已删 |
+| `compat_diagnostics_prune` | 同左 | `45 3 * * *` | 启用 | 开放平台-网关过期诊断日志清理（每日 03:45） | `python3 ../fin_data_compat/scripts/manage.py prune-diagnostics --days 30` | 原 crontab 同名行已删 |
+
+`SOURCE_COMMANDS` 中另有 15 个来源没有内置定时。运维要定时运行它们，需通过 `POST /api/v1/cron/tasks` 自建任务；这些任务不受 seed 管理，可以 DELETE。15 个来源是：`cleanup_tables`、`hk_etf_index`、`industry_leaders_daily`、`industry_leaders_weekly`、`paper_trade_daily_sell`、`paper_trade_weekly_buy`、`paper_trade_weekly_snapshot`、`red_k_pick`、`reversal_pick_v2`、`stock_tracker_leader_pick`、`stock_tracker_morning_brief`、`stock_tracker_portfolio_view`、`us_basic`、`us_etf`、`yahoo_cache_preheat`。其中 `yahoo_cache_preheat` 在 MySQL 调度库不可写时由 §5.3 的 crontab 走 SQLite 回退。
 
 ---
 
