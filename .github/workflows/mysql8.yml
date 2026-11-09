@@ -98,14 +98,19 @@ jobs:
           .venv/bin/python scripts/migrate_schema.py 2>&1 | tee "$LOG_DIR/migrate-2.log" || rc=1
           .venv/bin/python scripts/migrate_schema.py --verify-only 2>&1 | tee "$LOG_DIR/migrate-verify.log" || rc=1
           exit $rc
-      # 不清库（MYFUND_TEST_RESET=0），直接在迁移脚本建出的 schema 上做连接/事务/读写冒烟。
+      # 不清库（MYFUND_TEST_RESET=0），直接在迁移脚本建出的 schema 上做连接/事务/读写冒烟；
+      # test_reset_clears_rows_keeps_tables 测的正是清库语义，这里排除。
       - name: CRUD smoke on migrated schema
         if: ${{ !cancelled() }}
         env:
+          DB_ENGINE: mysql
           MYFUND_TEST_RESET: "0"
+          MYFUND_SCHEDULER_ENABLED: "0"
+          JWT_SECRET: myfund-test-only-hmac-secret-never-use-in-production
         run: |
           set -o pipefail
-          ./run_tests.sh tests/test_db_mysql.py 2>&1 | tee "$LOG_DIR/crud-smoke.log"
+          .venv/bin/python -m pytest -rA tests/test_db_mysql.py \
+            -k "not test_reset_clears_rows_keeps_tables" 2>&1 | tee "$LOG_DIR/crud-smoke.log"
       - name: run_tests.sh suite (same modules as the MariaDB job)
         if: ${{ !cancelled() }}
         run: |
