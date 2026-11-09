@@ -10,8 +10,16 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 
+class ConfigError(Exception):
+    pass
+
+
 def _prepare_operator_env() -> None:
-    """Load fin_data_compat/.env (if present) and fall back to DB_TYPE/DB_* when running under cron."""
+    """Load fin_data_compat/.env (if present) and fall back to DB_TYPE/DB_* when running under cron.
+
+    The platform database name is never guessed: it must come from COMPAT_DB_NAME
+    or the compose-level PLATFORM_DB_NAME.
+    """
     for env_path in (ROOT / ".env", ROOT.parent / "fin_data/.env"):
         if not env_path.is_file():
             continue
@@ -30,51 +38,28 @@ def _prepare_operator_env() -> None:
             os.environ["COMPAT_DB_ENGINE"] = db_type
     if os.environ.get("COMPAT_DB_ENGINE") == "mysql":
         os.environ.setdefault("COMPAT_AUTO_MIGRATE", "0")
-        for compat_key, fallback_key in (
-            ("COMPAT_DB_HOST", "DB_HOST"),
-            ("COMPAT_DB_PORT", "DB_PORT"),
-            ("COMPAT_DB_USER", "DB_USER"),
-            ("COMPAT_DB_PASSWORD", "DB_PASSWORD"),
-        ):
-            if not os.environ.get(compat_key) and os.environ.get(fallback_key):
-                os.environ[compat_key] = os.environ[fallback_key]
+        for suffix in ("HOST", "PORT", "USER", "PASSWORD"):
+            compat_key = f"COMPAT_DB_{suffix}"
+            for fallback_key in (f"PLATFORM_DB_{suffix}", f"DB_{suffix}"):
+                if not os.environ.get(compat_key) and os.environ.get(fallback_key):
+                    os.environ[compat_key] = os.environ[fallback_key]
+        if not os.environ.get("COMPAT_DB_NAME") and os.environ.get("PLATFORM_DB_NAME"):
+            os.environ["COMPAT_DB_NAME"] = os.environ["PLATFORM_DB_NAME"]
         if not os.environ.get("COMPAT_DB_NAME"):
-            # Auto-detect the compat MySQL database schema (fin_data_open / financial_open_platform)
-            chosen = "fin_data_open"
-            try:
-                import pymysql
-                conn = pymysql.connect(
-                    host=os.environ.get("COMPAT_DB_HOST", "127.0.0.1"),
-                    port=int(os.environ.get("COMPAT_DB_PORT", "3306")),
-                    user=os.environ.get("COMPAT_DB_USER", ""),
-                    password=os.environ.get("COMPAT_DB_PASSWORD", ""),
-                    charset="utf8mb4",
-                )
-                try:
-                    with conn.cursor() as cur:
-                        cur.execute("SHOW DATABASES")
-                        dbs = {row[0] for row in cur.fetchall()}
-                        for candidate in ("fin_data_open", "financial_open_platform", os.environ.get("DB_NAME", "")):
-                            if candidate and candidate in dbs:
-                                chosen = candidate
-                                break
-                finally:
-                    conn.close()
-            except Exception:
-                pass
-            os.environ["COMPAT_DB_NAME"] = chosen
-    else:
-        db_name = os.environ.get("COMPAT_DB_NAME", "data/platform.sqlite3")
-        if not Path(db_name).is_absolute():
-            os.environ["COMPAT_DB_NAME"] = str(ROOT / db_name)
+            raise ConfigError("COMPAT_DB_ENGINE=mysql requires COMPAT_DB_NAME (or PLATFORM_DB_NAME) "
+                              "naming the platform database, e.g. financial_open_platform")
 
 
 from compat.config import Settings
 from compat.store import Store
 
 
+def _describe(target):
+    where = f" host={target['host']}" if "host" in target else ""
+    return f"engine={target['engine']}{where} database={target['database']} table={target['table']}"
+
+
 def main():
-    _prepare_operator_env()
     parser = argparse.ArgumentParser()
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("migrate", help="Create the platform's own schema using configured DB credentials")
@@ -95,8 +80,13 @@ def main():
     commands.add_parser("export", help="Export the active public OpenAPI and catalog to stdout")
     prune = commands.add_parser("prune-diagnostics", help="Delete old raw traces; preserve cumulative metrics")
     prune.add_argument("--days", type=int, default=30)
+    prune.add_argument("--dry-run", action="store_true", help="Print the resolved target and row counts without deleting")
     args = parser.parse_args()
-    settings = Settings.from_env()
+    try:
+        _prepare_operator_env()
+        settings = Settings.from_env()
+    except (ConfigError, ValueError) as exc:
+        parser.exit(2, f"configuration error: {exc}\n")
     if args.command == "export":
         from compat.main import create_app
         from compat.registry import catalog
@@ -109,8 +99,17 @@ def main():
         print("Platform schema is ready")
         return
     if args.command == "prune-diagnostics":
-        store.prune_diagnostics(args.days)
-        print("Expired raw diagnostic traces removed; cumulative metrics retained")
+        print(f"prune-diagnostics target: {_describe(store.diagnostics_target())}", flush=True)
+        try:
+            result = store.prune_diagnostics(args.days, dry_run=args.dry_run)
+        except Exception as exc:
+            parser.exit(1, f"prune-diagnostics refused: {exc}\n")
+        if args.dry_run:
+            print(f"dry-run: {result['rows']} rows in {result['table']}, {result['expired']} older than "
+                  f"{args.days} days (before {result['cutoff']}) would be deleted; nothing deleted")
+        else:
+            print(f"Deleted {result['deleted']} of {result['rows']} raw diagnostic traces older than {args.days} days "
+                  f"(before {result['cutoff']}); cumulative metrics retained")
         return
     if args.command == "product-policy":
         from compat.registry import reference

@@ -359,12 +359,34 @@ class Store:
                 conn.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone()
         return True
 
-    def prune_diagnostics(self, days=30):
+    def diagnostics_target(self):
+        s = self.settings
+        if self.mysql:
+            return {"engine": "mysql", "database": s.database, "host": f"{s.mysql_host}:{s.mysql_port}", "table": "request_outcomes"}
+        return {"engine": "sqlite", "database": s.database, "table": "request_outcomes"}
+
+    def prune_diagnostics(self, days=30, dry_run=False):
+        """Delete raw traces older than `days`; refuse to run against a missing or unmigrated database."""
         if not 7 <= days <= 365:
             raise ValueError("diagnostic retention must be 7..365 days")
+        # sqlite3.connect would silently create an empty file and "prune" nothing.
+        if not self.mysql and not Path(self.settings.database).is_file():
+            raise RuntimeError(f"SQLite database {self.settings.database} does not exist; "
+                               "configure COMPAT_DB_ENGINE/COMPAT_DB_NAME or run scripts/manage.py migrate")
+        try:
+            self.readiness()
+        except Exception as exc:
+            raise RuntimeError(f"platform schema is not ready in {self.settings.database}: {exc}") from exc
+        cutoff = time.time() - days * 86400
         with self.transaction() as conn:
-            # Cumulative metric buckets remain intact after raw traces expire.
-            conn.execute("DELETE FROM request_outcomes WHERE recorded_at<?", (time.time() - days * 86400,))
+            total = conn.execute("SELECT COUNT(*) AS n FROM request_outcomes").fetchone()["n"]
+            expired = conn.execute("SELECT COUNT(*) AS n FROM request_outcomes WHERE recorded_at<?", (cutoff,)).fetchone()["n"]
+            deleted = 0
+            if not dry_run:
+                # Cumulative metric buckets remain intact after raw traces expire.
+                deleted = conn.execute("DELETE FROM request_outcomes WHERE recorded_at<?", (cutoff,)).rowcount
+        return {**self.diagnostics_target(), "days": days, "cutoff": iso(cutoff), "rows": total,
+                "expired": expired, "deleted": deleted, "dry_run": dry_run}
 
     def usage(self, principal_id):
         now = time.time()

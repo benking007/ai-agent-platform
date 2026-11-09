@@ -1,12 +1,27 @@
 """Operator-owned configuration. No account or upstream state is read on import."""
 from dataclasses import dataclass
 import os
+from pathlib import Path
 from urllib.parse import urlsplit
+
+SERVICE_ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_SQLITE_PATH = str(SERVICE_ROOT / "data" / "platform.sqlite3")
+
+
+def shared_db_type():
+    """The fin-data wide DB_TYPE/DB_BACKEND switch, lower-cased ('' when unset)."""
+    return (os.getenv("DB_TYPE") or os.getenv("DB_BACKEND") or "").strip().lower()
+
+
+def sqlite_path(value):
+    """Relative SQLite paths resolve against the service root, never the process CWD."""
+    path = Path(value).expanduser()
+    return str(path if path.is_absolute() else SERVICE_ROOT / path)
 
 
 @dataclass(frozen=True)
 class Settings:
-    database: str = "data/platform.sqlite3"
+    database: str = DEFAULT_SQLITE_PATH
     mysql_host: str = "127.0.0.1"
     mysql_port: int = 3306
     mysql_user: str = ""
@@ -61,6 +76,8 @@ class Settings:
             raise ValueError("The public portal requires HTTPS outside localhost")
         if self.database_engine == "mysql" and self.auto_migrate:
             raise ValueError("MySQL requires explicit schema migration")
+        if self.database_engine == "mysql" and (not self.database or any(c in self.database for c in "/\\.")):
+            raise ValueError("COMPAT_DB_NAME must name the platform MySQL database (e.g. financial_open_platform), not a file path")
 
     @property
     def allowed_cors_origins(self):
@@ -77,15 +94,30 @@ class Settings:
 
     @classmethod
     def from_env(cls):
-        engine = os.getenv("COMPAT_DB_ENGINE", "sqlite")
+        engine = os.getenv("COMPAT_DB_ENGINE", "").strip().lower()
+        shared = shared_db_type()
+        if not engine:
+            if shared == "mysql":
+                raise ValueError(
+                    "DB_TYPE/DB_BACKEND=mysql but COMPAT_DB_ENGINE is unset; refusing to fall back to SQLite. "
+                    "Set COMPAT_DB_ENGINE=mysql with COMPAT_DB_NAME/HOST/PORT/USER/PASSWORD, "
+                    "or COMPAT_DB_ENGINE=sqlite to opt in to a local SQLite file")
+            engine = "sqlite"
+        if engine == "mysql":
+            database = os.getenv("COMPAT_DB_NAME", "").strip()
+            if not database:
+                raise ValueError("COMPAT_DB_ENGINE=mysql requires COMPAT_DB_NAME (e.g. financial_open_platform)")
+        else:
+            database = sqlite_path(os.getenv("COMPAT_DB_NAME") or DEFAULT_SQLITE_PATH)
+        migrate_default = "1" if engine == "sqlite" and shared != "mysql" else "0"
         return cls(
-            database=os.getenv("COMPAT_DB_NAME", "data/platform.sqlite3"),
+            database=database,
             database_engine=engine,
             mysql_host=os.getenv("COMPAT_DB_HOST", "127.0.0.1"),
             mysql_port=int(os.getenv("COMPAT_DB_PORT", "3306")),
             mysql_user=os.getenv("COMPAT_DB_USER", ""),
             mysql_password=os.getenv("COMPAT_DB_PASSWORD", ""),
-            auto_migrate=os.getenv("COMPAT_AUTO_MIGRATE", "1" if engine == "sqlite" else "0") == "1",
+            auto_migrate=os.getenv("COMPAT_AUTO_MIGRATE", migrate_default) == "1",
             public_origin=os.getenv("COMPAT_PUBLIC_ORIGIN", "http://127.0.0.1:8020"),
             sso_origin=os.getenv("COMPAT_SSO_ORIGIN", "http://127.0.0.1:5174"),
             sso_api_origin=os.getenv("COMPAT_SSO_API_ORIGIN", "http://127.0.0.1:8010"),
