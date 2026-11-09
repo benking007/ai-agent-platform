@@ -43,8 +43,9 @@
    - `open_products/supplementary_cache.py`、`open_products/announcement_archive.py` 的索引检查（`SHOW INDEX FROM ...`），`core/open_market_products.py`、`open_products/supplementary_cache.py` 的字节统计（`LENGTH(payload)`），以及 `core/open_market_products.py` 的只读事务（`START TRANSACTION READ ONLY`）均原生支持 MySQL；
    - `services/fin_data_compat/compat/store.py` 在 `COMPAT_DB_ENGINE=mysql` 时用 PyMySQL 建连（`Store.transaction()`，`READ COMMITTED`），并在 `_principal()` 中以 `SELECT ... FOR UPDATE` 行级锁保证并发配额扣减与 Key 轮换的事务隔离性。
 3. **网关库配置必须显式**（`services/fin_data_compat/compat/config.py`、`scripts/manage.py`）：
-   - `COMPAT_DB_ENGINE=mysql` 必须显式写出。进程环境里有 `DB_TYPE=mysql` 而没有 `COMPAT_DB_ENGINE` 时，网关与 `manage.py` 启动即失败，不会静默落到空的 SQLite 库；
-   - `COMPAT_DB_NAME` 必填，缺失即报错；不再用 `SHOW DATABASES` 自动探测库名（旧逻辑会优先选中历史库 `fin_data_open`）；
+   - 网关进程（`compat.main`）：`COMPAT_DB_ENGINE=mysql` 必须显式写出。进程环境里有 `DB_TYPE=mysql` 而没有 `COMPAT_DB_ENGINE` 时启动即失败，不会静默落到空的 SQLite 库；
+   - `scripts/manage.py`：没有 `COMPAT_DB_ENGINE` 时按 `DB_TYPE` / `DB_BACKEND` 推出引擎；库名取 `COMPAT_DB_NAME` → `PLATFORM_DB_NAME`，主机、端口、账号、密码按 `COMPAT_DB_*` → `PLATFORM_DB_*` → `DB_*` 逐项回退；两个库名都没有时以退出码 2 报 `configuration error`；
+   - 不再用 `SHOW DATABASES` 自动探测库名（旧逻辑会优先选中历史库 `fin_data_open`）；
    - `COMPAT_DB_ENGINE=mysql` 与 `COMPAT_AUTO_MIGRATE=1` 互斥，MySQL 只走显式 `manage.py migrate`。
 
 ### 2.2 建库与账号（DBA 执行）
@@ -219,6 +220,12 @@ IFUND_DB_NAME=ifund
 IFUND_DB_USER=ifund_collector
 IFUND_DB_PASSWORD=<collector-password>
 IFUND_BACKEND_DIR=/opt/ifund/backend
+
+PLATFORM_DB_HOST=mysql.internal
+PLATFORM_DB_PORT=3306
+PLATFORM_DB_NAME=financial_open_platform
+PLATFORM_DB_USER=financial_gateway
+PLATFORM_DB_PASSWORD=<gateway-password>
 ```
 
 - `FIN_DATA_ALLOW_PROD_DB_NAME=1`：库名为 `fin-data` 且主机非回环时，缺这一项进程会在 import 期拒绝启动。
@@ -228,6 +235,12 @@ IFUND_BACKEND_DIR=/opt/ifund/backend
   - `core/ifund_db.py` 依次读 `IFUND_DB_URI` → `IFUND_DB_BACKEND`（缺省 `mysql`）→ `IFUND_DB_HOST/PORT/USER/PASSWORD/NAME`，**不读 `DB_BACKEND`**；`IFUND_DB_USER` / `IFUND_DB_PASSWORD` 留空时会退回 fin-data 的 `DB_USER` / `DB_PASSWORD`，连错账号。
   - `run_ifund_open_sync.py` 先合并 `/etc/financial-data/ifund.env`、`$IFUND_BACKEND_DIR/.env`，再以进程环境覆盖；后端类型按 `IFUND_DB_BACKEND` → `DB_BACKEND` → `DB_TYPE` 取第一个非空值。它要改写 ifund 水位表，所以用 `ifund_collector`。
   - `IFUND_BACKEND_DIR` 指向 §4.2 的 `/opt/ifund/backend`；未设置时脚本按 `/root/workspace/ifund/backend` → `/opt/ifund/backend` → `/home/ubuntu/ifund/backend` 猜测。
+- `PLATFORM_DB_*` 供 APScheduler 任务 `compat_diagnostics_prune` 使用（§5.2）。这个任务在 `services/fin_data` 下执行 `../fin_data_compat/scripts/manage.py prune-diagnostics`，`:8000` 进程本身不读这些变量。各项取值规则：
+  - 环境来源：子进程继承 `:8000` 的进程环境，其中已有本文件的 `DB_TYPE=mysql` 和 `DB_*`。`manage.py` 再补读 `services/fin_data_compat/.env`（§3.6，存在时），最后补读本文件。补读只填进程环境里没有的键。
+  - 库名：取 `COMPAT_DB_NAME`，没有时取 `PLATFORM_DB_NAME`。两者都没有时，任务以退出码 2 失败（`configuration error`）。
+  - 主机、端口、账号、密码：逐项按 `COMPAT_DB_*` → `PLATFORM_DB_*` → `DB_*` 取第一个非空值。如果最后落到 `DB_*`，任务会用 `fin_data_collector` 去连 fin-data 库所在的主机，没有网关库权限，readiness 检查不过，任务以退出码 1 失败（`prune-diagnostics refused`）。
+  - 写 `PLATFORM_DB_*` 而不写 `COMPAT_DB_*`：本文件会进入 `:8000` 的进程环境，`COMPAT_DB_*` 一旦写在这里，会压过 §3.6 的同名配置；`PLATFORM_DB_*` 只在 §3.6 缺项时生效。同机已有 §3.6 时也保留这一组，两边的取值必须一致。
+  - 账号用 `financial_gateway`（§2.2），它对 `request_outcomes` 有 `SELECT` 与 `DELETE` 权限。
 
 ### 3.3 方式 B：`/etc/financial-data/open-service.env`（`:8002` `open_service`）
 
@@ -332,7 +345,7 @@ COMPAT_WEB_DIST=/opt/ai-platform/apps/fin-data-api-web/dist
 ```
 
 - `uvicorn compat.main:app` **不会**自己加载这个文件，必须由 systemd `EnvironmentFile=` 注入（§4.4）；`scripts/manage.py` 会自行读取它（缺的键再从 `services/fin_data/.env` 补）。
-- `COMPAT_DB_ENGINE=mysql` 与 `COMPAT_DB_NAME` 都必须显式写出（§2.1 第 3 点），缺任一项网关与 `manage.py` 直接报错。
+- `COMPAT_DB_ENGINE=mysql` 与 `COMPAT_DB_NAME` 都必须显式写出（§2.1 第 3 点），缺任一项网关直接拒绝启动。`manage.py` 的回退规则见 §3.2 中 `PLATFORM_DB_*` 一条。
 - `COMPAT_FINDATA_URL` 缺省是 `:8000`，必须改成 `:8002`。
 - `DATA_PLATFORM_CLIENT_SECRET`、`COMPAT_OPS_TOKEN` 少于 32 个字符时网关拒绝启动；`COMPAT_PUBLIC_ORIGIN` 在非回环地址上必须是 HTTPS。
 - `COMPAT_RUNTIME_STATUS_FILE`：第一个路径对应 `financial-collection.service` 的 `--snapshot`，第二个必须与 ifund-collector 的 `--snapshot` 参数一致。任一文件超过 180 秒未更新，网关判 `worker_status=offline`。网关运行用户要能读这两个文件（加入 `fin-data` 组）。
@@ -591,7 +604,20 @@ unset ADMIN
 | **6. iFund** | `ifund_base_sync` | `30 20 * * 0-4` | `python3 scripts/run_ifund_open_sync.py --kind base` | 找到 `$IFUND_BACKEND_DIR` 时调用 ifund `product_worker collect --kind base-master --ttl-seconds 86400 --end <今天>`，再刷新 `open_fund_base_watermark`；其余 `base-*` 由 ifund-collector 负责 |
 | | `ifund_extended_products` | `0 21 * * 0-4` | `python3 scripts/run_ifund_open_sync.py --kind extended` | 同上，`--kind purchase-status-all`；其余扩展产品由 ifund-collector 按 `collection-plan.json` 负责 |
 | **7. 清理** | `open_market_prune_daily` | `30 3 * * *` | `python3 scripts/open_market_runtime.py prune --max-age-hours 48 --keep-latest 1` | `open_market_snapshot`、`open_market_snapshot_meta`、`open_market_record` 过期快照 |
-| | `compat_diagnostics_prune` | `45 3 * * *` | `python3 ../fin_data_compat/scripts/manage.py prune-diagnostics --days 30` | 删除 `financial_open_platform.request_outcomes` 中 `recorded_at` 超过 30 天的行；`request_metrics` 与计费账本保留。读 `services/fin_data_compat/.env`，`COMPAT_DB_ENGINE` / `COMPAT_DB_NAME` 未显式配置或库未就绪时直接失败；手工执行可加 `--dry-run` 只统计不删除 |
+| | `compat_diagnostics_prune` | `45 3 * * *` | `python3 ../fin_data_compat/scripts/manage.py prune-diagnostics --days 30` | 删除 `financial_open_platform.request_outcomes` 中 `recorded_at` 超过 30 天的行；`request_metrics` 与计费账本保留。配置来自 `:8000` 进程环境（即 `services/fin_data/.env`），缺项再从 `services/fin_data_compat/.env` 补，见表后说明。手工执行可加 `--dry-run`，只统计不删除 |
+
+**`compat_diagnostics_prune` 的配置前提**：这个任务由 `:8000` 的 APScheduler 在 `services/fin_data` 目录下调起，子进程继承 `:8000` 的进程环境，其中含 `DB_TYPE=mysql`，所以 `manage.py` 按 MySQL 处理。下面两种情况任务都会失败，调度记录里能看到对应的退出码。
+
+| 情况 | 结果 |
+|---|---|
+| 进程环境与两份 `.env` 中既没有 `COMPAT_DB_NAME`，也没有 `PLATFORM_DB_NAME` | 退出码 2，`configuration error: COMPAT_DB_ENGINE=mysql requires COMPAT_DB_NAME (or PLATFORM_DB_NAME) ...` |
+| 有库名，但账号、密码、主机回退到了 `DB_*`（即 `fin_data_collector` 和 fin-data 库所在主机） | 退出码 1，`prune-diagnostics refused: platform schema is not ready ...` |
+
+处理方法：在 `services/fin_data/.env` 里写全 §3.2 的 `PLATFORM_DB_*`。方式 A 中网关在 Compose 内运行，`:8000` 所在主机通常没有 `services/fin_data_compat/.env`，这一组是唯一来源。上线后先在 `services/fin_data` 下手工执行下面的命令，输出的 `target` 应为 `engine=mysql host=<网关库主机>:3306 database=financial_open_platform table=request_outcomes`：
+
+```bash
+cd /opt/ai-platform/services/fin_data && run_with_env .env .venv/bin/python ../fin_data_compat/scripts/manage.py prune-diagnostics --days 30 --dry-run
+```
 
 **版本化同步中未激活的两条**（`ops_sync_definitions`，seed 后为 `activation_state='registered'`、`enabled=0`；仓库代码中没有任何把它们改成 `active` 的路径，因此默认**不会被调度**）：
 
