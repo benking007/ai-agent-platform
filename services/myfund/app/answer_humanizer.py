@@ -87,15 +87,15 @@ def hard_rules_excerpt() -> str:
     raw = load_hard_rules()
     if not raw:
         return ""
-    sections = re.split(r"(?=^##\s+)", raw, flags=re.MULTILINE)
-    keep = [
-        section.strip()
-        for section in sections
-        if any(
-            re.match(rf"##\s+{re.escape(name)}\s*$", section.strip().splitlines()[0])
+    keep: list[str] = []
+    for section in re.split(r"(?=^##\s+)", raw, flags=re.MULTILINE):
+        section = section.strip()
+        heading = next(iter(section.splitlines()), "")
+        if heading and any(
+            re.match(rf"##\s+{re.escape(name)}\s*$", heading)
             for name in HARD_RULES_SECTIONS
-        )
-    ]
+        ):
+            keep.append(section)
     return "\n\n".join(keep)
 
 
@@ -211,15 +211,17 @@ async def humanize_chat_answer(
 
     try:
         skill = load_humanizer_skill()
+        split = split_structured_tail(draft)
+        if split is None or not split[0].strip():
+            return finish(draft, STATUS_SKIPPED_STRUCTURED, "正文无可润色的散文部分")
+        prose, tail = split
+        protected, blocks = protect_blocks(prose)
+        messages = build_humanizer_messages(skill, protected)
+        deadline = started + max(0.001, float(timeout_sec))
     except HumanizerSkillMissing as exc:
         return finish(draft, STATUS_SKIPPED_MISSING_SKILL, str(exc))
-    split = split_structured_tail(draft)
-    if split is None or not split[0].strip():
-        return finish(draft, STATUS_SKIPPED_STRUCTURED, "正文无可润色的散文部分")
-    prose, tail = split
-    protected, blocks = protect_blocks(prose)
-    messages = build_humanizer_messages(skill, protected)
-    deadline = started + max(0.001, float(timeout_sec))
+    except Exception as exc:  # noqa: BLE001 - any failure delivers the draft
+        return finish(draft, STATUS_FALLBACK, f"润色准备失败：{exc!r}")
 
     async def run(streaming: bool) -> dict[str, Any]:
         remaining = max(0.001, deadline - time.monotonic())
@@ -246,18 +248,22 @@ async def humanize_chat_answer(
         return finish(draft, STATUS_FALLBACK, f"润色超时（>{float(timeout_sec):g} 秒）")
     except Exception as exc:  # noqa: BLE001 - any failure delivers the draft
         return finish(draft, STATUS_FALLBACK, f"润色调用失败：{exc}")
-    response = response if isinstance(response, dict) else {}
-    if isinstance(response.get("usage"), dict):
-        usage = dict(response["usage"])
-    if response.get("finish_reason") == "length":
-        return finish(draft, STATUS_FALLBACK, "润色输出被截断")
     try:
+        response = response if isinstance(response, dict) else {}
+        if isinstance(response.get("usage"), dict):
+            usage = dict(response["usage"])
+        if response.get("finish_reason") == "length":
+            return finish(draft, STATUS_FALLBACK, "润色输出被截断")
         text = validate_humanized_answer(
             protected,
             str(response.get("content") or ""),
             placeholder_count=len(blocks),
         )
+        final = clean_answer(restore_blocks(text, blocks) + tail).strip()
     except ValueError as exc:
         return finish(draft, STATUS_FALLBACK, str(exc))
-    final = clean_answer(restore_blocks(text, blocks) + tail).strip()
+    except Exception as exc:  # noqa: BLE001 - any failure delivers the draft
+        return finish(draft, STATUS_FALLBACK, f"润色收尾失败：{exc!r}")
+    if not final:
+        return finish(draft, STATUS_FALLBACK, "润色稿为空")
     return finish(final, STATUS_APPLIED)

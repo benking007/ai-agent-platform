@@ -10,7 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from app import agent_tools, answer_humanizer, config
+from app import agent_prompts, agent_tools, answer_humanizer, config
 from app.agent_harness import AgentHarnessResult
 from app.agent_prompts import clean_answer
 from app.agent_runtime import AgentResult
@@ -27,7 +27,7 @@ from app.answer_humanizer import (
     validate_humanized_answer,
 )
 from app.automation_config import AutomationEngineConfig
-from app.chat import _run_chat_agent_job
+from app.chat import _humanize_final_answer, _run_chat_agent_job
 from app.chat_gate_config import ChatGateConfig
 from app.llm import LLMError
 from app.workflow import harness as workflow_harness
@@ -50,6 +50,18 @@ POLISHED = (
     "## 风险\n"
     "消费复苏不及预期，估值可能回落，详见 https://example.com/report 。\n\n"
     "## 数据来源\n腾讯行情接口（2026-08-26 16:14）、内部数据源。"
+)
+
+
+STAGE_TARGETS = (
+    "app.answer_humanizer.load_humanizer_skill",
+    "app.answer_humanizer.split_structured_tail",
+    "app.answer_humanizer.protect_blocks",
+    "app.answer_humanizer.hard_rules_excerpt",
+    "app.answer_humanizer.build_humanizer_messages",
+    "app.answer_humanizer.validate_humanized_answer",
+    "app.answer_humanizer.restore_blocks",
+    "app.agent_prompts.clean_answer",
 )
 
 
@@ -88,6 +100,26 @@ class SkillLoaderTests(unittest.TestCase):
         self.assertIn("## 输出结构", excerpt)
         self.assertIn("## 对外表达禁令", excerpt)
         self.assertNotIn("## 硬禁止", excerpt)
+
+    def _excerpt_from_file(self, content: str) -> str:
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "HARD_RULES.md").write_text(content, encoding="utf-8")
+            with patch.object(agent_prompts, "SERVICE_DIR", Path(tmp)):
+                return hard_rules_excerpt()
+
+    def test_hard_rules_file_starting_with_section_heading(self):
+        excerpt = self._excerpt_from_file(
+            "## 输出结构\n- 说人话\n\n## 硬禁止\n- 不许编数\n\n## 来源规则\n- 标注来源\n"
+        )
+        self.assertEqual(excerpt, "## 输出结构\n- 说人话\n\n## 来源规则\n- 标注来源")
+
+    def test_hard_rules_empty_or_heading_only_file(self):
+        for content in ("", "   \n\n", "##\n", "## 输出结构", "## \n\n## 来源规则\n"):
+            with self.subTest(content=content):
+                excerpt = self._excerpt_from_file(content)
+                self.assertNotIn("硬禁止", excerpt)
+        self.assertEqual(self._excerpt_from_file(""), "")
+        self.assertEqual(self._excerpt_from_file("## 输出结构"), "## 输出结构")
 
 
 class ValidationTests(unittest.TestCase):
@@ -204,6 +236,46 @@ class HumanizeCallTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(outcome.status, STATUS_FALLBACK)
                 self.assertEqual(outcome.text, DRAFT)
                 self.assertTrue(outcome.reason)
+
+    async def test_any_stage_raising_falls_back_to_draft(self):
+        async def fake_completion(_backend, _messages, **_kwargs):
+            return _response(POLISHED)
+
+        for target in STAGE_TARGETS:
+            with self.subTest(stage=target), patch(
+                target, side_effect=RuntimeError(f"boom {target}")
+            ):
+                outcome = await humanize_chat_answer(
+                    DRAFT,
+                    backend="flash",
+                    timeout_sec=5,
+                    max_output_tokens=4096,
+                    completion=fake_completion,
+                )
+                self.assertEqual(outcome.status, STATUS_FALLBACK)
+                self.assertEqual(outcome.text, DRAFT)
+                self.assertIn("RuntimeError", outcome.reason)
+
+    async def test_hard_rules_starting_with_heading_still_polishes(self):
+        seen: list[str] = []
+
+        async def fake_completion(_backend, messages, **_kwargs):
+            seen.append(messages[0]["content"])
+            return _response(POLISHED)
+
+        with patch.object(
+            agent_prompts, "load_hard_rules", return_value="## 输出结构\n- 说人话\n\n## 硬禁止\n- x"
+        ):
+            outcome = await humanize_chat_answer(
+                DRAFT,
+                backend="flash",
+                timeout_sec=5,
+                max_output_tokens=4096,
+                completion=fake_completion,
+            )
+        self.assertEqual(outcome.status, STATUS_APPLIED)
+        self.assertIn("## 输出结构", seen[0])
+        self.assertNotIn("## 硬禁止", seen[0])
 
     async def test_missing_skill_skips_without_calling_model(self):
         async def never(*_args, **_kwargs):
@@ -346,6 +418,75 @@ class ChatJobHumanizerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(payload["agent_run"]["status"], "completed")
         self.assertEqual(self._live_answer(handle.events), DRAFT)
         self.assertIn("humanizer fallback_draft", handle.log_path.read_text("utf-8"))
+
+    def _assert_full_draft_delivered(self, handle, payload) -> None:
+        self.assertEqual(payload["answer"], DRAFT)
+        self.assertEqual(payload["humanize"]["status"], STATUS_FALLBACK)
+        self.assertFalse(payload.get("partial"))
+        self.assertNotEqual(payload["finish_reason"], "boundary_partial")
+        self.assertEqual(payload["agent_run"]["status"], "completed")
+        self.assertEqual(self._live_answer(handle.events), DRAFT)
+
+    async def test_hard_rules_starting_with_heading_keeps_full_answer(self):
+        async def fake_completion(_backend, messages, **kwargs):
+            self.assertIn("## 输出结构", messages[0]["content"])
+            kwargs["on_delta"](POLISHED)
+            return _response(POLISHED)
+
+        with tempfile.TemporaryDirectory() as rules_dir:
+            Path(rules_dir, "HARD_RULES.md").write_text(
+                "## 输出结构\n- 说人话\n\n## 来源规则\n- 标注来源\n", encoding="utf-8"
+            )
+            handle = self._handle("rules-heading")
+            with patch.object(agent_prompts, "SERVICE_DIR", Path(rules_dir)), patch(
+                "app.llm.chat_completion", side_effect=fake_completion
+            ):
+                outcome = await self._run(handle)
+        self.assertEqual(outcome.payload["answer"], clean_answer(POLISHED))
+        self.assertEqual(outcome.payload["humanize"]["status"], STATUS_APPLIED)
+
+    async def test_humanizer_stage_crash_delivers_full_draft(self):
+        async def fake_completion(_backend, _messages, **kwargs):
+            kwargs["on_delta"](POLISHED)
+            return _response(POLISHED)
+
+        for target in STAGE_TARGETS[:-1]:
+            with self.subTest(stage=target), patch(
+                target, side_effect=IndexError("list index out of range")
+            ), patch("app.llm.chat_completion", side_effect=fake_completion):
+                handle = self._handle(target.rsplit(".", 1)[-1])
+                outcome = await self._run(handle)
+                self._assert_full_draft_delivered(handle, outcome.payload)
+
+    async def test_humanizer_entrypoint_crash_delivers_full_draft(self):
+        handle = self._handle("entry-crash")
+        with patch(
+            "app.answer_humanizer.humanize_chat_answer",
+            side_effect=RuntimeError("humanizer exploded"),
+        ), self.assertLogs("app.chat", level="ERROR"):
+            outcome = await self._run(handle)
+        self._assert_full_draft_delivered(handle, outcome.payload)
+        self.assertIn("humanizer exploded", outcome.payload["humanize"]["reason"])
+        self.assertIn("humanizer fallback_draft", handle.log_path.read_text("utf-8"))
+
+    async def test_humanizer_cancellation_still_propagates(self):
+        events: list = []
+        with patch(
+            "app.answer_humanizer.humanize_chat_answer",
+            side_effect=asyncio.CancelledError(),
+        ), self.assertRaises(asyncio.CancelledError):
+            await _humanize_final_answer(
+                DRAFT,
+                backend="flash",
+                gate_config=ChatGateConfig.defaults(),
+                on_event=events.append,
+                log_path=Path(self.tmp.name) / "cancel.log",
+            )
+        self.assertEqual(
+            [e.metadata.get("reason") for e in events if e.kind == "answer_reset"],
+            ["humanize", "humanize_cancelled"],
+        )
+        self.assertEqual(events[-1].text, DRAFT)
 
     async def test_disabled_switch_restores_live_draft_streaming(self):
         gate = dataclasses.replace(ChatGateConfig.defaults(), humanizer_enabled=0)

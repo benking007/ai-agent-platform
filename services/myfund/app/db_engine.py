@@ -176,11 +176,28 @@ _TEXT_BLOB_DEFAULT = re.compile(
     r"\bDEFAULT\s+'((?:''|[^'])*)'",
     re.I,
 )
-_PIPE_ATOM = re.compile(
-    r"(COALESCE\s*\([^)]*\)|`[^`]+`|\b[A-Za-z_][\w.]*\b|\?)\s*\|\|\s*"
-    r"(COALESCE\s*\([^)]*\)|`[^`]+`|\b[A-Za-z_][\w.]*\b|\?)",
-    re.I,
+_CONCAT_TOKEN = re.compile(
+    r"(?P<str>'(?:''|[^'])*'|\"(?:\"\"|[^\"])*\")"
+    r"|(?P<ident>`(?:``|[^`])*`|[A-Za-z_][\w$]*)"
+    r"|(?P<pipe>\|\|)"
+    r"|(?P<lp>\()"
+    r"|(?P<rp>\))"
+    r"|(?P<ws>\s+)"
+    r"|(?P<num>\d+(?:\.\d+)?)"
+    r"|(?P<other>.)",
+    re.S,
 )
+# 紧挨 || 时不能当操作数的关键字；遇到它们就保留原 ||，交给会话 PIPES_AS_CONCAT。
+_CONCAT_STOP_WORDS = frozenset(
+    {
+        "AND", "AS", "BETWEEN", "BY", "CASE", "DISTINCT", "ELSE", "END", "ESCAPE",
+        "FROM", "GLOB", "IN", "IS", "LIKE", "NOT", "ON", "OR", "REGEXP",
+        "RETURNING", "SELECT", "SET", "THEN", "WHEN", "WHERE",
+    }
+)
+# 这两个模式由 _connect_kwargs 的 init_command 打开：templates.py 的 WHERE "key" 依赖
+# ANSI_QUOTES；PIPES_AS_CONCAT 兜住 adapt_sql 无法安全改写的 ||（否则 || 是逻辑 OR）。
+_REQUIRED_SQL_MODES = ("ANSI_QUOTES", "PIPES_AS_CONCAT")
 
 
 def _qmark_to_percent(sql: str) -> str:
@@ -330,25 +347,99 @@ def adapt_sql(sql: str) -> str:
 
 
 def _adapt_concat_pipes(sql: str) -> str:
-    """SQLite ``||`` 字符串拼接 → MySQL CONCAT（避开字面量里的 ||）。"""
+    """SQLite ``||`` 字符串拼接 → MySQL ``CONCAT(a, b, ...)``。
+
+    操作数是基本表达式：字符串字面量、数字、``?``、（带点/反引号的）标识符、
+    函数调用（含 ``VALUES(col)``、嵌套括号）或括号表达式，与 SQLite 中 ``||``
+    优先级最高的语义一致；字面量里的 ``||`` 不动。认不出操作数时保留原 ``||``。
+    """
     if "||" not in sql:
         return sql
-    pieces: list[str] = []
-    last = 0
-    for m in _STRING_RE.finditer(sql):
-        pieces.append(_rewrite_pipes_raw(sql[last : m.start()]))
-        pieces.append(m.group(0))
-        last = m.end()
-    pieces.append(_rewrite_pipes_raw(sql[last:]))
-    return "".join(pieces)
+    tokens = [(m.lastgroup or "other", m.group(0)) for m in _CONCAT_TOKEN.finditer(sql)]
+    text, _, _ = _concat_group(tokens, 0, nested=False)
+    return text
 
 
-def _rewrite_pipes_raw(chunk: str) -> str:
-    prev = None
-    while prev != chunk and "||" in chunk:
-        prev = chunk
-        chunk = _PIPE_ATOM.sub(r"CONCAT(\1, \2)", chunk)
-    return chunk
+def _concat_group(
+    tokens: list[tuple[str, str]], i: int, *, nested: bool
+) -> tuple[str, int, bool]:
+    """改写一层括号内的 ``||``；返回（文本, 下一个下标, 是否遇到配对的右括号）。"""
+    items: list[tuple[str, str]] = []
+    n = len(tokens)
+    while i < n:
+        kind, text = tokens[i]
+        if kind == "rp" and nested:
+            return _render_concat(items), i + 1, True
+        if kind == "lp":
+            inner, i, closed = _concat_group(tokens, i + 1, nested=True)
+            items.append(("atom", f"({inner})") if closed else ("raw", f"({inner}"))
+            continue
+        if kind == "ident":
+            name, i = _concat_dotted_name(tokens, i)
+            if "." not in name and name.upper() in _CONCAT_STOP_WORDS:
+                items.append(("raw", name))
+                continue
+            j = i
+            while j < n and tokens[j][0] == "ws":
+                j += 1
+            if j < n and tokens[j][0] == "lp":
+                gap = "".join(t for _, t in tokens[i:j])
+                inner, i, closed = _concat_group(tokens, j + 1, nested=True)
+                call = f"{name}{gap}({inner}"
+                items.append(("atom", call + ")") if closed else ("raw", call))
+            else:
+                items.append(("atom", name))
+            continue
+        if kind in {"str", "num"} or text == "?":
+            items.append(("atom", text))
+        else:
+            items.append((kind if kind in {"pipe", "ws"} else "raw", text))
+        i += 1
+    return _render_concat(items), i, False
+
+
+def _concat_dotted_name(tokens: list[tuple[str, str]], i: int) -> tuple[str, int]:
+    parts = [tokens[i][1]]
+    i += 1
+    while (
+        i + 1 < len(tokens)
+        and tokens[i][1] == "."
+        and tokens[i + 1][0] == "ident"
+    ):
+        parts.append("." + tokens[i + 1][1])
+        i += 2
+    return "".join(parts), i
+
+
+def _render_concat(items: list[tuple[str, str]]) -> str:
+    def skip_ws(k: int) -> int:
+        while k < len(items) and items[k][0] == "ws":
+            k += 1
+        return k
+
+    out: list[str] = []
+    k = 0
+    while k < len(items):
+        kind, text = items[k]
+        if kind == "atom":
+            operands = [text]
+            end = k
+            while True:
+                p = skip_ws(end + 1)
+                if p >= len(items) or items[p][0] != "pipe":
+                    break
+                q = skip_ws(p + 1)
+                if q >= len(items) or items[q][0] != "atom":
+                    break
+                operands.append(items[q][1])
+                end = q
+            if len(operands) > 1:
+                out.append("CONCAT(" + ", ".join(operands) + ")")
+                k = end + 1
+                continue
+        out.append(text)
+        k += 1
+    return "".join(out)
 
 
 def _split_script(script: str) -> list[str]:
@@ -707,7 +798,32 @@ def _connect_kwargs(cfg) -> dict[str, Any]:
 def _raw_connect(cfg):
     if pymysql is None:
         raise RuntimeError("pymysql 未安装，无法使用 MySQL 引擎")
-    return pymysql.connect(**_connect_kwargs(cfg))
+    raw = pymysql.connect(**_connect_kwargs(cfg))
+    try:
+        _assert_session_sql_mode(raw)
+    except Exception:
+        raw.close()
+        raise
+    return raw
+
+
+def _assert_session_sql_mode(raw) -> None:
+    """init_command 未生效（代理吞掉、权限不足等）时拒绝交付连接，避免 || 静默变成 OR。"""
+    cur = raw.cursor()
+    try:
+        cur.execute("SELECT @@SESSION.sql_mode")
+        row = cur.fetchone()
+    finally:
+        cur.close()
+    if isinstance(row, dict):
+        row = tuple(row.values())
+    modes = {m.strip().upper() for m in str((row or ("",))[0] or "").split(",")}
+    missing = [m for m in _REQUIRED_SQL_MODES if m not in modes]
+    if missing:
+        raise OperationalError(
+            f"MySQL 会话 sql_mode 缺少 {','.join(missing)}；"
+            "检查 init_command 是否被代理或账号权限拦截"
+        )
 
 
 def mysql_exec_multi(cfg, script: str) -> None:

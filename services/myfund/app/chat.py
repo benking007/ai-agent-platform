@@ -488,7 +488,12 @@ async def _humanize_final_answer(
 ) -> Any:
     """chat 终稿统一过 humanizer；正文区改推润色稿，失败时回推初稿。"""
     from .agent_runtime import AgentEvent
-    from .answer_humanizer import STATUS_APPLIED, humanize_chat_answer
+    from .answer_humanizer import (
+        STATUS_APPLIED,
+        STATUS_FALLBACK,
+        HumanizeResult,
+        humanize_chat_answer,
+    )
     from .jobs import _append_log
 
     streamed: list[str] = []
@@ -523,6 +528,11 @@ async def _humanize_final_answer(
         stream("answer_reset", "", reason="humanize_cancelled")
         stream("answer_delta", draft)
         raise
+    except Exception as exc:  # noqa: BLE001 - humanizer must never drop a produced answer
+        logger.exception("chat humanizer crashed; delivering draft")
+        outcome = HumanizeResult(
+            text=draft, status=STATUS_FALLBACK, reason=f"润色异常：{exc!r}"[:400]
+        )
     if outcome.status != STATUS_APPLIED:
         _append_log(
             log_path, f"[myfund] humanizer {outcome.status}: {outcome.reason}"

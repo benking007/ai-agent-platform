@@ -34,6 +34,7 @@ from app.db_engine import (  # noqa: E402
     MysqlConnection,
     OperationalError,
     _connect_kwargs,
+    _raw_connect,
     _resolve_lastrowid,
     adapt_sql,
     get_mysql_conn,
@@ -79,6 +80,32 @@ class PoolWarmupTests(unittest.TestCase):
             self.assertFalse(warm_pool(cfg))
 
         self.assertTrue(any("warmup failed" in line for line in captured.output))
+
+
+class SessionSqlModeGuardTests(unittest.TestCase):
+    @staticmethod
+    def _raw_with_mode(mode: str) -> MagicMock:
+        raw = MagicMock()
+        raw.cursor.return_value.fetchone.return_value = (mode,)
+        return raw
+
+    def test_connection_with_required_modes_is_returned(self):
+        raw = self._raw_with_mode(
+            "STRICT_TRANS_TABLES,PIPES_AS_CONCAT,ANSI_QUOTES,NO_ENGINE_SUBSTITUTION"
+        )
+        with patch("app.db_engine.pymysql.connect", return_value=raw):
+            self.assertIs(_raw_connect(PoolWarmupTests._config()), raw)
+        raw.close.assert_not_called()
+
+    def test_connection_missing_modes_is_closed_and_rejected(self):
+        for mode in ("STRICT_TRANS_TABLES,ANSI_QUOTES", "PIPES_AS_CONCAT", ""):
+            raw = self._raw_with_mode(mode)
+            with self.subTest(mode=mode), patch(
+                "app.db_engine.pymysql.connect", return_value=raw
+            ):
+                with self.assertRaisesRegex(OperationalError, "sql_mode"):
+                    _raw_connect(PoolWarmupTests._config())
+                raw.close.assert_called_once()
 
 
 class ResetTargetGuardTests(unittest.TestCase):
@@ -197,6 +224,46 @@ class DialectAdaptTests(unittest.TestCase):
         )
         self.assertIn("%s", sql)
         self.assertNotIn("?", sql)
+
+    def test_pipe_concat_becomes_concat(self):
+        cases = {
+            "INSERT INTO t (k, a) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET a = excluded.a || 'x'": (
+                "INSERT INTO t (k, a) VALUES (%s, %s) "
+                "ON DUPLICATE KEY UPDATE a = CONCAT(VALUES(a), 'x')"
+            ),
+            "INSERT INTO t (k, a) VALUES (?, ?) ON CONFLICT(k) DO UPDATE "
+            "SET a = COALESCE(t.a, '') || char(10) || excluded.a": (
+                "INSERT INTO t (k, a) VALUES (%s, %s) ON DUPLICATE KEY UPDATE "
+                "a = CONCAT(COALESCE(t.a, ''), char(10), VALUES(a))"
+            ),
+            "UPDATE automation_task SET prompt = COALESCE(prompt, '') || ? WHERE id = ?": (
+                "UPDATE automation_task SET prompt = CONCAT(COALESCE(prompt, ''), %s) "
+                "WHERE id = %s"
+            ),
+            "UPDATE notification_outbox SET idempotency_key = 'legacy-' || id WHERE note = 'a||b'": (
+                "UPDATE notification_outbox SET idempotency_key = CONCAT('legacy-', id) "
+                "WHERE note = 'a||b'"
+            ),
+            "SELECT name FROM t WHERE name LIKE '%' || ? || '%'": (
+                "SELECT name FROM t WHERE name LIKE CONCAT('%%', %s, '%%')"
+            ),
+            "SELECT (a || b) || `c`, f(g(h), 1) || 2 FROM t": (
+                "SELECT CONCAT((CONCAT(a, b)), `c`), CONCAT(f(g(h), 1), 2) FROM t"
+            ),
+        }
+        for source, expected in cases.items():
+            with self.subTest(source=source):
+                self.assertEqual(adapt_sql(source), expected)
+
+    def test_pipe_with_unrecognised_operand_is_left_for_sql_mode(self):
+        sql = adapt_sql("SELECT CASE WHEN a THEN 'x' ELSE 'y' END || 'z' FROM t")
+        self.assertEqual(sql, "SELECT CASE WHEN a THEN 'x' ELSE 'y' END || 'z' FROM t")
+
+    def test_double_quoted_identifier_is_untouched(self):
+        sql = adapt_sql('SELECT template_body FROM agent_prompt_templates WHERE "key" = ?')
+        self.assertEqual(
+            sql, 'SELECT template_body FROM agent_prompt_templates WHERE "key" = %s'
+        )
 
     def test_adapt_sql_wraps_text_literal_default(self):
         """SQLite ``TEXT DEFAULT ''`` 在 MySQL 8.0 必须变成表达式 DEFAULT ('')，否则 1101。"""
@@ -532,6 +599,40 @@ class MysqlConnTests(unittest.TestCase):
                 "SELECT display_name FROM user WHERE id = ?", (uid,)
             ).fetchone()
         self.assertEqual(row["display_name"], "前后")
+
+    def test_session_has_required_sql_modes(self):
+        with get_conn() as conn:
+            mode = conn.execute("SELECT @@SESSION.sql_mode AS m").fetchone()["m"]
+        self.assertIn("PIPES_AS_CONCAT", mode)
+        self.assertIn("ANSI_QUOTES", mode)
+
+    def test_upsert_pipe_concat_does_not_need_pipes_as_concat(self):
+        """excluded.x || ... 必须被改写成 CONCAT，关掉 PIPES_AS_CONCAT 后结果仍是拼接。"""
+        upsert = (
+            "INSERT INTO pipe_upsert (k, a) VALUES (?, ?) "
+            "ON CONFLICT(k) DO UPDATE SET a = COALESCE(pipe_upsert.a, '') || '|' || excluded.a"
+        )
+        for label, mode_sql in (
+            ("session_mode", None),
+            ("no_pipes_as_concat", "SET SESSION sql_mode = REPLACE(@@SESSION.sql_mode, 'PIPES_AS_CONCAT', '')"),
+        ):
+            with self.subTest(mode=label), get_conn() as conn:
+                saved = conn.execute("SELECT @@SESSION.sql_mode AS m").fetchone()["m"]
+                conn.execute(
+                    "CREATE TEMPORARY TABLE pipe_upsert (k VARCHAR(16) PRIMARY KEY, a TEXT)"
+                )
+                try:
+                    if mode_sql:
+                        conn.execute(mode_sql)
+                    conn.execute(upsert, ("k1", "前"))
+                    conn.execute(upsert, ("k1", "后"))
+                    row = conn.execute(
+                        "SELECT a FROM pipe_upsert WHERE k = ?", ("k1",)
+                    ).fetchone()
+                finally:
+                    conn.execute("SET SESSION sql_mode = ?", (saved,))
+                    conn.execute("DROP TEMPORARY TABLE pipe_upsert")
+                self.assertEqual(row["a"], "前|后")
 
     def test_insert_user_without_preferences_uses_column_default(self):
         with get_conn() as conn:
