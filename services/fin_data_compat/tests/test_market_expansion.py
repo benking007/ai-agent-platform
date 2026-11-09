@@ -253,3 +253,57 @@ def test_module_fallthrough_does_not_capture_other_domains():
     op = SimpleNamespace(mapper='fund')
     assert map_response(op, None, None) is None
     assert source_params(op, None) is None
+
+
+def test_cross_market_same_numeric_code_distinguished_and_batch_accepted(gateway):
+    from compat.financial_expansion import FinancialRequest
+    from compat.financial_products import RankRequest, AnnualRevenueRequest
+    from compat.market_aggregates import IndexFinance
+    from compat.market_consensus import ConsensusRequest
+
+    # 1. Batch dedup accepts ["000018.SH", "000018.SZ"] while still rejecting true duplicates
+    assert FinancialRequest(stockCodes=['000018.SH', '000018.SZ']).stockCodes == ['000018.SH', '000018.SZ']
+    assert RankRequest(stockCodes=['000018.SH', '000018.SZ']).stockCodes == ['000018.SH', '000018.SZ']
+    assert AnnualRevenueRequest(stockCodes=['000018.SH', '000018.SZ']).stockCodes == ['000018.SH', '000018.SZ']
+    assert IndexFinance(indexCodes=['000018.SH', '000018.SZ']).indexCodes == ['000018.SH', '000018.SZ']
+    assert ConsensusRequest(stockCodes=['000018.SH', '000018.SZ']).stockCodes == ['000018.SH', '000018.SZ']
+
+    with pytest.raises(ValidationError):
+        FinancialRequest(stockCodes=['000018.SH', '000018.SH'])
+    with pytest.raises(ValidationError):
+        FinancialRequest(stockCodes=['000018', '000018.SZ'])
+
+    client, headers, _, _, overrides = gateway
+    # 2. /api/compat/v1/stock/basic-info distinguishes 000018.SH and 000018.SZ and populates exchangeCode
+    overrides['/stock/basic-info'] = {
+        'source': 'core_instruments',
+        'items': [
+            {'symbol': '000018.SH', 'code': '000018', 'market': 'SH', 'name': '上港测试', 'list_board': '主板', 'currency': 'CNY', 'list_date': '20000101'},
+            {'symbol': '000018.SZ', 'code': '000018', 'market': 'SZ', 'name': '深城测试', 'list_board': '主板', 'currency': 'CNY', 'list_date': '19920616'},
+        ],
+    }
+    res_batch = client.post('/api/compat/v1/stock/basic-info', json={'stockCodes': ['000018.SH', '000018.SZ']}, headers=headers)
+    assert res_batch.status_code == 200, res_batch.text
+    rows = res_batch.json()['data']
+    assert len(rows) == 2
+    assert {(r['stockCode'], r['exchangeCode'], r['stockName']) for r in rows} == {
+        ('000018', 'SH', '上港测试'),
+        ('000018', 'SZ', '深城测试'),
+    }
+    assert all(r.get('exchangeCode') in {'SH', 'SZ'} for r in rows)
+
+    # 3. Bare 000018 request returning multiple markets is rejected as ambiguous (400) rather than silently merged
+    res_ambig = client.post('/api/compat/v1/stock/basic-info', json={'stockCode': '000018'}, headers=headers)
+    assert res_ambig.status_code == 400
+    assert res_ambig.json()['code'] == 40001
+
+    # 4. Suffixed request rejects wrong-market row from upstream
+    overrides['/stock/basic-info'] = {
+        'source': 'core_instruments',
+        'items': [
+            {'symbol': '000018.SZ', 'code': '000018', 'market': 'SZ', 'name': '深城测试', 'list_board': '主板', 'currency': 'CNY', 'list_date': '19920616'},
+        ],
+    }
+    res_wrong_mkt = client.post('/api/compat/v1/stock/basic-info', json={'stockCode': '000018.SH'}, headers=headers)
+    assert res_wrong_mkt.status_code == 503
+

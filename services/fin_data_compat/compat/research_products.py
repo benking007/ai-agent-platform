@@ -49,12 +49,13 @@ def map_response(op,request,body):
   if type(total) is not int or total<0 or type(body.get('page')) is not int or type(body.get('page_size')) is not int or body.get('page')!=page or body.get('page_size')!=size or len(items)!=min(size,max(0,total-(page-1)*size)):raise ValueError('Research pagination')
   if n!=165:
    master=body['security'];stock=q['stockCode']
-   if master['code']!=stock.split('.')[0] or ('.' in stock and master['symbol']!=stock):raise ValueError('Research stock identity')
+   if not isinstance(master,dict) or not isinstance(master.get('symbol'),str) or master.get('code')!=stock.split('.')[0] or master['symbol'].split('.')[0]!=master['code'] or ('.' in stock and master['symbol']!=stock):raise ValueError('Research stock identity')
   rows=[]
   for item in items:
+   if n!=165 and item.get('stockSymbol') and item['stockSymbol']!=body['security']['symbol']:raise ValueError('Research row symbol mismatch')
    row=op.row.model_validate(item).model_dump(mode='json',exclude_none=True)
    code=row.get('entityCode') if n==161 else row.get('stockCode')
-   if n!=165 and code!=q['stockCode'].split('.')[0]:raise ValueError('Research row identity')
+   if n!=165 and code!=body['security']['code']:raise ValueError('Research row identity')
    if n==164 and (row.get('sentiment') is None or not row.get('keyReason')):raise ValueError('Missing original rating tone')
    if n==166 and not row.get('ratingDescription') and not any(row.get('epsForecastT'+str(i)) is not None for i in [1,2,3]):raise ValueError('Missing actual forecast/rating')
    if n==167 and row.get('investRatingChg') not in [1,2,3]:raise ValueError('Unverified actual rating change')

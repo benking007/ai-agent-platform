@@ -7,7 +7,7 @@ import re
 
 from pydantic import BaseModel, Field, create_model, model_validator
 from .catalog_source import reference_catalog
-from .contracts import Row, PageRequest
+from .contracts import Row, PageRequest, distinct_market_qualified_codes, matches_requested_symbol
 from .financial_expansion import FinancialRequest
 from .errors import APIError
 
@@ -54,7 +54,7 @@ class RankRequest(PageRequest):
     @model_validator(mode='after')
     def selector(self):
         if sum(x is not None for x in (self.stockCode,self.stockCodes,self.industryCode))!=1:raise ValueError('Specify exactly one stockCode, stockCodes or industryCode')
-        if self.stockCodes and (any(not re.fullmatch(r'[0-9]{6}(?:\.(?:SH|SZ|BJ))?',x) for x in self.stockCodes) or len({x.split('.')[0] for x in self.stockCodes})!=len(self.stockCodes)):raise ValueError('Invalid batch roles')
+        if self.stockCodes and (any(not re.fullmatch(r'[0-9]{6}(?:\.(?:SH|SZ|BJ))?',x) for x in self.stockCodes) or not distinct_market_qualified_codes(self.stockCodes)):raise ValueError('Invalid batch roles')
         if self.endDate and (self.beginDate>self.endDate or (self.endDate-self.beginDate).days>3660):raise ValueError('Invalid rank window')
         return self
 
@@ -72,7 +72,7 @@ class AnnualRevenueRequest(PageRequest):
     @model_validator(mode='after')
     def batch(self):
         if (self.stockCode is None)==(self.stockCodes is None):raise ValueError('Provide one selector')
-        if self.stockCodes and (any(not re.fullmatch(r'[0-9]{6}(?:\.(?:SH|SZ|BJ))?',x) for x in self.stockCodes) or len({x.split('.')[0] for x in self.stockCodes})!=len(self.stockCodes)):raise ValueError('Invalid batch roles')
+        if self.stockCodes and (any(not re.fullmatch(r'[0-9]{6}(?:\.(?:SH|SZ|BJ))?',x) for x in self.stockCodes) or not distinct_market_qualified_codes(self.stockCodes)):raise ValueError('Invalid batch roles')
         return self
 
 FIELDS[40]=['industryLevel','industryCode','industryName','industryConstituentCount','roeRank','roaRank','grossMarginRank','netMarginRank','netProfitParentYoyRank','netProfitAdjRank','revenueRank','netProfitParentRank','rdExpenseRank','rdExpenseYoyRank','rdExpenseRatioRank']
@@ -171,14 +171,16 @@ def map_response(op,request,body):
     try:
         if getattr(request,'stockCodes',None):
             symbols=body.get('symbols');selected=request.stockCodes
-            if not isinstance(symbols,list) or len(symbols)!=len(selected) or len(set(symbols))!=len(symbols) or any(not isinstance(symbol,str) or not re.fullmatch(r'[0-9]{6}\.(SH|SZ|BJ)',symbol) or not any(symbol.split('.')[0]==code.split('.')[0] and ('.' not in code or symbol==code) for code in selected) for symbol in symbols):raise ValueError('Unverified batch identities')
+            if not isinstance(symbols,list) or len(symbols)!=len(selected) or len(set(symbols))!=len(symbols) or any(not isinstance(symbol,str) or not re.fullmatch(r'[0-9]{6}\.(SH|SZ|BJ)',symbol) or not matches_requested_symbol(symbol,selected) for symbol in symbols):raise ValueError('Unverified batch identities')
+        allowed_symbols=set(body.get('symbols') or ([body['symbol']] if isinstance(body.get('symbol'),str) else []))
+        allowed_codes={s.split('.')[0] for s in allowed_symbols}|({code.split('.')[0] for code in (getattr(request,'stockCodes',None) or ([request.stockCode] if getattr(request,'stockCode',None) else []))})
         for raw in body['items']:
             if number in {40,67,78,79}:
                 members=body.get('members')
                 if not isinstance(members,list) or any(not isinstance(symbol,str) or not re.fullmatch(r'[0-9]{6}\.(SH|SZ|BJ)',symbol) for symbol in members):raise ValueError('Invalid peer population')
                 if raw.get('stockCode') not in {symbol.split('.')[0] for symbol in members}:raise ValueError('Unknown peer security')
-                if number in {40,67,79} and request.stockCode is not None and raw.get('stockCode')!=request.stockCode.split('.')[0]:raise ValueError('Wrong ranked security')
-                if number==40 and request.stockCodes and raw.get('stockCode') not in {code.split('.')[0] for code in request.stockCodes}:raise ValueError('Wrong ranked batch security')
+                if number in {40,67,79} and request.stockCode is not None and (raw.get('stockCode')!=request.stockCode.split('.')[0] or ('.' in request.stockCode and body.get('symbol')!=request.stockCode)):raise ValueError('Wrong ranked security')
+                if number==40 and request.stockCodes and raw.get('stockCode') not in {s.split('.')[0] for s in body.get('symbols',[])}:raise ValueError('Wrong ranked batch security')
                 if number==40 and request.industryCode is not None and (raw.get('idu4Lv3Id') if number==67 else raw.get('industryCode'))!=request.industryCode:raise ValueError('Wrong ranked industry')
                 coverage=[row for row in body['coverage'] if row.get('industryCode')==(raw.get('idu4Lv3Id') if number==67 else raw.get('industryCode')) and (number in {67,78,79} or row.get('period')==raw.get('reportPeriodEnd'))]
                 if len(coverage)!=1:raise ValueError('Unverified industry denominator')
@@ -188,7 +190,7 @@ def map_response(op,request,body):
                     if not ranks or any(type(value) is not int or not 1<=value<=coverage[0]['constituents'] for value in ranks.values()):raise ValueError('Invalid industry rank')
                 if number in {67,78,79} and len(set(members))!=coverage[0]['constituents']:raise ValueError('Wrong complete industry population size')
                 if number==78 and (len(body['items'])!=coverage[0]['constituents'] or not Decimal(str(raw.get('value'))).is_finite()):raise ValueError('Incomplete industry comparison')
-            elif raw.get('stockCode') not in {code.split('.')[0] for code in (getattr(request,'stockCodes',None) or [request.stockCode])}: raise ValueError('Wrong security')
+            elif raw.get('stockCode') not in allowed_codes: raise ValueError('Wrong security')
             metric_fields={40:[field for field in FIELDS[40] if field.endswith('Rank')],67:['financeScore'],79:['profitabilityScore'],78:['value'],80:['enterpriseValueEv','sumFcfPv']}.get(number,FIELDS[number])
             if not any(raw.get(field) is not None for field in metric_fields if field not in {'year','type','pubDt','latestReportPeriod','isConsolidated','isAdjusted','sourceName','auditReportDate'}):
                 raise APIError(503,50301,'当前财务产品尚未覆盖所需事实')

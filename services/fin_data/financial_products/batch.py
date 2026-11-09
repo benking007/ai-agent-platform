@@ -11,7 +11,8 @@ def selectors(single, multiple):
     values=multiple.split(',') if multiple is not None else [single]
     if (not 1<=len(values)<=20 or len(set(values))!=len(values)
             or any(not isinstance(value,str) or not re.fullmatch(r'[0-9]{6}(?:\.(?:SH|SZ|BJ))?',value) for value in values)
-            or len({value.split('.')[0] for value in values})!=len(values)):
+            or len({value.upper() for value in values})!=len(values)
+            or any(v.split('.')[0] in {x for x in values if '.' not in x} for v in values if '.' in v)):
         raise HTTPException(400,'Provide one to twenty distinct A-share roles')
     return values
 

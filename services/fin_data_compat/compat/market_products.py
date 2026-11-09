@@ -113,7 +113,9 @@ class ProductRequest(RequestModel):
             a,b=getattr(self,prefix+'Code',None),getattr(self,prefix+'Codes',None)
             if (prefix+'Code' in fields or prefix+'Codes' in fields) and not (prefix=='industry' and 'industryName' in fields):
                 if (a is None)==(b is None):raise ValueError('Provide one single or batch selector')
-                if b and len(set(b))!=len(b):raise ValueError('Duplicate codes')
+                if b:
+                    from .contracts import distinct_market_qualified_codes
+                    if not distinct_market_qualified_codes(b):raise ValueError('Duplicate codes')
         begin=getattr(self,'beginDate',None) or date(2020,1,1)
         end=getattr(self,'endDate',None) or self._as_of
         if begin>end or (end-begin).days>3660 or end>self._as_of:raise ValueError('Invalid or future date window')
@@ -327,7 +329,9 @@ def map_response(op,request,body):
     if len(body['items'])!=expected:raise APIError(503,50302,'市场产品返回的分页不完整')
     if not op.paginated and number!=129 and 'pageNum' not in type(request).model_fields and body['total']!=len(body['items']):raise APIError(503,50302,'本次查询超出完整返回范围')
     if number==129:return map_industry_members(op,request,body,params)
-    selected={code.split('.')[0] for code in params['codes'].split(',') if code}
+    raw_codes=[code for code in params['codes'].split(',') if code]
+    selected={code.split('.')[0] for code in raw_codes}
+    suffixed_markets={code.split('.')[0]:{c.split('.')[1].lower() for c in raw_codes if '.' in c and c.split('.')[0]==code.split('.')[0]} for code in raw_codes if '.' in code}
     out=[]
     try:
         for raw in body['items']:
@@ -337,8 +341,13 @@ def map_response(op,request,body):
             if number==30:
                 quote=raw.get('stockRealQuote')
                 if not isinstance(quote,dict) or quote.get('stockCode') not in selected:raise ValueError('Merged quote security mismatch')
+                if quote.get('stockCode') in suffixed_markets and quote.get('marketType') and str(quote.get('marketType')).lower() not in suffixed_markets[quote['stockCode']]:
+                    raise ValueError('Merged quote market mismatch')
             for key in ('stockCode','indexCode','idnexCode'):
                 if raw.get(key) and selected and raw[key] not in selected:raise ValueError('Different product returned')
+                if raw.get(key) in suffixed_markets:
+                    mt=raw.get('marketType') or raw.get('exchangeCode')
+                    if mt and str(mt).lower() not in suffixed_markets[raw[key]]:raise ValueError('Different market returned')
             date_value=raw.get('date') or (raw.get('publishDate') if number==300 else raw.get('changeDate') if number==105 else None)
             if number==105 and (not raw.get('changeDate') or not raw.get('managerName') or not raw.get('holderName') or not raw.get('sharesChange')):raise ValueError('Incomplete single-day executive trade')
             if number in {86,87,88}:

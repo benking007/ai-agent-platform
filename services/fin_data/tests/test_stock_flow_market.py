@@ -87,3 +87,41 @@ def test_generation_checks_all_rows_before_pagination_and_source_tick_cannot_be_
   market.publish(conn,raw,selected,provider_total=2,now=STAMP)
   monkeypatch.setattr(market.time,'time',lambda:RAW['f124']+120)
   with pytest.raises(LookupError,match='expired'):market.read(conn,{'stockCode':selected[0]['code']})
+
+
+def test_duplicate_000018_delisted_and_invalid_prefix_never_crashes_flow_collection(local):
+ from core.open_platform_bootstrap import ensure_core_instruments_integrity
+ with closing(local()) as conn:
+  conn.execute("INSERT INTO core_instruments(code,symbol,market,name,list_status,instrument_type,asset_type,is_index,governance_flag,currency) VALUES('000018','000018.SH','SH','上港集箱(退)','L','equity','EQUITY',0,'active','CNY')")
+  conn.execute("INSERT INTO core_instruments(code,symbol,market,name,list_status,instrument_type,asset_type,is_index,governance_flag,currency) VALUES('000018','000018.SZ','SZ','神城A退(退)','L','equity','EQUITY',0,'active','CNY')")
+  conn.execute("INSERT INTO core_instruments(code,symbol,market,name,list_status,instrument_type,asset_type,is_index,governance_flag,currency) VALUES('600519','600519.SH','SH','贵州茅台','L','equity','EQUITY',0,'active','CNY')")
+  conn.commit()
+  raw_all=native.master_rows(conn)
+  assert len(raw_all)==3 and len({r['code'] for r in raw_all})==2
+  def fetch(url,client):
+   return {'rc':0,'data':{'total':1,'diff':[{**RAW,'f12':'600519','f13':1}]}}
+  result=market.collect(conn,None,fetch=fetch)
+  assert result['quality']['status']=='ready' and result['quality']['row_count']==1
+  sh_row=dict(conn.execute("SELECT governance_flag,list_status FROM core_instruments WHERE symbol='000018.SH'").fetchone())
+  sz_row=dict(conn.execute("SELECT governance_flag,list_status FROM core_instruments WHERE symbol='000018.SZ'").fetchone())
+  assert sh_row['governance_flag']=='quarantine'
+  assert sz_row['governance_flag']=='unclassified' and sz_row['list_status']=='D'
+  # Re-running integrity migration is idempotent and enforces uk_instruments_code_market
+  stats=ensure_core_instruments_integrity(conn)
+  assert stats['unique_index_ensured']==1
+  with pytest.raises(Exception):
+   conn.execute("INSERT INTO core_instruments(code,symbol,market,name,instrument_type,asset_type,is_index,governance_flag,currency) VALUES('600519','600519_DUP.SH','SH','重复茅台','equity','EQUITY',0,'active','CNY')")
+
+
+def test_cross_market_same_numeric_code_resolves_by_full_ts_code(local):
+ with closing(local()) as conn:
+  m_sh={'code':'600018','symbol':'600018.SH','market':'SH','name':'上港集团'}
+  m_sz={'code':'600018','symbol':'600018.SZ','market':'SZ','name':'深港测试'}
+  raw=[{**RAW,'f12':'600018','f13':1,'f14':'上港集团'},{**RAW,'f12':'600018','f13':0,'f14':'深港测试'}]
+  proof=market.publish(conn,raw,[m_sh,m_sz],provider_total=2,now=STAMP)
+  assert proof['quality']['status']=='ready' and proof['quality']['row_count']==2
+  assert market.read(conn,{'stockCode':'600018.SH'})['items'][0]['stockName']=='上港集团'
+  assert market.read(conn,{'stockCode':'600018.SZ'})['items'][0]['stockName']=='深港测试'
+  with pytest.raises(ValueError,match='Ambiguous'):
+   market.read(conn,{'stockCode':'600018'})
+

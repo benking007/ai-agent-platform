@@ -5,7 +5,7 @@ from typing import Literal
 
 from pydantic import Field, PrivateAttr, create_model, model_validator
 
-from .contracts import PageRequest, Row, StockCode
+from .contracts import PageRequest, Row, StockCode, distinct_market_qualified_codes, matches_requested_symbol
 from .errors import APIError
 from .calendar_expansion import today
 
@@ -20,7 +20,7 @@ class FinancialRequest(PageRequest):
     @model_validator(mode="after")
     def ordered_window(self):
         if (self.stockCode is None)==(self.stockCodes is None):raise ValueError('Provide exactly one stockCode or stockCodes')
-        if self.stockCodes and len({value.split('.')[0] for value in self.stockCodes})!=len(self.stockCodes):raise ValueError('Duplicate security roles')
+        if self.stockCodes and not distinct_market_qualified_codes(self.stockCodes):raise ValueError('Duplicate security roles')
         if self.endDate and (self.beginDate > self.endDate or (self.endDate-self.beginDate).days > 3660):
             raise ValueError("Window must be ordered and at most 3660 days")
         return self
@@ -139,11 +139,11 @@ def map_response(op, request, body):
         selected=request.stockCodes or [request.stockCode]
         if request.stockCodes:
             symbols=body.get('symbols')
-            if not isinstance(symbols,list) or len(symbols)!=len(selected) or len(set(symbols))!=len(symbols) or any(not isinstance(symbol,str) or not re.fullmatch(r'[0-9]{6}\.(SH|SZ|BJ)',symbol) or not any(symbol.split('.')[0]==code.split('.')[0] and ('.' not in code or symbol==code) for code in selected) for symbol in symbols):raise ValueError('Unverified batch identities')
+            if not isinstance(symbols,list) or len(symbols)!=len(selected) or len(set(symbols))!=len(symbols) or any(not isinstance(symbol,str) or not re.fullmatch(r'[0-9]{6}\.(SH|SZ|BJ)',symbol) or not matches_requested_symbol(symbol,selected) for symbol in symbols):raise ValueError('Unverified batch identities')
         for raw in body['items']:
             symbol=raw['ts_code']
             if (not isinstance(symbol,str) or not re.fullmatch(r'[0-9]{6}\.(SH|SZ|BJ)',symbol)
-                    or not any(symbol.split('.')[0]==value.split('.')[0] and ('.' not in value or symbol==value) for value in selected)):
+                    or not matches_requested_symbol(symbol,selected)):
                 raise ValueError('Different security')
             period=date_text(raw['end_date']); publish=date_text(raw['publish_date'])
             if ((symbol,period) in periods or not params['report_start']<=period<=params['report_end']

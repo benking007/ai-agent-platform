@@ -182,17 +182,21 @@ def _scaled(value, scale):
 def project(mapper, row):
     if mapper not in _MAPPERS:
         return None
-    code = str(row.get("code") or row.get("ts_code") or "").split(".")[0]
+    raw_sym = str(row.get("symbol") or row.get("ts_code") or "")
+    code = str(row.get("code") or raw_sym or "").split(".")[0]
+    exch = row.get("market") or (raw_sym.rsplit(".", 1)[1].upper() if "." in raw_sym else None)
+    if mapper in {"market_stock_all", "market_index_master", "market_hk_master"} and not exch:
+        raise ValueError("Missing exchangeCode/market on master row")
     if mapper == "market_stock_all":
-        return {"stockCode": code, "stockName": row.get("name"), "exchangeCode": row.get("market"),
+        return {"stockCode": code, "stockName": row.get("name"), "exchangeCode": exch,
                 "boardName": row.get("list_board"), "listDate": _day(row["list_date"]) if row.get("list_date") else None,
                 "delistDate": _day(row["delist_date"]) if row.get("delist_date") else None, "stockType": "A股"}
     if mapper == "market_index_master":
-        return {"indexCode": code, "indexName": row.get("name"), "exchangeCode": row.get("market"),
+        return {"indexCode": code, "indexName": row.get("name"), "exchangeCode": exch,
                 "currencyCode": row.get("currency")}
     if mapper == "market_hk_master":
         return {"stockCode": code, "stockName": row.get("name"), "stockNameEn": row.get("name_en"),
-                "exchangeCode": row.get("market"), "boardName": row.get("list_board"), "currencyCode": row.get("currency"),
+                "exchangeCode": exch, "boardName": row.get("list_board"), "currencyCode": row.get("currency"),
                 "listDate": _day(row["list_date"]) if row.get("list_date") else None,
                 "delistDate": _day(row["delist_date"]) if row.get("delist_date") else None}
     if mapper == "market_adjusted":
@@ -261,7 +265,8 @@ def _identity(mapper, request, row):
         selected = request.stockCodes
     else:
         selected = [request.stockCode]
-    if not any(symbol == code if "." in code else symbol.split(".")[0] == code for code in selected):
+    from .contracts import matches_requested_symbol
+    if not matches_requested_symbol(symbol, selected):
         raise ValueError("Returned product differs from the requested identity")
     return symbol
 

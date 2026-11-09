@@ -4,7 +4,7 @@ from datetime import date
 from typing import Literal
 import json
 from pydantic import BaseModel,Field,model_validator
-from .contracts import PageRequest,StockCode
+from .contracts import PageRequest,StockCode,distinct_market_qualified_codes
 from .calendar_expansion import today
 from .catalog_source import reference_catalog
 from .reference_models import compile_model
@@ -33,7 +33,7 @@ class IndexFinance(PageRequest):
     def check(self):
         if (self.indexCode is None)==(self.indexCodes is None):raise ValueError('Choose one index selector')
         codes=self.indexCodes or [self.indexCode];end=self.endDate or today()
-        if len({code.split('.')[0] for code in codes})!=len(codes) or self.beginDate>end or end>today() or (end-self.beginDate).days>3660:raise ValueError('Invalid index/window')
+        if not distinct_market_qualified_codes(codes) or self.beginDate>end or end>today() or (end-self.beginDate).days>3660:raise ValueError('Invalid index/window')
         return self
 
 class IndustryThemes(PageRequest):

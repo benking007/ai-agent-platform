@@ -324,8 +324,16 @@ def _single_fundamental_product(product:int,stock_code:str,
             conn=get_connection();conn.execute('START TRANSACTION READ ONLY' if is_mysql() else 'BEGIN')
         cur=conn.cursor()
         column='symbol' if '.' in stock_code else 'code'
-        cur.execute('SELECT id,symbol,code,name FROM core_instruments WHERE '+column+"=%s AND instrument_type='equity' AND governance_flag='active' AND is_index=0 AND market IN ('SH','SZ','BJ') AND currency='CNY' LIMIT 2",(stock_code,))
-        masters=cur.fetchall()
+        cur.execute('SELECT id,symbol,code,name,market FROM core_instruments WHERE '+column+"=%s AND instrument_type='equity' AND governance_flag='active' AND is_index=0 AND market IN ('SH','SZ','BJ') AND currency='CNY' ORDER BY symbol LIMIT 5",(stock_code,))
+        masters=[dict(r) for r in cur.fetchall()]
+        if len(masters)>1 and '.' not in stock_code:
+            from core.a_share_master import is_valid_a_equity_code_for_market
+            valid=[m for m in masters if is_valid_a_equity_code_for_market(m.get('code'),m.get('market'))]
+            if len(valid)==1:
+                masters=valid
+            else:
+                candidates=', '.join(sorted(str(m.get('symbol') or '') for m in masters))
+                raise HTTPException(400,f'Ambiguous bare stock_code {stock_code}; candidates: {candidates}')
         if len(masters)!=1: raise HTTPException(400,'Product must resolve to one governed A-share')
         master=dict(masters[0]); start=(begin-timedelta(days=800)).isoformat(); stop=end.isoformat()
         archived=_archive(conn,master['symbol'],start,stop); evidence=None
@@ -410,8 +418,16 @@ def _single_financial_industry(product:int=Query(ge=40,le=79),stock_code:str|Non
         cur=conn.cursor();master=None
         if stock_code:
             column='symbol' if '.' in stock_code else 'code'
-            cur.execute('SELECT id,symbol,code,name FROM core_instruments WHERE '+column+"=%s AND instrument_type='equity' AND governance_flag='active' AND is_index=0 AND market IN ('SH','SZ','BJ') AND currency='CNY' LIMIT 2",(stock_code,))
-            records=cur.fetchall()
+            cur.execute('SELECT id,symbol,code,name,market FROM core_instruments WHERE '+column+"=%s AND instrument_type='equity' AND governance_flag='active' AND is_index=0 AND market IN ('SH','SZ','BJ') AND currency='CNY' ORDER BY symbol LIMIT 5",(stock_code,))
+            records=[dict(r) for r in cur.fetchall()]
+            if len(records)>1 and '.' not in stock_code:
+                from core.a_share_master import is_valid_a_equity_code_for_market
+                valid=[m for m in records if is_valid_a_equity_code_for_market(m.get('code'),m.get('market'))]
+                if len(valid)==1:
+                    records=valid
+                else:
+                    candidates=', '.join(sorted(str(m.get('symbol') or '') for m in records))
+                    raise HTTPException(400,f'Stock identity is ambiguous ({stock_code}); candidates: {candidates}')
             if len(records)!=1:raise HTTPException(400,'Stock identity is ambiguous')
             master=dict(records[0])
         if product==40:rows,coverage,mappings=industry.rank(conn,master,industry_code,start,end)

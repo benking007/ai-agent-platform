@@ -19,16 +19,17 @@ def publish_flow_batch(conn,body,masters,*,now=None):
  # Whole-batch count and governed roles must pass before any writes. Finance
  # field/tick problems are isolated afterwards; never replace a bad value by 0.
  rows=native.flow_selection(body,masters);now=time.time() if now is None else now
- by_code={master['code']:master for master in masters};proofs=[];issues=[]
+ proofs=[];issues=[]
  for row in rows:
+  master=native._match_flow_master(row,masters)
   selected={'rc':0,'data':{'total':1,'diff':[row]}}
   try:
-   native.flow_rows(selected,[by_code[row['f12']]],now=now)
+   native.flow_rows(selected,[master],now=now)
   except (ValueError,LookupError) as exc:
    issues.append({'code':row['f12'],'reason':'quote_tick_unavailable' if isinstance(exc,LookupError) else 'quote_amount_invalid',
                   'error_type':type(exc).__name__,'evidence':row})
    continue
-  proofs.append(native.publish_flow(conn,selected,[by_code[row['f12']]],now=now)['quality'])
+  proofs.append(native.publish_flow(conn,selected,[master],now=now)['quality'])
  if issues:
   from datetime import datetime,timezone,timedelta
   from .tail_issue_store import record
@@ -49,12 +50,20 @@ def collect_esg(conn,stock_code,client):
 
 
 def universe_members(rows, *, batched=False):
- codes=sorted(set(row['code'] for row in rows))
- if len(codes)!=len(rows):raise ValueError('Ambiguous governed stock codes')
- if not batched:return [{'scope_id':code,'stock_code':code} for code in codes]
+ keys=[]
+ for row in rows:
+  code=str(row.get('code') or '')
+  market=str(row.get('market') or '').upper()
+  sym=str(row.get('symbol') or (f'{code}.{market}' if code and market else code))
+  keys.append((sym, code))
+ if len({k[0] for k in keys})!=len(rows):raise ValueError('Ambiguous governed stock codes')
+ bare_counts={}
+ for _sym,code in keys:bare_counts[code]=bare_counts.get(code,0)+1
+ ordered=sorted(sym if bare_counts[code]>1 else code for sym,code in keys)
+ if not batched:return [{'scope_id':code,'stock_code':code} for code in ordered]
  import hashlib
- return [{'scope_id':hashlib.sha256(','.join(codes[i:i+50]).encode()).hexdigest()[:32],
-          'stock_codes':','.join(codes[i:i+50])} for i in range(0,len(codes),50)]
+ return [{'scope_id':hashlib.sha256(','.join(ordered[i:i+50]).encode()).hexdigest()[:32],
+          'stock_codes':','.join(ordered[i:i+50])} for i in range(0,len(ordered),50)]
 
 
 def main(argv=None):

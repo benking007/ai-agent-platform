@@ -59,9 +59,12 @@ def project(mapper, row):
         if result is not None:
             return result
     code = row.get("fund_code") or row.get("code")
-    stock = row.get("ts_code") or row.get("stock_code") or row.get("code") or ""
+    stock = row.get("ts_code") or row.get("symbol") or row.get("stock_code") or row.get("code") or ""
     if mapper == "stock":
-        return {"stockCode": stock.split(".")[0], "stockName": row.get("name"), "exchangeCode": row.get("market"),
+        exch = row.get("market") or (str(stock).rsplit(".", 1)[1].upper() if "." in str(stock) else None)
+        if not exch:
+            raise ValueError("Missing market/exchangeCode on stock master row")
+        return {"stockCode": stock.split(".")[0], "stockName": row.get("name"), "exchangeCode": exch,
                 "boardName": row.get("list_board"), "listDate": date_text(row.get("list_date")),
                 "delistDate": date_text(row.get("delist_date")), "stockType": "A股"}
     if mapper == "nav":
@@ -134,7 +137,11 @@ def map_page(op, request, body):
             raise APIError(503, 50302, "持仓数据单位不符合合同")
     rows = []
     fund_codes = set(getattr(request, "fundCodes", None) or [getattr(request, "fundCode", None)])
-    stock_codes = {code.split(".")[0] for code in (getattr(request, "stockCodes", None) or [getattr(request, "stockCode", "")])}
+    raw_stock_req = [c for c in (getattr(request, "stockCodes", None) or [getattr(request, "stockCode", "")]) if c]
+    stock_codes = {code.split(".")[0] for code in raw_stock_req}
+    suffixed_pairs = {(code.split(".")[0], code.split(".")[1].upper()) for code in raw_stock_req if "." in code}
+    bare_requested = {code for code in raw_stock_req if "." not in code}
+    seen_bare_markets: dict[str, set[str]] = {}
     try:
         for row in body["items"]:
             if not isinstance(row, dict):
@@ -142,8 +149,19 @@ def map_page(op, request, body):
             item = op.row.model_validate(project(op.mapper, row))
             if getattr(item, "fundCode", None) and None not in fund_codes and item.fundCode not in fund_codes:
                 raise APIError(503, 50302, "返回的基金与请求不一致")
-            if getattr(item, "stockCode", None) and "" not in stock_codes and op.mapper in {"stock", "price"} and item.stockCode not in stock_codes:
-                raise APIError(503, 50302, "返回的股票与请求不一致")
+            if getattr(item, "stockCode", None) and raw_stock_req and op.mapper in {"stock", "price"}:
+                if item.stockCode not in stock_codes:
+                    raise APIError(503, 50302, "返回的股票与请求不一致")
+                row_sym = str(row.get("symbol") or row.get("ts_code") or "")
+                row_mkt = str(row.get("market") or (row_sym.rsplit(".", 1)[1] if "." in row_sym else "")).upper()
+                if item.stockCode in {p[0] for p in suffixed_pairs} and item.stockCode not in bare_requested:
+                    if not row_mkt or (item.stockCode, row_mkt) not in suffixed_pairs:
+                        raise APIError(503, 50302, "返回的股票市场与请求不一致")
+                if item.stockCode in bare_requested and row_mkt and op.mapper == "stock":
+                    mkts = seen_bare_markets.setdefault(item.stockCode, set())
+                    mkts.add(row_mkt)
+                    if len(mkts) > 1:
+                        raise APIError(400, 40001, f"股票代码 {item.stockCode} 在多市场同时存在，请带交易所后缀查询")
             rows.append(item.model_dump(mode="json", exclude_none=True))
     except (ValidationError, ValueError, TypeError) as exc:
         raise APIError(503, 50302, "数据服务字段不符合合同") from exc

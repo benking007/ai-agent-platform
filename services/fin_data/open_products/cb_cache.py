@@ -117,8 +117,12 @@ def read(conn,kind,codes,start=None,end=None,page=1,page_size=100):
     cur=conn.cursor();batches=[]
     for code in codes:
         bare=code.split('.')[0]
-        cur.execute('SELECT batch_id,symbol,row_count,observed_at FROM open_cb_batch WHERE source_api=%s AND short_code=%s AND window_start<=%s AND window_end>=%s ORDER BY observed_at DESC LIMIT 2',
-                    (APIS[kind],bare,start or '0001-01-01',end or '9999-12-31'))
+        if '.' in code:
+            cur.execute('SELECT batch_id,symbol,row_count,observed_at FROM open_cb_batch WHERE source_api=%s AND symbol=%s AND window_start<=%s AND window_end>=%s ORDER BY observed_at DESC LIMIT 2',
+                        (APIS[kind],code.upper(),start or '0001-01-01',end or '9999-12-31'))
+        else:
+            cur.execute('SELECT batch_id,symbol,row_count,observed_at FROM open_cb_batch WHERE source_api=%s AND short_code=%s AND window_start<=%s AND window_end>=%s ORDER BY observed_at DESC LIMIT 2',
+                        (APIS[kind],bare,start or '0001-01-01',end or '9999-12-31'))
         found=[dict(row) for row in cur.fetchall()]
         if not found:raise LookupError('product_window_incomplete')
         if len({row['symbol'] for row in found})>1 and '.' not in code:raise LookupError('ambiguous_security')

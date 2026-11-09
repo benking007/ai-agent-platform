@@ -18,16 +18,30 @@ METHOD='producer-stock-signals-v1'
 
 
 def master_rows(conn):
- return cache._rows(conn,"SELECT symbol,code,market,name FROM core_instruments WHERE instrument_type='equity' AND is_index=0 AND governance_flag='active' AND market IN ('SH','SZ','BJ') AND currency='CNY'")
+ rows=cache._rows(conn,"SELECT * FROM core_instruments WHERE instrument_type='equity' AND is_index=0 AND governance_flag='active' AND market IN ('SH','SZ','BJ') AND currency='CNY'")
+ return [{'symbol':r['symbol'],'code':r['code'],'market':r['market'],'name':r['name'],'list_status':r.get('list_status'),'delist_date':r.get('delist_date')} for r in rows]
 
 
 def codes(conn,selected):
- if not selected or len(selected)>50 or len(selected)!=len(set(selected)) or any(not re.fullmatch(r'\d{6}',code) for code in selected):raise ValueError('Bounded canonical stock codes required')
- indexed={}
- rows=cache._rows(conn,"SELECT symbol,code,market,name FROM core_instruments WHERE instrument_type='equity' AND is_index=0 AND governance_flag='active' AND market IN ('SH','SZ','BJ') AND currency='CNY' AND code IN ("+','.join('%s' for _ in selected)+')',tuple(selected))
- for row in rows:indexed.setdefault(row['code'],[]).append(row)
- if any(len(indexed.get(code,[]))!=1 for code in selected):raise ValueError('One governed actual stock identity required')
- return [indexed[code][0] for code in selected]
+ if not selected or len(selected)>50 or len(selected)!=len(set(selected)) or any(not re.fullmatch(r'\d{6}(?:\.(?:SH|SZ|BJ))?',str(code),re.I) for code in selected):raise ValueError('Bounded canonical stock codes required')
+ bare_list=tuple(sorted({str(c).split('.')[0] for c in selected}))
+ rows=cache._rows(conn,"SELECT symbol,code,market,name FROM core_instruments WHERE instrument_type='equity' AND is_index=0 AND governance_flag='active' AND market IN ('SH','SZ','BJ') AND currency='CNY' AND code IN ("+','.join('%s' for _ in bare_list)+')',bare_list)
+ by_symbol={r['symbol'].upper():r for r in rows}
+ by_bare={}
+ for row in rows:by_bare.setdefault(row['code'],[]).append(row)
+ out=[]
+ for item in selected:
+  token=str(item).upper()
+  if '.' in token:
+   m=by_symbol.get(token)
+   if m is None:raise ValueError('One governed actual stock identity required')
+   out.append(m)
+  else:
+   group=by_bare.get(token,[])
+   if len(group)!=1:raise ValueError('One governed actual stock identity required')
+   out.append(group[0])
+ if len({m['symbol'] for m in out})!=len(out):raise ValueError('One governed actual stock identity required')
+ return out
 
 
 def finite(raw,*,signed=False):
@@ -38,6 +52,14 @@ def finite(raw,*,signed=False):
  return value
 
 
+def _match_flow_master(raw,masters):
+ code=raw.get('f12');f13=raw.get('f13')
+ if not re.fullmatch(r'\d{6}',str(code or '')) or type(f13) is not int or f13 not in {0,1}:
+  return None
+ candidates=[m for m in masters if m['code']==code and (1 if m['market']=='SH' else 0)==f13]
+ return candidates[0] if len(candidates)==1 else None
+
+
 def flow_selection(body,masters):
  """Validate the entire selected response before isolating individual facts."""
  if not isinstance(body,dict) or type(body.get('rc')) is not int or body['rc']!=0:raise ValueError('Flow source selection incomplete')
@@ -46,20 +68,20 @@ def flow_selection(body,masters):
  rows=data.get('diff')
  if isinstance(rows,dict):rows=list(rows.values())
  if not isinstance(rows,list) or len(rows)!=len(masters):raise ValueError('Incomplete quote snapshot')
- by_code={m['code']:m for m in masters};seen=set()
- if len(by_code)!=len(masters):raise ValueError('Ambiguous selected quote roles')
+ by_symbol={m['symbol']:m for m in masters};seen=set()
+ if len(by_symbol)!=len(masters):raise ValueError('Ambiguous selected quote roles')
  for raw in rows:
   if not isinstance(raw,dict):raise ValueError('Malformed quote source row')
-  code=raw.get('f12');master=by_code.get(code)
-  if master is None or code in seen or type(raw.get('f13')) is not int or raw['f13']!=(1 if master['market']=='SH' else 0):raise ValueError('Quote security/exchange mismatch')
-  seen.add(code)
- if seen!=set(by_code):raise ValueError('Incomplete selected quote identity set')
+  master=_match_flow_master(raw,masters)
+  if master is None or master['symbol'] in seen:raise ValueError('Quote security/exchange mismatch')
+  seen.add(master['symbol'])
+ if seen!=set(by_symbol):raise ValueError('Incomplete selected quote identity set')
  return rows
 
 
 def flow_rows(body,masters,*,now=None):
  live_call=now is None
- now=time.time() if now is None else now;by_code={m['code']:m for m in masters}
+ now=time.time() if now is None else now
  last_session=None;intraday=True
  today_iso=datetime.fromtimestamp(now,timezone(timedelta(hours=8))).date().isoformat()
  if live_call:
@@ -70,7 +92,7 @@ def flow_rows(body,masters,*,now=None):
    pass
  rows=flow_selection(body,masters);result=[]
  for raw in rows:
-  code=raw['f12'];master=by_code[code];stamp=raw.get('f124')
+  master=_match_flow_master(raw,masters);code=master['code'];stamp=raw.get('f124')
   if type(stamp) is not int:raise LookupError('Actual quote timestamp is stale/future/missing')
   day=datetime.fromtimestamp(stamp,timezone(timedelta(hours=8))).date().isoformat()
   if not (0<=now-stamp<120 or (live_call and day in {last_session,today_iso} and stamp<=now+5)):

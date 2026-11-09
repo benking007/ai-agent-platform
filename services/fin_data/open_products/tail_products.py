@@ -181,6 +181,13 @@ def proposal(announcement, text, master):
 def read(conn, number, query):
     if number == 295 and query.get('cbCode'):
         raise LookupError('historical proposal-to-issued-security link has not been verified')
+    if number == 295 and query.get('stockCode'):
+        sc = str(query['stockCode'])
+        field = 'symbol' if '.' in sc else 'code'
+        masters = cache._rows(conn, "SELECT symbol,code,market FROM core_instruments WHERE "+field+"=%s AND instrument_type='equity' AND governance_flag='active' AND is_index=0 AND currency='CNY' AND market IN ('SH','SZ','BJ') LIMIT 2", (sc,))
+        if len(masters) != 1:
+            raise ValueError('One governed stock identity required for proposal query')
+        query = {**query, 'stockCode': masters[0]['code']}
     if number != 275:
         return cache.read(conn, number, query)
     result = cache.read(conn, number, {**query, 'pageSize': 500})

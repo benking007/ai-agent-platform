@@ -46,8 +46,6 @@ def source_params(op, request):
     for key in ('futureCodes', 'bondCodes'):
         if values.get(key) and (len(values[key]) > 20 or len(set(values[key])) != len(values[key])):
             raise APIError(400, 40001, '批量代码最多20个且不能重复')
-    if op.mapper == 'tail_295' and values.get('stockCode'):
-        values['stockCode'] = values['stockCode'].split('.')[0]
     return {'query_json': json.dumps(values, ensure_ascii=False, separators=(',', ':'))}
 
 

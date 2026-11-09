@@ -48,6 +48,151 @@ def execute_strict(conn,items,mysql):
             raise
 
 
+def ensure_core_instruments_integrity(conn, *, mysql=None) -> dict[str, int]:
+    """Idempotently normalize core_instruments (code, market) integrity and unique index.
+
+    1. Backfills NULL/empty ``market`` or ``code`` from ``symbol``, and NULL ``exchange``
+       for A-share markets (SH->SSE, SZ->SZSE, BJ->BSE, HK->HKEX).
+    2. Quarantines A-share equity rows whose 6-digit code prefix contradicts ``market``
+       (e.g. ``000018.SH`` where ``000`` is a SZ prefix on ``SH``).
+    3. Demotes delisted equities (``list_status IN ('D','P')``, ``delist_date IS NOT NULL``,
+       or name ending with ``退``/``(退)``/``退市`` such as ``000018.SZ 神城A退(退)``) from
+       ``governance_flag='active'`` to ``'unclassified'`` (and sets ``list_status='D'``).
+    4. Deduplicates any exact ``(code, market)`` collisions before creating the
+       composite unique index ``uk_instruments_code_market(code, market)``.
+    """
+    from core.a_share_master import (
+        _MARKET_EXCHANGE,
+        is_delisted_equity_record,
+        is_valid_a_equity_code_for_market,
+    )
+
+    mysql = is_mysql() if mysql is None else mysql
+    stats = {
+        "backfilled_market_exchange": 0,
+        "quarantined_invalid_prefix": 0,
+        "demoted_delisted": 0,
+        "deduped_code_market": 0,
+        "unique_index_ensured": 0,
+    }
+    try:
+        rows = _rows(conn, "SELECT * FROM core_instruments")
+    except Exception:
+        return stats
+    if not rows:
+        _ensure_code_market_unique_index(conn, mysql=mysql)
+        stats["unique_index_ensured"] = 1
+        return stats
+
+    cols = set(rows[0].keys())
+    has_exchange = "exchange" in cols
+    has_list_status = "list_status" in cols
+    has_delist_date = "delist_date" in cols
+    has_governance = "governance_flag" in cols
+    has_id = "id" in cols
+
+    for row in rows:
+        row_id = row.get("id")
+        symbol = str(row.get("symbol") or "").strip()
+        code = str(row.get("code") or "").strip()
+        market = str(row.get("market") or "").strip().upper()
+        inferred_code = symbol.rsplit(".", 1)[0] if "." in symbol else code
+        inferred_market = symbol.rsplit(".", 1)[1].upper() if "." in symbol else market
+        updates: dict[str, object] = {}
+        if not code and inferred_code:
+            code = inferred_code
+            updates["code"] = code
+        if not market and inferred_market:
+            market = inferred_market
+            updates["market"] = market
+        if has_exchange and not row.get("exchange") and market in _MARKET_EXCHANGE:
+            updates["exchange"] = _MARKET_EXCHANGE[market]
+        if updates and has_id and row_id is not None:
+            set_sql = ", ".join(f"`{k}`=%s" for k in updates)
+            conn.execute(f"UPDATE core_instruments SET {set_sql} WHERE `id`=%s", (*updates.values(), row_id))
+            stats["backfilled_market_exchange"] += 1
+
+        if not has_governance:
+            continue
+        inst_type = str(row.get("instrument_type") or "").strip().lower()
+        asset_type = str(row.get("asset_type") or "").strip().upper()
+        is_idx = int(row.get("is_index") or 0)
+        gov = str(row.get("governance_flag") or "").strip().lower()
+
+        if market in {"SH", "SZ", "BJ"} and inst_type == "equity" and is_idx == 0:
+            if not is_valid_a_equity_code_for_market(
+                code, market, asset_type=asset_type, instrument_type=inst_type, is_index=is_idx
+            ):
+                if gov != "quarantine":
+                    q_updates: dict[str, object] = {"governance_flag": "quarantine"}
+                    if has_list_status and is_delisted_equity_record(
+                        row.get("list_status"), row.get("name"), row.get("delist_date") if has_delist_date else None
+                    ):
+                        q_updates["list_status"] = "D"
+                    where_col = "id" if (has_id and row_id is not None) else "symbol"
+                    where_val = row_id if (has_id and row_id is not None) else symbol
+                    set_sql = ", ".join(f"`{k}`=%s" for k in q_updates)
+                    conn.execute(f"UPDATE core_instruments SET {set_sql} WHERE `{where_col}`=%s", (*q_updates.values(), where_val))
+                    stats["quarantined_invalid_prefix"] += 1
+                continue
+
+            if is_delisted_equity_record(
+                row.get("list_status") if has_list_status else None,
+                row.get("name"),
+                row.get("delist_date") if has_delist_date else None,
+            ):
+                d_updates: dict[str, object] = {}
+                if gov == "active":
+                    d_updates["governance_flag"] = "unclassified"
+                if has_list_status and str(row.get("list_status") or "").strip().upper() not in {"D", "P"}:
+                    d_updates["list_status"] = "D"
+                if d_updates:
+                    where_col = "id" if (has_id and row_id is not None) else "symbol"
+                    where_val = row_id if (has_id and row_id is not None) else symbol
+                    set_sql = ", ".join(f"`{k}`=%s" for k in d_updates)
+                    conn.execute(f"UPDATE core_instruments SET {set_sql} WHERE `{where_col}`=%s", (*d_updates.values(), where_val))
+                    stats["demoted_delisted"] += 1
+
+    # Deduplicate exact (code, market) collisions before adding uk_instruments_code_market
+    if has_id:
+        dups = _rows(
+            conn,
+            "SELECT code, market, COUNT(*) AS n FROM core_instruments "
+            "GROUP BY code, market HAVING COUNT(*) > 1",
+        )
+        for dup in dups:
+            c_val, m_val = dup["code"], dup["market"]
+            members = _rows(
+                conn,
+                "SELECT * FROM core_instruments WHERE code=%s AND market=%s ORDER BY "
+                "CASE WHEN governance_flag='active' THEN 0 WHEN governance_flag='unclassified' THEN 1 ELSE 2 END, id ASC",
+                (c_val, m_val),
+            )
+            for loser in members[1:]:
+                conn.execute("DELETE FROM core_instruments WHERE id=%s", (loser["id"],))
+                stats["deduped_code_market"] += 1
+
+    _ensure_code_market_unique_index(conn, mysql=mysql)
+    stats["unique_index_ensured"] = 1
+    conn.commit()
+    return stats
+
+
+def _ensure_code_market_unique_index(conn, *, mysql=False) -> None:
+    if mysql:
+        idx = _rows(conn, "SHOW INDEX FROM core_instruments WHERE Key_name='uk_instruments_code_market'")
+        if not idx:
+            try:
+                conn.execute("ALTER TABLE core_instruments ADD UNIQUE KEY `uk_instruments_code_market` (`code`, `market`)")
+            except Exception as exc:
+                if getattr(exc, "args", [None])[0] not in {1061}:
+                    raise
+    else:
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS `uk_instruments_code_market` ON `core_instruments`(`code`, `market`)"
+        )
+
+
 def migrate(conn,*,mysql=None):
     """The explicit --base-schema operation creates missing tables only.
 
@@ -63,6 +208,7 @@ def migrate(conn,*,mysql=None):
         execute_strict(conn,statements(adapt_schema(ddl,mysql=True) if mysql else ddl),mysql)
     conn.execute(AUDIT)
     conn.execute('CREATE TABLE IF NOT EXISTS open_base_quarantine(identity_hash VARCHAR(64) PRIMARY KEY,provider_api VARCHAR(40) NOT NULL,source_identity VARCHAR(128) NOT NULL,reason VARCHAR(128) NOT NULL,payload_json LONGTEXT NOT NULL,observed_at DOUBLE NOT NULL)')
+    ensure_core_instruments_integrity(conn, mysql=mysql)
     conn.commit()
     return {'base_schema':'phase1-fixed-plus-mirrors-v1','existing_roles':'preserved'}
 
@@ -102,6 +248,8 @@ def archive_inactive_equities(conn, source):
     inserts=[]
     for raw in source:
         if raw.get('list_status') not in {'D','P'} or not re.fullmatch(r'\d{6}\.(SH|SZ|BJ)',str(raw.get('ts_code',''))):continue
+        ts_val=str(raw.get('ts_code','')).upper()
+        if ts_val in symbols or tuple(ts_val.split('.')) in keys:continue
         row=normalize_a_equity_row(raw)
         if row is None or row.get('list_status') not in {'D','P'}:raise ValueError('Invalid inactive source identity')
         symbol=row['symbol'];key=(row['code'],row['market'])
@@ -128,7 +276,14 @@ def equity(conn,call):
     core=_rows(conn,'SELECT * FROM core_instruments')
     valid=[]
     for row in source:
-        if re.fullmatch(r'\d{6}\.(SH|SZ|BJ)',str(row.get('ts_code',''))):valid.append(row)
+        ts_val = str(row.get('ts_code',''))
+        if re.fullmatch(r'\d{6}\.(SH|SZ|BJ)', ts_val):
+            code_part, mkt_part = ts_val.split('.')
+            from core.a_share_master import is_valid_a_equity_code_for_market
+            if not is_valid_a_equity_code_for_market(code_part, mkt_part):
+                quarantine(conn,'stock_basic',row,'exchange_prefix_mismatch; A-share code prefix contradicts exchange')
+                continue
+            valid.append(row)
         else:quarantine(conn,'stock_basic',row,'noncanonical source identity; no prefix-based equity role')
     if sum(row['list_status']=='L' for row in valid)<4000:raise ValueError('Validated listed stock universe incomplete')
     plan=plan_a_equity_master(valid,core,statuses_covered=('L','D','P'),allow_reconcile=False)

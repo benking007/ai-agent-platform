@@ -3,6 +3,7 @@ from copy import deepcopy
 from datetime import date
 import json,re
 from .catalog_source import reference_catalog
+from .contracts import matches_requested_symbol
 from .financial_expansion import FinancialRequest
 from .reference_models import compile_model
 from .errors import APIError
@@ -36,9 +37,10 @@ def map_response(op,request,body):
         page,size=request.pageNum,request.pageSize;total=body['total'];raw=body['items']
         if body.get('source')!='issuer_disclosure_events' or type(body.get('product')) is not int or body['product']!=number or body.get('methodology')!='issuer-official-disclosure-excerpt-v1':raise ValueError('Unknown issuer evidence source')
         if type(total) is not int or total<0 or type(body.get('page')) is not int or body.get('page')!=page or type(body.get('page_size')) is not int or body.get('page_size')!=size or not isinstance(raw,list) or len(raw)!=min(size,max(0,total-(page-1)*size)):raise ValueError('Unverified issuer pagination')
-        codes=request.stockCodes or [request.stockCode];selected={code.split('.')[0] for code in codes};rows=[]
+        codes=request.stockCodes or [request.stockCode];rows=[]
         symbols=body.get('symbols')
-        if not isinstance(symbols,list) or any(not isinstance(symbol,str) or not re.fullmatch(r'[0-9]{6}\.(SH|SZ|BJ)',symbol) for symbol in symbols) or len(symbols)!=len(codes) or len(set(symbols))!=len(symbols) or any(not any(symbol==code if '.' in code else symbol.split('.')[0]==code for symbol in symbols) for code in codes):raise ValueError('Unverified full issuer role set')
+        if not isinstance(symbols,list) or any(not isinstance(symbol,str) or not re.fullmatch(r'[0-9]{6}\.(SH|SZ|BJ)',symbol) for symbol in symbols) or len(symbols)!=len(codes) or len(set(symbols))!=len(symbols) or any(not matches_requested_symbol(symbol,codes) for symbol in symbols):raise ValueError('Unverified full issuer role set')
+        selected={sym.split('.')[0] for sym in symbols}
         end=request.endDate or request._as_of
         if body.get('coverage_start')!=request.beginDate.isoformat() or body.get('coverage_end')!=end.isoformat():raise ValueError('Issuer query window attestation differs')
         for item in raw:

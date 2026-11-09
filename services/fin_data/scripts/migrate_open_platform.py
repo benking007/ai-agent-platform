@@ -25,6 +25,9 @@ def migrate(conn, mysql, *, base_schema=False):
         if base_schema:
             from core.open_platform_bootstrap import migrate as base
             base(conn,mysql=mysql)
+        else:
+            from core.open_platform_bootstrap import ensure_core_instruments_integrity
+            ensure_core_instruments_integrity(conn, mysql=mysql)
         # These functions only create/upgrade their explicitly owned tables.
         financial(conn)
         open_market_products.initialize(conn)

@@ -197,6 +197,51 @@ def _board(row: Mapping[str, Any]) -> Optional[str]:
     return None
 
 
+def is_valid_a_equity_code_for_market(code: str, market: str, *, asset_type: Optional[str] = None, instrument_type: Optional[str] = None, is_index: Any = 0) -> bool:
+    """Validate whether a 6-digit code prefix is valid for its A-share market.
+
+    For A-share equities (non-index, non-ETF/LOF/REIT):
+    - SH: 6xxxxx (main/STAR) or 900xxx (B-share)
+    - SZ: 00xxxx, 30xxxx, or 200xxx (B-share)
+    - BJ: 43xxxx, 8xxxxx, or 920xxx
+    A row such as ``000018.SH`` (SZ prefix ``000`` on ``SH``) is upstream garbage.
+    """
+    mkt = str(market or "").strip().upper()
+    if mkt not in A_MARKETS:
+        return True
+    inst = str(instrument_type or "").strip().lower()
+    fine = str(asset_type or "").strip().upper()
+    if inst in {"index", "etf", "fund"} or int(is_index or 0) == 1 or fine in {"ETF", "LOF", "REIT", "INDEX", "SW_INDEX"}:
+        return True
+    digits = str(code or "").strip()
+    if len(digits) != 6 or not digits.isdigit():
+        return False
+    if mkt == "SH":
+        return digits.startswith(("6", "900"))
+    if mkt == "SZ":
+        return digits.startswith(("00", "30", "200"))
+    if mkt == "BJ":
+        return digits.startswith(("4", "8", "92"))
+    return True
+
+
+def is_delisted_equity_record(list_status: Optional[str], name: Optional[str] = None, delist_date: Optional[str] = None) -> bool:
+    """True when an equity row is delisted/suspended by status, delist_date, or (退)/退市 name marker."""
+    status = _status(list_status)
+    if status in {"D", "P"}:
+        return True
+    if _yyyymmdd(delist_date):
+        return True
+    raw_name = str(name or "").strip()
+    if raw_name and (
+        raw_name.endswith(("退", "(退)", "（退）", "退市"))
+        or "(退)" in raw_name
+        or "（退）" in raw_name
+    ):
+        return True
+    return False
+
+
 def _a_exchange(market: str, raw_exchange: Optional[str]) -> str:
     """后缀决定 venue。上游交易所只有和后缀一致时才当作来源确认。"""
     expected = _MARKET_EXCHANGE[market]
@@ -207,18 +252,25 @@ def _a_exchange(market: str, raw_exchange: Optional[str]) -> str:
 
 
 def normalize_a_equity_row(row: Mapping[str, Any]) -> Optional[dict[str, Any]]:
-    """把一行 stock_basic 收成沪深京股票。解析失败返回 None。"""
+    """把一行 stock_basic 收成沪深京股票。解析失败或代码前缀与交易所冲突返回 None。"""
     if row.get("symbol") and row.get("code") and row.get("market") in A_MARKETS and "name_core" in row:
+        if not is_valid_a_equity_code_for_market(str(row["code"]), str(row["market"])):
+            return None
         return dict(row)
     parsed = _parse_a(_pick(row, "ts_code", "symbol", "code"))
     if parsed is None:
         return None
     market = parsed["market"]
     code = parsed["code"]
+    if not is_valid_a_equity_code_for_market(code, market):
+        return None
     name = _pick(row, "name", "name_cn", "stock_name")
     enname = _pick(row, "enname", "name_en", "english_name")
     list_date = _yyyymmdd(_pick(row, "list_date", "list_dt"))
     delist_date = _yyyymmdd(_pick(row, "delist_date", "delist_dt"))
+    raw_status = _status(_pick(row, "list_status", "liststatus", "status"))
+    if is_delisted_equity_record(raw_status, name, delist_date) and raw_status not in {"D", "P"}:
+        raw_status = "D"
     return {
         "ts_code": f"{code}.{market}",
         "symbol": f"{code}.{market}",
@@ -229,7 +281,7 @@ def normalize_a_equity_row(row: Mapping[str, Any]) -> Optional[dict[str, Any]]:
         "name_core": _clip(name),
         "enname_core": _clip(enname),
         "exchange": _a_exchange(market, _pick(row, "exchange", "exchange_code")),
-        "list_status": _status(_pick(row, "list_status", "liststatus", "status")),
+        "list_status": raw_status,
         "list_date": list_date,
         "delist_date": delist_date,
         "list_date_iso": _iso_date(list_date),
@@ -254,6 +306,10 @@ def _equity_kind(row: Mapping[str, Any]) -> Optional[str]:
 def _insert_equity(record: Mapping[str, Any]) -> dict[str, Any]:
     name = record.get("name_core")
     enname = record.get("enname_core")
+    status = record.get("list_status") or "L"
+    delisted = is_delisted_equity_record(status, name, record.get("delist_date_iso"))
+    if delisted and status == "L":
+        status = "D"
     return {
         "symbol": record["symbol"],
         "code": record["code"],
@@ -261,14 +317,14 @@ def _insert_equity(record: Mapping[str, Any]) -> dict[str, Any]:
         "exchange": record["exchange"],
         "name": name,
         "name_en": enname,
-        "list_status": record.get("list_status") or "L",
+        "list_status": status,
         "list_date": record.get("list_date_iso"),
         "delist_date": record.get("delist_date_iso"),
         "currency": currency_for_market(str(record["market"])),
         "is_index": 0,
         "source_priority": "1",
         "instrument_type": "equity",
-        "governance_flag": "active" if (name or enname) else "unclassified",
+        "governance_flag": "unclassified" if delisted else ("active" if (name or enname) else "unclassified"),
         "asset_type": "EQUITY",
         "list_board": record.get("list_board"),
     }
@@ -285,7 +341,15 @@ def _changed_equity(record: Mapping[str, Any], existing: Mapping[str, Any]) -> d
 
     put("name", record.get("name_core"), existing.get("name"))
     put("name_en", record.get("enname_core"), existing.get("name_en"))
-    put("list_status", record.get("list_status"), existing.get("list_status"), status=True)
+    eff_status = record.get("list_status")
+    eff_name = record.get("name_core") or existing.get("name")
+    eff_delist = record.get("delist_date_iso") or existing.get("delist_date")
+    if is_delisted_equity_record(eff_status, eff_name, eff_delist):
+        if eff_status not in {"D", "P"}:
+            eff_status = "D"
+        if str(existing.get("governance_flag") or "").strip().lower() == "active":
+            fields["governance_flag"] = "unclassified"
+    put("list_status", eff_status, existing.get("list_status"), status=True)
     put("list_date", record.get("list_date_iso"), existing.get("list_date"), as_date=True)
     put("delist_date", record.get("delist_date_iso"), existing.get("delist_date"), as_date=True)
     put("list_board", record.get("list_board"), existing.get("list_board"))
@@ -417,6 +481,30 @@ def plan_a_equity_master(
             continue
         symbol = str(row.get("symbol") or "").upper()
         code = str(row.get("code") or "").upper()
+        market = str(row.get("market") or "").upper()
+        if not is_valid_a_equity_code_for_market(
+            code,
+            market,
+            asset_type=row.get("asset_type"),
+            instrument_type=row.get("instrument_type"),
+            is_index=row.get("is_index"),
+        ):
+            if str(row.get("governance_flag") or "").strip().lower() != "quarantine":
+                updates.append({"id": row["id"], "fields": {"governance_flag": "quarantine"}})
+                demoted += 1
+            core_only.append({"id": row["id"], "symbol": symbol, "code": code, "action": "quarantine"})
+            continue
+        if is_delisted_equity_record(row.get("list_status"), row.get("name"), row.get("delist_date")):
+            demote_f: dict[str, Any] = {}
+            if str(row.get("governance_flag") or "").strip().lower() == "active":
+                demote_f["governance_flag"] = "unclassified"
+            if _status(row.get("list_status")) not in {"D", "P"}:
+                demote_f["list_status"] = "D"
+            if demote_f:
+                updates.append({"id": row["id"], "fields": demote_f})
+                demoted += 1
+            core_only.append({"id": row["id"], "symbol": symbol, "code": code, "action": "demote"})
+            continue
         if reconcile:
             fields = _demote_fields(row)
             action = "demote"

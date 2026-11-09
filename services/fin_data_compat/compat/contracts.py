@@ -48,6 +48,32 @@ class WindowRequest(FundRequest):
         return self
 
 
+def distinct_market_qualified_codes(codes):
+    normalized = [str(c).strip().upper() for c in codes if c]
+    if len(set(normalized)) != len(normalized):
+        return False
+    bare_set = {c for c in normalized if "." not in c}
+    for c in normalized:
+        if "." in c and c.split(".")[0] in bare_set:
+            return False
+    return True
+
+
+def matches_requested_symbol(symbol, requested):
+    if not isinstance(symbol, str) or "." not in symbol:
+        return False
+    sym = symbol.upper()
+    code, mkt = sym.split(".", 1)
+    for req in requested:
+        r = str(req or "").upper()
+        if "." in r:
+            if sym == r:
+                return True
+        elif code == r:
+            return True
+    return False
+
+
 class StockRequest(PageRequest):
     stockCode: StockCode | None = None
     stockCodes: list[StockCode] | None = Field(default=None, min_length=1, max_length=20)
@@ -56,7 +82,7 @@ class StockRequest(PageRequest):
     def selector(self):
         if (self.stockCode is None) == (self.stockCodes is None):
             raise ValueError("Provide exactly one of stockCode or stockCodes; listStatus is not yet supported")
-        if self.stockCodes and len(set(self.stockCodes)) != len(self.stockCodes):
+        if self.stockCodes and not distinct_market_qualified_codes(self.stockCodes):
             raise ValueError("Stock codes must be unique")
         return self
 

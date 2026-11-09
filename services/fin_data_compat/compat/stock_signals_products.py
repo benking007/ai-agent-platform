@@ -24,8 +24,9 @@ def source_params(op,request):
  if (q.get('stockCode') is None)==(q.get('stockCodes') is None):raise APIError(400,40001,'证券单值与列表必须且只能提供一个')
  raw_codes=q.get('stockCodes') or [q['stockCode']]
  if not 1<=len(raw_codes)<=20 or any(not re.fullmatch(r'\d{6}(?:\.(?:SH|SZ|BJ))?',str(code),re.I) for code in raw_codes):raise APIError(400,40001,'需要规范股票代码，列表最多20项')
- codes=[str(c).split('.')[0] for c in raw_codes]
- if len(codes)!=len(set(codes)):raise APIError(400,40001,'需要规范股票代码，列表最多20项')
+ from .contracts import distinct_market_qualified_codes
+ if not distinct_market_qualified_codes(raw_codes):raise APIError(400,40001,'需要规范股票代码，列表最多20项')
+ codes=[str(c).upper() if '.' in str(c) else str(c) for c in raw_codes]
  if 'stockCode' in q:q['stockCode']=codes[0]
  else:q['stockCodes']=codes
  if n==93 and q.get('dataSource')!=1:raise APIError(503,50301,'该评级来源暂不可用')

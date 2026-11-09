@@ -169,11 +169,19 @@ def _single_financial_statements(
         cur = conn.cursor()
         column = "symbol" if "." in stock_code else "code"
         cur.execute(
-            "SELECT id,symbol,code,name FROM core_instruments WHERE "+column+"=%s "
+            "SELECT id,symbol,code,name,market FROM core_instruments WHERE "+column+"=%s "
             "AND instrument_type='equity' AND is_index=0 AND governance_flag='active' "
-            "AND market IN ('SH','SZ','BJ') AND currency='CNY' ORDER BY symbol LIMIT 2", (stock_code,),
+            "AND market IN ('SH','SZ','BJ') AND currency='CNY' ORDER BY symbol LIMIT 5", (stock_code,),
         )
-        masters = cur.fetchall()
+        masters = [dict(r) for r in cur.fetchall()]
+        if len(masters) > 1 and "." not in stock_code:
+            from core.a_share_master import is_valid_a_equity_code_for_market
+            valid = [m for m in masters if is_valid_a_equity_code_for_market(m.get("code"), m.get("market"))]
+            if len(valid) == 1:
+                masters = valid
+            else:
+                candidates = ", ".join(sorted(str(m.get("symbol") or "") for m in masters))
+                raise HTTPException(400, f"Ambiguous bare stock_code {stock_code}; candidates: {candidates}")
         if len(masters) != 1:
             raise HTTPException(400, "stock_code must resolve to one governed A-share equity")
         master = masters[0]

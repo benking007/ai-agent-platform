@@ -409,9 +409,17 @@ def resolve(code, domain='stock'):
         where={'stock':"instrument_type='equity' AND is_index=0 AND market IN ('SH','SZ','BJ') AND currency='CNY'",
                'hk':"instrument_type='equity' AND is_index=0 AND market='HK'",
                'index':"instrument_type='index' AND is_index=1"}[domain]
-        cur.execute('SELECT symbol,code,name,market FROM core_instruments WHERE governance_flag=%s AND '+where+' AND '+col+'=%s ORDER BY symbol LIMIT 2',('active',code))
+        cur.execute('SELECT symbol,code,name,market FROM core_instruments WHERE governance_flag=%s AND '+where+' AND '+col+'=%s ORDER BY symbol LIMIT 5',('active',code))
         rows=[dict(r) for r in cur.fetchall()]
     finally:conn.close()
+    if len(rows)>1 and domain=='stock':
+        from core.a_share_master import is_valid_a_equity_code_for_market
+        valid=[r for r in rows if is_valid_a_equity_code_for_market(r.get('code'),r.get('market'))]
+        if len(valid)==1:
+            rows=valid
+        else:
+            candidates=', '.join(sorted(str(r.get('symbol') or '') for r in rows))
+            raise ValueError(f'Ambiguous bare stockCode {code}; candidates: {candidates}')
     if not rows and domain=='index':
         candidates=[(symbol,label,market) for symbol,(label,market) in KNOWN_INDEX_ROLES.items() if code in {symbol,symbol.split('.')[0]}]
         if len(candidates)==1:

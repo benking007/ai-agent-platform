@@ -44,7 +44,7 @@ class EventRequest(BaseModel):
     def checked(self):
         if (self.stockCode is None)==(self.stockCodes is None):raise ValueError('Choose one stock selector')
         codes=self.stockCodes or [self.stockCode]
-        if any(not re.fullmatch(r'[0-9]{6}(?:\.(?:SH|SZ|BJ))?',code) for code in codes) or len({code.split('.')[0] for code in codes})!=len(codes):raise ValueError('Invalid/duplicate stock roles')
+        if any(not re.fullmatch(r'[0-9]{6}(?:\.(?:SH|SZ|BJ))?',code) for code in codes) or len({code.upper() for code in codes})!=len(codes) or any(v.split('.')[0] in {x for x in codes if '.' not in x} for v in codes if '.' in v):raise ValueError('Invalid/duplicate stock roles')
         end=self.endDate or datetime.now(timezone(timedelta(hours=8))).date()
         if self.beginDate>end or self.beginDate<date(2020,1,1) or (end-self.beginDate).days>3660 or end>datetime.now(timezone(timedelta(hours=8))).date():raise ValueError('Invalid announcement window')
         return self

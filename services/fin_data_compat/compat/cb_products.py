@@ -84,9 +84,16 @@ def map_response(op,request,body):
         total=body['total'];page=request.pageNum;size=request.pageSize
         if type(total) is not int or total<0 or body['page']!=page or body['page_size']!=size or len(body['items'])!=min(size,max(0,total-(page-1)*size)):raise ValueError('pagination')
         codes=(getattr(request,'cbCodes',None) or getattr(request,'bondCodes',None) or [getattr(request,'cbCode',None) or getattr(request,'bondCode',None)])
-        selected={code.split('.')[0] for code in codes};rows=[]
+        from .contracts import distinct_market_qualified_codes
+        if not distinct_market_qualified_codes(codes):raise ValueError('duplicate convertible codes')
+        selected={code.split('.')[0] for code in codes}
+        suffixed_exch={code.split('.')[0]:{'S' if c.endswith('.SH') else 'Z' for c in codes if '.' in c and c.split('.')[0]==code.split('.')[0]} for code in codes if '.' in code}
+        rows=[]
         for raw in body['items']:
-            if (raw.get('cbCode') or raw.get('bondCode')) not in selected:raise ValueError('security mismatch')
+            c_val=raw.get('cbCode') or raw.get('bondCode')
+            if c_val not in selected:raise ValueError('security mismatch')
+            if c_val in suffixed_exch and raw.get('exchange') and raw['exchange'] not in suffixed_exch[c_val]:
+                raise ValueError('security exchange mismatch')
             observed=raw.get('tradeDate',raw.get('periodStartDate',raw.get('ratingDate')))
             if observed:
                 observed=date.fromisoformat(observed)

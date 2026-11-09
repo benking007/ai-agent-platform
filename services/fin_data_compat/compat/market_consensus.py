@@ -4,7 +4,7 @@ from datetime import date
 from typing import Literal
 import json,re
 from pydantic import Field,model_validator
-from .contracts import PageRequest,StockCode
+from .contracts import PageRequest,StockCode,distinct_market_qualified_codes,matches_requested_symbol
 from .calendar_expansion import today
 from .catalog_source import reference_catalog
 from .reference_models import compile_model
@@ -18,7 +18,7 @@ class ConsensusRequest(PageRequest):
     @model_validator(mode='after')
     def check(self):
         end=self.endDate or today()
-        if len({code.split('.')[0] for code in self.stockCodes})!=len(self.stockCodes) or self.beginDate>end or (end-self.beginDate).days>3660 or end>today():raise ValueError('Invalid consensus scope/date window')
+        if not distinct_market_qualified_codes(self.stockCodes) or self.beginDate>end or (end-self.beginDate).days>3660 or end>today():raise ValueError('Invalid consensus scope/date window')
         return self
 
 class MomentumRequest(ConsensusRequest):
@@ -63,9 +63,9 @@ def map_response(op,request,body):
         page,size=request.pageNum,request.pageSize;total=body['total'];raw=body['items'];end=request.endDate or today()
         if type(total) is not int or total<0 or type(body.get('page')) is not int or body['page']!=page or type(body.get('page_size')) is not int or body['page_size']!=size or not isinstance(raw,list) or len(raw)!=min(size,max(0,total-(page-1)*size)):raise ValueError('Consensus page mismatch')
         symbols=body.get('symbols')
-        if not isinstance(symbols,list) or len(symbols)!=len(request.stockCodes) or any(not isinstance(symbol,str) or not re.fullmatch(r'[0-9]{6}\.(SH|SZ|BJ)',symbol) for symbol in symbols) or len(set(symbols))!=len(symbols) or any(not any(symbol==code if '.' in code else symbol.split('.')[0]==code for symbol in symbols) for code in request.stockCodes):raise ValueError('Unverified consensus roles')
+        if not isinstance(symbols,list) or len(symbols)!=len(request.stockCodes) or any(not isinstance(symbol,str) or not re.fullmatch(r'[0-9]{6}\.(SH|SZ|BJ)',symbol) for symbol in symbols) or len(set(symbols))!=len(symbols) or any(not matches_requested_symbol(symbol,request.stockCodes) for symbol in symbols):raise ValueError('Unverified consensus roles')
         if body.get('coverage_start')!=request.beginDate.isoformat() or body.get('coverage_end')!=end.isoformat():raise ValueError('Consensus date coverage mismatch')
-        selected={code.split('.')[0] for code in request.stockCodes};output=[]
+        selected={sym.split('.')[0] for sym in symbols};output=[]
         for row in raw:
             if row.get('stockCode') not in selected or not request.beginDate<=date.fromisoformat(row['publishDate'])<=end:raise ValueError('Consensus observation outside query')
             if not any(key in FIELDS[n]-{'stockCode','stockName','publishDate','reportYear','subjectCode','forecastYear','reportScope'} and value is not None for key,value in row.items()):raise ValueError('No actual consensus measure')

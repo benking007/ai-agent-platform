@@ -45,7 +45,8 @@ def research(conn,kind,*,start,end,stock_code,institution,title,record_id,page,p
  if any(counts.get(r['version_id'],0)!=r['report_count'] for r in chosen):raise LookupError('Native research index incomplete; run explicit backfill')
  security=None
  if stock_code:
-  master=_rows(conn,"SELECT code,symbol FROM core_instruments WHERE code=%s AND instrument_type='equity' AND governance_flag='active' AND is_index=0 AND currency='CNY' AND market IN ('SH','SZ','BJ') LIMIT 2",(stock_code.split('.')[0],))
+  field='symbol' if '.' in stock_code else 'code'
+  master=_rows(conn,"SELECT code,symbol FROM core_instruments WHERE "+field+"=%s AND instrument_type='equity' AND governance_flag='active' AND is_index=0 AND currency='CNY' AND market IN ('SH','SZ','BJ') LIMIT 2",(stock_code,))
   if len(master)!=1 or ('.' in stock_code and master[0]['symbol']!=stock_code):raise ValueError('Governed stock exchange differs')
   security=master[0]
  expression="JSON_EXTRACT(payload_json,'$.institutionName')"

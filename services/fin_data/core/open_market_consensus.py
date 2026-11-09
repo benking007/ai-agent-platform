@@ -151,7 +151,7 @@ def query(conn,number,values):
     allowed={'stockCodes','beginDate','endDate','pageNum','pageSize'}|({'reportScope'} if number==283 else {'reportType','subjectCode'} if number==284 else {'reportType'} if number==285 else set())
     if set(values)-allowed:raise ValueError('Unsupported consensus selector')
     codes=values.get('stockCodes');start=values.get('beginDate','2020-01-01');end=values.get('endDate') or datetime.now(timezone(timedelta(hours=8))).date().isoformat()
-    if not isinstance(codes,list) or not 1<=len(codes)<=20 or len({str(x).split('.')[0] for x in codes})!=len(codes):raise ValueError('Bounded unique stockCodes required')
+    if not isinstance(codes,list) or not 1<=len(codes)<=20 or len({str(x).upper() for x in codes})!=len(codes) or any(str(v).split('.')[0] in {str(x) for x in codes if '.' not in str(x)} for v in codes if '.' in str(v)):raise ValueError('Bounded unique stockCodes required')
     if date.fromisoformat(start)>date.fromisoformat(end) or (date.fromisoformat(end)-date.fromisoformat(start)).days>3660:raise ValueError('Invalid consensus date window')
     if number==283 and values.get('reportScope',1)!=1:raise ValueError('Excluding later backfill is not attested')
     if number in {284,285} and values.get('reportType',2)!=2:raise ValueError('Only company reports including stored backfill are attested')

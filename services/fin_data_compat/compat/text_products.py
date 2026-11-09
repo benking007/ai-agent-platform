@@ -79,18 +79,19 @@ def map_response(op,request,body):
         if body['source']!='native_text_v1' or body['kind']!=op.mapper.removeprefix('native_text_'):raise ValueError('source')
         if getattr(request,'stockCode',None):
             security=body['security'];code=request.stockCode
-            if security['code']!=code.split('.')[0] or security['symbol'].split('.')[0]!=security['code']:raise ValueError('security identity')
+            if not isinstance(security,dict) or not isinstance(security.get('symbol'),str) or security['code']!=code.split('.')[0] or security['symbol'].split('.')[0]!=security['code']:raise ValueError('security identity')
             if '.' in code and security['symbol']!=code:raise ValueError('security exchange mismatch')
         total=body['total'];page=request.pageNum;size=request.pageSize
         if type(total) is not int or total<0 or body['page']!=page or body['page_size']!=size or len(body['items'])!=min(size,max(0,total-(page-1)*size)):raise ValueError('pagination')
         data=[]
         for row in body['items']:
+            if getattr(request,'stockCode',None) and row.get('stockSymbol') and row['stockSymbol']!=body['security']['symbol']:raise ValueError('stock symbol mismatch')
             selected={k:v for k,v in row.items() if k in op.row.model_fields}
             # Reference news IDs are strings, while the local stable record key
             # is numeric. This is identifier formatting, never a financial unit.
             if 'newsId' in selected:selected['newsId']=str(selected['newsId'])
             if not selected.get('title') and not selected.get('institutionName'):raise ValueError('empty title/name')
-            if getattr(request,'stockCode',None) and row.get('stockCode')!=request.stockCode.split('.')[0]:raise ValueError('stock mismatch')
+            if getattr(request,'stockCode',None) and row.get('stockCode')!=body['security']['code']:raise ValueError('stock mismatch')
             if getattr(request,'announcementId',None) and row.get('announcementId')!=request.announcementId:raise ValueError('record mismatch')
             data.append(op.row.model_validate(selected).model_dump(mode='json',exclude_none=True))
         return dict(code=0,message='ok',data=data,pageNum=page,pageSize=size,totalCount=total)

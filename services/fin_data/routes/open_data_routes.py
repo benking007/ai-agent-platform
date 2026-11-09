@@ -43,10 +43,21 @@ def _stock_symbol(stock_code):
     try:
         cur = conn.cursor()
         column = "symbol" if "." in stock_code else "code"
-        cur.execute("SELECT symbol FROM core_instruments WHERE " + column + "=%s "
+        cur.execute("SELECT symbol,code,market,list_status,name FROM core_instruments WHERE " + column + "=%s "
                     "AND instrument_type='equity' AND governance_flag='active' AND is_index=0 "
-                    "AND market IN ('SH','SZ','BJ') AND currency='CNY' ORDER BY symbol LIMIT 2", (stock_code,))
-        rows = cur.fetchall()
+                    "AND market IN ('SH','SZ','BJ') AND currency='CNY' ORDER BY symbol LIMIT 5", (stock_code,))
+        rows = [dict(r) for r in cur.fetchall()]
+        if len(rows) > 1 and "." not in stock_code:
+            from core.a_share_master import is_delisted_equity_record, is_valid_a_equity_code_for_market
+            valid = [
+                r for r in rows
+                if is_valid_a_equity_code_for_market(r.get("code"), r.get("market"))
+                and not is_delisted_equity_record(r.get("list_status"), r.get("name"))
+            ]
+            if len(valid) == 1:
+                return valid[0]["symbol"]
+            candidates = ", ".join(sorted(str(r.get("symbol") or "") for r in rows))
+            raise HTTPException(400, f"Ambiguous bare stock_code {stock_code}; specify market suffix from: {candidates}")
         if len(rows) != 1:
             raise HTTPException(400, "stock_code must resolve to one governed A-share equity")
         return rows[0]["symbol"]
@@ -87,7 +98,12 @@ def stock_basic_info(stock_code: str | None = Query(None, pattern=_SYMBOL),
         projection = ",".join(f"`{column}`" for column in columns)
         cur.execute(f"SELECT {projection} FROM core_instruments WHERE {where} ORDER BY symbol LIMIT %s OFFSET %s",
                     (*params, page_size, (page - 1) * page_size))
-        rows = [dict(row) for row in cur.fetchall()]
+        rows = []
+        for raw in cur.fetchall():
+            item = dict(raw)
+            if not item.get("market") and "." in str(item.get("symbol") or ""):
+                item["market"] = str(item["symbol"]).rsplit(".", 1)[1].upper()
+            rows.append(item)
         return jsonable_encoder(_page(rows, total, page, page_size, "core_instruments"))
     except HTTPException:
         raise
