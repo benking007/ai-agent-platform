@@ -466,11 +466,10 @@ def _mysql_truncate_all(conn) -> None:
     parts = ["SET FOREIGN_KEY_CHECKS=0"]
     parts.extend(f"TRUNCATE TABLE `{t}`" for t in MYSQL_TABLES)
     parts.append("SET FOREIGN_KEY_CHECKS=1")
-    # TRUNCATE 走另一条连接。本连接若还开着 RR 事务，读视图早于 MySQL 8 重建后的表定义，
-    # 之后再读这些表报 1412；持有的元数据锁还会让那条连接的 TRUNCATE 等锁。先结束事务。
-    conn.commit()
     try:
         mysql_exec_multi(config, ";".join(parts) + ";")
+        # MySQL 8：本连接在 TRUNCATE 前已开读视图，不结束事务后续读表会报 1412。
+        conn.commit()
         return
     except Exception:  # noqa: BLE001 - preserve the legacy failure boundary
         conn.execute("SET FOREIGN_KEY_CHECKS = 0")
