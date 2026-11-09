@@ -2,6 +2,7 @@
 """P3：chat 生产路径切自建 runtime（mock run_agent，不打真实上游）。"""
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import sys
@@ -11,6 +12,8 @@ import unittest
 import uuid
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
+
+import anyio.from_thread
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -80,6 +83,13 @@ class ChatP3ApiTest(unittest.TestCase):
     def setUpClass(cls):
         init_db()
         cls.client = TestClient(app)
+        # 不进 lifespan 但固定一个事件循环：默认每个请求一个临时 portal，请求返回后
+        # 循环关闭，会把还没跑完的对话协程任务取消（记成「执行被服务关闭中断」）。
+        cls._portal_stack = contextlib.ExitStack()
+        cls.client.portal = cls._portal_stack.enter_context(
+            anyio.from_thread.start_blocking_portal(**cls.client.async_backend)
+        )
+        cls.addClassCleanup(cls._portal_stack.close)
         res = cls.client.post(
             "/api/auth/register",
             json={"username": "p3_chat_user", "password": "pass1234"},
