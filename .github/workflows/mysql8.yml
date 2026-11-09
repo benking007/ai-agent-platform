@@ -55,7 +55,6 @@ jobs:
       MYFUND_DB_PASSWORD: myfund_test
       MYFUND_DB_NAME: myfund_test_local
       MYFUND_ALLOW_DEV_SECRET: "1"
-      LOG_DIR: ${{ runner.temp }}/mysql8-logs
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -64,7 +63,8 @@ jobs:
       - name: Start MySQL 8.0.30
         working-directory: .
         run: |
-          mkdir -p "$LOG_DIR"
+          echo "LOG_DIR=$RUNNER_TEMP/mysql8-logs" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/mysql8-logs"
           .github/scripts/start-mysql8.sh tcp mysql8 3306 myfund_test_local myfund_test myfund_test
       - name: Install backend
         run: |
