@@ -51,6 +51,7 @@ _PROD_DB_ACKNOWLEDGED = os.getenv("MYFUND_ALLOW_PROD_DB_NAME") == "1"
 os.environ.setdefault("MYFUND_ALLOW_PROD_DB_NAME", "1")
 
 from app import config  # noqa: E402  # pylint: disable=wrong-import-position
+from app.db_engine import _split_script  # noqa: E402
 from app.schema_migrations import (  # noqa: E402
     MYSQL_LEDGER_DDL,
     MIGRATIONS_DIR,
@@ -79,6 +80,25 @@ def _guard_db_name(host: str, name: str) -> None:
         f"[migrate_schema] 目标库 {name!r} 不是测试库，且未显式放行生产库名。"
         "迁移仅应对 myfund_test* 执行；生产库请显式设置 MYFUND_ALLOW_PROD_DB_NAME=1（运维级确认）。"
     )
+
+
+_CREATE_TABLE_RE = re.compile(
+    r"CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+`?([A-Za-z0-9_]+)`?", flags=re.IGNORECASE
+)
+
+
+def create_table_statements(script: str) -> dict[str, str]:
+    """表名 → 该表的 CREATE TABLE IF NOT EXISTS 语句（注释已去掉）。
+
+    不能直接 ``script.split(";")``：DDL 前的 ``--`` 注释会让语句不以 CREATE TABLE 开头而被漏掉，
+    字面量或注释里的 ``;`` 也会把一条语句切断。
+    """
+    statements: dict[str, str] = {}
+    for stmt in _split_script(script):
+        match = _CREATE_TABLE_RE.match(stmt)
+        if match is not None:
+            statements.setdefault(match.group(1), stmt)
+    return statements
 
 
 def _ledger_command(cur, args, applied_by: str) -> int:
@@ -379,8 +399,7 @@ def main(argv: list[str] | None = None) -> int:
         else:
             cur.execute(MYSQL_LEDGER_DDL)
             print("[migrate_schema] 建表 schema_migrations（迁移台账）")
-    # 逐条执行 CREATE TABLE IF NOT EXISTS（从 MYSQL_SCHEMA 里摘出对应表的 DDL 片段）
-    # MYSQL_SCHEMA 是整库拼接文本；这里按表名分割太脆，改为：缺的表用整库脚本执行（IF NOT EXISTS 幂等）。
+    # 只对缺表逐条执行 MYSQL_SCHEMA 里对应的 CREATE TABLE IF NOT EXISTS（幂等）。
     missing = [t for t in MYSQL_TABLES if t not in existing]
     if args.table:
         if args.table not in MYSQL_TABLES:
@@ -391,19 +410,22 @@ def main(argv: list[str] | None = None) -> int:
     if missing:
         print(f"[migrate_schema] 缺表: {', '.join(missing)}")
         if not args.dry_run:
+            ddl = create_table_statements(MYSQL_SCHEMA)
             target_tables = set(missing)
-            for stmt in MYSQL_SCHEMA.split(";"):
-                s = stmt.strip()
-                if not s or not s.upper().startswith("CREATE TABLE"):
-                    continue
-                match = re.match(
-                    r"CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+`?([A-Za-z0-9_]+)`?",
-                    s,
-                    flags=re.IGNORECASE,
-                )
-                if match is None or match.group(1) not in target_tables:
-                    continue
-                cur.execute(s)
+            no_ddl = [t for t in missing if t not in ddl]
+            if no_ddl:
+                print(f"[migrate_schema] MYSQL_SCHEMA 里找不到建表语句: {', '.join(no_ddl)}")
+                conn.close()
+                return 1
+            # 按 MYSQL_SCHEMA 原顺序建，外键引用的父表在前。
+            for table, stmt in ddl.items():
+                if table in target_tables:
+                    cur.execute(stmt)
+            still_missing = [t for t in missing if t not in tables_now()]
+            if still_missing:
+                print(f"[migrate_schema] 建表后仍缺表: {', '.join(still_missing)}")
+                conn.close()
+                return 1
             print("[migrate_schema] 建表完成（IF NOT EXISTS 幂等）")
         else:
             print("[dry-run] 将执行 MYSQL_SCHEMA 建表段")

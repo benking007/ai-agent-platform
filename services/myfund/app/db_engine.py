@@ -352,6 +352,11 @@ def _rewrite_pipes_raw(chunk: str) -> str:
 
 
 def _split_script(script: str) -> list[str]:
+    """按 ``;`` 切分多语句脚本，去掉注释，字面量/标识符内的 ``;``、``--`` 原样保留。
+
+    单引号字面量内的反斜杠转义按 MySQL 默认 sql_mode（无 NO_BACKSLASH_ESCAPES）处理；
+    ``/*! */``、``/*+ */`` 是 MySQL 可执行注释/优化器提示，保留不删。
+    """
     stmts: list[str] = []
     buf: list[str] = []
     quote: str | None = None
@@ -361,6 +366,10 @@ def _split_script(script: str) -> list[str]:
         c = script[i]
         if quote:
             buf.append(c)
+            if c == "\\" and quote == "'" and i + 1 < n:
+                buf.append(script[i + 1])
+                i += 2
+                continue
             if c == quote:
                 quote = None
             i += 1
@@ -370,9 +379,14 @@ def _split_script(script: str) -> list[str]:
             buf.append(c)
             i += 1
             continue
-        if c == "-" and i + 1 < n and script[i + 1] == "-":
+        if (c == "-" and i + 1 < n and script[i + 1] == "-") or c == "#":
             while i < n and script[i] != "\n":
                 i += 1
+            continue
+        if c == "/" and i + 1 < n and script[i + 1] == "*" and script[i + 2 : i + 3] not in {"!", "+"}:
+            end = script.find("*/", i + 2)
+            i = n if end < 0 else end + 2
+            buf.append(" ")
             continue
         if c == ";":
             stmt = "".join(buf).strip()

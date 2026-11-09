@@ -1,4 +1,4 @@
-"""Opt-in WorkTurn MariaDB QA; fresh socket-only disposable instance only.
+"""Opt-in WorkTurn MariaDB / MySQL 8 QA; fresh socket-only disposable instance only.
 
 Shares the defensive database/user fixture of the research transaction tests.
 No application credentials, existing database, TCP or production API is used.
@@ -20,7 +20,7 @@ from app.mybot_turn_store import (TurnConflict, TurnOwnershipError, claim_turn, 
     ensure_turn, get_turn, queue_candidates, requeue_expired)
 
 
-@unittest.skipUnless(os.environ.get("MYBOT_RESEARCH_MYSQL_SOCKET"), "opt-in disposable MariaDB socket not configured")
+@unittest.skipUnless(os.environ.get("MYBOT_RESEARCH_MYSQL_SOCKET"), "opt-in disposable MariaDB/MySQL socket not configured")
 class WorkTurnMysqlTests(unittest.TestCase):
     connect = classmethod(mysql_fixture.ResearchMysqlTests.connect.__func__)
     _factory = mysql_fixture.ResearchMysqlTests._factory

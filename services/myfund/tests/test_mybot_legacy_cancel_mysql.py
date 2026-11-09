@@ -1,4 +1,4 @@
-"""Opt-in cancel/Page races on a disposable socket-only MariaDB instance."""
+"""Opt-in cancel/Page races on a disposable socket-only MariaDB or MySQL 8 instance."""
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
@@ -20,7 +20,7 @@ from app.mybot_turn_schema import turn_schema
 from app.mybot_turn_store import ensure_turn
 
 
-@unittest.skipUnless(os.environ.get("MYBOT_RESEARCH_MYSQL_SOCKET"), "opt-in disposable MariaDB socket not configured")
+@unittest.skipUnless(os.environ.get("MYBOT_RESEARCH_MYSQL_SOCKET"), "opt-in disposable MariaDB/MySQL socket not configured")
 class LegacyCancelMysqlTests(unittest.TestCase):
     connect = classmethod(mysql_fixture.ResearchMysqlTests.connect.__func__)
     tearDownClass = classmethod(mysql_fixture.ResearchMysqlTests.tearDownClass.__func__)

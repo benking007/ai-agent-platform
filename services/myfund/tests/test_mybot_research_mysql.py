@@ -1,4 +1,4 @@
-"""Opt-in real MariaDB tests; only a fresh socket-only disposable QA instance.
+"""Opt-in real MariaDB / MySQL 8 tests; only a fresh socket-only disposable QA instance.
 
 MYBOT_RESEARCH_MYSQL_SOCKET must point below /private/tmp/mybot-research-qa.*.
 No application credentials, TCP connection or existing database are used.
@@ -24,6 +24,10 @@ from app.mybot_research_state import read_research_state, save_research_result
 _SOCKET = os.environ.get("MYBOT_RESEARCH_MYSQL_SOCKET", "")
 
 
+def _supported_server(version: str) -> bool:
+    return "MariaDB" in version or version.split(".", 1)[0] == "8"
+
+
 def state(report="合成研究：利润假设待核验"):
     return {
         "schema_version": 1, "report": report, "models": [],
@@ -35,7 +39,7 @@ def state(report="合成研究：利润假设待核验"):
     }
 
 
-@unittest.skipUnless(_SOCKET, "opt-in disposable MariaDB socket not configured")
+@unittest.skipUnless(_SOCKET, "opt-in disposable MariaDB/MySQL socket not configured")
 class ResearchMysqlTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -51,8 +55,9 @@ class ResearchMysqlTests(unittest.TestCase):
         with cls.root.cursor() as cursor:
             cursor.execute("SELECT @@skip_networking AS disabled_tcp, VERSION() AS version")
             status = cursor.fetchone()
-            if int(status["disabled_tcp"]) != 1 or "MariaDB" not in status["version"]:
-                raise ValueError("instance must be socket-only MariaDB")
+            # 生产是 MySQL 8（TDSQL 8.0.30），本地快测是 MariaDB；两者都接受，但必须 socket-only。
+            if int(status["disabled_tcp"]) != 1 or not _supported_server(status["version"]):
+                raise ValueError("instance must be socket-only MariaDB or MySQL 8")
             cls.server_version = status["version"]
             cursor.execute(f"CREATE DATABASE `{cls.database}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci")
             cursor.execute(f"CREATE USER '{cls.username}'@'localhost' IDENTIFIED BY %s", (cls.password,))

@@ -21,6 +21,7 @@ from app.db import get_conn
 from app.db_engine import MysqlConnection, _split_script
 from app.micro_research_schema import schema
 from app.schema_mysql import MYSQL_SCHEMA
+from tests.micro_p1_fixtures import green_report
 
 
 def unquoted_usage(sql):
@@ -154,12 +155,12 @@ class MicroRealMysqlTests(unittest.TestCase):
                                                  "entry": "index.html", "layout": "adaptive", "permissions": ["quote"]}),
                 })
                 package = workspace.read_package()
-                fingerprint = package["fingerprint"]
-                gate = {"ok": True, "fingerprint": fingerprint}
                 self.assertTrue(store.claim_run(1, app["id"], run["id"]))
+                # New runs carry quality_version 2, so completion requires the
+                # requirement plan and business acceptance receipts too.
                 store.complete_run_with_billing(
                     1, app["id"], run["id"], lambda: {"status": "charged"},
-                    self_test={"status": "passed", "fingerprint": fingerprint, "test": gate, "visual_qa": gate},
+                    self_test=green_report(package["fingerprint"]),
                     package=package,
                 )
                 store.save_run(1, app["id"], run["id"])
