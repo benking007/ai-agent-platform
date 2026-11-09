@@ -295,7 +295,9 @@ def read(conn, number, query):
         # scope. Never fall back to an older authority because it is fresh/full.
         authority=(scoped[0]['source_name'],scoped[0]['method_version'])
         group=[job for job in scoped if (job['source_name'],job['method_version'])==authority]
-        if strict and number in DATES and not _covers(group,start,end):
+        # CFETS publishes one day at a time. A range returns the snapshot days
+        # that actually fall inside it; missing days are not filled in.
+        if strict and number in DATES and number != 193 and not _covers(group,start,end):
             raise LookupError('Unverified product window')
         if number in DATES:
             retained=[]

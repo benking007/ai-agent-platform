@@ -292,6 +292,10 @@ SOURCE_COMMANDS = {
     ],
 }
 
+# gov_margin_targets_esg stays rates-only. Its label and cron are already seeded;
+# changing them would rewrite rows operators have not touched. Targets and ESG
+# are separate builtin tasks below, installed with the other supplementary jobs.
+
 SOURCE_SQLITE_FALLBACKS = {
     "yahoo_cache_preheat": {
         "cron_expr": "0 */4 * * *",
@@ -762,6 +766,31 @@ BUILTIN_CRON_TASKS = {
         "enabled": 1,
     },
 }
+
+
+def _install_supplementary_cron() -> None:
+    """Register the 38 supplementary collectors that had no builtin task.
+
+    Commands stay in SOURCE_COMMANDS (not in the database) and follow code.
+    Seed still inserts only missing rows and will not overwrite an operator cron.
+    """
+    from open_products.supplementary_catalog import CATALOG, TASK_TIMEOUT_SECONDS
+
+    for item in CATALOG:
+        SOURCE_COMMANDS[item["source_id"]] = [
+            _PYTHON, "-m", "open_products.supplementary_schedule", item["job"],
+        ]
+        BUILTIN_CRON_TASKS[item["source_id"]] = {
+            "source_id": item["source_id"],
+            "label": item["label"],
+            "cron_expr": item["cron_expr"],
+            "enabled": 1,
+        }
+        _TASK_TIMEOUTS[item["source_id"]] = TASK_TIMEOUT_SECONDS
+
+
+_TASK_TIMEOUTS: dict[str, int] = {}
+_install_supplementary_cron()
 
 _CRON_LOGS_COLUMNS = (
     "id", "task_id", "started_at", "finished_at", "status",
@@ -1395,7 +1424,7 @@ def run_task_impl(task_id: int, log_id: Optional[int] = None, db_path: Optional[
             cwd=cwd,
             capture_output=True,
             text=True,
-            timeout=1800,
+            timeout=_TASK_TIMEOUTS.get(task["source_id"], 1800),
             env={**os.environ, "PYTHONUNBUFFERED": "1"},
         )
         out = (result.stdout or "") + (result.stderr or "")

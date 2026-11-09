@@ -13,7 +13,8 @@
 #   text_catalog_worker news / economy_runtime yield-curve /
 #   iFund product_worker collect base-master|purchase-status-all（ifund_base_sync / ifund_extended_products）/
 #   open_market_runtime prune / fin_data_compat manage.py prune-diagnostics /
-#   crawl_detail_gap_refresh bank|feeder|us
+#   crawl_detail_gap_refresh bank|feeder|us /
+#   open_products.supplementary_schedule（社融、CFETS、EIA、LME、ESG、两融标的等 38 条）
 #
 # 本文件是 vixie cron：星期 1-5 = 周一至周五（0 或 7 = 周日）。APScheduler 里 0-4 才是周一至周五，两边不要互抄。
 # 下面的钟点都是北京时间。CRON_TZ 只有 cronie（RHEL / Alibaba Cloud Linux 等）认；
