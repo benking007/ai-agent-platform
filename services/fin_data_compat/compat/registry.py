@@ -122,7 +122,12 @@ def example_for(op):
         if op.mapper.startswith("financial_"):
             example.update(beginDate="2025-01-01", endDate="2025-12-31")
     if "stockCodes" in fields and "stockCode" not in fields:
-        example["stockCodes"] = ["00700.HK"]
+        if op.path.startswith("/hk-stock") or op.category == "港股":
+            example["stockCodes"] = ["00700.HK"]
+        elif op.path.startswith("/us-stock") or op.category == "美股":
+            example["stockCodes"] = ["AAPL"]
+        else:
+            example["stockCodes"] = ["000001.SZ"]
     if "indexCode" in fields:
         example["indexCode"] = "000300.SH"
     if op.request is c.CalendarRequest:
@@ -157,7 +162,7 @@ def example_for(op):
                 return filtered
             except ValueError:
                 continue
-    return example
+    return {key: value for key, value in example.items() if key in fields}
 
 
 def operation_info(seed, *, detail=False):

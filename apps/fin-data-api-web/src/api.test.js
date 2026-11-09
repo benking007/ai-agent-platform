@@ -13,8 +13,10 @@ import {
   dereference,
   operationPath,
   request,
+  referenceRequestExample,
   requestExample,
   requestSchema,
+  sameExample,
 } from './api.js';
 
 const operation = {
@@ -103,6 +105,21 @@ test('examples and fields are taken from catalog schemas and OpenAPI definitions
   assert.deepEqual(requestExample({ ...operation, example: { code: 'other' } }, spec), {
     code: 'other',
   });
+  assert.deepEqual(
+    requestExample({ ...operation, example: { code: '110011', stockCode: '600519' } }, spec),
+    { code: '110011' },
+  );
+  const fundSchema = requestSchema(operation, spec);
+  assert.deepEqual(
+    referenceRequestExample(
+      { fundCode: '600519', fundCodes: ['000001', '600519'], listStatus: '1' },
+      { properties: { fundCode: { type: 'string' }, fundCodes: { type: 'array' } } },
+      { fundCode: '110011' },
+    ),
+    { fundCode: '110011' },
+  );
+  assert.equal(sameExample({ b: 1, a: 2 }, { a: 2, b: 1 }), true);
+  assert.equal(fundSchema.type, 'object');
   assert.deepEqual(dereference({ $ref: 'https://external.example/schema' }, spec), {});
 });
 

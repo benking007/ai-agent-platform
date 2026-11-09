@@ -10,6 +10,8 @@ import {
   dereference,
   openapiOperation,
   operationKey,
+  referenceRequestExample,
+  sameExample,
   request,
   requestExample,
   requestSchema,
@@ -183,7 +185,12 @@ function OperationDetail({ operation, spec }) {
   const contract = openapiOperation(operation, spec);
   const responseSchema =
     operation.responseSchema || contract.responses?.['200']?.content?.['application/json']?.schema;
+  const schema = requestSchema(operation, spec);
   const example = requestExample(operation, spec);
+  const accepted = new Set(Object.keys(schema.properties || {}));
+  const referenceSamples = (operation.requestExamples || [])
+    .map((sample) => referenceRequestExample(sample, schema, example))
+    .filter((sample) => sample && !sameExample(sample, example));
   return (
     <article className="api-detail">
       <Link className="back-link" to="/docs">
@@ -238,9 +245,9 @@ function OperationDetail({ operation, spec }) {
       <section>
         <h2>请求参数</h2>
         {available(operation) || !operation.requestFields ? (
-          <FieldTable schema={requestSchema(operation, spec)} spec={spec} />
+          <FieldTable schema={schema} spec={spec} example={example} />
         ) : (
-          <ReferenceFields fields={operation.requestFields} />
+          <ReferenceFields fields={operation.requestFields} example={example} accepted={accepted} />
         )}
       </section>
       {available(operation) ? (
@@ -271,7 +278,11 @@ function OperationDetail({ operation, spec }) {
           </p>
           <details className="schema-details">
             <summary>参考请求字段</summary>
-            <ReferenceFields fields={operation.requestFields || []} />
+            <ReferenceFields
+              fields={operation.requestFields || []}
+              example={example}
+              accepted={accepted}
+            />
           </details>
           <details className="schema-details">
             <summary>参考响应字段</summary>
@@ -279,15 +290,11 @@ function OperationDetail({ operation, spec }) {
           </details>
         </section>
       ) : null}
-      {operation.requestExamples?.length ? (
+      {referenceSamples.length ? (
         <details className="schema-details">
           <summary>原文请求示例</summary>
-          {operation.requestExamples.map((example, index) => (
-            <Code
-              key={index}
-              value={typeof example === 'string' ? example : pretty(example)}
-              title="参考示例"
-            />
+          {referenceSamples.map((sample, index) => (
+            <Code key={index} value={pretty(sample)} title="当前契约可接受的字段" />
           ))}
         </details>
       ) : null}
@@ -356,8 +363,18 @@ function DataWatermark({ value }) {
   );
 }
 
-function ReferenceFields({ fields }) {
+function ReferenceFields({ fields, example, accepted }) {
   if (!fields.length) return <p className="muted">参考文档未列出请求字段。</p>;
+  const sampleFor = (field) => {
+    const name = String(field.path || '');
+    if (!name || name === '$' || name.includes('.') || name.includes('[')) return '—';
+    if (accepted && !accepted.has(name)) return '—';
+    if (example && Object.prototype.hasOwnProperty.call(example, name)) {
+      const value = example[name];
+      return typeof value === 'string' ? value : JSON.stringify(value);
+    }
+    return '—';
+  };
   return (
     <div className="table-scroll">
       <table>
@@ -387,7 +404,7 @@ function ReferenceFields({ fields }) {
                 ) : null}
               </td>
               <td>
-                <code>{field.example ?? '—'}</code>
+                <code>{example || accepted ? sampleFor(field) : (field.example ?? '—')}</code>
               </td>
             </tr>
           ))}

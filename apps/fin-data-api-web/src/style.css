@@ -1061,6 +1061,14 @@ td {
   line-height: 1.9;
   font-size: 12px;
 }
+.key-with-copy {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.key-with-copy input {
+  flex: 1;
+}
 .usage-metrics {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));

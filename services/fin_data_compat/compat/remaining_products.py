@@ -58,7 +58,10 @@ def example_for(op):
         if key in {'indCodes','indicatorCodes','indexCodes'}:
             spec=REFERENCE[number]['requestSchema']['properties'][key];value[key]=[spec.get('items',{}).get('enum',['110349001'])[0]]
     value.update({169:{'announcementId':258473},170:{'query':'投资者关系'},209:{'fundCode':'510300'},210:{'marketName':'China'},213:{'indexCodes':['150011009']},214:{'indexCodes':['150011050']},222:{'stockCode':'600519','pageSize':5}}.get(number,{}))
-    return value
+    # Macro series have no symbol. The retail-sales test already uses this month.
+    if 'beginDate' in op.request.model_fields and 'beginDate' not in value:
+        value.update(beginDate='2026-01-05' if number==209 else '2026-09-01', endDate='2026-01-09' if number==209 else '2026-09-30')
+    return {key:item for key,item in value.items() if key in op.request.model_fields}
 
 
 def source_params(op,request):

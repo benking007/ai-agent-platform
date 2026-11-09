@@ -18,7 +18,7 @@ for e in reference_catalog()['operations']:
 
 def example_for(op):
  if not op.mapper.startswith('hk_margin_'):return None
- return {'stockCode':{103:'920038',104:'600519',174:'02490',175:'03774',185:'00700'}[int(op.mapper.rsplit('_',1)[1])]}
+ return {'stockCode':{103:'920038.BJ',104:'600519.SH',174:'02490.HK',175:'03774.HK',185:'00700.HK'}[int(op.mapper.rsplit('_',1)[1])]}
 
 
 def _normalize_selector(n, value):

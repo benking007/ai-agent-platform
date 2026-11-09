@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { available, callData, operationKey, operationPath, requestExample } from './api.js';
-import { Code, ErrorNotice, Icon, docLink, pretty } from './components.jsx';
+import { Code, Copy, ErrorNotice, Icon, docLink, pretty } from './components.jsx';
 
 export default function TryIt({
   operations,
@@ -100,16 +100,19 @@ export default function TryIt({
                 </Link>
               )}
             </div>
-            <input
-              id="try-key"
-              type="password"
-              autoComplete="off"
-              spellCheck="false"
-              placeholder="粘贴你的 API Key"
-              value={memoryKey}
-              onChange={(event) => setMemoryKey(event.target.value)}
-              required
-            />
+            <div className="key-with-copy">
+              <input
+                id="try-key"
+                type="password"
+                autoComplete="off"
+                spellCheck="false"
+                placeholder="粘贴你的 API Key"
+                value={memoryKey}
+                onChange={(event) => setMemoryKey(event.target.value)}
+                required
+              />
+              {memoryKey ? <Copy value={memoryKey} label="复制密钥" /> : null}
+            </div>
             <p className="help">密钥仅保留在当前页面内存中。</p>
             <label htmlFor="try-body">
               {selected.method === 'GET' ? '查询参数 · JSON' : '请求体 · JSON'}

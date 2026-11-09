@@ -21,6 +21,15 @@ class CurveRequest(EconomyRequest):
     curveCode:str=Field(pattern='^(CNYYC|USDYC)$')
 
 
+# Codes are the route's own allowed set. PMI's first code is the one the
+# canonical adapter test already requests.
+INDICATORS={
+    'economy_shibor':tuple(str(601280001+i) for i in range(8)),
+    'economy_fred':('150011060','150011061','150011062'),
+    'economy_pmi':('110166523','110166522','110166521','110166520','110166519','110166518','110166517','110166516','110253920','110166515','110166514','110166513','110166512','110251896'),
+    'economy_cdb':tuple(str(600070001+i) for i in range(18)),
+    'economy_credit-note':tuple(str(600120401+i) for i in range(13)),
+}
 SPEC={188:('government',EconomyRequest,{'date','bnd3m','bnd6m','bnd2y','bnd10y','bnd30y'}),
       189:('money',EconomyRequest,{'date','m0','m1','m2','m0YoyPct','m1YoyPct','m2YoyPct','m0QoqPct','m1QoqPct','m2QoqPct'}),
       202:('shibor',IndicatorRequest,{'indicatorCode','indicatorName','endDate','dataValue'}),
@@ -47,11 +56,7 @@ def source_params(op,request):
     if request.endDate and request.beginDate>request.endDate:raise APIError(400,40001,'起始日期不能晚于结束日期')
     codes=getattr(request,'indicatorCodes',[])
     if len(codes)!=len(set(codes)):raise APIError(400,40001,'指标代码不可重复')
-    allowed={'economy_shibor':{str(601280001+i) for i in range(8)},
-             'economy_fred':{'150011060','150011061','150011062'},
-             'economy_pmi':{'110166523','110166522','110166521','110166520','110166519','110166518','110166517','110166516','110253920','110166515','110166514','110166513','110166512','110251896'},
-             'economy_cdb':{str(600070001+i) for i in range(18)},
-             'economy_credit-note':{str(600120401+i) for i in range(13)}}.get(op.mapper,set())
+    allowed=set(INDICATORS.get(op.mapper,()))
     if codes and not set(codes)<=allowed:raise APIError(400,40001,'该指标尚未开放')
     values=dict(start_date=request.beginDate.isoformat(),page=request.pageNum,page_size=request.pageSize)
     if request.endDate:values['end_date']=request.endDate.isoformat()
@@ -74,6 +79,18 @@ def map_response(op,request,body):
             if getattr(request,'indicatorCodes',[]) and str(row.get('indicatorCode')) not in request.indicatorCodes:raise ValueError('indicator mismatch')
         return dict(code=0,message='ok',data=rows,pageNum=page,pageSize=size,totalCount=total)
     except (ValueError,TypeError,KeyError) as exc:raise APIError(503,50302,'宏观数据校验未通过') from exc
+
+
+def example_for(op):
+    if not op.mapper.startswith('economy_'):return None
+    # Monthly China prints use the window the canonical PMI test already requests.
+    # The curve is a China daily series, so the sample is one A-share trading week.
+    example={'pageNum':1,'pageSize':100,'beginDate':'2025-12-01','endDate':'2025-12-31'}
+    codes=INDICATORS.get(op.mapper)
+    if codes:example['indicatorCodes']=[codes[0]]
+    if 'curveCode' in op.request.model_fields:
+        example.update(curveCode='CNYYC',beginDate='2026-01-05',endDate='2026-01-09')
+    return {key:value for key,value in example.items() if key in op.request.model_fields}
 
 
 def project(mapper,row):return None

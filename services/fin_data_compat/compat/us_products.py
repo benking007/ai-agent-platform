@@ -431,12 +431,12 @@ def example_for(op):
     if op.mapper not in _MAPPERS:
         return None
     if op.mapper == "us_trade_cal":
-        return {"beginDate": "2026-01-02", "endDate": "2026-01-10", "pageNum": 1, "pageSize": 20}
+        return {"beginDate": "2026-01-02", "endDate": "2026-01-09", "pageNum": 1, "pageSize": 20}
     if op.mapper == "us_basic":
         return {"tsCode": "AAPL", "pageNum": 1, "pageSize": 20}
     if op.mapper in {"us_income", "us_balancesheet", "us_cashflow", "us_fina_indicator"}:
-        return {"tsCode": "AAPL", "pageNum": 1, "pageSize": 50}
-    return {"tsCode": "AAPL", "beginDate": "2026-01-02", "endDate": "2026-01-10", "pageNum": 1, "pageSize": 20}
+        return {"tsCode": "AAPL", "beginDate": "2024-01-01", "endDate": "2024-12-31", "pageNum": 1, "pageSize": 50}
+    return {"tsCode": "AAPL", "beginDate": "2026-01-02", "endDate": "2026-01-09", "pageNum": 1, "pageSize": 20}
 
 
 # Synthetic reference seeds (compat catalog originally has 0 US ops).

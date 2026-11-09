@@ -21,7 +21,7 @@ from .config import Settings
 from .contracts import KeyCreate, KeyRotate
 from .errors import APIError, error_response
 from .mapping import map_page, source_params
-from .registry import MAPPING_VERSION, OPERATIONS, PREFIX, catalog, catalog_detail
+from .registry import MAPPING_VERSION, OPERATIONS, PREFIX, catalog, catalog_detail, example_for
 from .store import Store
 from .upstream import Upstreams
 from .limits import BodyLimitMiddleware
@@ -310,6 +310,18 @@ def create_app(settings=None, *, http_client=None):
             item["x-reference-operation-id"] = op.id
             item["x-category-path"] = op.reference_entry["categoryPath"]
             item["x-charge-policy"] = op.charge_policy
+            sample = example_for(op) or {}
+            accepted = set(op.request.model_fields)
+            sample = {key: value for key, value in sample.items() if key in accepted}
+            item["x-request-example"] = sample
+            if op.method == "POST":
+                body = {key: value for key, value in sample.items() if key not in op.query_fields}
+                content = item.get("requestBody", {}).get("content", {}).get("application/json")
+                if content is not None:
+                    content["example"] = body
+            for parameter in item.get("parameters") or []:
+                if parameter["name"] in sample and (op.method == "GET" or parameter["name"] in op.query_fields):
+                    parameter["example"] = sample[parameter["name"]]
         result["servers"] = [{"url": settings.public_origin.rstrip("/")}]
         return result
 

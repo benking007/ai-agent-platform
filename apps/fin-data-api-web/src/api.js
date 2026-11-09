@@ -97,15 +97,50 @@ export function requestSchema(operation, spec) {
   };
 }
 
+function acceptedNames(schema) {
+  return new Set(Object.keys(schema?.properties || {}));
+}
+
+function clipExample(value, names) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
+  if (!names.size) return { ...value };
+  return Object.fromEntries(Object.entries(value).filter(([name]) => names.has(name)));
+}
+
+const SINGLE_SELECTORS = [
+  'stockCode',
+  'fundCode',
+  'indexCode',
+  'industryCode',
+  'cbCode',
+  'bondCode',
+  'futureCode',
+  'tsCode',
+];
+
 export function requestExample(operation, spec) {
-  if (operation.example && typeof operation.example === 'object') return operation.example;
-  const contract = openapiOperation(operation, spec);
-  const jsonBody = contract.requestBody?.content?.['application/json'];
-  if (jsonBody?.example) return jsonBody.example;
-  const example = Object.values(jsonBody?.examples || {})[0]?.value;
-  if (example) return example;
   const schema = requestSchema(operation, spec);
-  if (schema.example) return schema.example;
+  const names = acceptedNames(schema);
+  const clip = (value) => clipExample(value, names);
+  if (operation.example && typeof operation.example === 'object' && !Array.isArray(operation.example)) {
+    return clip(operation.example);
+  }
+  const contract = openapiOperation(operation, spec);
+  const published = contract['x-request-example'];
+  if (published && typeof published === 'object' && !Array.isArray(published)) return clip(published);
+  const jsonBody = contract.requestBody?.content?.['application/json'];
+  if (jsonBody?.example && typeof jsonBody.example === 'object') return clip(jsonBody.example);
+  const mediaExample = Object.values(jsonBody?.examples || {})[0]?.value;
+  if (mediaExample && typeof mediaExample === 'object') return clip(mediaExample);
+  if (schema.example && typeof schema.example === 'object') return clip(schema.example);
+  const fromParameters = Object.fromEntries(
+    (contract.parameters || []).flatMap((parameter) =>
+      parameter.example !== undefined && (!names.size || names.has(parameter.name))
+        ? [[parameter.name, parameter.example]]
+        : [],
+    ),
+  );
+  if (Object.keys(fromParameters).length) return fromParameters;
   return Object.fromEntries(
     Object.entries(schema.properties || {}).flatMap(([name, raw]) => {
       const field = dereference(raw, spec);
@@ -114,6 +149,33 @@ export function requestExample(operation, spec) {
       return schema.required?.includes(name) ? [[name, '']] : [];
     }),
   );
+}
+
+export function sameExample(left, right) {
+  const pairs = (value) =>
+    Object.keys(value || {})
+      .sort()
+      .map((key) => [key, value[key]]);
+  return JSON.stringify(pairs(left)) === JSON.stringify(pairs(right));
+}
+
+export function referenceRequestExample(sample, schema, contractExample) {
+  if (!sample || typeof sample !== 'object' || Array.isArray(sample)) return null;
+  const names = acceptedNames(schema);
+  const projected = {};
+  for (const [key, value] of Object.entries(sample)) {
+    if (!names.has(key)) continue;
+    projected[key] = Object.prototype.hasOwnProperty.call(contractExample, key)
+      ? contractExample[key]
+      : value;
+  }
+  for (const single of SINGLE_SELECTORS) {
+    const plural = `${single}s`;
+    if (!(single in projected) || !(plural in projected)) continue;
+    if (plural in contractExample && !(single in contractExample)) delete projected[single];
+    else delete projected[plural];
+  }
+  return Object.keys(projected).length ? projected : null;
 }
 
 export function dataRequest(operation, parameters, key) {

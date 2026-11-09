@@ -58,6 +58,18 @@ for entry in reference_catalog()['operations']:
         description='读取独立采集的官方滚动快讯、经批次核验的研报元数据/机构字典和公告目录。默认只展示实际已归档窗口，快讯保留连续6小时；显式日期超出归档范围时不可用。机构为已观察研报的发布者集合，不冒充全球全部机构。支持本页字段与筛选子集。公告ID为本平台记录ID；摘要不冒充全文，未生成舆情、实体相关性或向量结果。'))
 
 
+def example_for(op):
+    if not op.mapper.startswith('native_text_'):return None
+    if op.mapper=='native_text_news':
+        return {'pageNum':1,'pageSize':100,'beginTime':'2026-01-05 00:00:00','endTime':'2026-01-09 23:59:59'}
+    if op.mapper=='native_text_institutions':
+        return {'pageNum':1,'pageSize':100}
+    if op.mapper=='native_text_announcements':
+        # Same single-symbol window the canonical announcement test requests.
+        return {'pageNum':1,'pageSize':100,'stockCode':'000001.SZ','beginDate':'2026-01-01','endDate':'2026-01-06'}
+    return {'pageNum':1,'pageSize':100,'stockCode':'000001.SZ','beginDate':'2026-01-05','endDate':'2026-01-09'}
+
+
 def source_params(op,request):
     if not op.mapper.startswith('native_text_'):return None
     start=getattr(request,'beginTime',getattr(request,'beginDate',None))

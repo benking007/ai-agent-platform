@@ -62,6 +62,42 @@ export function ErrorNotice({ error, retry }) {
   );
 }
 
+export async function copyText(value) {
+  const text = String(value ?? '');
+  const clipboard = typeof navigator !== 'undefined' ? navigator.clipboard : null;
+  if (clipboard?.writeText) {
+    try {
+      await clipboard.writeText(text);
+      return true;
+    } catch {
+      // The clipboard API can refuse a hidden field. Fall through to a
+      // temporary control so the click still copies the full value.
+    }
+  }
+  if (typeof document === 'undefined' || !document.body) return false;
+  const area = document.createElement('textarea');
+  area.value = text;
+  area.setAttribute('readonly', '');
+  area.setAttribute('aria-hidden', 'true');
+  area.tabIndex = -1;
+  area.style.position = 'fixed';
+  area.style.top = '0';
+  area.style.left = '0';
+  area.style.opacity = '0';
+  document.body.appendChild(area);
+  area.focus();
+  area.select();
+  let ok = false;
+  try {
+    ok = document.execCommand('copy');
+  } catch {
+    ok = false;
+  } finally {
+    area.remove();
+  }
+  return ok;
+}
+
 export function Copy({ value, label = '复制' }) {
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState('');
@@ -69,21 +105,23 @@ export function Copy({ value, label = '复制' }) {
     setCopied(false);
     setError('');
   }, [value]);
+  useEffect(() => {
+    if (!copied) return undefined;
+    const timer = setTimeout(() => setCopied(false), 2000);
+    return () => clearTimeout(timer);
+  }, [copied]);
   async function copy() {
-    try {
-      await navigator.clipboard.writeText(value);
-      setCopied(true);
-      setError('');
-    } catch {
-      setError('复制未完成，请手动选择文本复制。');
-    }
+    const ok = await copyText(value);
+    setCopied(ok);
+    setError(ok ? '' : '复制未完成，请再点一次。');
   }
   return (
     <span className="copy-control">
-      <button className="button small" type="button" onClick={copy}>
+      <button className="button small" type="button" onClick={copy} aria-label={label}>
         <Icon type="copy" />
-        {copied ? '已复制' : label}
+        {label}
       </button>
+      {copied ? <span role="status">已复制</span> : null}
       {error ? <span role="status">{error}</span> : null}
     </span>
   );
@@ -140,7 +178,14 @@ export function Code({ value, title, copy = true }) {
   );
 }
 
-export function FieldTable({ schema, spec }) {
+export function exampleText(example, name) {
+  if (!example || name.includes('.') || name.includes('[')) return null;
+  if (!Object.prototype.hasOwnProperty.call(example, name)) return null;
+  const value = example[name];
+  return typeof value === 'string' ? value : JSON.stringify(value);
+}
+
+export function FieldTable({ schema, spec, example }) {
   const object = dereference(schema, spec);
   const fields = schemaFields(schema, spec);
   if (!fields.length)
@@ -154,10 +199,12 @@ export function FieldTable({ schema, spec }) {
             <th>类型</th>
             <th>必填</th>
             <th>说明</th>
+            <th>示例</th>
           </tr>
         </thead>
         <tbody>
           {fields.map(({ name, schema: field, required }) => {
+            const sample = exampleText(example, name);
             return (
               <tr key={name}>
                 <td>
@@ -175,6 +222,9 @@ export function FieldTable({ schema, spec }) {
                   {field.default !== undefined ? (
                     <span className="field-extra">默认 {JSON.stringify(field.default)}</span>
                   ) : null}
+                </td>
+                <td>
+                  <code>{sample ?? '—'}</code>
                 </td>
               </tr>
             );

@@ -87,7 +87,8 @@ def example_for(op):
              281: {'stockCodes':['600519']}, 286: {'futureCode':'CU2612.SHF','klinePeriod':1},
              287: {'futureCode':'CU'}, 291: {'bondCode':'110059'}, 299: {'spotCode':'XAUUSD'}}
     result.update(cases.get(number, {}))
-    if 'beginDate' in schema['properties'] and number!=193:
+    if 'beginDate' in schema['properties']:
+        # 193's own test observes the 2026-11-05 CFETS print.
         result.update(beginDate='2026-11-04',endDate='2026-11-05')
     if number in {190,196}:
         result.update(beginDate='2026-09-01',endDate='2026-09-30')

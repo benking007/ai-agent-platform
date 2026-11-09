@@ -538,7 +538,7 @@ def example_for(op):
     if op.mapper not in _MAPPERS:
         return None
     if op.mapper == "hk_trade_cal":
-        return {"beginDate": "2026-01-02", "endDate": "2026-01-10", "pageNum": 1, "pageSize": 20}
+        return {"beginDate": "2026-01-02", "endDate": "2026-01-09", "pageNum": 1, "pageSize": 20}
     if op.mapper == "hk_mins":
         return {"tsCode": "00700.HK", "freq": "5min", "pageNum": 1, "pageSize": 20}
     if op.mapper == "hk_realtime":
@@ -548,10 +548,10 @@ def example_for(op):
     if op.mapper == "hk_ggt_top10":
         return {"tsCode": "00700.HK", "tradeDate": "2026-01-05", "pageNum": 1, "pageSize": 20}
     if op.mapper == "hk_ggt_daily":
-        return {"beginDate": "2026-01-02", "endDate": "2026-01-10", "pageNum": 1, "pageSize": 20}
+        return {"beginDate": "2026-01-02", "endDate": "2026-01-09", "pageNum": 1, "pageSize": 20}
     if op.mapper == "hk_ggt_monthly":
         return {"month": "202601", "pageNum": 1, "pageSize": 20}
-    return {"tsCode": "00700.HK", "beginDate": "2026-01-02", "endDate": "2026-01-10", "pageNum": 1, "pageSize": 20}
+    return {"tsCode": "00700.HK", "beginDate": "2026-01-02", "endDate": "2026-01-09", "pageNum": 1, "pageSize": 20}
 
 
 def _param(name, *, required, typ, description, example, default="—"):
