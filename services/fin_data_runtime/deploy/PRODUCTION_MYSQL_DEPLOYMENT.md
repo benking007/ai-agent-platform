@@ -37,7 +37,8 @@
 1. **方言自适应与保留字转义（`services/fin_data/core/db_connection.py`）**：
    - `DB_TYPE=mysql` 时自动启用 `PyMySQL` 连接池与 `_MySQLCursorWrapper`；
    - 自动将 SQLite 语法改写为标准 MySQL 语法（`INSERT OR IGNORE INTO` → `INSERT IGNORE INTO`、`INSERT OR REPLACE INTO` → `REPLACE INTO`、`ON CONFLICT(...) DO UPDATE SET col=excluded.col` → `ON DUPLICATE KEY UPDATE col=VALUES(col)`、`substr(` → `SUBSTRING(`）；
-   - 对 MySQL 保留字列名（`rank`, `date`, `name`, `level`, `status`, `type`, `source`, `open`, `close`, `change`, `read`, `check` 等）自动补齐反引号 `` ` ``，同时保持 `CREATE/ALTER TABLE` 中的 `DATE` 类型与 `START TRANSACTION READ ONLY` 事务语法原样执行。
+   - 对 MySQL 保留字列名（`rank`, `date`, `name`, `level`, `status`, `type`, `source`, `open`, `close`, `change`, `read`, `check` 等）自动补齐反引号 `` ` ``，同时保持 `CREATE/ALTER TABLE` 中的 `DATE` 类型与 `START TRANSACTION READ ONLY` 事务语法原样执行；
+   - 以上改写都只作用于字符串字面量和注释之外的 SQL 代码，字面量与注释内容原样保留。带绑定参数时，PyMySQL 会执行 `query % args`，所以 SQL 里字面的 `%` 会被转义成 `%%`（`_escape_mysql_percent`）。网关的 `compat/store.py` 也按同样规则把 `?` 换成 `%s`，并同样转义 `%`。
 2. **显式引擎分支**：
    - `services/fin_data/jobs/sync_definitions.py` (`seed_sync_definitions`) 与 `quality/quality_store.py` (`seed_default_checks`) 均通过 `is_mysql()` 显式使用 `ON DUPLICATE KEY UPDATE` 与 `INSERT IGNORE INTO`；
    - `open_products/supplementary_cache.py`、`open_products/announcement_archive.py` 的索引检查（`SHOW INDEX FROM ...`），`core/open_market_products.py`、`open_products/supplementary_cache.py` 的字节统计（`LENGTH(payload)`），以及 `core/open_market_products.py` 的只读事务（`START TRANSACTION READ ONLY`）均原生支持 MySQL；
@@ -47,6 +48,14 @@
    - `scripts/manage.py`：没有 `COMPAT_DB_ENGINE` 时按 `DB_TYPE` / `DB_BACKEND` 推出引擎；库名取 `COMPAT_DB_NAME` → `PLATFORM_DB_NAME`，主机、端口、账号、密码按 `COMPAT_DB_*` → `PLATFORM_DB_*` → `DB_*` 逐项回退；两个库名都没有时以退出码 2 报 `configuration error`；
    - 不再用 `SHOW DATABASES` 自动探测库名（旧逻辑会优先选中历史库 `fin_data_open`）；
    - `COMPAT_DB_ENGINE=mysql` 与 `COMPAT_AUTO_MIGRATE=1` 互斥，MySQL 只走显式 `manage.py migrate`。
+4. **同实例上 myfund 主站（`:8010`，`myfund` 库）的要求**（`services/myfund`；按其原发布流程部署，详见 `services/myfund/docs/myfund-ops.md` §8）：
+   - **schema 迁移**：用 `scripts/migrate_schema.py`，以 `MYFUND_DBA_HOST/USER/PASSWORD` 指定的账号执行，用法见脚本开头的说明。
+     - 空的 MySQL 库也能一次建齐全部表。
+     - 如果找不到某张表的建表语句，或建表后仍有缺表，脚本以退出码 1 退出，并列出缺失的表名（`MYSQL_SCHEMA 里找不到建表语句: ...` / `建表后仍缺表: ...`）。
+     - 退出码非 0 时不要启动 `:8010`。
+   - **会话 `sql_mode`**：myfund 每个 MySQL 连接都通过 PyMySQL `init_command` 在会话级追加 `ANSI_QUOTES,PIPES_AS_CONCAT`，建连后立即检查 `@@SESSION.sql_mode`。缺任一项就拒绝交付连接，报 `MySQL 会话 sql_mode 缺少 ...`。
+     - 所以 myfund 与 MySQL 之间不能经过会吞掉 `init_command` 的代理或连接池中间件。
+     - **不要**为此修改服务器全局 `sql_mode`：fin-data 与网关的 SQL 按默认 `sql_mode` 编写（fin-data 的改写器把 `"..."` 当字符串字面量），全局开启 `ANSI_QUOTES` 会改变它们的语义。
 
 ### 2.2 建库与账号（DBA 执行）
 
@@ -778,11 +787,11 @@ fd() { (cd /opt/ai-platform/services/fin_data && \
 | `eastmoney_org_trade` | 同左 | `8,33,58 * * * *` | 启用 | 东财机构买卖 | `python3 crawl/crawl_eastmoney_org_trade.py` | 原 crontab 同名行已删 |
 | `emo_mover_interpret` | 同左 | `1,9,17,25,33,41,49,57 * * * *` | 启用 | 情绪异动解读 | `python3 crawl/crawl_emo_mover_interpret.py` | 原 crontab 同名行已删 |
 | `sentiment_popular` | 同左 | `11,41 * * * *` | 启用 | 人气股 | `python3 crawl/crawl_sentiment_popular.py` | 原 crontab 同名行已删 |
-| `sentiment_analysis` | 同左 | `2,17,32,47 9-11,13-15 * * 0-4` | 启用 | 情绪分析（交易时段每15分钟） | `python3 crawl/crawl_sentiment.py` | #295 新增内置任务；原 crontab 同名行已删 |
+| `sentiment_analysis` | 同左 | `2,17,32,47 9-11,13-15 * * 0-4` | 启用 | 情绪分析（交易时段每15分钟） | `python3 crawl/crawl_sentiment.py` | 2026-11-09 新增内置任务；原 crontab 同名行已删 |
 | `health_probe` | 同左 | `2,7,12,17,22,27,32,37,42,47,52,57 * * * *` | 启用 | 健康探针(local-only,5min) | `python3 strategies/health_probe.py --tier safe` | 原 crontab 同名行已删 |
 | `health_probe_full` | 同左 | `14 * * * *` | 启用 | 健康探针(full+external,每小时) | `python3 strategies/health_probe.py --tier full` |  |
 | `kline_stats` | 同左 | `30 15 * * 0-4` | 启用 | 红K线统计（T日15:30 UTC+8） | `python3 crawl/crawl_kline_stats.py` |  |
-| `kline_stats_recalibrate` | `kline_stats` | `30 22 * * 0-4` | 启用 | 红K线统计-二次校准（工作日 22:30） | `python3 crawl/crawl_kline_stats.py` | #295 新增内置任务；原 crontab 同名行已删 |
+| `kline_stats_recalibrate` | `kline_stats` | `30 22 * * 0-4` | 启用 | 红K线统计-二次校准（工作日 22:30） | `python3 crawl/crawl_kline_stats.py` | 2026-11-09 新增内置任务；原 crontab 同名行已删 |
 | `aspd_research_daily` | 同左 | `30 18 * * 0-4` | 启用 | ASPD研报列表入库（每日18:30） | `python3 crawl/crawl_aspd_research.py --limit 800` |  |
 | `aspd_consensus_daily` | 同左 | `30 19 * * 0-4` | 启用 | ASPD一致预期入库（每日19:30） | `python3 crawl/crawl_aspd_consensus.py --limit 800` |  |
 | `aspd_announcements_daily` | 同左 | `0 19 * * 0-4` | 启用 | ASPD巨潮公告入库（每日19:00） | `python3 crawl/crawl_aspd_announcements.py --limit 800` |  |
