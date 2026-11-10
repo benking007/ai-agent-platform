@@ -260,7 +260,7 @@ Dashboard **不直连 RDS**，经 HTTP 打本服务（`/api/v1/...`）。
 | `fundamental.consensus_estimate_history` | `fundamental_consensus_estimate_history` | `crawl_aspd_consensus.py:74` |
 | `fundamental.f10_profile` | `fundamental_f10_profile` | `crawl_aspd_f10.py:75` |
 | `fundamental.fina_indicator` | `fundamental_fina_indicator` | `migrate_phase2.py:495,928`（无日常增量 INSERT） |
-| `fundamental.financial_statement` | `fundamental_financial_statement` | 仅 DDL / apply_phase2；**无写入路径** |
+| `fundamental.financial_statement` | `fundamental_financial_statement` | `crawl_financial_statement.py:283`（内置任务 `financial_statement_daily`）；回补 `sync/tushare_financial_backfill.py` |
 | `fundamental.earnings_forecast` | `fundamental_earnings_forecast` | 仅 DDL；空表 |
 | `fundamental.corporate_governance` | `fundamental_corporate_governance` | 仅 DDL；空表 |
 
@@ -274,7 +274,8 @@ Dashboard **不直连 RDS**，经 HTTP 打本服务（`/api/v1/...`）。
 | `flow.dragon_tiger` | `flow_dragon_tiger` | `dual_write.py:490`；`new_read.py:754+` |
 | `flow.popularity` | `flow_popularity` | `dual_write.py:579`；`new_read.py:982+` |
 | `flow.sentiment` | `flow_sentiment` | `dual_write.py:621`；`new_read.py:1081+` |
-| `flow.money_flow` / `margin` / `hsgt_flow` / `block_trade` / `sector_daily` / `institutional_holdings` / `macro_indicator` | `flow_*` | **仅 DDL**（phase2）；运行时代码无 INSERT |
+| `flow.hsgt_flow` / `block_trade` | `flow_hsgt_flow` / `flow_block_trade` | `crawl_hsgt.py:262`（同步定义 `event_hsgt`）、`crawl_block_trade.py:154`（同步定义 `event_block_trade`） |
+| `flow.money_flow` / `margin` / `sector_daily` / `institutional_holdings` / `macro_indicator` | `flow_*` | **仅 DDL**（phase2）；运行时代码无 INSERT |
 
 ### 4.5 `text` → `text_*`
 

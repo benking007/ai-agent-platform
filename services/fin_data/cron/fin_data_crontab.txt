@@ -1,6 +1,8 @@
 # fin-data 系统 crontab（updated 2026-11-10）
 #
-# fin-data 进程内 APScheduler（cron/cron_store.py 的 cron_tasks 表）是 fin-data 采集与维护任务的唯一调度源。
+# fin-data 的采集与维护任务不进系统 crontab。每个任务只归一处调度：fin-data 进程内 APScheduler
+# （cron_tasks）、同步定义（ops_sync_definitions）或独立采集服务（financial-collection.service），
+# 归属见 cron/task_decisions.py。
 # BUILTIN_CRON_TASKS / SOURCE_COMMANDS 里已有的命令不要再写进本文件，否则会双跑、并发写同一张表。
 # 这里只放 fin-data 调度器之外的任务：黄金 Agent、Yahoo SQLite fallback。
 # 策略 / Agent 任务（行业龙头、模拟盘、stock-tracker）见 cron/strategy_crontab.txt。
@@ -17,6 +19,8 @@
 #   open_market_runtime prune / fin_data_compat manage.py prune-diagnostics /
 #   crawl_detail_gap_refresh bank|feeder|us /
 #   open_products.supplementary_schedule（社融、CFETS、EIA、LME、ESG、两融标的等 38 条）
+#   其中开放平台产品（rt-feed、screen、supplementary 等）2026-11-10 起改由独立采集服务调度（D1），
+#   对应 cron_tasks 行停用，同样不回到本文件。
 #
 # 本文件是 vixie cron：星期 1-5 = 周一至周五（0 或 7 = 周日）。APScheduler 里 0-4 才是周一至周五，两边不要互抄。
 # 下面的钟点都是北京时间。CRON_TZ 只有 cronie（RHEL / Alibaba Cloud Linux 等）认；

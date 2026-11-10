@@ -77,7 +77,7 @@ ADR 0006 和 `tushare-phase2a-scheduler.md` 早已把「同一数据集只保留
 
 - **公告**：`tushare_announcements_daily`（17:30）和 `aspd_announcements_daily`（19:00）两个内置任务都写 `text_announcement`，来源字段和去重口径不同。
 - **港股日线**：`mirror_hk_daily` 由 data_mirror 21:00（全量）、`hk_etf_daily` 21:20（ETF 子集，东财/腾讯回退时 `INSERT OR IGNORE`）、开放平台 `mkt_hk_daily` 22:18 共同写；Tushare 的 `REPLACE` 会覆盖回退行的来源标记。
-- **K 线统计附带写日线**：`crawl_kline_stats.py` 在算统计时顺手调用 `upsert_daily_kline` 写旧表 `daily_kline`，等于又一个日线写入者；同一 `source_id` 还在 15:30 和 22:30 各跑一次。
+- **K 线统计的日线写入只在手工脚本里**：`crawl_kline_stats.py` 的定时路径（`run_kline_crawl`）只读日线、写统计，不写 `daily_kline`；`fetch_and_store_daily` 只被 `scripts/fix_kline_data.py` 调用。（初稿写成定时任务附带写日线，2026-11-10 核实后更正。）同一 `source_id` 在 15:30 和 22:30 各跑一次，属于校准，不是双写。
 - **质量检查两套**：进程内 `ops_quality_daily_check`（23:30，真跑 `run_daily_check`）和 sync definition `quality_gate` 并存，`jobs/handlers.py` 里还留着不做事的 `quality_placeholder`。
 
 ### 1.4 存储层
@@ -377,13 +377,13 @@ products: [api-025, api-026, api-089, api-141]
 | `hk_basic` | `event_hk_basic@1` |
 | `etf_daily` | `event_etf@1` |
 | `fina_event_daily` | `event_fina@1` |
-| `hsgt_daily` | `event_hsgt@1` |
+| `hsgt_daily` | `event_hsgt@2`（v2 改到 08:20，与内置任务同一时刻） |
 | `block_trade_daily` | `event_block_trade@1` |
 | `rate_daily` | `event_rate@1` |
 
 `event_us_basic@1`、`event_us_etf@1`、`event_hk_etf_index@1` 已在生产启用，不变。
 
-切换顺序：逐条先在生产 `cron_tasks` 把内置任务置 `enabled=0`，确认当天没有在跑的实例后，再激活对应定义；第二天核对水位和行数，再处理下一条。回滚反过来。代码侧随后把这 7 条内置任务的 `enabled_default` 改为 `False`。
+切换顺序：先在生产 `cron_tasks` 把内置任务置 `enabled=0`，确认没有在跑的实例后，再激活对应定义；第二天核对水位和行数。回滚反过来。代码侧这 7 条内置任务已改为空库 seed `enabled=0`；生产行由 `scripts/apply_task_decisions.py` 切换，它在内置行仍开着或仍有实例在跑时拒绝激活。
 
 ### 8.4 每个数据集只留一个写入者（D5）
 
@@ -396,7 +396,7 @@ products: [api-025, api-026, api-089, api-141]
 | `conditional_repair@1` | 保持不启用，需要时手动跑 |
 | `mkt_a_daily`、`mkt_a_factor`、`mkt_a_daily_basic` | 已按 D1 停用；其产品随 D8 改读主表 |
 
-切换按 ADR 0006 的验收标准：盘后增量连续 10 个交易日逐日键集 PASS 后，再去掉镜像刷新里的 A 股部分。
+切换按 ADR 0006 的验收标准：盘后增量连续 10 个交易日逐日键集 PASS 后，再去掉镜像刷新里的 A 股部分。代码默认已去掉；验收期内用 `FIN_DATA_MIRROR_CRON_SOURCES` 把 A 股三源留在 21:00 刷新里，验收通过后删掉这个变量（逐日键集要拿 mirror 对比，mirror 不能先停）。
 
 **公告**只保留 ASPD（`aspd_announcements_daily`，19:00）。`tushare_announcements_daily`（17:30）停用，两者不再同时写 `text_announcement`。开放平台公告目录（`text_catalog_worker`）随 D8 改读 `text_announcement`。
 
@@ -415,6 +415,30 @@ products: [api-025, api-026, api-089, api-141]
 
 - **实时类产品是否保留时效**：不保留，也不标注是否过时（D7）。
 - **是否需要通知下游**：不需要（D7）。
+
+## 9. 实施状态（2026-11-10）
+
+代码在 `cursor/collection-phase0-e705` 分支，部署步骤见 [deploy-collection-task-convergence-20261110.md](./deploy-collection-task-convergence-20261110.md)。
+
+| 项 | 状态 |
+|---|---|
+| 阶段 0 第 1、2 步（D1 / D4 / D5 每个任务只归一处） | 已完成。归属写在 `cron/task_decisions.py`，89 条内置任务空库 seed 为停用（D1 81 条、D4 7 条、D5 1 条）；生产行由 `scripts/apply_task_decisions.py` 分阶段切换，带记录和回滚。`check_task_inventory.py` 报 `collector_overlaps=0`、`product_overlaps=0` |
+| 阶段 0 第 3 步（成功语义） | 已完成。退出码 75 记 `partial`、78 记 `skipped_config`，健康看板按失败计 |
+| 阶段 0 第 4 步（孤儿进程） | 已完成。cron 子进程独立进程组，超时 `killpg` |
+| 阶段 0 第 5 步（只在库里的任务） | 已完成。XTick 与已删除命令的行由 `--phase cleanup` 删除；策略 / Agent 任务迁到 `cron/strategy_crontab.txt` |
+| 阶段 0 第 6 步（限流状态文件） | 已完成。默认路径移出 `/tmp`，每次 Tushare 调用都过限流；生产两个服务仍需显式指向同一文件 |
+| 阶段 0 第 7 步（执行器） | 已完成。实时、长任务、普通三个执行器，线程数可配；实时任务除 `rt_cls_concept_feed` 外已归独立采集服务 |
+| 阶段 0 第 8 步（文档） | 已完成。seed 覆盖 `enabled`、「无写入路径」、「任选其一或组合运行」等说法已按代码更正 |
+| 阶段 0 退出条件 | 已满足。CI 的「One scheduling plane per collector」一步跑 `--fail-on-overlap` |
+| 调度时启用检查 | 已完成。运维在库里停用的行到点即跳过并注销，不必等重启 |
+| D7 去掉批次过期 | 已完成（[PR #304](https://github.com/benking007/ai-agent-platform/pull/304)） |
+| D8 去掉重复存放 | 第一步已完成：A 股日线、每日指标、复权，港股日线，申万行业日线这 5 个主表有自己写入者的数据集，采集时不再拉上游、不再写主表，只按主表已有行发布水位；主表写入者还没写到最近交易日时报未就绪，等下一轮。ETF 日线和复权仍走原路径（`fund_adj` 没有别的调度写入者）。其余记录模式数据集按 8.2 逐个切换，未做 |
+| `mkt_*` 逐行写入堆积 | 已修复（[PR #303](https://github.com/benking007/ai-agent-platform/pull/303)） |
+| 采集间隔按发布节奏（8.1 第 4 项） | 未做。Controller 只有 interval + TTL，没有日历和发布时刻触发；把日更任务的间隔拉长只会增加延迟。随 D6 第 2 步一起做 |
+| D6 Controller 状态迁 MySQL、日历触发、承接同步定义 | 未做，阶段 1、2 的内容 |
+| 阶段 3 其余域、阶段 4 | 未做 |
+
+清单里标「待定」「待确认」的任务（`fund_nav`、`sw_sector`、财务、`us_daily`、`quality_gate`、`hk_daily`、`ops_quality_daily_check`、`cleanup_tables`、`yahoo_cache_preheat`）这次不动，保持生产现状。
 
 ## 附录 A：`check_task_inventory.py` 的重复清单（2026-11-10）
 

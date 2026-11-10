@@ -37,19 +37,19 @@ WHERE definition_key IN (
 ORDER BY definition_key;
 ```
 
-后三行应保持 `registered`、`enabled=0`。`event_a_stock_basic` 与内置 `a_stock_basic` 同时刻，打开会双跑。`event_etf` 与内置 `etf_daily` 同时刻。`event_hk_basic` 与内置 `hk_basic` 同时刻。这三条的活写在 `cron_tasks`，不在 `ops_sync_definitions`。
+2026-11-10 起（D4）后三行也由同步定义调度：`event_a_stock_basic` 接替内置 `a_stock_basic`，`event_etf` 接替 `etf_daily`，`event_hk_basic` 接替 `hk_basic`，同一时刻、同一命令。切换由 `scripts/apply_task_decisions.py` 完成：先 `--phase disable` 停内置行，再 `--phase activate` 激活定义；内置行还开着或还有实例在跑时，激活会被拒绝。切换完成后六行都应是 `active`、`enabled=1`，对应的三条内置行是 `enabled=0`。部署步骤见 [`../deploy-collection-task-convergence-20261110.md`](../deploy-collection-task-convergence-20261110.md)。
 
 改完开关之后要让进程重新注册。`start_scheduler()` 会先 seed（不覆盖开关），再按 `is_current=1 AND enabled=1 AND activation_state='active'` 注册。`cron.scheduler.reload_jobs()` 也会重注册这批定义。做法是重启 fin-data（`deploy.sh restart` 或 `systemctl restart fin-data`）。启动日志里有 `active_sync_definitions=`。不要往 `cron_tasks` 再插 `us_basic` / `us_etf` / `hk_etf_index`：这三条只由同步定义调度，再插一行就是双跑。seed 只补缺失的内置行，已有行的 `enabled` 从不改。
 
-回滚只把对应定义改回 `registered + enabled=0`，然后同样重启。不删镜像，不删主表。
+回滚只把对应定义改回 `registered + enabled=0`，然后同样重启。不删镜像，不删主表。D4 的三条回滚用 `apply_task_decisions.py --apply --phase rollback --record <activate 记录>`，再用 disable 记录恢复内置行，顺序不能反。
 
 ## 谁在写
 
 | 家族 | 生产任务 | 北京时间 | 命令 | 镜像 | 缺席时 |
 | --- | --- | --- | --- | --- | --- |
-| A 股股票 | `cron_tasks.a_stock_basic`，`enabled=1` | 工作日 16:10 | `crawl/crawl_a_stock_basic.py --refresh-statuses`（无 `--backfill`） | `a_stock_basic` | 日更真实刷新 L/D/P，不降级缺席行。手工 `--backfill` 拉齐 L+D+P 且上市行 ≥ 4000，才把缺席股票标成 `unclassified` |
-| A 股 ETF | `cron_tasks.etf_daily`，`enabled=1` | 工作日 16:35 | `crawl/crawl_etf.py` | `etf_basic` / `etf_daily` | 身份 upsert 进主表。缺席 ETF 不降级。跟踪指数留在卫星表 |
-| 港股股票 | `cron_tasks.hk_basic`，`enabled=1` | 每天 16:20 | `crawl/crawl_hk_basic.py`（无 `--backfill`） | `hk_basic` | 日更不降级 core-only。不改 `instrument_type=etf` 的行。手工 `--backfill` 且上市行 ≥ 2000 才降级缺席股票 |
+| A 股股票 | `event_a_stock_basic`（D4 前为 `cron_tasks.a_stock_basic`） | 工作日 16:10 | `crawl/crawl_a_stock_basic.py --refresh-statuses`（无 `--backfill`） | `a_stock_basic` | 日更真实刷新 L/D/P，不降级缺席行。手工 `--backfill` 拉齐 L+D+P 且上市行 ≥ 4000，才把缺席股票标成 `unclassified` |
+| A 股 ETF | `event_etf`（D4 前为 `cron_tasks.etf_daily`） | 工作日 16:35 | `crawl/crawl_etf.py` | `etf_basic` / `etf_daily` | 身份 upsert 进主表。缺席 ETF 不降级。跟踪指数留在卫星表 |
+| 港股股票 | `event_hk_basic`（D4 前为 `cron_tasks.hk_basic`） | 每天 16:20 | `crawl/crawl_hk_basic.py`（无 `--backfill`） | `hk_basic` | 日更不降级 core-only。不改 `instrument_type=etf` 的行。手工 `--backfill` 且上市行 ≥ 2000 才降级缺席股票 |
 | 港股 ETF | `event_hk_etf_index` | 工作日 16:45 | `crawl/crawl_hk_etf_index.py --hkex-list` | `hk_etf_basic` | 合格 ETF ≥ 30 才把缺席的港股 ETF 标成 `other + unclassified`。表头不对、整表数据行少于 1000、合格行为 0：不写主表 |
 | 港股指数 | 无调度 | 手工 | `crawl/crawl_hk_etf_index.py --backfill` | `hk_index_basic` | 要 `TUSHARE_TOKEN`。文档种子只有 HSI / HKTECH / HKAH，过不了 8 行全量对账 |
 | 美股主数据 | `event_us_basic` | 周二至周六 06:00 | `crawl/crawl_us_basic.py --backfill` | `us_basic` | 分页完整且合格行 ≥ 1000 才把缺席的合格美股标成 `other + unclassified`。已经是 `etf` 的行不用 EQ 改回去，也不因没出现在 `us_basic` 而降级 |
