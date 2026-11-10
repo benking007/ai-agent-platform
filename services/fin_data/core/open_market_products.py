@@ -17,6 +17,11 @@ from core.db_connection import get_connection
 from core.open_market_technical import calculate, number, VERSION as TECH_VERSION
 
 MAX_SNAPSHOT_BYTES=16_000_000
+# PyMySQL rewrites executemany into multi-row INSERTs and splits them at
+# Cursor.max_stmt_length (~1 MB), so a batch stays under max_allowed_packet.
+RECORD_INSERT_BATCH=1000
+RECORD_INSERT_SQL='INSERT INTO open_market_record (snapshot_id,record_key,payload,payload_hash) VALUES (%s,%s,%s,%s)'
+VERIFY_SAMPLE_RECORDS=64
 
 SCHEMA = '''
 CREATE TABLE IF NOT EXISTS open_market_snapshot (
@@ -231,9 +236,12 @@ def save_snapshot(dataset, subject, start, end, rows, *, provider='tushare', con
                 (dataset, subject),
             )
         else:
+            batch=[]
             for key,payload in encoded.items():
-                digest=hashlib.sha256((identity+'\n'+key+'\n'+payload).encode()).hexdigest()
-                cur.execute('INSERT INTO open_market_record (snapshot_id,record_key,payload,payload_hash) VALUES (%s,%s,%s,%s)',(identity,key,payload,digest))
+                batch.append((identity,key,payload,hashlib.sha256((identity+'\n'+key+'\n'+payload).encode()).hexdigest()))
+                if len(batch)>=RECORD_INSERT_BATCH:
+                    cur.executemany(RECORD_INSERT_SQL,batch);batch=[]
+            if batch:cur.executemany(RECORD_INSERT_SQL,batch)
         cur.execute('INSERT INTO open_market_snapshot (snapshot_id,dataset,subject,start_date,end_date,captured_at,row_count,provider) VALUES (%s,%s,%s,%s,%s,%s,%s,%s)',
                     (identity,dataset,subject,iso(start),iso(end),captured_at or datetime.now(timezone.utc).isoformat(),len(encoded),provider))
         coverage_meta = {
@@ -296,6 +304,33 @@ def snapshot(dataset, subject, start, end, *, connection=None):
             records.append(verified_payload(header['snapshot_id'],row))
         if len(records)!=header['row_count']:raise ProductUnavailable('Snapshot row count mismatch')
         return records
+    finally:
+        if owned:conn.close()
+
+
+def verify_written_snapshot(snapshot_id, *, sample=VERIFY_SAMPLE_RECORDS, connection=None):
+    """Collector-side check of a snapshot this process just wrote; returns its row count.
+
+    Readers still verify every payload through ``snapshot()``. Here the manifest
+    count and byte bound are checked in SQL and only ``sample`` payload hashes are
+    recomputed, so a collector does not read back the whole window it wrote.
+    """
+    owned=connection is None
+    conn=connection or get_connection()
+    try:
+        cur=conn.cursor()
+        cur.execute('SELECT row_count FROM open_market_snapshot WHERE snapshot_id=%s',(snapshot_id,))
+        header=cur.fetchone()
+        if not header or type(header['row_count']) is not int or not 0<=header['row_count']<=200000:raise ProductUnavailable('Invalid snapshot manifest size')
+        from core.db_config import is_mysql
+        byte_length='LENGTH(payload)' if is_mysql() else 'LENGTH(CAST(payload AS BLOB))'
+        cur.execute('SELECT COUNT(*) AS n,COALESCE(SUM('+byte_length+'),0) AS bytes FROM open_market_record WHERE snapshot_id=%s',(snapshot_id,))
+        measured=cur.fetchone()
+        if measured['n']!=header['row_count'] or measured['bytes']>MAX_SNAPSHOT_BYTES:raise ProductUnavailable('Snapshot exceeds bounded size')
+        if sample>0 and header['row_count']:
+            cur.execute('SELECT record_key,payload,payload_hash FROM open_market_record WHERE snapshot_id=%s ORDER BY record_key LIMIT '+str(int(sample)),(snapshot_id,))
+            for row in cur.fetchall():verified_payload(snapshot_id,row)
+        return header['row_count']
     finally:
         if owned:conn.close()
 
