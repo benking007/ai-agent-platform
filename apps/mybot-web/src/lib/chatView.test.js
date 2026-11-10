@@ -542,6 +542,9 @@ test('chat uses an icon rail, floating glass chip/composer and enter-to-send', (
   );
   assert.match(css, /\.bubble\.user\s*\{[^}]*background:\s*var\(--user\)/s);
   assert.match(css, /\.bubble\.user\s*\{[^}]*color:\s*var\(--user-ink,\s*#fff\)/s);
+  assert.match(css, /\.bubble\.user\s*\{[^}]*border-radius:\s*9999px/s);
+  assert.doesNotMatch(css, /\.bubble\.user\s*\{[^}]*border-radius:\s*var\(--thread-radius\)/s);
+  assert.match(css, /\.bubble\.bot\s*\{[^}]*border-radius:\s*var\(--thread-radius\)/s);
   assert.match(css, /\.bubble\s*\{[^}]*font-size:\s*var\(--thread-body\)/s);
   assert.match(css, /\.composer input,\s*\.composer textarea\s*\{[^}]*font-size:\s*var\(--thread-body\)/s);
   assert.match(css, /\.empty-chat\s*\{[^}]*font-size:\s*var\(--thread-body\)/s);
