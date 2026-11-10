@@ -124,6 +124,16 @@ STRATEGY_OR_AGENT = {
 }
 ACTIVE_SYNC_DEFINITIONS = {"event_us_basic@1", "event_us_etf@1", "event_hk_etf_index@1"}
 SYNC_SERVED_COMMANDS = {"us_basic", "us_etf", "hk_etf_index"}
+# D4: master data moves to the versioned sync definitions; the builtin task is stopped first.
+D4_BUILTIN_TO_DEFINITION = {
+    "a_stock_basic": "event_a_stock_basic@1", "hk_basic": "event_hk_basic@1", "etf_daily": "event_etf@1",
+    "fina_event_daily": "event_fina@1", "hsgt_daily": "event_hsgt@1", "block_trade_daily": "event_block_trade@1",
+    "rate_daily": "event_rate@1",
+}
+D4_DEFINITION_TO_BUILTIN = {definition: builtin for builtin, definition in D4_BUILTIN_TO_DEFINITION.items()}
+# D5: the A-share daily trio has one writer (ops_incremental_daily); announcements come from ASPD only.
+D5_RETIRED_A_DAILY_DEFINITIONS = {"a_eod_bundle@1", "a_daily@1", "a_daily_basic@1", "adj_factor@1", "conditional_repair@1"}
+D5_RETIRED_ANNOUNCEMENT_TASKS = {"tushare_announcements_daily"}
 
 COLUMNS = ["编号", "决定", "建议", "建议理由", "中文名称", "平面", "任务ID", "触发", "代码默认启用",
            "生产启用", "生产触发", "超时秒", "涉及产品", "命令签名", "重复情况"]
@@ -193,6 +203,10 @@ def suggestion(task: dict[str, Any], manifest_products: set[int], manifest_signa
         source_id = task.get("source_id") or task_id
         if source_id.startswith("xtick") and not task.get("enabled_default"):
             return "删除", "XTick 已停更，代码默认停用"
+        if source_id in D4_BUILTIN_TO_DEFINITION:
+            return "停用", f"D4：改由同步定义 {D4_BUILTIN_TO_DEFINITION[source_id]} 调度，先停本任务再启用定义"
+        if source_id in D5_RETIRED_ANNOUNCEMENT_TASKS:
+            return "停用", "D5：公告只保留 ASPD（aspd_announcements_daily）"
         if task["signature"] in manifest_signatures:
             return "停用", "D1：同一采集器已由独立采集服务调度"
         if products and products <= manifest_products:
@@ -216,16 +230,20 @@ def suggestion(task: dict[str, Any], manifest_products: set[int], manifest_signa
             return "保留", "生产已启用"
         if task.get("readiness") == "blocked":
             return "待定", "readiness=blocked，尚不能启用"
-        if task_id.startswith("event_"):
-            return "待定", "D4：与 APScheduler 内置任务二选一"
+        if task_id in D4_DEFINITION_TO_BUILTIN:
+            return "启用", f"D4：主数据改由同步定义调度，先停内置任务 {D4_DEFINITION_TO_BUILTIN[task_id]}"
+        if task_id in D5_RETIRED_A_DAILY_DEFINITIONS:
+            return "停用", "D5：A 股日线唯一写入者为盘后增量，本定义保持不启用"
         if task_id == "quality_gate@1":
             return "待定", "与进程内每日质量检查二选一"
-        return "待定", "D5：A 股 / 港股日线唯一写入者"
+        if task_id == "hk_daily@1":
+            return "待定", "港股日线写入者另行收敛（mirror_hk_daily 有 3 个写入者）"
+        return "待定", "不在 D5 范围内，写入者另行确定"
     if plane == "inprocess_hardcoded":
         if task_id.startswith("ops_incremental_daily"):
-            return "保留", "D5 建议作为 A 股日线唯一写入者"
+            return "保留", "D5：A 股日线唯一写入者"
         if task_id == "data_mirror_daily_refresh":
-            return "待定", "D5：与盘后增量重复写日线"
+            return "改造", "D5：去掉 A 股日线、每日指标、复权部分，保留港股和申万行业"
         return "待定", "与同步定义 quality_gate 二选一"
     if plane == "system_crontab":
         command = task.get("command", "")
@@ -348,7 +366,7 @@ def write_markdown(rows: list[dict[str, Any]], path: Path, *, from_db: bool) -> 
         "# fin-data 任务勾选清单",
         "",
         "由 `scripts/export_task_checklist.py` 生成，不要手改本文件里的数据列；在「决定」列填写"
-        "「保留 / 停用 / 删除 / 迁出」，或直接在同名 CSV 里填写。"
+        "「保留 / 停用 / 启用 / 改造 / 删除 / 迁出」，或直接在同名 CSV 里填写。"
         "「建议」按复盘文档 §8 的决策记录预填，仅供参考。",
         "",
         "生产启用状态：" + ("已从生产 `cron_tasks` 只读导出。" if from_db else

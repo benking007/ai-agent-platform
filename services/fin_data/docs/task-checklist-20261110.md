@@ -1,10 +1,10 @@
 # fin-data 任务勾选清单
 
-由 `scripts/export_task_checklist.py` 生成，不要手改本文件里的数据列；在「决定」列填写「保留 / 停用 / 删除 / 迁出」，或直接在同名 CSV 里填写。「建议」按复盘文档 §8 的决策记录预填，仅供参考。
+由 `scripts/export_task_checklist.py` 生成，不要手改本文件里的数据列；在「决定」列填写「保留 / 停用 / 启用 / 改造 / 删除 / 迁出」，或直接在同名 CSV 里填写。「建议」按复盘文档 §8 的决策记录预填，仅供参考。
 
 生产启用状态：本版只含代码和配置中的定义，「生产启用」「生产触发」为空，也没有「仅生产库」的行；在生产主机执行 `python3 scripts/export_task_checklist.py --from-db --csv ... --markdown ...` 补齐。
 
-建议汇总：保留 231，停用 81，待定 20，迁出 14，删除 8，待确认 2
+建议汇总：保留 223，停用 94，迁出 14，删除 8，待定 7，启用 7，待确认 2，改造 1
 
 ## APScheduler 内置任务（151）
 
@@ -26,7 +26,7 @@
 | 14 |  | 保留 |  | ASPD研报列表入库 | aspd_research_daily | 30 18 * * 0-4 | 是 |  |  |
 | 15 |  | 保留 |  | ASPD一致预期入库 | aspd_consensus_daily | 30 19 * * 0-4 | 是 |  |  |
 | 16 |  | 保留 |  | ASPD巨潮公告入库 | aspd_announcements_daily | 0 19 * * 0-4 | 是 |  |  |
-| 17 |  | 保留 |  | tushare公告离线沉淀 | tushare_announcements_daily | 30 17 * * * | 是 |  |  |
+| 17 |  | 停用 | D5：公告只保留 ASPD（aspd_announcements_daily） | tushare公告离线沉淀 | tushare_announcements_daily | 30 17 * * * | 是 |  |  |
 | 18 |  | 保留 |  | ASPD F10公司资料入库 | aspd_f10_daily | 0 20 * * 0-4 | 是 |  |  |
 | 19 |  | 保留 |  | 红K短波-周三盘中选股建仓 | redk_weekly_buy | 30 10 * * 2 | 是 |  |  |
 | 20 |  | 保留 |  | 红K短波-盘中风控(10:00/11:00) | redk_daily_check | 0 10,11 * * 0-4 | 是 |  |  |
@@ -38,20 +38,20 @@
 | 26 |  | 保留 |  | 贵金属快照新鲜度巡检 | gold_pm_freshness | 30 9 * * 0-4 | 是 |  |  |
 | 27 |  | 保留 |  | 贵金属每日晨报 | gold_daily_brief | 50 8 * * 0-4 | 是 |  |  |
 | 28 |  | 保留 |  | 债券日快照 | bond_daily | 40 8 * * 0-4 | 是 |  |  |
-| 29 |  | 保留 |  | 南向资金增量入库 | hsgt_daily | 20 8 * * 0-4 | 是 |  | 版本化同步定义:event_hsgt@1 |
-| 30 |  | 保留 |  | 大宗交易增量入库 | block_trade_daily | 40 17 * * 0-4 | 是 |  | 版本化同步定义:event_block_trade@1 |
-| 31 |  | 保留 |  | Shibor/LPR/国债曲线增量入库 | rate_daily | 45 17 * * 0-4 | 是 |  | 版本化同步定义:event_rate@1 |
-| 32 |  | 保留 |  | 财务事件增量 | fina_event_daily | 25 17 * * 0-4 | 是 |  | 版本化同步定义:event_fina@1 |
+| 29 |  | 停用 | D4：改由同步定义 event_hsgt@1 调度，先停本任务再启用定义 | 南向资金增量入库 | hsgt_daily | 20 8 * * 0-4 | 是 |  | 版本化同步定义:event_hsgt@1 |
+| 30 |  | 停用 | D4：改由同步定义 event_block_trade@1 调度，先停本任务再启用定义 | 大宗交易增量入库 | block_trade_daily | 40 17 * * 0-4 | 是 |  | 版本化同步定义:event_block_trade@1 |
+| 31 |  | 停用 | D4：改由同步定义 event_rate@1 调度，先停本任务再启用定义 | Shibor/LPR/国债曲线增量入库 | rate_daily | 45 17 * * 0-4 | 是 |  | 版本化同步定义:event_rate@1 |
+| 32 |  | 停用 | D4：改由同步定义 event_fina@1 调度，先停本任务再启用定义 | 财务事件增量 | fina_event_daily | 25 17 * * 0-4 | 是 |  | 版本化同步定义:event_fina@1 |
 | 33 |  | 保留 |  | 财务三大表增量 | financial_statement_daily | 10 18 * * 0-4 | 是 |  |  |
 | 34 |  | 保留 |  | 本地财务数据新鲜度巡检 | local_freshness | 5 9 * * * | 是 |  |  |
 | 35 |  | 保留 |  | fund_market_snapshot | fund_market_snapshot | 42 8 * * 0-4 | 是 |  |  |
 | 36 |  | 保留 |  | A股智能日报-盘初预览 | a_share_market_preview | 5 9 * * 0-4 | 是 |  |  |
 | 37 |  | 保留 |  | A股市场快照-收盘版 | a_share_market_snapshot | 30 16 * * 0-4 | 是 |  |  |
-| 38 |  | 保留 |  | 港股基础信息增量 | hk_basic | 20 16 * * * | 是 |  | 版本化同步定义:event_hk_basic@1 |
+| 38 |  | 停用 | D4：改由同步定义 event_hk_basic@1 调度，先停本任务再启用定义 | 港股基础信息增量 | hk_basic | 20 16 * * * | 是 |  | 版本化同步定义:event_hk_basic@1 |
 | 39 |  | 保留 |  | 港股ETF日线 | hk_etf_daily | 20 21 * * 0-4 | 是 |  |  |
 | 40 |  | 保留 |  | 港股红K线统计 | hk_kline_stats | 40 22 * * 0-4 | 是 |  |  |
-| 41 |  | 保留 |  | A股股票状态刷新 | a_stock_basic | 10 16 * * 0-4 | 是 |  | 版本化同步定义:event_a_stock_basic@1 |
-| 42 |  | 保留 |  | ETF基础与日线增量 | etf_daily | 35 16 * * 0-4 | 是 |  | 版本化同步定义:event_etf@1 |
+| 41 |  | 停用 | D4：改由同步定义 event_a_stock_basic@1 调度，先停本任务再启用定义 | A股股票状态刷新 | a_stock_basic | 10 16 * * 0-4 | 是 |  | 版本化同步定义:event_a_stock_basic@1 |
+| 42 |  | 停用 | D4：改由同步定义 event_etf@1 调度，先停本任务再启用定义 | ETF基础与日线增量 | etf_daily | 35 16 * * 0-4 | 是 |  | 版本化同步定义:event_etf@1 |
 | 43 |  | 保留 |  | 东财机构买卖-盘后T日刷新 | eastmoney_org_trade_eod | 0 17 * * 0-4 | 是 |  |  |
 | 44 |  | 保留 |  | A股智能日报-盘后定稿 | a_share_market_evening | 35 20 * * 0-4 | 是 |  |  |
 | 45 |  | 保留 |  | 债券快照新鲜度巡检 | bond_freshness | 30 9 * * 0-4 | 是 |  |  |
@@ -186,36 +186,36 @@
 
 | 编号 | 决定 | 建议 | 建议理由 | 中文名称 | 任务ID | 触发 | 代码默认启用 | 生产启用 | 重复情况 |
 |---|---|---|---|---|---|---|---|---|---|
-| 167 |  | 保留 | D5 建议作为 A 股日线唯一写入者 | A 股日线盘后增量（15:10） | ops_incremental_daily_1510 | 10 15 * * 0-5 | 是 |  |  |
-| 168 |  | 保留 | D5 建议作为 A 股日线唯一写入者 | A 股日线盘后增量（16:40） | ops_incremental_daily_1640 | 40 16 * * 0-5 | 是 |  |  |
-| 169 |  | 保留 | D5 建议作为 A 股日线唯一写入者 | A 股日线盘后增量（22:10） | ops_incremental_daily_2210 | 10 22 * * 0-5 | 是 |  |  |
+| 167 |  | 保留 | D5：A 股日线唯一写入者 | A 股日线盘后增量（15:10） | ops_incremental_daily_1510 | 10 15 * * 0-5 | 是 |  |  |
+| 168 |  | 保留 | D5：A 股日线唯一写入者 | A 股日线盘后增量（16:40） | ops_incremental_daily_1640 | 40 16 * * 0-5 | 是 |  |  |
+| 169 |  | 保留 | D5：A 股日线唯一写入者 | A 股日线盘后增量（22:10） | ops_incremental_daily_2210 | 10 22 * * 0-5 | 是 |  |  |
 | 170 |  | 待定 | 与同步定义 quality_gate 二选一 | 每日数据质量检查 | ops_quality_daily_check | 30 23 * * * | 是 |  |  |
-| 171 |  | 待定 | D5：与盘后增量重复写日线 | Tushare 镜像日终刷新（A 股/港股日线、指标、复权、申万行业） | data_mirror_daily_refresh | 0 21 * * mon-fri | 是 |  |  |
+| 171 |  | 改造 | D5：去掉 A 股日线、每日指标、复权部分，保留港股和申万行业 | Tushare 镜像日终刷新（A 股/港股日线、指标、复权、申万行业） | data_mirror_daily_refresh | 0 21 * * mon-fri | 是 |  |  |
 
 ## 版本化同步定义（21）
 
 | 编号 | 决定 | 建议 | 建议理由 | 中文名称 | 任务ID | 触发 | 代码默认启用 | 生产启用 | 重复情况 |
 |---|---|---|---|---|---|---|---|---|---|
-| 172 |  | 待定 | D5：A 股 / 港股日线唯一写入者 | A 股日终三件套（日线、每日指标、复权） | a_eod_bundle@1 | 5 21 * * 0-4 | 否 |  |  |
-| 173 |  | 待定 | D5：A 股 / 港股日线唯一写入者 | A 股日线（三件套子项） | a_daily@1 | 手动 | 否 |  |  |
-| 174 |  | 待定 | D5：A 股 / 港股日线唯一写入者 | A 股每日指标（三件套子项） | a_daily_basic@1 | 手动 | 否 |  |  |
-| 175 |  | 待定 | D5：A 股 / 港股日线唯一写入者 | A 股复权因子（三件套子项） | adj_factor@1 | 手动 | 否 |  |  |
-| 176 |  | 待定 | D5：A 股 / 港股日线唯一写入者 | 港股日线 | hk_daily@1 | 20 20 * * 0-4 | 否 |  |  |
+| 172 |  | 停用 | D5：A 股日线唯一写入者为盘后增量，本定义保持不启用 | A 股日终三件套（日线、每日指标、复权） | a_eod_bundle@1 | 5 21 * * 0-4 | 否 |  |  |
+| 173 |  | 停用 | D5：A 股日线唯一写入者为盘后增量，本定义保持不启用 | A 股日线（三件套子项） | a_daily@1 | 手动 | 否 |  |  |
+| 174 |  | 停用 | D5：A 股日线唯一写入者为盘后增量，本定义保持不启用 | A 股每日指标（三件套子项） | a_daily_basic@1 | 手动 | 否 |  |  |
+| 175 |  | 停用 | D5：A 股日线唯一写入者为盘后增量，本定义保持不启用 | A 股复权因子（三件套子项） | adj_factor@1 | 手动 | 否 |  |  |
+| 176 |  | 待定 | 港股日线写入者另行收敛（mirror_hk_daily 有 3 个写入者） | 港股日线 | hk_daily@1 | 20 20 * * 0-4 | 否 |  |  |
 | 177 |  | 待定 | readiness=blocked，尚不能启用 | 基金净值 | fund_nav@1 | 35 21 * * 0-4 | 否 |  |  |
 | 178 |  | 待定 | readiness=blocked，尚不能启用 | 申万行业日线 | sw_sector@1 | 45 21 * * 0-4 | 否 |  |  |
-| 179 |  | 待定 | D5：A 股 / 港股日线唯一写入者 | 美股日线 | us_daily@2 | 0 10 * * 1-5 | 否 |  |  |
+| 179 |  | 待定 | 不在 D5 范围内，写入者另行确定 | 美股日线 | us_daily@2 | 0 10 * * 1-5 | 否 |  |  |
 | 180 |  | 待定 | readiness=blocked，尚不能启用 | 财务报表与财务指标 | financial@1 | 20 17 * * 0-4 | 否 |  |  |
-| 181 |  | 待定 | D4：与 APScheduler 内置任务二选一 | A 股主档 | event_a_stock_basic@1 | 10 16 * * 0-4 | 否 |  | APScheduler 内置任务:a_stock_basic |
-| 182 |  | 待定 | D4：与 APScheduler 内置任务二选一 | 港股主档 | event_hk_basic@1 | 20 16 * * * | 否 |  | APScheduler 内置任务:hk_basic |
+| 181 |  | 启用 | D4：主数据改由同步定义调度，先停内置任务 a_stock_basic | A 股主档 | event_a_stock_basic@1 | 10 16 * * 0-4 | 否 |  | APScheduler 内置任务:a_stock_basic |
+| 182 |  | 启用 | D4：主数据改由同步定义调度，先停内置任务 hk_basic | 港股主档 | event_hk_basic@1 | 20 16 * * * | 否 |  | APScheduler 内置任务:hk_basic |
 | 183 |  | 保留 | 生产已启用 | 港股 ETF / 指数主档 | event_hk_etf_index@1 | 45 16 * * 0-4 | 否 |  | 只有命令、无内置行:hk_etf_index |
 | 184 |  | 保留 | 生产已启用 | 美股主档 | event_us_basic@1 | 0 6 * * 1-5 | 否 |  | 只有命令、无内置行:us_basic |
 | 185 |  | 保留 | 生产已启用 | 美股 ETF 主档 | event_us_etf@1 | 20 6 * * 1-5 | 否 |  | 只有命令、无内置行:us_etf |
-| 186 |  | 待定 | D4：与 APScheduler 内置任务二选一 | A 股 ETF 主档与日线 | event_etf@1 | 35 16 * * 0-4 | 否 |  | APScheduler 内置任务:etf_daily |
-| 187 |  | 待定 | D4：与 APScheduler 内置任务二选一 | 财务事件（分红、回购、流通股） | event_fina@1 | 25 17 * * 0-4 | 否 |  | APScheduler 内置任务:fina_event_daily |
-| 188 |  | 待定 | D4：与 APScheduler 内置任务二选一 | 沪深港通资金流 | event_hsgt@1 | 30 17 * * 0-4 | 否 |  | APScheduler 内置任务:hsgt_daily |
-| 189 |  | 待定 | D4：与 APScheduler 内置任务二选一 | 大宗交易 | event_block_trade@1 | 40 17 * * 0-4 | 否 |  | APScheduler 内置任务:block_trade_daily |
-| 190 |  | 待定 | D4：与 APScheduler 内置任务二选一 | 利率 | event_rate@1 | 45 17 * * 0-4 | 否 |  | APScheduler 内置任务:rate_daily |
-| 191 |  | 待定 | D5：A 股 / 港股日线唯一写入者 | A 股日线条件修复 | conditional_repair@1 | 10 22 * * 0-4 | 否 |  |  |
+| 186 |  | 启用 | D4：主数据改由同步定义调度，先停内置任务 etf_daily | A 股 ETF 主档与日线 | event_etf@1 | 35 16 * * 0-4 | 否 |  | APScheduler 内置任务:etf_daily |
+| 187 |  | 启用 | D4：主数据改由同步定义调度，先停内置任务 fina_event_daily | 财务事件（分红、回购、流通股） | event_fina@1 | 25 17 * * 0-4 | 否 |  | APScheduler 内置任务:fina_event_daily |
+| 188 |  | 启用 | D4：主数据改由同步定义调度，先停内置任务 hsgt_daily | 沪深港通资金流 | event_hsgt@1 | 30 17 * * 0-4 | 否 |  | APScheduler 内置任务:hsgt_daily |
+| 189 |  | 启用 | D4：主数据改由同步定义调度，先停内置任务 block_trade_daily | 大宗交易 | event_block_trade@1 | 40 17 * * 0-4 | 否 |  | APScheduler 内置任务:block_trade_daily |
+| 190 |  | 启用 | D4：主数据改由同步定义调度，先停内置任务 rate_daily | 利率 | event_rate@1 | 45 17 * * 0-4 | 否 |  | APScheduler 内置任务:rate_daily |
+| 191 |  | 停用 | D5：A 股日线唯一写入者为盘后增量，本定义保持不启用 | A 股日线条件修复 | conditional_repair@1 | 10 22 * * 0-4 | 否 |  |  |
 | 192 |  | 待定 | 与进程内每日质量检查二选一 | 质量闸门 | quality_gate@1 | 30 23 * * * | 否 |  |  |
 
 ## 独立采集服务（151）

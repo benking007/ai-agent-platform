@@ -19,6 +19,17 @@ def test_every_row_has_a_chinese_name_and_open_platform_builtins_yield_to_the_co
     assert all(row["决定"] == "" for row in rows)
 
 
+def test_master_data_moves_to_sync_definitions_and_each_dataset_keeps_one_writer():
+    by_id = {(row["平面"], row["任务ID"]): row for row in checklist.build_rows()}
+    assert by_id[("APScheduler 内置任务", "a_stock_basic")]["建议"] == "停用"
+    assert by_id[("版本化同步定义", "event_a_stock_basic@1")]["建议"] == "启用"
+    assert by_id[("APScheduler 内置任务", "tushare_announcements_daily")]["建议"] == "停用"
+    assert by_id[("APScheduler 内置任务", "aspd_announcements_daily")]["建议"] == "保留"
+    assert by_id[("版本化同步定义", "a_eod_bundle@1")]["建议"] == "停用"
+    assert by_id[("进程内硬编码", "ops_incremental_daily_1510")]["建议"] == "保留"
+    assert by_id[("进程内硬编码", "data_mirror_daily_refresh")]["建议"] == "改造"
+
+
 def test_database_rows_fill_production_state_and_database_only_tasks(tmp_path):
     rows = checklist.build_rows([
         {"id": 7, "source_id": "ths_flash", "label": "x", "cron_expr": "*/15 * * * *", "enabled": 0, "builtin_key": "ths_flash"},
