@@ -310,6 +310,65 @@ products: [api-025, api-026, api-089, api-141]
 
 ---
 
+## 8. 决策记录
+
+| 编号 | 问题 | 决定（2026-11-10） | 落地方式 |
+|---|---|---|---|
+| D1 | 开放平台产品由谁调度 | 只由独立采集服务（`financial-collection.service`）调度 | 勾选清单中 81 条 APScheduler 内置任务建议「停用」（38 条 `supp_*`、33 条 `mkt_*`、10 条实时 / 日更）；勾选确认后在生产 `cron_tasks` 置 `enabled=0`，再改代码默认值 |
+| D2 | 实时任务与长任务隔离 | 实时任务用单独执行器，长任务限并发 | APScheduler 分三个执行器：实时、长任务、普通，线程数可配置 |
+| D3 | 只在生产库里的任务 | 导出带中文名称的清单，由负责人逐条勾选 | `scripts/export_task_checklist.py`；本版清单见 `docs/task-checklist-20261110.{md,csv}`，生产执行 `--from-db` 补齐生产状态和「仅生产库」的行 |
+| D7 | 开放平台数据按批次过期 | **不再过期**。数据是否可用只看是否覆盖请求窗口，响应带数据截至日期 | 见 8.1 |
+| D8 | 开放平台与主表重复存放 | **不再重复存放**。主表是唯一事实存储，产品只读主表 | 见 8.2 |
+
+D4（主数据用哪套定义）、D5（A 股日线、公告的唯一写入者）、D6（统一执行内核）尚未决定。
+
+### 8.1 去掉批次过期（D7）
+
+现状：过期判断没有集中在一处，而是分散在每个产品族的读函数里，`valid_until <= now` 就抛 `LookupError`，路由转成 50301。
+
+| 产品族 | 读路径上的过期判断 | 类别 |
+|---|---|---|
+| 补充产品（社融、CFETS、EIA、LME、ESG、两融标的等，含 remaining_worker 发布的产品） | `open_products/supplementary_cache.py` 两处 | 非实时 |
+| 公告、研报全文档案 | `announcement_archive.py`、`research_archive.py` 各 6 处 | 非实时 |
+| 研报、新闻元数据，产业链 | `research_native.py`、`text_native.py`、`chain_native.py`，及对应 worker | 非实时 |
+| 基础快照（交易日历、行业、非 A 股主档） | `core/open_platform_bootstrap.py`、`current_industry.py`、`non_a_source_roles.py` | 非实时 |
+| ETF 目录 | `routes/open_etf_directory_routes.py` | 非实时 |
+| 行情快照（`open_market_*`） | 不看 `valid_until`，但要求快照窗口 `end_date >= 请求结束日`，请求结束日默认今天，等于每天必须重写 | 非实时 |
+| 实时行情、实时资金流、ETF 实时 IOPV | `core/open_market_realtime.py`、`stock_flow_market.py`、`etf_realtime.py` | 实时 |
+
+做法：
+
+1. **非实时产品去掉 `valid_until` 判断。** 读路径取最新一份完整批次，只在「没有任何批次」或「批次不覆盖请求窗口」时返回 50301；响应增加数据截至日期（`asOf`）。`valid_until` 列保留但不再参与读判断，后续随表结构收敛删除。
+2. **行情快照改为按水位判断。** 请求结束日晚于最新交易日时，按最新交易日判断覆盖，不再要求快照在今天重写。
+3. **采集服务的触发与过期脱钩。** manifest 的 `ttl_seconds` 不再决定读侧可用性；`interval_seconds` 按源的发布节奏设置（日更每日一次、月更 / 季更按发布日），不再为了赶在过期前重采。
+4. **实时类的处理需要确认**（见 8.3）。
+
+### 8.2 去掉重复存放（D8）
+
+主表是唯一事实存储，开放平台产品只读主表；需要保留历史版本的数据（财务报表修订、公告和研报档案），版本放在主表里，不另存一份。主要重复关系：
+
+| 开放平台存储 | 对应主表 | 现状 |
+|---|---|---|
+| `open_market_record`（`mkt_*` 的 28 个记录模式数据集，以 JSON 存每行） | 个股资金流 `flow_money_flow`、融资融券 `flow_margin`、龙虎榜 `flow_dragon_tiger`、十大股东 `fundamental_top_holder` / `fundamental_top_flow_holder`、分红回购 `fina_dividend` / `fina_repurchase`、日线 `market_daily_kline` 等 | 多数主表为空或已停更（XTick 下线后无写入者），开放平台反而是唯一在更新的副本 |
+| `open_market_record`（另外 5 个，主表水位模式） | `market_daily_kline`、`market_daily_basic`、`market_adj_factor` 等 | 已只存水位，不存数据 |
+| `open_supplementary_batch/fact` | `flow_macro_indicator`、`us_macro_monthly` / `cn_macro_monthly`、`rate_*` | 宏观主表为空或口径不同 |
+| `open_financial_versions` / `open_financial_business` | `fundamental_financial_statement`、`fundamental_fina_indicator` | 两边都在写，来源相同 |
+| `open_announcement_*`、`open_report_text_*`、`open_text_news_batch` | `text_announcement`、`text_research_report`、`text_news_flash` | 两边都在写 |
+| `open_etf_realtime_*`、实时 `open_market_snapshot` | `rt_*_snapshot` | 两套实时存储 |
+
+做法：按数据集逐个切换，每个数据集三步，与阶段 3 合并执行：
+
+1. 采集改为按日增量写主表（主表为空的先一次性回补），写入者唯一。
+2. 产品读路径改读主表，按主表水位判断可用性（即 8.1 的语义）。
+3. 停写开放平台副本，观察期后删表。
+
+先从 `mkt_*` 的 28 个记录模式数据集开始：它们既是重复存放最重的，也是每天整窗重写、拖慢写库的那批。
+
+### 8.3 待确认
+
+- **实时类产品是否保留时效。** 实时行情超过几分钟就不再是「实时」。建议：实时类保留时效判断，但从「直接拒绝」改为「返回最新一笔并标注行情时间和是否过时」，由调用方决定是否使用。需要确认下游能否接受这一变化。
+- **下游调用方清单。** D7 会改变 50301 的触发条件，需要列出依赖 50301 判断「数据未就绪」的调用方，切换前通知。
+
 ## 附录 A：`check_task_inventory.py` 的重复清单（2026-11-10）
 
 ### A.1 已在两个平面同时排程的采集器（10）
