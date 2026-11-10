@@ -19,7 +19,12 @@ from pathlib import Path
 from typing import Any
 
 DEFAULT_GLOBAL_RATE_PER_MIN = 100.0
-DEFAULT_STATE_PATH = "/tmp/fin-data-tushare-global-rate.json"
+# Every process that calls Tushare must share this file. Not under /tmp: a unit
+# with PrivateTmp=true (financial-collection.service) sees a different /tmp and
+# would get its own quota. Production sets FIN_DATA_TUSHARE_LIMITER_STATE explicitly.
+DEFAULT_STATE_PATH = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "tushare-global-rate.json"
+)
 
 
 def _env_float(name: str, default: float) -> float:

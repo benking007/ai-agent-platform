@@ -11,6 +11,12 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from core.db import init_db, upsert_items
 
+
+@pytest.fixture(autouse=True)
+def _isolated_tushare_limiter_state(tmp_path, monkeypatch):
+    if not os.environ.get("FIN_DATA_TUSHARE_LIMITER_STATE"):
+        monkeypatch.setenv("FIN_DATA_TUSHARE_LIMITER_STATE", str(tmp_path / "tushare-rate.json"))
+
 # 测试用样本（与同花顺 API 结构一致）
 SAMPLE_ITEMS = [
     {
