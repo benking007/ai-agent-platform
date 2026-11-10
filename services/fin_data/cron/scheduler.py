@@ -29,13 +29,79 @@ def get_registration_health() -> dict[str, Any]:
     }
 
 
+# 三个执行器互不抢线程：实时任务（至少每 30 分钟一次）不会排在长任务后面，
+# 长任务（超时 >= 3000 秒）最多同时跑 FIN_DATA_CRON_BULK_WORKERS 个，其余排队。
+EXECUTOR_REALTIME = "realtime"
+EXECUTOR_BULK = "bulk"
+EXECUTOR_DEFAULT = "default"
+_EXECUTOR_WORKERS = {
+    EXECUTOR_REALTIME: ("FIN_DATA_CRON_REALTIME_WORKERS", 6),
+    EXECUTOR_BULK: ("FIN_DATA_CRON_BULK_WORKERS", 3),
+    EXECUTOR_DEFAULT: ("FIN_DATA_CRON_DEFAULT_WORKERS", 8),
+}
+REALTIME_MIN_DAILY_FIRES = 48
+BULK_MIN_TIMEOUT_SECONDS = 3000
+
+
+def _executor_workers(name: str) -> int:
+    import os
+
+    env, default = _EXECUTOR_WORKERS[name]
+    raw = os.environ.get(env, "").strip()
+    try:
+        value = int(raw) if raw else default
+    except ValueError:
+        _log.warning("忽略无效的 %s=%r，改用默认 %s", env, raw, default)
+        return default
+    return value if value > 0 else default
+
+
 def get_scheduler():
     global _scheduler
     if _scheduler is None:
+        from apscheduler.executors.pool import ThreadPoolExecutor
         from apscheduler.schedulers.background import BackgroundScheduler
 
-        _scheduler = BackgroundScheduler(timezone="Asia/Shanghai")
+        _scheduler = BackgroundScheduler(
+            timezone="Asia/Shanghai",
+            executors={name: ThreadPoolExecutor(_executor_workers(name)) for name in _EXECUTOR_WORKERS},
+            job_defaults={"coalesce": True, "max_instances": 1},
+        )
     return _scheduler
+
+
+def _daily_fires(cron_expr: str) -> int:
+    """在一个参考交易日（周一）内触发的次数，到 REALTIME_MIN_DAILY_FIRES 即停止计数。"""
+    from datetime import datetime, timedelta
+    from zoneinfo import ZoneInfo
+
+    from apscheduler.triggers.cron import CronTrigger
+
+    zone = ZoneInfo("Asia/Shanghai")
+    trigger = CronTrigger.from_crontab(cron_expr, timezone=zone)
+    start = datetime(2026, 11, 9, tzinfo=zone)
+    end = start + timedelta(days=1)
+    fires, previous, current = 0, None, start - timedelta(microseconds=1)
+    while fires < REALTIME_MIN_DAILY_FIRES:
+        current = trigger.get_next_fire_time(previous, current + timedelta(microseconds=1))
+        if current is None or current >= end:
+            break
+        fires += 1
+        previous = current
+    return fires
+
+
+def task_executor(source_id: str, cron_expr: str) -> str:
+    from cron.cron_store import _TASK_TIMEOUTS
+
+    if _TASK_TIMEOUTS.get(source_id, 1800) >= BULK_MIN_TIMEOUT_SECONDS:
+        return EXECUTOR_BULK
+    try:
+        if _daily_fires(cron_expr) >= REALTIME_MIN_DAILY_FIRES:
+            return EXECUTOR_REALTIME
+    except ValueError:
+        pass
+    return EXECUTOR_DEFAULT
 
 
 def _job_run_task(task_id: int) -> None:
@@ -63,6 +129,7 @@ def _add_task_job(sched, task: dict) -> None:
         id=_task_job_id(task["id"]),
         args=[task["id"]],
         replace_existing=True,
+        executor=task_executor(str(task.get("source_id") or ""), task["cron_expr"]),
         # [2026-08-20] 业务 cron 增加 misfire 宽限：服务重启错过整点后 1h 内补火
         # （此前 29/31/32 因错过整点 + 无宽限从未执行）
         misfire_grace_time=3600,
