@@ -29,6 +29,7 @@ from typing import Any, Optional
 
 from core.db import get_connection, get_db_path
 from cron.child_process import run_child
+from cron.exit_codes import STATUS_BY_EXIT_CODE
 
 _log = logging.getLogger("fin-data.cron")
 
@@ -1618,6 +1619,16 @@ def _run_locked_task(task: dict, cmd: list[str], task_id: int, log_id: Optional[
                 "success",
                 output=out,
                 stderr_output=result.stderr or "",
+                db_path=db_path,
+            )
+        elif result.returncode in STATUS_BY_EXIT_CODE:
+            status = STATUS_BY_EXIT_CODE[result.returncode]
+            update_log(
+                log_id,
+                status,
+                output=out,
+                stderr_output=result.stderr or "",
+                error_msg=_error_with_output(status, out),
                 db_path=db_path,
             )
         else:

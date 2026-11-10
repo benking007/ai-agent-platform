@@ -2,7 +2,9 @@
 
 Tushare jobs read only FIN_DATA_TUSHARE_TOKEN_FILE. When that variable is unset,
 the file is missing, or it has no single token, the process logs the reason and
-exits 0 so APScheduler does not record a failure on every tick.
+exits EXIT_SKIPPED_CONFIG; the scheduler records skipped_config, not success.
+A sweep that runs out of budget, or where more than PARTIAL_FAILURE_RATIO of the
+scopes fail, exits EXIT_PARTIAL and is recorded as partial.
 """
 from __future__ import annotations
 
@@ -14,11 +16,14 @@ import time
 from datetime import date, timedelta
 from pathlib import Path
 
+from cron.exit_codes import EXIT_PARTIAL, EXIT_SKIPPED_CONFIG
+
 from .supplementary_catalog import CATALOG
 
 log = logging.getLogger("fin-data.supplementary-schedule")
 JOBS = {item["job"]: item for item in CATALOG}
 SWEEP_BUDGET_SECONDS = 3000
+PARTIAL_FAILURE_RATIO = 0.1
 _BENIGN = (
     "An unobserved upstream empty result is not a ready dataset",
     "No verified source facts",
@@ -78,9 +83,11 @@ def ranked_codes(conn, product_id, codes):
 
 def sweep(conn, product_id, codes, collect_one, *, budget_seconds, clock=time.time):
     started = clock()
-    stats = {"ok": 0, "empty": 0, "failed": 0, "errors": [], "selected": len(codes)}
-    for code in ranked_codes(conn, product_id, codes):
+    stats = {"ok": 0, "empty": 0, "failed": 0, "errors": [], "selected": len(codes), "unfinished": 0}
+    ordered = ranked_codes(conn, product_id, codes)
+    for index, code in enumerate(ordered):
         if clock() - started > budget_seconds:
+            stats["unfinished"] = len(ordered) - index
             break
         try:
             collect_one(code)
@@ -135,8 +142,19 @@ def _finish_stats(job, stats):
     if stats["ok"] == 0 and stats["empty"] == 0 and stats["failed"] > 0:
         _emit("failed", job=job, **stats)
         return 1
+    if is_partial(stats):
+        _emit("partial", job=job, **stats)
+        return EXIT_PARTIAL
     _emit("ok", job=job, **stats)
     return 0
+
+
+def is_partial(stats):
+    """Budget ran out before every scope, or too many scopes failed."""
+    processed = stats["ok"] + stats["empty"] + stats["failed"]
+    if stats.get("unfinished"):
+        return True
+    return processed > 0 and stats["failed"] / processed > PARTIAL_FAILURE_RATIO
 
 
 def _codes(conn, where):
@@ -475,8 +493,8 @@ def main(argv=None):
         token, reason = load_token()
         if not token:
             log.warning("supplementary cron skipped job=%s reason=%s", args.job, reason)
-            _emit("skipped", job=args.job, reason=reason)
-            return 0
+            _emit("skipped_config", job=args.job, reason=reason)
+            return EXIT_SKIPPED_CONFIG
     try:
         return execute(args.job, token)
     except Exception as exc:

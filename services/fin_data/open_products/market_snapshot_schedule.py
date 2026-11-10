@@ -1,8 +1,11 @@
 """Daily market-snapshot collection. Public requests never call this module.
 
-Tushare jobs exit 0 when no token is configured. A missing mirror table does
-not fail a_daily, industry_daily or hk_daily; collection still publishes the
-snapshot and logs mirror_skipped.
+Tushare jobs exit EXIT_SKIPPED_CONFIG when no token is configured, so the
+scheduler records skipped_config instead of success. A per-symbol sweep that
+runs out of budget, or where more than PARTIAL_FAILURE_RATIO of the symbols
+fail, exits EXIT_PARTIAL. A missing mirror table does not fail a_daily,
+industry_daily or hk_daily; collection still publishes the snapshot and logs
+mirror_skipped.
 """
 from __future__ import annotations
 
@@ -15,7 +18,10 @@ import time
 from datetime import date, timedelta
 from pathlib import Path
 
+from cron.exit_codes import EXIT_PARTIAL, EXIT_SKIPPED_CONFIG
+
 from .market_snapshot_catalog import CATALOG
+from .supplementary_schedule import PARTIAL_FAILURE_RATIO
 
 log = logging.getLogger("fin-data.market-snapshot-schedule")
 JOBS = {item["dataset"]: item for item in CATALOG}
@@ -75,9 +81,10 @@ def run_dataset(spec, *, budget_seconds=SWEEP_BUDGET_SECONDS, today=None):
         _emit("failed", dataset=spec["dataset"], reason="no governed instruments")
         return 1
     started = time.time()
-    stats = {"ok": 0, "empty": 0, "failed": 0, "selected": len(symbols)}
-    for symbol in symbols:
+    stats = {"ok": 0, "empty": 0, "failed": 0, "selected": len(symbols), "unfinished": 0}
+    for index, symbol in enumerate(symbols):
         if time.time() - started > budget_seconds:
+            stats["unfinished"] = len(symbols) - index
             break
         try:
             result = collect_market(spec["dataset"], symbol, start_s, end_s)
@@ -93,6 +100,10 @@ def run_dataset(spec, *, budget_seconds=SWEEP_BUDGET_SECONDS, today=None):
     if stats["ok"] == 0 and stats["empty"] == 0:
         _emit("failed", dataset=spec["dataset"], **stats)
         return 1
+    processed = stats["ok"] + stats["empty"] + stats["failed"]
+    if stats["unfinished"] or stats["failed"] / processed > PARTIAL_FAILURE_RATIO:
+        _emit("partial", dataset=spec["dataset"], start=start_s, end=end_s, **stats)
+        return EXIT_PARTIAL
     _emit("ok", dataset=spec["dataset"], start=start_s, end=end_s, **stats)
     return 0
 
@@ -104,8 +115,8 @@ def main(argv=None):
     spec = JOBS[args.dataset]
     if spec["needs_token"] and not token_ready():
         log.warning("market snapshot skipped dataset=%s reason=Tushare token is not configured", spec["dataset"])
-        _emit("skipped", dataset=spec["dataset"], reason="Tushare token is not configured")
-        return 0
+        _emit("skipped_config", dataset=spec["dataset"], reason="Tushare token is not configured")
+        return EXIT_SKIPPED_CONFIG
     try:
         return run_dataset(spec)
     except Exception as exc:

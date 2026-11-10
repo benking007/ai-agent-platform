@@ -8,6 +8,8 @@ from pathlib import Path
 
 import pytest
 
+from cron.exit_codes import EXIT_SKIPPED_CONFIG
+
 ROOT = Path(__file__).resolve().parents[1]
 PRODUCTS = {
     19, 25, 26, 27, 28, 89, 94, 101, 102, 105, 106, 107, 110, 111, 113, 116, 118,
@@ -77,9 +79,9 @@ def test_missing_token_skips_without_collecting(monkeypatch, capsys):
 
     monkeypatch.setattr("scripts.open_market_runtime.collect_market", boom)
     from open_products.market_snapshot_schedule import main
-    assert main(["stock_top"]) == 0
+    assert main(["stock_top"]) == EXIT_SKIPPED_CONFIG
     payload = json.loads(capsys.readouterr().out)
-    assert payload["status"] == "skipped"
+    assert payload["status"] == "skipped_config"
     assert "token" in payload["reason"]
 
 
