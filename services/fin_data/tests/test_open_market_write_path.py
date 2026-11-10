@@ -112,3 +112,26 @@ def test_collect_market_does_not_read_back_record_payloads(source,monkeypatch):
     result=runtime.collect_market('hk_metrics','00700.HK','2016-11-01','2026-10-31')
     assert result['quality']['status']=='ready'
     assert result['quality']['row_count']==6
+
+
+def test_collector_never_writes_main_table_datasets(source,monkeypatch):
+    _,path=source
+    import scripts.open_market_runtime as runtime
+    import crawl.crawl_open_market_products as crawler
+    monkeypatch.setattr(runtime,'get_connection',lambda:get_connection(db_path=path))
+
+    def upstream(*_args,**_kwargs):
+        raise AssertionError('main-table datasets have their own writer')
+    monkeypatch.setattr(crawler,'collect',upstream)
+    local=[{'ts_code':'000001.SZ','trade_date':'2026-11-05','close':10}]
+    monkeypatch.setattr(store,'canonical_dataset_rows',lambda *_a:local)
+    result=runtime.collect_market('a_daily','000001.SZ','2026-11-05','2026-11-06')
+    assert result['quality']['row_count']==1
+
+    monkeypatch.setattr(store,'canonical_dataset_rows',lambda *_a:[])
+    with closing(get_connection(db_path=path)) as conn:
+        before=conn.execute('SELECT COUNT(*) AS n FROM open_market_snapshot').fetchone()['n']
+    with pytest.raises(ValueError,match='not attested'):
+        runtime.collect_market('hk_daily','00700.HK','2026-11-02','2026-11-06')
+    with closing(get_connection(db_path=path)) as conn:
+        assert conn.execute('SELECT COUNT(*) AS n FROM open_market_snapshot').fetchone()['n']==before

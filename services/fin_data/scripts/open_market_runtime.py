@@ -69,38 +69,47 @@ def financial(kind,symbol,start,end):
     return quality(count,start,end,'tushare:'+API_NAMES[kind],'tushare-archive-v1',observed_at=str(row['observed_at']))
 
 
+_SESSION_DATASETS = {'a_daily','a_daily_basic','a_factor','hk_daily','hk_factor','index_daily','industry_daily','market_daily','market_limits'}
+
+
+def _require_closed_session(dataset, start, end):
+    # HK holidays differ from Shanghai. A mainland closed day cannot attest
+    # an empty HK result, and a wide missing history is never a closed day.
+    market_code='HK' if dataset.startswith('hk_') else 'SH'
+    if start!=end:raise ValueError('Empty multi-session market history is not attested')
+    with get_connection() as conn:
+        cur=conn.cursor();cur.execute('SELECT is_trade_day FROM core_trade_calendar WHERE market=%s AND trade_date=%s',(market_code,end));day=cur.fetchone()
+    if not day or day['is_trade_day']!=0:raise ValueError('Empty market observation is not a verified closed session')
+
+
 def collect_market(dataset,subject,start,end):
     from crawl.crawl_open_market_products import collect
     if dataset in {'etf_daily','etf_factor'}:start='1990-01-01'
     is_canonical = dataset in market.CANONICAL_BACKED_DATASETS
-    local_rows = market.canonical_dataset_rows(dataset, subject, start, end) if is_canonical else []
-    snapshot_id = None
     watermark_count = None
-    if is_canonical and local_rows:
-        latest_day = max(market.iso(r.get('trade_date')) for r in local_rows if r.get('trade_date'))
-        if latest_day >= end:
-            snapshot_id = market.save_snapshot(dataset, subject, start, end, local_rows, metadata_only=True)
-            watermark_count = len(local_rows)
-    if snapshot_id is None:
-        snapshot_id=collect(dataset,subject,start,end,sync_mirrors=dataset in {'a_daily','a_daily_basic','a_factor','hk_daily','industry_daily'},metadata_only=is_canonical and bool(local_rows))
+    if is_canonical:
+        # The main table has its own writer (ops_incremental_daily for the A-share
+        # trio, data_mirror_daily_refresh for HK and SW); the collector only
+        # publishes a watermark over what is already there.
+        local_rows = market.canonical_dataset_rows(dataset, subject, start, end)
+        if not local_rows:
+            _require_closed_session(dataset, start, end)
+        snapshot_id = market.save_snapshot(dataset, subject, start, end, local_rows, metadata_only=True)
+        watermark_count = len(local_rows)
+    else:
+        snapshot_id = collect(dataset, subject, start, end)
     with get_connection() as conn:
         cur=conn.cursor();cur.execute('SELECT * FROM open_market_snapshot WHERE snapshot_id=%s',(snapshot_id,));batch=dict(cur.fetchone())
     rows=None
     if watermark_count is not None:
         count=watermark_count
-    elif dataset.startswith('rt_') or is_canonical:
-        # Realtime checks need the quotes; canonical watermarks resolve to the authority tables.
+    elif dataset.startswith('rt_'):
+        # Realtime checks need the quotes.
         rows=market.snapshot(dataset,subject,batch['start_date'],batch['end_date']);count=len(rows)
     else:
         count=market.verify_written_snapshot(snapshot_id)
-    if not count and dataset in {'a_daily','a_daily_basic','a_factor','hk_daily','hk_factor','index_daily','industry_daily','market_daily','market_limits'}:
-        # HK holidays differ from Shanghai. A mainland closed day cannot attest
-        # an empty HK result, and a wide missing history is never a closed day.
-        market_code='HK' if dataset.startswith('hk_') else 'SH'
-        if start!=end:raise ValueError('Empty multi-session market history is not attested')
-        with get_connection() as conn:
-            cur=conn.cursor();cur.execute('SELECT is_trade_day FROM core_trade_calendar WHERE market=%s AND trade_date=%s',(market_code,end));day=cur.fetchone()
-        if not day or day['is_trade_day']!=0:raise ValueError('Empty market observation is not a verified closed session')
+    if not count and dataset in _SESSION_DATASETS:
+        _require_closed_session(dataset, start, end)
     result=quality(count,batch['start_date'],batch['end_date'],('ths:' if dataset=='hk_dividends' else 'tushare:')+market.DATASETS[dataset][0],
                    'audited-provider-facts-v1',observed_at=batch['captured_at'],ttl_seconds=180 if dataset.startswith('rt_') else 172800,snapshot_id=snapshot_id)
     if dataset.startswith('rt_'):
