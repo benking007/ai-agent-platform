@@ -176,6 +176,23 @@ def canonical_dataset_rows(dataset, subject, start, end):
                 raise
     return rows
 
+def canonical_session_written(dataset, day):
+    """Whether the main-table writer has written ``day`` for this dataset's market."""
+    source = CANONICAL_BACKED_DATASETS.get(dataset)
+    if source is None:
+        return False
+    from data_mirror._read_source import query_canonical_rows, query_mirror_rows
+    # mirror_adj_factor holds A, HK and US rows with no market filter.
+    queries = (query_canonical_rows,) if source == 'adj_factor' else (query_canonical_rows, query_mirror_rows)
+    for query in queries:
+        try:
+            if query(source, dates=[iso(day)], limit=1):
+                return True
+        except Exception as exc:
+            if 'no such table' not in str(exc).lower() and "doesn't exist" not in str(exc).lower():
+                raise
+    return False
+
 class ProductUnavailable(ValueError):
     """Data coverage is not attested by a completed collection snapshot."""
 

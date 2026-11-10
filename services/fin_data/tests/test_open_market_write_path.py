@@ -123,9 +123,21 @@ def test_collector_never_writes_main_table_datasets(source,monkeypatch):
     def upstream(*_args,**_kwargs):
         raise AssertionError('main-table datasets have their own writer')
     monkeypatch.setattr(crawler,'collect',upstream)
+    with closing(get_connection(db_path=path)) as conn:
+        conn.execute("CREATE TABLE IF NOT EXISTS core_trade_calendar(market TEXT,trade_date TEXT,is_trade_day INTEGER)")
+        conn.execute("INSERT INTO core_trade_calendar VALUES('SH','2026-11-05',1),('SH','2026-11-06',1),('SH','2026-11-07',0)")
+        conn.commit()
     local=[{'ts_code':'000001.SZ','trade_date':'2026-11-05','close':10}]
     monkeypatch.setattr(store,'canonical_dataset_rows',lambda *_a:local)
-    result=runtime.collect_market('a_daily','000001.SZ','2026-11-05','2026-11-06')
+    result=runtime.collect_market('a_daily','000001.SZ','2026-11-05','2026-11-05')
+    assert result['quality']['row_count']==1
+
+    written=set()
+    monkeypatch.setattr(store,'canonical_session_written',lambda _d,day:day in written)
+    with pytest.raises(ValueError,match='not reached 2026-11-06'):
+        runtime.collect_market('a_daily','000001.SZ','2026-11-05','2026-11-07')
+    written.add('2026-11-06')
+    result=runtime.collect_market('a_daily','000001.SZ','2026-11-05','2026-11-07')
     assert result['quality']['row_count']==1
 
     monkeypatch.setattr(store,'canonical_dataset_rows',lambda *_a:[])
@@ -135,3 +147,21 @@ def test_collector_never_writes_main_table_datasets(source,monkeypatch):
         runtime.collect_market('hk_daily','00700.HK','2026-11-02','2026-11-06')
     with closing(get_connection(db_path=path)) as conn:
         assert conn.execute('SELECT COUNT(*) AS n FROM open_market_snapshot').fetchone()['n']==before
+
+
+def test_etf_factor_keeps_the_upstream_path(source,monkeypatch):
+    _,path=source
+    import scripts.open_market_runtime as runtime
+    import crawl.crawl_open_market_products as crawler
+    monkeypatch.setattr(runtime,'get_connection',lambda:get_connection(db_path=path))
+    calls=[]
+
+    def upstream(dataset,subject,start,end,**kwargs):
+        calls.append(kwargs)
+        return store.save_snapshot(dataset,subject,start,end,[{'ts_code':'510300.SH','trade_date':'2026-11-05','adj_factor':1.0}])
+    monkeypatch.setattr(crawler,'collect',upstream)
+    monkeypatch.setattr(store,'canonical_dataset_rows',lambda *_a:[])
+    monkeypatch.setattr(store,'snapshot',lambda *_a,**_k:[{'ts_code':'510300.SH','trade_date':'2026-11-05','adj_factor':1.0}])
+    result=runtime.collect_market('etf_factor','510300.SH','2026-11-05','2026-11-05')
+    assert calls==[{'metadata_only':False}]
+    assert result['quality']['row_count']==1
