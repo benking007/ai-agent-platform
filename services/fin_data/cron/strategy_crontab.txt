@@ -1,0 +1,31 @@
+# fin-data 策略 / Agent 任务的系统 crontab（2026-11-10 起）
+#
+# 这些任务不是数据采集，不再放进 fin-data 的 cron_tasks。命令定义在
+# scripts/run_strategy_job.py，同名任务重入时直接跳过，超时连同子进程组一起杀掉。
+# 安装后再执行 scripts/apply_task_decisions.py --apply --include-migrated，删掉 cron_tasks 里的旧行，
+# 否则 APScheduler 会按旧行报「没有命令」的失败。
+#
+# vixie cron：星期 1-5 = 周一至周五。APScheduler 里 0-4 才是周一至周五；生产旧行若写成 1-5，
+# 实际是周二至周六。scripts/apply_task_decisions.py --plan 会把旧行换算成本文件的写法，安装前逐条核对。
+# 钟点都是北京时间；Debian / Ubuntu 的 cron 不认 CRON_TZ，主机时区必须是 Asia/Shanghai。
+#
+SHELL=/bin/bash
+CRON_TZ=Asia/Shanghai
+ENV_FILE=/root/workspace/ai-agent-platform/services/fin_data/.env
+FIN_DATA_DIR=/root/workspace/ai-agent-platform/services/fin_data
+
+# ---- 行业龙头池 ----
+30 16 * * 1-5 /bin/bash -lc 'set -a; . "$ENV_FILE"; set +a; cd "$FIN_DATA_DIR" && .venv/bin/python3 scripts/run_strategy_job.py industry_leaders_daily >> logs/strategy_jobs.log 2>&1'
+0 9 * * 1 /bin/bash -lc 'set -a; . "$ENV_FILE"; set +a; cd "$FIN_DATA_DIR" && .venv/bin/python3 scripts/run_strategy_job.py industry_leaders_weekly >> logs/strategy_jobs.log 2>&1'
+
+# ---- stock-tracker Agent：选股 → 组合视图 → 次日早盘指南 ----
+0 21 * * 1-5 /bin/bash -lc 'set -a; . "$ENV_FILE"; set +a; cd "$FIN_DATA_DIR" && .venv/bin/python3 scripts/run_strategy_job.py reversal_pick_v2 >> logs/strategy_jobs.log 2>&1'
+30 21 * * 1-5 /bin/bash -lc 'set -a; . "$ENV_FILE"; set +a; cd "$FIN_DATA_DIR" && .venv/bin/python3 scripts/run_strategy_job.py stock_tracker_portfolio_view >> logs/strategy_jobs.log 2>&1'
+0 9 * * 1-5 /bin/bash -lc 'set -a; . "$ENV_FILE"; set +a; cd "$FIN_DATA_DIR" && .venv/bin/python3 scripts/run_strategy_job.py stock_tracker_morning_brief >> logs/strategy_jobs.log 2>&1'
+
+# ---- 模拟盘（services/paper_trade_scheduler）----
+# 代码里没有这三条的钟点，只在生产 cron_tasks 里。--plan 列出生产行；生产启用的，按换算后的
+# 表达式改写钟点、去掉行首「#」再安装；生产停用的保持注释。下面的钟点只是占位。
+# 30 15 * * 3 /bin/bash -lc 'set -a; . "$ENV_FILE"; set +a; cd "$FIN_DATA_DIR" && .venv/bin/python3 scripts/run_strategy_job.py paper_trade_weekly_buy >> logs/strategy_jobs.log 2>&1'
+# 40 15 * * 1-5 /bin/bash -lc 'set -a; . "$ENV_FILE"; set +a; cd "$FIN_DATA_DIR" && .venv/bin/python3 scripts/run_strategy_job.py paper_trade_daily_sell >> logs/strategy_jobs.log 2>&1'
+# 0 16 * * 5 /bin/bash -lc 'set -a; . "$ENV_FILE"; set +a; cd "$FIN_DATA_DIR" && .venv/bin/python3 scripts/run_strategy_job.py paper_trade_weekly_snapshot >> logs/strategy_jobs.log 2>&1'

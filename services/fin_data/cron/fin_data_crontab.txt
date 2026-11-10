@@ -1,8 +1,10 @@
-# fin-data 系统 crontab（updated 2026-11-09）
+# fin-data 系统 crontab（updated 2026-11-10）
 #
 # fin-data 进程内 APScheduler（cron/cron_store.py 的 cron_tasks 表）是 fin-data 采集与维护任务的唯一调度源。
 # BUILTIN_CRON_TASKS / SOURCE_COMMANDS 里已有的命令不要再写进本文件，否则会双跑、并发写同一张表。
-# 这里只放 fin-data 调度器之外的任务：黄金 Agent、iFund 净值与持仓同步、Yahoo SQLite fallback。
+# 这里只放 fin-data 调度器之外的任务：黄金 Agent、Yahoo SQLite fallback。
+# 策略 / Agent 任务（行业龙头、模拟盘、stock-tracker）见 cron/strategy_crontab.txt。
+# iFund 净值与持仓同步属于 iFund 部署，见 cron/external/ifund_crontab.txt，不在本文件。
 #
 # 2026-11-09 起已从本文件删除、改由 APScheduler 调度的命令（主机 live crontab 里若还有，请一并删掉）：
 #   crawl_ths_flash / crawl_yp_topic / crawl_xuangubao_pool / crawl_eastmoney_org_trade /
@@ -40,8 +42,3 @@ FIN_DATA_DIR=/root/workspace/ai-agent-platform/services/fin_data
 
 # fin-data Yahoo SQLite fallback: run only when MySQL cron store is not writable
 0 6 * * 2-6 /bin/bash -lc 'set -a; . "$ENV_FILE"; set +a; cd "$FIN_DATA_DIR"; export PYTHONPATH="$FIN_DATA_DIR"; .venv/bin/python3 -c "from core.db_connection import get_connection; c=get_connection(); assert type(c).__name__==\"_MySQLConnectionWrapper\"; c.execute(\"UPDATE cron_tasks SET updated_at=updated_at WHERE source_id=0x7961686f6f5f63616368655f70726568656174\"); c.rollback(); c.close()" >/dev/null 2>&1 || .venv/bin/python3 -c "from cron.cron_store import run_sqlite_fallback_source_impl; print(run_sqlite_fallback_source_impl(\"yahoo_cache_preheat\"))" >> logs/yahoo_preheat_fallback.log 2>&1'
-# ---- iFund quarterly holdings incremental sync (window-gated) ----
-0 8 * * * /root/workspace/ifund/backend/scripts/quarterly_holdings_sync.sh
-0 20 * * 1-5 cd /root/workspace/ifund/backend && /usr/bin/env IFUND_WORKER_CONCURRENCY=8 venv/bin/python3.12 scripts/daily_nav_sync.py >> /root/workspace/ifund/backend/logs/daily_nav_cron.log 2>&1
-0 8 * * 2-6 cd /root/workspace/ifund/backend && /usr/bin/env IFUND_WORKER_CONCURRENCY=8 venv/bin/python3.12 scripts/daily_nav_sync.py --round morning >> /root/workspace/ifund/backend/logs/daily_nav_cron.log 2>&1
-0 12 * * 2-6 cd /root/workspace/ifund/backend && /usr/bin/env IFUND_WORKER_CONCURRENCY=8 venv/bin/python3.12 scripts/daily_nav_sync.py --round noon >> /root/workspace/ifund/backend/logs/daily_nav_cron.log 2>&1

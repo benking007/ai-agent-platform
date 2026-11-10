@@ -1,0 +1,12 @@
+# iFund 的系统 crontab（2026-11-10 从 cron/fin_data_crontab.txt 移出）
+#
+# 这几条跑的是 /root/workspace/ifund 仓库的脚本，不属于 fin-data。这里只是交接副本：
+# 应合入 iFund 仓库自己的部署配置并由 iFund 维护；合入后删掉本文件。
+# 主机上的 live crontab 不需要因为这次移动而改动，命令和钟点都没变。
+# vixie cron：星期 1-5 = 周一至周五，2-6 = 周二至周六。
+#
+# ---- iFund quarterly holdings incremental sync (window-gated) ----
+0 8 * * * /root/workspace/ifund/backend/scripts/quarterly_holdings_sync.sh
+0 20 * * 1-5 cd /root/workspace/ifund/backend && /usr/bin/env IFUND_WORKER_CONCURRENCY=8 venv/bin/python3.12 scripts/daily_nav_sync.py >> /root/workspace/ifund/backend/logs/daily_nav_cron.log 2>&1
+0 8 * * 2-6 cd /root/workspace/ifund/backend && /usr/bin/env IFUND_WORKER_CONCURRENCY=8 venv/bin/python3.12 scripts/daily_nav_sync.py --round morning >> /root/workspace/ifund/backend/logs/daily_nav_cron.log 2>&1
+0 12 * * 2-6 cd /root/workspace/ifund/backend && /usr/bin/env IFUND_WORKER_CONCURRENCY=8 venv/bin/python3.12 scripts/daily_nav_sync.py --round noon >> /root/workspace/ifund/backend/logs/daily_nav_cron.log 2>&1
