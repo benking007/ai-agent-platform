@@ -39,7 +39,7 @@ def test_actual_esg_does_not_combine_different_periods_or_invent_publication_dat
  with pytest.raises(ValueError,match='publication date'):source.validate_query(93,{'stockCode':'600519','dataSource':1,'beginDate':'2026-01-01'})
 
 
-def test_http_actual_source_expiry_and_unknown_msci_fail_closed(tmp_path,monkeypatch):
+def test_http_actual_source_never_expires_and_unknown_msci_fail_closed(tmp_path,monkeypatch):
  path=str(tmp_path/'signals.db');stamp=load('flow.json')['data']['diff'][0]['f124'];clock=[stamp+1]
  monkeypatch.setattr(source.time,'time',lambda:clock[0])
  with closing(get_connection(db_path=path)) as conn:
@@ -54,11 +54,11 @@ def test_http_actual_source_expiry_and_unknown_msci_fail_closed(tmp_path,monkeyp
   r=client.get(endpoint+'93',params={'query_json':'{"stockCode":"600519","dataSource":1}'});assert r.status_code==200
   assert 'publishDate' not in r.json()['items'][0]
   assert client.get(endpoint+'93',params={'query_json':'{"stockCode":"600519","dataSource":2}'}).status_code==503
-  clock[0]=stamp+120
-  assert client.get(endpoint+'31',params={'query_json':'{"stockCode":"600519"}'}).status_code==503
+  clock[0]=stamp+86400
+  assert client.get(endpoint+'31',params={'query_json':'{"stockCode":"600519"}'}).status_code==200
 
 
-def test_latest_only_compaction_prevents_version_limit_without_reviving_expired(tmp_path,monkeypatch):
+def test_latest_only_compaction_prevents_version_limit_and_serves_latest_past_ttl(tmp_path,monkeypatch):
  path=str(tmp_path/'bounded.db');body=load('flow.json');stamp=body['data']['diff'][0]['f124'];clock=[stamp+1]
  monkeypatch.setattr(source.time,'time',lambda:clock[0])
  with closing(get_connection(db_path=path)) as conn:
@@ -68,7 +68,7 @@ def test_latest_only_compaction_prevents_version_limit_without_reviving_expired(
   assert conn.execute('SELECT COUNT(*) n FROM open_supplementary_batch').fetchone()['n']==2
   assert conn.execute('SELECT COUNT(*) n FROM open_supplementary_fact').fetchone()['n']==2
   clock[0]=stamp+121
-  with pytest.raises(LookupError):cache.read(conn,31,{'stockCode':'600519'})
+  assert cache.read(conn,31,{'stockCode':'600519'})['total']==1
 
 
 def test_production_universe_context_is_bounded_and_manifests_do_not_default_global():

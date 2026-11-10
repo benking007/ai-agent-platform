@@ -13,8 +13,8 @@ def _limiter(path,rate):
 
 def post(client,*,json,**kwargs):
     """No token, URL parameters or provider bodies enter the shared state file."""
-    path=os.getenv('FIN_DATA_TUSHARE_LIMITER_STATE','')
-    if not path:return client.post('https://api.tushare.pro',json=json,**kwargs)
+    from jobs.tushare_global_limiter import DEFAULT_STATE_PATH
+    path=os.getenv('FIN_DATA_TUSHARE_LIMITER_STATE','') or DEFAULT_STATE_PATH
     rate=float(os.getenv('FIN_DATA_TUSHARE_GLOBAL_RATE_PER_MIN','100'))
     if not math.isfinite(rate) or not 0<rate<=10000:raise ValueError('invalid provider quota configuration')
     limiter=_limiter(path,rate);limiter.wait()

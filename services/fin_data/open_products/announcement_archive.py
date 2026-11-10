@@ -110,7 +110,7 @@ LATEST='NOT EXISTS (SELECT 1 FROM open_announcement_archive n WHERE n.announceme
 
 
 def _body(row):
-    if row['valid_until']<=time.time() or hashlib.sha256(row['body_json'].encode()).hexdigest()!=row['body_hash']:raise LookupError('Latest archive invalid/expired')
+    if hashlib.sha256(row['body_json'].encode()).hexdigest()!=row['body_hash']:raise LookupError('Latest archive invalid')
     return json.loads(row['body_json'])
 
 
@@ -139,9 +139,9 @@ def _corpus_integrity(conn,now):
     deletion/count corruption is detected before ranking, including false-empty
     searches; full semantic/hash verification is limited to top-K candidates.
     """
-    manifests=_rows(conn,'SELECT a.version_id,a.body_hash,a.chunk_count,m.posting_count,m.term_mass,m.term_square,m.manifest_hash FROM open_announcement_archive a LEFT JOIN open_announcement_manifest m ON m.version_id=a.version_id WHERE '+LATEST+' AND a.valid_until>%s',(now,))
-    stats=_rows(conn,'SELECT t.version_id,COUNT(*) n,SUM(t.term_count) mass,SUM(t.term_count*t.term_count) square FROM open_announcement_term t JOIN open_announcement_archive a ON a.version_id=t.version_id WHERE '+LATEST+' AND a.valid_until>%s GROUP BY t.version_id',(now,))
-    chunks=_rows(conn,'SELECT c.version_id,COUNT(*) n FROM open_announcement_chunk c JOIN open_announcement_archive a ON a.version_id=c.version_id WHERE '+LATEST+' AND a.valid_until>%s GROUP BY c.version_id',(now,))
+    manifests=_rows(conn,'SELECT a.version_id,a.body_hash,a.chunk_count,m.posting_count,m.term_mass,m.term_square,m.manifest_hash FROM open_announcement_archive a LEFT JOIN open_announcement_manifest m ON m.version_id=a.version_id WHERE '+LATEST,())
+    stats=_rows(conn,'SELECT t.version_id,COUNT(*) n,SUM(t.term_count) mass,SUM(t.term_count*t.term_count) square FROM open_announcement_term t JOIN open_announcement_archive a ON a.version_id=t.version_id WHERE '+LATEST+' GROUP BY t.version_id',())
+    chunks=_rows(conn,'SELECT c.version_id,COUNT(*) n FROM open_announcement_chunk c JOIN open_announcement_archive a ON a.version_id=c.version_id WHERE '+LATEST+' GROUP BY c.version_id',())
     observed={row['version_id']:row for row in stats};counts={row['version_id']:row['n'] for row in chunks}
     for row in manifests:
         identity=[row['version_id'],row['body_hash'],row['chunk_count'],row['posting_count'],row['term_mass'],row['term_square']]
@@ -196,21 +196,21 @@ def read(conn,number,query):
         total=len(bodies);items=[dict(stockCode=x['stockCode'],stockName=x.get('stockName',''),reportPeriodEnd=x['reportPeriodEnd'],publishDate=x['date'],announcementId=str(x['announcementId']),operationalReview=x['operationalReview']) for x in bodies[(page-1)*size:page*size]]
     elif number==170:
         now=time.time()
-        corpus=_rows(conn,'SELECT COUNT(*) n FROM open_announcement_archive a WHERE '+LATEST+' AND a.valid_until>%s',(now,))[0]
+        corpus=_rows(conn,'SELECT COUNT(*) n FROM open_announcement_archive a WHERE '+LATEST,())[0]
         if not corpus['n']:raise LookupError('No currently visible latest search corpus')
         _corpus_integrity(conn,now)
         vector=terms(query['query'])
         if not vector or len(vector)>200:raise ValueError('Sparse query budget')
         # Candidate retrieval uses the term posting PRIMARY KEY, never full-text
-        # scans. Latest-version selection precedes TTL to avoid resurrection.
+        # scans; only the latest version of each document is searched.
         clauses=[];params=[]
         for key,count in vector.items():clauses.append('WHEN %s THEN %s');params.extend((key,count))
         expression='CASE t.term_key '+' '.join(clauses)+' ELSE 0 END'
         sql=('SELECT a.version_id,c.position,SUM(t.term_count*('+expression+'))/c.vector_norm score FROM open_announcement_term t '
              'JOIN open_announcement_chunk c ON c.version_id=t.version_id AND c.position=t.position '
              'JOIN open_announcement_archive a ON a.version_id=c.version_id WHERE t.term_key IN ('+','.join('%s' for _ in vector)+') AND '+LATEST+
-             ' AND a.valid_until>%s GROUP BY a.version_id,c.position,c.vector_norm ORDER BY score DESC,a.version_id,c.position LIMIT 20')
-        matches=_rows(conn,sql,(*params,*vector,now))
+             ' GROUP BY a.version_id,c.position,c.vector_norm ORDER BY score DESC,a.version_id,c.position LIMIT 20')
+        matches=_rows(conn,sql,(*params,*vector))
         if not _rows(conn,'SELECT a.version_id FROM open_announcement_archive a WHERE '+LATEST+' LIMIT 1'):raise LookupError('No archived search corpus')
         ids=list(dict.fromkeys(x['version_id'] for x in matches));docs=_rows(conn,'SELECT * FROM open_announcement_archive WHERE version_id IN ('+','.join('%s' for _ in ids)+')',tuple(ids)) if ids else []
         _verify(conn,docs);bodies={row['version_id']:_body(row) for row in docs};items=[]

@@ -234,7 +234,7 @@ def test_official_eia_tables_use_observation_dates_and_original_units():
 
 
 @pytest.mark.parametrize('new_start,new_end', [('2026-09-01','2026-10-31'),('2026-10-01','2026-10-31')])
-def test_expired_new_version_cannot_resurrect_long_lived_old_facts(local,monkeypatch,new_start,new_end):
+def test_aged_new_version_still_shadows_old_facts(local,monkeypatch,new_start,new_end):
     clock=[1800000000]
     monkeypatch.setattr(cache.time,'time',lambda:clock[0])
     rows=[m.record('sept',{'indCode':150000075,'endDt':'2026-09-30','dataVal':10}),
@@ -244,19 +244,19 @@ def test_expired_new_version_cannot_resurrect_long_lived_old_facts(local,monkeyp
     publish(local,196,[m.record('oct-new',{'indCode':150000075,'endDt':'2026-10-31','dataVal':30})],
             start=new_start,end=new_end,ttl=2)
     clock[0]+=3
-    query={'beginDate':'2026-09-01','endDate':'2026-10-31','pageSize':1}
-    with pytest.raises(LookupError,match='expired'):
-        cache.read(local,196,query)
+    query={'beginDate':'2026-09-01','endDate':'2026-10-31','pageSize':100}
+    values=sorted(item['dataVal'] for item in cache.read(local,196,query)['items'])
+    assert values==([30] if new_start=='2026-09-01' else [10,30])
     app=FastAPI();app.include_router(route.router)
     with TestClient(app) as client:
         response=client.get('/api/open-data/v1/supplementary/196',params={'query_json':json.dumps(query)})
-    assert response.status_code==503 and response.json()['code']==50301
-    # An expired correction only shadows its own actual covered window.
+    assert response.status_code==200
+    # A correction only shadows its own actual covered window.
     if new_start=='2026-10-01':
         assert cache.read(local,196,{'beginDate':'2026-09-01','endDate':'2026-09-30'})['items'][0]['dataVal']==10
 
 
-def test_expired_latest_snapshot_is_not_replaced_by_old_identity_across_scopes(local,monkeypatch):
+def test_aged_latest_snapshot_is_not_replaced_by_old_identity_across_scopes(local,monkeypatch):
     clock=[1800000000]
     monkeypatch.setattr(cache.time,'time',lambda:clock[0])
     for code,name in [('000001','平安银行'),('600519','旧名')]:
@@ -265,12 +265,12 @@ def test_expired_latest_snapshot_is_not_replaced_by_old_identity_across_scopes(l
     publish(local,276,[m.record('600519',{'stockCode':'600519','stockName':'新名'})],
             scope_kind='stock',scope_key='600519',ttl=2)
     clock[0]+=3
-    with pytest.raises(LookupError,match='expired'):
-        cache.read(local,276,{'stockCodes':['000001','600519'],'pageNum':1,'pageSize':1})
+    names={item['stockCode']:item['stockName'] for item in cache.read(local,276,{'stockCodes':['000001','600519']})['items']}
+    assert names=={'000001':'平安银行','600519':'新名'}
     assert cache.read(local,276,{'stockCodes':['000001']})['items'][0]['stockName']=='平安银行'
 
 
-def test_expired_new_method_does_not_fall_back_to_old_fresh_authority(local,monkeypatch):
+def test_aged_new_method_does_not_fall_back_to_old_authority(local,monkeypatch):
     clock=[1800000000]
     monkeypatch.setattr(cache.time,'time',lambda:clock[0])
     row=m.record('a',{'indCode':150000075,'endDt':'2026-10-31','dataVal':10})
@@ -278,8 +278,7 @@ def test_expired_new_method_does_not_fall_back_to_old_fresh_authority(local,monk
     clock[0]+=1
     publish(local,196,[row],ttl=2,method='new-v2')
     clock[0]+=3
-    with pytest.raises(LookupError,match='expired'):
-        cache.read(local,196,{'beginDate':'2026-10-01','endDate':'2026-10-31'})
+    assert cache.read(local,196,{'beginDate':'2026-10-01','endDate':'2026-10-31'})['methods']==['new-v2']
 
 
 def test_fully_superseded_old_expired_batch_does_not_poison_fresh_union(local,monkeypatch):

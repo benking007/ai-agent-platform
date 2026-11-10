@@ -574,7 +574,7 @@ def test_schedule_is_not_enabled_by_this_change():
     assert command[-1] == "crawl/crawl_hk_basic.py"
     assert "--backfill" not in command
     assert "--apply-master" not in command
-    assert BUILTIN_CRON_TASKS["hk_basic"]["enabled"] == 1
+    assert BUILTIN_CRON_TASKS["hk_basic"]["enabled"] == 0
     assert BUILTIN_CRON_TASKS["hk_basic"]["cron_expr"] == "20 16 * * *"
     assert "hk_product_master" not in BUILTIN_CRON_TASKS
     assert "us_basic" not in BUILTIN_CRON_TASKS

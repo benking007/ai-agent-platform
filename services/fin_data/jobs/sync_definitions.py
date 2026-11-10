@@ -261,8 +261,9 @@ SYNC_DEFINITIONS: tuple[SyncDefinition, ...] = (
         "event_a_stock_basic",
         "a_stock_basic",
         "A",
-        # 与 BUILTIN cron_tasks.a_stock_basic 同一时刻。seed 保持 enabled=0，
-        # 真正在跑的是那条内置任务（不带 --backfill，不降级 core-only）。
+        # D4：主档由本定义调度，与原内置任务 a_stock_basic 同一时刻、同一命令
+        # （不带 --backfill，不降级 core-only）。先停内置任务再激活，见
+        # scripts/apply_task_decisions.py。
         "10 16 * * 0-4",
         "crawl:a_stock_basic",
         adapter="legacy_crawl",
@@ -273,7 +274,7 @@ SYNC_DEFINITIONS: tuple[SyncDefinition, ...] = (
             "source_id": "a_stock_basic",
             "completion_probes": [{"table": "a_stock_basic", "date_column": "cached_at"}],
             "apply_master": "listed_snapshot_no_demote",
-            "live_writer": "cron_tasks.a_stock_basic",
+            "live_writer": "sync_definition.event_a_stock_basic",
         },
     ),
     _definition(
@@ -289,8 +290,7 @@ SYNC_DEFINITIONS: tuple[SyncDefinition, ...] = (
         params={
             "source_id": "hk_basic",
             "completion_probes": [{"table": "hk_basic", "date_column": "cached_at"}],
-            # 本定义 seed 后仍是 registered + enabled=0。真正在跑的是已有 cron_tasks。
-            # 那条命令不带 --backfill，所以只做上市范围回写，不降级 core-only。
+            # D4：激活后由本定义调度。命令不带 --backfill，只做上市范围回写，不降级 core-only。
             "apply_master": "listed_snapshot_no_demote",
         },
     ),
@@ -402,11 +402,11 @@ SYNC_DEFINITIONS: tuple[SyncDefinition, ...] = (
         "event_hsgt",
         "hsgt",
         "A_HK",
-        # 活调度是 cron_tasks.hsgt_daily（工作日 08:20，见 cron_store）。
-        # 本版本保持 registered/disabled，不要启用，否则会和内置任务双跑。
-        # 表达式仍是历史 17:30；真要启用必须先发新版本，不能靠改这一行。
-        "30 17 * * 0-4",
+        # v1 是历史 17:30：ggt_daily 当日尚未发布，每天 0 行。v2 与原内置任务
+        # hsgt_daily 一致，下一工作日 08:20 拉上一港股交易日。APScheduler 0=周一。
+        "20 8 * * 0-4",
         "crawl:hsgt_daily",
+        version=2,
         adapter="legacy_crawl",
         api=("tushare.moneyflow_hsgt",),
         params={

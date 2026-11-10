@@ -322,7 +322,7 @@ def query(conn,number,values):
                 if own_conn:c.close()
         for raw in snap_rows:
             if raw.get('method_version')!=VERSION or raw.get('number')!=number or raw.get('scope_code')!=master['code'] or not isinstance(raw.get('row'),dict):raise market.ProductContractError('Aggregate provenance mismatch')
-            if type(raw.get('source_observed_at')) not in {int,float} or raw['source_observed_at']+172800<datetime.now(timezone.utc).timestamp():raise market.ProductUnavailable('Underlying aggregate dependencies expired')
+            if type(raw.get('source_observed_at')) not in {int,float}:raise market.ProductUnavailable('Underlying aggregate provenance missing')
             row=raw['row'];businessday=row.get('reportDate') or row.get('publishDate') or row.get('date')
             if number==145:businessday=row['reportYear']+'-'+{'0103':'03-31','0106':'06-30','0109':'09-30','0112':'12-31'}[row['reportPeriod']]
             if businessday and not start<=businessday<=end:continue

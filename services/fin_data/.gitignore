@@ -18,6 +18,7 @@ data/xueqiu_cookie.txt
 data/agent_memory.json
 data/metals/
 data/metals.collect.lock
+data/cron-locks/
 data/window_factors/
 
 # --- 数据 / 日志 / 缓存（运行时产物） ---

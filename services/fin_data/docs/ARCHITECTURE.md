@@ -217,7 +217,7 @@ Dashboard **不直连 RDS**，经 HTTP 打本服务。
 
 **XTick cron（id 43–50）**：2026-09-04 起全部停用；`BUILTIN_CRON_TASKS` 默认、生产 `cron_tasks` 和 `fin-data-xtick-stop-guard` 保持一致。禁止通过 PATCH 或脚本恢复。
 
-系统 crontab 只放 fin-data 调度器之外的任务（黄金 Agent、iFund 净值同步、Yahoo SQLite fallback），见 `cron/fin_data_crontab.txt`。与 `BUILTIN_CRON_TASKS` 重复的行已于 2026-11-09 删除（kline 22:30 改为内置任务 `kline_stats_recalibrate`）；主机 live crontab 若还有这些行要一并删掉，否则双跑。
+系统 crontab 只放 fin-data 调度器之外的任务：黄金 Agent 和 Yahoo SQLite fallback 见 `cron/fin_data_crontab.txt`，策略 / Agent 任务见 `cron/strategy_crontab.txt`，iFund 的交接副本见 `cron/external/ifund_crontab.txt`。与 `BUILTIN_CRON_TASKS` 重复的行已于 2026-11-09 删除（kline 22:30 改为内置任务 `kline_stats_recalibrate`）；主机 live crontab 若还有这些行要一并删掉，否则双跑。
 
 内置任务只在进程启动时补缺：已有行的 `enabled` 永不改，`label`/`cron_expr` 只在运维没改过时随代码更新（`builtin_seed_hash`）。管理接口改动只重排该任务的 job，不再全量 reload。
 

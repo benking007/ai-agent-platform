@@ -28,6 +28,9 @@ from datetime import datetime, timezone, timedelta
 from typing import Any, Optional
 
 from core.db import get_connection, get_db_path
+from cron.child_process import run_child
+from cron.exit_codes import STATUS_BY_EXIT_CODE
+from cron.task_decisions import disabled_builtin_reason
 
 _log = logging.getLogger("fin-data.cron")
 
@@ -55,9 +58,6 @@ SOURCE_COMMANDS = {
     "eastmoney_org_trade_eod": [_PYTHON, "crawl/crawl_eastmoney_org_trade.py"],
     "emo_mover_interpret": [_PYTHON, "crawl/crawl_emo_mover_interpret.py"],
     "sentiment_popular": [_PYTHON, "crawl/crawl_sentiment_popular.py"],
-    "paper_trade_weekly_buy": [_PYTHON, "-c", "from services.paper_trade_scheduler import weekly_buy_job; print(weekly_buy_job())"],
-    "paper_trade_daily_sell": [_PYTHON, "-c", "from services.paper_trade_scheduler import daily_sell_job; print(daily_sell_job())"],
-    "paper_trade_weekly_snapshot": [_PYTHON, "-c", "from services.paper_trade_scheduler import weekly_snapshot_job; print(weekly_snapshot_job())"],
     "sentiment_analysis": [_PYTHON, "crawl/crawl_sentiment.py"],
     "etf_daily": [_PYTHON, "crawl/crawl_etf.py"],
     # 增量 list_status=L，并回写 core 的上市插入和名称/状态/日期。
@@ -146,92 +146,16 @@ SOURCE_COMMANDS = {
         "from composite_routes.us_temperature import refresh_danjuan_pe_cache;"
         "print(json.dumps(asyncio.run(refresh_danjuan_pe_cache()), ensure_ascii=False))",
     ],
-    # 行业龙头池：每日盘后流水线 / 每周维护建议（dry-run）
-    "industry_leaders_daily": [
-        _PYTHON, "-c",
-        "import json,datetime;"
-        "from industry_leaders import importer;"
-        "d=datetime.date.today().isoformat();"
-        "print(json.dumps(importer.import_all(d), ensure_ascii=False))",
-    ],
-    # ⚠️ DEPRECATED 2026-05-01：低位资金热度 v4 + 龙头多源共振方向判断对但 in_low_position
-    # 门槛卡死，连续 17 个交易日核心池 0 命中。已被 red_k_pick v1 取代。任务保留是为了
-    # 不打断历史日志连续性；jobs.json 中 enabled=0 即可停跑。
-    "stock_tracker_leader_pick": [
-        _PYTHON, "../../agents/stock-tracker/scripts/leader_paper_trade.py",
-    ],
-    # ⚠️ DEPRECATED 2026-06-17：v2 reversal 上线后 red-k 策略暂停（连续 6 周盈亏比
-    # < 2:1，5 周零止盈，详见 stock-tracker/MEMORY.md 第 10 周复盘）。任务保留
-    # 是为了不打断历史日志连续性；cron_tasks 表 enabled=0 即可停跑。
-    "red_k_pick": [_PYTHON, "scripts/red_k_pick.py"],
     # 红K短波策略（deepseek-v4-pro 方案）：周三盘中建仓、盘中多次风控、周五兜底清仓。
     "redk_weekly_buy": ["/bin/bash", "strategies/redk/run_redk_weekly.sh"],
     "redk_daily_check": [_PYTHON, "strategies/redk/daily_stop_check.py"],
     "redk_friday_close": [_PYTHON, "strategies/redk/friday_force_close.py"],
-    # 超跌反转 v2（2026-06-17 启用，取代 red_k_pick v1）
-    # 跑在每日 21:00（盘后 + 财务数据齐备后），输出 JSON 到
-    # stock-tracker/data/reversal_v2_pick_{date}.json。
-    # 哲学：找业绩还在增长的超跌错杀股；7 条入选规则（详见 reports/reversal_v2_strategy.md）
-    # 不传 --date 则脚本默认 today（北京时区）；交易日历会校验，非交易日空跑。
-    "reversal_pick_v2": [
-        _PYTHON,
-        "../../agents/stock-tracker/scripts/reversal_pick_v2.py",
-        "--max-mcap", "1000000",
-    ],
-    # 21:30 周一-五：紧跟 21:00 reversal_pick_v2 + 21:15 ST agent 唤醒之后；
-    # 拉 paper-trade 持仓 / 已平仓 → 计算 NAV / 累计胜率 / 盈亏比 → 写
-    # stock-tracker/data/portfolio_summary.json + 当日 reports/portfolio-summary-{date}.md。
-    # 不依赖外部凭证，直接走 fin-data HTTP。
-    "stock_tracker_portfolio_view": [
-        _PYTHON,
-        "../../agents/stock-tracker/scripts/portfolio_view.py",
-        "--strategy", "reversal", "--version", "v2.0",
-        "--capital", "100000", "--snapshot", "--out", "both",
-    ],
-    # 09:00 周一-五：盘前 30 分钟生成「ST 早盘操作指南」。需要 DINGTALK_WEBHOOK_URL
-    # / IMHUB_SMTP_PASS 等环境变量 → 用 bash 包装并 source /root/.agim/env。
-    # claude / codex CLI 也通过 PATH 解析。
-    "stock_tracker_morning_brief": [
-        "/bin/bash", "-lc",
-        "set -a; [ -f /root/.agim/env ] && . /root/.agim/env; set +a; "
-        f"{_PYTHON} ../../agents/stock-tracker/scripts/morning_brief_v2.py",
-    ],
     # 每日凌晨 3:00 跑表清理：按 cleanup_config.json 的 retention_days 删除旧行，
     # 跑完执行 OPTIMIZE TABLE 把磁盘还给 OS。--apply 启用真实清理。
     "cleanup_tables": [_PYTHON, "scripts/cleanup_tables.py", "--apply"],
-    # XTick 采集自 2026-09-04 起永久硬停；命令仅保留审计，不得 enabled=1。
-    "xtick_news": [_PYTHON, "crawl/crawl_xtick.py", "--task", "news"],
-    "xtick_limitboard": [_PYTHON, "crawl/crawl_xtick.py", "--task", "limitboard"],
-    "xtick_emotion": [_PYTHON, "crawl/crawl_xtick.py", "--task", "emotion"],
-    "xtick_auction": [_PYTHON, "crawl/crawl_xtick.py", "--task", "auction"],
-    "xtick_minute1m": [_PYTHON, "crawl/crawl_xtick.py", "--task", "minute1m"],
-    "xtick_moneyflow": [_PYTHON, "crawl/crawl_xtick.py", "--task", "moneyflow"],
-    "xtick_amount": [_PYTHON, "crawl/crawl_xtick.py", "--task", "amount"],
-    # 已退役的历史命令定义；enabled 必须保持 0，底层入口也会失败关闭。
-    "xtick_fundamental": [
-        "/bin/bash", "-lc",
-        (
-            f"cd {os.path.dirname(os.path.abspath(__file__))}/.. && "
-            f"for t in shareholdercount topholder topflowholder sharecapital; do "
-            f"{_PYTHON} crawl/crawl_xtick.py --task $t --start-date $(date -d '7 days ago' +%F) || true; done"
-        ),
-    ],
     # 每 5 分钟全量 GET/HEAD 探活。脚本带 X-Fin-Data-Probe: 1，
     # query_api 的 usage_stats 中间件会跳过这类监控流量。
     "health_probe": [_PYTHON, "strategies/health_probe.py", "--tier", "safe"],
-    "industry_leaders_weekly": [
-        _PYTHON, "-c",
-        "import json;"
-        "from industry_leaders import store;"
-        "from industry_leaders.importer import (RETIRE_SOFT_BELOW, DEMOTE_TIER1_BELOW, DEMOTE_TIER2_BELOW);"
-        "leads=store.list_leaders(active=True, limit=20000);"
-        "p=[r for r in leads if (float(r.get('score') or 0) >= DEMOTE_TIER1_BELOW and r['tier']>1) "
-        "or (float(r.get('score') or 0) >= DEMOTE_TIER2_BELOW and r['tier']>2)];"
-        "q=[r for r in leads if r['tier']==3 and float(r.get('score') or 0) < RETIRE_SOFT_BELOW];"
-        "print(json.dumps({'suggest_promote':len(p),'suggest_retire':len(q),"
-        "'sample_promote':[{'code':x['stock_code'],'name':x['stock_name'],'score':x['score']} for x in p[:10]],"
-        "'sample_retire':[{'code':x['stock_code'],'name':x['stock_name'],'score':x['score']} for x in q[:10]]}, ensure_ascii=False))",
-    ],
     # ---- OpenAPI 318 项接口全量空表定时采集与维护任务组（7大组 17项） ----
     "rt_a_stock_feed": [_PYTHON, "scripts/open_market_runtime.py", "rt-feed", "--kind", "a"],
     "rt_index_feed": [_PYTHON, "scripts/open_market_runtime.py", "rt-feed", "--kind", "index"],
@@ -593,46 +517,6 @@ BUILTIN_CRON_TASKS = {
         "cron_expr": "55 8 * * *",
         "enabled": 1,
     },
-    "xtick_news": {
-        "label": "[已退役] XTick 多源新闻（历史任务）",
-        "cron_expr": "8,18,28,38,48,58 9-15 * * 0-4",
-        "enabled": 0,
-    },
-    "xtick_limitboard": {
-        "label": "[已退役] XTick 涨跌停/炸板（历史任务）",
-        "cron_expr": "1,6,11,16,21,26,31,36,41,46,51,56 9-11,13-14 * * 0-4",
-        "enabled": 0,
-    },
-    "xtick_emotion": {
-        "label": "[已退役] XTick 打板情绪（历史任务）",
-        "cron_expr": "4,9,14,19,24,29,34,39,44,49,54,59 9-11,13-14 * * 0-4",
-        "enabled": 0,
-    },
-    "xtick_auction": {
-        "label": "[已退役] XTick 集合竞价详情（历史任务）",
-        "cron_expr": "26 9 * * 0-4",
-        "enabled": 0,
-    },
-    "xtick_minute1m": {
-        "label": "[已退役] XTick 1 分钟 K 线（历史任务）",
-        "cron_expr": "40 15 * * 0-4",
-        "enabled": 0,
-    },
-    "xtick_moneyflow": {
-        "label": "[已退役] XTick 个股资金流（历史任务）",
-        "cron_expr": "40 15 * * 0-4",
-        "enabled": 0,
-    },
-    "xtick_amount": {
-        "label": "[已退役] XTick 成交统计（历史任务）",
-        "cron_expr": "40 15 * * 0-4",
-        "enabled": 0,
-    },
-    "xtick_fundamental": {
-        "label": "[已退役] XTick 基本面（历史任务）",
-        "cron_expr": "0 9 * * 0",
-        "enabled": 0,
-    },
     "economy_flow_year_snapshot": {
         # 每年 1 月 5 日 09:00（北京时间）生成上一自然年切片骨架：
         # A 类字段（M2/社融/GDP/利率/汇率等）自动快照，B/C/D 人工字段沿用模板，待人工修订。
@@ -814,6 +698,15 @@ def _install_market_snapshot_cron() -> None:
 
 
 _install_market_snapshot_cron()
+
+
+def _seed_decided_builtins_disabled() -> None:
+    for task_key, cfg in BUILTIN_CRON_TASKS.items():
+        if disabled_builtin_reason(str(cfg.get("source_id") or task_key)):
+            cfg["enabled"] = 0
+
+
+_seed_decided_builtins_disabled()
 
 _CRON_LOGS_COLUMNS = (
     "id", "task_id", "started_at", "finished_at", "status",
@@ -1427,11 +1320,11 @@ def _error_with_output(prefix: str, output: Optional[str]) -> str:
 # 7.5GB 宿主机上默认 1GiB。单个任务超过这条线就退出，不能靠自己把地址空间堆到数 GB。
 # 覆盖：FIN_DATA_CRON_MEMORY_MAX。未设置、空串或无法解析时用默认值，不会变成无限制。
 # 形式：十进制字节，或整数加 K/M/G（可写 KB/MB/GB、KiB/MiB/GiB），1024 进制。例如 48M、1536M。
-# 施加方式：bash `ulimit -v` 之后 exec 真正的命令。限制落在 subprocess.run 等待的那个 pid 上，
-# 超时 kill 仍打中任务本身，子进程再拉起的孙进程会继承同一上限。
+# 施加方式：bash `ulimit -v` 之后 exec 真正的命令。子进程再拉起的孙进程会继承同一上限。
+# 子进程在独立进程组里运行（cron/child_process.py），超时向整个进程组发 SIGTERM / SIGKILL，
+# 包了一层 python -c / bash -c 的任务，内层进程也一并结束。
 # 不用 preexec_fn：调度器在 APScheduler 线程里调用，多线程进程 fork 之后、exec 之前跑 Python 可能死锁。
-# 不用 prlimit(1) 或 systemd-run --scope 包一层：那一层才是 subprocess.run 的直接子进程，
-# 现有超时只 kill 直接子进程，真正的任务会留在外面。systemd-run 还要求 PID 1 是 systemd。
+# 不用 systemd-run --scope 包一层：它要求 PID 1 是 systemd。
 DEFAULT_CRON_CHILD_AS_BYTES = 1024 ** 3
 CRON_CHILD_MEMORY_ENV = "FIN_DATA_CRON_MEMORY_MAX"
 _AS_MIN_BYTES = 1024
@@ -1519,11 +1412,52 @@ def _address_limit_error_prefix(limit_bytes: int) -> str:
     )
 
 
+# 同一 source_id 同时只跑一份。APScheduler 的 max_instances 只管本进程的定时触发，
+# 管不到「立即执行」线程、另一个 API 进程，也管不到 API 重启后仍在跑的旧子进程。
+# 锁是 flock，fd 通过 pass_fds 交给子进程：父进程退出后锁仍由子进程持有，
+# 子进程退出（含被 kill）时内核自动释放，不会留下需要人工清理的陈旧锁。
+CRON_LOCK_DIR_ENV = "FIN_DATA_CRON_LOCK_DIR"
+SKIPPED_STATUS = "skipped"
+
+
+class _SourceLockBusy(Exception):
+    pass
+
+
+def _cron_lock_dir() -> str:
+    return os.environ.get(CRON_LOCK_DIR_ENV, "").strip() or os.path.join(_project_root(), "data", "cron-locks")
+
+
+def _acquire_source_lock(source_id: str) -> Optional[int]:
+    """返回持锁的 fd；锁被占用时抛 _SourceLockBusy；锁目录不可用时返回 None（不加锁照常跑）。"""
+    import fcntl
+
+    safe = "".join(ch if ch.isalnum() or ch in "-_." else "_" for ch in source_id)
+    try:
+        directory = _cron_lock_dir()
+        os.makedirs(directory, exist_ok=True)
+        fd = os.open(os.path.join(directory, f"{safe}.lock"), os.O_RDWR | os.O_CREAT, 0o644)
+    except OSError as exc:
+        _log.warning("cron 锁目录不可用，source_id=%s 不加锁运行: %s", source_id, exc)
+        return None
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(fd)
+        raise _SourceLockBusy(source_id)
+    except OSError as exc:
+        os.close(fd)
+        _log.warning("cron 锁不可用，source_id=%s 不加锁运行: %s", source_id, exc)
+        return None
+    return fd
+
+
 def run_task_impl(task_id: int, log_id: Optional[int] = None, db_path: Optional[str] = None) -> Optional[int]:
     """同步执行一次任务并写日志（在后台线程中调用）。若传入 log_id 则复用该条日志，否则新建。返回 log_id。
 
     子进程带 RLIMIT_AS（默认 1GiB，见 FIN_DATA_CRON_MEMORY_MAX）。超限时子进程退出，
     本函数写一条 failed 日志（含 finished_at），不把上限加到父进程上。
+    同一 source_id 上一轮仍在运行时不启动子进程，日志记为 skipped。
     """
     task = get_task(task_id, db_path)
     if not task:
@@ -1538,18 +1472,36 @@ def run_task_impl(task_id: int, log_id: Optional[int] = None, db_path: Optional[
             db_path=db_path,
         )
         return lid
+    try:
+        lock_fd = _acquire_source_lock(task["source_id"])
+    except _SourceLockBusy:
+        lid = log_id or add_log(task_id, "running", db_path)
+        update_log(
+            lid,
+            SKIPPED_STATUS,
+            error_msg=f"上一轮 {task['source_id']} 仍在运行，本次跳过",
+            db_path=db_path,
+        )
+        return lid
+    try:
+        return _run_locked_task(task, cmd, task_id, log_id, lock_fd, db_path)
+    finally:
+        if lock_fd is not None:
+            os.close(lock_fd)
+
+
+def _run_locked_task(task: dict, cmd: list[str], task_id: int, log_id: Optional[int], lock_fd: Optional[int], db_path: Optional[str]) -> int:
     if log_id is None:
         log_id = add_log(task_id, "running", db_path)
     cwd = _project_root()
     limit_bytes = cron_child_address_limit_bytes()
     try:
-        result = subprocess.run(
+        result = run_child(
             _command_with_address_limit(cmd, limit_bytes),
             cwd=cwd,
-            capture_output=True,
-            text=True,
             timeout=_TASK_TIMEOUTS.get(task["source_id"], 1800),
             env={**os.environ, "PYTHONUNBUFFERED": "1"},
+            pass_fds=(lock_fd,) if lock_fd is not None else (),
         )
         out = (result.stdout or "") + (result.stderr or "")
         if result.returncode == 0:
@@ -1558,6 +1510,16 @@ def run_task_impl(task_id: int, log_id: Optional[int] = None, db_path: Optional[
                 "success",
                 output=out,
                 stderr_output=result.stderr or "",
+                db_path=db_path,
+            )
+        elif result.returncode in STATUS_BY_EXIT_CODE:
+            status = STATUS_BY_EXIT_CODE[result.returncode]
+            update_log(
+                log_id,
+                status,
+                output=out,
+                stderr_output=result.stderr or "",
+                error_msg=_error_with_output(status, out),
                 db_path=db_path,
             )
         else:

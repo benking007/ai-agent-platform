@@ -272,14 +272,14 @@ def test_schedule_refreshes_statuses_without_backfill_and_phase2a_stays_disabled
     assert command[1:] == ["crawl/crawl_a_stock_basic.py", "--refresh-statuses"]
     assert "--backfill" not in command
     task = BUILTIN_CRON_TASKS["a_stock_basic"]
-    assert task["enabled"] == 1
+    assert task["enabled"] == 0
     assert task["cron_expr"] == "10 16 * * 0-4"
     item = next(row for row in SYNC_DEFINITIONS if row.key == "event_a_stock_basic")
     assert validate_definition(item) == []
     assert item.version == 1
     assert item.cron_expr == "10 16 * * 0-4"
     assert item.params["apply_master"] == "listed_snapshot_no_demote"
-    assert item.params["live_writer"] == "cron_tasks.a_stock_basic"
+    assert item.params["live_writer"] == "sync_definition.event_a_stock_basic"
     assert item.params["write_targets"]["mirror"] == ["a_stock_basic"]
     assert item.params["write_targets"]["canonical"] == ["core_instruments"]
     assert "DELETE FROM" not in inspect.getsource(plan_a_equity_master).upper()

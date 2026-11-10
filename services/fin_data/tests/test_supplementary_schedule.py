@@ -9,6 +9,8 @@ from pathlib import Path
 
 import pytest
 
+from cron.exit_codes import EXIT_SKIPPED_CONFIG
+
 ROOT = Path(__file__).resolve().parents[1]
 MISSING = {
     93, 104, 174, 175, 185, 190, 191, 192, 193, 194, 195, 196, 197, 198, 199,
@@ -58,7 +60,7 @@ def test_catalog_covers_the_38_missing_products_and_keeps_rates_task():
         assert command[-2:] == ["open_products.supplementary_schedule", item["job"]]
         assert task["cron_expr"] == item["cron_expr"]
         assert task["label"] == item["label"]
-        assert task["enabled"] == 1
+        assert task["enabled"] == 0
         assert task["source_id"] == item["source_id"]
 
 
@@ -92,9 +94,9 @@ def test_missing_token_skips_without_opening_the_database(monkeypatch, capsys):
     monkeypatch.setattr("core.db_connection.get_connection", boom)
     from open_products.supplementary_schedule import main
 
-    assert main(["sf-stock"]) == 0
+    assert main(["sf-stock"]) == EXIT_SKIPPED_CONFIG
     payload = json.loads(capsys.readouterr().out)
-    assert payload["status"] == "skipped"
+    assert payload["status"] == "skipped_config"
     assert payload["reason"] == "FIN_DATA_TUSHARE_TOKEN_FILE is not set"
 
 
@@ -103,19 +105,19 @@ def test_unusable_token_file_skips(monkeypatch, tmp_path, capsys):
 
     missing = tmp_path / "absent"
     monkeypatch.setenv("FIN_DATA_TUSHARE_TOKEN_FILE", str(missing))
-    assert main(["repo"]) == 0
+    assert main(["repo"]) == EXIT_SKIPPED_CONFIG
     assert json.loads(capsys.readouterr().out)["reason"].endswith("does not exist")
 
     empty = tmp_path / "empty"
     empty.write_text("  \n", encoding="utf-8")
     monkeypatch.setenv("FIN_DATA_TUSHARE_TOKEN_FILE", str(empty))
-    assert main(["dr"]) == 0
+    assert main(["dr"]) == EXIT_SKIPPED_CONFIG
     assert json.loads(capsys.readouterr().out)["reason"].endswith("is empty")
 
     garbage = tmp_path / "garbage"
     garbage.write_text("not a token", encoding="utf-8")
     monkeypatch.setenv("FIN_DATA_TUSHARE_TOKEN_FILE", str(garbage))
-    assert main(["industry"]) == 0
+    assert main(["industry"]) == EXIT_SKIPPED_CONFIG
     assert "exactly one token" in json.loads(capsys.readouterr().out)["reason"]
 
 

@@ -58,7 +58,7 @@ SHOW CREATE TABLE hk_index_basic;
 
 发布包含 `crawl/crawl_hk_etf_index.py` 和 `event_hk_etf_index` 的版本。进程启动时 `seed_sync_definitions()` 会插入缺失的定义。新行是 `activation_state=registered`、`enabled=0`。已经是 `active + enabled=1` 的当前行保持原样，seed 只更新命令和 `params`。
 
-不要往 `cron_tasks` 插 `hk_etf_index`。`BUILTIN_CRON_TASKS` 每次初始化都会按代码覆盖 `enabled`，而这条任务故意不在那张内置表里。
+不要往 `cron_tasks` 插 `hk_etf_index`。这条任务只由同步定义调度，再插一行 `cron_tasks` 就是双跑。
 
 核对：
 

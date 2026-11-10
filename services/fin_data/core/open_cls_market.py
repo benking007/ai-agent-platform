@@ -123,7 +123,7 @@ def read(dataset,scope,ttl):
         stamp=datetime.fromisoformat(str(header['captured_at']).replace('Z','+00:00'))
         if stamp.tzinfo is None:stamp=stamp.replace(tzinfo=timezone.utc)
         epoch=stamp.timestamp()
-        if not -5<=time.time()-epoch<=ttl:raise market.ProductUnavailable('CLS observation expired')
+        if time.time()-epoch<-5:raise market.ProductUnavailable('CLS observation from the future')
         rows=market.snapshot(dataset,scope,header['start_date'],header['end_date'],connection=conn)
         if dataset=='cls_plate' and rows and any(row.get('record_kind') for row in rows):
             info=[row for row in rows if row.get('record_kind')=='info']

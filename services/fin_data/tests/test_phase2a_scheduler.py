@@ -327,8 +327,8 @@ def test_legacy_crawl_records_hk_etf_fetched_rows(monkeypatch: pytest.MonkeyPatc
         return SimpleNamespace(returncode=0, stdout=stdout + "\n", stderr="")
 
     monkeypatch.setattr(
-        sync_runtime.subprocess,
-        "run",
+        sync_runtime,
+        "run_child",
         lambda *_args, **_kwargs: _completed(
             '{"ok": true}\n' + json.dumps(payload)
         ),
@@ -356,8 +356,8 @@ def test_legacy_crawl_records_hk_etf_fetched_rows(monkeypatch: pytest.MonkeyPatc
     assert outcome.summary["source_id"] == "hk_etf_index"
 
     monkeypatch.setattr(
-        sync_runtime.subprocess,
-        "run",
+        sync_runtime,
+        "run_child",
         lambda *_args, **_kwargs: _completed(
             json.dumps({"ok": True, "mode": "hkex-list", "qualified": 452, "etf_written": 452})
         ),
@@ -391,8 +391,8 @@ def test_legacy_crawl_records_us_etf_fetched_rows(monkeypatch: pytest.MonkeyPatc
         return SimpleNamespace(returncode=0, stdout=stdout + "\n", stderr="")
 
     monkeypatch.setattr(
-        sync_runtime.subprocess,
-        "run",
+        sync_runtime,
+        "run_child",
         lambda *_args, **_kwargs: _completed(
             '{"ok": true}\n' + json.dumps(payload)
         ),
@@ -420,8 +420,8 @@ def test_legacy_crawl_records_us_etf_fetched_rows(monkeypatch: pytest.MonkeyPatc
     assert outcome.summary["source_id"] == "us_etf"
 
     monkeypatch.setattr(
-        sync_runtime.subprocess,
-        "run",
+        sync_runtime,
+        "run_child",
         lambda *_args, **_kwargs: _completed(
             json.dumps({"ok": True, "qualified": 5756, "etf_written": 5756})
         ),

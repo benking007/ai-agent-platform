@@ -1,7 +1,8 @@
 """data_mirror — 每日盘后增量任务（APScheduler 注册）。
 
 策略：
-  每个交易日 21:00（Asia/Shanghai）拉昨日（或周末时最近工作日）全市场 daily 数据落库。
+  每个交易日 21:00（Asia/Shanghai）拉昨日（或周末时最近工作日）港股、申万行业日线落库。
+  A 股三件套不在定时范围内，只在手动刷新时走这里。
   Tushare 的 daily / daily_basic / adj_factor / hk_daily 接口支持 trade_date= 单参，
   返回**全市场**所有股票该日的数据 —— 一次调用补齐一天，效率最高。
 
@@ -48,24 +49,28 @@ _RATE_LIMIT_BASE_SLEEP = float(
     os.environ.get("FIN_DATA_MIRROR_RATE_LIMIT_BASE_SLEEP", "60")
 )
 
-# 21:00 跑（A 股 / 港股盘后数据当晚已齐）
+# 21:00 跑（港股盘后数据当晚已齐）
 _CRON_HOUR = int(os.environ.get("FIN_DATA_MIRROR_CRON_HOUR", "21"))
 _CRON_MINUTE = int(os.environ.get("FIN_DATA_MIRROR_CRON_MINUTE", "0"))
 
-# 默认拉这 5 个 source 入 cron（每天都更新 / 用 trade_date= 单参拉全市场）。
+# 定时任务只拉港股日线和申万行业（trade_date= 单参拉全市场）。
 # 排除：
+#   a_daily / a_daily_basic / adj_factor
+#                    A 股日终三件套的唯一写入者是 ops_incremental_daily（D5，见
+#                    docs/collection-task-architecture-review-20261110.md §8.4）。
+#                    手动 /refresh?sources=a_daily 和 backfill_mirror --source 仍可用。
 #   fund_nav         时间维度是 nav_date，不是 trade_date
 #   *_fina_indicator 季度数据，end_date 主键，不是 trade_date
 #   sw_sector_daily  申万行业日线本来 trade_date= 也支持，但 industry/market dossier
 #                    主要走 ts_code+range 路径，加进 cron 价值有限；用户手动 refresh 即可
 #   us_daily         通过 versioned ``us_daily_incremental`` 按目标交易日分页拉全市场，
 #                    完整性校验后再推进全局 watermark，不能加入此 21:00 旧 cron。
+#   FIN_DATA_MIRROR_CRON_SOURCES 可覆盖这份清单（逗号分隔）。ADR 0006 验收期内或回滚时
+#   设成 a_daily,a_daily_basic,adj_factor,hk_daily,sw_sector_daily 恢复旧行为。
 _DEFAULT_SOURCES = [
-    "a_daily",
-    "a_daily_basic",
-    "adj_factor",
-    "hk_daily",
-    "sw_sector_daily",
+    item.strip()
+    for item in os.environ.get("FIN_DATA_MIRROR_CRON_SOURCES", "hk_daily,sw_sector_daily").split(",")
+    if item.strip() in TABLE_COLS
 ]
 
 # 21:00 与港股、申万混跑。只有这三份的 canonical 非 ok 才算 A 股这一份没成功。

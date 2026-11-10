@@ -262,6 +262,11 @@ def _parse_iso_datetime(value: Optional[str]) -> Optional[datetime]:
     return parsed.astimezone(BEIJING_TZ)
 
 
+# partial: the run stopped before covering every scope; skipped_config: required
+# configuration (e.g. a Tushare token) is missing. Neither counts as success.
+UNSUCCESSFUL_CRON_STATUSES = ("failed", "partial", "skipped_config")
+
+
 def _cron_health_snapshot(
     source_id: str,
     recent_statuses: list[str],
@@ -273,7 +278,7 @@ def _cron_health_snapshot(
     failure_threshold = CRON_FAILURE_ALERT_THRESHOLD
     consecutive_failures = 0
     for status in recent_statuses:
-        if status != "failed":
+        if status not in UNSUCCESSFUL_CRON_STATUSES:
             break
         consecutive_failures += 1
 
@@ -305,7 +310,7 @@ def _cron_health_snapshot(
 
     if reasons:
         status = "alert"
-    elif recent_statuses and recent_statuses[0] == "failed":
+    elif recent_statuses and recent_statuses[0] in UNSUCCESSFUL_CRON_STATUSES:
         status = "degraded"
     elif recent_statuses:
         status = "ok"
@@ -463,7 +468,7 @@ def _query_cron_status(
             recent_rows = conn.execute(
                 "SELECT l4.status FROM cron_logs l4 "
                 "JOIN cron_tasks t4 ON t4.id = l4.task_id "
-                "WHERE t4.source_id = ? AND l4.status IN ('success', 'failed') "
+                "WHERE t4.source_id = ? AND l4.status IN ('success', 'failed', 'partial', 'skipped_config') "
                 "ORDER BY l4.id DESC LIMIT ?",
                 (row["source_id"], CRON_FAILURE_ALERT_THRESHOLD + 1),
             ).fetchall()

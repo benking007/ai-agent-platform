@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import logging
 import os
-import subprocess
 import threading
 import uuid
 from dataclasses import dataclass
@@ -14,6 +13,8 @@ from typing import Any, Self
 from zoneinfo import ZoneInfo
 
 from core.db_connection import get_connection
+from cron.child_process import run_child
+from cron.exit_codes import EXIT_PARTIAL, EXIT_SKIPPED_CONFIG
 from core.job_errors import RetryableJobError
 from jobs.job_manager import JobContext, append_log, get_job, mark_done, mark_failed
 from jobs.sync_definitions import (
@@ -870,14 +871,21 @@ def _legacy_crawl(definition: dict[str, Any]) -> SyncOutcome:
     if not command:
         raise ValueError(f"SOURCE_COMMANDS has no entry for {source_id}")
     timeout = int(params.get("timeout_seconds") or 1800)
-    completed = subprocess.run(
+    completed = run_child(
         command,
         cwd=os.path.dirname(os.path.dirname(__file__)),
-        capture_output=True,
-        text=True,
         timeout=timeout,
-        check=False,
     )
+    if completed.returncode in (EXIT_SKIPPED_CONFIG, EXIT_PARTIAL):
+        return SyncOutcome(
+            "skipped" if completed.returncode == EXIT_SKIPPED_CONFIG else "partial",
+            summary={
+                "source_id": source_id,
+                "exit_code": completed.returncode,
+                "output_tail": ((completed.stdout or "") + (completed.stderr or ""))[-2000:],
+                "watermark_advanced": False,
+            },
+        )
     if completed.returncode != 0:
         error = (completed.stderr or completed.stdout or "crawl failed")[-2000:]
         raise RuntimeError(f"crawl {source_id} exit={completed.returncode}: {error}")

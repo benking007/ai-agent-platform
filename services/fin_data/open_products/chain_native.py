@@ -77,7 +77,7 @@ def read(conn,number,query):
  if not rows:raise LookupError('No verified issuer chain disclosures for this selector')
  output=[];seen=set()
  for row in rows:
-  if row['valid_until']<=time.time() or hashlib.sha256(row['body_json'].encode()).hexdigest()!=row['body_hash']:raise LookupError('Latest chain disclosure expired/corrupt')
+  if hashlib.sha256(row['body_json'].encode()).hexdigest()!=row['body_hash']:raise LookupError('Latest chain disclosure corrupt')
   body=json.loads(row['body_json'])
   if len(body['products'])!=row['product_count'] or len(body['relations'])!=row['relation_count']:raise LookupError('Chain manifest incomplete')
   if number==278:items=body['products']

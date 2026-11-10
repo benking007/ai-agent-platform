@@ -228,7 +228,7 @@ python3 -m industry_leaders.cli export --fmt csv > leaders.csv
 
 ### 4.4 产品主数据调度
 
-A 股股票、A 股 ETF、港股股票走内置 `cron_tasks`（`a_stock_basic` / `etf_daily` / `hk_basic`），部署后保持原开关。`event_us_basic`、`event_us_etf`、`event_hk_etf_index` 写在 `ops_sync_definitions`，不在 `cron_tasks`。2026-10-01 验收后这三行是 `active + enabled=1`。重启会重新 seed，但 seed 不改 `enabled` 和 `activation_state`，所以重启本身不会把它们关掉，也不会把 `event_a_stock_basic` / `event_etf` / `event_hk_basic` 打开。
+产品主数据全部由 `ops_sync_definitions` 调度。`event_us_basic`、`event_us_etf`、`event_hk_etf_index` 自 2026-10-01 验收后是 `active + enabled=1`。A 股股票、A 股 ETF、港股股票原先走内置 `cron_tasks`（`a_stock_basic` / `etf_daily` / `hk_basic`），2026-11-10 起（D4）改由 `event_a_stock_basic` / `event_etf` / `event_hk_basic` 调度，切换用 `scripts/apply_task_decisions.py`，步骤见 [`deploy-collection-task-convergence-20261110.md`](./deploy-collection-task-convergence-20261110.md)。重启会重新 seed，但 seed 不改 `enabled` 和 `activation_state`，所以重启本身不会打开或关掉任何一行。
 
 核对与 cron 表达式见 [`runbooks/product-master.md`](./runbooks/product-master.md)。改开关之后执行 `bash deploy.sh restart` 或 `systemctl restart fin-data`，看启动日志里的 `active_sync_definitions=`。不要为了「等验收」把已经打开的 ETF 定义改回 `enabled=0`。
 

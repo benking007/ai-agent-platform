@@ -54,7 +54,21 @@ jobs:
             tests/test_kaipanla*.py \
             tests/test_product_analysis*.py \
             tests/test_validate_product_analysis.py \
+            tests/test_check_task_inventory.py \
+            tests/test_export_task_checklist.py \
+            tests/test_apply_task_decisions.py \
+            tests/test_mirror_cron_sources.py \
+            tests/test_run_strategy_job.py \
+            tests/test_scheduler_fire_time_enabled.py \
+            tests/test_cron_exit_statuses.py \
+            tests/test_cron_child_process.py \
+            tests/test_tushare_limiter_default_path.py \
             -k "not test_main_reexports_security_symbols"
+      - name: One scheduling plane per collector
+        # Fails when a collector or an open-platform product is scheduled by
+        # more than one plane (builtin cron_tasks, collector manifests, system
+        # crontab, systemd). Ownership lives in cron/task_decisions.py.
+        run: python scripts/check_task_inventory.py --fail-on-overlap
 
   dashboard-proxy:
     name: dashboard fin-data proxy auth

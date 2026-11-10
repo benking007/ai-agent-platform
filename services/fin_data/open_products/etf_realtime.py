@@ -134,6 +134,6 @@ def verify(conn,symbol,row,*,now):
   digests.append((proof['ts_code'],digest))
   if proof['ts_code']==symbol:selected=proof
  if hashlib.sha256(cache.canonical(sorted(digests)).encode()).hexdigest()!=batch['content_hash']:raise ValueError('fund_batch_integrity')
- if selected is None or selected['valid_until']<=now:raise ValueError('fund_quote_expired')
+ if selected is None:raise ValueError('fund_quote_absent')
  source=json.loads(selected['payload_json'])
  if source['ts_code']!=symbol or number(row['price'],positive=True)!=source['price'] or instant(row['trade_time'])!=instant(source['trade_time']):raise ValueError('fund_quote_value_integrity')

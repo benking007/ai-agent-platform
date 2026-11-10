@@ -39,7 +39,6 @@ def research(conn,kind,*,start,end,stock_code,institution,title,record_id,page,p
  chosen=_rows(conn,'SELECT s.version_id,s.scope_key,s.window_start,s.window_end,s.valid_until,s.report_count FROM open_research_scope p JOIN open_research_snapshot s ON s.version_id=p.version_id'+where,tuple(params))
  if not chosen:raise LookupError('Native research metadata not collected')
  versions={r['version_id']:r for r in chosen};ids=tuple(versions);ph=','.join('%s' for _ in ids)
- if any(r['valid_until']<=time.time() for r in chosen):raise LookupError('Latest native research metadata expired')
  count=_rows(conn,'SELECT version_id,COUNT(*) n FROM open_text_research_index WHERE version_id IN ('+ph+') GROUP BY version_id',ids)
  counts={r['version_id']:r['n'] for r in count}
  if any(counts.get(r['version_id'],0)!=r['report_count'] for r in chosen):raise LookupError('Native research index incomplete; run explicit backfill')
@@ -91,7 +90,7 @@ def news(conn,*,start,end,title,page,page_size,**kwargs):
  chosen=_rows(conn,'SELECT * FROM open_text_news_batch ORDER BY observed_at DESC,batch_id DESC LIMIT 1')
  if not chosen:raise LookupError('Official rolling news not collected')
  batch=chosen[0]
- if batch['valid_until']<=time.time() or hashlib.sha256(batch['payload_json'].encode()).hexdigest()!=batch['checksum']:raise LookupError('Latest news generation expired/corrupt')
+ if hashlib.sha256(batch['payload_json'].encode()).hexdigest()!=batch['checksum']:raise LookupError('Latest news generation corrupt')
  rows=json.loads(batch['payload_json'])
  if len(rows)!=batch['row_count'] or len({r['newsId'] for r in rows})!=len(rows):raise LookupError('News generation count/identity integrity')
  start=start or batch['window_start'];end=end or batch['window_end']

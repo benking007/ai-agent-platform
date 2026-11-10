@@ -61,3 +61,6 @@ services/myfund/scripts/research/out/*.csv
 services/myfund/scripts/research/out/kline_cache*
 # User-supplied local provider credential; never a project artifact.
 /tushare.rtf
+services/fin_data/data/tushare-global-rate.json
+services/fin_data/data/tushare-global-rate.json.lock
+services/fin_data/data/task-decisions/
