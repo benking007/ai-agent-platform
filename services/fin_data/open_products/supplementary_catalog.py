@@ -3,11 +3,9 @@
 Import-safe: no database, network, or collector imports. APScheduler is the only
 scheduler; these commands must not be copied into cron/fin_data_crontab.txt.
 
-TTL is the batch lifetime in seconds. The cron expression has to fire strictly
-more often than that, including across weekends, or the batch expires and the
-route returns 50301 again. Monthly and quarterly sources whose batch TTL is
-shorter than their publication cycle are therefore refreshed on the TTL, not
-on the publication calendar.
+TTL is the refresh interval in seconds recorded on each batch; readers never
+expire a batch and always serve the newest one, so TTL only decides how often
+the collector should refresh a scope.
 """
 from __future__ import annotations
 

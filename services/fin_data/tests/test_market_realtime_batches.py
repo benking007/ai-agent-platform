@@ -71,7 +71,7 @@ def test_sql_failure_on_second_member_rolls_back_first(source,monkeypatch):
         assert conn.execute('SELECT COUNT(*) AS n FROM open_market_record').fetchone()['n']==0
 
 
-def test_real_universe_batched_once_and_ttl_cannot_replay(source):
+def test_real_universe_batched_once_and_latest_quote_never_expires(source):
     _,path=source
     result=rt.universe('a')
     assert result['complete'] and result['members'][0]['symbols']=='000001.SZ'
@@ -79,7 +79,7 @@ def test_real_universe_batched_once_and_ttl_cannot_replay(source):
     rt.collect('a','000001.SZ',call=lambda *a,**k:[quote()],clock=clock())
     with closing(get_connection(db_path=path)) as conn:
         conn.execute('UPDATE open_market_snapshot SET captured_at=%s',((datetime.now(timezone.utc)-timedelta(seconds=181)).isoformat(),));conn.commit()
-    with pytest.raises(store.ProductUnavailable,match='expired'):rt.latest_quotes('rt_stock',['000001.SZ'])
+    assert rt.latest_quotes('rt_stock',['000001.SZ'])['000001.SZ']['close']==11
 
 
 def test_manifest_uses_batch_rt_and_no_cross_domain_deadlock():
@@ -145,7 +145,7 @@ def test_feed_ledger_write_failure_rolls_back_every_fresh_role(source,monkeypatc
         assert conn.execute('SELECT COUNT(*) AS n FROM open_market_record').fetchone()['n']==0
 
 
-def test_expiring_one_member_does_not_hide_fresh_other_member(source,monkeypatch):
+def test_aged_member_tick_is_served_alongside_fresh_member(source,monkeypatch):
     _,path=source
     with closing(get_connection(db_path=path)) as conn:
         conn.execute("INSERT INTO core_instruments VALUES(20,'600519.SH','600519','茅台','SH','equity','active',0,'CNY','L')");conn.commit()
@@ -159,7 +159,7 @@ def test_expiring_one_member_does_not_hide_fresh_other_member(source,monkeypatch
     client,_=source
     endpoint='/api/open-data/v1/market-products/stock_realtime'
     assert client.get(endpoint,params={'codes':'000001.SZ'}).status_code==200
-    assert client.get(endpoint,params={'codes':'600519.SH'}).status_code==503
+    assert client.get(endpoint,params={'codes':'600519.SH'}).status_code==200
 
 
 def test_realtime_retention_removes_expired_generations_only(source):

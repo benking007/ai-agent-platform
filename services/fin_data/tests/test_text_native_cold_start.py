@@ -63,10 +63,13 @@ def test_source_window_filters_paging_and_stable_platform_announcement_id(source
  assert http.get(uri+'announcements',params={'stock_code':'600519','start':'2026-11-04','end':'2026-11-05'}).status_code==503
 
 
-def test_latest_corrupt_or_expired_native_generation_never_returns_old_legacy_rows(source):
+def test_latest_corrupt_native_generation_never_returns_old_legacy_rows(source):
  http,factory=source;uri='/api/open-data/v1/text-products/'
  with closing(factory()) as conn:
   conn.execute('UPDATE open_text_news_batch SET valid_until=0');conn.commit()
+ assert http.get(uri+'news').status_code==200
+ with closing(factory()) as conn:
+  conn.execute("UPDATE open_text_news_batch SET checksum='0'");conn.commit()
  assert http.get(uri+'news').status_code==503
  assert http.get('/api/open-data/v1/research-products/161',params={'query_json':'{"stockCode":"600519"}'}).status_code==503
  with closing(factory()) as conn:

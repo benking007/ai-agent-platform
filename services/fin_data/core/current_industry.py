@@ -6,7 +6,7 @@ L1/L2. Current financial cohorts carry no fabricated effective dates.
 from __future__ import annotations
 from datetime import date,datetime
 from zoneinfo import ZoneInfo
-import hashlib,json,time
+import hashlib,json
 from open_products.supplementary_cache import _rows
 
 
@@ -66,7 +66,7 @@ class CurrentIndustry:
   batch=_rows(self.conn,"SELECT * FROM open_base_snapshot WHERE dataset='index_member_all:SW2021' AND scope_key=%s ORDER BY observed_at DESC,batch_id DESC LIMIT 1",(key,))
   if not batch:raise IndustryUnavailable('A descendant L3 population has not been collected')
   header=batch[0]
-  if header['valid_until']<=time.time() or hashlib.sha256(header['payload_json'].encode()).hexdigest()!=header['payload_hash']:raise IndustryUnavailable('Latest L3 population expired/corrupted')
+  if hashlib.sha256(header['payload_json'].encode()).hexdigest()!=header['payload_hash']:raise IndustryUnavailable('Latest L3 population corrupted')
   raw=json.loads(header['payload_json'])
   if type(header['row_count']) is not int or len(raw)!=header['row_count']:raise IndustryUnavailable('L3 source count mismatch')
   expected={}

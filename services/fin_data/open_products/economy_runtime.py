@@ -139,8 +139,8 @@ def read(conn,kind,start,end,codes):
         cur.execute('SELECT schema_version FROM open_market_snapshot_meta WHERE snapshot_id=%s',(header['snapshot_id'],));meta=cur.fetchone()
         if not meta or meta['schema_version']!=METHOD:raise LookupError('unchecked_curve_snapshot_requires_recollection')
     stamp=datetime.fromisoformat(str(header['captured_at'])).timestamp()
-    if not 0<=time.time()-stamp<TTL or header['start_date']>start or header['end_date']<end:
-        raise LookupError('economy_window_expired_or_unverified')
+    if time.time()-stamp<0 or header['start_date']>start:
+        raise LookupError('economy_window_unverified')
     rows=market.snapshot('eco_'+kind,'*',start,end)
     output=[]
     for row in rows:

@@ -43,9 +43,11 @@ def test_lme_actual_daily_closing_stock_is_not_monthly_or_warehouse(local):
  assert cache.read(local,289,{'futureCodes':['CA'],'beginDate':'2026-09-01','endDate':'2026-09-30'})['total']==22
 
 
-def test_latest_chain_expiry_and_hash_fail_closed(local,monkeypatch):
+def test_latest_chain_served_past_ttl_and_hash_fail_closed(local,monkeypatch):
  source=body();clock=[1800000000];monkeypatch.setattr(c.time,'time',lambda:clock[0])
  c.publish(local,source,ttl=1000);clock[0]+=1;c.publish(local,source,ttl=1);clock[0]+=2
+ c.read(local,280,{'stockCodes':['600519']})
+ local.execute("UPDATE open_chain_snapshot SET body_hash='0' WHERE recorded_at=(SELECT MAX(recorded_at) FROM open_chain_snapshot)");local.commit()
  with pytest.raises(LookupError):c.read(local,280,{'stockCodes':['600519']})
 
 

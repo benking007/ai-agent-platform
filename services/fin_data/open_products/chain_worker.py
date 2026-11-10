@@ -15,7 +15,7 @@ def collect(conn,announcement_id):
 
 
 def universe(conn):
- rows=cache._rows(conn,'SELECT a.* FROM open_announcement_archive a WHERE '+archive.LATEST+' AND a.valid_until>%s',(archive.time.time(),))
+ rows=cache._rows(conn,'SELECT a.* FROM open_announcement_archive a WHERE '+archive.LATEST,())
  members=[]
  for row in rows:
   body=archive._body(row)

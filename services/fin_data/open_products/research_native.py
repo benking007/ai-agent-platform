@@ -100,7 +100,7 @@ def snapshot(conn,code):
     rows=_rows(conn,'SELECT * FROM open_research_snapshot WHERE scope_key=%s ORDER BY recorded_at DESC,version_id DESC LIMIT 1',(key,))
     if not rows:raise LookupError('Research snapshot unavailable')
     row=rows[0]
-    if row['valid_until']<=time.time() or hashlib.sha256(row['body_json'].encode()).hexdigest()!=row['body_hash']:raise LookupError('Latest research snapshot expired/corrupt')
+    if hashlib.sha256(row['body_json'].encode()).hexdigest()!=row['body_hash']:raise LookupError('Latest research snapshot corrupt')
     body=json.loads(row['body_json'])
     if len(body['reports'])!=row['report_count'] or len(body['news'])!=row['news_count'] or body['master']['code']!=key:raise LookupError('Snapshot manifest invalid')
     if '.' in code and body['master']['symbol']!=code:raise LookupError('Stock exchange mismatch')

@@ -176,8 +176,8 @@ def _feed_generation(conn,dataset,now):
     cur.execute('SELECT record_key,payload,payload_hash FROM open_market_record WHERE snapshot_id=%s',(header['snapshot_id'],));rows=cur.fetchall()
     if len(rows)!=1:raise store.ProductUnavailable('Realtime generation ledger missing')
     audit=store.verified_payload(header['snapshot_id'],rows[0])
-    if audit.get('methodVersion')!=VERSION or not isinstance(audit.get('valid_until'),(float,int)) or not now<audit['valid_until']:
-        raise store.ProductUnavailable('Realtime generation ledger expired')
+    if audit.get('methodVersion')!=VERSION:
+        raise store.ProductUnavailable('Realtime generation ledger invalid')
     return header['captured_at']
 
 
@@ -196,7 +196,7 @@ def latest_quotes(dataset,symbols):
                 if generation is not None and h['captured_at']!=generation:raise store.ProductUnavailable('Requested role absent from current realtime feed')
                 observed=datetime.fromisoformat(str(h['captured_at']).replace('Z','+00:00'))
                 if observed.tzinfo is None:observed=observed.replace(tzinfo=timezone.utc)
-                if h['row_count']!=1 or h['provider']!='tushare' or not -5<=now-observed.timestamp()<TTL:raise store.ProductUnavailable('Shared realtime observation expired or invalid')
+                if h['row_count']!=1 or h['provider']!='tushare' or now-observed.timestamp()<-5:raise store.ProductUnavailable('Shared realtime observation invalid')
             identities={h['snapshot_id']:h['subject'] for h in headers}
             from core.db_config import is_mysql
             byte_length='LENGTH(payload)' if is_mysql() else 'LENGTH(CAST(payload AS BLOB))'

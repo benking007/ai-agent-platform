@@ -139,7 +139,7 @@ def read(conn,kind,start,end,codes):
     if not window:return None
     observed=datetime.fromisoformat(str(window["collected_at"]))
     if observed.tzinfo is None:observed=observed.replace(tzinfo=timezone.utc)
-    if not 0<=(datetime.now(timezone.utc)-observed).total_seconds()<604800:raise LookupError("Monthly source snapshot expired")
+    if (datetime.now(timezone.utc)-observed).total_seconds()<0:raise LookupError("Monthly source snapshot from the future")
     first=window['start_month'][:4]+'-'+window['start_month'][4:]+'-01'
     last_month=window['end_month'];year,month=int(last_month[:4]),int(last_month[4:])
     last=date(year,month,monthrange(year,month)[1]).isoformat()

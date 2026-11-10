@@ -80,8 +80,8 @@ def test_complete_window_serves_exact_pagination_and_rejects_uncollected_query(d
     assert result["response"]["data"][0]["ratingDate"] == "2025-06-20"
     with pytest.raises(LookupError):
         store.read(database, "api-293", {**query, "bondCode": "113052"}, now=NOW)
-    with pytest.raises(LookupError):
-        store.read(database, "api-293", query, now=datetime(2026, 11, 8, tzinfo=timezone.utc))
+    later = store.read(database, "api-293", query, now=datetime(2027, 11, 8, tzinfo=timezone.utc))
+    assert later["revision"] == published["revision"]
     database.raw.execute("UPDATE open_product_publication SET response_json='{}'")
     with pytest.raises(ValueError, match="checksum"):
         store.read(database, "api-293", query, now=NOW)

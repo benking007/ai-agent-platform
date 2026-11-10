@@ -46,14 +46,15 @@ def test_genuine_zero_membership_is_attested_but_missing_or_truncated_is_not(sou
     with pytest.raises(ValueError,match='denominator'):c.collect_plate('CLS80006',client=Missing())
 
 
-def test_newer_expired_or_corrupt_scope_never_revives_old_valid_generation(source):
+def test_newer_corrupt_scope_never_revives_old_generation_and_age_never_expires(source):
     _,path=source;c.collect_membership('000001',client=Publisher());new,_=c.collect_membership('000001',client=Publisher())
     with closing(get_connection(db_path=path)) as conn:
         conn.execute('UPDATE open_market_record SET payload_hash=NULL WHERE snapshot_id=%s',(new,));conn.commit()
     with pytest.raises(m.ProductUnavailable):c.memberships(['000001'])
     new,_=c.collect_membership('000001',client=Publisher())
-    old=(datetime.now(timezone.utc)-timedelta(days=3)).isoformat()
-    # Keep latest generation authority by giving every generation same expired
-    # capture; do not choose an unrelated old row merely because its TTL is long.
-    with closing(get_connection(db_path=path)) as conn:conn.execute("UPDATE open_market_snapshot SET captured_at=%s WHERE dataset='cls_memberships'",(old,));conn.commit()
-    with pytest.raises(m.ProductUnavailable,match='expired'):c.memberships(['000001'])
+    with closing(get_connection(db_path=path)) as conn:
+        for row in conn.execute("SELECT snapshot_id,captured_at FROM open_market_snapshot WHERE dataset='cls_memberships'").fetchall():
+            aged=(datetime.fromisoformat(row['captured_at'])-timedelta(days=3)).isoformat()
+            conn.execute('UPDATE open_market_snapshot SET captured_at=%s WHERE snapshot_id=%s',(aged,row['snapshot_id']))
+        conn.commit()
+    assert c.memberships(['000001'])

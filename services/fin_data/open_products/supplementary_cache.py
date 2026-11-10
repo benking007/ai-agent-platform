@@ -277,8 +277,7 @@ def read(conn, number, query):
     start,end = query.get('beginDate','2020-01-01'),query.get('endDate',date.today().isoformat())
     if start>end:
         raise ValueError('Reversed dates')
-    # Visibility is resolved before freshness. An expired correction remains a
-    # tombstone for older data; filtering TTL in SQL would resurrect old facts.
+    # The newest batch per scope wins; a later correction stays a tombstone for older data.
     window_sql = ' AND window_start<=%s AND window_end>=%s' if strict and number in DATES else ''
     window_params = (end,start) if window_sql else ()
     jobs = _rows(conn,'SELECT * FROM open_supplementary_batch WHERE product_id=%s AND scope_kind=%s '
@@ -309,9 +308,6 @@ def read(conn, number, query):
             chosen.extend(retained)
         else:
             chosen.extend(group[:1])
-    now=time.time()
-    if any(job['valid_until']<=now for job in chosen):
-        raise LookupError('Latest supplementary product version has expired; recollect source')
     _verify_batches(conn, chosen)
     ids=[job['batch_id'] for job in chosen]
     base='batch_id IN ('+','.join('%s' for _ in ids)+')'
@@ -360,8 +356,6 @@ def read(conn, number, query):
     rows=[ROWS[number].model_validate(json.loads(item['payload_json'])).model_dump(mode='json',exclude_none=True) for item in data]
     for row in rows:
         _business_fact(number, row)
-    if any(job['valid_until']<=time.time() for job in chosen):
-        raise LookupError('Latest supplementary product version expired during verification')
     return dict(source='native_supplementary_v1',product=number,items=rows,total=total,page=page,page_size=size,
                 methods=sorted({job['method_version'] for job in chosen}),
                 verified_windows=sorted({(job['scope_key'],job['window_start'],job['window_end']) for job in chosen}))
