@@ -28,6 +28,7 @@ from datetime import datetime, timezone, timedelta
 from typing import Any, Optional
 
 from core.db import get_connection, get_db_path
+from cron.child_process import run_child
 
 _log = logging.getLogger("fin-data.cron")
 
@@ -1427,11 +1428,11 @@ def _error_with_output(prefix: str, output: Optional[str]) -> str:
 # 7.5GB 宿主机上默认 1GiB。单个任务超过这条线就退出，不能靠自己把地址空间堆到数 GB。
 # 覆盖：FIN_DATA_CRON_MEMORY_MAX。未设置、空串或无法解析时用默认值，不会变成无限制。
 # 形式：十进制字节，或整数加 K/M/G（可写 KB/MB/GB、KiB/MiB/GiB），1024 进制。例如 48M、1536M。
-# 施加方式：bash `ulimit -v` 之后 exec 真正的命令。限制落在 subprocess.run 等待的那个 pid 上，
-# 超时 kill 仍打中任务本身，子进程再拉起的孙进程会继承同一上限。
+# 施加方式：bash `ulimit -v` 之后 exec 真正的命令。子进程再拉起的孙进程会继承同一上限。
+# 子进程在独立进程组里运行（cron/child_process.py），超时向整个进程组发 SIGTERM / SIGKILL，
+# 包了一层 python -c / bash -c 的任务，内层进程也一并结束。
 # 不用 preexec_fn：调度器在 APScheduler 线程里调用，多线程进程 fork 之后、exec 之前跑 Python 可能死锁。
-# 不用 prlimit(1) 或 systemd-run --scope 包一层：那一层才是 subprocess.run 的直接子进程，
-# 现有超时只 kill 直接子进程，真正的任务会留在外面。systemd-run 还要求 PID 1 是 systemd。
+# 不用 systemd-run --scope 包一层：它要求 PID 1 是 systemd。
 DEFAULT_CRON_CHILD_AS_BYTES = 1024 ** 3
 CRON_CHILD_MEMORY_ENV = "FIN_DATA_CRON_MEMORY_MAX"
 _AS_MIN_BYTES = 1024
@@ -1603,11 +1604,9 @@ def _run_locked_task(task: dict, cmd: list[str], task_id: int, log_id: Optional[
     cwd = _project_root()
     limit_bytes = cron_child_address_limit_bytes()
     try:
-        result = subprocess.run(
+        result = run_child(
             _command_with_address_limit(cmd, limit_bytes),
             cwd=cwd,
-            capture_output=True,
-            text=True,
             timeout=_TASK_TIMEOUTS.get(task["source_id"], 1800),
             env={**os.environ, "PYTHONUNBUFFERED": "1"},
             pass_fds=(lock_fd,) if lock_fd is not None else (),
