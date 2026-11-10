@@ -9,6 +9,7 @@
 """
 
 import logging
+import os
 from typing import Any, Optional
 
 _scheduler = None
@@ -29,12 +30,85 @@ def get_registration_health() -> dict[str, Any]:
     }
 
 
+# ── 执行器隔离 ────────────────────────────────────────────────
+# APScheduler 不加配置时只有一个 default executor：concurrent.futures 线程池，
+# max_workers=10（apscheduler/executors/pool.py:52），所有 cron 任务共用。
+# 2026-11-10 05:03–05:20 东京：10 条线程被补充采集（id96/98 等，单次预算 3300 秒）
+# 等长任务占满，各自还各起一个 Python 子进程；此后新到期的 tick 全部排进
+# ThreadPoolExecutor 的无界队列——任务已被算作 running 实例，但根本没开始跑，
+# 于是同任务的后续 tick 打 "maximum number of running instances reached (1)"，
+# 其它任务的窗口在队列里过期，被丢的窗口不会自动补跑。
+#
+# 这里把长采集放进独立的 long executor：长采集再挂也只吃自己那几条线程，
+# 短任务池始终有空位，单个采集不会让后面的 cron 全部 skipped。
+# 线程数都可用环境变量调，不需要改代码去「加大一点试试」。
+def _env_int(name: str, default: int, minimum: int = 1) -> int:
+    try:
+        return max(minimum, int(os.environ.get(name, str(default))))
+    except (TypeError, ValueError):
+        return default
+
+
+def default_max_workers() -> int:
+    return _env_int("FIN_DATA_CRON_MAX_WORKERS", 8)
+
+
+def long_max_workers() -> int:
+    return _env_int("FIN_DATA_CRON_LONG_MAX_WORKERS", 2)
+
+
+LONG_EXECUTOR = "long"
+DEFAULT_EXECUTOR = "default"
+# 需要独占长任务池的分类：补充采集目录（supp_*）默认全算长任务，
+# 另外可用 FIN_DATA_CRON_LONG_SOURCES 逗号追加（例如 hk_etf_daily）。
+_EXTRA_LONG_SOURCES: tuple[str, ...] = tuple(
+    s.strip()
+    for s in (os.environ.get("FIN_DATA_CRON_LONG_SOURCES") or "").split(",")
+    if s.strip()
+)
+
+
+def _supplementary_sources() -> frozenset[str]:
+    try:
+        from open_products.supplementary_catalog import CATALOG
+
+        return frozenset(str(item["source_id"]) for item in CATALOG)
+    except Exception:  # noqa: BLE001 - 隔离策略不能因为目录导入失败而失效
+        _log.exception("读取补充采集目录失败，长任务池只认 FIN_DATA_CRON_LONG_SOURCES")
+        return frozenset()
+
+
+_LONG_SOURCES: frozenset[str] = _supplementary_sources() | frozenset(_EXTRA_LONG_SOURCES)
+
+
+def executor_for_source(source_id: Optional[str]) -> str:
+    """按分类选执行器：补充采集走 long，其余走 default。"""
+    if not source_id:
+        return DEFAULT_EXECUTOR
+    if source_id in _LONG_SOURCES:
+        return LONG_EXECUTOR
+    # 兜底：目录加载失败时仍按前缀隔离，避免所有补充采集挤回短任务池。
+    return LONG_EXECUTOR if str(source_id).startswith("supp_") else DEFAULT_EXECUTOR
+
+
 def get_scheduler():
     global _scheduler
     if _scheduler is None:
         from apscheduler.schedulers.background import BackgroundScheduler
 
-        _scheduler = BackgroundScheduler(timezone="Asia/Shanghai")
+        _scheduler = BackgroundScheduler(
+            timezone="Asia/Shanghai",
+            executors={
+                DEFAULT_EXECUTOR: {"type": "threadpool", "max_workers": default_max_workers()},
+                LONG_EXECUTOR: {"type": "threadpool", "max_workers": long_max_workers()},
+            },
+            job_defaults={
+                # 同一任务不叠跑；漏掉的 tick 只补最近一次，避免补跑雪崩
+                "coalesce": True,
+                "max_instances": 1,
+                "misfire_grace_time": 3600,
+            },
+        )
     return _scheduler
 
 
@@ -63,6 +137,11 @@ def _add_task_job(sched, task: dict) -> None:
         id=_task_job_id(task["id"]),
         args=[task["id"]],
         replace_existing=True,
+        # 长采集走独立的 long executor，短任务池不被它占满
+        executor=executor_for_source(task.get("source_id")),
+        # 同一任务不叠跑：上一次还没回来就跳过这次 tick
+        max_instances=1,
+        coalesce=True,
         # [2026-08-20] 业务 cron 增加 misfire 宽限：服务重启错过整点后 1h 内补火
         # （此前 29/31/32 因错过整点 + 无宽限从未执行）
         misfire_grace_time=3600,

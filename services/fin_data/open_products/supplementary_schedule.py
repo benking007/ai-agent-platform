@@ -19,6 +19,20 @@ from .supplementary_catalog import CATALOG
 log = logging.getLogger("fin-data.supplementary-schedule")
 JOBS = {item["job"]: item for item in CATALOG}
 SWEEP_BUDGET_SECONDS = 3000
+# 上游单次请求的硬上限，集中一处而不是散在各 worker 里。
+# httpx 自带 5s 默认值，但慢上游（港股公告/中报页）常常 5s 不够，而每个
+# worker 自己 new httpx.Client() 时谁都能写 timeout=None —— 一次挂死的请求
+# 就会把整轮 sweep 拖到硬超时。这里显式给一个可覆盖的上限。
+HTTP_TIMEOUT_SECONDS = float(os.environ.get("FIN_DATA_SUPPLEMENTARY_HTTP_TIMEOUT", "30"))
+
+
+def http_client():
+    """补充采集用的上游客户端：显式超时，保证单次请求不会无限等。"""
+    import httpx
+
+    return httpx.Client(timeout=HTTP_TIMEOUT_SECONDS)
+
+
 _BENIGN = (
     "An unobserved upstream empty result is not a ready dataset",
     "No verified source facts",
@@ -301,11 +315,10 @@ def _eia(number, days, token):
 
 
 def _hk(kind, **kwargs):
-    import httpx
     from .hk_margin_worker import collect
     conn = _connect()
     try:
-        with httpx.Client() as client:
+        with http_client() as client:
             result = collect(conn, kind, client, **kwargs)
     finally:
         conn.close()
@@ -325,12 +338,11 @@ def _lme():
 
 
 def _sweep_esg(budget_seconds):
-    import httpx
     from .stock_signals_worker import collect_esg
     conn = _connect()
     try:
         codes = _codes(conn, _equity(("SH", "SZ", "BJ")))
-        with httpx.Client() as client:
+        with http_client() as client:
             stats = sweep(
                 conn, 93, codes,
                 lambda code: collect_esg(conn, code, client),
@@ -342,7 +354,6 @@ def _sweep_esg(budget_seconds):
 
 
 def _sweep_hk_shares(budget_seconds):
-    import httpx
     from .hk_margin_worker import collect
     conn = _connect()
     try:
@@ -350,7 +361,7 @@ def _sweep_hk_shares(budget_seconds):
             conn,
             "instrument_type='equity' AND is_index=0 AND governance_flag<>'quarantine' AND market='HK'",
         )
-        with httpx.Client() as client:
+        with http_client() as client:
             stats = sweep(
                 conn, 185, codes,
                 lambda code: collect(conn, "shares", client, stock_code=code),

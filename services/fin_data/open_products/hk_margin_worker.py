@@ -116,7 +116,7 @@ def main(argv=None):
   if args.kind=='universe':
    output={'complete':True,'members':[{'scope_id':code,'stock_code':code} for code in sorted(row['code'] for row in native.masters(conn,'HK').values())]}
   else:
-   with httpx.Client() as client:output=collect(conn,args.kind,client,stock_code=getattr(args,'stock_code',None))
+   with httpx.Client(timeout=30) as client:output=collect(conn,args.kind,client,stock_code=getattr(args,'stock_code',None))
   print(json.dumps(output,ensure_ascii=False));return 0
  except Exception as exc:
   print(json.dumps({'quality':{'status':'failed','complete':False,'row_count':0},'error_type':type(exc).__name__}));return 1

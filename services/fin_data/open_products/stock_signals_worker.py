@@ -77,7 +77,7 @@ def main(argv=None):
    members=universe_members(native.master_rows(conn),batched=args.kind=='flow-universe')
    output={'complete':True,'members':members}
   else:
-   with httpx.Client() as client:
+   with httpx.Client(timeout=30) as client:
     if args.kind=='flow-market':
      from .stock_flow_market import collect
      output=collect(conn,client)

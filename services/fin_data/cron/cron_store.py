@@ -17,9 +17,12 @@
 import hashlib
 import logging
 import os
+import shutil
+import signal
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import threading
 from datetime import datetime, timezone, timedelta
 from typing import Any, Optional
@@ -1400,6 +1403,144 @@ def _error_with_output(prefix: str, output: Optional[str]) -> str:
     return f"{prefix}: {summary}"
 
 
+TASK_TIMEOUT_DEFAULT_SECONDS = 1800
+# 到点后先给进程组 SIGTERM，隔这么久仍未退出再 SIGKILL（整体最多多占 2×grace）。
+TASK_KILL_GRACE_SECONDS = 5.0
+TASK_OUTPUT_LIMIT_BYTES = 1_000_000
+
+
+def task_timeout_seconds(source_id: str) -> int:
+    """按 source_id 取执行上限；没单独配置的分类走 1800 秒默认值。"""
+    try:
+        value = int(_TASK_TIMEOUTS.get(source_id, TASK_TIMEOUT_DEFAULT_SECONDS))
+    except (TypeError, ValueError):
+        value = TASK_TIMEOUT_DEFAULT_SECONDS
+    return max(1, value)
+
+
+class TaskCommandResult:
+    """任务命令的收尾结果。timed_out=True 表示到点被切断。"""
+
+    __slots__ = ("returncode", "stdout", "stderr", "timed_out")
+
+    def __init__(
+        self,
+        returncode: Optional[int],
+        stdout: str = "",
+        stderr: str = "",
+        timed_out: bool = False,
+    ) -> None:
+        self.returncode = returncode
+        self.stdout = stdout
+        self.stderr = stderr
+        self.timed_out = timed_out
+
+
+def _read_capped(path: str, limit: int = TASK_OUTPUT_LIMIT_BYTES) -> str:
+    try:
+        with open(path, "rb") as fh:
+            return fh.read(limit).decode("utf-8", errors="replace")
+    except FileNotFoundError:
+        return ""
+
+
+def _kill_process_group(proc: "subprocess.Popen[bytes]", grace: float = TASK_KILL_GRACE_SECONDS) -> None:
+    """把任务子进程连同它 fork 出来的孙进程一起收掉。
+
+    按进程组下手：start_new_session=True 之后 pgid == pid，整组可杀。
+    SIGTERM 给宽限，仍不退出就 SIGKILL，两段都带 wait 上限，保证调用方有界返回。
+    直接子进程先退出也不代表组内清空（孙进程可能已被 init 收养），所以无条件
+    再发一次 SIGKILL。
+    """
+
+    def _signal(signum: int) -> bool:
+        try:
+            os.killpg(proc.pid, signum)
+            return True
+        except ProcessLookupError:
+            return False
+        except OSError:
+            try:
+                proc.send_signal(signum)
+                return True
+            except OSError:
+                return False
+
+    if proc.pid is None:
+        return
+    _signal(signal.SIGTERM)
+    try:
+        proc.wait(timeout=grace)
+    except subprocess.TimeoutExpired:
+        pass
+    _signal(signal.SIGKILL)
+    try:
+        proc.wait(timeout=grace)
+    except subprocess.TimeoutExpired:
+        pass
+
+
+def run_task_command(
+    cmd: list[str],
+    *,
+    timeout: int,
+    cwd: Optional[str] = None,
+    env: Optional[dict] = None,
+) -> TaskCommandResult:
+    """跑一次任务命令；到点按进程组硬切断，并保证调用线程一定有界返回。
+
+    三点刻意的选择：
+
+    1. `start_new_session=True`：命令自带 session/进程组，超时才能整组杀掉。
+       只 kill 直接子进程不够——SOURCE_COMMANDS 里有多条
+       `python -c "sys.exit(subprocess.call([...]))"`，真正的采集跑在孙进程里，
+       孙进程活下来会继续跑采集、占数据库连接。
+    2. stdout/stderr 落临时文件，不用 `capture_output` 的管道：孙进程会继承
+       管道写端，`communicate()` 要等到 EOF 才返回，切成文件后 `wait()` 只等
+       直接子进程。
+    3. 超时后 SIGTERM → 宽限 → SIGKILL，每段都带 wait(timeout)，所以 worker
+       被占住的时间上限是明确的 timeout + 2×grace，不再取决于子进程何时退出。
+
+    2026-11-10 05:03 东京那次 id96 墙钟 6100 秒（预算 3300）不是这里的管道收尾
+    造成的：日志写库走有界连接池（checkout 2s / connect 10s / read-write 30s），
+    不可能占 46 分钟。见 PR 说明里的证据链——到点后没有收尾，属于进程级没有
+    被调度（主机 2 vCPU、swap 100%、10 个任务各带一个子进程）；本函数保证
+    「只要线程被调度到就准时切断并且一定返回」，资源层面的雪崩由 scheduler.py
+    的执行器隔离兜住。
+    """
+    workdir = tempfile.mkdtemp(prefix="fin-data-cron-task-")
+    out_path = os.path.join(workdir, "stdout.log")
+    err_path = os.path.join(workdir, "stderr.log")
+    timed_out = False
+    returncode: Optional[int] = None
+    try:
+        with open(out_path, "wb") as out_fh, open(err_path, "wb") as err_fh:
+            proc = subprocess.Popen(
+                cmd,
+                cwd=cwd,
+                stdin=subprocess.DEVNULL,
+                stdout=out_fh,
+                stderr=err_fh,
+                env=env,
+                start_new_session=True,
+                close_fds=True,
+            )
+            try:
+                proc.wait(timeout=max(1, int(timeout)))
+            except subprocess.TimeoutExpired:
+                timed_out = True
+                _kill_process_group(proc)
+            returncode = proc.returncode
+        return TaskCommandResult(
+            returncode=returncode,
+            stdout=_read_capped(out_path),
+            stderr=_read_capped(err_path),
+            timed_out=timed_out,
+        )
+    finally:
+        shutil.rmtree(workdir, ignore_errors=True)
+
+
 def run_task_impl(task_id: int, log_id: Optional[int] = None, db_path: Optional[str] = None) -> Optional[int]:
     """同步执行一次任务并写日志（在后台线程中调用）。若传入 log_id 则复用该条日志，否则新建。返回 log_id。"""
     task = get_task(task_id, db_path)
@@ -1419,16 +1560,24 @@ def run_task_impl(task_id: int, log_id: Optional[int] = None, db_path: Optional[
         log_id = add_log(task_id, "running", db_path)
     cwd = _project_root()
     try:
-        result = subprocess.run(
+        result = run_task_command(
             cmd,
             cwd=cwd,
-            capture_output=True,
-            text=True,
-            timeout=_TASK_TIMEOUTS.get(task["source_id"], 1800),
+            timeout=task_timeout_seconds(task["source_id"]),
             env={**os.environ, "PYTHONUNBUFFERED": "1"},
         )
         out = (result.stdout or "") + (result.stderr or "")
-        if result.returncode == 0:
+        if result.timed_out:
+            # 到点被切断：先落库再返回，worker 线程不再被任何收尾拖住。
+            update_log(
+                log_id,
+                "failed",
+                output=out,
+                stderr_output=result.stderr or "",
+                error_msg=_error_with_output("执行超时", out),
+                db_path=db_path,
+            )
+        elif result.returncode == 0:
             update_log(
                 log_id,
                 "success",
@@ -1445,26 +1594,6 @@ def run_task_impl(task_id: int, log_id: Optional[int] = None, db_path: Optional[
                 error_msg=_error_with_output(f"exit code {result.returncode}", out),
                 db_path=db_path,
             )
-    except subprocess.TimeoutExpired as exc:
-        chunks: list[str] = []
-        stderr_text = ""
-        for part in (exc.stdout, exc.stderr):
-            if not part:
-                continue
-            if isinstance(part, bytes):
-                part = part.decode("utf-8", errors="replace")
-            chunks.append(part)
-        if exc.stderr:
-            stderr_text = exc.stderr.decode("utf-8", errors="replace") if isinstance(exc.stderr, bytes) else exc.stderr
-        timeout_output = "".join(chunks)
-        update_log(
-            log_id,
-            "failed",
-            output=timeout_output,
-            stderr_output=stderr_text,
-            error_msg=_error_with_output("执行超时", timeout_output),
-            db_path=db_path,
-        )
     except Exception as e:
         update_log(log_id, "failed", error_msg=str(e), db_path=db_path)
     return log_id
