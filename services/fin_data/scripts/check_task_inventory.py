@@ -4,6 +4,7 @@
 Kind: check
 Reads: cron/cron_store.py, cron/scheduler.py, jobs/sync_definitions.py,
        data_mirror/_cron.py (text only), runtime manifests, cron/fin_data_crontab.txt,
+       cron/strategy_crontab.txt,
        install/systemd/*.service|timer, deploy/*.service|timer
 Writes: none
 Target-Layer: none
@@ -15,9 +16,11 @@ the hard-coded in-process jobs, versioned ops_sync_definitions, the fin_data_run
 manifests, the system crontab and fin_data's own systemd units. This script loads
 all of them from source and
 reports the same collector (or the same OpenAPI product) being scheduled by more
-than one plane. Activation state that lives only in the production database
-(cron_tasks.enabled, ops_sync_definitions.enabled) is not visible here; a sync
-definition overlap is therefore reported as gated, not as a confirmed double run.
+than one plane. A builtin seeded disabled (cron/task_decisions.py) is listed but
+takes no part in overlaps. Activation state that lives only in the production
+database (cron_tasks.enabled, ops_sync_definitions.enabled) is not visible here;
+a sync definition overlap is therefore reported as gated, not as a confirmed
+double run.
 
   python scripts/check_task_inventory.py              # summary JSON
   python scripts/check_task_inventory.py --details    # include every task
@@ -41,6 +44,7 @@ if str(ROOT) not in sys.path:
 
 COLLECTION_SERVICE = ROOT.parent / "fin_data_runtime" / "deploy" / "financial-collection.service"
 CRONTAB_FILE = ROOT / "cron" / "fin_data_crontab.txt"
+STRATEGY_CRONTAB_FILE = ROOT / "cron" / "strategy_crontab.txt"
 MIRROR_CRON_FILE = ROOT / "data_mirror" / "_cron.py"
 
 # Window and paging flags change on every run; they do not identify a collector.
@@ -251,7 +255,7 @@ def load_manifests(files: Iterable[Path] | None = None) -> list[dict[str, Any]]:
     return tasks
 
 
-def load_crontab(path: Path = CRONTAB_FILE) -> list[dict[str, Any]]:
+def load_crontab(path: Path = CRONTAB_FILE, *, id_prefix: str = "") -> list[dict[str, Any]]:
     tasks = []
     if not path.exists():
         return tasks
@@ -262,7 +266,7 @@ def load_crontab(path: Path = CRONTAB_FILE) -> list[dict[str, Any]]:
         fields = stripped.split(None, 5)
         if len(fields) < 6:
             continue
-        tasks.append(_task("system_crontab", f"line{number}", None, " ".join(fields[:5]),
+        tasks.append(_task("system_crontab", f"{id_prefix}line{number}", None, " ".join(fields[:5]),
                            signature=_inline_signature(fields[5]), enabled_default=True, products=[]))
     return tasks
 
@@ -291,6 +295,8 @@ def overlaps(tasks: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
     by_signature: dict[str, list[dict[str, Any]]] = defaultdict(list)
     by_product: dict[int, list[dict[str, Any]]] = defaultdict(list)
     for task in tasks:
+        if task["plane"] == "apscheduler_builtin" and task.get("enabled_default") is False:
+            continue
         if task["signature"] and not task["signature"].startswith("sync_definition"):
             by_signature[task["signature"]].append(task)
         for product in task.get("products") or []:
@@ -325,6 +331,7 @@ def inventory(manifests: Iterable[Path] | None = None) -> dict[str, Any]:
         *load_sync_definitions(),
         *load_manifests(manifests),
         *load_crontab(),
+        *load_crontab(STRATEGY_CRONTAB_FILE, id_prefix="strategy:"),
         *load_systemd(),
     ]
     found = overlaps(tasks)

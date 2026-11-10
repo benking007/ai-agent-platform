@@ -60,7 +60,7 @@ def test_catalog_covers_the_38_missing_products_and_keeps_rates_task():
         assert command[-2:] == ["open_products.supplementary_schedule", item["job"]]
         assert task["cron_expr"] == item["cron_expr"]
         assert task["label"] == item["label"]
-        assert task["enabled"] == 1
+        assert task["enabled"] == 0
         assert task["source_id"] == item["source_id"]
 
 

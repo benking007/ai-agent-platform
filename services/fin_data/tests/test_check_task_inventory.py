@@ -89,3 +89,16 @@ def test_repository_inventory_covers_every_plane():
     }
     assert report["task_definitions"] == len(report["tasks"])
     assert all(t["signature"] for t in report["tasks"])
+
+
+def test_disabled_builtin_takes_no_part_in_overlaps():
+    builtin = {"plane": "apscheduler_builtin", "id": "rt_a", "trigger": "*/2", "signature": "x run",
+               "enabled_default": False, "products": [29]}
+    manifest = {"plane": "runtime_manifest", "id": "market-rt", "trigger": "every 60s", "signature": "x run",
+                "enabled_default": True, "products": [29]}
+    assert inv.overlaps([builtin, manifest]) == {"collector": [], "product": []}
+
+
+def test_repository_schedules_every_collector_from_one_plane():
+    report = inv.inventory()
+    assert (report["collector_overlaps"], report["product_overlaps"]) == (0, 0)

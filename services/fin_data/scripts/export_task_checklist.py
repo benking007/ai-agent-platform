@@ -31,7 +31,13 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from scripts.check_task_inventory import CRONTAB_FILE, inventory, signature  # noqa: E402
+from cron.task_decisions import (  # noqa: E402
+    MIGRATED_STRATEGY_SOURCES,
+    RETIRED_SYNC_DEFINITIONS,
+    SUPERSEDED_BUILTINS,
+    SYNC_DEFINITION_OWNED_BUILTINS,
+)
+from scripts.check_task_inventory import CRONTAB_FILE, STRATEGY_CRONTAB_FILE, inventory, signature  # noqa: E402
 
 PLANE_NAMES = {
     "apscheduler_builtin": "APScheduler 内置任务",
@@ -70,27 +76,27 @@ MANUAL_NAMES = {
         "data_mirror_daily_refresh": "Tushare 镜像日终刷新（A 股/港股日线、指标、复权、申万行业）",
     },
     "ops_sync_definition": {
-        "a_eod_bundle@1": "A 股日终三件套（日线、每日指标、复权）",
-        "a_daily@1": "A 股日线（三件套子项）",
-        "a_daily_basic@1": "A 股每日指标（三件套子项）",
-        "adj_factor@1": "A 股复权因子（三件套子项）",
-        "hk_daily@1": "港股日线",
-        "fund_nav@1": "基金净值",
-        "sw_sector@1": "申万行业日线",
-        "us_daily@2": "美股日线",
-        "financial@1": "财务报表与财务指标",
-        "event_a_stock_basic@1": "A 股主档",
-        "event_hk_basic@1": "港股主档",
-        "event_hk_etf_index@1": "港股 ETF / 指数主档",
-        "event_us_basic@1": "美股主档",
-        "event_us_etf@1": "美股 ETF 主档",
-        "event_etf@1": "A 股 ETF 主档与日线",
-        "event_fina@1": "财务事件（分红、回购、流通股）",
-        "event_hsgt@1": "沪深港通资金流",
-        "event_block_trade@1": "大宗交易",
-        "event_rate@1": "利率",
-        "conditional_repair@1": "A 股日线条件修复",
-        "quality_gate@1": "质量闸门",
+        "a_eod_bundle": "A 股日终三件套（日线、每日指标、复权）",
+        "a_daily": "A 股日线（三件套子项）",
+        "a_daily_basic": "A 股每日指标（三件套子项）",
+        "adj_factor": "A 股复权因子（三件套子项）",
+        "hk_daily": "港股日线",
+        "fund_nav": "基金净值",
+        "sw_sector": "申万行业日线",
+        "us_daily": "美股日线",
+        "financial": "财务报表与财务指标",
+        "event_a_stock_basic": "A 股主档",
+        "event_hk_basic": "港股主档",
+        "event_hk_etf_index": "港股 ETF / 指数主档",
+        "event_us_basic": "美股主档",
+        "event_us_etf": "美股 ETF 主档",
+        "event_etf": "A 股 ETF 主档与日线",
+        "event_fina": "财务事件（分红、回购、流通股）",
+        "event_hsgt": "沪深港通资金流",
+        "event_block_trade": "大宗交易",
+        "event_rate": "利率",
+        "conditional_repair": "A 股日线条件修复",
+        "quality_gate": "质量闸门",
     },
     "systemd_unit": {
         "fin-data-rt-hk-snapshot": "港股实时快照（5 秒循环）",
@@ -110,6 +116,14 @@ CRONTAB_NAMES = [
     (r"daily_nav_sync.*--round morning", "iFund 基金净值同步（早轮）"),
     (r"daily_nav_sync.*--round noon", "iFund 基金净值同步（午轮）"),
     (r"daily_nav_sync", "iFund 基金净值同步（晚轮）"),
+    (r"run_strategy_job.py industry_leaders_daily", "行业龙头每日导入"),
+    (r"run_strategy_job.py industry_leaders_weekly", "行业龙头每周汇总"),
+    (r"run_strategy_job.py paper_trade_daily_sell", "模拟盘每日卖出"),
+    (r"run_strategy_job.py paper_trade_weekly_buy", "模拟盘每周买入"),
+    (r"run_strategy_job.py paper_trade_weekly_snapshot", "模拟盘每周快照"),
+    (r"run_strategy_job.py reversal_pick_v2", "反转选股 v2（stock-tracker Agent）"),
+    (r"run_strategy_job.py stock_tracker_morning_brief", "盘前简报（stock-tracker Agent）"),
+    (r"run_strategy_job.py stock_tracker_portfolio_view", "组合视图（stock-tracker Agent）"),
 ]
 
 BASE_MANIFEST_NAMES = {
@@ -117,23 +131,9 @@ BASE_MANIFEST_NAMES = {
     "base-industry-members": "行业成分基础数据",
 }
 
-STRATEGY_OR_AGENT = {
-    "industry_leaders_daily", "industry_leaders_weekly", "paper_trade_daily_sell", "paper_trade_weekly_buy",
-    "paper_trade_weekly_snapshot", "red_k_pick", "reversal_pick_v2", "stock_tracker_leader_pick",
-    "stock_tracker_morning_brief", "stock_tracker_portfolio_view",
-}
-ACTIVE_SYNC_DEFINITIONS = {"event_us_basic@1", "event_us_etf@1", "event_hk_etf_index@1"}
+ACTIVE_SYNC_DEFINITIONS = {"event_us_basic", "event_us_etf", "event_hk_etf_index"}
 SYNC_SERVED_COMMANDS = {"us_basic", "us_etf", "hk_etf_index"}
-# D4: master data moves to the versioned sync definitions; the builtin task is stopped first.
-D4_BUILTIN_TO_DEFINITION = {
-    "a_stock_basic": "event_a_stock_basic@1", "hk_basic": "event_hk_basic@1", "etf_daily": "event_etf@1",
-    "fina_event_daily": "event_fina@1", "hsgt_daily": "event_hsgt@1", "block_trade_daily": "event_block_trade@1",
-    "rate_daily": "event_rate@1",
-}
-D4_DEFINITION_TO_BUILTIN = {definition: builtin for builtin, definition in D4_BUILTIN_TO_DEFINITION.items()}
-# D5: the A-share daily trio has one writer (ops_incremental_daily); announcements come from ASPD only.
-D5_RETIRED_A_DAILY_DEFINITIONS = {"a_eod_bundle@1", "a_daily@1", "a_daily_basic@1", "adj_factor@1", "conditional_repair@1"}
-D5_RETIRED_ANNOUNCEMENT_TASKS = {"tushare_announcements_daily"}
+D4_DEFINITION_TO_BUILTIN = {definition: builtin for builtin, definition in SYNC_DEFINITION_OWNED_BUILTINS.items()}
 
 COLUMNS = ["编号", "决定", "建议", "建议理由", "中文名称", "平面", "任务ID", "触发", "代码默认启用",
            "生产启用", "生产触发", "超时秒", "涉及产品", "命令签名", "重复情况"]
@@ -170,6 +170,8 @@ def chinese_name(task: dict[str, Any], builtin_labels: dict[str, str], titles: d
     plane, task_id = task["plane"], task["id"]
     if plane == "apscheduler_builtin":
         return builtin_labels.get(task_id, "")
+    if plane == "ops_sync_definition":
+        return MANUAL_NAMES[plane].get(task_id.split("@")[0], "")
     if plane in MANUAL_NAMES and task_id in MANUAL_NAMES[plane]:
         return MANUAL_NAMES[plane][task_id]
     if plane == "system_crontab":
@@ -188,11 +190,13 @@ def chinese_name(task: dict[str, Any], builtin_labels: dict[str, str], titles: d
 
 def _crontab_commands() -> dict[str, str]:
     commands = {}
-    if CRONTAB_FILE.exists():
-        for number, line in enumerate(CRONTAB_FILE.read_text(encoding="utf-8").splitlines(), 1):
+    for path, prefix in ((CRONTAB_FILE, ""), (STRATEGY_CRONTAB_FILE, "strategy:")):
+        if not path.exists():
+            continue
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
             fields = line.strip().split(None, 5)
             if len(fields) == 6 and not line.lstrip().startswith("#"):
-                commands[f"line{number}"] = fields[5]
+                commands[f"{prefix}line{number}"] = fields[5]
     return commands
 
 
@@ -201,12 +205,10 @@ def suggestion(task: dict[str, Any], manifest_products: set[int], manifest_signa
     products = {int(p) for p in task.get("products") or []}
     if plane == "apscheduler_builtin":
         source_id = task.get("source_id") or task_id
-        if source_id.startswith("xtick") and not task.get("enabled_default"):
-            return "删除", "XTick 已停更，代码默认停用"
-        if source_id in D4_BUILTIN_TO_DEFINITION:
-            return "停用", f"D4：改由同步定义 {D4_BUILTIN_TO_DEFINITION[source_id]} 调度，先停本任务再启用定义"
-        if source_id in D5_RETIRED_ANNOUNCEMENT_TASKS:
-            return "停用", "D5：公告只保留 ASPD（aspd_announcements_daily）"
+        if source_id in SYNC_DEFINITION_OWNED_BUILTINS:
+            return "停用", f"D4：改由同步定义 {SYNC_DEFINITION_OWNED_BUILTINS[source_id]} 调度，先停本任务再启用定义"
+        if source_id in SUPERSEDED_BUILTINS:
+            return "停用", f"D5：公告只保留 ASPD（{SUPERSEDED_BUILTINS[source_id]}）"
         if task["signature"] in manifest_signatures:
             return "停用", "D1：同一采集器已由独立采集服务调度"
         if products and products <= manifest_products:
@@ -218,7 +220,7 @@ def suggestion(task: dict[str, Any], manifest_products: set[int], manifest_signa
             return "迁移后停用", "D1：开放平台产品，采集服务尚无对应任务"
         return "保留", ""
     if plane == "command_without_builtin":
-        if task_id in STRATEGY_OR_AGENT:
+        if task_id in MIGRATED_STRATEGY_SOURCES:
             return "迁出", "策略 / Agent 任务，不属于数据采集"
         if task_id in SYNC_SERVED_COMMANDS:
             return "保留", "由版本化同步定义调度（生产已启用）"
@@ -226,17 +228,18 @@ def suggestion(task: dict[str, Any], manifest_products: set[int], manifest_signa
     if plane == "runtime_manifest":
         return "保留", "D1：开放平台产品统一由独立采集服务调度"
     if plane == "ops_sync_definition":
+        task_id = task_id.split("@")[0]
         if task_id in ACTIVE_SYNC_DEFINITIONS:
             return "保留", "生产已启用"
         if task.get("readiness") == "blocked":
             return "待定", "readiness=blocked，尚不能启用"
         if task_id in D4_DEFINITION_TO_BUILTIN:
             return "启用", f"D4：主数据改由同步定义调度，先停内置任务 {D4_DEFINITION_TO_BUILTIN[task_id]}"
-        if task_id in D5_RETIRED_A_DAILY_DEFINITIONS:
+        if task_id in RETIRED_SYNC_DEFINITIONS:
             return "停用", "D5：A 股日线唯一写入者为盘后增量，本定义保持不启用"
-        if task_id == "quality_gate@1":
+        if task_id == "quality_gate":
             return "待定", "与进程内每日质量检查二选一"
-        if task_id == "hk_daily@1":
+        if task_id == "hk_daily":
             return "待定", "港股日线写入者另行收敛（mirror_hk_daily 有 3 个写入者）"
         return "待定", "不在 D5 范围内，写入者另行确定"
     if plane == "inprocess_hardcoded":
@@ -249,8 +252,8 @@ def suggestion(task: dict[str, Any], manifest_products: set[int], manifest_signa
         command = task.get("command", "")
         if "ifund" in command:
             return "迁出", "iFund 任务，应由 iFund 自己的部署调度"
-        if "gold-" in command:
-            return "保留", "Agent 任务，不在 fin-data 调度器内"
+        if "gold-" in command or "run_strategy_job.py" in command:
+            return "保留", "策略 / Agent 任务，不在 fin-data 调度器内"
         return "保留", ""
     if plane == "systemd_unit":
         return "保留", ""

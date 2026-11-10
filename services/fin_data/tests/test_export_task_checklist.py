@@ -14,7 +14,10 @@ def test_every_row_has_a_chinese_name_and_open_platform_builtins_yield_to_the_co
     assert by_id[("APScheduler 内置任务", "rt_a_stock_feed")]["重复情况"] == "独立采集服务:market-rt_stock"
     assert by_id[("APScheduler 内置任务", "ths_flash")]["建议"] == "保留"
     assert by_id[("独立采集服务", "base-industry-SW2021")]["中文名称"] == "申万行业分类（SW2021）"
-    assert by_id[("只有命令、无内置行", "paper_trade_weekly_buy")]["建议"] == "迁出"
+    assert ("只有命令、无内置行", "reversal_pick_v2") not in by_id
+    strategy = next(row for (plane, task_id), row in by_id.items() if task_id.startswith("strategy:")
+                    and row["中文名称"].startswith("反转选股"))
+    assert (strategy["平面"], strategy["建议"]) == ("系统 crontab", "保留")
     assert by_id[("版本化同步定义", "event_us_basic@1")]["建议"] == "保留"
     assert all(row["决定"] == "" for row in rows)
 
@@ -22,6 +25,8 @@ def test_every_row_has_a_chinese_name_and_open_platform_builtins_yield_to_the_co
 def test_master_data_moves_to_sync_definitions_and_each_dataset_keeps_one_writer():
     by_id = {(row["平面"], row["任务ID"]): row for row in checklist.build_rows()}
     assert by_id[("APScheduler 内置任务", "a_stock_basic")]["建议"] == "停用"
+    assert by_id[("APScheduler 内置任务", "a_stock_basic")]["代码默认启用"] == "否"
+    assert by_id[("版本化同步定义", "event_hsgt@2")]["建议"] == "启用"
     assert by_id[("版本化同步定义", "event_a_stock_basic@1")]["建议"] == "启用"
     assert by_id[("APScheduler 内置任务", "tushare_announcements_daily")]["建议"] == "停用"
     assert by_id[("APScheduler 内置任务", "aspd_announcements_daily")]["建议"] == "保留"

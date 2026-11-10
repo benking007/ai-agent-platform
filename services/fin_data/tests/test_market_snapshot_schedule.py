@@ -40,7 +40,7 @@ def test_catalog_covers_35_products_and_keeps_existing_tasks():
         task = cron_store.BUILTIN_CRON_TASKS[item["source_id"]]
         assert command[-2:] == ["open_products.market_snapshot_schedule", item["dataset"]]
         assert task["cron_expr"] == item["cron_expr"]
-        assert task["enabled"] == 1
+        assert task["enabled"] == 0
 
 
 def test_daily_gap_is_inside_prune_window_and_off_the_close_peak():

@@ -30,6 +30,7 @@ from typing import Any, Optional
 from core.db import get_connection, get_db_path
 from cron.child_process import run_child
 from cron.exit_codes import STATUS_BY_EXIT_CODE
+from cron.task_decisions import disabled_builtin_reason
 
 _log = logging.getLogger("fin-data.cron")
 
@@ -57,9 +58,6 @@ SOURCE_COMMANDS = {
     "eastmoney_org_trade_eod": [_PYTHON, "crawl/crawl_eastmoney_org_trade.py"],
     "emo_mover_interpret": [_PYTHON, "crawl/crawl_emo_mover_interpret.py"],
     "sentiment_popular": [_PYTHON, "crawl/crawl_sentiment_popular.py"],
-    "paper_trade_weekly_buy": [_PYTHON, "-c", "from services.paper_trade_scheduler import weekly_buy_job; print(weekly_buy_job())"],
-    "paper_trade_daily_sell": [_PYTHON, "-c", "from services.paper_trade_scheduler import daily_sell_job; print(daily_sell_job())"],
-    "paper_trade_weekly_snapshot": [_PYTHON, "-c", "from services.paper_trade_scheduler import weekly_snapshot_job; print(weekly_snapshot_job())"],
     "sentiment_analysis": [_PYTHON, "crawl/crawl_sentiment.py"],
     "etf_daily": [_PYTHON, "crawl/crawl_etf.py"],
     # 增量 list_status=L，并回写 core 的上市插入和名称/状态/日期。
@@ -148,92 +146,16 @@ SOURCE_COMMANDS = {
         "from composite_routes.us_temperature import refresh_danjuan_pe_cache;"
         "print(json.dumps(asyncio.run(refresh_danjuan_pe_cache()), ensure_ascii=False))",
     ],
-    # 行业龙头池：每日盘后流水线 / 每周维护建议（dry-run）
-    "industry_leaders_daily": [
-        _PYTHON, "-c",
-        "import json,datetime;"
-        "from industry_leaders import importer;"
-        "d=datetime.date.today().isoformat();"
-        "print(json.dumps(importer.import_all(d), ensure_ascii=False))",
-    ],
-    # ⚠️ DEPRECATED 2026-05-01：低位资金热度 v4 + 龙头多源共振方向判断对但 in_low_position
-    # 门槛卡死，连续 17 个交易日核心池 0 命中。已被 red_k_pick v1 取代。任务保留是为了
-    # 不打断历史日志连续性；jobs.json 中 enabled=0 即可停跑。
-    "stock_tracker_leader_pick": [
-        _PYTHON, "../../agents/stock-tracker/scripts/leader_paper_trade.py",
-    ],
-    # ⚠️ DEPRECATED 2026-06-17：v2 reversal 上线后 red-k 策略暂停（连续 6 周盈亏比
-    # < 2:1，5 周零止盈，详见 stock-tracker/MEMORY.md 第 10 周复盘）。任务保留
-    # 是为了不打断历史日志连续性；cron_tasks 表 enabled=0 即可停跑。
-    "red_k_pick": [_PYTHON, "scripts/red_k_pick.py"],
     # 红K短波策略（deepseek-v4-pro 方案）：周三盘中建仓、盘中多次风控、周五兜底清仓。
     "redk_weekly_buy": ["/bin/bash", "strategies/redk/run_redk_weekly.sh"],
     "redk_daily_check": [_PYTHON, "strategies/redk/daily_stop_check.py"],
     "redk_friday_close": [_PYTHON, "strategies/redk/friday_force_close.py"],
-    # 超跌反转 v2（2026-06-17 启用，取代 red_k_pick v1）
-    # 跑在每日 21:00（盘后 + 财务数据齐备后），输出 JSON 到
-    # stock-tracker/data/reversal_v2_pick_{date}.json。
-    # 哲学：找业绩还在增长的超跌错杀股；7 条入选规则（详见 reports/reversal_v2_strategy.md）
-    # 不传 --date 则脚本默认 today（北京时区）；交易日历会校验，非交易日空跑。
-    "reversal_pick_v2": [
-        _PYTHON,
-        "../../agents/stock-tracker/scripts/reversal_pick_v2.py",
-        "--max-mcap", "1000000",
-    ],
-    # 21:30 周一-五：紧跟 21:00 reversal_pick_v2 + 21:15 ST agent 唤醒之后；
-    # 拉 paper-trade 持仓 / 已平仓 → 计算 NAV / 累计胜率 / 盈亏比 → 写
-    # stock-tracker/data/portfolio_summary.json + 当日 reports/portfolio-summary-{date}.md。
-    # 不依赖外部凭证，直接走 fin-data HTTP。
-    "stock_tracker_portfolio_view": [
-        _PYTHON,
-        "../../agents/stock-tracker/scripts/portfolio_view.py",
-        "--strategy", "reversal", "--version", "v2.0",
-        "--capital", "100000", "--snapshot", "--out", "both",
-    ],
-    # 09:00 周一-五：盘前 30 分钟生成「ST 早盘操作指南」。需要 DINGTALK_WEBHOOK_URL
-    # / IMHUB_SMTP_PASS 等环境变量 → 用 bash 包装并 source /root/.agim/env。
-    # claude / codex CLI 也通过 PATH 解析。
-    "stock_tracker_morning_brief": [
-        "/bin/bash", "-lc",
-        "set -a; [ -f /root/.agim/env ] && . /root/.agim/env; set +a; "
-        f"{_PYTHON} ../../agents/stock-tracker/scripts/morning_brief_v2.py",
-    ],
     # 每日凌晨 3:00 跑表清理：按 cleanup_config.json 的 retention_days 删除旧行，
     # 跑完执行 OPTIMIZE TABLE 把磁盘还给 OS。--apply 启用真实清理。
     "cleanup_tables": [_PYTHON, "scripts/cleanup_tables.py", "--apply"],
-    # XTick 采集自 2026-09-04 起永久硬停；命令仅保留审计，不得 enabled=1。
-    "xtick_news": [_PYTHON, "crawl/crawl_xtick.py", "--task", "news"],
-    "xtick_limitboard": [_PYTHON, "crawl/crawl_xtick.py", "--task", "limitboard"],
-    "xtick_emotion": [_PYTHON, "crawl/crawl_xtick.py", "--task", "emotion"],
-    "xtick_auction": [_PYTHON, "crawl/crawl_xtick.py", "--task", "auction"],
-    "xtick_minute1m": [_PYTHON, "crawl/crawl_xtick.py", "--task", "minute1m"],
-    "xtick_moneyflow": [_PYTHON, "crawl/crawl_xtick.py", "--task", "moneyflow"],
-    "xtick_amount": [_PYTHON, "crawl/crawl_xtick.py", "--task", "amount"],
-    # 已退役的历史命令定义；enabled 必须保持 0，底层入口也会失败关闭。
-    "xtick_fundamental": [
-        "/bin/bash", "-lc",
-        (
-            f"cd {os.path.dirname(os.path.abspath(__file__))}/.. && "
-            f"for t in shareholdercount topholder topflowholder sharecapital; do "
-            f"{_PYTHON} crawl/crawl_xtick.py --task $t --start-date $(date -d '7 days ago' +%F) || true; done"
-        ),
-    ],
     # 每 5 分钟全量 GET/HEAD 探活。脚本带 X-Fin-Data-Probe: 1，
     # query_api 的 usage_stats 中间件会跳过这类监控流量。
     "health_probe": [_PYTHON, "strategies/health_probe.py", "--tier", "safe"],
-    "industry_leaders_weekly": [
-        _PYTHON, "-c",
-        "import json;"
-        "from industry_leaders import store;"
-        "from industry_leaders.importer import (RETIRE_SOFT_BELOW, DEMOTE_TIER1_BELOW, DEMOTE_TIER2_BELOW);"
-        "leads=store.list_leaders(active=True, limit=20000);"
-        "p=[r for r in leads if (float(r.get('score') or 0) >= DEMOTE_TIER1_BELOW and r['tier']>1) "
-        "or (float(r.get('score') or 0) >= DEMOTE_TIER2_BELOW and r['tier']>2)];"
-        "q=[r for r in leads if r['tier']==3 and float(r.get('score') or 0) < RETIRE_SOFT_BELOW];"
-        "print(json.dumps({'suggest_promote':len(p),'suggest_retire':len(q),"
-        "'sample_promote':[{'code':x['stock_code'],'name':x['stock_name'],'score':x['score']} for x in p[:10]],"
-        "'sample_retire':[{'code':x['stock_code'],'name':x['stock_name'],'score':x['score']} for x in q[:10]]}, ensure_ascii=False))",
-    ],
     # ---- OpenAPI 318 项接口全量空表定时采集与维护任务组（7大组 17项） ----
     "rt_a_stock_feed": [_PYTHON, "scripts/open_market_runtime.py", "rt-feed", "--kind", "a"],
     "rt_index_feed": [_PYTHON, "scripts/open_market_runtime.py", "rt-feed", "--kind", "index"],
@@ -595,46 +517,6 @@ BUILTIN_CRON_TASKS = {
         "cron_expr": "55 8 * * *",
         "enabled": 1,
     },
-    "xtick_news": {
-        "label": "[已退役] XTick 多源新闻（历史任务）",
-        "cron_expr": "8,18,28,38,48,58 9-15 * * 0-4",
-        "enabled": 0,
-    },
-    "xtick_limitboard": {
-        "label": "[已退役] XTick 涨跌停/炸板（历史任务）",
-        "cron_expr": "1,6,11,16,21,26,31,36,41,46,51,56 9-11,13-14 * * 0-4",
-        "enabled": 0,
-    },
-    "xtick_emotion": {
-        "label": "[已退役] XTick 打板情绪（历史任务）",
-        "cron_expr": "4,9,14,19,24,29,34,39,44,49,54,59 9-11,13-14 * * 0-4",
-        "enabled": 0,
-    },
-    "xtick_auction": {
-        "label": "[已退役] XTick 集合竞价详情（历史任务）",
-        "cron_expr": "26 9 * * 0-4",
-        "enabled": 0,
-    },
-    "xtick_minute1m": {
-        "label": "[已退役] XTick 1 分钟 K 线（历史任务）",
-        "cron_expr": "40 15 * * 0-4",
-        "enabled": 0,
-    },
-    "xtick_moneyflow": {
-        "label": "[已退役] XTick 个股资金流（历史任务）",
-        "cron_expr": "40 15 * * 0-4",
-        "enabled": 0,
-    },
-    "xtick_amount": {
-        "label": "[已退役] XTick 成交统计（历史任务）",
-        "cron_expr": "40 15 * * 0-4",
-        "enabled": 0,
-    },
-    "xtick_fundamental": {
-        "label": "[已退役] XTick 基本面（历史任务）",
-        "cron_expr": "0 9 * * 0",
-        "enabled": 0,
-    },
     "economy_flow_year_snapshot": {
         # 每年 1 月 5 日 09:00（北京时间）生成上一自然年切片骨架：
         # A 类字段（M2/社融/GDP/利率/汇率等）自动快照，B/C/D 人工字段沿用模板，待人工修订。
@@ -816,6 +698,15 @@ def _install_market_snapshot_cron() -> None:
 
 
 _install_market_snapshot_cron()
+
+
+def _seed_decided_builtins_disabled() -> None:
+    for task_key, cfg in BUILTIN_CRON_TASKS.items():
+        if disabled_builtin_reason(str(cfg.get("source_id") or task_key)):
+            cfg["enabled"] = 0
+
+
+_seed_decided_builtins_disabled()
 
 _CRON_LOGS_COLUMNS = (
     "id", "task_id", "started_at", "finished_at", "status",

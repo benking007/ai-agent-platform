@@ -399,11 +399,11 @@ def test_hsgt_daily_schedule_moves_to_weekday_morning():
 
     task = cron_store.BUILTIN_CRON_TASKS["hsgt_daily"]
     assert task["cron_expr"] == "20 8 * * 0-4"
-    assert task["enabled"] == 1
+    assert task["enabled"] == 0
     assert "08:20" in task["label"]
     assert cron_store.SOURCE_COMMANDS["hsgt_daily"][-1] == "crawl/crawl_hsgt.py"
     event = next(item for item in SYNC_DEFINITIONS if item.key == "event_hsgt")
-    assert event.cron_expr == "30 17 * * 0-4"
+    assert (event.version, event.cron_expr) == (2, task["cron_expr"])
 
 
 def test_builtin_seed_keeps_existing_hsgt_daily_row(tmp_path):
@@ -451,7 +451,7 @@ def test_builtin_seed_inserts_missing_hsgt_daily_with_new_window(tmp_path):
         conn.close()
 
     assert row["cron_expr"] == "20 8 * * 0-4"
-    assert row["enabled"] == 1
+    assert row["enabled"] == 0
     assert "08:20" in row["label"]
 
 
