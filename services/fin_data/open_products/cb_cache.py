@@ -130,7 +130,7 @@ def read(conn,kind,codes,start=None,end=None,page=1,page_size=100):
         if selected is None:raise LookupError('security_not_cached')
         observed=datetime.fromisoformat(str(selected['observed_at']))
         if observed.tzinfo is None:observed=observed.replace(tzinfo=timezone.utc)
-        if not timedelta(0)<=datetime.now(timezone.utc)-observed<timedelta(days=2):raise LookupError('convertible_cache_expired')
+        if datetime.now(timezone.utc)-observed<timedelta(0):raise LookupError('convertible_cache_from_future')
         cur.execute('SELECT COUNT(*) AS n FROM open_cb_row WHERE batch_id=%s',(selected['batch_id'],))
         if cur.fetchone()['n']!=selected['row_count']:raise ValueError('incomplete immutable CB batch')
         batches.append(selected['batch_id'])

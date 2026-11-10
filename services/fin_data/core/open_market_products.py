@@ -257,13 +257,23 @@ def save_snapshot(dataset, subject, start, end, rows, *, provider='tushare', con
     return identity
 
 
+# A snapshot that covers the whole request wins; otherwise the newest snapshot
+# overlapping the request is served as-is, so a batch never ages out.
+LATEST_WINDOW=('start_date<=%s AND end_date>=%s '
+               'ORDER BY CASE WHEN end_date>=%s THEN 1 ELSE 0 END DESC,captured_at DESC,snapshot_id DESC LIMIT 1')
+
+
+def latest_window_params(start,end):
+    return (iso(start),iso(start),iso(end))
+
+
 def snapshot(dataset, subject, start, end, *, connection=None):
     owned=connection is None
     conn=connection or get_connection()
     try:
         cur=conn.cursor()
-        cur.execute('SELECT snapshot_id,row_count,provider,start_date,end_date FROM open_market_snapshot WHERE dataset=%s AND subject=%s AND start_date<=%s AND end_date>=%s ORDER BY captured_at DESC,snapshot_id DESC LIMIT 1',
-                    (dataset,subject,iso(start),iso(end)))
+        cur.execute('SELECT snapshot_id,row_count,provider,start_date,end_date FROM open_market_snapshot WHERE dataset=%s AND subject=%s AND '+LATEST_WINDOW,
+                    (dataset,subject,*latest_window_params(start,end)))
         header=cur.fetchone()
         if not header or header['provider']!=expected_provider(dataset):raise ProductUnavailable('No complete source snapshot')
         if type(header['row_count']) is not int or not 0<=header['row_count']<=200000:raise ProductUnavailable('Invalid snapshot manifest size')
@@ -1155,15 +1165,15 @@ def latest_snapshot(dataset,subject):
     return snapshot(dataset,subject,header['start_date'],header['end_date'])
 
 
-def realtime_value(product,master,raw,current,last_session,intraday,*,max_age=180):
+def realtime_value(product,master,raw,current,last_session,intraday,*,max_age=180,check_age=True):
     if raw.get('ts_code')!=master['symbol']:raise ProductUnavailable('Different realtime role')
     observed=str(raw.get('trade_time') or '')
     try:
         stamp=datetime.fromisoformat(observed.replace('Z','+00:00'))
         if stamp.tzinfo is None:stamp=stamp.replace(tzinfo=timezone(timedelta(hours=8)))
     except ValueError as exc:raise ProductUnavailable('Realtime timestamp unavailable') from exc
-    if stamp.date().isoformat() not in {last_session,current.date().isoformat()} or stamp>current+timedelta(seconds=5):raise ProductUnavailable('Realtime session mismatch')
-    if intraday and (current-stamp).total_seconds()>max_age:raise ProductUnavailable('Realtime snapshot is stale')
+    if stamp>current+timedelta(seconds=5) or (check_age and stamp.date().isoformat() not in {last_session,current.date().isoformat()}):raise ProductUnavailable('Realtime session mismatch')
+    if check_age and intraday and (current-stamp).total_seconds()>max_age:raise ProductUnavailable('Realtime snapshot is stale')
     close,previous=number(raw.get('close')),number(raw.get('pre_close'))
     if (close is None or close<=0) and previous is not None and previous>0 and (not intraday or not number(raw.get('vol'))):
         close=previous
@@ -1195,7 +1205,7 @@ def realtime_product(product,masters):
         dataset='rt_industry' if product=='industry_realtime' else 'rt_index' if product=='index_realtime' else 'rt_stock'
         from core.open_market_realtime import latest_quotes
         raw=latest_quotes(dataset,[master['symbol']])[master['symbol']]
-        out.append(realtime_value(product,master,raw,current,last_session,intraday))
+        out.append(realtime_value(product,master,raw,current,last_session,intraday,check_age=False))
     return out
 
 NATIVE_TABLES={
@@ -1605,12 +1615,12 @@ def concept_membership_evidence(codes,end):
         from core.db_config import is_mysql
         conn.execute('START TRANSACTION READ ONLY' if is_mysql() else 'BEGIN')
         cur=conn.cursor();now=datetime.now(timezone.utc)
-        cur.execute("SELECT snapshot_id,row_count,captured_at,provider FROM open_market_snapshot WHERE dataset='concept_tree' AND subject='*' AND start_date<=%s AND end_date>=%s ORDER BY captured_at DESC,snapshot_id DESC LIMIT 1",('2020-01-01',end))
+        cur.execute("SELECT snapshot_id,row_count,captured_at,provider FROM open_market_snapshot WHERE dataset='concept_tree' AND subject='*' AND "+LATEST_WINDOW,latest_window_params('2020-01-01',end))
         dictionary_header=cur.fetchone()
         if not dictionary_header or dictionary_header['provider']!='tushare':raise ProductUnavailable('Current THS N dictionary unavailable')
         stamp=datetime.fromisoformat(str(dictionary_header['captured_at']).replace('Z','+00:00'))
         if stamp.tzinfo is None:stamp=stamp.replace(tzinfo=timezone.utc)
-        if not timedelta(0)<=now-stamp<=timedelta(hours=48):raise ProductUnavailable('Stale THS N dictionary')
+        if now-stamp<timedelta(0):raise ProductUnavailable('THS N dictionary observed in the future')
         cur.execute('SELECT record_key,payload,payload_hash FROM open_market_record WHERE snapshot_id=%s ORDER BY record_key',(dictionary_header['snapshot_id'],))
         dictionary_records=cur.fetchall()
         if len(dictionary_records)!=dictionary_header['row_count'] or not 1<=len(dictionary_records)<=20000 or sum(len(r['payload'].encode()) for r in dictionary_records)>MAX_SNAPSHOT_BYTES:raise ProductUnavailable('THS N dictionary incomplete')
@@ -1620,12 +1630,12 @@ def concept_membership_evidence(codes,end):
             if not re.fullmatch(r'[0-9]{6}\.TI',str(code)) or code in dictionary or not isinstance(row.get('name'),str):raise ProductContractError('Malformed current THS N dictionary')
             dictionary[code]=row['name']
         for master in masters:
-            cur.execute("SELECT snapshot_id,row_count,captured_at,provider FROM open_market_snapshot WHERE dataset='stock_concepts' AND subject=%s AND start_date<=%s AND end_date>=%s ORDER BY captured_at DESC,snapshot_id DESC LIMIT 1",(master['symbol'],'2020-01-01',end))
+            cur.execute("SELECT snapshot_id,row_count,captured_at,provider FROM open_market_snapshot WHERE dataset='stock_concepts' AND subject=%s AND "+LATEST_WINDOW,(master['symbol'],*latest_window_params('2020-01-01',end)))
             header=cur.fetchone()
             if not header or header['provider']!='tushare':raise ProductUnavailable('Uncollected concept membership')
             stamp=datetime.fromisoformat(str(header['captured_at']).replace('Z','+00:00'))
             if stamp.tzinfo is None:stamp=stamp.replace(tzinfo=timezone.utc)
-            if not timedelta(0)<=now-stamp<=timedelta(hours=48):raise ProductUnavailable('Stale concept membership observation')
+            if now-stamp<timedelta(0):raise ProductUnavailable('Concept membership observed in the future')
             cur.execute('SELECT record_key,payload,payload_hash FROM open_market_record WHERE snapshot_id=%s ORDER BY record_key',(header['snapshot_id'],))
             raw=cur.fetchall()
             if type(header['row_count']) is not int or len(raw)!=header['row_count'] or len(raw)>20000 or sum(len(r['payload'].encode()) for r in raw)>MAX_SNAPSHOT_BYTES:raise ProductUnavailable('Concept membership snapshot incomplete')
@@ -1980,7 +1990,7 @@ def industry_member_quotes(code,end,page,page_size,filters):
     # provider fetch can multiply the whole A-share feed.
     from core.open_market_realtime import latest_quotes
     by_symbol=latest_quotes('rt_stock',sorted(symbols))
-    quotes=[realtime_value('stock_realtime',roles[symbol],by_symbol[symbol],current,session,intraday) for symbol in sorted(symbols)]
+    quotes=[realtime_value('stock_realtime',roles[symbol],by_symbol[symbol],current,session,intraday,check_age=False) for symbol in sorted(symbols)]
     industry=realtime_product('industry_realtime',[master])[0]
     industry.update(industryAmount=len(symbols),stockAmount=len(symbols),stockUpAmount=sum(row['changeRatio']>0 for row in quotes),stockDownAmount=sum(row['changeRatio']<0 for row in quotes),stockBxAmount=sum(row['changeRatio']==0 for row in quotes))
     leader=min(quotes,key=lambda row:(-row['changeRatio'],row['stockCode']))

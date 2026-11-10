@@ -59,11 +59,13 @@ def test_missing_one_real_role_never_silently_shrinks_the_denominator(db):
     assert c.get('/api/open-data/v1/etf-directory').status_code==503
 
 
-def test_expired_new_directory_never_revives_an_old_fresh_roster(db):
+def test_newest_directory_wins_past_ttl_and_never_revives_old_roster(db):
     path,c=db;now=time.time()
     publish(path,[{'ts_code':'510300.SH','list_status':'L'}],now-100,3600)
     publish(path,[{'ts_code':'158008.OF','exchange':'SZ','list_status':'L'}],now-20,1)
-    assert c.get('/api/open-data/v1/etf-directory').status_code==503
+    response=c.get('/api/open-data/v1/etf-directory')
+    assert response.status_code==200,response.text
+    assert '158008' in response.text and '510300' not in response.text
 
 
 def test_alias_without_exchange_and_changed_payload_are_not_blessed(db):

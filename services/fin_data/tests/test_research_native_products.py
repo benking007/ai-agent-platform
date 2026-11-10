@@ -41,12 +41,13 @@ def test_actual_entity_news_tone_and_same_institution_changes(local):
  with pytest.raises(ValueError):n.read(c,164,{'stockCode':'600519','beginTime':'2026-01-01 12:00:00'})
 
 
-def test_latest_short_ttl_research_does_not_resurrect_old_snapshot(local,monkeypatch):
+def test_latest_short_ttl_research_is_served_past_ttl(local,monkeypatch):
  c,_=local;old,body=n.snapshot(c,'600519');clock=[1800000000];monkeypatch.setattr(n.time,'time',lambda:clock[0])
  n.publish(c,MASTER,body['reports'],body['news'],'2020-01-01','2026-11-06',evidence={},ttl=100)
  clock[0]+=1;n.publish(c,MASTER,body['reports'],body['news'],'2020-01-01','2026-11-06',evidence={},ttl=1)
  clock[0]+=2
- with pytest.raises(LookupError):n.read(c,166,{'stockCode':'600519'})
+ latest,_=n.snapshot(c,'600519')
+ assert latest['version_id']!=old['version_id'] and latest['valid_until']<clock[0]
 
 
 def test_real_report_sparse_index_and_resume_after_partial_backfill(local):

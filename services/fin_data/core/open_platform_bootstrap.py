@@ -437,7 +437,7 @@ def classification(conn,version):
     rows=_rows(conn,"SELECT * FROM open_base_snapshot WHERE dataset='index_classify' AND scope_key=%s ORDER BY observed_at DESC,batch_id DESC LIMIT 1",(version,))
     if not rows:raise LookupError('Verified classification must be collected first')
     row=rows[0]
-    if row['valid_until']<=time.time() or hashlib.sha256(row['payload_json'].encode()).hexdigest()!=row['payload_hash']:raise LookupError('Latest classification expired/corrupted')
+    if hashlib.sha256(row['payload_json'].encode()).hexdigest()!=row['payload_hash']:raise LookupError('Latest classification corrupted')
     items=json.loads(row['payload_json'])
     if len(items)!=row['row_count']:raise LookupError('Classification manifest mismatch')
     return items

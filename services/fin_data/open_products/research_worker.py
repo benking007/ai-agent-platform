@@ -1,6 +1,6 @@
 """Offline, finite research collectors; no external request in public API handlers."""
 from __future__ import annotations
-import argparse,json,re,os,time
+import argparse,json,re,os
 from datetime import date,timedelta
 from pathlib import Path
 from urllib.parse import urlencode
@@ -71,7 +71,7 @@ def collect_pdf(conn,stock,guid,client=None):
 
 def universe(conn,kind):
     if kind=='stock':return official.universe(conn,kind='stock')
-    rows=_rows(conn,'SELECT s.* FROM open_research_snapshot s WHERE NOT EXISTS(SELECT 1 FROM open_research_snapshot n WHERE n.scope_key=s.scope_key AND (n.recorded_at>s.recorded_at OR (n.recorded_at=s.recorded_at AND n.version_id>s.version_id))) AND s.valid_until>%s',(time.time(),))
+    rows=_rows(conn,'SELECT s.* FROM open_research_snapshot s WHERE NOT EXISTS(SELECT 1 FROM open_research_snapshot n WHERE n.scope_key=s.scope_key AND (n.recorded_at>s.recorded_at OR (n.recorded_at=s.recorded_at AND n.version_id>s.version_id)))',())
     members=[]
     for row in rows:
         _,body=native.snapshot(conn,row['scope_key'])

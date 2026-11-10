@@ -34,7 +34,7 @@ def canonical_role(row):
 
 
 def directory():
-    """Newest original full etf_basic observation wins before expiry checks."""
+    """Newest original full etf_basic observation wins."""
     conn = get_connection()
     try:
         snapshots = _rows(conn, "SELECT * FROM open_base_snapshot WHERE dataset='etf_basic' AND scope_key='CN' "
@@ -43,10 +43,9 @@ def directory():
             raise LookupError('Complete ETF directory not collected')
         snapshot = snapshots[0]
         now = time.time()
-        if (any(type(snapshot.get(field)) not in (int, float) or not math.isfinite(snapshot[field])
-                for field in ('observed_at', 'valid_until')) or snapshot['valid_until'] <= now
+        if (type(snapshot.get('observed_at')) not in (int, float) or not math.isfinite(snapshot['observed_at'])
                 or snapshot['observed_at'] > now+60):
-            raise LookupError('Latest complete ETF directory expired')
+            raise LookupError('Latest complete ETF directory observation invalid')
         raw = snapshot['payload_json'].encode()
         if len(raw) > 24000000 or hashlib.sha256(raw).hexdigest() != snapshot['payload_hash']:
             raise LookupError('Official directory bytes/hash mismatch')

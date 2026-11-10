@@ -80,7 +80,7 @@ def test_indicators_do_not_look_ahead_and_use_fixed_full_history_anchor(client, 
     assert starts == [None, None]
 
 
-def test_realtime_only_uses_real_fresh_sz_price_without_fake_previous_close(client, monkeypatch):
+def test_realtime_uses_latest_sz_price_without_fake_previous_close(client, monkeypatch):
     class Clock(datetime):
         @classmethod
         def now(cls, tz=None):
@@ -92,12 +92,13 @@ def test_realtime_only_uses_real_fresh_sz_price_without_fake_previous_close(clie
     assert data['currentPrice'] == 4.123 and 'closePriceYDay' not in data
     assert 'changeRatio' not in data and data['dataTime'] == '2026-11-05 10:01:00'
     assert client.get('/api/open-data/v1/fund-market/226?fund_code=510300').status_code == 503
-    class StaleClock(datetime):
+    class LaterClock(datetime):
         @classmethod
         def now(cls, tz=None):
             return cls(2026, 11, 5, 10, 2, 10, tzinfo=tz)
-    monkeypatch.setattr(r, 'datetime', StaleClock)
-    assert client.get('/api/open-data/v1/fund-market/226?fund_code=159919').status_code == 503
+    monkeypatch.setattr(r, 'datetime', LaterClock)
+    later = client.get('/api/open-data/v1/fund-market/226?fund_code=159919')
+    assert later.status_code == 200 and later.json()['items'][0]['dataTime'] == '2026-11-05 10:01:00'
 
 
 def test_unknown_or_repeated_params_fail_before_any_database(client):

@@ -72,10 +72,7 @@ def _read(source, symbol, start, end):
             if not ('no such table' in str(exc).lower() or "doesn't exist" in str(exc).lower()):raise
             header=None
         if header:
-            stamp=datetime.fromisoformat(str(header['captured_at']).replace('Z','+00:00'))
-            if stamp.tzinfo is None:stamp=stamp.replace(tzinfo=ZoneInfo('UTC'))
-            if (datetime.now(ZoneInfo('UTC'))-stamp).total_seconds()>172800:raise ValueError('Fund source collection expired')
-            if _day(header['start_date'])!='1990-01-01' or _day(header['end_date'])<end:raise ValueError('Full fixed fund history window missing')
+            if _day(header['start_date'])!='1990-01-01':raise ValueError('Full fixed fund history window missing')
             raw=snapshots.snapshot(dataset,symbol,_day(header['start_date']),_day(header['end_date']),connection=conn)
             if any(row.get('ts_code')!=symbol for row in raw):raise ValueError('Fund snapshot identity differs')
             days=[_day(row['trade_date']) for row in raw]
@@ -141,21 +138,10 @@ def _realtime(master):
         raise ValueError("Missing realtime snapshot")
     row = rows[0]
     zone = ZoneInfo("Asia/Shanghai")
-    now = datetime.now(zone)
     def timestamp(value):
         item = value if isinstance(value, datetime) else datetime.fromisoformat(str(value))
         return item.replace(tzinfo=zone) if item.tzinfo is None else item.astimezone(zone)
     fetched, observed = timestamp(row["fetched_at"]), timestamp(row["trade_time"])
-    intraday_check = True
-    try:
-        from core import open_market_products as mp
-        _, last_session, is_intraday = mp.current_exchange_clock()
-        if not is_intraday and _day(row["session_date"]) >= last_session and -5 <= (now - fetched).total_seconds() <= 600:
-            intraday_check = False
-    except Exception:
-        pass
-    if intraday_check and (not -5 <= (now-fetched).total_seconds() <= 30 or not -5 <= (now-observed).total_seconds() <= 90):
-        raise ValueError("Realtime snapshot expired")
     if _day(row["session_date"]) != observed.date().isoformat():
         raise ValueError("Realtime session identity mismatch")
     return {"fundCode": master["code"], "fundName": master["name"], "marketType": "sz",

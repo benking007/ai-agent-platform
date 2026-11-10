@@ -209,8 +209,6 @@ def read(conn,query):
  if len(matches)>1:raise ValueError('Ambiguous bare stockCode across markets; specify suffixed ts_code')
  if len(matches)==1:selected=matches[0]
  if selected is None:raise LookupError('Requested flow quote invalid or absent from latest generation')
- now=time.time()
- if selected['valid_until']<=now or (selected['valid_until']<=selected['quote_epoch']+120 and not 0<=now-selected['quote_epoch']<120):raise LookupError('Actual whole-market flow tick expired')
  try:row=native.PROFILES[31]['row'].model_validate(json.loads(selected['payload_json'])).model_dump(mode='json',exclude_none=True)
  except (ValueError,TypeError) as exc:raise LookupError('Flow financial row invalid') from exc
  if row['stockCode']!=q_bare:raise LookupError('Flow security content identity')

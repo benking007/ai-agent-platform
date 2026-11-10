@@ -7,7 +7,7 @@ from core import open_market_products as m
 from open_products import economy_runtime as e
 
 
-def test_curve_derivation_preserves_maturity_and_expiry(tmp_path,monkeypatch):
+def test_curve_derivation_preserves_maturity_and_never_expires(tmp_path,monkeypatch):
     path=str(tmp_path/'db');conn=get_connection(db_path=path);m.initialize(conn)
     monkeypatch.setattr(m,'get_connection',lambda:get_connection(db_path=path))
     e.publish(conn,'yield-curve','2026-11-05','2026-11-05',[
@@ -17,7 +17,7 @@ def test_curve_derivation_preserves_maturity_and_expiry(tmp_path,monkeypatch):
     assert 'bnd2y' not in result[0]
     old=(datetime.now(timezone.utc)-timedelta(days=8)).isoformat()
     conn.execute('UPDATE open_market_snapshot SET captured_at=%s',(old,));conn.commit()
-    with pytest.raises(LookupError,match='expired'):e.read(conn,'government','2026-11-05','2026-11-05',[])
+    assert e.read(conn,'government','2026-11-05','2026-11-05',[])==result
     conn.close()
 
 

@@ -1,7 +1,7 @@
 """Offline publication, immutable revisions, exact-query coverage and read-only serving.
 
 This is deliberately not a provider proxy. A query can only return a previously
-validated, reviewed and unexpired complete result, including an explicit empty
+validated and reviewed complete result (the newest revision), including an explicit empty
 result. Uncollected queries are unavailable, never fabricated empty successes.
 """
 from __future__ import annotations
@@ -92,8 +92,8 @@ def publish(conn, artifact, *, now=None):
                 or not evidence["sourceRef"].strip() or not isinstance(evidence.get("locator"),str)
                 or not evidence["locator"].strip()):
             raise ValueError("each evidence item requires its actual sourceRef and locator")
-    if not (utc(meta["collectedAt"]) <= now < utc(meta["expiresAt"])):
-        raise ValueError("collection is in future or publication expired")
+    if utc(meta["collectedAt"]) > now:
+        raise ValueError("collection is in future")
     encoded, digest = selector(api_id, artifact["request"])
     response = MODELS[api_id][1].model_validate(artifact["response"]).model_dump(mode="json", exclude_none=True)
     if response.get("code") != 0 or "data" not in response:
@@ -137,7 +137,7 @@ def read(conn, api_id, query, *, now=None):
         FROM open_product_publication WHERE api_id=%s AND selector_hash=%s
         ORDER BY published_at DESC,revision DESC LIMIT 1""", (api_id,digest))
     row = cur.fetchone()
-    if row is None or row["request_json"] != encoded or utc(row["expires_at"]) <= now:
+    if row is None or row["request_json"] != encoded:
         raise LookupError("product_window_incomplete")
     body = row["response_json"]
     if hashlib.sha256(body.encode()).hexdigest() != row["checksum"]:
