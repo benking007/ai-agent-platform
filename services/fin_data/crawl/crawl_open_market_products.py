@@ -12,11 +12,14 @@ from contextlib import contextmanager
 from datetime import date, timedelta
 import hashlib
 import json
+import logging
 from pathlib import Path
 import re
 import subprocess
 import sys
 import time
+
+log = logging.getLogger("fin-data.market-collect")
 
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
 if str(SERVICE_ROOT) not in sys.path:
@@ -130,10 +133,50 @@ def collect(dataset, subject, start, end, *, call=None, sync_mirrors=False, meta
         raise CollectionError('Provider executive identity does not match G filter')
     if len(output) > 200000:
         raise CollectionError("Collection exceeds bounded record count")
+    synced = False
     if sync_mirrors:
-        sync_existing_mirrors(dataset, output)
-    use_watermark = metadata_only or (sync_mirrors and dataset in store.CANONICAL_BACKED_DATASETS)
+        if mirror_table_ready(dataset):
+            sync_existing_mirrors(dataset, output)
+            synced = True
+        else:
+            # a_daily / industry_daily / hk_daily (and the same mirror map) must
+            # still publish a snapshot when the mirror table was never created.
+            log.warning("mirror table missing; skip sync dataset=%s", dataset)
+            print(json.dumps({"status": "mirror_skipped", "dataset": dataset}, ensure_ascii=False), flush=True)
+    use_watermark = metadata_only or (synced and dataset in store.CANONICAL_BACKED_DATASETS)
     return store.save_snapshot(dataset, subject, start, end, output, metadata_only=use_watermark)
+
+
+def mirror_table_ready(dataset):
+    """True when this dataset has no mirror, or the mirror table already exists."""
+    source = {"a_daily": "a_daily", "a_daily_basic": "a_daily_basic", "a_factor": "adj_factor", "hk_daily": "hk_daily", "industry_daily": "sw_sector_daily"}.get(dataset)
+    if source is None:
+        return True
+    from data_mirror._schema import TABLE_COLS
+    from core.db_config import is_mysql
+    from core.db_connection import get_connection
+    table = TABLE_COLS[source][0]
+    conn = get_connection()
+    try:
+        cur = conn.cursor()
+        if is_mysql():
+            cur.execute(
+                "SELECT COUNT(*) AS n FROM information_schema.tables "
+                "WHERE table_schema=DATABASE() AND table_name=%s",
+                (table,),
+            )
+        else:
+            cur.execute(
+                "SELECT COUNT(*) AS n FROM sqlite_master WHERE type='table' AND name=%s",
+                (table,),
+            )
+        row = cur.fetchone()
+        count = row["n"] if isinstance(row, dict) else row[0]
+        return int(count) > 0
+    finally:
+        close = getattr(conn, "close", None)
+        if close is not None:
+            close()
 
 
 def sync_existing_mirrors(dataset, rows):

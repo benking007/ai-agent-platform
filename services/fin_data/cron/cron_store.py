@@ -792,6 +792,26 @@ def _install_supplementary_cron() -> None:
 _TASK_TIMEOUTS: dict[str, int] = {}
 _install_supplementary_cron()
 
+
+def _install_market_snapshot_cron() -> None:
+    """Register market-snapshot collectors. Existing builtin rows are not rewritten."""
+    from open_products.market_snapshot_catalog import CATALOG
+
+    for item in CATALOG:
+        SOURCE_COMMANDS[item["source_id"]] = [
+            _PYTHON, "-m", "open_products.market_snapshot_schedule", item["dataset"],
+        ]
+        BUILTIN_CRON_TASKS[item["source_id"]] = {
+            "source_id": item["source_id"],
+            "label": item["label"],
+            "cron_expr": item["cron_expr"],
+            "enabled": 1,
+        }
+        _TASK_TIMEOUTS[item["source_id"]] = 3300
+
+
+_install_market_snapshot_cron()
+
 _CRON_LOGS_COLUMNS = (
     "id", "task_id", "started_at", "finished_at", "status",
     "output", "stderr_output", "error_msg",
