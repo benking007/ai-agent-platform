@@ -39,7 +39,7 @@ ORDER BY definition_key;
 
 后三行应保持 `registered`、`enabled=0`。`event_a_stock_basic` 与内置 `a_stock_basic` 同时刻，打开会双跑。`event_etf` 与内置 `etf_daily` 同时刻。`event_hk_basic` 与内置 `hk_basic` 同时刻。这三条的活写在 `cron_tasks`，不在 `ops_sync_definitions`。
 
-改完开关之后要让进程重新注册。`start_scheduler()` 会先 seed（不覆盖开关），再按 `is_current=1 AND enabled=1 AND activation_state='active'` 注册。`cron.scheduler.reload_jobs()` 也会重注册这批定义。做法是重启 fin-data（`deploy.sh restart` 或 `systemctl restart fin-data`）。启动日志里有 `active_sync_definitions=`。不要往 `cron_tasks` 再插 `us_basic` / `us_etf` / `hk_etf_index`：`BUILTIN_CRON_TASKS` 初始化会按代码覆盖 `enabled`，而这三条故意不在那张表里。
+改完开关之后要让进程重新注册。`start_scheduler()` 会先 seed（不覆盖开关），再按 `is_current=1 AND enabled=1 AND activation_state='active'` 注册。`cron.scheduler.reload_jobs()` 也会重注册这批定义。做法是重启 fin-data（`deploy.sh restart` 或 `systemctl restart fin-data`）。启动日志里有 `active_sync_definitions=`。不要往 `cron_tasks` 再插 `us_basic` / `us_etf` / `hk_etf_index`：这三条只由同步定义调度，再插一行就是双跑。seed 只补缺失的内置行，已有行的 `enabled` 从不改。
 
 回滚只把对应定义改回 `registered + enabled=0`，然后同样重启。不删镜像，不删主表。
 

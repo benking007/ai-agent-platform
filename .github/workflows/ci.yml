@@ -57,6 +57,7 @@ jobs:
             tests/test_check_task_inventory.py \
             tests/test_export_task_checklist.py \
             tests/test_apply_task_decisions.py \
+            tests/test_mirror_cron_sources.py \
             tests/test_run_strategy_job.py \
             tests/test_scheduler_fire_time_enabled.py \
             tests/test_cron_exit_statuses.py \

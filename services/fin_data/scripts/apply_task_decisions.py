@@ -5,7 +5,8 @@ Kind: migration
 Reads: cron_tasks, cron_logs, ops_sync_definitions, cron/strategy_crontab.txt,
        data/cron-locks (FIN_DATA_CRON_LOCK_DIR)
 Writes: cron_tasks.enabled, cron_tasks / cron_logs rows (cleanup), ops_sync_definitions
-        enabled + activation_state; only with --apply
+        enabled + activation_state; only with --apply. Each --apply also writes a record
+        of the prior values to data/task-decisions/ (FIN_DATA_TASK_DECISIONS_DIR)
 Target-Layer: ops
 Network: none
 Default-Mode: dry-run
@@ -19,6 +20,8 @@ production only through this script. Phases, in deployment order:
             row is still enabled or an instance still runs (source lock / running log)
   cleanup   delete rows whose command was removed (XTick, retired strategies);
             with --include-migrated also the strategy rows now in strategy_crontab.txt
+  rollback  restore the prior values saved in a disable / activate record
+            (--record PATH); cleanup deletes are not reversible, back up first
 
 The fin-data process registers schedules at start-up: restart it after
 "disable" and again after "activate". A disabled cron_tasks row already stops
@@ -28,6 +31,7 @@ at its next fire without a restart.
   python scripts/apply_task_decisions.py --apply --phase disable
   python scripts/apply_task_decisions.py --apply --phase activate
   python scripts/apply_task_decisions.py --apply --phase cleanup --include-migrated
+  python scripts/apply_task_decisions.py --apply --phase rollback --record data/task-decisions/<file>.json
 """
 from __future__ import annotations
 
@@ -54,7 +58,9 @@ from cron.task_decisions import (  # noqa: E402
 )
 
 STRATEGY_CRONTAB = ROOT / "cron" / "strategy_crontab.txt"
-PHASES = ("disable", "activate", "cleanup")
+PHASES = ("disable", "activate", "cleanup", "rollback")
+RECORD_DIR_ENV = "FIN_DATA_TASK_DECISIONS_DIR"
+DEFAULT_RECORD_DIR = ROOT / "data" / "task-decisions"
 RUNNING_LOG_WINDOW = timedelta(hours=3)
 
 
@@ -221,6 +227,59 @@ def apply(conn: Any, plan: dict[str, Any], phase: str, *, include_migrated: bool
     return done
 
 
+def prior_values(plan: dict[str, Any], phase: str) -> dict[str, Any]:
+    if phase == "disable":
+        tasks = plan["disable"]["cron_tasks"]
+        definitions = plan["disable"]["retire_definitions"]
+    elif phase == "activate":
+        tasks = []
+        definitions = [d for d in plan["activate"] if not d["blocker"]]
+    else:
+        return {"cleanup": plan["cleanup"]}
+    return {
+        "cron_tasks": [{"id": t["id"], "source_id": t["source_id"], "enabled": t["enabled"]} for t in tasks],
+        "ops_sync_definitions": [
+            {"id": d["id"], "definition_key": d["definition_key"], "version": d["version"],
+             "enabled": d["enabled"], "activation_state": d["activation_state"]}
+            for d in definitions
+        ],
+    }
+
+
+def write_record(phase: str, prior: dict[str, Any], result: dict[str, Any]) -> Path:
+    directory = Path(os.getenv(RECORD_DIR_ENV) or DEFAULT_RECORD_DIR)
+    directory.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now(cron_store.BEIJING_TZ).strftime("%Y%m%dT%H%M%S")
+    path = directory / f"{phase}-{stamp}.json"
+    path.write_text(
+        json.dumps({"phase": phase, "prior": prior, "result": result}, ensure_ascii=False, indent=2, default=str),
+        encoding="utf-8",
+    )
+    return path
+
+
+def rollback(conn: Any, record: dict[str, Any]) -> dict[str, Any]:
+    if record.get("phase") not in ("disable", "activate"):
+        raise ValueError(f"only disable / activate records can be rolled back, got {record.get('phase')!r}")
+    prior = record["prior"]
+    now = cron_store._now_iso()
+    for task in prior["cron_tasks"]:
+        conn.execute(
+            "UPDATE cron_tasks SET enabled = ?, updated_at = ? WHERE id = ?",
+            (int(task["enabled"] or 0), now, task["id"]),
+        )
+    for d in prior["ops_sync_definitions"]:
+        conn.execute(
+            "UPDATE ops_sync_definitions SET enabled = ?, activation_state = ? WHERE id = ?",
+            (int(d["enabled"] or 0), d["activation_state"], d["id"]),
+        )
+    conn.commit()
+    return {
+        "restored_cron_tasks": [t["id"] for t in prior["cron_tasks"]],
+        "restored_definitions": [f"{d['definition_key']}@{d['version']}" for d in prior["ops_sync_definitions"]],
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Apply the task ownership decisions to production rows.")
     parser.add_argument("--apply", action="store_true", help="write; without it only the plan is printed")
@@ -228,24 +287,36 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--include-migrated", action="store_true",
                         help="cleanup also deletes the strategy rows (install cron/strategy_crontab.txt first)")
     parser.add_argument("--db-path", help="SQLite path for local runs; production uses the configured MySQL")
+    parser.add_argument("--record", help="rollback: the record file written by an earlier --apply")
     args = parser.parse_args(argv)
     if args.apply and not args.phase:
         parser.error("--apply requires --phase")
+    if args.phase == "rollback" and not args.record:
+        parser.error("--phase rollback requires --record")
 
     cron_store.init_cron_tables(args.db_path)
     conn = cron_store.get_connection(args.db_path)
     try:
+        if args.phase == "rollback" and args.apply:
+            record = json.loads(Path(args.record).read_text(encoding="utf-8"))
+            result = rollback(conn, record)
+            print(json.dumps({"phase": "rollback", "record": args.record, **result},
+                             ensure_ascii=False, indent=2, default=str))
+            return 0
         plan = build_plan(conn)
-        if not args.apply:
+        if not args.apply or args.phase == "rollback":
             print(json.dumps(plan, ensure_ascii=False, indent=2, default=str))
             return 0
+        prior = prior_values(plan, args.phase)
         result = apply(conn, plan, args.phase, include_migrated=args.include_migrated)
     except Exception:
         cron_store._rollback_quietly(conn)
         raise
     finally:
         conn.close()
-    print(json.dumps({"phase": args.phase, **result}, ensure_ascii=False, indent=2, default=str))
+    record_path = write_record(args.phase, prior, result)
+    print(json.dumps({"phase": args.phase, "record": str(record_path), **result},
+                     ensure_ascii=False, indent=2, default=str))
     blocked = result.get("blocked") or result.get("kept_blocked")
     return 3 if blocked else 0
 

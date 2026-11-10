@@ -17,6 +17,7 @@ NOW = datetime(2026, 11, 10, 12, tzinfo=cron_store.BEIJING_TZ)
 @pytest.fixture
 def db(tmp_path, monkeypatch):
     monkeypatch.setenv(cron_store.CRON_LOCK_DIR_ENV, str(tmp_path / "locks"))
+    monkeypatch.setenv(decisions.RECORD_DIR_ENV, str(tmp_path / "records"))
     path = str(tmp_path / "ops.db")
     cron_store.init_cron_tables(path)
     conn = cron_store.get_connection(path)
@@ -137,3 +138,22 @@ def test_migrated_plan_converts_the_weekday_field():
     schedule = decisions.strategy_crontab_schedule()
     assert schedule["reversal_pick_v2"] == "0 21 * * 1-5"
     assert "paper_trade_daily_sell" not in schedule
+
+
+def test_rollback_restores_the_recorded_prior_values(db, capsys):
+    before = _state(db)
+    assert decisions.main(["--db-path", db, "--apply", "--phase", "disable"]) == 0
+    disable_record = json.loads(capsys.readouterr().out)["record"]
+    assert decisions.main(["--db-path", db, "--apply", "--phase", "activate"]) == 0
+    activate_record = json.loads(capsys.readouterr().out)["record"]
+    tasks, defs = _state(db)
+    assert tasks["a_stock_basic"][0] == 0 and defs["event_a_stock_basic"] == ("active", 1)
+
+    assert decisions.main(["--db-path", db, "--apply", "--phase", "rollback", "--record", activate_record]) == 0
+    assert decisions.main(["--db-path", db, "--apply", "--phase", "rollback", "--record", disable_record]) == 0
+    assert _state(db) == before
+
+
+def test_rollback_needs_a_record(db):
+    with pytest.raises(SystemExit):
+        decisions.main(["--db-path", db, "--apply", "--phase", "rollback"])

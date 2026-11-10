@@ -528,8 +528,8 @@ def my_sensitive_op(...): ...
 这条历史链路采用“专用前缀路由 + MySQL 直写 + 内置 cron”，现已退役，**不得作为新增数据源模板**。保留文件仅用于兼容和审计：
 
 1. **客户端** `clients/xtick_client.py`：兼容读穿使用；路由只单次尝试，失败返回结构化 503。
-2. **采集** `crawl/crawl_xtick.py`：入口硬停并在 DB/客户端初始化前退出；所有内置任务 `enabled=0`。
+2. **采集** `crawl/crawl_xtick.py`：入口硬停并在 DB/客户端初始化前退出；2026-11-10 起内置任务和命令映射都已删除，生产行由 `scripts/apply_task_decisions.py --phase cleanup` 删除。
 3. **建表** `migrations/20260823_xtick_*.sql`：`CREATE TABLE IF NOT EXISTS` 幂等；执行脚本参考 `scripts/apply_xtick_high_freq.py`（拆语句执行 + 执行后按 `EXPECTED` 校验）。
 4. **路由** `routes/xtick_routes.py`：停更表只读且带 `data_as_of/stale`；`kline-local` 读 `market_daily_kline`；第三方读穿失败不伪装数据。
-5. **cron**：`cron_store.py` 的 `SOURCE_COMMANDS`（命令映射）+ `BUILTIN_CRON_TASKS`（label / cron_expr / enabled 默认值）。**坑**：`_ensure_builtin_cron_tasks` 在服务启动时按默认值 UPDATE 覆盖 cron_tasks，**PATCH API 改 enabled 重启即被重置**——要持久化启用状态必须改 `BUILTIN_CRON_TASKS` 默认值。
+5. **cron**：`cron_store.py` 的 `SOURCE_COMMANDS`（命令映射）+ `BUILTIN_CRON_TASKS`（label / cron_expr / enabled 默认值）。`_ensure_builtin_cron_tasks` 只插入缺失的内置行；`enabled` 只在插入时写，之后从不改，PATCH API 改的开关重启后保留。反过来，改 `BUILTIN_CRON_TASKS` 里的 `enabled` 默认值不会影响生产已有行，要改生产开关走 PATCH API 或 `scripts/apply_task_decisions.py`。任务归哪个调度平面记在 `cron/task_decisions.py`。
 6. **权限**：上游按档位给权限，接入前先确认可用接口清单；无权限的任务仍可注册但会失败（白银档 `core/*` / `hot/*` / `quant/*` 为 NO_PERM，`news` / `limitboard` 任务留待升级）。

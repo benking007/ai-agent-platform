@@ -63,3 +63,4 @@ services/myfund/scripts/research/out/kline_cache*
 /tushare.rtf
 services/fin_data/data/tushare-global-rate.json
 services/fin_data/data/tushare-global-rate.json.lock
+services/fin_data/data/task-decisions/

@@ -195,8 +195,8 @@
 
 | 项 | 内容 |
 |---|---|
-| 用途 | 三大表 JSON 占位 |
-| 来源 / 频率 | **当前无写入路径**（三大表走 Tushare 实时 API）。迁入时 0 行 |
+| 用途 | 三大表 JSON |
+| 来源 / 频率 | 内置任务 `financial_statement_daily`（`crawl/crawl_financial_statement.py`，工作日 18:10）按公告日增量写入；历史由 `sync/tushare_financial_backfill.py` 回补 |
 | 关键字段 | `id`；`instrument_id`；`report_type`（Q1/H1/Q3/年报）；`end_date`；`ann_date`；`statement_type`（BS/IS/CF）；`items_json`；`currency`；`cached_at` |
 
 ---
@@ -207,8 +207,8 @@
 
 | 项 | 内容 |
 |---|---|
-| 用途 | 大宗交易占位 |
-| 来源 / 频率 | **当前无写入路径**（Tushare block_trade 实时）。迁入时 0 行 |
+| 用途 | 大宗交易 |
+| 来源 / 频率 | `crawl/crawl_block_trade.py`，由同步定义 `event_block_trade` 每个工作日 17:40 调度（D4，原内置任务 `block_trade_daily`） |
 | 关键字段 | `id`；`instrument_id`；`trade_date`；`seq`；`price`；`vol`；`amount`；`premium` |
 
 ### `flow_concept_topic`
@@ -231,8 +231,8 @@
 
 | 项 | 内容 |
 |---|---|
-| 用途 | 沪深港通资金占位 |
-| 来源 / 频率 | **当前无写入路径**（`realtime_hsgt_em` 不写库）。迁入时 0 行 |
+| 用途 | 沪深港通资金 |
+| 来源 / 频率 | `crawl/crawl_hsgt.py`，由同步定义 `event_hsgt@2` 每个工作日 08:20 拉上一港股交易日（D4，原内置任务 `hsgt_daily`） |
 | 关键字段 | `id`；`market`；`trade_date`；`direction`（north/south/ccass）；`net_buy`；`buy`；`sell` |
 
 ### `flow_institutional_holdings`

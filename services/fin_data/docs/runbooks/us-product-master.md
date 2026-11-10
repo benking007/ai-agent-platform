@@ -56,7 +56,7 @@ SHOW CREATE TABLE us_basic;
 
 已经启用的当前行不会被 seed 改回 0，也不会改 `activation_state`。它只会更新 `params`（含 venue 说明）。不要为了文档去执行第 5 步的关停 UPDATE。
 
-不要往 `cron_tasks` 插 `us_basic`。`BUILTIN_CRON_TASKS` 每次初始化都会按代码覆盖 `enabled`，而这条任务故意不在那张内置表里。
+不要往 `cron_tasks` 插 `us_basic`。这条任务只由同步定义调度，再插一行 `cron_tasks` 就是双跑。
 
 核对：
 

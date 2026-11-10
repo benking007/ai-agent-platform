@@ -173,17 +173,11 @@ sudo journalctl -u fin-data -f
 
 ### 4.3 定时任务（cron）
 
-系统级 crontab 定义在 `cron/fin_data_crontab.txt`，覆盖数据采集、情绪分析、红K统计、健康探针、黄金 Agent、ifund 净值同步等。示例：
+系统 crontab 只放 fin-data 调度器之外的任务：`cron/fin_data_crontab.txt`（黄金 Agent、Yahoo SQLite fallback）和 `cron/strategy_crontab.txt`（行业龙头、模拟盘、stock-tracker，经 `scripts/run_strategy_job.py` 运行）。iFund 的几行在 `cron/external/ifund_crontab.txt`，属于 iFund 部署。数据采集不写进系统 crontab。
 
-```
-*/15 9-16 * * 1-5  ... python3 crawl/crawl_ths_flash.py ...   # 同花快讯
-30 22 * * 1-5       ... python3 crawl/crawl_kline_stats.py ... # 红K统计（incremental 22:10 之后）
-*/5  * * * *        ... python3 strategies/health_probe.py ... # 全量端点探针
-```
+进程内另有 APScheduler（`cron/cron_store.py` + `cron/scheduler.py`），通过 `/api/v1/cron/*` 管理动态任务（含 `data_mirror` 每日港股 / 申万增量）。任务定义持久化于 `cron_tasks` 表。开放平台产品由独立采集服务调度，主数据和日度事件由同步定义调度，归属见 `cron/task_decisions.py`。
 
-进程内另有 APScheduler（`cron/cron_store.py` + `cron/scheduler.py`），通过 `/api/v1/cron/*` 管理动态任务（含 `data_mirror` 每日盘后增量、`industry_leaders` 每日归集等）。任务定义持久化于 `cron_tasks` 表。
-
-**XTick 系列（2026-08-23 注册，2026-09-04 全部停用）**：
+**XTick 系列（2026-08-23 注册，2026-09-04 全部停用，2026-11-10 起内置任务已删除）**：
 
 | id | source_id | 调度 | 状态 |
 |----|-----------|------|------|

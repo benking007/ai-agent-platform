@@ -65,9 +65,12 @@ _CRON_MINUTE = int(os.environ.get("FIN_DATA_MIRROR_CRON_MINUTE", "0"))
 #                    主要走 ts_code+range 路径，加进 cron 价值有限；用户手动 refresh 即可
 #   us_daily         通过 versioned ``us_daily_incremental`` 按目标交易日分页拉全市场，
 #                    完整性校验后再推进全局 watermark，不能加入此 21:00 旧 cron。
+#   FIN_DATA_MIRROR_CRON_SOURCES 可覆盖这份清单（逗号分隔）。ADR 0006 验收期内或回滚时
+#   设成 a_daily,a_daily_basic,adj_factor,hk_daily,sw_sector_daily 恢复旧行为。
 _DEFAULT_SOURCES = [
-    "hk_daily",
-    "sw_sector_daily",
+    item.strip()
+    for item in os.environ.get("FIN_DATA_MIRROR_CRON_SOURCES", "hk_daily,sw_sector_daily").split(",")
+    if item.strip() in TABLE_COLS
 ]
 
 # 21:00 与港股、申万混跑。只有这三份的 canonical 非 ok 才算 A 股这一份没成功。

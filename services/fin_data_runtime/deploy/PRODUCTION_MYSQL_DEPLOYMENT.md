@@ -209,7 +209,7 @@ npm ci && npm run build
 
 ## 5. 全量定时采集任务清单与运维配置（7 大组）
 
-所有定时任务已固化在以下三处配置文件中，可根据生产部署形态任选其一或组合运行（注意：**同一采集任务不要在 APScheduler 与系统 Crontab 中重复开启**）：
+定时任务分布在以下三处，三处各管各的任务，必须同时部署，不能任选其一。每个采集任务只归一处调度，归属记录在 `services/fin_data/cron/task_decisions.py`，CI 用 `scripts/check_task_inventory.py --fail-on-overlap` 检查没有重复。下表是 2026-11-06 的任务清单，其中开放平台产品（D1）已改由持久租约运行器调度，`a_stock_basic` / `hk_basic` / `etf_daily` 已改由同步定义调度（D4），以 `services/fin_data/docs/deploy-collection-task-convergence-20261110.md` 为准：
 1. **APScheduler 内置任务表**：`services/fin_data/cron/cron_store.py` (`SOURCE_COMMANDS` + `BUILTIN_CRON_TASKS`)
 2. **系统 Crontab 配置文件**：`services/fin_data/cron/fin_data_crontab.txt`
 3. **持久租约运行器 Manifests**：
