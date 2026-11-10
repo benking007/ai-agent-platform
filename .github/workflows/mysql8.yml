@@ -227,3 +227,16 @@ jobs:
           set -o pipefail
           python -m pytest -rA tests/test_supplementary_schedule.py | tee "$RUNNER_TEMP/supp-cron.log"
           ! grep -q '^SKIPPED' "$RUNNER_TEMP/supp-cron.log"
+      - name: market snapshot cron seed on MySQL 8
+        if: ${{ !cancelled() }}
+        working-directory: services/fin_data
+        env:
+          COMPAT_TEST_MYSQL_HOST: 127.0.0.1
+          COMPAT_TEST_MYSQL_PORT: '3306'
+          COMPAT_TEST_MYSQL_DATABASE: fin_data_open_test
+          COMPAT_TEST_MYSQL_USER: compat_test
+          COMPAT_TEST_MYSQL_PASSWORD: isolated-compat-test-password
+        run: |
+          set -o pipefail
+          python -m pytest -rA tests/test_market_snapshot_schedule.py | tee "$RUNNER_TEMP/mkt-cron.log"
+          ! grep -q '^SKIPPED' "$RUNNER_TEMP/mkt-cron.log"
