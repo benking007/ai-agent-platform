@@ -304,6 +304,9 @@ RestartSec=5
 Environment=PYTHONPATH=${FIN_DATA_DIR}
 # 从 ${FIN_DATA_DIR}/.env 读取敏感配置（FIN_DATA_ADMIN_PASSWORD、DB_PASSWORD 等）
 # 若文件不存在 systemd 会忽略（不会启动失败），请确保已执行 cp .env.example .env 并填值
+# cron 任务子进程的地址空间上限（RLIMIT_AS）由 cron/cron_store.py 施加，默认 1GiB。
+# 只作用于单次任务子进程，不限制本服务父进程。未写入环境变量时用代码里的默认值。
+# 覆盖：在 EnvironmentFile 中设置 FIN_DATA_CRON_MEMORY_MAX（字节，或 K/M/G 后缀，1024 进制），例如 1536M。
 EnvironmentFile=-${FIN_DATA_DIR}/.env
 
 StandardOutput=append:${FIN_DATA_DIR}/logs/uvicorn.log
