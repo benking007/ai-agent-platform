@@ -6,6 +6,8 @@
 - 表 cron_tasks：任务（分类 source_id、cron 表达式、是否启用）
 - 表 cron_logs：每次执行的开始/结束时间、状态、输出
 - 执行：按 source_id 映射到具体命令（如同花快讯 -> crawl_ths_flash.py），subprocess 执行并记录日志
+- 每个任务子进程有地址空间上限（RLIMIT_AS）。默认 1GiB，环境变量 FIN_DATA_CRON_MEMORY_MAX 可覆盖。
+  只限制这一次任务进程，不加在 fin-data 父进程上。
 
 内置任务（BUILTIN_CRON_TASKS）只在进程启动时由 seed_builtin_cron_tasks() 补缺：
 - 缺的行才插入；enabled 只在插入时写，之后永不改。
@@ -17,6 +19,7 @@
 import hashlib
 import logging
 import os
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -1420,8 +1423,108 @@ def _error_with_output(prefix: str, output: Optional[str]) -> str:
     return f"{prefix}: {summary}"
 
 
+# 单个 cron 子进程的地址空间上限（RLIMIT_AS，不是 RSS）。
+# 7.5GB 宿主机上默认 1GiB。单个任务超过这条线就退出，不能靠自己把地址空间堆到数 GB。
+# 覆盖：FIN_DATA_CRON_MEMORY_MAX。未设置、空串或无法解析时用默认值，不会变成无限制。
+# 形式：十进制字节，或整数加 K/M/G（可写 KB/MB/GB、KiB/MiB/GiB），1024 进制。例如 48M、1536M。
+# 施加方式：bash `ulimit -v` 之后 exec 真正的命令。限制落在 subprocess.run 等待的那个 pid 上，
+# 超时 kill 仍打中任务本身，子进程再拉起的孙进程会继承同一上限。
+# 不用 preexec_fn：调度器在 APScheduler 线程里调用，多线程进程 fork 之后、exec 之前跑 Python 可能死锁。
+# 不用 prlimit(1) 或 systemd-run --scope 包一层：那一层才是 subprocess.run 的直接子进程，
+# 现有超时只 kill 直接子进程，真正的任务会留在外面。systemd-run 还要求 PID 1 是 systemd。
+DEFAULT_CRON_CHILD_AS_BYTES = 1024 ** 3
+CRON_CHILD_MEMORY_ENV = "FIN_DATA_CRON_MEMORY_MAX"
+_AS_MIN_BYTES = 1024
+_AS_SUFFIX_BYTES = {
+    "": 1,
+    "K": 1024,
+    "KB": 1024,
+    "KIB": 1024,
+    "M": 1024 ** 2,
+    "MB": 1024 ** 2,
+    "MIB": 1024 ** 2,
+    "G": 1024 ** 3,
+    "GB": 1024 ** 3,
+    "GIB": 1024 ** 3,
+}
+# RLIMIT_AS 用尽时，Python 抛 MemoryError 退出；C 运行时可能直接被信号打死。
+_AS_KILL_SIGNALS = {signal.SIGKILL, signal.SIGBUS}
+
+
+def _parse_address_limit(raw: str) -> int:
+    text = raw.strip().replace(" ", "")
+    if not text or not text[0].isdigit():
+        raise ValueError(raw)
+    index = 0
+    while index < len(text) and text[index].isdigit():
+        index += 1
+    suffix = text[index:].upper()
+    if suffix not in _AS_SUFFIX_BYTES:
+        raise ValueError(raw)
+    value = int(text[:index]) * _AS_SUFFIX_BYTES[suffix]
+    if value < _AS_MIN_BYTES:
+        raise ValueError(raw)
+    return value
+
+
+def cron_child_address_limit_bytes() -> int:
+    """本次任务子进程要用的 RLIMIT_AS。每次读取环境变量，便于测试和部署覆盖。"""
+    raw = os.environ.get(CRON_CHILD_MEMORY_ENV, "").strip()
+    if not raw:
+        return DEFAULT_CRON_CHILD_AS_BYTES
+    try:
+        return _parse_address_limit(raw)
+    except ValueError:
+        _log.warning(
+            "忽略无效的 %s=%r，改用默认 %s 字节",
+            CRON_CHILD_MEMORY_ENV,
+            raw,
+            DEFAULT_CRON_CHILD_AS_BYTES,
+        )
+        return DEFAULT_CRON_CHILD_AS_BYTES
+
+
+def _command_with_address_limit(cmd: list[str], limit_bytes: int) -> list[str]:
+    """返回带 RLIMIT_AS 的 argv。ulimit -v 的单位是 KiB，向下取整，不超过配置的字节数。"""
+    kib = limit_bytes // 1024
+    if kib < 1:
+        kib = 1
+    return [
+        "/bin/bash",
+        "-c",
+        'ulimit -v "$1" || exit 125; shift; exec "$@"',
+        "cron-as",
+        str(kib),
+        *cmd,
+    ]
+
+
+def _hit_address_limit(returncode: int, output: str) -> bool:
+    if returncode == 0:
+        return False
+    text = (output or "").lower()
+    if (
+        "memoryerror" in text
+        or "cannot allocate memory" in text
+        or "bad_alloc" in text
+    ):
+        return True
+    return returncode < 0 and -returncode in _AS_KILL_SIGNALS
+
+
+def _address_limit_error_prefix(limit_bytes: int) -> str:
+    return (
+        f"内存上限: 子进程超过地址空间上限 {limit_bytes} 字节"
+        f"（{CRON_CHILD_MEMORY_ENV}，默认 {DEFAULT_CRON_CHILD_AS_BYTES}）"
+    )
+
+
 def run_task_impl(task_id: int, log_id: Optional[int] = None, db_path: Optional[str] = None) -> Optional[int]:
-    """同步执行一次任务并写日志（在后台线程中调用）。若传入 log_id 则复用该条日志，否则新建。返回 log_id。"""
+    """同步执行一次任务并写日志（在后台线程中调用）。若传入 log_id 则复用该条日志，否则新建。返回 log_id。
+
+    子进程带 RLIMIT_AS（默认 1GiB，见 FIN_DATA_CRON_MEMORY_MAX）。超限时子进程退出，
+    本函数写一条 failed 日志（含 finished_at），不把上限加到父进程上。
+    """
     task = get_task(task_id, db_path)
     if not task:
         return None
@@ -1438,9 +1541,10 @@ def run_task_impl(task_id: int, log_id: Optional[int] = None, db_path: Optional[
     if log_id is None:
         log_id = add_log(task_id, "running", db_path)
     cwd = _project_root()
+    limit_bytes = cron_child_address_limit_bytes()
     try:
         result = subprocess.run(
-            cmd,
+            _command_with_address_limit(cmd, limit_bytes),
             cwd=cwd,
             capture_output=True,
             text=True,
@@ -1457,12 +1561,27 @@ def run_task_impl(task_id: int, log_id: Optional[int] = None, db_path: Optional[
                 db_path=db_path,
             )
         else:
+            if _hit_address_limit(result.returncode, out):
+                _log.warning(
+                    "cron 任务 %s 超过地址空间上限 %s 字节，子进程退出码 %s",
+                    task_id,
+                    limit_bytes,
+                    result.returncode,
+                )
+                prefix = _address_limit_error_prefix(limit_bytes)
+            elif result.returncode == 125 and "ulimit" in out.lower():
+                prefix = (
+                    f"内存上限: 无法设置子进程地址空间上限 {limit_bytes} 字节"
+                    f"（{CRON_CHILD_MEMORY_ENV}）"
+                )
+            else:
+                prefix = f"exit code {result.returncode}"
             update_log(
                 log_id,
                 "failed",
                 output=out,
                 stderr_output=result.stderr or "",
-                error_msg=_error_with_output(f"exit code {result.returncode}", out),
+                error_msg=_error_with_output(prefix, out),
                 db_path=db_path,
             )
     except subprocess.TimeoutExpired as exc:
