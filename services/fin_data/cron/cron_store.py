@@ -1519,11 +1519,52 @@ def _address_limit_error_prefix(limit_bytes: int) -> str:
     )
 
 
+# 同一 source_id 同时只跑一份。APScheduler 的 max_instances 只管本进程的定时触发，
+# 管不到「立即执行」线程、另一个 API 进程，也管不到 API 重启后仍在跑的旧子进程。
+# 锁是 flock，fd 通过 pass_fds 交给子进程：父进程退出后锁仍由子进程持有，
+# 子进程退出（含被 kill）时内核自动释放，不会留下需要人工清理的陈旧锁。
+CRON_LOCK_DIR_ENV = "FIN_DATA_CRON_LOCK_DIR"
+SKIPPED_STATUS = "skipped"
+
+
+class _SourceLockBusy(Exception):
+    pass
+
+
+def _cron_lock_dir() -> str:
+    return os.environ.get(CRON_LOCK_DIR_ENV, "").strip() or os.path.join(_project_root(), "data", "cron-locks")
+
+
+def _acquire_source_lock(source_id: str) -> Optional[int]:
+    """返回持锁的 fd；锁被占用时抛 _SourceLockBusy；锁目录不可用时返回 None（不加锁照常跑）。"""
+    import fcntl
+
+    safe = "".join(ch if ch.isalnum() or ch in "-_." else "_" for ch in source_id)
+    try:
+        directory = _cron_lock_dir()
+        os.makedirs(directory, exist_ok=True)
+        fd = os.open(os.path.join(directory, f"{safe}.lock"), os.O_RDWR | os.O_CREAT, 0o644)
+    except OSError as exc:
+        _log.warning("cron 锁目录不可用，source_id=%s 不加锁运行: %s", source_id, exc)
+        return None
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(fd)
+        raise _SourceLockBusy(source_id)
+    except OSError as exc:
+        os.close(fd)
+        _log.warning("cron 锁不可用，source_id=%s 不加锁运行: %s", source_id, exc)
+        return None
+    return fd
+
+
 def run_task_impl(task_id: int, log_id: Optional[int] = None, db_path: Optional[str] = None) -> Optional[int]:
     """同步执行一次任务并写日志（在后台线程中调用）。若传入 log_id 则复用该条日志，否则新建。返回 log_id。
 
     子进程带 RLIMIT_AS（默认 1GiB，见 FIN_DATA_CRON_MEMORY_MAX）。超限时子进程退出，
     本函数写一条 failed 日志（含 finished_at），不把上限加到父进程上。
+    同一 source_id 上一轮仍在运行时不启动子进程，日志记为 skipped。
     """
     task = get_task(task_id, db_path)
     if not task:
@@ -1538,6 +1579,25 @@ def run_task_impl(task_id: int, log_id: Optional[int] = None, db_path: Optional[
             db_path=db_path,
         )
         return lid
+    try:
+        lock_fd = _acquire_source_lock(task["source_id"])
+    except _SourceLockBusy:
+        lid = log_id or add_log(task_id, "running", db_path)
+        update_log(
+            lid,
+            SKIPPED_STATUS,
+            error_msg=f"上一轮 {task['source_id']} 仍在运行，本次跳过",
+            db_path=db_path,
+        )
+        return lid
+    try:
+        return _run_locked_task(task, cmd, task_id, log_id, lock_fd, db_path)
+    finally:
+        if lock_fd is not None:
+            os.close(lock_fd)
+
+
+def _run_locked_task(task: dict, cmd: list[str], task_id: int, log_id: Optional[int], lock_fd: Optional[int], db_path: Optional[str]) -> int:
     if log_id is None:
         log_id = add_log(task_id, "running", db_path)
     cwd = _project_root()
@@ -1550,6 +1610,7 @@ def run_task_impl(task_id: int, log_id: Optional[int] = None, db_path: Optional[
             text=True,
             timeout=_TASK_TIMEOUTS.get(task["source_id"], 1800),
             env={**os.environ, "PYTHONUNBUFFERED": "1"},
+            pass_fds=(lock_fd,) if lock_fd is not None else (),
         )
         out = (result.stdout or "") + (result.stderr or "")
         if result.returncode == 0:
