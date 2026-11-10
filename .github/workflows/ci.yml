@@ -67,7 +67,7 @@ jobs:
         # Fails when a collector or an open-platform product is scheduled by
         # more than one plane (builtin cron_tasks, collector manifests, system
         # crontab, systemd). Ownership lives in cron/task_decisions.py.
-        run: python scripts/check_task_inventory.py --fail-on-overlap > /dev/null
+        run: python scripts/check_task_inventory.py --fail-on-overlap
 
   dashboard-proxy:
     name: dashboard fin-data proxy auth
