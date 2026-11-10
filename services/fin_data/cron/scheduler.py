@@ -105,7 +105,15 @@ def task_executor(source_id: str, cron_expr: str) -> str:
 
 
 def _job_run_task(task_id: int) -> None:
-    from cron.cron_store import run_task_impl
+    from cron.cron_store import get_task, run_task_impl
+
+    task = get_task(task_id)
+    if not task or int(task.get("enabled") or 0) != 1:
+        # A row disabled or deleted outside the API (scripts/apply_task_decisions.py)
+        # stops at its next fire instead of running until the next restart.
+        _log.info("cron: task %s is disabled or gone, unscheduling", task_id)
+        unschedule_task(task_id)
+        return
     run_task_impl(task_id)
 
 
