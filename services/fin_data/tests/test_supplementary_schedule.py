@@ -272,3 +272,94 @@ def test_mysql_seed_inserts_new_tasks_and_keeps_operator_cron(monkeypatch):
     assert again["inserted"] == 0
     kept = query("SELECT cron_expr FROM cron_tasks WHERE id = ?", (task_id,))[0]["cron_expr"]
     assert kept == "15 1 * * *"
+
+
+def test_sec_basic_publishes_driver_dates_and_keeps_real_stock_failures(tmp_path, monkeypatch):
+    """Job 276 evidence is the instrument row. MySQL DATE is datetime.date."""
+    from datetime import date, datetime
+    from decimal import Decimal
+
+    from core.db_connection import get_connection
+    from open_products import supplementary_cache as cache
+    from open_products import supplementary_collectors as collectors
+    from open_products.supplementary_schedule import sweep
+
+    conn = get_connection(db_path=str(tmp_path / "sec276.db"))
+    conn.execute(
+        """CREATE TABLE core_instruments(
+        id INTEGER PRIMARY KEY, symbol TEXT, code TEXT, name TEXT, name_en TEXT,
+        market TEXT, list_date TEXT, delist_date TEXT, currency TEXT, is_index INTEGER,
+        asset_type TEXT, instrument_type TEXT, governance_flag TEXT)"""
+    )
+    conn.executemany(
+        "INSERT INTO core_instruments VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+        [
+            (1, "000001.SZ", "000001", "平安银行", "PAB", "SZ", "1991-04-03", None, "CNY", 0, "EQUITY", "equity", "active"),
+            (2, "000002.SZ", "000002", "   ", "BLANK", "SZ", "1991-01-29", None, "CNY", 0, "EQUITY", "equity", "active"),
+            (3, "000003.SZ", "000003", "数值列", "NUM", "SZ", "2001-01-01", None, "CNY", 0, "EQUITY", "equity", "active"),
+            (4, "600000.SH", "600000", "浦发银行", None, "SH", "1999-11-10", None, "CNY", 0, "EQUITY", "equity", "active"),
+        ],
+    )
+    # Leftover column from before valid_until was removed. initialize drops it;
+    # the 12-value insert has to land on the remaining columns.
+    conn.execute(
+        """CREATE TABLE open_supplementary_batch(
+        batch_id VARCHAR(32) PRIMARY KEY, product_id INTEGER NOT NULL, scope_kind VARCHAR(20) NOT NULL,
+        scope_key VARCHAR(128) NOT NULL, window_start VARCHAR(10) NOT NULL, window_end VARCHAR(10) NOT NULL,
+        source_name VARCHAR(128) NOT NULL, method_version VARCHAR(128) NOT NULL, evidence_hash VARCHAR(64) NOT NULL,
+        units_json LONGTEXT NOT NULL, recorded_at DOUBLE NOT NULL, valid_until DOUBLE NOT NULL,
+        row_count INTEGER NOT NULL)"""
+    )
+    conn.commit()
+    cache.initialize(conn)
+    columns = [row["name"] for row in cache._rows(conn, "PRAGMA table_info(open_supplementary_batch)")]
+    assert "valid_until" not in columns and len(columns) == 12
+
+    original = collectors._master
+
+    def master(conn, code):
+        row = original(conn, code)
+        if code == "000001":
+            row["list_date"] = date(1991, 4, 3)
+        elif code == "000002":
+            row["list_date"] = date(1991, 1, 29)
+        elif code == "000003":
+            row["list_date"] = date(2001, 1, 1)
+            row["vendor_flag"] = Decimal("1.5")
+        elif code == "600000":
+            row["list_date"] = datetime(1999, 11, 10, 0, 0, 0)
+            row["delist_date"] = datetime(2024, 5, 6, 15, 0, 0)
+        return row
+
+    monkeypatch.setattr(collectors, "_master", master)
+
+    def collect_one(code):
+        return collectors.collect(conn, 276, {"stockCodes": [code]}, "")
+
+    with pytest.raises(ValueError, match="Identity-only"):
+        collect_one("000002")
+    with pytest.raises(TypeError, match="Decimal"):
+        collect_one("000003")
+    with pytest.raises(ValueError, match="one governed equity role"):
+        collect_one("999999")
+
+    stats = sweep(conn, 276, ["000001", "000002", "000003", "600000", "999999"], collect_one, budget_seconds=30)
+    assert stats["ok"] == 2
+    assert stats["empty"] == 0
+    assert stats["failed"] == 3
+    assert {item["error_type"] for item in stats["errors"]} == {"ValueError", "TypeError"}
+    assert {item["code"] for item in stats["errors"]} == {"000002", "000003", "999999"}
+
+    first = cache.read(conn, 276, {"stockCodes": ["000001"]})["items"][0]
+    assert first["stockCode"] == "000001"
+    assert first["stockName"] == "平安银行"
+    assert first["listDate"] == "1991-04-03"
+    assert "delistDate" not in first
+    second = cache.read(conn, 276, {"stockCodes": ["600000"]})["items"][0]
+    assert second["listDate"] == "1999-11-10"
+    assert second["delistDate"] == "2024-05-06"
+    assert second["marketName"] == "上海证券交易所"
+    stored = {row["scope_key"] for row in cache._rows(
+        conn, "SELECT scope_key FROM open_supplementary_batch WHERE product_id=%s", (276,))}
+    assert stored == {"000001", "600000"}
+    conn.close()
