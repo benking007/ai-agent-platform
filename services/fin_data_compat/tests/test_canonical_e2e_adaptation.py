@@ -757,7 +757,8 @@ def test_batch3_canonical_watermark_mode_and_snapshot_pruning(canonical_stack):
         ).fetchone()["n"]
         assert a_daily_records == 3
 
-    # 3. Runtime collector on canonical dataset writes watermark-only (0 open_market_record rows) without Tushare call
+    # 3. A canonical collect writes a watermark and drops duplicate JSON for that subject.
+    # Prune above did not delete anything; this delete is the watermark publish.
     quality_report = collect_market("a_daily", "000001.SZ", "2026-01-05", "2026-01-06")
     assert quality_report["quality"]["status"] == "ready"
     assert quality_report["quality"]["row_count"] == 2
@@ -765,7 +766,9 @@ def test_batch3_canonical_watermark_mode_and_snapshot_pruning(canonical_stack):
         a_daily_records_after = conn.execute(
             "SELECT COUNT(*) AS n FROM open_market_record r JOIN open_market_snapshot s ON s.snapshot_id=r.snapshot_id WHERE s.dataset='a_daily'"
         ).fetchone()["n"]
-        assert a_daily_records_after == 3
+        assert a_daily_records_after == 0
+        kept = conn.execute("SELECT COUNT(*) AS n FROM open_market_record").fetchone()["n"]
+        assert kept == 3
 
     # 4. Verify API endpoints continue to serve both canonical-watermark datasets and non-canonical snapshot datasets
     r_quote = client.post(
