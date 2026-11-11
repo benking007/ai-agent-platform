@@ -43,7 +43,7 @@ SUPERSEDED_BUILTINS = {"tushare_announcements_daily": "aspd_announcements_daily"
 
 # D9: business data is kept. A retention period is a business decision, not a
 # storage default, so the jobs that expire business rows by age are stopped.
-RETENTION_RETIRED_BUILTINS = frozenset({"kaipanla_cleanup"})
+RETENTION_RETIRED_BUILTINS = frozenset({"kaipanla_cleanup", "compat_diagnostics_prune"})
 
 # D5: the A-share daily trio has one writer, ops_incremental_daily. These
 # definitions stay registered and disabled.

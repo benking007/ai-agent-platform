@@ -1,11 +1,10 @@
 {
-  "_comment": "fin-data 表清理配置。脚本默认读本文件（config/cleanup_config.json）。type 决定 cutoff：date_str=YYYY-MM-DD, iso_str=YYYY-MM-DDTHH:MM:SS, unix_seconds=int, date_int=YYYYMMDD。retention_days 之外的行会被 DELETE，DELETE 按 2000 行分批提交。注释字段以 _ 开头被忽略。",
-  "_retention_policy": "业务数据永久保留：保留期由业务决定，不由存储结构决定。这里只放运维流水（调度日志）。要给某张业务表设保留期，必须有业务方明确要求，并在 _note 里写明要求方和原因。不要把 cron_logs 降到 30 天以下。",
+  "_comment": "fin-data 表清理配置。脚本默认读本文件（config/cleanup_config.json）。type 决定 cutoff：date_str=YYYY-MM-DD, iso_str=YYYY-MM-DDTHH:MM:SS, unix_seconds=int, date_int=YYYYMMDD。retention_days 之外的行会被 DELETE，DELETE 按 2000 行分批提交。注释字段以 _ 开头被忽略。tables 为空时脚本什么都不删。",
+  "_retention_policy": "数据永久保留：保留期由业务决定，不由存储结构决定。业务数据和运维流水（含 cron_logs）都不按天数删除。要给某张表设保留期，必须有业务方明确要求，并在 _note 里写明要求方和原因。",
 
-  "tables": {
-    "cron_logs": {"column": "started_at", "type": "iso_str", "retention_days": 30, "_note": "调度日志留 30 天。2026-10 从 7 天放宽，避免首跑删掉失败样本"}
-  },
+  "tables": {},
 
-  "_removed_2026_11_11": "以下业务表原先按天数删除，已移出清理，改为永久保留：emo_mover_interpret(30) yp_topic_stocks(30) yp_topic_daily(60) xuangubao_pool(60) sentiment_popular(60) sentiment_cache(14) ths_flash(30) eastmoney_org_trade(90) kline_stats(120)。",
+  "_removed_2026_11_11": "以下表原先按天数删除，已移出清理，改为永久保留：emo_mover_interpret(30) yp_topic_stocks(30) yp_topic_daily(60) xuangubao_pool(60) sentiment_popular(60) sentiment_cache(14) ths_flash(30) eastmoney_org_trade(90) kline_stats(120) cron_logs(30)。",
+  "_cron_logs_example": {"column": "started_at", "type": "iso_str", "retention_days": 30, "_note": "仅作格式示例，不生效。若业务要求调度日志设保留期，把本条移进 tables"},
   "_dropped_2026_06_06": "tushare_a_daily（1.2M 行 / 231 MB）已 DROP — 源码 0 引用且 1 月起停更，已被 mirror_a_daily 完全替代。"
 }

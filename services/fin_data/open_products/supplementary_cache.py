@@ -46,6 +46,7 @@ def initialize(conn):
     if 'payload_hash' not in {row.get('Field', row.get('name')) for row in columns}:
         conn.execute('ALTER TABLE open_supplementary_fact ADD COLUMN payload_hash VARCHAR(64)')
     for name,table,columns in [('ix_supplementary_scope','open_supplementary_batch','product_id,scope_kind,scope_key,valid_until'),
+                               ('ix_supplementary_latest','open_supplementary_batch','product_id,scope_kind,scope_key,recorded_at'),
                                ('ix_supplementary_fact','open_supplementary_fact','batch_id,event_date,security_code')]:
         if is_mysql():
             cursor=conn.cursor();cursor.execute('SHOW INDEX FROM '+table+' WHERE Key_name=%s',(name,))
@@ -280,9 +281,15 @@ def read(conn, number, query):
     # The newest batch per scope wins; a later correction stays a tombstone for older data.
     window_sql = ' AND window_start<=%s AND window_end>=%s' if strict and number in DATES else ''
     window_params = (end,start) if window_sql else ()
-    jobs = _rows(conn,'SELECT * FROM open_supplementary_batch WHERE product_id=%s AND scope_kind=%s '
-                 'AND scope_key IN ('+','.join('%s' for _ in selected)+')'+window_sql+
-                 ' ORDER BY recorded_at DESC,batch_id DESC LIMIT 2001', (number,kind,*selected,*window_params))
+    if number in DATES:
+        jobs = _rows(conn,'SELECT * FROM open_supplementary_batch WHERE product_id=%s AND scope_kind=%s '
+                     'AND scope_key IN ('+','.join('%s' for _ in selected)+')'+window_sql+
+                     ' ORDER BY recorded_at DESC,batch_id DESC LIMIT 2001', (number,kind,*selected,*window_params))
+    else:
+        # Only the newest version is read; older ones are kept, not counted.
+        jobs = [job for selection in selected for job in _rows(conn,
+                'SELECT * FROM open_supplementary_batch WHERE product_id=%s AND scope_kind=%s AND scope_key=%s '
+                'ORDER BY recorded_at DESC,batch_id DESC LIMIT 1', (number,kind,selection))]
     if len(jobs)>2000:
         raise LookupError('Supplementary version selection budget exceeded')
     chosen=[]

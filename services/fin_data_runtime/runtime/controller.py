@@ -576,9 +576,3 @@ class Controller:
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(temporary, target)
-
-    def prune(self, days=30):
-        if not 7 <= days <= 365:
-            raise ValueError("bounded retention required")
-        with self.connect() as conn:
-            conn.execute("DELETE FROM audit WHERE completed_at<?", (self.clock() - days * 86400,))
