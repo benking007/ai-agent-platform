@@ -82,6 +82,47 @@ def test_current_state_datasets_keep_only_the_newest_version(source):
     assert len(_headers(path,'stock_industry'))==2
 
 
+def _bar(day, close):
+    return {'ts_code':'000001.SZ','trade_date':day,'open':close,'high':close,'low':close,'close':close,'pre_close':close,'vol':1,'amount':close}
+
+
+def test_empty_watermark_does_not_hide_older_json(source,monkeypatch):
+    _,_=source
+    monkeypatch.setattr(store,'canonical_dataset_rows',lambda *args,**kwargs:[])
+    store.save_snapshot('a_daily','000001.SZ','2026-11-10','2026-11-10',[_bar('20261110',1)],captured_at='2026-11-10T10:00:00+00:00')
+    store.save_snapshot('a_daily','000001.SZ','2026-11-01','2026-11-11',[_bar('20261111',2)],captured_at='2026-11-11T10:00:00+00:00',metadata_only=True)
+    assert store.snapshot('a_daily','000001.SZ','2026-11-10','2026-11-10')[0]['close']==1
+    with pytest.raises(store.ProductUnavailable):
+        store.snapshot('a_daily','000001.SZ','2026-11-11','2026-11-11')
+
+
+def test_empty_or_gapped_window_does_not_hide_older_market_daily(source):
+    _,_=source
+    day={'ts_code':'000001.SZ','trade_date':'20261111','open':10,'high':11,'low':9,'close':10,'pre_close':9,'vol':1,'amount':1}
+    store.save_snapshot('market_daily','*','2026-11-11','2026-11-11',[day],captured_at='2026-11-11T10:00:00+00:00')
+    store.save_snapshot('market_daily','*','2026-11-01','2026-11-11',[],captured_at='2026-11-11T16:00:00+00:00')
+    assert store.snapshot('market_daily','*','2026-11-11','2026-11-11')[0]['close']==10
+    with pytest.raises(store.ProductUnavailable):
+        store.snapshot('market_daily','*','2026-11-12','2026-11-12')
+
+
+def test_gapped_watermark_does_not_hide_older_json(source,monkeypatch):
+    _,_=source
+    store.save_snapshot('a_daily','000001.SZ','2026-11-11','2026-11-11',[_bar('20261111',10)],captured_at='2026-11-11T10:00:00+00:00')
+    store.save_snapshot('a_daily','000001.SZ','2026-11-10','2026-11-11',[_bar('20261110',8),_bar('20261111',1)],captured_at='2026-11-11T18:00:00+00:00',metadata_only=True)
+    monkeypatch.setattr(store,'canonical_dataset_rows',lambda *args,**kwargs:[_bar('20261110',8)])
+    found=[row for row in store.snapshot('a_daily','000001.SZ','2026-11-11','2026-11-11') if store.iso(row['trade_date'])=='2026-11-11']
+    assert found and found[0]['close']==10
+
+
+def test_watermark_canonical_rows_still_replace_older_json(source,monkeypatch):
+    _,_=source
+    store.save_snapshot('a_daily','000001.SZ','2026-11-10','2026-11-10',[_bar('20261110',1)],captured_at='2026-11-10T10:00:00+00:00')
+    store.save_snapshot('a_daily','000001.SZ','2026-11-10','2026-11-10',[_bar('20261110',9)],captured_at='2026-11-11T10:00:00+00:00',metadata_only=True)
+    monkeypatch.setattr(store,'canonical_dataset_rows',lambda *args,**kwargs:[_bar('20261110',9)])
+    assert store.snapshot('a_daily','000001.SZ','2026-11-10','2026-11-10')[0]['close']==9
+
+
 def test_main_table_watermarks_archive_without_rows(source,monkeypatch):
     _,path=source
     main={'20260105':1,'20260610':2,'20260715':3}

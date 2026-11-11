@@ -356,20 +356,48 @@ def _assembled_history(cur, dataset, subject, start, end, field):
                 (dataset,subject,iso(end),iso(start)))
     headers=[dict(row) for row in cur.fetchall()]
     if len(headers)>MAX_ASSEMBLED_SNAPSHOTS:raise ProductUnavailable('Requested history spans too many snapshots')
-    covered=[];rows=[]
+    # Dates already answered by a newer snapshot. An empty window, or a date
+    # inside a window that has no row, stays open so older JSON can fill it.
+    covered=[];rows=[];attested=[];empty=[]
     for header in headers:
         if header['provider']!=expected_provider(dataset):continue
         window=(iso(header['start_date']),iso(header['end_date']))
         gaps=_uncovered(window,covered)
         if not gaps:continue
-        rows.extend(row for row in _snapshot_rows(cur,dataset,subject,header) if _in_windows(row.get(field),gaps))
+        try:piece=_snapshot_rows(cur,dataset,subject,header)
+        except ProductUnavailable as exc:
+            if 'Canonical authority missing attested watermark rows' not in str(exc):raise
+            continue
+        dated=[row for row in piece if _in_windows(row.get(field),gaps)]
+        if not dated:
+            if header['row_count']==0:empty.append(window)
+            continue
+        rows.extend(dated)
         if len(rows)>MAX_ASSEMBLED_ROWS:raise ProductUnavailable('Requested history exceeds bounded size')
-        covered.append(window)
-    # The answer must run from the requested start without holes; only the tail
-    # may stop before the requested end (the newest data collected so far).
-    inside=_merge_windows([(max(a,iso(start)),min(b,iso(end))) for a,b in covered if a<=iso(end) and b>=iso(start)])
-    if not inside or inside[0][0]!=iso(start) or len(inside)>1:raise ProductUnavailable('No complete source snapshot')
-    return rows
+        # A normal snapshot attests its whole window. A watermark attests only
+        # dates that have rows, so a gap in the canonical set does not hide older JSON.
+        if _is_watermark(cur,header['snapshot_id']):
+            held=[]
+            for row in dated:
+                try:day=iso(row.get(field))
+                except (TypeError,ValueError):continue
+                held.append((day,day))
+            covered=_merge_windows([*covered,*held])
+            attested.append(window)
+        else:
+            covered=_merge_windows([*covered,window])
+            attested.append(window)
+    # Continuity follows windows that actually stored a row. The tail may stop
+    # before the requested end. An empty window covers the request only when
+    # nothing older has a row, so a completed empty snapshot stays distinct
+    # from a date that was never collected.
+    def _inside(windows):
+        return _merge_windows([(max(a,iso(start)),min(b,iso(end))) for a,b in windows if a<=iso(end) and b>=iso(start)])
+    inside=_inside(attested)
+    if inside and inside[0][0]==iso(start) and len(inside)==1:return rows
+    blank=_inside(empty)
+    if not rows and blank and blank[0][0]==iso(start) and len(blank)==1:return []
+    raise ProductUnavailable('No complete source snapshot')
 
 
 def snapshot(dataset, subject, start, end, *, connection=None):
@@ -381,10 +409,22 @@ def snapshot(dataset, subject, start, end, *, connection=None):
                     (dataset,subject,*latest_window_params(start,end)))
         header=cur.fetchone()
         field=history_field(dataset)
-        if field and (not header or iso(header['end_date'])<iso(end)):
-            return _assembled_history(cur,dataset,subject,start,end,field)
-        if not header or header['provider']!=expected_provider(dataset):raise ProductUnavailable('No complete source snapshot')
-        return _snapshot_rows(cur,dataset,subject,dict(header))
+        # A dated snapshot whose window stops before the request, or a watermark
+        # whose canonical table has no rows, is not the only copy. Older JSON
+        # snapshots of those dates stay readable.
+        direct=header and not (field and iso(header['end_date'])<iso(end))
+        if direct:
+            if header['provider']!=expected_provider(dataset):raise ProductUnavailable('No complete source snapshot')
+            try:found=_snapshot_rows(cur,dataset,subject,dict(header))
+            except ProductUnavailable as exc:
+                if not field or 'Canonical authority missing attested watermark rows' not in str(exc):raise
+                found=None
+            # A window that contains the request but has no row for it must not
+            # hide an older JSON snapshot of that date.
+            if found is not None and (not field or any(_in_windows(row.get(field),[(iso(start),iso(end))]) for row in found)):
+                return found
+        if field:return _assembled_history(cur,dataset,subject,start,end,field)
+        raise ProductUnavailable('No complete source snapshot')
     finally:
         if owned:conn.close()
 
@@ -393,14 +433,15 @@ def _snapshot_rows(cur, dataset, subject, header):
     if type(header['row_count']) is not int or not 0<=header['row_count']<=200000:raise ProductUnavailable('Invalid snapshot manifest size')
     if dataset in CANONICAL_BACKED_DATASETS and _is_watermark(cur,header['snapshot_id']):
         rows=canonical_dataset_rows(dataset,subject,header['start_date'],header['end_date'])
-        if header['row_count']>0 and not rows:
-            raise ProductUnavailable('Canonical authority missing attested watermark rows')
-        return rows
+        if rows or header['row_count']==0:return rows
+        cur.execute('SELECT COUNT(*) AS n FROM open_market_record WHERE snapshot_id=%s',(header['snapshot_id'],))
+        if int(dict(cur.fetchone())['n'])==0:raise ProductUnavailable('Canonical authority missing attested watermark rows')
     from core.db_config import is_mysql
     byte_length='LENGTH(payload)' if is_mysql() else 'LENGTH(CAST(payload AS BLOB))'
     cur.execute('SELECT COUNT(*) AS n,COALESCE(SUM('+byte_length+'),0) AS bytes FROM open_market_record WHERE snapshot_id=%s',(header['snapshot_id'],))
     measured=cur.fetchone()
-    if measured['n']!=header['row_count'] or measured['bytes']>MAX_SNAPSHOT_BYTES:raise ProductUnavailable('Snapshot exceeds bounded size')
+    if measured['n']!=header['row_count']:raise ProductUnavailable('Snapshot row count mismatch')
+    if measured['bytes']>MAX_SNAPSHOT_BYTES:raise ProductUnavailable('Snapshot exceeds bounded size')
     cur.execute('SELECT record_key,payload,payload_hash FROM open_market_record WHERE snapshot_id=%s ORDER BY record_key',(header['snapshot_id'],))
     records=[verified_payload(header['snapshot_id'],row) for row in cur.fetchall()]
     if len(records)!=header['row_count']:raise ProductUnavailable('Snapshot row count mismatch')
@@ -1799,8 +1840,20 @@ def governed_market():
     return {row['symbol']:row for row in rows}
 
 
-def market_day(day):
-    bars=snapshot('market_daily','*',day,day);limits=snapshot('market_limits','*',day,day)
+def market_day(day, *, require_limits=True):
+    day=iso(day)
+    bars=snapshot('market_daily','*',day,day)
+    if require_limits:
+        limits=snapshot('market_limits','*',day,day)
+    else:
+        # The cross-section count does not use limit prices. A missing
+        # market_limits snapshot must not fail that read. A corrupt limits
+        # snapshot, or a missing market_daily, still fails.
+        try:limits=snapshot('market_limits','*',day,day)
+        except ProductUnavailable as exc:
+            text=str(exc)
+            if not any(part in text for part in ('No complete source snapshot','Canonical authority missing attested watermark rows','Snapshot exceeds bounded size','Requested history exceeds bounded size','Requested history spans too many snapshots')):raise
+            limits=[]
     roles=governed_market();by_code={};thresholds={}
     for raw in limits:
         if iso(raw['trade_date'])!=day:continue
@@ -1818,10 +1871,13 @@ def market_day(day):
         close=number(raw.get('close'));previous=number(raw.get('pre_close'))
         if close is None or previous is None or min(close,previous)<=0:raise ProductUnavailable('Invalid market price')
         limit=thresholds.get(symbol)
-        if not limit:raise ProductUnavailable('Market limit coverage incomplete')
-        up,down=number(limit.get('up_limit')),number(limit.get('down_limit'))
-        if up is None or down is None:raise ProductUnavailable('Market limit price missing')
-        flag=1 if abs(close-up)<1e-6 else -1 if abs(close-down)<1e-6 else 0
+        if not limit:
+            if require_limits:raise ProductUnavailable('Market limit coverage incomplete')
+            flag=0
+        else:
+            up,down=number(limit.get('up_limit')),number(limit.get('down_limit'))
+            if up is None or down is None:raise ProductUnavailable('Market limit price missing')
+            flag=1 if abs(close-up)<1e-6 else -1 if abs(close-down)<1e-6 else 0
         by_code[symbol]={'master':roles[symbol],'price':close,'previous':previous,'pct':number(raw.get('pct_chg')) if raw.get('pct_chg') is not None else (close/previous-1)*100,'flag':flag}
     if not by_code:raise ProductUnavailable('No complete traded-market scope')
     return by_code
