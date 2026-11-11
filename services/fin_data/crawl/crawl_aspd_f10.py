@@ -5,7 +5,8 @@
 数据源：clients.aspd_mootdx_client.f10。
 幂等键：UNIQUE(instrument_id)。查不到 instrument_id 则跳过。
 每日固定池优先，其余全市场轮换；checkpoint 只记轮换池游标。
-503/网络指数退避，次数封顶，禁止无限循环。
+断线指数退避，次数封顶，禁止无限循环。
+空 F10 / 该股不存在不重试，也不写成空行盖掉已有资料。
 
 用法：
   python3 crawl/crawl_aspd_f10.py --dry-run --codes 600519
@@ -23,7 +24,7 @@ from typing import Any, Callable, Optional
 
 import _repo_root  # noqa: F401
 
-from clients.aspd_mootdx_client import F10_CATEGORIES, MootdxError, f10
+from clients.aspd_mootdx_client import F10_CATEGORIES, MootdxError, f10, is_empty_f10_error
 try:
     from crawl._aspd_persist import (  # type: ignore
         as_json,
@@ -136,18 +137,26 @@ def fetch_f10_sections(
     max_retries: int = 2,
     sleeper: Callable[[float], None] = time.sleep,
 ) -> dict[str, str]:
-    """调 aspd_mootdx_client.f10；TCP/503 指数退避，次数封顶。"""
+    """调 aspd_mootdx_client.f10。断线指数退避，次数封顶。
+
+    「请求分类无内容 / 该股不存在」是这只股票没有正文，不是上游宕机。
+    重试会把同一条空目录再拉两遍（先睡 2 秒，再睡 4 秒）。一只空股票
+    不该占掉整次日更的 1800 秒。
+    """
     cats = categories or list(F10_CATEGORIES)
 
     def _call() -> dict[str, str]:
         return dict(f10(code, cats) or {})
+
+    def _retryable(exc: BaseException) -> bool:
+        return isinstance(exc, MootdxError) and not is_empty_f10_error(exc)
 
     try:
         return call_with_backoff(
             _call,
             max_retries=max_retries,
             sleeper=sleeper,
-            is_retryable=lambda exc: isinstance(exc, MootdxError),
+            is_retryable=_retryable,
         )
     except MootdxError as exc:
         logger.warning("f10 failed code=%s err=%s", code, exc)

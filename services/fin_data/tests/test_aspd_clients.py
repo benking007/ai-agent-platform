@@ -287,6 +287,55 @@ def test_mootdx_f10_filters_mootdx_fallback_dict(monkeypatch):
         aspd_mootdx_client.f10("000001", ["公司概况"])
 
 
+def test_f10_empty_catalog_does_not_repeat_per_category(monkeypatch):
+    """目录和全文都是空的时候，不要再按 9 个分类各打一遍同一条目录请求。"""
+    from clients import aspd_mootdx_client
+
+    calls = []
+
+    class FakeClient:
+        def F10C(self, symbol=""):
+            calls.append(("F10C", symbol))
+            return []
+
+        def F10(self, symbol="", name=""):
+            calls.append(("F10", symbol, name))
+            return None
+
+    monkeypatch.setattr(aspd_mootdx_client, "_with_client", lambda op, name: op(FakeClient()))
+
+    with pytest.raises(aspd_mootdx_client.MootdxError, match="该股不存在"):
+        aspd_mootdx_client.f10("600519")
+
+    assert calls == [("F10C", "600519"), ("F10", "600519", "")]
+    assert aspd_mootdx_client.is_empty_f10_error(
+        aspd_mootdx_client.MootdxError("f10 returned empty for 600519: 请求分类无内容 / 该股不存在")
+    )
+    assert not aspd_mootdx_client.is_empty_f10_error(
+        aspd_mootdx_client.MootdxError("f10(600519) failed after reconnect: TimeoutError: timed out")
+    )
+    assert not aspd_mootdx_client.is_empty_f10_error(
+        aspd_mootdx_client.MootdxError("TCP failed: timed out; 请求分类无内容 / 该股不存在")
+    )
+
+
+def test_f10_without_f10c_still_tries_categories(monkeypatch):
+    """老客户端没有 F10C 时，全文失败后仍按分类兜底，不能把有正文的股票当成不存在。"""
+    from clients import aspd_mootdx_client
+
+    class FakeClient:
+        def F10(self, symbol="", name=""):
+            if name == "":
+                raise AttributeError("no full dump")
+            if name == "公司概况":
+                return "白酒酿造"
+            return None
+
+    monkeypatch.setattr(aspd_mootdx_client, "_with_client", lambda op, name: op(FakeClient()))
+
+    assert aspd_mootdx_client.f10("600519", ["公司概况", "最新提示"]) == {"公司概况": "白酒酿造"}
+
+
 def test_quote_realtime_falls_back_to_tencent_when_mootdx_empty(monkeypatch):
     """mootdx quotes 空结果时应使用腾讯五档 fallback，而不是返回空 records。"""
     from clients import aspd_mootdx_client

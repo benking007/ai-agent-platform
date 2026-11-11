@@ -39,6 +39,10 @@ F10_CATEGORIES = (
     "资本运作", "业内点评", "行业分析", "公司大事",
 )
 
+# 空正文的报错里带这两句。路由把它当 data_not_found，日更不要当断线重试。
+_F10_EMPTY_MARKERS = ("请求分类无内容", "该股不存在")
+_F10_TRANSPORT_MARKERS = ("failed after reconnect", "TCP failed")
+
 
 def _env_float(name: str, default: float) -> float:
     raw = os.getenv(name, "").strip()
@@ -73,6 +77,14 @@ T = TypeVar("T")
 
 class MootdxError(RuntimeError):
     """mootdx 调用失败 — TCP 断 / 服务器无响应 / 解析异常。路由层 catch 返回 503。"""
+
+
+def is_empty_f10_error(exc: BaseException) -> bool:
+    """目录或正文为空。不是断线，再请求同一只股票还是空的。"""
+    text = str(exc or "")
+    if any(marker in text for marker in _F10_TRANSPORT_MARKERS):
+        return False
+    return any(marker in text for marker in _F10_EMPTY_MARKERS)
 
 
 def _build_client() -> Quotes:
@@ -177,6 +189,7 @@ def f10(code: str, categories: list[str] | None = None) -> dict[str, str]:
     def _op(client: Quotes) -> dict[str, str]:
         out: dict[str, str] = {}
         # 先用 F10C 获取该股票实际可用的 F10 分类
+        catalog_ok = True
         try:
             available = client.F10C(symbol=code)
         except _TCP_BROKEN_TYPES:
@@ -184,6 +197,7 @@ def f10(code: str, categories: list[str] | None = None) -> dict[str, str]:
         except Exception as e:
             log.warning("mootdx.f10c.fail code=%s err=%s", code, e)
             available = []
+            catalog_ok = False
         available_names: set[str] = set()
         for item in available or []:
             name = item.get("name") if isinstance(item, dict) else getattr(item, "name", None)
@@ -199,6 +213,7 @@ def f10(code: str, categories: list[str] | None = None) -> dict[str, str]:
                 raise
             except Exception:
                 log.warning("mootdx.f10.full.fail code=%s", code)
+                catalog_ok = False
             else:
                 if isinstance(raw_all, dict):
                     for cat in cats:
@@ -208,6 +223,11 @@ def f10(code: str, categories: list[str] | None = None) -> dict[str, str]:
                     return out
                 if isinstance(raw_all, str) and raw_all and len(cats) == 1:
                     return {cats[0]: raw_all}
+                # 目录接口正常且全文也是空的。按类再调 F10 只会把同一条目录请求重复 9 遍。
+                # F10C 自己抛错时不走这里，留给下面的按类兜底。
+                if catalog_ok and not raw_all:
+                    log.info("mootdx.f10.empty code=%s catalog empty", code)
+                    return out
 
         # 只请求真正可用的分类
         for cat in cats:

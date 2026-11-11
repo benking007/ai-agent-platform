@@ -2,6 +2,7 @@
 """ASPD 持久化：P0 一致预期/研报 + P1 公告/F10（mock client，不打真上游）。"""
 from __future__ import annotations
 
+import json
 import os
 import sys
 from types import SimpleNamespace
@@ -42,6 +43,7 @@ from crawl_aspd_announcements import (  # noqa: E402
 from crawl_aspd_f10 import (  # noqa: E402
     UPSERT_SQL as F10_UPSERT_SQL,
     extract_main_business,
+    fetch_f10_sections,
     map_f10_sections,
     run_f10,
     split_priority,
@@ -435,6 +437,78 @@ def test_run_announcements_upserts_with_mocked_db(monkeypatch):
     assert stats["upserted"] == 1
     assert conn.executemany_calls[0][1][0][0] == "ANN2"
     assert conn.executemany_calls[0][1][0][3] == 11
+
+
+def test_fetch_f10_missing_stock_is_not_retried(monkeypatch):
+    from clients.aspd_mootdx_client import MootdxError
+
+    calls = {"n": 0}
+    sleeps = []
+
+    def fake_f10(code, cats):
+        calls["n"] += 1
+        raise MootdxError(f"f10 returned empty for {code}: 请求分类无内容 / 该股不存在")
+
+    monkeypatch.setattr("crawl_aspd_f10.f10", fake_f10)
+    assert fetch_f10_sections("600519", max_retries=2, sleeper=sleeps.append) == {}
+    assert calls["n"] == 1
+    assert sleeps == []
+
+
+def test_fetch_f10_retries_reconnect(monkeypatch):
+    from clients.aspd_mootdx_client import MootdxError
+
+    calls = {"n": 0}
+    sleeps = []
+
+    def fake_f10(code, cats):
+        calls["n"] += 1
+        if calls["n"] < 3:
+            raise MootdxError(f"f10({code}) failed after reconnect: TimeoutError: timed out")
+        return {"公司概况": "白酒"}
+
+    monkeypatch.setattr("crawl_aspd_f10.f10", fake_f10)
+    got = fetch_f10_sections("600519", max_retries=2, sleeper=sleeps.append)
+    assert got == {"公司概况": "白酒"}
+    assert calls["n"] == 3
+    assert sleeps == [2.0, 4.0]
+
+
+def test_run_f10_empty_stock_still_upserts_next_and_saves_cursor(monkeypatch, tmp_path):
+    universe = [
+        {"id": 1, "code": "600519", "market": "SH", "symbol": "600519.SH"},
+        {"id": 2, "code": "000001", "market": "SZ", "symbol": "000001.SZ"},
+    ]
+    monkeypatch.setattr(
+        "crawl_aspd_f10._load_universe",
+        lambda codes, listed_only, limit: universe,
+    )
+    state_path = tmp_path / "f10_state.json"
+    monkeypatch.setattr("crawl_aspd_f10._state_path", lambda: str(state_path))
+    conn = FakeConn()
+    monkeypatch.setattr("crawl_aspd_f10.get_connection", lambda: conn)
+
+    def fetch(code):
+        if code == "600519":
+            return {}
+        return {"公司概况": "银行"}
+
+    stats = run_f10(
+        priority_codes=[],
+        fetch_fn=fetch,
+        sleeper=lambda _: None,
+        batch_interval=0,
+        request_interval=0,
+        resume=True,
+        dry_run=False,
+        batch_size=40,
+    )
+    assert stats["empty"] == 1
+    assert stats["errors"] == 0
+    assert stats["upserted"] == 1
+    assert conn.executemany_calls[0][1][0][0] == 2
+    state = json.loads(state_path.read_text(encoding="utf-8"))
+    assert state["cursor_symbol"] == "000001.SZ"
 
 
 def test_map_f10_sections_nine_cats_to_four_cols():
