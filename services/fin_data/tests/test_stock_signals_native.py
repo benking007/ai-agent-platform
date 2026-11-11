@@ -58,16 +58,31 @@ def test_http_actual_source_never_expires_and_unknown_msci_fail_closed(tmp_path,
   assert client.get(endpoint+'31',params={'query_json':'{"stockCode":"600519"}'}).status_code==200
 
 
-def test_latest_only_compaction_prevents_version_limit_and_serves_latest_past_ttl(tmp_path,monkeypatch):
+def test_latest_only_products_keep_every_version_and_serve_latest_past_ttl(tmp_path,monkeypatch):
  path=str(tmp_path/'bounded.db');body=load('flow.json');stamp=body['data']['diff'][0]['f124'];clock=[stamp+1]
  monkeypatch.setattr(source.time,'time',lambda:clock[0])
  with closing(get_connection(db_path=path)) as conn:
   cache.initialize(conn)
   for _ in range(5):
    source.publish_flow(conn,body,[MASTER],now=clock[0]);clock[0]+=.01
-  assert conn.execute('SELECT COUNT(*) n FROM open_supplementary_batch').fetchone()['n']==2
-  assert conn.execute('SELECT COUNT(*) n FROM open_supplementary_fact').fetchone()['n']==2
+  assert conn.execute('SELECT COUNT(*) n FROM open_supplementary_batch').fetchone()['n']==5
+  assert conn.execute('SELECT COUNT(*) n FROM open_supplementary_fact').fetchone()['n']==5
   clock[0]=stamp+121
+  assert cache.read(conn,31,{'stockCode':'600519'})['total']==1
+
+
+def test_latest_only_read_ignores_the_version_budget(tmp_path,monkeypatch):
+ path=str(tmp_path/'many.db');body=load('flow.json');stamp=body['data']['diff'][0]['f124'];clock=[stamp+1]
+ monkeypatch.setattr(source.time,'time',lambda:clock[0])
+ with closing(get_connection(db_path=path)) as conn:
+  cache.initialize(conn)
+  source.publish_flow(conn,body,[MASTER],now=clock[0])
+  row=dict(conn.execute('SELECT * FROM open_supplementary_batch').fetchone())
+  for index in range(2100):
+   conn.execute('INSERT INTO open_supplementary_batch VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)',
+                ('old'+str(index),row['product_id'],row['scope_kind'],row['scope_key'],row['window_start'],row['window_end'],row['source_name'],
+                 row['method_version'],row['evidence_hash'],row['units_json'],row['recorded_at']-1-index,row['valid_until'],0))
+  conn.commit()
   assert cache.read(conn,31,{'stockCode':'600519'})['total']==1
 
 

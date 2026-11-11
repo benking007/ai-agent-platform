@@ -9,6 +9,7 @@ from . import stock_signals_native as native,supplementary_cache as cache
 logger=logging.getLogger(__name__)
 METHOD='eastmoney-clist-governed-current-flow-v2'
 SOURCE='EastMoney-clist-real-time'
+ARCHIVE_FEED='stock_flow_market'
 FS='m:0+t:6,m:0+t:80,m:1+t:2,m:1+t:23,m:0+t:81+s:2048'
 FIELDS='f12,f13,f14,f62,f66,f72,f124'
 
@@ -170,11 +171,16 @@ def publish(conn,rows,masters,*,provider_total,now=None):
   payload=cache.canonical(row);checksum=digest(generation,snap_key,float(stamp),float(expiry),payload)
   prepared.append((snap_key,generation,float(stamp),float(expiry),payload,checksum));hashes.append((snap_key,checksum))
  header_hash=hashlib.sha256(cache.canonical(sorted(hashes)).encode()).hexdigest()
+ from . import realtime_archive
+ realtime_archive.ensure(conn)
  try:
   from core.db_config import is_mysql
   if is_mysql():
    current=_sanitize_masters(conn,cache._rows(conn,"SELECT symbol,code,market,name,list_status,delist_date FROM core_instruments WHERE instrument_type='equity' AND is_index=0 AND governance_flag='active' AND market IN ('SH','SZ','BJ') AND currency='CNY' ORDER BY symbol FOR UPDATE"))
    if {(r['symbol'],r['code'],r['market']) for r in current}!={(r['symbol'],r['code'],r['market']) for r in masters}:raise LookupError('Governed flow universe changed during source acquisition')
+  for header in cache._rows(conn,'SELECT * FROM open_stock_flow_generation'):
+   rows=[{'stockCode':r['stock_code'],'quoteEpoch':r['quote_epoch'],'data':json.loads(r['payload_json'])} for r in cache._rows(conn,'SELECT stock_code,quote_epoch,payload_json FROM open_stock_flow_snapshot WHERE generation_id=%s ORDER BY stock_code',(header['generation_id'],))]
+   realtime_archive.archive(conn,ARCHIVE_FEED,header['generation_id'],header['captured_at'],rows,header)
   conn.execute('DELETE FROM open_stock_flow_snapshot');conn.execute('DELETE FROM open_stock_flow_generation')
   conn.executemany('INSERT INTO open_stock_flow_snapshot VALUES(%s,%s,%s,%s,%s,%s)',prepared)
   conn.execute('INSERT INTO open_stock_flow_generation VALUES(%s,%s,%s,%s,%s,%s,%s,%s)',(generation,now,provider_total,len(masters),len(prepared),len(issues),header_hash,METHOD));conn.commit()

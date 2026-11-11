@@ -150,8 +150,8 @@ SOURCE_COMMANDS = {
     "redk_weekly_buy": ["/bin/bash", "strategies/redk/run_redk_weekly.sh"],
     "redk_daily_check": [_PYTHON, "strategies/redk/daily_stop_check.py"],
     "redk_friday_close": [_PYTHON, "strategies/redk/friday_force_close.py"],
-    # 每日凌晨 3:00 跑表清理：按 cleanup_config.json 的 retention_days 删除旧行，
-    # 跑完执行 OPTIMIZE TABLE 把磁盘还给 OS。--apply 启用真实清理。
+    # 表清理：只删 cleanup_config.json 里明确配置了 retention_days 的表（默认为空，什么都不删），
+    # 删过行的表按碎片率执行 OPTIMIZE TABLE。--apply 启用真实清理。
     "cleanup_tables": [_PYTHON, "scripts/cleanup_tables.py", "--apply"],
     # 每 5 分钟全量 GET/HEAD 探活。脚本带 X-Fin-Data-Probe: 1，
     # query_api 的 usage_stats 中间件会跳过这类监控流量。
@@ -243,7 +243,7 @@ BUILTIN_CRON_TASKS = {
     },
     "kaipanla_cleanup": {
         "source_id": "kaipanla_cleanup",
-        "label": "开盘啦七天存储清理（限批次）",
+        "label": "开盘啦七天存储清理（已停用：业务数据永久保留）",
         "cron_expr": "20 3 * * *",
         "enabled": 1,
     },
@@ -648,7 +648,7 @@ BUILTIN_CRON_TASKS = {
         "enabled": 1,
     },
     "compat_diagnostics_prune": {
-        "label": "开放平台-网关过期诊断日志清理（每日 03:45）",
+        "label": "开放平台-网关诊断日志清理（已停用：数据永久保留）",
         "cron_expr": "45 3 * * *",
         "enabled": 1,
     },

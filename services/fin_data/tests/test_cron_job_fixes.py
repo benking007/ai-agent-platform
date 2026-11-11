@@ -123,13 +123,16 @@ def test_cleanup_dry_run_does_not_delete(capsys):
     assert "[delete]" not in out
 
 
-def test_cleanup_retention_is_conservative():
+def test_cleanup_config_deletes_nothing(capsys):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("cleanup_tables_config_test", ROOT / "scripts" / "cleanup_tables.py")
+    cleanup_tables = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cleanup_tables)
     cfg = json.loads((ROOT / "config" / "cleanup_config.json").read_text(encoding="utf-8"))
-    tables = cfg["tables"]
-    assert tables["cron_logs"]["retention_days"] >= 30
-    assert tables["kline_stats"]["retention_days"] >= 120
-    assert tables["emo_mover_interpret"]["retention_days"] >= 30
-    assert "保守" in cfg["_retention_policy"]
+    assert cfg["tables"] == {}
+    assert "永久保留" in cfg["_retention_policy"]
+    assert cleanup_tables.main(["--apply"]) == 0
+    assert "数据全部保留" in capsys.readouterr().out
 
 
 def test_share_float_uses_ann_date_windows_not_deep_offset(tmp_path, monkeypatch):

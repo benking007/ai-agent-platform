@@ -5,7 +5,7 @@ cleanup_tables.py — 按 retention 天数定期清理 fin-data MySQL 库的旧�
 
 设计：
   - 配置在 config/cleanup_config.json，每张表显式声明 column/type/retention_days
-  - 保留天数偏保守（见配置里的 _note），避免一次清掉排障需要的历史
+  - 数据永久保留，默认配置的 tables 为空，脚本什么都不删；要设保留期须业务方明确要求
   - 默认 dry-run，日志前缀 [would-delete]；--apply 才真实 DELETE，前缀 [delete]
   - DELETE 按 LIMIT 分批提交，避免首跑积压时长时间锁表
   - 计数兼容 DictCursor（列名）和元组游标（row[0]）；不能对 dict 用下标 0
@@ -26,8 +26,7 @@ cleanup_tables.py — 按 retention 天数定期清理 fin-data MySQL 库的旧�
 退出码：0=成功；1=配置错或连接错；2=部分表清理失败（其余仍会尝试）。
 OPTIMIZE 失败不计入 failures。
 
-emo_mover_interpret 体积大，首次 OPTIMIZE 不要靠周日 cron 撞上积压碎片，
-应另选低峰窗口手动执行（见部署说明）。
+大表首次 OPTIMIZE 不要靠周日 cron 撞上积压碎片，应另选低峰窗口手动执行（见部署说明）。
 """
 
 from __future__ import annotations
@@ -367,9 +366,9 @@ def cleanup_one_table(
 
 def load_config(path: Path) -> dict:
     cfg = json.loads(path.read_text(encoding="utf-8"))
-    tables = cfg.get("tables") or {}
-    if not tables:
-        raise ValueError("config: tables 节为空")
+    tables = cfg.get("tables")
+    if not isinstance(tables, dict):
+        raise ValueError("config: 缺少 tables 节")
     return cfg
 
 
@@ -442,13 +441,17 @@ def main(argv: list[str] | None = None) -> int:
         print(f"[FATAL] {e}", file=sys.stderr)
         return 1
 
+    tables_cfg = cfg["tables"]
+    if not tables_cfg:
+        print("=== fin-data cleanup: 配置里没有要清理的表，数据全部保留 ===")
+        return 0
+
     try:
         conn = open_cleanup_connection()
     except Exception as e:
         print(f"[FATAL] {e}", file=sys.stderr)
         return 1
 
-    tables_cfg = cfg["tables"]
     targets = [args.table] if args.table else list(tables_cfg.keys())
     now = _now()
     mode = "APPLY" if args.apply else "DRY-RUN"

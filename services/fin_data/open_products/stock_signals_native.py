@@ -147,21 +147,6 @@ def lock_identity(conn, selected):
   if len(rows)!=len(symbols):raise ValueError('Producer security lock identity disappeared')
 
 
-def compact_latest(conn,n,code):
- """Only latest-only signal products; keep the newest expired authority too.
-
- Other supplementary products retain their actual historical coverage. Locking
- reads see the current committed versions even when a MySQL reader snapshot was
- opened by master resolution before the source HTTP call.
- """
- from core.db_config import is_mysql
- rows=cache._rows(conn,'SELECT batch_id FROM open_supplementary_batch WHERE product_id=%s AND scope_kind=%s AND scope_key=%s ORDER BY recorded_at DESC,batch_id DESC LIMIT 1000 OFFSET 2'+(' FOR UPDATE' if is_mysql() else ''),(n,'stock',code))
- if rows:
-  ids=tuple(row['batch_id'] for row in rows);where='batch_id IN ('+','.join('%s' for _ in ids)+')'
-  conn.execute('DELETE FROM open_supplementary_fact WHERE '+where,ids)
-  conn.execute('DELETE FROM open_supplementary_batch WHERE '+where,ids)
-
-
 def publish_flow(conn,body,masters,*,now=None):
  parsed=flow_rows(body,masters,now=now);now=time.time() if now is None else now;proofs=[]
  try:
@@ -171,7 +156,6 @@ def publish_flow(conn,body,masters,*,now=None):
    proof=cache.publish(conn,31,[{'key':row['stockCode'],'data':row}],scope_kind='stock',scope_key=row['stockCode'],start=row['date'],end=row['date'],source='EastMoney-ulist-real-time',method=METHOD,evidence=body,units={'flow':'CNY yuan','quote_epoch':stamp},ttl=deadline-now,commit=False)
    # Bind expiry to the source tick, never acquisition/job completion time.
    conn.execute('UPDATE open_supplementary_batch SET valid_until=%s WHERE batch_id=%s',(deadline,proof['batch']))
-   compact_latest(conn,31,row['stockCode'])
    proofs.append((stamp,deadline))
   conn.commit()
  except BaseException:conn.rollback();raise
@@ -183,5 +167,5 @@ def publish_esg(conn,total,dimensions,master):
  lock_identity(conn,[master])
  proof=cache.publish(conn,93,[{'key':master['symbol'],'data':row}],scope_kind='stock',scope_key=master['code'],start=updated,end=updated,source='Chindices-Huazheng-public-latest-ESG',method=METHOD,
  evidence={'total':total,'dimensions':dimensions,'source_update_date':updated,'publication_date':'unknown, deliberately omitted'},units={'esgScore':'producer 0-100','grade':'producer original C..AAA'},ttl=172800,commit=False)
- compact_latest(conn,93,master['code']);conn.commit()
+ conn.commit()
  return {'quality':{'status':'ready','complete':True,'row_count':1,'coverage_start':updated,'coverage_end':updated,'source':'Chindices-Huazheng-public-latest-ESG','method_version':METHOD,'observed_at':proof['observed_at'],'valid_until':proof['valid_until']}}

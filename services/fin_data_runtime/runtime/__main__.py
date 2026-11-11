@@ -53,14 +53,13 @@ def main():
         if args.action != 'sync':
             controller.tick()
         controller.export(args.snapshot)
-        controller.prune()
         return
     # Discovery, work execution and heartbeat must not block each other. A slow
     # 60-second universe request cannot suspend exports or unrelated ready work.
     sync_due = {job['id']: 0.0 for job in jobs}
     sync_future, work = None, {}
     reserved = 1 if args.workers > 1 and any(controller.realtime(job) for job in jobs) else 0
-    exported = pruned = 0.0
+    exported = 0.0
     with ThreadPoolExecutor(max_workers=1) as discovery, ThreadPoolExecutor(max_workers=args.workers) as workers:
         while not controller.stopped.is_set():
             now = time.monotonic()
@@ -83,9 +82,6 @@ def main():
             if now - exported >= 1:
                 controller.export(args.snapshot)
                 exported = now
-            if now - pruned >= 3600:
-                controller.prune()
-                pruned = now
             controller.stopped.wait(.1)
         # SIGTERM is already propagated to subprocess groups through stopped.
         for future in work:

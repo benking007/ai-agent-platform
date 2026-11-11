@@ -1,6 +1,6 @@
 # 采集任务收敛部署手册（2026-11-10）
 
-本次部署把 [采集任务体系复盘](./collection-task-architecture-review-20261110.md) 第 8 节的决定（D1–D8）落到生产。代码在 `cursor/collection-phase0-e705` 分支，已包含 [PR #302](https://github.com/benking007/ai-agent-platform/pull/302)、[PR #303](https://github.com/benking007/ai-agent-platform/pull/303)、[PR #304](https://github.com/benking007/ai-agent-platform/pull/304) 的提交，三者不必单独部署。
+本次部署把 [采集任务体系复盘](./collection-task-architecture-review-20261110.md) 第 8 节的决定（D1–D9）落到生产。代码在 `cursor/collection-phase0-e705` 分支，已包含 [PR #302](https://github.com/benking007/ai-agent-platform/pull/302)、[PR #303](https://github.com/benking007/ai-agent-platform/pull/303)、[PR #304](https://github.com/benking007/ai-agent-platform/pull/304) 的提交，三者不必单独部署。
 
 时间一律是北京时间。所有命令默认在 fin-data 主机上以 root 执行。
 
@@ -18,6 +18,8 @@
 | `mkt_*` 快照批量写入（#303），主表数据集只发布水位（D8 第一步） | 重启 `financial-collection.service` | 回退代码 |
 | Tushare 限流状态文件移出 `/tmp`，每次调用都过限流 | 两个服务指向同一文件，预建锁文件 | 删掉变量即回到代码默认路径 |
 | cron 退出码 75 / 78 记 `partial` / `skipped_config`，健康看板按失败计 | 无 | 回退代码 |
+| 数据永久保留（D9）：行情快照清理只删被覆盖的旧版本（[PR #306](https://github.com/benking007/ai-agent-platform/pull/306)），滚动快讯旧批次按天归档，实时类被替换的整代压缩归档，采集服务不再删审计 | 重启 fin-data、`:8002 open_service` 和 `financial-collection.service`（第 4.5 节已包含）；`open_text_news_archive`、`open_realtime_archive` 首次发布时自动建 | 回退代码；归档表留着不影响旧代码 |
+| 表不再按天数删除（D9）：`cleanup_config.json` 清空（含 `cron_logs`），`kaipanla_cleanup`、`compat_diagnostics_prune` 停用 | `cleanup_tables` 下次运行即什么都不删；两条内置任务随 `--phase disable` 停用 | 恢复配置；同 disable 回滚 |
 
 ## 1. 部署窗口
 
@@ -130,7 +132,7 @@ cd "$FIN_DATA_DIR"   # 并按 2.3 加载环境
 
 | 段 | 内容 | 看什么 |
 |---|---|---|
-| `disable.cron_tasks` | 将被置 `enabled=0` 的行，带原因（D1 / D4 / D5） | 生产当前启用的 D1、D4、D5 任务应当都在；数量应接近 89，减去生产早已停用的 |
+| `disable.cron_tasks` | 将被置 `enabled=0` 的行，带原因（D1 / D4 / D5 / D9） | 生产当前启用的 D1、D4、D5、D9 任务应当都在；数量应接近 91，减去生产早已停用的 |
 | `disable.retire_definitions` | 将改回 `registered + enabled=0` 的同步定义 | 通常只有 `a_eod_bundle`（生产是 `active + enabled=0`） |
 | `activate` | D4 的 7 条定义，带 `blocker` | 这一步看时都会有 blocker（内置任务还开着），正常 |
 | `cleanup.removed` | XTick 等命令已删除的行 | 将被删除 |
@@ -212,7 +214,7 @@ crontab /root/backup/crontab-new-$STAMP.txt
 
 输出里 `deleted_cron_tasks` 是删掉的行，`kept_blocked` 是没删的迁出行：生产启用、但策略 crontab 里还是注释的。有 `kept_blocked` 时退出码是 3，回到 4.4 把对应行装上，再跑一次。
 
-## 5. 停用内置任务（D1、D4、D5）
+## 5. 停用内置任务（D1、D4、D5、D9）
 
 再确认一次 2.1，然后：
 
@@ -301,13 +303,14 @@ journalctl -u fin-data -n 200 --no-pager | grep "active_sync_definitions="
 ### 9.1 当天
 
 ```sql
--- 1. 停用结果：D1 / D4 / D5 的内置任务都应是 0
+-- 1. 停用结果：D1 / D4 / D5 / D9 的内置任务都应是 0
 SELECT enabled, COUNT(*) FROM cron_tasks
 WHERE source_id LIKE 'supp\_%' OR source_id LIKE 'mkt\_%'
    OR source_id IN ('rt_a_stock_feed','rt_index_feed','rt_industry_feed','rt_stock_moneyflow','rt_sz_etf_iopv',
                     'eod_daily_screens','eod_cb_and_tail_daily','gov_margin_targets_esg','text_news_rolling',
                     'macro_economy_curves','a_stock_basic','hk_basic','etf_daily','fina_event_daily','hsgt_daily',
-                    'block_trade_daily','rate_daily','tushare_announcements_daily')
+                    'block_trade_daily','rate_daily','tushare_announcements_daily','kaipanla_cleanup',
+                    'compat_diagnostics_prune')
 GROUP BY enabled;
 
 -- 2. 迁出和删除的行应已不存在
@@ -438,7 +441,10 @@ crontab /root/backup/crontab-<STAMP>.txt
 | D6：Controller 运行状态迁 MySQL、加日历触发、承接同步定义、API 进程退出调度 | 未做 | 复盘阶段 1、2 |
 | D8 其余数据集：`mkt_*` 记录模式数据集、补充产品、财务、公告 / 研报档案改读主表 | 只做了 5 个主表数据集的第一步 | 按复盘 8.2 逐个切换 |
 | 清单「待定」：`fund_nav`、`sw_sector`、财务、`us_daily`、`quality_gate`、`hk_daily`、`ops_quality_daily_check` | 保持生产现状 | 逐项另行决定 |
-| 清单「待确认」：`cleanup_tables`、`yahoo_cache_preheat` | 保持生产现状 | 确认用途后决定 |
+| 清单「待确认」：`yahoo_cache_preheat` | 保持生产现状 | 确认用途后决定。`cleanup_tables` 已按 D9 清空配置，运行时不删任何行 |
+| 研报快照 `open_research_snapshot` 每次采集都存一份全量版本，只增不删 | 不丢数据；索引只指向最新版本 | 体积成为问题时改为只存变化，不删历史 |
+| D9 之后库只增不减，增长最快的是实时归档（全市场行情每分钟一代、资金流每 2 分钟一代） | 未设上限 | 部署后第一周每天记一次 `open_realtime_archive`、`open_market_snapshot` 的表大小，按实际增速规划磁盘或冷存储 |
+| 实时归档只存不查 | 没有对外的历史实时查询接口，`realtime_archive.read` 可在库内取回 | 业务需要盘中历史时再加产品接口 |
 | `rt_cls_concept_feed` 仍在 APScheduler 上 | 采集服务没有对应作业 | D6 实时 lane 承接时迁 |
 | iFund crontab 交接 | `cron/external/ifund_crontab.txt` 是副本 | 合入 iFund 仓库后删掉该文件 |
 

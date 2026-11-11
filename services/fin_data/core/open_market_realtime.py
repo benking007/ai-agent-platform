@@ -11,8 +11,10 @@ import re
 import time
 
 from core import open_market_products as store
+from open_products import realtime_archive
 
 BATCH_SIZE=50
+ARCHIVE_GENERATIONS_PER_CYCLE=4
 TTL=180
 MAX_READ_BYTES=4000000
 VERSION='governed-shared-realtime-full-feed-v3'
@@ -135,6 +137,7 @@ def collect_feed(kind,*,call=None,clock=None):
            'observed_at':captured,'valid_until':captured+TTL,'earliest_tick_expiry':valid_until}
     conn=store.get_connection()
     try:
+        realtime_archive.ensure(conn)
         conn.execute('BEGIN');cur=conn.cursor();facts=[];headers=[];meta=[]
         for symbol,raw in valid.items():
             identity=uuid.uuid4().hex;payload=json.dumps(raw,sort_keys=True,ensure_ascii=False,allow_nan=False)
@@ -147,16 +150,22 @@ def collect_feed(kind,*,call=None,clock=None):
             cur.executemany('INSERT INTO open_market_snapshot(snapshot_id,dataset,subject,start_date,end_date,captured_at,row_count,provider) VALUES(%s,%s,%s,%s,%s,%s,%s,%s)',headers[index:index+BATCH_SIZE])
             cur.executemany('INSERT INTO open_market_snapshot_meta(snapshot_id,provider_api,unit_spec,coverage_spec,schema_version) VALUES(%s,%s,%s,%s,%s)',meta[index:index+BATCH_SIZE])
         generation=store.save_snapshot(FEED_DATASETS[dataset],'*',session,session,[audit],conn=conn,commit=False,captured_at=observed)
-        # Bounded realtime retention: never accumulate a full-market copy every
-        # minute forever. Retain 6 minutes (twice source TTL), prune up to 20k
-        # old scopes per cycle with their exact records and metadata together.
+        # The row-wise copies serve current reads only. A generation older than
+        # twice the source TTL moves whole into the realtime archive, a few
+        # generations per cycle, with its records and metadata removed together.
         cutoff=datetime.fromtimestamp(captured-2*TTL,timezone.utc).isoformat()
-        cur.execute('SELECT snapshot_id FROM open_market_snapshot WHERE dataset IN (%s,%s) AND captured_at<%s ORDER BY captured_at LIMIT 20000',(dataset,FEED_DATASETS[dataset],cutoff))
-        expired=[r['snapshot_id'] for r in cur.fetchall()]
-        for index in range(0,len(expired),400):
-            ids=expired[index:index+400];marks=','.join(['%s']*len(ids))
-            for table in ('open_market_record','open_market_snapshot_meta','open_market_snapshot'):
-                cur.execute('DELETE FROM '+table+' WHERE snapshot_id IN ('+marks+')',tuple(ids))
+        cur.execute('SELECT DISTINCT captured_at FROM open_market_snapshot WHERE dataset IN (%s,%s) AND captured_at<%s ORDER BY captured_at LIMIT %s',(dataset,FEED_DATASETS[dataset],cutoff,ARCHIVE_GENERATIONS_PER_CYCLE))
+        for stamp in [r['captured_at'] for r in cur.fetchall()]:
+            cur.execute('SELECT s.snapshot_id,s.dataset,s.subject,s.start_date,r.record_key,r.payload FROM open_market_snapshot s LEFT JOIN open_market_record r ON r.snapshot_id=s.snapshot_id WHERE s.dataset IN (%s,%s) AND s.captured_at=%s ORDER BY s.dataset,s.subject,r.record_key',(dataset,FEED_DATASETS[dataset],stamp))
+            members=cur.fetchall()
+            rows=[{'dataset':m['dataset'],'subject':m['subject'],'session':str(m['start_date']),'record_key':m['record_key'],
+                   'data':None if m['payload'] is None else json.loads(m['payload'])} for m in members]
+            realtime_archive.archive(conn,'market_realtime:'+dataset,dataset+'@'+str(stamp),datetime.fromisoformat(str(stamp)).timestamp(),rows)
+            expired=sorted({m['snapshot_id'] for m in members})
+            for index in range(0,len(expired),400):
+                ids=expired[index:index+400];marks=','.join(['%s']*len(ids))
+                for table in ('open_market_record','open_market_snapshot_meta','open_market_snapshot'):
+                    cur.execute('DELETE FROM '+table+' WHERE snapshot_id IN ('+marks+')',tuple(ids))
         conn.commit()
     except BaseException:
         conn.rollback();raise

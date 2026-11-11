@@ -8,6 +8,7 @@ ZONE=timezone(timedelta(hours=8))
 METHOD='official-sz-fund-trades-v2'
 FIELDS=('ts_code','trade_time','vol','num','amount','price','iopv','pre_iopv','buy_num','buy_vol','sell_num','sell_vol')
 COLUMNS=(*FIELDS,'snapshot_id','session_date','as_of','fetched_at')
+ARCHIVE_FEED='etf_sz_iopv'
 
 
 def migrate(conn):
@@ -87,11 +88,16 @@ def publish(conn,raw,*,now=None):
  for symbol in sorted(set(masters)-seen):issues.append({'code':symbol,'reason':'exchange_fund_absent_from_full_source'})
  batch=str(uuid.uuid4());fetched=datetime.fromtimestamp(now,ZONE).strftime('%Y-%m-%d %H:%M:%S.%f');day=(selected[0][0]['trade_time'][:10] if (real_live and selected) else datetime.fromtimestamp(now,ZONE).date().isoformat())
  proofs=[]
+ from . import realtime_archive
+ realtime_archive.ensure(conn)
  try:
   # Serialize full-batch publication without altering any canonical roles.
   from core.db_config import is_mysql
   if is_mysql():
    cache._rows(conn,"SELECT symbol FROM core_instruments WHERE market='SZ' AND currency='CNY' AND is_index=0 AND governance_flag='active' AND asset_type IN ('ETF','LOF','REIT') ORDER BY symbol FOR UPDATE")
+  for header in cache._rows(conn,'SELECT * FROM open_etf_realtime_batch'):
+   rows=[json.loads(r['payload_json']) for r in cache._rows(conn,'SELECT payload_json FROM open_etf_realtime_proof WHERE batch_id=%s ORDER BY ts_code',(header['batch_id'],))]
+   realtime_archive.archive(conn,ARCHIVE_FEED,header['batch_id'],header['observed_at'],rows,header)
   conn.execute('DELETE FROM rt_etf_iopv_snapshot');conn.execute('DELETE FROM open_etf_realtime_proof')
   for row,stamp in selected:
    expiry=(now+600) if real_live else min(now+30,stamp+90)
