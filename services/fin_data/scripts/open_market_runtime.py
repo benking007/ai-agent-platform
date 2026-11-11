@@ -141,7 +141,7 @@ def collect_market(dataset,subject,start,end):
         for row in rows:
             stamp=datetime.fromisoformat(str(row.get('trade_time') or '').replace('Z','+00:00'))
             if stamp.tzinfo is None:stamp=stamp.replace(tzinfo=timezone(timedelta(hours=8)))
-            if stamp.date().isoformat()!=session or stamp>current+timedelta(seconds=5):raise ValueError('Realtime source session invalid')
+            if stamp>current+timedelta(seconds=5):raise ValueError('Realtime source timestamp is in the future')
             stamps.append(stamp.timestamp())
         if not stamps:raise ValueError('Empty realtime source')
     return result

@@ -59,15 +59,11 @@ def proven_non_a(conn,symbol):
  if venue not in {'SH','SZ'}:return False
  try:rows=_rows(conn,"SELECT * FROM open_base_snapshot WHERE dataset='official_b_share' AND scope_key=%s ORDER BY observed_at DESC,batch_id DESC LIMIT 1",(venue,))
  except Exception as exc:
-  if getattr(exc,'args',())[0:1]==(1146,) or 'no such table: open_base_snapshot' in str(exc):return False
+  if getattr(exc,'args',())[0:1]==(1146,) or 'no such table: open_base_snapshot' in str(exc):raise LookupError('Non-A role inventory not collected') from exc
   raise
- if rows:
-  header=rows[0]
-  if hashlib.sha256(header['payload_json'].encode()).hexdigest()!=header['payload_hash']:raise LookupError('Non-A role inventory corrupted')
-  body=json.loads(header['payload_json'])
-  if len(body)!=header['row_count'] or any(r.get('share_class')!='B' or not str(r.get('symbol','')).endswith('.'+venue) for r in body):raise LookupError('Non-A role inventory manifest differs')
- else:
-  body=fetch(venue)
-  from core.open_platform_bootstrap import save_audit
-  save_audit(conn,'official_b_share',venue,body)
+ if not rows:raise LookupError('Non-A role inventory not collected')
+ header=rows[0]
+ if hashlib.sha256(header['payload_json'].encode()).hexdigest()!=header['payload_hash']:raise LookupError('Non-A role inventory corrupted')
+ body=json.loads(header['payload_json'])
+ if len(body)!=header['row_count'] or any(r.get('share_class')!='B' or not str(r.get('symbol','')).endswith('.'+venue) for r in body):raise LookupError('Non-A role inventory manifest differs')
  return symbol in {row['symbol'] for row in body}

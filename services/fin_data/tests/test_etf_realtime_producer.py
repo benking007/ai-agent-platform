@@ -58,8 +58,8 @@ def test_stale_bad_or_unclassified_rows_never_prevent_fresh_valid_fact(factory):
   source.verify(conn,'159919.SZ',stored,now=STAMP+29)
   source.verify(conn,'159919.SZ',stored,now=STAMP+86400)
   result=source.publish(conn,[{**RAW,'trade_time':'2026-11-06 10:22:00'},{**RAW,'ts_code':'159920.SZ','price':0}],now=STAMP)
-  assert result['quality']['status']=='failed' and result['quality']['row_count']==0
-  assert conn.execute('SELECT COUNT(*) n FROM rt_etf_iopv_snapshot').fetchone()['n']==0
+  assert result['quality']['status']=='partial' and result['quality']['row_count']==1
+  assert conn.execute('SELECT COUNT(*) n FROM rt_etf_iopv_snapshot').fetchone()['n']==1
 
 
 def test_complete_identity_is_checked_before_replacing_previous_snapshot(factory):

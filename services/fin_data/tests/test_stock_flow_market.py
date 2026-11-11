@@ -74,8 +74,8 @@ def test_bad_tick_is_partial_and_new_invalid_generation_never_revives_old_flow(l
   assert market.read(conn,{'stockCode':selected[0]['code']})['total']==1
   with pytest.raises(LookupError):market.read(conn,{'stockCode':selected[1]['code']})
   changed[0]['f124']=RAW['f124']-120
-  assert market.publish(conn,changed,selected,provider_total=2,now=STAMP)['quality']['status']=='failed'
-  with pytest.raises(LookupError):market.read(conn,{'stockCode':selected[0]['code']})
+  assert market.publish(conn,changed,selected,provider_total=2,now=STAMP)['quality']['status']=='partial'
+  assert market.read(conn,{'stockCode':selected[0]['code']})['total']==1
 
 
 def test_generation_checks_all_rows_before_pagination_and_aged_tick_is_served(local,monkeypatch):

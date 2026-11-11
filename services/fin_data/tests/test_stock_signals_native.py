@@ -20,8 +20,9 @@ def test_actual_flow_uses_ulist_context_source_time_not_history_or_stock_get_fie
  body=load('flow.json');stamp=body['data']['diff'][0]['f124']
  rows=source.flow_rows(body,[MASTER],now=stamp+1)
  assert rows[0][1]['mainNetInflow']==rows[0][1]['largeNetInflow']==rows[0][1]['superLargeNetInflow']==0
- with pytest.raises(LookupError):source.flow_rows(body,[MASTER],now=stamp+121)
- with pytest.raises(LookupError):source.flow_rows(body,[MASTER],now=stamp-1)
+ aged=source.flow_rows(body,[MASTER],now=stamp+121)
+ assert aged[0][0]==stamp
+ with pytest.raises(LookupError):source.flow_rows(body,[MASTER],now=stamp-6)
  altered=deepcopy(body);altered['data']['diff'][0]['f62']=100
  with pytest.raises(ValueError,match='large plus'):source.flow_rows(altered,[MASTER],now=stamp+1)
  altered=deepcopy(body);altered['data']['diff'][0]['f66']=True
@@ -111,15 +112,15 @@ def test_batch_isolates_stale_or_missing_amount_but_not_wrong_identity(tmp_path,
   cache.initialize(conn);migrate(conn)
   proof=publish_flow_batch(conn,body,masters,now=stamp+1)
   assert proof['quality']['status']=='partial' and not proof['quality']['complete']
-  assert proof['quality']['row_count']==1 and proof['quality']['issue_count']==2
-  assert proof['quality']['observed_at']==stamp
+  assert proof['quality']['row_count']==2 and proof['quality']['issue_count']==1
+  assert proof['quality']['observed_at']==stamp-120
   assert cache.read(conn,31,{'stockCode':'600519'})['total']==1
-  assert conn.execute('SELECT COUNT(*) n FROM open_supplementary_fact').fetchone()['n']==1
-  assert conn.execute('SELECT COUNT(*) n FROM open_tail_source_issue').fetchone()['n']==2
-  with pytest.raises(LookupError):cache.read(conn,31,{'stockCode':'600000'})
+  assert cache.read(conn,31,{'stockCode':'600000'})['total']==1
+  assert conn.execute('SELECT COUNT(*) n FROM open_supplementary_fact').fetchone()['n']==2
+  assert conn.execute('SELECT COUNT(*) n FROM open_tail_source_issue').fetchone()['n']==1
   changed=deepcopy(body);changed['data']['diff'][2]['f12']='999999'
   with pytest.raises(ValueError,match='mismatch'):publish_flow_batch(conn,changed,masters,now=stamp+1)
-  assert conn.execute('SELECT COUNT(*) n FROM open_supplementary_fact').fetchone()['n']==1
+  assert conn.execute('SELECT COUNT(*) n FROM open_supplementary_fact').fetchone()['n']==2
   changed=deepcopy(body);changed['data']['diff'][0]['f124']=stamp-120
   proof=publish_flow_batch(conn,changed,masters,now=stamp+1)
-  assert proof['quality']['status']=='failed' and proof['quality']['row_count']==0
+  assert proof['quality']['status']=='partial' and proof['quality']['row_count']==2

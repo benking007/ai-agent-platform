@@ -45,8 +45,7 @@ def number(value,*,integer=False,positive=False):
 
 def parse(raw,master,now,*,allow_last_session=None):
  observed=instant(raw.get('trade_time'));age=now-observed.timestamp()
- if not (-5<=age<90 or (allow_last_session and observed.date().isoformat()>=allow_last_session and age>=-5)):
-  raise LookupError('quote_tick_stale_or_future')
+ if age<-5:raise LookupError('quote_tick_future')
  if raw['ts_code']!=master['symbol']:raise ValueError('quote_security_mismatch')
  raw_price=raw.get('price')
  if allow_last_session and (raw_price is None or float(raw_price or 0)<=0) and not raw.get('vol') and (raw.get('pre_iopv') or 0)>0:

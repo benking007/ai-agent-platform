@@ -1273,8 +1273,7 @@ def realtime_value(product,master,raw,current,last_session,intraday,*,max_age=18
         stamp=datetime.fromisoformat(observed.replace('Z','+00:00'))
         if stamp.tzinfo is None:stamp=stamp.replace(tzinfo=timezone(timedelta(hours=8)))
     except ValueError as exc:raise ProductUnavailable('Realtime timestamp unavailable') from exc
-    if stamp>current+timedelta(seconds=5) or (check_age and stamp.date().isoformat() not in {last_session,current.date().isoformat()}):raise ProductUnavailable('Realtime session mismatch')
-    if check_age and intraday and (current-stamp).total_seconds()>max_age:raise ProductUnavailable('Realtime snapshot is stale')
+    if stamp>current+timedelta(seconds=5):raise ProductUnavailable('Realtime timestamp is in the future')
     close,previous=number(raw.get('close')),number(raw.get('pre_close'))
     if (close is None or close<=0) and previous is not None and previous>0 and (not intraday or not number(raw.get('vol'))):
         close=previous

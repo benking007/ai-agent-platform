@@ -45,13 +45,19 @@ def test_exact_batch_clock_and_industry_reuse_local_payload(source):
     with pytest.raises(store.ProductUnavailable,match='integrity'):rt.latest_quotes('rt_stock',['000001.SZ'])
 
 
-@pytest.mark.parametrize('rows',[[],[quote(),quote()],[quote('900001.SH')],[quote(seconds=181)]])
+@pytest.mark.parametrize('rows',[[],[quote(),quote()],[quote('900001.SH')]])
 def test_failed_batch_never_publishes_any_scope(source,rows):
     _,path=source
     with pytest.raises((ValueError,store.ProductUnavailable)):
         rt.collect('a','000001.SZ',call=lambda *a,**k:rows,clock=clock())
     with closing(get_connection(db_path=path)) as conn:
         assert conn.execute('SELECT COUNT(*) AS n FROM open_market_snapshot').fetchone()['n']==0
+
+
+def test_old_intraday_tick_is_stored_with_its_own_time(source):
+    result=rt.collect('a','000001.SZ',call=lambda *a,**k:[quote(seconds=181)],clock=clock())['quality']
+    assert result['row_count']==1
+    assert rt.latest_quotes('rt_stock',['000001.SZ'])['000001.SZ']['close']==11
 
 
 def test_sql_failure_on_second_member_rolls_back_first(source,monkeypatch):

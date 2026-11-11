@@ -100,18 +100,16 @@ def collect_feed(kind,*,call=None,clock=None):
     rows=records(call(store.DATASETS[dataset][0],ttl=1,fields=REALTIME_FIELDS,**params))
     # Validate against time after the HTTP response, otherwise a slow full-feed
     # request makes genuinely current source ticks appear to be in the future.
-    live_clock=clock is None
     current,session,intraday=clock or store.current_exchange_clock()
     if not 1<=len(rows)<6000:raise store.ProductUnavailable('Whole realtime feed empty or reaches source cap')
     source={r.get('ts_code'):r for r in rows}
     if len(source)!=len(rows) or any(not isinstance(k,str) for k in source):raise store.ProductUnavailable('Whole realtime feed identity is duplicated or invalid')
     captured=time.time();valid={};issues={}
-    max_tick_age=21600 if live_clock else 180
     for symbol in sorted(roles):
         raw=source.get(symbol)
         if raw is None:issues[symbol]='not_in_current_provider_feed';continue
         try:
-            store.realtime_value(product,roles[symbol],raw,current,session,intraday,max_age=max_tick_age)
+            store.realtime_value(product,roles[symbol],raw,current,session,intraday,check_age=False)
             stamp=datetime.fromisoformat(str(raw['trade_time']).replace('Z','+00:00'))
             if stamp.tzinfo is None:stamp=stamp.replace(tzinfo=timezone(timedelta(hours=8)))
         except (ValueError,TypeError,OverflowError,store.ProductUnavailable):

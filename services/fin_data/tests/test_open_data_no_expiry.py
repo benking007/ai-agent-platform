@@ -40,15 +40,13 @@ def test_snapshot_still_refuses_a_window_it_never_collected(market):
         store.snapshot("stock_names", "000001.SZ", "2026-10-01", "2026-11-08")
 
 
-def test_realtime_reader_serves_previous_session_tick_but_producer_still_checks_age():
+def test_realtime_keeps_an_old_tick_and_rejects_a_future_stamp():
     zone = timezone(timedelta(hours=8))
     current = datetime(2026, 11, 10, 10, 0, tzinfo=zone)
     master = {"symbol": "000001.SZ", "code": "000001", "name": "平安银行", "market": "SZ"}
     raw = {"ts_code": "000001.SZ", "trade_time": "2026-11-06 15:00:00", "close": 11, "pre_close": 10}
-    with pytest.raises(store.ProductUnavailable):
-        store.realtime_value("stock_realtime", master, raw, current, "2026-11-09", True)
-    row = store.realtime_value("stock_realtime", master, raw, current, "2026-11-09", True, check_age=False)
+    row = store.realtime_value("stock_realtime", master, raw, current, "2026-11-09", True)
     assert row["currentPrice"] == 11 and row["dataTime"] == "2026-11-06 15:00:00"
     future = {**raw, "trade_time": "2026-11-10 10:05:00"}
     with pytest.raises(store.ProductUnavailable):
-        store.realtime_value("stock_realtime", master, future, current, "2026-11-09", True, check_age=False)
+        store.realtime_value("stock_realtime", master, future, current, "2026-11-09", True)

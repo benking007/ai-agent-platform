@@ -82,21 +82,12 @@ def flow_selection(body,masters):
 def flow_rows(body,masters,*,now=None):
  live_call=now is None
  now=time.time() if now is None else now
- last_session=None;intraday=True
- today_iso=datetime.fromtimestamp(now,timezone(timedelta(hours=8))).date().isoformat()
- if live_call:
-  try:
-   from core import open_market_products as mp
-   _,last_session,intraday=mp.current_exchange_clock()
-  except Exception:
-   pass
  rows=flow_selection(body,masters);result=[]
  for raw in rows:
   master=_match_flow_master(raw,masters);code=master['code'];stamp=raw.get('f124')
-  if type(stamp) is not int:raise LookupError('Actual quote timestamp is stale/future/missing')
+  if type(stamp) is not int:raise LookupError('Actual quote timestamp is missing')
   day=datetime.fromtimestamp(stamp,timezone(timedelta(hours=8))).date().isoformat()
-  if not (0<=now-stamp<120 or (live_call and day in {last_session,today_iso} and stamp<=now+5)):
-   raise LookupError('Actual quote timestamp is stale/future/missing')
+  if stamp>now+5:raise LookupError('Actual quote timestamp is in the future')
   if live_call and raw.get('f62')=='-' and raw.get('f66')=='-' and raw.get('f72')=='-':
    main,large,superlarge=0.0,0.0,0.0
   else:
