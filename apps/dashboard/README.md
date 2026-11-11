@@ -25,7 +25,7 @@ fin-data 前端已并入 dashboard（2026-05 起，`b523da2`），由 `static/fi
 | **宏观** | 宏观分析 / 国家队监控(共振) / 宏观数据 | `page_macro.js` / `page_resonance.js` / `page_query.js` |
 | **商品** | 贵金属（沪金主力/资金持仓/库存/比价） | `page_precious.js` |
 | **债券** | 债券看板 / 债券数据 | `page_bond.js` / `page_query.js` |
-| **管理** | 数据大盘 / 任务 / 系统 | `page_data_board.js` / `page_jobs.js` / `page_system.js` |
+| **管理** | 数据大盘 / 任务 / 采集监控 / 系统 | `page_data_board.js` / `page_jobs.js` / `page_cron_monitor.js` / `page_system.js` |
 
 > 财经面板请求经 `server.py` 的 `/api/findata/*` 反向代理回 fin-data `:8000`；交互细节见 fin-data 侧 `docs/`（另一份文档，本 README 不重复）。系统管理页（总览/白猪/Agents/Cron/记忆/技能/文档/系统）见下文「功能页面」。
 
@@ -210,7 +210,8 @@ nohup python3 server.py > /tmp/dashboard.log 2>&1 &
 
 Dashboard 会从 `services/fin_data/.env`（可用 `FIN_DATA_ENV_FILE` 覆盖）
 仅读取 `FIN_DATA_ADMIN_PASSWORD`，用于服务端代理
-`/api/v1/admin/stats/usage`；管理密码不会下发浏览器。
+`/api/v1/admin/stats/usage` 和采集监控的两个只读 GET（`/api/v1/cron/monitor`、
+`/api/v1/cron/monitor/{task_id}/logs`）；管理密码不会下发浏览器。
 
 ### 重启
 ```bash

@@ -78,6 +78,38 @@ def test_admin_password_is_not_injected_into_other_proxy_requests(monkeypatch):
     assert "X-Admin-Password" not in stats_post
 
 
+def test_collection_monitor_reads_get_server_side_admin_password(monkeypatch):
+    monkeypatch.setattr(server, "FIN_DATA_ADMIN_PASSWORD", "admin-secret")
+
+    for path in (
+        "/api/findata/api/v1/cron/monitor",
+        "/api/findata/api/v1/cron/monitor/",
+        "/api/findata/api/v1/cron/monitor/42/logs",
+    ):
+        headers = server._forward_headers(_request(path), fin_data=True)
+        assert headers["X-Admin-Password"] == "admin-secret", path
+
+
+def test_cron_writes_and_other_cron_reads_do_not_get_admin_password(monkeypatch):
+    monkeypatch.setattr(server, "FIN_DATA_ADMIN_PASSWORD", "admin-secret")
+
+    cases = [
+        ("GET", "/api/findata/api/v1/cron/tasks"),
+        ("GET", "/api/findata/api/v1/cron/logs"),
+        ("GET", "/api/findata/api/v1/cron/tasks/42/logs"),
+        ("GET", "/api/findata/api/v1/cron/monitor/42/logs/extra"),
+        ("GET", "/api/findata/api/v1/cron/monitor/abc/logs"),
+        ("POST", "/api/findata/api/v1/cron/monitor"),
+        ("POST", "/api/findata/api/v1/cron/monitor/42/logs"),
+        ("POST", "/api/findata/api/v1/cron/tasks/42/run"),
+        ("PATCH", "/api/findata/api/v1/cron/tasks/42"),
+        ("DELETE", "/api/findata/api/v1/cron/tasks/42"),
+    ]
+    for method, path in cases:
+        headers = server._forward_headers(_request(path, method=method), fin_data=True)
+        assert "X-Admin-Password" not in headers, (method, path)
+
+
 def test_admin_password_can_be_read_from_fin_data_env(tmp_path):
     env_file = tmp_path / ".env"
     env_file.write_text(

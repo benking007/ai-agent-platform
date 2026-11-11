@@ -1020,6 +1020,7 @@ const NAV_ITEMS = [
     children: [
       { key: 'data-board', label: '数据大盘', icon: '📊', shortLabel: '大盘' },
       { key: 'jobs', label: '任务', icon: '📋', shortLabel: '任务' },
+      { key: 'cron-monitor', label: '采集监控', icon: '🩺', shortLabel: '采集' },
       { key: 'system', label: '系统', icon: '⚙️', shortLabel: '系统' },
     ],
   },
@@ -1057,6 +1058,7 @@ const PAGE_INIT = {
   'bond-query': null,
   'data-board': null,
   jobs: null,
+  'cron-monitor': null,
   system: null,
 };
 

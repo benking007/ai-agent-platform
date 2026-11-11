@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """fin-Agent System Dashboard — FastAPI Server"""
 
-import os, json, asyncio, secrets, logging, ipaddress, sys
+import os, json, asyncio, secrets, logging, ipaddress, re, sys
 import urllib.request, urllib.error
 from pathlib import Path
 from datetime import datetime
@@ -932,8 +932,22 @@ FIN_DATA_ADMIN_PASSWORD = (
     or _read_env_value(_FIN_DATA_ENV_FILE, "FIN_DATA_ADMIN_PASSWORD")
 )
 _FINDATA_ADMIN_HEADER_PATHS = frozenset(
-    {"/api/findata/api/v1/admin/stats/usage"}
+    {
+        "/api/findata/api/v1/admin/stats/usage",
+        "/api/findata/api/v1/cron/monitor",
+    }
 )
+_FINDATA_ADMIN_HEADER_PATTERNS = (
+    re.compile(r"/api/findata/api/v1/cron/monitor/\d+/logs"),
+)
+
+
+def _findata_admin_header_path(path: str) -> bool:
+    """只读 GET 路径：管理密码由服务端代带，浏览器拿不到。"""
+    clean = path.rstrip("/")
+    return clean in _FINDATA_ADMIN_HEADER_PATHS or any(
+        p.fullmatch(clean) for p in _FINDATA_ADMIN_HEADER_PATTERNS
+    )
 
 # 跳过的 hop-by-hop headers + Content-Length（FastAPI/Starlette 自己算）+
 # 浏览器带来的 X-Forwarded-* / X-Real-IP / Forwarded：必须剥掉。
@@ -1067,7 +1081,7 @@ def _forward_headers(request: Request, *, fin_data: bool) -> dict[str, str]:
         fin_data
         and FIN_DATA_ADMIN_PASSWORD
         and request.method.upper() == "GET"
-        and request.url.path.rstrip("/") in _FINDATA_ADMIN_HEADER_PATHS
+        and _findata_admin_header_path(request.url.path)
     ):
         headers["X-Admin-Password"] = FIN_DATA_ADMIN_PASSWORD
     return headers
