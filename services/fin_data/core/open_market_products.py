@@ -362,7 +362,12 @@ def _assembled_history(cur, dataset, subject, start, end, field):
         window=(iso(header['start_date']),iso(header['end_date']))
         gaps=_uncovered(window,covered)
         if not gaps:continue
-        rows.extend(row for row in _snapshot_rows(cur,dataset,subject,header) if _in_windows(row.get(field),gaps))
+        try:piece=_snapshot_rows(cur,dataset,subject,header)
+        except ProductUnavailable as exc:
+            # An empty canonical watermark does not erase an older JSON copy of the same dates.
+            if 'Canonical authority missing attested watermark rows' not in str(exc):raise
+            continue
+        rows.extend(row for row in piece if _in_windows(row.get(field),gaps))
         if len(rows)>MAX_ASSEMBLED_ROWS:raise ProductUnavailable('Requested history exceeds bounded size')
         covered.append(window)
     # The answer must run from the requested start without holes; only the tail
@@ -381,10 +386,17 @@ def snapshot(dataset, subject, start, end, *, connection=None):
                     (dataset,subject,*latest_window_params(start,end)))
         header=cur.fetchone()
         field=history_field(dataset)
-        if field and (not header or iso(header['end_date'])<iso(end)):
-            return _assembled_history(cur,dataset,subject,start,end,field)
-        if not header or header['provider']!=expected_provider(dataset):raise ProductUnavailable('No complete source snapshot')
-        return _snapshot_rows(cur,dataset,subject,dict(header))
+        # A dated snapshot whose window stops before the request, or a watermark
+        # whose canonical table has no rows, is not the only copy. Older JSON
+        # snapshots of those dates stay readable.
+        direct=header and not (field and iso(header['end_date'])<iso(end))
+        if direct:
+            if header['provider']!=expected_provider(dataset):raise ProductUnavailable('No complete source snapshot')
+            try:return _snapshot_rows(cur,dataset,subject,dict(header))
+            except ProductUnavailable as exc:
+                if not field or 'Canonical authority missing attested watermark rows' not in str(exc):raise
+        if field:return _assembled_history(cur,dataset,subject,start,end,field)
+        raise ProductUnavailable('No complete source snapshot')
     finally:
         if owned:conn.close()
 
@@ -393,14 +405,15 @@ def _snapshot_rows(cur, dataset, subject, header):
     if type(header['row_count']) is not int or not 0<=header['row_count']<=200000:raise ProductUnavailable('Invalid snapshot manifest size')
     if dataset in CANONICAL_BACKED_DATASETS and _is_watermark(cur,header['snapshot_id']):
         rows=canonical_dataset_rows(dataset,subject,header['start_date'],header['end_date'])
-        if header['row_count']>0 and not rows:
-            raise ProductUnavailable('Canonical authority missing attested watermark rows')
-        return rows
+        if rows or header['row_count']==0:return rows
+        cur.execute('SELECT COUNT(*) AS n FROM open_market_record WHERE snapshot_id=%s',(header['snapshot_id'],))
+        if int(dict(cur.fetchone())['n'])==0:raise ProductUnavailable('Canonical authority missing attested watermark rows')
     from core.db_config import is_mysql
     byte_length='LENGTH(payload)' if is_mysql() else 'LENGTH(CAST(payload AS BLOB))'
     cur.execute('SELECT COUNT(*) AS n,COALESCE(SUM('+byte_length+'),0) AS bytes FROM open_market_record WHERE snapshot_id=%s',(header['snapshot_id'],))
     measured=cur.fetchone()
-    if measured['n']!=header['row_count'] or measured['bytes']>MAX_SNAPSHOT_BYTES:raise ProductUnavailable('Snapshot exceeds bounded size')
+    if measured['n']!=header['row_count']:raise ProductUnavailable('Snapshot row count mismatch')
+    if measured['bytes']>MAX_SNAPSHOT_BYTES:raise ProductUnavailable('Snapshot exceeds bounded size')
     cur.execute('SELECT record_key,payload,payload_hash FROM open_market_record WHERE snapshot_id=%s ORDER BY record_key',(header['snapshot_id'],))
     records=[verified_payload(header['snapshot_id'],row) for row in cur.fetchall()]
     if len(records)!=header['row_count']:raise ProductUnavailable('Snapshot row count mismatch')

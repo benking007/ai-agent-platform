@@ -272,6 +272,43 @@ def test_market_buckets_and_limit_filter_require_complete_governed_facts(source,
     with pytest.raises(store.ProductUnavailable):store.market_day('2026-10-30')
 
 
+def test_screen_uses_canonical_session_when_open_snapshot_does_not_cover_it(source,monkeypatch):
+    from core import open_market_screening as screening
+    _,path=source
+    data=bars();day=data[-1]['trade_date']
+    with closing(get_connection(db_path=path)) as conn:
+        conn.execute('CREATE TABLE market_daily_kline(instrument_id INTEGER,trade_date TEXT,open REAL,high REAL,low REAL,close REAL,pre_close REAL,vol REAL,amount REAL)')
+        conn.execute('INSERT INTO market_daily_kline VALUES(1,%s,10,11,9,10,10,100,1000)',(day,))
+        conn.commit()
+    with pytest.raises(store.ProductUnavailable):store.market_day(day)
+    monkeypatch.setattr(store,'adjusted_bars',lambda *args,**kwargs:data)
+    snapshots=screening.build(day)
+    assert set(snapshots)=={'screen_trend','screen_pattern','screen_volume'}
+    assert len(store.snapshot('screen_trend','*',day,day))==1
+
+
+def test_screen_still_fails_when_the_session_was_never_collected(source,monkeypatch):
+    from core import open_market_screening as screening
+    _,_=source
+    def unused(*args,**kwargs):
+        raise AssertionError('bars must not be read when the session is missing')
+    monkeypatch.setattr(store,'adjusted_bars',unused)
+    with pytest.raises(store.ProductUnavailable):screening.build('2026-11-11')
+
+
+def test_screen_does_not_ignore_a_governance_failure(source,monkeypatch):
+    from core import open_market_screening as screening
+    _,path=source
+    with closing(get_connection(db_path=path)) as conn:
+        conn.execute('CREATE TABLE market_daily_kline(instrument_id INTEGER,trade_date TEXT)')
+        conn.execute("INSERT INTO market_daily_kline VALUES(1,'2026-11-11')")
+        conn.commit()
+    def broken(day):
+        raise store.ProductUnavailable('Market instrument governance incomplete')
+    monkeypatch.setattr(store,'market_day',broken)
+    with pytest.raises(store.ProductUnavailable,match='governance'):screening.build('2026-11-11')
+
+
 def test_offline_transparent_screens_are_causal_and_honor_supported_filters(source,monkeypatch):
     from core import open_market_screening as screening
     data=bars();last=data[-1];last['open']+=5;last['close']+=5;last['high']=last['close']+.2;last['low']=last['open']-.2;last['vol']*=3

@@ -55,13 +55,58 @@ def describe(master,bars):
     return output
 
 
+def _snapshot_gap(exc):
+    text=str(exc)
+    return any(part in text for part in (
+        'No complete source snapshot','Canonical authority missing attested watermark rows',
+        'No complete traded-market scope','Snapshot exceeds bounded size',
+        'Requested history exceeds bounded size','Requested history spans too many snapshots'))
+
+
+def _session_masters(day):
+    """Governed A-shares with a canonical bar on ``day``. Limits are not required."""
+    conn=store.get_connection()
+    try:
+        cur=conn.cursor()
+        cur.execute(
+            "SELECT ci.symbol AS symbol,ci.code AS code,ci.name AS name,ci.market AS market "
+            "FROM market_daily_kline k JOIN core_instruments ci ON ci.id=k.instrument_id "
+            "WHERE k.trade_date=%s AND ci.governance_flag='active' AND ci.instrument_type='equity' "
+            "AND ci.is_index=0 AND ci.currency='CNY' AND ci.market IN ('SH','SZ','BJ') "
+            "ORDER BY ci.symbol LIMIT 10001",(day,))
+        rows=[dict(row) for row in cur.fetchall()]
+    except Exception as exc:
+        if 'no such table' not in str(exc).lower() and "doesn't exist" not in str(exc).lower():raise
+        rows=[]
+    finally:conn.close()
+    if len(rows)>10000:raise store.ProductUnavailable('Governed market master unavailable')
+    masters={}
+    for row in rows:
+        symbol=row['symbol']
+        if str(symbol).startswith(('900','200')):continue
+        if symbol in masters:raise store.ProductUnavailable('Duplicate market bar')
+        masters[symbol]={'master':{'symbol':symbol,'code':row['code'],'name':row['name'],'market':row['market']}}
+    return masters
+
+
+def _universe(day):
+    try:return store.market_day(day)
+    except store.ProductUnavailable as exc:
+        # The open snapshot is a coverage attestation, not an expiry check.
+        # A missing, oversized, or empty-watermark snapshot must not fail the
+        # screen when the canonical daily bar for this session is already stored.
+        if not _snapshot_gap(exc):raise
+        masters=_session_masters(day)
+        if not masters:raise
+        return masters
+
+
 def build(day):
-    day=store.iso(day);universe=store.market_day(day)
+    day=store.iso(day);universe=_universe(day)
     warm=(date.fromisoformat(day)-timedelta(days=800)).isoformat()
     snapshots={product:[] for product in DATASETS}
-    # The complete traded-day scope is attested by official market snapshots.
-    # Missing canonical/history source aborts the whole build. Newly listed
-    # instruments with insufficient observed history are explicit eligible=False.
+    # Missing canonical bars or adjustment factors still abort the build.
+    # Newly listed instruments with insufficient observed history are eligible=False.
     for symbol,fact in sorted(universe.items()):
         master=fact['master'];bars=store.adjusted_bars(master,'stock',warm,day,required_start=day)
         if bars[-1]['trade_date']!=day:raise store.ProductUnavailable('Screening universe observation missing')
