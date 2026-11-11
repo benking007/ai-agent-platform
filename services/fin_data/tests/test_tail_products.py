@@ -108,17 +108,14 @@ def test_provider_page_checkpoint_is_bounded_and_checksum_protected(tmp_path,mon
     conn.close()
 
 
-def test_publication_never_extends_cached_provider_evidence(tmp_path, actual):
+def test_publication_stores_the_rows_it_is_given(tmp_path, actual):
     from open_products import tail_worker as worker
-    import time
     conn=get_connection(db_path=str(tmp_path/'expiry.db'));cache.initialize(conn)
     rows=p.valuations(actual['valuation'],'2026-11-05','020005')
-    expiry=time.time()+10
     result=worker.publish(conn,298,rows,'2026-11-05','2026-11-05','CFETS-public-valuation',
-                          scope_kind='bond',scope_key='020005',source_expiry=expiry)
-    assert result['valid_until']==expiry
-    assert cache._rows(conn,'SELECT valid_until FROM open_supplementary_batch')[0]['valid_until']==expiry
-    with pytest.raises(ValueError,match='expired source'):
-        worker.publish(conn,298,rows,'2026-11-05','2026-11-05','CFETS-public-valuation',
-                       scope_kind='bond',scope_key='020005',source_expiry=time.time()-1)
+                          scope_kind='bond',scope_key='020005')
+    assert 'valid_until' not in result
+    assert cache._rows(conn,'SELECT batch_id FROM open_supplementary_batch')
+    worker.publish(conn,298,rows,'2026-11-05','2026-11-05','CFETS-public-valuation',
+                   scope_kind='bond',scope_key='020005')
     conn.close()

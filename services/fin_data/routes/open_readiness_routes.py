@@ -42,7 +42,7 @@ def source_readiness():
                       "FROM open_market_snapshot GROUP BY dataset LIMIT 160",
             "macro": "SELECT api_name,MAX(collected_at) AS last_success,MAX(end_month) AS coverage_end "
                      "FROM open_tushare_monthly_window GROUP BY api_name LIMIT 10",
-            "supplementary": "SELECT product_id,MAX(recorded_at) AS last_success,MAX(valid_until) AS valid_until "
+            "supplementary": "SELECT product_id,MAX(recorded_at) AS last_success "
                              "FROM open_supplementary_batch GROUP BY product_id LIMIT 100",
         }
         for domain, sql in queries.items():

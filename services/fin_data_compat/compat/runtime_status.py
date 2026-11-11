@@ -19,8 +19,7 @@ def runtime_status(filename, *, now=None):
             for key, item in state["products"].items():
                 previous = products.get(key)
                 products[key] = item if previous is None else {**item,
-                    "status": ('partial' if {previous.get('status'), item.get('status')} <= {'ready', 'partial'} and 'partial' in {previous.get('status'), item.get('status')} else 'ready' if previous.get('status') == item.get('status') == 'ready' else 'not_ready'),
-                    "valid_until": min(previous.get("valid_until", 0), item.get("valid_until", 0))}
+                    "status": ('partial' if {previous.get('status'), item.get('status')} <= {'ready', 'partial'} and 'partial' in {previous.get('status'), item.get('status')} else 'ready' if previous.get('status') == item.get('status') == 'ready' else 'not_ready')}
         return {"status": "ready" if states and all(state["status"] == "ready" for state in states) else "not_ready",
                 "worker_status": "online" if states and all(state.get('worker_status') == 'online' for state in states) else 'offline',
                 "products": products}
@@ -40,7 +39,7 @@ def runtime_status(filename, *, now=None):
             if not isinstance(key, str) or not re.fullmatch(r"api-[0-9]{3}", key) or not 1 <= int(key[4:]) <= 300 or not isinstance(item, dict):
                 raise ValueError("invalid runtime identity")
             checked[key] = {name: item[name] for name in (
-                "status", "last_success", "valid_until", "coverage_start", "coverage_end",
+                "status", "last_success", "coverage_start", "coverage_end",
                 "scope_count", "expected_scope_count", "row_count", "source", "method_version") if name in item}
             counts = item.get('scope_states', {})
             if isinstance(counts, dict):
@@ -52,9 +51,6 @@ def runtime_status(filename, *, now=None):
                 checked[key]['universe'] = {name: value for name, value in universe.items()
                     if re.fullmatch(r'[a-z_]{1,64}', name) and type(value) in (int, bool)
                     and (type(value) is bool or value >= 0)}
-            expiry = checked[key].get("valid_until", 0)
-            if isinstance(expiry, bool) or not isinstance(expiry, (int, float)) or not math.isfinite(expiry) or expiry <= now:
-                checked[key]["status"] = "stale"
         healthy = body.get("status") == "ready" and bool(checked) and all(x.get("status") == "ready" for x in checked.values())
         return {"status": "ready" if healthy else "not_ready", "worker_status": "online", "generated_at": stamp, "products": checked}
     except (OSError, ValueError, TypeError, KeyError):

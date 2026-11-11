@@ -74,7 +74,7 @@ def collect(conn,kind,client,*,stock_code=None,year=None):
    raw=fetch(url,client);day,rows=native.sse_targets(raw,category,authority);days.append(day);records.extend(rows);evidence.append({'url':url,'sha256':hashlib.sha256(raw).hexdigest(),'as_of':day})
   if len(set(days))!=1 or (date.today()-date.fromisoformat(days[0])).days>5:raise ValueError('SSE target-list watermark mismatch/stale')
   # Current latest membership is known; original entry/exit dates are not.
-  return native.publish(conn,104,records,'SSE-official-margin-targets',evidence,ttl=172800,as_of=days[0])
+  return native.publish(conn,104,records,'SSE-official-margin-targets',evidence,as_of=days[0])
  if kind=='shares':
   authority=native.masters(conn,'HK');symbol=stock_code+'.HK'
   if symbol not in authority:raise ValueError('Governed HK equity required')
@@ -94,7 +94,7 @@ def collect(conn,kind,client,*,stock_code=None,year=None):
     pair.append(memo[url])
    records.extend(native.name_changes(*pair,event,before,authority))
    evidence.append({'effective':event['effective'],'update':event['update'],'after':hashlib.sha256(pair[0]).hexdigest(),'before':hashlib.sha256(pair[1]).hexdigest()})
-  return native.publish(conn,174,records,'HKEX-official-designated-stock-name-events',evidence,ttl=172800)
+  return native.publish(conn,174,records,'HKEX-official-designated-stock-name-events',evidence)
  if kind=='transfers':
   year=year or date.today().year
   if not 2020<=year<=date.today().year:raise ValueError('Annual report year scope')
@@ -102,7 +102,7 @@ def collect(conn,kind,client,*,stock_code=None,year=None):
   links={urljoin(NEW,href) for href in tree.xpath('//a/@href') if href.endswith('/Main/NLR'+str(year)+'_Eng.xlsx')}
   if len(links)!=1:raise ValueError('Explicit supported annual Main Board workbook unavailable')
   url=links.pop();raw=fetch(url,client);records=native.listing_transfers(raw,year,native.masters(conn,'HK'))
-  return native.publish(conn,175,records,'HKEX-official-new-listing-report',[{'url':url,'sha256':hashlib.sha256(raw).hexdigest()}],ttl=172800)
+  return native.publish(conn,175,records,'HKEX-official-new-listing-report',[{'url':url,'sha256':hashlib.sha256(raw).hexdigest()}])
  raise ValueError('Unknown finite collector')
 
 

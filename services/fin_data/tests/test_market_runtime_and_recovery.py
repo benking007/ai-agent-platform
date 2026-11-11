@@ -76,7 +76,7 @@ def test_runtime_manifests_use_true_collectors_and_product_dependencies():
 
 def test_quality_expiry_comes_from_original_observation_not_time_of_replay():
     result=quality(1,'2026-01-01','2026-11-05','real-source','v1',observed_at='2026-11-05T00:00:00+00:00',ttl_seconds=180)['quality']
-    assert result['observed_at']==1793836800 and result['valid_until']==1793836980
+    assert result['observed_at']==1793836800 and 'valid_until' not in result
     with pytest.raises(ValueError):quality(1,'2026-01-01','2026-11-05','real-source','v1',observed_at=float('nan'))
 
 

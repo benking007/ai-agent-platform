@@ -103,7 +103,7 @@ def directory():
         return {'source': 'fin_data_etf_directory', 'product': 'listed_etfs', 'complete': True,
                 'directory_version': version, 'source_snapshot': snapshot['batch_id'],
                 'source_row_count': snapshot['row_count'], 'listed_count': len(items),
-                'observed_at': snapshot['observed_at'], 'valid_until': snapshot['valid_until'],
+                'observed_at': snapshot['observed_at'],
                 'method_version': 'official-full-etf-basic-listed-governed-v1', 'items': items}
     finally:
         conn.close()

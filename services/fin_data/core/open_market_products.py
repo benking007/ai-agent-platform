@@ -493,142 +493,15 @@ def _archive_rows(cur, dataset, subject, snap, gap, archive, field):
 
 
 def prune_snapshots(*, max_age_hours=48, keep_latest=1, drop_canonical_records=True, conn=None, commit=True):
-    """Delete snapshots that newer ones fully supersede; never the only copy of a date.
-
-    Datasets without dated history (lists, memberships, realtime) keep only the
-    newest versions. For dated datasets an older snapshot is deleted when newer
-    snapshots cover its whole window. When they cover only part of it (a rolling
-    window that moved forward), the uncovered dates move into one archive
-    snapshot per (dataset, subject) first. Retention is a business decision: this
-    function never drops a date that no newer snapshot holds.
-    """
+    """Historical snapshots stay. This job no longer deletes or rewrites rows."""
     if keep_latest < 1:
         raise ValueError('keep_latest must be at least 1')
-    owned = conn is None
-    conn = conn or get_connection()
-    deleted_snapshots = 0
-    deleted_records = 0
-    converted_watermarks = 0
-    archived_snapshots = 0
-    try:
-        if commit:
-            conn.execute('BEGIN')
-        cur = conn.cursor()
-        cur.execute('SELECT s.snapshot_id, s.dataset, s.subject, s.start_date, s.end_date, s.row_count, s.captured_at, s.provider, m.coverage_spec '
-                    'FROM open_market_snapshot s LEFT JOIN open_market_snapshot_meta m ON m.snapshot_id=s.snapshot_id '
-                    'ORDER BY s.dataset, s.subject, s.captured_at DESC, s.snapshot_id DESC')
-        all_snaps = []
-        for row in cur.fetchall():
-            snap = dict(row)
-            try:
-                snap['archive'] = bool(json.loads(snap.pop('coverage_spec') or '{}').get('history_archive'))
-            except Exception:
-                snap['archive'] = False
-            all_snaps.append(snap)
-        by_scope: dict[tuple[str, str], list[dict]] = {}
-        for snap in all_snaps:
-            by_scope.setdefault((snap['dataset'], snap['subject']), []).append(snap)
-
-        now = datetime.now(timezone.utc)
-        stale_ids: list[str] = []
-        retained_snaps: list[dict] = []
-
-        def recent(snap):
-            if max_age_hours is None or max_age_hours <= 0:
-                return False
-            try:
-                stamp = datetime.fromisoformat(str(snap['captured_at']).replace('Z', '+00:00'))
-                if stamp.tzinfo is None:
-                    stamp = stamp.replace(tzinfo=timezone.utc)
-                return (now - stamp).total_seconds() < max_age_hours * 3600
-            except Exception:
-                return False
-
-        for (ds, subj), group in by_scope.items():
-            field = history_field(ds)
-            archive = next((snap for snap in group if snap['archive']), None) if field else None
-            covered = [(iso(archive['start_date']), iso(archive['end_date']))] if archive else []
-            versions = [snap for snap in group if not (field and snap['archive'])]
-            for idx, snap in enumerate(versions):
-                window = (iso(snap['start_date']), iso(snap['end_date']))
-                if idx < keep_latest or recent(snap):
-                    retained_snaps.append(snap)
-                    covered.append(window)
-                    continue
-                if field is None:
-                    stale_ids.append(snap['snapshot_id'])
-                    continue
-                gaps = _uncovered(window, covered)
-                if not gaps:
-                    stale_ids.append(snap['snapshot_id'])
-                    continue
-                if gaps != [window] and len(gaps) == 1 and (archive is None or not _uncovered(
-                        (min(gaps[0][0], iso(archive['start_date'])), max(gaps[0][1], iso(archive['end_date']))),
-                        [gaps[0], (iso(archive['start_date']), iso(archive['end_date']))])):
-                    updated = _archive_rows(cur, ds, subj, snap, gaps[0], archive, field)
-                    if updated is not None:
-                        if archive is None:
-                            archived_snapshots += 1
-                        archive = updated
-                        covered.append(gaps[0])
-                        stale_ids.append(snap['snapshot_id'])
-                        continue
-                retained_snaps.append(snap)
-                covered.append(window)
-
-        for sid in stale_ids:
-            cur.execute('SELECT COUNT(*) AS n FROM open_market_record WHERE snapshot_id=%s', (sid,))
-            deleted_records += int((dict(cur.fetchone() or {})).get('n') or 0)
-            cur.execute('DELETE FROM open_market_record WHERE snapshot_id=%s', (sid,))
-            cur.execute('DELETE FROM open_market_snapshot_meta WHERE snapshot_id=%s', (sid,))
-            cur.execute('DELETE FROM open_market_snapshot WHERE snapshot_id=%s', (sid,))
-            deleted_snapshots += 1
-
-        if drop_canonical_records:
-            for snap in retained_snaps:
-                ds = snap['dataset']
-                if ds not in CANONICAL_BACKED_DATASETS:
-                    continue
-                sid = snap['snapshot_id']
-                cur.execute('SELECT COUNT(*) AS n FROM open_market_record WHERE snapshot_id=%s', (sid,))
-                rec_count = int((dict(cur.fetchone() or {})).get('n') or 0)
-                if rec_count == 0:
-                    continue
-                c_rows = canonical_dataset_rows(ds, snap['subject'], snap['start_date'], snap['end_date'])
-                if snap['row_count'] > 0 and not c_rows:
-                    continue
-                cur.execute('DELETE FROM open_market_record WHERE snapshot_id=%s', (sid,))
-                deleted_records += rec_count
-                cur.execute('SELECT coverage_spec FROM open_market_snapshot_meta WHERE snapshot_id=%s', (sid,))
-                meta_row = cur.fetchone()
-                cov = {}
-                if meta_row:
-                    try:
-                        cov = json.loads(dict(meta_row).get('coverage_spec') or '{}')
-                    except Exception:
-                        cov = {}
-                cov['storage_mode'] = 'canonical_watermark'
-                cur.execute(
-                    'UPDATE open_market_snapshot_meta SET schema_version=%s, coverage_spec=%s WHERE snapshot_id=%s',
-                    ('market-watermark-v1', json.dumps(cov, ensure_ascii=False), sid),
-                )
-                converted_watermarks += 1
-
-        if commit:
-            conn.commit()
-        return {
-            'deleted_snapshots': deleted_snapshots,
-            'deleted_records': deleted_records,
-            'converted_canonical_watermarks': converted_watermarks,
-            'created_history_archives': archived_snapshots,
-        }
-    except BaseException:
-        if commit:
-            conn.rollback()
-        raise
-    finally:
-        if owned:
-            conn.close()
+    return {
+        'deleted_snapshots': 0,
+        'deleted_records': 0,
+        'converted_canonical_watermarks': 0,
+        'created_history_archives': 0,
+    }
 
 
 def verified_payload(snapshot_id,row):

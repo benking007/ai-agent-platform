@@ -56,8 +56,8 @@ def test_verified_absence_refreshes_before_original_short_source_expiry(tmp_path
     def runner(*_):return {'quality':dict(status='not_disclosed',complete=True,evidence='verified official catalog',observed_at=1000.,valid_until=1040.)}
     controller=Controller(tmp_path/'state.db',[job],{'findata':tmp_path},clock=lambda:1000.0,runner=runner)
     controller.sync(job);controller.tick()
-    with controller.connect() as conn:row=conn.execute('SELECT next_at,valid_until,result_state FROM scope_work').fetchone()
-    assert row['result_state']=='not_disclosed' and row['valid_until']==1040. and row['next_at']<1040.
+    with controller.connect() as conn:row=conn.execute('SELECT next_at,result_state FROM scope_work').fetchone()
+    assert row['result_state']=='not_disclosed' and row['next_at']==1200.
 
 
 def test_deleted_global_dependency_scope_cannot_unlock_derived_materializer(tmp_path):
@@ -92,7 +92,7 @@ def test_partial_realtime_publishes_proof_without_claiming_full_ready_or_backoff
     c.sync(job);c.tick();state=c.snapshot()
     assert state['products']['api-029']['status']=='partial'
     assert state['products']['api-029']['row_count']==49
-    assert state['products']['api-029']['valid_until']==1030.
+    assert 'valid_until' not in state['products']['api-029']
     assert state['status']=='not_ready'
     with c.connect() as conn:
         row=conn.execute('SELECT next_at,result_state FROM scope_work').fetchone()

@@ -40,7 +40,7 @@ def test_56_page_controlled_whole_market_source_and_http_without_119_processes(l
    return {'rc':0,'data':{'total':len(selected),'diff':rows}}
   result=market.collect(conn,None,fetch=fetch)
   assert sorted(calls)==list(range(1,57)) and result['quality']['row_count']==5600
-  assert result['quality']['status']=='ready' and result['quality']['valid_until']==RAW['f124']+120
+  assert result['quality']['status']=='ready' and result['quality']['observed_at']==STAMP
   assert conn.execute('SELECT COUNT(*) n FROM open_stock_flow_generation').fetchone()['n']==1
  app=FastAPI();app.include_router(route.router)
  with TestClient(app) as client:

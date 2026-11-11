@@ -77,8 +77,7 @@ def publish(conn,kind,symbol,start,end,rows):
         conn.commit()
     except BaseException:conn.rollback();raise
     return dict(batch=batch,source=api,rows=len(rows),observedAt=stamp,
-                observed_at=datetime.fromisoformat(stamp).timestamp(),
-                valid_until=(datetime.fromisoformat(stamp)+timedelta(days=2)).timestamp())
+                observed_at=datetime.fromisoformat(stamp).timestamp())
 
 
 def project(kind,raw):

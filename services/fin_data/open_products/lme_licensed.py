@@ -50,13 +50,12 @@ def ingest(conn,raw,grant):
  if grant.get('source_sha256')!=digest:raise ValueError('Grant/source artifact digest mismatch')
  rows=parse(raw);days=sorted({row['data']['tradeDate'] for row in rows})
  if (date.today()-date.fromisoformat(days[-1])).days>10:raise ValueError('Licensed source is stale, not a fresh daily feed')
- ttl=min(604800,max(1,(datetime.combine(expires,datetime.max.time())-datetime.now()).total_seconds()))
  batches=[]
  try:
   for code in sorted({row['data']['futureCode'] for row in rows}):
    selected=[row for row in rows if row['data']['futureCode']==code]
-   batches.append(cache.publish(conn,289,selected,scope_kind='future',scope_key=code,start=min(row['data']['tradeDate'] for row in selected),end=max(row['data']['tradeDate'] for row in selected),source='LME:licensed-warehouse-export',method='licensed-official-city-sum-shapes-tonnes-v1',evidence={'source_sha256':digest,'license_reference':grant['license_reference'],'guide':'https://www.lme.com/-/media/Files/Data/Accessing-market-data/Historical-data/LME-Warehouse--Stock-Movements.pdf'},units={'quantities':'metric_tonnes','geography':'source_country_city','shape':'summed_within_same_official_metal_and_city'},ttl=ttl,commit=False))
+   batches.append(cache.publish(conn,289,selected,scope_kind='future',scope_key=code,start=min(row['data']['tradeDate'] for row in selected),end=max(row['data']['tradeDate'] for row in selected),source='LME:licensed-warehouse-export',method='licensed-official-city-sum-shapes-tonnes-v1',evidence={'source_sha256':digest,'license_reference':grant['license_reference'],'guide':'https://www.lme.com/-/media/Files/Data/Accessing-market-data/Historical-data/LME-Warehouse--Stock-Movements.pdf'},units={'quantities':'metric_tonnes','geography':'source_country_city','shape':'summed_within_same_official_metal_and_city'},commit=False))
   conn.commit()
  except BaseException:conn.rollback();raise
  from .remaining_worker import quality
- return quality(len(rows),days[0],days[-1],'LME licensed original warehouse export','licensed-official-city-sum-shapes-tonnes-v1',observed_at=min(batch['observed_at'] for batch in batches),valid_until=min(batch['valid_until'] for batch in batches))
+ return quality(len(rows),days[0],days[-1],'LME licensed original warehouse export','licensed-official-city-sum-shapes-tonnes-v1',observed_at=min(batch['observed_at'] for batch in batches))

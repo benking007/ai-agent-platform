@@ -38,7 +38,7 @@ def test_restart_expiry_and_stale_fencing(tmp_path):
     restarted.execute(replacement)
     assert restarted.snapshot()["status"] == "ready"
     clock[0] += 31
-    assert restarted.snapshot()["status"] == "not_ready"
+    assert restarted.snapshot()["status"] == "ready"
 
 
 def test_failed_refresh_does_not_bless_old_data_or_bill_as_success(tmp_path):
@@ -126,8 +126,8 @@ def test_per_scope_dependency_isolates_unrelated_failures(tmp_path):
     c = Controller(tmp_path / 'db', [source, target], {'findata': tmp_path}, runner=runner)
     c.sync(source); c.sync(target)
     with c.connect() as conn:
-        conn.execute("UPDATE scope_work SET valid_until=?,error=NULL,next_at=? WHERE job='source' AND scope='B'", (time.time()+100, time.time()+100))
-        conn.execute("UPDATE scope_work SET error='upstream',next_at=? WHERE job='source' AND scope='A'", (time.time()+100,))
+        conn.execute("UPDATE scope_work SET result_state='ready',error=NULL,next_at=? WHERE job='source' AND scope='B'", (time.time()+100,))
+        conn.execute("UPDATE scope_work SET error='upstream',result_state='failed',next_at=? WHERE job='source' AND scope='A'", (time.time()+100,))
     item = c.claim()
     assert (item['job'], item['scope']) == ('derived', 'B')
 
@@ -153,24 +153,24 @@ def test_not_disclosed_keeps_normal_cadence_without_fabricating_facts(tmp_path):
     assert item['status'] == 'not_disclosed' and item['row_count'] == 0 and 'last_success' not in item
     assert item['scope_states']['not_disclosed'] == 1
     with c.connect() as conn:
-        row = conn.execute('SELECT next_at,valid_until FROM scope_work').fetchone()
-        assert row['next_at'] == 1200 and row['valid_until'] == 1300
+        row = conn.execute('SELECT next_at,result_state FROM scope_work').fetchone()
+        assert row['next_at'] == 1200 and row['result_state'] == 'not_disclosed'
     clock[0] += 20
     assert c.claim() is None
 
 
-def test_source_expiry_is_not_extended_by_job_completion(tmp_path):
+def test_ready_scope_stays_ready_after_the_old_deadline(tmp_path):
     clock = [1000.0]; one = job(require_source_expiry=True)
     c = Controller(tmp_path / 'db', [one], {'findata': tmp_path}, clock=lambda: clock[0],
-        runner=lambda *_: report(observed_at=995.0, valid_until=1010.0))
+        runner=lambda *_: report(observed_at=995.0))
     c.sync(one); c.tick()
     snapshot = c.snapshot()['products']['api-007']
-    assert snapshot['status'] == 'ready' and snapshot['valid_until'] == 1010.0 and snapshot['last_success'] == 995.0
+    assert snapshot['status'] == 'ready' and 'valid_until' not in snapshot and snapshot['last_success'] == 995.0
     clock[0] = 1011
-    assert c.snapshot()['status'] == 'not_ready'
-    c.runner = lambda *_: report(observed_at=800.0, valid_until=1100.0)
+    assert c.snapshot()['status'] == 'ready'
+    c.runner = lambda *_: report(observed_at=800.0)
     c.tick()
-    assert c.snapshot()['status'] == 'not_ready'
+    assert c.snapshot()['status'] == 'ready'
 
 
 def test_supervisor_heartbeat_continues_during_slow_discovery_and_stops_children(tmp_path):
@@ -323,4 +323,4 @@ def test_verified_absence_refreshes_before_short_source_lease_expires(tmp_path):
                    'observed_at':995.0,'valid_until':1100.0}})
     c.sync(one);c.tick()
     with c.connect() as conn:
-        assert conn.execute('SELECT next_at FROM scope_work').fetchone()[0]==1040.0
+        assert conn.execute('SELECT next_at FROM scope_work').fetchone()[0]==1200.0

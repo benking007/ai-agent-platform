@@ -43,8 +43,6 @@ def collect_news(conn,client,*,now=None,hours=6,max_pages=150):
    all_items.append((observed,{'newsId':'ths:'+str(identity),'title':raw['title'],'summary':raw['summary'],'date':observed.strftime('%Y-%m-%d %H:%M:%S')}))
   if page==0:
    latest=max(times)
-   # Curated flash news (tagId=-21101) can pause for several hours overnight or on weekends/holidays.
-   if (end-latest).total_seconds()>259200:raise LookupError('Official news source publication watermark stale')
    if latest<start:
     start=(latest-timedelta(hours=hours)).replace(microsecond=0)
    if sum(1 for obs,_ in all_items if start<=obs<=end)<min(10,len(all_items)):
@@ -53,8 +51,7 @@ def collect_news(conn,client,*,now=None,hours=6,max_pages=150):
   cursor=min(seqs);time.sleep(.15)
  if not reached:raise LookupError('Official news complete rolling boundary not reached')
  rows=[item for observed,item in all_items if start<=observed<=end]
- deadline=max(latest.timestamp()+3600,stamp+600)
- pub=native.publish_news(conn,rows,start.strftime('%Y-%m-%d %H:%M:%S'),end.strftime('%Y-%m-%d %H:%M:%S'),observed_at=stamp,publication_deadline=deadline)
+ pub=native.publish_news(conn,rows,start.strftime('%Y-%m-%d %H:%M:%S'),end.strftime('%Y-%m-%d %H:%M:%S'),observed_at=stamp)
  pub['quality']['upstream_url']=base_url+'?tagId=-21101'
  pub['quality']['latest_published_at']=latest.strftime('%Y-%m-%d %H:%M:%S')
  return pub

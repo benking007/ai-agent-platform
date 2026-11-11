@@ -44,8 +44,8 @@ def test_http_actual_source_never_expires_and_unknown_msci_fail_closed(tmp_path,
  monkeypatch.setattr(source.time,'time',lambda:clock[0])
  with closing(get_connection(db_path=path)) as conn:
   cache.initialize(conn);proof=source.publish_flow(conn,load('flow.json'),[MASTER],now=stamp+1)
-  assert proof['quality']['observed_at']==stamp and proof['quality']['valid_until']==stamp+120
-  assert conn.execute('SELECT valid_until FROM open_supplementary_batch').fetchone()['valid_until']==stamp+120
+  assert proof['quality']['observed_at']==stamp and 'valid_until' not in proof['quality']
+  assert conn.execute('SELECT recorded_at FROM open_supplementary_batch').fetchone()['recorded_at']==stamp+1
   source.publish_esg(conn,load('total.json'),load('dimensions.json'),MASTER)
  monkeypatch.setattr(routes,'get_connection',lambda:get_connection(db_path=path));app=FastAPI();app.include_router(routes.router)
  with TestClient(app) as client:
@@ -79,9 +79,9 @@ def test_latest_only_read_ignores_the_version_budget(tmp_path,monkeypatch):
   source.publish_flow(conn,body,[MASTER],now=clock[0])
   row=dict(conn.execute('SELECT * FROM open_supplementary_batch').fetchone())
   for index in range(2100):
-   conn.execute('INSERT INTO open_supplementary_batch VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)',
+   conn.execute('INSERT INTO open_supplementary_batch VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)',
                 ('old'+str(index),row['product_id'],row['scope_kind'],row['scope_key'],row['window_start'],row['window_end'],row['source_name'],
-                 row['method_version'],row['evidence_hash'],row['units_json'],row['recorded_at']-1-index,row['valid_until'],0))
+                 row['method_version'],row['evidence_hash'],row['units_json'],row['recorded_at']-1-index,0))
   conn.commit()
   assert cache.read(conn,31,{'stockCode':'600519'})['total']==1
 
@@ -112,7 +112,7 @@ def test_batch_isolates_stale_or_missing_amount_but_not_wrong_identity(tmp_path,
   proof=publish_flow_batch(conn,body,masters,now=stamp+1)
   assert proof['quality']['status']=='partial' and not proof['quality']['complete']
   assert proof['quality']['row_count']==1 and proof['quality']['issue_count']==2
-  assert proof['quality']['valid_until']==stamp+120
+  assert proof['quality']['observed_at']==stamp
   assert cache.read(conn,31,{'stockCode':'600519'})['total']==1
   assert conn.execute('SELECT COUNT(*) n FROM open_supplementary_fact').fetchone()['n']==1
   assert conn.execute('SELECT COUNT(*) n FROM open_tail_source_issue').fetchone()['n']==2

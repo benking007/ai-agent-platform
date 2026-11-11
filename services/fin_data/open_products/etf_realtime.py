@@ -18,12 +18,16 @@ def migrate(conn):
  buy_num BIGINT,buy_vol DECIMAL(24,4),sell_num BIGINT,sell_vol DECIMAL(24,4),
  snapshot_id VARCHAR(36) NOT NULL,session_date DATE NOT NULL,as_of DATETIME(6) NOT NULL,fetched_at DATETIME(6) NOT NULL)''')
  conn.execute('''CREATE TABLE IF NOT EXISTS open_etf_realtime_batch(
- batch_id VARCHAR(36) PRIMARY KEY,observed_at DOUBLE NOT NULL,valid_until DOUBLE NOT NULL,
+ batch_id VARCHAR(36) PRIMARY KEY,observed_at DOUBLE NOT NULL,
  source_count INTEGER NOT NULL,row_count INTEGER NOT NULL,issue_count INTEGER NOT NULL,
  content_hash VARCHAR(64) NOT NULL,method_version VARCHAR(64) NOT NULL)''')
  conn.execute('''CREATE TABLE IF NOT EXISTS open_etf_realtime_proof(
  ts_code VARCHAR(16) PRIMARY KEY,batch_id VARCHAR(36) NOT NULL,payload_json LONGTEXT NOT NULL,
- payload_hash VARCHAR(64) NOT NULL,valid_until DOUBLE NOT NULL)''');conn.commit()
+ payload_hash VARCHAR(64) NOT NULL)''')
+ from core.schema_ddl import drop_column
+ drop_column(conn, 'open_etf_realtime_batch', 'valid_until')
+ drop_column(conn, 'open_etf_realtime_proof', 'valid_until')
+ conn.commit()
 
 
 def instant(value):
@@ -100,15 +104,13 @@ def publish(conn,raw,*,now=None):
    realtime_archive.archive(conn,ARCHIVE_FEED,header['batch_id'],header['observed_at'],rows,header)
   conn.execute('DELETE FROM rt_etf_iopv_snapshot');conn.execute('DELETE FROM open_etf_realtime_proof')
   for row,stamp in selected:
-   expiry=(now+600) if real_live else min(now+30,stamp+90)
    payload=cache.canonical(row);digest=hashlib.sha256((batch+'\n'+payload).encode()).hexdigest();proofs.append((row['ts_code'],digest))
    row_day=row['trade_time'][:10] if real_live else day
    values={**row,'snapshot_id':batch,'session_date':row_day,'as_of':row['trade_time'],'fetched_at':fetched}
    conn.execute('INSERT INTO rt_etf_iopv_snapshot('+','.join(COLUMNS)+') VALUES('+','.join('%s' for _ in COLUMNS)+')',tuple(values.get(key) for key in COLUMNS))
-   conn.execute('INSERT INTO open_etf_realtime_proof VALUES(%s,%s,%s,%s,%s)',(row['ts_code'],batch,payload,digest,expiry))
-  expiry=min([((now+600) if real_live else min(now+30,stamp+90)) for _,stamp in selected],default=now)
+   conn.execute('INSERT INTO open_etf_realtime_proof VALUES(%s,%s,%s,%s)',(row['ts_code'],batch,payload,digest))
   digest=hashlib.sha256(cache.canonical(sorted(proofs)).encode()).hexdigest()
-  conn.execute('INSERT INTO open_etf_realtime_batch VALUES(%s,%s,%s,%s,%s,%s,%s,%s)',(batch,now,expiry,len(raw),len(selected),len(issues),digest,METHOD))
+  conn.execute('INSERT INTO open_etf_realtime_batch VALUES(%s,%s,%s,%s,%s,%s,%s)',(batch,now,len(raw),len(selected),len(issues),digest,METHOD))
   conn.execute('DELETE FROM open_etf_realtime_batch WHERE batch_id<>%s',(batch,));conn.commit()
  except BaseException:conn.rollback();raise
  if issues:
@@ -116,7 +118,7 @@ def publish(conn,raw,*,now=None):
   record(conn,'tushare:rt_etf_sz_iopv',day,issues)
  quality={'status':'partial' if issues and selected else 'ready' if selected else 'failed','complete':bool(selected) and not issues,
           'row_count':len(selected),'source_count':len(raw),'issue_count':len(issues),'coverage_start':day,'coverage_end':day,
-          'source':'tushare:rt_etf_sz_iopv','method_version':METHOD,'observed_at':now,'valid_until':expiry,
+          'source':'tushare:rt_etf_sz_iopv','method_version':METHOD,'observed_at':now,
           'source_tick_min':min((stamp for _,stamp in selected),default=None),'source_tick_max':max((stamp for _,stamp in selected),default=None)}
  return {'quality':quality}
 

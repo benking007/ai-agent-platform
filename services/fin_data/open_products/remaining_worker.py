@@ -88,16 +88,16 @@ def publish_records(conn,job,records,evidence):
                     first=date.fromisoformat(start);start=date(first.year,((first.month-1)//3)*3+1,1).isoformat()
                 batches.append(cache.publish(conn,n,[row for row in rows if row['data'][field] in days],scope_kind=kind,scope_key=key,start=start,end=finish,
                     source=job['source_ref'],method=job.get('method_version','official-remaining-v1'),evidence=evidence,
-                    units=job['units'],ttl=job.get('ttl_seconds',86400),commit=False))
+                    units=job['units'],commit=False))
         conn.commit()
     except BaseException:conn.rollback();raise
-    return quality(sum(len(rows) for rows in grouped.values()),min(row['data'][field] for row in selected),max(row['data'][field] for row in selected),job['source_ref'],job.get('method_version','official-remaining-v1'),observed_at=min(batch['observed_at'] for batch in batches),valid_until=min(batch['valid_until'] for batch in batches))
+    return quality(sum(len(rows) for rows in grouped.values()),min(row['data'][field] for row in selected),max(row['data'][field] for row in selected),job['source_ref'],job.get('method_version','official-remaining-v1'),observed_at=min(batch['observed_at'] for batch in batches))
 
 
-def quality(rows,start,end,source,method,*,observed_at=None,valid_until=None):
+def quality(rows,start,end,source,method,*,observed_at=None):
     if type(rows) is not int or rows<=0:raise ValueError('No verified facts')
     result={'quality':{'status':'ready','complete':True,'row_count':rows,'coverage_start':start,'coverage_end':end,'source':source,'method_version':method}}
-    if observed_at is not None and valid_until is not None:result['quality'].update(observed_at=observed_at,valid_until=valid_until)
+    if observed_at is not None:result['quality'].update(observed_at=observed_at)
     return result
 
 
@@ -151,7 +151,7 @@ def collect(conn,job,token='',client=None):
         windows=current['verified_windows']
         ids=[value['batch'] for value in result]
         dates=cache._rows(conn,'SELECT MIN(event_date) first,MAX(event_date) last FROM open_supplementary_fact WHERE batch_id IN ('+','.join('%s' for _ in ids)+')',tuple(ids))[0]
-        return quality(rows,dates['first'] or min(value[1] for value in windows),dates['last'] or max(value[2] for value in windows),'native-supplementary-offline',';'.join(current['methods']),observed_at=min(batch['observed_at'] for batch in result),valid_until=min(batch['valid_until'] for batch in result))
+        return quality(rows,dates['first'] or min(value[1] for value in windows),dates['last'] or max(value[2] for value in windows),'native-supplementary-offline',';'.join(current['methods']),observed_at=min(batch['observed_at'] for batch in result))
     job,discovered=discover(job,client)
     if n in {169,170,222}:
         aid=job['announcement_id'];rows=cache._rows(conn,'SELECT t.id,t.ann_id,t.title,t.publish_date,t.url,i.code,i.name,i.symbol FROM text_announcement t LEFT JOIN core_instruments i ON i.id=t.instrument_id WHERE t.id=%s LIMIT 1',(aid,))
@@ -170,8 +170,8 @@ def collect(conn,job,token='',client=None):
         raw=public_get(url,client)
         metadata=dict(announcementId=int(row['id']),guid=row['ann_id'],title=row['title'],date=str(row['publish_date']),sourceUrl=url)
         if row.get('code'):metadata.update(stockCode=row['code'],stockName=row['name'],stockSymbol=row['symbol'])
-        result=archive.publish(conn,metadata,raw,ttl=job.get('ttl_seconds',86400))
-        return quality(result['row_count'],result['coverage_start'],result['coverage_end'],url,'pdf-native-char-ngram-tf-cosine-v1',observed_at=result['observed_at'],valid_until=result['valid_until'])
+        result=archive.publish(conn,metadata,raw)
+        return quality(result['row_count'],result['coverage_start'],result['coverage_end'],url,'pdf-native-char-ngram-tf-cosine-v1',observed_at=result['observed_at'])
     if n==210:
         query=job.get('query',{})
         if query.get('marketName')!='China':raise ValueError('Only verified CSI300 representative valuation')

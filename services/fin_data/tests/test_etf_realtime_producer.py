@@ -35,7 +35,7 @@ def test_producer_uses_price_not_iopv_and_serves_strict_native_http(factory):
  with closing(factory()) as conn:
   result=source.publish(conn,rows,now=STAMP)
   assert result['quality']['status']=='ready'
-  assert result['quality']['observed_at']==STAMP and result['quality']['valid_until']==STAMP+30
+  assert result['quality']['observed_at']==STAMP and 'valid_until' not in result['quality']
  app=FastAPI();app.include_router(route.router)
  with TestClient(app) as client:
   response=client.get('/api/open-data/v1/fund-market/226',params={'fund_code':'159919'})
@@ -77,7 +77,7 @@ def test_complete_identity_is_checked_before_replacing_previous_snapshot(factory
 def test_tick_deadline_is_recorded_but_never_expires_and_proof_loss_fails(factory):
  with closing(factory()) as conn:
   result=source.publish(conn,[{**RAW,'trade_time':'2026-11-06 10:23:40'},{**RAW,'ts_code':'159920.SZ'}],now=STAMP)
-  assert result['quality']['valid_until']==STAMP+10
+  assert result['quality']['observed_at']==STAMP
   row=conn.execute("SELECT trade_time,price,fetched_at,session_date FROM rt_etf_iopv_snapshot WHERE ts_code='159919.SZ'").fetchone()
   source.verify(conn,'159919.SZ',row,now=STAMP+10)
   conn.execute("DELETE FROM open_etf_realtime_proof WHERE ts_code='159920.SZ'");conn.commit()

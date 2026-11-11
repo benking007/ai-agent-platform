@@ -67,7 +67,7 @@ def test_runtime_staleness_and_expiration_fail_closed(tmp_path):
     path.write_text(json.dumps({"generated_at": now, "status": "ready", "products": {
         "api-007": {"status": "ready", "valid_until": now + 60, "row_count": 50}}}))
     assert runtime_status(path, now=now)["status"] == "ready"
-    assert runtime_status(path, now=now + 61)["products"]["api-007"]["status"] == "stale"
+    assert runtime_status(path, now=now + 61)["products"]["api-007"]["status"] == "ready"
     assert runtime_status(path, now=now + 181)["status"] == "stale"
     path.write_text("{}")
     assert runtime_status(path)["status"] == "unavailable"
@@ -119,5 +119,5 @@ def test_partial_scope_survives_cross_worker_snapshot_merge(tmp_path):
              'products':{'api-029':{'status':state,'valid_until':now+50-i,'row_count':1}}}))
     merged=runtime_status(','.join(files),now=now)
     assert merged['products']['api-029']['status']=='partial'
-    assert merged['products']['api-029']['valid_until']==now+49
+    assert 'valid_until' not in merged['products']['api-029']
     assert merged['status']=='not_ready' and merged['worker_status']=='online'

@@ -99,18 +99,18 @@ def public(url, *, method='GET', client=None):
             client.close()
 
 
-def publish(conn, number, records, start, end, source, *, scope_kind='global', scope_key='*', commit=True, source_expiry=None):
+def publish(conn, number, records, start, end, source, *, scope_kind='global', scope_key='*', commit=True):
     units = {'value': 'CNY per 100 face / percent yield / years duration' if number == 298 else
              'original reported mass unit' if number == 288 else 'CNY million for plannedSizeMax' if number == 295 else 'text/boolean'}
     return cache.publish(conn, number, records, scope_kind=scope_kind, scope_key=scope_key, start=start, end=end,
         source=source, method='official-tail-v1', evidence={'rows_sha256': hashlib.sha256(cache.canonical(records).encode()).hexdigest()},
-        units=units, ttl=604800 if number != 298 else 86400, commit=commit,source_expiry=source_expiry)
+        units=units, commit=commit)
 
 
 def quality(count, start, end, source, *, publication, verified_empty=False):
     return {'quality': {'status': 'ready', 'complete': True, 'row_count': count, 'coverage_start': start,
                         'coverage_end': end, 'source': source, 'method_version': 'official-tail-v1', 'verified_empty': verified_empty,
-                        'observed_at': publication['observed_at'], 'valid_until': publication['valid_until']}}
+                        'observed_at': publication['observed_at']}}
 
 
 def valuation_catalog(when, client=None, *, with_rows=False, cache_conn=None, max_pages=None):
@@ -173,7 +173,7 @@ def valuation_catalog(when, client=None, *, with_rows=False, cache_conn=None, ma
     if raw_count != total:
         raise ValueError('CFETS public universe incomplete')
     output={'complete': True, 'public_source_universe': True, 'total': len(unique_rows), 'provider_rows': total,
-            'observed_at':min(observed_pages), 'valid_until':min(observed_pages)+86400,
+            'observed_at':min(observed_pages),
             'source_security_count':len(codes),'quarantined_count':len(conflicted),'duplicate_presentation_rows': total-len(codes),
             'members': [{'scope_id': code, 'code': code} for code in sorted(unique_rows)]}
     if with_rows:
@@ -196,7 +196,7 @@ def collect(conn, args, token, client=None):
             publications=[]
             for row in raw:
                 publications.append(cb_cache.publish(conn, 'basic', row['ts_code'], None, None, [row]))
-            return quality(len(raw), start, end, 'tushare:cb_basic', publication=min(publications,key=lambda item:item['valid_until']))
+            return quality(len(raw), start, end, 'tushare:cb_basic', publication=min(publications,key=lambda item:item['observed_at']))
         companies = [row for exchange in ('SSE', 'SZSE', 'BSE') for row in fetch('stock_company', {'exchange': exchange}, token, client)]
         listing = {}
         for status in ('L', 'D', 'P'):
@@ -245,7 +245,7 @@ def collect(conn, args, token, client=None):
         for record in records:
             when = record['data']['publishDate']
             publications.append(publish(conn, 298, [record], when, when, 'CFETS-public-valuation', scope_kind='bond', scope_key=args.code))
-        return quality(len(records), min(row['data']['publishDate'] for row in records), max(row['data']['publishDate'] for row in records), 'CFETS-public-valuation',publication=min(publications,key=lambda item:item['valid_until']))
+        return quality(len(records), min(row['data']['publishDate'] for row in records), max(row['data']['publishDate'] for row in records), 'CFETS-public-valuation',publication=min(publications,key=lambda item:item['observed_at']))
     if args.kind == 'valuation-latest':
         raw=None
         for offset in range(8):
@@ -265,15 +265,14 @@ def collect(conn, args, token, client=None):
         publications=[]
         try:
             for index,record in enumerate(records):
-                publications.append(publish(conn,298,[record],when,when,'CFETS-public-valuation',scope_kind='bond',scope_key=record['data']['bondCode'],commit=False,source_expiry=raw['valid_until']))
+                publications.append(publish(conn,298,[record],when,when,'CFETS-public-valuation',scope_kind='bond',scope_key=record['data']['bondCode'],commit=False))
                 if (index+1)%500==0:
                     conn.commit()
             conn.commit()
         except BaseException:
             conn.rollback()
             raise
-        return quality(len(records),when,when,'CFETS-public-valuation',publication={'observed_at':raw['observed_at'],
-            'valid_until':min(raw['valid_until'],min(item['valid_until'] for item in publications))})
+        return quality(len(records),when,when,'CFETS-public-valuation',publication={'observed_at':raw['observed_at']})
     if args.kind == 'proposals':
         if not args.code or not re.fullmatch(r'\d{6}\.(SH|SZ|BJ)', args.code):
             raise ValueError('governed equity symbol required')

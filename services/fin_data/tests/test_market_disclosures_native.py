@@ -77,9 +77,11 @@ def test_refresh_reuses_immutable_document_but_expiry_uses_real_catalog_observat
         one=events.collect(conn,95,'000001.SZ','2026-10-30','2026-10-30',download=lambda url:downloads.append(url) or b'%PDF-original')
         two=events.collect(conn,95,'000001.SZ','2026-10-30','2026-10-30',download=lambda url:pytest.fail('unchanged immutable PDF downloaded twice'))
         assert len(downloads)==1 and one['observed_at']==two['observed_at']==stamp
-        assert two['valid_until']==stamp+172800
-        conn.execute('UPDATE open_announcement_catalog_batch SET captured_at=%s',(time.time()-172900,));conn.commit()
-        with pytest.raises(Exception,match='expired'):events.collect(conn,95,'000001.SZ','2026-10-30','2026-10-30',download=lambda url:pytest.fail('expired catalog must not publish'))
+        assert 'valid_until' not in two
+        aged_stamp=time.time()-172900
+        conn.execute('UPDATE open_announcement_catalog_batch SET captured_at=%s',(aged_stamp,));conn.commit()
+        aged=events.collect(conn,95,'000001.SZ','2026-10-30','2026-10-30',download=lambda url:pytest.fail('unchanged catalog must not download again'))
+        assert aged['observed_at']==aged_stamp
 
 
 def test_deleted_entire_issuer_scope_and_facts_does_not_become_genuine_zero(source):

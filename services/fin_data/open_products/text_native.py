@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import date,datetime,timedelta,timezone
 import hashlib,json,time,uuid
 from .supplementary_cache import canonical,_rows
-ZONE=timezone(timedelta(hours=8));TTL=604800
+ZONE=timezone(timedelta(hours=8))
 
 
 def migrate(conn):
@@ -13,8 +13,11 @@ def migrate(conn):
  checksum VARCHAR(64) NOT NULL,PRIMARY KEY(version_id,guid))''')
  conn.execute('''CREATE TABLE IF NOT EXISTS open_text_news_batch(
  batch_id VARCHAR(32) PRIMARY KEY,window_start VARCHAR(19) NOT NULL,window_end VARCHAR(19) NOT NULL,
- observed_at DOUBLE NOT NULL,valid_until DOUBLE NOT NULL,row_count INTEGER NOT NULL,payload_json LONGTEXT NOT NULL,
- checksum VARCHAR(64) NOT NULL)''');_migrate_news_archive(conn);conn.commit()
+ observed_at DOUBLE NOT NULL,row_count INTEGER NOT NULL,payload_json LONGTEXT NOT NULL,
+ checksum VARCHAR(64) NOT NULL)''')
+ from core.schema_ddl import drop_column
+ drop_column(conn, 'open_text_news_batch', 'valid_until')
+ _migrate_news_archive(conn);conn.commit()
 
 
 NEWS_ARCHIVE_DDL='''CREATE TABLE IF NOT EXISTS open_text_news_archive(
@@ -89,7 +92,7 @@ def research(conn,kind,*,start,end,stock_code,institution,title,record_id,page,p
  if record_id is not None:raise ValueError('Record selector only applies to announcements')
  where='';params=[]
  if stock_code:where=' WHERE p.scope_key=%s';params=[stock_code.split('.')[0]]
- chosen=_rows(conn,'SELECT s.version_id,s.scope_key,s.window_start,s.window_end,s.valid_until,s.report_count FROM open_research_scope p JOIN open_research_snapshot s ON s.version_id=p.version_id'+where,tuple(params))
+ chosen=_rows(conn,'SELECT s.version_id,s.scope_key,s.window_start,s.window_end,s.report_count FROM open_research_scope p JOIN open_research_snapshot s ON s.version_id=p.version_id'+where,tuple(params))
  if not chosen:raise LookupError('Native research metadata not collected')
  versions={r['version_id']:r for r in chosen};ids=tuple(versions);ph=','.join('%s' for _ in ids)
  count=_rows(conn,'SELECT version_id,COUNT(*) n FROM open_text_research_index WHERE version_id IN ('+ph+') GROUP BY version_id',ids)
@@ -171,11 +174,9 @@ def _archived_news(conn,start,end,batch,latest):
  return list(merged.values())
 
 
-def publish_news(conn,rows,start,end,*,observed_at=None,publication_deadline=None,ttl=600):
+def publish_news(conn,rows,start,end,*,observed_at=None):
  observed_at=time.time() if observed_at is None else observed_at
  if not rows or len(rows)>100000 or start>end or any(not start<=r['date']<=end for r in rows) or len({r['newsId'] for r in rows})!=len(rows):raise ValueError('Invalid complete rolling news window')
- expiry=min(observed_at+ttl,publication_deadline) if publication_deadline is not None else observed_at+ttl
- if expiry<=observed_at:raise LookupError('News source publication watermark stale')
  encoded=canonical(sorted(rows,key=lambda r:(r['date'],r['newsId'])));version=uuid.uuid4().hex
  _ensure_news_archive(conn)
  try:
@@ -183,11 +184,11 @@ def publish_news(conn,rows,start,end,*,observed_at=None,publication_deadline=Non
    # The new generation supersedes the overlap; only the part it no longer covers moves to the archive.
    if old['window_start']<start and hashlib.sha256(old['payload_json'].encode()).hexdigest()==old['checksum']:
     _archive_news(conn,json.loads(old['payload_json']),old['window_start'],min(old['window_end'],_shift(start,-1)),observed_at)
-  conn.execute('INSERT INTO open_text_news_batch VALUES(%s,%s,%s,%s,%s,%s,%s,%s)',(version,start,end,observed_at,expiry,len(rows),encoded,hashlib.sha256(encoded.encode()).hexdigest()))
+  conn.execute('INSERT INTO open_text_news_batch VALUES(%s,%s,%s,%s,%s,%s,%s)',(version,start,end,observed_at,len(rows),encoded,hashlib.sha256(encoded.encode()).hexdigest()))
   conn.execute('DELETE FROM open_text_news_batch WHERE batch_id<>%s',(version,));conn.commit()
  except BaseException:conn.rollback();raise
  return {'quality':{'status':'ready','complete':True,'row_count':len(rows),'coverage_start':start[:10],'coverage_end':end[:10],
- 'source':'THS-official-flash-rolling','method_version':'publisher-seq-complete-window-v1','observed_at':observed_at,'valid_until':expiry}}
+ 'source':'THS-official-flash-rolling','method_version':'publisher-seq-complete-window-v1','observed_at':observed_at}}
 
 
 def announcements(conn,*,start,end,stock_code,title,record_id,page,page_size,**kwargs):
@@ -204,7 +205,7 @@ def announcements(conn,*,start,end,stock_code,title,record_id,page,page_size,**k
  left,right=date.fromisoformat(start),date.fromisoformat(end)
  if left>right or (right-left).days>3660:raise ValueError('Announcement catalog window bound')
  batches=_rows(conn,'SELECT * FROM (SELECT b.*,ROW_NUMBER() OVER(PARTITION BY day ORDER BY captured_at DESC,batch_id DESC) rank_id FROM open_announcement_catalog_batch b WHERE day>=%s AND day<=%s) selected WHERE rank_id=1',(start,end))
- if len(batches)!=(right-left).days+1 or any(b['complete']!=1 or b['captured_at']+TTL<=time.time() for b in batches):raise LookupError('Announcement catalog window incomplete/stale')
+ if len(batches)!=(right-left).days+1 or any(b['complete']!=1 for b in batches):raise LookupError('Announcement catalog window incomplete')
  ids=tuple(b['batch_id'] for b in batches);ph=','.join('%s' for _ in ids)
  counts={r['batch_id']:r['n'] for r in _rows(conn,'SELECT batch_id,COUNT(*) n FROM open_announcement_catalog_fact WHERE batch_id IN ('+ph+') GROUP BY batch_id',ids)}
  if any(counts.get(b['batch_id'],0)!=b['row_count'] for b in batches):raise LookupError('Announcement catalog count integrity')

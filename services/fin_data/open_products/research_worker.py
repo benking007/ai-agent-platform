@@ -52,9 +52,9 @@ def collect(conn,stock,start,end,client=None):
         prior=old.get(report['guid'],{})
         if prior.get('_forecastEvidence') and prior.get('_sourceForecasts')==report.get('_sourceForecasts') and prior.get('date')==report.get('date'):
             report.update({key:value for key,value in prior.items() if key=='tYear' or key=='_forecastEvidence' or key.startswith(('epsForecast','peForward'))})
-    result=native.publish(conn,master,reports,news,start,end,evidence=evidence,ttl=604800,expected_version=expected_version,news_start=news_start,reports_complete=True,news_complete=news_complete)
-    if result['row_count']==0:return {'quality':{'status':'ready','complete':True,'verified_empty':True,'row_count':0,'coverage_start':start,'coverage_end':end,'source':'EastMoney complete pagination + platform news exact-entity snapshot','method_version':native.METHOD,'observed_at':result['observed_at'],'valid_until':result['valid_until']}}
-    return official.quality(result['row_count'],start,end,'EastMoney report list + persisted original news','publisher-original-rating-and-explicit-year-v1',observed_at=result['observed_at'],valid_until=result['valid_until'])
+    result=native.publish(conn,master,reports,news,start,end,evidence=evidence,expected_version=expected_version,news_start=news_start,reports_complete=True,news_complete=news_complete)
+    if result['row_count']==0:return {'quality':{'status':'ready','complete':True,'verified_empty':True,'row_count':0,'coverage_start':start,'coverage_end':end,'source':'EastMoney complete pagination + platform news exact-entity snapshot','method_version':native.METHOD,'observed_at':result['observed_at']}}
+    return official.quality(result['row_count'],start,end,'EastMoney report list + persisted original news','publisher-original-rating-and-explicit-year-v1',observed_at=result['observed_at'])
 
 
 def collect_pdf(conn,stock,guid,client=None):
@@ -65,8 +65,8 @@ def collect_pdf(conn,stock,guid,client=None):
     text=archive.extract(raw);compact=re.sub(r'\s+','',text[:20000])
     if not re.search(r'(?<!\d)'+re.escape(stock)+r'(?!\d)',compact) or body['master']['name'] not in compact or re.sub(r'\s+','',row['reportTitle'])[:12] not in compact:raise ValueError('PDF security/title identity mismatch')
     native.attach_forecasts(conn,stock,guid,text)
-    result=archive.publish(conn,dict(reportId=guid,guid=guid,title=row['reportTitle'],date=row['date'],stockCode=stock,stockSymbol=body['master']['symbol'],stockName=body['master']['name'],sourceUrl=url),raw,ttl=604800)
-    return official.quality(result['row_count'],row['date'],row['date'],url,'pdf-native-char-ngram-tf-cosine-v1',observed_at=result['observed_at'],valid_until=result['valid_until'])
+    result=archive.publish(conn,dict(reportId=guid,guid=guid,title=row['reportTitle'],date=row['date'],stockCode=stock,stockSymbol=body['master']['symbol'],stockName=body['master']['name'],sourceUrl=url),raw)
+    return official.quality(result['row_count'],row['date'],row['date'],url,'pdf-native-char-ngram-tf-cosine-v1',observed_at=result['observed_at'])
 
 
 def universe(conn,kind):

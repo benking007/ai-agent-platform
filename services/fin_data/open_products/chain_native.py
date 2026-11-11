@@ -5,13 +5,15 @@ import hashlib,json,re,time,uuid
 from .supplementary_cache import canonical,_rows
 DDL='''CREATE TABLE IF NOT EXISTS open_chain_snapshot(version_id VARCHAR(32) PRIMARY KEY,
  document_id VARCHAR(64) NOT NULL,stock_code VARCHAR(10) NOT NULL,published_date VARCHAR(10) NOT NULL,
- period_end VARCHAR(10) NOT NULL,recorded_at DOUBLE NOT NULL,valid_until DOUBLE NOT NULL,
+ period_end VARCHAR(10) NOT NULL,recorded_at DOUBLE NOT NULL,
  body_json LONGTEXT NOT NULL,body_hash VARCHAR(64) NOT NULL,product_count INTEGER NOT NULL,relation_count INTEGER NOT NULL)'''
 LATEST='NOT EXISTS(SELECT 1 FROM open_chain_snapshot n WHERE n.document_id=c.document_id AND n.stock_code=c.stock_code AND (n.recorded_at>c.recorded_at OR (n.recorded_at=c.recorded_at AND n.version_id>c.version_id)))'
 
 
 def migrate(conn):
  conn.execute(DDL)
+ from core.schema_ddl import drop_column
+ drop_column(conn, 'open_chain_snapshot', 'valid_until')
  from core.db_config import is_mysql
  for name,cols in [('ix_chain_source','stock_code,published_date'),('ix_chain_revision','document_id,stock_code,recorded_at')]:
   if is_mysql():
@@ -46,16 +48,15 @@ def extract(body):
  return list(nodes.values()),relations,evidence
 
 
-def publish(conn,body,*,ttl=604800):
+def publish(conn,body):
  if not body.get('stockCode') or not body.get('reportPeriodEnd'):raise ValueError('Issuer/report metadata missing')
- if not 0<ttl<=604800:raise ValueError('TTL bound')
  nodes,relations,evidence=extract(body)
  facts=dict(products=nodes,relations=relations,evidence=evidence,offsetConvention='whitespace-elided Unicode character offset',stockCode=body['stockCode'],stockName=body.get('stockName',''),publishDate=date.fromisoformat(body['date']).isoformat(),reportDateEnd=date.fromisoformat(body['reportPeriodEnd']).isoformat(),documentId=str(body['announcementId']),sourceUrl=body.get('sourceUrl'),sourceTextSha256=hashlib.sha256(body['content'].encode()).hexdigest(),method='issuer-explicit-product-material-channel-v1')
  encoded=canonical(facts);version=uuid.uuid4().hex;now=time.time()
  try:
-  conn.execute('INSERT INTO open_chain_snapshot VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)',(version,facts['documentId'],facts['stockCode'],facts['publishDate'],facts['reportDateEnd'],now,now+ttl,encoded,hashlib.sha256(encoded.encode()).hexdigest(),len(nodes),len(relations)));conn.commit()
+  conn.execute('INSERT INTO open_chain_snapshot VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)',(version,facts['documentId'],facts['stockCode'],facts['publishDate'],facts['reportDateEnd'],now,encoded,hashlib.sha256(encoded.encode()).hexdigest(),len(nodes),len(relations)));conn.commit()
  except BaseException:conn.rollback();raise
- return dict(row_count=len(nodes)+len(relations),coverage_start=facts['publishDate'],coverage_end=facts['publishDate'],observed_at=now,valid_until=now+ttl)
+ return dict(row_count=len(nodes)+len(relations),coverage_start=facts['publishDate'],coverage_end=facts['publishDate'],observed_at=now)
 
 
 def read(conn,number,query):

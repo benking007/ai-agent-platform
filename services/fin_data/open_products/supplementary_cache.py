@@ -24,7 +24,7 @@ DDL = (
  batch_id VARCHAR(32) PRIMARY KEY, product_id INTEGER NOT NULL,scope_kind VARCHAR(20) NOT NULL,
  scope_key VARCHAR(128) NOT NULL,window_start VARCHAR(10) NOT NULL,window_end VARCHAR(10) NOT NULL,
  source_name VARCHAR(128) NOT NULL,method_version VARCHAR(128) NOT NULL,evidence_hash VARCHAR(64) NOT NULL,
- units_json LONGTEXT NOT NULL,recorded_at DOUBLE NOT NULL,valid_until DOUBLE NOT NULL,row_count INTEGER NOT NULL)''',
+ units_json LONGTEXT NOT NULL,recorded_at DOUBLE NOT NULL,row_count INTEGER NOT NULL)''',
 '''CREATE TABLE IF NOT EXISTS open_supplementary_fact(
  batch_id VARCHAR(32) NOT NULL,record_key VARCHAR(64) NOT NULL,event_date VARCHAR(10),security_code VARCHAR(128),
  indicator_code VARCHAR(64),currency_code VARCHAR(16),industry_code VARCHAR(64),match_text VARCHAR(500),
@@ -45,7 +45,20 @@ def initialize(conn):
                else _rows(conn, 'PRAGMA table_info(open_supplementary_fact)'))
     if 'payload_hash' not in {row.get('Field', row.get('name')) for row in columns}:
         conn.execute('ALTER TABLE open_supplementary_fact ADD COLUMN payload_hash VARCHAR(64)')
-    for name,table,columns in [('ix_supplementary_scope','open_supplementary_batch','product_id,scope_kind,scope_key,valid_until'),
+    from core.schema_ddl import drop_column
+    from core.db_config import is_mysql as _mysql
+    if _mysql():
+        cursor = conn.cursor()
+        cursor.execute("SHOW INDEX FROM open_supplementary_batch WHERE Key_name=%s", ('ix_supplementary_scope',))
+        if cursor.fetchone() is not None:
+            conn.execute('DROP INDEX ix_supplementary_scope ON open_supplementary_batch')
+        close = getattr(cursor, 'close', None)
+        if close is not None:
+            close()
+    else:
+        conn.execute('DROP INDEX IF EXISTS ix_supplementary_scope')
+    drop_column(conn, 'open_supplementary_batch', 'valid_until')
+    for name,table,columns in [('ix_supplementary_scope','open_supplementary_batch','product_id,scope_kind,scope_key'),
                                ('ix_supplementary_latest','open_supplementary_batch','product_id,scope_kind,scope_key,recorded_at'),
                                ('ix_supplementary_fact','open_supplementary_fact','batch_id,event_date,security_code')]:
         if is_mysql():
@@ -135,9 +148,9 @@ def validate_query(number, query):
     return parsed
 
 
-def publish(conn, number, records, *, scope_kind,scope_key,start,end,source,method,evidence,units,ttl=86400,commit=True,source_expiry=None):
+def publish(conn, number, records, *, scope_kind,scope_key,start,end,source,method,evidence,units,commit=True):
     """Atomic validated publication of real observations; no arbitrary SQL."""
-    if number not in NUMBERS or not 0<ttl<=604800 or isinstance(ttl,bool):
+    if number not in NUMBERS:
         raise ValueError('Invalid product/freshness')
     start,end = date.fromisoformat(start).isoformat(),date.fromisoformat(end).isoformat()
     if start>end or not source or not method or not units or len(records)>100000:
@@ -171,15 +184,10 @@ def publish(conn, number, records, *, scope_kind,scope_key,start,end,source,meth
         prepared.append((key,when,code,str(row.get('indCode',row.get('indicatorCode',row.get('indexCode','')))) or None,
                          row.get('currencyCode'),row.get('industryCode'),row.get('industryName'),payload))
     stamp,batch = time.time(),uuid.uuid4().hex
-    expiry = stamp + ttl
-    if source_expiry is not None:
-        if type(source_expiry) not in (int,float) or not math.isfinite(source_expiry) or source_expiry <= stamp:
-            raise ValueError('Invalid or expired source evidence')
-        expiry = min(expiry, source_expiry)
     try:
-        conn.execute('INSERT INTO open_supplementary_batch VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)',
+        conn.execute('INSERT INTO open_supplementary_batch VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)',
                      (batch,number,scope_kind,scope_key,start,end,source,method,
-                      hashlib.sha256(canonical(evidence).encode()).hexdigest(),canonical(units),stamp,expiry,len(prepared)))
+                      hashlib.sha256(canonical(evidence).encode()).hexdigest(),canonical(units),stamp,len(prepared)))
         for row in prepared:
             values = (batch, *row)
             conn.execute('INSERT INTO open_supplementary_fact VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)',
@@ -188,7 +196,7 @@ def publish(conn, number, records, *, scope_kind,scope_key,start,end,source,meth
     except BaseException:
         conn.rollback()
         raise
-    return {'batch':batch,'rows':len(records),'product':number,'observed_at':stamp,'valid_until':expiry}
+    return {'batch':batch,'rows':len(records),'product':number,'observed_at':stamp}
 
 
 MEASURES = {

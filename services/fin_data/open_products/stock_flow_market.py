@@ -64,11 +64,31 @@ def migrate(conn):
  content_hash VARCHAR(64) NOT NULL,method_version VARCHAR(80) NOT NULL)''')
  conn.execute('''CREATE TABLE IF NOT EXISTS open_stock_flow_snapshot(
  stock_code VARCHAR(16) PRIMARY KEY,generation_id VARCHAR(32) NOT NULL,quote_epoch DOUBLE NOT NULL,
- valid_until DOUBLE NOT NULL,payload_json LONGTEXT NOT NULL,payload_hash VARCHAR(64) NOT NULL)''');conn.commit()
+ payload_json LONGTEXT NOT NULL,payload_hash VARCHAR(64) NOT NULL)''')
+ _rehash_without_expiry(conn)
+ from core.schema_ddl import drop_column
+ drop_column(conn, 'open_stock_flow_snapshot', 'valid_until')
+ conn.commit()
 
 
-def digest(generation,code,stamp,deadline,payload):
- return hashlib.sha256(cache.canonical([generation,code,stamp,deadline,payload]).encode()).hexdigest()
+def digest(generation,code,stamp,payload):
+ return hashlib.sha256(cache.canonical([generation,code,stamp,payload]).encode()).hexdigest()
+
+
+def _rehash_without_expiry(conn):
+ from core.schema_ddl import table_columns
+ if 'valid_until' not in table_columns(conn, 'open_stock_flow_snapshot'):
+  return
+ rows=cache._rows(conn,'SELECT generation_id,stock_code,quote_epoch,payload_json FROM open_stock_flow_snapshot')
+ by_generation={}
+ for row in rows:
+  checksum=digest(row['generation_id'],row['stock_code'],float(row['quote_epoch']),row['payload_json'])
+  conn.execute('UPDATE open_stock_flow_snapshot SET payload_hash=%s WHERE generation_id=%s AND stock_code=%s',
+               (checksum,row['generation_id'],row['stock_code']))
+  by_generation.setdefault(row['generation_id'], []).append((row['stock_code'], checksum))
+ for generation, hashes in by_generation.items():
+  header_hash=hashlib.sha256(cache.canonical(sorted(hashes)).encode()).hexdigest()
+  conn.execute('UPDATE open_stock_flow_generation SET content_hash=%s WHERE generation_id=%s', (header_hash, generation))
 
 
 def page(body,number,total=None):
@@ -167,9 +187,8 @@ def publish(conn,rows,masters,*,provider_total,now=None):
   issues.append({'code':m['code'],'symbol':sym,'reason':'governed_stock_absent_from_full_flow_source'})
  generation=uuid.uuid4().hex;prepared=[];hashes=[]
  for stamp,row,snap_key in good:
-  expiry=max(stamp+120,now+600) if live_call else stamp+120
-  payload=cache.canonical(row);checksum=digest(generation,snap_key,float(stamp),float(expiry),payload)
-  prepared.append((snap_key,generation,float(stamp),float(expiry),payload,checksum));hashes.append((snap_key,checksum))
+  payload=cache.canonical(row);checksum=digest(generation,snap_key,float(stamp),payload)
+  prepared.append((snap_key,generation,float(stamp),payload,checksum));hashes.append((snap_key,checksum))
  header_hash=hashlib.sha256(cache.canonical(sorted(hashes)).encode()).hexdigest()
  from . import realtime_archive
  realtime_archive.ensure(conn)
@@ -182,7 +201,7 @@ def publish(conn,rows,masters,*,provider_total,now=None):
    rows=[{'stockCode':r['stock_code'],'quoteEpoch':r['quote_epoch'],'data':json.loads(r['payload_json'])} for r in cache._rows(conn,'SELECT stock_code,quote_epoch,payload_json FROM open_stock_flow_snapshot WHERE generation_id=%s ORDER BY stock_code',(header['generation_id'],))]
    realtime_archive.archive(conn,ARCHIVE_FEED,header['generation_id'],header['captured_at'],rows,header)
   conn.execute('DELETE FROM open_stock_flow_snapshot');conn.execute('DELETE FROM open_stock_flow_generation')
-  conn.executemany('INSERT INTO open_stock_flow_snapshot VALUES(%s,%s,%s,%s,%s,%s)',prepared)
+  conn.executemany('INSERT INTO open_stock_flow_snapshot VALUES(%s,%s,%s,%s,%s)',prepared)
   conn.execute('INSERT INTO open_stock_flow_generation VALUES(%s,%s,%s,%s,%s,%s,%s,%s)',(generation,now,provider_total,len(masters),len(prepared),len(issues),header_hash,METHOD));conn.commit()
  except BaseException:conn.rollback();raise
  if issues:
@@ -192,7 +211,7 @@ def publish(conn,rows,masters,*,provider_total,now=None):
    'row_count':len(good),'provider_total':provider_total,'governed_total':len(masters),'issue_count':len(issues),
    'coverage_start':min((r['date'] for _,r,_ in good),default=datetime.fromtimestamp(now,timezone(timedelta(hours=8))).date().isoformat()),
    'coverage_end':max((r['date'] for _,r,_ in good),default=datetime.fromtimestamp(now,timezone(timedelta(hours=8))).date().isoformat()),
-   'source':SOURCE,'method_version':METHOD,'observed_at':now,'valid_until':min((max(stamp+120,now+600) if live_call else stamp+120 for stamp,_,_ in good),default=now)}}
+   'source':SOURCE,'method_version':METHOD,'observed_at':now}}
 
 
 def read(conn,query):
@@ -206,7 +225,7 @@ def read(conn,query):
  selected=None;hashes=[];q_code=str(query['stockCode']);q_bare=q_code.split('.')[0]
  matches=[]
  for row in rows:
-  checksum=digest(row['generation_id'],row['stock_code'],float(row['quote_epoch']),float(row['valid_until']),row['payload_json'])
+  checksum=digest(row['generation_id'],row['stock_code'],float(row['quote_epoch']),row['payload_json'])
   if checksum!=row['payload_hash']:raise LookupError('Flow generation content integrity')
   hashes.append((row['stock_code'],checksum))
   if row['stock_code']==q_code or ('.' not in q_code and row['stock_code'].split('.')[0]==q_bare) or ('.' in q_code and row['stock_code']==q_bare):

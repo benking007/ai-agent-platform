@@ -6,13 +6,15 @@ from .supplementary_cache import canonical,_rows
 
 DDL='''CREATE TABLE IF NOT EXISTS open_research_snapshot(version_id VARCHAR(32) PRIMARY KEY,
  scope_key VARCHAR(20) NOT NULL,window_start VARCHAR(10) NOT NULL,window_end VARCHAR(10) NOT NULL,
- recorded_at DOUBLE NOT NULL,valid_until DOUBLE NOT NULL,body_json LONGTEXT NOT NULL,
+ recorded_at DOUBLE NOT NULL,body_json LONGTEXT NOT NULL,
  body_hash VARCHAR(64) NOT NULL,report_count INTEGER NOT NULL,news_count INTEGER NOT NULL)'''
 METHOD='publisher-original-rating-and-explicit-year-v1'
 
 
 def migrate(conn):
     conn.execute(DDL)
+    from core.schema_ddl import drop_column
+    drop_column(conn, 'open_research_snapshot', 'valid_until')
     from . import text_native
     text_native.migrate(conn)
     conn.execute('CREATE TABLE IF NOT EXISTS open_research_scope(scope_key VARCHAR(20) PRIMARY KEY,version_id VARCHAR(32))')
@@ -40,9 +42,8 @@ def normalize(raw,master,current_year):
     return result
 
 
-def publish(conn,master,reports,news,start,end,*,evidence,ttl=86400,expected_version=None,news_start=None,reports_complete=False,news_complete=False):
+def publish(conn,master,reports,news,start,end,*,evidence,expected_version=None,news_start=None,reports_complete=False,news_complete=False):
     if not reports and not news and not (reports_complete or news_complete):raise ValueError('Unverified empty research/news source')
-    if not 0<ttl<=604800:raise ValueError('TTL bound')
     if len(reports)>20000 or len(news)>100000:raise ValueError('Source snapshot budget')
     start=date.fromisoformat(start).isoformat();end=date.fromisoformat(end).isoformat()
     if start>end:raise ValueError('Snapshot window')
@@ -58,13 +59,13 @@ def publish(conn,master,reports,news,start,end,*,evidence,ttl=86400,expected_ver
         conn.execute(('INSERT IGNORE' if is_mysql() else 'INSERT OR IGNORE')+' INTO open_research_scope(scope_key,version_id) VALUES(%s,NULL)',(master['code'],))
         lock=_rows(conn,'SELECT version_id FROM open_research_scope WHERE scope_key=%s'+(' FOR UPDATE' if is_mysql() else ''),(master['code'],))[0]
         if expected_version is not None and lock['version_id']!=expected_version:raise LookupError('Research snapshot changed; retry enrichment')
-        conn.execute('INSERT INTO open_research_snapshot VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)',(version,master['code'],start,end,now,now+ttl,encoded,hashlib.sha256(encoded.encode()).hexdigest(),len(reports),len(news)))
+        conn.execute('INSERT INTO open_research_snapshot VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s)',(version,master['code'],start,end,now,encoded,hashlib.sha256(encoded.encode()).hexdigest(),len(reports),len(news)))
         from .text_native import index_reports
         index_reports(conn,version,master,reports)
         conn.execute('UPDATE open_research_scope SET version_id=%s WHERE scope_key=%s',(version,master['code']))
         conn.commit()
     except BaseException:conn.rollback();raise
-    return dict(version=version,row_count=len(reports)+len(news),coverage_start=start,coverage_end=end,observed_at=now,valid_until=now+ttl)
+    return dict(version=version,row_count=len(reports)+len(news),coverage_start=start,coverage_end=end,observed_at=now)
 
 
 def attach_forecasts(conn,code,guid,text):
@@ -91,7 +92,7 @@ def attach_forecasts(conn,code,guid,text):
         if all(value is not None for value in source) and all(abs(number(a)-number(b))<=number('0.00001') for a,b in zip(pe,source)):
             for offset,value in enumerate(pe,1):report['peForwardT'+str(offset)]=float(number(value))
     report['_forecastEvidence']=hashlib.sha256(text.encode()).hexdigest()
-    publish(conn,body['master'],body['reports'],body['news'],old['window_start'],old['window_end'],evidence={'previousVersion':old['version_id'],'verifiedPdf':report['_forecastEvidence']},ttl=min(604800,max(1,old['valid_until']-time.time())),expected_version=old['version_id'],news_start=body.get('newsWindowStart'),reports_complete=body.get('reportsComplete',False),news_complete=body.get('newsComplete',False))
+    publish(conn,body['master'],body['reports'],body['news'],old['window_start'],old['window_end'],evidence={'previousVersion':old['version_id'],'verifiedPdf':report['_forecastEvidence']},expected_version=old['version_id'],news_start=body.get('newsWindowStart'),reports_complete=body.get('reportsComplete',False),news_complete=body.get('newsComplete',False))
     return True
 
 

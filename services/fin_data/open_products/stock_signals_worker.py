@@ -36,7 +36,7 @@ def publish_flow_batch(conn,body,masters,*,now=None):
   record(conn,'EastMoney-ulist-real-time',datetime.fromtimestamp(now,timezone(timedelta(hours=8))).date().isoformat(),issues)
  if not proofs:return {'quality':{'status':'failed','complete':False,'row_count':0,'issue_count':len(issues),'requested_count':len(masters)}}
  quality=dict(proofs[0]);quality.update(status='partial' if issues else 'ready',complete=not issues,row_count=len(proofs),issue_count=len(issues),requested_count=len(masters),
-    observed_at=min(p['observed_at'] for p in proofs),valid_until=min(p['valid_until'] for p in proofs),
+    observed_at=min(p['observed_at'] for p in proofs),
     coverage_start=min(p['coverage_start'] for p in proofs),coverage_end=max(p['coverage_end'] for p in proofs))
  return {'quality':quality}
 

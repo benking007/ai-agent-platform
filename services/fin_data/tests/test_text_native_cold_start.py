@@ -65,8 +65,6 @@ def test_source_window_filters_paging_and_stable_platform_announcement_id(source
 
 def test_latest_corrupt_native_generation_never_returns_old_legacy_rows(source):
  http,factory=source;uri='/api/open-data/v1/text-products/'
- with closing(factory()) as conn:
-  conn.execute('UPDATE open_text_news_batch SET valid_until=0');conn.commit()
  assert http.get(uri+'news').status_code==200
  with closing(factory()) as conn:
   conn.execute("UPDATE open_text_news_batch SET checksum='0'");conn.commit()

@@ -1,7 +1,7 @@
 """Official B-share exclusion proofs; no security-prefix role inference."""
 from __future__ import annotations
 from datetime import datetime,date
-import hashlib,io,json,re,time
+import hashlib,io,json,re
 import httpx
 from open_products.supplementary_cache import _rows
 
@@ -61,7 +61,7 @@ def proven_non_a(conn,symbol):
  except Exception as exc:
   if getattr(exc,'args',())[0:1]==(1146,) or 'no such table: open_base_snapshot' in str(exc):return False
   raise
- if rows and rows[0]['valid_until']>time.time():
+ if rows:
   header=rows[0]
   if hashlib.sha256(header['payload_json'].encode()).hexdigest()!=header['payload_hash']:raise LookupError('Non-A role inventory corrupted')
   body=json.loads(header['payload_json'])
@@ -69,5 +69,5 @@ def proven_non_a(conn,symbol):
  else:
   body=fetch(venue)
   from core.open_platform_bootstrap import save_audit
-  save_audit(conn,'official_b_share',venue,body,ttl=172800)
+  save_audit(conn,'official_b_share',venue,body)
  return symbol in {row['symbol'] for row in body}
