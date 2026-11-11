@@ -643,7 +643,7 @@ BUILTIN_CRON_TASKS = {
         "enabled": 1,
     },
     "open_market_prune_daily": {
-        "label": "开放平台-过期快照与权威表冗余JSON清理（每日 03:30）",
+        "label": "开放平台-已被新快照覆盖的旧版本与权威表冗余JSON清理（每日 03:30）",
         "cron_expr": "30 3 * * *",
         "enabled": 1,
     },
