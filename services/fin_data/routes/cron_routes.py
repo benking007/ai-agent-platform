@@ -10,7 +10,7 @@ build_router()：按需挂载的 cron CRUD 路由。返回 (router, available: b
 - cron_store / scheduler 任一 import 失败 → 返回轻量 stub router（仅一个
   /api/v1/cron/tasks GET，回 _unavailable 标志），available=False。query_api
   据此在 startup hook 跳过 scheduler 启动、shutdown hook 跳过 scheduler 收尾。
-- 全部 import 成功 → 返回完整 9 端点 router，available=True。
+- 全部 import 成功 → 返回完整 router（含只读的 /monitor），available=True。
 
 历史背景：早期版本 cron_routes 也定义过 router + 装饰器，但因为 query_api
 没调 include_router，是 ~110 行死代码——后来改成在 query_api 里 inline
@@ -99,6 +99,7 @@ def build_router() -> Tuple[APIRouter, bool]:
             run_task_now,
             update_task,
         )
+        from cron.monitor import build_monitor, task_logs
         from cron.scheduler import reschedule_task, unschedule_task, validate_cron_expr
     except Exception as e:
         return _build_stub_router(str(e)), False
@@ -218,5 +219,21 @@ def build_router() -> Tuple[APIRouter, bool]:
         if not log:
             return JSONResponse(status_code=404, content={"error": "日志不存在"})
         return log
+
+    @router.get("/monitor")
+    def _cron_monitor(
+        days: int = Query(7, ge=1, le=30, description="失败次数统计最近几天"),
+    ):
+        return build_monitor(days=days)
+
+    @router.get("/monitor/{task_id:int}/logs")
+    def _cron_monitor_logs(
+        task_id: int,
+        limit: int = Query(30, ge=1, le=100, description=DESC_LIMIT),
+    ):
+        data = task_logs(task_id, limit=limit)
+        if data is None:
+            return JSONResponse(status_code=404, content={"error": "任务不存在"})
+        return data
 
     return router, True

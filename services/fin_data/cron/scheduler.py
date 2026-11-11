@@ -121,6 +121,18 @@ def _task_job_id(task_id: int) -> str:
     return f"task_{task_id}"
 
 
+def task_next_run_times() -> Optional[dict[int, Any]]:
+    """cron_tasks 各行在调度器里的下次触发时间；调度器没在跑时返回 None。不会新建调度器。"""
+    if _scheduler is None or not _scheduler.running:
+        return None
+    out: dict[int, Any] = {}
+    for job in _scheduler.get_jobs():
+        prefix, _, raw_id = job.id.partition("_")
+        if prefix == "task" and raw_id.isdigit():
+            out[int(raw_id)] = job.next_run_time
+    return out
+
+
 def validate_cron_expr(cron_expr: str) -> None:
     """与调度器同一套解析；不合法时抛 ValueError。"""
     from apscheduler.triggers.cron import CronTrigger

@@ -51,6 +51,7 @@ jobs:
             tests/test_ifund_source.py \
             tests/test_hsgt_published_window.py \
             tests/test_cron_seed_semantics.py \
+            tests/test_cron_monitor.py \
             tests/test_kaipanla*.py \
             tests/test_product_analysis*.py \
             tests/test_validate_product_analysis.py \
