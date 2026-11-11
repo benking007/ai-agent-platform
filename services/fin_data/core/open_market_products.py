@@ -292,6 +292,93 @@ def latest_window_params(start,end):
     return (iso(start),iso(start),iso(end))
 
 
+HISTORY_ARCHIVE_SCHEMA='market-archive-v1'
+MAX_ASSEMBLED_SNAPSHOTS=400
+MAX_ASSEMBLED_ROWS=200000
+
+
+def history_field(dataset):
+    """Date field of a dataset whose snapshots hold dated history, else None.
+
+    Snapshots of the other datasets are versions of a current state (lists,
+    memberships, realtime): the newest one replaces the older ones.
+    """
+    spec=DATASETS.get(dataset)
+    if not spec or spec[1] is None or spec[2] not in (True,'daily'):return None
+    return spec[1]
+
+
+def _day(value):
+    return date.fromisoformat(iso(value))
+
+
+def _merge_windows(windows):
+    merged=[]
+    for left,right in sorted((_day(a),_day(b)) for a,b in windows):
+        if merged and left<=merged[-1][1]+timedelta(days=1):
+            merged[-1]=(merged[-1][0],max(merged[-1][1],right))
+        else:
+            merged.append((left,right))
+    return [(a.isoformat(),b.isoformat()) for a,b in merged]
+
+
+def _uncovered(window, covered):
+    """Parts of ``window`` (inclusive ISO dates) that no window in ``covered`` contains."""
+    left,right=_day(window[0]),_day(window[1]);gaps=[]
+    for a,b in _merge_windows(covered):
+        a,b=_day(a),_day(b)
+        if b<left or a>right:continue
+        if a>left:gaps.append((left,min(right,a-timedelta(days=1))))
+        left=max(left,b+timedelta(days=1))
+        if left>right:break
+    if left<=right:gaps.append((left,right))
+    return [(a.isoformat(),b.isoformat()) for a,b in gaps]
+
+
+def _in_windows(value, windows):
+    try:day=iso(value)
+    except (TypeError,ValueError):return False
+    return any(a<=day<=b for a,b in windows)
+
+
+def _is_watermark(cur, snapshot_id):
+    cur.execute('SELECT schema_version,coverage_spec FROM open_market_snapshot_meta WHERE snapshot_id=%s',(snapshot_id,))
+    meta=cur.fetchone()
+    if not meta:return False
+    meta=dict(meta)
+    if meta.get('schema_version')=='market-watermark-v1':return True
+    try:return json.loads(meta.get('coverage_spec') or '{}').get('storage_mode')=='canonical_watermark'
+    except Exception:return False
+
+
+def _assembled_history(cur, dataset, subject, start, end, field):
+    """Newest-first union of the snapshots that intersect the requested window.
+
+    A date is answered by the newest snapshot whose window contains it; older
+    snapshots only contribute dates no newer snapshot covers.
+    """
+    cur.execute('SELECT snapshot_id,row_count,provider,start_date,end_date FROM open_market_snapshot '
+                'WHERE dataset=%s AND subject=%s AND start_date<=%s AND end_date>=%s '
+                'ORDER BY captured_at DESC,snapshot_id DESC LIMIT '+str(MAX_ASSEMBLED_SNAPSHOTS+1),
+                (dataset,subject,iso(end),iso(start)))
+    headers=[dict(row) for row in cur.fetchall()]
+    if len(headers)>MAX_ASSEMBLED_SNAPSHOTS:raise ProductUnavailable('Requested history spans too many snapshots')
+    covered=[];rows=[]
+    for header in headers:
+        if header['provider']!=expected_provider(dataset):continue
+        window=(iso(header['start_date']),iso(header['end_date']))
+        gaps=_uncovered(window,covered)
+        if not gaps:continue
+        rows.extend(row for row in _snapshot_rows(cur,dataset,subject,header) if _in_windows(row.get(field),gaps))
+        if len(rows)>MAX_ASSEMBLED_ROWS:raise ProductUnavailable('Requested history exceeds bounded size')
+        covered.append(window)
+    # The answer must run from the requested start without holes; only the tail
+    # may stop before the requested end (the newest data collected so far).
+    inside=_merge_windows([(max(a,iso(start)),min(b,iso(end))) for a,b in covered if a<=iso(end) and b>=iso(start)])
+    if not inside or inside[0][0]!=iso(start) or len(inside)>1:raise ProductUnavailable('No complete source snapshot')
+    return rows
+
+
 def snapshot(dataset, subject, start, end, *, connection=None):
     owned=connection is None
     conn=connection or get_connection()
@@ -300,39 +387,31 @@ def snapshot(dataset, subject, start, end, *, connection=None):
         cur.execute('SELECT snapshot_id,row_count,provider,start_date,end_date FROM open_market_snapshot WHERE dataset=%s AND subject=%s AND '+LATEST_WINDOW,
                     (dataset,subject,*latest_window_params(start,end)))
         header=cur.fetchone()
+        field=history_field(dataset)
+        if field and (not header or iso(header['end_date'])<iso(end)):
+            return _assembled_history(cur,dataset,subject,start,end,field)
         if not header or header['provider']!=expected_provider(dataset):raise ProductUnavailable('No complete source snapshot')
-        if type(header['row_count']) is not int or not 0<=header['row_count']<=200000:raise ProductUnavailable('Invalid snapshot manifest size')
-        cur.execute('SELECT schema_version,coverage_spec FROM open_market_snapshot_meta WHERE snapshot_id=%s',(header['snapshot_id'],))
-        meta=cur.fetchone()
-        is_watermark=False
-        if meta:
-            meta_dict=dict(meta)
-            if meta_dict.get('schema_version')=='market-watermark-v1':
-                is_watermark=True
-            else:
-                try:
-                    cov=json.loads(meta_dict.get('coverage_spec') or '{}')
-                    is_watermark=cov.get('storage_mode')=='canonical_watermark'
-                except Exception:
-                    is_watermark=False
-        if is_watermark and dataset in CANONICAL_BACKED_DATASETS:
-            rows=canonical_dataset_rows(dataset,subject,header['start_date'],header['end_date'])
-            if header['row_count']>0 and not rows:
-                raise ProductUnavailable('Canonical authority missing attested watermark rows')
-            return rows
-        from core.db_config import is_mysql
-        byte_length='LENGTH(payload)' if is_mysql() else 'LENGTH(CAST(payload AS BLOB))'
-        cur.execute('SELECT COUNT(*) AS n,COALESCE(SUM('+byte_length+'),0) AS bytes FROM open_market_record WHERE snapshot_id=%s',(header['snapshot_id'],))
-        measured=cur.fetchone()
-        if measured['n']!=header['row_count'] or measured['bytes']>MAX_SNAPSHOT_BYTES:raise ProductUnavailable('Snapshot exceeds bounded size')
-        cur.execute('SELECT record_key,payload,payload_hash FROM open_market_record WHERE snapshot_id=%s ORDER BY record_key',(header['snapshot_id'],))
-        records=[]
-        for row in cur.fetchall():
-            records.append(verified_payload(header['snapshot_id'],row))
-        if len(records)!=header['row_count']:raise ProductUnavailable('Snapshot row count mismatch')
-        return records
+        return _snapshot_rows(cur,dataset,subject,dict(header))
     finally:
         if owned:conn.close()
+
+
+def _snapshot_rows(cur, dataset, subject, header):
+    if type(header['row_count']) is not int or not 0<=header['row_count']<=200000:raise ProductUnavailable('Invalid snapshot manifest size')
+    if dataset in CANONICAL_BACKED_DATASETS and _is_watermark(cur,header['snapshot_id']):
+        rows=canonical_dataset_rows(dataset,subject,header['start_date'],header['end_date'])
+        if header['row_count']>0 and not rows:
+            raise ProductUnavailable('Canonical authority missing attested watermark rows')
+        return rows
+    from core.db_config import is_mysql
+    byte_length='LENGTH(payload)' if is_mysql() else 'LENGTH(CAST(payload AS BLOB))'
+    cur.execute('SELECT COUNT(*) AS n,COALESCE(SUM('+byte_length+'),0) AS bytes FROM open_market_record WHERE snapshot_id=%s',(header['snapshot_id'],))
+    measured=cur.fetchone()
+    if measured['n']!=header['row_count'] or measured['bytes']>MAX_SNAPSHOT_BYTES:raise ProductUnavailable('Snapshot exceeds bounded size')
+    cur.execute('SELECT record_key,payload,payload_hash FROM open_market_record WHERE snapshot_id=%s ORDER BY record_key',(header['snapshot_id'],))
+    records=[verified_payload(header['snapshot_id'],row) for row in cur.fetchall()]
+    if len(records)!=header['row_count']:raise ProductUnavailable('Snapshot row count mismatch')
+    return records
 
 
 def verify_written_snapshot(snapshot_id, *, sample=VERIFY_SAMPLE_RECORDS, connection=None):
@@ -362,8 +441,67 @@ def verify_written_snapshot(snapshot_id, *, sample=VERIFY_SAMPLE_RECORDS, connec
         if owned:conn.close()
 
 
+def _archive_meta(dataset, subject, start, end, watermark):
+    coverage={'start':start,'end':end,'scope':subject,'complete_provider_window':True,'history_archive':True,
+              'historical_point_in_time':False,**({'storage_mode':'canonical_watermark'} if watermark else {})}
+    return (DATASETS[dataset][0],json.dumps(DATASET_UNITS.get(dataset,{}),ensure_ascii=False),json.dumps(coverage,ensure_ascii=False),
+            'market-watermark-v1' if watermark else HISTORY_ARCHIVE_SCHEMA)
+
+
+def _archive_rows(cur, dataset, subject, snap, gap, archive, field):
+    """Move the rows of ``snap`` dated inside ``gap`` into the per-subject archive.
+
+    Returns the archive header, or None when the archive would exceed the
+    snapshot bounds (the caller then keeps ``snap`` as it is).
+    """
+    watermark=dataset in CANONICAL_BACKED_DATASETS
+    moved={}
+    if not watermark:
+        cur.execute('SELECT record_key,payload,payload_hash FROM open_market_record WHERE snapshot_id=%s',(snap['snapshot_id'],))
+        for row in cur.fetchall():
+            payload=verified_payload(snap['snapshot_id'],row)
+            if _in_windows(payload.get(field),[gap]):
+                raw=row['payload'];moved[hashlib.sha256(('archive\n'+raw).encode()).hexdigest()]=raw
+    start=min(gap[0],iso(archive['start_date'])) if archive else gap[0]
+    end=max(gap[1],iso(archive['end_date'])) if archive else gap[1]
+    if archive is None:
+        archive={'snapshot_id':uuid.uuid4().hex,'dataset':dataset,'subject':subject,'start_date':start,'end_date':end,
+                 'row_count':0,'captured_at':snap['captured_at'],'provider':snap['provider'],'archive':True}
+        cur.execute('INSERT INTO open_market_snapshot (snapshot_id,dataset,subject,start_date,end_date,captured_at,row_count,provider) VALUES (%s,%s,%s,%s,%s,%s,%s,%s)',
+                    (archive['snapshot_id'],dataset,subject,start,end,snap['captured_at'],0,snap['provider']))
+        cur.execute('INSERT INTO open_market_snapshot_meta (snapshot_id,provider_api,unit_spec,coverage_spec,schema_version) VALUES (%s,%s,%s,%s,%s)',
+                    (archive['snapshot_id'],*_archive_meta(dataset,subject,start,end,watermark)))
+    if moved:
+        marks=','.join('%s' for _ in moved)
+        cur.execute('SELECT record_key FROM open_market_record WHERE snapshot_id=%s AND record_key IN ('+marks+')',(archive['snapshot_id'],*moved))
+        for row in cur.fetchall():moved.pop(row['record_key'],None)
+    if archive['row_count']+len(moved)>200000:return None
+    from core.db_config import is_mysql
+    byte_length='LENGTH(payload)' if is_mysql() else 'LENGTH(CAST(payload AS BLOB))'
+    cur.execute('SELECT COALESCE(SUM('+byte_length+'),0) AS bytes FROM open_market_record WHERE snapshot_id=%s',(archive['snapshot_id'],))
+    if int(dict(cur.fetchone())['bytes'])+sum(len(raw.encode()) for raw in moved.values())>MAX_SNAPSHOT_BYTES:return None
+    identity=archive['snapshot_id']
+    rows=[(identity,key,raw,hashlib.sha256((identity+'\n'+key+'\n'+raw).encode()).hexdigest()) for key,raw in moved.items()]
+    for index in range(0,len(rows),RECORD_INSERT_BATCH):cur.executemany(RECORD_INSERT_SQL,rows[index:index+RECORD_INSERT_BATCH])
+    captured=max(str(archive['captured_at']),str(snap['captured_at']))
+    archive.update(start_date=start,end_date=end,row_count=archive['row_count']+len(moved),captured_at=captured)
+    cur.execute('UPDATE open_market_snapshot SET start_date=%s,end_date=%s,row_count=%s,captured_at=%s WHERE snapshot_id=%s',
+                (start,end,archive['row_count'],captured,identity))
+    _,_,coverage,schema=_archive_meta(dataset,subject,start,end,watermark)
+    cur.execute('UPDATE open_market_snapshot_meta SET coverage_spec=%s,schema_version=%s WHERE snapshot_id=%s',(coverage,schema,identity))
+    return archive
+
+
 def prune_snapshots(*, max_age_hours=48, keep_latest=1, drop_canonical_records=True, conn=None, commit=True):
-    """Prune superseded snapshots and redundant JSON rows for canonical-backed datasets."""
+    """Delete snapshots that newer ones fully supersede; never the only copy of a date.
+
+    Datasets without dated history (lists, memberships, realtime) keep only the
+    newest versions. For dated datasets an older snapshot is deleted when newer
+    snapshots cover its whole window. When they cover only part of it (a rolling
+    window that moved forward), the uncovered dates move into one archive
+    snapshot per (dataset, subject) first. Retention is a business decision: this
+    function never drops a date that no newer snapshot holds.
+    """
     if keep_latest < 1:
         raise ValueError('keep_latest must be at least 1')
     owned = conn is None
@@ -371,12 +509,22 @@ def prune_snapshots(*, max_age_hours=48, keep_latest=1, drop_canonical_records=T
     deleted_snapshots = 0
     deleted_records = 0
     converted_watermarks = 0
+    archived_snapshots = 0
     try:
         if commit:
             conn.execute('BEGIN')
         cur = conn.cursor()
-        cur.execute('SELECT snapshot_id, dataset, subject, start_date, end_date, row_count, captured_at FROM open_market_snapshot ORDER BY dataset, subject, captured_at DESC, snapshot_id DESC')
-        all_snaps = [dict(r) for r in cur.fetchall()]
+        cur.execute('SELECT s.snapshot_id, s.dataset, s.subject, s.start_date, s.end_date, s.row_count, s.captured_at, s.provider, m.coverage_spec '
+                    'FROM open_market_snapshot s LEFT JOIN open_market_snapshot_meta m ON m.snapshot_id=s.snapshot_id '
+                    'ORDER BY s.dataset, s.subject, s.captured_at DESC, s.snapshot_id DESC')
+        all_snaps = []
+        for row in cur.fetchall():
+            snap = dict(row)
+            try:
+                snap['archive'] = bool(json.loads(snap.pop('coverage_spec') or '{}').get('history_archive'))
+            except Exception:
+                snap['archive'] = False
+            all_snaps.append(snap)
         by_scope: dict[tuple[str, str], list[dict]] = {}
         for snap in all_snaps:
             by_scope.setdefault((snap['dataset'], snap['subject']), []).append(snap)
@@ -384,22 +532,49 @@ def prune_snapshots(*, max_age_hours=48, keep_latest=1, drop_canonical_records=T
         now = datetime.now(timezone.utc)
         stale_ids: list[str] = []
         retained_snaps: list[dict] = []
-        for (_ds, _subj), group in by_scope.items():
-            for idx, snap in enumerate(group):
-                if idx < keep_latest:
+
+        def recent(snap):
+            if max_age_hours is None or max_age_hours <= 0:
+                return False
+            try:
+                stamp = datetime.fromisoformat(str(snap['captured_at']).replace('Z', '+00:00'))
+                if stamp.tzinfo is None:
+                    stamp = stamp.replace(tzinfo=timezone.utc)
+                return (now - stamp).total_seconds() < max_age_hours * 3600
+            except Exception:
+                return False
+
+        for (ds, subj), group in by_scope.items():
+            field = history_field(ds)
+            archive = next((snap for snap in group if snap['archive']), None) if field else None
+            covered = [(iso(archive['start_date']), iso(archive['end_date']))] if archive else []
+            versions = [snap for snap in group if not (field and snap['archive'])]
+            for idx, snap in enumerate(versions):
+                window = (iso(snap['start_date']), iso(snap['end_date']))
+                if idx < keep_latest or recent(snap):
                     retained_snaps.append(snap)
+                    covered.append(window)
                     continue
-                if max_age_hours is not None and max_age_hours > 0:
-                    try:
-                        stamp = datetime.fromisoformat(str(snap['captured_at']).replace('Z', '+00:00'))
-                        if stamp.tzinfo is None:
-                            stamp = stamp.replace(tzinfo=timezone.utc)
-                        if (now - stamp).total_seconds() < max_age_hours * 3600:
-                            retained_snaps.append(snap)
-                            continue
-                    except Exception:
-                        pass
-                stale_ids.append(snap['snapshot_id'])
+                if field is None:
+                    stale_ids.append(snap['snapshot_id'])
+                    continue
+                gaps = _uncovered(window, covered)
+                if not gaps:
+                    stale_ids.append(snap['snapshot_id'])
+                    continue
+                if gaps != [window] and len(gaps) == 1 and (archive is None or not _uncovered(
+                        (min(gaps[0][0], iso(archive['start_date'])), max(gaps[0][1], iso(archive['end_date']))),
+                        [gaps[0], (iso(archive['start_date']), iso(archive['end_date']))])):
+                    updated = _archive_rows(cur, ds, subj, snap, gaps[0], archive, field)
+                    if updated is not None:
+                        if archive is None:
+                            archived_snapshots += 1
+                        archive = updated
+                        covered.append(gaps[0])
+                        stale_ids.append(snap['snapshot_id'])
+                        continue
+                retained_snaps.append(snap)
+                covered.append(window)
 
         for sid in stale_ids:
             cur.execute('SELECT COUNT(*) AS n FROM open_market_record WHERE snapshot_id=%s', (sid,))
@@ -445,6 +620,7 @@ def prune_snapshots(*, max_age_hours=48, keep_latest=1, drop_canonical_records=T
             'deleted_snapshots': deleted_snapshots,
             'deleted_records': deleted_records,
             'converted_canonical_watermarks': converted_watermarks,
+            'created_history_archives': archived_snapshots,
         }
     except BaseException:
         if commit:
