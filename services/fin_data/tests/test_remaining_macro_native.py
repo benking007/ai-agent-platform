@@ -72,8 +72,8 @@ def test_real_pdf_archive_content_and_sparse_vector_retrieval(local,monkeypatch,
 def test_latest_archive_is_served_past_ttl(local,monkeypatch):
     clock=[1800000000];monkeypatch.setattr(a.time,'time',lambda:clock[0])
     metadata={'announcementId':258473,'guid':'1225660121','title':'投资者关系活动记录表','date':'2026-11-05'}
-    a.publish(local,metadata,(ROOT/'cninfo_pdf').read_bytes(),ttl=1000)
-    clock[0]+=1;a.publish(local,metadata,(ROOT/'cninfo_pdf').read_bytes(),ttl=2);clock[0]+=3
+    a.publish(local,metadata,(ROOT/'cninfo_pdf').read_bytes())
+    clock[0]+=1;a.publish(local,metadata,(ROOT/'cninfo_pdf').read_bytes());clock[0]+=3
     assert a.read(local,169,{'announcementId':258473})['total']>0
 
 

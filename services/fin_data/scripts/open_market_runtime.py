@@ -44,10 +44,10 @@ def quality(rows,start,end,source,method,*,observed_at,ttl_seconds=172800,**extr
         parsed=datetime.fromisoformat(stamp.replace('Z','+00:00'))
         if parsed.tzinfo is None:parsed=parsed.replace(tzinfo=timezone.utc)
         stamp=parsed.timestamp()
-    if not isinstance(stamp,(int,float)) or isinstance(stamp,bool) or not math.isfinite(stamp) or stamp<=0 or not 0<ttl_seconds<=172800:raise ValueError('Source observation epoch required')
+    if not isinstance(stamp,(int,float)) or isinstance(stamp,bool) or not math.isfinite(stamp) or stamp<=0:raise ValueError('Source observation epoch required')
     return {'quality':{'status':'ready','complete':True,'row_count':rows,'verified_empty':rows==0,
                        'coverage_start':start,'coverage_end':end,'source':source,'method_version':method,
-                       'observed_at':stamp,'valid_until':stamp+ttl_seconds,**extra}}
+                       'observed_at':stamp,**extra}}
 
 
 def snapshot_observed(snapshot_id):
@@ -141,11 +141,9 @@ def collect_market(dataset,subject,start,end):
         for row in rows:
             stamp=datetime.fromisoformat(str(row.get('trade_time') or '').replace('Z','+00:00'))
             if stamp.tzinfo is None:stamp=stamp.replace(tzinfo=timezone(timedelta(hours=8)))
-            if stamp.date().isoformat()!=session or stamp>current+timedelta(seconds=5):raise ValueError('Realtime source session invalid')
-            if intraday and (current-stamp).total_seconds()>180:raise ValueError('Provider realtime quote already expired')
+            if stamp>current+timedelta(seconds=5):raise ValueError('Realtime source timestamp is in the future')
             stamps.append(stamp.timestamp())
         if not stamps:raise ValueError('Empty realtime source')
-        if intraday:result['quality']['valid_until']=min(result['quality']['valid_until'],min(stamps)+180)
     return result
 
 

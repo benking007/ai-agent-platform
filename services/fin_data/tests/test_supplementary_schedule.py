@@ -139,15 +139,15 @@ def test_failure_redacts_the_token(monkeypatch, tmp_path, capsys):
     assert "[redacted]" in captured
 
 
-def test_refresh_keeps_expiring_batches_ahead_of_missing_scopes():
+def test_refresh_fills_missing_scopes_before_the_oldest_batch():
     from open_products.supplementary_schedule import refresh_order
 
     ordered = refresh_order([
-        {"code": "c", "valid_until": None},
-        {"code": "a", "valid_until": 30},
-        {"code": "b", "valid_until": 10},
+        {"code": "c"},
+        {"code": "a", "recorded_at": 30},
+        {"code": "b", "recorded_at": 10},
     ])
-    assert [item["code"] for item in ordered] == ["b", "a", "c"]
+    assert [item["code"] for item in ordered] == ["c", "b", "a"]
 
 
 def test_completed_session_days_skip_the_open_day_and_weekends():

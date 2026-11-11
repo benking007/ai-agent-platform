@@ -10,8 +10,8 @@ from .remaining_worker import quality
 def collect(conn,announcement_id):
  rows=cache._rows(conn,'SELECT a.* FROM open_announcement_archive a WHERE a.announcement_id=%s AND '+archive.LATEST+' LIMIT 2',(announcement_id,))
  if len(rows)!=1:raise LookupError('Issuer PDF must first be archived/verified')
- archive._verify(conn,rows);body=archive._body(rows[0]);result=chain.publish(conn,body,ttl=min(604800,max(1,rows[0]['valid_until']-archive.time.time())))
- return quality(result['row_count'],result['coverage_start'],result['coverage_end'],body.get('sourceUrl') or 'verified issuer PDF','issuer-explicit-product-material-channel-v1',observed_at=result['observed_at'],valid_until=result['valid_until'])
+ archive._verify(conn,rows);body=archive._body(rows[0]);result=chain.publish(conn,body)
+ return quality(result['row_count'],result['coverage_start'],result['coverage_end'],body.get('sourceUrl') or 'verified issuer PDF','issuer-explicit-product-material-channel-v1',observed_at=result['observed_at'])
 
 
 def universe(conn):

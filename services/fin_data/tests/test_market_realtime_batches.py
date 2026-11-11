@@ -36,7 +36,7 @@ def test_exact_batch_clock_and_industry_reuse_local_payload(source):
     calls=[]
     def call(api,**kwargs):calls.append((api,kwargs));return [quote()]
     result=rt.collect('a','000001.SZ',call=call,clock=clock())['quality']
-    assert result['row_count']==1 and result['valid_until']<=clock()[0].timestamp()+180
+    assert result['row_count']==1 and result['observed_at']>0
     assert calls[0][0]=='rt_k' and 'trade_time' in calls[0][1]['fields']
     assert rt.latest_quotes('rt_stock',['000001.SZ'])['000001.SZ']['close']==11
     # No upstream reader fallback; changing a checksum never revives old rows.
@@ -45,13 +45,19 @@ def test_exact_batch_clock_and_industry_reuse_local_payload(source):
     with pytest.raises(store.ProductUnavailable,match='integrity'):rt.latest_quotes('rt_stock',['000001.SZ'])
 
 
-@pytest.mark.parametrize('rows',[[],[quote(),quote()],[quote('900001.SH')],[quote(seconds=181)]])
+@pytest.mark.parametrize('rows',[[],[quote(),quote()],[quote('900001.SH')]])
 def test_failed_batch_never_publishes_any_scope(source,rows):
     _,path=source
     with pytest.raises((ValueError,store.ProductUnavailable)):
         rt.collect('a','000001.SZ',call=lambda *a,**k:rows,clock=clock())
     with closing(get_connection(db_path=path)) as conn:
         assert conn.execute('SELECT COUNT(*) AS n FROM open_market_snapshot').fetchone()['n']==0
+
+
+def test_old_intraday_tick_is_stored_with_its_own_time(source):
+    result=rt.collect('a','000001.SZ',call=lambda *a,**k:[quote(seconds=181)],clock=clock())['quality']
+    assert result['row_count']==1
+    assert rt.latest_quotes('rt_stock',['000001.SZ'])['000001.SZ']['close']==11
 
 
 def test_sql_failure_on_second_member_rolls_back_first(source,monkeypatch):
@@ -128,7 +134,7 @@ def test_full_feed_keeps_other_roles_fresh_when_one_missing_and_rejects_old_role
 def test_full_feed_all_governed_roles_ready_and_true_expiry(source):
     result=rt.collect_feed('a',call=lambda *a,**k:[quote(seconds=60)],clock=clock())['quality']
     assert result['status']=='ready' and result['complete']
-    assert result['valid_until']-result['observed_at']<=121
+    assert result['observed_at']>0
     assert rt.latest_quotes('rt_stock',['000001.SZ'])['000001.SZ']['close']==11
 
 
@@ -150,7 +156,7 @@ def test_aged_member_tick_is_served_alongside_fresh_member(source,monkeypatch):
     with closing(get_connection(db_path=path)) as conn:
         conn.execute("INSERT INTO core_instruments VALUES(20,'600519.SH','600519','茅台','SH','equity','active',0,'CNY','L')");conn.commit()
     result=rt.collect_feed('a',call=lambda *a,**k:[quote(),quote('600519.SH',seconds=178)],clock=clock())['quality']
-    assert result['valid_until']-result['observed_at']<3
+    assert result['covered_scopes']==2
     original=rt.time.time
     monkeypatch.setattr(rt.time,'time',lambda:original()+4)
     assert rt.latest_quotes('rt_stock',['000001.SZ'])['000001.SZ']['close']==11
@@ -170,9 +176,9 @@ def test_realtime_retention_removes_expired_generations_only(source):
         conn.execute('UPDATE open_market_snapshot SET captured_at=%s',((datetime.now(timezone.utc)-timedelta(seconds=400)).isoformat(),));conn.commit()
     rt.collect_feed('a',call=lambda *a,**k:[quote()],clock=clock())
     with closing(get_connection(db_path=path)) as conn:
-        assert conn.execute("SELECT COUNT(*) AS n FROM open_market_snapshot WHERE dataset IN ('rt_stock','rt_feed_stock')").fetchone()['n']==2
+        assert conn.execute("SELECT COUNT(*) AS n FROM open_market_snapshot WHERE dataset IN ('rt_stock','rt_feed_stock')").fetchone()['n']==4
         assert conn.execute("SELECT COUNT(*) AS n FROM open_market_snapshot WHERE dataset='stock_names'").fetchone()['n']==1
-        assert conn.execute('SELECT COUNT(*) AS n FROM open_market_record').fetchone()['n']==2
+        assert conn.execute('SELECT COUNT(*) AS n FROM open_market_record').fetchone()['n']==4
 
 
 def test_validation_uses_clock_after_network_response(source,monkeypatch):

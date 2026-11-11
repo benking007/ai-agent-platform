@@ -202,7 +202,7 @@ def listing_transfers(raw,year,authority):
  return result
 
 
-def publish(conn,n,records,source,evidence,*,ttl=86400,as_of=None):
+def publish(conn,n,records,source,evidence,*,as_of=None):
  if n==104 and as_of is None:raise ValueError('Actual target-list as-of date required')
  observed=observed_date(as_of) if as_of else None
  grouped={}
@@ -212,10 +212,10 @@ def publish(conn,n,records,source,evidence,*,ttl=86400,as_of=None):
   for code,rows in grouped.items():
    field=PROFILES[n].get('date');days=[row['data'][field] for row in rows] if field else [observed]
    proofs.append(cache.publish(conn,n,rows,scope_kind='stock',scope_key=code,start=min(days),end=max(days),source=source,
-      method=METHOD,evidence=evidence,units={'share_counts':'shares','conversionRatePct':'percent','history':'observed exact records, not exhaustive vendor history'},ttl=ttl,commit=False))
+      method=METHOD,evidence=evidence,units={'share_counts':'shares','conversionRatePct':'percent','history':'observed exact records, not exhaustive vendor history'},commit=False))
   if not proofs:raise ValueError('No verified source facts')
   conn.commit()
  except BaseException:conn.rollback();raise
  return {'quality':{'status':'ready','complete':True,'row_count':len(records),'coverage_start':min(p['window_start'] for p in proofs) if 'window_start' in proofs[0] else min([row['data'][PROFILES[n]['date']] for row in records]) if PROFILES[n].get('date') else observed,
  'coverage_end':max([row['data'][PROFILES[n]['date']] for row in records]) if PROFILES[n].get('date') else observed,
- 'source':source,'method_version':METHOD,'observed_at':min(p['observed_at'] for p in proofs),'valid_until':min(p['valid_until'] for p in proofs)}}
+ 'source':source,'method_version':METHOD,'observed_at':min(p['observed_at'] for p in proofs)}}

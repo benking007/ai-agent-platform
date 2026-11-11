@@ -32,7 +32,7 @@ CREATE TABLE IF NOT EXISTS job_config(job TEXT PRIMARY KEY, spec_hash TEXT NOT N
   synced_at REAL NOT NULL, expected_scopes INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS scope_work(job TEXT NOT NULL, scope TEXT NOT NULL, context TEXT NOT NULL,
   active INTEGER NOT NULL, next_at REAL NOT NULL, lease TEXT, lease_until REAL, attempts INTEGER NOT NULL DEFAULT 0,
-  last_success REAL, valid_until REAL, coverage_start TEXT, coverage_end TEXT, row_count INTEGER,
+  last_success REAL, coverage_start TEXT, coverage_end TEXT, row_count INTEGER,
   source TEXT, method_version TEXT, error TEXT, PRIMARY KEY(job,scope));
 CREATE INDEX IF NOT EXISTS ix_scope_due ON scope_work(active,next_at,lease_until);
 CREATE TABLE IF NOT EXISTS audit(id TEXT PRIMARY KEY, job TEXT NOT NULL,scope TEXT NOT NULL,
@@ -58,8 +58,6 @@ def read_manifest(filename):
             raise ValueError("invalid job identity")
         if not 1 <= spec["interval_seconds"] <= 31_536_000 or not 1 <= spec["ttl_seconds"] <= 31_536_000:
             raise ValueError("invalid collection cadence")
-        if spec["interval_seconds"] >= spec["ttl_seconds"]:
-            raise ValueError("refresh interval must precede expiry")
         if not isinstance(spec.get("products"), list) or any(type(n) is not int or not 1 <= n <= 300 for n in spec["products"]):
             raise ValueError("invalid product list")
         if not isinstance(spec.get("command"), list) or not 2 <= len(spec["command"]) <= 50:
@@ -270,6 +268,9 @@ class Controller:
         with self.connect() as conn:
             conn.executescript(DDL)
             columns = {row[1] for row in conn.execute('PRAGMA table_info(scope_work)')}
+            if 'valid_until' in columns:
+                conn.execute('ALTER TABLE scope_work DROP COLUMN valid_until')
+                columns = {row[1] for row in conn.execute('PRAGMA table_info(scope_work)')}
             if 'result_state' not in columns:
                 conn.execute("ALTER TABLE scope_work ADD COLUMN result_state TEXT NOT NULL DEFAULT 'pending'")
             columns = {row[1] for row in conn.execute('PRAGMA table_info(job_config)')}
@@ -355,10 +356,10 @@ class Controller:
                              "ON CONFLICT(job,scope) DO UPDATE SET active=1,context=excluded.context",
                              (job["id"], identity, context, now))
                 if previous and old_role != new_role:
-                    conn.execute("UPDATE scope_work SET next_at=?,valid_until=0,lease=NULL,lease_until=NULL,result_state='pending' WHERE job=? AND scope=?",
+                    conn.execute("UPDATE scope_work SET next_at=?,last_success=NULL,lease=NULL,lease_until=NULL,result_state='pending' WHERE job=? AND scope=?",
                                  (now, job['id'], identity))
             if changed:
-                conn.execute("UPDATE scope_work SET next_at=?,valid_until=0,lease=NULL,lease_until=NULL WHERE job=?", (now, job["id"]))
+                conn.execute("UPDATE scope_work SET next_at=?,last_success=NULL,lease=NULL,lease_until=NULL,result_state='pending' WHERE job=?", (now, job["id"]))
             conn.execute("INSERT INTO job_config(job,spec_hash,universe_hash,synced_at,expected_scopes,universe_metadata) VALUES(?,?,?,?,?,?) ON CONFLICT(job) DO UPDATE SET "
                          "spec_hash=excluded.spec_hash,universe_hash=excluded.universe_hash,synced_at=excluded.synced_at,expected_scopes=excluded.expected_scopes,universe_metadata=excluded.universe_metadata",
                          (job["id"], spec_hash, universe_hash, now, len(prepared), canonical(metadata)))
@@ -381,15 +382,17 @@ class Controller:
                 blocked = False
                 scope_conditions, scope_params = [], []
                 valid_dependency = "(d.error IS NULL)"
+                fresh_state = "d.result_state='ready'"
                 if job.get('accept_verified_absence') is True:
                     valid_dependency = "(d.error IS NULL OR d.result_state IN ('not_disclosed','not_applicable'))"
+                    fresh_state = "d.result_state IN ('ready','not_disclosed','not_applicable')"
                 for dependency in job["depends_on"]:
                     if job.get('universe', 'global') != 'global' and self.jobs[dependency].get('universe', 'global') != 'global' and job.get('dependency_mode', 'scope') != 'all':
-                        scope_conditions.append('EXISTS(SELECT 1 FROM scope_work d WHERE d.job=? AND d.scope=w.scope AND d.active=1 AND d.valid_until>? AND '+valid_dependency+')')
-                        scope_params.extend((dependency, now))
+                        scope_conditions.append('EXISTS(SELECT 1 FROM scope_work d WHERE d.job=? AND d.scope=w.scope AND d.active=1 AND '+fresh_state+' AND '+valid_dependency+')')
+                        scope_params.append(dependency)
                         continue
-                    state = conn.execute("SELECT COUNT(*) AS n,SUM(CASE WHEN d.valid_until>? AND "+valid_dependency+" THEN 1 ELSE 0 END) AS fresh "
-                                         "FROM scope_work d WHERE job=? AND active=1", (now, dependency)).fetchone()
+                    state = conn.execute("SELECT COUNT(*) AS n,SUM(CASE WHEN "+fresh_state+" AND "+valid_dependency+" THEN 1 ELSE 0 END) AS fresh "
+                                         "FROM scope_work d WHERE job=? AND active=1", (dependency,)).fetchone()
                     dependency_config = conn.execute("SELECT expected_scopes,synced_at FROM job_config WHERE job=?", (dependency,)).fetchone()
                     if (dependency_config is None or now - dependency_config['synced_at'] > 86400
                             or not state["n"] or state["n"] != dependency_config['expected_scopes'] or state["n"] != state["fresh"]):
@@ -430,12 +433,9 @@ class Controller:
                                  job.get("timeout_seconds", 180), self.stopped)
             quality = result.get("quality", result)
             if quality.get('status') in {'not_disclosed', 'not_applicable'} and quality.get('complete') is True and quality.get('evidence'):
-                observed, expiry = quality.get('observed_at'), quality.get('valid_until')
-                if job.get('require_source_expiry') or observed is not None or expiry is not None:
-                    if any(type(value) not in (int, float) or not math.isfinite(value) for value in (observed, expiry)):
-                        raise ValueError('collector_missing_absence_expiry')
-                    if observed > self.clock() + 5 or min(expiry, observed + job['ttl_seconds']) <= self.clock() or expiry <= observed:
-                        raise ValueError('collector_absence_expired_or_clock_invalid')
+                observed = quality.get('observed_at')
+                if observed is not None and (type(observed) not in (int, float) or isinstance(observed, bool) or not math.isfinite(observed) or observed > self.clock() + 5):
+                    raise ValueError('collector_absence_clock_invalid')
                 result_state = quality['status']
                 raise RuntimeError('source_' + result_state)
             partial = quality.get('status') == 'partial' and quality.get('complete') is False
@@ -450,12 +450,9 @@ class Controller:
                 raise ValueError("reversed_quality_window")
             if not quality.get("source") or not quality.get("method_version"):
                 raise ValueError("collector_missing_provenance")
-            observed, expiry = quality.get('observed_at'), quality.get('valid_until')
-            if job.get('require_source_expiry') or observed is not None or expiry is not None:
-                if any(type(value) not in (int, float) or not math.isfinite(value) for value in (observed, expiry)):
-                    raise ValueError('collector_missing_source_expiry')
-                if observed > self.clock() + 5 or min(expiry, observed + job['ttl_seconds']) <= self.clock() or expiry <= observed:
-                    raise ValueError('collector_source_expired_or_clock_invalid')
+            observed = quality.get('observed_at')
+            if observed is not None and (type(observed) not in (int, float) or isinstance(observed, bool) or not math.isfinite(observed) or observed > self.clock() + 5):
+                raise ValueError('collector_source_clock_invalid')
             result_state = 'partial' if partial else 'ready'
         except Exception as exc:
             # No provider payload, credentials, command args or stderr are logged.
@@ -474,17 +471,14 @@ class Controller:
             if error:
                 attempts = current["attempts"] + 1
                 retry = job['interval_seconds'] if result_state in {'not_disclosed', 'not_applicable'} else min(job["interval_seconds"], 3600, 5 * 2 ** min(attempts, 9))
-                absence_expiry = min(quality.get('valid_until', completed + job['ttl_seconds']), quality.get('observed_at', completed) + job['ttl_seconds']) if result_state in {'not_disclosed', 'not_applicable'} else 0
-                conn.execute("UPDATE scope_work SET lease=NULL,lease_until=NULL,next_at=?,attempts=?,error=?,result_state=?,valid_until=? WHERE job=? AND scope=?",
-                             (min(completed + retry, max(completed + 1, absence_expiry - min(60, job["ttl_seconds"] / 3))) if absence_expiry else completed + retry, attempts, error, result_state, absence_expiry, item["job"], item["scope"]))
+                conn.execute("UPDATE scope_work SET lease=NULL,lease_until=NULL,next_at=?,attempts=?,error=?,result_state=? WHERE job=? AND scope=?",
+                             (completed + retry, attempts, error, result_state, item["job"], item["scope"]))
             else:
-                source_expiry = quality.get('valid_until', completed + job['ttl_seconds'])
-                effective_expiry = min(source_expiry, quality.get('observed_at', completed) + job['ttl_seconds'])
-                conn.execute("UPDATE scope_work SET lease=NULL,lease_until=NULL,next_at=?,attempts=0,error=?,result_state=?,last_success=?,valid_until=?,"
+                conn.execute("UPDATE scope_work SET lease=NULL,lease_until=NULL,next_at=?,attempts=0,error=?,result_state=?,last_success=?,"
                              "coverage_start=?,coverage_end=?,row_count=?,source=?,method_version=? WHERE job=? AND scope=?",
-                             (completed + job["interval_seconds"] if result_state == "partial" else min(completed + job["interval_seconds"], max(completed + 1, effective_expiry - min(60, job["ttl_seconds"] / 3))),
+                             (completed + job["interval_seconds"],
                               'source_partial' if result_state == 'partial' else None, result_state,
-                              quality.get('observed_at', completed), effective_expiry, quality["coverage_start"],
+                              quality.get('observed_at', completed), quality["coverage_start"],
                               quality["coverage_end"], quality["row_count"], quality["source"], quality["method_version"], item["job"], item["scope"]))
             conn.execute("INSERT INTO audit VALUES(?,?,?,?,?,?,?)", (uuid.uuid4().hex, item["job"], item["scope"], now, completed,
                                                                      "failed" if error else result_state if result_state == "partial" else "succeeded", error))
@@ -504,8 +498,8 @@ class Controller:
         with self.connect() as conn:
             for name, job in self.jobs.items():
                 config = conn.execute("SELECT * FROM job_config WHERE job=?", (name,)).fetchone()
-                counts = conn.execute("SELECT COUNT(*) AS n,SUM(CASE WHEN valid_until>? AND error IS NULL THEN 1 ELSE 0 END) AS fresh "
-                    "FROM scope_work WHERE job=? AND active=1", (now, name)).fetchone()
+                counts = conn.execute("SELECT COUNT(*) AS n,SUM(CASE WHEN result_state='ready' AND error IS NULL THEN 1 ELSE 0 END) AS fresh "
+                    "FROM scope_work WHERE job=? AND active=1", (name,)).fetchone()
                 total, count = counts['n'], counts['fresh'] or 0
                 expected = config['expected_scopes'] if config else 0
                 universe_intact = config is not None and total == expected and expected > 0 and now - config['synced_at'] <= 86400
@@ -519,25 +513,22 @@ class Controller:
                         'universe': json.loads(config['universe_metadata']) if config else {}}
                 for state in ('not_disclosed', 'not_applicable'):
                     if universe_intact and states[state] == expected:
-                        absence_expiry=conn.execute('SELECT MIN(valid_until) FROM scope_work WHERE job=? AND active=1',(name,)).fetchone()[0]
-                        if absence_expiry and absence_expiry > now:
-                            item['status'] = state
-                            item['valid_until'] = absence_expiry
-                partial_count = conn.execute("SELECT COUNT(*) FROM scope_work WHERE job=? AND active=1 AND result_state='partial' AND valid_until>?", (name, now)).fetchone()[0]
+                        item['status'] = state
+                partial_count = conn.execute("SELECT COUNT(*) FROM scope_work WHERE job=? AND active=1 AND result_state='partial'", (name,)).fetchone()[0]
                 if partial_count and universe_intact:
                     item['status'] = 'partial'
                 if count or partial_count:
-                    bounds = conn.execute("SELECT MIN(last_success) AS observed,MIN(valid_until) AS expiry,MAX(coverage_start) AS first,"
-                        "MIN(coverage_end) AS last,SUM(row_count) AS n FROM scope_work WHERE job=? AND active=1 AND valid_until>? AND (error IS NULL OR result_state='partial')",
-                        (name, now)).fetchone()
+                    bounds = conn.execute("SELECT MIN(last_success) AS observed,MAX(coverage_start) AS first,"
+                        "MIN(coverage_end) AS last,SUM(row_count) AS n FROM scope_work WHERE job=? AND active=1 AND result_state IN ('ready','partial')",
+                        (name,)).fetchone()
                     provenance = conn.execute("SELECT DISTINCT source,method_version FROM scope_work WHERE job=? AND active=1 "
-                        "AND valid_until>? AND (error IS NULL OR result_state='partial') LIMIT 100", (name, now)).fetchall()
-                    item.update(last_success=bounds['observed'], valid_until=bounds['expiry'],
+                        "AND result_state IN ('ready','partial') LIMIT 100", (name,)).fetchall()
+                    item.update(last_success=bounds['observed'],
                         coverage_start=bounds['first'], coverage_end=bounds['last'], row_count=bounds['n'] or 0,
                         source=sorted({row['source'] for row in provenance}), method_version=sorted({row['method_version'] for row in provenance}))
                     if job.get('coverage_mode', 'partition' if job.get('universe') == 'catalog_days' else 'shared') == 'partition':
                         intervals = conn.execute("SELECT coverage_start,coverage_end FROM scope_work WHERE job=? AND active=1 "
-                            "AND valid_until>? AND error IS NULL ORDER BY coverage_start,coverage_end", (name, now))
+                            "AND result_state='ready' AND error IS NULL ORDER BY coverage_start,coverage_end", (name,))
                         first, last, contiguous = None, None, True
                         for interval in intervals:
                             start, end = date.fromisoformat(interval[0]), date.fromisoformat(interval[1])
@@ -560,8 +551,7 @@ class Controller:
                         # Do not mutate the job or contaminate its other products.
                         statuses = {existing['status'], item['status']}
                         status = 'partial' if statuses <= {'ready', 'partial'} and 'partial' in statuses else 'ready' if statuses == {'ready'} else 'not_ready'
-                        combined.update(status=status,
-                                        valid_until=min(existing.get("valid_until", 0), item.get("valid_until", 0)))
+                        combined.update(status=status)
                     products[key] = combined
         return {"generated_at": now, "status": "ready" if jobs and all(x["status"] == "ready" for x in jobs.values()) else "not_ready",
                 "products": products, "jobs": jobs}

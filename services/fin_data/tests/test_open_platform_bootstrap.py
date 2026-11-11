@@ -63,7 +63,7 @@ def test_calendar_never_fills_missing_days_or_accepts_bool(database):
         with pytest.raises(ValueError,match='date/open flag'):base.calendar(conn,lambda *a,**k:[{'exchange':'SSE','cal_date':'20261106','is_open':True}],'SH','2026-11-06','2026-11-06')
         with pytest.raises(ValueError,match='2021-11-15'):base.calendar(conn,call,'BJ','2020-11-06','2020-11-06')
         proof=base.calendar(conn,call,'BJ','2026-11-06','2026-11-06')
-        assert proof['valid_until']>proof['observed_at']
+        assert proof['observed_at']>0 and 'valid_until' not in proof
         assert conn.execute('SELECT dataset FROM open_base_snapshot').fetchone()['dataset']=='trade_cal:SSE-policy-BJ'
 
 

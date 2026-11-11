@@ -30,6 +30,8 @@ def local(tmp_path,monkeypatch):
 def publish(conn,n,rows,**kwargs):
     values=dict(scope_kind='global',scope_key='*',start='2026-09-01',end='2026-11-05',source='official',
                 method='tested-v1',evidence={'actual':'source'},units={'numeric':'explicit_actual_unit'})
+    kwargs.pop('ttl', None)
+    kwargs.pop('source_expiry', None)
     values.update(kwargs)
     return cache.publish(conn,n,rows,**values)
 

@@ -3045,7 +3045,7 @@
         "conceptType",
         "conceptCode"
       ],
-      "implementation_note": "财联社官网原生CLS板块代码和原名，非THS/聚源代码映射；公开web_quote/plate/info与stocks完整响应，涨跌幅是小数比例，成份总数严格等于上涨/下跌/平盘总分母，真实治理成份身份逐条核验。仅官网最近一次完整页面观察，有效5分钟；源未给交易所行情时钟，因此不把抓取时间冒充dataTime。未证实总市值/全市场排名/一周领涨ETF等字段不填。127仅支持明确1..20个CLS代码，不声称空数组全市场。130分页作用于stockRealQuotes内部成份列表，totalCount为其完整成份数；只支持实际股价/涨幅/代码排序。",
+      "implementation_note": "财联社官网原生CLS板块代码和原名，非THS/聚源代码映射；公开web_quote/plate/info与stocks完整响应，涨跌幅是小数比例，成份总数严格等于上涨/下跌/平盘总分母，真实治理成份身份逐条核验。仅官网最近一次完整页面观察；源未给交易所行情时钟，因此不把抓取时间冒充dataTime。未证实总市值/全市场排名/一周领涨ETF等字段不填。127仅支持明确1..20个CLS代码，不声称空数组全市场。130分页作用于stockRealQuotes内部成份列表，totalCount为其完整成份数；只支持实际股价/涨幅/代码排序。",
       "evidence": [
         {
           "path": "services/fin_data_compat/compat/registry.py",
@@ -3188,7 +3188,7 @@
         "conceptCodes",
         "pageNum"
       ],
-      "implementation_note": "财联社官网原生CLS板块代码和原名，非THS/聚源代码映射；公开web_quote/plate/info与stocks完整响应，涨跌幅是小数比例，成份总数严格等于上涨/下跌/平盘总分母，真实治理成份身份逐条核验。仅官网最近一次完整页面观察，有效5分钟；源未给交易所行情时钟，因此不把抓取时间冒充dataTime。未证实总市值/全市场排名/一周领涨ETF等字段不填。127仅支持明确1..20个CLS代码，不声称空数组全市场。130分页作用于stockRealQuotes内部成份列表，totalCount为其完整成份数；只支持实际股价/涨幅/代码排序。",
+      "implementation_note": "财联社官网原生CLS板块代码和原名，非THS/聚源代码映射；公开web_quote/plate/info与stocks完整响应，涨跌幅是小数比例，成份总数严格等于上涨/下跌/平盘总分母，真实治理成份身份逐条核验。仅官网最近一次完整页面观察；源未给交易所行情时钟，因此不把抓取时间冒充dataTime。未证实总市值/全市场排名/一周领涨ETF等字段不填。127仅支持明确1..20个CLS代码，不声称空数组全市场。130分页作用于stockRealQuotes内部成份列表，totalCount为其完整成份数；只支持实际股价/涨幅/代码排序。",
       "evidence": [
         {
           "path": "services/fin_data_compat/compat/registry.py",
@@ -3325,7 +3325,7 @@
         "page",
         "pageSize"
       ],
-      "implementation_note": "财联社官网原生CLS板块代码和原名，非THS/聚源代码映射；公开web_quote/plate/info与stocks完整响应，涨跌幅是小数比例，成份总数严格等于上涨/下跌/平盘总分母，真实治理成份身份逐条核验。仅官网最近一次完整页面观察，有效5分钟；源未给交易所行情时钟，因此不把抓取时间冒充dataTime。未证实总市值/全市场排名/一周领涨ETF等字段不填。127仅支持明确1..20个CLS代码，不声称空数组全市场。130分页作用于stockRealQuotes内部成份列表，totalCount为其完整成份数；只支持实际股价/涨幅/代码排序。",
+      "implementation_note": "财联社官网原生CLS板块代码和原名，非THS/聚源代码映射；公开web_quote/plate/info与stocks完整响应，涨跌幅是小数比例，成份总数严格等于上涨/下跌/平盘总分母，真实治理成份身份逐条核验。仅官网最近一次完整页面观察；源未给交易所行情时钟，因此不把抓取时间冒充dataTime。未证实总市值/全市场排名/一周领涨ETF等字段不填。127仅支持明确1..20个CLS代码，不声称空数组全市场。130分页作用于stockRealQuotes内部成份列表，totalCount为其完整成份数；只支持实际股价/涨幅/代码排序。",
       "evidence": [
         {
           "path": "services/fin_data_compat/compat/registry.py",

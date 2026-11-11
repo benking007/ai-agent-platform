@@ -250,7 +250,7 @@ def collect(conn,number,code,start,end):
     cur=conn.cursor();cur.execute("SELECT MIN(stamp) stamp FROM (SELECT dataset,subject,MAX(captured_at) stamp FROM open_market_snapshot WHERE captured_at<=%s AND dataset IN ('industry_members','index_weights','stock_forecasts') AND subject IN ("+','.join('%s' for _ in [master['symbol'],*members])+') GROUP BY dataset,subject) dependency',(cutoff.isoformat(),master['symbol'],*members));raw=cur.fetchone()
     if raw and raw['stamp']:observed=min(observed,datetime.fromisoformat(str(raw['stamp'])).replace(tzinfo=timezone.utc).timestamp())
     snapshot=market.save_snapshot('aggregate_'+str(number),master['symbol'],start,end,[{'method_version':VERSION,'number':number,'scope_code':master['code'],'row':row,'source_observed_at':observed} for row in rows],provider='platform')
-    return {'snapshot_id':snapshot,'rows':len(rows),'observed_at':observed,'valid_until':observed+172800,'constituents':len(members),'method_version':VERSION}
+    return {'snapshot_id':snapshot,'rows':len(rows),'observed_at':observed,'constituents':len(members),'method_version':VERSION}
 
 
 def concept_collect(conn,code,start,end,*,cutoff=None):
@@ -279,7 +279,7 @@ def concept_collect(conn,code,start,end,*,cutoff=None):
     cur.execute("SELECT MIN(stamp) stamp FROM (SELECT dataset,subject,MAX(captured_at) stamp FROM open_market_snapshot WHERE captured_at<=%s AND dataset IN ('industry_members','concept_tree','stock_concepts') AND subject IN ("+','.join('%s' for _ in ['*',master['symbol'],*members])+') GROUP BY dataset,subject) dependency',(cutoff.isoformat(),'*',master['symbol'],*members));observed=datetime.fromisoformat(str(cur.fetchone()['stamp'])).replace(tzinfo=timezone.utc).timestamp()
     for row in rows:row['source_observed_at']=observed
     snapshot=market.save_snapshot('aggregate_144',master['symbol'],start,end,rows,provider='platform')
-    return {'snapshot_id':snapshot,'rows':len(rows),'observed_at':observed,'valid_until':observed+172800,'constituents':len(members),'method_version':VERSION}
+    return {'snapshot_id':snapshot,'rows':len(rows),'observed_at':observed,'constituents':len(members),'method_version':VERSION}
 
 
 def query(conn,number,values):

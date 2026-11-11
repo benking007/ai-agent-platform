@@ -19,7 +19,7 @@ def conn(tmp_path):
 
 
 def _publish(conn, rows, start, end):
-    text.publish_news(conn, rows, start, end, observed_at=1.0, publication_deadline=10.0**10)
+    text.publish_news(conn, rows, start, end, observed_at=1.0)
 
 
 def _ids(body):

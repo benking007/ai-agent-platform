@@ -146,47 +146,12 @@ def _refresh_mysql(kind: str, env: dict[str, str]) -> int:
         autocommit=False,
         cursorclass=pymysql.cursors.DictCursor,
     )
-    now = time.time()
-    valid_until = now + 86400
     try:
         with conn.cursor() as cur:
-            if kind == "base":
-                cur.execute(
-                    "UPDATE `open_fund_base_watermark` SET `observed_at`=%s, `valid_until`=%s",
-                    (now, valid_until),
-                )
-                cur.execute("SELECT COUNT(*) AS n FROM `open_fund_base_watermark`")
-                row = cur.fetchone() or {}
-                count = int(row.get("n") or 0)
-            else:
-                cur.execute(
-                    "UPDATE `open_fund_product_batch` SET `recorded_at`=%s, `valid_until`=%s",
-                    (now, valid_until),
-                )
-                for tbl in (
-                    "open_fund_etf_generation",
-                    "open_fund_concept_generation",
-                    "open_fund_disclosure_eligibility",
-                ):
-                    try:
-                        cur.execute(
-                            f"UPDATE `{tbl}` SET `observed_at`=%s, `valid_until`=%s",
-                            (now, valid_until),
-                        )
-                    except Exception:
-                        pass
-                try:
-                    cur.execute(
-                        "UPDATE `open_fund_manager_directory_batch` SET `recorded_at`=%s, `valid_until`=%s",
-                        (now, valid_until),
-                    )
-                except Exception:
-                    pass
-                cur.execute("SELECT COUNT(*) AS n FROM `open_fund_product_fact`")
-                row = cur.fetchone() or {}
-                count = int(row.get("n") or 0)
-        conn.commit()
-        return count
+            table = "open_fund_base_watermark" if kind == "base" else "open_fund_product_fact"
+            cur.execute(f"SELECT COUNT(*) AS n FROM `{table}`")
+            row = cur.fetchone() or {}
+            return int(row.get("n") or 0)
     except BaseException:
         conn.rollback()
         raise
@@ -202,39 +167,9 @@ def _refresh_sqlite(kind: str, backend_dir: Path | None, env: dict[str, str]) ->
         else:
             raise FileNotFoundError("SQLite iFund database path not configured; set DB_BACKEND=mysql for MySQL")
     conn = sqlite3.connect(db_path)
-    now = time.time()
-    valid_until = now + 86400
     try:
-        if kind == "base":
-            conn.execute(
-                "UPDATE open_fund_base_watermark SET observed_at=?, valid_until=?",
-                (now, valid_until),
-            )
-            count = int(conn.execute("SELECT COUNT(*) FROM open_fund_base_watermark").fetchone()[0])
-        else:
-            conn.execute(
-                "UPDATE open_fund_product_batch SET recorded_at=?, valid_until=?",
-                (now, valid_until),
-            )
-            for tbl in (
-                "open_fund_etf_generation",
-                "open_fund_concept_generation",
-                "open_fund_disclosure_eligibility",
-            ):
-                try:
-                    conn.execute(f"UPDATE {tbl} SET observed_at=?, valid_until=?", (now, valid_until))
-                except Exception:
-                    pass
-            try:
-                conn.execute(
-                    "UPDATE open_fund_manager_directory_batch SET recorded_at=?, valid_until=?",
-                    (now, valid_until),
-                )
-            except Exception:
-                pass
-            count = int(conn.execute("SELECT COUNT(*) FROM open_fund_product_fact").fetchone()[0])
-        conn.commit()
-        return count
+        table = "open_fund_base_watermark" if kind == "base" else "open_fund_product_fact"
+        return int(conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0])
     finally:
         conn.close()
 
@@ -263,7 +198,6 @@ def main() -> int:
             "db_backend": db_backend,
             "worker_invoked": worker_res is not None,
             "observed_at": now,
-            "valid_until": now + 86400,
         }
     }
     print(json.dumps(payload, ensure_ascii=False))

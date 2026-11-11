@@ -8,7 +8,7 @@ from .supplementary_cache import canonical,_rows
 DDL=(
 '''CREATE TABLE IF NOT EXISTS open_report_text_archive(
  version_id VARCHAR(32) PRIMARY KEY,report_id VARCHAR(64) NOT NULL,guid VARCHAR(64) NOT NULL,
- stock_code VARCHAR(10),published_date VARCHAR(10) NOT NULL,recorded_at DOUBLE NOT NULL,valid_until DOUBLE NOT NULL,
+ stock_code VARCHAR(10),published_date VARCHAR(10) NOT NULL,recorded_at DOUBLE NOT NULL,
  body_json LONGTEXT NOT NULL,body_hash VARCHAR(64) NOT NULL,chunk_count INTEGER NOT NULL)''',
 '''CREATE TABLE IF NOT EXISTS open_report_text_chunk(
  version_id VARCHAR(32) NOT NULL,position INTEGER NOT NULL,block_start INTEGER NOT NULL,block_end INTEGER NOT NULL,
@@ -23,6 +23,8 @@ DDL=(
 
 def migrate(conn):
     for sql in DDL:conn.execute(sql)
+    from core.schema_ddl import drop_column
+    drop_column(conn, 'open_report_text_archive', 'valid_until')
     from core.db_config import is_mysql
     for name,table,columns in [('ix_announcement_native_id','open_report_text_archive','report_id,recorded_at'),
          ('ix_announcement_native_stock','open_report_text_archive','stock_code,published_date'),
@@ -71,8 +73,7 @@ def operating_review(text):
     return result if len(result)>100 else None
 
 
-def publish(conn,metadata,raw,*,ttl=86400):
-    if type(ttl) not in (int,float) or not 0<ttl<=604800:raise ValueError('Invalid archive TTL')
+def publish(conn,metadata,raw):
     aid=metadata['reportId']
     if not isinstance(aid,str) or not re.fullmatch(r'AP\d{15,30}',aid):raise ValueError('Research report identity invalid')
     published=date.fromisoformat(metadata['date']).isoformat();text=extract(raw)
@@ -89,8 +90,8 @@ def publish(conn,metadata,raw,*,ttl=86400):
     encoded=canonical(body);version=uuid.uuid4().hex;now=time.time()
     chunks=[(index//768,index,text[index:index+768]) for index in range(0,len(text),768)]
     try:
-        conn.execute('INSERT INTO open_report_text_archive VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)',
-                     (version,aid,body['guid'],body.get('stockCode'),published,now,now+ttl,encoded,hashlib.sha256(encoded.encode()).hexdigest(),len(chunks)))
+        conn.execute('INSERT INTO open_report_text_archive VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s)',
+                     (version,aid,body['guid'],body.get('stockCode'),published,now,encoded,hashlib.sha256(encoded.encode()).hexdigest(),len(chunks)))
         posting_count=term_mass=term_square=0
         for position,start,chunk in chunks:
             vector=terms(chunk);norm=math.sqrt(sum(count*count for count in vector.values()))
@@ -103,7 +104,7 @@ def publish(conn,metadata,raw,*,ttl=86400):
         conn.execute('INSERT INTO open_report_text_manifest VALUES(%s,%s,%s,%s,%s)',(version,posting_count,term_mass,term_square,hashlib.sha256(canonical(identity).encode()).hexdigest()))
         conn.commit()
     except BaseException:conn.rollback();raise
-    return {'row_count':len(chunks),'document_count':1,'version':version,'coverage_start':published,'coverage_end':published,'observed_at':now,'valid_until':now+ttl}
+    return {'row_count':len(chunks),'document_count':1,'version':version,'coverage_start':published,'coverage_end':published,'observed_at':now}
 
 
 LATEST='NOT EXISTS (SELECT 1 FROM open_report_text_archive n WHERE n.report_id=a.report_id AND (n.recorded_at>a.recorded_at OR (n.recorded_at=a.recorded_at AND n.version_id>a.version_id)))'

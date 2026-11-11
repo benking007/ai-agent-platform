@@ -282,7 +282,7 @@ def main():
             rows=collect(args.kind,start,end,client)
             result=publish(conn,args.kind,start,end,rows);observed=result['observed_at'];first,last,watermarks=result['coverage_start'],result['coverage_end'],result['observation_watermarks'];count=len(rows)
         print(json.dumps({'quality':dict(status='ready',complete=True,row_count=count,coverage_start=first,coverage_end=last,observation_watermarks=watermarks,
-            source=KINDS.get(args.kind,'tushare:'+args.kind),method_version=METHOD,observed_at=observed,valid_until=observed+TTL)}))
+            source=KINDS.get(args.kind,'tushare:'+args.kind),method_version=METHOD,observed_at=observed)}))
     finally:
         conn.close()
         if client is not None:client.close()

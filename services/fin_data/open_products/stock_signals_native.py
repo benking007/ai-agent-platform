@@ -82,21 +82,12 @@ def flow_selection(body,masters):
 def flow_rows(body,masters,*,now=None):
  live_call=now is None
  now=time.time() if now is None else now
- last_session=None;intraday=True
- today_iso=datetime.fromtimestamp(now,timezone(timedelta(hours=8))).date().isoformat()
- if live_call:
-  try:
-   from core import open_market_products as mp
-   _,last_session,intraday=mp.current_exchange_clock()
-  except Exception:
-   pass
  rows=flow_selection(body,masters);result=[]
  for raw in rows:
   master=_match_flow_master(raw,masters);code=master['code'];stamp=raw.get('f124')
-  if type(stamp) is not int:raise LookupError('Actual quote timestamp is stale/future/missing')
+  if type(stamp) is not int:raise LookupError('Actual quote timestamp is missing')
   day=datetime.fromtimestamp(stamp,timezone(timedelta(hours=8))).date().isoformat()
-  if not (0<=now-stamp<120 or (live_call and day in {last_session,today_iso} and stamp<=now+5)):
-   raise LookupError('Actual quote timestamp is stale/future/missing')
+  if stamp>now+5:raise LookupError('Actual quote timestamp is in the future')
   if live_call and raw.get('f62')=='-' and raw.get('f66')=='-' and raw.get('f72')=='-':
    main,large,superlarge=0.0,0.0,0.0
   else:
@@ -152,20 +143,17 @@ def publish_flow(conn,body,masters,*,now=None):
  try:
   lock_identity(conn,masters)
   for stamp,row in parsed:
-   deadline=stamp+120
-   proof=cache.publish(conn,31,[{'key':row['stockCode'],'data':row}],scope_kind='stock',scope_key=row['stockCode'],start=row['date'],end=row['date'],source='EastMoney-ulist-real-time',method=METHOD,evidence=body,units={'flow':'CNY yuan','quote_epoch':stamp},ttl=deadline-now,commit=False)
-   # Bind expiry to the source tick, never acquisition/job completion time.
-   conn.execute('UPDATE open_supplementary_batch SET valid_until=%s WHERE batch_id=%s',(deadline,proof['batch']))
-   proofs.append((stamp,deadline))
+   proof=cache.publish(conn,31,[{'key':row['stockCode'],'data':row}],scope_kind='stock',scope_key=row['stockCode'],start=row['date'],end=row['date'],source='EastMoney-ulist-real-time',method=METHOD,evidence=body,units={'flow':'CNY yuan','quote_epoch':stamp},commit=False)
+   proofs.append(stamp)
   conn.commit()
  except BaseException:conn.rollback();raise
- return {'quality':{'status':'ready','complete':True,'row_count':len(parsed),'coverage_start':min(row['date'] for _,row in parsed),'coverage_end':max(row['date'] for _,row in parsed),'source':'EastMoney-ulist-real-time','method_version':METHOD,'observed_at':min(p[0] for p in proofs),'valid_until':min(p[1] for p in proofs)}}
+ return {'quality':{'status':'ready','complete':True,'row_count':len(parsed),'coverage_start':min(row['date'] for _,row in parsed),'coverage_end':max(row['date'] for _,row in parsed),'source':'EastMoney-ulist-real-time','method_version':METHOD,'observed_at':min(proofs)}}
 
 
 def publish_esg(conn,total,dimensions,master):
  updated,row=esg_latest(total,dimensions,master)
  lock_identity(conn,[master])
  proof=cache.publish(conn,93,[{'key':master['symbol'],'data':row}],scope_kind='stock',scope_key=master['code'],start=updated,end=updated,source='Chindices-Huazheng-public-latest-ESG',method=METHOD,
- evidence={'total':total,'dimensions':dimensions,'source_update_date':updated,'publication_date':'unknown, deliberately omitted'},units={'esgScore':'producer 0-100','grade':'producer original C..AAA'},ttl=172800,commit=False)
+ evidence={'total':total,'dimensions':dimensions,'source_update_date':updated,'publication_date':'unknown, deliberately omitted'},units={'esgScore':'producer 0-100','grade':'producer original C..AAA'},commit=False)
  conn.commit()
- return {'quality':{'status':'ready','complete':True,'row_count':1,'coverage_start':updated,'coverage_end':updated,'source':'Chindices-Huazheng-public-latest-ESG','method_version':METHOD,'observed_at':proof['observed_at'],'valid_until':proof['valid_until']}}
+ return {'quality':{'status':'ready','complete':True,'row_count':1,'coverage_start':updated,'coverage_end':updated,'source':'Chindices-Huazheng-public-latest-ESG','method_version':METHOD,'observed_at':proof['observed_at']}}

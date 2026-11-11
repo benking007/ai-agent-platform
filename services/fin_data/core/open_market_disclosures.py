@@ -92,7 +92,7 @@ def collect(conn,number,symbol,start,end,*,download=None):
     # later announcement day for the requested business date.
     lookup_end=min(datetime.now(timezone(timedelta(hours=8))).date(),date.fromisoformat(end)+timedelta(days=90)).isoformat() if number in {112,114} else end
     metadata,catalog_observed=read(conn,symbol,start,lookup_end,return_observed=True)
-    if not math.isfinite(catalog_observed) or not -5<=time.time()-catalog_observed<=172800:raise store.ProductUnavailable('Authoritative announcement catalog expired')
+    if not math.isfinite(catalog_observed) or time.time()-catalog_observed<-5:raise store.ProductUnavailable('Authoritative announcement catalog timestamp invalid')
     if download is None:
         from open_products.remaining_worker import public_get
         download=public_get
@@ -121,7 +121,7 @@ def collect(conn,number,symbol,start,end,*,download=None):
         output.append(fact)
     if unsupported and not output:raise store.ProductUnavailable('Matching issuer actions need further literal field review')
     snapshot=store.save_snapshot('issuer_event_'+str(number),symbol,start,end,output,provider='issuer')
-    return {'snapshot_id':snapshot,'rows':len(output),'catalog_rows':len(metadata),'observed_at':catalog_observed,'valid_until':catalog_observed+172800}
+    return {'snapshot_id':snapshot,'rows':len(output),'catalog_rows':len(metadata),'observed_at':catalog_observed}
 
 
 def query(number,query):

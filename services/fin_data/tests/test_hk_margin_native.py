@@ -62,7 +62,7 @@ def test_all_five_real_source_http_and_content_integrity(tmp_path,monkeypatch):
   cache.initialize(conn)
   for n in sorted(source.NUMBERS):
    proof=source.publish(conn,n,facts(n),'real-public-publisher',{'fixture':'real primary source'},as_of='2026-11-06' if n==104 else None)
-   assert proof['quality']['valid_until']>proof['quality']['observed_at']
+   assert proof['quality']['observed_at']>0 and 'valid_until' not in proof['quality']
  monkeypatch.setattr(routes,'get_connection',lambda:get_connection(db_path=path))
  app=FastAPI();app.include_router(routes.router)
  with TestClient(app) as client:

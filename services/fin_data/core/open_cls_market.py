@@ -130,7 +130,7 @@ def read(dataset,scope,ttl):
             if len(info)!=1 or any(row.get('record_kind') not in {'info','stock'} or row.get('method_version')!=VERSION or row.get('concept_code')!=scope for row in rows):raise market.ProductContractError('CLS split manifest invalid')
             rows=[dict(info[0],stocks=[row['stock'] for row in rows if row['record_kind']=='stock'])]
         if len(rows)!=1 or rows[0].get('method_version')!=VERSION:raise market.ProductContractError('CLS complete response manifest invalid')
-        return rows[0],{'snapshotId':header['snapshot_id'],'observedAt':stamp.isoformat(),'observed_at':epoch,'valid_until':epoch+ttl}
+        return rows[0],{'snapshotId':header['snapshot_id'],'observedAt':stamp.isoformat(),'observed_at':epoch}
     finally:conn.close()
 
 
@@ -206,7 +206,7 @@ def collection_universe():
             if row['subject'] in subjects or row['provider']!='cls' or row['row_count']!=1 or not row.get('payload'):raise market.ProductUnavailable('Known CLS scope content incomplete')
             subjects.add(row['subject']);stamp=datetime.fromisoformat(str(row['captured_at']).replace('Z','+00:00'))
             if stamp.tzinfo is None:stamp=stamp.replace(tzinfo=timezone.utc)
-            if not -5<=time.time()-stamp.timestamp()<=MEMBER_TTL:continue
+            if time.time()-stamp.timestamp()<-5:continue
             fact=market.verified_payload(row['snapshot_id'],row)
             if fact.get('symbol')!=row['subject'] or fact.get('method_version')!=VERSION or fact.get('raw_row_count')!=len(fact.get('concepts',[])):raise market.ProductContractError('CLS subject inventory mismatched')
             for item in fact['concepts']:

@@ -40,7 +40,7 @@ for entry in reference_catalog()['operations']:
         nested['properties']['marketType']['enum']=['sh','sz','bj']
     OPERATIONS.append(dict(id=entry['operationId'],name=entry['title'],path=entry['path'],method=entry['method'],upstream='findata',source_path='/cls-market/'+str(n),mapper='native_cls_'+str(n),request={124:QuoteRequest,127:QuoteListRequest,130:ConstituentRequest}[n],
         row=compile_model('NativeCLSRow'+str(n),item,response=True),response_model=compile_model('NativeCLSResponse'+str(n),schema,response=True),paginated=False,coverage='partial',
-        description='财联社官网原生CLS板块代码和原名，非THS/聚源代码映射；公开web_quote/plate/info与stocks完整响应，涨跌幅是小数比例，成份总数严格等于上涨/下跌/平盘总分母，真实治理成份身份逐条核验。仅官网最近一次完整页面观察，有效5分钟；源未给交易所行情时钟，因此不把抓取时间冒充dataTime。未证实总市值/全市场排名/一周领涨ETF等字段不填。127仅支持明确1..20个CLS代码，不声称空数组全市场。130分页作用于stockRealQuotes内部成份列表，totalCount为其完整成份数；只支持实际股价/涨幅/代码排序。'))
+        description='财联社官网原生CLS板块代码和原名，非THS/聚源代码映射；公开web_quote/plate/info与stocks完整响应，涨跌幅是小数比例，成份总数严格等于上涨/下跌/平盘总分母，真实治理成份身份逐条核验。仅官网最近一次完整页面观察；源未给交易所行情时钟，因此不把抓取时间冒充dataTime。未证实总市值/全市场排名/一周领涨ETF等字段不填。127仅支持明确1..20个CLS代码，不声称空数组全市场。130分页作用于stockRealQuotes内部成份列表，totalCount为其完整成份数；只支持实际股价/涨幅/代码排序。'))
 
 
 def source_params(op,request):
@@ -57,8 +57,8 @@ def map_response(op,request,body):
         evidence=body.get('evidence')
         if not isinstance(evidence,list) or len(evidence)!=len(requested) or {row.get('conceptCode') for row in evidence}!=selected:raise ValueError('Full CLS source evidence scope required')
         for proof in evidence:
-            observed,expiry=proof.get('observed_at'),proof.get('valid_until')
-            if type(observed) not in {float,int} or type(expiry) not in {float,int} or not math.isfinite(observed) or not math.isfinite(expiry) or expiry!=observed+300 or observed>time.time()+5 or expiry<time.time():raise ValueError('CLS source observation expired/invalid')
+            observed=proof.get('observed_at')
+            if type(observed) not in {float,int} or not math.isfinite(observed) or observed>time.time()+5:raise ValueError('CLS source observation invalid')
         if not isinstance(raw,list) or type(total) is not int or total<0 or len({row.get('conceptCode') for row in raw})!=len(raw):raise ValueError('CLS page invalid')
         for row in raw:
             if row.get('conceptCode') not in selected or type(row.get('conceptAmount')) is not int or row['conceptAmount']<0 or any(type(row.get(k)) is not int or row[k]<0 for k in ['stockUpAmount','stockDownAmount','stockBxAmount']) or sum(row[k] for k in ['stockUpAmount','stockDownAmount','stockBxAmount'])!=row['conceptAmount']:raise ValueError('CLS identity/population invalid')

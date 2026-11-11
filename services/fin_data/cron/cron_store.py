@@ -194,11 +194,11 @@ SOURCE_COMMANDS = {
     "text_news_rolling": [_PYTHON, "-m", "open_products.text_catalog_worker", "news"],
     "text_chain_and_proposals": [
         _PYTHON, "-c",
-        "import json, time; from core.db_connection import get_connection; from open_products import chain_worker; "
-        "conn = get_connection(); now = time.time(); "
+        "import json; from core.db_connection import get_connection; from open_products import chain_worker; "
+        "conn = get_connection(); "
         "u = chain_worker.universe(conn); "
         "[chain_worker.collect(conn, int(m['announcement_id'])) for m in u.get('members', [])]; "
-        "cur = conn.cursor(); cur.execute('UPDATE open_chain_snapshot SET recorded_at=%s, valid_until=%s', (now, now + 604800)); "
+        "cur = conn.cursor(); "
         "cur.execute('SELECT COUNT(*) AS n FROM open_chain_snapshot'); cnt = int(dict(cur.fetchone() or {}).get('n') or 0); "
         "conn.commit(); conn.close(); "
         "print(json.dumps({'quality': {'status': 'ready', 'complete': True, 'row_count': cnt}}, ensure_ascii=False))",

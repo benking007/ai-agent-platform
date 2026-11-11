@@ -9,7 +9,7 @@ from open_products.supplementary_cache import canonical,_rows
 ROOT=Path(__file__).resolve().parents[1]
 AUDIT='''CREATE TABLE IF NOT EXISTS open_base_snapshot(batch_id VARCHAR(32) PRIMARY KEY,
  dataset VARCHAR(40) NOT NULL,scope_key VARCHAR(64) NOT NULL,observed_at DOUBLE NOT NULL,
- valid_until DOUBLE NOT NULL,row_count INTEGER NOT NULL,payload_json LONGTEXT NOT NULL,payload_hash VARCHAR(64) NOT NULL)'''
+ row_count INTEGER NOT NULL,payload_json LONGTEXT NOT NULL,payload_hash VARCHAR(64) NOT NULL)'''
 
 
 def statements(raw):
@@ -207,19 +207,21 @@ def migrate(conn,*,mysql=None):
     for ddl in [*ALL_DDL,SHADOW_WRITE_AUDIT_DDL]:
         execute_strict(conn,statements(adapt_schema(ddl,mysql=True) if mysql else ddl),mysql)
     conn.execute(AUDIT)
+    from core.schema_ddl import drop_column
+    drop_column(conn, 'open_base_snapshot', 'valid_until')
     conn.execute('CREATE TABLE IF NOT EXISTS open_base_quarantine(identity_hash VARCHAR(64) PRIMARY KEY,provider_api VARCHAR(40) NOT NULL,source_identity VARCHAR(128) NOT NULL,reason VARCHAR(128) NOT NULL,payload_json LONGTEXT NOT NULL,observed_at DOUBLE NOT NULL)')
     ensure_core_instruments_integrity(conn, mysql=mysql)
     conn.commit()
     return {'base_schema':'phase1-fixed-plus-mirrors-v1','existing_roles':'preserved'}
 
 
-def save_audit(conn,dataset,scope,rows,*,ttl=172800,verified_empty=False):
+def save_audit(conn,dataset,scope,rows,*,verified_empty=False):
     if not rows and not verified_empty:raise ValueError('Base source cannot be an unverified empty dataset')
     encoded=canonical(rows)
     if len(encoded.encode())>24000000:raise ValueError('Base source snapshot budget')
     now=time.time();batch=uuid.uuid4().hex
-    conn.execute('INSERT INTO open_base_snapshot VALUES(%s,%s,%s,%s,%s,%s,%s,%s)',(batch,dataset,scope,now,now+ttl,len(rows),encoded,hashlib.sha256(encoded.encode()).hexdigest()));conn.commit()
-    return {'observed_at':now,'valid_until':now+ttl,'row_count':len(rows)}
+    conn.execute('INSERT INTO open_base_snapshot VALUES(%s,%s,%s,%s,%s,%s,%s)',(batch,dataset,scope,now,len(rows),encoded,hashlib.sha256(encoded.encode()).hexdigest()));conn.commit()
+    return {'observed_at':now,'row_count':len(rows)}
 
 
 def quarantine(conn,api,row,reason):

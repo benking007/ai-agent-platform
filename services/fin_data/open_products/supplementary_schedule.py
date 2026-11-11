@@ -51,16 +51,12 @@ def load_token():
 
 
 def refresh_order(items):
-    """Refresh batches that already exist before filling scopes that have none.
-
-    Soonest expiry goes first, so a run that cannot finish the universe keeps
-    published batches inside their TTL.
-    """
+    """Fill scopes that have no batch first, then the oldest recorded batch."""
     return sorted(
         items,
         key=lambda item: (
-            item.get("valid_until") is None,
-            item.get("valid_until") or 0,
+            item.get("recorded_at") is not None,
+            item.get("recorded_at") or 0,
             str(item.get("code")),
         ),
     )
@@ -72,12 +68,12 @@ def ranked_codes(conn, product_id, codes):
         return []
     rows = cache._rows(
         conn,
-        "SELECT scope_key, MAX(valid_until) AS valid_until FROM open_supplementary_batch "
+        "SELECT scope_key, MAX(recorded_at) AS recorded_at FROM open_supplementary_batch "
         "WHERE product_id=%s GROUP BY scope_key",
         (product_id,),
     )
-    known = {row["scope_key"]: row["valid_until"] for row in rows}
-    ordered = refresh_order([{"code": code, "valid_until": known.get(code)} for code in codes])
+    known = {row["scope_key"]: row["recorded_at"] for row in rows}
+    ordered = refresh_order([{"code": code, "recorded_at": known.get(code)} for code in codes])
     return [item["code"] for item in ordered]
 
 

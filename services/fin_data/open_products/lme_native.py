@@ -55,7 +55,7 @@ def collect(conn,client=None):
  try:
   licensed=cache._rows(conn,"SELECT DISTINCT scope_key FROM open_supplementary_batch WHERE product_id=289 AND source_name='LME:licensed-warehouse-export'")
   if licensed:raise ValueError('Licensed warehouse authority configured; do not downgrade to public global summary')
-  for code in sorted(CODES):batches.append(cache.publish(conn,289,[row for row in rows if row['data']['futureCode']==code],scope_kind='future',scope_key=code,start=days[0],end=days[-1],source='LME:official-public-closing-stock',method='daily-public-global-metal-close-tonnes-v1',evidence={'url':url,'sha256':hashlib.sha256(raw).hexdigest()},units={'inventoryClose':'metric_tonnes;global_all_warehouse_all_shape_total'},ttl=604800,commit=False))
+  for code in sorted(CODES):batches.append(cache.publish(conn,289,[row for row in rows if row['data']['futureCode']==code],scope_kind='future',scope_key=code,start=days[0],end=days[-1],source='LME:official-public-closing-stock',method='daily-public-global-metal-close-tonnes-v1',evidence={'url':url,'sha256':hashlib.sha256(raw).hexdigest()},units={'inventoryClose':'metric_tonnes;global_all_warehouse_all_shape_total'},commit=False))
   conn.commit()
  except BaseException:conn.rollback();raise
- return official.quality(len(rows),days[0],days[-1],'LME official public closing stock','daily-public-global-metal-close-tonnes-v1',observed_at=min(batch['observed_at'] for batch in batches),valid_until=min(batch['valid_until'] for batch in batches))
+ return official.quality(len(rows),days[0],days[-1],'LME official public closing stock','daily-public-global-metal-close-tonnes-v1',observed_at=min(batch['observed_at'] for batch in batches))

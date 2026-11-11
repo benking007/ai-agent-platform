@@ -17,6 +17,16 @@ def test_real_sse_b_share_fields_and_complete_count():
  with pytest.raises(ValueError):source.parse_sse(bad)
 
 
+def test_missing_b_share_inventory_is_not_ready_and_stays_offline(tmp_path,monkeypatch):
+ c=get_connection(db_path=str(tmp_path/'empty.db'));base.migrate(c,mysql=False)
+ def fetch(*_args, **_kwargs):
+  raise AssertionError('read path called the exchange')
+ monkeypatch.setattr(source,'fetch',fetch)
+ with pytest.raises(LookupError,match='not collected'):
+  source.proven_non_a(c,'900939.SH')
+ c.close()
+
+
 def test_non_a_source_proof_excludes_only_exact_names_never_all_900_prefixes(tmp_path,monkeypatch):
  c=get_connection(db_path=str(tmp_path/'roles.db'));base.migrate(c,mysql=False);catalog.migrate(c)
  base.save_audit(c,'official_b_share','SH',source.parse_sse(RAW))

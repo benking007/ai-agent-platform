@@ -34,7 +34,7 @@ def main():
    elif args.command=='industry-members':proof=base.industry_members(conn,client,args.index_code);start=end=date.today().isoformat()
    elif args.command=='industry':proof=base.industry(conn,client,args.version);start=end=date.today().isoformat()
    else:proof=getattr(base,args.command)(conn,client);start=end=date.today().isoformat()
-   result={'quality':{'status':'ready','complete':True,'row_count':proof['row_count'],'coverage_start':start,'coverage_end':end,'source':'tushare:'+args.command,'method_version':'governed-authoritative-base-v1','observed_at':proof['observed_at'],'valid_until':proof['valid_until'],**({'verified_empty':True} if proof.get('verified_empty') else {})}}
+   result={'quality':{'status':'ready','complete':True,'row_count':proof['row_count'],'coverage_start':start,'coverage_end':end,'source':'tushare:'+args.command,'method_version':'governed-authoritative-base-v1','observed_at':proof['observed_at'],**({'verified_empty':True} if proof.get('verified_empty') else {})}}
   print(json.dumps(result,ensure_ascii=False));return 0
  except Exception as exc:
   print(json.dumps({'quality':{'status':'failed','complete':False,'row_count':0},'error_type':type(exc).__name__}));return 1
