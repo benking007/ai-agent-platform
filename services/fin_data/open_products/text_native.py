@@ -14,7 +14,60 @@ def migrate(conn):
  conn.execute('''CREATE TABLE IF NOT EXISTS open_text_news_batch(
  batch_id VARCHAR(32) PRIMARY KEY,window_start VARCHAR(19) NOT NULL,window_end VARCHAR(19) NOT NULL,
  observed_at DOUBLE NOT NULL,valid_until DOUBLE NOT NULL,row_count INTEGER NOT NULL,payload_json LONGTEXT NOT NULL,
- checksum VARCHAR(64) NOT NULL)''');conn.commit()
+ checksum VARCHAR(64) NOT NULL)''');_migrate_news_archive(conn);conn.commit()
+
+
+NEWS_ARCHIVE_DDL='''CREATE TABLE IF NOT EXISTS open_text_news_archive(
+ chunk_id VARCHAR(32) PRIMARY KEY,day VARCHAR(10) NOT NULL,window_start VARCHAR(19) NOT NULL,window_end VARCHAR(19) NOT NULL,
+ archived_at DOUBLE NOT NULL,row_count INTEGER NOT NULL,payload_json LONGTEXT NOT NULL,checksum VARCHAR(64) NOT NULL)'''
+MAX_NEWS_ARCHIVE_ROWS=200000
+
+
+def _migrate_news_archive(conn):
+ from core.db_config import is_mysql
+ conn.execute(NEWS_ARCHIVE_DDL)
+ if is_mysql():
+  if not _rows(conn,"SHOW INDEX FROM open_text_news_archive WHERE Key_name=%s",('ix_text_news_archive_window',)):
+   conn.execute('CREATE INDEX ix_text_news_archive_window ON open_text_news_archive(window_start,window_end)')
+ else:conn.execute('CREATE INDEX IF NOT EXISTS ix_text_news_archive_window ON open_text_news_archive(window_start,window_end)')
+
+
+def _ensure_news_archive(conn):
+ # Databases migrated before the archive existed get the table on first use.
+ _migrate_news_archive(conn);conn.commit()
+
+
+def _shift(stamp,seconds):
+ return (datetime.fromisoformat(stamp)+timedelta(seconds=seconds)).strftime('%Y-%m-%d %H:%M:%S')
+
+
+def _chunk_rows(chunk):
+ if hashlib.sha256((chunk['chunk_id']+'\n'+chunk['payload_json']).encode()).hexdigest()!=chunk['checksum']:raise LookupError('News archive chunk corrupt')
+ rows=json.loads(chunk['payload_json'])
+ if len(rows)!=chunk['row_count'] or any(not chunk['window_start']<=r['date']<=chunk['window_end'] for r in rows):raise LookupError('News archive chunk integrity')
+ return rows
+
+
+def _write_chunk(conn,chunk_id,day,start,end,rows,now,*,insert):
+ rows=sorted(rows,key=lambda r:(r['date'],r['newsId']));encoded=canonical(rows)
+ digest=hashlib.sha256((chunk_id+'\n'+encoded).encode()).hexdigest()
+ if insert:conn.execute('INSERT INTO open_text_news_archive VALUES(%s,%s,%s,%s,%s,%s,%s,%s)',(chunk_id,day,start,end,now,len(rows),encoded,digest))
+ else:conn.execute('UPDATE open_text_news_archive SET window_start=%s,window_end=%s,archived_at=%s,row_count=%s,payload_json=%s,checksum=%s WHERE chunk_id=%s',(start,end,now,len(rows),encoded,digest,chunk_id))
+
+
+def _archive_news(conn,rows,start,end,now):
+ """Keep [start,end] of a superseded generation, one chunk per contiguous span of a day."""
+ day=start[:10]
+ while day<=end[:10]:
+  left=max(start,day+' 00:00:00');right=min(end,day+' 23:59:59')
+  chunk=[r for r in rows if left<=r['date']<=right]
+  joined=_rows(conn,'SELECT * FROM open_text_news_archive WHERE day=%s AND window_start<=%s AND window_end>=%s ORDER BY window_start LIMIT 1',(day,_shift(right,1),_shift(left,-1)))
+  if joined:
+   old=joined[0];merged={r['newsId']:r for r in _chunk_rows(old)}
+   merged.update({r['newsId']:r for r in chunk})
+   _write_chunk(conn,old['chunk_id'],day,min(old['window_start'],left),max(old['window_end'],right),list(merged.values()),now,insert=False)
+  else:_write_chunk(conn,uuid.uuid4().hex,day,left,right,chunk,now,insert=True)
+  day=(date.fromisoformat(day)+timedelta(days=1)).isoformat()
 
 
 def index_reports(conn,version,master,reports):
@@ -94,10 +147,28 @@ def news(conn,*,start,end,title,page,page_size,**kwargs):
  rows=json.loads(batch['payload_json'])
  if len(rows)!=batch['row_count'] or len({r['newsId'] for r in rows})!=len(rows):raise LookupError('News generation count/identity integrity')
  start=start or batch['window_start'];end=end or batch['window_end']
- if start<batch['window_start'] or end>batch['window_end']:raise LookupError('Requested news period not archived; rolling window only')
+ if end>batch['window_end']:raise LookupError('Requested news period not collected')
+ if start<batch['window_start']:rows=_archived_news(conn,start,end,batch,rows)
  rows=[row for row in rows if start<=row['date']<=end and (not title or title in row['title'])]
  rows.sort(key=lambda row:(row['date'],row['newsId']),reverse=True)
- return result('news',rows,page,page_size,coverage={'start':batch['window_start'],'end':batch['window_end'],'historical_archive':False})
+ return result('news',rows,page,page_size,coverage={'start':batch['window_start'],'end':batch['window_end'],'historical_archive':True})
+
+
+def _archived_news(conn,start,end,batch,latest):
+ _ensure_news_archive(conn)
+ lower=start if len(start)>10 else start+' 00:00:00'
+ chunks=_rows(conn,'SELECT * FROM open_text_news_archive WHERE window_end>=%s AND window_start<=%s ORDER BY window_start,chunk_id',(lower,end))
+ if sum(c['row_count'] for c in chunks)>MAX_NEWS_ARCHIVE_ROWS:raise ValueError('Split news query window')
+ covered=lower
+ for left,right in [(c['window_start'],c['window_end']) for c in chunks]+[(batch['window_start'],batch['window_end'])]:
+  if covered>end:break
+  if left>covered:raise LookupError('Requested news period not archived')
+  covered=max(covered,_shift(right,1))
+ if covered<=end:raise LookupError('Requested news period not archived')
+ merged={}
+ for chunk in chunks:merged.update({r['newsId']:r for r in _chunk_rows(chunk)})
+ merged.update({r['newsId']:r for r in latest})
+ return list(merged.values())
 
 
 def publish_news(conn,rows,start,end,*,observed_at=None,publication_deadline=None,ttl=600):
@@ -106,8 +177,15 @@ def publish_news(conn,rows,start,end,*,observed_at=None,publication_deadline=Non
  expiry=min(observed_at+ttl,publication_deadline) if publication_deadline is not None else observed_at+ttl
  if expiry<=observed_at:raise LookupError('News source publication watermark stale')
  encoded=canonical(sorted(rows,key=lambda r:(r['date'],r['newsId'])));version=uuid.uuid4().hex
- conn.execute('INSERT INTO open_text_news_batch VALUES(%s,%s,%s,%s,%s,%s,%s,%s)',(version,start,end,observed_at,expiry,len(rows),encoded,hashlib.sha256(encoded.encode()).hexdigest()))
- conn.execute('DELETE FROM open_text_news_batch WHERE batch_id<>%s',(version,));conn.commit()
+ _ensure_news_archive(conn)
+ try:
+  for old in _rows(conn,'SELECT * FROM open_text_news_batch'):
+   # The new generation supersedes the overlap; only the part it no longer covers moves to the archive.
+   if old['window_start']<start and hashlib.sha256(old['payload_json'].encode()).hexdigest()==old['checksum']:
+    _archive_news(conn,json.loads(old['payload_json']),old['window_start'],min(old['window_end'],_shift(start,-1)),observed_at)
+  conn.execute('INSERT INTO open_text_news_batch VALUES(%s,%s,%s,%s,%s,%s,%s,%s)',(version,start,end,observed_at,expiry,len(rows),encoded,hashlib.sha256(encoded.encode()).hexdigest()))
+  conn.execute('DELETE FROM open_text_news_batch WHERE batch_id<>%s',(version,));conn.commit()
+ except BaseException:conn.rollback();raise
  return {'quality':{'status':'ready','complete':True,'row_count':len(rows),'coverage_start':start[:10],'coverage_end':end[:10],
  'source':'THS-official-flash-rolling','method_version':'publisher-seq-complete-window-v1','observed_at':observed_at,'valid_until':expiry}}
 
