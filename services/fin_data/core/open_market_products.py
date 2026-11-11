@@ -225,11 +225,10 @@ def initialize(conn=None):
 def save_snapshot(dataset, subject, start, end, rows, *, provider='tushare', conn=None, commit=True, captured_at=None, metadata_only=False):
     """Atomically publish a complete, independently collected source result.
 
-    When ``metadata_only=True`` (used for datasets backed by canonical ``market_*``
-    / ``mirror_*`` tables), only the lightweight watermark header and metadata are
-    persisted in ``open_market_snapshot`` / ``open_market_snapshot_meta``, and any
-    redundant JSON rows for ``(dataset, subject)`` in ``open_market_record`` are
-    purged.
+    When ``metadata_only=True`` (datasets backed by canonical ``market_*`` /
+    ``mirror_*`` tables), only the watermark header is added. Existing JSON rows
+    stay. A later read uses the newest snapshot whose window contains the date,
+    so publishing that date again replaces the value served for it.
     """
     if dataset not in DATASETS or len(rows)>200000 or iso(start)>iso(end):raise ValueError('Invalid snapshot')
     if provider!=expected_provider(dataset):raise ValueError('Only reviewed provider facts are accepted')
@@ -246,13 +245,7 @@ def save_snapshot(dataset, subject, start, end, rows, *, provider='tushare', con
     try:
         if commit:conn.execute('BEGIN')
         cur=conn.cursor()
-        if metadata_only:
-            cur.execute(
-                'DELETE FROM open_market_record WHERE snapshot_id IN '
-                '(SELECT snapshot_id FROM open_market_snapshot WHERE dataset=%s AND subject=%s)',
-                (dataset, subject),
-            )
-        else:
+        if not metadata_only:
             batch=[]
             for key,payload in encoded.items():
                 batch.append((identity,key,payload,hashlib.sha256((identity+'\n'+key+'\n'+payload).encode()).hexdigest()))

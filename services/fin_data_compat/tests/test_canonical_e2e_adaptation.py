@@ -757,8 +757,7 @@ def test_batch3_canonical_watermark_mode_and_snapshot_pruning(canonical_stack):
         ).fetchone()["n"]
         assert a_daily_records == 3
 
-    # 3. A canonical collect writes a watermark and drops duplicate JSON for that subject.
-    # Prune above did not delete anything; this delete is the watermark publish.
+    # 3. A canonical collect writes a watermark and leaves existing JSON rows.
     quality_report = collect_market("a_daily", "000001.SZ", "2026-01-05", "2026-01-06")
     assert quality_report["quality"]["status"] == "ready"
     assert quality_report["quality"]["row_count"] == 2
@@ -766,9 +765,9 @@ def test_batch3_canonical_watermark_mode_and_snapshot_pruning(canonical_stack):
         a_daily_records_after = conn.execute(
             "SELECT COUNT(*) AS n FROM open_market_record r JOIN open_market_snapshot s ON s.snapshot_id=r.snapshot_id WHERE s.dataset='a_daily'"
         ).fetchone()["n"]
-        assert a_daily_records_after == 0
+        assert a_daily_records_after == 3
         kept = conn.execute("SELECT COUNT(*) AS n FROM open_market_record").fetchone()["n"]
-        assert kept == 3
+        assert kept == 6
 
     # 4. Verify API endpoints continue to serve both canonical-watermark datasets and non-canonical snapshot datasets
     r_quote = client.post(
@@ -783,3 +782,67 @@ def test_batch3_canonical_watermark_mode_and_snapshot_pruning(canonical_stack):
     r_ready = client.get("/ops/readiness", headers={"Authorization": "Bearer " + settings.ops_token})
     assert r_ready.status_code == 200
     assert r_ready.json()["status"] == "ready"
+
+
+def _bar(day, close):
+    return {
+        "ts_code": "000001.SZ", "trade_date": day, "open": close, "high": close, "low": close,
+        "close": close, "pre_close": close, "vol": 1000.0, "amount": close * 1000,
+    }
+
+
+def _quotes(client, headers, start, end):
+    response = client.post(
+        "/api/compat/v1/stock/unadjusted-quotes",
+        json={"stockCode": "000001.SZ", "beginDate": start, "endDate": end},
+        headers=headers,
+    )
+    assert response.status_code == 200, response.text
+    return {(row["date"], row["closePrice"]) for row in response.json()["data"]}
+
+
+def test_watermark_publish_keeps_older_dates_readable(canonical_stack):
+    import core.open_market_products as omp
+
+    client, headers, _settings = canonical_stack
+    omp.save_snapshot(
+        "a_daily", "000001.SZ", "2024-03-15", "2024-03-15", [_bar("20240315", 7.0)],
+        captured_at="2024-03-16T00:00:00+00:00",
+    )
+    omp.save_snapshot(
+        "a_daily", "000001.SZ", "2025-06-02", "2025-06-02", [_bar("20250602", 8.0)],
+        captured_at="2025-06-03T00:00:00+00:00",
+    )
+    with closing(omp.get_connection()) as conn:
+        conn.execute(
+            "INSERT INTO market_daily_kline (instrument_id, trade_date, open, high, low, close, pre_close, change, pct_chg, vol, amount) "
+            "VALUES (1, '2025-06-02', 8.0, 8.0, 8.0, 8.0, 8.0, 0.0, 0.0, 1000.0, 8000.0)"
+        )
+        conn.commit()
+        before = conn.execute(
+            "SELECT COUNT(*) AS n FROM open_market_record r JOIN open_market_snapshot s ON s.snapshot_id=r.snapshot_id WHERE s.dataset='a_daily'"
+        ).fetchone()["n"]
+    assert before == 2
+    assert _quotes(client, headers, "2024-03-15", "2024-03-15") == {("2024-03-15", 7.0)}
+    assert _quotes(client, headers, "2025-06-02", "2025-06-02") == {("2025-06-02", 8.0)}
+
+    omp.save_snapshot(
+        "a_daily", "000001.SZ", "2026-01-05", "2026-01-06",
+        [_bar("20260105", 10.2), _bar("20260106", 10.5)],
+        captured_at="2026-01-08T00:00:00+00:00", metadata_only=True,
+    )
+    with closing(omp.get_connection()) as conn:
+        after = conn.execute(
+            "SELECT COUNT(*) AS n FROM open_market_record r JOIN open_market_snapshot s ON s.snapshot_id=r.snapshot_id WHERE s.dataset='a_daily'"
+        ).fetchone()["n"]
+    assert after == 2
+    assert _quotes(client, headers, "2024-03-15", "2024-03-15") == {("2024-03-15", 7.0)}
+    assert _quotes(client, headers, "2025-06-02", "2025-06-02") == {("2025-06-02", 8.0)}
+    assert _quotes(client, headers, "2026-01-05", "2026-01-06") == {("2026-01-05", 10.2), ("2026-01-06", 10.5)}
+
+    omp.save_snapshot(
+        "a_daily", "000001.SZ", "2024-03-15", "2024-03-15", [_bar("20240315", 7.5)],
+        captured_at="2026-01-09T00:00:00+00:00",
+    )
+    assert _quotes(client, headers, "2024-03-15", "2024-03-15") == {("2024-03-15", 7.5)}
+    assert _quotes(client, headers, "2025-06-02", "2025-06-02") == {("2025-06-02", 8.0)}
