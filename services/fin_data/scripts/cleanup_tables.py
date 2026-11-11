@@ -5,7 +5,7 @@ cleanup_tables.py — 按 retention 天数定期清理 fin-data MySQL 库的旧�
 
 设计：
   - 配置在 config/cleanup_config.json，每张表显式声明 column/type/retention_days
-  - 保留天数偏保守（见配置里的 _note），避免一次清掉排障需要的历史
+  - 业务数据永久保留，配置里只有运维流水（cron_logs）；业务表要设保留期须业务方明确要求
   - 默认 dry-run，日志前缀 [would-delete]；--apply 才真实 DELETE，前缀 [delete]
   - DELETE 按 LIMIT 分批提交，避免首跑积压时长时间锁表
   - 计数兼容 DictCursor（列名）和元组游标（row[0]）；不能对 dict 用下标 0
@@ -26,8 +26,7 @@ cleanup_tables.py — 按 retention 天数定期清理 fin-data MySQL 库的旧�
 退出码：0=成功；1=配置错或连接错；2=部分表清理失败（其余仍会尝试）。
 OPTIMIZE 失败不计入 failures。
 
-emo_mover_interpret 体积大，首次 OPTIMIZE 不要靠周日 cron 撞上积压碎片，
-应另选低峰窗口手动执行（见部署说明）。
+大表首次 OPTIMIZE 不要靠周日 cron 撞上积压碎片，应另选低峰窗口手动执行（见部署说明）。
 """
 
 from __future__ import annotations

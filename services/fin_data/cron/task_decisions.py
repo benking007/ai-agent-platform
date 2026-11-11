@@ -41,6 +41,10 @@ SYNC_DEFINITION_OWNED_BUILTINS = {
 # D5: announcements have one source (ASPD).
 SUPERSEDED_BUILTINS = {"tushare_announcements_daily": "aspd_announcements_daily"}
 
+# D9: business data is kept. A retention period is a business decision, not a
+# storage default, so the jobs that expire business rows by age are stopped.
+RETENTION_RETIRED_BUILTINS = frozenset({"kaipanla_cleanup"})
+
 # D5: the A-share daily trio has one writer, ops_incremental_daily. These
 # definitions stay registered and disabled.
 RETIRED_SYNC_DEFINITIONS = frozenset({
@@ -91,4 +95,6 @@ def disabled_builtin_reason(source_id: str) -> str | None:
         return f"D4: scheduled by sync definition {SYNC_DEFINITION_OWNED_BUILTINS[source_id]}"
     if source_id in SUPERSEDED_BUILTINS:
         return f"D5: superseded by {SUPERSEDED_BUILTINS[source_id]}"
+    if source_id in RETENTION_RETIRED_BUILTINS:
+        return "D9: business data is kept; no age-based deletion"
     return None

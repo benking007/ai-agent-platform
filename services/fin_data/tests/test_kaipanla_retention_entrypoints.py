@@ -79,10 +79,10 @@ def test_cli_errors_are_json_and_do_not_expose_private_exception_details(monkeyp
     assert json.loads(output)["reason_code"] == reason and str(exception) not in output
 
 
-def test_cleanup_cron_is_daily_enabled_and_uses_apply_with_existing_python():
+def test_cleanup_cron_is_seeded_disabled_and_keeps_its_command_for_manual_runs():
     from cron import cron_store
     cfg = cron_store.BUILTIN_CRON_TASKS["kaipanla_cleanup"]
-    assert cfg["cron_expr"] == "20 3 * * *" and cfg["enabled"] == 1
+    assert cfg["cron_expr"] == "20 3 * * *" and cfg["enabled"] == 0
     assert cron_store.SOURCE_COMMANDS["kaipanla_cleanup"] == [cron_store._PYTHON, "scripts/cleanup_kaipanla.py", "--apply"]
     assert (ROOT / cron_store.SOURCE_COMMANDS["kaipanla_cleanup"][1]).is_file()
 
@@ -95,11 +95,11 @@ def test_cleanup_cron_initialization_preserves_operator_disable_and_schedule(tmp
         conn.executescript(cron_store.CRON_SCHEMA)
         cron_store._ensure_builtin_cron_tasks(conn)
         row = conn.execute("SELECT enabled,cron_expr FROM cron_tasks WHERE source_id='kaipanla_cleanup'").fetchone()
-        assert row["enabled"] == 1 and row["cron_expr"] == "20 3 * * *"
-        conn.execute("UPDATE cron_tasks SET enabled=0,cron_expr='7 4 * * *' WHERE source_id='kaipanla_cleanup'")
+        assert row["enabled"] == 0 and row["cron_expr"] == "20 3 * * *"
+        conn.execute("UPDATE cron_tasks SET enabled=1,cron_expr='7 4 * * *' WHERE source_id='kaipanla_cleanup'")
         cron_store._ensure_builtin_cron_tasks(conn)
         row = conn.execute("SELECT enabled,cron_expr FROM cron_tasks WHERE source_id='kaipanla_cleanup'").fetchone()
-        assert row["enabled"] == 0 and row["cron_expr"] == "7 4 * * *"
+        assert row["enabled"] == 1 and row["cron_expr"] == "7 4 * * *"
         assert conn.execute("SELECT COUNT(*) FROM cron_tasks WHERE source_id='kaipanla_cleanup'").fetchone()[0] == 1
     finally:
         conn.close()

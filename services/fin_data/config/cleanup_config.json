@@ -1,20 +1,11 @@
 {
-  "_comment": "fin-data 表清理配置。脚本默认读本文件（config/cleanup_config.json）。type 决定 cutoff：date_str=YYYY-MM-DD, iso_str=YYYY-MM-DDTHH:MM:SS, unix_seconds=int, date_int=YYYYMMDD。retention_days 之外的行会被 DELETE。保留天数取保守值：只删明显过期的流水，不缩短到排障窗口以内。注释字段以 _ 开头被忽略。首跑会删掉 2026-09-02 以来清理失败积压的行，DELETE 按 2000 行分批提交。",
-  "_retention_policy": "保守：情绪/题材流水至少 30 天，交易与红K更长，调度日志 30 天（原先 7 天会在修好的第一天清掉近一个月的失败记录）。不要把 cron_logs 再降回 7 天。",
+  "_comment": "fin-data 表清理配置。脚本默认读本文件（config/cleanup_config.json）。type 决定 cutoff：date_str=YYYY-MM-DD, iso_str=YYYY-MM-DDTHH:MM:SS, unix_seconds=int, date_int=YYYYMMDD。retention_days 之外的行会被 DELETE，DELETE 按 2000 行分批提交。注释字段以 _ 开头被忽略。",
+  "_retention_policy": "业务数据永久保留：保留期由业务决定，不由存储结构决定。这里只放运维流水（调度日志）。要给某张业务表设保留期，必须有业务方明确要求，并在 _note 里写明要求方和原因。不要把 cron_logs 降到 30 天以下。",
 
   "tables": {
-    "emo_mover_interpret": {"column": "date",        "type": "date_str",     "retention_days": 30,  "_note": "约 10k 行/天。30 天是稳态，再短会丢掉近期异动"},
-    "yp_topic_stocks":     {"column": "date",        "type": "date_str",     "retention_days": 30,  "_note": "约 4.3k 行/天。30 天覆盖一个交易月"},
-    "yp_topic_daily":      {"column": "date",        "type": "date_str",     "retention_days": 60,  "_note": "题材日表比成分股留得更久，方便回看"},
-    "xuangubao_pool":      {"column": "date",        "type": "date_str",     "retention_days": 60,  "_note": "池子按日快照，60 天"},
-    "sentiment_popular":   {"column": "date",        "type": "date_str",     "retention_days": 60,  "_note": "人气榜 60 天"},
-    "sentiment_cache":     {"column": "date",        "type": "date_str",     "retention_days": 14,  "_note": "可重建缓存，14 天已经偏保守（不是 1 天）"},
-    "ths_flash":           {"column": "create_time", "type": "unix_seconds", "retention_days": 30,  "_note": "快讯 30 天"},
-    "eastmoney_org_trade": {"column": "date",        "type": "date_str",     "retention_days": 90,  "_note": "机构买卖留一个季度"},
-    "kline_stats":         {"column": "date",        "type": "date_str",     "retention_days": 120, "_note": "红K 统计回测用，不要短于 120 天"},
-    "cron_logs":           {"column": "started_at",  "type": "iso_str",      "retention_days": 30,  "_note": "调度日志留 30 天。2026-10 从 7 天放宽，避免首跑删掉失败样本"}
+    "cron_logs": {"column": "started_at", "type": "iso_str", "retention_days": 30, "_note": "调度日志留 30 天。2026-10 从 7 天放宽，避免首跑删掉失败样本"}
   },
 
-  "_skip_tables_explanation": "以下不清理：tushare_a_stock_basic / tushare_trade_cal / tushare_sync_progress（基础数据，回测根基），daily_kline（crawl_kline_stats.py 红 K 统计的源数据，仍在使用），industry_* / cz_strategy_* / paper_*（策略归档与持仓快照）。如需清理这些请显式加到 tables 节。",
+  "_removed_2026_11_11": "以下业务表原先按天数删除，已移出清理，改为永久保留：emo_mover_interpret(30) yp_topic_stocks(30) yp_topic_daily(60) xuangubao_pool(60) sentiment_popular(60) sentiment_cache(14) ths_flash(30) eastmoney_org_trade(90) kline_stats(120)。",
   "_dropped_2026_06_06": "tushare_a_daily（1.2M 行 / 231 MB）已 DROP — 源码 0 引用且 1 月起停更，已被 mirror_a_daily 完全替代。"
 }

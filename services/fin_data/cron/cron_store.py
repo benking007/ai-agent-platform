@@ -243,7 +243,7 @@ BUILTIN_CRON_TASKS = {
     },
     "kaipanla_cleanup": {
         "source_id": "kaipanla_cleanup",
-        "label": "开盘啦七天存储清理（限批次）",
+        "label": "开盘啦七天存储清理（已停用：业务数据永久保留）",
         "cron_expr": "20 3 * * *",
         "enabled": 1,
     },

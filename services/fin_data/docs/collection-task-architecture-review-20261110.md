@@ -322,6 +322,7 @@ products: [api-025, api-026, api-089, api-141]
 | D6 | 统一后的执行内核 | **A：以独立采集服务的 Controller 为内核**，运行状态改写到 MySQL | 见 8.5 |
 | D7 | 开放平台数据按批次过期 | **不再过期**，实时类也一样。始终返回最新一代，不标注是否过时，由调用方自行判断；不通知下游 | 见 8.1 |
 | D8 | 开放平台与主表重复存放 | **不再重复存放**。主表是唯一事实存储，产品只读主表 | 见 8.2 |
+| D9（2026-11-11） | 数据保留期由谁决定 | **由业务决定，不由存储结构决定**。业务数据默认永久保留，只有运维流水（调度日志）按天数清理 | 开放平台行情快照清理只删已被新快照覆盖的旧版本，独有日期迁入归档；滚动快讯旧批次按天归档；`cleanup_config.json` 移除全部业务表；`kaipanla_cleanup` 停用 |
 
 ### 8.1 去掉批次过期（D7）
 
@@ -422,7 +423,7 @@ products: [api-025, api-026, api-089, api-141]
 
 | 项 | 状态 |
 |---|---|
-| 阶段 0 第 1、2 步（D1 / D4 / D5 每个任务只归一处） | 已完成。归属写在 `cron/task_decisions.py`，89 条内置任务空库 seed 为停用（D1 81 条、D4 7 条、D5 1 条）；生产行由 `scripts/apply_task_decisions.py` 分阶段切换，带记录和回滚。`check_task_inventory.py` 报 `collector_overlaps=0`、`product_overlaps=0` |
+| 阶段 0 第 1、2 步（D1 / D4 / D5 每个任务只归一处） | 已完成。归属写在 `cron/task_decisions.py`，90 条内置任务空库 seed 为停用（D1 81 条、D4 7 条、D5 1 条、D9 1 条）；生产行由 `scripts/apply_task_decisions.py` 分阶段切换，带记录和回滚。`check_task_inventory.py` 报 `collector_overlaps=0`、`product_overlaps=0` |
 | 阶段 0 第 3 步（成功语义） | 已完成。退出码 75 记 `partial`、78 记 `skipped_config`，健康看板按失败计 |
 | 阶段 0 第 4 步（孤儿进程） | 已完成。cron 子进程独立进程组，超时 `killpg` |
 | 阶段 0 第 5 步（只在库里的任务） | 已完成。XTick 与已删除命令的行由 `--phase cleanup` 删除；策略 / Agent 任务迁到 `cron/strategy_crontab.txt` |
@@ -434,6 +435,7 @@ products: [api-025, api-026, api-089, api-141]
 | D7 去掉批次过期 | 已完成（[PR #304](https://github.com/benking007/ai-agent-platform/pull/304)） |
 | D8 去掉重复存放 | 第一步已完成：A 股日线、每日指标、复权，港股日线，申万行业日线这 5 个主表有自己写入者的数据集，采集时不再拉上游、不再写主表，只按主表已有行发布水位；主表写入者还没写到最近交易日时报未就绪，等下一轮。ETF 日线和复权仍走原路径（`fund_adj` 没有别的调度写入者）。其余记录模式数据集按 8.2 逐个切换，未做 |
 | `mkt_*` 逐行写入堆积 | 已修复（[PR #303](https://github.com/benking007/ai-agent-platform/pull/303)） |
+| D9 业务数据永久保留 | 已完成：行情快照非破坏性清理与跨快照读取（[PR #306](https://github.com/benking007/ai-agent-platform/pull/306)）；快讯归档、业务表清理移除、`kaipanla_cleanup` 停用（本次） |
 | 采集间隔按发布节奏（8.1 第 4 项） | 未做。Controller 只有 interval + TTL，没有日历和发布时刻触发；把日更任务的间隔拉长只会增加延迟。随 D6 第 2 步一起做 |
 | D6 Controller 状态迁 MySQL、日历触发、承接同步定义 | 未做，阶段 1、2 的内容 |
 | 阶段 3 其余域、阶段 4 | 未做 |
