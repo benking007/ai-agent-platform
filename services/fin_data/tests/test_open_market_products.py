@@ -255,6 +255,16 @@ def test_larger_complete_snapshot_can_serve_a_narrower_window(source,monkeypatch
     assert result['total']==1 and result['items'][0]['volume']==10000
 
 
+def test_cross_section_count_does_not_require_limit_snapshot(source):
+    _,_=source
+    day={'ts_code':'000001.SZ','trade_date':'20261111','close':10,'pre_close':9,'pct_chg':11.111111}
+    save('market_daily',[day],subject='*',start='2026-11-11',end='2026-11-11')
+    with pytest.raises(store.ProductUnavailable):store.market_day('2026-11-11')
+    counted=store.market_day('2026-11-11',require_limits=False)
+    assert set(counted)=={'000001.SZ'} and counted['000001.SZ']['flag']==0 and counted['000001.SZ']['price']==10
+    with pytest.raises(store.ProductUnavailable):store.market_day('2026-11-12',require_limits=False)
+
+
 def test_market_buckets_and_limit_filter_require_complete_governed_facts(source,monkeypatch):
     from datetime import datetime,timezone
     client,path=source

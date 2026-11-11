@@ -171,7 +171,7 @@ SOURCE_COMMANDS = {
         "cur.execute(\"SELECT MAX(trade_date) AS md FROM market_daily_kline WHERE trade_date<=%s\", (d,)); "
         "row = dict(cur.fetchone() or {}); conn.close(); "
         "d = str(row.get('md') or d)[:10]; "
-        "res = mp.market_day(d); "
+        "res = mp.market_day(d, require_limits=False); "
         "print(json.dumps({'quality': {'status': 'ready', 'complete': True, 'row_count': len(res), 'session': d}}, ensure_ascii=False))",
     ],
     "eod_daily_screens": [
