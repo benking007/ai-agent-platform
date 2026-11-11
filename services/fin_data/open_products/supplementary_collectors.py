@@ -79,6 +79,23 @@ def _window(query):
     return start,end
 
 
+def _json_evidence(value):
+    """Copy a driver row so the evidence hash is canonical JSON.
+
+    PyMySQL returns DATE as datetime.date and DATETIME as datetime.datetime.
+    Only those two are stringified. Any other non-JSON value still fails the stock.
+    """
+    if isinstance(value, datetime):
+        return value.isoformat(sep=' ')
+    if isinstance(value, date):
+        return value.isoformat()
+    if isinstance(value, dict):
+        return {key: _json_evidence(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return type(value)(_json_evidence(item) for item in value)
+    return value
+
+
 def cfets_snapshot_day(query, observed):
     """Keep the CFETS publication day. A wider request may contain that day; other days are not invented."""
     start, end = query.get('beginDate'), query.get('endDate')
@@ -185,7 +202,7 @@ def collect(conn,number,query,token='',client=None):
                 raw=fetch(api,{'ts_code':symbol,'start_date':start.replace('-',''),'end_date':end.replace('-','')},token,client=client)
                 records=m.consultations(raw,symbol);method='actual-question-and-reply-dates-v1'
             elif number==276:
-                raw=master;records=m.securities([master]);start=end=date.today().isoformat();method='governed-equity-registration-v1'
+                raw=_json_evidence(master);records=m.securities([raw]);start=end=date.today().isoformat();method='governed-equity-registration-v1'
             else:
                 from financial_products import business
                 def business_client(api,**kwargs):
