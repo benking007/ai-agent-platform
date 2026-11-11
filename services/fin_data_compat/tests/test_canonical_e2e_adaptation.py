@@ -743,20 +743,19 @@ def test_batch3_canonical_watermark_mode_and_snapshot_pruning(canonical_stack):
         before_records = conn.execute("SELECT COUNT(*) AS n FROM open_market_record").fetchone()["n"]
         assert before_records == 6
 
-    # 2. Prune superseded snapshots and drop canonical-backed open_market_record JSON rows
+    # 2. Prune keeps every historical snapshot and its JSON rows.
     pruned = omp.prune_snapshots(max_age_hours=0, keep_latest=1, drop_canonical_records=True)
-    assert pruned["deleted_snapshots"] == 2
-    assert pruned["converted_canonical_watermarks"] == 1
-    assert pruned["deleted_records"] == 4  # 1 old a_daily + 2 converted a_daily + 1 old stock_names
+    assert pruned["deleted_snapshots"] == 0
+    assert pruned["converted_canonical_watermarks"] == 0
+    assert pruned["deleted_records"] == 0
 
     with closing(omp.get_connection()) as conn:
-        # Only the 2 latest stock_names JSON rows remain in open_market_record; a_daily has 0 JSON rows!
         remaining_records = conn.execute("SELECT COUNT(*) AS n FROM open_market_record").fetchone()["n"]
-        assert remaining_records == 2
+        assert remaining_records == 6
         a_daily_records = conn.execute(
             "SELECT COUNT(*) AS n FROM open_market_record r JOIN open_market_snapshot s ON s.snapshot_id=r.snapshot_id WHERE s.dataset='a_daily'"
         ).fetchone()["n"]
-        assert a_daily_records == 0
+        assert a_daily_records == 3
 
     # 3. Runtime collector on canonical dataset writes watermark-only (0 open_market_record rows) without Tushare call
     quality_report = collect_market("a_daily", "000001.SZ", "2026-01-05", "2026-01-06")
@@ -766,7 +765,7 @@ def test_batch3_canonical_watermark_mode_and_snapshot_pruning(canonical_stack):
         a_daily_records_after = conn.execute(
             "SELECT COUNT(*) AS n FROM open_market_record r JOIN open_market_snapshot s ON s.snapshot_id=r.snapshot_id WHERE s.dataset='a_daily'"
         ).fetchone()["n"]
-        assert a_daily_records_after == 0
+        assert a_daily_records_after == 3
 
     # 4. Verify API endpoints continue to serve both canonical-watermark datasets and non-canonical snapshot datasets
     r_quote = client.post(
