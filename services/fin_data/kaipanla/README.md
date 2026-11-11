@@ -180,7 +180,7 @@ python crawl/crawl_kaipanla.py --monitor
 若门禁是 `stock_master_stale`，应通过 `crawl/crawl_a_stock_basic.py --refresh-statuses` 真实刷新 L/D/P，再检查门禁；
 日更 cron 已使用该模式，缺席的 core-only 不会被降级。仅补号段不会刷新旧记录，禁止直接刷 `cached_at` 伪装新观测。
 七天新鲜度、目标日/未来时间及三市门槛保持生效。具体主档刷新验收见[主数据 runbook](../docs/runbooks/a-share-product-master.md)。
-主档指纹变化阻止继续把旧计数当新名单全量，监控返回 `scope_changed`。
+主档指纹变化时，采集丢掉当日冻结名单并按当前主档重新开始，不把旧成功算进新名单；这次更换本身不是 cron 失败，退出码只看新批次的真实错误。只读监控在更换前仍返回 `scope_changed`。冻结的 `stock_count` 若不是名单长度（例如写成了时间戳），指纹未变时改正计数后续跑。
 网络/限流/明确 5xx 可重试；身份要求、占位行、参数/结构错误不自动反复请求，
 按日数据集断路器保留诊断，不登录或注入凭据。
 初期为日终采集，不能把它作为盘中实时竞价监控；盘中高频采集另行配置。

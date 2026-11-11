@@ -143,6 +143,63 @@ def queue_status(store, day):
     return report
 
 
+def _frozen_identities(run):
+    try:
+        stocks = json.loads(run["stocks_json"])
+    except (TypeError, ValueError):
+        return None
+    if (not isinstance(stocks, list) or not stocks or any(
+            not isinstance(item, dict) or not isinstance(item.get("symbol"), str) or not item["symbol"] for item in stocks)):
+        return None
+    return stocks
+
+
+def _count_matches(value, expected):
+    """Stored denominator must be the frozen identity length, not a timestamp.
+
+    ``time.time()`` is a fractional unix timestamp. SQLite keeps that fraction
+    in an INTEGER column; MySQL INT would truncate it to a billion-scale
+    integer. Neither value is the identity list.
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or expected <= 0:
+        return False
+    if isinstance(value, float) and not value.is_integer():
+        return False
+    return int(value) == expected
+
+
+def _discard_run(conn, run_id):
+    conn.execute("DELETE FROM kaipanla_full_market_tasks WHERE run_id=?", (run_id,))
+    conn.execute("DELETE FROM kaipanla_full_market_circuits WHERE run_id=?", (run_id,))
+    conn.execute("DELETE FROM kaipanla_full_market_runs WHERE run_id=?", (run_id,))
+
+
+def _prepare_run(conn, day, master):
+    """Reuse today's queue, repair a bogus count, or replace a different scope.
+
+    A timestamp stored as ``stock_count`` must not be read as a scope change:
+    the same fingerprint still has a usable task list. A real fingerprint
+    change drops that list so old successes are not credited to the new universe.
+    """
+    run = _run(conn, day)
+    if run is None:
+        return _initialize(conn, day, master), None
+    identities = _frozen_identities(run)
+    same_scope = (run["source_fingerprint"] == master["fingerprint"] and identities is not None
+                  and len(identities) == len(master["stocks"]))
+    if same_scope and _count_matches(run["stock_count"], len(identities)):
+        return run, None
+    if same_scope:
+        queued = conn.execute("SELECT COUNT(*) AS n FROM kaipanla_full_market_tasks WHERE run_id=?", (run["run_id"],)).fetchone()["n"]
+        if queued == len(identities) * len(DATASETS):
+            conn.execute("UPDATE kaipanla_full_market_runs SET stock_count=? WHERE run_id=?", (len(identities), run["run_id"]))
+            conn.commit()
+            return _run(conn, day), "repaired_frozen_stock_count"
+    restart_reason = "replaced_frozen_scope" if run["source_fingerprint"] != master["fingerprint"] else "replaced_unusable_frozen_run"
+    _discard_run(conn, run["run_id"])
+    return _initialize(conn, day, master), restart_reason
+
+
 def _initialize(conn, day, master):
     run = _run(conn, day)
     if run:
@@ -151,7 +208,10 @@ def _initialize(conn, day, master):
     fingerprint = master["fingerprint"]
     run_id = hashlib.sha256(dumps([day, fingerprint, DATASETS]).encode()).hexdigest()
     stocks = master["stocks"]
-    conn.execute("INSERT INTO kaipanla_full_market_runs VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+    conn.execute("""INSERT INTO kaipanla_full_market_runs
+        (run_id, requested_date, source_fingerprint, stocks_json, stock_count, status,
+         next_position, created_at, updated_at, completed_at, reason_code)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
                  (run_id, day, fingerprint, dumps(stocks), len(stocks), "pending", 0, now, now, None, None))
     tasks = [(run_id, stock["symbol"], dataset, position, None if dataset == "stock_plates" else day,
               "pending", 0, None, None, None, "[]", None, 1)
@@ -197,8 +257,11 @@ def collect_full_market(service, requested_date=None, max_stocks=100, *, max_req
 
     ``max_requests`` is an optional additional batch cap on the existing
     credential-isolated Client; its request counter and pacing stay unchanged.
-    A changed master blocks resumption with ``scope_changed`` rather than
-    silently crediting old successes to a new source universe.
+    A changed master replaces today's frozen run and collects that scope from
+    the start, so old successes are not credited to the new universe and the
+    replacement itself is not a batch failure. A frozen ``stock_count`` that
+    is not the stored identity length is corrected in place when the
+    fingerprint still matches.
     """
     validate_date(requested_date)
     requested_date = requested_date or calendar_date(service.store, deadline_hour=16)
@@ -225,11 +288,7 @@ def collect_full_market(service, requested_date=None, max_stocks=100, *, max_req
         conn = service.store.connect()
         execute_schema(conn, SCHEMA)
         conn.commit()
-        run = _initialize(conn, requested_date, master)
-        if run["source_fingerprint"] != master["fingerprint"]:
-            return {**_status(conn, run), "status": "scope_changed", "reason_code": "stock_master_scope_changed",
-                    "current_source_fingerprint": master["fingerprint"], "current_stock_count": len(master["stocks"]),
-                    "collection_complete": False, "frozen_run_complete": _status(conn, run)["collection_complete"], "exit_code": 1}
+        run, restart_reason = _prepare_run(conn, requested_date, master)
         # A previous process can die between the request and task completion.
         # Its expired collector lease is gone; only those interrupted tasks retry.
         conn.execute("UPDATE kaipanla_full_market_tasks SET status='pending',reason_code='interrupted_batch' WHERE run_id=? AND status='running'", (run["run_id"],))
@@ -286,6 +345,8 @@ def collect_full_market(service, requested_date=None, max_stocks=100, *, max_req
                 break
         _save_progress(conn, run["run_id"], reason=stop_reason)
         report = _status(conn, _run(conn, requested_date))
+        if restart_reason:
+            report["restart_reason"] = restart_reason
         return {**report, "batch_attempted_stocks": attempted_stocks,
                 "batch_attempted_tasks": attempted_tasks, "batch_stop_reason": stop_reason,
                 "exit_code": int(bool(report["failed_tasks"]) or stop_reason == "collector_lease_lost")}
