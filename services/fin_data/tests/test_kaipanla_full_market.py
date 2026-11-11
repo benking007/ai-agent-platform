@@ -184,20 +184,119 @@ def test_auth_wall_opens_daily_dataset_circuit_and_does_not_repeat_other_symbols
     assert full_market.queue_status(store, DAY)["circuit_breakers"] == second["circuit_breakers"]
 
 
-def test_changed_master_blocks_collection_and_read_monitor_reuses_no_old_denominator(store, master):
+def test_changed_master_restarts_today_scope_without_failing_or_crediting_old_successes(store, master):
     service, calls = transport_service(store)
     complete = full_market.collect_full_market(service, DAY)
-    assert complete["collection_complete"] is True
-    master["stocks"].pop()
+    assert complete["collection_complete"] is True and complete["exit_code"] == 0
+    removed = master["stocks"].pop()["symbol"]
     master["fingerprint"] = "changed-source-fingerprint"
+    watched = full_market.queue_status(store, DAY)
+    assert watched["status"] == "scope_changed" and watched["exit_code"] == 1
+    assert watched["frozen_run_complete"] is True and watched["collection_complete"] is False
+    assert watched["stock_count"] == 3 and watched["current_stock_count"] == 2
+    assert watched["source_fingerprint"] == complete["source_fingerprint"]
+    conn = store.connect()
+    try:
+        assert conn.execute("SELECT COUNT(*) AS n FROM kaipanla_full_market_runs").fetchone()["n"] == 1
+    finally:
+        conn.close()
     before = len(calls)
     report = full_market.collect_full_market(service, DAY)
-    assert report["status"] == "scope_changed" and report["exit_code"] == 1
-    assert report["frozen_run_complete"] is True and report["collection_complete"] is False
-    assert report["stock_count"] == 3 and report["current_stock_count"] == 2 and len(calls) == before
-    monitor = full_market.queue_status(store, DAY)
-    assert monitor["status"] == "scope_changed" and monitor["collection_complete"] is False
-    assert monitor["frozen_run_complete"] is True and monitor["source_fingerprint"] == complete["source_fingerprint"]
+    assert report["status"] == "completed" and report["exit_code"] == 0
+    assert report["restart_reason"] == "replaced_frozen_scope"
+    assert report["stock_count"] == 2 and report["succeeded_tasks"] == 6 and report["collection_complete"] is True
+    assert report["run_id"] != complete["run_id"] and report["source_fingerprint"] == "changed-source-fingerprint"
+    assert len(calls) == before + 6 and {symbol for _, symbol in calls[before:]} == {"600570", "000785"}
+    assert removed not in {symbol for _, symbol in calls[before:]}
+    conn = store.connect()
+    try:
+        row = conn.execute("SELECT run_id, source_fingerprint, stock_count FROM kaipanla_full_market_runs").fetchone()
+        assert dict(row) == {"run_id": report["run_id"], "source_fingerprint": "changed-source-fingerprint", "stock_count": 2}
+        assert conn.execute("SELECT COUNT(*) AS n FROM kaipanla_full_market_tasks WHERE symbol=?", (removed,)).fetchone()["n"] == 0
+    finally:
+        conn.close()
+    again = full_market.collect_full_market(service, DAY)
+    assert len(calls) == before + 6 and "restart_reason" not in again and again["exit_code"] == 0
+    assert full_market.queue_status(store, DAY)["status"] == "completed"
+
+
+@pytest.mark.parametrize("stored_count", [1794385177.4357054, 1794385177])
+def test_timestamp_stock_count_resumes_same_scope_without_repeating_successes(store, master, stored_count):
+    service, calls = transport_service(store)
+    first = full_market.collect_full_market(service, DAY, max_stocks=1)
+    assert first["succeeded_tasks"] == 3 and first["exit_code"] == 0 and first["stock_count"] == 3
+    conn = store.connect()
+    try:
+        conn.execute("UPDATE kaipanla_full_market_runs SET stock_count=?", (stored_count,))
+        conn.commit()
+        assert conn.execute("SELECT stock_count FROM kaipanla_full_market_runs").fetchone()["stock_count"] == stored_count
+    finally:
+        conn.close()
+    before = len(calls)
+    second = full_market.collect_full_market(service, DAY, max_stocks=1)
+    assert second["status"] != "scope_changed" and second["exit_code"] == 0
+    assert second["restart_reason"] == "repaired_frozen_stock_count"
+    assert second["stock_count"] == 3 and second["run_id"] == first["run_id"]
+    assert second["succeeded_tasks"] == 6 and {symbol for _, symbol in calls[before:]} == {"000785"}
+    assert ("stock_profile", "600570") not in calls[before:]
+    conn = store.connect()
+    try:
+        assert conn.execute("SELECT stock_count FROM kaipanla_full_market_runs").fetchone()["stock_count"] == 3
+    finally:
+        conn.close()
+
+
+def test_replaced_scope_still_fails_the_cron_when_the_new_batch_has_real_errors(store, master):
+    service, _calls = transport_service(store)
+    full_market.collect_full_market(service, DAY, max_stocks=1)
+    master["stocks"].pop()
+    master["fingerprint"] = "changed-source-fingerprint"
+    failing, fail_calls = transport_service(store, fail=lambda dataset, _symbol: "1020" if dataset == "auction" else None)
+    report = full_market.collect_full_market(failing, DAY, max_stocks=1)
+    assert report["restart_reason"] == "replaced_frozen_scope"
+    assert report["status"] != "scope_changed" and report["exit_code"] == 1
+    assert report["stock_count"] == 2 and report["failed_tasks"] == 1 and report["nonretryable_failed_tasks"] == 1
+    assert fail_calls.count(("auction", "600570")) == 1
+
+
+def test_unusable_frozen_list_restarts_without_becoming_a_cron_failure(store, master):
+    service, calls = transport_service(store)
+    first = full_market.collect_full_market(service, DAY, max_stocks=1)
+    conn = store.connect()
+    try:
+        conn.execute("UPDATE kaipanla_full_market_runs SET stocks_json=?, stock_count=?", ("not-json", 1794385177.4357054))
+        conn.commit()
+    finally:
+        conn.close()
+    before = len(calls)
+    report = full_market.collect_full_market(service, DAY)
+    assert report["restart_reason"] == "replaced_unusable_frozen_run" and report["exit_code"] == 0
+    assert report["status"] == "completed" and report["stock_count"] == 3
+    assert len(calls) == before + 9 and {symbol for _, symbol in calls[before:]} == {"600570", "000785", "920001"}
+    conn = store.connect()
+    try:
+        row = conn.execute("SELECT stock_count, stocks_json FROM kaipanla_full_market_runs WHERE run_id=?", (first["run_id"],)).fetchone()
+        assert row["stock_count"] == 3 and len(json.loads(row["stocks_json"])) == 3
+        task = conn.execute("SELECT attempts FROM kaipanla_full_market_tasks WHERE run_id=? AND symbol='600570' AND dataset='stock_profile'", (first["run_id"],)).fetchone()
+        assert task["attempts"] == 1
+    finally:
+        conn.close()
+
+
+def test_unready_master_does_not_replace_an_existing_frozen_run(store, master):
+    service, calls = transport_service(store)
+    done = full_market.collect_full_market(service, DAY)
+    master.update(ready_for_collection=False, reason_codes=["stock_master_stale"], fingerprint="changed-source-fingerprint")
+    blocked = full_market.collect_full_market(service, DAY)
+    assert blocked["status"] == "blocked" and blocked["reason_code"] == "stock_master_not_ready"
+    assert blocked["exit_code"] == 1 and len(calls) == 9
+    conn = store.connect()
+    try:
+        row = conn.execute("SELECT run_id, stock_count, source_fingerprint FROM kaipanla_full_market_runs").fetchone()
+        assert row["run_id"] == done["run_id"] and row["stock_count"] == 3
+        assert row["source_fingerprint"] == done["source_fingerprint"]
+    finally:
+        conn.close()
 
 
 @pytest.mark.parametrize("reason", ["stock_master_unavailable", "stock_master_stale", "stock_master_identity_invalid", "stock_master_below_sanity_threshold"])
