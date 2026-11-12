@@ -1,11 +1,10 @@
 """开放平台数据接口只读探测。
 
-浏览器把证券代码和交易日交给 dashboard，由服务端持有或接收 API Key，
-再请求网关公开目录里、且出现在 OpenAPI 映射中的数据接口。不含健康检查。
+浏览器只提交这一次请求使用的 API Key。服务端再请求网关公开目录里、
+且出现在 OpenAPI 映射中的数据接口。不含健康检查。
 
-每个接口从目录示例（没有示例时用该路由接受的必填参数）出发，只把用户的
-代码、日期写进该接口已经接受的对应字段。不给不接受日期的接口补日期，
-也不做过期、TTL 或新鲜度判断。
+每个接口只使用自己的文档示例里已经有的、并且该路由接受的字段，
+不另加字段，也不套用统一的代码或日期。不做过期、TTL 或新鲜度判断。
 
 状态：
 - 可用：HTTP 200，且业务码为 0 或没有业务码；返回体不是空列表
@@ -23,12 +22,8 @@ import contextvars
 import json
 import logging
 import os
-import re
-from datetime import date, datetime, timedelta, timezone
-from pathlib import Path
 from typing import Any, AsyncIterator
 from urllib.parse import urlsplit
-from zoneinfo import ZoneInfo
 
 import httpx
 from fastapi import APIRouter, Request
@@ -38,7 +33,6 @@ log = logging.getLogger("dashboard.open_platform_probe")
 
 router = APIRouter(tags=["open-platform-probe"])
 
-DEFAULT_CODE = "000001.SZ"
 DEFAULT_GATEWAY = "https://api.invstbot.com"
 PUBLIC_HOSTS = frozenset({"api.invstbot.com", "api.invstbot.ai"})
 LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
@@ -49,48 +43,9 @@ CATALOG_TIMEOUT = 10.0
 CATALOG_BYTES = 20_000_000
 BODY_BYTES = 262_144
 ERROR_LIMIT = 180
-CODE_RE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z._-]{0,31}$")
 STATUSES = ("可用", "空数据", "无数据", "超时", "其他")
-
-CODE_FIELDS = frozenset({
-    "stockCode", "stockCodes", "fundCode", "fundCodes", "tsCode", "tsCodes",
-    "code", "codes", "symbol", "symbols", "indexCode", "indexCodes",
-    "bondCode", "bondCodes", "cbCode", "cbCodes", "futureCode", "futureCodes",
-    "productCode", "productCodes", "spotCode", "securityCode", "securityCodes",
-    "secCode", "secCodes", "ticker", "tickers",
-    "benchmarkIndexCode", "benchmarkIndexCodes",
-})
-ARRAY_CODE_FIELDS = frozenset({
-    "stockCodes", "fundCodes", "tsCodes", "codes", "symbols", "indexCodes",
-    "bondCodes", "cbCodes", "futureCodes", "productCodes", "securityCodes",
-    "secCodes", "tickers", "benchmarkIndexCodes",
-})
-DATE_FIELDS = frozenset({
-    "tradeDate", "tDate", "date", "queryDate", "beginDate", "endDate", "startDate",
-})
-SELECTOR_PREFERENCE = (
-    "stockCode", "tsCode", "fundCode", "code", "symbol", "indexCode",
-    "bondCode", "cbCode", "futureCode", "productCode", "spotCode",
-    "securityCode", "secCode", "ticker", "benchmarkIndexCode",
-    "stockCodes", "tsCodes", "fundCodes", "codes", "symbols", "indexCodes",
-    "bondCodes", "cbCodes", "futureCodes", "productCodes", "securityCodes",
-    "benchmarkIndexCodes", "tickers",
-)
-XOR_PAIRS = (
-    ("fundCode", "fundCodes"),
-    ("stockCode", "stockCodes"),
-    ("tsCode", "tsCodes"),
-    ("indexCode", "indexCodes"),
-    ("bondCode", "bondCodes"),
-    ("cbCode", "cbCodes"),
-    ("futureCode", "futureCodes"),
-    ("productCode", "productCodes"),
-    ("code", "codes"),
-    ("symbol", "symbols"),
-)
 _LIST_KEYS = ("list", "rows", "items", "records")
 _SKIP_TAILS = frozenset({"health", "live", "docs", "openapi.json"})
-_KEY_ENV = "OPEN_PLATFORM_API_KEY"
 _MIN_REDACT = 8
 
 _active_keys: contextvars.ContextVar[frozenset[str]] = contextvars.ContextVar(
@@ -156,26 +111,6 @@ def _scrub(value: Any, keys: frozenset[str]) -> Any:
     return value
 
 
-def shanghai_now() -> datetime:
-    try:
-        tz: timezone | ZoneInfo = ZoneInfo("Asia/Shanghai")
-    except Exception:
-        tz = timezone(timedelta(hours=8))
-    return datetime.now(tz)
-
-
-def latest_weekday(day: date) -> date:
-    """Latest Monday–Friday on or before `day`. `day` itself must not be in the future."""
-    current = day
-    while current.weekday() >= 5:
-        current -= timedelta(days=1)
-    return current
-
-
-def default_trade_date() -> str:
-    return latest_weekday(shanghai_now().date()).isoformat()
-
-
 def probe_timeout_seconds() -> float:
     raw = os.getenv("OPEN_PLATFORM_PROBE_TIMEOUT", "").strip()
     try:
@@ -194,40 +129,6 @@ def probe_concurrency() -> int:
     except ValueError:
         value = DEFAULT_CONCURRENCY
     return min(8, max(4, value))
-
-
-def _env_file() -> Path:
-    raw = os.getenv("FIN_DATA_ENV_FILE", "").strip()
-    if raw:
-        return Path(raw).expanduser()
-    return Path(__file__).resolve().parents[3] / "services" / "fin_data" / ".env"
-
-
-def _read_env_value(path: Path, key: str) -> str:
-    try:
-        lines = path.read_text(encoding="utf-8").splitlines()
-    except OSError:
-        return ""
-    prefix = f"{key}="
-    export_prefix = f"export {key}="
-    for raw in lines:
-        line = raw.strip()
-        if line.startswith(export_prefix):
-            value = line[len(export_prefix):]
-        elif line.startswith(prefix):
-            value = line[len(prefix):]
-        else:
-            continue
-        return value.strip().strip("'\"")
-    return ""
-
-
-def server_api_key() -> str:
-    """Server-side key, if one is configured. Never log the return value."""
-    value = os.getenv(_KEY_ENV, "").strip().strip("'\"")
-    if value:
-        return value
-    return _read_env_value(_env_file(), _KEY_ENV).strip()
 
 
 def normalize_gateway_base(raw: str) -> str:
@@ -319,7 +220,7 @@ def _make_field(name: str, schema: dict, location: str, required: bool, sample: 
         schema = {}
     if sample is None:
         sample = schema.get("example")
-    array = schema.get("type") == "array" or name in ARRAY_CODE_FIELDS or name.endswith("Codes")
+    array = schema.get("type") == "array" or name.endswith("Codes")
     return {
         "location": location,
         "required": bool(required),
@@ -428,69 +329,6 @@ def select_operations(openapi: dict, catalog: dict | None) -> list[dict]:
     return selected
 
 
-def _sample_value(spec: dict) -> Any:
-    if spec.get("sample") is not None:
-        return spec["sample"]
-    schema = spec.get("schema") or {}
-    if "default" in schema:
-        return schema["default"]
-    enum = schema.get("enum")
-    if isinstance(enum, list) and enum:
-        return enum[0]
-    return None
-
-
-def _code_value(name: str, spec: dict, current: Any, code: str) -> Any:
-    array = bool(spec.get("array")) or isinstance(current, list) or name in ARRAY_CODE_FIELDS
-    if array:
-        return [code]
-    return code
-
-
-def _date_value(spec: dict, sample: Any, trade_date: str) -> str:
-    schema = spec.get("schema") or {}
-    if schema.get("format") == "date":
-        return trade_date
-    text = sample if isinstance(sample, str) else ""
-    if re.fullmatch(r"\d{8}", text):
-        return trade_date.replace("-", "")
-    if re.fullmatch(r"\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}", text):
-        return trade_date + text[10:]
-    return trade_date
-
-
-def _required_value(name: str, spec: dict, code: str, trade_date: str) -> Any:
-    if name in CODE_FIELDS:
-        return _code_value(name, spec, spec.get("sample"), code)
-    if name in DATE_FIELDS:
-        return _date_value(spec, spec.get("sample"), trade_date)
-    sample = _sample_value(spec)
-    if sample is not None:
-        return sample
-    return ""
-
-
-def _pick_selector(fields: dict[str, dict]) -> str | None:
-    for name in SELECTOR_PREFERENCE:
-        if name in fields and name in CODE_FIELDS:
-            return name
-    return None
-
-
-def _avoid_code_xor(params: dict, example: dict) -> None:
-    for single, plural in XOR_PAIRS:
-        if single not in params or plural not in params:
-            continue
-        single_in = single in example
-        plural_in = plural in example
-        if single_in and not plural_in:
-            params.pop(plural, None)
-        elif plural_in and not single_in:
-            params.pop(single, None)
-        elif not single_in and not plural_in:
-            params.pop(plural, None)
-
-
 def _query_value(value: Any) -> Any:
     if isinstance(value, list):
         return ",".join(str(item) for item in value)
@@ -501,32 +339,11 @@ def _query_value(value: Any) -> Any:
     return json.dumps(value, ensure_ascii=False)
 
 
-def build_call(op: dict, code: str, trade_date: str) -> dict:
-    """Example first; overlay code and date only onto fields this route accepts."""
+def build_call(op: dict) -> dict:
+    """Send the documented example unchanged. Do not add fields it does not have."""
     fields: dict[str, dict] = op.get("fields") or {}
     example = op.get("example") if isinstance(op.get("example"), dict) else {}
-    params: dict[str, Any] = {}
-    used_example = False
-    for key, value in example.items():
-        if key in fields:
-            params[key] = value
-            used_example = True
-    for name, spec in fields.items():
-        if spec.get("required") and name not in params:
-            params[name] = _required_value(name, spec, code, trade_date)
-    for name in list(params):
-        if name in CODE_FIELDS and name in fields:
-            params[name] = _code_value(name, fields[name], params.get(name), code)
-    for name in list(params):
-        if name in DATE_FIELDS and name in fields:
-            original = example.get(name)
-            sample = original if isinstance(original, str) else fields[name].get("sample")
-            params[name] = _date_value(fields[name], sample, trade_date)
-    if not used_example and not any(name in CODE_FIELDS for name in params):
-        picked = _pick_selector(fields)
-        if picked:
-            params[picked] = _code_value(picked, fields[picked], None, code)
-    _avoid_code_xor(params, example)
+    params = {key: value for key, value in example.items() if key in fields}
     query: dict[str, Any] = {}
     body: dict[str, Any] = {}
     method = op.get("method")
@@ -707,14 +524,12 @@ async def probe_one(
     client: httpx.AsyncClient,
     base: str,
     op: dict,
-    code: str,
-    trade_date: str,
     api_key: str,
     timeout: float,
 ) -> dict:
     if not _safe_data_path(op.get("path") or ""):
         return _row(op, status="其他", error="接口路径无效")
-    call = build_call(op, code, trade_date)
+    call = build_call(op)
     url = base.rstrip("/") + op["path"]
     kwargs: dict[str, Any] = {
         "headers": {"apiKey": api_key, "Accept": "application/json"},
@@ -756,8 +571,6 @@ def _new_client() -> httpx.AsyncClient:
 async def iter_probe_events(
     client: httpx.AsyncClient,
     *,
-    code: str,
-    trade_date: str,
     api_key: str,
     redact_keys: frozenset[str] | None = None,
     concurrency: int | None = None,
@@ -811,7 +624,7 @@ async def iter_probe_events(
         async def bounded(op: dict) -> dict:
             async with sem:
                 try:
-                    return await probe_one(client, base, op, code, trade_date, api_key, budget)
+                    return await probe_one(client, base, op, api_key, budget)
                 except Exception:
                     log.warning("open-platform probe row failed error_type=unexpected")
                     return _row(op, status="其他", error="探测失败")
@@ -843,21 +656,8 @@ async def iter_probe_events(
         _active_keys.reset(token)
 
 
-def _valid_date(value: str) -> bool:
-    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value or ""):
-        return False
-    try:
-        parsed = date.fromisoformat(value)
-    except ValueError:
-        return False
-    return 1990 <= parsed.year <= 2100
-
-
 def _meta_payload() -> dict:
     payload = {
-        "keyConfigured": bool(server_api_key()),
-        "defaultCode": DEFAULT_CODE,
-        "defaultDate": default_trade_date(),
         "gatewayHost": "",
         "gatewayError": "",
     }
@@ -885,25 +685,15 @@ async def probe(request: Request):
     if not isinstance(payload, dict):
         return JSONResponse({"error": "请求格式无效"}, status_code=400)
     supplied = payload.get("apiKey") if isinstance(payload.get("apiKey"), str) else ""
-    code = payload.get("code") if isinstance(payload.get("code"), str) else ""
-    trade_date = payload.get("date") if isinstance(payload.get("date"), str) else ""
     payload.clear()
-    code = code.strip()
-    trade_date = trade_date.strip()
-    if not CODE_RE.fullmatch(code) or not _valid_date(trade_date):
-        return JSONResponse({"error": "请填写有效的证券代码和交易日"}, status_code=400)
-    configured = server_api_key()
-    if configured:
-        api_key = configured
-    else:
-        api_key = supplied.strip()
-        if not api_key or len(api_key) > 256 or any(ch in api_key for ch in "\r\n"):
-            return JSONResponse({"error": "需要 API Key"}, status_code=400)
+    api_key = supplied.strip()
+    if not api_key or len(api_key) > 256 or any(ch in api_key for ch in "\r\n"):
+        return JSONResponse({"error": "需要 API Key"}, status_code=400)
     try:
         gateway_base()
     except ProbeError:
         return JSONResponse({"error": "网关地址未允许"}, status_code=400)
-    redact = frozenset(key for key in (supplied.strip(), api_key) if key)
+    redact = frozenset({api_key})
 
     async def generate():
         client = _new_client()
@@ -912,8 +702,6 @@ async def probe(request: Request):
             try:
                 async for event in iter_probe_events(
                     client,
-                    code=code,
-                    trade_date=trade_date,
                     api_key=api_key,
                     redact_keys=redact,
                 ):

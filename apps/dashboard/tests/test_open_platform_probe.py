@@ -7,7 +7,6 @@ import json
 import logging
 import os
 import sys
-from datetime import date
 from pathlib import Path
 
 import httpx
@@ -27,8 +26,10 @@ os.environ.setdefault(
 from api import open_platform_probe as probe  # noqa: E402
 
 KEY = "probe-test-key"
-CODE = "000001.SZ"
-DAY = "2026-11-12"
+EXAMPLE_CODE = "600519.SH"
+EXAMPLE_BEGIN = "2026-01-05"
+EXAMPLE_END = "2026-01-09"
+FUND_CODE = "110011"
 
 
 def _stock_schema():
@@ -169,7 +170,7 @@ def _reject(message, status=400, code=40001):
     return JSONResponse({"code": code, "message": message}, status_code=status)
 
 
-def make_gateway(*, code, trade_date, slow_seconds, accept_any_key, expected_key=KEY):
+def make_gateway(*, slow_seconds, accept_any_key, expected_key=KEY):
     openapi, catalog = _documents()
     app = FastAPI()
     state = {"hits": [], "health": 0, "cur": 0, "max": 0}
@@ -214,8 +215,10 @@ def make_gateway(*, code, trade_date, slow_seconds, accept_any_key, expected_key
             return _reject("无效的 apiKey", 401, 40101)
         body = await request.json()
         record(request, body)
-        if body.get("stockCode") != code or body.get("beginDate") != trade_date or body.get("endDate") != trade_date:
-            return _reject("代码或日期未按示例覆盖")
+        if body.get("stockCode") != EXAMPLE_CODE or body.get("beginDate") != EXAMPLE_BEGIN or body.get("endDate") != EXAMPLE_END:
+            return _reject("未使用文档示例")
+        if "000001.SZ" in json.dumps(body):
+            return _reject("不应套用统一代码")
         if body.get("industryCode") != "银行" or body.get("pageSize") != 20:
             return _reject("示例里的其他字段被改掉了")
         return {"code": 0, "message": "ok", "data": [{"close": 10.5}], "totalCount": 1}
@@ -226,8 +229,8 @@ def make_gateway(*, code, trade_date, slow_seconds, accept_any_key, expected_key
             return _reject("无效的 apiKey", 401, 40101)
         body = await request.json()
         record(request, body)
-        if set(body) != {"fundCode"} or body.get("fundCode") != code:
-            return _reject("基金申购状态只接受基金代码")
+        if body != {"fundCode": FUND_CODE}:
+            return _reject("基金申购状态应只用文档示例")
         return {"code": 0, "message": "ok", "data": [], "totalCount": 0}
 
     @app.get("/api/compat/v1/trade-calender/cn/is-trade-date")
@@ -235,8 +238,8 @@ def make_gateway(*, code, trade_date, slow_seconds, accept_any_key, expected_key
         if not allowed(request):
             return _reject("无效的 apiKey", 401, 40101)
         record(request, None)
-        if request.query_params.get("tDate") != trade_date:
-            return _reject("交易日未覆盖")
+        if request.query_params.get("tDate") != EXAMPLE_BEGIN:
+            return _reject("未使用文档示例")
         return {"code": 0, "message": "ok", "data": True}
 
     @app.post("/api/compat/v1/market/nodata")
@@ -284,8 +287,8 @@ def make_gateway(*, code, trade_date, slow_seconds, accept_any_key, expected_key
             return _reject("分页参数应放在查询串")
         if request.query_params.get("pageNum") != "1" or request.query_params.get("pageSize") != "20":
             return _reject("分页参数丢失")
-        if body.get("stockCode") != code or body.get("beginDate") != trade_date:
-            return _reject("混合请求的代码或日期未覆盖")
+        if body.get("stockCode") != EXAMPLE_CODE or body.get("beginDate") != EXAMPLE_BEGIN or body.get("endDate") != EXAMPLE_END:
+            return _reject("混合请求未使用文档示例")
         return {"code": 0, "message": "ok", "data": [{"ok": 1}]}
 
     @app.post("/api/compat/v1/market/timeout-code")
@@ -296,25 +299,13 @@ def make_gateway(*, code, trade_date, slow_seconds, accept_any_key, expected_key
 
 
 def demo_app():
-    app, _state = make_gateway(
-        code=CODE,
-        trade_date=probe.default_trade_date(),
-        slow_seconds=2.0,
-        accept_any_key=True,
-    )
+    app, _state = make_gateway(slow_seconds=2.0, accept_any_key=True)
     return app
 
 
 def _clear_gateway_env(monkeypatch):
     monkeypatch.delenv("OPEN_PLATFORM_BASE_URL", raising=False)
     monkeypatch.delenv("COMPAT_PUBLIC_ORIGIN", raising=False)
-
-
-def test_latest_weekday_skips_weekend_and_keeps_thursday():
-    assert probe.latest_weekday(date(2026, 11, 12)) == date(2026, 11, 12)
-    assert probe.latest_weekday(date(2026, 11, 14)) == date(2026, 11, 13)
-    assert probe.latest_weekday(date(2026, 11, 15)) == date(2026, 11, 13)
-    assert probe.latest_weekday(date(2026, 11, 16)) == date(2026, 11, 16)
 
 
 def test_timeout_and_concurrency_stay_in_bounds(monkeypatch):
@@ -351,19 +342,6 @@ def test_gateway_base_allowlist(monkeypatch):
             probe.gateway_base()
 
 
-def test_server_key_from_env_and_file_is_not_logged(tmp_path, monkeypatch, caplog):
-    monkeypatch.delenv(probe._KEY_ENV, raising=False)
-    env_file = tmp_path / ".env"
-    env_file.write_text("export OPEN_PLATFORM_API_KEY='from-file-key'\n", encoding="utf-8")
-    monkeypatch.setenv("FIN_DATA_ENV_FILE", str(env_file))
-    caplog.set_level(logging.DEBUG)
-    assert probe.server_api_key() == "from-file-key"
-    monkeypatch.setenv(probe._KEY_ENV, "from-env-key")
-    assert probe.server_api_key() == "from-env-key"
-    assert "from-file-key" not in caplog.text
-    assert "from-env-key" not in caplog.text
-
-
 def test_log_filter_redacts_active_key():
     token = probe._active_keys.set(frozenset({KEY}))
     try:
@@ -377,36 +355,44 @@ def test_log_filter_redacts_active_key():
         probe._active_keys.reset(token)
 
 
-def test_param_overlay_uses_example_and_skips_unsupported_dates():
+def test_calls_use_only_documented_example_fields():
     openapi, catalog = _documents()
     ops = {item["path"]: item for item in probe.select_operations(openapi, catalog)}
     assert "/api/compat/v1/health" not in ops
     assert "/api/compat/v1/draft/hidden" not in ops
 
-    fund = probe.build_call(ops["/api/compat/v1/fund/purchase-status"], CODE, DAY)
-    assert fund["body"] == {"fundCode": CODE}
-    assert "date" not in fund["body"] and "beginDate" not in fund["body"] and "tradeDate" not in fund["body"]
+    fund = probe.build_call(ops["/api/compat/v1/fund/purchase-status"])
+    assert fund["body"] == {"fundCode": FUND_CODE}
 
-    stock = probe.build_call(ops["/api/compat/v1/stock/daily"], CODE, DAY)
-    assert stock["body"]["stockCode"] == CODE
-    assert stock["body"]["beginDate"] == DAY
-    assert stock["body"]["endDate"] == DAY
-    assert stock["body"]["industryCode"] == "银行"
-    assert stock["body"]["pageSize"] == 20
+    stock = probe.build_call(ops["/api/compat/v1/stock/daily"])
+    assert stock["body"] == {
+        "stockCode": EXAMPLE_CODE,
+        "beginDate": EXAMPLE_BEGIN,
+        "endDate": EXAMPLE_END,
+        "industryCode": "银行",
+        "pageNum": 1,
+        "pageSize": 20,
+    }
 
-    mixed = probe.build_call(ops["/api/compat/v1/stock/mixed"], CODE, DAY)
-    assert mixed["query"]["pageNum"] == 1
-    assert mixed["query"]["pageSize"] == 20
-    assert "pageNum" not in mixed["body"]
-    assert mixed["body"]["stockCode"] == CODE
+    mixed = probe.build_call(ops["/api/compat/v1/stock/mixed"])
+    assert mixed["query"] == {"pageNum": 1, "pageSize": 20}
+    assert mixed["body"] == {
+        "stockCode": EXAMPLE_CODE,
+        "beginDate": EXAMPLE_BEGIN,
+        "endDate": EXAMPLE_END,
+    }
 
     compact = probe.select_operations(
         {"paths": {"/api/compat/v1/market/compact": {"post": {
             "operationId": "compact",
             "requestBody": {"content": {"application/json": {"schema": {
                 "type": "object",
-                "properties": {"beginDate": {"type": "string"}, "stockCode": {"type": "string"}},
-                "required": ["beginDate", "stockCode"],
+                "properties": {
+                    "beginDate": {"type": "string"},
+                    "stockCode": {"type": "string"},
+                    "market": {"type": "string", "default": "CN"},
+                },
+                "required": ["beginDate", "stockCode", "market"],
             }}}},
         }}}},
         {"operations": [{
@@ -415,8 +401,8 @@ def test_param_overlay_uses_example_and_skips_unsupported_dates():
             "example": {"stockCode": "600519.SH", "beginDate": "20260105"},
         }]},
     )[0]
-    built = probe.build_call(compact, CODE, DAY)
-    assert built["body"]["beginDate"] == "20261112"
+    built = probe.build_call(compact)
+    assert built["body"] == {"stockCode": "600519.SH", "beginDate": "20260105"}
 
     optional = probe.select_operations(
         {"paths": {"/api/compat/v1/market/optional-date": {"post": {
@@ -436,9 +422,8 @@ def test_param_overlay_uses_example_and_skips_unsupported_dates():
             "example": {"stockCode": "600519.SH"},
         }]},
     )[0]
-    built = probe.build_call(optional, CODE, DAY)
-    assert built["body"] == {"stockCode": CODE}
-    assert "tradeDate" not in built["body"]
+    assert probe.build_call(optional)["body"] == {"stockCode": "600519.SH"}
+    assert probe.build_call({"method": "POST", "example": None, "fields": {"stockCode": {"location": "body"}}})["body"] == {}
 
 
 def test_status_rules():
@@ -465,7 +450,7 @@ def test_status_rules():
 def test_probe_run_classifies_every_fixture_and_hides_the_key(monkeypatch, caplog):
     _clear_gateway_env(monkeypatch)
     monkeypatch.setenv("OPEN_PLATFORM_BASE_URL", "http://127.0.0.1")
-    app, state = make_gateway(code=CODE, trade_date=DAY, slow_seconds=0, accept_any_key=False)
+    app, state = make_gateway(slow_seconds=0, accept_any_key=False)
     caplog.set_level(logging.DEBUG)
     logging.getLogger("httpx").setLevel(logging.DEBUG)
 
@@ -475,8 +460,6 @@ def test_probe_run_classifies_every_fixture_and_hides_the_key(monkeypatch, caplo
             events = []
             async for event in probe.iter_probe_events(
                 client,
-                code=CODE,
-                trade_date=DAY,
                 api_key=KEY,
                 concurrency=4,
                 timeout=0.25,
@@ -525,7 +508,7 @@ def test_hung_call_becomes_a_timeout_row(monkeypatch):
     sock.bind(("127.0.0.1", 0))
     port = sock.getsockname()[1]
     sock.close()
-    app, _state = make_gateway(code=CODE, trade_date=DAY, slow_seconds=3, accept_any_key=False)
+    app, _state = make_gateway(slow_seconds=3, accept_any_key=False)
     config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error")
     server = uvicorn.Server(config)
     thread = threading.Thread(target=server.run, daemon=True)
@@ -540,7 +523,7 @@ def test_hung_call_becomes_a_timeout_row(monkeypatch):
         async with httpx.AsyncClient(trust_env=False, follow_redirects=False) as client:
             events = []
             async for event in probe.iter_probe_events(
-                client, code=CODE, trade_date=DAY, api_key=KEY, concurrency=4, timeout=0.4,
+                client, api_key=KEY, concurrency=4, timeout=0.4,
             ):
                 events.append(event)
             return events
@@ -610,7 +593,7 @@ def test_concurrency_stays_at_or_below_the_limit(monkeypatch):
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1", trust_env=False) as client:
             async for _event in probe.iter_probe_events(
-                client, code=CODE, trade_date=DAY, api_key=KEY, concurrency=4, timeout=2,
+                client, api_key=KEY, concurrency=4, timeout=2,
             ):
                 pass
 
@@ -624,72 +607,50 @@ def _mini_client():
     return TestClient(app)
 
 
-def test_meta_reports_key_presence_without_the_value(monkeypatch, tmp_path):
+def test_meta_reports_only_the_gateway(monkeypatch):
     _clear_gateway_env(monkeypatch)
-    monkeypatch.setenv("FIN_DATA_ENV_FILE", str(tmp_path / "missing.env"))
-    monkeypatch.delenv(probe._KEY_ENV, raising=False)
+    monkeypatch.setenv("OPEN_PLATFORM_API_KEY", "server-side-key")
     client = _mini_client()
-    hidden = client.get("/api/open-platform/probe/meta")
-    assert hidden.status_code == 200
-    body = hidden.json()
-    assert body["keyConfigured"] is False
-    assert body["defaultCode"] == CODE
+    resp = client.get("/api/open-platform/probe/meta")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert set(body) == {"gatewayHost", "gatewayError"}
     assert body["gatewayHost"] == "api.invstbot.com"
-    assert set(body) == {"keyConfigured", "defaultCode", "defaultDate", "gatewayHost", "gatewayError"}
-    monkeypatch.setenv(probe._KEY_ENV, "server-side-key")
-    shown = client.get("/api/open-platform/probe/meta")
-    assert shown.json()["keyConfigured"] is True
-    assert "server-side-key" not in shown.text
+    assert "server-side-key" not in resp.text
 
 
-def test_post_scrubs_key_and_rejects_a_bad_form(monkeypatch, tmp_path):
+def test_post_uses_the_typed_key_and_scrubs_it(monkeypatch):
     _clear_gateway_env(monkeypatch)
     monkeypatch.setenv("OPEN_PLATFORM_BASE_URL", "http://127.0.0.1")
-    monkeypatch.setenv("FIN_DATA_ENV_FILE", str(tmp_path / "missing.env"))
-    monkeypatch.delenv(probe._KEY_ENV, raising=False)
+    monkeypatch.setenv("OPEN_PLATFORM_API_KEY", "server-side-key")
     seen = {}
 
-    async def fake_iter(client, *, code, trade_date, api_key, redact_keys=None, concurrency=None, timeout=None):
+    async def fake_iter(client, *, api_key, redact_keys=None, concurrency=None, timeout=None):
         seen["api_key"] = api_key
-        seen["code"] = code
-        seen["date"] = trade_date
         yield {"type": "error", "message": "leaked " + api_key}
 
     monkeypatch.setattr(probe, "iter_probe_events", fake_iter)
     client = _mini_client()
-    missing = client.post("/api/open-platform/probe", json={"code": CODE, "date": DAY})
+    missing = client.post("/api/open-platform/probe", json={})
     assert missing.status_code == 400
     assert missing.json()["error"] == "需要 API Key"
     assert "api_key" not in seen
-
-    bad = client.post("/api/open-platform/probe", json={"code": "../x", "date": DAY, "apiKey": KEY})
-    assert bad.status_code == 400
-    assert KEY not in bad.text
+    assert "server-side-key" not in missing.text
 
     leaked = client.post(
         "/api/open-platform/probe",
-        json={"code": CODE, "date": DAY, "apiKey": "client-side-key"},
+        json={"code": "000001.SZ", "date": "2026-11-12", "apiKey": "client-side-key"},
     )
     assert leaked.status_code == 200
     assert seen["api_key"] == "client-side-key"
-    assert seen["code"] == CODE
     assert "client-side-key" not in leaked.text
+    assert "server-side-key" not in leaked.text
     assert "******" in leaked.text
 
-    monkeypatch.setattr(probe, "server_api_key", lambda: "server-side-key")
-    used = client.post(
-        "/api/open-platform/probe",
-        json={"code": CODE, "date": DAY, "apiKey": "client-side-key"},
-    )
-    assert seen["api_key"] == "server-side-key"
-    assert "server-side-key" not in used.text
-    assert "client-side-key" not in used.text
 
-
-def test_dashboard_route_requires_auth(monkeypatch, tmp_path):
+def test_dashboard_route_requires_auth(monkeypatch):
     _clear_gateway_env(monkeypatch)
-    monkeypatch.setenv("FIN_DATA_ENV_FILE", str(tmp_path / "missing.env"))
-    monkeypatch.delenv(probe._KEY_ENV, raising=False)
+    monkeypatch.setenv("OPEN_PLATFORM_API_KEY", "server-side-key")
     import server
 
     client = TestClient(server.app)
@@ -699,7 +660,9 @@ def test_dashboard_route_requires_auth(monkeypatch, tmp_path):
         headers={"X-Dashboard-Token": server.DASHBOARD_TOKEN},
     )
     assert allowed.status_code == 200
-    assert allowed.json()["keyConfigured"] is False
+    assert allowed.json()["gatewayHost"] == "api.invstbot.com"
+    assert allowed.json()["gatewayError"] == ""
+    assert "server-side-key" not in allowed.text
     assert "apiKey" not in allowed.text
 
 

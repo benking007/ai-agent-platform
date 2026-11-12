@@ -1,7 +1,7 @@
 /**
  * 开放平台 API 可用性。只读。
  * 提交后由 dashboard 代请求网关目录里的数据接口（与 OpenAPI 映射同一套，不含健康检查）。
- * API Key 仅在服务端没有密钥时出现，不写入本地存储。
+ * 只填写这一次请求的 API Key。每个接口只用自己的文档示例参数。
  */
 (function () {
   var FD = window.FD;
@@ -27,7 +27,6 @@
   var KNOWN_ERRORS = {
     '请求过大': 1,
     '请求格式无效': 1,
-    '请填写有效的证券代码和交易日': 1,
     '需要 API Key': 1,
     '网关地址未允许': 1,
     '开放平台目录暂时不可用': 1,
@@ -38,33 +37,9 @@
   var _rows = [];
   var _filter = 'all';
   var _running = false;
-  var _keyConfigured = false;
-  var _dateTouched = false;
   var _abort = null;
   var _done = 0;
   var _total = 0;
-
-  function latestWeekdayShanghai() {
-    var fmt = new Intl.DateTimeFormat('en-US', {
-      timeZone: 'Asia/Shanghai',
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-    });
-    var map = {};
-    fmt.formatToParts(new Date()).forEach(function (part) {
-      map[part.type] = part.value;
-    });
-    var utc = new Date(Date.UTC(+map.year, +map.month - 1, +map.day));
-    var day = utc.getUTCDay();
-    if (day === 0) utc.setUTCDate(utc.getUTCDate() - 2);
-    else if (day === 6) utc.setUTCDate(utc.getUTCDate() - 1);
-    var month = String(utc.getUTCMonth() + 1);
-    var date = String(utc.getUTCDate());
-    if (month.length < 2) month = '0' + month;
-    if (date.length < 2) date = '0' + date;
-    return utc.getUTCFullYear() + '-' + month + '-' + date;
-  }
 
   function ensureStyles() {
     if (document.getElementById('ap-style')) return;
@@ -119,24 +94,15 @@
         el('span', { id: 'ap-host', style: 'color:var(--text-muted);font-size:12px;margin-left:auto' }, '读取配置…'),
       ),
       el('p', { className: 'ap-note' },
-        '提交后逐个请求开放平台数据接口，每个接口一次。只读，不采集、不改任务。可用 = HTTP 200 且不是空列表；空数据 = HTTP 200 且列表为空；无数据 = 50301；超时 = 50302 或单次请求超时；其他 = 其余结果。',
+        '提交后逐个请求开放平台数据接口，每个接口一次，只使用该接口文档示例里已有的参数。只读，不采集、不改任务。可用 = HTTP 200 且不是空列表；空数据 = HTTP 200 且列表为空；无数据 = 50301；超时 = 50302 或单次请求超时；其他 = 其余结果。',
       ),
       el('form', { id: 'ap-form', className: 'ap-form', autocomplete: 'off' },
-        el('div', { className: 'ap-field' },
-          el('label', { for: 'ap-code' }, '证券代码'),
-          el('input', { id: 'ap-code', className: 'form-input', value: '000001.SZ', maxlength: '32', autocomplete: 'off', spellcheck: 'false' }),
-        ),
-        el('div', { className: 'ap-field' },
-          el('label', { for: 'ap-date' }, '交易日'),
-          el('input', { id: 'ap-date', className: 'form-input', type: 'date', value: latestWeekdayShanghai() }),
-        ),
         el('div', { id: 'ap-key-wrap', className: 'ap-field ap-key' },
           el('label', { for: 'ap-key' }, 'API Key'),
           el('input', { id: 'ap-key', className: 'form-input', type: 'password', autocomplete: 'off', spellcheck: 'false' }),
         ),
         el('button', { id: 'ap-submit', className: 'btn btn-primary', type: 'submit' }, '开始探测'),
       ),
-      el('p', { id: 'ap-key-note', className: 'ap-note', hidden: 'hidden' }, 'API Key 由服务端持有，不会下发到浏览器。'),
       el('p', { id: 'ap-hint', className: 'ap-hint' }, ''),
       el('div', { id: 'ap-progress', className: 'ap-progress', hidden: 'hidden' },
         el('div', { className: 'ap-bar' }, el('div', { id: 'ap-bar-fill', className: 'ap-bar-fill' })),
@@ -175,11 +141,6 @@
         event.preventDefault();
         run();
       });
-    }
-    var dateInput = $('ap-date');
-    if (dateInput && !dateInput.dataset.bound) {
-      dateInput.dataset.bound = '1';
-      dateInput.addEventListener('input', function () { _dateTouched = true; });
     }
   }
 
@@ -333,21 +294,10 @@
 
   async function run() {
     if (_running) return;
-    var codeInput = $('ap-code');
-    var dateInput = $('ap-date');
     var keyInput = $('ap-key');
-    var code = codeInput ? codeInput.value.trim() : '';
-    var tradeDate = dateInput ? dateInput.value : '';
-    var secret = '';
-    if (!_keyConfigured && keyInput) {
-      secret = keyInput.value;
-      keyInput.value = '';
-    }
-    if (!code || !tradeDate) {
-      setHint('请填写证券代码和交易日');
-      return;
-    }
-    if (!_keyConfigured && !secret.trim()) {
+    var secret = keyInput ? keyInput.value : '';
+    if (keyInput) keyInput.value = '';
+    if (!String(secret).trim()) {
       setHint('需要 API Key');
       return;
     }
@@ -360,8 +310,7 @@
     renderRows();
     setRunning(true);
     setProgress('正在读取接口目录…', 0);
-    var payload = { code: code, date: tradeDate };
-    if (!_keyConfigured) payload.apiKey = secret;
+    var payload = { apiKey: secret };
     secret = '';
     if (_abort) _abort.abort();
     _abort = new AbortController();
@@ -417,20 +366,11 @@
         return;
       }
       var data = await resp.json();
-      _keyConfigured = !!data.keyConfigured;
-      var keyWrap = $('ap-key-wrap');
-      var keyNote = $('ap-key-note');
-      if (keyWrap) keyWrap.hidden = _keyConfigured;
-      if (keyNote) keyNote.hidden = !_keyConfigured;
-      var codeInput = $('ap-code');
-      if (codeInput && !codeInput.value && data.defaultCode) codeInput.value = data.defaultCode;
-      var dateInput = $('ap-date');
-      if (dateInput && !_dateTouched && data.defaultDate) dateInput.value = data.defaultDate;
       var host = $('ap-host');
       if (host) {
         host.textContent = data.gatewayError
           ? data.gatewayError
-          : ('网关 ' + (data.gatewayHost || '—') + ' · 默认交易日为上海时区不晚于今天的最近工作日');
+          : ('网关 ' + (data.gatewayHost || '—'));
       }
     } catch (err) {
       setHint('配置读取失败');
