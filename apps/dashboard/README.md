@@ -209,9 +209,13 @@ nohup python3 server.py > /tmp/dashboard.log 2>&1 &
 ```
 
 Dashboard 会从 `services/fin_data/.env`（可用 `FIN_DATA_ENV_FILE` 覆盖）
-仅读取 `FIN_DATA_ADMIN_PASSWORD`，用于服务端代理
+读取 `FIN_DATA_ADMIN_PASSWORD`，用于服务端代理
 `/api/v1/admin/stats/usage` 和采集监控的两个只读 GET（`/api/v1/cron/monitor`、
 `/api/v1/cron/monitor/{task_id}/logs`）；管理密码不会下发浏览器。
+同一份 dotenv 里如果写了 `OPEN_PLATFORM_API_KEY`，只读探测页会用它调用开放平台，
+页面不再显示密钥输入框；没有这项时由 `#api-probe` 的密码框提交，只用于这一次请求，
+不写日志、不落盘。网关默认 `https://api.invstbot.com`，可用
+`OPEN_PLATFORM_BASE_URL` 或 `COMPAT_PUBLIC_ORIGIN` 改成允许的地址。
 
 ### 重启
 ```bash

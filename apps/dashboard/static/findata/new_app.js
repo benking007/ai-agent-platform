@@ -1021,6 +1021,7 @@ const NAV_ITEMS = [
       { key: 'data-board', label: '数据大盘', icon: '📊', shortLabel: '大盘' },
       { key: 'jobs', label: '任务', icon: '📋', shortLabel: '任务' },
       { key: 'cron-monitor', label: '采集监控', icon: '🩺', shortLabel: '采集' },
+      { key: 'api-probe', label: 'API 可用性', icon: '📡', shortLabel: 'API' },
       { key: 'system', label: '系统', icon: '⚙️', shortLabel: '系统' },
     ],
   },
@@ -1059,6 +1060,7 @@ const PAGE_INIT = {
   'data-board': null,
   jobs: null,
   'cron-monitor': null,
+  'api-probe': null,
   system: null,
 };
 
