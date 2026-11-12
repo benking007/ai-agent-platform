@@ -1,7 +1,8 @@
 /**
  * 开放平台 API 可用性。只读。
  * 提交后由 dashboard 代请求网关目录里的数据接口（与 OpenAPI 映射同一套，不含健康检查）。
- * 只填写这一次请求的 API Key。每个接口只用自己的文档示例参数。
+ * 只填写这一次请求的 API Key。密钥只留在当前浏览器的 localStorage。
+ * 每个接口只用自己的文档示例参数。
  */
 (function () {
   var FD = window.FD;
@@ -34,6 +35,7 @@
     '未跟随重定向': 1,
   };
 
+  var KEY_STORAGE = 'fd-api-probe-key';
   var _rows = [];
   var _filter = 'all';
   var _running = false;
@@ -142,6 +144,28 @@
         run();
       });
     }
+  }
+
+  function readSavedKey() {
+    try {
+      return localStorage.getItem(KEY_STORAGE) || '';
+    } catch (err) {
+      return '';
+    }
+  }
+
+  function writeSavedKey(value) {
+    try {
+      if (value) localStorage.setItem(KEY_STORAGE, value);
+      else localStorage.removeItem(KEY_STORAGE);
+    } catch (err) { /* 浏览器拒绝存储时只影响这一次记住 */ }
+  }
+
+  function restoreKey() {
+    var input = $('ap-key');
+    if (!input || input.value) return;
+    var saved = readSavedKey();
+    if (saved) input.value = saved;
   }
 
   function setHint(text) {
@@ -295,12 +319,14 @@
   async function run() {
     if (_running) return;
     var keyInput = $('ap-key');
-    var secret = keyInput ? keyInput.value : '';
-    if (keyInput) keyInput.value = '';
-    if (!String(secret).trim()) {
+    var secret = keyInput ? String(keyInput.value).trim() : '';
+    if (!secret) {
+      writeSavedKey('');
       setHint('需要 API Key');
       return;
     }
+    writeSavedKey(secret);
+    if (keyInput) keyInput.value = secret;
     setHint('');
     _rows = [];
     _done = 0;
@@ -326,7 +352,7 @@
       if (!resp.ok) {
         var parsed = {};
         try { parsed = await resp.json(); } catch (err) { parsed = {}; }
-        setHint(safeError(parsed && parsed.error, ''));
+        setHint(safeError(parsed && parsed.error, keyInput ? keyInput.value : ''));
         return;
       }
       if (!resp.body || !resp.body.getReader) {
@@ -390,6 +416,7 @@
     bindOnce();
     renderSummary();
     renderRows();
+    restoreKey();
     loadMeta();
     return cleanup;
   }
