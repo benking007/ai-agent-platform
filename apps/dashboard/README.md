@@ -213,7 +213,7 @@ Dashboard 会从 `services/fin_data/.env`（可用 `FIN_DATA_ENV_FILE` 覆盖）
 `/api/v1/admin/stats/usage` 和采集监控的两个只读 GET（`/api/v1/cron/monitor`、
 `/api/v1/cron/monitor/{task_id}/logs`）；管理密码不会下发浏览器。
 `#api-probe` 每次探测都要在页面上填写 API Key，只用于这一次请求，不读服务端密钥，
-不写日志、不落盘。各接口只用自己的文档示例参数。网关默认 `https://api.invstbot.com`，
+不写日志、不落盘。各接口只用自己的文档示例参数，一次只请求一个，两次之间大约间隔 1 秒。网关默认 `https://api.invstbot.com`，
 可用 `OPEN_PLATFORM_BASE_URL` 或 `COMPAT_PUBLIC_ORIGIN` 改成允许的地址。
 
 ### 重启

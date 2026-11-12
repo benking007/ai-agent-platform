@@ -308,18 +308,13 @@ def _clear_gateway_env(monkeypatch):
     monkeypatch.delenv("COMPAT_PUBLIC_ORIGIN", raising=False)
 
 
-def test_timeout_and_concurrency_stay_in_bounds(monkeypatch):
+def test_timeout_stays_under_gateway_deadline_and_calls_are_spaced(monkeypatch):
     monkeypatch.delenv("OPEN_PLATFORM_PROBE_TIMEOUT", raising=False)
-    monkeypatch.delenv("OPEN_PLATFORM_PROBE_CONCURRENCY", raising=False)
     assert probe.probe_timeout_seconds() == 7.5
     assert probe.probe_timeout_seconds() < 8
-    assert probe.probe_concurrency() == 6
+    assert probe.DEFAULT_INTERVAL == 1.0
     monkeypatch.setenv("OPEN_PLATFORM_PROBE_TIMEOUT", "9")
-    monkeypatch.setenv("OPEN_PLATFORM_PROBE_CONCURRENCY", "100")
     assert probe.probe_timeout_seconds() == 7.5
-    assert probe.probe_concurrency() == 8
-    monkeypatch.setenv("OPEN_PLATFORM_PROBE_CONCURRENCY", "1")
-    assert probe.probe_concurrency() == 4
 
 
 def test_gateway_base_allowlist(monkeypatch):
@@ -461,8 +456,8 @@ def test_probe_run_classifies_every_fixture_and_hides_the_key(monkeypatch, caplo
             async for event in probe.iter_probe_events(
                 client,
                 api_key=KEY,
-                concurrency=4,
                 timeout=0.25,
+                interval=0,
             ):
                 events.append(event)
             return events
@@ -523,7 +518,7 @@ def test_hung_call_becomes_a_timeout_row(monkeypatch):
         async with httpx.AsyncClient(trust_env=False, follow_redirects=False) as client:
             events = []
             async for event in probe.iter_probe_events(
-                client, api_key=KEY, concurrency=4, timeout=0.4,
+                client, api_key=KEY, timeout=0.4, interval=0,
             ):
                 events.append(event)
             return events
@@ -543,15 +538,16 @@ def test_hung_call_becomes_a_timeout_row(monkeypatch):
     assert KEY not in json.dumps(events, ensure_ascii=False)
 
 
-def test_concurrency_stays_at_or_below_the_limit(monkeypatch):
+def test_calls_run_one_at_a_time_with_a_pause(monkeypatch):
     _clear_gateway_env(monkeypatch)
     monkeypatch.setenv("OPEN_PLATFORM_BASE_URL", "http://127.0.0.1")
     app = FastAPI()
-    state = {"cur": 0, "max": 0}
+    state = {"cur": 0, "max": 0, "gaps": []}
     lock = asyncio.Lock()
+    last_finished = {"at": None}
     paths = {}
     catalog_ops = []
-    for index in range(8):
+    for index in range(3):
         path = f"/api/compat/v1/bench/{index}"
         paths[path] = {"post": {
             "operationId": f"bench_{index}",
@@ -579,26 +575,32 @@ def test_concurrency_stays_at_or_below_the_limit(monkeypatch):
     async def bench(index: str, request: Request):
         if request.headers.get("apikey") != KEY:
             return _reject("无效的 apiKey", 401, 40101)
+        started = asyncio.get_running_loop().time()
         async with lock:
+            if last_finished["at"] is not None:
+                state["gaps"].append(started - last_finished["at"])
             state["cur"] += 1
             state["max"] = max(state["max"], state["cur"])
         try:
-            await asyncio.sleep(0.2)
+            await asyncio.sleep(0.05)
         finally:
             async with lock:
                 state["cur"] -= 1
+                last_finished["at"] = asyncio.get_running_loop().time()
         return {"code": 0, "data": [index]}
 
     async def _run():
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1", trust_env=False) as client:
             async for _event in probe.iter_probe_events(
-                client, api_key=KEY, concurrency=4, timeout=2,
+                client, api_key=KEY, timeout=2, interval=0.25,
             ):
                 pass
 
     asyncio.run(_run())
-    assert 2 <= state["max"] <= 4
+    assert state["max"] == 1
+    assert len(state["gaps"]) == 2
+    assert all(gap >= 0.2 for gap in state["gaps"])
 
 
 def _mini_client():
@@ -625,7 +627,7 @@ def test_post_uses_the_typed_key_and_scrubs_it(monkeypatch):
     monkeypatch.setenv("OPEN_PLATFORM_API_KEY", "server-side-key")
     seen = {}
 
-    async def fake_iter(client, *, api_key, redact_keys=None, concurrency=None, timeout=None):
+    async def fake_iter(client, *, api_key, redact_keys=None, timeout=None, interval=None):
         seen["api_key"] = api_key
         yield {"type": "error", "message": "leaked " + api_key}
 

@@ -94,7 +94,7 @@
         el('span', { id: 'ap-host', style: 'color:var(--text-muted);font-size:12px;margin-left:auto' }, '读取配置…'),
       ),
       el('p', { className: 'ap-note' },
-        '提交后逐个请求开放平台数据接口，每个接口一次，只使用该接口文档示例里已有的参数。只读，不采集、不改任务。可用 = HTTP 200 且不是空列表；空数据 = HTTP 200 且列表为空；无数据 = 50301；超时 = 50302 或单次请求超时；其他 = 其余结果。',
+        '提交后逐个请求开放平台数据接口，一次一个，两次之间大约间隔 1 秒。只使用该接口文档示例里已有的参数。只读，不采集、不改任务。可用 = HTTP 200 且不是空列表；空数据 = HTTP 200 且列表为空；无数据 = 50301；超时 = 50302 或单次请求超时；其他 = 其余结果。',
       ),
       el('form', { id: 'ap-form', className: 'ap-form', autocomplete: 'off' },
         el('div', { id: 'ap-key-wrap', className: 'ap-field ap-key' },
