@@ -92,7 +92,7 @@ jobs:
             'uvicorn>=0.22' \
             'pymysql>=1.1'
       - name: Proxy header tests
-        run: python -m pytest -q tests/test_findata_admin_proxy.py
+        run: python -m pytest -q tests/test_findata_admin_proxy.py tests/test_open_platform_probe.py
 
   myfund:
     name: myfund run_tests.sh

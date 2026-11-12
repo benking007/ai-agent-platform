@@ -31,6 +31,7 @@ const FINDATA_DEEP_LINK_PAGES = new Set([
   'ifund',
   'jobs',
   'cron-monitor',
+  'api-probe',
   'data-board',
   'economy-flow',
   'economy-flow-manual',
