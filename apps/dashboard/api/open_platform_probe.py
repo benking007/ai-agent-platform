@@ -4,7 +4,8 @@
 且出现在 OpenAPI 映射中的数据接口。不含健康检查。
 
 每个接口只使用自己的文档示例里已经有的、并且该路由接受的字段，
-不另加字段，也不套用统一的代码或日期。不做过期、TTL 或新鲜度判断。
+不另加字段，也不套用统一的代码或日期。一次只请求一个接口，
+两次之间大约间隔 1 秒。不做过期、TTL 或新鲜度判断。
 
 状态：
 - 可用：HTTP 200，且业务码为 0 或没有业务码；返回体不是空列表
@@ -38,7 +39,7 @@ PUBLIC_HOSTS = frozenset({"api.invstbot.com", "api.invstbot.ai"})
 LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 GATEWAY_DEADLINE = 8.0
 DEFAULT_TIMEOUT = 7.5
-DEFAULT_CONCURRENCY = 6
+DEFAULT_INTERVAL = 1.0
 CATALOG_TIMEOUT = 10.0
 CATALOG_BYTES = 20_000_000
 BODY_BYTES = 262_144
@@ -120,15 +121,6 @@ def probe_timeout_seconds() -> float:
     if value <= 0 or value >= GATEWAY_DEADLINE:
         return DEFAULT_TIMEOUT
     return value
-
-
-def probe_concurrency() -> int:
-    raw = os.getenv("OPEN_PLATFORM_PROBE_CONCURRENCY", "").strip()
-    try:
-        value = int(raw) if raw else DEFAULT_CONCURRENCY
-    except ValueError:
-        value = DEFAULT_CONCURRENCY
-    return min(8, max(4, value))
 
 
 def normalize_gateway_base(raw: str) -> str:
@@ -573,8 +565,8 @@ async def iter_probe_events(
     *,
     api_key: str,
     redact_keys: frozenset[str] | None = None,
-    concurrency: int | None = None,
     timeout: float | None = None,
+    interval: float | None = None,
 ) -> AsyncIterator[dict]:
     keys = {api_key, *(redact_keys or frozenset())}
     token = _active_keys.set(frozenset(key for key in keys if key))
@@ -607,49 +599,32 @@ async def iter_probe_events(
         if not operations:
             yield {"type": "done", "total": 0, "counts": _empty_counts()}
             return
-        limit = concurrency if concurrency is not None else probe_concurrency()
-        limit = min(8, max(1, int(limit)))
+        gap = DEFAULT_INTERVAL if interval is None else interval
+        if gap < 0:
+            gap = DEFAULT_INTERVAL
         budget = timeout if timeout is not None else probe_timeout_seconds()
         if budget <= 0 or budget >= GATEWAY_DEADLINE:
             budget = DEFAULT_TIMEOUT
         log.info(
-            "open-platform probe start total=%s concurrency=%s timeout=%s host=%s",
+            "open-platform probe start total=%s interval=%s timeout=%s host=%s",
             len(operations),
-            limit,
+            gap,
             budget,
             gateway_label(base),
         )
-        sem = asyncio.Semaphore(limit)
-
-        async def bounded(op: dict) -> dict:
-            async with sem:
-                try:
-                    return await probe_one(client, base, op, api_key, budget)
-                except Exception:
-                    log.warning("open-platform probe row failed error_type=unexpected")
-                    return _row(op, status="其他", error="探测失败")
-
-        tasks = [asyncio.create_task(bounded(op)) for op in operations]
-        pending = set(tasks)
         finished = 0
         counts = _empty_counts()
-        try:
-            while pending:
-                done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
-                for task in done:
-                    try:
-                        row = task.result()
-                    except Exception:
-                        log.warning("open-platform probe task failed error_type=unexpected")
-                        continue
-                    counts[row["status"]] = counts.get(row["status"], 0) + 1
-                    finished += 1
-                    yield {"type": "row", "done": finished, "total": len(operations), "row": row}
-        finally:
-            for task in pending:
-                task.cancel()
-            if pending:
-                await asyncio.gather(*pending, return_exceptions=True)
+        for index, op in enumerate(operations):
+            try:
+                row = await probe_one(client, base, op, api_key, budget)
+            except Exception:
+                log.warning("open-platform probe row failed error_type=unexpected")
+                row = _row(op, status="其他", error="探测失败")
+            counts[row["status"]] = counts.get(row["status"], 0) + 1
+            finished += 1
+            yield {"type": "row", "done": finished, "total": len(operations), "row": row}
+            if index + 1 < len(operations) and gap:
+                await asyncio.sleep(gap)
         log.info("open-platform probe finish total=%s", len(operations))
         yield {"type": "done", "total": len(operations), "counts": counts}
     finally:
