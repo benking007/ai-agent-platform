@@ -24,6 +24,7 @@ os.environ["MYFUND_ALLOW_DEV_SECRET"] = "1"
 os.environ["MYFUND_AGIM_ENABLED"] = "0"
 os.environ["MYFUND_SCHEDULER_ENABLED"] = "0"
 os.environ["JWT_SECRET"] = "user-llm-test-jwt-secret-not-production"
+os.environ.pop("INVSTBOT_BYOK_ALLOW_PRIVATE_URLS", None)
 
 import httpx  # noqa: E402
 from fastapi import FastAPI  # noqa: E402
@@ -33,7 +34,7 @@ from app import user_llm  # noqa: E402
 from app.auth import get_current_user  # noqa: E402
 from app.db import get_conn, init_db  # noqa: E402
 from app.llm import LLMError, _build_body, _load_model, resolve_model_timeout_sec  # noqa: E402
-from app.model_routing import normalize_model_reference  # noqa: E402
+from app.model_routing import normalize_model_reference, resolve_model_route  # noqa: E402
 from app.mybot_models import resolve_mybot_model  # noqa: E402
 from app.points import consume_points, ensure_points_for_run, estimate_run_points, get_balance, InsufficientPointsError  # noqa: E402
 from app.schema_mysql import MYSQL_SCHEMA, MYSQL_TABLES  # noqa: E402
@@ -143,7 +144,10 @@ class UserLlmTests(unittest.TestCase):
         self.assertIsNone(parse_byok_key(key[:-1] + ("0" if key[-1] != "0" else "1")))
         self.assertIsNone(parse_byok_key("byok:7:9"))
         self.assertIsNone(parse_byok_key("mybot_flash"))
-        self.assertEqual(normalize_model_reference(key), "auto")
+        self.assertEqual(normalize_model_reference(key), key)
+        self.assertEqual(resolve_model_route(key).key, key)
+        self.assertEqual(normalize_model_reference("byok:7:9:0000000000000000"), "auto")
+        self.assertNotEqual(resolve_model_route("byok:7:9:0000000000000000").key, "byok:7:9:0000000000000000")
 
     def test_base_url_guard(self) -> None:
         check = user_llm.check_base_url

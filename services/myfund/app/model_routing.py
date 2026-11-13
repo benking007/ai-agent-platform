@@ -142,9 +142,11 @@ def normalize_model_reference(requested: str | None) -> str:
         return "auto"
     if raw.lower() == "auto":
         return "auto"
-    # BYOK keys are only honored where the requesting user is known (MyBot resolver).
     if raw.lower().startswith("byok:"):
-        return "auto"
+        from .user_llm_keys import parse_byok_key
+
+        # Only a server-signed key can select a user's own provider credentials.
+        return raw if parse_byok_key(raw) else "auto"
     configured = _configured_model(raw)
     return str(configured.get("key") or raw) if configured else raw
 
