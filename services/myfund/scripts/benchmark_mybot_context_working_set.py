@@ -78,7 +78,7 @@ def main():
             "MYFUND_DISABLE_DOTENV": "1", "DB_ENGINE": "sqlite", "DB_PATH": str(root / "benchmark.db"),
             "MYFUND_ARTIFACTS_ROOT": str(root / "artifacts"), "MYFUND_UPLOAD_DIR": str(root / "uploads"),
             "MYFUND_ALLOW_DEV_SECRET": "1", "JWT_SECRET": "offline-working-set-synthetic-fixture",
-            "MYBOT_CTX_CLEAR": "1", "MYBOT_CTX_COMPACT": "1", "MYBOT_WORK_TURN_ENABLED": "0",
+            "MYBOT_CTX_CLEAR": "1", "MYBOT_CTX_COMPACT": "1",
             "MYBOT_TOOL_RESULT_FILE_THRESHOLD_CHARS": "2000", "MYBOT_TOOL_RESULT_MAX_CHARS": "32000",
             "MYBOT_CHILD_RESULT_MAX_CHARS": "8000",
         }))
@@ -88,7 +88,10 @@ def main():
         from app.agent_runtime_context import estimate_mybot_request_tokens, is_mybot_history_evidence, mybot_history_evidence
         from app.db import get_conn
         from app.mybot_request_context import MybotRequestContext
-        from app.mybot_run_lifecycle import bind_legacy_execution, reset_legacy_execution
+        from app.mybot_turn_context import bind_turn_controller, reset_turn_controller
+        from app.mybot_turn_controller import TurnController
+        from app.mybot_turn_schema import turn_schema
+        from app.mybot_turn_store import claim_turn, ensure_turn
         from app.mybot_tool_clearing import resolve_context_budget_settings
         from app.mybot_tool_results import bind_mybot_workspace, prepare_mybot_tool_result
         from app import mybot_transcript_compaction as compaction
@@ -99,13 +102,18 @@ def main():
         with get_conn() as conn:
             conn.executescript("""
 CREATE TABLE mybot(id INTEGER PRIMARY KEY,user_id INTEGER,enabled INTEGER);
-CREATE TABLE mybot_run(id INTEGER PRIMARY KEY,user_id INTEGER,bot_id INTEGER,status TEXT,execution_owner TEXT,execution_lease_until TEXT);
+CREATE TABLE mybot_run(id INTEGER PRIMARY KEY,user_id INTEGER,bot_id INTEGER,status TEXT,execution_owner TEXT,execution_lease_until TEXT,user_message TEXT,answer TEXT,error TEXT,origin TEXT,created_at TEXT,finished_at TEXT);
 INSERT INTO mybot VALUES(1,1,1);
-INSERT INTO mybot_run VALUES(1,1,1,'running','offline-working-set','2099-01-01 00:00:00');
+INSERT INTO mybot_run(id,user_id,bot_id,status) VALUES(1,1,1,'running');
 """)
         context = {"surface": "mybot_local", "user_id": 1, "bot_id": 1, "run_id": 1,
                    "_mybot_research": True, "_mybot_research_tools": ("fin_data_query",)}
-        lease = bind_legacy_execution(1, "offline-working-set")
+        with get_conn() as conn:
+            conn.executescript(turn_schema())
+        ensure_turn(1, 1, 1, text="offline-working-set")
+        controller = TurnController.from_lease(1, 1, 1, claim_turn(1, 1, 1, owner="offline-working-set"))
+        context["_mybot_work_turn"] = controller
+        lease = bind_turn_controller(controller, user_id=1, bot_id=1, run_id=1)
         try:
             budget = resolve_context_budget_settings(131072, {})
             schemas = [{"type": "function", "function": {
@@ -338,7 +346,7 @@ INSERT INTO mybot_run VALUES(1,1,1,'running','offline-working-set','2099-01-01 0
             }
             print(json.dumps(report, ensure_ascii=False, indent=2))
         finally:
-            reset_legacy_execution(lease)
+            reset_turn_controller(lease)
 
 
 if __name__ == "__main__":

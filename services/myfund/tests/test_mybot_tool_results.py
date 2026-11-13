@@ -10,7 +10,6 @@ from unittest.mock import patch
 
 from app import config
 from app.db import get_conn
-from app.mybot_run_lifecycle import bind_legacy_execution, reset_legacy_execution
 from app.mybot_tool_results import bind_mybot_workspace, prepare_mybot_tool_result
 from app.run_workspace import (
     RunWorkspaceError, RunWorkspacePathError, create_mybot_workspace,
@@ -355,26 +354,10 @@ INSERT INTO mybot_run(id,user_id,bot_id,status,user_message,created_at) VALUES
             self.prepare("x" * 5000)
         self.assertFalse(self.artifacts.exists())
 
-    def test_revoked_legacy_execution_cannot_write(self):
+    def test_running_execution_can_archive_without_changing_state(self):
         with get_conn() as conn:
-            conn.execute("UPDATE mybot_run SET execution_owner='new-owner' WHERE id=100")
-        token = bind_legacy_execution(100, "old-owner")
-        try:
-            with self.assertRaises(asyncio.CancelledError):
-                self.prepare("x" * 5000)
-        finally:
-            reset_legacy_execution(token)
-        self.assertFalse(self.artifacts.exists())
-
-    def test_live_legacy_execution_can_archive_without_changing_state(self):
-        with get_conn() as conn:
-            conn.execute("UPDATE mybot_run SET execution_owner='current-owner' WHERE id=100")
             before = dict(conn.execute("SELECT * FROM mybot_run WHERE id=100").fetchone())
-        token = bind_legacy_execution(100, "current-owner")
-        try:
-            self.prepare("x" * 5000)
-        finally:
-            reset_legacy_execution(token)
+        self.prepare("x" * 5000)
         self.assertEqual(self.read(), "x" * 5000)
         with get_conn() as conn:
             self.assertEqual(dict(conn.execute("SELECT * FROM mybot_run WHERE id=100").fetchone()), before)

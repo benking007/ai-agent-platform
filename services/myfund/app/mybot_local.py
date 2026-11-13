@@ -870,9 +870,7 @@ def _persist_research_result(context: dict, text: str, answer: str, result) -> b
             controller.pending_research_result = {"topic_key": topic, "state": deepcopy(state)}
             return True
         from .db import transaction_scope
-        from .mybot_run_lifecycle import assert_legacy_execution_active
         with transaction_scope():
-            assert_legacy_execution_active(context["run_id"], locking=True)
             record = save_research_result(
                 int(context["user_id"]), int(context["bot_id"]), int(context["run_id"]),
                 topic_key=topic, state=state,

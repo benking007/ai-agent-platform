@@ -5,7 +5,7 @@ import asyncio
 import logging
 
 from .db import get_conn, table_columns, transaction_scope
-from .mybot_turn_context import bind_turn_controller, reset_turn_controller, work_turn_enabled
+from .mybot_turn_context import bind_turn_controller, reset_turn_controller
 from .mybot_turn_controller import TurnController
 from .mybot_turn_store import (TurnConflict, claim_turn, ensure_turn, get_turn,
                                queue_candidates, release_slot, requeue_expired)
@@ -42,37 +42,92 @@ def interrupt_local(run_id):
 
 
 def prepare_new_turn(run_id):
-    """Pin version on submission, never retroactively in a recovery worker."""
+    """Pin an unowned live run to a WorkTurn; every MyBot run executes as one."""
     with get_conn() as conn:
+        if not table_columns(conn, "mybot_turn_state"):
+            return
         row = conn.execute("SELECT * FROM mybot_run WHERE id=?", (int(run_id),)).fetchone()
-    if row is None or row["status"] != "running" or row["execution_owner"]:
+    if row is None or row["status"] not in {"running", "queued"} or row["execution_owner"]:
         return
-    if work_turn_enabled(row["bot_id"]) and plan_for_run(row) is None:
+    if plan_for_run(row) is None:
         from .mybot_turn_store import _owned
         with transaction_scope() as conn:
             current = _owned(conn, int(row["user_id"]), int(row["bot_id"]), int(run_id), locking=True)
-            if current["status"] != "running" or current["execution_owner"]:
+            if current["status"] not in {"running", "queued"} or current["execution_owner"]:
                 return
             ensure_turn(int(row["user_id"]), int(row["bot_id"]), int(run_id),
                         text=str(row["user_message"] or ""), origin=str(row["origin"] or "message"))
-            conn.execute("UPDATE mybot_run SET status='queued' WHERE id=? AND status='running' AND execution_owner IS NULL", (int(run_id),))
+            conn.execute("UPDATE mybot_run SET status='queued' WHERE id=? AND status IN ('running','queued') AND execution_owner IS NULL", (int(run_id),))
+
+
+def adopt_unpinned_runs() -> int:
+    """Bring runs persisted without a WorkTurn row under V2.
+
+    Unowned rows (queued before the upgrade, or a fresh submission whose
+    enqueue has not pinned it yet) are pinned and join the V2 queue unless
+    they are older than a WorkTurn may live. Rows owned by a pre-upgrade
+    worker cannot be resumed; once that lease expires they are interrupted.
+    """
+    from datetime import timedelta
+
+    from . import config
+    from .mybot_run_lifecycle import QUEUE_EXPIRED_ERROR, RUN_INTERRUPTED_ERROR
+    from .time_semantics import format_utc_storage, parse_timestamp, utc_now
+    with get_conn() as conn:
+        if not table_columns(conn, "mybot_turn_state"):
+            return 0
+        rows = [dict(row) for row in conn.execute(
+            "SELECT id,user_id,bot_id,execution_owner,created_at FROM mybot_run r WHERE status IN ('running','queued') "
+            "AND NOT EXISTS (SELECT 1 FROM mybot_turn_state t WHERE t.run_id=r.id) ORDER BY id").fetchall()]
+    now = format_utc_storage()
+    cutoff = utc_now() - timedelta(seconds=config.MYBOT_WORK_TURN_EXPIRES_SECONDS)
+    handled = 0
+    for row in rows:
+        run_id = int(row["id"])
+        if row["execution_owner"]:
+            handled += _fail_unpinned(row, RUN_INTERRUPTED_ERROR, now,
+                                      "execution_owner=? AND (execution_lease_until IS NULL OR execution_lease_until < ?)",
+                                      (row["execution_owner"], now))
+            continue
+        created = parse_timestamp(row["created_at"])
+        if created is not None and created < cutoff:
+            handled += _fail_unpinned(row, QUEUE_EXPIRED_ERROR, now, "execution_owner IS NULL", ())
+            continue
+        try:
+            prepare_new_turn(run_id)
+            handled += 1
+        except Exception:
+            logger.warning("work-turn adoption failed run_id=%s", run_id, exc_info=True)
+    return handled
+
+
+def _fail_unpinned(row, error, now, guard, guard_values) -> int:
+    run_id = int(row["id"])
+    with get_conn() as conn:
+        changed = conn.execute(
+            "UPDATE mybot_run SET status='failed',error=?,finished_at=?,execution_owner=NULL,execution_lease_until=NULL "
+            "WHERE id=? AND status IN ('running','queued') AND " + guard + " "
+            "AND NOT EXISTS (SELECT 1 FROM mybot_turn_state t WHERE t.run_id=mybot_run.id)",
+            (error, now, run_id, *guard_values)).rowcount
+    if changed != 1:
+        return 0
+    from .mybot_events import publish_run_finished_for
+    from .mybot_stream import invalidate_run_stream
+    from .mybot_wake import finalize_schedule_wake
+    invalidate_run_stream(run_id)
+    finalize_schedule_wake(run_id, "failed")
+    publish_run_finished_for(run_id=run_id, user_id=int(row["user_id"]), bot_id=int(row["bot_id"]), status="failed")
+    return 1
 
 
 def _queue_heads(uid=None, bid=None):
-    """SQL-only phase; callers dispatch returned heads on their event loop.
-
-    A rollback may leave pinned V2 work even when new V2 submissions are off.
-    Inspect the additive schema, not the rollout flag, without trying to create
-    it on a runtime user's connection. Old databases can still serve legacy.
-    """
-    from .mybot_run_lifecycle import legacy_queue_candidates
+    """SQL-only phase; callers dispatch returned heads on their event loop."""
     with get_conn() as conn:
         if not table_columns(conn, "mybot_turn_state"):
             return []
-    # Both versions share the same submission order on a Bot during rollout
-    # and rollback. Only dispatch its oldest eligible head in this pass.
+    # Only dispatch each Bot's oldest eligible head in this pass.
     heads = {}
-    for row in [*queue_candidates(uid=uid, bid=bid), *legacy_queue_candidates(uid=uid, bid=bid)]:
+    for row in queue_candidates(uid=uid, bid=bid):
         key = (int(row["user_id"]), int(row["bot_id"]))
         if key not in heads or int(row["run_id"]) < int(heads[key]["run_id"]):
             heads[key] = row
@@ -90,12 +145,11 @@ async def drain_queue(uid=None, bid=None):
 
 def _recover_work_turns():
     from .mybot_events import publish_run_finished_for
-    from .mybot_run_lifecycle import recover_expired_legacy_queue
     from .mybot_stream import invalidate_run_stream
     with get_conn() as conn:
         if not table_columns(conn, "mybot_turn_state"):
             return
-    recover_expired_legacy_queue()
+    adopt_unpinned_runs()
     for row in requeue_expired():
         invalidate_run_stream(int(row["run_id"]))
         plan = get_turn(row["user_id"], row["bot_id"], row["run_id"])
@@ -212,20 +266,18 @@ class _WorkTurnLease:
 
 
 async def execute_work_turn(run_id):
-    """False means legacy; True means V2 owns all exits, including queueing."""
+    """Own every exit of one run, including queueing; False if nothing to run."""
     from .mybot import _execute_mybot_run
 
     row, plan = await asyncio.to_thread(_load_work_turn, run_id)
     if row is None:
         return False
     if plan is None:
-        return False
+        await asyncio.to_thread(prepare_new_turn, int(run_id))
+        row, plan = await asyncio.to_thread(_load_work_turn, run_id)
+        if row is None or plan is None:
+            return False
     uid, bid = int(row["user_id"]), int(row["bot_id"])
-    from .mybot_run_lifecycle import legacy_queue_candidates
-    legacy_heads = await asyncio.to_thread(legacy_queue_candidates, uid=uid, bid=bid, limit=1)
-    if legacy_heads and int(legacy_heads[0]["run_id"]) < int(run_id):
-        await drain_queue(uid, bid)
-        return True
     lease = await _claim_work_turn(uid, bid, int(run_id))
     if lease is None:
         return True

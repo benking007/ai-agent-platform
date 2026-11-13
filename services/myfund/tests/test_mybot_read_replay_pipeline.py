@@ -16,7 +16,6 @@ from app.agent_runtime_context import estimate_mybot_request_tokens
 from app.agent_tools import TOOL_REGISTRY, openai_tools
 from app.db import get_conn
 from app.mybot_request_context import MybotRequestContext
-from app.mybot_run_lifecycle import bind_legacy_execution, reset_legacy_execution
 from app.mybot_tool_results import bind_mybot_workspace
 from app.research_evidence import record_observation
 from test_mybot_context_pipeline import assert_complete_protocol
@@ -61,13 +60,9 @@ INSERT INTO mybot_run VALUES(100,1,10,'running','replay-test','2099-01-01 00:00:
         return _context(**self.owner, **kwargs)
 
     def _register_file(self, context):
-        lease = bind_legacy_execution(context["run_id"], "replay-test")
-        try:
-            root = bind_mybot_workspace(context)
-            return run_workspace.record_mybot_tool_output(root, **{
-                key: context[key] for key in self.owner}, tool_name="synthetic", content=_BODY)["path"]
-        finally:
-            reset_legacy_execution(lease)
+        root = bind_mybot_workspace(context)
+        return run_workspace.record_mybot_tool_output(root, **{
+            key: context[key] for key in self.owner}, tool_name="synthetic", content=_BODY)["path"]
 
     async def _run(self, context, plans, names, *, baseline=False, deny_after=None, finalize_after=None):
         tools = [row for row in openai_tools() if row.get("function", {}).get("name") in names]
@@ -110,19 +105,15 @@ INSERT INTO mybot_run VALUES(100,1,10,'running','replay-test','2099-01-01 00:00:
                 return False
             return authorize_tool(name, tool_context)
 
-        lease = bind_legacy_execution(context["run_id"], "replay-test")
-        try:
-            with ExitStack() as stack:
-                stack.enter_context(_runtime(provider, tools=tools))
-                stack.enter_context(patch.object(agent_runtime, "_run_handler", real_handler))
-                stack.enter_context(patch("app.points.get_balance", return_value=1_000_000))
-                stack.enter_context(patch("app.skill_service.authorize_tool", side_effect=authorize))
-                stack.enter_context(patch.object(MybotRequestContext, "evidence_read_shortcut", return_value=None)
-                                    if baseline else nullcontext())
-                result = await agent_runtime.run_agent("mybot_flash", "请核对合成资料。",
-                    context=context, tools_allowlist=names, max_iter=len(plans) + 2)
-        finally:
-            reset_legacy_execution(lease)
+        with ExitStack() as stack:
+            stack.enter_context(_runtime(provider, tools=tools))
+            stack.enter_context(patch.object(agent_runtime, "_run_handler", real_handler))
+            stack.enter_context(patch("app.points.get_balance", return_value=1_000_000))
+            stack.enter_context(patch("app.skill_service.authorize_tool", side_effect=authorize))
+            stack.enter_context(patch.object(MybotRequestContext, "evidence_read_shortcut", return_value=None)
+                                if baseline else nullcontext())
+            result = await agent_runtime.run_agent("mybot_flash", "请核对合成资料。",
+                context=context, tools_allowlist=names, max_iter=len(plans) + 2)
         self.assertIsNone(result.error)
         self.assertEqual(result.answer, _FINISH)
         expected_calls = len(plans) if finalize_after is None else finalize_after

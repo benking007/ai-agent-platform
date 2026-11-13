@@ -21,7 +21,6 @@ import uuid
 from unittest.mock import AsyncMock, patch
 
 from app.db import get_conn, init_db
-from app.mybot import execute_mybot_run
 from app.mybot_cutover import (
     DEFAULT_LLM_MIN_CONF,
     attach_decision_cutover,
@@ -118,6 +117,13 @@ def _embed(
         index_size=index_size,
         error=error,
     )
+
+
+async def execute_mybot_run(run_id):
+    """Drive the MYBOT_JEV_DEMOTED=0 routing branch directly; WorkTurn always runs local."""
+    from app import mybot
+    from app.mybot_stream import RunEventSink
+    await mybot._execute_mybot_run(int(run_id), RunEventSink(int(run_id)))
 
 
 class CutoverModeTests(unittest.TestCase):

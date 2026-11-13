@@ -31,18 +31,26 @@ def main():
             from app.mybot_tool_clearing import apply_context_budget, resolve_context_budget_settings
             from app.mybot_tool_results import prepare_mybot_tool_result
             from app.mybot_transcript_compaction import compact_during_turn, STATE_KEY
-            from app.mybot_run_lifecycle import bind_legacy_execution, reset_legacy_execution
+            from app.mybot_turn_context import bind_turn_controller, reset_turn_controller
+            from app.mybot_turn_controller import TurnController
+            from app.mybot_turn_schema import turn_schema
+            from app.mybot_turn_store import claim_turn, ensure_turn
             from app.run_workspace import read_mybot_run_file
 
             with get_conn() as conn:
                 conn.executescript("""
 CREATE TABLE mybot(id INTEGER PRIMARY KEY,user_id INTEGER,enabled INTEGER);
-CREATE TABLE mybot_run(id INTEGER PRIMARY KEY,user_id INTEGER,bot_id INTEGER,status TEXT,execution_owner TEXT,execution_lease_until TEXT);
+CREATE TABLE mybot_run(id INTEGER PRIMARY KEY,user_id INTEGER,bot_id INTEGER,status TEXT,execution_owner TEXT,execution_lease_until TEXT,user_message TEXT,answer TEXT,error TEXT,origin TEXT,created_at TEXT,finished_at TEXT);
 INSERT INTO mybot VALUES(1,1,1);
-INSERT INTO mybot_run VALUES(1,1,1,'running','benchmark','2099-01-01 00:00:00');
+INSERT INTO mybot_run(id,user_id,bot_id,status) VALUES(1,1,1,'running');
 """)
             context = {"surface": "mybot_local", "user_id": 1, "bot_id": 1, "run_id": 1}
-            token = bind_legacy_execution(1, "benchmark")
+            with get_conn() as conn:
+                conn.executescript(turn_schema())
+            ensure_turn(1, 1, 1, text="benchmark")
+            controller = TurnController.from_lease(1, 1, 1, claim_turn(1, 1, 1, owner="benchmark"))
+            context["_mybot_work_turn"] = controller
+            token = bind_turn_controller(controller, user_id=1, bot_id=1, run_id=1)
             tools = [{"type": "function", "function": {"name": name, "description": "Synthetic read-only source",
                 "parameters": {"type": "object", "properties": {}, "additionalProperties": False}}}
                 for name in ("fin_data_query", "read_run_file")]
@@ -101,7 +109,7 @@ INSERT INTO mybot_run VALUES(1,1,1,'running','benchmark','2099-01-01 00:00:00');
                 assert report["later_half_reduction"]["l1_bypass"] > .8
                 print(json.dumps(report, ensure_ascii=False, indent=2))
             finally:
-                reset_legacy_execution(token)
+                reset_turn_controller(token)
 
 
 if __name__ == "__main__":

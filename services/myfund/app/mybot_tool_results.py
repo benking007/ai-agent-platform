@@ -147,7 +147,6 @@ def _is_bounded_library_page(text: str, cap: int) -> bool:
 @contextmanager
 def _active_write(context: dict):
     """Hold the existing Bot/run/turn fence locks through the file publication."""
-    from .mybot_run_lifecycle import assert_legacy_execution_active
     identity = {key: context.get(key) for key in ("user_id", "bot_id", "run_id")}
     with transaction_scope() as conn:
         suffix = " FOR UPDATE" if _is_mysql_conn(conn) else ""
@@ -166,7 +165,6 @@ def _active_write(context: dict):
             if actual != expected:
                 raise RunWorkspacePathError("MyBot workspace 与工作回合身份不一致")
             controller.assert_active()
-        assert_legacy_execution_active(identity["run_id"], locking=True)
         yield identity
 
 

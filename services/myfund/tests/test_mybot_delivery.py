@@ -72,6 +72,18 @@ def _register(client: TestClient, username: str) -> dict:
     return {"Authorization": f"Bearer {response.json()['token']}"}
 
 
+async def _routing_branch(run_id):
+    """Drive the MYBOT_JEV_DEMOTED=0 routing branch as an unpinned run; WorkTurn always runs local."""
+    from app import mybot
+    from app.mybot_stream import RunEventSink
+    with get_conn() as conn:
+        for table in ("mybot_turn_checkpoint", "mybot_turn_action", "mybot_turn_item", "mybot_turn_task",
+                      "mybot_turn_plan_revision", "mybot_turn_state"):
+            conn.execute(f"DELETE FROM {table} WHERE run_id=?", (int(run_id),))
+        conn.execute("UPDATE mybot_run SET status='running' WHERE id=?", (int(run_id),))
+    await mybot._execute_mybot_run(int(run_id), RunEventSink(int(run_id)))
+
+
 def _run_spawn(coro, *, name):
     error: list[BaseException] = []
 
@@ -305,6 +317,7 @@ class DeliveryApiTests(unittest.TestCase):
             patch("app.mybot.create_expert_call", new=expert),
             patch("app.agent_runtime.run_agent", new=light),
             patch("app.mybot.spawn_background_task", side_effect=_run_spawn),
+            patch("app.mybot.execute_mybot_run", new=_routing_branch),
         ):
             sent = self.client.post(
                 f"/api/mybots/{bot_id}/messages",
@@ -345,6 +358,7 @@ class DeliveryApiTests(unittest.TestCase):
             patch("app.expert.run_agent", new=AsyncMock(side_effect=fake_agent)),
             patch("app.agent_runtime.run_agent", new=light),
             patch("app.mybot.spawn_background_task", side_effect=_run_spawn),
+            patch("app.mybot.execute_mybot_run", new=_routing_branch),
         ):
             sent = self.client.post(
                 f"/api/mybots/{bot_id}/messages",
@@ -394,6 +408,7 @@ class DeliveryApiTests(unittest.TestCase):
             ),
             patch("app.agent_runtime.run_agent", new=light),
             patch("app.mybot.spawn_background_task", side_effect=_run_spawn),
+            patch("app.mybot.execute_mybot_run", new=_routing_branch),
         ):
             sent = self.client.post(
                 f"/api/mybots/{bot_id}/messages",
@@ -442,6 +457,7 @@ class DeliveryApiTests(unittest.TestCase):
                 patch("app.expert.run_agent", new=AsyncMock(return_value=AgentResult(answer="不该跑"))),
                 patch("app.agent_runtime.run_agent", new=light),
                 patch("app.mybot.spawn_background_task", side_effect=_run_spawn),
+                patch("app.mybot.execute_mybot_run", new=_routing_branch),
             ):
                 sent = self.client.post(
                     f"/api/mybots/{bot_id}/messages",
@@ -515,6 +531,7 @@ class DeliveryApiTests(unittest.TestCase):
             patch("app.expert.run_agent", new=AsyncMock(side_effect=fake_agent)),
             patch("app.agent_runtime.run_agent", new=light),
             patch("app.mybot.spawn_background_task", side_effect=_run_spawn),
+            patch("app.mybot.execute_mybot_run", new=_routing_branch),
         ):
             sent = self.client.post(
                 f"/api/mybots/{bot_id}/messages",
@@ -571,6 +588,7 @@ class DeliveryApiTests(unittest.TestCase):
             ),
             patch("app.agent_runtime.run_agent", new=light),
             patch("app.mybot.spawn_background_task", side_effect=_run_spawn),
+            patch("app.mybot.execute_mybot_run", new=_routing_branch),
         ):
             sent = self.client.post(
                 f"/api/mybots/{defaulted}/messages",

@@ -297,16 +297,8 @@ def _persist(run_id: int, events: list[dict[str, Any]], closed: bool, controller
                     return
             except (TypeError, ValueError, AttributeError):
                 pass
-            from .mybot_run_lifecycle import legacy_execution_owner
-            legacy_owner = legacy_execution_owner(run_id) if controller is None else None
             condition = "status <> 'cancelled'" if closed else "status IN ('running','queued')"
             values = [payload, int(run_id)]
-            if legacy_owner:
-                if closed:
-                    condition += " AND (execution_owner=? OR (execution_owner IS NULL AND status IN ('succeeded','partial','failed')))"
-                else:
-                    condition += " AND execution_owner=?"
-                values.append(legacy_owner)
             conn.execute("UPDATE mybot_run SET stream_json = ? WHERE id = ? AND " + condition, values)
     except Exception:  # noqa: BLE001 - 流式落库失败不挡回答
         logger.warning("mybot stream persist failed run_id=%s", run_id, exc_info=True)

@@ -413,16 +413,6 @@ INSERT INTO mybot_run(id,user_id,bot_id,status,user_message,created_at) VALUES
         heads=queue_candidates()
         self.assertEqual({row["run_id"] for row in heads},{101,110})
 
-    def test_v2_claim_waits_for_still_running_legacy_coordinator(self):
-        ensure_turn(1,11,110,text="新V2工作")
-        with get_conn() as conn:
-            conn.execute("INSERT INTO mybot_run(id,user_id,bot_id,status,user_message,execution_owner,execution_lease_until) VALUES(111,1,11,'running','旧V1工作','old-worker','2099-01-01 00:00:00')")
-        self.assertIsNone(claim_turn(1,11,110))
-        self.assertEqual(queue_candidates(),[])
-        with get_conn() as conn:
-            conn.execute("UPDATE mybot_run SET status='succeeded',execution_owner=NULL WHERE id=111")
-        self.assertIsNotNone(claim_turn(1,11,110))
-
     def test_fixed_expiry_closes_queued_paused_and_waiting_not_forever_pending(self):
         self.control("pause")
         ensure_turn(1,10,101,text="排队工作")
