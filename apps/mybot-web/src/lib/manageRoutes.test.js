@@ -13,7 +13,6 @@ const css = readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
 const schedules = readFileSync(new URL('../pages/manage/ScheduleList.jsx', import.meta.url), 'utf8');
 const library = readFileSync(new URL('../pages/manage/LibraryList.jsx', import.meta.url), 'utf8');
 const memos = readFileSync(new URL('../pages/manage/MemoList.jsx', import.meta.url), 'utf8');
-const automationsUrl = readFileSync(new URL('./myfundAutomations.js', import.meta.url), 'utf8');
 
 test('manage routes and chat entry point', () => {
   assert.match(app, /path="manage"/);
@@ -31,7 +30,12 @@ test('manage routes and chat entry point', () => {
   assert.match(home, /manage\.library/);
   assert.match(home, /manage\.memos/);
   assert.equal(dictionaries.zh['manage.expert'], '专家分析');
-  assert.equal(dictionaries.zh['manage.schedules'], '定时任务');
+  assert.equal(dictionaries.zh['manage.schedules'], '例行任务');
+  assert.equal(dictionaries.en['manage.schedules'], 'Routines');
+  assert.match(app, /path="manage\/routines"/);
+  assert.match(app, /path="manage\/schedules" element=\{<LegacySchedulesRedirect \/>\}/);
+  assert.match(home, /manage\/routines/);
+  assert.match(schedules, /RoutineWebhookPanel/);
   assert.equal(dictionaries.zh['manage.library'], '资料库');
   assert.equal(dictionaries.zh['manage.memos'], '记忆');
   assert.match(home, /manage\/memos/);
@@ -108,8 +112,6 @@ test('manage routes and chat entry point', () => {
   assert.match(css, /\.library-link-title/);
   assert.match(css, /max-width:\s*879px/);
   assert.equal(css.includes('.schedule-create'), false);
-  assert.match(automationsUrl, /https:\/\/myfund\.work/);
-  assert.match(automationsUrl, /\/automations/);
   assert.match(css, /@media \(min-width: 880px\)/);
   assert.match(home, /backTo=\{`\/\$\{botId\}`\}/);
   assert.match(css, /\.manage-shell \.rail-toggle\s*\{[^}]*display:\s*none/);
