@@ -50,7 +50,7 @@ stay mounted as aliases. v1 responses carry `X-InvstBot-API-Version: 1`.
 | `/api/v1/micro-apps` | `/api/mybot/micro-apps` |
 | `/api/v1/bot-search` | `/api/mybot-search` |
 | `/api/v1/bot-shares` | `/api/mybot-shares` |
-| `/api/v1/{auth,user,watchlist,instruments,search,connectors,channels,shares,public,artifacts}` | same name under `/api` |
+| `/api/v1/{health,auth,user,watchlist,instruments,search,connectors,channels,shares,public,artifacts}` | same name under `/api` |
 
 The public schema is at `/api/v1/openapi.json`. Admin and myfund-only
 endpoints are not part of v1. The alias table lives in
