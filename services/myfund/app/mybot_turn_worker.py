@@ -12,6 +12,8 @@ from .mybot_turn_store import (TurnConflict, claim_turn, ensure_turn, get_turn,
 
 logger = logging.getLogger(__name__)
 _ACTIVE: dict[int, asyncio.Task] = {}
+_LEASE_CHECK_SECONDS = 1
+_LEASE_RENEW_SECONDS = 20
 
 
 def plan_for_run(row):
@@ -122,23 +124,19 @@ def _heartbeat_state(ctrl, renew=False):
                 and int(row["fencing_token"]) == ctrl.fencing_token)
 
 
+def _lease_check(ctrl, renew):
+    from .agent_lease import LeaseLost
+    try:
+        return _heartbeat_state(ctrl, renew)
+    except TurnConflict as exc:
+        raise LeaseLost(str(exc)) from exc
+
+
 async def _heartbeat(ctrl, parent):
-    tick = 0
-    while True:
-        await asyncio.sleep(1)
-        try:
-            tick += 1
-            active = await asyncio.to_thread(_heartbeat_state, ctrl, tick >= 20)
-            if tick >= 20:
-                tick = 0
-            if not active:
-                parent.cancel()
-                return
-        except TurnConflict:
-            parent.cancel()
-            return
-        except Exception:
-            logger.warning("work-turn heartbeat unavailable run_id=%s", ctrl.run_id, exc_info=True)
+    from .agent_lease import heartbeat_loop
+    await heartbeat_loop(lambda renew: _lease_check(ctrl, renew), parent,
+                         interval_sec=_LEASE_CHECK_SECONDS, renew_every_sec=_LEASE_RENEW_SECONDS,
+                         label=f"work-turn-lease-{ctrl.run_id}")
 
 
 def _load_work_turn(run_id):
@@ -149,28 +147,73 @@ def _load_work_turn(run_id):
     return dict(row), plan_for_run(row)
 
 
-async def _claim_work_turn(uid, bid, run_id):
-    # Cancellation cannot stop a synchronous SQL statement already in a worker
-    # thread. Keep ownership of its result so shutdown cannot strand a newly
-    # acquired lease before the execution try/finally has started.
-    task = asyncio.create_task(asyncio.to_thread(claim_turn, uid, bid, int(run_id)))
+async def _release_cancelled_claim(uid, bid, run_id, lease):
     try:
-        return await asyncio.shield(task)
-    except asyncio.CancelledError:
-        lease = await task
-        if lease is not None:
-            try:
-                await asyncio.to_thread(release_slot, uid, bid, int(run_id),
-                    lease.get("owner") or lease["execution_owner"], lease["fencing_token"], phase="queued")
-            except TurnConflict:
-                pass
-        raise
+        await asyncio.to_thread(release_slot, uid, bid, int(run_id),
+            lease.get("owner") or lease["execution_owner"], lease["fencing_token"], phase="queued")
+    except TurnConflict:
+        pass
+
+
+async def _claim_work_turn(uid, bid, run_id):
+    from .agent_lease import claim_shielded
+    return await claim_shielded(
+        lambda: claim_turn(uid, bid, int(run_id)),
+        on_cancelled_claim=lambda lease: _release_cancelled_claim(uid, bid, run_id, lease),
+    )
+
+
+class _WorkTurnLease:
+    """WorkTurn V2 fence driven by the harness supervisor; plans stay in the controller."""
+
+    def __init__(self, ctrl, uid, bid, run_id):
+        from .mybot_stream import RunEventSink
+        self.ctrl, self.uid, self.bid, self.run_id = ctrl, uid, bid, int(run_id)
+        self.label = f"work-turn-lease-{int(run_id)}"
+        self.interval_sec = _LEASE_CHECK_SECONDS
+        self.renew_every_sec = _LEASE_RENEW_SECONDS
+        self.sink = RunEventSink(int(run_id), controller=ctrl)
+        self._token = None
+        self._task = None
+
+    def check(self, renew):
+        return _lease_check(self.ctrl, renew)
+
+    async def started(self):
+        self._task = asyncio.current_task()
+        _ACTIVE[self.run_id] = self._task
+        self._token = bind_turn_controller(self.ctrl, user_id=self.uid, bot_id=self.bid, run_id=self.run_id)
+        await self.sink.aopen(execution="local")
+        publish_plan(await asyncio.to_thread(self.ctrl.snapshot))
+
+    async def interrupted(self):
+        try:
+            await asyncio.to_thread(release_slot, self.uid, self.bid, self.run_id,
+                                    self.ctrl.owner, self.ctrl.fencing_token, phase="queued")
+        except TurnConflict:
+            pass
+
+    async def failed(self, exc):
+        from .mybot import _finish_run
+        await asyncio.to_thread(_finish_run, self.run_id, status="failed", error=str(exc))
+
+    def is_conflict(self, exc):
+        return isinstance(exc, TurnConflict)
+
+    async def closed(self):
+        try:
+            await self.sink.aclose_from_row()
+        finally:
+            if self._token is not None:
+                reset_turn_controller(self._token)
+            if self._task is not None and _ACTIVE.get(self.run_id) is self._task:
+                _ACTIVE.pop(self.run_id, None)
+        await drain_queue(self.uid, self.bid)
 
 
 async def execute_work_turn(run_id):
     """False means legacy; True means V2 owns all exits, including queueing."""
-    from .mybot import _execute_mybot_run, _finish_run
-    from .mybot_stream import RunEventSink
+    from .mybot import _execute_mybot_run
 
     row, plan = await asyncio.to_thread(_load_work_turn, run_id)
     if row is None:
@@ -188,37 +231,7 @@ async def execute_work_turn(run_id):
         return True
     ctrl = TurnController.from_lease(uid, bid, int(run_id), lease, on_change=publish_plan)
     ctrl.information_time = str(row["created_at"] or "")
-    parent = asyncio.current_task()
-    _ACTIVE[int(run_id)] = parent
-    token = bind_turn_controller(ctrl, user_id=uid, bot_id=bid, run_id=run_id)
-    sink = RunEventSink(int(run_id), controller=ctrl)
-    heartbeat = asyncio.create_task(_heartbeat(ctrl, parent), name=f"work-turn-lease-{run_id}")
-    try:
-        await sink.aopen(execution="local")
-        publish_plan(await asyncio.to_thread(ctrl.snapshot))
-        await _execute_mybot_run(int(run_id), sink)
-    except asyncio.CancelledError:
-        try:
-            await asyncio.to_thread(release_slot, uid, bid, int(run_id), ctrl.owner, ctrl.fencing_token, phase="queued")
-        except TurnConflict:
-            pass
-        raise
-    except TurnConflict:
-        pass
-    except Exception as exc:
-        logger.exception("work-turn execution failed run_id=%s", run_id)
-        try:
-            await asyncio.to_thread(_finish_run, int(run_id), status="failed", error=str(exc))
-        except TurnConflict:
-            pass
-    finally:
-        heartbeat.cancel()
-        await asyncio.gather(heartbeat, return_exceptions=True)
-        try:
-            await sink.aclose_from_row()
-        finally:
-            reset_turn_controller(token)
-            if _ACTIVE.get(int(run_id)) is parent:
-                _ACTIVE.pop(int(run_id), None)
-        await drain_queue(uid, bid)
+    from .agent_lease import supervise_run
+    supervised = _WorkTurnLease(ctrl, uid, bid, run_id)
+    await supervise_run(supervised, lambda: _execute_mybot_run(int(run_id), supervised.sink))
     return True

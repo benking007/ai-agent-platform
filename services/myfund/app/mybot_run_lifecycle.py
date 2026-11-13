@@ -242,23 +242,17 @@ def _legacy_run_is_owned(run_id, owner):
     return row is not None and row["status"] == "running" and row["execution_owner"] == owner
 
 
+def legacy_lease_check(run_id: int, owner: str, renew: bool) -> bool:
+    return renew_run(run_id, owner) if renew else _legacy_run_is_owned(run_id, owner)
+
+
 async def heartbeat_run(run_id: int, owner: str, parent: asyncio.Task) -> None:
-    since_renew = 0
-    while True:
-        await asyncio.sleep(RUN_CANCEL_CHECK_SECONDS)
-        try:
-            since_renew += RUN_CANCEL_CHECK_SECONDS
-            if since_renew >= RUN_HEARTBEAT_SECONDS:
-                renewed = await asyncio.to_thread(renew_run, run_id, owner)
-                since_renew = 0
-            else:
-                renewed = await asyncio.to_thread(_legacy_run_is_owned, run_id, owner)
-        except Exception:
-            logger.warning("mybot lease renew failed run_id=%s", run_id, exc_info=True)
-            continue
-        if not renewed:
-            parent.cancel()
-            return
+    from .agent_lease import heartbeat_loop
+    await heartbeat_loop(
+        lambda renew: legacy_lease_check(run_id, owner, renew), parent,
+        interval_sec=RUN_CANCEL_CHECK_SECONDS, renew_every_sec=RUN_HEARTBEAT_SECONDS,
+        label=f"mybot-lease-{int(run_id)}",
+    )
 
 
 def recover_orphaned_runs() -> int:

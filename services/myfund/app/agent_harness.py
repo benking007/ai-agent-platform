@@ -35,6 +35,7 @@ class AgentSurface(str, Enum):
     CHAT = "chat"
     MYBOT = "mybot_local"
     AUTOMATION = "automation"
+    EXPERT = "expert"
 
 
 class AgentExecutionMode(str, Enum):
@@ -139,6 +140,9 @@ class AgentRunSpec:
     timeout_sec: float | None = None
     runtime_mode: str | None = None
     system_extra: str | None = None
+    # Forwarded verbatim to the selected adapter, for strategy-specific inputs
+    # (e.g. MyBot research tools) that the shared contract does not model.
+    adapter_kwargs: Mapping[str, Any] | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.prompt, str):
@@ -322,6 +326,11 @@ async def execute_async_agent_run(
         "max_iter": int(spec.max_iter),
         "on_event": event_callback,
     }
+    if spec.adapter_kwargs:
+        overlap = set(spec.adapter_kwargs) & set(common)
+        if overlap:
+            raise ValueError(f"adapter_kwargs cannot override harness fields: {sorted(overlap)}")
+        common.update(spec.adapter_kwargs)
     if identity.mode is AgentExecutionMode.SINGLE:
         single = dict(common)
         if spec.image_paths is not None:

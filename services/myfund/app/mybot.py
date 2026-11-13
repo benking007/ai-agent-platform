@@ -1762,62 +1762,86 @@ async def execute_mybot_run(run_id: int) -> None:
         await _execute_owned_mybot_run(int(run_id))
 
 
+class _LegacyRunLease:
+    """``mybot_run`` row lease driven by the harness supervisor."""
+
+    def __init__(self, run_id: int, owner: str) -> None:
+        from .mybot_run_lifecycle import RUN_CANCEL_CHECK_SECONDS, RUN_HEARTBEAT_SECONDS
+        self.run_id = int(run_id)
+        self.owner = owner
+        self.label = f"mybot-lease-{int(run_id)}"
+        self.interval_sec = RUN_CANCEL_CHECK_SECONDS
+        self.renew_every_sec = RUN_HEARTBEAT_SECONDS
+        self.sink = RunEventSink(int(run_id))
+        self._token = None
+
+    def check(self, renew: bool) -> bool:
+        from .mybot_run_lifecycle import legacy_lease_check
+        return legacy_lease_check(self.run_id, self.owner, renew)
+
+    async def started(self) -> None:
+        from .mybot_run_lifecycle import bind_legacy_execution, register_legacy_task
+        self._token = bind_legacy_execution(self.run_id, self.owner)
+        register_legacy_task(self.run_id, self.owner, asyncio.current_task())
+
+    async def interrupted(self) -> None:
+        from .mybot_run_lifecycle import RUN_INTERRUPTED_ERROR
+        await _finish_run_async(self.run_id, status="failed", error=RUN_INTERRUPTED_ERROR)
+        await self.sink.aclose_from_row()
+
+    async def failed(self, exc: BaseException) -> None:
+        await _finish_run_async(self.run_id, status="failed", error=str(exc))
+        await self.sink.aclose_from_row()
+
+    def is_conflict(self, exc: BaseException) -> bool:
+        return False
+
+    async def closed(self) -> None:
+        from .mybot_run_lifecycle import reset_legacy_execution, unregister_legacy_task
+        try:
+            await self.sink.flush()
+        finally:
+            unregister_legacy_task(self.run_id, self.owner)
+            if self._token is not None:
+                reset_legacy_execution(self._token)
+            from .mybot_turn_worker import drain_queue
+            await drain_queue()
+
+
+async def _interrupt_unstarted_legacy_claim(run_id: int, owner: str) -> None:
+    from .mybot_run_lifecycle import RUN_INTERRUPTED_ERROR, bind_legacy_execution, reset_legacy_execution
+    claim_token = bind_legacy_execution(int(run_id), owner)
+    try:
+        await _finish_run_async(int(run_id), status="failed", error=RUN_INTERRUPTED_ERROR)
+    finally:
+        reset_legacy_execution(claim_token)
+
+
 async def _execute_owned_mybot_run(run_id: int) -> None:
-    """Own the lease and all cancellation/error exits of one persisted run."""
+    """Own the lease and all cancellation/error exits of one persisted run.
+
+    WorkTurn V2 and the legacy row lease share :func:`agent_lease.supervise_run`;
+    only the lease store differs.
+    """
     from .mybot_turn_worker import execute_work_turn
     if await execute_work_turn(int(run_id)):
         return
-    from .mybot_run_lifecycle import (RUN_INTERRUPTED_ERROR, claim_run, heartbeat_run,
-        assert_legacy_execution_active, bind_legacy_execution, reset_legacy_execution,
-        register_legacy_task, unregister_legacy_task)
+    from .agent_lease import claim_shielded, supervise_run
+    from .mybot_run_lifecycle import assert_legacy_execution_active, claim_run
 
-    claiming = asyncio.create_task(asyncio.to_thread(claim_run, int(run_id)))
-    try:
-        owner = await asyncio.shield(claiming)
-    except asyncio.CancelledError:
-        # A DB transaction cannot be cancelled with its awaiting task. Reap
-        # its committed owner before reporting shutdown, never orphan a lease.
-        owner = await claiming
-        if owner is not None:
-            claim_token = bind_legacy_execution(int(run_id), owner)
-            try:
-                await _finish_run_async(int(run_id), status="failed", error=RUN_INTERRUPTED_ERROR)
-            finally:
-                reset_legacy_execution(claim_token)
-        raise
+    owner = await claim_shielded(
+        lambda: claim_run(int(run_id)),
+        on_cancelled_claim=lambda claimed: _interrupt_unstarted_legacy_claim(int(run_id), claimed),
+    )
     if owner is None:
         return
-    token = bind_legacy_execution(int(run_id), owner)
-    register_legacy_task(int(run_id), owner, asyncio.current_task())
-    sink = RunEventSink(int(run_id))
-    heartbeat = asyncio.create_task(
-        heartbeat_run(int(run_id), owner, asyncio.current_task()),
-        name=f"mybot-lease-{int(run_id)}",
-    )
-    try:
+    lease = _LegacyRunLease(int(run_id), owner)
+
+    async def body() -> None:
         await asyncio.to_thread(assert_legacy_execution_active, int(run_id))
-        await _execute_mybot_run(int(run_id), sink)
-    except asyncio.CancelledError:
-        try:
-            await _finish_run_async(int(run_id), status="failed", error=RUN_INTERRUPTED_ERROR)
-            await sink.aclose_from_row()
-        except Exception:
-            logger.exception("mybot cancellation finalize failed run_id=%s", run_id)
-        raise
-    except Exception as exc:
-        logger.exception("mybot run failed run_id=%s", run_id)
-        await _finish_run_async(int(run_id), status="failed", error=str(exc))
-        await sink.aclose_from_row()
-    finally:
-        heartbeat.cancel()
-        await asyncio.gather(heartbeat, return_exceptions=True)
-        try:
-            await sink.flush()
-        finally:
-            unregister_legacy_task(int(run_id), owner)
-            reset_legacy_execution(token)
-            from .mybot_turn_worker import drain_queue
-            await drain_queue()
+        await _execute_mybot_run(int(run_id), lease.sink)
+
+    await supervise_run(lease, body)
 
 
 async def _execute_mybot_run(run_id: int, sink: RunEventSink) -> None:
