@@ -298,6 +298,7 @@ class TestHandlersLocal(unittest.IsolatedAsyncioTestCase):
         try:
             with (
                 patch.object(web, "public_http_url_error", return_value=None),
+                patch.object(web, "_ip_blocked", return_value=False),
                 patch.object(web, "WEB_FETCH_MAX_BYTES", 64 * 1024),
             ):
                 small = await web._h_web_fetch(

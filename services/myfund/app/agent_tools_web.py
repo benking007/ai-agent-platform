@@ -20,7 +20,7 @@ from urllib.parse import parse_qs, quote_plus, unquote, urljoin, urlparse
 
 import httpx
 
-from . import config
+from . import config, net_guard
 from .facade_compat import resolve_facade_dependency
 from .text_quality import text_quality_issue
 
@@ -86,27 +86,10 @@ def _err_text(msg: str) -> str:
     return msg
 
 
-_NAT64_PREFIX = ipaddress.IPv6Network("64:ff9b::/96")
-
-
 def _ip_blocked(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
-    # IPv4-mapped / NAT64 地址按内嵌的 IPv4 判定，否则 ::ffff:100.64.0.1 会被当成公网。
-    mapped = getattr(ip, "ipv4_mapped", None)
-    if mapped is not None:
-        return _ip_blocked(mapped)
-    if isinstance(ip, ipaddress.IPv6Address) and ip in _NAT64_PREFIX:
-        return _ip_blocked(ipaddress.IPv4Address(ip.packed[-4:]))
-    # not is_global 一条覆盖 private/loopback/link-local/reserved 以及
-    # 100.64.0.0/10（RFC 6598，阿里云元数据 100.100.100.200 在此段）。
-    return bool(
-        not ip.is_global
-        or ip.is_private
-        or ip.is_loopback
-        or ip.is_link_local
-        or ip.is_multicast
-        or ip.is_reserved
-        or ip.is_unspecified
-    )
+    # 规则集中在 net_guard：IPv4-mapped / NAT64 / 6to4 / Teredo 都按内嵌地址或直接拒绝，
+    # not is_global 覆盖 100.64.0.0/10（阿里云元数据 100.100.100.200 在此段）。
+    return net_guard.ip_blocked(ip)
 
 
 def public_host_error(host: str, port: int | None = None) -> str | None:
@@ -530,10 +513,13 @@ async def _h_web_fetch(args: dict) -> str:
         _agent_tools_compat_attr("WEB_FETCH_MAX_BYTES", WEB_FETCH_MAX_BYTES)
     )
     try:
+        ip_blocked = _agent_tools_compat_attr("_ip_blocked", _ip_blocked)
         async with http_client.AsyncClient(
             timeout=http_client.Timeout(15.0, connect=5.0),
             follow_redirects=False,
             headers=headers,
+            transport=net_guard.pinned_async_transport(blocked=ip_blocked),
+            trust_env=False,
         ) as client:
             for _ in range(5):
                 hop_err = await asyncio.to_thread(validate_url, current)
