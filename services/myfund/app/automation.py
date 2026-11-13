@@ -2871,4 +2871,7 @@ def delete_automation(task_id: int, user: dict = Depends(get_current_user)):
     with get_conn() as conn:
         row = _get_task_or_404(conn, task_id, user["id"])
         _raise_if_building(row)
+        from .routine_webhooks import delete_task_hooks
+
+        delete_task_hooks(conn, task_id, int(user["id"]))
         conn.execute("DELETE FROM automation_task WHERE id = ?", (task_id,))

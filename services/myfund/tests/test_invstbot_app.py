@@ -120,6 +120,8 @@ class ApiV1Tests(unittest.TestCase):
             "/api/v1/micro-apps/3/runtime": "/api/mybot/micro-apps/3/runtime",
             "/api/v1/bot-search": "/api/mybot-search",
             "/api/v1/user/llm/providers": "/api/user/llm/providers",
+            "/api/v1/routines/9/runs": "/api/automations/9/runs",
+            "/api/v1/hooks/routines/rh_x": "/api/hooks/routines/rh_x",
         }
         for v1, legacy in cases.items():
             with self.subTest(v1=v1):

@@ -44,7 +44,7 @@ _WINDOW_SEC = 300
 _TARGET_MAX = 8
 _USER_MAX = 24
 _BLOCKED_ORIGINS = frozenset(
-    {"peer", "peer_reply", "schedule", "wake", "workflow_notify"}
+    {"peer", "peer_reply", "schedule", "wake", "webhook", "workflow_notify"}
 )
 _MESSAGE_LIMIT = 8000
 _NAME_PUNCT = set("，。！？、,.!?;:；：）)】]》>\"'`")

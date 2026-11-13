@@ -46,6 +46,7 @@ _SKIP_ORIGINS = frozenset(
     {
         "schedule",
         "wake",
+        "webhook",
         "cron",
         "price_alert",
         "peer",

@@ -37,7 +37,7 @@ from .db import _is_mysql_conn, get_conn, table_columns
 
 logger = logging.getLogger(__name__)
 
-PUSH_ORIGINS = frozenset({"schedule", "wake", "once"})
+PUSH_ORIGINS = frozenset({"schedule", "wake", "webhook", "once"})
 _MAX_DEVICES = 20
 _TITLE_LIMIT = 80
 _SUMMARY_LIMIT = 80
