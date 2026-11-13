@@ -1,0 +1,74 @@
+{
+  "adapter": "run_mybot_research -> run_orchestrated_chat",
+  "adapter_kwargs": [
+    "context",
+    "history",
+    "max_iter",
+    "on_event",
+    "persona",
+    "role",
+    "symbols"
+  ],
+  "control_keys": [
+    "_accept_short_final",
+    "_agent_run",
+    "_answer_streaming_enabled",
+    "_chat_gate_config",
+    "_final_deadline_monotonic",
+    "_hard_deadline_monotonic",
+    "_image_paths",
+    "_mybot_context_audit",
+    "_mybot_full_catalog",
+    "_mybot_input_tokens",
+    "_mybot_model",
+    "_mybot_research",
+    "_mybot_research_evidence_init",
+    "_mybot_research_evidence_state",
+    "_mybot_research_finalizer",
+    "_mybot_research_findings_state",
+    "_mybot_research_guides",
+    "_mybot_research_history",
+    "_mybot_research_prior_state",
+    "_mybot_research_spec",
+    "_mybot_research_system",
+    "_mybot_research_tools",
+    "_mybot_transcript_budget_state",
+    "_reasoning_streaming_enabled",
+    "_research_decision",
+    "_research_models",
+    "_research_source_count",
+    "_todo_plan_model"
+  ],
+  "delivered": {
+    "answer": "研究结论：估值偏高。",
+    "event_kinds": [
+      "thinking",
+      "thinking",
+      "answer"
+    ]
+  },
+  "event": {
+    "kind": "thinking",
+    "metadata": {
+      "agent_backend": "mybot_pro",
+      "agent_mode": "orchestrated",
+      "agent_role": "invest",
+      "agent_surface": "mybot_local",
+      "run_id": "<run_id>",
+      "trace_id": "<trace_id>"
+    }
+  },
+  "identity": {
+    "backend": "mybot_pro",
+    "mode": "orchestrated",
+    "parent_run_id": null,
+    "role": "invest",
+    "run_id": "<run_id>",
+    "session_id": null,
+    "surface": "mybot_local",
+    "trace_id": "<trace_id>"
+  },
+  "research_tools": [
+    "quote_a_realtime"
+  ]
+}

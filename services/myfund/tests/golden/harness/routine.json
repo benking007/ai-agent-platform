@@ -1,0 +1,58 @@
+{
+  "adapter": "run_agent_sync",
+  "adapter_kwargs": [
+    "context",
+    "max_iter",
+    "max_tokens",
+    "mode",
+    "on_event",
+    "role",
+    "tools_allowlist"
+  ],
+  "backend": "flash",
+  "control_keys": [
+    "_agent_run",
+    "_automation_config",
+    "_cancel_event",
+    "_observation_sink",
+    "_run_fence"
+  ],
+  "event": {
+    "kind": "thinking",
+    "metadata": {
+      "agent_backend": "flash",
+      "agent_mode": "single",
+      "agent_role": "executor",
+      "agent_surface": "automation",
+      "parent_run_id": "routine-1",
+      "run_id": "<run_id>",
+      "trace_id": "<trace_id>"
+    }
+  },
+  "identity": {
+    "backend": "flash",
+    "mode": "single",
+    "parent_run_id": "routine-1",
+    "role": "executor",
+    "run_id": "<run_id>",
+    "session_id": null,
+    "surface": "automation",
+    "trace_id": "<trace_id>"
+  },
+  "response": {
+    "agent_run_keys": [
+      "backend",
+      "created_at_ms",
+      "mode",
+      "parent_run_id",
+      "role",
+      "run_id",
+      "schema_version",
+      "status",
+      "surface",
+      "trace_id"
+    ],
+    "answer": "早盘无异动。",
+    "ok": true
+  }
+}
