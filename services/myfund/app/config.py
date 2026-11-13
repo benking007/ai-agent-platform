@@ -255,13 +255,21 @@ DATA_PLATFORM_CLIENT_ID = os.getenv("DATA_PLATFORM_CLIENT_ID", "api-docs")
 DATA_PLATFORM_CLIENT_SECRET = os.getenv("DATA_PLATFORM_CLIENT_SECRET", "")
 DATA_PLATFORM_REDIRECT_URI = os.getenv("DATA_PLATFORM_REDIRECT_URI", "")
 
-# CORS 仍读 MYFUND_CORS_ORIGINS（逗号分隔）。未设置时默认放行 mybot 公开站。
-# main 还会并入 MYFUND_PUBLIC_BASE_URL（myfund 主站，不在这里改）。
-# 本地 Vite 代理 /api 时浏览器是同源，不必为了本地再加 origin。
+def invstbot_env(name: str, default: str | None = None) -> str | None:
+    """Read ``INVSTBOT_<name>``, falling back to the legacy ``MYFUND_<name>``."""
+    return os.getenv(f"INVSTBOT_{name}") or os.getenv(f"MYFUND_{name}") or default
+
+
+# 对用户可见的产品名（通知标题、OAuth 客户端名等）。
+BRAND_NAME = (os.getenv("INVSTBOT_BRAND_NAME") or "InvstBot").strip() or "InvstBot"
+
+# CORS 读 INVSTBOT_CORS_ORIGINS（逗号分隔，兼容旧名 MYFUND_CORS_ORIGINS）。
+# 未设置时只放行 invstbot.com。myfund 旧路由挂载时 main 还会并入
+# MYFUND_PUBLIC_BASE_URL；本地 Vite 代理 /api 时浏览器是同源，不必再加 origin。
 _MYBOT_CORS_ORIGINS_DEFAULT = ",".join(MYBOT_PUBLIC_ORIGINS)
 CORS_ORIGINS = [
     x.strip()
-    for x in (os.getenv("MYFUND_CORS_ORIGINS") or _MYBOT_CORS_ORIGINS_DEFAULT).split(",")
+    for x in (invstbot_env("CORS_ORIGINS") or _MYBOT_CORS_ORIGINS_DEFAULT).split(",")
     if x.strip()
 ]
 

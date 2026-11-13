@@ -1,15 +1,16 @@
 # -*- coding: utf-8 -*-
-"""myfund 后端入口（FastAPI，端口 8010）。"""
+"""后端入口（FastAPI，端口 8010）：myfund 与 InvstBot 两个部署 profile。"""
 import asyncio
 import html
 import logging
+import os
 import re
 import threading
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, Request
+from fastapi import APIRouter, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 
@@ -17,6 +18,7 @@ from . import config
 from .admin_users import router as admin_users_router
 from .agent_prompt_templates import router as agent_prompt_templates_router
 from .agents_files import router as agents_files_router
+from .api_versioning import ApiV1Middleware, v1_openapi
 from .artifacts import router as artifacts_router
 from .auth import router as auth_router
 from .auth import user_router
@@ -33,6 +35,7 @@ from .automation_admin import (
     router as automation_admin_router,
 )
 from .background_tasks import drain_background_tasks, set_background_tasks_accepting
+from .channel_claim_api import router as channel_claim_router
 from .channels import router as channels_router
 from .chat import router as chat_router
 from .chat_gate_admin import router as chat_gate_admin_router
@@ -557,26 +560,6 @@ async def lifespan(_app: FastAPI):
             restore_handlers()
 
 
-app = FastAPI(
-    title="myfund API",
-    description="自选股 / 自选基金 + 诊断自动化 后端服务",
-    version="0.1.0",
-    lifespan=lifespan,
-    default_response_class=CNJSONResponse,
-)
-
-_cors_origins = list(dict.fromkeys(
-    [*(config.CORS_ORIGINS or []), config.MYFUND_PUBLIC_BASE_URL]
-))
-if _cors_origins:
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=_cors_origins,
-        allow_credentials=True,
-        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-        allow_headers=["Authorization", "Content-Type"],
-    )
-
 _MAINTENANCE_ALLOW_EXACT = frozenset(
     {
         "/api/health",
@@ -604,7 +587,6 @@ def _maintenance_allowed(path: str) -> bool:
     return path.startswith("/api/admin/maintenance/")
 
 
-@app.middleware("http")
 async def maintenance_middleware(request: Request, call_next):
     """维护开启时拦截 /api（放行列表除外），返回 503 JSON。"""
     path = request.url.path
@@ -617,8 +599,7 @@ async def maintenance_middleware(request: Request, call_next):
     return await call_next(request)
 
 
-@app.get("/api/health")
-def health():
+def health(request: Request = None):
     build_id = None
     try:
         assets = FRONTEND_DIST / "assets"
@@ -638,70 +619,78 @@ def health():
     if components:
         payload["components"] = components
     if config.DEBUG:
-        payload["service"] = "myfund"
+        payload["service"] = getattr(request.app.state, "profile", "myfund") if request is not None else "myfund"
     return payload
 
 
-app.include_router(auth_router, prefix="/api")
-app.include_router(payment_router)
-app.include_router(ext_router)
-app.include_router(ext_watch_router)
-app.include_router(ext_pick_router)
-app.include_router(user_router, prefix="/api")
-app.include_router(data_platform_sso_router)
-app.include_router(investment_context_router, prefix="/api")
-app.include_router(instrument_detail_router)
-app.include_router(product_catalog_router)
-app.include_router(watchlist_router, prefix="/api")
-app.include_router(watchlist_search_router, prefix="/api")
-app.include_router(holdings_router, prefix="/api")
-app.include_router(fund_nav_router, prefix="/api")
-app.include_router(
-    automation_member_router
-)  # 静态 /stats、/runs/failed、/runs/success 须先于 /{task_id}
-app.include_router(automation_router)  # 路由内已含 /api/automations 前缀
-app.include_router(automation_cancel_v1_router)
-app.include_router(automation_admin_router)
-app.include_router(fund_strategy_admin_router)
-app.include_router(factors_files_router)
-app.include_router(strategy_platform_router)
-app.include_router(package_view_router)  # 任务包只读 tree/file
-app.include_router(channels_router)    # 旧 PUT /api/channels/{type}（message_channel 占位）
-app.include_router(notify_router)      # 新 GET/POST/PATCH /api/channels + test/unbind
-app.include_router(proxy_router)  # 路由内已含 /api 前缀
-app.include_router(chat_router)   # 路由内已含 /api 前缀
-app.include_router(mybot_router)
-app.include_router(mybot_page_shares_router)
-app.include_router(micro_research_router)
-app.include_router(mybot_search_router)
-app.include_router(mybot_memo_admin_router)
-app.include_router(connector_router)
-app.include_router(expert_router)
-app.include_router(share_router)  # 对话分享：鉴权管理 + token 公开只读
-app.include_router(chat_gate_admin_router)
-app.include_router(harness_admin_router)
-app.include_router(micro_research_admin_router)
-app.include_router(artifacts_router)  # 路由内已含 /api/artifacts 前缀
-app.include_router(templates_router)
-app.include_router(models_router)
-app.include_router(mybot_models_router)
-app.include_router(user_llm_router)
-app.include_router(admin_users_router)
-app.include_router(maintenance_router)
-app.include_router(agents_files_router)
-app.include_router(agent_prompt_templates_router)
-app.include_router(guides_files_router)
-app.include_router(skills_files_router)
-app.include_router(bot_skills_router)
-app.include_router(skill_registry_router)
-app.include_router(hard_rules_router)
-app.include_router(screen_badcase_admin_router)
-app.include_router(mybot_route_admin_router)
-app.include_router(index_files_router)
-app.include_router(subagent_admin_router)
-app.include_router(knowledge_router)
+# InvstBot 产品面：账户与 BYOK、Bot、自选、连接器、例行任务（自动化）、微投研，
+# 以及这些功能共用的 agent 运行时管理端。元组顺序即路由匹配优先级。
+INVSTBOT_ROUTES: tuple[tuple[APIRouter, str], ...] = (
+    (auth_router, "/api"),
+    (payment_router, ""),
+    (channel_claim_router, ""),
+    (user_router, "/api"),
+    (data_platform_sso_router, ""),
+    (investment_context_router, "/api"),
+    (instrument_detail_router, ""),
+    (product_catalog_router, ""),
+    (watchlist_router, "/api"),
+    (watchlist_search_router, "/api"),
+    (fund_nav_router, "/api"),
+    # 静态 /stats、/runs/failed、/runs/success 须先于 /{task_id}
+    (automation_member_router, ""),
+    (automation_router, ""),
+    (automation_cancel_v1_router, ""),
+    (automation_admin_router, ""),
+    (package_view_router, ""),
+    (channels_router, ""),  # 旧 PUT /api/channels/{type}（message_channel 占位）
+    (notify_router, ""),  # 新 GET/POST/PATCH /api/channels + test/unbind
+    (proxy_router, ""),  # 行情/检索代理：/api/search、/api/quote、/api/kline…
+    (mybot_router, ""),
+    (mybot_page_shares_router, ""),
+    (micro_research_router, ""),
+    (mybot_search_router, ""),
+    (mybot_memo_admin_router, ""),
+    (connector_router, ""),
+    (expert_router, ""),
+    (share_router, ""),  # 对话分享：鉴权管理 + token 公开只读
+    (chat_gate_admin_router, ""),
+    (harness_admin_router, ""),
+    (micro_research_admin_router, ""),
+    (artifacts_router, ""),
+    (models_router, ""),
+    (mybot_models_router, ""),
+    (user_llm_router, ""),
+    (admin_users_router, ""),
+    (maintenance_router, ""),
+    (agents_files_router, ""),
+    (agent_prompt_templates_router, ""),
+    (guides_files_router, ""),
+    (skills_files_router, ""),
+    (bot_skills_router, ""),
+    (skill_registry_router, ""),
+    (hard_rules_router, ""),
+    (screen_badcase_admin_router, ""),
+    (mybot_route_admin_router, ""),
+    (subagent_admin_router, ""),
+)
 
-# ---- 前端静态伺服（无域名/无 nginx 时单端口 8010 直接可用）----
+# myfund 专属（myfund-web 工作台、ext CLI、持仓与基金策略、首页 chat）。
+# myfund 下线前由同一进程继续提供；InvstBot 功能链不得依赖这些路由。
+MYFUND_LEGACY_ROUTES: tuple[tuple[APIRouter, str], ...] = (
+    (ext_router, ""),
+    (ext_watch_router, ""),
+    (ext_pick_router, ""),
+    (holdings_router, "/api"),
+    (fund_strategy_admin_router, ""),
+    (factors_files_router, ""),
+    (strategy_platform_router, ""),
+    (chat_router, ""),
+    (templates_router, ""),
+    (index_files_router, ""),
+    (knowledge_router, ""),
+)
+
 FRONTEND_DIST = (
     Path(__file__).resolve().parent.parent.parent.parent
     / "apps" / "myfund-web" / "dist"
@@ -804,7 +793,6 @@ def _share_index_response(html_text: str | None):
     return HTMLResponse(html_text, headers=_SPA_INDEX_CACHE_HEADERS)
 
 
-@app.get("/share/{token}", include_in_schema=False)
 async def share_page(request: Request, token: str):
     """SPA share URL with session title injected for IM link unfurling."""
     if not FRONTEND_DIST.is_dir():
@@ -822,7 +810,6 @@ async def share_page(request: Request, token: str):
     return _share_index_response(injected)
 
 
-@app.get("/{full_path:path}", include_in_schema=False)
 async def spa_fallback(full_path: str):
     if full_path.startswith("api/"):
         return JSONResponse({"detail": "Not Found"}, status_code=404)
@@ -845,3 +832,77 @@ async def spa_fallback(full_path: str):
         FRONTEND_DIST / "index.html",
         headers=_SPA_INDEX_CACHE_HEADERS,
     )
+
+
+def _env_flag(name: str, default: bool) -> bool:
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    return raw.strip().lower() not in {"0", "false", "no", "off"}
+
+
+def build_app(profile: str = "myfund", *, mount_myfund_legacy: bool | None = None) -> FastAPI:
+    """Build the API for one deployment profile.
+
+    ``myfund`` is the historical all-in-one app.  ``invstbot`` is the InvstBot
+    deployment unit (``services/invstbot``): InvstBot routes plus, while myfund
+    is still being retired, the legacy myfund routes
+    (``INVSTBOT_MOUNT_MYFUND_LEGACY``, default on).  Both share one lifespan;
+    background workers assume a single instance per database, so run exactly
+    one of the two profiles against a database.
+    """
+    if profile not in {"myfund", "invstbot"}:
+        raise ValueError(f"unknown app profile: {profile}")
+    invstbot = profile == "invstbot"
+    if not invstbot:
+        mount_myfund_legacy = True
+    elif mount_myfund_legacy is None:
+        mount_myfund_legacy = _env_flag("INVSTBOT_MOUNT_MYFUND_LEGACY", True)
+
+    application = FastAPI(
+        title="InvstBot API" if invstbot else "myfund API",
+        description=(
+            "InvstBot 理财 Bot 平台 API（公开契约见 /api/v1/openapi.json）"
+            if invstbot
+            else "自选股 / 自选基金 + 诊断自动化 后端服务"
+        ),
+        version="0.1.0",
+        lifespan=lifespan,
+        default_response_class=CNJSONResponse,
+    )
+    application.state.profile = profile
+    application.state.myfund_legacy = mount_myfund_legacy
+
+    origins = list(config.CORS_ORIGINS or [])
+    if mount_myfund_legacy:
+        origins.append(config.MYFUND_PUBLIC_BASE_URL)
+    origins = list(dict.fromkeys(origin for origin in origins if origin))
+    if origins:
+        application.add_middleware(
+            CORSMiddleware,
+            allow_origins=origins,
+            allow_credentials=True,
+            allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+            allow_headers=["Authorization", "Content-Type"],
+        )
+    application.middleware("http")(maintenance_middleware)
+    application.get("/api/health")(health)
+
+    routes = INVSTBOT_ROUTES + (MYFUND_LEGACY_ROUTES if mount_myfund_legacy else ())
+    for router, prefix in routes:
+        application.include_router(router, prefix=prefix)
+
+    def openapi_v1():
+        return JSONResponse(v1_openapi(application.openapi(), title="InvstBot API"))
+
+    application.get("/api/v1/openapi.json", include_in_schema=False)(openapi_v1)
+    application.add_middleware(ApiV1Middleware)
+
+    if mount_myfund_legacy:
+        # ---- 前端静态伺服（无域名/无 nginx 时单端口 8010 直接可用）----
+        application.get("/share/{token}", include_in_schema=False)(share_page)
+        application.get("/{full_path:path}", include_in_schema=False)(spa_fallback)
+    return application
+
+
+app = build_app("myfund")

@@ -134,7 +134,7 @@ test('bot edit toggles stay inline and omit peer delivery', () => {
   assert.match(edit, /<span>\{t\('bot\.enabled'\)\}<\/span>/);
   assert.match(edit, /<span>\{t\('bot\.expertMount'\)\}<\/span>/);
   assert.equal(dictionaries.zh['bot.enabled'], '启用');
-  assert.equal(dictionaries.zh['bot.expertMount'], '挂载专家（myfund_expert）');
+  assert.equal(dictionaries.zh['bot.expertMount'], '挂载专家');
   assert.match(edit, /expert_mounted: expertMounted/);
   assert.equal(edit.includes('delivery_peer_bot_id'), false);
   assert.equal(edit.includes('peerBotId'), false);
