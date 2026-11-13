@@ -398,14 +398,49 @@ def _enabled_mybot_row(key: str) -> dict[str, Any] | None:
     }
 
 
-def resolve_mybot_model(requested: str | None = None) -> ModelRoute:
-    """MyBot 权威解析。禁止调用 MyFund ``resolve_default_backend``。"""
+def _byok_route(info: dict[str, Any], requested: str, *, explicit: bool) -> ModelRoute:
+    return ModelRoute(
+        requested=requested or "auto",
+        key=str(info["key"]),
+        backend=str(info["model_name"]),
+        explicit=explicit,
+        has_vision=False,
+        upgraded_for_vision=False,
+        input_tokens=int(info["context_tokens"]),
+    )
+
+
+def resolve_mybot_model(
+    requested: str | None = None,
+    *,
+    user_id: int | None = None,
+    bot_id: int | None = None,
+) -> ModelRoute:
+    """MyBot 权威解析。禁止调用 MyFund ``resolve_default_backend``。
+
+    With ``user_id``, the bot's BYOK override and then the user's BYOK default
+    win over the platform model; an explicit ``byok:`` key is honored only for
+    its owner.
+    """
 
     spec = mybot_spec()
     routing = spec["routing"]
     fallback = str(routing["fallback_default_key"]).strip()
     aliases = routing.get("aliases") if isinstance(routing.get("aliases"), dict) else {}
     raw = str(requested or "").strip()
+    if user_id:
+        from .user_llm import resolve_user_model, route_for_key
+        from .user_llm_keys import is_byok_model_key
+
+        info = (
+            route_for_key(raw, user_id)
+            if is_byok_model_key(raw)
+            else (resolve_user_model(user_id, bot_id) if not raw or raw.lower() == "auto" else None)
+        )
+        if info:
+            return _byok_route(info, raw, explicit=is_byok_model_key(raw))
+    if raw.lower().startswith("byok:"):
+        raw = ""
     if not raw or raw.lower() == "auto":
         key = read_selected_mybot_key() or str(aliases.get("auto") or fallback)
         explicit = False

@@ -62,6 +62,7 @@ from .maintenance import is_maintenance_mode
 from .maintenance import router as maintenance_router
 from .models import router as models_router
 from .mybot_models import router as mybot_models_router
+from .user_llm import router as user_llm_router
 from .expert import router as expert_router
 from .mybot import router as mybot_router
 from .mybot_page_shares import router as mybot_page_shares_router
@@ -684,6 +685,7 @@ app.include_router(artifacts_router)  # 路由内已含 /api/artifacts 前缀
 app.include_router(templates_router)
 app.include_router(models_router)
 app.include_router(mybot_models_router)
+app.include_router(user_llm_router)
 app.include_router(admin_users_router)
 app.include_router(maintenance_router)
 app.include_router(agents_files_router)

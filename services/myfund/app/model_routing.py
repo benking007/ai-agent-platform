@@ -36,6 +36,7 @@ class ModelRoute:
     upgraded_for_vision: bool
     thinking_level: str | None = None
     step_reflect: bool = False
+    input_tokens: int | None = None
 
 
 @lru_cache(maxsize=1)
@@ -140,6 +141,9 @@ def normalize_model_reference(requested: str | None) -> str:
     if not raw:
         return "auto"
     if raw.lower() == "auto":
+        return "auto"
+    # BYOK keys are only honored where the requesting user is known (MyBot resolver).
+    if raw.lower().startswith("byok:"):
         return "auto"
     configured = _configured_model(raw)
     return str(configured.get("key") or raw) if configured else raw

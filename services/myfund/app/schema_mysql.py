@@ -1527,3 +1527,7 @@ MYSQL_TABLES[:0] = list(_micro_tables)
 from .data_platform_sso_schema import schema as _data_platform_sso_schema
 MYSQL_SCHEMA += _data_platform_sso_schema(mysql=True)
 MYSQL_TABLES[:0] = ["data_platform_authorization_code"]
+
+from .user_llm_schema import schema as _user_llm_schema, TABLES as _user_llm_tables
+MYSQL_SCHEMA += _user_llm_schema(mysql=True)
+MYSQL_TABLES[:0] = list(_user_llm_tables)
