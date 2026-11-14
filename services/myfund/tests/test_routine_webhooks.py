@@ -52,8 +52,9 @@ class RoutineWebhookTests(unittest.TestCase):
     def task(self, plan="manual", prompt="汇总今天的告警并给出处理建议"):
         with get_conn() as conn:
             return int(conn.execute(
-                "INSERT INTO automation_task(user_id,bot_id,name,task_type,schedule_type,schedule_value,"
-                "enabled,status,definition,prompt) VALUES(?,?,'告警汇总','W6_SCHEDULED_REPORT','daily','09:00',1,'active',?,?)",
+                "INSERT INTO automation_task(user_id,bot_id,name,description,task_type,schedule_type,schedule_value,"
+                "symbols,enabled,status,proposal,clarification,definition,prompt) "
+                "VALUES(?,?,'告警汇总','','W6_SCHEDULED_REPORT','daily','09:00','[]',1,'active','{}','{}',?,?)",
                 (self.uid, self.bid, json.dumps({"plan_type": plan}), prompt),
             ).lastrowid)
 
