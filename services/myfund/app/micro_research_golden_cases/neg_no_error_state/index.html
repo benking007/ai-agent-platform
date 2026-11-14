@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>恒生电子行情</title>
+<style>
+  body { margin: 0; font: 16px/1.5 system-ui, sans-serif; color: #1a1a1a; background: #fff; }
+  main { padding: 16px; max-width: 640px; }
+  h1 { font-size: 20px; margin: 0 0 12px; }
+  .price { font-size: 32px; font-weight: 600; margin: 8px 0; }
+  .meta { color: #555; font-size: 14px; }
+  button { background: #F31549; color: #fff; border: 0; border-radius: 8px; min-height: 40px; padding: 0 16px; font-size: 15px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>恒生电子 600570</h1>
+  <p class="price" id="price" aria-live="polite">加载中</p>
+  <p class="meta" id="change"></p>
+  <button id="refresh" type="button" data-primary>刷新</button>
+</main>
+<script>
+const priceEl = document.querySelector('#price');
+const changeEl = document.querySelector('#change');
+async function refresh() {
+  priceEl.setAttribute('aria-busy', 'true');
+  try {
+    const data = await invstbotMicro.quote({ symbol: '600570', market: 'CN' });
+    const price = data && data.quote ? data.quote.price : undefined;
+    if (typeof price === 'number' && Number.isFinite(price)) {
+      priceEl.textContent = price.toFixed(2);
+      const pct = data.quote.change_pct;
+      changeEl.textContent = typeof pct === 'number' ? '涨跌幅 ' + pct.toFixed(2) + '%' : '涨跌幅暂缺';
+    } else {
+      priceEl.textContent = '暂不可用';
+      changeEl.textContent = '';
+    }
+  } catch (error) {
+    throw error;
+  } finally {
+    priceEl.removeAttribute('aria-busy');
+  }
+}
+document.querySelector('#refresh').addEventListener('click', refresh);
+refresh();
+</script>
+</body>
+</html>

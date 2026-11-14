@@ -18,6 +18,7 @@ from urllib.parse import urljoin, urlsplit
 import httpx
 from fastapi import HTTPException
 
+from .micro_research_browser_pool import POOL as BROWSER_POOL, BrowserPoolError
 from .micro_research_validation import browser_preflight, launch_micro_browser
 
 MAX_BODY = 2 * 1024 * 1024
@@ -162,6 +163,14 @@ async def read_web(params: dict) -> dict:
         from playwright.async_api import async_playwright
     except ImportError:
         raise ExternalPolicyError("browser_unavailable") from None
+    try:
+        async with BROWSER_POOL.lease():
+            return await _read_web_page(async_playwright, url, selector, wait_ms)
+    except BrowserPoolError as exc:
+        raise ExternalPolicyError(exc.code) from None
+
+
+async def _read_web_page(async_playwright, url: str, selector: str, wait_ms: int) -> dict:
     async with asyncio.timeout(25), _SLOTS, public_client() as client:
         with tempfile.TemporaryDirectory(prefix="micro-web-") as tmp:
             env = {"PATH": os.defpath, "HOME": tmp, "TMPDIR": tmp}

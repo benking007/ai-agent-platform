@@ -21,6 +21,7 @@ from .micro_research_billing import gate_generation, refund_generation, settle_g
 from .micro_research_recovery import (
     MAX_TRANSIENT_RETRIES, NoProgressGuard, await_active, bounded_failure_evidence, retryable_model_error,
 )
+from .micro_research_browser_pool import POOL_ERRORS, pool_failure
 from .micro_research_observability import StageClock
 from .micro_research_state import failure_code
 from .mybot_models import resolve_mybot_model
@@ -853,6 +854,8 @@ async def _generate_claimed_app(user_id: int, app_id: str, run_id: str, claim: d
                             result = {"ok": False, "error": "submit_edit_plan_and_wait_for_acceptance_before_editing"}
                         else:
                             result = await active(_dispatch(workspace, name, arguments))
+                            if infrastructure := pool_failure(result):
+                                raise RuntimeError(infrastructure)
                         if name == "invstbot_coding_library" and isinstance(result, dict) and result.get("resource"):
                             resource = result["resource"]
                             receipt = {key: resource[key] for key in ("id", "version")}
@@ -902,6 +905,8 @@ async def _generate_claimed_app(user_id: int, app_id: str, run_id: str, claim: d
                 track({"stage": "business_acceptance", "message": "正在执行多场景验收与历史功能回归"})
                 await persist_run(progress=progress_tail())
                 business = await active(workspace.run_business_acceptance())
+                if infrastructure := pool_failure(test, visual, business):
+                    raise RuntimeError(infrastructure)
                 if audit_failures:
                     raise RuntimeError("audit_unavailable")
                 visual_review = None
@@ -914,6 +919,8 @@ async def _generate_claimed_app(user_id: int, app_id: str, run_id: str, claim: d
                         await persist_run(progress=progress_tail())
                         candidate = await asyncio.to_thread(workspace.read_package)
                         captures = await active(capture_screenshots(candidate["html"], permissions=candidate["manifest"]["permissions"]))
+                        if infrastructure := pool_failure(captures):
+                            raise RuntimeError(infrastructure)
 
                         async def vision_completion(selected_key, request, *, tools, max_tokens, role):
                             nonlocal vision_retries
@@ -964,7 +971,8 @@ async def _generate_claimed_app(user_id: int, app_id: str, run_id: str, claim: d
                             raise ValueError("visual_review_required")
                 except (ValueError, RuntimeError) as exc:
                     if str(exc) in {"visual_review_unverified", "generation_stopped", "coding_model_unavailable",
-                                    "token_budget_exceeded", "generation_budget_exceeded", "model_usage_unavailable"}:
+                                    "token_budget_exceeded", "generation_budget_exceeded", "model_usage_unavailable",
+                                    *POOL_ERRORS}:
                         raise
                     repairs += 1
                     report = {"status": "failed", "test": test, "visual_qa": visual,

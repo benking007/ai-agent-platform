@@ -64,6 +64,26 @@ def get_admin_micro_research_health(
     _admin: AdminUser,
     hours: Annotated[int, Query(ge=1, le=336)] = 24,
 ) -> dict[str, Any]:
-    """Run outcomes across processes plus this process's stage timings."""
+    """Run outcomes across processes plus this process's stage timings and browser pool."""
+    from .micro_research_browser_pool import browser_health
     from .micro_research_observability import METRICS, run_health
-    return {"runs": run_health(hours), "process": METRICS.snapshot()}
+    return {"runs": run_health(hours), "process": METRICS.snapshot(), "browser": browser_health()}
+
+
+@health_router.post("/browser-probe")
+async def probe_admin_micro_research_browser(_admin: AdminUser) -> dict[str, Any]:
+    """Launch one sandboxed browser through the pool against a fixed static page."""
+    import time
+
+    from .micro_research_browser_pool import browser_health
+    from .micro_research_validation import run_browser_check
+
+    started = time.monotonic()
+    result = await run_browser_check(_PROBE_HTML, mode="test")
+    return {"ok": result.get("ok") is True, "errors": list(result.get("errors") or [])[:10],
+            "duration_ms": int((time.monotonic() - started) * 1000), "browser": browser_health()}
+
+
+_PROBE_HTML = ("<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">"
+               "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>probe</title></head>"
+               "<body><main><h1>browser probe</h1></main></body></html>")

@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>银行股价格对比</title>
+<style>
+  body { margin: 0; font: 16px/1.5 system-ui, sans-serif; color: #1a1a1a; background: #fff; }
+  main { padding: 16px; max-width: 720px; }
+  h1 { font-size: 20px; margin: 0 0 12px; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: 8px 6px; border-bottom: 1px solid #eee; }
+  td.num { text-align: right; font-variant-numeric: tabular-nums; }
+  button { background: #F31549; color: #fff; border: 0; border-radius: 8px; min-height: 40px; padding: 0 16px; font-size: 15px; margin-top: 12px; }
+  #status { color: #8a2b06; font-size: 14px; min-height: 21px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>银行股价格对比</h1>
+  <table>
+    <thead><tr><th scope="col">代码</th><th scope="col">名称</th><th scope="col" class="num">最新价</th></tr></thead>
+    <tbody id="rows"><tr><td colspan="3" id="loading">加载中</td></tr></tbody>
+  </table>
+  <p id="status" role="status"></p>
+  <button id="refresh" type="button" data-primary>刷新</button>
+</main>
+<script>
+const SYMBOLS = ['600036', '601398', '000001'];
+const rows = document.querySelector('#rows');
+const status = document.querySelector('#status');
+function cell(text, className) {
+  const td = document.createElement('td');
+  td.textContent = text;
+  if (className) td.className = className;
+  return td;
+}
+async function refresh() {
+  rows.setAttribute('aria-busy', 'true');
+  status.textContent = '';
+  const settled = await Promise.allSettled(SYMBOLS.map((symbol) => invstbotMicro.quote({ symbol, market: 'CN' })));
+  const items = settled.map((outcome, index) => {
+    const data = outcome.status === 'fulfilled' ? outcome.value : null;
+    const price = data && data.quote ? data.quote.price : undefined;
+    return { symbol: SYMBOLS[index], name: (data && data.instrument && data.instrument.name) || SYMBOLS[index],
+             price: typeof price === 'number' && Number.isFinite(price) ? price : null, failed: outcome.status !== 'fulfilled' };
+  });
+  items.sort((a, b) => (b.price ?? -Infinity) - (a.price ?? -Infinity));
+  rows.replaceChildren(...items.map((item) => {
+    const tr = document.createElement('tr');
+    tr.className = 'quote-row';
+    if (item.price !== null) tr.dataset.value = String(item.price);
+    const price = cell(item.price === null ? '暂不可用' : item.price.toFixed(2), 'num');
+    price.id = 'price-' + item.symbol;
+    tr.append(cell(item.symbol), cell(item.name), price);
+    return tr;
+  }));
+  if (items.every((item) => item.failed)) status.textContent = '行情服务暂时不可用，请稍后刷新';
+  else if (items.some((item) => item.price === null)) status.textContent = '部分行情缺失';
+  rows.removeAttribute('aria-busy');
+}
+document.querySelector('#refresh').addEventListener('click', refresh);
+refresh();
+</script>
+</body>
+</html>

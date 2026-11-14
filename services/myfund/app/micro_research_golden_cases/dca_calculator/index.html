@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>定投收益计算器</title>
+<style>
+  body { margin: 0; font: 16px/1.5 system-ui, sans-serif; color: #1a1a1a; background: #fff; }
+  main { padding: 16px; max-width: 560px; }
+  h1 { font-size: 20px; margin: 0 0 12px; }
+  .field { display: flex; flex-direction: column; gap: 4px; margin-bottom: 12px; }
+  label { font-size: 14px; color: #444; }
+  input { font-size: 16px; min-height: 40px; padding: 0 10px; border: 1px solid #ccc; border-radius: 8px; box-sizing: border-box; width: 100%; }
+  button { background: #F31549; color: #fff; border: 0; border-radius: 8px; min-height: 40px; padding: 0 16px; font-size: 15px; }
+  output { display: block; margin-top: 16px; font-size: 18px; }
+  .note { color: #555; font-size: 14px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>定投收益计算器</h1>
+  <div class="field"><label for="amount">每月投入（元）</label><input id="amount" inputmode="decimal" value="1000"></div>
+  <div class="field"><label for="months">投入月数</label><input id="months" inputmode="numeric" value="12"></div>
+  <div class="field"><label for="rate">预期年化收益率（%）</label><input id="rate" inputmode="decimal" value="0"></div>
+  <button id="calc" type="button" data-primary>计算</button>
+  <output id="total" aria-live="polite">请输入参数后点击计算</output>
+  <p class="note">仅为按月复利的示意计算，不构成投资建议。</p>
+</main>
+<script>
+const value = (id) => Number(document.getElementById(id).value);
+document.getElementById('calc').addEventListener('click', () => {
+  const amount = value('amount');
+  const months = value('months');
+  const rate = value('rate') / 100 / 12;
+  const out = document.getElementById('total');
+  if (!(amount > 0) || !Number.isInteger(months) || months <= 0 || months > 600 || !(rate >= 0)) {
+    out.textContent = '参数无效：请输入正数金额与 1-600 的月数';
+    return;
+  }
+  let total = 0;
+  for (let month = 0; month < months; month += 1) total = (total + amount) * (1 + rate);
+  out.textContent = '期末金额 ' + total.toFixed(2) + ' 元，累计投入 ' + (amount * months).toFixed(2) + ' 元';
+});
+</script>
+</body>
+</html>

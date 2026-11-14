@@ -1,0 +1,38 @@
+{
+  "id": "valuation_panel",
+  "category": "input_and_analysis",
+  "request": "做一个估值速查小工具：输入 A 股代码，显示市盈率和营业收入，默认招商银行",
+  "expect": {"outcome": "pass"},
+  "test_assertions": [
+    {"selector": "#pe", "text_contains": "7.50", "after": {"action": "click", "selector": "#query"}}
+  ],
+  "requirements": {
+    "schema_version": 1,
+    "goal": "按股票代码查询公开估值与基本面指标",
+    "functions": [
+      {"id": "default_view", "description": "默认展示招商银行的市盈率与营业收入"},
+      {"id": "lookup", "description": "输入代码后重新查询并展示对应股票指标"}
+    ],
+    "data_needs": [{"id": "analysis", "kind": "stock_basic_analysis", "description": "公开股票估值与基本面"}],
+    "acceptance": [
+      {"id": "default_normal", "function_id": "default_view", "description": "默认展示市盈率", "scenario": "normal", "actions": [],
+       "checks": [{"kind": "data_value", "selector": "#pe", "method": "basic_analysis", "field": "modules.valuation.metrics.0.value", "params": {"symbol": "600036", "market": "CN"}, "decimals": 2}]},
+      {"id": "lookup_other", "function_id": "lookup", "description": "输入新代码后展示对应市盈率", "scenario": "normal",
+       "actions": [{"action": "fill", "selector": "#symbol", "value": "000001"}, {"action": "click", "selector": "#query"}],
+       "checks": [{"kind": "request", "method": "basic_analysis", "params": {"symbol": "000001", "market": "CN"}, "min_count": 1},
+                  {"kind": "data_value", "selector": "#pe", "method": "basic_analysis", "field": "modules.valuation.metrics.0.value", "params": {"symbol": "000001", "market": "CN"}, "decimals": 2}]},
+      {"id": "default_empty", "function_id": "default_view", "description": "无模块数据时显示暂无", "scenario": "empty", "actions": [],
+       "checks": [{"kind": "request", "method": "basic_analysis", "params": {"symbol": "600036", "market": "CN"}, "min_count": 1},
+                  {"kind": "text", "selector": "#pe", "text_contains": "暂无"}]},
+      {"id": "default_missing", "function_id": "default_view", "description": "指标缺值时显示暂无", "scenario": "missing", "actions": [],
+       "checks": [{"kind": "request", "method": "basic_analysis", "params": {"symbol": "600036", "market": "CN"}, "min_count": 1},
+                  {"kind": "text", "selector": "#revenue", "text_contains": "暂无"}]},
+      {"id": "default_upstream_error", "function_id": "default_view", "description": "上游失败时提示稍后再试", "scenario": "upstream_error", "actions": [],
+       "checks": [{"kind": "request", "method": "basic_analysis", "params": {"symbol": "600036", "market": "CN"}, "min_count": 1},
+                  {"kind": "text", "selector": "#status", "text_contains": "暂不可用"}]},
+      {"id": "default_slow", "function_id": "default_view", "description": "慢响应先显示加载中", "scenario": "slow", "actions": [],
+       "checks": [{"kind": "text", "selector": "#pe", "text_contains": "加载中", "phase": "initial"},
+                  {"kind": "data_value", "selector": "#pe", "method": "basic_analysis", "field": "modules.valuation.metrics.0.value", "params": {"symbol": "600036", "market": "CN"}, "decimals": 2}]}
+    ]
+  }
+}
