@@ -43,7 +43,7 @@ test('login brand copy is InvstBot', () => {
 test('document title and meta describe InvstBot', () => {
   assert.match(indexHtml, /<title>InvstBot · AI 理财机器人<\/title>/);
   assert.match(indexHtml, /name="description" content="InvstBot 是一款 AI 理财助手，用 AI 帮你看懂产品、理清资产、发现机会，帮你盯住投资"/);
-  assert.match(indexHtml, /name="keywords" content="InvstBot,迈富,myfund,Maifu,MaiFu,股票分析,基金诊断,AI选基,AI选股,自选股,自选基金,持仓管理,持仓分析,黄金分析,积存金,自动化策略,量化,滚雪球"/);
+  assert.match(indexHtml, /name="keywords" content="InvstBot,股票分析,基金诊断,AI选基,AI选股,自选股,自选基金,持仓管理,持仓分析,黄金分析,积存金,自动化策略,量化,滚雪球"/);
   assert.equal(indexHtml.includes('<title>mybot</title>'), false);
 });
 

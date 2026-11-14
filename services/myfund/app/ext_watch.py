@@ -11,7 +11,6 @@ from starlette.concurrency import run_in_threadpool
 from . import channel_claim
 from . import ext_watch_connect as connect
 from . import ext_watch_store as store
-from .channel_claim_api import router as channel_claim_router
 from .ext_install import require_install
 
 watch_router = APIRouter(prefix="/ext/v1", tags=["ext-watch"])
@@ -170,4 +169,3 @@ async def delete(request: Request, watch_id: str):
 # Export the router already mounted by main; keep site and HMAC auth separate.
 router = APIRouter()
 router.include_router(watch_router)
-router.include_router(channel_claim_router)

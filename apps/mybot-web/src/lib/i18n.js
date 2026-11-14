@@ -191,7 +191,7 @@ const zh = {
   'bot.edit': '编辑',
   'bot.save': '保存',
   'bot.saveFailed': '保存失败',
-  'bot.expertMount': '挂载专家（myfund_expert）',
+  'bot.expertMount': '挂载专家',
   'bot.back': '返回',
 
   'manage.title': '机器人管理',
@@ -673,7 +673,7 @@ const en = {
   'bot.edit': 'Edit',
   'bot.save': 'Save',
   'bot.saveFailed': 'Could not save',
-  'bot.expertMount': 'Mount expert (myfund_expert)',
+  'bot.expertMount': 'Mount expert',
   'bot.back': 'Back',
 
   'manage.title': 'Bot settings',

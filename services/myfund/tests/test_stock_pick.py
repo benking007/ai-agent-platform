@@ -952,7 +952,7 @@ class RegistryAndCatalogTests(unittest.TestCase):
         source = (ROOT / "app" / "ext_pick.py").read_text(encoding="utf-8")
         main = (ROOT / "app" / "main.py").read_text(encoding="utf-8")
         payment = (ROOT / "app" / "payment.py").read_text(encoding="utf-8")
-        self.assertIn("app.include_router(ext_pick_router)", main)
+        self.assertIn("(ext_pick_router, \"\"),", main)
         self.assertNotIn("skillpay_registry", main)
         self.assertNotIn("import payment", source)
         self.assertNotIn("payment_callback", source)

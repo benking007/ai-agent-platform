@@ -29,6 +29,7 @@ from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
+from . import config
 from .connector_mcp import McpCallError, default_transport
 from .db import get_conn
 from .secret_store import decrypt_secret, encrypt_secret
@@ -778,7 +779,7 @@ def _oauth_client(slug: str, redirect: str, meta: _Meta) -> tuple[str, str]:
             "POST",
             meta.register,
             json_body={
-                "client_name": "麦复连接",
+                "client_name": f"{config.BRAND_NAME} 连接",
                 "redirect_uris": [redirect],
                 "grant_types": ["authorization_code", "refresh_token"],
                 "response_types": ["code"],
