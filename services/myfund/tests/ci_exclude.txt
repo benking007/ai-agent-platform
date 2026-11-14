@@ -49,8 +49,6 @@ tests/test_mybot_context_pipeline.py
 tests/test_mybot_dispatch_tool.py
 tests/test_mybot_history.py
 tests/test_mybot_jev_demote.py
-tests/test_mybot_legacy_cancel.py
-tests/test_mybot_legacy_cancel_mysql.py
 tests/test_mybot_library_tools.py
 tests/test_mybot_local_billing.py
 tests/test_mybot_messaging.py
