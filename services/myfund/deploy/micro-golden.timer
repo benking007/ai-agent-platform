@@ -1,0 +1,11 @@
+[Unit]
+Description=Run the micro-research golden regression daily at 03:40 Asia/Shanghai
+
+[Timer]
+OnCalendar=*-*-* 03:40:00 Asia/Shanghai
+RandomizedDelaySec=120
+Persistent=true
+Unit=micro-golden.service
+
+[Install]
+WantedBy=timers.target

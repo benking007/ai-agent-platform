@@ -501,6 +501,8 @@ async def semantic_review(files, tools):
     from .llm import chat_completion
     from .mybot_models import resolve_mybot_model
 
+    # Always the platform model: a reviewer the skill author picks (BYOK) could
+    # be told to pass anything.
     result = await asyncio.wait_for(
         chat_completion(
             resolve_mybot_model(None).key,

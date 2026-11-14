@@ -2430,6 +2430,13 @@ export default function Chat({ creating = false }) {
                   />
                 );
               }
+              if (item.role === 'notice') {
+                return (
+                  <div key={`notice-${index}`} className="bot-turn">
+                    <p className="turn-connection-hint turn-model-notice" role="status">{item.text}</p>
+                  </div>
+                );
+              }
               if (item.role === 'insufficient_points') {
                 return (
                   <div key={`insufficient-${index}`} className="bot-turn">

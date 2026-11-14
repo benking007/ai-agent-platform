@@ -432,6 +432,15 @@ function microAppView(app) {
   };
 }
 
+/** Owner app detail (GET /micro-apps/{id}) → the same view the chat card renders. */
+export function microAppViewFromDetail(detail) {
+  if (!detail || typeof detail !== 'object') return null;
+  const published = Number(detail.published_version) > 0;
+  return microAppView({ ...detail, share_path: published ? detail.share?.share_path || '' : '' });
+}
+
+export const MICRO_ACTIVE_PHASES = new Set(['generating', 'validating']);
+
 /** run.micro_apps → cards the chat can render. Unknown shapes are dropped. */
 export function microAppCardsFromRun(run) {
   const raw = Array.isArray(run?.micro_apps) ? run.micro_apps : [];
@@ -1137,6 +1146,7 @@ export function itemsForRun(run) {
   const readout = isReadout && status === 'succeeded' ? complete : null;
   const items = [];
   if (user) items.push(user);
+  notes.filter((item) => item.phase === 'notice').forEach((item) => items.push({ role: 'notice', text: item.text }));
   if (dispatch) items.push(progressBubble(dispatch));
   // 用户点了停止：撤掉思考行。半截正文留在气泡里，不再转圈。
   if (status === 'client_stopped') {

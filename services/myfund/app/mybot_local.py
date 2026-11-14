@@ -533,6 +533,23 @@ def _research_adapter(run_research):
     return adapter
 
 
+def _announce_model_notice(bridge, notice: str, *, user_id: int, run_id: int | None) -> None:
+    from .agent_types import AgentEvent
+
+    try:
+        bridge(AgentEvent(kind="notice", text=notice, metadata={"kind": "model_fallback"}))
+    except Exception:
+        logger.warning("mybot model notice not streamed", exc_info=True)
+    if run_id is None:
+        return
+    try:
+        from .mybot_progress import record_run_notice
+
+        record_run_notice(int(run_id), int(user_id), notice, kind="model_fallback")
+    except Exception:
+        logger.warning("mybot model notice not persisted run_id=%s", run_id, exc_info=True)
+
+
 async def _execute_light_chat(
     *,
     user_id: int,
@@ -641,7 +658,12 @@ async def _execute_light_chat(
     from .mybot_model_policy import input_tokens_for_effort
     from .mybot_models import resolve_mybot_model
 
-    route = resolve_mybot_model(None, user_id=int(user_id), bot_id=int(bot_id))
+    cleaned_images = [str(item).strip() for item in (image_paths or []) if str(item).strip()]
+    route = resolve_mybot_model(None, user_id=int(user_id), bot_id=int(bot_id),
+                                needs_vision=bool(cleaned_images))
+    notice = getattr(route, "notice", None)
+    if notice:
+        _announce_model_notice(bridge, notice, user_id=int(user_id), run_id=run_id)
     input_token_limit = getattr(route, "input_tokens", None) or input_tokens_for_effort(route.thinking_level)
     # 历史轨优先读主会话 transcript。没有条目时才退回 HistoryPack。
     # 便签是长期偏好，拼在历史后面，两边不互相改写。
@@ -686,7 +708,6 @@ async def _execute_light_chat(
             pass
     from .mybot_context_metrics import bind_context_audit
     bind_context_audit(context)
-    cleaned_images = [str(item).strip() for item in (image_paths or []) if str(item).strip()]
     if cleaned_images:
         control.image_paths = cleaned_images
     from .mybot_turn_context import attach_turn_context

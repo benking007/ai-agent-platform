@@ -249,3 +249,29 @@ test('chat card previews the published version, else the latest private saved ve
     assert.deepEqual(Object.keys(copy.publicPage).sort(), Object.keys(microCopy('zh').publicPage).sort());
   }
 });
+
+test('generation cost line names the BYOK model and charges nothing', async () => {
+  const { microCostText } = await import('./microAppsApi.js');
+  for (const language of ['zh', 'en']) {
+    const copy = microCopy(language);
+    assert.equal(microCostText(copy, null), copy.cost);
+    assert.equal(microCostText(copy, { byok: false, model: '' }), copy.cost);
+    const byok = microCostText(copy, { byok: true, model: 'deepseek-chat' });
+    assert.ok(byok.includes('deepseek-chat'));
+    assert.ok(!byok.includes('{model}'));
+    assert.ok(microCostText(copy, { byok: true, model: '' }).includes(copy.ownModel));
+    for (const phase of ['generating', 'validating', 'candidate', 'draft_saved', 'failed_retryable', 'failed_terminal']) {
+      assert.ok(copy.chatCard.phaseNotes[phase], `${language}:${phase}`);
+    }
+  }
+  await withFetch(() => new Response(JSON.stringify({ byok: true, model: 'm' }), { status: 200, headers: { 'Content-Type': 'application/json' } }), async (calls) => {
+    await microAppsApi.generationModel(10);
+    await microAppsApi.generationModel(null);
+    await microAppsApi.generationModel('x');
+    assert.deepEqual(calls.map((call) => call.url), [
+      '/api/mybot/micro-apps/generation-model?bot_id=10',
+      '/api/mybot/micro-apps/generation-model',
+      '/api/mybot/micro-apps/generation-model',
+    ]);
+  });
+});

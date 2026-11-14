@@ -6,7 +6,7 @@ import {
 import { modelSettingsText } from '../lib/modelSettingsStrings.js';
 
 const EMPTY_PROVIDER = { name: '', kind: 'openai_compatible', base_url: PROVIDER_PRESETS.openai_compatible, api_key: '' };
-const EMPTY_MODEL = { label: '', model_name: '', context_tokens: 65536, max_tokens: 8192 };
+const EMPTY_MODEL = { label: '', model_name: '', context_tokens: 65536, max_tokens: 8192, supports_vision: false };
 
 function Feedback({ message, error }) {
   return <span className={`settings-feedback${error ? ' error' : ''}`} role={error ? 'alert' : 'status'}>{message}</span>;
@@ -64,6 +64,9 @@ function ModelForm({ text, suggestions, busy, onCancel, onSubmit }) {
     </div>
     {suggestions.length ? <datalist id={listId}>{suggestions.map((id) => <option key={id} value={id} />)}</datalist> : null}
     <p className="settings-help">{text('modelNameHint')}</p>
+    <label className="settings-check"><input type="checkbox" checked={form.supports_vision} disabled={busy}
+      onChange={(event) => { setError(''); setForm((prev) => ({ ...prev, supports_vision: event.target.checked })); }} />{text('vision')}</label>
+    <p className="settings-help">{text('visionHint')}</p>
     <div className="settings-inline-actions"><Feedback message={error} error={Boolean(error)} /><span className="settings-model-actions">
       <button type="button" className="settings-button" onClick={onCancel} disabled={busy}>{text('cancel')}</button>
       <button type="submit" className="settings-button" disabled={busy}>{text(busy ? 'saving' : 'create')}</button>
@@ -110,9 +113,10 @@ function ProviderCard({ text, provider, busy, run, onEdit }) {
     </div>
     <ul className="settings-model-list">
       {provider.models.map((model) => <li key={model.id} className="settings-row">
-        <span>{model.label}{model.enabled ? null : <em className="settings-model-off"> · {text('disabled')}</em>}<small>{model.model_name} · {model.context_tokens.toLocaleString()} / {model.max_tokens.toLocaleString()}</small></span>
+        <span>{model.label}{model.supports_vision ? <em className="settings-model-tag"> · {text('vision')}</em> : null}{model.enabled ? null : <em className="settings-model-off"> · {text('disabled')}</em>}<small>{model.model_name} · {model.context_tokens.toLocaleString()} / {model.max_tokens.toLocaleString()}</small></span>
         <span className="settings-model-actions">
           <button type="button" className="settings-button" onClick={() => testModel(model)} disabled={locked || !model.enabled}>{text(pending === `test-${model.id}` ? 'testing' : 'test')}</button>
+          <button type="button" className="settings-text-button" disabled={locked} onClick={() => run(() => llmSettingsApi.updateModel(model.id, { supports_vision: !model.supports_vision }))}>{text(model.supports_vision ? 'visionOff' : 'visionOn')}</button>
           <button type="button" className="settings-text-button" disabled={locked} onClick={() => run(() => llmSettingsApi.updateModel(model.id, { enabled: !model.enabled }))}>{text(model.enabled ? 'disable' : 'enable')}</button>
           <button type="button" className="settings-text-button" disabled={locked} onClick={() => {
             if (window.confirm(text('confirmDeleteModel', { name: model.label }))) run(() => llmSettingsApi.deleteModel(model.id));

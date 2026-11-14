@@ -20,6 +20,11 @@ export const microAppsApi = {
   list: (options) => request(BASE, options),
   create: (body) => request(BASE, { method: 'POST', body }),
   get: (id, options) => request(`${BASE}/${part(id)}`, options),
+  generationModel: (botId, options) => {
+    const bot = Number(botId);
+    const query = Number.isSafeInteger(bot) && bot > 0 ? `?bot_id=${bot}` : '';
+    return request(`${BASE}/generation-model${query}`, options);
+  },
   generate: (id, body) => request(`${BASE}/${part(id)}/generate`, { method: 'POST', body }),
   run: (id, runId, options) => request(`${BASE}/${part(id)}/runs/${part(runId)}`, options),
   save: (id, runId) => request(`${BASE}/${part(id)}/save`, { method: 'POST', body: { run_id: runId } }),
@@ -106,4 +111,10 @@ export function microGenerationBody(text, { continueEdit = false, baseRunId, bas
   if (!continueEdit) return { prompt: value };
   if (baseRunId && baseVersion) throw new TypeError('Choose one edit base');
   return { instruction: value, ...(baseRunId ? { base_run_id: baseRunId } : {}), ...(baseVersion ? { base_version: baseVersion } : {}) };
+}
+
+/** Billing line for a generation: BYOK runs use the user's own model and cost no points. */
+export function microCostText(copy, model) {
+  if (!model?.byok) return copy.cost;
+  return copy.costByok.replace('{model}', String(model.model || '').slice(0, 80) || copy.ownModel);
 }

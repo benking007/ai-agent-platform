@@ -1,6 +1,6 @@
 const copy = {
   zh: {
-    models: '模型', intro: '接入你自己的 OpenAI 兼容模型与 API Key。使用自带模型的对话由你的模型服务商计费，不消耗平台点数。',
+    models: '模型', intro: '接入你自己的 OpenAI 兼容模型与 API Key。使用自带模型的对话，以及会话摘要、提示词草稿、通知摘要等辅助调用，都由你的模型服务商计费，不消耗平台点数。',
     defaultModel: '默认模型', defaultModelHint: '新对话默认使用的模型。', platformDefault: '平台默认（消耗点数）',
     botModels: '按 Bot 指定', botModelsHint: '为单个 Bot 覆盖默认模型。', followDefault: '跟随默认模型', noBots: '还没有 Bot。',
     providers: '模型提供商', addProvider: '添加提供商', editProvider: '编辑提供商', noProviders: '还没有配置自带模型。',
@@ -15,9 +15,10 @@ const copy = {
     providerNameInvalid: '请填写不超过 64 个字符的名称。', providerKindInvalid: '请选择提供商类型。', baseUrlInvalid: 'Base URL 须为 https 地址，且不含账号、查询参数。',
     apiKeyInvalid: 'API Key 须为 8–512 个字符且不含空格。', modelLabelInvalid: '请填写不超过 64 个字符的显示名。', modelNameInvalid: '请填写模型名（不含空格）。',
     securityNote: 'API Key 仅在服务端加密存储，保存后不会再显示；地址只允许公网 https。',
+    vision: '识图', visionHint: '模型能读取图片时勾选。未开启时，带图片的消息会改用平台模型回答（消耗点数）。', visionOn: '开启识图', visionOff: '关闭识图',
   },
   en: {
-    models: 'Models', intro: 'Bring your own OpenAI-compatible model and API key. Chats on your own model are billed by your provider and do not use platform points.',
+    models: 'Models', intro: 'Bring your own OpenAI-compatible model and API key. Chats on your own model, and helper calls such as conversation summaries, prompt drafts and notification summaries, are billed by your provider and do not use platform points.',
     defaultModel: 'Default model', defaultModelHint: 'Used for new conversations.', platformDefault: 'Platform default (uses points)',
     botModels: 'Per-bot model', botModelsHint: 'Override the default model for a single bot.', followDefault: 'Use default model', noBots: 'No bots yet.',
     providers: 'Providers', addProvider: 'Add provider', editProvider: 'Edit provider', noProviders: 'No models of your own yet.',
@@ -32,6 +33,7 @@ const copy = {
     providerNameInvalid: 'Enter a name up to 64 characters.', providerKindInvalid: 'Choose a provider type.', baseUrlInvalid: 'Base URL must be https with no credentials or query.',
     apiKeyInvalid: 'API key must be 8–512 characters with no spaces.', modelLabelInvalid: 'Enter a display name up to 64 characters.', modelNameInvalid: 'Enter a model name without spaces.',
     securityNote: 'API keys are encrypted on the server and never shown again; only public https endpoints are allowed.',
+    vision: 'Vision', visionHint: 'Tick if the model can read images. Otherwise messages with images are answered by the platform model (uses points).', visionOn: 'Enable vision', visionOff: 'Disable vision',
   },
 };
 

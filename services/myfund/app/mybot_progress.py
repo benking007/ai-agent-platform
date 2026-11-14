@@ -1,7 +1,8 @@
 # -*- coding: utf-8 -*-
-"""``mybot_run.progress_json`` 的只读出站。
+"""``mybot_run.progress_json`` 的出站。
 
-新回合不再写这一列；历史行里的 ``dispatch`` / ``complete`` 条目按原样露出。
+新回合只写 ``notice``（例如本轮因图片改用了平台模型）；历史行里的
+``dispatch`` / ``complete`` 条目按原样露出。
 """
 from __future__ import annotations
 
@@ -10,7 +11,8 @@ from typing import Any
 
 PHASE_DISPATCH = "dispatch"
 PHASE_COMPLETE = "complete"
-PHASES = (PHASE_DISPATCH, PHASE_COMPLETE)
+PHASE_NOTICE = "notice"
+PHASES = (PHASE_NOTICE, PHASE_DISPATCH, PHASE_COMPLETE)
 
 
 def parse_progress_json(raw: Any) -> dict[str, Any]:
@@ -26,8 +28,28 @@ def parse_progress_json(raw: Any) -> dict[str, Any]:
     return payload if isinstance(payload, dict) else {}
 
 
+def record_run_notice(run_id: int, user_id: int, text: str, *, kind: str) -> None:
+    """把一条本轮提示写进 ``progress_json.notice``，刷新后仍能看到。"""
+
+    from .db import get_conn
+
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT progress_json FROM mybot_run WHERE id = ? AND user_id = ?",
+            (int(run_id), int(user_id)),
+        ).fetchone()
+        if row is None:
+            return
+        payload = parse_progress_json(row["progress_json"])
+        payload[PHASE_NOTICE] = {"text": str(text), "kind": str(kind)}
+        conn.execute(
+            "UPDATE mybot_run SET progress_json = ? WHERE id = ? AND user_id = ?",
+            (json.dumps(payload, ensure_ascii=False), int(run_id), int(user_id)),
+        )
+
+
 def progress_notes_for_api(raw: Any) -> list[dict[str, Any]]:
-    """出站：按 dispatch → complete 顺序，只带有正文的条目。"""
+    """出站：按 notice → dispatch → complete 顺序，只带有正文的条目。"""
 
     from .mybot_public_response import NEUTRAL_UNAVAILABLE_RESPONSE, sanitize_public_response
     payload = parse_progress_json(raw)

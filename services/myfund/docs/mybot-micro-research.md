@@ -67,16 +67,30 @@ python -m app.micro_research_golden --offline   # 仅静态契约与需求关卡
 MICRO_BROWSER_INTEGRATION=1 python -m pytest tests/test_micro_research_golden.py
 ```
 
-修改 `micro_research_validation.py`、`micro_research_requirements.py` 或 QA 运行器时必须跑真实浏览器版本；建议部署机每日定时运行并告警。
+修改 `micro_research_validation.py`、`micro_research_requirements.py` 或 QA 运行器时必须跑真实浏览器版本。
+
+部署机每日 03:40（Asia/Shanghai）由 systemd timer 跑一次真实浏览器版本：
+
+```sh
+cd services/myfund
+mkdir -p logs
+sudo cp deploy/micro-golden.service deploy/micro-golden.timer /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now micro-golden.timer
+sudo systemctl start micro-golden.service   # 立即跑一次验证
+```
+
+服务读取与 API 相同的 `.env` 和 `/etc/myfund-prod.env`（含 `MYBOT_MICRO_BROWSER_WS`），入口为 `python -m app.micro_research_golden_schedule`。每次结果写入工作区 `golden/latest.json` 和 `golden/history.jsonl`（保留 90 次），`health` 的 `golden` 字段显示最近一次结果，超过 36 小时未运行时 `stale: true`。
+
+告警：配置 `MYBOT_MICRO_GOLDEN_ALERT_WEBHOOK`（飞书或钉钉机器人地址按原生格式发送，其他地址收到 `{"text": ...}`）。回归、浏览器不可用或运行异常时告警，列出失配样本和期望/实际关卡；失败后的第一次通过发送恢复通知。退出码 0 通过、1 回归、2 浏览器不可用、3 异常，日志在 `logs/micro_golden.log`。
 
 ## 对话卡片与分享
 
 Bot 对话里提到微投研时，助手可以附一张卡片（`app/micro_research_chat.py`，表 `micro_research_chat_card`）：
 
 - `micro_app_list`（只读，所有 bot 回合可用）列出当前用户的应用、发布版本和是否可分享。
-- `micro_app_card`（仅用户回合）附卡片，每轮最多 3 张：`show` 展示已有应用，`create` / `edit` 只生成「待确认」提案，不会启动生成或扣点；用户在卡片上点「开始生成 / 开始修改」后才进入正常的生成流程。`edit` 在同一 `app_id` 上产生新版本，版本链不变。
+- `micro_app_card`（仅用户回合）附卡片，每轮最多 3 张：`show` 展示已有应用；`create` 新建应用并立即开始生成；`edit` 立即在同一 `app_id` 上开始修改，完成后成为新版本，版本链不变。生成与面板走同一路径（`start_generation`）和同一计费：开始前做积分预检，积分不足时不建应用；自带模型不扣积分；并发或频率超限时不留下空应用。不会自动发布。
 
-卡片只存 `app_id` 与意图，`GET /api/mybot/bots/{id}/runs` 每次按当前状态回填 `micro_apps`（标题、阶段、版本、分享路径），应用删除后卡片显示为已删除。只有存在已发布版本且已开启分享时才返回 `share_path`；草稿永远不会出现在公开页。卡片支持行内预览（运行已发布版本，没有则运行最新保存版本，仅对所有者可见）、打开到微投研工作区、复制分享链接。
+卡片只存 `app_id` 与意图，`GET /api/mybot/bots/{id}/runs` 每次按当前状态回填 `micro_apps`（标题、阶段、版本、分享路径），应用删除后卡片显示为已删除。只有存在已发布版本且已开启分享时才返回 `share_path`；草稿永远不会出现在公开页。卡片支持行内预览（运行已发布版本，没有则运行最新保存版本，仅对所有者可见）、打开到微投研工作区、复制分享链接。生成中的卡片每 5 秒刷新阶段，完成后提示保存或查看失败原因。
 
 公开页 `/micro-share/{token}` 只运行已发布版本，提供复制链接、全屏和「我也做一个」入口。
 
@@ -178,6 +192,7 @@ const data = await invstbotMicro.mcp({server: 'public-research', tool: 'quote', 
 - 每次送模前，除最近一轮工具调用外，达到 2000 字符的历史工具参数和工具结果会换成短占位（保留路径、标的、成功与否等摘要）。最近一轮保持原文，便于模型继续修改。占位可重复识别，不会被再次包一层。不因此提高字符上限。
 - 历史接近上下文上限或达到 1500 条消息时，按完整工具轮次压缩；有余量时用同一模型整理决策、已完成工作和待办，否则采用结构化压缩。保留初始系统规则、原始需求、当前文件摘要、验收约定与最近的完整工具轮次；不拆散工具调用及返回。`invstbot_session_state` 可分页查阅当前需求、验收、文件摘要、参考摘要和资源版本。摘要仅为参考，不能覆盖原始需求或当前代码。
 - 管理员在 Myfund 后台「Harness 配置 → 微投研面板开发预算」修改这些上限。新任务记录提交时的预算快照。排队阶段有 120 秒启动期限；P2 会话第一次开始执行时冻结完整生成时限对应的绝对截止时间，恢复不延长。升级前没有快照的任务沿用旧预算。
+- 编码模型与 bot 对话同一顺序解析：应用所属 bot 的自带模型（BYOK）→ 账户默认自带模型 → 平台模型。使用自带模型时不扣积分（与对话一致），费用由用户的模型服务商结算；预算、并发和失败处理不变。解析结果在首次执行时写入会话，恢复时沿用同一模型；该模型被删除或停用时以 `coding_model_unavailable` 失败。`GET /api/mybot/micro-apps/generation-model?bot_id=` 返回 `{byok, model}`，生成对话框据此显示「使用你自己的模型，不扣积分」。
 - 每次调用前估算本次输入和工具定义的 token 占用，再从剩余总额度分配输出。使用模型回复需要完整的输入和输出用量，按现有模型单价和缓存折扣一次结算。
 - 送模前原子预留调用次数和输入、输出预算。中断且未知用量的调用继续保守占用预算，不会凭空记作客户费用；仅模型已报告的实际用量参与结算。恢复和压缩均不会重置额度。
 - 结算前核对通过自测的文件及版本剩余容量，成功扣点与 `passed` 状态在同一事务提交。失败不收生成点；已产生扣点以同一账单幂等退款，不增加购买/赠送累计值。

@@ -102,14 +102,17 @@ def summarize_notification(
     *,
     user_id: int | None = None,
     run_id: int | None = None,
+    bot_id: int | None = None,
 ) -> str:
     from .automation_runner import charge_llm_result, resolve_automation_backend
     from .points import InsufficientPointsError, get_balance
+    from .user_llm import helper_model_key
+    from .user_llm_keys import is_byok_model_key
 
-    if user_id is not None and get_balance(int(user_id)) <= 0:
+    backend = helper_model_key(user_id, bot_id, fallback=resolve_automation_backend())
+    if (user_id is not None and not is_byok_model_key(backend)
+            and get_balance(int(user_id)) <= 0):
         return sentence_summary(content) or FALLBACK_SUMMARY
-
-    backend = resolve_automation_backend()
 
     async def generate() -> dict:
         return await asyncio.wait_for(
