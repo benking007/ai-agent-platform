@@ -181,6 +181,9 @@ def adapt_agent_event(state: AdaptState, event: AgentEvent) -> list[dict[str, An
     if kind in {"answer_stream_fallback", "error"}:
         text = str(event.text or "").strip() or "出错"
         return [_step("error", text)]
+    if kind == "notice":
+        text = str(event.text or "").strip()
+        return [_step("notice", text, notice_kind=str(meta.get("kind") or ""))] if text else []
     return []
 
 

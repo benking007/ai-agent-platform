@@ -196,9 +196,16 @@ def _prepare(body: PromptDraftBody, user_id: int, material: str) -> str:
     from .db import get_conn
     from .points import InsufficientPointsError, ensure_points_for_run
 
+    from .user_llm import resolve_user_model
+
+    bot_id = None
     if body.task_id is not None:
         with get_conn() as conn:
-            _get_task_or_404(conn, body.task_id, user_id)
+            task = _get_task_or_404(conn, body.task_id, user_id)
+        bot_id = task["bot_id"] if "bot_id" in task.keys() else None  # noqa: SIM118 - sqlite Row
+    byok = resolve_user_model(user_id, bot_id)
+    if byok:
+        return str(byok["key"])
     try:
         ensure_points_for_run(user_id, "aux", "flash", reserve=False)
     except InsufficientPointsError as exc:

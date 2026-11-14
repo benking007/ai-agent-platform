@@ -22,6 +22,9 @@ class WorkflowSummaryTests(unittest.TestCase):
         )
         backend.start()
         self.addCleanup(backend.stop)
+        no_byok = patch("app.user_llm.resolve_user_model", return_value=None)
+        no_byok.start()
+        self.addCleanup(no_byok.stop)
 
     def test_overlong_llm_keeps_whole_sentences_and_full_input(self):
         sentence = "市场温和上涨但后续仍然需要关注政策变化以及盈利兑现情况。"
@@ -162,7 +165,7 @@ class PromptNotificationTests(unittest.TestCase):
                 content="直连哨兵材料。",
                 run_id=9,
             )
-        summary.assert_called_once_with("直连哨兵材料。", user_id=7, run_id=9)
+        summary.assert_called_once_with("直连哨兵材料。", user_id=7, run_id=9, bot_id=None)
         self.assertEqual(outcomes[0].status, "ok")
         payload = send.call_args.args[2]
         self.assertEqual(payload["title"], "价格提醒")

@@ -544,7 +544,7 @@ async def generate(bot_id: int, body: Generate, user: dict = Depends(get_current
     try:
         result = await asyncio.wait_for(
             chat_completion(
-                resolve_mybot_model(None).key,
+                resolve_mybot_model(None, user_id=int(s["uid"]), bot_id=int(bot_id)).key,
                 [
                     {
                         "role": "system",

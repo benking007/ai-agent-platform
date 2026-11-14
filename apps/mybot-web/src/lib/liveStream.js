@@ -293,6 +293,7 @@ export function emptyLive(runId, botId) {
     steps: [],
     answer: '',
     taskApprovals: [],
+    notices: [],
     done: false,
     status: '',
     lastSeq: 0,
@@ -374,6 +375,7 @@ export function reduceStreamEvent(state, event) {
     ...base,
     steps: Array.isArray(base.steps) ? base.steps.slice() : [],
     taskApprovals: Array.isArray(base.taskApprovals) ? base.taskApprovals.slice() : [],
+    notices: Array.isArray(base.notices) ? base.notices.slice() : [],
     lastSeq: seq || base.lastSeq || 0,
   };
   const kind = event?.kind;
@@ -401,6 +403,10 @@ export function reduceStreamEvent(state, event) {
     const raw = String(event.text || '');
     const text = raw.trim();
     if (!text) return next;
+    if (event.step === 'notice') {
+      if (!next.notices.includes(text)) next.notices.push(text);
+      return next;
+    }
     if (event.partial && event.step === 'think' && next.steps.length) {
       const last = next.steps[next.steps.length - 1];
       if (last && last.step === 'think' && last.partial) {
@@ -597,6 +603,10 @@ export function applyLiveOverlay(items, live, runs) {
   if (historyHoldsLiveAnswer(run)) return items;
   const list = Array.isArray(items) ? items.slice() : [];
   if (list.length && list[list.length - 1]?.role === 'status') list.pop();
+  const shownNotices = new Set(list.filter((item) => item?.role === 'notice').map((item) => item.text));
+  (Array.isArray(live.notices) ? live.notices : []).forEach((text) => {
+    if (!shownNotices.has(text)) list.push({ role: 'notice', text });
+  });
   const lines = thinkingStepLines(live.steps);
   const origin = String(run?.origin || '').trim().toLowerCase();
   const closesFollowUp = origin === 'schedule' || origin === 'wake';

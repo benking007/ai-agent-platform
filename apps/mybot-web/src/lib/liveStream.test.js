@@ -595,3 +595,19 @@ test('a send that never returned a run still shows the user line and retry', () 
   assert.equal(shown.at(-1).role, 'retry');
   assert.equal(shown.at(-1).text, NETWORK_UNSTABLE);
 });
+
+test('notice steps become one visible notice, not a thinking line', () => {
+  let state = emptyLive(7, '3');
+  for (const event of [
+    { seq: 1, kind: 'step', step: 'notice', text: '已改用平台模型', notice_kind: 'model_fallback' },
+    { seq: 2, kind: 'step', step: 'notice', text: '已改用平台模型' },
+    { seq: 3, kind: 'step', step: 'think', text: '读图中' },
+  ]) state = reduceStreamEvent(state, event);
+  assert.deepEqual(state.notices, ['已改用平台模型']);
+  assert.deepEqual(state.steps.map((step) => step.step), ['think']);
+  const runs = [{ id: 7, status: 'running', user_message: '看图', answer: '' }];
+  const once = applyLiveOverlay([{ role: 'user', text: '看图' }], state, runs);
+  assert.deepEqual(once.map((item) => item.role), ['user', 'notice', 'status']);
+  const persisted = [{ role: 'user', text: '看图' }, { role: 'notice', text: '已改用平台模型' }];
+  assert.equal(applyLiveOverlay(persisted, state, runs).filter((item) => item.role === 'notice').length, 1);
+});

@@ -693,7 +693,8 @@ async def refresh_history_summary(
         ]
         if not new_turns:
             return previous
-        text = await _compose_rolling_summary(previous.summary_text, new_turns)
+        text = await _compose_rolling_summary(previous.summary_text, new_turns,
+                                              user_id=int(user_id), bot_id=int(bot_id))
         if not text:
             text = previous.summary_text
         return await asyncio.to_thread(save_session_summary,
@@ -767,14 +768,18 @@ def _older_turns_to_fold(
 
 
 async def _compose_rolling_summary(
-    previous: str, new_turns: Sequence[Mapping[str, Any]]
+    previous: str,
+    new_turns: Sequence[Mapping[str, Any]],
+    *,
+    user_id: int | None = None,
+    bot_id: int | None = None,
 ) -> str:
     extractive = _extractive_fold(previous, new_turns)
     if not history_summary_llm_enabled():
         return extractive
     try:
         polished = await asyncio.wait_for(
-            _llm_summarize(previous, new_turns),
+            _llm_summarize(previous, new_turns, user_id=user_id, bot_id=bot_id),
             timeout=_SUMMARY_LLM_TIMEOUT_SEC,
         )
     except Exception:  # noqa: BLE001 - LLM 失败用抽取折叠
@@ -811,13 +816,20 @@ def _strip_stale_quotes(text: str) -> str:
 
 
 async def _llm_summarize(
-    previous: str, new_turns: Sequence[Mapping[str, Any]]
+    previous: str,
+    new_turns: Sequence[Mapping[str, Any]],
+    *,
+    user_id: int | None = None,
+    bot_id: int | None = None,
 ) -> str:
-    """滚动摘要 LLM。不计费（不传 user_id，不走 consume_points）。"""
+    """滚动摘要 LLM。不计费（context 不带 user_id，不走 consume_points）。
+
+    ``user_id`` / ``bot_id`` 只用来选模型：设了自带模型就用它。
+    """
     from .agent_runtime import run_agent
     from .mybot_models import resolve_mybot_model
 
-    model = resolve_mybot_model(None)
+    model = resolve_mybot_model(None, user_id=user_id, bot_id=bot_id)
     lines = []
     if (previous or "").strip():
         lines.append(f"已有摘要：\n{previous.strip()}")

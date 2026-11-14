@@ -1437,3 +1437,17 @@ test('micro app detail polling maps to the chat card view and only shares publis
   assert.ok(MICRO_ACTIVE_PHASES.has('generating') && MICRO_ACTIVE_PHASES.has('validating'));
   assert.ok(!MICRO_ACTIVE_PHASES.has('candidate'));
 });
+
+test('model fallback notice from progress notes sits right after the user turn', () => {
+  const notice = '本轮包含图片，自带模型「Text」未开启识图，已改用平台模型回答。';
+  const items = threadItems([
+    {
+      status: 'succeeded',
+      user_message: '看看这张图',
+      answer: '图里是一张K线。',
+      progress_notes: [{ phase: 'notice', kind: 'model_fallback', text: notice }],
+    },
+  ]);
+  assert.deepEqual(items.map((item) => item.role), ['user', 'notice', 'bot']);
+  assert.equal(items[1].text, notice);
+});

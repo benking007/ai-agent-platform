@@ -32,7 +32,7 @@ class MybotAuxModelPolicyTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(myfund.stop)
 
     def _assert_call(self, agent, *, tokens, role, surface):
-        self.resolve.assert_called_with(None)
+        self.resolve.assert_called_with(None, user_id=None, bot_id=None)
         self.assertEqual(agent.await_args.args[0], "mybot-selected-test")
         kwargs = agent.await_args.kwargs
         self.assertEqual(kwargs["role"], role)
