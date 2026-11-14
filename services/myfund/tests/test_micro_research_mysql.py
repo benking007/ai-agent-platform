@@ -37,7 +37,7 @@ class MicroReservedIdentifierTests(unittest.TestCase):
         for script in scripts:
             statements = [sql for sql in _split_script(script)
                           if re.search(r"CREATE TABLE IF NOT EXISTS micro_research_", sql)]
-            self.assertEqual(len(statements), 7)
+            self.assertEqual(len(statements), 8)
             run = next(sql for sql in statements if "micro_research_run (" in sql)
             self.assertRegex(run, r"`usage`\s+TEXT\s+NOT NULL")
             self.assertIsNone(unquoted_usage(run))

@@ -67,6 +67,8 @@ import { currentBotIdentity, focusedBotReply, inkOnColor, resolveIcon } from '..
 import { botLinkColor } from '../lib/botTheme.js';
 import ErrorNotice from '../components/ErrorNotice.jsx';
 import InsufficientPointsCard from '../components/InsufficientPointsCard.jsx';
+import LazyDialog from '../components/LazyDialog.jsx';
+import MicroAppCard from '../features/microResearch/MicroAppCard.jsx';
 import { RechargeDialog, useAccountRechargeText } from '../components/RechargeDialog.jsx';
 import { accountApi, readAccountProfile } from '../lib/accountApi.js';
 import { openBlobPreviewUrl } from '../lib/attachmentPreview.js';
@@ -126,6 +128,7 @@ import {
 } from '../lib/thread.js';
 
 const LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+const loadMicroResearch = () => import('../features/microResearch/MicroResearch.jsx');
 
 function proposalKey(item) {
   const proposal = item?.proposal || {};
@@ -788,6 +791,7 @@ export default function Chat({ creating = false }) {
   const [proposalState, setProposalState] = useState({});
   const [taskApprovalState, setTaskApprovalState] = useState({});
   const [readerView, setReaderView] = useState(null);
+  const [microFocus, setMicroFocus] = useState(null);
   const [peerSelection, setPeerSelection] = useState(null);
   const peer = peerForFocus(peerSelection, id);
   const setPeer = useCallback((delivery) => {
@@ -981,6 +985,7 @@ export default function Chat({ creating = false }) {
     setAttachHint('');
     setDrawerOpen(false);
     setReaderView(null);
+    setMicroFocus(null);
     setPeer(null);
     return undefined;
   }, [id]);
@@ -2418,6 +2423,9 @@ export default function Chat({ creating = false }) {
                       onOpen={() => setReaderView({ reader: item.reader })}
                     />
                   ) : null}
+                  {(item.microApps || []).map((card) => (
+                    <MicroAppCard key={card.cardId} card={card} disabled={sending} onOpen={setMicroFocus} />
+                  ))}
                   {showAsk ? (
                     <AskCard
                       ask={item.ask}
@@ -2590,6 +2598,18 @@ export default function Chat({ creating = false }) {
         />
       ) : null}
       <ExecutionDrawer open={executionOpen} onClose={() => setExecutionOpen(false)} legacyStopping={legacyStopping} anchorRef={executionAnchorRef} turns={executionTurns} currentRunId={foregroundExecution?.run.id} liveRunId={scopedLive?.runId} language={language} onControl={controlTurn} onLegacyStop={turnInFlight ? stopTurn : null} legacyStatus={<ThinkingLine lines={thinkingStepLines(scopedLive?.steps || [])} fallback={language === 'en' ? 'Working' : '正在处理'} />} legacySteps={thinkingStepLines(scopedLive?.steps || [])} connectionHint={planConnectionHint} onReconnect={() => setStreamReconnect((value) => value + 1)} />
+      {microFocus ? (
+        <LazyDialog
+          load={loadMicroResearch}
+          title={language === 'en' ? 'Micro research' : '微投研'}
+          botId={id}
+          focus={microFocus}
+          onClose={() => {
+            setMicroFocus(null);
+            if (id) loadRuns(id).catch(() => {});
+          }}
+        />
+      ) : null}
       {rechargeOpen ? (
         <RechargeDialog
           username={rechargeProfile?.username || ''}

@@ -1,0 +1,24 @@
+.micro-chat-card { display: flex; flex-direction: column; gap: 10px; max-width: 560px; margin-top: 10px; padding: 14px 16px; border: 1px solid var(--line); border-radius: 16px; background: var(--surface); color: var(--ink); }
+.micro-chat-card.is-muted { color: var(--muted); }
+.micro-chat-card > header { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.micro-chat-card-mark { display: inline-grid; flex: none; place-items: center; width: 32px; height: 32px; border-radius: 10px; background: var(--soft); color: var(--brand); }
+.micro-chat-card-heading { display: flex; flex: 1; flex-direction: column; min-width: 0; }
+.micro-chat-card-heading strong { overflow: hidden; font-size: 15px; text-overflow: ellipsis; white-space: nowrap; }
+.micro-chat-card-kicker { color: var(--muted); font-size: 12px; }
+.micro-chat-card-phase { flex: none; padding: 2px 9px; border-radius: 999px; background: var(--soft); color: var(--muted); font-size: 12px; white-space: nowrap; }
+.micro-chat-card-phase.is-published { background: color-mix(in srgb, var(--brand) 12%, transparent); color: var(--brand); }
+.micro-chat-card-phase.is-failed_retryable, .micro-chat-card-phase.is-failed_terminal { color: #a3361b; }
+.micro-chat-card-body { margin: 0; color: var(--ink); font-size: 14px; line-height: 1.6; }
+.micro-chat-card-prompt { white-space: pre-wrap; padding: 10px 12px; border-radius: 10px; background: var(--soft); }
+.micro-chat-card-note { margin: 0; color: var(--muted); font-size: 12px; }
+.micro-chat-card-preview { display: flex; flex-direction: column; height: 360px; overflow: hidden; border: 1px solid var(--line); border-radius: 12px; background: #fff; }
+.micro-chat-card-loading { display: flex; flex: 1; align-items: center; justify-content: center; gap: 10px; color: var(--muted); font-size: 13px; }
+.micro-chat-card > footer { display: flex; flex-wrap: wrap; gap: 8px; }
+.micro-chat-card .micro-button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 36px; padding: 6px 14px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); color: var(--ink); font: inherit; font-size: 13px; cursor: pointer; white-space: nowrap; }
+.micro-chat-card .micro-button:hover { background: var(--soft); }
+.micro-chat-card .micro-button.primary { background: var(--brand); border-color: var(--brand); color: #fff; }
+.micro-chat-card .micro-button.primary:hover { background: var(--brand-hover); border-color: var(--brand-hover); }
+.micro-chat-card .micro-button:disabled { opacity: .5; cursor: default; }
+.micro-chat-card .micro-spinner { display: inline-block; width: 18px; height: 18px; border: 2px solid var(--line); border-top-color: var(--brand); border-radius: 50%; animation: micro-chat-spin .8s linear infinite; }
+@keyframes micro-chat-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .micro-chat-card .micro-spinner { animation: none; } }
