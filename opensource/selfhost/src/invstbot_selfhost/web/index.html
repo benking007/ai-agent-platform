@@ -1,0 +1,356 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>InvstBot · self-hosted</title>
+<style>
+  :root {
+    --bg: #0f1115; --panel: #171a21; --panel-2: #1e222b; --line: #2a2f3a;
+    --text: #e6e8ee; --muted: #8b93a7; --accent: #4f8cff; --up: #2fbf71; --down: #ef5350;
+    --warn: #f5a524; --radius: 10px;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif;
+         background: var(--bg); color: var(--text); }
+  button, input, select, textarea { font: inherit; color: inherit; }
+  button { background: var(--accent); border: 0; color: #fff; padding: 8px 14px; border-radius: 8px; cursor: pointer; }
+  button.ghost { background: transparent; border: 1px solid var(--line); color: var(--text); }
+  button.danger { background: var(--down); }
+  button:disabled { opacity: .5; cursor: default; }
+  input, select, textarea { background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; width: 100%; }
+  .hidden { display: none !important; }
+  .muted { color: var(--muted); }
+  .auth { max-width: 360px; margin: 12vh auto; background: var(--panel); padding: 28px; border-radius: var(--radius); border: 1px solid var(--line); }
+  .auth h1 { margin: 0 0 4px; font-size: 22px; }
+  .auth form { display: grid; gap: 10px; margin-top: 18px; }
+  .layout { display: grid; grid-template-columns: 240px 1fr 300px; height: 100vh; }
+  aside, .side { background: var(--panel); border-right: 1px solid var(--line); padding: 16px; overflow: auto; }
+  .side { border-right: 0; border-left: 1px solid var(--line); }
+  .brand { font-weight: 700; font-size: 16px; margin-bottom: 14px; display: flex; justify-content: space-between; align-items: center; }
+  .bot { padding: 8px 10px; border-radius: 8px; cursor: pointer; margin-bottom: 4px; }
+  .bot.active, .bot:hover { background: var(--panel-2); }
+  .section-title { text-transform: uppercase; font-size: 11px; letter-spacing: .08em; color: var(--muted); margin: 18px 0 8px; }
+  main { display: flex; flex-direction: column; min-width: 0; }
+  header { padding: 12px 20px; border-bottom: 1px solid var(--line); display: flex; gap: 12px; align-items: center; }
+  header .title { font-weight: 600; flex: 1; }
+  header select { width: auto; }
+  .chat { flex: 1; overflow: auto; padding: 20px; display: flex; flex-direction: column; gap: 14px; }
+  .msg { max-width: 760px; padding: 10px 14px; border-radius: var(--radius); white-space: pre-wrap; word-wrap: break-word; }
+  .msg.user { align-self: flex-end; background: var(--accent); color: #fff; }
+  .msg.bot { align-self: flex-start; background: var(--panel); border: 1px solid var(--line); }
+  .msg.bot .meta { font-size: 12px; color: var(--muted); margin-top: 8px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+  .chip { font-size: 12px; padding: 2px 8px; border-radius: 999px; background: var(--panel-2); border: 1px solid var(--line); color: var(--muted); }
+  .chip.ok { color: var(--up); } .chip.err { color: var(--down); } .chip.run { color: var(--warn); }
+  .approval { border: 1px solid var(--warn); border-radius: 8px; padding: 10px; margin: 8px 0; background: rgba(245,165,36,.08); }
+  .approval .actions { display: flex; gap: 8px; margin-top: 8px; }
+  .composer { display: flex; gap: 10px; padding: 14px 20px; border-top: 1px solid var(--line); }
+  .composer textarea { resize: none; height: 44px; }
+  .quote { display: flex; justify-content: space-between; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--line); }
+  .msg code { background: var(--panel-2); padding: 0 4px; border-radius: 4px; font-size: 13px; }
+  .msg .note { color: var(--muted); font-size: 12px; }
+  .quote .sym { font-weight: 600; } .up { color: var(--up); } .down { color: var(--down); }
+  .row { display: flex; gap: 8px; }
+  dialog { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: var(--radius); width: min(560px, 92vw); padding: 20px; }
+  dialog::backdrop { background: rgba(0,0,0,.6); }
+  dialog form { display: grid; gap: 10px; }
+  .provider { padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
+  .banner { font-size: 12px; color: var(--warn); padding: 6px 20px; border-bottom: 1px solid var(--line); }
+  @media (max-width: 900px) { .layout { grid-template-columns: 1fr; } aside, .side { display: none; } }
+</style>
+</head>
+<body>
+<section id="auth" class="auth">
+  <h1>InvstBot</h1>
+  <div class="muted">Self-hosted personal investment assistant</div>
+  <form id="auth-form">
+    <input id="email" type="email" placeholder="Email" autocomplete="username" required>
+    <input id="password" type="password" placeholder="Password (8+ characters)" autocomplete="current-password" minlength="8" required>
+    <div class="row"><button type="submit" data-mode="login">Sign in</button><button type="submit" class="ghost" data-mode="register">Create account</button></div>
+    <div id="auth-error" class="muted"></div>
+  </form>
+</section>
+
+<section id="app" class="layout hidden">
+  <aside>
+    <div class="brand">InvstBot <button class="ghost" id="new-bot" title="New bot">＋</button></div>
+    <div id="bots"></div>
+    <div class="section-title">Account</div>
+    <button class="ghost" id="open-settings" style="width:100%">Models &amp; approvals</button>
+    <button class="ghost" id="logout" style="width:100%;margin-top:6px">Sign out</button>
+  </aside>
+  <main>
+    <header>
+      <div class="title" id="bot-title">—</div>
+      <select id="model-select" title="Model for the next message"></select>
+    </header>
+    <div class="banner">Market data on this server is mock data for demonstration. Not investment advice.</div>
+    <div class="chat" id="chat"></div>
+    <form class="composer" id="composer">
+      <textarea id="message" placeholder="Ask about ACME.US, your watchlist, or “add GOLD.ETF to my watchlist”…"></textarea>
+      <button id="send">Send</button>
+      <button type="button" class="ghost hidden" id="stop">Stop</button>
+    </form>
+  </main>
+  <section class="side">
+    <div class="section-title" style="margin-top:0">Watchlist</div>
+    <form class="row" id="watch-form"><input id="watch-symbol" placeholder="Symbol, e.g. NOVA.US"><button>Add</button></form>
+    <div id="watchlist"></div>
+    <div class="section-title">Instruments</div>
+    <input id="search" placeholder="Search instruments">
+    <div id="search-results"></div>
+  </section>
+</section>
+
+<dialog id="settings">
+  <h3 style="margin-top:0">Models &amp; approvals</h3>
+  <form id="settings-form" method="dialog">
+    <label>Account default model <select id="default-model"></select></label>
+    <label>Approval mode
+      <select id="approval-mode">
+        <option value="auto">Auto — read tools run, writes ask</option>
+        <option value="ask">Ask — every tool asks</option>
+        <option value="never">Never ask</option>
+      </select>
+    </label>
+    <div class="row"><button id="save-settings">Save</button><button class="ghost" value="close">Close</button></div>
+  </form>
+  <div class="section-title">Your model providers (OpenAI-compatible, key stays on the server)</div>
+  <div id="providers"></div>
+  <form id="provider-form">
+    <input id="p-name" placeholder="Name, e.g. My OpenAI" required>
+    <input id="p-url" placeholder="Base URL, e.g. https://api.openai.com/v1" required>
+    <input id="p-key" type="password" placeholder="API key" autocomplete="off">
+    <input id="p-models" placeholder="Models, comma separated" required>
+    <button>Add provider</button>
+    <div id="provider-error" class="muted"></div>
+  </form>
+</dialog>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const state = { token: localStorage.getItem("invstbot.token"), bots: [], bot: null, run: null, models: [] };
+
+async function api(path, options = {}) {
+  const res = await fetch(`/api/v1${path}`, {
+    ...options,
+    headers: { "Content-Type": "application/json", ...(state.token ? { Authorization: `Bearer ${state.token}` } : {}), ...(options.headers || {}) },
+    body: options.body && typeof options.body !== "string" ? JSON.stringify(options.body) : options.body,
+  });
+  if (res.status === 401 && state.token) { logout(); throw new Error("signed out"); }
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    const detail = Array.isArray(err.detail) ? err.detail.map((d) => d.msg).join("; ") : err.detail;
+    throw new Error(detail || res.statusText);
+  }
+  return res.status === 204 ? null : res.json();
+}
+
+function el(tag, attrs = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === "class") node.className = v; else if (k.startsWith("on")) node.addEventListener(k.slice(2), v); else node.setAttribute(k, v);
+  }
+  for (const child of children) node.append(child instanceof Node ? child : document.createTextNode(child ?? ""));
+  return node;
+}
+
+$("auth-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const mode = event.submitter?.dataset.mode || "login";
+  try {
+    const session = await api(`/auth/${mode}`, { method: "POST", body: { email: $("email").value, password: $("password").value } });
+    state.token = session.token; localStorage.setItem("invstbot.token", session.token);
+    await boot();
+  } catch (e) { $("auth-error").textContent = e.message; }
+});
+
+function logout() { state.token = null; localStorage.removeItem("invstbot.token"); $("app").classList.add("hidden"); $("auth").classList.remove("hidden"); }
+$("logout").onclick = logout;
+
+async function boot() {
+  $("auth").classList.add("hidden"); $("app").classList.remove("hidden");
+  await Promise.all([loadBots(), loadModels(), loadWatchlist()]);
+  search("");
+}
+
+async function loadModels() {
+  const { items } = await api("/models");
+  state.models = items;
+  const fill = (select, includeDefault) => {
+    select.innerHTML = "";
+    if (includeDefault) select.append(el("option", { value: "" }, "Bot / account default"));
+    for (const m of items) select.append(el("option", { value: m.ref }, m.label));
+  };
+  fill($("model-select"), true);
+  fill($("default-model"), true);
+}
+
+async function loadBots() {
+  state.bots = (await api("/bots")).items;
+  const list = $("bots"); list.innerHTML = "";
+  for (const bot of state.bots) list.append(el("div", { class: `bot ${state.bot?.id === bot.id ? "active" : ""}`, onclick: () => selectBot(bot) }, bot.name));
+  if (!state.bot && state.bots.length) selectBot(state.bots[0]);
+}
+
+async function selectBot(bot) {
+  state.bot = bot; $("bot-title").textContent = bot.name;
+  document.querySelectorAll(".bot").forEach((n) => n.classList.toggle("active", n.textContent === bot.name));
+  const chat = $("chat"); chat.innerHTML = "";
+  for (const run of (await api(`/bots/${bot.id}/runs`)).items) {
+    chat.append(el("div", { class: "msg user" }, run.prompt));
+    const reply = botBubble(); render(reply.body, run.answer || run.error || `(${run.status})`);
+    reply.meta.textContent = metaLine(run);
+  }
+  chat.scrollTop = chat.scrollHeight;
+}
+
+$("new-bot").onclick = async () => {
+  const name = prompt("Bot name"); if (!name) return;
+  const persona = prompt("Instructions for this bot (optional)", "") || "";
+  const bot = await api("/bots", { method: "POST", body: { name, persona } });
+  state.bot = bot; await loadBots(); selectBot(bot);
+};
+
+function botBubble() {
+  const chips = el("div", { class: "chips" }), approvals = el("div"), body = el("div"), meta = el("div", { class: "meta" });
+  const node = el("div", { class: "msg bot" }, chips, approvals, body, meta);
+  $("chat").append(node);
+  return { node, chips, approvals, body, meta };
+}
+
+function render(node, text) {
+  const escape = (t) => t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  node.innerHTML = String(text || "").split("\n").map((line) => {
+    const quoted = line.startsWith("> ");
+    let html = escape(quoted ? line.slice(2) : line)
+      .replace(/`([^`]+)`/g, "<code>$1</code>")
+      .replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>");
+    return quoted ? `<span class="note">${html}</span>` : html;
+  }).join("\n");
+}
+
+function metaLine(run) {
+  const u = run.usage || {};
+  return [run.status, run.model_ref, u.total_tokens ? `${u.total_tokens} tokens` : ""].filter(Boolean).join(" · ");
+}
+
+$("composer").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const message = $("message").value.trim(); if (!message || !state.bot) return;
+  $("message").value = "";
+  $("chat").append(el("div", { class: "msg user" }, message));
+  const bubble = botBubble(); bubble.body.textContent = "…";
+  $("send").disabled = true; $("stop").classList.remove("hidden");
+  try {
+    const run = await api(`/bots/${state.bot.id}/runs`, { method: "POST", body: { message, model_ref: $("model-select").value || null } });
+    state.run = run.id;
+    await follow(run.id, bubble);
+  } catch (e) { bubble.body.textContent = `Error: ${e.message}`; }
+  finally { $("send").disabled = false; $("stop").classList.add("hidden"); state.run = null; loadWatchlist(); }
+});
+
+$("message").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); $("composer").requestSubmit(); } });
+$("stop").onclick = () => state.run && api(`/runs/${state.run}/cancel`, { method: "POST" });
+
+async function follow(runId, bubble) {
+  const res = await fetch(`/api/v1/runs/${runId}/events`, { headers: { Authorization: `Bearer ${state.token}` } });
+  const reader = res.body.getReader(); const decoder = new TextDecoder(); let buffer = "";
+  const toolChips = {};
+  while (true) {
+    const { value, done } = await reader.read(); if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let cut;
+    while ((cut = buffer.indexOf("\n\n")) >= 0) {
+      const frame = buffer.slice(0, cut); buffer = buffer.slice(cut + 2);
+      const line = frame.split("\n").find((l) => l.startsWith("data: ")); if (!line) continue;
+      const event = JSON.parse(line.slice(6)); const d = event.data;
+      if (event.kind === "tool_started") {
+        toolChips[d.call_id] = el("span", { class: "chip run" }, `⋯ ${d.name}`); bubble.chips.append(toolChips[d.call_id]);
+      } else if (event.kind === "tool_completed") {
+        const chip = toolChips[d.call_id]; if (chip) { chip.className = `chip ${d.ok ? "ok" : "err"}`; chip.textContent = `${d.ok ? "✓" : "✕"} ${d.name}`; }
+      } else if (event.kind === "approval_requested") {
+        bubble.approvals.append(approvalCard(runId, d));
+      } else if (event.kind === "approval_resolved") {
+        const card = document.querySelector(`[data-approval="${d.approval_id}"]`); if (card) card.remove();
+      } else if (event.kind === "answer") {
+        render(bubble.body, d.text);
+      } else if (event.kind === "run_finished") {
+        const r = d.result; if (!r.answer) bubble.body.textContent = r.error || `(${r.status})`;
+        bubble.meta.textContent = metaLine(r);
+      }
+      $("chat").scrollTop = $("chat").scrollHeight;
+    }
+  }
+}
+
+function approvalCard(runId, d) {
+  const decide = (approved) => api(`/runs/${runId}/approvals/${d.approval_id}`, { method: "POST", body: { approved } });
+  return el("div", { class: "approval", "data-approval": d.approval_id },
+    el("div", {}, `Allow `, el("b", {}, d.tool), ` (${d.access})?`),
+    el("div", { class: "muted" }, JSON.stringify(d.arguments)),
+    el("div", { class: "actions" }, el("button", { onclick: () => decide(true) }, "Allow"), el("button", { class: "ghost", onclick: () => decide(false) }, "Deny")));
+}
+
+async function loadWatchlist() {
+  const { items } = await api("/watchlist");
+  const box = $("watchlist"); box.innerHTML = items.length ? "" : '<div class="muted">Empty</div>';
+  for (const q of items) {
+    const cls = q.change_pct >= 0 ? "up" : "down";
+    box.append(el("div", { class: "quote" },
+      el("div", {}, el("div", { class: "sym" }, q.symbol), el("div", { class: "muted" }, q.name || "")),
+      el("div", { style: "text-align:right" }, el("div", {}, q.price ?? "—"), el("div", { class: cls }, q.change_pct != null ? `${q.change_pct}%` : ""),
+        el("a", { href: "#", class: "muted", onclick: async (e) => { e.preventDefault(); await api(`/watchlist/${q.symbol}`, { method: "DELETE" }); loadWatchlist(); } }, "remove"))));
+  }
+}
+
+$("watch-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  try { await api("/watchlist", { method: "POST", body: { symbol: $("watch-symbol").value } }); $("watch-symbol").value = ""; loadWatchlist(); }
+  catch (e) { alert(e.message); }
+});
+
+let searchTimer;
+$("search").addEventListener("input", (e) => { clearTimeout(searchTimer); searchTimer = setTimeout(() => search(e.target.value), 200); });
+async function search(q) {
+  const { items } = await api(`/instruments/search?q=${encodeURIComponent(q)}`);
+  const box = $("search-results"); box.innerHTML = "";
+  for (const i of items) box.append(el("div", { class: "quote" }, el("div", {}, el("div", { class: "sym" }, i.symbol), el("div", { class: "muted" }, i.name)), el("span", { class: "chip" }, i.kind)));
+}
+
+$("open-settings").onclick = async () => {
+  const me = await api("/me");
+  await loadModels();
+  $("default-model").value = me.user.default_model_ref || "";
+  $("approval-mode").value = me.user.approval_mode;
+  await loadProviders();
+  $("settings").showModal();
+};
+
+$("save-settings").onclick = async (event) => {
+  event.preventDefault();
+  await api("/settings", { method: "PUT", body: { default_model_ref: $("default-model").value || null, approval_mode: $("approval-mode").value } });
+  $("settings").close();
+};
+
+async function loadProviders() {
+  const { items } = await api("/providers");
+  const box = $("providers"); box.innerHTML = items.length ? "" : '<div class="muted">No providers yet. The demo model works without one.</div>';
+  for (const p of items) box.append(el("div", { class: "provider" },
+    el("div", {}, el("b", {}, p.name), el("div", { class: "muted" }, `${p.base_url} · ${p.models.join(", ")} · ${p.has_key ? `key ${p.key_hint || "set"}` : "no key"}`)),
+    el("button", { class: "danger", onclick: async () => { await api(`/providers/${p.id}`, { method: "DELETE" }); loadProviders(); loadModels(); } }, "Delete")));
+}
+
+$("provider-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  try {
+    await api("/providers", { method: "POST", body: { name: $("p-name").value, base_url: $("p-url").value, api_key: $("p-key").value || null, models: $("p-models").value.split(",") } });
+    event.target.reset(); $("provider-error").textContent = ""; await loadProviders(); await loadModels();
+  } catch (e) { $("provider-error").textContent = e.message; }
+});
+
+if (state.token) boot().catch(logout);
+</script>
+</body>
+</html>

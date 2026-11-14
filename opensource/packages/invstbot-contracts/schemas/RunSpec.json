@@ -1,0 +1,224 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:invstbot:contracts:v1:RunSpec",
+  "title": "RunSpec",
+  "type": "object",
+  "properties": {
+    "identity": {
+      "$ref": "#/$defs/RunIdentity"
+    },
+    "prompt": {
+      "type": "string"
+    },
+    "dimensions": {
+      "$ref": "#/$defs/RunDimensions"
+    },
+    "trigger": {
+      "$ref": "#/$defs/Trigger"
+    },
+    "history": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ChatMessage"
+      }
+    },
+    "model_ref": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "strategy": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "max_steps": {
+      "type": "integer"
+    },
+    "timeout_sec": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "metadata": {
+      "type": "object",
+      "additionalProperties": {}
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "identity",
+    "prompt"
+  ],
+  "$defs": {
+    "ApprovalMode": {
+      "type": "string",
+      "enum": [
+        "never",
+        "auto",
+        "ask"
+      ]
+    },
+    "ApprovalProfile": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "$ref": "#/$defs/ApprovalMode"
+        },
+        "allow": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "block": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "ChatMessage": {
+      "type": "object",
+      "properties": {
+        "role": {
+          "type": "string"
+        },
+        "content": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "role",
+        "content"
+      ]
+    },
+    "OrchestrationRole": {
+      "type": "string",
+      "enum": [
+        "root",
+        "child",
+        "expert"
+      ]
+    },
+    "RunDimensions": {
+      "type": "object",
+      "properties": {
+        "persona_role": {
+          "type": "string"
+        },
+        "orchestration_role": {
+          "$ref": "#/$defs/OrchestrationRole"
+        },
+        "tool_policy_id": {
+          "type": "string"
+        },
+        "output_contract_id": {
+          "type": "string"
+        },
+        "approval_profile": {
+          "$ref": "#/$defs/ApprovalProfile"
+        }
+      },
+      "additionalProperties": false
+    },
+    "RunIdentity": {
+      "type": "object",
+      "properties": {
+        "run_id": {
+          "type": "string"
+        },
+        "surface": {
+          "$ref": "#/$defs/Surface"
+        },
+        "trace_id": {
+          "type": "string"
+        },
+        "parent_run_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "session_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "bot_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "user_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "created_at_ms": {
+          "type": "integer"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "run_id",
+        "surface"
+      ]
+    },
+    "Surface": {
+      "type": "string",
+      "enum": [
+        "bot_chat",
+        "routine",
+        "microapp_build",
+        "expert"
+      ]
+    },
+    "Trigger": {
+      "type": "string",
+      "enum": [
+        "user",
+        "schedule",
+        "webhook",
+        "parent"
+      ]
+    }
+  }
+}

@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:invstbot:contracts:v1:ModelRef",
+  "title": "ModelRef",
+  "type": "object",
+  "properties": {
+    "provider_id": {
+      "type": "string"
+    },
+    "model": {
+      "type": "string"
+    },
+    "source": {
+      "$ref": "#/$defs/ModelSource"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "provider_id",
+    "model"
+  ],
+  "$defs": {
+    "ModelSource": {
+      "type": "string",
+      "enum": [
+        "explicit",
+        "bot",
+        "account",
+        "platform"
+      ]
+    }
+  }
+}

@@ -1,0 +1,55 @@
+# Minimal self-hosted InvstBot: API + web UI, Postgres, mock market data.
+#   cp .env.example .env   # then set INVSTBOT_SECRET_KEY
+#   docker compose up --build
+#   open http://localhost:8000
+name: invstbot
+
+x-image: &image
+  build:
+    context: ..
+    dockerfile: selfhost/Dockerfile
+  image: invstbot-selfhost:local
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: invstbot
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-invstbot}
+      POSTGRES_DB: invstbot
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U invstbot -d invstbot"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  findata:
+    <<: *image
+    command: ["invstbot-selfhost", "mock-findata", "--host", "0.0.0.0", "--port", "8100"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8100/health')"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  api:
+    <<: *image
+    depends_on:
+      db:
+        condition: service_healthy
+      findata:
+        condition: service_healthy
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      INVSTBOT_SECRET_KEY: ${INVSTBOT_SECRET_KEY:?set INVSTBOT_SECRET_KEY in .env}
+      INVSTBOT_DATABASE_URL: postgresql+psycopg://invstbot:${POSTGRES_PASSWORD:-invstbot}@db:5432/invstbot
+      INVSTBOT_FINDATA_URL: http://findata:8100
+    ports:
+      - "${INVSTBOT_PORT:-8000}:8000"
+
+volumes:
+  db-data:

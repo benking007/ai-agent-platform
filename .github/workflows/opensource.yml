@@ -1,0 +1,71 @@
+name: opensource
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "opensource/**"
+      - ".github/workflows/opensource.yml"
+  push:
+    branches: [main]
+    paths:
+      - "opensource/**"
+      - ".github/workflows/opensource.yml"
+
+jobs:
+  packages:
+    name: L1 packages + L2 self-host (py${{ matrix.python }})
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ["3.10", "3.12"]
+    defaults:
+      run:
+        working-directory: opensource
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Boundary check (no private code, names or secrets)
+        run: python scripts/check_boundary.py
+      - name: Install packages (non-editable, as users would)
+        run: |
+          python -m pip install -U pip
+          python -m pip install \
+            ./packages/invstbot-contracts \
+            ./packages/invstbot-toolbus \
+            "./packages/invstbot-harness[openai]" \
+            "./selfhost[test]"
+      - name: Contract schemas are up to date
+        run: python -m invstbot_contracts.schema packages/invstbot-contracts/schemas --check
+      - name: Pytest
+        run: python -m pytest -q packages/invstbot-contracts/tests packages/invstbot-toolbus/tests packages/invstbot-harness/tests selfhost/tests tests
+      - name: Boot L2 and drive a chat (SQLite, mock-findata over HTTP)
+        run: python scripts/smoke_selfhost.py
+
+  compose:
+    name: L2 docker compose (Postgres)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: opensource/selfhost
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Start the stack
+        run: |
+          printf 'INVSTBOT_SECRET_KEY=%s\n' "$(python -c 'import secrets; print(secrets.token_urlsafe(32))')" > .env
+          docker compose up --build -d --wait
+      - name: Smoke test against the running stack
+        run: |
+          python -m pip install httpx
+          SMOKE_BASE_URL=http://127.0.0.1:8000 python ../scripts/smoke_selfhost.py
+      - name: Logs on failure
+        if: failure()
+        run: docker compose logs
+      - name: Stop
+        if: always()
+        run: docker compose down -v

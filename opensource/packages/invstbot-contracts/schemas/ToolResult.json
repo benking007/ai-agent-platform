@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:invstbot:contracts:v1:ToolResult",
+  "title": "ToolResult",
+  "type": "object",
+  "properties": {
+    "call_id": {
+      "type": "string"
+    },
+    "name": {
+      "type": "string"
+    },
+    "ok": {
+      "type": "boolean"
+    },
+    "content": {
+      "type": "string"
+    },
+    "error_code": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ToolErrorCode"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "truncated": {
+      "type": "boolean"
+    },
+    "duration_ms": {
+      "type": "integer"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "call_id",
+    "name",
+    "ok",
+    "content"
+  ],
+  "$defs": {
+    "ToolErrorCode": {
+      "type": "string",
+      "enum": [
+        "unknown_tool",
+        "policy_denied",
+        "approval_denied",
+        "approval_required",
+        "invalid_arguments",
+        "timeout",
+        "cancelled",
+        "handler_error"
+      ]
+    }
+  }
+}
