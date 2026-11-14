@@ -57,6 +57,7 @@ from .fund_strategy_admin import router as fund_strategy_admin_router
 from .guides_files import router as guides_files_router
 from .hard_rules import router as hard_rules_router
 from .harness_admin import router as harness_admin_router
+from .micro_research_admin import health_router as micro_research_health_router
 from .micro_research_admin import router as micro_research_admin_router
 from .holdings import router as holdings_router
 from .index_files import router as index_files_router
@@ -661,6 +662,7 @@ INVSTBOT_ROUTES: tuple[tuple[APIRouter, str], ...] = (
     (chat_gate_admin_router, ""),
     (harness_admin_router, ""),
     (micro_research_admin_router, ""),
+    (micro_research_health_router, ""),
     (artifacts_router, ""),
     (models_router, ""),
     (mybot_models_router, ""),

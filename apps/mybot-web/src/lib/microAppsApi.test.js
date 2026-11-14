@@ -220,3 +220,17 @@ test('generation failures use bilingual product copy instead of exposing error c
     assert.equal(microErrorMessage('private stack containing token', copy), copy.errors.generation_failed);
   }
 });
+
+test('micro failure action follows the server lifecycle and stage timestamps become durations', async () => {
+  const { microFailureAction, microStageDurations } = await import('./microAppsApi.js');
+  assert.equal(microFailureAction({ status: 'failed', lifecycle: { action: 'retry' } }), 'retry');
+  assert.equal(microFailureAction({ status: 'failed', lifecycle: { action: 'rm -rf' } }), 'edit_request');
+  assert.equal(microFailureAction({ status: 'failed' }), 'edit_request');
+  assert.equal(microFailureAction({ status: 'running', lifecycle: { action: 'resume' } }), '');
+  assert.deepEqual(microStageDurations([{ stage: 'prepare' }, { ts: 1000 }, { ts: 4500 }, { ts: 'x' }]), [null, 3500, null, null]);
+  for (const language of ['zh', 'en']) {
+    const copy = microCopy(language);
+    for (const code of ['service_restarting', 'browser_pool_exhausted']) assert.notEqual(microErrorMessage(code, copy), copy.errors.generation_failed);
+    for (const action of ['retry', 'edit_request', 'recharge', 'contact_admin', 'new_app']) assert.ok(copy.failureActions[action]);
+  }
+});

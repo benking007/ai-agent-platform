@@ -90,6 +90,7 @@ class MicroResearchApiTests(unittest.TestCase):
 
     def test_publish_uses_server_gates_and_current_package_hash(self):
         run = store.create_run(1, self.app["id"])
+        self.assertTrue(store.claim_run(1, self.app["id"], run["id"]))
         store.finish_run(1, self.app["id"], run["id"], "passed", artifact_hash="old")
         fake = unittest.mock.MagicMock(spec=["assert_green", "fingerprint", "read_package"])
         fake.assert_green.return_value = {"fingerprint": "changed"}
@@ -106,6 +107,7 @@ class MicroResearchApiTests(unittest.TestCase):
         (path / "index.html").write_text("<!doctype html><html><head><title>观察</title></head><body><main>行情观察</main></body></html>")
         fingerprint = MicroWorkspace(path).fingerprint()
         report = {"status": "passed", "fingerprint": fingerprint, "test": {"ok": True, "fingerprint": fingerprint}}
+        self.assertTrue(store.claim_run(1, self.app["id"], run["id"]))
         store.finish_run(1, self.app["id"], run["id"], "passed", self_test=report, artifact_hash=fingerprint)
         with self.assertRaises(HTTPException):
             store.save_run(1, self.app["id"], run["id"])
