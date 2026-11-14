@@ -21,7 +21,7 @@ from app.micro_research_state import (
     classify_failure, run_phase,
 )
 from app.points import reset_reserved_column_cache
-from micro_p1_fixtures import browser_check, plan_call
+from tests.micro_p1_fixtures import browser_check, plan_call
 
 APP_DIR = Path(__file__).resolve().parents[1] / "app"
 MANIFEST = {"schema_version": 1, "title": "公开行情", "summary": "行情观察",
