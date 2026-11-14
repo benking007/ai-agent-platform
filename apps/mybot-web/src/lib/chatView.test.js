@@ -7,7 +7,7 @@ const chat = readFileSync(new URL('../pages/Chat.jsx', import.meta.url), 'utf8')
 const thread = readFileSync(new URL('./thread.js', import.meta.url), 'utf8');
 const css = readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
 
-test('expert delivery pills open the in-app peer thread', () => {
+test('peer delivery pills open the in-app peer thread', () => {
   const peer = readFileSync(new URL('../components/PeerThread.jsx', import.meta.url), 'utf8');
   const peerLib = readFileSync(new URL('./peerThread.js', import.meta.url), 'utf8');
   assert.match(chat, /function DeliveryPill/);
@@ -25,16 +25,13 @@ test('expert delivery pills open the in-app peer thread', () => {
   assert.match(chat, /<AgentMark/);
   assert.equal(chat.includes('麦复AI专家'), false);
   const mark = readFileSync(new URL('../components/AgentMark.jsx', import.meta.url), 'utf8');
-  assert.match(mark, /expert-face\.svg/);
-  assert.match(mark, /EXPERT_AGENT_ICON/);
-  assert.match(thread, /https:\/\/myfund\.work\/favicon\.svg/);
+  assert.doesNotMatch(mark, /expert/i);
+  assert.doesNotMatch(thread, /myfund\.work|myfund_expert|expert_call_id/);
   assert.match(thread, /resolveAgentIcon/);
   assert.match(thread, /已发消息给/);
   assert.match(thread, /消息来自/);
   assert.match(thread, /投递未完成/);
   assert.match(thread, /normalizeDelivery/);
-  assert.match(thread, /expert_call_id/);
-  assert.match(thread, /peer_bot/);
   assert.match(thread, /deliveryOpenUrl/);
   assert.match(css, /\.delivery-pill\s*\{/);
   assert.match(css, /\.delivery-pill\.selected/);
@@ -222,18 +219,18 @@ test('bot bubbles use the markdown renderer and the ask card sits in the thread'
   assert.match(css, /\.ask-kicker/);
 });
 
-test('long expert reports render as a page card that opens the in-app reader', () => {
+test('long reports render as a page card that opens the in-app reader', () => {
   assert.match(chat, /function PageCard/);
   assert.match(chat, /function Reader/);
   assert.match(chat, /setReaderView/);
-  assert.match(chat, /shareSessionId/);
+  assert.doesNotMatch(chat, /shareSessionId|<ShareDialog/);
   assert.match(chat, /chat\.onThisPage/);
   assert.match(chat, /chat\.page/);
   assert.match(chat, /libraryFile/);
   assert.match(chat, /role="dialog"/);
   assert.match(chat, /aria-label=\{t\('chat\.closeReader'\)\}/);
   assert.match(chat, /aria-label=\{t\('chat\.share'\)\}/);
-  assert.match(chat, /<ShareDialog/);
+  assert.match(chat, /<BotPageShareDialog/);
   assert.match(chat, /reader-doc-title/);
   assert.match(thread, /allowsPageCard/);
   assert.match(thread, /execution/);
@@ -277,8 +274,6 @@ test('long expert reports render as a page card that opens the in-app reader', (
   );
   const shareCss = readFileSync(new URL('../styles/share-dialog.css', import.meta.url), 'utf8');
   assert.match(shareCss, /\.modal-overlay/);
-  assert.match(shareCss, /\.share-dialog/);
-  assert.match(shareCss, /\.share-turn input\[type="checkbox"\][\s\S]*flex:\s*0 0 16px/);
   assert.doesNotMatch(css, /\.page-card\s*\{[^}]*position\s*:\s*(fixed|sticky)/);
 });
 

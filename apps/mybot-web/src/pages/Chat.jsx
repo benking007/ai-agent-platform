@@ -56,7 +56,6 @@ import BotRail from '../components/BotRail.jsx';
 import usePanelSizes from '../components/usePanelSizes.js';
 import { readInvestmentVisibility, writeInvestmentVisibility } from '../lib/panelSizing.js';
 import PeerThread from '../components/PeerThread.jsx';
-import ShareDialog from '../components/ShareDialog.jsx';
 import BotPageShareDialog from '../components/BotPageShareDialog.jsx';
 import ExecutionDrawer from '../components/ExecutionDrawer.jsx';
 import ExecutionLauncher from '../components/ExecutionLauncher.jsx';
@@ -291,7 +290,7 @@ function IconShareIos() {
   );
 }
 
-export function Reader({ reader, botId = null, shareSessionId, shareMessages, onClose, bots = null, onOpenBot = null }) {
+export function Reader({ reader, botId = null, onClose, bots = null, onOpenBot = null }) {
   const { t, language } = useTranslation();
   const [shareOpen, setShareOpen] = useState(false);
   const readerBodyRef = useRef(null);
@@ -303,7 +302,7 @@ export function Reader({ reader, botId = null, shareSessionId, shareMessages, on
   const [readerAttempt, setReaderAttempt] = useState(0);
   const title = localizeChrome(reader.title, language) || t('chat.page');
   const toc = Array.isArray(reader.toc) ? reader.toc : [];
-  const shareKind = readerShareKind({ botId, libraryItemId, shareSessionId, shareMessages });
+  const shareKind = readerShareKind({ botId, libraryItemId });
 
   useEffect(() => {
     if (!libraryItemId) {
@@ -403,12 +402,6 @@ export function Reader({ reader, botId = null, shareSessionId, shareMessages, on
         title={title}
         onClose={() => setShareOpen(false)}
       /> : null}
-      {shareKind === 'expert' ? <ShareDialog
-        open={shareOpen}
-        sessionId={shareSessionId || null}
-        messages={shareMessages || []}
-        onClose={() => setShareOpen(false)}
-      /> : null}
     </>
   );
 }
@@ -501,7 +494,7 @@ function DeliveryMark({ agent, name, bots }) {
       </span>
     );
   }
-  return <AgentMark icon={agent?.icon} name={name} kind={agent?.kind} />;
+  return <AgentMark icon={agent?.icon} name={name} />;
 }
 
 function DeliveryPill({ delivery, onOpen, bots }) {
@@ -2422,11 +2415,7 @@ export default function Chat({ creating = false }) {
                   {item.reader ? (
                     <PageCard
                       reader={item.reader}
-                      onOpen={() => setReaderView({
-                        reader: item.reader,
-                        shareSessionId: item.shareSessionId || '',
-                        shareMessages: item.shareMessages || [],
-                      })}
+                      onOpen={() => setReaderView({ reader: item.reader })}
                     />
                   ) : null}
                   {showAsk ? (
@@ -2588,8 +2577,6 @@ export default function Chat({ creating = false }) {
         <Reader
           reader={readerView.reader}
           botId={id}
-          shareSessionId={readerView.shareSessionId}
-          shareMessages={readerView.shareMessages}
           bots={bots}
           onOpenBot={openBot}
           onClose={() => setReaderView(null)}

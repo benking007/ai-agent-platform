@@ -504,10 +504,6 @@ CHAT_GATE_DENIED = "该请求不在投资问询范围内，已拦截"
 # 对话式提案：chat 解析到 {"proposal":...} 后落库 pending_approval
 PROPOSAL_ENABLED = _env_bool("MYFUND_PROPOSAL_ENABLED", True)
 
-# mybot L1 本地工具分流。默认开：日常（含未分类闲聊）留在 Bot，
-# 明确专家活才走 ExpertCall。设 0 则回退 #106「每条消息都专家」。
-MYBOT_LOCAL_ROUTING = _env_bool("MYFUND_MYBOT_LOCAL_ROUTING", True)
-
 # Research rollout is independent from request-budget recovery. Empty Bot list
 # enables all owned Bots; a nonempty list is a fail-closed staged allowlist.
 MYBOT_RESEARCH_ENABLED = _env_bool("MYBOT_RESEARCH_ENABLED", True)
@@ -560,34 +556,7 @@ MYBOT_WORK_TURN_TOOL_CALLS = max(8, int(os.getenv("MYBOT_WORK_TURN_TOOL_CALLS", 
 MYBOT_WORK_TURN_PARALLEL_READS = max(1, min(8, int(os.getenv("MYBOT_WORK_TURN_PARALLEL_READS", "4"))))
 MYBOT_WORK_TURN_EXPIRES_SECONDS = max(60, int(os.getenv("MYBOT_WORK_TURN_EXPIRES_SECONDS", "86400")))
 
-# 对话入口已降级 Jev（2026-10-28）：默认每一轮走 mybot agent
-# （execute_local_turn）。不跑 embed / LLM shadow / CUTOVER，不自动
-# ExpertCall，入口也不再调用 fulfill_price_alert_turn。
-# 东京即使 MYBOT_DECISION_ROUTING / MYBOT_DECISION_CUTOVER=on 也不切流。
-# 紧急回滚：MYBOT_JEV_DEMOTED=0（恢复下面这些开关的旧入口行为）。
-# MYBOT_JEV_DEMOTED=1
-# mybot Jev 式题库分流。默认 off。shadow 只写审计，live 仍走关键词。
-# 仅 MYBOT_JEV_DEMOTED=0 时，对话入口才会读取本开关。
-# on 已完整支持置信度门控 + 关键词回退，但部署可继续保持 shadow/off，
-# 等显式切换时再打开。不要在本 PR 把 Tokyo / 生产改成 on。
-# MYBOT_DECISION_ROUTING=off|shadow|on
-# MYBOT_DECISION_TIMEOUT_SEC=2
-# MYBOT_ROUTE_AUTO_ACCEPT=0
-# P2a embedding shadow（默认 shadow：只写 answers_json.embed_shadow，不改 live）
-# MYBOT_EMBED_SHADOW=shadow
-# MYBOT_EMBED_ENCODER=hashed_char_ngram_v1
-# MYBOT_EMBED_TOP_K=5
-# MYBOT_EMBED_INDEX_SOURCES=route_example,question_bank
-# P2b 灰区 LLM shadow（默认 shadow：只写 answers_json.llm_shadow，不改 live；
-# on 亦当 shadow。不改 MYBOT_DECISION_ROUTING 语义。Tokyo 薄索引 <32 条会走 LLM。）
-# MYBOT_LLM_SHADOW=shadow
-# MYBOT_LLM_SHADOW_TIMEOUT_SEC=6
-# MYBOT_LLM_SKIP_MIN_SCORE=0.72
-# MYBOT_LLM_SKIP_MIN_INDEX=32
-# P2c 校准切流（默认 off：live 仍 keyword / 既有 ROUTING 门控。Tokyo 勿默默打开。）
-# 建议：先把 MYBOT_LLM_SHADOW_TIMEOUT_SEC 调到 5–8 并抽查 shadow 周报，再显式 CUTOVER=on。
-# MYBOT_DECISION_CUTOVER=off
-# MYBOT_CUTOVER_LLM_MIN_CONF=0.75
+# 每一轮对话都走 mybot agent（execute_local_turn），没有关键词 / 模型分流。
 # HistoryPack：同一 user×bot 近窗事实 + H1 滚动摘要。不把规则焦点注入提示词。
 # MYBOT_HISTORY_PACK 主开关，默认开（仅 mybot 面）。0/false/off 关闭近窗与摘要。
 # MYBOT_HISTORY_SUMMARY 默认开（需 PACK 开）；0 则退回纯 H0 近窗。
@@ -596,17 +565,12 @@ MYBOT_WORK_TURN_EXPIRES_SECONDS = max(60, int(os.getenv("MYBOT_WORK_TURN_EXPIRES
 # 刮成「当前焦点」写回提示词。0 则连清空也不做。
 # 近窗 N=8，硬预算约 3000 字；摘要约 400–800 字，存在 mybot_history_summary。
 # 「忘掉刚才 / 换个话题」清掉已存焦点行，不擦近窗或已存摘要。
-# 历史 / 摘要 token 只写 answers_json.history_pack 审计，不计费。审计里的 focus 为空。
-# 不改 DECISION_ROUTING / CUTOVER / progress_ack。不上 Hindsight / 向量库。
+# 历史 / 摘要 token 不计费。
+# 不上 Hindsight / 向量库。
 # MYBOT_HISTORY_PACK=1
 # MYBOT_HISTORY_SUMMARY=1
 # MYBOT_HISTORY_SUMMARY_LLM=1
 # MYBOT_HISTORY_FOCUS=1
-# Jev UX：ExpertCall / peer 派发与交付时发短进度气泡（LLM 按 bot 人设润色）。
-# 默认开（便宜且失败降级模板，不挡 create/delivery）。0/false/off 关闭。
-# 不改 DECISION_ROUTING / CUTOVER / compose_dispatch_brief / HistoryPack。
-# MYBOT_PROGRESS_ACK=1
-# MYBOT_PROGRESS_ACK_TIMEOUT_SEC=2.5
 
 # SearXNG 聚合搜索（web_search 主路径；失败回退 DuckDuckGo lite）
 SEARXNG_URL = os.getenv("SEARXNG_URL", "http://127.0.0.1:18080").rstrip("/")

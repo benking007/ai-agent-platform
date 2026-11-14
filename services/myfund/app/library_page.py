@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""回合结束后，把 Bot / Expert 的长回答收成一条资料库页面。
+"""回合结束后，把 Bot 的长回答收成一条资料库页面。
 
 判定只看终态可见正文，不在流式过程中截断。超过 800 个 Unicode 码位，
 或用户明确要求写入资料库 / 写成页面时，正文进 ``library_item``（source=bot）。
@@ -13,9 +13,8 @@ import logging
 import re
 from typing import Any
 
-from .answer_cards import extract_headings, is_long_form
+from .answer_cards import extract_headings
 from .chat_proposal import strip_display_json
-from .db import get_conn, table_columns
 from .mybot_library import save_turn_library_page
 from .orchestration_core import strip_unparsed_tool_call_xml
 from .uploads import visible_user_text
@@ -71,22 +70,15 @@ def user_asked_for_library_page(user_message: str) -> bool:
     return bool(_EXPLICIT_RE.search(text))
 
 
-def should_persist_library_page(
-    body: str,
-    user_message: str,
-    *,
-    expert: bool = False,
-) -> bool:
-    """终态才调用。空正文不建页。专家沿用原来的长文判定，本地只看 800 码位和显式要求。"""
+def should_persist_library_page(body: str, user_message: str) -> bool:
+    """终态才调用。空正文不建页。只看 800 码位和显式要求。"""
 
     text = str(body or "").strip()
     if not text:
         return False
     if user_asked_for_library_page(user_message):
         return True
-    if len(text) > LIBRARY_PAGE_MIN_CODEPOINTS:
-        return True
-    return bool(expert and is_long_form(text))
+    return len(text) > LIBRARY_PAGE_MIN_CODEPOINTS
 
 
 def library_page_title(body: str, user_message: str) -> str:
@@ -258,8 +250,7 @@ def persist_turn_library_page(
 
     original = str(answer or "")
     body = page_body(original)
-    expert = _turn_has_expert_call(user_id, bot_id, run_id)
-    if not should_persist_library_page(body, user_message, expert=expert):
+    if not should_persist_library_page(body, user_message):
         return original
     title = library_page_title(body, user_message)
     summary = library_page_summary(body) or title
@@ -302,23 +293,6 @@ def _failed_answer(original: str) -> str:
     if _FAIL_MARK in text:
         return text
     return f"{text}\n\n{_FAIL_MARK}"
-
-
-def _turn_has_expert_call(user_id: int, bot_id: int, run_id: int) -> bool:
-    key = f"mybot:{int(bot_id)}:{int(run_id)}"
-    try:
-        with get_conn() as conn:
-            if not table_columns(conn, "expert_call"):
-                return False
-            row = conn.execute(
-                "SELECT id FROM expert_call "
-                "WHERE user_id = ? AND bot_id = ? AND idempotency_key = ? LIMIT 1",
-                (int(user_id), int(bot_id), key),
-            ).fetchone()
-    except Exception:  # noqa: BLE001 - 查不到专家记录就按本地回合处理
-        logger.debug("library page expert lookup failed", exc_info=True)
-        return False
-    return row is not None
 
 
 def _chat_tail(original: str, lead: str) -> str:

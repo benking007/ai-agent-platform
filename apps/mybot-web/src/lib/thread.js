@@ -1,10 +1,6 @@
 import { translate } from './i18n.js';
 import { parseIcon } from './botIcon.js';
 import { parseMessageAttachments } from './messageAttachments.js';
-import {
-  shareMessagesFromRun,
-  shareSessionIdForRun,
-} from './shareSession.js';
 
 const SCHEDULE_TYPES = new Set(['cron', 'interval', 'daily']);
 
@@ -873,14 +869,8 @@ function proposalResolved(status) {
   return 'confirm';
 }
 
-/** 麦复AI专家头像，与服务端 DEFAULT_AGENT_ICON_URL 同一张脸。 */
-export const EXPERT_AGENT_ICON = 'https://myfund.work/favicon.svg';
-
 export function resolveAgentIcon(agent) {
-  const icon = String(agent?.icon || '').trim();
-  if (icon) return icon;
-  if (String(agent?.kind || '').trim() === 'myfund_expert') return EXPERT_AGENT_ICON;
-  return '';
+  return String(agent?.icon || '').trim();
 }
 
 function agentFace(agent, name) {
@@ -944,30 +934,12 @@ export function deliveryVerb(direction, status) {
   return String(direction || '') === 'to' ? '已发消息给' : '消息来自';
 }
 
-function isWorkbenchHost(hostname) {
-  const host = String(hostname || '').toLowerCase();
-  return host === 'myfund.work' || host === 'www.myfund.work';
-}
-
-// 目录 open_url 仍是工作台 / peer 页 fallback。pill 点击不走这里，改开站内对话流。
+// 目录 open_url 是 peer 页 fallback。pill 点击不走这里，改开站内对话流。
 export function deliveryOpenUrl(delivery) {
   const agent = delivery && delivery.agent && typeof delivery.agent === 'object'
     ? delivery.agent
     : {};
-  const raw = String(agent.open_url || '').trim();
-  if (!raw) return '';
-  const kind = String(agent.kind || '').trim();
-  const callId = String(delivery?.call_id || '').trim();
-  try {
-    const url = new URL(raw);
-    const appendCall = kind !== 'peer_bot' && isWorkbenchHost(url.hostname);
-    if (appendCall && callId && !url.searchParams.get('expert_call_id')) {
-      url.searchParams.set('expert_call_id', callId);
-    }
-    return url.toString();
-  } catch {
-    return raw;
-  }
+  return String(agent.open_url || '').trim();
 }
 
 function deliveryItem(delivery) {
@@ -1176,7 +1148,6 @@ export function itemsForRun(run) {
   const answer = String(run?.answer || '').trim();
   const split = splitStructured(answer, run);
   if (answer || (Array.isArray(run?.cards) && run.cards.length) || split.taskApprovals.length) {
-    const shareSessionId = shareSessionIdForRun(run);
     const botItem = {
       role: 'bot',
       text: split.text,
@@ -1186,10 +1157,6 @@ export function itemsForRun(run) {
     };
     if (status === 'failed' && answer) botItem.status = 'failed';
     if (split.taskApprovals.length) botItem.taskApprovals = split.taskApprovals;
-    if (shareSessionId) {
-      botItem.shareSessionId = shareSessionId;
-      botItem.shareMessages = shareMessagesFromRun(run);
-    }
     items.push(withFollowUp(botItem, split.followUp));
     if (readout) items.push(progressBubble(readout));
     if (status === 'failed' && !answer) {

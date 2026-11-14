@@ -5,7 +5,6 @@ import { useTranslation } from './PreferencesProvider.jsx';
 import { localizeChrome } from '../lib/i18n.js';
 import { BotMarkdown } from '../lib/markdown.jsx';
 import { normalizePeerThread, peerThreadLabel } from '../lib/peerThread.js';
-import { isFormalInvestSessionId } from '../lib/shareSession.js';
 
 function DocIcon() {
   return (
@@ -19,7 +18,7 @@ function DocIcon() {
   );
 }
 
-function ReportLink({ reader, shareSessionId, onOpen }) {
+function ReportLink({ reader, onOpen }) {
   const { t, language } = useTranslation();
   const toc = Array.isArray(reader.toc) ? reader.toc : [];
   const title = localizeChrome(reader.title, language) || t('chat.page');
@@ -27,11 +26,7 @@ function ReportLink({ reader, shareSessionId, onOpen }) {
     <button
       type="button"
       className="page-card"
-      onClick={() => onOpen({
-        reader,
-        shareSessionId: shareSessionId || '',
-        shareMessages: [],
-      })}
+      onClick={() => onOpen({ reader })}
       aria-label={t('chat.openPage', { title })}
     >
       <h3 className="page-card-title">{title}</h3>
@@ -85,7 +80,6 @@ export function PeerThreadSheet({
   const botName = bot?.name || 'Bot';
   const title = `${botName} ↔ ${agentName}`;
   const messages = Array.isArray(thread?.messages) ? thread.messages : [];
-  const shareSessionId = isFormalInvestSessionId(thread?.session_id) ? thread.session_id : '';
   return (
     <section className="peer-pane" aria-label={title}>
       <header className="peer-top">
@@ -123,7 +117,6 @@ export function PeerThreadSheet({
               {message.reader ? (
                 <ReportLink
                   reader={message.reader}
-                  shareSessionId={shareSessionId}
                   onOpen={onOpenReader}
                 />
               ) : null}

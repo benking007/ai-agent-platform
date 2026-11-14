@@ -29,19 +29,6 @@ class MybotFailureTests(unittest.TestCase):
             FAILURE_INSUFFICIENT_POINTS,
         )
 
-    def test_expert_finish_values_tag_insufficient_points(self):
-        values = mybot._expert_finish_values(
-            {
-                "status": "insufficient_points",
-                "error": {
-                    "code": "insufficient_points",
-                    "detail": "预估消耗 2713 点，当前余额 474 点，请充值后再试",
-                },
-            }
-        )
-        self.assertEqual(values["status"], "failed")
-        self.assertTrue(values["error"].startswith("insufficient_points:"))
-
     def test_run_dict_exposes_failure_code_not_public_error(self):
         row = {
             "id": 1,

@@ -35,7 +35,6 @@ class AgentSurface(str, Enum):
     CHAT = "chat"
     MYBOT = "mybot_local"
     AUTOMATION = "automation"
-    EXPERT = "expert"
 
 
 class AgentExecutionMode(str, Enum):

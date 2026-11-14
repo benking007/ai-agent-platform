@@ -48,7 +48,7 @@ from app.agent_prompt_templates import (
 )
 from app.agent_types import AgentResult
 from app.mybot_local import _DEFAULT_MYBOT_LOCAL_SYSTEM, execute_local_turn
-from app.mybot_route import classify_mybot_intent
+from app.mybot_route import local_decision
 from app.db import get_conn, init_db
 from app.main import app
 
@@ -271,7 +271,7 @@ class AgentPromptTemplateTests(unittest.TestCase):
         self.assertNotIn("# HOT-V2", second_prompt)
 
     def _local_system_extra(self, **kwargs: object) -> str:
-        decision = classify_mybot_intent("你好")
+        decision = local_decision("你好")
         light = AsyncMock(return_value=AgentResult(answer="好"))
         history = SimpleNamespace(summary_text="", messages=())
 

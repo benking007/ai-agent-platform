@@ -10,11 +10,10 @@ test('demo session is development-only', () => {
   assert.match(demo, /params\.has\('demo'\)/);
   assert.match(demo, /贵州茅台深度分析/);
   assert.match(demo, /## 结论/);
-  assert.match(demo, /exp_demo/);
+  assert.match(demo, /peer_demo/);
   assert.match(demo, /deliveries/);
-  assert.match(demo, /kind: 'readout'/);
   assert.ok(demo.includes('runs(?:\\?|$)'));
-  assert.match(demo, /https:\/\/myfund\.work\/favicon\.svg/);
+  assert.doesNotMatch(demo, /myfund\.work|myfund_expert|expert-calls/);
 });
 
 test('login preview mocks captcha and email delivery and cannot authenticate', async () => {

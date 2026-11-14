@@ -942,68 +942,14 @@ def init_db() -> None:
                     "pending_point_charge table unavailable; replay after top-up is skipped",
                     exc_info=True,
                 )
-            try:
-                from .expert import ensure_expert_call_schema
-
-                ensure_expert_call_schema(conn)
-            except Exception:
-                logger.warning(
-                    "expert_call schema unavailable; POST /api/v1/expert/calls will fail closed",
-                    exc_info=True,
-                )
             _ensure_connector_market(conn)
-            try:
-                from .mybot_decision import ensure_route_decision_schema
-
-                ensure_route_decision_schema(conn)
-            except Exception:
-                logger.warning(
-                    "mybot_route_decision schema unavailable; shadow audit is skipped",
-                    exc_info=True,
-                )
-            try:
-                from .mybot_route_correction import ensure_route_example_schema
-
-                ensure_route_example_schema(conn)
-            except Exception:
-                logger.warning(
-                    "route_example schema unavailable; correction samples are skipped",
-                    exc_info=True,
-                )
-            try:
-                from .mybot_route_bank import ensure_route_bank_schema
-
-                ensure_route_bank_schema(conn)
-            except Exception:
-                logger.warning(
-                    "route_question_bank schema unavailable; online load fail-closed",
-                    exc_info=True,
-                )
-            try:
-                from .mybot_route_dicts import ensure_route_dicts_schema
-
-                ensure_route_dicts_schema(conn)
-            except Exception:
-                logger.warning(
-                    "route keyword/trigger schema unavailable; classify fail-closed",
-                    exc_info=True,
-                )
-            try:
-                from .mybot_route_calibrate import ensure_route_model_release_schema
-
-                ensure_route_model_release_schema(conn)
-            except Exception:
-                logger.warning(
-                    "route_model_release schema unavailable; light decision uses stub",
-                    exc_info=True,
-                )
             try:
                 from .mybot_delivery import ensure_mybot_delivery_schema
 
                 ensure_mybot_delivery_schema(conn)
             except Exception:
                 logger.warning(
-                    "mybot agent/delivery schema unavailable; expert pills are skipped",
+                    "mybot agent/delivery schema unavailable; peer pills are skipped",
                     exc_info=True,
                 )
             try:
@@ -1107,68 +1053,14 @@ def init_db() -> None:
                 "pending_point_charge table unavailable; replay after top-up is skipped",
                 exc_info=True,
             )
-        try:
-            from .expert import ensure_expert_call_schema
-
-            ensure_expert_call_schema(conn)
-        except Exception:
-            logger.warning(
-                "expert_call schema unavailable; POST /api/v1/expert/calls will fail closed",
-                exc_info=True,
-            )
         _ensure_connector_market(conn)
-        try:
-            from .mybot_decision import ensure_route_decision_schema
-
-            ensure_route_decision_schema(conn)
-        except Exception:
-            logger.warning(
-                "mybot_route_decision schema unavailable; shadow audit is skipped",
-                exc_info=True,
-            )
-        try:
-            from .mybot_route_correction import ensure_route_example_schema
-
-            ensure_route_example_schema(conn)
-        except Exception:
-            logger.warning(
-                "route_example schema unavailable; correction samples are skipped",
-                exc_info=True,
-            )
-        try:
-            from .mybot_route_bank import ensure_route_bank_schema
-
-            ensure_route_bank_schema(conn)
-        except Exception:
-            logger.warning(
-                "route_question_bank schema unavailable; online load fail-closed",
-                exc_info=True,
-            )
-        try:
-            from .mybot_route_dicts import ensure_route_dicts_schema
-
-            ensure_route_dicts_schema(conn)
-        except Exception:
-            logger.warning(
-                "route keyword/trigger schema unavailable; classify fail-closed",
-                exc_info=True,
-            )
-        try:
-            from .mybot_route_calibrate import ensure_route_model_release_schema
-
-            ensure_route_model_release_schema(conn)
-        except Exception:
-            logger.warning(
-                "route_model_release schema unavailable; light decision uses stub",
-                exc_info=True,
-            )
         try:
             from .mybot_delivery import ensure_mybot_delivery_schema
 
             ensure_mybot_delivery_schema(conn)
         except Exception:
             logger.warning(
-                "mybot agent/delivery schema unavailable; expert pills are skipped",
+                "mybot agent/delivery schema unavailable; peer pills are skipped",
                 exc_info=True,
             )
         try:

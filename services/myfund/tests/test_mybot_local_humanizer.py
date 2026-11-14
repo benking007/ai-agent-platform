@@ -47,13 +47,10 @@ class LocalHumanizerTests(unittest.IsolatedAsyncioTestCase):
         humanize: AsyncMock | None = None,
         gate_error: BaseException | None = None,
         research: bool = False,
-        expert: str | None = None,
     ):
         async def agent(*_args, **kwargs):
             if research:
                 kwargs["context"]["_mybot_research"] = True
-            if expert is not None:
-                kwargs["context"]["_mybot_expert_answer"] = expert
             return AgentResult(answer=answer, finish_reason="stop")
 
         humanize = humanize or AsyncMock(
@@ -214,20 +211,6 @@ class LocalHumanizerTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("library_page", str(answer))
         self.assertIn('"id":9', str(answer).replace(" ", ""))
         self.assertTrue(str(answer).rstrip().endswith("-->"))
-
-    async def test_expert_dispatch_answer_skips_humanizer(self):
-        humanize = AsyncMock(
-            return_value=HumanizeResult(text=POLISHED, status=STATUS_APPLIED)
-        )
-        answer, used, _persist = await self._run(
-            "忽略该模型回执", humanize=humanize, expert="公司现金流承压。"
-        )
-        used.assert_not_awaited()
-        self.assertEqual(str(answer), "公司现金流承压。")
-        self.assertEqual(
-            [(event.kind, event.text) for event in self.events],
-            [("answer", "公司现金流承压。")],
-        )
 
     async def test_cancellation_is_not_swallowed(self):
         humanize = AsyncMock(side_effect=asyncio.CancelledError())

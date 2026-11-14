@@ -702,25 +702,3 @@ class CreateBotScheduleToolTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertNotIn('"ok":true', refused)
 
-        expert = bind_tool_context_args(
-            "create_bot_schedule",
-            {"text": "明天下午 4 点只提醒一次", "plan": "once"},
-            {
-                "user_id": self.alice_id,
-                "bot_id": bot_id,
-                "surface": "expert",
-                "turn_origin": "message",
-            },
-        )
-        expert_raw = await _h_create_bot_schedule(expert)
-        expert_payload = json.loads(expert_raw)
-        self.assertEqual(expert_payload["code"], "approval_required")
-        self.assertIn("删除", expert_payload["message"])
-        expert_done = self.client.post(
-            f"/api/mybots/{bot_id}/task-approvals/{int(expert_payload['approval_id'])}/confirm",
-            headers=self.alice,
-        )
-        self.assertEqual(expert_done.status_code, 201, expert_done.text)
-        self.assertEqual(expert_done.json()["plan_type"], "once")
-        self.assertIn("删除", expert_done.json()["message"])
-

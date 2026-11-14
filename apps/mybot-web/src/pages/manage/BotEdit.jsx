@@ -16,7 +16,6 @@ export default function BotEdit() {
   const [name, setName] = useState(cachedBot?.name || '');
   const [icon, setIcon] = useState(() => cachedBot ? resolveIcon(cachedBot) : null);
   const [enabled, setEnabled] = useState(cachedBot?.enabled !== false);
-  const [expertMounted, setExpertMounted] = useState(cachedBot?.expert_mounted !== false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [loadError, setLoadError] = useState(null);
@@ -37,7 +36,6 @@ export default function BotEdit() {
         setName(botData.name || '');
         setIcon(resolveIcon(botData));
         setEnabled(Boolean(botData.enabled));
-        setExpertMounted(botData.expert_mounted !== false);
       })
       .catch((err) => {
         if (!cancelled) setLoadError(err);
@@ -57,7 +55,6 @@ export default function BotEdit() {
       const body = {
         name: name.trim(),
         enabled,
-        expert_mounted: expertMounted,
         icon: compactIcon(icon),
       };
       const saved = await mybotsApi.update(botId, body);
@@ -91,14 +88,6 @@ export default function BotEdit() {
               onChange={(event) => setEnabled(event.target.checked)}
             />
             <span>{t('bot.enabled')}</span>
-          </label>
-          <label className="manage-toggle">
-            <input
-              type="checkbox"
-              checked={expertMounted}
-              onChange={(event) => setExpertMounted(event.target.checked)}
-            />
-            <span>{t('bot.expertMount')}</span>
           </label>
         </fieldset>
         {loadError ? <ErrorNotice error={loadError} pending={loading} onRetry={() => setLoadAttempt((value) => value + 1)} /> : null}

@@ -12,27 +12,6 @@ from app.mybot_events import UserEventHub, iter_user_sse, reset_user_event_hub
 
 
 class EventThreadTests(unittest.IsolatedAsyncioTestCase):
-    async def test_expert_success_delivery_and_badcase_work_stay_off_loop(self):
-        from app import mybot
-        loop_thread = threading.get_ident()
-        seen = []
-        def finish(_rid, **kwargs):
-            seen.append((threading.get_ident(), kwargs))
-            time.sleep(.05)
-        with patch.object(mybot, "_expert_visible_answer", return_value="合成分析正文"), \
-                patch.object(mybot, "_finish_run", side_effect=finish):
-            pending = asyncio.create_task(mybot._finish_from_expert_async(7, {"status": "partial"}))
-            ticks = 0
-            while not pending.done():
-                ticks += 1
-                await asyncio.sleep(.003)
-            await pending
-        self.assertGreaterEqual(ticks, 5)
-        self.assertEqual(len(seen), 1)
-        self.assertNotEqual(seen[0][0], loop_thread)
-        self.assertEqual(seen[0][1]["status"], "partial")
-        self.assertIn("_loop_callbacks", seen[0][1])
-
     async def test_user_event_headers_backfill_database_off_loop(self):
         from app.mybot import stream_user_events
         reset_user_event_hub()

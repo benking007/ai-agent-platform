@@ -93,19 +93,16 @@ test('library Page content is read from the full file and is not cut to an 8k pr
   });
 });
 
-test('only persisted Markdown/text Pages offer Bot sharing, with genuine expert fallback', () => {
+test('only persisted Markdown/text Pages offer Bot sharing', () => {
   const item = { id: 9, kind: 'file', source: 'bot', ext: 'md' };
   assert.equal(canShareBotLibraryItem(2, item), true);
   assert.equal(canShareBotLibraryItem(2, { ...item, source: 'upload', ext: 'txt' }), true);
   for (const patch of [{ source: 'artifact' }, { kind: 'link' }, { ext: 'pdf' }, { ext: 'csv' }, { ext: 'json' }, { id: -1 }]) {
     assert.equal(canShareBotLibraryItem(2, { ...item, ...patch }), false);
   }
-  const expert = { shareSessionId: 'f458b063-1cd6-4ef8-a670-3df0bdd0c634', shareMessages: [{ role: 'user', content: 'original question' }] };
-  assert.equal(readerShareKind({ botId: 2, libraryItemId: 9, ...expert }), 'page');
-  assert.equal(readerShareKind({ libraryItemId: 9, ...expert }), null);
-  assert.equal(readerShareKind(expert), 'expert');
-  assert.equal(readerShareKind({ shareSessionId: 'mybot:2:9', shareMessages: expert.shareMessages }), null);
-  assert.equal(readerShareKind({ shareSessionId: expert.shareSessionId, shareMessages: [] }), null);
+  assert.equal(readerShareKind({ botId: 2, libraryItemId: 9 }), 'page');
+  assert.equal(readerShareKind({ libraryItemId: 9 }), null);
+  assert.equal(readerShareKind({ botId: 2 }), null);
   assert.equal(readerShareKind({}), null);
 });
 

@@ -155,13 +155,6 @@ class OwnedPublicationTests(unittest.TestCase):
         self.assertEqual(self.row(rid)["answer"], BODY)
         self.assertEqual(self.badcases(), [])
 
-    def test_legacy_expert_partial_remains_partial_and_records_badcase(self):
-        rid = self.run_row()
-        with patch.object(mybot, "_expert_visible_answer", return_value=BODY):
-            mybot._finish_from_expert(rid, {"status": "partial", "error": {"code": "upstream_timeout"}})
-        self.assertEqual(self.row(rid)["status"], "partial")
-        self.assertEqual(len(self.badcases()), 1)
-
     def test_historical_answer_cleaned_without_rewriting_stored_report(self):
         raw = PREFIX + "\n\n" + BODY
         rid = self.run_row(status="partial", answer=raw)

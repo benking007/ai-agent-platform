@@ -18,27 +18,17 @@ from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from .answer_cards import reader_markdown_from_cards
 from .library_page import persist_turn_library_page, present_stored_answer, strip_library_page_markup
 from .auth import get_current_user
 from .background_tasks import spawn_background_task
 from .chat_proposal import persist_proposal_from_answer, _proposal_view
 from .db import _is_mysql_conn, get_conn, table_columns, transaction_scope
 from .mybot_work_agreement import WorkAgreement, decode_agreement, validate_binding
-from .expert import ExpertCallError, create_expert_call
-from .invest_session import (
-    finish_dispatch_invest_session,
-    formal_session_ids_for_runs,
-    release_unlinked_invest_session,
-    resolve_dispatch_invest_session,
-)
 from .mybot_delivery import (
     deliveries_for_run,
     delivery_for_run,
     load_deliveries_for_messages,
-    mybot_session_id,
 )
-from .mybot_expert_calls import expert_call_stats, list_expert_calls
 from .automation import AutomationPatch
 from .mybot_schedules import (
     ScheduleCreateIn,
@@ -49,29 +39,10 @@ from .mybot_schedules import (
 )
 from .mybot_peer_message import PEER_ORIGIN
 from .mybot_peer_thread import load_peer_thread
-from .mybot_decision import (
-    annotate_expert_gate,
-    jev_demoted,
-    maybe_record_shadow_decision,
-    record_jev_demoted_audit,
-)
-from .mybot_llm_decision import confirm_expert_candidate
-from .mybot_dispatch import (
-    brief_request_meta,
-    compose_dispatch_brief,
-    expert_dispatch_system_extra,
-    fallback_dispatch_brief,
-)
-from .mybot_progress import (
-    PHASE_COMPLETE,
-    PHASE_DISPATCH,
-    emit_progress_ack,
-    progress_notes_for_api,
-)
+from .mybot_progress import progress_notes_for_api
 from .mybot_history import (
     assemble_history_pack,
     history_pack_enabled,
-    merge_history_pack_audit,
     persist_history_focus,
     schedule_history_summary_refresh,
 )
@@ -92,17 +63,7 @@ from .mybot_push import (
     update_push_pref,
 )
 from .mybot_stream import RunEventSink, iter_run_sse
-from .mybot_route import (
-    RouteDecision,
-    classify_mybot_intent,
-    extract_symbols,
-    local_routing_enabled,
-)
-from .mybot_route_correction import (
-    apply_route_example,
-    correction_answers,
-    resolve_route_correction,
-)
+from .mybot_route import local_decision
 from .uploads import (
     IMAGE_EXTS,
     apply_attachments,
@@ -146,8 +107,6 @@ class BotIn(BaseModel):
     persona: str = Field(default="", max_length=4000)
     work_agreement: WorkAgreement = Field(default_factory=WorkAgreement)
     enabled: bool = True
-    expert_mounted: bool = True
-    delivery_peer_bot_id: int | None = Field(default=None, ge=1)
     icon: dict | None = None
 
 
@@ -156,8 +115,6 @@ class BotPatch(BaseModel):
     persona: str | None = Field(default=None, max_length=4000)
     work_agreement: WorkAgreement | None = None
     enabled: bool | None = None
-    expert_mounted: bool | None = None
-    delivery_peer_bot_id: int | None = None
     icon: dict | None = None
 
 
@@ -314,8 +271,6 @@ def _bot_dict(row, latest_reply: str = "") -> dict:
         "persona": row["persona"] or "",
         "work_agreement": decode_agreement(_row_get(row, "work_agreement_json")),
         "enabled": _row_bool(row, "enabled", True),
-        "expert_mounted": _row_bool(row, "expert_mounted", True),
-        "delivery_peer_bot_id": _optional_int(_row_get(row, "delivery_peer_bot_id")),
         "icon": _icon_view(_row_get(row, "icon")),
         "created_at": row["created_at"],
         "latest_reply": latest_reply or "",
@@ -513,16 +468,6 @@ def create_bot(body: BotIn, user: dict = Depends(get_current_user)):
         raise HTTPException(status_code=400, detail="名称不能为空")
     with transaction_scope() as conn:
         cols = table_columns(conn, "mybot") or set()
-        peer_id = None
-        if "delivery_peer_bot_id" in cols:
-            peer_id = _optional_int(body.delivery_peer_bot_id)
-            if peer_id is not None:
-                peer = conn.execute(
-                    "SELECT id FROM mybot WHERE id = ? AND user_id = ?",
-                    (peer_id, uid),
-                ).fetchone()
-                if peer is None:
-                    raise HTTPException(status_code=400, detail="投递目标 bot 不存在")
         fields = ["user_id", "name", "persona", "enabled"]
         values: list = [
             uid,
@@ -530,12 +475,6 @@ def create_bot(body: BotIn, user: dict = Depends(get_current_user)):
             body.persona.strip(),
             1 if body.enabled else 0,
         ]
-        if "expert_mounted" in cols:
-            fields.append("expert_mounted")
-            values.append(1 if body.expert_mounted else 0)
-        if "delivery_peer_bot_id" in cols:
-            fields.append("delivery_peer_bot_id")
-            values.append(peer_id)
         if "icon" in cols:
             fields.append("icon")
             values.append(_normalize_icon(body.icon))
@@ -656,22 +595,6 @@ def update_bot(bot_id: int, body: BotPatch, user: dict = Depends(get_current_use
         if "enabled" in updates:
             assignments.append("enabled = ?")
             values.append(1 if updates["enabled"] else 0)
-        if "expert_mounted" in updates and "expert_mounted" in cols:
-            assignments.append("expert_mounted = ?")
-            values.append(1 if updates["expert_mounted"] else 0)
-        if "delivery_peer_bot_id" in updates and "delivery_peer_bot_id" in cols:
-            peer_id = _optional_int(updates["delivery_peer_bot_id"])
-            if peer_id is not None and peer_id < 1:
-                raise HTTPException(status_code=400, detail="投递目标 bot 无效")
-            if peer_id is not None:
-                peer = conn.execute(
-                    "SELECT id FROM mybot WHERE id = ? AND user_id = ?",
-                    (peer_id, uid),
-                ).fetchone()
-                if peer is None:
-                    raise HTTPException(status_code=400, detail="投递目标 bot 不存在")
-            assignments.append("delivery_peer_bot_id = ?")
-            values.append(peer_id)
         if "icon" in updates and "icon" in cols:
             assignments.append("icon = ?")
             values.append(_normalize_icon(updates["icon"]))
@@ -831,7 +754,6 @@ def list_runs(
 
     peer_tips = peer_tips_for_runs(run_rows)
     expert_ids = _expert_run_ids(uid, run_rows)
-    formal_sessions = formal_session_ids_for_runs(uid, run_rows)
     from .mybot_task_gate import task_approvals_for_runs
 
     approval_cards = task_approvals_for_runs(
@@ -842,10 +764,6 @@ def list_runs(
     )
     runs = []
     for row, proposal_id in bound:
-        session_id = (
-            formal_sessions.get(int(row["id"]))
-            or mybot_session_id(row["bot_id"], row["id"])
-        )
         bundled = deliveries.get(int(row["id"]), [])
         runs.append(
             _run_dict(
@@ -855,13 +773,11 @@ def list_runs(
                     int(row["id"]),
                     row["status"],
                     bundled=bundled,
-                    session_id=session_id,
                 ),
                 deliveries=deliveries_for_run(
                     int(row["id"]),
                     row["status"],
                     bundled=bundled,
-                    session_id=session_id,
                 ),
                 peer=peer_tips.get(int(row["id"])),
                 execution="expert" if int(row["id"]) in expert_ids else "local",
@@ -873,32 +789,6 @@ def list_runs(
         "runs": runs,
         "has_more": has_more,
     }
-
-
-@router.get("/{bot_id}/expert-calls/stats")
-def get_expert_call_stats(bot_id: int, user: dict = Depends(get_current_user)):
-    uid = _user_id(user)
-    with get_conn() as conn:
-        _own_bot(conn, uid, bot_id)
-    return expert_call_stats(user_id=uid, bot_id=int(bot_id))
-
-
-@router.get("/{bot_id}/expert-calls")
-def get_expert_calls(
-    bot_id: int,
-    user: dict = Depends(get_current_user),
-    limit: int = 30,
-    cursor: str | None = None,
-):
-    uid = _user_id(user)
-    with get_conn() as conn:
-        _own_bot(conn, uid, bot_id)
-    return list_expert_calls(
-        user_id=uid,
-        bot_id=int(bot_id),
-        limit=limit,
-        cursor=cursor,
-    )
 
 
 @router.get("/{bot_id}/memos")
@@ -1495,14 +1385,6 @@ def _accept_message(uid: int, bot_id: int, body: MessageIn, stored: str, fingerp
                 }
         if not _row_bool(bot, "enabled", True):
             raise HTTPException(status_code=409, detail="bot 已停用")
-        # Jev 降级后每一轮都留在本地 agent，未挂载专家不再挡对话。
-        # 回滚（MYBOT_JEV_DEMOTED=0）且关闭本地分流时，未挂载仍拒绝。
-        if (
-            not jev_demoted()
-            and not _row_bool(bot, "expert_mounted", True)
-            and not local_routing_enabled()
-        ):
-            raise HTTPException(status_code=409, detail="未开通专家")
         from .mybot_run_lifecycle import queued_lease_until
 
         if not table_columns(conn, "mybot_turn_state"):
@@ -1536,91 +1418,6 @@ async def _submit_message(uid: int, bot_id: int, body: MessageIn, stored: str, f
     accepted["status"] = await asyncio.to_thread(read_status)
     return accepted
 
-def _expert_visible_answer(envelope: dict) -> str:
-    """代理人回包里用户能看见的正文：reader markdown，否则导语。"""
-
-    payload = (envelope or {}).get("answer") or {}
-    if not isinstance(payload, dict):
-        return ""
-    lead = str(payload.get("text") or "")
-    return reader_markdown_from_cards(payload.get("cards"), lead)
-
-
-def _record_invest_session_outcome(
-    *,
-    user_id: int,
-    session_id: str,
-    user_text: str,
-    envelope: dict,
-) -> None:
-    """专家终态写入首页会话。解读气泡仍留在 mybot progress，不写进这份正文。"""
-
-    status = str((envelope or {}).get("status") or "")
-    ok = status in {"succeeded", "partial"}
-    finish_dispatch_invest_session(
-        user_id=user_id,
-        session_id=session_id,
-        user_text=user_text,
-        answer=_expert_visible_answer(envelope) if ok else "",
-        ok=ok,
-    )
-
-
-def _fail_minted_invest_session(
-    *,
-    user_id: int,
-    minted_session_id: str,
-    user_text: str,
-) -> None:
-    if not minted_session_id:
-        return
-    finish_dispatch_invest_session(
-        user_id=user_id,
-        session_id=minted_session_id,
-        user_text=user_text,
-        ok=False,
-    )
-
-
-def _expert_finish_values(envelope: dict) -> dict:
-    from .mybot_failure import (
-        FAILURE_INSUFFICIENT_POINTS,
-        failure_code_from_envelope,
-        insufficient_points_error_text,
-    )
-
-    status = str(envelope.get("status") or "")
-    answer = _expert_visible_answer(envelope)
-    error = envelope.get("error") or {}
-    if isinstance(error, dict):
-        error_text = str(error.get("detail") or error.get("code") or "")
-        code = str(error.get("code") or "")
-    else:
-        error_text = str(error or "")
-        code = ""
-    if status in {"succeeded", "partial"} and answer:
-        return {"status": status, "answer": answer, "error": error_text,
-                "diagnostics": ({"kind": "research_partial"},) if status == "partial" else ()}
-    if failure_code_from_envelope(envelope) == FAILURE_INSUFFICIENT_POINTS:
-        return {
-            "status": "failed",
-            "answer": "",
-            "error": insufficient_points_error_text(error_text or code or status),
-        }
-    if code:
-        error_text = f"{code}: {error_text}" if error_text and code not in error_text else (error_text or code)
-    return {"status": "failed", "error": error_text or status or "expert_internal"}
-
-
-def _finish_from_expert(run_id: int, envelope: dict) -> None:
-    _finish_run(run_id, **_expert_finish_values(envelope))
-
-
-async def _finish_from_expert_async(run_id: int, envelope: dict) -> None:
-    values = await asyncio.to_thread(_expert_finish_values, envelope)
-    await _finish_run_async(run_id, **values)
-
-
 def _normalize_message_attachments(attachments: list[dict], user_id: int) -> list[dict]:
     """附件种类以扩展名为准，不信客户端传来的 kind。"""
     out: list[dict] = []
@@ -1639,7 +1436,7 @@ def _normalize_message_attachments(attachments: list[dict], user_id: int) -> lis
     return out
 
 
-async def _execute_demoted_local_turn(
+async def _execute_local_turn(
     *,
     run_id: int,
     sink: RunEventSink,
@@ -1655,10 +1452,7 @@ async def _execute_demoted_local_turn(
     turn_origin: str = "message",
     schedule_requeue: bool = False,
 ) -> None:
-    """Jev 降级后的对话路径：只跑 mybot agent。
-
-    不调用到价预编译，不跑 embed / LLM shadow / CUTOVER，不自动开 ExpertCall。
-    """
+    """每一轮对话都只跑 mybot agent。"""
     history_pack = None
     if history_pack_enabled():
         try:
@@ -1671,11 +1465,7 @@ async def _execute_demoted_local_turn(
         except Exception:  # noqa: BLE001 - 近窗失败不得挡应答
             logger.exception("mybot history pack assemble failed run_id=%s", run_id)
             history_pack = None
-    record_jev_demoted_audit(run_id=int(run_id), text=text)
-    if history_pack is not None:
-        merge_history_pack_audit(int(run_id), history_pack)
-    symbols, market = extract_symbols(text)
-    decision = RouteDecision("local", "chat", "jev_demoted", symbols, market)
+    decision = local_decision(text)
     try:
         await sink.aopen(execution="local")
         local_prompt, image_paths = await _model_turn_prompt(
@@ -1782,13 +1572,7 @@ async def _execute_owned_mybot_run(run_id: int) -> None:
 
 
 async def _execute_mybot_run(run_id: int, sink: RunEventSink) -> None:
-    """执行已落库的运行。bot_id 只从这一行读取。
-
-    默认（Jev 已降级）每一轮只走 ``execute_local_turn``。不预编译到价，
-    不为分流调模型，也不自动 ``create_expert_call``。
-    ``MYBOT_JEV_DEMOTED=0`` 才恢复下面的关键词 / ROUTING / CUTOVER /
-    到价短路 / ExpertCall 入口。定时唤醒在两条路径上都留在本地。
-    """
+    """执行已落库的运行。bot_id 只从这一行读取；每一轮只走 ``execute_local_turn``。"""
     with get_conn() as conn:
         row = conn.execute(
             "SELECT r.id, r.user_id, r.bot_id, r.user_message, r.status, r.origin, "
@@ -1836,368 +1620,21 @@ async def _execute_mybot_run(run_id: int, sink: RunEventSink) -> None:
             )
         except Exception:  # noqa: BLE001 - @bot 投递失败不得挡住本轮回答
             logger.exception("peer mention dispatch failed run_id=%s", run_id)
-    # peer 往来留在本地 agent。不读 ROUTING / CUTOVER，也不因此打开 ExpertCall。
-    if controller is not None or jev_demoted() or peer_message:
-        await _execute_demoted_local_turn(
-            run_id=int(run_id),
-            sink=sink,
-            bot_id=bot_id,
-            user_id=user_id,
-            raw_message=raw_message,
-            text=text,
-            persona=persona,
-            bot_name=bot_name,
-            schedule_wake=schedule_wake,
-            peer_message=peer_message,
-            origin=origin,
-            turn_origin=turn_origin,
-            schedule_requeue=schedule_requeue,
-        )
-        return
-    if not schedule_wake:
-        # 仅回滚（MYBOT_JEV_DEMOTED=0）会走到这里。到价句在进专家之前本地编译。
-        # 关键词仍可能把「盯着 / 提醒我」标成 expert，但能编成 watch 的原话
-        # 不到 ExpertCall。点数不足也不会把提醒做成研报卡。
-        # 没有到价阈值的深度走势分析仍走原来的分流。
-        from .price_alert_compile import fulfill_price_alert_turn
-
-        fulfilled = fulfill_price_alert_turn(user_id, bot_id, text)
-        if fulfilled is not None:
-            await sink.aopen(execution="local")
-            if fulfilled.get("error"):
-                await _finish_run_async(run_id, status="failed", error=str(fulfilled["error"]))
-            else:
-                await _finish_run_async(
-                    run_id,
-                    status="succeeded",
-                    answer=str(fulfilled.get("answer") or ""),
-                )
-            await sink.aclose_from_row()
-            return
-    keyword_decision = None
-    live_destination = "expert"
-    exec_text = text
-    correction = None
-    if schedule_wake:
-        # 「提醒 / 定时」在交互分流里是 expert_deep。喝水这类到点提醒
-        # 若跟着走，会进 ExpertCall，再被人设或近窗焦点写成研报（例如黄金分析）。
-        symbols, market = extract_symbols(text)
-        keyword_decision = RouteDecision(
-            "local", "chat", "schedule_wake", symbols, market
-        )
-        live_destination = "local"
-        logger.info(
-            "mybot schedule wake stays local run_id=%s origin=%s",
-            run_id,
-            origin,
-        )
-    else:
-        try:
-            correction = resolve_route_correction(
-                text, bot_id=bot_id, user_id=user_id, run_id=int(run_id)
-            )
-        except Exception:  # noqa: BLE001 - 纠偏识别失败回退关键词
-            logger.exception("mybot route correction detect failed run_id=%s", run_id)
-            correction = None
-        if local_routing_enabled():
-            keyword_decision = classify_mybot_intent(text)
-            live_destination = keyword_decision.destination
-            logger.info(
-                "mybot route run_id=%s dest=%s intent=%s reason=%s",
-                run_id,
-                keyword_decision.destination,
-                keyword_decision.intent,
-                keyword_decision.reason,
-            )
-        if correction is not None:
-            live_destination = correction.live_destination
-            exec_text = correction.execution_text
-            logger.info(
-                "mybot route correction run_id=%s gold=%s source=%s dest=%s",
-                run_id,
-                correction.gold_route,
-                correction.source,
-                live_destination,
-            )
-    history_pack = None
-    extra_answers = correction_answers(correction) if correction else None
-    if history_pack_enabled():
-        try:
-            history_pack = assemble_history_pack(
-                user_id=user_id,
-                bot_id=bot_id,
-                before_run_id=int(run_id),
-                current_text=text,
-            )
-        except Exception:  # noqa: BLE001 - 近窗失败不得挡分流
-            logger.exception("mybot history pack assemble failed run_id=%s", run_id)
-            history_pack = None
-        if history_pack is not None:
-            extra_answers = dict(extra_answers or {})
-            extra_answers["history_pack"] = history_pack.as_audit()
-    on_mode_tip = ""
-    if schedule_wake:
-        # 不调用决策路由 / CUTOVER。否则 on 模式仍可能把这一拍升成专家。
-        live_destination = "local"
-        live_decision = keyword_decision or RouteDecision(
-            "local", "chat", "schedule_wake", (), None
-        )
-    else:
-        routed = maybe_record_shadow_decision(
-            run_id=run_id,
-            text=text,
-            bot_id=bot_id,
-            user_id=user_id,
-            live_destination=live_destination,
-            live_decision=keyword_decision,
-            persona=persona,
-            bot_name=bot_name,
-            corrected=correction is not None,
-            gold_route=correction.gold_route if correction else None,
-            extra_answers=extra_answers,
-        )
-        if correction is not None:
-            live_destination = correction.live_destination
-            apply_route_example(
-                correction, bot_id=bot_id, user_id=user_id, run_id=int(run_id)
-            )
-            symbols, market = extract_symbols(exec_text)
-            live_decision = RouteDecision(
-                correction.live_destination,
-                "correction",
-                correction.source,
-                symbols,
-                market,
-            )
-        elif local_routing_enabled():
-            live_destination = routed.destination
-            live_decision = keyword_decision
-            on_mode_tip = routed.tip
-        else:
-            live_decision = keyword_decision
-        if live_destination == "expert":
-            # 关键词 / JEV 只是专家候选。显式请专家会在门内直接放行。
-            from dataclasses import replace
-
-            candidate = routed
-            if routed.destination != live_destination:
-                candidate = replace(routed, destination=live_destination)
-            gated = confirm_expert_candidate(
-                candidate,
-                text=exec_text or text,
-                decision=live_decision,
-                corrected=correction is not None,
-                local_routing=local_routing_enabled(),
-                persona=persona,
-                bot_name=bot_name,
-                bot_id=bot_id,
-                user_id=user_id,
-                run_id=int(run_id),
-            )
-            if gated.destination != live_destination:
-                logger.info(
-                    "mybot expert gate run_id=%s dest=%s reason=%s",
-                    run_id,
-                    gated.destination,
-                    gated.reason,
-                )
-                annotate_expert_gate(int(run_id), gated)
-            live_destination = gated.destination
-            if gated.destination == "local" and gated.tip:
-                on_mode_tip = gated.tip
-    if history_pack is not None:
-        merge_history_pack_audit(int(run_id), history_pack)
-    if live_destination == "local":
-        try:
-            decision = live_decision or RouteDecision(
-                "local", "chat", "jev", (), None
-            )
-            # 本地回合把 runtime 的计划 / 工具 / 思考增量 / 正文增量推到 SSE。
-            await sink.aopen(execution="local")
-            local_prompt, image_paths = await _model_turn_prompt(
-                exec_text, raw_message, user_id
-            )
-            answer = await execute_local_turn(
-                decision,
-                user_id=user_id,
-                bot_id=bot_id,
-                text=local_prompt,
-                persona=persona,
-                bot_name=bot_name,
-                run_id=int(run_id),
-                history_pack=history_pack,
-                on_event=sink.handle,
-                image_paths=image_paths,
-                schedule_wake=schedule_wake,
-                peer_message=peer_message,
-                turn_origin=turn_origin,
-                schedule_requeue=schedule_requeue,
-            )
-        except Exception as exc:  # noqa: BLE001 - 运行失败要落成终态
-            from .mybot_failure import (
-                FAILURE_INSUFFICIENT_POINTS,
-                insufficient_points_error_text,
-            )
-            from .points import InsufficientPointsError
-
-            logger.exception("mybot local run failed run_id=%s", run_id)
-            if isinstance(exc, InsufficientPointsError):
-                await _finish_run_async(
-                    run_id,
-                    status="failed",
-                    error=insufficient_points_error_text(str(exc)),
-                )
-            else:
-                await _finish_run_async(run_id, status="failed", error=str(exc))
-            await sink.aclose_from_row()
-            return
-        local_status, local_error = getattr(answer, "status", "succeeded"), getattr(answer, "error", "")
-        local_diagnostics = getattr(answer, "diagnostics", ())
-        if on_mode_tip and on_mode_tip not in answer:
-            answer = f"{answer}\n\n{on_mode_tip}"
-        await _finish_run_async(run_id, status=local_status, answer=answer, error=local_error, diagnostics=local_diagnostics)
-        await sink.aclose_from_row()
-        return
-    system_extra = (
-        "你是用户在 mybot 里创建的一个 bot，只服务当前这条对话。"
-        "解释和盯盘，不替用户下单，不承诺收益。"
-        "如果用户明确要盯盘、到价、跌破、涨过、高于或低于某个价格，"
-        "或要盯均线、量能、MACD、KDJ、RSI、布林、换手、估值、贵金属六因子状态，"
-        "调用 create_bot_price_alert，不要调用 create_bot_schedule，"
-        "也不要只回确认话术、研报卡或提示词提案。"
-        "标的可以是 A 股、港股或美股代码（如 600519、00700.HK、AAPL、BRK.B），"
-        "也可以是伦敦金或伦敦银。"
-        "工具在用户确认前不会创建任务。对话里会渲染可点的确认卡；"
-        "返回 approval_required 时只转述条件，不要声称已经建好，"
-        "也不要让用户去自动化或任务列表里确认。"
-        "如果用户明确要定时提醒、周期任务或只提醒一次，调用 create_bot_schedule，"
-        "同样只提交确认卡。到点唤醒默认留在这个 bot 本地，创建时不要指定专家。"
-    )
-    recent_context = (
-        history_pack.expert_brief_context() if history_pack is not None else None
-    )
-    # 简报标的只从本轮问句解析。不把历史规则焦点或已存 H2 行填进 symbols。
-    try:
-        brief = await compose_dispatch_brief(
-            user_text=text,
-            exec_text=exec_text,
-            persona=persona,
-            bot_name=bot_name,
-            bot_id=bot_id,
-            user_id=user_id,
-            run_id=int(run_id),
-            recent_context=recent_context,
-            system_extra=system_extra,
-        )
-    except Exception:  # noqa: BLE001 - 简报层异常仍用模板派发
-        logger.exception("mybot dispatch brief crashed run_id=%s", run_id)
-        brief = fallback_dispatch_brief(
-            user_text=text,
-            exec_text=exec_text,
-            persona=persona,
-            bot_name=bot_name,
-            recent_context=recent_context or (),
-        )
-    await emit_progress_ack(
+    await _execute_local_turn(
         run_id=int(run_id),
-        phase=PHASE_DISPATCH,
-        user_text=text,
-        exec_text=exec_text,
+        sink=sink,
+        bot_id=bot_id,
+        user_id=user_id,
+        raw_message=raw_message,
+        text=text,
         persona=persona,
         bot_name=bot_name,
-        bot_id=bot_id,
-        user_id=user_id,
-        system_extra=system_extra,
+        schedule_wake=schedule_wake,
+        peer_message=peer_message,
+        origin=origin,
+        turn_origin=turn_origin,
+        schedule_requeue=schedule_requeue,
     )
-    # 专家研报的 token 流本轮不做。这里只标记 execution=expert，
-    # 阶段气泡仍由 progress_json 轮询；SSE 在终态补一条 done。
-    # 幂等键仍是 mybot:{bot}:{run}。session_id 换成首页投资会话 uuid，
-    # 让这一轮出现在 myfund 最近会话里。pill 仍按 expert_call 打开站内对话。
-    await sink.aopen(execution="expert")
-    expert_prompt, image_paths = await _model_turn_prompt(
-        brief.text, raw_message, user_id
-    )
-    idempotency_key = f"mybot:{bot_id}:{int(run_id)}"
-    invest_session_id, minted_session_id = resolve_dispatch_invest_session(
-        user_id=user_id,
-        bot_id=bot_id,
-        run_id=int(run_id),
-        title=text,
-        symbols=list(brief.symbols) or None,
-        idempotency_key=idempotency_key,
-    )
-    try:
-        result = await create_expert_call(
-            user_id=user_id,
-            bot_id=bot_id,
-            idempotency_key=idempotency_key,
-            input_kind="text",
-            input_text=expert_prompt,
-            session_id=invest_session_id,
-            message_id=int(run_id),
-            persona=(row["persona"] or "").strip() or None,
-            symbols=list(brief.symbols) or None,
-            system_extra=expert_dispatch_system_extra(system_extra, brief),
-            request_meta=brief_request_meta(brief),
-            image_paths=image_paths,
-        )
-    except ExpertCallError as exc:
-        from .mybot_failure import (
-            FAILURE_INSUFFICIENT_POINTS,
-            insufficient_points_error_text,
-        )
-
-        detail = f"{exc.code}: {exc.detail}"
-        if str(exc.code or "").strip().lower() == FAILURE_INSUFFICIENT_POINTS:
-            detail = insufficient_points_error_text(str(exc.detail or exc.code))
-        await _finish_run_async(run_id, status="failed", error=detail)
-        _fail_minted_invest_session(
-            user_id=user_id,
-            minted_session_id=minted_session_id,
-            user_text=text,
-        )
-        await sink.aclose_from_row()
-        return
-    except Exception as exc:  # noqa: BLE001 - 运行失败要落成终态
-        logger.exception("mybot run failed run_id=%s", run_id)
-        await _finish_run_async(run_id, status="failed", error=str(exc))
-        _fail_minted_invest_session(
-            user_id=user_id,
-            minted_session_id=minted_session_id,
-            user_text=text,
-        )
-        await sink.aclose_from_row()
-        return
-    envelope = result.envelope or {}
-    returned_session_id = str(envelope.get("session_id") or "")
-    release_unlinked_invest_session(
-        user_id=user_id,
-        minted=minted_session_id,
-        kept=returned_session_id,
-    )
-    envelope_status = str(envelope.get("status") or "")
-    if envelope_status in {"succeeded", "partial"}:
-        # 有回包时 complete 槽写成 bot 解读，不再另加一条「已经完成」。
-        await emit_progress_ack(
-            run_id=int(run_id),
-            phase=PHASE_COMPLETE,
-            user_text=text,
-            exec_text=exec_text,
-            persona=persona,
-            bot_name=bot_name,
-            bot_id=bot_id,
-            user_id=user_id,
-            agent_answer=_expert_visible_answer(envelope),
-            system_extra=system_extra,
-        )
-    await _finish_from_expert_async(run_id, envelope)
-    _record_invest_session_outcome(
-        user_id=user_id,
-        session_id=returned_session_id or invest_session_id,
-        user_text=text,
-        envelope=envelope,
-    )
-    await sink.aclose_from_row()
 
 
 def _finish_run(

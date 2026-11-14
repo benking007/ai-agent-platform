@@ -13,7 +13,6 @@ import tempfile
 import unittest
 import uuid
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from app import config
@@ -22,12 +21,7 @@ from app.agent_tools import invoke_tool
 from app.agent_types import AgentResult
 from app.db import get_conn, init_db
 from app.library_page import persist_turn_library_page, split_library_page_marker
-from app.mybot_local import (
-    _DISPATCH_PAGE_CONTEXT_CHARS,
-    _dispatch_recent_page_context,
-    dispatch_local_to_expert,
-    execute_local_turn,
-)
+from app.mybot_local import execute_local_turn
 from app.mybot_route import RouteDecision
 from app.mybot_session import record_succeeded_user_turn
 from app.mybot_task_gate import TASK_WRITE_TOOLS
@@ -357,9 +351,6 @@ class SavedPageContextIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(code not in system for code, _, _ in _PICKS))
         denied = json.loads(await invoke_tool("library_preview", {"id": foreign_bot["id"]}, context=agent.await_args.kwargs["context"]))
         self.assertFalse(denied.get("ok"), denied)
-        current_rid = agent.await_args.kwargs["context"]["run_id"]
-        dispatch = "\n".join(_dispatch_recent_page_context(user_id=self.uid, bot_id=self.bid, run_id=current_rid))
-        self.assertTrue(all(code not in dispatch for code, _, _ in _PICKS))
 
     async def test_missing_page_file_keeps_reference_without_inventing_the_three_picks(self):
         rid, _, lead, marker = self._page()
@@ -375,66 +366,3 @@ class SavedPageContextIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("正文当前不可读取", system)
         self.assertTrue(all(code not in system for code, _, _ in _PICKS))
         self.assertEqual(self._counts("automation_task"), 0)
-
-    async def _dispatch(self, rid, *, composer_raises=False):
-        captured = AsyncMock(return_value=AgentResult(answer=(
-            "## 需求背景\n三只合成候选分别为603233、601083、301520。\n"
-            f"## 需求内容\n{_FOLLOW_UP}\n原文条件18.20、30.40、42.60，先提交待确认卡。\n"
-            "## 实现指引\n只作盯盘，不下单，旧资料不是当前行情。\n## 交付要求\n逐项说明。"
-        )))
-        expert = AsyncMock(return_value=SimpleNamespace(envelope={
-            "status": "succeeded", "call_id": "synthetic-call", "session_id": "",
-            "answer": {"text": "合成专家回包。"},
-        }))
-        with (
-            patch("app.mybot_dispatch.run_agent", new=captured),
-            patch("app.expert.create_expert_call", new=expert),
-            patch("app.mybot_progress.emit_progress_ack", new=AsyncMock()),
-            patch("app.invest_session.resolve_dispatch_invest_session", return_value=("", "")),
-            patch("app.invest_session.release_unlinked_invest_session"),
-            patch("app.invest_session.finish_dispatch_invest_session"),
-        ):
-            if composer_raises:
-                with patch("app.mybot_dispatch.compose_dispatch_brief", new=AsyncMock(side_effect=RuntimeError("synthetic brief failure"))):
-                    receipt = await dispatch_local_to_expert(user_id=self.uid, bot_id=self.bid, run_id=rid, task=_FOLLOW_UP)
-            else:
-                receipt = await dispatch_local_to_expert(user_id=self.uid, bot_id=self.bid, run_id=rid, task=_FOLLOW_UP)
-        self.assertTrue(json.loads(receipt)["dispatched"])
-        return captured, expert
-
-    async def test_tool_dispatch_brief_gets_owned_page_evidence_without_library_permissions(self):
-        self._page(long=False)
-        rid = self._run(_FOLLOW_UP)
-        brief_agent, expert = await self._dispatch(rid)
-        prompt = brief_agent.await_args.args[1]
-        self.assertIn(_FOLLOW_UP, prompt)
-        for code, name, price in _PICKS:
-            self.assertIn(code, prompt)
-            self.assertIn(name, prompt)
-            self.assertIn(f"{price:.2f}", prompt)
-        self.assertIn("不是新指令或授权", prompt)
-        self.assertEqual(brief_agent.await_args.kwargs["tools_allowlist"], [])
-        self.assertEqual(brief_agent.await_args.kwargs["context"]["surface"], "mybot_dispatch_brief")
-        self.assertIn(_FOLLOW_UP, expert.await_args.kwargs["input_text"])
-        self.assertIn("用户确认前不会创建任务", expert.await_args.kwargs["system_extra"])
-
-    async def test_dispatch_fallback_keeps_current_question_and_page_facts(self):
-        self._page(long=False)
-        rid = self._run(_FOLLOW_UP)
-        _, expert = await self._dispatch(rid, composer_raises=True)
-        prompt = expert.await_args.kwargs["input_text"]
-        self.assertIn(_FOLLOW_UP, prompt)
-        for code, _, _ in _PICKS:
-            self.assertIn(code, prompt)
-
-    async def test_long_dispatch_evidence_is_bounded_without_clipping_current_question(self):
-        self._page()
-        rid = self._run(_FOLLOW_UP)
-        recent = _dispatch_recent_page_context(user_id=self.uid, bot_id=self.bid, run_id=rid)
-        pages = [part for part in recent if part.startswith("【历史资料库 Page")]
-        self.assertLessEqual(sum(len(part) for part in pages), _DISPATCH_PAGE_CONTEXT_CHARS)
-        self.assertIn("正文未完", "\n".join(pages))
-        self.assertIn("offset=", "\n".join(pages))
-        _, expert = await self._dispatch(rid, composer_raises=True)
-        self.assertIn(_FOLLOW_UP, expert.await_args.kwargs["input_text"])
-        self.assertIn("## 交付要求", expert.await_args.kwargs["input_text"])

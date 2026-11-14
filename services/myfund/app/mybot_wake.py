@@ -4,12 +4,9 @@
 调度器对带 bot_id 的到期任务调用 wake_scheduled_bot，不走自动化大管线。
 唤醒只插入 mybot_run 并交给 execute_mybot_run。任务说明仍写入
 ``user_message``，供这一拍的模型提示。origin 为 schedule / wake 时，这段说明
-不是用户发出的聊天，对话接口和近窗都不把它画成用户气泡。到点默认留在本地
-agent，不因「提醒 / 定时」等关键词自动进 ExpertCall。
+不是用户发出的聊天，对话接口和近窗都不把它画成用户气泡。
 
-投研类定时也由被唤醒的 bot 本地作答（可用行情等工具）。对话入口已降级 Jev：
-用户随后发来的消息同样进 mybot agent，不会自动 ``create_expert_call``。
-只有 ``MYBOT_JEV_DEMOTED=0`` 时，关键词 / ROUTING / CUTOVER 才重新分流。
+投研类定时也由被唤醒的 bot 本地作答（可用行情等工具）。
 
 守卫：
 - bot 必须 enabled
@@ -58,12 +55,7 @@ def visible_chat_user_text(origin: str | None, text: str | None) -> str:
 
 
 def wake_origin_stays_local(origin: str | None) -> bool:
-    """定时扫描和手动唤醒默认本地，不自动升级 ExpertCall。
-
-    交互消息（origin=message 或空）仍由 ``classify_mybot_intent`` 与
-    决策路由决定。关键词表里的「提醒」「定时」会把「提醒你喝水」判成
-    expert_deep，那条规则只适用于用户正在进行的对话，不适用于到点唤醒。
-    """
+    """定时扫描、手动唤醒和 webhook 触发的回合：说明不是用户发出的聊天。"""
     return str(origin or "").strip().lower() in _WAKE_ORIGINS
 
 

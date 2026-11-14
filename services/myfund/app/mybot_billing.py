@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""MyBot L1 本地 LLM 回合积分：与 ExpertCall 同一套 ensure / consume。"""
+"""MyBot L1 本地 LLM 回合积分：ensure / consume。"""
 from __future__ import annotations
 
 import logging

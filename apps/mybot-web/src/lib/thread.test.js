@@ -157,11 +157,6 @@ test('local answers do not invent a delivery pill', () => {
   assert.equal(items.some((item) => item.role === 'delivery'), false);
   assert.equal(normalizeDelivery(null), null);
   assert.equal(normalizeDelivery({ direction: 'to', agent: {} }), null);
-  const bareExpert = normalizeDelivery({
-    direction: 'from',
-    agent: { name: '麦复AI专家', kind: 'myfund_expert' },
-  });
-  assert.equal(bareExpert.agent.icon, 'https://myfund.work/favicon.svg');
   assert.equal(resolveAgentIcon({ kind: 'peer_bot', icon: '' }), '');
 });
 
@@ -507,12 +502,13 @@ test('failed replies with retained content carry failure status without hiding t
   }
 });
 
-test('deliveryOpenUrl keeps workbench query context', () => {
+test('deliveryOpenUrl returns the catalog URL without call context', () => {
   const url = deliveryOpenUrl({
-    call_id: 'exp_open',
-    agent: { open_url: 'https://myfund.work/' },
+    call_id: 'peer_open',
+    agent: { open_url: 'https://invstbot.com/42' },
   });
-  assert.equal(url, 'https://myfund.work/?expert_call_id=exp_open');
+  assert.equal(url, 'https://invstbot.com/42');
+  assert.equal(deliveryOpenUrl({ agent: {} }), '');
 });
 
 test('peer_bot tips show 已发消息给 and 投递未完成 without expert query params', () => {

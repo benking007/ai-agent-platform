@@ -255,7 +255,7 @@ waiting_proposal / confirmed / silent / no_hit
 
 纯到价提醒编译为 `watch.action=notify_only`（[ADR-0007](adr/0007-price-alert-notify-only.md)）：命中只发结构化提醒，不调模型。双向阈值拆成低于 / 高于两条链，文案写清方向。用户要写几句原因时仍用一条 `not_between` 加极短 Harness（`trigger_run`）。展示图仍由 `lower_graph` 展开，不把运行图写回 definition。
 
-到价原话在 `execute_mybot_run` 里、进入决策路由和 ExpertCall 之前本地编译。`MYBOT_DECISION_ROUTING` / `CUTOVER` 开关不变；关键词仍可能把「提醒」标成专家，但能编译的到价句不会只走 ExpertCall。深度走势分析（没有到价阈值）仍走专家。类 task 153 的半小时提示词盯盘只检测并给出一键迁移，确认前不改原任务。
+到价原话由本地 bot 回合通过 `create_bot_price_alert` 编译成 notify_only 任务；旧的决策路由与 ExpertCall 链路已下线，深度走势分析也在本地回合里完成。类 task 153 的半小时提示词盯盘只检测并给出一键迁移，确认前不改原任务。
 
 ### 9.2 通知内容
 

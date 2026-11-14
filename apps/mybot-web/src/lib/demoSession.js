@@ -239,7 +239,6 @@ export function installDemoSession() {
     },
   ];
   if (params.has('empty-bots')) bots.length = 0;
-  const DEMO_SHARE_SESSION_ID = 'c1a2b3c4-d5e6-4f78-9abc-def012345678';
   const runs = {
     1: [
       {
@@ -262,26 +261,17 @@ export function installDemoSession() {
         created_at: '09:18',
         user_message: '帮我写一份茅台深度研报',
         answer: REPORT,
-        execution: 'expert',
         delivery: {
           direction: 'from',
-          call_id: 'exp_demo',
+          call_id: 'peer_demo',
           status: 'succeeded',
           agent: {
-            name: '麦复AI专家',
-            kind: 'myfund_expert',
-            icon: 'https://myfund.work/favicon.svg',
-            open_url: `https://myfund.work/?expert_call_id=exp_demo&session_id=${DEMO_SHARE_SESSION_ID}`,
+            name: '持仓提醒',
+            kind: 'peer_bot',
+            icon: '',
+            open_url: 'https://invstbot.com/2',
           },
         },
-        progress_notes: [
-          { phase: 'dispatch', text: '分析已经交给麦复AI专家。' },
-          {
-            phase: 'complete',
-            kind: 'readout',
-            text: '我的看法是估值已经计入乐观预期，PE 在三年中枢上沿。风险是批价回落。下一步可以问跌破支撑后怎么看。',
-          },
-        ],
       },
       {
         id: 14,
@@ -746,12 +736,6 @@ export function installDemoSession() {
       bots[index] = { ...bots[index], ...body };
       return jsonResponse(bots[index]);
     }
-    if (/^\/api\/mybots\/[^/]+\/expert-calls\/stats$/.test(path) && method === 'GET') {
-      return jsonResponse({ in_progress: 0, completed: 1 });
-    }
-    if (/^\/api\/mybots\/[^/]+\/expert-calls(?:\?|$)/.test(path) && method === 'GET') {
-      return jsonResponse({ items: [] });
-    }
     if (/^\/api\/mybots\/[^/]+\/schedules$/.test(path) && method === 'GET') {
       const list = automationDemo ? automationTasks.filter((row) => String(row.bot_id) === path.split('/')[3]) : [];
       return jsonResponse({ items: list, enabled_count: list.filter((row) => row.enabled).length, notify_channels: [] });
@@ -762,47 +746,20 @@ export function installDemoSession() {
     if (/^\/api\/mybots\/[^/]+\/memos(?:\?|$)/.test(path) && method === 'GET') {
       return jsonResponse({ items: [], preview: null });
     }
-    const sessionMatch = path.match(/^\/api\/chat\/sessions\/([^/]+)$/);
-    if (sessionMatch && method === 'GET') {
-      const sid = decodeURIComponent(sessionMatch[1]);
-      if (sid === DEMO_SHARE_SESSION_ID) {
-        return jsonResponse({
-          id: sid,
-          messages: [
-            {
-              id: 101,
-              role: 'user',
-              content: '帮我写一份茅台深度研报',
-              created_at: '2026-10-27T00:38:00+08:00',
-            },
-            {
-              id: 102,
-              role: 'assistant',
-              content: REPORT,
-              created_at: '2026-10-27T00:39:00+08:00',
-            },
-          ],
-        });
-      }
-      return jsonResponse({ detail: 'session_not_found' }, 404);
-    }
-    if (path === '/api/shares' && method === 'POST') {
-      return jsonResponse({ token: 'cuz5_demo_share', url_path: '/share/cuz5_demo_share' });
-    }
     const threadMatch = path.match(/^\/api\/mybots\/([^/]+)\/deliveries\/([^/]+)\/thread$/);
     if (threadMatch && method === 'GET') {
       return jsonResponse({
         call_id: decodeURIComponent(threadMatch[2]),
         status: 'succeeded',
-        continuable: true,
+        continuable: false,
         agent: {
-          name: '麦复AI专家',
-          kind: 'myfund_expert',
-          icon: 'https://myfund.work/favicon.svg',
+          name: '持仓提醒',
+          kind: 'peer_bot',
+          icon: '',
+          open_url: 'https://invstbot.com/2',
         },
         messages: [
-          { id: 'brief', role: 'bot', kind: 'brief', text: '## 需求背景\n写一份茅台深度研报' },
-          { id: 'progress:dispatch', role: 'bot', kind: 'progress', phase: 'dispatch', text: '分析已经交给麦复AI专家。' },
+          { id: 'brief', role: 'bot', kind: 'brief', text: '帮我写一份茅台深度研报' },
           {
             id: 'reply',
             role: 'agent',
@@ -815,12 +772,6 @@ export function installDemoSession() {
               toc: ['结论', '估值', '资金', '风险'],
               markdown: REPORT,
             },
-          },
-          {
-            id: 'readout',
-            role: 'bot',
-            kind: 'readout',
-            text: '我的看法是估值已经计入乐观预期。风险是批价回落。下一步可以问跌破支撑后怎么看。',
           },
         ],
       });

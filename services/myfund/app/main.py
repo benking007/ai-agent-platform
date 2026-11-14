@@ -66,7 +66,6 @@ from .maintenance import router as maintenance_router
 from .models import router as models_router
 from .mybot_models import router as mybot_models_router
 from .user_llm import router as user_llm_router
-from .expert import router as expert_router
 from .mybot import router as mybot_router
 from .routine_webhooks import public_router as routine_hooks_router
 from .routine_webhooks import router as routine_webhooks_router
@@ -82,7 +81,6 @@ from .payment import router as payment_router
 from .proxy import close_http_client
 from .proxy import router as proxy_router
 from .scheduler import scheduler_loop
-from .mybot_route_admin import router as mybot_route_admin_router
 from .screen_badcase_admin import router as screen_badcase_admin_router
 from .share_routes import _active_share_title
 from .share_routes import router as share_router
@@ -656,7 +654,6 @@ INVSTBOT_ROUTES: tuple[tuple[APIRouter, str], ...] = (
     (mybot_search_router, ""),
     (mybot_memo_admin_router, ""),
     (connector_router, ""),
-    (expert_router, ""),
     (share_router, ""),  # 对话分享：鉴权管理 + token 公开只读
     (chat_gate_admin_router, ""),
     (harness_admin_router, ""),
@@ -675,7 +672,6 @@ INVSTBOT_ROUTES: tuple[tuple[APIRouter, str], ...] = (
     (skill_registry_router, ""),
     (hard_rules_router, ""),
     (screen_badcase_admin_router, ""),
-    (mybot_route_admin_router, ""),
     (subagent_admin_router, ""),
 )
 

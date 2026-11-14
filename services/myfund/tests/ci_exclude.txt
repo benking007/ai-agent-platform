@@ -24,7 +24,6 @@ tests/test_agent_prompt_templates.py
 tests/test_chat_research_budget_enforcement.py
 tests/test_data_platform_integration.py
 tests/test_data_platform_sso.py
-tests/test_expert_call.py
 tests/test_kaipanla_tool_output.py
 tests/test_library_page.py
 tests/test_micro_research_business_acceptance.py
@@ -46,9 +45,7 @@ tests/test_mybot_cancel_schedule.py
 tests/test_mybot_compaction_phase_budget.py
 tests/test_mybot_context_overflow_recovery.py
 tests/test_mybot_context_pipeline.py
-tests/test_mybot_dispatch_tool.py
 tests/test_mybot_history.py
-tests/test_mybot_jev_demote.py
 tests/test_mybot_legacy_cancel.py
 tests/test_mybot_legacy_cancel_mysql.py
 tests/test_mybot_library_tools.py

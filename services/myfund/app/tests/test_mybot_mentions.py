@@ -351,7 +351,7 @@ class InjectionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_mention_is_a_hint_not_a_tool_route(self):
         light = AsyncMock(return_value=AgentResult(answer="好"))
-        decision = RouteDecision("local", "chat", "jev_demoted", (), None)
+        decision = RouteDecision("local", "chat", "local_agent", (), None)
         with patch("app.mybot_models.resolve_mybot_model", return_value=SimpleNamespace(key="mybot_flash")), \
                 patch("app.agent_runtime.run_agent", new=light):
             await execute_local_turn(
