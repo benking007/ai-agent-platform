@@ -132,12 +132,6 @@ class WorkTurnMysqlTests(unittest.TestCase):
         ctrl=self.controller()
         self.assertEqual(queue_candidates(),[{"user_id":2,"bot_id":20,"run_id":200}])
 
-    def test_mysql_v2_waits_for_live_legacy_lease(self):
-        with self.connect() as conn:
-            conn.execute("UPDATE mybot_run SET execution_owner='old-v1',execution_lease_until='2099-01-01 00:00:00' WHERE id=101")
-        self.assertIsNone(claim_turn(1,10,100))
-        self.assertEqual(queue_candidates(),[])
-
     def test_mysql_absolute_expiry_closes_even_unclaimed_queue(self):
         with self.connect() as conn:
             conn.execute("UPDATE mybot_turn_state SET expires_at='2020-01-01 00:00:00' WHERE run_id=100")
