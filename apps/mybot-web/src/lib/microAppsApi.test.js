@@ -234,3 +234,18 @@ test('micro failure action follows the server lifecycle and stage timestamps bec
     for (const action of ['retry', 'edit_request', 'recharge', 'contact_admin', 'new_app']) assert.ok(copy.failureActions[action]);
   }
 });
+
+test('chat card previews the published version, else the latest private saved version', async () => {
+  const { microPreviewVersion } = await import('./microAppsApi.js');
+  assert.equal(microPreviewVersion({ latest_version: 3, published_version: 2 }), 2);
+  assert.equal(microPreviewVersion({ latest_version: 3, published_version: 0 }), 3);
+  assert.equal(microPreviewVersion({ latest_version: 0, published_version: 0 }), 0);
+  assert.equal(microPreviewVersion(null), 0);
+  for (const language of ['zh', 'en']) {
+    const copy = microCopy(language);
+    for (const phase of ['drafting', 'generating', 'validating', 'candidate', 'draft_saved', 'published', 'failed_retryable', 'failed_terminal', 'stopped', 'discarded']) {
+      assert.ok(copy.chatCard.phases[phase], `${language}:${phase}`);
+    }
+    assert.deepEqual(Object.keys(copy.publicPage).sort(), Object.keys(microCopy('zh').publicPage).sort());
+  }
+});

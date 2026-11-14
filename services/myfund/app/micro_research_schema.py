@@ -1,5 +1,5 @@
 """DDL shared by service startup and DBA-first migration scripts."""
-TABLES = ("micro_research_app", "micro_research_run", "micro_research_version", "micro_research_candidate", "micro_research_session", "micro_research_audit", "micro_research_rate")
+TABLES = ("micro_research_app", "micro_research_run", "micro_research_version", "micro_research_candidate", "micro_research_session", "micro_research_audit", "micro_research_rate", "micro_research_chat_card")
 
 
 def statements(mysql=False):
@@ -33,6 +33,9 @@ def statements(mysql=False):
         "micro_research_audit": f"""id VARCHAR(32) PRIMARY KEY, app_id VARCHAR(32) NOT NULL, user_id BIGINT NOT NULL,
             run_id VARCHAR(32), event VARCHAR(64) NOT NULL, details {text} NOT NULL, created_at VARCHAR(32) NOT NULL""",
         "micro_research_rate": "id VARCHAR(64) PRIMARY KEY, window_start BIGINT NOT NULL, request_count INTEGER NOT NULL",
+        "micro_research_chat_card": f"""id VARCHAR(32) PRIMARY KEY, user_id BIGINT NOT NULL, bot_id BIGINT NOT NULL,
+            chat_run_id BIGINT NOT NULL, app_id VARCHAR(32), intent VARCHAR(16) NOT NULL, prompt {text} NOT NULL,
+            created_at VARCHAR(32) NOT NULL""",
     }
     result = []
     for name, fields in columns.items():
@@ -41,12 +44,16 @@ def statements(mysql=False):
             fields += f", KEY idx_{name}_owner (user_id, created_at)"
         if name == "micro_research_run" and mysql:
             fields += ", KEY idx_micro_research_run_app (app_id, created_at), KEY idx_micro_research_run_lease (status, lease_expires_at)"
+        if name == "micro_research_chat_card" and mysql:
+            fields += ", KEY idx_micro_research_chat_card_run (user_id, chat_run_id)"
         result.append(f"CREATE TABLE IF NOT EXISTS {name} ({fields}){suffix}")
         if index and not mysql:
             result.append(f"CREATE INDEX IF NOT EXISTS idx_{name}_owner ON {name}(user_id, created_at)")
         if name == "micro_research_run" and not mysql:
             result.append("CREATE INDEX IF NOT EXISTS idx_micro_research_run_app ON micro_research_run(app_id, created_at)")
             result.append("CREATE INDEX IF NOT EXISTS idx_micro_research_run_lease ON micro_research_run(status, lease_expires_at)")
+        if name == "micro_research_chat_card" and not mysql:
+            result.append("CREATE INDEX IF NOT EXISTS idx_micro_research_chat_card_run ON micro_research_chat_card(user_id, chat_run_id)")
     return result
 
 

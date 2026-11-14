@@ -42,6 +42,8 @@ _MEMO_READS = ("memo_search",)
 _MEMO_WRITES = ("memo_save", "memo_update", "memo_delete")
 _LIBRARY_READS = ("library_list", "library_search", "library_preview")
 _LIBRARY_WRITES = ("library_save",)
+_MICRO_APP_READS = ("micro_app_list",)
+_MICRO_APP_WRITES = ("micro_app_card",)
 
 
 def _compose_allowlist(*, allow_task_writes: bool) -> list[str]:
@@ -69,14 +71,14 @@ def _compose_allowlist(*, allow_task_writes: bool) -> list[str]:
             names.append(name)
             seen.add(name)
     if allow_task_writes:
-        for name in _MEMO_WRITES:
+        for name in _MEMO_WRITES + _LIBRARY_WRITES:
             if name not in seen:
                 names.append(name)
                 seen.add(name)
-        for name in _LIBRARY_WRITES:
-            if name not in seen:
-                names.append(name)
-                seen.add(name)
+    for name in _MICRO_APP_READS + (_MICRO_APP_WRITES if allow_task_writes else ()):
+        if name not in seen:
+            names.append(name)
+            seen.add(name)
     if allow_task_writes:
         names += ["create_skill_draft", "update_skill_draft", "submit_skill_review", "list_bot_skill_drafts"]
     return names
@@ -121,6 +123,8 @@ class BotCatalogAllowlistTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(mybot_local._MEMO_WRITE_TOOLS, _MEMO_WRITES)
         self.assertEqual(mybot_local._LIBRARY_READ_TOOLS, _LIBRARY_READS)
         self.assertEqual(mybot_local._LIBRARY_WRITE_TOOLS, _LIBRARY_WRITES)
+        self.assertEqual(mybot_local._MICRO_APP_READ_TOOLS, _MICRO_APP_READS)
+        self.assertEqual(mybot_local._MICRO_APP_WRITE_TOOLS, _MICRO_APP_WRITES)
 
     def test_precious_metals_is_read_and_in_invest_not_automation(self):
         spec = TOOL_REGISTRY["quote_precious_metals"]
@@ -252,8 +256,10 @@ class BotCatalogAllowlistTests(unittest.IsolatedAsyncioTestCase):
                     self.assertNotIn(name, allow, name)
                 for name in _LIBRARY_READS:
                     self.assertIn(name, allow, name)
-                for name in _LIBRARY_WRITES:
+                for name in _LIBRARY_WRITES + _MICRO_APP_WRITES:
                     self.assertNotIn(name, allow, name)
+                for name in _MICRO_APP_READS:
+                    self.assertIn(name, allow, name)
                 self.assertIn("quote_precious_metals", allow)
                 self.assertIn("fin_data_query", allow)
                 self.assertTrue(

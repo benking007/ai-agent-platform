@@ -1392,3 +1392,31 @@ test('a running run still shows its pending task card', () => {
   assert.equal(bot.taskApprovals[0].title, '定时任务');
   assert.equal(status.role, 'status');
 });
+
+test('micro app cards from a run become a bot item even without answer text', async () => {
+  const { itemsForRun, microAppCardsFromRun } = await import('./thread.js');
+  const appId = 'a'.repeat(32);
+  const run = {
+    id: 9, status: 'succeeded', answer: '', user_message: '做个定投计算器',
+    micro_apps: [
+      { type: 'micro_app', card_id: 'c1', intent: 'show', app_id: appId,
+        app: { app_id: appId, title: '价格观察', summary: 's', phase: 'published', latest_version: 2, published_version: 2,
+               share_path: '/micro-share/tok_en-1', latest_run: { id: 'r', status: 'saved', lifecycle: { phase: 'draft_saved' } } } },
+      { type: 'micro_app', card_id: 'c2', intent: 'create', app_id: null, prompt: '定投计算器' },
+      { type: 'micro_app', card_id: 'c3', intent: 'show', app_id: 'b'.repeat(32), app: null, state: 'deleted' },
+      { type: 'micro_app', card_id: 'c4', intent: 'publish', app_id: appId },
+      { type: 'micro_app', card_id: 'c5', intent: 'show', app_id: appId, app: { app_id: appId, title: 'x', share_path: 'https://evil.example/x' } },
+      { type: 'other', card_id: 'c6', intent: 'show' },
+    ],
+  };
+  const cards = microAppCardsFromRun(run);
+  assert.deepEqual(cards.map((card) => card.cardId), ['c1', 'c2', 'c3', 'c5']);
+  assert.equal(cards[0].app.share_path, '/micro-share/tok_en-1');
+  assert.equal(cards[1].app, null);
+  assert.equal(cards[1].prompt, '定投计算器');
+  assert.equal(cards[2].deleted, true);
+  assert.equal(cards[3].app.share_path, '');
+  const bot = itemsForRun(run).find((item) => item.role === 'bot');
+  assert.equal(bot.microApps.length, 4);
+  assert.equal(microAppCardsFromRun({}).length, 0);
+});

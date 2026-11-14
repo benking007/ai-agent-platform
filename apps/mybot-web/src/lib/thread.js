@@ -412,6 +412,44 @@ export function readerFromCards(cards) {
   return null;
 }
 
+const MICRO_INTENTS = new Set(['show', 'create', 'edit']);
+const MICRO_APP_ID = /^[a-f0-9]{32}$/;
+const MICRO_SHARE_PATH = /^\/micro-share\/[A-Za-z0-9_-]{1,256}$/;
+
+function microAppView(app) {
+  if (!app || typeof app !== 'object' || !MICRO_APP_ID.test(String(app.app_id || ''))) return null;
+  const latest = app.latest_run && typeof app.latest_run === 'object' ? app.latest_run : null;
+  return {
+    app_id: String(app.app_id),
+    title: clip(app.title || '', TITLE_LIMIT),
+    summary: clip(app.summary || '', 280),
+    phase: String(app.phase || ''),
+    latest_version: Math.max(0, Number(app.latest_version) || 0),
+    published_version: Math.max(0, Number(app.published_version) || 0),
+    latest_run: latest ? { id: latest.id, status: String(latest.status || ''), error: latest.error || '', lifecycle: latest.lifecycle || null } : null,
+    share_path: MICRO_SHARE_PATH.test(String(app.share_path || '')) ? app.share_path : '',
+  };
+}
+
+/** run.micro_apps → cards the chat can render. Unknown shapes are dropped. */
+export function microAppCardsFromRun(run) {
+  const raw = Array.isArray(run?.micro_apps) ? run.micro_apps : [];
+  const cards = [];
+  for (const card of raw) {
+    if (!card || card.type !== 'micro_app' || !MICRO_INTENTS.has(card.intent) || !card.card_id) continue;
+    const app = card.app_id ? microAppView(card.app) : null;
+    if (card.intent !== 'create' && !app && card.state !== 'deleted') continue;
+    cards.push({
+      cardId: String(card.card_id),
+      intent: card.intent,
+      prompt: clip(card.prompt || '', 2000),
+      app,
+      deleted: card.state === 'deleted',
+    });
+  }
+  return cards;
+}
+
 export function allowsPageCard(run) {
   if (!run || typeof run !== 'object') return false;
   if (String(run.execution || '').toLowerCase() === 'expert') return true;
@@ -1147,7 +1185,8 @@ export function itemsForRun(run) {
   if (complete && !isReadout) items.push(progressBubble(complete));
   const answer = String(run?.answer || '').trim();
   const split = splitStructured(answer, run);
-  if (answer || (Array.isArray(run?.cards) && run.cards.length) || split.taskApprovals.length) {
+  const microApps = microAppCardsFromRun(run);
+  if (answer || (Array.isArray(run?.cards) && run.cards.length) || split.taskApprovals.length || microApps.length) {
     const botItem = {
       role: 'bot',
       text: split.text,
@@ -1157,6 +1196,7 @@ export function itemsForRun(run) {
     };
     if (status === 'failed' && answer) botItem.status = 'failed';
     if (split.taskApprovals.length) botItem.taskApprovals = split.taskApprovals;
+    if (microApps.length) botItem.microApps = microApps;
     items.push(withFollowUp(botItem, split.followUp));
     if (readout) items.push(progressBubble(readout));
     if (status === 'failed' && !answer) {

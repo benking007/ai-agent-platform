@@ -348,6 +348,20 @@ def _is_expert_execution(delivery: dict | None, execution: str | None) -> bool:
     return str(execution or "").strip().lower() == "expert"
 
 
+def _attach_micro_app_cards(uid: int, bot_id: int, runs: list[dict]) -> None:
+    """Live micro-app cards for each turn; a lookup failure never hides the history page."""
+    from .micro_research_chat import cards_for_runs
+
+    try:
+        cards = cards_for_runs(uid, bot_id, [run["id"] for run in runs])
+    except Exception:
+        logger.warning("micro app chat cards unavailable", exc_info=True)
+        return
+    for run in runs:
+        if cards.get(run["id"]):
+            run["micro_apps"] = cards[run["id"]]
+
+
 def _run_dict(
     row,
     task: dict | None = None,
@@ -785,6 +799,7 @@ def list_runs(
                 turn_plan=turn_plans.get(int(row["id"])),
             )
         )
+    _attach_micro_app_cards(uid, int(bot_id), runs)
     return {
         "runs": runs,
         "has_more": has_more,

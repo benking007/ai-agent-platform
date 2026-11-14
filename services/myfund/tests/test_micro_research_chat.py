@@ -1,0 +1,155 @@
+"""Micro-app cards attached to bot chat turns."""
+from __future__ import annotations
+
+import asyncio
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from app import config, micro_research_chat as chat, micro_research_store as store
+from app.db import get_conn
+from tests.micro_p1_fixtures import green_report
+
+USER_TURN = {"_surface": "mybot_local", "_user_id": 1, "_bot_id": 10, "_run_id": 501,
+             "_turn_trusted": True, "_turn_origin": "message", "_user_turn": True}
+
+
+class ChatCardTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.patches = [patch.object(config, "DB_ENGINE", "sqlite"),
+                        patch.object(config, "DB_PATH", str(Path(self.tmp.name) / "test.db")),
+                        patch.object(config, "MICRO_RESEARCH_DIR", Path(self.tmp.name) / "work", create=True)]
+        for item in self.patches:
+            item.start()
+        with get_conn() as conn:
+            conn.executescript("CREATE TABLE user(id INTEGER PRIMARY KEY); INSERT INTO user VALUES(1); INSERT INTO user VALUES(2);"
+                               "CREATE TABLE mybot(id INTEGER PRIMARY KEY,user_id INTEGER); INSERT INTO mybot VALUES(10,1); INSERT INTO mybot VALUES(20,2);")
+        self.app = store.create_app(1, "价格观察", "显示600570的行情", 10)
+
+    def tearDown(self):
+        for item in reversed(self.patches):
+            item.stop()
+        self.tmp.cleanup()
+
+    def _save(self, *, publish: bool):
+        from app.micro_research_tools import MicroWorkspace
+        run = store.create_run(1, self.app["id"])
+        path = Path(run["workspace"])
+        manifest = {"schema_version": 1, "title": "价格观察", "summary": "市场观察", "entry": "index.html",
+                    "layout": "adaptive", "permissions": ["quote"]}
+        (path / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False))
+        (path / "index.html").write_text("<!doctype html><html><head><title>t</title></head><body><main><h1>x</h1></main></body></html>")
+        fingerprint = MicroWorkspace(path).fingerprint()
+        self.assertTrue(store.claim_run(1, self.app["id"], run["id"]))
+        store.finish_run(1, self.app["id"], run["id"], "passed", self_test=green_report(fingerprint), artifact_hash=fingerprint)
+        saved = store.save_run(1, self.app["id"], run["id"])
+        return store.publish_version(1, self.app["id"], saved["latest_version"]) if publish else saved
+
+    def call(self, handler, **args):
+        return json.loads(asyncio.run(handler({**USER_TURN, **args})))
+
+    def test_show_card_reflects_live_app_and_shares_only_published(self):
+        self.assertTrue(self.call(chat._h_micro_app_card, intent="show", app_id=self.app["id"])["ok"])
+        card = chat.cards_for_runs(1, 10, [501])[501][0]
+        self.assertEqual(card["intent"], "show")
+        self.assertEqual(card["app"]["phase"], "drafting")
+        self.assertIsNone(card["app"]["share_path"])
+        self._save(publish=False)
+        card = chat.cards_for_runs(1, 10, [501])[501][0]
+        self.assertEqual((card["app"]["latest_version"], card["app"]["published_version"]), (1, 0))
+        self.assertEqual(card["app"]["phase"], "draft_saved")
+        self.assertIsNone(card["app"]["share_path"])
+        self._save(publish=True)
+        share = store.create_share(1, self.app["id"])
+        card = chat.cards_for_runs(1, 10, [501])[501][0]
+        self.assertEqual(card["app"]["phase"], "published")
+        self.assertEqual(card["app"]["share_path"], share["share_path"])
+        self.assertNotIn("prompt", card["app"])
+        self.assertNotIn("workspace", json.dumps(card))
+
+    def test_create_and_edit_are_proposals_that_spend_nothing(self):
+        created = self.call(chat._h_micro_app_card, intent="create", prompt="做一个定投计算器")
+        edited = self.call(chat._h_micro_app_card, intent="edit", app_id=self.app["id"], prompt="加一个刷新按钮")
+        self.assertIn("还没有开始", created["message"])
+        self.assertIn("还没有开始", edited["message"])
+        with get_conn() as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM micro_research_run").fetchone()[0], 0)
+        cards = chat.cards_for_runs(1, 10, [501])[501]
+        self.assertEqual([(card["intent"], card["prompt"]) for card in cards],
+                         [("create", "做一个定投计算器"), ("edit", "加一个刷新按钮")])
+        self.assertIsNone(cards[0]["app_id"])
+        self.assertNotIn("app", cards[0])
+
+    def test_validation_and_limits(self):
+        self.assertFalse(self.call(chat._h_micro_app_card, intent="create")["ok"])
+        self.assertFalse(self.call(chat._h_micro_app_card, intent="edit", prompt="x")["ok"])
+        self.assertFalse(self.call(chat._h_micro_app_card, intent="publish", app_id=self.app["id"])["ok"])
+        self.assertFalse(self.call(chat._h_micro_app_card, intent="show", app_id="0" * 32)["ok"])
+        self.assertFalse(self.call(chat._h_micro_app_card, intent="create", prompt="x" * 2001)["ok"])
+        first = self.call(chat._h_micro_app_card, intent="show", app_id=self.app["id"])
+        again = self.call(chat._h_micro_app_card, intent="show", app_id=self.app["id"])
+        self.assertTrue(again["duplicate"])
+        self.assertNotEqual(first.get("card_id"), None)
+        self.call(chat._h_micro_app_card, intent="create", prompt="a")
+        self.call(chat._h_micro_app_card, intent="create", prompt="b")
+        self.assertIn("最多", self.call(chat._h_micro_app_card, intent="create", prompt="c")["message"])
+        self.assertEqual(len(chat.cards_for_runs(1, 10, [501])[501]), 3)
+
+    def test_foreign_apps_surfaces_and_non_user_turns_are_refused(self):
+        other = store.create_app(2, "别人的", "x", 20)
+        self.assertFalse(self.call(chat._h_micro_app_card, intent="show", app_id=other["id"])["ok"])
+        self.assertIn("只能在当前 bot", asyncio.run(chat._h_micro_app_card({**USER_TURN, "_surface": "chat", "intent": "show"})))
+        wake = {**USER_TURN, "_user_turn": False, "_schedule_wake": True}
+        self.assertEqual(json.loads(asyncio.run(chat._h_micro_app_card({**wake, "intent": "create", "prompt": "x"})))["code"],
+                         "self_talk_forbidden")
+        self.assertEqual(chat.cards_for_runs(2, 20, [501]), {})
+        self.assertEqual(chat.cards_for_runs(1, 10, [501]), {})
+
+    def test_deleted_app_card_degrades(self):
+        self.call(chat._h_micro_app_card, intent="show", app_id=self.app["id"])
+        with get_conn() as conn:
+            conn.execute("UPDATE micro_research_app SET deleted_at='2026-11-14' WHERE id=?", (self.app["id"],))
+        card = chat.cards_for_runs(1, 10, [501])[501][0]
+        self.assertEqual(card["state"], "deleted")
+        self.assertIsNone(card["app"])
+
+    def test_list_tool_prefers_current_bot_and_filters(self):
+        store.create_app(1, "定投计算器", "计算定投", None)
+        listed = self.call(chat._h_micro_app_list)
+        self.assertEqual(listed["items"][0]["app_id"], self.app["id"])
+        self.assertEqual(listed["total"], 2)
+        filtered = self.call(chat._h_micro_app_list, query="定投")
+        self.assertEqual([item["title"] for item in filtered["items"]], ["定投计算器"])
+        self.assertNotIn("prompt", filtered["items"][0])
+
+    def test_run_history_attaches_cards(self):
+        from app import mybot
+        self.call(chat._h_micro_app_card, intent="show", app_id=self.app["id"])
+        runs = [{"id": 501}, {"id": 502}]
+        mybot._attach_micro_app_cards(1, 10, runs)
+        self.assertEqual(runs[0]["micro_apps"][0]["app_id"], self.app["id"])
+        self.assertNotIn("micro_apps", runs[1])
+        with patch("app.micro_research_chat.cards_for_runs", side_effect=RuntimeError("db down")):
+            runs = [{"id": 501}]
+            mybot._attach_micro_app_cards(1, 10, runs)
+        self.assertEqual(runs, [{"id": 501}])
+
+
+class AllowlistTests(unittest.TestCase):
+    def test_card_tool_only_on_user_turns(self):
+        from app.agent_tool_registry import TOOL_REGISTRY
+        from app.mybot_local import bot_chat_tool_allowlist
+        self.assertIn("micro_app_card", TOOL_REGISTRY)
+        user_turn = bot_chat_tool_allowlist(allow_task_writes=True)
+        wake_turn = bot_chat_tool_allowlist(allow_task_writes=False)
+        self.assertIn("micro_app_list", user_turn)
+        self.assertIn("micro_app_card", user_turn)
+        self.assertIn("micro_app_list", wake_turn)
+        self.assertNotIn("micro_app_card", wake_turn)
+
+
+if __name__ == "__main__":
+    unittest.main()
