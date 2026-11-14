@@ -60,6 +60,11 @@ export function microIsGenerating(run) { return ['queued', 'running'].includes(r
 export function microCanResume(run) { return microIsGenerating(run) && run?.recovery?.status === 'resumable' && run.recovery.resumable === true && Number(run.recovery.remaining_seconds) > 0; }
 export function microPassed(run) { return run?.status === 'passed'; }
 export function microCandidateRun(app) { return microPassed(app?.candidate_run) ? app.candidate_run : microPassed(app?.latest_run) ? app.latest_run : null; }
+/** Published version when there is one, otherwise the latest private saved version (owner only). */
+export function microPreviewVersion(app) {
+  const published = Number(app?.published_version || 0);
+  return published > 0 ? published : Math.max(0, Number(app?.latest_version || 0));
+}
 export function microHasVersion(app) { return Number(app?.latest_version || 0) > 0; }
 export function microPublishedVersion(app) { return Number(app?.published_version ?? app?.latest_version ?? 0); }
 export function microEditorState(app, mode) {

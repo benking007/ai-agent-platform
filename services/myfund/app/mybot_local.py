@@ -136,6 +136,9 @@ from .mybot_memo import MEMO_READ_TOOLS as _MEMO_READ_TOOLS
 from .mybot_memo import MEMO_WRITE_TOOLS as _MEMO_WRITE_TOOLS
 from .mybot_library import LIBRARY_READ_TOOLS as _LIBRARY_READ_TOOLS
 from .mybot_library import LIBRARY_WRITE_TOOLS as _LIBRARY_WRITE_TOOLS
+# 微投研卡片同理：列表每个 bot 回合可读，附卡片只在用户回合。
+from .micro_research_chat import MICRO_APP_READ_TOOLS as _MICRO_APP_READ_TOOLS
+from .micro_research_chat import MICRO_APP_WRITE_TOOLS as _MICRO_APP_WRITE_TOOLS
 
 
 def bot_chat_tool_allowlist(*, allow_task_writes: bool) -> list[str]:
@@ -181,6 +184,10 @@ def bot_chat_tool_allowlist(*, allow_task_writes: bool) -> list[str]:
         for name in _LIBRARY_WRITE_TOOLS:
             if name in seen:
                 continue
+            names.append(name)
+            seen.add(name)
+    for name in (*_MICRO_APP_READ_TOOLS, *(_MICRO_APP_WRITE_TOOLS if allow_task_writes else ())):
+        if name not in seen:
             names.append(name)
             seen.add(name)
     if allow_task_writes:

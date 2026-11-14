@@ -75,6 +75,17 @@ const zh = {
     recharge: '充值后可以再次生成。', contact_admin: '需要管理员处理后才能继续。', new_app: '可以新建一个应用继续。',
   },
   stageSeconds: '{seconds} 秒',
+  chatCard: {
+    label: '微投研', createTitle: '新建微投研', editTitle: '修改提议', start: '开始生成', startEdit: '开始修改',
+    proposalNote: '点击后才会开始生成，并按实际用量扣点。', preview: '预览', hidePreview: '收起预览', open: '打开',
+    share: '复制分享链接', shareCopied: '链接已复制', shareNeedsPublish: '发布后才能分享', deleted: '这个应用已删除',
+    previewUnavailable: '还没有可预览的已保存版本', version: 'v{version}',
+    phases: {
+      drafting: '草稿', generating: '生成中', validating: '验收中', candidate: '待保存', draft_saved: '私有草稿',
+      published: '已发布', failed_retryable: '可重试', failed_terminal: '未通过', stopped: '已停止', discarded: '已放弃',
+    },
+  },
+  publicPage: { copyLink: '复制链接', copied: '已复制', fullscreen: '全屏', exitFullscreen: '退出全屏', madeWith: '由 InvstBot 微投研生成', tryIt: '我也做一个' },
 };
 const en = {
   compacting: 'Compacting execution context', compactionCount: 'Historical context compacted {count} times', codingResources: 'Coding resource versions',
@@ -153,6 +164,17 @@ const en = {
     recharge: 'Top up points to generate again.', contact_admin: 'An administrator needs to fix this before you can continue.', new_app: 'Create a new app to continue.',
   },
   stageSeconds: '{seconds}s',
+  chatCard: {
+    label: 'Micro research', createTitle: 'New research app', editTitle: 'Suggested change', start: 'Start generating', startEdit: 'Start editing',
+    proposalNote: 'Nothing runs until you start it; points are charged by actual usage.', preview: 'Preview', hidePreview: 'Hide preview', open: 'Open',
+    share: 'Copy share link', shareCopied: 'Link copied', shareNeedsPublish: 'Publish to share', deleted: 'This app was deleted',
+    previewUnavailable: 'No saved version to preview yet', version: 'v{version}',
+    phases: {
+      drafting: 'Draft', generating: 'Generating', validating: 'Testing', candidate: 'Ready to save', draft_saved: 'Private draft',
+      published: 'Published', failed_retryable: 'Can retry', failed_terminal: 'Not passed', stopped: 'Stopped', discarded: 'Discarded',
+    },
+  },
+  publicPage: { copyLink: 'Copy link', copied: 'Copied', fullscreen: 'Full screen', exitFullscreen: 'Exit full screen', madeWith: 'Made with InvstBot micro research', tryIt: 'Make one' },
 };
 export const microCopy = (language) => language === 'en' ? en : zh;
 

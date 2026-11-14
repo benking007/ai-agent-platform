@@ -123,7 +123,7 @@ export function MicroRuntime({ app, publicToken, copy, onModify, onClose, onChan
   </>;
 }
 
-export default function MicroResearch({ botId, onClose }) {
+export default function MicroResearch({ botId, focus, onClose }) {
   const { language } = useTranslation();
   const copy = microCopy(language);
   const [items, setItems] = useState([]);
@@ -152,6 +152,22 @@ export default function MicroResearch({ botId, onClose }) {
     setEditor(microEditorState(app, mode));
   }
   const savedAndIdle = (app) => microHasVersion(app) && !unfinishedRun(app.latest_run);
+  const focusApplied = useRef(false);
+  useEffect(() => {
+    if (!focus || focusApplied.current || loading) return;
+    focusApplied.current = true;
+    if (focus.mode === 'create') { setEditor({ ...microEditorState(null, 'create'), draft: focus.prompt }); return; }
+    (async () => {
+      let app = items.find((item) => appId(item) === focus.appId);
+      if (!app) {
+        try { app = await microAppsApi.get(focus.appId); } catch (failure) { if (alive.current) setError(failure); return; }
+      }
+      if (!alive.current) return;
+      if (focus.mode === 'continue' && savedAndIdle(app)) setEditor({ ...microEditorState(app, 'continue'), draft: focus.prompt });
+      else if (microHasVersion(app)) setRuntime(app);
+      else openEditor(app);
+    })();
+  }, [focus, loading, items]);
   const activeApp = runtime ? items.find((app) => appId(app) === appId(runtime)) || runtime : null;
   const canModify = activeApp && !microIsGenerating(activeApp.latest_run);
   const anyGenerating = items.some((app) => microIsGenerating(app.latest_run));
@@ -194,7 +210,7 @@ export default function MicroResearch({ botId, onClose }) {
         </footer>
       </article>)}</div>}
     </SettingsModalFrame>
-    {editor ? <GenerationDialog key={`${appId(editor.app) || 'new'}:${editor.mode}:${runId(initialMicroRun(editor.app, editor.mode)) || ''}`} initial={editor.app} mode={editor.mode} baseVersion={editor.baseVersion} botId={botId} copy={copy} onClose={() => { setEditor(null); void load(); }} onChanged={() => { void load(); }} onOpenDraft={openEditor} onSaved={(app, failure) => { setEditor(null); setRuntimeError(failure || null); setRuntime(app); void load(); }} /> : null}
+    {editor ? <GenerationDialog key={`${appId(editor.app) || 'new'}:${editor.mode}:${runId(initialMicroRun(editor.app, editor.mode)) || ''}`} initial={editor.app} mode={editor.mode} baseVersion={editor.baseVersion} draft={editor.draft} botId={botId} copy={copy} onClose={() => { setEditor(null); void load(); }} onChanged={() => { void load(); }} onOpenDraft={openEditor} onSaved={(app, failure) => { setEditor(null); setRuntimeError(failure || null); setRuntime(app); void load(); }} /> : null}
     {activeApp ? <MicroRuntime app={activeApp} copy={copy} initialError={runtimeError} onChanged={(app) => { setRuntime(app); void load(); }} onClose={() => { setRuntime(null); setRuntimeError(null); void load(); }} onModify={canModify ? () => { setRuntime(null); openEditor(activeApp, 'continue'); } : undefined} /> : null}
     {deleting ? <SettingsModalFrame title={copy.removeTitle} closeLabel={copy.close} className="micro-layer micro-confirm-layer" onClose={() => { if (!deletingBusy) setDeleting(null); }} busy={deletingBusy}><p className="micro-description">{copy.removeBody}</p><div className="micro-button-row"><button type="button" className="micro-button" disabled={deletingBusy} onClick={() => setDeleting(null)}>{copy.cancel}</button><button type="button" className="micro-button primary" disabled={deletingBusy} onClick={remove}>{copy.confirmRemove}</button></div></SettingsModalFrame> : null}
   </>;

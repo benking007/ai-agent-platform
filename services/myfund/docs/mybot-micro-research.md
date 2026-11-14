@@ -69,6 +69,17 @@ MICRO_BROWSER_INTEGRATION=1 python -m pytest tests/test_micro_research_golden.py
 
 修改 `micro_research_validation.py`、`micro_research_requirements.py` 或 QA 运行器时必须跑真实浏览器版本；建议部署机每日定时运行并告警。
 
+## 对话卡片与分享
+
+Bot 对话里提到微投研时，助手可以附一张卡片（`app/micro_research_chat.py`，表 `micro_research_chat_card`）：
+
+- `micro_app_list`（只读，所有 bot 回合可用）列出当前用户的应用、发布版本和是否可分享。
+- `micro_app_card`（仅用户回合）附卡片，每轮最多 3 张：`show` 展示已有应用，`create` / `edit` 只生成「待确认」提案，不会启动生成或扣点；用户在卡片上点「开始生成 / 开始修改」后才进入正常的生成流程。`edit` 在同一 `app_id` 上产生新版本，版本链不变。
+
+卡片只存 `app_id` 与意图，`GET /api/mybot/bots/{id}/runs` 每次按当前状态回填 `micro_apps`（标题、阶段、版本、分享路径），应用删除后卡片显示为已删除。只有存在已发布版本且已开启分享时才返回 `share_path`；草稿永远不会出现在公开页。卡片支持行内预览（运行已发布版本，没有则运行最新保存版本，仅对所有者可见）、打开到微投研工作区、复制分享链接。
+
+公开页 `/micro-share/{token}` 只运行已发布版本，提供复制链接、全屏和「我也做一个」入口。
+
 ## 部署
 
 更新依赖与数据库（遵循既有 DBA-first 部署流程）：
