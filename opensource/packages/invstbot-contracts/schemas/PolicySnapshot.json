@@ -1,0 +1,149 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:invstbot:contracts:v1:PolicySnapshot",
+  "title": "PolicySnapshot",
+  "type": "object",
+  "properties": {
+    "surface": {
+      "$ref": "#/$defs/SurfacePolicy"
+    },
+    "tools": {
+      "$ref": "#/$defs/ToolPolicy"
+    },
+    "approval": {
+      "$ref": "#/$defs/ApprovalProfile"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "surface",
+    "tools"
+  ],
+  "$defs": {
+    "ApprovalMode": {
+      "type": "string",
+      "enum": [
+        "never",
+        "auto",
+        "ask"
+      ]
+    },
+    "ApprovalProfile": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "$ref": "#/$defs/ApprovalMode"
+        },
+        "allow": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "block": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "SubagentPolicy": {
+      "type": "string",
+      "enum": [
+        "allowed",
+        "limited",
+        "none"
+      ]
+    },
+    "SurfacePolicy": {
+      "type": "object",
+      "properties": {
+        "surface": {
+          "type": "string"
+        },
+        "interactive": {
+          "type": "boolean"
+        },
+        "default_approval": {
+          "$ref": "#/$defs/ApprovalMode"
+        },
+        "timeouts": {
+          "$ref": "#/$defs/TimeoutProfile"
+        },
+        "subagents": {
+          "$ref": "#/$defs/SubagentPolicy"
+        },
+        "max_children": {
+          "type": "integer"
+        },
+        "allow_external_write": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "surface",
+        "interactive",
+        "default_approval",
+        "timeouts",
+        "subagents"
+      ]
+    },
+    "TimeoutProfile": {
+      "type": "object",
+      "properties": {
+        "wall_sec": {
+          "type": "number"
+        },
+        "step_sec": {
+          "type": "number"
+        },
+        "tool_sec": {
+          "type": "number"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "wall_sec",
+        "step_sec",
+        "tool_sec"
+      ]
+    },
+    "ToolPolicy": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "tools": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "access": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "allow_external": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id"
+      ]
+    }
+  }
+}

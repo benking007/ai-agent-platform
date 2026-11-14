@@ -1,0 +1,65 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:invstbot:contracts:v1:RunEvent",
+  "title": "RunEvent",
+  "type": "object",
+  "properties": {
+    "kind": {
+      "$ref": "#/$defs/EventKind"
+    },
+    "run_id": {
+      "type": "string"
+    },
+    "trace_id": {
+      "type": "string"
+    },
+    "seq": {
+      "type": "integer"
+    },
+    "ts_ms": {
+      "type": "integer"
+    },
+    "parent_run_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "data": {
+      "type": "object",
+      "additionalProperties": {}
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "kind",
+    "run_id",
+    "trace_id",
+    "seq"
+  ],
+  "$defs": {
+    "EventKind": {
+      "type": "string",
+      "enum": [
+        "run_started",
+        "status_changed",
+        "thinking",
+        "answer_delta",
+        "answer",
+        "tool_started",
+        "tool_completed",
+        "approval_requested",
+        "approval_resolved",
+        "child_started",
+        "child_completed",
+        "usage",
+        "error",
+        "run_finished"
+      ]
+    }
+  }
+}
