@@ -16,10 +16,10 @@ export function initialMicroRun(app, mode) {
   return latest;
 }
 
-export default function GenerationDialog({ initial, mode = 'create', baseVersion, botId, copy, onClose, onSaved, onChanged, onOpenDraft }) {
+export default function GenerationDialog({ initial, mode = 'create', baseVersion, draft, botId, copy, onClose, onSaved, onChanged, onOpenDraft }) {
   const [app, setApp] = useState(initial || null);
   const [continuing, setContinuing] = useState(mode === 'continue');
-  const [prompt, setPrompt] = useState(mode === 'continue' || microPassed(initial?.latest_run) ? '' : (initial?.prompt || ''));
+  const [prompt, setPrompt] = useState(() => draft || (mode === 'continue' || microPassed(initial?.latest_run) ? '' : (initial?.prompt || '')));
   const [run, setRun] = useState(initialMicroRun(initial, mode));
   const [candidate, setCandidate] = useState(() => baseVersion ? null : microCandidateRun(initial));
   const [baseRunId, setBaseRunId] = useState(null);

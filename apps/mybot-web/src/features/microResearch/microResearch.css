@@ -146,8 +146,15 @@
 .micro-public-page { min-height: 100dvh; background: var(--surface); padding: 0 24px 24px; }
 .micro-public-header { max-width: 1200px; margin: 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 20px; min-height: 80px; color: var(--muted); font-size: 14px; }
 .micro-public-brand { display: inline-flex; align-items: center; gap: 9px; font-size: 20px; font-weight: 600; text-decoration: none; color: var(--ink); }
-.micro-standalone-runtime { display: flex; flex-direction: column; margin: 0 auto; width: min(100%, 1200px); height: calc(100dvh - 104px); min-height: 450px; border: 1px solid var(--line); border-radius: 20px; overflow: hidden; background: var(--surface); }
+.micro-standalone-runtime { display: flex; flex-direction: column; margin: 0 auto; width: min(100%, 1200px); height: calc(100dvh - 140px); min-height: 450px; border: 1px solid var(--line); border-radius: 20px; overflow: hidden; background: var(--surface); }
 .rail-micro-copy { display: none; }
+.micro-public-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-left: auto; }
+.micro-public-actions .micro-button { min-height: 36px; padding: 6px 14px; font-size: 13px; }
+.micro-public-stage { display: flex; flex-direction: column; }
+.micro-public-stage:fullscreen { background: var(--surface); }
+.micro-public-stage:fullscreen .micro-standalone-runtime { width: 100%; height: 100dvh; border: 0; border-radius: 0; }
+.micro-public-footer { max-width: 1200px; margin: 10px auto 0; display: flex; align-items: center; justify-content: center; gap: 10px; color: var(--muted); font-size: 13px; }
+.micro-public-footer a { color: var(--brand); font-weight: 600; text-decoration: none; }
 .rail-expanded .rail-foot { flex-wrap: wrap; }
 .rail-expanded .rail-foot > .micro-research-entry { order: -1; display: flex; align-items: center; justify-content: flex-start; gap: 10px; flex-basis: 100%; width: 100%; min-height: 42px; padding: 9px 12px; }
 .rail-expanded .rail-foot > .micro-research-entry.on { color: var(--brand-link); background: var(--brand-soft); }
@@ -186,6 +193,8 @@
   .micro-public-page { padding: 0; }
   .micro-public-header { min-height: 70px; padding: 0 16px; font-size: 12px; gap: 10px; }
   .micro-public-brand { font-size: 17px; }
-  .micro-standalone-runtime { height: calc(100dvh - 70px); min-height: 400px; border-left: 0; border-right: 0; border-bottom: 0; border-radius: 0; }
+  .micro-public-header > span { display: none; }
+  .micro-public-footer { padding: 0 16px 12px; }
+  .micro-standalone-runtime { height: calc(100dvh - 110px); min-height: 400px; border-left: 0; border-right: 0; border-bottom: 0; border-radius: 0; }
 }
 @media (prefers-reduced-motion: reduce) { .micro-spinner, .micro-skeleton span { animation: none; } }
