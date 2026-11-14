@@ -1,0 +1,1 @@
+{"schema_version": 1, "title": "估值速查", "summary": "输入 A 股代码，查看市盈率与营业收入。", "entry": "index.html", "layout": "adaptive", "permissions": ["basic_analysis"]}

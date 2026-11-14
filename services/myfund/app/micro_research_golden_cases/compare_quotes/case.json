@@ -1,0 +1,36 @@
+{
+  "id": "compare_quotes",
+  "category": "multi_quote_table",
+  "request": "对比招商银行、工商银行、平安银行的最新股价，按价格从高到低排序",
+  "expect": {"outcome": "pass"},
+  "test_assertions": [
+    {"selector": ".quote-row", "min_count": 3, "after": {"action": "click", "selector": "#refresh"}}
+  ],
+  "requirements": {
+    "schema_version": 1,
+    "goal": "比较多只银行股最新价并排序",
+    "functions": [{"id": "compare", "description": "展示三只股票价格并按价格降序排列"}],
+    "data_needs": [{"id": "quotes", "kind": "stock_quote", "description": "三只银行股公开行情"}],
+    "acceptance": [
+      {"id": "compare_normal", "function_id": "compare", "description": "价格绑定行情并按降序排列", "scenario": "normal", "actions": [],
+       "checks": [{"kind": "data_value", "selector": "#price-600036", "method": "quote", "field": "quote.price", "params": {"symbol": "600036", "market": "CN"}, "decimals": 2},
+                  {"kind": "data_value", "selector": "#price-000001", "method": "quote", "field": "quote.price", "params": {"symbol": "000001", "market": "CN"}, "decimals": 2},
+                  {"kind": "ordered", "selector": ".quote-row", "attribute": "data-value", "order": "desc", "min_count": 3}]},
+      {"id": "compare_refresh", "function_id": "compare", "description": "刷新重新读取全部行情", "scenario": "normal",
+       "actions": [{"action": "click", "selector": "#refresh"}],
+       "checks": [{"kind": "request", "method": "quote", "params": {"symbol": "601398", "market": "CN"}, "min_count": 2}]},
+      {"id": "compare_empty", "function_id": "compare", "description": "空行情显示暂不可用", "scenario": "empty", "actions": [],
+       "checks": [{"kind": "request", "method": "quote", "params": {"symbol": "600036", "market": "CN"}, "min_count": 1},
+                  {"kind": "text", "selector": "#price-600036", "text_contains": "暂不可用"}]},
+      {"id": "compare_missing", "function_id": "compare", "description": "价格缺失时提示部分缺失", "scenario": "missing", "actions": [],
+       "checks": [{"kind": "request", "method": "quote", "params": {"symbol": "600036", "market": "CN"}, "min_count": 1},
+                  {"kind": "text", "selector": "#status", "text_contains": "部分行情缺失"}]},
+      {"id": "compare_upstream_error", "function_id": "compare", "description": "全部失败时提示稍后刷新", "scenario": "upstream_error", "actions": [],
+       "checks": [{"kind": "request", "method": "quote", "params": {"symbol": "600036", "market": "CN"}, "min_count": 1},
+                  {"kind": "text", "selector": "#status", "text_contains": "稍后刷新"}]},
+      {"id": "compare_slow", "function_id": "compare", "description": "慢响应先显示加载中", "scenario": "slow", "actions": [],
+       "checks": [{"kind": "text", "selector": "#rows", "text_contains": "加载中", "phase": "initial"},
+                  {"kind": "data_value", "selector": "#price-600036", "method": "quote", "field": "quote.price", "params": {"symbol": "600036", "market": "CN"}, "decimals": 2}]}
+    ]
+  }
+}

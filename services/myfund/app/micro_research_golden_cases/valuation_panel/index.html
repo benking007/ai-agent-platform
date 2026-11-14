@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>估值速查</title>
+<style>
+  body { margin: 0; font: 16px/1.5 system-ui, sans-serif; color: #1a1a1a; background: #fff; }
+  main { padding: 16px; max-width: 720px; }
+  h1 { font-size: 20px; margin: 0 0 12px; }
+  .lookup { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 16px; }
+  label { font-size: 14px; color: #444; }
+  input { font-size: 16px; min-height: 40px; padding: 0 10px; border: 1px solid #ccc; border-radius: 8px; width: 140px; box-sizing: border-box; }
+  button { background: #F31549; color: #fff; border: 0; border-radius: 8px; min-height: 40px; padding: 0 16px; font-size: 15px; }
+  dl { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; margin: 0; }
+  dt { color: #555; }
+  dd { margin: 0; font-weight: 600; }
+  #status { color: #8a2b06; font-size: 14px; min-height: 21px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>估值速查</h1>
+  <div class="lookup">
+    <label for="symbol">股票代码</label>
+    <input id="symbol" name="symbol" value="600036" autocomplete="off" inputmode="numeric">
+    <button id="query" type="button" data-primary>查询</button>
+  </div>
+  <dl>
+    <dt>名称</dt><dd id="name">-</dd>
+    <dt>市盈率 (TTM)</dt><dd id="pe">加载中</dd>
+    <dt>营业收入</dt><dd id="revenue">加载中</dd>
+  </dl>
+  <p id="status" role="status"></p>
+</main>
+<script>
+const $ = (selector) => document.querySelector(selector);
+const metric = (module, index) => {
+  const value = module && Array.isArray(module.metrics) && module.metrics[index] ? module.metrics[index].value : undefined;
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+};
+async function load(symbol) {
+  $('#pe').setAttribute('aria-busy', 'true');
+  $('#status').textContent = '';
+  try {
+    const data = await invstbotMicro.basicAnalysis({ symbol, market: 'CN' });
+    const modules = (data && data.modules) || {};
+    const pe = metric(modules.valuation, 0);
+    const revenue = metric(modules.fundamentals, 0);
+    $('#name').textContent = (data && data.instrument && data.instrument.name) || symbol;
+    $('#pe').textContent = pe === null ? '暂无' : pe.toFixed(2);
+    $('#revenue').textContent = revenue === null ? '暂无' : revenue.toFixed(2) + ' 亿元';
+  } catch (error) {
+    $('#pe').textContent = '暂无';
+    $('#revenue').textContent = '暂无';
+    $('#status').textContent = '分析数据暂不可用，请稍后再试';
+  } finally {
+    $('#pe').removeAttribute('aria-busy');
+  }
+}
+function submit() {
+  const symbol = $('#symbol').value.trim().toUpperCase();
+  if (/^[A-Z0-9.]{1,12}$/.test(symbol)) load(symbol);
+  else $('#status').textContent = '请输入有效的股票代码';
+}
+$('#query').addEventListener('click', submit);
+$('#symbol').addEventListener('keydown', (event) => { if (event.key === 'Enter') submit(); });
+load('600036');
+</script>
+</body>
+</html>

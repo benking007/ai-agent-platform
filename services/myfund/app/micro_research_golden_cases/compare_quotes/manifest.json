@@ -1,0 +1,1 @@
+{"schema_version": 1, "title": "银行股价格对比", "summary": "并排比较三只银行股最新价，按价格从高到低排序。", "entry": "index.html", "layout": "adaptive", "permissions": ["quote"]}
