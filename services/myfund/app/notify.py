@@ -333,6 +333,16 @@ def smtp_target_error(host: str, port: Optional[int] = None) -> Optional[str]:
     return None
 
 
+def _webhook_client(timeout: float) -> httpx.Client:
+    """用户填写的 webhook：连接时按校验过的公网 IP 建立，挡住保存后的 DNS rebinding。"""
+
+    if _notify_private_targets_allowed():
+        return httpx.Client(timeout=timeout)
+    from . import net_guard
+
+    return httpx.Client(timeout=timeout, transport=net_guard.pinned_sync_transport())
+
+
 def _host_is_private_target(host: str, port: Optional[int]) -> bool:
     """解析不了的主机不在这里拦（避免 DNS 抖动阻塞保存），交给真正发送时报错；
     发送前会再校验一次，解析到内网即拒绝。"""
@@ -680,7 +690,7 @@ class FeishuWebhookAdapter:
             payload["timestamp"] = ts
             payload["sign"] = feishu_webhook_sign(ts, secret)
         try:
-            with httpx.Client(timeout=10.0) as client:
+            with _webhook_client(10.0) as client:
                 resp = client.post(webhook, json=payload)
             body: Any
             try:
@@ -731,7 +741,7 @@ class DingtalkWebhookAdapter:
             "text": {"content": message.text() or message.title},
         }
         try:
-            with httpx.Client(timeout=10.0) as client:
+            with _webhook_client(10.0) as client:
                 resp = client.post(url, json=payload)
             try:
                 body = resp.json()

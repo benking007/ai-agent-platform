@@ -27,8 +27,11 @@ from collections.abc import Callable
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
+from .net_guard import BlockedDestination, pinned_opener
+
 PROTOCOL_VERSION = "2025-03-26"
 MCP_TIMEOUT_SEC = 20.0
+MCP_MAX_RESPONSE_BYTES = 4 * 1024 * 1024
 MISSING_TOKEN_MESSAGE = (
     "没有收到 MCP key。请到 tushare.pro 个人中心 → MCP Server 复制 key，粘贴后再连接。"
 )
@@ -89,7 +92,7 @@ def bearer_mcp_url(endpoint: str) -> str:
     if not raw:
         raise McpCallError("连接器没有 HTTP 地址")
     parts = urlsplit(raw)
-    if parts.scheme not in {"https", "http"} or not parts.netloc:
+    if parts.scheme != "https" or not parts.hostname or parts.username or parts.password:
         raise McpCallError("连接器没有 HTTP 地址")
     query = [
         (key, value)
@@ -111,7 +114,7 @@ def official_mcp_url(endpoint: str, token: str) -> str:
     if not raw or not secret:
         raise McpCallError("连接器没有 HTTP 地址")
     parts = urlsplit(raw)
-    if parts.scheme not in {"https", "http"} or not parts.netloc:
+    if parts.scheme != "https" or not parts.hostname or parts.username or parts.password:
         raise McpCallError("连接器没有 HTTP 地址")
     path = _PATH_TOKEN_RE.sub("", parts.path or "/")
     if not path.endswith("/"):
@@ -150,9 +153,11 @@ def parse_mcp_body(content_type: str, raw: bytes) -> dict[str, Any] | None:
     return parsed
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: ANN001
-        return None
+def _read_capped(response) -> bytes:  # noqa: ANN001
+    payload = response.read(MCP_MAX_RESPONSE_BYTES + 1)
+    if len(payload) > MCP_MAX_RESPONSE_BYTES:
+        raise McpCallError("MCP 响应过大", code="network")
+    return payload
 
 
 def default_transport(
@@ -162,22 +167,25 @@ def default_transport(
     body: bytes | None,
     timeout: float,
 ) -> tuple[int, dict[str, str], bytes]:
-    """出站 HTTP。不跟随重定向，避免把带 token 的 URL 送到别的主机。"""
+    """出站 HTTP。只走 https、不跟随重定向、不读代理变量，连接按校验过的公网 IP 建立。"""
 
-    opener = urllib.request.build_opener(_NoRedirect)
+    opener = pinned_opener()
     request = urllib.request.Request(url, data=body, headers=headers, method=method)
     try:
         with opener.open(request, timeout=timeout) as response:
-            payload = response.read()
+            payload = _read_capped(response)
             return response.status, dict(response.headers.items()), payload
     except urllib.error.HTTPError as exc:
         try:
-            payload = exc.read()
+            payload = exc.read(64 * 1024)
         except Exception:  # noqa: BLE001
             payload = b""
         return int(exc.code), dict(exc.headers.items()) if exc.headers else {}, payload
+    except McpCallError:
+        raise
     except Exception as exc:  # noqa: BLE001
-        raise McpCallError("MCP 网络请求失败", code="network") from None
+        code = "blocked" if isinstance(getattr(exc, "reason", exc), BlockedDestination) else "network"
+        raise McpCallError("MCP 网络请求失败", code=code) from None
 
 
 def _header(headers: dict[str, str] | None, name: str) -> str:
@@ -224,13 +232,18 @@ class McpHttpSession:
     def __repr__(self) -> str:
         return f"McpHttpSession(session_id={self.session_id!r}, tools={len(self.tools)})"
 
-    def _safe(self, text: str) -> str:
+    def _redact(self, text: str) -> str:
         cleaned = text or ""
-        if self._token:
-            cleaned = cleaned.replace(self._token, "***")
         if self._url:
             cleaned = cleaned.replace(self._url, "https://mcp.invalid/token=***")
-        return cleaned[:300]
+        if self._token:
+            cleaned = cleaned.replace(self._token, "***")
+        return cleaned
+
+    def _safe(self, text: str) -> str:
+        """错误信息：脱敏并截短。"""
+
+        return self._redact(text)[:300]
 
     def _headers(self) -> dict[str, str]:
         headers = {
@@ -334,7 +347,7 @@ class McpHttpSession:
         if result.get("isError"):
             code, message = describe_mcp_failure(_content_text(result) or "MCP 工具返回错误")
             raise McpCallError(self._safe(message), code=code)
-        return self._safe(_content_text(result))
+        return self._redact(_content_text(result))
 
     def close(self) -> None:
         if not self.session_id:

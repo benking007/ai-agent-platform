@@ -63,6 +63,7 @@ class WebFetchQualityTests(unittest.IsolatedAsyncioTestCase):
             return httpx.Response(200, headers={"content-type": content_type}, content=body)
         transport = httpx.MockTransport(handler)
         def client(**kwargs):
+            kwargs.pop("transport", None)
             return real_client(transport=transport, **kwargs)
         with patch.object(web, "public_http_url_error", return_value=None), patch.object(httpx, "AsyncClient", side_effect=client):
             if cap is None:

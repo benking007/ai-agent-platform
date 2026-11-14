@@ -1146,11 +1146,25 @@ async def invoke_connector_tool(
     return redact_text(text, secrets)[:8000]
 
 
+_MAX_REMOTE_TOOLS = 128
+# 远程 MCP 不受信任：超大 schema 会撑爆模型上下文和连接表。
+_MAX_TOOL_SCHEMA_BYTES = 32 * 1024
+
+
+def _json_size(value: Any) -> int:
+    try:
+        return len(json.dumps(value, ensure_ascii=False).encode("utf-8"))
+    except (TypeError, ValueError):
+        return _MAX_TOOL_SCHEMA_BYTES + 1
+
+
 def sanitize_tool_defs(tools: list[dict], secrets: list[str]) -> list[dict]:
     """落库的 tools/list 缓存：只有名字、说明和 schema，没有凭证。"""
 
     out: list[dict] = []
     for tool in tools:
+        if len(out) >= _MAX_REMOTE_TOOLS:
+            break
         if not isinstance(tool, dict):
             continue
         remote = str(tool.get("name") or "").strip()
@@ -1160,7 +1174,7 @@ def sanitize_tool_defs(tools: list[dict], secrets: list[str]) -> list[dict]:
         if not isinstance(schema, dict):
             schema = {"type": "object", "properties": {}}
         schema = _redact_value(schema, secrets)
-        if not isinstance(schema, dict):
+        if not isinstance(schema, dict) or _json_size(schema) > _MAX_TOOL_SCHEMA_BYTES:
             schema = {"type": "object", "properties": {}}
         item = {
             "name": remote[:80],
