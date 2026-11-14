@@ -11,7 +11,7 @@ from unittest.mock import patch
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from app import routine_webhooks
+from app import config, routine_webhooks
 from app.auth import get_current_user
 from app.db import get_conn, init_db
 from app.mybot_task_gate import describe_turn
@@ -30,6 +30,7 @@ class RoutineWebhookTests(unittest.TestCase):
         init_db()
 
     def setUp(self):
+        self.enterContext(patch.object(config, "KEY_ENC_KEY", "routine-webhook-test-key"))
         with get_conn() as conn:
             self.uid = int(conn.execute(
                 "INSERT INTO user(username,password_hash) VALUES(?,'unused')",
