@@ -9,7 +9,6 @@ from unittest.mock import patch
 from fastapi import HTTPException
 
 from app.db import get_conn, init_db, transaction_scope
-from app.mybot_run_lifecycle import cancel_legacy_run
 from app.mybot_turn_store import control_turn, ensure_turn
 from app.mybot_wake import finalize_schedule_wake, prepare_wake, prevent_cancelled_one_shot
 
@@ -44,52 +43,44 @@ class CancelScheduleTests(unittest.TestCase):
         with get_conn() as conn:
             return dict(conn.execute("SELECT * FROM automation_task WHERE id=?", (tid,)).fetchone())
 
-    def cancel(self, rid, version):
-        if version == "legacy":
-            return cancel_legacy_run(self.uid, self.bid, rid)
+    def cancel(self, rid):
         ensure_turn(self.uid, self.bid, rid, text="scheduled", origin="schedule")
         return control_turn(self.uid, self.bid, rid, "cancel", expected_plan_version=1,
             client_request_id="cancel-" + str(rid))
 
     def test_once_cancel_is_atomic_persistent_and_not_woken_again(self):
-        for version in ("legacy", "v2"):
-            with self.subTest(version=version):
-                tid = self.task()
-                rid = self.wake(tid)["run_id"]
-                self.cancel(rid, version)
-                self.assertEqual(self.task_row(tid)["enabled"], 0)
-                self.assertEqual(self.task_row(tid)["status"], "paused")
-                with self.assertRaises(HTTPException) as caught:
-                    self.wake(tid)
-                self.assertEqual(caught.exception.status_code, 409)
+        tid = self.task()
+        rid = self.wake(tid)["run_id"]
+        self.cancel(rid)
+        self.assertEqual(self.task_row(tid)["enabled"], 0)
+        self.assertEqual(self.task_row(tid)["status"], "paused")
+        with self.assertRaises(HTTPException) as caught:
+            self.wake(tid)
+        self.assertEqual(caught.exception.status_code, 409)
 
     def test_repeat_cancel_closes_current_slot_but_allows_future_execution(self):
-        for version in ("legacy", "v2"):
-            with self.subTest(version=version):
-                tid = self.task("repeat")
-                rid = self.wake(tid)["run_id"]
-                self.cancel(rid, version)
-                self.assertEqual(self.task_row(tid)["enabled"], 1)
-                with get_conn() as conn:
-                    active = conn.execute("SELECT COUNT(*) AS n FROM automation_run WHERE task_id=? AND status='running'", (tid,)).fetchone()
-                self.assertEqual(active["n"], 0)
-                future = self.wake(tid)
-                self.assertFalse(future["skipped"])
-                self.assertNotEqual(future["run_id"], rid)
+        tid = self.task("repeat")
+        rid = self.wake(tid)["run_id"]
+        self.cancel(rid)
+        self.assertEqual(self.task_row(tid)["enabled"], 1)
+        with get_conn() as conn:
+            active = conn.execute("SELECT COUNT(*) AS n FROM automation_run WHERE task_id=? AND status='running'", (tid,)).fetchone()
+        self.assertEqual(active["n"], 0)
+        future = self.wake(tid)
+        self.assertFalse(future["skipped"])
+        self.assertNotEqual(future["run_id"], rid)
 
     def test_duplicate_cancel_and_late_finalizer_do_not_disable_reenabled_plan(self):
-        for version in ("legacy", "v2"):
-            with self.subTest(version=version):
-                tid = self.task()
-                rid = self.wake(tid)["run_id"]
-                self.cancel(rid, version)
-                with get_conn() as conn:
-                    conn.execute("UPDATE automation_task SET enabled=1,status='active',schedule_value='10:00' WHERE id=?", (tid,))
-                self.cancel(rid, version)
-                finalize_schedule_wake(rid, "cancelled")
-                self.assertEqual(self.task_row(tid)["enabled"], 1)
-                self.assertEqual(self.task_row(tid)["schedule_value"], "10:00")
-                self.assertFalse(self.wake(tid)["skipped"])
+        tid = self.task()
+        rid = self.wake(tid)["run_id"]
+        self.cancel(rid)
+        with get_conn() as conn:
+            conn.execute("UPDATE automation_task SET enabled=1,status='active',schedule_value='10:00' WHERE id=?", (tid,))
+        self.cancel(rid)
+        finalize_schedule_wake(rid, "cancelled")
+        self.assertEqual(self.task_row(tid)["enabled"], 1)
+        self.assertEqual(self.task_row(tid)["schedule_value"], "10:00")
+        self.assertFalse(self.wake(tid)["skipped"])
 
     def test_wrong_owner_or_bot_and_nonschedule_origin_never_disable_task(self):
         own_task = self.task()

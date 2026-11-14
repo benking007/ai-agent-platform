@@ -22,7 +22,6 @@ from unittest.mock import AsyncMock, patch
 
 from app.agent_types import AgentEvent, AgentResult
 from app.db import get_conn, init_db
-from app.mybot import execute_mybot_run
 from app.tests import set_points_balance
 from app.mybot_dispatch import (
     BRIEF_VERSION,
@@ -79,6 +78,13 @@ def _finish_run(run_id: int, answer: str = "ok") -> None:
             "finished_at = CURRENT_TIMESTAMP WHERE id = ?",
             (answer, int(run_id)),
         )
+
+
+async def execute_mybot_run(run_id):
+    """Drive the MYBOT_JEV_DEMOTED=0 routing branch directly; WorkTurn always runs local."""
+    from app import mybot
+    from app.mybot_stream import RunEventSink
+    await mybot._execute_mybot_run(int(run_id), RunEventSink(int(run_id)))
 
 
 class _ExpertResult:

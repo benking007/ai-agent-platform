@@ -35,7 +35,7 @@ class WorkTurnIntegrationTests(unittest.IsolatedAsyncioTestCase):
         cls.addClassCleanup(cls.temp.cleanup)
         root = Path(cls.temp.name)
         settings = patch.multiple(config, DB_ENGINE="sqlite", DB_PATH=str(root / "turn.db"),
-            UPLOAD_DIR=str(root / "uploads"), MYBOT_WORK_TURN_ENABLED=True, MYBOT_WORK_TURN_BOT_IDS="")
+            UPLOAD_DIR=str(root / "uploads"))
         settings.start(); cls.addClassCleanup(settings.stop)
         env=patch.dict(os.environ,{"MYBOT_HISTORY_SUMMARY_LLM":"0", "MYBOT_SESSION_TRANSCRIPT":"1", "MYBOT_HISTORY_PACK":"1"})
         env.start(); cls.addClassCleanup(env.stop)
@@ -173,24 +173,14 @@ class WorkTurnIntegrationTests(unittest.IsolatedAsyncioTestCase):
         for name in ("publish_run_finished_for","persist_history_focus","record_succeeded_user_turn","schedule_history_summary_refresh","_persist_run_proposal"):
             self.assertEqual(self.side_effects[name].call_count,1,name)
 
-    async def test_pinned_turn_still_executes_after_feature_rollback(self):
-        accepted=await self.post(); rid=accepted["run_id"]
-        async def run(rid,sink):
-            ctrl=current_turn_controller(); b=ctrl.start_task("respond")
-            ctrl.finish_task(b,{"status":"completed"},answer="固定版本完成")
-            mybot._finish_run(rid,status="succeeded",answer="固定版本完成")
-        with patch.object(config,"MYBOT_WORK_TURN_ENABLED",False),patch.object(mybot,"_execute_mybot_run",side_effect=run):
-            self.assertTrue(await execute_work_turn(rid))
-        self.assertEqual(get_turn(self.uid,self.bid,rid)["phase"],"completed")
-
-    async def test_legacy_recovery_never_fails_expired_v2_lease(self):
-        from app.mybot_run_lifecycle import recover_orphaned_runs
+    async def test_unpinned_adoption_never_fails_expired_v2_lease(self):
+        from app.mybot_turn_worker import adopt_unpinned_runs
         accepted=await self.post(); rid=accepted["run_id"]
         ctrl=self.controller(rid)
         with get_conn() as conn:
             conn.execute("UPDATE mybot_run SET execution_lease_until='2020-01-01 00:00:00' WHERE id=?",(rid,))
             conn.execute("UPDATE mybot_turn_state SET lease_until='2020-01-01 00:00:00' WHERE run_id=?",(rid,))
-        recover_orphaned_runs()
+        adopt_unpinned_runs()
         self.assertEqual(self.row(rid)["status"],"running")
         self.assertEqual(get_turn(self.uid,self.bid,rid)["phase"],"planning")
 

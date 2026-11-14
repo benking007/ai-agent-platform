@@ -13,7 +13,6 @@ from unittest.mock import patch
 from app import mybot_stream as stream
 from app.agent_types import AgentEvent
 from app.db import get_conn, init_db, _TRANSACTION_CONNECTION
-from app.mybot_run_lifecycle import bind_legacy_execution, reset_legacy_execution
 from app.mybot_turn_controller import TurnController
 from app.mybot_turn_store import claim_turn, control_turn, ensure_turn
 
@@ -91,22 +90,6 @@ class StreamHotPathTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(closed)
         self.assertEqual(events[-1]["status"], "cancelled")
         self.assertEqual(events[-1]["answer"], "kept")
-
-    async def test_legacy_old_owner_cannot_flush_after_replacement(self):
-        with get_conn() as conn:
-            conn.execute("UPDATE mybot_run SET execution_owner='old-owner' WHERE id=?", (self.rid,))
-        token = bind_legacy_execution(self.rid, "old-owner")
-        try:
-            sink = stream.RunEventSink(self.rid)
-            await sink.aopen(execution="local")
-            before = self.raw()
-            sink.handle(AgentEvent(kind="answer_delta", text="old owner"))
-            with get_conn() as conn:
-                conn.execute("UPDATE mybot_run SET execution_owner='replacement' WHERE id=?", (self.rid,))
-            await sink.aclose(status="succeeded", answer="old owner")
-            self.assertEqual(self.raw(), before)
-        finally:
-            reset_legacy_execution(token)
 
     async def test_nonterminal_pending_snapshot_cannot_rewrite_ended_run(self):
         for status in ("succeeded", "partial", "failed"):

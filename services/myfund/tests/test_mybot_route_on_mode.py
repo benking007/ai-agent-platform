@@ -21,7 +21,6 @@ import uuid
 from unittest.mock import AsyncMock, patch
 
 from app.db import get_conn, init_db
-from app.mybot import execute_mybot_run
 from app.mybot_decision import DecisionAnswers, MID_PREFER_BOT_TIP
 from app.mybot_llm_decision import LlmSuggestion
 from app.mybot_route import classify_mybot_intent
@@ -61,6 +60,13 @@ def _audit_rows(run_id: int) -> list:
             "FROM mybot_route_decision WHERE run_id = ? ORDER BY id",
             (int(run_id),),
         ).fetchall()
+
+
+async def execute_mybot_run(run_id):
+    """Drive the MYBOT_JEV_DEMOTED=0 routing branch directly; WorkTurn always runs local."""
+    from app import mybot
+    from app.mybot_stream import RunEventSink
+    await mybot._execute_mybot_run(int(run_id), RunEventSink(int(run_id)))
 
 
 class _FixedBackend:

@@ -10,6 +10,9 @@ from unittest.mock import patch
 from app.db import get_conn, init_db
 from app.main import app
 from app.mybot import _finish_run
+from app.mybot_turn_context import bind_turn_controller, reset_turn_controller
+from app.mybot_turn_controller import TurnController
+from app.mybot_turn_store import claim_turn
 from app.mybot_events import (
     backfill_running_runs,
     get_hub,
@@ -302,7 +305,16 @@ class UserEventRouteTests(unittest.TestCase):
         self.assertEqual(started[0]["source"], "message")
         self.assertNotIn("answer", started[0])
 
-        _finish_run(message_run, status="succeeded", answer="在")
+        lease = claim_turn(uid, bot_id, message_run)
+        self.assertIsNotNone(lease)
+        controller = TurnController.from_lease(uid, bot_id, message_run, lease)
+        token = bind_turn_controller(controller, user_id=uid, bot_id=bot_id, run_id=message_run)
+        try:
+            binding = controller.start_task("respond")
+            controller.finish_task(binding, {"status": "completed"}, answer="在")
+            _finish_run(message_run, status="succeeded", answer="在")
+        finally:
+            reset_turn_controller(token)
         finished = [
             item
             for item in get_hub().history(uid)

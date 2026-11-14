@@ -86,24 +86,6 @@ class ResearchFinalizationTests(unittest.IsolatedAsyncioTestCase):
         self.assertGreater(observed[0], 120)
         self.assertIn("合成研究正文", result.answer)
 
-    async def test_slow_legacy_stop_guards_do_not_starve_event_loop(self):
-        loop_thread = threading.get_ident()
-        guard_threads = []
-        ticks = 0
-        def slow_guard(*args, **kwargs):
-            guard_threads.append(threading.get_ident())
-            time.sleep(0.025)
-        provider = AsyncMock(return_value=_answer("合成测试已完成"))
-        with _runtime(provider), patch("app.mybot_run_lifecycle.assert_legacy_execution_active", side_effect=slow_guard):
-            pending = asyncio.create_task(run_agent("mybot_flash", "你好", role="invest", context=_context()))
-            while not pending.done():
-                ticks += 1
-                await asyncio.sleep(0.003)
-            await pending
-        self.assertGreaterEqual(ticks, 5)
-        self.assertTrue(guard_threads)
-        self.assertNotIn(loop_thread, guard_threads)
-
     async def test_local_answer_carries_research_failure_or_partial_to_run_writer(self):
         from app import config
         from app.mybot_local import _execute_light_chat

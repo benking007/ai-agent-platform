@@ -8,18 +8,6 @@ from typing import Any
 _CURRENT = ContextVar("mybot_work_turn_controller", default=None)
 
 
-def work_turn_enabled(bot_id: int) -> bool:
-    from . import config
-
-    if not config.MYBOT_WORK_TURN_ENABLED:
-        return False
-    configured = str(config.MYBOT_WORK_TURN_BOT_IDS or "").strip()
-    if not configured:
-        return True
-    allowed = {int(value.strip()) for value in configured.split(",") if value.strip().isdigit() and int(value.strip()) > 0}
-    return int(bot_id) in allowed
-
-
 def bind_turn_controller(controller, *, user_id: int, bot_id: int, run_id: int) -> Token:
     return _CURRENT.set((int(user_id), int(bot_id), int(run_id), controller))
 

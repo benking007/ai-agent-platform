@@ -21,7 +21,6 @@ import uuid
 from unittest.mock import AsyncMock, patch
 
 from app.db import get_conn, init_db
-from app.mybot import execute_mybot_run
 from app.mybot_decision import maybe_record_shadow_decision
 from app.mybot_embed import (
     ENCODER_NAME,
@@ -83,6 +82,13 @@ def _accept_example(text: str, gold_route: str) -> int | None:
         source="admin_label",
         status="accepted",
     )
+
+
+async def execute_mybot_run(run_id):
+    """Drive the MYBOT_JEV_DEMOTED=0 routing branch directly; WorkTurn always runs local."""
+    from app import mybot
+    from app.mybot_stream import RunEventSink
+    await mybot._execute_mybot_run(int(run_id), RunEventSink(int(run_id)))
 
 
 class EmbedEncoderTests(unittest.TestCase):

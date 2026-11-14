@@ -883,18 +883,26 @@ async def create_expert_call(
     }
     allowlist = [] if scope == [] else None
     try:
-        result = await run_agent(
-            "auto",
-            prompt,
-            role="invest",
-            persona=bot_persona,
-            symbols=symbol_list or None,
-            context=context,
-            system_extra=_system_extra(visible_facts=facts, extra=system_extra),
-            max_iter=_expert_max_iter(),
-            tools_allowlist=allowlist,
-            image_paths=image_paths,
+        from .agent_harness import (AgentExecutionMode, AgentRunIdentity, AgentRunSpec,
+                                    AgentSurface, execute_async_agent_run)
+        harness = await execute_async_agent_run(
+            AgentRunSpec(
+                identity=AgentRunIdentity.create(
+                    run_id=call_id, surface=AgentSurface.EXPERT, mode=AgentExecutionMode.SINGLE,
+                    role="invest", backend="auto", session_id=session_id,
+                ),
+                prompt=prompt,
+                persona=bot_persona,
+                symbols=symbol_list or None,
+                context=context,
+                system_extra=_system_extra(visible_facts=facts, extra=system_extra),
+                max_iter=_expert_max_iter(),
+                tools_allowlist=allowlist,
+                image_paths=image_paths,
+            ),
+            run_single=run_agent,
         )
+        result = harness.result
     except TimeoutError as exc:
         envelope = _envelope(
             call_id=call_id,

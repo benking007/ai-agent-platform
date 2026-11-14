@@ -355,33 +355,5 @@ class ContextOverflowRecoveryTests(unittest.IsolatedAsyncioTestCase):
         summarize.assert_awaited_once()
         archive.assert_called_once()
 
-    async def test_revoked_execution_lease_after_summary_commit_prevents_retry(self):
-        requests, lease = [], {"active": True}
-        context = _context()
-
-        def assert_active():
-            if not lease["active"]:
-                raise asyncio.CancelledError("MyBot execution lease was revoked")
-
-        async def provider(_model, messages, **kwargs):
-            capture(requests, messages, kwargs)
-            if len(requests) == 1:
-                raise overflow()
-            return _answer()
-
-        def commit(_context, _record):
-            lease["active"] = False
-            return "offline-compaction:17"
-
-        with recovery_runtime(provider) as (summarize, archive), \
-                patch("app.mybot_run_lifecycle.assert_legacy_execution_active", side_effect=assert_active):
-            archive.side_effect = commit
-            result = await run_agent("mybot_flash", QUESTION, context=context, history=history(), max_iter=1)
-        self.assertEqual(len(requests), 1)
-        self.assertEqual(result.finish_reason, "cancelled")
-        summarize.assert_awaited_once()
-        archive.assert_called_once()
-
-
 if __name__ == "__main__":
     unittest.main()

@@ -80,7 +80,6 @@ def main() -> int:
             "MYBOT_HISTORY_SUMMARY_LLM": "0",
             # Legacy regression fixtures intentionally retain their V1 path.
             # V2 suites opt in explicitly and exercise both flag states.
-            "MYBOT_WORK_TURN_ENABLED": "0",
         }))
         # Also cover libraries consulting tempfile rather than TMPDIR directly.
         stack.enter_context(patch.object(tempfile, "tempdir", directory))

@@ -238,11 +238,11 @@ def cleanup_orphaned_chat_jobs() -> int:
 
 
 def cleanup_orphaned_mybot_runs() -> int:
-    """Recover only expired execution leases, not live work in other workers."""
+    """Pin or finalize runs persisted without a WorkTurn row; V2 recovers the rest."""
     try:
-        from .mybot_run_lifecycle import recover_orphaned_runs
+        from .mybot_turn_worker import adopt_unpinned_runs
 
-        return recover_orphaned_runs()
+        return adopt_unpinned_runs()
     except Exception:
         logger.warning("cleanup orphaned mybot runs skipped", exc_info=True)
         return 0

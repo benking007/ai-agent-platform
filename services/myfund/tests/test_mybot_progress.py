@@ -23,7 +23,7 @@ from unittest.mock import AsyncMock, patch
 from app.agent_types import AgentResult
 from app.db import get_conn, init_db, table_columns
 from app.expert import ExpertCallError
-from app.mybot import _run_dict, execute_mybot_run
+from app.mybot import _run_dict
 from app.mybot_dispatch import DispatchBrief
 from app.mybot_progress import (
     KIND_READOUT,
@@ -100,6 +100,13 @@ def _progress_json(run_id: int) -> dict:
     if not raw:
         return {}
     return json.loads(raw)
+
+
+async def execute_mybot_run(run_id):
+    """Drive the MYBOT_JEV_DEMOTED=0 routing branch directly; WorkTurn always runs local."""
+    from app import mybot
+    from app.mybot_stream import RunEventSink
+    await mybot._execute_mybot_run(int(run_id), RunEventSink(int(run_id)))
 
 
 class _ExpertResult:

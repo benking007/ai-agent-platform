@@ -24,6 +24,7 @@ from unittest.mock import AsyncMock, patch
 from fastapi.testclient import TestClient
 
 from app.agent_types import AgentEvent, AgentResult
+from app.mybot_turn_context import current_turn_controller
 from app.db import get_conn, init_db
 from app.main import app
 from app.model_routing import _configured_model, resolve_model_route
@@ -43,6 +44,18 @@ def _register(client: TestClient, username: str) -> dict:
         )
     assert response.status_code < 400, response.text
     return {"Authorization": f"Bearer {response.json()['token']}"}
+
+
+async def _routing_branch(run_id):
+    """Drive the MYBOT_JEV_DEMOTED=0 routing branch as an unpinned run; WorkTurn always runs local."""
+    from app import mybot
+    from app.mybot_stream import RunEventSink
+    with get_conn() as conn:
+        for table in ("mybot_turn_checkpoint", "mybot_turn_action", "mybot_turn_item", "mybot_turn_task",
+                      "mybot_turn_plan_revision", "mybot_turn_state"):
+            conn.execute(f"DELETE FROM {table} WHERE run_id=?", (int(run_id),))
+        conn.execute("UPDATE mybot_run SET status='running' WHERE id=?", (int(run_id),))
+    await mybot._execute_mybot_run(int(run_id), RunEventSink(int(run_id)))
 
 
 def _run_spawn(coro, *, name):
@@ -216,6 +229,9 @@ class MybotStreamTests(unittest.TestCase):
             on_event(AgentEvent(kind="answer_delta", text="1680", metadata={"stream_id": "a"}))
             on_event(AgentEvent(kind="thinking", text="现价 1680"))
             on_event(AgentEvent(kind="answer", text="现价 1680"))
+            controller = current_turn_controller()
+            binding = controller.start_task("respond")
+            controller.finish_task(binding, {"status": "completed"}, answer="现价 1680")
             return AgentResult(answer="现价 1680")
 
         with (
@@ -249,7 +265,9 @@ class MybotStreamTests(unittest.TestCase):
         self.assertEqual(deltas, "现价 1680")
         self.assertEqual(events[-1]["kind"], "done")
         self.assertEqual(events[-1]["status"], "succeeded")
-        self.assertTrue(all(item["seq"] == index for index, item in enumerate(events, 1)))
+        # WorkTurn plan frames carry their own cursor; the answer stream stays contiguous.
+        answer_stream = [item for item in events if item["kind"] != "turn_plan"]
+        self.assertTrue(all(item["seq"] == index for index, item in enumerate(answer_stream, 1)))
         listed = self.client.get(f"/api/mybots/{bot_id}/runs", headers=self.user)
         saved = listed.json()["runs"][-1]
         self.assertEqual(saved["answer"], "现价 1680")
@@ -274,6 +292,7 @@ class MybotStreamTests(unittest.TestCase):
             patch("app.mybot.create_expert_call", new=expert),
             patch("app.mybot.emit_progress_ack", new=AsyncMock(return_value=None)),
             patch("app.mybot.spawn_background_task", side_effect=_run_spawn),
+            patch("app.mybot.execute_mybot_run", new=_routing_branch),
         ):
             sent = self.client.post(
                 f"/api/mybots/{bot_id}/messages",

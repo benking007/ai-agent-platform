@@ -17,7 +17,6 @@ from app.agent_runtime_context import MYBOT_HISTORY_EVIDENCE_PREFIX, mybot_histo
 from app.db import get_conn
 from app.mybot_local import _execute_light_chat
 from app.mybot_request_context import FINAL_EVIDENCE_PREFIX
-from app.mybot_run_lifecycle import bind_legacy_execution, reset_legacy_execution
 from app.mybot_session import ensure_mybot_session_schema
 from app.mybot_tool_clearing import CLEARED_TOOL_RESULT_PREFIX, resolve_context_budget_settings
 from app.mybot_transcript_store import append_run_compaction, ensure_mybot_transcript_compaction_schema
@@ -100,10 +99,6 @@ INSERT INTO mybot_run(id,user_id,bot_id,status,user_message,answer,created_at) V
             hydration.start(); self.addCleanup(hydration.stop)
         self.owner_context = {"user_id": 1, "bot_id": 10, "run_id": 100}
 
-    def bind_legacy(self):
-        token = bind_legacy_execution(100, "offline-worker")
-        self.addCleanup(reset_legacy_execution, token)
-
     def raw_history(self):
         with get_conn() as conn:
             return ([dict(row) for row in conn.execute("SELECT * FROM mybot_session_entry ORDER BY id")],
@@ -125,7 +120,7 @@ INSERT INTO mybot_run(id,user_id,bot_id,status,user_message,answer,created_at) V
         return controller
 
     async def test_preturn_append_is_used_by_first_real_main_request_and_usage_is_charged(self):
-        self.bind_legacy()
+        self.make_v2()
         with get_conn() as conn:
             conn.execute("INSERT INTO mybot_session(id,user_id,bot_id,compact_summary) VALUES(1,1,10,'先前约束：禁止下单。')")
             for eid, rid, role, text in [
@@ -236,7 +231,7 @@ INSERT INTO mybot_run(id,user_id,bot_id,status,user_message,answer,created_at) V
         self.assertEqual(self.checkpoints(), [])
 
     async def test_finalization_keeps_l2_summary_without_reexpanding_its_original_archive(self):
-        self.bind_legacy()
+        self.make_v2()
         context = _context(32_000, **self.owner_context)
         current_question = QUESTION + "\n需原样保留的当前输入：" + "约束" * 13_000
         old = "OLD_L2_ARCHIVE_PRIVATE_ONLY; value=731.25;" + "x" * 3_000
@@ -415,7 +410,7 @@ INSERT INTO mybot_run(id,user_id,bot_id,status,user_message,answer,created_at) V
         import re
         from app.agent_runtime_context import estimate_mybot_request_tokens, is_mybot_history_evidence
         from app.mybot_context_metrics import AUDIT_KEY
-        self.bind_legacy()
+        self.make_v2()
         facts = "2026-11-03，合成候选603233买点19.8—20.2；601083买点13.6—13.9；301520买点55—57；禁止下单。"
         history = [mybot_history_evidence(f"历史{i}：{facts}" + "完整历史材料。" * 7_000) for i in range(3)]
         original = deepcopy(history)

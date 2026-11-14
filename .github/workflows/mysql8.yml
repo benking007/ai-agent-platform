@@ -148,7 +148,6 @@ jobs:
           set -o pipefail
           ./run_tests.sh \
             tests/test_mybot_research_mysql.py \
-            tests/test_mybot_legacy_cancel_mysql.py \
             tests/test_mybot_turn_mysql.py \
             tests/test_mybot_model_policy_mysql.py \
             tests/test_micro_research_mysql.py 2>&1 | tee "$LOG_DIR/socket-tests.log"

@@ -520,6 +520,37 @@ async def _humanize_local_final(draft: str, *, backend: str, bridge: Any) -> str
     return polished
 
 
+def _local_turn_spec(backend, text, *, run_id, research, persona, symbols, history, context,
+                     system_extra, tools_allowlist, image_paths):
+    """One harness spec for both local strategies: light chat and research."""
+    from .agent_harness import AgentExecutionMode, AgentRunIdentity, AgentRunSpec, AgentSurface
+
+    identity = AgentRunIdentity.create(
+        run_id=run_id, surface=AgentSurface.MYBOT,
+        mode=AgentExecutionMode.ORCHESTRATED if research else AgentExecutionMode.SINGLE,
+        role="invest", backend=backend,
+    )
+    if research:
+        return AgentRunSpec(
+            identity=identity, prompt=text, persona=persona, symbols=symbols, history=history,
+            context=context, max_iter=_LIGHT_MAX_ITER,
+            adapter_kwargs={"system_extra": system_extra, "tools_allowlist": tools_allowlist,
+                            "image_paths": image_paths},
+        )
+    return AgentRunSpec(
+        identity=identity, prompt=text, persona=persona, symbols=symbols, history=history,
+        context=context, max_iter=_LIGHT_MAX_ITER, system_extra=system_extra,
+        tools_allowlist=tools_allowlist, image_paths=image_paths,
+    )
+
+
+def _research_adapter(run_research):
+    """Adapt ``run_mybot_research`` to the harness orchestrated-adapter shape."""
+    async def adapter(backend, prompt, *, role=None, **kwargs):
+        return await run_research(backend, prompt, **kwargs)
+    return adapter
+
+
 async def _execute_light_chat(
     *,
     user_id: int,
@@ -646,30 +677,28 @@ async def _execute_light_chat(
         system_extra = f"{system_extra}\n{mention_hint}"
     if memo_block:
         system_extra = f"{system_extra}\n{memo_block}"
-    context = {
-        "user_id": int(user_id),
-        "bot_id": int(bot_id),
-        "surface": "mybot_local",
-        "_mybot_full_catalog": True,
-        "turn_origin": turn.origin,
-        "user_turn": turn.user_message,
-        "schedule_wake": turn.schedule_wake,
-        "peer_message": turn.peer_message,
-        "schedule_requeue": turn.schedule_requeue,
-        "_accept_short_final": True,
-        "_agent_run": {"surface": "mybot_local"},
-        "_answer_streaming_enabled": True,
-        "_reasoning_streaming_enabled": True,
-        "_todo_plan_model": route.key,
-        "_mybot_model": route.key,
-        "_mybot_input_tokens": input_token_limit,
-        # Shallow phase copies share these bounded, run-private result holders.
-        "_research_models": [],
-        "_mybot_research_findings_state": {},
-        "_mybot_research_prior_state": {},
-        "_mybot_transcript_budget_state": {"owner": [int(user_id), int(bot_id), run_id],
-            "pre_attempted": False, "mid_attempted": False, "records": []},
-    }
+    from .agent_control import AgentControlContext
+
+    control = AgentControlContext(
+        user_id=int(user_id), bot_id=int(bot_id), surface="mybot_local",
+        turn_origin=turn.origin, user_turn=turn.user_message, schedule_wake=turn.schedule_wake,
+        peer_message=turn.peer_message, schedule_requeue=turn.schedule_requeue,
+    )
+    control.full_catalog = True
+    control.accept_short_final = True
+    control.agent_run = {"surface": "mybot_local"}
+    control.answer_streaming = True
+    control.reasoning_streaming = True
+    control.todo_plan_model = route.key
+    control.model_key = route.key
+    control.input_tokens = input_token_limit
+    # Shallow phase copies share these bounded, run-private result holders.
+    control.research_models = []
+    control.research_findings_state = {}
+    control.research_prior_state = {}
+    control.transcript_budget_state = {"owner": [int(user_id), int(bot_id), run_id],
+        "pre_attempted": False, "mid_attempted": False, "records": []}
+    context = control.data
     cleaned_symbols = [item for item in (symbols or []) if str(item).strip()]
     if run_id is not None:
         try:
@@ -680,7 +709,7 @@ async def _execute_light_chat(
     bind_context_audit(context)
     cleaned_images = [str(item).strip() for item in (image_paths or []) if str(item).strip()]
     if cleaned_images:
-        context["_image_paths"] = cleaned_images
+        control.image_paths = cleaned_images
     from .mybot_turn_context import attach_turn_context
     from .mybot_library import bind_library_diagnostics, reset_library_diagnostics
 
@@ -693,6 +722,7 @@ async def _execute_light_chat(
     from .agent_types import _empty_usage
     pre_compact_usage = _empty_usage()
     try:
+        from .agent_harness import execute_async_agent_run
         from .agent_runtime import run_agent, _add_usage
         from .mybot_research import classify_research_intent, run_mybot_research
         from .mybot_tool_results import bind_mybot_workspace
@@ -731,23 +761,20 @@ async def _execute_light_chat(
             text, history=history_messages, symbols=cleaned_symbols,
             user_turn=turn.user_message,
         )
-        if intent.requires_research and research_enabled_for_bot(bot_id):
-            context["_accept_short_final"] = False
-            result = await run_mybot_research(
-                route.key, text, persona=extra or None,
-                symbols=cleaned_symbols or None, history=history_messages,
-                context=context, system_extra=system_extra,
-                max_iter=_LIGHT_MAX_ITER, tools_allowlist=tool_names,
-                on_event=bridge, image_paths=image_paths or None,
-            )
-        else:
-            result = await run_agent(
-                route.key, text, role="invest", persona=extra or None,
-                symbols=cleaned_symbols or None, history=history_messages,
-                context=context, system_extra=system_extra,
-                max_iter=_LIGHT_MAX_ITER, tools_allowlist=tool_names,
-                on_event=bridge, image_paths=image_paths or None,
-            )
+        research = bool(intent.requires_research and research_enabled_for_bot(bot_id))
+        if research:
+            control.accept_short_final = False
+        harness = await execute_async_agent_run(
+            _local_turn_spec(
+                route.key, text, run_id=run_id, research=research, persona=extra or None,
+                symbols=cleaned_symbols or None, history=history_messages, context=context,
+                system_extra=system_extra, tools_allowlist=tool_names, image_paths=image_paths or None,
+            ),
+            run_single=run_agent,
+            run_orchestrated=_research_adapter(run_mybot_research),
+            on_event=bridge,
+        )
+        result = harness.result
     except Exception:
         logger.warning("mybot local light chat failed", exc_info=True)
         raise
@@ -843,9 +870,7 @@ def _persist_research_result(context: dict, text: str, answer: str, result) -> b
             controller.pending_research_result = {"topic_key": topic, "state": deepcopy(state)}
             return True
         from .db import transaction_scope
-        from .mybot_run_lifecycle import assert_legacy_execution_active
         with transaction_scope():
-            assert_legacy_execution_active(context["run_id"], locking=True)
             record = save_research_result(
                 int(context["user_id"]), int(context["bot_id"]), int(context["run_id"]),
                 topic_key=topic, state=state,

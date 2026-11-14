@@ -350,9 +350,6 @@ def _bind_deadlines(context, ledger):
 
 async def metered_completion(completion, model, messages, *, context, step_id=None, stage="main", final=False, attempt_kind="primary", context_audit=None, **kwargs):
     """One invocation == one HTTP attempt; call again for fallback/retry."""
-    from .mybot_run_lifecycle import assert_legacy_execution_active
-    await asyncio.to_thread(assert_legacy_execution_active)
-
     async def invoke():
         ticket = None
         if isinstance(context, dict) and context.get("surface") == "mybot_local":

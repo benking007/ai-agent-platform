@@ -353,7 +353,7 @@ Page、分享、任务创建沿用已有 owner 和确认门控，不因引入工
 
 在 A 阶段内优先落地现有收尾缺陷与阶段限额协调，不等待所有前端功能完成。每个里程碑独立验证，不用“加了几个循环”代替出口条件。
 
-已实现 `MYBOT_WORK_TURN_ENABLED`（默认 false）和 `MYBOT_WORK_TURN_BOT_IDS`（启用时可限定 Bot）。V1 研究开关继续保留，配置不能由模型文本改变。执行器版本在提交时固定，恢复使用兼容版本；切换灰度只影响新回合。跨版本同 Bot 槽位互斥，回滚期间的新 V1 请求会持久等待而非被丢弃。
+WorkTurn V2 已是唯一执行路径：`MYBOT_WORK_TURN_ENABLED` / `MYBOT_WORK_TURN_BOT_IDS` 与 V1 `mybot_run` 租约（claim/heartbeat/legacy cancel）均已移除。升级时未固定到 WorkTurn 的运行由 `adopt_unpinned_runs()` 处理：无属主的排队/运行行固定为 V2 并按原顺序入队；旧进程持有且租约已过期的行标记为中断。`POST /api/mybots/{bot_id}/runs/{run_id}/cancel` 保留给旧客户端，内部改走版本化 `control_turn("cancel")`。V1 研究开关继续保留，配置不能由模型文本改变。
 
 回退只停止新回合进入 V2；运行中的回合按固定版本安全完成/暂停，不同时启动旧链路重做。灰度前先离线回放录制资料，避免双跑产生重复外部动作和费用。
 

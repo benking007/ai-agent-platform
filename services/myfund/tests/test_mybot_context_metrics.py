@@ -165,7 +165,7 @@ class MeteredContextMetricsTests(unittest.IsolatedAsyncioTestCase):
         response = {"content": "ok", "usage": {"input_tokens": 123, "output_tokens": 9,
             "prompt_tokens_details": {"cached_tokens": 100}}}
         provider = AsyncMock(return_value=response)
-        with patch("app.mybot_turn_budget.ensure_turn_budget", return_value=None), patch("app.mybot_run_lifecycle.assert_legacy_execution_active"):
+        with patch("app.mybot_turn_budget.ensure_turn_budget", return_value=None):
             returned = await metered_completion(provider, "test", messages(), context=ctx,
                 stage="context_compaction", context_audit={"fits": True}, tools=None)
         self.assertIs(returned, response)
@@ -178,7 +178,7 @@ class MeteredContextMetricsTests(unittest.IsolatedAsyncioTestCase):
         ctx = context()
         error = ValueError("private upstream error")
         provider = AsyncMock(side_effect=error)
-        with patch("app.mybot_turn_budget.ensure_turn_budget", return_value=None), patch("app.mybot_run_lifecycle.assert_legacy_execution_active"):
+        with patch("app.mybot_turn_budget.ensure_turn_budget", return_value=None):
             with self.assertRaises(ValueError) as caught:
                 await metered_completion(provider, "test", messages(), context=ctx)
         self.assertIs(caught.exception, error)
@@ -187,7 +187,7 @@ class MeteredContextMetricsTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_metric_failure_cannot_fail_or_change_the_provider_result(self):
         provider = AsyncMock(return_value={"content": "unchanged"})
-        with patch("app.mybot_turn_budget.ensure_turn_budget", return_value=None), patch("app.mybot_run_lifecycle.assert_legacy_execution_active"), patch("app.mybot_context_metrics.describe_request", side_effect=RuntimeError("metric failure")):
+        with patch("app.mybot_turn_budget.ensure_turn_budget", return_value=None), patch("app.mybot_context_metrics.describe_request", side_effect=RuntimeError("metric failure")):
             returned = await metered_completion(provider, "test", messages(), context=context())
         self.assertEqual(returned, {"content": "unchanged"})
         provider.assert_awaited_once()

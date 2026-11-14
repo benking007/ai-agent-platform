@@ -194,16 +194,14 @@ def claim_turn(uid, bid, rid, *, owner=None, lease_seconds=300):
         if run["status"] not in {"running", "queued"}:
             return None
         if run.get("execution_owner") and run["execution_owner"] != owner:
-            return None  # Never clobber an existing/newer legacy claim.
+            return None  # Never clobber an existing or newer claim.
         if state["execution_owner"] and parse_timestamp(state["lease_until"]) and parse_timestamp(state["lease_until"]) > utc_now():
             return None
         other = conn.execute("SELECT run_id FROM mybot_turn_state WHERE user_id=? AND bot_id=? AND run_id<>? AND phase IN ('planning','running','finalizing') AND lease_until>? LIMIT 1" + _suffix(conn),
                              (uid, bid, rid, format_utc_storage())).fetchone()
         earlier = conn.execute("SELECT run_id FROM mybot_turn_state WHERE user_id=? AND bot_id=? AND phase='queued' AND run_id<? AND expires_at>? ORDER BY run_id LIMIT 1" + _suffix(conn),
                                (uid, bid, rid, format_utc_storage())).fetchone()
-        legacy_active = conn.execute("SELECT r.id FROM mybot_run r WHERE r.user_id=? AND r.bot_id=? AND r.id<>? AND r.status='running' AND r.execution_owner IS NOT NULL AND (r.execution_lease_until IS NULL OR r.execution_lease_until>?) AND NOT EXISTS (SELECT 1 FROM mybot_turn_state t WHERE t.run_id=r.id) LIMIT 1" + _suffix(conn),
-                                     (uid, bid, rid, format_utc_storage())).fetchone()
-        if other or earlier or legacy_active:
+        if other or earlier:
             return None
         token = owner or uuid.uuid4().hex
         lease_until = format_utc_storage(utc_now() + timedelta(seconds=max(5, min(int(lease_seconds), 3600))))
@@ -241,9 +239,8 @@ def queue_candidates(uid=None, bid=None, limit=50):
     clauses.extend([
         "NOT EXISTS (SELECT 1 FROM mybot_turn_state older WHERE older.user_id=s.user_id AND older.bot_id=s.bot_id AND older.phase='queued' AND older.run_id<s.run_id AND older.expires_at>?)",
         "NOT EXISTS (SELECT 1 FROM mybot_turn_state active WHERE active.user_id=s.user_id AND active.bot_id=s.bot_id AND active.phase IN ('planning','running','finalizing') AND active.lease_until>?)",
-        "NOT EXISTS (SELECT 1 FROM mybot_run legacy WHERE legacy.user_id=s.user_id AND legacy.bot_id=s.bot_id AND legacy.status='running' AND legacy.execution_owner IS NOT NULL AND (legacy.execution_lease_until IS NULL OR legacy.execution_lease_until>?) AND NOT EXISTS (SELECT 1 FROM mybot_turn_state pinned WHERE pinned.run_id=legacy.id))",
     ])
-    values.extend([format_utc_storage(), format_utc_storage(), format_utc_storage()])
+    values.extend([format_utc_storage(), format_utc_storage()])
     if uid is not None:
         clauses.append("s.user_id=?"); values.append(uid)
     if bid is not None:
@@ -290,6 +287,19 @@ def _release(conn, state, phase, outcome=None):
     legacy = "succeeded" if phase == "completed" else phase
     conn.execute("UPDATE mybot_run SET status=?,execution_owner=NULL,execution_lease_until=NULL WHERE id=? AND user_id=? AND bot_id=?",
                  (legacy, state["run_id"], state["user_id"], state["bot_id"]))
+
+
+def fail_unclaimed_turn(uid, bid, rid, *, error):
+    """Terminally fail a queued turn that no worker has claimed."""
+    with transaction_scope() as conn:
+        state = _state(conn, uid, bid, rid, locking=True)
+        if state is None or state["phase"] != "queued" or state["execution_owner"]:
+            return False
+        _release(conn, state, "failed", "interrupted")
+        conn.execute("UPDATE mybot_run SET error=?,finished_at=? WHERE id=? AND user_id=? AND bot_id=?",
+                     (str(error)[:2000], format_utc_storage(), rid, uid, bid))
+        _event(conn, state, "turn.failed", {"reason": "enqueue_rejected"})
+        return True
 
 
 def release_slot(uid, bid, rid, owner, fence, phase="paused"):

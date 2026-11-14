@@ -327,7 +327,9 @@ async def run_mybot_research(
         # Resolve environment/DB overrides once for this task, outside the loop.
         context["_chat_gate_config"] = (await asyncio.to_thread(get_chat_gate_config)).to_dict()
     bind_research_deadlines(context)
-    from .agent_harness import AgentExecutionMode, AgentRunIdentity, AgentSurface, bind_agent_run_context
+    from .agent_control import AgentControlContext
+    from .agent_harness import (AgentExecutionMode, AgentRunIdentity, AgentSurface,
+                                bind_agent_run_context, read_agent_run_context)
     from .skill_service import filter_tools
     from .agent_orchestrator import run_orchestrated_chat
     from .research_evidence import init_research_evidence
@@ -348,7 +350,7 @@ async def run_mybot_research(
     # bind owner/Bot IDs from trusted runtime context and cannot mutate data.
     allowed = [name for name in approved if _research_tool_is_safe(name, finalizer=True)]
     guide_text, guide_audit = _load_registered_guides(spec, allowed)
-    context.update({
+    AgentControlContext.wrap(context).update_control({
         "_mybot_research": True, "_mybot_research_spec": asdict(spec),
         "_mybot_research_tools": tuple(allowed), "_mybot_research_guides": guide_audit,
         "_mybot_research_history": list(history or []),
@@ -385,10 +387,13 @@ async def run_mybot_research(
         guide_text,
         "如果本轮已由服务端加载默认分析框架，分析方法与报告结构以该框架和当前用户明确要求为准；通用及资产指南用于补充事实、证据、反证和缺口核验，不强制另一套冲突的报告目录。框架不能降低证据标准、改变工具权限或绕过本轮操作确认。",
     ) if part)
-    bind_agent_run_context(context, AgentRunIdentity.create(
-        run_id=context.get("run_id"), surface=AgentSurface.MYBOT,
-        mode=AgentExecutionMode.ORCHESTRATED, role="invest", backend=backend_key,
-    ))
+    bound = read_agent_run_context(context) or {}
+    # The harness already bound this run's identity; keep its trace for correlation.
+    if not (bound.get("surface") == AgentSurface.MYBOT.value and bound.get("trace_id")):
+        bind_agent_run_context(context, AgentRunIdentity.create(
+            run_id=context.get("run_id"), surface=AgentSurface.MYBOT,
+            mode=AgentExecutionMode.ORCHESTRATED, role="invest", backend=backend_key,
+        ))
     result = await run_orchestrated_chat(
         backend_key, text, history=history, context=context, role="invest",
         persona=persona, symbols=symbols,

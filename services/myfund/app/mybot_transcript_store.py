@@ -19,7 +19,6 @@ from .db import (_TRANSACTION_CONNECTION, _is_mysql_conn, get_conn,
 from .mybot_session import (TranscriptEntry, _hydrate_session_entries,
                             _meta_from_row, entry_tokens, session_transcript_enabled)
 from .mybot_transcript_schema import MYSQL_DDL, SQLITE_DDL, SQLITE_INDEX_DDL
-from .time_semantics import parse_timestamp, utc_now
 
 logger = logging.getLogger(__name__)
 _MAX_RECORD_BYTES = 16 * 1024 * 1024
@@ -211,13 +210,7 @@ def _execution_is_current(conn, uid: int, bid: int, rid: int, context: Mapping[s
         # Includes the durable cancellation state, fence and lease expiry.
         controller._guard(conn)
         return True
-    if table_columns(conn, "mybot_turn_state") and conn.execute(
-            "SELECT run_id FROM mybot_turn_state WHERE run_id=?", (rid,)).fetchone():
-        return False
-    from .mybot_run_lifecycle import legacy_execution_owner
-    owner = legacy_execution_owner(rid)
-    lease = parse_timestamp(row.get("execution_lease_until"))
-    return bool(owner and row.get("execution_owner") == owner and lease and lease > utc_now())
+    return False
 
 
 def _source_json(record: Mapping[str, Any]) -> str | None:

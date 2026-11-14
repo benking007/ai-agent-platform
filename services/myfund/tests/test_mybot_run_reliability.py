@@ -16,10 +16,9 @@ from fastapi import HTTPException
 from app import mybot, mybot_schedules, mybot_task_gate
 from app.background_tasks import drain_background_tasks, set_background_tasks_accepting
 from app.db import ensure_mybot_message_request_schema, get_conn, init_db, table_columns, transaction_scope
-from app.mybot_run_lifecycle import (
-    RUN_INTERRUPTED_ERROR, claim_run, queued_lease_until, recover_orphaned_runs, renew_run,
-)
+from app.mybot_run_lifecycle import QUEUE_EXPIRED_ERROR, RUN_INTERRUPTED_ERROR, queued_lease_until
 from app.mybot_stream import load_run_stream
+from app.mybot_turn_worker import adopt_unpinned_runs
 from app.mybot_wake import prepare_wake
 from app.time_semantics import format_utc_storage, utc_now
 
@@ -227,34 +226,31 @@ class ApprovalTransactionTests(ReliabilityDatabaseCase):
 
 
 class RunLeaseRecoveryTests(ReliabilityDatabaseCase):
-    def test_shutdown_cancellation_finishes_run_and_unblocks_schedule(self):
-        task_id = self._task()["id"]
-        run_id = self._run(task_id=task_id)
+    def _turn_phase(self, run_id):
+        with get_conn() as conn:
+            row = conn.execute("SELECT phase FROM mybot_turn_state WHERE run_id=?", (run_id,)).fetchone()
+        return row["phase"] if row else None
+
+    def test_shutdown_cancellation_leaves_the_turn_recoverable(self):
+        run_id = self._run(task_id=self._task()["id"])
 
         async def exercise():
             entered = asyncio.Event()
-            async def blocked(*args):
+            async def blocked(*args, **kwargs):
                 entered.set()
                 await asyncio.Event().wait()
             set_background_tasks_accepting(True)
-            with patch.object(mybot, "_execute_mybot_run", side_effect=blocked):
+            with patch("app.mybot_turn_worker.execute_work_turn", side_effect=blocked):
                 self.assertTrue(mybot.enqueue_mybot_run(run_id, name="test-cancellation"))
                 await entered.wait()
-                self.assertIsNotNone(self._row(run_id)["execution_owner"])
                 await drain_background_tasks()
             set_background_tasks_accepting(True)
 
         asyncio.run(exercise())
-        row = self._row(run_id)
-        self.assertEqual(row["status"], "failed")
-        self.assertEqual(row["error"], RUN_INTERRUPTED_ERROR)
-        self.assertIsNotNone(row["finished_at"])
-        self.assertIsNone(row["execution_owner"])
-        with patch("app.mybot_wake.breaker_is_open", return_value=False), patch("app.mybot_wake._should_skip_catchup", return_value=False):
-            wake = prepare_wake(user_id=self.uid, bot_id=self.bid, task_id=task_id, origin="schedule")
-        self.assertFalse(wake.get("skipped"))
+        self.assertNotIn(self._row(run_id)["status"], {"failed", "cancelled", "succeeded"})
+        self.assertNotIn(self._turn_phase(run_id), {None, "succeeded", "failed", "cancelled"})
 
-    def test_cancellation_before_coroutine_starts_also_finishes_run(self):
+    def test_cancellation_before_coroutine_starts_keeps_the_turn_pinned(self):
         run_id = self._run()
 
         async def exercise():
@@ -267,58 +263,39 @@ class RunLeaseRecoveryTests(ReliabilityDatabaseCase):
             await asyncio.sleep(0)
 
         asyncio.run(exercise())
-        self.assertEqual(self._row(run_id)["status"], "failed")
+        self.assertNotIn(self._row(run_id)["status"], {"failed", "cancelled", "succeeded"})
+        self.assertIsNotNone(self._turn_phase(run_id))
 
-    def test_expired_lease_recovery_preserves_live_worker_and_persisted_stream(self):
+    def test_adoption_pins_unowned_runs_and_interrupts_expired_pre_upgrade_owners(self):
         task_id = self._task()["id"]
         expired = self._run(task_id=task_id, owner="dead-worker", lease=format_utc_storage(utc_now()-timedelta(seconds=1)))
         live = self._run(owner="live-worker", lease=queued_lease_until())
-        recent_legacy = self._run()
-        old_legacy = self._run(created_at=format_utc_storage(utc_now()-timedelta(days=2)))
+        unowned = self._run()
+        stale = self._run(created_at=format_utc_storage(utc_now()-timedelta(days=2)))
         stored = {"events": [{"seq": 1080, "kind": "answer_delta", "text": "partial"}], "closed": False}
         with get_conn() as conn:
             conn.execute("UPDATE mybot_run SET stream_json=? WHERE id=?", (json.dumps(stored), expired))
-        self.assertGreaterEqual(recover_orphaned_runs(), 2)
+        self.assertEqual(adopt_unpinned_runs(), 3)
         self.assertEqual(self._row(expired)["status"], "failed")
-        self.assertEqual(self._row(old_legacy)["status"], "failed")
+        self.assertEqual(self._row(expired)["error"], RUN_INTERRUPTED_ERROR)
+        self.assertEqual(self._row(stale)["status"], "failed")
+        self.assertEqual(self._row(stale)["error"], QUEUE_EXPIRED_ERROR)
         self.assertEqual(self._row(live)["status"], "running")
-        self.assertEqual(self._row(recent_legacy)["status"], "running")
+        with get_conn() as conn:
+            pinned = {int(r["run_id"]) for r in conn.execute("SELECT run_id FROM mybot_turn_state WHERE bot_id=?", (self.bid,)).fetchall()}
+        self.assertEqual(pinned, {unowned})
         self.assertEqual(json.loads(self._row(expired)["stream_json"]), stored)
         events, closed = load_run_stream(expired)
         self.assertTrue(closed)
         self.assertEqual(events[-1]["seq"], 1081)
-        self.assertEqual(recover_orphaned_runs(), 0)
+        self.assertEqual(adopt_unpinned_runs(), 0)
         with patch("app.mybot_wake.breaker_is_open", return_value=False), patch("app.mybot_wake._should_skip_catchup", return_value=False):
             wake = prepare_wake(user_id=self.uid, bot_id=self.bid, task_id=task_id, origin="schedule")
         self.assertFalse(wake.get("skipped"))
 
-    def test_claim_is_single_owner_and_heartbeat_prevents_recovery(self):
-        run_id = self._run()
-        owner = claim_run(run_id)
-        self.assertTrue(owner)
-        self.assertIsNone(claim_run(run_id))
-        self.assertFalse(renew_run(run_id, "not-owner"))
-        self.assertTrue(renew_run(run_id, owner))
-        recover_orphaned_runs()
-        self.assertEqual(self._row(run_id)["status"], "running")
-
-    def test_lost_lease_heartbeat_cancels_execution(self):
-        from app.mybot_run_lifecycle import heartbeat_run
-
-        run_id = self._run(owner="different-worker", lease=queued_lease_until())
-
-        async def exercise():
-            parent = asyncio.create_task(asyncio.Event().wait())
-            with patch("app.mybot_run_lifecycle.RUN_HEARTBEAT_SECONDS", 0):
-                await heartbeat_run(run_id, "old-worker", parent)
-            with self.assertRaises(asyncio.CancelledError):
-                await parent
-
-        asyncio.run(exercise())
-
     def test_late_completion_cannot_write_proposals_or_history_for_recovered_run(self):
         run_id = self._run(owner="dead", lease=format_utc_storage(utc_now()-timedelta(seconds=1)))
-        recover_orphaned_runs()
+        adopt_unpinned_runs()
         with patch.object(mybot, "_persist_run_proposal") as proposal, patch.object(mybot, "persist_history_focus") as history:
             mybot._finish_run(run_id, status="succeeded", answer="stale response")
         proposal.assert_not_called()

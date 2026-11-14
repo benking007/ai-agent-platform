@@ -13,8 +13,6 @@ from unittest.mock import patch
 
 from app import config
 from app.db import get_conn, transaction_scope
-from app.mybot_run_lifecycle import (bind_legacy_execution, detached_legacy_execution,
-                                     reset_legacy_execution)
 from app.mybot_session import (apply_session_compact, ensure_mybot_session_schema,
                                maybe_enqueue_compact)
 from app.mybot_transcript_store import (
@@ -47,8 +45,6 @@ INSERT INTO mybot_run(id,user_id,bot_id,status,user_message,answer,created_at) V
  (100,1,10,'running','继续分析','已发布的 UI 内容','2026-11-01 00:00:00'),
  (200,2,20,'running','另一用户','私有回复','2026-11-01 00:00:01');
 """)
-            conn.execute("UPDATE mybot_run SET execution_owner=?,execution_lease_until=? WHERE id=100",
-                         ("legacy-worker", format_utc_storage(utc_now() + timedelta(minutes=5))))
         ensure_mybot_session_schema()
         self.assertTrue(ensure_mybot_transcript_compaction_schema())
         with get_conn() as conn:
@@ -60,9 +56,16 @@ INSERT INTO mybot_run(id,user_id,bot_id,status,user_message,answer,created_at) V
             ):
                 conn.execute("INSERT INTO mybot_session_entry(id,session_id,run_id,role,content) VALUES(?,1,?,?,?)",
                              (entry_id, run_id, role, text))
-        self.context = {"user_id": 1, "bot_id": 10, "run_id": 100, "surface": "mybot_local"}
-        token = bind_legacy_execution(100, "legacy-worker")
-        self.addCleanup(reset_legacy_execution, token)
+        with get_conn() as conn:
+            conn.executescript(turn_schema())
+        ensure_turn(1, 10, 100, text="继续分析")
+        lease = claim_turn(1, 10, 100, owner="turn-worker")
+        self.assertIsNotNone(lease)
+        self.controller = TurnController.from_lease(1, 10, 100, lease)
+        self.context = {"user_id": 1, "bot_id": 10, "run_id": 100, "surface": "mybot_local",
+                        "_mybot_work_turn": self.controller}
+        token = bind_turn_controller(self.controller, user_id=1, bot_id=10, run_id=100)
+        self.addCleanup(reset_turn_controller, token)
 
     def prepare(self, keep=0):
         prepared = prepare_session_compaction(1, 10, 100, keep)
@@ -289,31 +292,36 @@ INSERT INTO mybot_run(id,user_id,bot_id,status,user_message,answer,created_at) V
         self.assertEqual(self.session()["first_kept_entry_id"], 0)
         self.assertEqual(self.checkpoints(), [])
 
-    def test_cancelled_disabled_expired_or_reclaimed_legacy_cannot_append(self):
+    def test_cancelled_disabled_expired_or_reclaimed_turn_cannot_append(self):
         prepared = self.prepare()
-        for sql in (
-            "UPDATE mybot_run SET status='cancelled' WHERE id=100",
-            "UPDATE mybot_run SET execution_owner='new-worker' WHERE id=100",
-            "UPDATE mybot_run SET execution_lease_until='2000-01-01 00:00:00' WHERE id=100",
-            "UPDATE mybot SET enabled=0 WHERE id=10",
+        live = format_utc_storage(utc_now() + timedelta(minutes=5))
+        for breaking, restore in (
+            ("UPDATE mybot_run SET status='cancelled' WHERE id=100", "UPDATE mybot_run SET status='running' WHERE id=100"),
+            ("UPDATE mybot_turn_state SET fencing_token=fencing_token+1 WHERE run_id=100",
+             "UPDATE mybot_turn_state SET fencing_token=fencing_token-1 WHERE run_id=100"),
+            ("UPDATE mybot_turn_state SET lease_until='2000-01-01 00:00:00' WHERE run_id=100",
+             f"UPDATE mybot_turn_state SET lease_until='{live}' WHERE run_id=100"),
+            ("UPDATE mybot SET enabled=0 WHERE id=10", "UPDATE mybot SET enabled=1 WHERE id=10"),
         ):
-            with self.subTest(sql=sql):
+            with self.subTest(sql=breaking):
                 with get_conn() as conn:
-                    conn.execute(sql)
+                    conn.execute(breaking)
                 self.assertFalse(self.append(prepared))
                 self.assertIsNone(append_run_compaction(self.context, self.protocol_record()))
                 with get_conn() as conn:
-                    conn.execute("UPDATE mybot_run SET status='running',execution_owner='legacy-worker',execution_lease_until=? WHERE id=100",
-                                 (format_utc_storage(utc_now() + timedelta(minutes=5)),))
-                    conn.execute("UPDATE mybot SET enabled=1 WHERE id=10")
+                    conn.execute(restore)
         self.assertEqual(self.checkpoints(), [])
 
     def test_untrusted_owner_or_cross_owner_context_is_rejected(self):
         prepared = self.prepare()
-        with detached_legacy_execution():
-            self.assertFalse(self.append(prepared))
-            self.assertIsNone(append_run_compaction(self.context, self.protocol_record()))
-            self.assertIsNone(load_run_compaction(self.context))
+        unbound = {key: value for key, value in self.context.items() if key != "_mybot_work_turn"}
+        detached = bind_turn_controller(None, user_id=1, bot_id=10, run_id=100)
+        try:
+            self.assertFalse(append_session_compaction(prepared, "摘要", 1, "pre_turn", unbound))
+            self.assertIsNone(append_run_compaction(unbound, self.protocol_record()))
+            self.assertIsNone(load_run_compaction(unbound))
+        finally:
+            reset_turn_controller(detached)
         for foreign in ({**self.context, "user_id": 2}, {**self.context, "bot_id": 20}, {**self.context, "run_id": 200},
                         {**self.context, "_mybot_work_turn": object()}):
             self.assertFalse(append_session_compaction(prepared, "摘要", 1, "pre_turn", foreign))
@@ -356,19 +364,6 @@ INSERT INTO mybot_run(id,user_id,bot_id,status,user_message,answer,created_at) V
             sort_keys=True, separators=(',', ':')).encode()).hexdigest()
         self.assertEqual(loaded['source_digest'], expected_digest)
 
-    def test_load_requires_new_trusted_owner_after_lease_reclaim(self):
-        record = self.protocol_record()
-        append_run_compaction(self.context, record)
-        with get_conn() as conn:
-            conn.execute("UPDATE mybot_run SET execution_owner='recovery-worker' WHERE id=100")
-        self.assertIsNone(load_run_compaction(self.context))
-        token = bind_legacy_execution(100, 'recovery-worker')
-        try:
-            loaded = load_run_compaction(self.context)
-            self.assertEqual(loaded['prefix_messages'], record['prefix_messages'])
-        finally:
-            reset_legacy_execution(token)
-
     def test_load_is_no_io_when_disabled_and_does_not_create_missing_schema(self):
         with patch.object(config, 'MYBOT_CTX_COMPACT', False), \
              patch('app.mybot_transcript_store.transaction_scope') as transaction:
@@ -395,11 +390,11 @@ INSERT INTO mybot_run(id,user_id,bot_id,status,user_message,answer,created_at) V
         prepared = self.prepare()
         results = []
         def append(summary):
-            token = bind_legacy_execution(100, "legacy-worker")
+            token = bind_turn_controller(self.controller, user_id=1, bot_id=10, run_id=100)
             try:
                 results.append(self.append(prepared, summary=summary))
             finally:
-                reset_legacy_execution(token)
+                reset_turn_controller(token)
         threads = [threading.Thread(target=append, args=(f"摘要-{i}",)) for i in range(2)]
         for thread in threads: thread.start()
         for thread in threads: thread.join(timeout=10)
@@ -407,17 +402,11 @@ INSERT INTO mybot_run(id,user_id,bot_id,status,user_message,answer,created_at) V
         self.assertEqual(len(self.checkpoints()), 1)
 
     def _v2_controller(self):
-        with get_conn() as conn:
-            conn.executescript(turn_schema())
-        ensure_turn(1, 10, 100, text="继续分析")
-        lease = claim_turn(1, 10, 100, owner="legacy-worker")
-        self.assertIsNotNone(lease)
-        return TurnController.from_lease(1, 10, 100, lease)
+        return self.controller
 
-    def test_v2_requires_trusted_fence_even_when_legacy_binding_exists(self):
+    def test_fence_bump_revokes_the_bound_controller(self):
         prepared = self.prepare()
         controller = self._v2_controller()
-        self.assertFalse(self.append(prepared))
         token = bind_turn_controller(controller, user_id=1, bot_id=10, run_id=100)
         try:
             context = {**self.context, "_mybot_work_turn": controller}

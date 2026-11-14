@@ -540,10 +540,8 @@ MYBOT_TOOL_RESULT_MAX_CHARS = max(0, int(os.getenv("MYBOT_TOOL_RESULT_MAX_CHARS"
 MYBOT_CHILD_RESULT_MAX_CHARS = max(0, int(os.getenv("MYBOT_CHILD_RESULT_MAX_CHARS", "8000")))
 MYBOT_TOOL_RESULT_FILE_THRESHOLD_CHARS = max(0, int(os.getenv("MYBOT_TOOL_RESULT_FILE_THRESHOLD_CHARS", "2000")))
 
-# Work-turn execution is pinned per accepted run. Disabling this flag changes
-# new runs only; a persisted V2 run must never be replayed through the old path.
-MYBOT_WORK_TURN_ENABLED = _env_bool("MYBOT_WORK_TURN_ENABLED", False)
-MYBOT_WORK_TURN_BOT_IDS = os.getenv("MYBOT_WORK_TURN_BOT_IDS", "").strip()
+# Every MyBot run executes as a WorkTurn; the rollout flags
+# MYBOT_WORK_TURN_ENABLED / MYBOT_WORK_TURN_BOT_IDS no longer exist.
 MYBOT_WORK_TURN_ACTIVE_SECONDS = max(60, int(os.getenv("MYBOT_WORK_TURN_ACTIVE_SECONDS", "900")))
 MYBOT_WORK_TURN_FINAL_SECONDS = max(15, int(os.getenv("MYBOT_WORK_TURN_FINAL_SECONDS", "90")))
 MYBOT_WORK_TURN_INPUT_TOKENS = max(16000, int(os.getenv("MYBOT_WORK_TURN_INPUT_TOKENS", "512000")))

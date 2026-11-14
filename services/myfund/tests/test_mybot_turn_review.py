@@ -6,13 +6,11 @@ import unittest
 import uuid
 from unittest.mock import AsyncMock, patch
 
-from app import config, mybot
+from app import mybot
 from app.db import get_conn, init_db
-from app.mybot_run_lifecycle import (LEGACY_QUEUE_EXPIRED_ERROR, claim_run,
-    legacy_queue_candidates, recover_expired_legacy_queue, recover_orphaned_runs)
 from app.mybot_turn_controller import TurnController
 from app.mybot_turn_store import claim_turn, control_turn, ensure_turn, get_turn
-from app.mybot_turn_worker import drain_queue, execute_work_turn, recover_and_drain
+from app.mybot_turn_worker import adopt_unpinned_runs, drain_queue, execute_work_turn, recover_and_drain
 
 
 class FinalTurnReviewTests(unittest.IsolatedAsyncioTestCase):
@@ -21,8 +19,6 @@ class FinalTurnReviewTests(unittest.IsolatedAsyncioTestCase):
         init_db()
 
     def setUp(self):
-        settings = patch.multiple(config, MYBOT_WORK_TURN_ENABLED=True, MYBOT_WORK_TURN_BOT_IDS="")
-        settings.start(); self.addCleanup(settings.stop)
         with get_conn() as conn:
             self.uid = int(conn.execute("INSERT INTO user(username,password_hash) VALUES(?,'unused')",
                 ("turn_review_" + uuid.uuid4().hex,)).lastrowid)
@@ -64,86 +60,19 @@ class FinalTurnReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(lease)
         return TurnController.from_lease(self.uid, self.bid, rid, lease)
 
-    def blocked_legacy(self):
-        first = self.new_run(v2=True)
-        ctrl = self.controller(first)
-        legacy = self.new_run()
-        self.assertIsNone(claim_run(legacy))
-        return ctrl, legacy
-
-    async def test_rollback_wait_is_durable_and_not_a_five_minute_orphan(self):
-        ctrl, legacy = self.blocked_legacy()
-        self.assertEqual(self.row(legacy)["status"], "queued")
-        self.assertIsNone(self.row(legacy)["execution_lease_until"])
-        recover_orphaned_runs()
-        self.assertEqual(self.row(legacy)["status"], "queued")
-        self.assertEqual(legacy_queue_candidates(uid=self.uid, bid=self.bid), [])
-        self.assertEqual(ctrl.snapshot()["phase"], "planning")
-
-    async def test_v2_release_dispatches_rollback_legacy_and_claims_only_once(self):
-        ctrl, legacy = self.blocked_legacy()
-        ctrl.finalize(answer="V2 done")
-        enqueued = []
-        with patch.object(mybot, "enqueue_mybot_run", side_effect=lambda rid, **kw: enqueued.append(rid)):
-            await drain_queue(self.uid, self.bid)
-        self.assertEqual(enqueued, [legacy])
-        executed = []
-        async def run(rid, sink):
-            executed.append(rid)
-            mybot._finish_run(rid, status="succeeded", answer="legacy done")
-        with patch.object(config, "MYBOT_WORK_TURN_ENABLED", False), patch.object(mybot, "_execute_mybot_run", side_effect=run):
-            await mybot.execute_mybot_run(legacy)
-            await mybot.execute_mybot_run(legacy)
-        self.assertEqual(executed, [legacy])
-        self.assertEqual(self.row(legacy)["status"], "succeeded")
-        self.assertIsNone(claim_run(legacy))
-
-    async def test_periodic_sweep_recovers_legacy_wait_after_process_restart(self):
-        ctrl, legacy = self.blocked_legacy()
-        ctrl.finalize(answer="V2 done")
+    async def test_pre_upgrade_unpinned_run_joins_the_v2_queue_in_order(self):
+        unpinned = self.new_run(status="queued")
+        with get_conn() as conn:
+            conn.execute("UPDATE mybot_run SET execution_lease_until=NULL WHERE id=?", (unpinned,))
+        later = self.new_run(v2=True)
+        self.assertGreaterEqual(adopt_unpinned_runs(), 1)
+        self.assertEqual(get_turn(self.uid, self.bid, unpinned)["phase"], "queued")
+        self.assertIsNone(claim_turn(self.uid, self.bid, later))
         enqueued = []
         with patch.object(mybot, "enqueue_mybot_run", side_effect=lambda rid, **kw: enqueued.append(rid)):
             await recover_and_drain()
-        self.assertIn(legacy, enqueued)
-
-    async def test_wait_has_fixed_created_plus_24_hour_expiry(self):
-        ctrl, legacy = self.blocked_legacy()
-        with get_conn() as conn:
-            conn.execute("UPDATE mybot_run SET created_at='2020-01-01 00:00:00' WHERE id=?", (legacy,))
-        self.assertIsNone(claim_run(legacy))
-        self.assertEqual(recover_expired_legacy_queue(), 1)
-        self.assertEqual(recover_expired_legacy_queue(), 0)
-        row = self.row(legacy)
-        self.assertEqual(row["status"], "failed")
-        self.assertEqual(row["error"], LEGACY_QUEUE_EXPIRED_ERROR)
-        self.assertTrue(row["finished_at"])
-        self.assertEqual(ctrl.snapshot()["phase"], "planning")
-
-    async def test_new_v2_dispatch_cannot_overtake_an_older_legacy_queue_head(self):
-        ctrl, legacy = self.blocked_legacy()
-        ctrl.finalize(answer="V2 done")
-        newer = self.new_run(v2=True)
-        enqueued = []
-        execute = AsyncMock()
-        with patch.object(mybot, "enqueue_mybot_run", side_effect=lambda rid, **kw: enqueued.append(rid)), patch.object(mybot, "_execute_mybot_run", execute):
-            self.assertTrue(await execute_work_turn(newer))
-        execute.assert_not_awaited()
-        self.assertEqual(enqueued, [legacy])
-        self.assertEqual(get_turn(self.uid, self.bid, newer)["phase"], "queued")
-        owner = claim_run(legacy)
-        self.assertIsNotNone(owner)
-        self.assertIsNone(claim_run(legacy))
-        self.assertIsNone(claim_turn(self.uid, self.bid, newer))
-
-    async def test_new_legacy_cannot_overtake_an_earlier_v2_queue_head(self):
-        first = self.new_run(v2=True)
-        later = self.new_run()
-        self.assertIsNone(claim_run(later))
-        self.assertEqual(self.row(later)["status"], "queued")
-        enqueued = []
-        with patch.object(mybot, "enqueue_mybot_run", side_effect=lambda rid, **kw: enqueued.append(rid)):
-            await drain_queue(self.uid, self.bid)
-        self.assertEqual(enqueued, [first])
+        self.assertIn(unpinned, enqueued)
+        self.assertNotIn(later, enqueued)
 
     async def test_duplicate_pause_does_not_cancel_a_replacement_worker(self):
         rid = self.new_run(v2=True)

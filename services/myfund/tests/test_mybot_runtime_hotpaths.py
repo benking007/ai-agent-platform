@@ -14,7 +14,6 @@ from unittest.mock import Mock, patch
 
 from app import config, mybot
 from app.db import get_conn
-from app.mybot_run_lifecycle import claim_run
 from app.mybot_turn_schema import turn_schema
 from app.mybot_turn_store import claim_turn, control_turn, ensure_turn, get_turn
 from app import mybot_turn_worker as worker
@@ -34,8 +33,7 @@ class WorkTurnRuntimeHotpathTests(unittest.IsolatedAsyncioTestCase):
         self.temp = tempfile.TemporaryDirectory(prefix="mybot-hotpath-")
         self.addCleanup(self.temp.cleanup)
         settings = patch.multiple(config, DB_ENGINE="sqlite",
-            DB_PATH=str(Path(self.temp.name) / "hotpath.db"),
-            MYBOT_WORK_TURN_ENABLED=False, MYBOT_WORK_TURN_BOT_IDS="")
+            DB_PATH=str(Path(self.temp.name) / "hotpath.db"))
         settings.start(); self.addCleanup(settings.stop)
         with get_conn() as conn:
             conn.executescript("""
@@ -78,16 +76,13 @@ INSERT INTO mybot_run(id,user_id,bot_id,status,user_message,created_at) VALUES
                 await asyncio.gather(task, return_exceptions=True)
             return task.result()
 
-    async def test_absent_turn_tables_keep_legacy_recovery_and_claim_available(self):
+    async def test_absent_turn_tables_keep_the_worker_inert(self):
         with patch.object(mybot, "enqueue_mybot_run") as enqueue:
             await worker.recover_and_drain()
             await worker.drain_queue(1, 10)
             self.assertFalse(await worker.execute_work_turn(100))
             enqueue.assert_not_called()
-        owner = claim_run(100)
-        self.assertTrue(owner)
         with get_conn() as conn:
-            self.assertEqual(conn.execute("SELECT execution_owner FROM mybot_run WHERE id=100").fetchone()[0], owner)
             self.assertFalse(conn.execute("SELECT name FROM sqlite_master WHERE name LIKE 'mybot_turn_%'").fetchall())
 
     async def test_drain_queries_in_thread_but_enqueue_uses_event_loop(self):
@@ -158,7 +153,7 @@ INSERT INTO mybot_run(id,user_id,bot_id,status,user_message,created_at) VALUES
         await self._assert_thread_phase("app.mybot_turn_worker._heartbeat_state", once, False)
         parent.cancel.assert_called_once_with()
 
-    async def test_flag_off_recovers_and_dispatches_pinned_work(self):
+    async def test_restart_recovers_and_dispatches_pinned_work(self):
         with get_conn() as conn:
             conn.executescript(turn_schema())
         ensure_turn(1, 10, 100, text="固定版本工作")
@@ -172,10 +167,7 @@ INSERT INTO mybot_run(id,user_id,bot_id,status,user_message,created_at) VALUES
         self.assertEqual(enqueued, [100])
         plan = get_turn(1, 10, 100)
         self.assertEqual(plan["phase"], "queued")
-        # The legacy claim still shares the Bot lock/slot while V2 is live.
-        new_lease = claim_turn(1, 10, 100, owner="new-process")
-        self.assertIsNotNone(new_lease)
-        self.assertIsNone(claim_run(101))
+        self.assertIsNotNone(claim_turn(1, 10, 100, owner="new-process"))
 
     async def test_expired_pinned_work_is_partial_not_succeeded(self):
         with get_conn() as conn:
@@ -186,7 +178,7 @@ INSERT INTO mybot_run(id,user_id,bot_id,status,user_message,created_at) VALUES
             conn.execute("UPDATE mybot_turn_state SET expires_at='2020-01-01 00:00:00' WHERE run_id=100")
         with patch.object(mybot, "enqueue_mybot_run") as enqueue, patch("app.mybot_events.publish_run_finished_for") as finished:
             await worker.recover_and_drain()
-        enqueue.assert_not_called()
+        self.assertNotIn(100, [call.args[0] for call in enqueue.call_args_list])
         finished.assert_called_once_with(run_id=100, user_id=1, bot_id=10, status="partial")
         self.assertEqual(get_turn(1, 10, 100)["phase"], "partial")
         with get_conn() as conn:
