@@ -40,10 +40,13 @@ from .time_semantics import format_utc_storage, parse_timestamp, utc_now
 
 logger = logging.getLogger(__name__)
 
-_WAKE_ORIGINS = ("wake", "schedule")
+WEBHOOK_ORIGIN = "webhook"
+_WAKE_ORIGINS = ("wake", "schedule", WEBHOOK_ORIGIN)
+# 这些 origin 的回合对应一条 automation_run(trigger=origin)，终态时收口。
+_ROUTINE_RUN_ORIGINS = frozenset({"schedule", WEBHOOK_ORIGIN})
 # peer / peer_reply 的 user_message 是 bot 之间的任务或回执，不是用户气泡。
 # 原文仍留在库里给模型；列表接口抹掉，避免画成红气泡。
-_HIDDEN_USER_ORIGINS = frozenset({"wake", "schedule", "peer", "peer_reply"})
+_HIDDEN_USER_ORIGINS = frozenset({"wake", "schedule", WEBHOOK_ORIGIN, "peer", "peer_reply"})
 _ONCE_FAIL_COOLDOWN_SEC = 900
 
 
@@ -138,7 +141,9 @@ def _require_bot(conn, user_id: int, bot_id: int):
     return row
 
 
-def _stamp_schedule_run(conn, task, *, status: str, warning: str = "") -> None:
+def _stamp_schedule_run(
+    conn, task, *, status: str, warning: str = "", trigger: str = "schedule"
+) -> None:
     columns = ["task_id", "user_id", "task_name", "status", "trigger", "started_at"]
     now = format_utc_storage()
     values: list[Any] = [
@@ -146,7 +151,7 @@ def _stamp_schedule_run(conn, task, *, status: str, warning: str = "") -> None:
         int(task["user_id"]),
         str(task["name"] or ""),
         status,
-        "schedule",
+        trigger,
         now,
     ]
     run_columns = table_columns(conn, "automation_run")
@@ -171,7 +176,7 @@ def _stamp_schedule_run(conn, task, *, status: str, warning: str = "") -> None:
             task["id"],
             exc_info=True,
         )
-        _stamp_schedule_run(conn, task, status="success", warning=warning)
+        _stamp_schedule_run(conn, task, status="success", warning=warning, trigger=trigger)
 
 
 def _should_skip_catchup(task) -> bool:
@@ -257,12 +262,11 @@ def prepare_wake(
             message = _wake_prompt(task)
         if not message:
             raise HTTPException(status_code=400, detail="需要 text 或 task_id")
-        if task is not None and origin == "schedule":
-            latest = _latest_schedule_run(conn, user_id, bot_id, int(task["id"]))
+        if task is not None and origin in _ROUTINE_RUN_ORIGINS:
             pending = conn.execute(
                 "SELECT id FROM mybot_run WHERE user_id=? AND bot_id=? AND schedule_task_id=? "
-                "AND origin='schedule' AND status IN ('running','queued','paused','waiting_user') LIMIT 1",
-                (int(user_id), int(bot_id), int(task["id"])),
+                "AND origin=? AND status IN ('running','queued','paused','waiting_user') LIMIT 1",
+                (int(user_id), int(bot_id), int(task["id"]), origin),
             ).fetchone()
             if pending is not None:
                 return {
@@ -272,6 +276,10 @@ def prepare_wake(
                     "bot_id": int(bot_id),
                     "task_id": int(task["id"]),
                 }
+        if task is not None and origin == WEBHOOK_ORIGIN:
+            _stamp_schedule_run(conn, task, status="running", trigger=WEBHOOK_ORIGIN)
+        if task is not None and origin == "schedule":
+            latest = _latest_schedule_run(conn, user_id, bot_id, int(task["id"]))
             if (
                 latest is not None
                 and str(latest["status"] or "") in {"failed", "partial"}
@@ -406,14 +414,16 @@ def _delete_one_shot(conn, task_id: int, user_id: int) -> None:
     )
 
 
-def _close_running_schedule_run(conn, task_id: int, status: str) -> None:
+def _close_running_schedule_run(
+    conn, task_id: int, status: str, trigger: str = "schedule"
+) -> None:
     if "status" not in table_columns(conn, "automation_run"):
         return
     finished = format_utc_storage()
     conn.execute(
         "UPDATE automation_run SET status = ?, finished_at = ? "
-        "WHERE task_id = ? AND `trigger` = 'schedule' AND status = 'running'",
-        (status, finished, int(task_id)),
+        "WHERE task_id = ? AND `trigger` = ? AND status = 'running'",
+        (status, finished, int(task_id), trigger),
     )
 
 
@@ -430,7 +440,12 @@ def prevent_cancelled_one_shot(conn, run_id: int) -> bool:
         "SELECT user_id,bot_id,status,origin,schedule_task_id FROM mybot_run WHERE id=?",
         (int(run_id),),
     ).fetchone()
-    if row is None or row["status"] != "cancelled" or row["origin"] != "schedule" or row["schedule_task_id"] is None:
+    if row is None or row["status"] != "cancelled" or row["schedule_task_id"] is None:
+        return False
+    if row["origin"] == WEBHOOK_ORIGIN:
+        _close_running_schedule_run(conn, int(row["schedule_task_id"]), "failed", WEBHOOK_ORIGIN)
+        return False
+    if row["origin"] != "schedule":
         return False
     if "bot_id" not in table_columns(conn, "automation_task"):
         return False
@@ -464,7 +479,7 @@ def finalize_schedule_wake(run_id: int, status: str) -> None:
         if "schedule_task_id" not in cols:
             return
         row = conn.execute(
-            "SELECT user_id, bot_id, answer, schedule_task_id FROM mybot_run WHERE id = ?",
+            "SELECT * FROM mybot_run WHERE id = ?",
             (int(run_id),),
         ).fetchone()
         if row is None or row["schedule_task_id"] is None:
@@ -486,11 +501,13 @@ def finalize_schedule_wake(run_id: int, status: str) -> None:
                     if not explicit_delivery_pending_or_sent(conn, user_id, int(run_id), channel):
                         notification = (user_id, channel, str(task["name"] or ""), str(row["answer"]))
         run_status = "success" if status == "succeeded" else "failed"
+        origin = str(row["origin"] or "schedule") if "origin" in row.keys() else "schedule"
+        trigger = origin if origin in _ROUTINE_RUN_ORIGINS else "schedule"
         try:
-            _close_running_schedule_run(conn, task_id, run_status)
+            _close_running_schedule_run(conn, task_id, run_status, trigger)
         except Exception:
             logger.exception("close schedule run failed task_id=%s", task_id)
-        if status == "succeeded" and _plan_type(task) == "once":
+        if status == "succeeded" and _plan_type(task) == "once" and trigger == "schedule":
             try:
                 _delete_one_shot(conn, task_id, user_id)
             except Exception:

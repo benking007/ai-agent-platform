@@ -587,6 +587,33 @@ test('bot schedules list and enabled patch', async () => {
   }
 });
 
+test('routine webhook endpoints are bot-scoped', async () => {
+  const mock = withFetch((url, options = {}) => {
+    const method = String(options.method || 'GET').toUpperCase();
+    if (method === 'DELETE') return new Response(null, { status: 204 });
+    return jsonResponse({ webhook: { hook_id: 'rh_x', enabled: method !== 'PATCH', secret: method === 'POST' ? 'whsec_x' : undefined } });
+  });
+  try {
+    await mybotsApi.routineWebhook(7, 9);
+    const issued = await mybotsApi.issueRoutineWebhook(7, 9);
+    assert.equal(issued.webhook.secret, 'whsec_x');
+    await mybotsApi.updateRoutineWebhook(7, 9, { enabled: false });
+    await mybotsApi.deleteRoutineWebhook(7, 9);
+    assert.deepEqual(
+      mock.calls.map((call) => [String(call.options.method || 'GET').toUpperCase(), call.url]),
+      [
+        ['GET', '/api/mybots/7/routines/9/webhook'],
+        ['POST', '/api/mybots/7/routines/9/webhook'],
+        ['PATCH', '/api/mybots/7/routines/9/webhook'],
+        ['DELETE', '/api/mybots/7/routines/9/webhook'],
+      ],
+    );
+    assert.deepEqual(JSON.parse(mock.calls[2].options.body), { enabled: false });
+  } finally {
+    mock.restore();
+  }
+});
+
 test('bot memos list preview and delete stay on this bot', async () => {
   const mock = withFetch((url, options = {}) => {
     const method = String(options.method || 'GET').toUpperCase();

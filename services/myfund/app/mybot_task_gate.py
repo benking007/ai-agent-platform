@@ -30,6 +30,7 @@ SELF_TALK_ORIGINS = frozenset(
     {
         "schedule",
         "wake",
+        "webhook",
         "peer",
         "peer_reply",
         "workflow_notify",

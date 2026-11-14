@@ -68,6 +68,8 @@ from .mybot_models import router as mybot_models_router
 from .user_llm import router as user_llm_router
 from .expert import router as expert_router
 from .mybot import router as mybot_router
+from .routine_webhooks import public_router as routine_hooks_router
+from .routine_webhooks import router as routine_webhooks_router
 from .mybot_page_shares import router as mybot_page_shares_router
 from .micro_research import router as micro_research_router
 from .mybot_search import router as mybot_search_router
@@ -647,6 +649,8 @@ INVSTBOT_ROUTES: tuple[tuple[APIRouter, str], ...] = (
     (notify_router, ""),  # 新 GET/POST/PATCH /api/channels + test/unbind
     (proxy_router, ""),  # 行情/检索代理：/api/search、/api/quote、/api/kline…
     (mybot_router, ""),
+    (routine_webhooks_router, ""),
+    (routine_hooks_router, ""),
     (mybot_page_shares_router, ""),
     (micro_research_router, ""),
     (mybot_search_router, ""),

@@ -212,6 +212,21 @@ export const mybotsApi = {
     `/api/mybots/${encodeURIComponent(botId)}/schedules/${encodeURIComponent(taskId)}`,
     { method: 'PATCH', body },
   ),
+  routineWebhook: (botId, taskId) => request(
+    `/api/mybots/${encodeURIComponent(botId)}/routines/${encodeURIComponent(taskId)}/webhook`,
+  ),
+  issueRoutineWebhook: (botId, taskId) => request(
+    `/api/mybots/${encodeURIComponent(botId)}/routines/${encodeURIComponent(taskId)}/webhook`,
+    { method: 'POST', body: {} },
+  ),
+  updateRoutineWebhook: (botId, taskId, body) => request(
+    `/api/mybots/${encodeURIComponent(botId)}/routines/${encodeURIComponent(taskId)}/webhook`,
+    { method: 'PATCH', body },
+  ),
+  deleteRoutineWebhook: (botId, taskId) => request(
+    `/api/mybots/${encodeURIComponent(botId)}/routines/${encodeURIComponent(taskId)}/webhook`,
+    { method: 'DELETE' },
+  ),
   library: (botId) => request(`/api/mybots/${encodeURIComponent(botId)}/library`),
   libraryItem: (botId, itemId) => request(
     `/api/mybots/${encodeURIComponent(botId)}/library/${encodeURIComponent(itemId)}`,

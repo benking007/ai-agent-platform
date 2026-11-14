@@ -1,5 +1,5 @@
 import { lazy, Suspense } from 'react';
-import { Navigate, Outlet, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
+import { Navigate, Outlet, Route, Routes, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { getToken, request } from './api.js';
 import DataPlatformAuthorization from '../../shared/data-platform/DataPlatformAuthorization.jsx';
 import { authorizationReturn } from '../../shared/data-platform/authorization.js';
@@ -31,6 +31,11 @@ function Authed() {
   );
 }
 
+function LegacySchedulesRedirect() {
+  const { id } = useParams();
+  return <Navigate to={`/${encodeURIComponent(id || '')}/manage/routines`} replace />;
+}
+
 export default function App() {
   const navigate = useNavigate();
   const location = useLocation();
@@ -55,7 +60,8 @@ export default function App() {
           <Route path="manage/expert" element={<LegacyAnalysisHistoryRoute />} />
           <Route path="manage/edit" element={<BotEdit />} />
           <Route path="manage/work-agreement" element={<BotWorkAgreement />} />
-          <Route path="manage/schedules" element={<ScheduleList />} />
+          <Route path="manage/routines" element={<ScheduleList />} />
+          <Route path="manage/schedules" element={<LegacySchedulesRedirect />} />
           <Route path="manage/memos" element={<MemoList />} />
           <Route path="manage/library" element={<LibraryList />} />
           <Route path="manage/shares" element={<ShareList />} />

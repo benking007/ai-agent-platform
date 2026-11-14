@@ -1531,3 +1531,7 @@ MYSQL_TABLES[:0] = ["data_platform_authorization_code"]
 from .user_llm_schema import schema as _user_llm_schema, TABLES as _user_llm_tables
 MYSQL_SCHEMA += _user_llm_schema(mysql=True)
 MYSQL_TABLES[:0] = list(_user_llm_tables)
+
+from .routine_webhook_schema import schema as _routine_webhook_schema, TABLES as _routine_webhook_tables
+MYSQL_SCHEMA += _routine_webhook_schema(mysql=True)
+MYSQL_TABLES[:0] = list(_routine_webhook_tables)

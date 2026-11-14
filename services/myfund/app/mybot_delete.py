@@ -227,7 +227,9 @@ def delete_owned_bot(user_id: int, bot_id: int) -> None:
             remove('mybot_page_share', 'user_id = ? AND bot_id = ?', (uid, bid))
             remove('notification_outbox', "user_id = ? AND kind IN ('mybot_im_message', 'mybot_email') AND CASE WHEN json_valid(payload) THEN json_extract(payload, '$.bot_id') END = ?", (uid, bid))
             by_ids('artifact_share', 'task_id', task_ids, delete=True, owner=True)
-            for table in ('automation_confirm', 'automation_task_feedback', 'automation_task_version', 'screen_badcase'):
+            hooks = by_ids('routine_webhook', 'task_id', task_ids, owner=True)
+            by_ids('routine_webhook_delivery', 'hook_id', [row['hook_id'] for row in hooks], delete=True)
+            for table in ('automation_confirm', 'automation_task_feedback', 'automation_task_version', 'screen_badcase', 'routine_webhook'):
                 by_ids(table, 'task_id', task_ids, delete=True, owner=True)
             by_ids('strategy_evaluation', 'run_id', task_run_ids, delete=True, owner=True)
             by_ids('automation_run', 'task_id', task_ids, delete=True)

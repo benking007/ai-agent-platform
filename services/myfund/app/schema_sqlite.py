@@ -1364,3 +1364,6 @@ SCHEMA += _data_platform_sso_schema()
 
 from .user_llm_schema import schema as _user_llm_schema
 SCHEMA += _user_llm_schema()
+
+from .routine_webhook_schema import schema as _routine_webhook_schema
+SCHEMA += _routine_webhook_schema()

@@ -7,6 +7,7 @@ import { mybotsApi } from '../../api.js';
 import { formatScheduleLabel } from '../../lib/thread.js';
 import { useTranslation } from '../../components/PreferencesProvider.jsx';
 import ManageScaffold from './ManageScaffold.jsx';
+import RoutineWebhookPanel from './RoutineWebhookPanel.jsx';
 
 const loadAutomationEditorDialog = () => import('../../features/automations/components/AutomationEditorDialog.jsx');
 
@@ -51,6 +52,7 @@ export default function ScheduleList() {
   const [error, setError] = useState('');
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [pendingId, setPendingId] = useState(null);
+  const [webhookId, setWebhookId] = useState(null);
 
   useEffect(() => {
     if (!botId) return undefined;
@@ -122,7 +124,20 @@ export default function ScheduleList() {
                 {label ? <div className="schedule-label">{label}</div> : null}
                 {detail ? <p className="schedule-prompt">{detail}</p> : null}
                 {notify ? <div className="schedule-notify">{t('schedule.notify', { channel: notify })}</div> : null}
-                <button type="button" className="schedule-edit" onClick={() => setEditingId(item.id)}>{t('schedule.advanced')}</button>
+                <div className="schedule-actions">
+                  <button type="button" className="schedule-edit" onClick={() => setEditingId(item.id)}>{t('schedule.advanced')}</button>
+                  {item.plan_type === 'once' ? null : (
+                    <button
+                      type="button"
+                      className="schedule-edit"
+                      aria-expanded={webhookId === item.id ? 'true' : 'false'}
+                      onClick={() => setWebhookId((current) => (current === item.id ? null : item.id))}
+                    >
+                      {t('routine.webhook')}
+                    </button>
+                  )}
+                </div>
+                {webhookId === item.id ? <RoutineWebhookPanel botId={botId} taskId={item.id} /> : null}
               </div>
               <button
                 type="button"

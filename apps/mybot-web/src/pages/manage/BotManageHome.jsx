@@ -192,7 +192,7 @@ export default function BotManageHome() {
           label={t('manage.analysisHistory')}
         />
         <ManageRow
-          to={`/${botId}/manage/schedules`}
+          to={`/${botId}/manage/routines`}
           kind="schedule"
           label={t('manage.schedules')}
           badge={t('manage.enabledCount', { count: scheduleEnabled })}
