@@ -25,7 +25,8 @@
     "_mybot_transcript_budget_state",
     "_reasoning_streaming_enabled",
     "_research_models",
-    "_todo_plan_model"
+    "_todo_plan_model",
+    "_tool_approval_staged"
   ],
   "delivered": {
     "answer": "茅台估值约 30 倍。",

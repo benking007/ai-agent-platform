@@ -739,7 +739,11 @@ async def _execute_light_chat(
         if run_id is not None:
             from .invstbot_approvals import RESUME_HINT, resume_observations
 
-            decided = await asyncio.to_thread(resume_observations, int(user_id), int(bot_id), int(run_id))
+            try:
+                decided = await asyncio.to_thread(resume_observations, int(user_id), int(bot_id), int(run_id))
+            except Exception:
+                logger.warning("approval resume observations unavailable run_id=%s", run_id, exc_info=True)
+                decided = []
             if decided:
                 context["_resume_tool_observations"] = decided
                 system_extra += RESUME_HINT
