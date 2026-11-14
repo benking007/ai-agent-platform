@@ -1367,3 +1367,6 @@ SCHEMA += _user_llm_schema()
 
 from .routine_webhook_schema import schema as _routine_webhook_schema
 SCHEMA += _routine_webhook_schema()
+
+from .invstbot_approval_schema import schema as _invstbot_approval_schema
+SCHEMA += _invstbot_approval_schema()

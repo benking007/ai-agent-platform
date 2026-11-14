@@ -362,6 +362,20 @@ def _attach_micro_app_cards(uid: int, bot_id: int, runs: list[dict]) -> None:
             run["micro_apps"] = cards[run["id"]]
 
 
+def _attach_tool_approvals(uid: int, bot_id: int, runs: list[dict]) -> None:
+    """Tool approval cards per turn; a missing ledger table never hides history."""
+    from .invstbot_approvals import approvals_for_runs
+
+    try:
+        cards = approvals_for_runs(uid, bot_id, [run["id"] for run in runs])
+    except Exception:
+        logger.warning("tool approval cards unavailable", exc_info=True)
+        return
+    for run in runs:
+        if cards.get(run["id"]):
+            run["tool_approvals"] = cards[run["id"]]
+
+
 def _run_dict(
     row,
     task: dict | None = None,
@@ -800,6 +814,7 @@ def list_runs(
             )
         )
     _attach_micro_app_cards(uid, int(bot_id), runs)
+    _attach_tool_approvals(uid, int(bot_id), runs)
     return {
         "runs": runs,
         "has_more": has_more,
@@ -1689,6 +1704,11 @@ def _finish_run(
             with transaction_scope():
                 ctrl.deliver_waiting(answer=(answer or "")[:_ANSWER_LIMIT], error=(error or "")[:_ERROR_LIMIT])
             ctrl.flush_changes()
+            from .invstbot_approvals import resume_if_settled
+            from .mybot_turn_worker import publish_plan
+            resumed = resume_if_settled(ctrl.user_id, ctrl.bot_id, ctrl.run_id)
+            if resumed is not None:
+                on_loop(publish_plan, resumed)
             return
         # Page rows and the final answer commit under the same Bot/run/fence
         # locks. A check before this transaction would allow a late Page write.

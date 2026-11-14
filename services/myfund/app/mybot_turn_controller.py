@@ -480,6 +480,35 @@ class TurnController:
             snapshot = _snapshot(conn, state); snapshot["changed"] = True
         return self._notify(snapshot)
 
+    def wait_for_approval(self, approval_ids):
+        """Park this turn in waiting_user until the user decides staged tool calls.
+
+        Delivery tasks reopen so the resumed turn answers again with the
+        decided results; accepted research work stays as reusable evidence.
+        """
+        ids = sorted({int(item) for item in approval_ids or ()})
+        if not ids:
+            raise TurnError("没有待审批的工具调用")
+        with transaction_scope() as conn:
+            state = self._guard(conn)
+            kinds = {(t["task_id"], t["task_revision"]): t["kind"] for t in _definition(conn, state)["tasks"]}
+            rows = conn.execute("SELECT task_id,task_revision,state_json FROM mybot_turn_task WHERE run_id=? AND user_id=? AND bot_id=? AND status IN ('completed','blocked','in_progress')",
+                                (self.run_id, self.user_id, self.bot_id)).fetchall()
+            for row in rows:
+                if kinds.get((row["task_id"], int(row["task_revision"]))) not in {"respond", "report", "control"}:
+                    continue
+                body = _load(row["state_json"], {})
+                body.update(validation={"status": "not_checked", "checks": []}, blocker="等待用户审批后继续交付")
+                seq = _event(conn, state, "task.reopened", {"reason": "tool_approval"}, row["task_id"])
+                conn.execute("UPDATE mybot_turn_task SET status='pending',task_state_version=?,state_json=?,updated_at=? WHERE run_id=? AND task_id=? AND task_revision=?",
+                             (seq, canonical_json(body), format_utc_storage(), self.run_id, row["task_id"], row["task_revision"]))
+            _release(conn, state, "waiting_user")
+            _event(conn, state, "turn.waiting_user", {"reason": "tool_approval", "approval_ids": ids})
+            self._waiting_delivery = {"fencing_token": state["fencing_token"], "goal_revision": state["goal_revision"],
+                                      "plan_version": state["active_plan_version"], "seq": state["event_seq"]}
+            snapshot = _snapshot(conn, state)
+        return self._notify(snapshot)
+
     def deliver_waiting(self, answer, error=""):
         """Project a just-issued clarification without creating a terminal run.
 

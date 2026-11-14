@@ -676,6 +676,7 @@ async def _execute_light_chat(
     control.research_prior_state = {}
     control.transcript_budget_state = {"owner": [int(user_id), int(bot_id), run_id],
         "pre_attempted": False, "mid_attempted": False, "records": []}
+    control.approvals_staged = []
     context = control.data
     cleaned_symbols = [item for item in (symbols or []) if str(item).strip()]
     if run_id is not None:
@@ -735,6 +736,13 @@ async def _execute_light_chat(
             history_messages = ([mybot_history_evidence(fallback_evidence, speaker="HistoryPack 摘录")]
                                 if fallback_evidence else [])
 
+        if run_id is not None:
+            from .invstbot_approvals import RESUME_HINT, resume_observations
+
+            decided = await asyncio.to_thread(resume_observations, int(user_id), int(bot_id), int(run_id))
+            if decided:
+                context["_resume_tool_observations"] = decided
+                system_extra += RESUME_HINT
         intent = classify_research_intent(
             text, history=history_messages, symbols=cleaned_symbols,
             user_turn=turn.user_message,
@@ -765,6 +773,9 @@ async def _execute_light_chat(
         result.usage = combined_usage
     charge_local_turn(int(user_id), route.key, result, run_id, prompt=text)
     answer = str(getattr(result, "answer", "") or "").strip()
+    staged = list(control.approvals_staged or [])
+    if staged and not answer:
+        answer = "这一步需要你先在下方审批卡上批准或拒绝，处理后我会接着完成。"
     if answer:
         status = local_result_status(result)
         shown = public_run_text(answer, status=status, error=str(getattr(result, "error", "") or ""))
@@ -780,6 +791,9 @@ async def _execute_light_chat(
                 bridge.note("internal_diagnostics", "research_revision_persistence_failed")
             elif context.get("_mybot_research_continuity_unlinked"):
                 bridge.note("internal_diagnostics", "research_continuity_unlinked")
+        controller = context.get("_mybot_work_turn")
+        if staged and controller is not None:
+            await asyncio.to_thread(controller.wait_for_approval, staged)
         bridge.publish(_clip(answer))
         return LocalTurnAnswer(_clip(answer), status=status,
             finish_reason=str(getattr(result, "finish_reason", "") or ""),
