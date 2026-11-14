@@ -67,11 +67,11 @@ class MessagingTests(unittest.IsolatedAsyncioTestCase):
     async def test_bot_receives_delivery_capabilities_even_with_a_previously_saved_template(self):
         from app.agent_types import AgentResult
         from app.mybot_local import execute_local_turn
-        from app.mybot_route import classify_mybot_intent
+        from app.mybot_route import local_decision
 
         runtime = AsyncMock(return_value=AgentResult(answer='本地演示回执'))
         with patch('app.agent_runtime.run_agent', runtime), patch_mybot_local_billing(), patch('app.mybot_local._mybot_local_system_base', return_value='旧版用户保存的系统模板'), patch('app.mybot_local.resolve_named_symbols', new=AsyncMock(return_value=([], 'a'))):
-            await execute_local_turn(classify_mybot_intent('请发一封邮件'), user_id=self.uid, bot_id=self.bid, run_id=self.rid, text='把摘要发给 recipient@example.com', bot_name='发送助手')
+            await execute_local_turn(local_decision('请发一封邮件'), user_id=self.uid, bot_id=self.bid, run_id=self.rid, text='把摘要发给 recipient@example.com', bot_name='发送助手')
         sent = runtime.await_args.kwargs
         self.assertIn('旧版用户保存的系统模板', sent['system_extra'])
         for tool in ('list_delivery_channels', 'send_im_message', 'send_email'):

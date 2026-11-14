@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """HistoryPack：同一 user×bot 的近窗事实 + H1 滚动摘要。
 
-注入给本地 agent / 专家简报的只有清洗后的近窗原文，以及可选的滚动摘要
+注入给本地 agent 的只有清洗后的近窗原文，以及可选的滚动摘要
 （压缩更早轮次，不是「当前焦点 =」）。不从历史里用规则再判一次主题，
 也不把「焦点：某标的」写进提示词。
 
@@ -12,8 +12,6 @@ H2：``mybot_history_focus`` 表仍在。成功轮不再用规则把回答里的
 「忘掉刚才 / 换个话题」会清掉旧行。组装提示词时不读这张表。
 不引入 Hindsight / 向量库 / 外部记忆服务。
 历史只服务指代与连贯，不替用户下买卖结论。
-影子 classify / Jev 热路径不得加载整段近窗，也不接收规则焦点
-（见 ``classify_context``）。
 """
 from __future__ import annotations
 
@@ -210,47 +208,18 @@ class HistoryPack:
 
     @property
     def focus_codes(self) -> tuple[str, ...]:
-        """遗留形状。组装结果为空，不要拿它给本地 agent 或专家简报绑标的。"""
+        """遗留形状。组装结果为空，不要拿它给本地 agent 绑标的。"""
         return tuple(
             item
             for item in self.focus_symbols
             if isinstance(item, str) and _A_DIGITS_RE.fullmatch(item)
         )
 
-    def expert_brief_context(self, *, turns: int = 2) -> tuple[str, ...]:
-        """ExpertCall brief：摘要尾部（压缩）+ 最近 1～2 轮事实。
-
-        不写「焦点：」。滚动摘要取尾部只是因为开头装不下，不是在判定当前主题。
-        """
-        lines: list[str] = []
-        snippet = self.brief_summary_snippet()
-        if snippet:
-            lines.append(f"摘要：{snippet}")
-        cap = max(0, int(turns))
-        for item in self.messages[-cap:]:
-            role = "用户" if item.get("role") == "user" else "助手"
-            content = sanitize_history_text(str(item.get("content") or ""))
-            if content:
-                lines.append(f"{role}：{content}")
-        return tuple(lines)
-
-    def classify_context(self) -> tuple[str, ...]:
-        """影子 classify 不接收规则焦点，也不加载近窗或摘要。"""
-        return ()
-
     def summary_snippet(self, *, limit: int = SUMMARY_SNIPPET_CHARS) -> str:
         text = (self.summary_text or "").strip()
         if not text:
             return ""
         return _clip_chars(text, max(0, int(limit)))
-
-    def brief_summary_snippet(self, *, limit: int = SUMMARY_SNIPPET_CHARS) -> str:
-        """给专家简报的摘要：清洗后取尾部。不按规则删掉「非当前焦点」的句子。"""
-
-        return _clip_tail(
-            sanitize_history_text(self.summary_text or ""),
-            max(0, int(limit)),
-        )
 
 
 def history_pack_enabled() -> bool:
@@ -365,17 +334,6 @@ def assemble_history_pack(
     )
 
 
-def focus_items_from_texts(
-    texts: Sequence[str], *, limit: int = FOCUS_MAX
-) -> tuple[FocusSymbol, ...]:
-    """从调用方已经选定的文本抽出代码。
-
-    专家简报用它绑本轮问句里的显式代码。历史近窗不得用它再判一次「会话在谈什么」。
-    不把简称映射成代码。港股 5 位由简报侧补上，这里不把 6 位 A 股过滤器当成主题。
-    """
-
-    tokens = extract_focus_symbols(texts, limit=max(int(limit) * 4, 12))
-    return _structure_focus_tokens(tokens, limit=max(0, int(limit)))
 
 
 def extract_focus_symbols(texts: Sequence[str], *, limit: int = FOCUS_MAX) -> tuple[str, ...]:
@@ -392,32 +350,6 @@ def extract_focus_symbols(texts: Sequence[str], *, limit: int = FOCUS_MAX) -> tu
             ordered.append(token)
     cap = max(0, int(limit))
     return tuple(ordered[-cap:])
-
-
-def merge_history_pack_audit(run_id: int, pack: HistoryPack) -> None:
-    """把审计并进已有 ``answers_json``。不新建行（routing=off 保持空表）。"""
-    try:
-        with get_conn() as conn:
-            row = conn.execute(
-                "SELECT id, answers_json FROM mybot_route_decision "
-                "WHERE run_id = ? ORDER BY id DESC LIMIT 1",
-                (int(run_id),),
-            ).fetchone()
-            if row is None:
-                return
-            try:
-                payload = json.loads(row["answers_json"] or "{}")
-            except (TypeError, ValueError, json.JSONDecodeError):
-                payload = {}
-            if not isinstance(payload, dict):
-                payload = {}
-            payload["history_pack"] = pack.as_audit()
-            conn.execute(
-                "UPDATE mybot_route_decision SET answers_json = ? WHERE id = ?",
-                (json.dumps(payload, ensure_ascii=False), int(row["id"])),
-            )
-    except Exception:  # noqa: BLE001 - 审计失败不得挡应答
-        logger.exception("history_pack audit merge failed run_id=%s", run_id)
 
 
 def ensure_history_summary_schema(conn=None) -> None:
@@ -1113,14 +1045,14 @@ def _strip_light_markdown(text: str) -> str:
 
 
 def clip_window_text(text: str, *, role: str = "assistant") -> str:
-    """近窗正文：先去掉标记和工具 JSON；专家长文只留标题 / 一行结论。"""
+    """近窗正文：先去掉标记和工具 JSON；长文只留标题 / 一行结论。"""
     raw = sanitize_history_text(text)
     if not raw:
         return ""
     if role == "assistant" and _looks_like_tool_json(raw):
         return ""
     if role == "assistant" and _is_long_form(raw):
-        return _strip_light_markdown(sanitize_history_text(_expert_one_liner(raw)))
+        return _strip_light_markdown(sanitize_history_text(_long_form_one_liner(raw)))
     return _strip_light_markdown(raw)
 
 
@@ -1310,7 +1242,7 @@ def _is_long_form(text: str) -> bool:
         return len(text) >= 360
 
 
-def _expert_one_liner(text: str) -> str:
+def _long_form_one_liner(text: str) -> str:
     try:
         from .answer_cards import reader_card_from_markdown
 
@@ -1342,26 +1274,6 @@ def _clip_chars(text: str, limit: int) -> str:
     return body[: limit - 1].rstrip() + "…"
 
 
-def _clip_tail(text: str, limit: int) -> str:
-    body = (text or "").strip()
-    if not body or limit <= 0:
-        return ""
-    if len(body) <= limit:
-        return body
-    budget = limit - 1
-    if budget <= 0:
-        return body[-limit:]
-    tail = body[-budget:]
-    # 只丢掉落在窗口开头的半句，避免为了对齐句号把尾部主题整段切掉。
-    for sep in ("。", "！", "？", "；", "\n"):
-        idx = tail.find(sep)
-        if 0 <= idx <= 40 and idx < len(tail) - 1:
-            candidate = tail[idx + 1 :].strip()
-            if len(candidate) >= 8:
-                tail = candidate
-                break
-    tail = tail.strip() or body[-budget:].strip()
-    return f"…{tail}"
 
 
 _FOCUS_NAME_STOP = frozenset(

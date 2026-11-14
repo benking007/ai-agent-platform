@@ -7,8 +7,6 @@ const app = readFileSync(new URL('../App.jsx', import.meta.url), 'utf8');
 const chat = readFileSync(new URL('../pages/Chat.jsx', import.meta.url), 'utf8');
 const home = readFileSync(new URL('../pages/manage/BotManageHome.jsx', import.meta.url), 'utf8');
 const edit = readFileSync(new URL('../pages/manage/BotEdit.jsx', import.meta.url), 'utf8');
-const history = readFileSync(new URL('../components/AnalysisHistoryDialog.jsx', import.meta.url), 'utf8');
-const legacyHistory = readFileSync(new URL('../pages/manage/LegacyAnalysisHistoryRoute.jsx', import.meta.url), 'utf8');
 const css = readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
 const schedules = readFileSync(new URL('../pages/manage/ScheduleList.jsx', import.meta.url), 'utf8');
 const library = readFileSync(new URL('../pages/manage/LibraryList.jsx', import.meta.url), 'utf8');
@@ -17,19 +15,16 @@ const memos = readFileSync(new URL('../pages/manage/MemoList.jsx', import.meta.u
 test('manage routes and chat entry point', () => {
   assert.match(app, /path="manage"/);
   assert.match(app, /path="manage\/edit"/);
-  assert.match(app, /path="manage\/expert"/);
+  assert.doesNotMatch(app, /manage\/expert|LegacyAnalysisHistoryRoute/);
   assert.match(chat, /navigate\(`\/\$\{id\}\/manage`\)/);
   assert.equal(chat.includes('className="manager"'), false);
   assert.equal(chat.includes('className="history"'), false);
   assert.equal(home.includes('分享'), false);
-  assert.match(home, /manage\.analysisHistory/);
-  assert.match(home, /<AnalysisHistoryDialog/);
-  assert.doesNotMatch(home, /expertCallStats|manage\/expert/);
-  assert.match(legacyHistory, /manage\?analysis=history/);
+  assert.doesNotMatch(home, /analysisHistory|AnalysisHistoryDialog|expertCallStats|manage\/expert/);
   assert.match(home, /manage\.schedules/);
   assert.match(home, /manage\.library/);
   assert.match(home, /manage\.memos/);
-  assert.equal(dictionaries.zh['manage.expert'], '专家分析');
+  assert.equal(dictionaries.zh['manage.expert'], undefined);
   assert.equal(dictionaries.zh['manage.schedules'], '例行任务');
   assert.equal(dictionaries.en['manage.schedules'], 'Routines');
   assert.match(app, /path="manage\/routines"/);
@@ -66,8 +61,6 @@ test('manage routes and chat entry point', () => {
   assert.equal(dictionaries.zh['manage.enabledCount'], '{count} 已开启');
   assert.match(app, /ScheduleList/);
   assert.equal(app.includes('ManagePlaceholder title="定时任务"'), false);
-  assert.match(history, /import \{ Reader \} from '\.\.\/pages\/Chat\.jsx'/);
-  assert.doesNotMatch(history, /PeerThread|expertCalls|expertCallStats/);
   assert.match(css, /\.manage-card/);
   assert.match(css, /\.expert-layout\.has-thread/);
   assert.match(css, /grid-template-columns:\s*minmax\(0,\s*320px\)/);
@@ -87,8 +80,6 @@ test('manage routes and chat entry point', () => {
   assert.match(rail, /schedule\.manageChannels/);
   assert.match(schedules, /schedule\.emptyHint/);
   assert.equal(dictionaries.zh['schedule.emptyHint'].includes('创建请在聊天里说'), true);
-  assert.match(history, /analysisHistory\.empty/);
-  assert.match(history, /analysisHistory\.older/);
   assert.match(library, /library\.emptyTitle/);
   assert.match(library, /library\.emptyHint/);
   assert.equal(schedules.includes('createSchedule'), false);
@@ -134,10 +125,9 @@ test('manage routes and chat entry point', () => {
 test('bot edit toggles stay inline and omit peer delivery', () => {
   assert.match(edit, /className="manage-toggle"/);
   assert.match(edit, /<span>\{t\('bot\.enabled'\)\}<\/span>/);
-  assert.match(edit, /<span>\{t\('bot\.expertMount'\)\}<\/span>/);
   assert.equal(dictionaries.zh['bot.enabled'], '启用');
-  assert.equal(dictionaries.zh['bot.expertMount'], '挂载专家');
-  assert.match(edit, /expert_mounted: expertMounted/);
+  assert.equal(dictionaries.zh['bot.expertMount'], undefined);
+  assert.equal(edit.includes('expert_mounted'), false);
   assert.equal(edit.includes('delivery_peer_bot_id'), false);
   assert.equal(edit.includes('peerBotId'), false);
   assert.equal(edit.includes('投递到 peer bot'), false);

@@ -377,7 +377,7 @@ class WorkAgreements(unittest.IsolatedAsyncioTestCase):
 
     async def test_real_turn_passes_defaults_to_chat_and_research_before_planning(self):
         from app.mybot_local import execute_local_turn
-        from app.mybot_route import classify_mybot_intent
+        from app.mybot_route import local_decision
         from app.agent_types import AgentResult
 
         key = self.published()
@@ -405,7 +405,7 @@ class WorkAgreements(unittest.IsolatedAsyncioTestCase):
                 ),
             ):
                 await execute_local_turn(
-                    classify_mybot_intent(text),
+                    local_decision(text),
                     user_id=self.uid,
                     bot_id=self.bid,
                     text=text,

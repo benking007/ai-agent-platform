@@ -648,55 +648,6 @@ def apply_schedule_price_route(
     )
 
 
-def price_alert_preempts_expert(text: str) -> PriceAlertDecision | None:
-    """能本地编译的到价句。``None`` 表示不是到价短路候选。
-
-    对话入口默认不再调用（Jev 已降级，到价交给 mybot agent 的
-    ``create_bot_price_alert``）。``MYBOT_JEV_DEMOTED=0`` 回滚时，
-    调用方仍可在打开 ExpertCall 之前用它短路。本函数不读 ROUTING / CUTOVER。
-    """
-    raw = _clean(text)
-    if not raw:
-        return None
-    decision = interpret_price_alert(raw)
-    if decision.kind in {"ready", "degrade"}:
-        return decision
-    if decision.kind == "clarify" and _price_attempt(raw) and not _analysis_without_threshold(raw):
-        return decision
-    return None
-
-
-def fulfill_price_alert_turn(user_id: int, bot_id: int, text: str) -> dict[str, str] | None:
-    """回滚路径上的到价短路。只出确认卡，不静默 INSERT。
-
-    返回 ``None`` 时，回滚路径继续原来的专家/本地分流。
-    ``create_bot_price_alert`` 仍是 mybot agent 的工具。本函数不读 ROUTING / CUTOVER。
-    """
-    if price_alert_preempts_expert(text) is None:
-        return None
-    from .mybot_task_gate import USER_TURN, ApprovalRequired, SelfTalkDenied
-
-    try:
-        create_bot_price_alert(
-            int(user_id),
-            int(bot_id),
-            text=text,
-            turn=USER_TURN,
-            stage=True,
-            commit=False,
-        )
-    except ApprovalRequired as exc:
-        return {"answer": str(exc.card.get("message") or "请确认后再创建到价提醒。")}
-    except SelfTalkDenied as exc:
-        return {"answer": str(exc)}
-    except HTTPException as exc:
-        detail = exc.detail if isinstance(exc.detail, str) else "到价提醒没有创建"
-        if exc.status_code >= 500 or exc.status_code == 404:
-            return {"error": detail}
-        return {"answer": detail}
-    return {"answer": "请确认后再创建到价提醒。"}
-
-
 def preview_price_alert(text: str) -> dict[str, Any]:
     """编译预览，不落库。供一键确认前看条件。"""
     decision = interpret_price_alert(text)

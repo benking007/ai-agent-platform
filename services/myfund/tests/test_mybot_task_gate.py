@@ -30,7 +30,6 @@ from app.price_alert_compile import (
     _price_payload,
     apply_schedule_price_route,
     create_bot_price_alert,
-    fulfill_price_alert_turn,
     humanize_stored_price_alert_card,
     interpret_price_alert,
 )
@@ -452,9 +451,6 @@ class TaskWriteGateTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(HTTPException) as ctx:
             apply_schedule_price_route(self.user_id, bot_id, text=_GOLDEN)
         self.assertEqual(ctx.exception.status_code, 409)
-        answer = fulfill_price_alert_turn(self.user_id, bot_id, _GOLDEN)
-        self.assertIn("时提醒你", answer["answer"])
-        self.assertNotIn("到价工作流", answer["answer"])
         self.assertEqual(self._tasks(bot_id), 0)
 
         with self.assertRaises(SelfTalkDenied):

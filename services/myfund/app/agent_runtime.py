@@ -935,7 +935,7 @@ async def _run_handler(
     """
     from .skill_service import authorize_tool
 
-    if isinstance(context, dict) and context.get("_mybot_work_turn") is not None and name in {"dispatch_subagent", "dispatch_to_expert"}:
+    if isinstance(context, dict) and context.get("_mybot_work_turn") is not None and name in {"dispatch_subagent"}:
         return json.dumps({"ok": False, "code": "turn_legacy_delegation_denied", "error": "当前工作回合使用同一受控协调器；旧代理框架尚未接入共享任务与预算，禁止另起执行链。"}, ensure_ascii=False), None
     if not authorize_tool(name, context):
         return json.dumps({"ok": False, "code": "context_denied", "error": "工具授权拒绝: 当前 Bot 未获准使用此能力"}, ensure_ascii=False), None
@@ -952,7 +952,7 @@ async def _run_handler(
         surface = ""
         if isinstance(context, dict):
             surface = str(context.get("surface") or "")
-        if surface in {"mybot_local", "expert"} and str(name).startswith("mcp_"):
+        if surface == "mybot_local" and str(name).startswith("mcp_"):
             from .connector_market import invoke_connector_tool, redact_text
 
             try:
@@ -1555,15 +1555,9 @@ def _tool_timeout_policy_enabled(context: dict | None) -> bool:
     )
 
 
-def _expert_surface(context: dict | None) -> bool:
-    return isinstance(context, dict) and str(context.get("surface") or "") == "expert"
-
-
 def _invest_partial_enabled(context: dict | None) -> bool:
-    """Chat 工具超时策略或 ExpertCall 可在预算耗尽时降级为部分报告。"""
-    if _tool_timeout_policy_enabled(context):
-        return True
-    return _expert_surface(context) and not _is_workflow_runtime(context)
+    """Chat 工具超时策略可在预算耗尽时降级为部分报告。"""
+    return _tool_timeout_policy_enabled(context)
 
 
 def _has_usable_partial_material(
@@ -2211,27 +2205,6 @@ async def run_agent(
             from .skill_service import filter_tools
             tools_allowlist = filter_tools(int(context.get("user_id") or 0), int(context.get("bot_id") or 0), tools_allowlist if tools_allowlist is not None else default_tool_allowlist(role_key))
         tools = _tools_payload(tools_allowlist, role=role_key)
-        surface = ""
-        if isinstance(context, dict):
-            surface = str(context.get("surface") or "")
-        if surface == "expert":
-            names = {
-                item.get("function", {}).get("name")
-                for item in tools
-                if isinstance(item, dict)
-            }
-            for tool_name in (
-                "create_bot_schedule",
-                "create_bot_price_alert",
-                "suggest_price_alert_migration",
-                "migrate_prompt_price_watch",
-            ):
-                if tool_name in TOOL_REGISTRY and tool_name not in names:
-                    tools.extend(
-                        item
-                        for item in openai_tools()
-                        if item.get("function", {}).get("name") == tool_name
-                    )
         try:
             from .connector_market import apply_turn_tools
 
@@ -2272,7 +2245,7 @@ async def run_agent(
             if item.get("function", {}).get("name")
         ]
     if work_executor is not None:
-        tools = [item for item in tools if item.get("function", {}).get("name") not in {"dispatch_subagent", "dispatch_to_expert"}]
+        tools = [item for item in tools if item.get("function", {}).get("name") not in {"dispatch_subagent"}]
         tools_allowlist = [item["function"]["name"] for item in tools]
     if work_executor is not None and not work_executor.delegated:
         # Runtime-only control tool; never registered as a business capability.
@@ -3018,7 +2991,7 @@ async def run_agent(
                                             stage="finalization" if active_model_final else str((context or {}).get("_mybot_turn_stage") or "main"), **completion_kwargs)
 
     async def _run_turn_handler(name, arguments, allowlist, tool_context):
-        if work_executor is not None and name in {"dispatch_subagent", "dispatch_to_expert"}:
+        if work_executor is not None and name in {"dispatch_subagent"}:
             return json.dumps({"ok": False, "code": "turn_legacy_delegation_denied"}), None
         signature = (name, json.dumps(arguments, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str))
         if signature in prefetched_results:
@@ -4533,7 +4506,7 @@ async def run_agent(
                     tool_output_sequence += 1
                     message_result = await asyncio.to_thread(prepare_mybot_tool_result,
                         message_result, name=name, context=context, sequence=tool_output_sequence,
-                        child=name in {"dispatch_subagent", "dispatch_to_expert"}, raw_result_text=result_text)
+                        child=name in {"dispatch_subagent"}, raw_result_text=result_text)
                 if mybot_request_context is not None:
                     mybot_request_context.record_evidence_page(
                         name, call["_args"], call["id"], result_text, message_result)
@@ -4658,7 +4631,6 @@ async def run_agent(
         # 没有任何合法 FINAL 时，最多补一轮最终化请求。该轮只采纳正文，
         # 即使模型再次返回 tool_calls 也不执行，避免把工具前言当产物。
         # workflow 模式不要求 last_content：纯工具轮耗尽也必须给收尾成稿机会。
-        # ExpertCall 同理：有工具材料时先收尾/降级，而不是空答案硬失败。
         usable_partial = _has_usable_partial_material(
             tool_names=tool_names,
             events=events,
@@ -4667,7 +4639,6 @@ async def run_agent(
         if not finalization_attempted and (
             last_content
             or _is_workflow_runtime(context)
-            or (_expert_surface(context) and usable_partial)
             or (mybot_input_tokens is not None and usable_partial)
             or work_executor is not None
         ):

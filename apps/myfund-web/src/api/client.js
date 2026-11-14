@@ -720,48 +720,6 @@ export const screenBadcasesApi = {
   ),
 };
 
-export const routeAdminApi = {
-  meta: () => api.get('/admin/route-dicts/meta'),
-  listKeywords: (filters = {}) => {
-    const params = new URLSearchParams();
-    if (filters.group_name) params.set('group_name', String(filters.group_name));
-    if (filters.enabled === true || filters.enabled === false) params.set('enabled', String(filters.enabled));
-    const query = params.toString();
-    return api.get(`/admin/route-keywords${query ? `?${query}` : ''}`);
-  },
-  createKeyword: (payload) => api.post('/admin/route-keywords', payload),
-  updateKeyword: (id, payload) => api.patch(`/admin/route-keywords/${encodeURIComponent(id)}`, payload),
-  enableKeyword: (id, enabled) => api.post(`/admin/route-keywords/${encodeURIComponent(id)}/enabled`, { enabled }),
-  deleteKeyword: (id) => apiFetch(`/admin/route-keywords/${encodeURIComponent(id)}`, { method: 'DELETE' }),
-  listTriggers: (filters = {}) => {
-    const params = new URLSearchParams();
-    if (filters.group_name) params.set('group_name', String(filters.group_name));
-    if (filters.enabled === true || filters.enabled === false) params.set('enabled', String(filters.enabled));
-    const query = params.toString();
-    return api.get(`/admin/route-triggers${query ? `?${query}` : ''}`);
-  },
-  createTrigger: (payload) => api.post('/admin/route-triggers', payload),
-  updateTrigger: (id, payload) => api.patch(`/admin/route-triggers/${encodeURIComponent(id)}`, payload),
-  enableTrigger: (id, enabled) => api.post(`/admin/route-triggers/${encodeURIComponent(id)}/enabled`, { enabled }),
-  deleteTrigger: (id) => apiFetch(`/admin/route-triggers/${encodeURIComponent(id)}`, { method: 'DELETE' }),
-  listBanks: () => api.get('/admin/route-bank'),
-  getBank: (version) => api.get(`/admin/route-bank/${encodeURIComponent(version)}`),
-  saveBank: (version, bank) => api.put(`/admin/route-bank/${encodeURIComponent(version)}`, { bank }),
-  proposeBank: (payload) => api.post('/admin/route-bank/propose', payload),
-  publishBank: (version) => api.post(`/admin/route-bank/${encodeURIComponent(version)}/publish`),
-  listExamples: (filters = {}) => {
-    const params = new URLSearchParams();
-    if (filters.status) params.set('status', String(filters.status));
-    if (filters.gold_route) params.set('gold_route', String(filters.gold_route));
-    if (filters.limit != null) params.set('limit', String(filters.limit));
-    if (filters.offset != null) params.set('offset', String(filters.offset));
-    const query = params.toString();
-    return api.get(`/admin/route-examples${query ? `?${query}` : ''}`);
-  },
-  acceptExample: (id) => api.post(`/admin/route-examples/${encodeURIComponent(id)}/accept`),
-  rejectExample: (id) => api.post(`/admin/route-examples/${encodeURIComponent(id)}/reject`),
-};
-
 export const searchLocalApi = {
   search: (q, limit = 10, type) => {
     const params = new URLSearchParams();

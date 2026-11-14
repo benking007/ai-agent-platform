@@ -358,13 +358,6 @@ def bind_tool_context_args(
         # underscore keys were removed above.  The handler receives the live
         # parent context so budget, identity and trace sinks stay correlated.
         args["_dispatch_context"] = ctx
-    if name == "dispatch_to_expert" and ctx:
-        args["_dispatch_context"] = ctx
-        paths = ctx.get("_image_paths")
-        if isinstance(paths, list):
-            args["_image_paths"] = [
-                str(item).strip() for item in paths if str(item).strip()
-            ]
     if name == "research_calculate_model" and ctx.get("_mybot_research"):
         # The only reference comes from the caller, never from model arguments.
         args["_research_model_context"] = ctx

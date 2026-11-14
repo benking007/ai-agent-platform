@@ -8,8 +8,7 @@ test('ordinary modal close buttons reuse the connector control without changing 
   const files = [
     '../components/ConnectorMarket.jsx', '../components/GlobalSearchDialog.jsx',
     '../components/SettingsModalFrame.jsx', '../components/ExecutionDrawer.jsx',
-    '../components/AnalysisHistoryDialog.jsx', '../components/BotPageShareDialog.jsx',
-    '../components/ShareDialog.jsx', '../pages/NewBot.jsx',
+    '../components/BotPageShareDialog.jsx', '../pages/NewBot.jsx',
     '../features/automations/components/FeatureDialog.jsx',
     '../features/automations/components/WorkflowDesigner.jsx',
   ];
@@ -25,9 +24,7 @@ test('ordinary modal close buttons reuse the connector control without changing 
   for (const file of ['../components/SettingsModalFrame.jsx', '../components/BotPageShareDialog.jsx']) {
     assert.match(source(file), /className="wl-close-circle"[^>]*disabled=\{busy\}/);
   }
-  for (const file of ['../components/ExecutionDrawer.jsx', '../components/AnalysisHistoryDialog.jsx']) {
-    assert.match(source(file), /ref=\{closeRef\}[^>]*className="wl-close-circle"/);
-  }
+  assert.match(source('../components/ExecutionDrawer.jsx'), /ref=\{closeRef\}[^>]*className="wl-close-circle"/);
 });
 
 test('one shared close style supplies transparent 32px control, hover, focus and disabled states', () => {

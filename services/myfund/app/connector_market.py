@@ -9,8 +9,7 @@ fin-data 优先（硬门禁，不只靠提示词）：
    ``stock_daily_basic`` / ``fund_nav`` / ``myfunds_quotes``。
 2. 留下来的远程工具一律加前缀 ``mcp_{slug}__``，不能覆盖同名内置 handler。
 3. 若前缀名仍然和本轮已有工具重名，保留内置那条。
-4. 只有 mybot 本地回合和 ExpertCall（``surface`` 为 ``mybot_local`` /
-   ``expert``）会并上该用户已启用的 MCP 工具，并追加
+4. 只有 mybot 本地回合（``surface`` 为 ``mybot_local``）会并上该用户已启用的 MCP 工具，并追加
    :data:`FINDATA_PRIORITY_NOTE`。其它角色看不到这些工具。
 
 会话按 ``(user_id, slug)`` 隔离。Token 经 :mod:`app.secret_store` 落库，
@@ -55,7 +54,7 @@ from .secret_store import decrypt_secret, encrypt_secret
 
 logger = logging.getLogger(__name__)
 
-TURN_SURFACES = frozenset({"mybot_local", "expert"})
+TURN_SURFACES = frozenset({"mybot_local"})
 MAX_EXPOSED_TOOLS = 64
 _SLUG_RE = re.compile(r"^[a-z][a-z0-9-]{0,31}$")
 _TOKEN_RE = re.compile(r"^[A-Za-z0-9]{16,128}$")
@@ -540,7 +539,7 @@ def apply_turn_tools(
     context: dict | None,
     system_prompt: str,
 ) -> tuple[list[dict], str]:
-    """mybot / ExpertCall 工具面 = 内置 ∪ 该用户 MCP，重叠项丢掉。"""
+    """mybot 工具面 = 内置 ∪ 该用户 MCP，重叠项丢掉。"""
 
     surface = ""
     user_id = None

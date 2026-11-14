@@ -10,7 +10,6 @@ from unittest.mock import patch
 from app import config
 from app.db import get_conn, init_db
 from app.library_page import encode_library_page_answer
-from app.mybot_dispatch import load_recent_turns
 from app.mybot_history import assemble_history_pack
 from app.mybot_library import save_turn_library_page
 from app.mybot_page_context import PARTIAL_CONTEXT_NOTICE, hydrate_turn_page_context
@@ -83,40 +82,10 @@ class PartialContinuityTests(unittest.TestCase):
         self.assertIsNone(hydrate_turn_page_context(user_id=self.uid, bot_id=self.other_bid, run_id=rid))
         self.assertIsNone(hydrate_turn_page_context(user_id=self.uid + 1000000, bot_id=self.bid, run_id=rid))
 
-    def test_partial_page_dispatch_keeps_bounded_owned_reference_and_incomplete_label(self):
-        rid, item = self.run_row(page=True)
-        self.run_row(status="failed", body="FAILED_DISPATCH_EVIDENCE")
-        self.run_row(bid=self.other_bid, body="FOREIGN_DISPATCH_EVIDENCE")
-        lines = load_recent_turns(bot_id=self.bid, user_id=self.uid, before_run_id=rid + 10)
-        text = "\n".join(lines)
-        self.assertIn(PARTIAL_CONTEXT_NOTICE, text)
-        self.assertIn(f"Page id={item['id']}", text)
-        self.assertIn(f"library_preview(id={item['id']}", text)
-        self.assertNotIn("FAILED_DISPATCH", text)
-        self.assertNotIn("FOREIGN_DISPATCH", text)
-        self.assertTrue(all(len(line) <= 243 for line in lines))
-        self.assertEqual(load_recent_turns(bot_id=self.bid, user_id=self.uid, before_run_id=rid), ())
-
-    def test_plain_partial_dispatch_is_not_lost_and_remains_bounded(self):
-        rid, _ = self.run_row(body="600570：未完成核验。" * 500 + PARTIAL_CONTEXT_NOTICE)
-        with patch("app.mybot_page_context.hydrate_turn_page_context") as hydrate:
-            lines = load_recent_turns(bot_id=self.bid, user_id=self.uid, before_run_id=rid + 1)
-            hydrate.assert_not_called()
-        assistant = next(line for line in lines if line.startswith("助手："))
-        self.assertIn(PARTIAL_CONTEXT_NOTICE, assistant)
-        self.assertIn("600570", assistant)
-        self.assertLessEqual(len(assistant), 243)
-
     def test_long_page_title_does_not_clip_away_partial_boundary_or_read_reference(self):
         rid, item = self.run_row(page=True)
         with get_conn() as conn:
             conn.execute("UPDATE library_item SET title=? WHERE id=?", ("长标题" * 100, item["id"]))
-        lines = load_recent_turns(bot_id=self.bid, user_id=self.uid, before_run_id=rid + 1)
-        assistant = next(line for line in lines if line.startswith("助手："))
-        self.assertIn(PARTIAL_CONTEXT_NOTICE, assistant)
-        self.assertIn(f"Page id={item['id']}", assistant)
-        self.assertIn(f"library_preview(id={item['id']}", assistant)
-        self.assertLessEqual(len(assistant), 243)
         from app.mybot_session import _compact_entry_snippet
         context = hydrate_turn_page_context(user_id=self.uid, bot_id=self.bid, run_id=rid)
         compact = _compact_entry_snippet(context)

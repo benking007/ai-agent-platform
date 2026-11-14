@@ -1,17 +1,12 @@
 import { useEffect, useState } from 'react';
-import expertFace from '../assets/expert-face.svg';
-import { EXPERT_AGENT_ICON } from '../lib/thread.js';
 
-export default function AgentMark({ icon, name, kind }) {
-  const remote = String(icon || '').trim();
-  const [src, setSrc] = useState(remote);
+export default function AgentMark({ icon, name }) {
+  const src = String(icon || '').trim();
   const [failed, setFailed] = useState(false);
-  const expert = kind === 'myfund_expert' || remote === EXPERT_AGENT_ICON;
 
   useEffect(() => {
-    setSrc(remote);
     setFailed(false);
-  }, [remote]);
+  }, [src]);
 
   if (src && !failed) {
     return (
@@ -19,13 +14,7 @@ export default function AgentMark({ icon, name, kind }) {
         src={src}
         alt=""
         className="delivery-icon"
-        onError={() => {
-          if (expert && src !== expertFace) {
-            setSrc(expertFace);
-            return;
-          }
-          setFailed(true);
-        }}
+        onError={() => setFailed(true)}
       />
     );
   }

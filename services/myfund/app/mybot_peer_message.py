@@ -7,7 +7,7 @@
 接收方做完后，在发送方时间线末尾追加一条已完成的 ``peer_reply`` 运行。
 主对话里同一对 bot 的多轮「已发消息给 / 消息来自」由前端收成一条提示。
 
-不读 ROUTING / CUTOVER，也不新开 ExpertCall。点开提示仍走现有 peer thread。
+点开提示走现有 peer thread。
 """
 from __future__ import annotations
 
@@ -622,7 +622,7 @@ def load_bot_peer_thread(
     bot_id: int,
     call_id: str,
 ) -> dict[str, Any] | None:
-    """没有 ExpertCall 时，用 peer_call_id 把双方运行收成同一条只读对话。"""
+    """用 peer_call_id 把双方运行收成同一条只读对话。"""
 
     call_id = str(call_id or "").strip()
     if not call_id:

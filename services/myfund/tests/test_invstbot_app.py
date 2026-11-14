@@ -149,8 +149,9 @@ class ApiV1Tests(unittest.TestCase):
         self.assertEqual(response.headers.get("x-invstbot-api-version"), "1")
 
     def test_native_v1_routes_still_resolve(self):
-        response = self.client.get("/api/v1/expert/calls/missing")
+        response = self.client.post("/api/v1/automations/0/cancel")
         self.assertNotEqual(response.status_code, 404)
+        self.assertEqual(self.client.get("/api/v1/expert/calls/missing").status_code, 404)
 
     def test_v1_openapi_is_the_public_surface_only(self):
         schema = self.client.get("/api/v1/openapi.json").json()
@@ -161,7 +162,7 @@ class ApiV1Tests(unittest.TestCase):
         self.assertTrue(all(path.startswith("/api/v1/") for path in paths))
         self.assertFalse([path for path in paths if "/admin" in path])
         names = {path.split("/")[3] for path in paths}
-        self.assertLessEqual(names - {"automations", "expert"}, set(V1_ALIASES))
+        self.assertLessEqual(names - {"automations"}, set(V1_ALIASES))
 
 
 class WebContractTests(unittest.TestCase):

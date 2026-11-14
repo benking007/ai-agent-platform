@@ -1,86 +1,20 @@
-"""Expert callback, progress and share-title publication edge regressions."""
+"""Progress and share-title publication edge regressions."""
 from __future__ import annotations
 
-from contextlib import ExitStack
 import json
 import tempfile
 import unittest
 import uuid
 from pathlib import Path
-from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
 
 from fastapi import FastAPI, Header, HTTPException
 from fastapi.testclient import TestClient
 
 from app import config, mybot, mybot_page_shares
-from app.agent_types import AgentResult
 from app.auth import get_current_user
 from app.db import get_conn, init_db
-from app.mybot_local import LocalTurnAnswer, _execute_light_chat, dispatch_local_to_expert
-from app.tests import patch_mybot_local_billing
-
-
-class ExpertOutcomeEdgeTests(unittest.IsolatedAsyncioTestCase):
-    async def execute_shortcut(self, *, expert_status=None):
-        async def agent(*args, **kwargs):
-            kwargs["context"]["_mybot_expert_answer"] = "本次分析不完整。\n\n公司现金流承压。"
-            if expert_status:
-                kwargs["context"]["_mybot_expert_status"] = expert_status
-                kwargs["context"]["_mybot_expert_error"] = "LLMError HTTP 503 private-customer-body"
-            return AgentResult(answer="忽略该模型回执")
-
-        events = []
-        with ExitStack() as stack:
-            for target in ("app.mybot_local._mybot_local_system_base", "app.mybot_messaging.messaging_runtime_hint",
-                           "app.mybot_mentions.load_turn_mention_hint", "app.mybot_memo.memo_injection_text", "app.skill_service.runtime_hint"):
-                stack.enter_context(patch(target, return_value=""))
-            stack.enter_context(patch("app.mybot_local.bot_chat_tool_allowlist", return_value=[]))
-            stack.enter_context(patch("app.skill_service.filter_tools", side_effect=lambda u,b,n:n))
-            stack.enter_context(patch("app.mybot_models.resolve_mybot_model", return_value=SimpleNamespace(key="mybot_pro", thinking_level="max")))
-            stack.enter_context(patch("app.mybot_session.render_transcript_messages_for_prompt", return_value=[]))
-            stack.enter_context(patch("app.mybot_research.classify_research_intent", return_value=SimpleNamespace(requires_research=False)))
-            stack.enter_context(patch_mybot_local_billing())
-            stack.enter_context(patch("app.agent_runtime.run_agent", side_effect=agent))
-            answer = await _execute_light_chat(user_id=1, bot_id=2, run_id=3,
-                text="你好", symbols=[], persona="", bot_name="", on_event=events.append)
-        return answer, events
-
-    async def test_tool_dispatch_partial_cannot_be_promoted_by_local_answer_shortcut(self):
-        answer, events = await self.execute_shortcut(expert_status="partial")
-        self.assertIsInstance(answer, LocalTurnAnswer)
-        self.assertEqual(answer.status, "partial")
-        self.assertEqual(answer.finish_reason, "expert_partial")
-        self.assertEqual(str(answer), "公司现金流承压。")
-        self.assertIn("LLMError", answer.error)
-        self.assertIn("research_partial", [item["kind"] for item in answer.diagnostics])
-        self.assertNotIn("private-customer-body", json.dumps(answer.diagnostics))
-        self.assertEqual([(event.kind, event.text) for event in events], [("answer", "公司现金流承压。")])
-
-    async def test_legacy_shortcut_without_status_keeps_success_compatibility(self):
-        answer, _ = await self.execute_shortcut()
-        self.assertEqual(answer.status, "succeeded")
-
-    async def test_real_dispatch_preserves_server_owned_partial_context_and_error(self):
-        context = {}
-        envelope = {"status": "partial", "session_id": "session-test", "error": {"code": "upstream_timeout", "detail": "internal timeout"},
-                    "answer": {"text": "专家正文"}}
-        brief = SimpleNamespace(text="brief", symbols=(), fallback=True)
-        with ExitStack() as stack:
-            stack.enter_context(patch("app.mybot_local._owned_turn_text", return_value=("", "test", "研究")))
-            stack.enter_context(patch("app.mybot_local._dispatch_recent_page_context", return_value=()))
-            stack.enter_context(patch("app.mybot_dispatch.compose_dispatch_brief", new=AsyncMock(return_value=brief)))
-            stack.enter_context(patch("app.mybot_dispatch.expert_dispatch_system_extra", return_value="system"))
-            stack.enter_context(patch("app.mybot_dispatch.brief_request_meta", return_value={}))
-            stack.enter_context(patch("app.mybot_progress.emit_progress_ack", new=AsyncMock()))
-            stack.enter_context(patch("app.invest_session.resolve_dispatch_invest_session", return_value=("session-test", "")))
-            stack.enter_context(patch("app.invest_session.finish_dispatch_invest_session"))
-            stack.enter_context(patch("app.invest_session.release_unlinked_invest_session"))
-            stack.enter_context(patch("app.expert.create_expert_call", new=AsyncMock(return_value=SimpleNamespace(envelope=envelope))))
-            raw = await dispatch_local_to_expert(user_id=1, bot_id=2, run_id=3, task="研究", context=context)
-        self.assertEqual(json.loads(raw)["status"], "partial")
-        self.assertEqual(context["_mybot_expert_status"], "partial")
-        self.assertEqual(context["_mybot_expert_error"], "internal timeout")
+from app.mybot_progress import progress_notes_for_api
 
 
 class ProgressPublicationEdgeTests(unittest.TestCase):

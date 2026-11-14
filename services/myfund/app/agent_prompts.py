@@ -171,7 +171,7 @@ def strip_task_builder_section(prompt: str) -> str:
     out: list[str] = []
     skipping = False
     for line in lines:
-        # 软指引只服务 invest（日常 Bot 与 Expert）。自动化执行器按任务契约成稿，不抄对话场景说明。
+        # 软指引只服务 invest（日常 Bot）。自动化执行器按任务契约成稿，不抄对话场景说明。
         if line in {ANALYSIS_GUIDE_RULE, ANALYSIS_FRAMEWORK_SOFT_HINT}:
             continue
         if line.startswith(("输出结构：", "数据来源只在末尾")):

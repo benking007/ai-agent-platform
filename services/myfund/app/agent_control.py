@@ -90,8 +90,7 @@ CONTROL_KEY_GROUPS: dict[str, tuple[str, ...]] = {
         "_parent_run_workspace", "_run_workspace",
     ),
     "mybot_delivery": (
-        "_input_gate_text", "_mybot_context_overflow_recovery", "_mybot_expert_answer",
-        "_mybot_expert_error", "_mybot_expert_status", "_mybot_rejected_answers",
+        "_input_gate_text", "_mybot_context_overflow_recovery", "_mybot_rejected_answers",
     ),
 }
 

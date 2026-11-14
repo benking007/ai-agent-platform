@@ -2,9 +2,7 @@
 """MyBot 本地回合的逐步事件。
 
 把 agent_runtime 的 todo / tool / thinking / answer_delta 收成一条可重放的
-SSE。终态正文仍写在 ``mybot_run.answer``。专家研报的 token 流不在这里做，
-专家路径只发 ``meta.execution=expert`` 和 ``done``，阶段气泡继续走
-``progress_json``。
+SSE。终态正文仍写在 ``mybot_run.answer``。
 """
 from __future__ import annotations
 

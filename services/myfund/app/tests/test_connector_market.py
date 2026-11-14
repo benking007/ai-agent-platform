@@ -411,7 +411,7 @@ class ConnectorMarketTests(unittest.TestCase):
         self.assertIn("格式不正确", bad.text)
         self.assertNotIn("short", bad.text)
 
-    def test_findata_priority_on_mybot_and_expert_only(self) -> None:
+    def test_findata_priority_on_mybot_only(self) -> None:
         self.assertTrue(tushare_overlaps_builtin("daily"))
         self.assertTrue(tushare_overlaps_builtin("get_daily"))
         self.assertTrue(tushare_overlaps_builtin("fund_nav_adj"))
@@ -493,14 +493,6 @@ class ConnectorMarketTests(unittest.TestCase):
         self.assertIn("fin-data", prompt)
         self.assertIn(FINDATA_PRIORITY_NOTE, prompt)
         self.assertIn("Tavily", prompt)
-        expert, expert_prompt = apply_turn_tools(
-            builtin[:2],
-            context={"user_id": 11, "surface": "expert"},
-            system_prompt="专家",
-        )
-        expert_names = [item["function"]["name"] for item in expert]
-        self.assertIn("mcp_tushare__margin_detail", expert_names)
-        self.assertIn(FINDATA_PRIORITY_NOTE, expert_prompt)
         other, other_prompt = apply_turn_tools(
             builtin[:2],
             context={"user_id": 11, "surface": "automation_child"},
@@ -511,7 +503,7 @@ class ConnectorMarketTests(unittest.TestCase):
         stranger, _ = merge_user_mcp_tools(
             builtin[:2],
             user_id=99,
-            surface="expert",
+            surface="mybot_local",
         )
         self.assertEqual(
             [item["function"]["name"] for item in stranger],
@@ -667,7 +659,7 @@ class ConnectorMarketTests(unittest.TestCase):
                 "mcp_tushare__income",
                 {"ts_code": "000001.SZ"},
                 ["mcp_tushare__income"],
-                {"user_id": 22, "surface": "expert"},
+                {"user_id": 22, "surface": "mybot_local"},
             )
         )
         call_urls = [
@@ -1047,7 +1039,7 @@ class ConnectorOAuthTests(ConnectorMarketTests):
                 "mcp_dingtalk__list_events",
                 {},
                 ["mcp_dingtalk__list_events"],
-                {"user_id": 8, "surface": "expert"},
+                {"user_id": 8, "surface": "mybot_local"},
             )
         )
         self.assertIn("未知工具", stranger)
@@ -1150,7 +1142,7 @@ class ConnectorOAuthTests(ConnectorMarketTests):
                 "mcp_tavily__tavily_search",
                 {"query": "利率"},
                 ["mcp_tavily__tavily_search"],
-                {"user_id": 7, "surface": "expert"},
+                {"user_id": 7, "surface": "mybot_local"},
             )
         )
         self.assertIn("mcp-body", text)

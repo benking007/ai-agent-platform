@@ -20,7 +20,6 @@ const market = readFileSync(new URL('../components/ConnectorMarket.jsx', import.
 const memos = readFileSync(new URL('../pages/manage/MemoList.jsx', import.meta.url), 'utf8');
 const schedules = readFileSync(new URL('../pages/manage/ScheduleList.jsx', import.meta.url), 'utf8');
 const library = readFileSync(new URL('../pages/manage/LibraryList.jsx', import.meta.url), 'utf8');
-const history = readFileSync(new URL('../components/AnalysisHistoryDialog.jsx', import.meta.url), 'utf8');
 const viewers = readFileSync(new URL('../pages/manage/LibraryViewers.jsx', import.meta.url), 'utf8');
 
 const rail = readFileSync(new URL('../components/BotRail.jsx', import.meta.url), 'utf8');
@@ -106,7 +105,7 @@ test('account settings wire language, three themes, and system listening', () =>
 });
 
 test('market, manage pages, tools, and delivery labels follow the language', () => {
-  for (const source of [market, memos, schedules, library, history, viewers]) {
+  for (const source of [market, memos, schedules, library, viewers]) {
     assert.match(source, /useTranslation/);
   }
   assert.match(market, /connectors\.title/);
@@ -117,7 +116,6 @@ test('market, manage pages, tools, and delivery labels follow the language', () 
   assert.match(memos, /memo\.emptyTitle/);
   assert.match(schedules, /schedule\.advanced/);
   assert.match(library, /library\.emptyHint/);
-  assert.match(history, /manage\.analysisHistory/);
   assert.match(viewers, /library\.officeNote/);
   const now = new Date('2026-10-27T08:00:00Z');
   setActiveLanguage(null);
@@ -150,7 +148,6 @@ test('market, manage pages, tools, and delivery labels follow the language', () 
     assert.equal(translate('connectors.apiKey'), 'API key');
     assert.equal(translate('connectors.mcpKey'), 'MCP key');
     assert.equal(translate('memo.emptyTitle'), 'No notes yet');
-    assert.equal(translate('expert.empty'), 'No expert analyses yet');
     assert.equal(localizeChrome('正在查询数据'), 'Looking up data');
     assert.equal(localizeChrome('到价提醒'), 'Price alert');
   } finally {

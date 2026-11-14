@@ -1,5 +1,4 @@
 import { mybotsApi, request } from '../api.js';
-import { isFormalInvestSessionId } from './shareSession.js';
 import { libraryExt } from './libraryPresentation.js';
 
 const TOKEN = /^[A-Za-z0-9_-]{1,256}$/;
@@ -61,13 +60,9 @@ export function botPageShareUrl(resultOrPath, origin = globalThis.location?.orig
   }
 }
 
-/** Persisted Bot Pages take precedence over the legacy expert-conversation share flow. */
-export function readerShareKind({ botId, libraryItemId, shareSessionId, shareMessages } = {}) {
+/** Only persisted Bot Pages can be shared from the reader. */
+export function readerShareKind({ botId, libraryItemId } = {}) {
   const itemId = Number(libraryItemId);
-  if (Number.isSafeInteger(itemId) && itemId > 0) {
-    return Number.isSafeInteger(Number(botId)) && Number(botId) > 0 ? 'page' : null;
-  }
-  return isFormalInvestSessionId(shareSessionId)
-    && Array.isArray(shareMessages) && shareMessages.some((message) => message?.role === 'user')
-    ? 'expert' : null;
+  if (!Number.isSafeInteger(itemId) || itemId <= 0) return null;
+  return Number.isSafeInteger(Number(botId)) && Number(botId) > 0 ? 'page' : null;
 }

@@ -264,7 +264,7 @@ class WorkTurnIntegrationTests(unittest.IsolatedAsyncioTestCase):
         supplement="仅使用截至2026年9月30日已公开资料，并重点核对海外分部毛利率。"
         control_turn(self.uid,self.bid,rid,"steer",expected_plan_version=1,client_request_id="steer",text=supplement)
         execute=AsyncMock(return_value="按新约束保留研究缺口")
-        with patch.object(mybot,"execute_local_turn",execute),patch.object(mybot,"jev_demoted",return_value=True),patch("app.mybot_peer_message.dispatch_explicit_mentions",return_value=[]):
+        with patch.object(mybot,"execute_local_turn",execute),patch("app.mybot_peer_message.dispatch_explicit_mentions",return_value=[]):
             self.assertTrue(await execute_work_turn(rid))
         self.assertEqual(execute.await_count,1)
         self.assertIn("研究公司盈利",execute.call_args.kwargs["text"])

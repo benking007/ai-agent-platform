@@ -147,13 +147,12 @@ class PageContextTests(unittest.TestCase):
         self.assertIn("不可读取",text)
         self.assertNotIn("603233",text)
 
-    def test_historypack_fallback_and_expert_brief_keep_page_body_and_reference(self):
+    def test_historypack_fallback_keeps_page_body_and_reference(self):
         rid,item = self.page()
         pack = assemble_history_pack(user_id=self.uid,bot_id=self.bot,before_run_id=rid+1,current_text="你选的这3只分别设买价盯盘")
         blob = "\n".join(message["content"] for message in pack.messages)
         for code in ("603233","601083","301520"):
             self.assertIn(code,blob)
-            self.assertIn(code,"\n".join(pack.expert_brief_context()))
         self.assertIn(f"Page id={item['id']}",blob)
         self.assertLessEqual(sum(len(message["content"]) for message in pack.messages),3000)
         self.assertEqual(pack.focus_symbols,())

@@ -42,7 +42,6 @@ V1_ALIASES: Mapping[str, str] = {
 
 NATIVE_V1_PREFIXES: tuple[str, ...] = (
     "/api/v1/automations/",
-    "/api/v1/expert/",
 )
 
 

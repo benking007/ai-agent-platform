@@ -108,16 +108,6 @@ class LibraryPageDecisionTests(unittest.TestCase):
             self.assertTrue(should_persist_library_page(body, question), question)
         self.assertFalse(should_persist_library_page("", "写成页面"))
 
-    def test_expert_long_form_under_threshold_still_persists(self):
-        body = _report()
-        self.assertLess(len(body), LIBRARY_PAGE_MIN_CODEPOINTS)
-        self.assertFalse(
-            should_persist_library_page(body, "600519 趋势怎样", expert=False)
-        )
-        self.assertTrue(
-            should_persist_library_page(body, "帮我写一份茅台深度研报", expert=True)
-        )
-
     def test_summary_reads_prose_glued_under_a_heading(self):
         body = "\n".join(
             [

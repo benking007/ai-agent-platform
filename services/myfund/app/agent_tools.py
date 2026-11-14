@@ -4666,7 +4666,7 @@ async def _h_create_bot_schedule(args: dict) -> str:
     from .mybot_task_gate import ApprovalRequired, SelfTalkDenied, turn_from_tool_args
 
     surface = _str(args, "_surface")
-    if surface not in {"mybot_local", "expert"}:
+    if surface != "mybot_local":
         return _err("这个工具只能在当前 bot 对话里创建定时任务")
     try:
         user_id = int(args.get("_user_id"))
@@ -4801,7 +4801,7 @@ async def _h_create_bot_price_alert(args: dict) -> str:
     from .mybot_task_gate import ApprovalRequired, SelfTalkDenied, turn_from_tool_args
 
     surface = _str(args, "_surface")
-    if surface not in {"mybot_local", "expert"}:
+    if surface != "mybot_local":
         return _err("这个工具只能在当前 bot 对话里创建到价提醒")
     try:
         user_id = int(args.get("_user_id"))
@@ -4974,7 +4974,7 @@ _reg(
 async def _h_suggest_price_alert_migration(args: dict) -> str:
     """列出可换成到价工作流的提示词盯盘。不改任务。"""
     surface = _str(args, "_surface")
-    if surface not in {"mybot_local", "expert"}:
+    if surface != "mybot_local":
         return _err("这个工具只能在当前 bot 对话里查看迁移建议")
     try:
         user_id = int(args.get("_user_id"))
@@ -5006,7 +5006,7 @@ async def _h_migrate_prompt_price_watch(args: dict) -> str:
     from .mybot_task_gate import ApprovalRequired, SelfTalkDenied, turn_from_tool_args
 
     surface = _str(args, "_surface")
-    if surface not in {"mybot_local", "expert"}:
+    if surface != "mybot_local":
         return _err("这个工具只能在当前 bot 对话里迁移盯盘")
     try:
         user_id = int(args.get("_user_id"))
@@ -5059,51 +5059,6 @@ _reg(
     access="write",
     credential_scope="user",
 )
-
-
-async def _h_dispatch_to_expert(args: dict) -> str:
-    """本地 bot 把深度任务派给麦复AI。身份和 run 只认运行时上下文。"""
-
-    from .mybot_local import dispatch_local_to_expert, expert_dispatch_receipt
-
-    surface = _str(args, "_surface")
-    if surface != "mybot_local":
-        return expert_dispatch_receipt(
-            {
-                "code": "invalid_surface",
-                "detail": "这个工具只能在当前 bot 的本地对话里派给专家",
-            }
-        )
-    try:
-        user_id = int(args.get("_user_id"))
-        bot_id = int(args.get("_bot_id"))
-        run_id = int(args.get("_run_id"))
-    except (TypeError, ValueError):
-        return expert_dispatch_receipt(
-            {"code": "invalid_request", "detail": "缺少当前对话，没有派发"}
-        )
-    if user_id <= 0 or bot_id <= 0 or run_id <= 0:
-        return expert_dispatch_receipt(
-            {"code": "invalid_request", "detail": "缺少当前对话，没有派发"}
-        )
-    task = _str(args, "task")
-    if not task:
-        return expert_dispatch_receipt(
-            {"code": "invalid_request", "detail": "请提供任务说明"}
-        )
-    raw_context = args.get("_dispatch_context")
-    context = raw_context if isinstance(raw_context, dict) else None
-    images = args.get("_image_paths")
-    image_paths = [str(item) for item in images] if isinstance(images, list) else None
-    return await dispatch_local_to_expert(
-        user_id=user_id,
-        bot_id=bot_id,
-        run_id=run_id,
-        task=task,
-        symbols=args.get("symbols"),
-        image_paths=image_paths,
-        context=context,
-    )
 
 
 async def _h_send_to_bot(args: dict) -> str:
@@ -5173,38 +5128,6 @@ _reg(
     credential_scope="user",
 )
 
-
-_reg(
-    "dispatch_to_expert",
-    "把当前 bot 对话里的深度任务派给麦复AI专家（ExpertCall）。"
-    "只在这些情况调用：深度研报、多步投研、尽调，或用户明确点名专家/麦复。"
-    "禁止用于查现价、日线、估值、基本面、宏观、持仓、自选、到价盯盘、闲聊、定时提醒；"
-    "这些优先用专用工具，例如 quote_*、quote_precious_metals、kline_*、stock_daily_basic、"
-    "fina_*、macro_*、myfunds_quotes、watchlist_list、"
-    "create_bot_price_alert、create_bot_schedule。"
-    "没有专用工具时再用 data_index_search、fin_data_catalog 或 fin_data_query。"
-    "接通本工具不等于自动外发。不要为了看起来专业就无故升专家。"
-    "task 写任务说明或用户意图摘要。symbols 可选。"
-    "不要传 call_id、user_id 或 bot_id。"
-    "成功只表示已经派发；点数不足、未开通或其它失败会据实返回，不要当成已派发。",
-    _schema(
-        {
-            "task": {
-                "type": "string",
-                "description": "任务说明或用户意图摘要，例如「写一份茅台深度研报，比较估值和风险」",
-            },
-            "symbols": {
-                "type": "string",
-                "description": "可选。逗号分隔代码，例如 600519。省略则从任务说明识别。不要传 call_id",
-            },
-        },
-        required=["task"],
-    ),
-    _h_dispatch_to_expert,
-    "📨",
-    access="write",
-    credential_scope="user",
-)
 
 # Bot-owned versioned skills; shared registry is administrator-only.
 from . import bot_skills as _bot_skills  # noqa: E402,F401

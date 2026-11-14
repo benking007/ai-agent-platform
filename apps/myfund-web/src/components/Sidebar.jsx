@@ -153,7 +153,6 @@ const NAV_ITEMS = [
   { to: '/admin/skills', labelKey: 'nav.skills', icon: <IconFileText />, adminOnly: true, section: 'admin' },
   { to: '/admin/users', labelKey: 'nav.users', icon: <IconUsers />, adminOnly: true, section: 'admin' },
   { to: '/admin/badcases', labelKey: 'nav.badcases', icon: <IconFileText />, adminOnly: true, section: 'admin' },
-  { to: '/admin/route', labelKey: 'nav.routeAdmin', icon: <IconFileText />, adminOnly: true, section: 'admin' },
   { to: '/admin/mybot-memo', labelKey: 'nav.mybotMemo', icon: <IconFileText />, adminOnly: true, section: 'admin' },
   { to: '/admin/settings', labelKey: 'nav.adminSettings', icon: <IconCpu />, adminOnly: true, section: 'admin' },
   { to: '/settings', labelKey: 'nav.settings', icon: <IconSettings />, section: 'notify' },

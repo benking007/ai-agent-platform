@@ -2,23 +2,10 @@
 """MyBot 模型目录与本地回合 SSE：不跟 MyFund is_default，步骤先于正文增量。"""
 from __future__ import annotations
 
-import os
-
-
-def setUpModule() -> None:
-    """这些用例覆盖 Jev 回滚后的分流或专家接线。默认降级见 test_mybot_jev_demote.py。"""
-    os.environ["MYBOT_JEV_DEMOTED"] = "0"
-
-
-def tearDownModule() -> None:
-    os.environ.pop("MYBOT_JEV_DEMOTED", None)
-
-
 import asyncio
 import json
 import threading
 import unittest
-from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from fastapi.testclient import TestClient
@@ -44,18 +31,6 @@ def _register(client: TestClient, username: str) -> dict:
         )
     assert response.status_code < 400, response.text
     return {"Authorization": f"Bearer {response.json()['token']}"}
-
-
-async def _routing_branch(run_id):
-    """Drive the MYBOT_JEV_DEMOTED=0 routing branch as an unpinned run; WorkTurn always runs local."""
-    from app import mybot
-    from app.mybot_stream import RunEventSink
-    with get_conn() as conn:
-        for table in ("mybot_turn_checkpoint", "mybot_turn_action", "mybot_turn_item", "mybot_turn_task",
-                      "mybot_turn_plan_revision", "mybot_turn_state"):
-            conn.execute(f"DELETE FROM {table} WHERE run_id=?", (int(run_id),))
-        conn.execute("UPDATE mybot_run SET status='running' WHERE id=?", (int(run_id),))
-    await mybot._execute_mybot_run(int(run_id), RunEventSink(int(run_id)))
 
 
 def _run_spawn(coro, *, name):
@@ -272,43 +247,3 @@ class MybotStreamTests(unittest.TestCase):
         saved = listed.json()["runs"][-1]
         self.assertEqual(saved["answer"], "现价 1680")
         self.assertNotIn("events", saved)
-
-    def test_expert_stream_stops_at_stage_not_report_tokens(self):
-        created = self.client.post(
-            "/api/mybots",
-            headers=self.user,
-            json={"name": "专家", "persona": "研报"},
-        )
-        bot_id = created.json()["id"]
-        expert = AsyncMock(
-            return_value=SimpleNamespace(
-                envelope={
-                    "status": "succeeded",
-                    "answer": {"text": "这是一份完整研报", "cards": []},
-                }
-            )
-        )
-        with (
-            patch("app.mybot.create_expert_call", new=expert),
-            patch("app.mybot.emit_progress_ack", new=AsyncMock(return_value=None)),
-            patch("app.mybot.spawn_background_task", side_effect=_run_spawn),
-            patch("app.mybot.execute_mybot_run", new=_routing_branch),
-        ):
-            sent = self.client.post(
-                f"/api/mybots/{bot_id}/messages",
-                headers=self.user,
-                json={"text": "帮我写一份深度研报"},
-            )
-        self.assertEqual(sent.status_code, 202, sent.text)
-        run_id = sent.json()["run_id"]
-        streamed = self.client.get(
-            f"/api/mybots/{bot_id}/runs/{run_id}/stream",
-            headers=self.user,
-        )
-        self.assertEqual(streamed.status_code, 200, streamed.text)
-        events = _events(streamed.text)
-        self.assertTrue(events)
-        self.assertEqual(events[0]["execution"], "expert")
-        self.assertNotIn("answer_delta", [item["kind"] for item in events])
-        self.assertEqual(events[-1]["kind"], "done")
-        self.assertEqual(events[-1]["status"], "succeeded")

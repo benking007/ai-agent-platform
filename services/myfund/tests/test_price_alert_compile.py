@@ -26,11 +26,9 @@ from app.price_alert_compile import (
     _price_payload,
     compile_price_alert_definition,
     create_bot_price_alert,
-    fulfill_price_alert_turn,
     humanize_stored_price_alert_card,
     interpret_price_alert,
     preview_price_alert,
-    price_alert_preempts_expert,
 )
 from app.workflow.lowering import lower_graph
 from app.workflow.plan import compile_workflow
@@ -554,36 +552,13 @@ class ToolContractTests(unittest.TestCase):
         self.assertIn("migrate_prompt_price_watch", TOOL_REGISTRY)
 
 
-class PreemptTests(unittest.TestCase):
-    def test_price_sentences_preempt_and_analysis_does_not(self):
-        self.assertIsNotNone(price_alert_preempts_expert(GOLDEN))
-        self.assertIsNotNone(price_alert_preempts_expert("茅台跌破1300提醒我"))
-        self.assertIsNotNone(
-            price_alert_preempts_expert("帮我盯着贵州茅台，跌破1300提醒我")
-        )
-        self.assertIsNone(price_alert_preempts_expert("深度分析伦敦金走势"))
-        self.assertIsNone(price_alert_preempts_expert("提醒我喝水"))
-
+class PreviewTests(unittest.TestCase):
     def test_preview_splits_band_without_saving(self):
         preview = preview_price_alert(GOLDEN)
         self.assertFalse(preview["created"])
         self.assertEqual(preview["action"], "notify_only")
         self.assertEqual([item["op"] for item in preview["watches"]], ["lt", "gt"])
         self.assertTrue(all(item["action"] == "notify_only" for item in preview["watches"]))
-
-    def test_missing_threshold_answers_without_insert_or_expert(self):
-        def insert(*_args, **_kwargs):
-            raise AssertionError("should not insert")
-
-        with (
-            patch("app.db.get_conn", _noop_conn),
-            patch("app.mybot_schedules._require_schedule_bot"),
-            patch("app.automation.insert_automation", side_effect=insert),
-            patch("app.mybot_schedules.insert_automation", side_effect=insert),
-        ):
-            result = fulfill_price_alert_turn(7, 3, "盯伦敦金提醒我")
-        self.assertIn("阈值", result["answer"])
-        self.assertNotIn("error", result)
 
 
 class ConditionKeyTests(unittest.TestCase):

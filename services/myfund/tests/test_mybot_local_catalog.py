@@ -35,7 +35,6 @@ _BOT_WRITES = (
     "create_bot_price_alert",
     "migrate_prompt_price_watch",
     "send_to_bot",
-    "dispatch_to_expert",
     "send_im_message",
     "send_email",
 )
@@ -248,7 +247,6 @@ class BotCatalogAllowlistTests(unittest.IsolatedAsyncioTestCase):
                 for name in TASK_WRITE_TOOLS:
                     self.assertNotIn(name, allow, name)
                 self.assertIn("send_to_bot", allow)
-                self.assertIn("dispatch_to_expert", allow)
                 self.assertIn("memo_search", allow)
                 for name in _MEMO_WRITES:
                     self.assertNotIn(name, allow, name)
@@ -340,7 +338,6 @@ class BotCatalogAllowlistTests(unittest.IsolatedAsyncioTestCase):
             offered = next((names for names in captured if names), [])
             self.assertIn(probe, offered)
             self.assertIn("quote_precious_metals", offered)
-            self.assertIn("dispatch_to_expert", offered)
             for name in TASK_WRITE_TOOLS:
                 self.assertNotIn(name, offered, name)
             self.assertIn("memo_search", offered)

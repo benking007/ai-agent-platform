@@ -2,20 +2,7 @@
 """HistoryPack H0 近窗 + H1 滚动摘要 + H2 结构化焦点。"""
 from __future__ import annotations
 
-import os
-
-
-def setUpModule() -> None:
-    """这些用例覆盖 Jev 回滚后的分流或专家接线。默认降级见 test_mybot_jev_demote.py。"""
-    os.environ["MYBOT_JEV_DEMOTED"] = "0"
-
-
-def tearDownModule() -> None:
-    os.environ.pop("MYBOT_JEV_DEMOTED", None)
-
-
 import asyncio
-import inspect
 import json
 import os
 import time
@@ -26,7 +13,6 @@ from unittest.mock import AsyncMock, patch
 from app.agent_types import AgentResult
 from app.db import get_conn, init_db
 from app.mybot import execute_mybot_run
-from app.mybot_dispatch import compose_dispatch_brief, load_recent_turns
 from app.mybot_history import (
     FocusSymbol,
     HistoryPack,
@@ -38,7 +24,6 @@ from app.mybot_history import (
     history_summary_enabled,
     load_session_focus,
     load_session_summary,
-    merge_history_pack_audit,
     persist_history_focus,
     refresh_history_summary,
     save_session_focus,
@@ -48,14 +33,8 @@ from app.mybot_history import (
 )
 from app.schema_mysql import MYSQL_SCHEMA, MYSQL_TABLES
 from app.schema_sqlite import SCHEMA
-from app.mybot_llm_decision import (
-    attach_llm_shadow,
-    _classify_user_prompt,
-    _load_recent_context,
-)
 from app.mybot_local import execute_local_turn
-from app.mybot_route import classify_mybot_intent
-from app.mybot_route_dicts import invalidate_route_dict_cache
+from app.mybot_route import local_decision
 
 
 def _unique(prefix: str) -> str:
@@ -110,14 +89,6 @@ def _finish_run(run_id: int, answer: str, *, status: str = "succeeded") -> None:
             "finished_at = CURRENT_TIMESTAMP WHERE id = ?",
             (status, answer, int(run_id)),
         )
-
-
-def _audit_rows(run_id: int) -> list:
-    with get_conn() as conn:
-        return conn.execute(
-            "SELECT answers_json FROM mybot_route_decision WHERE run_id = ? ORDER BY id",
-            (int(run_id),),
-        ).fetchall()
 
 
 def _window_text(pack: HistoryPack) -> str:
@@ -311,38 +282,6 @@ class AssembleHistoryPackTests(unittest.TestCase):
         self.assertEqual(pack.focus_hint, "")
         self.assertEqual(pack.focus_symbols, ())
 
-    def test_expert_brief_is_focus_plus_last_two_turns(self):
-        turns = []
-        for index in range(1, 6):
-            turns.append({"role": "user", "content": f"MARKER_{index} 问"})
-            turns.append({"role": "assistant", "content": f"答 MARKER_{index}"})
-        pack = assemble_history_pack(
-            user_id=1,
-            bot_id=1,
-            current_text="还能买吗",
-            turns=turns,
-        )
-        brief = pack.expert_brief_context()
-        blob = "\n".join(brief)
-        self.assertFalse(any(item.startswith("焦点：") for item in brief))
-        self.assertIn("MARKER_5", blob)
-        self.assertNotIn("MARKER_1", blob)
-        self.assertLessEqual(len([item for item in brief if item.startswith(("用户：", "助手："))]), 2)
-
-    def test_classify_context_does_not_inject_focus(self):
-        pack = assemble_history_pack(
-            user_id=1,
-            bot_id=1,
-            current_text="现在适合买吗",
-            turns=[
-                {"role": "user", "content": "600570 价格多少钱"},
-                {"role": "assistant", "content": "恒生电子现价 20.52"},
-            ],
-        )
-        hint = pack.classify_context()
-        self.assertEqual(hint, ())
-        self.assertNotIn("焦点：", "\n".join(hint))
-
     def test_clip_skips_tool_json_and_shortens_expert_report(self):
         self.assertEqual(
             clip_window_text(
@@ -381,11 +320,6 @@ class AssembleHistoryPackTests(unittest.TestCase):
         self.assertTrue(audit["summary_used"])
         self.assertEqual(audit["summary_watermark"], 42)
         self.assertGreater(audit["summary_chars"], 0)
-        brief = "\n".join(pack.expert_brief_context())
-        self.assertIn("摘要：", brief)
-        self.assertIn("恒生电子", brief)
-        self.assertIn("600570", brief)
-        self.assertNotIn("UNIQUE_TURN_01", brief)
 
     def test_missing_summary_stays_h0_safe(self):
         pack = assemble_history_pack(
@@ -423,106 +357,6 @@ class AssembleHistoryPackTests(unittest.TestCase):
         self.assertEqual(pack.summary_text, "此前在看恒生电子。")
         self.assertEqual(pack.as_audit()["focus"], [])
 
-    def test_expert_brief_summary_is_snippet_not_full_dump(self):
-        long_summary = (
-            "更早轮次："
-            + ("MARKER_OLD " * 40)
-            + "尾部主题600570恒生电子的护城河。"
-        )
-        pack = assemble_history_pack(
-            user_id=1,
-            bot_id=1,
-            current_text="帮我写一份深度研报",
-            turns=[
-                {"role": "user", "content": "600570 价格多少钱"},
-                {"role": "assistant", "content": "恒生电子现价 20.52"},
-            ],
-            summary_text=long_summary,
-            summary_watermark=3,
-        )
-        brief = pack.expert_brief_context()
-        blob = "\n".join(brief)
-        self.assertTrue(any(item.startswith("摘要：") for item in brief))
-        snippet = pack.brief_summary_snippet()
-        self.assertLessEqual(len(snippet), 160)
-        self.assertIn(snippet, blob)
-        self.assertNotIn(pack.summary_snippet(), blob)
-        self.assertIn("护城河", snippet)
-        self.assertLess(len(blob), len(long_summary) + 80)
-        self.assertLessEqual(
-            len([item for item in brief if item.startswith(("用户：", "助手："))]),
-            2,
-        )
-
-    def test_expert_brief_summary_keeps_facts_without_focus_adjudication(self):
-        # 短摘要里新旧标的都是事实。不按规则删掉「不是当前焦点」的句子。
-        short_summary = "早期主题灵宝黄金。现在只看600570恒生电子护城河。"
-        pack = assemble_history_pack(
-            user_id=1,
-            bot_id=1,
-            current_text="护城河和AI",
-            turns=[
-                {"role": "user", "content": "600570 价格多少钱"},
-                {"role": "assistant", "content": "恒生电子现价 20.52"},
-            ],
-            summary_text=short_summary,
-            summary_watermark=3,
-        )
-        self.assertIn("灵宝黄金", pack.summary_snippet())
-        brief = "\n".join(pack.expert_brief_context())
-        self.assertIn("灵宝黄金", brief)
-        self.assertIn("600570", brief)
-        self.assertIn("恒生电子", brief)
-        self.assertIn("护城河", brief)
-        self.assertFalse(any(line.startswith("焦点：") for line in pack.expert_brief_context()))
-
-    def test_expert_brief_summary_prefers_tail_over_old_symbol_head(self):
-        long_summary = (
-            "早期主题灵宝黄金。"
-            + ("过渡句只是占位。" * 30)
-            + "尾部只谈600570恒生电子护城河与AI。"
-        )
-        pack = assemble_history_pack(
-            user_id=1,
-            bot_id=1,
-            current_text="护城河和AI",
-            turns=[
-                {"role": "user", "content": "600570 价格多少钱"},
-                {"role": "assistant", "content": "恒生电子现价 20.52"},
-            ],
-            summary_text=long_summary,
-            summary_watermark=4,
-        )
-        head = pack.summary_snippet()
-        self.assertIn("灵宝黄金", head)
-        snippet = pack.brief_summary_snippet()
-        brief = "\n".join(pack.expert_brief_context())
-        self.assertLessEqual(len(snippet), 160)
-        self.assertNotIn("灵宝黄金", snippet)
-        self.assertNotIn("灵宝黄金", brief)
-        self.assertIn("护城河", snippet)
-        self.assertIn("600570", brief)
-        self.assertIn("恒生电子", brief)
-
-    def test_classify_context_excludes_summary_and_window(self):
-        pack = assemble_history_pack(
-            user_id=1,
-            bot_id=1,
-            current_text="现在适合买吗",
-            turns=[
-                {"role": "user", "content": "UNIQUE_TURN_05 看一下 600570"},
-                {"role": "assistant", "content": "UNIQUE_ANS_05 恒生电子现价 20.52"},
-            ],
-            summary_text="摘要里有 UNIQUE_SUMMARY_TOKEN 和旧价 99.99。",
-        )
-        hint = pack.classify_context()
-        blob = "\n".join(hint)
-        self.assertLessEqual(len(hint), 1)
-        self.assertNotIn("UNIQUE_TURN_05", blob)
-        self.assertNotIn("UNIQUE_SUMMARY_TOKEN", blob)
-        self.assertNotIn("99.99", blob)
-
-
 class ExtractFocusTests(unittest.TestCase):
     def test_keeps_latest_a_share_code_and_name(self):
         focus = extract_focus_symbols(
@@ -552,13 +386,10 @@ class ExecuteLocalHistoryTests(unittest.IsolatedAsyncioTestCase):
     def setUpClass(cls):
         init_db()
 
-    def setUp(self):
-        invalidate_route_dict_cache()
-
     async def test_local_run_agent_keeps_prior_symbol_for_coreference(self):
         prior_id, bot_id, user_id = _seed_run("600570 价格多少钱")
         _finish_run(prior_id, "恒生电子现价 20.52")
-        decision = classify_mybot_intent("现在适合买吗")
+        decision = local_decision("现在适合买吗")
         self.assertEqual(decision.destination, "local")
         light = AsyncMock(return_value=AgentResult(answer="仍看恒生电子，不替你下单。"))
         with patch("app.agent_runtime.run_agent", new=light):
@@ -589,7 +420,7 @@ class ExecuteLocalHistoryTests(unittest.IsolatedAsyncioTestCase):
     async def test_forget_clears_focus_hint_on_run_agent(self):
         prior_id, bot_id, user_id = _seed_run("600570 价格多少钱")
         _finish_run(prior_id, "恒生电子现价 20.52")
-        decision = classify_mybot_intent("忘掉刚才")
+        decision = local_decision("忘掉刚才")
         light = AsyncMock(return_value=AgentResult(answer="好，换个话题。"))
         with patch("app.agent_runtime.run_agent", new=light):
             await execute_local_turn(
@@ -607,7 +438,7 @@ class ExecuteLocalHistoryTests(unittest.IsolatedAsyncioTestCase):
     async def test_flag_off_skips_history_injection(self):
         prior_id, bot_id, user_id = _seed_run("600570 价格多少钱")
         _finish_run(prior_id, "恒生电子现价 20.52")
-        decision = classify_mybot_intent("现在适合买吗")
+        decision = local_decision("现在适合买吗")
         light = AsyncMock(return_value=AgentResult(answer="想买哪一只？"))
         with (
             patch.dict("os.environ", {"MYBOT_HISTORY_PACK": "0"}),
@@ -635,7 +466,7 @@ class ExecuteLocalHistoryTests(unittest.IsolatedAsyncioTestCase):
             summary_text="用户在跟踪恒生电子买点，不要沿用旧价。",
             covered_run_id=prior_id,
         )
-        decision = classify_mybot_intent("现在适合买吗")
+        decision = local_decision("现在适合买吗")
         light = AsyncMock(return_value=AgentResult(answer="仍看恒生电子，先查现价。"))
         with patch("app.agent_runtime.run_agent", new=light):
             await execute_local_turn(
@@ -657,7 +488,7 @@ class ExecuteLocalHistoryTests(unittest.IsolatedAsyncioTestCase):
     async def test_missing_summary_keeps_h0_focus_and_window(self):
         prior_id, bot_id, user_id = _seed_run("600570 价格多少钱")
         _finish_run(prior_id, "恒生电子现价 20.52")
-        decision = classify_mybot_intent("现在适合买吗")
+        decision = local_decision("现在适合买吗")
         light = AsyncMock(return_value=AgentResult(answer="仍看恒生电子。"))
         with patch("app.agent_runtime.run_agent", new=light):
             await execute_local_turn(
@@ -689,7 +520,7 @@ class ExecuteLocalHistoryTests(unittest.IsolatedAsyncioTestCase):
             "市盈率一句话", bot_id=bot_id, user_id=user_id
         )
         _finish_run(later_id, "市盈率是股价除以每股收益。")
-        decision = classify_mybot_intent(current)
+        decision = local_decision(current)
         self.assertEqual(decision.destination, "local")
         light = AsyncMock(return_value=AgentResult(answer="市盈率是股价相对每股收益的倍数。"))
         with patch("app.agent_runtime.run_agent", new=light):
@@ -714,21 +545,12 @@ class ExecuteMybotRunHistoryTests(unittest.IsolatedAsyncioTestCase):
     def setUpClass(cls):
         init_db()
 
-    async def test_execute_run_injects_history_and_writes_audit_when_shadow(self):
+    async def test_execute_run_injects_history(self):
         prior_id, bot_id, user_id = _seed_run("600570 价格多少钱")
         _finish_run(prior_id, "恒生电子现价 20.52")
         run_id, _, _ = _seed_run("现在适合买吗", bot_id=bot_id, user_id=user_id)
         light = AsyncMock(return_value=AgentResult(answer="仍锚定恒生电子。"))
         with (
-            patch.dict(
-                "os.environ",
-                {
-                    "MYBOT_DECISION_ROUTING": "shadow",
-                    "MYBOT_LLM_SHADOW": "off",
-                    "MYBOT_EMBED_SHADOW": "off",
-                    "MYBOT_DECISION_CUTOVER": "off",
-                },
-            ),
             patch("app.agent_runtime.run_agent", new=light),
         ):
             await execute_mybot_run(run_id)
@@ -739,274 +561,8 @@ class ExecuteMybotRunHistoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("600570", extra)
         self.assertIn("价格多少钱", extra)
         self.assertIn("恒生电子", extra)
-        rows = _audit_rows(run_id)
-        self.assertEqual(len(rows), 1)
-        answers = json.loads(rows[0]["answers_json"])
-        self.assertIn("history_pack", answers)
-        self.assertGreaterEqual(answers["history_pack"]["history_turns"], 2)
-        self.assertEqual(answers["history_pack"]["focus"], [])
         self.assertNotIn("当前会话焦点", extra)
         self.assertNotIn("焦点：", extra)
-        self.assertFalse(answers["history_pack"]["summary_used"])
-        self.assertEqual(answers["history_pack"]["summary_chars"], 0)
-        self.assertEqual(answers["history_pack"]["summary_watermark"], 0)
-
-    async def test_expert_brief_gets_focus_and_last_turns_not_full_window(self):
-        bot_id, user_id = _seed_bot()
-        for index in range(1, 6):
-            prior_id, _, _ = _seed_run(
-                f"MARKER_{index} 闲聊", bot_id=bot_id, user_id=user_id
-            )
-            _finish_run(prior_id, f"答 MARKER_{index}")
-        quote_id, _, _ = _seed_run("600570 价格多少钱", bot_id=bot_id, user_id=user_id)
-        _finish_run(quote_id, "恒生电子现价 20.52")
-        run_id, _, _ = _seed_run(
-            "帮我写一份深度研报看看还能不能买", bot_id=bot_id, user_id=user_id
-        )
-        captured: dict[str, object] = {}
-
-        async def _compose(**kwargs):
-            captured.update(kwargs)
-            from app.mybot_dispatch import DispatchBrief
-
-            return DispatchBrief(
-                text=(
-                    "## 需求背景\n焦点 600570\n\n## 目标\n研报\n\n"
-                    "## 需求内容\n深度分析\n\n## 实现指引\n禁止编造。\n\n"
-                    "## 交付要求\n中文。"
-                ),
-                fallback=False,
-                user_text=str(kwargs.get("user_text") or ""),
-                exec_text=str(kwargs.get("exec_text") or ""),
-            )
-
-        class _Result:
-            envelope = {
-                "status": "succeeded",
-                "answer": {"text": "专家研报"},
-                "error": {},
-            }
-
-        with (
-            patch.dict("os.environ", {"MYBOT_DECISION_ROUTING": "off"}),
-            patch("app.mybot.compose_dispatch_brief", new=AsyncMock(side_effect=_compose)),
-            patch("app.mybot.create_expert_call", new=AsyncMock(return_value=_Result())),
-        ):
-            await execute_mybot_run(run_id)
-        recent = tuple(captured.get("recent_context") or ())
-        blob = "\n".join(recent)
-        self.assertTrue(any("600570" in item or "恒生电子" in item for item in recent))
-        self.assertNotIn("MARKER_1", blob)
-        self.assertLessEqual(len(recent), 4)
-
-    async def test_off_routing_still_does_not_create_decision_row(self):
-        run_id, _bot_id, _user_id = _seed_run("看仓位")
-        local = AsyncMock(return_value="持仓空")
-        with (
-            patch.dict("os.environ", {"MYBOT_DECISION_ROUTING": "off"}),
-            patch("app.mybot.execute_local_turn", new=local),
-        ):
-            await execute_mybot_run(run_id)
-        self.assertEqual(_audit_rows(run_id), [])
-
-
-class ShadowPathIsolationTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        init_db()
-
-    def test_llm_decision_module_does_not_import_history_pack(self):
-        import app.mybot_llm_decision as llm_mod
-
-        source = inspect.getsource(llm_mod)
-        self.assertNotIn("assemble_history_pack", source)
-        self.assertNotIn("mybot_history", source)
-        self.assertNotIn("from .mybot_history", source)
-
-    def test_classify_prompt_does_not_load_full_near_window(self):
-        bot_id, user_id = _seed_bot()
-        for index in range(1, 9):
-            prior_id, _, _ = _seed_run(
-                f"UNIQUE_TURN_{index:02d} 看一下 600570",
-                bot_id=bot_id,
-                user_id=user_id,
-            )
-            _finish_run(prior_id, f"UNIQUE_ANS_{index:02d} 恒生电子")
-        current_id, _, _ = _seed_run(
-            "现在适合买吗", bot_id=bot_id, user_id=user_id
-        )
-        pack = assemble_history_pack(
-            user_id=user_id,
-            bot_id=bot_id,
-            before_run_id=current_id,
-            current_text="现在适合买吗",
-        )
-        pack_blob = _window_text(pack)
-        self.assertIn("UNIQUE_TURN_05", pack_blob)
-        recent = _load_recent_context(
-            bot_id=bot_id, user_id=user_id, run_id=current_id
-        )
-        recent_blob = "\n".join(recent)
-        self.assertNotIn("UNIQUE_TURN_05", recent_blob)
-        self.assertLessEqual(len(recent), 8)
-        prompt = _classify_user_prompt(
-            text="现在适合买吗",
-            live_destination="local",
-            keyword_destination="local",
-            keyword_route="local_chat",
-            embed=None,
-            recent_context=recent,
-            bot_name="理财师",
-        )
-        self.assertNotIn("UNIQUE_TURN_05", prompt)
-        classify_hint = pack.classify_context()
-        self.assertEqual(classify_hint, ())
-        self.assertNotIn("UNIQUE_TURN_01", "\n".join(classify_hint))
-        self.assertNotIn("较早会话摘要", prompt)
-        self.assertNotIn("assemble_history_pack", inspect.getsource(attach_llm_shadow))
-
-    def test_attach_llm_shadow_does_not_receive_history_pack_window(self):
-        bot_id, user_id = _seed_bot()
-        for index in range(1, 9):
-            prior_id, _, _ = _seed_run(
-                f"UNIQUE_TURN_{index:02d} 看一下 600570",
-                bot_id=bot_id,
-                user_id=user_id,
-            )
-            _finish_run(prior_id, f"UNIQUE_ANS_{index:02d} 恒生电子")
-        current_id, _, _ = _seed_run(
-            "现在适合买吗", bot_id=bot_id, user_id=user_id
-        )
-        captured: dict[str, object] = {}
-
-        def _fake_classify(text, **kwargs):
-            captured["recent"] = kwargs.get("recent_context")
-            from app.mybot_llm_decision import LlmSuggestion
-
-            return LlmSuggestion(
-                route="local_chat",
-                needs_expert=False,
-                destination="local",
-                confidence=0.4,
-                rationale="短问",
-            )
-
-        with (
-            patch.dict("os.environ", {"MYBOT_LLM_SHADOW": "shadow"}),
-            patch(
-                "app.mybot_llm_decision.classify_llm_route",
-                side_effect=_fake_classify,
-            ),
-        ):
-            attach_llm_shadow(
-                {},
-                "现在适合买吗",
-                live_destination="local",
-                keyword_destination="local",
-                bot_id=bot_id,
-                user_id=user_id,
-                run_id=current_id,
-            )
-        recent_blob = "\n".join(tuple(captured.get("recent") or ()))
-        self.assertNotIn("UNIQUE_TURN_05", recent_blob)
-        self.assertNotIn("UNIQUE_TURN_01", recent_blob)
-
-
-class DispatchRecentTurnsFilterTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        init_db()
-
-    def test_load_recent_turns_skips_failed_run(self):
-        failed_id, bot_id, user_id = _seed_run("000001 价格多少钱")
-        _finish_run(failed_id, "失败气泡", status="failed")
-        ok_id, _, _ = _seed_run("600570 价格多少钱", bot_id=bot_id, user_id=user_id)
-        _finish_run(ok_id, "恒生电子 20.52")
-        current_id, _, _ = _seed_run(
-            "帮我写一份深度研报", bot_id=bot_id, user_id=user_id
-        )
-        recent = load_recent_turns(
-            bot_id=bot_id, user_id=user_id, before_run_id=current_id
-        )
-        blob = "\n".join(recent)
-        self.assertNotIn("000001", blob)
-        self.assertIn("600570", blob)
-
-    def test_load_recent_turns_skips_wake_prompt(self):
-        bot_id, user_id = _seed_bot()
-        prompt = "提醒用户喝水，一句话即可。"
-        with get_conn() as conn:
-            conn.execute(
-                "INSERT INTO mybot_run "
-                "(user_id, bot_id, status, user_message, answer, origin) "
-                "VALUES (?, ?, 'succeeded', ?, ?, 'wake')",
-                (user_id, bot_id, prompt, "到点啦，起来喝口水吧。"),
-            )
-        typed_id, _, _ = _seed_run(
-            "600570 价格多少钱", bot_id=bot_id, user_id=user_id
-        )
-        _finish_run(typed_id, "恒生电子 20.52")
-        current_id, _, _ = _seed_run(
-            "帮我写一份深度研报", bot_id=bot_id, user_id=user_id
-        )
-        recent = load_recent_turns(
-            bot_id=bot_id, user_id=user_id, before_run_id=current_id
-        )
-        blob = "\n".join(recent)
-        self.assertNotIn(prompt, blob)
-        self.assertIn("助手：到点啦，起来喝口水吧。", blob)
-        self.assertIn("用户：600570 价格多少钱", blob)
-
-
-class MergeAuditTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        init_db()
-
-    def test_merge_is_noop_without_decision_row(self):
-        run_id, _bot_id, _user_id = _seed_run("现在适合买吗")
-        pack = HistoryPack(
-            messages=(),
-            focus_symbols=("600570",),
-            focus_hint="600570",
-            history_turns=0,
-        )
-        merge_history_pack_audit(run_id, pack)
-        self.assertEqual(_audit_rows(run_id), [])
-
-
-class ComposeBriefUsesPackContextTests(unittest.IsolatedAsyncioTestCase):
-    async def test_compose_receives_focus_line_when_passed(self):
-        llm = AsyncMock(
-            return_value=AgentResult(
-                answer=(
-                    "## 需求背景\n焦点 600570 恒生电子\n\n## 目标\n研报\n\n"
-                    "## 需求内容\n还能买吗\n\n## 实现指引\n禁止编造。\n\n"
-                    "## 交付要求\n中文。"
-                )
-            )
-        )
-        pack = assemble_history_pack(
-            user_id=1,
-            bot_id=1,
-            current_text="帮我写一份深度研报看看还能不能买",
-            turns=[
-                {"role": "user", "content": "600570 价格多少钱"},
-                {"role": "assistant", "content": "恒生电子现价 20.52"},
-            ],
-        )
-        with patch("app.mybot_dispatch.run_agent", new=llm):
-            brief = await compose_dispatch_brief(
-                user_text="帮我写一份深度研报看看还能不能买",
-                recent_context=pack.expert_brief_context(),
-            )
-        self.assertFalse(brief.fallback)
-        prompt = llm.await_args.args[1]
-        self.assertIn("600570", prompt)
-        self.assertIn("恒生电子", prompt)
-        self.assertNotIn("焦点：", prompt)
-        self.assertNotIn("MARKER_1", prompt)
-
 
 class HistorySummaryStoreTests(unittest.IsolatedAsyncioTestCase):
     @classmethod
@@ -1085,7 +641,6 @@ class HistorySummaryAsyncTests(unittest.IsolatedAsyncioTestCase):
             patch.dict(
                 "os.environ",
                 {
-                    "MYBOT_DECISION_ROUTING": "off",
                     "MYBOT_HISTORY_PACK": "1",
                     "MYBOT_HISTORY_SUMMARY": "1",
                 },
@@ -1108,10 +663,10 @@ class HistorySummaryAsyncTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(row["status"], "succeeded")
         self.assertIn("恒生电子", row["answer"])
 
-    async def test_execute_run_audit_includes_stored_summary(self):
+    async def test_execute_run_injects_stored_summary(self):
         prior_id, bot_id, user_id = _seed_run("600570 价格多少钱")
         _finish_run(prior_id, "恒生电子现价 20.52")
-        saved = save_session_summary(
+        save_session_summary(
             user_id=user_id,
             bot_id=bot_id,
             summary_text="用户持续跟踪恒生电子。",
@@ -1120,27 +675,12 @@ class HistorySummaryAsyncTests(unittest.IsolatedAsyncioTestCase):
         run_id, _, _ = _seed_run("现在适合买吗", bot_id=bot_id, user_id=user_id)
         light = AsyncMock(return_value=AgentResult(answer="仍锚定恒生电子。"))
         with (
-            patch.dict(
-                "os.environ",
-                {
-                    "MYBOT_DECISION_ROUTING": "shadow",
-                    "MYBOT_LLM_SHADOW": "off",
-                    "MYBOT_EMBED_SHADOW": "off",
-                    "MYBOT_DECISION_CUTOVER": "off",
-                },
-            ),
             patch("app.agent_runtime.run_agent", new=light),
         ):
             await execute_mybot_run(run_id)
         extra = _evidence(light.await_args.kwargs)
         self.assertIn("较早会话摘要", extra)
         self.assertIn("持续跟踪恒生电子", extra)
-        answers = json.loads(_audit_rows(run_id)[0]["answers_json"])
-        self.assertTrue(answers["history_pack"]["summary_used"])
-        self.assertEqual(
-            answers["history_pack"]["summary_watermark"], saved.covered_run_id
-        )
-        self.assertGreater(answers["history_pack"]["summary_chars"], 0)
 
     async def test_llm_polish_used_when_explicitly_enabled(self):
         with (
@@ -1206,14 +746,6 @@ class HistoryFocusStoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(pack.focus_items, ())
         self.assertNotEqual(pack.focus_source, "stored")
         self.assertFalse(pack.stored_focus_used)
-        brief = pack.expert_brief_context()
-        brief_blob = "\n".join(brief)
-        self.assertFalse(any(item.startswith("焦点：") for item in brief))
-        self.assertNotIn("600570", brief_blob)
-        self.assertNotIn("恒生电子", brief_blob)
-        self.assertNotIn("闲聊_0", brief_blob)
-        classify = pack.classify_context()
-        self.assertEqual(classify, ())
         audit = pack.as_audit()
         self.assertEqual(audit["focus"], [])
         self.assertFalse(audit["stored_focus_used"])
@@ -1321,40 +853,12 @@ class HistoryFocusStoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(pack.focus_items, ())
         self.assertEqual(pack.focus_hint, "")
         self.assertNotIn("600519", pack.focus_hint)
-        self.assertNotIn("600519", "\n".join(pack.expert_brief_context()))
-        self.assertEqual(pack.classify_context(), ())
         self.assertFalse(pack.stored_focus_used)
-
-    def test_expert_brief_uses_structured_focus_classify_stays_short(self):
-        pack = assemble_history_pack(
-            user_id=1,
-            bot_id=1,
-            current_text="帮我写一份深度研报看看还能不能买",
-            turns=[
-                {"role": "user", "content": "MARKER_OLD 问"},
-                {"role": "assistant", "content": "答 MARKER_OLD"},
-                {"role": "user", "content": "600570 价格多少钱"},
-                {"role": "assistant", "content": "恒生电子现价 20.52"},
-            ],
-            stored_focus=(FocusSymbol(code="600570", name="恒生电子"),),
-        )
-        brief = pack.expert_brief_context()
-        blob = "\n".join(brief)
-        self.assertNotIn("焦点：", blob)
-        self.assertIn("600570", blob)
-        self.assertIn("恒生电子", blob)
-        self.assertNotIn("MARKER_OLD", blob)
-        self.assertLessEqual(
-            len([item for item in brief if item.startswith(("用户：", "助手："))]),
-            2,
-        )
-        self.assertEqual(pack.classify_context(), ())
 
     async def test_execute_run_persists_focus_row(self):
         run_id, bot_id, user_id = _seed_run("600570 价格多少钱")
         light = AsyncMock(return_value=AgentResult(answer="恒生电子现价 20.52"))
         with (
-            patch.dict("os.environ", {"MYBOT_DECISION_ROUTING": "off"}),
             patch("app.agent_runtime.run_agent", new=light),
         ):
             await execute_mybot_run(run_id)
@@ -1372,7 +876,7 @@ class FactualHistoryInjectionTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(extract_symbols("09880"), (("09880",), "hk"))
         self.assertEqual(extract_symbols("看看 09880"), (("09880",), "hk"))
-        decision = classify_mybot_intent("09880")
+        decision = local_decision("09880")
         self.assertEqual(decision.symbols, ("09880",))
         self.assertEqual(decision.market, "hk")
 
@@ -1403,17 +907,13 @@ class FactualHistoryInjectionTests(unittest.IsolatedAsyncioTestCase):
             stored_focus=(FocusSymbol(code="600519", name="贵州茅台"),),
         )
         blob = _window_text(pack)
-        brief = pack.expert_brief_context()
-        brief_blob = "\n".join(brief)
         self.assertIn("09880", blob)
         self.assertNotIn("600519", blob)
         self.assertNotIn("544975", blob)
-        self.assertFalse(any(line.startswith("焦点：") for line in brief))
-        self.assertNotIn("焦点：", brief_blob)
+        self.assertNotIn("焦点：", blob)
         self.assertEqual(pack.focus_hint, "")
         self.assertEqual(pack.focus_items, ())
         self.assertFalse(pack.stored_focus_used)
-        self.assertEqual(pack.classify_context(), ())
 
     async def test_followup_does_not_bind_dirty_stored_focus(self):
         prior_id, bot_id, user_id = _seed_run("09880 怎么样")
@@ -1427,7 +927,7 @@ class FactualHistoryInjectionTests(unittest.IsolatedAsyncioTestCase):
             items=(FocusSymbol(code="600519", name="贵州茅台"),),
             last_run_id=prior_id,
         )
-        decision = classify_mybot_intent("多少价格买合适")
+        decision = local_decision("多少价格买合适")
         self.assertEqual(decision.symbols, ())
         light = AsyncMock(return_value=AgentResult(answer="先看你刚才说的代码。"))
         with patch("app.agent_runtime.run_agent", new=light):
@@ -1456,7 +956,7 @@ class FactualHistoryInjectionTests(unittest.IsolatedAsyncioTestCase):
             items=(FocusSymbol(code="600519", name="贵州茅台"),),
             last_run_id=1,
         )
-        decision = classify_mybot_intent("09880")
+        decision = local_decision("09880")
         light = AsyncMock(return_value=AgentResult(answer="港股 09880。"))
         with patch("app.agent_runtime.run_agent", new=light):
             await execute_local_turn(

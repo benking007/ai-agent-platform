@@ -9,7 +9,7 @@ from app.agent_types import AgentResult
 from app.db import get_conn, init_db
 from app.mybot_billing import MYBOT_LOCAL_SURFACE, billing_ref_id, charge_local_turn, gate_local_turn
 from app.mybot_local import execute_local_turn
-from app.mybot_route import classify_mybot_intent
+from app.mybot_route import local_decision
 from app.points import InsufficientPointsError, consume_points, get_balance
 from app.tests import patch_mybot_local_billing, set_points_balance
 
@@ -42,7 +42,7 @@ class MybotLocalBillingTests(unittest.IsolatedAsyncioTestCase):
     async def test_gate_blocks_zero_balance_before_run_agent(self) -> None:
         user_id = 88002
         set_points_balance(user_id, 0)
-        decision = classify_mybot_intent("你好")
+        decision = local_decision("你好")
         light = AsyncMock(return_value=AgentResult(answer="hi", usage={"input_tokens": 10, "output_tokens": 5}))
         with patch("app.agent_runtime.run_agent", new=light):
             with self.assertRaises(InsufficientPointsError):
@@ -58,7 +58,7 @@ class MybotLocalBillingTests(unittest.IsolatedAsyncioTestCase):
     async def test_successful_turn_charges_idempotently(self) -> None:
         user_id = 88003
         set_points_balance(user_id, 10_000)
-        decision = classify_mybot_intent("600519 现在多少钱")
+        decision = local_decision("600519 现在多少钱")
         usage = {"input_tokens": 2000, "output_tokens": 2000, "cached_input_tokens": 0}
         light = AsyncMock(return_value=AgentResult(answer="现价 1400。", usage=usage))
         with patch("app.agent_runtime.run_agent", new=light):
@@ -93,7 +93,7 @@ class MybotLocalBillingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(billing_ref_id(42), "mybot-run:42")
 
     async def test_tests_can_skip_billing_with_helper(self) -> None:
-        decision = classify_mybot_intent("你好")
+        decision = local_decision("你好")
         light = AsyncMock(return_value=AgentResult(answer="ok"))
         with patch_mybot_local_billing(), patch("app.agent_runtime.run_agent", new=light):
             await execute_local_turn(

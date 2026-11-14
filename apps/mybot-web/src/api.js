@@ -176,18 +176,6 @@ export const mybotsApi = {
   peerThread: (botId, callId) => request(
     `/api/mybots/${encodeURIComponent(botId)}/deliveries/${encodeURIComponent(callId)}/thread`,
   ),
-  expertCalls: (botId, { limit, cursor } = {}) => {
-    const params = new URLSearchParams();
-    if (limit != null && limit !== '') params.set('limit', String(limit));
-    if (cursor != null && cursor !== '') params.set('cursor', String(cursor));
-    const query = params.toString();
-    return request(
-      `/api/mybots/${encodeURIComponent(botId)}/expert-calls${query ? `?${query}` : ''}`,
-    );
-  },
-  expertCallStats: (botId) => request(
-    `/api/mybots/${encodeURIComponent(botId)}/expert-calls/stats`,
-  ),
   confirmTaskApproval: (botId, approvalId) => request(
     `/api/mybots/${encodeURIComponent(botId)}/task-approvals/${encodeURIComponent(approvalId)}/confirm`,
     { method: 'POST', body: {} },

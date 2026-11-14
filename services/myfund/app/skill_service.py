@@ -17,7 +17,7 @@ from .skill_packages import (
 )
 
 log = logging.getLogger(__name__)
-DELEGATION = {"send_to_bot", "dispatch_subagent", "dispatch_to_expert"}
+DELEGATION = {"send_to_bot", "dispatch_subagent"}
 CONTROL_TOOLS = {
     "list_skills",
     "read_skill",
