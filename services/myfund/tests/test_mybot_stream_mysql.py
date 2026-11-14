@@ -4,11 +4,13 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 import json
 import os
+import sys
 import threading
 import unittest
 from unittest.mock import patch
 
-import test_mybot_research_mysql as mysql_fixture
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import test_mybot_research_mysql as mysql_fixture  # noqa: E402
 
 from app import mybot_stream as stream
 from app.db import _TRANSACTION_CONNECTION

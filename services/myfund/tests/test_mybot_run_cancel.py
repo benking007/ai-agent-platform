@@ -21,7 +21,7 @@ class RunCancelTests(unittest.IsolatedAsyncioTestCase):
         with get_conn() as conn:
             self.uid = int(conn.execute("INSERT INTO user(username,password_hash) VALUES(?,'unused')",
                 ("run_cancel_" + uuid.uuid4().hex,)).lastrowid)
-            self.bid = int(conn.execute("INSERT INTO mybot(user_id,name,enabled,expert_mounted) VALUES(?,'cancel',1,1)",
+            self.bid = int(conn.execute("INSERT INTO mybot(user_id,name,persona,enabled,expert_mounted) VALUES(?,'cancel','',1,1)",
                 (self.uid,)).lastrowid)
         self.user = {"id": self.uid}
         self.finished = patch("app.mybot.publish_run_finished_for")
