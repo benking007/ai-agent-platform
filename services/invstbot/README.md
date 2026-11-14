@@ -16,6 +16,17 @@ The route split is defined by `INVSTBOT_ROUTES` and `MYFUND_LEGACY_ROUTES` in
 `services/myfund/app/main.py`. `tests/test_invstbot_app.py` fails if
 `apps/mybot-web` calls a route that only the myfund profile serves.
 
+## Planned independent Agim service
+
+The [product requirements and implementation specification](docs/agim-harness-product-and-implementation-spec.md)
+defines the proposed Web/App → InvstBot API → independent Agim execution service →
+platform gateway architecture. Its supporting documents cover the
+[internal protocol](docs/agim-harness-protocol-v1.md),
+[budget, billing and recovery](docs/agim-harness-reliability-and-billing.md), and
+[migration and acceptance](docs/agim-harness-migration-and-acceptance.md).
+These are design requirements, not implemented deployment instructions. The current
+deployment and one-instance-per-database restriction below remain in effect.
+
 ## One instance per database
 
 Startup recovery finalizes every running automation run and chat job it finds,
