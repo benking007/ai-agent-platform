@@ -1145,6 +1145,7 @@ export function itemsForRun(run) {
   const readout = isReadout && status === 'succeeded' ? complete : null;
   const items = [];
   if (user) items.push(user);
+  notes.filter((item) => item.phase === 'notice').forEach((item) => items.push({ role: 'notice', text: item.text }));
   if (dispatch) items.push(progressBubble(dispatch));
   // 用户点了停止：撤掉思考行。半截正文留在气泡里，不再转圈。
   if (status === 'client_stopped') {

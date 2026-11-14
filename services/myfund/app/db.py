@@ -750,6 +750,9 @@ def _migrate_mysql(conn) -> None:
             "request_json": "MEDIUMTEXT NULL",
         },
     }
+    from .user_llm_schema import EXTRA_COLUMNS as user_llm_columns
+
+    extras.update(user_llm_columns)
     for table, cols in extras.items():
         if not table_columns(conn, table):
             continue
@@ -1025,6 +1028,9 @@ def init_db() -> None:
         _migrate_user_columns(conn)
         _migrate_model_columns(conn)
         conn.executescript(SCHEMA)
+        from .user_llm_schema import ensure_sqlite_columns as ensure_user_llm_columns
+
+        ensure_user_llm_columns(conn)
         _ensure_mybot_run_proposal_column(conn)
         _ensure_mybot_run_progress_column(conn)
         ensure_mybot_p2_schema(conn)

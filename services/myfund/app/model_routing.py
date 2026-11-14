@@ -37,6 +37,7 @@ class ModelRoute:
     thinking_level: str | None = None
     step_reflect: bool = False
     input_tokens: int | None = None
+    notice: str | None = None
 
 
 @lru_cache(maxsize=1)
