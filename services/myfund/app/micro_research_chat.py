@@ -21,7 +21,7 @@ from . import micro_research_store as store
 from .agent_tool_registry import _reg, _schema
 from .db import get_conn, transaction_scope
 from .mybot_task_gate import SelfTalkDenied, refuse_unless_user_turn, turn_from_tool_args
-from .time_semantics import format_utc_storage, utc_now
+from .time_semantics import utc_now
 
 INTENTS = ("show", "create", "edit")
 MICRO_APP_READ_TOOLS = ("micro_app_list",)
@@ -58,8 +58,13 @@ def attach_card(uid: int, bot_id: int, chat_run_id: int, *, intent: str, app_id:
         card_id = uuid.uuid4().hex
         conn.execute("INSERT INTO micro_research_chat_card(id,user_id,bot_id,chat_run_id,app_id,intent,prompt,created_at) "
                      "VALUES(?,?,?,?,?,?,?,?)",
-                     (card_id, uid, bot_id, chat_run_id, app_id, intent, text, format_utc_storage(utc_now())))
+                     (card_id, uid, bot_id, chat_run_id, app_id, intent, text, _card_stamp()))
     return {"card_id": card_id}
+
+
+def _card_stamp() -> str:
+    # Microseconds keep cards of one reply in the order they were attached.
+    return utc_now().replace(tzinfo=None).isoformat(sep=" ", timespec="microseconds")
 
 
 def _app_view(app: dict) -> dict:
