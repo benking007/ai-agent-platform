@@ -18,6 +18,30 @@
 - 普通聊天不注册 coding 工具。运行态也不提供 coding、持仓、自选、邮件或交易权限。
 - 编码会话保存数据库检查点。服务中断后继续同一次生成，沿用原模型、用量、调用次数和截止时间；长会话压缩保留原始需求与已接受的验收约定。
 
+## 运行状态机与观测
+
+`app/micro_research_state.py` 是 run 状态迁移的唯一权威。数据库状态保持 `queued / running / passed / failed / stopped / discarded / saved / published`，合法迁移为：
+
+```text
+queued → running | failed | stopped
+running → passed | failed | stopped
+passed → saved | discarded
+saved → published
+```
+
+其他迁移（跳过 running 直接 passed、终态回退等）一律 409。接口在 run 上附 `lifecycle`，在应用上附 `phase`，按产品阶段投影：
+
+```text
+drafting → generating → validating → candidate → draft_saved → published
+失败：failed_retryable | failed_terminal（另有 stopped / discarded）
+```
+
+`generating` / `validating` 在租约失效且可恢复时带 `interrupted: true, action: "resume"`。失败码集中登记，每个码给出 `retryable` 和 `action`（`retry` / `edit_request` / `recharge` / `contact_admin` / `new_app`）。未登记的异常文本一律落为 `generation_failed`，不会把栈或供应商信息写进 run。
+
+每次编码会话都是一次 `surface=microapp_build` 的 harness run（`agent_harness.execute_async_agent_run`），`run_id=micro-{run_id}`，`trace_id=trace-micro-{run_id}` 在恢复时保持不变。阶段切换、每次模型调用和终态都作为 harness 关联事件发出，并写入结构化日志 `micro_research.stage` / `micro_research.run`（`app_id / run_id / version / stage / duration_ms / error_code / trace_id`），不记录提示词、代码或地址。进度条目带 `ts`（毫秒），前端据此显示阶段耗时。
+
+管理员接口 `GET /api/admin/micro-research/health?hours=24` 返回跨进程的成功率、失败码分布与耗时分位（来自 `micro_research_run`），以及当前进程的阶段耗时聚合。
+
 ## 部署
 
 更新依赖与数据库（遵循既有 DBA-first 部署流程）：
