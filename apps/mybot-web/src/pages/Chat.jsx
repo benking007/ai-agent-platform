@@ -69,6 +69,8 @@ import ErrorNotice from '../components/ErrorNotice.jsx';
 import InsufficientPointsCard from '../components/InsufficientPointsCard.jsx';
 import LazyDialog from '../components/LazyDialog.jsx';
 import MicroAppCard from '../features/microResearch/MicroAppCard.jsx';
+import ToolApprovalCard from '../components/ToolApprovalCard.jsx';
+import { normalizeToolApproval } from '../lib/approvals.js';
 import { RechargeDialog, useAccountRechargeText } from '../components/RechargeDialog.jsx';
 import { accountApi, readAccountProfile } from '../lib/accountApi.js';
 import { openBlobPreviewUrl } from '../lib/attachmentPreview.js';
@@ -790,6 +792,8 @@ export default function Chat({ creating = false }) {
   const [hiddenAsks, setHiddenAsks] = useState({});
   const [proposalState, setProposalState] = useState({});
   const [taskApprovalState, setTaskApprovalState] = useState({});
+  const [toolApprovalState, setToolApprovalState] = useState({});
+  const [toolApprovalBusy, setToolApprovalBusy] = useState({});
   const [readerView, setReaderView] = useState(null);
   const [microFocus, setMicroFocus] = useState(null);
   const [peerSelection, setPeerSelection] = useState(null);
@@ -1746,6 +1750,37 @@ export default function Chat({ creating = false }) {
     }
   }
 
+  // Per-card busy state: deciding one card never blocks the composer or other reads.
+  async function decideToolApproval(card, action, remember) {
+    const approvalId = Number(card?.approval_id);
+    const botId = String(id || '');
+    if (!Number.isInteger(approvalId) || approvalId <= 0 || !botId || toolApprovalBusy[approvalId]) return;
+    setToolApprovalBusy((prev) => ({ ...prev, [approvalId]: true }));
+    setError('');
+    try {
+      const decide = action === 'reject' ? mybotsApi.rejectToolApproval : mybotsApi.approveToolApproval;
+      const response = await decide(botId, approvalId, { remember });
+      if (String(focusIdRef.current) !== botId) return;
+      const decided = normalizeToolApproval(response?.approval);
+      if (decided) setToolApprovalState((prev) => ({ ...prev, [approvalId]: decided }));
+      if (response?.plan && card.run_id) {
+        dispatchTurnPlans({ type: 'snapshot', botId, runId: card.run_id, plan: response.plan });
+      }
+      if (response?.resumed) setStreamReconnect((value) => value + 1);
+      loadRuns(botId).catch(() => {});
+    } catch (err) {
+      if (String(focusIdRef.current) !== botId) return;
+      setError(err);
+      if (err?.status === 409) loadRuns(botId).catch(() => {});
+    } finally {
+      setToolApprovalBusy((prev) => {
+        const next = { ...prev };
+        delete next[approvalId];
+        return next;
+      });
+    }
+  }
+
   async function decideProposal(item, action) {
     const label = action === 'cancel' ? '取消' : '确认';
     const key = proposalKey(item);
@@ -2446,6 +2481,14 @@ export default function Chat({ creating = false }) {
                       onChoose={(choice) => decideProposal(item, proposalReply(choice) || 'confirm')}
                     />
                   ) : null}
+                  {(item.toolApprovals || []).map((card) => (
+                    <ToolApprovalCard
+                      key={`tool-approval-${card.approval_id}`}
+                      card={card.status === 'pending' ? (toolApprovalState[card.approval_id] || card) : card}
+                      busy={Boolean(toolApprovalBusy[card.approval_id])}
+                      onDecide={decideToolApproval}
+                    />
+                  ))}
                   {(item.taskApprovals || []).map((card) => (
                     <TaskApprovalCard
                       key={`approval-${card.approval_id}`}

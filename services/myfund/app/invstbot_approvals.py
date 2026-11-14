@@ -419,6 +419,10 @@ def approvals_for_runs(user_id: int, bot_id: int, run_ids: list[int]) -> dict[in
     return grouped
 
 
+_FIELD_LABELS = {"to": "收件人", "subject": "主题", "body": "正文", "channel": "渠道",
+                 "title": "标题", "message": "内容"}
+
+
 def _arguments_preview(name: str, arguments: dict[str, Any]) -> list[dict[str, str]]:
     if name == "send_email":
         keys = ("to", "subject", "body")
@@ -432,7 +436,8 @@ def _arguments_preview(name: str, arguments: dict[str, Any]) -> list[dict[str, s
             continue
         value = arguments[key]
         text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, default=str)
-        fields.append({"key": str(key), "value": text[:600] + ("…" if len(text) > 600 else "")})
+        fields.append({"key": str(key), "label": _FIELD_LABELS.get(str(key), str(key)),
+                       "value": text[:600] + ("…" if len(text) > 600 else "")})
     return fields
 
 
