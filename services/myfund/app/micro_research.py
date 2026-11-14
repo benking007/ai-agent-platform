@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from .auth import get_current_user
 from . import micro_research_store as store
 from .micro_research_data import _stock_params, permission_for, query_public_data
+from .micro_research_observability import emit
 
 router = APIRouter(tags=["micro-research"])
 CurrentUser = Annotated[dict, Depends(get_current_user)]
@@ -96,7 +97,7 @@ async def generate(app_id: str, body: GenerateIn, user: CurrentUser, response: R
         spawn_background_task(generate_app(uid, app_id, run["id"]), name=f"micro-research:{run['id']}")
     except BackgroundTaskRejected:
         await asyncio.to_thread(store.finish_run, uid, app_id, run["id"], "failed",
-                                error="服务正在重启，请稍后重试", billing={"status": "not_charged", "points": 0, "refunded_points": 0})
+                                error="service_restarting", billing={"status": "not_charged", "points": 0, "refunded_points": 0})
         raise HTTPException(503, "服务正在重启，请稍后重试") from None
     _private(response)
     return {"run": await asyncio.to_thread(store.get_run, uid, app_id, run["id"])}
@@ -126,14 +127,18 @@ async def resume(app_id: str, run_id: str, user: CurrentUser, response: Response
 @router.post("/api/mybot/micro-apps/{app_id}/save")
 def save(app_id: str, body: SaveIn, user: CurrentUser, response: Response):
     _private(response)
-    return store.save_run(int(user["id"]), app_id, body.run_id)
+    app = store.save_run(int(user["id"]), app_id, body.run_id)
+    emit("transition", app_id=app_id, run_id=body.run_id, stage="draft_saved", version=app["latest_version"])
+    return app
 
 
 @router.post("/api/mybot/micro-apps/{app_id}/publish")
 @router.post("/api/mybot/micro-apps/{app_id}/rollback")
 def publish(app_id: str, body: VersionIn, user: CurrentUser, response: Response):
     _private(response)
-    return store.publish_version(int(user["id"]), app_id, body.version)
+    app = store.publish_version(int(user["id"]), app_id, body.version)
+    emit("transition", app_id=app_id, stage="published", version=body.version)
+    return app
 
 
 @router.post("/api/mybot/micro-apps/{app_id}/runs/{run_id}/discard")

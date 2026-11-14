@@ -67,7 +67,14 @@ const zh = {
     tool_budget_exceeded: '本次生成步骤较多，请简化要求后重试。',
     release_storage_full: '此应用的版本存储已满。可以新建应用继续。',
     no_changes: '未产生代码改动，已保存版本仍可使用。',
+    service_restarting: '服务正在重启，本次没有扣点，请稍后重试。', browser_pool_exhausted: '界面自测服务繁忙，请稍后重试。',
+    audit_unavailable: '暂时无法记录生成过程，请稍后重试。',
   },
+  failureActions: {
+    retry: '这是临时故障，可以直接用相同要求重试。', edit_request: '建议缩小或调整需求后再试。',
+    recharge: '充值后可以再次生成。', contact_admin: '需要管理员处理后才能继续。', new_app: '可以新建一个应用继续。',
+  },
+  stageSeconds: '{seconds} 秒',
 };
 const en = {
   compacting: 'Compacting execution context', compactionCount: 'Historical context compacted {count} times', codingResources: 'Coding resource versions',
@@ -138,7 +145,14 @@ const en = {
     tool_budget_exceeded: 'Generation required too many steps. Try a simpler request.',
     release_storage_full: 'This app has reached its version storage limit. Create a new app to continue.',
     no_changes: 'No changes were made to the saved app.',
+    service_restarting: 'The service was restarting. Nothing was charged; please try again shortly.', browser_pool_exhausted: 'Interface testing is busy. Please try again shortly.',
+    audit_unavailable: 'The generation log is temporarily unavailable. Please try again shortly.',
   },
+  failureActions: {
+    retry: 'This was a temporary problem. You can retry the same request.', edit_request: 'Try narrowing or adjusting the request.',
+    recharge: 'Top up points to generate again.', contact_admin: 'An administrator needs to fix this before you can continue.', new_app: 'Create a new app to continue.',
+  },
+  stageSeconds: '{seconds}s',
 };
 export const microCopy = (language) => language === 'en' ? en : zh;
 

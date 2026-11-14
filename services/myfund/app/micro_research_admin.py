@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Body, Depends, HTTPException
+from fastapi import APIRouter, Body, Depends, HTTPException, Query
 
 from .micro_research_config import (
     get_micro_research_config_document,
@@ -15,6 +15,7 @@ from .templates import get_admin_user
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/admin/micro-research-config", tags=["micro-research-config"])
+health_router = APIRouter(prefix="/api/admin/micro-research", tags=["micro-research-config"])
 AdminUser = Annotated[dict, Depends(get_admin_user)]
 
 
@@ -56,3 +57,13 @@ def put_admin_micro_research_config(
             status_code=503,
             detail="微投研预算暂时无法保存，请稍后重试",
         ) from exc
+
+
+@health_router.get("/health")
+def get_admin_micro_research_health(
+    _admin: AdminUser,
+    hours: Annotated[int, Query(ge=1, le=336)] = 24,
+) -> dict[str, Any]:
+    """Run outcomes across processes plus this process's stage timings."""
+    from .micro_research_observability import METRICS, run_health
+    return {"runs": run_health(hours), "process": METRICS.snapshot()}

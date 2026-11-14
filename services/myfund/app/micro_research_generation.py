@@ -10,15 +10,19 @@ import hashlib
 import json
 import logging
 import re
+import time
 from pathlib import Path
 
 from fastapi import HTTPException
 
+from .agent_harness import AgentExecutionMode, AgentRunIdentity, AgentRunSpec, AgentSurface, execute_async_agent_run
 from .llm import LLMError, chat_completion
 from .micro_research_billing import gate_generation, refund_generation, settle_generation
 from .micro_research_recovery import (
     MAX_TRANSIENT_RETRIES, NoProgressGuard, await_active, bounded_failure_evidence, retryable_model_error,
 )
+from .micro_research_observability import StageClock
+from .micro_research_state import failure_code
 from .mybot_models import resolve_mybot_model
 from .orchestration_core import normalize_usage
 
@@ -459,11 +463,40 @@ def opening_user_message(app_prompt: str, run: dict, *, history: list[dict] | No
     )
 
 
+def microapp_build_identity(run_id: str, model_key: str = "") -> AgentRunIdentity:
+    """One stable trace per run, shared by every worker epoch that resumes it."""
+    return AgentRunIdentity.create(
+        surface=AgentSurface.MICROAPP_BUILD, mode=AgentExecutionMode.SINGLE, role="coder",
+        backend=model_key or "auto", run_id=f"micro-{run_id}", trace_id=f"trace-micro-{run_id}",
+        session_id=run_id,
+    )
+
+
+def _telemetry_sink(clock: StageClock):
+    def observe(event) -> None:
+        if not isinstance(event, dict):
+            return
+        kind = event.get("kind")
+        if kind == "micro_stage":
+            clock.enter(str(event.get("stage") or "unknown"))
+        elif kind == "micro_run_finished":
+            clock.finish(str(event.get("outcome") or "failed"), error_code=event.get("error_code"),
+                         calls_used=event.get("calls_used"), repairs=event.get("repairs"))
+    return observe
+
+
 async def generate_app(user_id: int, app_id: str, run_id: str) -> None:
+    """Run (or resume) one coding session as a ``microapp_build`` harness run."""
     from . import micro_research_store as store
     claim = await asyncio.to_thread(store.claim_coding_session, user_id, app_id, run_id)
     if not claim:
         return
+    identity = microapp_build_identity(run_id, str(claim["state"].get("model_key") or ""))
+    clock = StageClock(app_id=app_id, run_id=run_id, trace_id=identity.trace_id, resumed=bool(claim.get("resumed")))
+    limits = store.run_limits(claim["run"])
+
+    async def coding_strategy(_backend, _prompt, *, on_event, **_common):
+        return await _generate_claimed_app(user_id, app_id, run_id, claim, on_event=on_event)
 
     async def heartbeat():
         while True:
@@ -473,13 +506,17 @@ async def generate_app(user_id: int, app_id: str, run_id: str) -> None:
 
     pulse = asyncio.create_task(heartbeat())
     try:
-        await _generate_claimed_app(user_id, app_id, run_id, claim)
+        # The session keeps its own absolute deadline; the harness adds identity,
+        # event correlation and the single dispatch path, not a second timeout.
+        await execute_async_agent_run(
+            AgentRunSpec(identity=identity, prompt="", context={}, max_iter=max(1, limits.max_calls)),
+            run_single=coding_strategy, on_event=_telemetry_sink(clock))
     finally:
         pulse.cancel()
         await asyncio.gather(pulse, return_exceptions=True)
 
 
-async def _generate_claimed_app(user_id: int, app_id: str, run_id: str, claim: dict) -> None:
+async def _generate_claimed_app(user_id: int, app_id: str, run_id: str, claim: dict, *, on_event=None) -> dict:
     from . import micro_research_store as store
     from .agent_runtime_context import estimate_mybot_request_tokens
     from .micro_research_tools import MicroWorkspace
@@ -494,6 +531,19 @@ async def _generate_claimed_app(user_id: int, app_id: str, run_id: str, claim: d
     cancelled = False
     completion_task = None
     progress = []
+    emit_event = on_event or (lambda _event: None)
+
+    def track(entry: dict) -> None:
+        entry.setdefault("ts", int(time.time() * 1000))
+        progress.append(entry)
+        emit_event({"kind": "micro_stage", "stage": entry.get("stage")})
+
+    def finished(outcome: str, error_code: str | None = None) -> dict:
+        emit_event({"kind": "micro_run_finished", "outcome": outcome, "error_code": error_code,
+                    "calls_used": calls_used, "repairs": repairs})
+        return {"status": outcome, "error": error_code, "answer": outcome}
+
+    repairs = int(session_state.get("repairs", 0))
     try:
         context = await asyncio.to_thread(store.load_run_context, user_id, app_id, run_id)
         run = claim["run"]
@@ -511,7 +561,7 @@ async def _generate_claimed_app(user_id: int, app_id: str, run_id: str, claim: d
         for key in ("quality_version", "quality", "base_run_id", "requirements", "base_acceptance", "coding_resources"):
             if key in loaded_meta:
                 prepare[key] = loaded_meta[key]
-        progress.append(prepare)
+        track(prepare)
 
         def progress_tail():
             return [progress[0], *progress[1:][-31:]]
@@ -578,7 +628,6 @@ async def _generate_claimed_app(user_id: int, app_id: str, run_id: str, claim: d
             if prepare.get("requirements"):
                 messages[0]["content"] += "\n已有需求和验收不可缩减。用 invstbot_session_state 分页读取 requirements / acceptance，再提交包含本次修改的完整需求计划。"
             requirements_planned = False
-            repairs = int(session_state.get("repairs", 0))
             transient_attempts = int(session_state.get("transient_attempts", 0))
             vision_retries = int(session_state.get("vision_retries", 0))
             compaction = session_state.get("compaction") or {"count": 0, "summary": None}
@@ -592,7 +641,7 @@ async def _generate_claimed_app(user_id: int, app_id: str, run_id: str, claim: d
                 requirements_planned = session_state.get("requirements_planned") is True
                 prepare["requirements"] = workspace.requirements
                 prepare["coding_resources"] = session_state.get("coding_resources", [])
-                progress.append({"stage": "resuming", "message": "正在从已保存进度恢复，沿用原任务预算"})
+                track({"stage": "resuming", "message": "正在从已保存进度恢复，沿用原任务预算"})
 
             def fits_context(request):
                 return len(json.dumps(request, ensure_ascii=False)) <= limits.max_context_chars
@@ -627,6 +676,7 @@ async def _generate_claimed_app(user_id: int, app_id: str, run_id: str, claim: d
                 done = await asyncio.to_thread(store.complete_model_call, user_id, app_id, run_id,
                                                worker, booking["call_index"], reported)
                 usage, reserved, session_state = done["usage"], done["reserved"], done["state"]
+                emit_event({"kind": "model_call", "call_kind": kind, "usage": reported})
                 # The adapter normalizes absent fields to zero. Only use a
                 # reply with both totals. The optional brief may be discarded.
                 complete = bool(reported and reported["input_tokens"] and reported["output_tokens"])
@@ -665,7 +715,7 @@ async def _generate_claimed_app(user_id: int, app_id: str, run_id: str, claim: d
                     - estimate_mybot_request_tokens(refine_messages, []),
                 )
                 if refine_tokens >= 256 and fits_context(messages) and fits_context(refine_messages):
-                    progress.append({"stage": "refining", "step": 1, "max_steps": limits.max_calls,
+                    track({"stage": "refining", "step": 1, "max_steps": limits.max_calls,
                                      "message": "正在理解并整理需求"})
                     await persist_run(progress=progress_tail())
                     try:
@@ -704,7 +754,7 @@ async def _generate_claimed_app(user_id: int, app_id: str, run_id: str, claim: d
                                {"role": "user", "content": summary_input(messages, facts)}]
                     allowance = min(2048, available_reply_tokens(request, []))
                     if reduced is not messages and not ready_for_testing and calls_used + 1 < limits.max_calls and allowance >= 256:
-                        progress.append({"stage": "compacting", "message": "正在整理已完成工作与待办，保留原始需求和验收约定"})
+                        track({"stage": "compacting", "message": "正在整理已完成工作与待办，保留原始需求和验收约定"})
                         await persist_run(progress=progress_tail())
                         try:
                             compressed, complete = await model_call(request, request_tools=[], max_tokens=allowance,
@@ -735,7 +785,7 @@ async def _generate_claimed_app(user_id: int, app_id: str, run_id: str, claim: d
                     message = "正在修复自测问题"
                 if ready_for_testing:
                     stage, message = "testing", "正在重新验证已保存的代码"
-                progress.append({"stage": stage, "step": min(calls_used + 1, limits.max_calls), "max_steps": limits.max_calls, "message": message})
+                track({"stage": stage, "step": min(calls_used + 1, limits.max_calls), "max_steps": limits.max_calls, "message": message})
                 await persist_run(progress=progress_tail(), usage=usage)
                 try:
                     if ready_for_testing:
@@ -748,7 +798,7 @@ async def _generate_claimed_app(user_id: int, app_id: str, run_id: str, claim: d
                             or calls_used >= limits.max_calls):
                         raise
                     transient_attempts += 1
-                    progress.append({"stage": "retrying", "message": "模型服务暂时繁忙，正在有限重试",
+                    track({"stage": "retrying", "message": "模型服务暂时繁忙，正在有限重试",
                                      "attempt": transient_attempts, "max_retries": MAX_TRANSIENT_RETRIES})
                     await audit({"tool": "model_retry", "attempt": transient_attempts,
                                  "status_code": exc.status_code})
@@ -838,18 +888,18 @@ async def _generate_claimed_app(user_id: int, app_id: str, run_id: str, claim: d
                         messages.append({"role": "user", "content": "相同操作连续失败且没有进展。请先读取相关文件、核对工具和数据能力，改变方案；继续重复将停止本次生成。"})
                     if continuing and workspace.edit_plan != plan_before:
                         prepare["edit_plan"] = workspace.edit_plan
-                        progress.append({"stage": "edit_plan", "message": "已完成排查并制定修改方案"})
+                        track({"stage": "edit_plan", "message": "已完成排查并制定修改方案"})
                         await persist_run(progress=progress_tail())
                     await checkpoint()
                     continue
                 ready_for_testing = True
                 completion_summary = str(response.get("content") or completion_summary).strip()[:320]
                 await checkpoint()
-                progress.append({"stage": "testing", "message": "正在检查应用与交互"})
+                track({"stage": "testing", "message": "正在检查应用与交互"})
                 await persist_run(progress=progress_tail())
                 test = await active(workspace.execute("invstbot_test", {}))
                 visual = await active(workspace.execute("invstbot_visual_qa", {}))
-                progress.append({"stage": "business_acceptance", "message": "正在执行多场景验收与历史功能回归"})
+                track({"stage": "business_acceptance", "message": "正在执行多场景验收与历史功能回归"})
                 await persist_run(progress=progress_tail())
                 business = await active(workspace.run_business_acceptance())
                 if audit_failures:
@@ -860,7 +910,7 @@ async def _generate_claimed_app(user_id: int, app_id: str, run_id: str, claim: d
                     report = workspace.assert_green()
                     if quality.get("vision_mode") != "off":
                         from .micro_research_vision import capture_screenshots, review_screenshots
-                        progress.append({"stage": "vision_review", "message": "正在审阅桌面与窄屏截图"})
+                        track({"stage": "vision_review", "message": "正在审阅桌面与窄屏截图"})
                         await persist_run(progress=progress_tail())
                         candidate = await asyncio.to_thread(workspace.read_package)
                         captures = await active(capture_screenshots(candidate["html"], permissions=candidate["manifest"]["permissions"]))
@@ -884,7 +934,7 @@ async def _generate_claimed_app(user_id: int, app_id: str, run_id: str, claim: d
                                             or calls_used >= limits.max_calls):
                                         raise
                                     vision_retries += 1
-                                    progress.append({"stage": "vision_review", "message": "视觉评审服务暂时繁忙，正在有限重试",
+                                    track({"stage": "vision_review", "message": "视觉评审服务暂时繁忙，正在有限重试",
                                                      "attempt": vision_retries, "max_retries": MAX_TRANSIENT_RETRIES})
                                     await audit({"tool": "visual_model_retry", "attempt": vision_retries,
                                                  "status_code": exc.status_code})
@@ -950,7 +1000,7 @@ async def _generate_claimed_app(user_id: int, app_id: str, run_id: str, claim: d
                     if not changed_files:
                         raise RuntimeError("no_changes")
                     summary = str(response.get("content") or "").strip()[:320]
-                    progress.append({"stage": "edit_summary", "message": "已完成应用修改",
+                    track({"stage": "edit_summary", "message": "已完成应用修改",
                                      "changed_files": changed_files, "summary": summary})
                     await persist_run(progress=progress_tail())
 
@@ -969,7 +1019,7 @@ async def _generate_claimed_app(user_id: int, app_id: str, run_id: str, claim: d
                 # Cancellation cannot stop a DB thread. Await its definitive
                 # result before deciding whether a refund is appropriate.
                 await asyncio.shield(completion_task)
-                return
+                return finished("passed")
             raise RuntimeError("generation_budget_exceeded")
     except asyncio.CancelledError:
         cancelled = True
@@ -982,25 +1032,21 @@ async def _generate_claimed_app(user_id: int, app_id: str, run_id: str, claim: d
         # Private audit receives only a class/code, never provider responses,
         # paths, URLs, auth headers or arbitrary exception text in public UX.
         from .points import InsufficientPointsError
-        code = "insufficient_points" if isinstance(exc, InsufficientPointsError) else (
-            str(exc) if str(exc) in {"context_budget_exceeded", "token_budget_exceeded",
-                "tool_budget_exceeded", "self_test_failed", "model_usage_unavailable",
-                "generation_budget_exceeded", "browser_unavailable", "audit_unavailable", "no_changes",
-                "generation_no_progress", "generation_stopped", "coding_model_unavailable", "visual_review_unverified",
-                "coding_session_capacity_exceeded"} else "generation_failed")
+        code = "insufficient_points" if isinstance(exc, InsufficientPointsError) else failure_code(str(exc))
         logger.warning("micro generation failed app=%s run=%s reason=%s exception=%s",
                        app_id, run_id, code, type(exc).__name__)
     if completion_task is not None:
         try:
             completed = await asyncio.shield(completion_task)
             if completed["status"] == "passed":
-                return
+                return finished("passed")
         except Exception:
             pass
     if cancelled:
         # Service shutdown is resumable. Explicit user stop has already fenced
         # the run in the database and cannot be reopened by this release.
         await asyncio.shield(asyncio.to_thread(store.release_coding_session, user_id, app_id, run_id, worker))
+        finished("interrupted", code)
         raise asyncio.CancelledError
     report = bounded_failure_evidence(report)
     def fail_with_refund():
@@ -1017,6 +1063,7 @@ async def _generate_claimed_app(user_id: int, app_id: str, run_id: str, claim: d
         billing = {**billing, "status": "refund_pending"}
         await asyncio.to_thread(store.fail_run_with_billing, user_id, app_id, run_id,
                                 lambda: billing, error=code, self_test=report, usage=usage, worker=worker)
+    return finished("stopped" if code == "generation_stopped" else "failed", code)
 
 
 async def recover_expired_generations() -> int:
