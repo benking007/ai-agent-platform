@@ -53,6 +53,13 @@ from .mybot_events import (
     publish_run_started_from_row,
     user_events_response,
 )
+from .invstbot_device_push import (
+    DeviceDeleteIn,
+    DeviceIn,
+    delete_device,
+    device_overview,
+    save_device,
+)
 from .mybot_push import (
     PushPrefIn,
     PushSubscriptionDeleteIn,
@@ -565,6 +572,25 @@ def patch_web_push_pref(body: PushPrefIn, user: dict = Depends(get_current_user)
     """全部终态也推。默认关，不影响定时 / 唤醒 / once。"""
 
     return update_push_pref(_user_id(user), all_finishes=body.all_finishes)
+
+
+@router.get("/push/device")
+def get_device_push(token: str = "", user: dict = Depends(get_current_user)):
+    """移动端原生推送状态。带 token 时回答这台设备是否已登记。"""
+
+    return device_overview(_user_id(user), token)
+
+
+@router.put("/push/device")
+def put_device_push(body: DeviceIn, user: dict = Depends(get_current_user)):
+    """登记一台移动设备的 Expo push token。同一令牌只属于最后登记的用户。"""
+
+    return save_device(_user_id(user), body)
+
+
+@router.delete("/push/device")
+def delete_device_push(body: DeviceDeleteIn, user: dict = Depends(get_current_user)):
+    return delete_device(_user_id(user), body.token)
 
 
 @router.get("/{bot_id}")
