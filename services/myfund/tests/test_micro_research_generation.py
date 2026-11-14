@@ -218,6 +218,20 @@ class GenerationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(llm.await_count, 3)
         self.assertEqual(self.balance(), 10000)
 
+    async def test_byok_model_follows_bot_and_user_choice_and_charges_nothing(self):
+        self.model.stop()
+        byok = SimpleNamespace(key="byok:1:7:sig")
+        with patch.object(generation, "resolve_mybot_model", return_value=byok) as resolve, patch.object(
+                generation, "chat_completion", new=AsyncMock(side_effect=[brief_response(), *model_responses()])) as llm, patch(
+                "app.micro_research_tools.run_browser_check", new=AsyncMock(side_effect=browser_check)):
+            result = await self.generate()
+        self.model.start()
+        resolve.assert_called_once_with(None, user_id=1, bot_id=1)
+        self.assertEqual({call.args[0] for call in llm.await_args_list}, {"byok:1:7:sig"})
+        self.assertEqual(result["status"], "passed")
+        self.assertEqual(result["billing"]["points"], 0)
+        self.assertEqual(self.balance(), 10000)
+
     async def test_new_budget_can_finish_beyond_old_token_limits(self):
         replies = model_responses()
         for response in replies:

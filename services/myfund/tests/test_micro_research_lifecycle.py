@@ -290,6 +290,7 @@ class HealthEndpointTests(unittest.TestCase):
         self.assertIn("stages", body["process"])
         self.assertEqual(set(body["browser"]), {"ok", "preflight", "playwright", "pool"})
         self.assertIn(body["browser"]["pool"]["circuit"], {"closed", "open", "half_open"})
+        self.assertIn("golden", body)
 
     def test_browser_probe_goes_through_the_pool(self):
         from app import micro_research_admin

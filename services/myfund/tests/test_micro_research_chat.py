@@ -8,6 +8,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from fastapi import HTTPException
+
 from app import config, micro_research_chat as chat, micro_research_store as store
 from app.db import get_conn
 from tests.micro_p1_fixtures import green_report
@@ -70,18 +72,61 @@ class ChatCardTests(unittest.TestCase):
         self.assertNotIn("prompt", card["app"])
         self.assertNotIn("workspace", json.dumps(card))
 
-    def test_create_and_edit_are_proposals_that_spend_nothing(self):
-        created = self.call(chat._h_micro_app_card, intent="create", prompt="做一个定投计算器")
-        edited = self.call(chat._h_micro_app_card, intent="edit", app_id=self.app["id"], prompt="加一个刷新按钮")
-        self.assertIn("还没有开始", created["message"])
-        self.assertIn("还没有开始", edited["message"])
+    def _spawned(self):
+        started = []
+
+        def spawn(coro, *, name):
+            started.append(name)
+            coro.close()
+        return started, patch("app.background_tasks.spawn_background_task", side_effect=spawn)
+
+    def test_create_and_edit_start_generation_on_the_same_app(self):
+        self._save(publish=True)
+        started, spawn = self._spawned()
+        with spawn, patch.object(chat, "_points_gate", return_value={"byok": False, "model": ""}) as gate:
+            created = self.call(chat._h_micro_app_card, intent="create", prompt="做一个定投计算器\n按月复利", title="")
+            edited = self.call(chat._h_micro_app_card, intent="edit", app_id=self.app["id"], prompt="加一个刷新按钮")
+        self.assertTrue(created["ok"] and edited["ok"])
+        self.assertEqual(gate.call_count, 2)
+        self.assertEqual(len(started), 2)
+        self.assertIn("已开始生成", created["message"])
+        self.assertIn("扣积分", created["message"])
+        self.assertEqual(edited["app_id"], self.app["id"])
+        new_app = store.get_app(1, created["app_id"])
+        self.assertEqual((new_app["title"], new_app["bot_id"]), ("做一个定投计算器", 10))
         with get_conn() as conn:
-            self.assertEqual(conn.execute("SELECT COUNT(*) FROM micro_research_run").fetchone()[0], 0)
+            runs = conn.execute("SELECT app_id,status FROM micro_research_run WHERE status='queued' ORDER BY app_id").fetchall()
+        self.assertEqual(sorted(row["app_id"] for row in runs), sorted([created["app_id"], self.app["id"]]))
         cards = chat.cards_for_runs(1, 10, [501])[501]
-        self.assertEqual([(card["intent"], card["prompt"]) for card in cards],
-                         [("create", "做一个定投计算器"), ("edit", "加一个刷新按钮")])
-        self.assertIsNone(cards[0]["app_id"])
-        self.assertNotIn("app", cards[0])
+        self.assertEqual([(card["intent"], card["app_id"]) for card in cards],
+                         [("create", created["app_id"]), ("edit", self.app["id"])])
+        self.assertEqual(cards[0]["app"]["phase"], "generating")
+        self.assertEqual(cards[1]["app"]["published_version"], 1)
+        self.assertIsNone(cards[1]["app"]["share_path"])
+
+    def test_insufficient_points_and_rejected_runs_leave_nothing_behind(self):
+        from app.points import InsufficientPointsError
+        started, spawn = self._spawned()
+        with spawn, patch.object(chat, "_points_gate", side_effect=InsufficientPointsError("余额 0 点")):
+            refused = self.call(chat._h_micro_app_card, intent="create", prompt="做一个定投计算器")
+        self.assertFalse(refused["ok"])
+        self.assertIn("积分不足", refused["message"])
+        with spawn, patch.object(chat, "_points_gate", return_value={"byok": False, "model": ""}), \
+                patch.object(store, "create_run", side_effect=HTTPException(429, "最多同时生成两个应用，请稍候")):
+            busy = self.call(chat._h_micro_app_card, intent="create", prompt="做一个定投计算器")
+        self.assertEqual(busy, {"ok": False, "message": "最多同时生成两个应用，请稍候"})
+        self.assertEqual(started, [])
+        self.assertEqual([app["app_id"] for app in store.list_apps(1)], [self.app["id"]])
+        self.assertEqual(chat.cards_for_runs(1, 10, [501]), {})
+
+    def test_byok_generation_is_free(self):
+        started, spawn = self._spawned()
+        with spawn, patch("app.micro_research.generation_model", return_value={"byok": True, "model": "deepseek-chat"}), \
+                patch("app.points.ensure_points_for_run") as gate:
+            created = self.call(chat._h_micro_app_card, intent="create", prompt="做一个定投计算器")
+        gate.assert_not_called()
+        self.assertTrue(created["byok"])
+        self.assertIn("不扣积分", created["message"])
 
     def test_validation_and_limits(self):
         self.assertFalse(self.call(chat._h_micro_app_card, intent="create")["ok"])
@@ -93,9 +138,13 @@ class ChatCardTests(unittest.TestCase):
         again = self.call(chat._h_micro_app_card, intent="show", app_id=self.app["id"])
         self.assertTrue(again["duplicate"])
         self.assertNotEqual(first.get("card_id"), None)
-        self.call(chat._h_micro_app_card, intent="create", prompt="a")
-        self.call(chat._h_micro_app_card, intent="create", prompt="b")
-        self.assertIn("最多", self.call(chat._h_micro_app_card, intent="create", prompt="c")["message"])
+        other = store.create_app(1, "第二个", "x", 10)
+        third = store.create_app(1, "第三个", "x", 10)
+        self.call(chat._h_micro_app_card, intent="show", app_id=other["id"])
+        self.call(chat._h_micro_app_card, intent="show", app_id=third["id"])
+        with patch.object(chat, "_points_gate") as gate:
+            self.assertIn("最多", self.call(chat._h_micro_app_card, intent="create", prompt="c")["message"])
+        gate.assert_not_called()
         self.assertEqual(len(chat.cards_for_runs(1, 10, [501])[501]), 3)
 
     def test_foreign_apps_surfaces_and_non_user_turns_are_refused(self):

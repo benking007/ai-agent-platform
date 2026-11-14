@@ -80,27 +80,48 @@ def create_app(body: CreateAppIn, user: CurrentUser, response: Response):
     return store.create_app(int(user["id"]), body.title, body.prompt, body.bot_id)
 
 
+def generation_model(uid: int, bot_id: int | None = None) -> dict:
+    from .mybot_models import resolve_mybot_model
+    from .user_llm_keys import is_byok_model_key
+    route = resolve_mybot_model(None, user_id=uid, bot_id=bot_id)
+    byok = is_byok_model_key(route.key)
+    return {"byok": byok, "model": route.backend if byok else ""}
+
+
+@router.get("/api/mybot/micro-apps/generation-model")
+def get_generation_model(user: CurrentUser, response: Response,
+                         bot_id: Annotated[int | None, Query(ge=1)] = None):
+    _private(response)
+    return generation_model(int(user["id"]), bot_id)
+
+
 @router.get("/api/mybot/micro-apps/{app_id}")
 def get_app(app_id: str, user: CurrentUser, response: Response):
     _private(response)
     return store.get_app(int(user["id"]), app_id)
 
 
-@router.post("/api/mybot/micro-apps/{app_id}/generate", status_code=202)
-async def generate(app_id: str, body: GenerateIn, user: CurrentUser, response: Response):
+async def start_generation(uid: int, app_id: str, *, prompt: str | None = None, instruction: str | None = None,
+                           base_run_id: str | None = None, base_version: int | None = None) -> dict:
     from .micro_research_generation import generate_app
     from .background_tasks import BackgroundTaskRejected, spawn_background_task
-    uid = int(user["id"])
-    run = await asyncio.to_thread(store.create_run, uid, app_id, body.prompt, instruction=body.instruction,
-                                  base_run_id=body.base_run_id, base_version=body.base_version)
+    run = await asyncio.to_thread(store.create_run, uid, app_id, prompt, instruction=instruction,
+                                  base_run_id=base_run_id, base_version=base_version)
     try:
         spawn_background_task(generate_app(uid, app_id, run["id"]), name=f"micro-research:{run['id']}")
     except BackgroundTaskRejected:
         await asyncio.to_thread(store.finish_run, uid, app_id, run["id"], "failed",
                                 error="service_restarting", billing={"status": "not_charged", "points": 0, "refunded_points": 0})
         raise HTTPException(503, "服务正在重启，请稍后重试") from None
+    return await asyncio.to_thread(store.get_run, uid, app_id, run["id"])
+
+
+@router.post("/api/mybot/micro-apps/{app_id}/generate", status_code=202)
+async def generate(app_id: str, body: GenerateIn, user: CurrentUser, response: Response):
+    run = await start_generation(int(user["id"]), app_id, prompt=body.prompt, instruction=body.instruction,
+                                 base_run_id=body.base_run_id, base_version=body.base_version)
     _private(response)
-    return {"run": await asyncio.to_thread(store.get_run, uid, app_id, run["id"])}
+    return {"run": run}
 
 
 @router.get("/api/mybot/micro-apps/{app_id}/runs/{run_id}")
