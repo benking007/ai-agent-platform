@@ -2,7 +2,7 @@
 """user×bot 主会话：元数据 + transcript，只给模型续聊。
 
 页面时间线仍是 ``mybot_run``。这里是派生轨：成功的用户回合追加
-user/assistant 两条；注入读 ``compact_summary`` 加 ``first_kept_entry_id``
+user/assistant 两条，失败回合只保留用户请求及未完成标记；注入读 ``compact_summary`` 加 ``first_kept_entry_id``
 之后的尾部。没有 transcript 时调用方退回 HistoryPack。
 
 压缩在后台跑，不挡本轮回复，也不写任何界面进度。软触发看历史轨估算
@@ -40,6 +40,7 @@ _ENTRY_CHAR_CAP = 100_000
 # Prompt working memory is distinct from the durable transcript and the full
 # source used by L2. Keep the Page's owned reader/offset available for detail.
 _PROMPT_PAGE_CHARS = 4_096
+_LEGACY_FAILED_PROMPT_LIMIT = 8
 
 # 这些 origin 不是用户聊天。空串和 message 会写入。
 _SKIP_ORIGINS = frozenset(
@@ -128,6 +129,7 @@ class SessionMeta:
     first_kept_entry_id: int = 0
     compact_pending: bool = False
     updated_at: str = ""
+    created_at: str = ""
 
 
 @dataclass(frozen=True)
@@ -258,13 +260,34 @@ def record_succeeded_user_turn(
     origin: str = "message",
     _defer_compact: bool = False,
 ) -> bool:
-    """成功的用户回合追加两条。跳过的 origin 不建会话。失败只记日志。"""
+    """成功的用户回合追加两条。跳过的 origin 不建会话。"""
+    return _record_user_turn(user_id=user_id, bot_id=bot_id, run_id=run_id,
+        user_text=user_text, answer=answer, origin=origin, _defer_compact=_defer_compact)
+
+
+def record_failed_user_turn(
+    *, user_id: int, bot_id: int, run_id: int, user_text: str,
+    origin: str = "message", _defer_compact: bool = False,
+) -> bool:
+    """Retain a failed user request, never an unvalidated assistant answer."""
+    return _record_user_turn(user_id=user_id, bot_id=bot_id, run_id=run_id,
+        user_text=user_text, answer="", origin=origin, _defer_compact=_defer_compact,
+        failed=True)
+
+
+def _record_user_turn(
+    *, user_id: int, bot_id: int, run_id: int, user_text: str, answer: str,
+    origin: str, _defer_compact: bool, failed: bool = False,
+) -> bool:
     if not session_transcript_enabled():
         return False
     if not transcript_origin_allowed(origin):
         return False
     user = _clean_user(user_text)
-    assistant = _clean_assistant(_assistant_page_text(
+    if failed and user:
+        from .mybot_history import FAILED_TURN_CONTEXT_NOTICE, mark_failed_user_request
+        user = mark_failed_user_request(user[:_ENTRY_CHAR_CAP - len(FAILED_TURN_CONTEXT_NOTICE) - 2])
+    assistant = "" if failed else _clean_assistant(_assistant_page_text(
         user_id=int(user_id), bot_id=int(bot_id), run_id=int(run_id), answer=answer,
     ))
     if not user and not assistant:
@@ -466,7 +489,9 @@ def compose_compact_summary(
 
 def _compact_entry_snippet(content: str) -> str:
     """Keep a Page's durable reference/read command even after its body folds."""
-    lines = [line.strip() for line in str(content or "").splitlines() if line.strip()]
+    from .mybot_history import FAILED_TURN_CONTEXT_NOTICE
+    failed_notice = FAILED_TURN_CONTEXT_NOTICE if FAILED_TURN_CONTEXT_NOTICE in str(content or "") else ""
+    lines = [line.strip() for line in str(content or "").replace(failed_notice, "").splitlines() if line.strip()]
     reference = ""
     if lines and lines[0].startswith("【历史资料库 Page id="):
         reference = " ".join(lines[:3])
@@ -474,7 +499,7 @@ def _compact_entry_snippet(content: str) -> str:
     snippet = " ".join(" ".join(lines).split())
     if len(snippet) > 180:
         snippet = snippet[:179].rstrip() + "…"
-    return " ".join(part for part in (reference, snippet) if part)
+    return " ".join(part for part in (failed_notice, reference, snippet) if part)
 
 
 def load_session_inject(
@@ -493,6 +518,7 @@ def load_session_inject(
     entries = _hydrate_session_entries(
         session, _load_entries(session.session_id, after_id=session.first_kept_entry_id),
     )
+    entries = _with_legacy_failed_requests(session, entries)
     summary = str(session.compact_summary or "").strip()
     if not summary and not entries:
         return None
@@ -609,11 +635,12 @@ def render_transcript_messages_for_prompt(
             session, _load_entries(session.session_id, after_id=session.first_kept_entry_id),
             page_max_chars=_PROMPT_PAGE_CHARS,
         )
+        entries = _with_legacy_failed_requests(session, entries)
     except Exception:
         logger.exception("session evidence inject failed user_id=%s bot_id=%s", user_id, bot_id)
         return None
     if not session.compact_summary and not entries:
-        return None
+        return []  # An explicitly opened/reset primary session is a boundary.
     messages = []
     if session.compact_summary:
         messages.append(mybot_history_evidence(session.compact_summary, speaker="较早会话摘要"))
@@ -776,7 +803,7 @@ def _select_session(conn, user_id: int, bot_id: int):
         return None
     return conn.execute(
         "SELECT id, user_id, bot_id, compact_summary, first_kept_entry_id, "
-        "compact_pending, updated_at FROM mybot_session "
+        "compact_pending, updated_at, created_at FROM mybot_session "
         "WHERE user_id = ? AND bot_id = ?",
         (int(user_id), int(bot_id)),
     ).fetchone()
@@ -791,7 +818,51 @@ def _meta_from_row(row) -> SessionMeta:
         first_kept_entry_id=int(row["first_kept_entry_id"] or 0),
         compact_pending=bool(int(row["compact_pending"] or 0)),
         updated_at=str(row["updated_at"] or ""),
+        created_at=str(row["created_at"] or ""),
     )
+
+
+def _with_legacy_failed_requests(session: SessionMeta, entries: Sequence[TranscriptEntry]) -> list[TranscriptEntry]:
+    """Read-only repair of pre-fix omissions, never a transcript/cursor write.
+
+    Only omissions in the current primary session are eligible. A real user
+    entry (including a compacted one) is never replayed. Missing legacy rows
+    were never part of L2, so another run's cursor cannot prove they were folded.
+    Negative IDs identify prompt-only rows; compaction still reads real rows.
+    """
+    from .mybot_history import mark_failed_user_request
+    if not session.created_at:
+        return list(entries)
+    try:
+        with get_conn() as conn:
+            rows = conn.execute(
+                "SELECT r.id, SUBSTR(r.user_message,1,?) AS user_message, r.origin FROM mybot_run r "
+                "WHERE r.user_id=? AND r.bot_id=? AND r.status='failed' AND r.created_at>=? "
+                "AND r.id>=COALESCE((SELECT MIN(e.run_id) FROM mybot_session_entry e WHERE e.session_id=?),0) "
+                "AND NOT EXISTS (SELECT 1 FROM mybot_session_entry e WHERE e.run_id=r.id AND e.role='user') "
+                "ORDER BY r.id DESC LIMIT ?",
+                (_PROMPT_PAGE_CHARS, session.user_id, session.bot_id, session.created_at,
+                 session.session_id, _LEGACY_FAILED_PROMPT_LIMIT),
+            ).fetchall()
+    except Exception:
+        # This is optional compatibility recovery. Its failure must never
+        # discard an otherwise valid transcript or trigger an older fallback.
+        logger.warning("legacy failed-request projection skipped bot_id=%s session_id=%s",
+                       session.bot_id, session.session_id, exc_info=True)
+        return list(entries)
+    restored = []
+    present = {entry.run_id for entry in entries if entry.role == "user"}
+    for row in reversed(rows):
+        run_id = int(row["id"])
+        if run_id in present or not transcript_origin_allowed(str(row["origin"] or "")):
+            continue
+        user = _clean_user(str(row["user_message"] or ""))
+        if user:
+            restored.append(TranscriptEntry(-run_id, session.session_id, run_id, "user",
+                                           mark_failed_user_request(user)))
+    if not restored:
+        return list(entries)
+    return sorted([*entries, *restored], key=lambda item: (item.run_id, item.role != "user", item.id))
 
 
 def _load_entries(session_id: int, *, after_id: int) -> list[TranscriptEntry]:

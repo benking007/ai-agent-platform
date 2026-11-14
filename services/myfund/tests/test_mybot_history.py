@@ -35,6 +35,7 @@ from app.schema_mysql import MYSQL_SCHEMA, MYSQL_TABLES
 from app.schema_sqlite import SCHEMA
 from app.mybot_local import execute_local_turn
 from app.mybot_route import local_decision
+from app.tests import patch_mybot_local_billing
 
 
 def _unique(prefix: str) -> str:
@@ -179,7 +180,7 @@ class AssembleHistoryPackTests(unittest.TestCase):
         self.assertEqual(audit["summary_used"], False)
         self.assertEqual(audit["focus"], [])
 
-    def test_failed_run_skipped(self):
+    def test_failed_run_keeps_user_intent_but_not_failed_answer(self):
         bot_id, user_id = _seed_bot()
         failed_id, _, _ = _seed_run(
             "000001 价格多少钱", bot_id=bot_id, user_id=user_id
@@ -197,7 +198,8 @@ class AssembleHistoryPackTests(unittest.TestCase):
             current_text="现在适合买吗",
         )
         blob = _window_text(pack)
-        self.assertNotIn("000001", blob)
+        self.assertIn("000001", blob)
+        self.assertIn("未完成", blob)
         self.assertNotIn("平安银行", blob)
         self.assertIn("600570", blob)
         self.assertIn("恒生电子", blob)
@@ -541,6 +543,9 @@ class ExecuteLocalHistoryTests(unittest.IsolatedAsyncioTestCase):
 
 
 class ExecuteMybotRunHistoryTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.enterContext(patch_mybot_local_billing())
+
     @classmethod
     def setUpClass(cls):
         init_db()
@@ -617,6 +622,9 @@ class HistorySummaryStoreTests(unittest.IsolatedAsyncioTestCase):
 
 
 class HistorySummaryAsyncTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.enterContext(patch_mybot_local_billing())
+
     @classmethod
     def setUpClass(cls):
         init_db()
@@ -631,7 +639,17 @@ class HistorySummaryAsyncTests(unittest.IsolatedAsyncioTestCase):
             )
             _finish_run(prior_id, f"答 OLDER_{index} 恒生电子")
         run_id, _, _ = _seed_run("现在适合买吗", bot_id=bot_id, user_id=user_id)
-        light = AsyncMock(return_value=AgentResult(answer="仍看恒生电子。"))
+        async def completed_answer(*_args, **kwargs):
+            # The production runtime also accepts the respond task. A mocked
+            # provider must perform that step to model a completed WorkTurn.
+            controller = kwargs["context"].get("_mybot_work_turn")
+            if controller is not None:
+                binding = controller.start_task("respond")
+                controller.finish_task(binding, {"status": "completed"},
+                    context=kwargs["context"], answer="仍看恒生电子。")
+            return AgentResult(answer="仍看恒生电子。")
+
+        light = AsyncMock(side_effect=completed_answer)
 
         async def _slow_refresh(**_kwargs):
             await asyncio.sleep(5)

@@ -104,6 +104,7 @@ INSERT INTO mybot_run VALUES(100,1,10,'running'),(101,1,10,'running'),(110,1,11,
         self.assertEqual(len(listing["items"]), 1)
         self.assertNotIn("private research body", json.dumps(listing))
         self.assertNotIn("state_json", listing["items"][0])
+        self.assertIn("最近存档不代表当前会话的续问对象", listing["notice"])
 
     def test_no_silent_truncation_or_non_finite_json(self):
         for bad in ({"schema_version": True}, {"schema_version": 1, "x": float("nan")}, self.state("x" * 1_000_001)):

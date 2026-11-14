@@ -3,10 +3,41 @@ from __future__ import annotations
 
 import unittest
 
-from app.mybot_public_response import NEUTRAL_UNAVAILABLE_RESPONSE, sanitize_public_response
+from app.mybot_public_response import NEUTRAL_UNAVAILABLE_RESPONSE, UNVERIFIED_ANALYSIS_NOTICE, sanitize_public_response
 
 
 class PublicResponseTests(unittest.TestCase):
+    def test_conclusion_boundary_is_replaced_not_erased(self):
+        text = "本次尚未完成全部必要核验，暂不能给出完整结论。\n\n现金流仍承压。"
+        shown = sanitize_public_response(text)
+        self.assertIn(UNVERIFIED_ANALYSIS_NOTICE, shown.text)
+        self.assertIn("现金流仍承压", shown.text)
+        self.assertIn("research_partial", shown.issue_categories)
+        self.assertNotIn("核验", shown.text)
+        self.assertEqual(sanitize_public_response(shown.text).text, shown.text)
+
+    def test_legacy_work_turn_fallback_does_not_offer_nonexistent_confirmation(self):
+        for material in ("已取得的 10 份来源资料和未完成事项已保留。",
+                         "未完成事项已保留，当前没有足够的已核验材料。"):
+            with self.subTest(material=material):
+                text = ("本次尚未完成全部必要核验，暂不能给出完整结论。\n\n" + material
+                        + "请补充所需信息或继续发起核验；不要将当前阶段性结果视为完整的投资依据。")
+                shown = sanitize_public_response(text)
+                self.assertEqual(shown.text, NEUTRAL_UNAVAILABLE_RESPONSE)
+                self.assertIn("research_partial", shown.issue_categories)
+                self.assertNotIn("补充", shown.text)
+                self.assertNotIn("保留", shown.text)
+
+    def test_legacy_fallback_examples_in_code_remain_opaque(self):
+        text = ("```text\n本次尚未完成全部必要核验，暂不能给出完整结论。\n"
+                "请补充所需信息或继续发起核验；不要将当前阶段性结果视为完整的投资依据。\n```")
+        self.assertEqual(sanitize_public_response(text).text, text)
+
+    def test_previously_humanized_run757_fallback_is_not_republished_as_confirmation(self):
+        text = ("已取得的 10 份来源资料和未完成事项已保留。要继续，可以补上所需信息，或直接发起核验。"
+                "目前的阶段性结果还不足以为完整的投资依据。")
+        self.assertEqual(sanitize_public_response(text).text, NEUTRAL_UNAVAILABLE_RESPONSE)
+
     def test_old_prefix_removed_without_changing_actual_claims(self):
         text = "本次研究仍存在未解决的证据或核验缺口，以下为有边界的阶段性结论。\n\n## 结论\n收入增长5%，现金流仍承压。"
         result = sanitize_public_response(text)

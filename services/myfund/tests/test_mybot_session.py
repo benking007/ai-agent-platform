@@ -28,6 +28,7 @@ from app.mybot_session import (
     load_session_inject,
     maybe_enqueue_compact,
     open_primary_session,
+    record_failed_user_turn,
     record_succeeded_user_turn,
     render_session_inject,
     transcript_origin_allowed,
@@ -213,16 +214,33 @@ class TranscriptAppendTests(unittest.TestCase):
             len(list_transcript_entries(user_id=user_id, bot_id=bot_id)), 2
         )
 
-    def test_failed_turn_does_not_append(self) -> None:
+    def test_failed_turn_keeps_user_request_without_untrusted_assistant(self) -> None:
         user_id, bot_id = _seed_bot()
         run_id = _seed_run(
-            "失败这一轮",
+            "分析股票600570",
             user_id=user_id,
             bot_id=bot_id,
             status="running",
         )
         _finish_run(run_id, status="failed", error="boom", answer="不该留下")
-        self.assertEqual(_session_count(user_id, bot_id), 0)
+        entries = list_transcript_entries(user_id=user_id, bot_id=bot_id)
+        self.assertEqual([item.role for item in entries], ["user"])
+        self.assertIn("分析股票600570", entries[0].content)
+        self.assertIn("未完成", entries[0].content)
+        self.assertNotIn("不该留下", entries[0].content)
+        _finish_run(run_id, status="failed", error="duplicate", answer="不该留下")
+        self.assertFalse(record_failed_user_turn(user_id=user_id, bot_id=bot_id,
+            run_id=run_id, user_text="分析股票600570"))
+        self.assertEqual(list_transcript_entries(user_id=user_id, bot_id=bot_id), entries)
+        injected = load_session_inject(user_id=user_id, bot_id=bot_id)
+        self.assertIn("600570", render_session_inject(injected))
+
+    def test_failed_automation_does_not_become_user_chat(self) -> None:
+        user_id, bot_id = _seed_bot()
+        for origin in _SKIPPED_ORIGINS:
+            run_id = _seed_run("自动提醒", user_id=user_id, bot_id=bot_id,
+                               status="running", origin=origin)
+            _finish_run(run_id, status="failed", error="private failure")
         self.assertEqual(list_transcript_entries(user_id=user_id, bot_id=bot_id), ())
 
     def test_skip_cron_peer_and_price_alert_origins(self) -> None:

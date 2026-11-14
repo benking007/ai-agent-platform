@@ -715,7 +715,8 @@ class MybotRequestContext:
             self._update_checkpoint()
         return archived
 
-    def project_final_context(self, messages: list[dict], *, history: list[dict] | None = None) -> tuple[list[dict] | None, int]:
+    def project_final_context(self, messages: list[dict], *, history: list[dict] | None = None,
+                              preview: bool = False) -> tuple[list[dict] | None, int]:
         """Build a no-tools final request from *complete* original evidence.
 
         Only whole, fully answered protocol groups are replaced. Their CoT is
@@ -723,6 +724,8 @@ class MybotRequestContext:
         messages and raw call arguments/results remain intact. Previously
         archived observations are expanded too, since no reader is available
         after tools are disabled. If complete evidence cannot fit, fail closed.
+        ``preview`` builds the same complete packet for budget admission without
+        committing archive state, doing storage I/O or applying a window limit.
         """
         candidate: list[dict] = []
         groups: list[list[dict]] = []
@@ -782,7 +785,11 @@ class MybotRequestContext:
             candidate.append(evidence_message(rows))
             groups.append(messages[index:end])
             index = end
-        if not checkpoint_expanded or estimate_mybot_request_tokens(candidate, None) > self.token_limit:
+        if not checkpoint_expanded:
+            return None, 0
+        if preview:
+            return candidate, len(groups)
+        if estimate_mybot_request_tokens(candidate, None) > self.token_limit:
             return None, 0
         pending = [group for group in groups if id(group[0]) not in self._final_projection_groups]
         needed = sum(_message_chars(row) for group in pending for row in group)

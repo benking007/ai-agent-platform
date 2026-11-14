@@ -315,6 +315,34 @@ class TurnController:
             snapshot = _snapshot(conn, state)
         return self._notify(snapshot)
 
+    def retry_empty_response(self, task_id, *, expected_plan_version, expected_task_state_version):
+        """Reopen one server-rejected empty response, once per task revision.
+
+        The retry is durable and fenced. Model-supplied reasons are not answer
+        artifacts, and other validation failures cannot be waived by this path.
+        """
+        with transaction_scope() as conn:
+            state = self._guard(conn, expected_plan=expected_plan_version, allow_finalizing=False)
+            task = next((t for t in _snapshot(conn, state)["tasks"] if t["task_id"] == task_id), None)
+            if not task or task["kind"] != "respond" or task["status"] != "blocked":
+                return None
+            if int(task["task_state_version"]) != int(expected_task_state_version):
+                raise TurnConflict("任务状态版本冲突", code="stale_task_state")
+            checks = (task.get("validation") or {}).get("checks") or []
+            if not any(c.get("check") == "actual_answer" and c.get("passed") is False for c in checks):
+                return None
+            if task.get("response_body_retries", 0) >= 1:
+                return None
+            row = conn.execute("SELECT state_json FROM mybot_turn_task WHERE run_id=? AND task_id=? AND task_revision=?",
+                               (self.run_id, task_id, task["task_revision"])).fetchone()
+            body = _load(row["state_json"], {})
+            body.update(response_body_retries=1, response_body_retry_reason="empty_response_body")
+            seq = _event(conn, state, "task.response_retry", {"reason": "empty_response_body", "retry": 1}, task_id)
+            conn.execute("UPDATE mybot_turn_task SET status='pending',task_state_version=?,state_json=?,updated_at=? WHERE run_id=? AND task_id=? AND task_revision=? AND task_state_version=? AND status='blocked'",
+                         (seq, canonical_json(body), format_utc_storage(), self.run_id, task_id, task["task_revision"], expected_task_state_version))
+            snapshot = _snapshot(conn, state)
+        return self._notify(snapshot)
+
     def revise_plan(self, proposal, *, expected_plan_version, goal_revision=None, reason="model_proposal"):
         with transaction_scope() as conn:
             state = self._guard(conn, expected_plan=expected_plan_version, allow_finalizing=False)

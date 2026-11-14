@@ -1876,6 +1876,19 @@ def _finish_run(
                 on_loop(enqueue_session_compact, user_id=int(row["user_id"]), bot_id=int(row["bot_id"]))
         except Exception:  # noqa: BLE001 - transcript 失败不得挡落库
             logger.exception("session transcript append failed run_id=%s", run_id)
+    elif status == "failed" and row is not None:
+        try:
+            from .mybot_session import record_failed_user_turn
+            transcript_inserted = record_failed_user_turn(
+                user_id=int(row["user_id"]), bot_id=int(row["bot_id"]), run_id=int(run_id),
+                user_text=str(row["user_message"] or ""), origin=str(_row_get(row, "origin") or ""),
+                _defer_compact=_loop_callbacks is not None,
+            )
+            if transcript_inserted and _loop_callbacks is not None:
+                from .mybot_session import enqueue_session_compact
+                on_loop(enqueue_session_compact, user_id=int(row["user_id"]), bot_id=int(row["bot_id"]))
+        except Exception:  # noqa: BLE001 - transcript failure must not block terminal delivery
+            logger.exception("failed user request append failed run_id=%s", run_id)
 
 
 async def _finish_run_async(run_id: int, *, status: str, answer: str = "", error: str = "", diagnostics=()) -> None:

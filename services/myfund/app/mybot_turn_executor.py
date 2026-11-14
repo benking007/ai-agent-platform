@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import math
 import re
 import time
@@ -19,6 +20,7 @@ from typing import Any
 from .mybot_turn_budget import TurnBudgetExceeded, bind_external_io, ensure_turn_budget, reset_external_io
 
 PLAN_TOOL = "update_turn_plan"
+logger = logging.getLogger(__name__)
 PLAN_SCHEMA = {"type": "function", "function": {
     "name": PLAN_TOOL,
     "description": "提交当前工作回合计划修订或当前任务验收申请。工具成功不等于任务完成，服务端核对实际产物。必须独占本批调用；不能扩大权限、替用户批准写操作或直接结束回合。",
@@ -234,6 +236,7 @@ class TurnExecutor:
 
     def instruction(self):
         snapshot = self.controller.snapshot()
+        self._instruction_snapshot = snapshot
         tasks = snapshot.get("tasks", [])
         binding = self.context.get("_mybot_work_task") or {}
         compact = {"plan_version": snapshot.get("plan_version"), "goal": snapshot.get("goal"), "input_ids": snapshot.get("input_ids"), "must_answer": snapshot.get("must_answer"),
@@ -257,9 +260,36 @@ class TurnExecutor:
                   "深研bootstrap respond尚非研究计划，应先修订成所需取证/研究/计算和唯一kind=report任务；report依赖必要研究，须覆盖全部must_answer。替换respond显式写supersedes_task_id=respond。"
                   "只有所有必答任务经服务端验收才可完整交付；未解项必须明确保留。" + report_instruction)
 
-    def final_instruction(self):
-        tasks = self.controller.snapshot().get("tasks", [])
-        return ("全局成稿：工具已禁用。仅输出唯一<final_answer>业务正文</final_answer>；不得包含任务ID、已通过验收、申请验收、准备撰写报告等内部过程。"
+    def requires_report_markers(self):
+        return any(task.get("kind") == "report" for task in self.controller.snapshot().get("tasks", []))
+
+    def response_retry_instruction(self, *, snapshot=None):
+        snapshot = self.controller.snapshot() if snapshot is None else snapshot
+        binding = self.context.get("_mybot_work_task") or {}
+        task = next((item for item in snapshot.get("tasks", [])
+                     if item["task_id"] == binding.get("task_id")), {})
+        if task.get("kind") != "respond" or not task.get("response_body_retries"):
+            return None
+        return ("上一次答复正文为空，现只重试一次：请直接输出对用户可见的答复正文。"
+                "不要写进 update_turn_plan.reason 或 proposal，不要只改计划；工具已禁用，不要调用任何工具。"
+                "仅基于已取得的结果，直接回应本轮用户问题，不得编造。")
+
+    def reject_response_retry(self):
+        binding = self.context.get("_mybot_work_task")
+        reason = "答复正文补产重试仍未产生有效公开正文"
+        self.controller.finish_task(binding, {"status": "blocked", "reason": reason}, context=self.context)
+        logger.warning("empty_response_body run_id=%s task_id=%s blocked_reason=%s retried=True",
+                       self.controller.run_id, binding["task_id"], reason)
+        self._binding = None
+        self.context.pop("_mybot_work_task", None)
+        return reason
+
+    def final_instruction(self, *, snapshot=None):
+        snapshot = self.controller.snapshot() if snapshot is None else snapshot
+        tasks = snapshot.get("tasks", [])
+        body_contract = ("仅输出唯一<final_answer>业务正文</final_answer>；" if any(task.get("kind") == "report" for task in tasks)
+                         else "直接输出面向用户的答复正文，不要求报告标签；")
+        return ("全局成稿：工具已禁用。" + body_contract + "不得包含任务ID、已通过验收、申请验收、准备撰写报告等内部过程。"
                 "不要转述计划或工具清单；面向用户说明业务结论、依据、风险及真实未解问题。不得将未完成项写成完成。\n"
                 "当前任务状态（仅供判断缺口，不要原样输出）：" + _json([{key: task.get(key) for key in ("title", "status", "blocker")} for task in tasks]))
 
@@ -304,6 +334,14 @@ class TurnExecutor:
                     return _json({"ok": False, "code": "public_report_needs_finalization", "message": "报告缺少唯一有效公开正文标记，或正文仍是内部过程；尚未验收，转入预留无工具公开正文收尾。"})
                 self.public_answer = actual_body
             result = self.controller.finish_task(binding, proposal, context=self.context, answer=actual_body)
+            if operation == "complete_task" and task.get("kind") == "respond" and not actual_body:
+                blocked = next(item for item in result["tasks"] if item["task_id"] == binding["task_id"])
+                retried = self.controller.retry_empty_response(binding["task_id"],
+                    expected_plan_version=result["plan_version"], expected_task_state_version=blocked["task_state_version"])
+                logger.warning("empty_response_body run_id=%s task_id=%s blocked_reason=empty_response_body retried=%s retry_scheduled=%s",
+                               self.controller.run_id, binding["task_id"], bool(blocked.get("response_body_retries")), bool(retried))
+                if retried is not None:
+                    result = retried
         self._binding = None
         self.context.pop("_mybot_work_task", None)
         return _json({"ok": True, "plan": result})

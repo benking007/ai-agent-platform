@@ -156,6 +156,11 @@ class TurnBudget:
         return (sum(a["charged_input"] for a in state["attempts"].values()),
                 sum(a["charged_output"] for a in state["attempts"].values()))
 
+    def _final_input_reservation(self, state):
+        # Persisted request projections/actual usage may raise this floor, never
+        # the original hard allowance. Old ledgers still have the fixed floor.
+        return max(self.limits.final_input_tokens, int(state.get("final_input_reservation") or 0))
+
     def begin_step(self, *, stage="main", final=False):
         step_id = "step-" + uuid.uuid4().hex
         def apply(state):
@@ -163,7 +168,7 @@ class TurnBudget:
                 raise TurnBudgetExceeded("turn active time/finalization reserve reached")
             if not final and state["finalizing"]:
                 raise TurnBudgetExceeded("turn is finalizing")
-            if len(state["steps"]) >= self.limits.model_steps - (0 if final else 1):
+            if len(state["steps"]) >= self.limits.model_steps - (0 if final and stage != "context_compaction" else 1):
                 raise TurnBudgetExceeded("turn model-step guard reached")
             state["steps"][step_id] = {"stage": stage, "final": final, "status": "started", "started_at": self.clock(),
                                        "fencing_token": getattr(self.controller, "fencing_token", None)}
@@ -176,37 +181,54 @@ class TurnBudget:
                 state["steps"][step_id].update(status=status, finished_at=self.clock())
         self._mutate(apply)
 
-    def reserve_attempt(self, *, step_id, input_tokens, max_output_tokens, model, final=False, attempt_kind="primary"):
+    def reserve_attempt(self, *, step_id, input_tokens, max_output_tokens, model, final=False, attempt_kind="primary", final_input_tokens=None):
         attempt_id = "api-" + uuid.uuid4().hex
         def apply(state):
             if step_id not in state["steps"]:
                 raise TurnBudgetExceeded("unregistered model step")
             if state["steps"][step_id].get("fencing_token") != getattr(self.controller, "fencing_token", None):
                 raise TurnBudgetExceeded("model step belongs to an old execution fence")
-            if self._remaining(state, final=final) <= 0:
-                raise TurnBudgetExceeded("turn active time/finalization reserve reached")
-            if len(state["attempts"]) >= self.limits.api_attempts - (0 if final else 1):
-                raise TurnBudgetExceeded("turn API-attempt guard reached")
-            used_in, used_out = self._exposure(state)
-            input_left = self.limits.input_tokens - used_in - (0 if final else self.limits.final_input_tokens)
-            output_left = self.limits.output_tokens - used_out - (0 if final else self.limits.final_output_tokens)
             amount_in = max(1, int(input_tokens))
+            final_reserve = self._final_input_reservation(state)
+            if not final and final_input_tokens is not None:
+                # Admission and the growing reserve share the same lock/fenced
+                # transaction, including concurrent subtask/fallback attempts.
+                final_reserve = max(final_reserve, amount_in, int(final_input_tokens))
+                state["final_input_reservation"] = final_reserve
+            if self._remaining(state, final=final) <= 0:
+                return TurnBudgetExceeded("turn active time/finalization reserve reached")
+            # A final-phase context summary is still auxiliary work, not the
+            # public answer. It may use final time but cannot take the last
+            # model/API slot or spend the complete public-answer reservation.
+            protected = not final or state["steps"][step_id]["stage"] == "context_compaction"
+            if len(state["attempts"]) >= self.limits.api_attempts - (1 if protected else 0):
+                return TurnBudgetExceeded("turn API-attempt guard reached")
+            used_in, used_out = self._exposure(state)
+            input_left = self.limits.input_tokens - used_in - (final_reserve if protected else 0)
+            output_left = self.limits.output_tokens - used_out - (self.limits.final_output_tokens if protected else 0)
             amount_out = min(max(1, int(max_output_tokens)), output_left)
             if amount_in > input_left or amount_out < 1:
-                raise TurnBudgetExceeded("turn token reservation reached; finalization remains reserved")
+                # Commit the larger fenced reserve even when this research
+                # attempt is denied. Raising inside budget_mutate would roll
+                # that update back and let auxiliary work spend the reserve.
+                return TurnBudgetExceeded("turn token reservation reached; finalization remains reserved")
             cost = self._cost(used_in + amount_in, used_out + amount_out)
             if self.limits.cost_limit is not None:
-                final_cost = 0 if final else self._cost(self.limits.final_input_tokens, self.limits.final_output_tokens)
+                final_cost = self._cost(final_reserve, self.limits.final_output_tokens) if protected else 0
                 if cost + final_cost > self.limits.cost_limit:
-                    raise TurnBudgetExceeded("turn cost envelope reached")
+                    return TurnBudgetExceeded("turn cost envelope reached")
             state["attempts"][attempt_id] = {"step_id": step_id, "model": str(model), "final": final,
                 "attempt_kind": attempt_kind,
                 "status": "in_flight", "started_at": self.clock(), "reserved_input": amount_in,
                 "reserved_output": amount_out, "charged_input": amount_in, "charged_output": amount_out,
                 "fencing_token": getattr(self.controller, "fencing_token", None),
-                "price_version": self.limits.price_version, "usage_known": False}
+                "price_version": self.limits.price_version, "usage_known": False,
+                "adaptive_final_reserve": not final and final_input_tokens is not None}
             return {"attempt_id": attempt_id, "max_tokens": amount_out}
-        return self._mutate(apply)
+        result = self._mutate(apply)
+        if isinstance(result, TurnBudgetExceeded):
+            raise result
+        return result
 
     def settle_attempt(self, attempt_id, usage=None, *, status="succeeded"):
         def apply(state):
@@ -218,6 +240,8 @@ class TurnBudget:
             if normalized is not None:
                 # Actual upstream usage wins even if it exceeded our estimate.
                 attempt.update(charged_input=normalized[0], charged_output=normalized[1], usage=dict(usage))
+                if attempt.get("adaptive_final_reserve"):
+                    state["final_input_reservation"] = max(self._final_input_reservation(state), normalized[0])
             return True
         return self._mutate(apply)
 
@@ -251,7 +275,7 @@ class TurnBudget:
             used_in, used_out = self._exposure(state)
             extensions = state.get("required_extensions", 0)
             threshold = min(1.0, self.limits.soft_fraction + extensions * self.limits.required_extension_fraction)
-            reached = (used_in >= (self.limits.input_tokens - self.limits.final_input_tokens) * threshold
+            reached = (used_in >= (self.limits.input_tokens - self._final_input_reservation(state)) * threshold
                        or used_out >= (self.limits.output_tokens - self.limits.final_output_tokens) * threshold)
             if not reached:
                 return None
@@ -292,7 +316,8 @@ class TurnBudget:
                     "in_flight_attempts": sum(a["status"] == "in_flight" for a in attempts),
                     "estimated_cost_exposure": self._cost(used_in, used_out), "price_version": self.limits.price_version,
                     "financial_boundary": "versioned_estimate_not_invoice" if self._cost(0, 0) is not None else "unpriced_token_and_time_caps_only",
-                    "finalizing": state["finalizing"], "remaining_seconds": self._remaining(state, final=True),
+                    "finalizing": state["finalizing"], "final_input_reservation": self._final_input_reservation(state),
+                    "remaining_seconds": self._remaining(state, final=True),
                     "expires_at": state["expires_at"], "limits": asdict(self.limits)}
         return self._mutate(read)
 
@@ -348,7 +373,7 @@ def _bind_deadlines(context, ledger):
     context["_finalization_timeout_sec"] = ledger.limits.final_seconds
 
 
-async def metered_completion(completion, model, messages, *, context, step_id=None, stage="main", final=False, attempt_kind="primary", context_audit=None, **kwargs):
+async def metered_completion(completion, model, messages, *, context, step_id=None, stage="main", final=False, attempt_kind="primary", context_audit=None, final_input_tokens=None, **kwargs):
     """One invocation == one HTTP attempt; call again for fallback/retry."""
     async def invoke():
         ticket = None
@@ -387,13 +412,20 @@ async def metered_completion(completion, model, messages, *, context, step_id=No
 
     own_step = step_id is None
     step_id = step_id or ledger.begin_step(stage=stage, final=final)
-    reservation = ledger.reserve_attempt(step_id=step_id, input_tokens=estimate_mybot_request_tokens(messages, kwargs.get("tools")),
-                                         max_output_tokens=kwargs.get("max_tokens") or 4096, model=model, final=final, attempt_kind=attempt_kind)
+    input_estimate = estimate_mybot_request_tokens(messages, kwargs.get("tools"))
+    try:
+        reservation = ledger.reserve_attempt(step_id=step_id, input_tokens=input_estimate,
+            max_output_tokens=kwargs.get("max_tokens") or 4096, model=model, final=final, attempt_kind=attempt_kind,
+            final_input_tokens=max(input_estimate, int(final_input_tokens or 0)) if not final else None)
+    except BaseException:
+        if own_step:
+            ledger.finish_step(step_id, "denied")
+        raise
     kwargs["max_tokens"] = reservation["max_tokens"]
     controller = context.get("_mybot_work_turn")
     if controller is not None:
         controller.record_action("model", reservation["attempt_id"], {"step_id": step_id, "model": model, "stage": stage,
-            "input_estimate": estimate_mybot_request_tokens(messages, kwargs.get("tools")), "max_output": kwargs["max_tokens"], "final": final, "attempt_kind": attempt_kind}, status="started")
+            "input_estimate": input_estimate, "max_output": kwargs["max_tokens"], "final": final, "attempt_kind": attempt_kind}, status="started")
     try:
         result = await asyncio.wait_for(invoke(), timeout=ledger.remaining_seconds(final=final))
     except BaseException:

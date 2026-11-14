@@ -40,6 +40,7 @@ SUMMARY_MAX_CHARS = 800
 SUMMARY_SNIPPET_CHARS = 160
 _SUMMARY_LLM_TIMEOUT_SEC = 8.0
 _SUMMARY_MAX_TOKENS = 2048
+FAILED_TURN_CONTEXT_NOTICE = "【该用户请求未完成，没有已确认的助手答复。】"
 _CLEAR_FOCUS_PHRASES = ("忘掉刚才", "换个话题")
 # 只认「代码 + 紧挨着的简称」。不把代码前面的动词（先看 / 再看）当成名称。
 _CODE_NAME_RE = re.compile(
@@ -276,7 +277,7 @@ def assemble_history_pack(
 ) -> HistoryPack:
     """从同一 user×bot 的成功/明确标记的阶段性时间线组装 HistoryPack。
 
-    失败 run / 空答 / 纯系统不进窗。超预算先砍更早轮次。
+    失败 run 仅保留用户请求与未完成标记，不注入失败答复。超预算先砍更早轮次。
     近窗正文先去掉 HTML/XML、工具 JSON 和链接壳。
     「忘掉刚才 / 换个话题」只标记本轮要清已存焦点行，不截断已存历史，也不擦摘要。
     不读取 ``stored_focus``，也不从近窗刮代码当成当前焦点。
@@ -803,7 +804,11 @@ def _extractive_fold(
         ).strip()
         if not content:
             continue
-        parts.append(f"{role}：{_clip_chars(content, 80)}")
+        failed = item.get("_failed") or FAILED_TURN_CONTEXT_NOTICE in content
+        snippet = _clip_chars(content.replace(FAILED_TURN_CONTEXT_NOTICE, "").strip(), 80)
+        if failed:
+            snippet = FAILED_TURN_CONTEXT_NOTICE + snippet
+        parts.append(f"{role}：{snippet}")
     blob = "；".join(parts).strip()
     if len(blob) > SUMMARY_MAX_CHARS:
         blob = "…" + blob[-(SUMMARY_MAX_CHARS - 1) :]
@@ -847,6 +852,7 @@ async def _llm_summarize(
         "请把下列材料压成一段中文滚动摘要，供后续指代，不要写成对用户的回复。\n"
         f"目标长度约 {SUMMARY_TARGET_CHARS} 字，最多 {SUMMARY_MAX_CHARS} 字。\n"
         "保留标的代码/简称、未决问题、用户偏好；不要保留具体价格或涨跌数字。"
+        "标注未完成的用户请求必须保留未完成状态，不得总结成助手已完成的分析或操作。"
         "阶段性结果必须保留未完成/待核验属性，不得压成已证实的完整结论。"
         "那些会过期，本轮工具新鲜数优先。\n\n" + "\n\n".join(lines)
     )
@@ -884,6 +890,7 @@ def _load_succeeded_turns(
     fetch_limit: int = _FETCH_RUN_LIMIT,
     include_run_id: bool = False,
 ) -> list[dict[str, Any]]:
+    """Load verified assistant turns plus user-only context for failed requests."""
     params: list[Any] = [int(bot_id), int(user_id)]
     try:
         with get_conn() as conn:
@@ -892,7 +899,7 @@ def _load_succeeded_turns(
             sql = (
                 "SELECT id, user_message, answer, status"
                 f"{origin_sql} FROM mybot_run "
-                "WHERE bot_id = ? AND user_id = ? AND status IN ('succeeded','partial') "
+                "WHERE bot_id = ? AND user_id = ? AND status IN ('succeeded','partial','failed') "
             )
             if before_run_id is not None:
                 sql += "AND id < ? "
@@ -926,6 +933,11 @@ def _load_succeeded_turns(
             origin = str(row["origin"] or "")
         except (KeyError, IndexError, TypeError):
             origin = ""
+        failed = str(row["status"] or "") == "failed"
+        if failed:
+            from .mybot_session import transcript_origin_allowed
+            if not transcript_origin_allowed(origin):
+                continue
         raw_user = str(row["user_message"] or "")
         shown = "" if wake_origin_stays_local(origin) else visible_user_text(raw_user)
         if not shown and not wake_origin_stays_local(origin) and attachment_marker_block(raw_user):
@@ -933,9 +945,14 @@ def _load_succeeded_turns(
         user = clip_window_text(shown, role="user")
         if user:
             item: dict[str, Any] = {"role": "user", "content": user}
+            if failed:
+                item["content"] = mark_failed_user_request(user)
+                item["_failed"] = True
             if include_run_id:
                 item["run_id"] = run_id
             turns.append(item)
+        if failed:
+            continue  # A failed assistant draft is never evidence for the next turn.
         page_context = None
         if run_id in page_runs:
             page_context = hydrate_turn_page_context(
@@ -959,6 +976,14 @@ def _load_succeeded_turns(
                 item["run_id"] = run_id
             turns.append(item)
     return turns
+
+
+def mark_failed_user_request(text: str) -> str:
+    """Internal history boundary; preserve intent without inventing a completion."""
+    text = str(text or "").strip()
+    if not text or FAILED_TURN_CONTEXT_NOTICE in text:
+        return text
+    return f"{text}\n\n{FAILED_TURN_CONTEXT_NOTICE}"
 
 
 def sanitize_history_text(text: str) -> str:
@@ -1087,6 +1112,8 @@ def _select_near_window(
             continue
         if role == "assistant" and (item.get("_partial") or PARTIAL_CONTEXT_NOTICE in str(item.get("content") or "")):
             content = mark_partial_history(content)
+        if role == "user" and item.get("_failed"):
+            content = mark_failed_user_request(content)
         cleaned.append({"role": role, "content": content})
     cap = max(0, int(near_window))
     selected = cleaned[-cap:] if cap else []

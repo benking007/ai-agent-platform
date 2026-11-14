@@ -42,6 +42,12 @@ _HISTORICAL = re.compile(r"历史上|历史样本|历史回顾|历次|历届|以
 _POLITICAL_EVENT = re.compile(r"中期\s*选举|总统(?:大选|选举)|美国大选|国会选举|参议院|众议院|参众两院")
 _EVENT_WINDOW = re.compile(r"(?:之后|此后|随后|后)的?\s*(?:\d+|[一二两三四五六七八九十百]+)\s*(?:个)?(?:交易日|天|周|月|年)")
 _EXPLICIT_TRADING = re.compile(r"短线|明天|下周|技术|买点|催化")
+_CONTINUATION_SCOPE_RULES = (
+    "续问对象以当前会话最近的用户明确问题为准，包括此前未完成轮次的用户问题；"
+    "用户本轮明确换题时以本轮为准。research_state_read 的最近主题列表只用于查找资料，"
+    "不能把列表首项或旧研究自动当成本轮对象。先核对会话问题与历史研究是否同题，再读取相关正文；"
+    "若对象仍不明确，先询问用户，不自行选择另一只证券。历史记录和未完成事项都不代表新的操作授权。"
+)
 
 
 @dataclass(frozen=True)
@@ -191,7 +197,7 @@ def build_research_spec(
         "反证与失效条件：最强反对证据及哪些新事实会改变结论",
     ]
     if intent.mode == "followup":
-        questions.insert(0, "既有研究及变化：先检索本用户本 Bot 的相关资料正文，核对原论点与假设")
+        questions.insert(0, "既有研究及变化：先按当前会话最近的用户明确问题确认续问对象，再检索本用户本 Bot 的同题资料正文，核对原论点与假设；不得以最近存档主题替代")
         if _MODEL_PARAMETER.search(text) and _PARAMETER_CHANGE.search(text):
             questions.insert(1, "假设变更与重算：读取原模型和版本，明确本次修改的参数，使用受控计算重算并保存新版本，解释结果变化而非临时编写估值")
     horizon_match = _EVENT_WINDOW.search(text) if historical_event else None
@@ -379,6 +385,7 @@ async def run_mybot_research(
     context["_mybot_research_system"] = "\n\n".join(part for part in (
         system_extra,
         PUBLICATION_RULES,
+        _CONTINUATION_SCOPE_RULES if spec.intent == "followup" else "",
         "本轮为只读深度研究，不适用闲聊的一两段短答要求。先完成下列研究约定，再输出直接回应用户问题的报告；禁止用过程式承诺提前收尾。",
         "研究约定（可信运行时生成）：" + json.dumps(asdict(spec), ensure_ascii=False),
         "最终成稿阶段：获准时先调用 research_state_read 读取同一用户同一 Bot 的既有研究；续研需成稿代理亲自读取指定前版（不只是主题索引），并在 research_record_findings 的 base_revision 明确提交该topic_key与version，不能把子代理读取的同行研究误关联为目标。涉及预测/估值时使用 research_calculate_model 保存可重算模型，不硬算不适用的模型。成稿前调用 research_record_findings 记录证据、论点、假设、证伪条件与未解决问题；缺证据可用 unverified/缺口状态，不可编造。分项研究阶段不提交最终记录。",

@@ -47,11 +47,16 @@ class LocalHumanizerTests(unittest.IsolatedAsyncioTestCase):
         humanize: AsyncMock | None = None,
         gate_error: BaseException | None = None,
         research: bool = False,
+        finish_reason: str = "stop",
+        deterministic_fallback: bool = False,
+        error: str | None = None,
     ):
         async def agent(*_args, **kwargs):
             if research:
                 kwargs["context"]["_mybot_research"] = True
-            return AgentResult(answer=answer, finish_reason="stop")
+            if deterministic_fallback:
+                kwargs["context"]["_mybot_deterministic_fallback"] = True
+            return AgentResult(answer=answer, finish_reason=finish_reason, error=error)
 
         humanize = humanize or AsyncMock(
             return_value=HumanizeResult(
@@ -195,6 +200,16 @@ class LocalHumanizerTests(unittest.IsolatedAsyncioTestCase):
         )
         humanize.assert_not_awaited()
         self.assertEqual(str(answer), NEUTRAL_UNAVAILABLE_RESPONSE)
+
+    async def test_failure_and_deterministic_fallback_never_emit_draft_ready_or_humanize(self):
+        for changes in ({"error": "failed finalization"},
+                        {"deterministic_fallback": True}):
+            with self.subTest(changes=changes):
+                self.events.clear()
+                answer, humanize, _persist = await self._run(DRAFT, **changes)
+                self.assertEqual(str(answer), DRAFT)
+                humanize.assert_not_awaited()
+                self.assertEqual([event.kind for event in self.events], ["answer"])
 
     async def test_library_marker_is_kept_and_not_sent_to_humanizer(self):
         marker = {"id": 9, "title": "茅台", "summary": "估值 30 倍"}

@@ -810,7 +810,8 @@ async def _execute_light_chat(
         if status in {"partial", "failed"}:
             bridge.note("research_partial" if status == "partial" else "internal_diagnostics",
                 str(getattr(result, "error", "") or getattr(result, "finish_reason", "") or status))
-        answer = await _humanize_local_final(answer, backend=route.key, bridge=bridge)
+        if status != "failed" and not context.get("_mybot_deterministic_fallback"):
+            answer = await _humanize_local_final(answer, backend=route.key, bridge=bridge)
         if context.get("_mybot_research"):
             if await asyncio.to_thread(_persist_research_result, context, text, answer, result) is False:
                 bridge.note("internal_diagnostics", "research_revision_persistence_failed")

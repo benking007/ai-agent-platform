@@ -14,6 +14,12 @@ from .report_contract_text import project_internal_contract_json
 
 
 NEUTRAL_UNAVAILABLE_RESPONSE = "这次暂时无法回复，请稍后再试。"
+UNVERIFIED_ANALYSIS_NOTICE = "以下内容仅供参考，不能作为完整的投资判断。"
+_UNVERIFIED_CONCLUSION = re.compile(
+    r"本次尚未完成全部必要核验[，,]暂不能给出完整结论[。.]?"
+)
+_LEGACY_FALLBACK_ACTION = "请补充所需信息或继续发起核验；不要将当前阶段性结果视为完整的投资依据。"
+_LEGACY_FALLBACK_MATERIAL = re.compile(r"^(?:已取得的\s*\d+\s*份来源资料和)?未完成事项已保留")
 
 
 @dataclass(frozen=True)
@@ -197,6 +203,12 @@ def sanitize_public_response(text: str | None) -> PublicResponse:
     lines = projected.splitlines()
     protected = _protected_lines(lines)
     public_source = "\n".join(line for line, code in zip(lines, protected) if not code)
+    if ((_UNVERIFIED_CONCLUSION.search(public_source) and _LEGACY_FALLBACK_ACTION in public_source)
+            or (_LEGACY_FALLBACK_MATERIAL.search(public_source.lstrip())
+                and re.search(r"所需信息|发起核验|阶段性结果", public_source))):
+        # Historical deterministic failures offered no actual Ask/Proposal or
+        # resumable task. Do not republish that nonexistent interaction.
+        return PublicResponse(NEUTRAL_UNAVAILABLE_RESPONSE, ("research_partial",), True)
     template_titles = {
         match[2].strip().lower()
         for line, code in zip(lines, protected)
@@ -245,6 +257,10 @@ def sanitize_public_response(text: str | None) -> PublicResponse:
         if skip_level is not None:
             categories.update(_diagnostic_categories(line))
             continue
+        boundary = _UNVERIFIED_CONCLUSION.sub(UNVERIFIED_ANALYSIS_NOTICE, line)
+        if boundary != line:
+            categories.add("research_partial")
+            line = boundary
         stripped_prefix = _OLD_PREFIX.sub("", line)
         if stripped_prefix != line:
             categories.update({"research_partial", "evidence_gap"})

@@ -188,9 +188,75 @@ class ExecutorTests(unittest.TestCase):
         with _runtime(model, tools=[tool]), patch("app.skill_service.authorize_tool", return_value=True), patch("app.points.get_balance", return_value=10000):
             result = asyncio.run(run_agent("mybot_flash", "初始完整请求", context=context, max_iter=1))
         self.assertTrue(result.answer)
+        self.assertIsNone(result.error)
+        self.assertEqual(result.answer, "阶段结果：已取得资料，但剩余任务尚未全部验收。")
         self.assertEqual(len(calls), 2)
         self.assertEqual(self.ctrl.snapshot()["tasks"][0]["status"], "in_progress")
         self.assertTrue(context["_mybot_turn_budget"].snapshot()["finalizing"])
+
+    def test_empty_respond_reason_gets_one_body_only_retry_before_finalization(self):
+        context = self.context(); calls = []
+        answer = "当前账户还没有持仓记录，可以先添加持仓后查看组合情况。"
+        async def model(key, messages, **kwargs):
+            calls.append(kwargs)
+            if len(calls) == 1:
+                return {"content": "", "finish_reason": "tool_calls", "usage": {"prompt_tokens": 20, "completion_tokens": 20},
+                    "tool_calls": [{"id": "empty-respond", "type": "function", "function": {"name": PLAN_TOOL,
+                        "arguments": json.dumps({"operation": "complete_task", "expected_plan_version": 1,
+                            "task_id": "respond", "reason": answer, "proposal": {}})}}]}
+            self.assertEqual(len(calls), 2, "only one response-body retry is allowed")
+            self.assertIsNone(kwargs["tools"])
+            self.assertIn("不要写进", messages[-1]["content"])
+            self.assertIn("reason", messages[-1]["content"])
+            self.assertFalse(context["_mybot_turn_budget"].snapshot()["finalizing"])
+            self.assertEqual(self.ctrl.snapshot()["tasks"][0]["status"], "in_progress")
+            return {**_answer(answer), "usage": {"prompt_tokens": 20, "completion_tokens": 20}}
+        with _runtime(model), patch("app.points.get_balance", return_value=10000):
+            result = asyncio.run(run_agent("mybot_flash", "看下我的持仓吧", context=context))
+        self.assertIsNone(result.error)
+        self.assertEqual(result.answer, answer)
+        self.assertEqual(len(calls), 2)
+        task = self.ctrl.snapshot()["tasks"][0]
+        self.assertEqual(task["status"], "completed")
+        self.assertEqual(task["response_body_retries"], 1)
+
+    def test_empty_response_retry_exhausts_once_then_uses_existing_fallback(self):
+        context = self.context(); calls = []
+        async def model(key, messages, **kwargs):
+            calls.append(kwargs)
+            if len(calls) == 1:
+                return {"content": "", "finish_reason": "tool_calls", "usage": {"prompt_tokens": 20, "completion_tokens": 20},
+                    "tool_calls": [{"id": "empty-respond", "type": "function", "function": {"name": PLAN_TOOL,
+                        "arguments": json.dumps({"operation": "complete_task", "expected_plan_version": 1,
+                            "reason": "答复错误地写在reason里", "proposal": {}})}}]}
+            self.assertLessEqual(len(calls), 3, "one body retry and at most one normal finalizer")
+            self.assertIsNone(kwargs["tools"])
+            return {**_answer(""), "usage": {"prompt_tokens": 20, "completion_tokens": 20}}
+        with _runtime(model), patch("app.points.get_balance", return_value=10000), self.assertLogs("app.mybot_turn_executor", level="WARNING") as logs:
+            result = asyncio.run(run_agent("mybot_flash", "看下我的持仓吧", context=context))
+        self.assertTrue(result.error)
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(self.ctrl.snapshot()["tasks"][0]["status"], "blocked")
+        self.assertIn("task_id=respond", " ".join(logs.output))
+        self.assertIn("retried=True", " ".join(logs.output))
+
+    def test_response_retry_never_executes_unexpected_provider_tool_calls(self):
+        context = self.context(); calls = []
+        async def model(key, messages, **kwargs):
+            calls.append(kwargs)
+            if len(calls) <= 2:
+                arguments = {"operation": "complete_task", "expected_plan_version": 1, "proposal": {}}
+                return {"content": "", "finish_reason": "tool_calls", "usage": {"prompt_tokens": 20, "completion_tokens": 20},
+                    "tool_calls": [{"id": f"unexpected-{len(calls)}", "type": "function", "function": {
+                        "name": PLAN_TOOL if len(calls) == 1 else "agim_now", "arguments": json.dumps(arguments)}}]}
+            self.assertEqual(len(calls), 3)
+            return {**_answer(""), "usage": {"prompt_tokens": 20, "completion_tokens": 20}}
+        with _runtime(model), patch("app.points.get_balance", return_value=10000), patch("app.agent_runtime._run_handler", new_callable=AsyncMock) as handler:
+            result = asyncio.run(run_agent("mybot_flash", "看下我的持仓吧", context=context))
+        handler.assert_not_awaited()
+        self.assertEqual(len(calls), 3)
+        self.assertTrue(result.error)
+        self.assertEqual(self.ctrl.snapshot()["tasks"][0]["response_body_retries"], 1)
 
     def test_real_plan_loop_revises_executes_validates_then_unlocks_report(self):
         """Real controller/evidence/findings handlers; only source and LLM mocked."""

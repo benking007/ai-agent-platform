@@ -166,6 +166,28 @@ INSERT INTO mybot_run(id,user_id,bot_id,status,user_message,created_at) VALUES
             row=conn.execute("SELECT * FROM mybot_run WHERE id=100").fetchone()
             self.assertEqual(row["status"],"succeeded"); self.assertEqual(row["answer"],"你好")
 
+    def test_empty_response_retry_is_once_and_survives_controller_recreation(self):
+        binding = self.start()
+        blocked = self.ctrl.finish_task(binding, {"status": "completed", "reason": "正文误放入reason"})
+        retry = self.ctrl.retry_empty_response("respond", expected_plan_version=1,
+            expected_task_state_version=blocked["tasks"][0]["task_state_version"])
+        self.assertEqual(retry["tasks"][0]["status"], "pending")
+        self.assertEqual(retry["tasks"][0]["response_body_retries"], 1)
+        replacement = TurnController.from_lease(1, 10, 100, self.lease)
+        binding = replacement.start_task("respond")
+        blocked = replacement.finish_task(binding, {"status": "completed"})
+        self.assertIsNone(replacement.retry_empty_response("respond", expected_plan_version=1,
+            expected_task_state_version=blocked["tasks"][0]["task_state_version"]))
+        self.assertEqual(replacement.snapshot()["tasks"][0]["status"], "blocked")
+
+    def test_response_retry_does_not_reopen_other_failures_or_stale_state(self):
+        binding = self.start()
+        blocked = self.ctrl.finish_task(binding, {"status": "blocked", "reason": "用户尚未确认"}, answer="请确认")
+        self.assertIsNone(self.ctrl.retry_empty_response("respond", expected_plan_version=1,
+            expected_task_state_version=blocked["tasks"][0]["task_state_version"]))
+        with self.assertRaises(TurnConflict):
+            self.ctrl.retry_empty_response("respond", expected_plan_version=1, expected_task_state_version=0)
+
     def test_failed_or_empty_evidence_cannot_pass(self):
         self.ctrl.revise_plan(research_plan(),expected_plan_version=1)
         b=self.ctrl.start_task("evidence")

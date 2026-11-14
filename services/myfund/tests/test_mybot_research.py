@@ -175,6 +175,31 @@ class ResearchIntentTests(unittest.TestCase):
 
 
 class ResearchAdapterTests(unittest.IsolatedAsyncioTestCase):
+    async def test_continuation_uses_recent_session_question_not_latest_saved_topic(self):
+        from app.agent_runtime_context import mybot_history_evidence
+
+        ctx = _context()
+        history = [
+            mybot_history_evidence("分析灵宝黄金03330.HK", speaker="历史用户 run_id=747"),
+            mybot_history_evidence("黄金研究旧结论", speaker="历史助手 run_id=747"),
+            mybot_history_evidence("分析股票600570\n（本轮未完成）", speaker="历史用户 run_id=756"),
+        ]
+        runner = AsyncMock(return_value=AgentResult(answer="继续核对600570。"))
+        with patch("app.skill_service.filter_tools", side_effect=lambda _u, _b, names: names), patch("app.agent_orchestrator.run_orchestrated_chat", runner):
+            await run_mybot_research("mybot_flash", "继续分析", history=history,
+                context=ctx, tools_allowlist=[])
+
+        self.assertEqual(ctx["_mybot_research_spec"]["intent"], "followup")
+        # Failed user turns stay in the evidence rail, not a guessed ticker
+        # scraped from a prior assistant answer or the research library index.
+        self.assertIs(runner.await_args.kwargs["history"], history)
+        self.assertIn("600570", runner.await_args.kwargs["history"][-1]["content"])
+        self.assertEqual(ctx["_mybot_research_spec"]["symbols"], ())
+        instructions = ctx["_mybot_research_system"]
+        self.assertIn("包括此前未完成轮次的用户问题", instructions)
+        self.assertIn("不能把列表首项或旧研究自动当成本轮对象", instructions)
+        self.assertIn("若对象仍不明确，先询问用户", instructions)
+
     async def test_standard_analysis_runs_bounded_main_agent_without_planner_fanout(self):
         ctx = _context()
         calls = []

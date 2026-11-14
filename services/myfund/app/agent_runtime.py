@@ -1796,13 +1796,15 @@ def _compaction_remaining_tokens(context, usage, *, final=False,
         limits = turn_snapshot.get("limits")
         if isinstance(limits, dict):
             baseline = usage_at_snapshot or {}
+            reserves = {"input_tokens": turn_snapshot.get("final_input_reservation", limits.get("final_input_tokens", 0)),
+                        "output_tokens": limits.get("final_output_tokens", 0)}
             candidates.append({key: max(0, int(limits[key])
                 - int(turn_snapshot.get(exposure) or 0)
-                - (0 if turn_final else int(limits.get(reserve) or 0))
+                - (0 if turn_final else int(reserves[key] or 0))
                 - max(0, int(usage.get(key) or 0) - int(baseline.get(key) or 0)))
-                for key, exposure, reserve in (
-                    ("input_tokens", "input_token_exposure", "final_input_tokens"),
-                    ("output_tokens", "output_token_exposure", "final_output_tokens"))})
+                for key, exposure in (
+                    ("input_tokens", "input_token_exposure"),
+                    ("output_tokens", "output_token_exposure"))})
     if not candidates:
         return None
     return {key: min(candidate[key] for candidate in candidates)
@@ -2905,6 +2907,29 @@ async def run_agent(
             "max_tokens": max_tokens_value,
             "role": role_key,
         }
+        if turn_budget is not None and not active_model_final:
+            # L1/tool-mode previews can be much smaller than the no-reader
+            # final packet. Reserve for complete evidence before spending on
+            # another research request, not for a static 32K approximation.
+            final_instruction = None
+            if work_executor is not None and not work_executor.delegated:
+                final_instruction = (FINALIZE_WITH_AVAILABLE_MATERIAL_INSTRUCTION
+                    + "\n当前进入全局最终化，不再取证、不再调用工具。只交付已有材料，未验收TODO明确写为缺口，不得声称全部完成。\n"
+                    + work_executor.final_instruction(snapshot=getattr(work_executor, "_instruction_snapshot", {})))
+            def final_input_estimate():
+                # No extra database reads or archive commits on the request
+                # hot path. Large evidence serialization stays off the loop.
+                final_messages = list(messages)
+                if mybot_request_context is not None:
+                    projected, _ = mybot_request_context.project_final_context(
+                        final_messages, history=prepared_history, preview=True)
+                    if projected is not None:
+                        final_messages = projected
+                if final_instruction:
+                    final_messages.extend([{"role": "system", "content": final_instruction},
+                                           {"role": "user", "content": final_instruction}])
+                return estimate_mybot_request_tokens(final_messages, None)
+            completion_kwargs["final_input_tokens"] = await asyncio.to_thread(final_input_estimate)
         if thinking is not None:
             completion_kwargs["thinking"] = dict(thinking)
         if not answer_stream_enabled or overflow_retry_nonstream:
@@ -3474,10 +3499,10 @@ async def run_agent(
         """Deterministic, evidence-only finalizer for the invest chat boundary."""
         _ = final_content  # Unvalidated LLM text is deliberately not treated as evidence.
         if work_executor is not None and not work_executor.delegated:
-            ledger = (context or {}).get("_mybot_research_evidence_state") or {}
-            count = len(ledger.get("records", []))
-            material = f"已取得的 {count} 份来源资料和未完成事项已保留。" if count else "未完成事项已保留，当前没有足够的已核验材料。"
-            return "本次尚未完成全部必要核验，暂不能给出完整结论。\n\n" + material + "请补充所需信息或继续发起核验；不要将当前阶段性结果视为完整的投资依据。"
+            from .mybot_public_response import NEUTRAL_UNAVAILABLE_RESPONSE
+            if context is not None:
+                context["_mybot_deterministic_fallback"] = True
+            return NEUTRAL_UNAVAILABLE_RESPONSE
         detail = str(reason or "执行未完整完成")
         if disabled_tools:
             detail += f"；连续失败后已降级工具：{', '.join(sorted(disabled_tools))[:300]}"
@@ -3601,9 +3626,11 @@ async def run_agent(
         )
         content = str(resp.get("content") or "").strip()
         if work_executor is not None and not work_executor.delegated:
-            public_body = public_answer_body(content, report=True)
+            report_required = work_executor.requires_report_markers()
+            public_body = public_answer_body(content, report=report_required)
             if public_body is None:
-                return PROTOCOL_ERROR, "", "invalid_public_report", "最终公开正文仍包含内部控制内容或标记不完整，未当作可发布报告。"
+                return (PROTOCOL_ERROR, "", "invalid_public_report" if report_required else "invalid_public_response",
+                        "最终公开正文为空、包含内部控制内容或标记不完整，未当作可发布答复。")
             content = public_body
         finish_reason = _normalize_finish_reason(resp.get("finish_reason"))
         raw_tool_calls = resp.get("tool_calls")
@@ -3869,10 +3896,14 @@ async def run_agent(
             )
             if work_executor is not None:
                 extra_messages = [*(extra_messages or []), {"role": "system", "content": work_executor.instruction()}]
+            response_retry = (work_executor.response_retry_instruction(snapshot=work_executor._instruction_snapshot)
+                if work_executor is not None and not work_executor.delegated else None)
+            if response_retry:
+                extra_messages.append({"role": "system", "content": response_retry})
             try:
                 resp = await _await_registered(
                     _completion_with_retry(
-                        tools_payload=tools or None,
+                        tools_payload=None if response_retry else tools or None,
                         max_tokens_value=round_max_tokens,
                         extra_messages=extra_messages,
                     ),
@@ -3954,6 +3985,11 @@ async def run_agent(
                     (len(calls) != len(raw_tool_calls) or len({call["id"] for call in calls}) != len(calls))))
                 else _classify_termination(last_finish, calls, last_content)
             )
+
+            if response_retry and (termination != FINAL or public_answer_body(last_content) is None
+                    or (_is_plan_like_content(last_content) and not _accepts_short_final(context))):
+                reason = work_executor.reject_response_retry()
+                return await _finish_invest(reason, finish_reason="turn_response_partial")
 
             if last_content or work_executor is None:
                 thinking_text = last_content or "分析中"
