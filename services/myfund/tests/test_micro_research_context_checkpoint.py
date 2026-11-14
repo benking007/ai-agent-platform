@@ -48,7 +48,7 @@ def test_low_character_history_compacts_in_generator_and_survives_durable_takeov
     monkeypatch.setattr("app.micro_research_quality_config.get_micro_research_quality", lambda: {"vision_mode": "off"})
     monkeypatch.setattr("app.micro_research_validation.browser_preflight", lambda: {"ok": True})
     monkeypatch.setattr("app.agent_runtime._resolve_max_tokens", lambda _key: 2048)
-    monkeypatch.setattr(generation, "resolve_mybot_model", lambda *_args: SimpleNamespace(key="mybot_flash"))
+    monkeypatch.setattr(generation, "resolve_mybot_model", lambda *_args, **_kwargs: SimpleNamespace(key="mybot_flash"))
     monkeypatch.setattr(generation, "gate_generation", lambda *_args: None)
     with get_conn() as conn:
         conn.executescript("CREATE TABLE user(id INTEGER PRIMARY KEY); INSERT INTO user VALUES(1);")

@@ -1420,3 +1420,20 @@ test('micro app cards from a run become a bot item even without answer text', as
   assert.equal(bot.microApps.length, 4);
   assert.equal(microAppCardsFromRun({}).length, 0);
 });
+
+test('micro app detail polling maps to the chat card view and only shares published apps', async () => {
+  const { microAppViewFromDetail, MICRO_ACTIVE_PHASES } = await import('./thread.js');
+  const id = 'a'.repeat(32);
+  const detail = { app_id: id, title: '定投', summary: 's', phase: 'published', latest_version: 2, published_version: 1,
+    share: { share_path: '/micro-share/tok_1' }, prompt: 'private', latest_run: { id: 'r', status: 'saved' } };
+  const view = microAppViewFromDetail(detail);
+  assert.equal(view.share_path, '/micro-share/tok_1');
+  assert.equal(view.published_version, 1);
+  assert.equal('prompt' in view, false);
+  assert.equal(microAppViewFromDetail({ ...detail, published_version: 0 }).share_path, '');
+  assert.equal(microAppViewFromDetail({ ...detail, share: { share_path: 'https://evil.example/x' } }).share_path, '');
+  assert.equal(microAppViewFromDetail(null), null);
+  assert.equal(microAppViewFromDetail({ app_id: 'bad' }), null);
+  assert.ok(MICRO_ACTIVE_PHASES.has('generating') && MICRO_ACTIVE_PHASES.has('validating'));
+  assert.ok(!MICRO_ACTIVE_PHASES.has('candidate'));
+});

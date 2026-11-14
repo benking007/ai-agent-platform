@@ -65,6 +65,19 @@ class MicroResearchApiTests(unittest.TestCase):
         result = store.publish_version(1, self.app["id"], result["latest_version"])
         return result, run
 
+    def test_generation_model_reports_byok_for_the_bot(self):
+        from types import SimpleNamespace
+        path = "/api/mybot/micro-apps/generation-model"
+        with patch("app.mybot_models.resolve_mybot_model", return_value=SimpleNamespace(key="mybot_flash", backend="x")) as resolve:
+            self.assertEqual(self.client.get(path, headers=self.headers).json(), {"byok": False, "model": ""})
+        resolve.assert_called_once_with(None, user_id=1, bot_id=None)
+        byok = SimpleNamespace(key="byok:1:7:sig", backend="deepseek-chat")
+        with patch("app.mybot_models.resolve_mybot_model", return_value=byok) as resolve:
+            body = self.client.get(path + "?bot_id=10", headers=self.headers).json()
+        self.assertEqual(body, {"byok": True, "model": "deepseek-chat"})
+        resolve.assert_called_once_with(None, user_id=1, bot_id=10)
+        self.assertEqual(self.client.get(path).status_code, 401)
+
     def test_owner_only_and_no_workspace_leak(self):
         run = store.create_run(1, self.app["id"])
         result = self.client.get(self.path, headers=self.headers)

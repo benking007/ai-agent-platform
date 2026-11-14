@@ -431,6 +431,15 @@ function microAppView(app) {
   };
 }
 
+/** Owner app detail (GET /micro-apps/{id}) → the same view the chat card renders. */
+export function microAppViewFromDetail(detail) {
+  if (!detail || typeof detail !== 'object') return null;
+  const published = Number(detail.published_version) > 0;
+  return microAppView({ ...detail, share_path: published ? detail.share?.share_path || '' : '' });
+}
+
+export const MICRO_ACTIVE_PHASES = new Set(['generating', 'validating']);
+
 /** run.micro_apps → cards the chat can render. Unknown shapes are dropped. */
 export function microAppCardsFromRun(run) {
   const raw = Array.isArray(run?.micro_apps) ? run.micro_apps : [];

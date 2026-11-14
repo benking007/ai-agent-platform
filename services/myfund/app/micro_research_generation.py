@@ -584,7 +584,10 @@ async def _generate_claimed_app(user_id: int, app_id: str, run_id: str, claim: d
             from .micro_research_validation import browser_preflight
             if not (await asyncio.to_thread(browser_preflight))["ok"]:
                 raise RuntimeError("browser_unavailable")
-            route = await asyncio.to_thread(resolve_mybot_model, model_key) if model_key else await asyncio.to_thread(resolve_mybot_model)
+            # Same precedence as bot chat: bot BYOK override, then the user's
+            # BYOK default, then the platform model. BYOK runs cost 0 points.
+            route = await asyncio.to_thread(resolve_mybot_model, model_key or None, user_id=user_id,
+                                            bot_id=claim["run"].get("bot_id"))
             if model_key and route.key != model_key:
                 raise RuntimeError("coding_model_unavailable")
             model_key = route.key
