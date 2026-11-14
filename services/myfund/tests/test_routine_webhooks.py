@@ -36,7 +36,7 @@ class RoutineWebhookTests(unittest.TestCase):
                 ("hook_" + uuid.uuid4().hex,),
             ).lastrowid)
             self.bid = int(conn.execute(
-                "INSERT INTO mybot(user_id,name,enabled) VALUES(?,'hooks',1)", (self.uid,)
+                "INSERT INTO mybot(user_id,name,persona,enabled) VALUES(?,'hooks','',1)", (self.uid,)
             ).lastrowid)
         self.user = {"id": self.uid}
         app = FastAPI()
