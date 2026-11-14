@@ -22,6 +22,7 @@ from fastapi import HTTPException
 from . import config
 from .db import _is_mysql_conn, get_conn, table_columns, transaction_scope
 from .micro_research_config import MicroResearchLimits, get_micro_research_limits
+from .micro_research_state import RUN_STATUSES, app_phase, assert_transition, failure_code, run_phase
 from .time_semantics import format_utc_iso, format_utc_storage, parse_timestamp, utc_now
 
 MAX_APPS = 50
@@ -164,6 +165,7 @@ def _run_info(row, *, private: bool = False) -> dict:
     from .micro_research_session import session_recovery_info
     with get_conn() as conn:
         result["recovery"] = session_recovery_info(conn, row)
+    result["lifecycle"] = run_phase(result)
     if private:
         result.update({key: row[key] for key in ("user_id", "bot_id", "prompt", "workspace", "artifact_hash", "lease_expires_at")})
     return result
@@ -184,6 +186,7 @@ def _app_info(conn, row) -> dict:
                              (row["id"], row["user_id"], row["latest_run_id"])).fetchone()
     return {"id": row["id"], "app_id": row["id"], "title": row["title"], "summary": row["summary"],
             "prompt": row["prompt"], "bot_id": row["bot_id"], "status": status,
+            "phase": app_phase(int(row["latest_version"]), int(row["published_version"]), latest),
             "latest_version": int(row["latest_version"]), "published_version": int(row["published_version"]), "latest_run": latest,
             "candidate_run": _run_info(candidate) if candidate else None,
             "share": _share_info(row["share_token"]) if row["share_token"] else None,
@@ -479,6 +482,7 @@ def claim_run(uid: int, app_id: str, run_id: str) -> bool:
                            (run_id, app_id, uid)).fetchone()
         if run is None or run["status"] != "queued":
             return False
+        assert_transition(run["status"], "running")
         limits = run_limits({"progress": run["progress"]})
         now = utc_now()
         lease = format_utc_storage(now + timedelta(seconds=limits.max_seconds + RUN_LEASE_GRACE_SECONDS))
@@ -499,8 +503,10 @@ def run_is_active(uid: int, app_id: str, run_id: str) -> bool:
 def update_run(uid: int, app_id: str, run_id: str, *, worker=None, **fields) -> dict:
     if not fields or set(fields) - _RUN_FIELDS:
         raise ValueError("unsupported run fields")
-    if "status" in fields and fields["status"] not in {"queued", "running", "passed", "failed", "published", "saved", "stopped", "discarded"}:
+    if "status" in fields and fields["status"] not in RUN_STATUSES:
         raise ValueError("invalid run status")
+    if fields.get("error") is not None:
+        fields["error"] = failure_code(fields["error"])
     _ensure()
     with transaction_scope() as conn:
         _own(conn, uid, app_id, lock=True)
@@ -511,8 +517,10 @@ def update_run(uid: int, app_id: str, run_id: str, *, worker=None, **fields) -> 
             fields["usage"] = _decode(session["state"], {})["usage"]
         if run["status"] in {"stopped", "discarded", "saved", "published"}:
             raise HTTPException(409, "生成记录已完成")
-        if run["status"] in {"passed", "failed", "published"} and "status" in fields and fields["status"] != run["status"]:
+        if run["status"] in {"passed", "failed"} and "status" in fields and fields["status"] != run["status"]:
             raise HTTPException(409, "生成记录已完成")
+        if "status" in fields:
+            assert_transition(run["status"], fields["status"])
         values = []
         for key, value in fields.items():
             encoded = _json(value) if key in _JSON_FIELDS else value
@@ -634,7 +642,8 @@ def fail_run_with_billing(uid: int, app_id: str, run_id: str, finalize_billing,
         billing = finalize_billing()
         if not isinstance(billing, dict):
             raise ValueError("billing finalizer must return a mapping")
-        fields = {"status": "failed", "error": error, "billing": billing}
+        assert_transition(run["status"], "failed")
+        fields = {"status": "failed", "error": failure_code(error), "billing": billing}
         if self_test is not None:
             fields["self_test"] = self_test
         if session is not None:
@@ -660,6 +669,7 @@ def stop_run(uid: int, app_id: str, run_id: str, finalize_billing) -> dict:
         run = _run(conn, uid, app_id, run_id)
         if run["status"] not in ACTIVE:
             return _run_info(run)
+        assert_transition(run["status"], "stopped")
         billing = finalize_billing()
         if not isinstance(billing, dict):
             raise ValueError("billing finalizer must return a mapping")
@@ -679,6 +689,7 @@ def discard_run(uid: int, app_id: str, run_id: str) -> dict:
             return _run_info(run)
         if run["status"] != "passed":
             raise HTTPException(409, "只能丢弃未保存的候选")
+        assert_transition(run["status"], "discarded")
         conn.execute("DELETE FROM micro_research_candidate WHERE run_id=? AND app_id=? AND user_id=?", (run_id, app_id, uid))
         conn.execute("UPDATE micro_research_run SET status='discarded',updated_at=? WHERE id=?", (format_utc_storage(), run_id))
         return _run_info(_run(conn, uid, app_id, run_id))
@@ -737,6 +748,7 @@ def save_run(uid: int, app_id: str, run_id: str) -> dict:
             raise HTTPException(413, "这个应用的版本存储已达上限，请新建应用") from None
         except (OSError, ValueError, KeyError, TypeError, RuntimeError) as exc:
             raise HTTPException(409, "文件已变更或自测尚未通过，请重新自测") from exc
+        assert_transition(run["status"], "saved")
         version, now = _next_version(conn, app_id), format_utc_storage()
         conn.execute("INSERT INTO micro_research_version(id,app_id,version,run_id,html,manifest,artifact_hash,created_at) VALUES(?,?,?,?,?,?,?,?)",
                      (uuid.uuid4().hex, app_id, version, run_id, html, public_manifest, fingerprint, now))

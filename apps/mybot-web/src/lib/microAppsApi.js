@@ -76,6 +76,20 @@ export function microEditorState(app, mode) {
   const hasEditBase = microHasVersion(app) || microCandidateRun(app) || microIsGenerating(latest);
   return { app, mode: mode || (resumable && hasEditBase && microRunIsContinue(latest) ? 'continue' : app ? 'regenerate' : 'create'), baseVersion };
 }
+const FAILURE_ACTIONS = new Set(['retry', 'edit_request', 'recharge', 'contact_admin', 'new_app']);
+export function microFailureAction(run) {
+  const action = run?.lifecycle?.action;
+  return run?.status === 'failed' && FAILURE_ACTIONS.has(action) ? action : run?.status === 'failed' ? 'edit_request' : '';
+}
+export function microStageDurations(entries) {
+  const list = Array.isArray(entries) ? entries : [];
+  return list.map((entry, index) => {
+    const next = list[index + 1];
+    const start = Number(entry?.ts);
+    const end = Number(next?.ts);
+    return Number.isFinite(start) && Number.isFinite(end) && end >= start ? end - start : null;
+  });
+}
 export function microRunIsContinue(run) {
   const progress = run?.progress;
   const head = Array.isArray(progress) ? progress[0] : null;
