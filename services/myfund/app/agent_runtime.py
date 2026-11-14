@@ -947,6 +947,11 @@ async def _run_handler(
         if is_mybot_research(context) and name not in research_tools([name], context):
             return json.dumps({"ok": False, "code": "research_readonly_boundary",
                                "error": "研究只读工具边界拒绝此能力"}, ensure_ascii=False), None
+    from .invstbot_approvals import gate_tool_call
+
+    gated = await gate_tool_call(name, arguments, context)
+    if gated is not None:
+        return gated, None
     spec = TOOL_REGISTRY.get(name)
     if spec is None:
         surface = ""

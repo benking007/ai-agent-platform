@@ -92,6 +92,9 @@ CONTROL_KEY_GROUPS: dict[str, tuple[str, ...]] = {
     "mybot_delivery": (
         "_input_gate_text", "_mybot_context_overflow_recovery", "_mybot_rejected_answers",
     ),
+    "approvals": (
+        "_tool_approval_grant", "_tool_approval_policy", "_tool_approval_staged",
+    ),
 }
 
 CONTROL_KEYS: dict[str, str] = {
@@ -164,6 +167,8 @@ class AgentControlContext(MutableMapping[str, Any]):
     work_turn_stage: _Field[str | None] = _Field("_mybot_turn_stage")
     turn_started_at: _Field[str | None] = _Field("_mybot_turn_started_at")
     chat_gate_config: _Field[Mapping[str, Any] | None] = _Field("_chat_gate_config")
+    approval_policy: _Field[Mapping[str, Any] | None] = _Field("_tool_approval_policy")
+    approvals_staged: _Field[list[int] | None] = _Field("_tool_approval_staged")
 
     __slots__ = ("data",)
 

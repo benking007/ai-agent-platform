@@ -1535,3 +1535,7 @@ MYSQL_TABLES[:0] = list(_user_llm_tables)
 from .routine_webhook_schema import schema as _routine_webhook_schema, TABLES as _routine_webhook_tables
 MYSQL_SCHEMA += _routine_webhook_schema(mysql=True)
 MYSQL_TABLES[:0] = list(_routine_webhook_tables)
+
+from .invstbot_approval_schema import schema as _invstbot_approval_schema, TABLES as _invstbot_approval_tables
+MYSQL_SCHEMA += _invstbot_approval_schema(mysql=True)
+MYSQL_TABLES[:0] = list(_invstbot_approval_tables)

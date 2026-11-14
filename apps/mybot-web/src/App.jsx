@@ -16,6 +16,7 @@ import LibraryList from './pages/manage/LibraryList.jsx';
 import MemoList from './pages/manage/MemoList.jsx';
 import ScheduleList from './pages/manage/ScheduleList.jsx';
 import ShareList from './pages/manage/ShareList.jsx';
+import ApprovalSettings from './pages/manage/ApprovalSettings.jsx';
 import PublicPageShare from './pages/PublicPageShare.jsx';
 const PublicMicroShare = lazy(() => import('./features/microResearch/PublicMicroShare.jsx'));
 
@@ -63,6 +64,7 @@ export default function App() {
           <Route path="manage/memos" element={<MemoList />} />
           <Route path="manage/library" element={<LibraryList />} />
           <Route path="manage/shares" element={<ShareList />} />
+          <Route path="manage/approvals" element={<ApprovalSettings />} />
           <Route path="manage" element={<BotManageHome />} />
         </Route>
       </Route>

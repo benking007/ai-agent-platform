@@ -37,7 +37,8 @@
     "_research_decision",
     "_research_models",
     "_research_source_count",
-    "_todo_plan_model"
+    "_todo_plan_model",
+    "_tool_approval_staged"
   ],
   "delivered": {
     "answer": "研究结论：估值偏高。",
