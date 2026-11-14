@@ -1,0 +1,152 @@
+{
+  "id": "neg_requirements_gap",
+  "category": "negative:acceptance_omits_the_slow_scenario",
+  "request": "显示恒生电子 600570 的最新价格和涨跌幅，可以手动刷新",
+  "expect": {
+    "outcome": "fail",
+    "stage": "requirements",
+    "error_prefix": "scenario_slow:scenario_not_covered"
+  },
+  "test_assertions": [
+    {
+      "selector": "#price",
+      "text_contains": "40.10",
+      "after": {
+        "action": "click",
+        "selector": "#refresh"
+      }
+    }
+  ],
+  "requirements": {
+    "schema_version": 1,
+    "goal": "读取公开股票行情并允许刷新",
+    "functions": [
+      {
+        "id": "price",
+        "description": "展示价格、处理异常状态并可刷新"
+      }
+    ],
+    "data_needs": [
+      {
+        "id": "quotes",
+        "kind": "stock_quote",
+        "description": "公开股票行情"
+      }
+    ],
+    "acceptance": [
+      {
+        "id": "price_normal",
+        "function_id": "price",
+        "description": "正常行情显示两位小数价格",
+        "scenario": "normal",
+        "actions": [],
+        "checks": [
+          {
+            "kind": "data_value",
+            "selector": "#price",
+            "method": "quote",
+            "field": "quote.price",
+            "params": {
+              "symbol": "600570",
+              "market": "CN"
+            },
+            "decimals": 2
+          }
+        ]
+      },
+      {
+        "id": "price_empty",
+        "function_id": "price",
+        "description": "行情为空时提示不可用",
+        "scenario": "empty",
+        "actions": [],
+        "checks": [
+          {
+            "kind": "request",
+            "method": "quote",
+            "params": {
+              "symbol": "600570",
+              "market": "CN"
+            },
+            "min_count": 1
+          },
+          {
+            "kind": "text",
+            "selector": "#price",
+            "text_contains": "暂不可用"
+          }
+        ]
+      },
+      {
+        "id": "price_missing",
+        "function_id": "price",
+        "description": "价格字段缺失时提示不可用",
+        "scenario": "missing",
+        "actions": [],
+        "checks": [
+          {
+            "kind": "request",
+            "method": "quote",
+            "params": {
+              "symbol": "600570",
+              "market": "CN"
+            },
+            "min_count": 1
+          },
+          {
+            "kind": "text",
+            "selector": "#price",
+            "text_contains": "暂不可用"
+          }
+        ]
+      },
+      {
+        "id": "price_upstream_error",
+        "function_id": "price",
+        "description": "上游失败时提示稍后刷新",
+        "scenario": "upstream_error",
+        "actions": [],
+        "checks": [
+          {
+            "kind": "request",
+            "method": "quote",
+            "params": {
+              "symbol": "600570",
+              "market": "CN"
+            },
+            "min_count": 1
+          },
+          {
+            "kind": "text",
+            "selector": "#change",
+            "text_contains": "稍后刷新"
+          }
+        ]
+      },
+      {
+        "id": "refresh",
+        "function_id": "price",
+        "description": "刷新会重新读取行情",
+        "scenario": "normal",
+        "actions": [
+          {
+            "action": "click",
+            "selector": "#refresh"
+          }
+        ],
+        "checks": [
+          {
+            "kind": "request",
+            "method": "quote",
+            "params": {
+              "symbol": "600570",
+              "market": "CN"
+            },
+            "min_count": 2
+          }
+        ]
+      }
+    ]
+  },
+  "note": "requirement plan without slow-loading coverage"
+}

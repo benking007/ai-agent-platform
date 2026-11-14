@@ -40,7 +40,34 @@ drafting → generating → validating → candidate → draft_saved → publish
 
 每次编码会话都是一次 `surface=microapp_build` 的 harness run（`agent_harness.execute_async_agent_run`），`run_id=micro-{run_id}`，`trace_id=trace-micro-{run_id}` 在恢复时保持不变。阶段切换、每次模型调用和终态都作为 harness 关联事件发出，并写入结构化日志 `micro_research.stage` / `micro_research.run`（`app_id / run_id / version / stage / duration_ms / error_code / trace_id`），不记录提示词、代码或地址。进度条目带 `ts`（毫秒），前端据此显示阶段耗时。
 
-管理员接口 `GET /api/admin/micro-research/health?hours=24` 返回跨进程的成功率、失败码分布与耗时分位（来自 `micro_research_run`），以及当前进程的阶段耗时聚合。
+管理员接口 `GET /api/admin/micro-research/health?hours=24` 返回跨进程的成功率、失败码分布与耗时分位（来自 `micro_research_run`）、当前进程的阶段耗时聚合，以及浏览器池状态（见下）。
+
+## 浏览器池
+
+自测、业务验收、截图与网页读取都会启动一次性沙箱 Chromium。`app/micro_research_browser_pool.py` 在每个进程内限制并发浏览器数，排队按先到先得：
+
+| 环境变量 | 默认 | 含义 |
+| --- | --- | --- |
+| `MYBOT_MICRO_BROWSER_SLOTS` | 2 | 同时运行的浏览器数（1-16） |
+| `MYBOT_MICRO_BROWSER_QUEUE` | 8 | 最多排队数，超过立即拒绝 |
+| `MYBOT_MICRO_BROWSER_WAIT_SECONDS` | 45 | 单次排队最长等待 |
+
+排队满或超时返回 `browser_pool_exhausted`。浏览器运行时本身启动失败（`BrowserLaunchError`、runner 不可用）连续 3 次后熔断 60 秒，期间直接返回 `browser_unavailable`；页面自身的脚本错误、超时不计入熔断。两种码都会让本次生成以可重试失败结束并退还积分，不会被当作代码缺陷消耗修复轮次。
+
+`health` 的 `browser` 字段包含静态预检、Playwright 版本钉（必须与 `requirements.txt` 的 `playwright==1.58.0` 一致）和池状态（占用、排队、拒绝计数、熔断、排队/占用耗时分位）。`POST /api/admin/micro-research/browser-probe` 通过池真实启动一次浏览器检查固定静态页，用于部署后验证。
+
+## 金样回归集
+
+`app/micro_research_golden_cases/` 是固定的小应用样本，每个目录含 `manifest.json`、`index.html` 和 `case.json`（原始需求、需求计划、自测断言、预期结论）。正样本（单只行情、输入查询估值、多股排序对比、纯计算器）必须通过全部关卡；负样本（外链脚本、需求缺场景、假刷新、硬编码价格、无错误态、主按钮非品牌色）必须在指定关卡、以指定错误码被拒。任何一侧失配都算回归。
+
+```bash
+cd services/myfund
+python -m app.micro_research_golden             # 真实浏览器，退出码非 0 即回归
+python -m app.micro_research_golden --offline   # 仅静态契约与需求关卡
+MICRO_BROWSER_INTEGRATION=1 python -m pytest tests/test_micro_research_golden.py
+```
+
+修改 `micro_research_validation.py`、`micro_research_requirements.py` 或 QA 运行器时必须跑真实浏览器版本；建议部署机每日定时运行并告警。
 
 ## 部署
 

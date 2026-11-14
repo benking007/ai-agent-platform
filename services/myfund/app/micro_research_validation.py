@@ -786,14 +786,25 @@ async def launch_micro_browser(playwright, *, env: dict | None = None):
     args = ["--disable-background-networking", "--disable-component-update",
             "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"]
     endpoint = browser_ws_endpoint()
-    if endpoint:
-        return await playwright.chromium.connect(endpoint, timeout=8000,
-            headers={"x-playwright-launch-options": json.dumps({"chromiumSandbox": True, "headless": True, "args": args})})
-    if sys.platform.startswith("linux") and os.geteuid() == 0:
-        raise MicroPolicyError("qa_unavailable:chromium_requires_nonroot_sandbox")
-    kwargs = {"headless": True, "chromium_sandbox": True, "args": args}
-    if env is not None: kwargs["env"] = env
-    return await playwright.chromium.launch(**kwargs)
+    try:
+        if endpoint:
+            return await playwright.chromium.connect(endpoint, timeout=8000,
+                headers={"x-playwright-launch-options": json.dumps({"chromiumSandbox": True, "headless": True, "args": args})})
+        if sys.platform.startswith("linux") and os.geteuid() == 0:
+            raise MicroPolicyError("qa_unavailable:chromium_requires_nonroot_sandbox")
+        kwargs = {"headless": True, "chromium_sandbox": True, "args": args}
+        if env is not None: kwargs["env"] = env
+        return await playwright.chromium.launch(**kwargs)
+    except (MicroPolicyError, asyncio.CancelledError):
+        raise
+    except Exception as exc:
+        # Runner errors report only the class name; this one tells the pool
+        # the runtime failed, not the generated page.
+        raise BrowserLaunchError(type(exc).__name__) from None
+
+
+class BrowserLaunchError(RuntimeError):
+    pass
 
 
 def browser_preflight() -> dict[str, Any]:
@@ -879,6 +890,18 @@ async def capture_screenshots(html: str, permissions: list[str] | None = None, *
 
 
 async def _run_browser_payload(payload: dict, timeout: float, *, max_output_bytes: int = 100_000) -> dict:
+    from .micro_research_browser_pool import POOL, BrowserPoolError
+
+    try:
+        async with POOL.lease():
+            result = await _spawn_browser_runner(payload, timeout, max_output_bytes=max_output_bytes)
+    except BrowserPoolError as exc:
+        return {"ok": False, "errors": [exc.code]}
+    POOL.record(result)
+    return result
+
+
+async def _spawn_browser_runner(payload: dict, timeout: float, *, max_output_bytes: int) -> dict:
     env = {"PATH": os.defpath, "PYTHONIOENCODING": "utf-8", "PYTHONNOUSERSITE": "1"}
     # Browser locations are deployment configuration, never model input.
     for key in ("HOME", "PLAYWRIGHT_BROWSERS_PATH", "MYBOT_MICRO_BROWSER_WS", "SYSTEMROOT", "WINDIR", "TMPDIR"):

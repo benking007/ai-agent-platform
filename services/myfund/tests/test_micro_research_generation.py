@@ -203,6 +203,21 @@ class GenerationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(llm.await_count, 4)
         self.assertEqual(self.balance(), 10000)
 
+    async def test_browser_pool_rejection_fails_retryably_without_repair_rounds(self):
+        replies = model_responses()
+        self.set_limits(max_repairs=3)
+        with patch.object(generation, "chat_completion", new=AsyncMock(
+            side_effect=[brief_response(), *replies, replies[1], replies[1]])) as llm, patch(
+            "app.micro_research_tools.run_browser_check",
+            new=AsyncMock(return_value={"ok": False, "errors": ["browser_pool_exhausted"]})):
+            result = await self.generate()
+        self.assertEqual(result["status"], "failed")
+        self.assertEqual(result["error"], "browser_pool_exhausted")
+        self.assertEqual(result["lifecycle"]["phase"], "failed_retryable")
+        self.assertEqual(result["lifecycle"]["action"], "retry")
+        self.assertEqual(llm.await_count, 3)
+        self.assertEqual(self.balance(), 10000)
+
     async def test_new_budget_can_finish_beyond_old_token_limits(self):
         replies = model_responses()
         for response in replies:
