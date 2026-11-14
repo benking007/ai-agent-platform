@@ -1,0 +1,1 @@
+{"schema_version": 1, "title": "恒生电子行情", "summary": "展示 600570 最新价与涨跌幅，可手动刷新。", "entry": "index.html", "layout": "adaptive", "permissions": ["quote"]}

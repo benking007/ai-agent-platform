@@ -1,0 +1,31 @@
+{
+  "id": "dca_calculator",
+  "category": "pure_calculator",
+  "request": "做一个定投收益计算器，输入每月金额、月数和年化收益率，算出期末金额",
+  "expect": {"outcome": "pass"},
+  "test_assertions": [
+    {"selector": "#total", "text_contains": "12000.00", "after": {"action": "click", "selector": "#calc"}}
+  ],
+  "requirements": {
+    "schema_version": 1,
+    "goal": "按月复利估算定投期末金额",
+    "functions": [
+      {"id": "compute", "description": "根据输入计算期末金额与累计投入"},
+      {"id": "validate", "description": "拒绝无效参数并提示"}
+    ],
+    "data_needs": [],
+    "acceptance": [
+      {"id": "compute_zero_rate", "function_id": "compute", "description": "零收益时期末金额等于累计投入", "scenario": "normal",
+       "actions": [{"action": "fill", "selector": "#amount", "value": "500"}, {"action": "fill", "selector": "#months", "value": "24"},
+                   {"action": "fill", "selector": "#rate", "value": "0"}, {"action": "click", "selector": "#calc"}],
+       "checks": [{"kind": "text", "selector": "#total", "text_contains": "期末金额 12000.00 元"}]},
+      {"id": "compute_with_rate", "function_id": "compute", "description": "正收益时期末金额大于累计投入", "scenario": "normal",
+       "actions": [{"action": "fill", "selector": "#amount", "value": "1000"}, {"action": "fill", "selector": "#months", "value": "12"},
+                   {"action": "fill", "selector": "#rate", "value": "12"}, {"action": "click", "selector": "#calc"}],
+       "checks": [{"kind": "text", "selector": "#total", "text_contains": "期末金额 12809.33 元"}]},
+      {"id": "reject_invalid", "function_id": "validate", "description": "月数为 0 时提示参数无效", "scenario": "normal",
+       "actions": [{"action": "fill", "selector": "#months", "value": "0"}, {"action": "click", "selector": "#calc"}],
+       "checks": [{"kind": "text", "selector": "#total", "text_contains": "参数无效"}]}
+    ]
+  }
+}

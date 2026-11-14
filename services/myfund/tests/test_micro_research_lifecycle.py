@@ -288,6 +288,23 @@ class HealthEndpointTests(unittest.TestCase):
                 body = client.get("/api/admin/micro-research/health?hours=6").json()
         self.assertEqual(body["runs"], {"runs": 0})
         self.assertIn("stages", body["process"])
+        self.assertEqual(set(body["browser"]), {"ok", "preflight", "playwright", "pool"})
+        self.assertIn(body["browser"]["pool"]["circuit"], {"closed", "open", "half_open"})
+
+    def test_browser_probe_goes_through_the_pool(self):
+        from app import micro_research_admin
+        from app.templates import get_admin_user
+        api = FastAPI()
+        api.include_router(micro_research_admin.health_router)
+        runner = AsyncMock(return_value={"ok": True, "errors": []})
+        with TestClient(api) as client, patch("app.micro_research_validation._spawn_browser_runner", runner):
+            api.dependency_overrides[get_admin_user] = lambda: (_ for _ in ()).throw(HTTPException(403))
+            self.assertEqual(client.post("/api/admin/micro-research/browser-probe").status_code, 403)
+            api.dependency_overrides[get_admin_user] = lambda: {"id": 1}
+            body = client.post("/api/admin/micro-research/browser-probe").json()
+        self.assertTrue(body["ok"])
+        self.assertEqual(runner.await_args.args[0]["mode"], "test")
+        self.assertIn("pool", body["browser"])
 
 
 if __name__ == "__main__":

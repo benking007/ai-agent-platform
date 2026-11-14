@@ -1,0 +1,1 @@
+{"schema_version": 1, "title": "定投收益计算器", "summary": "按每月投入、月数与预期年化收益率估算定投期末金额。", "entry": "index.html", "layout": "adaptive", "permissions": []}
