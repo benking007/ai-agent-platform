@@ -36,6 +36,7 @@ class ModelRoute:
     upgraded_for_vision: bool
     thinking_level: str | None = None
     step_reflect: bool = False
+    input_tokens: int | None = None
 
 
 @lru_cache(maxsize=1)
@@ -141,6 +142,11 @@ def normalize_model_reference(requested: str | None) -> str:
         return "auto"
     if raw.lower() == "auto":
         return "auto"
+    if raw.lower().startswith("byok:"):
+        from .user_llm_keys import parse_byok_key
+
+        # Only a server-signed key can select a user's own provider credentials.
+        return raw if parse_byok_key(raw) else "auto"
     configured = _configured_model(raw)
     return str(configured.get("key") or raw) if configured else raw
 

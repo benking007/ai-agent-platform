@@ -383,7 +383,15 @@ def http_insufficient_points_body(
     }
 
 
+BYOK_ESTIMATE_SOURCE = "byok"
+
+
 def _model_prices(conn: sqlite3.Connection, model_key: str) -> tuple[float, float]:
+    from .user_llm_keys import is_byok_model_key
+
+    # The user's own provider bills BYOK tokens; platform points stay untouched.
+    if is_byok_model_key(model_key):
+        return 0.0, 0.0
     try:
         row = conn.execute(
             "SELECT price_per_1k_input, price_per_1k_output FROM model WHERE key = ?",
@@ -649,10 +657,18 @@ def estimate_run_points(
     surface_key = str(surface or "aux").strip().lower() or "aux"
     model = str(model_key or "flash") or "flash"
     floor = _surface_floor(surface_key, hint)
+    from .user_llm_keys import is_byok_model_key
+
     with get_conn() as conn:
         _ensure_account(conn, user_id)
         balance, reserved = _account_snapshot(conn, user_id)
         available = balance - reserved
+        if is_byok_model_key(model):
+            return RunPointsEstimate(
+                points=0, input_tokens=0, output_tokens=0, cached_input_tokens=0,
+                model_key=model, source=BYOK_ESTIMATE_SOURCE, sample_n=0,
+                balance=balance, available=available, reserved=reserved, surface=surface_key,
+            )
         user_samples = _history_token_samples(
             conn, user_id=user_id, surface=surface_key, limit=ESTIMATE_USER_SAMPLE_N
         )
@@ -764,6 +780,8 @@ def _ensure_points_for_run_locked(
 ) -> RunPointsEstimate:
     """在已持有该 user 账户锁时跑完一次闸门事务。"""
     estimate = estimate_run_points(user_id, surface, model_key, hint=hint)
+    if estimate.source == BYOK_ESTIMATE_SOURCE:
+        return estimate
     ref = str(ref_id or "").strip()
     # 内存预留只在事务提交成功后写入。写在提交前的话，1213 回滚后重放会看见
     # 已有 ref 而跳过 _add_reserved，DB 里反而不再预留。

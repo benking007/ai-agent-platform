@@ -251,6 +251,9 @@ def _apply_thinking(
     thinking: Mapping[str, Any] | None,
 ) -> None:
     """思考档位优先级：显式 thinking 参数 > extra_config > role / 文案推断 > 关闭。"""
+    # Generic OpenAI-compatible endpoints reject the vendor-specific thinking field.
+    if row.get("thinking_protocol") == "none":
+        return
     if thinking is not None:
         body["thinking"] = dict(thinking)
         return
@@ -271,6 +274,15 @@ def _load_model(backend_key: str) -> dict[str, Any]:
     key = (backend_key or "").strip()
     if not key:
         raise LLMError("backend_key 不能为空")
+    from .user_llm_keys import is_byok_model_key
+
+    if is_byok_model_key(key):
+        from .user_llm import UserModelUnavailable, load_runtime_row
+
+        try:
+            return load_runtime_row(key)
+        except UserModelUnavailable as exc:
+            raise LLMError(str(exc), status_code=503) from exc
     from .model_routing import model_lookup_order_sql
 
     with get_conn() as conn:
@@ -339,7 +351,16 @@ def resolve_model_timeout_sec(backend_key: str, fallback: float = 60.0) -> float
         return default
     try:
         from .model_routing import model_lookup_order_sql
+        from .user_llm_keys import parse_byok_key
 
+        parsed = parse_byok_key(key)
+        if parsed:
+            with get_conn() as conn:
+                row = conn.execute(
+                    "SELECT timeout_sec FROM user_llm_model WHERE id = ? AND user_id = ? AND enabled = 1",
+                    (parsed[1], parsed[0]),
+                ).fetchone()
+            return float(row["timeout_sec"]) if row and float(row["timeout_sec"] or 0) > 0 else default
         with get_conn() as conn:
             row = conn.execute(
                 "SELECT timeout_sec FROM model "

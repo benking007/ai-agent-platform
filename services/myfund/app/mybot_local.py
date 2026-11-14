@@ -632,8 +632,8 @@ async def _execute_light_chat(
     from .mybot_model_policy import input_tokens_for_effort
     from .mybot_models import resolve_mybot_model
 
-    route = resolve_mybot_model(None)
-    input_token_limit = input_tokens_for_effort(route.thinking_level)
+    route = resolve_mybot_model(None, user_id=int(user_id), bot_id=int(bot_id))
+    input_token_limit = getattr(route, "input_tokens", None) or input_tokens_for_effort(route.thinking_level)
     # 历史轨优先读主会话 transcript。没有条目时才退回 HistoryPack。
     # 便签是长期偏好，拼在历史后面，两边不互相改写。
     overhead_text = system_extra

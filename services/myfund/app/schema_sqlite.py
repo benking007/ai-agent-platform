@@ -1361,3 +1361,6 @@ SCHEMA += _micro_schema()
 
 from .data_platform_sso_schema import schema as _data_platform_sso_schema
 SCHEMA += _data_platform_sso_schema()
+
+from .user_llm_schema import schema as _user_llm_schema
+SCHEMA += _user_llm_schema()

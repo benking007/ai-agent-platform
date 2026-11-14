@@ -111,3 +111,13 @@
   .settings-recharge-tiers button { padding: 22px 7px; }
   .settings-recharge-tiers strong { font-size: 20px; }
 }
+.settings-model-intro { margin: 0 0 18px; }
+.settings-provider-card { margin-bottom: 14px; }
+.settings-provider-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+.settings-provider-head .settings-account-identity span { white-space: normal; overflow-wrap: anywhere; }
+.settings-model-actions { display: inline-flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 10px; }
+.settings-model-list { margin: 12px 0 0; padding: 0; list-style: none; border-top: 1px solid var(--line); }
+.settings-model-list small { overflow-wrap: anywhere; }
+.settings-model-off { color: var(--muted); font-style: normal; font-size: 12px; }
+.settings-model-form { margin-top: 12px; padding-top: 16px; border-top: 1px solid var(--line); }
+@media (max-width: 720px) { .settings-provider-head { flex-direction: column; } .settings-model-list .settings-row { flex-direction: column; align-items: flex-start; gap: 8px; padding: 10px 0; } }

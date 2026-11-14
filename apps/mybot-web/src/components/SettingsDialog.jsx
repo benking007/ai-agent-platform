@@ -5,9 +5,12 @@ import { accountSettingsText } from '../lib/accountSettingsStrings.js';
 import { usePreferences } from './PreferencesProvider.jsx';
 import AccountAvatar from './AccountAvatar.jsx';
 import AccountManagementDialog from './AccountManagementDialog.jsx';
+import ModelSettingsPanel from './ModelSettingsPanel.jsx';
+import { modelSettingsText } from '../lib/modelSettingsStrings.js';
 import SettingsModalFrame from './SettingsModalFrame.jsx';
 import '../settings.css';
 
+function ModelsIcon() { return <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2.5" /><path strokeLinecap="round" d="M9.5 3v3M14.5 3v3M9.5 18v3M14.5 18v3M3 9.5h3M3 14.5h3M18 9.5h3M18 14.5h3" /><rect x="9.5" y="9.5" width="5" height="5" rx="1" /></svg>; }
 function GeneralIcon() { return <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><circle cx="12" cy="12" r="3.2" /><path strokeLinejoin="round" d="m9 3-.8 2.5-2.6.8L3 8l1.6 2.2v3.6L3 16l2.6 1.7 2.6.8L9 21h6l.8-2.5 2.6-.8L21 16l-1.6-2.2v-3.6L21 8l-2.6-1.7-2.6-.8L15 3Z" /></svg>; }
 
 export default function SettingsDialog({ onClose, onLogout }) {
@@ -18,6 +21,8 @@ export default function SettingsDialog({ onClose, onLogout }) {
   const [loadError, setLoadError] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const [accountOpen, setAccountOpen] = useState(false);
+  const [tab, setTab] = useState('general');
+  const [modelsBusy, setModelsBusy] = useState(false);
   const [choice, setChoice] = useState(() => timezoneChoiceFor(profile?.preferences?.timezone));
   const [custom, setCustom] = useState(() => profile?.preferences?.timezone || '');
   const [timezoneBusy, setTimezoneBusy] = useState(false);
@@ -65,8 +70,11 @@ export default function SettingsDialog({ onClose, onLogout }) {
   }
 
   return <>
-    <SettingsModalFrame title={text('general')} onClose={onClose} closeLabel={text('close')} busy={timezoneBusy}
-      sidebar={<><div className="settings-nav-title">{text('settings')}</div><button type="button" className="settings-nav-item active" aria-current="page"><GeneralIcon />{text('general')}</button></>}>
+    <SettingsModalFrame title={tab === 'models' ? modelSettingsText(language, 'models') : text('general')} onClose={onClose} closeLabel={text('close')} busy={timezoneBusy || modelsBusy}
+      sidebar={<><div className="settings-nav-title">{text('settings')}</div>
+        <button type="button" className={`settings-nav-item${tab === 'general' ? ' active' : ''}`} aria-current={tab === 'general' ? 'page' : undefined} disabled={modelsBusy} onClick={() => setTab('general')}><GeneralIcon />{text('general')}</button>
+        <button type="button" className={`settings-nav-item${tab === 'models' ? ' active' : ''}`} aria-current={tab === 'models' ? 'page' : undefined} disabled={timezoneBusy} onClick={() => setTab('models')}><ModelsIcon />{modelSettingsText(language, 'models')}</button></>}>
+      {tab === 'models' ? <ModelSettingsPanel language={language} onBusyChange={setModelsBusy} /> : <>
       <section className="settings-section"><h3>{text('account')}</h3><div className="settings-card settings-account-summary">
         {profile ? <><AccountAvatar profile={profile} /><div className="settings-account-identity"><strong>{profile.display_name || profile.username || text('account')}</strong><span>{profile.email || '—'}</span></div><button type="button" className="settings-button" onClick={() => setAccountOpen(true)}>{text('manage')}</button></> : <p className="settings-notice" role={loadError ? 'alert' : 'status'}>{text(loadError ? 'loadFailed' : 'loading')}</p>}
       </div>{loadError ? <p className="settings-retry"><button type="button" onClick={() => setAttempt((value) => value + 1)}>{text('retry')}</button></p> : null}</section>
@@ -79,6 +87,7 @@ export default function SettingsDialog({ onClose, onLogout }) {
         {choice === CUSTOM_TIMEZONE ? <label className="settings-row"><span>{text('timezoneCustom')}</span><input value={custom} placeholder="Asia/Kolkata" maxLength={64} disabled={timezoneBusy} onChange={(event) => { timezoneDirtyRef.current = true; setCustom(event.target.value); setTimezoneMessage(''); }} /></label> : null}
         <div className="settings-inline-actions"><span className={`settings-feedback${timezoneError ? ' error' : ''}`} role={timezoneError ? 'alert' : 'status'}>{timezoneMessage ? text(timezoneMessage) : ''}</span><button ref={timezoneSaveRef} type="button" className="settings-button" onClick={saveTimezone} disabled={loading || !profile || timezoneBusy}>{text(timezoneBusy ? 'saving' : 'save')}</button></div>
       </div></section>
+      </>}
     </SettingsModalFrame>
     {accountOpen ? <AccountManagementDialog profile={profile} onProfile={setProfile} onLogout={onLogout} onClose={() => setAccountOpen(false)} /> : null}
   </>;
