@@ -887,7 +887,7 @@ def build_app(profile: str = "myfund", *, mount_myfund_legacy: bool | None = Non
             allow_origins=origins,
             allow_credentials=True,
             allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-            allow_headers=["Authorization", "Content-Type"],
+            allow_headers=["Authorization", "Content-Type", "InvstBot-Contract", "Last-Event-ID"],
         )
     application.middleware("http")(maintenance_middleware)
     application.get("/api/health")(health)

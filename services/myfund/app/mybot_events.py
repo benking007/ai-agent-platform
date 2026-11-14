@@ -409,6 +409,18 @@ def publish_run_finished_for(
         )
     except Exception:  # noqa: BLE001 - 推送失败不得挡住终态落库
         logger.exception("mybot web push schedule failed run_id=%s", run_id)
+    try:
+        from .invstbot_device_push import schedule_run_finished_device_push
+
+        schedule_run_finished_device_push(
+            run_id=int(run_id),
+            user_id=int(user_id),
+            bot_id=int(bot_id),
+            status=str(status or ""),
+            title=str(event.get("title") or ""),
+        )
+    except Exception:  # noqa: BLE001 - 推送失败不得挡住终态落库
+        logger.exception("invstbot device push schedule failed run_id=%s", run_id)
 
 
 def parse_after(request: Request) -> int:
