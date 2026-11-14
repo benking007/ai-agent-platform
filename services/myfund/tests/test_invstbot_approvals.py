@@ -94,7 +94,7 @@ class ApprovalFlowTests(unittest.IsolatedAsyncioTestCase):
         with get_conn() as conn:
             self.uid = int(conn.execute("INSERT INTO user (username, password_hash) VALUES (?, 'unused')",
                                         ("approval_" + uuid.uuid4().hex,)).lastrowid)
-            self.bid = int(conn.execute("INSERT INTO mybot (user_id, name, enabled) VALUES (?, '审批助手', 1)",
+            self.bid = int(conn.execute("INSERT INTO mybot (user_id, name, persona, enabled) VALUES (?, '审批助手', '', 1)",
                                         (self.uid,)).lastrowid)
         self.sent: list[dict] = []
 
@@ -289,7 +289,7 @@ class ApprovalApiTests(unittest.TestCase):
                                         ("approval_api_" + uuid.uuid4().hex,)).lastrowid)
             self.other = int(conn.execute("INSERT INTO user (username, password_hash) VALUES (?, 'unused')",
                                           ("approval_other_" + uuid.uuid4().hex,)).lastrowid)
-            self.bid = int(conn.execute("INSERT INTO mybot (user_id, name, enabled) VALUES (?, 'API', 1)",
+            self.bid = int(conn.execute("INSERT INTO mybot (user_id, name, persona, enabled) VALUES (?, 'API', '', 1)",
                                         (self.uid,)).lastrowid)
         self.user = {"id": self.uid}
         app = FastAPI()
