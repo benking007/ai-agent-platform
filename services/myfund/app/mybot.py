@@ -53,6 +53,13 @@ from .mybot_events import (
     publish_run_started_from_row,
     user_events_response,
 )
+from .invstbot_device_push import (
+    DeviceDeleteIn,
+    DeviceIn,
+    delete_device,
+    device_overview,
+    save_device,
+)
 from .mybot_push import (
     PushPrefIn,
     PushSubscriptionDeleteIn,
@@ -362,6 +369,20 @@ def _attach_micro_app_cards(uid: int, bot_id: int, runs: list[dict]) -> None:
             run["micro_apps"] = cards[run["id"]]
 
 
+def _attach_tool_approvals(uid: int, bot_id: int, runs: list[dict]) -> None:
+    """Tool approval cards per turn; a missing ledger table never hides history."""
+    from .invstbot_approvals import approvals_for_runs
+
+    try:
+        cards = approvals_for_runs(uid, bot_id, [run["id"] for run in runs])
+    except Exception:
+        logger.warning("tool approval cards unavailable", exc_info=True)
+        return
+    for run in runs:
+        if cards.get(run["id"]):
+            run["tool_approvals"] = cards[run["id"]]
+
+
 def _run_dict(
     row,
     task: dict | None = None,
@@ -565,6 +586,25 @@ def patch_web_push_pref(body: PushPrefIn, user: dict = Depends(get_current_user)
     """全部终态也推。默认关，不影响定时 / 唤醒 / once。"""
 
     return update_push_pref(_user_id(user), all_finishes=body.all_finishes)
+
+
+@router.get("/push/device")
+def get_device_push(token: str = "", user: dict = Depends(get_current_user)):
+    """移动端原生推送状态。带 token 时回答这台设备是否已登记。"""
+
+    return device_overview(_user_id(user), token)
+
+
+@router.put("/push/device")
+def put_device_push(body: DeviceIn, user: dict = Depends(get_current_user)):
+    """登记一台移动设备的 Expo push token。同一令牌只属于最后登记的用户。"""
+
+    return save_device(_user_id(user), body)
+
+
+@router.delete("/push/device")
+def delete_device_push(body: DeviceDeleteIn, user: dict = Depends(get_current_user)):
+    return delete_device(_user_id(user), body.token)
 
 
 @router.get("/{bot_id}")
@@ -800,6 +840,7 @@ def list_runs(
             )
         )
     _attach_micro_app_cards(uid, int(bot_id), runs)
+    _attach_tool_approvals(uid, int(bot_id), runs)
     return {
         "runs": runs,
         "has_more": has_more,
@@ -1689,6 +1730,11 @@ def _finish_run(
             with transaction_scope():
                 ctrl.deliver_waiting(answer=(answer or "")[:_ANSWER_LIMIT], error=(error or "")[:_ERROR_LIMIT])
             ctrl.flush_changes()
+            from .invstbot_approvals import resume_if_settled
+            from .mybot_turn_worker import publish_plan
+            resumed = resume_if_settled(ctrl.user_id, ctrl.bot_id, ctrl.run_id)
+            if resumed is not None:
+                on_loop(publish_plan, resumed)
             return
         # Page rows and the final answer commit under the same Bot/run/fence
         # locks. A check before this transaction would allow a late Page write.

@@ -410,17 +410,26 @@ def _byok_route(info: dict[str, Any], requested: str, *, explicit: bool) -> Mode
     )
 
 
+def vision_fallback_notice(label: str) -> str:
+    return (
+        f"本轮包含图片，自带模型「{label}」未开启识图，"
+        "已改用平台模型回答，按平台积分计费。可在「模型设置」里为支持识图的模型打开「识图」。"
+    )
+
+
 def resolve_mybot_model(
     requested: str | None = None,
     *,
     user_id: int | None = None,
     bot_id: int | None = None,
+    needs_vision: bool = False,
 ) -> ModelRoute:
     """MyBot 权威解析。禁止调用 MyFund ``resolve_default_backend``。
 
     With ``user_id``, the bot's BYOK override and then the user's BYOK default
     win over the platform model; an explicit ``byok:`` key is honored only for
-    its owner.
+    its owner. ``needs_vision`` keeps image turns off BYOK models that are not
+    marked vision-capable: the platform model answers and ``notice`` says why.
     """
 
     spec = mybot_spec()
@@ -428,6 +437,7 @@ def resolve_mybot_model(
     fallback = str(routing["fallback_default_key"]).strip()
     aliases = routing.get("aliases") if isinstance(routing.get("aliases"), dict) else {}
     raw = str(requested or "").strip()
+    notice = None
     if user_id:
         from .user_llm import resolve_user_model, route_for_key
         from .user_llm_keys import is_byok_model_key
@@ -437,7 +447,9 @@ def resolve_mybot_model(
             if is_byok_model_key(raw)
             else (resolve_user_model(user_id, bot_id) if not raw or raw.lower() == "auto" else None)
         )
-        if info:
+        if info and needs_vision and not info.get("supports_vision"):
+            notice = vision_fallback_notice(str(info.get("label") or info.get("model_name") or ""))
+        elif info:
             return _byok_route(info, raw, explicit=is_byok_model_key(raw))
     if raw.lower().startswith("byok:"):
         raw = ""
@@ -467,6 +479,7 @@ def resolve_mybot_model(
             else None
         ),
         step_reflect=bool(configured.get("step_reflect", False)),
+        notice=notice,
     )
 
 

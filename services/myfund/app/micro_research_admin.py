@@ -66,8 +66,10 @@ def get_admin_micro_research_health(
 ) -> dict[str, Any]:
     """Run outcomes across processes plus this process's stage timings and browser pool."""
     from .micro_research_browser_pool import browser_health
+    from .micro_research_golden_schedule import last_result
     from .micro_research_observability import METRICS, run_health
-    return {"runs": run_health(hours), "process": METRICS.snapshot(), "browser": browser_health()}
+    return {"runs": run_health(hours), "process": METRICS.snapshot(), "browser": browser_health(),
+            "golden": last_result()}
 
 
 @health_router.post("/browser-probe")

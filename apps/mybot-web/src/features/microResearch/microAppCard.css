@@ -11,6 +11,8 @@
 .micro-chat-card-body { margin: 0; color: var(--ink); font-size: 14px; line-height: 1.6; }
 .micro-chat-card-prompt { white-space: pre-wrap; padding: 10px 12px; border-radius: 10px; background: var(--soft); }
 .micro-chat-card-note { margin: 0; color: var(--muted); font-size: 12px; }
+.micro-chat-card-status { display: flex; align-items: center; gap: 8px; }
+.micro-chat-card .micro-chat-card-status .micro-spinner { flex: none; width: 14px; height: 14px; }
 .micro-chat-card-preview { display: flex; flex-direction: column; height: 360px; overflow: hidden; border: 1px solid var(--line); border-radius: 12px; background: #fff; }
 .micro-chat-card-loading { display: flex; flex: 1; align-items: center; justify-content: center; gap: 10px; color: var(--muted); font-size: 13px; }
 .micro-chat-card > footer { display: flex; flex-wrap: wrap; gap: 8px; }

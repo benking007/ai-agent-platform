@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { microAppsApi, microCanResume, microCandidateRun, microGenerationBody, microHasVersion, microIsGenerating, microPassed, microRunIsContinue } from '../../lib/microAppsApi.js';
+import { microAppsApi, microCanResume, microCostText, microCandidateRun, microGenerationBody, microHasVersion, microIsGenerating, microPassed, microRunIsContinue } from '../../lib/microAppsApi.js';
 import ErrorNotice from '../../components/ErrorNotice.jsx';
 import SettingsModalFrame from '../../components/SettingsModalFrame.jsx';
 import CandidatePreview from './CandidatePreview.jsx';
@@ -29,6 +29,7 @@ export default function GenerationDialog({ initial, mode = 'create', baseVersion
   const [busyAction, setBusyAction] = useState('');
   const [discardConfirm, setDiscardConfirm] = useState(false);
   const [pollAttempt, setPollAttempt] = useState(0);
+  const [model, setModel] = useState(null);
   const alive = useRef(true);
   const locked = useRef(false);
   const promptRef = useRef(null);
@@ -37,6 +38,14 @@ export default function GenerationDialog({ initial, mode = 'create', baseVersion
   const previewCandidate = passed ? run : candidate;
   const busy = Boolean(busyAction);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
+  const modelBot = app?.bot_id ?? botId;
+  useEffect(() => {
+    const controller = new AbortController();
+    microAppsApi.generationModel(modelBot, { signal: controller.signal })
+      .then((next) => { if (alive.current) setModel(next); })
+      .catch(() => { /* fall back to the points copy */ });
+    return () => controller.abort();
+  }, [modelBot]);
   useEffect(() => {
     if (!appId(app) || !runId(run) || !generating) return undefined;
     let cancelled = false;
@@ -142,7 +151,7 @@ export default function GenerationDialog({ initial, mode = 'create', baseVersion
         {pollError && <ErrorNotice error={pollError} onRetry={() => setPollAttempt((value) => value + 1)} />}
         {error && <ErrorNotice error={error} onDismiss={() => setError(null)} />}
         {discardConfirm && <div className="micro-inline-confirm" role="alert"><p>{copy.discardBody}</p><div className="micro-button-row"><button type="button" className="micro-button" onClick={() => setDiscardConfirm(false)} disabled={busy}>{copy.cancel}</button><button type="button" className="micro-button danger-text" onClick={() => stopOrDiscard(true)} disabled={busy}>{copy.confirmDiscard}</button></div></div>}
-        <div className="micro-editor-footer"><p className="micro-help">{passed ? copy.candidateSaveHint : copy.cost}</p>
+        <div className="micro-editor-footer"><p className="micro-help">{passed ? copy.candidateSaveHint : microCostText(copy, model)}</p>
           <div className="micro-button-row">
             {microCanResume(run) && <button className="micro-button primary" type="button" disabled={busy} onClick={resume}>{busyAction === 'resume' ? copy.resumingTask : copy.resumeTask}</button>}
             {!generating && !passed && previewCandidate && <button className="micro-button" type="button" disabled={busy} onClick={() => { setRun(previewCandidate); setBaseRunId(runId(previewCandidate)); setPrompt(''); setError(null); }}>{copy.resumeCandidate}</button>}

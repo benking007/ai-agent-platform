@@ -1,4 +1,5 @@
 import { translate } from './i18n.js';
+import { toolApprovalsFromRun } from './approvals.js';
 import { parseIcon } from './botIcon.js';
 import { parseMessageAttachments } from './messageAttachments.js';
 
@@ -430,6 +431,15 @@ function microAppView(app) {
     share_path: MICRO_SHARE_PATH.test(String(app.share_path || '')) ? app.share_path : '',
   };
 }
+
+/** Owner app detail (GET /micro-apps/{id}) → the same view the chat card renders. */
+export function microAppViewFromDetail(detail) {
+  if (!detail || typeof detail !== 'object') return null;
+  const published = Number(detail.published_version) > 0;
+  return microAppView({ ...detail, share_path: published ? detail.share?.share_path || '' : '' });
+}
+
+export const MICRO_ACTIVE_PHASES = new Set(['generating', 'validating']);
 
 /** run.micro_apps → cards the chat can render. Unknown shapes are dropped. */
 export function microAppCardsFromRun(run) {
@@ -1136,6 +1146,7 @@ export function itemsForRun(run) {
   const readout = isReadout && status === 'succeeded' ? complete : null;
   const items = [];
   if (user) items.push(user);
+  notes.filter((item) => item.phase === 'notice').forEach((item) => items.push({ role: 'notice', text: item.text }));
   if (dispatch) items.push(progressBubble(dispatch));
   // 用户点了停止：撤掉思考行。半截正文留在气泡里，不再转圈。
   if (status === 'client_stopped') {
@@ -1164,15 +1175,18 @@ export function itemsForRun(run) {
   }
   if (status === 'running' || status === 'queued' || status === 'client_stalled') {
     const pendingCards = mergeTaskApprovals(run?.task_approvals, []);
-    if (pendingCards.length) {
-      items.push({
+    const toolCards = toolApprovalsFromRun(run);
+    if (pendingCards.length || toolCards.length) {
+      const cardItem = {
         role: 'bot',
         text: '',
         ask: null,
         proposal: null,
         reader: null,
         taskApprovals: pendingCards,
-      });
+      };
+      if (toolCards.length) cardItem.toolApprovals = toolCards;
+      items.push(cardItem);
     }
     // client_stalled 只存在于展示副本：弱网收口后撤掉思考行，改成可重试的那一句。
     if (status === 'client_stalled') {
@@ -1186,7 +1200,8 @@ export function itemsForRun(run) {
   const answer = String(run?.answer || '').trim();
   const split = splitStructured(answer, run);
   const microApps = microAppCardsFromRun(run);
-  if (answer || (Array.isArray(run?.cards) && run.cards.length) || split.taskApprovals.length || microApps.length) {
+  const toolCards = toolApprovalsFromRun(run);
+  if (answer || (Array.isArray(run?.cards) && run.cards.length) || split.taskApprovals.length || microApps.length || toolCards.length) {
     const botItem = {
       role: 'bot',
       text: split.text,
@@ -1197,6 +1212,7 @@ export function itemsForRun(run) {
     if (status === 'failed' && answer) botItem.status = 'failed';
     if (split.taskApprovals.length) botItem.taskApprovals = split.taskApprovals;
     if (microApps.length) botItem.microApps = microApps;
+    if (toolCards.length) botItem.toolApprovals = toolCards;
     items.push(withFollowUp(botItem, split.followUp));
     if (readout) items.push(progressBubble(readout));
     if (status === 'failed' && !answer) {

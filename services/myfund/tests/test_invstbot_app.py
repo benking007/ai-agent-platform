@@ -14,6 +14,7 @@ from app.main import build_app
 
 REPO = Path(__file__).resolve().parents[3]
 WEB_SRC = REPO / "apps" / "mybot-web" / "src"
+MOBILE_SRC = REPO / "apps" / "invstbot-mobile" / "src"
 
 # Web calls that still need a myfund route, each with the decision it waits on.
 WEB_MYFUND_DEPENDENCIES = {
@@ -165,39 +166,65 @@ class ApiV1Tests(unittest.TestCase):
         self.assertLessEqual(names - {"automations"}, set(V1_ALIASES))
 
 
+_CALL = re.compile(r"""['"`](/api/[^'"`?\s]*)""")
+
+
+def _client_calls(src: Path, skip: set[str] = frozenset()) -> dict[str, str]:
+    calls: dict[str, str] = {}
+    for path in src.rglob("*"):
+        rel = path.relative_to(src).as_posix()
+        if path.suffix not in {".js", ".jsx", ".ts", ".tsx"} or ".test." in path.name or rel in skip:
+            continue
+        for match in _CALL.finditer(path.read_text(encoding="utf-8")):
+            call = re.sub(r"\$\{[^{}]*\}", "x", match.group(1)).split("$")[0].rstrip("/")
+            calls.setdefault(call, rel)
+    return calls
+
+
+def _standalone_server():
+    routes = _route_paths(build_app("invstbot", mount_myfund_legacy=False))
+    route_res = [_template_regex(route) for route in routes]
+    samples = [re.sub(r"\{[^}]+\}", "x", route) for route in routes]
+
+    def served(call: str) -> bool:
+        if any(rx.match(call) or rx.match(call + "/x") for rx in route_res):
+            return True
+        call_rx = re.compile("^" + re.sub(r"(?<=/)x(?=/|$)", "[^/]+", re.escape(call).replace(r"\/", "/")) + "(/.*)?$")
+        return any(call_rx.match(sample) for sample in samples)
+
+    return served
+
+
 class WebContractTests(unittest.TestCase):
     """InvstBot web must not call routes that only the myfund profile serves."""
 
     def test_web_api_calls_are_served_by_the_invstbot_profile(self):
         if not WEB_SRC.is_dir():
             self.skipTest("apps/mybot-web not present")
-        pattern = re.compile(r"""['"`](/api/[^'"`?\s]*)""")
-        calls: dict[str, str] = {}
-        for path in WEB_SRC.rglob("*"):
-            rel = path.relative_to(WEB_SRC).as_posix()
-            if path.suffix not in {".js", ".jsx", ".ts", ".tsx"} or ".test." in path.name:
-                continue
-            if rel in WEB_NON_CLIENT_FILES:
-                continue
-            for match in pattern.finditer(path.read_text(encoding="utf-8")):
-                call = re.sub(r"\$\{[^{}]*\}", "x", match.group(1)).split("$")[0].rstrip("/")
-                calls.setdefault(call, rel)
-
-        routes = _route_paths(build_app("invstbot", mount_myfund_legacy=False))
-        route_res = [_template_regex(route) for route in routes]
-        samples = [re.sub(r"\{[^}]+\}", "x", route) for route in routes]
-
-        def served(call: str) -> bool:
-            if any(rx.match(call) or rx.match(call + "/x") for rx in route_res):
-                return True
-            call_rx = re.compile("^" + re.sub(r"(?<=/)x(?=/|$)", "[^/]+", re.escape(call).replace(r"\/", "/")) + "(/.*)?$")
-            return any(call_rx.match(sample) for sample in samples)
-
+        calls = _client_calls(WEB_SRC, WEB_NON_CLIENT_FILES)
+        served = _standalone_server()
         missing = {
             call: rel for call, rel in sorted(calls.items())
             if call not in WEB_MYFUND_DEPENDENCIES and not served(call)
         }
         self.assertEqual(missing, {}, "InvstBot web calls a myfund-only route")
+
+
+class MobileContractTests(unittest.TestCase):
+    """The mobile app speaks only public /api/v1, served without the myfund legacy routes."""
+
+    def test_mobile_calls_are_v1_and_served_by_the_invstbot_profile(self):
+        if not MOBILE_SRC.is_dir():
+            self.skipTest("apps/invstbot-mobile not present")
+        calls = _client_calls(MOBILE_SRC)
+        self.assertIn("/api/v1/bots/x/runs/x/stream", calls)
+        self.assertIn("/api/v1/bots/push/device", calls)
+        legacy = {call: to_legacy_path(call) for call in calls}
+        self.assertEqual({call: rel for call, rel in calls.items() if legacy[call] is None}, {},
+                         "mobile calls a path outside the v1 contract")
+        served = _standalone_server()
+        self.assertEqual({call: calls[call] for call, path in sorted(legacy.items()) if not served(path)}, {},
+                         "mobile calls a v1 path the InvstBot profile does not serve")
 
 
 if __name__ == "__main__":

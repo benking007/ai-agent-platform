@@ -238,7 +238,7 @@ def delete_owned_bot(user_id: int, bot_id: int) -> None:
             for table in turn_tables():
                 if {'user_id', 'bot_id'}.issubset(cols(table)):
                     remove(table, 'user_id = ? AND bot_id = ?', (uid, bid))
-            for table in ('mybot_transcript_compaction', 'mybot_research_revision', 'mybot_task_approval', 'library_item', 'expert_call', 'mybot_memo', 'mybot_session', 'mybot_history_summary', 'mybot_history_focus', 'route_example', 'mybot_run'):
+            for table in ('mybot_transcript_compaction', 'mybot_research_revision', 'mybot_task_approval', 'invstbot_tool_approval', 'invstbot_approval_policy', 'library_item', 'expert_call', 'mybot_memo', 'mybot_session', 'mybot_history_summary', 'mybot_history_focus', 'route_example', 'mybot_run'):
                 if {'user_id', 'bot_id'}.issubset(cols(table)):
                     remove(table, 'user_id = ? AND bot_id = ?', (uid, bid))
             if 'bot_id' in cols('mybot_memo_config'):

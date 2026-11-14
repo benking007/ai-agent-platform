@@ -279,6 +279,7 @@ def bind_tool_context_args(
         "_research_findings_context",
         "_research_state_context",
         "_research_evidence_context",
+        "_approval_id",
     }
     args = {
         str(key): value
@@ -338,6 +339,9 @@ def bind_tool_context_args(
         args["_schedule_wake"] = view.schedule_wake
         args["_peer_message"] = view.peer_message
         args["_schedule_requeue"] = view.schedule_requeue
+    grant = ctx.get("_tool_approval_grant")
+    if isinstance(grant, dict) and grant.get("tool") == name and grant.get("approval_id"):
+        args["_approval_id"] = int(grant["approval_id"])
     role = str(ctx.get("_agent_role") or "").strip().lower()
     if role:
         args["_agent_role"] = role

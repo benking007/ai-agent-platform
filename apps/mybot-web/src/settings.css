@@ -119,5 +119,7 @@
 .settings-model-list { margin: 12px 0 0; padding: 0; list-style: none; border-top: 1px solid var(--line); }
 .settings-model-list small { overflow-wrap: anywhere; }
 .settings-model-off { color: var(--muted); font-style: normal; font-size: 12px; }
+.settings-model-tag { color: var(--brand-link); font-style: normal; font-size: 12px; }
+.settings-form label.settings-check { display: inline-flex; align-items: center; gap: 8px; color: var(--ink); font-size: 13px; }
 .settings-model-form { margin-top: 12px; padding-top: 16px; border-top: 1px solid var(--line); }
 @media (max-width: 720px) { .settings-provider-head { flex-direction: column; } .settings-model-list .settings-row { flex-direction: column; align-items: flex-start; gap: 8px; padding: 10px 0; } }

@@ -11,11 +11,15 @@ import { automationTheme } from '../../lib/automationTheme.js';
 import { botSkillsApi } from '../../features/skills/api.js';
 import { agreementCount, workAgreementText } from '../../lib/workAgreement.js';
 import { botSharePageText } from '../../lib/botSharePageStrings.js';
+import { approvalText } from '../../lib/approvals.js';
 const loadSkillsDialog = () => import('../../features/skills/SkillsDialog.jsx');
 
 function RowIcon({ kind }) {
   if (kind === 'role') {
     return <span className="manage-row-icon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"><circle cx="12" cy="8" r="4" /><path d="M4 21a8 8 0 0 1 16 0M18 3h4M20 1v4" /></svg></span>;
+  }
+  if (kind === 'approvals') {
+    return <span className="manage-row-icon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round"><path d="M12 3 5 6v5c0 4.5 3 8.5 7 10 4-1.5 7-5.5 7-10V6z" /><path d="m9 12 2 2 4-4" /></svg></span>;
   }
   if (kind === 'shares') {
     return <span className="manage-row-icon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"><circle cx="18" cy="5" r="3" /><circle cx="6" cy="12" r="3" /><circle cx="18" cy="19" r="3" /><path d="m8.6 10.5 6.8-4M8.6 13.5l6.8 4" /></svg></span>;
@@ -81,6 +85,7 @@ export default function BotManageHome() {
   const [skillCount, setSkillCount] = useState(0);
   const [skillsRevision, setSkillsRevision] = useState(0);
   const [scheduleEnabled, setScheduleEnabled] = useState(0);
+  const [approvalPending, setApprovalPending] = useState(0);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState('');
@@ -135,6 +140,16 @@ export default function BotManageHome() {
     };
   }, [botId]);
 
+  useEffect(() => {
+    if (!botId) return undefined;
+    const controller = new AbortController();
+    setApprovalPending(0);
+    mybotsApi.toolApprovals(botId, { signal: controller.signal })
+      .then((data) => { if (!controller.signal.aborted) setApprovalPending(Number(data?.pending_count) || 0); })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [botId]);
+
   useEffect(() => { const controller = new AbortController(); botSkillsApi(botId).list(controller.signal).then((data) => { if (!controller.signal.aborted) setSkillCount(data.enabled_count || 0); }).catch(() => {}); return () => controller.abort(); }, [botId, skillsRevision]);
 
   return (
@@ -186,6 +201,7 @@ export default function BotManageHome() {
           label={t('skills.title')}
           badge={t('skills.count', { count: skillCount })}
         />
+        <ManageRow to={`/${botId}/manage/approvals`} kind="approvals" label={approvalText(language, 'title')} badge={approvalPending ? `${approvalPending} ${approvalText(language, 'pendingLabel')}` : ''} />
         <ManageRow to={`/${botId}/manage/shares`} kind="shares" label={botSharePageText(language, 'title')} />
       </nav>
       <button

@@ -533,6 +533,23 @@ def _research_adapter(run_research):
     return adapter
 
 
+def _announce_model_notice(bridge, notice: str, *, user_id: int, run_id: int | None) -> None:
+    from .agent_types import AgentEvent
+
+    try:
+        bridge(AgentEvent(kind="notice", text=notice, metadata={"kind": "model_fallback"}))
+    except Exception:
+        logger.warning("mybot model notice not streamed", exc_info=True)
+    if run_id is None:
+        return
+    try:
+        from .mybot_progress import record_run_notice
+
+        record_run_notice(int(run_id), int(user_id), notice, kind="model_fallback")
+    except Exception:
+        logger.warning("mybot model notice not persisted run_id=%s", run_id, exc_info=True)
+
+
 async def _execute_light_chat(
     *,
     user_id: int,
@@ -641,7 +658,12 @@ async def _execute_light_chat(
     from .mybot_model_policy import input_tokens_for_effort
     from .mybot_models import resolve_mybot_model
 
-    route = resolve_mybot_model(None, user_id=int(user_id), bot_id=int(bot_id))
+    cleaned_images = [str(item).strip() for item in (image_paths or []) if str(item).strip()]
+    route = resolve_mybot_model(None, user_id=int(user_id), bot_id=int(bot_id),
+                                needs_vision=bool(cleaned_images))
+    notice = getattr(route, "notice", None)
+    if notice:
+        _announce_model_notice(bridge, notice, user_id=int(user_id), run_id=run_id)
     input_token_limit = getattr(route, "input_tokens", None) or input_tokens_for_effort(route.thinking_level)
     # 历史轨优先读主会话 transcript。没有条目时才退回 HistoryPack。
     # 便签是长期偏好，拼在历史后面，两边不互相改写。
@@ -676,6 +698,7 @@ async def _execute_light_chat(
     control.research_prior_state = {}
     control.transcript_budget_state = {"owner": [int(user_id), int(bot_id), run_id],
         "pre_attempted": False, "mid_attempted": False, "records": []}
+    control.approvals_staged = []
     context = control.data
     cleaned_symbols = [item for item in (symbols or []) if str(item).strip()]
     if run_id is not None:
@@ -685,7 +708,6 @@ async def _execute_light_chat(
             pass
     from .mybot_context_metrics import bind_context_audit
     bind_context_audit(context)
-    cleaned_images = [str(item).strip() for item in (image_paths or []) if str(item).strip()]
     if cleaned_images:
         control.image_paths = cleaned_images
     from .mybot_turn_context import attach_turn_context
@@ -735,6 +757,17 @@ async def _execute_light_chat(
             history_messages = ([mybot_history_evidence(fallback_evidence, speaker="HistoryPack 摘录")]
                                 if fallback_evidence else [])
 
+        if run_id is not None:
+            from .invstbot_approvals import RESUME_HINT, resume_observations
+
+            try:
+                decided = await asyncio.to_thread(resume_observations, int(user_id), int(bot_id), int(run_id))
+            except Exception:
+                logger.warning("approval resume observations unavailable run_id=%s", run_id, exc_info=True)
+                decided = []
+            if decided:
+                context["_resume_tool_observations"] = decided
+                system_extra += RESUME_HINT
         intent = classify_research_intent(
             text, history=history_messages, symbols=cleaned_symbols,
             user_turn=turn.user_message,
@@ -765,6 +798,9 @@ async def _execute_light_chat(
         result.usage = combined_usage
     charge_local_turn(int(user_id), route.key, result, run_id, prompt=text)
     answer = str(getattr(result, "answer", "") or "").strip()
+    staged = list(control.approvals_staged or [])
+    if staged and not answer:
+        answer = "这一步需要你先在下方审批卡上批准或拒绝，处理后我会接着完成。"
     if answer:
         status = local_result_status(result)
         shown = public_run_text(answer, status=status, error=str(getattr(result, "error", "") or ""))
@@ -780,6 +816,9 @@ async def _execute_light_chat(
                 bridge.note("internal_diagnostics", "research_revision_persistence_failed")
             elif context.get("_mybot_research_continuity_unlinked"):
                 bridge.note("internal_diagnostics", "research_continuity_unlinked")
+        controller = context.get("_mybot_work_turn")
+        if staged and controller is not None:
+            await asyncio.to_thread(controller.wait_for_approval, staged)
         bridge.publish(_clip(answer))
         return LocalTurnAnswer(_clip(answer), status=status,
             finish_reason=str(getattr(result, "finish_reason", "") or ""),
