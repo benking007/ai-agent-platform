@@ -136,3 +136,9 @@ test('bot edit toggles stay inline and omit peer delivery', () => {
   assert.match(css, /\.manage-toggle input\[type="checkbox"\]/);
   assert.match(css, /\.manage-edit-form input:not\(\[type="checkbox"\]\)/);
 });
+
+test('approval settings route and manage entry', () => {
+  assert.match(app, /path="manage\/approvals" element=\{<ApprovalSettings \/>\}/);
+  assert.match(home, /manage\/approvals/);
+  assert.match(home, /mybotsApi\.toolApprovals/);
+});

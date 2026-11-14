@@ -40,6 +40,7 @@ const zh = {
   historyKind: { create: '创建', regenerate: '再生成', continue: '修改' },
   permission: '按授权使用公开行情、基础分析、公开网页和已配置的只读 MCP。不会读取你的持仓或自选。', generate: '交给 Bot 生成',
   cost: '按实际模型用量扣点；生成或自测失败，退还本次已扣点。打开应用不扣生成点。',
+  costByok: '使用你自己的模型（{model}）生成，不扣积分；费用由你的模型服务商结算。', ownModel: '自带模型',
   refining: '正在理解并整理需求',
   pending: 'Bot 正在制作你的面板', pendingBody: '你可以关闭弹窗，稍后回到应用库查看进度。',
   steps: '生成与自测', stepPrepare: '准备工作区', stepBuild: '生成面板', stepTest: '功能自测', stepVisual: '界面检查',
@@ -76,10 +77,16 @@ const zh = {
   },
   stageSeconds: '{seconds} 秒',
   chatCard: {
-    label: '微投研', createTitle: '新建微投研', editTitle: '修改提议', start: '开始生成', startEdit: '开始修改',
+    label: '微投研', createTitle: '新建微投研', editTitle: '修改应用', start: '开始生成', startEdit: '开始修改',
     proposalNote: '点击后才会开始生成，并按实际用量扣点。', preview: '预览', hidePreview: '收起预览', open: '打开',
     share: '复制分享链接', shareCopied: '链接已复制', shareNeedsPublish: '发布后才能分享', deleted: '这个应用已删除',
     previewUnavailable: '还没有可预览的已保存版本', version: 'v{version}',
+    phaseNotes: {
+      generating: '正在生成，通常需要几分钟，可以继续聊天。', validating: '正在自测和验收…',
+      candidate: '已通过自测，打开后保存为版本。', draft_saved: '已保存为私有草稿，发布后才能分享。',
+      published: '已发布。', failed_retryable: '这次没有通过，打开查看原因并重试；失败不扣点。',
+      failed_terminal: '这次没有通过，打开查看原因。', stopped: '已停止。',
+    },
     phases: {
       drafting: '草稿', generating: '生成中', validating: '验收中', candidate: '待保存', draft_saved: '私有草稿',
       published: '已发布', failed_retryable: '可重试', failed_terminal: '未通过', stopped: '已停止', discarded: '已放弃',
@@ -129,6 +136,7 @@ const en = {
   historyKind: { create: 'Created', regenerate: 'Regenerated', continue: 'Modified' },
   permission: 'Use permitted quotes, basic analysis, public webpages and configured read-only MCP tools. Your holdings and watchlist stay private.', generate: 'Let Bot generate',
   cost: 'Points follow actual model usage. Failed generation or tests refund points charged for this run. Opening an app costs no generation points.',
+  costByok: 'Generated with your own model ({model}); no points are charged. Your model provider bills the usage.', ownModel: 'your model',
   refining: 'Your Bot is refining your request',
   pending: 'Your Bot is building the panel', pendingBody: 'You can close this window and check progress in your app library later.',
   steps: 'Generation and testing', stepPrepare: 'Prepare workspace', stepBuild: 'Build panel', stepTest: 'Functional tests', stepVisual: 'Interface checks',
@@ -165,10 +173,16 @@ const en = {
   },
   stageSeconds: '{seconds}s',
   chatCard: {
-    label: 'Micro research', createTitle: 'New research app', editTitle: 'Suggested change', start: 'Start generating', startEdit: 'Start editing',
+    label: 'Micro research', createTitle: 'New research app', editTitle: 'Editing app', start: 'Start generating', startEdit: 'Start editing',
     proposalNote: 'Nothing runs until you start it; points are charged by actual usage.', preview: 'Preview', hidePreview: 'Hide preview', open: 'Open',
     share: 'Copy share link', shareCopied: 'Link copied', shareNeedsPublish: 'Publish to share', deleted: 'This app was deleted',
     previewUnavailable: 'No saved version to preview yet', version: 'v{version}',
+    phaseNotes: {
+      generating: 'Generating. This usually takes a few minutes; keep chatting.', validating: 'Running tests and acceptance checks…',
+      candidate: 'Passed its tests. Open it to save a version.', draft_saved: 'Saved as a private draft. Publish to share.',
+      published: 'Published.', failed_retryable: 'This run did not pass. Open it to see why and retry; failed runs are free.',
+      failed_terminal: 'This run did not pass. Open it to see why.', stopped: 'Stopped.',
+    },
     phases: {
       drafting: 'Draft', generating: 'Generating', validating: 'Testing', candidate: 'Ready to save', draft_saved: 'Private draft',
       published: 'Published', failed_retryable: 'Can retry', failed_terminal: 'Not passed', stopped: 'Stopped', discarded: 'Discarded',

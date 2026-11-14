@@ -1539,3 +1539,7 @@ MYSQL_TABLES[:0] = list(_routine_webhook_tables)
 from .invstbot_device_push_schema import schema as _invstbot_device_push_schema, TABLES as _invstbot_device_push_tables
 MYSQL_SCHEMA += _invstbot_device_push_schema(mysql=True)
 MYSQL_TABLES[:0] = list(_invstbot_device_push_tables)
+
+from .invstbot_approval_schema import schema as _invstbot_approval_schema, TABLES as _invstbot_approval_tables
+MYSQL_SCHEMA += _invstbot_approval_schema(mysql=True)
+MYSQL_TABLES[:0] = list(_invstbot_approval_tables)

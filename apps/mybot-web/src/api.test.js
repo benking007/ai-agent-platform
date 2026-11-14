@@ -691,3 +691,23 @@ test('mybots update patches icon config', async () => {
     mock.restore();
   }
 });
+
+test('tool approval and approval policy routes', async () => {
+  const mock = withFetch(() => jsonResponse({ ok: true }));
+  try {
+    await mybotsApi.approveToolApproval(7, 5, { remember: true });
+    assert.equal(mock.calls[0].url, '/api/mybots/7/tool-approvals/5/approve');
+    assert.equal(mock.calls[0].options.method, 'POST');
+    assert.match(String(mock.calls[0].options.body), /"remember":true/);
+    await mybotsApi.rejectToolApproval(7, 5);
+    assert.equal(mock.calls[1].url, '/api/mybots/7/tool-approvals/5/reject');
+    await mybotsApi.toolApprovals(7);
+    assert.equal(mock.calls[2].url, '/api/mybots/7/tool-approvals?status=pending');
+    await mybotsApi.approvalPolicy(7);
+    assert.equal(mock.calls[3].url, '/api/mybots/7/approval-policy');
+    await mybotsApi.saveApprovalPolicy(7, { mode: 'ask', allow: [], block: [], external_strict: true });
+    assert.equal(mock.calls[4].options.method, 'PUT');
+  } finally {
+    mock.restore();
+  }
+});

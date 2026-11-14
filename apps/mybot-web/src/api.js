@@ -184,6 +184,23 @@ export const mybotsApi = {
     `/api/mybots/${encodeURIComponent(botId)}/task-approvals/${encodeURIComponent(approvalId)}/cancel`,
     { method: 'POST', body: {} },
   ),
+  approveToolApproval: (botId, approvalId, { remember = false } = {}) => request(
+    `/api/mybots/${encodeURIComponent(botId)}/tool-approvals/${encodeURIComponent(approvalId)}/approve`,
+    { method: 'POST', body: { remember: Boolean(remember) } },
+  ),
+  rejectToolApproval: (botId, approvalId, { remember = false } = {}) => request(
+    `/api/mybots/${encodeURIComponent(botId)}/tool-approvals/${encodeURIComponent(approvalId)}/reject`,
+    { method: 'POST', body: { remember: Boolean(remember) } },
+  ),
+  toolApprovals: (botId, { status = 'pending', signal } = {}) => request(
+    `/api/mybots/${encodeURIComponent(botId)}/tool-approvals?status=${encodeURIComponent(status)}`, { signal },
+  ),
+  approvalPolicy: (botId, { signal } = {}) => request(
+    `/api/mybots/${encodeURIComponent(botId)}/approval-policy`, { signal },
+  ),
+  saveApprovalPolicy: (botId, body) => request(
+    `/api/mybots/${encodeURIComponent(botId)}/approval-policy`, { method: 'PUT', body },
+  ),
   schedules: (botId) => request(`/api/mybots/${encodeURIComponent(botId)}/schedules`),
   memos: (botId, { includeExpired } = {}) => {
     const params = new URLSearchParams();

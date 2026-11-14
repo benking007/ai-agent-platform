@@ -153,6 +153,7 @@ def _model_public(row: dict) -> dict:
         "context_tokens": int(row["context_tokens"]),
         "timeout_sec": int(row["timeout_sec"]),
         "enabled": bool(row["enabled"]),
+        "supports_vision": bool(row.get("supports_vision") or 0),
     }
 
 
@@ -233,6 +234,7 @@ class ModelCreate(BaseModel):
     context_tokens: int = Field(DEFAULT_CONTEXT_TOKENS, ge=4096, le=2_000_000)
     timeout_sec: int = Field(DEFAULT_TIMEOUT_SEC, ge=5, le=600)
     enabled: bool = True
+    supports_vision: bool = False
 
 
 class ModelUpdate(BaseModel):
@@ -242,6 +244,7 @@ class ModelUpdate(BaseModel):
     context_tokens: int | None = Field(None, ge=4096, le=2_000_000)
     timeout_sec: int | None = Field(None, ge=5, le=600)
     enabled: bool | None = None
+    supports_vision: bool | None = None
 
 
 class ModelChoice(BaseModel):
@@ -378,11 +381,12 @@ def create_model(user_id: int, provider_id: int, body: ModelCreate) -> dict:
             raise HTTPException(409, f"每个提供商最多配置 {MAX_MODELS_PER_PROVIDER} 个模型")
         cur = conn.execute(
             "INSERT INTO user_llm_model (user_id, provider_id, label, model_name, max_tokens, "
-            "context_tokens, timeout_sec, enabled, created_at, updated_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "context_tokens, timeout_sec, enabled, supports_vision, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 int(user_id), int(provider_id), label, model_name, int(body.max_tokens),
-                int(body.context_tokens), int(body.timeout_sec), 1 if body.enabled else 0, now, now,
+                int(body.context_tokens), int(body.timeout_sec), 1 if body.enabled else 0,
+                1 if body.supports_vision else 0, now, now,
             ),
         )
         return _model_public(_owned_model(conn, user_id, int(cur.lastrowid)))
@@ -400,6 +404,8 @@ def update_model(user_id: int, model_id: int, body: ModelUpdate) -> dict:
             fields[name] = int(value)
     if body.enabled is not None:
         fields["enabled"] = 1 if body.enabled else 0
+    if body.supports_vision is not None:
+        fields["supports_vision"] = 1 if body.supports_vision else 0
     with get_conn() as conn:
         _owned_model(conn, user_id, model_id)
         if fields:
@@ -450,7 +456,7 @@ def set_bot_model(user_id: int, bot_id: int, model_id: int | None) -> dict:
 def _usable_model(conn, user_id: int, model_id: int) -> dict | None:
     row = conn.execute(
         "SELECT m.id, m.user_id, m.label, m.model_name, m.max_tokens, m.context_tokens, "
-        "m.timeout_sec, p.kind, p.base_url, p.api_key_enc "
+        "m.timeout_sec, m.supports_vision, p.kind, p.base_url, p.api_key_enc "
         "FROM user_llm_model m JOIN user_llm_provider p "
         "ON p.id = m.provider_id AND p.user_id = m.user_id "
         "WHERE m.id = ? AND m.user_id = ? AND m.enabled = 1",
@@ -500,7 +506,26 @@ def _route_info(model: dict) -> dict:
         "label": model["label"],
         "model_name": model["model_name"],
         "context_tokens": int(model["context_tokens"]),
+        "supports_vision": bool(model.get("supports_vision") or 0),
     }
+
+
+def helper_model_key(
+    user_id: int | None,
+    bot_id: int | None = None,
+    *,
+    fallback: str,
+    needs_vision: bool = False,
+) -> str:
+    """Model key for an auxiliary call (summary, draft, review…) made on behalf of a user.
+
+    The user's BYOK choice wins exactly as for a turn; without one, or when the
+    call carries images the BYOK model cannot read, ``fallback`` is used.
+    """
+    info = resolve_user_model(user_id, bot_id)
+    if not info or (needs_vision and not info["supports_vision"]):
+        return fallback
+    return str(info["key"])
 
 
 def load_runtime_row(key: str) -> dict:

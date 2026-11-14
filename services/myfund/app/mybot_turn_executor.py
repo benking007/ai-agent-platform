@@ -375,7 +375,11 @@ class TurnExecutor:
         finally:
             reset_external_io(io_token)
         from .agent_summary import _tool_result_failed
-        status = ("failed" if read_only else "uncertain") if _tool_result_failed(result[0]) else "succeeded"
+        from .invstbot_approvals import gate_result_not_executed
+        status = "succeeded"
+        if _tool_result_failed(result[0]):
+            # A call held or refused by the approval gate never reached the tool.
+            status = "failed" if read_only or gate_result_not_executed(result[0]) else "uncertain"
         self.controller.record_tool_result(binding, name=name, arguments=arguments, result=result[0], status=status, action_id=action_id,
                                            metadata={"schema_hash": schema_hash, "read_only": read_only, "started_at": started_at,
                                                      "completed_at": time.time(), "duration_ms": round((time.monotonic() - started_mono) * 1000, 1)})

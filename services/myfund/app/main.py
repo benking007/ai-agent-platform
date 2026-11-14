@@ -68,6 +68,7 @@ from .models import router as models_router
 from .mybot_models import router as mybot_models_router
 from .user_llm import router as user_llm_router
 from .mybot import router as mybot_router
+from .invstbot_approvals_api import router as invstbot_approvals_router
 from .routine_webhooks import public_router as routine_hooks_router
 from .routine_webhooks import router as routine_webhooks_router
 from .mybot_page_shares import router as mybot_page_shares_router
@@ -650,6 +651,7 @@ INVSTBOT_ROUTES: tuple[tuple[APIRouter, str], ...] = (
     (mybot_router, ""),
     (routine_webhooks_router, ""),
     (routine_hooks_router, ""),
+    (invstbot_approvals_router, ""),
     (mybot_page_shares_router, ""),
     (micro_research_router, ""),
     (mybot_search_router, ""),

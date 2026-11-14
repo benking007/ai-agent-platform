@@ -1370,3 +1370,6 @@ SCHEMA += _routine_webhook_schema()
 
 from .invstbot_device_push_schema import schema as _invstbot_device_push_schema
 SCHEMA += _invstbot_device_push_schema()
+
+from .invstbot_approval_schema import schema as _invstbot_approval_schema
+SCHEMA += _invstbot_approval_schema()

@@ -101,7 +101,8 @@ def send_outcomes(
             else:
                 if content not in summaries:
                     summaries[content] = summarize_notification(
-                        content, user_id=user_id, run_id=run_id
+                        content, user_id=user_id, run_id=run_id,
+                        bot_id=task.get("bot_id"),
                     )
                 body = summaries[content]
             if use_output:
