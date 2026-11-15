@@ -295,11 +295,12 @@ def recoverable_coding_sessions(now=None):
     """Internal recovery inventory; never return worker tokens or state bodies."""
     stamp = format_utc_storage(utc_now() if now is None else now)
     with get_conn() as conn:
+        from .mybot_internal import legacy_micro_predicate
         rows = conn.execute("SELECT r.id,r.app_id,r.user_id FROM micro_research_run r "
                             "JOIN micro_research_app a ON a.id=r.app_id "
                             "JOIN micro_research_session s ON s.run_id=r.id "
                             "WHERE r.status='running' AND a.deleted_at IS NULL "
-                            "AND s.lease_expires_at<=? AND s.deadline>? LIMIT 100", (stamp, stamp)).fetchall()
+                            "AND s.lease_expires_at<=? AND s.deadline>? AND "+legacy_micro_predicate(conn)+" LIMIT 100", (stamp, stamp)).fetchall()
         return [{"run_id": row["id"], "app_id": row["app_id"], "user_id": row["user_id"]} for row in rows]
 
 

@@ -84,7 +84,8 @@ from .uploads import (
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/api/mybots", tags=["mybot"])
+from .mybot_internal import reject_internal_actor,public_bot_predicate,internal_actor
+router = APIRouter(prefix="/api/mybots", tags=["mybot"],dependencies=[Depends(reject_internal_actor)])
 
 _ANSWER_LIMIT = 200_000
 _ERROR_LIMIT = 800
@@ -251,7 +252,7 @@ def _latest_reply_map(conn, user_id: int, bot_id: int | None = None) -> dict[int
         "SELECT r.bot_id, r.answer FROM mybot_run r "
         "JOIN ("
         " SELECT bot_id, MAX(id) AS id FROM mybot_run "
-        " WHERE user_id = ? AND answer IS NOT NULL AND TRIM(answer) <> ''"
+        " WHERE user_id = ? AND answer IS NOT NULL AND TRIM(answer) <> '' AND COALESCE(origin,'')<>'microapp_build'"
     )
     params: list = [int(user_id)]
     if bot_id is not None:
@@ -469,6 +470,7 @@ def _plans_for_run_page(uid: int, bid: int, rows: list) -> dict:
 
 
 def _own_bot(conn, user_id: int, bot_id: int):
+    if internal_actor(conn,bot_id):raise HTTPException(status_code=404,detail='bot 不存在')
     row = conn.execute(
         "SELECT * FROM mybot WHERE id = ? AND user_id = ?",
         (int(bot_id), int(user_id)),
@@ -483,7 +485,7 @@ def list_bots(user: dict = Depends(get_current_user)):
     uid = _user_id(user)
     with get_conn() as conn:
         rows = conn.execute(
-            "SELECT * FROM mybot WHERE user_id = ? ORDER BY id",
+            "SELECT * FROM mybot WHERE user_id = ? AND "+public_bot_predicate(conn)+" ORDER BY id",
             (uid,),
         ).fetchall()
         replies = _latest_reply_map(conn, uid)
@@ -756,7 +758,7 @@ def _select_run_page(conn, bot_id: int, user_id: int, limit: int, before_id: int
     """一页 run：倒序 LIMIT 走 idx_mybot_run_bot，多取 1 行判断更早历史，再反转成升序。"""
 
     page_size = _clamp_run_limit(limit)
-    clauses = ["bot_id = ?", "user_id = ?"]
+    clauses = ["bot_id = ?", "user_id = ?", "COALESCE(origin,'')<>'microapp_build'"]
     params: list = [int(bot_id), int(user_id)]
     if before_id is not None:
         clauses.append("id < ?")

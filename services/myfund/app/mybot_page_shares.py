@@ -116,6 +116,8 @@ def _metadata(row) -> dict:
 
 
 def _own_bot(conn, user_id: int, bot_id: int) -> None:
+    from .mybot_internal import internal_actor
+    if internal_actor(conn,bot_id):raise HTTPException(404,'bot 不存在')
     row = conn.execute(
         "SELECT id FROM mybot WHERE id = ? AND user_id = ?", (bot_id, user_id),
     ).fetchone()

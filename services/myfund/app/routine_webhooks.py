@@ -37,7 +37,8 @@ from .time_semantics import format_utc_storage, utc_now
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/api/mybots", tags=["routines"])
+from .mybot_internal import reject_internal_actor
+router = APIRouter(prefix="/api/mybots", tags=["routines"],dependencies=[Depends(reject_internal_actor)])
 public_router = APIRouter(prefix="/api/hooks", tags=["routines"])
 
 TS_HEADER = "x-invstbot-timestamp"

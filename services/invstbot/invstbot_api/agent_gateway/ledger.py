@@ -309,7 +309,10 @@ class ModelAttemptLedger:
         if final_input_tokens < 1: raise ValueError("final projection must contain input")
         with transaction_scope() as conn:
             root=controller._guard(conn)
+            from .microapp_tools import guard_micro_model
+            micro_domain=guard_micro_model(conn,controller,root)
             _active_execution(conn,controller,execution_id)
+            if micro_domain:return
             if root["phase"] == "finalizing":
                 raise LedgerConflict("research projection cannot reopen finalization")
             account=_account_lock(conn,controller.user_id)
@@ -363,6 +366,8 @@ class ModelAttemptLedger:
         result = None
         with transaction_scope() as conn:
             root = controller._guard(conn)  # Bot -> Run -> WorkTurn locks.
+            from .microapp_tools import guard_micro_model
+            guard_micro_model(conn,controller,root)
             execution=_active_execution(conn, controller, execution_id)
             child=bool(getattr(controller,"_harness_child_execution_id",None))
             if child and (stage!="child" or budget_phase!="research"):raise LedgerConflict("child only permits research child stage")
@@ -385,6 +390,7 @@ class ModelAttemptLedger:
                 return _receipt(existing)
             _assert_byok(conn, model_key, controller.user_id)
             _assert_byok(conn, final_model_key, controller.user_id)
+            micro_domain=guard_micro_model(conn,controller,root,model_call_id=model_call_id,execution_id=execution_id,input_tokens=input_tokens,output_tokens=max_output_tokens,stage=stage)
             if child and (hold is None or hold["status"]!="held"):
                 raise LedgerConflict("child requires an already funded root final hold")
             if hold is None:
@@ -426,7 +432,7 @@ class ModelAttemptLedger:
                     native_step = step["native_step"]
                 ticket = budget.reserve_attempt(step_id=native_step, input_tokens=input_tokens,
                     max_output_tokens=max_output_tokens, model=model_key, final=final,
-                    final_input_tokens=None if child else final_input_tokens)
+                    final_input_tokens=None if child or micro_domain else final_input_tokens)
                 native = view.state["attempts"][ticket["attempt_id"]]
                 pricing = prices[model_key]
                 held = _reserve_priced(pricing, native["reserved_input"], native["reserved_output"])
@@ -444,7 +450,10 @@ class ModelAttemptLedger:
                 spendable=max(0,account["balance"]-account["reserved"])
                 if rejection is None and held>spendable:rejection=points.InsufficientPointsError("child must preserve root final hold")
             elif protected:
-                hold["required_points"] = _final_points(hold, view.state)
+                # Native micro-app delivery is a trusted sealed workspace,
+                # without a separate final-model call. Charge every real coding
+                # or vision attempt, but reserve no hypothetical chat answer.
+                hold["required_points"] = 0 if micro_domain else _final_points(hold, view.state)
                 available = max(0, account["balance"] - account["reserved"])
                 increase = min(max(0, hold["required_points"] - old_final_hold), available)
                 hold["held_points"] += increase
@@ -491,6 +500,8 @@ class ModelAttemptLedger:
         identity = self._accounting_identity(http_attempt_id)
         with transaction_scope() as conn:
             root = controller._guard(conn)
+            from .microapp_tools import guard_micro_model
+            guard_micro_model(conn,controller,root)
             execution=_active_execution(conn, controller, identity["execution_id"])
             if getattr(controller,"_harness_child_execution_id",None) and (identity["stage"]!="child" or identity["budget_phase"]!="research"):
                 raise LedgerConflict("child attempt phase invalid")
@@ -505,6 +516,7 @@ class ModelAttemptLedger:
                 raise LedgerConflict("reserved attempt belongs to a closed budget phase")
             if row["status"] != "reserved":
                 return False
+            guard_micro_model(conn,controller,root,model_call_id=row["model_call_id"],execution_id=row["execution_id"],input_tokens=0,output_tokens=0,stage=row["stage"],check_counts=False)
             view=_BudgetView(json.loads(root["budget_json"] or "{}"),controller.fencing_token)
             budget=TurnBudget(view,limits=configured_limits(),clock=self.clock)
             if budget.remaining_seconds(final=row["budget_phase"]=="final")<=0:

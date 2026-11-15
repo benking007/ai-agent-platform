@@ -22,7 +22,8 @@ from .invstbot_approvals import (
     save_policy,
 )
 
-router = APIRouter(prefix="/api/mybots", tags=["approvals"])
+from .mybot_internal import reject_internal_actor
+router = APIRouter(prefix="/api/mybots", tags=["approvals"],dependencies=[Depends(reject_internal_actor)])
 
 
 class ApprovalPolicyIn(BaseModel):

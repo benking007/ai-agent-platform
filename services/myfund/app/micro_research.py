@@ -103,7 +103,10 @@ def get_app(app_id: str, user: CurrentUser, response: Response):
 
 async def start_generation(uid: int, app_id: str, *, prompt: str | None = None, instruction: str | None = None,
                            base_run_id: str | None = None, base_version: int | None = None, actor=None) -> dict:
-    from .service_role import current_role
+    from .service_role import current_role,admit_microapp
+    native=await asyncio.to_thread(admit_microapp,actor or {'id':uid},app_id,prompt=prompt,instruction=instruction,base_run_id=base_run_id,base_version=base_version)
+    if native is not None:return native
+    if current_role()=='gateway':raise HTTPException(403,'该操作暂未开放')
     if current_role()=="api":
         from .db import transaction_scope
         from .service_commands import enqueue_micro
@@ -153,7 +156,16 @@ async def resume(app_id: str, run_id: str, user: CurrentUser, response: Response
     uid = int(user["id"])
     if not await asyncio.to_thread(store.coding_session_resumable, uid, app_id, run_id):
         raise HTTPException(409, "当前任务不可恢复，可能仍在运行或已经完成")
-    from .service_role import current_role
+    from .service_role import current_role,admit_microapp
+    native=await asyncio.to_thread(admit_microapp,user,app_id,run_id=run_id)
+    if native is not None:
+        _private(response)
+        return {'run':native}
+    def pinned_native():
+        from .mybot_internal import native_micro_bound
+        with store.get_conn() as conn:return native_micro_bound(conn,run_id)
+    if await asyncio.to_thread(pinned_native):raise HTTPException(503,'应用服务暂时不可用，请稍后恢复')
+    if current_role()=='gateway':raise HTTPException(403,'该操作暂未开放')
     if current_role()=="api":
         from .service_commands import enqueue_micro
         await asyncio.to_thread(enqueue_micro,user,app_id,run_id)
@@ -196,14 +208,22 @@ def stop(app_id: str, run_id: str, user: CurrentUser, response: Response):
     from .points import _user_account_lock
     _private(response)
     uid = int(user["id"])
+    from .mybot_internal import native_micro_bound,native_micro_accounting
+    with store.get_conn() as conn:
+        store._own(conn,uid,app_id)
+        store._run(conn,uid,app_id,run_id)
+        native=native_micro_bound(conn,run_id)
+    def settle():
+        if not native:return refund_generation(uid,run_id)
+        with store.get_conn() as conn:return native_micro_accounting(conn,run_id)['billing']
     with _user_account_lock(uid):
         try:
-            run = store.stop_run(uid, app_id, run_id, lambda: refund_generation(uid, run_id))
+            run = store.stop_run(uid, app_id, run_id, settle)
         except HTTPException:
             raise
         except Exception:
             # Persist the stop fence even if the ledger is temporarily down.
-            run = store.stop_run(uid, app_id, run_id, lambda: {"status": "refund_pending"})
+            run = store.stop_run(uid, app_id, run_id, lambda: {"status": "usage_pending","billing_owner":"model_proxy_attempt_v1"} if native else {"status":"refund_pending"})
     return {"run": run}
 
 

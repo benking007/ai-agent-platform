@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "app_id": "micro_app_1",
+  "run_id": "micro_run_1",
+  "domain_epoch": 1,
+  "base_version": null,
+  "base_run_id": null,
+  "base_artifact_hash": null,
+  "mode": "create",
+  "vision_mode": "advisory",
+  "max_repairs": 3,
+  "original_prompt": "生成可交互的行情面板",
+  "instruction": "先整理需求、验收，再实现和测试"
+}

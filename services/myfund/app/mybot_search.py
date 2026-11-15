@@ -143,6 +143,10 @@ def search_collections(conn, uid: int, *, query: str, kind: str, offset: int, li
                    "WHERE l.user_id=? AND l.source != 'artifact'")
         else:
             sql = "SELECT w.id,w.symbol,w.name,w.type,w.market,w.exchange,w.group_id,w.created_at FROM watchlist_item w WHERE w.user_id=?"
+        if category in {'bot','analysis','library'}:
+            from .mybot_internal import public_bot_predicate
+            sql+=' AND '+public_bot_predicate(conn,'b')
+        if category=='analysis':sql+=" AND COALESCE(r.origin,'')<>'microapp_build'"
         alias = {"bot": "b", "analysis": "r", "library": "l", "product": "w"}[category]
         rank_query = category == "analysis" and bool(query.strip())
         if rank_query:
@@ -211,7 +215,7 @@ def analysis(run_id: int, user: dict = Depends(get_current_user)):
             "SELECT r.id,r.bot_id,r.status,SUBSTR(r.user_message,1,500) AS title,"
             "SUBSTR(r.answer,1,200001) AS answer FROM mybot_run r "
             "JOIN mybot b ON b.id=r.bot_id AND b.user_id=r.user_id "
-            "WHERE r.id=? AND r.user_id=? AND r.status IN ('succeeded','partial','failed','cancelled','expired')",
+            "WHERE r.id=? AND r.user_id=? AND r.status IN ('succeeded','partial','failed','cancelled','expired') AND COALESCE(r.origin,'')<>'microapp_build'",
             (run_id, uid),
         ).fetchone()
         if row is None:

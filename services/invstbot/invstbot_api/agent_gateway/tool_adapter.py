@@ -13,10 +13,12 @@ from .model_proxy import ModelProxy
 LEGACY_AGENT_TOOLS=frozenset({"dispatch_subagent","ifund_ai_analyze","fund_ai_analyze"})
 
 
-def validate_execution_path(name,arguments=None):
+def validate_execution_path(name,arguments=None,claims=None):
     if name in LEGACY_AGENT_TOOLS:raise GatewayError("LEGACY_AGENT_UNAVAILABLE",403)
     if name=="micro_app_card" and arguments is not None and arguments.get("intent","show")!="show":
-        raise GatewayError("MICROAPP_NATIVE_BUILD_UNAVAILABLE",403)
+        from invstbot_api.harness.microapp_store import microapp_enabled_for
+        if not claims or claims.get("child_id") or not microapp_enabled_for(int(claims["user_id"])):
+            raise GatewayError("MICROAPP_NATIVE_BUILD_UNAVAILABLE",403)
 
 
 class PlatformToolAdapter:
@@ -25,7 +27,8 @@ class PlatformToolAdapter:
     Sync DB inside legacy handlers cannot block the public/control HTTP loop.
     This adapter never calls ToolSpec.handler directly.
     """
-    def __init__(self):
+    def __init__(self,store=None):
+        self._micro_store=store
         self._loop=None;self._thread=None;self._ready=threading.Event();self._guard=threading.Lock()
 
     def _ensure_loop(self):
@@ -52,7 +55,15 @@ class PlatformToolAdapter:
         self.component_status=await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(register(),self._loop))
         return self.component_status
 
-    def describe(self,name):
+    def describe_for_execution(self,claims,name):
+        from invstbot_api.harness.microapp_store import microapp_enabled_for
+        native=bool(name=="micro_app_card" and not claims.get("child_id") and microapp_enabled_for(int(claims["user_id"])))
+        return self.describe(name,_native_card=True) if native else self.describe(name)
+
+    def describe(self,name,*,_native_card=False):
+        if name.startswith("invstbot_"):
+            from .microapp_tools import MicroappTools
+            return MicroappTools.describe(name)
         from app import agent_tools
         from app.mybot_research_state import register_research_tools
         register_research_tools()
@@ -62,7 +73,9 @@ class PlatformToolAdapter:
         spec=agent_tools.TOOL_REGISTRY.get(name)
         if spec is None:raise GatewayError("CAPABILITY_DENIED",403)
         parameters=copy.deepcopy(spec.schema.get("parameters",spec.schema));description=spec.description
-        if name=="micro_app_card":
+        if name=="micro_app_card" and _native_card:
+            description="展示已有应用，或按用户明确要求通过独立原生执行服务创建/修改同一微投研应用。按真实模型用量计费；不自动发布。"
+        if name=="micro_app_card" and not _native_card:
             parameters["properties"]["intent"]["enum"]=["show"]
             parameters["properties"].pop("prompt",None);parameters["properties"].pop("title",None)
             parameters["required"]=["intent","app_id"]
@@ -71,10 +84,18 @@ class PlatformToolAdapter:
                 "read_only":spec.access=="read","parallel_safe":spec.access=="read" and name not in {"research_record_findings","research_calculate_model","research_state_read"},"approval_required":spec.access!="read"}
 
     async def execute(self,claims,call,capabilities,input_snapshot,prior_context):
-        validate_execution_path(call["tool"],call["arguments"])
+        if call["tool"].startswith("invstbot_"):
+            from .microapp_tools import MicroappTools
+            from .store import GatewayStore
+            self._ensure_loop()
+            future=asyncio.run_coroutine_threadsafe(MicroappTools(self._micro_store or GatewayStore()).execute(claims,call,capabilities,input_snapshot,prior_context),self._loop)
+            try:return await asyncio.wrap_future(future)
+            except asyncio.CancelledError:
+                future.cancel();raise
+        validate_execution_path(call["tool"],call["arguments"],claims)
         if claims.get("child_id"):
             if capabilities["profile"]!="subagent_slice":raise GatewayError("CAPABILITY_DENIED",403)
-            validate_tool(self,call,capabilities)
+            validate_tool(self,call,capabilities,claims=claims)
         self._ensure_loop()
         async def invoke():
             from app.agent_runtime import _run_handler
@@ -139,10 +160,10 @@ class PlatformToolAdapter:
             await asyncio.to_thread(self._thread.join,5)
 
 
-def validate_tool(adapter,call,capabilities):
+def validate_tool(adapter,call,capabilities,*,claims=None):
     from jsonschema import Draft202012Validator
     from referencing import Registry
-    validate_execution_path(call["tool"],call["arguments"])
+    validate_execution_path(call["tool"],call["arguments"],claims)
     if capabilities["profile"]=="subagent_slice":
         from .contract import control_tool_schemas
         if call["tool"] in set(control_tool_schemas())|set(LEGACY_AGENT_TOOLS)|{"micro_app_card","dispatch_slice","join_child"}:
@@ -153,7 +174,9 @@ def validate_tool(adapter,call,capabilities):
     try:Draft202012Validator(allowed["parameters"],registry=Registry()).validate(call["arguments"])
     except Exception as exc:raise GatewayError("SCHEMA_INVALID",422) from exc
     if any(key.startswith("_") for key in call["arguments"]):raise GatewayError("CAPABILITY_DENIED",403)
-    actual=adapter.describe(call["tool"])
+    actual=adapter.describe_for_execution(claims,call["tool"]) if claims is not None and hasattr(adapter,"describe_for_execution") else adapter.describe(call["tool"])
+    if (call["tool"]=="micro_app_card" and call["arguments"].get("intent","show")=="show" and digest(actual["parameters"])!=digest(allowed["parameters"])):
+        actual=adapter.describe(call["tool"])
     if digest(actual["parameters"])!=digest(allowed["parameters"]):raise GatewayError("TOOL_SCHEMA_CHANGED")
     if allowed["read_only"] and not actual["read_only"]:raise GatewayError("CAPABILITY_DENIED",403)
     if allowed["parallel_safe"] and not actual.get("parallel_safe",actual["read_only"]):raise GatewayError("CAPABILITY_DENIED",403)

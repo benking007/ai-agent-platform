@@ -23,6 +23,15 @@ class EngineConflict(ValueError):
         super().__init__(code)
 
 
+def _private_microapp(conn,run_id):
+    import sqlite3
+    try:row=conn.execute('SELECT origin FROM mybot_run WHERE id=?',(int(run_id),)).fetchone()
+    except sqlite3.OperationalError as exc:
+        if (exc.args and exc.args[0]==1054) or 'no such column: origin' in str(exc).lower():return False
+        raise
+    return bool(row and row['origin']=='microapp_build')
+
+
 def engine_schema(mysql=False):
     text = "LONGTEXT" if mysql else "TEXT"
     collate = " COLLATE utf8mb4_bin" if mysql else ""
@@ -289,19 +298,21 @@ ORDER BY t.created_at,t.run_id LIMIT ?
     def _head(conn, binding):
         row = conn.execute("SELECT * FROM invstbot_engine_public_head WHERE run_id=?" + _suffix(conn), (binding["run_id"],)).fetchone()
         if row:
-            return dict(row)
+            return dict(row,_private=_private_microapp(conn,binding['run_id']))
         conn.execute("INSERT INTO invstbot_engine_public_head(run_id,user_id,bot_id,source_execution_id,draft_text,published_text,updated_at) VALUES(?,?,?,?,'','',?)",
                      (binding["run_id"], binding["user_id"], binding["bot_id"], binding["execution_id"], format_utc_storage()))
-        return dict(conn.execute("SELECT * FROM invstbot_engine_public_head WHERE run_id=?", (binding["run_id"],)).fetchone())
+        return dict(conn.execute("SELECT * FROM invstbot_engine_public_head WHERE run_id=?", (binding["run_id"],)).fetchone(),_private=_private_microapp(conn,binding['run_id']))
 
     @staticmethod
     def _public(conn, head, body):
+        if head.get('_private'):return
         head["last_seq"] += 1
         body = dict(body, seq=head["last_seq"])
         conn.execute("INSERT INTO invstbot_engine_public_event(run_id,seq,payload_json,created_at) VALUES(?,?,?,?)",
                      (head["run_id"], head["last_seq"], _json(body), format_utc_storage()))
 
     def _publish_answer(self, conn, head, *, complete=False):
+        if head.get('_private'):return
         from app.mybot_public_delivery import public_run_text
         draft = head["draft_text"]
         # Do not expose an incomplete diagnostic sentence between token chunks.
@@ -427,6 +438,9 @@ ORDER BY t.created_at,t.run_id LIMIT ?
 
     def commit_public_terminal(self, conn, binding, *, answer, status, failure_code=None):
         head = self._head(conn, binding)
+        if head.get('_private'):
+            conn.execute('UPDATE invstbot_engine_public_head SET closed=1,updated_at=? WHERE run_id=?',(format_utc_storage(),binding['run_id']))
+            return
         head["draft_text"] = answer
         self._publish_answer(conn, head, complete=True)
         payload = {"kind": "done", "status": status, "answer": head["published_text"], "error": ""}
@@ -438,6 +452,7 @@ ORDER BY t.created_at,t.run_id LIMIT ?
                      (head["last_seq"], head["draft_text"], head["published_text"], format_utc_storage(), binding["run_id"]))
 
     def _compact_public(self, conn, head):
+        if head.get('_private'):return
         count = conn.execute("SELECT COUNT(*) AS n FROM invstbot_engine_public_event WHERE run_id=?", (head["run_id"],)).fetchone()["n"]
         if count < 1024:
             return
@@ -472,6 +487,9 @@ ORDER BY t.created_at,t.run_id LIMIT ?
                      (format_utc_storage(),binding["execution_id"]))
 
     def _fail_root_locked(self,conn,binding,state,reason):
+        if _private_microapp(conn,binding['run_id']):
+            from .microapp_worker import MicroAppDomain
+            return MicroAppDomain(None,self).fail(conn,binding['run_id'],reason)
         from app.mybot_public_delivery import public_run_text
         from app.mybot_user_event_store import persist_finished
         from app.mybot_output_badcase import record_mybot_output_badcase
@@ -569,6 +587,7 @@ ORDER BY t.created_at,t.run_id LIMIT ?
             return None
         if pin["runtime_backend"]!="agim":
             raise EngineConflict("PROTOCOL_UNSUPPORTED")
+        if _private_microapp(conn,run_id):raise EngineConflict('CAPABILITY_DENIED')
         head = conn.execute("SELECT last_seq,closed FROM invstbot_engine_public_head WHERE run_id=?", (int(run_id),)).fetchone()
         if not head:
             return None

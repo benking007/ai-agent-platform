@@ -29,6 +29,8 @@ def decode_agreement(raw):
 
 def owned_agreement(uid, bid):
     with get_conn() as conn:
+        from .mybot_internal import internal_actor
+        if internal_actor(conn,bid):raise HTTPException(404,'Bot not found')
         row = conn.execute(
             "SELECT * FROM mybot WHERE id=? AND user_id=?", (bid, uid)
         ).fetchone()

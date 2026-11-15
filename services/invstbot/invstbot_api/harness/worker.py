@@ -51,12 +51,15 @@ class HarnessWorker:
         self.owner = "control_" + uuid.uuid4().hex
         self.monitors = {}
         self.checked_pools = set()
+        self.pool_features={}
         self.pool_failures = {}
         self.monitor_retry_after = {}
         self.monitor_failures = {}
         self.stopping = False
         self.terminal_acceptor = terminal_acceptor or self.accept_terminal
         self.child_supervisor=child_supervisor
+        from .microapp_worker import MicroAppDomain
+        self.microapp=MicroAppDomain(self.gateway,self.store)
 
     @classmethod
     def from_environment(cls, settings):
@@ -101,7 +104,9 @@ class HarnessWorker:
         if name in self.pool_failures:
             raise HarnessTransportError(self.pool_failures[name],status=422)
         if name not in self.checked_pools:
-            try:await client.capabilities()
+            try:
+                capabilities=await client.capabilities()
+                self.pool_features[name]=set((capabilities or {}).get('features',[]))
             except (HarnessTransportError,ValueError) as exc:
                 code=getattr(exc,"code","SCHEMA_INVALID")
                 if code in _PROTOCOL_FAILURES:self.pool_failures[name]=code
@@ -127,6 +132,11 @@ class HarnessWorker:
                 elif row["kind"] == "ack":
                     await client.ack(body["execution_id"],body["acked_seq"])
                 else:
+                    from .microapp_store import get_micro_binding
+                    def micro():
+                        with get_conn() as conn:return get_micro_binding(conn,row['run_id'])
+                    if await asyncio.to_thread(micro) and 'microapp-executions' not in self.pool_features.get(name,set()):
+                        raise EngineConflict('PROTOCOL_UNSUPPORTED')
                     auth = await asyncio.to_thread(self._authorization, row["execution_id"])
                     if auth is None:
                         # A user may cancel while a create is still in outbox.
@@ -177,7 +187,9 @@ class HarnessWorker:
             pool_name=next(name for name,item in self.settings.pools.items() if item==endpoint)
             if pool_name in self.pool_failures:
                 raise EngineConflict(self.pool_failures[pool_name])
-            return self.builder.prepare(ctrl, endpoint, pin["runtime_version"])
+            from .microapp_store import get_micro_binding
+            with get_conn() as conn:micro=get_micro_binding(conn,rid)
+            return (self.microapp.builder if micro else self.builder).prepare(ctrl, endpoint, pin["runtime_version"])
         except Exception as exc:
             # Preparation performs no external I/O. Release the claim, retaining
             # the accepted request and its immutable engine pin for a retry.
@@ -188,6 +200,11 @@ class HarnessWorker:
                 or getattr(exc, "sqlite_errorcode", None) in {sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED})
             retry = (isinstance(exc, EngineConflict) and exc.code == "SESSION_CONFLICT") or retry_db
             if not retry:
+                from .microapp_store import get_micro_binding
+                with get_conn() as conn:micro=get_micro_binding(conn,rid)
+                if micro:
+                    with transaction_scope() as conn:self.microapp.fail(conn,rid,getattr(exc,'code','PREPARATION_FAILED'))
+                    return {'preparation_failed':True,'callbacks':[],'controllers':[]}
                 from app.mybot import _finish_run
                 from app.mybot_turn_context import bind_turn_controller, reset_turn_controller
                 callbacks = []
@@ -212,6 +229,7 @@ class HarnessWorker:
 
     async def reconcile_once(self):
         from invstbot_api.agent_gateway.ledger import ModelAttemptLedger
+        await asyncio.to_thread(self.microapp.reconcile)
         for root in await asyncio.to_thread(self.store.terminal_final_holds):
             await asyncio.to_thread(ModelAttemptLedger().release_final_hold,root["user_id"],root["bot_id"],root["run_id"])
         await asyncio.to_thread(self.store.recover_expired)
@@ -273,6 +291,9 @@ class HarnessWorker:
         b = context["binding"]
         ctrl = TurnController(b["user_id"], b["bot_id"], b["run_id"], b["execution_owner"], b["fencing_token"])
         ctrl.heartbeat(lease_seconds=60)
+        from .microapp_store import get_micro_binding
+        with get_conn() as conn:micro=get_micro_binding(conn,b['run_id'])
+        if micro:self.microapp.store.renew(b['run_id'])
         context = self.store.execution_context(execution_id)
         auth = self._authorization(execution_id)
         if auth is None:
@@ -389,6 +410,9 @@ class HarnessWorker:
                 log.exception("harness completion follow-up failed callback=%s", getattr(callback, "__name__", "callback"))
 
     def accept_terminal(self, conn, binding, terminal, *, ctrl, callbacks):
+        from .microapp_store import get_micro_binding
+        if get_micro_binding(conn,ctrl.run_id):
+            return self.microapp.accept(conn,binding,terminal,ctrl)
         from app.mybot import _finish_run
         from app.mybot_turn_context import bind_turn_controller, reset_turn_controller
         from invstbot_api.agent_gateway.ledger import ModelAttemptLedger

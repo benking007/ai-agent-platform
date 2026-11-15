@@ -214,8 +214,9 @@ def _admit_spawned_run(conn,user_id,bot_id,run_id,text,origin):
 
 
 def _owned_bots(conn, user_id: int) -> list[dict[str, Any]]:
+    from .mybot_internal import public_bot_predicate
     rows = conn.execute(
-        "SELECT id, name, enabled FROM mybot WHERE user_id = ? ORDER BY id",
+        "SELECT id, name, enabled FROM mybot WHERE user_id = ? AND "+public_bot_predicate(conn)+" ORDER BY id",
         (int(user_id),),
     ).fetchall()
     out = []

@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "status": "ready",
+  "model_binding_ref": "model_1",
+  "request_ref": {
+    "object_id": "micro_object_1",
+    "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "bytes": 200
+  },
+  "artifact_hash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "capture_id": "capture_1",
+  "reason_code": null
+}

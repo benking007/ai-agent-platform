@@ -230,6 +230,9 @@ def create_app(uid: int, title: str, prompt: str, bot_id: int | None = None) -> 
             raise HTTPException(429, "应用数量已达上限，请先删除不用的应用")
         if bot_id is not None and conn.execute("SELECT id FROM mybot WHERE id=? AND user_id=?", (bot_id, uid)).fetchone() is None:
             raise HTTPException(404, "机器人不存在")
+        if bot_id is not None:
+            from .mybot_internal import internal_actor
+            if internal_actor(conn,bot_id):raise HTTPException(404,'机器人不存在')
         conn.execute("INSERT INTO micro_research_app(id,user_id,bot_id,title,prompt,summary,created_at,updated_at,published_version) VALUES(?,?,?,?,?,?,?,?,0)",
                      (app_id, uid, bot_id, title, prompt, "", now, now))
         return _app_info(conn, _own(conn, uid, app_id))
@@ -380,14 +383,16 @@ def create_run(uid: int, app_id: str, prompt: str | None = None, *, instruction:
         # The user lock bounds concurrent generations across different apps.
         conn.execute("SELECT id FROM user WHERE id=?" + _lock(conn), (uid,)).fetchone()
         app = _own(conn, uid, app_id, lock=True)
-        if conn.execute("SELECT id FROM micro_research_run WHERE app_id=? AND status IN ('queued','running')", (app_id,)).fetchone():
+        if conn.execute("SELECT id FROM micro_research_run WHERE app_id=? AND status IN ('queued','running') LIMIT 1"+_lock(conn), (app_id,)).fetchone():
             raise HTTPException(409, "这个应用正在生成，请稍候")
         if _release_bytes_used(conn, app_id) >= MAX_APP_RELEASE_BYTES:
             raise HTTPException(413, "这个应用的版本存储已达上限，请新建应用")
-        if conn.execute("SELECT COUNT(*) FROM micro_research_run WHERE user_id=? AND status IN ('queued','running')", (uid,)).fetchone()[0] >= MAX_ACTIVE_RUNS:
+        active=conn.execute("SELECT id FROM micro_research_run WHERE user_id=? AND status IN ('queued','running') LIMIT ?"+_lock(conn),(uid,MAX_ACTIVE_RUNS)).fetchall()
+        if len(active)>=MAX_ACTIVE_RUNS:
             raise HTTPException(429, "最多同时生成两个应用，请稍候")
         since = format_utc_storage(utc_now() - timedelta(hours=1))
-        if conn.execute("SELECT COUNT(*) FROM micro_research_run WHERE user_id=? AND created_at>=?", (uid, since)).fetchone()[0] >= 20:
+        recent=conn.execute("SELECT id FROM micro_research_run WHERE user_id=? AND created_at>=? LIMIT 20"+_lock(conn),(uid,since)).fetchall()
+        if len(recent)>=20:
             raise HTTPException(429, "生成请求较多，请稍后重试")
         seed = None
         selected_version = 0
@@ -425,6 +430,7 @@ def create_run(uid: int, app_id: str, prompt: str | None = None, *, instruction:
         head = {"stage": "prepare", "message": "准备继续修改" if continuing else "准备生成", "limits": limits.to_dict(), "quality_version": 2, "quality": quality}
         if continuing:
             head["mode"] = "continue"
+            head['base_artifact_hash']=source_run['artifact_hash']
             if selected_version:
                 head["base_version"] = selected_version
             else:
@@ -478,7 +484,11 @@ def get_run(uid: int, app_id: str, run_id: str) -> dict:
     _ensure()
     with get_conn() as conn:
         _own(conn, uid, app_id)
-        return _run_info(_run(conn, uid, app_id, run_id))
+        result=_run_info(_run(conn, uid, app_id, run_id))
+        from .mybot_internal import native_micro_accounting
+        native=native_micro_accounting(conn,run_id)
+        if native:result.update(native)
+        return result
 
 
 def load_run_context(uid: int, app_id: str, run_id: str) -> dict:
@@ -561,7 +571,7 @@ def finish_run(uid: int, app_id: str, run_id: str, status: str, *, self_test=Non
 
 
 def complete_run_with_billing(uid: int, app_id: str, run_id: str, finalize_billing,
-                             *, self_test: dict, package: dict, usage=None, worker=None) -> dict:
+                             *, self_test: dict, package: dict, usage=None, worker=None,_harness_native=False) -> dict:
     """Commit the successful debit and its publishable state in one unit of work.
 
     The callback is trusted synchronous DB code, not model or network work. All
@@ -571,20 +581,25 @@ def complete_run_with_billing(uid: int, app_id: str, run_id: str, finalize_billi
     """
     _ensure()
     with transaction_scope() as conn:
-        conn.execute("SELECT id FROM user WHERE id=?" + _lock(conn), (uid,)).fetchone()
+        lock=(' LOCK IN SHARE MODE' if _is_mysql_conn(conn) else '') if _harness_native else _lock(conn)
+        conn.execute("SELECT id FROM user WHERE id=?" + lock, (uid,)).fetchone()
         app = _own(conn, uid, app_id, lock=True)
         run = _run(conn, uid, app_id, run_id)
         from .micro_research_session import assert_worker
         session = assert_worker(conn, run, worker)
         if run["status"] != "running" or app["latest_run_id"] != run_id:
             raise HTTPException(409, "生成记录已完成或被替换")
+        if _harness_native:
+            from .mybot_internal import native_micro_accounting
+            actual=native_micro_accounting(conn,run_id)
+            if not actual or actual['usage']!=usage:raise ValueError('native_model_usage_not_final')
         # Same app lock and byte accounting as save_run. Once passed, a new
         # generation cannot move the draft pointer until the owner saves it.
         _release_manifest(conn, app, package)
         _green_report_gate(self_test, package["fingerprint"])
         _acceptance_gate(run, self_test)
         _visual_review_gate(run, self_test, package["fingerprint"], package["html"])
-        if session is not None:
+        if session is not None and not _harness_native:
             state = _decode(session["state"], {})
             if state.get("inflight") or state.get("usage") != usage:
                 raise ValueError("coding_session_usage_not_final")
@@ -733,12 +748,13 @@ def expired_run_contexts(now=None) -> list[dict]:
     _ensure()
     now = utc_now() if now is None else now
     with get_conn() as conn:
+        from .mybot_internal import legacy_micro_predicate
         rows = conn.execute(
             "SELECT r.id,r.app_id,r.user_id,r.status,r.billing FROM micro_research_run r "
             "JOIN micro_research_app a ON a.id=r.app_id WHERE a.deleted_at IS NULL AND ("
             "(r.status IN ('queued','running') AND r.lease_expires_at<?) "
             "OR (r.status='queued' AND r.created_at<? AND r.progress NOT LIKE '%\"queue_expires_at\"%') "
-            "OR (r.status IN ('failed','stopped') AND r.billing LIKE '%refund_pending%')) LIMIT 100",
+            "OR (r.status IN ('failed','stopped') AND r.billing LIKE '%refund_pending%')) AND "+legacy_micro_predicate(conn)+" LIMIT 100",
             (format_utc_storage(now),
              format_utc_storage(now - timedelta(seconds=QUEUED_ADMISSION_LEASE_SECONDS))),
         ).fetchall()

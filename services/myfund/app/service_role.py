@@ -5,6 +5,7 @@ from contextvars import ContextVar
 import os
 
 _ADMISSION_HOOK = None
+_MICROAPP_ADMISSION_HOOK = None
 _CONTROL_COMPONENTS = {}
 _ACTOR = ContextVar("invstbot_control_command_actor", default=None)
 
@@ -29,6 +30,17 @@ def register_admission_hook(hook):
     global _ADMISSION_HOOK
     if not callable(hook): raise TypeError("admission hook must be callable")
     _ADMISSION_HOOK = hook
+
+
+def register_microapp_admission_hook(hook):
+    global _MICROAPP_ADMISSION_HOOK
+    if not callable(hook):raise TypeError('micro-app admission hook must be callable')
+    _MICROAPP_ADMISSION_HOOK=hook
+
+
+def admit_microapp(user,app_id,**request):
+    if _MICROAPP_ADMISSION_HOOK is None:return None
+    return _MICROAPP_ADMISSION_HOOK(user,app_id,**request)
 
 
 def durable_admission_required():

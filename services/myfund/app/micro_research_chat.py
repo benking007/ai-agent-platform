@@ -138,7 +138,8 @@ async def start_from_chat(uid: int, bot_id: int, chat_run_id: int, *, intent: st
             await asyncio.to_thread(store.delete_app, uid, app_id)
         raise
     card = await asyncio.to_thread(attach_card, uid, bot_id, chat_run_id, intent=intent, app_id=app_id, prompt=prompt)
-    return {**card, "app_id": app_id, "run_id": run["id"], "byok": model["byok"]}
+    return {**card, "app_id": app_id, "run_id": run["id"], "byok": model["byok"],
+        **({'billing_owner':'model_proxy_attempt_v1'} if run.get('billing_owner')=='model_proxy_attempt_v1' else {})}
 
 
 def _app_view(app: dict) -> dict:
@@ -242,7 +243,7 @@ async def _h_micro_app_card(args: dict) -> str:
         return _tool_json({"ok": False, "message": str(exc)})
     if result.get("duplicate"):
         return _tool_json({"ok": True, "duplicate": True, "message": "这张卡片已经附过了，不要重复调用。"})
-    cost = "使用用户自己的模型，不扣积分" if result.get("byok") else "按实际模型用量扣积分，失败自动退还"
+    cost = "使用用户自己的模型，不扣积分" if result.get("byok") else ("按实际模型用量计费" if result.get('billing_owner')=='model_proxy_attempt_v1' else "按实际模型用量扣积分，失败自动退还")
     message = {
         "show": "卡片已附在这条回复下方，用户可以预览、打开和分享（仅已发布版本可分享）。",
         "create": f"已开始生成，进度显示在卡片上（{cost}）。生成通常需要几分钟；完成后用户可预览和保存，发布后才能分享。",

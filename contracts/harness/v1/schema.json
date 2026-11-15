@@ -775,11 +775,12 @@
               "proxy-model",
               "fenced-tools",
               "session-cas",
-              "child-executions"
+              "child-executions",
+              "microapp-executions"
             ]
           },
           "minItems": 6,
-          "maxItems": 7,
+          "maxItems": 8,
           "uniqueItems": true,
           "allOf": [
             {
@@ -6258,6 +6259,290 @@
         "limit"
       ],
       "additionalProperties": false
+    },
+    "MicroappContext": {
+      "type": "object",
+      "properties": {
+        "schema_version": {
+          "const": 1
+        },
+        "app_id": {
+          "$ref": "#/$defs/Id"
+        },
+        "run_id": {
+          "$ref": "#/$defs/Id"
+        },
+        "domain_epoch": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "base_version": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "base_run_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "base_artifact_hash": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SHA256"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "mode": {
+          "enum": [
+            "create",
+            "continue"
+          ]
+        },
+        "vision_mode": {
+          "enum": [
+            "off",
+            "advisory",
+            "required"
+          ]
+        },
+        "max_repairs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 30
+        },
+        "original_prompt": {
+          "type": "string",
+          "maxLength": 40000
+        },
+        "instruction": {
+          "type": "string",
+          "maxLength": 40000
+        }
+      },
+      "required": [
+        "schema_version",
+        "app_id",
+        "run_id",
+        "domain_epoch",
+        "base_version",
+        "base_run_id",
+        "base_artifact_hash",
+        "mode",
+        "vision_mode",
+        "max_repairs",
+        "original_prompt",
+        "instruction"
+      ],
+      "additionalProperties": false
+    },
+    "MicroappCandidate": {
+      "type": "object",
+      "properties": {
+        "schema_version": {
+          "const": 1
+        },
+        "app_id": {
+          "$ref": "#/$defs/Id"
+        },
+        "run_id": {
+          "$ref": "#/$defs/Id"
+        },
+        "domain_epoch": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "base_version": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "base_run_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "base_artifact_hash": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SHA256"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "candidate_id": {
+          "$ref": "#/$defs/Id"
+        },
+        "artifact_hash": {
+          "$ref": "#/$defs/SHA256"
+        },
+        "package_ref": {
+          "$ref": "#/$defs/BlobRef"
+        },
+        "validation_ref": {
+          "$ref": "#/$defs/BlobRef"
+        },
+        "requirements_ref": {
+          "$ref": "#/$defs/BlobRef"
+        }
+      },
+      "required": [
+        "schema_version",
+        "app_id",
+        "run_id",
+        "domain_epoch",
+        "base_version",
+        "base_run_id",
+        "base_artifact_hash",
+        "candidate_id",
+        "artifact_hash",
+        "package_ref",
+        "validation_ref",
+        "requirements_ref"
+      ],
+      "additionalProperties": false
+    },
+    "MicroappCandidateReceipt": {
+      "type": "object",
+      "properties": {
+        "candidate": {
+          "$ref": "#/$defs/MicroappCandidate"
+        },
+        "candidate_ref": {
+          "$ref": "#/$defs/BlobRef"
+        }
+      },
+      "required": [
+        "candidate",
+        "candidate_ref"
+      ],
+      "additionalProperties": false
+    },
+    "MicroappVisualReviewRequest": {
+      "type": "object",
+      "properties": {
+        "schema_version": {
+          "const": 1
+        },
+        "status": {
+          "enum": [
+            "ready",
+            "unavailable",
+            "off"
+          ]
+        },
+        "model_binding_ref": {
+          "$ref": "#/$defs/Id"
+        },
+        "request_ref": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BlobRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "artifact_hash": {
+          "$ref": "#/$defs/SHA256"
+        },
+        "capture_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reason_code": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "schema_version",
+        "status",
+        "model_binding_ref",
+        "request_ref",
+        "artifact_hash",
+        "capture_id",
+        "reason_code"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "ready"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "request_ref": {
+                "$ref": "#/$defs/BlobRef"
+              },
+              "capture_id": {
+                "$ref": "#/$defs/Id"
+              },
+              "reason_code": {
+                "type": "null"
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "request_ref": {
+                "type": "null"
+              },
+              "capture_id": {
+                "type": "null"
+              }
+            }
+          }
+        }
+      ]
     }
   }
 }

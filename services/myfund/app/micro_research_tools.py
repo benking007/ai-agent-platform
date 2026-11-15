@@ -104,7 +104,8 @@ class MicroWorkspace:
     callers must never accept such evidence from an HTTP client or generated file.
     """
     def __init__(self, root: str | Path, *, run_id: str = "", audit: Callable | None = None, edit_only: bool = False,
-                 requirements: dict | None = None, base_acceptance: dict | None = None):
+                 requirements: dict | None = None, base_acceptance: dict | None = None,
+                 browser_check: Callable | None = None, business_check: Callable | None = None):
         path = Path(root)
         if not path.is_absolute():
             raise MicroPolicyError("trusted_absolute_workspace_root_required")
@@ -126,6 +127,7 @@ class MicroWorkspace:
         self._assertions: dict[str, dict[str, list[dict] | None]] = {}
         self._assertion_quota_exceeded = False
         self._lock = asyncio.Lock()
+        self._browser_check, self._business_check = browser_check, business_check
         self._requirements: dict | None = None
         self._base_acceptance = validate_acceptance_suite({"schema_version": 1, "cases": []} if base_acceptance is None else base_acceptance)
         self._acceptance_suite = self._base_acceptance
@@ -284,7 +286,7 @@ class MicroWorkspace:
                   "suite": self.acceptance_suite, "sources": json.loads(json.dumps(self._verified_sources)),
                   "status": "unverified", "ok": False, "results": [], "errors": [], "unverified": gaps, "observed_sources": []}
         if not gaps:
-            outcome = await run_business_acceptance(package["html"], suite=self.acceptance_suite,
+            outcome = await (self._business_check or run_business_acceptance)(package["html"], suite=self.acceptance_suite,
                                                    permissions=package["manifest"]["permissions"], verified_sources=self._verified_sources)
             report.update(results=outcome.get("results", []), errors=outcome.get("errors", []),
                           status="passed" if outcome.get("ok") is True else "failed", ok=outcome.get("ok") is True)
@@ -579,7 +581,7 @@ class MicroWorkspace:
         else:
             # Server smoke checks must exercise every explicit assertion already
             # submitted against this exact artifact, even after a same-byte write.
-            result = await run_browser_check(package["html"], mode=mode, assertions=retained,
+            result = await (self._browser_check or run_browser_check)(package["html"], mode=mode, assertions=retained,
                                              permissions=package["manifest"]["permissions"])
         result.update({"fingerprint": fingerprint, "stage": mode})
         if self.fingerprint() != fingerprint:

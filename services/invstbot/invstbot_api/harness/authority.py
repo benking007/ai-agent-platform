@@ -66,4 +66,12 @@ WHERE e.execution_id=?
         and row["status"] in {"accepted", "running"}
         and row["bot_enabled"] == 1 and row["user_enabled"] == 1
     )
+    from .store import _private_microapp
+    if _private_microapp(conn,row['run_id']):
+        from .microapp_store import guard_micro_domain
+        domain=guard_micro_domain(conn,row['run_id'],locking=False,require_active=False)
+        active=active and domain['active']
+        if domain['session']:
+            product_leases=[parse_timestamp(domain['session'][key]) for key in ('lease_expires_at','deadline')]
+            lease_until=min(lease_until,*(value.timestamp() for value in product_leases)) if all(product_leases) else 0.0
     return ExecutionGrant(identity, lease_until, active, row["pinned_backend"])

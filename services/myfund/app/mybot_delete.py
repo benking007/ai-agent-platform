@@ -22,6 +22,8 @@ def lock_owned_bot(conn, user_id: int, bot_id: int):
     mysql = _is_mysql_conn(conn)
     if not mysql and not conn.in_transaction:
         conn.execute('BEGIN IMMEDIATE')
+    from .mybot_internal import internal_actor
+    if internal_actor(conn,bot_id):raise HTTPException(404,'bot 不存在')
     row = conn.execute(
         'SELECT * FROM mybot WHERE id = ? AND user_id = ?'
         + (' FOR UPDATE' if mysql else ''), (int(bot_id), int(user_id)),

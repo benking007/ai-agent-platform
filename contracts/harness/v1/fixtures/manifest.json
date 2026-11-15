@@ -243,6 +243,22 @@
     {
       "path": "child.read.json",
       "schema": "ReadChildResultArguments"
+    },
+    {
+      "path": "microapp.context.json",
+      "schema": "MicroappContext"
+    },
+    {
+      "path": "microapp.candidate.json",
+      "schema": "MicroappCandidate"
+    },
+    {
+      "path": "microapp.visual.request.json",
+      "schema": "MicroappVisualReviewRequest"
+    },
+    {
+      "path": "microapp.candidate.receipt.json",
+      "schema": "MicroappCandidateReceipt"
     }
   ]
 }

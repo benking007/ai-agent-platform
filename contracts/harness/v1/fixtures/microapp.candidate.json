@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "app_id": "micro_app_1",
+  "run_id": "micro_run_1",
+  "domain_epoch": 1,
+  "base_version": null,
+  "base_run_id": null,
+  "base_artifact_hash": null,
+  "candidate_id": "micro_candidate_1",
+  "artifact_hash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "package_ref": {
+    "object_id": "micro_object_1",
+    "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "bytes": 200
+  },
+  "validation_ref": {
+    "object_id": "micro_validation_1",
+    "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "bytes": 200
+  },
+  "requirements_ref": {
+    "object_id": "micro_requirements_1",
+    "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "bytes": 200
+  }
+}

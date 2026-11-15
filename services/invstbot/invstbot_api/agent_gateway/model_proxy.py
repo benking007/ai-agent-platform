@@ -110,6 +110,9 @@ class ModelProxy:
         for blob in (payload,projection): complete_protocol(blob["request"]["messages"])
         allowed={t["name"]:t for t in capabilities["tools"]}
         controls=control_tool_schemas()
+        if capabilities["profile"]=="microapp_build":
+            if call["budget_phase"]!="research" or call["stage"] not in {"main","context_compaction","vision"}:raise GatewayError("CAPABILITY_DENIED",403)
+            controls={k:v for k,v in controls.items() if k in {"discover_tools","load_tools","read_attachment","read_observation"}}
         if claims.get("child_id"):
             from invstbot_api.harness.children import ChildStore
             with transaction_scope() as conn:child=ChildStore.guard(conn,claims["execution_id"],expected_claims=claims)
@@ -141,11 +144,32 @@ class ModelProxy:
         if call["task_binding"]:
             ctrl=controller(claims)
             ctrl.authorize_tool_binding(self.binding(claims,call["task_binding"]))
-        if call["budget_phase"]=="research" and not claims.get("child_id"):
+        micro_vision=False
+        if capabilities["profile"]=="microapp_build":
+            from .microapp_tools import MicroappTools
+            if call["stage"]!="vision":
+                from invstbot_api.harness.microapp_store import guard_micro_domain
+                from app.micro_research_store import run_limits
+                with transaction_scope() as conn:domain=guard_micro_domain(conn,int(claims["run_id"]))
+                if len(json.dumps(payload["request"]["messages"],ensure_ascii=False))>run_limits(domain["micro"]).max_context_chars:raise GatewayError("MODEL_WINDOW_EXCEEDED",429)
+                if any(isinstance(message["content"],list) and any(part["type"]=="image_blob" for part in message["content"]) for message in payload["request"]["messages"]):raise GatewayError("CAPABILITY_DENIED",403)
+            if call["stage"]=="vision":
+                micro_vision=MicroappTools.validate_visual_request(claims,call,payload)
+                # Fixed, platform-captured PNGs retain the existing micro-app
+                # 6400-token/image risk envelope. Base64 is transport, not text.
+                text=[];images=0
+                for message in payload["request"]["messages"]:
+                    content=message["content"]
+                    if isinstance(content,list):
+                        images+=sum(part["type"]=="image_blob" for part in content)
+                        content="\n".join(part["text"] for part in content if part["type"]=="text")
+                    text.append({"role":message["role"],"content":content})
+                amount=estimate_mybot_request_tokens(text,[])+images*6400
+        if call["budget_phase"]=="research" and not claims.get("child_id") and capabilities['profile']!='microapp_build':
             budget_limits=TurnBudgetLimits(**{k:v for k,v in limits.items() if k in TurnBudgetLimits.__dataclass_fields__})
             self.ledger.observe_final_projection(controller(claims),execution_id=claims["execution_id"],
                 model_key=model["model"],final_input_tokens=max(amount,final_amount),limits=budget_limits,frozen_pricing=pricing)
-        elif not claims.get("child_id") and call["stage"] not in {"final","context_compaction"}:
+        elif not claims.get("child_id") and capabilities['profile']!='microapp_build' and call["stage"] not in {"final","context_compaction"}:
             raise GatewayError("CAPABILITY_DENIED",403)
         if amount>model["parameters"]["max_input_tokens"] or final_amount>model["parameters"]["max_input_tokens"]:
             raise GatewayError("MODEL_WINDOW_EXCEEDED",429)

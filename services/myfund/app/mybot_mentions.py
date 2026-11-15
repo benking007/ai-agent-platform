@@ -397,10 +397,11 @@ def _bot_line(item: BotMention) -> str:
 
 def list_owned_bots(user_id: int) -> list[BotRef]:
     from .db import get_conn
+    from .mybot_internal import public_bot_predicate
 
     with get_conn() as conn:
         rows = conn.execute(
-            "SELECT id, name, enabled FROM mybot WHERE user_id = ? ORDER BY id",
+            "SELECT id, name, enabled FROM mybot WHERE user_id = ? AND "+public_bot_predicate(conn)+" ORDER BY id",
             (int(user_id),),
         ).fetchall()
     out: list[BotRef] = []

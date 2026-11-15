@@ -52,7 +52,7 @@ INVSTBOT_SERVICE_ROLE=gateway .venv/bin/python -m invstbot_api.migrate --apply
 INVSTBOT_SERVICE_ROLE=gateway .venv/bin/python -m invstbot_api.migrate --check
 ```
 
-迁移只创建 Harness 归属、模型 attempt 账务、Gateway 对象/调用、Control outbox/inbox/session/public stream、服务命令/用户事件，以及 W5 子执行的新表。W5 新增第六份 `20261115_agim_children.sql`，包含子执行权威表和私有 runtime、delivery、event 三表，仍须明确运行 `--apply`。MySQL DDL 会自动提交；中途失败应检查错误后重跑相同包，不应手工删除运行数据。迁移校验使用真实列查询与索引检查，权限错误不能当作“表不存在”。
+迁移只创建 Harness 归属、模型 attempt 账务、Gateway 对象/调用、Control outbox/inbox/session/public stream、服务命令/用户事件，以及子执行和微应用执行的新表。当前共有八份增量迁移、27 张新表：W5 第六份为 `20261115_agim_children.sql`；W6 第七份 `20261115_agim_microapp_domain.sql` 保存应用执行 actor 和绑定，第八份 `20261115_agim_microapp_workspace.sql` 保存 SQL 工作区及幂等动作。均须明确运行 `--apply`。MySQL DDL 会自动提交；中途失败应检查错误后重跑相同包，不应手工删除运行数据。迁移校验使用真实列查询与索引检查，权限错误不能当作“表不存在”。
 
 ## TLS 与签名配置
 
@@ -159,6 +159,33 @@ child 仅可执行根计划中已就绪的 research/evidence/calculate/verify �
 `dispatch_child` 立即返回持久 receipt；主代理通过 `join_children` / `read_child_result` 获取平台验收的材料。派发成功、原生执行 closed 或自行声称完成都不能推进根 TODO。主任务停止、暂停、失租、切换计划或进入 finalizing 会撤销活动子任务；未知费用继续保留占额。重启只能恢复已持久化的收件、ACK 和终态，不自动重新发送未知模型请求。
 
 运行容量须覆盖父任务和子任务：若允许两个根任务同时各执行两个 child，Agim `maxExecutions` 至少需要 6，并结合 Gateway 的并发及机器资源设置；仅增加 child 数不增加根预算。生产负载和真实模型质量仍须通过发布门。
+
+## W6 原生微投研
+
+微应用使用独立的用户灰度，不因普通聊天 Bot 已切 Agim 而自动切换：
+
+```dotenv
+INVSTBOT_MICROAPP_HARNESS_ENABLED=1
+# 明确的测试用户 ID；默认空，* 才是全量
+INVSTBOT_MICROAPP_USER_IDS=15,23
+```
+
+API、Control、Gateway 配置相同的公开 pools 和以上灰度。目标 Native 构建必须声明 `microapp-executions`，并与平台合同及 runtime/build pin 一致。关闭灰度只停止新 admission；已固定原生的任务仍由 Control 恢复和收口，不交给旧 Python 生成器。配置缺失时已有原生任务的恢复明确拒绝，不静默降级。
+
+每个应用有一个隐藏执行 actor，只为根预算、租约和 session 提供执行域；不会出现在 Bot 列表、搜索、公共 CRUD 或聊天流，不阻塞来源 Bot 的聊天。应用原 `bot_id`（允许为空）仍决定模型、persona 和停用授权。原应用 ID、基础版本、文件哈希、修改提示及历史保持平台权威。
+
+编码工作区只允许 `manifest.json`、`index.html`，通过 Gateway 工具读写，无 shell、任意路径或直连网络。内容和动作回执持久化在 SQL；Gateway 不读取 Control 的私有工作目录，也不要求给 Agim 挂载平台目录。其它旧业务附件仍须遵循前文共享卷要求。Gateway 需要安装与所用 Playwright 版本匹配的 Chromium，并配置可写的临时/浏览器缓存目录：
+
+```bash
+# 在 Gateway 的独立 Python 环境中准备浏览器；按主机依赖策略安装运行库
+.venv/bin/python -m playwright install chromium
+```
+
+首次生成先接受结构化需求；修改先读取两份原代码及修改历史，再提交诊断和计划，在后续模型步骤中局部修改。需求与既有验收用例不能由修改删除。静态包检查、真实浏览器交互、窄屏 DOM、业务异常场景和视觉策略均由平台执行；Agim 只能提交与 app/run/epoch/hash 绑定的封存候选。保存、发布、分享、撤销和回滚沿用平台原有 API，模型无发布权限。
+
+平台沿用微投研冻结的预算：默认 3,600 秒、150 次模型调用、8 次修复、累计输入输出合计 4,000,000 token、输出 512,000 token；管理员配置仍生效。每模型响应最多 12 个工具调用，而非整轮只允许 12 个。主模型、上下文整理、截图视觉评审都走 Model Proxy 和同一根账本；没有额外的聊天成稿模型调用，也不重复扣旧 generation 费用。失败仍按实际已发生的模型用量结算，未知用量继续占额。视觉使用同一冻结模型的图片能力，沿用 off/advisory/required 策略，不偷偷切换另一个提供方。
+
+中断时发现未知模型或未完成工具 I/O，任务保留为可恢复状态，不自动重发。用户显式恢复时沿用同一应用、micro run、根账本和截止时间，换新 epoch，保留已提交文件、费用及未知占额。仅有完整检查点且无未知 I/O 时自动接续。停止/删除/来源 Bot 停用或真正的基础版本失效会撤权；已发送调用的风险不能因取消而清零。
 
 ## 启动顺序与健康检查
 

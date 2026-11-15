@@ -126,7 +126,7 @@ def select_capabilities(user_id, bot_id, *, user_message, research=False):
     for name in names:
         if name in reserved:
             continue  # The Python nested agent cannot bypass the model proxy.
-        description = adapter.describe(name)
+        description = adapter.describe_for_execution({"user_id":str(user_id),"bot_id":str(bot_id)},name)
         if research and not description["read_only"]:
             continue
         tools.append(validate("CapabilityTool", description))

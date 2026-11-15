@@ -60,8 +60,8 @@ class GenerationTests(unittest.IsolatedAsyncioTestCase):
             item.start()
         reset_reserved_column_cache()
         with get_conn() as conn:
-            conn.executescript('''CREATE TABLE user(id INTEGER PRIMARY KEY);
-              INSERT INTO user VALUES(1); INSERT INTO user VALUES(2);
+            conn.executescript('''CREATE TABLE user(id INTEGER PRIMARY KEY,enabled INTEGER NOT NULL DEFAULT 1);
+              INSERT INTO user(id) VALUES(1); INSERT INTO user(id) VALUES(2);
               CREATE TABLE mybot(id INTEGER PRIMARY KEY,user_id INTEGER); INSERT INTO mybot VALUES(1,1);
               CREATE TABLE user_point_account(user_id INTEGER PRIMARY KEY,balance INTEGER NOT NULL,total_granted INTEGER NOT NULL,reserved INTEGER NOT NULL,updated_at TEXT);
               INSERT INTO user_point_account VALUES(1,10000,10000,0,'');

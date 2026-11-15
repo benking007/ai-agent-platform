@@ -1,0 +1,328 @@
+"""Real SQL micro-app admission, isolated actors and private native lifecycle."""
+import json
+import asyncio
+import uuid
+from unittest.mock import patch
+
+import pytest
+
+from app import micro_research_store as product
+from app.db import get_conn,transaction_scope
+from app.mybot_internal import internal_actor,public_bot_predicate
+from app.mybot_turn_store import claim_turn
+from app.mybot_turn_controller import TurnController
+from invstbot_api.harness.microapp_store import MicroAppStore,microapp_schema,guard_micro_domain,get_micro_binding,install_microapp_admission
+from invstbot_api.harness.microapp_builder import MicroAppBuilder
+from invstbot_api.harness.authority import resolve_execution
+from invstbot_api.harness.store import EngineConflict
+from invstbot_api.harness.worker import HarnessWorker
+from invstbot_api.harness.contracts import utc_millis
+from app.time_semantics import utc_now
+from test_harness_engine import engine,worker as make_worker
+from invstbot_api.agent_gateway.microapp_tools import microapp_schema as workspace_schema
+
+
+@pytest.fixture
+def micro(engine,tmp_path,monkeypatch):
+    e=engine
+    monkeypatch.setattr(product,'_workspace_base',lambda:tmp_path/'micro')
+    with get_conn() as conn:conn.executescript(microapp_schema()+workspace_schema())
+    product._ensure()
+    app=product.create_app(e['uid'],'Micro test','Build a safe quote panel',e['bid'])
+    owner=MicroAppStore()
+    with transaction_scope() as conn:
+        owner.lock_actor(conn,e['uid'],app['id'])
+        run=product.create_run(e['uid'],app['id'],queued_for_control=True)
+        binding=owner.admit(conn,user_id=e['uid'],app_id=app['id'],micro_run_id=run['id'],endpoint=e['endpoint'],runtime_pin='1.6.54:test')
+    lease=claim_turn(e['uid'],binding['execution_bot_id'],binding['root_run_id'],runtime_backend='agim')
+    assert lease
+    ctrl=TurnController.from_lease(e['uid'],binding['execution_bot_id'],binding['root_run_id'],lease)
+    built=MicroAppBuilder(e['gateway'],e['store']).prepare(ctrl,e['endpoint'],'1.6.54:test')
+    return dict(e,app=app,micro_run=run,micro_binding=binding,micro_ctrl=ctrl,micro_prepared=built,domain=owner)
+
+
+def close(e):
+    body=e['micro_prepared']['body']
+    return {'v':1,'run_id':body['run_id'],'execution_id':body['execution_id'],'fencing_token':body['fencing_token'],'plan_version':body['plan_version'],
+        'event_seq':1,'event_id':body['execution_id']+':1','ts':utc_millis(utc_now()),'type':'execution.closed',
+        'data':{'outcome':'candidate','engine_outcome':'success','stop_reason':None,'checkpoint_id':None,'error_code':None,
+            'candidate':{'proposed_outcome':'succeeded','answer_revision':1,'answer_text':'Model says green','answer_ref':None,'evidence_refs':[],'unresolved_task_ids':[]}}}
+
+
+def test_native_prepare_uses_independent_actor_without_blocking_source_chat(micro):
+    e=micro;binding=e['micro_binding'];wire=e['micro_prepared']['body']
+    assert binding['execution_bot_id']!=e['bid'] and wire['bot_id']==str(binding['execution_bot_id'])
+    assert e['ctrl'].assert_active()['phase'] in {'planning','running'}
+    with get_conn() as conn:
+        assert internal_actor(conn,binding['execution_bot_id'])
+        visible=conn.execute('SELECT id FROM mybot WHERE user_id=? AND '+public_bot_predicate(conn),(e['uid'],)).fetchall()
+        assert [row['id'] for row in visible]==[e['bid']]
+        assert conn.execute('SELECT COUNT(*) FROM micro_research_app').fetchone()[0]==1
+        domain=guard_micro_domain(conn,binding['root_run_id'])
+        assert domain['active'] and domain['domain_epoch']==1
+        assert resolve_execution(conn,wire['execution_id']).active
+        snapshots={kind:e['gateway'].snapshot(conn.execute('SELECT * FROM invstbot_gateway_object WHERE object_id=?',(wire[kind+'_ref'],)).fetchone())['body'] for kind in ('input','capabilities','limits')}
+        assert snapshots['input']['origin']=='microapp_build' and snapshots['input']['history_seed_ref'] is None
+        assert snapshots['capabilities']['profile']=='microapp_build'
+        assert snapshots['limits']['active_seconds']==3600 and snapshots['limits']['model_steps']==151
+        assert snapshots['limits']['tool_calls']==150*12 and snapshots['limits']['max_children']==0
+        assert conn.execute('SELECT COUNT(*) FROM invstbot_engine_public_event').fetchone()[0]==0
+
+
+@pytest.mark.parametrize('cause',['stop','source_disabled','epoch','deleted','replaced'])
+def test_live_domain_authority_rejects_mutated_product_before_new_io(micro,cause):
+    e=micro
+    with get_conn() as conn:
+        if cause=='stop':conn.execute("UPDATE micro_research_run SET status='stopped' WHERE id=?",(e['micro_run']['id'],))
+        elif cause=='source_disabled':conn.execute('UPDATE mybot SET enabled=0 WHERE id=?',(e['bid'],))
+        elif cause=='epoch':conn.execute('UPDATE micro_research_session SET epoch=epoch+1 WHERE run_id=?',(e['micro_run']['id'],))
+        elif cause=='deleted':conn.execute("UPDATE micro_research_app SET deleted_at='now' WHERE id=?",(e['app']['id'],))
+        else:conn.execute("UPDATE micro_research_app SET latest_run_id='different' WHERE id=?",(e['app']['id'],))
+    with get_conn() as conn:
+        assert not resolve_execution(conn,e['micro_prepared']['body']['execution_id']).active
+        with pytest.raises(EngineConflict,match='MICRO_DOMAIN_REVOKED'):guard_micro_domain(conn,e['micro_binding']['root_run_id'])
+
+
+def test_model_green_without_platform_sealed_candidate_fails_only_original_micro_run(micro):
+    e=micro
+    worker=make_worker(e)
+    with patch('app.mybot._finish_run',side_effect=AssertionError('must not finalize chat')):
+        worker._apply_event(close(e))
+    with get_conn() as conn:
+        domain=get_micro_binding(conn,e['micro_binding']['root_run_id'])
+        assert domain['status']=='failed'
+        assert product.get_run(e['uid'],e['app']['id'],e['micro_run']['id'])['status']=='failed'
+        assert conn.execute('SELECT COUNT(*) FROM invstbot_engine_public_event').fetchone()[0]==0
+        assert conn.execute('SELECT COUNT(*) FROM micro_research_candidate').fetchone()[0]==0
+        assert e['ctrl'].assert_active()['phase'] in {'planning','running'}
+
+
+def test_standalone_app_also_gets_native_actor_and_never_a_second_app(engine,tmp_path,monkeypatch):
+    e=engine;monkeypatch.setattr(product,'_workspace_base',lambda:tmp_path/'micro')
+    with get_conn() as conn:conn.executescript(microapp_schema())
+    app=product.create_app(e['uid'],'Standalone','Build a calculator')
+    with transaction_scope() as conn:
+        run=product.create_run(e['uid'],app['id'],queued_for_control=True)
+        binding=MicroAppStore().admit(conn,user_id=e['uid'],app_id=app['id'],micro_run_id=run['id'],endpoint=e['endpoint'],runtime_pin='1.6.54:test')
+    assert binding['source_bot_id'] is None and binding['execution_bot_id']!=e['bid']
+
+
+def test_api_admission_is_durable_and_never_spawns_a_legacy_generator(engine,tmp_path,monkeypatch):
+    from app import service_role
+    from app.micro_research import start_generation
+    e=engine;monkeypatch.setattr(product,'_workspace_base',lambda:tmp_path/'micro')
+    with get_conn() as conn:conn.executescript(microapp_schema())
+    app=product.create_app(e['uid'],'API native','Build a calculator')
+    monkeypatch.setattr(service_role,'_MICROAPP_ADMISSION_HOOK',None)
+    install_microapp_admission(e['settings'],{'INVSTBOT_MICROAPP_HARNESS_ENABLED':'1','INVSTBOT_MICROAPP_USER_IDS':str(e['uid'])})
+    monkeypatch.setenv('INVSTBOT_SERVICE_ROLE','api')
+    with patch('app.micro_research_generation.generate_app',side_effect=AssertionError('legacy called')),patch('app.background_tasks.spawn_background_task',side_effect=AssertionError('API spawned work')):
+        run=asyncio.run(start_generation(e['uid'],app['id'],actor={'id':e['uid']}))
+    assert run['status']=='queued'
+    with get_conn() as conn:
+        binding=conn.execute('SELECT * FROM invstbot_microapp_run WHERE micro_run_id=?',(run['id'],)).fetchone()
+        assert binding['source_bot_id'] is None and binding['domain_epoch']==0
+        assert conn.execute('SELECT COUNT(*) FROM invstbot_harness_binding WHERE run_id=?',(binding['root_run_id'],)).fetchone()[0]==0
+
+
+@pytest.mark.parametrize('attempt_status',['sending','unknown'])
+@pytest.mark.parametrize('outcome',['interrupted','failed','suspended'])
+def test_interruption_with_unknown_io_parks_until_explicit_same_root_resume(micro,monkeypatch,attempt_status,outcome):
+    from app import service_role
+    e=micro;binding=e['micro_binding'];wire=e['micro_prepared']['body']
+    attempt=dict(http_attempt_id='unknown_micro',user_id=e['uid'],bot_id=binding['execution_bot_id'],run_id=binding['root_run_id'],execution_id=wire['execution_id'],fencing_token=wire['fencing_token'],
+        model_step_id='unknown_step',model_call_id='unknown_call',request_sha256='a'*64,model_key='synthetic',budget_phase='research',stage='main',
+        requested_input=100,requested_output=100,final_projection_input=0,budget_attempt_id='budget_unknown',reserved_input=100,reserved_output=100,held_points=7,pricing_json='{}',price_version='synthetic',status=attempt_status,created_at='now',updated_at='now')
+    with get_conn() as conn:
+        conn.execute('INSERT INTO invstbot_model_attempt('+','.join(attempt)+') VALUES('+','.join('?' for _ in attempt)+')',tuple(attempt.values()))
+        conn.execute('UPDATE user_point_account SET reserved=7 WHERE user_id=?',(e['uid'],))
+    terminal=close(e);terminal['data'].update(outcome=outcome,engine_outcome='error' if outcome=='failed' else 'aborted',stop_reason='runtime_restart' if outcome=='interrupted' else 'tool_outcome_unknown',candidate=None)
+    worker=make_worker(e);worker._apply_event(terminal)
+    with get_conn() as conn:
+        row=guard_micro_domain(conn,binding['root_run_id'],require_active=False)
+        assert row['status']=='interrupted' and row['turn']['phase']=='paused'
+        assert product.coding_session_resumable(e['uid'],e['app']['id'],e['micro_run']['id'])
+        assert conn.execute('SELECT reserved FROM user_point_account WHERE user_id=?',(e['uid'],)).fetchone()[0]==7
+    worker.microapp.reconcile()
+    assert not any(row['run_id']==binding['root_run_id'] for row in e['store'].agim_candidates())
+    monkeypatch.setattr(service_role,'_MICROAPP_ADMISSION_HOOK',None)
+    install_microapp_admission(e['settings'],{})  # Rollout off must not strand an admitted run.
+    resumed=service_role.admit_microapp({'id':e['uid']},e['app']['id'],run_id=e['micro_run']['id'])
+    assert resumed['id']==e['micro_run']['id']
+    lease=claim_turn(e['uid'],binding['execution_bot_id'],binding['root_run_id'],runtime_backend='agim')
+    ctrl=TurnController.from_lease(e['uid'],binding['execution_bot_id'],binding['root_run_id'],lease)
+    prepared=MicroAppBuilder(e['gateway'],e['store']).prepare(ctrl,e['endpoint'],'1.6.54:test')
+    assert prepared['body']['execution_id']!=wire['execution_id']
+    with get_conn() as conn:
+        assert guard_micro_domain(conn,binding['root_run_id'])['domain_epoch']==2
+        assert conn.execute('SELECT COUNT(*) FROM micro_research_run').fetchone()[0]==1
+        assert conn.execute('SELECT reserved FROM user_point_account WHERE user_id=?',(e['uid'],)).fetchone()[0]==7
+        assert conn.execute('SELECT status FROM invstbot_model_attempt').fetchone()[0]==attempt_status
+
+
+def test_hidden_actor_is_not_a_public_crud_or_chat_resource(micro):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app.auth import get_current_user
+    from app.mybot import router
+    from app.mybot_page_shares import router as shares_router
+    e=micro;application=FastAPI();application.include_router(router)
+    application.include_router(shares_router)
+    application.dependency_overrides[get_current_user]=lambda:{'id':e['uid']}
+    with TestClient(application) as client:
+        visible=client.get('/api/mybots').json()['bots']
+        assert [row['id'] for row in visible]==[e['bid']]
+        actor=e['micro_binding']['execution_bot_id']
+        assert client.get(f'/api/mybots/{actor}/runs').status_code==404
+        assert client.delete(f'/api/mybots/{actor}').status_code==404
+        assert client.get(f'/api/mybots/{actor}/page-shares').status_code==404
+
+
+@pytest.mark.parametrize('source',['version','saved_candidate'])
+def test_continue_freezes_existing_version_and_hash_then_rejects_base_replacement(micro,source):
+    from app.micro_research_validation import validate_package
+    from app.micro_research_tools import MicroWorkspace
+    from app.mybot_turn_store import _state,_release
+    from test_gateway_microapp_tools import HTML,MANIFEST
+    from tests.micro_p1_fixtures import green_report
+    e=micro;old=e['micro_binding'];wire=e['micro_prepared']['body']
+    package=validate_package({'index.html':HTML,'manifest.json':json.dumps(MANIFEST)})
+    with transaction_scope() as conn:
+        state=_state(conn,e['uid'],old['execution_bot_id'],old['root_run_id'],locking=True)
+        _release(conn,state,'completed','completed')
+        conn.execute("UPDATE invstbot_harness_binding SET status='closed' WHERE execution_id=?",(wire['execution_id'],))
+        conn.execute('UPDATE invstbot_engine_session SET writer_execution_id=NULL WHERE session_id=?',(wire['session_id'],))
+        conn.execute("UPDATE invstbot_microapp_run SET status='passed' WHERE root_run_id=?",(old['root_run_id'],))
+        conn.execute('UPDATE micro_research_run SET status=?,artifact_hash=?,self_test=? WHERE id=?',
+            ('saved' if source=='version' else 'passed',package['fingerprint'],json.dumps(green_report(package['fingerprint'])),e['micro_run']['id']))
+        if source=='version':
+            conn.execute('INSERT INTO micro_research_version(id,app_id,version,run_id,html,manifest,artifact_hash,created_at) VALUES(?,?,?,?,?,?,?,?)',
+                (uuid.uuid4().hex,e['app']['id'],1,e['micro_run']['id'],HTML,json.dumps(MANIFEST),package['fingerprint'],'now'))
+            conn.execute('UPDATE micro_research_app SET latest_version=1 WHERE id=?',(e['app']['id'],))
+        else:conn.execute('INSERT INTO micro_research_candidate(run_id,app_id,user_id,html,manifest,artifact_hash,created_at) VALUES(?,?,?,?,?,?,?)',
+                (e['micro_run']['id'],e['app']['id'],e['uid'],HTML,json.dumps(MANIFEST),package['fingerprint'],'now'))
+        e['domain'].lock_actor(conn,e['uid'],e['app']['id'])
+        run=product.create_run(e['uid'],e['app']['id'],instruction='Only change the title',queued_for_control=True,
+            **({'base_version':1} if source=='version' else {'base_run_id':e['micro_run']['id']}))
+        binding=e['domain'].admit(conn,user_id=e['uid'],app_id=e['app']['id'],micro_run_id=run['id'],endpoint=e['endpoint'],runtime_pin='1.6.54:test')
+    lease=claim_turn(e['uid'],binding['execution_bot_id'],binding['root_run_id'],runtime_backend='agim')
+    ctrl=TurnController.from_lease(e['uid'],binding['execution_bot_id'],binding['root_run_id'],lease)
+    MicroAppBuilder(e['gateway'],e['store']).prepare(ctrl,e['endpoint'],'1.6.54:test')
+    if source=='saved_candidate':product.save_run(e['uid'],e['app']['id'],e['micro_run']['id'])
+    with get_conn() as conn:
+        current=guard_micro_domain(conn,binding['root_run_id'])
+        assert current['mode']=='continue' and current['base_version']==(1 if source=='version' else None) and current['base_hash']==package['fingerprint']
+        assert current['app_id']==e['app']['id'] and current['execution_bot_id']==old['execution_bot_id']
+        assert MicroWorkspace(current['domain_workspace'],run_id=run['id']).read_package()['html']==HTML
+        conn.execute('UPDATE micro_research_version SET artifact_hash=? WHERE app_id=? AND version=1',('0'*64,e['app']['id']))
+    with get_conn() as conn:
+        with pytest.raises(EngineConflict,match='MICRO_DOMAIN_REVOKED'):guard_micro_domain(conn,binding['root_run_id'])
+
+
+def test_stop_delete_and_late_native_result_never_refund_or_publish_an_app(micro):
+    from fastapi import Response
+    from app.micro_research import stop
+    e=micro;worker=make_worker(e)
+    with patch('app.micro_research_billing.refund_generation',side_effect=AssertionError('Native uses provider accounting')):
+        stopped=stop(e['app']['id'],e['micro_run']['id'],{'id':e['uid']},Response())['run']
+    assert stopped['status']=='stopped' and stopped['billing']['billing_owner']=='model_proxy_attempt_v1'
+    worker.microapp.reconcile()
+    product.delete_app(e['uid'],e['app']['id'])
+    worker._apply_event(close(e))
+    with get_conn() as conn:
+        assert get_micro_binding(conn,e['micro_binding']['root_run_id'])['status']=='cancelled'
+        assert conn.execute('SELECT COUNT(*) FROM micro_research_candidate').fetchone()[0]==0
+        assert conn.execute('SELECT COUNT(*) FROM micro_research_version').fetchone()[0]==0
+        assert conn.execute('SELECT COUNT(*) FROM invstbot_engine_public_event').fetchone()[0]==0
+        with pytest.raises(EngineConflict,match='CAPABILITY_DENIED'):e['store'].public_stream(conn,e['micro_binding']['root_run_id'])
+
+
+def test_parked_domain_deadline_still_releases_product_slot_without_refunding_unknowns(micro):
+    e=micro;worker=make_worker(e);rid=e['micro_binding']['root_run_id']
+    with transaction_scope() as conn:
+        row=guard_micro_domain(conn,rid)
+        e['domain'].park(conn,row)
+        conn.execute("UPDATE mybot_turn_state SET expires_at='2020-01-01 00:00:00' WHERE run_id=?",(rid,))
+        conn.execute("UPDATE micro_research_session SET deadline='2020-01-01 00:00:00' WHERE run_id=?",(e['micro_run']['id'],))
+        conn.execute('UPDATE user_point_account SET reserved=7 WHERE user_id=?',(e['uid'],))
+    worker.microapp.reconcile()
+    with get_conn() as conn:
+        assert get_micro_binding(conn,rid)['status']=='failed'
+        assert product.get_run(e['uid'],e['app']['id'],e['micro_run']['id'])['status']=='failed'
+        assert conn.execute('SELECT reserved FROM user_point_account WHERE user_id=?',(e['uid'],)).fetchone()[0]==7
+
+
+def test_pinned_resume_without_a_native_adapter_never_enqueues_legacy_work(micro,monkeypatch):
+    from fastapi import HTTPException,Response
+    from app import service_role
+    from app.micro_research import resume
+    e=micro
+    with transaction_scope() as conn:e['domain'].park(conn,guard_micro_domain(conn,e['micro_binding']['root_run_id']))
+    monkeypatch.setattr(service_role,'_MICROAPP_ADMISSION_HOOK',None)
+    monkeypatch.setenv('INVSTBOT_SERVICE_ROLE','api')
+    with patch('app.service_commands.enqueue_micro',side_effect=AssertionError('pinned Native must not become legacy')):
+        with pytest.raises(HTTPException) as result:asyncio.run(resume(e['app']['id'],e['micro_run']['id'],{'id':e['uid']},Response()))
+    assert result.value.status_code==503
+
+
+def test_domain_inventory_advances_past_old_parked_roots_and_wraps(micro):
+    e=micro
+    with transaction_scope() as conn:e['domain'].park(conn,guard_micro_domain(conn,e['micro_binding']['root_run_id']))
+    app=product.create_app(e['uid'],'Second app','A second independent request')
+    with transaction_scope() as conn:
+        run=product.create_run(e['uid'],app['id'],queued_for_control=True)
+        second=e['domain'].admit(conn,user_id=e['uid'],app_id=app['id'],micro_run_id=run['id'],endpoint=e['endpoint'],runtime_pin='1.6.54:test')
+    first=e['domain'].active(limit=1)[0]
+    assert first['root_run_id']==e['micro_binding']['root_run_id']
+    assert e['domain'].active(limit=1,after_run_id=first['root_run_id'])[0]['root_run_id']==second['root_run_id']
+    assert e['domain'].active(limit=1,after_run_id=second['root_run_id'])[0]['root_run_id']==first['root_run_id']
+
+
+def test_other_bot_mention_never_matches_an_internal_micro_actor(micro):
+    from app.mybot_mentions import list_owned_bots,analyze_mentions,compose_soft_hint
+    e=micro;bots=list_owned_bots(e['uid'])
+    assert [bot.id for bot in bots]==[e['bid']]
+    analysis=analyze_mentions('@其他机器人 帮忙看看',bots,current_bot_id=e['bid'])
+    assert analysis.bots and all(item.bot is None and not item.candidates for item in analysis.bots)
+    assert 'microapp_' not in compose_soft_hint(analysis)
+
+
+def test_real_chat_create_and_edit_use_native_admission_and_keep_one_app(engine,tmp_path,monkeypatch):
+    from app import service_role
+    from app.micro_research_chat import start_from_chat
+    from app.mybot_turn_store import _state,_release
+    from app.micro_research_validation import validate_package
+    from test_gateway_microapp_tools import HTML,MANIFEST
+    from tests.micro_p1_fixtures import green_report
+    import invstbot_api.harness.microapp_store as domain_module
+    e=engine;monkeypatch.setattr(product,'_workspace_base',lambda:tmp_path/'micro')
+    with get_conn() as conn:conn.executescript(microapp_schema()+workspace_schema())
+    product._ensure()
+    monkeypatch.setattr(service_role,'_MICROAPP_ADMISSION_HOOK',None)
+    monkeypatch.setattr(domain_module,'_ROLLOUT',(False,frozenset()))
+    install_microapp_admission(e['settings'],{'INVSTBOT_MICROAPP_HARNESS_ENABLED':'1','INVSTBOT_MICROAPP_USER_IDS':str(e['uid'])})
+    monkeypatch.setenv('INVSTBOT_SERVICE_ROLE','gateway')
+    package=validate_package({'index.html':HTML,'manifest.json':json.dumps(MANIFEST)})
+    with patch('app.micro_research_chat._points_gate',return_value={'byok':False}),patch('app.micro_research_generation.generate_app',side_effect=AssertionError('legacy model loop called')),patch('app.background_tasks.spawn_background_task',side_effect=AssertionError('Gateway spawned consumer')):
+        created=asyncio.run(start_from_chat(e['uid'],e['bid'],e['rid'],intent='create',app_id=None,prompt='Build a simple panel',title='Native card'))
+        duplicate=asyncio.run(start_from_chat(e['uid'],e['bid'],e['rid'],intent='create',app_id=None,prompt='Build a simple panel',title='Native card'))
+        assert duplicate['duplicate']
+        with transaction_scope() as conn:
+            source=conn.execute('SELECT * FROM invstbot_microapp_run WHERE micro_run_id=?',(created['run_id'],)).fetchone()
+            _release(conn,_state(conn,e['uid'],source['execution_bot_id'],source['root_run_id'],locking=True),'completed','completed')
+            conn.execute("UPDATE invstbot_microapp_run SET status='passed' WHERE micro_run_id=?",(created['run_id'],))
+            conn.execute("UPDATE micro_research_run SET status='passed',artifact_hash=?,self_test=? WHERE id=?",(package['fingerprint'],json.dumps(green_report(package['fingerprint'])),created['run_id']))
+            conn.execute('INSERT INTO micro_research_candidate(run_id,app_id,user_id,html,manifest,artifact_hash,created_at) VALUES(?,?,?,?,?,?,?)',
+                (created['run_id'],created['app_id'],e['uid'],HTML,json.dumps(MANIFEST),package['fingerprint'],'now'))
+        edited=asyncio.run(start_from_chat(e['uid'],e['bid'],e['rid'],intent='edit',app_id=created['app_id'],prompt='Only change the title'))
+    assert created['billing_owner']==edited['billing_owner']=='model_proxy_attempt_v1'
+    assert created['app_id']==edited['app_id'] and created['run_id']!=edited['run_id']
+    with get_conn() as conn:
+        assert conn.execute('SELECT COUNT(*) FROM micro_research_app').fetchone()[0]==1
+        assert conn.execute('SELECT COUNT(*) FROM invstbot_microapp_actor').fetchone()[0]==1
+        assert conn.execute('SELECT COUNT(*) FROM invstbot_microapp_run').fetchone()[0]==2
+        cards=conn.execute('SELECT bot_id,chat_run_id,app_id,intent FROM micro_research_chat_card ORDER BY created_at').fetchall()
+        assert len(cards)==2 and [row['intent'] for row in cards]==['create','edit']
+        assert all(row['bot_id']==e['bid'] and row['chat_run_id']==e['rid'] and row['app_id']==created['app_id'] for row in cards)
+        edit=conn.execute('SELECT * FROM invstbot_microapp_run WHERE micro_run_id=?',(edited['run_id'],)).fetchone()
+        assert edit['mode']=='continue' and edit['base_run_id']==created['run_id'] and edit['base_hash']==package['fingerprint']

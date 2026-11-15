@@ -20,7 +20,7 @@ class GatewayService:
     def __init__(self,store,*,provider=None,tool_adapter=None,instance_id=None):
         self.store=store;self.instance_id=instance_id or "gateway_"+uuid.uuid4().hex
         self.models=ModelProxy(store,provider,instance_id=self.instance_id)
-        self.tools=tool_adapter or PlatformToolAdapter();self.tasks={};self._admission=asyncio.Lock()
+        self.tools=tool_adapter or PlatformToolAdapter(store=store);self.tasks={};self._admission=asyncio.Lock()
 
     def policy(self,claims,kind):
         return self.store.get_snapshot(claims,claims[{"capabilities":"capabilities_ref","limits":"limits_ref","policy":"policy_ref"}[kind]],expected_kind=kind)["body"]
@@ -29,7 +29,7 @@ class GatewayService:
         validate("ToolDescriptor",{k:v for k,v in call.items() if k not in {"permit_id","nonce"}})
         if call["budget_phase"]!="research" or claims.get("child_id") and call["stage"]!="child":raise GatewayError("CAPABILITY_DENIED",403)
         caps=self.policy(claims,"capabilities")
-        validate_tool(self.tools,call,caps)
+        validate_tool(self.tools,call,caps,claims=claims)
         ctrl=controller(claims);ctrl.authorize_tool_binding(ModelProxy.binding(claims,call["task_binding"]))
         with transaction_scope() as conn:
             state=self.store.guard(conn,claims)
@@ -62,6 +62,7 @@ class GatewayService:
     def plan_command(self,claims,request):
         validate("PlanCommand",request)
         if claims.get("child_id"):raise GatewayError("CAPABILITY_DENIED",403)
+        if self.policy(claims,"capabilities")["profile"]=="microapp_build":raise GatewayError("CAPABILITY_DENIED",403)
         ctrl=controller(claims)
         with transaction_scope() as conn:
             self.store.guard(conn,claims)
@@ -161,8 +162,15 @@ class GatewayService:
             except GatewayError:result={"text":text}
             approval=result.get("approval_id") if isinstance(result,dict) and result.get("code")=="approval_required" else None
             if approval and claims.get("child_id"):raise GatewayError("CHILD_APPROVAL_DENIED",403)
-            from app.agent_summary import _tool_result_failed
-            failed=_tool_result_failed(text)
+            if caps['profile']=='microapp_build' and call['tool'].startswith('invstbot_'):
+                # Workspace reports contain negative acceptance scenarios and
+                # upstream-error fixture labels even when the real test passed.
+                # These platform-owned typed results must not be reinterpreted
+                # by the legacy free-text failure heuristic.
+                failed=not isinstance(result,dict) or result.get('ok') is False or result.get('status') in {'failed','error','rejected'}
+            else:
+                from app.agent_summary import _tool_result_failed
+                failed=_tool_result_failed(text)
             denied=isinstance(result,dict) and result.get("code") in {"context_denied","research_readonly_boundary","approval_blocked","approval_unavailable","approval_arguments_too_large"}
             denied=denied or text.startswith(("未知工具","工具授权拒绝","未知或本轮未挂载工具"))
             status="approval_required" if approval else "rejected" if denied else "failed" if failed else "succeeded"

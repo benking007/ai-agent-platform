@@ -1,6 +1,6 @@
-# Agim Harness 内网协议 v1（拟新增，未实现）
+# Agim Harness 内网协议 v1
 
-本文是实施契约，不是现有接口说明；所有 `/internal/harness/v1`、`/internal/agent-gateway/v1` 路由和本文新增字段均为 **【拟新增，未实现】**。平台基线 `4597a67`；Agim 只读参考 `.artifacts/references/agim-20261114`，提交 `763191d8`，版本 `1.6.54`。与本目录产品需求实现说明书共同冻结后才进入编码。
+本文保留最初设计契约及基线分析。当前机器可读真源为 `contracts/harness/v1/schema.json`、OpenAPI 和 fixtures；具体已实现范围以[交付进度](agim-harness-delivery-tracker.md)及各批验收记录为准，不能将下文历史“拟新增”表述或本机测试理解为已经生产发布。最初平台基线 `4597a67`；Agim 参考提交 `763191d8`，版本 `1.6.54`。
 
 ## 1. 权威边界与现状证据
 

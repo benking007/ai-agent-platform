@@ -556,3 +556,33 @@ def test_local_control_arguments_have_no_business_authority_fields(name, value):
 ])
 def test_local_control_arguments_are_bounded_and_source_scoped(name, value):
     rejects(name, value)
+
+
+def test_microapp_context_preserves_existing_administrator_repair_limit():
+    value = fixture("microapp.context")
+    value["max_repairs"] = 30
+    validator("MicroappContext").validate(value)
+    value["max_repairs"] = 31
+    rejects("MicroappContext", value)
+
+
+@pytest.mark.parametrize("field", ["request_ref", "capture_id"])
+def test_ready_visual_review_requires_platform_prepared_refs(field):
+    value = fixture("microapp.visual.request")
+    value[field] = None
+    rejects("MicroappVisualReviewRequest", value)
+
+
+@pytest.mark.parametrize("status", ["unavailable", "off"])
+def test_unavailable_visual_review_cannot_carry_an_executable_request(status):
+    value = fixture("microapp.visual.request")
+    value.update(status=status, reason_code="visual_model_not_configured")
+    rejects("MicroappVisualReviewRequest", value)
+    value.update(request_ref=None, capture_id=None)
+    validator("MicroappVisualReviewRequest").validate(value)
+
+
+def test_microapp_manifest_cannot_smuggle_a_self_certified_verdict():
+    value = fixture("microapp.candidate")
+    value["self_test"] = {"status": "passed", "published": True}
+    rejects("MicroappCandidate", value)

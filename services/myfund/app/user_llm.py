@@ -178,6 +178,8 @@ def _owned_model(conn, user_id: int, model_id: int) -> dict:
 
 
 def _owned_bot(conn, user_id: int, bot_id: int) -> None:
+    from .mybot_internal import internal_actor
+    if internal_actor(conn,bot_id):raise HTTPException(404,'Bot not found')
     row = conn.execute(
         "SELECT id FROM mybot WHERE id = ? AND user_id = ?", (int(bot_id), int(user_id))
     ).fetchone()

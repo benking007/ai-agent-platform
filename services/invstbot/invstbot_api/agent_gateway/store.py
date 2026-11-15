@@ -26,6 +26,10 @@ class GatewayStore:
             ChildStore.guard(conn,claims["execution_id"],expected_claims=claims)
             return ctrl._guard(conn)
         state = ctrl._guard(conn)
+        from .microapp_tools import is_micro_state
+        if is_micro_state(state):
+            from invstbot_api.harness.microapp_store import guard_micro_domain
+            guard_micro_domain(conn,ctrl.run_id)
         _active_execution(conn, ctrl, claims["execution_id"])
         binding = get_execution_binding(conn, claims["execution_id"], locking=True)
         if (state["goal_revision"] != claims["goal_revision"] or state["active_plan_version"] != claims["plan_version"]
@@ -239,9 +243,11 @@ class GatewayStore:
             self.guard(conn,claims)
             row=conn.execute("SELECT * FROM invstbot_gateway_call WHERE call_key=?",(call_key,)).fetchone()
             if row:
-                if row["request_hash"]!=digest(descriptor): raise GatewayError("IDEMPOTENCY_CONFLICT")
+                if row["request_hash"]!=digest(descriptor) or row["execution_id"]!=claims["execution_id"]: raise GatewayError("IDEMPOTENCY_CONFLICT")
                 return dict(row),False
             if kind=="tool":
+                from .microapp_tools import guard_micro_tool
+                guard_micro_tool(conn,claims,call)
                 capabilities=self.snapshot(self._get(conn,claims,claims["capabilities_ref"]))["body"]
                 limits=self.snapshot(self._get(conn,claims,claims["limits_ref"]))["body"]
                 spec=next((t for t in capabilities["tools"] if t["name"]==call["tool"]),None)

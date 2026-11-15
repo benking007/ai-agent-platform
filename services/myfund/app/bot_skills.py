@@ -12,7 +12,8 @@ from . import skill_service as svc
 from .skill_packages import MAX_ZIP, PackageError, read_zip, static_review, RULE_VERSION
 from .agent_tool_registry import _reg, _schema
 
-router = APIRouter(prefix="/api/mybots/{bot_id}/skills", tags=["bot-skills"])
+from .mybot_internal import reject_internal_actor
+router = APIRouter(prefix="/api/mybots/{bot_id}/skills", tags=["bot-skills"],dependencies=[Depends(reject_internal_actor)])
 admin_router = APIRouter(prefix="/api/admin/skill-registry", tags=["skill-registry"])
 
 

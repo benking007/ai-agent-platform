@@ -3663,6 +3663,18 @@
       },
       "ReadChildResultArguments": {
         "$ref": "schema.json#/$defs/ReadChildResultArguments"
+      },
+      "MicroappContext": {
+        "$ref": "schema.json#/$defs/MicroappContext"
+      },
+      "MicroappCandidate": {
+        "$ref": "schema.json#/$defs/MicroappCandidate"
+      },
+      "MicroappCandidateReceipt": {
+        "$ref": "schema.json#/$defs/MicroappCandidateReceipt"
+      },
+      "MicroappVisualReviewRequest": {
+        "$ref": "schema.json#/$defs/MicroappVisualReviewRequest"
       }
     }
   },
