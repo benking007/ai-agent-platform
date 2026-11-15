@@ -1,0 +1,39 @@
+{
+  "v": 1,
+  "type": "model.finished",
+  "model_step_id": "step_901_3",
+  "model_call_id": "model_901_5",
+  "http_attempt_id": "http_901_6",
+  "stream_seq": 3,
+  "attempt_seq": 1,
+  "ts": "2026-11-14T06:00:00.000Z",
+  "data": {
+    "receipt": {
+      "model_step_id": "step_901_3",
+      "model_call_id": "model_901_5",
+      "status": "succeeded",
+      "attempts": [
+        {
+          "http_attempt_id": "http_901_6",
+          "attempt_nonce_id": "an_901_6",
+          "budget_phase": "research",
+          "stage": "main",
+          "status": "succeeded",
+          "reservation_id": "reserve_901_6",
+          "input_tokens": 1200,
+          "output_tokens": 180,
+          "cached_input_tokens": 200,
+          "usage_source": "provider",
+          "settlement": "settled",
+          "settlement_revision": 1
+        }
+      ],
+      "response_ref": {
+        "object_id": "model_result_901_5",
+        "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "bytes": 100
+      },
+      "error_code": null
+    }
+  }
+}

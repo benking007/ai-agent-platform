@@ -933,6 +933,8 @@ async def _run_handler(
 
     context.user_id 注入为 args['_user_id']，不改 handler 签名（现有工具忽略多余键）。
     """
+    from .service_role import require_execution
+    require_execution()
     from .skill_service import authorize_tool
 
     if isinstance(context, dict) and context.get("_mybot_work_turn") is not None and name in {"dispatch_subagent"}:

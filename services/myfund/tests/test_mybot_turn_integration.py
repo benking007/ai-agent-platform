@@ -184,6 +184,26 @@ class WorkTurnIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.row(rid)["status"],"running")
         self.assertEqual(get_turn(self.uid,self.bid,rid)["phase"],"planning")
 
+    async def test_agim_finalizer_joins_outer_transaction_without_legacy_llm_followups(self):
+        from app.db import transaction_scope
+        from app.mybot_harness_binding import harness_binding_schema,pin_run
+        accepted=await self.post("remote final"); rid=accepted["run_id"]
+        with get_conn() as conn: conn.executescript(harness_binding_schema())
+        pin_run(self.uid,self.bid,rid,runtime_backend="agim",runtime_version="agim@1",protocol_version=1,billing_owner="model_proxy_attempt_v1")
+        lease=claim_turn(self.uid,self.bid,rid,runtime_backend="agim")
+        ctrl=TurnController.from_lease(self.uid,self.bid,rid,lease); self.bind(ctrl)
+        task=ctrl.start_task("respond"); ctrl.finish_task(task,{"status":"completed"},answer="remote answer")
+        callbacks=[]
+        with patch.object(ctrl,"flush_changes",wraps=ctrl.flush_changes) as flush:
+            with transaction_scope():
+                mybot._finish_run(rid,status="succeeded",answer="remote answer",_loop_callbacks=callbacks,_defer_flush=True)
+                self.assertEqual(self.row(rid)["status"],"succeeded")
+                flush.assert_not_called()
+            ctrl.flush_changes()
+        self.side_effects["schedule_history_summary_refresh"].assert_not_called()
+        self.assertFalse(any(callback is mybot.schedule_history_summary_refresh for callback,_,_ in callbacks))
+        self.assertTrue(self.side_effects["record_succeeded_user_turn"].call_args.kwargs["_defer_compact"])
+
     async def test_stream_reconnect_keeps_answer_cursor_and_plan_cursor_separate(self):
         from app.mybot_stream import RunEventSink, iter_run_sse, load_run_stream, invalidate_run_stream
         accepted=await self.post(); rid=accepted["run_id"]

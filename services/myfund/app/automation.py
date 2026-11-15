@@ -2286,7 +2286,11 @@ async def run_automation_now(task_id: int, user: dict = Depends(get_current_user
     from .background_tasks import BackgroundTaskRejected, spawn_background_task
 
     try:
-        spawn_background_task(_run_manual(), name=f"automation-manual-{task_id}")
+        from .service_role import command_actor
+        if command_actor() is not None:
+            await _run_manual()  # Durable command owns the whole invocation.
+        else:
+            spawn_background_task(_run_manual(), name=f"automation-manual-{task_id}")
     except BackgroundTaskRejected as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from None
     return JSONResponse(

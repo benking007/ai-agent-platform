@@ -1,0 +1,12 @@
+{
+  "error": {
+    "code": "STALE_FENCE",
+    "message": "Execution no longer owns the run.",
+    "retryable": false,
+    "request_id": "request_1",
+    "details": {
+      "current_fencing_token": 43,
+      "plan_version": 4
+    }
+  }
+}

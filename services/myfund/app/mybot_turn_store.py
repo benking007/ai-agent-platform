@@ -15,6 +15,7 @@ from datetime import timedelta
 from .db import get_conn, transaction_scope, _is_mysql_conn
 from .mybot_turn_plan import bootstrap_plan, canonical_json, plan_hash
 from .time_semantics import utc_now, format_utc_storage, parse_timestamp
+from .mybot_harness_binding import get_run_binding, is_legacy_run, legacy_run_predicate, renew_execution_lease
 
 ACTIVE_PHASES = frozenset({"planning", "running", "finalizing"})
 TERMINAL_PHASES = frozenset({"completed", "partial", "cancelled", "failed"})
@@ -181,10 +182,17 @@ def get_turn(uid, bid, rid):
         return _snapshot(conn, _state(conn, uid, bid, rid))
 
 
-def claim_turn(uid, bid, rid, *, owner=None, lease_seconds=300):
+def claim_turn(uid, bid, rid, *, owner=None, lease_seconds=300, runtime_backend="legacy"):
+    if runtime_backend not in {"legacy", "agim"}:
+        raise TurnError("未知执行后端")
     with transaction_scope() as conn:
         run = _owned(conn, uid, bid, rid, locking=True)
         state = _state(conn, uid, bid, rid, locking=True)
+        binding = get_run_binding(conn, rid, locking=True)
+        if (binding or {}).get("runtime_backend", "legacy") != runtime_backend:
+            return None
+        if binding and (int(binding["user_id"]) != int(uid) or int(binding["bot_id"]) != int(bid)):
+            raise TurnOwnershipError("执行绑定归属不匹配")
         if state["phase"] in TERMINAL_PHASES | {"paused", "waiting_user"}:
             return None
         if not run["_bot_enabled"] or state["executor_version"] != "work-turn-v2":
@@ -228,6 +236,7 @@ def renew_turn(uid, bid, rid, owner, fence, lease_seconds=300):
         until = format_utc_storage(utc_now() + timedelta(seconds=max(5, min(int(lease_seconds), 3600))))
         conn.execute("UPDATE mybot_turn_state SET lease_until=? WHERE run_id=?", (until, rid))
         conn.execute("UPDATE mybot_run SET execution_lease_until=? WHERE id=? AND execution_owner=?", (until, rid, owner))
+        renew_execution_lease(conn, uid, bid, rid, owner, fence, until)
         return True
 
 
@@ -247,6 +256,7 @@ def queue_candidates(uid=None, bid=None, limit=50):
         clauses.append("s.bot_id=?"); values.append(bid)
     values.append(max(1, min(200, int(limit))))
     with get_conn() as conn:
+        clauses.append(legacy_run_predicate(conn, "s.run_id"))
         return [dict(row) for row in conn.execute("SELECT s.user_id,s.bot_id,s.run_id FROM mybot_turn_state s JOIN mybot_run r ON r.id=s.run_id AND r.user_id=s.user_id AND r.bot_id=s.bot_id JOIN mybot b ON b.id=s.bot_id AND b.user_id=s.user_id WHERE " + " AND ".join(clauses) + " ORDER BY s.created_at,s.run_id LIMIT ?", tuple(values)).fetchall()]
 
 
@@ -292,6 +302,9 @@ def _release(conn, state, phase, outcome=None):
 def fail_unclaimed_turn(uid, bid, rid, *, error):
     """Terminally fail a queued turn that no worker has claimed."""
     with transaction_scope() as conn:
+        _owned(conn, uid, bid, rid, locking=True)
+        if not is_legacy_run(conn, rid, locking=True):
+            return False
         state = _state(conn, uid, bid, rid, locking=True)
         if state is None or state["phase"] != "queued" or state["execution_owner"]:
             return False
@@ -399,6 +412,7 @@ def requeue_expired(uid=None, bid=None, limit=50):
         clauses.append("bot_id=?"); values.append(bid)
     values.append(max(1, min(200, int(limit))))
     with get_conn() as conn:
+        clauses.append(legacy_run_predicate(conn, "mybot_turn_state.run_id"))
         candidates = [dict(row) for row in conn.execute("SELECT user_id,bot_id,run_id FROM mybot_turn_state WHERE " + " AND ".join(clauses) + " ORDER BY run_id LIMIT ?", tuple(values)).fetchall()]
     recovered = []
     for candidate in candidates:
@@ -406,6 +420,8 @@ def requeue_expired(uid=None, bid=None, limit=50):
             u, b, r = candidate["user_id"], candidate["bot_id"], candidate["run_id"]
             run = _owned(conn, u, b, r, locking=True)
             state = _state(conn, u, b, r, locking=True)
+            if not is_legacy_run(conn, r, locking=True):
+                continue  # A candidate may have been pinned after the scan.
             lease = parse_timestamp(state["lease_until"])
             expired = parse_timestamp(state["expires_at"]) <= utc_now()
             if state["phase"] in TERMINAL_PHASES or (not expired and (state["phase"] not in ACTIVE_PHASES or not lease or lease > utc_now())):

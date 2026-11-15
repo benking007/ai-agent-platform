@@ -220,7 +220,12 @@ def _insert_run(
         f"INSERT INTO mybot_run ({', '.join(columns)}) VALUES ({placeholders})",
         tuple(values),
     )
-    return int(cur.lastrowid)
+    run_id=int(cur.lastrowid)
+    from .service_role import durable_admission_required,admit_new_run
+    if durable_admission_required():
+        admit_new_run(conn,user_id=user_id,bot_id=bot_id,run_id=run_id,text=text,origin=origin)
+        conn.execute("UPDATE mybot_run SET status='queued' WHERE id=? AND execution_owner IS NULL",(run_id,))
+    return run_id
 
 
 def prepare_wake(
@@ -235,7 +240,11 @@ def prepare_wake(
     from .db import ensure_mybot_p2_schema
 
     with get_conn() as conn:
-        ensure_mybot_p2_schema(conn)
+        from .service_role import current_role
+        if current_role()=="combined":
+            ensure_mybot_p2_schema(conn)
+        else:
+            conn.execute("SELECT id,origin,schedule_task_id,execution_owner,execution_lease_until FROM mybot_run LIMIT 0")
     from .db import transaction_scope, _is_mysql_conn
     with transaction_scope() as conn:
         conn.execute("SELECT id FROM mybot WHERE id=? AND user_id=?" + (" FOR UPDATE" if _is_mysql_conn(conn) else ""),

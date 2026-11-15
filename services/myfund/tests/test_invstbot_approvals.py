@@ -233,6 +233,31 @@ class ApprovalFlowTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(approvals.resume_if_settled(self.uid, self.bid, rid))
         self.assertEqual(get_turn(self.uid, self.bid, rid)["phase"], "queued")
 
+    async def test_agim_tool_approval_resumes_without_a_hardcoded_waiting_answer(self):
+        from app.mybot_harness_binding import harness_binding_schema,clear_schema_cache
+        rid,ctrl=self.run_record()
+        with get_conn() as conn:
+            conn.executescript(harness_binding_schema())
+            conn.execute("INSERT INTO invstbot_harness_run VALUES(?,?,?,'agim','test',1,'model_proxy_attempt_v1','2026-11-15')",(rid,self.uid,self.bid))
+        clear_schema_cache()
+        staged=await self.gate(self.context(rid,ctrl))
+        ctrl.wait_for_approval([staged["approval_id"]])
+        result=await approvals.decide_approval(self.uid,self.bid,staged["approval_id"],"approve")
+        self.assertTrue(result["resumed"])
+        self.assertEqual(get_turn(self.uid,self.bid,rid)["phase"],"queued")
+        self.assertEqual(len(self.sent),1)
+
+    async def test_other_decision_cannot_resume_while_approved_tool_is_still_executing(self):
+        rid,ctrl=self.run_record()
+        first=await self.gate(self.context(rid,ctrl))
+        second=await self.gate(self.context(rid,ctrl),args={**MAIL,"subject":"second"})
+        self.park(ctrl,[first["approval_id"],second["approval_id"]])
+        with get_conn() as conn:
+            conn.execute("UPDATE invstbot_tool_approval SET status='approved' WHERE id=?",(first["approval_id"],))
+        result=await approvals.decide_approval(self.uid,self.bid,second["approval_id"],"reject")
+        self.assertFalse(result["resumed"])
+        self.assertEqual(get_turn(self.uid,self.bid,rid)["phase"],"waiting_user")
+
     async def test_clarification_wait_is_never_resumed_by_approvals(self):
         rid, ctrl = self.run_record()
         binding = ctrl.start_task("respond")

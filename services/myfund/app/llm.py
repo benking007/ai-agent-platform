@@ -35,6 +35,9 @@ _CONTROLLED_KEYS = frozenset(
         "max_tokens",
         "top_p",
         "seed",
+        # Server-owned capability/window metadata is never a vendor parameter.
+        "supports_images",
+        "context_tokens",
     }
 )
 
@@ -87,6 +90,18 @@ class LLMError(Exception):
         if self.status_code is not None:
             return f"LLMError {self.status_code}: {self.reason}"
         return f"LLMError: {self.reason}"
+
+
+def _require_legacy_model_transport():
+    """The independent Gateway uses its metered transport, never this path.
+
+    Role-based enforcement survives new asyncio Tasks and worker threads. A
+    business tool cannot spawn a second legacy model loop behind the proxy.
+    """
+    from .service_role import current_role,require_execution
+    require_execution()
+    if current_role()=="gateway":
+        raise LLMError("legacy_model_transport_denied",status_code=403,error_code="LEGACY_MODEL_TRANSPORT_DENIED")
 
 
 def _client() -> httpx.AsyncClient:
@@ -543,6 +558,7 @@ async def _post_json(
     headers: dict[str, str],
     timeout: float,
 ) -> dict[str, Any]:
+    _require_legacy_model_transport()
     try:
         resp = await _client().post(url, json=body, headers=headers, timeout=timeout)
     except httpx.TimeoutException as exc:
@@ -583,6 +599,7 @@ async def _iter_stream(
     headers: dict[str, str],
     timeout: float,
 ) -> AsyncIterator[str]:
+    _require_legacy_model_transport()
     try:
         async with _client().stream(
             "POST", url, json=body, headers=headers, timeout=timeout
@@ -774,6 +791,7 @@ async def chat_completion(
     MyBot DeepSeek 思考模式最终移除无效/由官方默认管理的采样字段；
     seed 不作为该供应商的文档化参数发送。其他目录/供应商不受此策略影响。
     """
+    _require_legacy_model_transport()
     row = _load_model(backend_key)
     use_stream = stream or on_delta is not None
     body = _build_body(

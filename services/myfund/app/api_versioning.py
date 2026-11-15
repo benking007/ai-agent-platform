@@ -38,6 +38,7 @@ V1_ALIASES: Mapping[str, str] = {
     # Routines are the InvstBot name for automation tasks.
     "routines": "automations",
     "hooks": "hooks",
+    "service-commands": "service-commands",
 }
 
 NATIVE_V1_PREFIXES: tuple[str, ...] = (

@@ -1,0 +1,16 @@
+{
+  "ref": "policy_901",
+  "kind": "policy",
+  "revision": 1,
+  "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "body": {
+    "strategy_version": "research_v1",
+    "instruction_ref": {
+      "object_id": "prompt_901_1",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "bytes": 100
+    },
+    "approval_policy_ref": "approval_1",
+    "response_policy_ref": "public_1"
+  }
+}

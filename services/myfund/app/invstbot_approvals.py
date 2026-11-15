@@ -744,11 +744,17 @@ def resume_if_settled(user_id: int, bot_id: int, run_id: int) -> dict[str, Any] 
 
     if pending_count(user_id, bot_id, run_id):
         return None
+    with get_conn() as conn:
+        executing=conn.execute("SELECT 1 FROM invstbot_tool_approval WHERE user_id=? AND bot_id=? AND run_id=? AND status=? LIMIT 1",
+            (int(user_id),int(bot_id),int(run_id),STATUS_APPROVED)).fetchone()
+    if executing is not None:
+        return None  # A decision is not a tool execution receipt.
     try:
         plan = get_turn(int(user_id), int(bot_id), int(run_id))
     except TurnError:
         return None
-    if plan["phase"] != "waiting_user" or not _waiting_delivered(user_id, bot_id, run_id):
+    if plan["phase"] != "waiting_user" or not (_waiting_delivered(user_id, bot_id, run_id)
+            or _agim_approval_wait_settled(user_id,bot_id,run_id,plan["plan_version"])):
         return None
     try:
         return control_turn(int(user_id), int(bot_id), int(run_id), "resume",
@@ -757,6 +763,26 @@ def resume_if_settled(user_id: int, bot_id: int, run_id: int) -> dict[str, Any] 
     except (TurnConflict, TurnError):
         logger.info("approval resume skipped run_id=%s", run_id, exc_info=True)
         return None
+
+
+def _agim_approval_wait_settled(user_id,bot_id,run_id,plan_version):
+    """Remote execution parks through a real card, without a fake wait answer."""
+    from .mybot_harness_binding import get_run_binding
+    with get_conn() as conn:
+        pin=get_run_binding(conn,run_id)
+        if pin is None or pin["runtime_backend"]!="agim": return False
+        waiting=conn.execute("SELECT payload_json,plan_version FROM mybot_turn_item WHERE run_id=? AND user_id=? AND bot_id=? AND kind='turn.waiting_user' ORDER BY seq DESC LIMIT 1",
+            (run_id,user_id,bot_id)).fetchone()
+        if waiting is None or int(waiting["plan_version"])!=int(plan_version): return False
+        try: payload=json.loads(waiting["payload_json"])
+        except (ValueError,TypeError): return False
+        if not isinstance(payload,dict): return False
+        ids=payload.get("approval_ids")
+        if payload.get("reason")!="tool_approval" or not isinstance(ids,list) or not ids or any(type(item) is not int for item in ids): return False
+        ids=sorted(set(ids))
+        rows=conn.execute("SELECT id,status FROM invstbot_tool_approval WHERE run_id=? AND user_id=? AND bot_id=? AND id IN ("+",".join("?" for _ in ids)+")",
+            (run_id,user_id,bot_id,*ids)).fetchall()
+        return len(rows)==len(ids) and all(row["status"] in {STATUS_EXECUTED,STATUS_FAILED,STATUS_REJECTED,STATUS_EXPIRED} for row in rows)
 
 
 async def decide_approval(user_id: int, bot_id: int, approval_id: int, action: str, *,

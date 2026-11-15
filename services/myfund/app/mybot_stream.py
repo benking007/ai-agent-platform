@@ -379,8 +379,34 @@ def publish_run_event(
     return event
 
 
+_REMOTE_STREAM_READER = None
+
+
+def register_remote_stream_reader(reader):
+    """Product projection only; the API never connects to an agent runtime."""
+    global _REMOTE_STREAM_READER
+    if not callable(reader):
+        raise TypeError("stream reader must be callable")
+    _REMOTE_STREAM_READER = reader
+
+
 def load_run_stream(run_id: int, *, _verify_legacy_status=True, _cache=None) -> tuple[list[dict[str, Any]], bool]:
     rid = int(run_id)
+    if _REMOTE_STREAM_READER is not None:
+        # Called on the existing SSE I/O thread, never on the asyncio loop.
+        with get_conn() as conn:
+            remote = _REMOTE_STREAM_READER(conn, rid, cache=_cache)
+            if remote is not None:
+                events, closed = remote
+                row = conn.execute("SELECT status,answer,error FROM mybot_run WHERE id=?", (rid,)).fetchone()
+                if row is None:
+                    return [], False
+                status = str(row["status"])
+                terminal = status not in {"queued", "running"}
+                if terminal and not any(e.get("kind") == "done" and e.get("status") == status for e in events):
+                    events = [*events, {"seq": (int(events[-1]["seq"]) + 1) if events else 1,
+                        "kind": "done", "status": status, "answer": str(row["answer"] or ""), "error": str(row["error"] or "")}]
+                return events, terminal or closed
     with _LOCK:
         bucket = _RUNS.get(rid)
     if bucket is not None and not bucket.get("lease_key"):

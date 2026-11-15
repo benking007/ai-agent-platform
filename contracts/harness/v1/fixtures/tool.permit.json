@@ -1,0 +1,19 @@
+{
+  "kind": "tool",
+  "request_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "call": {
+    "action_id": "act_901_t1_1",
+    "tool_call_id": "call_provider_08",
+    "model_step_id": "step_901_3",
+    "tool": "list_delivery_channels",
+    "schema_version": "1",
+    "task_binding": {
+      "task_id": "facts",
+      "task_revision": 1,
+      "task_state_version": 9
+    },
+    "arguments": {},
+    "budget_phase": "research",
+    "stage": "main"
+  }
+}

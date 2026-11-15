@@ -1,0 +1,48 @@
+{
+  "ref": "plan_901",
+  "kind": "plan",
+  "revision": 1,
+  "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "body": {
+    "definition": {
+      "schema_version": 1,
+      "goal": "Answer the user request",
+      "must_answer": [
+        "user_request"
+      ],
+      "input_ids": [
+        "initial"
+      ],
+      "tasks": [
+        {
+          "task_id": "facts",
+          "title": "Read the authorized source",
+          "kind": "evidence",
+          "question_ids": [
+            "user_request"
+          ],
+          "depends_on": [],
+          "required": true,
+          "acceptance": [
+            "Source receipt belongs to this task."
+          ],
+          "task_revision": 1
+        }
+      ]
+    },
+    "plan_version": 4,
+    "goal_revision": 2,
+    "phase": "running",
+    "tasks": [
+      {
+        "task_id": "facts",
+        "task_revision": 1,
+        "task_state_version": 9,
+        "status": "in_progress",
+        "attempts": 1,
+        "evidence_refs": [],
+        "artifact_refs": []
+      }
+    ]
+  }
+}

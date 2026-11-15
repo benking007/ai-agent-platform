@@ -18,7 +18,7 @@ import uuid
 from datetime import timedelta
 from typing import Any, Callable, Mapping, Sequence
 
-from .db import get_conn, table_columns
+from .db import get_conn, table_columns, transaction_scope
 from .mybot_mentions import (
     BotMention,
     BotRef,
@@ -187,10 +187,30 @@ def model_text_for_peer(text: str, *, sender_name: str) -> str:
 
 
 def _ensure_peer_columns(conn) -> None:
+    from .service_role import current_role
+    if current_role()!="combined":
+        # Split roles require the existing product migration. They never repair
+        # schema while admitting an external tool's product-side effect.
+        conn.execute("SELECT id,origin,schedule_task_id,peer_call_id,peer_bot_id,execution_owner,execution_lease_until FROM mybot_run LIMIT 0")
+        conn.execute("SELECT id,owner_user_id,ref_bot_id FROM mybot_agent LIMIT 0")
+        conn.execute("SELECT message_id,expert_call_id,direction FROM mybot_message_delivery LIMIT 0")
+        return
     from .db import ensure_mybot_p2_schema
 
     ensure_mybot_p2_schema(conn)
     ensure_mybot_delivery_schema(conn)
+
+
+def _admission_connection():
+    from .service_role import durable_admission_required
+    return transaction_scope() if durable_admission_required() else get_conn()
+
+
+def _admit_spawned_run(conn,user_id,bot_id,run_id,text,origin):
+    from .service_role import durable_admission_required,admit_new_run
+    if durable_admission_required():
+        admit_new_run(conn,user_id=user_id,bot_id=bot_id,run_id=run_id,text=text,origin=origin)
+        conn.execute("UPDATE mybot_run SET status='queued' WHERE id=? AND execution_owner IS NULL",(run_id,))
 
 
 def _owned_bots(conn, user_id: int) -> list[dict[str, Any]]:
@@ -322,7 +342,9 @@ def _insert_run(
         f"INSERT INTO mybot_run ({col_sql}) VALUES ({val_sql})",
         tuple(values),
     )
-    return int(cur.lastrowid)
+    run_id=int(cur.lastrowid)
+    if status=="running":_admit_spawned_run(conn,user_id,bot_id,run_id,text,origin)
+    return run_id
 
 
 def _agent_for_bot(conn, *, user_id: int, bot_id: int) -> dict[str, Any] | None:
@@ -380,7 +402,7 @@ def _deliver_tracked_peer(
     if not task:
         return {"ok": False, "sent": False, "detail": "消息不能为空"}
     try:
-        with get_conn() as conn:
+        with _admission_connection() as conn:
             _ensure_peer_columns(conn)
             origin = _run_origin(conn, int(run_id))
             if origin in _BLOCKED_ORIGINS:
@@ -783,7 +805,9 @@ def _insert_peer_run(
         f"INSERT INTO mybot_run ({', '.join(columns)}) VALUES ({placeholders})",
         tuple(values),
     )
-    return int(cur.lastrowid)
+    run_id=int(cur.lastrowid)
+    _admit_spawned_run(conn,user_id,target_bot_id,run_id,message,PEER_ORIGIN)
+    return run_id
 
 
 def _mark_failed(run_id: int, detail: str) -> None:
@@ -839,7 +863,7 @@ def _deliver_peer_receipt(
     call_id = ""
     agent_id = None
     try:
-        with get_conn() as conn:
+        with _admission_connection() as conn:
             limited = _too_many(
                 conn, user_id=int(user_id), target_bot_id=int(target_bot.id)
             )

@@ -1,0 +1,11 @@
+{
+  "control_id": "ctl_901_pause_1",
+  "run_id": "901",
+  "execution_id": "96636dad-3b39-40c7-9cff-e2b5f9f68ea8",
+  "operation": "pause",
+  "previous_fencing_token": 42,
+  "committed_fencing_token": 43,
+  "committed_plan_version": 4,
+  "reason": "user_pause",
+  "committed_at": "2026-11-14T06:00:00.000Z"
+}

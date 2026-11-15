@@ -1,0 +1,2899 @@
+{
+  "openapi": "3.1.0",
+  "jsonSchemaDialect": "https://json-schema.org/draft/2020-12/schema",
+  "info": {
+    "title": "InvstBot ↔ Agim private harness and gateway",
+    "version": "1.0.0",
+    "description": "Contract only; routes are not mounted by this artifact. mTLS service identity plus run-scoped EdDSA capability, verified against live platform state. Never accept browser JWT/cookies or provider keys."
+  },
+  "tags": [
+    {
+      "name": "harness",
+      "description": "Agim-owned execution protocol"
+    },
+    {
+      "name": "gateway",
+      "description": "Platform-owned tools, models, plan and object authority"
+    }
+  ],
+  "paths": {
+    "/internal/harness/v1/capabilities": {
+      "get": {
+        "operationId": "harnessCapabilities",
+        "summary": "Read the pinned runtime's supported protocol and features",
+        "tags": [
+          "harness"
+        ],
+        "security": [
+          {
+            "mutualTLS": [],
+            "serviceJWT": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Capabilities"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-service-authorization-scope": "Control/audit ACL must authorize this operation and referenced execution, including historical reads; it never renews old execution I/O authority."
+      }
+    },
+    "/internal/harness/v1/executions": {
+      "post": {
+        "operationId": "harnessCreate",
+        "summary": "Persist one fenced execution before returning acceptance",
+        "tags": [
+          "harness"
+        ],
+        "security": [
+          {
+            "mutualTLS": [],
+            "serviceJWT": [],
+            "executionCapability": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/RequestId"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "schema.json#/$defs/ExecutionCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Idempotent replay",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/ExecutionSnapshot"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Durably accepted; not business success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/ExecutionSnapshot"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-service-authorization-scope": "Live execution capability and service/receiver ACL intersection are both required."
+      }
+    },
+    "/internal/harness/v1/executions/{execution_id}": {
+      "get": {
+        "operationId": "harnessRead",
+        "summary": "Read a restricted execution snapshot",
+        "tags": [
+          "harness"
+        ],
+        "security": [
+          {
+            "mutualTLS": [],
+            "serviceJWT": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/RequestId"
+          },
+          {
+            "name": "execution_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/ExecutionSnapshot"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-service-authorization-scope": "Control/audit ACL must authorize this operation and referenced execution, including historical reads; it never renews old execution I/O authority."
+      }
+    },
+    "/internal/harness/v1/executions/{execution_id}/snapshot": {
+      "get": {
+        "operationId": "harnessSnapshot",
+        "summary": "Atomically read snapshot and replay through-sequence",
+        "tags": [
+          "harness"
+        ],
+        "security": [
+          {
+            "mutualTLS": [],
+            "serviceJWT": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/RequestId"
+          },
+          {
+            "name": "execution_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/ExecutionSnapshot"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-service-authorization-scope": "Control/audit ACL must authorize this operation and referenced execution, including historical reads; it never renews old execution I/O authority."
+      }
+    },
+    "/internal/harness/v1/executions/{execution_id}/events": {
+      "get": {
+        "operationId": "harnessEvents",
+        "summary": "Replay private execution events after a continuous cursor",
+        "tags": [
+          "harness"
+        ],
+        "security": [
+          {
+            "mutualTLS": [],
+            "serviceJWT": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/RequestId"
+          },
+          {
+            "name": "execution_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "after_seq",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "description": "Must equal Last-Event-ID when both supplied."
+          },
+          {
+            "name": "Last-Event-ID",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9]+$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Durable private SSE; never a public client stream",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                },
+                "x-event-schema": {
+                  "$ref": "schema.json#/$defs/HarnessEvent"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-service-authorization-scope": "Control/audit ACL must authorize this operation and referenced execution, including historical reads; it never renews old execution I/O authority."
+      }
+    },
+    "/internal/harness/v1/executions/{execution_id}/ack": {
+      "post": {
+        "operationId": "harnessAck",
+        "summary": "Acknowledge only the prefix committed by the platform inbox",
+        "tags": [
+          "harness"
+        ],
+        "security": [
+          {
+            "mutualTLS": [],
+            "serviceJWT": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/RequestId"
+          },
+          {
+            "name": "execution_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "schema.json#/$defs/Ack"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Ack"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-service-authorization-scope": "Control/audit ACL must authorize this operation and referenced execution, including historical reads; it never renews old execution I/O authority."
+      }
+    },
+    "/internal/harness/v1/executions/{execution_id}/controls": {
+      "post": {
+        "operationId": "harnessControl",
+        "summary": "Stop or drain the old execution after platform state/fence commit",
+        "tags": [
+          "harness"
+        ],
+        "security": [
+          {
+            "mutualTLS": [],
+            "serviceJWT": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/RequestId"
+          },
+          {
+            "name": "execution_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "schema.json#/$defs/Control"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/ControlAccepted"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-service-authorization-scope": "Control/audit ACL must authorize this operation and referenced execution, including historical reads; it never renews old execution I/O authority."
+      }
+    },
+    "/internal/harness/v1/executions/{execution_id}/authorization": {
+      "put": {
+        "operationId": "harnessAuthorization",
+        "summary": "Refresh the same live execution's lease and policy view",
+        "tags": [
+          "harness"
+        ],
+        "security": [
+          {
+            "mutualTLS": [],
+            "serviceJWT": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/RequestId"
+          },
+          {
+            "name": "execution_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "name": "X-Execution-Capability",
+            "in": "header",
+            "required": true,
+            "description": "Replacement execution token; sensitive, never logged.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 16384
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "schema.json#/$defs/AuthorizationUpdate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/AuthorizationUpdate"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-service-authorization-scope": "Control/audit ACL must authorize this operation and referenced execution, including historical reads; it never renews old execution I/O authority."
+      }
+    },
+    "/internal/agent-gateway/v1/snapshots/{snapshot_ref}": {
+      "get": {
+        "operationId": "gatewaySnapshot",
+        "summary": "Read an immutable snapshot explicitly bound or granted to this execution",
+        "tags": [
+          "gateway"
+        ],
+        "security": [
+          {
+            "mutualTLS": [],
+            "serviceJWT": [],
+            "executionCapability": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/RequestId"
+          },
+          {
+            "name": "snapshot_ref",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/ImmutableSnapshot"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-service-authorization-scope": "Live execution capability and service/receiver ACL intersection are both required."
+      }
+    },
+    "/internal/agent-gateway/v1/blobs": {
+      "post": {
+        "operationId": "gatewayUpload",
+        "summary": "Store an owner/run/fence-scoped private object; does not publish",
+        "tags": [
+          "gateway"
+        ],
+        "security": [
+          {
+            "mutualTLS": [],
+            "serviceJWT": [],
+            "executionCapability": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/RequestId"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "name": "X-Blob-Kind",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "enum": [
+                "model_payload",
+                "tool_result",
+                "artifact"
+              ]
+            }
+          },
+          {
+            "name": "X-Content-SHA256",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Existing identical upload",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/BlobRef"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/BlobRef"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
+            }
+          }
+        },
+        "x-service-authorization-scope": "Live execution capability and service/receiver ACL intersection are both required."
+      }
+    },
+    "/internal/agent-gateway/v1/blobs/{object_id}": {
+      "get": {
+        "operationId": "gatewayBlob",
+        "summary": "Read authorized immutable bytes, without arbitrary URL or filesystem access",
+        "tags": [
+          "gateway"
+        ],
+        "security": [
+          {
+            "mutualTLS": [],
+            "serviceJWT": [],
+            "executionCapability": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/RequestId"
+          },
+          {
+            "name": "object_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Authorized private object bytes",
+            "headers": {
+              "X-Content-SHA256": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/SHA256"
+                }
+              }
+            },
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-service-authorization-scope": "Live execution capability and service/receiver ACL intersection are both required."
+      }
+    },
+    "/internal/agent-gateway/v1/plan-commands": {
+      "post": {
+        "operationId": "gatewayPlanCommand",
+        "summary": "Propose, start or request validation of product tasks",
+        "tags": [
+          "gateway"
+        ],
+        "security": [
+          {
+            "mutualTLS": [],
+            "serviceJWT": [],
+            "executionCapability": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/RequestId"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "schema.json#/$defs/PlanCommand"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/PlanCommandResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-service-authorization-scope": "Live execution capability and service/receiver ACL intersection are both required."
+      }
+    },
+    "/internal/agent-gateway/v1/permits": {
+      "post": {
+        "operationId": "gatewayPermit",
+        "summary": "Preflight the exact descriptor; does not charge or double-reserve",
+        "tags": [
+          "gateway"
+        ],
+        "security": [
+          {
+            "mutualTLS": [],
+            "serviceJWT": [],
+            "executionCapability": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/RequestId"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "schema.json#/$defs/PermitRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Existing identical permit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Permit"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Permit"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-service-authorization-scope": "Live execution capability and service/receiver ACL intersection are both required."
+      }
+    },
+    "/internal/agent-gateway/v1/tool-calls": {
+      "post": {
+        "operationId": "gatewayToolCall",
+        "summary": "Consume one permit and execute through platform authorization and idempotency",
+        "tags": [
+          "gateway"
+        ],
+        "security": [
+          {
+            "mutualTLS": [],
+            "serviceJWT": [],
+            "executionCapability": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/RequestId"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "schema.json#/$defs/ToolCall"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Receipt, failure or real approval reference",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/ToolReceipt"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Running, not proof of side effects",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/ToolReceipt"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-service-authorization-scope": "Live execution capability and service/receiver ACL intersection are both required."
+      }
+    },
+    "/internal/agent-gateway/v1/tool-calls/{action_id}": {
+      "get": {
+        "operationId": "gatewayToolReceipt",
+        "summary": "Read a durable action receipt; never re-execute",
+        "tags": [
+          "gateway"
+        ],
+        "security": [
+          {
+            "mutualTLS": [],
+            "serviceJWT": [],
+            "executionCapability": []
+          },
+          {
+            "mutualTLS": [],
+            "serviceJWT": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/RequestId"
+          },
+          {
+            "name": "action_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/ToolReceipt"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-service-authorization-scope": "Live execution capability, OR a dedicated platform control/audit service scope restricted to the stored owner/run. Historical reads never grant new execution I/O."
+      }
+    },
+    "/internal/agent-gateway/v1/model-calls": {
+      "post": {
+        "operationId": "gatewayModelCall",
+        "summary": "Meter every actual provider HTTP attempt under the root budget",
+        "tags": [
+          "gateway"
+        ],
+        "security": [
+          {
+            "mutualTLS": [],
+            "serviceJWT": [],
+            "executionCapability": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/RequestId"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "name": "Last-Event-ID",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}:[1-9][0-9]*$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "schema.json#/$defs/ModelCall"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Durable private SSE; never a public client stream",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                },
+                "x-event-schema": {
+                  "$ref": "schema.json#/$defs/ModelStreamEvent"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-service-authorization-scope": "Live execution capability and service/receiver ACL intersection are both required."
+      }
+    },
+    "/internal/agent-gateway/v1/model-calls/{model_call_id}": {
+      "get": {
+        "operationId": "gatewayModelReceipt",
+        "summary": "Read attempt receipts without triggering another provider request",
+        "tags": [
+          "gateway"
+        ],
+        "security": [
+          {
+            "mutualTLS": [],
+            "serviceJWT": [],
+            "executionCapability": []
+          },
+          {
+            "mutualTLS": [],
+            "serviceJWT": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/RequestId"
+          },
+          {
+            "name": "model_call_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/ModelReceipt"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Safe protocol error. Authorization, state and side-effect semantics are enforced by the service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "schema.json#/$defs/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-service-authorization-scope": "Live execution capability, OR a dedicated platform control/audit service scope restricted to the stored owner/run. Historical reads never grant new execution I/O."
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "mutualTLS": {
+        "type": "mutualTLS",
+        "description": "Dedicated service identity, separate from user or execution authorization."
+      },
+      "executionCapability": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "JWT",
+        "description": "EdDSA execution capability; not the service JWT nor a browser credential."
+      },
+      "serviceJWT": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-Service-Authorization",
+        "description": "Bearer EdDSA service JWT, with dedicated typ/issuer/key and receiver ACL. mTLS peer certificate must bind to the JWT subject; forwarded certificate headers are not trusted."
+      }
+    },
+    "parameters": {
+      "RequestId": {
+        "name": "X-Request-ID",
+        "in": "header",
+        "required": true,
+        "schema": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
+        }
+      },
+      "IdempotencyKey": {
+        "name": "Idempotency-Key",
+        "in": "header",
+        "required": true,
+        "schema": {
+          "type": "string",
+          "pattern": "^[\\x20-\\x7E]{1,128}$"
+        }
+      }
+    },
+    "schemas": {
+      "Id": {
+        "$ref": "schema.json#/$defs/Id"
+      },
+      "DecimalId": {
+        "$ref": "schema.json#/$defs/DecimalId"
+      },
+      "UUID": {
+        "$ref": "schema.json#/$defs/UUID"
+      },
+      "SHA256": {
+        "$ref": "schema.json#/$defs/SHA256"
+      },
+      "Timestamp": {
+        "$ref": "schema.json#/$defs/Timestamp"
+      },
+      "Nonce": {
+        "$ref": "schema.json#/$defs/Nonce"
+      },
+      "Stage": {
+        "$ref": "schema.json#/$defs/Stage"
+      },
+      "BudgetPhase": {
+        "$ref": "schema.json#/$defs/BudgetPhase"
+      },
+      "ExecutionStatus": {
+        "$ref": "schema.json#/$defs/ExecutionStatus"
+      },
+      "ExecutionOutcome": {
+        "$ref": "schema.json#/$defs/ExecutionOutcome"
+      },
+      "EngineOutcome": {
+        "$ref": "schema.json#/$defs/EngineOutcome"
+      },
+      "ProductPhase": {
+        "$ref": "schema.json#/$defs/ProductPhase"
+      },
+      "PublicRunStatus": {
+        "$ref": "schema.json#/$defs/PublicRunStatus"
+      },
+      "TaskStatus": {
+        "$ref": "schema.json#/$defs/TaskStatus"
+      },
+      "BlobRef": {
+        "$ref": "schema.json#/$defs/BlobRef"
+      },
+      "CheckpointRef": {
+        "$ref": "schema.json#/$defs/CheckpointRef"
+      },
+      "TaskBinding": {
+        "$ref": "schema.json#/$defs/TaskBinding"
+      },
+      "ExecutionClaims": {
+        "$ref": "schema.json#/$defs/ExecutionClaims"
+      },
+      "ExecutionCreate": {
+        "$ref": "schema.json#/$defs/ExecutionCreate"
+      },
+      "TerminalCandidate": {
+        "$ref": "schema.json#/$defs/TerminalCandidate"
+      },
+      "ExecutionSnapshot": {
+        "$ref": "schema.json#/$defs/ExecutionSnapshot"
+      },
+      "Capabilities": {
+        "$ref": "schema.json#/$defs/Capabilities"
+      },
+      "Ack": {
+        "$ref": "schema.json#/$defs/Ack"
+      },
+      "AuthorizationUpdate": {
+        "$ref": "schema.json#/$defs/AuthorizationUpdate"
+      },
+      "Control": {
+        "$ref": "schema.json#/$defs/Control"
+      },
+      "ControlAccepted": {
+        "$ref": "schema.json#/$defs/ControlAccepted"
+      },
+      "HarnessEvent": {
+        "$ref": "schema.json#/$defs/HarnessEvent"
+      },
+      "PlanTaskProposal": {
+        "$ref": "schema.json#/$defs/PlanTaskProposal"
+      },
+      "PlanTaskDefinition": {
+        "$ref": "schema.json#/$defs/PlanTaskDefinition"
+      },
+      "PlanProposal": {
+        "$ref": "schema.json#/$defs/PlanProposal"
+      },
+      "PlanDefinition": {
+        "$ref": "schema.json#/$defs/PlanDefinition"
+      },
+      "TaskProjection": {
+        "$ref": "schema.json#/$defs/TaskProjection"
+      },
+      "PlanSnapshotBody": {
+        "$ref": "schema.json#/$defs/PlanSnapshotBody"
+      },
+      "InputSnapshotBody": {
+        "$ref": "schema.json#/$defs/InputSnapshotBody"
+      },
+      "CapabilityTool": {
+        "$ref": "schema.json#/$defs/CapabilityTool"
+      },
+      "CapabilitiesSnapshotBody": {
+        "$ref": "schema.json#/$defs/CapabilitiesSnapshotBody"
+      },
+      "PolicySnapshotBody": {
+        "$ref": "schema.json#/$defs/PolicySnapshotBody"
+      },
+      "LimitsSnapshotBody": {
+        "$ref": "schema.json#/$defs/LimitsSnapshotBody"
+      },
+      "ModelParameters": {
+        "$ref": "schema.json#/$defs/ModelParameters"
+      },
+      "ModelBindingSnapshotBody": {
+        "$ref": "schema.json#/$defs/ModelBindingSnapshotBody"
+      },
+      "ImmutableSnapshot": {
+        "$ref": "schema.json#/$defs/ImmutableSnapshot"
+      },
+      "PlanCommand": {
+        "$ref": "schema.json#/$defs/PlanCommand"
+      },
+      "PlanCommandResult": {
+        "$ref": "schema.json#/$defs/PlanCommandResult"
+      },
+      "ToolDescriptor": {
+        "$ref": "schema.json#/$defs/ToolDescriptor"
+      },
+      "ModelDescriptor": {
+        "$ref": "schema.json#/$defs/ModelDescriptor"
+      },
+      "ToolCall": {
+        "$ref": "schema.json#/$defs/ToolCall"
+      },
+      "ModelCall": {
+        "$ref": "schema.json#/$defs/ModelCall"
+      },
+      "PermitRequest": {
+        "$ref": "schema.json#/$defs/PermitRequest"
+      },
+      "Permit": {
+        "$ref": "schema.json#/$defs/Permit"
+      },
+      "ToolReceipt": {
+        "$ref": "schema.json#/$defs/ToolReceipt"
+      },
+      "FunctionCall": {
+        "$ref": "schema.json#/$defs/FunctionCall"
+      },
+      "ContentBlock": {
+        "$ref": "schema.json#/$defs/ContentBlock"
+      },
+      "OpenAIMessage": {
+        "$ref": "schema.json#/$defs/OpenAIMessage"
+      },
+      "OpenAIFunction": {
+        "$ref": "schema.json#/$defs/OpenAIFunction"
+      },
+      "OpenAIRequest": {
+        "$ref": "schema.json#/$defs/OpenAIRequest"
+      },
+      "FinalOpenAIRequest": {
+        "$ref": "schema.json#/$defs/FinalOpenAIRequest"
+      },
+      "ModelPayload": {
+        "$ref": "schema.json#/$defs/ModelPayload"
+      },
+      "FinalProjection": {
+        "$ref": "schema.json#/$defs/FinalProjection"
+      },
+      "ModelAttemptReceipt": {
+        "$ref": "schema.json#/$defs/ModelAttemptReceipt"
+      },
+      "ModelReceipt": {
+        "$ref": "schema.json#/$defs/ModelReceipt"
+      },
+      "ModelStreamEvent": {
+        "$ref": "schema.json#/$defs/ModelStreamEvent"
+      },
+      "OpenAIUsage": {
+        "$ref": "schema.json#/$defs/OpenAIUsage"
+      },
+      "OpenAIChunk": {
+        "$ref": "schema.json#/$defs/OpenAIChunk"
+      },
+      "DispatchChild": {
+        "$ref": "schema.json#/$defs/DispatchChild"
+      },
+      "ChildReceipt": {
+        "$ref": "schema.json#/$defs/ChildReceipt"
+      },
+      "Error": {
+        "$ref": "schema.json#/$defs/Error"
+      },
+      "ServiceClaims": {
+        "$ref": "schema.json#/$defs/ServiceClaims"
+      },
+      "ServiceTimestamp": {
+        "$ref": "schema.json#/$defs/ServiceTimestamp"
+      },
+      "DiscoverToolsArguments": {
+        "$ref": "schema.json#/$defs/DiscoverToolsArguments"
+      },
+      "LoadToolsArguments": {
+        "$ref": "schema.json#/$defs/LoadToolsArguments"
+      },
+      "AttachmentRef": {
+        "$ref": "schema.json#/$defs/AttachmentRef"
+      },
+      "AskUserArguments": {
+        "$ref": "schema.json#/$defs/AskUserArguments"
+      },
+      "ReadAttachmentArguments": {
+        "$ref": "schema.json#/$defs/ReadAttachmentArguments"
+      },
+      "ReadObservationArguments": {
+        "$ref": "schema.json#/$defs/ReadObservationArguments"
+      }
+    }
+  },
+  "x-json-request-max-bytes": 1048576,
+  "x-sse-event-max-bytes": 65536
+}

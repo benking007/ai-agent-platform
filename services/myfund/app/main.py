@@ -404,19 +404,25 @@ async def _shutdown_runtime_components(*, producers, ext_watch_task=None, wechat
 
 
 @asynccontextmanager
-async def _service_lifespan(_app: FastAPI, *, on_shutdown: Callable[[], None]):
+async def _worker_lifespan(_app: FastAPI, *, on_shutdown: Callable[[], None]):
     from .runtime_shutdown import begin_shutdown, is_shutting_down
     sched = ext_watch_task = chat_sweeper = mybot_sweeper = None
     notification_retries = skill_review_task = qq_listener = None
+    extra_components = []
     wechat = None
     try:
         # 首次启动自动建表（幂等）；退出时关闭复用的 httpx 客户端
         config.validate_runtime_config()
         if config.DB_ENGINE == "mysql":
             await asyncio.to_thread(warm_pool, config)
-        await asyncio.to_thread(init_db)
-        from .skill_service import bootstrap_creator
-        await asyncio.to_thread(bootstrap_creator)
+        from .service_role import current_role, control_components
+        if current_role() == "combined":
+            await asyncio.to_thread(init_db)
+            from .skill_service import bootstrap_creator
+            await asyncio.to_thread(bootstrap_creator)
+        else:
+            from .control_process import validate_split_schema
+            await asyncio.to_thread(validate_split_schema)
         _set_component_status("database", "ready")
         from .notify import settle_interrupted_deliveries
 
@@ -467,6 +473,11 @@ async def _service_lifespan(_app: FastAPI, *, on_shutdown: Callable[[], None]):
         set_background_tasks_accepting(True)
         from .mybot_turn_worker import recover_and_drain
         await recover_and_drain()
+        if current_role() == "control":
+            from .service_commands import consume_commands
+            extra_components.append(monitor_runtime_task(asyncio.create_task(consume_commands(_app),name="service-command-consumer"),"service_commands"))
+        for name,factory in control_components().items():
+            extra_components.append(monitor_runtime_task(asyncio.create_task(factory(),name=name),name))
         if is_shutting_down():
             raise RuntimeError("shutdown requested during startup")
         ext_watch_task = start_engine()
@@ -526,15 +537,55 @@ async def _service_lifespan(_app: FastAPI, *, on_shutdown: Callable[[], None]):
             _set_component_status("wechat", "disabled")
         if is_shutting_down():
             raise RuntimeError("shutdown requested during startup")
+        _app.state.control_tasks=[task for task in [*extra_components,mybot_sweeper,notification_retries,sched] if task is not None]
         yield
     finally:
         begin_shutdown("lifespan_cleanup")
         on_shutdown()
         await _shutdown_runtime_components(
-            producers=[skill_review_task, qq_listener, chat_sweeper,
+            producers=[*extra_components, skill_review_task, qq_listener, chat_sweeper,
                        mybot_sweeper, notification_retries, sched],
             ext_watch_task=ext_watch_task, wechat=wechat,
         )
+
+
+@asynccontextmanager
+async def _service_lifespan(_app: FastAPI, *, on_shutdown: Callable[[], None]):
+    from .service_role import current_role
+    role=current_role()
+    if role == "api":
+        # No init_db, global recovery, account reset, scheduler, listeners, MCP,
+        # model registry bootstrap or draining another process's tasks.
+        from .control_process import validate_split_schema
+        config.validate_runtime_config()
+        await asyncio.to_thread(validate_split_schema)
+        _set_component_status("database","ready")
+        _set_component_status("execution","disabled")
+        try: yield
+        finally:
+            on_shutdown()
+            await close_http_client()
+        return
+    from .control_process import ControlProcessLock
+    config.validate_runtime_config()
+    lock=await asyncio.to_thread(ControlProcessLock().acquire)
+    watchdog=asyncio.create_task(lock.watch(),name="control-owner-watchdog")
+    def lost_owner(task):
+        if task.cancelled() or task.exception() is None: return
+        logger.error("control ownership lost; stopping this process")
+        on_shutdown()
+        if role == "combined":
+            import signal
+            os.kill(os.getpid(),signal.SIGTERM)
+    watchdog.add_done_callback(lost_owner)
+    if _app is not None: _app.state.control_guard_task=watchdog
+    try:
+        async with _worker_lifespan(_app,on_shutdown=on_shutdown):
+            yield
+    finally:
+        watchdog.cancel()
+        await asyncio.gather(watchdog,return_exceptions=True)
+        await asyncio.to_thread(lock.close)
 
 
 @asynccontextmanager
@@ -604,8 +655,9 @@ async def maintenance_middleware(request: Request, call_next):
 def health(request: Request = None):
     build_id = None
     try:
+        from .service_role import current_role
         assets = FRONTEND_DIST / "assets"
-        if assets.is_dir():
+        if current_role()=="combined" and assets.is_dir():
             js = sorted(assets.glob("index-*.js"))
             if js:
                 build_id = js[-1].stem.replace("index-", "")
@@ -617,6 +669,7 @@ def health(request: Request = None):
             "degraded" if any(value == "degraded" for value in components.values()) else "ok"
         ),
         "frontend_build": build_id,
+        "service_role": current_role(),
     }
     if components:
         payload["components"] = components
@@ -857,9 +910,16 @@ def build_app(profile: str = "myfund", *, mount_myfund_legacy: bool | None = Non
     """
     if profile not in {"myfund", "invstbot"}:
         raise ValueError(f"unknown app profile: {profile}")
+    from .service_role import current_role
+    role=current_role()
+    if role=="gateway": raise RuntimeError("Gateway must use the private gateway entrypoint, not the public app")
+    if role != "combined" and (profile != "invstbot" or mount_myfund_legacy is True):
+        raise RuntimeError("Split api/control requires the InvstBot profile without legacy MyFund routes")
     invstbot = profile == "invstbot"
     if not invstbot:
         mount_myfund_legacy = True
+    elif role != "combined":
+        mount_myfund_legacy = False
     elif mount_myfund_legacy is None:
         mount_myfund_legacy = _env_flag("INVSTBOT_MOUNT_MYFUND_LEGACY", True)
 
@@ -876,6 +936,7 @@ def build_app(profile: str = "myfund", *, mount_myfund_legacy: bool | None = Non
     )
     application.state.profile = profile
     application.state.myfund_legacy = mount_myfund_legacy
+    application.state.service_role = role
 
     origins = list(config.CORS_ORIGINS or [])
     if mount_myfund_legacy:
@@ -887,9 +948,12 @@ def build_app(profile: str = "myfund", *, mount_myfund_legacy: bool | None = Non
             allow_origins=origins,
             allow_credentials=True,
             allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-            allow_headers=["Authorization", "Content-Type", "InvstBot-Contract", "Last-Event-ID"],
+            allow_headers=["Authorization", "Content-Type", "InvstBot-Contract", "Last-Event-ID", "Idempotency-Key"],
         )
     application.middleware("http")(maintenance_middleware)
+    from .service_commands import api_command_middleware, router as command_router
+    application.middleware("http")(api_command_middleware)
+    application.include_router(command_router)
     application.get("/api/health")(health)
 
     routes = INVSTBOT_ROUTES + (MYFUND_LEGACY_ROUTES if mount_myfund_legacy else ())
@@ -909,4 +973,5 @@ def build_app(profile: str = "myfund", *, mount_myfund_legacy: bool | None = Non
     return application
 
 
-app = build_app("myfund")
+from .service_role import current_role
+app = build_app("myfund") if current_role()=="combined" else build_app("invstbot",mount_myfund_legacy=False)

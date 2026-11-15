@@ -1,0 +1,15 @@
+{
+  "command_id": "plan_901_4",
+  "operation": "block_task",
+  "expected_plan_version": 4,
+  "payload": {
+    "task_binding": {
+      "task_id": "facts",
+      "task_revision": 1,
+      "task_state_version": 9
+    },
+    "proposed_status": "blocked",
+    "evidence_refs": [],
+    "answer_ref": null
+  }
+}

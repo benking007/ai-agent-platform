@@ -1081,10 +1081,20 @@ async def recover_expired_generations() -> int:
     """Repair dead workers and retry failed refunds; safe across API workers."""
     from . import micro_research_store as store
     from .background_tasks import BackgroundTaskRejected, spawn_background_task
+    from .service_role import require_execution
+    require_execution()
     count = 0
     # Claim happens inside generate_app. Concurrent sweepers may schedule the
     # same id, but only one can acquire the next fenced worker epoch.
-    for session in await asyncio.to_thread(store.recoverable_coding_sessions):
+    def pending():
+        from .db import get_conn
+        from .time_semantics import format_utc_storage
+        with get_conn() as conn:
+            # New durable commands own their queue and authorization. Do not
+            # bypass Control's bounded consumer or replay revoked commands.
+            rows=conn.execute("SELECT r.id AS run_id,r.user_id,r.app_id FROM micro_research_run r JOIN micro_research_app a ON a.id=r.app_id JOIN user u ON u.id=r.user_id WHERE r.status='queued' AND a.deleted_at IS NULL AND u.enabled=1 AND r.progress NOT LIKE '%\"queue_expires_at\"%' AND r.lease_expires_at>? ORDER BY r.created_at,r.id LIMIT 100",(format_utc_storage(),)).fetchall()
+        return [dict(row) for row in rows]
+    for session in [*await asyncio.to_thread(pending), *await asyncio.to_thread(store.recoverable_coding_sessions)]:
         try:
             spawn_background_task(generate_app(session["user_id"], session["app_id"], session["run_id"]),
                                   name=f"micro-research-resume:{session['run_id']}")

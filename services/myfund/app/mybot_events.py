@@ -30,6 +30,7 @@ _FINISHED_CAP = 1024
 _PING_SEC = 15.0
 
 _hub: "UserEventHub | None" = None
+_sql_hub: "SqlUserEventHub | None" = None
 
 
 class _Bus:
@@ -211,10 +212,40 @@ class UserEventHub:
 
 
 def get_hub() -> UserEventHub:
-    global _hub
+    global _hub,_sql_hub
+    from .mybot_user_event_store import enabled
+    if enabled():
+        if _sql_hub is None:_sql_hub=SqlUserEventHub()
+        return _sql_hub
     if _hub is None:
         _hub = UserEventHub()
     return _hub
+
+
+class SqlUserEventHub(UserEventHub):
+    """Local wake-ups plus durable SQL cursors, shared by API replicas."""
+    def publish(self,user_id,kind,**kwargs):
+        from .mybot_user_event_store import publish
+        # Finalization may already have atomically persisted this event. The
+        # post-commit callback still schedules the existing idempotent pushes.
+        return publish(user_id,kind,_return_existing=True,**kwargs)
+
+    def history(self,user_id):
+        from .mybot_user_event_store import history
+        return history(user_id)
+
+    def peek(self,user_id,after):
+        from .mybot_user_event_store import latest
+        cursor=latest(user_id)
+        return int(after)>cursor,cursor
+
+    def open_batch(self,user_id,after):
+        from .mybot_user_event_store import open_batch
+        return open_batch(user_id,after)
+
+    def events_after(self,user_id,after):
+        from .mybot_user_event_store import history
+        return history(user_id,after)
 
 
 def reset_user_event_hub() -> UserEventHub:
@@ -471,7 +502,7 @@ async def iter_user_sse(
     hub.add_waiter(uid, waiter)
     unregister_shutdown = register_shutdown_waiter(waiter)
     try:
-        batch, cursor, _gap_flag = hub.open_batch(uid, max(0, int(after or 0)))
+        batch, cursor, _gap_flag = await asyncio.to_thread(hub.open_batch,uid,max(0,int(after or 0)))
         emitted = 0
         for event in batch:
             if is_shutting_down():
@@ -484,14 +515,14 @@ async def iter_user_sse(
         yield encode_sse({"seq": int(cursor or 0), "kind": "ping", "bot_id": 0})
         while not is_shutting_down():
             waiter.clear()
-            pending = hub.events_after(uid, last)
+            pending = await asyncio.to_thread(hub.events_after,uid,last)
             if not pending:
                 try:
-                    await asyncio.wait_for(waiter.wait(), timeout=ping_sec)
+                    await asyncio.wait_for(waiter.wait(), timeout=min(1.0,ping_sec) if isinstance(hub,SqlUserEventHub) else ping_sec)
                 except asyncio.TimeoutError:
                     yield ": ping\n\n"
                     continue
-                pending = hub.events_after(uid, last)
+                pending = await asyncio.to_thread(hub.events_after,uid,last)
             for event in pending:
                 if is_shutting_down():
                     return

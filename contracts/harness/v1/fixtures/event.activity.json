@@ -1,0 +1,16 @@
+{
+  "v": 1,
+  "run_id": "901",
+  "execution_id": "96636dad-3b39-40c7-9cff-e2b5f9f68ea8",
+  "event_seq": 2,
+  "event_id": "96636dad-3b39-40c7-9cff-e2b5f9f68ea8:2",
+  "fencing_token": 42,
+  "plan_version": 4,
+  "ts": "2026-11-14T06:00:00.000Z",
+  "type": "activity",
+  "data": {
+    "code": "tool",
+    "action_id": "act_901_t1_1",
+    "state": "started"
+  }
+}

@@ -1,0 +1,228 @@
+{
+  "fixtures": [
+    {
+      "path": "claims.execution.json",
+      "schema": "ExecutionClaims"
+    },
+    {
+      "path": "claims.child.json",
+      "schema": "ExecutionClaims"
+    },
+    {
+      "path": "claims.service.invstbot-control.json",
+      "schema": "ServiceClaims"
+    },
+    {
+      "path": "claims.service.agim-harness.json",
+      "schema": "ServiceClaims"
+    },
+    {
+      "path": "claims.service.agent-gateway.json",
+      "schema": "ServiceClaims"
+    },
+    {
+      "path": "execution.create.json",
+      "schema": "ExecutionCreate"
+    },
+    {
+      "path": "execution.candidate.json",
+      "schema": "TerminalCandidate"
+    },
+    {
+      "path": "execution.accepted.json",
+      "schema": "ExecutionSnapshot"
+    },
+    {
+      "path": "execution.closed.json",
+      "schema": "ExecutionSnapshot"
+    },
+    {
+      "path": "execution.capabilities.json",
+      "schema": "Capabilities"
+    },
+    {
+      "path": "execution.ack.json",
+      "schema": "Ack"
+    },
+    {
+      "path": "execution.authorization.json",
+      "schema": "AuthorizationUpdate"
+    },
+    {
+      "path": "execution.control.json",
+      "schema": "Control"
+    },
+    {
+      "path": "execution.control-accepted.json",
+      "schema": "ControlAccepted"
+    },
+    {
+      "path": "plan.revise.json",
+      "schema": "PlanCommand"
+    },
+    {
+      "path": "plan.start.json",
+      "schema": "PlanCommand"
+    },
+    {
+      "path": "plan.complete.json",
+      "schema": "PlanCommand"
+    },
+    {
+      "path": "plan.block.json",
+      "schema": "PlanCommand"
+    },
+    {
+      "path": "plan.rebind.json",
+      "schema": "PlanCommand"
+    },
+    {
+      "path": "plan.result.json",
+      "schema": "PlanCommandResult"
+    },
+    {
+      "path": "tool.call.json",
+      "schema": "ToolCall"
+    },
+    {
+      "path": "tool.permit.json",
+      "schema": "PermitRequest"
+    },
+    {
+      "path": "tool.receipt.json",
+      "schema": "ToolReceipt"
+    },
+    {
+      "path": "tool.approval.json",
+      "schema": "ToolReceipt"
+    },
+    {
+      "path": "tool.uncertain.json",
+      "schema": "ToolReceipt"
+    },
+    {
+      "path": "permit.issued.json",
+      "schema": "Permit"
+    },
+    {
+      "path": "model.call.json",
+      "schema": "ModelCall"
+    },
+    {
+      "path": "model.permit.json",
+      "schema": "PermitRequest"
+    },
+    {
+      "path": "model.receipt.json",
+      "schema": "ModelReceipt"
+    },
+    {
+      "path": "model.unknown.json",
+      "schema": "ModelReceipt"
+    },
+    {
+      "path": "model.payload.json",
+      "schema": "ModelPayload"
+    },
+    {
+      "path": "model.final-projection.json",
+      "schema": "FinalProjection"
+    },
+    {
+      "path": "model.chunk.json",
+      "schema": "OpenAIChunk"
+    },
+    {
+      "path": "model.started.json",
+      "schema": "ModelStreamEvent"
+    },
+    {
+      "path": "model.delta.json",
+      "schema": "ModelStreamEvent"
+    },
+    {
+      "path": "model.finished.json",
+      "schema": "ModelStreamEvent"
+    },
+    {
+      "path": "model.failed.json",
+      "schema": "ModelStreamEvent"
+    },
+    {
+      "path": "event.execution.started.json",
+      "schema": "HarnessEvent"
+    },
+    {
+      "path": "event.activity.json",
+      "schema": "HarnessEvent"
+    },
+    {
+      "path": "event.answer.delta.json",
+      "schema": "HarnessEvent"
+    },
+    {
+      "path": "event.answer.reset.json",
+      "schema": "HarnessEvent"
+    },
+    {
+      "path": "event.checkpoint.committed.json",
+      "schema": "HarnessEvent"
+    },
+    {
+      "path": "event.tool.receipt.json",
+      "schema": "HarnessEvent"
+    },
+    {
+      "path": "event.approval.waiting.json",
+      "schema": "HarnessEvent"
+    },
+    {
+      "path": "event.child.updated.json",
+      "schema": "HarnessEvent"
+    },
+    {
+      "path": "event.execution.closed.json",
+      "schema": "HarnessEvent"
+    },
+    {
+      "path": "snapshot.input.json",
+      "schema": "ImmutableSnapshot"
+    },
+    {
+      "path": "snapshot.plan.json",
+      "schema": "ImmutableSnapshot"
+    },
+    {
+      "path": "snapshot.capabilities.json",
+      "schema": "ImmutableSnapshot"
+    },
+    {
+      "path": "snapshot.policy.json",
+      "schema": "ImmutableSnapshot"
+    },
+    {
+      "path": "snapshot.limits.json",
+      "schema": "ImmutableSnapshot"
+    },
+    {
+      "path": "snapshot.model_binding.json",
+      "schema": "ImmutableSnapshot"
+    },
+    {
+      "path": "child.dispatch.json",
+      "schema": "DispatchChild"
+    },
+    {
+      "path": "child.receipt.json",
+      "schema": "ChildReceipt"
+    },
+    {
+      "path": "error.fence.json",
+      "schema": "Error"
+    },
+    {
+      "path": "error.gap.json",
+      "schema": "Error"
+    }
+  ]
+}

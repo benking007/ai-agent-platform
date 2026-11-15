@@ -1,0 +1,17 @@
+{
+  "command_id": "plan_901_3",
+  "operation": "complete_task",
+  "expected_plan_version": 4,
+  "payload": {
+    "task_binding": {
+      "task_id": "facts",
+      "task_revision": 1,
+      "task_state_version": 9
+    },
+    "proposed_status": "completed",
+    "evidence_refs": [
+      "evidence_901_1"
+    ],
+    "answer_ref": null
+  }
+}

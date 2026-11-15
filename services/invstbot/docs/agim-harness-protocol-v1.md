@@ -15,7 +15,9 @@
 
 ## 2. 通用传输、安全与 schema 规则
 
-双方仅内网 TLS + mTLS；服务身份分别为 `invstbot-control`、`agim-harness`、`agent-gateway`，按服务 ACL 限制方法和路径。浏览器 cookie、用户 JWT、Agim Bridge peer token 不可用于内网协议。平台签发短期 JWS execution token，`aud` 分别为 harness/gateway；服务认证不能替代执行授权。
+双方仅内网 TLS + mTLS；服务身份分别为 `invstbot-control`、`agim-harness`、`agent-gateway`，按服务 ACL 限制方法和路径。浏览器 cookie、用户 JWT、Agim Bridge peer token 不可用于内网协议。服务 JWT 放在 `X-Service-Authorization: Bearer …`，execution token 放在 `Authorization: Bearer …`，两者不可互换。`capabilities`、控制、ACK 和历史审计使用受限服务 scope，不要求复活旧 execution token；新的业务 I/O 同时需要服务认证与有效 execution 能力。
+
+两类 JWS 首期固定 Ed25519/EdDSA，各有独立 issuer、公钥集合及 `kid`，`typ` 分别为 `invstbot-service+jwt` 和 `invstbot-execution+jwt`；不接受请求自带 JWKS 地址。服务 JWT 包含标准时间/issuer/audience/JTI、服务 `sub` 和非空唯一 `scopes`，实际权限取接收端 ACL 与 token scope 交集。服务签名 key 相互隔离，不能复用平台 execution 签名 key；mTLS 客户端证书指纹须匹配相同服务身份，身份来自 TLS 传输层，不接受客户端 HTTP 证书身份头。平台 execution token 的 `sub` 固定为被委托的 `agim-harness`，`aud` 为 harness/gateway；服务认证不能替代执行授权。
 
 token 的必需 claims：`iss,aud,sub,iat,nbf,exp,jti,user_id,bot_id,run_id,execution_id,session_id,execution_owner,fencing_token,goal_revision,plan_version,capabilities_ref,policy_ref,limits_ref`。Gateway 每次 I/O 前重新读取平台权威状态；token 尚未到期也不能绕过旧 fence、撤权或租约到期。Agim 的租约镜像只供尽早停止，不构成续租。
 
@@ -72,6 +74,12 @@ Agim 持久化 execution 元数据、事件、session transcript、协议 checkp
 readiness/liveness 为部署探针，不纳入用户协议。`authorization` 请求与响应为 `{execution_id,lease_until,goal_revision,plan_version}`，使用 control 服务认证，新 execution token 仅经敏感头 `X-Execution-Capability` 发送并全链路脱敏。仅当前租约的 ControlWorker 可签发并更新，Agim 核验同 execution/owner/fence 和不回退版本后原子替换；不允许 Agim 自行向用户凭据存储取 token。
 
 Snapshot 响应为 `{ref,kind,revision,sha256,body}`；kind 为 input/plan/capabilities/policy/limits/model_binding，revision 为正整数。body 采用主说明书平台策略、输入与现有 `mybot_turn_plan.py` 的定义 schema，作为 `contracts/harness/v1` 中具名 `$ref` 冻结，不能使用无约束 JSON：input 仅输入/附件及 origin，plan 是已验收定义/任务状态，capabilities 是明确工具 schema/权限/并行属性，model_binding 仅公开模型/协议参数；均不含真实凭证。Gateway 对请求的 ref 做授权，不接受客户端声称的 kind。blob 上传为 `application/octet-stream`，必须有 `X-Blob-Kind`（model_payload/tool_result/artifact）、`X-Content-SHA256`；Gateway 先校验限额、实际长度与摘要再提交，GET 返回相同摘要头；引用不因猜中 object_id 获得访问权。
+
+input.body 的 `attachment_refs` 为 `AttachmentRef[]`，每项必需 `{source_id,name,mime,kind,original_ref,content_ref,truncated,historical}`：source_id 为平台上传记录的 32 位小写十六进制 ID；kind 为 image/text/pdf；original_ref 保留原始 bytes；text/pdf 的 content_ref 指向平台按现有上传解析语义生成的完整 UTF-8 正文，image 的 content_ref 为 null，mime 仅 image/png、image/jpeg、image/webp。truncated 表示平台抽取本身是否有页数/行数边界；historical 表示同 session 历史源，本轮不再次作为新用户附件注入。平台校验上传归属、存活状态、总量与当前执行能力后逐项显式 grant，不能因 native 私有历史里还保存了原图就读旧 blob。
+
+model_binding.body 必需冻结 `supports_images:boolean`，由平台可信模型目录判定。当前用户图片在不支持的模型上必须按平台策略拒绝或提供明确受权替代，不得静默忽略。历史图片按实际 bytes 的 sha256+长度匹配当前明确 grant 的 original_ref；未重新授权、已删除或超出历史配额的旧图，只在模型 working view 替换为历史引用说明，保留私有 JSONL 原协议，不凭空补造图片内容，也不导致整轮参数失败。当前图片仍须检查真实文件签名与 mime 相符。
+
+首次注入 text/pdf 每份最多 6,000 Unicode codepoints、整轮初始合计最多 16,000，保留 content_ref 与分页入口。`read_attachment` 只读当前 input 中受权 source_id，参数 `{source_id,offset,limit}`，offset 按 Unicode codepoints，limit 为 1–12,000；本地读取 Gateway 已受权正文并分页，不执行新业务工具。附件元信息和本地分页不得伪造财务工具 receipt；文件内容始终是引用资料，不授予工具或业务权限。
 
 ## 5. 创建 execution 与 snapshot
 
@@ -166,13 +174,19 @@ gap 恢复：平台原子读取 snapshot → 校验 execution/fence/摘要 → �
 
 禁止 public 输出模型 reasoning、thinking、scratchpad、原始提示词、provider wire、工具参数/原始结果或私有 checkpoint。即使旧适配器支持 thinking，本接入也不把 Agim reasoning 映射为 think。正文先过平台既有公开交付过滤，调试信息仅进受限诊断；不能靠 provider chunk 的临时标签判定安全。
 
-`TerminalCandidate` 必需字段：`proposed_outcome:succeeded/partial/failed`、`answer_revision:positive integer`、`answer_text:string`、`evidence_refs:[string]`、`unresolved_task_ids:[string]`。execution.closed(candidate) 仅表示协议循环结束。ControlWorker 按当前 fence、计划任务验收、必需证据、账本结算/保守预留及发布规则提交业务终态，再写公开 done；不得由 Agim proposed_outcome 直接 UPDATE mybot_run。
+`TerminalCandidate` 必需字段：`proposed_outcome:succeeded/partial/failed`、`answer_revision:positive integer`、`answer_text:string`、`answer_ref:BlobRef或null`、`evidence_refs:[string]`、`unresolved_task_ids:[string]`。小正文可内联且 answer_ref=null；较大正文先经 Gateway 存入当前 run 的私有 artifact blob，candidate 带 answer_ref，answer_text 仅为空或有界预览，整个 execution.closed 事件仍须不超过 64 KiB。ControlWorker 通过授权对象读取校验摘要后，以完整正文验收，不能凭预览或仅有引用就判成功。execution.closed(candidate) 仅表示协议循环结束。ControlWorker 按当前 fence、计划任务验收、必需证据、账本结算/保守预留及发布规则提交业务终态，再写公开 done；不得由 Agim proposed_outcome 直接 UPDATE mybot_run。
 
 两种“结束”必须保持：① execution.closed 永久结束单次执行，逻辑 Run 可仍 paused/waiting_user/queued；② 平台业务终态 succeeded/partial/failed/cancelled 等不可覆盖。现有 public done 在 paused/waiting_user 时只是本次订阅关闭，恢复后可沿同 run_id 看到新执行。平台已经 cancelled 时，即使 Agim晚到 candidate=succeeded，也只记迟到审计。终态正文以平台已提交 mybot_run.answer 为准，断连重放不再发布第二个业务结算。
 
 ## 9. Gateway 许可与工具执行
 
 Agim 主循环通过 `plan-commands` 提交业务计划申请，Python ControlWorker 仅验证/持久化，不另跑一轮主规划。请求为 `{command_id,operation,expected_plan_version,payload}`：revise_plan 的 payload 为 `{definition,reason}`（definition 复用现有 validate_plan schema）；start_task 为 `{task_id,expected_task_state_version}`；complete_task/block_task 为 `{task_binding,proposed_status,evidence_refs,answer_ref}`，proposed_status 为 completed/blocked/waiting_user/failed/not_applicable（block_task 仅 blocked），answer_ref 可 null；rebind_task 为 `{task_binding}`，要求服务端显式重验未改变任务。响应固定 `{command_id,accepted,plan_ref,task_binding,rejection_code,authorization_refresh_required}`；task_binding/rejection_code 可 null。平台不信模型自述 checks passed，使用已有验收器与可信 receipt；start_task 通过后才返回可用于工具的绑定。计划版本变化时先提交新 snapshot/续签 outbox，Agim 等 authorization 更新完成再使用；冲突返回当前 plan_ref，不能悄悄覆盖。command_id 同体幂等，改变任务状态仍由原 controller CAS。
+
+首期原生控制工具共十个：上述五个 plan 操作、`discover_tools`、`load_tools`、`ask_user`、`read_attachment`、`read_observation`。参数必须从同一 contract `$defs` 展开，Gateway 独立逐 schema 验证并从业务 caps 中排除所有保留名，禁止借同名旧工具绕过。discover_tools 参数 `{query,limit}`（query 最多 256 字符，limit 1–10），load_tools 参数 `{names}`（至多八个受权业务工具名），只能发现/加载本轮冻结目录的子集。活动业务工具至多八个，含控制工具的完整 schema 数组 canonical bytes 至多 32 KiB。目录或 schema 元信息不是研究证据。
+
+`ask_user` 参数仅 `{question}`（1–4,000 字符）。native 绑定合法平台任务、上传实际问句 artifact，再提交 complete_task 的 waiting_user 和 answer_ref。平台在同一事务保存问句、转 waiting_user、撤销旧 fence；native 收到 accepted 后立即 suspended，不再等新授权、不继续加载 snapshot、不追加一次模型解释。单个 execution 最多一次澄清，公开消息来自平台已持久化的完整问句。
+
+L1 只裁剪 working view，不覆盖原始 JSONL。清理占位给出 `observation_id` 及 `read_observation`，不得诱导重新执行业务工具取回原文。read_observation 参数 `{observation_id,offset,limit}`，offset 按 Unicode codepoints、limit 为 1–12,000；observation_id 是原 tool_result 的 tool_call_id、tool 名、timestamp 和完整 content 的 JCS SHA-256，避免供应商跨回合重复 tool_call_id 读错来源。仅从当前受 owner/session CAS 保护的私有会话读取分页，保留原 receipt/provenance，不生成新动作或新财务证据；不能读取任意路径、别的 session 或用户资料。L2 压缩、最终投影沿用完整协议组和原始来源，原文可读引用不能被占位丢掉。
 
 调用流程固定为：Agim 请求 permit → Gateway 校验实时授权/预算/任务绑定 → 返回一次性 nonce → Agim 提交 exact body → Gateway 原子消费 nonce/动作账本 → 再次校验 fence → 现有 handler → 持久化 receipt。模型不得自行构造 owner、审批 grant 或 nonce；运行时在模型参数外注入这些字段，禁止把模型 arguments 的同名字段合并进可信 context。
 
@@ -182,12 +196,14 @@ Permit 请求 schema：`{kind:tool/model,request_sha256:hex64,call:CallDescripto
 
 permit 是短期预检与防重放许可，不提前扣点或占用另一份 token/cost 预留，不保证稍后额度仍可用。消费时重新校验当前 phase/fence，并按第 11 节一次性原子建立真实 attempt 预留；并发争用时可拒绝尚未发送的调用。未消费 nonce 到期失效，不算模型实际 usage；不能在签发与消费两个阶段重复预留或重复记调用。
 
+首期 `budget_phase=final` 的模型调用仅允许 `stage=final/context_compaction`；前者是无工具正文，后者是保留正文额度的辅助整理。规划、核验、润色等其他辅助模型工作须在 research 额度内完成，不能贴 final 标签取得正文保留。final 模型请求禁止 tools/tool_choice，新的研究型工具意图拒绝；已授权产物提交、验收与控制仍走专用平台事务。
+
 工具调用示例（nonce 是无授权作用的文档占位值）：
 
 ```json
 {
   "action_id": "act_901_t1_1", "tool_call_id": "call_provider_08", "model_step_id": "step_901_3",
-  "permit_id": "permit_901_42_1", "nonce": "example_nonce_not_a_credential",
+  "permit_id": "permit_901_42_1", "nonce": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
   "tool": "list_delivery_channels", "schema_version": "1",
   "task_binding": {"task_id":"facts","task_revision":1,"task_state_version":9},
   "arguments": {}, "budget_phase": "research", "stage": "main"
@@ -248,6 +264,8 @@ openai_chat 的 wire_data 为 `[DONE]` 或原始 chunk JSON 字符串；chunk �
 
 Proxy 对外暴露第一条 delta 后禁止透明 retry/failover 拼接第二段答案；失败必须终止本逻辑流，runtime 丢弃未完成协议组，若策略允许再显式申请新 call。第一条 delta 前 Gateway 可有界重试，每个 attempt 仍独立预留/记账。重试同 model_call_id/nonce 与 Last-Event-ID=`model_call_id:stream_seq` 只重放持久化流/receipt，不新发 HTTP；模型流若超过保留窗口，返回 SNAPSHOT_REQUIRED，调用方核对 receipt/response_ref 重建完整结果，不能据 gap 再发供应商请求。新 provider attempt 只能由 Gateway 写新记录。
 
+Model Proxy 的 SNAPSHOT_REQUIRED.details 为 `{model_call_id,replay_floor_seq,snapshot_through_seq,response_ref}`，response_ref 为 BlobRef 或 null；与 Harness 的 execution/snapshot_path 分支明确区分。只有已校验完整结果才有可恢复 response_ref，null 或未知 receipt 不能触发隐式 provider 重发。
+
 ```json
 {
   "model_step_id": "step_901_3", "model_call_id": "model_901_5", "status": "succeeded",
@@ -290,6 +308,7 @@ Agim 仓库拟公开 `createHarnessRuntime({sessionStore,eventStore,modelTranspo
 | `SCHEMA_INVALID / PROTOCOL_UNSUPPORTED` | 422；修正调用或版本，不访问下游 |
 | `BUDGET_EXHAUSTED / CONCURRENCY_LIMIT` | 429；前者不自动重试，后者在租约有效且限额允许时有界重试 |
 | `UPSTREAM_UNAVAILABLE / RECEIPT_PENDING` | 503；先查 receipt，再以同键重放；不得推断动作未发生 |
+| `AUTHORITY_UNAVAILABLE / RUN_NOT_EXECUTABLE` | 503 / 409；平台权威存储不可用时禁止新 I/O，暂停、终态或执行绑定失效不自动恢复 |
 
 幂等键按服务主体 + 路由 + owner/run/execution 分区，创建另按 execution_id 唯一；工具动作再按 run/action_id 唯一。保存期限至少覆盖 Run 绝对有效期及账本核实期，状态为 uncertain 的副作用不得提前删去去重凭据。HTTP 超时不是失败证明；调用方重试前先读 execution/receipt。对晚到终态、usage、工具结果采用不可覆盖结算与审计路径。
 

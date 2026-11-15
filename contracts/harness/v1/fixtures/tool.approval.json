@@ -1,0 +1,10 @@
+{
+  "action_id": "act_901_t1_1",
+  "tool_call_id": "call_provider_08",
+  "status": "approval_required",
+  "executed": false,
+  "receipt_ref": "receipt_901_1",
+  "result": null,
+  "approval_id": "77",
+  "error_code": null
+}

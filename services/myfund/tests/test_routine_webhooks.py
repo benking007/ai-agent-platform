@@ -157,6 +157,33 @@ class RoutineWebhookTests(unittest.TestCase):
         self.assertTrue(again.json()["duplicate"])
         self.assertEqual(len(self.runs(tid)), 1)
 
+    def test_split_api_signature_delivery_and_durable_admission_commit_together(self):
+        from app.service_commands import command_schema
+        with get_conn() as conn: conn.executescript(command_schema())
+        tid=self.task(); hook=self.create(tid)
+        with patch.dict("os.environ",{"INVSTBOT_SERVICE_ROLE":"api"}):
+            response=self.deliver(hook,delivery="durable-api")
+            duplicate=self.deliver(hook,delivery="durable-api")
+        self.assertEqual(response.status_code,202,response.text)
+        self.assertTrue(response.json()["run"].startswith("service_command:"))
+        self.assertTrue(duplicate.json()["duplicate"])
+        self.assertEqual(self.runs(tid),[])
+        with get_conn() as conn:
+            commands=conn.execute("SELECT kind,payload_json FROM invstbot_service_command WHERE user_id=?",(self.uid,)).fetchall()
+        self.assertEqual(len(commands),1)
+        self.assertEqual(commands[0]["kind"],"webhook_wake")
+        self.assertNotIn(hook["secret"],commands[0]["payload_json"])
+
+    def test_split_api_does_not_consume_webhook_delivery_if_queue_admission_fails(self):
+        tid=self.task(); hook=self.create(tid)
+        from fastapi import HTTPException
+        with patch.dict("os.environ",{"INVSTBOT_SERVICE_ROLE":"api"}),patch("app.service_commands.enqueue_webhook",side_effect=HTTPException(503,"offline queue")):
+            response=self.deliver(hook,delivery="rollback-api")
+        self.assertEqual(response.status_code,503)
+        with get_conn() as conn:
+            found=conn.execute("SELECT 1 FROM routine_webhook_delivery WHERE hook_id=? AND delivery_id=?",(hook["hook_id"],"rollback-api")).fetchone()
+        self.assertIsNone(found)
+
     def test_rejects_bad_signature_stale_timestamp_oversize_and_unknown_hooks(self):
         tid = self.task()
         hook = self.create(tid)

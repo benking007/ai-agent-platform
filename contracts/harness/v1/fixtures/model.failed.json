@@ -1,0 +1,35 @@
+{
+  "v": 1,
+  "type": "model.failed",
+  "model_step_id": "step_901_3",
+  "model_call_id": "model_901_5",
+  "http_attempt_id": "http_901_6",
+  "stream_seq": 4,
+  "attempt_seq": 1,
+  "ts": "2026-11-14T06:00:00.000Z",
+  "data": {
+    "receipt": {
+      "model_step_id": "step_901_3",
+      "model_call_id": "model_901_5",
+      "status": "uncertain",
+      "attempts": [
+        {
+          "http_attempt_id": "http_901_6",
+          "attempt_nonce_id": "an_901_6",
+          "budget_phase": "research",
+          "stage": "main",
+          "status": "uncertain",
+          "reservation_id": "reserve_901_6",
+          "input_tokens": null,
+          "output_tokens": null,
+          "cached_input_tokens": null,
+          "usage_source": "unknown",
+          "settlement": "held",
+          "settlement_revision": 1
+        }
+      ],
+      "response_ref": null,
+      "error_code": "RECEIPT_PENDING"
+    }
+  }
+}

@@ -465,6 +465,13 @@ def run_build(task_id: int) -> None:
 
 def submit_build(task_id: int) -> bool:
     """启动后台构建线程。同任务仅一次，重复调用返回 False。记录 build_started_at。"""
+    from .service_role import current_role,require_execution
+    require_execution()
+    if current_role() in {"control","gateway"}:
+        from .service_role import require_product_admission
+        require_product_admission()
+        from .service_commands import enqueue_build
+        return enqueue_build(int(task_id))
     tid = int(task_id)
     now = utc_now()
     with _lock:

@@ -1,0 +1,3 @@
+# In addition to the platform business-service requirements.
+jsonschema>=4.26,<5
+rfc8785==0.1.4

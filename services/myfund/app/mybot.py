@@ -1452,8 +1452,8 @@ def _accept_message(uid: int, bot_id: int, body: MessageIn, stored: str, fingerp
             (uid, int(bot["id"]), stored, body.client_request_id, fingerprint, queued_lease_until()),
         )
         run_id = int(cur.lastrowid)
-        from .mybot_turn_store import ensure_turn
-        ensure_turn(uid, int(bot_id), run_id, text=stored)
+        from .service_role import admit_new_run
+        admit_new_run(conn,user_id=uid,bot_id=int(bot_id),run_id=run_id,text=stored)
         conn.execute("UPDATE mybot_run SET status='queued' WHERE id=?", (run_id,))
     return {"run_id": run_id, "bot_id": int(bot["id"]), "status": "queued"}
 
@@ -1577,7 +1577,7 @@ async def _model_turn_prompt(exec_text: str, raw: str, user_id: int) -> tuple[st
 
 def _prepare_run_enqueue(run_id: int) -> None:
     from .mybot_turn_worker import prepare_new_turn
-    prepare_new_turn(int(run_id))
+    prepare_new_turn(int(run_id), allow_new_runtime=True)
 
 
 def enqueue_mybot_run(run_id: int, *, name: str, spawner=None, _prepared=False) -> bool:
@@ -1588,6 +1588,9 @@ def enqueue_mybot_run(run_id: int, *, name: str, spawner=None, _prepared=False) 
     """
     if not _prepared:
         _prepare_run_enqueue(int(run_id))
+    from .service_role import current_role
+    if current_role() in {"api","gateway"}:
+        return True  # The committed turn queue is drained by Control only.
     coro = execute_mybot_run(int(run_id))
     try:
         (spawner or spawn_background_task)(coro, name=name)
@@ -1701,6 +1704,7 @@ def _finish_run(
     error: str = "",
     diagnostics=(),
     _loop_callbacks: list | None = None,
+    _defer_flush: bool = False,
 ) -> None:
     from .mybot_public_delivery import diagnostic_marker, public_run_text
     shown = public_run_text(answer, status=status, error=error)
@@ -1715,11 +1719,15 @@ def _finish_run(
     from .mybot_turn_context import current_turn_controller
     ctrl = current_turn_controller()
     ctrl = ctrl if ctrl is not None and ctrl.run_id == int(run_id) else None
+    from .mybot_harness_binding import is_legacy_run
     with get_conn() as conn:
         row = conn.execute(
             "SELECT id, user_id, bot_id, user_message, status, origin FROM mybot_run WHERE id = ?",
             (int(run_id),),
         ).fetchone()
+        if ctrl is None and row is not None and not is_legacy_run(conn, run_id):
+            return  # An unowned legacy callback cannot finish a remote run.
+        legacy_runtime = row is None or is_legacy_run(conn, run_id)
     if ctrl is not None:
         phase = ctrl.snapshot()["phase"]
         if phase in {"completed", "partial", "cancelled", "failed"}:
@@ -1729,7 +1737,8 @@ def _finish_run(
             # or failure. Only the controller that requested it may deliver.
             with transaction_scope():
                 ctrl.deliver_waiting(answer=(answer or "")[:_ANSWER_LIMIT], error=(error or "")[:_ERROR_LIMIT])
-            ctrl.flush_changes()
+            if not _defer_flush:
+                ctrl.flush_changes()
             from .invstbot_approvals import resume_if_settled
             from .mybot_turn_worker import publish_plan
             resumed = resume_if_settled(ctrl.user_id, ctrl.bot_id, ctrl.run_id)
@@ -1738,7 +1747,7 @@ def _finish_run(
             return
         # Page rows and the final answer commit under the same Bot/run/fence
         # locks. A check before this transaction would allow a late Page write.
-        with transaction_scope():
+        with transaction_scope() as conn:
             ctrl.assert_active()
             pending_research = getattr(ctrl, "pending_research_result", None)
             if status in {"succeeded", "partial"} and pending_research:
@@ -1758,7 +1767,11 @@ def _finish_run(
                 outcome=status if status in {"failed", "partial"} else None,
                 answer=(answer or "")[:_ANSWER_LIMIT], error=(error or "")[:_ERROR_LIMIT],
             )
-        ctrl.flush_changes()
+            from .mybot_user_event_store import persist_finished
+            persist_finished(conn, user_id=ctrl.user_id, bot_id=ctrl.bot_id, run_id=run_id,
+                             status="succeeded" if result["phase"]=="completed" else result["phase"])
+        if not _defer_flush:
+            ctrl.flush_changes()
         changed = int(bool(result.get("changed")))
         was_running = row is not None and str(row["status"] or "") == "running"
         status = "succeeded" if result["phase"] == "completed" else result["phase"]
@@ -1779,6 +1792,8 @@ def _finish_run(
             row = conn.execute("SELECT * FROM mybot_run WHERE id=?" + suffix, (int(run_id),)).fetchone()
             if row is None or row["status"] != "running":
                 return
+            if not is_legacy_run(conn, run_id, locking=True):
+                return  # Recheck under the same locks used by engine pinning.
             was_running = True
             if status in {"succeeded", "partial"} and answer:
                 answer = persist_turn_library_page(
@@ -1796,6 +1811,9 @@ def _finish_run(
                 (status, (answer or "")[:_ANSWER_LIMIT], (error or "")[:_ERROR_LIMIT], int(run_id)),
             )
             changed = int(getattr(cur, "rowcount", -1) if cur is not None else 0)
+            if changed:
+                from .mybot_user_event_store import persist_finished
+                persist_finished(conn,user_id=row["user_id"],bot_id=row["bot_id"],run_id=run_id,status=status)
     memory_answer = strip_library_page_markup(answer)
     if status == "partial":
         from .mybot_page_context import mark_partial_history
@@ -1850,7 +1868,8 @@ def _finish_run(
         except Exception:  # noqa: BLE001 - 焦点落库不得挡应答
             logger.exception("history focus persist failed run_id=%s", run_id)
         try:
-            on_loop(schedule_history_summary_refresh,
+            if legacy_runtime:
+                on_loop(schedule_history_summary_refresh,
                 user_id=int(row["user_id"]),
                 bot_id=int(row["bot_id"]),
                 after_run_id=int(run_id),
@@ -1869,9 +1888,9 @@ def _finish_run(
                 user_text=str(row["user_message"] or ""),
                 answer=memory_answer,
                 origin=str(_row_get(row, "origin") or ""),
-                _defer_compact=_loop_callbacks is not None,
+                _defer_compact=not legacy_runtime or _loop_callbacks is not None,
             )
-            if transcript_inserted and _loop_callbacks is not None:
+            if legacy_runtime and transcript_inserted and _loop_callbacks is not None:
                 from .mybot_session import enqueue_session_compact
                 on_loop(enqueue_session_compact, user_id=int(row["user_id"]), bot_id=int(row["bot_id"]))
         except Exception:  # noqa: BLE001 - transcript 失败不得挡落库
@@ -1882,9 +1901,9 @@ def _finish_run(
             transcript_inserted = record_failed_user_turn(
                 user_id=int(row["user_id"]), bot_id=int(row["bot_id"]), run_id=int(run_id),
                 user_text=str(row["user_message"] or ""), origin=str(_row_get(row, "origin") or ""),
-                _defer_compact=_loop_callbacks is not None,
+                _defer_compact=not legacy_runtime or _loop_callbacks is not None,
             )
-            if transcript_inserted and _loop_callbacks is not None:
+            if legacy_runtime and transcript_inserted and _loop_callbacks is not None:
                 from .mybot_session import enqueue_session_compact
                 on_loop(enqueue_session_compact, user_id=int(row["user_id"]), bot_id=int(row["bot_id"]))
         except Exception:  # noqa: BLE001 - transcript failure must not block terminal delivery

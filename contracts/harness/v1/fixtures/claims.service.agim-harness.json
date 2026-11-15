@@ -1,0 +1,12 @@
+{
+  "iss": "invstbot-service",
+  "aud": "gateway",
+  "sub": "agim-harness",
+  "iat": 1794640000,
+  "nbf": 1794640000,
+  "exp": 1794640300,
+  "jti": "service_example_agim-harness",
+  "scopes": [
+    "gateway.call"
+  ]
+}

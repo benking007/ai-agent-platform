@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { authApi, automationsApi, mybotsApi, setToken, streamRun, streamUserEvents } from './api.js';
+import { authApi, automationsApi, mybotsApi, request, setToken, streamRun, streamUserEvents } from './api.js';
 import { NETWORK_UNSTABLE } from './lib/liveStream.js';
 import { clearRunTails, readRunTail, writeRunTail } from './lib/runHistory.js';
 
@@ -26,6 +26,41 @@ function withFetch(handler) {
     },
   };
 }
+
+test('durable 202 work follows only its product cursor and returns the original response contract', async () => {
+  const id = '96636dad-3b39-40c7-9cff-e2b5f9f68ea8';
+  const poll = `/api/v1/service-commands/${id}`;
+  const mock = withFetch((url) => url === poll
+    ? jsonResponse({ service_command: { id, status: 'done', result: { status: 201, body: { draft: 'ready' } } } })
+    : jsonResponse({ service_command: { id, status: 'queued', poll_path: poll } }, 202));
+  try {
+    assert.deepEqual(await request('/api/automations/generate', { method: 'POST', body: { goal: 'q' } }), { draft: 'ready' });
+    assert.equal(mock.calls.length, 2);
+    assert.match(mock.calls[0].options.headers['Idempotency-Key'], /^[A-Za-z0-9][A-Za-z0-9_.:-]+$/);
+    assert.equal(mock.calls[1].options.method, 'GET');
+    assert.equal(mock.calls[1].options.headers.Authorization, mock.calls[0].options.headers.Authorization);
+  } finally { mock.restore(); }
+});
+
+test('durable result failure keeps its HTTP status and does not become a successful draft', async () => {
+  const id = '96636dad-3b39-40c7-9cff-e2b5f9f68ea8';
+  const poll = `/api/v1/service-commands/${id}`;
+  const mock = withFetch((url) => url === poll
+    ? jsonResponse({ service_command: { id, status: 'uncertain', result: { status: 409, body: { detail: '请查看原记录' } } } })
+    : jsonResponse({ service_command: { id, status: 'queued', poll_path: poll } }, 202));
+  try {
+    await assert.rejects(request('/api/automations/generate', { method: 'POST', body: {} }), (error) => error.status === 409 && error.message === '请查看原记录');
+  } finally { mock.restore(); }
+});
+
+test('durable response cannot turn polling into an arbitrary URL request', async () => {
+  const id = '96636dad-3b39-40c7-9cff-e2b5f9f68ea8';
+  const mock = withFetch(() => jsonResponse({ service_command: { id, status: 'queued', poll_path: 'https://elsewhere.invalid/private' } }, 202));
+  try {
+    await assert.rejects(request('/api/automations/generate', { method: 'POST', body: {} }));
+    assert.equal(mock.calls.length, 1);
+  } finally { mock.restore(); }
+});
 
 test('work turn plans and controls remain bot/run scoped and preserve optimistic versions', async () => {
   const mock = withFetch(() => jsonResponse({ plan: { run_id: 7, plan_version: 2 }, run: { id: 7 } }));

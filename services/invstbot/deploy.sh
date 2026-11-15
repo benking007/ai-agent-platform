@@ -1,25 +1,42 @@
 #!/bin/bash
 # ============================================================
-# InvstBot API 部署单元（同机部署，复用 services/myfund 的代码、venv 与 .env）
-# 用法: bash deploy.sh [start|stop|restart|status|health|systemd-install|cutover|rollback]
+# InvstBot 独立部署单元；共享处理器源码，split 角色使用自己的 venv/.env。
+# 用法: INVSTBOT_SERVICE_ROLE=api|control|gateway bash deploy.sh
+#       [install|start|stop|restart|status|health|systemd-install]
 #
-# 同一数据库只能跑一个后端实例：启动时的孤儿回收会把其它实例在跑的
-# 自动化/对话任务当作孤儿收口。所以 InvstBot 单元是「替换」myfund 进程，
-# 不是与它并行；start/cutover 会拒绝在 myfund 仍在运行时启动。
+# API/Gateway 可独立部署；同库仍只允许一个 combined/control 消费者，
+# 并由数据库锁保护。combined 保留旧 myfund 切换方式；split 切换需先排空
+# 旧实例并显式迁移，不会自动启动第二个 legacy worker。
 # ============================================================
 
 set -euo pipefail
 
 INVSTBOT_DIR="$(cd "$(dirname "$0")" && pwd)"
 APP_DIR="${INVSTBOT_APP_DIR:-$(cd "${INVSTBOT_DIR}/../myfund" && pwd)}"
-VENV_DIR="${INVSTBOT_VENV_DIR:-${APP_DIR}/.venv}"
-PID_FILE="${INVSTBOT_DIR}/.invstbot.pid"
+ROLE="${INVSTBOT_SERVICE_ROLE:-combined}"
+case "$ROLE" in combined|api|control|gateway) ;; *) echo "Invalid INVSTBOT_SERVICE_ROLE" >&2; exit 1;; esac
+if [ "$ROLE" = combined ]; then
+    VENV_DIR="${INVSTBOT_VENV_DIR:-${APP_DIR}/.venv}"
+else
+    VENV_DIR="${INVSTBOT_VENV_DIR:-${INVSTBOT_DIR}/.venv}"
+fi
+PID_FILE="${INVSTBOT_DIR}/.invstbot-${ROLE}.pid"
 LOG_DIR="${INVSTBOT_DIR}/logs"
-LOG_FILE="${LOG_DIR}/uvicorn.log"
+LOG_FILE="${LOG_DIR}/${ROLE}.log"
+if [ "$ROLE" = combined ]; then
+    PID_FILE="${INVSTBOT_DIR}/.invstbot.pid"
+    LOG_FILE="${LOG_DIR}/uvicorn.log"
+fi
 HOST="${INVSTBOT_HOST:-${MYFUND_HOST:-0.0.0.0}}"
 # 与 myfund 同端口：切换后 Nginx 无需改上游。
 PORT="${INVSTBOT_PORT:-${MYFUND_PORT:-80}}"
+if [ "$ROLE" = gateway ]; then
+    HOST="${INVSTBOT_GATEWAY_HOST:-127.0.0.1}"
+    PORT="${INVSTBOT_GATEWAY_PORT:-8092}"
+fi
 SERVICE_NAME="invstbot-api"
+if [ "$ROLE" = control ]; then SERVICE_NAME="invstbot-control"; fi
+if [ "$ROLE" = gateway ]; then SERVICE_NAME="invstbot-gateway"; fi
 LEGACY_SERVICE="myfund"
 LEGACY_PID_FILE="${APP_DIR}/.myfund.pid"
 
@@ -29,10 +46,15 @@ warn()  { echo -e "${YELLOW}[WARN]${NC} $*"; }
 error() { echo -e "${RED}[ERROR]${NC} $*"; }
 
 _ensure_venv() {
-    if [ ! -x "${VENV_DIR}/bin/uvicorn" ]; then
-        error "未找到 ${VENV_DIR}/bin/uvicorn，请先在 services/myfund 运行: bash deploy.sh install"
+    if [ ! -x "${VENV_DIR}/bin/python" ]; then
+        error "未找到 ${VENV_DIR}/bin/python；split角色请独立安装 services/invstbot/requirements.txt"
         exit 1
     fi
+}
+
+cmd_install() {
+    python3 -m venv "$VENV_DIR"
+    "${VENV_DIR}/bin/python" -m pip install -r "${INVSTBOT_DIR}/requirements.txt"
 }
 
 _legacy_running() {
@@ -71,16 +93,21 @@ _uvicorn_args() {
 
 cmd_start() {
     _ensure_venv
-    _refuse_if_legacy_running
+    if [ "$ROLE" = combined ] || [ "$ROLE" = control ]; then _refuse_if_legacy_running; fi
     if pid=$(_get_pid); then
         warn "InvstBot API 已在运行 (PID: ${pid})"
         return 0
     fi
     mkdir -p "$LOG_DIR"
     cd "$APP_DIR"
-    # shellcheck disable=SC2046
-    PYTHONPATH="${INVSTBOT_DIR}:${APP_DIR}" nohup "${VENV_DIR}/bin/uvicorn" $(_uvicorn_args) \
-        >> "$LOG_FILE" 2>&1 &
+    if [ "$ROLE" = control ]; then
+        INVSTBOT_SERVICE_ROLE=control PYTHONPATH="${INVSTBOT_DIR}:${APP_DIR}" nohup "${VENV_DIR}/bin/python" -m invstbot_api.control >> "$LOG_FILE" 2>&1 &
+    elif [ "$ROLE" = gateway ]; then
+        INVSTBOT_SERVICE_ROLE=gateway PYTHONPATH="${INVSTBOT_DIR}:${APP_DIR}" nohup "${VENV_DIR}/bin/python" -m invstbot_api.gateway >> "$LOG_FILE" 2>&1 &
+    else
+        # shellcheck disable=SC2046
+        INVSTBOT_SERVICE_ROLE="$ROLE" PYTHONPATH="${INVSTBOT_DIR}:${APP_DIR}" nohup "${VENV_DIR}/bin/uvicorn" $(_uvicorn_args) >> "$LOG_FILE" 2>&1 &
+    fi
     echo $! > "$PID_FILE"
     info "InvstBot API 已启动 (PID: $(cat "$PID_FILE"), 端口: ${PORT})"
 }
@@ -106,6 +133,14 @@ cmd_status() {
 }
 
 cmd_health() {
+    if [ "$ROLE" = gateway ]; then
+        "${VENV_DIR}/bin/python" -m invstbot_api.gateway --check
+        return
+    fi
+    if [ "$ROLE" = control ]; then
+        "${VENV_DIR}/bin/python" -c 'import json,os,sys; p=json.load(open(sys.argv[1])); assert p["role"]=="control" and p["ready"] is True; os.kill(p["pid"],0)' "${INVSTBOT_DIR}/.control-ready.json"
+        return
+    fi
     local url="http://127.0.0.1:${PORT}/api/health"
     local attempt
     for attempt in 1 2 3 4 5 6 7 8 9 10; do
@@ -124,11 +159,18 @@ cmd_systemd_install() {
     local service_file="/etc/systemd/system/${SERVICE_NAME}.service"
     mkdir -p "$LOG_DIR"
     info "安装 systemd 服务: ${service_file}"
+    local exec_start="${VENV_DIR}/bin/uvicorn $(_uvicorn_args)"
+    local legacy_env="EnvironmentFile=-${APP_DIR}/.env"
+    local conflicts="Conflicts=${LEGACY_SERVICE}.service"
+    if [ "$ROLE" = control ]; then exec_start="${VENV_DIR}/bin/python -m invstbot_api.control"; fi
+    if [ "$ROLE" = gateway ]; then exec_start="${VENV_DIR}/bin/python -m invstbot_api.gateway"; fi
+    if [ "$ROLE" = api ] || [ "$ROLE" = gateway ]; then conflicts=""; fi
+    if [ "$ROLE" != combined ]; then legacy_env=""; fi
     cat > "$service_file" <<UNIT
 [Unit]
 Description=InvstBot API
 After=network.target
-Conflicts=${LEGACY_SERVICE}.service
+${conflicts}
 StartLimitIntervalSec=300
 StartLimitBurst=5
 
@@ -136,11 +178,13 @@ StartLimitBurst=5
 Type=simple
 User=root
 WorkingDirectory=${APP_DIR}
-ExecStart=${VENV_DIR}/bin/uvicorn $(_uvicorn_args)
+ExecStart=${exec_start}
 Restart=always
 RestartSec=5
 Environment=PYTHONPATH=${INVSTBOT_DIR}:${APP_DIR}
-EnvironmentFile=-${APP_DIR}/.env
+Environment=INVSTBOT_SERVICE_ROLE=${ROLE}
+Environment=INVSTBOT_ENV_FILE=${INVSTBOT_DIR}/.env
+${legacy_env}
 EnvironmentFile=-${INVSTBOT_DIR}/.env
 
 StandardOutput=append:${LOG_FILE}
@@ -154,6 +198,7 @@ UNIT
 }
 
 cmd_cutover() {
+    [ "$ROLE" = combined ] || { error "split角色请独立启用api/control单元；先停旧combined/myfund后由数据库Control锁互斥"; exit 1; }
     command -v systemctl >/dev/null 2>&1 || { error "cutover 需要 systemd"; exit 1; }
     [ -f "/etc/systemd/system/${SERVICE_NAME}.service" ] || cmd_systemd_install
     info "停止 ${LEGACY_SERVICE}，启动 ${SERVICE_NAME}"
@@ -173,6 +218,7 @@ cmd_cutover() {
 }
 
 cmd_rollback() {
+    [ "$ROLE" = combined ] || { error "回退前先排空/停止control，再切新admission；不能自动复活旧执行"; exit 1; }
     command -v systemctl >/dev/null 2>&1 || { error "rollback 需要 systemd"; exit 1; }
     systemctl stop "$SERVICE_NAME" 2>/dev/null || true
     systemctl disable "$SERVICE_NAME" 2>/dev/null || true
@@ -182,6 +228,7 @@ cmd_rollback() {
 }
 
 case "${1:-}" in
+    install) cmd_install ;;
     start) cmd_start ;;
     stop) cmd_stop ;;
     restart) cmd_stop; sleep 2; cmd_start ;;

@@ -1,0 +1,12 @@
+{
+  "command_id": "plan_901_2",
+  "accepted": true,
+  "plan_ref": "plan_901_v4",
+  "task_binding": {
+    "task_id": "facts",
+    "task_revision": 1,
+    "task_state_version": 9
+  },
+  "rejection_code": null,
+  "authorization_refresh_required": false
+}

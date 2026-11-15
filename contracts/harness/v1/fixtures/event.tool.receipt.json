@@ -1,0 +1,16 @@
+{
+  "v": 1,
+  "run_id": "901",
+  "execution_id": "96636dad-3b39-40c7-9cff-e2b5f9f68ea8",
+  "event_seq": 6,
+  "event_id": "96636dad-3b39-40c7-9cff-e2b5f9f68ea8:6",
+  "fencing_token": 42,
+  "plan_version": 4,
+  "ts": "2026-11-14T06:00:00.000Z",
+  "type": "tool.receipt",
+  "data": {
+    "action_id": "act_901_t1_1",
+    "tool_call_id": "call_provider_08",
+    "receipt_ref": "receipt_901_1"
+  }
+}

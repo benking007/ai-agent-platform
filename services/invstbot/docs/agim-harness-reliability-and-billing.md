@@ -119,6 +119,7 @@ Proxy 的 provider SDK 自动 retry 也必须关闭；由 Proxy 在每次真实�
 ### 3.2 账单幂等方案：唯一 attempt 明细，run 聚合展示
 
 选定单一方案：每个真实 provider attempt 是唯一结算单元；run 账单为这些明细的聚合投影，不再另扣一次 run 总额。
+点数换算使用同一 run/model/price_version 的累计 usage，沿用旧点数单价、缓存折扣与舍入公式；当前 attempt 的 posting 为“新累计应收减旧累计应收”，不是逐 attempt 舍入金额的简单相加。乱序回执与修正不得改变最终累计总价，账本保留每次差额的归属与 receipt revision。
 唯一业务键为 `model-attempt:{http_attempt_id}`，数据库约束覆盖 `(user_id, ledger_type, ref_id)`，扣款与结算状态处在同一事务。
 首次实测结算使用稳定键；重复相同 receipt 返回既有回执，不因 callback 重投、重启、fence 变化而再扣点。
 重复键但参数/receipt hash 冲突须隔离报警；不能沿用旧回执，也不能覆写历史用量。

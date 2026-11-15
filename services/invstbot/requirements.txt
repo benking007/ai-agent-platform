@@ -1,0 +1,5 @@
+# One dependency declaration, installed in this service's own virtualenv.
+# Shared Python handlers remain a repository library, not a running MyFund
+# deployment or an implicit dependency on its .env / virtualenv.
+-r ../myfund/requirements.txt
+-r requirements-gateway.txt

@@ -3126,6 +3126,8 @@ def run_automation_task(
     watch_node_id: str | None = None,
 ) -> dict:
     """执行一条任务；有/无 task.json 均走统一管线。"""
+    from .service_role import require_execution
+    require_execution()
     return _run_automation_task_unified(
         task_id, trigger, extra_prompt, user_id, cancel_event, watch_node_id
     )

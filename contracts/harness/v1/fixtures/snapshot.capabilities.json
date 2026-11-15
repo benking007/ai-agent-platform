@@ -1,0 +1,25 @@
+{
+  "ref": "capabilities_901",
+  "kind": "capabilities",
+  "revision": 1,
+  "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "body": {
+    "profile": "research_readonly",
+    "tools": [
+      {
+        "name": "list_delivery_channels",
+        "schema_version": "1",
+        "description": "List current user's channels",
+        "parameters": {
+          "type": "object",
+          "properties": {},
+          "additionalProperties": false
+        },
+        "read_only": true,
+        "parallel_safe": true,
+        "approval_required": false
+      }
+    ],
+    "max_parallel_reads": 4
+  }
+}

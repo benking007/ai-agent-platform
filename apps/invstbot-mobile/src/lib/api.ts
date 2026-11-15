@@ -41,15 +41,17 @@ function messageFrom(data: unknown, status: number): string {
   return `请求失败（${status}）`;
 }
 
-export async function request<T>(path: string, { method = 'GET', body }: { method?: string; body?: unknown } = {}): Promise<T> {
+export async function request<T>(path: string, { method = 'GET', body, signal }: { method?: string; body?: unknown; signal?: AbortSignal } = {}): Promise<T> {
   const headers = await baseHeaders();
   if (body !== undefined) headers['Content-Type'] = 'application/json';
+  if (!['GET', 'HEAD'].includes(method)) headers['Idempotency-Key'] = globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(16).slice(2)}`;
   let response: Response;
   try {
     response = await fetch(`${API_BASE_URL}${path}`, {
       method,
       headers,
       body: body === undefined ? undefined : JSON.stringify(body),
+      signal,
     });
   } catch {
     throw new ApiError('网络不稳定，请检查连接后重试', 0);
@@ -63,9 +65,35 @@ export async function request<T>(path: string, { method = 'GET', body }: { metho
       data = { detail: text };
     }
   }
-  if (!response.ok) {
-    if (response.status === 401) unauthorizedListeners.forEach((listener) => listener());
-    throw new ApiError(messageFrom(data, response.status), response.status);
+  let status = response.status;
+  let ok = response.ok;
+  const accepted = data as { service_command?: { id: string; poll_path: string } } | null;
+  if (status === 202 && accepted?.service_command) {
+    const id = accepted.service_command.id;
+    const pollPath = `/api/v1/service-commands/${id}`;
+    if (!/^[a-f0-9-]{36}$/.test(id) || accepted.service_command.poll_path !== pollPath) throw new ApiError('请求暂时无法处理，请稍后重试', 503);
+    const deadline = Date.now() + 25 * 60 * 1000;
+    while (true) {
+      const answer = await request<{ service_command: { id: string; result?: { status: number; body: unknown } } }>(pollPath, { signal });
+      if (answer?.service_command?.id !== id) throw new ApiError('请求暂时无法处理，请稍后重试', 503);
+      if (answer.service_command.result) {
+        status = answer.service_command.result.status;
+        ok = status >= 200 && status < 300;
+        data = answer.service_command.result.body;
+        break;
+      }
+      if (Date.now() >= deadline) throw new ApiError('请求仍在处理中，请稍后查看原记录', 503);
+      await new Promise<void>((resolve, reject) => {
+        if (signal?.aborted) { reject(signal.reason); return; }
+        const onAbort = () => { clearTimeout(timer); reject(signal?.reason); };
+        const timer = setTimeout(() => { signal?.removeEventListener('abort', onAbort); resolve(); }, 1000);
+        signal?.addEventListener('abort', onAbort, { once: true });
+      });
+    }
+  }
+  if (!ok) {
+    if (status === 401) unauthorizedListeners.forEach((listener) => listener());
+    throw new ApiError(messageFrom(data, status), status);
   }
   return data as T;
 }

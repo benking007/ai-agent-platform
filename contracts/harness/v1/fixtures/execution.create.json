@@ -1,0 +1,22 @@
+{
+  "protocol_version": 1,
+  "user_id": "17",
+  "bot_id": "23",
+  "run_id": "901",
+  "execution_id": "96636dad-3b39-40c7-9cff-e2b5f9f68ea8",
+  "session_id": "ses_17_23_main",
+  "expected_session_revision": 12,
+  "execution_owner": "worker-7",
+  "fencing_token": 42,
+  "goal_revision": 2,
+  "plan_version": 4,
+  "input_ref": "input_901_r2",
+  "plan_ref": "plan_901_v4",
+  "capabilities_ref": "caps_901_42",
+  "policy_ref": "policy_901_42",
+  "limits_ref": "limits_901_42",
+  "model_binding_ref": "model_17_research",
+  "lease_until": "2026-11-14T06:00:30.000Z",
+  "absolute_expires_at": "2026-11-15T05:59:30.000Z",
+  "resume_checkpoint": null
+}

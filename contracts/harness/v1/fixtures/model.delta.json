@@ -1,0 +1,14 @@
+{
+  "v": 1,
+  "type": "model.delta",
+  "model_step_id": "step_901_3",
+  "model_call_id": "model_901_5",
+  "http_attempt_id": "http_901_6",
+  "stream_seq": 2,
+  "attempt_seq": 1,
+  "ts": "2026-11-14T06:00:00.000Z",
+  "data": {
+    "protocol": "openai_chat",
+    "wire_data": "{\"id\":\"chunk_901\",\"object\":\"chat.completion.chunk\",\"created\":1794640000,\"model\":\"example-model\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Example answer\"},\"finish_reason\":null}],\"usage\":null}"
+  }
+}

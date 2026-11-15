@@ -803,6 +803,8 @@ def _script_argv(script_path: str, args: Any) -> tuple[list[str], int, int, dict
 
 def run_script(script_path, args) -> dict:
     """subprocess 跑脚本；成功返回 {ok, data}，失败返回 {ok: False, error}。"""
+    from .service_role import require_execution
+    require_execution()
     argv, timeout_sec, retry, extra_env = _script_argv(script_path, args)
     env = script_subprocess_env(extra_env)
 

@@ -49,10 +49,21 @@ def spawn_background_task(
     coro: Coroutine[Any, Any, Any], *, name: str
 ) -> asyncio.Task[Any]:
     """在当前 loop 启动并监管协程；停机阶段 fail-fast。"""
+    from .service_role import current_role
+    if current_role() == "api":
+        coro.close()
+        raise BackgroundTaskRejected("请求已交由后台处理")
     if not _ACCEPTING:
         coro.close()
         raise BackgroundTaskRejected("服务正在关闭，拒绝新的后台任务")
-    task = asyncio.create_task(coro, name=name)
+    # Durable jobs reload their owner from their own domain row. Do not leak a
+    # short-lived HTTP command's trusted actor/lease into a separate job tree.
+    from .service_role import _ACTOR
+    actor_token=_ACTOR.set(None)
+    try:
+        task = asyncio.create_task(coro, name=name)
+    finally:
+        _ACTOR.reset(actor_token)
     with _TASKS_LOCK:
         _TASKS.add(task)
     task.add_done_callback(_discard_and_report)

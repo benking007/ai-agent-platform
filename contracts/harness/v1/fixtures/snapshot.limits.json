@@ -1,0 +1,24 @@
+{
+  "ref": "limits_901",
+  "kind": "limits",
+  "revision": 1,
+  "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "body": {
+    "root_budget_ref": "root_901",
+    "active_seconds": 900,
+    "final_seconds": 90,
+    "input_tokens": 512000,
+    "output_tokens": 128000,
+    "model_steps": 64,
+    "api_attempts": 96,
+    "tool_calls": 192,
+    "parallel_reads": 4,
+    "expires_seconds": 86400,
+    "final_input_tokens": 32000,
+    "final_output_tokens": 12000,
+    "max_blob_bytes": 16777216,
+    "max_child_depth": 1,
+    "max_children": 4,
+    "max_parallel_children": 4
+  }
+}

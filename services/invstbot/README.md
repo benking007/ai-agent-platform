@@ -16,39 +16,109 @@ The route split is defined by `INVSTBOT_ROUTES` and `MYFUND_LEGACY_ROUTES` in
 `services/myfund/app/main.py`. `tests/test_invstbot_app.py` fails if
 `apps/mybot-web` calls a route that only the myfund profile serves.
 
-## Planned independent Agim service
+## Independent Agim service
 
-The [product requirements and implementation specification](docs/agim-harness-product-and-implementation-spec.md)
-defines the proposed Web/App → InvstBot API → independent Agim execution service →
-platform gateway architecture. Its supporting documents cover the
-[internal protocol](docs/agim-harness-protocol-v1.md),
-[budget, billing and recovery](docs/agim-harness-reliability-and-billing.md), and
-[migration and acceptance](docs/agim-harness-migration-and-acceptance.md).
-These are design requirements, not implemented deployment instructions. The current
-deployment and one-instance-per-database restriction below remain in effect.
+The [architecture specification](docs/agim-harness-product-and-implementation-spec.md)
+defines Web/App → InvstBot API → Agim execution service → platform Gateway.
+See the [deployment guide](docs/agim-harness-deployment.md) for the complete
+signing-key, TLS, runtime-pool and rollout configuration. Verified increments
+and remaining acceptance scope are in the
+[delivery tracker](docs/agim-harness-delivery-tracker.md),
+[deployment guide](docs/agim-harness-deployment.md), and
+[local validation record](docs/agim-harness-validation-20261115.md).
 
-## One instance per database
+## Deployment roles
 
-Startup recovery finalizes every running automation run and chat job it finds,
-on the assumption that it is the only instance. Run **either** `myfund`
-(`app.main:app`) **or** `invstbot-api` (`invstbot_api.asgi:app`) against a
-database, never both. `deploy.sh start` refuses to start while myfund is
-running, and the systemd unit declares `Conflicts=myfund.service`.
+| `INVSTBOT_SERVICE_ROLE` | Responsibility | Process entrypoint |
+|---|---|---|
+| `combined` (default) | Existing public app plus legacy producers/workers | `invstbot_api.asgi:app` |
+| `api` | Public InvstBot HTTP, durable admission and SQL-backed events; no model/tool execution or global cleanup | `invstbot_api.asgi:app` |
+| `control` | One queue/scheduler/recovery owner and remote Harness supervisor; no public listener | `python -m invstbot_api.control` |
+| `gateway` | Private mTLS model/tool/approval gateway; no public app or scheduler | `python -m invstbot_api.gateway` |
 
-## Deploy (same host)
+There must be **one combined/control owner per database**. A database advisory
+lock enforces this between these new entrypoints. Older myfund binaries do not
+honor that lock, so explicitly drain and stop them before split cutover. API
+replicas and the private Gateway may run independently. Split API/Control refuse
+to mount myfund-only routes; they do not initialize or repair schema at startup.
+This does not claim that multiple legacy Control/scheduler instances are safe.
 
-The unit reuses `services/myfund/.venv`, `services/myfund/.env` and the same
-port (`INVSTBOT_PORT`, falling back to `MYFUND_PORT`, default 80), so Nginx
-upstreams do not change. Optional overrides go in `services/invstbot/.env`.
+Split roles use `services/invstbot/.venv` and `services/invstbot/.env`, with
+optional `INVSTBOT_VENV_DIR` and absolute `INVSTBOT_ENV_FILE` overrides. They
+share the Python business-library source under `services/myfund/app`, not the
+myfund runtime `.env` or virtual environment. Include that library source in the
+release artifact. The default combined role preserves the previous virtualenv,
+environment and same-port cutover behavior.
 
 ```bash
 cd services/invstbot
-bash deploy.sh systemd-install   # writes /etc/systemd/system/invstbot-api.service
-bash deploy.sh cutover           # stop + disable myfund, start invstbot-api, health check
-bash deploy.sh rollback          # back to myfund.service
+INVSTBOT_SERVICE_ROLE=api bash deploy.sh install
+
+# Use an operator credential for this explicit migration command, then a
+# restricted runtime credential for serving. Existing product schema must
+# already be migrated by the platform migration tooling.
+PYTHONPATH=.:../myfund .venv/bin/python -m invstbot_api.migrate --apply
+PYTHONPATH=.:../myfund .venv/bin/python -m invstbot_api.migrate --check
+
+INVSTBOT_SERVICE_ROLE=control bash deploy.sh systemd-install
+INVSTBOT_SERVICE_ROLE=gateway bash deploy.sh systemd-install
+INVSTBOT_SERVICE_ROLE=api bash deploy.sh systemd-install
 ```
 
-`cutover` rolls back automatically if `/api/health` does not answer.
+`migrate --apply` only applies the five packaged additive migration units
+(binding, accounting ledger, Gateway, engine outbox/inbox and service commands
+with user events). MySQL DDL autocommits; inspect an interrupted migration and
+rerun the idempotent command. `--check` performs read-only column/privilege
+checks and does not create even a migration ledger. Serving processes never run
+these migrations. Existing incompatible tables are rejected rather than silently
+rewritten.
+
+`deploy.sh` supports `install`, `start`, `stop`, `restart`, `status`, `health`
+and `systemd-install` for each role. Each split role has its own PID/log/unit;
+control readiness is a process-owned ready file, API health is `/api/health`.
+Split `cutover`/`rollback` refuse the old automatic legacy switch: drain first
+and follow the deployment guide. The legacy combined commands remain:
+
+```bash
+bash deploy.sh systemd-install
+bash deploy.sh cutover
+bash deploy.sh rollback
+```
+
+Gateway is private (default `127.0.0.1:8092`); do not expose its port through the
+public API reverse proxy. Startup requires these explicit settings:
+
+- `INVSTBOT_GATEWAY_TLS_CERT`, `INVSTBOT_GATEWAY_TLS_KEY`,
+  `INVSTBOT_GATEWAY_TLS_CLIENT_CA` and `INVSTBOT_GATEWAY_TRUST_FILE`.
+- The trust JSON uses `audience: "gateway"`, `service_issuer`,
+  `execution_issuer`, `services` and `execution_keys`. Each service entry has
+  public `keys`, `certificate_sha256` and allowed `scopes`. It contains no
+  provider credential or private signing key. The TLS stack verifies client
+  chains; the JWT verifier also matches the actual peer certificate fingerprint.
+- `gateway --check` (and `deploy.sh health`) makes a real mTLS readiness request.
+  Supply `INVSTBOT_GATEWAY_CHECK_CA`, `INVSTBOT_GATEWAY_CHECK_CERT` and
+  `INVSTBOT_GATEWAY_CHECK_KEY` for a dedicated health client; optional
+  `INVSTBOT_GATEWAY_CHECK_URL` selects a private HTTPS origin with a matching
+  server certificate. Plain HTTP and certificate headers are never trusted.
+
+Agim routing remains opt-in: `INVSTBOT_HARNESS_BACKEND=legacy` is the default;
+Agim requires explicit pools and Bot IDs. An empty rollout admits no new remote
+runs. Existing pinned executions still require their matching pool to remain
+configured until they have drained; switching new admission off never migrates
+an active run back to the legacy executor. See the deployment guide for the
+complete runtime-pool and short-lived-token configuration.
+
+Gateway must use the same public `INVSTBOT_HARNESS_BACKEND`, pool identities,
+runtime pins and Bot rollout IDs as API/Control. It installs only the admission
+policy, so an authorized `send_to_bot` or wake tool atomically queues the target
+run with the correct backend. Gateway does not run a Bot worker, scheduler,
+skill-review consumer or Control signing-key loader. Do not mount the Control
+signing file into Gateway. TLS client path references in the public pool map
+are not opened by this admission-only adapter.
+Without explicit routing configuration, Gateway may still serve authorized
+read/model calls; deriving a peer/wake/build task fails closed and does not
+silently choose legacy. `INVSTBOT_HARNESS_BACKEND=legacy` explicitly selects
+legacy admission when that is intended.
 
 ## API versioning
 

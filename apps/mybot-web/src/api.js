@@ -34,6 +34,7 @@ export async function request(path, { method = 'GET', body, signal } = {}) {
   const headers = { Accept: 'application/json' };
   const token = getToken();
   if (token) headers.Authorization = `Bearer ${token}`;
+  if (!['GET', 'HEAD'].includes(method)) headers['Idempotency-Key'] = globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(16).slice(2)}`;
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   let response;
   try {
@@ -55,11 +56,36 @@ export async function request(path, { method = 'GET', body, signal } = {}) {
       data = { detail: text };
     }
   }
-  if (!response.ok) {
+  let status = response.status;
+  let ok = response.ok;
+  if (status === 202 && data?.service_command) {
+    const id = data.service_command.id;
+    const pollPath = `/api/v1/service-commands/${id}`;
+    if (!/^[a-f0-9-]{36}$/.test(id) || data.service_command.poll_path !== pollPath) throw new Error(translate('api.requestFailed', { status: 503 }));
+    const deadline = Date.now() + 25 * 60 * 1000;
+    while (true) {
+      const polled = (await request(pollPath, { signal }))?.service_command;
+      if (polled?.id !== id) throw new Error(translate('api.requestFailed', { status: 503 }));
+      if (polled.result) {
+        status = Number(polled.result.status);
+        ok = status >= 200 && status < 300;
+        data = polled.result.body;
+        break;
+      }
+      if (Date.now() >= deadline) throw new Error(translate('api.requestFailed', { status: 503 }));
+      await new Promise((resolve, reject) => {
+        if (signal?.aborted) { reject(signal.reason || new DOMException('Aborted', 'AbortError')); return; }
+        const onAbort = () => { clearTimeout(timer); reject(signal.reason || new DOMException('Aborted', 'AbortError')); };
+        const timer = setTimeout(() => { signal?.removeEventListener('abort', onAbort); resolve(); }, 1000);
+        signal?.addEventListener('abort', onAbort, { once: true });
+      });
+    }
+  }
+  if (!ok) {
     const detail = data?.detail;
-    const message = typeof detail === 'string' ? detail : typeof detail?.message === 'string' ? detail.message : translate('api.requestFailed', { status: response.status });
+    const message = typeof detail === 'string' ? detail : typeof detail?.message === 'string' ? detail.message : translate('api.requestFailed', { status });
     const error = new Error(message);
-    error.status = response.status;
+    error.status = status;
     error.detail = detail;
     error.data = data;
     throw error;

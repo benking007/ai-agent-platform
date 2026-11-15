@@ -51,7 +51,10 @@ def _load_env_file(path: Path) -> None:
 
 # 无论从哪个 cwd 启动，都读 services/myfund/.env，避免 JWT_SECRET 退回默认值
 # 导致旧 token 全部 401。
-_load_env_file(SERVICE_DIR / ".env")
+if os.getenv("INVSTBOT_SERVICE_ROLE", "combined") in {"api", "control", "gateway"}:
+    _load_env_file(Path(os.getenv("INVSTBOT_ENV_FILE") or SERVICE_DIR.parent / "invstbot" / ".env"))
+else:
+    _load_env_file(SERVICE_DIR / ".env")
 
 DISPLAY_TIMEZONE = os.getenv("MYFUND_DISPLAY_TIMEZONE", "Asia/Shanghai").strip() or (
     "Asia/Shanghai"
@@ -283,6 +286,7 @@ APP_BASE_URL = MYFUND_PUBLIC_BASE_URL
 APP_SECRET = os.getenv("APP_SECRET") or os.getenv("MYFUND_APP_SECRET") or JWT_SECRET
 
 # 存储引擎：mysql（默认，生产）| sqlite（回滚 / 部分单测）
+INVSTBOT_SERVICE_ROLE = os.getenv("INVSTBOT_SERVICE_ROLE", "combined")
 DB_ENGINE = (os.getenv("DB_ENGINE") or os.getenv("MYFUND_DB_ENGINE") or "mysql").strip().lower()
 if DB_ENGINE not in {"mysql", "sqlite"}:
     DB_ENGINE = "mysql"

@@ -102,7 +102,23 @@ def get_app(app_id: str, user: CurrentUser, response: Response):
 
 
 async def start_generation(uid: int, app_id: str, *, prompt: str | None = None, instruction: str | None = None,
-                           base_run_id: str | None = None, base_version: int | None = None) -> dict:
+                           base_run_id: str | None = None, base_version: int | None = None, actor=None) -> dict:
+    from .service_role import current_role
+    if current_role()=="api":
+        from .db import transaction_scope
+        from .service_commands import enqueue_micro
+        def admit():
+            run = None
+            try:
+                with transaction_scope():
+                    run=store.create_run(uid,app_id,prompt,instruction=instruction,base_run_id=base_run_id,base_version=base_version,queued_for_control=True)
+                    enqueue_micro(actor or {"id":uid},app_id,run["id"])
+                    return store.get_run(uid,app_id,run["id"])
+            except BaseException:
+                if run is not None:
+                    store._remove_workspace(uid, app_id, run["id"])
+                raise
+        return await asyncio.to_thread(admit)
     from .micro_research_generation import generate_app
     from .background_tasks import BackgroundTaskRejected, spawn_background_task
     run = await asyncio.to_thread(store.create_run, uid, app_id, prompt, instruction=instruction,
@@ -119,7 +135,7 @@ async def start_generation(uid: int, app_id: str, *, prompt: str | None = None, 
 @router.post("/api/mybot/micro-apps/{app_id}/generate", status_code=202)
 async def generate(app_id: str, body: GenerateIn, user: CurrentUser, response: Response):
     run = await start_generation(int(user["id"]), app_id, prompt=body.prompt, instruction=body.instruction,
-                                 base_run_id=body.base_run_id, base_version=body.base_version)
+                                 base_run_id=body.base_run_id, base_version=body.base_version,actor=user)
     _private(response)
     return {"run": run}
 
@@ -137,6 +153,12 @@ async def resume(app_id: str, run_id: str, user: CurrentUser, response: Response
     uid = int(user["id"])
     if not await asyncio.to_thread(store.coding_session_resumable, uid, app_id, run_id):
         raise HTTPException(409, "当前任务不可恢复，可能仍在运行或已经完成")
+    from .service_role import current_role
+    if current_role()=="api":
+        from .service_commands import enqueue_micro
+        await asyncio.to_thread(enqueue_micro,user,app_id,run_id)
+        _private(response)
+        return {"run":await asyncio.to_thread(store.get_run,uid,app_id,run_id)}
     try:
         spawn_background_task(generate_app(uid, app_id, run_id), name=f"micro-research-resume:{run_id}")
     except BackgroundTaskRejected:

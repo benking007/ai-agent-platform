@@ -31,7 +31,7 @@ from pydantic import BaseModel
 
 from . import config
 from .auth import get_current_user
-from .db import get_conn, table_columns
+from .db import get_conn, table_columns, transaction_scope
 from .secret_store import decrypt_secret, encrypt_secret
 from .time_semantics import format_utc_storage, utc_now
 
@@ -345,7 +345,7 @@ async def receive_webhook(hook_id: str, request: Request):
     if not _HOOK_ID_RE.match(hook_id or ""):
         raise HTTPException(status_code=404, detail="webhook 不存在")
     body = await _read_capped(request)
-    with get_conn() as conn:
+    with transaction_scope() as conn:
         _ensure_schema(conn)
         row = conn.execute(
             "SELECT h.*, t.bot_id AS task_bot_id FROM routine_webhook h "
@@ -362,6 +362,19 @@ async def receive_webhook(hook_id: str, request: Request):
             "SELECT * FROM automation_task WHERE id = ? AND user_id = ?",
             (int(row["task_id"]), int(row["user_id"])),
         ).fetchone()
+        from .service_role import current_role
+        if current_role()=="api":
+            from .service_commands import enqueue_webhook
+            from .scheduler import _bot_task_uses_workflow
+            uid,bot_id=int(row["user_id"]),int(row["bot_id"])
+            payload=_payload_text(request.headers.get("content-type",""),body)
+            prompt=routine_prompt(task,payload,delivery)
+            command=enqueue_webhook(uid,bot_id,int(task["id"]),prompt,
+                workflow=_bot_task_uses_workflow({"id":int(task["id"]),"user_id":uid,"bot_id":bot_id}),
+                delivery_key=hook_id+":"+delivery)
+            ref="service_command:"+command["id"]
+            _set_run_ref(hook_id,delivery,ref)
+            return JSONResponse(status_code=202,content={"accepted":True,"delivery":delivery,"run":ref})
     uid, bot_id = int(row["user_id"]), int(row["bot_id"])
     payload = _payload_text(request.headers.get("content-type", ""), body)
     prompt = routine_prompt(task, payload, delivery)

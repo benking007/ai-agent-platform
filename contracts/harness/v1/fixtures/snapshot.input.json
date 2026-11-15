@@ -1,0 +1,12 @@
+{
+  "ref": "input_901",
+  "kind": "input",
+  "revision": 1,
+  "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "body": {
+    "origin": "message",
+    "text": "Example user question.",
+    "attachment_refs": [],
+    "history_seed_ref": null
+  }
+}

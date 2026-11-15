@@ -1,0 +1,33 @@
+{
+  "command_id": "plan_901_1",
+  "operation": "revise_plan",
+  "expected_plan_version": 4,
+  "payload": {
+    "definition": {
+      "schema_version": 1,
+      "goal": "Answer the user request",
+      "must_answer": [
+        "user_request"
+      ],
+      "input_ids": [
+        "initial"
+      ],
+      "tasks": [
+        {
+          "task_id": "facts",
+          "title": "Read the authorized source",
+          "kind": "evidence",
+          "question_ids": [
+            "user_request"
+          ],
+          "depends_on": [],
+          "required": true,
+          "acceptance": [
+            "Source receipt belongs to this task."
+          ]
+        }
+      ]
+    },
+    "reason": "Collect source evidence"
+  }
+}

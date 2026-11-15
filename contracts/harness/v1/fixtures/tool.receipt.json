@@ -1,0 +1,12 @@
+{
+  "action_id": "act_901_t1_1",
+  "tool_call_id": "call_provider_08",
+  "status": "succeeded",
+  "executed": true,
+  "receipt_ref": "receipt_901_1",
+  "result": {
+    "channels": []
+  },
+  "approval_id": null,
+  "error_code": null
+}

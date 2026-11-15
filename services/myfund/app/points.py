@@ -901,20 +901,61 @@ def _release_reserved_locked(
 
 
 def reconcile_point_reservations() -> int:
-    """启动对账：进程重启后清零 reserved，避免预留泄漏永久挡新任务。"""
-    with _RESERVATIONS_LOCK:
-        _RESERVATIONS.clear()
+    """Clear legacy process holds while preserving durable gateway exposure.
+
+    Account locks precede current locking reads of attempt rows, matching the
+    gateway order. Never use a pre-lock aggregate from a stale MySQL RR view.
+    This remains startup-only for the single legacy worker; it is not a lease
+    recovery mechanism for active legacy processes.
+    """
+    from .db import transaction_scope
     try:
-        with get_conn() as conn:
+        with transaction_scope() as conn:
             if not _has_reserved_column(conn):
                 return 0
-            cur = conn.execute(
-                "UPDATE user_point_account SET reserved = 0 WHERE reserved <> 0"
-            )
-            cleared = max(0, int(getattr(cur, "rowcount", 0) or 0))
+            from .db import _is_mysql_conn
+            mysql = _is_mysql_conn(conn)
+            def readable_table(table, columns):
+                # information_schema hides tables the runtime cannot SELECT;
+                # absence of metadata must never authorize releasing holds.
+                try:
+                    conn.execute("SELECT " + columns + " FROM " + table + " LIMIT 0")
+                    return True
+                except sqlite3.OperationalError as exc:
+                    if mysql and exc.args and exc.args[0] == 1146:
+                        return False
+                    if not mysql and str(exc) == "no such table: " + table:
+                        return False
+                    raise
+            has_attempts = readable_table("invstbot_model_attempt", "http_attempt_id,user_id,run_id,held_points,status")
+            has_final_hold = readable_table("invstbot_model_root_hold", "run_id,user_id,held_points,required_points,status,prices_json,final_model_key")
+            if has_attempts != has_final_hold:
+                raise RuntimeError("Incomplete durable model reservation migration")
+            if not has_attempts:
+                cur = conn.execute("UPDATE user_point_account SET reserved = 0 WHERE reserved <> 0")
+                cleared = max(0, int(getattr(cur, "rowcount", 0) or 0))
+            else:
+                suffix = " FOR UPDATE" if mysql else ""
+                accounts = conn.execute("SELECT user_id FROM user_point_account WHERE reserved <> 0 "
+                    "OR user_id IN (SELECT user_id FROM invstbot_model_attempt WHERE held_points > 0) "
+                    "OR user_id IN (SELECT user_id FROM invstbot_model_root_hold WHERE held_points > 0) ORDER BY user_id").fetchall()
+                cleared = 0
+                for account in accounts:
+                    uid = int(account["user_id"])
+                    _lock_account(conn, uid)
+                    rows = conn.execute("SELECT held_points FROM invstbot_model_attempt WHERE user_id=? AND held_points>0" + suffix, (uid,)).fetchall()
+                    durable = sum(int(row["held_points"]) for row in rows)
+                    final_rows = conn.execute("SELECT held_points FROM invstbot_model_root_hold WHERE user_id=? AND held_points>0" + suffix, (uid,)).fetchall()
+                    durable += sum(int(row["held_points"]) for row in final_rows)
+                    current = conn.execute("SELECT reserved FROM user_point_account WHERE user_id=?" + suffix, (uid,)).fetchone()
+                    if int(current["reserved"]) != durable:
+                        conn.execute("UPDATE user_point_account SET reserved=? WHERE user_id=?", (durable, uid))
+                        cleared += 1
             if cleared:
-                logger.warning("reconciled leaked point reservations accounts=%s", cleared)
-            return cleared
+                logger.warning("reconciled legacy point reservations; durable exposure retained accounts=%s", cleared)
+        with _RESERVATIONS_LOCK:
+            _RESERVATIONS.clear()
+        return cleared
     except Exception as exc:  # noqa: BLE001 - startup must stay up
         logger.warning("reconcile point reservations skipped: %s", exc)
         return 0
@@ -1182,7 +1223,7 @@ def get_user_point_summary(conn: sqlite3.Connection, user_id: int) -> dict[str, 
     account = get_point_summary(conn, user_id)
     row = conn.execute(
         "SELECT "
-        "COALESCE(SUM(CASE WHEN type = 'consume' THEN ABS(delta) ELSE 0 END), 0) "
+        "COALESCE(SUM(CASE WHEN type = 'consume' THEN -delta ELSE 0 END), 0) "
         "AS total_consumed, "
         "COALESCE(SUM(CASE WHEN type IN ('grant', 'admin_adjust') AND delta > 0 "
         "THEN delta ELSE 0 END), 0) AS recharge_total "

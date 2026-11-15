@@ -1,0 +1,14 @@
+{
+  "v": 1,
+  "type": "model.started",
+  "model_step_id": "step_901_3",
+  "model_call_id": "model_901_5",
+  "http_attempt_id": "http_901_6",
+  "stream_seq": 1,
+  "attempt_seq": 1,
+  "ts": "2026-11-14T06:00:00.000Z",
+  "data": {
+    "protocol": "openai_chat",
+    "reservation_id": "reserve_901_6"
+  }
+}

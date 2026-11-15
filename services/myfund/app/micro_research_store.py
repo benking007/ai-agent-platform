@@ -31,6 +31,7 @@ MAX_PACKAGE_BYTES = 1024 * 1024
 MAX_APP_RELEASE_BYTES = 5 * 1024 * 1024
 RUN_LEASE_GRACE_SECONDS = 120
 QUEUED_ADMISSION_LEASE_SECONDS = 120
+CONTROL_QUEUE_LEASE_SECONDS = 24 * 60 * 60
 PUBLIC_APP_RATE_LIMIT = 60
 PUBLIC_TOTAL_RATE_LIMIT = 3000
 VERSION_HISTORY_MAX_PAGE_SIZE = 50
@@ -50,6 +51,13 @@ _RUN_FIELDS = _JSON_FIELDS | {"status", "error", "artifact_hash"}
 
 def ensure_micro_research_schema(conn) -> None:
     from .micro_research_schema import TABLES, statements
+    from .service_role import current_role
+    if current_role() != "combined":
+        if (not all(table_columns(conn,name) for name in TABLES)
+                or "published_version" not in table_columns(conn,"micro_research_app")
+                or "public_info" not in table_columns(conn,"micro_research_session")):
+            raise HTTPException(503,"应用服务暂时不可用，请稍后重试")
+        return
     if not all(table_columns(conn, name) for name in TABLES):
         for statement in statements(mysql=_is_mysql_conn(conn)):
             conn.execute(statement)
@@ -355,6 +363,7 @@ def _continue_package(html: Any, manifest_raw: Any) -> dict[str, str]:
 
 
 def create_run(uid: int, app_id: str, prompt: str | None = None, *, instruction: str | None = None,
+               queued_for_control: bool = False,
                base_run_id: str | None = None, base_version: int | None = None) -> dict:
     _ensure()
     if prompt is not None and instruction is not None:
@@ -448,7 +457,12 @@ def create_run(uid: int, app_id: str, prompt: str | None = None, *, instruction:
                 raise HTTPException(409, "已保存版本无法继续修改，请重新生成") from exc
         # The in-process worker should claim promptly. Give the full snapshotted
         # generation window only after a worker has actually started.
-        lease = format_utc_storage(utc_now() + timedelta(seconds=QUEUED_ADMISSION_LEASE_SECONDS))
+        lease = format_utc_storage(utc_now() + timedelta(seconds=(
+            CONTROL_QUEUE_LEASE_SECONDS if queued_for_control else QUEUED_ADMISSION_LEASE_SECONDS)))
+        if queued_for_control:
+            # Queue waiting is distinct from the active generation budget. A
+            # Control worker starts the ordinary generation lease on claim.
+            head["queue_expires_at"] = lease
         conn.execute("INSERT INTO micro_research_run(id,app_id,user_id,bot_id,prompt,workspace,status,progress,`usage`,billing,self_test,created_at,updated_at,lease_expires_at) VALUES(?,?,?,?,?,?,'queued',?,'{}','{}','{}',?,?,?)",
                      (rid, app_id, uid, app["bot_id"], text, str(workspace), _json(progress), now, now, lease))
         if continuing:
@@ -630,7 +644,9 @@ def fail_run_with_billing(uid: int, app_id: str, run_id: str, finalize_billing,
             now = utc_now()
             expired = (run["status"] in ACTIVE and (
                 run["lease_expires_at"] < format_utc_storage(now) or (
-                    run["status"] == "queued" and run["created_at"] <
+                    run["status"] == "queued" and not any(
+                        isinstance(item, dict) and item.get("queue_expires_at")
+                        for item in _decode(run["progress"], [])) and run["created_at"] <
                     format_utc_storage(now - timedelta(seconds=QUEUED_ADMISSION_LEASE_SECONDS)))))
             pending = (run["status"] == "failed"
                        and _decode(run["billing"], {}).get("status") == "refund_pending")
@@ -721,7 +737,7 @@ def expired_run_contexts(now=None) -> list[dict]:
             "SELECT r.id,r.app_id,r.user_id,r.status,r.billing FROM micro_research_run r "
             "JOIN micro_research_app a ON a.id=r.app_id WHERE a.deleted_at IS NULL AND ("
             "(r.status IN ('queued','running') AND r.lease_expires_at<?) "
-            "OR (r.status='queued' AND r.created_at<?) "
+            "OR (r.status='queued' AND r.created_at<? AND r.progress NOT LIKE '%\"queue_expires_at\"%') "
             "OR (r.status IN ('failed','stopped') AND r.billing LIKE '%refund_pending%')) LIMIT 100",
             (format_utc_storage(now),
              format_utc_storage(now - timedelta(seconds=QUEUED_ADMISSION_LEASE_SECONDS))),

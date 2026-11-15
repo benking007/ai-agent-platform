@@ -1,0 +1,16 @@
+{
+  "id": "chunk_901",
+  "object": "chat.completion.chunk",
+  "created": 1794640000,
+  "model": "example-model",
+  "choices": [
+    {
+      "index": 0,
+      "delta": {
+        "content": "Example answer"
+      },
+      "finish_reason": null
+    }
+  ],
+  "usage": null
+}

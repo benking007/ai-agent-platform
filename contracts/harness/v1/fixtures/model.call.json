@@ -1,0 +1,26 @@
+{
+  "model_step_id": "step_901_3",
+  "model_call_id": "model_901_5",
+  "model_binding_ref": "model_17_research",
+  "budget_phase": "research",
+  "stage": "main",
+  "task_binding": {
+    "task_id": "facts",
+    "task_revision": 1,
+    "task_state_version": 9
+  },
+  "payload_ref": {
+    "object_id": "payload_901_5",
+    "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "bytes": 100
+  },
+  "final_projection_ref": {
+    "object_id": "final_901_5",
+    "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "bytes": 100
+  },
+  "protocol": "openai_chat",
+  "stream": true,
+  "permit_id": "permit_901_42_2",
+  "nonce": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+}

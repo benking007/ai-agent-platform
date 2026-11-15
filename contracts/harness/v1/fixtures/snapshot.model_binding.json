@@ -1,0 +1,22 @@
+{
+  "ref": "model_binding_901",
+  "kind": "model_binding",
+  "revision": 1,
+  "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "body": {
+    "model": "deepseek-example",
+    "protocol": "openai_chat",
+    "policy_version": "model_policy_1",
+    "parameters": {
+      "thinking_mode": "enabled",
+      "reasoning_effort": "high",
+      "temperature": null,
+      "top_p": null,
+      "max_input_tokens": 131072,
+      "max_output_tokens": 16384
+    },
+    "price_version": "example_price_1",
+    "billing_mode": "byok",
+    "supports_images": false
+  }
+}

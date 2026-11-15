@@ -256,6 +256,10 @@ def _user_from_token(token: str) -> dict:
 
 def get_current_user(request: Request) -> dict:
     """JWT 依赖：从 Authorization: Bearer <token> 解析并加载用户。"""
+    from .service_role import command_actor
+    actor = command_actor()
+    if actor is not None:
+        return actor  # Only the private Control consumer sets this ContextVar.
     auth = request.headers.get("Authorization", "")
     if not auth.lower().startswith("bearer "):
         raise HTTPException(status_code=401, detail="缺少 Authorization: Bearer <token>")

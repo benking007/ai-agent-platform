@@ -1,0 +1,18 @@
+{
+  "protocol_versions": [
+    1
+  ],
+  "runtime_version": "1.6.54",
+  "build_sha": "763191d8a3762bda0455ca8c2776edaee8c3e5b7",
+  "features": [
+    "replay",
+    "ack",
+    "snapshot",
+    "proxy-model",
+    "fenced-tools",
+    "session-cas"
+  ],
+  "model_protocols": [
+    "openai_chat"
+  ]
+}

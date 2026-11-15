@@ -7,6 +7,7 @@ import logging
 from .db import get_conn, table_columns, transaction_scope
 from .mybot_turn_context import bind_turn_controller, reset_turn_controller
 from .mybot_turn_controller import TurnController
+from .mybot_harness_binding import is_legacy_run, legacy_run_predicate
 from .mybot_turn_store import (TurnConflict, claim_turn, ensure_turn, get_turn,
                                queue_candidates, release_slot, requeue_expired)
 
@@ -41,22 +42,31 @@ def interrupt_local(run_id):
         task.cancel()
 
 
-def prepare_new_turn(run_id):
+def prepare_new_turn(run_id, *, allow_new_runtime=False):
     """Pin an unowned live run to a WorkTurn; every MyBot run executes as one."""
     with get_conn() as conn:
         if not table_columns(conn, "mybot_turn_state"):
             return
         row = conn.execute("SELECT * FROM mybot_run WHERE id=?", (int(run_id),)).fetchone()
+        if row is not None and not is_legacy_run(conn, run_id):
+            return
     if row is None or row["status"] not in {"running", "queued"} or row["execution_owner"]:
         return
     if plan_for_run(row) is None:
         from .mybot_turn_store import _owned
         with transaction_scope() as conn:
             current = _owned(conn, int(row["user_id"]), int(row["bot_id"]), int(run_id), locking=True)
+            if not is_legacy_run(conn, run_id, locking=True):
+                return
             if current["status"] not in {"running", "queued"} or current["execution_owner"]:
                 return
-            ensure_turn(int(row["user_id"]), int(row["bot_id"]), int(run_id),
-                        text=str(row["user_message"] or ""), origin=str(row["origin"] or "message"))
+            if allow_new_runtime:
+                from .service_role import admit_new_run
+                admit_new_run(conn,user_id=int(row["user_id"]),bot_id=int(row["bot_id"]),run_id=int(run_id),
+                              text=str(row["user_message"] or ""),origin=str(row["origin"] or "message"))
+            else:
+                ensure_turn(int(row["user_id"]), int(row["bot_id"]), int(run_id),
+                            text=str(row["user_message"] or ""), origin=str(row["origin"] or "message"))
             conn.execute("UPDATE mybot_run SET status='queued' WHERE id=? AND status IN ('running','queued') AND execution_owner IS NULL", (int(run_id),))
 
 
@@ -78,7 +88,8 @@ def adopt_unpinned_runs() -> int:
             return 0
         rows = [dict(row) for row in conn.execute(
             "SELECT id,user_id,bot_id,execution_owner,created_at FROM mybot_run r WHERE status IN ('running','queued') "
-            "AND NOT EXISTS (SELECT 1 FROM mybot_turn_state t WHERE t.run_id=r.id) ORDER BY id").fetchall()]
+            "AND NOT EXISTS (SELECT 1 FROM mybot_turn_state t WHERE t.run_id=r.id) AND "
+            + legacy_run_predicate(conn, "r.id") + " ORDER BY id").fetchall()]
     now = format_utc_storage()
     cutoff = utc_now() - timedelta(seconds=config.MYBOT_WORK_TURN_EXPIRES_SECONDS)
     handled = 0
@@ -103,7 +114,11 @@ def adopt_unpinned_runs() -> int:
 
 def _fail_unpinned(row, error, now, guard, guard_values) -> int:
     run_id = int(row["id"])
-    with get_conn() as conn:
+    from .mybot_turn_store import _owned
+    with transaction_scope() as conn:
+        _owned(conn, int(row["user_id"]), int(row["bot_id"]), run_id, locking=True)
+        if not is_legacy_run(conn, run_id, locking=True):
+            return 0
         changed = conn.execute(
             "UPDATE mybot_run SET status='failed',error=?,finished_at=?,execution_owner=NULL,execution_lease_until=NULL "
             "WHERE id=? AND status IN ('running','queued') AND " + guard + " "
@@ -135,6 +150,8 @@ def _queue_heads(uid=None, bid=None):
 
 
 async def drain_queue(uid=None, bid=None):
+    from .service_role import current_role
+    if current_role() not in {"combined","control"}:return
     from .mybot import _prepare_run_enqueue, enqueue_mybot_run
     # Locks/connection waits cannot monopolize asyncio. Enqueue must remain on
     # this loop because it creates supervised asyncio tasks, not thread tasks.
@@ -158,6 +175,8 @@ def _recover_work_turns():
 
 
 async def recover_and_drain():
+    from .service_role import require_control_consumer
+    require_control_consumer()
     # Include every recovery lookup/write/notification SQL in the worker phase.
     # Do not move drain_queue itself into a thread: its enqueue is loop-owned.
     await asyncio.to_thread(_recover_work_turns)
@@ -196,6 +215,8 @@ async def _heartbeat(ctrl, parent):
 def _load_work_turn(run_id):
     with get_conn() as conn:
         row = conn.execute("SELECT * FROM mybot_run WHERE id=?", (int(run_id),)).fetchone()
+        if row is not None and not is_legacy_run(conn, run_id):
+            return None, None
     if row is None:
         return None, None
     return dict(row), plan_for_run(row)
@@ -267,6 +288,8 @@ class _WorkTurnLease:
 
 async def execute_work_turn(run_id):
     """Own every exit of one run, including queueing; False if nothing to run."""
+    from .service_role import require_control_consumer
+    require_control_consumer()
     from .mybot import _execute_mybot_run
 
     row, plan = await asyncio.to_thread(_load_work_turn, run_id)

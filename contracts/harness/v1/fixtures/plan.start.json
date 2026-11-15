@@ -1,0 +1,9 @@
+{
+  "command_id": "plan_901_2",
+  "operation": "start_task",
+  "expected_plan_version": 4,
+  "payload": {
+    "task_id": "facts",
+    "expected_task_state_version": 0
+  }
+}

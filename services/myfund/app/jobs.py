@@ -310,6 +310,8 @@ def spawn_job(job_id: str, cmd: list[str]) -> JobHandle:
     须在 running loop 中调用（``asyncio.get_running_loop()``）。
     stdout/stderr 追加写入 ``data/jobs/{job_id}/log.txt``。
     """
+    from .service_role import require_execution
+    require_execution()
     job_id = _validate_job_id(job_id)
     if not cmd or not str(cmd[0]).strip():
         raise JobError("cmd 不能为空")
@@ -415,6 +417,8 @@ def spawn_coro_job(
     ``factory(handle)`` 可返回 exit_code，或带终态 payload 的 ``JobOutcome``。
     日志与 status.json 约定与 ``spawn_job`` 相同。
     """
+    from .service_role import require_execution
+    require_execution()
     if not _ACCEPTING_CHAT_JOBS:
         raise JobError("服务正在关闭，暂不接收新对话任务")
     job_id = _validate_job_id(job_id)

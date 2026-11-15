@@ -50,11 +50,17 @@ class ScheduleWakeStaysLocalTests(unittest.IsolatedAsyncioTestCase):
 
     async def _run_local(self, text: str, origin: str) -> AsyncMock:
         run_id = _seed_run(text, origin=origin)
-        light = AsyncMock(return_value=AgentResult(answer="该喝水了。"))
+        async def accepted_answer(*args,**kwargs):
+            controller=kwargs["context"]["_mybot_work_turn"]
+            task=controller.start_task("respond")
+            controller.finish_task(task,{"status":"completed"},answer="该喝水了。")
+            return AgentResult(answer="该喝水了。")
+        light = AsyncMock(side_effect=accepted_answer)
         with (
             patch("app.mybot_billing.gate_local_turn"),
             patch("app.mybot_billing.charge_local_turn"),
             patch("app.agent_runtime.run_agent", new=light),
+            patch("app.mybot_local._humanize_local_final",new=AsyncMock(side_effect=lambda draft,**_:draft)),
         ):
             await execute_mybot_run(run_id)
         light.assert_awaited()
