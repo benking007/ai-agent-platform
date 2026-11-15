@@ -17,9 +17,9 @@ class MigrationMysqlTests(unittest.TestCase):
     def test_complete_packaged_additive_migrations_and_readonly_index_check(self):
         with self.connect() as conn:
             with self.assertRaises(Exception):check_schema(conn)
-            self.assertEqual(len(apply_migrations(conn)),5)
-            self.assertEqual(len(apply_migrations(conn)),5)
+            self.assertEqual(len(apply_migrations(conn)),6)
+            self.assertEqual(len(apply_migrations(conn)),6)
             check_schema(conn)
-            self.assertEqual(conn.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0],5)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0],6)
             conn.execute("ALTER TABLE invstbot_engine_delivery DROP INDEX idx_engine_delivery_queue")
             with self.assertRaisesRegex(RuntimeError,"required index missing"):check_schema(conn)

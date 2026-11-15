@@ -9,11 +9,11 @@ def test_check_is_readonly_and_apply_is_idempotent_with_explicit_ledger():
     conn=sqlite3.connect(":memory:");conn.row_factory=sqlite3.Row
     with pytest.raises(sqlite3.OperationalError):check_schema(conn)
     assert conn.execute("SELECT name FROM sqlite_master").fetchall()==[]
-    assert len(apply_migrations(conn))==5
+    assert len(apply_migrations(conn))==6
     check_schema(conn)
-    assert len(apply_migrations(conn))==5
-    assert conn.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0]==5
-    assert len(expected_columns())==19
+    assert len(apply_migrations(conn))==6
+    assert conn.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0]==6
+    assert len(expected_columns())==23
 
 
 def test_check_fails_closed_for_incomplete_migration():

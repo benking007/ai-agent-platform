@@ -1,0 +1,8 @@
+{
+  "command_id": "dispatch_command_1",
+  "request": {
+    "task_id": "facts",
+    "objective": "Read only the assigned source",
+    "evidence_refs": []
+  }
+}

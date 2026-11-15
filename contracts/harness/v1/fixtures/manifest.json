@@ -223,6 +223,26 @@
     {
       "path": "error.gap.json",
       "schema": "Error"
+    },
+    {
+      "path": "child.execution.create.json",
+      "schema": "ChildExecutionCreate"
+    },
+    {
+      "path": "child.dispatch.request.json",
+      "schema": "ChildDispatchRequest"
+    },
+    {
+      "path": "child.join.json",
+      "schema": "ChildJoinRequest"
+    },
+    {
+      "path": "child.join.result.json",
+      "schema": "ChildJoinResult"
+    },
+    {
+      "path": "child.read.json",
+      "schema": "ReadChildResultArguments"
     }
   ]
 }

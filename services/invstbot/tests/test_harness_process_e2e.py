@@ -44,6 +44,25 @@ from invstbot_api.harness.worker import HarnessWorker
 
 class SyntheticProvider:
     async def stream(self, claims, model, request, timeout):
+        if os.environ.get("AGIM_SYNTHETIC_SCENARIO", "").startswith("children"):
+            if os.environ.get("AGIM_SYNTHETIC_SCENARIO") == "children_cancel" and claims.get("child_id"):
+                chunk = {"id": "child_cancel", "object": "chat.completion.chunk", "created": 1, "model": "synthetic",
+                    "choices": [{"index": 0, "delta": {"role": "assistant", "content": "私有子报告尚在分析中。"}, "finish_reason": None}]}
+                yield json.dumps(chunk, ensure_ascii=False)
+                await asyncio.sleep(10)
+                yield "[DONE]"
+                return
+            delta = await _children_delta(claims, request)
+            chunk = {"id": "children", "object": "chat.completion.chunk", "created": 1, "model": "synthetic",
+                "choices": [{"index": 0, "delta": delta, "finish_reason": None}]}
+            yield json.dumps(chunk, ensure_ascii=False)
+            chunk["choices"][0].update(delta={}, finish_reason="tool_calls" if "tool_calls" in delta else "stop")
+            yield json.dumps(chunk)
+            chunk["choices"] = []
+            chunk["usage"] = {"prompt_tokens": 400, "completion_tokens": 40, "total_tokens": 440}
+            yield json.dumps(chunk)
+            yield "[DONE]"
+            return
         if os.environ.get("AGIM_SYNTHETIC_SCENARIO") == "cancel":
             chunk = {"id": "synthetic_cancel", "object": "chat.completion.chunk", "created": 1, "model": "synthetic",
                 "choices": [{"index": 0, "delta": {"role": "assistant", "content": "正在核对。"}, "finish_reason": None}]}
@@ -79,6 +98,46 @@ class SyntheticProvider:
         yield "[DONE]"
 
 
+async def _children_delta(claims, request):
+    """Script only model decisions; plans, receipts and child acceptance are real."""
+    def calls(items):
+        return {"role": "assistant", "tool_calls": [{"index": i, "id": "call_" + name + str(i), "type": "function",
+            "function": {"name": name, "arguments": json.dumps(args, ensure_ascii=False)}} for i, (name, args) in enumerate(items)]}
+    seen = {call["function"]["name"] for msg in request["messages"] for call in msg.get("tool_calls", [])}
+    if claims.get("child_id"):
+        if "load_tools" not in seen:
+            return calls([("load_tools", {"names": ["quote_a_realtime"]})])
+        if "quote_a_realtime" not in seen:
+            # Both child sessions deliberately use the same tool-call ID. The
+            # shared root ledger must count them as two distinct real actions.
+            return calls([("quote_a_realtime", {"symbol": "600570"})])
+        await asyncio.sleep(.2)
+        return {"role": "assistant", "content": "私有子报告：测试行情价格为 42.5，来源为本轮平台行情回执。"}
+    from invstbot_api.agent_gateway.contract import controller
+    plan = await asyncio.to_thread(controller(claims).snapshot)
+    if "revise_plan" not in seen:
+        definition = {key: plan[key] for key in ("schema_version", "goal", "must_answer", "input_ids")}
+        definition["tasks"] = [
+            {"task_id": "facts", "title": "并行核查两份资料", "kind": "evidence", "question_ids": plan["must_answer"],
+             "depends_on": [], "required": True, "acceptance": ["平台实际材料"]},
+            {"task_id": "answer", "title": "整理答复", "kind": "respond", "question_ids": plan["must_answer"],
+             "depends_on": ["facts"], "required": True, "supersedes_task_id": "respond", "acceptance": ["实际答复"]}]
+        return calls([("revise_plan", {"definition": definition, "reason": "two independent evidence checks"})])
+    if "dispatch_child" not in seen:
+        return calls([("dispatch_child", {"task_id": "facts", "objective": f"独立核查资料 {i}，通过平台行情工具验证数值", "evidence_refs": []}) for i in (1, 2)])
+    task = next(t for t in plan["tasks"] if t["task_id"] == "facts")
+    if task["status"] != "completed":
+        with get_conn() as conn:
+            rows = conn.execute("SELECT result_json FROM invstbot_harness_child WHERE run_id=? ORDER BY child_id", (int(claims["run_id"]),)).fetchall()
+        results = [json.loads(r[0]) for r in rows]
+        assert len(results) == 2 and all(r["acceptance"] == "accepted" for r in results), results
+        assert "私有子报告" in json.dumps(request["messages"], ensure_ascii=False), "parent did not receive accepted child reports"
+        binding = {k: task[k] for k in ("task_id", "task_revision", "task_state_version")}
+        return calls([("complete_task", {"task_binding": binding, "proposed_status": "completed",
+            "evidence_refs": list(dict.fromkeys(ref for r in results for ref in r["evidence_refs"])), "answer_ref": None})])
+    return {"role": "assistant", "content": "两个独立核查已完成，平台行情测试数值为 42.5。本轮任务已完成。"}
+
+
 def _gateway(pipe, env):
     os.environ.update(env)
     from invstbot_api.gateway import MutualTLSProtocol, prepare_environment, load_trust
@@ -92,6 +151,14 @@ def _gateway(pipe, env):
     from invstbot_api.agent_gateway.store import GatewayStore
     from invstbot_api.harness.security import InternalAuthenticator
     import uvicorn
+    if env["AGIM_SYNTHETIC_SCENARIO"].startswith("children"):
+        from app import agent_tools
+        async def synthetic_market_data(path, params):
+            assert path == "/api/v1/realtime/quotes" and params == {"symbols": "sh600570"}
+            await asyncio.sleep(.4)
+            return {"ok": True, "data": [{"symbol": "sh600570", "name": "隔离测试行情", "price": 42.5,
+                "trade_time": "2026-11-15T10:00:00+08:00", "source": "isolated-fixture"}]}
+        agent_tools._fin_get = synthetic_market_data
     class LocalTools(PlatformToolAdapter):
         async def startup(self):
             # This scenario uses the built-in clock, with no MCP/network need.
@@ -147,7 +214,7 @@ def _public(key):
     return key.public_key().public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo).decode()
 
 
-@pytest.mark.parametrize("mode", ["success", "clarification", "cancel"])
+@pytest.mark.parametrize("mode", ["success", "clarification", "cancel", "children", "children_cancel"])
 def test_real_node_gateway_control_and_product_api(tmp_path, monkeypatch, mode):
     runtime_path = os.environ.get("AGIM_RUNTIME_DIR")
     if not runtime_path:
@@ -171,7 +238,9 @@ def test_real_node_gateway_control_and_product_api(tmp_path, monkeypatch, mode):
     clear_schema_cache(); init_db()
     with get_conn() as conn:
         from app.service_commands import command_schema
-        conn.executescript(turn_schema() + harness_binding_schema() + sqlite_ledger_schema() + gateway_schema() + engine_schema() + command_schema())
+        from invstbot_api.harness.children import child_schema
+        from invstbot_api.harness.child_runtime_store import child_runtime_schema
+        conn.executescript(turn_schema() + harness_binding_schema() + sqlite_ledger_schema() + gateway_schema() + engine_schema() + command_schema() + child_schema() + child_runtime_schema())
         uid = int(conn.execute("INSERT INTO user(username,password_hash) VALUES('process_e2e','unused')").lastrowid)
         bid = int(conn.execute("INSERT INTO mybot(user_id,name,enabled,expert_mounted) VALUES(?,'进程测试',1,1)", (uid,)).lastrowid)
         from app.points import _ensure_account
@@ -205,7 +274,7 @@ def test_real_node_gateway_control_and_product_api(tmp_path, monkeypatch, mode):
         native_key.write_bytes(native.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
         config_path = tmp_path / "native.json"
         config_path.write_text(json.dumps({"stateDir": str(tmp_path / "native-state"), "contractFile": str(Path(__file__).parents[3] / "contracts/harness/v1/schema.json"),
-            "host": "127.0.0.1", "port": native_port, "maxExecutions": 2, "maxBlobBytes": 8 * 1024 * 1024,
+            "host": "127.0.0.1", "port": native_port, "maxExecutions": 4, "maxBlobBytes": 8 * 1024 * 1024,
             "gatewayOrigin": f"https://127.0.0.1:{gateway_port}",
             "tls": {"keyFile": tls["native"]["key"], "certFile": tls["native"]["cert"], "caFile": tls["ca"]},
             "serviceIdentity": {"issuer": "services", "kid": "native", "privateKeyFile": str(native_key), "scopes": scopes},
@@ -223,6 +292,8 @@ def test_real_node_gateway_control_and_product_api(tmp_path, monkeypatch, mode):
         async def scenario():
             nonlocal worker
             worker = HarnessWorker(settings, issuer)
+            from invstbot_api.harness.child_worker import ChildSupervisor
+            worker.child_supervisor = ChildSupervisor(settings, issuer, clients=worker.clients)
             for _ in range(100):
                 try:
                     await worker.clients["local"].capabilities(); break
@@ -237,21 +308,24 @@ def test_real_node_gateway_control_and_product_api(tmp_path, monkeypatch, mode):
             app.dependency_overrides[get_current_user] = lambda: {"id": uid}
             monkeypatch.setenv("INVSTBOT_SERVICE_ROLE", "api")
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://product.test") as client:
-                accepted = await client.post(f"/api/mybots/{bid}/messages", json={"text": "请核对当前时间", "client_request_id": "process-e2e"})
+                accepted = await client.post(f"/api/mybots/{bid}/messages", json={"text": "执行两个独立资料核查的委派验收" if mode.startswith("children") else "请核对当前时间", "client_request_id": "process-e2e"})
                 assert accepted.status_code == 202, accepted.text
                 rid = accepted.json()["run_id"]
                 monkeypatch.setenv("INVSTBOT_SERVICE_ROLE", "control")
                 started = time.monotonic()
                 cancelled = False
+                peak_children = 0
                 with patch("app.mybot._persist_run_proposal"), patch("app.mybot.persist_history_focus"), patch("app.mybot_wake.finalize_schedule_wake"):
                     while time.monotonic() - started < 35:
                         await worker.reconcile_once(); await worker.deliver_once()
+                        await worker.child_supervisor.tick()
                         with get_conn() as conn:
                             row = dict(conn.execute("SELECT status,answer,error FROM mybot_run WHERE id=?", (rid,)).fetchone())
                             sent = conn.execute("SELECT COUNT(*) FROM invstbot_model_attempt WHERE run_id=? AND status IN ('sending','unknown')", (rid,)).fetchone()[0]
-                        if mode == "cancel" and sent and not cancelled:
+                            peak_children = max(peak_children, conn.execute("SELECT COUNT(*) FROM invstbot_harness_child WHERE run_id=? AND status='running'", (rid,)).fetchone()[0])
+                        if ((mode == "cancel" and sent) or (mode == "children_cancel" and sent >= 2 and peak_children == 2)) and not cancelled:
                             response = await client.post(f"/api/mybots/{bid}/runs/{rid}/control", json={
-                                "action": "cancel", "expected_plan_version": 1, "client_request_id": "cancel-in-flight"})
+                                "action": "cancel", "expected_plan_version": 2 if mode == "children_cancel" else 1, "client_request_id": "cancel-in-flight"})
                             assert response.status_code == 200, response.text
                             cancelled = True
                             await worker.reconcile_once(); await worker.deliver_once()
@@ -272,9 +346,26 @@ def test_real_node_gateway_control_and_product_api(tmp_path, monkeypatch, mode):
                         debug.write_text(json.dumps({"command": json.loads(command_row[0]) if command_row else None,
                             "snapshots": {o["object_id"]: GatewayStore.snapshot(o) for o in objects if o["kind"].startswith("snapshot:")},
                             "blobs": {o["object_id"]: base64.b64encode(GatewayStore.raw(o)).decode() for o in objects if not o["kind"].startswith("snapshot:")}}, ensure_ascii=False))
-                expected = {"success": "succeeded", "clarification": "waiting_user", "cancel": "cancelled"}[mode]
+                expected = {"success": "succeeded", "clarification": "waiting_user", "cancel": "cancelled", "children": "succeeded", "children_cancel": "cancelled"}[mode]
                 assert row["status"] == expected, (row, [(a["status"], a.get("error_code")) for a in attempts],
                                                        [c["status"] for c in calls], terminal_events, log_path.read_text())
+                if mode == "children_cancel":
+                    assert cancelled and len(attempts) == 4 and not calls
+                    for _ in range(100):
+                        await worker.reconcile_once(); await worker.deliver_once(); await worker.child_supervisor.tick()
+                        with get_conn() as conn:
+                            children = [dict(r) for r in conn.execute("SELECT * FROM invstbot_harness_child WHERE run_id=?", (rid,)).fetchall()]
+                            outstanding = [dict(r) for r in conn.execute("SELECT status,held_points FROM invstbot_model_attempt WHERE run_id=? AND execution_id IN (SELECT execution_id FROM invstbot_harness_child WHERE run_id=?)", (rid, rid)).fetchall()]
+                            private_states = [r[0] for r in conn.execute("SELECT native_status FROM invstbot_child_runtime").fetchall()]
+                        if len(children) == 2 and all(c["status"] == "cancelled" for c in children) and private_states == ["closed", "closed"] and all(a["status"] == "unknown" for a in outstanding):
+                            break
+                        await asyncio.sleep(.1)
+                    assert len(children) == 2 and all(c["status"] == "cancelled" and not c["candidate_live"] for c in children)
+                    assert private_states == ["closed", "closed"]
+                    assert len(outstanding) == 2 and all(a["status"] == "unknown" and a["held_points"] > 0 for a in outstanding)
+                    assert "私有子报告" not in (row["answer"] or "")
+                    await worker.aclose()
+                    return
                 if mode == "cancel":
                     assert cancelled and len(attempts) == 1 and not calls
                     for _ in range(50):
@@ -297,8 +388,19 @@ def test_real_node_gateway_control_and_product_api(tmp_path, monkeypatch, mode):
                     await worker.aclose()
                     return
                 assert "本轮任务已完成" in row["answer"]
-                assert len(attempts) == 4 and all(a["status"] == "settled" for a in attempts)
-                assert len(calls) == 1 and calls[0]["status"] == "succeeded"
+                assert len(attempts) == (10 if mode == "children" else 4) and all(a["status"] == "settled" for a in attempts)
+                assert len(calls) == (2 if mode == "children" else 1) and all(c["status"] == "succeeded" for c in calls)
+                if mode == "children":
+                    with get_conn() as conn:
+                        children = [dict(r) for r in conn.execute("SELECT * FROM invstbot_harness_child WHERE run_id=?", (rid,)).fetchall()]
+                        assert len(children) == 2 and peak_children == 2
+                        assert len({c["session_id"] for c in children}) == 2
+                        assert all(c["status"] == "closed" and json.loads(c["result_json"])["acceptance"] == "accepted" for c in children)
+                        assert conn.execute("SELECT COUNT(*) FROM mybot_run WHERE bot_id=?", (bid,)).fetchone()[0] == 1
+                        assert conn.execute("SELECT COUNT(*) FROM invstbot_harness_binding WHERE run_id=?", (rid,)).fetchone()[0] == 1
+                        budget = json.loads(conn.execute("SELECT budget_json FROM mybot_turn_state WHERE run_id=?", (rid,)).fetchone()[0])
+                        assert len(budget["proxy_model_steps"]) == 10
+                    assert "私有子报告" not in row["answer"], "private leaf answer was incorrectly published"
                 with get_conn() as conn:
                     account = conn.execute("SELECT balance,reserved FROM user_point_account WHERE user_id=?", (uid,)).fetchone()
                     assert 0 < account["balance"] < 1000000 and account["reserved"] == 0

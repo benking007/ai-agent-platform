@@ -435,7 +435,7 @@ def test_every_route_uses_service_identity_and_declares_its_parameters():
             assert set(re.findall(r"{(.*?)}", path)) == names
             if method in {"post", "put", "patch", "delete"}:
                 assert {"$ref": "#/components/parameters/IdempotencyKey"} in operation["parameters"]
-    assert len(operation_ids) == len(set(operation_ids)) == 17
+    assert len(operation_ids) == len(set(operation_ids)) == 22
 
 
 def test_only_audit_receipt_reads_have_dual_live_or_service_only_security():

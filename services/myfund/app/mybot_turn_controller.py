@@ -223,6 +223,7 @@ class TurnController:
             return None
 
     def finish_task(self, binding, proposal, *, context=None, answer=None):
+        from .research_evidence import observation_locator
         context = context or {}
         proposal = proposal if isinstance(proposal, dict) else {}
         requested = proposal.get("status", "completed")
@@ -248,7 +249,7 @@ class TurnController:
             refs = proposal.get("evidence_refs") or []
             if not isinstance(refs, list) or any(not isinstance(ref, str) for ref in refs):
                 refs = []
-            refs = [ref.removeprefix("toolreceipt:") for ref in refs]
+            refs = [ref.removeprefix("toolreceipt:").removeprefix("attachment:") for ref in refs]
             valid_refs = bool(refs) and all(ref in records and isinstance(records[ref].get("result"), str)
                 and hashlib.sha256(records[ref]["result"].encode()).hexdigest() == records[ref].get("result_hash") for ref in refs)
             models = context.get("_research_models") or {}
@@ -293,14 +294,14 @@ class TurnController:
                 artifact_id = uuid.uuid4().hex
                 raw_artifact = canonical_json({"kind": "task_analysis", "task_id": task["task_id"],
                     "task_revision": task["task_revision"], "answer": answer,
-                    "evidence_refs": ["toolreceipt:" + ref for ref in refs] if valid_refs else []}, 4_000_000)
+                    "evidence_refs": [observation_locator(records[ref]) for ref in refs] if valid_refs else []}, 4_000_000)
                 artifact_hash = hashlib.sha256(raw_artifact.encode()).hexdigest()
                 conn.execute("INSERT INTO mybot_turn_checkpoint(run_id,user_id,bot_id,checkpoint_id,plan_version,fencing_token,payload_json,content_hash,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
                     (self.run_id, self.user_id, self.bot_id, artifact_id, state["active_plan_version"], self.fencing_token,
                      raw_artifact, artifact_hash, format_utc_storage()))
                 artifacts.append({"checkpoint_id": artifact_id, "content_hash": artifact_hash})
             body.update(validation={"status": "passed" if status == "completed" else "not_passed", "checks": checks},
-                        evidence_refs=["toolreceipt:" + ref for ref in refs] if valid_refs else [],
+                        evidence_refs=[observation_locator(records[ref]) for ref in refs] if valid_refs else [],
                         artifact_refs=artifacts,
                         blocker=None if status == "completed" else str(proposal.get("reason") or "缺少可信验收材料，保留未完成任务")[:2000])
             seq = _event(conn, state, "task.validated" if status == "completed" else "task." + status,

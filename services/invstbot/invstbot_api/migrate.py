@@ -20,6 +20,8 @@ def migration_bundle(mysql=False):
     from .agent_gateway.ledger_schema import mysql_ledger_schema, sqlite_ledger_schema
     from .agent_gateway.schema import gateway_schema
     from .harness.store import engine_schema
+    from .harness.children import child_schema
+    from .harness.child_runtime_store import child_runtime_schema
     root = Path(__file__).resolve().parents[1]
     sources = [
         ("20261114_agim_harness_binding.sql", root.parent / "myfund/migrations/20261114_agim_harness_binding.sql", harness_binding_schema),
@@ -27,6 +29,7 @@ def migration_bundle(mysql=False):
         ("20261115_agim_gateway.sql", root / "migrations/20261115_agim_gateway.sql", gateway_schema),
         ("20261115_agim_engine.sql", root / "migrations/20261115_agim_engine.sql", engine_schema),
         ("20261115_invstbot_service_commands.sql", root.parent / "myfund/migrations/20261115_invstbot_service_commands.sql", command_schema),
+        ("20261115_agim_children.sql",root / "migrations/20261115_agim_children.sql",lambda mysql=False:child_schema(mysql)+child_runtime_schema(mysql)),
     ]
     return [(name, path.read_text(encoding="utf-8") if mysql else factory(False)) for name, path, factory in sources]
 

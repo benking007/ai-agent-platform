@@ -51,6 +51,6 @@ Web API transport **30 项通过**；Mobile transport/相关测试 **15 项通�
 
 ## 保留的验收边界
 
-本记录不能证明真实金融数据质量、真实 DeepSeek 费用、生产容量或生产灰度已通过。W5 的 child 执行域仍未实现，限制保持 0；W6 的原生微应用编码沙箱与逐 attempt 模型适配尚待完成，不能通过旧嵌套 Python 生成器绕过新模型代理来冒充迁移完成。安全审核等独立平台 Domain job 与用户研究执行区分归属，不重复扣入研究 root。
+本记录对应首批基线，不能证明真实金融数据质量、真实 DeepSeek 费用、生产容量或生产灰度已通过。后续本批已实现 W5 child 执行域，新增测试与独立版本见 [W5 验收记录](agim-harness-w5-validation-20261115.md)，不要将本页首批计数与后续计数相加。W6 的原生微应用编码沙箱与逐 attempt 模型适配尚待完成，不能通过旧嵌套 Python 生成器绕过新模型代理来冒充迁移完成。安全审核等独立平台 Domain job 与用户研究执行区分归属，不重复扣入研究 root。
 
 另有旧账务测试基线问题：对归档 HEAD 和当前实现独立运行 `test_mybot_local_billing.py`、`test_points_precheck_overdraft.py`，两边均为相同 **6 failed / 9 passed**。失败涉及旧估算/扣费期望，与本次新 ledger、真实 Proxy 点数扣减及累计舍入用例区分记录；原始对照日志保存在本地 `.artifacts/agim-service-spec/billing-{baseline,current}-regression.txt`，没有把这些失败说成全仓通过。

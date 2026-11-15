@@ -38,7 +38,10 @@ JOIN user u ON u.id=e.user_id
 WHERE e.execution_id=?
 """, (str(execution_id),)).fetchone()
     if row is None:
-        return None
+        from .children import ChildStore
+        if ChildStore.get(conn,execution_id) is None:return None
+        child=ChildStore.guard(conn,execution_id,locking=False,require_active=False)
+        return ExecutionGrant(child["identity"],child["effective_lease_epoch"],child["active"],"agim")
     row = dict(row)
     identity = {key: str(row[key]) for key in (
         "user_id", "bot_id", "run_id", "execution_id", "session_id", "execution_owner",

@@ -44,6 +44,17 @@ Compaction still requires the gateway's protected-answer reservation checks. Thi
 model matrix does not forbid dedicated, authorized final artifact tool transactions.
 Likewise, runtime `closed/candidate` is not product `succeeded` or accepted TODOs.
 
+W5 adds `ChildExecutionCreate` and `ChildReceipt.result` with platform acceptance.
+Children have their own identity domain, session and fence while sharing the
+root budget. Their claims also freeze parent execution/fence, task slice and
+depth. `POST /child-executions` uses the same private snapshot/event/control/ACK
+read paths by execution ID; `child-executions` is an optional handshake feature,
+and new dispatch requires it. A leaf only uses stage `child` in research phase.
+Only the root may dispatch, join or read children through the Gateway. Child
+POSTs use their durable `command_id` as `Idempotency-Key`; replay cannot create
+a second execution, and changed parameters conflict. Accepted source references
+remain private facts, not an automatic parent task completion or public answer.
+
 ## Authentication and content boundaries
 
 Internal HTTP requires a real mTLS peer and `X-Service-Authorization: Bearer …`.

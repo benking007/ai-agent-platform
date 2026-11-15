@@ -52,7 +52,7 @@ INVSTBOT_SERVICE_ROLE=gateway .venv/bin/python -m invstbot_api.migrate --apply
 INVSTBOT_SERVICE_ROLE=gateway .venv/bin/python -m invstbot_api.migrate --check
 ```
 
-迁移只创建 Harness 归属、模型 attempt 账务、Gateway 对象/调用、Control outbox/inbox/session/public stream 和服务命令/用户事件的新表。MySQL DDL 会自动提交；中途失败应检查错误后重跑相同包，不应手工删除运行数据。迁移校验使用真实列查询，权限错误不能当作“表不存在”。
+迁移只创建 Harness 归属、模型 attempt 账务、Gateway 对象/调用、Control outbox/inbox/session/public stream、服务命令/用户事件，以及 W5 子执行的新表。W5 新增第六份 `20261115_agim_children.sql`，包含子执行权威表和私有 runtime、delivery、event 三表，仍须明确运行 `--apply`。MySQL DDL 会自动提交；中途失败应检查错误后重跑相同包，不应手工删除运行数据。迁移校验使用真实列查询与索引检查，权限错误不能当作“表不存在”。
 
 ## TLS 与签名配置
 
@@ -140,6 +140,25 @@ INVSTBOT_CONTROL_SIGNING_FILE=/etc/invstbot/control-signing.json
 ```
 
 `INVSTBOT_AGIM_BOT_IDS=14,23` 只接指定 Bot；`*` 才是全量。不要仅因配置了服务地址就打开全量。单个 run 的引擎、runtime pin 和 billing owner 一经保存不能改写，切换池只影响新 run。升级时同时保留旧池条目，直到该版本的任务、session 和未知副作用已完成处理。
+
+## W5 子任务协作
+
+W5 需要双端同版合同、具有 `child-executions` feature 的 Agim 构建及上述第六份迁移。Node 的 SQLite 执行身份迁移保留根 `(run_id,fence)` 唯一性，另建 child 身份域；不要将旧二进制直接指向已迁移的 stateDir。先完成状态备份，在测试池核对 `build.json`，再给新 run 固定对应 runtime/build。
+
+平台对新建 run 默认冻结：最大深度 1、全程最多 4 个 child、同时最多 2 个。Control 可显式调整：
+
+```dotenv
+INVSTBOT_AGIM_MAX_CHILDREN=4
+INVSTBOT_AGIM_MAX_PARALLEL_CHILDREN=2
+```
+
+任一配置为 0 只关闭新建 run 的派发权限，不更改已冻结的 limits，不卸载旧 child 的恢复、撤权或费用核对。Control 始终启动 ChildSupervisor。它使用私有 inbox/outbox 收集子报告，不创建产品会话或 Page，也不调用根 finalizer。
+
+child 仅可执行根计划中已就绪的 research/evidence/calculate/verify 切片，使用独立 session、执行身份和受限只读工具。默认局部上限为 180 秒活动时间、300 秒绝对有效期、累计输入 64,000 token、累计输出 8,192 token、8 个 model step、12 个 API attempt、16 次工具调用；均不能超过根限制，全部用量仍合并消耗同一根预算和点数。子任务不能抬高或使用根 final 保留。
+
+`dispatch_child` 立即返回持久 receipt；主代理通过 `join_children` / `read_child_result` 获取平台验收的材料。派发成功、原生执行 closed 或自行声称完成都不能推进根 TODO。主任务停止、暂停、失租、切换计划或进入 finalizing 会撤销活动子任务；未知费用继续保留占额。重启只能恢复已持久化的收件、ACK 和终态，不自动重新发送未知模型请求。
+
+运行容量须覆盖父任务和子任务：若允许两个根任务同时各执行两个 child，Agim `maxExecutions` 至少需要 6，并结合 Gateway 的并发及机器资源设置；仅增加 child 数不增加根预算。生产负载和真实模型质量仍须通过发布门。
 
 ## 启动顺序与健康检查
 

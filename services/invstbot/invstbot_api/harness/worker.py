@@ -42,7 +42,7 @@ def load_issuer(path):
 
 class HarnessWorker:
     def __init__(self, settings, issuer, *, store=None, gateway=None, builder=None,
-                 client_factory=HarnessClient, terminal_acceptor=None):
+                 client_factory=HarnessClient, terminal_acceptor=None, child_supervisor=None):
         from invstbot_api.agent_gateway.store import GatewayStore
         self.settings, self.issuer = settings, issuer
         self.store, self.gateway = store or EngineStore(), gateway or GatewayStore()
@@ -56,6 +56,7 @@ class HarnessWorker:
         self.monitor_failures = {}
         self.stopping = False
         self.terminal_acceptor = terminal_acceptor or self.accept_terminal
+        self.child_supervisor=child_supervisor
 
     @classmethod
     def from_environment(cls, settings):
@@ -69,7 +70,10 @@ class HarnessWorker:
         from invstbot_api.migrate import check_schema
         with get_conn() as conn:
             check_schema(conn)  # Read-only readiness; never repair on startup.
-        return cls(settings, load_issuer(path))
+        worker=cls(settings,load_issuer(path))
+        from .child_worker import ChildSupervisor
+        worker.child_supervisor=ChildSupervisor(settings,worker.issuer,clients=worker.clients)
+        return worker
 
     def _client(self, binding):
         endpoint = self.settings.endpoint_for(runtime_pin=binding["runtime_version"], instance_id=binding["instance_id"])
@@ -78,6 +82,7 @@ class HarnessWorker:
 
     async def aclose(self):
         self.stopping = True
+        if self.child_supervisor is not None:await self.child_supervisor.aclose()
         tasks = list(self.monitors.values())
         for task in tasks:
             task.cancel()
@@ -254,6 +259,7 @@ class HarnessWorker:
             try:
                 await self.reconcile_once()
                 await self.deliver_once()
+                if self.child_supervisor is not None:await self.child_supervisor.tick()
             except asyncio.CancelledError:
                 raise
             except Exception:
@@ -400,7 +406,8 @@ class HarnessWorker:
             if candidate.get("answer_ref"):
                 answer = self.gateway.read_owned_blob(binding["user_id"], binding["bot_id"], binding["run_id"],
                                                      binding["execution_id"], candidate["answer_ref"]).decode("utf-8", errors="strict")
-            context = self.gateway.call_context(binding)
+            current=ctrl._guard(conn)
+            context = self.gateway.call_context(dict(binding,goal_revision=current["goal_revision"],plan_version=current["active_plan_version"]))
             if context.get("_mybot_research_evidence_state") or context.get("_mybot_research_findings_state"):
                 from app.mybot_local import _persist_research_result
                 from app.mybot_research import build_research_spec

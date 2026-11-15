@@ -11,7 +11,7 @@ import uuid
 
 from app.db import get_conn, transaction_scope, _is_mysql_conn
 from app.mybot_harness_binding import get_execution_binding
-from .contract import canonical, controller, decode, digest, GatewayError, timestamp, validate
+from .contract import canonical, controller, decode, digest, GatewayError, timestamp, validate, scoped_action_id
 from .ledger import _active_execution,validate_frozen_pricing,_json as pricing_json
 
 
@@ -21,6 +21,10 @@ class GatewayStore:
 
     def guard(self, conn, claims):
         ctrl = controller(claims)
+        if claims.get("child_id"):
+            from invstbot_api.harness.children import ChildStore
+            ChildStore.guard(conn,claims["execution_id"],expected_claims=claims)
+            return ctrl._guard(conn)
         state = ctrl._guard(conn)
         _active_execution(conn, ctrl, claims["execution_id"])
         binding = get_execution_binding(conn, claims["execution_id"], locking=True)
@@ -28,6 +32,22 @@ class GatewayStore:
                 or any(binding[k] != claims[k] for k in ("session_id", "capabilities_ref", "policy_ref", "limits_ref"))):
             raise GatewayError("STALE_FENCE")
         return state
+
+    @staticmethod
+    def execution(conn,execution_id,locking=False):
+        row=get_execution_binding(conn,execution_id,locking=locking)
+        if row is not None:return row
+        from invstbot_api.harness.children import ChildStore
+        return ChildStore.get(conn,execution_id,locking=locking)
+
+    def root_limits(self,claims):
+        if not claims.get("child_id"):
+            return self.get_snapshot(claims,claims["limits_ref"],expected_kind="limits")["body"]
+        from invstbot_api.harness.children import ChildStore,_snapshot
+        with transaction_scope() as conn:
+            row=ChildStore.guard(conn,claims["execution_id"],expected_claims=claims)
+            parent=get_execution_binding(conn,row["parent_execution_id"],locking=True)
+            return _snapshot(conn,parent["limits_ref"],row["user_id"],row["bot_id"],row["run_id"],"limits")
 
     def _put(self, conn, uid, bid, rid, kind, raw, *, revision=1, ref=None, key=None):
         if len(raw) > self.max_blob_bytes:
@@ -118,7 +138,7 @@ class GatewayStore:
 
     def grant_ref(self, execution_id, ref, kind="snapshot"):
         with transaction_scope() as conn:
-            execution = get_execution_binding(conn,execution_id,locking=True)
+            execution = self.execution(conn,execution_id,locking=True)
             row = conn.execute("SELECT * FROM invstbot_gateway_object WHERE object_id=?", (ref,)).fetchone()
             if not execution or not row or (row["user_id"],row["bot_id"]) != (execution["user_id"],execution["bot_id"]):
                 raise GatewayError("CAPABILITY_DENIED",403)
@@ -159,7 +179,7 @@ class GatewayStore:
         from app.mybot_turn_store import _owned
         with get_conn() as conn:
             _owned(conn,int(user_id),int(bot_id),int(run_id))
-            execution=get_execution_binding(conn,execution_id)
+            execution=self.execution(conn,execution_id)
             if not execution or (execution["user_id"],execution["bot_id"],execution["run_id"])!=(int(user_id),int(bot_id),int(run_id)):
                 raise GatewayError("OBJECT_NOT_FOUND",404)
             claims={"user_id":str(user_id),"bot_id":str(bot_id),"run_id":str(run_id),"execution_id":execution_id}
@@ -186,7 +206,7 @@ class GatewayStore:
             limit = self.snapshot(self._get(conn,claims,claims["limits_ref"]))["body"]["max_blob_bytes"]
             if len(raw)>min(limit,self.max_blob_bytes):
                 raise GatewayError("BLOB_TOO_LARGE",413)
-            row=self._put(conn,int(claims["user_id"]),int(claims["bot_id"]),int(claims["run_id"]),kind,raw,key=idempotency_key)
+            row=self._put(conn,int(claims["user_id"]),int(claims["bot_id"]),int(claims["run_id"]),kind,raw,key=scoped_action_id(claims,idempotency_key))
             conn.execute("INSERT OR IGNORE INTO invstbot_gateway_grant(execution_id,object_id,created_at) VALUES(?,?,?)", (claims["execution_id"],row["object_id"],timestamp()))
             return self.blob_ref(row)
 
@@ -213,7 +233,7 @@ class GatewayStore:
 
     def accept_call(self, claims, kind, call, instance_id):
         descriptor={k:v for k,v in call.items() if k not in {"permit_id","nonce"}}
-        action=call.get("action_id") or call["model_call_id"]
+        action=scoped_action_id(claims,call.get("action_id") or call["model_call_id"])
         call_key=kind+":"+str(claims["run_id"])+":"+action
         with transaction_scope() as conn:
             self.guard(conn,claims)
@@ -225,7 +245,16 @@ class GatewayStore:
                 capabilities=self.snapshot(self._get(conn,claims,claims["capabilities_ref"]))["body"]
                 limits=self.snapshot(self._get(conn,claims,claims["limits_ref"]))["body"]
                 spec=next((t for t in capabilities["tools"] if t["name"]==call["tool"]),None)
-                active=conn.execute("SELECT descriptor_json FROM invstbot_gateway_call WHERE run_id=? AND kind='tool' AND status IN ('accepted','running','recovering')",(int(claims["run_id"]),)).fetchall()
+                active=conn.execute("SELECT descriptor_json,execution_id FROM invstbot_gateway_call WHERE run_id=? AND kind='tool' AND status IN ('accepted','running','recovering')",(int(claims["run_id"]),)).fetchall()
+                if claims.get("child_id"):
+                    # Local envelope is additional to, never a replacement for,
+                    # the root's total and parallel-read envelope.
+                    count=conn.execute("SELECT COUNT(*) AS n FROM invstbot_gateway_call WHERE run_id=? AND execution_id=? AND kind='tool'",(int(claims["run_id"]),claims["execution_id"])).fetchone()["n"]
+                    if count>=limits["tool_calls"] or sum(r["execution_id"]==claims["execution_id"] for r in active)>=limits["parallel_reads"]:
+                        raise GatewayError("CHILD_BUDGET_EXHAUSTED",429)
+                    limits=self.root_limits(claims)
+                    parent=self.execution(conn,claims["parent_execution_id"])
+                    capabilities=self.snapshot(self._get(conn,{**claims,"execution_id":parent["execution_id"]},parent["capabilities_ref"]))["body"]
                 active_names=[decode(r["descriptor_json"])["tool"] for r in active]
                 allowed={t["name"]:t for t in capabilities["tools"]}
                 # Unknown/recovering effects keep their slot. Writes and tools
@@ -248,7 +277,8 @@ class GatewayStore:
     def call(self, action_id, kind, *, claims=None):
         with get_conn() as conn:
             if claims:
-                row=conn.execute("SELECT * FROM invstbot_gateway_call WHERE kind=? AND action_id=? AND user_id=? AND bot_id=? AND run_id=?",(kind,action_id,int(claims["user_id"]),int(claims["bot_id"]),int(claims["run_id"]))).fetchone()
+                row=conn.execute("SELECT * FROM invstbot_gateway_call WHERE kind=? AND action_id=? AND user_id=? AND bot_id=? AND run_id=?",(kind,scoped_action_id(claims,action_id),int(claims["user_id"]),int(claims["bot_id"]),int(claims["run_id"]))).fetchone()
+                if row and row["execution_id"]!=claims["execution_id"]:row=None
             else:
                 rows=conn.execute("SELECT * FROM invstbot_gateway_call WHERE kind=? AND action_id=? LIMIT 2",(kind,action_id)).fetchall()
                 row=rows[0] if len(rows)==1 else None
@@ -361,13 +391,92 @@ class GatewayStore:
             result[key]=value
         return result
 
+    def attachment_observations(self,claims):
+        """Owned typed full text, explicitly selected in an accepted child result.
+
+        This is a platform attachment observation, never a synthetic tool call
+        or ToolReceipt. Image-only inputs, binary originals, directory metadata,
+        unselected refs and incomplete extraction cannot enter this collection.
+        """
+        if claims.get("child_id"):return []
+        from invstbot_api.harness.children import _missing
+        from app.agent_summary import _tool_result_empty,_tool_result_failed
+        from app.text_quality import text_quality_issue
+        from app.research_evidence import MAX_OBSERVATION_BYTES
+        with get_conn() as conn:
+            try:
+                rows=conn.execute("SELECT execution_id,input_ref,result_json FROM invstbot_harness_child WHERE parent_execution_id=? AND parent_fencing_token=? AND goal_revision=? AND plan_version=? AND joined_at IS NOT NULL AND candidate_live=1 AND status='closed'",(claims["execution_id"],claims["fencing_token"],claims["goal_revision"],claims["plan_version"])).fetchall()
+            except Exception as exc:
+                if _missing(exc):return []
+                raise
+            if not rows:return []
+            sources={row["execution_id"]:self.snapshot(self._get(conn,{**claims,"execution_id":row["execution_id"]},row["input_ref"]))["body"] for row in rows}
+            if not any(a["kind"] in {"text","pdf"} and a["content_ref"] and not a["truncated"] for value in sources.values() for a in value["attachment_refs"]):return []
+            create=conn.execute("SELECT payload_json FROM invstbot_engine_delivery WHERE execution_id=? AND kind='create' LIMIT 1",(claims["execution_id"],)).fetchone()
+            if not create:return []
+            parent_ref=decode(create["payload_json"])["input_ref"]
+            parent=self.snapshot(self._get(conn,claims,parent_ref))["body"]
+            typed={a["content_ref"]["object_id"]:a for a in parent["attachment_refs"] if a["kind"] in {"text","pdf"} and a["content_ref"] and not a["truncated"]}
+            found={}
+            for row in rows:
+                result=decode(row["result_json"])
+                if result["acceptance"] not in {"accepted","partial"}:continue
+                child_claims={**claims,"execution_id":row["execution_id"]}
+                source=sources[row["execution_id"]]
+                for item in source["attachment_refs"]:
+                    ref=item["content_ref"]
+                    if item["kind"] not in {"text","pdf"} or item["truncated"] or not ref or ref["object_id"] not in result["evidence_refs"]:continue
+                    original=typed.get(ref["object_id"])
+                    if not original or original["source_id"]!=item["source_id"] or original["content_ref"]!=ref:continue
+                    blob=self._get(conn,claims,ref["object_id"])
+                    self._get(conn,child_claims,ref["object_id"])
+                    if blob["kind"]!="artifact" or self.blob_ref(blob)!=ref:continue
+                    raw=self.raw(blob)
+                    try:text=raw.decode("utf-8",errors="strict")
+                    except UnicodeError:continue
+                    args=canonical({"source_id":original["source_id"],"name":original["name"],"mime":original["mime"],"content_ref":ref}).decode()
+                    if not text.strip() or len(raw)+len(args.encode())>MAX_OBSERVATION_BYTES or text_quality_issue(text) or _tool_result_empty(text) or _tool_result_failed(text):continue
+                    found[ref["object_id"]]={"id":ref["object_id"],"source_kind":"attachment","source_locator":"attachment:"+ref["object_id"],
+                        "tool":"platform_attachment","arguments":args,"arguments_hash":hashlib.sha256(args.encode()).hexdigest(),
+                        "result":text,"result_hash":hashlib.sha256(raw).hexdigest(),"result_chars":len(text),"retrieved_urls":[]}
+            return list(found.values())
+
     def call_context(self, claims):
         with get_conn() as conn:
-            rows=conn.execute("SELECT context_json FROM invstbot_gateway_call WHERE kind='tool' AND run_id=? AND user_id=? AND bot_id=? AND status IN ('succeeded','failed') ORDER BY updated_at,call_key LIMIT 192",
-                (int(claims["run_id"]),int(claims["user_id"]),int(claims["bot_id"]))).fetchall()
+            rows=list(conn.execute("SELECT context_json,receipt_json,execution_id FROM invstbot_gateway_call WHERE kind='tool' AND run_id=? AND user_id=? AND bot_id=? AND execution_id=? AND status IN ('succeeded','failed') ORDER BY updated_at,call_key LIMIT 192",
+                (int(claims["run_id"]),int(claims["user_id"]),int(claims["bot_id"]),claims["execution_id"])).fetchall())
+            accepted={}
+            if not claims.get("child_id"):
+                from invstbot_api.harness.children import _missing
+                try:
+                    children=conn.execute("SELECT execution_id,result_json FROM invstbot_harness_child WHERE parent_execution_id=? AND parent_fencing_token=? AND goal_revision=? AND plan_version=? AND joined_at IS NOT NULL AND candidate_live=1 AND status='closed'",(claims["execution_id"],claims["fencing_token"],claims["goal_revision"],claims["plan_version"])).fetchall()
+                except Exception as exc:
+                    if not _missing(exc):raise
+                    children=[]
+                for child in children:
+                    result=decode(child["result_json"])
+                    if result["acceptance"] not in {"accepted","partial"}:continue
+                    refs=set(result["evidence_refs"])
+                    if not refs:continue
+                    accepted[child["execution_id"]]=refs
+                    rows.extend(conn.execute("SELECT context_json,receipt_json,execution_id FROM invstbot_gateway_call WHERE kind='tool' AND run_id=? AND execution_id=? AND status='succeeded' ORDER BY updated_at,call_key LIMIT 192",(int(claims["run_id"]),child["execution_id"])).fetchall())
         context={}
         for row in rows:
             value=decode(row["context_json"])
+            if row["execution_id"] in accepted:
+                refs=accepted[row["execution_id"]]
+                state=value.get("_mybot_research_evidence_state")
+                clean={}
+                if state:
+                    state=copy.deepcopy(state);state["records"]=[r for r in state.get("records",[]) if r["id"] in refs]
+                    state["stored_bytes"]=sum(len(r["result"].encode())+len(r["arguments"].encode()) for r in state["records"])
+                    if state["records"]:clean["_mybot_research_evidence_state"]=state
+                receipt=decode(row["receipt_json"]) if row["receipt_json"] else {}
+                # Calculation snapshots only cross when their own executed
+                # calculation receipt was explicitly accepted by the parent.
+                models=value.get("_research_models",[]) if receipt.get("receipt_ref") in refs else []
+                if models:clean["_research_models"]=models
+                value=clean
             for key,item in value.items():
                 if key=="_mybot_research_evidence_state":
                     if key not in context:
@@ -391,6 +500,26 @@ class GatewayStore:
                             rows.extend(x for x in value if x not in rows)
                         else:target[field]=value
                 else: context[key]=item
+        attachments=self.attachment_observations(claims)
+        if attachments:
+            target=context.setdefault("_mybot_research_evidence_state",{"schema_version":1,"owner":{k:int(claims[k]) for k in ("user_id","bot_id","run_id")},"records":[],"stored_bytes":0,"partial":False,"dropped_observations":0,"issues":[]})
+            known={r["id"] for r in target["records"]}
+            target["records"].extend(r for r in attachments if r["id"] not in known)
+        # Preserve complete originals and the existing evidence envelope; no
+        # child fan-out can silently turn a bounded ledger into N full copies.
+        from app.research_evidence import MAX_TOTAL_BYTES,MAX_RECORDS
+        state=context.get("_mybot_research_evidence_state")
+        if state:
+            kept=[];size=0;dropped=0
+            for record in state.get("records",[]):
+                count=len(record["result"].encode())+len(record["arguments"].encode())
+                if size+count>MAX_TOTAL_BYTES or len(kept)>=MAX_RECORDS:dropped+=1;continue
+                kept.append(record);size+=count
+            state.update(records=kept,stored_bytes=size)
+            if dropped:
+                state["partial"]=True;state["dropped_observations"]=state.get("dropped_observations",0)+dropped
+                state.setdefault("issues",[]).append({"code":"evidence_capacity_exceeded","dropped_observations":dropped})
+        if "_research_models" in context:context["_research_models"]=context["_research_models"][:10]
         return context
 
     def input_snapshot(self,claims):
@@ -412,7 +541,7 @@ class GatewayStore:
 
     def historical_execution(self,execution_id):
         with get_conn() as conn:
-            row=get_execution_binding(conn,execution_id)
+            row=self.execution(conn,execution_id)
             if row is None:raise GatewayError("OBJECT_NOT_FOUND",404)
             return row
 

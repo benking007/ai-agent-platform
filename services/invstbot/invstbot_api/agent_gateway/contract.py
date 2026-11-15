@@ -92,7 +92,7 @@ def control_tool_schemas():
             return {**resolved,**{k:expand(v) for k,v in value.items() if k!="$ref"}}
         return {k:expand(v) for k,v in value.items()}
     result={item["properties"]["operation"]["const"]:expand(item["properties"]["payload"]) for item in source["$defs"]["PlanCommand"]["oneOf"]}
-    for name,definition in (("discover_tools","DiscoverToolsArguments"),("load_tools","LoadToolsArguments"),("ask_user","AskUserArguments"),("read_attachment","ReadAttachmentArguments"),("read_observation","ReadObservationArguments")):
+    for name,definition in (("discover_tools","DiscoverToolsArguments"),("load_tools","LoadToolsArguments"),("ask_user","AskUserArguments"),("read_attachment","ReadAttachmentArguments"),("read_observation","ReadObservationArguments"),("dispatch_child","DispatchChild"),("join_children","JoinChildrenArguments"),("read_child_result","ReadChildResultArguments")):
         if definition in source["$defs"]:result[name]=expand(source["$defs"][definition])
     return result
 
@@ -123,7 +123,18 @@ def timestamp():
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
+def scoped_action_id(claims, action_id):
+    # Wire IDs stay unchanged in receipts; private root counters need an
+    # execution namespace because separate children may choose the same ID.
+    return "!child_"+digest([claims["execution_id"],action_id]) if claims.get("child_id") else action_id
+
+
 def controller(claims):
+    if claims.get("child_id"):
+        from invstbot_api.harness.children import ChildStore
+        from invstbot_api.harness.store import EngineConflict
+        try:return ChildStore.controller_for_claims(claims)
+        except EngineConflict as exc:raise GatewayError(str(exc),403) from exc
     from app.mybot_turn_controller import TurnController
     return TurnController(int(claims["user_id"]), int(claims["bot_id"]), int(claims["run_id"]),
                           claims["execution_owner"], claims["fencing_token"])

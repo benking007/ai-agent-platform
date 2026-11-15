@@ -102,6 +102,12 @@ class HarnessClient:
             headers=self._headers(["harness:write"], key=key, identity=identity, expires_at=expires_at))
         return validate("ExecutionSnapshot", self._result(response))
 
+    async def create_child(self,body,*,identity,expires_at,key):
+        validate("ChildExecutionCreate",body)
+        response=await self.http.post("/internal/harness/v1/child-executions",json=body,
+            headers=self._headers(["harness:write"],key=key,identity=identity,expires_at=expires_at))
+        return validate("ExecutionSnapshot",self._result(response))
+
     async def snapshot(self, execution_id):
         validate("UUID", execution_id)
         response = await self.http.get(f"/internal/harness/v1/executions/{execution_id}/snapshot",

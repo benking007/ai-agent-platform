@@ -1,0 +1,20 @@
+{
+  "children": [
+    {
+      "child_id": "child_901_1",
+      "child_execution_id": "b6b44a4f-9944-48d2-9da3-ee066dfddbd7",
+      "child_session_id": "ses_child_901_1",
+      "root_budget_ref": "root_901",
+      "parent_execution_id": "96636dad-3b39-40c7-9cff-e2b5f9f68ea8",
+      "task_slice_ref": "slice_901_1",
+      "depth": 1,
+      "parallel_limit": 2,
+      "capabilities_ref": "child_caps_1",
+      "model_policy_ref": "child_model_1",
+      "limits_ref": "child_limits_1",
+      "status": "accepted",
+      "result": null
+    }
+  ],
+  "all_closed": false
+}

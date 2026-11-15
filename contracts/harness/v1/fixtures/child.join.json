@@ -1,0 +1,8 @@
+{
+  "command_id": "join_command_1",
+  "child_ids": [
+    "child_901_1"
+  ],
+  "mode": "wait",
+  "timeout_seconds": 10
+}

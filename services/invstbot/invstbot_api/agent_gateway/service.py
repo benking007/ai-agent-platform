@@ -9,7 +9,7 @@ import uuid
 
 from app.db import get_conn,transaction_scope
 from app.mybot_turn_budget import TurnBudget,TurnBudgetLimits,TurnBudgetExceeded
-from .contract import canonical,controller,decode,digest,GatewayError,plan_snapshot_body,timestamp,validate
+from .contract import canonical,controller,decode,digest,GatewayError,plan_snapshot_body,timestamp,validate,scoped_action_id
 from .model_proxy import ModelProxy
 from .tool_adapter import PlatformToolAdapter,validate_tool
 
@@ -27,7 +27,7 @@ class GatewayService:
 
     def tool_preflight(self,claims,call):
         validate("ToolDescriptor",{k:v for k,v in call.items() if k not in {"permit_id","nonce"}})
-        if call["budget_phase"]!="research":raise GatewayError("CAPABILITY_DENIED",403)
+        if call["budget_phase"]!="research" or claims.get("child_id") and call["stage"]!="child":raise GatewayError("CAPABILITY_DENIED",403)
         caps=self.policy(claims,"capabilities")
         validate_tool(self.tools,call,caps)
         ctrl=controller(claims);ctrl.authorize_tool_binding(ModelProxy.binding(claims,call["task_binding"]))
@@ -53,12 +53,16 @@ class GatewayService:
                 snapshot=ctrl.snapshot()
                 task=next((t for t in snapshot["tasks"] if t["task_id"]==call["task_binding"]["task_id"]),None)
                 if task is None or task["kind"] not in {"respond","report"}:raise GatewayError("CAPABILITY_DENIED",403)
+                from invstbot_api.harness.children import ChildStore
+                ChildStore().invalidate_parent(claims["execution_id"],error_code="PARENT_FINALIZING")
                 ctrl.set_phase("finalizing")
             elif state["phase"]=="finalizing":raise GatewayError("BUDGET_EXHAUSTED",429)
             return self.store.issue_permit(claims,request,key)
 
     def plan_command(self,claims,request):
-        validate("PlanCommand",request);ctrl=controller(claims)
+        validate("PlanCommand",request)
+        if claims.get("child_id"):raise GatewayError("CAPABILITY_DENIED",403)
+        ctrl=controller(claims)
         with transaction_scope() as conn:
             self.store.guard(conn,claims)
             existing=conn.execute("SELECT request_hash,result_json FROM invstbot_gateway_command WHERE execution_id=? AND command_id=?",(claims["execution_id"],request["command_id"])).fetchone()
@@ -74,6 +78,9 @@ class GatewayService:
             elif operation=="rebind_task":binding=ctrl.rebind_task(ModelProxy.binding(claims,payload["task_binding"]))
             else:
                 binding=ModelProxy.binding(claims,payload["task_binding"])
+                from invstbot_api.harness.children import ChildStore
+                if ChildStore.active_for_task(conn,claims["execution_id"],binding["task_id"],plan_version=claims["plan_version"]):
+                    raise GatewayError("CHILDREN_PENDING",409)
                 context=self.store.call_context(claims)
                 context["_mybot_research"]=self.policy(claims,"capabilities")["profile"]=="research_readonly"
                 answer=None
@@ -87,7 +94,9 @@ class GatewayService:
                     # this model-authored clarification command.
                     raise GatewayError("CLARIFICATION_REQUIRED",422)
                 current=ctrl.snapshot();task=next(t for t in current["tasks"] if t["task_id"]==binding["task_id"])
+                uploads={r["id"] for r in self.store.attachment_observations(claims)}
                 for ref in payload["evidence_refs"]:
+                    if ref.removeprefix("attachment:") in uploads:continue
                     self.store.read_tool_receipt_by_ref(int(claims["user_id"]),int(claims["bot_id"]),int(claims["run_id"]),ref)
                 ctrl.finish_task(binding,{"status":payload["proposed_status"],"evidence_refs":payload["evidence_refs"],"covered_question_ids":task["question_ids"]},context=context,answer=answer)
                 if payload["proposed_status"]=="waiting_user":ctrl.deliver_waiting(answer)
@@ -125,18 +134,18 @@ class GatewayService:
         return validate("ToolReceipt",{"action_id":call["action_id"],"tool_call_id":call["tool_call_id"],"status":"running","executed":None,"receipt_ref":None,"result":None,"approval_id":None,"error_code":None})
 
     async def _tool(self,claims,call,row,caps):
-        ctrl=controller(claims);context={};receipt=None
+        ctrl=controller(claims);context={};receipt=None;action_id=scoped_action_id(claims,call["action_id"])
         watcher=None;invoked=False
         try:
-            limits=await asyncio.to_thread(self.policy,claims,"limits")
+            limits=await asyncio.to_thread(self.store.root_limits,claims)
             budget_limits=TurnBudgetLimits(**{k:v for k,v in limits.items() if k in TurnBudgetLimits.__dataclass_fields__})
             binding=ModelProxy.binding(claims,call["task_binding"])
             def admit():
                 with transaction_scope() as conn:
                     self.store.guard(conn,claims)
                     ctrl.authorize_tool_binding(binding)
-                    TurnBudget(ctrl,limits=budget_limits).record_tool(call["action_id"],name=call["tool"],status="started",external_unknown=True)
-                    ctrl.record_action("tool",call["action_id"],{"name":call["tool"],"arguments_hash":digest(call["arguments"]),"schema_hash":call["schema_version"],"task_revision":binding["task_revision"]},binding=binding)
+                    TurnBudget(ctrl,limits=budget_limits).record_tool(action_id,name=call["tool"],status="started",external_unknown=True)
+                    ctrl.record_action("tool",action_id,{"name":call["tool"],"arguments_hash":digest(call["arguments"]),"schema_hash":call["schema_version"],"task_revision":binding["task_revision"]},binding=binding)
                     self.store.update_call(row["call_key"],"running")
             await asyncio.to_thread(admit)
             # Input is selected from explicit platform refs, never runtime fields.
@@ -144,13 +153,14 @@ class GatewayService:
             context=await asyncio.to_thread(self.store.call_context,claims)
             prior_context=copy.deepcopy(context)
             watcher=asyncio.create_task(self.models._watch(claims,row,asyncio.current_task()))
-            timeout=await asyncio.to_thread(lambda:TurnBudget(ctrl,limits=budget_limits).remaining_seconds())
+            timeout=await asyncio.to_thread(lambda:self.models.remaining(claims,budget_limits))
             async with asyncio.timeout(min(120,timeout)):
                 invoked=True
                 text,context=await self.tools.execute(claims,call,caps,original["body"],context)
             try:result=decode(text)
             except GatewayError:result={"text":text}
             approval=result.get("approval_id") if isinstance(result,dict) and result.get("code")=="approval_required" else None
+            if approval and claims.get("child_id"):raise GatewayError("CHILD_APPROVAL_DENIED",403)
             from app.agent_summary import _tool_result_failed
             failed=_tool_result_failed(text)
             denied=isinstance(result,dict) and result.get("code") in {"context_denied","research_readonly_boundary","approval_blocked","approval_unavailable","approval_arguments_too_large"}
@@ -172,8 +182,8 @@ class GatewayService:
                     action_status="failed" if approval or denied or failed else "succeeded"
                     payload={"name":call["tool"],"arguments_hash":digest(call["arguments"]),"schema_hash":call["schema_version"],
                              "task_revision":binding["task_revision"],"receipt_ref":blob["object_id"],"executed":not bool(approval or denied)}
-                    ctrl.record_action("tool",call["action_id"],payload,status=action_status,binding=binding)
-                    TurnBudget(ctrl,limits=budget_limits).record_tool(call["action_id"],name=call["tool"],status=action_status,
+                    ctrl.record_action("tool",action_id,payload,status=action_status,binding=binding)
+                    TurnBudget(ctrl,limits=budget_limits).record_tool(action_id,name=call["tool"],status=action_status,
                         result_fingerprint=digest(result),external_unknown=True)
                     self.store.update_call(row["call_key"],receipt["status"],receipt,context)
                     if approval:ctrl.wait_for_approval([approval])
@@ -187,8 +197,8 @@ class GatewayService:
                         self.store.guard(conn,claims)
                         payload={"name":call["tool"],"arguments_hash":digest(call["arguments"]),"schema_hash":call["schema_version"],
                                  "task_revision":binding["task_revision"],"error_code":receipt["error_code"]}
-                        ctrl.record_action("tool",call["action_id"],payload,status=receipt["status"],binding=binding)
-                        TurnBudget(ctrl,limits=budget_limits).record_tool(call["action_id"],name=call["tool"],status=receipt["status"],external_unknown=invoked)
+                        ctrl.record_action("tool",action_id,payload,status=receipt["status"],binding=binding)
+                        TurnBudget(ctrl,limits=budget_limits).record_tool(action_id,name=call["tool"],status=receipt["status"],external_unknown=invoked)
                 try:await asyncio.to_thread(interrupted_action)
                 except Exception:pass  # Fenced/stale workers only retain the private receipt.
         finally:

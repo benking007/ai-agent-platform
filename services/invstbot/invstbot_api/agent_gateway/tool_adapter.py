@@ -6,7 +6,7 @@ from dataclasses import asdict
 import json
 import threading
 
-from .contract import controller,digest,GatewayError
+from .contract import controller,digest,GatewayError,scoped_action_id
 from .model_proxy import ModelProxy
 
 
@@ -72,6 +72,9 @@ class PlatformToolAdapter:
 
     async def execute(self,claims,call,capabilities,input_snapshot,prior_context):
         validate_execution_path(call["tool"],call["arguments"])
+        if claims.get("child_id"):
+            if capabilities["profile"]!="subagent_slice":raise GatewayError("CAPABILITY_DENIED",403)
+            validate_tool(self,call,capabilities)
         self._ensure_loop()
         async def invoke():
             from app.agent_runtime import _run_handler
@@ -82,7 +85,7 @@ class PlatformToolAdapter:
             names=[tool["name"] for tool in capabilities["tools"]]
             if capabilities["profile"] in {"research_readonly","subagent_slice"}:
                 context.update(_readonly_tool_boundary=True,_specialist_allowed_tools=names)
-            if capabilities["profile"]=="research_readonly":
+            if capabilities["profile"] in {"research_readonly","subagent_slice"}:
                 from app.mybot_research import build_research_spec
                 from app.db import get_conn
                 from app.time_semantics import parse_timestamp
@@ -93,12 +96,18 @@ class PlatformToolAdapter:
                 if not started:raise GatewayError("INPUT_BINDING_INVALID")
                 spec=build_research_spec(input_snapshot["text"],now=started.astimezone(ZoneInfo("Asia/Shanghai")))
                 context.update(_mybot_research=True,_mybot_research_spec=asdict(spec),_mybot_research_tools=names)
-                context["_mybot_research_finalizer"]=ctrl.is_finalizer_task(ModelProxy.binding(claims,call["task_binding"]))
+                context["_mybot_research_finalizer"]=False if claims.get("child_id") else ctrl.is_finalizer_task(ModelProxy.binding(claims,call["task_binding"]))
                 init_research_evidence(context)
+            if claims.get("child_id"):
+                from app.invstbot_approvals import load_policy,decide
+                policy=await asyncio.to_thread(load_policy,int(claims["user_id"]),int(claims["bot_id"]))
+                if decide(policy,call["tool"],input_snapshot["origin"]).verdict!="allow":
+                    raise GatewayError("CHILD_APPROVAL_DENIED",403)
+                context["_tool_approval_policy"]=policy.as_dict()
             from app.mybot_turn_budget import TurnBudget,bind_external_io,reset_external_io
             from .ledger import configured_limits
             budget=TurnBudget(ctrl,limits=configured_limits())
-            token=bind_external_io(budget,call["action_id"])
+            token=bind_external_io(budget,scoped_action_id(claims,call["action_id"]))
             try:text,_=await _run_handler(call["tool"],call["arguments"],names,context)
             finally:reset_external_io(token)
             observation=record_observation(context,call["tool"],call["arguments"],text) if context.get("_mybot_research") else {}
@@ -134,6 +143,10 @@ def validate_tool(adapter,call,capabilities):
     from jsonschema import Draft202012Validator
     from referencing import Registry
     validate_execution_path(call["tool"],call["arguments"])
+    if capabilities["profile"]=="subagent_slice":
+        from .contract import control_tool_schemas
+        if call["tool"] in set(control_tool_schemas())|set(LEGACY_AGENT_TOOLS)|{"micro_app_card","dispatch_slice","join_child"}:
+            raise GatewayError("CAPABILITY_DENIED",403)
     allowed=next((tool for tool in capabilities["tools"] if tool["name"]==call["tool"]),None)
     if not allowed or allowed["schema_version"]!=call["schema_version"]:
         raise GatewayError("CAPABILITY_DENIED",403)

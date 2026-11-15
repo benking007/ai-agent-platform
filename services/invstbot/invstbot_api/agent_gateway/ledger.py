@@ -178,6 +178,14 @@ def validate_frozen_pricing(snapshot, model_key):
 
 
 def _active_execution(conn, controller, execution_id):
+    child_id=getattr(controller,"_harness_child_execution_id",None)
+    if child_id:
+        from invstbot_api.harness.children import ChildStore
+        if execution_id!=child_id:raise LedgerConflict("child execution changed")
+        child=ChildStore.guard(conn,execution_id)
+        if (child["parent_execution_owner"],child["parent_fencing_token"],child["run_id"])!=(controller.owner,controller.fencing_token,controller.run_id):
+            raise LedgerConflict("child parent identity changed")
+        return child
     binding = get_run_binding(conn, controller.run_id, locking=True)
     execution = get_execution_binding(conn, execution_id, locking=True)
     lease = parse_timestamp(execution["lease_until"]) if execution else None
@@ -198,6 +206,26 @@ def _active_execution(conn, controller, execution_id):
     user = conn.execute("SELECT enabled FROM user WHERE id=?" + suffix, (controller.user_id,)).fetchone()
     if user is None or user["enabled"] != 1:
         raise LedgerConflict("model owner is disabled or deleted")
+    return execution
+
+
+def _child_allowance(conn, child, requested_input, requested_output, model_step_id):
+    """Stricter child envelopes; counters remain in the one locked root ledger."""
+    from invstbot_api.harness.children import _snapshot
+    local=_snapshot(conn,child["limits_ref"],child["user_id"],child["bot_id"],child["run_id"],"limits")
+    suffix=" FOR UPDATE" if _is_mysql_conn(conn) else ""
+    rows=conn.execute("SELECT * FROM invstbot_model_attempt WHERE run_id=? AND execution_id=?"+suffix,(child["run_id"],child["execution_id"])).fetchall()
+    used_input=used_output=0
+    for row in rows:
+        if row["status"]=="settled":
+            used_input+=int(row["actual_input"] or 0);used_output+=int(row["actual_output"] or 0)
+        elif row["status"] not in {"released"}:
+            used_input+=row["reserved_input"];used_output+=row["reserved_output"]
+    if len(rows)>=local["api_attempts"] or len({r["model_step_id"] for r in rows}|{model_step_id})>local["model_steps"]:
+        raise TurnBudgetExceeded("child model allowance exhausted")
+    if used_input+requested_input>local["input_tokens"] or used_output>=local["output_tokens"]:
+        raise TurnBudgetExceeded("child token allowance exhausted")
+    return min(requested_output,local["output_tokens"]-used_output)
 
 
 def _root_hold(conn, run_id):
@@ -276,6 +304,7 @@ class ModelAttemptLedger:
         account final reserves commit even when the next research call cannot
         fit. SQL root/account locks also protect concurrent permit requests.
         """
+        if getattr(controller,"_harness_child_execution_id",None):raise LedgerConflict("child cannot change final hold")
         _identifier(execution_id);model_key=_model_key(model_key);_count(final_input_tokens)
         if final_input_tokens < 1: raise ValueError("final projection must contain input")
         with transaction_scope() as conn:
@@ -334,7 +363,9 @@ class ModelAttemptLedger:
         result = None
         with transaction_scope() as conn:
             root = controller._guard(conn)  # Bot -> Run -> WorkTurn locks.
-            _active_execution(conn, controller, execution_id)
+            execution=_active_execution(conn, controller, execution_id)
+            child=bool(getattr(controller,"_harness_child_execution_id",None))
+            if child and (stage!="child" or budget_phase!="research"):raise LedgerConflict("child only permits research child stage")
             if (root["phase"] == "finalizing") != (budget_phase == "final"):
                 raise LedgerConflict("budget phase must be granted by the platform")
             account = _account_lock(conn, controller.user_id)
@@ -354,6 +385,8 @@ class ModelAttemptLedger:
                 return _receipt(existing)
             _assert_byok(conn, model_key, controller.user_id)
             _assert_byok(conn, final_model_key, controller.user_id)
+            if child and (hold is None or hold["status"]!="held"):
+                raise LedgerConflict("child requires an already funded root final hold")
             if hold is None:
                 hold = {"run_id": controller.run_id, "user_id": controller.user_id, "bot_id": controller.bot_id,
                         "final_model_key": final_model_key, "prices_json": "{}", "held_points": 0,
@@ -363,6 +396,7 @@ class ModelAttemptLedger:
             prices = json.loads(hold["prices_json"])
             frozen=validate_frozen_pricing(frozen_pricing,model_key) if frozen_pricing is not None else None
             if frozen and model_key in prices and prices[model_key]!=frozen:raise LedgerConflict("model binding price changed")
+            if child and model_key not in prices:raise LedgerConflict("child cannot select another price book")
             for key in (model_key, final_model_key):
                 if key not in prices:
                     prices[key] = frozen if frozen and key==model_key else _pricing(conn, key, controller.user_id)
@@ -373,14 +407,18 @@ class ModelAttemptLedger:
             budget = TurnBudget(view, limits=limits or configured_limits(), clock=self.clock)
             if budget_phase == "final":
                 budget.start_finalizing()
+                max_output_tokens=min(max_output_tokens,budget.limits.final_output_tokens)
             baseline = copy.deepcopy(view.state)
             final = budget_phase == "final"
             wire_steps = view.state.setdefault("proxy_model_steps", {})
-            step = wire_steps.get(model_step_id)
+            step_key="!child_"+hashlib.sha256((execution_id+":"+model_step_id).encode()).hexdigest() if child else model_step_id
+            if child:
+                max_output_tokens=_child_allowance(conn,execution,input_tokens,max_output_tokens,model_step_id)
+            step = wire_steps.get(step_key)
             try:
                 if step is None:
                     native_step = budget.begin_step(stage=stage, final=final)
-                    wire_steps[model_step_id] = {"native_step": native_step, "stage": stage, "phase": budget_phase,
+                    wire_steps[step_key] = {"native_step": native_step, "stage": stage, "phase": budget_phase,
                                                 "fence": controller.fencing_token}
                 else:
                     if (step["stage"], step["phase"], step["fence"]) != (stage, budget_phase, controller.fencing_token):
@@ -388,7 +426,7 @@ class ModelAttemptLedger:
                     native_step = step["native_step"]
                 ticket = budget.reserve_attempt(step_id=native_step, input_tokens=input_tokens,
                     max_output_tokens=max_output_tokens, model=model_key, final=final,
-                    final_input_tokens=final_input_tokens)
+                    final_input_tokens=None if child else final_input_tokens)
                 native = view.state["attempts"][ticket["attempt_id"]]
                 pricing = prices[model_key]
                 held = _reserve_priced(pricing, native["reserved_input"], native["reserved_output"])
@@ -400,7 +438,12 @@ class ModelAttemptLedger:
                 _save_budget(conn, controller.run_id, baseline)
                 rejection = exc
             protected = not final or stage == "context_compaction"
-            if protected:
+            if protected and child:
+                # A child spends only the root's unprotected balance. It may
+                # neither initialize nor raise/release the final answer hold.
+                spendable=max(0,account["balance"]-account["reserved"])
+                if rejection is None and held>spendable:rejection=points.InsufficientPointsError("child must preserve root final hold")
+            elif protected:
                 hold["required_points"] = _final_points(hold, view.state)
                 available = max(0, account["balance"] - account["reserved"])
                 increase = min(max(0, hold["required_points"] - old_final_hold), available)
@@ -415,8 +458,9 @@ class ModelAttemptLedger:
                     rejection = points.InsufficientPointsError("insufficient balance for final provider attempt")
                 if rejection is None:
                     hold.update(held_points=0, status="consumed")
-            hold["updated_at"] = format_utc_storage()
-            _save_hold(conn, hold)
+            if not child:
+                hold["updated_at"] = format_utc_storage()
+                _save_hold(conn, hold)
             if rejection is not None:
                 baseline["final_input_reservation"] = max(int(baseline.get("final_input_reservation", 0)),
                     int(view.state.get("final_input_reservation", 0)))
@@ -447,7 +491,9 @@ class ModelAttemptLedger:
         identity = self._accounting_identity(http_attempt_id)
         with transaction_scope() as conn:
             root = controller._guard(conn)
-            _active_execution(conn, controller, identity["execution_id"])
+            execution=_active_execution(conn, controller, identity["execution_id"])
+            if getattr(controller,"_harness_child_execution_id",None) and (identity["stage"]!="child" or identity["budget_phase"]!="research"):
+                raise LedgerConflict("child attempt phase invalid")
             _account_lock(conn, controller.user_id)
             _root_hold(conn, controller.run_id)
             row = _row(conn, _identifier(http_attempt_id), lock=True)

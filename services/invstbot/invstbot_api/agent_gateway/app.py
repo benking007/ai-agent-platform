@@ -18,6 +18,7 @@ from invstbot_api.harness.authority import resolve_execution
 from invstbot_api.harness.security import InternalAuthError,TLSClientIdentity
 from .contract import canonical,decode,GatewayError,validate
 from .service import GatewayService
+from .child_service import ChildService
 from .store import GatewayStore
 
 
@@ -31,6 +32,7 @@ def _bearer(value):
 def create_gateway_app(authenticator,store=None,provider=None,tool_adapter=None,*,peer_resolver=None,authority_resolver=None,instance_id=None):
     store=store or GatewayStore()
     service=GatewayService(store,provider=provider,tool_adapter=tool_adapter,instance_id=instance_id)
+    children=ChildService(store)
     def default_authority(execution_id):
         with get_conn() as conn:return resolve_execution(conn,execution_id)
     authority=authority_resolver or default_authority
@@ -115,6 +117,28 @@ def create_gateway_app(authenticator,store=None,provider=None,tool_adapter=None,
         except Exception:raise GatewayError("STORAGE_UNAVAILABLE",503)
         return {"status":"ready","protocol_version":1,"components":getattr(service.tools,"component_status",{})}
     prefix="/internal/agent-gateway/v1"
+    @app.post(prefix+"/children",status_code=201)
+    async def dispatch_child(request:Request):
+        claims=await authorize(request,"gateway:write")
+        value=await json_body(request,"ChildDispatchRequest")
+        if key(request)!=value["command_id"]:raise GatewayError("IDEMPOTENCY_CONFLICT")
+        return await asyncio.to_thread(children.dispatch,claims,value)
+    @app.post(prefix+"/children/join")
+    async def join_children(request:Request):
+        claims=await authorize(request,"gateway:write")
+        value=await json_body(request,"ChildJoinRequest")
+        if key(request)!=value["command_id"]:raise GatewayError("IDEMPOTENCY_CONFLICT")
+        return await children.join(claims,value)
+    @app.get(prefix+"/children/by-command/{command_id}")
+    async def lookup_child(command_id:str,request:Request):
+        validate("Id",command_id)
+        claims=await authorize(request,"gateway:read")
+        return await asyncio.to_thread(children.read,claims,command_id=command_id)
+    @app.get(prefix+"/children/{child_id}")
+    async def read_child(child_id:str,request:Request):
+        validate("Id",child_id)
+        claims=await authorize(request,"gateway:read")
+        return await asyncio.to_thread(children.read,claims,child_id=child_id)
     @app.get(prefix+"/snapshots/{ref}")
     async def get_snapshot(ref:str,request:Request):
         claims=await authorize(request,"gateway:read",allow_control=True)

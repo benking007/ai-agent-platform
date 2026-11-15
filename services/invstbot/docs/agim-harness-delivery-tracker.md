@@ -1,6 +1,6 @@
 # Agim 独立执行服务：开发优先级与进度
 
-更新：2026-11-15。实现基线见[产品说明书](agim-harness-product-and-implementation-spec.md)，验收门见[W0–W8 迁移计划](agim-harness-migration-and-acceptance.md)，独立进程配置见[部署说明](agim-harness-deployment.md)，本机 **793 项＋54 个子测试**的范围和证据见[验收记录](agim-harness-validation-20261115.md)。
+更新：2026-11-15。实现基线见[产品说明书](agim-harness-product-and-implementation-spec.md)，验收门见[W0–W8 迁移计划](agim-harness-migration-and-acceptance.md)，独立进程配置见[部署说明](agim-harness-deployment.md)。首批范围见[验收记录](agim-harness-validation-20261115.md)，本批子代理协作见[W5 验收记录](agim-harness-w5-validation-20261115.md)。
 
 优先级按故障影响和前置依赖排列。可以并行准备合同及隔离测试，真实能力开放必须依次通过前置门；本表不把“模块已实现”当作整个阶段上线完成。
 
@@ -13,7 +13,7 @@
 | 5 | P1／W2 只读端到端 | 产品 API → ControlWorker → Agim → 模型代理／只读工具 → 候选验收；每次调用可对账 | 真实 Node + HTTPS Gateway + 产品 API 的合成提供方联调已通过：渐进发现/加载→真实时钟工具→成稿→点数扣减、澄清持久等待、流中停止及未知费用保留。真实金融数据/付费模型质量门仍未执行 |
 | 6 | P1／W3 持续会话与控制 | 原生协议、历史与资料库衔接、排队、停止、暂停、恢复、事件重放及手机接续 | 已实现 generation／seed、原生 L1/L2、渐进工具 schema、持久 outbox/inbox、事件/快照恢复、终态 ACK、公共 SQL 流、停止与独立续租；系统联调仍在进行 |
 | 7 | P1／W4 审批与业务写入 | 平台审批、幂等动作、未知副作用核查；未批准零写入 | 已接平台原授权/审批 handler、持久 receipt、unknown 不重派、澄清事务交付及审批恢复；业务场景整体门尚未签署 |
-| 8 | P2／W5 自动化与协作 | 单一调度源、持久触发、父子权限与根预算、通知去重 | 调度/触发/peer/webhook 已纳入角色与持久 admission；原生 child 执行切片仍未开放（limits=0），停止树等完整矩阵未通过 |
+| 8 | P2／W5 自动化与协作 | 单一调度源、持久触发、父子权限与根预算、通知去重 | 已实现独立只读 child 执行域、切片派发、并行/join/私有验收、共享根预算、级联撤权及持久恢复；真实独立进程联调与 SQL 回归通过。生产调度/通知矩阵、真实模型质量及容量门仍需执行 |
 | 9 | P2／W6 产物与微应用 | 报告、库页、分享、附件、既有应用微调、沙箱测试与发布 | 已复用产品原子结果/Page/研究状态持久化、分享快照；新增附件授权/全文提取/分页/图片能力冻结。原生微应用编码沙箱、模型调用全量迁移和黄金用例仍未完成 |
 | 10 | P0 发布门／W7–W8 | 故障、多节点、N/N-1、质量与全成本验收，生产灰度／回退／交接 | 全阶段共同门槛，未通过不切生产 |
 
@@ -41,14 +41,18 @@
 
 同源合同、SQLite 真实事务、隔离 MariaDB、多进程 mTLS、原生 Node AgentHarness、JSONL 重开、L1/L2、渐进 schema、审批 receipt 和附件测试已经覆盖各自组件。三种跨服务场景均启动实际独立 Node 服务与 HTTPS Gateway；模型供应商响应是合成数据，平台 handler、计划验收和点数账务是真实实现。未使用生产数据库或真实付费模型，未执行生产迁移、生产部署或推送 main。生产质量门不能以本机合成提供方通过数量替代。
 
-## 后续开发包的明确边界
+## 本批 W5 子代理协作
 
-W5 保留 child 限制为 0，直到以下实现共同通过，不能复用根绑定来伪装子任务：
+已实现以下共同边界，没有复用根绑定伪装子任务：
 
 1. 新建独立 child 权威绑定，记录 parent execution/fence、切片任务版本、缩小后的权限、模型、租约、结果和回执；child 不新建产品 Run。
 2. 平台和 Node 都检查父子双层身份、fence 与租约；独立 child session/CAS，禁止递归、外发、审批、根计划变更和公开输出。
 3. 所有 child attempt/tool/并发在同一根预算与点数事务中准入；child 不能占有或抬高根 final reserve。父级 finalizing 必须先 join 或终止 child，并保留 unknown 占额。
 4. 子任务独立 outbox/monitor/候选回收；仅经平台切片验收后的结果与 provenance 可授权给父级。`closed` 不是已验收结论，不能调用根 finalizer。
-5. 增加父停止/暂停/失租约级联、多 child 并发争用、重启与旧 fence、未验收结果不可推进根任务的真实跨进程用例。
+5. 增加父停止的真实双 child 进程联调，及暂停/失租约/换计划、并发争用、重启与旧 fence、未验收结果不可推进根任务的组件/数据库用例。Node SIGKILL 测试证明不自动重发未知模型请求；不将组件矩阵声称为全部生产矩阵已签署。
+
+新 run 默认最大深度 1、全程 4 个、同时 2 个 child；可通过独立配置关闭新 admission，已有 frozen limits 不变，Control 仍恢复/撤销旧 child。子代理只产生私有报告和来源引用，根代理必须自行整理 findings、提交验收并交付用户正文。默认预算、显式新迁移及双端版本 pin 见部署说明。
+
+## 尚未交付的 W6 与发布门
 
 W6 微应用继续使用已有平台版本/编辑/发布语义，原生编码过程尚需独立接入。现有 `micro_app_card(create/edit)` 会进入 Python `generate_app` 及提示词细化/压缩/编码/视觉辅助模型，这些调用不能绕过 Model Proxy 和根预算。完成统一 transport、逐 attempt 计量、取消、工作区权限、沙箱测试及已有版本增量编辑前，不应向 Agim 开放这条旧嵌套模型路径，也不能把保留的旧 UI 功能算作已经迁移。

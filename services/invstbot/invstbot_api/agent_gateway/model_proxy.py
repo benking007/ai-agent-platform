@@ -110,6 +110,13 @@ class ModelProxy:
         for blob in (payload,projection): complete_protocol(blob["request"]["messages"])
         allowed={t["name"]:t for t in capabilities["tools"]}
         controls=control_tool_schemas()
+        if claims.get("child_id"):
+            from invstbot_api.harness.children import ChildStore
+            with transaction_scope() as conn:child=ChildStore.guard(conn,claims["execution_id"],expected_claims=claims)
+            if call["model_binding_ref"]!=child["model_binding_ref"]:raise GatewayError("CAPABILITY_DENIED",403)
+            controls={k:v for k,v in controls.items() if k in {"discover_tools","load_tools","read_attachment","read_observation"}}
+            if call["budget_phase"]!="research" or call["stage"]!="child" or not call["task_binding"]:
+                raise GatewayError("CAPABILITY_DENIED",403)
         model_tools=payload["request"].get("tools",[])
         if len([t for t in model_tools if t["function"]["name"] not in controls])>8 or len(canonical(model_tools))>32768:
             raise GatewayError("TOOL_SCHEMA_BUDGET",429)
@@ -130,21 +137,30 @@ class ModelProxy:
         amount=estimate_mybot_request_tokens(request["messages"],request.get("tools"))
         final_amount=estimate_mybot_request_tokens(final["messages"],None)
         output=min(request.get("max_tokens") or request.get("max_completion_tokens") or model["parameters"]["max_output_tokens"],model["parameters"]["max_output_tokens"])
+        if call["budget_phase"]=="final":output=min(output,limits["final_output_tokens"])
         if call["task_binding"]:
             ctrl=controller(claims)
             ctrl.authorize_tool_binding(self.binding(claims,call["task_binding"]))
-        if call["budget_phase"]=="research":
+        if call["budget_phase"]=="research" and not claims.get("child_id"):
             budget_limits=TurnBudgetLimits(**{k:v for k,v in limits.items() if k in TurnBudgetLimits.__dataclass_fields__})
             self.ledger.observe_final_projection(controller(claims),execution_id=claims["execution_id"],
                 model_key=model["model"],final_input_tokens=max(amount,final_amount),limits=budget_limits,frozen_pricing=pricing)
-        elif call["stage"] not in {"final","context_compaction"}:
+        elif not claims.get("child_id") and call["stage"] not in {"final","context_compaction"}:
             raise GatewayError("CAPABILITY_DENIED",403)
         if amount>model["parameters"]["max_input_tokens"] or final_amount>model["parameters"]["max_input_tokens"]:
             raise GatewayError("MODEL_WINDOW_EXCEEDED",429)
+        if claims.get("child_id"):limits=self.store.root_limits(claims)
         return payload,model,limits,request,amount,final_amount,output,pricing
 
     @staticmethod
     def binding(claims,wire):
+        if claims.get("child_id"):
+            from invstbot_api.harness.children import ChildStore
+            with transaction_scope() as conn:
+                row=ChildStore.guard(conn,claims["execution_id"],expected_claims=claims)
+            if wire!={k:row[k] for k in ("task_id","task_revision","task_state_version")}:
+                raise GatewayError("CHILD_TASK_INVALID",403)
+            return {**wire,"run_id":row["run_id"],"plan_version":row["plan_version"],"fencing_token":row["parent_fencing_token"]}
         return {**wire,"run_id":int(claims["run_id"]),"plan_version":claims["plan_version"],"fencing_token":claims["fencing_token"]}
 
     def _render_images(self,claims,request):
@@ -158,6 +174,15 @@ class ModelProxy:
                 if not mime: raise GatewayError("IMAGE_FORMAT_UNSUPPORTED",422)
                 message["content"][i]={"type":"image_url","image_url":{"url":"data:"+mime+";base64,"+base64.b64encode(raw).decode()}}
         return request
+
+    def remaining(self,claims,limits,final=False):
+        seconds=TurnBudget(controller(claims),limits=limits).remaining_seconds(final=final)
+        if claims.get("child_id"):
+            from invstbot_api.harness.children import ChildStore
+            from app.time_semantics import parse_timestamp,utc_now
+            with transaction_scope() as conn:row=ChildStore.guard(conn,claims["execution_id"],expected_claims=claims)
+            seconds=min(seconds,(min(parse_timestamp(row["active_deadline"]),parse_timestamp(row["absolute_expires_at"]))-utc_now()).total_seconds())
+        return seconds
 
     async def start(self,claims,call):
         validate("ModelCall",call)
@@ -215,10 +240,10 @@ class ModelProxy:
             ticket=await asyncio.to_thread(self.ledger.reserve,ctrl,http_attempt_id=attempt,model_step_id=call["model_step_id"],model_call_id=call["model_call_id"],execution_id=claims["execution_id"],request_sha256=digest({k:v for k,v in call.items() if k not in {"permit_id","nonce"}}),model_key=model["model"],input_tokens=amount,max_output_tokens=output,final_input_tokens=final_amount,budget_phase=call["budget_phase"],stage=call["stage"],limits=budget_limits,frozen_pricing=pricing)
             registered=True
             request.pop("max_completion_tokens",None);request["max_tokens"]=ticket["reserved_output"]
-            timeout=await asyncio.to_thread(lambda:TurnBudget(ctrl,limits=budget_limits).remaining_seconds(final=call["budget_phase"]=="final"))
+            timeout=await asyncio.to_thread(lambda:self.remaining(claims,budget_limits,call["budget_phase"]=="final"))
             if timeout<=0: raise GatewayError("BUDGET_EXHAUSTED",429)
             prepared=await self.provider.prepare(claims,model,request) if hasattr(self.provider,"prepare") else None
-            timeout=await asyncio.to_thread(lambda:TurnBudget(ctrl,limits=budget_limits).remaining_seconds(final=call["budget_phase"]=="final"))
+            timeout=await asyncio.to_thread(lambda:self.remaining(claims,budget_limits,call["budget_phase"]=="final"))
             if timeout<=0:raise GatewayError("BUDGET_EXHAUSTED",429)
             if not await asyncio.to_thread(self.ledger.begin_send,ctrl,attempt):raise GatewayError("ATTEMPT_ALREADY_SENT")
             sent=True
