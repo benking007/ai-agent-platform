@@ -6,7 +6,6 @@ cannot publish a partially refreshed batch or silently renew old observations.
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
-import uuid
 import re
 import time
 
@@ -65,17 +64,10 @@ def collect(kind,symbols,*,call=None,clock=None):
     captured=time.time()
     for symbol,row in by_symbol.items():
         store.realtime_value(product,roles[symbol],row,current,session,intraday)
-    stamp=datetime.fromtimestamp(captured,timezone.utc).isoformat();identities=[]
-    conn=store.get_connection()
-    try:
-        conn.execute('BEGIN')
-        for symbol in requested:
-            identities.append(store.save_snapshot(dataset,symbol,session,session,[by_symbol[symbol]],
-                              conn=conn,commit=False,captured_at=stamp))
-        conn.commit()
-    except BaseException:
-        conn.rollback();raise
-    finally:conn.close()
+    stamp=store.snapshot_timestamp(datetime.fromtimestamp(captured,timezone.utc).isoformat())
+    captured=datetime.fromisoformat(stamp).timestamp()
+    identities=store.save_snapshots([{'dataset':dataset,'subject':symbol,'start':session,'end':session,
+                                     'rows':[by_symbol[symbol]]} for symbol in requested],captured_at=stamp)
     return {'quality':{'status':'ready','complete':True,'row_count':len(raw),'verified_empty':False,
             'coverage_start':session,'coverage_end':session,'source':'tushare:'+store.DATASETS[dataset][0],
             'method_version':VERSION,'observed_at':captured,
@@ -84,6 +76,40 @@ def collect(kind,symbols,*,call=None,clock=None):
 
 
 FEED_DATASETS={'rt_stock':'rt_feed_stock','rt_index':'rt_feed_index','rt_industry':'rt_feed_industry'}
+
+
+def _fingerprint(value):
+    return hashlib.sha256(json.dumps(value,sort_keys=True,ensure_ascii=False,allow_nan=False,default=str).encode()).hexdigest()
+
+
+def _closed_feed(dataset,session,valid,audit):
+    """Reuse an unchanged closed-session generation without renewing its time.
+
+    Read the ledger and every published quote in one read-only transaction. A
+    missing/corrupt member is repaired by the next atomic publication, rather
+    than trusting the aggregate fingerprint while leaving an unreadable feed.
+    """
+    conn=store.get_connection()
+    try:
+        store.begin_snapshot_read(conn)
+        cur=conn.cursor()
+        cur.execute('SELECT snapshot_id,captured_at,start_date,end_date FROM open_market_snapshot '
+                    'WHERE dataset=%s AND subject=%s ORDER BY captured_at DESC,snapshot_id DESC LIMIT 1',
+                    (FEED_DATASETS[dataset],'*'))
+        header=cur.fetchone()
+        if not header or store.iso(header['start_date'])!=session or store.iso(header['end_date'])!=session:return None
+        rows=store.snapshot(FEED_DATASETS[dataset],'*',session,session,connection=conn)
+        if len(rows)!=1 or rows[0].get('content_sha256')!=audit['content_sha256'] or rows[0].get('methodVersion')!=VERSION:return None
+        symbols=sorted(valid)
+        for index in range(0,len(symbols),2000):
+            current=latest_quotes(dataset,symbols[index:index+2000],connection=conn)
+            if any(_fingerprint(current[symbol])!=_fingerprint(valid[symbol]) for symbol in current):return None
+        observed=datetime.fromisoformat(str(header['captured_at']).replace('Z','+00:00'))
+        if observed.tzinfo is None:observed=observed.replace(tzinfo=timezone.utc)
+        return header['snapshot_id'],observed.timestamp()
+    except store.ProductUnavailable:
+        return None
+    finally:conn.close()
 
 
 def collect_feed(kind,*,call=None,clock=None):
@@ -116,31 +142,24 @@ def collect_feed(kind,*,call=None,clock=None):
             issues[symbol]='invalid_or_expired_source_tick';continue
         valid[symbol]=raw
     if not valid:raise store.ProductUnavailable('Whole feed has no governed quotes')
-    observed=datetime.fromtimestamp(captured,timezone.utc).isoformat()
+    observed=store.snapshot_timestamp(datetime.fromtimestamp(captured,timezone.utc).isoformat())
+    captured=datetime.fromisoformat(observed).timestamp()
     audit={'methodVersion':VERSION,'providerRowCount':len(rows),'expectedScopes':len(roles),'coveredScopes':len(valid),
            'missingScopes':len(issues),'expectedSymbolsHash':hashlib.sha256(','.join(sorted(roles)).encode()).hexdigest(),
            'coveredSymbolsHash':hashlib.sha256(','.join(sorted(valid)).encode()).hexdigest(),
            'missingSymbolsHash':hashlib.sha256(','.join(sorted(issues)).encode()).hexdigest(),
            'issuesSample':dict(list(issues.items())[:50]),'providerUnmatchedCount':len(set(source)-set(roles)),
-           'observed_at':captured}
-    conn=store.get_connection()
-    try:
-        conn.execute('BEGIN');cur=conn.cursor();facts=[];headers=[];meta=[]
-        for symbol,raw in valid.items():
-            identity=uuid.uuid4().hex;payload=json.dumps(raw,sort_keys=True,ensure_ascii=False,allow_nan=False)
-            key=hashlib.sha256(('0:'+payload).encode()).hexdigest()
-            digest=hashlib.sha256((identity+'\n'+key+'\n'+payload).encode()).hexdigest()
-            facts.append((identity,key,payload,digest));headers.append((identity,dataset,symbol,session,session,observed,1,'tushare'))
-            meta.append((identity,store.DATASETS[dataset][0],json.dumps(store.DATASET_UNITS.get(dataset,{})),json.dumps({'scope':symbol,'complete_provider_observation':True,'historical_point_in_time':False,'batch_method':VERSION}),'market-snapshot-v1'))
-        for index in range(0,len(headers),BATCH_SIZE):
-            cur.executemany('INSERT INTO open_market_record(snapshot_id,record_key,payload,payload_hash) VALUES(%s,%s,%s,%s)',facts[index:index+BATCH_SIZE])
-            cur.executemany('INSERT INTO open_market_snapshot(snapshot_id,dataset,subject,start_date,end_date,captured_at,row_count,provider) VALUES(%s,%s,%s,%s,%s,%s,%s,%s)',headers[index:index+BATCH_SIZE])
-            cur.executemany('INSERT INTO open_market_snapshot_meta(snapshot_id,provider_api,unit_spec,coverage_spec,schema_version) VALUES(%s,%s,%s,%s,%s)',meta[index:index+BATCH_SIZE])
-        generation=store.save_snapshot(FEED_DATASETS[dataset],'*',session,session,[audit],conn=conn,commit=False,captured_at=observed)
-        conn.commit()
-    except BaseException:
-        conn.rollback();raise
-    finally:conn.close()
+           'quotes_sha256':_fingerprint([[symbol,valid[symbol]] for symbol in sorted(valid)])}
+    audit['content_sha256']=_fingerprint(audit)
+    reused=_closed_feed(dataset,session,valid,audit) if not intraday else None
+    if reused:
+        generation,captured=reused
+    else:
+        audit['observed_at']=captured
+        entries=[{'dataset':dataset,'subject':symbol,'start':session,'end':session,'rows':[raw]}
+                 for symbol,raw in sorted(valid.items())]
+        entries.append({'dataset':FEED_DATASETS[dataset],'subject':'*','start':session,'end':session,'rows':[audit]})
+        generation=store.save_snapshots(entries,captured_at=observed)[-1]
     return {'quality':{'status':'partial' if issues else 'ready','complete':not issues,'row_count':len(valid),'verified_empty':False,
             'coverage_start':session,'coverage_end':session,'source':'tushare:'+store.DATASETS[dataset][0],
             'method_version':VERSION,'observed_at':captured,'snapshot_id':generation,
@@ -161,11 +180,13 @@ def _feed_generation(conn,dataset,now):
     return header['captured_at']
 
 
-def latest_quotes(dataset,symbols):
+def latest_quotes(dataset,symbols,*,connection=None):
     """Read every requested latest member and its checksum with bounded SQL."""
     if dataset not in {x[0] for x in KINDS.values()} or not 1<=len(symbols)<=2000 or len(set(symbols))!=len(symbols):raise ValueError('Invalid realtime reader scope')
-    conn=store.get_connection();result={};now=time.time()
+    owned=connection is None
+    conn=connection or store.get_connection();result={};now=time.time()
     try:
+        if owned:store.begin_snapshot_read(conn)
         generation=_feed_generation(conn,dataset,now)
         for index in range(0,len(symbols),400):
             wanted=symbols[index:index+400];marks=','.join(['%s']*len(wanted));cur=conn.cursor()
@@ -193,4 +214,5 @@ def latest_quotes(dataset,symbols):
                 result[symbol]=payload
             if seen!=set(identities):raise store.ProductUnavailable('Missing shared realtime payload')
         return result
-    finally:conn.close()
+    finally:
+        if owned:conn.close()

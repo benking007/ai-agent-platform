@@ -31,6 +31,27 @@ def quote(symbol='000001.SZ',seconds=0):
     return dict(ts_code=symbol,trade_time=now.isoformat(),pre_close=10,close=11,open=10,high=12,low=9,vol=200,amount=2000)
 
 
+class InterceptConnection:
+    def __init__(self,inner,hook):self.inner=inner;self.hook=hook
+    def cursor(self):
+        inner=self.inner.cursor();hook=self.hook
+        class Cursor:
+            def execute(self,sql,params=None):
+                hook(sql,params,False)
+                return inner.execute(sql,params)
+            def executemany(self,sql,params):
+                params=list(params);hook(sql,params,True)
+                return inner.executemany(sql,params)
+            def __getattr__(self,name):return getattr(inner,name)
+        return Cursor()
+    def __getattr__(self,name):return getattr(self.inner,name)
+
+
+def intercept_writes(monkeypatch,hook):
+    original=store.get_connection
+    monkeypatch.setattr(store,'get_connection',lambda:InterceptConnection(original(),hook))
+
+
 def test_exact_batch_clock_and_industry_reuse_local_payload(source):
     _,path=source
     calls=[]
@@ -64,13 +85,13 @@ def test_sql_failure_on_second_member_rolls_back_first(source,monkeypatch):
     _,path=source
     with closing(get_connection(db_path=path)) as conn:
         conn.execute("INSERT INTO core_instruments VALUES(20,'600519.SH','600519','茅台','SH','equity','active',0,'CNY','L')");conn.commit()
-    original=store.save_snapshot;count=0
-    def fail(*args,**kwargs):
+    monkeypatch.setattr(store,'RECORD_INSERT_BATCH',1);count=0
+    def fail(sql,params,many):
         nonlocal count
-        count+=1
-        if count==2:raise RuntimeError('simulated SQL write failure')
-        return original(*args,**kwargs)
-    monkeypatch.setattr(store,'save_snapshot',fail)
+        if sql.startswith('INSERT INTO open_market_record'):
+            count+=1
+            if count==2:raise RuntimeError('simulated SQL write failure')
+    intercept_writes(monkeypatch,fail)
     with pytest.raises(RuntimeError):rt.collect('a','000001.SZ,600519.SH',call=lambda *a,**k:[quote(),quote('600519.SH')],clock=clock())
     with closing(get_connection(db_path=path)) as conn:
         assert conn.execute('SELECT COUNT(*) AS n FROM open_market_snapshot').fetchone()['n']==0
@@ -139,11 +160,11 @@ def test_full_feed_all_governed_roles_ready_and_true_expiry(source):
 
 
 def test_feed_ledger_write_failure_rolls_back_every_fresh_role(source,monkeypatch):
-    original=store.save_snapshot
-    def fail(dataset,*a,**k):
-        if dataset.startswith('rt_feed'):raise RuntimeError('ledger SQL failure')
-        return original(dataset,*a,**k)
-    monkeypatch.setattr(store,'save_snapshot',fail)
+    import json
+    def fail(sql,params,many):
+        if sql.startswith('INSERT INTO open_market_snapshot_meta') and any(json.loads(row[3])['scope']=='*' for row in params):
+            raise RuntimeError('ledger SQL failure')
+    intercept_writes(monkeypatch,fail)
     with pytest.raises(RuntimeError):rt.collect_feed('a',call=lambda *a,**k:[quote()],clock=clock())
     _,path=source
     with closing(get_connection(db_path=path)) as conn:
@@ -168,7 +189,7 @@ def test_aged_member_tick_is_served_alongside_fresh_member(source,monkeypatch):
     assert client.get(endpoint,params={'codes':'600519.SH'}).status_code==200
 
 
-def test_realtime_retention_removes_expired_generations_only(source):
+def test_same_session_replaces_quotes_and_ledger_instead_of_adding_generations(source):
     _,path=source
     rt.collect_feed('a',call=lambda *a,**k:[quote()],clock=clock())
     store.save_snapshot('stock_names','000001.SZ','2000-01-01','2026-11-06',[])
@@ -176,9 +197,9 @@ def test_realtime_retention_removes_expired_generations_only(source):
         conn.execute('UPDATE open_market_snapshot SET captured_at=%s',((datetime.now(timezone.utc)-timedelta(seconds=400)).isoformat(),));conn.commit()
     rt.collect_feed('a',call=lambda *a,**k:[quote()],clock=clock())
     with closing(get_connection(db_path=path)) as conn:
-        assert conn.execute("SELECT COUNT(*) AS n FROM open_market_snapshot WHERE dataset IN ('rt_stock','rt_feed_stock')").fetchone()['n']==4
+        assert conn.execute("SELECT COUNT(*) AS n FROM open_market_snapshot WHERE dataset IN ('rt_stock','rt_feed_stock')").fetchone()['n']==2
         assert conn.execute("SELECT COUNT(*) AS n FROM open_market_snapshot WHERE dataset='stock_names'").fetchone()['n']==1
-        assert conn.execute('SELECT COUNT(*) AS n FROM open_market_record').fetchone()['n']==4
+        assert conn.execute('SELECT COUNT(*) AS n FROM open_market_record').fetchone()['n']==2
 
 
 def test_validation_uses_clock_after_network_response(source,monkeypatch):
@@ -195,3 +216,76 @@ def test_reader_checks_sql_payload_budget_before_materializing_rows(source,monke
     monkeypatch.setattr(rt,'MAX_READ_BYTES',40)
     with pytest.raises(store.ProductUnavailable,match='bounded'):
         rt.latest_quotes('rt_stock',['000001.SZ'])
+
+
+def test_realtime_changes_replace_one_daily_slot_and_keep_other_sessions(source,monkeypatch):
+    _,path=source
+    current,session,_=clock()
+    base=quote()
+    first=rt.collect_feed('a',call=lambda *a,**k:[base],clock=(current,session,True))['quality']
+    changed={**base,'close':12}
+    second=rt.collect_feed('a',call=lambda *a,**k:[changed],clock=(current,session,True))['quality']
+    assert first['snapshot_id']==second['snapshot_id']
+    assert rt.latest_quotes('rt_stock',['000001.SZ'])['000001.SZ']['close']==12
+    following=current+timedelta(days=1)
+    rt.collect_feed('a',call=lambda *a,**k:[{**changed,'trade_time':following.isoformat()}],clock=(following,following.date().isoformat(),True))
+    with closing(get_connection(db_path=path)) as conn:
+        assert conn.execute('SELECT COUNT(*) AS n FROM open_market_snapshot').fetchone()['n']==4
+        assert conn.execute('SELECT COUNT(*) AS n FROM open_market_record').fetchone()['n']==4
+        assert store.snapshot('rt_stock','000001.SZ',session,session,connection=conn)[0]['close']==12
+
+
+def test_unchanged_closed_session_does_not_rewrite_or_renew_observation(source,monkeypatch):
+    current,session,_=clock();closed=(current,session,False);raw=quote()
+    first=rt.collect_feed('a',call=lambda *a,**k:[raw],clock=closed)['quality']
+    def unexpected(*a,**k):raise AssertionError('unchanged closed feed must not write')
+    monkeypatch.setattr(store,'save_snapshots',unexpected)
+    original=rt.time.time
+    monkeypatch.setattr(rt.time,'time',lambda:original()+60)
+    second=rt.collect_feed('a',call=lambda *a,**k:[raw],clock=closed)['quality']
+    assert second['snapshot_id']==first['snapshot_id']
+    assert second['observed_at']==first['observed_at']
+    assert rt.latest_quotes('rt_stock',['000001.SZ'])['000001.SZ']==raw
+
+
+def test_closed_session_correction_updates_the_same_slot(source,monkeypatch):
+    current,session,_=clock();closed=(current,session,False);raw=quote()
+    first=rt.collect_feed('a',call=lambda *a,**k:[raw],clock=closed)['quality']
+    original=rt.time.time
+    monkeypatch.setattr(rt.time,'time',lambda:original()+1)
+    second=rt.collect_feed('a',call=lambda *a,**k:[{**raw,'close':12}],clock=closed)['quality']
+    assert second['snapshot_id']==first['snapshot_id']
+    assert second['observed_at']>first['observed_at']
+    assert rt.latest_quotes('rt_stock',['000001.SZ'])['000001.SZ']['close']==12
+
+
+def test_closed_session_unchanged_fingerprint_repairs_a_corrupt_member(source):
+    _,path=source;current,session,_=clock();closed=(current,session,False);raw=quote()
+    rt.collect_feed('a',call=lambda *a,**k:[raw],clock=closed)
+    with closing(get_connection(db_path=path)) as conn:
+        conn.execute("UPDATE open_market_record SET payload='{}' WHERE snapshot_id IN (SELECT snapshot_id FROM open_market_snapshot WHERE dataset='rt_stock')");conn.commit()
+    rt.collect_feed('a',call=lambda *a,**k:[raw],clock=closed)
+    assert rt.latest_quotes('rt_stock',['000001.SZ'])['000001.SZ']==raw
+
+
+def test_rejected_feed_update_preserves_the_previously_committed_generation(source,monkeypatch):
+    raw=quote()
+    rt.collect_feed('a',call=lambda *a,**k:[raw],clock=clock())
+    def fail(sql,params,many):
+        if sql.startswith('INSERT INTO open_market_snapshot_meta'):raise RuntimeError('simulated manifest failure')
+    intercept_writes(monkeypatch,fail)
+    with pytest.raises(RuntimeError):rt.collect_feed('a',call=lambda *a,**k:[{**raw,'close':12}],clock=clock())
+    assert rt.latest_quotes('rt_stock',['000001.SZ'])['000001.SZ']==raw
+
+
+def test_whole_feed_uses_bounded_batch_writes_for_five_thousand_symbols(source,monkeypatch):
+    roles={f'{number:06d}.SZ':dict(symbol=f'{number:06d}.SZ',code=f'{number:06d}',name='测试',market='SZ') for number in range(5000)}
+    monkeypatch.setattr(rt,'governed',lambda kind:roles)
+    raw=quote();rows=[{**raw,'ts_code':symbol} for symbol in roles]
+    counts={'execute':0,'executemany':0}
+    def count(sql,params,many):counts['executemany' if many else 'execute']+=1
+    intercept_writes(monkeypatch,count)
+    quality=rt.collect_feed('a',call=lambda *a,**k:rows,clock=clock())['quality']
+    assert quality['covered_scopes']==5000 and quality['complete']
+    # Header locks and each table's writes are chunked, not 5,000 per-symbol SQL calls.
+    assert counts['execute']<100 and counts['executemany']<100

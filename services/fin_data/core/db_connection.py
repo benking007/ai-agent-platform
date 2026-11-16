@@ -175,6 +175,8 @@ def _adapt_sql(sql: str, for_mysql: bool) -> str:
     字面 `%` 的转义依赖是否绑定参数，由 _escape_mysql_percent 在执行时处理。
     """
     if for_mysql:
+        if re.fullmatch(r"\s*SET\s+TRANSACTION\s+ISOLATION\s+LEVEL\s+(?:REPEATABLE\s+READ|READ\s+COMMITTED|READ\s+UNCOMMITTED|SERIALIZABLE)\s*;?\s*", sql, flags=re.IGNORECASE):
+            return sql
         # READ is also a legacy column name. Transaction characteristics are
         # SQL grammar, so they must bypass identifier quoting as whole fixed
         # statements; SELECT read still receives its required backticks.

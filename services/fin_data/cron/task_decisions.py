@@ -16,6 +16,7 @@ COLLECTOR_OWNED_BUILTINS = frozenset({
     "rt_a_stock_feed",
     "rt_index_feed",
     "rt_industry_feed",
+    "rt_cls_concept_feed",
     "rt_stock_moneyflow",
     "rt_sz_etf_iopv",
     "eod_daily_screens",

@@ -1,9 +1,9 @@
 """Builtin cron for the 35 market-snapshot products. Import-safe."""
 from __future__ import annotations
 
-# Read path does not expire a watermark, but prune keeps only the latest
-# snapshot per dataset+subject and deletes anything older than 48 hours.
-# Every expression below fires daily, so the gap is 24 hours.
+# Reads do not expire a watermark. Compaction removes only versions superseded
+# by verified replacements, never the only copy of a business date.
+# Long trade-date histories refresh a correction tail after initial backfill.
 INCREMENTAL_MARKET_DAYS = 31
 HISTORY_DAYS = 3660
 PRUNE_SECONDS = 48 * 3600

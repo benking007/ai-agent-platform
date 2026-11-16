@@ -213,6 +213,7 @@ SOURCE_COMMANDS = {
     "ifund_extended_products": [_PYTHON, "scripts/run_ifund_open_sync.py", "--kind", "extended"],
     "open_market_prune_daily": [
         _PYTHON, "scripts/open_market_runtime.py", "prune", "--max-age-hours", "48", "--keep-latest", "1",
+        "--batches", "12", "--max-seconds", "5",
     ],
     "compat_diagnostics_prune": [
         _PYTHON, "../fin_data_compat/scripts/manage.py", "prune-diagnostics", "--days", "30",
@@ -643,7 +644,7 @@ BUILTIN_CRON_TASKS = {
         "enabled": 1,
     },
     "open_market_prune_daily": {
-        "label": "开放平台-已被新快照覆盖的旧版本与权威表冗余JSON清理（每日 03:30）",
+        "label": "开放平台-已被验证替代的重复快照分批压缩（每日 03:30，保留唯一历史）",
         "cron_expr": "30 3 * * *",
         "enabled": 1,
     },

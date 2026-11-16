@@ -32,7 +32,8 @@ class _CountingConnection:
                 return cur.execute(sql,params)
 
             def executemany(self,sql,params):
-                params=list(params);calls['executemany'].append(len(params))
+                params=list(params)
+                if sql.startswith('INSERT INTO open_market_record'):calls['executemany'].append(len(params))
                 return cur.executemany(sql,params)
 
             def __getattr__(self,name):
@@ -67,7 +68,7 @@ def test_failed_batch_rolls_back_the_whole_snapshot(source,monkeypatch):
 
             class Cursor:
                 def executemany(self,sql,params):
-                    if len(calls['executemany'])==1:raise RuntimeError('connection lost')
+                    if sql.startswith('INSERT INTO open_market_record') and len(calls['executemany'])==1:raise RuntimeError('connection lost')
                     return inner.executemany(sql,params)
 
                 def __getattr__(self,name):

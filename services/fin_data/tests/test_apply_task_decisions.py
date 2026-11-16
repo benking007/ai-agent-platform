@@ -24,6 +24,7 @@ def db(tmp_path, monkeypatch):
     conn.executescript(_SQLITE_OPS_DDL)
     rows = [
         ("rt_a_stock_feed", "*/2 9-11,13-15 * * 0-4", 1),
+        ("rt_cls_concept_feed", "*/3 9-11,13-15 * * 0-4", 1),
         ("supp_esg_093", "0 17 * * 0-4", 1),
         ("a_stock_basic", "10 16 * * 0-4", 1),
         ("hsgt_daily", "20 8 * * 0-4", 0),
@@ -81,7 +82,7 @@ def test_default_run_prints_the_plan_and_writes_nothing(db, capsys):
     plan = json.loads(capsys.readouterr().out)
     assert _state(db) == before
     assert {t["source_id"] for t in plan["disable"]["cron_tasks"]} == {
-        "rt_a_stock_feed", "supp_esg_093", "a_stock_basic", "tushare_announcements_daily",
+        "rt_a_stock_feed", "rt_cls_concept_feed", "supp_esg_093", "a_stock_basic", "tushare_announcements_daily",
     }
     assert [d["definition_key"] for d in plan["disable"]["retire_definitions"]] == ["a_eod_bundle"]
     assert [t["source_id"] for t in plan["unknown_source_rows"]] == ["mystery_job"]
@@ -98,6 +99,7 @@ def test_disable_then_activate_follows_the_d4_order(db):
     assert decisions.main(["--db-path", db, "--apply", "--phase", "disable"]) == 0
     tasks, defs = _state(db)
     assert tasks["a_stock_basic"][0] == 0 and tasks["rt_a_stock_feed"][0] == 0
+    assert tasks["rt_cls_concept_feed"][0] == 0
     assert tasks["ths_flash"][0] == 1
     assert defs["a_eod_bundle"] == ("registered", 0)
     assert decisions.main(["--db-path", db, "--apply", "--phase", "activate"]) == 0

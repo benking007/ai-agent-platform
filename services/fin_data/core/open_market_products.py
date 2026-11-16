@@ -217,62 +217,41 @@ def initialize(conn=None):
         cur=conn.cursor();cur.execute('SHOW COLUMNS FROM open_market_record' if is_mysql() else 'PRAGMA table_info(open_market_record)')
         columns={dict(row).get('Field',dict(row).get('name')) for row in cur.fetchall()}
         if 'payload_hash' not in columns:conn.execute('ALTER TABLE open_market_record ADD COLUMN payload_hash VARCHAR(64)')
+        if is_mysql():
+            cur.execute('SHOW INDEX FROM open_market_snapshot')
+            indexes={}
+            for raw in cur.fetchall():
+                row=dict(raw)
+                indexes.setdefault(row['Key_name'],[]).append((row['Seq_in_index'],row['Column_name']))
+            ready=any(tuple(column for _,column in sorted(parts))[:3]==('dataset','subject','captured_at') for parts in indexes.values())
+        else:
+            cur.execute('PRAGMA index_list(open_market_snapshot)')
+            ready=False
+            for raw in cur.fetchall():
+                name=dict(raw)['name'].replace('"','""')
+                other=conn.cursor();other.execute('PRAGMA index_info("'+name+'")')
+                ready=ready or tuple(dict(row)['name'] for row in other.fetchall())[:3]==('dataset','subject','captured_at')
+        if not ready:
+            conn.execute('CREATE INDEX idx_open_market_snapshot_query ON open_market_snapshot(dataset,subject,captured_at)')
         conn.commit()
     finally:
         if owned:conn.close()
 
 
-def save_snapshot(dataset, subject, start, end, rows, *, provider='tushare', conn=None, commit=True, captured_at=None, metadata_only=False):
-    """Atomically publish a complete, independently collected source result.
+from core.open_market_writer import begin_snapshot_read, snapshot_timestamp
 
-    When ``metadata_only=True`` (datasets backed by canonical ``market_*`` /
-    ``mirror_*`` tables), only the watermark header is added. Existing JSON rows
-    stay. A later read uses the newest snapshot whose window contains the date,
-    so publishing that date again replaces the value served for it.
-    """
-    if dataset not in DATASETS or len(rows)>200000 or iso(start)>iso(end):raise ValueError('Invalid snapshot')
-    if provider!=expected_provider(dataset):raise ValueError('Only reviewed provider facts are accepted')
-    encoded={};encoded_bytes=0
-    for row in rows:
-        if not isinstance(row,dict):raise ValueError('Expected provider objects')
-        raw=json.dumps(row,sort_keys=True,ensure_ascii=False,allow_nan=False,default=str)
-        encoded_bytes+=len(raw.encode())
-        if len(raw)>200000 or encoded_bytes>MAX_SNAPSHOT_BYTES:raise ValueError('Source snapshot exceeds bounded size')
-        encoded[hashlib.sha256((str(len(encoded))+':'+raw).encode()).hexdigest()]=raw
-    identity=uuid.uuid4().hex
-    if not commit and conn is None:raise ValueError('External transaction requires a connection')
-    owned=conn is None;conn=conn or get_connection()
-    try:
-        if commit:conn.execute('BEGIN')
-        cur=conn.cursor()
-        if not metadata_only:
-            batch=[]
-            for key,payload in encoded.items():
-                batch.append((identity,key,payload,hashlib.sha256((identity+'\n'+key+'\n'+payload).encode()).hexdigest()))
-                if len(batch)>=RECORD_INSERT_BATCH:
-                    cur.executemany(RECORD_INSERT_SQL,batch);batch=[]
-            if batch:cur.executemany(RECORD_INSERT_SQL,batch)
-        cur.execute('INSERT INTO open_market_snapshot (snapshot_id,dataset,subject,start_date,end_date,captured_at,row_count,provider) VALUES (%s,%s,%s,%s,%s,%s,%s,%s)',
-                    (identity,dataset,subject,iso(start),iso(end),captured_at or datetime.now(timezone.utc).isoformat(),len(encoded),provider))
-        coverage_meta = {
-            'start': iso(start),
-            'end': iso(end),
-            'scope': subject,
-            'complete_provider_window': not dataset.startswith('issuer_event_'),
-            **({'complete_local_governed_announcement_catalog_window': True} if dataset.startswith('issuer_event_') else {}),
-            **({'storage_mode': 'canonical_watermark'} if metadata_only else {}),
-            'historical_point_in_time': False,
-        }
-        schema_ver = 'market-watermark-v1' if metadata_only else 'market-snapshot-v1'
-        cur.execute('INSERT INTO open_market_snapshot_meta (snapshot_id,provider_api,unit_spec,coverage_spec,schema_version) VALUES (%s,%s,%s,%s,%s)',
-                    (identity,DATASETS[dataset][0],json.dumps(DATASET_UNITS.get(dataset,{}),ensure_ascii=False),json.dumps(coverage_meta,ensure_ascii=False),schema_ver))
-        if commit:conn.commit()
-    except BaseException:
-        if commit:conn.rollback()
-        raise
-    finally:
-        if owned:conn.close()
-    return identity
+
+def save_snapshots(entries, *, conn=None, commit=True, captured_at=None):
+    """Publish immutable content-addressed windows or bounded realtime state."""
+    import sys
+    from core.open_market_writer import save_snapshots as publish
+    return publish(sys.modules[__name__], entries, conn=conn, commit=commit, captured_at=captured_at)
+
+
+def save_snapshot(dataset, subject, start, end, rows, *, provider='tushare', conn=None, commit=True, captured_at=None, metadata_only=False):
+    return save_snapshots([dict(dataset=dataset, subject=subject, start=start, end=end,
+                               rows=rows, provider=provider, metadata_only=metadata_only)],
+                          conn=conn, commit=commit, captured_at=captured_at)[0]
 
 
 # A snapshot that covers the whole request wins; otherwise the newest snapshot
@@ -345,65 +324,18 @@ def _is_watermark(cur, snapshot_id):
 
 
 def _assembled_history(cur, dataset, subject, start, end, field):
-    """Newest-first union of the snapshots that intersect the requested window.
-
-    A date is answered by the newest snapshot whose window contains it; older
-    snapshots only contribute dates no newer snapshot covers.
-    """
-    cur.execute('SELECT snapshot_id,row_count,provider,start_date,end_date FROM open_market_snapshot '
-                'WHERE dataset=%s AND subject=%s AND start_date<=%s AND end_date>=%s '
-                'ORDER BY captured_at DESC,snapshot_id DESC LIMIT '+str(MAX_ASSEMBLED_SNAPSHOTS+1),
-                (dataset,subject,iso(end),iso(start)))
-    headers=[dict(row) for row in cur.fetchall()]
-    if len(headers)>MAX_ASSEMBLED_SNAPSHOTS:raise ProductUnavailable('Requested history spans too many snapshots')
-    # Dates already answered by a newer snapshot. An empty window, or a date
-    # inside a window that has no row, stays open so older JSON can fill it.
-    covered=[];rows=[];attested=[];empty=[]
-    for header in headers:
-        if header['provider']!=expected_provider(dataset):continue
-        window=(iso(header['start_date']),iso(header['end_date']))
-        gaps=_uncovered(window,covered)
-        if not gaps:continue
-        try:piece=_snapshot_rows(cur,dataset,subject,header)
-        except ProductUnavailable as exc:
-            if 'Canonical authority missing attested watermark rows' not in str(exc):raise
-            continue
-        dated=[row for row in piece if _in_windows(row.get(field),gaps)]
-        if not dated:
-            if header['row_count']==0:empty.append(window)
-            continue
-        rows.extend(dated)
-        if len(rows)>MAX_ASSEMBLED_ROWS:raise ProductUnavailable('Requested history exceeds bounded size')
-        # A normal snapshot attests its whole window. A watermark attests only
-        # dates that have rows, so a gap in the canonical set does not hide older JSON.
-        if _is_watermark(cur,header['snapshot_id']):
-            held=[]
-            for row in dated:
-                try:day=iso(row.get(field))
-                except (TypeError,ValueError):continue
-                held.append((day,day))
-            covered=_merge_windows([*covered,*held])
-            attested.append(window)
-        else:
-            covered=_merge_windows([*covered,window])
-            attested.append(window)
-    # Continuity follows windows that actually stored a row. The tail may stop
-    # before the requested end. An empty window covers the request only when
-    # nothing older has a row, so a completed empty snapshot stays distinct
-    # from a date that was never collected.
-    def _inside(windows):
-        return _merge_windows([(max(a,iso(start)),min(b,iso(end))) for a,b in windows if a<=iso(end) and b>=iso(start)])
-    inside=_inside(attested)
-    if inside and inside[0][0]==iso(start) and len(inside)==1:return rows
-    blank=_inside(empty)
-    if not rows and blank and blank[0][0]==iso(start) and len(blank)==1:return []
-    raise ProductUnavailable('No complete source snapshot')
+    """Assemble newest facts using bounded keyset pages, not a 400-batch cap."""
+    import sys
+    from core.open_market_history import assemble
+    return assemble(sys.modules[__name__],cur,dataset,subject,start,end,field,
+                    page_size=MAX_ASSEMBLED_SNAPSHOTS,max_rows=MAX_ASSEMBLED_ROWS)
 
 
 def snapshot(dataset, subject, start, end, *, connection=None):
     owned=connection is None
     conn=connection or get_connection()
     try:
+        if owned:begin_snapshot_read(conn)
         cur=conn.cursor()
         cur.execute('SELECT snapshot_id,row_count,provider,start_date,end_date FROM open_market_snapshot WHERE dataset=%s AND subject=%s AND '+LATEST_WINDOW,
                     (dataset,subject,*latest_window_params(start,end)))
@@ -458,6 +390,7 @@ def verify_written_snapshot(snapshot_id, *, sample=VERIFY_SAMPLE_RECORDS, connec
     owned=connection is None
     conn=connection or get_connection()
     try:
+        if owned:begin_snapshot_read(conn)
         cur=conn.cursor()
         cur.execute('SELECT row_count FROM open_market_snapshot WHERE snapshot_id=%s',(snapshot_id,))
         header=cur.fetchone()
@@ -526,16 +459,11 @@ def _archive_rows(cur, dataset, subject, snap, gap, archive, field):
     return archive
 
 
-def prune_snapshots(*, max_age_hours=48, keep_latest=1, drop_canonical_records=True, conn=None, commit=True):
-    """Historical snapshots stay. This job no longer deletes or rewrites rows."""
-    if keep_latest < 1:
-        raise ValueError('keep_latest must be at least 1')
-    return {
-        'deleted_snapshots': 0,
-        'deleted_records': 0,
-        'converted_canonical_watermarks': 0,
-        'created_history_archives': 0,
-    }
+def prune_snapshots(*, max_age_hours=48, keep_latest=1, drop_canonical_records=True, conn=None, commit=True, **limits):
+    """Bounded compaction of superseded versions, never age-only data expiry."""
+    from core.open_market_retention import prune_snapshots as compact
+    return compact(max_age_hours=max_age_hours, keep_latest=keep_latest,
+                   drop_canonical_records=drop_canonical_records, conn=conn, commit=commit, **limits)
 
 
 def verified_payload(snapshot_id,row):

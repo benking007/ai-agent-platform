@@ -37,6 +37,12 @@ def test_sqlite_adaptation_only_changes_placeholders():
     )
 
 
+def test_consistent_snapshot_transaction_grammar_preserves_level_keyword():
+    sql = "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ"
+    assert db_connection._adapt_sql(sql, True) == sql
+    assert "`level`" in db_connection._adapt_sql("SELECT level FROM demo WHERE id=?", True)
+
+
 def test_date_ddl_type_is_not_quoted_like_an_identifier():
     sql='CREATE TABLE sample (`date` DATE NOT NULL, period_end DATE, value DOUBLE, PRIMARY KEY (`date`))'
     adapted=db_connection._adapt_sql(sql,True)

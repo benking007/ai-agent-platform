@@ -58,3 +58,23 @@ def test_newer_corrupt_scope_never_revives_old_generation_and_age_never_expires(
             conn.execute('UPDATE open_market_snapshot SET captured_at=%s WHERE snapshot_id=%s',(aged,row['snapshot_id']))
         conn.commit()
     assert c.memberships(['000001'])
+
+
+def test_cls_minute_refresh_updates_one_daily_population_instead_of_append(source):
+    _, path = source
+    first, _ = c.collect_plate('CLS80006', client=Publisher())
+
+    class Updated(Publisher):
+        def get(self, kind, code):
+            data, digest = super().get(kind, code)
+            if kind == 'stocks':
+                data['stocks'][0]['last_px'] = 12
+            return data, digest
+
+    second, _ = c.collect_plate('CLS80006', client=Updated())
+    assert second == first
+    with closing(get_connection(db_path=path)) as conn:
+        assert conn.execute("SELECT COUNT(*) AS n FROM open_market_snapshot WHERE dataset='cls_plate'").fetchone()['n'] == 1
+        assert conn.execute("SELECT COUNT(*) AS n FROM open_market_record WHERE snapshot_id=%s", (second,)).fetchone()['n'] == 2
+    body = c.query(130, dict(conceptType='cls', conceptCode='CLS80006', page=1, pageSize=1))
+    assert body['items'][0]['stockRealQuotes'][0]['currentPrice'] == 12

@@ -102,3 +102,9 @@ def test_disabled_builtin_takes_no_part_in_overlaps():
 def test_repository_schedules_every_collector_from_one_plane():
     report = inv.inventory()
     assert (report["collector_overlaps"], report["product_overlaps"]) == (0, 0)
+
+
+def test_cls_realtime_builtin_belongs_to_the_existing_collector():
+    from cron.task_decisions import disabled_builtin_reason
+
+    assert disabled_builtin_reason("rt_cls_concept_feed") == "D1: scheduled by the independent collector"

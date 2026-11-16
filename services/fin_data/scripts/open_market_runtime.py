@@ -102,6 +102,9 @@ def _require_main_table_reached(dataset, local_rows, end):
 def collect_market(dataset,subject,start,end):
     from crawl.crawl_open_market_products import collect
     if dataset in {'etf_daily','etf_factor'}:start='1990-01-01'
+    if dataset not in _MAIN_TABLE_OWNED:
+        from core.open_market_incremental import refresh_window
+        start,end=refresh_window(market,dataset,subject,start,end)
     is_canonical = dataset in market.CANONICAL_BACKED_DATASETS
     watermark_count = None
     snapshot_id = None
@@ -151,6 +154,8 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__);sub=parser.add_subparsers(dest='command',required=True)
     sub.add_parser('migrate')
     pr=sub.add_parser('prune');pr.add_argument('--max-age-hours',type=float,default=48.0);pr.add_argument('--keep-latest',type=int,default=1);pr.add_argument('--keep-canonical-records',action='store_true')
+    from scripts.open_market_prune import add_arguments
+    add_arguments(pr)
     cls=sub.add_parser('cls');cls.add_argument('--kind',choices=['membership','plate'],required=True);cls.add_argument('--scope',required=True)
     sub.add_parser('cls-universe')
     rf=sub.add_parser('rt-feed');rf.add_argument('--kind',choices=['a','index','industry'],required=True)
@@ -172,8 +177,11 @@ def main():
         with get_connection() as conn:market.initialize(conn);financial_migrate(conn);catalog_migrate(conn)
         print(json.dumps({'schemas_installed':['market-snapshot-v1','financial-archive-v1','announcement-catalog-v1']}));return
     elif args.command=='prune':
-        pruned=market.prune_snapshots(max_age_hours=args.max_age_hours,keep_latest=args.keep_latest,drop_canonical_records=not args.keep_canonical_records)
-        print(json.dumps({'prune':pruned},ensure_ascii=False,separators=(',',':')));return
+        from scripts.open_market_prune import run
+        pruned=run(args,market)
+        print(json.dumps({'prune':pruned},ensure_ascii=False,separators=(',',':')))
+        if pruned.get('blocked_reason'):raise SystemExit(1)
+        return
     elif args.command=='rt-feed':
         from core.open_market_realtime import collect_feed
         result=collect_feed(args.kind)

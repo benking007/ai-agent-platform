@@ -84,7 +84,7 @@ def market_source(tmp_path, monkeypatch):
         pass
 
 
-def test_market_realtime_generation_moves_to_the_archive(market_source):
+def test_market_realtime_keeps_one_latest_state_per_session(market_source):
     from core import open_market_realtime as rt
     now = datetime.now(ZONE)
     clock = lambda: (now, now.date().isoformat(), True)
@@ -97,11 +97,11 @@ def test_market_realtime_generation_moves_to_the_archive(market_source):
     rt.collect_feed('a', call=lambda *a, **k: quote(12), clock=clock())
 
     with closing(get_connection(db_path=market_source)) as conn:
-        archived = realtime_archive.read(conn, 'market_realtime:rt_stock', 0, 10**12)
-        assert len(archived) == 1
-        rows = archived[0]['rows']
-        assert {r['dataset'] for r in rows} == {'rt_stock', rt.FEED_DATASETS['rt_stock']}
-        assert [r['data']['close'] for r in rows if r['dataset'] == 'rt_stock'] == [11]
+        # This current-state publisher does not create an unbounded intraday
+        # archive; historical trading sessions have their own stable slots.
+        assert conn.execute("SELECT name FROM sqlite_master WHERE name='open_realtime_archive'").fetchone() is None
+        assert conn.execute('SELECT COUNT(*) AS n FROM open_market_snapshot').fetchone()['n'] == 2
+        assert conn.execute('SELECT COUNT(*) AS n FROM open_market_record').fetchone()['n'] == 2
         left = conn.execute("SELECT COUNT(*) AS n FROM open_market_snapshot WHERE captured_at=%s", (old,)).fetchone()['n']
         assert left == 0
     assert rt.latest_quotes('rt_stock', ['000001.SZ'])['000001.SZ']['close'] == 12

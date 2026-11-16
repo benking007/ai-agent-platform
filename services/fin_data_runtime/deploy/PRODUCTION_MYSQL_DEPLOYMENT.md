@@ -2,7 +2,9 @@
 
 > **适用版本**：`schemaVersion=6` / `mappingVersion=5`（全目录 **318 项** OpenAPI，含 A股/板块/指数/公募基金/宏观/产业链/期货/债券/现货 + 美股 `api-301..309` + 港股 `api-310..318`）  
 > **生产数据库**：MySQL 8.0+ / MariaDB 10.11+（`utf8mb4`）  
-> **核心存储原则**：权威表数据集（`a_daily`, `a_daily_basic`, `a_factor`, `hk_daily`, `industry_daily`, `etf_daily`, `etf_factor`）直接读取 `market_*` / `mirror_*` 权威表，在 `open_market_snapshot` 中仅写入轻量级水位头（`market-watermark-v1`），不在 `open_market_record` 中存储重复日线 JSON 副本。
+> 2026-11-16 快照优化与分批回收以 [存储压缩说明](../../fin_data/docs/open-market-storage-compaction-20261116.md) 为准：相同内容去重、实时每日状态、历史增量；48小时为压缩候选年龄，不能删除唯一历史，不保证旧JSON总量为0。
+
+> **核心存储原则**：权威数据集在主表完整就绪时仅发布轻量水位；ETF缺权威来源时仍需采集落库。旧JSON只在可证明被可信新版本完整替代时有界清理，不承诺立即清零，也不按年龄删除唯一历史。
 
 ---
 
@@ -249,7 +251,7 @@ npm ci && npm run build
 | | `fred_macro_daily` + 官方宏观/能源/期货 | `flow_macro_indicator`, `open_supplementary_batch/fact` | `api-190..201, 205, 209..216, 218..220, 286..289, 299` | `python3 -m open_products.remaining_worker collect` + `chain_worker lme` + `tail_worker weekly` | `45 8 * * *` |
 | **6. iFund 公募基金全集**<br>(交易日 20:00–22:00) | `ifund_base_sync` | `funds`, `fund_basic_ext`, `fund_types`, `fund_nav`, `fund_details`, `fund_holdings`, `fund_manager_tenure`, `fund_div_split`, `open_fund_base_watermark` | `api-232, 233, 235..237, 239, 245, 246, 249, 250, 256..258, 261` | `python3 -m app.open_data.product_worker collect --kind <base-*>` | `30 20 * * 1-5` |
 | | `ifund_extended_products` | `open_fund_product_batch/fact`, `open_fund_etf_*`, `open_fund_concept_*`, `open_fund_manager_directory*` | `api-142, 143, 223, 231, 234, 238, 240..244, 247, 248, 251..255, 259, 260, 262..274` | `python3 -m app.open_data.product_worker collect --kind <kind>`（由 `ifund-collector` 按 `collection-plan.json` 调度） | `0 21 * * 1-5` |
-| **7. 冗余快照与网关日志清理**<br>(每日凌晨 03:30–03:45) | `open_market_prune_daily` | `open_market_snapshot`, `open_market_snapshot_meta`, `open_market_record` | 自动清理 >48h 旧快照并将权威表快照转为轻量水位（`open_market_record` 日线冗余行保持 `0`） | `python3 scripts/open_market_runtime.py prune --max-age-hours 48 --keep-latest 1` | `30 3 * * *` |
+| **7. 冗余快照与网关日志清理**<br>(每日凌晨 03:30–03:45) | `open_market_prune_daily` | `open_market_snapshot`, `open_market_snapshot_meta`, `open_market_record` | 有界压缩被可信新版本完全覆盖的旧批次，保留唯一历史和水位依赖；按cursor接续 | `python3 scripts/open_market_runtime.py prune --max-age-hours 48 --keep-latest 1` | `30 3 * * *` |
 | | `compat_diagnostics_prune` | `financial_open_platform.request_diagnostics` | 清理 >30 天诊断明细，保留计费账本 | `python3 scripts/manage.py prune-diagnostics --days 30` | `45 3 * * *` |
 
 ---

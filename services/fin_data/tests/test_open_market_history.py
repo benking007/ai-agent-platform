@@ -41,7 +41,7 @@ def test_same_day_recollection_replaces_the_older_version(source):
     _save('market_moneyflow','*','2026-11-02','2026-11-02',[{'ts_code':'000001.SZ','trade_date':'20261102','net_mf_amount':1}],'2026-11-02T10:00:00+00:00')
     _save('market_moneyflow','*','2026-11-02','2026-11-02',[{'ts_code':'000001.SZ','trade_date':'20261102','net_mf_amount':2}],'2026-11-02T12:00:00+00:00')
     store.prune_snapshots(max_age_hours=0,keep_latest=1)
-    assert len(_headers(path,'market_moneyflow'))==2
+    assert len(_headers(path,'market_moneyflow'))==1
     assert store.snapshot('market_moneyflow','*','2026-11-02','2026-11-02')[0]['net_mf_amount']==2
 
 
@@ -79,7 +79,7 @@ def test_current_state_datasets_keep_only_the_newest_version(source):
     _save('stock_industry','000001.SZ','2020-01-01','2026-10-31',[{'ts_code':'000001.SZ','l1_name':'银行'}],OLD)
     _save('stock_industry','000001.SZ','2020-01-01','2026-11-01',[{'ts_code':'000001.SZ','l1_name':'金融'}],'2026-11-01T00:00:00+00:00')
     store.prune_snapshots(max_age_hours=0,keep_latest=1)
-    assert len(_headers(path,'stock_industry'))==2
+    assert len(_headers(path,'stock_industry'))==1
 
 
 def _bar(day, close):
