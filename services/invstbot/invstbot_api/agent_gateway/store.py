@@ -12,7 +12,7 @@ import uuid
 from app.db import get_conn, transaction_scope, _is_mysql_conn
 from app.mybot_harness_binding import get_execution_binding
 from .contract import canonical, controller, decode, digest, GatewayError, timestamp, validate, scoped_action_id
-from .ledger import _active_execution,validate_frozen_pricing,_json as pricing_json
+from .ledger import _active_execution,validate_frozen_pricing,_json as pricing_json,_transaction_retry
 
 
 class GatewayStore:
@@ -63,6 +63,7 @@ class GatewayStore:
             if row:
                 if row["sha256"] != sha or int(row["bot_id"]) != bid:
                     raise GatewayError("IDEMPOTENCY_CONFLICT")
+                self.assert_available(row)
                 return dict(row)
         ref = ref or "obj_" + uuid.uuid4().hex
         validate("Id", ref)
@@ -70,6 +71,7 @@ class GatewayStore:
         if old:
             if (old["user_id"],old["bot_id"],old["run_id"],old["kind"],old["revision"],old["sha256"]) != (uid,bid,rid,kind,revision,sha):
                 raise GatewayError("IDEMPOTENCY_CONFLICT")
+            self.assert_available(old)
             return dict(old)
         total = conn.execute("SELECT COUNT(*) AS n,COALESCE(SUM(bytes_count),0) AS b FROM invstbot_gateway_object WHERE user_id=? AND run_id=?", (uid, rid)).fetchone()
         if total["n"] >= self.max_run_objects or total["b"] + len(raw) > self.max_run_bytes:
@@ -83,10 +85,18 @@ class GatewayStore:
         return {"object_id":row["object_id"],"sha256":row["sha256"],"bytes":row["bytes_count"]}
 
     @staticmethod
+    def assert_available(row):
+        from invstbot_api.retention import RETIRED_BODY
+        body=row['body']
+        if isinstance(body,bytes):body=body.decode('ascii',errors='ignore')
+        if isinstance(body,str) and body==RETIRED_BODY+row['sha256']:raise GatewayError('OBJECT_RETIRED',410)
+
+    @staticmethod
     def raw(row):
         # The legacy MysqlConnection wrapper decodes every bytes column as
         # UTF-8, including BLOB. Store ASCII base64 so binary/image hashes are
         # lossless without changing any shared DB adapter behavior.
+        GatewayStore.assert_available(row)
         try:raw=base64.b64decode(row["body"],validate=True)
         except (ValueError,TypeError,binascii.Error) as exc:raise GatewayError("OBJECT_INTEGRITY") from exc
         if len(raw)!=int(row["bytes_count"]) or hashlib.sha256(raw).hexdigest()!=row["sha256"]:
@@ -140,14 +150,16 @@ class GatewayStore:
             _owned(conn,int(user_id),int(bot_id),int(run_id),locking=True)
             return self.blob_ref(self._put(conn,int(user_id),int(bot_id),int(run_id),kind,bytes(raw),ref=ref,key=key))
 
+    @_transaction_retry
     def grant_ref(self, execution_id, ref, kind="snapshot"):
         with transaction_scope() as conn:
             execution = self.execution(conn,execution_id,locking=True)
-            row = conn.execute("SELECT * FROM invstbot_gateway_object WHERE object_id=?", (ref,)).fetchone()
+            row = conn.execute("SELECT * FROM invstbot_gateway_object WHERE object_id=?"+(' FOR UPDATE' if _is_mysql_conn(conn) else ''), (ref,)).fetchone()
             if not execution or not row or (row["user_id"],row["bot_id"]) != (execution["user_id"],execution["bot_id"]):
                 raise GatewayError("CAPABILITY_DENIED",403)
             if (kind == "snapshot") != row["kind"].startswith("snapshot:"):
                 raise GatewayError("SCHEMA_INVALID",422)
+            self.assert_available(row)
             conn.execute("INSERT OR IGNORE INTO invstbot_gateway_grant(execution_id,object_id,created_at) VALUES(?,?,?)",(execution_id,ref,timestamp()))
 
     def _get(self, conn, claims, ref):
@@ -350,8 +362,12 @@ class GatewayStore:
 
     def stream_events(self, call_key, after):
         with get_conn() as conn:
+            # Retired contexts are canonical JSON with this reserved key first.
+            # Read only its fixed prefix; SSE polling must never reload/parse a
+            # potentially large accumulated tool context on every heartbeat.
+            row=conn.execute("SELECT status,SUBSTR(context_json,1,32) AS context_prefix FROM invstbot_gateway_call WHERE call_key=?",(call_key,)).fetchone()
+            if row and row['context_prefix'].startswith('{"_body_retired_v1":true'):raise GatewayError('OBJECT_RETIRED',410)
             rows=conn.execute("SELECT payload_json FROM invstbot_gateway_stream WHERE call_key=? AND seq>? ORDER BY seq LIMIT 100",(call_key,after)).fetchall()
-            row=conn.execute("SELECT status FROM invstbot_gateway_call WHERE call_key=?",(call_key,)).fetchone()
             return [decode(r["payload_json"]) for r in rows],row["status"]
 
     def last_stream_seq(self,call_key):

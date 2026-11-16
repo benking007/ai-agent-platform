@@ -271,11 +271,12 @@ def _reserve_priced(snapshot, inp, out):
     return component(inp * snapshot["input_price"] / unit) + component(out * snapshot["output_price"] / unit)
 
 
-def _account_lock(conn, uid):
+def _account_lock(conn, uid, *, allow_missing=False):
     # Never INSERT IGNORE an already-existing account before taking its X lock.
     suffix = " FOR UPDATE" if _is_mysql_conn(conn) else ""
     row = conn.execute("SELECT balance,reserved FROM user_point_account WHERE user_id=?" + suffix, (uid,)).fetchone()
     if row is None:
+        if allow_missing:return None
         raise LedgerConflict("points account must exist before admission")
     return dict(row)
 
@@ -689,8 +690,12 @@ class ModelAttemptLedger:
             root = _state(conn, int(user_id), int(bot_id), int(run_id), locking=True)
             if root["phase"] not in {"completed", "partial", "failed", "cancelled"}:
                 raise LedgerConflict("only terminal roots may release final hold")
-            account = _account_lock(conn, int(user_id))
+            account = _account_lock(conn, int(user_id), allow_missing=True)
             hold = _root_hold(conn, int(run_id))
+            if account is None:
+                attempt=conn.execute('SELECT http_attempt_id FROM invstbot_model_attempt WHERE run_id=? LIMIT 1'+(' FOR UPDATE' if _is_mysql_conn(conn) else ''),(int(run_id),)).fetchone()
+                if hold is None and attempt is None:return 0
+                raise LedgerConflict('durable billing state requires a points account')
             if hold is None or hold["held_points"] == 0:
                 return 0
             amount = hold["held_points"]

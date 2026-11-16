@@ -340,3 +340,25 @@ async def test_child_feature_handshake_failure_never_submits_as_a_root_execution
             assert e["children"].get(conn,e["child"]["execution_id"])["status"]=="quarantined"
             assert conn.execute("SELECT status FROM invstbot_child_delivery WHERE kind='create'").fetchone()[0]=="dead"
     finally:await worker.aclose()
+
+
+@pytest.mark.asyncio
+async def test_database_outage_during_child_heartbeat_cannot_orphan_quiet_monitor(child,monkeypatch):
+    import sqlite3
+    e=child
+    client=Mock(snapshot=AsyncMock(side_effect=sqlite3.OperationalError('synthetic outage')),aclose=AsyncMock())
+    worker=supervisor(e,client);worker.settings=SimpleNamespace(heartbeat_seconds=0)
+    monkeypatch.setattr(worker.children,'renew_control',Mock(side_effect=sqlite3.OperationalError('synthetic outage')))
+    monkeypatch.setattr(worker,'_revoke',Mock(side_effect=sqlite3.OperationalError('synthetic outage')))
+    monitor=asyncio.create_task(asyncio.Event().wait())
+    try:
+        with pytest.raises(sqlite3.OperationalError):await worker._heartbeat(e['child']['execution_id'],client,e['descriptor'],monitor)
+        with pytest.raises(asyncio.CancelledError):await monitor
+        assert monitor.cancelled()
+        # No successful SQL transition or refund is fabricated during outage.
+        with get_conn() as conn:
+            assert e['children'].get(conn,e['child']['execution_id'])['status']=='accepted'
+            assert conn.execute("SELECT COUNT(*) FROM invstbot_child_delivery WHERE kind='control'").fetchone()[0]==0
+    finally:
+        monitor.cancel();await asyncio.gather(monitor,return_exceptions=True)
+        await worker.aclose()

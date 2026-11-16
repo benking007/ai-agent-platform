@@ -149,3 +149,40 @@ async def test_monitor_transient_failure_backoff_prevents_one_second_reconnect_s
         assert worker.monitor.call_count==1
         assert worker.monitor_retry_after[data["execution_id"]]>asyncio.get_running_loop().time()
     finally:await worker.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('route',['capabilities','snapshot','events_error'])
+async def test_response_body_bound_closes_untrusted_chunked_stream_without_retry(route):
+    class Endless(httpx.AsyncByteStream):
+        def __init__(self):self.chunks=0;self.closed=False
+        async def __aiter__(self):
+            for _ in range(200):
+                self.chunks+=1
+                yield b'x'*1024
+        async def aclose(self):self.closed=True
+    stream=Endless();requests=[]
+    def serve(request):
+        requests.append(request)
+        return httpx.Response(503 if route=='events_error' else 200,stream=stream)
+    client=HarnessClient(endpoint(),issuer(),transport=httpx.MockTransport(serve))
+    client.RESPONSE_BYTES=1024;client.SNAPSHOT_BYTES=1024
+    eid=fixture('event.activity.json')['execution_id']
+    try:
+        with pytest.raises(HarnessTransportError,match='PROTOCOL_INVALID'):
+            if route=='capabilities':await client.capabilities()
+            elif route=='snapshot':await client.snapshot(eid)
+            else:_=[event async for event in client.events(eid)]
+        assert stream.closed and stream.chunks<200 and len(requests)==1
+    finally:await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_small_structured_remote_error_preserves_recovery_code_and_details():
+    packet={'error':{'code':'STALE_FENCE','message':'safe','retryable':False,'request_id':'request-1',
+        'details':{'current_fencing_token':4,'plan_version':2}}}
+    client=HarnessClient(endpoint(),issuer(),transport=httpx.MockTransport(lambda request:httpx.Response(409,json=packet)))
+    try:
+        with pytest.raises(HarnessTransportError) as error:await client.snapshot(fixture('event.activity.json')['execution_id'])
+        assert error.value.code=='STALE_FENCE' and error.value.status==409 and error.value.details==packet['error']['details']
+    finally:await client.aclose()

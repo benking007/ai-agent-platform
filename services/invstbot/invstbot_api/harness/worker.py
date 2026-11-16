@@ -29,7 +29,7 @@ from .store import EngineStore, EngineConflict
 from .tokens import PlatformTokenIssuer, SigningKey
 
 log = logging.getLogger(__name__)
-_PROTOCOL_FAILURES = {"EVENT_INTEGRITY", "PROTOCOL_UNSUPPORTED", "SCHEMA_INVALID", "SESSION_CONFLICT", "IDEMPOTENCY_CONFLICT"}
+_PROTOCOL_FAILURES = {"EVENT_INTEGRITY", "PROTOCOL_INVALID", "PROTOCOL_UNSUPPORTED", "SCHEMA_INVALID", "SESSION_CONFLICT", "IDEMPOTENCY_CONFLICT"}
 
 
 def load_issuer(path):
@@ -60,6 +60,10 @@ class HarnessWorker:
         self.child_supervisor=child_supervisor
         from .microapp_worker import MicroAppDomain
         self.microapp=MicroAppDomain(self.gateway,self.store)
+        from invstbot_api.retention import RetentionStore, RetentionPolicy
+        self.retention = RetentionStore(RetentionPolicy.from_environment(os.environ))
+        self._retention_at = 0
+        self._retention_task = None
 
     @classmethod
     def from_environment(cls, settings):
@@ -85,6 +89,9 @@ class HarnessWorker:
 
     async def aclose(self):
         self.stopping = True
+        if self._retention_task is not None:
+            self._retention_task.cancel()
+            await asyncio.gather(self._retention_task, return_exceptions=True)
         if self.child_supervisor is not None:await self.child_supervisor.aclose()
         tasks = list(self.monitors.values())
         for task in tasks:
@@ -100,10 +107,10 @@ class HarnessWorker:
             return None
         return {"identity": dict(grant.identity), "expires_at": grant.lease_until_epoch}
 
-    async def _check_pool(self, name, client):
+    async def _check_pool(self, name, client, *, refresh=False):
         if name in self.pool_failures:
             raise HarnessTransportError(self.pool_failures[name],status=422)
-        if name not in self.checked_pools:
+        if refresh or name not in self.checked_pools:
             try:
                 capabilities=await client.capabilities()
                 self.pool_features[name]=set((capabilities or {}).get('features',[]))
@@ -125,7 +132,7 @@ class HarnessWorker:
                 if context is None:
                     raise EngineConflict("CAPABILITY_DENIED")
                 name, client = self._client(context["binding"])
-                await self._check_pool(name, client)
+                await self._check_pool(name, client, refresh=row['kind'] == 'create')
                 body = json.loads(row["payload_json"])
                 if row["kind"] == "control":
                     await client.control(body)
@@ -278,11 +285,42 @@ class HarnessWorker:
                 await self.reconcile_once()
                 await self.deliver_once()
                 if self.child_supervisor is not None:await self.child_supervisor.tick()
+                now = asyncio.get_running_loop().time()
+                if self._retention_task is not None and self._retention_task.done():
+                    try: self._retention_task.result()
+                    except asyncio.CancelledError: pass
+                    except Exception: log.exception('harness retention sweep failed')
+                    self._retention_task = None
+                if self.retention.policy.enabled and self._retention_task is None and now >= self._retention_at:
+                    self._retention_at = now + self.retention.policy.interval_seconds
+                    self._retention_task = asyncio.create_task(self.retention_once(), name='agim-retention')
             except asyncio.CancelledError:
                 raise
             except Exception:
                 log.exception("harness control sweep failed")
             await asyncio.sleep(self.settings.poll_seconds)
+
+    async def retention_once(self):
+        if not self.retention.policy.enabled:
+            return None
+        eligible = set()
+        for name, client in self.clients.items():
+            try:
+                await self._check_pool(name, client, refresh=True)
+                if 'session-retirement' in self.pool_features.get(name, set()):
+                    eligible.add(self.settings.pools[name].instance_id)
+            except (EngineConflict, HarnessTransportError, httpx.HTTPError, ValueError) as exc:
+                log.warning('harness retention pool=%s code=%s', name, getattr(exc, 'code', 'UPSTREAM_UNAVAILABLE'))
+        pending = await asyncio.to_thread(self.retention.claim_retirements, self.owner, eligible_instances=frozenset(eligible))
+        for item in pending:
+            try:
+                _, client = self._client(item['anchor'])
+                receipt = await client.control(item['control'])
+                await asyncio.to_thread(self.retention.finish_retirement, item['session_id'], self.owner, item['control_id'], receipt)
+            except (EngineConflict, HarnessTransportError, httpx.HTTPError, ValueError) as exc:
+                await asyncio.to_thread(self.retention.finish_retirement, item['session_id'], self.owner, item['control_id'])
+                log.warning('harness retirement session=%s code=%s', item['session_id'], getattr(exc, 'code', 'UPSTREAM_UNAVAILABLE'))
+        return await asyncio.to_thread(self.retention.sweep)
 
     def _renew(self, execution_id):
         context = self.store.execution_context(execution_id)
@@ -326,7 +364,7 @@ class HarnessWorker:
             if context is None:
                 return
             name, client = self._client(context["binding"])
-            await self._check_pool(name, client)
+            await self._check_pool(name, client, refresh=True)
             # A restarted Control process first checks the signed remote identity;
             # it does not restart native I/O or change execution/session ownership.
             snapshot = await client.snapshot(execution_id)
@@ -417,6 +455,12 @@ class HarnessWorker:
         from app.mybot_turn_context import bind_turn_controller, reset_turn_controller
         from invstbot_api.agent_gateway.ledger import ModelAttemptLedger
         candidate = terminal.get("candidate")
+        from .io_state import has_unresolved_io
+        if not candidate and has_unresolved_io(conn, ctrl.run_id):
+            state = ctrl._guard(conn)
+            _release(conn, state, "paused")
+            _event(conn, state, "turn.paused", {"reason_code": "harness_resume_required"})
+            return
         if terminal["outcome"] == "interrupted":
             session = conn.execute("SELECT checkpoint_json FROM invstbot_engine_session WHERE session_id=?", (binding["session_id"],)).fetchone()
             state = ctrl._guard(conn)

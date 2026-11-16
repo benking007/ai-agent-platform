@@ -1,0 +1,9 @@
+{
+  "error": {
+    "code": "OBJECT_RETIRED",
+    "message": "OBJECT_RETIRED",
+    "retryable": false,
+    "request_id": "req_retention",
+    "details": {}
+  }
+}

@@ -616,6 +616,7 @@ async def lifespan(_app: FastAPI):
 _MAINTENANCE_ALLOW_EXACT = frozenset(
     {
         "/api/health",
+        "/api/health/ready",
         "/api/pay/callback",
         "/api/auth/login",
         # 生产登录强制图形码；不放行 captcha 则维护期间管理员也登不进来关维护。

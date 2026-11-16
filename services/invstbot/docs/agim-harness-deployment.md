@@ -52,7 +52,7 @@ INVSTBOT_SERVICE_ROLE=gateway .venv/bin/python -m invstbot_api.migrate --apply
 INVSTBOT_SERVICE_ROLE=gateway .venv/bin/python -m invstbot_api.migrate --check
 ```
 
-迁移只创建 Harness 归属、模型 attempt 账务、Gateway 对象/调用、Control outbox/inbox/session/public stream、服务命令/用户事件，以及子执行和微应用执行的新表。当前共有八份增量迁移、27 张新表：W5 第六份为 `20261115_agim_children.sql`；W6 第七份 `20261115_agim_microapp_domain.sql` 保存应用执行 actor 和绑定，第八份 `20261115_agim_microapp_workspace.sql` 保存 SQL 工作区及幂等动作。均须明确运行 `--apply`。MySQL DDL 会自动提交；中途失败应检查错误后重跑相同包，不应手工删除运行数据。迁移校验使用真实列查询与索引检查，权限错误不能当作“表不存在”。
+迁移只创建 Harness 归属、模型 attempt 账务、Gateway 对象/调用、Control outbox/inbox/session/public stream、服务命令/用户事件，以及子执行、微应用和保留机制的新表。当前共有九份增量迁移、30 张新表：W5 第六份为 `20261115_agim_children.sql`；W6 第七份 `20261115_agim_microapp_domain.sql` 保存应用执行 actor 和绑定，第八份 `20261115_agim_microapp_workspace.sql` 保存 SQL 工作区及幂等动作；W7 第九份 `20261116_agim_retention.sql` 保存墓碑、扫描游标及退休证明，并增加必要索引。均须明确运行 `--apply`。MySQL DDL 会自动提交；中途失败应检查错误后重跑相同包，不应手工删除运行数据。迁移校验使用真实列查询与索引检查，权限错误不能当作“表不存在”。
 
 ## TLS 与签名配置
 
@@ -187,6 +187,26 @@ API、Control、Gateway 配置相同的公开 pools 和以上灰度。目标 Nat
 
 中断时发现未知模型或未完成工具 I/O，任务保留为可恢复状态，不自动重发。用户显式恢复时沿用同一应用、micro run、根账本和截止时间，换新 epoch，保留已提交文件、费用及未知占额。仅有完整检查点且无未知 I/O 时自动接续。停止/删除/来源 Bot 停用或真正的基础版本失效会撤权；已发送调用的风险不能因取消而清零。
 
+## W7 保留与版本升级
+
+先应用第九份迁移，再升级平台；保留旧 Native 池，再添加新 build/instance 的池。新平台支持旧池核心功能，但不会向没有 `session-retirement` feature 的池发退休。旧平台不能理解新 Native 的九项 capability，不支持反向滚动。不要把新二进制直接替换在旧池地址后面：新 create 和重新连接都会核对实际 build pin。
+
+```dotenv
+# 初始关闭。先在隔离/预生产完成退休、晚到用量、恢复与回退演练
+INVSTBOT_RETENTION_ENABLED=0
+INVSTBOT_RETENTION_DAYS=30
+INVSTBOT_RETENTION_INTERVAL_SECONDS=300
+INVSTBOT_RETENTION_BATCH_ROOTS=10
+INVSTBOT_RETENTION_BATCH_OBJECTS=64
+INVSTBOT_RETENTION_BATCH_CALLS=32
+INVSTBOT_RETENTION_BATCH_ACTIONS=64
+INVSTBOT_RETENTION_BATCH_BYTES=16777216
+```
+
+保留机制由 Control 独立后台任务执行，慢退休 RPC 不阻塞活动派发。平台先原子永久退役 generation，再由原池 Native 核对身份、revision/checkpoint、关闭/ACK 和本地 writer，持久确认后才回收原始正文。模型/工具未知、尚在使用或存在活动跨 session grant 时保留。账本、用量、幂等和产品正文/版本不会作为 GC 目标；generic artifact/snapshot 继续保留。回收读返回 410，不伪造空结果或重放已执行动作。
+
+已提交的退休不是可以重新打开的开关。停止新清理保留已有退休证明；后续用户回合创建新 generation。Native 新 v3 存储启用退休/清理后，不允许原始 N-1 二进制原地回退；应使用未迁移的旧池，或在一致备份上恢复完整旧状态。SQLite 逻辑删除和备份不等于物理安全擦除或立即归还磁盘，需要独立保留和维护策略。故障矩阵、实测数据和只读诊断命令见 [W7 验收记录](agim-harness-w7-validation-20261116.md)。
+
 ## 启动顺序与健康检查
 
 1. 明确迁移并通过 `migrate --check`。
@@ -217,7 +237,7 @@ INVSTBOT_SERVICE_ROLE=api bash deploy.sh systemd-install
 INVSTBOT_SERVICE_ROLE=gateway .venv/bin/python -m invstbot_api.gateway --check
 ```
 
-Gateway `--check` 真实通过 TLS 访问 `/health/ready` 并检查数据库就绪，不把端口监听或 SPA HTML 当健康。Control 的 ready 文件仅表示其 lifespan 就绪；部署脚本同时核对进程与关键组件，进程死亡或组件退出后文件撤销。API 检查 `/api/health`。Agim 的能力握手必须精确匹配协议、codec、功能集和实际 runtime/build pin。
+Gateway `--check` 真实通过 TLS 访问 `/health/ready` 并检查数据库就绪，不把端口监听或 SPA HTML 当健康。Control 的 ready 文件仅表示其 lifespan 就绪；部署脚本同时核对进程与关键组件，进程死亡或组件退出后文件撤销。API 部署检查 `/api/health/ready`：后台短超时数据库探测及缓存失效会返回 503，健康请求不直接等待 SQL；`/api/health` 保留存活语义。Agim 的能力握手必须精确匹配协议、codec、功能集和实际 runtime/build pin。
 
 Agim systemd 单元建议使用独立用户、`WorkingDirectory` 为不可写构建目录、`ReadWritePaths` 仅 stateDir、`NoNewPrivileges=true`、`ProtectSystem=strict`，`HOME` 指向专用空目录。配置 `Restart=on-failure`，允许 SIGTERM 有限时间保存检查点。容器/主机出站策略只放行 Gateway；不要依赖提示词限制直连模型或公网。
 

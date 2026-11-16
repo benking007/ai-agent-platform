@@ -1,0 +1,9 @@
+{
+  "session_id": "ses_17_23_main",
+  "expected_session_revision": 12,
+  "expected_checkpoint": {
+    "checkpoint_id": "cp_901_12",
+    "session_revision": 12,
+    "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  }
+}

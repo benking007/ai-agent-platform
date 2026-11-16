@@ -123,9 +123,8 @@ def guard_micro_domain(conn,root_run_id,*,locking=True,require_active=True):
 class MicroAppStore:
     @staticmethod
     def has_unknown_io(conn,root_run_id):
-        model=conn.execute("SELECT 1 FROM invstbot_model_attempt WHERE run_id=? AND status IN ('sending','unknown') LIMIT 1",(root_run_id,)).fetchone()
-        tool=conn.execute("SELECT 1 FROM invstbot_gateway_call WHERE run_id=? AND kind='tool' AND status IN ('accepted','running','recovering') LIMIT 1",(root_run_id,)).fetchone()
-        return bool(model or tool)
+        from .io_state import has_unresolved_io
+        return has_unresolved_io(conn,root_run_id)
 
     @staticmethod
     def park(conn,row,reason='MICRO_RESUME_REQUIRED'):

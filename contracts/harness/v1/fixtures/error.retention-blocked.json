@@ -1,0 +1,9 @@
+{
+  "error": {
+    "code": "RETENTION_BLOCKED",
+    "message": "RETENTION_BLOCKED",
+    "retryable": false,
+    "request_id": "req_retention",
+    "details": {}
+  }
+}

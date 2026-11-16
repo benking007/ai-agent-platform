@@ -82,6 +82,39 @@ def test_positive_fixtures(name):
     validator(schema_name).validate(value)
 
 
+def test_retirement_is_an_explicit_conditional_control_with_checkpoint_cas():
+    original = fixture('execution.control')
+    validator('Control').validate(original)
+    retired = fixture('execution.control.retire')
+    validator('Control').validate(retired)
+    missing = deepcopy(retired); missing.pop('session_retirement')
+    rejects('Control', missing)
+    original['session_retirement'] = retired['session_retirement']
+    rejects('Control', original)
+    for key in ('session_id', 'expected_session_revision', 'expected_checkpoint'):
+        missing = deepcopy(retired); missing['session_retirement'].pop(key)
+        rejects('Control', missing)
+    retired['session_retirement']['expected_checkpoint'] = None
+    validator('Control').validate(retired)
+
+
+def test_retirement_is_feature_negotiated_and_does_not_require_old_pools_to_offer_it():
+    old = fixture('execution.capabilities')
+    validator('Capabilities').validate(old)
+    new = deepcopy(old); new['features'].append('session-retirement')
+    validator('Capabilities').validate(new)
+    new['features'].append('arbitrary-retirement')
+    rejects('Capabilities', new)
+
+
+@pytest.mark.parametrize('code', ['session-retired', 'object-retired', 'retention-blocked'])
+def test_retention_errors_cannot_expose_raw_context(code):
+    value = fixture('error.' + code)
+    validator('Error').validate(value)
+    value['error']['details'] = {'raw_context': 'private'}
+    rejects('Error', value)
+
+
 def test_fixture_manifest_has_no_unvalidated_files_or_duplicate_paths():
     paths = [item["path"] for item in MANIFEST]
     assert len(set(paths)) == len(paths)

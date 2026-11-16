@@ -259,6 +259,26 @@
     {
       "path": "microapp.candidate.receipt.json",
       "schema": "MicroappCandidateReceipt"
+    },
+    {
+      "path": "execution.control.retire.json",
+      "schema": "Control"
+    },
+    {
+      "path": "session.retirement.json",
+      "schema": "SessionRetirement"
+    },
+    {
+      "path": "error.session-retired.json",
+      "schema": "Error"
+    },
+    {
+      "path": "error.retention-blocked.json",
+      "schema": "Error"
+    },
+    {
+      "path": "error.object-retired.json",
+      "schema": "Error"
     }
   ]
 }

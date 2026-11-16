@@ -25,8 +25,9 @@ signing-key, TLS, runtime-pool and rollout configuration. Verified increments
 and remaining acceptance scope are in the
 [delivery tracker](docs/agim-harness-delivery-tracker.md),
 [local validation record](docs/agim-harness-validation-20261115.md),
-[W5 child execution validation](docs/agim-harness-w5-validation-20261115.md), and
-[W6 native micro-app validation](docs/agim-harness-w6-validation-20261115.md).
+[W5 child execution validation](docs/agim-harness-w5-validation-20261115.md),
+[W6 native micro-app validation](docs/agim-harness-w6-validation-20261115.md), and
+[W7 fault, retention and capacity validation](docs/agim-harness-w7-validation-20261116.md).
 
 ## Deployment roles
 
@@ -66,9 +67,10 @@ INVSTBOT_SERVICE_ROLE=gateway bash deploy.sh systemd-install
 INVSTBOT_SERVICE_ROLE=api bash deploy.sh systemd-install
 ```
 
-`migrate --apply` only applies the eight packaged additive migration units
+`migrate --apply` only applies the nine packaged additive migration units
 (binding, accounting ledger, Gateway, engine outbox/inbox and service commands
-with user events, child authority/private delivery, and micro-app domain/workspace). MySQL DDL autocommits; inspect an interrupted migration and
+with user events, child authority/private delivery, micro-app domain/workspace,
+and safe retention proofs/tombstones). MySQL DDL autocommits; inspect an interrupted migration and
 rerun the idempotent command. `--check` performs read-only column/privilege
 checks and does not create even a migration ledger. Serving processes never run
 these migrations. Existing incompatible tables are rejected rather than silently

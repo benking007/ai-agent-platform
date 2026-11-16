@@ -47,6 +47,13 @@ class HarnessEndpoint:
 
 
 class HarnessClient:
+    # A snapshot contains at most two 1M-character answer copies. 32 MiB also
+    # accommodates valid JSON which escapes every Unicode scalar as surrogates.
+    # Ordinary acknowledgements/errors/capabilities are much smaller. Bound the
+    # decoded body before JSON parsing, including when Content-Length is absent.
+    SNAPSHOT_BYTES = 32 * 1024 * 1024
+    RESPONSE_BYTES = 65536
+
     def __init__(self, endpoint: HarnessEndpoint, issuer, *, transport=None):
         self.endpoint, self.issuer = endpoint, issuer
         self.http = httpx.AsyncClient(
@@ -85,9 +92,13 @@ class HarnessClient:
             code, details = "UPSTREAM_UNAVAILABLE", {}
         raise HarnessTransportError(code, status=response.status_code, details=details)
 
+    async def _request(self, method, path, *, snapshot=False, **kwargs):
+        async with self.http.stream(method, path, **kwargs) as response:
+            body = await _bounded_body(response, self.SNAPSHOT_BYTES if snapshot and response.is_success else self.RESPONSE_BYTES)
+            return self._result(httpx.Response(response.status_code, content=body))
+
     async def capabilities(self):
-        response = await self.http.get("/internal/harness/v1/capabilities", headers=self._headers(["harness:read"]))
-        value = validate("Capabilities", self._result(response))
+        value = validate("Capabilities", await self._request("GET", "/internal/harness/v1/capabilities", headers=self._headers(["harness:read"])))
         required = {"replay", "ack", "snapshot", "proxy-model", "fenced-tools", "session-cas"}
         if (1 not in value["protocol_versions"] or not required <= set(value["features"])
                 or "openai_chat" not in value["model_protocols"]
@@ -98,39 +109,39 @@ class HarnessClient:
 
     async def create(self, body, *, identity, expires_at, key):
         validate("ExecutionCreate", body)
-        response = await self.http.post("/internal/harness/v1/executions", json=body,
+        value = await self._request("POST", "/internal/harness/v1/executions", snapshot=True, json=body,
             headers=self._headers(["harness:write"], key=key, identity=identity, expires_at=expires_at))
-        return validate("ExecutionSnapshot", self._result(response))
+        return validate("ExecutionSnapshot", value)
 
     async def create_child(self,body,*,identity,expires_at,key):
         validate("ChildExecutionCreate",body)
-        response=await self.http.post("/internal/harness/v1/child-executions",json=body,
+        value=await self._request("POST", "/internal/harness/v1/child-executions",snapshot=True,json=body,
             headers=self._headers(["harness:write"],key=key,identity=identity,expires_at=expires_at))
-        return validate("ExecutionSnapshot",self._result(response))
+        return validate("ExecutionSnapshot",value)
 
     async def snapshot(self, execution_id):
         validate("UUID", execution_id)
-        response = await self.http.get(f"/internal/harness/v1/executions/{execution_id}/snapshot",
+        value = await self._request("GET", f"/internal/harness/v1/executions/{execution_id}/snapshot", snapshot=True,
                                        headers=self._headers(["harness:read"]))
-        return validate("ExecutionSnapshot", self._result(response))
+        return validate("ExecutionSnapshot", value)
 
     async def ack(self, execution_id, seq):
         body = validate("Ack", {"execution_id": execution_id, "acked_seq": seq})
-        response = await self.http.post(f"/internal/harness/v1/executions/{execution_id}/ack", json=body,
+        value = await self._request("POST", f"/internal/harness/v1/executions/{execution_id}/ack", json=body,
                                        headers=self._headers(["harness:write"], key=f"ack:{execution_id}:{seq}"))
-        return validate("Ack", self._result(response))
+        return validate("Ack", value)
 
     async def renew(self, body, *, identity, expires_at, key):
         validate("AuthorizationUpdate", body)
-        response = await self.http.put(f"/internal/harness/v1/executions/{body['execution_id']}/authorization", json=body,
+        value = await self._request("PUT", f"/internal/harness/v1/executions/{body['execution_id']}/authorization", json=body,
             headers=self._headers(["harness:write"], key=key, identity=identity, expires_at=expires_at, renewal=True))
-        return validate("AuthorizationUpdate", self._result(response))
+        return validate("AuthorizationUpdate", value)
 
     async def control(self, body):
         validate("Control", body)
-        response = await self.http.post(f"/internal/harness/v1/executions/{body['execution_id']}/controls", json=body,
+        value = await self._request("POST", f"/internal/harness/v1/executions/{body['execution_id']}/controls", json=body,
                                        headers=self._headers(["harness:control"], key=body["control_id"]))
-        return validate("ControlAccepted", self._result(response))
+        return validate("ControlAccepted", value)
 
     async def events(self, execution_id, after_seq=0):
         validate("UUID", execution_id)
@@ -141,8 +152,8 @@ class HarnessClient:
         url = f"/internal/harness/v1/executions/{execution_id}/events"
         async with self.http.stream("GET", url, params={"after_seq": after_seq}, headers=headers) as response:
             if not response.is_success:
-                await response.aread()
-                self._result(response)
+                body = await _bounded_body(response, self.RESPONSE_BYTES)
+                self._result(httpx.Response(response.status_code, content=body))
             data = []
             frame_bytes = 0
             cursor = after_seq
@@ -176,7 +187,7 @@ class HarnessClient:
 async def _bounded_lines(response):
     """Bound a partial line before HTTPX's line decoder can accumulate it."""
     pending=b""
-    async for chunk in response.aiter_bytes():
+    async for chunk in response.aiter_bytes(chunk_size=65536):
         pending+=chunk
         while b"\n" in pending:
             line,pending=pending.split(b"\n",1)
@@ -187,3 +198,13 @@ async def _bounded_lines(response):
     if pending:
         try:yield pending.rstrip(b"\r").decode("utf-8",errors="strict")
         except UnicodeError:raise HarnessTransportError("EVENT_INTEGRITY",status=409) from None
+
+
+async def _bounded_body(response, limit):
+    body = bytearray()
+    async for chunk in response.aiter_bytes(chunk_size=65536):
+        if len(body) + len(chunk) > limit:
+            # Never include the remote body or headers in logs/exceptions.
+            raise HarnessTransportError("PROTOCOL_INVALID", status=502)
+        body.extend(chunk)
+    return bytes(body)

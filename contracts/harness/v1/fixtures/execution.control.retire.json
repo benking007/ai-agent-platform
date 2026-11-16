@@ -1,0 +1,20 @@
+{
+  "control_id": "ctl_901_retire_1",
+  "run_id": "901",
+  "execution_id": "96636dad-3b39-40c7-9cff-e2b5f9f68ea8",
+  "operation": "retire_session",
+  "previous_fencing_token": 42,
+  "committed_fencing_token": 42,
+  "committed_plan_version": 4,
+  "reason": "retention_expired",
+  "committed_at": "2026-11-14T06:00:00.000Z",
+  "session_retirement": {
+    "session_id": "ses_17_23_main",
+    "expected_session_revision": 12,
+    "expected_checkpoint": {
+      "checkpoint_id": "cp_901_12",
+      "session_revision": 12,
+      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    }
+  }
+}

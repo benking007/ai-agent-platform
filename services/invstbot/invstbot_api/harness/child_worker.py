@@ -26,7 +26,7 @@ from .store import EngineConflict
 
 
 log=logging.getLogger(__name__)
-_PERMANENT={"EVENT_INTEGRITY","SCHEMA_INVALID","PROTOCOL_UNSUPPORTED","IDEMPOTENCY_CONFLICT","SESSION_CONFLICT","CHILD_SCOPE_INVALID","CHILD_SLICE_INVALID","CHILD_MODEL_POLICY_INVALID","CHILD_RECURSION_DENIED"}
+_PERMANENT={"EVENT_INTEGRITY","SCHEMA_INVALID","PROTOCOL_INVALID","PROTOCOL_UNSUPPORTED","IDEMPOTENCY_CONFLICT","SESSION_CONFLICT","CHILD_SCOPE_INVALID","CHILD_SLICE_INVALID","CHILD_MODEL_POLICY_INVALID","CHILD_RECURSION_DENIED"}
 
 
 class ChildSupervisor:
@@ -198,11 +198,17 @@ class ChildSupervisor:
             except asyncio.CancelledError:raise
             except Exception as recovery_error:
                 log.debug("child heartbeat terminal recovery execution=%s code=%s",eid,getattr(recovery_error,"code","UPSTREAM_UNAVAILABLE"))
-            if not collected:
-                # A quiet or unreachable writer must still lose authorization;
-                # provider requests of unknown outcome keep their accounting.
-                await asyncio.to_thread(self._revoke,eid,getattr(exc,"code","CHILD_HEARTBEAT_LOST"),"unknown" if isinstance(exc,httpx.HTTPError) else "cancelled")
-            monitor.cancel()
+            try:
+                if not collected:
+                    # A quiet or unreachable writer must still lose authorization;
+                    # provider requests of unknown outcome keep their accounting.
+                    await asyncio.to_thread(self._revoke,eid,getattr(exc,"code","CHILD_HEARTBEAT_LOST"),"unknown" if isinstance(exc,httpx.HTTPError) else "cancelled")
+            finally:
+                # A database outage may prevent both proof collection and SQL
+                # revocation. Do not leave a quiet SSE monitor holding a slot
+                # after its heartbeat died. Existing caps expire normally;
+                # the durable inventory retries after SQL is available again.
+                monitor.cancel()
 
     async def monitor(self,eid):
         heartbeat=None

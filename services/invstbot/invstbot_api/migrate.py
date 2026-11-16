@@ -24,6 +24,7 @@ def migration_bundle(mysql=False):
     from .harness.child_runtime_store import child_runtime_schema
     from .harness.microapp_store import microapp_schema as microapp_domain_schema
     from .agent_gateway.microapp_tools import microapp_schema as microapp_workspace_schema
+    from .retention import retention_schema
     root = Path(__file__).resolve().parents[1]
     sources = [
         ("20261114_agim_harness_binding.sql", root.parent / "myfund/migrations/20261114_agim_harness_binding.sql", harness_binding_schema),
@@ -34,6 +35,7 @@ def migration_bundle(mysql=False):
         ("20261115_agim_children.sql",root / "migrations/20261115_agim_children.sql",lambda mysql=False:child_schema(mysql)+child_runtime_schema(mysql)),
         ("20261115_agim_microapp_domain.sql",root / "migrations/20261115_agim_microapp_domain.sql",microapp_domain_schema),
         ("20261115_agim_microapp_workspace.sql",root / "migrations/20261115_agim_microapp_workspace.sql",microapp_workspace_schema),
+        ("20261116_agim_retention.sql",root / "migrations/20261116_agim_retention.sql",retention_schema),
     ]
     return [(name, path.read_text(encoding="utf-8") if mysql else factory(False)) for name, path, factory in sources]
 
@@ -100,7 +102,21 @@ def apply_migrations(conn):
         if old is not None and str(old["note"] or "").startswith("agim-sha256:") and old["note"] != "agim-sha256:" + checksum:
             raise RuntimeError("applied migration differs from packaged migration: " + name)
         if mysql:
-            conn.executescript_native(sql)
+            if name=='20261116_agim_retention.sql':
+                # MySQL lacks CREATE INDEX IF NOT EXISTS. Verify the index on
+                # the older grant table before an idempotent migration retry.
+                from app.db_engine import _split_script
+                for statement in _split_script(sql):
+                    match=re.fullmatch(r'CREATE INDEX (\w+) ON (\w+)\(([^)]+)\)',statement.strip(),re.I)
+                    if match:
+                        index,table,raw_columns=match.groups();columns=tuple(c.strip() for c in raw_columns.split(','))
+                        rows=conn.execute('SHOW INDEX FROM `'+table+'` WHERE Key_name=?',(index,)).fetchall()
+                        if rows:
+                            actual=tuple(r['Column_name'] for r in sorted(rows,key=lambda r:r['Seq_in_index']))
+                            if actual!=columns or any(r['Non_unique']!=1 for r in rows):raise RuntimeError('required index differs on '+table)
+                            continue
+                    conn.executescript_native(statement)
+            else:conn.executescript_native(sql)
         else:
             conn.executescript(sql)
         record_migration(conn, name, applied_by="invstbot-migrate", note="agim-sha256:" + checksum)

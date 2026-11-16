@@ -1,0 +1,9 @@
+{
+  "error": {
+    "code": "SESSION_RETIRED",
+    "message": "SESSION_RETIRED",
+    "retryable": false,
+    "request_id": "req_retention",
+    "details": {}
+  }
+}

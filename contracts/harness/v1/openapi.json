@@ -3675,6 +3675,9 @@
       },
       "MicroappVisualReviewRequest": {
         "$ref": "schema.json#/$defs/MicroappVisualReviewRequest"
+      },
+      "SessionRetirement": {
+        "$ref": "schema.json#/$defs/SessionRetirement"
       }
     }
   },

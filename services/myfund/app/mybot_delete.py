@@ -4,6 +4,8 @@ from __future__ import annotations
 import logging
 import os
 import shutil
+import sqlite3
+import time
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
@@ -11,10 +13,76 @@ from pathlib import Path
 from fastapi import HTTPException
 
 from . import config
-from .db import _is_mysql_conn, table_columns, transaction_scope
+from .db import _is_mysql_conn, table_columns, transaction_scope, _TRANSACTION_CONNECTION
 
 logger = logging.getLogger(__name__)
 _BUSY = "机器人仍有任务正在执行，请稍后再删除。"
+_SETTLING = "还有任务正在结算，请稍后再删除。"
+
+
+def _release_native_holds_before_delete(conn, uid, bid, bot_runs, cols):
+    """Keep the accounting subject until external outcomes are known.
+
+    A hard delete removes the product run/turn required by trusted late usage.
+    Only terminal final holds and CAS-proven never-sent attempts may therefore
+    be released here. Borrow the deletion transaction: any later SQL/filesystem
+    failure restores both the product identity and its exact reserved balance.
+    """
+    suffix = ' FOR UPDATE' if _is_mysql_conn(conn) else ''
+    try:
+        pins = conn.execute('SELECT run_id,billing_owner FROM invstbot_harness_run '
+            'WHERE user_id=? AND bot_id=? ORDER BY run_id' + suffix, (uid,bid)).fetchall()
+    except sqlite3.OperationalError as exc:
+        # Metadata queries may hide tables the runtime cannot SELECT. Only a
+        # definite missing-table error is an older non-Agim deployment.
+        if (exc.args and exc.args[0]==1146) or str(exc)=='no such table: invstbot_harness_run':
+            return
+        raise
+    roots = [int(row['run_id']) for row in pins if row['billing_owner']=='model_proxy_attempt_v1']
+    if not roots:
+        return
+    if not all(cols(table) for table in ('mybot_turn_state','invstbot_model_root_hold',
+        'invstbot_model_attempt','invstbot_gateway_call','invstbot_harness_binding',
+        'invstbot_engine_delivery','invstbot_child_runtime','invstbot_child_delivery')):
+        raise HTTPException(409, _SETTLING)
+    from .mybot_turn_store import TurnError
+    from invstbot_api.agent_gateway.ledger import ModelAttemptLedger, LedgerConflict
+    ledger=ModelAttemptLedger()
+    run_ids={int(row['id']) for row in bot_runs}
+    for rid in roots:
+        if rid not in run_ids:
+            raise HTTPException(409, _SETTLING)
+        try:
+            # This validates a current terminal root and takes the account/hold
+            # locks before any attempt lock, matching ledger settlement order.
+            ledger.release_final_hold(uid,bid,rid)
+            live_native=conn.execute("SELECT execution_id FROM invstbot_harness_binding WHERE user_id=? AND bot_id=? "
+                "AND run_id=? AND status IN ('accepted','running','quiescing') LIMIT 1" + suffix,(uid,bid,rid)).fetchone()
+            live_child=conn.execute("SELECT execution_id FROM invstbot_child_runtime WHERE user_id=? AND bot_id=? "
+                "AND run_id=? AND native_status IN ('prepared','accepted','running','quiescing') LIMIT 1" + suffix,(uid,bid,rid)).fetchone()
+            pending_delivery=any(conn.execute('SELECT message_id FROM '+table+" WHERE user_id=? AND bot_id=? AND run_id=? "
+                "AND status IN ('pending','sending') LIMIT 1" + suffix,(uid,bid,rid)).fetchone()
+                for table in ('invstbot_engine_delivery','invstbot_child_delivery'))
+            if live_native or live_child or pending_delivery:
+                raise HTTPException(409, _SETTLING)
+            attempts=conn.execute('SELECT http_attempt_id,status,held_points FROM invstbot_model_attempt '
+                'WHERE user_id=? AND bot_id=? AND run_id=? ORDER BY http_attempt_id' + suffix,
+                (uid,bid,rid)).fetchall()
+            if any(row['status'] not in {'reserved','settled','released'}
+                   or row['status']!='reserved' and int(row['held_points'])!=0 for row in attempts):
+                raise HTTPException(409, _SETTLING)
+            pending_tool=conn.execute("SELECT call_key FROM invstbot_gateway_call WHERE user_id=? AND bot_id=? "
+                "AND run_id=? AND kind='tool' AND status NOT IN ('succeeded','failed','rejected') LIMIT 1" + suffix,
+                (uid,bid,rid)).fetchone()
+            if pending_tool:
+                raise HTTPException(409, _SETTLING)
+            for attempt in attempts:
+                if attempt['status']=='reserved':
+                    ledger.release_unsent(attempt['http_attempt_id'])
+        except (LedgerConflict, TurnError):
+            # Never bypass a missing/stale accounting owner or compensate by
+            # resetting the account's reserved column.
+            raise HTTPException(409, _SETTLING) from None
 
 
 def lock_owned_bot(conn, user_id: int, bot_id: int):
@@ -84,6 +152,21 @@ def _staged_files():
 
 
 def delete_owned_bot(user_id: int, bot_id: int) -> None:
+    """Retry only a fully rolled-back deletion, never uncertain SQL outcomes."""
+    if _TRANSACTION_CONNECTION.get() is not None:
+        return _delete_owned_bot_once(user_id,bot_id)
+    for attempt in range(5):
+        try:
+            return _delete_owned_bot_once(user_id,bot_id)
+        except sqlite3.OperationalError as exc:
+            if not exc.args or exc.args[0] not in {1020,1205,1213} or attempt==4:
+                raise
+            # _staged_files restores moved paths before this point. No model,
+            # provider action or account-wide reservation reset is repeated.
+            time.sleep(.02*(2**attempt))
+
+
+def _delete_owned_bot_once(user_id: int, bot_id: int) -> None:
     """Delete only owned data; active execution must finish before deletion."""
     uid, bid = int(user_id), int(bot_id)
     files: set[Path] = set()
@@ -125,7 +208,7 @@ def delete_owned_bot(user_id: int, bot_id: int) -> None:
                 return found
 
             lock_owned_bot(conn, uid, bid)
-            bot_runs = rows('mybot_run', 'user_id = ? AND bot_id = ?', (uid, bid))
+            bot_runs = rows('mybot_run', 'user_id = ? AND bot_id = ?', (uid, bid), lock=True)
             calls = rows('expert_call', 'user_id = ? AND bot_id = ?', (uid, bid))
             tasks = rows('automation_task', 'user_id = ? AND bot_id = ?', (uid, bid), lock=True)
             # Older proposal tasks predate automation_task.bot_id.
@@ -158,6 +241,8 @@ def delete_owned_bot(user_id: int, bot_id: int) -> None:
                 raise HTTPException(status_code=409, detail=_BUSY)
             if any(row.get('status') == 'processing' for row in docs):
                 raise HTTPException(status_code=409, detail=_BUSY)
+
+            _release_native_holds_before_delete(conn,uid,bid,bot_runs,cols)
 
             # Uploaded/library files are account scoped. Preserve shared references.
             from .uploads import resolve_upload_path

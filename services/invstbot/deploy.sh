@@ -142,6 +142,9 @@ cmd_health() {
         return
     fi
     local url="http://127.0.0.1:${PORT}/api/health"
+    if [ "$ROLE" = api ]; then
+        url="http://127.0.0.1:${PORT}/api/health/ready"
+    fi
     local attempt
     for attempt in 1 2 3 4 5 6 7 8 9 10; do
         if curl -fsS "$url" >/dev/null 2>&1; then

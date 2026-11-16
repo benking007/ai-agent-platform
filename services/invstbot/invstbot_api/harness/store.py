@@ -91,6 +91,15 @@ class EngineStore:
         # cannot prove that its session writer closed. A later user request may
         # create a separate lineage instead of sharing that native state. The
         # persistent pointer keeps all following runs on that same successor.
+        origin_generation=generation_key
+        def routed(row):
+            # Keep the stable model/protocol generation as a bounded routing
+            # alias. Retirement proof is immutable in its own table; this
+            # pointer may advance without reviving an old native session.
+            if generation_key!=origin_generation:
+                conn.execute('UPDATE invstbot_engine_session SET successor_generation_key=?,updated_at=? WHERE user_id=? AND bot_id=? AND generation_key=?',
+                    (generation_key,format_utc_storage(),user_id,bot_id,origin_generation))
+            return dict(row)
         for _ in range(32):
             row = conn.execute("SELECT * FROM invstbot_engine_session WHERE user_id=? AND bot_id=? AND generation_key=?" + _suffix(conn),
                                (user_id, bot_id, generation_key)).fetchone()
@@ -99,6 +108,11 @@ class EngineStore:
                     raise EngineConflict("SESSION_CONFLICT")
                 if row["successor_generation_key"]:
                     generation_key=row["successor_generation_key"];continue
+                from invstbot_api.retention import session_retirement
+                retirement=session_retirement(conn,row['session_id'],locking=True)
+                if retirement and retirement['status'] in {'retiring','retired'}:
+                    generation_key=digest({'parent_generation':generation_key,'retirement_control_id':retirement['control_id']})
+                    continue
                 writer=get_execution_binding(conn,row["quarantine_execution_id"] or row["writer_execution_id"],locking=True) if row["quarantine_execution_id"] or row["writer_execution_id"] else None
                 if writer and (row["quarantine_execution_id"] or writer["status"]=="quarantined"):
                     old_root=_state(conn,user_id,bot_id,writer["run_id"],locking=True)
@@ -113,11 +127,11 @@ class EngineStore:
                     conn.execute("UPDATE invstbot_engine_session SET successor_generation_key=?,updated_at=? WHERE session_id=?",
                                  (successor,format_utc_storage(),row["session_id"]))
                     generation_key=successor;continue
-                return dict(row)
+                return routed(row)
             sid = "session_" + digest([str(user_id), str(bot_id), generation_key])[:48]
             conn.execute("INSERT INTO invstbot_engine_session(session_id,user_id,bot_id,generation_key,runtime_pin,instance_id,updated_at) VALUES(?,?,?,?,?,?,?)",
                          (sid, user_id, bot_id, generation_key, runtime_pin, instance_id, format_utc_storage()))
-            return dict(conn.execute("SELECT * FROM invstbot_engine_session WHERE session_id=?", (sid,)).fetchone())
+            return routed(conn.execute("SELECT * FROM invstbot_engine_session WHERE session_id=?", (sid,)).fetchone())
         raise EngineConflict("SESSION_UNAVAILABLE")
 
     def enqueue(self, conn, *, user_id, bot_id, run_id, execution_id, kind, payload, message_id):
