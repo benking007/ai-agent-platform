@@ -8,7 +8,7 @@ import { normalizeWatchData } from './workflowScheduler.js';
 import { dictionaries, translate } from './i18n.js';
 
 test('all 39 indicators are generated from tech_snapshot outputs in six groups', () => {
-  const metadata = JSON.parse(readFileSync(new URL('../../../../services/myfund/templates/task_scripts/tech_snapshot.json', import.meta.url)));
+  const metadata = JSON.parse(readFileSync(new URL('../../../../services/invstbot/templates/task_scripts/tech_snapshot.json', import.meta.url)));
   assert.equal(INDICATOR_FIELDS.length, 39);
   assert.deepEqual(INDICATOR_FIELDS.map(({ group, ...field }) => field), metadata.outputs);
   assert.deepEqual(new Set(INDICATOR_FIELDS.map((field) => field.group)), new Set(INDICATOR_GROUPS));
@@ -76,7 +76,7 @@ test('new labels and summaries are bilingual and show readable names instead of 
 
 test('metal and stock indicator groups stay in their own product family', async () => {
   const { METAL_INDICATOR_FIELDS, INDICATOR_FIELDS, indicatorFieldAllowed, indicatorFieldsForNode, reconcileProductIndicators } = await import('./workflowSimpleChain.js');
-  const metadata = JSON.parse(readFileSync(new URL('../../../../services/myfund/templates/task_scripts/metals_snapshot.json', import.meta.url)));
+  const metadata = JSON.parse(readFileSync(new URL('../../../../services/invstbot/templates/task_scripts/metals_snapshot.json', import.meta.url)));
   assert.deepEqual(METAL_INDICATOR_FIELDS.map((f) => f.path), metadata.outputs.filter((f) => f.role !== 'meta').map((f) => f.path));
   for (const symbol of ['XAUUSD', 'XAGUSD']) {
     let graph = { nodes: [{ id: 'p', type: 'product', data: { symbol } }, { id: 'i', type: 'indicator', data: { field: 'last', op: 'gte', value: 1 } }], edges: [{ source: 'p', target: 'i' }] };

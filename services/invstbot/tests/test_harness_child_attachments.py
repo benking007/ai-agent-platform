@@ -14,7 +14,7 @@ from invstbot_api.harness.children import ChildStore
 from test_gateway_children import parent,dispatch,finish
 from test_harness_engine import engine
 
-sys.path.insert(0,str(Path(__file__).resolve().parents[2]/'myfund/tests'))
+sys.path.insert(0,str(Path(__file__).resolve().parent))
 import test_research_evidence as evidence_fixtures
 
 

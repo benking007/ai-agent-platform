@@ -12,8 +12,8 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-export const CATALOG_JSON = path.resolve(here, '../../../services/myfund/data/factors/factor_catalog.json');
-export const SCREENABLE_JSON = path.resolve(here, '../../../services/myfund/data/factors/screenable_fields.json');
+export const CATALOG_JSON = path.resolve(here, '../../../services/invstbot/data/factors/factor_catalog.json');
+export const SCREENABLE_JSON = path.resolve(here, '../../../services/invstbot/data/factors/screenable_fields.json');
 export const FACTORS_MODULE = path.resolve(here, '../src/data/dataFactors.js');
 
 const UNIT_ZH = {
@@ -168,8 +168,8 @@ export function renderDataFactorsModule(catalog, screenable) {
     ' * 因子词表（由 scripts/generate-data-factors.mjs 生成，非手工编造）',
     ' *',
     ' * 数据来源：',
-    ' *   services/myfund/data/factors/factor_catalog.json',
-    ' *   services/myfund/data/factors/screenable_fields.json（谓词注册表由此派生）',
+    ' *   services/invstbot/data/factors/factor_catalog.json',
+    ' *   services/invstbot/data/factors/screenable_fields.json（谓词注册表由此派生）',
     ` * 生成时间：${new Date().toISOString().slice(0, 19).replace('T', ' ')}`,
     ` * 条目数：${entries.length}`,
     ' * 同一 key 同时出现在目录与可筛选表时以可筛选表为准。',

@@ -3,7 +3,7 @@
  *
  * 所有参数来自契约副本 workflowContract.js 的 data_api 节；判定结果用与后端一致的违规码
  * （prefix / traversal / template / segment / normalize / deny / post）表达，
- * services/myfund/tests/test_workflow_catalog_drift.py 会用 fin-data 全部路由逐条比对两端结论。
+ * services/invstbot/tests/test_workflow_catalog_drift.py 会用 fin-data 全部路由逐条比对两端结论。
  *
  * 与后端唯一的已知差异：后端还认 MYFUND_WORKFLOW_FIN_POST_ALLOW 环境变量临时放行的 POST；
  * 那是运维应急阀，前端目录不体现——要让端点可选，请写进契约 post_allow_exact。

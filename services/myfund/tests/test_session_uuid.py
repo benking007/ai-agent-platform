@@ -36,7 +36,7 @@ from app.db import (  # noqa: E402  # pylint: disable=wrong-import-position
     get_conn,
     init_db,
 )
-from app.main import app  # noqa: E402  # pylint: disable=wrong-import-position
+from myfund_legacy.main import app  # noqa: E402  # pylint: disable=wrong-import-position
 from app.session_store import _coerce_session_id  # noqa: E402  # pylint: disable=wrong-import-position
 
 

@@ -740,7 +740,7 @@ for (const language of ['zh', 'en']) {
 }
 
 for (const type of ['data_script', 'watch']) {
-  const trendScan = JSON.parse(readFileSync(new URL('../../../../services/myfund/templates/task_scripts/trend_scan.json', import.meta.url), 'utf8'));
+  const trendScan = JSON.parse(readFileSync(new URL('../../../../services/invstbot/templates/task_scripts/trend_scan.json', import.meta.url), 'utf8'));
   const scripts = workflowScheduler.normalizeScriptLibrary([{ key: 'trend_scan', ...trendScan }]);
   const field = (tree, name) => find(tree, (element) => element.props['aria-label'] === name);
 

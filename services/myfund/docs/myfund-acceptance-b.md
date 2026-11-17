@@ -55,5 +55,5 @@
 2. 熔断失败计数依赖轮询触达终态（无人轮询则不计入）——与「POST 侧熔断」的组合在真实场景足够，但非主动探测，特此说明。
 3. 历史 chat_session（验收轮 A 之前）未回填终态（本轮机制自生效起工作）。
 4. B09 熔断冷却以 `MYFUND_CHAT_BREAKER_COOLDOWN=5` 覆盖默认 60s 以控制验收时长；默认值 60s 已随代码生效。
-5. 验收产生的测试用户与 chat_session/automation 数据当时保留在 dev SQLite（`services/myfund/data/myfund.db`）；**迁移后**该文件已备份为 `myfund.db.bak`，生产数据在 MySQL `myfund`。如需清理走测试库 TRUNCATE / 运维流程，勿对生产库乱删。
+5. 验收产生的测试用户与 chat_session/automation 数据当时保留在 dev SQLite（`services/invstbot/data/myfund.db`）；**迁移后**该文件已备份为 `myfund.db.bak`，生产数据在 MySQL `myfund`。如需清理走测试库 TRUNCATE / 运维流程，勿对生产库乱删。
 6. 服务已停止、8010 已释放、tmux 会话已清理。

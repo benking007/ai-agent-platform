@@ -338,7 +338,7 @@ def test_transient_network_failure_retries_but_authentication_walls_do_not(store
 
 def test_reviewed_bot_catalog_matches_live_kaipanla_routes():
     from kaipanla.routes import router
-    baseline = json.loads((Path(__file__).resolve().parents[2] / "myfund" / "scripts" / "fin_data_openapi_baseline.json").read_text())
+    baseline = json.loads((Path(__file__).resolve().parents[2] / "invstbot" / "scripts" / "fin_data_openapi_baseline.json").read_text())
     app = FastAPI()
     app.include_router(router)
     paths = app.openapi()["paths"]

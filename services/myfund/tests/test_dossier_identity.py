@@ -23,8 +23,8 @@ from fastapi.testclient import TestClient
 
 from app.db import get_conn, init_db
 from app.dossier_identity import apply_master_display, apply_search_display
-from app.ext_analyze import AnalysisTarget, resolve_analysis_target, run_analysis
-from app.main import app
+from myfund_legacy.ext_analyze import AnalysisTarget, resolve_analysis_target, run_analysis
+from myfund_legacy.main import app
 
 
 class DisplayOverlayTests(unittest.TestCase):
@@ -117,7 +117,7 @@ class AnalyzeMasterTests(unittest.TestCase):
             }
         ]
         with patch(
-            "app.ext_analyze._master_items_for_query", return_value=rows
+            "myfund_legacy.ext_analyze._master_items_for_query", return_value=rows
         ):
             target = resolve_analysis_target("看看", symbol="02800")
         self.assertIsInstance(target, AnalysisTarget)
@@ -138,7 +138,7 @@ class AnalyzeMasterTests(unittest.TestCase):
             }
         ]
         with patch(
-            "app.ext_analyze._master_items_for_query", return_value=rows
+            "myfund_legacy.ext_analyze._master_items_for_query", return_value=rows
         ):
             target = resolve_analysis_target("", symbol="03001")
         self.assertEqual(target.name, "恒生ETF")
@@ -156,9 +156,9 @@ class AnalyzeMasterTests(unittest.TestCase):
             ("600519", "目录茅台", "stock", "CN", "XSHG", "茅台"),
         )
         with (
-            patch("app.ext_analyze._master_items_for_query", return_value=None),
-            patch("app.ext_analyze._entities_from_catalog", return_value=[]),
-            patch("app.ext_analyze.get_conn", return_value=conn),
+            patch("myfund_legacy.ext_analyze._master_items_for_query", return_value=None),
+            patch("myfund_legacy.ext_analyze._entities_from_catalog", return_value=[]),
+            patch("myfund_legacy.ext_analyze.get_conn", return_value=conn),
         ):
             target = resolve_analysis_target("帮我分析一下茅台")
         self.assertEqual(target.name, "目录茅台")
@@ -177,7 +177,7 @@ class AnalyzeMasterTests(unittest.TestCase):
             }
         ]
         with patch(
-            "app.ext_analyze._master_items_for_query", return_value=rows
+            "myfund_legacy.ext_analyze._master_items_for_query", return_value=rows
         ):
             result = run_analysis("分析", symbol="09999")
         self.assertIn("隔离", result["answer"])
@@ -196,7 +196,7 @@ class AnalyzeMasterTests(unittest.TestCase):
             }
         ]
         with patch(
-            "app.ext_analyze._master_items_for_query", return_value=rows
+            "myfund_legacy.ext_analyze._master_items_for_query", return_value=rows
         ):
             target = resolve_analysis_target("", symbol="HSI")
         self.assertEqual(target.asset_kind, "index")

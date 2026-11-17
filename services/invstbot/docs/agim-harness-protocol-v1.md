@@ -11,7 +11,7 @@
 - Agim Bridge 的 job-board、`/api/bridge/*`、回调及 BridgeRun 身份只供 PoC；不得作为本协议兼容层或生产业务状态源。
 - 实施在 Agim 仓库补稳定 headless 公共入口与服务包装；平台仅实现远程适配器，不复制 Agim runtime 源码、不通过其 Web/IM router 启动运行。
 
-基线证据：`services/myfund/app/mybot_turn_{store,controller,worker}.py` 已有 fenced WorkTurn；`mybot_stream.py` 有 public SSE 与单独计划游标；`invstbot_approvals.py` 保存审批并由用户决策执行存储调用。Agim `src/index.ts` 尚未导出 headless 入口，`NativeAgentDeps` 位于 `src/plugins/agents/agim-agent/index.ts`，现有 provider retry/compaction 不能原样沿用。
+基线证据：`services/invstbot/app/mybot_turn_{store,controller,worker}.py` 已有 fenced WorkTurn；`mybot_stream.py` 有 public SSE 与单独计划游标；`invstbot_approvals.py` 保存审批并由用户决策执行存储调用。Agim `src/index.ts` 尚未导出 headless 入口，`NativeAgentDeps` 位于 `src/plugins/agents/agim-agent/index.ts`，现有 provider retry/compaction 不能原样沿用。
 
 ## 2. 通用传输、安全与 schema 规则
 

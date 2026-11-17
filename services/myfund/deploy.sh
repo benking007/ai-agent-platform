@@ -1,12 +1,17 @@
 #!/bin/bash
 # ============================================================
-# myfund 部署管理脚本（参照 services/fin_data/deploy.sh 风格）
+# myfund 旧站部署脚本：运行 InvstBot 后端 + myfund 专属路由（myfund_legacy.main:app）。
 # 用法: bash deploy.sh [install|start|stop|restart|status|health|logs|init-db|systemd-install]
+#
+# 代码依赖 services/invstbot（PYTHONPATH），共用其 .env / data/；本目录 .env 仅作覆盖。
+# 与 invstbot-api 连同一个库，二者只能运行其一（services/invstbot/deploy.sh cutover|rollback）。
 # ============================================================
 
 set -euo pipefail
 
 MYFUND_DIR="$(cd "$(dirname "$0")" && pwd)"
+INVSTBOT_DIR="$(cd "${MYFUND_DIR}/../invstbot" && pwd)"
+export PYTHONPATH="${MYFUND_DIR}:${INVSTBOT_DIR}"
 VENV_DIR="${MYFUND_DIR}/.venv"
 PID_FILE="${MYFUND_DIR}/.myfund.pid"
 LOG_DIR="${MYFUND_DIR}/logs"
@@ -110,25 +115,6 @@ cmd_init_db() {
     info "初始化数据库（首次启动也会自动建表）..."
     cd "$MYFUND_DIR"
     "${VENV_DIR}/bin/python3" -c "from app.db import init_db; init_db(); print('数据库初始化完成')"
-
-    local db_path="${MYFUND_DIR}/data/myfund.db"
-    if [ -f "$db_path" ]; then
-        info "数据库已创建: ${db_path}"
-    else
-        warn "未找到默认数据库 ${db_path}（若已通过 DB_PATH 覆盖路径属正常）"
-    fi
-}
-
-# Run under the same non-root account as the sandboxed browser worker/service.
-# Deliberately never add --no-sandbox. System packages may need administrator
-# installation first: .venv/bin/python -m playwright install-deps chromium.
-cmd_install_micro_browser() {
-    _ensure_venv
-    info "安装微投研自测/网页读取使用的 Chromium..."
-    "${VENV_DIR}/bin/python3" -m playwright install chromium
-    if [ "$(id -u)" = "0" ] && [ "$(uname -s)" = "Linux" ]; then
-        warn "Chromium 沙箱必须由非 root 账号运行；当前 root 服务将拒绝生成，不会绕过沙箱。请参阅 docs/mybot-micro-research.md。"
-    fi
 }
 
 cmd_start() {
@@ -144,7 +130,7 @@ cmd_start() {
     info "启动 myfund 服务 (${HOST}:${PORT})..."
     cd "$MYFUND_DIR"
 
-    nohup "${VENV_DIR}/bin/uvicorn" app.main:app \
+    nohup "${VENV_DIR}/bin/uvicorn" myfund_legacy.main:app \
         --host "$HOST" --port "$PORT" \
         --timeout-graceful-shutdown 15 \
         --log-level info \
@@ -241,7 +227,8 @@ cmd_systemd_install() {
     info "安装 systemd 服务: ${service_file}"
     cat > "$service_file" <<UNIT
 [Unit]
-Description=myfund Backend API (自选股/自选基金 + 诊断自动化)
+Description=myfund Backend API (InvstBot + myfund 专属路由)
+Conflicts=invstbot-api.service invstbot-control.service
 After=network.target
 StartLimitIntervalSec=300
 StartLimitBurst=5
@@ -250,11 +237,12 @@ StartLimitBurst=5
 Type=simple
 User=root
 WorkingDirectory=${MYFUND_DIR}
-ExecStart=${VENV_DIR}/bin/uvicorn app.main:app --host ${HOST} --port ${PORT} --log-level info --timeout-graceful-shutdown 15
+ExecStart=${VENV_DIR}/bin/uvicorn myfund_legacy.main:app --host ${HOST} --port ${PORT} --log-level info --timeout-graceful-shutdown 15
 Restart=always
 RestartSec=5
-Environment=PYTHONPATH=${MYFUND_DIR}
+Environment=PYTHONPATH=${MYFUND_DIR}:${INVSTBOT_DIR}
 EnvironmentFile=-${MYFUND_DIR}/.env
+EnvironmentFile=-${INVSTBOT_DIR}/.env
 
 StandardOutput=append:${MYFUND_DIR}/logs/uvicorn.log
 StandardError=append:${MYFUND_DIR}/logs/uvicorn.log
@@ -278,7 +266,6 @@ UNIT
 # ---- 入口 ----
 case "${1:-help}" in
     install)         cmd_install ;;
-    install-micro-browser) cmd_install_micro_browser ;;
     init-db)         cmd_init_db ;;
     start)           cmd_start ;;
     stop)            cmd_stop ;;
@@ -292,7 +279,6 @@ case "${1:-help}" in
         echo ""
         echo "命令:"
         echo "  install          创建虚拟环境、安装依赖、初始化数据库"
-        echo "  install-micro-browser 安装微投研无头浏览器（非 root 沙箱运行）"
         echo "  init-db          仅初始化数据库（创建表和目录）"
         echo "  start            启动服务（后台 PID 模式）"
         echo "  stop             停止服务"

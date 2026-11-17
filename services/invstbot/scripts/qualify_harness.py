@@ -39,7 +39,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix='invstbot-w7-qualification-') as directory:
         env={**os.environ,'DB_ENGINE':'sqlite','DB_PATH':str(Path(directory)/'collection.db'),'MYFUND_DISABLE_DOTENV':'1',
             'INVSTBOT_SERVICE_ROLE':'combined','INVSTBOT_HARNESS_BACKEND':'legacy','INVSTBOT_CONTROL_SIGNING_FILE':'',
-            'PYTHONPATH':os.pathsep.join([str(root/'services/myfund'),str(root/'services/invstbot')]),'AGIM_RUNTIME_DIR':str(runtime),
+            'PYTHONPATH':str(root/'services/invstbot'),'AGIM_RUNTIME_DIR':str(runtime),
             'AGIM_NODE_BIN':str(args.node_bin.resolve()),'INVSTBOT_QUALIFICATION_OUTPUT':str(output)}
         # Disallow inherited routing/retention settings from an operator shell.
         for key in list(env):

@@ -84,7 +84,7 @@ flowchart TD
 | `services/fin_data_compat/scripts` | 清单导入、合同校验、OpenAPI 与文档生成、覆盖报告 |
 | `services/fin_data` | 增补确有需要的权威只读视图、分页和来源元信息，保留现有调用合同 |
 | ifund 的 `backend/app` | 增补基金公共数据的精确读模型与分页接口，复用现有数据库访问层 |
-| `services/myfund/app` | 复用主站账号验证，新增第一方 SSO 授权与服务端交换端点 |
+| `services/invstbot/app` | 复用主站账号验证，新增第一方 SSO 授权与服务端交换端点 |
 
 平台业务库与行情、基金产品库分开。开放网关只通过固定上游服务访问数据，源服务负责自己的数据模型和查询。新服务使用独立连接池与有界并发，启动时加载自身路由、会话和配置。复用客户端时抽取可独立加载的传输逻辑，保留旧导入兼容，避免引入 fin-data 的采集、cron 和 worker 启动过程。
 
@@ -280,6 +280,6 @@ ETF 日行情使用场内价格合同。场外公募使用净值合同。溢价�
 
 需求输入为 `fin-data-api-refactor-feasibility-1105.md`、`fin-data-api-convert-impl-1105.md`、`invetbot-fund-ifund-map-1105.json`、`api-compat-open-brief-1105.md`、`api-invstbot-docs-site-spec-1105.md`、`api-invstbot-docs-site-1105.tgz` 与 `invetbot-api-reference-complete-20261105.md`。原始附件作为需求记录保留，本计划中的核对表用于完善开发合同。完整参考的 SHA256 为 `e531910749eafe4426e91b158dc669ca08cc0c304a302d507064d41452028fbd`。
 
-fin-data 的主要核对入口为 [主应用](../services/fin_data/app/main.py)、[路由注册](../services/fin_data/app/router_registry.py)、[品牌别名](../services/fin_data/app/tushare_brand.py)、[现有鉴权](../services/fin_data/app/http_security.py)、[请求计数](../services/fin_data/app/request_stats.py)、[启动生命周期](../services/fin_data/app/lifecycle.py)、[股票查询](../services/fin_data/routes/tushare_stock_routes.py)、[基金查询](../services/fin_data/routes/tushare_fund_routes.py) 和 [ifund 客户端](../services/fin_data/clients/ifund_client.py)。主站登录核对入口为 [auth.py](../services/myfund/app/auth.py)。
+fin-data 的主要核对入口为 [主应用](../services/fin_data/app/main.py)、[路由注册](../services/fin_data/app/router_registry.py)、[品牌别名](../services/fin_data/app/tushare_brand.py)、[现有鉴权](../services/fin_data/app/http_security.py)、[请求计数](../services/fin_data/app/request_stats.py)、[启动生命周期](../services/fin_data/app/lifecycle.py)、[股票查询](../services/fin_data/routes/tushare_stock_routes.py)、[基金查询](../services/fin_data/routes/tushare_fund_routes.py) 和 [ifund 客户端](../services/fin_data/clients/ifund_client.py)。主站登录核对入口为 [auth.py](../services/invstbot/app/auth.py)。
 
 ifund 的主要核对入口为固定提交下的 [部署集成](https://github.com/benking007/ifund/blob/f2ddbeeaf5b4a9f3ce94cdabd7d4d98f818974ce/INTEGRATION.md)、[基金路由](https://github.com/benking007/ifund/blob/f2ddbeeaf5b4a9f3ce94cdabd7d4d98f818974ce/backend/app/fund/api/router.py)、[净值读模型](https://github.com/benking007/ifund/blob/f2ddbeeaf5b4a9f3ce94cdabd7d4d98f818974ce/backend/app/fund_nav/crud/nav_crud.py)、[分红拆分事件](https://github.com/benking007/ifund/blob/f2ddbeeaf5b4a9f3ce94cdabd7d4d98f818974ce/backend/app/fund_nav/crud/div_split_crud.py) 与 [基金经理读模型](https://github.com/benking007/ifund/blob/f2ddbeeaf5b4a9f3ce94cdabd7d4d98f818974ce/backend/app/fund_manager/crud/manager_crud.py)。

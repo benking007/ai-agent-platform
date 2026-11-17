@@ -10,7 +10,7 @@ def decode(source: Path,ext: str,target: Path,maximum: int):
     # Existing extractors preserve GB18030/text decoding, PDF page numbers and
     # the platform's PDF300/Office200 row limits. They receive a private staged
     # copy, never a path taken from user text.
-    sys.path.insert(0,str(Path(__file__).resolve().parents[3]/'myfund'))
+    sys.path.insert(0,str(Path(__file__).resolve().parents[2]))
     from app.uploads import _EXTRACTORS
     extractor=_EXTRACTORS.get(ext)
     if extractor is None:return {'ok':False,'code':'ATTACHMENT_FORMAT_UNSUPPORTED'}

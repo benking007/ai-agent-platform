@@ -12,7 +12,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app.auth import get_current_user
-from app.fund_strategy_admin import router
+from myfund_legacy.fund_strategy_admin import router
 from app.fund_strategy_policy import (
     DEFAULT_POLICY_PATH,
     POLICY_PATH_ENV,

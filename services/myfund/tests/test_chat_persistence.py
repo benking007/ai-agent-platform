@@ -34,7 +34,7 @@ from app.chat_persistence import (  # noqa: E402
     finalize_chat_message as persist_finalize,
 )
 from app.db import get_conn, init_db, insert_chat_job  # noqa: E402
-from app.main import app  # noqa: E402
+from myfund_legacy.main import app  # noqa: E402
 from app.session_store import default_store  # noqa: E402
 
 

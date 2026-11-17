@@ -2,10 +2,10 @@ name: myfund-shared-desktop
 on:
   pull_request:
     branches: [main]
-    paths: ['apps/myfund-web/**', 'apps/myfund-desktop/**', 'apps/myfund-windows/**', 'services/myfund/contracts/**', 'services/myfund/templates/**', '.github/workflows/myfund-desktop.yml']
+    paths: ['apps/myfund-web/**', 'apps/myfund-desktop/**', 'apps/myfund-windows/**', 'services/invstbot/contracts/**', 'services/invstbot/templates/**', '.github/workflows/myfund-desktop.yml']
   push:
     branches: [main]
-    paths: ['apps/myfund-web/**', 'apps/myfund-desktop/**', 'apps/myfund-windows/**', 'services/myfund/contracts/**', 'services/myfund/templates/**', '.github/workflows/myfund-desktop.yml']
+    paths: ['apps/myfund-web/**', 'apps/myfund-desktop/**', 'apps/myfund-windows/**', 'services/invstbot/contracts/**', 'services/invstbot/templates/**', '.github/workflows/myfund-desktop.yml']
   workflow_dispatch:
 
 permissions:

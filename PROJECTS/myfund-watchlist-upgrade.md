@@ -15,7 +15,7 @@
 ## 二、现状与数据源（实测 2026-08-29）
 
 ### 已有代码
-- 后端 `services/myfund/app/watchlist.py`：已支持 `type=fund` 的 CRUD/分组/去重；`quotes.py` 的 `to_quote_symbol`/`quote_kind` 已识别 fund 类型（场内逻辑，拉腾讯 sh/sz 行情，不能用于场外净值）
+- 后端 `services/invstbot/app/watchlist.py`：已支持 `type=fund` 的 CRUD/分组/去重；`quotes.py` 的 `to_quote_symbol`/`quote_kind` 已识别 fund 类型（场内逻辑，拉腾讯 sh/sz 行情，不能用于场外净值）
 - 前端 `apps/myfund-web/src/pages/Watchlist.jsx`：单视图自选股（分组下拉 + 行情表 + 自动化卡片）；`AddSymbolModal.jsx` 支持 fund 类型 badge；`Settings.jsx` 有「消息/人设」tab 参考（`TABS` + `auto-tabs ntf-tabs`）
 
 ### 数据源（全部实测可用）
@@ -34,7 +34,7 @@
 
 ## 三、后端设计
 
-### 3.1 净值估算引擎 `services/myfund/app/fund_estimate.py`（新建）
+### 3.1 净值估算引擎 `services/invstbot/app/fund_estimate.py`（新建）
 
 ```
 fund_estimate.estimate(code) -> {
@@ -67,7 +67,7 @@ fund_estimate.estimate(code) -> {
 5. **修正与校准**：时间衰减 α、大盘修正 κ、EWMA 偏差校准（第一版落表结构，偏差回填后启用）
 6. **缓存**：`fund_estimate_cache` 表（code, nav_prev, est_json, updated_at, asof）；盘中分钟级刷新（STALE_SECONDS 建议 60-300s），盘后净值公布后失效
 
-### 3.2 自选基金数据 API `services/myfund/app/fund_nav.py`（新建，或并入 watchlist）
+### 3.2 自选基金数据 API `services/invstbot/app/fund_nav.py`（新建，或并入 watchlist）
 
 - `GET /api/watchlist/funds?group_id=`：自选基金列表（type=fund 条目）+ 每只：`{nav, nav_date, change, change_pct, est:{est_change_pct, est_time, disclaimer}, ret_3m, ret_6m, ret_12m}`；收益率由 Tushare 历史累计净值计算（3/6/12 月：取 N 个自然月前对应净值，无则取最近可用）
 - `GET /api/watchlist/funds/{code}/estimate`：单只估算详情（含 breakdown，供悬浮/详情展示）

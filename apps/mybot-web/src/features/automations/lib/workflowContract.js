@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit by hand.
-// Source: services/myfund/contracts/workflow-node-contract.json
+// Source: services/invstbot/contracts/workflow-node-contract.json
 // Regenerate: node scripts/sync-workflow-contract.mjs  (verify: --check)
 
 function deepFreeze(value) {

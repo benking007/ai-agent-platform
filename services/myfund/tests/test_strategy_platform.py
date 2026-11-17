@@ -721,7 +721,7 @@ class StrategyPlatformTests(unittest.TestCase):
         self.assertIn("不支持的 strategy definition", unsupported_schema.exception.detail)
 
     def test_strategy_platform_routes_are_registered(self):
-        from app.main import app
+        from myfund_legacy.main import app
 
         paths = set(app.openapi()["paths"])
         self.assertTrue(

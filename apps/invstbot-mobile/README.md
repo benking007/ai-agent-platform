@@ -3,7 +3,7 @@
 Expo (SDK 58) + Expo Router client for InvstBot. It talks only to the public
 `/api/v1` contract served by `services/invstbot` (see
 `services/invstbot/README.md`); `tests/contract.test.ts` and
-`services/myfund/tests/test_invstbot_app.py::MobileContractTests` fail if the
+`services/invstbot/tests/test_invstbot_app.py::MobileContractTests` fail if the
 app calls anything else.
 
 ## Scope (MVP)

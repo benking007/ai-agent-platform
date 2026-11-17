@@ -4,8 +4,8 @@ import test from 'node:test';
 import { connectorCategoryLabel, connectorErrorCopy, googlePickerRows, localizeConnector, marketEntries } from './connectorCopy.js';
 import { dictionaries, setActiveLanguage } from './i18n.js';
 
-const backend = readFileSync(new URL('../../../../services/myfund/app/connector_market.py', import.meta.url), 'utf8');
-const email = readFileSync(new URL('../../../../services/myfund/app/connector_email.py', import.meta.url), 'utf8');
+const backend = readFileSync(new URL('../../../../services/invstbot/app/connector_market.py', import.meta.url), 'utf8');
+const email = readFileSync(new URL('../../../../services/invstbot/app/connector_email.py', import.meta.url), 'utf8');
 const seed = backend.slice(backend.indexOf('CATALOG_SEED:'), backend.indexOf('_CREDENTIAL_CODES ='));
 const slugs = [
   ...Array.from(seed.matchAll(/"slug": "([^"]+)"/g), (match) => match[1]),

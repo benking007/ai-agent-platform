@@ -485,14 +485,14 @@ QQ 与飞书支持扫码绑定，绑一次后私聊直达，创建盯盘只需 `
 
 ## 附：来源文件清单
 
-- services/myfund/app/ext_router.py
-- services/myfund/app/channel_identity.py
-- services/myfund/app/channel_claim.py
-- services/myfund/app/channel_claim_api.py
-- services/myfund/app/ext_watch.py
-- services/myfund/app/ext_watch_store.py
-- services/myfund/app/ext_watch_engine.py
-- services/myfund/app/schema_mysql.py
+- services/invstbot/app/ext_router.py
+- services/invstbot/app/channel_identity.py
+- services/invstbot/app/channel_claim.py
+- services/invstbot/app/channel_claim_api.py
+- services/invstbot/app/ext_watch.py
+- services/invstbot/app/ext_watch_store.py
+- services/invstbot/app/ext_watch_engine.py
+- services/invstbot/app/schema_mysql.py
 - services/myfund/scripts/package_skill.sh
 - services/myfund/skills/myfund-watch/SKILL.md
 - services/myfund/skills/myfund-watch/myfund-watch.json

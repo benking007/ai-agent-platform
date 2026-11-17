@@ -255,12 +255,12 @@ legacy worker/sweeper 只认 legacy；Agim reconciliation 只认 agim；共享 a
 
 ## 7. 核对依据（供主文档保留可追溯引用）
 
-- 平台 `services/myfund/app/config.py:549`：生产 active/final/token/step/attempt/tool/expiry 默认。
-- 平台 `services/myfund/app/mybot_turn_context.py:37`：生产 final token reserve 为 32000/12000。
-- 平台 `services/myfund/app/mybot_turn_budget.py:99`：恢复不重置 limits、旧 fence in-flight -> unknown；`:122` active 包含关系；`:184` 原子预留/高水位；`:233` 已有 usage 结算。
-- 平台 `services/myfund/app/mybot_turn_controller.py:447`：budget_mutate 使用同事务与业务 fence；迟到 usage 不能直接复用此 guard。
-- 平台 `services/myfund/app/mybot_billing.py:20`、`services/myfund/app/points.py:996`：run 级 ref 与积分消费幂等；`points.py:904` 启动 reserved 清理。
-- 平台 `services/myfund/app/mybot_turn_worker.py:70`、`services/myfund/app/mybot_turn_store.py:386`：adoption/过期恢复及现有引擎过滤缺口。
+- 平台 `services/invstbot/app/config.py:549`：生产 active/final/token/step/attempt/tool/expiry 默认。
+- 平台 `services/invstbot/app/mybot_turn_context.py:37`：生产 final token reserve 为 32000/12000。
+- 平台 `services/invstbot/app/mybot_turn_budget.py:99`：恢复不重置 limits、旧 fence in-flight -> unknown；`:122` active 包含关系；`:184` 原子预留/高水位；`:233` 已有 usage 结算。
+- 平台 `services/invstbot/app/mybot_turn_controller.py:447`：budget_mutate 使用同事务与业务 fence；迟到 usage 不能直接复用此 guard。
+- 平台 `services/invstbot/app/mybot_billing.py:20`、`services/invstbot/app/points.py:996`：run 级 ref 与积分消费幂等；`points.py:904` 启动 reserved 清理。
+- 平台 `services/invstbot/app/mybot_turn_worker.py:70`、`services/invstbot/app/mybot_turn_store.py:386`：adoption/过期恢复及现有引擎过滤缺口。
 - Agim `src/core/thread-queue.ts:24`、`src/plugins/agents/agim-agent/index.ts:725`：进程内队列深度 20 与 session lock。
 - Agim `src/core/session.ts:1`、`src/core/agim-agent-session-lifecycle.ts:1`：metadata/JSONL、retired-session quarantine 的边界。
 - Agim `src/core/outbox.ts:1`、`src/core/bridge-callback.ts:1`：既有至少一次本地 outbox/callback，不等于跨平台业务 exactly-once。

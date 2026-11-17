@@ -43,7 +43,7 @@ from app.chat import (  # noqa: E402
     strip_display_json,
 )
 from app.db import init_db  # noqa: E402
-from app.main import app  # noqa: E402
+from myfund_legacy.main import app  # noqa: E402
 
 config.MYFUND_JOB_DATA_DIR = Path(_tmpdir)
 

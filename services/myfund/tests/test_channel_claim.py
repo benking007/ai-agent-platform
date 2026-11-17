@@ -20,7 +20,7 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
-SERVICE = Path(__file__).resolve().parents[1]
+SERVICE = Path(__file__).resolve().parents[2] / "invstbot"
 SKILL = Path(
     os.getenv("MYFUND_WATCH_SKILL_DIR", str(SERVICE / "skills" / "myfund-watch"))
 )
@@ -37,7 +37,7 @@ class ChannelClaimTests(unittest.TestCase):
             raise RuntimeError("Use run_tests.sh against local myfund_test_local only")
         from app import channel_claim, config, ext_watch_store
         from app.db import get_conn
-        from app.main import app
+        from myfund_legacy.main import app
 
         if (
             config.MYFUND_DB_NAME != "myfund_test_local"

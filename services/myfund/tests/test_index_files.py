@@ -24,7 +24,7 @@ os.environ["MYFUND_AGIM_ENABLED"] = "0"
 from fastapi.testclient import TestClient
 
 from app.db import get_conn, init_db
-from app.main import app
+from myfund_legacy.main import app
 
 
 def tearDownModule():
@@ -45,7 +45,7 @@ def tearDownModule():
 class IndexFilesApiTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        from app import index_files
+        from myfund_legacy import index_files
 
         init_db()
         cls.index_dir = Path(tempfile.mkdtemp(prefix="myfund-index-test-"))

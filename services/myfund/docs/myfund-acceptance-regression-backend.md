@@ -24,7 +24,7 @@
 ## chat answer 字段处理（顺手项）
 
 - **补丁前**：`GET /api/chat/jobs/{job_id}` 返回 `job_id/status/log_path/log_tail/raw_output`，未解析 answer；而日志尾部已含 `{"ok":true,"answer":...}`。
-- **补丁**（仅改 `services/myfund/app/chat.py`，未动前端/fin_data/agim，未跑 npm）：
+- **补丁**（仅改 `services/invstbot/app/chat.py`，未动前端/fin_data/agim，未跑 npm）：
   1. 新增 `_extract_answer_from_log(log_text)`：扫描整份日志，取最后一次 `{"ok":true,"answer":<str>}` 的 answer；找不到返回 None。
   2. `chat_job_status` 响应增加 `answer` 字段（永远存在；running/failed/无 JSON 时 null）。
 - **验证**：`python -m py_compile app/chat.py` 通过；bgjob 重启服务后重跑 R09 → 202 → 轮询 done → `answer_present=True`、`type=str`、`len=653`、内容含「现价 1309.21 元（+0.40%）、PE(TTM) 约 20 倍、总市值 1.64 万亿、52 周 1151–1540 元」等事实；`status=done`。
@@ -33,6 +33,6 @@
 
 | # | 项 | 说明 |
 |---|---|---|
-| 1 | 回归测试用户与数据留在 `services/myfund/data/myfund.db` | 注册了 reg_u1_*/reg_u2_*/r09b_* 等测试账号；如需干净库可删除该文件后重启（lifespan 自动建表，幂等） |
+| 1 | 回归测试用户与数据留在 `services/invstbot/data/myfund.db` | 注册了 reg_u1_*/reg_u2_*/r09b_* 等测试账号；如需干净库可删除该文件后重启（lifespan 自动建表，幂等） |
 | 2 | 服务以 bgjob 守护方式跑（slug myfund-reg-svc2），非 deploy.sh | 回归后已 kill 释放 8010；本次未改动部署链路 |
 | 3 | R07 list 断言 | 返回 200 且数组含刚创建任务（id=1），未单独校验 count 字段（接口返回裸数组） |

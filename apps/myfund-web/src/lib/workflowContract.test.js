@@ -13,7 +13,7 @@ import {
   WATCH_ACTIONS,
 } from './workflowScheduler.js';
 
-const CONTRACT_JSON = new URL('../../../../services/myfund/contracts/workflow-node-contract.json', import.meta.url);
+const CONTRACT_JSON = new URL('../../../../services/invstbot/contracts/workflow-node-contract.json', import.meta.url);
 const CONTRACT_MODULE = new URL('./workflowContract.js', import.meta.url);
 
 test('the generated module is byte-identical to what the sync script renders from the JSON contract', () => {

@@ -137,7 +137,7 @@ NAV Δ ≈ Σ(top10 个股权重% × 个股当日涨跌幅%) / 100
 curl -s http://localhost:8000/openapi.json | jq '.paths["/api/v1/realtime/quotes"].get.parameters'
 
 # 2. 看 SKILL.md（一线干活规范）
-cat services/myfund/skills/fin-data-realtime-quotes/SKILL.md
+cat services/invstbot/skills/fin-data-realtime-quotes/SKILL.md
 
 # 3. 看路由源码（终极真相）
 rg -n "/realtime/quotes" services/fin_data/*.py

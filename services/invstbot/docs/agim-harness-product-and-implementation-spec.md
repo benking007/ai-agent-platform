@@ -43,7 +43,7 @@
 
 | 现状 | 对本次设计的约束 |
 | --- | --- |
-| `services/invstbot` 已有 ASGI 入口，仍加载 `services/myfund/app.main` 并复用其依赖、配置和 lifespan | 不能把入口改名当作服务解耦；需拆出实际服务装配及后台任务所有权 |
+| `services/invstbot` 已有 ASGI 入口，仍加载 `services/myfund/app.main` 并复用其依赖、配置和 lifespan（已解决：后端代码、配置与运行时数据已迁入 `services/invstbot`，myfund 反向依赖 InvstBot） | 不能把入口改名当作服务解耦；需拆出实际服务装配及后台任务所有权 |
 | `/api/v1` 已有版本化别名，Web 仍使用部分旧路径 | 先固定产品合同，兼容旧客户端，逐步统一调用方式 |
 | 生产 `agent_harness.py`、`agent_runtime.py`、WorkTurn 控制器仍是现有执行链 | 可在适配入口接入 Agim，不能直接删掉计划、授权、预算和恢复机制 |
 | `opensource/packages/invstbot-harness` 是独立 Python 包，但生产尚未消费它 | 不同时发展第三套生产执行内核；保留中立合同及样板，明确其维护边界 |
@@ -522,10 +522,10 @@ Agim 服务关闭自身积分扣减，不创建第二份面向用户的账单。
 ### 20.1 平台依据
 
 - [独立入口与现状](../README.md)、[ASGI 装配](../invstbot_api/asgi.py)。
-- [生产 Harness 合同](../../myfund/app/agent_harness.py)、[执行循环](../../myfund/app/agent_runtime.py)、[MyBot 适配入口](../../myfund/app/mybot_local.py)。
-- [WorkTurn 控制器](../../myfund/app/mybot_turn_controller.py)、[状态存储](../../myfund/app/mybot_turn_store.py)、[执行 Worker](../../myfund/app/mybot_turn_worker.py)、[预算](../../myfund/app/mybot_turn_budget.py)。
-- [产品 API 版本](../../myfund/app/api_versioning.py)、[公开交付边界](../../myfund/app/mybot_public_delivery.py)、[现有点数结算](../../myfund/app/mybot_billing.py)、[BYOK 引用](../../myfund/app/user_llm_keys.py)。
-- [工作回合方案](../../myfund/docs/mybot-agent-work-turn-upgrade.md)、[研究方案](../../myfund/docs/mybot-research-upgrade.md)、[上下文预算](../../myfund/docs/mybot-context-budget.md)、[微应用说明](../../myfund/docs/mybot-micro-research.md)。
+- [生产 Harness 合同](../app/agent_harness.py)、[执行循环](../app/agent_runtime.py)、[MyBot 适配入口](../app/mybot_local.py)。
+- [WorkTurn 控制器](../app/mybot_turn_controller.py)、[状态存储](../app/mybot_turn_store.py)、[执行 Worker](../app/mybot_turn_worker.py)、[预算](../app/mybot_turn_budget.py)。
+- [产品 API 版本](../app/api_versioning.py)、[公开交付边界](../app/mybot_public_delivery.py)、[现有点数结算](../app/mybot_billing.py)、[BYOK 引用](../app/user_llm_keys.py)。
+- [工作回合方案](./mybot-agent-work-turn-upgrade.md)、[研究方案](./mybot-research-upgrade.md)、[上下文预算](./mybot-context-budget.md)、[微应用说明](./mybot-micro-research.md)。
 - [开源层边界](../../../opensource/docs/BOUNDARY.md)。
 
 ### 20.2 Agim 固定版本依据

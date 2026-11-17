@@ -12,7 +12,7 @@ Agim 参考源码：`.artifacts/references/agim-20261114`，提交 `763191d8`，
 | 已核实的源码事实 | 证据与迁移含义 |
 |---|---|
 | InvstBot 是独立部署入口，产品处理器仍主要在 MyFund 目录 | `services/invstbot/README.md`、`invstbot_api/asgi.py`；不能把目录名当作已完成服务拆分 |
-| 当前部署要求一库一实例 | README 与 `services/myfund/app/main.py` 的启动恢复、sweeper；不能直接扩 API 副本 |
+| 当前部署要求一库一实例 | README 与 `services/invstbot/app/main.py` 的启动恢复、sweeper；不能直接扩 API 副本 |
 | 产品控制层与循环已部分分离 | `agent_harness.py`、`mybot_turn_{controller,worker,executor,budget,store}.py`；需要保留其产品不变量 |
 | 开源包与生产循环并存 | `agent_runtime.py` 与 `opensource/packages/invstbot-harness/src/invstbot_harness/loop.py`；契约 parity 测试不等于生产已使用同一实现 |
 | 会话轨是产品派生状态 | `mybot_session.py` 保存用户×Bot transcript 与摘要；不能迁到 Agim 的用户默认 home 后当作唯一产品记录 |
@@ -62,7 +62,7 @@ Agim 的 planner/TODO/原始 `completed` 仅为候选执行信息；平台校验
 | 运维与发布 | `services/invstbot/deploy.sh`、现有监控/测试 | worker 部署、指标、版本灰度、删除与清理 job | 拟新增 headless CLI/容器入口/健康检查 | 独立发布和回滚，不改写历史 run |
 | 开源与自托管 | `opensource/packages/invstbot-{contracts,toolbus,harness}/`、`opensource/selfhost/` | parity 与兼容 adapter、迁移说明及后续弃用清单 | runtime 协议兼容测试 | 不因 SaaS 迁移悄悄移除自托管能力 |
 
-表中 `app/` 前缀指 `services/myfund/app/`，`invstbot_api/` 前缀指 `services/invstbot/invstbot_api/`；不得以搬目录代替授权、计量、恢复语义的迁移。
+表中 `app/` 前缀指 `services/invstbot/app/`，`invstbot_api/` 前缀指 `services/invstbot/invstbot_api/`；不得以搬目录代替授权、计量、恢复语义的迁移。
 现有 Python 循环保留为 `legacy` engine；新适配以 `agim` engine 标识，两者共用平台入口、网关和结果验收。
 旧循环及开源包的删改只在 W8 后另提 PR，须有引用清单、兼容说明和已迁能力证据。
 

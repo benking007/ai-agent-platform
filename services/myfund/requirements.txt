@@ -1,31 +1,4 @@
-# myfund 后端直接依赖。版本与全量回归环境一致；升级必须显式改动并重新跑测试，
-# 避免部署时由无上界的依赖解析自动引入破坏性版本。
-fastapi==0.141.1
-uvicorn[standard]==0.52.4
-python-multipart==0.0.32
-pyjwt==2.13.0
-httpx==0.28.1
-qrcode[pil]==8.2
-pymysql==1.2.0
-ijson==3.3.0
+# myfund 旧站入口：InvstBot 后端依赖，加上 ext 支付（支付宝 SkillPay）专用依赖。
+-r ../invstbot/requirements.txt
 alipay-sdk-python==3.7.1360
 pycryptodome==3.23.0
-
-cryptography>=42.0
-
-# mybot 关页 Web Push（VAPID）。只在用户开启离线订阅后投递 run_finished。
-pywebpush==2.0.3
-py-vapid==1.9.6
-http-ece==1.2.1
-
-# 文件附件解析（md/txt/csv/json 直读；pdf/docx/xlsx 抽取）
-pypdf>=4.0
-python-docx>=1.1
-openpyxl>=3.1
-xlrd>=2.0
-
-# Strict SKILL.md frontmatter parsing (safe loader, duplicate keys rejected).
-PyYAML==6.0.3
-
-# 微投研可信无头自测 / 公开网页读取；浏览器安装见 deploy.sh install-micro-browser。
-playwright==1.58.0

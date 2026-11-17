@@ -22,13 +22,13 @@ XTick 采集已永久停用：生产库 8 个 `cron_tasks` 均为 `enabled=0`，
 | 港股综述 | `composite_routes/hk_stock_dossier.py:188-238` | `quote_5d` 只读 `market_daily_kline`；空/异常进入字段级结构化降级 |
 | 市场综述 | `composite_routes/market_dossier.py:214-257` | `breadth` 读取停更的 `market_amount_stat`，透传 stale/as-of，不把旧值当当前宽度 |
 | 个股综述 | `composite_routes/stock_dossier.py:222-269,387` | `shareholders` 读取停更的 4 张 `fundamental_*` 表，透传 stale/as-of |
-| myfund 工具 | `services/myfund/app/agent_tools.py:470-564,2641-2673` | A/HK 日线只读本地表；分钟线直接 structured unavailable；移除第三方读穿与新增兜底 |
-| myfund 行情 | `services/myfund/app/quotes.py:209-323` | A/HK/ETF 52 周高低主路径改为本地日线；ETF 仅保留既有日线兜底；美股路径不变 |
-| myfund API | `services/myfund/app/proxy.py:154-182` | `/api/kline` 不再调用 `kline-market`，返回 `available=false`、reason、as-of、空 items |
-| 快照脚本 | `services/myfund/scripts/fetch_snapshot.py:6-225` | 日线走本地路径并保留既有日线兜底；分钟线显式 unavailable；删除 `kline-market` 调用 |
+| myfund 工具 | `services/invstbot/app/agent_tools.py:470-564,2641-2673` | A/HK 日线只读本地表；分钟线直接 structured unavailable；移除第三方读穿与新增兜底 |
+| myfund 行情 | `services/invstbot/app/quotes.py:209-323` | A/HK/ETF 52 周高低主路径改为本地日线；ETF 仅保留既有日线兜底；美股路径不变 |
+| myfund API | `services/invstbot/app/proxy.py:154-182` | `/api/kline` 不再调用 `kline-market`，返回 `available=false`、reason、as-of、空 items |
+| 快照脚本 | `services/invstbot/scripts/fetch_snapshot.py:6-225` | 日线走本地路径并保留既有日线兜底；分钟线显式 unavailable；删除 `kline-market` 调用 |
 | 前端 | `apps/myfund-web/src/components/SparkChart.jsx:1-98` | API 无数据/失败时显示降级说明；不再伪造示例 K 线（无 symbol 的纯演示场景仍可生成示例） |
-| 测试 | `tests/test_xtick_routes.py`、`tests/test_xtick_dependency_degradation.py`、`services/myfund/tests/test_agent_tools.py`、`test_quotes.py`、`test_fetch_snapshot_xtick_retirement.py`、`test_fin_data_catalog.py`；另有无 XTick 字符串的 `test_proxy_auth.py` | 覆盖 6 个读穿端点失败、历史元数据、三个 composite 消费方、本地替代、分钟降级与目录一致性 |
-| API 目录 | `services/myfund/FIN_DATA_CATALOG.json:27277-27815`、`scripts/fin_data_openapi_baseline.json:15831-16170` | 从重启后的 OpenAPI 机械再生成；10 个路径说明均标成停更、本地兼容或第三方结构化失败 |
+| 测试 | `tests/test_xtick_routes.py`、`tests/test_xtick_dependency_degradation.py`、`services/invstbot/tests/test_agent_tools.py`、`test_quotes.py`、`test_fetch_snapshot_xtick_retirement.py`、`test_fin_data_catalog.py`；另有无 XTick 字符串的 `test_proxy_auth.py` | 覆盖 6 个读穿端点失败、历史元数据、三个 composite 消费方、本地替代、分钟降级与目录一致性 |
+| API 目录 | `services/invstbot/FIN_DATA_CATALOG.json:27277-27815`、`scripts/fin_data_openapi_baseline.json:15831-16170` | 从重启后的 OpenAPI 机械再生成；10 个路径说明均标成停更、本地兼容或第三方结构化失败 |
 | fin-data 文档 | `README.md:10,138-211,251`、`FIN_DATA_SKILLS_INDEX.md:6-8,84-92,175`、`docs/ARCHITECTURE.md:3-387`、`DATABASE.md:3-12`、`DATA_DICTIONARY.md:3-1071`、`DB-API.md:743-764`、`DEPLOY.md:57-322`、`DEVELOPER-GUIDE.md:526-533`、`endpoint-param-cheatsheet.md:246-261`、`script-layout.md:50-165`、`sync-review-findata.md:71-313` | 活动说明统一为退役、历史、替代或降级；历史架构/表字典保留来源归属，不再宣称持续采集 |
 | myfund 文档 | `services/myfund/README.md`、`docs/fin-data-endpoints.md:19,127-129`、`myfund-architecture.md:24`、`myfund-ops.md:14`、`sync-consolidation.md:191` | 删除活动数据源表述；兼容路径明确标注退役 |
 | 技能 | `/root/workspace/skills/INDEX.md:223-224`、`fin-data-xtick/SKILL.md`、`fin-data-xtick-live/SKILL.md`、`fin-data-dossier/SKILL.md:177`、`fin-data-stock-quote/SKILL.md:26`，以及 `services/myfund/skills` 镜像 | 两个 XTick 技能改成退役兼容说明；dossier/stock-quote 改为本地日线或显式降级；镜像一致且校验通过 |

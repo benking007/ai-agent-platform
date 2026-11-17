@@ -13,7 +13,7 @@ from cryptography.hazmat.primitives import serialization
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "services/invstbot"))
-sys.path.insert(0, str(ROOT / "services/myfund"))
+sys.path.insert(0, str(ROOT / "services/invstbot"))
 from app import config  # noqa: E402
 from app.db import get_conn  # noqa: E402
 from app.mybot_harness_binding import (bind_execution, clear_schema_cache, harness_binding_schema, pin_run)  # noqa: E402

@@ -35,7 +35,7 @@ Native 在退休证明下有界清理事件正文、报告、JSONL 和旧 checkp
 只读诊断命令：
 
 ```bash
-PYTHONPATH=services/myfund:services/invstbot \
+PYTHONPATH=services/invstbot:services/invstbot \
   <venv>/bin/python -m invstbot_api.harness.diagnostics --limit 25
 ```
 
