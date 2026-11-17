@@ -406,18 +406,25 @@ WorkTurn V2 已是唯一执行路径：`MYBOT_WORK_TURN_ENABLED` / `MYBOT_WORK_T
 
 ### 15.2 配置及上线顺序
 
-先将兼容表与全部 Worker 升到本版，再选择本机/少量 Bot 显式启用：
+先将兼容表与全部 Worker 升到本版。**WorkTurn 已常开**：`MYBOT_WORK_TURN_ENABLED` / `MYBOT_WORK_TURN_BOT_IDS` 已删除，无需再灰度开关。可调的是预算上界：
 
 ```sh
-MYBOT_WORK_TURN_ENABLED=1
-MYBOT_WORK_TURN_BOT_IDS=123
+MYBOT_WORK_TURN_ACTIVE_SECONDS=900
+MYBOT_WORK_TURN_FINAL_SECONDS=90
+MYBOT_WORK_TURN_INPUT_TOKENS=512000
+MYBOT_WORK_TURN_OUTPUT_TOKENS=128000
+MYBOT_WORK_TURN_MODEL_STEPS=64
+MYBOT_WORK_TURN_API_ATTEMPTS=96
+MYBOT_WORK_TURN_TOOL_CALLS=192
+MYBOT_WORK_TURN_PARALLEL_READS=4
+MYBOT_WORK_TURN_EXPIRES_SECONDS=86400
 ```
 
 候选默认上界为：活跃 900 秒（其中保留成稿 90 秒）、累计输入 512,000 / 输出 128,000 tokens、64 个逻辑决策步骤、96 次物理请求、192 个工具动作、最多 4 个并发独立读、24 小时绝对有效期。它们是高位保护，不是最优研究长度或最低开销的结论。不同使用量/并发/失败请求必须先预留，未知用量不能退款为零。模型输出中的预算、身份或权限字段无效。
 
 生产未配置价格包络时，财务指标明确显示 `unpriced_token_and_time_caps_only`，不会冒充精确人民币硬限额；本次付费 QA 使用独立共享会话的费用保护。外部 HTTP 在金融代理与网页读取处计数，未完整覆盖的连接器保留 unknown，工具调用数不冒充精确 HTTP 数。
 
-关闭开关仅停止新 V2 回合；已固定版本的回合继续受控完成或暂停。V1/V2 共用同 Bot 的排队顺序，旧队列按创建时间 24 小时明确过期。暂停时间不消耗活跃时间，但不延长绝对有效期；恢复重新校验权限、预算、计划版本与工具 schema。不确定写动作不会自动重放。
+暂停时间不消耗活跃时间，但不延长绝对有效期；恢复重新校验权限、预算、计划版本与工具 schema。不确定写动作不会自动重放。
 
 ### 15.3 真实模型验收及限制
 

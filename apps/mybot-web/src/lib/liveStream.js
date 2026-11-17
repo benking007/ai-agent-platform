@@ -1,7 +1,7 @@
 import { dedupeTaskApprovals, normalizeTaskApproval, splitStructured } from './thread.js';
 import { isTurnPlanTerminal, mergeTurnPlan } from './turnPlan.js';
 
-/** 把 MyBot SSE 收成头像行上的一条思考文案，以及正在生长的回答。专家回合不在这里铺 token。 */
+/** 把 MyBot SSE 收成头像行上的一条思考文案，以及正在生长的回答。peer 投递 / 历史专家卡不在这里铺 token。 */
 
 export const THINKING_ROTATE_MS = 400;
 export const THINKING_LINE_LIMIT = 42;
@@ -27,13 +27,21 @@ export function isStreamAbort(err, signal) {
   return String(err?.name || '') === 'AbortError';
 }
 
-export function isExpertHandoff(live, run) {
-  if (String(live?.execution || '').toLowerCase() === 'expert') return true;
-  if (String(run?.execution || '').toLowerCase() === 'expert') return true;
+/** peer 投递或历史专家卡：不走本地 SSE 铺 token。仍接受 execution=expert 以兼容旧行。 */
+export function isHandoffExecution(value) {
+  const kind = String(value || '').toLowerCase();
+  return kind === 'peer' || kind === 'expert';
+}
+
+export function isPeerHandoff(live, run) {
+  if (isHandoffExecution(live?.execution) || isHandoffExecution(run?.execution)) return true;
   const delivery = run?.delivery;
   if (!delivery || typeof delivery !== 'object') return false;
   return Boolean(delivery.call_id || delivery.direction || delivery.agent);
 }
+
+/** @deprecated 用 isPeerHandoff；保留别名避免旧测试/动态 import 断掉。 */
+export const isExpertHandoff = isPeerHandoff;
 
 export function shouldOpenRunStream({ botId, runId, runBotId, done, expert } = {}) {
   if (!botId || !runId || done || expert) return false;
@@ -367,7 +375,7 @@ export function focusedRunView({
   const liveBusy = Boolean(
     scoped
     && !scoped.done
-    && scoped.execution !== 'expert'
+    && !isHandoffExecution(scoped.execution)
     && !stalled.has(Number(scoped.runId))
     && !liveRunSettled({ live: scoped, runs: visibleRuns }),
   );
@@ -627,7 +635,7 @@ export function keepLiveOnSend(prev, runId, botId) {
 }
 
 export function applyLiveOverlay(items, live, runs) {
-  if (!live || !live.runId || live.execution === 'expert') return items;
+  if (!live || !live.runId || isHandoffExecution(live.execution)) return items;
   const run = (Array.isArray(runs) ? runs : []).find(
     (item) => Number(item?.id) === Number(live.runId),
   );

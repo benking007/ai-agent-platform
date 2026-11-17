@@ -565,12 +565,10 @@ MYBOT_WORK_TURN_EXPIRES_SECONDS = max(60, int(os.getenv("MYBOT_WORK_TURN_EXPIRES
 # MYBOT_HISTORY_PACK 主开关，默认开（仅 mybot 面）。0/false/off 关闭近窗与摘要。
 # MYBOT_HISTORY_SUMMARY 默认开（需 PACK 开）；0 则退回纯 H0 近窗。
 # MYBOT_HISTORY_SUMMARY_LLM 默认开：异步润色摘要；失败用抽取折叠。不计费。
-# MYBOT_HISTORY_FOCUS 仍控制焦点表的清空；默认开。成功轮不再把简称或回答 URL
-# 刮成「当前焦点」写回提示词。0 则连清空也不做。
+# MYBOT_HISTORY_FOCUS 只控制焦点表清空（「忘掉刚才 / 换个话题」）；默认开。
+# 成功轮不再刮标的写入焦点；组装 HistoryPack 也不读焦点表。0 则连清空也不做。
 # 近窗 N=8，硬预算约 3000 字；摘要约 400–800 字，存在 mybot_history_summary。
-# 「忘掉刚才 / 换个话题」清掉已存焦点行，不擦近窗或已存摘要。
-# 历史 / 摘要 token 不计费。
-# 不上 Hindsight / 向量库。
+# 历史 / 摘要 token 不计费。不上 Hindsight / 向量库。
 # MYBOT_HISTORY_PACK=1
 # MYBOT_HISTORY_SUMMARY=1
 # MYBOT_HISTORY_SUMMARY_LLM=1

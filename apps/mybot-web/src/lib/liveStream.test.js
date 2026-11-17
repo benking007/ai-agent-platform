@@ -16,6 +16,8 @@ import {
   faultStillOpen,
   focusedRunView,
   historyHoldsLiveAnswer,
+  isHandoffExecution,
+  isPeerHandoff,
   isExpertHandoff,
   isRecoverableNetworkFailure,
   keepLiveOnSend,
@@ -209,39 +211,43 @@ test('tool json payloads map to stable readable status instead of flashing raw s
   assert.equal(thinkingRotateSignature(growing.steps), stable);
 });
 
-test('expert execution does not replace stage bubbles with a token draft', () => {
-  const live = reduceStreamEvent(emptyLive(3), { seq: 1, kind: 'meta', execution: 'expert' });
-  const items = [{ role: 'user', text: '写研报' }, { role: 'bot', text: '已经交给专家' }, { role: 'status', text: '正在思考' }];
-  assert.equal(applyLiveOverlay(items, live, []), items);
+test('handoff execution does not replace stage bubbles with a token draft', () => {
+  for (const kind of ['expert', 'peer']) {
+    const live = reduceStreamEvent(emptyLive(3), { seq: 1, kind: 'meta', execution: kind });
+    const items = [{ role: 'user', text: '写研报' }, { role: 'bot', text: '已经交给对方' }, { role: 'status', text: '正在思考' }];
+    assert.equal(applyLiveOverlay(items, live, []), items);
+    assert.equal(isHandoffExecution(kind), true);
+  }
 });
 
-test('expert handoff keeps 正在思考 and drops a raw Load failed', () => {
-  const live = reduceStreamEvent(emptyLive(9), { seq: 1, kind: 'meta', execution: 'expert' });
+test('peer handoff keeps 正在思考 and drops a raw Load failed', () => {
+  const live = reduceStreamEvent(emptyLive(9), { seq: 1, kind: 'meta', execution: 'peer' });
   const run = {
     id: 9,
     status: 'running',
-    execution: 'expert',
+    execution: 'peer',
     delivery: {
       direction: 'to',
       call_id: 'exp_1',
       status: 'accepted',
-      agent: { name: '麦复AI专家', kind: 'myfund_expert' },
+      agent: { name: 'peer bot', kind: 'peer_bot' },
     },
   };
   const items = [
-    { role: 'user', text: '派专家看看' },
+    { role: 'user', text: '转给对方看看' },
     { role: 'delivery', delivery: run.delivery },
-    { role: 'bot', text: '已经把你的需求转给麦复AI专家，分析结果会直接回到这条对话里。' },
+    { role: 'bot', text: '已经把你的需求转给对方，结果会回到这条对话里。' },
     { role: 'status', text: '正在思考' },
   ];
   const shown = applyLiveOverlay(items, live, [run]);
   assert.equal(shown.at(-1).role, 'status');
   assert.equal(shown.at(-1).text, '正在思考');
   assert.equal(shown.some((item) => String(item.text || '').includes('Load failed')), false);
-  assert.equal(isExpertHandoff(live, run), true);
-  assert.equal(isExpertHandoff(emptyLive(9), run), true);
-  assert.equal(isExpertHandoff(null, { execution: 'local', delivery: run.delivery }), true);
-  assert.equal(isExpertHandoff(emptyLive(9), { execution: 'local' }), false);
+  assert.equal(isPeerHandoff(live, run), true);
+  assert.equal(isPeerHandoff(emptyLive(9), run), true);
+  assert.equal(isPeerHandoff(null, { execution: 'local', delivery: run.delivery }), true);
+  assert.equal(isPeerHandoff(emptyLive(9), { execution: 'local' }), false);
+  assert.equal(isExpertHandoff(live, run), true); // deprecated alias
   assert.equal(shouldOpenRunStream({
     botId: '4', runId: 9, runBotId: '4', done: false, expert: true,
   }), false);

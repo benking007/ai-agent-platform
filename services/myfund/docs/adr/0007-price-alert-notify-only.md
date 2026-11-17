@@ -1,8 +1,9 @@
 # ADR-0007：纯到价提醒编译为 notify_only，并在 ExpertCall 之前本地编译
 
-- 状态：采纳
+- 状态：采纳（历史）
 - 日期：2026-10-28
 - 关联：ADR-0006；到价提醒 P1；真机「盯伦敦金低于4000高于4200提醒我」「茅台跌破1300提醒我」误入 ExpertCall
+- 注（2026-11）：专家链 / `MYBOT_DECISION_ROUTING` / `CUTOVER` / ExpertCall 运行时已下线；下文保留决策当时语境。现网到价写入走 `mybot_task_gate` 用户确认，不经决策路由。
 
 ## 背景
 
