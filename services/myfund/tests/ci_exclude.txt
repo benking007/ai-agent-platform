@@ -71,3 +71,6 @@ tests/test_product_analysis_tool.py
 tests/test_user_profile.py
 tests/test_validate_product_analysis_bot.py
 tests/test_workflow_catalog_drift.py
+# pytest 风格（模块级函数 + fixture），unittest 收集为 NO TESTS RAN；改由 mysql8.yml 的 pytest-style 步骤运行。
+tests/test_agim_model_ledger.py
+tests/test_service_roles.py
