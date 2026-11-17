@@ -167,7 +167,7 @@ export QA_TEST_ID=REPLACE_WITH_TEST_ID
 
 ## 6. 接入 CI 和发布门禁
 
-把阶段顺序设为 **仓库回归 → 部署候选版本到预发布 → 确认候选版本 → TestSprite 验收 → 生产发布审批**。共享预发布一次只验证一个部署，避免其他提交覆盖测试目标。部署任务应提供可核对的 Git SHA，例如部署记录，或由流水线生成的预发布静态构建标识。当前健康接口的 **frontend_build** 对应 MyFund Web 资源，MyBot 候选提交需单独核对。
+把阶段顺序设为 **仓库回归 → 部署候选版本到预发布 → 确认候选版本 → TestSprite 验收 → 生产发布审批**。共享预发布一次只验证一个部署，避免其他提交覆盖测试目标。部署任务应提供可核对的 Git SHA，例如部署记录，或由流水线生成的预发布静态构建标识。当前健康接口的 **frontend_build** 默认对应 `apps/mybot-web/dist` 资源指纹（可用 `FRONTEND_DIST` 覆盖）。
 
 先把经过人工审阅的门禁用例命名为 **micro-gate / …**。在验收 Job 中从 CI Secret 注入 **TESTSPRITE_API_KEY**，从 CI Variable 注入项目 ID、实际环境名、预发布源地址和期望用例数。从部署 Job 传入候选 **QA_EXPECTED_SHA**。让 **QA_DIR** 指向本 Job 的独立工作目录，执行第 2 节的安装或从锁文件恢复工具。固定预发布环境的步骤可用以下脚本。
 

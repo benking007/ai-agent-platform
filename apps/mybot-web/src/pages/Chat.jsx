@@ -21,7 +21,8 @@ import {
   focusedRunView,
   historyHoldsLiveAnswer,
   inFlightRunIds,
-  isExpertHandoff,
+  isHandoffExecution,
+  isPeerHandoff,
   isRecoverableNetworkFailure,
   isRecoverableStreamError,
   isStoppedRun,
@@ -740,7 +741,7 @@ export default function Chat({ creating = false }) {
   const turnFaultRef = useRef(null);
   const failTurnRef = useRef(() => {});
   const retryingRef = useRef(false);
-  const expertHandoffRef = useRef(false);
+  const peerHandoffRef = useRef(false);
   const stopEpochRef = useRef(0);
   const turnAbortRef = useRef(new Set());
   const sendAcceptedRef = useRef(false);
@@ -1322,16 +1323,16 @@ export default function Chat({ creating = false }) {
   const liveBotId = scopedLive?.botId ?? null;
   const liveDone = Boolean(scopedLive?.done);
   const liveRun = visibleRuns.find((run) => Number(run?.id) === Number(liveRunId)) || null;
-  const expertHandoff = isExpertHandoff(scopedLive, liveRun);
-  expertHandoffRef.current = expertHandoff;
+  const peerHandoff = isPeerHandoff(scopedLive, liveRun);
+  peerHandoffRef.current = peerHandoff;
 
   useEffect(() => {
-    if (!expertHandoff) return;
+    if (!peerHandoff) return;
     setError((prev) => (isRecoverableStreamError(prev) ? '' : prev));
-  }, [expertHandoff]);
+  }, [peerHandoff]);
 
   useEffect(() => {
-    if (!liveRunId || !liveRun || !expertHandoff) return;
+    if (!liveRunId || !liveRun || !peerHandoff) return;
     const status = String(liveRun.status || '');
     if (status !== 'running' && status !== 'queued') {
       setLive((prev) => (
@@ -1341,14 +1342,15 @@ export default function Chat({ creating = false }) {
       ));
       return;
     }
-    if (String(scopedLive?.execution || '').toLowerCase() === 'expert') return;
+    if (isHandoffExecution(scopedLive?.execution)) return;
     setLive((prev) => {
       if (!prev || Number(prev.runId) !== Number(liveRunId)) return prev;
       if (String(prev.botId || '') !== String(id || '')) return prev;
-      if (String(prev.execution || '').toLowerCase() === 'expert') return prev;
-      return { ...prev, execution: 'expert' };
+      if (isHandoffExecution(prev.execution)) return prev;
+      // peer 投递优先；历史专家卡仍可能是 expert。
+      return { ...prev, execution: liveRun.delivery ? 'peer' : 'expert' };
     });
-  }, [expertHandoff, scopedLive, liveRun, liveRunId, id]);
+  }, [peerHandoff, scopedLive, liveRun, liveRunId, id]);
 
   useLayoutEffect(() => {
     deferredRunRef.current = null;
@@ -1425,7 +1427,7 @@ export default function Chat({ creating = false }) {
       runId: liveRunId,
       runBotId: liveBotId,
       done: liveDone,
-      expert: expertHandoff,
+      expert: peerHandoff,
     })) {
       return undefined;
     }
@@ -1470,17 +1472,17 @@ export default function Chat({ creating = false }) {
         if (event?.kind === 'done') sawDone = true;
         setPlanConnectionHint('');
         if (event?.kind === 'turn_plan') dispatchTurnPlans({ type: 'snapshot', botId: openedBot, runId: liveRunId, plan: event.plan });
-        const expertEvent = event?.kind === 'meta'
-          && String(event.execution || '').toLowerCase() === 'expert';
-        if (expertEvent) expertMeta = true;
+        const handoffEvent = event?.kind === 'meta'
+          && isHandoffExecution(event.execution);
+        if (handoffEvent) expertMeta = true;
         setLive((prev) => reduceStreamEvent(
           prev && Number(prev.runId) === Number(liveRunId) && String(prev.botId) === openedBot
             ? prev
             : emptyLive(liveRunId, openedBot),
           event,
         ));
-        // 专家只发 meta + 终态 done，阶段气泡走轮询。主动断开不能当成弱网失败。
-        if (expertEvent) controller.abort();
+        // peer/历史专家卡只发 meta + 终态 done，阶段气泡走轮询。主动断开不能当成弱网失败。
+        if (handoffEvent) controller.abort();
       },
       });
     };
@@ -1489,7 +1491,7 @@ export default function Chat({ creating = false }) {
       if (shouldFailOpenTurn({
         sawDone,
         aborted: controller.signal.aborted,
-        expert: expertMeta || expertHandoffRef.current,
+        expert: expertMeta || peerHandoffRef.current,
         closed: true,
       })) {
         if (!reconnect()) failTurnRef.current(NETWORK_UNSTABLE);
@@ -1500,7 +1502,7 @@ export default function Chat({ creating = false }) {
       const stalled = isRecoverableNetworkFailure(err);
       const message = streamFailureMessage(err, {
         aborted: controller.signal.aborted && !stalled,
-        expert: expertMeta || expertHandoffRef.current,
+        expert: expertMeta || peerHandoffRef.current,
       });
       // V2只恢复传输，不取消后台工作；legacy仍展示显式重试入口。
       if (message && !reconnect()) failTurnRef.current(message);
@@ -1511,8 +1513,7 @@ export default function Chat({ creating = false }) {
       controller.abort();
       clearTimeout(reconnectTimer.current);
     };
-  }, [id, liveRunId, liveBotId, liveDone, expertHandoff, streamOpen, streamReconnect]);
-
+  }, [id, liveRunId, liveBotId, liveDone, peerHandoff, streamOpen, streamReconnect]);
   useEffect(() => {
     if (!id || !liveDone || !liveRunId) return undefined;
     loadRuns(id).catch(() => {});
