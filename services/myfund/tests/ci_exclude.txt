@@ -34,6 +34,7 @@ tests/test_micro_research_external.py
 tests/test_micro_research_generation.py
 tests/test_micro_research_quality_config.py
 tests/test_micro_research_requirements.py
+tests/test_micro_research_self_test_feedback.py
 tests/test_micro_research_tools.py
 tests/test_micro_research_vision.py
 tests/test_micro_research_visual_review_gate.py
