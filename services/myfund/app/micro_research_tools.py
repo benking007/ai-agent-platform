@@ -58,6 +58,8 @@ _MAX_LOCAL_EDIT_CHARS = 8000
 _MAX_DIAGNOSIS_CHARS = 1200
 _MAX_PLAN_STEPS = 8
 _MAX_PLAN_STEP_CHARS = 400
+_RERUN_HINT = ("All self-test results were cleared. Rerun invstbot_test, invstbot_visual_qa and, where available, "
+               "invstbot_business_acceptance. The last assertion set is reused unless you submit a new one.")
 _OUTER_HTML = re.compile(r"<(html|body)(?:\s[^>]*)?>[\s\S]*</\1\s*>", re.IGNORECASE)
 MICRO_TOOL_SCHEMAS = [
     _schema("invstbot_write_file", "Write a UTF-8 artifact file in this run only. Only manifest.json and index.html; 256KiB/file, 384KiB total. No credentials, external dependencies or absolute paths.",
@@ -84,6 +86,25 @@ _EDIT_PLAN_SCHEMA = _schema(
                "items": {"type": "string", "minLength": 1, "maxLength": _MAX_PLAN_STEP_CHARS}}},
     ["diagnosis", "steps"],
 )
+
+
+def _business_failure_detail(evidence: dict) -> str:
+    business = evidence.get("business_acceptance")
+    if not isinstance(business, dict):
+        return "not_run"
+    if business.get("fingerprint") != evidence.get("fingerprint"):
+        return "stale"
+    parts = [f"status={business.get('status')}"]
+    failed = [str(row.get("id")) for row in business.get("results") or []
+              if isinstance(row, dict) and row.get("status") != "passed"]
+    if failed:
+        parts.append("failed_cases=" + ",".join(failed[:5]))
+    gaps = [str(row.get("id")) for row in business.get("unverified") or [] if isinstance(row, dict)]
+    if gaps:
+        parts.append("unverified=" + ",".join(gaps[:5]))
+    if business.get("errors"):
+        parts.append("errors=" + ",".join(str(error) for error in business["errors"][:3]))
+    return ";".join(parts)[:300]
 
 
 def _edit_plan_text(value: Any, limit: int) -> str:
@@ -125,6 +146,9 @@ class MicroWorkspace:
         self._edit_plan: dict[str, Any] | None = None
         self._reports: dict[str, dict] = {}
         self._assertions: dict[str, dict[str, list[dict] | None]] = {}
+        # Last accepted assertion set per mode. An edited artifact reuses it until
+        # the model submits a replacement set for that artifact.
+        self._carried_assertions: dict[str, list[dict]] = {}
         self._assertion_quota_exceeded = False
         self._lock = asyncio.Lock()
         self._browser_check, self._business_check = browser_check, business_check
@@ -157,13 +181,16 @@ class MicroWorkspace:
                 "edit_plan": self.edit_plan, "verified_sources": self.verified_sources,
                 "assertions": json.loads(json.dumps(assertions)),
                 "assertion_quota_exceeded": self._assertion_quota_exceeded}
+        if self._carried_assertions:
+            # Optional so checkpoints without carried assertions keep the original shape.
+            state["carried_assertions"] = json.loads(json.dumps(self._carried_assertions))
         raw = json.dumps(state, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
         if len(raw.encode()) > 256 * 1024:
             raise MicroPolicyError("coding_checkpoint_capacity_exceeded")
         return json.loads(raw)
 
     def restore_session_state(self, state: dict) -> None:
-        if (not isinstance(state, dict) or set(state) != {"schema_version", "fingerprint", "requirements",
+        if (not isinstance(state, dict) or set(state) - {"carried_assertions"} != {"schema_version", "fingerprint", "requirements",
                 "acceptance_suite", "read_paths", "inspected_paths", "edit_plan", "verified_sources", "assertions", "assertion_quota_exceeded"}
                 or type(state.get("schema_version")) is not int or state["schema_version"] != 1
                 or state.get("fingerprint") != self.snapshot_fingerprint()):
@@ -211,6 +238,10 @@ class MicroWorkspace:
         if not isinstance(assertions, dict) or set(assertions) - {"test", "visual_qa"}:
             raise MicroPolicyError("coding_checkpoint_invalid_assertions")
         restored = {name: None if items is None else validate_assertions(items) for name, items in assertions.items()}
+        carried = state.get("carried_assertions", {})
+        if not isinstance(carried, dict) or set(carried) - {"test", "visual_qa"} or any(not items for items in carried.values()):
+            raise MicroPolicyError("coding_checkpoint_invalid_assertions")
+        carried = {name: validate_assertions(items) for name, items in carried.items()}
         quota_exceeded = state["assertion_quota_exceeded"]
         if type(quota_exceeded) is not bool:
             raise MicroPolicyError("coding_checkpoint_invalid_assertions")
@@ -224,6 +255,7 @@ class MicroWorkspace:
         self._edit_plan = plan
         self._verified_sources = sources
         self._assertions = {state["fingerprint"]: restored} if restored else {}
+        self._carried_assertions = carried
         self._assertion_quota_exceeded = quota_exceeded
         self._reports.clear()
 
@@ -407,7 +439,9 @@ class MicroWorkspace:
         for key in ("test", "visual_qa"):
             check = evidence.get(key)
             if not isinstance(check, dict) or check.get("ok") is not True or check.get("fingerprint") != fingerprint:
-                raise MicroPolicyError("self_test_not_green_for_current_artifact:" + key)
+                state = ("not_run" if not isinstance(check, dict) else
+                         "stale" if check.get("fingerprint") != fingerprint else "failed")
+                raise MicroPolicyError(f"self_test_not_green_for_current_artifact:{key}:{state}")
         if self._requirements is not None or self._base_acceptance["cases"] or "business_acceptance" in evidence or "requirements" in evidence:
             if report is None:
                 evidence.update(requirements=self.requirements, acceptance_suite=self.acceptance_suite)
@@ -416,7 +450,10 @@ class MicroWorkspace:
             try:
                 validate_acceptance_report(evidence, base_acceptance=self._base_acceptance)
             except (TypeError, ValueError) as exc:
-                raise MicroPolicyError(str(exc)) from None
+                reason = str(exc)
+                if reason == "business_acceptance_not_green":
+                    reason += ":" + _business_failure_detail(evidence)
+                raise MicroPolicyError(reason) from None
         return json.loads(json.dumps(evidence))
 
     async def _audit(self, name: str, args: dict, result: dict):
@@ -474,7 +511,8 @@ class MicroWorkspace:
         if changed:
             self._inspected_paths.discard(name)
         self._reports.clear()
-        return {"ok": True, "path": name, "bytes": len(data), "self_tests_invalidated": True}
+        return {"ok": True, "path": name, "bytes": len(data), "self_tests_invalidated": True,
+                "next": _RERUN_HINT}
 
     def _read_file(self, path: Any, offset: Any = 0, limit: Any = _DEFAULT_READ_CHARS) -> dict:
         name = self._path(path)
@@ -563,7 +601,13 @@ class MicroWorkspace:
             return result
         fingerprint = package["fingerprint"]
         checks = self._assertions.get(fingerprint, {})
-        retained = checks.get(mode, [])
+        if mode in checks:
+            retained = checks[mode]
+        elif assertions:
+            # A changed artifact may replace a set that no longer fits it.
+            retained = []
+        else:
+            retained = [dict(assertion) for assertion in self._carried_assertions.get(mode, [])]
         if assertions and not self._assertion_quota_exceeded and retained is not None:
             if fingerprint not in self._assertions and len(self._assertions) >= _MAX_ASSERTION_ARTIFACTS:
                 self._assertion_quota_exceeded = True
@@ -576,6 +620,8 @@ class MicroWorkspace:
                 within_quota = len(combined) <= _ASSERTIONS["maxItems"] and action_count <= MAX_ACTION_ASSERTIONS
                 retained = combined if within_quota else None
                 self._assertions.setdefault(fingerprint, {})[mode] = retained
+        if retained and not self._assertion_quota_exceeded:
+            self._carried_assertions[mode] = [dict(assertion) for assertion in retained]
         if self._assertion_quota_exceeded or retained is None:
             result = {"ok": False, "errors": ["assertion_quota_exceeded"]}
         else:

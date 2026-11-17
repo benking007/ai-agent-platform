@@ -71,7 +71,7 @@ class _Document(HTMLParser):
         self.has_body = False
         self.title = False
         self.script_count = 0
-        self.scripts: list[str] = []
+        self.scripts: list[tuple[int, str]] = []
         self._script = False
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]):
@@ -108,7 +108,7 @@ class _Document(HTMLParser):
 
     def handle_data(self, data: str):
         if self._script:
-            self.scripts.append(data)
+            self.scripts.append((self.getpos()[0], data))
 
 
 # These are policy checks, not a replacement for the iframe/CSP/browser sandbox.
@@ -122,6 +122,168 @@ _DENIED_SCRIPT = re.compile(
     r"\bwindow\s*\.\s*open\b|\b(?:setTimeout|setInterval)\s*\(\s*['\"]",
     re.I,
 )
+# Members of these objects reach browser capabilities, e.g. window.top or
+# navigator.sendBeacon; members of any other object are ordinary data.
+_GLOBAL_OBJECTS = frozenset({"window", "self", "globalThis", "frames", "document", "navigator", "defaultView"})
+_DECLARATIONS = frozenset({"let", "const", "var", "function", "class"})
+_REGEX_KEYWORDS = frozenset({"return", "typeof", "case", "do", "else", "in", "of", "new", "delete", "void", "throw", "yield", "await"})
+_IDENT = re.compile(r"[A-Za-z_$][\w$]*")
+_MAX_CAPABILITY_HITS = 3
+
+
+def _word_before(code, index: int) -> tuple[str, int]:
+    """The identifier ending before index (skipping spaces) and its start."""
+    end = index
+    while end > 0 and code[end - 1].isspace():
+        end -= 1
+    start = end
+    while start > 0 and (code[start - 1].isalnum() or code[start - 1] in "_$"):
+        start -= 1
+    return "".join(code[start:end]), start
+
+
+def _char_before(code, index: int) -> str:
+    index -= 1
+    while index >= 0 and code[index].isspace():
+        index -= 1
+    return code[index] if index >= 0 else ""
+
+
+def _code_view(source: str) -> tuple[str, list[tuple[int, str]]]:
+    """Blank comment, string, template and regex literal bodies, keeping offsets.
+
+    Quote delimiters and template ``${}`` expressions stay visible. Returns the
+    blanked code and (offset, body) of each quoted string.
+    """
+    out = list(source)
+    strings: list[tuple[int, str]] = []
+    n = len(source)
+
+    def blank(start: int, end: int) -> None:
+        for k in range(start, min(end, n)):
+            if out[k] != "\n":
+                out[k] = " "
+
+    def template(i: int) -> int:
+        start = i
+        while i < n:
+            c = source[i]
+            if c == "\\":
+                i += 2
+            elif c == "`":
+                blank(start, i)
+                return i + 1
+            elif c == "$" and source.startswith("{", i + 1):
+                blank(start, i)
+                i = code(i + 2, True)
+                start = i
+            else:
+                i += 1
+        blank(start, n)
+        return n
+
+    def code(i: int, in_expression: bool) -> int:
+        depth = 0
+        while i < n:
+            c = source[i]
+            if source.startswith("//", i):
+                end = source.find("\n", i)
+                end = n if end < 0 else end
+                blank(i, end)
+                i = end
+            elif source.startswith("/*", i):
+                end = source.find("*/", i + 2)
+                end = n if end < 0 else end + 2
+                blank(i, end)
+                i = end
+            elif c in "'\"":
+                j = i + 1
+                while j < n and source[j] != c and source[j] != "\n":
+                    j += 2 if source[j] == "\\" else 1
+                strings.append((i, source[i + 1:min(j, n)]))
+                blank(i + 1, j)
+                i = j + 1
+            elif c == "`":
+                i = template(i + 1)
+            elif c == "/":
+                previous = _char_before(out, i)
+                word, _ = _word_before(out, i)
+                if previous and (previous.isalnum() or previous in "_$)]") and word not in _REGEX_KEYWORDS:
+                    i += 1
+                    continue
+                j, in_class = i + 1, False
+                while j < n and source[j] != "\n":
+                    if source[j] == "\\":
+                        j += 2
+                        continue
+                    if source[j] == "[":
+                        in_class = True
+                    elif source[j] == "]":
+                        in_class = False
+                    elif source[j] == "/" and not in_class:
+                        break
+                    j += 1
+                blank(i + 1, j)
+                i = j + 1
+            else:
+                if in_expression and c == "{":
+                    depth += 1
+                elif in_expression and c == "}":
+                    if not depth:
+                        return i + 1
+                    depth -= 1
+                i += 1
+        return n
+
+    code(0, False)
+    return "".join(out), strings
+
+
+def _capability_hits(source: str, first_line: int) -> list[str]:
+    """Static denials in executable code, with the HTML line of each hit.
+
+    Comments and literal text are ignored, as is a member of a non-global object
+    (``rect.top``, ``item.location``), a local declaration or an object key. The
+    iframe sandbox and CSP still enforce the boundary for anything missed here.
+    """
+    try:
+        view, strings = _code_view(source)
+    except RecursionError:
+        view, strings = source, []
+    hits: list[str] = []
+
+    def add(token: str, offset: int) -> None:
+        token = re.sub(r"\s+", "", token)[:40]
+        line = first_line + source.count("\n", 0, offset)
+        hit = f"script_capability_forbidden:{token}@L{line}"
+        if hit not in hits and len(hits) < _MAX_CAPABILITY_HITS:
+            hits.append(hit)
+
+    for match in _DENIED_SCRIPT.finditer(view):
+        token = match.group(0)
+        if _IDENT.match(token):
+            previous = _char_before(view, match.start())
+            if previous == ".":
+                owner, _ = _word_before(view, view.rindex(".", 0, match.start()))
+                if owner not in _GLOBAL_OBJECTS:
+                    continue
+            word, _ = _word_before(view, match.start())
+            if word in _DECLARATIONS:
+                continue
+            rest = view[match.end():].lstrip()
+            if previous in "{," and rest.startswith(":") and not rest.startswith("::"):
+                continue
+            if token.endswith("=") and view.startswith("=", match.end()):
+                continue
+        add(token, match.start())
+    for offset, body in strings:
+        # obj['fetch'] reaches the same capability as obj.fetch.
+        if not _IDENT.fullmatch(body) or _char_before(view, offset) != "[":
+            continue
+        owner, _ = _word_before(view, view.rindex("[", 0, offset))
+        if owner in _GLOBAL_OBJECTS and _DENIED_SCRIPT.fullmatch(body):
+            add(f"{owner}['{body}']", offset)
+    return hits
 
 
 def validate_package(files: dict[str, str]) -> dict[str, Any]:
@@ -193,8 +355,8 @@ def validate_package(files: dict[str, str]) -> dict[str, Any]:
         doc.errors.append("script_element_limit_128")
     if re.search(r"url\s*\(|@import|expression\s*\(", files["index.html"], re.I):
         doc.errors.append("external_css_forbidden")
-    if _DENIED_SCRIPT.search("\n".join(doc.scripts)):
-        doc.errors.append("script_capability_forbidden")
+    for line, script in doc.scripts:
+        doc.errors.extend(_capability_hits(script, line))
     if doc.errors:
         _fail(";".join(dict.fromkeys(doc.errors))[:1200])
     return {"manifest": manifest, "html": files["index.html"], "fingerprint": package_fingerprint(files)}
@@ -402,22 +564,46 @@ async def _qa_srcdoc(page, html: str, permissions: list[str], request_marker: st
     return document["html"].replace(marker, CSP + "; script-src " + " ".join(hashes), 1)
 
 
-async def _assertion_errors(frame, assertion: dict) -> list[str]:
+MAX_DIAGNOSTICS = 20
+MAX_DIAGNOSTIC_CHARS = 300
+
+
+def _excerpt(value: Any, limit: int = 120) -> str:
+    """One bounded line of page-derived text for the model's repair feedback."""
+    return re.sub(r"\s+", " ", re.sub(r"[\x00-\x1f\x7f]", " ", str(value))).strip()[:limit]
+
+
+def _note(notes: list[str] | None, message: str) -> None:
+    if notes is not None and len(notes) < MAX_DIAGNOSTICS:
+        notes.append(_excerpt(message, MAX_DIAGNOSTIC_CHARS))
+
+
+async def _assertion_errors(frame, assertion: dict, notes: list[str] | None = None) -> list[str]:
     selector = assertion["selector"]
     locator = frame.locator(selector)
     count = await locator.count()
     minimum = assertion.get("min_count", 0 if assertion.get("max_count") == 0 else 1)
+    maximum = assertion.get("max_count", 100)
     errors = []
-    if count < minimum or count > assertion.get("max_count", 100):
+    if count < minimum or count > maximum:
         errors.append("assertion_count:" + selector)
-    if "visible" in assertion and (count > 0 and await locator.first.is_visible()) != assertion["visible"]:
-        errors.append("assertion_visibility:" + selector)
-    if "text_contains" in assertion and (not count or assertion["text_contains"] not in await locator.first.inner_text(timeout=500)):
-        errors.append("assertion_text:" + selector)
+        _note(notes, f"{selector}: matched {count} element(s), expected {minimum}..{maximum}")
+    if "visible" in assertion:
+        visible = count > 0 and await locator.first.is_visible()
+        if visible != assertion["visible"]:
+            errors.append("assertion_visibility:" + selector)
+            _note(notes, f"{selector}: visible={str(visible).lower()}, expected {str(assertion['visible']).lower()}")
+    if "text_contains" in assertion:
+        text = await locator.first.inner_text(timeout=500) if count else None
+        if text is None or assertion["text_contains"] not in text:
+            errors.append("assertion_text:" + selector)
+            actual = "no element matched" if text is None else f"actual text {_excerpt(text)!r}"
+            _note(notes, f"{selector}: expected text containing {assertion['text_contains']!r}; {actual}")
     return errors
 
 
-async def _interaction_errors(frame, assertion: dict, request_count: Callable[[], int]) -> list[str]:
+async def _interaction_errors(frame, assertion: dict, request_count: Callable[[], int],
+                              notes: list[str] | None = None) -> list[str]:
     action = assertion["after"]
     locator = frame.locator(action["selector"])
     already_matched = not await _assertion_errors(frame, assertion)
@@ -431,18 +617,29 @@ async def _interaction_errors(frame, assertion: dict, request_count: Callable[[]
             await locator.select_option(value=action["value"], timeout=1500)
         else:
             await locator.press(action["value"], timeout=1500)
-    except Exception:
+    except Exception as exc:
+        first_line = str(exc).strip().splitlines()[0] if str(exc).strip() else ""
+        _note(notes, f"{action['action']} {action['selector']} failed: {type(exc).__name__} {first_line}")
         return ["interaction_failed:" + action["selector"]]
 
     # Allow the user-visible result to settle after an asynchronous data read.
-    errors = []
+    errors: list[str] = []
+    attempt_notes: list[str] = []
     for attempt in range(10):
-        errors = await _assertion_errors(frame, assertion)
+        attempt_notes = []
+        errors = await _assertion_errors(frame, assertion, attempt_notes)
         if not errors and (not already_matched or request_count() > before_requests):
             return []
         if attempt < 9:
             await asyncio.sleep(0.1)
-    return errors or ["interaction_outcome_unchanged:" + action["selector"]]
+    if errors:
+        for message in attempt_notes:
+            _note(notes, f"after {action['action']} {action['selector']}: {message}")
+        return errors
+    _note(notes, f"{assertion['selector']}: the postcondition already held before {action['action']} {action['selector']} "
+                 "and no new invstbotMicro read followed. The action must change the asserted result or trigger a new "
+                 "data read (fill alone usually needs a following press Enter or click).")
+    return ["interaction_outcome_unchanged:" + action["selector"]]
 
 
 async def _browser_check(payload: dict[str, Any]) -> dict[str, Any]:
@@ -453,6 +650,7 @@ async def _browser_check(payload: dict[str, Any]) -> dict[str, Any]:
     errors: list[str] = []
     checks: list[dict[str, Any]] = []
     console_errors: list[str] = []
+    diagnostics: list[str] = []
     try:
         async with async_playwright() as pw:
             browser = await launch_micro_browser(pw)
@@ -490,9 +688,9 @@ async def _browser_check(payload: dict[str, Any]) -> dict[str, Any]:
                     frame = page.frames[-1]
                     for assertion in assertions:
                         if "after" in assertion:
-                            errors.extend(await _interaction_errors(frame, assertion, lambda: completed_requests))
+                            errors.extend(await _interaction_errors(frame, assertion, lambda: completed_requests, diagnostics))
                         else:
-                            errors.extend(await _assertion_errors(frame, assertion))
+                            errors.extend(await _assertion_errors(frame, assertion, diagnostics))
                     try:
                         await frame.locator('[aria-busy="true"]:visible').first.wait_for(state="hidden", timeout=1200)
                     except PlaywrightTimeoutError:
@@ -500,30 +698,64 @@ async def _browser_check(payload: dict[str, Any]) -> dict[str, Any]:
                     dom = await frame.evaluate("""() => {
                       const visible=el=>{const r=el.getBoundingClientRect();return r.width>0&&r.height>0&&el.checkVisibility({opacityProperty:true,visibilityProperty:true})};
                       const name=el=>el.getAttribute('aria-label')||el.getAttribute('title')||el.innerText||el.value||'';
+                      const describe=el=>{let label=el.tagName.toLowerCase();if(el.id)label+='#'+el.id;
+                        const classes=[...el.classList].slice(0,2);if(classes.length)label+='.'+classes.join('.');
+                        const text=String(el.getAttribute('aria-label')||el.innerText||el.value||'').replace(/\\s+/g,' ').trim().slice(0,30);
+                        return text?label+' "'+text+'"':label};
                       const interactive=[...document.querySelectorAll('button,input:not([type=hidden]),select,textarea,[role=button]')].filter(visible);
+                      const unnamed=interactive.filter(el=>{if(el.matches('input,select,textarea'))return !(el.getAttribute('aria-label')||el.getAttribute('aria-labelledby')||el.labels?.length);return !name(el).trim()});
+                      const undersized=interactive.filter(el=>el.getBoundingClientRect().height<31);
+                      const primaries=[...document.querySelectorAll('[data-primary]')].filter(visible);
+                      const overflow=Math.max(document.documentElement.scrollWidth,document.body?.scrollWidth||0)>innerWidth+2;
+                      let wide=[];
+                      if(overflow&&document.body){
+                        wide=[...document.body.querySelectorAll('*')].slice(0,3000).filter(el=>{const r=el.getBoundingClientRect();return r.width>0&&r.right>innerWidth+2});
+                        wide=wide.filter(el=>!wide.includes(el.parentElement));
+                      }
                       return {text:document.body&&visible(document.body)?document.body.innerText.trim().slice(0,300):'',
                         headings:[...document.querySelectorAll('h1,h2,h3,[role=heading]')].filter(visible).length,
-                        overflow: Math.max(document.documentElement.scrollWidth,document.body?.scrollWidth||0)>innerWidth+2,
+                        overflow,
                         bodyFont:parseFloat(getComputedStyle(document.body).fontSize),
-                        unnamed:interactive.filter(el=>{if(el.matches('input,select,textarea'))return !(el.getAttribute('aria-label')||el.getAttribute('aria-labelledby')||el.labels?.length);return !name(el).trim()}).length,
-                        undersized:interactive.filter(el=>el.getBoundingClientRect().height<31).length,
-                        primaries:[...document.querySelectorAll('[data-primary]')].filter(visible).map(el=>getComputedStyle(el).backgroundColor),
+                        unnamed:unnamed.length,
+                        undersized:undersized.length,
+                        primaries:primaries.map(el=>getComputedStyle(el).backgroundColor),
                         enabled:interactive.filter(el=>!el.matches(':disabled,[aria-disabled="true"],[readonly]')).length,
-                        busy:document.querySelectorAll('[aria-busy=true]').length};
+                        busy:document.querySelectorAll('[aria-busy=true]').length,
+                        details:{
+                          overflow:wide.slice(0,3).map(el=>describe(el)+' right='+Math.round(el.getBoundingClientRect().right)+'px'),
+                          unnamed:unnamed.slice(0,3).map(describe),
+                          undersized:undersized.slice(0,3).map(el=>describe(el)+' height='+Math.round(el.getBoundingClientRect().height)+'px'),
+                          primaries:primaries.slice(0,5).map(el=>describe(el)+' background='+getComputedStyle(el).backgroundColor),
+                          busy:[...document.querySelectorAll('[aria-busy=true]')].filter(visible).slice(0,3).map(describe)}};
                     }""")
+                    details = dom.pop("details", {})
                     checks.append({"viewport": width, **dom})
+                    if errors and errors[-1] == f"loading_did_not_finish:{width}":
+                        _note(diagnostics, f"{width}px: still aria-busy after 1.6s: {', '.join(details.get('busy') or ['(element hidden)'])}")
                     if len(dom["text"]) < 4:
                         errors.append(f"blank_panel:{width}")
+                        _note(diagnostics, f"{width}px: body shows fewer than 4 visible characters; render a title and loading state first")
                     if not visual and dom["enabled"] and not any("after" in assertion for assertion in assertions):
                         errors.append("interaction_assertion_required")
+                        _note(diagnostics, "the page has enabled controls: submit an assertion with after:{action,selector} "
+                                           "on every invstbot_test for a changed artifact, or leave a previous set to carry forward")
                     if visual:
                         if not dom["headings"]: errors.append(f"semantic_heading_required:{width}")
-                        if dom["overflow"]: errors.append(f"horizontal_overflow:{width}")
+                        if dom["overflow"]:
+                            errors.append(f"horizontal_overflow:{width}")
+                            _note(diagnostics, f"{width}px: wider than the viewport: {', '.join(details.get('overflow') or ['(document)'])}")
                         if dom["bodyFont"] < 14: errors.append(f"body_font_below_14px:{width}")
-                        if dom["unnamed"]: errors.append(f"interactive_accessible_name_required:{width}")
-                        if dom["undersized"]: errors.append(f"interactive_height_below_32px:{width}")
+                        if dom["unnamed"]:
+                            errors.append(f"interactive_accessible_name_required:{width}")
+                            _note(diagnostics, f"{width}px: controls without an accessible name: {', '.join(details.get('unnamed') or [])}")
+                        if dom["undersized"]:
+                            errors.append(f"interactive_height_below_32px:{width}")
+                            _note(diagnostics, f"{width}px: controls under 32px tall (checkbox/radio/select included): "
+                                               f"{', '.join(details.get('undersized') or [])}")
                         if any(color not in {"rgb(243, 21, 73)", "rgb(216, 14, 61)"} for color in dom["primaries"]):
                             errors.append(f"primary_brand_color_mismatch:{width}")
+                            _note(diagnostics, f"{width}px: data-primary must be #F31549 or #D80E3D in every state: "
+                                               f"{', '.join(details.get('primaries') or [])}")
                 if console_errors:
                     errors.append("browser_console_or_script_error")
             finally:
@@ -535,7 +767,11 @@ async def _browser_check(payload: dict[str, Any]) -> dict[str, Any]:
     except Exception as exc:
         # Do not return tracebacks, environment paths or arbitrary browser stderr.
         errors.append("browser_check_failed:" + type(exc).__name__)
-    return {"ok": not errors, "errors": errors[:30], "checks": checks, "console_errors": console_errors[:10], "data_mode": "deterministic_public_fixture"}
+    result = {"ok": not errors, "errors": errors[:30], "checks": checks, "console_errors": console_errors[:10],
+              "data_mode": "deterministic_public_fixture"}
+    if errors and diagnostics:
+        result["diagnostics"] = diagnostics
+    return result
 
 
 async def _capture_browser_screenshots(payload: dict[str, Any]) -> dict[str, Any]:
@@ -606,14 +842,38 @@ def _matching_requests(receipts, check):
     return [row for row in receipts if matches(row)]
 
 
-async def _business_check_errors(frame, check, receipts):
+_NUMBER_TOKEN = re.compile(r"(?<![\d.,])[-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?![\d.]|,\d)")
+
+
+def _displays_number(text: str, value: int | float, decimals: int | None) -> bool:
+    """A displayed number equals the fixture value; "100.00" shows 100."""
+    if decimals is not None:
+        expected = f"{value:.{decimals}f}"
+        return re.search(r"(?<![\d.])" + re.escape(expected) + r"(?![\d.])", text) is not None
+    import math
+    return any(math.isclose(float(token.replace(",", "")), float(value), rel_tol=1e-9, abs_tol=1e-9)
+               for token in _NUMBER_TOKEN.findall(text))
+
+
+def _observed_requests(receipts) -> str:
+    rows = [f"{row.get('method')} {json.dumps(row.get('params'), ensure_ascii=False, sort_keys=True)}"
+            for row in receipts[:4] if isinstance(row, dict)]
+    return "; ".join(rows) if rows else "none"
+
+
+async def _business_check_errors(frame, check, receipts, notes: list[str] | None = None):
     kind = check["kind"]
     if kind == "request":
-        return [] if len(_matching_requests(receipts, check)) >= check["min_count"] else ["data_request_not_observed"]
+        found = len(_matching_requests(receipts, check))
+        if found >= check["min_count"]:
+            return []
+        _note(notes, f"request {check['method']} {json.dumps(check['params'], ensure_ascii=False, sort_keys=True)}: "
+                     f"observed {found}, need {check['min_count']}; observed requests: {_observed_requests(receipts)}")
+        return ["data_request_not_observed"]
     if kind in {"text", "visible", "count"}:
         assertion = {key: value for key, value in check.items() if key in {
             "selector", "text_contains", "visible", "min_count", "max_count"}}
-        return await _assertion_errors(frame, assertion)
+        return await _assertion_errors(frame, assertion, notes)
     locator = frame.locator(check["selector"])
     if kind == "ordered":
         count = await locator.count()
@@ -638,6 +898,8 @@ async def _business_check_errors(frame, check, receipts):
         return [] if values == expected else ["business_order_incorrect"]
     matching = _matching_requests(receipts, check)
     if not matching or not isinstance(matching[-1].get("result"), dict):
+        _note(notes, f"data_value {check['method']} {json.dumps(check['params'], ensure_ascii=False, sort_keys=True)}: "
+                     f"no successful matching request; observed requests: {_observed_requests(receipts)}")
         return ["data_binding_request_missing"]
     value = matching[-1]["result"]
     try:
@@ -648,14 +910,20 @@ async def _business_check_errors(frame, check, receipts):
     if value is None or isinstance(value, (dict, list, bool)):
         return ["fixture_field_unavailable"]
     if not await locator.count() or not await locator.first.is_visible():
+        _note(notes, f"{check['selector']}: data_value target is missing or hidden")
         return ["data_binding_target_missing"]
     text = (await locator.first.inner_text(timeout=500)).replace(",", "")
     if isinstance(value, (int, float)):
+        matched = _displays_number(text, value, check.get("decimals"))
         expected = f"{value:.{check['decimals']}f}" if "decimals" in check else str(value)
-        matched = re.search(r"(?<![\d.])" + re.escape(expected) + r"(?![\d.])", text) is not None
     else:
-        matched = str(value) in text
-    return [] if matched else ["displayed_data_does_not_match_request"]
+        expected = str(value)
+        matched = expected in text
+    if matched:
+        return []
+    _note(notes, f"{check['selector']}: expected {check['field']}={expected} from the latest matching {check['method']} "
+                 f"response (fixture values change per symbol and request); displayed text {_excerpt(text)!r}")
+    return ["displayed_data_does_not_match_request"]
 
 
 async def _business_browser_check(payload):
@@ -673,7 +941,7 @@ async def _business_browser_check(payload):
             try:
                 for case in suite["cases"]:
                     context = await browser.new_context(offline=True, service_workers="block", accept_downloads=False)
-                    errors, receipts, console_errors = [], [], []
+                    errors, receipts, console_errors, notes = [], [], [], []
                     try:
                         await context.route("**/*", lambda route: route.abort("blockedbyclient"))
                         page = await context.new_page()
@@ -690,9 +958,16 @@ async def _business_browser_check(payload):
                                     pass
                             elif message.type == "error" and len(console_errors) < 10:
                                 console_errors.append("browser_console_error")
+                                _note(notes, "console.error: " + _excerpt(message.text, 200)
+                                      + " (handled failures should update the UI, not call console.error)")
+
+                        def script_error(error):
+                            if len(console_errors) < 10:
+                                console_errors.append("browser_script_error")
+                                _note(notes, "uncaught script error: " + _excerpt(error, 200))
 
                         page.on("console", console)
-                        page.on("pageerror", lambda _error: console_errors.append("browser_script_error") if len(console_errors) < 10 else None)
+                        page.on("pageerror", script_error)
                         await page.set_viewport_size({"width": 960, "height": 720})
                         await page.set_content('<iframe id="panel" sandbox="allow-scripts" style="width:100%;height:100vh;border:0"></iframe>')
                         srcdoc = await _qa_srcdoc(page, payload["html"], payload.get("permissions", []),
@@ -702,30 +977,37 @@ async def _business_browser_check(payload):
                         frame = page.frames[-1]
                         for check in case["checks"]:
                             if check["phase"] == "initial":
-                                errors.extend(await _business_check_errors(frame, check, receipts))
+                                errors.extend(await _business_check_errors(frame, check, receipts, notes))
                         await page.wait_for_timeout(900 if case["scenario"] == "slow" else 120)
                         for action in case["actions"]:
                             target = frame.locator(action["selector"])
-                            if action["action"] == "click":
-                                await target.click(timeout=1500)
-                            elif action["action"] == "fill":
-                                await target.fill(action["value"], timeout=1500)
-                            elif action["action"] == "select":
-                                await target.select_option(value=action["value"], timeout=1500)
-                            else:
-                                await target.press(action["value"], timeout=1500)
+                            try:
+                                if action["action"] == "click":
+                                    await target.click(timeout=1500)
+                                elif action["action"] == "fill":
+                                    await target.fill(action["value"], timeout=1500)
+                                elif action["action"] == "select":
+                                    await target.select_option(value=action["value"], timeout=1500)
+                                else:
+                                    await target.press(action["value"], timeout=1500)
+                            except Exception as exc:
+                                _note(notes, f"action {action['action']} {action['selector']} failed in scenario "
+                                             f"{case['scenario']}: {type(exc).__name__}")
+                                raise
                             await page.wait_for_timeout(100)
                         settled = [check for check in case["checks"] if check["phase"] == "settled"]
-                        remaining = []
+                        remaining, settled_notes = [], []
                         for attempt in range(12):
-                            remaining = []
+                            remaining, settled_notes = [], []
                             for check in settled:
-                                remaining.extend(await _business_check_errors(frame, check, receipts))
+                                remaining.extend(await _business_check_errors(frame, check, receipts, settled_notes))
                             if not remaining:
                                 break
                             if attempt < 11:
                                 await page.wait_for_timeout(100)
                         errors.extend(remaining)
+                        for message in settled_notes:
+                            _note(notes, message)
                         errors.extend(console_errors)
                         for receipt in receipts:
                             method = receipt.get("method")
@@ -744,8 +1026,11 @@ async def _business_browser_check(payload):
                         errors.append("business_browser_check_failed:" + type(exc).__name__)
                     finally:
                         await context.close()
-                    results.append({"id": case["id"], "description": case["description"], "scenario": case["scenario"],
-                                    "status": "failed" if errors else "passed", "errors": list(dict.fromkeys(errors))[:12]})
+                    row = {"id": case["id"], "description": case["description"], "scenario": case["scenario"],
+                           "status": "failed" if errors else "passed", "errors": list(dict.fromkeys(errors))[:12]}
+                    if errors and notes:
+                        row["diagnostics"] = notes[:8]
+                    results.append(row)
             finally:
                 await browser.close()
     except Exception as exc:
@@ -818,31 +1103,19 @@ def browser_preflight() -> dict[str, Any]:
     except MicroPolicyError:
         return {"ok": False, "reason": "configured_browser_endpoint_invalid"}
     if endpoint:
-        import importlib.util
-        if importlib.util.find_spec("playwright") is None:
-            return {"ok": False, "reason": "playwright_not_installed"}
+        problem = _playwright_import_problem()
+        if problem:
+            return {"ok": False, "reason": problem}
         return {"ok": True, "reason": "dedicated_browser_worker_configured"}
     if sys.platform.startswith("linux") and os.geteuid() == 0:
         return {"ok": False, "reason": "chromium_requires_nonroot_sandbox"}
     try:
-        import pathlib
-        import importlib.util
-        spec = importlib.util.find_spec("playwright")
-        if spec is None or not spec.origin:
-            return {"ok": False, "reason": "playwright_not_installed"}
-        package_dir = pathlib.Path(spec.origin).parent
+        problem = _playwright_import_problem()
+        if problem:
+            return {"ok": False, "reason": problem}
+        package_dir = _parent_playwright_dir()
         catalog = json.loads((package_dir / "driver" / "package" / "browsers.json").read_text())
-        configured = os.getenv("PLAYWRIGHT_BROWSERS_PATH", "")
-        if configured == "0":
-            cache = package_dir / "driver" / "package" / ".local-browsers"
-        elif configured:
-            cache = pathlib.Path(configured).expanduser()
-        elif sys.platform == "darwin":
-            cache = pathlib.Path.home() / "Library" / "Caches" / "ms-playwright"
-        elif sys.platform == "win32":
-            cache = pathlib.Path(os.getenv("LOCALAPPDATA", str(pathlib.Path.home() / "AppData" / "Local"))) / "ms-playwright"
-        else:
-            cache = pathlib.Path(os.getenv("XDG_CACHE_HOME", str(pathlib.Path.home() / ".cache"))) / "ms-playwright"
+        cache = playwright_browsers_dir(package_dir)
         shells = [entry for entry in catalog["browsers"] if entry["name"] == "chromium-headless-shell"]
         if not shells:
             return {"ok": False, "reason": "chromium_manifest_unavailable"}
@@ -852,11 +1125,84 @@ def browser_preflight() -> dict[str, Any]:
                     directory / "chrome-mac-arm64" / "headless_shell", directory / "chrome-mac" / "headless_shell",
                     directory / "chrome-headless-shell-mac-arm64" / "chrome-headless-shell", directory / "chrome-headless-shell-mac-x64" / "chrome-headless-shell",
                     directory / "chrome-win" / "headless_shell.exe", directory / "chrome-headless-shell-win64" / "chrome-headless-shell.exe"]
-        if not any(binary.is_file() for binary in binaries):
-            return {"ok": False, "reason": "chromium_not_installed"}
-        return {"ok": True, "reason": "prerequisites_present"}
+        if not any(binary.is_file() and os.access(binary, os.X_OK) for binary in binaries):
+            return {"ok": False, "reason": "chromium_not_installed", "browsers_path": str(cache)}
+        return {"ok": True, "reason": "prerequisites_present", "browsers_path": str(cache)}
     except (OSError, ValueError, KeyError, TypeError, ImportError):
         return {"ok": False, "reason": "browser_runtime_unavailable"}
+
+
+_RUNNER_ENV_KEYS = ("HOME", "PLAYWRIGHT_BROWSERS_PATH", "MYBOT_MICRO_BROWSER_WS", "SYSTEMROOT", "WINDIR", "TMPDIR")
+
+
+def browser_runner_env() -> dict[str, str]:
+    """The scrubbed environment of the browser runner subprocess.
+
+    User site-packages are disabled, so Playwright must be installed in the
+    service interpreter's own environment (a virtualenv), not with pip --user.
+    """
+    env = {"PATH": os.defpath, "PYTHONIOENCODING": "utf-8", "PYTHONNOUSERSITE": "1"}
+    # Browser locations are deployment configuration, never model input.
+    for key in _RUNNER_ENV_KEYS:
+        if os.getenv(key):
+            env[key] = os.environ[key]
+    return env
+
+
+def _parent_playwright_dir():
+    import importlib.util
+    import pathlib
+    spec = importlib.util.find_spec("playwright")
+    if spec is None or not spec.origin:
+        raise ImportError("playwright")
+    return pathlib.Path(spec.origin).parent
+
+
+def playwright_browsers_dir(package_dir=None):
+    """Where the runner's Playwright looks for browsers, from the runner env."""
+    import pathlib
+    env = browser_runner_env()
+    configured = env.get("PLAYWRIGHT_BROWSERS_PATH", "")
+    if configured == "0":
+        return (package_dir or _parent_playwright_dir()) / "driver" / "package" / ".local-browsers"
+    if configured:
+        return pathlib.Path(configured).expanduser()
+    home = pathlib.Path(env.get("HOME") or pathlib.Path.home())
+    if sys.platform == "darwin":
+        return home / "Library" / "Caches" / "ms-playwright"
+    if sys.platform == "win32":
+        return pathlib.Path(os.getenv("LOCALAPPDATA", str(home / "AppData" / "Local"))) / "ms-playwright"
+    # XDG_CACHE_HOME is not passed to the runner, so its Playwright uses ~/.cache.
+    return home / ".cache" / "ms-playwright"
+
+
+# Only successes are cached so that installing Playwright takes effect without a restart.
+_RUNNER_IMPORT_OK: set[tuple] = set()
+
+
+def _playwright_import_problem() -> str | None:
+    """Both this process (web_read) and the scrubbed runner must import Playwright."""
+    import importlib.util
+    import pathlib
+    import subprocess
+    if importlib.util.find_spec("playwright") is None:
+        return "playwright_not_installed"
+    env = browser_runner_env()
+    key = (sys.executable, tuple(sorted(env.items())))
+    if key in _RUNNER_IMPORT_OK:
+        return None
+    probe = "import importlib.util,sys;sys.exit(0 if importlib.util.find_spec('playwright') else 3)"
+    try:
+        completed = subprocess.run([sys.executable, "-c", probe], env=env,
+                                   cwd=str(pathlib.Path(__file__).resolve().parents[1]),
+                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                   timeout=15)
+    except (OSError, subprocess.SubprocessError):
+        return "browser_runner_unavailable"
+    if completed.returncode != 0:
+        return "playwright_hidden_from_browser_runner"
+    _RUNNER_IMPORT_OK.add(key)
+    return None
 
 
 async def run_browser_check(html: str, *, mode: str, assertions: list[dict] | None = None, permissions: list[str] | None = None, timeout: float = 25) -> dict[str, Any]:
@@ -902,10 +1248,7 @@ async def _run_browser_payload(payload: dict, timeout: float, *, max_output_byte
 
 
 async def _spawn_browser_runner(payload: dict, timeout: float, *, max_output_bytes: int) -> dict:
-    env = {"PATH": os.defpath, "PYTHONIOENCODING": "utf-8", "PYTHONNOUSERSITE": "1"}
-    # Browser locations are deployment configuration, never model input.
-    for key in ("HOME", "PLAYWRIGHT_BROWSERS_PATH", "MYBOT_MICRO_BROWSER_WS", "SYSTEMROOT", "WINDIR", "TMPDIR"):
-        if os.getenv(key): env[key] = os.environ[key]
+    env = browser_runner_env()
     import pathlib
     package_root = str(pathlib.Path(__file__).resolve().parents[1])
     proc = None

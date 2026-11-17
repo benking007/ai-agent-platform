@@ -125,6 +125,8 @@ Chromium 始终启用操作系统沙箱，不使用 `--no-sandbox`。以下二�
 python -m playwright run-server --host 127.0.0.1 --port 9323 --max-clients 3
 ```
 
+推荐的具体做法（共享浏览器目录 `/opt/ms-playwright`、`mybot-browser` 账号、systemd 单元、环境文件、验证命令）见 `services/invstbot/docs/agim-harness-deployment.md` 的「浏览器运行时（Playwright）」一节，myfund 与 invstbot 共用同一个 worker。注意自测 runner 设置了 `PYTHONNOUSERSITE=1`，`pip install --user` 装的 Playwright 对它不可见；预检会报 `playwright_hidden_from_browser_runner`。
+
 将它打印的完整 WebSocket 地址写入 **API 服务的服务器配置**：
 
 ```sh
@@ -183,7 +185,9 @@ const data = await invstbotMicro.mcp({server: 'public-research', tool: 'quote', 
 - `invstbot_coding_library` 的目录和搜索只返回元数据；按需读取单个组件或开发 Skill 的指定章节。生成记录保存使用的资源版本和摘要，便于追踪。组件是参考实现，仍需按本次需求接线并完成自测。
 - 截图视觉评审另取 960×720 与 360×640 两张真实 PNG，仅以隔离模拟公开数据渲染。截图正文只用于本次多模态请求，不放入普通聊天、数据库检查点、进度接口或公开分享；记录保留摘要、哈希、视口和问题列表。单张最多 1 MiB、合计最多 2 MiB。截图评审检查可见布局、可读性与层次，不代替交互、数据或业务验收。
 - 视觉策略为 `off`、`advisory`、`required`，默认 `advisory`。建议性评审展示发现的问题，但不会单独阻止合格候选；必须通过模式下，可修复问题回到编码循环，不可验证或未通过时不能扣点生成候选或发布。图片不受支持、模型回复不合规、预算不足或截图失败均明确标记为不可验证，不能当作通过。截图调用使用同一编码模型，实际用量纳入原任务预算和计费。
-- 业务验收在独立 Chromium context 执行闭合的动作/断言 DSL，数据型应用覆盖正常、空数据、缺字段、上游错误、慢响应五类场景。核对实际 bridge 参数、显示值、刷新次数和排序，慢响应检查初始加载态。旧用例随保存版本继承；需求和验收证据均与产物摘要绑定。
+- 业务验收在独立 Chromium context 执行闭合的动作/断言 DSL，数据型应用覆盖正常、空数据、缺字段、上游错误、慢响应五类场景。核对实际 bridge 参数、显示值、刷新次数和排序，慢响应检查初始加载态。旧用例随保存版本继承；需求和验收证据均与产物摘要绑定。没有指定小数位的显示值按数值比较（`100.00`、`1,234.50` 等同 100、1234.5）；指定小数位时仍按格式化文本精确匹配。
+- 自测失败时返回 `diagnostics`（最多 20 条，每条不超过 300 字符），说明命中的元素、溢出的选择器和宽度、实际文本、console.error 摘要、交互为什么被判为无变化等。业务验收的失败用例另附自己的 `diagnostics`。静态检查报告具体能力名与行号（`script_capability_forbidden:fetch@L12`），并跳过注释、字符串、正则字面量、对象键和普通对象的成员（如 `r.top`、`item.location`）。
+- 编辑会清空全部自测结果（`self_tests_invalidated`），但沿用最近一组断言：下一次不带断言的 `invstbot_test` / `invstbot_visual_qa` 自动带上它们；提交新断言则替换旧断言。沿用的断言随会话检查点保存。`assert_green` 失败会指明缺少哪一项（如 `self_test_not_green_for_current_artifact:visual_qa:stale`）或哪些业务用例未通过。
 - 公开股票行情及基础分析有内置数据契约。基金、黄金、视频/OCR、定时调度及私有数据尚无对应执行契约，不伪装为实现。公开网页和只读 MCP 需要声明精确来源并实际完成对应只读调用，保存来源读取凭证；这仍不等于核验数据准确性或未来可用性。
 - `invstbot_bash` 是受限工作区命令语法，支持 pwd / ls / cat / grep / 测试别名，**不启动任意 shell 或解释器**。
 - 拒绝工作区外路径、symlink / hardlink、敏感文件、额外包文件和超额内容；写操作记录审计摘要。
