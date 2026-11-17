@@ -174,12 +174,80 @@ API、Control、Gateway 配置相同的公开 pools 和以上灰度。目标 Nat
 
 每个应用有一个隐藏执行 actor，只为根预算、租约和 session 提供执行域；不会出现在 Bot 列表、搜索、公共 CRUD 或聊天流，不阻塞来源 Bot 的聊天。应用原 `bot_id`（允许为空）仍决定模型、persona 和停用授权。原应用 ID、基础版本、文件哈希、修改提示及历史保持平台权威。
 
-编码工作区只允许 `manifest.json`、`index.html`，通过 Gateway 工具读写，无 shell、任意路径或直连网络。内容和动作回执持久化在 SQL；Gateway 不读取 Control 的私有工作目录，也不要求给 Agim 挂载平台目录。其它旧业务附件仍须遵循前文共享卷要求。Gateway 需要安装与所用 Playwright 版本匹配的 Chromium，并配置可写的临时/浏览器缓存目录：
+编码工作区只允许 `manifest.json`、`index.html`，通过 Gateway 工具读写，无 shell、任意路径或直连网络。内容和动作回执持久化在 SQL；Gateway 不读取 Control 的私有工作目录，也不要求给 Agim 挂载平台目录。其它旧业务附件仍须遵循前文共享卷要求。Gateway 运行平台的静态检查、浏览器自测、业务验收和网页读取，需要 Playwright 与沙箱 Chromium，安装方式见下节。
+
+#### 浏览器运行时（Playwright）
+
+自测 runner 是一个环境被清空的子进程：只保留 `PATH=os.defpath`、`HOME`、`TMPDIR`、`PLAYWRIGHT_BROWSERS_PATH`、`MYBOT_MICRO_BROWSER_WS`，并设置 `PYTHONNOUSERSITE=1`。因此：
+
+- `pip install --user` 装的 Playwright 对 runner 不可见。必须装进服务自己的 venv（`requirements.txt` 已钉 `playwright==1.58.0`）。
+- 浏览器目录由 runner 环境决定：设置了 `PLAYWRIGHT_BROWSERS_PATH` 就用它，否则是 `$HOME/.cache/ms-playwright`（不读 `XDG_CACHE_HOME`）。网页读取为每次请求使用临时 `HOME`，所以浏览器目录必须固定在 `HOME` 之外。
+- 现有 systemd 单元以 `User=root` 运行，而 Chromium 只在非 root 下启用沙箱（不使用 `--no-sandbox`）。root 服务必须通过 `MYBOT_MICRO_BROWSER_WS` 连接一个非 root 的浏览器服务。
+
+推荐布局：浏览器只装一份，放在共享只读目录 `/opt/ms-playwright`；由专用系统账号 `mybot-browser` 运行 `playwright run-server`，只监听本机；Gateway/Control/API 与 myfund 都连接它。
 
 ```bash
-# 在 Gateway 的独立 Python 环境中准备浏览器；按主机依赖策略安装运行库
-.venv/bin/python -m playwright install chromium
+# 1. 各服务 venv 安装 Python 依赖（含 playwright==1.58.0）；不要用 pip --user
+services/myfund/.venv/bin/pip install -r services/myfund/requirements.txt
+services/invstbot/.venv/bin/pip install -r services/invstbot/requirements.txt
+
+# 2. 浏览器 worker 账号与它自己的 venv（Playwright 版本必须与服务一致；Ubuntu 需先 apt install python3-venv）
+sudo useradd --system --home-dir /var/lib/mybot-browser --create-home --shell /usr/sbin/nologin mybot-browser
+sudo python3 -m venv /opt/mybot-browser/venv
+sudo /opt/mybot-browser/venv/bin/pip install playwright==1.58.0
+
+# 3. 以 root 安装系统库和 Chromium 到共享目录，然后设为全局只读
+sudo PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright /opt/mybot-browser/venv/bin/python -m playwright install --with-deps chromium
+sudo chmod -R a+rX /opt/ms-playwright
 ```
+
+`/etc/systemd/system/mybot-browser.service`：
+
+```ini
+[Unit]
+Description=Sandboxed Playwright browser worker for micro-research
+After=network.target
+
+[Service]
+User=mybot-browser
+Group=mybot-browser
+Environment=HOME=/var/lib/mybot-browser
+Environment=PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright
+ExecStart=/opt/mybot-browser/venv/bin/python -m playwright run-server --host 127.0.0.1 --port 9323 --max-clients 3
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+```
+
+```bash
+sudo systemctl daemon-reload && sudo systemctl enable --now mybot-browser
+journalctl -u mybot-browser -n 5   # 应看到 Listening on ws://127.0.0.1:9323/
+```
+
+把以下两行写进各服务单元已加载的环境文件：`services/invstbot/.env`（Gateway/Control/API 共用），以及 `services/myfund/.env` 或 `/etc/myfund-prod.env`（myfund API 与 `micro-golden.service`）。改完重启这些服务。
+
+```dotenv
+MYBOT_MICRO_BROWSER_WS=ws://127.0.0.1:9323/
+PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright
+```
+
+连接 worker 时浏览器在 worker 侧启动，服务侧只需能导入 Playwright。`PLAYWRIGHT_BROWSERS_PATH` 保证 worker 和本机启动（例如以后改为非 root 服务）找的是同一个目录。worker 有浏览器控制权，只能监听本机/受保护网络，跨主机必须用 `wss://`。`--max-clients` 不小于所有连接它的进程的 `MYBOT_MICRO_BROWSER_SLOTS` 之和（默认每进程 2）。
+
+验证（只读，不创建数据）：
+
+```bash
+cd services/myfund
+# 必须输出 'ok': True；runner 看不到 Playwright 时为 playwright_hidden_from_browser_runner
+sudo env $(grep -hE '^(MYBOT_MICRO_BROWSER_WS|PLAYWRIGHT_BROWSERS_PATH)=' .env /etc/myfund-prod.env 2>/dev/null) \
+  .venv/bin/python -c "from app.micro_research_validation import browser_preflight as p; print(p())"
+# 真实沙箱浏览器跑 10 个固定用例，不调用模型、不写业务库
+sudo env $(grep -hE '^(MYBOT_MICRO_BROWSER_WS|PLAYWRIGHT_BROWSERS_PATH)=' .env /etc/myfund-prod.env 2>/dev/null) \
+  .venv/bin/python -m app.micro_research_golden
+```
+
+预检与 runner 使用同一份环境（`browser_runner_env()`），检查的是同一个解释器与浏览器目录。未配置 worker 时，结果里的 `browsers_path` 就是 runner 查找 Chromium 的目录。管理员也可用 `health.browser` 或 `POST /api/admin/micro-research/browser-probe` 做一次真实启动。
 
 首次生成先接受结构化需求；修改先读取两份原代码及修改历史，再提交诊断和计划，在后续模型步骤中局部修改。需求与既有验收用例不能由修改删除。静态包检查、真实浏览器交互、窄屏 DOM、业务异常场景和视觉策略均由平台执行；Agim 只能提交与 app/run/epoch/hash 绑定的封存候选。保存、发布、分享、撤销和回滚沿用平台原有 API，模型无发布权限。
 

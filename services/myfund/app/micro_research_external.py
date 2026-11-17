@@ -19,7 +19,7 @@ import httpx
 from fastapi import HTTPException
 
 from .micro_research_browser_pool import POOL as BROWSER_POOL, BrowserPoolError
-from .micro_research_validation import browser_preflight, launch_micro_browser
+from .micro_research_validation import browser_preflight, launch_micro_browser, playwright_browsers_dir
 
 MAX_BODY = 2 * 1024 * 1024
 MAX_TEXT = 20_000
@@ -173,9 +173,10 @@ async def read_web(params: dict) -> dict:
 async def _read_web_page(async_playwright, url: str, selector: str, wait_ms: int) -> dict:
     async with asyncio.timeout(25), _SLOTS, public_client() as client:
         with tempfile.TemporaryDirectory(prefix="micro-web-") as tmp:
-            env = {"PATH": os.defpath, "HOME": tmp, "TMPDIR": tmp}
-            if os.environ.get("PLAYWRIGHT_BROWSERS_PATH"):
-                env["PLAYWRIGHT_BROWSERS_PATH"] = os.environ["PLAYWRIGHT_BROWSERS_PATH"]
+            # HOME is a throwaway directory here, so name the browser directory
+            # explicitly instead of letting Playwright derive it from HOME.
+            env = {"PATH": os.defpath, "HOME": tmp, "TMPDIR": tmp,
+                   "PLAYWRIGHT_BROWSERS_PATH": str(playwright_browsers_dir())}
             async with async_playwright() as playwright:
                 browser = await launch_micro_browser(playwright, env=env)
                 context = None
