@@ -1,4 +1,5 @@
 import { request } from '../../api.js';
+import { isFundItem } from './utils.js';
 
 function query(values) {
   const params = new URLSearchParams();
@@ -36,13 +37,19 @@ export const investmentApi = {
   instrument: (section, target, signal, range) => request(`/api/instruments/${section}${query({ symbol: target.symbol, type: target.type, market: instrumentQueryMarket(target), exchange: target.exchange, range })}`, { signal }),
 };
 
-export async function loadQuotes(groupId, signal, items = []) {
+export async function loadQuotes(groupId, signal, items = [], api = investmentApi) {
   const metals = items.filter((item) => item.type === 'metal');
-  const results = await Promise.allSettled([investmentApi.quotes(groupId, signal), investmentApi.funds(groupId, signal), ...metals.map(async (item) => {
-    const value = await investmentApi.instrument('quote', item, signal);
+  // OTC funds are priced by NAV; a realtime row for their bare code is another instrument.
+  const otcFunds = new Set(items.filter(isFundItem).map((item) => String(item.id)));
+  const results = await Promise.allSettled([api.quotes(groupId, signal), api.funds(groupId, signal), ...metals.map(async (item) => {
+    const value = await api.instrument('quote', item, signal);
     if (!value.quote?.available) throw new Error('Quote unavailable');
     return { items: [{ id: item.id, price: value.quote.price, change_pct: value.quote.change_pct, updated_at: value.quote.as_of }] };
   })]);
-  const rows = results.filter((result) => result.status === 'fulfilled').flatMap((result) => result.value?.items || []);
+  const rows = results.flatMap((result, index) => {
+    if (result.status !== 'fulfilled') return [];
+    const list = Array.isArray(result.value?.items) ? result.value.items : [];
+    return index === 0 ? list.filter((row) => !otcFunds.has(String(row.id))) : list;
+  });
   return { quotes: Object.fromEntries(rows.map((row) => [row.id, row])), error: results.find((result) => result.status === 'rejected')?.reason || null };
 }

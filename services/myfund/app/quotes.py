@@ -516,15 +516,19 @@ async def refresh_quotes_for_items(
     *,
     with_52w: bool = True,
     rate_limit_52w: bool = False,
+    dedupe: bool = True,
 ) -> dict:
     """批量刷新 items 的 quote_cache。返回统计。
 
     去重：3s 轮询下刷新任务耗时（~5s）> 轮询间隔，并发 stale 请求会重复 create_task；
     _REFRESH_RUNNING 保证同一时刻只有一个刷新任务在跑，多余触发直接跳过（下一轮轮询再触发）。
+    请求内同步刷新传 dedupe=False：调用方自己等待结果，跳过会直接返回空行情。
     """
     global _REFRESH_RUNNING
     if not items:
         return {"refreshed": 0, "failed": 0, "w52": 0}
+    if not dedupe:
+        return await _refresh_quotes_inner(items, with_52w=with_52w, rate_limit_52w=rate_limit_52w)
     if _REFRESH_RUNNING:
         return {"refreshed": 0, "failed": 0, "w52": 0, "skipped": True}
     _REFRESH_RUNNING = True

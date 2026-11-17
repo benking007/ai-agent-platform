@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
 import sqlite3
 from typing import Optional
 
@@ -11,16 +13,20 @@ from pydantic import BaseModel, Field
 
 from .asset_identity import get_asset_identity_resolver
 from .auth import get_current_user
-from .background_tasks import spawn_background_task
+from .background_tasks import BackgroundTaskRejected, spawn_background_task
 from .db import get_conn, table_columns
 from .quotes import is_stale, refresh_quotes_for_items
+from .service_role import current_role
 from .tasksdk.ifund_client import IfundClient
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/watchlist", tags=["watchlist"])
 search_router = APIRouter(tags=["search"])
 
 _DEFAULT_GROUP_NAME = "默认"
 _ITEM_TYPES = ("stock", "hk", "us", "fund", "metal")
+_INLINE_REFRESH_SECONDS = 8.0
 
 
 class GroupCreate(BaseModel):
@@ -278,6 +284,52 @@ def delete_group(group_id: int, user: dict = Depends(get_current_user)):
     return None
 
 
+def _read_quote_rows(conn, user_id: int, group_id: int, item_types: list[str]) -> list:
+    type_filter = ""
+    if item_types:
+        type_filter = f" AND wi.type IN ({','.join('?' for _ in item_types)})"
+    return conn.execute(
+        f"""
+        SELECT wi.id, wi.symbol, wi.name, wi.type, wi.market, wi.exchange, wi.group_id,
+               qc.price, qc.change, qc.change_pct, qc.market_cap,
+               qc.day_high, qc.day_low, qc.high_52w, qc.low_52w, qc.updated_at
+        FROM watchlist_item wi
+        LEFT JOIN quote_cache qc ON qc.symbol = wi.symbol
+        WHERE wi.user_id = ? AND wi.group_id = ?{type_filter}
+        ORDER BY wi.id
+        """,
+        (user_id, group_id, *item_types),
+    ).fetchall()
+
+
+def _quotes_payload(rows) -> dict:
+    payload_items = []
+    latest = None
+    refresh_src = []
+    for r in rows:
+        if r["updated_at"] and (latest is None or r["updated_at"] > latest):
+            latest = r["updated_at"]
+        payload_items.append(
+            {
+                "id": r["id"],
+                "symbol": r["symbol"],
+                "name": r["name"],
+                "price": r["price"],
+                "change": r["change"],
+                "change_pct": r["change_pct"],
+                "market_cap": r["market_cap"],
+                "day_high": r["day_high"],
+                "day_low": r["day_low"],
+                "high_52w": r["high_52w"],
+                "low_52w": r["low_52w"],
+                "updated_at": r["updated_at"],
+            }
+        )
+        if is_stale(r["updated_at"]):
+            refresh_src.append(dict(r))
+    return {"updated_at": latest, "items": payload_items, "refresh": refresh_src}
+
+
 @router.get("/quotes")
 async def list_quotes(
     group_id: Optional[int] = Query(default=None),
@@ -285,63 +337,41 @@ async def list_quotes(
     user: dict = Depends(get_current_user),
 ):
     item_types = [item.strip() for item in (type or "").split(",") if item.strip()]
-    type_filter = ""
-    if item_types:
-        type_filter = f" AND wi.type IN ({','.join('?' for _ in item_types)})"
     with get_conn() as conn:
         if group_id is None:
             group = ensure_default_group(conn, user["id"])
             group_id = group["id"]
         else:
             _get_owned_group(conn, user["id"], group_id)
-        items = conn.execute(
-            f"""
-            SELECT wi.id, wi.symbol, wi.name, wi.type, wi.market, wi.exchange, wi.group_id,
-                   qc.price, qc.change, qc.change_pct, qc.market_cap,
-                   qc.day_high, qc.day_low, qc.high_52w, qc.low_52w, qc.updated_at
-            FROM watchlist_item wi
-            LEFT JOIN quote_cache qc ON qc.symbol = wi.symbol
-            WHERE wi.user_id = ? AND wi.group_id = ?{type_filter}
-            ORDER BY wi.id
-            """,
-            (user["id"], group_id, *item_types),
-        ).fetchall()
-        payload_items = []
-        need_refresh = False
-        latest = None
-        refresh_src = []
-        for r in items:
-            stale_row = is_stale(r["updated_at"])
-            if stale_row:
-                need_refresh = True
-            if r["updated_at"] and (latest is None or r["updated_at"] > latest):
-                latest = r["updated_at"]
-            payload_items.append(
-                {
-                    "id": r["id"],
-                    "symbol": r["symbol"],
-                    "name": r["name"],
-                    "price": r["price"],
-                    "change": r["change"],
-                    "change_pct": r["change_pct"],
-                    "market_cap": r["market_cap"],
-                    "day_high": r["day_high"],
-                    "day_low": r["day_low"],
-                    "high_52w": r["high_52w"],
-                    "low_52w": r["low_52w"],
-                    "updated_at": r["updated_at"],
-                }
-            )
-            if stale_row:
-                refresh_src.append(dict(r))
+        rows = _read_quote_rows(conn, user["id"], group_id, item_types)
+    payload = _quotes_payload(rows)
 
-    stale = bool(items) and need_refresh
-    if stale:
-        spawn_background_task(
-            refresh_quotes_for_items(refresh_src, with_52w=True, rate_limit_52w=True),
-            name=f"watchlist-quotes-refresh-{user['id']}-{group_id}",
-        )
-    return {"updated_at": latest, "stale": stale, "items": payload_items}
+    # The split API role has no supervisor for in-process background work, and a
+    # never-quoted row would otherwise stay empty until the next poll.
+    inline = current_role() == "api" or any(
+        r["updated_at"] is None for r in payload["refresh"]
+    )
+    if payload["refresh"] and inline:
+        try:
+            await asyncio.wait_for(
+                refresh_quotes_for_items(payload["refresh"], with_52w=False, dedupe=False),
+                timeout=_INLINE_REFRESH_SECONDS,
+            )
+        except Exception as exc:  # noqa: BLE001 - 行情失败时返回已缓存行
+            logger.warning("watchlist inline quote refresh failed: %s", exc)
+        with get_conn() as conn:
+            rows = _read_quote_rows(conn, user["id"], group_id, item_types)
+        payload = _quotes_payload(rows)
+    elif payload["refresh"]:
+        try:
+            spawn_background_task(
+                refresh_quotes_for_items(payload["refresh"], with_52w=True, rate_limit_52w=True),
+                name=f"watchlist-quotes-refresh-{user['id']}-{group_id}",
+            )
+        except BackgroundTaskRejected:
+            pass
+    stale = bool(rows) and bool(payload["refresh"])
+    return {"updated_at": payload["updated_at"], "stale": stale, "items": payload["items"]}
 
 
 @router.get("")

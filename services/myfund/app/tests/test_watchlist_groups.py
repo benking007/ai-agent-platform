@@ -457,6 +457,106 @@ class WatchlistGroupTests(unittest.TestCase):
             self.assertEqual(found["price"], 11.0)
             self.assertTrue(mock_refresh.called)
 
+    def _quote_item(self, symbol, name, exchange="XSHG", gid=None):
+        gid = gid or self._default_id()
+        _seed_catalog(symbol, name, "stock", "CN", exchange)
+        added = self.client.post(
+            "/api/watchlist",
+            json={"symbol": symbol, "type": "stock", "group_id": gid},
+            headers=self.headers,
+        )
+        self.assertIn(added.status_code, (201, 409), added.text)
+        listed = self.client.get(f"/api/watchlist?group_id={gid}", headers=self.headers)
+        return gid, next(x["id"] for x in listed.json()["items"] if x["symbol"] == symbol)
+
+    @staticmethod
+    def _fake_refresh(price):
+        async def refresh(items, **_kwargs):
+            from app.quotes import _row_from_quote, upsert_quote_row
+            with get_conn() as conn:
+                for item in items:
+                    upsert_quote_row(conn, _row_from_quote(item, {"last": price, "change_percent": 1.5}, None, None))
+            return {"refreshed": len(items)}
+        return refresh
+
+    def test_api_role_quotes_refresh_inline_without_background_task(self):
+        gid, item_id = self._quote_item("601318", "中国平安")
+        stale_at = (datetime.now(timezone.utc) - timedelta(minutes=15)).isoformat()
+        with get_conn() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO quote_cache (symbol, item_id, price, change_pct, updated_at) "
+                "VALUES ('601318', ?, 40.0, 0.1, ?)",
+                (item_id, stale_at),
+            )
+        with patch.dict(os.environ, {"INVSTBOT_SERVICE_ROLE": "api"}), patch(
+            "app.watchlist.refresh_quotes_for_items", side_effect=self._fake_refresh(42.5)
+        ) as mock_refresh, patch("app.watchlist.spawn_background_task") as spawn:
+            res = self.client.get(
+                f"/api/watchlist/quotes?group_id={gid}&type=stock,hk,us,fund", headers=self.headers
+            )
+        self.assertEqual(res.status_code, 200, res.text)
+        found = next(x for x in res.json()["items"] if x["symbol"] == "601318")
+        self.assertEqual(found["price"], 42.5)
+        self.assertEqual(found["change_pct"], 1.5)
+        self.assertFalse(res.json()["stale"])
+        self.assertFalse(spawn.called)
+        self.assertEqual(mock_refresh.call_args.kwargs, {"with_52w": False, "dedupe": False})
+
+    def test_api_role_quotes_return_cache_when_upstream_fails(self):
+        gid, item_id = self._quote_item("600036", "招商银行")
+        stale_at = (datetime.now(timezone.utc) - timedelta(minutes=15)).isoformat()
+        with get_conn() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO quote_cache (symbol, item_id, price, change_pct, updated_at) "
+                "VALUES ('600036', ?, 35.0, -0.2, ?)",
+                (item_id, stale_at),
+            )
+        with patch.dict(os.environ, {"INVSTBOT_SERVICE_ROLE": "api"}), patch(
+            "app.watchlist.refresh_quotes_for_items",
+            new_callable=AsyncMock,
+            side_effect=RuntimeError("fin-data down"),
+        ):
+            res = self.client.get(f"/api/watchlist/quotes?group_id={gid}", headers=self.headers)
+        self.assertEqual(res.status_code, 200, res.text)
+        found = next(x for x in res.json()["items"] if x["symbol"] == "600036")
+        self.assertEqual(found["price"], 35.0)
+        self.assertTrue(res.json()["stale"])
+
+    def test_never_quoted_row_is_filled_on_first_request(self):
+        created = self.client.post("/api/watchlist/groups", json={"name": "冷启动行情"}, headers=self.headers)
+        self.assertEqual(created.status_code, 201, created.text)
+        gid, _ = self._quote_item("600900", "长江电力", gid=created.json()["id"])
+        with get_conn() as conn:
+            conn.execute("DELETE FROM quote_cache WHERE symbol = '600900'")
+        with patch(
+            "app.watchlist.refresh_quotes_for_items", side_effect=self._fake_refresh(28.1)
+        ), patch("app.watchlist.spawn_background_task") as spawn:
+            res = self.client.get(f"/api/watchlist/quotes?group_id={gid}", headers=self.headers)
+        self.assertEqual(res.status_code, 200, res.text)
+        found = next(x for x in res.json()["items"] if x["symbol"] == "600900")
+        self.assertEqual(found["price"], 28.1)
+        self.assertFalse(spawn.called)
+
+    def test_api_role_fund_watchlist_serves_nav_without_background_task(self):
+        gid = self._default_id()
+        added = self.client.post(
+            "/api/watchlist",
+            json={"symbol": "005827", "type": "fund", "group_id": gid},
+            headers=self.headers,
+        )
+        self.assertIn(added.status_code, (201, 409), added.text)
+        snapshot = {"005827": {"name": "易方达蓝筹精选混合", "nav": 1.8123, "nav_date": "2026-11-16", "change_pct": 0.42}}
+        with patch.dict(os.environ, {"INVSTBOT_SERVICE_ROLE": "api"}), patch(
+            "app.fund_nav.fetch_live_nav_snapshots", new_callable=AsyncMock, return_value=snapshot
+        ), patch(
+            "app.fund_nav.fetch_fund_returns_many", new_callable=AsyncMock, return_value={}
+        ):
+            res = self.client.get(f"/api/watchlist/funds?group_id={gid}", headers=self.headers)
+        self.assertEqual(res.status_code, 200, res.text)
+        found = next(x for x in res.json()["items"] if x["code"] == "005827")
+        self.assertEqual(found["nav"], 1.8123)
+        self.assertEqual(found["change_pct"], 0.42)
+
     def test_us_add_leaves_exchange_blank_without_master_venue(self):
         added = self.client.post(
             "/api/watchlist",

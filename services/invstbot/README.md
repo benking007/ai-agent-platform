@@ -45,6 +45,15 @@ replicas and the private Gateway may run independently. Split API/Control refuse
 to mount myfund-only routes; they do not initialize or repair schema at startup.
 This does not claim that multiple legacy Control/scheduler instances are safe.
 
+The split API serves watchlist quotes (`/api/watchlist/quotes`) by refreshing
+`quote_cache` inline from fin-data `/api/v1/realtime/quotes`, and fund NAV
+(`/api/watchlist/funds`) inline from iFund. Neither needs Control. 52-week
+high/low and fund estimates are only refreshed by combined-role background
+work. Set `FIN_DATA_BASE_URL` and `FIN_DATA_TOKEN` (or `FIN_DATA_TOKEN_FILE`),
+and `MYFUND_IFUND_BASE` and `MYFUND_IFUND_TOKEN`, in `services/invstbot/.env`.
+Watchlist search reads `security_catalog`, filled by
+`services/myfund/scripts/sync_security_catalog.py` from fin-data `/api/v1/instruments`.
+
 Split roles use `services/invstbot/.venv` and `services/invstbot/.env`, with
 optional `INVSTBOT_VENV_DIR` and absolute `INVSTBOT_ENV_FILE` overrides. They
 share the Python business-library source under `services/myfund/app`, not the
