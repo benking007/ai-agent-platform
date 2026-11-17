@@ -19,7 +19,8 @@ from .agent_harness import AgentExecutionMode, AgentRunIdentity, AgentRunSpec, A
 from .llm import LLMError, chat_completion
 from .micro_research_billing import gate_generation, refund_generation, settle_generation
 from .micro_research_recovery import (
-    MAX_TRANSIENT_RETRIES, NoProgressGuard, await_active, bounded_failure_evidence, retryable_model_error,
+    MAX_TRANSIENT_RETRIES, STRUCTURAL_ACCEPTANCE, NoProgressGuard, acceptance_stall_key, await_active,
+    bounded_failure_evidence, retryable_model_error,
 )
 from .micro_research_browser_pool import POOL_ERRORS, pool_failure
 from .micro_research_observability import StageClock
@@ -30,6 +31,14 @@ from .orchestration_core import normalize_usage
 logger = logging.getLogger(__name__)
 
 from .micro_research_prompt import SYSTEM_PROMPT
+
+# Shown once. The same unverified gap set on the next round stops the run.
+_STRUCTURAL_ACCEPTANCE_FEEDBACK = (
+    "业务验收仍是未验证，而且是同一组缺口。请补上场景专属断言："
+    "空数据、缺字段、上游失败各自要有自己的提示；"
+    "慢请求必须在初始阶段断言加载状态。"
+    "只改样式不算修复。\n"
+)
 
 
 def _function(name, description, properties, required=()):
@@ -967,12 +976,24 @@ async def _generate_claimed_app(user_id: int, app_id: str, run_id: str, claim: d
                         fingerprint = (await asyncio.to_thread(workspace.read_package))["fingerprint"]
                     except (ValueError, OSError):
                         fingerprint = "invalid_package"
-                    recovery = guard.observe(fingerprint=fingerprint, operation="business_acceptance",
-                                             failure={"test": test.get("errors"), "visual": visual.get("errors"),
-                                                      "business": business.get("errors")})
+                    stall = acceptance_stall_key(
+                        fingerprint=fingerprint,
+                        test_errors=test.get("errors") if isinstance(test, dict) else None,
+                        visual_errors=visual.get("errors") if isinstance(visual, dict) else None,
+                        business_errors=business.get("errors") if isinstance(business, dict) else None,
+                        unverified=business.get("unverified") if isinstance(business, dict) else None)
+                    # Structural gaps ignore the page fingerprint. A style edit must
+                    # not reset the counter; a different gap set still does.
+                    recovery = guard.observe(fingerprint=stall["identity"], operation="business_acceptance",
+                                             failure=stall["failure"], stop_at=stall["stop_at"])
                     if repairs > limits.max_repairs:
                         raise RuntimeError("self_test_failed")
-                    advice = ("相同产物已连续验收失败，请改变修复思路：先读取失败涉及的代码与数据契约，避免原样重复提交。\n" if recovery else "")
+                    if stall["identity"] == STRUCTURAL_ACCEPTANCE:
+                        advice = _STRUCTURAL_ACCEPTANCE_FEEDBACK
+                    elif recovery:
+                        advice = "相同产物已连续验收失败，请改变修复思路：先读取失败涉及的代码与数据契约，避免原样重复提交。\n"
+                    else:
+                        advice = ""
                     feedback = {"status": "failed", "test": test, "visual_qa": visual,
                                 "business_acceptance": {key: business.get(key) for key in ("status", "errors", "unverified", "results")},
                                 "visual_review": visual_review}

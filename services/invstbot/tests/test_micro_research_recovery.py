@@ -2,7 +2,9 @@ import asyncio
 import unittest
 
 from app.llm import LLMError
-from app.micro_research_recovery import NoProgressGuard, await_active, bounded_failure_evidence, retryable_model_error
+from app.micro_research_recovery import (
+    NoProgressGuard, acceptance_stall_key, await_active, bounded_failure_evidence, retryable_model_error,
+)
 
 
 class RecoveryTests(unittest.IsolatedAsyncioTestCase):
@@ -100,6 +102,67 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
             guard.observe(fingerprint="b", operation="test", failure=["missing"])
         with self.assertRaisesRegex(RuntimeError, "generation_no_progress"):
             guard.observe(fingerprint="b", operation="test", failure=["missing"])
+
+    def _observe(self, guard, stall):
+        return guard.observe(fingerprint=stall["identity"], operation="business_acceptance",
+                             failure=stall["failure"], stop_at=stall["stop_at"])
+
+    def test_concrete_errors_keep_the_page_fingerprint_and_a_new_file_resets(self):
+        gaps = [{"id": "hk_empty_source", "reason": "scenario_specific_postcondition_required"}]
+        guard = NoProgressGuard()
+        first = acceptance_stall_key(fingerprint="page-a", test_errors=["console_error"],
+                                     visual_errors=[], business_errors=[], unverified=gaps)
+        self.assertEqual(first["identity"], "page-a")
+        self.assertEqual(first["stop_at"], 5)
+        self.assertIsNone(self._observe(guard, first))
+        for _ in range(3):
+            self._observe(guard, first)
+        changed = acceptance_stall_key(fingerprint="page-b", test_errors=["console_error"],
+                                       visual_errors=["overflow"], business_errors=[], unverified=gaps)
+        self.assertEqual(changed["identity"], "page-b")
+        self.assertIsNone(self._observe(guard, changed))
+
+    def test_same_unverified_gap_set_ignores_fingerprint_and_stops_at_two(self):
+        gaps = [
+            {"id": "cn_slow_request", "reason": "slow_loading_assertion_required"},
+            {"id": "hk_empty_source", "reason": "scenario_specific_postcondition_required"},
+            {"reason": "slow_loading_assertion_required", "id": "hk_slow_source"},
+        ]
+        guard = NoProgressGuard()
+        first = acceptance_stall_key(fingerprint="page-a", test_errors=[], visual_errors=None,
+                                     business_errors=[], unverified=list(reversed(gaps)))
+        self.assertEqual(first["identity"], "structural-acceptance")
+        self.assertEqual(first["stop_at"], 2)
+        self.assertEqual([row["id"] for row in first["failure"]["unverified"]],
+                         ["cn_slow_request", "hk_empty_source", "hk_slow_source"])
+        self.assertIsNone(self._observe(guard, first))
+        again = acceptance_stall_key(fingerprint="page-b", test_errors=[], visual_errors=[],
+                                     business_errors=None, unverified=gaps)
+        self.assertEqual(again["failure"], first["failure"])
+        with self.assertRaisesRegex(RuntimeError, "generation_no_progress"):
+            self._observe(guard, again)
+
+    def test_changed_unverified_gap_set_starts_over(self):
+        guard = NoProgressGuard()
+        first = acceptance_stall_key(fingerprint="page-a", test_errors=[], visual_errors=[], business_errors=[],
+                                     unverified=[{"id": "hk_empty_source", "reason": "scenario_specific_postcondition_required"}])
+        self.assertIsNone(self._observe(guard, first))
+        changed = acceptance_stall_key(
+            fingerprint="page-b", test_errors=[], visual_errors=[], business_errors=[],
+            unverified=[{"id": "hk_empty_source", "reason": "scenario_specific_postcondition_required"},
+                        {"id": "cn_slow_request", "reason": "slow_loading_assertion_required"}])
+        self.assertEqual(changed["identity"], "structural-acceptance")
+        self.assertIsNone(self._observe(guard, changed))
+        with self.assertRaisesRegex(RuntimeError, "generation_no_progress"):
+            self._observe(guard, acceptance_stall_key(
+                fingerprint="page-c", test_errors=[], visual_errors=[], business_errors=[],
+                unverified=list(reversed(changed["failure"]["unverified"]))))
+
+    def test_no_gaps_and_no_errors_keeps_the_page_fingerprint(self):
+        stall = acceptance_stall_key(fingerprint="page", test_errors=[], visual_errors=[],
+                                     business_errors=[], unverified=[])
+        self.assertEqual(stall["identity"], "page")
+        self.assertEqual(stall["stop_at"], 5)
 
 
 if __name__ == "__main__":
