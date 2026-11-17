@@ -67,8 +67,8 @@
 
 | 文件 | 修复 | 重测结果 |
 |---|---|---|
-| services/myfund/app/chat.py | 未知 job_id 此前返回 200+`status:"not_found"`，改为 404 `诊断任务不存在` | 重测：GET /api/chat/jobs/does-not-exist-123456 → **404** ✓ |
-| services/myfund/app/auth.py | PBKDF2 迭代数 120000 → 260000（对齐 PRD 10.3「≥260000 迭代」） | 重测：新注册用户哈希为 `pbkdf2_sha256$260000$...` ✓；旧哈希仍可校验（verify 从存储串读迭代数，兼容） |
+| services/invstbot/app/chat.py | 未知 job_id 此前返回 200+`status:"not_found"`，改为 404 `诊断任务不存在` | 重测：GET /api/chat/jobs/does-not-exist-123456 → **404** ✓ |
+| services/invstbot/app/auth.py | PBKDF2 迭代数 120000 → 260000（对齐 PRD 10.3「≥260000 迭代」） | 重测：新注册用户哈希为 `pbkdf2_sha256$260000$...` ✓；旧哈希仍可校验（verify 从存储串读迭代数，兼容） |
 
 ## 6. 失败项明细与建议
 

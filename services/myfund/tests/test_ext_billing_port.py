@@ -31,7 +31,7 @@ from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
 
-from app.ext_billing_port import (
+from myfund_legacy.ext_billing_port import (
     BillingRejected,
     Sale,
     derived_resource_id,
@@ -40,8 +40,8 @@ from app.ext_billing_port import (
     require_derived_resource_id,
 )
 from app.ext_install import require_install
-from app.ext_pay import MySQLOrderRepository
-from app.ext_router import RESOURCE_ID, check_channel
+from myfund_legacy.ext_pay import MySQLOrderRepository
+from myfund_legacy.ext_router import RESOURCE_ID, check_channel
 from app.skillpay_registry import (
     ANALYSIS_AMOUNT_ENV,
     ANALYSIS_GOODS_NAME,
@@ -59,7 +59,7 @@ from app.skillpay_registry import (
 
 
 def _sale(question: str, symbol: str | None = "600519", subject: str = "user-a") -> Sale:
-    from app.ext_billing_port import canonical_input_json
+    from myfund_legacy.ext_billing_port import canonical_input_json
 
     return Sale(
         skill_id="myfund-stock-analysis",
@@ -166,8 +166,21 @@ class BillingPortTests(unittest.TestCase):
         self.assertIsNone(
             inspect.signature(fulfill_direct).parameters.get("payment_proof")
         )
-        port = (ROOT / "app" / "ext_billing_port.py").read_text(encoding="utf-8")
+        port = (ROOT / "myfund_legacy" / "ext_billing_port.py").read_text(encoding="utf-8")
         self.assertNotIn("MYFUND_EXT_PAY_", port)
+
+    def test_ext_router_defaults_to_direct_before_paid_path(self):
+        ext_router = (ROOT / "myfund_legacy" / "ext_router.py").read_text(encoding="utf-8")
+        self.assertIn(
+            'os.environ.get("MYFUND_EXT_PAY_MODE", "direct")',
+            ext_router,
+        )
+        direct_at = ext_router.find('if _pay_mode() == "direct"')
+        paid_at = ext_router.find("fulfill_paid,", direct_at)
+        self.assertGreater(direct_at, 0)
+        self.assertGreater(paid_at, direct_at)
+        self.assertNotIn("pay.deliver", ext_router)
+        self.assertNotIn('request.headers.get("Payment-Proof")', ext_router[:direct_at])
 
     def test_constant_resource_id_is_rejected(self):
         sale = _sale("分析茅台")
@@ -199,7 +212,7 @@ class BillingPortTests(unittest.TestCase):
         self.assertNotEqual(pay.proofs["proof-1"]["resource_id"], other)
 
     def test_direct_analyze_response_stays_the_route_constant(self):
-        from app.ext_router import router
+        from myfund_legacy.ext_router import router
 
         app = FastAPI()
         app.include_router(router)
@@ -209,7 +222,7 @@ class BillingPortTests(unittest.TestCase):
                 {"MYFUND_EXT_PAY_MODE": "direct", "MYFUND_EXT_CHANNEL_GUARD": "off"},
             ),
             patch(
-                "app.ext_router.run_analysis",
+                "myfund_legacy.ext_router.run_analysis",
                 return_value={"answer": "直接"},
             ) as analysis,
             TestClient(app) as client,
@@ -302,7 +315,7 @@ class AccessDependencyTests(unittest.TestCase):
 
         with (
             patch.dict(os.environ, {"MYFUND_EXT_CHANNEL_GUARD": "on"}),
-            patch("app.ext_router.get_conn", side_effect=RuntimeError("db down")),
+            patch("myfund_legacy.ext_router.get_conn", side_effect=RuntimeError("db down")),
         ):
             allowed, empty = check_channel(Request(), DbFailurePolicy.ALLOW)
             rejected, payload = check_channel(Request(), DbFailurePolicy.REJECT)
@@ -316,7 +329,7 @@ class AccessDependencyTests(unittest.TestCase):
         self.assertIsNone(watch.channel_db_failure)
 
     def test_routes_declare_dependencies_instead_of_copying_analyze(self):
-        from app.ext_watch import dispatch
+        from myfund_legacy.ext_watch import dispatch
 
         watch = inspect.getsource(dispatch)
         self.assertIn("require_install", watch)
@@ -324,7 +337,7 @@ class AccessDependencyTests(unittest.TestCase):
         self.assertNotIn("run_analysis", watch)
         self.assertNotIn("deliver", watch)
         analyze = inspect.getsource(
-            __import__("app.ext_router", fromlist=["analyze"]).analyze
+            __import__("myfund_legacy.ext_router", fromlist=["analyze"]).analyze
         )
         self.assertIn("check_channel", analyze)
         self.assertIn("channel_db_failure", analyze)
@@ -374,7 +387,7 @@ class NextPaidSkillTests(unittest.TestCase):
             with self.subTest(key=key):
                 with self.assertRaises(ValueError):
                     validate_next_paid_skill(self._ok(**{key: value}))
-        payment = (ROOT / "app" / "payment.py").read_text(encoding="utf-8")
+        payment = (ROOT.parent / "invstbot" / "app" / "payment.py").read_text(encoding="utf-8")
         self.assertNotIn("validate_next_paid_skill", payment)
         self.assertNotIn(
             "payment_callback(", inspect.getsource(validate_next_paid_skill)

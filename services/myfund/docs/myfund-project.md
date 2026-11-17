@@ -120,7 +120,7 @@ bash deploy.sh systemd-install # 安装为 systemd 服务（Restart=always，Env
 | `DB_ENGINE` | `mysql` | `mysql`（生产）或 `sqlite`（回滚） |
 | `MYFUND_DB_*` | 见 `.env` | 生产库 `myfund`；密码不入库 |
 | `MYFUND_TEST_LOCAL_*` | 本机 MariaDB | `./run_tests.sh` 默认测试库 |
-| `DB_PATH` | `services/myfund/data/myfund.db` | 仅 `DB_ENGINE=sqlite` 回滚路径 |
+| `DB_PATH` | `services/invstbot/data/myfund.db` | 仅 `DB_ENGINE=sqlite` 回滚路径 |
 | `MYFUND_CHAT_RETRY_MAX` | `3` | 内层命令最大尝试次数（含首次） |
 | `MYFUND_CHAT_RETRY_BASE_BACKOFF` | `2` | 指数退避基数（秒） |
 | `MYFUND_CHAT_BREAKER_THRESHOLD` | `5` | 熔断阈值（连续失败次数） |

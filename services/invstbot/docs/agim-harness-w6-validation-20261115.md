@@ -34,7 +34,7 @@ Native 只提交私有候选；不输出代码或工具细节到聊天流。平�
 
 ```bash
 DB_ENGINE=sqlite DB_PATH=/tmp/agim-w6-collection-test.db \
-MYFUND_DISABLE_DOTENV=1 PYTHONPATH=services/myfund:services/invstbot \
+MYFUND_DISABLE_DOTENV=1 PYTHONPATH=services/invstbot:services/invstbot \
 AGIM_RUNTIME_DIR=/absolute/agim-checkout AGIM_NODE_BIN=/absolute/node \
 PLAYWRIGHT_BROWSERS_PATH=/absolute/qa-browsers \
   .artifacts/qa-venv/bin/python -m pytest -q \

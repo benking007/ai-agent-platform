@@ -20,7 +20,7 @@
 
 ```bash
 DB_ENGINE=sqlite DB_PATH=/tmp/agim-launch.db \
-PYTHONPATH=services/myfund:services/invstbot \
+PYTHONPATH=services/invstbot:services/invstbot \
 AGIM_RUNTIME_DIR=/absolute/agim-checkout AGIM_NODE_BIN=/absolute/node \
   .artifacts/qa-venv/bin/python -m pytest -q \
   services/invstbot/tests/test_harness_process_e2e.py

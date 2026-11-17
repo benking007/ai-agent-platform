@@ -29,7 +29,7 @@ python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
 ```
 
-`requirements.txt` 复用共享库依赖声明，但运行环境属于 InvstBot，不依赖 `services/myfund/.venv`。将产品数据库配置、`INVSTBOT_ENV_FILE`、必要平台设置放到本服务配置中。示例中的文件路径均须替换为实际绝对路径。
+`requirements.txt` 复用共享库依赖声明，但运行环境属于 InvstBot，不依赖 `services/invstbot/.venv`。将产品数据库配置、`INVSTBOT_ENV_FILE`、必要平台设置放到本服务配置中。示例中的文件路径均须替换为实际绝对路径。
 
 ```bash
 # 单独的 Agim 仓库，Node 24.14 或更新的兼容版本
@@ -188,8 +188,8 @@ API、Control、Gateway 配置相同的公开 pools 和以上灰度。目标 Nat
 
 ```bash
 # 1. 各服务 venv 安装 Python 依赖（含 playwright==1.58.0）；不要用 pip --user
-services/myfund/.venv/bin/pip install -r services/myfund/requirements.txt
 services/invstbot/.venv/bin/pip install -r services/invstbot/requirements.txt
+services/myfund/.venv/bin/pip install -r services/myfund/requirements.txt   # 仍运行 myfund.service 时
 
 # 2. 浏览器 worker 账号与它自己的 venv（Playwright 版本必须与服务一致；Ubuntu 需先 apt install python3-venv）
 sudo useradd --system --home-dir /var/lib/mybot-browser --create-home --shell /usr/sbin/nologin mybot-browser
@@ -226,7 +226,7 @@ sudo systemctl daemon-reload && sudo systemctl enable --now mybot-browser
 journalctl -u mybot-browser -n 5   # 应看到 Listening on ws://127.0.0.1:9323/
 ```
 
-把以下两行写进各服务单元已加载的环境文件：`services/invstbot/.env`（Gateway/Control/API 共用），以及 `services/myfund/.env` 或 `/etc/myfund-prod.env`（myfund API 与 `micro-golden.service`）。改完重启这些服务。
+把以下两行写进各服务单元已加载的环境文件：`services/invstbot/.env`（Gateway/Control/API 共用），以及 `services/invstbot/.env` 或 `/etc/myfund-prod.env`（`myfund.service` 与 `micro-golden.service`）。改完重启这些服务。
 
 ```dotenv
 MYBOT_MICRO_BROWSER_WS=ws://127.0.0.1:9323/
@@ -238,7 +238,7 @@ PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright
 验证（只读，不创建数据）：
 
 ```bash
-cd services/myfund
+cd services/invstbot
 # 必须输出 'ok': True；runner 看不到 Playwright 时为 playwright_hidden_from_browser_runner
 sudo env $(grep -hE '^(MYBOT_MICRO_BROWSER_WS|PLAYWRIGHT_BROWSERS_PATH)=' .env /etc/myfund-prod.env 2>/dev/null) \
   .venv/bin/python -c "from app.micro_research_validation import browser_preflight as p; print(p())"
@@ -331,10 +331,10 @@ SQL 是产品权威。Control outbox 的 create/control 使用稳定 ID；超时
 ## 本机可重复验收
 
 ```bash
-DB_ENGINE=sqlite PYTHONPATH=services/myfund:services/invstbot \
+DB_ENGINE=sqlite PYTHONPATH=services/invstbot:services/invstbot \
   .artifacts/qa-venv/bin/python -m pytest -q services/invstbot/tests
 
-DB_ENGINE=sqlite PYTHONPATH=services/myfund:services/invstbot \
+DB_ENGINE=sqlite PYTHONPATH=services/invstbot:services/invstbot \
 AGIM_RUNTIME_DIR=/absolute/agim-checkout AGIM_NODE_BIN=/absolute/node \
   .artifacts/qa-venv/bin/python -m pytest -q services/invstbot/tests/test_harness_process_e2e.py
 ```

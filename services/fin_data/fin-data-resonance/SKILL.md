@@ -7,7 +7,7 @@ description: >-
 
 # fin-data-resonance（国家队 ETF 五灯共振）
 
-本地 stub，正文与 `services/myfund/skills/fin-data-resonance/SKILL.md` 保持一致。
+本地 stub，正文与 `services/invstbot/skills/fin-data-resonance/SKILL.md` 保持一致。
 
 接口挂载在 fin-data composite 层：
 

@@ -59,7 +59,7 @@ python services/fin_data/scripts/validate_product_analysis.py \
   --output /tmp/product-analysis-data.json
 
 # Bot 配置检查，默认不调用模型；配置现有模型凭证后加 --run 才执行。
-python services/myfund/scripts/validate_product_analysis_bot.py \
+python services/invstbot/scripts/validate_product_analysis_bot.py \
   --fin-data-base-url http://127.0.0.1:8000 \
   --output /tmp/product-analysis-bot.json
 ```

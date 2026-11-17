@@ -1,7 +1,7 @@
 name: mysql 8 (TDSQL parity)
 
 # 生产是 TDSQL MySQL 8.0.30；ci.yml / financial-data-platform.yml 的 MariaDB 10.11 只是本地快测，
-# 不等价于生产。这里在真实 MySQL 8.0.30 上跑 myfund 迁移、CRUD 冒烟与测试套件，
+# 不等价于生产。这里在真实 MySQL 8.0.30 上跑 InvstBot 迁移、CRUD 冒烟与测试套件（含 myfund 旧路由），
 # 以及 fin_data / fin_data_compat 的 MySQL 用例。
 #
 # 服务端参数（见 .github/scripts/start-mysql8.sh）：
@@ -15,6 +15,7 @@ on:
   pull_request:
     branches: [main]
     paths:
+      - 'services/invstbot/**'
       - 'services/myfund/**'
       - 'services/fin_data/**'
       - 'services/fin_data_compat/**'
@@ -23,6 +24,7 @@ on:
   push:
     branches: [main]
     paths:
+      - 'services/invstbot/**'
       - 'services/myfund/**'
       - 'services/fin_data/**'
       - 'services/fin_data_compat/**'
@@ -37,13 +39,13 @@ env:
   MYSQL8_IMAGE: mysql:8.0.30
 
 jobs:
-  myfund-mysql8:
-    name: myfund on MySQL 8.0.30
+  invstbot-mysql8:
+    name: invstbot on MySQL 8.0.30
     runs-on: ubuntu-latest
     timeout-minutes: 60
     defaults:
       run:
-        working-directory: services/myfund
+        working-directory: services/invstbot
     env:
       MYFUND_DB_HOST: 127.0.0.1
       MYFUND_DB_PORT: "3306"
@@ -127,10 +129,21 @@ jobs:
           mapfile -t keep < <(find tests app/tests -name 'test_*.py' | sort \
             | grep -vxF -f <(grep -v '^#' tests/ci_exclude.txt))
           ./run_tests.sh "${keep[@]}" 2>&1 | tee "$LOG_DIR/run-tests.log"
-      # Agim gateway 测试依赖与 pytest-asyncio 只给下面的 socket-only / pytest 步骤用，装在主套件之后。
-      - name: Install gateway test dependencies
+      - name: myfund legacy routes suite
         if: ${{ !cancelled() }}
-        run: .venv/bin/pip install -r ../invstbot/requirements-gateway.txt pytest-asyncio==1.5.0
+        working-directory: services/myfund
+        run: |
+          set -o pipefail
+          python -m venv .venv
+          .venv/bin/pip install -U pip
+          .venv/bin/pip install -r requirements.txt -r ../fin_data_compat/requirements-dev.txt
+          mapfile -t keep < <(find tests -name 'test_*.py' | sort \
+            | grep -vxF -f <(grep -v '^#' tests/ci_exclude.txt))
+          ./run_tests.sh "${keep[@]}" 2>&1 | tee "$LOG_DIR/myfund-tests.log"
+      # pytest-asyncio 只给下面的 socket-only / pytest 步骤用，装在主套件之后。
+      - name: Install pytest-asyncio
+        if: ${{ !cancelled() }}
+        run: .venv/bin/pip install pytest-asyncio==1.5.0
 
       # 这几组 opt-in 用例只接受 /private/tmp/<前缀>.*/ 下的 socket-only 一次性实例。
       - name: Start socket-only MySQL 8.0.30 instances
@@ -177,7 +190,7 @@ jobs:
         if: ${{ always() }}
         run: |
           {
-            echo "## myfund on MySQL 8.0.30"
+            echo "## invstbot on MySQL 8.0.30"
             for f in "$LOG_DIR"/*.log; do
               [ -f "$f" ] || continue
               echo "### $(basename "$f")"
@@ -189,7 +202,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: ${{ always() }}
         with:
-          name: myfund-mysql8-logs
+          name: invstbot-mysql8-logs
           path: ${{ runner.temp }}/mysql8-logs
           if-no-files-found: ignore
 

@@ -24,7 +24,7 @@
 | 美股档案 | `/api/v1/composite/us-stock-dossier?symbol=NVDA` | 日线报价摘要、最新季报指标、近五日 | `composite_routes/us_stock_dossier.py`；其 quote 来自 daily，不能直接标“盘中” |
 | 美股扩展 | `/api/v1/findata/us/quote/daily`、`/quote/daily-adj`、`/fina/indicator`、三表；`/api/v1/finnhub/profile`、`/financials`、`/metrics` | 历史、行业/公司概况、财务与补充指标 | `routes/tushare_us_routes.py`、`routes/finnhub_routes.py`；Finnhub 配置与上游覆盖需运行时检查 |
 | 港美前瞻估值补充 | `/api/v1/web/quote?symbol=...&market=HK|US` | `forward_pe`、`eps_forward`、历史 PE/EPS、目标价区间、分析师意见数、52 周高低、beta 等 | `routes/web_quote_routes.py`、`clients/web_quote_yf.py` |
-| 公募基金权威 | iFund `/api/fund/list`、`/api/fund/{code}`、`/nav`、`/holdings` | 权威类型、详情、净值、持仓、规模、经理、策略、业绩/风险等实际披露字段 | `services/myfund/app/tasksdk/ifund_client.py`；`fin_data/docs/l5-main-dependency-whitelist.md` |
+| 公募基金权威 | iFund `/api/fund/list`、`/api/fund/{code}`、`/nav`、`/holdings` | 权威类型、详情、净值、持仓、规模、经理、策略、业绩/风险等实际披露字段 | `services/invstbot/app/tasksdk/ifund_client.py`；`fin_data/docs/l5-main-dependency-whitelist.md` |
 | 基金兼容入口 | `/api/v1/findata/fund/basic`、`/fund/portfolio` | 已有 iFund-first 的基础档案与持仓映射，返回来源 `meta.source` | `routes/tushare_fund_routes.py`、`tests/test_ifund_fund_routes.py`；映射未涵盖 iFund 详情全部风险/费率字段 |
 | ETF | `/api/v1/findata/etf/basic`、`/etf/daily`，可辅用 `/composite/fund-dossier` | 交易所行情、跟踪指数、管理人与费率等已披露字段；场内价格与基金净值分开 | `routes/tushare_etf_routes.py`、`composite_routes/fund_dossier.py` |
 | 黄金实时报价 | `/api/v1/realtime/precious-metals`、`/realtime/sge` | 国际金银、期货、上金所等产品报价；响应含单位、实际日期/更新时间与 field_flags | `routes/realtime_routes.py`、`services/realtime_precious_metals.py` |

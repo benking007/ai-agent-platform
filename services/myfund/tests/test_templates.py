@@ -25,7 +25,7 @@ os.environ["MYFUND_SCHEDULER_ENABLED"] = "0"
 from fastapi.testclient import TestClient  # noqa: E402
 
 from app.db import get_conn, init_db  # noqa: E402
-from app.main import app  # noqa: E402
+from myfund_legacy.main import app  # noqa: E402
 from app.screen_spec import compile_screen_spec  # noqa: E402
 
 

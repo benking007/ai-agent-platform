@@ -25,7 +25,7 @@ from Crypto.Signature import pkcs1_15
 from fastapi import Depends, FastAPI, Request
 from fastapi.testclient import TestClient
 
-from app.ext_pay import (
+from myfund_legacy.ext_pay import (
     SANDBOX_GATEWAY,
     ExtPay,
     MySQLOrderRepository,
@@ -38,6 +38,8 @@ from app.ext_pay import (
     normalize_amount,
     parse_payment_proof,
 )
+
+INVSTBOT = Path(__file__).resolve().parents[2] / "invstbot"
 
 
 def encoded(value):
@@ -198,7 +200,7 @@ class ProtocolTests(CryptoFixture):
     def test_config_env_only_and_secret_repr(self):
         env = {"MYFUND_EXT_PAY_" + k.upper(): v for k, v in vars(self.config).items()}
         with patch(
-            "app.ext_pay.Path.read_text",
+            "myfund_legacy.ext_pay.Path.read_text",
             side_effect=AssertionError("must not read file"),
         ):
             config = PaymentConfig.from_env(env)
@@ -257,7 +259,7 @@ class ProtocolTests(CryptoFixture):
             self.assertNotIn("SECRET_INVALID", str(raised.exception))
 
     def test_sdk_configuration_and_model_classes(self):
-        with patch("app.ext_pay.DefaultAlipayClient") as sdk:
+        with patch("myfund_legacy.ext_pay.DefaultAlipayClient") as sdk:
             ExtPay(self.config)
         config = sdk.call_args.kwargs["alipay_client_config"]
         self.assertEqual(config.server_url, self.config.gateway)
@@ -313,7 +315,7 @@ class DatabaseTests(CryptoFixture):
             if conn.execute("SELECT DATABASE()").fetchone()[0] != "myfund_test_local":
                 raise RuntimeError("Unexpected connected DB")
             migration = (
-                Path(__file__).resolve().parents[1]
+                INVSTBOT
                 / "migrations/20260923_ext_pay_order.sql"
             )
             conn.executescript_native(migration.read_text())
@@ -348,7 +350,7 @@ class DatabaseTests(CryptoFixture):
         self.addCleanup(self.clean_rows)
         # Guard the *real* SDK even if an implementation accidentally ignores the injected mock.
         self.network = patch(
-            "app.ext_pay.DefaultAlipayClient.execute",
+            "myfund_legacy.ext_pay.DefaultAlipayClient.execute",
             side_effect=AssertionError("network forbidden"),
         )
         self.network.start()

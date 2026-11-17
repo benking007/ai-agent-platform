@@ -44,8 +44,8 @@ from app.factor_catalog import (
     load_fin_data_factor_catalogs,
     validate_upstream_factor_keys,
 )
-from app.factors_files import _load_usage_plain
-from app.main import app
+from myfund_legacy.factors_files import _load_usage_plain
+from myfund_legacy.main import app
 
 
 def tearDownModule():
@@ -224,7 +224,7 @@ class FactorCatalogTests(unittest.TestCase):
         self.assertEqual(market_report["catalog_only"], [])
         self.assertFalse(report["source_mismatches"])
         catalog_fp = factor_file_fingerprint(
-            ROOT / "data" / "factors" / "factor_catalog.json"
+            ROOT.parent / "invstbot" / "data" / "factors" / "factor_catalog.json"
         )
         usage_fp = factor_file_fingerprint(USAGE_PLAIN_PATH)
         self.assertEqual(catalog_fp["sha256"], file_content_sha256(catalog_fp["path"]))
@@ -290,7 +290,7 @@ class FactorCatalogTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             broken = Path(tmp) / "usage_plain.json"
             broken.write_text("{not-json", encoding="utf-8")
-            with self.assertLogs("app.factors_files", level="WARNING") as captured:
+            with self.assertLogs("myfund_legacy.factors_files", level="WARNING") as captured:
                 loaded = _load_usage_plain(broken)
             self.assertEqual(loaded, {})
             self.assertTrue(any("损坏" in line for line in captured.output))

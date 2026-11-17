@@ -113,8 +113,8 @@ jobs:
       - run: npm test
       - run: npx expo export --platform web --output-dir /tmp/invstbot-mobile-web
 
-  myfund:
-    name: myfund run_tests.sh
+  invstbot:
+    name: invstbot run_tests.sh (+ myfund legacy)
     runs-on: ubuntu-latest
     timeout-minutes: 45
     services:
@@ -134,7 +134,7 @@ jobs:
           --health-retries=30
     defaults:
       run:
-        working-directory: services/myfund
+        working-directory: services/invstbot
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -144,7 +144,7 @@ jobs:
         run: |
           python -m venv .venv
           .venv/bin/pip install -U pip
-          .venv/bin/pip install -r requirements.txt -r ../fin_data_compat/requirements-dev.txt
+          .venv/bin/pip install -r requirements.txt -r ../fin_data_compat/requirements-dev.txt pytest-asyncio==1.5.0
       - name: Grant throwaway migration databases
         # tests/test_migrate_schema.py 在一次性库 myfund_test_migrate_<随机> 上跑空库迁移。
         run: |
@@ -172,3 +172,31 @@ jobs:
           PYTHONPATH: .
         run: |
           .venv/bin/python -m pytest -q tests/test_data_platform_sso.py tests/test_data_platform_integration.py
+      - name: Agim gateway/harness (pytest, SQLite)
+        env:
+          DB_ENGINE: sqlite
+          MYFUND_ALLOW_DEV_SECRET: "1"
+          MYFUND_SCHEDULER_ENABLED: "0"
+          JWT_SECRET: myfund-test-only-hmac-secret-never-use-in-production
+          PYTHONPATH: .
+        run: |
+          # The real-browser case needs a sandboxed Chromium (deploy.sh install-micro-browser).
+          mapfile -t gateway < <(sed -n '/^# Agim gateway\/harness/,$p' tests/ci_exclude.txt | grep -v '^#')
+          .venv/bin/python -m pytest -q -p no:cacheprovider "${gateway[@]}" \
+            --deselect tests/test_gateway_microapp_tools.py::test_real_browser_green_is_required_not_only_a_report_boolean
+      - name: myfund legacy routes (services/myfund on top of InvstBot)
+        working-directory: services/myfund
+        env:
+          MYFUND_DB_HOST: 127.0.0.1
+          MYFUND_DB_PORT: "3306"
+          MYFUND_DB_USER: myfund_test
+          MYFUND_DB_PASSWORD: myfund_test
+          MYFUND_DB_NAME: myfund_test_local
+          MYFUND_ALLOW_DEV_SECRET: "1"
+        run: |
+          python -m venv .venv
+          .venv/bin/pip install -U pip
+          .venv/bin/pip install -r requirements.txt -r ../fin_data_compat/requirements-dev.txt
+          mapfile -t keep < <(find tests -name 'test_*.py' | sort \
+            | grep -vxF -f <(grep -v '^#' tests/ci_exclude.txt))
+          ./run_tests.sh "${keep[@]}"

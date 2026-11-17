@@ -180,10 +180,10 @@ DB_TYPE=sqlite DB_SQLITE_PATH=/tmp/gold_factor_test.db \
 
 `GET /api/v1/composite/gold-factors`：默认最新日全量 6 因子（`key/name/value/percentile/state/note/as_of`）。`?date=YYYYMMDD`、`?factor=<key>`。无数据 404，日期/因子非法 400。
 
-`FIN_DATA_CATALOG` 由 myfund `scripts/generate_fin_data_index.py` 从 **重启后的** fin-data OpenAPI 机械生成；本目录不手改 myfund 目录。服务加载新路由并重启后执行：
+`FIN_DATA_CATALOG` 由 InvstBot `scripts/generate_fin_data_index.py` 从 **重启后的** fin-data OpenAPI 机械生成；本目录不手改 InvstBot 目录。服务加载新路由并重启后执行：
 
 ```bash
-services/myfund/.venv/bin/python services/myfund/scripts/generate_fin_data_index.py
+services/invstbot/.venv/bin/python services/invstbot/scripts/generate_fin_data_index.py
 ```
 
 

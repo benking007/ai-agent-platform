@@ -8,7 +8,7 @@
 |---|---|
 | 网关及 Key 控制面 | `services/fin_data_compat` |
 | 门户 | `apps/fin-data-api-web` |
-| 主站授权码接口 | `services/myfund/app/data_platform_sso.py` |
+| 主站授权码接口 | `services/invstbot/app/data_platform_sso.py` |
 | 主站授权页面 | `apps/shared/data-platform`，由 MyBot 和 MyFund 页面路由复用 |
 | fin-data 严格查询 | `services/fin_data/routes/open_data_routes.py` |
 | 原生产品读源与离线采集 | `services/fin_data/routes/open_*`、`financial_products`、`open_products` 与 `crawl_open_market_products.py` |
@@ -64,7 +64,7 @@ python scripts/import_reference.py /path/to/invetbot-api-reference-complete-2026
 ```sh
 # services/fin_data_compat
 PYTHONPATH=. python -m pytest -q tests
-# services/myfund
+# services/invstbot
 PYTHONPATH=. DB_ENGINE=sqlite MYFUND_DB_ENGINE=sqlite MYFUND_DB_NAME=myfund_test_data_platform python -m pytest -q tests/test_data_platform_sso.py tests/test_data_platform_integration.py
 # services/fin_data
 PYTHONPATH=. DB_TYPE=sqlite python -m pytest -q tests/test_open*.py tests/test_supplementary_native.py tests/test_db_sql_adaptation.py tests/test_tushare_macro_routes.py tests/test_macro_leading_ingest.py

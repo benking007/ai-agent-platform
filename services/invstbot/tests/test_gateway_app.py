@@ -16,7 +16,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives import serialization
 
 ROOT=Path(__file__).resolve().parents[3]
-sys.path[:0]=[str(ROOT/"services/myfund"),str(ROOT/"services/invstbot")]
+sys.path[:0]=[str(ROOT/"services/invstbot")]
 from app import config,points
 from app.db import get_conn
 from app.mybot_harness_binding import harness_binding_schema,clear_schema_cache

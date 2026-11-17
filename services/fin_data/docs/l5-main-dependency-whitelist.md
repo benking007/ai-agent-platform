@@ -144,7 +144,7 @@ dependability = product | passthrough | aux
 
 默认前缀已切到 findata。`dependability` 标签落地另开 PR；在此之前以本白名单为准。
 
-消费侧端点清单（tasksdk）见 `services/myfund/docs/fin-data-endpoints.md`，该页顶部有指向本文的备注。
+消费侧端点清单（tasksdk）见 `services/invstbot/docs/fin-data-endpoints.md`，该页顶部有指向本文的备注。
 
 ---
 

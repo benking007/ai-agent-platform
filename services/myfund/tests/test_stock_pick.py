@@ -18,6 +18,7 @@ import httpx
 
 ROOT = Path(__file__).resolve().parents[1]
 REPO = ROOT.parents[1]
+INVSTBOT = ROOT.parent / "invstbot"
 sys.path.insert(0, str(ROOT))
 
 with tempfile.NamedTemporaryFile(suffix=".db", delete=False) as _db:
@@ -34,8 +35,8 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app import agent_tools as at
-from app import ext_pick
-from app.ext_pick import PICK_LIMIT, label_bars, router, run_pick, universe_query
+from myfund_legacy import ext_pick
+from myfund_legacy.ext_pick import PICK_LIMIT, label_bars, router, run_pick, universe_query
 from app.skillpay_registry import (
     ANALYSIS_GOODS_NAME,
     ANALYSIS_RESOURCE_ID,
@@ -726,7 +727,7 @@ class TrendScanPerformanceTests(unittest.IsolatedAsyncioTestCase):
                         }
 
                     self.proxy.side_effect = proxy
-                    with self.assertLogs("app.ext_pick", level="WARNING") as logs:
+                    with self.assertLogs("myfund_legacy.ext_pick", level="WARNING") as logs:
                         text = await self.scan()
                     self.assertEqual(text, "成分股数据暂时取不到，请稍后再试。")
                     self.assertNotIn("secret-test-marker", " ".join(logs.output) + text)
@@ -739,7 +740,7 @@ class TrendScanPerformanceTests(unittest.IsolatedAsyncioTestCase):
         before_close = datetime.fromisoformat("2026-09-18T14:59:00+08:00")
         with patch.object(ext_pick, "label_bars", wraps=label_bars) as label:
             await self.scan(now=before_close)
-            with self.assertLogs("app.ext_pick", level="DEBUG") as logs:
+            with self.assertLogs("myfund_legacy.ext_pick", level="DEBUG") as logs:
                 await run_pick(
                     {"angle": "趋势方向", "pattern": "向上反转"},
                     bars_loader=self.bars,
@@ -819,7 +820,7 @@ class TrendScanPerformanceTests(unittest.IsolatedAsyncioTestCase):
         with (
             patch.object(ext_pick, "TREND_TIMEOUT_SECONDS", 0.03),
             patch.object(ext_pick, "_default_bars_loader", side_effect=slow_bars),
-            self.assertLogs("app.ext_pick", level="WARNING"),
+            self.assertLogs("myfund_legacy.ext_pick", level="WARNING"),
         ):
             async with httpx.AsyncClient(
                 transport=httpx.ASGITransport(app=app), base_url="http://test"
@@ -849,7 +850,7 @@ class TrendScanPerformanceTests(unittest.IsolatedAsyncioTestCase):
         self.proxy.side_effect = slow_proxy
         with (
             patch.object(ext_pick, "TREND_TIMEOUT_SECONDS", 0.02),
-            self.assertLogs("app.ext_pick", level="WARNING"),
+            self.assertLogs("myfund_legacy.ext_pick", level="WARNING"),
         ):
             text = await asyncio.wait_for(self.scan(), timeout=1)
         self.assertIn("这次扫描超时了", text)
@@ -917,7 +918,7 @@ class RegistryAndCatalogTests(unittest.TestCase):
         )
         self.assertEqual(row.package_dir, "skills/myfund-stock-pick")
         self.assertNotEqual(row.package_dir, "skills/stock-screen")
-        self.assertEqual(row.server_entry, "app.ext_pick.run_pick")
+        self.assertEqual(row.server_entry, "myfund_legacy.ext_pick.run_pick")
         self.assertNotEqual(row.server_entry, analysis.server_entry)
         self.assertEqual(row.identity, IdentityScheme.NONE)
         self.assertEqual(row.billing, BillingScheme.PLATFORM_PRODUCT)
@@ -949,9 +950,9 @@ class RegistryAndCatalogTests(unittest.TestCase):
             self.assertNotIn(banned, package)
         self.assertIn("name: myfund-stock-pick", package)
         self.assertIn("近端只取回这三块结果", package)
-        source = (ROOT / "app" / "ext_pick.py").read_text(encoding="utf-8")
-        main = (ROOT / "app" / "main.py").read_text(encoding="utf-8")
-        payment = (ROOT / "app" / "payment.py").read_text(encoding="utf-8")
+        source = (ROOT / "myfund_legacy" / "ext_pick.py").read_text(encoding="utf-8")
+        main = (ROOT / "myfund_legacy" / "main.py").read_text(encoding="utf-8")
+        payment = (INVSTBOT / "app" / "payment.py").read_text(encoding="utf-8")
         self.assertIn("(ext_pick_router, \"\"),", main)
         self.assertNotIn("skillpay_registry", main)
         self.assertNotIn("import payment", source)
@@ -960,9 +961,9 @@ class RegistryAndCatalogTests(unittest.TestCase):
         self.assertNotIn("ext_watch_install", source)
         self.assertNotIn("myfund-stock-pick", payment)
         self.assertIn("await run_pick(", source)
-        screen = (ROOT / "skills" / "stock-screen" / "SKILL.md").read_bytes()
+        screen = (INVSTBOT / "skills" / "stock-screen" / "SKILL.md").read_bytes()
         committed = subprocess.check_output(
-            ["git", "show", "origin/main:services/myfund/skills/stock-screen/SKILL.md"],
+            ["git", "show", "origin/main:services/invstbot/skills/stock-screen/SKILL.md"],
             cwd=REPO,
         )
         self.assertEqual(screen, committed)
@@ -1030,7 +1031,7 @@ class NearSideClientTests(unittest.TestCase):
         thread.start()
         host, port = server.server_address
         script = (
-            ROOT / "skills" / "myfund-stock-pick" / "scripts" / "myfund_stock_pick.py"
+            INVSTBOT / "skills" / "myfund-stock-pick" / "scripts" / "myfund_stock_pick.py"
         )
         try:
             result = subprocess.run(

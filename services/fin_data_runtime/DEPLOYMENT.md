@@ -255,12 +255,12 @@ MYBOT_WEB_PUBLIC_ORIGIN=https://invstbot.ai
 
 gateway的client ID在当前Compose中固定为 `api-docs`。回调地址必须与 `COMPAT_PUBLIC_ORIGIN + /console-api/callback` 精确一致，包含正确协议、域名和端口。
 
-主站需要部署本批 `services/myfund/app/data_platform_sso.py` 及路由；MyBot登录前端需要部署支持 `/data-platform/authorize` 的版本。仅更新数据门户无法补齐主站的登录路由。
+主站需要部署本批 `services/invstbot/app/data_platform_sso.py` 及路由；MyBot登录前端需要部署支持 `/data-platform/authorize` 的版本。仅更新数据门户无法补齐主站的登录路由。
 
 主站库需要 `data_platform_authorization_code` 表。使用主站已有DBA运维环境和虚拟环境，先预览、后执行单表迁移。SSH会话不会自动继承systemd的EnvironmentFile，需先通过运维通道注入 `MYFUND_DBA_HOST/PORT/NAME/USER/PASSWORD`：
 
 ```sh
-cd /opt/ai-platform/services/myfund
+cd /opt/ai-platform/services/invstbot
 # 通过已有运维通道注入 MYFUND_DBA_HOST/PORT/NAME/USER/PASSWORD。
 MYFUND_ALLOW_PROD_DB_NAME=1 .venv/bin/python scripts/migrate_schema.py \
   --table data_platform_authorization_code --dry-run

@@ -35,7 +35,7 @@ from app import config  # noqa: E402
 from app.agent_runtime import AgentEvent, AgentResult  # noqa: E402
 from app.chat import _extract_payload_from_log, _read_log_incremental  # noqa: E402
 from app.db import get_conn, init_db  # noqa: E402
-from app.main import app  # noqa: E402
+from myfund_legacy.main import app  # noqa: E402
 
 config.MYFUND_JOB_DATA_DIR = Path(_tmpdir)
 

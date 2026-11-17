@@ -23,7 +23,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from app.chat import _load_session_history  # noqa: E402
 from app.db import get_conn, init_db  # noqa: E402
-from app.main import app  # noqa: E402
+from myfund_legacy.main import app  # noqa: E402
 
 
 def _insert_session(user_id: int, message: str, name=None) -> str:

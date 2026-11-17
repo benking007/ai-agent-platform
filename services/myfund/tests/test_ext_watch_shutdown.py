@@ -9,7 +9,7 @@ import time
 import unittest
 from unittest.mock import MagicMock, patch
 
-from app import ext_watch_engine as engine
+from myfund_legacy import ext_watch_engine as engine
 
 
 def watch(index=1):
@@ -111,6 +111,22 @@ class WatchEngineShutdownTests(unittest.IsolatedAsyncioTestCase):
                 return
             await asyncio.sleep(0.002)
         self.fail("fake watch worker did not reach its expected boundary")
+
+    async def test_control_component_stops_engine_when_cancelled(self):
+        with patch("app.background_tasks._ACCEPTING", True), \
+             patch.dict("os.environ", {"MYFUND_EXT_WATCH_ENGINE": "on"}), \
+             patch.object(engine, "tick") as tick, \
+             patch.object(engine, "stop_engine", wraps=engine.stop_engine) as stop_engine:
+            runner = asyncio.create_task(engine.run_engine())
+            await asyncio.sleep(0)
+            runner.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await runner
+        stop_engine.assert_awaited_once()
+        task = stop_engine.await_args.args[0]
+        self.assertTrue(task._ext_watch_stop.is_set())
+        self.assertTrue(task.done())
+        tick.assert_not_called()
 
     async def test_started_engine_can_stop_before_coroutine_first_runs(self):
         with patch("app.background_tasks._ACCEPTING", True), \

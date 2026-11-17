@@ -1,13 +1,14 @@
 # AI 金融工作台（ai-agent-platform）
 
-AI 金融工作台 monorepo：统一承载**金融数据服务（fin-data）+ 自选与诊断（myfund）+ 策略智能体（agents）+ Web 看板（dashboard）**，为 AI Agent 与投研工作流提供一站式数据聚合、存储查询与决策能力。
+AI 金融工作台 monorepo：统一承载**金融数据服务（fin-data）+ InvstBot 后端（自选、诊断与 Bot）+ 策略智能体（agents）+ Web 看板（dashboard）**，为 AI Agent 与投研工作流提供一站式数据聚合、存储查询与决策能力。
 
 ## 目录结构
 
 | 目录 | 说明 |
 |---|---|
 | `services/fin_data` | 核心金融数据服务（FastAPI，默认 `:8000`）：行情 / 财务 / 资金流 / 情绪 / 快讯 / 题材 / 研报等 HTTP API 与数据采集、调度、质检；含聚合 dossier 综述 9 端点、A股 / 基金 / 宏观 / 贵金属 / 债券 / 美股市场看板、XTick 实时补充源 |
-| `services/myfund` | 自选股 / 自选基金 + 诊断与自动化后端（FastAPI，`:8010`）。行情与档案经 fin-data 代理 |
+| `services/invstbot` | InvstBot 后端（FastAPI，`:8010`）：账号、Bot、自选、诊断与自动化、微投研、Agim harness。行情与档案经 fin-data 代理 |
+| `services/myfund` | myfund 专属路由（ext CLI / SkillPay、盯盘宝、持仓、知识库）与商品技能；在 InvstBot 后端之上运行，待下线 |
 | `apps/myfund-web` | myfund Web（Vite + React）。开发服务器 `:5173`，把 `/api` 代理到 `:8010` |
 | `apps/myfund-desktop` | Mac / Windows 共享 Electron 壳，直接编译 myfund-web 业务源码；原 Linux 远端网站壳保留为 legacy 入口 |
 | `services/aoth-jobs` | 白猪账号运营相关定时任务 |
@@ -75,17 +76,18 @@ bash deploy.sh logs                 # 日志
 
 ## myfund
 
-myfund 与 fin-data 并列：后端在 `services/myfund`，浏览器在 `apps/myfund-web`，桌面壳在 `apps/myfund-desktop`。后端把行情、档案等请求转到 fin-data `:8000`。
+后端在 `services/invstbot`（InvstBot），myfund 专属路由在 `services/myfund`（依赖 InvstBot，反之不行），浏览器在 `apps/myfund-web`，桌面壳在 `apps/myfund-desktop`。后端把行情、档案等请求转到 fin-data `:8000`。
 
 | 部分 | 地址 | 说明 |
 |---|---|---|
-| `services/myfund` | `:8010` | FastAPI。`8002` 被 resonance 占用，所以用 8010 |
+| `services/invstbot` | `:8010` | FastAPI（`invstbot-api`）。`8002` 被 resonance 占用，所以用 8010 |
+| `services/myfund` | `:8010` | `myfund.service`：InvstBot 后端 + myfund 专属路由；与 `invstbot-api` 同库同端口，二选一 |
 | `apps/myfund-web` | `http://localhost:5173` | 开发时 Vite 把 `/api` 转到 `http://localhost:8010`。可用 `VITE_API_BASE` 覆盖 |
 | `apps/myfund-desktop` | 本机窗口 | 本地共享 UI，安全代理固定官方 API；Mac 原生回退版仍保留 |
 
 ### 关键环境变量
 
-见 `services/myfund/.env.example`。生产凭据在 `/etc/myfund-prod.env`（systemd 注入），不要写进仓库。
+见 `services/invstbot/.env.example`。生产凭据在 `/etc/myfund-prod.env`（systemd 注入），不要写进仓库。
 
 | 变量 | 说明 |
 |---|---|
@@ -97,7 +99,7 @@ myfund 与 fin-data 并列：后端在 `services/myfund`，浏览器在 `apps/my
 
 ```bash
 # 后端
-cd services/myfund
+cd services/invstbot
 cp .env.example .env          # 填 JWT_SECRET；生产再填 MYFUND_KEY_ENC_KEY
 bash deploy.sh install
 bash deploy.sh start          # 0.0.0.0:8010，单进程
@@ -116,10 +118,10 @@ npm run build
 
 ### 测试
 
-myfund 用 `services/myfund/run_tests.sh`（每个测试文件一个子进程，避免共享库和导入期环境变量打架）。默认打本机 MariaDB 库 `myfund_test_local`；连接写在 `.env` 的 `MYFUND_TEST_LOCAL_*`，已经导出的 `MYFUND_DB_*` 优先。
+后端用 `services/invstbot/run_tests.sh`（每个测试文件一个子进程，避免共享库和导入期环境变量打架）；`services/myfund/run_tests.sh` 复用它跑 myfund 专属路由的测试。默认打本机 MariaDB 库 `myfund_test_local`；连接写在 `.env` 的 `MYFUND_TEST_LOCAL_*`，已经导出的 `MYFUND_DB_*` 优先。
 
 ```bash
-cd services/myfund
+cd services/invstbot
 ./run_tests.sh                              # 全量
 ./run_tests.sh app/tests/test_notify.py     # 单文件
 MYFUND_TEST_REMOTE=1 ./run_tests.sh         # 远程测试库，上线前再用
@@ -132,7 +134,7 @@ cd services/fin_data
 python -m pytest tests/test_main_app_split.py tests/test_symbol_utils.py tests/test_db_sql_adaptation.py -q
 ```
 
-对 `main` 的 pull request 会用 `./run_tests.sh` 跑 myfund（GitHub Actions 里的 MariaDB）和 fin-data 子集，见 `.github/workflows/ci.yml`。工作流会跳过干净环境上已经失败、且与本次改动无关的少数模块（缺 pytest、需要完整 git 历史、依赖行情时段或文案基线）。本地有 MariaDB 时仍可直接 `./run_tests.sh` 跑全量。
+对 `main` 的 pull request 会用 `./run_tests.sh` 跑 InvstBot 与 myfund 专属路由（GitHub Actions 里的 MariaDB）和 fin-data 子集，见 `.github/workflows/ci.yml`。工作流会跳过干净环境上已经失败、且与本次改动无关的少数模块（缺 pytest、需要完整 git 历史、依赖行情时段或文案基线）。本地有 MariaDB 时仍可直接 `./run_tests.sh` 跑全量。
 
 ## 文档导航（services/fin_data/docs）
 

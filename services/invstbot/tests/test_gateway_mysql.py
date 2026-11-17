@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 ROOT=Path(__file__).resolve().parents[3]
-sys.path[:0]=[str(ROOT/'services/myfund'),str(ROOT/'services/myfund/tests'),str(ROOT/'services/invstbot')]
+sys.path[:0]=[str(ROOT/'services/invstbot'),str(ROOT/'services/invstbot/tests')]
 import test_agim_model_ledger_mysql as ledger_fixture
 from app.db import get_conn
 from invstbot_api.agent_gateway.contract import GatewayError,digest

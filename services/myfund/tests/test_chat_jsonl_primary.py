@@ -34,7 +34,7 @@ from app.chat import (  # noqa: E402  # pylint: disable=wrong-import-position
     mark_ask_user_answered,
 )
 from app.db import get_conn, init_db, insert_chat_job  # noqa: E402  # pylint: disable=wrong-import-position
-from app.main import app  # noqa: E402  # pylint: disable=wrong-import-position
+from myfund_legacy.main import app  # noqa: E402  # pylint: disable=wrong-import-position
 from app.session_store import default_store  # noqa: E402  # pylint: disable=wrong-import-position
 
 

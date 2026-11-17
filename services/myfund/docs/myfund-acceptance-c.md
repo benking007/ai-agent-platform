@@ -6,7 +6,7 @@
 
 ## 1. 修复摘要（第 1 步）
 
-文件：`services/myfund/app/chat.py`（仅此一处，db.py 无需改动）
+文件：`services/invstbot/app/chat.py`（仅此一处，db.py 无需改动）
 
 - 原缺陷：`GET /api/chat/jobs/{job_id}` 仅在任务进入终态（done/failed）回写 `chat_session.status` 时才按 `user_id` 过滤；非本人请求仍返回 200 与任务状态/日志尾部，存在性泄露。
 - 修复：查询入口前置归属校验——`SELECT id FROM chat_session WHERE job_id = ? AND user_id = ?`，无匹配行一律 404「诊断任务不存在」（与未知 job 同文案，不泄露存在性）。本人任务后续逻辑不变。
@@ -37,5 +37,5 @@
 ## 4. 清理
 
 - 服务已 kill（bgjob job 20260826-091531-myfund-acc-c-20a2, pid 2984883），`ss` 确认 8010 已释放。
-- 测试数据：`services/myfund/data/acceptance-c.db`（全新库）；`/root/.agim/bgjobs/20260826-091608-myfund-dx-...-4bf6/`（E06 诊断任务日志，保留作证据）。
+- 测试数据：`services/invstbot/data/acceptance-c.db`（全新库）；`/root/.agim/bgjobs/20260826-091608-myfund-dx-...-4bf6/`（E06 诊断任务日志，保留作证据）。
 - 未执行 npm；未改动前端 / fin_data / agim；仅改 `app/chat.py`。

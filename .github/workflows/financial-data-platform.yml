@@ -8,8 +8,8 @@ on:
       - 'services/fin_data_compat/**'
       - 'services/fin_data_chart/**'
       - 'services/fin_data_runtime/**'
-      - 'services/myfund/app/data_platform_sso.py'
-      - 'services/myfund/tests/test_data_platform_sso.py'
+      - 'services/invstbot/app/data_platform_sso.py'
+      - 'services/invstbot/tests/test_data_platform_sso.py'
       - 'apps/fin-data-api-web/**'
       - '.github/workflows/financial-data-platform.yml'
   push:
@@ -19,8 +19,8 @@ on:
       - 'services/fin_data_compat/**'
       - 'services/fin_data_chart/**'
       - 'services/fin_data_runtime/**'
-      - 'services/myfund/app/data_platform_sso.py'
-      - 'services/myfund/tests/test_data_platform_sso.py'
+      - 'services/invstbot/app/data_platform_sso.py'
+      - 'services/invstbot/tests/test_data_platform_sso.py'
       - 'apps/fin-data-api-web/**'
       - '.github/workflows/financial-data-platform.yml'
 

@@ -13,15 +13,8 @@ import json
 import os
 from pathlib import Path
 import ssl
-import sys
 
 from uvicorn.protocols.http.h11_impl import H11Protocol
-
-
-def _platform_path():
-    path = Path(os.environ.get("INVSTBOT_APP_DIR") or Path(__file__).resolve().parents[2] / "myfund").resolve()
-    if str(path) not in sys.path:
-        sys.path.insert(0, str(path))
 
 
 class MutualTLSProtocol(H11Protocol):
@@ -102,7 +95,6 @@ def prepare_environment():
     role = os.environ.setdefault("INVSTBOT_SERVICE_ROLE", "gateway")
     if role != "gateway":
         raise RuntimeError("Gateway entrypoint requires INVSTBOT_SERVICE_ROLE=gateway")
-    _platform_path()
     # Loads only the independent InvstBot env. Does not import main, register
     # listeners, start a scheduler, reconcile accounts or run startup DDL.
     from app import config

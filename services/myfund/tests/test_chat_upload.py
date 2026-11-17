@@ -26,7 +26,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from app.chat import resolve_effective_model  # noqa: E402
 from app.db import init_db  # noqa: E402
-from app.main import app  # noqa: E402
+from myfund_legacy.main import app  # noqa: E402
 from app.uploads import (  # noqa: E402
     apply_attachments,
     classify_upload,

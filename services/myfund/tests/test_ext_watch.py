@@ -46,7 +46,7 @@ FEISHU = {
 def cli_module():
     spec = importlib.util.spec_from_file_location(
         "myfund_watch_test_cli",
-        SERVICE / "skills" / "myfund-watch" / "scripts" / "myfund_watch.py",
+        SERVICE.parent / "invstbot" / "skills" / "myfund-watch" / "scripts" / "myfund_watch.py",
     )
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -54,7 +54,7 @@ def cli_module():
 
 
 def mock_connect_http(handler):
-    from app import ext_watch_connect as connect
+    from myfund_legacy import ext_watch_connect as connect
 
     client = httpx.Client
     return patch.object(
@@ -75,9 +75,10 @@ class ExtWatchTests(unittest.TestCase):
             or os.environ.get("MYFUND_DB_HOST") not in ("localhost", "127.0.0.1", "::1")
         ):
             raise RuntimeError("Use run_tests.sh against local myfund_test_local only")
-        from app import config, ext_watch_engine, ext_watch_store
+        from app import config, ext_watch_store
+        from myfund_legacy import ext_watch_engine
         from app.db import get_conn
-        from app.main import app
+        from myfund_legacy.main import app
         from app.schema_mysql import EXT_WATCH_MYSQL_DDL
 
         if (
@@ -91,7 +92,7 @@ class ExtWatchTests(unittest.TestCase):
         with get_conn() as conn:
             if conn.execute("SELECT DATABASE()").fetchone()[0] != "myfund_test_local":
                 raise RuntimeError("Unexpected connected DB")
-            historical = (SERVICE / "migrations/20260924_ext_watch.sql").read_text()
+            historical = (SERVICE.parent / "invstbot" / "migrations/20260924_ext_watch.sql").read_text()
             historical_install = historical.split(
                 "CREATE TABLE IF NOT EXISTS ext_watch", 1
             )[0]
@@ -867,7 +868,7 @@ class ExtWatchTests(unittest.TestCase):
         )
 
     def test_connect_auth_errors_expiry_and_stale_poll(self):
-        from app import ext_watch_connect as connect
+        from myfund_legacy import ext_watch_connect as connect
 
         for method, path, data in (
             ("POST", "/ext/v1/install/connect/start", {"platform": "qq"}),
@@ -957,8 +958,8 @@ class WatchPureTests(unittest.TestCase):
                     validate_notify({"type": platform, key: "bad"})
 
     def test_install_senders_protocol_success_and_qq_401_retry(self):
-        from app import ext_watch_connect as connect
-        from app import ext_watch_notify as notify
+        from myfund_legacy import ext_watch_connect as connect
+        from myfund_legacy import ext_watch_notify as notify
 
         for platform in ("qq", "feishu"):
             seen = []
@@ -1030,8 +1031,8 @@ class WatchPureTests(unittest.TestCase):
                     self.assertEqual(call.kwargs["timeout"], 10.0)
 
     def test_install_senders_failures_are_contained_and_sanitized(self):
-        from app import ext_watch_connect as connect
-        from app import ext_watch_notify as notify
+        from myfund_legacy import ext_watch_connect as connect
+        from myfund_legacy import ext_watch_notify as notify
 
         for platform in ("qq", "feishu"):
             for kind, expected in (
@@ -1094,7 +1095,7 @@ class WatchPureTests(unittest.TestCase):
                 )
 
     def test_connect_protocol_invalid_secrets_and_feishu_terminal_states(self):
-        from app import ext_watch_connect as connect
+        from myfund_legacy import ext_watch_connect as connect
 
         key, nonce = b"k" * 32, b"n" * 12
         ciphertext = base64.b64encode(
@@ -1130,7 +1131,7 @@ class WatchPureTests(unittest.TestCase):
                 connect.feishu_poll("device")
 
     def test_condition_boundaries(self):
-        from app.ext_watch_engine import evaluate
+        from myfund_legacy.ext_watch_engine import evaluate
 
         cases = [
             ({"type": "price_below", "value": 20}, 20, False),
@@ -1149,7 +1150,7 @@ class WatchPureTests(unittest.TestCase):
             evaluate({"type": "change_pct", "op": ">", "value": 2}, {"price": 20})
 
     def test_batch_quote_adapter_deduplicates_and_handles_partial_response(self):
-        from app import ext_watch_engine as engine
+        from myfund_legacy import ext_watch_engine as engine
 
         tech = engine.tech_module()
         keys = [("600570", "A"), ("600570.SH", "A"), ("00700", "HK"), ("AAPL", "US")]
@@ -1170,7 +1171,7 @@ class WatchPureTests(unittest.TestCase):
         self.assertEqual(result[("AAPL", "US")]["price"], 200)
 
     def test_dingtalk_and_feishu_signatures_and_body(self):
-        from app import ext_watch_notify as notify
+        from myfund_legacy import ext_watch_notify as notify
         from app.notify import dingtalk_webhook_sign, feishu_webhook_sign
 
         for config in (DING, FEISHU):
@@ -1206,7 +1207,7 @@ class WatchPureTests(unittest.TestCase):
                     self.assertEqual(body["content"]["text"], "中文提醒")
 
     def test_sender_retries_once_and_redacts_failures(self):
-        from app import ext_watch_notify as notify
+        from myfund_legacy import ext_watch_notify as notify
 
         for error in (
             URLError(DING["webhook"]),
@@ -1237,7 +1238,7 @@ class WatchPureTests(unittest.TestCase):
             self.assertEqual(opener.return_value.open.call_count, 2)
 
     def test_qq_sender_success(self):
-        from app import ext_watch_notify as notify
+        from myfund_legacy import ext_watch_notify as notify
 
         with patch.object(
             notify, "site_send_notification", return_value={"ok": True, "sent": []}
@@ -1258,7 +1259,7 @@ class WatchPureTests(unittest.TestCase):
         )
 
     def test_qq_sender_failure(self):
-        from app import ext_watch_notify as notify
+        from myfund_legacy import ext_watch_notify as notify
 
         for result, expected in (
             ({"ok": False, "error": "send_error"}, "failed:send_error"),
@@ -1287,7 +1288,7 @@ class WatchPureTests(unittest.TestCase):
                 )
 
     def test_qq_sender_exception_is_contained(self):
-        from app import ext_watch_notify as notify
+        from myfund_legacy import ext_watch_notify as notify
 
         with patch.object(
             notify, "site_send_notification", side_effect=RuntimeError("private detail")
@@ -1331,7 +1332,7 @@ class WatchPureTests(unittest.TestCase):
                 self.assertEqual(caught.exception.code, "INVALID_NOTIFY")
 
     def test_engine_switch_and_cancellation_joins_worker(self):
-        from app import ext_watch_engine as engine
+        from myfund_legacy import ext_watch_engine as engine
         from app.background_tasks import set_background_tasks_accepting
 
         async def exercise():

@@ -29,7 +29,7 @@
 
 ```bash
 DB_ENGINE=sqlite DB_PATH=/tmp/agim-w5-launch.db \
-MYFUND_DISABLE_DOTENV=1 PYTHONPATH=services/myfund:services/invstbot \
+MYFUND_DISABLE_DOTENV=1 PYTHONPATH=services/invstbot:services/invstbot \
 AGIM_RUNTIME_DIR=/absolute/agim-checkout AGIM_NODE_BIN=/absolute/node \
   .artifacts/qa-venv/bin/python -m pytest -q \
   services/invstbot/tests/test_harness_process_e2e.py

@@ -2,8 +2,8 @@
  * 因子词表（由 scripts/generate-data-factors.mjs 生成，非手工编造）
  *
  * 数据来源：
- *   services/myfund/data/factors/factor_catalog.json
- *   services/myfund/data/factors/screenable_fields.json（谓词注册表由此派生）
+ *   services/invstbot/data/factors/factor_catalog.json
+ *   services/invstbot/data/factors/screenable_fields.json（谓词注册表由此派生）
  * 生成时间：2026-10-10 07:48:57
  * 条目数：156
  * 同一 key 同时出现在目录与可筛选表时以可筛选表为准。

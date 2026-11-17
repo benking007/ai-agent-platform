@@ -18,7 +18,7 @@ from zoneinfo import ZoneInfo
 from Crypto.PublicKey import RSA
 from fastapi.testclient import TestClient
 
-from app.ext_pay import (
+from myfund_legacy.ext_pay import (
     SANDBOX_GATEWAY,
     MySQLOrderRepository,
     base64url_decode,
@@ -34,6 +34,8 @@ ANALYSIS = {
     "generated_at": "2026-09-22T10:00:00+08:00",
     "disclaimer": "仅供信息参考，不构成投资建议。",
 }
+
+INVSTBOT = Path(__file__).resolve().parents[2] / "invstbot"
 
 
 class ExtRouterTests(unittest.TestCase):
@@ -58,12 +60,12 @@ class ExtRouterTests(unittest.TestCase):
             if conn.execute("SELECT DATABASE()").fetchone()[0] != "myfund_test_local":
                 raise RuntimeError("Unexpected connected DB")
             migration = (
-                Path(__file__).resolve().parents[1]
+                INVSTBOT
                 / "migrations/20260923_ext_pay_order.sql"
             )
             conn.executescript_native(migration.read_text())
             channel_migration = (
-                Path(__file__).resolve().parents[1]
+                INVSTBOT
                 / "migrations/20260923_ext_channel_usage.sql"
             )
             conn.executescript_native(channel_migration.read_text())
@@ -125,13 +127,13 @@ class ExtRouterTests(unittest.TestCase):
         env["MYFUND_EXT_PAY_MODE"] = "per_call"
         env["MYFUND_EXT_CHANNEL_GUARD"] = "off"
         self.enterContext(patch.dict(os.environ, env, clear=True))
-        self.sdk = self.enterContext(patch("app.ext_pay.DefaultAlipayClient"))
+        self.sdk = self.enterContext(patch("myfund_legacy.ext_pay.DefaultAlipayClient"))
         self.sdk.return_value.execute.side_effect = self.gateway
         self.analysis = self.enterContext(
-            patch("app.ext_router.run_analysis", side_effect=self.generate_analysis)
+            patch("myfund_legacy.ext_router.run_analysis", side_effect=self.generate_analysis)
         )
         # Exercise registration in the real app, without starting lifespan jobs.
-        from app.main import app
+        from myfund_legacy.main import app
 
         self.client = TestClient(app)
         self.addCleanup(self.client.close)
@@ -180,7 +182,7 @@ class ExtRouterTests(unittest.TestCase):
         return dict(ANALYSIS)
 
     def resource_for(self, body=None):
-        from app.ext_billing_port import Sale, canonical_input_json, derived_resource_id
+        from myfund_legacy.ext_billing_port import Sale, canonical_input_json, derived_resource_id
 
         if body is None:
             body = {"question": QUESTION, "symbol": "600519"}
@@ -381,7 +383,7 @@ class ExtRouterTests(unittest.TestCase):
                             "MYFUND_EXT_PAY_MODE": "direct",
                         },
                     ),
-                    self.assertLogs("app.ext_router", level="WARNING") as logs,
+                    self.assertLogs("myfund_legacy.ext_router", level="WARNING") as logs,
                 ):
                     response = self.client.post(
                         RESOURCE_ID, json={"question": QUESTION}, headers=headers
@@ -425,7 +427,7 @@ class ExtRouterTests(unittest.TestCase):
             user_id = None
             for attempt in (1, 2):
                 with self.subTest(attempt=attempt):
-                    with self.assertLogs("app.ext_router", level="INFO") as logs:
+                    with self.assertLogs("myfund_legacy.ext_router", level="INFO") as logs:
                         response = self.client.post(
                             RESOURCE_ID,
                             json={"question": QUESTION},
@@ -486,8 +488,8 @@ class ExtRouterTests(unittest.TestCase):
                 os.environ,
                 {"MYFUND_EXT_CHANNEL_GUARD": "on", "MYFUND_EXT_PAY_MODE": "direct"},
             ),
-            patch("app.ext_router.get_conn", side_effect=RuntimeError(external_id)),
-            self.assertLogs("app.ext_router", level="WARNING") as logs,
+            patch("myfund_legacy.ext_router.get_conn", side_effect=RuntimeError(external_id)),
+            self.assertLogs("myfund_legacy.ext_router", level="WARNING") as logs,
         ):
             response = self.client.post(
                 RESOURCE_ID,
@@ -506,10 +508,10 @@ class ExtRouterTests(unittest.TestCase):
                 {"MYFUND_EXT_CHANNEL_GUARD": "on", "MYFUND_EXT_PAY_MODE": "direct"},
             ),
             patch(
-                "app.ext_router.get_conn",
+                "myfund_legacy.ext_router.get_conn",
                 side_effect=[self.get_conn(), RuntimeError(external_id)],
             ),
-            self.assertLogs("app.ext_router", level="WARNING") as logs,
+            self.assertLogs("myfund_legacy.ext_router", level="WARNING") as logs,
         ):
             response = self.client.post(
                 RESOURCE_ID,
@@ -661,7 +663,7 @@ class ExtRouterTests(unittest.TestCase):
         self.assertEqual(self.confirm_calls, 0)
 
     def test_invalid_request_body_is_rejected_before_billing(self):
-        with patch("app.ext_pay.MySQLOrderRepository.create_pending") as create:
+        with patch("myfund_legacy.ext_pay.MySQLOrderRepository.create_pending") as create:
             for body in ({}, {"question": None}, {"question": "分析", "symbol": []}):
                 with self.subTest(body=body):
                     self.assertEqual(self.post(body=body).status_code, 422)

@@ -27,11 +27,11 @@ def migration_bundle(mysql=False):
     from .retention import retention_schema
     root = Path(__file__).resolve().parents[1]
     sources = [
-        ("20261114_agim_harness_binding.sql", root.parent / "myfund/migrations/20261114_agim_harness_binding.sql", harness_binding_schema),
+        ("20261114_agim_harness_binding.sql", root / "migrations/20261114_agim_harness_binding.sql", harness_binding_schema),
         ("20261114_agim_model_ledger.sql", root / "migrations/20261114_agim_model_ledger.sql", lambda mysql=False: mysql_ledger_schema() if mysql else sqlite_ledger_schema()),
         ("20261115_agim_gateway.sql", root / "migrations/20261115_agim_gateway.sql", gateway_schema),
         ("20261115_agim_engine.sql", root / "migrations/20261115_agim_engine.sql", engine_schema),
-        ("20261115_invstbot_service_commands.sql", root.parent / "myfund/migrations/20261115_invstbot_service_commands.sql", command_schema),
+        ("20261115_invstbot_service_commands.sql", root / "migrations/20261115_invstbot_service_commands.sql", command_schema),
         ("20261115_agim_children.sql",root / "migrations/20261115_agim_children.sql",lambda mysql=False:child_schema(mysql)+child_runtime_schema(mysql)),
         ("20261115_agim_microapp_domain.sql",root / "migrations/20261115_agim_microapp_domain.sql",microapp_domain_schema),
         ("20261115_agim_microapp_workspace.sql",root / "migrations/20261115_agim_microapp_workspace.sql",microapp_workspace_schema),

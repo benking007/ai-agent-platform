@@ -33,7 +33,7 @@ from invstbot_api.harness.worker import HarnessWorker
 from test_harness_process_e2e import material, _public
 
 
-GOLDEN = Path(__file__).parents[2] / "myfund/app/micro_research_golden_cases/quote_card"
+GOLDEN = Path(__file__).parents[1] / "app/micro_research_golden_cases/quote_card"
 
 
 def _calls(messages, items):

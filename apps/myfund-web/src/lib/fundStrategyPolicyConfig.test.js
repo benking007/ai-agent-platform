@@ -11,7 +11,7 @@ import {
 import { setValueAtPath, valueAtPath } from './settingsAdminConfig.js';
 
 const defaultPolicy = JSON.parse(readFileSync(
-  new URL('../../../../services/myfund/fund_strategy_policy.v1.json', import.meta.url),
+  new URL('../../../../services/invstbot/fund_strategy_policy.v1.json', import.meta.url),
   'utf8',
 ));
 const t = (key, params = {}) => `${key}:${params.min ?? ''}:${params.max ?? ''}`;

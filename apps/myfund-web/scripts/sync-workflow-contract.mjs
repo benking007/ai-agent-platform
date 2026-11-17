@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * 把 services/myfund/contracts/workflow-node-contract.json 同步为前端模块
+ * 把 services/invstbot/contracts/workflow-node-contract.json 同步为前端模块
  * src/lib/workflowContract.js（ADR-0001：契约单一事实源，前端持有同构只读副本）。
  *
  *   node scripts/sync-workflow-contract.mjs          # 重新生成
@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-export const CONTRACT_JSON = path.resolve(here, '../../../services/myfund/contracts/workflow-node-contract.json');
+export const CONTRACT_JSON = path.resolve(here, '../../../services/invstbot/contracts/workflow-node-contract.json');
 export const CONTRACT_MODULE = path.resolve(here, '../src/lib/workflowContract.js');
 
 /** Checkout on Windows rewrites LF to CRLF; comparisons ignore that and writes stay LF. */
@@ -26,7 +26,7 @@ export function renderContractModule(jsonText) {
   const body = JSON.stringify(contract, null, 2);
   return [
     '// GENERATED FILE — do not edit by hand.',
-    '// Source: services/myfund/contracts/workflow-node-contract.json',
+    '// Source: services/invstbot/contracts/workflow-node-contract.json',
     '// Regenerate: node scripts/sync-workflow-contract.mjs  (verify: --check)',
     '',
     'function deepFreeze(value) {',
@@ -50,7 +50,7 @@ function main(argv) {
   let current = '';
   try { current = readFileSync(CONTRACT_MODULE, 'utf8'); } catch { current = ''; }
   for (const [script, file, constant] of [['tech_snapshot', 'techSnapshotFields', 'TECH_SNAPSHOT_FIELDS'], ['metals_snapshot', 'metalsSnapshotFields', 'METALS_SNAPSHOT_FIELDS']]) {
-    const fieldsPath = path.resolve(here, `../../../services/myfund/templates/task_scripts/${script}.json`);
+    const fieldsPath = path.resolve(here, `../../../services/invstbot/templates/task_scripts/${script}.json`);
     const fieldsTarget = path.resolve(here, `../src/data/${file}.js`);
     const fields = JSON.parse(readFileSync(fieldsPath, 'utf8')).outputs;
     const fieldsExpected = `// GENERATED from ${script} outputs by sync-workflow-contract.mjs\n`

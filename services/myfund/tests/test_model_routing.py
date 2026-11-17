@@ -33,7 +33,7 @@ from app.chat import (  # noqa: E402
     normalize_chat_model,
     resolve_effective_model,
 )
-from app.main import app  # noqa: E402
+from myfund_legacy.main import app  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
 

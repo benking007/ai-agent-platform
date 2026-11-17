@@ -1,25 +1,19 @@
 #!/bin/bash
 # ============================================================
-# InvstBot 独立部署单元；共享处理器源码，split 角色使用自己的 venv/.env。
+# InvstBot 部署单元：代码、依赖、.venv、.env、data/ 与 logs/ 都在 services/invstbot。
 # 用法: INVSTBOT_SERVICE_ROLE=api|control|gateway bash deploy.sh
-#       [install|start|stop|restart|status|health|systemd-install]
+#       [install|install-micro-browser|start|stop|restart|status|health|systemd-install]
 #
-# API/Gateway 可独立部署；同库仍只允许一个 combined/control 消费者，
-# 并由数据库锁保护。combined 保留旧 myfund 切换方式；split 切换需先排空
-# 旧实例并显式迁移，不会自动启动第二个 legacy worker。
+# API/Gateway 可独立部署；同库只允许一个 combined/control 消费者，并由数据库锁保护。
+# myfund.service 旧站入口与 combined 连同一个库，不能同时运行；cutover/rollback 在两者间切换。
 # ============================================================
 
 set -euo pipefail
 
 INVSTBOT_DIR="$(cd "$(dirname "$0")" && pwd)"
-APP_DIR="${INVSTBOT_APP_DIR:-$(cd "${INVSTBOT_DIR}/../myfund" && pwd)}"
 ROLE="${INVSTBOT_SERVICE_ROLE:-combined}"
 case "$ROLE" in combined|api|control|gateway) ;; *) echo "Invalid INVSTBOT_SERVICE_ROLE" >&2; exit 1;; esac
-if [ "$ROLE" = combined ]; then
-    VENV_DIR="${INVSTBOT_VENV_DIR:-${APP_DIR}/.venv}"
-else
-    VENV_DIR="${INVSTBOT_VENV_DIR:-${INVSTBOT_DIR}/.venv}"
-fi
+VENV_DIR="${INVSTBOT_VENV_DIR:-${INVSTBOT_DIR}/.venv}"
 PID_FILE="${INVSTBOT_DIR}/.invstbot-${ROLE}.pid"
 LOG_DIR="${INVSTBOT_DIR}/logs"
 LOG_FILE="${LOG_DIR}/${ROLE}.log"
@@ -28,7 +22,7 @@ if [ "$ROLE" = combined ]; then
     LOG_FILE="${LOG_DIR}/uvicorn.log"
 fi
 HOST="${INVSTBOT_HOST:-${MYFUND_HOST:-0.0.0.0}}"
-# 与 myfund 同端口：切换后 Nginx 无需改上游。
+# 与 myfund.service 同端口：切换后 Nginx 无需改上游。
 PORT="${INVSTBOT_PORT:-${MYFUND_PORT:-80}}"
 if [ "$ROLE" = gateway ]; then
     HOST="${INVSTBOT_GATEWAY_HOST:-127.0.0.1}"
@@ -38,7 +32,7 @@ SERVICE_NAME="invstbot-api"
 if [ "$ROLE" = control ]; then SERVICE_NAME="invstbot-control"; fi
 if [ "$ROLE" = gateway ]; then SERVICE_NAME="invstbot-gateway"; fi
 LEGACY_SERVICE="myfund"
-LEGACY_PID_FILE="${APP_DIR}/.myfund.pid"
+LEGACY_PID_FILE="${MYFUND_PID_FILE:-${INVSTBOT_DIR}/../myfund/.myfund.pid}"
 
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; NC='\033[0m'
 info()  { echo -e "${GREEN}[INFO]${NC} $*"; }
@@ -47,7 +41,7 @@ error() { echo -e "${RED}[ERROR]${NC} $*"; }
 
 _ensure_venv() {
     if [ ! -x "${VENV_DIR}/bin/python" ]; then
-        error "未找到 ${VENV_DIR}/bin/python；split角色请独立安装 services/invstbot/requirements.txt"
+        error "未找到 ${VENV_DIR}/bin/python；请先运行: bash deploy.sh install"
         exit 1
     fi
 }
@@ -55,6 +49,18 @@ _ensure_venv() {
 cmd_install() {
     python3 -m venv "$VENV_DIR"
     "${VENV_DIR}/bin/python" -m pip install -r "${INVSTBOT_DIR}/requirements.txt"
+}
+
+# Run under the same non-root account as the sandboxed browser worker/service.
+# Deliberately never add --no-sandbox. System packages may need administrator
+# installation first: .venv/bin/python -m playwright install-deps chromium.
+cmd_install_micro_browser() {
+    _ensure_venv
+    info "安装微投研自测/网页读取使用的 Chromium..."
+    "${VENV_DIR}/bin/python" -m playwright install chromium
+    if [ "$(id -u)" = "0" ] && [ "$(uname -s)" = "Linux" ]; then
+        warn "Chromium 沙箱必须由非 root 账号运行；当前 root 服务将拒绝生成，不会绕过沙箱。请参阅 docs/mybot-micro-research.md。"
+    fi
 }
 
 _legacy_running() {
@@ -69,7 +75,7 @@ _legacy_running() {
 
 _refuse_if_legacy_running() {
     if _legacy_running; then
-        error "myfund 后端仍在运行；同库只能有一个实例。请用: bash deploy.sh cutover"
+        error "myfund.service 仍在运行；同库只能有一个实例。请用: bash deploy.sh cutover"
         exit 1
     fi
 }
@@ -99,14 +105,14 @@ cmd_start() {
         return 0
     fi
     mkdir -p "$LOG_DIR"
-    cd "$APP_DIR"
+    cd "$INVSTBOT_DIR"
     if [ "$ROLE" = control ]; then
-        INVSTBOT_SERVICE_ROLE=control PYTHONPATH="${INVSTBOT_DIR}:${APP_DIR}" nohup "${VENV_DIR}/bin/python" -m invstbot_api.control >> "$LOG_FILE" 2>&1 &
+        INVSTBOT_SERVICE_ROLE=control PYTHONPATH="${INVSTBOT_DIR}" nohup "${VENV_DIR}/bin/python" -m invstbot_api.control >> "$LOG_FILE" 2>&1 &
     elif [ "$ROLE" = gateway ]; then
-        INVSTBOT_SERVICE_ROLE=gateway PYTHONPATH="${INVSTBOT_DIR}:${APP_DIR}" nohup "${VENV_DIR}/bin/python" -m invstbot_api.gateway >> "$LOG_FILE" 2>&1 &
+        INVSTBOT_SERVICE_ROLE=gateway PYTHONPATH="${INVSTBOT_DIR}" nohup "${VENV_DIR}/bin/python" -m invstbot_api.gateway >> "$LOG_FILE" 2>&1 &
     else
         # shellcheck disable=SC2046
-        INVSTBOT_SERVICE_ROLE="$ROLE" PYTHONPATH="${INVSTBOT_DIR}:${APP_DIR}" nohup "${VENV_DIR}/bin/uvicorn" $(_uvicorn_args) >> "$LOG_FILE" 2>&1 &
+        INVSTBOT_SERVICE_ROLE="$ROLE" PYTHONPATH="${INVSTBOT_DIR}" nohup "${VENV_DIR}/bin/uvicorn" $(_uvicorn_args) >> "$LOG_FILE" 2>&1 &
     fi
     echo $! > "$PID_FILE"
     info "InvstBot API 已启动 (PID: $(cat "$PID_FILE"), 端口: ${PORT})"
@@ -163,12 +169,10 @@ cmd_systemd_install() {
     mkdir -p "$LOG_DIR"
     info "安装 systemd 服务: ${service_file}"
     local exec_start="${VENV_DIR}/bin/uvicorn $(_uvicorn_args)"
-    local legacy_env="EnvironmentFile=-${APP_DIR}/.env"
     local conflicts="Conflicts=${LEGACY_SERVICE}.service"
     if [ "$ROLE" = control ]; then exec_start="${VENV_DIR}/bin/python -m invstbot_api.control"; fi
     if [ "$ROLE" = gateway ]; then exec_start="${VENV_DIR}/bin/python -m invstbot_api.gateway"; fi
     if [ "$ROLE" = api ] || [ "$ROLE" = gateway ]; then conflicts=""; fi
-    if [ "$ROLE" != combined ]; then legacy_env=""; fi
     cat > "$service_file" <<UNIT
 [Unit]
 Description=InvstBot API
@@ -180,14 +184,13 @@ StartLimitBurst=5
 [Service]
 Type=simple
 User=root
-WorkingDirectory=${APP_DIR}
+WorkingDirectory=${INVSTBOT_DIR}
 ExecStart=${exec_start}
 Restart=always
 RestartSec=5
-Environment=PYTHONPATH=${INVSTBOT_DIR}:${APP_DIR}
+Environment=PYTHONPATH=${INVSTBOT_DIR}
 Environment=INVSTBOT_SERVICE_ROLE=${ROLE}
 Environment=INVSTBOT_ENV_FILE=${INVSTBOT_DIR}/.env
-${legacy_env}
 EnvironmentFile=-${INVSTBOT_DIR}/.env
 
 StandardOutput=append:${LOG_FILE}
@@ -201,7 +204,7 @@ UNIT
 }
 
 cmd_cutover() {
-    [ "$ROLE" = combined ] || { error "split角色请独立启用api/control单元；先停旧combined/myfund后由数据库Control锁互斥"; exit 1; }
+    [ "$ROLE" = combined ] || { error "split角色请独立启用api/control单元；先停combined或myfund.service后由数据库Control锁互斥"; exit 1; }
     command -v systemctl >/dev/null 2>&1 || { error "cutover 需要 systemd"; exit 1; }
     [ -f "/etc/systemd/system/${SERVICE_NAME}.service" ] || cmd_systemd_install
     info "停止 ${LEGACY_SERVICE}，启动 ${SERVICE_NAME}"
@@ -217,7 +220,7 @@ cmd_cutover() {
         cmd_rollback
         exit 1
     fi
-    info "切换完成：${SERVICE_NAME} 现在承载全部流量（含 myfund 旧路由，INVSTBOT_MOUNT_MYFUND_LEGACY=0 可关闭）"
+    info "切换完成：${SERVICE_NAME} 现在承载全部流量（不含 myfund 专属路由）"
 }
 
 cmd_rollback() {
@@ -232,6 +235,7 @@ cmd_rollback() {
 
 case "${1:-}" in
     install) cmd_install ;;
+    install-micro-browser) cmd_install_micro_browser ;;
     start) cmd_start ;;
     stop) cmd_stop ;;
     restart) cmd_stop; sleep 2; cmd_start ;;
@@ -241,7 +245,7 @@ case "${1:-}" in
     cutover) cmd_cutover ;;
     rollback) cmd_rollback ;;
     *)
-        echo "用法: bash deploy.sh [start|stop|restart|status|health|systemd-install|cutover|rollback]"
+        echo "用法: bash deploy.sh [install|install-micro-browser|start|stop|restart|status|health|systemd-install|cutover|rollback]"
         exit 1
         ;;
 esac

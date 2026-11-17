@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, patch
 from app.agent_harness import AgentHarnessResult, AgentRunIdentity
 from app.agent_runtime import run_agent
 from app.agent_types import AgentResult
-from app.ext_analyze import (
+from myfund_legacy.ext_analyze import (
     ANALYSIS_SYSTEM_PROMPT,
     DISCLAIMER,
     AnalysisTarget,
@@ -64,7 +64,7 @@ SNAPSHOT = {
     "as_of": "2026-09-22T10:00:00+08:00",
     "adj": "qfq",
 }
-_GUIDE_PATH = Path(__file__).resolve().parents[1] / "STOCK_ANALYSIS_GUIDE.md"
+_GUIDE_PATH = Path(__file__).resolve().parents[2] / "invstbot" / "STOCK_ANALYSIS_GUIDE.md"
 
 
 class ExtAnalyzeTests(unittest.TestCase):
@@ -78,13 +78,13 @@ class ExtAnalyzeTests(unittest.TestCase):
 
     def setUp(self):
         self.catalog = self.enterContext(
-            patch("app.ext_analyze._entities_from_catalog", return_value=[])
+            patch("myfund_legacy.ext_analyze._entities_from_catalog", return_value=[])
         )
         self.search = self.enterContext(
-            patch("app.ext_analyze._search_name", return_value=[])
+            patch("myfund_legacy.ext_analyze._search_name", return_value=[])
         )
         self.snapshot = self.enterContext(
-            patch("app.ext_analyze.fetch_min_snapshot", return_value=dict(SNAPSHOT))
+            patch("myfund_legacy.ext_analyze.fetch_min_snapshot", return_value=dict(SNAPSHOT))
         )
         self.harness = self.enterContext(
             patch(
@@ -359,7 +359,7 @@ class ExtAnalyzeTests(unittest.TestCase):
         )
         conn.executemany("INSERT INTO security_catalog VALUES (?, ?, ?, ?, ?, ?)", rows)
         conn.commit()
-        self.enterContext(patch("app.ext_analyze.get_conn", return_value=conn))
+        self.enterContext(patch("myfund_legacy.ext_analyze.get_conn", return_value=conn))
         self.search.side_effect = _search_name
 
     def test_name_query_prefers_local_catalog(self):
@@ -390,12 +390,12 @@ class ExtAnalyzeTests(unittest.TestCase):
     def test_catalog_failure_preserves_stock_search_fallback(self):
         self.search.side_effect = _search_name
         with (
-            patch("app.ext_analyze.get_conn", side_effect=RuntimeError("db down")),
+            patch("myfund_legacy.ext_analyze.get_conn", side_effect=RuntimeError("db down")),
             patch(
                 "app.agent_tools._h_stock_search",
                 return_value='{"items": [{"ts_code": "600519.SH", "name": "贵州茅台"}]}',
             ) as upstream,
-            self.assertLogs("app.ext_analyze", level="WARNING"),
+            self.assertLogs("myfund_legacy.ext_analyze", level="WARNING"),
         ):
             target = resolve_analysis_target("帮我分析一下茅台")
 
