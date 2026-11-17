@@ -41,7 +41,7 @@ class MicroAppDomain:
             (json.dumps(usage),json.dumps(billing),format_utc_storage(),row['micro_run_id']))
         return usage,billing
 
-    def fail(self,conn,root_run_id,reason,*,cancelled=False):
+    def fail(self,conn,root_run_id,reason,*,cancelled=False,product_error='generation_interrupted'):
         from app.micro_research_session import purge_terminal_session
         from invstbot_api.agent_gateway.ledger import ModelAttemptLedger
         row=guard_micro_domain(conn,root_run_id,require_active=False)
@@ -50,7 +50,7 @@ class MicroAppDomain:
         if row['turn']['phase'] not in {'completed','partial','failed','cancelled'}:
             _release(conn,row['turn'],phase,phase);_event(conn,row['turn'],'turn.'+phase,{'reason_code':reason})
         if row['micro'] and row['micro']['status'] in {'queued','running'}:
-            conn.execute("UPDATE micro_research_run SET status=?,error=?,updated_at=? WHERE id=?",('stopped' if cancelled else 'failed','generation_stopped' if cancelled else 'generation_interrupted',format_utc_storage(),row['micro_run_id']))
+            conn.execute("UPDATE micro_research_run SET status=?,error=?,updated_at=? WHERE id=?",('stopped' if cancelled else 'failed','generation_stopped' if cancelled else product_error,format_utc_storage(),row['micro_run_id']))
             purge_terminal_session(conn,row['micro_run_id'],'stopped' if cancelled else 'failed')
         conn.execute('UPDATE invstbot_microapp_run SET status=?,error_code=?,updated_at=? WHERE root_run_id=? AND status IN (?,?,?,?)',
             (phase,reason,format_utc_storage(),root_run_id,'queued','running','validating','interrupted'))
@@ -58,9 +58,14 @@ class MicroAppDomain:
 
     def accept(self,conn,binding,terminal,ctrl):
         from app import micro_research_store as product
-        from invstbot_api.agent_gateway.microapp_tools import MicroappTools
+        from invstbot_api.agent_gateway.microapp_tools import MicroappTools,build_stop
         from invstbot_api.agent_gateway.ledger import ModelAttemptLedger
         domain=guard_micro_domain(conn,ctrl.run_id)
+        proposal=terminal.get('candidate')
+        # A Gateway-recorded stop (browser infrastructure, repair cap, no
+        # progress) is final for this run; resuming would hit it again.
+        if not (proposal and proposal['proposed_outcome']=='succeeded') and (stop:=build_stop(conn,ctrl.run_id)):
+            self.fail(conn,ctrl.run_id,stop['code'],product_error=stop['product_error']);return
         if terminal['outcome']=='interrupted':
             if self.store.has_unknown_io(conn,ctrl.run_id):
                 self.store.park(conn,domain);return
@@ -69,7 +74,6 @@ class MicroAppDomain:
                 _release(conn,domain['turn'],'queued');_event(conn,domain['turn'],'turn.queued',{'reason_code':'microapp_checkpoint_recovery'})
                 return
             self.store.park(conn,domain);return
-        proposal=terminal.get('candidate')
         if not proposal or proposal['proposed_outcome']!='succeeded':
             if self.store.has_unknown_io(conn,ctrl.run_id):
                 self.store.park(conn,domain);return
