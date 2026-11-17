@@ -462,7 +462,8 @@ export function microAppCardsFromRun(run) {
 
 export function allowsPageCard(run) {
   if (!run || typeof run !== 'object') return false;
-  if (String(run.execution || '').toLowerCase() === 'expert') return true;
+  const kind = String(run.execution || '').toLowerCase();
+  if (kind === 'peer' || kind === 'expert') return true;
   return Boolean(normalizeDelivery(run.delivery));
 }
 

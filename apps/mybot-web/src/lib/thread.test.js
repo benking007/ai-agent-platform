@@ -983,6 +983,7 @@ test('library page marker becomes a card and leaves the comment out of the bubbl
 test('long expert markdown becomes a reader card and leaves the bubble empty', () => {
   assert.equal(isLongForm('盘前没有新公告。'), false);
   assert.equal(allowsPageCard({ execution: 'expert' }), true);
+  assert.equal(allowsPageCard({ execution: 'peer' }), true);
   const pending = threadItems([
     {
       status: 'succeeded',

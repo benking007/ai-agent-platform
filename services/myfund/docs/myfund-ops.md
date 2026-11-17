@@ -75,12 +75,13 @@ Uvicorn 0.52.4 先排空 HTTP 连接/请求，再发 `lifespan.shutdown`。用�
 
 ## 3. 发布流程（前端）
 
-前端 `apps/myfund-web/` build 后由后端直接 serve `dist/`（**无需重启后端**）：
+InvstBot / MyBot 产品面默认读 `apps/mybot-web/dist`（`FRONTEND_DIST` 可覆盖绝对路径）。`/api/health` 的 `frontend_build` 取该目录 `assets/index-*.js` 指纹。build 后由后端直接 serve（**无需重启后端**）：
 
 ```bash
-cd apps/myfund-web && npm run build
+cd apps/mybot-web && npm run build
 # 验证：curl -s :8010/api/health | jq .frontend_build  ← 应显示新 hash
 # 用户侧：强刷 Ctrl+F5 拿新产物
+# 若仍需临时 serve 旧 myfund-web：FRONTEND_DIST=/abs/path/apps/myfund-web/dist
 ```
 
 ## 4. 缓存与限流防护（2026-08-30 实况）

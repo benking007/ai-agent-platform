@@ -155,19 +155,20 @@ test('legacy weak network offers retry; work turns reconnect without cancelling 
   assert.match(css, /\.error-notice\s*\{/);
 });
 
-test('expert handoff does not paint a raw stream failure under the thinking line', () => {
+test('peer handoff does not paint a raw stream failure under the thinking line', () => {
   assert.match(chat, /streamFailureMessage/);
-  assert.match(chat, /isExpertHandoff/);
+  assert.match(chat, /isPeerHandoff/);
+  assert.match(chat, /isHandoffExecution/);
   assert.match(chat, /isRecoverableStreamError/);
   assert.match(chat, /shouldOpenRunStream/);
-  assert.match(chat, /expertHandoffRef\.current/);
+  assert.match(chat, /peerHandoffRef\.current/);
   assert.equal(
     chat.includes("setError(err.message || '实时输出中断，结果出来后会刷新')"),
     false,
   );
   assert.match(
     readFileSync(new URL('./liveStream.js', import.meta.url), 'utf8'),
-    /execution !== 'expert'/,
+    /isHandoffExecution\(scoped\.execution\)/,
   );
   assert.match(chat, /<ThinkingLine/);
 });

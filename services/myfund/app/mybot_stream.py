@@ -772,7 +772,14 @@ class RunEventSink:
         self._opened = True
         opened = publish_run_event(
             self.run_id,
-            {"kind": "meta", "execution": "expert" if execution == "expert" else "local"},
+            {
+                "kind": "meta",
+                "execution": (
+                    "peer" if execution == "peer"
+                    else "expert" if execution == "expert"
+                    else "local"
+                ),
+            },
             controller=self.controller,
         )
         with _LOCK:

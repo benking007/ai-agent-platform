@@ -18,7 +18,6 @@ from app.mybot_history import (
     HistoryPack,
     assemble_history_pack,
     clip_window_text,
-    extract_focus_symbols,
     history_focus_enabled,
     history_pack_enabled,
     history_summary_enabled,
@@ -358,29 +357,6 @@ class AssembleHistoryPackTests(unittest.TestCase):
         self.assertTrue(pack.summary_used)
         self.assertEqual(pack.summary_text, "此前在看恒生电子。")
         self.assertEqual(pack.as_audit()["focus"], [])
-
-class ExtractFocusTests(unittest.TestCase):
-    def test_keeps_latest_a_share_code_and_name(self):
-        focus = extract_focus_symbols(
-            ("先看 600519 茅台", "再看 600570 恒生电子 20.52")
-        )
-        self.assertIn("600570", focus)
-        self.assertIn("恒生电子", focus)
-        self.assertLessEqual(len(focus), 3)
-
-    def test_casual_chinese_does_not_become_focus(self):
-        focus = extract_focus_symbols(
-            ("600570 现在适合买吗，看看行情多少钱",)
-        )
-        self.assertIn("600570", focus)
-        for noise in ("现在", "适合", "看看", "行情", "多少钱", "价格"):
-            self.assertNotIn(noise, focus)
-
-    def test_bare_names_are_not_mapped_to_codes(self):
-        focus = extract_focus_symbols(("那茅台呢", "看看恒生电子和宁德时代"))
-        self.assertNotIn("600519", focus)
-        self.assertNotIn("600570", focus)
-        self.assertNotIn("300750", focus)
 
 
 class ExecuteLocalHistoryTests(unittest.IsolatedAsyncioTestCase):
@@ -815,7 +791,6 @@ class HistoryFocusStoreTests(unittest.IsolatedAsyncioTestCase):
                 {"role": "user", "content": "闲聊天气"},
                 {"role": "assistant", "content": "今天不错"},
             ),
-            stored_focus=stored.items,
         )
         self.assertEqual(later.focus_hint, "")
         self.assertFalse(later.stored_focus_used)
@@ -858,6 +833,12 @@ class HistoryFocusStoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(stored.last_run_id, quote_id)
 
     def test_name_and_stored_focus_are_not_injected(self):
+        save_session_focus(
+            user_id=1,
+            bot_id=1,
+            items=(FocusSymbol(code="600519", name="贵州茅台"),),
+            last_run_id=1,
+        )
         pack = assemble_history_pack(
             user_id=1,
             bot_id=1,
@@ -866,7 +847,6 @@ class HistoryFocusStoreTests(unittest.IsolatedAsyncioTestCase):
                 {"role": "user", "content": "闲聊天气"},
                 {"role": "assistant", "content": "今天不错"},
             ),
-            stored_focus=(FocusSymbol(code="600519", name="贵州茅台"),),
         )
         self.assertEqual(pack.focus_items, ())
         self.assertEqual(pack.focus_hint, "")
@@ -922,7 +902,6 @@ class FactualHistoryInjectionTests(unittest.IsolatedAsyncioTestCase):
                 {"role": "user", "content": "09880 怎么样"},
                 {"role": "assistant", "content": dirty},
             ],
-            stored_focus=(FocusSymbol(code="600519", name="贵州茅台"),),
         )
         blob = _window_text(pack)
         self.assertIn("09880", blob)
