@@ -24,6 +24,27 @@ _EMPTY={"type":"object","properties":{},"required":[],"additionalProperties":Fal
 _READS=frozenset({'invstbot_read_file','invstbot_grep','invstbot_coding_library','invstbot_session_state','invstbot_edit_history','invstbot_quote','invstbot_basic_analysis','invstbot_web_read','invstbot_mcp_read','invstbot_web_search'})
 _CODING=frozenset({'invstbot_write_file','invstbot_edit_file','invstbot_test','invstbot_visual_qa','invstbot_business_acceptance','invstbot_visual_review_prepare','invstbot_micro_candidate'})
 _MAX_STATE=1024*1024
+_CHECKS=frozenset({'invstbot_test','invstbot_visual_qa','invstbot_business_acceptance'})
+_BROWSER_TOOLS=_CHECKS|{'invstbot_visual_review_prepare'}
+_NO_PROGRESS_WARN,_NO_PROGRESS_STOP=3,5
+_INFRA_MESSAGE='Platform browser infrastructure failed; this is not a defect in the app. Do not change files for it. The platform stops this build so it can be retried later.'
+
+
+def browser_infra_failure(result):
+    """Return the browser-runtime error a generated page cannot fix, if any."""
+    if not isinstance(result,dict) or result.get('ok') is not False:return None
+    from app.micro_research_browser_pool import POOL_ERRORS,is_launch_failure
+    for error in result.get('errors') or []:
+        error=str(error)
+        if (error in POOL_ERRORS or error=='browser_runner_timeout' or is_launch_failure({'ok':False,'errors':[error]})
+                or error.startswith(('business_browser_unavailable','screenshot_browser_unavailable'))):
+            return error[:120]
+    return None
+
+
+def build_stop(conn,root_run_id):
+    row=conn.execute('SELECT control_json FROM invstbot_micro_workspace WHERE root_run_id=?',(int(root_run_id),)).fetchone()
+    return decode(row['control_json']).get('stop') if row else None
 
 
 def _schema(name,description,properties=None,required=()):
@@ -196,8 +217,36 @@ class MicroappTools:
             after=workspace.snapshot_fingerprint()
             if after!=before:
                 control['capture']=None;workspace._reports.pop('visual_review',None)
+            if name in _BROWSER_TOOLS and not control.get('stop'):
+                from app.micro_research_store import run_limits
+                result=self._observe(name,result,after,control,run_limits(domain['micro']).max_repairs)
             state=workspace.export_session_state();reports=workspace._reports
             return await asyncio.to_thread(self._commit,claims,call,identity,domain,row,workspace._files(),state,reports,control,result)
+
+    @staticmethod
+    def _observe(name,result,fingerprint,control,max_repairs):
+        """Bound failed check rounds per artifact like the legacy loop; Control fails a stopped build."""
+        if not isinstance(result,dict):return result
+        if infra:=browser_infra_failure(result):
+            control['stop']={'code':'MICRO_BROWSER_INFRA','product_error':'browser_pool_exhausted' if infra=='browser_pool_exhausted' else 'browser_unavailable','detail':infra,'tool':name}
+            return {'ok':False,'error':'browser_infrastructure_unavailable','infra':True,'detail':infra,'build_stopped':True,'reason_code':'MICRO_BROWSER_INFRA','message':_INFRA_MESSAGE}
+        if name not in _CHECKS or 'errors' not in result:return result
+        repair=control.setdefault('repair',{'failed_fingerprints':[],'last':None,'repeats':0})
+        if result.get('ok') is not False:
+            repair.update(last=None,repeats=0);return result
+        if fingerprint not in repair['failed_fingerprints']:repair['failed_fingerprints'].append(fingerprint)
+        key=digest({'tool':name,'fingerprint':fingerprint,'failure':[result.get(k) for k in ('errors','unverified','policy_reason')]})
+        repair['repeats']=repair['repeats']+1 if key==repair['last'] else 1;repair['last']=key
+        rounds=len(repair['failed_fingerprints'])
+        feedback={**result,'repair_rounds':{'failed':rounds,'max_repairs':max_repairs}}
+        if rounds>max_repairs:
+            control['stop']={'code':'MICRO_REPAIR_LIMIT','product_error':'self_test_failed','detail':f'{rounds}>{max_repairs}','tool':name}
+        elif repair['repeats']>=_NO_PROGRESS_STOP:
+            control['stop']={'code':'MICRO_NO_PROGRESS','product_error':'generation_no_progress','detail':str(repair['repeats']),'tool':name}
+        elif repair['repeats']>=_NO_PROGRESS_WARN:
+            feedback['advice']='The same check failed on unchanged files. Read the failing code and data contract and change approach; repeating it again stops the build.'
+        if control.get('stop'):feedback.update(build_stopped=True,reason_code=control['stop']['code'])
+        return feedback
 
     @staticmethod
     def _context(domain,control):
@@ -210,6 +259,7 @@ class MicroappTools:
 
     async def _dispatch(self,claims,call,domain,workspace,control):
         name,args,step=call['tool'],call['arguments'],call['model_step_id']
+        if control.get('stop'):raise MicroPolicyError('micro_build_stopped:'+control['stop']['code'])
         if name in _CODING and (not control['requirements_step'] or control['requirements_step']==step):
             raise MicroPolicyError('submit_structured_requirements_and_wait_before_coding')
         if name=='invstbot_plan_requirements':
@@ -238,7 +288,8 @@ class MicroappTools:
         if name=='invstbot_session_state':
             sections={'requirements':workspace.requirements,'acceptance':workspace.acceptance_suite,
                 'files':[{'path':path,'bytes':len(text.encode()),'sha256':hashlib.sha256(text.encode()).hexdigest()} for path,text in workspace._files().items()],
-                'summary':{'mode':domain['mode'],'edit_plan':workspace.edit_plan,'requirements_registered':bool(control['requirements_step'])},'resources':capability_catalog()}
+                'summary':{'mode':domain['mode'],'edit_plan':workspace.edit_plan,'requirements_registered':bool(control['requirements_step']),
+                    'repair_rounds':{'failed':len((control.get('repair') or {}).get('failed_fingerprints',[])),'max_repairs':self._context(domain,control)['max_repairs']}},'resources':capability_catalog()}
             from .microapp_search import search_configured
             if search_configured():
                 sections['resources']={**sections['resources'],'capabilities':[*sections['resources']['capabilities'],search_resource()]}
@@ -288,6 +339,7 @@ class MicroappTools:
             from app.micro_research_validation import capture_screenshots
             from app.micro_research_vision import _validated_captures
             captures=await (self.capture_provider or capture_screenshots)(package['html'],permissions=package['manifest']['permissions'])
+            if browser_infra_failure(captures):return captures
             try:images,evidence,html_hash=_validated_captures(captures)
             except (ValueError,TypeError):raise MicroPolicyError('visual_capture_unavailable') from None
             if html_hash!=hashlib.sha256(package['html'].encode()).hexdigest():raise MicroPolicyError('visual_capture_artifact_mismatch')
@@ -437,6 +489,7 @@ def guard_micro_model(conn,ctrl,state,*,model_call_id=None,execution_id=None,inp
     from app.mybot_turn_budget import TurnBudgetExceeded
     domain=guard_micro_domain(conn,ctrl.run_id);limits=run_limits(domain['micro'])
     if input_tokens is None:return True
+    if check_counts and build_stop(conn,ctrl.run_id):raise TurnBudgetExceeded('micro domain build stopped')
     suffix=' FOR UPDATE' if _is_mysql_conn(conn) else ''
     rows=conn.execute('SELECT * FROM invstbot_model_attempt WHERE run_id=?'+suffix,(ctrl.run_id,)).fetchall()
     used_in=used_out=0
@@ -469,6 +522,7 @@ def guard_micro_tool(conn,claims,call):
     if not is_micro_state(state):return
     domain=_guard_domain(conn,claims);limits=run_limits(domain['micro'])
     if call.get('model_step_id') is None:raise GatewayError('CAPABILITY_DENIED',403)
+    if build_stop(conn,ctrl.run_id):raise TurnBudgetExceeded('micro domain build stopped')
     extract="JSON_UNQUOTE(JSON_EXTRACT(descriptor_json,'$.model_step_id'))" if _is_mysql_conn(conn) else "json_extract(descriptor_json,'$.model_step_id')"
     count=conn.execute("SELECT COUNT(*) FROM invstbot_gateway_call WHERE run_id=? AND kind='tool' AND "+extract+"=?",(ctrl.run_id,call['model_step_id'])).fetchone()[0]
     if count>=limits.max_tool_calls:raise TurnBudgetExceeded('micro domain per-model tool batch allowance exhausted')
