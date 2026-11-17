@@ -435,6 +435,54 @@ class GenerationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(llm.await_count, 6)
         self.assertEqual(result["billing"]["net_points"], 0)
 
+    async def test_same_unverified_gaps_stop_after_one_repair_despite_a_new_fingerprint(self):
+        plan = requirements_plan()
+        for case in plan["acceptance"]:
+            if case["scenario"] == "slow":
+                case["checks"] = [check for check in case["checks"] if check.get("phase") != "initial"]
+        plan_tool = {"id": "requirements-plan", "type": "function", "function": {
+            "name": "invstbot_plan_requirements", "arguments": json.dumps(plan, ensure_ascii=False)}}
+        writes = [{"id": str(index), "type": "function", "function": {
+            "name": "invstbot_write_file", "arguments": json.dumps({"path": name, "content": value})}}
+            for index, (name, value) in enumerate((("manifest.json", json.dumps(MANIFEST)), ("index.html", HTML)))]
+        edit = {"content": "", "usage": USAGE, "tool_calls": [{"id": "style-only", "type": "function", "function": {
+            "name": "invstbot_edit_file", "arguments": json.dumps({
+                "path": "index.html", "old_text": "<h1>公开行情</h1>", "new_text": "<h1>公开行情。</h1>"})}}]}
+        done = {"content": "已完成。", "usage": USAGE}
+        replies = [brief_response(),
+                   {"content": "", "usage": USAGE, "tool_calls": [plan_tool, *writes]},
+                   done, edit, done, done]
+        seen = []
+
+        async def llm(model, messages, **kwargs):
+            seen.append(json.loads(json.dumps(messages, ensure_ascii=False)))
+            return replies.pop(0)
+
+        self.set_limits(max_calls=8, max_repairs=12)
+        with patch.object(generation, "chat_completion", side_effect=llm), patch(
+                "app.micro_research_tools.run_browser_check", new=AsyncMock(side_effect=browser_check)):
+            result = await self.generate()
+        self.assertEqual(result["error"], "generation_no_progress")
+        self.assertEqual(len(seen), 5)
+        repair_prompts = [batch for batch in seen if any(
+            message.get("role") == "user" and "服务器自测未通过" in (message.get("content") or "") for message in batch)]
+        self.assertEqual(len(repair_prompts), 2)
+        feedbacks = [message["content"] for message in repair_prompts[-1]
+                     if message.get("role") == "user" and "服务器自测未通过" in (message.get("content") or "")]
+        self.assertEqual(len(feedbacks), 1)
+        feedback = feedbacks[0]
+        self.assertIn("场景专属断言", feedback)
+        self.assertIn("空数据、缺字段、上游失败各自要有自己的提示", feedback)
+        self.assertIn("慢请求必须在初始阶段断言加载状态", feedback)
+        self.assertIn("只改样式不算修复", feedback)
+        self.assertIn("price_slow", feedback)
+        self.assertNotIn("相同产物已连续验收失败", feedback)
+        html = (self.active_workspace(self.run["id"]) / "index.html").read_text()
+        self.assertIn("<h1>公开行情。</h1>", html)
+        self.assertEqual(result["billing"]["net_points"], 0)
+        with self.assertRaises(Exception):
+            store.save_run(1, self.app["id"], self.run["id"])
+
     @unittest.skipUnless(os.getenv("MICRO_BROWSER_INTEGRATION") == "1", "requires real sandboxed Chromium")
     async def test_scripted_generation_runs_real_browser_business_gate_before_private_publish(self):
         self.set_limits(max_calls=4)

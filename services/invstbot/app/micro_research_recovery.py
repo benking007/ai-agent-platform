@@ -76,6 +76,56 @@ async def await_active(operation: Awaitable, is_active: Callable[[], Awaitable[b
             await asyncio.gather(task, return_exceptions=True)
 
 
+STRUCTURAL_ACCEPTANCE = "structural-acceptance"
+
+
+def _error_items(value):
+    if not value:
+        return []
+    if isinstance(value, (list, tuple)):
+        return list(value)
+    return [value]
+
+
+def _unverified_gaps(unverified) -> list[dict]:
+    """Same id and reason are one gap, whatever order the report listed them."""
+    if not isinstance(unverified, list):
+        return []
+    seen = set()
+    rows = []
+    for item in unverified:
+        if isinstance(item, dict):
+            key = (str(item.get("id", "")), str(item.get("reason", "")))
+        else:
+            key = (str(item), "")
+        if key in seen:
+            continue
+        seen.add(key)
+        rows.append({"id": key[0], "reason": key[1]})
+    rows.sort(key=lambda row: (row["id"], row["reason"]))
+    return rows
+
+
+def acceptance_stall_key(*, fingerprint: str, test_errors=None, visual_errors=None,
+                         business_errors=None, unverified=None) -> dict:
+    """Identity for one failed server acceptance round.
+
+    Concrete test, visual, or business errors keep the page fingerprint, so a
+    real file change still resets the counter. When the only problem is the
+    same unverified acceptance gaps, the identity is the fixed string
+    ``structural-acceptance`` and the failure is that gap set: page bytes are
+    ignored, and a different gap set starts over.
+    """
+    failure = {"test": _error_items(test_errors), "visual": _error_items(visual_errors),
+               "business": _error_items(business_errors)}
+    if any(failure.values()):
+        return {"identity": fingerprint, "failure": failure, "stop_at": 5}
+    gaps = _unverified_gaps(unverified)
+    if gaps:
+        return {"identity": STRUCTURAL_ACCEPTANCE, "failure": {"unverified": gaps}, "stop_at": 2}
+    return {"identity": fingerprint, "failure": failure, "stop_at": 5}
+
+
 class NoProgressGuard:
     """Warn on an unchanged failure, then stop an ineffective repair loop."""
 
@@ -83,7 +133,7 @@ class NoProgressGuard:
         self._key = None
         self._repeats = 0
 
-    def observe(self, *, fingerprint: str, operation: str, failure) -> str | None:
+    def observe(self, *, fingerprint: str, operation: str, failure, stop_at: int = 5) -> str | None:
         if not failure:
             self._key = None
             self._repeats = 0
@@ -93,6 +143,7 @@ class NoProgressGuard:
         key = hashlib.sha256(encoded.encode()).hexdigest()
         self._repeats = self._repeats + 1 if key == self._key else 1
         self._key = key
-        if self._repeats >= 5:
+        # Warning stays at three. stop_at defaults to the historical stop of five.
+        if self._repeats >= stop_at:
             raise RuntimeError("generation_no_progress")
         return "change_approach" if self._repeats >= 3 else None
