@@ -1798,7 +1798,8 @@ def _compaction_remaining_tokens(context, usage, *, final=False,
         limits = turn_snapshot.get("limits")
         if isinstance(limits, dict):
             baseline = usage_at_snapshot or {}
-            reserves = {"input_tokens": turn_snapshot.get("final_input_reservation", limits.get("final_input_tokens", 0)),
+            reserves = {"input_tokens": int(turn_snapshot.get("final_input_reservation", limits.get("final_input_tokens", 0)) or 0)
+                            + int(turn_snapshot.get("final_growth_reservation") or 0),
                         "output_tokens": limits.get("final_output_tokens", 0)}
             candidates.append({key: max(0, int(limits[key])
                 - int(turn_snapshot.get(exposure) or 0)
