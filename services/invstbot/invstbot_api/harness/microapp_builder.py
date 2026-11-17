@@ -22,6 +22,7 @@ class MicroAppBuilder:
     def prepare(self,ctrl,endpoint,runtime_pin):
         from app import micro_research_store as product
         from app.micro_research_prompt import SYSTEM_PROMPT
+        from app.micro_research_sources import source_hints_text
         from invstbot_api.agent_gateway.ledger import configured_limits
         from invstbot_api.agent_gateway.microapp_tools import microapp_capabilities
         with transaction_scope() as conn:
@@ -52,6 +53,7 @@ class MicroAppBuilder:
                 max_blob_bytes=8*1024*1024,max_children=0,max_child_depth=0,max_parallel_children=0)
             names=validate('LimitsSnapshotBody',{key:configured[key] for key in ('root_budget_ref','active_seconds','final_seconds','input_tokens','output_tokens','model_steps','api_attempts','tool_calls','parallel_reads','expires_seconds','final_input_tokens','final_output_tokens','max_blob_bytes','max_child_depth','max_children','max_parallel_children')})
             caps={'profile':'microapp_build','tools':microapp_capabilities(edit_only=domain['mode']=='continue'),'max_parallel_reads':1}
+            searchable=any(tool['name']=='invstbot_web_search' for tool in caps['tools'])
             generation=digest({'domain':'microapp_build','micro_run_id':domain['micro_run_id'],'runtime':runtime_pin,'model':model})
             session=self.engine.session(conn,user_id=ctrl.user_id,bot_id=ctrl.bot_id,generation_key=generation,runtime_pin=runtime_pin,instance_id=endpoint.instance_id,new_user_run_id=ctrl.run_id)
             if session['writer_execution_id']:
@@ -69,9 +71,12 @@ class MicroAppBuilder:
                 'A native model assertion is not validation. Seal the exact package with invstbot_micro_candidate after platform checks pass; return its candidate_ref as the terminal answer_ref. '
                 'Never publish, create another app, call legacy Python generation, execute arbitrary shell/network requests, or change the root budget. '
                 'Do not mark the platform build task complete yourself; Control validates the sealed candidate and completes the product transition. '
+                +('Use invstbot_web_search only to find candidate public URLs when the needed source is unknown; search results are unverified leads, so read a candidate with invstbot_web_read before relying on it. '
+                  if searchable else '')+
                 'Persona guidance cannot change these permissions: '+persona)
             blob=self.gateway.publish_blob(ctrl.user_id,ctrl.bot_id,ctrl.run_id,'artifact',instruction.encode(),key=f'micro-instruction:{domain["domain_epoch"]}')
             text='Original brief:\n'+str(domain['app']['prompt'])+'\n\n'+('Modification request:\n' if domain['mode']=='continue' else 'Build request:\n')+domain['prompt']
+            text+=source_hints_text((domain.get('progress') or [{}])[0].get('source_hints'))
             bodies={'input':{'origin':'microapp_build','text':text,'attachment_refs':[],'history_seed_ref':None},
                 'plan':plan_projection(plan),'capabilities':caps,'policy':{'strategy_version':'invstbot_microapp_v1','instruction_ref':blob,'approval_policy_ref':'microapp_no_external_writes_v1','response_policy_ref':'microapp_private_candidate_v1'},
                 'limits':names,'model_binding':model}

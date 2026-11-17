@@ -77,7 +77,7 @@ class PlatformToolAdapter:
             description="展示已有应用，或按用户明确要求通过独立原生执行服务创建/修改同一微投研应用。按真实模型用量计费；不自动发布。"
         if name=="micro_app_card" and not _native_card:
             parameters["properties"]["intent"]["enum"]=["show"]
-            parameters["properties"].pop("prompt",None);parameters["properties"].pop("title",None)
+            for key in ("prompt","title","sources"):parameters["properties"].pop(key,None)
             parameters["required"]=["intent","app_id"]
             description="展示已有微投研应用卡片。此执行通道只允许intent=show，不启动生成、修改或发布。"
         return {"name":name,"description":description,"schema_version":"1","parameters":parameters,

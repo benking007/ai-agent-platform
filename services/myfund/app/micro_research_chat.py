@@ -21,6 +21,7 @@ from fastapi import HTTPException
 from . import micro_research_store as store
 from .agent_tool_registry import _reg, _schema
 from .db import get_conn, transaction_scope
+from .micro_research_sources import SOURCE_HINTS_SCHEMA, normalize_source_hints
 from .mybot_task_gate import SelfTalkDenied, refuse_unless_user_turn, turn_from_tool_args
 from .time_semantics import utc_now
 
@@ -107,7 +108,7 @@ def _points_gate(uid: int, bot_id: int) -> dict:
 
 
 async def start_from_chat(uid: int, bot_id: int, chat_run_id: int, *, intent: str, app_id: str | None,
-                          prompt: str, title: str | None = None) -> dict:
+                          prompt: str, title: str | None = None, sources: list | None = None) -> dict:
     """Start a create/edit generation and attach its card. Raises ValueError/HTTPException."""
     import asyncio
     from .micro_research import start_generation
@@ -132,7 +133,8 @@ async def start_from_chat(uid: int, bot_id: int, chat_run_id: int, *, intent: st
         app_id, created = app["app_id"], True
     try:
         run = await start_generation(uid, app_id, prompt=prompt if intent == "create" else None,
-                                     instruction=prompt if intent == "edit" else None)
+                                     instruction=prompt if intent == "edit" else None,
+                                     source_hints=normalize_source_hints(sources) or None)
     except HTTPException:
         if created:
             await asyncio.to_thread(store.delete_app, uid, app_id)
@@ -236,7 +238,7 @@ async def _h_micro_app_card(args: dict) -> str:
             result = attach_card(uid, bot_id, run_id, intent=intent, app_id=args.get("app_id"))
         else:
             result = await start_from_chat(uid, bot_id, run_id, intent=intent, app_id=args.get("app_id"),
-                                           prompt=text, title=args.get("title"))
+                                           prompt=text, title=args.get("title"), sources=args.get("sources"))
     except HTTPException as exc:
         return _tool_json({"ok": False, "message": "应用不存在" if exc.status_code == 404 else str(exc.detail)})
     except ValueError as exc:
@@ -275,6 +277,7 @@ _reg(
             "app_id": {"type": "string", "description": "show/edit 必填，来自 micro_app_list"},
             "prompt": {"type": "string", "description": "create/edit 必填：需求或修改说明"},
             "title": {"type": "string", "description": "create 可选：应用名称，40 字以内"},
+            "sources": SOURCE_HINTS_SCHEMA,
         },
         ["intent"],
     ),

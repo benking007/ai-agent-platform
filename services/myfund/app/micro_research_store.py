@@ -367,7 +367,8 @@ def _continue_package(html: Any, manifest_raw: Any) -> dict[str, str]:
 
 def create_run(uid: int, app_id: str, prompt: str | None = None, *, instruction: str | None = None,
                queued_for_control: bool = False,
-               base_run_id: str | None = None, base_version: int | None = None) -> dict:
+               base_run_id: str | None = None, base_version: int | None = None,
+               source_hints: list | None = None) -> dict:
     _ensure()
     if prompt is not None and instruction is not None:
         raise HTTPException(422, "请只提交生成提示词或修改要求")
@@ -441,6 +442,11 @@ def create_run(uid: int, app_id: str, prompt: str | None = None, *, instruction:
             suite = source_report.get("acceptance_suite") or source_report.get("business_acceptance", {}).get("suite")
             if isinstance(suite, dict):
                 head["base_acceptance"] = suite
+        if source_hints:
+            from .micro_research_sources import normalize_source_hints
+            hints = normalize_source_hints(source_hints)
+            if hints:
+                head["source_hints"] = hints
         progress = [head]
         rid, now = uuid.uuid4().hex, format_utc_storage()
         base = _workspace_base()

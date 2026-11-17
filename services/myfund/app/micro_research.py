@@ -102,9 +102,12 @@ def get_app(app_id: str, user: CurrentUser, response: Response):
 
 
 async def start_generation(uid: int, app_id: str, *, prompt: str | None = None, instruction: str | None = None,
-                           base_run_id: str | None = None, base_version: int | None = None, actor=None) -> dict:
+                           base_run_id: str | None = None, base_version: int | None = None, actor=None,
+                           source_hints: list | None = None) -> dict:
     from .service_role import current_role,admit_microapp
-    native=await asyncio.to_thread(admit_microapp,actor or {'id':uid},app_id,prompt=prompt,instruction=instruction,base_run_id=base_run_id,base_version=base_version)
+    # Only the native build consumes hints; the legacy generator is unchanged.
+    native=await asyncio.to_thread(admit_microapp,actor or {'id':uid},app_id,prompt=prompt,instruction=instruction,base_run_id=base_run_id,base_version=base_version,
+                                   **({'source_hints':source_hints} if source_hints else {}))
     if native is not None:return native
     if current_role()=='gateway':raise HTTPException(403,'该操作暂未开放')
     if current_role()=="api":

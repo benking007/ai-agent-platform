@@ -21,7 +21,7 @@ from app.micro_research_requirements import REQUIREMENTS_SCHEMA,normalize_requir
 from .contract import canonical,controller,decode,digest,GatewayError,timestamp,validate
 
 _EMPTY={"type":"object","properties":{},"required":[],"additionalProperties":False}
-_READS=frozenset({'invstbot_read_file','invstbot_grep','invstbot_coding_library','invstbot_session_state','invstbot_edit_history','invstbot_quote','invstbot_basic_analysis','invstbot_web_read','invstbot_mcp_read'})
+_READS=frozenset({'invstbot_read_file','invstbot_grep','invstbot_coding_library','invstbot_session_state','invstbot_edit_history','invstbot_quote','invstbot_basic_analysis','invstbot_web_read','invstbot_mcp_read','invstbot_web_search'})
 _CODING=frozenset({'invstbot_write_file','invstbot_edit_file','invstbot_test','invstbot_visual_qa','invstbot_business_acceptance','invstbot_visual_review_prepare','invstbot_micro_candidate'})
 _MAX_STATE=1024*1024
 
@@ -31,9 +31,14 @@ def _schema(name,description,properties=None,required=()):
             'read_only':name in _READS,'parallel_safe':False,'approval_required':False}
 
 
-def microapp_capabilities(*,edit_only=False):
-    """Static exact schemas, without importing the legacy model executor."""
+def microapp_capabilities(*,edit_only=False,search=None):
+    """Static exact schemas, without importing the legacy model executor.
+
+    Search is advertised only while an endpoint is configured; describe()
+    keeps its schema so a frozen catalog fails closed at dispatch instead.
+    """
     from app.micro_research_coding_library import MICRO_CODING_LIBRARY_TOOL
+    from .microapp_search import TOOL_NAME,TOOL_DESCRIPTION,TOOL_PARAMETERS,search_configured
     items=[]
     for tool in MicroWorkspace.schemas(edit_only=edit_only):
         fn=tool['function']
@@ -59,7 +64,15 @@ def microapp_capabilities(*,edit_only=False):
         _schema('invstbot_web_read','Read public HTTP(S) text through the existing SSRF-protected platform browser.',{'url':{'type':'string','maxLength':2048},'selector':{'type':'string','maxLength':200},'wait_ms':{'type':'integer','minimum':0,'maximum':3000}},['url']),
         _schema('invstbot_mcp_read','Discover/call administrator-registered read-only MCP; no raw addresses or credentials.',{'action':{'type':'string','enum':['list','call']},'server':{'type':'string','maxLength':80},'tool':{'type':'string','maxLength':80},'arguments':{'type':'object'}},['action']),
     ])
+    if search_configured() if search is None else search:
+        items.append({**_schema(TOOL_NAME,TOOL_DESCRIPTION),'parameters':copy.deepcopy(TOOL_PARAMETERS)})
     return items
+
+
+def search_resource():
+    from .microapp_search import MAX_SEARCHES_PER_RUN
+    return {'kind':'public_search','method':'web_search','status':'conditional',
+        'limits':f'Administrator-configured search only, at most {MAX_SEARCHES_PER_RUN} per build. Results are unverified leads; only invstbot_web_read verifies a source.'}
 
 
 def microapp_schema(mysql=False):
@@ -101,13 +114,14 @@ def _guard_domain(conn,claims):
 
 
 class MicroappTools:
-    def __init__(self,store,*,domain_guard=_guard_domain,data_provider=None,browser_provider=None,business_provider=None,capture_provider=None):
+    def __init__(self,store,*,domain_guard=_guard_domain,data_provider=None,browser_provider=None,business_provider=None,capture_provider=None,search_provider=None):
         self.store,self.domain_guard=store,domain_guard
         self.data_provider,self.browser_provider,self.business_provider,self.capture_provider=data_provider,browser_provider,business_provider,capture_provider
+        self.search_provider=search_provider
 
     @staticmethod
     def describe(name):
-        item=next((t for t in microapp_capabilities() if t['name']==name),None)
+        item=next((t for t in microapp_capabilities(search=True) if t['name']==name),None)
         if item is None:raise GatewayError('CAPABILITY_DENIED',403)
         return item
 
@@ -225,6 +239,9 @@ class MicroappTools:
             sections={'requirements':workspace.requirements,'acceptance':workspace.acceptance_suite,
                 'files':[{'path':path,'bytes':len(text.encode()),'sha256':hashlib.sha256(text.encode()).hexdigest()} for path,text in workspace._files().items()],
                 'summary':{'mode':domain['mode'],'edit_plan':workspace.edit_plan,'requirements_registered':bool(control['requirements_step'])},'resources':capability_catalog()}
+            from .microapp_search import search_configured
+            if search_configured():
+                sections['resources']={**sections['resources'],'capabilities':[*sections['resources']['capabilities'],search_resource()]}
             raw=canonical(sections[args['section']]).decode();offset=args.get('offset',0);limit=args.get('limit',4000)
             return {'ok':True,'context':self._context(domain,control),'section':args['section'],'text':raw[offset:offset+limit],'offset':offset,'total_chars':len(raw),
                 'next_offset':offset+limit if offset+limit<len(raw) else None}
@@ -244,6 +261,16 @@ class MicroappTools:
                 result=await query_public_data(method,args)
             if method in {'web_read','mcp_read'}:workspace.record_source_verification(method,args,result)
             return result
+        if name=='invstbot_web_search':
+            from .microapp_search import MAX_SEARCHES_PER_RUN,search_configured,search_public
+            if not search_configured():raise MicroPolicyError('web_search_not_configured')
+            # Counted before I/O and kept across Domain epochs: failures and
+            # takeovers still consume the run's allowance.
+            used=int(control.get('search_calls') or 0)
+            if used>=MAX_SEARCHES_PER_RUN:raise MicroPolicyError('web_search_run_allowance_exhausted')
+            control['search_calls']=used+1
+            result=await (self.search_provider or search_public)(args)
+            return {**result,'searches_remaining':MAX_SEARCHES_PER_RUN-used-1}
         if name=='invstbot_business_acceptance':
             return await workspace.run_business_acceptance()
         if name=='invstbot_visual_review_prepare':
