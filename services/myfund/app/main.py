@@ -749,9 +749,17 @@ MYFUND_LEGACY_ROUTES: tuple[tuple[APIRouter, str], ...] = (
     (knowledge_router, ""),
 )
 
+# InvstBot / MyBot 产品面默认读 mybot-web 产物；可用 FRONTEND_DIST 覆盖绝对路径。
+_FRONTEND_DIST_ENV = (os.getenv("FRONTEND_DIST") or "").strip()
 FRONTEND_DIST = (
-    Path(__file__).resolve().parent.parent.parent.parent
-    / "apps" / "myfund-web" / "dist"
+    Path(_FRONTEND_DIST_ENV)
+    if _FRONTEND_DIST_ENV
+    else (
+        Path(__file__).resolve().parent.parent.parent.parent
+        / "apps"
+        / "mybot-web"
+        / "dist"
+    )
 )
 
 _SPA_INDEX_CACHE_HEADERS = {"Cache-Control": "no-cache, no-store, must-revalidate"}
@@ -778,7 +786,7 @@ _INDEX_HTML_CACHE: tuple[float, str] | None = None
 
 
 def _read_frontend_index_html() -> str | None:
-    """Read apps/myfund-web/dist/index.html; cache by mtime to avoid per-request I/O."""
+    """Read apps/mybot-web/dist/index.html; cache by mtime to avoid per-request I/O."""
     global _INDEX_HTML_CACHE
     path = FRONTEND_DIST / "index.html"
     try:
@@ -855,7 +863,7 @@ async def share_page(request: Request, token: str):
     """SPA share URL with session title injected for IM link unfurling."""
     if not FRONTEND_DIST.is_dir():
         return JSONResponse(
-            {"detail": "前端未构建：请先 cd apps/myfund-web && npm run build"},
+            {"detail": "前端未构建：请先 cd apps/mybot-web && npm run build"},
             status_code=404,
         )
     html_text = _read_frontend_index_html()
@@ -873,7 +881,7 @@ async def spa_fallback(full_path: str):
         return JSONResponse({"detail": "Not Found"}, status_code=404)
     if not FRONTEND_DIST.is_dir():
         return JSONResponse(
-            {"detail": "前端未构建：请先 cd apps/myfund-web && npm run build"},
+            {"detail": "前端未构建：请先 cd apps/mybot-web && npm run build"},
             status_code=404,
         )
     target = (FRONTEND_DIST / full_path).resolve()

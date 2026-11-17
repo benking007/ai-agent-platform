@@ -26,7 +26,6 @@ from typing import Any, Iterable, Mapping, Sequence
 
 from . import config
 from .db import _is_mysql_conn, get_conn, table_columns
-from .mybot_route import extract_symbols
 
 logger = logging.getLogger(__name__)
 
@@ -42,12 +41,6 @@ _SUMMARY_LLM_TIMEOUT_SEC = 8.0
 _SUMMARY_MAX_TOKENS = 2048
 FAILED_TURN_CONTEXT_NOTICE = "【该用户请求未完成，没有已确认的助手答复。】"
 _CLEAR_FOCUS_PHRASES = ("忘掉刚才", "换个话题")
-# 只认「代码 + 紧挨着的简称」。不把代码前面的动词（先看 / 再看）当成名称。
-_CODE_NAME_RE = re.compile(
-    r"(?P<code>(?:sz|sh|bj)?\d{6}(?:\.(?:SH|SZ|BJ))?)\s*[（(]?\s*"
-    r"(?P<name>[\u4e00-\u9fff]{2,8})",
-    re.IGNORECASE,
-)
 _A_DIGITS_RE = re.compile(r"(\d{6})")
 _TOOL_JSON_KEYS = frozenset(
     {
@@ -273,14 +266,13 @@ def assemble_history_pack(
     turns: Sequence[Mapping[str, Any]] | None = None,
     summary_text: str | None = None,
     summary_watermark: int | None = None,
-    stored_focus: Sequence[FocusSymbol] | Sequence[Mapping[str, Any]] | None = None,
 ) -> HistoryPack:
     """从同一 user×bot 的成功/明确标记的阶段性时间线组装 HistoryPack。
 
     失败 run 仅保留用户请求与未完成标记，不注入失败答复。超预算先砍更早轮次。
     近窗正文先去掉 HTML/XML、工具 JSON 和链接壳。
     「忘掉刚才 / 换个话题」只标记本轮要清已存焦点行，不截断已存历史，也不擦摘要。
-    不读取 ``stored_focus``，也不从近窗刮代码当成当前焦点。
+    不读焦点表，也不从近窗刮代码当成当前焦点。
     摘要缺失时仍返回近窗（H0 安全）。
     """
     raw_turns = (
@@ -306,8 +298,6 @@ def assemble_history_pack(
     messages = tuple(
         {"role": str(item["role"]), "content": str(item["content"])} for item in window
     )
-    # stored_focus 保留给旧调用方。脏的已存焦点不得进入本包。
-    del stored_focus
     cleared = clears_focus_hint(current_text)
     stored = _resolve_summary_for_pack(
         user_id=int(user_id),
@@ -333,24 +323,6 @@ def assemble_history_pack(
         focus_source="cleared" if cleared else "none",
         stored_focus_used=False,
     )
-
-
-
-
-def extract_focus_symbols(texts: Sequence[str], *, limit: int = FOCUS_MAX) -> tuple[str, ...]:
-    """从给定文本抽出靠后的代码和紧挨着的简称。
-
-    只认文本里写出的 6 位代码及相邻中文名，不查名称表。
-    不用于给 agent 注入「当前焦点」。
-    """
-    ordered: list[str] = []
-    for text in texts:
-        for token in _scan_focus_tokens(text):
-            if token in ordered:
-                ordered.remove(token)
-            ordered.append(token)
-    cap = max(0, int(limit))
-    return tuple(ordered[-cap:])
 
 
 def ensure_history_summary_schema(conn=None) -> None:
@@ -1130,59 +1102,6 @@ def _select_near_window(
         if not selected[-1]["content"]:
             selected = selected[:-1]
     return selected
-
-
-def _scan_focus_tokens(text: str) -> list[str]:
-    """抽出文本里写出的 6 位代码和相邻简称。不查名称表，不扫港股来当主题。"""
-    message = text or ""
-    tokens: list[str] = []
-    symbols, _market = extract_symbols(message)
-    tokens.extend(item for item in symbols if _A_DIGITS_RE.fullmatch(item or ""))
-    for match in _CODE_NAME_RE.finditer(message):
-        code = _norm_a_code(match.group("code") or "")
-        name = (match.group("name") or "").strip()
-        if code:
-            tokens.append(code)
-        if name and not _is_noise_name(name):
-            tokens.append(name)
-    return tokens
-
-
-def _structure_focus_tokens(
-    tokens: Sequence[str], *, limit: int = FOCUS_MAX
-) -> tuple[FocusSymbol, ...]:
-    order: list[str] = []
-    names: dict[str, str] = {}
-    pending_name = ""
-    for token in tokens:
-        raw = str(token or "").strip()
-        if not raw or _looks_like_price(raw):
-            continue
-        code = raw if _A_DIGITS_RE.fullmatch(raw) else ""
-        if code:
-            if code in order:
-                order.remove(code)
-            order.append(code)
-            label = raw if raw != code and not _is_noise_name(raw) else pending_name
-            if label and not _is_noise_name(label):
-                names[code] = label
-            elif code not in names:
-                names[code] = ""
-            pending_name = ""
-            continue
-        if _is_noise_name(raw):
-            pending_name = ""
-            continue
-        pending_name = raw
-        if order and not names.get(order[-1]):
-            names[order[-1]] = raw
-            pending_name = ""
-    items = [
-        FocusSymbol(code=code, name=names.get(code) or "")
-        for code in order
-        if code
-    ]
-    return _cap_focus_items(items, limit=limit)
 
 
 def _cap_focus_items(

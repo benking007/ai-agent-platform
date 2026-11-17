@@ -350,10 +350,19 @@ def _expert_run_ids(user_id: int, rows) -> set[int]:
     return out
 
 
-def _is_expert_execution(delivery: dict | None, execution: str | None) -> bool:
+def _handoff_execution_kind(delivery: dict | None, execution: str | None) -> str:
+    """API ``execution`` 值：peer 投递 → ``peer``；历史专家卡 → ``expert``；否则 ``local``。"""
     if delivery:
-        return True
-    return str(execution or "").strip().lower() == "expert"
+        return "peer"
+    kind = str(execution or "").strip().lower()
+    if kind in {"peer", "expert"}:
+        return kind
+    return "local"
+
+
+def _is_expert_execution(delivery: dict | None, execution: str | None) -> bool:
+    """是否应按 handoff / 历史专家卡呈现（含 peer 投递）。"""
+    return _handoff_execution_kind(delivery, execution) != "local"
 
 
 def _attach_micro_app_cards(uid: int, bot_id: int, runs: list[dict]) -> None:
@@ -401,7 +410,8 @@ def _run_dict(
         proposal_id = _optional_int(task.get("id")) or proposal_id
         status = task.get("status") or "pending_approval"
     stored = row["answer"] or ""
-    is_expert = _is_expert_execution(delivery, execution)
+    handoff_kind = _handoff_execution_kind(delivery, execution)
+    is_handoff = handoff_kind != "local"
     stored_user = str(row["user_message"] or "")
     origin = str(_row_get(row, "origin") or "")
     # 研报卡标题仍用库里的原文。schedule/wake 的 user_message 是任务说明，
@@ -415,7 +425,7 @@ def _run_dict(
     failure_code = failure_code_for_run(status=stored_status, error=stored_error)
     display, cards = present_stored_answer(
         public_run_text(stored, status=stored_status, error=stored_error).text,
-        allow_legacy_reader=is_expert,
+        allow_legacy_reader=is_handoff,
         report_title=visible_user_text(stored_user) or None,
     )
     cards = public_reader_cards(cards)
@@ -435,7 +445,7 @@ def _run_dict(
         "proposal_id": proposal_id,
         "proposal": proposal,
         "proposal_status": status,
-        "execution": "expert" if is_expert else "local",
+        "execution": handoff_kind,
         "delivery": delivery,
         "deliveries": list(deliveries) if deliveries is not None else ([delivery] if delivery else []),
         "peer": peer,
