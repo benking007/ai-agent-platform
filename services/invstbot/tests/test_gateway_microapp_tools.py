@@ -447,3 +447,159 @@ def test_new_execution_cannot_replay_prior_execution_call(gateway):
     with pytest.raises(GatewayError,match='IDEMPOTENCY_CONFLICT'):
         store.accept_call(newer,'tool',{**call,'permit_id':newpermit['permit_id'],'nonce':newpermit['nonce']},'new_gateway')
     with get_conn() as conn:assert conn.execute('SELECT COUNT(*) FROM invstbot_gateway_call').fetchone()[0]==1
+
+
+def _control():
+    with get_conn() as conn:return decode(conn.execute('SELECT control_json FROM invstbot_micro_workspace').fetchone()[0])
+
+
+async def _coded(m,**limits):
+    if limits:m['domain']['micro']['progress']=json.dumps([{'stage':'prepare','limits':MicroResearchLimits(**limits).to_dict(),'quality':{'vision_mode':'off'}}])
+    call=m['invoke'];await call('invstbot_plan_requirements',REQ)
+    await call('invstbot_write_file',{'path':'index.html','content':HTML});await call('invstbot_write_file',{'path':'manifest.json','content':json.dumps(MANIFEST)})
+    return call
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('tool,error,product',[
+    ('invstbot_test','browser_unavailable','browser_unavailable'),
+    ('invstbot_test','browser_pool_exhausted','browser_pool_exhausted'),
+    ('invstbot_visual_qa','qa_unavailable:chromium_requires_nonroot_sandbox','browser_unavailable'),
+    ('invstbot_test','browser_runner_timeout','browser_unavailable'),
+    ('invstbot_visual_qa','browser_runner_unavailable:install_playwright_and_chromium','browser_unavailable'),
+    ('invstbot_test','browser_check_failed:BrowserLaunchError','browser_unavailable'),
+    ('invstbot_business_acceptance','business_browser_unavailable:BrowserLaunchError','browser_unavailable'),
+])
+async def test_browser_infrastructure_failure_stops_build_instead_of_asking_model_to_repair(micro,tool,error,product):
+    m=micro
+    async def broken(html,**kwargs):return {'ok':False,'errors':[error]}
+    m['tools'].browser_provider=m['tools'].business_provider=broken
+    call=await _coded(m)
+    result=await call(tool)
+    assert result['ok'] is False and result['infra'] is True and result['build_stopped'] is True
+    assert result['reason_code']=='MICRO_BROWSER_INFRA' and result['detail']==error
+    stop=_control()['stop']
+    assert stop=={'code':'MICRO_BROWSER_INFRA','product_error':product,'detail':error,'tool':tool}
+    assert 'repair' not in _control()
+    after=await call('invstbot_read_file',{'path':'index.html'})
+    assert after['ok'] is False and after['policy_reason']=='micro_build_stopped:MICRO_BROWSER_INFRA'
+
+
+@pytest.mark.asyncio
+async def test_visual_capture_infrastructure_failure_also_stops(micro):
+    m=micro;call=await _coded(m)
+    for name in ('invstbot_test','invstbot_visual_qa','invstbot_business_acceptance'):assert (await call(name))['ok']
+    async def capture(html,permissions):return {'ok':False,'errors':['browser_unavailable']}
+    m['tools'].capture_provider=capture
+    m['tools'].store.get_snapshot=lambda *a,**kw:{'body':{'supports_images':True}}
+    with get_conn() as conn:
+        conn.execute("CREATE TABLE IF NOT EXISTS invstbot_engine_delivery(execution_id TEXT,kind TEXT,payload_json TEXT)")
+        conn.execute("INSERT INTO invstbot_engine_delivery(execution_id,kind,payload_json) VALUES(?,?,?)",(m['claims']['execution_id'],'create',json.dumps({'model_binding_ref':'ref'})))
+        control=_control();control['quality']['vision_mode']='advisory'
+        conn.execute('UPDATE invstbot_micro_workspace SET control_json=?',(json.dumps(control),))
+    result=await call('invstbot_visual_review_prepare')
+    assert result['infra'] and _control()['stop']['code']=='MICRO_BROWSER_INFRA'
+
+
+@pytest.mark.asyncio
+async def test_page_failures_are_repairable_until_max_repairs_failed_rounds(micro):
+    m=micro
+    async def failing(html,**kwargs):return {'ok':False,'errors':['assertion_text:#value']}
+    m['tools'].browser_provider=failing
+    gated=await m['invoke']('invstbot_test')
+    assert gated['policy_reason']=='submit_structured_requirements_and_wait_before_coding' and 'repair_rounds' not in gated
+    call=await _coded(m,max_repairs=2)
+    first=await call('invstbot_test')
+    assert first['ok'] is False and 'infra' not in first and first['repair_rounds']=={'failed':1,'max_repairs':2}
+    assert 'build_stopped' not in first and 'stop' not in _control()
+    # Re-checking the same artifact with another tool is the same repair round.
+    assert (await call('invstbot_visual_qa'))['repair_rounds']['failed']==1
+    await call('invstbot_edit_file',{'path':'index.html','old_text':'Ready','new_text':'Ready 2'})
+    assert (await call('invstbot_test'))['repair_rounds']=={'failed':2,'max_repairs':2}
+    await call('invstbot_edit_file',{'path':'index.html','old_text':'Ready 2','new_text':'Ready 3'})
+    stopped=await call('invstbot_test')
+    assert stopped['build_stopped'] and stopped['reason_code']=='MICRO_REPAIR_LIMIT' and stopped['errors']==['assertion_text:#value']
+    assert _control()['stop']=={'code':'MICRO_REPAIR_LIMIT','product_error':'self_test_failed','detail':'3>2','tool':'invstbot_test'}
+    assert (await call('invstbot_session_state',{'section':'summary'}))['ok'] is False
+
+
+@pytest.mark.asyncio
+async def test_same_failing_check_on_unchanged_files_warns_then_stops(micro):
+    m=micro;outcome={'ok':False,'errors':['horizontal_overflow:360']}
+    async def browser(html,**kwargs):return dict(outcome,errors=list(outcome['errors']))
+    m['tools'].browser_provider=browser
+    call=await _coded(m)
+    assert 'advice' not in await call('invstbot_visual_qa') and 'advice' not in await call('invstbot_visual_qa')
+    # A passing check resets the repeat counter but not the failed rounds.
+    outcome['ok']=True;outcome['errors']=[]
+    assert (await call('invstbot_visual_qa'))['ok']
+    outcome['ok']=False;outcome['errors']=['horizontal_overflow:360']
+    results=[await call('invstbot_visual_qa') for _ in range(5)]
+    assert ['advice' in r for r in results]==[False,False,True,True,False]
+    assert results[-1]['reason_code']=='MICRO_NO_PROGRESS' and results[-1]['repair_rounds']['failed']==1
+    assert _control()['stop']['product_error']=='generation_no_progress'
+
+
+@pytest.mark.asyncio
+async def test_session_summary_reports_repair_rounds(micro):
+    m=micro
+    async def failing(html,**kwargs):return {'ok':False,'errors':['loading_did_not_finish']}
+    m['tools'].browser_provider=failing
+    call=await _coded(m,max_repairs=4)
+    await call('invstbot_test')
+    summary=json.loads((await call('invstbot_session_state',{'section':'summary'}))['text'])
+    assert summary['repair_rounds']=={'failed':1,'max_repairs':4}
+
+
+def _stop_native(e,code='MICRO_BROWSER_INFRA',product='browser_unavailable'):
+    with get_conn() as conn:
+        row=conn.execute('SELECT control_json FROM invstbot_micro_workspace WHERE root_run_id=?',(e['micro_binding']['root_run_id'],)).fetchone()
+        control=decode(row[0]);control['stop']={'code':code,'product_error':product,'detail':'browser_unavailable','tool':'invstbot_test'}
+        conn.execute('UPDATE invstbot_micro_workspace SET control_json=? WHERE root_run_id=?',(json.dumps(control),e['micro_binding']['root_run_id']))
+
+
+@pytest.mark.asyncio
+async def test_real_domain_infra_check_stops_gateway_model_and_tool_admission(native_micro,monkeypatch):
+    from app.mybot_turn_budget import TurnBudgetExceeded
+    e=native_micro;claims,tools,invoke=await native_workspace(e,monkeypatch)
+    async def broken(html,**kwargs):return {'ok':False,'errors':['browser_runner_timeout']}
+    tools.browser_provider=broken
+    assert (await invoke('invstbot_test'))['reason_code']=='MICRO_BROWSER_INFRA'
+    _,model=native_policy(e)
+    with pytest.raises(TurnBudgetExceeded,match='build stopped'):native_reserve(e,claims,model,'after_stop')
+    store=e['gateway'];task=next(t for t in e['micro_ctrl'].snapshot()['tasks'] if t['task_id']=='micro_build')
+    call={'action_id':'post_stop','tool_call_id':'post_stop','model_step_id':'later','tool':'invstbot_session_state','schema_version':'1','task_binding':{k:task[k] for k in ('task_id','task_revision','task_state_version')},'arguments':{'section':'files'},'budget_phase':'research','stage':'main'}
+    permit=store.issue_permit(claims,{'kind':'tool','request_sha256':digest(call),'call':call},'post_stop_permit')
+    with pytest.raises(TurnBudgetExceeded,match='build stopped'):store.accept_call(claims,'tool',{**call,'permit_id':permit['permit_id'],'nonce':permit['nonce']},'gateway')
+
+
+@pytest.mark.parametrize('outcome',['failed','interrupted'])
+@pytest.mark.parametrize('code,product',[('MICRO_BROWSER_INFRA','browser_unavailable'),('MICRO_REPAIR_LIMIT','self_test_failed'),('MICRO_NO_PROGRESS','generation_no_progress')])
+def test_control_fails_stopped_build_with_its_code_instead_of_incomplete_or_park(native_micro,outcome,code,product):
+    from app import micro_research_store as product_store
+    from app.micro_research_state import classify_failure
+    from invstbot_api.harness.microapp_store import get_micro_binding
+    from test_harness_microapp_lifecycle import close
+    from test_harness_engine import worker as make_worker
+    e=native_micro;claims,_=native_policy(e)
+    asyncio_run=__import__('asyncio').run
+    tools=MicroappTools(e['gateway'])
+    asyncio_run(tools.execute(claims,{'tool':'invstbot_session_state','arguments':{'section':'summary'},'model_step_id':'seed','action_id':'seed'},{'profile':'microapp_build'},None,{}))
+    _stop_native(e,code,product)
+    terminal=close(e);terminal['data'].update(outcome=outcome,engine_outcome='error' if outcome=='failed' else 'aborted',stop_reason='budget_exhausted' if outcome=='failed' else 'runtime_restart',candidate=None)
+    make_worker(e)._apply_event(terminal)
+    with get_conn() as conn:
+        binding=get_micro_binding(conn,e['micro_binding']['root_run_id'])
+        assert binding['status']=='failed' and binding['error_code']==code
+    run=product_store.get_run(e['uid'],e['app']['id'],e['micro_run']['id'])
+    assert run['status']=='failed' and run['error']==product and classify_failure(run['error']).code==product
+
+
+def test_native_instruction_states_check_order_invalidation_and_repair_cap(native_micro):
+    e=native_micro;claims=native_claims(e);store=e['gateway']
+    policy=store.get_snapshot(claims,claims['policy_ref'])['body']
+    text=store.get_blob(claims,policy['instruction_ref']).decode()
+    order=[text.index(name) for name in ('invstbot_test, then invstbot_visual_qa, then invstbot_business_acceptance','invstbot_visual_review_prepare','seal the exact package with invstbot_micro_candidate')]
+    assert order==sorted(order)
+    assert 'Any file write or edit invalidates every earlier test' in text
+    assert 'more than 8 failed rounds' in text and 'Browser infrastructure failures' in text
