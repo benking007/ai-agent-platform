@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 import os
+import sys
 import threading
 import unittest
 from app import mybot_wake  # Import before any fixture temporarily patches DB factories.
@@ -10,7 +11,8 @@ import uuid
 from unittest.mock import patch
 import pymysql
 
-import test_mybot_turn_mysql as fixture
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import test_mybot_turn_mysql as fixture  # noqa: E402
 
 from app.mybot_harness_binding import (HarnessBindingError, bind_execution, clear_schema_cache,
     binding_schema_ready, get_execution_binding, get_run_binding, harness_binding_schema, pin_run)
