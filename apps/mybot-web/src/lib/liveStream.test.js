@@ -21,7 +21,10 @@ import {
   keepLiveOnSend,
   isRecoverableStreamError,
   liveForFocus,
+  liveRunSettled,
   networkStallError,
+  planStreamReconnect,
+  STREAM_RECONNECT_LIMIT,
   isStoppedRun,
   isUserStop,
   presentRunsForFault,
@@ -42,6 +45,7 @@ import {
   thinkingStepLines,
   truncateThinkingLine,
 } from './liveStream.js';
+import { composerCanSend, composerShowsStop } from './composer.js';
 
 test('outbound tool progress describes delivery instead of a data lookup', () => {
   assert.deepEqual(thinkingStepLines([
@@ -610,4 +614,53 @@ test('notice steps become one visible notice, not a thinking line', () => {
   assert.deepEqual(once.map((item) => item.role), ['user', 'notice', 'status']);
   const persisted = [{ role: 'user', text: '看图' }, { role: 'notice', text: '已改用平台模型' }];
   assert.equal(applyLiveOverlay(persisted, state, runs).filter((item) => item.role === 'notice').length, 1);
+});
+
+function workPlan(runId, phase, outcome = '') {
+  return {
+    run_id: runId, bot_id: '1', plan_version: 2, goal_revision: 1, task_state_version: 3, seq: 3,
+    phase, outcome, tasks: [{ task_id: 'respond', title: '分析', status: phase === 'running' ? 'in_progress' : 'failed' }],
+  };
+}
+
+test('run 756: a failed run with a stale running plan does not keep the composer locked', () => {
+  // SSE dropped before `done`; the last plan event still says running, but
+  // history already holds the failed terminal row.
+  const live = reduceStreamEvent(emptyLive(756, '1'), { kind: 'turn_plan', plan: workPlan(756, 'running') });
+  const runs = [{ id: 756, status: 'failed', user_message: '分析股票 600570', answer: '', error: '本次分析未完成' }];
+  assert.equal(liveRunSettled({ live, runs }), true);
+  const view = focusedRunView({ focusBotId: '1', historyBotId: '1', runs, live });
+  assert.equal(view.liveBusy, false);
+  assert.equal(view.working, false);
+  const inFlight = composerShowsStop({ running: view.running, liveBusy: view.liveBusy });
+  assert.equal(inFlight, false);
+  assert.equal(composerCanSend({ draft: '继续', hasBot: true, sending: false, inFlight }), true);
+
+  const stillRunning = [{ ...runs[0], status: 'running', error: '' }];
+  assert.equal(focusedRunView({ focusBotId: '1', historyBotId: '1', runs: stillRunning, live }).liveBusy, true);
+  const terminalPlan = reduceStreamEvent(live, { kind: 'turn_plan', plan: { ...workPlan(756, 'failed', 'failed'), task_state_version: 4, seq: 4 } });
+  assert.equal(terminalPlan.turnPlan.outcome, 'failed');
+  assert.equal(focusedRunView({ focusBotId: '1', historyBotId: '1', runs: stillRunning, live: terminalPlan }).liveBusy, false);
+  const paused = [{ ...runs[0], status: 'paused', error: '' }];
+  assert.equal(liveRunSettled({ live, runs: paused }), false);
+});
+
+test('V2 reconnect finishes terminal turns and gives up after a bounded number of attempts', () => {
+  const running = workPlan(756, 'running');
+  const run = { id: 756, status: 'running' };
+  assert.equal(planStreamReconnect({ plan: null, run }), 'fail');
+  assert.equal(planStreamReconnect({ plan: running, run, attempts: 0 }), 'retry');
+  assert.equal(planStreamReconnect({ plan: running, run, attempts: STREAM_RECONNECT_LIMIT - 1 }), 'retry');
+  assert.equal(planStreamReconnect({ plan: running, run, attempts: STREAM_RECONNECT_LIMIT }), 'give_up');
+  assert.equal(planStreamReconnect({ plan: workPlan(756, 'failed', 'failed'), run }), 'finish');
+  assert.equal(planStreamReconnect({ plan: running, run: { ...run, status: 'failed' } }), 'finish');
+  assert.equal(planStreamReconnect({ plan: running, run: { ...run, status: 'waiting_user' } }), 'retry');
+});
+
+test('Chat stream reconnect releases the composer instead of retrying forever', () => {
+  const chat = readFileSync(new URL('../pages/Chat.jsx', import.meta.url), 'utf8');
+  assert.match(chat, /planStreamReconnect\(\{ plan: known, run, attempts: reconnectAttempts\.current\.count \}\)/);
+  assert.match(chat, /failTurnRef\.current\(NETWORK_UNSTABLE, \{ reconnectExhausted: true \}\)/);
+  assert.match(chat, /!isTurnPlanTerminal\(knownPlan\) && !reconnectExhausted/);
+  assert.match(chat, /liveRunSettled\(\{ live: scopedLive, runs: visibleRuns, plan: durableLivePlan \}\)/);
 });
