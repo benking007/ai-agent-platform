@@ -29,7 +29,9 @@ import {
   isUserStop,
   keepLiveOnSend,
   liveForFocus,
+  liveRunSettled,
   NETWORK_UNSTABLE,
+  planStreamReconnect,
   presentRunsForFault,
   presentRunsForStop,
   pruneStoppedRuns,
@@ -824,6 +826,7 @@ export default function Chat({ creating = false }) {
   const [planConnectionHint, setPlanConnectionHint] = useState('');
   const [streamReconnect, setStreamReconnect] = useState(0);
   const reconnectTimer = useRef(null);
+  const reconnectAttempts = useRef({ runId: 0, count: 0 });
   const { markFocused, subscribe } = useBotActivity();
 
   const loadBots = useCallback(() => {
@@ -1169,10 +1172,10 @@ export default function Chat({ creating = false }) {
     attachments,
   });
 
-  failTurnRef.current = (message) => {
+  failTurnRef.current = (message, { reconnectExhausted = false } = {}) => {
     const knownPlan = liveRef.current?.turnPlan || turnPlansRef.current?.byRun?.[liveRef.current?.runId]
       || activeTurnPlan(runsRef.current, turnPlansRef.current, focusIdRef.current);
-    if (knownPlan && !isTurnPlanTerminal(knownPlan)) {
+    if (knownPlan && !isTurnPlanTerminal(knownPlan) && !reconnectExhausted) {
       setPlanConnectionHint(language === 'en' ? 'Connection interrupted. The task is still running on the server.' : '连接已中断，后台任务未停止，正在恢复连接。');
       return;
     }
@@ -1437,10 +1440,33 @@ export default function Chat({ creating = false }) {
     let expertMeta = false;
     let sawDone = false;
     let cancelled = false;
+    if (reconnectAttempts.current.runId !== Number(liveRunId)) reconnectAttempts.current = { runId: Number(liveRunId), count: 0 };
+    const finishSettled = (status) => {
+      setPlanConnectionHint('');
+      reconnectAttempts.current = { runId: Number(liveRunId), count: 0 };
+      setLive((prev) => (prev && Number(prev.runId) === Number(liveRunId) && String(prev.botId) === openedBot && !prev.done
+        ? reduceStreamEvent(prev, { kind: 'done', status: String(status || '') })
+        : prev));
+      loadRuns(openedBot).catch(() => {});
+    };
+    const settledStatus = (plan, run) => String(run?.status || plan?.outcome || plan?.phase || '');
     const reconnect = () => {
-      if (cancelled || String(focusIdRef.current) !== openedBot) return;
+      if (cancelled || String(focusIdRef.current) !== openedBot) return true;
       const known = turnPlansRef.current?.byRun?.[liveRunId] || liveRef.current?.turnPlan;
-      if (!known) return false;
+      const run = runsRef.current.find((item) => Number(item?.id) === Number(liveRunId));
+      const next = planStreamReconnect({ plan: known, run, attempts: reconnectAttempts.current.count });
+      if (next === 'fail') return false;
+      if (next === 'finish') {
+        finishSettled(settledStatus(known, run));
+        return true;
+      }
+      if (next === 'give_up') {
+        setPlanConnectionHint('');
+        reconnectAttempts.current = { runId: Number(liveRunId), count: 0 };
+        failTurnRef.current(NETWORK_UNSTABLE, { reconnectExhausted: true });
+        return true;
+      }
+      reconnectAttempts.current = { runId: Number(liveRunId), count: reconnectAttempts.current.count + 1 };
       setPlanConnectionHint(language === 'en' ? 'Connection interrupted. Reconnecting; the server task was not stopped.' : '连接已中断，后台任务未停止，正在恢复连接。');
       clearTimeout(reconnectTimer.current);
       reconnectTimer.current = setTimeout(() => setStreamReconnect((value) => value + 1), 3000);
@@ -1456,6 +1482,10 @@ export default function Chat({ creating = false }) {
           setLive((prev) => prev && Number(prev.runId) === Number(liveRunId) && String(prev.botId) === openedBot
             ? reduceStreamEvent(prev, { kind: 'turn_plan', plan: restored.plan }) : prev);
           if (restored.run) dispatchHistory({ type: 'upsert', botId: openedBot, run: restored.run });
+          if (planStreamReconnect({ plan: restored.plan, run: restored.run }) === 'finish') {
+            finishSettled(settledStatus(restored.plan, restored.run));
+            return 'settled';
+          }
         }
       } catch (err) {
         if (controller.signal.aborted || cancelled) return;
@@ -1470,6 +1500,8 @@ export default function Chat({ creating = false }) {
         if (cancelled || String(focusIdRef.current) !== openedBot) return;
         if (isStoppedRun(stoppedRunsRef.current, liveRunId)) return;
         if (event?.kind === 'done') sawDone = true;
+        // Every connection replays the plan snapshot; only answer-cursor progress proves recovery.
+        if (event?.kind !== 'turn_plan') reconnectAttempts.current = { runId: Number(liveRunId), count: 0 };
         setPlanConnectionHint('');
         if (event?.kind === 'turn_plan') dispatchTurnPlans({ type: 'snapshot', botId: openedBot, runId: liveRunId, plan: event.plan });
         const handoffEvent = event?.kind === 'meta'
@@ -1486,8 +1518,8 @@ export default function Chat({ creating = false }) {
       },
       });
     };
-    open().then(() => {
-      if (cancelled || String(focusIdRef.current) !== openedBot) return;
+    open().then((outcome) => {
+      if (cancelled || String(focusIdRef.current) !== openedBot || outcome === 'settled') return;
       if (shouldFailOpenTurn({
         sawDone,
         aborted: controller.signal.aborted,
@@ -1519,6 +1551,21 @@ export default function Chat({ creating = false }) {
     loadRuns(id).catch(() => {});
     return undefined;
   }, [id, liveDone, liveRunId, loadRuns]);
+
+  // The SSE may never deliver `done` (dropped or stale stream). A terminal
+  // history row or plan is authoritative and must release the composer.
+  const liveSettled = Boolean(scopedLive && !liveDone
+    && liveRunSettled({ live: scopedLive, runs: visibleRuns, plan: durableLivePlan }));
+  useEffect(() => {
+    if (!liveSettled || !liveRunId) return;
+    const run = visibleRuns.find((item) => Number(item?.id) === Number(liveRunId));
+    const status = String(run?.status || durableLivePlan?.outcome || durableLivePlan?.phase || '');
+    const openedBot = String(id || '');
+    setPlanConnectionHint('');
+    setLive((prev) => (prev && Number(prev.runId) === Number(liveRunId) && String(prev.botId) === openedBot && !prev.done
+      ? reduceStreamEvent(prev, { kind: 'done', status })
+      : prev));
+  }, [id, liveSettled, liveRunId]);
 
   // 流结束只说明 SSE 收齐了。历史行还是 running、或这次 tail 被更新的请求作废时，
   // 不能撤直播气泡，否则会闪回「正在思考」和更早的回复。

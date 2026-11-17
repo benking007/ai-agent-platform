@@ -122,6 +122,48 @@ def test_unknown_usage_cannot_release_dynamic_reserve_or_exposure():
     assert budget.snapshot()["unknown_usage_attempts"] == 1
 
 
+def admit(budget, amount, final_projection, *, stage="main"):
+    step = budget.begin_step(stage=stage)
+    ticket = budget.reserve_attempt(step_id=step, input_tokens=amount, max_output_tokens=100,
+        model="synthetic", final_input_tokens=final_projection)
+    budget.settle_attempt(ticket["attempt_id"], {"prompt_tokens": amount, "completion_tokens": 100})
+
+
+def test_run756_research_admission_keeps_room_for_its_own_tool_receipts():
+    budget = ledger()
+    admit(budget, 20000, 30000)
+    admit(budget, 60000, 90000)
+    assert budget.snapshot()["final_growth_reservation"] == 60000
+    # The static rule admitted this step (80K + 130K + 200K <= 512K), after
+    # which another 110K of receipts left no room for the 310K final packet.
+    with pytest.raises(TurnBudgetExceeded, match="token reservation"):
+        budget.reserve_attempt(step_id=budget.begin_step(), input_tokens=130000,
+            max_output_tokens=100, model="synthetic", final_input_tokens=200000)
+    snapshot = budget.snapshot()
+    assert snapshot["final_growth_reservation"] == 110000
+    assert snapshot["final_input_reservation"] == 200000
+    assert snapshot["input_token_exposure"] == 80000
+    budget.reserve_attempt(step_id=budget.begin_step(final=True), input_tokens=200000,
+        max_output_tokens=12000, model="synthetic", final=True)
+    assert budget.snapshot()["input_token_exposure"] == 280000
+
+
+def test_growth_headroom_starts_at_one_final_reply_and_ignores_child_projections():
+    budget = ledger()
+    assert budget.snapshot()["final_growth_reservation"] == 0
+    admit(budget, 5000, 40000, stage="child")
+    admit(budget, 5000, 6000)
+    admit(budget, 5000, 60000, stage="child")
+    assert budget.snapshot()["final_growth_reservation"] == 12000
+    assert budget.snapshot()["final_input_reservation"] == 60000
+    spent(budget, 512000 - 15000 - 60000 - 12000 - 1000)
+    with pytest.raises(TurnBudgetExceeded, match="token reservation"):
+        budget.reserve_attempt(step_id=budget.begin_step(), input_tokens=1001,
+            max_output_tokens=100, model="synthetic", final_input_tokens=1001)
+    budget.reserve_attempt(step_id=budget.begin_step(), input_tokens=1000,
+        max_output_tokens=100, model="synthetic", final_input_tokens=1000)
+
+
 def test_final_attempt_still_cannot_exceed_unchanged_hard_limit():
     budget = ledger()
     spent(budget, 462021)
@@ -338,3 +380,39 @@ class RuntimeBudgetBoundaryTests(unittest.TestCase):
         assert snapshot["stages"]["finalization"]["api_attempts"] == 1
         assert snapshot["input_token_exposure"] == 462021
         assert snapshot["input_token_exposure"] <= 512000
+
+    def test_run756_research_tool_receipts_do_not_strand_the_final_request(self):
+        from unittest.mock import AsyncMock
+        from app.agent_runtime import run_agent
+        from app.mybot_turn_budget import ensure_turn_budget
+        from test_mybot_runtime_budget import _answer, _context, _runtime
+
+        context = _context(user_id=1, bot_id=10, run_id=100, _mybot_work_turn=self.ctrl,
+            _mybot_turn_limits={"input_tokens": 80000, "output_tokens": 262144,
+                                "final_input_tokens": 8000, "final_output_tokens": 12000})
+        budget = ensure_turn_budget(context)
+        requests = []
+        async def provider(_model, messages, **kwargs):
+            requests.append(kwargs.get("tools") is None)
+            if kwargs.get("tools") is None:
+                return {**_answer("<final_answer>600570 已依据取回的财务数据成稿。</final_answer>"), "usage": {}}
+            return {"content": "继续核对", "finish_reason": "tool_calls", "usage": {}, "tool_calls": [
+                {"id": f"read-{len(requests)}", "type": "function",
+                 "function": {"name": "agim_now", "arguments": "{}"}}]}
+        receipt = AsyncMock(return_value=('{"ok":true,"rows":"' + "财务数据" * 7500 + '"}', None))
+        tools = [{"type": "function", "function": {"name": "agim_now", "description": "read",
+                  "parameters": {"type": "object", "properties": {}}}}]
+        with _runtime(provider, tools=tools), patch("app.points.get_balance", return_value=10000), \
+                patch("app.agent_runtime._run_handler", new=receipt):
+            result = asyncio.run(run_agent("mybot_flash", "分析股票 600570", context=context,
+                                          tools_allowlist=["agim_now"], max_iter=12))
+        # Before: the second research step was admitted, its 30K receipt grew
+        # the complete final packet past the remaining allowance, the final
+        # reservation was denied and the run fell back to a failed placeholder.
+        assert requests == [False, True]
+        assert not getattr(result, "deterministic_fallback", False)
+        assert not result.error
+        assert "600570 已依据取回的财务数据成稿" in result.answer
+        snapshot = budget.snapshot()
+        assert snapshot["stages"]["finalization"]["api_attempts"] == 1
+        assert snapshot["input_token_exposure"] <= 80000

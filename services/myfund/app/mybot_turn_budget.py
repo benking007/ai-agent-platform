@@ -161,6 +161,14 @@ class TurnBudget:
         # the original hard allowance. Old ledgers still have the fixed floor.
         return max(self.limits.final_input_tokens, int(state.get("final_input_reservation") or 0))
 
+    def _final_growth_reservation(self, state):
+        # An admitted research step appends its reply and tool receipts to the
+        # final packet only after admission. Keep room for the largest growth
+        # observed between main-stage projections (at least one final reply).
+        if "final_input_reservation" not in state:
+            return 0
+        return max(self.limits.final_output_tokens, int(state.get("final_growth_reservation") or 0))
+
     def begin_step(self, *, stage="main", final=False):
         step_id = "step-" + uuid.uuid4().hex
         def apply(state):
@@ -195,6 +203,13 @@ class TurnBudget:
                 # transaction, including concurrent subtask/fallback attempts.
                 final_reserve = max(final_reserve, amount_in, int(final_input_tokens))
                 state["final_input_reservation"] = final_reserve
+                if state["steps"][step_id]["stage"] == "main":
+                    projected = int(final_input_tokens)
+                    prior = state.get("main_final_projection")
+                    if prior is not None and projected > int(prior):
+                        state["final_growth_reservation"] = max(int(state.get("final_growth_reservation") or 0), projected - int(prior))
+                    state["main_final_projection"] = projected
+                final_reserve += self._final_growth_reservation(state)
             if self._remaining(state, final=final) <= 0:
                 return TurnBudgetExceeded("turn active time/finalization reserve reached")
             # A final-phase context summary is still auxiliary work, not the
@@ -275,7 +290,8 @@ class TurnBudget:
             used_in, used_out = self._exposure(state)
             extensions = state.get("required_extensions", 0)
             threshold = min(1.0, self.limits.soft_fraction + extensions * self.limits.required_extension_fraction)
-            reached = (used_in >= (self.limits.input_tokens - self._final_input_reservation(state)) * threshold
+            final_reserve = self._final_input_reservation(state) + self._final_growth_reservation(state)
+            reached = (used_in >= (self.limits.input_tokens - final_reserve) * threshold
                        or used_out >= (self.limits.output_tokens - self.limits.final_output_tokens) * threshold)
             if not reached:
                 return None
@@ -317,6 +333,7 @@ class TurnBudget:
                     "estimated_cost_exposure": self._cost(used_in, used_out), "price_version": self.limits.price_version,
                     "financial_boundary": "versioned_estimate_not_invoice" if self._cost(0, 0) is not None else "unpriced_token_and_time_caps_only",
                     "finalizing": state["finalizing"], "final_input_reservation": self._final_input_reservation(state),
+                    "final_growth_reservation": self._final_growth_reservation(state),
                     "remaining_seconds": self._remaining(state, final=True),
                     "expires_at": state["expires_at"], "limits": asdict(self.limits)}
         return self._mutate(read)

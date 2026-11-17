@@ -1,5 +1,5 @@
 import { dedupeTaskApprovals, normalizeTaskApproval, splitStructured } from './thread.js';
-import { mergeTurnPlan } from './turnPlan.js';
+import { isTurnPlanTerminal, mergeTurnPlan } from './turnPlan.js';
 
 /** 把 MyBot SSE 收成头像行上的一条思考文案，以及正在生长的回答。peer 投递 / 历史专家卡不在这里铺 token。 */
 
@@ -201,6 +201,36 @@ export function shouldFailOpenTurn({
   return Boolean(closed);
 }
 
+/** V2 断流后按 3 秒间隔续接的上限。超过后交给重试行，不再无限锁着输入条。 */
+export const STREAM_RECONNECT_LIMIT = 8;
+
+// paused / waiting_user 的 WorkTurn 还能续跑，由计划快照重新打开，不算收口。
+const UNSETTLED_RUN = new Set(['running', 'queued', 'paused', 'waiting_user']);
+
+function runSettled(run) {
+  const status = String(run?.status || '');
+  return Boolean(status) && !UNSETTLED_RUN.has(status);
+}
+
+/** 这条 live 对应的回合在服务端已经收口（计划终态或历史行不再在飞），不能再算忙。 */
+export function liveRunSettled({ live, runs, plan } = {}) {
+  const id = Number(live?.runId) || 0;
+  if (!id) return false;
+  if (isTurnPlanTerminal(plan || live.turnPlan)) return true;
+  return runSettled((Array.isArray(runs) ? runs : []).find((run) => Number(run?.id) === id));
+}
+
+/**
+ * V2 断流后的下一步：`finish` 回合已终态，直接收口；`retry` 继续续接；
+ * `give_up` 续接次数用完；`fail` 没有计划（legacy），走原来的重试行。
+ */
+export function planStreamReconnect({ plan, run, attempts = 0, limit = STREAM_RECONNECT_LIMIT } = {}) {
+  if (!plan) return 'fail';
+  if (isTurnPlanTerminal(plan) || runSettled(run)) return 'finish';
+  if (attempts >= limit) return 'give_up';
+  return 'retry';
+}
+
 export function inFlightRunIds(runs) {
   const ids = [];
   (Array.isArray(runs) ? runs : []).forEach((run) => {
@@ -346,7 +376,8 @@ export function focusedRunView({
     scoped
     && !scoped.done
     && !isHandoffExecution(scoped.execution)
-    && !stalled.has(Number(scoped.runId)),
+    && !stalled.has(Number(scoped.runId))
+    && !liveRunSettled({ live: scoped, runs: visibleRuns }),
   );
   const sendingHere = Boolean(sending)
     && sendingBotId != null
