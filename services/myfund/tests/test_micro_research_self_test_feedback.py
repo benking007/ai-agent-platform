@@ -10,7 +10,16 @@ from app import micro_research_tools as mt
 from app import micro_research_validation as mv
 from app.micro_research_validation import MicroPolicyError
 
-from test_micro_research_tools import HTML, MANIFEST, REFRESH_CHECK
+MANIFEST = {"schema_version":1,"title":"行情面板","summary":"公开行情","entry":"index.html","layout":{"mode":"adaptive"},"permissions":["quote","basic_analysis"]}
+HTML = '''<!doctype html><html lang="zh"><head><title>行情面板</title><style>
+body{margin:0;padding:20px;font:16px Georgia,serif;background:white;box-sizing:border-box}
+button{min-height:40px;background:#F31549;color:white;border:0;border-radius:12px;padding:8px 20px}
+</style></head><body><h1>行情面板</h1><p id="price">等待加载</p>
+<button data-primary id="refresh">刷新行情</button><script>
+async function refresh(){const q=await invstbotMicro.quote({symbol:'600036',market:'CN'});document.querySelector('#price').textContent=Number(q.quote.price).toFixed(2)}
+document.querySelector('#refresh').addEventListener('click',refresh);refresh();</script></body></html>'''
+REFRESH_CHECK = {"selector": "#price", "text_contains": "40.10",
+                 "after": {"action": "click", "selector": "#refresh"}}
 
 
 def call(ws, name, **args):
