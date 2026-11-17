@@ -2,11 +2,14 @@
 import asyncio
 import json
 from pathlib import Path
+import sys
 from unittest.mock import AsyncMock,Mock,patch
 
 from fastapi import Depends,FastAPI,HTTPException
 import httpx
 import pytest
+
+sys.path.insert(0,str(Path(__file__).resolve().parents[2]/"invstbot"))
 
 from app import config,service_role
 from app.auth import create_token,get_current_user

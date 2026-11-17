@@ -127,6 +127,10 @@ jobs:
           mapfile -t keep < <(find tests app/tests -name 'test_*.py' | sort \
             | grep -vxF -f <(grep -v '^#' tests/ci_exclude.txt))
           ./run_tests.sh "${keep[@]}" 2>&1 | tee "$LOG_DIR/run-tests.log"
+      # Agim gateway 测试依赖与 pytest-asyncio 只给下面的 socket-only / pytest 步骤用，装在主套件之后。
+      - name: Install gateway test dependencies
+        if: ${{ !cancelled() }}
+        run: .venv/bin/pip install -r ../invstbot/requirements-gateway.txt pytest-asyncio==1.5.0
 
       # 这几组 opt-in 用例只接受 /private/tmp/<前缀>.*/ 下的 socket-only 一次性实例。
       - name: Start socket-only MySQL 8.0.30 instances
@@ -150,7 +154,24 @@ jobs:
             tests/test_mybot_research_mysql.py \
             tests/test_mybot_turn_mysql.py \
             tests/test_mybot_model_policy_mysql.py \
-            tests/test_micro_research_mysql.py 2>&1 | tee "$LOG_DIR/socket-tests.log"
+            tests/test_micro_research_mysql.py \
+            tests/test_agim_model_ledger_mysql.py \
+            tests/test_service_roles_mysql.py \
+            tests/test_mybot_harness_binding_mysql.py 2>&1 | tee "$LOG_DIR/socket-tests.log"
+
+      # pytest 风格（模块级函数 / fixture）的用例 unittest 收集不到，单独用 pytest 跑；均为隔离 SQLite。
+      - name: pytest-style modules
+        if: ${{ !cancelled() }}
+        env:
+          DB_ENGINE: sqlite
+          MYFUND_SCHEDULER_ENABLED: "0"
+          JWT_SECRET: myfund-test-only-hmac-secret-never-use-in-production
+        run: |
+          set -o pipefail
+          for f in tests/test_mybot_turn_dynamic_budget.py tests/test_agim_model_ledger.py tests/test_service_roles.py; do
+            .venv/bin/python -m pytest -rA -p no:cacheprovider "$f" 2>&1 | tee -a "$LOG_DIR/pytest-style.log" || rc=1
+          done
+          exit ${rc:-0}
 
       - name: Summary
         if: ${{ always() }}

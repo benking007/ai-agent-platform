@@ -151,7 +151,7 @@ for f in "${files[@]}"; do
     failed=$((failed + 1))
   else
     elapsed=$(( $(date +%s) - mod_start ))
-    echo "OK:   $mod  ${elapsed}s"
+    echo "OK:   $mod  ${elapsed}s  $(grep -E '^Ran [0-9]+ tests?' /tmp/myfund-test-$$.log | tail -1 | cut -d' ' -f2) tests $(grep -oE 'skipped=[0-9]+' /tmp/myfund-test-$$.log | tail -1)"
   fi
 done
 rm -f /tmp/myfund-test-$$.log
