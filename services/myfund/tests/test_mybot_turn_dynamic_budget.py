@@ -3,11 +3,15 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import os
+import sys
 import threading
 import unittest
 from unittest.mock import patch
 
 import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from app.mybot_turn_budget import TurnBudget, TurnBudgetExceeded, TurnBudgetLimits, metered_completion
 from app.mybot_request_context import MybotRequestContext

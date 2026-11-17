@@ -1,10 +1,12 @@
 """Real socket-only disposable MySQL queue and cross-process-role locking."""
 from concurrent.futures import ThreadPoolExecutor
 import os
+import sys
 from unittest.mock import patch
 import unittest
 
-import test_mybot_research_mysql as mysql
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import test_mybot_research_mysql as mysql  # noqa: E402
 from app.service_commands import command_schema,enqueue_http,owned_command,_claim,_finish
 from app.control_process import ControlProcessLock
 

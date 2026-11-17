@@ -10,7 +10,8 @@ import unittest
 import uuid
 from unittest.mock import patch
 
-import test_mybot_research_mysql as mysql_fixture
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import test_mybot_research_mysql as mysql_fixture  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "invstbot"))
 
