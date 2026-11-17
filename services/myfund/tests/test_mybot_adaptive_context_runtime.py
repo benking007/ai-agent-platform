@@ -194,7 +194,8 @@ def test_delegated_child_final_handoff_cannot_unlock_shared_turn_final_reserve()
     assert len(provider_calls) == len(compact_calls) == 2
     assert all(not call["global_final"] for call in compact_calls)
     assert compact_calls[-1]["rounds"] == 1
-    assert compact_calls[-1]["remaining"] == {"input_tokens": 79000, "output_tokens": 7990}
+    # 100K - 1K used - 20K final reserve - 2K growth headroom for the parent final.
+    assert compact_calls[-1]["remaining"] == {"input_tokens": 77000, "output_tokens": 7990}
     assert not result.error and json.loads(result.answer)["status"] == "partial"
     assert not ledger.snapshot()["finalizing"]
     assert all(not attempt["final"] for attempt in ledger._state["attempts"].values())
