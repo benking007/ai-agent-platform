@@ -20,7 +20,7 @@ from .llm import LLMError, chat_completion
 from .micro_research_billing import gate_generation, refund_generation, settle_generation
 from .micro_research_recovery import (
     MAX_TRANSIENT_RETRIES, ObligationLedger, await_active,
-    bounded_failure_evidence, obligation_identity, retryable_model_error,
+    bounded_failure_evidence, retryable_model_error,
 )
 from .micro_research_browser_pool import POOL_ERRORS, pool_failure
 from .micro_research_observability import StageClock
@@ -32,22 +32,10 @@ logger = logging.getLogger(__name__)
 
 from .micro_research_prompt import SYSTEM_PROMPT
 
-_CHECK_TOOLS = {"invstbot_test", "invstbot_visual_qa", "invstbot_business_acceptance"}
-_SEAL_TOOL = "invstbot_micro_candidate"
-_REVISE_TOOL = "invstbot_revise_acceptance"
-_TURN_WITHOUT_TOOLS = (
-    "这一轮没有调用工具。服务器不会因此跑页面、视觉或业务验收，也不会记一次修复。"
-    "请调用 invstbot_test、invstbot_visual_qa、invstbot_business_acceptance；"
-    "覆盖不足时用 invstbot_revise_acceptance 补用例（不计入修复）；"
-    "三项都通过后再调用 invstbot_micro_candidate 封存。"
-)
-
-# Shown once. The same unverified gap set on the next round stops the run.
-_STRUCTURAL_ACCEPTANCE_FEEDBACK = (
-    "业务验收仍是未验证，而且是同一组缺口。请补上场景专属断言："
-    "空数据、缺字段、上游失败各自要有自己的提示；"
-    "慢请求必须在初始阶段断言加载状态。"
-    "只改样式不算修复。\n"
+from .micro_research_harness_core import (
+    CHECK_TOOLS as _CHECK_TOOLS, SEAL_TOOL as _SEAL_TOOL, REVISE_TOOL as _REVISE_TOOL,
+    HarnessTurn, filter_model_tools, legacy_plan_refusal, revise_advice, seal_contracts,
+    apply_seal_failure,
 )
 
 
@@ -437,7 +425,10 @@ def opening_user_message(app_prompt: str, run: dict, *, history: list[dict] | No
     if not meta:
         return instruction
     version = meta.get("base_version")
-    where = "已通过自测的私有候选" if meta.get("base_run_id") else "最近保存的版本"
+    if meta.get("failure_baseline"):
+        where = "上次未通过、但仍可修改的草稿"
+    else:
+        where = "已通过自测的私有候选" if meta.get("base_run_id") else "最近保存的版本"
     if type(version) is int and version > 0:
         where = f"最近保存的版本（版本 {version}）"
     origin = str(app_prompt or "").strip() or "（无）"
@@ -480,7 +471,12 @@ def _telemetry_sink(clock: StageClock):
 
 
 async def generate_app(user_id: int, app_id: str, run_id: str) -> None:
-    """Run (or resume) one coding session as a ``microapp_build`` harness run."""
+    """Run (or resume) one coding session on the DeepSeek harness core.
+
+    The core owns plan, tools, check, revise and artifact. This function still
+    owns the model transport, the budget and the product run. A run already
+    bound to the native runtime is refused here so it is not generated twice.
+    """
     from . import micro_research_store as store
     from .mybot_internal import native_micro_bound
     from .db import get_conn
@@ -556,6 +552,7 @@ async def _generate_claimed_app(user_id: int, app_id: str, run_id: str, claim: d
         loaded = run.get("progress") if isinstance(run.get("progress"), list) else []
         loaded_meta = loaded[0] if loaded and isinstance(loaded[0], dict) else {}
         prepare = {"stage": "prepare", "message": "准备生成", "limits": limits.to_dict()}
+        prepare["phase"] = "revise" if loaded_meta.get("mode") == "continue" else "plan"
         if loaded_meta.get("mode") == "continue":
             prepare["message"] = "准备继续修改"
             prepare["mode"] = "continue"
@@ -628,6 +625,7 @@ async def _generate_claimed_app(user_id: int, app_id: str, run_id: str, claim: d
                                    "在页面、视觉和业务验收都对得上当前文件后封存。封存失败才记一次修复。不保存、不发布。", {}, []))
             from .micro_research_coding_library import MICRO_CODING_LIBRARY_TOOL
             tools.extend([MICRO_CODING_LIBRARY_TOOL, SESSION_STATE_TOOL])
+            tools = filter_model_tools(tools)
             base_hashes = session_state.get("base_hashes")
             recent = None
             if continuing:
@@ -758,9 +756,12 @@ async def _generate_claimed_app(user_id: int, app_id: str, run_id: str, claim: d
                                 messages = expanded
 
             await checkpoint()
+            turn = HarnessTurn(ledger)
             while calls_used < limits.max_calls or seal_pending:
-                ledger.begin_turn()
+                turn.open()
                 resumed_seal = seal_pending
+                if resumed_seal:
+                    turn.request_seal()
                 await require_active()
                 # Character budget counts serialized history. Full HTML kept in
                 # every prior tool call is what trips it while tokens stay low.
@@ -805,7 +806,7 @@ async def _generate_claimed_app(user_id: int, app_id: str, run_id: str, claim: d
                     message = "正在修复自测问题"
                 if resumed_seal:
                     stage, message = "testing", "正在重新验证已封存的检查"
-                track({"stage": stage, "step": min(calls_used + 1, limits.max_calls), "max_steps": limits.max_calls, "message": message})
+                track({"stage": stage, "phase": turn.phase, "step": min(calls_used + 1, limits.max_calls), "max_steps": limits.max_calls, "message": message})
                 await persist_run(progress=progress_tail(), usage=usage)
                 try:
                     if resumed_seal:
@@ -838,9 +839,6 @@ async def _generate_claimed_app(user_id: int, app_id: str, run_id: str, claim: d
                 if not resumed_seal:
                     messages.append(message)
                 inspected_before = continuing and workspace.edit_inspected
-                needs_recovery = False
-                seal_requested = False
-                observed_slots = set()
                 for call in calls:
                     await require_active()
                     function = call.get("function") or {}
@@ -863,8 +861,11 @@ async def _generate_claimed_app(user_id: int, app_id: str, run_id: str, claim: d
                                                                           verified_sources=workspace.verified_sources),
                                       "message": "验收计划已登记，未验证或不支持的数据需求不能算作通过。"}
                             await audit({"tool": name, "status": "accepted"})
-                        elif not requirements_planned and name in {"invstbot_write_file", "invstbot_edit_file", "invstbot_test", "invstbot_visual_qa", "invstbot_bash", "invstbot_business_acceptance", _REVISE_TOOL, _SEAL_TOOL}:
-                            result = {"ok": False, "error": "submit_structured_requirements_before_coding"}
+                        elif (refusal := legacy_plan_refusal(
+                                name, requirements_planned=requirements_planned, continuing=continuing,
+                                inspected=inspected_before,
+                                plan_accepted=plan_before is not None and workspace.edit_plan == plan_before)):
+                            result = refusal
                         elif name == _REVISE_TOOL:
                             result = workspace.revise_acceptance(arguments.get("cases"))
                         elif name == "invstbot_business_acceptance":
@@ -875,16 +876,10 @@ async def _generate_claimed_app(user_id: int, app_id: str, run_id: str, claim: d
                             if infrastructure := pool_failure(result):
                                 raise RuntimeError(infrastructure)
                         elif name == _SEAL_TOOL:
-                            seal_requested = True
+                            turn.request_seal()
                             result = {"ok": True, "seal_requested": True}
                         elif continuing and name == "invstbot_edit_history":
                             result = await asyncio.to_thread(_edit_history, user_id, app_id, arguments)
-                        elif continuing and name == "invstbot_plan_edit" and not inspected_before:
-                            result = {"ok": False, "error": "read_saved_files_and_wait_for_results_before_planning"}
-                        elif continuing and name == "invstbot_edit_file" and (
-                            plan_before is None or workspace.edit_plan != plan_before
-                        ):
-                            result = {"ok": False, "error": "submit_edit_plan_and_wait_for_acceptance_before_editing"}
                         else:
                             result = await active(_dispatch(workspace, name, arguments))
                             if infrastructure := pool_failure(result):
@@ -916,39 +911,16 @@ async def _generate_claimed_app(user_id: int, app_id: str, run_id: str, claim: d
                     messages.append({"role": "tool", "tool_call_id": call["id"], "content": shown})
                     if isinstance(result, dict) and name in _CHECK_TOOLS:
                         stamp = result.get("fingerprint") or await asyncio.to_thread(workspace.snapshot_fingerprint)
-                        if name == "invstbot_test":
-                            identity = obligation_identity(slot="policy", fingerprint=stamp, test_errors=result.get("errors"))
-                        elif name == "invstbot_visual_qa":
-                            identity = obligation_identity(slot="policy", fingerprint=stamp, visual_errors=result.get("errors"))
-                        else:
-                            identity = obligation_identity(slot="acceptance", fingerprint=stamp,
-                                                          business_errors=result.get("errors"), unverified=result.get("unverified"))
                         report = {"status": "failed" if result.get("ok") is False else report.get("status", "failed"),
                                   "test": workspace._reports.get("test"), "visual_qa": workspace._reports.get("visual_qa"),
                                   "requirements": workspace.requirements, "acceptance_suite": workspace.acceptance_suite,
                                   "business_acceptance": workspace._reports.get("business_acceptance") or {}}
-                        if result.get("ok") is True:
-                            ledger.observe({**identity, "present": False, "failure": {}})
-                        elif identity["present"]:
-                            observed_slots.add(identity["slot"])
-                            recovery = ledger.observe(identity)
-                            if recovery:
-                                needs_recovery = True
-                            if ledger.exceeded(limits.max_repairs):
-                                raise RuntimeError("self_test_failed")
-                    elif isinstance(result, dict) and result.get("ok") is False and name != _REVISE_TOOL:
-                        # Tool failures keep their own slot. A page edit does not
-                        # reset an acceptance-gap streak, and the fingerprint is
-                        # not the identity.
-                        identity = obligation_identity(slot="tool", tool=name,
-                                                      error=result.get("error") or result.get("policy_reason"))
-                        recovery = ledger.observe(identity)
-                        if recovery:
-                            needs_recovery = True
-                if resumed_seal:
-                    seal_requested = True
-                if calls and not seal_requested:
-                    if needs_recovery:
+                    else:
+                        stamp = None
+                    turn.pre_execute(name)
+                    turn.record(name, result, fingerprint=stamp, max_repairs=limits.max_repairs)
+                if calls and not turn.seal_requested:
+                    if turn.needs_recovery:
                         messages.append({"role": "user", "content": "相同操作连续失败且没有进展。请先读取相关文件、核对工具和数据能力，改变方案；继续重复将停止本次生成。"})
                     if continuing and workspace.edit_plan != plan_before:
                         prepare["edit_plan"] = workspace.edit_plan
@@ -956,9 +928,9 @@ async def _generate_claimed_app(user_id: int, app_id: str, run_id: str, claim: d
                         await persist_run(progress=progress_tail())
                     await checkpoint()
                     continue
-                if not seal_requested:
+                if not turn.seal_requested:
                     # Talking is finished. That is not a repair and it does not run the gates.
-                    messages.append({"role": "user", "content": _TURN_WITHOUT_TOOLS})
+                    messages.append({"role": "user", "content": turn.close_without_tools()})
                     await checkpoint()
                     continue
                 completion_summary = str(response.get("content") or completion_summary).strip()[:320]
@@ -1059,43 +1031,16 @@ async def _generate_claimed_app(user_id: int, app_id: str, run_id: str, claim: d
                         fingerprint = (await asyncio.to_thread(workspace.read_package))["fingerprint"]
                     except (ValueError, OSError):
                         fingerprint = "invalid_package"
-                    policy_identity = obligation_identity(
-                        slot="policy", fingerprint=fingerprint,
-                        test_errors=test.get("errors") if isinstance(test, dict) else ["not_run"],
-                        visual_errors=visual.get("errors") if isinstance(visual, dict) else ["not_run"])
-                    acceptance_identity = obligation_identity(
-                        slot="acceptance", fingerprint=fingerprint,
-                        business_errors=business.get("errors") if isinstance(business, dict) else None,
-                        unverified=business.get("unverified") if isinstance(business, dict) else None)
-                    failed_slots = []
-                    if not (isinstance(test, dict) and test.get("ok") is True and isinstance(visual, dict) and visual.get("ok") is True):
-                        failed_slots.append("policy")
-                    if not (isinstance(business, dict) and business.get("ok") is True):
-                        failed_slots.append("acceptance")
-                    if not failed_slots:
-                        failed_slots.append("policy")
                     # Explicit seal failure counts once per contract. Slots already
                     # observed in this turn are not observed again, so the same
                     # gap is not stopped on its first sighting.
-                    ledger.note_seal_failure(failed_slots)
-                    recovery = None
-                    for identity in (policy_identity, acceptance_identity):
-                        if identity["slot"] in observed_slots or not identity["present"]:
-                            continue
-                        try:
-                            recovery = ledger.observe(identity, count_repeat=False) or recovery
-                        except RuntimeError:
-                            if ledger.exceeded(limits.max_repairs):
-                                raise RuntimeError("self_test_failed") from None
-                            raise
-                    if ledger.exceeded(limits.max_repairs):
-                        raise RuntimeError("self_test_failed")
-                    if acceptance_identity["present"] and acceptance_identity["stop_at"] == 2:
-                        advice = _STRUCTURAL_ACCEPTANCE_FEEDBACK
-                    elif recovery:
-                        advice = "相同产物已连续验收失败，请改变修复思路：先读取失败涉及的代码与数据契约，避免原样重复提交。\n"
-                    else:
-                        advice = ""
+                    _policy, acceptance_identity, failed_slots = seal_contracts(
+                        fingerprint, test, visual, business, missing_page_errors=True)
+                    recovery = apply_seal_failure(
+                        ledger, _policy, acceptance_identity, failed_slots,
+                        skip_slots=turn.observed_slots, max_repairs=limits.max_repairs, fold_no_progress=True)
+                    advice = revise_advice(acceptance_identity, recovery)
+                    turn.begin_revise()
                     feedback = {"status": "failed", "test": test, "visual_qa": visual,
                                 "business_acceptance": {key: business.get(key) for key in ("status", "errors", "unverified", "results")},
                                 "visual_review": visual_review}

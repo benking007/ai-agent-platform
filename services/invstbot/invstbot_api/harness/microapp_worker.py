@@ -53,16 +53,26 @@ class MicroAppDomain:
             _release(conn,row['turn'],phase,phase);_event(conn,row['turn'],'turn.'+phase,{'reason_code':reason})
         if row['micro'] and row['micro']['status'] in {'queued','running'}:
             status='stopped' if cancelled else 'failed'
+            seed_report=None
+            keep_session_files=False
             if product in CONTINUATION_ERRORS:
-                seed_report=self._failure_baseline_report(conn,row)
-                if seed_report is not None:
-                    conn.execute("UPDATE micro_research_run SET status=?,error=?,self_test=?,updated_at=? WHERE id=?",
-                        (status,product,json.dumps(seed_report,ensure_ascii=False),format_utc_storage(),row['micro_run_id']))
-                else:
-                    conn.execute("UPDATE micro_research_run SET status=?,error=?,updated_at=? WHERE id=?",(status,product,format_utc_storage(),row['micro_run_id']))
+                try:
+                    seed_report=self._failure_baseline_report(conn,row)
+                except (TypeError, ValueError, OSError):
+                    seed_report=None
+                    keep_session_files=True
+            if seed_report is not None:
+                conn.execute("UPDATE micro_research_run SET status=?,error=?,self_test=?,updated_at=? WHERE id=?",
+                    (status,product,json.dumps(seed_report,ensure_ascii=False),format_utc_storage(),row['micro_run_id']))
+                try:
+                    from app.micro_research_store import _materialize_failure_package
+                    _materialize_failure_package(row['micro']['workspace'], seed_report['continuation']['files'])
+                except OSError:
+                    keep_session_files=True
             else:
                 conn.execute("UPDATE micro_research_run SET status=?,error=?,updated_at=? WHERE id=?",(status,product,format_utc_storage(),row['micro_run_id']))
-            purge_terminal_session(conn,row['micro_run_id'],status)
+            if not keep_session_files:
+                purge_terminal_session(conn,row['micro_run_id'],status)
         conn.execute('UPDATE invstbot_microapp_run SET status=?,error_code=?,updated_at=? WHERE root_run_id=? AND status IN (?,?,?,?)',
             (phase,reason,format_utc_storage(),root_run_id,'queued','running','validating','interrupted'))
         ModelAttemptLedger().release_final_hold(row['user_id'],row['execution_bot_id'],root_run_id)
@@ -70,8 +80,8 @@ class MicroAppDomain:
     @staticmethod
     def _failure_baseline_report(conn,row):
         """Keep the two files and the gap set before the session body is purged."""
-        from app.micro_research_recovery import continuation_baseline, with_continuation
-        files,report,requirements=None,{},None
+        from app.micro_research_recovery import continuation_baseline, with_continuation, workspace_package_files
+        files,report,requirements,acceptance_suite=None,{},None,None
         workspace=conn.execute('SELECT files_json,reports_json,state_json FROM invstbot_micro_workspace WHERE root_run_id=?',(row['root_run_id'],)).fetchone()
         if workspace:
             files=json.loads(workspace['files_json'])
@@ -79,12 +89,25 @@ class MicroAppDomain:
             state=json.loads(workspace['state_json'])
             requirements=state.get('requirements') if isinstance(state,dict) else None
             suite={'schema_version':1,'cases':requirements['acceptance']} if isinstance(requirements,dict) and isinstance(requirements.get('acceptance'),list) else None
+            if isinstance(state,dict) and isinstance(state.get('acceptance_suite'),dict):
+                suite=state['acceptance_suite']
+            acceptance_suite=suite
             report={'business_acceptance':reports.get('business_acceptance') if isinstance(reports,dict) else None,
                     'requirements':requirements,'acceptance_suite':suite}
-        if not isinstance(files,dict) and row.get('session') and row['session'].get('files'):
-            raw=row['session']['files']
-            files=json.loads(raw) if isinstance(raw,str) else raw
-        seed=continuation_baseline(files=files or {},report=report,requirements=requirements)
+        session_files=None
+        disk=None
+        if row.get('session'):
+            raw=row['session'].get('files')
+            if raw:
+                session_files=json.loads(raw) if isinstance(raw,str) else raw
+            disk=workspace_package_files(row['session'].get('workspace'))
+        seed=None
+        for candidate in (files, disk, session_files):
+            if not isinstance(candidate, dict):
+                continue
+            seed=continuation_baseline(files=candidate,report=report,requirements=requirements,acceptance_suite=acceptance_suite)
+            if seed:
+                break
         if not seed:return None
         return with_continuation(report,seed)
 

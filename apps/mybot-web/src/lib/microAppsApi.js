@@ -105,9 +105,20 @@ export function microRunIsContinue(run) {
   const head = Array.isArray(progress) ? progress[0] : null;
   return head?.mode === 'continue';
 }
-export function microGenerationBody(text, { continueEdit = false, baseRunId, baseVersion } = {}) {
+export function microFailureDraft(run) {
+  const seed = run?.self_test?.continuation;
+  if (run?.status !== 'failed' || !seed || seed.kind !== 'failure_baseline' || seed.passed !== false) return null;
+  const files = seed.files;
+  if (!files || typeof files['index.html'] !== 'string' || !files['index.html'] || typeof files['manifest.json'] !== 'string' || !files['manifest.json']) return null;
+  return seed;
+}
+export function microGenerationBody(text, { continueEdit = false, baseRunId, baseVersion, restart = false } = {}) {
   const value = String(text ?? '').trim();
   if (!value) return null;
+  if (restart) {
+    if (continueEdit) return null;
+    return { prompt: value, restart: true };
+  }
   if (!continueEdit) return { prompt: value };
   if (baseRunId && baseVersion) throw new TypeError('Choose one edit base');
   return { instruction: value, ...(baseRunId ? { base_run_id: baseRunId } : {}), ...(baseVersion ? { base_version: baseVersion } : {}) };

@@ -1,8 +1,11 @@
-"""Durable two-file micro-app tools; the native harness owns every model call.
+"""Durable two-file micro-app tools.
 
-No generated code runs in this process. Files are staged in a private disposable
-copy and committed as bounded SQL state only after both root and Domain fences
-pass. Candidate/test reports are produced here, never accepted from tool args.
+Plan, check, revise and artifact decisions come from the shared DeepSeek
+harness core. This module still transports those calls for a run that was
+admitted to the native runtime. No generated code runs in this process.
+Files are staged in a private disposable copy and committed as bounded SQL
+state only after both root and Domain fences pass. Candidate/test reports
+are produced here, never accepted from tool args.
 """
 from __future__ import annotations
 import asyncio
@@ -89,7 +92,8 @@ def microapp_capabilities(*,edit_only=False,search=None):
     ])
     if search_configured() if search is None else search:
         items.append({**_schema(TOOL_NAME,TOOL_DESCRIPTION),'parameters':copy.deepcopy(TOOL_PARAMETERS)})
-    return items
+    from app.micro_research_harness_core import filter_model_tools
+    return filter_model_tools(items)
 
 
 def search_resource():
@@ -241,12 +245,8 @@ class MicroappTools:
 
     @staticmethod
     def _check_identity(name,result,fingerprint):
-        from app.micro_research_recovery import obligation_identity
-        if name=='invstbot_test':
-            return obligation_identity(slot='policy',fingerprint=fingerprint,test_errors=result.get('errors'))
-        if name=='invstbot_visual_qa':
-            return obligation_identity(slot='policy',fingerprint=fingerprint,visual_errors=result.get('errors'))
-        return obligation_identity(slot='acceptance',fingerprint=fingerprint,business_errors=result.get('errors'),unverified=result.get('unverified'))
+        from app.micro_research_harness_core import check_identity
+        return check_identity(name,result,fingerprint)
 
     @staticmethod
     def _stop_for(ledger,control,name,max_repairs):
@@ -273,13 +273,11 @@ class MicroappTools:
             control['stop']={'code':'MICRO_BROWSER_INFRA','product_error':'browser_pool_exhausted' if infra=='browser_pool_exhausted' else 'browser_unavailable','detail':infra,'tool':name}
             return {'ok':False,'error':'browser_infrastructure_unavailable','infra':True,'detail':infra,'build_stopped':True,'reason_code':'MICRO_BROWSER_INFRA','message':_INFRA_MESSAGE}
         if name not in _CHECKS or ('errors' not in result and 'unverified' not in result):return result
+        from app.micro_research_harness_core import apply_check, check_identity
         ledger=cls._ledger(control)
-        identity=cls._check_identity(name,result,fingerprint)
+        identity=check_identity(name,result,fingerprint)
         try:
-            if result.get('ok') is not False:
-                ledger.observe({**identity,'present':False,'failure':{}})
-            elif identity['present']:
-                ledger.observe(identity)
+            identity,_advice=apply_check(ledger,name,result,fingerprint,clear_on_not_false=True)
         except RuntimeError as exc:
             if str(exc)=='generation_no_progress':
                 control['stop']={'code':'MICRO_NO_PROGRESS','product_error':'generation_no_progress','detail':str(ledger._guards[identity['slot']]._repeats),'tool':name}
@@ -292,20 +290,13 @@ class MicroappTools:
     @classmethod
     def _observe_seal(cls,result,fingerprint,control,max_repairs,workspace):
         """An explicit seal failure records one repair per failed contract."""
+        from app.micro_research_harness_core import apply_seal_failure, seal_contracts
         ledger=cls._ledger(control)
         reports=getattr(workspace,'_reports',{}) or {}
         test,visual,business=reports.get('test') or {},reports.get('visual_qa') or {},reports.get('business_acceptance') or {}
-        from app.micro_research_recovery import obligation_identity
-        policy=obligation_identity(slot='policy',fingerprint=fingerprint,test_errors=test.get('errors'),visual_errors=visual.get('errors'))
-        acceptance=obligation_identity(slot='acceptance',fingerprint=fingerprint,business_errors=business.get('errors'),unverified=business.get('unverified'))
-        slots=[]
-        if test.get('ok') is not True or visual.get('ok') is not True:slots.append('policy')
-        if business.get('ok') is not True:slots.append('acceptance')
-        if not slots:slots.append('policy')
-        ledger.note_seal_failure(slots)
+        policy,acceptance,slots=seal_contracts(fingerprint,test,visual,business)
         try:
-            for identity in (policy,acceptance):
-                if identity['present']:ledger.observe(identity,count_repeat=False)
+            apply_seal_failure(ledger,policy,acceptance,slots)
         except RuntimeError as exc:
             if str(exc)=='generation_no_progress':
                 control['stop']={'code':'MICRO_NO_PROGRESS','product_error':'generation_no_progress','detail':'seal','tool':'invstbot_micro_candidate'}
@@ -313,16 +304,16 @@ class MicroappTools:
                 raise
         if not control.get('stop'):
             cls._stop_for(ledger,control,'invstbot_micro_candidate',max_repairs)
-        return cls._finish_observe(ledger,control,'invstbot_micro_candidate',max_repairs,result,acceptance if acceptance['present'] else policy)
+        identity=acceptance if acceptance['present'] else policy
+        return cls._finish_observe(ledger,control,'invstbot_micro_candidate',max_repairs,result,identity)
 
     @classmethod
     def _observe_tool(cls,name,result,control):
         """Tool failures use their own slot and do not clear an acceptance streak."""
-        from app.micro_research_recovery import obligation_identity
+        from app.micro_research_harness_core import apply_tool_failure
         ledger=cls._ledger(control)
-        identity=obligation_identity(slot='tool',tool=name,error=result.get('error') or result.get('policy_reason'))
         try:
-            ledger.observe(identity)
+            apply_tool_failure(ledger,name,result.get('error') or result.get('policy_reason'))
         except RuntimeError as exc:
             if str(exc)!='generation_no_progress':
                 raise
@@ -344,8 +335,10 @@ class MicroappTools:
     async def _dispatch(self,claims,call,domain,workspace,control):
         name,args,step=call['tool'],call['arguments'],call['model_step_id']
         if control.get('stop'):raise MicroPolicyError('micro_build_stopped:'+control['stop']['code'])
-        if name in _CODING and (not control['requirements_step'] or control['requirements_step']==step):
-            raise MicroPolicyError('submit_structured_requirements_and_wait_before_coding')
+        from app.micro_research_harness_core import native_plan_error
+        ready=bool(control['requirements_step']) and control['requirements_step']!=step
+        if plan_error:=native_plan_error(name,requirements_ready=ready,coding=name in _CODING):
+            raise MicroPolicyError(plan_error)
         if name=='invstbot_plan_requirements':
             spec=normalize_requirements(args,original_request=str(domain['micro']['prompt']))
             workspace.set_requirements(spec);control['requirements_step']=step
