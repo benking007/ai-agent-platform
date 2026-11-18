@@ -117,6 +117,11 @@ export function microGenerationBody(text, { continueEdit = false, baseRunId, bas
   return { instruction: value, ...(baseRunId ? { base_run_id: baseRunId } : {}), ...(baseVersion ? { base_version: baseVersion } : {}) };
 }
 
+/** Heading under a failed run. No validating package must not claim a draft was kept. */
+export function microFailedIntro(run, copy) {
+  if (run?.status !== 'failed') return '';
+  return microFailureDraft(run) ? copy.failedBody : copy.failureDraftEmpty;
+}
 /** A failed run's validating package. Passed candidates and saved versions are separate. */
 export function microFailureDraft(run) {
   const seed = run?.self_test?.continuation;

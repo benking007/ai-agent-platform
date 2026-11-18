@@ -328,7 +328,7 @@ class MicroWorkspace:
         except MicroPolicyError as exc:
             report = {"schema_version": 1, "scope": "deterministic_browser", "fingerprint": self.snapshot_fingerprint(),
                       "suite": self.acceptance_suite, "sources": [], "status": "failed", "ok": False,
-                      "results": [], "errors": [str(exc)], "unverified": []}
+                      "stage": "contract", "results": [], "errors": [str(exc)], "unverified": []}
             self._reports["business_acceptance"] = report
             return report
         fingerprint = package["fingerprint"]

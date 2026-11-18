@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { microAppsApi, microCanResume, microCandidateRun, microEditorState, microFailureDraft, microGenerationBody, microHasVersion, microIsGenerating, microPassed, microPublishedVersion, microRunIsContinue, microShareUrl } from './microAppsApi.js';
+import { microAppsApi, microCanResume, microCandidateRun, microEditorState, microFailedIntro, microFailureDraft, microGenerationBody, microHasVersion, microIsGenerating, microPassed, microPublishedVersion, microRunIsContinue, microShareUrl } from './microAppsApi.js';
 import { microCopy, microErrorMessage } from '../features/microResearch/copy.js';
 
 async function withFetch(handler, run) {
@@ -199,6 +199,10 @@ test('continue edit submits an instruction for the same app and does not look li
   const draft = { status: 'failed', self_test: { continuation: { kind: 'failure_baseline', passed: false, files: { 'index.html': '<p>公开行情</p>', 'manifest.json': '{}' }, gaps: [{ id: 'price_slow', reason: 'slow_loading_assertion_required' }] } } };
   assert.equal(microFailureDraft(draft).gaps[0].id, 'price_slow');
   assert.equal(microFailureDraft({ status: 'failed', error: 'self_test_failed', self_test: {} }), null);
+  const copy = microCopy('zh');
+  assert.equal(microFailedIntro({ status: 'failed', error: 'generation_no_progress', self_test: {} }, copy), copy.failureDraftEmpty);
+  assert.equal(microFailedIntro(draft, copy), copy.failedBody);
+  assert.equal(microFailedIntro({ status: 'failed', error: 'generation_no_progress', self_test: {} }, copy).includes('草稿已保留'), false);
 });
 
 test('modify copy stays distinct from create and regenerate', () => {

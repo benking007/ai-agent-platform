@@ -56,6 +56,24 @@ class HarnessCoreTests(unittest.TestCase):
         turn.record("invstbot_test", {"ok": False, "errors": ["missing"]}, fingerprint="def", max_repairs=5)
         self.assertEqual(ledger.policy_repairs, 1)
 
+    def test_plan_gate_and_missing_package_are_not_a_repeated_obligation(self):
+        ledger = ObligationLedger()
+        turn = HarnessTurn(ledger)
+        turn.open()
+        for _ in range(6):
+            turn.record("invstbot_write_file", {"ok": False, "error": "submit_structured_requirements_before_coding"},
+                        fingerprint=None, max_repairs=5)
+            turn.record("invstbot_test", {"ok": False, "errors": ["package_requires_index_html"], "stage": "contract"},
+                        fingerprint=None, max_repairs=5)
+        self.assertEqual(ledger._guards["tool"]._repeats, 0)
+        self.assertEqual(ledger._guards["policy"]._repeats, 0)
+        for _ in range(4):
+            turn.record("invstbot_unknown_tool", {"ok": False, "error": "unknown_micro_tool"},
+                        fingerprint=None, max_repairs=8)
+        with self.assertRaisesRegex(RuntimeError, "generation_no_progress"):
+            turn.record("invstbot_unknown_tool", {"ok": False, "error": "unknown_micro_tool"},
+                        fingerprint=None, max_repairs=8)
+
     def test_seal_fold_stays_on_the_legacy_transport_only(self):
         test = {"ok": False, "errors": ["still broken"]}
         visual = {"ok": False, "errors": ["still broken"]}
