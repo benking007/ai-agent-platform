@@ -446,6 +446,19 @@ class GenerationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("invstbot_revise_acceptance", generation.SYSTEM_PROMPT)
         self.assertIn("没有调用工具的说明不会触发验收", generation.SYSTEM_PROMPT)
 
+    async def test_plan_gate_refusals_do_not_stop_before_a_page_exists(self):
+        refused = {"content": "", "usage": USAGE, "tool_calls": [
+            {"id": "html", "type": "function", "function": {"name": "invstbot_write_file",
+             "arguments": json.dumps({"path": "index.html", "content": HTML})}},
+            {"id": "manifest", "type": "function", "function": {"name": "invstbot_write_file",
+             "arguments": json.dumps({"path": "manifest.json", "content": json.dumps(MANIFEST)})}},
+        ]}
+        replies = [brief_response(), *[refused for _ in range(4)], *model_responses()]
+        with patch.object(generation, "chat_completion", new=AsyncMock(side_effect=replies)), patch(
+                "app.micro_research_tools.run_browser_check", new=AsyncMock(side_effect=browser_check)):
+            result = await self.generate()
+        self.assertEqual(result["status"], "passed", result.get("error"))
+
     async def test_repeating_an_ineffective_tool_call_is_stopped(self):
         self.set_limits(max_calls=10)
         invalid = {"content": "", "usage": USAGE, "tool_calls": [{"id": "bad", "type": "function", "function": {

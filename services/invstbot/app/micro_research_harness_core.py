@@ -36,6 +36,17 @@ LEGACY_CODING_TOOLS = frozenset({
 
 _DENIED_PREFIXES = ("schedule_", "plugin_")
 _DENIED_EXACT = frozenset({"agent_teams", "ralph", "private_web_fetch", "web_fetch"})
+# These refusals mean the model has not reached the step yet. They are not a
+# repeated obligation, and a handful of them must not end a new run.
+PLAN_GATE_ERRORS = frozenset({
+    "submit_structured_requirements_before_coding",
+    "submit_structured_requirements_and_wait_before_coding",
+    "read_saved_files_and_wait_for_results_before_planning",
+    "submit_edit_plan_and_wait_for_acceptance_before_editing",
+    "inspect_saved_files_and_history_before_planning",
+    "accepted_plan_and_prior_read_required_before_edit",
+    "edit_plan_requires_saved_base",
+})
 
 TURN_WITHOUT_TOOLS = (
     "这一轮没有调用工具。服务器不会因此跑页面、视觉或业务验收，也不会记一次修复。"
@@ -76,6 +87,27 @@ def filter_model_tools(tools: list) -> list:
     return kept
 
 
+def _result_reason(result) -> str:
+    if not isinstance(result, dict):
+        return ""
+    reason = result.get("policy_reason") or result.get("error") or ""
+    return reason if isinstance(reason, str) else ""
+
+
+def skips_progress_streak(result) -> bool:
+    """Plan gates and checks before a valid package are not a repeated obligation.
+
+    A new run may call write or test several times while it is still assembling
+    the two files. That is not the same obligation failing again. A repeated
+    tool error, or the same check on a package that already validates, still counts.
+    """
+    if not isinstance(result, dict):
+        return False
+    if result.get("stage") == "contract":
+        return True
+    return _result_reason(result) in PLAN_GATE_ERRORS
+
+
 def check_identity(name: str, result: dict, fingerprint: str | None):
     from .micro_research_recovery import obligation_identity
     if name == "invstbot_test":
@@ -94,7 +126,7 @@ def apply_check(ledger, name: str, result: dict, fingerprint: str | None, *, cle
     """
     identity = check_identity(name, result if isinstance(result, dict) else {}, fingerprint)
     advice = None
-    if not isinstance(result, dict):
+    if not isinstance(result, dict) or skips_progress_streak(result):
         return identity, advice
     success = result.get("ok") is not False if clear_on_not_false else result.get("ok") is True
     if success:
@@ -106,6 +138,8 @@ def apply_check(ledger, name: str, result: dict, fingerprint: str | None, *, cle
 
 def apply_tool_failure(ledger, name: str, error):
     from .micro_research_recovery import obligation_identity
+    if error in PLAN_GATE_ERRORS:
+        return {"slot": "tool", "present": False, "failure": {}, "stop_at": 5}, None
     identity = obligation_identity(slot="tool", tool=name, error=error)
     return identity, ledger.observe(identity)
 
@@ -239,6 +273,8 @@ class HarnessTurn:
             return
         if name in CHECK_TOOLS:
             self.phase = "check"
+            if skips_progress_streak(result):
+                return
             identity, advice = apply_check(self.ledger, name, result, fingerprint)
             if result.get("ok") is not True and identity["present"]:
                 self.observed_slots.add(identity["slot"])
@@ -249,6 +285,8 @@ class HarnessTurn:
             return
         if result.get("ok") is False and name != REVISE_TOOL:
             self.phase = "tools"
+            if skips_progress_streak(result):
+                return
             _identity, advice = apply_tool_failure(self.ledger, name, result.get("error") or result.get("policy_reason"))
             if advice:
                 self.needs_recovery = True
