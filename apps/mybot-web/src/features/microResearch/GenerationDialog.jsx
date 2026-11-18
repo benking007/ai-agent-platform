@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { microAppsApi, microCanResume, microCostText, microCandidateRun, microGenerationBody, microHasVersion, microIsGenerating, microPassed, microRunIsContinue } from '../../lib/microAppsApi.js';
 import ErrorNotice from '../../components/ErrorNotice.jsx';
 import SettingsModalFrame from '../../components/SettingsModalFrame.jsx';
-import CandidatePreview from './CandidatePreview.jsx';
+import ArtifactStage from './ArtifactStage.jsx';
 import EditHistory from './EditHistory.jsx';
 import RunStatus from './RunEvidence.jsx';
 
@@ -139,32 +139,41 @@ export default function GenerationDialog({ initial, mode = 'create', baseVersion
 
   const editMode = continuing || passed;
   const title = editMode ? copy.modifyTitle : initial ? copy.regenerateTitle : copy.editTitle;
-  return <SettingsModalFrame title={title} closeLabel={copy.close} className={`micro-layer micro-editor-layer${previewCandidate ? ' micro-workbench-layer' : ''}`} onClose={onClose} busy={busy}>
-    <div className={previewCandidate ? 'micro-workbench' : ''}>
-      {previewCandidate && <CandidatePreview appId={appId(app)} runId={runId(previewCandidate)} copy={copy} />}
+  const spoken = String(run?.prompt || '').trim();
+  const showSpoken = Boolean(spoken && spoken !== prompt.trim());
+  const noPreview = !previewCandidate && Boolean(run) && !generating && ['failed', 'stopped'].includes(run.status);
+  return <SettingsModalFrame title={title} closeLabel={copy.close} className="micro-layer micro-editor-layer micro-workbench-layer" onClose={onClose} busy={busy}>
+    <div className="micro-workbench">
       <form className="micro-editor" onSubmit={generate}>
-        <label className="micro-prompt-label" htmlFor="micro-prompt">{editMode ? copy.modifyPrompt : copy.prompt}</label>
-        <textarea ref={promptRef} id="micro-prompt" className="micro-prompt" value={prompt} onChange={(event) => setPrompt(event.target.value)} placeholder={editMode ? copy.modifyPlaceholder : copy.placeholder} maxLength={8000} required disabled={generating || busy} autoFocus={!run} />
-        {editMode && <p className="micro-help">{passed ? copy.modifyCandidateHelp : copy.modifyHelp}</p>}
-        <p className="micro-help">{copy.permission}</p>
-        {run && <RunStatus run={run} copy={copy} />}
-        {pollError && <ErrorNotice error={pollError} onRetry={() => setPollAttempt((value) => value + 1)} />}
-        {error && <ErrorNotice error={error} onDismiss={() => setError(null)} />}
-        {discardConfirm && <div className="micro-inline-confirm" role="alert"><p>{copy.discardBody}</p><div className="micro-button-row"><button type="button" className="micro-button" onClick={() => setDiscardConfirm(false)} disabled={busy}>{copy.cancel}</button><button type="button" className="micro-button danger-text" onClick={() => stopOrDiscard(true)} disabled={busy}>{copy.confirmDiscard}</button></div></div>}
-        <div className="micro-editor-footer"><p className="micro-help">{passed ? copy.candidateSaveHint : microCostText(copy, model)}</p>
-          <div className="micro-button-row">
-            {microCanResume(run) && <button className="micro-button primary" type="button" disabled={busy} onClick={resume}>{busyAction === 'resume' ? copy.resumingTask : copy.resumeTask}</button>}
-            {!generating && !passed && previewCandidate && <button className="micro-button" type="button" disabled={busy} onClick={() => { setRun(previewCandidate); setBaseRunId(runId(previewCandidate)); setPrompt(''); setError(null); }}>{copy.resumeCandidate}</button>}
-            {generating && <button className="micro-button danger-text" type="button" onClick={() => stopOrDiscard()} disabled={busy}>{busyAction === 'stop' ? copy.stopping : copy.stop}</button>}
-            {passed && <button className="micro-text-button danger-text" type="button" onClick={() => setDiscardConfirm(true)} disabled={busy}>{copy.discardCandidate}</button>}
-            <button className="micro-button" type="button" onClick={onClose} disabled={busy}>{copy.close}</button>
-            {blockedApp ? <button className="micro-button primary" type="button" onClick={() => onOpenDraft(blockedApp)} disabled={busy}>{copy.openDraft}</button>
-              : <button className="micro-button" type="submit" disabled={!prompt.trim() || generating || busy}>{busyAction === 'generate' || generating ? copy.generating : editMode ? copy.modifySubmit : copy.generate}</button>}
+        <div className="micro-chat">
+          {!run && <div className="micro-chat-empty"><h3>{copy.chatEmptyTitle}</h3><p>{copy.chatEmpty}</p></div>}
+          {showSpoken && <article className="micro-chat-user"><p>{spoken}</p></article>}
+          {editMode && <p className="micro-help">{passed ? copy.modifyCandidateHelp : copy.modifyHelp}</p>}
+          <p className="micro-help">{copy.permission}</p>
+          {run && <RunStatus run={run} copy={copy} />}
+          {pollError && <ErrorNotice error={pollError} onRetry={() => setPollAttempt((value) => value + 1)} />}
+          {error && <ErrorNotice error={error} onDismiss={() => setError(null)} />}
+          {discardConfirm && <div className="micro-inline-confirm" role="alert"><p>{copy.discardBody}</p><div className="micro-button-row"><button type="button" className="micro-button" onClick={() => setDiscardConfirm(false)} disabled={busy}>{copy.cancel}</button><button type="button" className="micro-button danger-text" onClick={() => stopOrDiscard(true)} disabled={busy}>{copy.confirmDiscard}</button></div></div>}
+          {appId(app) && microHasVersion(app) && <EditHistory id={appId(app)} copy={copy} />}
+        </div>
+        <div className="micro-composer">
+          <label className="micro-prompt-label" htmlFor="micro-prompt">{editMode ? copy.modifyPrompt : copy.prompt}</label>
+          <textarea ref={promptRef} id="micro-prompt" className="micro-prompt" value={prompt} onChange={(event) => setPrompt(event.target.value)} placeholder={editMode ? copy.modifyPlaceholder : copy.placeholder} maxLength={8000} required disabled={generating || busy} autoFocus={!run} />
+          <div className="micro-editor-footer"><p className="micro-help">{passed ? copy.candidateSaveHint : microCostText(copy, model)}</p>
+            <div className="micro-button-row">
+              {microCanResume(run) && <button className="micro-button primary" type="button" disabled={busy} onClick={resume}>{busyAction === 'resume' ? copy.resumingTask : copy.resumeTask}</button>}
+              {!generating && !passed && previewCandidate && <button className="micro-button" type="button" disabled={busy} onClick={() => { setRun(previewCandidate); setBaseRunId(runId(previewCandidate)); setPrompt(''); setError(null); }}>{copy.resumeCandidate}</button>}
+              {generating && <button className="micro-button danger-text" type="button" onClick={() => stopOrDiscard()} disabled={busy}>{busyAction === 'stop' ? copy.stopping : copy.stop}</button>}
+              {passed && <button className="micro-text-button danger-text" type="button" onClick={() => setDiscardConfirm(true)} disabled={busy}>{copy.discardCandidate}</button>}
+              <button className="micro-button" type="button" onClick={onClose} disabled={busy}>{copy.close}</button>
+              {blockedApp ? <button className="micro-button primary" type="button" onClick={() => onOpenDraft(blockedApp)} disabled={busy}>{copy.openDraft}</button>
+                : <button className="micro-button" type="submit" disabled={!prompt.trim() || generating || busy}>{busyAction === 'generate' || generating ? copy.generating : editMode ? copy.modifySubmit : copy.generate}</button>}
+            </div>
+            {passed && <div className="micro-button-row micro-candidate-decisions"><button className="micro-button" type="button" onClick={() => save()} disabled={busy}>{busyAction === 'save' ? copy.saving : copy.saveDraft}</button><button className="micro-button primary" type="button" onClick={() => save(true)} disabled={busy}>{busyAction === 'publish' ? copy.publishing : copy.publishCandidate}</button></div>}
           </div>
-          {passed && <div className="micro-button-row micro-candidate-decisions"><button className="micro-button" type="button" onClick={() => save()} disabled={busy}>{busyAction === 'save' ? copy.saving : copy.saveDraft}</button><button className="micro-button primary" type="button" onClick={() => save(true)} disabled={busy}>{busyAction === 'publish' ? copy.publishing : copy.publishCandidate}</button></div>}
         </div>
       </form>
+      <ArtifactStage appId={appId(app)} runId={previewCandidate ? runId(previewCandidate) : ''} generating={generating} unavailable={noPreview} copy={copy} />
     </div>
-    {appId(app) && microHasVersion(app) && <EditHistory id={appId(app)} copy={copy} />}
   </SettingsModalFrame>;
 }
