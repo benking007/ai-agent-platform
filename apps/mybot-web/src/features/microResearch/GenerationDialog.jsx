@@ -70,6 +70,35 @@ export default function GenerationDialog({ initial, mode = 'create', baseVersion
     return () => { cancelled = true; clearTimeout(timer); controller.abort(); };
   }, [appId(app), runId(run), generating, pollAttempt]);
 
+  async function generate(event, { restart = false } = {}) {
+    event?.preventDefault();
+    const draft = microFailureDraft(run);
+    const editCandidate = !restart && (passed || Boolean(baseRunId) || Boolean(candidate));
+    const request = microGenerationBody(prompt, { continueEdit: continuing || editCandidate, baseRunId: editCandidate ? (passed ? runId(run) : baseRunId || runId(candidate)) : undefined, baseVersion: !editCandidate && continuing ? baseVersion : undefined, restart: Boolean(restart && draft) });
+    if (!request || locked.current || generating || blockedApp) return;
+    locked.current = true; setBusyAction('generate'); setError(null); setDiscardConfirm(false);
+    let current = app;
+    try {
+      if (!current) {
+        const selectedBot = Number(botId);
+        current = await microAppsApi.create({ ...request, title: prompt.trim().split('\n')[0].slice(0, 40), ...(Number.isSafeInteger(selectedBot) && selectedBot > 0 ? { bot_id: selectedBot } : {}) });
+        if (alive.current) setApp(current);
+      }
+      const result = await microAppsApi.generate(appId(current), request);
+      if (alive.current) { const next = result.run || result; setRun(next); setApp((current) => ({ ...current, latest_run: next })); setPollError(null); setBaseRunId(null); if (editCandidate) setContinuing(true); }
+      onChanged();
+    } catch (failure) {
+      if (alive.current && failure.status === 409 && appId(current)) {
+        try {
+          const refreshed = await microAppsApi.get(appId(current));
+          if (alive.current && (microIsGenerating(refreshed.latest_run) || microPassed(refreshed.latest_run))) setBlockedApp(refreshed);
+          onChanged();
+        } catch { /* Keep the original error and the user's instruction. */ }
+      }
+      if (alive.current) setError(failure);
+    } finally { locked.current = false; if (alive.current) setBusyAction(''); }
+  }
+
   async function save(publish = false) {
     if (locked.current || !passed) return;
     locked.current = true; setBusyAction(publish ? 'publish' : 'save'); setError(null);
@@ -137,13 +166,6 @@ export default function GenerationDialog({ initial, mode = 'create', baseVersion
     } finally { locked.current = false; if (alive.current) setBusyAction(''); }
   }
 
-  async function generate(event) {
-    event?.preventDefault();
-    const editCandidate = passed || Boolean(baseRunId) || Boolean(candidate);
-    const request = microGenerationBody(prompt, { continueEdit: continuing || editCandidate, baseRunId: editCandidate ? (passed ? runId(run) : baseRunId || runId(candidate)) : undefined, baseVersion: !editCandidate && continuing ? baseVersion : undefined });
-    await submitGeneration(request);
-  }
-
   function continueFromGaps() {
     const text = app?.prompt || run?.prompt || prompt;
     return submitGeneration(microGenerationBody(text, {}));
@@ -186,7 +208,10 @@ export default function GenerationDialog({ initial, mode = 'create', baseVersion
               {passed && <button className="micro-text-button danger-text" type="button" onClick={() => setDiscardConfirm(true)} disabled={busy}>{copy.discardCandidate}</button>}
               <button className="micro-button" type="button" onClick={onClose} disabled={busy}>{copy.close}</button>
               {blockedApp ? <button className="micro-button primary" type="button" onClick={() => onOpenDraft(blockedApp)} disabled={busy}>{copy.openDraft}</button>
-                : <button className="micro-button" type="submit" disabled={!prompt.trim() || generating || busy}>{busyAction === 'generate' || generating ? copy.generating : editMode ? copy.modifySubmit : copy.generate}</button>}
+                : <>
+                  {microFailureDraft(run) && !generating && <button className="micro-button" type="button" disabled={!prompt.trim() || busy} onClick={() => generate(null, { restart: true })}>{copy.restartGeneration}</button>}
+                  <button className="micro-button" type="submit" disabled={!prompt.trim() || generating || busy}>{busyAction === 'generate' || generating ? copy.generating : microFailureDraft(run) ? copy.continueDraft : editMode ? copy.modifySubmit : copy.generate}</button>
+                </>}
             </div>
             {passed && <div className="micro-button-row micro-candidate-decisions"><button className="micro-button" type="button" onClick={() => save()} disabled={busy}>{busyAction === 'save' ? copy.saving : copy.saveDraft}</button><button className="micro-button primary" type="button" onClick={() => save(true)} disabled={busy}>{busyAction === 'publish' ? copy.publishing : copy.publishCandidate}</button></div>}
           </div>

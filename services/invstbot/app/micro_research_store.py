@@ -790,7 +790,7 @@ def fail_run_with_billing(uid: int, app_id: str, run_id: str, finalize_billing,
         draft_persist_failed = False
         if code in {"self_test_failed", "generation_no_progress"} and session is not None:
             from .micro_research_recovery import continuation_baseline, with_continuation, workspace_package_files
-            state = _decode(session["state"], {})
+            state = _decode(session["state"], {}) if "state" in session.keys() else {}
             workspace_state = state.get("workspace_state") if isinstance(state.get("workspace_state"), dict) else {}
             requirements = None
             if isinstance(report, dict) and isinstance(report.get("requirements"), dict):
@@ -846,8 +846,7 @@ def fail_run_with_billing(uid: int, app_id: str, run_id: str, finalize_billing,
             except OSError:
                 draft_persist_failed = True
         # Session file copies are cleared only after the failure draft is
-        # stored. A failed draft write leaves those copies in place so the
-        # failure stays visible without an empty workspace being the record.
+        # stored. A failed draft write leaves those copies in place.
         if not draft_persist_failed:
             from .micro_research_session import purge_terminal_session
             purge_terminal_session(conn, run_id, "failed")

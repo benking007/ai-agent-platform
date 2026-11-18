@@ -338,3 +338,70 @@ class CodingSessionTests(unittest.TestCase):
             self.assertTrue(nxt["progress"][0]["failure_baseline"])
             self.assertEqual(nxt["progress"][0]["gaps"][0]["id"], "price_slow")
             self.assertIn("公开行情", (Path(nxt["workspace"]) / "index.html").read_text())
+
+    def _fail_from_disk(self, title, prompt, code, *, html, manifest, checkpoint_first=False):
+        app = store.create_app(1, title, prompt)
+        run = store.create_run(1, app["id"])
+        claim = store.claim_coding_session(1, app["id"], run["id"])
+        workspace = MicroWorkspace(Path(claim["workspace"]), run_id=run["id"])
+        if checkpoint_first:
+            store.checkpoint_coding_session(1, app["id"], run["id"], claim["worker"],
+                                            state={"schema_version": 1, "messages": messages(), "workspace_state": {}},
+                                            workspace=workspace)
+        if manifest is not None:
+            workspace._write("manifest.json", json.dumps(manifest, ensure_ascii=False))
+        if html is not None:
+            workspace._write("index.html", html)
+        failed = store.fail_run_with_billing(1, app["id"], run["id"], lambda: {"status": "refunded", "points": 0},
+                                             error=code, self_test={"status": "failed", "business_acceptance": {
+                                                 "ok": False, "unverified": [{"id": "price_slow", "reason": "slow_loading_assertion_required"}]}},
+                                             worker=claim["worker"])
+        return app, failed
+
+    def test_uncheckpointed_disk_package_reloads_on_the_same_prompt(self):
+        from test_micro_research_generation import HTML, MANIFEST
+        store.stop_run(1, self.app["id"], self.run["id"], lambda: {"status": "refunded"})
+        for code in ("self_test_failed", "generation_no_progress"):
+            app, failed = self._fail_from_disk("未落盘草稿", "显示600570行情", code, html=HTML, manifest=MANIFEST, checkpoint_first=True)
+            self.assertEqual(failed["self_test"]["continuation"]["kind"], "failure_baseline")
+            self.assertFalse(failed["self_test"]["continuation"]["passed"])
+            with self.assertRaises(HTTPException):
+                store.save_run(1, app["id"], failed["id"])
+            with self.assertRaises(HTTPException):
+                store.publish_version(1, app["id"], 1)
+            same = store.create_run(1, app["id"], "显示600570行情")
+            self.assertEqual(same["progress"][0]["message"], "准备继续修改")
+            self.assertTrue(same["progress"][0]["failure_baseline"])
+            self.assertIn("公开行情", (Path(same["workspace"]) / "index.html").read_text())
+            self.assertEqual(store.get_app(1, app["id"])["prompt"], "显示600570行情")
+            store.stop_run(1, app["id"], same["id"], lambda: {"status": "refunded"})
+
+    def test_different_sentence_edits_the_draft_and_restart_starts_empty(self):
+        from test_micro_research_generation import HTML, MANIFEST
+        store.stop_run(1, self.app["id"], self.run["id"], lambda: {"status": "refunded"})
+        edited_app, _failed = self._fail_from_disk("换一句", "显示600570行情", "self_test_failed", html=HTML, manifest=MANIFEST, checkpoint_first=True)
+        edited = store.create_run(1, edited_app["id"], "改成显示市盈率")
+        self.assertEqual(edited["progress"][0]["message"], "准备继续修改")
+        self.assertEqual(edited["prompt"], "改成显示市盈率")
+        self.assertEqual(store.get_app(1, edited_app["id"])["prompt"], "显示600570行情")
+        self.assertIn("公开行情", (Path(edited["workspace"]) / "index.html").read_text())
+        store.stop_run(1, edited_app["id"], edited["id"], lambda: {"status": "refunded"})
+        restart_app, _failed = self._fail_from_disk("重新生成", "显示600570行情", "self_test_failed", html=HTML, manifest=MANIFEST, checkpoint_first=True)
+        fresh = store.create_run(1, restart_app["id"], "显示600570行情", restart=True)
+        self.assertEqual(fresh["progress"][0]["message"], "准备生成")
+        self.assertNotIn("mode", fresh["progress"][0])
+        self.assertEqual(list(Path(fresh["workspace"]).iterdir()), [])
+        with self.assertRaises(HTTPException) as blocked:
+            store.create_run(1, restart_app["id"], instruction="继续", restart=True)
+        self.assertEqual(blocked.exception.status_code, 422)
+
+    def test_partial_or_invalid_package_does_not_invent_a_draft(self):
+        from test_micro_research_generation import HTML, MANIFEST
+        store.stop_run(1, self.app["id"], self.run["id"], lambda: {"status": "refunded"})
+        half_app, half_failed = self._fail_from_disk("半包", "只要一半", "self_test_failed", html=HTML, manifest=None, checkpoint_first=True)
+        self.assertNotIn("continuation", half_failed["self_test"])
+        empty = store.create_run(1, half_app["id"], "只要一半")
+        self.assertEqual(empty["progress"][0]["message"], "准备生成")
+        store.stop_run(1, half_app["id"], empty["id"], lambda: {"status": "refunded"})
+        broken_app, broken_failed = self._fail_from_disk("坏包", "坏页面", "generation_no_progress", html="<html></html>", manifest=MANIFEST, checkpoint_first=True)
+        self.assertNotIn("continuation", broken_failed["self_test"])

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { microAppsApi, microCanResume, microCandidateRun, microEditorState, microGenerationBody, microHasVersion, microIsGenerating, microPassed, microPublishedVersion, microRunIsContinue, microShareUrl } from './microAppsApi.js';
+import { microAppsApi, microCanResume, microCandidateRun, microEditorState, microFailureDraft, microGenerationBody, microHasVersion, microIsGenerating, microPassed, microPublishedVersion, microRunIsContinue, microShareUrl } from './microAppsApi.js';
 import { microCopy, microErrorMessage } from '../features/microResearch/copy.js';
 
 async function withFetch(handler, run) {
@@ -194,6 +194,11 @@ test('continue edit submits an instruction for the same app and does not look li
   assert.equal(microRunIsContinue({ status: 'queued', progress: [{ stage: 'prepare', mode: 'continue', base_version: 2 }] }), true);
   assert.equal(microRunIsContinue({ status: 'queued', progress: [{ stage: 'prepare' }] }), false);
   assert.equal(microRunIsContinue({ status: 'failed' }), false);
+  assert.deepEqual(microGenerationBody('显示行情', { restart: true }), { prompt: '显示行情', restart: true });
+  assert.equal(microGenerationBody('显示行情', { restart: true, continueEdit: true }), null);
+  const draft = { status: 'failed', self_test: { continuation: { kind: 'failure_baseline', passed: false, files: { 'index.html': '<p>公开行情</p>', 'manifest.json': '{}' }, gaps: [{ id: 'price_slow', reason: 'slow_loading_assertion_required' }] } } };
+  assert.equal(microFailureDraft(draft).gaps[0].id, 'price_slow');
+  assert.equal(microFailureDraft({ status: 'failed', error: 'self_test_failed', self_test: {} }), null);
 });
 
 test('modify copy stays distinct from create and regenerate', () => {
@@ -267,7 +272,7 @@ test('a failed package is a draft preview and a partial package is not editable'
   assert.equal(microFailureNotice({ status: 'failed', error: 'self_test_failed' }, copy), copy.noEditablePage);
   assert.equal(microFailureDraft({ status: 'passed', self_test: draft.self_test }), null);
   assert.deepEqual(microGenerationBody('显示600570行情', { restart: true }), { prompt: '显示600570行情', restart: true });
-  assert.throws(() => microGenerationBody('显示600570行情', { restart: true, continueEdit: true }), /one generation mode/);
+  assert.equal(microGenerationBody('显示600570行情', { restart: true, continueEdit: true }), null);
   assert.ok(!copy.errors.generation_no_progress.includes('请调整需求后重试'));
   assert.equal(copy.restartFresh, '重新生成');
   assert.equal(microCopy('en').restartFresh, 'Start over');

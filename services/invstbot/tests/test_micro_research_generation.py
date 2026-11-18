@@ -261,7 +261,9 @@ class GenerationTests(unittest.IsolatedAsyncioTestCase):
             "app.micro_research_tools.run_browser_check", new=AsyncMock(side_effect=browser_check)):
             result = await self.generate()
         self.assertEqual(result["status"], "passed")
-        self.assertEqual([call.kwargs["max_tokens"] for call in llm.await_args_list], [1800, 80])
+        # The second allowance is what remains after the system prompt, tool
+        # schema and the first reply. A longer harness instruction lowers it.
+        self.assertEqual([call.kwargs["max_tokens"] for call in llm.await_args_list], [1800, 27])
 
     async def test_next_request_reserves_prompt_and_schema_before_sending(self):
         self.set_limits(max_calls=2, max_total_tokens=10000, max_output_tokens=4096, max_reply_tokens=4096)

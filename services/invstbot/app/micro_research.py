@@ -108,7 +108,8 @@ async def start_generation(uid: int, app_id: str, *, prompt: str | None = None, 
                            base_run_id: str | None = None, base_version: int | None = None, actor=None,
                            source_hints: list | None = None, restart: bool = False) -> dict:
     from .service_role import current_role,admit_microapp
-    # Only the native build consumes hints; the legacy generator is unchanged.
+    # Hints stay on the native transport. Both transports share the harness core,
+    # and restart means the next run must not load a failure draft.
     native=await asyncio.to_thread(admit_microapp,actor or {'id':uid},app_id,prompt=prompt,instruction=instruction,base_run_id=base_run_id,base_version=base_version,
                                    restart=restart, **({'source_hints':source_hints} if source_hints else {}))
     if native is not None:return native

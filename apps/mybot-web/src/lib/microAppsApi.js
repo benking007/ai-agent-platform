@@ -108,8 +108,10 @@ export function microRunIsContinue(run) {
 export function microGenerationBody(text, { continueEdit = false, baseRunId, baseVersion, restart = false } = {}) {
   const value = String(text ?? '').trim();
   if (!value) return null;
-  if (restart && continueEdit) throw new TypeError('Choose one generation mode');
-  if (restart) return { prompt: value, restart: true };
+  if (restart) {
+    if (continueEdit) return null;
+    return { prompt: value, restart: true };
+  }
   if (!continueEdit) return { prompt: value };
   if (baseRunId && baseVersion) throw new TypeError('Choose one edit base');
   return { instruction: value, ...(baseRunId ? { base_run_id: baseRunId } : {}), ...(baseVersion ? { base_version: baseVersion } : {}) };
