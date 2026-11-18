@@ -14,7 +14,7 @@ from app import config, micro_research_store as store, micro_research_session as
 from app.db import get_conn
 from app.micro_research_config import MicroResearchLimits
 from app.micro_research_tools import MicroWorkspace
-from tests.micro_p1_fixtures import green_report
+from tests.micro_p1_fixtures import HTML, MANIFEST, green_report
 
 
 def messages():
@@ -306,7 +306,6 @@ class CodingSessionTests(unittest.TestCase):
             restored.observe(obligation_identity(slot="acceptance", fingerprint="page-b", unverified=gaps))
 
     def test_quality_failure_seeds_the_next_run_and_cannot_be_saved_or_published(self):
-        from test_micro_research_generation import HTML, MANIFEST
         store.stop_run(1, self.app["id"], self.run["id"], lambda: {"status": "refunded"})
         for code in ("self_test_failed", "generation_no_progress"):
             app = store.create_app(1, "失败基线", "显示600570行情")

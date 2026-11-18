@@ -105,13 +105,6 @@ export function microRunIsContinue(run) {
   const head = Array.isArray(progress) ? progress[0] : null;
   return head?.mode === 'continue';
 }
-export function microFailureDraft(run) {
-  const seed = run?.self_test?.continuation;
-  if (run?.status !== 'failed' || !seed || seed.kind !== 'failure_baseline' || seed.passed !== false) return null;
-  const files = seed.files;
-  if (!files || typeof files['index.html'] !== 'string' || !files['index.html'] || typeof files['manifest.json'] !== 'string' || !files['manifest.json']) return null;
-  return seed;
-}
 export function microGenerationBody(text, { continueEdit = false, baseRunId, baseVersion, restart = false } = {}) {
   const value = String(text ?? '').trim();
   if (!value) return null;
@@ -122,6 +115,38 @@ export function microGenerationBody(text, { continueEdit = false, baseRunId, bas
   if (!continueEdit) return { prompt: value };
   if (baseRunId && baseVersion) throw new TypeError('Choose one edit base');
   return { instruction: value, ...(baseRunId ? { base_run_id: baseRunId } : {}), ...(baseVersion ? { base_version: baseVersion } : {}) };
+}
+
+/** A failed run's validating package. Passed candidates and saved versions are separate. */
+export function microFailureDraft(run) {
+  const seed = run?.self_test?.continuation;
+  if (run?.status !== 'failed' || !seed || seed.kind !== 'failure_baseline' || seed.passed !== false) return null;
+  const files = seed.files;
+  if (!files || typeof files['index.html'] !== 'string' || !files['index.html'] || typeof files['manifest.json'] !== 'string' || !files['manifest.json']) return null;
+  const cases = Array.isArray(seed.acceptance_suite?.cases) ? seed.acceptance_suite.cases : Array.isArray(seed.requirements?.acceptance) ? seed.requirements.acceptance : [];
+  const gaps = (Array.isArray(seed.gaps) ? seed.gaps : []).map((gap) => {
+    const matched = cases.find((item) => item && item.id === gap?.id);
+    return {
+      id: String(gap?.id || ''),
+      reason: String(gap?.reason || ''),
+      description: String(gap?.description || matched?.description || ''),
+    };
+  }).filter((gap) => gap.id);
+  let manifest = files['manifest.json'];
+  try {
+    const parsed = JSON.parse(manifest);
+    if (parsed && typeof parsed === 'object') manifest = parsed;
+  } catch { /* keep the text; the file pane can still show it */ }
+  return { html: files['index.html'], manifest, gaps };
+}
+
+export function microFailureNotice(run, copy) {
+  const draft = microFailureDraft(run);
+  const qualityStop = run?.status === 'failed' && ['self_test_failed', 'generation_no_progress'].includes(run?.error);
+  if (draft && qualityStop) return copy.continueFromGaps;
+  if (qualityStop && !draft) return copy.noEditablePage;
+  const action = microFailureAction(run);
+  return action ? copy.failureActions[action] : '';
 }
 
 /** Billing line for a generation: BYOK runs use the user's own model and cost no points. */
