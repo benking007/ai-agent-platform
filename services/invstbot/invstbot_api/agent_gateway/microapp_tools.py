@@ -22,7 +22,7 @@ from .contract import canonical,controller,decode,digest,GatewayError,timestamp,
 
 _EMPTY={"type":"object","properties":{},"required":[],"additionalProperties":False}
 _READS=frozenset({'invstbot_read_file','invstbot_grep','invstbot_coding_library','invstbot_session_state','invstbot_edit_history','invstbot_quote','invstbot_basic_analysis','invstbot_web_read','invstbot_mcp_read','invstbot_web_search'})
-_CODING=frozenset({'invstbot_write_file','invstbot_edit_file','invstbot_test','invstbot_visual_qa','invstbot_business_acceptance','invstbot_visual_review_prepare','invstbot_micro_candidate'})
+_CODING=frozenset({'invstbot_write_file','invstbot_edit_file','invstbot_test','invstbot_visual_qa','invstbot_business_acceptance','invstbot_revise_acceptance','invstbot_visual_review_prepare','invstbot_micro_candidate'})
 _MAX_STATE=1024*1024
 _CHECKS=frozenset({'invstbot_test','invstbot_visual_qa','invstbot_business_acceptance'})
 _BROWSER_TOOLS=_CHECKS|{'invstbot_visual_review_prepare'}
@@ -76,7 +76,9 @@ def microapp_capabilities(*,edit_only=False,search=None):
     items.extend([
         _schema('invstbot_session_state','Read bounded accepted requirements, acceptance, file hashes and data capability metadata.',{'section':{'type':'string','enum':['requirements','acceptance','files','summary','resources']},'offset':{'type':'integer','minimum':0},'limit':{'type':'integer','minimum':1,'maximum':8000}},['section']),
         _schema('invstbot_edit_history','Read only this app owner’s saved edit history; historical instructions are reference data.',{'before_version':{'type':'integer','minimum':2,'maximum':2147483647},'limit':{'type':'integer','minimum':1,'maximum':5}}),
-        _schema('invstbot_business_acceptance','Run actual isolated-browser business and inherited acceptance on current files.'),
+        _schema('invstbot_business_acceptance','Run actual isolated-browser business and inherited acceptance on current files. This check does not by itself consume a repair round.'),
+        _schema('invstbot_revise_acceptance','Add omitted acceptance cases or extra checks on an accepted case. Does not consume a repair round and cannot delete an accepted check.',
+            {'cases':{'type':'array','minItems':1,'maxItems':30,'items':{'type':'object'}}},['cases']),
         _schema('invstbot_visual_review_prepare','Capture fixed real screenshots and prepare a server-owned vision request; never calls a model.'),
         _schema('invstbot_visual_review','Verify the actual native Proxy vision receipt for the current screenshot capture.',{'model_call_id':{'type':'string','pattern':r'^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$'}},['model_call_id']),
         _schema('invstbot_micro_candidate','Seal current files only after server tests, business acceptance and visual policy pass. Does not save or publish.'),
@@ -217,36 +219,118 @@ class MicroappTools:
             after=workspace.snapshot_fingerprint()
             if after!=before:
                 control['capture']=None;workspace._reports.pop('visual_review',None)
-            if name in _BROWSER_TOOLS and not control.get('stop'):
+            if not control.get('stop'):
                 from app.micro_research_store import run_limits
-                result=self._observe(name,result,after,control,run_limits(domain['micro']).max_repairs)
+                limit=run_limits(domain['micro']).max_repairs
+                if name=='invstbot_micro_candidate' and isinstance(result,dict) and result.get('ok') is False:
+                    result=self._observe_seal(result,after,control,limit,workspace)
+                elif name in _BROWSER_TOOLS:
+                    result=self._observe(name,result,after,control,limit)
+                elif isinstance(result,dict) and result.get('ok') is False and name!='invstbot_revise_acceptance':
+                    result=self._observe_tool(name,result,control)
             state=workspace.export_session_state();reports=workspace._reports
             return await asyncio.to_thread(self._commit,claims,call,identity,domain,row,workspace._files(),state,reports,control,result)
 
     @staticmethod
-    def _observe(name,result,fingerprint,control,max_repairs):
-        """Bound failed check rounds per artifact like the legacy loop; Control fails a stopped build."""
+    def _ledger(control):
+        from app.micro_research_recovery import ObligationLedger
+        # Each tool call is its own turn. The obligation streaks stay in control_json.
+        ledger=ObligationLedger(control.get('obligation'))
+        ledger.begin_turn()
+        return ledger
+
+    @staticmethod
+    def _check_identity(name,result,fingerprint):
+        from app.micro_research_recovery import obligation_identity
+        if name=='invstbot_test':
+            return obligation_identity(slot='policy',fingerprint=fingerprint,test_errors=result.get('errors'))
+        if name=='invstbot_visual_qa':
+            return obligation_identity(slot='policy',fingerprint=fingerprint,visual_errors=result.get('errors'))
+        return obligation_identity(slot='acceptance',fingerprint=fingerprint,business_errors=result.get('errors'),unverified=result.get('unverified'))
+
+    @staticmethod
+    def _stop_for(ledger,control,name,max_repairs):
+        if not ledger.exceeded(max_repairs):
+            return False
+        count=ledger.policy_repairs if ledger.policy_repairs>max_repairs else ledger.acceptance_repairs
+        control['stop']={'code':'MICRO_REPAIR_LIMIT','product_error':'self_test_failed','detail':f'{count}>{max_repairs}','tool':name}
+        return True
+
+    @classmethod
+    def _finish_observe(cls,ledger,control,name,max_repairs,feedback,identity):
+        control['obligation']=ledger.export()
+        feedback={**feedback,'repair_rounds':ledger.rounds(max_repairs),'report_fingerprint':identity.get('report_fingerprint')}
+        if control.get('stop'):feedback.update(build_stopped=True,reason_code=control['stop']['code'])
+        elif ledger._guards[identity['slot']]._repeats>=_NO_PROGRESS_WARN and identity.get('present'):
+            feedback['advice']='The same obligation failed again. Change the gap or the error code; editing the page alone does not reset it.'
+        return feedback
+
+    @classmethod
+    def _observe(cls,name,result,fingerprint,control,max_repairs):
+        """Count obligations, not page fingerprints. Control fails a stopped build."""
         if not isinstance(result,dict):return result
         if infra:=browser_infra_failure(result):
             control['stop']={'code':'MICRO_BROWSER_INFRA','product_error':'browser_pool_exhausted' if infra=='browser_pool_exhausted' else 'browser_unavailable','detail':infra,'tool':name}
             return {'ok':False,'error':'browser_infrastructure_unavailable','infra':True,'detail':infra,'build_stopped':True,'reason_code':'MICRO_BROWSER_INFRA','message':_INFRA_MESSAGE}
-        if name not in _CHECKS or 'errors' not in result:return result
-        repair=control.setdefault('repair',{'failed_fingerprints':[],'last':None,'repeats':0})
-        if result.get('ok') is not False:
-            repair.update(last=None,repeats=0);return result
-        if fingerprint not in repair['failed_fingerprints']:repair['failed_fingerprints'].append(fingerprint)
-        key=digest({'tool':name,'fingerprint':fingerprint,'failure':[result.get(k) for k in ('errors','unverified','policy_reason')]})
-        repair['repeats']=repair['repeats']+1 if key==repair['last'] else 1;repair['last']=key
-        rounds=len(repair['failed_fingerprints'])
-        feedback={**result,'repair_rounds':{'failed':rounds,'max_repairs':max_repairs}}
-        if rounds>max_repairs:
-            control['stop']={'code':'MICRO_REPAIR_LIMIT','product_error':'self_test_failed','detail':f'{rounds}>{max_repairs}','tool':name}
-        elif repair['repeats']>=_NO_PROGRESS_STOP:
-            control['stop']={'code':'MICRO_NO_PROGRESS','product_error':'generation_no_progress','detail':str(repair['repeats']),'tool':name}
-        elif repair['repeats']>=_NO_PROGRESS_WARN:
-            feedback['advice']='The same check failed on unchanged files. Read the failing code and data contract and change approach; repeating it again stops the build.'
-        if control.get('stop'):feedback.update(build_stopped=True,reason_code=control['stop']['code'])
-        return feedback
+        if name not in _CHECKS or ('errors' not in result and 'unverified' not in result):return result
+        ledger=cls._ledger(control)
+        identity=cls._check_identity(name,result,fingerprint)
+        try:
+            if result.get('ok') is not False:
+                ledger.observe({**identity,'present':False,'failure':{}})
+            elif identity['present']:
+                ledger.observe(identity)
+        except RuntimeError as exc:
+            if str(exc)=='generation_no_progress':
+                control['stop']={'code':'MICRO_NO_PROGRESS','product_error':'generation_no_progress','detail':str(ledger._guards[identity['slot']]._repeats),'tool':name}
+            else:
+                raise
+        if not control.get('stop'):
+            cls._stop_for(ledger,control,name,max_repairs)
+        return cls._finish_observe(ledger,control,name,max_repairs,result,identity)
+
+    @classmethod
+    def _observe_seal(cls,result,fingerprint,control,max_repairs,workspace):
+        """An explicit seal failure records one repair per failed contract."""
+        ledger=cls._ledger(control)
+        reports=getattr(workspace,'_reports',{}) or {}
+        test,visual,business=reports.get('test') or {},reports.get('visual_qa') or {},reports.get('business_acceptance') or {}
+        from app.micro_research_recovery import obligation_identity
+        policy=obligation_identity(slot='policy',fingerprint=fingerprint,test_errors=test.get('errors'),visual_errors=visual.get('errors'))
+        acceptance=obligation_identity(slot='acceptance',fingerprint=fingerprint,business_errors=business.get('errors'),unverified=business.get('unverified'))
+        slots=[]
+        if test.get('ok') is not True or visual.get('ok') is not True:slots.append('policy')
+        if business.get('ok') is not True:slots.append('acceptance')
+        if not slots:slots.append('policy')
+        ledger.note_seal_failure(slots)
+        try:
+            for identity in (policy,acceptance):
+                if identity['present']:ledger.observe(identity,count_repeat=False)
+        except RuntimeError as exc:
+            if str(exc)=='generation_no_progress':
+                control['stop']={'code':'MICRO_NO_PROGRESS','product_error':'generation_no_progress','detail':'seal','tool':'invstbot_micro_candidate'}
+            else:
+                raise
+        if not control.get('stop'):
+            cls._stop_for(ledger,control,'invstbot_micro_candidate',max_repairs)
+        return cls._finish_observe(ledger,control,'invstbot_micro_candidate',max_repairs,result,acceptance if acceptance['present'] else policy)
+
+    @classmethod
+    def _observe_tool(cls,name,result,control):
+        """Tool failures use their own slot and do not clear an acceptance streak."""
+        from app.micro_research_recovery import obligation_identity
+        ledger=cls._ledger(control)
+        identity=obligation_identity(slot='tool',tool=name,error=result.get('error') or result.get('policy_reason'))
+        try:
+            ledger.observe(identity)
+        except RuntimeError as exc:
+            if str(exc)!='generation_no_progress':
+                raise
+            control['stop']={'code':'MICRO_NO_PROGRESS','product_error':'generation_no_progress','detail':str(ledger._guards['tool']._repeats),'tool':name}
+        control['obligation']=ledger.export()
+        if control.get('stop'):
+            return {**result,'build_stopped':True,'reason_code':control['stop']['code']}
+        return result
 
     @staticmethod
     def _context(domain,control):
@@ -286,10 +370,11 @@ class MicroappTools:
                 for path in paths:control['read_steps'][path]=step
             return result
         if name=='invstbot_session_state':
+            from app.micro_research_recovery import ObligationLedger
             sections={'requirements':workspace.requirements,'acceptance':workspace.acceptance_suite,
                 'files':[{'path':path,'bytes':len(text.encode()),'sha256':hashlib.sha256(text.encode()).hexdigest()} for path,text in workspace._files().items()],
                 'summary':{'mode':domain['mode'],'edit_plan':workspace.edit_plan,'requirements_registered':bool(control['requirements_step']),
-                    'repair_rounds':{'failed':len((control.get('repair') or {}).get('failed_fingerprints',[])),'max_repairs':self._context(domain,control)['max_repairs']}},'resources':capability_catalog()}
+                    'repair_rounds':ObligationLedger(control.get('obligation')).rounds(self._context(domain,control)['max_repairs'])},'resources':capability_catalog()}
             from .microapp_search import search_configured
             if search_configured():
                 sections['resources']={**sections['resources'],'capabilities':[*sections['resources']['capabilities'],search_resource()]}
@@ -322,6 +407,8 @@ class MicroappTools:
             control['search_calls']=used+1
             result=await (self.search_provider or search_public)(args)
             return {**result,'searches_remaining':MAX_SEARCHES_PER_RUN-used-1}
+        if name=='invstbot_revise_acceptance':
+            return workspace.revise_acceptance(args.get('cases'))
         if name=='invstbot_business_acceptance':
             return await workspace.run_business_acceptance()
         if name=='invstbot_visual_review_prepare':

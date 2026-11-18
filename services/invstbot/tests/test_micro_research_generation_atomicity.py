@@ -49,7 +49,9 @@ class GenerationAtomicityTests(unittest.IsolatedAsyncioTestCase):
                           {"content": "", "usage": usage, "tool_calls": [plan_call()]},
                           {"content": "", "usage": usage, "tool_calls": [{"id": str(i), "type": "function", "function": {"name": "invstbot_write_file", "arguments": json.dumps({"path": name, "content": value})}}
                           for i, (name, value) in enumerate((("manifest.json", json.dumps(manifest)), ("index.html", html)))]},
-                          {"content": "完成", "usage": usage}]
+                          {"content": "完成", "usage": usage, "tool_calls": [
+                              {"id": f"seal-{index}", "type": "function", "function": {"name": name, "arguments": "{}"}}
+                              for index, name in enumerate(("invstbot_test", "invstbot_visual_qa", "invstbot_business_acceptance", "invstbot_micro_candidate"))]}]
 
     def tearDown(self):
         reset_reserved_column_cache()

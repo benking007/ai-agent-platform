@@ -343,6 +343,33 @@ def _candidate(conn, uid: int, app_id: str, run_id: str):
     return run, candidate
 
 
+def _row_get(row, key, default=None):
+    if isinstance(row, dict):
+        return row.get(key, default)
+    try:
+        return row[key]
+    except (KeyError, IndexError):
+        return default
+
+
+def _failure_baseline(run) -> dict | None:
+    """A failed self-test may seed the next run. It is not a green candidate."""
+    if run is None or _row_get(run, "status") == "passed":
+        return None
+    if _row_get(run, "error") not in {"self_test_failed", "generation_no_progress"}:
+        return None
+    report = _decode(_row_get(run, "self_test"), {})
+    seed = report.get("continuation") if isinstance(report, dict) else None
+    if not isinstance(seed, dict) or seed.get("kind") != "failure_baseline" or seed.get("passed") is not False:
+        return None
+    files = seed.get("files")
+    if not isinstance(files, dict) or set(files) != {"index.html", "manifest.json"}:
+        return None
+    if not all(isinstance(files[name], str) and files[name] for name in ("index.html", "manifest.json")):
+        return None
+    return seed
+
+
 def _continue_package(html: Any, manifest_raw: Any) -> dict[str, str]:
     """Reduce a saved release to the two files a later coding session may edit."""
     from .micro_research_validation import MicroPolicyError, validate_package
@@ -399,6 +426,7 @@ def create_run(uid: int, app_id: str, prompt: str | None = None, *, instruction:
         selected_version = 0
         source_run = None
         source_candidate = None
+        failure_baseline = None
         if continuing:
             if not isinstance(instruction, str):
                 raise HTTPException(422, "请输入 8000 字以内的修改要求")
@@ -409,13 +437,17 @@ def create_run(uid: int, app_id: str, prompt: str | None = None, *, instruction:
                 source_run = _run(conn, uid, app_id, base_run_id)
             elif base_version is None and app["latest_run_id"]:
                 latest = _run(conn, uid, app_id, app["latest_run_id"])
-                if latest["status"] == "passed":
+                if latest["status"] == "passed" or _failure_baseline(latest):
                     source_run = latest
             if source_run is not None:
-                if source_run["status"] != "passed":
+                failure_baseline = None if source_run["status"] == "passed" else _failure_baseline(source_run)
+                if source_run["status"] == "passed":
+                    source_run, source_candidate = _candidate(conn, uid, app_id, source_run["id"])
+                    seed = _continue_package(source_candidate["html"], source_candidate["manifest"])
+                elif failure_baseline is not None:
+                    seed = _continue_package(failure_baseline["files"]["index.html"], failure_baseline["files"]["manifest.json"])
+                else:
                     raise HTTPException(409, "只能继续修改通过自测的候选")
-                source_run, source_candidate = _candidate(conn, uid, app_id, source_run["id"])
-                seed = _continue_package(source_candidate["html"], source_candidate["manifest"])
             else:
                 selected_version = base_version if base_version is not None else int(app["latest_version"])
                 saved = conn.execute("SELECT * FROM micro_research_version WHERE app_id=? AND version=?",
@@ -432,11 +464,21 @@ def create_run(uid: int, app_id: str, prompt: str | None = None, *, instruction:
         if continuing:
             head["mode"] = "continue"
             head['base_artifact_hash']=source_run['artifact_hash']
+            if failure_baseline is not None and seed is not None:
+                from .micro_research_validation import package_fingerprint
+                head['base_artifact_hash'] = package_fingerprint(seed)
             if selected_version:
                 head["base_version"] = selected_version
             else:
                 head["base_run_id"] = source_run["id"]
             source_report = _decode(source_run["self_test"], {})
+            if failure_baseline is not None:
+                head["failure_baseline"] = True
+                head["gaps"] = list(failure_baseline.get("gaps") or [])
+                if isinstance(failure_baseline.get("requirements"), dict):
+                    source_report = {**source_report, "requirements": failure_baseline["requirements"]}
+                if isinstance(failure_baseline.get("acceptance_suite"), dict):
+                    source_report = {**source_report, "acceptance_suite": failure_baseline["acceptance_suite"]}
             if isinstance(source_report.get("requirements"), dict):
                 head["requirements"] = source_report["requirements"]
             suite = source_report.get("acceptance_suite") or source_report.get("business_acceptance", {}).get("suite")
@@ -680,9 +722,25 @@ def fail_run_with_billing(uid: int, app_id: str, run_id: str, finalize_billing,
         if not isinstance(billing, dict):
             raise ValueError("billing finalizer must return a mapping")
         assert_transition(run["status"], "failed")
-        fields = {"status": "failed", "error": failure_code(error), "billing": billing}
-        if self_test is not None:
-            fields["self_test"] = self_test
+        code = failure_code(error)
+        report = self_test if isinstance(self_test, dict) else None
+        if code in {"self_test_failed", "generation_no_progress"} and session is not None:
+            from .micro_research_recovery import continuation_baseline, with_continuation
+            state = _decode(session["state"], {})
+            workspace_state = state.get("workspace_state") if isinstance(state.get("workspace_state"), dict) else {}
+            requirements = None
+            if isinstance(report, dict) and isinstance(report.get("requirements"), dict):
+                requirements = report["requirements"]
+            elif isinstance(workspace_state.get("requirements"), dict):
+                requirements = workspace_state["requirements"]
+            stored = conn.execute("SELECT files FROM micro_research_session WHERE run_id=?", (run_id,)).fetchone()
+            seed = continuation_baseline(files=_decode(stored["files"] if stored is not None else {}, {}),
+                                         report=report or {}, requirements=requirements)
+            if seed:
+                report = with_continuation(report, seed)
+        fields = {"status": "failed", "error": code, "billing": billing}
+        if report is not None:
+            fields["self_test"] = report
         if session is not None:
             fields["usage"] = _decode(session["state"], {})["usage"]
         elif usage is not None:

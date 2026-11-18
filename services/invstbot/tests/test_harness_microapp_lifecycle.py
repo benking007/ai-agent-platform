@@ -83,6 +83,54 @@ def test_live_domain_authority_rejects_mutated_product_before_new_io(micro,cause
         with pytest.raises(EngineConflict,match='MICRO_DOMAIN_REVOKED'):guard_micro_domain(conn,e['micro_binding']['root_run_id'])
 
 
+def test_unsealed_native_build_is_generation_failed_not_interrupted(micro):
+    from test_harness_engine import worker as make_worker
+    e=micro
+    terminal=close(e)
+    terminal['data'].update(outcome='failed',engine_outcome='error',stop_reason='model_stopped',candidate=None)
+    make_worker(e)._apply_event(terminal)
+    run=product.get_run(e['uid'],e['app']['id'],e['micro_run']['id'])
+    assert run['status']=='failed' and run['error']=='generation_failed'
+    assert run['error']!='generation_interrupted'
+    with get_conn() as conn:
+        binding=get_micro_binding(conn,e['micro_binding']['root_run_id'])
+        assert binding['error_code']=='MICRO_NATIVE_INCOMPLETE'
+        assert binding['error_code']!=run['error']
+        assert conn.execute('SELECT COUNT(*) FROM micro_research_candidate').fetchone()[0]==0
+
+
+def test_native_quality_failure_keeps_files_and_gaps_for_the_next_run(micro):
+    from test_gateway_microapp_tools import HTML, MANIFEST
+    from test_harness_engine import worker as make_worker
+    e=micro
+    gaps=[{'id':'price_slow','reason':'slow_loading_assertion_required'}]
+    files={'index.html':HTML,'manifest.json':json.dumps(MANIFEST,ensure_ascii=False)}
+    reports={'business_acceptance':{'ok':False,'status':'unverified','errors':[],'unverified':gaps}}
+    state={'requirements':{'schema_version':1,'goal':'Show local content','functions':[],'data_needs':[],'acceptance':[]}}
+    with get_conn() as conn:
+        binding=e['micro_binding']
+        conn.execute('INSERT INTO invstbot_micro_workspace(root_run_id,user_id,bot_id,app_id,micro_run_id,domain_epoch,revision,files_json,state_json,reports_json,control_json,candidate_json,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
+            (binding['root_run_id'],e['uid'],binding['execution_bot_id'],e['app']['id'],e['micro_run']['id'],1,1,
+             json.dumps(files),json.dumps(state),json.dumps(reports),json.dumps({'stop':{'code':'MICRO_REPAIR_LIMIT','product_error':'self_test_failed','detail':'1>0','tool':'invstbot_business_acceptance'}}),None,'now'))
+    terminal=close(e)
+    terminal['data'].update(outcome='failed',engine_outcome='error',stop_reason='budget_exhausted',candidate=None)
+    make_worker(e)._apply_event(terminal)
+    run=product.get_run(e['uid'],e['app']['id'],e['micro_run']['id'])
+    assert run['status']=='failed' and run['error']=='self_test_failed'
+    assert run['self_test']['continuation']['passed'] is False
+    assert run['self_test']['continuation']['gaps']==gaps
+    assert run['self_test']['continuation']['files']['index.html']==HTML
+    with get_conn() as conn:
+        binding=get_micro_binding(conn,e['micro_binding']['root_run_id'])
+        assert binding['error_code']=='MICRO_REPAIR_LIMIT'
+        assert conn.execute('SELECT COUNT(*) FROM micro_research_candidate').fetchone()[0]==0
+    with pytest.raises(Exception):
+        product.save_run(e['uid'],e['app']['id'],e['micro_run']['id'])
+    nxt=product.create_run(e['uid'],e['app']['id'],instruction='补上慢请求断言',base_run_id=e['micro_run']['id'])
+    assert nxt['status']=='queued' and nxt['progress'][0]['failure_baseline'] is True
+    assert nxt['progress'][0]['gaps']==gaps
+
+
 def test_model_green_without_platform_sealed_candidate_fails_only_original_micro_run(micro):
     e=micro
     worker=make_worker(e)

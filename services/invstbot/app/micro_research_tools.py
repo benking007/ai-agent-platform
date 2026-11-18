@@ -22,7 +22,7 @@ from .micro_research_validation import (
     validate_package,
 )
 from .micro_research_requirements import (
-    merge_acceptance, normalize_requirements, requirement_gaps, validate_acceptance_report,
+    extend_acceptance_cases, merge_acceptance, normalize_requirements, requirement_gaps, validate_acceptance_report,
     validate_acceptance_suite, validate_observed_sources, validate_requirement_capacity, validate_verified_sources,
 )
 
@@ -279,6 +279,25 @@ class MicroWorkspace:
         self._requirements, self._acceptance_suite = normalized, suite
         self._reports.pop("business_acceptance", None)
         return self.requirements
+
+    def revise_acceptance(self, cases) -> dict:
+        """Fill missing coverage. This step is not a repair round."""
+        if self._requirements is None:
+            raise ValueError("requirement_plan_missing")
+        if not isinstance(cases, list) or not cases:
+            raise ValueError("acceptance_revision_required")
+        suite = extend_acceptance_cases(self._acceptance_suite, cases)
+        known = {row["id"] for row in self._requirements["functions"]}
+        if any(row["function_id"] not in known for row in suite["cases"]):
+            raise ValueError("acceptance_must_reference_requirement_function")
+        normalized = {**self._requirements, "acceptance": suite["cases"]}
+        validate_requirement_capacity(normalized, suite)
+        self._requirements, self._acceptance_suite = normalized, suite
+        self._reports.pop("business_acceptance", None)
+        gaps = requirement_gaps(self._requirements, self._acceptance_suite, verified_sources=self._verified_sources)
+        return {"ok": True, "acceptance_revised": True, "counts_as_repair": False,
+                "acceptance_case_count": len(suite["cases"]), "capability_gaps": gaps,
+                "message": "已补上验收覆盖。这一步不计入修复次数；缺口还在就不能封存或发布。"}
 
     def record_source_verification(self, method: str, params: dict, result: dict) -> None:
         """Called only after the trusted external dispatcher returns successfully."""

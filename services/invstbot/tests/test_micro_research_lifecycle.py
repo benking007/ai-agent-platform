@@ -207,7 +207,9 @@ class GenerationHarnessTests(unittest.IsolatedAsyncioTestCase):
             {"id": str(i), "type": "function", "function": {"name": "invstbot_write_file",
              "arguments": json.dumps({"path": name, "content": value})}}
             for i, (name, value) in enumerate((("manifest.json", json.dumps(MANIFEST)), ("index.html", HTML)))]]},
-            {"content": "已完成。", "usage": USAGE}]
+            {"content": "已完成。", "usage": USAGE, "tool_calls": [
+                {"id": f"seal-{index}", "type": "function", "function": {"name": name, "arguments": "{}"}}
+                for index, name in enumerate(("invstbot_test", "invstbot_visual_qa", "invstbot_business_acceptance", "invstbot_micro_candidate"))]}]
         dispatched = []
         events = []
         real = generation.execute_async_agent_run

@@ -47,7 +47,7 @@ def micro(gateway,tmp_path,monkeypatch):
 @pytest.mark.asyncio
 async def test_two_file_create_is_durable_and_same_step_requirements_cannot_code(micro):
     m=micro;call=m['invoke']
-    assert len(microapp_capabilities())==19 and all(t['name']!='invstbot_bash' for t in microapp_capabilities())
+    assert len(microapp_capabilities())==20 and all(t['name']!='invstbot_bash' for t in microapp_capabilities())
     denied=await call('invstbot_write_file',{'path':'index.html','content':HTML})
     assert not denied['ok']
     assert (await call('invstbot_plan_requirements',REQ,step='planning'))['ok']
@@ -510,17 +510,70 @@ async def test_page_failures_are_repairable_until_max_repairs_failed_rounds(micr
     assert gated['policy_reason']=='submit_structured_requirements_and_wait_before_coding' and 'repair_rounds' not in gated
     call=await _coded(m,max_repairs=2)
     first=await call('invstbot_test')
-    assert first['ok'] is False and 'infra' not in first and first['repair_rounds']=={'failed':1,'max_repairs':2}
+    assert first['ok'] is False and 'infra' not in first and first['repair_rounds']=={'policy':0,'acceptance':0,'max_repairs':2}
     assert 'build_stopped' not in first and 'stop' not in _control()
-    # Re-checking the same artifact with another tool is the same repair round.
-    assert (await call('invstbot_visual_qa'))['repair_rounds']['failed']==1
+    # The same error code is one policy obligation, including after another tool reports it.
+    assert (await call('invstbot_visual_qa'))['repair_rounds']=={'policy':1,'acceptance':0,'max_repairs':2}
     await call('invstbot_edit_file',{'path':'index.html','old_text':'Ready','new_text':'Ready 2'})
-    assert (await call('invstbot_test'))['repair_rounds']=={'failed':2,'max_repairs':2}
+    assert (await call('invstbot_test'))['repair_rounds']=={'policy':2,'acceptance':0,'max_repairs':2}
     await call('invstbot_edit_file',{'path':'index.html','old_text':'Ready 2','new_text':'Ready 3'})
     stopped=await call('invstbot_test')
     assert stopped['build_stopped'] and stopped['reason_code']=='MICRO_REPAIR_LIMIT' and stopped['errors']==['assertion_text:#value']
     assert _control()['stop']=={'code':'MICRO_REPAIR_LIMIT','product_error':'self_test_failed','detail':'3>2','tool':'invstbot_test'}
     assert (await call('invstbot_session_state',{'section':'summary'}))['ok'] is False
+
+
+@pytest.mark.asyncio
+async def test_same_unverified_obligation_stops_on_the_second_sighting_across_a_restart(micro):
+    from micro_p1_fixtures import requirements_plan
+    plan=requirements_plan()
+    for case in plan['acceptance']:
+        if case['scenario']=='slow':
+            case['checks']=[check for check in case['checks'] if check.get('phase')!='initial']
+    m=micro;call=m['invoke']
+    assert (await call('invstbot_plan_requirements',plan))['ok']
+    await call('invstbot_write_file',{'path':'index.html','content':HTML})
+    await call('invstbot_write_file',{'path':'manifest.json','content':json.dumps(MANIFEST)})
+    first=await call('invstbot_business_acceptance')
+    assert first['ok'] is False and first['repair_rounds']['acceptance']==0
+    assert any(row['id']=='price_slow' for row in first['unverified'])
+    assert 'build_stopped' not in first
+    edited=await call('invstbot_edit_file',{'path':'index.html','old_text':'Ready','new_text':'Ready.'})
+    assert edited['ok'] is True
+    missed=await call('invstbot_edit_file',{'path':'index.html','old_text':'not-present','new_text':'x'})
+    assert missed['ok'] is False and 'build_stopped' not in missed
+    m['tools']=MicroappTools(m['store'],domain_guard=m['guard'],browser_provider=m['tools'].browser_provider,business_provider=m['tools'].business_provider)
+    stopped=await call('invstbot_business_acceptance')
+    assert stopped['reason_code']=='MICRO_NO_PROGRESS' and stopped['report_fingerprint']!=first['report_fingerprint']
+    assert _control()['stop']['product_error']=='generation_no_progress'
+    saved=_control()['obligation']
+    assert saved['acceptance_repairs']>=1 and saved['policy_repairs']==0
+    assert saved['slots']['acceptance']['repeats']==2 and saved['slots']['tool']['repeats']==1
+
+
+@pytest.mark.asyncio
+async def test_revise_acceptance_fills_a_missing_case_without_counting_a_repair(micro):
+    from micro_p1_fixtures import requirements_plan
+    plan=requirements_plan()
+    slow=next(case for case in plan['acceptance'] if case['scenario']=='slow')
+    slow['checks']=[check for check in slow['checks'] if check.get('phase')!='initial']
+    m=micro;call=m['invoke']
+    assert (await call('invstbot_plan_requirements',plan))['ok']
+    await call('invstbot_write_file',{'path':'index.html','content':HTML})
+    await call('invstbot_write_file',{'path':'manifest.json','content':json.dumps(MANIFEST)})
+    blocked=await call('invstbot_business_acceptance')
+    assert any(row['reason']=='slow_loading_assertion_required' for row in blocked['unverified'])
+    dropped={**slow,'checks':[{'kind':'text','selector':'#price','text_contains':'加载中','phase':'initial'}]}
+    rejected=await call('invstbot_revise_acceptance',{'cases':[dropped]})
+    assert rejected['ok'] is False
+    added={**slow,'checks':[*slow['checks'],{'kind':'text','selector':'#price','text_contains':'加载中','phase':'initial'}]}
+    revised=await call('invstbot_revise_acceptance',{'cases':[added]})
+    assert revised['ok'] is True and revised['counts_as_repair'] is False
+    assert not any(row['id']=='price_slow' for row in revised['capability_gaps'])
+    obligation=_control().get('obligation') or {}
+    assert obligation.get('acceptance_repairs',0)==0 and obligation.get('policy_repairs',0)==0
+    # The provider is green once the contract gap is gone. The gap itself still blocked the first check.
+    assert (await call('invstbot_business_acceptance'))['ok'] is True
 
 
 @pytest.mark.asyncio
@@ -536,7 +589,8 @@ async def test_same_failing_check_on_unchanged_files_warns_then_stops(micro):
     outcome['ok']=False;outcome['errors']=['horizontal_overflow:360']
     results=[await call('invstbot_visual_qa') for _ in range(5)]
     assert ['advice' in r for r in results]==[False,False,True,True,False]
-    assert results[-1]['reason_code']=='MICRO_NO_PROGRESS' and results[-1]['repair_rounds']['failed']==1
+    assert results[-1]['reason_code']=='MICRO_NO_PROGRESS' and results[-1]['repair_rounds']['policy']==5
+    assert results[-1]['repair_rounds']['acceptance']==0
     assert _control()['stop']['product_error']=='generation_no_progress'
 
 
@@ -548,7 +602,7 @@ async def test_session_summary_reports_repair_rounds(micro):
     call=await _coded(m,max_repairs=4)
     await call('invstbot_test')
     summary=json.loads((await call('invstbot_session_state',{'section':'summary'}))['text'])
-    assert summary['repair_rounds']=={'failed':1,'max_repairs':4}
+    assert summary['repair_rounds']=={'policy':0,'acceptance':0,'max_repairs':4}
 
 
 def _stop_native(e,code='MICRO_BROWSER_INFRA',product='browser_unavailable'):

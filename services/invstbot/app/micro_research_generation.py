@@ -19,8 +19,8 @@ from .agent_harness import AgentExecutionMode, AgentRunIdentity, AgentRunSpec, A
 from .llm import LLMError, chat_completion
 from .micro_research_billing import gate_generation, refund_generation, settle_generation
 from .micro_research_recovery import (
-    MAX_TRANSIENT_RETRIES, STRUCTURAL_ACCEPTANCE, NoProgressGuard, acceptance_stall_key, await_active,
-    bounded_failure_evidence, retryable_model_error,
+    MAX_TRANSIENT_RETRIES, ObligationLedger, await_active,
+    bounded_failure_evidence, obligation_identity, retryable_model_error,
 )
 from .micro_research_browser_pool import POOL_ERRORS, pool_failure
 from .micro_research_observability import StageClock
@@ -31,6 +31,16 @@ from .orchestration_core import normalize_usage
 logger = logging.getLogger(__name__)
 
 from .micro_research_prompt import SYSTEM_PROMPT
+
+_CHECK_TOOLS = {"invstbot_test", "invstbot_visual_qa", "invstbot_business_acceptance"}
+_SEAL_TOOL = "invstbot_micro_candidate"
+_REVISE_TOOL = "invstbot_revise_acceptance"
+_TURN_WITHOUT_TOOLS = (
+    "这一轮没有调用工具。服务器不会因此跑页面、视觉或业务验收，也不会记一次修复。"
+    "请调用 invstbot_test、invstbot_visual_qa、invstbot_business_acceptance；"
+    "覆盖不足时用 invstbot_revise_acceptance 补用例（不计入修复）；"
+    "三项都通过后再调用 invstbot_micro_candidate 封存。"
+)
 
 # Shown once. The same unverified gap set on the next round stops the run.
 _STRUCTURAL_ACCEPTANCE_FEEDBACK = (
@@ -530,10 +540,13 @@ async def _generate_claimed_app(user_id: int, app_id: str, run_id: str, claim: d
 
     def finished(outcome: str, error_code: str | None = None) -> dict:
         emit_event({"kind": "micro_run_finished", "outcome": outcome, "error_code": error_code,
-                    "calls_used": calls_used, "repairs": repairs})
+                    "calls_used": calls_used, "repairs": ledger.acceptance_repairs,
+                    "policy_repairs": ledger.policy_repairs})
         return {"status": outcome, "error": error_code, "answer": outcome}
 
-    repairs = int(session_state.get("repairs", 0))
+    ledger = ObligationLedger(session_state.get("obligation") or {
+        "acceptance_repairs": int(session_state.get("repairs") or 0),
+        "policy_repairs": int(session_state.get("policy_repairs") or 0)})
     try:
         context = await asyncio.to_thread(store.load_run_context, user_id, app_id, run_id)
         run = claim["run"]
@@ -605,6 +618,14 @@ async def _generate_claimed_app(user_id: int, app_id: str, run_id: str, claim: d
                 "name": "invstbot_plan_requirements", "description": "编码前提交结构化需求与业务验收用例；数据能力由服务器核对。", "parameters": REQUIREMENTS_SCHEMA}}
             tools = [*workspace.schemas(edit_only=continuing), *PUBLIC_TOOLS]
             tools.append(requirements_tool)
+            tools.append(_function("invstbot_business_acceptance",
+                                   "对当前文件执行业务验收。只检查需求覆盖和验收用例，不改页面政策，也不记修复次数。", {}, []))
+            tools.append(_function("invstbot_revise_acceptance",
+                                   "补上本轮验收计划漏掉的用例，或给已有用例追加断言。不能删除已接受的检查，不计入修复次数。",
+                                   {"cases": {"type": "array", "minItems": 1, "maxItems": 30,
+                                              "items": {"type": "object"}}}, ["cases"]))
+            tools.append(_function("invstbot_micro_candidate",
+                                   "在页面、视觉和业务验收都对得上当前文件后封存。封存失败才记一次修复。不保存、不发布。", {}, []))
             from .micro_research_coding_library import MICRO_CODING_LIBRARY_TOOL
             tools.extend([MICRO_CODING_LIBRARY_TOOL, SESSION_STATE_TOOL])
             base_hashes = session_state.get("base_hashes")
@@ -626,7 +647,10 @@ async def _generate_claimed_app(user_id: int, app_id: str, run_id: str, claim: d
             compaction = session_state.get("compaction") or {"count": 0, "summary": None}
             if compaction.get("count"):
                 prepare["compaction_count"] = compaction["count"]
-            ready_for_testing = session_state.get("ready_for_testing") is True
+            # A turn with no tool call is not a submission. A seal that was
+            # already requested is resumed, because its reports are not stored.
+            ready_for_testing = False
+            seal_pending = session_state.get("seal_pending") is True
             completion_summary = str(session_state.get("completion_summary") or "")[:320]
             if session_state.get("messages"):
                 workspace.restore_session_state(session_state["workspace_state"])
@@ -683,11 +707,13 @@ async def _generate_claimed_app(user_id: int, app_id: str, run_id: str, claim: d
                 nonlocal session_state
                 snapshot = {"schema_version": 1, "messages": messages,
                     "workspace_state": workspace.export_session_state(), "requirements_planned": requirements_planned,
-                    "base_hashes": base_hashes, "repairs": repairs, "transient_attempts": transient_attempts,
+                    "base_hashes": base_hashes, "repairs": ledger.acceptance_repairs,
+                    "policy_repairs": ledger.policy_repairs, "obligation": ledger.export(),
+                    "transient_attempts": transient_attempts,
                     "vision_retries": vision_retries,
                     "model_key": model_key, "compaction": compaction, "usage": usage, "calls_used": calls_used,
                     "coding_resources": prepare.get("coding_resources", []), "ready_for_testing": ready_for_testing,
-                    "completion_summary": completion_summary}
+                    "seal_pending": seal_pending, "completion_summary": completion_summary}
                 committed = await asyncio.to_thread(store.checkpoint_coding_session, user_id, app_id, run_id,
                                                     worker, state=snapshot, workspace=workspace)
                 session_state = committed["state"]
@@ -732,8 +758,9 @@ async def _generate_claimed_app(user_id: int, app_id: str, run_id: str, claim: d
                                 messages = expanded
 
             await checkpoint()
-            guard = NoProgressGuard()
-            while calls_used < limits.max_calls or ready_for_testing:
+            while calls_used < limits.max_calls or seal_pending:
+                ledger.begin_turn()
+                resumed_seal = seal_pending
                 await require_active()
                 # Character budget counts serialized history. Full HTML kept in
                 # every prior tool call is what trips it while tokens stay low.
@@ -766,7 +793,7 @@ async def _generate_claimed_app(user_id: int, app_id: str, run_id: str, claim: d
                     raise RuntimeError("context_budget_exceeded")
                 # Reserve this request's prompt and schema before allocating output.
                 max_tokens = available_reply_tokens(messages, tools)
-                if max_tokens <= 0 and not ready_for_testing:
+                if max_tokens <= 0 and not resumed_seal:
                     raise RuntimeError("token_budget_exceeded")
                 stage = "generating"
                 message = "正在生成应用"
@@ -774,14 +801,14 @@ async def _generate_claimed_app(user_id: int, app_id: str, run_id: str, claim: d
                 if continuing:
                     stage = "editing" if plan_before else "inspecting"
                     message = "正在按方案修改应用" if plan_before else "正在排查现有应用"
-                if repairs:
+                if ledger.acceptance_repairs or ledger.policy_repairs:
                     message = "正在修复自测问题"
-                if ready_for_testing:
-                    stage, message = "testing", "正在重新验证已保存的代码"
+                if resumed_seal:
+                    stage, message = "testing", "正在重新验证已封存的检查"
                 track({"stage": stage, "step": min(calls_used + 1, limits.max_calls), "max_steps": limits.max_calls, "message": message})
                 await persist_run(progress=progress_tail(), usage=usage)
                 try:
-                    if ready_for_testing:
+                    if resumed_seal:
                         response = {"content": completion_summary}
                     else:
                         response, _ = await model_call(messages, request_tools=tools, max_tokens=max_tokens,
@@ -800,7 +827,7 @@ async def _generate_claimed_app(user_id: int, app_id: str, run_id: str, claim: d
                     await checkpoint()
                     continue
                 transient_attempts = 0
-                calls = response.get("tool_calls") or []
+                calls = [] if resumed_seal else (response.get("tool_calls") or [])
                 if len(calls) > limits.max_tool_calls:
                     raise RuntimeError("tool_budget_exceeded")
                 message = {"role": "assistant", "content": response.get("content") or ""}
@@ -808,10 +835,12 @@ async def _generate_claimed_app(user_id: int, app_id: str, run_id: str, claim: d
                     message["reasoning_content"] = response["reasoning_content"]
                 if calls:
                     message["tool_calls"] = calls
-                if not ready_for_testing:
+                if not resumed_seal:
                     messages.append(message)
                 inspected_before = continuing and workspace.edit_inspected
                 needs_recovery = False
+                seal_requested = False
+                observed_slots = set()
                 for call in calls:
                     await require_active()
                     function = call.get("function") or {}
@@ -834,8 +863,20 @@ async def _generate_claimed_app(user_id: int, app_id: str, run_id: str, claim: d
                                                                           verified_sources=workspace.verified_sources),
                                       "message": "验收计划已登记，未验证或不支持的数据需求不能算作通过。"}
                             await audit({"tool": name, "status": "accepted"})
-                        elif not requirements_planned and name in {"invstbot_write_file", "invstbot_edit_file", "invstbot_test", "invstbot_visual_qa", "invstbot_bash"}:
+                        elif not requirements_planned and name in {"invstbot_write_file", "invstbot_edit_file", "invstbot_test", "invstbot_visual_qa", "invstbot_bash", "invstbot_business_acceptance", _REVISE_TOOL, _SEAL_TOOL}:
                             result = {"ok": False, "error": "submit_structured_requirements_before_coding"}
+                        elif name == _REVISE_TOOL:
+                            result = workspace.revise_acceptance(arguments.get("cases"))
+                        elif name == "invstbot_business_acceptance":
+                            track({"stage": "business_acceptance", "message": "正在执行多场景验收与历史功能回归"})
+                            result = await active(workspace.run_business_acceptance())
+                            if isinstance(result, dict):
+                                workspace._reports["business_acceptance"] = result
+                            if infrastructure := pool_failure(result):
+                                raise RuntimeError(infrastructure)
+                        elif name == _SEAL_TOOL:
+                            seal_requested = True
+                            result = {"ok": True, "seal_requested": True}
                         elif continuing and name == "invstbot_edit_history":
                             result = await asyncio.to_thread(_edit_history, user_id, app_id, arguments)
                         elif continuing and name == "invstbot_plan_edit" and not inspected_before:
@@ -864,21 +905,49 @@ async def _generate_claimed_app(user_id: int, app_id: str, run_id: str, claim: d
                         if name == "invstbot_plan_requirements":
                             result["error"] = "invalid_requirement_plan"
                             result["reason"] = str(exc)[:200]
+                        elif name == _REVISE_TOOL:
+                            result["error"] = "acceptance_revision_rejected"
+                            result["reason"] = str(exc)[:200]
                     except HTTPException as exc:
                         result = {"ok": False, "error": exc.detail}
                     shown = json.dumps(result, ensure_ascii=False, default=str)
                     if len(shown) > 24_000:
                         shown = json.dumps({"ok": False, "error": "tool_result_too_large"})
                     messages.append({"role": "tool", "tool_call_id": call["id"], "content": shown})
-                    if isinstance(result, dict) and result.get("ok") is False:
-                        # Exact failed call and current bytes distinguish a
-                        # genuine repair from repeating the same ineffective step.
-                        stamp = await asyncio.to_thread(workspace.snapshot_fingerprint)
-                        recovery = guard.observe(fingerprint=stamp, operation=name,
-                                                 failure={"arguments": function.get("arguments"), "error": result.get("error")})
+                    if isinstance(result, dict) and name in _CHECK_TOOLS:
+                        stamp = result.get("fingerprint") or await asyncio.to_thread(workspace.snapshot_fingerprint)
+                        if name == "invstbot_test":
+                            identity = obligation_identity(slot="policy", fingerprint=stamp, test_errors=result.get("errors"))
+                        elif name == "invstbot_visual_qa":
+                            identity = obligation_identity(slot="policy", fingerprint=stamp, visual_errors=result.get("errors"))
+                        else:
+                            identity = obligation_identity(slot="acceptance", fingerprint=stamp,
+                                                          business_errors=result.get("errors"), unverified=result.get("unverified"))
+                        report = {"status": "failed" if result.get("ok") is False else report.get("status", "failed"),
+                                  "test": workspace._reports.get("test"), "visual_qa": workspace._reports.get("visual_qa"),
+                                  "requirements": workspace.requirements, "acceptance_suite": workspace.acceptance_suite,
+                                  "business_acceptance": workspace._reports.get("business_acceptance") or {}}
+                        if result.get("ok") is True:
+                            ledger.observe({**identity, "present": False, "failure": {}})
+                        elif identity["present"]:
+                            observed_slots.add(identity["slot"])
+                            recovery = ledger.observe(identity)
+                            if recovery:
+                                needs_recovery = True
+                            if ledger.exceeded(limits.max_repairs):
+                                raise RuntimeError("self_test_failed")
+                    elif isinstance(result, dict) and result.get("ok") is False and name != _REVISE_TOOL:
+                        # Tool failures keep their own slot. A page edit does not
+                        # reset an acceptance-gap streak, and the fingerprint is
+                        # not the identity.
+                        identity = obligation_identity(slot="tool", tool=name,
+                                                      error=result.get("error") or result.get("policy_reason"))
+                        recovery = ledger.observe(identity)
                         if recovery:
                             needs_recovery = True
-                if calls:
+                if resumed_seal:
+                    seal_requested = True
+                if calls and not seal_requested:
                     if needs_recovery:
                         messages.append({"role": "user", "content": "相同操作连续失败且没有进展。请先读取相关文件、核对工具和数据能力，改变方案；继续重复将停止本次生成。"})
                     if continuing and workspace.edit_plan != plan_before:
@@ -887,18 +956,33 @@ async def _generate_claimed_app(user_id: int, app_id: str, run_id: str, claim: d
                         await persist_run(progress=progress_tail())
                     await checkpoint()
                     continue
-                ready_for_testing = True
+                if not seal_requested:
+                    # Talking is finished. That is not a repair and it does not run the gates.
+                    messages.append({"role": "user", "content": _TURN_WITHOUT_TOOLS})
+                    await checkpoint()
+                    continue
                 completion_summary = str(response.get("content") or completion_summary).strip()[:320]
+                seal_pending = True
                 await checkpoint()
-                track({"stage": "testing", "message": "正在检查应用与交互"})
+                track({"stage": "testing", "message": "正在封存已检查的应用"})
                 await persist_run(progress=progress_tail())
-                test = await active(workspace.execute("invstbot_test", {}))
-                visual = await active(workspace.execute("invstbot_visual_qa", {}))
-                track({"stage": "business_acceptance", "message": "正在执行多场景验收与历史功能回归"})
-                await persist_run(progress=progress_tail())
-                business = await active(workspace.run_business_acceptance())
-                if infrastructure := pool_failure(test, visual, business):
-                    raise RuntimeError(infrastructure)
+                if resumed_seal:
+                    test = await active(_dispatch(workspace, "invstbot_test", {}))
+                    if infrastructure := pool_failure(test):
+                        raise RuntimeError(infrastructure)
+                    visual = await active(_dispatch(workspace, "invstbot_visual_qa", {}))
+                    if infrastructure := pool_failure(visual):
+                        raise RuntimeError(infrastructure)
+                    track({"stage": "business_acceptance", "message": "正在执行多场景验收与历史功能回归"})
+                    business = await active(workspace.run_business_acceptance())
+                    if isinstance(business, dict):
+                        workspace._reports["business_acceptance"] = business
+                    if infrastructure := pool_failure(business):
+                        raise RuntimeError(infrastructure)
+                else:
+                    test = workspace._reports.get("test") or {"ok": False, "status": "failed", "errors": ["not_run"]}
+                    visual = workspace._reports.get("visual_qa") or {"ok": False, "status": "failed", "errors": ["not_run"]}
+                    business = workspace._reports.get("business_acceptance") or {"ok": False, "status": "failed", "errors": [], "unverified": []}
                 if audit_failures:
                     raise RuntimeError("audit_unavailable")
                 visual_review = None
@@ -966,7 +1050,6 @@ async def _generate_claimed_app(user_id: int, app_id: str, run_id: str, claim: d
                                     "token_budget_exceeded", "generation_budget_exceeded", "model_usage_unavailable",
                                     *POOL_ERRORS}:
                         raise
-                    repairs += 1
                     report = {"status": "failed", "test": test, "visual_qa": visual,
                               "requirements": workspace.requirements, "acceptance_suite": workspace.acceptance_suite,
                               "business_acceptance": business}
@@ -976,19 +1059,38 @@ async def _generate_claimed_app(user_id: int, app_id: str, run_id: str, claim: d
                         fingerprint = (await asyncio.to_thread(workspace.read_package))["fingerprint"]
                     except (ValueError, OSError):
                         fingerprint = "invalid_package"
-                    stall = acceptance_stall_key(
-                        fingerprint=fingerprint,
-                        test_errors=test.get("errors") if isinstance(test, dict) else None,
-                        visual_errors=visual.get("errors") if isinstance(visual, dict) else None,
+                    policy_identity = obligation_identity(
+                        slot="policy", fingerprint=fingerprint,
+                        test_errors=test.get("errors") if isinstance(test, dict) else ["not_run"],
+                        visual_errors=visual.get("errors") if isinstance(visual, dict) else ["not_run"])
+                    acceptance_identity = obligation_identity(
+                        slot="acceptance", fingerprint=fingerprint,
                         business_errors=business.get("errors") if isinstance(business, dict) else None,
                         unverified=business.get("unverified") if isinstance(business, dict) else None)
-                    # Structural gaps ignore the page fingerprint. A style edit must
-                    # not reset the counter; a different gap set still does.
-                    recovery = guard.observe(fingerprint=stall["identity"], operation="business_acceptance",
-                                             failure=stall["failure"], stop_at=stall["stop_at"])
-                    if repairs > limits.max_repairs:
+                    failed_slots = []
+                    if not (isinstance(test, dict) and test.get("ok") is True and isinstance(visual, dict) and visual.get("ok") is True):
+                        failed_slots.append("policy")
+                    if not (isinstance(business, dict) and business.get("ok") is True):
+                        failed_slots.append("acceptance")
+                    if not failed_slots:
+                        failed_slots.append("policy")
+                    # Explicit seal failure counts once per contract. Slots already
+                    # observed in this turn are not observed again, so the same
+                    # gap is not stopped on its first sighting.
+                    ledger.note_seal_failure(failed_slots)
+                    recovery = None
+                    for identity in (policy_identity, acceptance_identity):
+                        if identity["slot"] in observed_slots or not identity["present"]:
+                            continue
+                        try:
+                            recovery = ledger.observe(identity, count_repeat=False) or recovery
+                        except RuntimeError:
+                            if ledger.exceeded(limits.max_repairs):
+                                raise RuntimeError("self_test_failed") from None
+                            raise
+                    if ledger.exceeded(limits.max_repairs):
                         raise RuntimeError("self_test_failed")
-                    if stall["identity"] == STRUCTURAL_ACCEPTANCE:
+                    if acceptance_identity["present"] and acceptance_identity["stop_at"] == 2:
                         advice = _STRUCTURAL_ACCEPTANCE_FEEDBACK
                     elif recovery:
                         advice = "相同产物已连续验收失败，请改变修复思路：先读取失败涉及的代码与数据契约，避免原样重复提交。\n"
@@ -999,6 +1101,7 @@ async def _generate_claimed_app(user_id: int, app_id: str, run_id: str, claim: d
                                 "visual_review": visual_review}
                     messages.append({"role": "user", "content": advice + "服务器自测未通过，请修复后重新提交：" +
                                      json.dumps(feedback, ensure_ascii=False, default=str)[:18_000]})
+                    seal_pending = False
                     ready_for_testing = False
                     await checkpoint()
                     continue

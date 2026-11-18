@@ -41,20 +41,52 @@ class MicroAppDomain:
             (json.dumps(usage),json.dumps(billing),format_utc_storage(),row['micro_run_id']))
         return usage,billing
 
-    def fail(self,conn,root_run_id,reason,*,cancelled=False,product_error='generation_interrupted'):
+    def fail(self,conn,root_run_id,reason,*,cancelled=False,product_error=None):
+        from app.micro_research_recovery import CONTINUATION_ERRORS, product_failure_code
         from app.micro_research_session import purge_terminal_session
         from invstbot_api.agent_gateway.ledger import ModelAttemptLedger
         row=guard_micro_domain(conn,root_run_id,require_active=False)
         self._sync_display(conn,row)
         phase='cancelled' if cancelled else 'failed'
+        product=product_failure_code(reason,product_error,cancelled=cancelled)
         if row['turn']['phase'] not in {'completed','partial','failed','cancelled'}:
             _release(conn,row['turn'],phase,phase);_event(conn,row['turn'],'turn.'+phase,{'reason_code':reason})
         if row['micro'] and row['micro']['status'] in {'queued','running'}:
-            conn.execute("UPDATE micro_research_run SET status=?,error=?,updated_at=? WHERE id=?",('stopped' if cancelled else 'failed','generation_stopped' if cancelled else product_error,format_utc_storage(),row['micro_run_id']))
-            purge_terminal_session(conn,row['micro_run_id'],'stopped' if cancelled else 'failed')
+            status='stopped' if cancelled else 'failed'
+            if product in CONTINUATION_ERRORS:
+                seed_report=self._failure_baseline_report(conn,row)
+                if seed_report is not None:
+                    conn.execute("UPDATE micro_research_run SET status=?,error=?,self_test=?,updated_at=? WHERE id=?",
+                        (status,product,json.dumps(seed_report,ensure_ascii=False),format_utc_storage(),row['micro_run_id']))
+                else:
+                    conn.execute("UPDATE micro_research_run SET status=?,error=?,updated_at=? WHERE id=?",(status,product,format_utc_storage(),row['micro_run_id']))
+            else:
+                conn.execute("UPDATE micro_research_run SET status=?,error=?,updated_at=? WHERE id=?",(status,product,format_utc_storage(),row['micro_run_id']))
+            purge_terminal_session(conn,row['micro_run_id'],status)
         conn.execute('UPDATE invstbot_microapp_run SET status=?,error_code=?,updated_at=? WHERE root_run_id=? AND status IN (?,?,?,?)',
             (phase,reason,format_utc_storage(),root_run_id,'queued','running','validating','interrupted'))
         ModelAttemptLedger().release_final_hold(row['user_id'],row['execution_bot_id'],root_run_id)
+
+    @staticmethod
+    def _failure_baseline_report(conn,row):
+        """Keep the two files and the gap set before the session body is purged."""
+        from app.micro_research_recovery import continuation_baseline, with_continuation
+        files,report,requirements=None,{},None
+        workspace=conn.execute('SELECT files_json,reports_json,state_json FROM invstbot_micro_workspace WHERE root_run_id=?',(row['root_run_id'],)).fetchone()
+        if workspace:
+            files=json.loads(workspace['files_json'])
+            reports=json.loads(workspace['reports_json'])
+            state=json.loads(workspace['state_json'])
+            requirements=state.get('requirements') if isinstance(state,dict) else None
+            suite={'schema_version':1,'cases':requirements['acceptance']} if isinstance(requirements,dict) and isinstance(requirements.get('acceptance'),list) else None
+            report={'business_acceptance':reports.get('business_acceptance') if isinstance(reports,dict) else None,
+                    'requirements':requirements,'acceptance_suite':suite}
+        if not isinstance(files,dict) and row.get('session') and row['session'].get('files'):
+            raw=row['session']['files']
+            files=json.loads(raw) if isinstance(raw,str) else raw
+        seed=continuation_baseline(files=files or {},report=report,requirements=requirements)
+        if not seed:return None
+        return with_continuation(report,seed)
 
     def accept(self,conn,binding,terminal,ctrl):
         from app import micro_research_store as product
