@@ -1,6 +1,7 @@
 """Crash recovery preserves committed bytes, protocol and cumulative budgets."""
 import copy
 import concurrent.futures
+import json
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -284,4 +285,57 @@ class CodingSessionTests(unittest.TestCase):
             self.assertNotIn("workspace", response.text)
             self.assertNotIn(self.worker["token"], response.text)
             self.assertNotIn("messages", response.text)
-        self.assertEqual(spawned, [f"micro-research-resume:{self.run['id']}"])
+            self.assertEqual(spawned, [f"micro-research-resume:{self.run['id']}"])
+
+    def test_obligation_checkpoint_survives_a_new_worker(self):
+        from app.micro_research_recovery import ObligationLedger, obligation_identity
+        gaps = [{"id": "price_slow", "reason": "slow_loading_assertion_required"}]
+        ledger = ObligationLedger()
+        ledger.begin_turn()
+        ledger.observe(obligation_identity(slot="acceptance", fingerprint="page-a", unverified=gaps))
+        ledger.note_seal_failure(["acceptance"])
+        self.checkpoint(obligation=ledger.export(), repairs=ledger.acceptance_repairs, policy_repairs=ledger.policy_repairs)
+        self.now += timedelta(seconds=61)
+        resumed = store.claim_coding_session(1, self.app["id"], self.run["id"])
+        restored = ObligationLedger(resumed["state"]["obligation"])
+        self.assertEqual(restored.acceptance_repairs, 1)
+        self.assertEqual(restored.policy_repairs, 0)
+        restored.begin_turn()
+        restored.observe(obligation_identity(slot="tool", tool="invstbot_edit_file", error="edit_failed"))
+        with self.assertRaisesRegex(RuntimeError, "generation_no_progress"):
+            restored.observe(obligation_identity(slot="acceptance", fingerprint="page-b", unverified=gaps))
+
+    def test_quality_failure_seeds_the_next_run_and_cannot_be_saved_or_published(self):
+        from test_micro_research_generation import HTML, MANIFEST
+        store.stop_run(1, self.app["id"], self.run["id"], lambda: {"status": "refunded"})
+        for code in ("self_test_failed", "generation_no_progress"):
+            app = store.create_app(1, "失败基线", "显示600570行情")
+            run = store.create_run(1, app["id"])
+            claim = store.claim_coding_session(1, app["id"], run["id"])
+            workspace = MicroWorkspace(Path(claim["workspace"]), run_id=run["id"])
+            workspace._write("index.html", HTML)
+            workspace._write("manifest.json", json.dumps(MANIFEST, ensure_ascii=False))
+            store.checkpoint_coding_session(1, app["id"], run["id"], claim["worker"],
+                                            state={"schema_version": 1, "messages": messages(), "workspace_state": {}},
+                                            workspace=workspace)
+            report = {"status": "failed", "business_acceptance": {
+                "ok": False, "status": "unverified", "errors": [],
+                "unverified": [{"id": "price_slow", "reason": "slow_loading_assertion_required"}]}}
+            failed = store.fail_run_with_billing(1, app["id"], run["id"], lambda: {"status": "refunded", "points": 0},
+                                                 error=code, self_test=report, worker=claim["worker"])
+            self.assertEqual(failed["status"], "failed")
+            self.assertEqual(failed["error"], code)
+            self.assertFalse(failed["self_test"]["continuation"]["passed"])
+            self.assertEqual(failed["self_test"]["continuation"]["gaps"][0]["id"], "price_slow")
+            with self.assertRaises(HTTPException):
+                store.save_run(1, app["id"], run["id"])
+            with self.assertRaises(HTTPException):
+                store.publish_version(1, app["id"], 1)
+            with get_conn() as conn:
+                self.assertEqual(conn.execute("SELECT COUNT(*) FROM micro_research_candidate WHERE app_id=?",
+                                              (app["id"],)).fetchone()[0], 0)
+            nxt = store.create_run(1, app["id"], instruction="补上慢请求的初始加载断言", base_run_id=run["id"])
+            self.assertEqual(nxt["status"], "queued")
+            self.assertTrue(nxt["progress"][0]["failure_baseline"])
+            self.assertEqual(nxt["progress"][0]["gaps"][0]["id"], "price_slow")
+            self.assertIn("公开行情", (Path(nxt["workspace"]) / "index.html").read_text())

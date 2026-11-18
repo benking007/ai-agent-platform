@@ -84,6 +84,12 @@ async def _coding_decision(claims, request):
         return proposed([("invstbot_write_file", {"path": name, "content": (GOLDEN / name).read_text()}) for name in ("manifest.json", "index.html")])
     if "invstbot_test" not in names:
         return proposed([("invstbot_test", {"assertions": case["test_assertions"]})])
+    if "invstbot_visual_qa" not in names:
+        return proposed([("invstbot_visual_qa", {})])
+    if "invstbot_business_acceptance" not in names:
+        return proposed([("invstbot_business_acceptance", {})])
+    if "invstbot_micro_candidate" not in names:
+        return proposed([("invstbot_micro_candidate", {})])
     return {"role": "assistant", "content": "代码修改已完成，请按平台实际测试结果验收。"}
 
 

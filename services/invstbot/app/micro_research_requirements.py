@@ -299,6 +299,38 @@ def merge_acceptance(base_acceptance, requirements):
     return validate_acceptance_suite({"schema_version": 1, "cases": list(cases.values())})
 
 
+def _check_identity(check) -> str:
+    return json.dumps(check, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+
+
+def extend_acceptance_cases(current_suite, proposal_cases):
+    """Add omitted cases, or append checks onto a case that is already accepted.
+
+    Existing checks, actions, and the case's scenario stay. This does not
+    relax ``requirement_gaps``: a slow case still needs its initial assertion,
+    and empty/missing/upstream_error still need their own postconditions.
+    Dropping a check is rejected.
+    """
+    current = validate_acceptance_suite({"schema_version": 1, "cases": []} if current_suite is None else current_suite)
+    proposal = validate_acceptance_suite({"schema_version": 1, "cases": proposal_cases})
+    by_id = {row["id"]: row for row in current["cases"]}
+    for row in proposal["cases"]:
+        previous = by_id.get(row["id"])
+        if previous is None:
+            by_id[row["id"]] = row
+            continue
+        if previous == row:
+            continue
+        if any(previous[key] != row[key] for key in ("function_id", "description", "scenario", "actions")):
+            raise ValueError("accepted_acceptance_case_cannot_be_replaced:" + row["id"])
+        old_checks = [_check_identity(item) for item in previous["checks"]]
+        new_checks = [_check_identity(item) for item in row["checks"]]
+        if len(new_checks) < len(old_checks) or any(item not in new_checks for item in old_checks):
+            raise ValueError("accepted_acceptance_case_cannot_be_replaced:" + row["id"])
+        by_id[row["id"]] = row
+    return validate_acceptance_suite({"schema_version": 1, "cases": list(by_id.values())})
+
+
 def validate_requirement_capacity(requirements, suite):
     """Reserve all repeated contract copies before accepting a model plan.
 

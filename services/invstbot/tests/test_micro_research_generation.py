@@ -40,12 +40,19 @@ def brief_response(**overrides):
     return {"content": BRIEF, "usage": BRIEF_USAGE, "finish_reason": "stop", **overrides}
 
 
+def seal_turn(content="已完成。"):
+    names = ("invstbot_test", "invstbot_visual_qa", "invstbot_business_acceptance", "invstbot_micro_candidate")
+    return {"content": content, "usage": USAGE, "tool_calls": [
+        {"id": f"seal-{index}", "type": "function", "function": {"name": name, "arguments": "{}"}}
+        for index, name in enumerate(names)]}
+
+
 def model_responses():
     return [{"content": "", "usage": USAGE, "reasoning_content": "preserved protocol",
              "tool_calls": [plan_call(), *[{"id": str(i), "type": "function", "function": {
                  "name": "invstbot_write_file", "arguments": json.dumps({"path": name, "content": value})}}
                  for i, (name, value) in enumerate((('manifest.json', json.dumps(MANIFEST)), ('index.html', HTML)))]]},
-            {"content": "已完成。", "usage": USAGE}]
+            seal_turn()]
 
 
 class GenerationTests(unittest.IsolatedAsyncioTestCase):
@@ -254,7 +261,7 @@ class GenerationTests(unittest.IsolatedAsyncioTestCase):
             "app.micro_research_tools.run_browser_check", new=AsyncMock(side_effect=browser_check)):
             result = await self.generate()
         self.assertEqual(result["status"], "passed")
-        self.assertEqual([call.kwargs["max_tokens"] for call in llm.await_args_list], [1800, 548])
+        self.assertEqual([call.kwargs["max_tokens"] for call in llm.await_args_list], [1800, 80])
 
     async def test_next_request_reserves_prompt_and_schema_before_sending(self):
         self.set_limits(max_calls=2, max_total_tokens=10000, max_output_tokens=4096, max_reply_tokens=4096)
@@ -424,6 +431,19 @@ class GenerationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["billing"]["net_points"], 0)
         self.assertEqual(self.balance(), 10000)
 
+    async def test_turn_without_a_tool_call_does_not_run_acceptance_or_count_a_repair(self):
+        self.set_limits(max_calls=4, max_repairs=0)
+        replies = [brief_response(), model_responses()[0], {"content": "写好了。", "usage": USAGE}, seal_turn()]
+        with patch.object(generation, "chat_completion", new=AsyncMock(side_effect=replies)) as llm, patch(
+                "app.micro_research_tools.run_browser_check", new=AsyncMock(side_effect=browser_check)) as browser:
+            result = await self.generate()
+        self.assertEqual(result["status"], "passed", result.get("error"))
+        self.assertEqual(llm.await_count, 4)
+        self.assertEqual(browser.await_count, 2)
+        self.assertIn("invstbot_business_acceptance", generation.SYSTEM_PROMPT)
+        self.assertIn("invstbot_revise_acceptance", generation.SYSTEM_PROMPT)
+        self.assertIn("没有调用工具的说明不会触发验收", generation.SYSTEM_PROMPT)
+
     async def test_repeating_an_ineffective_tool_call_is_stopped(self):
         self.set_limits(max_calls=10)
         invalid = {"content": "", "usage": USAGE, "tool_calls": [{"id": "bad", "type": "function", "function": {
@@ -448,7 +468,7 @@ class GenerationTests(unittest.IsolatedAsyncioTestCase):
         edit = {"content": "", "usage": USAGE, "tool_calls": [{"id": "style-only", "type": "function", "function": {
             "name": "invstbot_edit_file", "arguments": json.dumps({
                 "path": "index.html", "old_text": "<h1>公开行情</h1>", "new_text": "<h1>公开行情。</h1>"})}}]}
-        done = {"content": "已完成。", "usage": USAGE}
+        done = seal_turn()
         replies = [brief_response(),
                    {"content": "", "usage": USAGE, "tool_calls": [plan_tool, *writes]},
                    done, edit, done, done]
@@ -456,6 +476,14 @@ class GenerationTests(unittest.IsolatedAsyncioTestCase):
 
         async def llm(model, messages, **kwargs):
             seen.append(json.loads(json.dumps(messages, ensure_ascii=False)))
+            if len(seen) == 4:
+                with get_conn() as conn:
+                    state = json.loads(conn.execute(
+                        "SELECT state FROM micro_research_session WHERE run_id=?", (self.run["id"],)).fetchone()[0])
+                self.assertEqual(state["repairs"], 1)
+                self.assertEqual(state["policy_repairs"], 0)
+                self.assertEqual(state["obligation"]["acceptance_repairs"], 1)
+                self.assertGreaterEqual(state["obligation"]["slots"]["acceptance"]["repeats"], 1)
             return replies.pop(0)
 
         self.set_limits(max_calls=8, max_repairs=12)
@@ -569,7 +597,7 @@ class GenerationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(charges, 1)
         self.assertIn("公开行情", store.get_candidate_runtime(1, self.app["id"], self.run["id"])["html"])
 
-    async def test_resume_revalidates_completed_code_even_when_model_budget_is_exhausted(self):
+    async def test_interrupted_check_is_not_an_implicit_seal(self):
         self.set_limits(max_calls=3)
         entered = asyncio.Event()
 
@@ -589,8 +617,10 @@ class GenerationTests(unittest.IsolatedAsyncioTestCase):
             "app.micro_research_tools.run_browser_check", new=AsyncMock(side_effect=browser_check)) as browser:
             result = await self.generate()
         llm.assert_not_awaited()
-        self.assertGreaterEqual(browser.await_count, 2)
-        self.assertEqual(result["status"], "passed", result.get("error"))
+        self.assertEqual(browser.await_count, 0)
+        self.assertEqual(result["error"], "generation_budget_exceeded")
+        with self.assertRaises(HTTPException):
+            store.save_run(1, self.app["id"], self.run["id"])
 
     async def test_required_visual_review_uses_same_model_budget_and_private_image_evidence(self):
         from test_micro_research_vision import captures, response
@@ -832,7 +862,7 @@ class GenerationTests(unittest.IsolatedAsyncioTestCase):
                 return {"content": "", "usage": USAGE, "reasoning_content": "preserved protocol",
                         "tool_calls": [{"id": "2", "type": "function", "function": {
                             "name": "invstbot_write_file", "arguments": new_args}}]}
-            return {"content": "已完成。", "usage": USAGE}
+            return seal_turn()
 
         with patch.object(generation, "chat_completion", side_effect=llm), patch(
             "app.micro_research_tools.run_browser_check", new=AsyncMock(side_effect=browser_check)):
@@ -913,7 +943,7 @@ class GenerationTests(unittest.IsolatedAsyncioTestCase):
         self._publish_current()
         self.run = store.create_run(1, self.app["id"], instruction="微调面板标题")
         with patch.object(generation, "chat_completion", new=AsyncMock(
-            side_effect=[{"content": "", "usage": USAGE, "tool_calls": [plan_call()]}, {"content": "已修改", "usage": USAGE}])), patch(
+            side_effect=[{"content": "", "usage": USAGE, "tool_calls": [plan_call()]}, seal_turn("已修改")])), patch(
             "app.micro_research_tools.run_browser_check", new=AsyncMock(side_effect=browser_check)):
             result = await self.generate()
         self.assertEqual(result["error"], "no_changes")
@@ -941,7 +971,7 @@ class GenerationTests(unittest.IsolatedAsyncioTestCase):
 
         with patch.object(generation, "chat_completion", new=AsyncMock(side_effect=[
             {"content": "", "usage": USAGE, "tool_calls": [plan_call()]},
-            {"content": "已修改", "usage": USAGE},
+            seal_turn("已修改"),
         ])) as model, patch("app.micro_research_tools.run_browser_check", new=AsyncMock(side_effect=browser_check)):
             result = await self.generate()
         self.assertEqual(model.await_count, 2)
@@ -1018,7 +1048,7 @@ class GenerationTests(unittest.IsolatedAsyncioTestCase):
                 return {"content": "", "usage": USAGE, "tool_calls": [
                     call("edit-1", "invstbot_edit_file", edit),
                 ]}
-            return {"content": "已按要求改好。", "usage": USAGE}
+            return seal_turn("已按要求改好。")
 
         with patch.object(generation, "chat_completion", side_effect=llm), patch(
             "app.micro_research_tools.run_browser_check", new=AsyncMock(side_effect=browser_check)):

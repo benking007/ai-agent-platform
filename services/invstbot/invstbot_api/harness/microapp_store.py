@@ -75,6 +75,20 @@ def get_micro_run_binding(conn,micro_run_id,locking=False):
     return dict(row) if row else None
 
 
+def _failure_base_row(conn, app_id, user_id, run_id):
+    """A failed run's continuation seed counts as a base, not as a green candidate."""
+    if not run_id:
+        return None
+    from app.micro_research_store import _failure_baseline
+    from app.micro_research_validation import package_fingerprint
+    row = conn.execute("SELECT status, error, self_test FROM micro_research_run WHERE id=? AND app_id=? AND user_id=?",
+                       (run_id, app_id, user_id)).fetchone()
+    seed = _failure_baseline(row)
+    if not seed:
+        return None
+    return {"artifact_hash": package_fingerprint(seed["files"])}
+
+
 def guard_micro_domain(conn,root_run_id,*,locking=True,require_active=True):
     first=get_micro_binding(conn,root_run_id)
     if first is None:raise EngineConflict('MICRO_DOMAIN_NOT_FOUND')
@@ -105,6 +119,8 @@ def guard_micro_domain(conn,root_run_id,*,locking=True,require_active=True):
             if base is None:
                 base=conn.execute("SELECT v.artifact_hash FROM micro_research_version v JOIN micro_research_run r ON r.id=v.run_id AND r.app_id=v.app_id "
                     "WHERE v.app_id=? AND v.run_id=? AND r.user_id=? AND r.status IN ('saved','published')"+suffix,(row['app_id'],row['base_run_id'],row['user_id'])).fetchone()
+            if base is None:
+                base=_failure_base_row(conn,row['app_id'],row['user_id'],row['base_run_id'])
         base_valid=bool(base and base['artifact_hash']==row['base_hash'])
     dates=[parse_timestamp(session[key]) if session else None for key in ('lease_expires_at','deadline')]
     epoch_valid=bool(session and row['domain_epoch']==session['epoch'] and row['worker_token'] and row['worker_token']==session['worker_token'] and row['workspace']==session['workspace'])
@@ -174,6 +190,8 @@ class MicroAppStore:
             base=conn.execute('SELECT artifact_hash FROM micro_research_version WHERE app_id=? AND version=?'+suffix,(app_id,version)).fetchone() if version else conn.execute('SELECT artifact_hash FROM micro_research_candidate WHERE run_id=? AND app_id=? AND user_id=?'+suffix,(base_run,app_id,uid)).fetchone()
             if base is None and base_run:
                 base=conn.execute("SELECT v.artifact_hash FROM micro_research_version v JOIN micro_research_run r ON r.id=v.run_id AND r.app_id=v.app_id WHERE v.app_id=? AND v.run_id=? AND r.user_id=? AND r.status IN ('saved','published')"+suffix,(app_id,base_run,uid)).fetchone()
+            if base is None and base_run:
+                base=_failure_base_row(conn,app_id,uid,base_run)
             if base is None:raise EngineConflict('MICRO_BASE_CHANGED')
             base_hash=base['artifact_hash']
             if meta.get('base_artifact_hash') and meta['base_artifact_hash']!=base_hash:raise EngineConflict('MICRO_BASE_CHANGED')
