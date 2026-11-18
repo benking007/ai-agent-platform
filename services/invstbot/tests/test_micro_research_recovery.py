@@ -190,7 +190,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
 
     def test_coverage_extension_does_not_relax_requirement_gaps(self):
         from app.micro_research_requirements import extend_acceptance_cases, normalize_requirements, requirement_gaps
-        from micro_p1_fixtures import requirements_plan
+        from tests.micro_p1_fixtures import requirements_plan
         plan = requirements_plan()
         for case in plan["acceptance"]:
             if case["scenario"] == "slow":

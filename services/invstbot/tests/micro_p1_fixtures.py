@@ -1,6 +1,15 @@
 """Scripted model/browser receipts; these are not live browser acceptance."""
 import json
 
+# A package that passes validate_package. Kept here so CI can use it without
+# importing tests/test_micro_research_generation.py, which the MySQL suite skips.
+MANIFEST = {"schema_version": 1, "title": "公开行情", "summary": "行情观察",
+            "entry": "index.html", "layout": "adaptive", "permissions": ["quote"]}
+HTML = '''<!doctype html><html lang="zh"><head><title>公开行情</title><style>
+body{font:16px Georgia,serif;background:white}button{background:#F31549;color:white;min-height:40px}
+</style></head><body><main><h1>公开行情</h1><p id="price">加载中</p><button id="refresh" data-primary>刷新</button></main>
+<script>async function refresh(){try{const data=await invstbotMicro.quote({symbol:'600570',market:'CN'});document.querySelector('#price').textContent=Number(data.quote.price).toFixed(2)}catch(e){document.querySelector('#price').textContent='暂不可用'}}document.querySelector('#refresh').addEventListener('click',refresh);refresh()</script></body></html>'''
+
 
 def requirements_plan():
     cases = []

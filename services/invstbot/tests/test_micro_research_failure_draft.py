@@ -16,7 +16,7 @@ from fastapi import HTTPException
 from app import config, micro_research_store as store, micro_research_session as sessions
 from app.db import get_conn
 from app.micro_research_tools import MicroWorkspace
-from test_micro_research_generation import HTML, MANIFEST
+from tests.micro_p1_fixtures import HTML, MANIFEST
 
 PROMPT = "显示600570行情"
 
