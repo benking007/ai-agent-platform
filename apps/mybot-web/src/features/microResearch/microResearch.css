@@ -147,6 +147,12 @@
 .micro-log :is(ul, ol) { padding-left: 20px; line-height: 1.8; margin-bottom: 0; overflow-wrap: anywhere; }
 .micro-edit-plan > p { margin: 9px 0 0; line-height: 1.8; overflow-wrap: anywhere; }
 .micro-failure-summary { color: var(--danger); font-size: 13px; line-height: 1.8; overflow-wrap: anywhere; }
+.micro-failure-gaps { margin: 8px 0 0; }
+.micro-failure-gaps h4 { margin: 0 0 6px; font-size: 13px; font-weight: 600; }
+.micro-failure-gaps ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.micro-failure-gaps li { display: grid; gap: 2px; font-size: 13px; line-height: 1.6; }
+.micro-failure-gaps code { font-size: 12px; }
+.micro-failure-gaps small { color: var(--muted); }
 .micro-refund { color: var(--muted); font-size: 13px; line-height: 1.7; margin-bottom: 0; }
 .micro-runtime-layer .settings-modal { max-width: 1100px !important; height: min(860px, calc(100dvh - 56px)); }
 .micro-runtime-layer .settings-scroll { display: flex; flex-direction: column; overflow: hidden; padding: 0; flex: 1; }

@@ -370,6 +370,47 @@ def _failure_baseline(run) -> dict | None:
     return seed
 
 
+def _newest_failure_baseline(conn, uid: int, app_id: str):
+    """The newest failed run that actually kept a validating package."""
+    rows = conn.execute(
+        "SELECT * FROM micro_research_run WHERE app_id=? AND user_id=? AND status='failed' "
+        "ORDER BY created_at DESC, id DESC LIMIT 8",
+        (app_id, uid),
+    ).fetchall()
+    for row in rows:
+        seed = _failure_baseline(row)
+        if seed:
+            return row, seed
+    return None, None
+
+
+def _materialize_failure_package(root, files: dict[str, str]) -> None:
+    """Leave the two validated files readable in the run workspace."""
+    import os
+    root = Path(root)
+    if root.is_symlink() or not root.is_dir():
+        raise OSError("failure_workspace_unavailable")
+    temporary_paths = []
+    try:
+        for name in ("index.html", "manifest.json"):
+            target = root / name
+            if target.is_symlink():
+                raise OSError("failure_workspace_unavailable")
+            temporary = root / f".{name}.draft-write"
+            temporary.write_text(files[name], encoding="utf-8")
+            temporary_paths.append(temporary)
+            os.replace(temporary, target)
+            temporary_paths.remove(temporary)
+    except Exception:
+        for temporary in temporary_paths:
+            try:
+                if temporary.is_file() and not temporary.is_symlink():
+                    temporary.unlink()
+            except OSError:
+                pass
+        raise
+
+
 def _continue_package(html: Any, manifest_raw: Any) -> dict[str, str]:
     """Reduce a saved release to the two files a later coding session may edit."""
     from .micro_research_validation import MicroPolicyError, validate_package
@@ -395,11 +436,13 @@ def _continue_package(html: Any, manifest_raw: Any) -> dict[str, str]:
 def create_run(uid: int, app_id: str, prompt: str | None = None, *, instruction: str | None = None,
                queued_for_control: bool = False,
                base_run_id: str | None = None, base_version: int | None = None,
-               source_hints: list | None = None) -> dict:
+               source_hints: list | None = None, restart: bool = False) -> dict:
     _ensure()
     if prompt is not None and instruction is not None:
         raise HTTPException(422, "请只提交生成提示词或修改要求")
     continuing = instruction is not None
+    if restart and continuing:
+        raise HTTPException(422, "重新生成不能同时继续修改")
     if (base_run_id is not None and base_version is not None) or ((base_run_id is not None or base_version is not None) and not continuing):
         raise HTTPException(422, "修改来源必须唯一且只能用于继续修改")
     # Config reads may fall back when an optional settings table is absent.
@@ -439,6 +482,10 @@ def create_run(uid: int, app_id: str, prompt: str | None = None, *, instruction:
                 latest = _run(conn, uid, app_id, app["latest_run_id"])
                 if latest["status"] == "passed" or _failure_baseline(latest):
                     source_run = latest
+                elif latest["status"] == "failed":
+                    older, _older_seed = _newest_failure_baseline(conn, uid, app_id)
+                    if older is not None:
+                        source_run = older
             if source_run is not None:
                 failure_baseline = None if source_run["status"] == "passed" else _failure_baseline(source_run)
                 if source_run["status"] == "passed":
@@ -460,6 +507,19 @@ def create_run(uid: int, app_id: str, prompt: str | None = None, *, instruction:
             text = (prompt if prompt is not None else app["prompt"]).strip()
             if not 1 <= len(text) <= 8000:
                 raise HTTPException(422, "请输入 8000 字以内的需求")
+            # A failed package is the next workspace unless the owner picks
+            # restart. Repeating the same sentence must not open an empty
+            # directory, and a different sentence is still an edit of that
+            # draft. A passed or published latest run is left unchanged.
+            if not restart and app["latest_run_id"]:
+                latest = _run(conn, uid, app_id, app["latest_run_id"])
+                if latest["status"] == "failed":
+                    matched, matched_seed = _newest_failure_baseline(conn, uid, app_id)
+                    if matched_seed is not None:
+                        source_run = matched
+                        failure_baseline = matched_seed
+                        seed = _continue_package(matched_seed["files"]["index.html"], matched_seed["files"]["manifest.json"])
+                        continuing = True
         head = {"stage": "prepare", "message": "准备继续修改" if continuing else "准备生成", "limits": limits.to_dict(), "quality_version": 2, "quality": quality}
         if continuing:
             head["mode"] = "continue"
@@ -724,8 +784,12 @@ def fail_run_with_billing(uid: int, app_id: str, run_id: str, finalize_billing,
         assert_transition(run["status"], "failed")
         code = failure_code(error)
         report = self_test if isinstance(self_test, dict) else None
+        seed = None
+        # A draft that cannot be serialized must not be followed by wiping the
+        # session copy. The run is still marked failed below.
+        draft_persist_failed = False
         if code in {"self_test_failed", "generation_no_progress"} and session is not None:
-            from .micro_research_recovery import continuation_baseline, with_continuation
+            from .micro_research_recovery import continuation_baseline, with_continuation, workspace_package_files
             state = _decode(session["state"], {})
             workspace_state = state.get("workspace_state") if isinstance(state.get("workspace_state"), dict) else {}
             requirements = None
@@ -733,11 +797,37 @@ def fail_run_with_billing(uid: int, app_id: str, run_id: str, finalize_billing,
                 requirements = report["requirements"]
             elif isinstance(workspace_state.get("requirements"), dict):
                 requirements = workspace_state["requirements"]
-            stored = conn.execute("SELECT files FROM micro_research_session WHERE run_id=?", (run_id,)).fetchone()
-            seed = continuation_baseline(files=_decode(stored["files"] if stored is not None else {}, {}),
-                                         report=report or {}, requirements=requirements)
-            if seed:
-                report = with_continuation(report, seed)
+            else:
+                progress = _decode(run["progress"], [])
+                head = progress[0] if isinstance(progress, list) and progress and isinstance(progress[0], dict) else {}
+                if isinstance(head.get("requirements"), dict):
+                    requirements = head["requirements"]
+            acceptance_suite = None
+            if isinstance(report, dict) and isinstance(report.get("acceptance_suite"), dict):
+                acceptance_suite = report["acceptance_suite"]
+            elif isinstance(workspace_state.get("acceptance_suite"), dict):
+                acceptance_suite = workspace_state["acceptance_suite"]
+            # The worker directory is the write that may not have been
+            # checkpointed yet. A partial or invalid directory falls through
+            # to the last checkpoint, which is itself ignored when it does
+            # not validate. Neither source is padded into a package.
+            disk = workspace_package_files(session["workspace"])
+            stored_row = conn.execute("SELECT files FROM micro_research_session WHERE run_id=?", (run_id,)).fetchone()
+            stored = _decode(stored_row["files"] if stored_row is not None else {}, {})
+            try:
+                for candidate in (disk, stored):
+                    drafted = continuation_baseline(files=candidate, report=report or {},
+                                                    requirements=requirements, acceptance_suite=acceptance_suite)
+                    if not drafted:
+                        continue
+                    report = with_continuation(report, drafted)
+                    _json(report)
+                    seed = drafted
+                    break
+            except (TypeError, ValueError, OSError):
+                seed = None
+                draft_persist_failed = True
+                report = self_test if isinstance(self_test, dict) else None
         fields = {"status": "failed", "error": code, "billing": billing}
         if report is not None:
             fields["self_test"] = report
@@ -750,8 +840,17 @@ def fail_run_with_billing(uid: int, app_id: str, run_id: str, finalize_billing,
         values = [_json(value) if key in _JSON_FIELDS else value for key, value in fields.items()]
         conn.execute("UPDATE micro_research_run SET " + ",".join(f"`{key}`=?" for key in fields) + ",updated_at=? WHERE id=?",
                      (*values, format_utc_storage(), run_id))
-        from .micro_research_session import purge_terminal_session
-        purge_terminal_session(conn, run_id, "failed")
+        if seed is not None and not draft_persist_failed:
+            try:
+                _materialize_failure_package(run["workspace"], seed["files"])
+            except OSError:
+                draft_persist_failed = True
+        # Session file copies are cleared only after the failure draft is
+        # stored. A failed draft write leaves those copies in place so the
+        # failure stays visible without an empty workspace being the record.
+        if not draft_persist_failed:
+            from .micro_research_session import purge_terminal_session
+            purge_terminal_session(conn, run_id, "failed")
         return _run_info(_run(conn, uid, app_id, run_id), private=True)
 
 

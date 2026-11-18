@@ -232,7 +232,46 @@ test('micro failure action follows the server lifecycle and stage timestamps bec
     const copy = microCopy(language);
     for (const code of ['service_restarting', 'browser_pool_exhausted']) assert.notEqual(microErrorMessage(code, copy), copy.errors.generation_failed);
     for (const action of ['retry', 'edit_request', 'recharge', 'contact_admin', 'new_app']) assert.ok(copy.failureActions[action]);
+    assert.equal(copy.noEditablePage.length > 0, true);
+    assert.equal(copy.continueFromGaps.length > 0, true);
+    assert.equal(copy.failureGaps.length > 0, true);
+    assert.ok(!microErrorMessage('generation_no_progress', copy).includes(copy.continueFromGaps));
   }
+});
+
+test('a failed package is a draft preview and a partial package is not editable', async () => {
+  const { microFailureDraft, microFailureNotice } = await import('./microAppsApi.js');
+  const copy = microCopy('zh');
+  const draft = {
+    status: 'failed',
+    error: 'generation_no_progress',
+    self_test: {
+      continuation: {
+        kind: 'failure_baseline',
+        passed: false,
+        files: { 'index.html': '<h1>公开行情</h1>', 'manifest.json': '{"title":"公开行情"}' },
+        gaps: [{ id: 'retry-group', reason: '缺少失败场景的结果断言' }],
+        acceptance_suite: { cases: [{ id: 'retry-group', description: '失败场景要断言结果' }] },
+      },
+    },
+  };
+  const parsed = microFailureDraft(draft);
+  assert.equal(parsed.html.includes('公开行情'), true);
+  assert.equal(parsed.manifest.title, '公开行情');
+  assert.deepEqual(parsed.gaps, [{ id: 'retry-group', reason: '缺少失败场景的结果断言', description: '失败场景要断言结果' }]);
+  assert.equal(microFailureNotice(draft, copy), copy.continueFromGaps);
+  assert.equal(microFailureNotice({ ...draft, error: 'self_test_failed' }, copy), copy.continueFromGaps);
+  const partial = { status: 'failed', error: 'generation_no_progress', self_test: { test: { ok: true } } };
+  assert.equal(microFailureDraft(partial), null);
+  assert.equal(microFailureNotice(partial, copy), copy.noEditablePage);
+  assert.equal(microFailureNotice({ status: 'failed', error: 'self_test_failed' }, copy), copy.noEditablePage);
+  assert.equal(microFailureDraft({ status: 'passed', self_test: draft.self_test }), null);
+  assert.deepEqual(microGenerationBody('显示600570行情', { restart: true }), { prompt: '显示600570行情', restart: true });
+  assert.throws(() => microGenerationBody('显示600570行情', { restart: true, continueEdit: true }), /one generation mode/);
+  assert.ok(!copy.errors.generation_no_progress.includes('请调整需求后重试'));
+  assert.equal(copy.restartFresh, '重新生成');
+  assert.equal(microCopy('en').restartFresh, 'Start over');
+  assert.ok(!microCopy('en').errors.generation_no_progress.includes('Adjust your request and retry'));
 });
 
 test('chat card previews the published version, else the latest private saved version', async () => {

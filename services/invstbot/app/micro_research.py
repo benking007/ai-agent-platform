@@ -34,11 +34,14 @@ class GenerateIn(StrictBody):
     instruction: str | None = Field(default=None, min_length=1, max_length=8000)
     base_run_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
     base_version: int | None = Field(default=None, ge=1)
+    restart: bool = False
 
     @model_validator(mode="after")
     def one_kind_of_request(self):
         if self.prompt is not None and self.instruction is not None:
             raise ValueError("请只提交生成提示词或修改要求")
+        if self.restart and (self.instruction is not None or self.base_run_id is not None or self.base_version is not None):
+            raise ValueError("重新生成不能同时继续修改")
         if (self.base_run_id is not None and self.base_version is not None) or ((self.base_run_id is not None or self.base_version is not None) and self.instruction is None):
             raise ValueError("修改来源必须唯一且只能用于继续修改")
         return self
@@ -103,11 +106,11 @@ def get_app(app_id: str, user: CurrentUser, response: Response):
 
 async def start_generation(uid: int, app_id: str, *, prompt: str | None = None, instruction: str | None = None,
                            base_run_id: str | None = None, base_version: int | None = None, actor=None,
-                           source_hints: list | None = None) -> dict:
+                           source_hints: list | None = None, restart: bool = False) -> dict:
     from .service_role import current_role,admit_microapp
     # Only the native build consumes hints; the legacy generator is unchanged.
     native=await asyncio.to_thread(admit_microapp,actor or {'id':uid},app_id,prompt=prompt,instruction=instruction,base_run_id=base_run_id,base_version=base_version,
-                                   **({'source_hints':source_hints} if source_hints else {}))
+                                   restart=restart, **({'source_hints':source_hints} if source_hints else {}))
     if native is not None:return native
     if current_role()=='gateway':raise HTTPException(403,'该操作暂未开放')
     if current_role()=="api":
@@ -117,7 +120,7 @@ async def start_generation(uid: int, app_id: str, *, prompt: str | None = None, 
             run = None
             try:
                 with transaction_scope():
-                    run=store.create_run(uid,app_id,prompt,instruction=instruction,base_run_id=base_run_id,base_version=base_version,queued_for_control=True)
+                    run=store.create_run(uid,app_id,prompt,instruction=instruction,base_run_id=base_run_id,base_version=base_version,queued_for_control=True,restart=restart)
                     enqueue_micro(actor or {"id":uid},app_id,run["id"])
                     return store.get_run(uid,app_id,run["id"])
             except BaseException:
@@ -128,7 +131,7 @@ async def start_generation(uid: int, app_id: str, *, prompt: str | None = None, 
     from .micro_research_generation import generate_app
     from .background_tasks import BackgroundTaskRejected, spawn_background_task
     run = await asyncio.to_thread(store.create_run, uid, app_id, prompt, instruction=instruction,
-                                  base_run_id=base_run_id, base_version=base_version)
+                                  base_run_id=base_run_id, base_version=base_version, restart=restart)
     try:
         spawn_background_task(generate_app(uid, app_id, run["id"]), name=f"micro-research:{run['id']}")
     except BackgroundTaskRejected:
@@ -141,7 +144,7 @@ async def start_generation(uid: int, app_id: str, *, prompt: str | None = None, 
 @router.post("/api/mybot/micro-apps/{app_id}/generate", status_code=202)
 async def generate(app_id: str, body: GenerateIn, user: CurrentUser, response: Response):
     run = await start_generation(int(user["id"]), app_id, prompt=body.prompt, instruction=body.instruction,
-                                 base_run_id=body.base_run_id, base_version=body.base_version,actor=user)
+                                 base_run_id=body.base_run_id, base_version=body.base_version, actor=user, restart=body.restart)
     _private(response)
     return {"run": run}
 

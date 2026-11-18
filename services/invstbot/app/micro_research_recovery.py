@@ -6,6 +6,7 @@ import hashlib
 import inspect
 import json
 from collections.abc import Awaitable, Callable
+from pathlib import Path
 
 from .llm import LLMError
 
@@ -220,16 +221,70 @@ def product_failure_code(reason, product_error=None, *, cancelled: bool = False)
     return "generation_failed"
 
 
+def workspace_package_files(workspace) -> dict[str, str]:
+    """Read whichever of the two artifact files are actually on disk.
+
+    A missing or unreadable file is omitted. Callers must not invent the
+    other half, and a symlink is never followed.
+    """
+    if not isinstance(workspace, (str, Path)) or not str(workspace):
+        return {}
+    root = Path(workspace)
+    try:
+        if root.is_symlink() or not root.is_dir():
+            return {}
+    except OSError:
+        return {}
+    files: dict[str, str] = {}
+    for name in ("index.html", "manifest.json"):
+        path = root / name
+        try:
+            if path.is_symlink() or not path.is_file():
+                continue
+            files[name] = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeError):
+            continue
+    return files
+
+
+def _acceptance_descriptions(requirements, acceptance_suite) -> dict[str, str]:
+    cases = []
+    if isinstance(acceptance_suite, dict) and isinstance(acceptance_suite.get("cases"), list):
+        cases = acceptance_suite["cases"]
+    elif isinstance(requirements, dict) and isinstance(requirements.get("acceptance"), list):
+        cases = requirements["acceptance"]
+    descriptions = {}
+    for case in cases:
+        if not isinstance(case, dict):
+            continue
+        identifier = str(case.get("id", ""))[:80]
+        text = case.get("description")
+        if identifier and isinstance(text, str) and text.strip() and identifier not in descriptions:
+            descriptions[identifier] = text.strip()[:400]
+    return descriptions
+
+
+def _gaps_with_descriptions(unverified, requirements, acceptance_suite) -> list[dict]:
+    gaps = _unverified_gaps(unverified)
+    descriptions = _acceptance_descriptions(requirements, acceptance_suite)
+    for gap in gaps:
+        text = descriptions.get(gap["id"])
+        if text:
+            gap["description"] = text
+    return gaps
+
+
 def continuation_baseline(*, files, report=None, requirements=None, acceptance_suite=None) -> dict | None:
     """Two files plus the gap set, usable as the next create_run baseline.
 
     This is not a green candidate: ``passed`` is false and nothing here
-    satisfies save or publish.
+    satisfies save or publish. A partial pair or a package that fails
+    validation is not a draft; the caller must not invent the missing file.
     """
     if not isinstance(files, dict):
         return None
     html, manifest = files.get("index.html"), files.get("manifest.json")
-    if not isinstance(html, str) or not isinstance(manifest, str):
+    if not isinstance(html, str) or not isinstance(manifest, str) or not html or not manifest:
         return None
     try:
         from .micro_research_validation import validate_package
@@ -251,7 +306,7 @@ def continuation_baseline(*, files, report=None, requirements=None, acceptance_s
         acceptance_suite = {"schema_version": 1, "cases": requirements["acceptance"]}
     seed = {"kind": "failure_baseline", "passed": False,
             "files": {"index.html": html, "manifest.json": manifest},
-            "gaps": _unverified_gaps(business.get("unverified"))}
+            "gaps": _gaps_with_descriptions(business.get("unverified"), requirements, acceptance_suite)}
     if isinstance(requirements, dict):
         seed["requirements"] = requirements
     if isinstance(acceptance_suite, dict):

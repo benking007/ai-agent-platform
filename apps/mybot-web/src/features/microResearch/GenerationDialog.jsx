@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { microAppsApi, microCanResume, microCostText, microCandidateRun, microGenerationBody, microHasVersion, microIsGenerating, microPassed, microRunIsContinue } from '../../lib/microAppsApi.js';
+import { microAppsApi, microCanResume, microCostText, microCandidateRun, microFailureDraft, microGenerationBody, microHasVersion, microIsGenerating, microPassed, microRunIsContinue } from '../../lib/microAppsApi.js';
 import ErrorNotice from '../../components/ErrorNotice.jsx';
 import SettingsModalFrame from '../../components/SettingsModalFrame.jsx';
 import ArtifactStage from './ArtifactStage.jsx';
@@ -12,6 +12,7 @@ export function initialMicroRun(app, mode) {
   const latest = app?.latest_run;
   if (!latest || ['saved', 'published', 'discarded'].includes(latest.status)) return null;
   if (microPassed(latest)) return latest;
+  if (microFailureDraft(latest)) return latest;
   if ((mode === 'continue') !== microRunIsContinue(latest)) return null;
   return latest;
 }
@@ -69,34 +70,6 @@ export default function GenerationDialog({ initial, mode = 'create', baseVersion
     return () => { cancelled = true; clearTimeout(timer); controller.abort(); };
   }, [appId(app), runId(run), generating, pollAttempt]);
 
-  async function generate(event) {
-    event?.preventDefault();
-    const editCandidate = passed || Boolean(baseRunId) || Boolean(candidate);
-    const request = microGenerationBody(prompt, { continueEdit: continuing || editCandidate, baseRunId: editCandidate ? (passed ? runId(run) : baseRunId || runId(candidate)) : undefined, baseVersion: !editCandidate && continuing ? baseVersion : undefined });
-    if (!request || locked.current || generating || blockedApp) return;
-    locked.current = true; setBusyAction('generate'); setError(null); setDiscardConfirm(false);
-    let current = app;
-    try {
-      if (!current) {
-        const selectedBot = Number(botId);
-        current = await microAppsApi.create({ ...request, title: prompt.trim().split('\n')[0].slice(0, 40), ...(Number.isSafeInteger(selectedBot) && selectedBot > 0 ? { bot_id: selectedBot } : {}) });
-        if (alive.current) setApp(current);
-      }
-      const result = await microAppsApi.generate(appId(current), request);
-      if (alive.current) { const next = result.run || result; setRun(next); setApp((current) => ({ ...current, latest_run: next })); setPollError(null); setBaseRunId(null); if (editCandidate) setContinuing(true); }
-      onChanged();
-    } catch (failure) {
-      if (alive.current && failure.status === 409 && appId(current)) {
-        try {
-          const refreshed = await microAppsApi.get(appId(current));
-          if (alive.current && (microIsGenerating(refreshed.latest_run) || microPassed(refreshed.latest_run))) setBlockedApp(refreshed);
-          onChanged();
-        } catch { /* Keep the original error and the user's instruction. */ }
-      }
-      if (alive.current) setError(failure);
-    } finally { locked.current = false; if (alive.current) setBusyAction(''); }
-  }
-
   async function save(publish = false) {
     if (locked.current || !passed) return;
     locked.current = true; setBusyAction(publish ? 'publish' : 'save'); setError(null);
@@ -137,6 +110,50 @@ export default function GenerationDialog({ initial, mode = 'create', baseVersion
     finally { locked.current = false; if (alive.current) setBusyAction(''); }
   }
 
+  const failureDraft = microFailureDraft(run);
+  const noEditablePage = run?.status === 'failed' && !failureDraft && ['self_test_failed', 'generation_no_progress'].includes(run?.error);
+  async function submitGeneration(request) {
+    if (!request || locked.current || generating || blockedApp) return;
+    locked.current = true; setBusyAction('generate'); setError(null); setDiscardConfirm(false);
+    let current = app;
+    try {
+      if (!current) {
+        const selectedBot = Number(botId);
+        current = await microAppsApi.create({ ...request, title: prompt.trim().split('\n')[0].slice(0, 40), ...(Number.isSafeInteger(selectedBot) && selectedBot > 0 ? { bot_id: selectedBot } : {}) });
+        if (alive.current) setApp(current);
+      }
+      const result = await microAppsApi.generate(appId(current), request);
+      if (alive.current) { const next = result.run || result; setRun(next); setApp((current) => ({ ...current, latest_run: next })); setPollError(null); setBaseRunId(null); if (request.instruction) setContinuing(true); }
+      onChanged();
+    } catch (failure) {
+      if (alive.current && failure.status === 409 && appId(current)) {
+        try {
+          const refreshed = await microAppsApi.get(appId(current));
+          if (alive.current && (microIsGenerating(refreshed.latest_run) || microPassed(refreshed.latest_run))) setBlockedApp(refreshed);
+          onChanged();
+        } catch { /* Keep the original error and the user's instruction. */ }
+      }
+      if (alive.current) setError(failure);
+    } finally { locked.current = false; if (alive.current) setBusyAction(''); }
+  }
+
+  async function generate(event) {
+    event?.preventDefault();
+    const editCandidate = passed || Boolean(baseRunId) || Boolean(candidate);
+    const request = microGenerationBody(prompt, { continueEdit: continuing || editCandidate, baseRunId: editCandidate ? (passed ? runId(run) : baseRunId || runId(candidate)) : undefined, baseVersion: !editCandidate && continuing ? baseVersion : undefined });
+    await submitGeneration(request);
+  }
+
+  function continueFromGaps() {
+    const text = app?.prompt || run?.prompt || prompt;
+    return submitGeneration(microGenerationBody(text, {}));
+  }
+
+  function restartFresh() {
+    const text = prompt.trim() || app?.prompt || run?.prompt || '';
+    return submitGeneration(microGenerationBody(text, { restart: true }));
+  }
+
   const editMode = continuing || passed;
   const title = editMode ? copy.modifyTitle : initial ? copy.regenerateTitle : copy.editTitle;
   const spoken = String(run?.prompt || '').trim();
@@ -163,6 +180,8 @@ export default function GenerationDialog({ initial, mode = 'create', baseVersion
             <div className="micro-button-row">
               {microCanResume(run) && <button className="micro-button primary" type="button" disabled={busy} onClick={resume}>{busyAction === 'resume' ? copy.resumingTask : copy.resumeTask}</button>}
               {!generating && !passed && previewCandidate && <button className="micro-button" type="button" disabled={busy} onClick={() => { setRun(previewCandidate); setBaseRunId(runId(previewCandidate)); setPrompt(''); setError(null); }}>{copy.resumeCandidate}</button>}
+              {failureDraft && !generating && <button className="micro-button primary" type="button" disabled={busy} onClick={continueFromGaps}>{copy.continueFromGaps}</button>}
+              {failureDraft && !generating && <button className="micro-text-button" type="button" disabled={busy} onClick={restartFresh}>{copy.restartFresh}</button>}
               {generating && <button className="micro-button danger-text" type="button" onClick={() => stopOrDiscard()} disabled={busy}>{busyAction === 'stop' ? copy.stopping : copy.stop}</button>}
               {passed && <button className="micro-text-button danger-text" type="button" onClick={() => setDiscardConfirm(true)} disabled={busy}>{copy.discardCandidate}</button>}
               <button className="micro-button" type="button" onClick={onClose} disabled={busy}>{copy.close}</button>
@@ -173,7 +192,7 @@ export default function GenerationDialog({ initial, mode = 'create', baseVersion
           </div>
         </div>
       </form>
-      <ArtifactStage appId={appId(app)} runId={previewCandidate ? runId(previewCandidate) : ''} generating={generating} unavailable={noPreview} copy={copy} />
+      <ArtifactStage appId={appId(app)} runId={failureDraft ? '' : (previewCandidate ? runId(previewCandidate) : '')} generating={generating} unavailable={noPreview && !failureDraft} copy={copy} draft={failureDraft ? { html: failureDraft.html, manifest: failureDraft.manifest } : null} emptyMessage={noEditablePage ? copy.noEditablePage : ''} />
     </div>
   </SettingsModalFrame>;
 }

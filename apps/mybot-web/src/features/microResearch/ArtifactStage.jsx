@@ -21,12 +21,12 @@ function artifactFiles(runtime) {
   return files.sort((a, b) => FILE_ORDER.indexOf(a.name) - FILE_ORDER.indexOf(b.name));
 }
 
-export default function ArtifactStage({ appId, runId, generating = false, unavailable = false, copy }) {
+export default function ArtifactStage({ appId, runId, generating = false, unavailable = false, copy, draft = null, emptyMessage = '' }) {
   const [runtime, setRuntime] = useState(null);
   const [error, setError] = useState(null);
   const [attempt, setAttempt] = useState(0);
   const [selected, setSelected] = useState('index.html');
-  const active = Boolean(appId && runId);
+  const active = Boolean(appId && runId) && !draft;
   useEffect(() => {
     if (!active) { setRuntime(null); setError(null); return undefined; }
     const controller = new AbortController();
@@ -36,15 +36,16 @@ export default function ArtifactStage({ appId, runId, generating = false, unavai
       .catch((failure) => { if (!controller.signal.aborted) setError(failure); });
     return () => controller.abort();
   }, [active, appId, runId, attempt]);
-  const files = artifactFiles(runtime);
+  const preview = draft || runtime;
+  const files = artifactFiles(preview);
   const current = files.find((file) => file.name === selected) || files[0] || null;
   const listed = files.length ? files : FILE_ORDER.map((name) => ({ name, pending: true }));
   const loadData = useCallback((body, options) => microAppsApi.candidateData(appId, runId, body, options), [appId, runId]);
   const fileNote = files.length
-    ? (generating ? copy.artifactsGenerating : copy.artifactsReady)
+    ? (draft ? copy.draftPreviewNote : generating ? copy.artifactsGenerating : copy.artifactsReady)
     : error ? copy.artifactsFailed
       : generating ? copy.artifactsGenerating
-        : unavailable ? copy.artifactsUnavailable
+        : unavailable ? (emptyMessage || copy.artifactsUnavailable)
           : copy.artifactsEmpty;
   return <section className="micro-artifact-stage" id="micro-artifacts" aria-label={copy.artifacts}>
     <div className="micro-file-pane">
@@ -64,13 +65,13 @@ export default function ArtifactStage({ appId, runId, generating = false, unavai
         <div><h3>{copy.candidatePreview}</h3>{active ? <p className="micro-help">{copy.candidatePrivate}</p> : null}</div>
         <button type="button" className="micro-button" disabled={!active || (!runtime && !error)} onClick={() => setAttempt((value) => value + 1)}>{copy.refresh}</button>
       </header>
-      {error ? <ErrorNotice error={error} onRetry={() => setAttempt((value) => value + 1)} /> : null}
-      {!active && !error ? <div className="micro-preview-placeholder" role="status">
+      {error && !draft ? <ErrorNotice error={error} onRetry={() => setAttempt((value) => value + 1)} /> : null}
+      {!active && !draft && !error ? <div className="micro-preview-placeholder" role="status">
         {generating ? <span className="micro-spinner" /> : <span className="micro-empty-mark"><MicroIcon size={26} /></span>}
-        <p>{generating ? copy.previewGenerating : unavailable ? copy.previewUnavailableRun : copy.previewEmpty}</p>
+        <p>{generating ? copy.previewGenerating : unavailable ? (emptyMessage || copy.previewUnavailableRun) : copy.previewEmpty}</p>
       </div> : null}
       {active && !runtime && !error ? <div className="micro-runtime-loading" role="status"><span className="micro-spinner" />{copy.running}</div> : null}
-      {runtime ? <MicroSandbox runtime={runtime} loadData={loadData} copy={copy} /> : null}
+      {preview ? <MicroSandbox runtime={{ ...preview, title: draft ? copy.draftPreview : preview.title }} loadData={draft ? () => Promise.reject(new Error('draft')) : loadData} copy={copy} /> : null}
     </section>
   </section>;
 }
