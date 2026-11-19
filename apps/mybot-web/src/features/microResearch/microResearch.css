@@ -64,20 +64,58 @@
 .micro-workbench-layer .settings-modal { display: flex; flex-direction: column; width: min(1180px, 100%); max-width: 1180px !important; height: min(900px, calc(100dvh - 56px)); }
 .micro-workbench-layer .settings-main { flex: 1; min-height: 0; }
 .micro-workbench-layer .settings-scroll { display: flex; flex: 1; flex-direction: column; min-height: 0; overflow: hidden; padding: 0; }
-.micro-workbench { display: grid; grid-template-columns: minmax(300px, 0.92fr) minmax(0, 1.2fr); gap: 0; align-items: stretch; flex: 1; min-height: 0; min-width: 0; }
-.micro-workbench .micro-editor { min-width: 0; min-height: 0; gap: 0; height: 100%; border-right: 1px solid var(--line); }
+.micro-workbench-shell { display: flex; flex: 1; flex-direction: column; min-height: 0; min-width: 0; }
+.micro-workbench-tabs { flex: none; display: flex; gap: 4px; padding: 0 18px; border-bottom: 1px solid var(--line); background: var(--surface); }
+.micro-workbench-tabs button { font: inherit; min-height: 44px; padding: 10px 16px; border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--muted); cursor: pointer; }
+.micro-workbench-tabs button[aria-selected='true'] { color: var(--ink); border-bottom-color: var(--brand); }
+.micro-workbench-tabs button:hover { color: var(--ink); }
+.micro-workbench { display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; }
+.micro-workbench .micro-editor { flex: 1; min-width: 0; min-height: 0; gap: 0; border-right: 0; }
+.micro-workbench .micro-editor[hidden], .micro-preview-panel[hidden] { display: none !important; }
+.micro-preview-panel { flex: 1; min-height: 0; min-width: 0; display: flex; }
+.micro-preview-panel > .micro-artifact-stage { flex: 1; width: 100%; min-height: 0; }
 .micro-chat { display: flex; flex: 1; flex-direction: column; gap: 12px; min-width: 0; min-height: 0; overflow: auto; padding: 18px 20px 16px; }
 .micro-chat-empty { padding: 8px 4px 4px; }
 .micro-chat-empty h3 { margin: 0 0 8px; font-size: 20px; line-height: 1.5; }
 .micro-chat-empty p { margin: 0; max-width: 420px; color: var(--muted); font-size: 14px; line-height: 1.8; }
 .micro-chat-user { align-self: flex-end; max-width: min(100%, 460px); padding: 12px 14px; border-radius: 16px 16px 4px 16px; background: var(--brand-soft); }
 .micro-chat-user p { margin: 0; color: var(--ink); font-size: 15px; line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; }
-.micro-composer { flex: none; display: flex; flex-direction: column; gap: 10px; min-width: 0; padding: 14px 18px 16px; border-top: 1px solid var(--line); background: var(--surface); }
+.micro-composer { flex: none; display: flex; flex-direction: column; gap: 10px; min-width: 0; padding: 12px 16px 14px; border-top: 1px solid var(--line); background: var(--surface); }
 .micro-composer .micro-editor-footer { gap: 12px; margin-top: 0; padding-top: 0; border-top: 0; }
+.micro-workbench .micro-prompt-label { font-size: 13px; color: var(--muted); }
+.micro-composer-box { display: flex; flex-direction: column; gap: 6px; min-width: 0; padding: 8px 8px 6px; border: 1px solid var(--line); border-radius: 16px; background: var(--surface); }
+.micro-composer-box .micro-prompt { min-height: 72px; max-height: 140px; padding: 6px 8px; border: 0; border-radius: 10px; }
+.micro-composer-images { display: flex; gap: 8px; margin: 0; padding: 2px 4px 0; list-style: none; overflow-x: auto; }
+.micro-composer-images li { position: relative; flex: none; width: 72px; height: 72px; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; background: var(--soft); }
+.micro-composer-images img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.micro-composer-images button { position: absolute; top: 4px; right: 4px; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 50%; background: color-mix(in srgb, var(--ink) 72%, transparent); color: var(--surface); font: inherit; font-size: 14px; line-height: 1; cursor: pointer; }
+.micro-composer-bar { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.micro-composer-bar .micro-image-hint { min-width: 0; font-size: 12px; }
+.micro-attach { color: var(--muted); }
+.micro-early-stop { display: grid; gap: 6px; padding: 14px; border: 1px solid color-mix(in srgb, var(--danger) 32%, var(--line)); border-radius: 14px; background: color-mix(in srgb, var(--danger) 6%, var(--surface)); }
+.micro-early-stop-kicker { margin: 0; color: var(--danger); font-size: 12px; letter-spacing: .04em; }
+.micro-early-stop h3 { margin: 0; font-size: 16px; line-height: 1.45; }
+.micro-early-stop-reason { margin: 0; font-size: 14px; line-height: 1.7; overflow-wrap: anywhere; }
+.micro-early-stop .micro-button-row { justify-content: flex-start; margin-top: 4px; }
+.micro-process-block { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.micro-process-title { margin: 0; font-size: 13px; color: var(--muted); font-weight: 600; }
+.micro-process-goal { display: flex; flex-wrap: wrap; gap: 6px 8px; margin: 12px 0 0; font-size: 13px; line-height: 1.7; color: var(--ink); }
+.micro-process-goal span { color: var(--muted); }
+.micro-process { list-style: none; margin: 12px 0 0; padding: 0; }
+.micro-process li { display: grid; grid-template-columns: 16px minmax(0, 1fr); column-gap: 10px; }
+.micro-process-rail { position: relative; }
+.micro-process-rail::before { content: ''; position: absolute; left: 5px; top: 14px; bottom: -2px; width: 1px; background: var(--line); }
+.micro-process li:last-child .micro-process-rail::before { display: none; }
+.micro-process-dot { display: block; width: 11px; height: 11px; margin-top: 4px; border: 2px solid var(--brand); border-radius: 50%; background: var(--brand-soft); }
+.micro-process li.is-current .micro-process-dot { background: var(--brand); }
+.micro-process-body { min-width: 0; padding-bottom: 12px; }
+.micro-process-body strong { display: block; font-size: 14px; font-weight: 600; line-height: 1.55; overflow-wrap: anywhere; }
+.micro-process-meta { margin: 2px 0 0; color: var(--muted); font-size: 12px; line-height: 1.6; }
+.micro-edit-plan h4, .micro-log h4 { margin: 0 0 6px; font-size: 13px; color: var(--ink); }
 .micro-workbench .micro-run-state { padding: 17px; }
 .micro-workbench .micro-log { margin-top: 13px; padding-top: 10px; }
 .micro-workbench .micro-evidence { padding: 10px 12px; }
-.micro-workbench .micro-prompt { min-height: 96px; max-height: 180px; }
+.micro-workbench .micro-composer-box .micro-prompt { min-height: 68px; max-height: 120px; }
 .micro-workbench .micro-button-row { flex-wrap: wrap; justify-content: flex-start; }
 .micro-workbench .micro-history { margin-top: 4px; }
 .micro-artifact-stage { min-width: 0; min-height: 0; display: grid; grid-template-columns: minmax(188px, 0.72fr) minmax(0, 1.15fr); background: var(--surface); }
@@ -194,8 +232,10 @@
 @keyframes micro-pulse { 50% { opacity: .5; } }
 @media (max-width: 980px) {
   .micro-workbench-layer .settings-scroll { display: block; overflow: auto; padding: 0; }
+  .micro-workbench-shell { flex: none; }
   .micro-workbench { display: flex; flex-direction: column; flex: none; height: auto; min-height: auto; }
-  .micro-workbench .micro-editor { flex: none; height: auto; overflow: visible; border-right: 0; border-bottom: 1px solid var(--line); }
+  .micro-workbench .micro-editor { flex: none; height: auto; overflow: visible; border-right: 0; border-bottom: 0; }
+  .micro-preview-panel { flex: none; min-height: 640px; }
   .micro-chat { overflow: visible; flex: none; max-height: none; }
   .micro-artifact-stage { display: flex; flex-direction: column; flex: none; height: auto; min-height: auto; }
   .micro-file-pane { flex: none; height: auto; border-right: 0; border-bottom: 1px solid var(--line); }
@@ -207,7 +247,11 @@
 @media (max-width: 720px) {
   .micro-workbench-layer .settings-modal { height: calc(100dvh - 20px); }
   .micro-workbench-layer .settings-scroll { display: block; overflow: auto; padding: 0; }
-  .micro-workbench .micro-prompt { min-height: 120px; }
+  .micro-workbench .micro-prompt, .micro-composer-box .micro-prompt { min-height: 96px; }
+  .micro-workbench-tabs { padding: 0 10px; }
+  .micro-workbench-tabs button { padding: 10px 12px; }
+  .micro-composer { padding: 12px; }
+  .micro-composer-images li { width: 64px; height: 64px; }
   .micro-owner-history { padding: 0 16px 10px; max-height: 210px; }
   .micro-publication-note { padding: 10px 17px; }
   .micro-layer { padding: 10px; }

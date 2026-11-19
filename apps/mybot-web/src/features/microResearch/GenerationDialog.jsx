@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { microAppsApi, microCanResume, microCostText, microCandidateRun, microFailureDraft, microGenerationBody, microHasVersion, microIsGenerating, microPassed, microRunIsContinue } from '../../lib/microAppsApi.js';
+import { acceptReferenceImages, microEarlyStopCode, MAX_REFERENCE_IMAGES } from '../../lib/microResearchWorkbench.js';
 import ErrorNotice from '../../components/ErrorNotice.jsx';
 import SettingsModalFrame from '../../components/SettingsModalFrame.jsx';
+import { microErrorMessage } from './copy.js';
 import ArtifactStage from './ArtifactStage.jsx';
 import EditHistory from './EditHistory.jsx';
 import RunStatus from './RunEvidence.jsx';
@@ -31,14 +33,26 @@ export default function GenerationDialog({ initial, mode = 'create', baseVersion
   const [discardConfirm, setDiscardConfirm] = useState(false);
   const [pollAttempt, setPollAttempt] = useState(0);
   const [model, setModel] = useState(null);
+  const [tab, setTab] = useState('research');
+  const [images, setImages] = useState([]);
+  const [imageHint, setImageHint] = useState('');
   const alive = useRef(true);
   const locked = useRef(false);
   const promptRef = useRef(null);
+  const fileRef = useRef(null);
+  const chatRef = useRef(null);
+  const imagesRef = useRef([]);
+  imagesRef.current = images;
   const generating = microIsGenerating(run);
   const passed = microPassed(run);
   const previewCandidate = passed ? run : candidate;
   const busy = Boolean(busyAction);
-  useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
+  useEffect(() => { alive.current = true; return () => { alive.current = false; imagesRef.current.forEach((item) => URL.revokeObjectURL(item.url)); }; }, []);
+  useEffect(() => {
+    const node = chatRef.current;
+    if (!node || tab !== 'research') return;
+    node.scrollTop = node.scrollHeight;
+  }, [run?.progress?.length, run?.status, tab]);
   const modelBot = app?.bot_id ?? botId;
   useEffect(() => {
     const controller = new AbortController();
@@ -85,7 +99,7 @@ export default function GenerationDialog({ initial, mode = 'create', baseVersion
         if (alive.current) setApp(current);
       }
       const result = await microAppsApi.generate(appId(current), request);
-      if (alive.current) { const next = result.run || result; setRun(next); setApp((current) => ({ ...current, latest_run: next })); setPollError(null); setBaseRunId(null); if (editCandidate) setContinuing(true); }
+      if (alive.current) { const next = result.run || result; setRun(next); setApp((current) => ({ ...current, latest_run: next })); setPollError(null); setBaseRunId(null); if (editCandidate) setContinuing(true); clearImages(); }
       onChanged();
     } catch (failure) {
       if (alive.current && failure.status === 409 && appId(current)) {
@@ -152,7 +166,7 @@ export default function GenerationDialog({ initial, mode = 'create', baseVersion
         if (alive.current) setApp(current);
       }
       const result = await microAppsApi.generate(appId(current), request);
-      if (alive.current) { const next = result.run || result; setRun(next); setApp((current) => ({ ...current, latest_run: next })); setPollError(null); setBaseRunId(null); if (request.instruction) setContinuing(true); }
+      if (alive.current) { const next = result.run || result; setRun(next); setApp((current) => ({ ...current, latest_run: next })); setPollError(null); setBaseRunId(null); if (request.instruction) setContinuing(true); clearImages(); }
       onChanged();
     } catch (failure) {
       if (alive.current && failure.status === 409 && appId(current)) {
@@ -176,28 +190,129 @@ export default function GenerationDialog({ initial, mode = 'create', baseVersion
     return submitGeneration(microGenerationBody(text, { restart: true }));
   }
 
+  function clearImages() {
+    imagesRef.current.forEach((item) => URL.revokeObjectURL(item.url));
+    imagesRef.current = [];
+    setImages([]);
+    setImageHint('');
+  }
+
+  function addImages(list) {
+    const { accepted, rejected } = acceptReferenceImages(list, imagesRef.current.length);
+    setImageHint(rejected === 'limit' ? copy.imageLimit.replace('{count}', String(MAX_REFERENCE_IMAGES)) : rejected === 'type' ? copy.imageType : rejected === 'size' ? copy.imageSize : '');
+    if (!accepted.length) return;
+    const next = accepted.map((file, index) => ({
+      id: `${file.name || 'image'}-${file.size}-${file.lastModified || index}-${Math.random().toString(36).slice(2, 8)}`,
+      name: file.name || copy.pastedImage,
+      url: URL.createObjectURL(file),
+    }));
+    setImages((current) => [...current, ...next]);
+  }
+
+  function removeImage(id) {
+    setImages((current) => {
+      const target = current.find((item) => item.id === id);
+      if (target) URL.revokeObjectURL(target.url);
+      return current.filter((item) => item.id !== id);
+    });
+    setImageHint('');
+  }
+
+  function onPasteImage(event) {
+    const data = event.clipboardData;
+    if (!data || generating || busy) return;
+    const files = [];
+    for (const item of Array.from(data.items || [])) {
+      if (item.kind === 'file' && String(item.type || '').startsWith('image/')) {
+        const file = item.getAsFile();
+        if (file) files.push(file);
+      }
+    }
+    if (!files.length) {
+      for (const file of Array.from(data.files || [])) {
+        if (String(file.type || '').startsWith('image/')) files.push(file);
+      }
+    }
+    if (!files.length) return;
+    event.preventDefault();
+    addImages(files);
+    const text = data.getData('text/plain');
+    if (!text) return;
+    const node = promptRef.current;
+    const start = node?.selectionStart ?? prompt.length;
+    const end = node?.selectionEnd ?? start;
+    setPrompt((prompt.slice(0, start) + text + prompt.slice(end)).slice(0, 8000));
+  }
+
+  function continueEarlyStop() {
+    const text = prompt.trim() || String(run?.prompt || app?.prompt || '').trim();
+    if (!text) return;
+    return submitGeneration(microGenerationBody(text, {}));
+  }
+
+  function onTabKey(event) {
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+    event.preventDefault();
+    const next = tab === 'research' ? 'preview' : 'research';
+    setTab(next);
+    document.getElementById(next === 'research' ? 'micro-tab-research' : 'micro-tab-preview')?.focus();
+  }
+
   const editMode = continuing || passed;
   const title = editMode ? copy.modifyTitle : initial ? copy.regenerateTitle : copy.editTitle;
   const spoken = String(run?.prompt || '').trim();
   const showSpoken = Boolean(spoken && spoken !== prompt.trim());
   const noPreview = !previewCandidate && Boolean(run) && !generating && ['failed', 'stopped'].includes(run.status);
+  const earlyStopCode = microEarlyStopCode(run);
+  const earlyStopReason = earlyStopCode ? microErrorMessage(earlyStopCode, copy) : '';
+  const canContinueEarlyStop = Boolean(prompt.trim() || String(run?.prompt || app?.prompt || '').trim());
   return <SettingsModalFrame title={title} closeLabel={copy.close} className="micro-layer micro-editor-layer micro-workbench-layer" onClose={onClose} busy={busy}>
-    <div className="micro-workbench">
-      <form className="micro-editor" onSubmit={generate}>
-        <div className="micro-chat">
+    <div className="micro-workbench-shell">
+      <div className="micro-workbench-tabs" role="tablist" aria-label={copy.workbenchTabs} onKeyDown={onTabKey}>
+        <button type="button" role="tab" id="micro-tab-research" aria-controls="micro-panel-research" aria-selected={tab === 'research'} tabIndex={tab === 'research' ? 0 : -1} onClick={() => setTab('research')}>{copy.tabResearch}</button>
+        <button type="button" role="tab" id="micro-tab-preview" aria-controls="micro-panel-preview" aria-selected={tab === 'preview'} tabIndex={tab === 'preview' ? 0 : -1} onClick={() => setTab('preview')}>{copy.tabPreview}</button>
+      </div>
+      <div className="micro-workbench">
+      <form id="micro-panel-research" role="tabpanel" aria-labelledby="micro-tab-research" hidden={tab !== 'research'} className="micro-editor" onSubmit={generate}>
+        <div className="micro-chat" ref={chatRef}>
           {!run && <div className="micro-chat-empty"><h3>{copy.chatEmptyTitle}</h3><p>{copy.chatEmpty}</p></div>}
           {showSpoken && <article className="micro-chat-user"><p>{spoken}</p></article>}
           {editMode && <p className="micro-help">{passed ? copy.modifyCandidateHelp : copy.modifyHelp}</p>}
           <p className="micro-help">{copy.permission}</p>
-          {run && <RunStatus run={run} copy={copy} />}
+          {run && <div className="micro-process-block"><h3 className="micro-process-title">{copy.processTitle}</h3><RunStatus run={run} copy={copy} /></div>}
           {pollError && <ErrorNotice error={pollError} onRetry={() => setPollAttempt((value) => value + 1)} />}
           {error && <ErrorNotice error={error} onDismiss={() => setError(null)} />}
           {discardConfirm && <div className="micro-inline-confirm" role="alert"><p>{copy.discardBody}</p><div className="micro-button-row"><button type="button" className="micro-button" onClick={() => setDiscardConfirm(false)} disabled={busy}>{copy.cancel}</button><button type="button" className="micro-button danger-text" onClick={() => stopOrDiscard(true)} disabled={busy}>{copy.confirmDiscard}</button></div></div>}
           {appId(app) && microHasVersion(app) && <EditHistory id={appId(app)} copy={copy} />}
         </div>
         <div className="micro-composer">
+          {earlyStopReason && <section className="micro-early-stop" role="region" aria-labelledby="micro-early-stop-title">
+            <p className="micro-early-stop-kicker">{copy.earlyStopKicker}</p>
+            <h3 id="micro-early-stop-title">{copy.earlyStopTitle}</h3>
+            <p className="micro-early-stop-reason">{earlyStopReason}</p>
+            <p className="micro-help">{copy.earlyStopHint}</p>
+            <div className="micro-button-row">
+              <button className="micro-button primary" type="button" disabled={busy || !canContinueEarlyStop} onClick={continueEarlyStop}>{busyAction === 'generate' ? copy.generating : copy.earlyStopContinue}</button>
+              <button className="micro-button" type="button" disabled={busy} onClick={onClose}>{copy.close}</button>
+            </div>
+          </section>}
           <label className="micro-prompt-label" htmlFor="micro-prompt">{editMode ? copy.modifyPrompt : copy.prompt}</label>
-          <textarea ref={promptRef} id="micro-prompt" className="micro-prompt" value={prompt} onChange={(event) => setPrompt(event.target.value)} placeholder={editMode ? copy.modifyPlaceholder : copy.placeholder} maxLength={8000} required disabled={generating || busy} autoFocus={!run} />
+          <div className="micro-composer-box">
+            {images.length > 0 && <ul className="micro-composer-images">
+              {images.map((image) => <li key={image.id}>
+                <img src={image.url} alt={image.name} />
+                <button type="button" aria-label={`${copy.removeImage} ${image.name}`} onClick={() => removeImage(image.id)}>×</button>
+              </li>)}
+            </ul>}
+            <textarea ref={promptRef} id="micro-prompt" className="micro-prompt" value={prompt} onChange={(event) => setPrompt(event.target.value)} onPaste={onPasteImage} placeholder={editMode ? copy.modifyPlaceholder : copy.placeholder} maxLength={8000} required disabled={generating || busy} autoFocus={!run && tab === 'research'} aria-describedby={imageHint ? 'micro-image-hint' : undefined} />
+            <div className="micro-composer-bar">
+              <button className="micro-icon-button micro-attach" type="button" aria-label={copy.attachImage} title={copy.attachImage} disabled={generating || busy || images.length >= MAX_REFERENCE_IMAGES} onClick={() => fileRef.current?.click()}>
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2" /><circle cx="9" cy="10" r="1.4" /><path d="m21 15-4.5-4.5L7 20" /></svg>
+              </button>
+              <input ref={fileRef} type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden onChange={(event) => { addImages(event.target.files); event.target.value = ''; }} />
+              <p className="micro-help micro-image-hint" id="micro-image-hint">{imageHint || copy.imageHint}</p>
+            </div>
+          </div>
           <div className="micro-editor-footer"><p className="micro-help">{passed ? copy.candidateSaveHint : microCostText(copy, model)}</p>
             <div className="micro-button-row">
               {microCanResume(run) && <button className="micro-button primary" type="button" disabled={busy} onClick={resume}>{busyAction === 'resume' ? copy.resumingTask : copy.resumeTask}</button>}
@@ -217,7 +332,10 @@ export default function GenerationDialog({ initial, mode = 'create', baseVersion
           </div>
         </div>
       </form>
-      <ArtifactStage appId={appId(app)} runId={failureDraft ? '' : (previewCandidate ? runId(previewCandidate) : '')} generating={generating} unavailable={noPreview && !failureDraft} copy={copy} draft={failureDraft ? { html: failureDraft.html, manifest: failureDraft.manifest } : null} emptyMessage={noEditablePage ? copy.noEditablePage : ''} />
+      <div id="micro-panel-preview" role="tabpanel" aria-labelledby="micro-tab-preview" hidden={tab !== 'preview'} className="micro-preview-panel">
+        <ArtifactStage appId={appId(app)} runId={failureDraft ? '' : (previewCandidate ? runId(previewCandidate) : '')} generating={generating} unavailable={noPreview && !failureDraft} copy={copy} draft={failureDraft ? { html: failureDraft.html, manifest: failureDraft.manifest } : null} emptyMessage={noEditablePage ? copy.noEditablePage : ''} />
+      </div>
+      </div>
     </div>
   </SettingsModalFrame>;
 }
