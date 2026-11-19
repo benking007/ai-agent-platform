@@ -436,7 +436,8 @@ def _continue_package(html: Any, manifest_raw: Any) -> dict[str, str]:
 def create_run(uid: int, app_id: str, prompt: str | None = None, *, instruction: str | None = None,
                queued_for_control: bool = False,
                base_run_id: str | None = None, base_version: int | None = None,
-               source_hints: list | None = None, restart: bool = False) -> dict:
+               source_hints: list | None = None, restart: bool = False,
+               attachments: list | None = None) -> dict:
     _ensure()
     if prompt is not None and instruction is not None:
         raise HTTPException(422, "请只提交生成提示词或修改要求")
@@ -549,6 +550,9 @@ def create_run(uid: int, app_id: str, prompt: str | None = None, *, instruction:
             hints = normalize_source_hints(source_hints)
             if hints:
                 head["source_hints"] = hints
+        if attachments:
+            # Ids only. The model request resolves them back to the owned upload.
+            head["attachments"] = [{"id": str(item["id"]), "kind": "image", "name": str(item.get("name") or "")[:256]} for item in attachments]
         progress = [head]
         rid, now = uuid.uuid4().hex, format_utc_storage()
         base = _workspace_base()

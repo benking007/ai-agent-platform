@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { mybotsApi } from '../../api.js';
 import { microAppsApi, microCanResume, microCostText, microCandidateRun, microFailureDraft, microGenerationBody, microHasVersion, microIsGenerating, microPassed, microRunIsContinue } from '../../lib/microAppsApi.js';
 import { acceptReferenceImages, microEarlyStopCode, MAX_REFERENCE_IMAGES } from '../../lib/microResearchWorkbench.js';
 import ErrorNotice from '../../components/ErrorNotice.jsx';
@@ -84,6 +85,24 @@ export default function GenerationDialog({ initial, mode = 'create', baseVersion
     return () => { cancelled = true; clearTimeout(timer); controller.abort(); };
   }, [appId(app), runId(run), generating, pollAttempt]);
 
+  async function uploadedAttachments() {
+    const pending = imagesRef.current.filter((item) => item.file);
+    if (!pending.length) return [];
+    const selectedBot = Number(app?.bot_id ?? botId);
+    if (!Number.isSafeInteger(selectedBot) || selectedBot <= 0) throw new Error(copy.imageBot);
+    const attachments = [];
+    for (const item of pending) {
+      if (!item.uploaded) {
+        const saved = await mybotsApi.upload(selectedBot, item.file);
+        const fileId = String(saved?.file_id || '').trim();
+        if (!fileId) throw new Error(copy.imageUpload);
+        item.uploaded = { id: fileId, kind: 'image', name: item.name };
+      }
+      attachments.push(item.uploaded);
+    }
+    return attachments;
+  }
+
   async function generate(event, { restart = false } = {}) {
     event?.preventDefault();
     const draft = microFailureDraft(run);
@@ -93,12 +112,16 @@ export default function GenerationDialog({ initial, mode = 'create', baseVersion
     locked.current = true; setBusyAction('generate'); setError(null); setDiscardConfirm(false);
     let current = app;
     try {
+      const attachments = await uploadedAttachments();
+      const body = attachments.length ? { ...request, attachments } : request;
       if (!current) {
         const selectedBot = Number(botId);
-        current = await microAppsApi.create({ ...request, title: prompt.trim().split('\n')[0].slice(0, 40), ...(Number.isSafeInteger(selectedBot) && selectedBot > 0 ? { bot_id: selectedBot } : {}) });
+        const createBody = { ...body };
+        delete createBody.attachments;
+        current = await microAppsApi.create({ ...createBody, title: prompt.trim().split('\n')[0].slice(0, 40), ...(Number.isSafeInteger(selectedBot) && selectedBot > 0 ? { bot_id: selectedBot } : {}) });
         if (alive.current) setApp(current);
       }
-      const result = await microAppsApi.generate(appId(current), request);
+      const result = await microAppsApi.generate(appId(current), body);
       if (alive.current) { const next = result.run || result; setRun(next); setApp((current) => ({ ...current, latest_run: next })); setPollError(null); setBaseRunId(null); if (editCandidate) setContinuing(true); clearImages(); }
       onChanged();
     } catch (failure) {
@@ -160,12 +183,16 @@ export default function GenerationDialog({ initial, mode = 'create', baseVersion
     locked.current = true; setBusyAction('generate'); setError(null); setDiscardConfirm(false);
     let current = app;
     try {
+      const attachments = await uploadedAttachments();
+      const body = attachments.length ? { ...request, attachments } : request;
       if (!current) {
         const selectedBot = Number(botId);
-        current = await microAppsApi.create({ ...request, title: prompt.trim().split('\n')[0].slice(0, 40), ...(Number.isSafeInteger(selectedBot) && selectedBot > 0 ? { bot_id: selectedBot } : {}) });
+        const createBody = { ...body };
+        delete createBody.attachments;
+        current = await microAppsApi.create({ ...createBody, title: prompt.trim().split('\n')[0].slice(0, 40), ...(Number.isSafeInteger(selectedBot) && selectedBot > 0 ? { bot_id: selectedBot } : {}) });
         if (alive.current) setApp(current);
       }
-      const result = await microAppsApi.generate(appId(current), request);
+      const result = await microAppsApi.generate(appId(current), body);
       if (alive.current) { const next = result.run || result; setRun(next); setApp((current) => ({ ...current, latest_run: next })); setPollError(null); setBaseRunId(null); if (request.instruction) setContinuing(true); clearImages(); }
       onChanged();
     } catch (failure) {
@@ -204,6 +231,7 @@ export default function GenerationDialog({ initial, mode = 'create', baseVersion
     const next = accepted.map((file, index) => ({
       id: `${file.name || 'image'}-${file.size}-${file.lastModified || index}-${Math.random().toString(36).slice(2, 8)}`,
       name: file.name || copy.pastedImage,
+      file,
       url: URL.createObjectURL(file),
     }));
     setImages((current) => [...current, ...next]);

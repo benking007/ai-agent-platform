@@ -275,7 +275,7 @@ def install_microapp_admission(settings,env):
     _ROLLOUT=(enabled and settings is not None,allowed)
     owner=MicroAppStore()
     @_transaction_retry
-    def admit(user,app_id,*,prompt=None,instruction=None,base_run_id=None,base_version=None,run_id=None,source_hints=None,restart=False):
+    def admit(user,app_id,*,prompt=None,instruction=None,base_run_id=None,base_version=None,run_id=None,source_hints=None,restart=False,attachments=None):
         uid=int(user['id'])
         if run_id is not None:
             with get_conn() as conn:old=get_micro_run_binding(conn,run_id)
@@ -293,7 +293,7 @@ def install_microapp_admission(settings,env):
         try:
             with transaction_scope() as conn:
                 owner.lock_actor(conn,uid,app_id)
-                accepted=product.create_run(uid,app_id,prompt,instruction=instruction,base_run_id=base_run_id,base_version=base_version,queued_for_control=True,source_hints=source_hints,restart=restart)
+                accepted=product.create_run(uid,app_id,prompt,instruction=instruction,base_run_id=base_run_id,base_version=base_version,queued_for_control=True,source_hints=source_hints,restart=restart,attachments=attachments)
                 owner.admit(conn,user_id=uid,app_id=app_id,micro_run_id=accepted['id'],endpoint=settings.primary,runtime_pin=settings.runtime_pin(settings.primary))
                 return product.get_run(uid,app_id,accepted['id'])
         except EngineConflict:

@@ -14,6 +14,32 @@ from .microapp_store import MicroAppStore,guard_micro_domain
 from .store import EngineConflict
 
 
+def _reference_attachments(gateway, ctrl, domain, text, supports_images):
+    """Turn chat upload ids into the harness attachment_refs the model already reads."""
+    progress = domain.get('progress') or []
+    head = progress[0] if progress and isinstance(progress[0], dict) else {}
+    raw = head.get('attachments') if isinstance(head, dict) else None
+    rows = [item for item in raw if isinstance(item, dict) and item.get('kind') == 'image'] if isinstance(raw, list) else []
+    if not rows or not supports_images:
+        return text, []
+    from app.uploads import apply_attachments, resolve_upload_path
+    usable = []
+    for item in rows:
+        path = resolve_upload_path(str(item.get('id') or ''), ctrl.user_id)
+        # The harness image contract is png/jpeg/webp. GIF is left to the in-process encoder.
+        if path is None or path.suffix.lower().lstrip('.') not in {'png', 'jpg', 'jpeg', 'webp'}:
+            continue
+        usable.append({'id': item['id'], 'kind': 'image', 'name': item.get('name')})
+    if not usable:
+        return text, []
+    marked, has_image = apply_attachments('', usable, ctrl.user_id)
+    if not has_image:
+        return text, []
+    from .attachments import freeze_attachments
+    return freeze_attachments(gateway, user_id=ctrl.user_id, bot_id=ctrl.bot_id, run_id=ctrl.run_id,
+                              text=text + '\n\n' + marked, supports_images=True)
+
+
 class MicroAppBuilder:
     def __init__(self,gateway,engine,*,domain=None,model_selector=select_model):
         self.gateway,self.engine=gateway,engine
@@ -84,7 +110,8 @@ class MicroAppBuilder:
             blob=self.gateway.publish_blob(ctrl.user_id,ctrl.bot_id,ctrl.run_id,'artifact',instruction.encode(),key=f'micro-instruction:{domain["domain_epoch"]}')
             text='Original brief:\n'+str(domain['app']['prompt'])+'\n\n'+('Modification request:\n' if domain['mode']=='continue' else 'Build request:\n')+domain['prompt']
             text+=source_hints_text((domain.get('progress') or [{}])[0].get('source_hints'))
-            bodies={'input':{'origin':'microapp_build','text':text,'attachment_refs':[],'history_seed_ref':None},
+            text,attachments=_reference_attachments(self.gateway,ctrl,domain,text,model['supports_images'])
+            bodies={'input':{'origin':'microapp_build','text':text,'attachment_refs':attachments,'history_seed_ref':None},
                 'plan':plan_projection(plan),'capabilities':caps,'policy':{'strategy_version':'invstbot_microapp_v1','instruction_ref':blob,'approval_policy_ref':'microapp_no_external_writes_v1','response_policy_ref':'microapp_private_candidate_v1'},
                 'limits':names,'model_binding':model}
             snapshots={kind:self.gateway.publish_snapshot(ctrl.user_id,ctrl.bot_id,ctrl.run_id,kind,value,revision=state['active_plan_version'] if kind=='plan' else state['goal_revision']) for kind,value in bodies.items()}
@@ -94,6 +121,9 @@ class MicroAppBuilder:
                 session_id=session['session_id'],instance_id=endpoint.instance_id,capabilities_ref=snapshots['capabilities']['ref'],policy_ref=snapshots['policy']['ref'],limits_ref=snapshots['limits']['ref'])
             for frozen in snapshots.values():self.gateway.grant_ref(eid,frozen['ref'])
             self.gateway.grant_ref(eid,blob['object_id'],'blob')
+            for item in bodies['input']['attachment_refs']:
+                for ref in (item['original_ref'],item['content_ref']):
+                    if ref:self.gateway.grant_ref(eid,ref['object_id'],'blob')
             conn.execute('UPDATE invstbot_engine_session SET writer_execution_id=?,updated_at=? WHERE session_id=?',(eid,utc_millis(utc_now()),session['session_id']))
             body={'protocol_version':1,'user_id':str(ctrl.user_id),'bot_id':str(ctrl.bot_id),'run_id':str(ctrl.run_id),'execution_id':eid,'session_id':session['session_id'],
                 'expected_session_revision':session['session_revision'],'execution_owner':ctrl.owner,'fencing_token':ctrl.fencing_token,

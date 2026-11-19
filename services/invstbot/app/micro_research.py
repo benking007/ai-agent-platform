@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -29,12 +29,20 @@ class CreateAppIn(StrictBody):
     bot_id: int | None = Field(default=None, ge=1)
 
 
+class GenerateAttachmentIn(BaseModel):
+    """Same attachment row the chat message API already accepts. Bytes stay in the upload."""
+    id: str = Field(min_length=8, max_length=64, pattern=r"^[0-9a-fA-F-]{8,64}$")
+    kind: Literal["image", "file"] = "file"
+    name: str | None = Field(default=None, max_length=256)
+
+
 class GenerateIn(StrictBody):
     prompt: str | None = Field(default=None, min_length=1, max_length=8000)
     instruction: str | None = Field(default=None, min_length=1, max_length=8000)
     base_run_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
     base_version: int | None = Field(default=None, ge=1)
     restart: bool = False
+    attachments: list[GenerateAttachmentIn] | None = Field(default=None, max_length=6)
 
     @model_validator(mode="after")
     def one_kind_of_request(self):
@@ -104,14 +112,30 @@ def get_app(app_id: str, user: CurrentUser, response: Response):
     return store.get_app(int(user["id"]), app_id)
 
 
+def _image_attachments(items: list[dict], user_id: int) -> list[dict]:
+    """Resolve chat upload ids. Kind follows the file, and only images are kept."""
+    from .uploads import IMAGE_EXTS, resolve_upload_path, sanitize_filename
+    out = []
+    for item in items:
+        file_id = str(item.get("id") or "").strip().lower()
+        path = resolve_upload_path(file_id, user_id)
+        if path is None:
+            raise HTTPException(400, "附件不存在或非法")
+        if path.suffix.lower().lstrip(".") not in IMAGE_EXTS:
+            raise HTTPException(400, "只能附上图片")
+        out.append({"id": file_id, "kind": "image", "name": sanitize_filename(item.get("name") or path.name)})
+    return out
+
+
 async def start_generation(uid: int, app_id: str, *, prompt: str | None = None, instruction: str | None = None,
                            base_run_id: str | None = None, base_version: int | None = None, actor=None,
-                           source_hints: list | None = None, restart: bool = False) -> dict:
+                           source_hints: list | None = None, restart: bool = False,
+                           attachments: list | None = None) -> dict:
     from .service_role import current_role,admit_microapp
     # Hints stay on the native transport. Both transports share the harness core,
     # and restart means the next run must not load a failure draft.
     native=await asyncio.to_thread(admit_microapp,actor or {'id':uid},app_id,prompt=prompt,instruction=instruction,base_run_id=base_run_id,base_version=base_version,
-                                   restart=restart, **({'source_hints':source_hints} if source_hints else {}))
+                                   restart=restart, attachments=attachments or None, **({'source_hints':source_hints} if source_hints else {}))
     if native is not None:return native
     if current_role()=='gateway':raise HTTPException(403,'该操作暂未开放')
     if current_role()=="api":
@@ -121,7 +145,7 @@ async def start_generation(uid: int, app_id: str, *, prompt: str | None = None, 
             run = None
             try:
                 with transaction_scope():
-                    run=store.create_run(uid,app_id,prompt,instruction=instruction,base_run_id=base_run_id,base_version=base_version,queued_for_control=True,restart=restart)
+                    run=store.create_run(uid,app_id,prompt,instruction=instruction,base_run_id=base_run_id,base_version=base_version,queued_for_control=True,restart=restart,attachments=attachments or None)
                     enqueue_micro(actor or {"id":uid},app_id,run["id"])
                     return store.get_run(uid,app_id,run["id"])
             except BaseException:
@@ -132,7 +156,8 @@ async def start_generation(uid: int, app_id: str, *, prompt: str | None = None, 
     from .micro_research_generation import generate_app
     from .background_tasks import BackgroundTaskRejected, spawn_background_task
     run = await asyncio.to_thread(store.create_run, uid, app_id, prompt, instruction=instruction,
-                                  base_run_id=base_run_id, base_version=base_version, restart=restart)
+                                  base_run_id=base_run_id, base_version=base_version, restart=restart,
+                                  attachments=attachments or None)
     try:
         spawn_background_task(generate_app(uid, app_id, run["id"]), name=f"micro-research:{run['id']}")
     except BackgroundTaskRejected:
@@ -144,8 +169,12 @@ async def start_generation(uid: int, app_id: str, *, prompt: str | None = None, 
 
 @router.post("/api/mybot/micro-apps/{app_id}/generate", status_code=202)
 async def generate(app_id: str, body: GenerateIn, user: CurrentUser, response: Response):
-    run = await start_generation(int(user["id"]), app_id, prompt=body.prompt, instruction=body.instruction,
-                                 base_run_id=body.base_run_id, base_version=body.base_version, actor=user, restart=body.restart)
+    uid = int(user["id"])
+    raw = [item.model_dump() for item in (body.attachments or [])]
+    images = await asyncio.to_thread(_image_attachments, raw, uid) if raw else None
+    run = await start_generation(uid, app_id, prompt=body.prompt, instruction=body.instruction,
+                                 base_run_id=body.base_run_id, base_version=body.base_version, actor=user,
+                                 restart=body.restart, attachments=images)
     _private(response)
     return {"run": run}
 

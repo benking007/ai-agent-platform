@@ -1,4 +1,4 @@
-/** Client-side rules for the micro-research workbench. Generation stays on the existing text API. */
+/** Client-side rules for the micro-research workbench. Images go out on the existing message attachment field. */
 
 export const MAX_REFERENCE_IMAGES = 4;
 export const MAX_REFERENCE_IMAGE_BYTES = 5 * 1024 * 1024;
