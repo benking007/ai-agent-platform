@@ -105,16 +105,29 @@ export function microRunIsContinue(run) {
   const head = Array.isArray(progress) ? progress[0] : null;
   return head?.mode === 'continue';
 }
-export function microGenerationBody(text, { continueEdit = false, baseRunId, baseVersion, restart = false } = {}) {
+function referenceAttachments(value) {
+  if (!Array.isArray(value)) return undefined;
+  const attachments = [];
+  for (const item of value) {
+    const id = String(item?.id || '').trim().toLowerCase();
+    if (!/^[0-9a-f]{32}$/.test(id)) continue;
+    attachments.push({ id, kind: 'image', name: String(item?.name || 'image.png').slice(0, 256) });
+  }
+  return attachments.length ? attachments : undefined;
+}
+
+export function microGenerationBody(text, { continueEdit = false, baseRunId, baseVersion, restart = false, attachments } = {}) {
   const value = String(text ?? '').trim();
   if (!value) return null;
+  const images = referenceAttachments(attachments);
+  const extra = images ? { attachments: images } : {};
   if (restart) {
     if (continueEdit) return null;
-    return { prompt: value, restart: true };
+    return { prompt: value, restart: true, ...extra };
   }
-  if (!continueEdit) return { prompt: value };
+  if (!continueEdit) return { prompt: value, ...extra };
   if (baseRunId && baseVersion) throw new TypeError('Choose one edit base');
-  return { instruction: value, ...(baseRunId ? { base_run_id: baseRunId } : {}), ...(baseVersion ? { base_version: baseVersion } : {}) };
+  return { instruction: value, ...(baseRunId ? { base_run_id: baseRunId } : {}), ...(baseVersion ? { base_version: baseVersion } : {}), ...extra };
 }
 
 /** Heading under a failed run. No validating package must not claim a draft was kept. */

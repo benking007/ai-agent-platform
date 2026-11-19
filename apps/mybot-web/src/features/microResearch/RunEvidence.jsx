@@ -61,17 +61,38 @@ export default function RunStatus({ run, copy }) {
   const stages = [...(continuing ? [['inspect', copy.stepInspect], ['edit', copy.stepEdit]] : [['prepare', copy.stepPrepare], ['generat', copy.stepBuild]]), ['test', copy.stepTest], ['visual_qa', copy.stepVisual]];
   const latest = String(entries.at(-1)?.stage || '');
   const current = ['business_acceptance', 'vision_review'].includes(latest) ? stages.length - 1 : stages.findIndex(([step]) => latest.includes(step) || (step === 'edit' && latest.includes('generat')));
-  const stageLabels = { refining: copy.refining, vision_review: copy.visualReviewPending, resuming: copy.resumingTask, compacting: copy.compacting };
+  const stageLabels = { refining: copy.refining, vision_review: copy.visualReviewPending, resuming: copy.resumingTask, compacting: copy.compacting, testing: copy.stepTest, business_acceptance: copy.acceptanceResults, edit_plan: copy.editPlan, edit_summary: copy.passedTitle, generating: copy.stepBuild, inspecting: copy.stepInspect, editing: copy.stepEdit, prepare: continuing ? copy.stepInspect : copy.stepPrepare };
   const pendingTitle = resumable ? copy.resumeAvailable : stageLabels[latest] || (continuing ? copy.editPending : copy.pending);
+  const head = entries[0] || {};
+  const requirements = run?.self_test?.requirements || head.requirements;
+  const goal = requirements?.goal || requirements?.original_request || '';
+  const shown = entries.slice(-30);
+  const durations = microStageDurations(shown);
   return <>
     <section className={`micro-run-state${passed ? ' is-passed' : failed ? ' is-failed' : ''}`} aria-live="polite" aria-busy={generating && !resumable}>
       <div className="micro-run-heading"><span className={generating && !resumable ? 'micro-spinner' : 'micro-result-icon'} aria-hidden="true">{generating && !resumable ? '' : passed ? '✓' : '!'}</span><div><h3>{generating ? pendingTitle : passed ? copy.passedTitle : stopped ? copy.stoppedTitle : copy.failedTitle}</h3><p>{generating ? resumable ? copy.resumeTaskHint : copy.pendingBody : passed ? copy.passedBody : stopped ? copy.stoppedBody : microFailedIntro(run, copy)}</p></div></div>
       {generating && recovery && (resumable || Number(recovery.checkpoint_revision) > 0) && <div className="micro-recovery-evidence"><p className="micro-help">{resumable ? copy.resumeBudgetHint : copy.checkpointSaved}</p>{checkpointAt && <p className="micro-help">{copy.checkpointTime} <time dateTime={recovery.checkpoint_at}>{checkpointAt}</time></p>}{Number(recovery.remaining_seconds) > 0 && <p className="micro-help">{copy.recoveryTime.replace('{minutes}', String(Math.ceil(recovery.remaining_seconds / 60)))}</p>}</div>}
-      {generating && <ol className="micro-stages" aria-label={continuing ? copy.editSteps : copy.steps}>{stages.map(([step, label], index) => <li key={step} className={index <= Math.max(0, current) ? 'active' : ''}><span />{label}</li>)}</ol>}
+      <ol className="micro-stages" aria-label={continuing ? copy.editSteps : copy.steps}>{stages.map(([step, label], index) => <li key={step} className={index <= (passed ? stages.length : Math.max(0, current)) ? 'active' : ''}><span />{label}</li>)}</ol>
+      {goal ? <p className="micro-process-goal"><span>{copy.processGoal}</span>{goal}</p> : null}
+      {shown.length > 0 && <ol className="micro-process" aria-label={copy.processTitle}>{shown.map((entry, index) => {
+        const duration = durations[index];
+        const currentStep = index === shown.length - 1 && generating && !resumable;
+        const title = entry.message || stageLabels[entry.stage] || entry.step || copy.processTitle;
+        const meta = [
+          entry.step && entry.max_steps ? copy.processStep.replace('{step}', String(entry.step)).replace('{total}', String(entry.max_steps)) : '',
+          duration != null ? copy.stageSeconds.replace('{seconds}', String(Math.max(1, Math.round(duration / 1000)))) : '',
+          entry.attempt ? copy.processAttempt.replace('{attempt}', String(entry.attempt)) : '',
+        ].filter(Boolean);
+        return <li key={`${entry.stage || 'step'}-${index}`} className={currentStep ? 'is-current' : 'is-done'}>
+          <span className="micro-process-rail" aria-hidden="true"><span className="micro-process-dot" /></span>
+          <div className="micro-process-body"><strong>{title}</strong>{meta.length ? <p className="micro-process-meta">{meta.join(' · ')}</p> : null}</div>
+        </li>;
+      })}</ol>}
       {(failed || stopped) && <>{failed && <><p className="micro-failure-summary">{microErrorMessage(run.error, copy)}</p><p className="micro-help micro-failure-action">{copy.failureActions[microFailureAction(run)]}</p></>}{draftGaps.length > 0 && <div className="micro-failure-draft"><p className="micro-help">{copy.failureDraftGaps}</p><ul>{draftGaps.map((gap) => <li key={`${gap.id}:${gap.reason}`}>{gap.id}{gap.reason ? ` · ${gap.reason}` : ''}{gap.description ? ` · ${gap.description}` : ''}</li>)}</ul></div>}<p className="micro-refund">{nothingCharged ? copy.refundNone : refunded ? copy.refundDone : copy.refundPending}</p></>}
-      {editPlan?.diagnosis && Array.isArray(editPlan.steps) && <details className="micro-log micro-edit-plan"><summary>{copy.editPlan}</summary><p>{editPlan.diagnosis}</p><ol>{editPlan.steps.map((step, index) => <li key={index}>{step}</li>)}</ol></details>}
+      {editPlan?.diagnosis && Array.isArray(editPlan.steps) && <div className="micro-log micro-edit-plan"><h4>{copy.editPlan}</h4><p>{editPlan.diagnosis}</p><ol>{editPlan.steps.map((step, index) => <li key={index}>{step}</li>)}</ol></div>}
+      {Number(entries[0]?.compaction_count) > 0 && <p className="micro-help">{copy.compactionCount.replace('{count}', String(entries[0].compaction_count))}</p>}
+      {entries[0]?.coding_resources?.length > 0 && <div className="micro-log"><h4>{copy.codingResources}</h4><ul>{entries[0].coding_resources.map((resource, index) => <li key={resource.id || index}>{resource.id} · {resource.version}<code>{String(resource.sha256 || '').slice(0, 12)}</code></li>)}</ul></div>}
       {checks.length > 0 && <details className="micro-log"><summary>{copy.checks}</summary><ul>{checks.map((check, index) => <li key={index}>{['passed', 'pass', 'green'].includes(check.status) || check.passed === true ? '✓' : '–'} {check.name || check.title || check.message}</li>)}</ul></details>}
-      {entries.length > 0 && <details className="micro-log"><summary>{copy.progress}</summary><ol>{entries.slice(-30).map((entry, index, shown) => { const duration = microStageDurations(shown)[index]; return <li key={index}>{stageLabels[entry.stage] || entry.message || entry.step}{duration != null ? <span className="micro-stage-duration"> · {copy.stageSeconds.replace('{seconds}', String(Math.max(1, Math.round(duration / 1000))))}</span> : null}</li>; })}</ol>{Number(entries[0]?.compaction_count) > 0 && <p className="micro-help">{copy.compactionCount.replace('{count}', String(entries[0].compaction_count))}</p>}{entries[0]?.coding_resources?.length > 0 && <><h4>{copy.codingResources}</h4><ul>{entries[0].coding_resources.map((resource, index) => <li key={resource.id || index}>{resource.id} · {resource.version}<code>{String(resource.sha256 || '').slice(0, 12)}</code></li>)}</ul></>}</details>}
     </section>
     <RequirementEvidence run={run} copy={copy} />
   </>;

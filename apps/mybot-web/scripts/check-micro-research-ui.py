@@ -135,10 +135,14 @@ def handler(route):
 
 def button(layer, name): return layer.get_by_role('button', name=name, exact=True)
 def panel(page): return page.frame_locator('iframe.micro-sandbox').frame_locator('iframe')
+def show_tab(page, name):
+    page.get_by_role('tab', name=name, exact=True).click()
 def wait_candidate(page):
     expect(button(page, '保存私有草稿')).to_be_visible(timeout=12000)
+    show_tab(page, '预览')
     expect(page.locator('.micro-candidate-preview')).to_be_visible(timeout=12000)
     expect(panel(page).locator('#value')).to_have_text('40.10', timeout=10000)
+    show_tab(page, '研发')
 
 
 with sync_playwright() as p:
@@ -192,7 +196,9 @@ with sync_playwright() as p:
     expect(page.locator('.micro-editor-layer')).to_have_count(0)
     # The older paid candidate still has a recovery entry after a later stop.
     button(page, '候选预览').click()
+    show_tab(page, '预览')
     expect(panel(page).locator('#revision')).to_have_text('候选 01')
+    show_tab(page, '研发')
     button(page, '丢弃候选').click()
     button(page, '确认丢弃').click()
     button(page, '继续编辑').click()
@@ -253,9 +259,11 @@ with sync_playwright() as p:
     button(page, '交给 Bot 修改').click()
     wait_candidate(page)
     page.set_viewport_size({'width': 390, 'height': 844})
+    show_tab(page, '预览')
     expect(panel(page).locator('#value')).to_have_text('40.10')
     assert page.evaluate('document.documentElement.scrollWidth') <= 390
     assert page.locator('.micro-editor-layer .settings-modal').bounding_box()['width'] <= 390
+    show_tab(page, '研发')
     button(page, '保存私有草稿').scroll_into_view_if_needed()
     page.screenshot(path=str(OUT / 'mobile-candidate-decisions.png'))
     english_ctx = browser.new_context(viewport={'width': 1280, 'height': 900})

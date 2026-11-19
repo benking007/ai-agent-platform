@@ -334,6 +334,33 @@ def _package_hashes(package):
             "manifest.json": hashlib.sha256(json.dumps(package["manifest"], sort_keys=True, ensure_ascii=False).encode()).hexdigest()}
 
 
+def present_reference_images(messages, user_id, progress):
+    """Copy the request and attach owned uploads as image parts.
+
+    Checkpointed messages stay strings. The existing chat encoder turns the
+    ``[图片附件]`` marker into ``image_url`` content for this call only.
+    """
+    head = progress[0] if isinstance(progress, list) and progress and isinstance(progress[0], dict) else {}
+    raw = head.get("attachments") if isinstance(head, dict) else None
+    attachments = [item for item in raw if isinstance(item, dict) and item.get("kind") == "image"] if isinstance(raw, list) else []
+    if not attachments:
+        return messages, False
+    from .uploads import apply_attachments
+    marked, has_image = apply_attachments("", attachments, int(user_id))
+    if not has_image:
+        return messages, False
+    from .agent_runtime import _user_message_content
+    cloned = [dict(item) for item in messages]
+    for message in cloned:
+        if message.get("role") == "user" and isinstance(message.get("content"), str):
+            content = _user_message_content(f"{message['content']}\n\n{marked}", None, int(user_id))
+            if not isinstance(content, list):
+                return messages, False
+            message["content"] = content
+            return cloned, True
+    return messages, False
+
+
 def _image_request_estimate(messages):
     from .agent_runtime_context import estimate_mybot_request_tokens
     text_messages, count = [], 0
@@ -737,8 +764,9 @@ async def _generate_claimed_app(user_id: int, app_id: str, run_id: str, claim: d
                     await persist_run(progress=progress_tail())
                     try:
                         async with asyncio.timeout(20):
-                            refined, usage_complete = await model_call(refine_messages, request_tools=[], max_tokens=refine_tokens,
-                                                                      role="summarize", kind="refine", required=False)
+                            refine_request, refine_images = present_reference_images(refine_messages, user_id, run.get("progress"))
+                            refined, usage_complete = await model_call(refine_request, request_tools=[], max_tokens=refine_tokens,
+                                                                      role="summarize", kind="refine", required=False, images=refine_images)
                     except (LLMError, TimeoutError) as exc:
                         logger.info("micro brief refinement unavailable run=%s exception=%s",
                                     run_id, type(exc).__name__)
@@ -812,8 +840,9 @@ async def _generate_claimed_app(user_id: int, app_id: str, run_id: str, claim: d
                     if resumed_seal:
                         response = {"content": completion_summary}
                     else:
-                        response, _ = await model_call(messages, request_tools=tools, max_tokens=max_tokens,
-                                                       role="mybot", kind="coding")
+                        request_messages, saw_images = present_reference_images(messages, user_id, run.get("progress"))
+                        response, _ = await model_call(request_messages, request_tools=tools, max_tokens=max_tokens,
+                                                       role="mybot", kind="coding", images=saw_images)
                 except LLMError as exc:
                     if (not retryable_model_error(exc) or transient_attempts >= MAX_TRANSIENT_RETRIES
                             or calls_used >= limits.max_calls):

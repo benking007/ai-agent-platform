@@ -196,6 +196,9 @@ test('continue edit submits an instruction for the same app and does not look li
   assert.equal(microRunIsContinue({ status: 'failed' }), false);
   assert.deepEqual(microGenerationBody('显示行情', { restart: true }), { prompt: '显示行情', restart: true });
   assert.equal(microGenerationBody('显示行情', { restart: true, continueEdit: true }), null);
+  const image = { id: 'a'.repeat(32), kind: 'file', name: '参考.png' };
+  assert.deepEqual(microGenerationBody('改标题', { attachments: [image, { id: 'not-an-upload', kind: 'image' }] }), { prompt: '改标题', attachments: [{ id: image.id, kind: 'image', name: '参考.png' }] });
+  assert.deepEqual(microGenerationBody('继续改', { continueEdit: true, attachments: [image] }), { instruction: '继续改', attachments: [{ id: image.id, kind: 'image', name: '参考.png' }] });
   const draft = { status: 'failed', self_test: { continuation: { kind: 'failure_baseline', passed: false, files: { 'index.html': '<p>公开行情</p>', 'manifest.json': '{}' }, gaps: [{ id: 'price_slow', reason: 'slow_loading_assertion_required' }] } } };
   assert.equal(microFailureDraft(draft).gaps[0].id, 'price_slow');
   assert.equal(microFailureDraft({ status: 'failed', error: 'self_test_failed', self_test: {} }), null);

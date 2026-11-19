@@ -359,6 +359,52 @@ class MicroResearchApiTests(unittest.TestCase):
         self.assertNotIn("edit_summary", runtime.text)
         self.assertEqual(self.client.get(public + "/history").status_code, 404)
 
+    def test_generate_carries_chat_image_attachments_into_the_model_request(self):
+        from app.micro_research_generation import present_reference_images
+        from app.uploads import save_bytes
+        from invstbot_api.harness.microapp_builder import _reference_attachments
+        png = (
+            b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+            b"\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc``\x00\x00"
+            b"\x00\x04\x00\x01\xf6\x178U\x00\x00\x00\x00IEND\xaeB`\x82"
+        )
+        upload_dir = Path(self.tmp.name) / "uploads"
+        rejected = self.client.post(self.path + "/generate", headers=self.headers, json={"prompt": "改标题", "images": ["data:image/png;base64,AA"]})
+        self.assertEqual(rejected.status_code, 422)
+        with patch.object(config, "UPLOAD_DIR", upload_dir, create=True):
+            saved = save_bytes(png, "参考.png", "image/png", 1)
+            note = save_bytes(b"not a picture", "notes.txt", "text/plain", 1)
+            wrong = self.client.post(self.path + "/generate", headers=self.headers, json={"prompt": "改标题", "attachments": [{"id": note["id"], "kind": "image", "name": "notes.txt"}]})
+            self.assertEqual(wrong.status_code, 400, wrong.text)
+            self.assertIsNone(store.get_app(1, self.app["id"])["latest_run"])
+            spawned = []
+
+            def capture(coro, name=None):
+                spawned.append(name)
+                coro.close()
+
+            with patch("app.background_tasks.spawn_background_task", side_effect=capture):
+                response = self.client.post(self.path + "/generate", headers=self.headers, json={
+                    "prompt": "把标题改大",
+                    "attachments": [{"id": saved["id"], "kind": "file", "name": "参考.png"}],
+                })
+            self.assertEqual(response.status_code, 202, response.text)
+            self.assertNotIn(str(upload_dir), response.text)
+            run_id = response.json()["run"]["id"]
+            private = store.load_run_context(1, self.app["id"], run_id)["run"]
+            self.assertEqual(private["prompt"], "把标题改大")
+            self.assertEqual(private["progress"][0]["attachments"], [{"id": saved["id"], "kind": "image", "name": "参考.png"}])
+            stored = [{"role": "user", "content": private["prompt"]}]
+            request, saw = present_reference_images(stored, 1, private["progress"])
+            self.assertTrue(saw)
+            self.assertIsInstance(stored[0]["content"], str)
+            self.assertEqual(request[0]["content"][0]["type"], "text")
+            self.assertEqual(request[0]["content"][1]["type"], "image_url")
+            self.assertTrue(request[0]["content"][1]["image_url"]["url"].startswith("data:image/png;base64,"))
+            skipped, refs = _reference_attachments(None, None, {"progress": private["progress"]}, "brief", False)
+            self.assertEqual((skipped, refs), ("brief", []))
+        self.assertEqual(spawned, [f"micro-research:{run_id}"])
+
     def test_continue_edit_api_stays_on_the_same_app(self):
         denied = self.client.post(self.path + "/generate", headers=self.headers, json={"instruction": "改标题"})
         self.assertEqual(denied.status_code, 409)
