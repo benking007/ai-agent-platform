@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { mybotsApi } from '../../api.js';
-import { gapContinueRequest, microAppsApi, microCanResume, microCostText, microCandidateRun, microFailureDraft, microGenerationBody, microHasVersion, microIsGenerating, microPassed, microRunIsContinue } from '../../lib/microAppsApi.js';
+import { gapContinueRequest, microAppsApi, microCanResume, microCostText, microCandidateRun, microEarlyStopContinueRequest, microFailureDraft, microGenerationBody, microHasVersion, microIsGenerating, microPassed, microRestartRequest, microRunIsContinue } from '../../lib/microAppsApi.js';
 import { acceptReferenceImages, microEarlyStopCode, MAX_REFERENCE_IMAGES } from '../../lib/microResearchWorkbench.js';
 import ErrorNotice from '../../components/ErrorNotice.jsx';
 import SettingsModalFrame from '../../components/SettingsModalFrame.jsx';
@@ -20,7 +20,7 @@ export function initialMicroRun(app, mode) {
   return latest;
 }
 
-export default function GenerationDialog({ initial, mode = 'create', baseVersion, draft, botId, copy, onClose, onSaved, onChanged, onOpenDraft }) {
+export default function GenerationDialog({ initial, mode = 'create', baseVersion, draft, botId, copy, onClose, onSaved, onChanged, onOpenDraft, bare = false, initialTab = 'research' }) {
   const [app, setApp] = useState(initial || null);
   const [continuing, setContinuing] = useState(mode === 'continue');
   const [prompt, setPrompt] = useState(() => draft || (mode === 'continue' || microPassed(initial?.latest_run) ? '' : (initial?.prompt || '')));
@@ -34,7 +34,7 @@ export default function GenerationDialog({ initial, mode = 'create', baseVersion
   const [discardConfirm, setDiscardConfirm] = useState(false);
   const [pollAttempt, setPollAttempt] = useState(0);
   const [model, setModel] = useState(null);
-  const [tab, setTab] = useState('research');
+  const [tab, setTab] = useState(initialTab === 'preview' ? 'preview' : 'research');
   const [images, setImages] = useState([]);
   const [imageHint, setImageHint] = useState('');
   const alive = useRef(true);
@@ -177,7 +177,7 @@ export default function GenerationDialog({ initial, mode = 'create', baseVersion
   }
 
   const failureDraft = microFailureDraft(run);
-  const noEditablePage = run?.status === 'failed' && !failureDraft && ['self_test_failed', 'generation_no_progress'].includes(run?.error);
+  const noEditablePage = !failureDraft && ((run?.status === 'failed' && ['self_test_failed', 'generation_no_progress'].includes(run?.error)) || run?.status === 'stopped');
   async function submitGeneration(request) {
     if (!request || locked.current || generating || blockedApp) return;
     locked.current = true; setBusyAction('generate'); setError(null); setDiscardConfirm(false);
@@ -230,7 +230,7 @@ export default function GenerationDialog({ initial, mode = 'create', baseVersion
 
   function restartFresh() {
     const text = prompt.trim() || app?.prompt || run?.prompt || '';
-    return submitGeneration(microGenerationBody(text, { restart: true }));
+    return submitGeneration(microRestartRequest(text));
   }
 
   function clearImages() {
@@ -290,8 +290,7 @@ export default function GenerationDialog({ initial, mode = 'create', baseVersion
 
   function continueEarlyStop() {
     const text = prompt.trim() || String(run?.prompt || app?.prompt || '').trim();
-    if (!text) return;
-    return submitGeneration(microGenerationBody(text, {}));
+    return submitGeneration(microEarlyStopContinueRequest(text));
   }
 
   function onTabKey(event) {
@@ -310,13 +309,23 @@ export default function GenerationDialog({ initial, mode = 'create', baseVersion
   const earlyStopCode = microEarlyStopCode(run);
   const earlyStopReason = earlyStopCode ? microErrorMessage(earlyStopCode, copy) : '';
   const canContinueEarlyStop = Boolean(prompt.trim() || String(run?.prompt || app?.prompt || '').trim());
-  return <SettingsModalFrame title={title} closeLabel={copy.close} className="micro-layer micro-editor-layer micro-workbench-layer" onClose={onClose} busy={busy}>
-    <div className="micro-workbench-shell">
+  const earlyStopCard = earlyStopReason ? <section className="micro-early-stop" role="region" aria-labelledby="micro-early-stop-title">
+    <p className="micro-early-stop-kicker">{copy.earlyStopKicker}</p>
+    <h3 id="micro-early-stop-title">{copy.earlyStopTitle}</h3>
+    <p className="micro-early-stop-reason">{earlyStopReason}</p>
+    <p className="micro-help">{copy.earlyStopHint}</p>
+    <div className="micro-button-row">
+      <button className="micro-button primary" type="button" disabled={busy || !canContinueEarlyStop} onClick={continueEarlyStop}>{busyAction === 'generate' ? copy.generating : copy.earlyStopContinue}</button>
+      <button className="micro-button" type="button" disabled={busy} onClick={onClose}>{copy.close}</button>
+    </div>
+  </section> : null;
+  const shell = <div className="micro-workbench-shell">
       <div className="micro-workbench-tabs" role="tablist" aria-label={copy.workbenchTabs} onKeyDown={onTabKey}>
         <button type="button" role="tab" id="micro-tab-research" aria-controls="micro-panel-research" aria-selected={tab === 'research'} tabIndex={tab === 'research' ? 0 : -1} onClick={() => setTab('research')}>{copy.tabResearch}</button>
         <button type="button" role="tab" id="micro-tab-preview" aria-controls="micro-panel-preview" aria-selected={tab === 'preview'} tabIndex={tab === 'preview' ? 0 : -1} onClick={() => setTab('preview')}>{copy.tabPreview}</button>
       </div>
       <div className="micro-workbench">
+      {earlyStopCard}
       <form id="micro-panel-research" role="tabpanel" aria-labelledby="micro-tab-research" hidden={tab !== 'research'} className="micro-editor" onSubmit={generate}>
         <div className="micro-chat" ref={chatRef}>
           {!run && <div className="micro-chat-empty"><h3>{copy.chatEmptyTitle}</h3><p>{copy.chatEmpty}</p></div>}
@@ -330,16 +339,6 @@ export default function GenerationDialog({ initial, mode = 'create', baseVersion
           {appId(app) && microHasVersion(app) && <EditHistory id={appId(app)} copy={copy} />}
         </div>
         <div className="micro-composer">
-          {earlyStopReason && <section className="micro-early-stop" role="region" aria-labelledby="micro-early-stop-title">
-            <p className="micro-early-stop-kicker">{copy.earlyStopKicker}</p>
-            <h3 id="micro-early-stop-title">{copy.earlyStopTitle}</h3>
-            <p className="micro-early-stop-reason">{earlyStopReason}</p>
-            <p className="micro-help">{copy.earlyStopHint}</p>
-            <div className="micro-button-row">
-              <button className="micro-button primary" type="button" disabled={busy || !canContinueEarlyStop} onClick={continueEarlyStop}>{busyAction === 'generate' ? copy.generating : copy.earlyStopContinue}</button>
-              <button className="micro-button" type="button" disabled={busy} onClick={onClose}>{copy.close}</button>
-            </div>
-          </section>}
           <label className="micro-prompt-label" htmlFor="micro-prompt">{editMode ? copy.modifyPrompt : copy.prompt}</label>
           <div className="micro-composer-box">
             {images.length > 0 && <ul className="micro-composer-images">
@@ -367,10 +366,7 @@ export default function GenerationDialog({ initial, mode = 'create', baseVersion
               {passed && <button className="micro-text-button danger-text" type="button" onClick={() => setDiscardConfirm(true)} disabled={busy}>{copy.discardCandidate}</button>}
               <button className="micro-button" type="button" onClick={onClose} disabled={busy}>{copy.close}</button>
               {blockedApp ? <button className="micro-button primary" type="button" onClick={() => onOpenDraft(blockedApp)} disabled={busy}>{copy.openDraft}</button>
-                : <>
-                  {microFailureDraft(run) && !generating && <button className="micro-button" type="button" disabled={!prompt.trim() || busy} onClick={() => generate(null, { restart: true })}>{copy.restartGeneration}</button>}
-                  <button className="micro-button" type="submit" disabled={!prompt.trim() || generating || busy}>{busyAction === 'generate' || generating ? copy.generating : microFailureDraft(run) ? copy.continueDraft : editMode ? copy.modifySubmit : copy.generate}</button>
-                </>}
+                : <button className="micro-button" type="submit" disabled={!prompt.trim() || generating || busy}>{busyAction === 'generate' || generating ? copy.generating : microFailureDraft(run) ? copy.continueDraft : editMode ? copy.modifySubmit : copy.generate}</button>}
             </div>
             {passed && <div className="micro-button-row micro-candidate-decisions"><button className="micro-button" type="button" onClick={() => save()} disabled={busy}>{busyAction === 'save' ? copy.saving : copy.saveDraft}</button><button className="micro-button primary" type="button" onClick={() => save(true)} disabled={busy}>{busyAction === 'publish' ? copy.publishing : copy.publishCandidate}</button></div>}
           </div>
@@ -380,6 +376,7 @@ export default function GenerationDialog({ initial, mode = 'create', baseVersion
         <ArtifactStage appId={appId(app)} runId={failureDraft ? '' : (previewCandidate ? runId(previewCandidate) : '')} generating={generating} unavailable={noPreview && !failureDraft} copy={copy} draft={failureDraft ? { html: failureDraft.html, manifest: failureDraft.manifest } : null} emptyMessage={noEditablePage ? copy.noEditablePage : ''} />
       </div>
       </div>
-    </div>
-  </SettingsModalFrame>;
+    </div>;
+  if (bare) return shell;
+  return <SettingsModalFrame title={title} closeLabel={copy.close} className="micro-layer micro-editor-layer micro-workbench-layer" onClose={onClose} busy={busy}>{shell}</SettingsModalFrame>;
 }

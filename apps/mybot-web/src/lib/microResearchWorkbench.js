@@ -5,7 +5,7 @@ export const MAX_REFERENCE_IMAGE_BYTES = 5 * 1024 * 1024;
 
 const IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
 
-/** System stops that ask the owner whether to continue. User-clicked stop stays a normal stopped run. */
+/** Failed runs with these codes, and a run the owner stopped, ask whether to continue. */
 const EARLY_STOP_ERRORS = new Set([
   'generation_no_progress',
   // A seal that has used its repair allowance is folded into this code.
@@ -22,6 +22,7 @@ const EARLY_STOP_ERRORS = new Set([
 ]);
 
 export function microEarlyStopCode(run) {
+  if (run?.status === 'stopped') return 'generation_stopped';
   const code = String(run?.error || '');
   return run?.status === 'failed' && EARLY_STOP_ERRORS.has(code) ? code : '';
 }

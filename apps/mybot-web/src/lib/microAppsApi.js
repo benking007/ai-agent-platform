@@ -142,6 +142,16 @@ export function gapContinueRequest({ typed, appPrompt, runPrompt, attachments } 
   return request;
 }
 
+/** Body for the remaining 「重新生成」. Restart stays on, and this is not an edit. */
+export function microRestartRequest(text) {
+  return microGenerationBody(text, { restart: true });
+}
+
+/** Continue after an early stop or a user stop. Restart is omitted, so a failure draft can load. */
+export function microEarlyStopContinueRequest(text) {
+  return microGenerationBody(text, {});
+}
+
 /** Heading under a failed run. No validating package must not claim a draft was kept. */
 export function microFailedIntro(run, copy) {
   if (run?.status !== 'failed') return '';

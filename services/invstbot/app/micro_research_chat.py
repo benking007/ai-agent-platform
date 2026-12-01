@@ -107,6 +107,41 @@ def _points_gate(uid: int, bot_id: int) -> dict:
     return model
 
 
+def chat_image_attachments(uid: int, bot_id: int, chat_run_id: int) -> list[dict] | None:
+    """Images the user attached on this chat turn, in the generate-request shape.
+
+    A turn with no image returns None so the generation request omits attachments.
+    File attachments and paths outside this user's uploads are left out.
+    """
+    from .db import table_columns
+    from .uploads import IMAGE_EXTS, IMAGE_PATH_RE, UPLOAD_ID_RE, resolve_owned_path, resolve_upload_path, sanitize_filename
+
+    with get_conn() as conn:
+        if "user_message" not in table_columns(conn, "mybot_run"):
+            return None
+        row = conn.execute(
+            "SELECT user_message FROM mybot_run WHERE id=? AND user_id=? AND bot_id=?",
+            (int(chat_run_id), int(uid), int(bot_id)),
+        ).fetchone()
+    if row is None:
+        return None
+    found: list[dict] = []
+    seen: set[str] = set()
+    for match in IMAGE_PATH_RE.finditer(row["user_message"] or ""):
+        owned = resolve_owned_path(match.group(1).strip(), uid)
+        if owned is None:
+            continue
+        file_id = owned.stem.lower()
+        if file_id in seen or not UPLOAD_ID_RE.match(file_id):
+            continue
+        path = resolve_upload_path(file_id, uid)
+        if path is None or path.suffix.lower().lstrip(".") not in IMAGE_EXTS:
+            continue
+        seen.add(file_id)
+        found.append({"id": file_id, "kind": "image", "name": sanitize_filename(path.name)[:256]})
+    return found or None
+
+
 async def start_from_chat(uid: int, bot_id: int, chat_run_id: int, *, intent: str, app_id: str | None,
                           prompt: str, title: str | None = None, sources: list | None = None) -> dict:
     """Start a create/edit generation and attach its card. Raises ValueError/HTTPException."""
@@ -132,9 +167,11 @@ async def start_from_chat(uid: int, bot_id: int, chat_run_id: int, *, intent: st
         app = await asyncio.to_thread(store.create_app, uid, name, prompt, bot_id)
         app_id, created = app["app_id"], True
     try:
+        images = await asyncio.to_thread(chat_image_attachments, uid, bot_id, chat_run_id)
         run = await start_generation(uid, app_id, prompt=prompt if intent == "create" else None,
                                      instruction=prompt if intent == "edit" else None,
-                                     source_hints=normalize_source_hints(sources) or None)
+                                     source_hints=normalize_source_hints(sources) or None,
+                                     attachments=images)
     except HTTPException:
         if created:
             await asyncio.to_thread(store.delete_app, uid, app_id)

@@ -3,6 +3,7 @@
 All API/data responses are MOCK fixtures; this does not verify live research.
 Run against a local Vite dev/preview server with BASE_URL and optional OUT_DIR.
 """
+import copy
 import json
 import os
 from pathlib import Path
@@ -63,7 +64,7 @@ def handler(route):
             run['recovery'] = {'status': 'running', 'resumable': False, 'attempt': 2, 'checkpoint_revision': 1, 'checkpoint_at': '2026-11-05T06:00:00Z', 'remaining_seconds': 300}
             data = {'run': run}
         elif path.endswith('/stop'):
-            run.update(status='stopped', billing={'status': 'not_charged', 'points': 0})
+            run.update(status='stopped', error='generation_stopped', billing={'status': 'not_charged', 'points': 0})
             data = {'run': run}
         elif path.endswith('/discard'):
             run['status'] = 'discarded'
@@ -90,7 +91,17 @@ def handler(route):
                     'summary': '桌面与窄屏文字清晰，主要操作可辨认。', 'issues': [{'severity': 'minor', 'viewport': 'narrow', 'category': 'layout', 'description': '工具栏留白可以更均衡。', 'suggestion': '略微增加操作按钮间距。'}],
                     'suggestions': ['保留清晰的指标说明。'], 'limitations': ['截图不验证线上行情。'], 'errors': [],
                     'evidence': [{'name': 'desktop', 'viewport': {'width': 960, 'height': 720}, 'sha256': 'e' * 64}, {'name': 'narrow', 'viewport': {'width': 360, 'height': 640}, 'sha256': 'f' * 64}]}
-                if run['polls'] >= 2 and 'UNSUPPORTED_FIXTURE' in run['prompt']:
+                if run['polls'] >= 2 and 'EARLY_STOP_FIXTURE' in (run.get('prompt') or ''):
+                    run.update(status='failed', error='generation_no_progress', billing={'status': 'not_charged', 'points': 0})
+                    run['self_test'] = {'continuation': {
+                        'kind': 'failure_baseline', 'passed': False,
+                        'files': {
+                            'index.html': '<!doctype html><html><body><main><h1>早停草稿</h1></main></body></html>',
+                            'manifest.json': '{"schema_version":1,"title":"早停草稿","entry":"index.html","layout":"adaptive","permissions":[]}',
+                        },
+                        'gaps': [{'id': 'title', 'reason': '标题还没改'}],
+                    }}
+                elif run['polls'] >= 2 and 'UNSUPPORTED_FIXTURE' in run['prompt']:
                     run.update(status='failed', error='generation_failed', billing={'status': 'not_charged', 'points': 0})
                     run['self_test']['requirements']['data_needs'] = [{'id': 'd2', 'kind': 'video_ocr', 'description': '视频 OCR', 'status': 'unsupported'}]
                     run['self_test']['business_acceptance'].update(status='failed', results=[], sources=[])
@@ -287,6 +298,81 @@ with sync_playwright() as p:
     expect(page.get_by_text('未支持', exact=True)).to_be_visible()
     expect(button(page, '保存私有草稿')).to_have_count(0)
     page.screenshot(path=str(OUT / 'mobile-unsupported-failed.png'))
+    snapshot = copy.deepcopy({
+        'app': state['app'], 'runs': state['runs'], 'versions': state['versions'],
+        'history': state['history'], 'share': state['share'], 'publish_error': state['publish_error'],
+    })
+    state.update(app=None, runs={}, versions={}, history=[], share=False, publish_error=False)
+    finish = browser.new_context(viewport={'width': 1440, 'height': 1000})
+    finish.route('**/api/**', handler)
+    finish_page = finish.new_page()
+    finish_errors = []
+    finish_page.on('pageerror', lambda error: finish_errors.append(str(error)))
+    finish_page.goto(BASE + '/1?demo=1', wait_until='networkidle')
+
+    def generates():
+        return [row for row in state['calls'] if row['method'] == 'POST' and row['path'].endswith('/generate')]
+
+    def wait_generate(previous):
+        for _ in range(40):
+            rows = generates()
+            if len(rows) > previous:
+                return rows[previous]
+            finish_page.wait_for_timeout(300)
+        raise AssertionError('generation request was not sent')
+
+    button(finish_page, '微投研').click()
+    button(finish_page, '新建应用').click()
+    finish_page.locator('#micro-prompt').fill('EARLY_STOP_FIXTURE 比较银行行情')
+    button(finish_page, '交给 Bot 生成').click()
+    expect(finish_page.locator('.micro-early-stop')).to_be_visible(timeout=12000)
+    expect(finish_page.locator('.micro-early-stop-reason')).to_contain_text('已停止')
+    expect(finish_page.get_by_role('button', name='重新生成', exact=True)).to_have_count(1)
+    expect(finish_page.locator('#micro-panel-research')).to_be_visible()
+    show_tab(finish_page, '预览')
+    expect(finish_page.locator('#micro-panel-research')).to_be_hidden()
+    expect(finish_page.locator('#micro-panel-preview')).to_be_visible()
+    expect(finish_page.locator('.micro-early-stop')).to_be_visible()
+    expect(finish_page.locator('.micro-early-stop-reason')).to_be_visible()
+    show_tab(finish_page, '研发')
+    expect(finish_page.locator('.micro-early-stop')).to_be_visible()
+    seen = len(generates())
+    button(finish_page.locator('.micro-early-stop'), '继续').click()
+    continued = wait_generate(seen)
+    assert continued['body'] == {'prompt': 'EARLY_STOP_FIXTURE 比较银行行情'}
+    assert 'restart' not in continued['body']
+    expect(button(finish_page, '重新生成')).to_be_visible(timeout=12000)
+    seen = len(generates())
+    button(finish_page, '重新生成').click()
+    restarted = wait_generate(seen)
+    assert restarted['body']['restart'] is True
+    assert restarted['body']['prompt'] == 'EARLY_STOP_FIXTURE 比较银行行情'
+    assert 'instruction' not in restarted['body']
+    expect(button(finish_page, '重新生成')).to_be_visible(timeout=12000)
+    expect(finish_page.get_by_role('button', name='重新生成', exact=True)).to_have_count(1)
+    button(finish_page.locator('.micro-early-stop'), '关闭').click()
+    expect(finish_page.locator('.micro-editor-layer')).to_have_count(0)
+    button(finish_page, '继续编辑').click()
+    expect(finish_page.locator('.micro-early-stop')).to_be_visible()
+    finish_page.locator('#micro-prompt').fill('准备停止的任务')
+    button(finish_page, '继续修改这份草稿').click()
+    expect(button(finish_page, '停止生成')).to_be_visible(timeout=10000)
+    button(finish_page, '停止生成').click()
+    expect(finish_page.locator('.micro-early-stop-reason')).to_contain_text('本次生成已停止')
+    show_tab(finish_page, '预览')
+    expect(finish_page.locator('.micro-early-stop')).to_be_visible()
+    expect(finish_page.locator('#micro-panel-research')).to_be_hidden()
+    expect(finish_page.locator('.micro-preview-placeholder')).to_contain_text('这次没有可改的页面。')
+    finish_page.screenshot(path=str(OUT / 'early-stop-preview.png'))
+    show_tab(finish_page, '研发')
+    seen = len(generates())
+    button(finish_page.locator('.micro-early-stop'), '继续').click()
+    stopped_continue = wait_generate(seen)
+    assert stopped_continue['body'] == {'prompt': '准备停止的任务'}
+    assert 'restart' not in stopped_continue['body']
+    assert finish_errors == [], finish_errors
+    finish.close()
+    state.update(snapshot)
     assert errors == [], errors
     assert all(not row['auth'] for row in state['calls'] if row['path'].startswith('/api/public/'))
     print(json.dumps({'status': 'passed', 'fixture': True, 'micro_http_calls': len(state['calls']), 'saved_version': state['app']['latest_version'], 'published_version': state['app']['published_version'], 'page_errors': errors, 'screenshots': [str(path) for path in OUT.glob('*.png')]}, ensure_ascii=False))

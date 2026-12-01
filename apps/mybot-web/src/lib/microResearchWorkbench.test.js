@@ -8,9 +8,12 @@ test('early stop is a failed run with a known stop code', () => {
   assert.equal(microEarlyStopCode({ status: 'failed', error: 'self_test_failed' }), 'self_test_failed');
   assert.equal(microEarlyStopCode({ status: 'failed', error: 'token_budget_exceeded' }), 'token_budget_exceeded');
   assert.equal(microEarlyStopCode({ status: 'failed', error: 'generation_failed' }), '');
-  assert.equal(microEarlyStopCode({ status: 'stopped', error: 'generation_stopped' }), '');
+  assert.equal(microEarlyStopCode({ status: 'stopped', error: 'generation_stopped' }), 'generation_stopped');
+  assert.equal(microEarlyStopCode({ status: 'stopped', error: '' }), 'generation_stopped');
   assert.equal(microEarlyStopCode({ status: 'running', error: 'generation_no_progress' }), '');
+  assert.equal(microEarlyStopCode({ status: 'running', error: 'generation_stopped' }), '');
   const copy = microCopy('zh');
+  assert.match(microErrorMessage('generation_stopped', copy), /本次生成已停止/);
   assert.match(microErrorMessage('generation_no_progress', copy), /已停止/);
   assert.equal(copy.earlyStopContinue, '继续');
   assert.equal(copy.tabResearch, '研发');
