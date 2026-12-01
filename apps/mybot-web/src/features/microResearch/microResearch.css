@@ -92,6 +92,7 @@
 .micro-composer-bar { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .micro-composer-bar .micro-image-hint { min-width: 0; font-size: 12px; }
 .micro-attach { color: var(--muted); }
+.micro-workbench > .micro-early-stop { flex: none; margin: 12px 16px 0; }
 .micro-early-stop { display: grid; gap: 6px; padding: 14px; border: 1px solid color-mix(in srgb, var(--danger) 32%, var(--line)); border-radius: 14px; background: color-mix(in srgb, var(--danger) 6%, var(--surface)); }
 .micro-early-stop-kicker { margin: 0; color: var(--danger); font-size: 12px; letter-spacing: .04em; }
 .micro-early-stop h3 { margin: 0; font-size: 16px; line-height: 1.45; }
