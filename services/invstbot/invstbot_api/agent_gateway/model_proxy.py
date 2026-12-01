@@ -152,7 +152,12 @@ class ModelProxy:
                 from app.micro_research_store import run_limits
                 with transaction_scope() as conn:domain=guard_micro_domain(conn,int(claims["run_id"]))
                 if len(json.dumps(payload["request"]["messages"],ensure_ascii=False))>run_limits(domain["micro"]).max_context_chars:raise GatewayError("MODEL_WINDOW_EXCEEDED",429)
-                if any(isinstance(message["content"],list) and any(part["type"]=="image_blob" for part in message["content"]) for message in payload["request"]["messages"]):raise GatewayError("CAPABILITY_DENIED",403)
+                # Coding may carry only this execution's granted reference images.
+                # Screenshots and any other blob stay on the vision stage.
+                image_ids=self._image_blob_ids(payload["request"])+self._image_blob_ids(projection["request"])
+                if image_ids:
+                    allowed=self._granted_reference_images(claims)
+                    if any(object_id not in allowed for object_id in image_ids):raise GatewayError("CAPABILITY_DENIED",403)
             if call["stage"]=="vision":
                 micro_vision=MicroappTools.validate_visual_request(claims,call,payload)
                 # Fixed, platform-captured PNGs retain the existing micro-app
@@ -186,6 +191,27 @@ class ModelProxy:
                 raise GatewayError("CHILD_TASK_INVALID",403)
             return {**wire,"run_id":row["run_id"],"plan_version":row["plan_version"],"fencing_token":row["parent_fencing_token"]}
         return {**wire,"run_id":int(claims["run_id"]),"plan_version":claims["plan_version"],"fencing_token":claims["fencing_token"]}
+
+    def _granted_reference_images(self,claims):
+        with transaction_scope() as conn:
+            row=conn.execute("SELECT payload_json FROM invstbot_engine_delivery WHERE execution_id=? AND kind='create' LIMIT 1",(claims["execution_id"],)).fetchone()
+        if not row:return set()
+        ref=decode(row["payload_json"]).get("input_ref")
+        if not ref:return set()
+        body=self.store.get_snapshot(claims,ref,expected_kind="input")["body"]
+        return {item["original_ref"]["object_id"] for item in body.get("attachment_refs") or [] if item.get("kind")=="image" and isinstance(item.get("original_ref"),dict) and item["original_ref"].get("object_id")}
+
+    @staticmethod
+    def _image_blob_ids(request):
+        ids=[]
+        for message in request.get("messages") or []:
+            content=message.get("content")
+            if not isinstance(content,list):continue
+            for part in content:
+                if isinstance(part,dict) and part.get("type")=="image_blob":
+                    blob=part.get("blob") if isinstance(part.get("blob"),dict) else {}
+                    ids.append(blob.get("object_id"))
+        return ids
 
     def _render_images(self,claims,request):
         request=copy.deepcopy(request)
