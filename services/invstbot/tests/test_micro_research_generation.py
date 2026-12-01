@@ -612,6 +612,146 @@ class GenerationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(charges, 1)
         self.assertIn("公开行情", store.get_candidate_runtime(1, self.app["id"], self.run["id"])["html"])
 
+    async def test_reclaim_after_worker_lease_keeps_images_draft_and_gaps(self):
+        """A later claim, after WORKER_LEASE_SECONDS, still has the submission head.
+
+        The first in-process call can see images on the run it just claimed.
+        Rewriting progress must keep those images, the failure draft, its gaps
+        and the source hints, because the next worker reads only that row.
+        """
+        from datetime import timedelta
+
+        from app.micro_research_requirements import normalize_requirements
+        from app.micro_research_session import WORKER_LEASE_SECONDS
+        from app.micro_research_tools import MicroWorkspace
+        from app.time_semantics import format_utc_storage, utc_now
+        from app.uploads import save_bytes
+
+        draft_html = HTML.replace("<h1>公开行情</h1>", "<h1>公开行情</h1><p id=\"draft\">FAILURE-DRAFT</p>")
+        requirements = normalize_requirements(requirements_plan(), original_request=self.app["prompt"])
+        suite = {"schema_version": 1, "cases": requirements["acceptance"]}
+        gaps = [{"id": "price_slow", "reason": "slow_loading_assertion_required"}]
+        report = {
+            "status": "failed",
+            "requirements": requirements,
+            "acceptance_suite": suite,
+            "business_acceptance": {"ok": False, "status": "unverified", "errors": [], "unverified": gaps},
+        }
+        hints = [{"url": "https://example.com/quote", "title": "行情说明"}]
+        png = (
+            b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+            b"\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc``\x00\x00"
+            b"\x00\x04\x00\x01\xf6\x178U\x00\x00\x00\x00IEND\xaeB`\x82"
+        )
+        claim = store.claim_coding_session(1, self.app["id"], self.run["id"])
+        workspace = MicroWorkspace(Path(claim["workspace"]), run_id=self.run["id"])
+        workspace._write("index.html", draft_html)
+        workspace._write("manifest.json", json.dumps(MANIFEST, ensure_ascii=False))
+        failed = store.fail_run_with_billing(
+            1, self.app["id"], self.run["id"], lambda: {"status": "refunded", "points": 0},
+            error="generation_no_progress", self_test=report, worker=claim["worker"])
+        self.assertEqual(failed["self_test"]["continuation"]["kind"], "failure_baseline")
+        upload_dir = Path(self.temp.name) / "uploads"
+        with patch.object(config, "UPLOAD_DIR", upload_dir, create=True):
+            saved = save_bytes(png, "参考.png", "image/png", 1)
+            attachments = [{"id": saved["id"], "kind": "image", "name": "参考.png"}]
+            follow = store.create_run(1, self.app["id"], self.app["prompt"], source_hints=hints, attachments=attachments)
+            head = follow["progress"][0]
+            self.assertEqual(head["attachments"], attachments)
+            self.assertIs(head["failure_baseline"], True)
+            self.assertEqual(head["gaps"][0]["id"], "price_slow")
+            self.assertEqual(head["source_hints"], hints)
+            self.assertIn("FAILURE-DRAFT", (Path(follow["workspace"]) / "index.html").read_text())
+            calls = []
+            entered, release = asyncio.Event(), asyncio.Event()
+
+            async def llm(model, messages, **kwargs):
+                calls.append(json.loads(json.dumps(messages)))
+                entered.set()
+                await release.wait()
+                return {"content": "", "usage": USAGE}
+
+            async def until_model_call():
+                task = asyncio.create_task(generation.generate_app(1, self.app["id"], follow["id"]))
+                waiter = asyncio.create_task(entered.wait())
+                try:
+                    done, _pending = await asyncio.wait(
+                        {task, waiter}, timeout=8, return_when=asyncio.FIRST_COMPLETED)
+                    if task in done:
+                        result = task.result()
+                        if not entered.is_set():
+                            run = store.get_run(1, self.app["id"], follow["id"])
+                            self.fail(f"generation finished before the model request: {result} {run.get('error')} {run.get('status')}")
+                    if entered.is_set():
+                        return task
+                    task.cancel()
+                    with self.assertRaises(asyncio.CancelledError):
+                        await task
+                    run = store.get_run(1, self.app["id"], follow["id"])
+                    self.fail(f"generation stopped before the model request: {run.get('status')} {run.get('error')}")
+                finally:
+                    if not waiter.done():
+                        waiter.cancel()
+
+            def image_urls(messages):
+                urls = []
+                for message in messages:
+                    content = message.get("content")
+                    if not isinstance(content, list):
+                        continue
+                    for part in content:
+                        if isinstance(part, dict) and part.get("type") == "image_url":
+                            urls.append(part["image_url"]["url"])
+                return urls
+
+            with patch.object(generation, "chat_completion", side_effect=llm):
+                first = await until_model_call()
+                try:
+                    persisted = store.get_run(1, self.app["id"], follow["id"])["progress"][0]
+                    self.assertEqual(persisted["attachments"], attachments)
+                    self.assertIs(persisted["failure_baseline"], True)
+                    self.assertEqual(persisted["gaps"][0]["id"], "price_slow")
+                    self.assertEqual(persisted["gaps"][0]["description"], "行情状态 slow")
+                    self.assertEqual(persisted["source_hints"], hints)
+                    first_images = image_urls(calls[0])
+                    self.assertEqual(len(first_images), 1)
+                    self.assertTrue(first_images[0].startswith("data:image/png;base64,"))
+                    self.assertIn("上次未通过、但仍可修改的草稿", json.dumps(calls[0], ensure_ascii=False))
+                finally:
+                    first.cancel()
+                    with self.assertRaises(asyncio.CancelledError):
+                        await first
+
+            expired = format_utc_storage(utc_now() - timedelta(seconds=WORKER_LEASE_SECONDS + 1))
+            with get_conn() as conn:
+                conn.execute("UPDATE micro_research_session SET lease_expires_at=? WHERE run_id=?", (expired, follow["id"]))
+                conn.execute("UPDATE micro_research_run SET lease_expires_at=? WHERE id=?", (expired, follow["id"]))
+            self.assertTrue(store.coding_session_resumable(1, self.app["id"], follow["id"]))
+
+            entered, release = asyncio.Event(), asyncio.Event()
+            with patch.object(generation, "chat_completion", side_effect=llm):
+                second = await until_model_call()
+                try:
+                    reclaimed = store.get_run(1, self.app["id"], follow["id"])
+                    head = reclaimed["progress"][0]
+                    self.assertEqual(reclaimed["recovery"]["attempt"], 2)
+                    self.assertEqual(head["attachments"], attachments)
+                    self.assertIs(head["failure_baseline"], True)
+                    self.assertEqual([(item["id"], item["description"]) for item in head["gaps"]],
+                                     [("price_slow", "行情状态 slow")])
+                    self.assertEqual(head["source_hints"], hints)
+                    self.assertEqual(image_urls(calls[1]), image_urls(calls[0]))
+                    self.assertIn("上次未通过、但仍可修改的草稿", json.dumps(calls[1], ensure_ascii=False))
+                    self.assertIn("FAILURE-DRAFT", (self.active_workspace(follow["id"]) / "index.html").read_text())
+                    with get_conn() as conn:
+                        state = json.loads(conn.execute(
+                            "SELECT state FROM micro_research_session WHERE run_id=?", (follow["id"],)).fetchone()[0])
+                    self.assertNotIn("image_url", json.dumps(state["messages"]))
+                finally:
+                    second.cancel()
+                    with self.assertRaises(asyncio.CancelledError):
+                        await second
+
     async def test_interrupted_check_is_not_an_implicit_seal(self):
         self.set_limits(max_calls=3)
         entered = asyncio.Event()
