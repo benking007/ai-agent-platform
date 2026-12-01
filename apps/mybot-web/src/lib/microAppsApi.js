@@ -130,6 +130,18 @@ export function microGenerationBody(text, { continueEdit = false, baseRunId, bas
   return { instruction: value, ...(baseRunId ? { base_run_id: baseRunId } : {}), ...(baseVersion ? { base_version: baseVersion } : {}), ...extra };
 }
 
+/** Body for 「根据这些缺口继续改」.
+ *  A non-empty input box is the prompt. An empty box keeps the app prompt, then the run prompt.
+ *  Selected reference images are included as already uploaded. Restart is omitted, so a failure draft stays the workspace. */
+export function gapContinueRequest({ typed, appPrompt, runPrompt, attachments } = {}) {
+  const saved = appPrompt || runPrompt || '';
+  const text = String(typed ?? '').trim() || String(saved).trim();
+  const request = microGenerationBody(text, {});
+  if (!request) return null;
+  if (Array.isArray(attachments) && attachments.length) return { ...request, attachments };
+  return request;
+}
+
 /** Heading under a failed run. No validating package must not claim a draft was kept. */
 export function microFailedIntro(run, copy) {
   if (run?.status !== 'failed') return '';
