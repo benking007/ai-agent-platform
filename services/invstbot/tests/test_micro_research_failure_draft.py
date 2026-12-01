@@ -1,8 +1,9 @@
 """A quality stop keeps the two written files as a failure draft.
 
 The files live in the worker directory before checkpoint. Session copies are
-cleared only after that draft is stored. The next run loads it unless the
-owner explicitly restarts.
+cleared only after that draft is stored. The next run loads that draft only
+while this failed run is still the latest one. A later failure with no page
+starts empty. restart is the only explicit empty workspace.
 """
 import json
 import tempfile
@@ -122,10 +123,12 @@ class FailureDraftTests(unittest.TestCase):
         self.assertNotEqual(list(Path(nxt["workspace"]).iterdir()), [])
         store.finish_run(1, app["id"], nxt["id"], "failed", error="generation_stopped")
 
+        # That stop kept no page. A new sentence must not revive the earlier draft.
         edited = store.create_run(1, app["id"], "另一句需求")
-        self.assertEqual(edited["progress"][0]["message"], "准备继续修改")
-        self.assertIn("公开行情", (Path(edited["workspace"]) / "index.html").read_text())
-        self.assertEqual(store.get_app(1, app["id"])["prompt"], PROMPT)
+        self.assertEqual(edited["progress"][0]["message"], "准备生成")
+        self.assertNotIn("mode", edited["progress"][0])
+        self.assertEqual(list(Path(edited["workspace"]).iterdir()), [])
+        self.assertEqual(store.get_app(1, app["id"])["prompt"], "另一句需求")
         store.finish_run(1, app["id"], edited["id"], "failed", error="generation_stopped")
 
         fresh = store.create_run(1, app["id"], PROMPT, restart=True)
@@ -145,6 +148,31 @@ class FailureDraftTests(unittest.TestCase):
             store.save_run(1, again["id"], again_run["id"])
         with self.assertRaises(HTTPException):
             store.publish_version(1, again["id"], 1)
+
+    def test_same_prompt_starts_empty_when_only_an_older_failure_kept_a_page(self):
+        app, run, claim, workspace = self.open_run("更早草稿")
+        self.write_package(workspace)
+        older = self.fail(app, run, claim, incident_report(), "generation_no_progress")
+        self.assertEqual(older["self_test"]["continuation"]["kind"], "failure_baseline")
+        with self.assertRaises(HTTPException):
+            store.save_run(1, app["id"], older["id"])
+        with self.assertRaises(HTTPException):
+            store.publish_version(1, app["id"], 1)
+
+        # restart clears only this run. It then fails with no editable page.
+        cleared = store.create_run(1, app["id"], PROMPT, restart=True)
+        self.assertEqual(cleared["progress"][0]["message"], "准备生成")
+        self.assertEqual(list(Path(cleared["workspace"]).iterdir()), [])
+        cleared_claim = store.claim_coding_session(1, app["id"], cleared["id"])
+        latest = self.fail(app, cleared, cleared_claim, incident_report(), "generation_no_progress")
+        self.assertNotIn("continuation", latest["self_test"])
+
+        again = store.create_run(1, app["id"], PROMPT)
+        self.assertEqual(again["progress"][0]["message"], "准备生成")
+        self.assertNotIn("mode", again["progress"][0])
+        self.assertNotIn("failure_baseline", again["progress"][0])
+        self.assertEqual(list(Path(again["workspace"]).iterdir()), [])
+        self.assertEqual(store.get_app(1, app["id"])["prompt"], PROMPT)
 
     def test_partial_or_invalid_package_does_not_invent_a_draft(self):
         app, run, claim, workspace = self.open_run("半份文件")

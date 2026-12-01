@@ -371,7 +371,12 @@ def _failure_baseline(run) -> dict | None:
 
 
 def _newest_failure_baseline(conn, uid: int, app_id: str):
-    """The newest failed run that actually kept a validating package."""
+    """An earlier validating package, for an explicit continue only.
+
+    Walks recent failures and may skip the newest one. A prompt resubmit
+    must not use this: without restart, only the latest failure's own
+    baseline may be loaded.
+    """
     rows = conn.execute(
         "SELECT * FROM micro_research_run WHERE app_id=? AND user_id=? AND status='failed' "
         "ORDER BY created_at DESC, id DESC LIMIT 8",
@@ -508,16 +513,17 @@ def create_run(uid: int, app_id: str, prompt: str | None = None, *, instruction:
             text = (prompt if prompt is not None else app["prompt"]).strip()
             if not 1 <= len(text) <= 8000:
                 raise HTTPException(422, "请输入 8000 字以内的需求")
-            # A failed package is the next workspace unless the owner picks
-            # restart. Repeating the same sentence must not open an empty
-            # directory, and a different sentence is still an edit of that
-            # draft. A passed or published latest run is left unchanged.
+            # Without restart, only the latest failure can seed this run.
+            # Its own failure_baseline is edited in place, including when the
+            # sentence changes. If that run kept no page, start empty and do
+            # not reuse an earlier draft. restart=true is the only explicit
+            # empty workspace. A passed or published latest run is unchanged.
             if not restart and app["latest_run_id"]:
                 latest = _run(conn, uid, app_id, app["latest_run_id"])
                 if latest["status"] == "failed":
-                    matched, matched_seed = _newest_failure_baseline(conn, uid, app_id)
+                    matched_seed = _failure_baseline(latest)
                     if matched_seed is not None:
-                        source_run = matched
+                        source_run = latest
                         failure_baseline = matched_seed
                         seed = _continue_package(matched_seed["files"]["index.html"], matched_seed["files"]["manifest.json"])
                         continuing = True
