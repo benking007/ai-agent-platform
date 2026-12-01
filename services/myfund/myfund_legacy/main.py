@@ -18,9 +18,6 @@ from .ext_pick import router as ext_pick_router
 from .ext_router import router as ext_router
 from .ext_watch import router as ext_watch_router
 from .ext_watch_engine import engine_enabled, run_engine
-from .factors_files import router as factors_files_router
-from .fund_strategy_admin import router as fund_strategy_admin_router
-from .index_files import router as index_files_router
 from .knowledge_routes import router as knowledge_router
 
 MYFUND_ROUTES: tuple[tuple[APIRouter, str], ...] = (
@@ -28,12 +25,9 @@ MYFUND_ROUTES: tuple[tuple[APIRouter, str], ...] = (
     (ext_watch_router, ""),
     (ext_pick_router, ""),
     (holdings_router, "/api"),
-    (fund_strategy_admin_router, ""),
-    (factors_files_router, ""),
     (strategy_platform_router, ""),
     (chat_router, ""),
     (templates_router, ""),
-    (index_files_router, ""),
     (knowledge_router, ""),
 )
 

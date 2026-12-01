@@ -19,6 +19,7 @@ import ShareList from './pages/manage/ShareList.jsx';
 import ApprovalSettings from './pages/manage/ApprovalSettings.jsx';
 import PublicPageShare from './pages/PublicPageShare.jsx';
 const PublicMicroShare = lazy(() => import('./features/microResearch/PublicMicroShare.jsx'));
+const AdminApp = lazy(() => import('./features/admin/AdminApp.jsx'));
 
 const authorizeDataPlatform = (body) => request('/api/auth/data-platform/authorize', { method: 'POST', body });
 
@@ -56,6 +57,7 @@ export default function App() {
         <Route path="/new" element={<Chat creating />} />
         <Route path="/connectors/oauth/done" element={<ConnectorOAuthDone />} />
         <Route path="/connectors" element={<Connectors />} />
+        <Route path="/admin/:section?" element={<Suspense fallback={<main className="admin-boot" aria-busy="true" />}><AdminApp /></Suspense>} />
         <Route path="/:id?" element={<Chat />}>
           <Route path="manage/edit" element={<BotEdit />} />
           <Route path="manage/work-agreement" element={<BotWorkAgreement />} />

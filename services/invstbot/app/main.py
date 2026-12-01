@@ -24,6 +24,7 @@ from .auth import router as auth_router
 from .auth import user_router
 from .data_platform_sso import router as data_platform_sso_router
 from .investment_context import router as investment_context_router
+from .index_files import router as index_files_router
 from .instrument_detail import router as instrument_detail_router
 from .product_catalog import router as product_catalog_router
 from .automation import cancel_v1_router as automation_cancel_v1_router
@@ -46,7 +47,9 @@ from .chat_job_recovery import (
 )
 from .db import get_conn, init_db
 from .db_engine import warm_pool
+from .factors_files import router as factors_files_router
 from .fund_nav import router as fund_nav_router
+from .fund_strategy_admin import router as fund_strategy_admin_router
 from .guides_files import router as guides_files_router
 from .hard_rules import router as hard_rules_router
 from .harness_admin import router as harness_admin_router
@@ -709,6 +712,9 @@ INVSTBOT_ROUTES: tuple[tuple[APIRouter, str], ...] = (
     (bot_skills_router, ""),
     (skill_registry_router, ""),
     (hard_rules_router, ""),
+    (index_files_router, ""),
+    (factors_files_router, ""),
+    (fund_strategy_admin_router, ""),
     (screen_badcase_admin_router, ""),
     (subagent_admin_router, ""),
 )

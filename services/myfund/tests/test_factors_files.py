@@ -290,7 +290,7 @@ class FactorCatalogTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             broken = Path(tmp) / "usage_plain.json"
             broken.write_text("{not-json", encoding="utf-8")
-            with self.assertLogs("myfund_legacy.factors_files", level="WARNING") as captured:
+            with self.assertLogs("app.factors_files", level="WARNING") as captured:
                 loaded = _load_usage_plain(broken)
             self.assertEqual(loaded, {})
             self.assertTrue(any("损坏" in line for line in captured.output))
