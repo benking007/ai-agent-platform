@@ -401,8 +401,21 @@ class MicroResearchApiTests(unittest.TestCase):
             self.assertEqual(request[0]["content"][0]["type"], "text")
             self.assertEqual(request[0]["content"][1]["type"], "image_url")
             self.assertTrue(request[0]["content"][1]["image_url"]["url"].startswith("data:image/png;base64,"))
-            skipped, refs = _reference_attachments(None, None, {"progress": private["progress"]}, "brief", False)
-            self.assertEqual((skipped, refs), ("brief", []))
+            import base64
+            gif = b"GIF89a\x01\x00\x01\x00"
+            saved_gif = save_bytes(gif, "动图.gif", "image/gif", 1)
+            checkpoint = [{"role": "user", "content": "看动图"}]
+            gif_request, gif_seen = present_reference_images(
+                checkpoint, 1, [{"attachments": [{"id": saved_gif["id"], "kind": "image", "name": "动图.gif"}]}])
+            self.assertTrue(gif_seen)
+            self.assertEqual(checkpoint[0]["content"], "看动图")
+            self.assertNotIn("image_url", checkpoint[0]["content"])
+            self.assertEqual(gif_request[0]["content"][1]["image_url"]["url"], "data:image/gif;base64," + base64.b64encode(gif).decode())
+            skipped, refs, omitted = _reference_attachments(None, None, {"progress": private["progress"]}, "brief", False)
+            self.assertEqual(refs, [])
+            self.assertEqual(omitted, [{"name": "参考.png", "reason": "model_cannot_view_images"}])
+            self.assertIn("当前模型看不到图片，这些参考图没有交给模型：参考.png。", skipped)
+            self.assertNotIn("data:image", skipped)
         self.assertEqual(spawned, [f"micro-research:{run_id}"])
 
     def test_continue_edit_api_stays_on_the_same_app(self):

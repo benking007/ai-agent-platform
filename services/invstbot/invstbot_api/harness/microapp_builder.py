@@ -14,30 +14,101 @@ from .microapp_store import MicroAppStore,guard_micro_domain
 from .store import EngineConflict
 
 
+_NATIVE_IMAGE_EXTS = frozenset({'png', 'jpg', 'jpeg', 'webp'})
+
+
+def _image_label(item):
+    name = ' '.join(str(item.get('name') or '').split())
+    return name[:80] or '未命名参考图'
+
+
+def _reference_notice(omitted):
+    """User-facing sentence. Names only; no upload path and no image bytes."""
+    if not omitted:
+        return ''
+    lines = []
+    blind = [item['name'] for item in omitted if item['reason'] == 'model_cannot_view_images']
+    gif = [item['name'] for item in omitted if item['reason'] == 'gif_not_delivered']
+    other = [item['name'] for item in omitted if item['reason'] not in {'model_cannot_view_images', 'gif_not_delivered'}]
+    if blind:
+        lines.append('当前模型看不到图片，这些参考图没有交给模型：' + '、'.join(blind) + '。')
+    if gif:
+        lines.append('这些 GIF 参考图没有交给模型：' + '、'.join(gif) + '。')
+    if other:
+        lines.append('这些参考图没有交给模型：' + '、'.join(other) + '。')
+    return '\n'.join(lines)
+
+
+def _with_notice(text, notice):
+    if not notice:
+        return text
+    base = str(text or '').rstrip()
+    return f'{base}\n\n{notice}' if base else notice
+
+
+def _remember_unseen_references(conn, domain, notice):
+    """Append a progress line the owner already sees. Leave the prepare head intact."""
+    if not notice:
+        return
+    row = conn.execute('SELECT progress FROM micro_research_run WHERE id=? AND user_id=?',
+                       (domain['micro_run_id'], int(domain['user_id']))).fetchone()
+    try:
+        progress = json.loads(row['progress']) if row and row['progress'] else []
+    except (TypeError, ValueError):
+        progress = []
+    if not isinstance(progress, list):
+        progress = []
+    progress.append({'stage': 'reference_images', 'message': notice})
+    conn.execute('UPDATE micro_research_run SET progress=? WHERE id=? AND user_id=?',
+                 (json.dumps(progress, ensure_ascii=False, separators=(',', ':')), domain['micro_run_id'], int(domain['user_id'])))
+
+
 def _reference_attachments(gateway, ctrl, domain, text, supports_images):
-    """Turn chat upload ids into the harness attachment_refs the model already reads."""
+    """Turn owned png/jpeg/webp uploads into attachment refs the model request can render.
+
+    GIF is not in the native image contract. A model that cannot view images
+    cannot receive any of them. Both cases stay visible in the returned text
+    instead of dropping the upload and reporting success.
+    """
     progress = domain.get('progress') or []
     head = progress[0] if progress and isinstance(progress[0], dict) else {}
     raw = head.get('attachments') if isinstance(head, dict) else None
     rows = [item for item in raw if isinstance(item, dict) and item.get('kind') == 'image'] if isinstance(raw, list) else []
-    if not rows or not supports_images:
-        return text, []
+    if not rows:
+        return text, [], []
+    if not supports_images or ctrl is None or gateway is None:
+        reason = 'model_cannot_view_images' if not supports_images else 'not_delivered'
+        omitted = [{'name': _image_label(item), 'reason': reason} for item in rows]
+        return _with_notice(text, _reference_notice(omitted)), [], omitted
+    from fastapi import HTTPException
     from app.uploads import apply_attachments, resolve_upload_path
-    usable = []
+    omitted, marked = [], []
     for item in rows:
+        label = _image_label(item)
         path = resolve_upload_path(str(item.get('id') or ''), ctrl.user_id)
-        # The harness image contract is png/jpeg/webp. GIF is left to the in-process encoder.
-        if path is None or path.suffix.lower().lstrip('.') not in {'png', 'jpg', 'jpeg', 'webp'}:
+        ext = path.suffix.lower().lstrip('.') if path is not None else ''
+        if ext == 'gif':
+            omitted.append({'name': label, 'reason': 'gif_not_delivered'})
             continue
-        usable.append({'id': item['id'], 'kind': 'image', 'name': item.get('name')})
-    if not usable:
-        return text, []
-    marked, has_image = apply_attachments('', usable, ctrl.user_id)
-    if not has_image:
-        return text, []
+        if ext not in _NATIVE_IMAGE_EXTS:
+            omitted.append({'name': label, 'reason': 'not_delivered'})
+            continue
+        try:
+            line, has_image = apply_attachments('', [{'id': item['id'], 'kind': 'image', 'name': item.get('name')}], ctrl.user_id)
+        except HTTPException:
+            omitted.append({'name': label, 'reason': 'not_delivered'})
+            continue
+        if not has_image:
+            omitted.append({'name': label, 'reason': 'not_delivered'})
+            continue
+        marked.append(line.strip())
+    notice = _reference_notice(omitted)
+    if not marked:
+        return _with_notice(text, notice), [], omitted
     from .attachments import freeze_attachments
-    return freeze_attachments(gateway, user_id=ctrl.user_id, bot_id=ctrl.bot_id, run_id=ctrl.run_id,
-                              text=text + '\n\n' + marked, supports_images=True)
+    frozen, refs = freeze_attachments(gateway, user_id=ctrl.user_id, bot_id=ctrl.bot_id, run_id=ctrl.run_id,
+                                      text=text + '\n\n' + '\n'.join(marked), supports_images=True)
+    return _with_notice(frozen, notice), refs, omitted
 
 
 def _silence_notice(conn, domain):
@@ -128,7 +199,9 @@ class MicroAppBuilder:
             blob=self.gateway.publish_blob(ctrl.user_id,ctrl.bot_id,ctrl.run_id,'artifact',instruction.encode(),key=f'micro-instruction:{domain["domain_epoch"]}')
             text='Original brief:\n'+str(domain['app']['prompt'])+'\n\n'+('Modification request:\n' if domain['mode']=='continue' else 'Build request:\n')+domain['prompt']
             text+=source_hints_text((domain.get('progress') or [{}])[0].get('source_hints'))
-            text,attachments=_reference_attachments(self.gateway,ctrl,domain,text,model['supports_images'])
+            text,attachments,omitted=_reference_attachments(self.gateway,ctrl,domain,text,model['supports_images'])
+            if omitted:
+                _remember_unseen_references(conn, domain, _reference_notice(omitted))
             if notice:=_silence_notice(conn,domain):
                 text+='\n\n'+notice
             bodies={'input':{'origin':'microapp_build','text':text,'attachment_refs':attachments,'history_seed_ref':None},

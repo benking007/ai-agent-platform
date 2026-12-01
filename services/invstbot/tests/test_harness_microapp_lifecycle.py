@@ -418,3 +418,139 @@ def test_real_chat_create_and_edit_use_native_admission_and_keep_one_app(engine,
         assert all(row['bot_id']==e['bid'] and row['chat_run_id']==e['rid'] and row['app_id']==created['app_id'] for row in cards)
         edit=conn.execute('SELECT * FROM invstbot_microapp_run WHERE micro_run_id=?',(edited['run_id'],)).fetchone()
         assert edit['mode']=='continue' and edit['base_run_id']==created['run_id'] and edit['base_hash']==package['fingerprint']
+
+
+_PNG = (
+    b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+    b"\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc``\x00\x00"
+    b"\x00\x04\x00\x01\xf6\x178U\x00\x00\x00\x00IEND\xaeB`\x82"
+)
+_JPEG = b"\xff\xd8\xff\xd9"
+_WEBP = b"RIFF\x00\x00\x00\x00WEBP"
+_GIF = b"GIF89a\x01\x00\x01\x00"
+_REFERENCE_FILES = (
+    ("参考.png", "image/png", _PNG),
+    ("参考.jpg", "image/jpeg", _JPEG),
+    ("参考.webp", "image/webp", _WEBP),
+    ("参考.gif", "image/gif", _GIF),
+)
+
+
+def _flag_images(enabled):
+    with get_conn() as conn:
+        selected = conn.execute("SELECT selected_key FROM mybot_model_pref WHERE id=1").fetchone()
+        key = selected["selected_key"]
+        if key == "vision" and not enabled:
+            raise AssertionError("vision catalog key cannot turn images off")
+        conn.execute("UPDATE model SET extra_config=? WHERE `key`=?", (json.dumps({"supports_images": enabled, "context_tokens": 128000}), key))
+
+
+def _prepare_reference_build(e, tmp_path, monkeypatch, *, supports_images):
+    monkeypatch.setattr(product, "_workspace_base", lambda: tmp_path / "micro-images")
+    with get_conn() as conn:
+        conn.executescript(microapp_schema() + workspace_schema())
+    product._ensure()
+    _flag_images(supports_images)
+    from app.mybot_library import store_upload
+    attachments, raws = [], {}
+    for name, mime, raw in _REFERENCE_FILES:
+        item = store_upload(e["uid"], e["bid"], name, mime, raw)
+        attachments.append({"id": item["file_id"], "kind": "image", "name": name})
+        raws[name] = raw
+    app = product.create_app(e["uid"], "Micro images", "Build from the pictures", e["bid"])
+    owner = MicroAppStore()
+    with transaction_scope() as conn:
+        owner.lock_actor(conn, e["uid"], app["id"])
+        run = product.create_run(e["uid"], app["id"], "按参考图做", queued_for_control=True, attachments=attachments)
+        binding = owner.admit(conn, user_id=e["uid"], app_id=app["id"], micro_run_id=run["id"], endpoint=e["endpoint"], runtime_pin="1.6.54:test")
+    lease = claim_turn(e["uid"], binding["execution_bot_id"], binding["root_run_id"], runtime_backend="agim")
+    ctrl = TurnController.from_lease(e["uid"], binding["execution_bot_id"], binding["root_run_id"], lease)
+    built = MicroAppBuilder(e["gateway"], e["store"]).prepare(ctrl, e["endpoint"], "1.6.54:test")
+    return dict(e, app=app, micro_run=run, micro_binding=binding, micro_ctrl=ctrl, micro_prepared=built, raws=raws, attachments=attachments)
+
+
+def _input_body(env):
+    body = env["micro_prepared"]["body"]
+    return env["gateway"].control_read_snapshot(env["uid"], env["micro_ctrl"].bot_id, env["micro_ctrl"].run_id, body["execution_id"], body["input_ref"])["body"]
+
+
+def _provider_request(env, messages):
+    import hashlib
+    from invstbot_api.agent_gateway.contract import canonical
+    from invstbot_api.agent_gateway.model_proxy import ModelProxy
+    claims = {key: env["micro_prepared"]["body"][key] for key in (
+        "user_id", "bot_id", "run_id", "execution_id", "session_id", "execution_owner", "fencing_token",
+        "goal_revision", "plan_version", "capabilities_ref", "policy_ref", "limits_ref")}
+    store = env["gateway"]
+    model_ref = env["micro_prepared"]["body"]["model_binding_ref"]
+    value = {"session_id": claims["session_id"], "session_revision": 0, "checkpoint_id": None, "model_binding_ref": model_ref,
+             "evidence_refs": [], "request": {"messages": messages, "max_tokens": 100, "stream": True}}
+    projection = json.loads(json.dumps(value))
+    def put(packet, key):
+        raw = canonical(packet)
+        return store.put_blob(claims, "model_payload", raw, hashlib.sha256(raw).hexdigest(), key)
+    task = next(item for item in env["micro_ctrl"].snapshot()["tasks"] if item["task_id"] == "micro_build")
+    nonce = uuid.uuid4().hex
+    call = {"model_step_id": "coding", "model_call_id": "coding_" + nonce, "model_binding_ref": model_ref,
+            "budget_phase": "research", "stage": "main", "task_binding": {key: task[key] for key in ("task_id", "task_revision", "task_state_version")},
+            "payload_ref": put(value, "coding_" + nonce), "final_projection_ref": put(projection, "projection_" + nonce),
+            "protocol": "openai_chat", "stream": True}
+    return ModelProxy(store).preflight(claims, call)[3], claims
+
+
+def test_native_reference_png_jpeg_webp_are_in_the_model_request(engine, tmp_path, monkeypatch):
+    import base64
+    from invstbot_api.agent_gateway.contract import GatewayError
+    env = _prepare_reference_build(engine, tmp_path, monkeypatch, supports_images=True)
+    body = env["micro_prepared"]["body"]
+    model = env["gateway"].control_read_snapshot(env["uid"], env["micro_ctrl"].bot_id, env["micro_ctrl"].run_id, body["execution_id"], body["model_binding_ref"])["body"]
+    assert model["supports_images"] is True
+    entered = _input_body(env)
+    refs = entered["attachment_refs"]
+    assert [item["mime"] for item in refs] == ["image/png", "image/jpeg", "image/webp"]
+    assert all(item["kind"] == "image" and item["content_ref"] is None for item in refs)
+    for item, name in zip(refs, ("参考.png", "参考.jpg", "参考.webp")):
+        assert env["gateway"].read_owned_blob(env["uid"], env["micro_ctrl"].bot_id, env["micro_ctrl"].run_id, body["execution_id"], item["original_ref"]) == env["raws"][name]
+    assert "参考.gif" not in json.dumps(refs, ensure_ascii=False)
+    from app import config
+    assert str(config.UPLOAD_DIR) not in entered["text"] and "data:image" not in entered["text"]
+    gif_notice = "这些 GIF 参考图没有交给模型：参考.gif。"
+    assert gif_notice in entered["text"]
+    progress = product.get_run(env["uid"], env["app"]["id"], env["micro_run"]["id"])["progress"]
+    assert progress[0]["stage"] == "prepare"
+    assert [item["name"] for item in progress[0]["attachments"]] == ["参考.png", "参考.jpg", "参考.webp", "参考.gif"]
+    assert progress[-1] == {"stage": "reference_images", "message": gif_notice}
+    parts = [{"type": "text", "text": entered["text"]}]
+    parts.extend({"type": "image_blob", "blob": item["original_ref"]} for item in refs)
+    rendered, claims = _provider_request(env, [{"role": "user", "content": parts}])
+    urls = [part["image_url"]["url"] for part in rendered["messages"][0]["content"] if part["type"] == "image_url"]
+    assert urls == [
+        "data:image/png;base64," + base64.b64encode(env["raws"]["参考.png"]).decode(),
+        "data:image/jpeg;base64," + base64.b64encode(env["raws"]["参考.jpg"]).decode(),
+        "data:image/webp;base64," + base64.b64encode(env["raws"]["参考.webp"]).decode(),
+    ]
+    assert base64.b64encode(env["raws"]["参考.gif"]).decode() not in json.dumps(rendered)
+    assert gif_notice in rendered["messages"][0]["content"][0]["text"]
+    stray = env["gateway"].publish_blob(int(claims["user_id"]), int(claims["bot_id"]), int(claims["run_id"]), "artifact", env["raws"]["参考.png"])
+    env["gateway"].grant_ref(claims["execution_id"], stray["object_id"], "blob")
+    foreign = [{"role": "user", "content": [{"type": "text", "text": "unrelated"}, {"type": "image_blob", "blob": stray}]}]
+    with pytest.raises(GatewayError, match="CAPABILITY_DENIED"):
+        _provider_request(env, foreign)
+
+
+def test_native_reference_images_are_disclosed_when_the_model_cannot_view_them(engine, tmp_path, monkeypatch):
+    env = _prepare_reference_build(engine, tmp_path, monkeypatch, supports_images=False)
+    body = env["micro_prepared"]["body"]
+    model = env["gateway"].control_read_snapshot(env["uid"], env["micro_ctrl"].bot_id, env["micro_ctrl"].run_id, body["execution_id"], body["model_binding_ref"])["body"]
+    assert model["supports_images"] is False
+    entered = _input_body(env)
+    assert entered["attachment_refs"] == []
+    notice = "当前模型看不到图片，这些参考图没有交给模型：参考.png、参考.jpg、参考.webp、参考.gif。"
+    assert notice in entered["text"]
+    assert "data:image" not in entered["text"]
+    progress = product.get_run(env["uid"], env["app"]["id"], env["micro_run"]["id"])["progress"]
+    assert [item["name"] for item in progress[0]["attachments"]] == ["参考.png", "参考.jpg", "参考.webp", "参考.gif"]
+    assert progress[-1] == {"stage": "reference_images", "message": notice}
+    rendered, _claims = _provider_request(env, [{"role": "user", "content": entered["text"]}])
+    assert rendered["messages"] == [{"role": "user", "content": entered["text"]}]
+    assert "image_url" not in json.dumps(rendered)
