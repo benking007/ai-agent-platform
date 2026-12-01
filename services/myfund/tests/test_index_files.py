@@ -45,7 +45,7 @@ def tearDownModule():
 class IndexFilesApiTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        from myfund_legacy import index_files
+        from app import index_files
 
         init_db()
         cls.index_dir = Path(tempfile.mkdtemp(prefix="myfund-index-test-"))

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import LazyDialog from './LazyDialog.jsx';
 import { globalSearchLoadingShell, settingsLoadingShell } from './lazyDialogShells.js';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { connectorsApi, getToken, subscribeConnections } from '../api.js';
 import { isRailBusy } from '../lib/botActivity.js';
 import { notifyControlState, setBrowserNotifyEnabled } from '../lib/browserNotify.js';
@@ -20,6 +20,7 @@ import ConnectorMarket from './ConnectorMarket.jsx';
 import NewBot from '../pages/NewBot.jsx';
 import { useBotActivity } from './BotActivityProvider.jsx';
 import { usePreferences } from './PreferencesProvider.jsx';
+import { showAdminEntry } from '../lib/adminPayload.js';
 import PanelResizeHandle from './PanelResizeHandle.jsx';
 import AccountAvatar from './AccountAvatar.jsx';
 import { accountApi, readAccountProfile } from '../lib/accountApi.js';
@@ -68,6 +69,15 @@ function accountInitial() {
   }
 }
 
+function AdminIcon() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+      <path d="M12 3.5 4.5 6.4v5.2c0 4.4 3.1 7.4 7.5 8.9 4.4-1.5 7.5-4.5 7.5-8.9V6.4L12 3.5Z" />
+      <path d="M9.2 12.1 11 13.9l3.8-4.2" />
+    </svg>
+  );
+}
+
 function ProfileIcon() {
   return (
     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
@@ -102,6 +112,7 @@ export default function BotRail({
   compact = false,
 }) {
   const navigate = useNavigate();
+  const location = useLocation();
   const { activity, isUnread, rememberBots } = useBotActivity();
   const { t, language } = usePreferences();
   const [introState, setIntroState] = useState({ intro: null, suppressId: null });
@@ -141,6 +152,8 @@ export default function BotRail({
   // Keep the bot list first in a narrow rail, including the mobile drawer.
   // Expanded desktop rails keep their search/create controls in the header.
   const bottomActions = compact || !expanded;
+  const adminOn = location.pathname === '/admin' || location.pathname.startsWith('/admin/');
+  const adminLabel = language === 'en' ? 'Admin' : '管理';
   const searchLabel = language === 'en' ? 'Search' : '搜索';
   const settingsLabel = language === 'en' ? 'Settings' : '设置';
 
@@ -384,6 +397,12 @@ export default function BotRail({
                 navigate(`/${bot.id}`, { replace: creating });
               }}
             />
+          ) : null}
+          {showAdminEntry(profile) ? (
+            <Link to="/admin" className={`rail-btn rail-admin${adminOn ? ' on' : ''}`} data-rail="admin" data-testid="rail-admin" aria-label={adminLabel} title={adminLabel} aria-current={adminOn ? 'page' : undefined} onClick={() => { setAccountOpen(false); onClose?.(); }}>
+              <AdminIcon />
+              <span className="rail-admin-copy">{adminLabel}</span>
+            </Link>
           ) : null}
           <button type="button" className={`rail-btn micro-research-entry${microOpen ? ' on' : ''}`} data-rail="micro-research" aria-label={language === 'en' ? 'Micro research' : '微投研'} title={language === 'en' ? 'Micro research' : '微投研'} aria-haspopup="dialog" aria-expanded={microOpen} onClick={() => { setAccountOpen(false); onClose?.(); setMicroOpen(true); }}><MicroIcon /><span className="rail-micro-copy">{language === 'en' ? 'Micro research' : '微投研'}</span></button>
           <button

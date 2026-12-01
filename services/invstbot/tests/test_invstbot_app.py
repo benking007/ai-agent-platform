@@ -51,7 +51,15 @@ class InvstBotAppTests(unittest.TestCase):
     def test_app_mounts_only_invstbot_routes(self):
         paths = set(_route_paths(self.app))
         self.assertEqual(self.app.title, "InvstBot API")
-        for path in ("/api/mybots", "/api/connectors/catalog", "/api/user/llm", "/api/search"):
+        for path in (
+            "/api/mybots",
+            "/api/connectors/catalog",
+            "/api/user/llm",
+            "/api/search",
+            "/api/admin/factors",
+            "/api/admin/fund-strategy-policy",
+            "/api/admin/index-files",
+        ):
             self.assertIn(path, paths)
         for path in ("/api/chat", "/api/holdings", "/api/strategies", "/ext/v1/pick"):
             self.assertNotIn(path, paths)

@@ -1,0 +1,87 @@
+.admin-shell { background: var(--bg); }
+.admin-main {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  padding: 28px 32px 48px;
+  color: var(--ink);
+}
+.admin-boot {
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  align-content: center;
+  gap: 12px;
+  color: var(--ink);
+  background: var(--bg);
+}
+.admin-head { display: flex; align-items: flex-start; gap: 16px; margin-bottom: 18px; }
+.admin-head h1 { margin: 0; font-size: 28px; line-height: 1.2; }
+.admin-head p, .admin-block header p { margin: 6px 0 0; color: var(--muted); }
+.admin-menu, .admin-form button, .admin-row button, .admin-actions button, .admin-block > button, .admin-list button {
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink);
+  border-radius: 999px;
+  min-height: 36px;
+  padding: 0 14px;
+  cursor: pointer;
+}
+.admin-nav { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 22px; }
+.admin-nav a {
+  text-decoration: none;
+  color: var(--ink);
+  border: 1px solid var(--line);
+  background: var(--surface);
+  border-radius: 999px;
+  padding: 8px 14px;
+}
+.admin-nav a[aria-current="page"] { background: var(--brand-soft, var(--soft)); color: var(--brand-link, var(--ink)); }
+.admin-stack { display: grid; gap: 18px; }
+.admin-block {
+  border: 1px solid var(--line);
+  background: var(--surface);
+  border-radius: 18px;
+  padding: 18px;
+  display: grid;
+  gap: 12px;
+}
+.admin-block h2, .admin-block h3 { margin: 0; }
+.admin-form { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 10px; align-items: end; }
+.admin-form > h3, .admin-form > .admin-actions, .admin-form > .admin-editor, .admin-form > button { grid-column: 1 / -1; }
+.admin-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; }
+.admin-form label, .admin-row label { display: grid; gap: 4px; min-width: 0; font-size: 13px; color: var(--muted); }
+.admin-block > button, .admin-form > button, .admin-actions > button { justify-self: start; width: auto; }
+.admin-form input, .admin-form select, .admin-row input, .admin-row select, .admin-block > select, .admin-editor {
+  border: 1px solid var(--line);
+  background: var(--bg);
+  color: var(--ink);
+  border-radius: 10px;
+  min-height: 36px;
+  padding: 8px 10px;
+  font: inherit;
+}
+.admin-editor { width: 100%; resize: vertical; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; }
+.admin-check { display: flex !important; align-items: center; gap: 8px; }
+.admin-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.admin-list li, .admin-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.admin-muted { color: var(--muted); font-size: 13px; }
+.admin-stats { display: flex; flex-wrap: wrap; gap: 10px; margin: 0; }
+.admin-stats div { min-width: 110px; padding: 10px 12px; border-radius: 12px; background: var(--soft, var(--bg)); }
+.admin-stats dt { color: var(--muted); font-size: 12px; }
+.admin-stats dd { margin: 2px 0 0; font-size: 20px; }
+.admin-table-wrap { overflow: auto; }
+.admin-table { width: 100%; border-collapse: collapse; }
+.admin-table th, .admin-table td { text-align: left; vertical-align: top; padding: 8px; border-bottom: 1px solid var(--line); }
+.admin-table td .admin-muted, .admin-table td span { display: block; }
+.admin-error { color: #b42318; margin: 0; }
+.admin-ok { color: #047857; margin: 0; }
+.admin-json { overflow: auto; max-height: 360px; padding: 12px; border-radius: 12px; background: var(--bg); white-space: pre-wrap; }
+.rail-admin-copy { display: none; }
+.rail-expanded .rail-foot > .rail-admin { order: -2; display: flex; align-items: center; justify-content: flex-start; gap: 10px; flex-basis: 100%; width: 100%; min-height: 42px; padding: 9px 12px; }
+.rail-expanded .rail-foot > .rail-admin.on { color: var(--brand-link); background: var(--brand-soft); }
+.rail-expanded .rail-admin-copy { display: block; font-size: 14px; }
+@media (max-width: 760px) {
+  .admin-main { padding: 18px 16px 32px; }
+}
