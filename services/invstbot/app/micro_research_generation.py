@@ -576,6 +576,9 @@ async def _generate_claimed_app(user_id: int, app_id: str, run_id: str, claim: d
         limits = store.run_limits(run)
         # Keep the server-owned submission snapshot even when old progress
         # entries are bounded. Admin edits only affect subsequently queued runs.
+        # Reference images, the failure draft, its gaps and source hints live
+        # on this head. The next claim after the worker lease reads only the
+        # row written here; the in-memory run from the first claim is gone.
         loaded = run.get("progress") if isinstance(run.get("progress"), list) else []
         loaded_meta = loaded[0] if loaded and isinstance(loaded[0], dict) else {}
         prepare = {"stage": "prepare", "message": "准备生成", "limits": limits.to_dict()}
@@ -585,7 +588,8 @@ async def _generate_claimed_app(user_id: int, app_id: str, run_id: str, claim: d
             prepare["mode"] = "continue"
             if type(loaded_meta.get("base_version")) is int:
                 prepare["base_version"] = loaded_meta["base_version"]
-        for key in ("quality_version", "quality", "base_run_id", "requirements", "base_acceptance", "coding_resources"):
+        for key in ("quality_version", "quality", "base_run_id", "requirements", "base_acceptance", "coding_resources",
+                    "attachments", "failure_baseline", "gaps", "source_hints"):
             if key in loaded_meta:
                 prepare[key] = loaded_meta[key]
         track(prepare)
