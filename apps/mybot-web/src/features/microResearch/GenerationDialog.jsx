@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { mybotsApi } from '../../api.js';
-import { microAppsApi, microCanResume, microCostText, microCandidateRun, microFailureDraft, microGenerationBody, microHasVersion, microIsGenerating, microPassed, microRunIsContinue } from '../../lib/microAppsApi.js';
+import { gapContinueRequest, microAppsApi, microCanResume, microCostText, microCandidateRun, microFailureDraft, microGenerationBody, microHasVersion, microIsGenerating, microPassed, microRunIsContinue } from '../../lib/microAppsApi.js';
 import { acceptReferenceImages, microEarlyStopCode, MAX_REFERENCE_IMAGES } from '../../lib/microResearchWorkbench.js';
 import ErrorNotice from '../../components/ErrorNotice.jsx';
 import SettingsModalFrame from '../../components/SettingsModalFrame.jsx';
@@ -183,8 +183,9 @@ export default function GenerationDialog({ initial, mode = 'create', baseVersion
     locked.current = true; setBusyAction('generate'); setError(null); setDiscardConfirm(false);
     let current = app;
     try {
-      const attachments = await uploadedAttachments();
-      const body = attachments.length ? { ...request, attachments } : request;
+      const preset = Array.isArray(request.attachments) && request.attachments.length ? request.attachments : null;
+      const attachments = preset ?? await uploadedAttachments();
+      const body = preset ? request : (attachments.length ? { ...request, attachments } : request);
       if (!current) {
         const selectedBot = Number(botId);
         const createBody = { ...body };
@@ -207,9 +208,24 @@ export default function GenerationDialog({ initial, mode = 'create', baseVersion
     } finally { locked.current = false; if (alive.current) setBusyAction(''); }
   }
 
-  function continueFromGaps() {
-    const text = app?.prompt || run?.prompt || prompt;
-    return submitGeneration(microGenerationBody(text, {}));
+  async function continueFromGaps() {
+    if (locked.current || generating || blockedApp) return;
+    const fields = { typed: prompt, appPrompt: app?.prompt, runPrompt: run?.prompt };
+    if (!gapContinueRequest(fields)) return;
+    locked.current = true; setBusyAction('generate'); setError(null); setDiscardConfirm(false);
+    let attachments = [];
+    try {
+      attachments = await uploadedAttachments();
+    } catch (failure) {
+      locked.current = false;
+      if (alive.current) { setError(failure); setBusyAction(''); }
+      return;
+    }
+    locked.current = false;
+    if (!alive.current) return;
+    const request = gapContinueRequest({ ...fields, attachments });
+    if (!request) { if (alive.current) setBusyAction(''); return; }
+    return submitGeneration(request);
   }
 
   function restartFresh() {
