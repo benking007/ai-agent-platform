@@ -507,7 +507,7 @@ async def test_page_failures_are_repairable_until_max_repairs_failed_rounds(micr
     async def failing(html,**kwargs):return {'ok':False,'errors':['assertion_text:#value']}
     m['tools'].browser_provider=failing
     gated=await m['invoke']('invstbot_test')
-    assert gated['policy_reason']=='submit_structured_requirements_and_wait_before_coding' and 'repair_rounds' not in gated
+    assert gated['policy_reason']=='submit_structured_requirements_before_coding' and 'repair_rounds' not in gated
     call=await _coded(m,max_repairs=2)
     first=await call('invstbot_test')
     assert first['ok'] is False and 'infra' not in first and first['repair_rounds']=={'policy':0,'acceptance':0,'max_repairs':2}
@@ -521,6 +521,46 @@ async def test_page_failures_are_repairable_until_max_repairs_failed_rounds(micr
     assert stopped['build_stopped'] and stopped['reason_code']=='MICRO_REPAIR_LIMIT' and stopped['errors']==['assertion_text:#value']
     assert _control()['stop']=={'code':'MICRO_REPAIR_LIMIT','product_error':'self_test_failed','detail':'3>2','tool':'invstbot_test'}
     assert (await call('invstbot_session_state',{'section':'summary'}))['ok'] is False
+
+
+@pytest.mark.asyncio
+async def test_same_model_step_seal_skips_the_slot_just_counted(micro):
+    from micro_p1_fixtures import requirements_plan
+    plan=requirements_plan()
+    for case in plan['acceptance']:
+        if case['scenario']=='slow':
+            case['checks']=[check for check in case['checks'] if check.get('phase')!='initial']
+    m=micro
+    call=m['invoke']
+    assert (await call('invstbot_plan_requirements',plan,step='plan'))['ok']
+    await call('invstbot_write_file',{'path':'index.html','content':HTML},step='round')
+    await call('invstbot_write_file',{'path':'manifest.json','content':json.dumps(MANIFEST)},step='round')
+    checked=await call('invstbot_business_acceptance',step='round')
+    assert checked['ok'] is False and checked['unverified'] and 'build_stopped' not in checked
+    sealed=await call('invstbot_micro_candidate',step='round')
+    assert sealed.get('build_stopped') is not True and 'stop' not in _control()
+    assert _control()['obligation']['acceptance_repairs']==1
+    stopped=await call('invstbot_micro_candidate',step='later')
+    assert stopped['build_stopped'] is True and stopped['reason_code']=='MICRO_NO_PROGRESS'
+    assert _control()['stop']['product_error']=='generation_no_progress'
+
+
+@pytest.mark.asyncio
+async def test_spent_seal_folds_into_self_test_failed(micro):
+    from micro_p1_fixtures import requirements_plan
+    m=micro
+    m['domain']['micro']['progress']=json.dumps([{'stage':'prepare','limits':MicroResearchLimits(max_repairs=5).to_dict(),'quality':{'vision_mode':'off'}}])
+    call=m['invoke']
+    assert (await call('invstbot_plan_requirements',requirements_plan()))['ok']
+    await call('invstbot_write_file',{'path':'index.html','content':HTML})
+    await call('invstbot_write_file',{'path':'manifest.json','content':json.dumps(MANIFEST)})
+    control=_control()
+    control['obligation']={'version':1,'policy_repairs':6,'acceptance_repairs':6,'tool_repairs':0,'guards':{}}
+    with get_conn() as conn:
+        conn.execute('UPDATE invstbot_micro_workspace SET control_json=?',(json.dumps(control),))
+    sealed=await call('invstbot_micro_candidate',step='seal')
+    assert sealed['build_stopped'] is True and sealed['reason_code']=='MICRO_REPAIR_LIMIT'
+    assert _control()['stop']['product_error']=='self_test_failed'
 
 
 @pytest.mark.asyncio

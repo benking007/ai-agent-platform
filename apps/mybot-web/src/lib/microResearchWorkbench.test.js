@@ -5,6 +5,7 @@ import { microCopy, microErrorMessage } from '../features/microResearch/copy.js'
 
 test('early stop is a failed run with a known stop code', () => {
   assert.equal(microEarlyStopCode({ status: 'failed', error: 'generation_no_progress' }), 'generation_no_progress');
+  assert.equal(microEarlyStopCode({ status: 'failed', error: 'self_test_failed' }), 'self_test_failed');
   assert.equal(microEarlyStopCode({ status: 'failed', error: 'token_budget_exceeded' }), 'token_budget_exceeded');
   assert.equal(microEarlyStopCode({ status: 'failed', error: 'generation_failed' }), '');
   assert.equal(microEarlyStopCode({ status: 'stopped', error: 'generation_stopped' }), '');

@@ -83,20 +83,64 @@ def test_live_domain_authority_rejects_mutated_product_before_new_io(micro,cause
         with pytest.raises(EngineConflict,match='MICRO_DOMAIN_REVOKED'):guard_micro_domain(conn,e['micro_binding']['root_run_id'])
 
 
-def test_unsealed_native_build_is_generation_failed_not_interrupted(micro):
+def test_model_stopped_without_tools_continues_instead_of_generation_failed(micro):
+    from app.micro_research_harness_core import TURN_WITHOUT_TOOLS
     from test_harness_engine import worker as make_worker
     e=micro
     terminal=close(e)
     terminal['data'].update(outcome='failed',engine_outcome='error',stop_reason='model_stopped',candidate=None)
     make_worker(e)._apply_event(terminal)
     run=product.get_run(e['uid'],e['app']['id'],e['micro_run']['id'])
-    assert run['status']=='failed' and run['error']=='generation_failed'
-    assert run['error']!='generation_interrupted'
+    assert run['status']=='running' and not run.get('error')
     with get_conn() as conn:
         binding=get_micro_binding(conn,e['micro_binding']['root_run_id'])
-        assert binding['error_code']=='MICRO_NATIVE_INCOMPLETE'
-        assert binding['error_code']!=run['error']
+        assert binding['error_code'] is None and binding['status']=='running'
+        state=json.loads(conn.execute('SELECT state FROM micro_research_session WHERE run_id=?',(e['micro_run']['id'],)).fetchone()[0])
+        assert state['pending_silence']==TURN_WITHOUT_TOOLS and state['silence_continuations']==1
+        assert conn.execute('SELECT phase FROM mybot_turn_state WHERE run_id=?',(e['micro_binding']['root_run_id'],)).fetchone()[0]=='queued'
         assert conn.execute('SELECT COUNT(*) FROM micro_research_candidate').fetchone()[0]==0
+    lease=claim_turn(e['uid'],e['micro_binding']['execution_bot_id'],e['micro_binding']['root_run_id'],runtime_backend='agim')
+    assert lease
+    ctrl=TurnController.from_lease(e['uid'],e['micro_binding']['execution_bot_id'],e['micro_binding']['root_run_id'],lease)
+    prepared=MicroAppBuilder(e['gateway'],e['store']).prepare(ctrl,e['endpoint'],'1.6.54:test')
+    with get_conn() as conn:
+        body=e['gateway'].snapshot(conn.execute('SELECT * FROM invstbot_gateway_object WHERE object_id=?',(prepared['body']['input_ref'],)).fetchone())['body']
+        state=json.loads(conn.execute('SELECT state FROM micro_research_session WHERE run_id=?',(e['micro_run']['id'],)).fetchone()[0])
+        checkpoint=conn.execute('SELECT checkpoint_json FROM invstbot_engine_session').fetchone()[0]
+    assert TURN_WITHOUT_TOOLS in body['text'] and state['pending_silence'] is None and checkpoint is None
+    assert prepared['body']['resume_checkpoint'] is None
+
+
+def test_recorded_seal_stop_is_not_turned_into_a_silent_continuation(micro):
+    from test_harness_engine import worker as make_worker
+    e=micro
+    with get_conn() as conn:
+        conn.execute('INSERT INTO invstbot_micro_workspace(root_run_id,user_id,bot_id,app_id,micro_run_id,domain_epoch,revision,files_json,state_json,reports_json,control_json,candidate_json,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
+            (e['micro_binding']['root_run_id'],e['uid'],e['micro_binding']['execution_bot_id'],e['app']['id'],e['micro_run']['id'],1,1,
+             '{}','{}','{}',json.dumps({'stop':{'code':'MICRO_REPAIR_LIMIT','product_error':'self_test_failed','detail':'6>5','tool':'invstbot_micro_candidate'}}),None,'now'))
+    terminal=close(e)
+    terminal['data'].update(outcome='failed',engine_outcome='error',stop_reason='model_stopped',candidate=None)
+    make_worker(e)._apply_event(terminal)
+    run=product.get_run(e['uid'],e['app']['id'],e['micro_run']['id'])
+    assert run['status']=='failed' and run['error']=='self_test_failed'
+    with get_conn() as conn:
+        assert conn.execute('SELECT phase FROM mybot_turn_state WHERE run_id=?',(e['micro_binding']['root_run_id'],)).fetchone()[0]=='failed'
+
+
+def test_silent_steps_stop_at_the_call_allowance(micro):
+    from test_harness_engine import worker as make_worker
+    e=micro
+    allowance=product.run_limits(product.get_run(e['uid'],e['app']['id'],e['micro_run']['id'])).max_calls
+    with get_conn() as conn:
+        row=conn.execute('SELECT state FROM micro_research_session WHERE run_id=?',(e['micro_run']['id'],)).fetchone()
+        state=json.loads(row[0])
+        state['silence_continuations']=allowance-1
+        conn.execute('UPDATE micro_research_session SET state=? WHERE run_id=?',(json.dumps(state),e['micro_run']['id']))
+    terminal=close(e)
+    terminal['data'].update(outcome='failed',engine_outcome='error',stop_reason='model_stopped',candidate=None)
+    make_worker(e)._apply_event(terminal)
+    run=product.get_run(e['uid'],e['app']['id'],e['micro_run']['id'])
+    assert run['status']=='failed' and run['error']=='generation_budget_exceeded'
 
 
 def test_native_quality_failure_keeps_files_and_gaps_for_the_next_run(micro):

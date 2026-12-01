@@ -2,8 +2,9 @@
 import unittest
 
 from app.micro_research_harness_core import (
-    CHECK_TOOLS, HarnessTurn, PROFILE, TURN_WITHOUT_TOOLS, apply_seal_failure,
-    filter_model_tools, legacy_plan_refusal, native_plan_error, seal_contracts,
+    CHECK_TOOLS, HarnessTurn, PROFILE, TURN_WITHOUT_TOOLS, apply_check, apply_seal_failure,
+    filter_model_tools, legacy_plan_refusal, native_plan_error, seal_contracts, silent_model_step,
+    stable_tool_error,
 )
 from app.micro_research_recovery import ObligationLedger
 
@@ -37,8 +38,10 @@ class HarnessCoreTests(unittest.TestCase):
                          "submit_edit_plan_and_wait_for_acceptance_before_editing")
         self.assertIsNone(legacy_plan_refusal("invstbot_write_file", requirements_planned=True, continuing=False,
                                               inspected=True, plan_accepted=True))
-        self.assertEqual(native_plan_error("invstbot_write_file", requirements_ready=False, coding=True),
-                         "submit_structured_requirements_and_wait_before_coding")
+        native = native_plan_error("invstbot_write_file", requirements_ready=False, coding=True)
+        self.assertEqual(native, "submit_structured_requirements_before_coding")
+        self.assertEqual(native, legacy_plan_refusal("invstbot_write_file", requirements_planned=False, continuing=False,
+                                                     inspected=True, plan_accepted=True)["error"])
         self.assertIsNone(native_plan_error("invstbot_write_file", requirements_ready=True, coding=True))
 
     def test_silence_does_not_count_and_a_failed_check_does(self):
@@ -74,20 +77,54 @@ class HarnessCoreTests(unittest.TestCase):
             turn.record("invstbot_unknown_tool", {"ok": False, "error": "unknown_micro_tool"},
                         fingerprint=None, max_repairs=8)
 
-    def test_seal_fold_stays_on_the_legacy_transport_only(self):
+    def test_check_streak_clears_only_when_ok_is_true(self):
+        ledger = ObligationLedger()
+        failing = {"ok": False, "errors": ["missing"]}
+        apply_check(ledger, "invstbot_test", failing, "abc")
+        apply_check(ledger, "invstbot_test", {"errors": ["missing"]}, "def")
+        self.assertEqual(ledger._guards["policy"]._repeats, 2)
+        apply_check(ledger, "invstbot_test", {"ok": True, "errors": []}, "ghi")
+        self.assertEqual(ledger._guards["policy"]._repeats, 0)
+
+    def test_tool_failures_slot_by_stable_code_not_the_display_sentence(self):
+        displayed = {"ok": False, "error": "操作未通过微投研安全检查", "policy_reason": "path_not_in_run_artifact_allowlist"}
+        self.assertEqual(stable_tool_error(displayed), "path_not_in_run_artifact_allowlist")
+        ledger = ObligationLedger()
+        turn = HarnessTurn(ledger)
+        turn.open()
+        for _ in range(4):
+            turn.record("invstbot_edit_file", displayed, fingerprint=None, max_repairs=8)
+        turn.record("invstbot_edit_file", {**displayed, "policy_reason": "localized_edit_required"},
+                    fingerprint=None, max_repairs=8)
+        self.assertEqual(ledger._guards["tool"]._repeats, 1)
+        for _ in range(3):
+            turn.record("invstbot_edit_file", {**displayed, "policy_reason": "localized_edit_required"},
+                        fingerprint=None, max_repairs=8)
+        with self.assertRaisesRegex(RuntimeError, "generation_no_progress"):
+            turn.record("invstbot_edit_file", {**displayed, "policy_reason": "localized_edit_required"},
+                        fingerprint=None, max_repairs=8)
+
+    def test_silence_continues_and_a_spent_seal_folds_on_both_transports(self):
+        self.assertTrue(silent_model_step("model_stopped"))
+        self.assertFalse(silent_model_step("budget_exhausted"))
+        self.assertEqual(HarnessTurn(ObligationLedger()).close_without_tools(), TURN_WITHOUT_TOOLS)
         test = {"ok": False, "errors": ["still broken"]}
         visual = {"ok": False, "errors": ["still broken"]}
         business = {"ok": False, "errors": [], "unverified": [{"id": "price_slow", "reason": "slow_loading_assertion_required"}]}
-        legacy = ObligationLedger()
-        legacy.policy_repairs = 6
-        policy, acceptance, slots = seal_contracts("page", test, visual, business, missing_page_errors=True)
-        with self.assertRaisesRegex(RuntimeError, "self_test_failed"):
-            apply_seal_failure(legacy, policy, acceptance, slots, max_repairs=5, fold_no_progress=True)
-        native = ObligationLedger()
+        for _transport in ("legacy", "native"):
+            ledger = ObligationLedger()
+            ledger.policy_repairs = 6
+            policy, acceptance, slots = seal_contracts("page", test, visual, business, missing_page_errors=True)
+            with self.assertRaisesRegex(RuntimeError, "self_test_failed"):
+                apply_seal_failure(ledger, policy, acceptance, slots, skip_slots=(), max_repairs=5, fold_no_progress=True)
+        ledger = ObligationLedger()
         policy, acceptance, slots = seal_contracts("page", {"ok": True}, {"ok": True}, business)
-        native.observe(acceptance)
+        ledger.observe(acceptance)
+        apply_seal_failure(ledger, policy, acceptance, slots, skip_slots=("acceptance",), max_repairs=5, fold_no_progress=True)
+        self.assertEqual(ledger._guards["acceptance"]._repeats, 1)
+        ledger.begin_turn()
         with self.assertRaisesRegex(RuntimeError, "generation_no_progress"):
-            apply_seal_failure(native, policy, acceptance, slots, max_repairs=5)
+            apply_seal_failure(ledger, policy, acceptance, slots, skip_slots=(), max_repairs=5, fold_no_progress=True)
 
 
 if __name__ == "__main__":

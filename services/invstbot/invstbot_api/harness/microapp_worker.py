@@ -111,6 +111,42 @@ class MicroAppDomain:
         if not seed:return None
         return with_continuation(report,seed)
 
+    def _continue_without_tools(self,conn,domain,binding,terminal):
+        """Requeue a model step that stopped without tools.
+
+        The product run stays running. The next execution's user text carries
+        ``TURN_WITHOUT_TOOLS``. The opaque engine checkpoint cannot be appended,
+        so it is dropped and the model reads the injected sentence with the
+        files and obligation ledger that are already committed. A seal failure
+        is not handled here. Once silent steps have used the call allowance,
+        the stop is ``generation_budget_exceeded``, the same budget stop the
+        in-process loop raises after its last call.
+        """
+        from app.micro_research_harness_core import TURN_WITHOUT_TOOLS, silent_model_step
+        from app.micro_research_session import MAX_STATE_BYTES, _encode, _public_info
+        from app.micro_research_store import run_limits
+        if terminal.get('outcome')!='failed' or not silent_model_step(terminal.get('stop_reason')) or not domain.get('micro'):
+            return False
+        row=conn.execute('SELECT state FROM micro_research_session WHERE run_id=? AND user_id=?',(domain['micro_run_id'],domain['user_id'])).fetchone()
+        if row is None:
+            return False
+        state=json.loads(row['state'])
+        count=int(state.get('silence_continuations') or 0)+1
+        if count>=run_limits(domain['micro']).max_calls:
+            self.fail(conn,domain['root_run_id'],'generation_budget_exceeded')
+            return True
+        state['silence_continuations']=count
+        state['pending_silence']=TURN_WITHOUT_TOOLS
+        now=format_utc_storage()
+        conn.execute('UPDATE micro_research_session SET state=?,public_info=?,lease_expires_at=?,updated_at=? WHERE run_id=? AND user_id=?',
+            (_encode(state,MAX_STATE_BYTES),_public_info(state),now,now,domain['micro_run_id'],domain['user_id']))
+        conn.execute('UPDATE micro_research_run SET lease_expires_at=?,updated_at=? WHERE id=?',(now,now,domain['micro_run_id']))
+        if binding.get('session_id'):
+            conn.execute('UPDATE invstbot_engine_session SET checkpoint_json=NULL,updated_at=? WHERE session_id=?',(now,binding['session_id']))
+        _release(conn,domain['turn'],'queued')
+        _event(conn,domain['turn'],'turn.queued',{'reason_code':'microapp_turn_without_tools'})
+        return True
+
     def accept(self,conn,binding,terminal,ctrl):
         from app import micro_research_store as product
         from invstbot_api.agent_gateway.microapp_tools import MicroappTools,build_stop
@@ -132,6 +168,10 @@ class MicroAppDomain:
         if not proposal or proposal['proposed_outcome']!='succeeded':
             if self.store.has_unknown_io(conn,ctrl.run_id):
                 self.store.park(conn,domain);return
+            # A step with no tool call is not a failed build. Inject the same
+            # sentence the in-process loop appends, and let the next execution
+            # continue. A recorded seal stop was already taken above.
+            if self._continue_without_tools(conn,domain,binding,terminal):return
             self.fail(conn,ctrl.run_id,'MICRO_NATIVE_INCOMPLETE');return
         try:
             sealed=MicroappTools.candidate_for_control(conn,ctrl.run_id)
