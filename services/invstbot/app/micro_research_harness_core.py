@@ -94,6 +94,38 @@ def _result_reason(result) -> str:
     return reason if isinstance(reason, str) else ""
 
 
+_DISPLAY_TOOL_ERROR = "操作未通过微投研安全检查"
+
+
+def stable_tool_error(result) -> str:
+    """Identity of a tool failure is its stable code, not a display sentence.
+
+    The in-process workspace reports one Chinese sentence for every policy
+    refusal. Counting that sentence would merge different ``policy_reason``
+    values into a single streak. Both transports pass this code to the ledger.
+    """
+    if not isinstance(result, dict):
+        return ""
+    reason = result.get("policy_reason")
+    if isinstance(reason, str) and reason:
+        return reason
+    error = result.get("error")
+    if isinstance(error, str) and error and error != _DISPLAY_TOOL_ERROR:
+        return error
+    return ""
+
+
+def silent_model_step(stop_reason) -> bool:
+    """The model ended this step without calling a tool.
+
+    That is not a failed generation. The in-process loop appends
+    ``TURN_WITHOUT_TOOLS`` and continues; the native runtime is requeued with
+    the same sentence. A seal failure after a page already validates is a
+    different stop and is not this case.
+    """
+    return stop_reason == "model_stopped"
+
+
 def skips_progress_streak(result) -> bool:
     """Plan gates and checks before a valid package are not a repeated obligation.
 
@@ -118,17 +150,17 @@ def check_identity(name: str, result: dict, fingerprint: str | None):
                                business_errors=result.get("errors"), unverified=result.get("unverified"))
 
 
-def apply_check(ledger, name: str, result: dict, fingerprint: str | None, *, clear_on_not_false: bool = False):
+def apply_check(ledger, name: str, result: dict, fingerprint: str | None):
     """Record one check. Raises ``generation_no_progress`` from the ledger.
 
-    The legacy loop clears a streak only when ``ok`` is exactly true. The
-    native tool path clears it whenever the tool did not report failure.
+    Both transports clear a streak only when ``ok`` is exactly true. A missing
+    or non-boolean ``ok`` keeps the repeated obligation.
     """
     identity = check_identity(name, result if isinstance(result, dict) else {}, fingerprint)
     advice = None
     if not isinstance(result, dict) or skips_progress_streak(result):
         return identity, advice
-    success = result.get("ok") is not False if clear_on_not_false else result.get("ok") is True
+    success = result.get("ok") is True
     if success:
         ledger.observe({**identity, "present": False, "failure": {}})
     elif identity["present"]:
@@ -179,10 +211,10 @@ def apply_seal_failure(ledger, policy: dict, acceptance: dict, slots: list, *,
                        skip_slots=(), max_repairs: int | None = None, fold_no_progress: bool = False):
     """Count an explicit seal failure. Coverage edits do not call this.
 
-    The legacy loop folds a no-progress stop into ``self_test_failed`` when
-    the repair cap is already spent, and it does not observe a slot it
-    already counted in this turn. The native path leaves that stop as
-    ``generation_no_progress`` and observes every present contract.
+    Both transports pass slots already counted in this model step as
+    ``skip_slots``, and both fold a no-progress stop into ``self_test_failed``
+    once the repair cap is spent. A gap that is not yet over the cap still
+    stops as ``generation_no_progress``.
     """
     ledger.note_seal_failure(slots)
     recovery = None
@@ -223,9 +255,14 @@ def legacy_plan_refusal(name: str, *, requirements_planned: bool, continuing: bo
 
 
 def native_plan_error(name: str, *, requirements_ready: bool, coding: bool) -> str | None:
-    """Plan gate for a native tool call. The model must wait a later step."""
+    """Plan gate for a native tool call. Same refusal as the in-process loop.
+
+    The caller still withholds coding until a later model step. The refusal
+    code itself is the legacy sentence, so the two transports skip the same
+    obligation.
+    """
     if coding and not requirements_ready:
-        return "submit_structured_requirements_and_wait_before_coding"
+        return "submit_structured_requirements_before_coding"
     return None
 
 
@@ -287,7 +324,7 @@ class HarnessTurn:
             self.phase = "tools"
             if skips_progress_streak(result):
                 return
-            _identity, advice = apply_tool_failure(self.ledger, name, result.get("error") or result.get("policy_reason"))
+            _identity, advice = apply_tool_failure(self.ledger, name, stable_tool_error(result))
             if advice:
                 self.needs_recovery = True
 

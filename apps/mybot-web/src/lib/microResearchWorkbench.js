@@ -8,6 +8,9 @@ const IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif
 /** System stops that ask the owner whether to continue. User-clicked stop stays a normal stopped run. */
 const EARLY_STOP_ERRORS = new Set([
   'generation_no_progress',
+  // A seal that has used its repair allowance is folded into this code.
+  // Continue still submits the current prompt and does not send restart.
+  'self_test_failed',
   'generation_timeout',
   'token_budget_exceeded',
   'generation_budget_exceeded',

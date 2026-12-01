@@ -226,22 +226,45 @@ class MicroappTools:
             if not control.get('stop'):
                 from app.micro_research_store import run_limits
                 limit=run_limits(domain['micro']).max_repairs
+                step=call['model_step_id']
                 if name=='invstbot_micro_candidate' and isinstance(result,dict) and result.get('ok') is False:
-                    result=self._observe_seal(result,after,control,limit,workspace)
+                    result=self._observe_seal(result,after,control,limit,workspace,step)
                 elif name in _BROWSER_TOOLS:
-                    result=self._observe(name,result,after,control,limit)
+                    result=self._observe(name,result,after,control,limit,step)
                 elif isinstance(result,dict) and result.get('ok') is False and name!='invstbot_revise_acceptance':
-                    result=self._observe_tool(name,result,control)
+                    result=self._observe_tool(name,result,control,step)
             state=workspace.export_session_state();reports=workspace._reports
             return await asyncio.to_thread(self._commit,claims,call,identity,domain,row,workspace._files(),state,reports,control,result)
 
     @staticmethod
-    def _ledger(control):
+    def _ledger(control, model_step_id):
         from app.micro_research_recovery import ObligationLedger
-        # Each tool call is its own turn. The obligation streaks stay in control_json.
+        # One model step is one turn, matching HarnessTurn.open. Tool calls that
+        # share a step must not each bump the same repair or re-count a slot.
         ledger=ObligationLedger(control.get('obligation'))
-        ledger.begin_turn()
+        turn=control.get('harness_turn') if isinstance(control.get('harness_turn'), dict) else None
+        if isinstance(turn, dict) and turn.get('model_step_id')==model_step_id:
+            ledger._turn_bumped=set(turn.get('bumped') or ())
+        else:
+            ledger.begin_turn()
+            control['harness_turn']={'model_step_id':model_step_id,'observed_slots':[],'bumped':[]}
         return ledger
+
+    @staticmethod
+    def _persist_ledger(control, ledger):
+        turn=control.get('harness_turn')
+        if isinstance(turn, dict):
+            turn['bumped']=sorted(ledger._turn_bumped)
+        control['obligation']=ledger.export()
+
+    @staticmethod
+    def _note_observed(control, result, identity):
+        from app.micro_research_harness_core import skips_progress_streak
+        if not isinstance(result, dict) or skips_progress_streak(result) or result.get('ok') is True or not identity.get('present'):
+            return
+        slots=control['harness_turn'].setdefault('observed_slots', [])
+        if identity['slot'] not in slots:
+            slots.append(identity['slot'])
 
     @staticmethod
     def _check_identity(name,result,fingerprint):
@@ -258,7 +281,7 @@ class MicroappTools:
 
     @classmethod
     def _finish_observe(cls,ledger,control,name,max_repairs,feedback,identity):
-        control['obligation']=ledger.export()
+        cls._persist_ledger(control, ledger)
         feedback={**feedback,'repair_rounds':ledger.rounds(max_repairs),'report_fingerprint':identity.get('report_fingerprint')}
         if control.get('stop'):feedback.update(build_stopped=True,reason_code=control['stop']['code'])
         elif ledger._guards[identity['slot']]._repeats>=_NO_PROGRESS_WARN and identity.get('present'):
@@ -266,7 +289,7 @@ class MicroappTools:
         return feedback
 
     @classmethod
-    def _observe(cls,name,result,fingerprint,control,max_repairs):
+    def _observe(cls,name,result,fingerprint,control,max_repairs,model_step_id):
         """Count obligations, not page fingerprints. Control fails a stopped build."""
         if not isinstance(result,dict):return result
         if infra:=browser_infra_failure(result):
@@ -274,32 +297,44 @@ class MicroappTools:
             return {'ok':False,'error':'browser_infrastructure_unavailable','infra':True,'detail':infra,'build_stopped':True,'reason_code':'MICRO_BROWSER_INFRA','message':_INFRA_MESSAGE}
         if name not in _CHECKS or ('errors' not in result and 'unverified' not in result):return result
         from app.micro_research_harness_core import apply_check, check_identity
-        ledger=cls._ledger(control)
+        ledger=cls._ledger(control,model_step_id)
         identity=check_identity(name,result,fingerprint)
         try:
-            identity,_advice=apply_check(ledger,name,result,fingerprint,clear_on_not_false=True)
+            identity,_advice=apply_check(ledger,name,result,fingerprint)
         except RuntimeError as exc:
             if str(exc)=='generation_no_progress':
                 control['stop']={'code':'MICRO_NO_PROGRESS','product_error':'generation_no_progress','detail':str(ledger._guards[identity['slot']]._repeats),'tool':name}
             else:
                 raise
+        cls._note_observed(control,result,identity)
         if not control.get('stop'):
             cls._stop_for(ledger,control,name,max_repairs)
         return cls._finish_observe(ledger,control,name,max_repairs,result,identity)
 
     @classmethod
-    def _observe_seal(cls,result,fingerprint,control,max_repairs,workspace):
-        """An explicit seal failure records one repair per failed contract."""
+    def _observe_seal(cls,result,fingerprint,control,max_repairs,workspace,model_step_id):
+        """An explicit seal failure records one repair per failed contract.
+
+        Slots already counted in this model step are skipped, and a no-progress
+        stop whose repair cap is spent is folded into ``self_test_failed``.
+        """
         from app.micro_research_harness_core import apply_seal_failure, seal_contracts
-        ledger=cls._ledger(control)
+        ledger=cls._ledger(control,model_step_id)
         reports=getattr(workspace,'_reports',{}) or {}
         test,visual,business=reports.get('test') or {},reports.get('visual_qa') or {},reports.get('business_acceptance') or {}
-        policy,acceptance,slots=seal_contracts(fingerprint,test,visual,business)
+        policy,acceptance,slots=seal_contracts(fingerprint,test,visual,business,missing_page_errors=True)
+        skip=tuple((control.get('harness_turn') or {}).get('observed_slots') or ())
         try:
-            apply_seal_failure(ledger,policy,acceptance,slots)
+            apply_seal_failure(ledger,policy,acceptance,slots,skip_slots=skip,max_repairs=max_repairs,fold_no_progress=True)
         except RuntimeError as exc:
-            if str(exc)=='generation_no_progress':
-                control['stop']={'code':'MICRO_NO_PROGRESS','product_error':'generation_no_progress','detail':'seal','tool':'invstbot_micro_candidate'}
+            code=str(exc)
+            if code=='self_test_failed':
+                cls._stop_for(ledger,control,'invstbot_micro_candidate',max_repairs)
+            elif code=='generation_no_progress':
+                if ledger.exceeded(max_repairs):
+                    cls._stop_for(ledger,control,'invstbot_micro_candidate',max_repairs)
+                else:
+                    control['stop']={'code':'MICRO_NO_PROGRESS','product_error':'generation_no_progress','detail':'seal','tool':'invstbot_micro_candidate'}
             else:
                 raise
         if not control.get('stop'):
@@ -308,17 +343,17 @@ class MicroappTools:
         return cls._finish_observe(ledger,control,'invstbot_micro_candidate',max_repairs,result,identity)
 
     @classmethod
-    def _observe_tool(cls,name,result,control):
+    def _observe_tool(cls,name,result,control,model_step_id):
         """Tool failures use their own slot and do not clear an acceptance streak."""
-        from app.micro_research_harness_core import apply_tool_failure
-        ledger=cls._ledger(control)
+        from app.micro_research_harness_core import apply_tool_failure, stable_tool_error
+        ledger=cls._ledger(control,model_step_id)
         try:
-            apply_tool_failure(ledger,name,result.get('error') or result.get('policy_reason'))
+            apply_tool_failure(ledger,name,stable_tool_error(result))
         except RuntimeError as exc:
             if str(exc)!='generation_no_progress':
                 raise
             control['stop']={'code':'MICRO_NO_PROGRESS','product_error':'generation_no_progress','detail':str(ledger._guards['tool']._repeats),'tool':name}
-        control['obligation']=ledger.export()
+        cls._persist_ledger(control,ledger)
         if control.get('stop'):
             return {**result,'build_stopped':True,'reason_code':control['stop']['code']}
         return result

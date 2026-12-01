@@ -40,6 +40,24 @@ def _reference_attachments(gateway, ctrl, domain, text, supports_images):
                               text=text + '\n\n' + marked, supports_images=True)
 
 
+def _silence_notice(conn, domain):
+    """Move a queued no-tool continuation into this execution's user text."""
+    from app.micro_research_session import MAX_STATE_BYTES, _encode, _public_info
+    from app.time_semantics import format_utc_storage
+    session = domain.get('session') or {}
+    raw = session.get('state')
+    if not raw:
+        return ''
+    state = json.loads(raw) if isinstance(raw, str) else dict(raw)
+    notice = state.get('pending_silence')
+    if not isinstance(notice, str) or not notice:
+        return ''
+    state['pending_silence'] = None
+    conn.execute('UPDATE micro_research_session SET state=?,public_info=?,updated_at=? WHERE run_id=? AND user_id=? AND epoch=?',
+                 (_encode(state, MAX_STATE_BYTES), _public_info(state), format_utc_storage(), domain['micro_run_id'], domain['user_id'], domain['domain_epoch']))
+    return notice
+
+
 class MicroAppBuilder:
     def __init__(self,gateway,engine,*,domain=None,model_selector=select_model):
         self.gateway,self.engine=gateway,engine
@@ -111,6 +129,8 @@ class MicroAppBuilder:
             text='Original brief:\n'+str(domain['app']['prompt'])+'\n\n'+('Modification request:\n' if domain['mode']=='continue' else 'Build request:\n')+domain['prompt']
             text+=source_hints_text((domain.get('progress') or [{}])[0].get('source_hints'))
             text,attachments=_reference_attachments(self.gateway,ctrl,domain,text,model['supports_images'])
+            if notice:=_silence_notice(conn,domain):
+                text+='\n\n'+notice
             bodies={'input':{'origin':'microapp_build','text':text,'attachment_refs':attachments,'history_seed_ref':None},
                 'plan':plan_projection(plan),'capabilities':caps,'policy':{'strategy_version':'invstbot_microapp_v1','instruction_ref':blob,'approval_policy_ref':'microapp_no_external_writes_v1','response_policy_ref':'microapp_private_candidate_v1'},
                 'limits':names,'model_binding':model}
