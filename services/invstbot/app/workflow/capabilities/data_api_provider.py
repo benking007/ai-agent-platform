@@ -66,6 +66,25 @@ def iter_data_api_capabilities() -> list[Capability]:
                     extra_note=record,
                 )
             )
+    from ..open_reads import DAILY_PATH, REALTIME_PATH, is_open_workflow_path
+    from ..open_same_name import ROUTES
+
+    open_paths = [DAILY_PATH, REALTIME_PATH]
+    open_paths.extend(
+        f"/v1/datasets/{route.dataset_id}/rows" for route in ROUTES.values()
+    )
+    for path in open_paths:
+        if not is_open_workflow_path(path):
+            continue
+        items.append(
+            _data_api_capability(
+                path=path,
+                method="GET",
+                title=path,
+                inventory=inventory,
+                extra_note={"tags": ["open-financedb"]},
+            )
+        )
     return items
 
 

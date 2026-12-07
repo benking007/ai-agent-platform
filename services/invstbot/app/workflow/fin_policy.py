@@ -75,6 +75,13 @@ def fin_request_policy_violation(path: str, method: str = "GET") -> str | None:
     ``/api/../`` 归一化绕过与 cron/admin/纸面交易等写操作。
     """
     text = str(path or "").strip()
+    # 已核对的开放库只读路径不在 /api/v1/ 下。POST 和未核对的 /v1 路径仍然拒绝。
+    from .open_reads import is_open_workflow_path
+
+    if is_open_workflow_path(text):
+        if str(method or "GET").upper() != "GET":
+            return "post"
+        return None
     if not text.startswith(PATH_PREFIX):
         return "prefix"
     if fin_path_has_traversal(text):

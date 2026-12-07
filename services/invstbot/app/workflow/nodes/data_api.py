@@ -26,6 +26,7 @@ from ...factor_insight import (
 )
 from .. import fin_client
 from .. import fin_policy as _fin_policy
+from ..open_reads import legacy_fin_path, workflow_open_payload
 from .base import (
     MaterialOutcome,
     NodeHandler,
@@ -321,7 +322,15 @@ def _fetch(
     if method == "POST":
         coro: Any = fin_client.post_json(path, raw_params, timeout=timeout)
     else:
-        coro = fin_client.get_json(path, query, timeout=timeout)
+        opened = workflow_open_payload(path, raw_params)
+        if opened is not None:
+
+            async def _opened_payload() -> Any:
+                return opened
+
+            coro = _opened_payload()
+        else:
+            coro = fin_client.get_json(legacy_fin_path(path) or path, query, timeout=timeout)
     if timeout > 0:
         coro = asyncio.wait_for(coro, timeout=timeout)
     return run_coro(coro)
@@ -407,13 +416,13 @@ def collect_one(
                     retry = fin_client.post_json(
                         path, raw_params, query=query_params(merged), timeout=timeout
                     )
+                    if timeout > 0:
+                        retry = asyncio.wait_for(retry, timeout=timeout)
+                    payload = run_coro(retry)
                 else:
-                    retry = fin_client.get_json(
-                        path, query_params(merged), timeout=timeout
+                    payload = _fetch(
+                        "GET", path, merged, query_params(merged), timeout
                     )
-                if timeout > 0:
-                    retry = asyncio.wait_for(retry, timeout=timeout)
-                payload = run_coro(retry)
             except Exception as exc:  # noqa: BLE001 - hand unresolved data to analysis
                 missing.update(missing_params(exc))
                 payload = None
