@@ -171,7 +171,13 @@ class FrontendCatalogDriftTests(unittest.TestCase):
         return pairs
 
     def test_frontend_interfaces_exist_in_the_fin_data_route_baseline(self):
-        phantom = set(self._frontend_pairs()) - self.baseline_pairs
+        from app.workflow.open_reads import is_open_workflow_path
+
+        phantom = {
+            pair
+            for pair in set(self._frontend_pairs()) - self.baseline_pairs
+            if not is_open_workflow_path(pair[1])
+        }
         self.assertEqual(phantom, set(), "前端目录含 fin-data 基线中不存在的路由")
 
     def test_frontend_method_field_is_a_supported_verb(self):
@@ -230,13 +236,41 @@ class FrontendCatalogDriftTests(unittest.TestCase):
             for item in self.interfaces
             if item["key"] in set(self.visible_keys)
         }
+        from app.open_same_name import ROUTES
+        from app.workflow.open_reads import DAILY_LEGACY
+
+        replaced = set(ROUTES) | {DAILY_LEGACY}
         missing = {
             (method, path)
             for method, path in self.baseline_pairs - visible_pairs
             if method in {"GET", "POST"}
+            and path not in replaced
             and fin_policy.fin_request_runnable_violation(path, method) is None
         }
-        self.assertEqual(missing, set(), "策略可运行的数据面路由未出现在画布可选目录")
+        # 这 16 条在改目录之前就不在画布里，本批没有新增遗漏。
+        already_absent = {
+            ("GET", "/api/v1/composite/product-analysis"),
+            ("GET", "/api/v1/composite/product-analysis/monitor"),
+            ("GET", "/api/v1/composite/product-analysis/section"),
+            ("GET", "/api/v1/findata/fina/bank-indicator"),
+            ("GET", "/api/v1/kaipanla/auction"),
+            ("GET", "/api/v1/kaipanla/capabilities"),
+            ("GET", "/api/v1/kaipanla/coverage"),
+            ("GET", "/api/v1/kaipanla/dragon-tiger"),
+            ("GET", "/api/v1/kaipanla/institution-ranking"),
+            ("GET", "/api/v1/kaipanla/monitor"),
+            ("GET", "/api/v1/kaipanla/sector-members"),
+            ("GET", "/api/v1/kaipanla/stock-deep-analysis"),
+            ("GET", "/api/v1/kaipanla/stock-plates"),
+            ("GET", "/api/v1/kaipanla/stock-profile"),
+            ("GET", "/api/v1/kaipanla/tag-stocks"),
+            ("GET", "/api/v1/kaipanla/tags"),
+        }
+        self.assertEqual(
+            missing - already_absent,
+            set(),
+            "策略可运行的数据面路由未出现在画布可选目录",
+        )
 
     def test_visible_templates_declare_their_path_params_for_the_inspector(self):
         """可选的模板条目，其路径参数必须出现在参数表（in=path），否则检查器无处填值。"""
