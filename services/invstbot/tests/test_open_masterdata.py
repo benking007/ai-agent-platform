@@ -157,6 +157,76 @@ class OpenMasterdataTests(unittest.TestCase):
         self.assertNotIn("trade_date", payload["items"][0])
 
 
+class RoutedSameNameTests(unittest.TestCase):
+    def test_margin_keeps_integer_strings_and_drops_trade_date(self):
+        from app.open_same_name import open_read_or_none
+
+        client = _Pages(
+            [
+                _page(
+                    "margin",
+                    [{"trade_date": "20261204", "exchange_id": "SSE", "rzye": "100"}],
+                    None,
+                )
+            ]
+        )
+        payload = open_read_or_none(
+            "/api/v1/findata/flow/margin",
+            {"trade_date": "20261204", "limit": 1},
+            client=client,
+        )
+        self.assertIsNotNone(payload)
+        self.assertNotIn("trade_date", client.calls[0][1])
+        self.assertEqual(payload["items"][0]["rzye"], "100")
+        self.assertIsInstance(payload["items"][0]["rzye"], str)
+
+    def test_limit_exchange_and_auction_stay_unrouted(self):
+        from app.open_same_name import open_read_or_none
+
+        self.assertIsNone(
+            open_read_or_none(
+                "/api/v1/findata/stock/limit/list",
+                {"trade_date": "20261204", "exchange": "SH"},
+            )
+        )
+        self.assertIsNone(
+            open_read_or_none(
+                "/api/v1/findata/stock/auction/open",
+                {"ts_code": "600000.SH", "trade_date": "20261204"},
+            )
+        )
+        self.assertIsNone(
+            open_read_or_none(
+                "/api/v1/findata/fx/daily",
+                {"ts_code": "XAUUSD.FXCM", "limit": 1},
+            )
+        )
+
+    def test_limit_type_is_filtered_locally(self):
+        from app.open_same_name import open_read_or_none
+
+        client = _Pages(
+            [
+                _page(
+                    "limit_list_d",
+                    [
+                        {"trade_date": "20261204", "limit": "D", "close": "9.10"},
+                        {"trade_date": "20261204", "limit": "U", "close": "11.20"},
+                    ],
+                    None,
+                )
+            ]
+        )
+        payload = open_read_or_none(
+            "/api/v1/findata/stock/limit/list",
+            {"trade_date": "20261204", "limit_type": "U", "limit": 1},
+            client=client,
+        )
+        self.assertNotIn("limit_type", client.calls[0][1])
+        self.assertEqual(payload["items"][0]["close"], "11.20")
+        self.assertIsInstance(payload["items"][0]["close"], str)
+
+
 class SameNameReadTests(unittest.TestCase):
     def test_shibor_omits_code_and_keeps_decimal_strings(self):
         client = _Pages(
@@ -215,6 +285,39 @@ class OpenToolRoutingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(payload["items"][0]["close"], "10.50")
         self.assertIsInstance(payload["items"][0]["pe"], str)
         self.assertEqual(opened.call_args.kwargs["code"], "600000.SH")
+
+    async def test_margin_query_uses_open_rows(self):
+        from app import agent_tools as at
+
+        with patch(
+            "app.open_same_name.fetch_point",
+            return_value={"dataset_id": "margin", "items": [{"rzye": "100"}]},
+        ) as opened:
+            text = await at._h_fin_data_query(
+                {
+                    "path": "/api/v1/findata/flow/margin",
+                    "params": {"trade_date": "20261204", "limit": 1},
+                }
+            )
+        self.assertEqual(opened.call_args.args[0], "margin")
+        self.assertEqual(opened.call_args.kwargs["start"], "20261204")
+        self.assertIn("100", text)
+
+    async def test_auction_query_stays_on_fin_data(self):
+        from app import agent_tools as at
+
+        with patch.object(
+            at, "_fin_get", new=AsyncMock(return_value={"items": []})
+        ) as mocked:
+            await at._h_fin_data_query(
+                {
+                    "path": "/api/v1/findata/stock/auction/open",
+                    "params": {"ts_code": "600000.SH", "trade_date": "20261204"},
+                }
+            )
+        self.assertEqual(
+            mocked.await_args.args[0], "/api/v1/findata/stock/auction/open"
+        )
 
     async def test_shibor_tool_uses_start_end(self):
         from app import agent_tools as at

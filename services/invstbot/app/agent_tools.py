@@ -3350,6 +3350,24 @@ async def _h_fin_data_query(args: dict) -> str:
     blocked = _reject_param_contract(path, parsed, tool="fin_data_query")
     if blocked is not None:
         return blocked
+    from .open_financedb import OpenFinanceDbError
+    from .open_same_name import open_read_or_none
+
+    try:
+        opened = await asyncio.to_thread(open_read_or_none, path, parsed)
+    except OpenFinanceDbError as exc:
+        return _fin_data_structured_error_text(
+            {
+                "ok": False,
+                "error": "open_financedb_error",
+                "status": exc.status or 502,
+                "message": str(exc),
+                "hint": "这条同名读取已改走开放库，没有退回 fin-data。",
+            }
+        )
+    if opened is not None:
+        payload = {"source": path, **opened} if isinstance(opened, dict) else opened
+        return _with_ignored_params_note(path, parsed, compact_json(payload))
     try:
         data = await _fin_get(path, parsed)
     except HTTPException as exc:

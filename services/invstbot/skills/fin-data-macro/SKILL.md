@@ -10,7 +10,7 @@ description: >-
 
 # fin-data-macro（中国宏观经济）
 
-采购经理指数点查已改走开放库 `cn_pmi`。没有 `month` 查询参数，窗口用 `start` 和 `end`（YYYYMM）。其余宏观表这一批没有单独点查工具，仍走 fin-data。
+采购经理指数、GDP、货币供应量和社融增量已改走开放库 `cn_pmi`、`cn_gdp`、`cn_m`、`sf_month`。CPI、PPI 的原始路径 `raw/cn_cpi`、`raw/cn_ppi` 也已改走开放库。没有 `month`、`quarter` 查询参数，窗口用 `start` 和 `end`。金额是字符串。`sf_month` 只有 `month`、`inc_month`、`inc_cumval`、`stk_endval`，没有贷款和债券分项。
 
 ## 何时使用
 
@@ -21,7 +21,6 @@ description: >-
 - 「过去一年 PMI 走势？」
 
 **不适用**：
-- CPI / PPI（Tushare 此组接口未单独提供，需另查官方接口或 OpenData）
 - 利率数据 → `fin-data-rate-money` 或 `fin-data-rate-bond`
 - 行业景气度 → `fin-data-index-sector`
 
@@ -128,8 +127,4 @@ curl "http://localhost:8000/api/v1/findata/macro/pmi?start_m=202601&end_m=202612
 
 ## 关于 CPI / PPI
 
-Tushare 在 reference 文档中没有单独的 CPI / PPI 接口（这两项国家统计局月度发布，且常被打包在月度宏观数据里）。如果用户问 CPI / PPI：
-- 建议提示走国家统计局官网 / OpenData 获取
-- 或：**若环境提供妙想 MCP 且 `mx_data` 工具存在则可用，否则略过**（东方财富妙想含 CPI/PPI 自然语言查询）
-
-未来 Tushare 上线独立 CPI / PPI 接口后，会补到本 skill。
+CPI 走 `GET /api/v1/findata/raw/cn_cpi`，PPI 走 `GET /api/v1/findata/raw/cn_ppi`。月份窗口用 `start_m` / `end_m`。CPI 列是 `month`、`nt_val`、`nt_yoy`、`nt_mom`、`town_*`、`cnt_*`。PPI 列是 `month`、`ppi_yoy`、`ppi_mom`、`ppi_accu` 以及生产资料和生活资料分项。这些数是字符串。
