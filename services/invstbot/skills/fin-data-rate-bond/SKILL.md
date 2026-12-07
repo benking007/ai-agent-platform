@@ -10,6 +10,8 @@ description: >-
 
 # fin-data-rate-bond（国债收益率·中美）
 
+中债收益率曲线点查已改走开放库 `yc_cb`。`curve_term` 不是查询参数，读出后按原值过滤，`yield` 保持字符串。美国国债曲线和组合看板仍走 fin-data。
+
 ## 何时使用
 
 - 「中国 10Y 国债收益率？」

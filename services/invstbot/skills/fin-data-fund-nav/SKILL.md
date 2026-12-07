@@ -9,7 +9,7 @@ description: >-
 
 # fin-data-fund-nav（公募基金净值与分红）
 
-基金净值已改走开放库 `GET /v1/datasets/fund_nav/rows`。日期列是 `nav_date`，不是 `trade_date`。`unit_nav` 和 `accum_nav` 是字符串。没有名为 `nav` 的字段。分红仍走 fin-data。
+基金净值已改走开放库 `GET /v1/datasets/fund_nav/rows`。日期列是 `nav_date`，不是 `trade_date`。`unit_nav` 和 `accum_nav` 是字符串。没有名为 `nav` 的字段。估算里的基金分红已改走 `fund_div`，`div_cash` 是小数字符串，`div_proc` 为「实施」才计入。技能里其余分红说明若没有对应代码路径，仍走 fin-data。
 
 ## 何时使用
 

@@ -10,6 +10,8 @@ description: >-
 
 # fin-data-rate-money（货币市场 + 民间借贷利率）
 
+Shibor 和 LPR 已改走开放库 `shibor`、`shibor_lpr`。没有 `date` 查询参数，窗口用 `start` 和 `end`。利率是字符串。Shibor 报价、Libor、Hibor、温州和广州民间借贷仍走 fin-data。
+
 ## 何时使用
 
 - 「今天 Shibor 隔夜 / 1 周 / 1 月 / 1 年期 多少？」

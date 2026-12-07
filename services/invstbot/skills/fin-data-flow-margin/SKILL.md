@@ -9,6 +9,8 @@ description: >-
 
 # fin-data-flow-margin（A 股·融资融券 + 转融资）
 
+融资融券汇总、明细和标的已改走开放库 `margin`、`margin_detail`、`margin_secs`。没有 `trade_date` 或 `exchange_id` 查询参数，单日用 `start`/`end`，交易所在读出后按原值过滤。余额是整数字符串。转融资 `slb_len` 在线窗口没有行，技能里的 `rate`/`amount` 也对不上公开字段，仍走 fin-data。
+
 ## 何时使用
 
 - 「沪深两市当前融资融券余额？」
