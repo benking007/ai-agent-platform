@@ -98,15 +98,40 @@ def quote(
     market: str = "A",
     *,
     client: FinDataClient | None = None,
+    open_client: Any = None,
 ) -> dict[str, Any]:
     """最新报价。
 
-    A 股：``GET /api/v1/realtime/quotes``（腾讯 qt.gtimg.cn，免 key）。
-    港股 / 美股：``GET /api/v1/web/quote``（Google/Yahoo/yfinance hybrid）。
-    返回 ``{symbol,name,last,prev_close,change,change_percent,time,source}``。
+    A 股个股：开放库 ``GET /v1/realtime/rt_k``。``last`` 取 ``close`` 的原值。
+    涨跌额、涨跌幅源里没有，返回空，不用 0。指数、港股、美股仍走 fin-data。
     """
     http = _client(client)
     mkt = (market or "A").upper()
+    if mkt in {"A", "CN"}:
+        from ..a_share_open import a_share_equity_open_code, fetch_realtime_quotes
+
+        if a_share_equity_open_code(symbol):
+            result = fetch_realtime_quotes([symbol], client=open_client)
+            item = (result.get("items") or [None])[0]
+            if result.get("partial") or not isinstance(item, dict):
+                raise DataError(
+                    "open realtime incomplete",
+                    source="open_financedb:rt_k",
+                )
+            return {
+                "symbol": item.get("symbol") or tencent_symbol(symbol, "A"),
+                "name": item.get("name"),
+                "last": item.get("close"),
+                "prev_close": item.get("pre_close"),
+                "change": None,
+                "change_percent": None,
+                "time": item.get("time"),
+                "source": "open_financedb:rt_k",
+                "close": item.get("close"),
+                "last_from": "close",
+                "stale": item.get("stale"),
+                "unavailable_fields": item.get("unavailable_fields"),
+            }
     if mkt in {"A", "CN", "INDEX"}:
         tencent = tencent_symbol(symbol, "A")
         payload = http.get(
@@ -170,17 +195,45 @@ def kline(
     days: int = 250,
     *,
     client: FinDataClient | None = None,
+    open_client: Any = None,
 ) -> list[dict[str, Any]]:
     """日 K。返回 ``[{date,open,high,low,close,volume}]``，按日期升序。
 
-    A：``GET /api/v1/findata/stock/quote/daily``（不复权；优先 mirror_a_daily）。
-    港：``GET /api/v1/findata/hk/quote/daily``（hk_daily 1 次/分钟，走镜像）。
-    美：``GET /api/v1/findata/us/quote/daily``。
+    A 股个股：开放库 ``GET /v1/datasets/daily/rows``，价格和成交量保持 JSON 字符串。
+    港：``GET /api/v1/findata/hk/quote/daily``。美：``GET /api/v1/findata/us/quote/daily``。
     """
     http = _client(client)
     mkt = (market or "A").upper()
     start, end = _date_window(int(days))
     limit = max(int(days), 1)
+    if mkt not in {"HK", "US"}:
+        from ..a_share_open import a_share_equity_open_code, fetch_daily_rows
+
+        if a_share_equity_open_code(symbol):
+            rows = fetch_daily_rows(
+                symbol,
+                start=start,
+                end=end,
+                limit=limit,
+                client=open_client,
+            )
+            mapped: list[dict[str, Any]] = []
+            for row in rows:
+                mapped.append(
+                    {
+                        "date": _norm_date(row.get("trade_date") or row.get("date")),
+                        "open": row.get("open"),
+                        "high": row.get("high"),
+                        "low": row.get("low"),
+                        "close": row.get("close"),
+                        "volume": row.get("vol")
+                        if row.get("vol") is not None
+                        else row.get("volume"),
+                    }
+                )
+            mapped = [row for row in mapped if row.get("date")]
+            mapped.sort(key=lambda row: row["date"] or "")
+            return mapped[-limit:]
     if mkt == "HK":
         path = "/api/v1/findata/hk/quote/daily"
         params = {

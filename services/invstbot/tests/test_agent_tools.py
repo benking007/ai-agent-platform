@@ -422,18 +422,30 @@ class TestHandlersLocal(unittest.IsolatedAsyncioTestCase):
 
     async def test_quote_mocked(self):
         fake = {
-            "source": "tencent",
-            "count": 1,
-            "items": [{"symbol": "sh600519", "name": "贵州茅台", "last": 1400.12}],
+            "source": "open_financedb:rt_k",
+            "partial": False,
+            "missing_codes": [],
+            "items": [
+                {
+                    "symbol": "sh600519",
+                    "name": "贵州茅台",
+                    "close": 1400.12,
+                    "last": 1400.12,
+                    "change": None,
+                    "change_percent": None,
+                }
+            ],
+            "unavailable_fields": {"change": "源没有该字段"},
         }
-        with patch.object(at, "_proxy_get", new=AsyncMock(return_value=fake)) as mocked:
+        with patch.object(
+            at, "_fetch_a_share_realtime", new=AsyncMock(return_value=fake)
+        ) as mocked:
             text = await invoke_tool("quote_a_realtime", {"symbol": "600519"})
         mocked.assert_awaited()
-        args, kwargs = mocked.call_args
-        self.assertEqual(args[0], "/api/v1/realtime/quotes")
-        self.assertIn("sh600519", args[1]["symbols"])
+        self.assertEqual(mocked.await_args.args[0], ["sh600519"])
         payload = json.loads(text)
         self.assertEqual(payload["items"][0]["name"], "贵州茅台")
+        self.assertIsNone(payload["items"][0]["change"])
 
     def test_security_normalizers_delegate_to_identity_resolver(self):
         self.assertEqual(at._a_rt("代码：600519"), "sh600519")
@@ -740,10 +752,9 @@ class TestHandlersLocal(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(json.loads(text)["source"], "google_finance")
 
     async def test_kline_daily_uses_tushare_stock_daily(self):
-        rows = [{"trade_date": "20260831", "close": 12.3}]
-        data = {"count": 1, "items": rows}
+        rows = [{"trade_date": "20260831", "close": "12.3", "open": "12.0"}]
         with patch.object(
-            at, "_fin_get", new=AsyncMock(return_value=data)
+            at, "_fetch_a_share_daily", new=AsyncMock(return_value=rows)
         ) as mocked:
             text = await invoke_tool(
                 "kline_a_daily",
@@ -756,18 +767,13 @@ class TestHandlersLocal(unittest.IsolatedAsyncioTestCase):
                 },
             )
 
-        mocked.assert_awaited_once_with(
-            "/api/v1/findata/stock/quote/daily",
-            {
-                "ts_code": "002155.SZ",
-                "start_date": "20260101",
-                "end_date": "20260831",
-                "limit": 120,
-            },
-        )
+        mocked.assert_awaited_once_with("002155", "20260101", "20260831", 120)
         payload = json.loads(text)
-        self.assertEqual(payload["source"], "tushare_stock_daily")
-        self.assertEqual(payload["source_path"], "/api/v1/findata/stock/quote/daily")
+        self.assertEqual(payload["source"], "open_financedb:daily")
+        self.assertEqual(payload["source_path"], "/v1/datasets/daily/rows")
+        self.assertEqual(payload["query"]["code"], "002155.SZ")
+        self.assertEqual(payload["decimal_json"], "string")
+        self.assertIsInstance(payload["rows"][0]["close"], str)
         self.assertEqual(payload["ts_code"], "002155.SZ")
         self.assertTrue(payload["available"])
         self.assertEqual(payload["requested_period"], "1d")
@@ -812,19 +818,20 @@ class TestHandlersLocal(unittest.IsolatedAsyncioTestCase):
         rows = [
             {
                 "trade_date": str(20260101 + index),
-                "open": index + 0.5,
-                "high": index + 1.5,
-                "low": index + 0.25,
-                "close": index + 1.0,
-                "vol": (index + 1) * 1000,
+                "ts_code": "600570.SH",
+                "open": str(index + 0.5),
+                "high": str(index + 1.5),
+                "low": str(index + 0.25),
+                "close": str(index + 1.0),
+                "vol": str((index + 1) * 1000),
                 "padding": "长字段" * 80,
             }
             for index in range(120)
         ]
         with patch.object(
             at,
-            "_fin_get",
-            new=AsyncMock(return_value={"count": 120, "items": rows}),
+            "_fetch_a_share_daily",
+            new=AsyncMock(return_value=rows),
         ):
             text = await invoke_tool(
                 "kline_a_daily",
@@ -840,6 +847,8 @@ class TestHandlersLocal(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(payload["symbol"], "600570.SH")
         self.assertEqual(payload["source_row_count"], 120)
         self.assertEqual(payload["moving_averages"]["ma20"], 110.5)
+        self.assertEqual(payload["moving_averages"]["derived_from"], "decimal strings")
+        self.assertIsInstance(payload["recent"][-1]["close"], str)
         self.assertNotIn("已截断", text)
 
     async def test_coarse_kline_periods_return_explicit_daily_resolution(self):
@@ -870,8 +879,8 @@ class TestHandlersLocal(unittest.IsolatedAsyncioTestCase):
     async def test_kline_daily_empty_returns_structured_degradation(self):
         with patch.object(
             at,
-            "_fin_get",
-            new=AsyncMock(return_value={"count": 0, "items": []}),
+            "_fetch_a_share_daily",
+            new=AsyncMock(return_value=[]),
         ) as mocked:
             text = await invoke_tool(
                 "kline_a_daily",
@@ -883,21 +892,18 @@ class TestHandlersLocal(unittest.IsolatedAsyncioTestCase):
             )
 
         self.assertEqual(mocked.await_count, 1)
-        self.assertEqual(
-            mocked.await_args_list[0].args[0], "/api/v1/findata/stock/quote/daily"
-        )
         payload = json.loads(text)
         self.assertFalse(payload["available"])
         self.assertTrue(payload["degraded"])
         self.assertEqual(payload["reason"], "daily_source_empty")
-        self.assertEqual(payload["source"], "tushare_stock_daily")
+        self.assertEqual(payload["source"], "open_financedb:daily")
         self.assertEqual(payload["rows"], [])
 
     async def test_kline_daily_error_returns_structured_degradation(self):
         with (
             patch.object(
                 at,
-                "_fin_get",
+                "_fetch_a_share_daily",
                 new=AsyncMock(side_effect=RuntimeError("upstream unavailable")),
             ) as mocked,
             patch.object(at.logger, "warning") as warning,
@@ -913,12 +919,12 @@ class TestHandlersLocal(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(mocked.await_count, 1)
         self.assertTrue(warning.called)
-        self.assertIn("tushare daily failed", str(warning.call_args))
+        self.assertIn("open_financedb:daily", str(warning.call_args))
         payload = json.loads(text)
         self.assertFalse(payload["available"])
         self.assertTrue(payload["degraded"])
         self.assertEqual(payload["reason"], "daily_source_unavailable")
-        self.assertEqual(payload["source"], "tushare_stock_daily")
+        self.assertEqual(payload["source"], "open_financedb:daily")
         self.assertEqual(payload["rows"], [])
 
     async def test_intraday_kline_degrades_without_calling_upstream(self):
@@ -938,9 +944,8 @@ class TestHandlersLocal(unittest.IsolatedAsyncioTestCase):
         expected_start = (
             date.fromisoformat(end_date) - timedelta(days=240)
         ).isoformat()
-        data = {"count": 1, "items": [{"trade_date": "20260831"}]}
         with patch.object(
-            at, "_fin_get", new=AsyncMock(return_value=data)
+            at, "_fetch_a_share_daily", new=AsyncMock(return_value=[{"trade_date": "20260831"}])
         ) as mocked:
             await invoke_tool(
                 "kline_a_daily",
@@ -948,16 +953,13 @@ class TestHandlersLocal(unittest.IsolatedAsyncioTestCase):
             )
 
         self.assertEqual(
-            mocked.await_args.args[0], "/api/v1/findata/stock/quote/daily"
-        )
-        self.assertEqual(
-            mocked.await_args.args[1],
-            {
-                "ts_code": "002155.SZ",
-                "start_date": expected_start.replace("-", ""),
-                "end_date": end_date.replace("-", ""),
-                "limit": 200,
-            },
+            mocked.await_args.args,
+            (
+                "002155",
+                expected_start.replace("-", ""),
+                end_date.replace("-", ""),
+                200,
+            ),
         )
 
     async def test_kline_daily_sh000001_uses_index_daily_not_xtick(self):

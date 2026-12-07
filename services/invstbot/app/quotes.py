@@ -11,8 +11,14 @@ from collections import OrderedDict
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Iterable
 
+from .a_share_open import (
+    a_share_equity_open_code,
+    fetch_daily_rows,
+    fetch_realtime_quotes,
+)
 from .asset_identity import get_asset_identity_resolver, resolve_asset_identity
 from .db import get_conn
+from .open_financedb import OpenFinanceDbError
 from .proxy import _proxy_get
 
 logger = logging.getLogger(__name__)
@@ -35,6 +41,10 @@ _TRANSIENT_QUOTE_CODES = {
 _LAST_GOOD_QUOTES: dict[str, dict] = {}
 _QUOTE_DEGRADED: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "myfund_quote_fetch_degraded",
+    default=False,
+)
+_QUOTE_PARTIAL: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "myfund_quote_fetch_partial",
     default=False,
 )
 
@@ -185,7 +195,28 @@ def quote_fetch_degraded() -> bool:
     return bool(_QUOTE_DEGRADED.get())
 
 
+def quote_fetch_partial() -> bool:
+    """本次 A 股实时是否有分批失败或 missing_codes。不能当成整批成功。"""
+    return bool(_QUOTE_PARTIAL.get())
+
+
+def _fetch_open_realtime(symbols: list[str]) -> dict:
+    return fetch_realtime_quotes(symbols)
+
+
+def _fetch_open_daily(symbol: str, start: str, end: str, limit: int = 250) -> list:
+    return fetch_daily_rows(symbol, start=start, end=end, limit=limit)
+
+
 def _is_transient_quote_error(exc: BaseException) -> bool:
+    if isinstance(exc, OpenFinanceDbError):
+        if exc.error_code == "missing_api_key":
+            return False
+        return (
+            exc.status in (429, 503)
+            or bool(exc.retry_after)
+            or str(exc).split(" ", 1)[0] in {"timeout", "unreachable"}
+        )
     if isinstance(exc, (TimeoutError, asyncio.TimeoutError)):
         return True
     detail = getattr(exc, "detail", None)
@@ -262,13 +293,24 @@ async def fetch_realtime_map(symbols: Iterable[str]) -> dict[str, dict]:
     if not parts:
         return {}
     _QUOTE_DEGRADED.set(False)
+    _QUOTE_PARTIAL.set(False)
+    a_share = [symbol for symbol in parts if a_share_equity_open_code(symbol)]
+    other = [symbol for symbol in parts if symbol not in a_share]
     last_exc: BaseException | None = None
     for attempt in range(1, _REALTIME_ATTEMPTS + 1):
         try:
-            payload = await _proxy_get(
-                "/api/v1/realtime/quotes", {"symbols": ",".join(parts)}
-            )
-            qmap = _index_quotes(payload)
+            qmap: dict[str, dict] = {}
+            partial = False
+            if a_share:
+                opened = await asyncio.to_thread(_fetch_open_realtime, a_share)
+                partial = bool(opened.get("partial") or opened.get("failed_batches"))
+                qmap.update(opened.get("items_by_symbol") or {})
+            if other:
+                payload = await _proxy_get(
+                    "/api/v1/realtime/quotes", {"symbols": ",".join(other)}
+                )
+                qmap.update(_index_quotes(payload))
+            _QUOTE_PARTIAL.set(partial)
             _remember_quotes(qmap)
             _QUOTE_DEGRADED.set(False)
             return qmap
@@ -463,6 +505,19 @@ async def _fetch_52w_uncached(symbol: str, kind: str) -> tuple[float | None, flo
         return max(closes), min(closes)
     if kind == "fund":
         return await _fetch_52w_etf_daily(symbol, start, end)
+    if kind == "stock" and a_share_equity_open_code(symbol):
+        try:
+            rows = await asyncio.to_thread(
+                _fetch_open_daily,
+                symbol,
+                start.strftime("%Y%m%d"),
+                end.strftime("%Y%m%d"),
+                250,
+            )
+        except Exception as exc:  # noqa: BLE001 - 上游失败不阻断实时价
+            logger.info("52w open daily skip %s: %s", symbol, exc)
+            return None, None
+        return _extrema_hl(rows)
     path = _52W_DAILY_PATHS.get(kind)
     if not path:
         return None, None
@@ -599,9 +654,19 @@ async def _refresh_quotes_inner(
         quote_rows.append(_row_from_quote(it, quote, high_52w, low_52w))
 
     # 短事务只包含 quote_cache 的幂等 upsert，不执行或等待任何外部请求。
+    partial = quote_fetch_partial()
+    if partial:
+        quote_rows = [row for row in quote_rows if row.get("price") is not None]
     with get_conn() as conn:
         for row in quote_rows:
             upsert_quote_row(conn, row)
+    if partial:
+        return {
+            "refreshed": len(quote_rows),
+            "failed": len(items) - len(quote_rows),
+            "partial": True,
+            "w52": w52_ok,
+        }
     return {"refreshed": len(items), "failed": 0, "w52": w52_ok}
 
 

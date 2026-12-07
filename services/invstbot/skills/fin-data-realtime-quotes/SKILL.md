@@ -18,7 +18,20 @@ description: 查询实时指数/个股行情（不落库，调腾讯接口）。
 
 ---
 
-## API（Base URL 以配置为准，默认 http://localhost:8000）
+## A 股个股已切到开放库
+
+A 股个股实时报价走 `GET /v1/realtime/rt_k`，基址是 `FINANCEDB_BASE_URL`（默认 `https://api.open.invstbot.com`），请求头 `X-API-Key`。代码用 `codes=600519.SH` 这种形式，单次最多 20 个。工具对外仍接受 `600519` / `sh600519`。
+
+在线响应对齐：
+
+- 有 `close`，没有 `last`。适配层把 `close` 的原值放到 `last`，不改变类型。这次在线样本里 `close` 是 JSON number。
+- 没有 `change`、`change_percent`、`market_cap`。这些字段是空，并带「源没有该字段」，不是 0。
+- 有 `stale`、`source_time`、`collected_at`。时间保持上游原文，不改时区。
+- `partial` 或 `missing_codes` 不能当成整批成功。
+
+指数、港股、美股、贵金属、外汇仍走下面的 fin-data `GET /api/v1/realtime/quotes`。
+
+## API（指数 / 港股 / 美股仍走 fin-data，默认 http://localhost:8000）
 
 ### `GET /api/v1/realtime/quotes`
 

@@ -30,9 +30,27 @@ description: >-
 
 ---
 
-## API（Base 默认 http://localhost:8000）
+## A 股日线已切到开放库
 
-### `GET /api/v1/findata/stock/quote/daily` — A 股日线（daily，**不复权**）
+A 股个股日线走 `GET /v1/datasets/daily/rows`。基址是 `FINANCEDB_BASE_URL`（默认 `https://api.open.invstbot.com`）。参数名是 `code`、`start`、`end`、`limit`，不是 `ts_code`、`start_date`、`end_date`。
+
+在线样本里 `open`、`high`、`low`、`close`、`pre_close`、`change`、`pct_chg`、`vol`、`amount` 都是 JSON 字符串。读取结果保持字符串，不要转成 float。`trade_date` 是 `YYYYMMDD` 字符串。第一页按交易日倒序。
+
+周线、月线、复权因子仍走下面的 fin-data 路径，这一批没有切。
+
+## API（周线 / 月线 / 复权因子仍走 fin-data，默认 http://localhost:8000）
+
+### `GET /v1/datasets/daily/rows` — A 股日线（不复权）
+
+| 参数 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `code` | string | ✅ | `600519.SH`。不要传 `ts_code` 或 `sh600519` |
+| `start` / `end` | string | ❌ | `YYYYMMDD` 或 `YYYY-MM-DD` |
+| `limit` | int | ❌ | 1–1000 |
+
+返回的价格和成交量是字符串。没有复权因子。
+
+### `GET /api/v1/findata/stock/quote/daily` — 仅周线/月线工具仍借这条日线，个股日线不要再打这里
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `ts_code` | string | ❌ | 股票代码，多只用逗号分隔 |

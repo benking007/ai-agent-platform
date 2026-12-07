@@ -289,12 +289,20 @@ class OpenFinanceDbTests(unittest.TestCase):
         source = (APP_DIR / "open_financedb.py").read_text(encoding="utf-8")
         self.assertNotIn("127.0.0.1", source)
         self.assertNotIn("8765", source)
-        for path in APP_DIR.rglob("*.py"):
-            if path.name == "open_financedb.py":
-                continue
-            text = path.read_text(encoding="utf-8")
-            self.assertNotIn("open_financedb", text, path.name)
-            self.assertNotIn("OpenFinanceDbClient", text, path.name)
+        adapter = (APP_DIR / "a_share_open.py").read_text(encoding="utf-8")
+        self.assertNotIn("127.0.0.1", adapter)
+        self.assertNotIn("8765", adapter)
+        stayed = (
+            "holdings.py",
+            "fund_estimate.py",
+            "instrument_detail.py",
+            "fund_lookthrough.py",
+            "factor_screen_tool.py",
+        )
+        for name in stayed:
+            text = (APP_DIR / name).read_text(encoding="utf-8")
+            self.assertNotIn("a_share_open", text, name)
+            self.assertNotIn("OpenFinanceDbClient", text, name)
         subprocess_env = (APP_DIR / "script_subprocess.py").read_text(encoding="utf-8")
         self.assertNotIn("FINANCEDB_API_KEY", subprocess_env)
 
