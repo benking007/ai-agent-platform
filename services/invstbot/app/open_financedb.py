@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """只读开放库客户端。
 
-只实现公开文档里的 GET。现有 fin-data 调用、skill 和已挂载路由都不导入本模块。
+只实现公开文档里的 GET。A 股日线和实时报价经 ``a_share_open`` 调用本模块，其它 fin-data 读取不导入它。
 密钥只从环境变量读取，不写入日志、异常文本或 ``repr``。
 """
 from __future__ import annotations

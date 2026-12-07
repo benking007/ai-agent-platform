@@ -7,7 +7,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -126,23 +126,21 @@ class Fetch52wFundTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((hi, lo), (1.8, 1.0))
 
     async def test_stock_52w_uses_tushare_stock_daily(self):
-        async def fake_get(path, params, timeout=15):
-            if _branded_http_suffix(path, "stock/quote/daily"):
-                self.assertEqual(params["ts_code"], "600519.SH")
-                return {
-                    "items": [
-                        {"high": 2.0, "low": 1.5},
-                        {"high": 2.5, "low": 1.2},
-                    ]
-                }
-            raise AssertionError(path)
+        def fake_daily(symbol, start, end, limit=250):
+            self.assertEqual(symbol, "600519")
+            self.assertNotIn("ts_code", symbol)
+            return [
+                {"high": "2.0", "low": "1.5"},
+                {"high": "2.5", "low": "1.2"},
+            ]
 
-        with patch("app.quotes._proxy_get", new=AsyncMock(side_effect=fake_get)) as mocked:
+        with (
+            patch("app.quotes._fetch_open_daily", new=fake_daily),
+            patch("app.quotes._proxy_get", new=AsyncMock()) as proxied,
+        ):
             hi, lo = await fetch_52w("600519", "stock")
         self.assertEqual((hi, lo), (2.5, 1.2))
-        self.assertTrue(mocked.await_args.args)
-        self.assertNotIn("xtick", mocked.await_args.args[0])
-        self.assertNotIn("kline-local", mocked.await_args.args[0])
+        proxied.assert_not_awaited()
 
     async def test_hk_52w_uses_tushare_hk_daily(self):
         async def fake_get(path, params, timeout=15):
@@ -255,63 +253,71 @@ class RealtimeQuoteRetryTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         clear_realtime_quote_memory()
 
+    def _open_quote(self, symbol: str, last):
+        key = symbol.lower()
+        return {
+            "items_by_symbol": {key: {"symbol": key, "last": last}},
+            "partial": False,
+            "failed_batches": [],
+        }
+
     async def test_transient_timeout_retries_then_hard_fails_without_cache(self):
-        proxy = AsyncMock(side_effect=_timeout())
+        opened = Mock(side_effect=_timeout())
         sleep = AsyncMock()
         with (
-            patch("app.quotes._proxy_get", new=proxy),
+            patch("app.quotes._fetch_open_realtime", new=opened),
             patch("app.quotes.asyncio.sleep", new=sleep),
             self.assertLogs("app.quotes", level="WARNING") as logs,
         ):
             with self.assertRaises(_Upstream):
                 await fetch_realtime_map(["sh600000"])
-        self.assertEqual(proxy.await_count, 2)
+        self.assertEqual(opened.call_count, 2)
         sleep.assert_awaited()
         self.assertFalse(quote_fetch_degraded())
         self.assertTrue(any("hard-fail" in line for line in logs.output))
 
     async def test_non_retryable_client_error_is_single_attempt(self):
-        proxy = AsyncMock(
+        opened = Mock(
             side_effect=_Upstream(400, {"retryable": False, "error_code": "bad_symbol"})
         )
         sleep = AsyncMock()
         with (
-            patch("app.quotes._proxy_get", new=proxy),
+            patch("app.quotes._fetch_open_realtime", new=opened),
             patch("app.quotes.asyncio.sleep", new=sleep),
         ):
             with self.assertRaises(_Upstream):
                 await fetch_realtime_map(["sh600000"])
-        self.assertEqual(proxy.await_count, 1)
+        self.assertEqual(opened.call_count, 1)
         sleep.assert_not_awaited()
 
     async def test_retry_then_success_does_not_degrade(self):
-        proxy = AsyncMock(
+        opened = Mock(
             side_effect=[
                 _timeout(),
-                {"items": [{"symbol": "sh600000", "last": 8}]},
+                self._open_quote("sh600000", 8),
             ]
         )
         with (
-            patch("app.quotes._proxy_get", new=proxy),
+            patch("app.quotes._fetch_open_realtime", new=opened),
             patch("app.quotes.asyncio.sleep", new=AsyncMock()),
         ):
             got = await fetch_realtime_map(["SH600000"])
         self.assertEqual(got["sh600000"]["last"], 8)
         self.assertFalse(quote_fetch_degraded())
-        self.assertEqual(proxy.await_count, 2)
+        self.assertEqual(opened.call_count, 2)
 
     async def test_exhausted_timeout_degrades_to_last_good_memory_cache(self):
         key = to_quote_symbol("600000", "stock", "CN")
-        proxy = AsyncMock(
+        proxy = Mock(
             side_effect=[
-                {"items": [{"symbol": key, "last": 11}]},
+                self._open_quote(key, 11),
                 _timeout(),
                 _timeout(),
             ]
         )
         upsert = MagicMock()
         with (
-            patch("app.quotes._proxy_get", new=proxy),
+            patch("app.quotes._fetch_open_realtime", new=proxy),
             patch("app.quotes.asyncio.sleep", new=AsyncMock()),
             patch("app.quotes.upsert_quote_row", new=upsert),
             patch("app.quotes.fetch_52w", new=AsyncMock(side_effect=AssertionError("52w"))),
@@ -330,7 +336,7 @@ class RealtimeQuoteRetryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(stats["w52"], 0)
         self.assertEqual(stats["degraded"], 1)
         upsert.assert_not_called()
-        self.assertEqual(proxy.await_count, 3)
+        self.assertEqual(proxy.call_count, 3)
         self.assertTrue(any("degraded to last good cache" in line for line in logs.output))
         self.assertTrue(any("skip quote_cache upsert" in line for line in logs.output))
 
@@ -361,9 +367,9 @@ class RealtimeQuoteRetryTests(unittest.IsolatedAsyncioTestCase):
                 return _Rows(self._rows)
 
         conn = _Conn([{"symbol": "600000"}])
-        proxy = AsyncMock(side_effect=RuntimeError("upstream down"))
+        proxy = Mock(side_effect=RuntimeError("upstream down"))
         with (
-            patch("app.quotes._proxy_get", new=proxy),
+            patch("app.quotes._fetch_open_realtime", new=proxy),
             patch("app.quotes.get_conn", return_value=conn),
         ):
             stats = await _refresh_quotes_inner(
@@ -374,7 +380,7 @@ class RealtimeQuoteRetryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             stats, {"refreshed": 0, "failed": 0, "degraded": 1, "w52": 0}
         )
-        self.assertEqual(proxy.await_count, 1)
+        self.assertEqual(proxy.call_count, 1)
         self.assertTrue(any("quote_cache" in sql for sql in conn.sql))
 
     async def test_refresh_hard_fails_when_no_cache_exists(self):
@@ -392,9 +398,9 @@ class RealtimeQuoteRetryTests(unittest.IsolatedAsyncioTestCase):
 
                 return _Rows()
 
-        proxy = AsyncMock(side_effect=RuntimeError("upstream down"))
+        proxy = Mock(side_effect=RuntimeError("upstream down"))
         with (
-            patch("app.quotes._proxy_get", new=proxy),
+            patch("app.quotes._fetch_open_realtime", new=proxy),
             patch("app.quotes.get_conn", return_value=_Conn()),
         ):
             stats = await _refresh_quotes_inner(

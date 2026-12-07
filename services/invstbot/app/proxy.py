@@ -530,7 +530,55 @@ async def quote_batch(
     parts = [p.strip() for p in cleaned.split(",") if p.strip()]
     if len(parts) > 80:
         raise HTTPException(status_code=400, detail="symbols 最多 80 个")
-    return await _proxy_get("/api/v1/realtime/quotes", {"symbols": ",".join(parts)})
+    from .a_share_open import (
+        UNAVAILABLE_REALTIME_FIELDS,
+        a_share_equity_open_code,
+        fetch_realtime_quotes,
+    )
+    from .open_financedb import OpenFinanceDbError
+
+    a_share = [part for part in parts if a_share_equity_open_code(part)]
+    other = [part for part in parts if part not in a_share]
+    opened: dict | None = None
+    if a_share:
+        try:
+            opened = await asyncio.to_thread(fetch_realtime_quotes, a_share)
+        except OpenFinanceDbError as exc:
+            opened = {
+                "items": [],
+                "partial": True,
+                "missing_codes": [],
+                "failed_batches": [
+                    {
+                        "codes": list(a_share),
+                        "status": exc.status,
+                        "error_code": exc.error_code,
+                    }
+                ],
+                "unavailable_fields": dict(UNAVAILABLE_REALTIME_FIELDS),
+                "source": "open_financedb:rt_k",
+            }
+    if opened is None:
+        return await _proxy_get("/api/v1/realtime/quotes", {"symbols": ",".join(other)})
+    other_payload = None
+    if other:
+        other_payload = await _proxy_get(
+            "/api/v1/realtime/quotes", {"symbols": ",".join(other)}
+        )
+    items = list(opened.get("items") or [])
+    if isinstance(other_payload, dict) and isinstance(other_payload.get("items"), list):
+        items.extend(other_payload["items"])
+    return {
+        "items": items,
+        "partial": bool(opened.get("partial") or opened.get("failed_batches")),
+        "missing_codes": opened.get("missing_codes") or [],
+        "failed_batches": opened.get("failed_batches") or [],
+        "source": "open_financedb:rt_k",
+        "other_source": "fin-data" if other else None,
+        "unavailable_fields": opened.get("unavailable_fields")
+        or dict(UNAVAILABLE_REALTIME_FIELDS),
+        "fin_data": other_payload,
+    }
 
 
 @router.get("/api/kline")
