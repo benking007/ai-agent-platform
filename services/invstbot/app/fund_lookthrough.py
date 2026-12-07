@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
 """自选基金穿透共享模块（sync）：三策略任务脚本共用。
 
-数据源只读：iFund :8003（detail + holdings）与 fin-data :8000
-（tushare fund/nav、fund/portfolio）。估算走 ``fund_estimate.estimate``
-的 ``asyncio.run`` 桥接。
+数据源只读：iFund（detail + holdings）与开放库 fund_nav、fund_portfolio。
+估算走 ``fund_estimate.estimate`` 的 ``asyncio.run`` 桥接。
+穿透加权时才把净值字符串解析成数。
 """
 from __future__ import annotations
 
@@ -234,40 +234,39 @@ def _position_of(
 
 
 def _nav_from_tushare(code: str, http: FinDataClient) -> tuple[float | None, str | None]:
+    """读开放库净值。加权计算才把字符串解析成数，读出来的行本身不改类型。"""
+    _ = http
+    from .open_financedb import OpenFinanceDbError
+    from .open_masterdata import fetch_point
+
     ts = to_of_code(code)
     try:
-        payload = http.get(
-            "/api/v1/findata/fund/nav",
-            {"ts_code": ts, "limit": 8},
-            source="/api/v1/findata/fund/nav",
-        )
-    except DataError as exc:
-        logger.info("tushare nav skip %s: %s", code, exc)
+        payload = fetch_point("fund_nav", code=ts, limit=8)
+    except OpenFinanceDbError as exc:
+        logger.info("open fund_nav skip %s: %s", code, exc)
         return None, None
-    rows = _rows(payload, "items")
-    if not rows:
+    rows = payload.get("items") if isinstance(payload, dict) else None
+    if not isinstance(rows, list) or not rows:
         return None, None
-    newest = max(
-        rows,
-        key=lambda r: str(r.get("nav_date") or r.get("end_date") or r.get("trade_date") or ""),
-    )
-    nav = _num(newest.get("unit_nav") or newest.get("nav"))
-    date = _norm_date(newest.get("nav_date") or newest.get("end_date") or newest.get("trade_date"))
+    newest = max(rows, key=lambda r: str(r.get("nav_date") or ""))
+    nav = _num(newest.get("unit_nav"))
+    date = _norm_date(newest.get("nav_date"))
     return nav, date
 
 
 def _portfolio_rows(code: str, http: FinDataClient) -> list[dict[str, Any]]:
+    _ = http
+    from .open_financedb import OpenFinanceDbError
+    from .open_masterdata import fetch_point
+
     ts = to_of_code(code)
     try:
-        payload = http.get(
-            "/api/v1/findata/fund/portfolio",
-            {"ts_code": ts, "limit": 80},
-            source="/api/v1/findata/fund/portfolio",
-        )
-    except DataError as exc:
-        logger.info("tushare portfolio skip %s: %s", code, exc)
+        payload = fetch_point("fund_portfolio", code=ts, limit=80)
+    except OpenFinanceDbError as exc:
+        logger.info("open fund_portfolio skip %s: %s", code, exc)
         return []
-    return _rows(payload, "items")
+    rows = payload.get("items") if isinstance(payload, dict) else None
+    return [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
 
 
 def load_profile(

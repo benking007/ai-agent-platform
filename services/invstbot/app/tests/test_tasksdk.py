@@ -241,29 +241,37 @@ class GoldBondFundTests(unittest.TestCase):
             def nav(self, code, limit=4):
                 raise DataError("http 401", source="/api/fund/000001/nav")
 
-        fake = FakeClient(
-            {
-                "/api/v1/findata/fund/nav": {
-                    "items": [
+        class FakeOpen:
+            def get_rows(self, dataset_id, **kwargs):
+                from app.open_financedb import DatasetRows
+
+                if dataset_id == "fund_nav":
+                    rows = [
                         {
                             "ts_code": "000001.OF",
                             "nav_date": "20260826",
-                            "unit_nav": 1.11,
-                            "accum_nav": 3.33,
+                            "unit_nav": "1.11",
+                            "accum_nav": "3.33",
                         }
                     ]
-                },
-                "/api/v1/findata/fund/basic": {
-                    "items": [{"ts_code": "000001.OF", "name": "华夏成长"}]
-                },
-            }
-        )
-        out = fund(nav="000001", client=fake, ifund=FailIfund())
+                else:
+                    rows = [{"ts_code": "000001.OF", "name": "华夏成长"}]
+                return DatasetRows(
+                    dataset_id=dataset_id,
+                    rows=rows,
+                    fields=[],
+                    next_cursor=None,
+                    page_count=1,
+                    raw={"rows": rows},
+                )
+
+        out = fund(nav="000001", client=FakeClient({}), ifund=FailIfund(), open_client=FakeOpen())
         self.assertEqual(out["code"], "000001")
         self.assertEqual(out["name"], "华夏成长")
-        self.assertEqual(out["nav"], 1.11)
-        self.assertEqual(out["acc_nav"], 3.33)
+        self.assertEqual(out["nav"], "1.11")
+        self.assertEqual(out["acc_nav"], "3.33")
         self.assertEqual(out["date"], "2026-08-26")
+        self.assertIsInstance(out["nav"], str)
 
 
 class AuxMappingTests(unittest.TestCase):
@@ -302,7 +310,33 @@ class AuxMappingTests(unittest.TestCase):
         self.assertEqual(news(client=fake)["count"], 1)
         self.assertEqual(announcements("sh600519", client=fake)["symbol"], "600519")
         self.assertEqual(research("600519.SH", client=fake)["total"], 1)
-        self.assertEqual(fundamentals("600519", client=fake)["roe"], 30.1)
+        class FakeOpen:
+            def get_rows(self, dataset_id, **kwargs):
+                from app.open_financedb import DatasetRows
+
+                self.code = kwargs.get("code")
+                rows = [
+                    {
+                        "ts_code": "600519.SH",
+                        "end_date": "20251231",
+                        "roe": "30.1",
+                        "roa": None,
+                    }
+                ]
+                return DatasetRows(
+                    dataset_id=dataset_id,
+                    rows=rows,
+                    fields=[],
+                    next_cursor=None,
+                    page_count=1,
+                    raw={"rows": rows},
+                )
+
+        opened = FakeOpen()
+        fundamental = fundamentals("600519", client=fake, open_client=opened)
+        self.assertEqual(fundamental["roe"], "30.1")
+        self.assertIsNone(fundamental["roa"])
+        self.assertEqual(opened.code, "600519.SH")
 
 
 class ErrorNormalizationTests(unittest.TestCase):

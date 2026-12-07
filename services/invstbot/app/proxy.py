@@ -17,6 +17,7 @@ stock dossier 走三层可用性策略（上游聚合端点内部子查询慢，
 from __future__ import annotations
 
 import asyncio
+import logging
 import re
 from collections.abc import Mapping
 from typing import Any
@@ -31,6 +32,7 @@ from .http_pool import LoopBoundPool
 from .dossier_identity import apply_master_display, apply_search_display, pick_master_row
 from .security_master import search_security_master
 
+logger = logging.getLogger(__name__)
 _INTRADAY_PERIODS = {"1", "5", "15", "30", "60"}
 _US_TICKER = re.compile(r"^[A-Za-z][A-Za-z0-9.\-]{0,15}$")
 _A_MARKETS = {"SH", "SZ", "BJ"}
@@ -899,17 +901,34 @@ async def _search_symbols_upstream(raw: str, limit: int):
     source = "tushare/stock/basic"
 
     if re.fullmatch(r"\d{6}", body):
-        suffixes = [".SH", ".SZ"]
-        if body.startswith(("4", "8")):
-            suffixes.append(".BJ")
-        for suffix in suffixes:
-            data = await _proxy_get(
-                "/api/v1/findata/stock/basic",
-                {"ts_code": f"{body}{suffix}", "limit": 1},
-            )
+        from .a_share_open import a_share_equity_open_code
+        from .open_financedb import OpenFinanceDbError
+        from .open_masterdata import fetch_point
+
+        open_code = a_share_equity_open_code(body)
+        if open_code:
+            try:
+                data = await asyncio.to_thread(
+                    fetch_point, "stock_basic", code=open_code, limit=1
+                )
+            except OpenFinanceDbError as exc:
+                logger.warning("open stock_basic search failed: %s", exc)
+                data = {"items": []}
             items.extend(_map_basic_items(data))
             if items:
-                break
+                source = "open_financedb/stock_basic"
+        else:
+            suffixes = [".SH", ".SZ"]
+            if body.startswith(("4", "8")):
+                suffixes.append(".BJ")
+            for suffix in suffixes:
+                data = await _proxy_get(
+                    "/api/v1/findata/stock/basic",
+                    {"ts_code": f"{body}{suffix}", "limit": 1},
+                )
+                items.extend(_map_basic_items(data))
+                if items:
+                    break
         if not items:
             items.extend(await _search_etf_by_code(body))
             if items:
@@ -1281,13 +1300,19 @@ async def fund_nav(
     ts_code: str = Query(..., min_length=1, max_length=32),
     limit: int = Query(5, ge=1, le=50),
 ):
-    """透传公募/场内基金净值。"""
-    data = await _proxy_get(
-        "/api/v1/findata/fund/nav", {"ts_code": ts_code, "limit": limit}
-    )
+    """公募基金净值。日期列是 nav_date，小数保持上游字符串。"""
+    from .open_financedb import OpenFinanceDbError
+    from .open_masterdata import fetch_point
+
+    try:
+        data = await asyncio.to_thread(
+            fetch_point, "fund_nav", code=ts_code, limit=limit
+        )
+    except OpenFinanceDbError as exc:
+        raise HTTPException(status_code=exc.status or 502, detail=str(exc)) from exc
     return {
         "ts_code": ts_code,
-        "source": "fin-data/api/v1/findata/fund/nav",
+        "source": "open_financedb/fund_nav",
         "data": data,
     }
 

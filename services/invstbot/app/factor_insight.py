@@ -89,7 +89,28 @@ DEFAULT_THRESHOLDS: dict[str, dict[str, float]] = {
 }
 
 
+_OPEN_FACTOR_PATHS = {
+    "/api/v1/findata/stock/daily-basic": "daily_basic",
+    "/api/v1/findata/fina/indicator": "fina_indicator",
+}
+
+
 async def _fetch_fin_data(path: str, params: dict[str, Any]) -> Any:
+    dataset_id = _OPEN_FACTOR_PATHS.get(path)
+    if dataset_id:
+        from .a_share_open import a_share_equity_open_code
+        from .open_masterdata import fetch_point
+
+        code = a_share_equity_open_code(str(params.get("ts_code") or ""))
+        if code:
+            limit = params.get("limit") or 20
+            try:
+                limit = int(limit)
+            except (TypeError, ValueError):
+                limit = 20
+            return await asyncio.to_thread(
+                fetch_point, dataset_id, code=code, limit=limit
+            )
     from .proxy import _proxy_get
 
     return await _proxy_get(path, params, timeout=None)

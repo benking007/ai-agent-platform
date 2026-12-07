@@ -9,6 +9,8 @@ description: >-
 
 # fin-data-fund-nav（公募基金净值与分红）
 
+基金净值已改走开放库 `GET /v1/datasets/fund_nav/rows`。日期列是 `nav_date`，不是 `trade_date`。`unit_nav` 和 `accum_nav` 是字符串。没有名为 `nav` 的字段。分红仍走 fin-data。
+
 ## 何时使用
 
 用户提到 **基金净值 / 单位净值 / 累计净值 / 分红 / 除息 / 派息**，例如：

@@ -10,6 +10,8 @@ description: >-
 
 # fin-data-stock-company（A 股·公司治理面）
 
+上市公司基本信息的精确代码已改走开放库 `GET /v1/datasets/stock_company/rows`。日期列是 `setup_date`。`reg_capital` 保持小数字符串。
+
 ## 何时使用
 
 用户问 **公司层面信息：基本信息 / 高管 / 公告**，例如：

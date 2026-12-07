@@ -10,6 +10,8 @@ description: >-
 
 # fin-data-stock-daily-basic（A 股·每日指标 / 股本 / 停复牌）
 
+A 股每日指标已改走开放库 `GET /v1/datasets/daily_basic/rows`。单日用 `start` 和 `end`，没有 `trade_date` 或 `period` 参数。`close`、`pe`、`total_mv` 是字符串，不转 float，也不改单位。股本和停复牌仍走 fin-data。
+
 ## 何时使用
 
 - 「贵州茅台当前 PE/PB？最新换手率？」
