@@ -460,19 +460,21 @@ class TestHandlersLocal(unittest.IsolatedAsyncioTestCase):
             if path == "/api/v1/findata/hk/basic":
                 self.assertEqual(params["ts_code"], "00700.HK")
                 return {"items": [{"ts_code": "00700.HK", "name": "腾讯控股"}]}
-            if path == "/api/v1/findata/stock/basic":
-                return {"items": []}
             raise AssertionError(path)
 
         with patch.object(
             at, "_identity_catalog_records", return_value=[]
-        ), patch.object(at, "_fin_get", new=AsyncMock(side_effect=fake_get)) as mocked:
+        ), patch.object(at, "_fin_get", new=AsyncMock(side_effect=fake_get)) as mocked, patch(
+            "app.open_masterdata.fetch_point", return_value={"items": []}
+        ) as opened:
             text = await invoke_tool("stock_search", {"q": "00700"})
 
         payload = json.loads(text)
         paths = [call.args[0] for call in mocked.await_args_list]
         self.assertIn("/api/v1/findata/hk/basic", paths)
-        self.assertIn("/api/v1/findata/stock/basic", paths)
+        self.assertNotIn("/api/v1/findata/stock/basic", paths)
+        self.assertEqual(opened.call_args.args[0], "stock_basic")
+        self.assertEqual(opened.call_args.kwargs["code"], "000700.SZ")
         self.assertEqual(payload["items"][0]["market"], "HK")
         self.assertEqual(payload["items"][0]["market_label"], "港股·港交所")
         self.assertNotEqual(payload["items"][0].get("asset_kind"), "equity")

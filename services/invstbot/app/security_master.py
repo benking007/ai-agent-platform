@@ -12,6 +12,8 @@ import ijson
 from . import config
 from .db import _is_mysql_conn, get_conn, table_columns
 from .fin_data_token import fin_data_headers
+from .open_financedb import OpenFinanceDbError
+from .open_masterdata import fetch_all_rows
 from .instrument_sync import (
     INSTRUMENTS_PATH,
     PAGE_LIMIT,
@@ -70,7 +72,7 @@ def _stream_items(client, path, params, headers=None):
             pass
 
 
-def _map_row(row, kind, now):
+def _map_row(row, kind, now, *, source=None):
     if not isinstance(row, dict):
         return None
     code = str(row.get("ts_code") or row.get("symbol") or "").strip().upper()
@@ -118,7 +120,7 @@ def _map_row(row, kind, now):
         or row.get("fullname_en")
         or (row.get("name") if row.get("cnname") else None)
     )
-    source = f"tushare/{kind}/basic"
+    source = source or f"tushare/{kind}/basic"
     return (
         symbol,
         code,
@@ -246,8 +248,53 @@ def _sync_from_instruments(client, conn, kinds, stats) -> None:
     stats["source"] = "core_instruments"
 
 
+def select_open_basic_rows(kind: str, rows: list) -> list:
+    """开放库不能按 list_status 或 market 查询，全量之后再滤。"""
+    selected = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        if kind == "stock" and str(row.get("list_status") or "").upper() in {"D", "P"}:
+            continue
+        if kind == "fund" and str(row.get("market") or "") != "E":
+            continue
+        selected.append(row)
+    return selected
+
+
+def _sync_open_basic(conn, kind, stats) -> None:
+    """A 股和场内基金主数据走开放库游标。半截结果不入库。"""
+    dataset_id = "stock_basic" if kind == "stock" else "fund_basic"
+    try:
+        rows = fetch_all_rows(dataset_id)
+    except OpenFinanceDbError as exc:
+        stats["errors"][kind] = str(exc)
+        logger.warning("open %s sync failed: %s", dataset_id, exc)
+        return
+    selected = select_open_basic_rows(kind, rows)
+    batch = []
+    source = f"open_financedb/{dataset_id}"
+    try:
+        for row in selected:
+            item = _map_row(row, kind, time.time(), source=source)
+            if item is None:
+                continue
+            batch.append(item)
+            if len(batch) == BATCH_SIZE:
+                _upsert_batch(conn, batch)
+                stats[kind] += len(batch)
+                batch.clear()
+        if batch:
+            _upsert_batch(conn, batch)
+            stats[kind] += len(batch)
+    except Exception as exc:  # noqa: BLE001 - isolate source failures
+        conn.rollback()
+        stats["errors"][kind] = str(exc)
+        logger.warning("security master sync failed for %s: %s", kind, exc)
+
+
 def _sync_from_tushare_basic(client, conn, kinds, stats) -> None:
-    """主表 API 不可用时的整段降级。语义仍是旧 */basic，不和主表结果混写。"""
+    """主表 API 不可用时的整段降级。A 股和基金走开放库，港股美股仍走 fin-data。"""
     headers = fin_data_headers() or None
     for kind, limit in (
         ("stock", 15000),
@@ -256,6 +303,9 @@ def _sync_from_tushare_basic(client, conn, kinds, stats) -> None:
         ("fund", 15000),
     ):
         if kinds is not None and kind not in kinds:
+            continue
+        if kind in {"stock", "fund"}:
+            _sync_open_basic(conn, kind, stats)
             continue
         path = f"/api/v1/findata/{kind}/basic"
         batch = []
@@ -266,14 +316,10 @@ def _sync_from_tushare_basic(client, conn, kinds, stats) -> None:
                 params = {"limit": limit}
                 if kind == "us":
                     params.update(offset=offset, page_limit=limit)
-                if kind == "fund":
-                    params.update(source="tushare", market="E")
-                    if offset:
-                        params["offset"] = offset
                 count = 0
                 for row in _stream_items(client, path, params, headers=headers):
                     count += 1
-                    if kind in {"us", "fund"} and count == 1 and isinstance(row, dict):
+                    if kind == "us" and count == 1 and isinstance(row, dict):
                         first = row.get("ts_code") or row.get("symbol")
                         if first and offset and first == previous_first:
                             raise ValueError(f"{kind}/basic ignored pagination offset")
@@ -290,7 +336,7 @@ def _sync_from_tushare_basic(client, conn, kinds, stats) -> None:
                     _upsert_batch(conn, batch)
                     stats[kind] += len(batch)
                     batch.clear()
-                if kind not in {"us", "fund"} or count < limit:
+                if kind != "us" or count < limit:
                     break
                 offset += count
         except Exception as exc:  # noqa: BLE001 - isolate source failures

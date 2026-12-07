@@ -39,43 +39,39 @@ class CatalogFundTests(unittest.TestCase):
         self.assertIsNone(catalog.map_fund({"ts_code": "000001.OF"}))
 
     def test_full_page_continues_and_deduplicates(self):
-        first = [{"ts_code": f"{500000 + n}.SH"} for n in range(15000)]
-        with patch.object(
-            catalog,
-            "_fetch",
-            side_effect=[first, [first[-1], {"ts_code": "160001.SZ"}]],
-        ) as fetch:
-            rows = catalog._fetch_listed_funds(None)
-        self.assertEqual(len(rows), 15001)
-        self.assertEqual(
-            fetch.call_args_list[0].args[2],
-            {"source": "tushare", "market": "E", "limit": 15000},
-        )
-        self.assertEqual(fetch.call_args_list[1].args[2]["offset"], 15000)
+        rows = [
+            {"ts_code": f"{500000 + n}.SH", "market": "E", "status": "L"}
+            for n in range(1001)
+        ]
+        rows.append({"ts_code": "000001.OF", "market": "O", "status": "L"})
+        rows.append({"ts_code": "510000.SH", "market": "E", "status": "D"})
+        with patch.object(catalog, "fetch_all_rows", return_value=rows) as fetch:
+            listed = catalog._fetch_listed_funds(None)
+        fetch.assert_called_once_with("fund_basic")
+        self.assertEqual(len(listed), 1001)
+        self.assertTrue(all(row["market"] == "E" for row in listed))
 
     def test_failed_or_repeated_page_aborts(self):
-        first = [{"ts_code": "501018.SH"}] * 15000
-        for pages in ([first, None], [first, first]):
-            with (
-                patch.object(catalog, "_fetch", side_effect=pages),
-                self.assertRaises(RuntimeError),
-            ):
-                catalog._fetch_listed_funds(None)
+        from app.open_financedb import OpenFinanceDbError
+
+        with (
+            patch.object(
+                catalog,
+                "fetch_all_rows",
+                side_effect=OpenFinanceDbError("cursor expired", error_code="cursor_conflict"),
+            ),
+            self.assertRaises(RuntimeError),
+        ):
+            catalog._fetch_listed_funds(None)
 
     def test_old_route_ifund_response_is_rejected(self):
-        client = httpx.Client(
-            transport=httpx.MockTransport(
-                lambda _: httpx.Response(
-                    200,
-                    json={
-                        "items": [{"ts_code": "000001.OF"}],
-                        "meta": {"source": "ifund"},
-                    },
-                )
-            )
-        )
-        with client, self.assertRaises(RuntimeError):
-            catalog._fetch_listed_funds(client)
+        rows = [
+            {"ts_code": "000001.OF", "market": "O", "status": "L"},
+            {"ts_code": "501018.SH", "market": "E", "status": "L"},
+        ]
+        with patch.object(catalog, "fetch_all_rows", return_value=rows):
+            listed = catalog._fetch_listed_funds(None)
+        self.assertEqual([row["ts_code"] for row in listed], ["501018.SH"])
 
     def test_upsert_preserves_other_families_and_existing_ids(self):
         conn = sqlite3.connect(":memory:")

@@ -11,6 +11,8 @@ description: >-
 
 # fin-data-fina-event（A 股·分红 / 限售解禁 / 回购 / 股权质押）
 
+分红、限售解禁、回购已改走开放库 `dividend`、`share_float`、`repurchase`。日期列是 `ann_date`。某个代码没有行只表示没有记录。股权质押仍走 fin-data。
+
 ## 何时使用
 
 - 「茅台 2025 年分红派息多少？除权除息日？」

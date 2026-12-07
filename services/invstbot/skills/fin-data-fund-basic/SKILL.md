@@ -10,6 +10,8 @@ description: >-
 
 # fin-data-fund-basic（公募基金基础数据）
 
+基金列表的精确代码和全量游标已改走开放库 `GET /v1/datasets/fund_basic/rows`。没有 `market` 或 `source` 查询参数。`market=E` 表示场内，只能在拉全表后本地过滤。
+
 ## 何时使用
 
 用户提到 **公募基金 / 基金列表 / 基金公司 / 基金经理 / 基金份额**，例如：

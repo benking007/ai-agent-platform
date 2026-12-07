@@ -11,6 +11,8 @@ description: >-
 
 # fin-data-fina-indicator（A 股·财务指标 / 主营 / 业绩快报与预告）
 
+财务指标点查已改走开放库 `GET /v1/datasets/fina_indicator/rows`。没有 `period` 查询参数，日期列是 `end_date`。`roe` 等指标是字符串；`roa` 和 `grossprofit_margin` 可以为 null。主营、业绩快报和业绩预告仍走 fin-data。
+
 ## 何时使用
 
 - 「茅台 2025 年报 ROE / ROA / 毛利率？」

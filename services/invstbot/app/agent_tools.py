@@ -826,6 +826,39 @@ async def _fin_text(
     return compact_json(data, max_rows=max_rows)
 
 
+async def _open_master_text(
+    dataset_id: str,
+    *,
+    code: str,
+    start: str | None = None,
+    end: str | None = None,
+    limit: int = 20,
+    ignored: dict | None = None,
+    extra: dict | None = None,
+) -> str:
+    """主数据点查。行内小数保持上游类型。"""
+    from .open_financedb import OpenFinanceDbError
+    from .open_masterdata import fetch_point
+
+    try:
+        data = await asyncio.to_thread(
+            fetch_point,
+            dataset_id,
+            code=code,
+            start=start,
+            end=end,
+            limit=limit,
+            ignored=ignored,
+        )
+    except OpenFinanceDbError as exc:
+        return _err(f"查询失败: {exc}")
+    except Exception as exc:  # noqa: BLE001
+        return _err(f"查询失败: {exc}")
+    if extra and isinstance(data, dict):
+        data = {**extra, **data}
+    return compact_json(data, max_rows=limit)
+
+
 # ---------------------------------------------------------------------------
 # 代码归一
 # ---------------------------------------------------------------------------
@@ -1494,15 +1527,24 @@ async def _h_daily_basic(args: dict) -> str:
     limit_raw = _int(args, "limit", 5, 1, 60)
     if isinstance(limit_raw, str):
         return limit_raw
-    return await _fin_text(
-        "/api/v1/findata/stock/daily-basic",
-        {
-            "ts_code": ts_code,
-            "trade_date": _str(args, "trade_date") or None,
-            "limit": limit_raw,
-        },
-        max_rows=limit_raw,
-        extra={"source": "/api/v1/findata/stock/daily-basic"},
+    from .a_share_open import a_share_equity_open_code
+
+    open_code = a_share_equity_open_code(symbol) or a_share_equity_open_code(ts_code)
+    trade_date = _str(args, "trade_date") or None
+    if not open_code:
+        return await _fin_text(
+            "/api/v1/findata/stock/daily-basic",
+            {"ts_code": ts_code, "trade_date": trade_date, "limit": limit_raw},
+            max_rows=limit_raw,
+            extra={"source": "/api/v1/findata/stock/daily-basic"},
+        )
+    return await _open_master_text(
+        "daily_basic",
+        code=open_code,
+        start=trade_date,
+        end=trade_date,
+        limit=limit_raw,
+        extra={"symbol": symbol},
     )
 
 
@@ -1516,15 +1558,27 @@ async def _h_fina_indicator(args: dict) -> str:
     limit_raw = _int(args, "limit", 4, 1, 20)
     if isinstance(limit_raw, str):
         return limit_raw
+    from .a_share_open import a_share_equity_open_code
+
+    open_code = a_share_equity_open_code(symbol) or a_share_equity_open_code(ts_code)
     period = _str(args, "period")
-    params = {"ts_code": ts_code, "limit": limit_raw}
-    if period:
-        params["period"] = period
-    return await _fin_text(
-        "/api/v1/findata/fina/indicator",
-        params,
-        max_rows=limit_raw,
-        extra={"source": "/api/v1/findata/fina/indicator"},
+    if not open_code:
+        params = {"ts_code": ts_code, "limit": limit_raw}
+        if period:
+            params["period"] = period
+        return await _fin_text(
+            "/api/v1/findata/fina/indicator",
+            params,
+            max_rows=limit_raw,
+            extra={"source": "/api/v1/findata/fina/indicator"},
+        )
+    ignored = {"period": "源没有 period 查询参数，这次没有发送"} if period else None
+    return await _open_master_text(
+        "fina_indicator",
+        code=open_code,
+        limit=limit_raw,
+        ignored=ignored,
+        extra={"symbol": symbol},
     )
 
 
@@ -1549,11 +1603,24 @@ async def _h_fina_statement(args: dict) -> str:
     limit_raw = _int(args, "limit", 2, 1, 8)
     if isinstance(limit_raw, str):
         return limit_raw
-    return await _fin_text(
-        path,
-        {"ts_code": ts_code, "limit": limit_raw, "period": _str(args, "period") or None},
-        max_rows=limit_raw,
-        extra={"source": path, "statement": kind},
+    from .a_share_open import a_share_equity_open_code
+
+    open_code = a_share_equity_open_code(symbol) or a_share_equity_open_code(ts_code)
+    period = _str(args, "period") or None
+    if not open_code:
+        return await _fin_text(
+            path,
+            {"ts_code": ts_code, "limit": limit_raw, "period": period},
+            max_rows=limit_raw,
+            extra={"source": path, "statement": kind},
+        )
+    ignored = {"period": "源没有 period 查询参数，这次没有发送"} if period else None
+    return await _open_master_text(
+        kind,
+        code=open_code,
+        limit=limit_raw,
+        ignored=ignored,
+        extra={"statement": kind, "symbol": symbol},
     )
 
 
@@ -1970,11 +2037,24 @@ async def _h_corporate_events(args: dict) -> str:
     limit_raw = _int(args, "limit", 8, 1, 40)
     if isinstance(limit_raw, str):
         return limit_raw
-    return await _fin_text(
-        path,
-        {"ts_code": ts_code, "limit": limit_raw},
-        max_rows=limit_raw,
-        extra={"source": path, "event": kind},
+    from .a_share_open import a_share_equity_open_code
+
+    open_code = a_share_equity_open_code(symbol) or a_share_equity_open_code(ts_code)
+    if not open_code:
+        return await _fin_text(
+            path,
+            {"ts_code": ts_code, "limit": limit_raw},
+            max_rows=limit_raw,
+            extra={"source": path, "event": kind},
+        )
+    dataset_id = {"dividend": "dividend", "share-float": "share_float", "repurchase": "repurchase"}[
+        kind
+    ]
+    return await _open_master_text(
+        dataset_id,
+        code=open_code,
+        limit=limit_raw,
+        extra={"event": kind, "symbol": symbol},
     )
 
 
@@ -1995,11 +2075,11 @@ async def _h_fund_nav(args: dict) -> str:
     limit_raw = _int(args, "limit", 5, 1, 50)
     if isinstance(limit_raw, str):
         return limit_raw
-    return await _fin_text(
-        "/api/v1/findata/fund/nav",
-        {"ts_code": ts_code, "limit": limit_raw},
-        max_rows=limit_raw,
-        extra={"source": "/api/v1/findata/fund/nav"},
+    return await _open_master_text(
+        "fund_nav",
+        code=ts_code,
+        limit=limit_raw,
+        extra={"ts_code": ts_code},
     )
 
 
@@ -2008,11 +2088,15 @@ async def _h_fund_basic(args: dict) -> str:
     if not ts_code:
         return _err("缺少 ts_code：如 510300.SH / 000001.OF")
     market = _str(args, "market") or None
-    return await _fin_text(
-        "/api/v1/findata/fund/basic",
-        {"ts_code": ts_code, "market": market, "limit": 5},
-        max_rows=5,
-        extra={"source": "/api/v1/findata/fund/basic"},
+    ignored = (
+        {"market": "源没有 market 查询参数，这次没有发送"} if market else None
+    )
+    return await _open_master_text(
+        "fund_basic",
+        code=ts_code,
+        limit=5,
+        ignored=ignored,
+        extra={"ts_code": ts_code},
     )
 
 
@@ -2023,11 +2107,11 @@ async def _h_fund_portfolio(args: dict) -> str:
     limit_raw = _int(args, "limit", 15, 1, 80)
     if isinstance(limit_raw, str):
         return limit_raw
-    return await _fin_text(
-        "/api/v1/findata/fund/portfolio",
-        {"ts_code": ts_code, "limit": limit_raw},
-        max_rows=limit_raw,
-        extra={"source": "/api/v1/findata/fund/portfolio"},
+    return await _open_master_text(
+        "fund_portfolio",
+        code=ts_code,
+        limit=limit_raw,
+        extra={"ts_code": ts_code},
     )
 
 
@@ -2318,6 +2402,28 @@ async def _master_rows_for_query(query: str) -> list[dict[str, Any]]:
     return rows
 
 
+async def _search_basic_payload(identity: Any, ts_code: str, params: dict[str, Any]) -> Any:
+    """A 股 stock_basic 和场外 fund_basic 的精确代码改走开放库。名称、ETF、港美股仍走 fin-data。"""
+    path = identity.search_path or ""
+    from .a_share_open import a_share_equity_open_code
+    from .open_financedb import OpenFinanceDbError
+    from .open_masterdata import fetch_point
+
+    if path.endswith("/stock/basic"):
+        code = a_share_equity_open_code(ts_code)
+        if code:
+            try:
+                return await asyncio.to_thread(fetch_point, "stock_basic", code=code, limit=1)
+            except OpenFinanceDbError as exc:
+                raise RuntimeError(str(exc)) from exc
+    if path.endswith("/fund/basic") and identity.asset_kind == "fund":
+        try:
+            return await asyncio.to_thread(fetch_point, "fund_basic", code=ts_code, limit=1)
+        except OpenFinanceDbError as exc:
+            raise RuntimeError(str(exc)) from exc
+    return await _fin_get(path, params)
+
+
 async def _h_stock_search(args: dict) -> str:
     q = _str(args, "q") or _str(args, "name") or _str(args, "symbol")
     if not q:
@@ -2408,7 +2514,7 @@ async def _h_stock_search(args: dict) -> str:
         }:
             params["market"] = fund_market
         try:
-            data = await _fin_get(identity.search_path or "", params)
+            data = await _search_basic_payload(identity, ts_code, params)
         except Exception as exc:  # noqa: BLE001 - one market must not hide the others
             errors.append(f"{identity.market_label}: {exc}")
             continue

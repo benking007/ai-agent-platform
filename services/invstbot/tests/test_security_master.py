@@ -164,15 +164,33 @@ class SecurityMasterTests(unittest.TestCase):
                 self.assert_local_hit_skips_tushare(upstream, hits=count)
 
     def test_empty_catalog_triggers_background_and_falls_back(self):
-        with patch.object(
-            proxy,
-            "_proxy_get",
-            new_callable=AsyncMock,
-            return_value={"items": [{"ts_code": "600519.SH", "name": "贵州茅台"}]},
+        with (
+            patch.object(
+                proxy,
+                "_proxy_get",
+                new_callable=AsyncMock,
+                return_value={"items": []},
+            ),
+            patch(
+                "app.open_masterdata.fetch_point",
+                return_value={
+                    "items": [
+                        {
+                            "ts_code": "600519.SH",
+                            "symbol": "600519",
+                            "name": "贵州茅台",
+                            "market": "主板",
+                        }
+                    ]
+                },
+            ) as opened,
         ):
             data = self.client.get("/api/search?q=600519").json()
+        opened.assert_called()
+        self.assertEqual(opened.call_args.args[0], "stock_basic")
+        self.assertEqual(opened.call_args.kwargs["code"], "600519.SH")
         self.assertEqual(data["count"], 1)
-        self.assertEqual(data["source"], "tushare/stock/basic")
+        self.assertEqual(data["source"], "open_financedb/stock_basic")
         self.trigger.assert_called_once()
 
     def test_empty_catalog_and_unavailable_upstream_returns_empty_200(self):
@@ -474,28 +492,23 @@ class SecuritySyncTests(unittest.TestCase):
         def handler(request):
             if request.url.path.endswith("/instruments"):
                 return httpx.Response(404)
-            self.assertEqual(request.url.path, "/api/v1/findata/fund/basic")
-            self.assertEqual(
-                dict(request.url.params),
-                {"source": "tushare", "market": "E", "limit": "15000"},
-            )
-            return httpx.Response(
-                200,
-                json={
-                    "items": [
-                        {"ts_code": "501018.SH", "name": "南方原油", "status": "L"},
-                        {"ts_code": "510000.SH", "status": "D"},
-                        {"ts_code": "000001.OF"},
-                    ]
-                },
-            )
+            raise AssertionError(request.url.path)
 
+        rows = [
+            {"ts_code": "501018.SH", "name": "南方原油", "status": "L", "market": "E"},
+            {"ts_code": "510000.SH", "status": "D", "market": "E"},
+            {"ts_code": "000001.OF", "market": "O", "status": "L"},
+        ]
         with get_conn() as conn:
             client = httpx.Client(
                 transport=httpx.MockTransport(handler), base_url="http://test"
             )
-            with patch.object(master.httpx, "Client", return_value=client):
+            with (
+                patch.object(master.httpx, "Client", return_value=client),
+                patch.object(master, "fetch_all_rows", return_value=rows) as fetch,
+            ):
                 stats = master.sync_security_master(conn, kinds={"fund"})
+            fetch.assert_called_once_with("fund_basic")
             self.assertEqual(stats["source"], "tushare_basic")
             self.assertEqual(stats["fund"], 1)
             row = dict(
@@ -503,7 +516,10 @@ class SecuritySyncTests(unittest.TestCase):
                     "SELECT asset_type, source FROM security_master WHERE ts_code='501018.SH'"
                 ).fetchone()
             )
-            self.assertEqual((row["asset_type"], row["source"]), ("fund", "tushare/fund/basic"))
+            self.assertEqual(
+                (row["asset_type"], row["source"]),
+                ("fund", "open_financedb/fund_basic"),
+            )
 
     def test_fund_paginates_after_full_page(self):
         offsets = []

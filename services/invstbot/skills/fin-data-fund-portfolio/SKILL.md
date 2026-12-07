@@ -9,6 +9,8 @@ description: >-
 
 # fin-data-fund-portfolio（基金持仓与因子）
 
+基金持仓已改走开放库 `GET /v1/datasets/fund_portfolio/rows`。日期列是 `end_date`。`amount` 是整数字符串，市值和占比是小数字符串。基金因子仍走 fin-data。
+
 ## 何时使用
 
 用户提到 **基金持仓 / 重仓股 / 季报持仓 / 基金技术因子 / 场内基金量化指标**，例如：
