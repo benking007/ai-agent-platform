@@ -236,10 +236,11 @@ class FrontendCatalogDriftTests(unittest.TestCase):
             for item in self.interfaces
             if item["key"] in set(self.visible_keys)
         }
+        from app.open_cutover import legacy_paths
         from app.open_same_name import ROUTES
         from app.workflow.open_reads import DAILY_LEGACY
 
-        replaced = set(ROUTES) | {DAILY_LEGACY}
+        replaced = set(ROUTES) | {DAILY_LEGACY} | set(legacy_paths())
         missing = {
             (method, path)
             for method, path in self.baseline_pairs - visible_pairs

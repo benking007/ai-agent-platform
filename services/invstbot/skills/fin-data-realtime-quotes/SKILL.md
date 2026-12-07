@@ -2,6 +2,8 @@
 name: fin-data-realtime-quotes
 description: 查询实时指数/个股行情（不落库，调腾讯接口）。当用户问「现在多少点」「某只股票当前价格」「大盘怎么样」时使用。需本机 fin-data 服务已启动。**API 根地址**：默认 http://localhost:8000，可通过环境变量 FIN_DATA_BASE_URL 配置。
 ---
+> 已对上的读请求按开放库在线样本字段返回，小数保持上游原类型。公开库还没有的路径临时仍读 fin-data，标成待金融库纳入，入口保留。
+
 
 # fin-data-realtime-quotes（实时行情）
 

@@ -2,6 +2,8 @@
 name: fin-data-pool
 description: 查询本地金融数据库中的选股通全池子（xuangubao_pool）。当用户问昨日涨停、炸板、强势股、跌停、新股次新、按池类型+日期看列表或按关键词搜时使用。需本机 fin-data 服务已启动。**API 根地址**：默认 http://localhost:8000，可通过环境变量 FIN_DATA_BASE_URL 配置。
 ---
+> 已对上的读请求按开放库在线样本字段返回，小数保持上游原类型。公开库还没有的路径临时仍读 fin-data，标成待金融库纳入，入口保留。
+
 
 # fin-data-pool（选股通全/涨停池）
 

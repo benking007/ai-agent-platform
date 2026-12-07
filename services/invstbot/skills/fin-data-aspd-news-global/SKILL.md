@@ -2,6 +2,8 @@
 name: fin-data-aspd-news-global
 description: 查询东方财富 7×24 全球财经资讯（np-weblist API），返回最新 N 条新闻的标题 + 摘要 + 时间。**用于替代已下线的财联社快讯 cls.cn**（V3.2 起 cls.cn 旧 API 全面 404）。当用户问「最近全球财经发生了什么」「现在有什么大新闻」「今天财经头条」时使用。fin-data 服务内置防封节流（≥1s/请求）。**API 根地址**：默认 http://localhost:8000，可通过环境变量 FIN_DATA_BASE_URL 配置。
 ---
+> 已对上的读请求按开放库在线样本字段返回，小数保持上游原类型。公开库还没有的路径临时仍读 fin-data，标成待金融库纳入，入口保留。
+
 
 # fin-data-aspd-news-global（东财全球财经资讯 7×24）
 
@@ -14,7 +16,7 @@ description: 查询东方财富 7×24 全球财经资讯（np-weblist API），�
 
 ## API
 
-### `GET /api/v1/aspd/news/global`
+### `GET /v1/datasets/news/rows`
 
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|

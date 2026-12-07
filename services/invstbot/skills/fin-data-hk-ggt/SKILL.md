@@ -6,6 +6,8 @@ description: >-
   需本机 fin-data 服务已启动。**API 根地址**：默认 http://localhost:8000，
   可通过环境变量 FIN_DATA_BASE_URL 配置。
 ---
+> 已对上的读请求按开放库在线样本字段返回，小数保持上游原类型。公开库还没有的路径临时仍读 fin-data，标成待金融库纳入，入口保留。
+
 
 # fin-data-hk-ggt（港股通·南向资金）
 
@@ -25,7 +27,7 @@ description: >-
 
 ## API（Base 默认 http://localhost:8000）
 
-### `GET /api/v1/findata/hk/ggt/top10` — 港股通十大成交股（ggt_top10）
+### `GET /v1/datasets/hsgt_top10/rows` — 港股通十大成交股（ggt_top10）
 参数（**ts_code 与 trade_date 二选一**）：`ts_code` / `trade_date` / `start_date` / `end_date` / `market_type`(2 港股通沪 / 4 港股通深)
 返回：`items[{ts_code, trade_date, name, rank, amount, net_amount, buy, sell, market_type}]`
 
@@ -68,10 +70,10 @@ description: >-
 
 ```bash
 # 20260430 港股通(沪) top10
-curl "http://localhost:8000/api/v1/findata/hk/ggt/top10?trade_date=20260430&market_type=2"
+curl "http://localhost:8000/v1/datasets/hsgt_top10/rows?trade_date=20260430&market_type=2"
 
 # 腾讯港股通成交历史
-curl "http://localhost:8000/api/v1/findata/hk/ggt/top10?ts_code=00700.HK&start_date=20260401&end_date=20260430"
+curl "http://localhost:8000/v1/datasets/hsgt_top10/rows?ts_code=00700.HK&start_date=20260401&end_date=20260430"
 
 # 4 月每日港股通净流入
 curl "http://localhost:8000/api/v1/findata/hk/ggt/daily?start_date=20260401&end_date=20260430"

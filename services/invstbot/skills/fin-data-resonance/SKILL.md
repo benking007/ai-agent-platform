@@ -8,6 +8,8 @@ description: >-
   经 fin-data 聚合层暴露。API 根地址默认 http://localhost:8000，可通过 FIN_DATA_BASE_URL
   配置。需本机 resonance.service 与 fin-data.service 均已启动。
 ---
+> 已对上的读请求按开放库在线样本字段返回，小数保持上游原类型。公开库还没有的路径临时仍读 fin-data，标成待金融库纳入，入口保留。
+
 
 # fin-data-resonance（国家队 ETF 五灯共振）
 

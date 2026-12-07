@@ -2,6 +2,8 @@
 name: fin-data-realtime-conditions
 description: 按形态/主题/行业/市值等条件做实时选股（调用实时条件选股服务，不落库）。当用户问箱体突破、老鸭头、MACD 金叉、主题或行业选股时使用。需本机 fin-data 服务已启动。**API 根地址**：默认 http://localhost:8000，可通过环境变量 FIN_DATA_BASE_URL 配置。
 ---
+> 已对上的读请求按开放库在线样本字段返回，小数保持上游原类型。公开库还没有的路径临时仍读 fin-data，标成待金融库纳入，入口保留。
+
 
 # fin-data-realtime-conditions（实时条件选股）
 

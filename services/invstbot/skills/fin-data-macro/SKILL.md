@@ -7,6 +7,8 @@ description: >-
   暂未单独提供**。数据源：Tushare HTTP。需本机 fin-data 服务已启动。
   **API 根地址**：默认 http://localhost:8000，可通过环境变量 FIN_DATA_BASE_URL 配置。
 ---
+> 已对上的读请求按开放库在线样本字段返回，小数保持上游原类型。公开库还没有的路径临时仍读 fin-data，标成待金融库纳入，入口保留。
+
 
 # fin-data-macro（中国宏观经济）
 
@@ -28,7 +30,7 @@ description: >-
 
 ## API（Base 默认 http://localhost:8000）
 
-### `GET /api/v1/findata/macro/gdp` — 国内生产总值（cn_gdp，**季度**）
+### `GET /v1/datasets/cn_gdp/rows` — 国内生产总值（cn_gdp，**季度**）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `q` | string | ❌ | 季度，如 `2025Q4` |
@@ -39,7 +41,7 @@ description: >-
 返回：`items[{quarter, gdp(亿元), gdp_yoy(同比%), pi(第一产业), pi_yoy, si(第二产业), si_yoy, ti(第三产业), ti_yoy}]`
 **注意**：用季度参数 `q`（YYYYQ_）而非月度 `m`。
 
-### `GET /api/v1/findata/macro/sf` — 社融增量（**sf_month**，月度）
+### `GET /v1/datasets/sf_month/rows` — 社融增量（**sf_month**，月度）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `m` | string | ❌ | 月份 YYYYMM，多个用逗号分隔 |
@@ -50,7 +52,7 @@ description: >-
 社融分项含：人民币贷款、外币贷款、委托贷款、信托贷款、未贴现承兑汇票、企业债券、政府债券、股票融资 等。
 **注意**：接口名是 `sf_month`，**不是 cn_sf**。
 
-### `GET /api/v1/findata/macro/m` — 货币供应量（cn_m，月度）
+### `GET /v1/datasets/cn_m/rows` — 货币供应量（cn_m，月度）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `m` | string | ❌ | 月份 YYYYMM，多个用逗号分隔 |
@@ -60,7 +62,7 @@ description: >-
 | `_constraint` | - | ✅ | `m` / `start_m` / `end_m` 至少给一个 |
 返回：`items[{month, m0(亿元), m0_yoy, m0_mom, m1, m1_yoy, m1_mom, m2, m2_yoy, m2_mom}]`
 
-### `GET /api/v1/findata/macro/pmi` — PMI 采购经理指数（cn_pmi，月度）
+### `GET /v1/datasets/cn_pmi/rows` — PMI 采购经理指数（cn_pmi，月度）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `m` | string | ❌ | 月份 YYYYMM，多个用逗号分隔 |
@@ -108,23 +110,23 @@ PMI > 50 表示**扩张**，< 50 表示**收缩**。
 
 ```bash
 # 2025 全年 GDP（4 季）
-curl "http://localhost:8000/api/v1/findata/macro/gdp?start_q=2025Q1&end_q=2025Q4"
+curl "http://localhost:8000/v1/datasets/cn_gdp/rows?start_q=2025Q1&end_q=2025Q4"
 
 # 4 月社融
-curl "http://localhost:8000/api/v1/findata/macro/sf?m=202604"
+curl "http://localhost:8000/v1/datasets/sf_month/rows?m=202604"
 
 # 4 月 M2
-curl "http://localhost:8000/api/v1/findata/macro/m?m=202604&fields=month,m0,m1,m2,m2_yoy"
+curl "http://localhost:8000/v1/datasets/cn_m/rows?m=202604&fields=month,m0,m1,m2,m2_yoy"
 
 # 4 月 PMI 主项
-curl "http://localhost:8000/api/v1/findata/macro/pmi?m=202604&fields=month,pmi020101,pmi020301,pmi020202"
+curl "http://localhost:8000/v1/datasets/cn_pmi/rows?m=202604&fields=month,pmi020101,pmi020301,pmi020202"
 
 # 2026 全年 PMI 走势（按月）
-curl "http://localhost:8000/api/v1/findata/macro/pmi?start_m=202601&end_m=202612"
+curl "http://localhost:8000/v1/datasets/cn_pmi/rows?start_m=202601&end_m=202612"
 ```
 
 ---
 
 ## 关于 CPI / PPI
 
-CPI 走 `GET /api/v1/findata/raw/cn_cpi`，PPI 走 `GET /api/v1/findata/raw/cn_ppi`。月份窗口用 `start_m` / `end_m`。CPI 列是 `month`、`nt_val`、`nt_yoy`、`nt_mom`、`town_*`、`cnt_*`。PPI 列是 `month`、`ppi_yoy`、`ppi_mom`、`ppi_accu` 以及生产资料和生活资料分项。这些数是字符串。
+CPI 走 `GET /v1/datasets/cn_cpi/rows`，PPI 走 `GET /v1/datasets/cn_ppi/rows`。月份窗口用 `start_m` / `end_m`。CPI 列是 `month`、`nt_val`、`nt_yoy`、`nt_mom`、`town_*`、`cnt_*`。PPI 列是 `month`、`ppi_yoy`、`ppi_mom`、`ppi_accu` 以及生产资料和生活资料分项。这些数是字符串。

@@ -73,9 +73,20 @@ class FinDataClient:
         *,
         source: str | None = None,
     ) -> Any:
-        url = f"{self.base_url}{path if path.startswith('/') else '/' + path}"
         src = source or path
         cleaned = {k: v for k, v in (params or {}).items() if v is not None}
+        text = path if str(path).startswith("/") else f"/{path}"
+        from ..open_cutover import try_read
+        from ..open_financedb import OpenFinanceDbError
+
+        try:
+            opened = try_read(text, cleaned)
+        except OpenFinanceDbError as exc:
+            raise DataError(str(exc), source=src, status=exc.status or 502) from exc
+        if opened is not None:
+            return opened
+        # 待金融库纳入：这条路径公开库还没有对应数据集，临时仍读 fin-data。
+        url = f"{self.base_url}{text}"
         try:
             resp = httpx.get(url, params=cleaned or None, timeout=self.timeout)
         except httpx.TimeoutException as exc:
@@ -90,7 +101,7 @@ class FinDataClient:
     def post(
         self, path: str, body: dict[str, Any], *, source: str | None = None
     ) -> Any:
-        """Read-only computation endpoint; scripts cannot post arbitrary mutations."""
+        """待金融库纳入：筛选执行仍提交 fin-data。开放库没有这个写接口。"""
         if path != "/api/v1/screen/execute":
             raise DataError("POST endpoint not allowed", source=path)
         try:

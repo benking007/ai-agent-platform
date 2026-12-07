@@ -7,6 +7,8 @@ description: >-
   需本机 fin-data 服务已启动。**API 根地址**：默认 http://localhost:8000，
   可通过环境变量 FIN_DATA_BASE_URL 配置。
 ---
+> 已对上的读请求按开放库在线样本字段返回，小数保持上游原类型。公开库还没有的路径临时仍读 fin-data，标成待金融库纳入，入口保留。
+
 
 # fin-data-fund-basic（公募基金基础数据）
 
@@ -27,7 +29,7 @@ description: >-
 
 ## API（Base 默认 http://localhost:8000）
 
-### `GET /api/v1/findata/fund/basic` — 基金列表（fund_basic）
+### `GET /v1/datasets/fund_basic/rows` — 基金列表（fund_basic）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `ts_code` | string | ❌ | 基金代码 |
@@ -37,14 +39,14 @@ description: >-
 | `limit` | int | ❌ | 返回条数上限，≤15000 |
 返回：`items[{ts_code, name, management, custodian, fund_type, found_date, due_date, list_date, ...}]`
 
-### `GET /api/v1/findata/fund/company` — 基金管理公司（fund_company）
+### `GET /v1/datasets/fund_company/rows` — 基金管理公司（fund_company）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `fields` | string | ❌ | 字段投影，逗号分隔 |
 | `limit` | int | ❌ | 返回条数上限 |
 返回：`items[{name, shortname, short_enname, province, city, address, phone, office, website, chairman, ...}]`
 
-### `GET /api/v1/findata/fund/manager` — 基金经理简历（fund_manager）
+### `GET /v1/datasets/fund_manager/rows` — 基金经理简历（fund_manager）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `ts_code` | string | ❌ | 基金代码，可逗号分隔多只 |
@@ -54,7 +56,7 @@ description: >-
 | `limit` | int | ❌ | 返回条数上限 |
 返回：`items[{ts_code, ann_date, name, gender, birth_year, edu, nationality, begin_date, ...}]`
 
-### `GET /api/v1/findata/fund/share` — 基金份额（fund_share）
+### `GET /v1/datasets/fund_share/rows` — 基金份额（fund_share）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `ts_code` | string | ❌ | 基金代码 |

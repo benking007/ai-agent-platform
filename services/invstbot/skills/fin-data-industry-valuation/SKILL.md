@@ -7,6 +7,8 @@ description: >-
   API + Tushare daily_basic/index_member_all。需本机 fin-data 服务已启动。
   API 根地址默认 http://localhost:8000，可通过 FIN_DATA_BASE_URL 配置。
 ---
+> 已对上的读请求按开放库在线样本字段返回，小数保持上游原类型。公开库还没有的路径临时仍读 fin-data，标成待金融库纳入，入口保留。
+
 
 # fin-data-industry-valuation（申万行业成分股级估值）
 

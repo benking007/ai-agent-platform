@@ -2,6 +2,8 @@
 name: fin-data-dashboard
 description: 金融三大看板（贵金属/债券/宏观）查询的**导引技能**——当用户问「贵金属看板」「债券看板」「宏观分析」「今天宏观怎么样」「债市/金市/宏观整体情况」「看板数据」等板块级问法，或不确定数据该走哪个 fin-data 技能时，先加载本技能路由到 fin-data-pm-dashboard / fin-data-bond-dashboard / fin-data-macro-dashboard 之一（或多板块交叉）。本技能不直接查库，只做路由与通用约定说明。
 ---
+> 已对上的读请求按开放库在线样本字段返回，小数保持上游原类型。公开库还没有的路径临时仍读 fin-data，标成待金融库纳入，入口保留。
+
 
 # fin-data-dashboard（三大看板导引）
 

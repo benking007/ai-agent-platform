@@ -135,14 +135,16 @@ def _num(value: Any) -> float | None:
 
 
 def _index_quotes(payload: Any) -> dict[str, dict]:
-    raw = payload.get("items") if isinstance(payload, dict) else None
+    raw = None
+    if isinstance(payload, dict):
+        raw = payload.get("rows") if isinstance(payload.get("rows"), list) else payload.get("items")
     if not isinstance(raw, list):
         return {}
     out: dict[str, dict] = {}
     for row in raw:
         if not isinstance(row, dict):
             continue
-        key = str(row.get("symbol") or "").strip().lower()
+        key = str(row.get("symbol") or row.get("ts_code") or "").strip().lower()
         if key:
             out[key] = row
     return out
@@ -306,10 +308,22 @@ async def fetch_realtime_map(symbols: Iterable[str]) -> dict[str, dict]:
                 partial = bool(opened.get("partial") or opened.get("failed_batches"))
                 qmap.update(opened.get("items_by_symbol") or {})
             if other:
-                payload = await _proxy_get(
-                    "/api/v1/realtime/quotes", {"symbols": ",".join(other)}
-                )
-                qmap.update(_index_quotes(payload))
+                from .open_cutover import partition_realtime, read_legacy
+
+                opened_symbols, pending = partition_realtime(other)
+                if opened_symbols:
+                    opened = await asyncio.to_thread(
+                        read_legacy,
+                        "/api/v1/realtime/quotes",
+                        {"symbols": ",".join(opened_symbols)},
+                    )
+                    qmap.update(_index_quotes(opened))
+                if pending:
+                    # 待金融库纳入：美股实时、外汇实时等公开库还没有对应实时表。
+                    payload = await _proxy_get(
+                        "/api/v1/realtime/quotes", {"symbols": ",".join(pending)}
+                    )
+                    qmap.update(_index_quotes(payload))
             _QUOTE_PARTIAL.set(partial)
             _remember_quotes(qmap)
             _QUOTE_DEGRADED.set(False)

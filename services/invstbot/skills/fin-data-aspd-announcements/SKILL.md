@@ -2,6 +2,8 @@
 name: fin-data-aspd-announcements
 description: 查询 A 股个股巨潮公告列表（标题 / 类型 / 日期 / 详情 URL）。数据源 cninfo.com.cn `hisAnnouncement` 接口（免 key），按股票真实 orgId 查询（首次拉一次官方映射表后模块级缓存）。**Tushare 公告接口 `anns_d` 是按日期批量、本接口按个股**——查个股近期公告用本 skill 更省请求。当用户问「茅台最近哪些公告」「688017 业绩说明会」「按标题关键词搜某股公告」时使用。**API 根地址**：默认 http://localhost:8000，可通过环境变量 FIN_DATA_BASE_URL 配置。
 ---
+> 已对上的读请求按开放库在线样本字段返回，小数保持上游原类型。公开库还没有的路径临时仍读 fin-data，标成待金融库纳入，入口保留。
+
 
 # fin-data-aspd-announcements（A 股巨潮公告，按个股）
 
@@ -15,7 +17,7 @@ description: 查询 A 股个股巨潮公告列表（标题 / 类型 / 日期 / �
 
 ## API
 
-### `GET /api/v1/aspd/announcements`
+### `GET /v1/datasets/anns_d/rows`
 
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|

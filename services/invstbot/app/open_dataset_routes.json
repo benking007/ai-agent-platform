@@ -1,0 +1,1448 @@
+{
+  "realtime": [
+    "rt_k",
+    "rt_etf_k",
+    "rt_idx_k",
+    "rt_sw_k",
+    "rt_hk_k",
+    "rt_cb_k",
+    "rt_etf_sz_iopv",
+    "rt_min",
+    "rt_etf_min",
+    "rt_idx_min",
+    "rt_fut_min"
+  ],
+  "legacy": {
+    "/api/v1/aspd/announcements": "anns_d",
+    "/api/v1/aspd/moneyflow/daily120": "moneyflow",
+    "/api/v1/aspd/news/global": "news",
+    "/api/v1/aspd/quote/realtime": "rt_k",
+    "/api/v1/aspd/research/reports": "research_report",
+    "/api/v1/findata/bond/otc-best-quote": "bc_bestotcqt",
+    "/api/v1/findata/bond/otc-quote": "bc_otcqt",
+    "/api/v1/findata/bond/repo": "repo_daily",
+    "/api/v1/findata/cb/basic": "cb_basic",
+    "/api/v1/findata/cb/call": "cb_call",
+    "/api/v1/findata/cb/daily": "cb_daily",
+    "/api/v1/findata/cb/factor": "cb_factor_pro",
+    "/api/v1/findata/cb/issue": "cb_issue",
+    "/api/v1/findata/cb/price-chg": "cb_price_chg",
+    "/api/v1/findata/cb/rate": "cb_rate",
+    "/api/v1/findata/cb/share": "cb_share",
+    "/api/v1/findata/etf/adj": "fund_adj",
+    "/api/v1/findata/etf/basic": "etf_basic",
+    "/api/v1/findata/etf/daily": "fund_daily",
+    "/api/v1/findata/etf/index": "etf_index",
+    "/api/v1/findata/etf/realtime": "rt_etf_k",
+    "/api/v1/findata/etf/share-size": "etf_share_size",
+    "/api/v1/findata/factor/list": "factor_list",
+    "/api/v1/findata/factor/list、/api/v1/findata/raw/factor_list": "factor_list",
+    "/api/v1/findata/factor/value": "factor_value",
+    "/api/v1/findata/factor/value、/api/v1/findata/raw/factor_value": "factor_value",
+    "/api/v1/findata/fina/audit": "fina_audit",
+    "/api/v1/findata/fina/balancesheet": "balancesheet",
+    "/api/v1/findata/fina/cashflow": "cashflow",
+    "/api/v1/findata/fina/disclosure-date": "disclosure_date",
+    "/api/v1/findata/fina/dividend": "dividend",
+    "/api/v1/findata/fina/express": "express",
+    "/api/v1/findata/fina/forecast": "forecast",
+    "/api/v1/findata/fina/holdernumber": "stk_holdernumber",
+    "/api/v1/findata/fina/income": "income",
+    "/api/v1/findata/fina/indicator": "fina_indicator",
+    "/api/v1/findata/fina/mainbz": "fina_mainbz",
+    "/api/v1/findata/fina/pledge-detail": "pledge_detail",
+    "/api/v1/findata/fina/pledge-stat": "pledge_stat",
+    "/api/v1/findata/fina/repurchase": "repurchase",
+    "/api/v1/findata/fina/share-float": "share_float",
+    "/api/v1/findata/flow/block-trade": "block_trade",
+    "/api/v1/findata/flow/hm-detail": "hm_detail",
+    "/api/v1/findata/flow/hsgt/list": "stock_hsgt",
+    "/api/v1/findata/flow/hsgt/top10": "hsgt_top10",
+    "/api/v1/findata/flow/margin": "margin",
+    "/api/v1/findata/flow/margin-detail": "margin_detail",
+    "/api/v1/findata/flow/margin-secs": "margin_secs",
+    "/api/v1/findata/flow/slb": "slb_sec",
+    "/api/v1/findata/flow/top-inst": "top_inst",
+    "/api/v1/findata/flow/top-list": "top_list",
+    "/api/v1/findata/fund/basic": "fund_basic",
+    "/api/v1/findata/fund/company": "fund_company",
+    "/api/v1/findata/fund/div": "fund_div",
+    "/api/v1/findata/fund/factor": "fund_factor_pro",
+    "/api/v1/findata/fund/manager": "fund_manager",
+    "/api/v1/findata/fund/nav": "fund_nav",
+    "/api/v1/findata/fund/portfolio": "fund_portfolio",
+    "/api/v1/findata/fund/share": "fund_share",
+    "/api/v1/findata/fut/basic": "fut_basic",
+    "/api/v1/findata/fut/daily": "fut_daily",
+    "/api/v1/findata/fut/holding": "fut_holding",
+    "/api/v1/findata/fut/limit": "ft_limit",
+    "/api/v1/findata/fut/mapping": "fut_mapping",
+    "/api/v1/findata/fut/settle": "fut_settle",
+    "/api/v1/findata/fut/weekly-detail": "fut_weekly_detail",
+    "/api/v1/findata/fut/weekly-monthly": "fut_weekly_monthly",
+    "/api/v1/findata/fut/wsr": "fut_wsr",
+    "/api/v1/findata/fx/basic": "fx_obasic",
+    "/api/v1/findata/fx/daily": "fx_daily",
+    "/api/v1/findata/hk/basic": "hk_basic",
+    "/api/v1/findata/hk/fina/balancesheet": "hk_balancesheet",
+    "/api/v1/findata/hk/fina/cashflow": "hk_cashflow",
+    "/api/v1/findata/hk/fina/income": "hk_income",
+    "/api/v1/findata/hk/fina/indicator": "hk_fina_indicator",
+    "/api/v1/findata/hk/ggt/top10": "hsgt_top10",
+    "/api/v1/findata/hk/quote/adj-factor": "hk_adjfactor",
+    "/api/v1/findata/hk/quote/daily": "hk_daily",
+    "/api/v1/findata/hk/quote/daily-adj": "hk_daily_adj",
+    "/api/v1/findata/hk/quote/realtime": "rt_hk_k",
+    "/api/v1/findata/hk/trade-cal": "hk_tradecal",
+    "/api/v1/findata/index/basic": "index_basic",
+    "/api/v1/findata/index/classify": "index_classify",
+    "/api/v1/findata/index/member/ci": "ci_index_member",
+    "/api/v1/findata/index/member/sw": "index_member_all",
+    "/api/v1/findata/index/quote/daily": "index_daily",
+    "/api/v1/findata/index/quote/factor": "idx_factor_pro",
+    "/api/v1/findata/index/quote/global": "index_global",
+    "/api/v1/findata/index/quote/monthly": "index_monthly",
+    "/api/v1/findata/index/quote/realtime": "rt_idx_k",
+    "/api/v1/findata/index/quote/weekly": "index_weekly",
+    "/api/v1/findata/index/sector/ci": "ci_daily",
+    "/api/v1/findata/index/sector/dc": "dc_daily",
+    "/api/v1/findata/index/sector/sw": "sw_daily",
+    "/api/v1/findata/index/sector/ths": "ths_daily",
+    "/api/v1/findata/index/weight": "index_weight",
+    "/api/v1/findata/macro/gdp": "cn_gdp",
+    "/api/v1/findata/macro/m": "cn_m",
+    "/api/v1/findata/macro/pmi": "cn_pmi",
+    "/api/v1/findata/macro/sf": "sf_month",
+    "/api/v1/findata/opt/basic": "opt_basic",
+    "/api/v1/findata/opt/daily": "opt_daily",
+    "/api/v1/findata/rate/guangzhou": "gz_index",
+    "/api/v1/findata/rate/hibor": "hibor",
+    "/api/v1/findata/rate/libor": "libor",
+    "/api/v1/findata/rate/lpr": "shibor_lpr",
+    "/api/v1/findata/rate/shibor": "shibor",
+    "/api/v1/findata/rate/shibor-quote": "shibor_quote",
+    "/api/v1/findata/rate/us-tbr": "us_tbr",
+    "/api/v1/findata/rate/us-tltr": "us_tltr",
+    "/api/v1/findata/rate/us-trltr": "us_trltr",
+    "/api/v1/findata/rate/us-trycr": "us_trycr",
+    "/api/v1/findata/rate/us-tycr": "us_tycr",
+    "/api/v1/findata/rate/wenzhou": "wz_index",
+    "/api/v1/findata/rate/yc-cb": "yc_cb",
+    "/api/v1/findata/raw/bak_basic": "stock_basic_history",
+    "/api/v1/findata/raw/bak_daily": "bak_daily",
+    "/api/v1/findata/raw/bond_blk": "bond_blk",
+    "/api/v1/findata/raw/bond_blk_detail": "bond_blk_detail",
+    "/api/v1/findata/raw/broker_recommend": "broker_recommend",
+    "/api/v1/findata/raw/bse_mapping": "bse_mapping",
+    "/api/v1/findata/raw/cb_rating": "cb_rating",
+    "/api/v1/findata/raw/cctv_news": "cctv_news",
+    "/api/v1/findata/raw/cn_cpi": "cn_cpi",
+    "/api/v1/findata/raw/cn_ppi": "cn_ppi",
+    "/api/v1/findata/raw/cn_schedule": "cn_schedule",
+    "/api/v1/findata/raw/daily_info": "daily_info",
+    "/api/v1/findata/raw/dc_hot": "dc_hot",
+    "/api/v1/findata/raw/dc_index": "dc_index",
+    "/api/v1/findata/raw/dc_member": "dc_member",
+    "/api/v1/findata/raw/eco_cal": "eco_cal",
+    "/api/v1/findata/raw/etf_sh_cons": "etf_sh_cons",
+    "/api/v1/findata/raw/etf_sz_cons": "etf_sz_cons",
+    "/api/v1/findata/raw/fut_index_daily": "fut_index_daily",
+    "/api/v1/findata/raw/fut_trade_cal": "fut_trade_cal",
+    "/api/v1/findata/raw/hm_list": "hm_list",
+    "/api/v1/findata/raw/idx_anns": "idx_anns",
+    "/api/v1/findata/raw/irm_qa_sh": "irm_qa_sh",
+    "/api/v1/findata/raw/irm_qa_sz": "irm_qa_sz",
+    "/api/v1/findata/raw/kpl_concept_cons": "kpl_concept_cons",
+    "/api/v1/findata/raw/kpl_list": "kpl_list",
+    "/api/v1/findata/raw/major_news": "major_news",
+    "/api/v1/findata/raw/mkt_idx_bmk": "mkt_idx_bmk",
+    "/api/v1/findata/raw/monetary_policy": "monetary_policy",
+    "/api/v1/findata/raw/moneyflow": "moneyflow",
+    "/api/v1/findata/raw/moneyflow_cnt_ths": "moneyflow_cnt_ths",
+    "/api/v1/findata/raw/moneyflow_dc": "moneyflow_dc",
+    "/api/v1/findata/raw/moneyflow_ind_dc": "moneyflow_ind_dc",
+    "/api/v1/findata/raw/moneyflow_ind_ths": "moneyflow_ind_ths",
+    "/api/v1/findata/raw/moneyflow_mkt_dc": "moneyflow_mkt_dc",
+    "/api/v1/findata/raw/moneyflow_ths": "moneyflow_ths",
+    "/api/v1/findata/raw/monthly": "monthly",
+    "/api/v1/findata/raw/new_share": "new_share",
+    "/api/v1/findata/raw/news": "news",
+    "/api/v1/findata/raw/npr": "npr",
+    "/api/v1/findata/raw/report_rc": "report_rc",
+    "/api/v1/findata/raw/research_report": "research_report",
+    "/api/v1/findata/raw/slb_len_mm": "slb_len_mm",
+    "/api/v1/findata/raw/slb_sec": "slb_sec",
+    "/api/v1/findata/raw/slb_sec_detail": "slb_sec_detail",
+    "/api/v1/findata/raw/st": "st",
+    "/api/v1/findata/raw/stk_account": "stk_account",
+    "/api/v1/findata/raw/stk_account_old": "stk_account_old",
+    "/api/v1/findata/raw/stk_ah_comparison": "stk_ah_comparison",
+    "/api/v1/findata/raw/stk_alert": "stk_alert",
+    "/api/v1/findata/raw/stk_auction": "stk_auction",
+    "/api/v1/findata/raw/stk_high_shock": "stk_high_shock",
+    "/api/v1/findata/raw/stk_holdertrade": "stk_holdertrade",
+    "/api/v1/findata/raw/stk_nineturn": "stk_nineturn",
+    "/api/v1/findata/raw/stk_rewards": "stk_rewards",
+    "/api/v1/findata/raw/stk_shock": "stk_shock",
+    "/api/v1/findata/raw/stk_surv": "stk_surv",
+    "/api/v1/findata/raw/sz_daily_info": "sz_daily_info",
+    "/api/v1/findata/raw/tdx_daily": "tdx_daily",
+    "/api/v1/findata/raw/tdx_index": "tdx_index",
+    "/api/v1/findata/raw/tdx_member": "tdx_member",
+    "/api/v1/findata/raw/ths_hot": "ths_hot",
+    "/api/v1/findata/raw/ths_index": "ths_index",
+    "/api/v1/findata/raw/ths_member": "ths_member",
+    "/api/v1/findata/raw/top10_cb_holders": "top10_cb_holders",
+    "/api/v1/findata/raw/top10_floatholders": "top10_floatholders",
+    "/api/v1/findata/raw/top10_holders": "top10_holders",
+    "/api/v1/findata/raw/weekly": "weekly",
+    "/api/v1/findata/spot/gold/basic": "sge_basic",
+    "/api/v1/findata/spot/gold/daily": "sge_daily",
+    "/api/v1/findata/stock/anns": "anns_d",
+    "/api/v1/findata/stock/auction/close": "stk_auction_c",
+    "/api/v1/findata/stock/auction/open": "stk_auction_o",
+    "/api/v1/findata/stock/basic": "stock_basic",
+    "/api/v1/findata/stock/company": "stock_company",
+    "/api/v1/findata/stock/cyq/chips": "cyq_chips",
+    "/api/v1/findata/stock/cyq/perf": "cyq_perf",
+    "/api/v1/findata/stock/daily-basic": "daily_basic",
+    "/api/v1/findata/stock/index-daily-basic": "index_dailybasic",
+    "/api/v1/findata/stock/limit/cpt": "limit_cpt_list",
+    "/api/v1/findata/stock/limit/list": "limit_list_d",
+    "/api/v1/findata/stock/limit/price": "stk_limit",
+    "/api/v1/findata/stock/limit/step": "limit_step",
+    "/api/v1/findata/stock/limit/ths": "limit_list_ths",
+    "/api/v1/findata/stock/managers": "stk_managers",
+    "/api/v1/findata/stock/namechange": "namechange",
+    "/api/v1/findata/stock/premarket": "stk_premarket",
+    "/api/v1/findata/stock/quote/adj-factor": "adj_factor",
+    "/api/v1/findata/stock/quote/daily": "daily",
+    "/api/v1/findata/stock/quote/factor": "stk_factor",
+    "/api/v1/findata/stock/quote/factor-pro": "stk_factor_pro",
+    "/api/v1/findata/stock/quote/monthly": "monthly",
+    "/api/v1/findata/stock/quote/monthly-adj": "stk_week_month_adj",
+    "/api/v1/findata/stock/quote/monthly-adj、/api/v1/findata/stock/quote/weekly-adj": "stk_week_month_adj",
+    "/api/v1/findata/stock/quote/monthly、/api/v1/findata/stock/quote/weekly": "stk_weekly_monthly",
+    "/api/v1/findata/stock/quote/weekly": "weekly",
+    "/api/v1/findata/stock/quote/weekly-adj": "stk_week_month_adj",
+    "/api/v1/findata/stock/st-list": "stock_st",
+    "/api/v1/findata/stock/suspend": "suspend_d",
+    "/api/v1/findata/stock/trade-cal": "trade_cal",
+    "/api/v1/findata/us/basic": "us_basic",
+    "/api/v1/findata/us/fina/balancesheet": "us_balancesheet",
+    "/api/v1/findata/us/fina/cashflow": "us_cashflow",
+    "/api/v1/findata/us/fina/income": "us_income",
+    "/api/v1/findata/us/fina/indicator": "us_fina_indicator",
+    "/api/v1/findata/us/quote/adj-factor": "us_adjfactor",
+    "/api/v1/findata/us/quote/daily": "us_daily",
+    "/api/v1/findata/us/quote/daily-adj": "us_daily_adj",
+    "/api/v1/findata/us/trade-cal": "us_tradecal",
+    "/api/v1/finnhub/financials": "us_income",
+    "/api/v1/finnhub/metrics": "us_fina_indicator",
+    "/api/v1/finnhub/profile": "us_basic",
+    "/api/v1/realtime/sge/products": "sge_basic",
+    "/api/v1/sources/tushare_finance/financial-indicator": "fina_indicator",
+    "/api/v1/sources/tushare_finance/income": "income",
+    "/api/v1/sources/tushare_finance/index-daily": "index_daily",
+    "/api/v1/sources/tushare_finance/stock-daily": "daily",
+    "/api/v1/sources/tushare_finance/stock-info": "stock_basic"
+  },
+  "datasets": {
+    "trade_cal": {
+      "code_field": "exchange",
+      "date_field": "cal_date"
+    },
+    "stock_basic": {
+      "code_field": "ts_code",
+      "date_field": "list_date"
+    },
+    "index_basic": {
+      "code_field": "ts_code",
+      "date_field": "list_date"
+    },
+    "fund_basic": {
+      "code_field": "ts_code",
+      "date_field": "list_date"
+    },
+    "etf_basic": {
+      "code_field": "ts_code",
+      "date_field": "list_date"
+    },
+    "etf_index": {
+      "code_field": "ts_code",
+      "date_field": "pub_date"
+    },
+    "fut_basic": {
+      "code_field": "ts_code",
+      "date_field": "list_date"
+    },
+    "fut_trade_cal": {
+      "code_field": "exchange",
+      "date_field": "cal_date"
+    },
+    "opt_basic": {
+      "code_field": "ts_code",
+      "date_field": "list_date"
+    },
+    "cb_basic": {
+      "code_field": "ts_code",
+      "date_field": "list_date"
+    },
+    "sge_basic": {
+      "code_field": "ts_code",
+      "date_field": "list_date"
+    },
+    "fx_obasic": {
+      "code_field": "ts_code",
+      "date_field": null
+    },
+    "hk_basic": {
+      "code_field": "ts_code",
+      "date_field": "list_date"
+    },
+    "hk_tradecal": {
+      "code_field": null,
+      "date_field": "cal_date"
+    },
+    "us_basic": {
+      "code_field": "ts_code",
+      "date_field": "list_date"
+    },
+    "us_tradecal": {
+      "code_field": null,
+      "date_field": "cal_date"
+    },
+    "factor_list": {
+      "code_field": "factor_name",
+      "date_field": null
+    },
+    "stock_basic_history": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "daily": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "daily_basic": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "adj_factor": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "stk_premarket": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "stk_limit": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "suspend_d": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "income": {
+      "code_field": "ts_code",
+      "date_field": "end_date"
+    },
+    "balancesheet": {
+      "code_field": "ts_code",
+      "date_field": "end_date"
+    },
+    "cashflow": {
+      "code_field": "ts_code",
+      "date_field": "end_date"
+    },
+    "fina_indicator": {
+      "code_field": "ts_code",
+      "date_field": "end_date"
+    },
+    "disclosure_date": {
+      "code_field": "ts_code",
+      "date_field": "end_date"
+    },
+    "dividend": {
+      "code_field": "ts_code",
+      "date_field": "ann_date"
+    },
+    "stk_mins": {
+      "code_field": "ts_code",
+      "date_field": "trade_time"
+    },
+    "index_daily": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "index_weight": {
+      "code_field": "index_code",
+      "date_field": "trade_date"
+    },
+    "idx_mins": {
+      "code_field": "ts_code",
+      "date_field": "trade_time"
+    },
+    "fund_daily": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "fund_adj": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "etf_bs_sh_detail": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "etf_bs_sz_detail": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "etf_mins": {
+      "code_field": "ts_code",
+      "date_field": "trade_time"
+    },
+    "fund_nav": {
+      "code_field": "ts_code",
+      "date_field": "nav_date"
+    },
+    "fut_daily": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "ft_mins": {
+      "code_field": "ts_code",
+      "date_field": "trade_time"
+    },
+    "opt_daily": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "opt_mins": {
+      "code_field": "ts_code",
+      "date_field": "trade_time"
+    },
+    "cb_daily": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "sge_daily": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "fx_daily": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "hk_daily": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "hk_mins": {
+      "code_field": "ts_code",
+      "date_field": "trade_time"
+    },
+    "us_daily": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "us_etf_daily": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "cn_gdp": {
+      "code_field": null,
+      "date_field": "quarter"
+    },
+    "cn_cpi": {
+      "code_field": null,
+      "date_field": "month"
+    },
+    "cn_ppi": {
+      "code_field": null,
+      "date_field": "month"
+    },
+    "cn_m": {
+      "code_field": null,
+      "date_field": "month"
+    },
+    "sf_month": {
+      "code_field": null,
+      "date_field": "month"
+    },
+    "cn_pmi": {
+      "code_field": null,
+      "date_field": "month"
+    },
+    "shibor": {
+      "code_field": null,
+      "date_field": "date"
+    },
+    "shibor_lpr": {
+      "code_field": null,
+      "date_field": "date"
+    },
+    "anns_d": {
+      "code_field": "ts_code",
+      "date_field": "ann_date"
+    },
+    "news": {
+      "code_field": null,
+      "date_field": "datetime"
+    },
+    "major_news": {
+      "code_field": null,
+      "date_field": "pub_time"
+    },
+    "cctv_news": {
+      "code_field": null,
+      "date_field": "date"
+    },
+    "factor_value": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "fut_tick": {
+      "code_field": "InstrumentID",
+      "date_field": "TradingDay"
+    },
+    "top10_holders": {
+      "code_field": "ts_code",
+      "date_field": "end_date"
+    },
+    "top10_floatholders": {
+      "code_field": "ts_code",
+      "date_field": "end_date"
+    },
+    "pledge_detail": {
+      "code_field": "ts_code",
+      "date_field": "ann_date"
+    },
+    "repurchase": {
+      "code_field": "ts_code",
+      "date_field": "ann_date"
+    },
+    "share_float": {
+      "code_field": "ts_code",
+      "date_field": "ann_date"
+    },
+    "block_trade": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "stk_holdernumber": {
+      "code_field": "ts_code",
+      "date_field": "ann_date"
+    },
+    "stk_holdertrade": {
+      "code_field": "ts_code",
+      "date_field": "ann_date"
+    },
+    "new_share": {
+      "code_field": "ts_code",
+      "date_field": "ipo_date"
+    },
+    "margin": {
+      "code_field": "exchange_id",
+      "date_field": "trade_date"
+    },
+    "margin_detail": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "moneyflow": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "top_list": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "top_inst": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "index_classify": {
+      "code_field": "index_code",
+      "date_field": null
+    },
+    "sw_daily": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "ci_daily": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "index_global": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "vix_index": {
+      "code_field": null,
+      "date_field": "trade_date"
+    },
+    "index_weekly": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "index_monthly": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "fund_portfolio": {
+      "code_field": "ts_code",
+      "date_field": "end_date"
+    },
+    "fund_share": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "fut_mapping": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "fut_adjfactor": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "fund_company": {
+      "code_field": null,
+      "date_field": "setup_date"
+    },
+    "fund_manager": {
+      "code_field": "ts_code",
+      "date_field": "ann_date"
+    },
+    "mkt_idx_bmk": {
+      "code_field": "ts_code",
+      "date_field": null
+    },
+    "fund_div": {
+      "code_field": "ts_code",
+      "date_field": "ann_date"
+    },
+    "csrc_fund_new": {
+      "code_field": "company",
+      "date_field": "report_date"
+    },
+    "etf_auction": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "etf_limit": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "fund_factor_pro": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "etf_share_size": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "etf_sh_cons": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "etf_sz_cons": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "index_dailybasic": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "index_member_all": {
+      "code_field": "ts_code",
+      "date_field": "in_date"
+    },
+    "ci_index_member": {
+      "code_field": "ts_code",
+      "date_field": "in_date"
+    },
+    "sw_mins": {
+      "code_field": "ts_code",
+      "date_field": "trade_time"
+    },
+    "ci_index_weight_d": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "idx_factor_pro": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "daily_info": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "sz_daily_info": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "idx_anns": {
+      "code_field": null,
+      "date_field": "ann_date"
+    },
+    "fut_daily_adj": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "fut_weekly_monthly": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "fut_settle": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "ft_limit": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "fut_wsr": {
+      "code_field": "symbol",
+      "date_field": "trade_date"
+    },
+    "fut_holding": {
+      "code_field": "symbol",
+      "date_field": "trade_date"
+    },
+    "fut_index_daily": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "fut_inv_weekly": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "fut_rcpt_mat": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "fut_trade_param": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "fut_trade_param_cfx": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "fut_trade_param_gfe": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "fut_trade_param_dce": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "fut_weekly_detail": {
+      "code_field": "prd",
+      "date_field": "week_date"
+    },
+    "cb_issue": {
+      "code_field": "ts_code",
+      "date_field": "ann_date"
+    },
+    "cb_call": {
+      "code_field": "ts_code",
+      "date_field": "ann_date"
+    },
+    "cb_rate": {
+      "code_field": "ts_code",
+      "date_field": "rate_start_date"
+    },
+    "cb_price_chg": {
+      "code_field": "ts_code",
+      "date_field": "change_date"
+    },
+    "cb_share": {
+      "code_field": "ts_code",
+      "date_field": "publish_date"
+    },
+    "cb_rating": {
+      "code_field": "ts_code",
+      "date_field": "rating_date"
+    },
+    "top10_cb_holders": {
+      "code_field": "ts_code",
+      "date_field": "end_date"
+    },
+    "cb_factor_pro": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "repo_daily": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "bc_otcqt": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "bc_bestotcqt": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "bond_blk": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "bond_blk_detail": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "yc_cb": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "eco_cal": {
+      "code_field": null,
+      "date_field": "date"
+    },
+    "fx_midrate": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "fx_reserves": {
+      "code_field": null,
+      "date_field": "month"
+    },
+    "gold_reserves": {
+      "code_field": null,
+      "date_field": "month"
+    },
+    "sdr_reserves": {
+      "code_field": null,
+      "date_field": "month"
+    },
+    "stock_st": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "st": {
+      "code_field": "ts_code",
+      "date_field": "pub_date"
+    },
+    "stock_hsgt": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "namechange": {
+      "code_field": "ts_code",
+      "date_field": "start_date"
+    },
+    "stock_company": {
+      "code_field": "ts_code",
+      "date_field": "setup_date"
+    },
+    "stk_managers": {
+      "code_field": "ts_code",
+      "date_field": "ann_date"
+    },
+    "stk_rewards": {
+      "code_field": "ts_code",
+      "date_field": "end_date"
+    },
+    "bse_mapping": {
+      "code_field": "n_code",
+      "date_field": "list_date"
+    },
+    "weekly": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "monthly": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "stk_weekly_monthly": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "stk_week_month_adj": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "hsgt_top10": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "bak_daily": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "forecast": {
+      "code_field": "ts_code",
+      "date_field": "end_date"
+    },
+    "express": {
+      "code_field": "ts_code",
+      "date_field": "end_date"
+    },
+    "fina_audit": {
+      "code_field": "ts_code",
+      "date_field": "ann_date"
+    },
+    "fina_mainbz": {
+      "code_field": "ts_code",
+      "date_field": "end_date"
+    },
+    "stk_shock": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "stk_high_shock": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "stk_alert": {
+      "code_field": "ts_code",
+      "date_field": "start_date"
+    },
+    "pledge_stat": {
+      "code_field": "ts_code",
+      "date_field": "end_date"
+    },
+    "stk_account_old": {
+      "code_field": null,
+      "date_field": "date"
+    },
+    "stk_seasoned": {
+      "code_field": "ts_code",
+      "date_field": "ann_date"
+    },
+    "report_rc": {
+      "code_field": "ts_code",
+      "date_field": "report_date"
+    },
+    "cyq_perf": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "cyq_chips": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "stk_factor": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "stk_factor_pro": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "stk_auction_o": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "stk_auction_c": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "stk_nineturn": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "stk_ah_comparison": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "stk_surv": {
+      "code_field": "ts_code",
+      "date_field": "surv_date"
+    },
+    "broker_recommend": {
+      "code_field": "ts_code",
+      "date_field": "month"
+    },
+    "margin_secs": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "slb_len": {
+      "code_field": null,
+      "date_field": "trade_date"
+    },
+    "moneyflow_ths": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "moneyflow_dc": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "moneyflow_cnt_ths": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "moneyflow_ind_ths": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "moneyflow_ind_dc": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "moneyflow_mkt_dc": {
+      "code_field": null,
+      "date_field": "trade_date"
+    },
+    "limit_list_ths": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "limit_list_d": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "limit_step": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "limit_cpt_list": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "ths_index": {
+      "code_field": "ts_code",
+      "date_field": "list_date"
+    },
+    "ths_daily": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "ths_member": {
+      "code_field": "ts_code",
+      "date_field": "in_date"
+    },
+    "dc_index": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "dc_member": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "dc_daily": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "stk_auction": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "hm_list": {
+      "code_field": null,
+      "date_field": null
+    },
+    "hm_detail": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "ths_hot": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "dc_hot": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "tdx_index": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "tdx_member": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "tdx_daily": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "kpl_list": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "kpl_concept_cons": {
+      "code_field": "con_code",
+      "date_field": "trade_date"
+    },
+    "stk_account": {
+      "code_field": null,
+      "date_field": "date"
+    },
+    "slb_sec": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "slb_sec_detail": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "slb_len_mm": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "hk_daily_adj": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "hk_adjfactor": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "hk_income": {
+      "code_field": "ts_code",
+      "date_field": "end_date"
+    },
+    "hk_balancesheet": {
+      "code_field": "ts_code",
+      "date_field": "end_date"
+    },
+    "hk_cashflow": {
+      "code_field": "ts_code",
+      "date_field": "end_date"
+    },
+    "hk_fina_indicator": {
+      "code_field": "ts_code",
+      "date_field": "end_date"
+    },
+    "us_daily_adj": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "us_adjfactor": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "us_etf_basic": {
+      "code_field": "ts_code",
+      "date_field": "list_date"
+    },
+    "us_income": {
+      "code_field": "ts_code",
+      "date_field": "end_date"
+    },
+    "us_balancesheet": {
+      "code_field": "ts_code",
+      "date_field": "end_date"
+    },
+    "us_cashflow": {
+      "code_field": "ts_code",
+      "date_field": "end_date"
+    },
+    "us_fina_indicator": {
+      "code_field": "ts_code",
+      "date_field": "end_date"
+    },
+    "cn_schedule": {
+      "code_field": null,
+      "date_field": "month"
+    },
+    "shibor_quote": {
+      "code_field": null,
+      "date_field": "date"
+    },
+    "libor": {
+      "code_field": null,
+      "date_field": "date"
+    },
+    "hibor": {
+      "code_field": null,
+      "date_field": "date"
+    },
+    "wz_index": {
+      "code_field": null,
+      "date_field": "date"
+    },
+    "gz_index": {
+      "code_field": null,
+      "date_field": "date"
+    },
+    "us_tycr": {
+      "code_field": null,
+      "date_field": "date"
+    },
+    "us_trycr": {
+      "code_field": null,
+      "date_field": "date"
+    },
+    "us_tbr": {
+      "code_field": null,
+      "date_field": "date"
+    },
+    "us_tltr": {
+      "code_field": null,
+      "date_field": "date"
+    },
+    "us_trltr": {
+      "code_field": null,
+      "date_field": "date"
+    },
+    "us_pmi": {
+      "code_field": null,
+      "date_field": "trade_date"
+    },
+    "us_unemployment": {
+      "code_field": null,
+      "date_field": "trade_date"
+    },
+    "us_rs": {
+      "code_field": null,
+      "date_field": "trade_date"
+    },
+    "us_hs": {
+      "code_field": null,
+      "date_field": "trade_date"
+    },
+    "us_bp": {
+      "code_field": null,
+      "date_field": "trade_date"
+    },
+    "us_job_offers": {
+      "code_field": null,
+      "date_field": "ts_date"
+    },
+    "us_pce": {
+      "code_field": null,
+      "date_field": "trade_date"
+    },
+    "us_ppi": {
+      "code_field": null,
+      "date_field": "trade_date"
+    },
+    "stk_trend_kofia": {
+      "code_field": null,
+      "date_field": "trade_date"
+    },
+    "stk_funding_kofia": {
+      "code_field": null,
+      "date_field": "trade_date"
+    },
+    "fund_aum_amc_kofia": {
+      "code_field": null,
+      "date_field": "trade_date"
+    },
+    "fund_aum_type_kofia": {
+      "code_field": null,
+      "date_field": "trade_date"
+    },
+    "fund_flow_kofia": {
+      "code_field": null,
+      "date_field": "trade_date"
+    },
+    "fund_mmf_kofia": {
+      "code_field": null,
+      "date_field": "trade_date"
+    },
+    "fund_overseas_kofia": {
+      "code_field": null,
+      "date_field": "trade_date"
+    },
+    "fund_sales_kofia": {
+      "code_field": null,
+      "date_field": "trade_date"
+    },
+    "npr": {
+      "code_field": null,
+      "date_field": "pubtime"
+    },
+    "research_report": {
+      "code_field": "ts_code",
+      "date_field": "trade_date"
+    },
+    "monetary_policy": {
+      "code_field": null,
+      "date_field": "pub_date"
+    },
+    "irm_qa_sh": {
+      "code_field": "ts_code",
+      "date_field": "pub_time"
+    },
+    "irm_qa_sz": {
+      "code_field": "ts_code",
+      "date_field": "pub_time"
+    },
+    "fintech_award": {
+      "code_field": null,
+      "date_field": null
+    },
+    "sec_filing_index": {
+      "code_field": "cik",
+      "date_field": "filing_date"
+    },
+    "sec_company_facts": {
+      "code_field": "cik",
+      "date_field": "filed_date"
+    },
+    "sec_form4_trade": {
+      "code_field": "issuer_cik",
+      "date_field": "filed_date"
+    },
+    "sec_13f_holding": {
+      "code_field": "filer_cik",
+      "date_field": "filed_date"
+    },
+    "nyfed_reference_rate": {
+      "code_field": "rate_code",
+      "date_field": "effective_date"
+    },
+    "treasury_auction": {
+      "code_field": "cusip",
+      "date_field": "auction_date"
+    },
+    "treasury_avg_rate": {
+      "code_field": "security_type_desc",
+      "date_field": "record_date"
+    },
+    "dol_ui_claims": {
+      "code_field": "series_id",
+      "date_field": "week_ending"
+    },
+    "bls_u6": {
+      "code_field": "series_id",
+      "date_field": "obs_date"
+    },
+    "bls_release_calendar": {
+      "code_field": null,
+      "date_field": "release_date"
+    },
+    "cn_credit_curve": {
+      "code_field": "curve_id",
+      "date_field": "trade_date"
+    },
+    "fred_us_macro": {
+      "code_field": "series_id",
+      "date_field": "obs_date"
+    },
+    "eia_weekly_petroleum": {
+      "code_field": "series_id",
+      "date_field": "obs_date"
+    },
+    "eia_monthly_supply": {
+      "code_field": "series_id",
+      "date_field": "obs_date"
+    },
+    "fred_us_series": {
+      "code_field": "series_id",
+      "date_field": "obs_date"
+    },
+    "cn_retail": {
+      "code_field": "indicator_code",
+      "date_field": "period_end"
+    },
+    "cn_fai": {
+      "code_field": "indicator_code",
+      "date_field": "period_end"
+    },
+    "cn_goods_trade": {
+      "code_field": "indicator_code",
+      "date_field": "period_end"
+    },
+    "cn_dev_inv": {
+      "code_field": "indicator_code",
+      "date_field": "period_end"
+    },
+    "cn_budget_exp": {
+      "code_field": "indicator_code",
+      "date_field": "period_end"
+    },
+    "cn_rmb_credit": {
+      "code_field": "item_code",
+      "date_field": "period_end"
+    },
+    "cn_bop_bpm6": {
+      "code_field": "indicator_code",
+      "date_field": "period_end"
+    },
+    "us_tic_ltn": {
+      "code_field": "series_id",
+      "date_field": "obs_date"
+    },
+    "cn_cfets_valuation": {
+      "code_field": "bond_code",
+      "date_field": "value_date"
+    },
+    "cftc_comex_gold": {
+      "code_field": null,
+      "date_field": "report_date"
+    },
+    "ecb_key_rate": {
+      "code_field": "series_id",
+      "date_field": "obs_date"
+    },
+    "ecb_yield_curve": {
+      "code_field": "curve_id",
+      "date_field": "obs_date"
+    },
+    "ecb_fx": {
+      "code_field": "currency",
+      "date_field": "obs_date"
+    },
+    "bis_policy_rate": {
+      "code_field": "ref_area",
+      "date_field": "obs_date"
+    },
+    "fed_h6_money": {
+      "code_field": "series_id",
+      "date_field": "obs_date"
+    },
+    "fed_h10_fx": {
+      "code_field": "series_id",
+      "date_field": "obs_date"
+    },
+    "cftc_futures_cot": {
+      "code_field": "market_code",
+      "date_field": "report_date"
+    },
+    "eia_weekly_stocks": {
+      "code_field": "series_id",
+      "date_field": "obs_date"
+    },
+    "lme_closing_stock": {
+      "code_field": "metal_code",
+      "date_field": "trade_date"
+    },
+    "issuer_bullion_holding": {
+      "code_field": "ticker",
+      "date_field": "as_of"
+    },
+    "us_etf_constituent": {
+      "code_field": "fund",
+      "date_field": "holdings_date"
+    },
+    "cn_sf_flow": {
+      "code_field": "item_code",
+      "date_field": "period_end"
+    },
+    "cn_budget_rev": {
+      "code_field": "indicator_code",
+      "date_field": "period_end"
+    },
+    "cn_gov_fund": {
+      "code_field": "indicator_code",
+      "date_field": "period_end"
+    },
+    "cn_house_sales": {
+      "code_field": "indicator_code",
+      "date_field": "period_end"
+    },
+    "cn_cb_assets": {
+      "code_field": "item_code",
+      "date_field": "period_end"
+    },
+    "cn_annual_release": {
+      "code_field": "indicator_code",
+      "date_field": "period_end"
+    },
+    "hb_labor_ss": {
+      "code_field": "item_code",
+      "date_field": "period_end"
+    }
+  }
+}

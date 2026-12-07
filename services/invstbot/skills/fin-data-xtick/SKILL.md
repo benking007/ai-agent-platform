@@ -2,6 +2,8 @@
 name: fin-data-xtick
 description: 查询或解释已停采的 XTick 历史数据兼容面。仅当用户明确问 XTick、market_minute_kline/market_amount_stat/fundamental_* 的旧数据截至日或退役状态时使用；普通实时行情、日线、分钟线请求不要路由到本技能。
 ---
+> 已对上的读请求按开放库在线样本字段返回，小数保持上游原类型。公开库还没有的路径临时仍读 fin-data，标成待金融库纳入，入口保留。
+
 
 # fin-data-xtick（退役历史数据兼容）
 

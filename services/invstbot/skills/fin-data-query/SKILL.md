@@ -2,6 +2,8 @@
 name: fin-data-query
 description: A 股本地金融库兼容入口：快讯/题材/涨停池/机构买卖/情绪异动/人气股/实时行情/条件选股/市场情绪/红K线/行业龙头/模拟盘。已加载细分 skill 时优先走 fin-data-* 子技能，本入口仅兜底。港股走 fin-data-hk-*，美股走 fin-data-us-*；finnhub 通道未配置，勿路由。问 A 股本地库兜底查询时使用。
 ---
+> 已对上的读请求按开放库在线样本字段返回，小数保持上游原类型。公开库还没有的路径临时仍读 fin-data，标成待金融库纳入，入口保留。
+
 
 # fin-data-query（兼容入口）
 
@@ -34,7 +36,7 @@ description: A 股本地金融库兼容入口：快讯/题材/涨停池/机构�
 | 红K线统计 | kline | /api/v1/kline/top、/api/v1/kline/stock/{code}、/api/v1/kline/summary、/api/v1/kline/dates |
 | 行业龙头池 ⭐ NEW | industry-leaders | /api/v1/industry-leaders/categories、/leaders、/by-stock/{code}、/leaders/diff、/leaders/{id}/history、/auto-pool/suggest、/backtest/consensus、/export、/import |
 | 策略模拟盘 ⭐ NEW | paper-trade | /api/v1/paper-trade/overview、/calendar、/runs、/runs/execute、/runs/close-due、/positions、/positions/refresh、/trades |
-| Tushare 专用子路由 | tushare_finance | /api/v1/sources/tushare_finance/stock-info、stock-daily、index-daily、income、financial-indicator |
+| Tushare 专用子路由 | tushare_finance | /v1/datasets/stock_basic/rows、stock-daily、index-daily、income、financial-indicator |
 | 策略观察池 | strategies | /api/v1/strategies、org_consensus、popular_org、topic_leaders、emo_strength、flash_driven、industry_leader_consensus ⭐ NEW |
 
 ### 通用 sources 兼容端点
@@ -48,7 +50,7 @@ description: A 股本地金融库兼容入口：快讯/题材/涨停池/机构�
 - `GET /api/v1/sources/{source_id}/latest?limit=20`
 - `GET /api/v1/sources/{source_id}/item/{item_id}`
 
-旧 Tushare 包装端点 `GET /api/v1/sources/tushare_finance/stock-daily`、`GET /api/v1/sources/tushare_finance/index-daily`、`GET /api/v1/sources/tushare_finance/income`、`GET /api/v1/sources/tushare_finance/financial-indicator` 仅作兼容保留；新调用优先走 `fin-data-stock-quote`、`fin-data-index-quote`、`fin-data-fina-statement`、`fin-data-fina-indicator`。
+旧 Tushare 包装端点 `GET /v1/datasets/daily/rows`、`GET /v1/datasets/index_daily/rows`、`GET /v1/datasets/income/rows`、`GET /v1/datasets/fina_indicator/rows` 仅作兼容保留；新调用优先走 `fin-data-stock-quote`、`fin-data-index-quote`、`fin-data-fina-statement`、`fin-data-fina-indicator`。
 
 ---
 

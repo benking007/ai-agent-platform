@@ -2,6 +2,8 @@
 name: fin-data-aspd-research
 description: 查询 A 股个股研报列表（券商研报标题 + 评级 + EPS 预测 + 行业 + infoCode）。数据源东财 reportapi.eastmoney.com 公开接口（免 key），fin-data 服务内置防封节流（≥1s/请求）。当用户问「某股最近有什么研报」「机构对 X 的评级」「卖方一致预期 EPS（仅看研报里写的）」时使用。**API 根地址**：默认 http://localhost:8000，可通过环境变量 FIN_DATA_BASE_URL 配置。
 ---
+> 已对上的读请求按开放库在线样本字段返回，小数保持上游原类型。公开库还没有的路径临时仍读 fin-data，标成待金融库纳入，入口保留。
+
 
 # fin-data-aspd-research（A 股研报列表）
 
@@ -14,7 +16,7 @@ description: 查询 A 股个股研报列表（券商研报标题 + 评级 + EPS 
 
 ## API
 
-### `GET /api/v1/aspd/research/reports`
+### `GET /v1/datasets/research_report/rows`
 
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
@@ -72,7 +74,7 @@ description: 查询 A 股个股研报列表（券商研报标题 + 评级 + EPS 
 ## 步骤
 
 1. 解析用户给的股票代码（去掉 .SH / .SZ 后缀，留 6 位数字）
-2. 调 `GET /api/v1/aspd/research/reports?code=<code>&max_pages=2`（默认 2-3 页够看，要全量再调 max_pages=20）
+2. 调 `GET /v1/datasets/research_report/rows?code=<code>&max_pages=2`（默认 2-3 页够看，要全量再调 max_pages=20）
 3. 按 `publishDate` 倒序展示前 5-10 条：日期 + 机构 + 标题 + 评级
 4. 如果用户要 EPS 预测，单独列出 `predictThisYearEps / predictNextYearEps / predictNextTwoYearEps`，加注「预测机构数 < 3 的要谨慎」
 5. **不要** dump 全部 records JSON 给用户——挑前 10 条做摘要

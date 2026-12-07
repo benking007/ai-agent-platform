@@ -2,6 +2,8 @@
 name: fin-data-aspd-moneyflow
 description: 查询 A 股个股资金流向（主力 / 大单 / 中单 / 小单 / 超大单净流入）。两种粒度：分钟级（盘中实时）+ 日级 120 个交易日。数据源东财 push2 / push2his，**Tushare moneyflow 只有日级粗粒度，本接口提供分钟级是补缺**。当用户问「茅台今天主力资金流」「最近 X 日主力净买」「分钟级资金流」时使用。**API 根地址**：默认 http://localhost:8000，可通过环境变量 FIN_DATA_BASE_URL 配置。
 ---
+> 已对上的读请求按开放库在线样本字段返回，小数保持上游原类型。公开库还没有的路径临时仍读 fin-data，标成待金融库纳入，入口保留。
+
 
 # fin-data-aspd-moneyflow（A 股资金流分钟+日级）
 
@@ -16,7 +18,7 @@ description: 查询 A 股个股资金流向（主力 / 大单 / 中单 / 小单 
 
 ```
 GET /api/v1/aspd/moneyflow/minute?code=<6位代码>      ← 分钟级盘中
-GET /api/v1/aspd/moneyflow/daily120?code=<6位代码>    ← 日级 120 交易日
+GET /v1/datasets/moneyflow/rows?code=<6位代码>    ← 日级 120 交易日
 ```
 
 ### 参数

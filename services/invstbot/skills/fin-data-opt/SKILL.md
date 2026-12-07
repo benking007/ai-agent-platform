@@ -8,6 +8,8 @@ description: >-
   需本机 fin-data 服务已启动。**API 根地址**：默认 http://localhost:8000，
   可通过环境变量 FIN_DATA_BASE_URL 配置。
 ---
+> 已对上的读请求按开放库在线样本字段返回，小数保持上游原类型。公开库还没有的路径临时仍读 fin-data，标成待金融库纳入，入口保留。
+
 
 # fin-data-opt（期权）
 
@@ -43,11 +45,11 @@ description: >-
 
 ## API（Base 默认 http://localhost:8000）
 
-### `GET /api/v1/findata/opt/basic` — 期权合约信息（opt_basic）
+### `GET /v1/datasets/opt_basic/rows` — 期权合约信息（opt_basic）
 参数（全可选）：`ts_code` / `list_date` / `opt_code`(标准合约名 e.g. OPP2207.DCE 棕榈油 2207) / `call_put`(C 看涨 / P 看跌) / `exchange`
 返回：`items[{ts_code, name, exercise_type, call_put, exercise_price, s_month, maturity_date, list_date, delist_date, list_price, ...}]`
 
-### `GET /api/v1/findata/opt/daily` — 期权日线（opt_daily）
+### `GET /v1/datasets/opt_daily/rows` — 期权日线（opt_daily）
 参数（**ts_code 与 trade_date 至少一个**）+ start/end/exchange
 返回：`items[{ts_code, trade_date, exchange, pre_settle, pre_close, open, high, low, close, settle, vol, amount, oi(持仓量)}]`
 
@@ -82,13 +84,13 @@ description: >-
 
 ```bash
 # 50ETF 看涨期权全部合约
-curl "http://localhost:8000/api/v1/findata/opt/basic?exchange=SSE&call_put=C&limit=100"
+curl "http://localhost:8000/v1/datasets/opt_basic/rows?exchange=SSE&call_put=C&limit=100"
 
 # 沪深300 股指期权 4 月到期合约
-curl "http://localhost:8000/api/v1/findata/opt/basic?exchange=CFFEX&list_date=20260101"
+curl "http://localhost:8000/v1/datasets/opt_basic/rows?exchange=CFFEX&list_date=20260101"
 
 # 单合约日线
-curl "http://localhost:8000/api/v1/findata/opt/daily?ts_code=10007976.SH&start_date=20260401&end_date=20260430"
+curl "http://localhost:8000/v1/datasets/opt_daily/rows?ts_code=10007976.SH&start_date=20260401&end_date=20260430"
 
 # 单合约 5 分钟线
 curl "http://localhost:8000/api/v1/findata/opt/mins?ts_code=10007976.SH&freq=5min&start_date=2026-04-30%2009:30:00&end_date=2026-04-30%2015:00:00"

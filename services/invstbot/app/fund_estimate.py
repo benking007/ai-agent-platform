@@ -1489,6 +1489,21 @@ def apply_strategy(
 
 
 async def _soft_get(url: str, params: dict | None = None, timeout: float = 8.0) -> Any:
+    from urllib.parse import urlparse
+
+    from .open_cutover import try_read
+    from .open_financedb import OpenFinanceDbError
+
+    path = urlparse(url).path if "://" in url else url
+    if path.startswith("/api/v1/") or path.startswith("/v1/"):
+        try:
+            opened = await asyncio.to_thread(try_read, path, params or {})
+        except OpenFinanceDbError as exc:
+            logger.info("open read skip %s: %s", path, exc)
+            return None
+        if opened is not None:
+            return opened
+        # 待金融库纳入：下面继续请求原来的 fin-data 地址。
     try:
         resp = await _client().get(url, params=params, timeout=timeout)
     except Exception as exc:  # noqa: BLE001
@@ -1508,7 +1523,7 @@ def _items(payload: Any) -> list:
         return [x for x in payload if isinstance(x, dict)]
     if not isinstance(payload, dict):
         return []
-    for key in ("items", "holdings", "records", "data"):
+    for key in ("rows", "items", "holdings", "records", "data"):
         raw = payload.get(key)
         if isinstance(raw, list):
             return [x for x in raw if isinstance(x, dict)]

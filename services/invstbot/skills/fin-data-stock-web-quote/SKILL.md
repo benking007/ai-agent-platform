@@ -6,6 +6,8 @@ description: >-
   「52 周高低」「股息率」「beta」时使用。**支持港股和美股**，A 股建议优先用 fin-data-fina-indicator + fin-data-aspd-eps-forecast。
   需本机 fin-data 服务已启动。**API 根地址**：默认 http://localhost:8000，可通过环境变量 FIN_DATA_BASE_URL 配置。
 ---
+> 已对上的读请求按开放库在线样本字段返回，小数保持上游原类型。公开库还没有的路径临时仍读 fin-data，标成待金融库纳入，入口保留。
+
 
 # fin-data-stock-web-quote（yfinance Yahoo Finance fallback）
 

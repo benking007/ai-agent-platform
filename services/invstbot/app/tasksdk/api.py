@@ -60,7 +60,7 @@ def _norm_date(value: Any) -> str | None:
 
 def _first_item(payload: Any, *keys: str) -> dict[str, Any] | None:
     if isinstance(payload, dict):
-        for key in keys or ("items", "records", "data"):
+        for key in ("rows",) + (keys or ("items", "records", "data")):
             rows = payload.get(key)
             if isinstance(rows, list) and rows and isinstance(rows[0], dict):
                 return rows[0]
@@ -80,7 +80,12 @@ def _rows(payload: Any, *keys: str) -> list[dict[str, Any]]:
         return [r for r in payload if isinstance(r, dict)]
     if not isinstance(payload, dict):
         return []
-    for key in keys or ("items", "records", "data"):
+    seen: set[str] = set()
+    order = ("rows",) + (keys or ("items", "records", "data"))
+    for key in order:
+        if key in seen:
+            continue
+        seen.add(key)
         rows = payload.get(key)
         if isinstance(rows, list):
             return [r for r in rows if isinstance(r, dict)]
@@ -102,11 +107,45 @@ def quote(
 ) -> dict[str, Any]:
     """最新报价。
 
-    A 股个股：开放库 ``GET /v1/realtime/rt_k``。``last`` 取 ``close`` 的原值。
-    涨跌额、涨跌幅源里没有，返回空，不用 0。指数、港股、美股仍走 fin-data。
+    A 股、港股、指数和 ETF 走开放库实时表，价格保持上游原类型。
+    美股实时公开库还没有，临时仍读 fin-data（待金融库纳入）。
     """
     http = _client(client)
     mkt = (market or "A").upper()
+    if mkt != "US":
+        from ..a_share_open import a_share_equity_open_code
+        from ..open_cutover import _realtime_target, read_legacy
+
+        # A 股个股仍走下面已经核对过的 rt_k 映射。这里补港股、指数、ETF、可转债。
+        if mkt in {"A", "CN"} and a_share_equity_open_code(symbol):
+            target = None
+        else:
+            target = _realtime_target(tencent_symbol(symbol, "HK" if mkt == "HK" else "A"))
+        if target:
+            dataset_id, code = target
+            payload = read_legacy(
+                f"/v1/realtime/{dataset_id}",
+                {"symbols": code},
+                client=open_client,
+            )
+            rows = payload.get("rows") or []
+            if rows:
+                row = rows[0]
+                return {
+                    "symbol": row.get("ts_code") or code,
+                    "ts_code": row.get("ts_code"),
+                    "name": row.get("name"),
+                    "close": row.get("close"),
+                    "last": row.get("close"),
+                    "pre_close": row.get("pre_close"),
+                    "open": row.get("open"),
+                    "high": row.get("high"),
+                    "low": row.get("low"),
+                    "vol": row.get("vol"),
+                    "amount": row.get("amount"),
+                    "source_time": row.get("source_time") or row.get("collected_at"),
+                    "source": payload.get("source") or f"open:{dataset_id}",
+                }
     if mkt in {"A", "CN"}:
         from ..a_share_open import a_share_equity_open_code, fetch_realtime_quotes
 
@@ -143,14 +182,15 @@ def quote(
         if not item:
             raise DataError("empty quote items", source="/api/v1/realtime/quotes")
         return {
-            "symbol": item.get("symbol") or tencent,
+            "symbol": item.get("symbol") or item.get("ts_code") or tencent,
             "name": item.get("name"),
-            "last": _as_float(item.get("last")),
-            "prev_close": _as_float(item.get("prev_close")),
-            "change": _as_float(item.get("change")),
-            "change_percent": _as_float(item.get("change_percent")),
-            "time": item.get("time") or payload.get("fetched_at"),
-            "source": payload.get("source") or "qt.gtimg.cn",
+            "close": item.get("close", item.get("last")),
+            "pre_close": item.get("pre_close"),
+            "change": item.get("change"),
+            "pct_chg": item.get("pct_chg", item.get("change_percent")),
+            "time": item.get("source_time") or item.get("time") or payload.get("fetched_at"),
+            "source": payload.get("source") or "fin-data",
+            "pending_finance_db": True,
         }
     web_mkt = "HK" if mkt == "HK" else "US"
     web_sym = web_symbol(symbol, web_mkt)
@@ -199,8 +239,8 @@ def kline(
 ) -> list[dict[str, Any]]:
     """日 K。返回 ``[{date,open,high,low,close,volume}]``，按日期升序。
 
-    A 股个股：开放库 ``GET /v1/datasets/daily/rows``，价格和成交量保持 JSON 字符串。
-    港：``GET /api/v1/findata/hk/quote/daily``。美：``GET /api/v1/findata/us/quote/daily``。
+    A 股、港股、美股日线走开放库对应数据集，价格和成交量保持上游原类型。
+    美股字段名是 ``pct_change``。分钟多周期 K 线公开库还没有，临时仍读 fin-data。
     """
     http = _client(client)
     mkt = (market or "A").upper()
@@ -265,13 +305,13 @@ def kline(
         mapped.append(
             {
                 "date": _norm_date(row.get("trade_date") or row.get("date")),
-                "open": _as_float(row.get("open")),
-                "high": _as_float(row.get("high")),
-                "low": _as_float(row.get("low")),
-                "close": _as_float(row.get("close")),
-                "volume": _as_float(
-                    row.get("vol") if row.get("vol") is not None else row.get("volume")
-                ),
+                "open": row.get("open"),
+                "high": row.get("high"),
+                "low": row.get("low"),
+                "close": row.get("close"),
+                "vol": row.get("vol") if row.get("vol") is not None else row.get("volume"),
+                "volume": row.get("vol") if row.get("vol") is not None else row.get("volume"),
+                "pct_chg": row.get("pct_chg", row.get("pct_change")),
             }
         )
     mapped = [r for r in mapped if r.get("date")]
@@ -295,8 +335,9 @@ def money_flow(
         "unit": (payload or {}).get("unit") if isinstance(payload, dict) else "元",
         "records": records,
         "source": (
-            (payload.get("fallback_source") if isinstance(payload, dict) else None)
-            or "aspd.moneyflow.daily120"
+            payload.get("source")
+            if isinstance(payload, dict) and str(payload.get("source") or "").startswith("open:")
+            else "aspd.moneyflow.daily120"
         ),
     }
 
@@ -318,7 +359,11 @@ def announcements(
         if isinstance(payload, dict)
         else len(_rows(payload, "records")),
         "records": _rows(payload, "records"),
-        "source": "aspd.announcements",
+        "source": (
+            payload.get("source")
+            if isinstance(payload, dict) and str(payload.get("source") or "").startswith("open:")
+            else "aspd.announcements"
+        ),
     }
 
 
@@ -334,7 +379,11 @@ def news(
     return {
         "count": (payload or {}).get("count") if isinstance(payload, dict) else None,
         "records": _rows(payload, "records"),
-        "source": "aspd.news.global",
+        "source": (
+            payload.get("source")
+            if isinstance(payload, dict) and str(payload.get("source") or "").startswith("open:")
+            else "aspd.news.global"
+        ),
     }
 
 
@@ -408,18 +457,21 @@ def fundamentals(
         }
     payload = http.get(path, params, source=path)
     item = _first_item(payload, "items") or {}
+    source = (
+        payload.get("source")
+        if isinstance(payload, dict) and str(payload.get("source") or "").startswith("open:")
+        else path
+    )
     return {
         "symbol": item.get("ts_code")
         or ts_code(symbol, mkt if mkt in {"HK", "US"} else "A"),
         "end_date": _norm_date(item.get("end_date") or item.get("period")),
-        "roe": _as_float(item.get("roe")),
-        "roa": _as_float(item.get("roa")),
-        "gross_margin": _as_float(
-            item.get("grossprofit_margin") or item.get("gross_margin")
-        ),
-        "net_margin": _as_float(item.get("netprofit_margin") or item.get("net_margin")),
-        "debt_to_assets": _as_float(item.get("debt_to_assets")),
-        "source": path,
+        "roe": item.get("roe"),
+        "roa": item.get("roa"),
+        "gross_margin": item.get("grossprofit_margin") or item.get("gross_margin"),
+        "net_margin": item.get("netprofit_margin") or item.get("net_margin"),
+        "debt_to_assets": item.get("debt_to_assets"),
+        "source": source,
         "raw": item,
     }
 

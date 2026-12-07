@@ -5,6 +5,8 @@ description: >-
   「ETF 分钟级 K 线」「ETF 实时报价」时使用。数据源：Tushare。需本机 fin-data 服务已启动。
   **API 根地址**：默认 http://localhost:8000，可通过环境变量 FIN_DATA_BASE_URL 配置。
 ---
+> 已对上的读请求按开放库在线样本字段返回，小数保持上游原类型。公开库还没有的路径临时仍读 fin-data，标成待金融库纳入，入口保留。
+
 
 # fin-data-etf-quote（ETF 行情）
 
@@ -23,7 +25,7 @@ description: >-
 
 ## API（Base 默认 http://localhost:8000）
 
-### `GET /api/v1/findata/etf/daily` — ETF 日线（fund_daily）
+### `GET /v1/datasets/fund_daily/rows` — ETF 日线（fund_daily）
 参数：`ts_code` / `trade_date`(单日) / `start_date` / `end_date` / `fields` / `limit`(≤2000)
 返回：`items[{ts_code, trade_date, open, high, low, close, pre_close, change, pct_chg, vol(手), amount(千元)}]`
 
@@ -32,7 +34,7 @@ description: >-
 日期格式：`YYYY-MM-DD HH:MM:SS`（注意带空格的日期时间，与日线不同）。
 返回：`items[{ts_code, trade_time, open, close, high, low, vol, amount}]`
 
-### `GET /api/v1/findata/etf/realtime` — 实时日 K（rt_etf_k）⚠️
+### `GET /v1/realtime/rt_etf_k` — 实时日 K（rt_etf_k）⚠️
 参数：`ts_code`(必填，支持通配符如 `5*.SH` / `1*.SZ` / `159101.SZ`) / `topic`(上海 ETF 用 `HQ_FND_TICK`)
 返回：`items[{ts_code, name, pre_close, open, high, low, close, vol, amount, num, ask_volume1, bid_volume1, trade_time}]`
 **注意**：rt_etf_k 是单独权限项，未开通会返回 503 + "您没有接口访问权限"。看到 503 直接告知用户"Tushare 实时 ETF 权限未开通"，不要重试。

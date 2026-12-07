@@ -7,6 +7,8 @@ description: >-
   数据源：Tushare HTTP。需本机 fin-data 服务已启动。
   **API 根地址**：默认 http://localhost:8000，可通过环境变量 FIN_DATA_BASE_URL 配置。
 ---
+> 已对上的读请求按开放库在线样本字段返回，小数保持上游原类型。公开库还没有的路径临时仍读 fin-data，标成待金融库纳入，入口保留。
+
 
 # fin-data-stock-limit（A 股·涨跌停 / 连板 / 板块榜单）
 
@@ -30,7 +32,7 @@ description: >-
 
 ## API（Base 默认 http://localhost:8000）
 
-### `GET /api/v1/findata/stock/limit/price` — 每日涨跌停价（stk_limit）
+### `GET /v1/datasets/stk_limit/rows` — 每日涨跌停价（stk_limit）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `ts_code` | string | ❌ | A 股代码 |
@@ -39,7 +41,7 @@ description: >-
 | `_constraint` | - | ✅ | 上述过滤参数至少给一个 |
 返回：`items[{ts_code, trade_date, pre_close, up_limit, down_limit}]`
 
-### `GET /api/v1/findata/stock/limit/list` — 涨跌停 / 炸板列表（limit_list_d）
+### `GET /v1/datasets/limit_list_d/rows` — 涨跌停 / 炸板列表（limit_list_d）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `ts_code` | string | ❌ | A 股代码 |
@@ -51,7 +53,7 @@ description: >-
 返回：`items[{ts_code, trade_date, name, close, pct_chg, amount, limit, fd_amount, first_time, last_time, open_times, up_stat, limit_times}]`
 注：`exchange` 是 SH/SZ/BJ（两位字母），与 `stock_basic` 的 SSE/SZSE/BSE 不同。
 
-### `GET /api/v1/findata/stock/limit/step` — 涨停连板天梯（limit_step）
+### `GET /v1/datasets/limit_step/rows` — 涨停连板天梯（limit_step）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `ts_code` | string | ❌ | A 股代码 |
@@ -61,7 +63,7 @@ description: >-
 | `_constraint` | - | ✅ | 上述过滤参数至少给一个 |
 返回：`items[{ts_code, trade_date, name, nums, ...}]`
 
-### `GET /api/v1/findata/stock/limit/cpt` — 涨停最强板块统计（limit_cpt_list）
+### `GET /v1/datasets/limit_cpt_list/rows` — 涨停最强板块统计（limit_cpt_list）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `ts_code` | string | ❌ | 板块代码 |
@@ -70,7 +72,7 @@ description: >-
 | `_constraint` | - | ✅ | 上述过滤参数至少给一个 |
 返回：`items[{ts_code, trade_date, name, days, up_stat, cons_nums, up_nums}]`
 
-### `GET /api/v1/findata/stock/limit/ths` — 同花顺涨跌停榜单（limit_list_ths）
+### `GET /v1/datasets/limit_list_ths/rows` — 同花顺涨跌停榜单（limit_list_ths）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `ts_code` | string | ❌ | A 股代码 |
@@ -97,17 +99,17 @@ description: >-
 
 ```bash
 # 茅台 20260430 涨跌停价
-curl "http://localhost:8000/api/v1/findata/stock/limit/price?ts_code=600519.SH&trade_date=20260430"
+curl "http://localhost:8000/v1/datasets/stk_limit/rows?ts_code=600519.SH&trade_date=20260430"
 
 # 20260430 沪市涨停股
-curl "http://localhost:8000/api/v1/findata/stock/limit/list?trade_date=20260430&limit_type=U&exchange=SH"
+curl "http://localhost:8000/v1/datasets/limit_list_d/rows?trade_date=20260430&limit_type=U&exchange=SH"
 
 # 最近一周 4-5 连板梯队
-curl "http://localhost:8000/api/v1/findata/stock/limit/step?start_date=20260424&end_date=20260430&nums=4,5"
+curl "http://localhost:8000/v1/datasets/limit_step/rows?start_date=20260424&end_date=20260430&nums=4,5"
 
 # 20260430 最强板块
-curl "http://localhost:8000/api/v1/findata/stock/limit/cpt?trade_date=20260430"
+curl "http://localhost:8000/v1/datasets/limit_cpt_list/rows?trade_date=20260430"
 
 # 同花顺连板池
-curl "http://localhost:8000/api/v1/findata/stock/limit/ths?trade_date=20260430&limit_type=连板池"
+curl "http://localhost:8000/v1/datasets/limit_list_ths/rows?trade_date=20260430&limit_type=连板池"
 ```

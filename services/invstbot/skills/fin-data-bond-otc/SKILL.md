@@ -7,6 +7,8 @@ description: >-
   需本机 fin-data 服务已启动。**API 根地址**：默认 http://localhost:8000，
   可通过环境变量 FIN_DATA_BASE_URL 配置。
 ---
+> 已对上的读请求按开放库在线样本字段返回，小数保持上游原类型。公开库还没有的路径临时仍读 fin-data，标成待金融库纳入，入口保留。
+
 
 # fin-data-bond-otc（债券回购 + 柜台债券）
 
@@ -26,7 +28,7 @@ description: >-
 
 ## API（Base 默认 http://localhost:8000）
 
-### `GET /api/v1/findata/bond/repo` — 债券回购日行情（repo_daily）
+### `GET /v1/datasets/repo_daily/rows` — 债券回购日行情（repo_daily）
 参数（**至少一个**）：`ts_code` / `trade_date` / `start_date` / `end_date`
 返回：`items[{ts_code, trade_date, open, high, low, close, weighted_rate, vol, amount}]`
 - `weighted_rate`：加权平均利率（最常用）
@@ -41,11 +43,11 @@ description: >-
 
 注：DR007（存款类机构 7 天）一般在 Shibor 下查（参见 `fin-data-rate-money`）。
 
-### `GET /api/v1/findata/bond/otc-quote` — 柜台流通式债券报价（**bc_otcqt**）
+### `GET /v1/datasets/bc_otcqt/rows` — 柜台流通式债券报价（**bc_otcqt**）
 参数（**至少一个**）：`trade_date` / `start_date` / `end_date` / `ts_code` / `bank`(报价机构)
 返回：各报价机构（工行 / 建行 / 农行 / 中行等）的双边买卖报价。
 
-### `GET /api/v1/findata/bond/otc-best-quote` — 柜台流通式债券最优报价（**bc_bestotcqt**）
+### `GET /v1/datasets/bc_bestotcqt/rows` — 柜台流通式债券最优报价（**bc_bestotcqt**）
 参数（**至少一个**）：`trade_date` / `start_date` / `end_date` / `ts_code`
 返回：各债券当日全市场的**最优买价 / 最优卖价**。
 
@@ -75,17 +77,17 @@ Tushare 的柜台债券接口前缀是 **`bc_`** 而非 `bond_otc_*`：
 
 ```bash
 # GC001 4 月回购利率走势
-curl "http://localhost:8000/api/v1/findata/bond/repo?ts_code=204001.SH&start_date=20260401&end_date=20260430"
+curl "http://localhost:8000/v1/datasets/repo_daily/rows?ts_code=204001.SH&start_date=20260401&end_date=20260430"
 
 # 全市场某日回购加权
-curl "http://localhost:8000/api/v1/findata/bond/repo?trade_date=20260430&limit=20"
+curl "http://localhost:8000/v1/datasets/repo_daily/rows?trade_date=20260430&limit=20"
 
 # 工行柜台债券报价
-curl "http://localhost:8000/api/v1/findata/bond/otc-quote?trade_date=20260430&bank=工商银行"
+curl "http://localhost:8000/v1/datasets/bc_otcqt/rows?trade_date=20260430&bank=工商银行"
 
 # 单只债券所有机构报价
-curl "http://localhost:8000/api/v1/findata/bond/otc-quote?ts_code=019700.IB&trade_date=20260430"
+curl "http://localhost:8000/v1/datasets/bc_otcqt/rows?ts_code=019700.IB&trade_date=20260430"
 
 # 单日全市场最优报价
-curl "http://localhost:8000/api/v1/findata/bond/otc-best-quote?trade_date=20260430"
+curl "http://localhost:8000/v1/datasets/bc_bestotcqt/rows?trade_date=20260430"
 ```

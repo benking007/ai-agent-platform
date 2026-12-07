@@ -2,6 +2,8 @@
 name: fin-data-aspd-quote-realtime
 description: 查询 A 股个股实时盘口（五档买卖 + 成交量 + servertime），通达信 TCP 7709 协议（mootdx 客户端，免 key、免 IP 限频，**不**走 HTTP 风控）。**一次可查 1-50 只**。同类技能有 fin-data-realtime-quotes（腾讯 HTTP）；**若环境提供妙想 MCP 且 `mx_data` 工具存在则可用，否则略过**。只有本接口提供**五档**。当用户问「茅台现在五档买卖」「688017 当前买一价 / 卖一量」「批量看 10 只股的当前盘口」时使用。盘后返回最后一个交易日的收盘快照。**API 根地址**：默认 http://localhost:8000，可通过环境变量 FIN_DATA_BASE_URL 配置。
 ---
+> 已对上的读请求按开放库在线样本字段返回，小数保持上游原类型。公开库还没有的路径临时仍读 fin-data，标成待金融库纳入，入口保留。
+
 
 # fin-data-aspd-quote-realtime（A 股实时盘口，含五档）
 
@@ -16,7 +18,7 @@ description: 查询 A 股个股实时盘口（五档买卖 + 成交量 + servert
 ## API
 
 ```
-GET /api/v1/aspd/quote/realtime?codes=600519,000001,...
+GET /v1/realtime/rt_k?codes=600519,000001,...
 ```
 
 ### 参数

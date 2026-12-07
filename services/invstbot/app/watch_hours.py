@@ -50,13 +50,13 @@ def is_trading_day(market: str, day, *, today) -> bool:
             return _calendar_cache[key][0]
         kind = {"A": "stock", "HK": "hk", "US": "us"}[market]
         try:
-            response = httpx.get(
-                f"{config.FIN_DATA_BASE_URL}/api/v1/findata/{kind}/trade-cal",
-                params={"start_date": key[1], "end_date": key[1]},
-                timeout=3,
+            from .open_cutover import read_legacy
+
+            payload = read_legacy(
+                f"/api/v1/findata/{kind}/trade-cal",
+                {"start_date": key[1], "end_date": key[1]},
             )
-            response.raise_for_status()
-            rows = response.json()["items"]
+            rows = payload.get("rows") or []
             values = [
                 str(row["is_open"])
                 for row in rows
@@ -66,7 +66,7 @@ def is_trading_day(market: str, day, *, today) -> bool:
                 raise ValueError("invalid trade calendar response")
             opened = any(v in {"1", "True"} for v in values)
             ttl = 86400
-        except (httpx.HTTPError, ValueError, TypeError, KeyError):
+        except (httpx.HTTPError, ValueError, TypeError, KeyError, OSError, RuntimeError):
             logger.warning("watch calendar unavailable: %s %s; using weekdays", *key)
             opened = day.weekday() < 5
             ttl = 60  # Retry soon after an upstream outage, without a poll storm.

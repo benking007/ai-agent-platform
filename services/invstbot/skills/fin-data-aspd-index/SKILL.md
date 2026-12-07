@@ -2,6 +2,8 @@
 name: fin-data-aspd-index
 description: ASPD 系列（A 股直连数据源，**非 Tushare**）的导引型 skill。覆盖 fin-data 现有 Tushare/爬虫库**没有**的能力：东财研报 + PDF / 7×24 全球资讯 / **分钟级**主力资金流 / 巨潮公告 / 同花顺一致预期 EPS / 通达信 F10 9 大类 / **五档**实时盘口 / 逐笔成交。当用户问个股研报、机构评级、一致预期、分钟资金流、巨潮公告、F10 文本、五档买卖、替代财联社快讯等时——本 skill 仅做导引，再调下面 1-2 个 fin-data-aspd-* 细分 skill。**API 根地址**：默认 http://localhost:8000，可通过环境变量 FIN_DATA_BASE_URL 配置。
 ---
+> 已对上的读请求按开放库在线样本字段返回，小数保持上游原类型。公开库还没有的路径临时仍读 fin-data，标成待金融库纳入，入口保留。
+
 
 # fin-data-aspd-index（A 股直连数据源 / ASPD 导引）
 

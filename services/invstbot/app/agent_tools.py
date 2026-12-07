@@ -3245,6 +3245,10 @@ _FIN_DATA_ALLOWED_PREFIXES = ("/api/v1/",)
 def validate_fin_data_path(path: str) -> str | None:
     """Validate the generic query's path syntax before catalogue membership."""
     p = (path or "").strip()
+    if p.startswith("/v1/datasets/") or p.startswith("/v1/realtime/"):
+        if ".." in p or "//" in p[1:] or any(ch.isspace() for ch in p) or "?" in p or "#" in p:
+            return "参数错误: path 非法"
+        return None
     if not p.startswith("/api/"):
         return "参数错误: path 必须以 /api/ 开头"
     if not p.startswith(_FIN_DATA_ALLOWED_PREFIXES):

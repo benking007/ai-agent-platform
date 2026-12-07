@@ -2,6 +2,8 @@
 name: fin-data-aspd-eps-forecast
 description: 查询 A 股个股「同花顺机构一致预期 EPS」未来 1-3 年（年度 + 预测机构数 + 最小 / 均值 / 最大 + 行业平均）。数据源 basic.10jqka.com.cn 个股 worth 页面（GBK HTML），免 key。**Tushare 没有同花顺一致预期接口**，本接口是补缺。当用户问「茅台 2026 年一致预期 EPS」「机构对某股的盈利预测」「前向 PE 怎么算」时使用。**API 根地址**：默认 http://localhost:8000，可通过环境变量 FIN_DATA_BASE_URL 配置。
 ---
+> 已对上的读请求按开放库在线样本字段返回，小数保持上游原类型。公开库还没有的路径临时仍读 fin-data，标成待金融库纳入，入口保留。
+
 
 # fin-data-aspd-eps-forecast（A 股同花顺机构一致预期 EPS）
 

@@ -2,6 +2,8 @@
 name: fin-data-finnhub
 description: 通过 Finnhub API 查询金融数据（股票报价、基本面、新闻等）。使用前需配置环境变量 FINNHUB_API_KEY。
 ---
+> 已对上的读请求按开放库在线样本字段返回，小数保持上游原类型。公开库还没有的路径临时仍读 fin-data，标成待金融库纳入，入口保留。
+
 
 # fin-data-finnhub 技能
 

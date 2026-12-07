@@ -8,6 +8,8 @@ metadata:
       bins: []
       env: []
 ---
+> 已对上的读请求按开放库在线样本字段返回，小数保持上游原类型。公开库还没有的路径临时仍读 fin-data，标成待金融库纳入，入口保留。
+
 
 # fin-data-us-backtest
 

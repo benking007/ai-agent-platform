@@ -469,11 +469,33 @@ def _upstream_error_body(status_code: int, data: object, text: str) -> dict[str,
 
 
 async def _proxy_get(path: str, params: dict, timeout: float = _TIMEOUT) -> dict:
-    """请求 fin-data 上游；参数类 4xx 透传原状态码，超时 504，其余非 2xx 一律 502。"""
+    """对得上开放库的读走开放库。没有对应数据集时临时仍读 fin-data（待金融库纳入）。"""
+    from .mybot_turn_budget import record_external_io
+    from .open_cutover import try_read
+    from .open_financedb import OpenFinanceDbError
+
+    try:
+        opened = await asyncio.to_thread(try_read, path, params)
+    except OpenFinanceDbError as exc:
+        raise HTTPException(
+            status_code=exc.status or 502,
+            detail={
+                "error_code": exc.error_code or "open_financedb_error",
+                "message": str(exc),
+                "path": path,
+            },
+        ) from exc
+    if opened is not None:
+        record_external_io(source="open_financedb")
+        return opened
+    record_external_io(source="fin_data_pending")
+    return await _fin_data_get(path, params, timeout)
+
+
+async def _fin_data_get(path: str, params: dict, timeout: float = _TIMEOUT) -> dict:
+    """待金融库纳入：公开库还没有这条数据集，临时读取 fin-data。"""
     url = f"{config.FIN_DATA_BASE_URL}{path}"
     try:
-        from .mybot_turn_budget import record_external_io
-        record_external_io(source="fin_data")
         resp = await _client().get(
             url,
             params=params,
@@ -490,6 +512,7 @@ async def _proxy_get(path: str, params: dict, timeout: float = _TIMEOUT) -> dict
                 "retryable": True,
                 "detail": reason,
                 "message": f"fin-data 上游请求超时（可重试）: {reason}",
+                "pending_finance_db": True,
             },
         ) from exc
     except httpx.HTTPError as exc:
@@ -502,6 +525,7 @@ async def _proxy_get(path: str, params: dict, timeout: float = _TIMEOUT) -> dict
                 "retryable": True,
                 "detail": reason,
                 "message": f"fin-data 上游不可达（上游故障，可重试）: {reason}",
+                "pending_finance_db": True,
             },
         ) from exc
     try:
@@ -510,6 +534,8 @@ async def _proxy_get(path: str, params: dict, timeout: float = _TIMEOUT) -> dict
         data = None
     if resp.status_code >= 400:
         body = _upstream_error_body(resp.status_code, data, resp.text or "")
+        if isinstance(body, dict):
+            body["pending_finance_db"] = True
         if resp.status_code in _UPSTREAM_CLIENT_PASSTHROUGH:
             raise HTTPException(status_code=resp.status_code, detail=body)
         raise HTTPException(status_code=502, detail=body)
@@ -525,61 +551,47 @@ async def quote_batch(
         description="逗号分隔的标的，如 sh600519,hk00700,usAAPL",
     ),
 ):
-    """代理 fin-data /api/v1/realtime/quotes?symbols=...（单次上游调用）。"""
+    """实时报价。有实时数据集的代码走开放库 rows；其余临时仍读 fin-data。"""
     cleaned = symbols.strip()
     if not cleaned:
         raise HTTPException(status_code=400, detail="symbols 不能为空")
     parts = [p.strip() for p in cleaned.split(",") if p.strip()]
     if len(parts) > 80:
         raise HTTPException(status_code=400, detail="symbols 最多 80 个")
-    from .a_share_open import (
-        UNAVAILABLE_REALTIME_FIELDS,
-        a_share_equity_open_code,
-        fetch_realtime_quotes,
-    )
+    from .open_cutover import partition_realtime, read_legacy
     from .open_financedb import OpenFinanceDbError
 
-    a_share = [part for part in parts if a_share_equity_open_code(part)]
-    other = [part for part in parts if part not in a_share]
-    opened: dict | None = None
-    if a_share:
+    opened_symbols, pending = partition_realtime(parts)
+    rows: list = []
+    if opened_symbols:
         try:
-            opened = await asyncio.to_thread(fetch_realtime_quotes, a_share)
+            opened = await asyncio.to_thread(
+                read_legacy,
+                "/api/v1/realtime/quotes",
+                {"symbols": ",".join(opened_symbols)},
+            )
         except OpenFinanceDbError as exc:
-            opened = {
-                "items": [],
-                "partial": True,
-                "missing_codes": [],
-                "failed_batches": [
-                    {
-                        "codes": list(a_share),
-                        "status": exc.status,
-                        "error_code": exc.error_code,
-                    }
-                ],
-                "unavailable_fields": dict(UNAVAILABLE_REALTIME_FIELDS),
-                "source": "open_financedb:rt_k",
-            }
-    if opened is None:
-        return await _proxy_get("/api/v1/realtime/quotes", {"symbols": ",".join(other)})
-    other_payload = None
-    if other:
-        other_payload = await _proxy_get(
-            "/api/v1/realtime/quotes", {"symbols": ",".join(other)}
+            raise HTTPException(
+                status_code=exc.status or 502,
+                detail={"message": str(exc), "error_code": exc.error_code},
+            ) from exc
+        rows = list(opened.get("rows") or [])
+    pending_payload = None
+    if pending:
+        # 待金融库纳入：美股实时、外汇实时等公开库还没有对应实时表。
+        pending_payload = await _fin_data_get(
+            "/api/v1/realtime/quotes",
+            {"symbols": ",".join(pending)},
         )
-    items = list(opened.get("items") or [])
-    if isinstance(other_payload, dict) and isinstance(other_payload.get("items"), list):
-        items.extend(other_payload["items"])
+    items = []
+    if isinstance(pending_payload, dict) and isinstance(pending_payload.get("items"), list):
+        items = pending_payload["items"]
     return {
+        "rows": rows,
         "items": items,
-        "partial": bool(opened.get("partial") or opened.get("failed_batches")),
-        "missing_codes": opened.get("missing_codes") or [],
-        "failed_batches": opened.get("failed_batches") or [],
-        "source": "open_financedb:rt_k",
-        "other_source": "fin-data" if other else None,
-        "unavailable_fields": opened.get("unavailable_fields")
-        or dict(UNAVAILABLE_REALTIME_FIELDS),
-        "fin_data": other_payload,
+        "pending_finance_db": pending,
+        "source": "open:realtime" if rows else "fin-data",
+        "fin_data": pending_payload,
     }
 
 
@@ -610,7 +622,9 @@ async def kline(
 
 
 def _map_basic_items(data) -> list[dict]:
-    raw = data.get("items") if isinstance(data, dict) else None
+    raw = None
+    if isinstance(data, dict):
+        raw = data.get("rows") if isinstance(data.get("rows"), list) else data.get("items")
     if not isinstance(raw, list):
         return []
     out = []
@@ -634,7 +648,9 @@ def _map_basic_items(data) -> list[dict]:
 
 
 def _map_etf_items(data) -> list[dict]:
-    raw = data.get("items") if isinstance(data, dict) else None
+    raw = None
+    if isinstance(data, dict):
+        raw = data.get("rows") if isinstance(data.get("rows"), list) else data.get("items")
     if not isinstance(raw, list):
         return []
     out = []
@@ -1041,7 +1057,7 @@ def _has_data(data) -> bool:
         return False
     if data.get("count", 0):
         return True
-    for key in ("items", "data", "list"):
+    for key in ("rows", "items", "data", "list"):
         value = data.get(key)
         if isinstance(value, list) and value:
             return True
@@ -1055,7 +1071,17 @@ async def _fetch_atomic(
     label: str,
     warnings: list[str],
 ) -> dict | None:
-    """单个原子请求：独立 8s 超时 + 独立容错。失败只记 warning、返回 None。"""
+    """单个原子请求。对得上开放库就读开放库，否则临时仍读 fin-data（待金融库纳入）。"""
+    try:
+        from .open_cutover import try_read
+        from .open_financedb import OpenFinanceDbError
+
+        opened = await asyncio.to_thread(try_read, path, params)
+    except OpenFinanceDbError as exc:
+        warnings.append(f"{label}开放库读取失败: {exc}")
+        return None
+    if opened is not None:
+        return opened
     url = f"{config.FIN_DATA_BASE_URL}{path}"
     try:
         from .mybot_turn_budget import record_external_io

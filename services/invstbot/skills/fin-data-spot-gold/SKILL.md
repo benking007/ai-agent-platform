@@ -7,6 +7,8 @@ description: >-
   需本机 fin-data 服务已启动。**API 根地址**：默认 http://localhost:8000，
   可通过环境变量 FIN_DATA_BASE_URL 配置。
 ---
+> 已对上的读请求按开放库在线样本字段返回，小数保持上游原类型。公开库还没有的路径临时仍读 fin-data，标成待金融库纳入，入口保留。
+
 
 # fin-data-spot-gold（上海黄金现货）
 
@@ -35,7 +37,7 @@ description: >-
 |------|------|------|------|
 | `products` | string | ❌ | 合约 ts_code，逗号分隔；空值返回默认 4 种 (`AU9999, AU9995, iAu995, PT9995`) |
 
-可选合约清单见 `GET /api/v1/realtime/sge/products`。
+可选合约清单见 `GET /v1/datasets/sge_basic/rows`。
 
 **返回**（结构与 `realtime/precious-metals` 同）：
 ```json
@@ -56,7 +58,7 @@ description: >-
 
 **已知问题**：push2 LB 当前稳定性 ~60-80%。失败时 items 为空 + `failed_products` 列出全部代码——caller 可隔 2-3 秒重试。
 
-### `GET /api/v1/realtime/sge/products` — 列出可查合约清单
+### `GET /v1/datasets/sge_basic/rows` — 列出可查合约清单
 
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
@@ -64,14 +66,14 @@ description: >-
 
 返回 9 种 SGE 现货合约（`AU9999/AU9995/AU100G/iAu999/iAu9999/iAu995/PT9995/Ag9999/Ag999`），每条含 `ts_code/name/unit/type/secid`。
 
-### `GET /api/v1/findata/spot/gold/basic` — 现货合约基础信息（sge_basic）
+### `GET /v1/datasets/sge_basic/rows` — 现货合约基础信息（sge_basic）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `ts_code` | string | ❌ | 合约代码，可逗号分隔多只；留空返回全部 |
 | `limit` | int | ❌ | 返回条数上限，≤100 |
 返回：`items[{ts_code, ts_name, trade_type, t_unit(交易单位克/手), p_unit(报价单位), min_change(最小变动价位), price_limit(每日波幅限制), min_vol, max_vol, trade_mode, ...}]`
 
-### `GET /api/v1/findata/spot/gold/daily` — 现货**日线**（sge_daily，T+1）
+### `GET /v1/datasets/sge_daily/rows` — 现货**日线**（sge_daily，T+1）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `ts_code` | string | ❌ | 合约代码 |
