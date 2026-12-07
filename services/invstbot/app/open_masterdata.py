@@ -1,13 +1,14 @@
 # -*- coding: utf-8 -*-
-"""主数据和财务报表的只读适配。
+"""已经核对过字段的同名数据集读取。
 
-只服务这一批里的同名数据集。查询参数是 ``code``、``start``、``end``。
+查询参数是 ``code``、``start``、``end``。没有 ``code`` 的表可以不传代码。
 行内小数、整数字符串和 null 保持上游 JSON 类型，不转成 float。
-指数、港股、美股、周线月线、ETF 日线不经过这里。
+指数、港股、美股、周线月线、ETF、贵金属不经过这里。
 """
 from __future__ import annotations
 
-from typing import Any
+from decimal import Decimal, InvalidOperation
+from typing import Any, Callable
 
 from .open_financedb import DatasetRows, OpenFinanceDbClient, OpenFinanceDbError
 
@@ -29,7 +30,19 @@ DATE_FIELD = {
     "fund_basic": "list_date",
     "fund_nav": "nav_date",
     "fund_portfolio": "end_date",
+    "fund_div": "ann_date",
+    "block_trade": "trade_date",
+    "top_list": "trade_date",
+    "shibor": "date",
+    "shibor_lpr": "date",
+    "yc_cb": "trade_date",
+    "cn_pmi": "month",
 }
+
+# 这些表可以不带 code。date、month、trade_date、curve_term 都不是查询参数。
+OPTIONAL_CODE = frozenset(
+    {"block_trade", "top_list", "shibor", "shibor_lpr", "cn_pmi"}
+)
 
 # 在线样本里对不上、或不能当成查询参数的点。值保持原样，不用 0 填。
 NOT_ALIGNED = {
@@ -62,6 +75,16 @@ NOT_ALIGNED = {
         "unit_nav、accum_nav 是字符串。没有名为 nav 的字段。"
     ),
     "fund_portfolio": "日期列是 end_date。amount 是整数字符串，持仓市值和占比是小数字符串。",
+    "fund_div": "日期列是 ann_date。div_cash 是小数字符串。div_proc 样本值为「实施」。",
+    "block_trade": "没有 trade_date 查询参数，单日用 start=end。price、vol、amount 是小数字符串。",
+    "top_list": (
+        "没有 trade_date 查询参数，单日用 start=end。"
+        "close、pct_change 等是小数字符串。某个代码没有行只表示没有上榜。"
+    ),
+    "shibor": "没有 date 查询参数。窗口用 start/end。on、1w 等期限是小数字符串。",
+    "shibor_lpr": "没有 date 查询参数。1y 在样本里是整数字符串，5y 是小数字符串。",
+    "yc_cb": "没有 curve_term 查询参数。读出后按 curve_term 原值过滤。yield 保持字符串。",
+    "cn_pmi": "没有 month 查询参数。窗口用 start/end，月份格式 YYYYMM。部分 PMI 分项可以为 null。",
 }
 
 
@@ -79,20 +102,36 @@ def _sort_key(dataset_id: str, row: dict[str, Any]) -> str:
     return str(row.get(DATE_FIELD[dataset_id]) or "")
 
 
+def same_decimal_text(left: Any, right: Any) -> bool:
+    """比较两个原值是否是同一个数。不改写调用方手里的字符串。"""
+    text_left = str(left).strip() if left is not None else ""
+    text_right = str(right).strip() if right is not None else ""
+    if not text_left or not text_right:
+        return False
+    if text_left == text_right:
+        return True
+    try:
+        return Decimal(text_left) == Decimal(text_right)
+    except InvalidOperation:
+        return False
+
+
 def fetch_point(
     dataset_id: str,
     *,
-    code: str,
+    code: str | None = None,
     start: str | None = None,
     end: str | None = None,
+    fields: str | None = None,
     limit: int = 20,
     client: OpenFinanceDbClient | None = None,
     ignored: dict[str, str] | None = None,
+    match: Callable[[dict[str, Any]], bool] | None = None,
 ) -> dict[str, Any]:
-    """按代码读一页或几页。凑满 ``limit`` 即停，小数保持原类型。"""
+    """读若干行。凑满 ``limit`` 即停，小数保持原类型。"""
     dataset_id = _require_dataset(dataset_id)
     cleaned = (code or "").strip()
-    if not cleaned:
+    if not cleaned and dataset_id not in OPTIONAL_CODE:
         raise OpenFinanceDbError("code required")
     if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1:
         raise OpenFinanceDbError("limit out of range")
@@ -101,18 +140,22 @@ def fetch_point(
     cursor: str | None = None
     partial = False
     for _ in range(POINT_PAGE_CAP):
-        page_limit = min(_PAGE_LIMIT, limit - len(collected))
+        page_limit = _PAGE_LIMIT if match is not None else min(_PAGE_LIMIT, limit - len(collected))
         if page_limit < 1:
             break
         page: DatasetRows = http.get_rows(
             dataset_id,
-            code=cleaned,
+            code=cleaned or None,
             start=start,
             end=end,
+            fields=fields,
             cursor=cursor,
             limit=page_limit,
         )
-        collected.extend(page.rows)
+        rows = page.rows
+        if match is not None:
+            rows = [row for row in rows if match(row)]
+        collected.extend(rows)
         if len(collected) >= limit or not page.next_cursor or not page.rows:
             break
         cursor = page.next_cursor
@@ -124,9 +167,10 @@ def fetch_point(
         "items": collected[-limit:],
         "source": f"/v1/datasets/{dataset_id}/rows",
         "query": {
-            "code": cleaned,
+            "code": cleaned or None,
             "start": start,
             "end": end,
+            "fields": fields,
             "limit": limit,
         },
         "decimal_json": "passthrough",

@@ -829,12 +829,14 @@ async def _fin_text(
 async def _open_master_text(
     dataset_id: str,
     *,
-    code: str,
+    code: str | None = None,
     start: str | None = None,
     end: str | None = None,
+    fields: str | None = None,
     limit: int = 20,
     ignored: dict | None = None,
     extra: dict | None = None,
+    match: Any = None,
 ) -> str:
     """主数据点查。行内小数保持上游类型。"""
     from .open_financedb import OpenFinanceDbError
@@ -847,8 +849,10 @@ async def _open_master_text(
             code=code,
             start=start,
             end=end,
+            fields=fields,
             limit=limit,
             ignored=ignored,
+            match=match,
         )
     except OpenFinanceDbError as exc:
         return _err(f"查询失败: {exc}")
@@ -2008,11 +2012,25 @@ async def _h_flow_trade(args: dict) -> str:
     blocked = _reject_param_contract(path, flow_params, tool="flow_trade")
     if blocked is not None:
         return blocked
-    return await _fin_text(
-        path,
-        flow_params,
-        max_rows=limit_raw,
-        extra={"source": path, "type": kind},
+    from .a_share_open import a_share_equity_open_code
+
+    open_code = a_share_equity_open_code(symbol) if symbol else None
+    if symbol and not open_code:
+        return await _fin_text(
+            path,
+            flow_params,
+            max_rows=limit_raw,
+            extra={"source": path, "type": kind},
+        )
+    dataset_id = "block_trade" if kind == "block-trade" else "top_list"
+    trade_day = flow_params.get("trade_date") or None
+    return await _open_master_text(
+        dataset_id,
+        code=open_code,
+        start=trade_day,
+        end=trade_day,
+        limit=limit_raw,
+        extra={"type": kind},
     )
 
 
@@ -2140,16 +2158,16 @@ async def _h_rate_shibor(args: dict) -> str:
     limit_raw = _int(args, "limit", 8, 1, 40)
     if isinstance(limit_raw, str):
         return limit_raw
-    return await _fin_text(
-        "/api/v1/findata/rate/shibor",
-        {
-            "date": _str(args, "date") or None,
-            "start_date": _str(args, "start_date") or start,
-            "end_date": _str(args, "end_date") or end,
-            "limit": limit_raw,
-        },
-        max_rows=limit_raw,
-        extra={"source": "/api/v1/findata/rate/shibor"},
+    day = _str(args, "date") or None
+    window_start = day or _str(args, "start_date") or start
+    window_end = day or _str(args, "end_date") or end
+    ignored = {"date": "源没有 date 查询参数，已改用 start/end"} if day else None
+    return await _open_master_text(
+        "shibor",
+        start=window_start,
+        end=window_end,
+        limit=limit_raw,
+        ignored=ignored,
     )
 
 
@@ -2164,17 +2182,20 @@ async def _h_rate_yc_cb(args: dict) -> str:
         curve_term = float(term) if term not in (None, "") else 10.0
     except (TypeError, ValueError):
         return _err("参数错误: curve_term 应为数字（年），如 10")
-    return await _fin_text(
-        "/api/v1/findata/rate/yc-cb",
-        {
-            "ts_code": ts_code,
-            "curve_term": curve_term,
-            "start_date": _str(args, "start_date") or start,
-            "end_date": _str(args, "end_date") or end,
-            "limit": limit_raw,
-        },
-        max_rows=limit_raw,
-        extra={"source": "/api/v1/findata/rate/yc-cb"},
+    from .open_masterdata import same_decimal_text
+
+    def _term_matches(row: dict) -> bool:
+        return same_decimal_text(row.get("curve_term"), curve_term)
+
+    return await _open_master_text(
+        "yc_cb",
+        code=ts_code,
+        start=_str(args, "start_date") or start,
+        end=_str(args, "end_date") or end,
+        limit=limit_raw,
+        ignored={"curve_term": "源没有 curve_term 查询参数，读出后按原值过滤"},
+        match=_term_matches,
+        extra={"curve_term": curve_term},
     )
 
 
@@ -2183,15 +2204,11 @@ async def _h_rate_lpr(args: dict) -> str:
     limit_raw = _int(args, "limit", 6, 1, 24)
     if isinstance(limit_raw, str):
         return limit_raw
-    return await _fin_text(
-        "/api/v1/findata/rate/lpr",
-        {
-            "start_date": _str(args, "start_date") or start,
-            "end_date": _str(args, "end_date") or end,
-            "limit": limit_raw,
-        },
-        max_rows=limit_raw,
-        extra={"source": "/api/v1/findata/rate/lpr"},
+    return await _open_master_text(
+        "shibor_lpr",
+        start=_str(args, "start_date") or start,
+        end=_str(args, "end_date") or end,
+        limit=limit_raw,
     )
 
 
@@ -2208,11 +2225,13 @@ async def _h_macro_pmi(args: dict) -> str:
     fields = _str(args, "fields")
     if fields:
         params["fields"] = fields
-    return await _fin_text(
-        "/api/v1/findata/macro/pmi",
-        params,
-        max_rows=limit_raw,
-        extra={"source": "/api/v1/findata/macro/pmi"},
+    return await _open_master_text(
+        "cn_pmi",
+        start=params["start_m"],
+        end=params["end_m"],
+        fields=params.get("fields"),
+        limit=limit_raw,
+        ignored={"start_m": "源没有 start_m，已改用 start/end"},
     )
 
 

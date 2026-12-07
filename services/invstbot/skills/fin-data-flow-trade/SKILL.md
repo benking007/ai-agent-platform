@@ -9,6 +9,8 @@ description: >-
 
 # fin-data-flow-trade（A 股·大宗 / 龙虎榜 / 游资）
 
+A 股大宗和龙虎榜已改走开放库 `block_trade`、`top_list`。没有 `trade_date` 查询参数，单日用 `start` 和 `end`。价格和金额是字符串。游资明细仍走 fin-data。指数、港股代码的这两类查询也仍走 fin-data。
+
 ## 何时使用
 
 - 「20260430 茅台大宗交易折溢价多少？」

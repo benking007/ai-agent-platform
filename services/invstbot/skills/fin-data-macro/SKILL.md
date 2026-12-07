@@ -10,6 +10,8 @@ description: >-
 
 # fin-data-macro（中国宏观经济）
 
+采购经理指数点查已改走开放库 `cn_pmi`。没有 `month` 查询参数，窗口用 `start` 和 `end`（YYYYMM）。其余宏观表这一批没有单独点查工具，仍走 fin-data。
+
 ## 何时使用
 
 - 「最新一季 GDP 总量 / 同比？」

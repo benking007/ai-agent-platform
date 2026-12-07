@@ -157,6 +157,46 @@ class OpenMasterdataTests(unittest.TestCase):
         self.assertNotIn("trade_date", payload["items"][0])
 
 
+class SameNameReadTests(unittest.TestCase):
+    def test_shibor_omits_code_and_keeps_decimal_strings(self):
+        client = _Pages(
+            [_page("shibor", [{"date": "20261204", "on": "1.3200"}], None)]
+        )
+        payload = fetch_point(
+            "shibor", start="20261201", end="20261204", limit=1, client=client
+        )
+        self.assertIsNone(client.calls[0][1]["code"])
+        self.assertNotIn("date", client.calls[0][1])
+        self.assertEqual(payload["items"][0]["on"], "1.3200")
+        self.assertIsInstance(payload["items"][0]["on"], str)
+
+    def test_curve_term_is_filtered_without_sending_it(self):
+        from app.open_masterdata import same_decimal_text
+
+        client = _Pages(
+            [
+                _page(
+                    "yc_cb",
+                    [
+                        {"trade_date": "20261204", "curve_term": "0", "yield": "1"},
+                        {"trade_date": "20261204", "curve_term": "10", "yield": "1.80"},
+                    ],
+                    None,
+                )
+            ]
+        )
+        payload = fetch_point(
+            "yc_cb",
+            code="1001.CB",
+            limit=1,
+            client=client,
+            match=lambda row: same_decimal_text(row.get("curve_term"), 10),
+        )
+        self.assertNotIn("curve_term", client.calls[0][1])
+        self.assertEqual(payload["items"][0]["yield"], "1.80")
+        self.assertIsInstance(payload["items"][0]["yield"], str)
+
+
 class OpenToolRoutingTests(unittest.IsolatedAsyncioTestCase):
     async def test_daily_basic_tool_keeps_decimal_strings(self):
         from app import agent_tools as at
@@ -175,6 +215,30 @@ class OpenToolRoutingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(payload["items"][0]["close"], "10.50")
         self.assertIsInstance(payload["items"][0]["pe"], str)
         self.assertEqual(opened.call_args.kwargs["code"], "600000.SH")
+
+    async def test_shibor_tool_uses_start_end(self):
+        from app import agent_tools as at
+
+        with patch(
+            "app.open_masterdata.fetch_point",
+            return_value={"dataset_id": "shibor", "items": [{"on": "1.3200"}]},
+        ) as opened:
+            text = await at._h_rate_shibor({"date": "20261204", "limit": 1})
+        self.assertEqual(opened.call_args.args[0], "shibor")
+        self.assertEqual(opened.call_args.kwargs["start"], "20261204")
+        self.assertEqual(opened.call_args.kwargs["end"], "20261204")
+        self.assertIn("1.3200", text)
+
+    async def test_hk_block_trade_stays_on_fin_data(self):
+        from app import agent_tools as at
+
+        with patch.object(
+            at, "_fin_get", new=AsyncMock(return_value={"items": []})
+        ) as mocked:
+            await at._h_flow_trade(
+                {"symbol": "00700", "type": "block-trade", "trade_date": "20261204"}
+            )
+        self.assertEqual(mocked.await_args.args[0], "/api/v1/findata/flow/block-trade")
 
     async def test_etf_daily_stays_on_fin_data(self):
         from app import agent_tools as at
