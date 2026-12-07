@@ -153,12 +153,25 @@ def _gateway(pipe, env):
     import uvicorn
     if env["AGIM_SYNTHETIC_SCENARIO"].startswith("children"):
         from app import agent_tools
-        async def synthetic_market_data(path, params):
-            assert path == "/api/v1/realtime/quotes" and params == {"symbols": "sh600570"}
+        async def synthetic_market_data(symbols):
+            assert symbols == ["sh600570"]
             await asyncio.sleep(.4)
-            return {"ok": True, "data": [{"symbol": "sh600570", "name": "隔离测试行情", "price": 42.5,
-                "trade_time": "2026-11-15T10:00:00+08:00", "source": "isolated-fixture"}]}
-        agent_tools._fin_get = synthetic_market_data
+            return {
+                "source": "open_financedb:rt_k",
+                "partial": False,
+                "missing_codes": [],
+                "failed_batches": [],
+                "items": [{
+                    "symbol": "sh600570",
+                    "name": "隔离测试行情",
+                    "close": 42.5,
+                    "last": 42.5,
+                    "change": None,
+                    "change_percent": None,
+                }],
+                "unavailable_fields": {"change": "源没有该字段"},
+            }
+        agent_tools._fetch_a_share_realtime = synthetic_market_data
     class LocalTools(PlatformToolAdapter):
         async def startup(self):
             # This scenario uses the built-in clock, with no MCP/network need.

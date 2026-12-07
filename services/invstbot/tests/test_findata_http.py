@@ -102,17 +102,22 @@ class FindataHttpPrefixTests(unittest.TestCase):
         self.assertEqual(findata.get("any_of"), ["ts_code", "factor_name"])
         self.assertEqual(alias, findata)
 
-    def test_tasksdk_kline_default_path_is_findata(self):
+    def test_tasksdk_kline_a_share_uses_open_daily(self):
         calls: list[str] = []
 
         def fake_get(self, path, params=None, *, source=None):
             calls.append(path)
             return {"items": []}
 
-        with patch.object(FinDataClient, "get", fake_get):
+        with (
+            patch.object(FinDataClient, "get", fake_get),
+            patch("app.a_share_open.fetch_daily_rows", return_value=[]) as opened,
+        ):
             tasksdk_api.kline("600519", market="A", days=5)
 
-        self.assertEqual(calls, ["/api/v1/findata/stock/quote/daily"])
+        self.assertEqual(calls, [])
+        self.assertEqual(opened.call_args.args[0], "600519")
+        self.assertNotIn("ts_code", opened.call_args.kwargs)
 
 
 if __name__ == "__main__":

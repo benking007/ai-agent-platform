@@ -267,7 +267,7 @@ def _err(msg: str) -> str:
 
 _KLINE_QUERY_PATH_RE = re.compile(
     r"/(?:kline(?:[-/]|$)|quote/(?:daily|weekly|monthly)(?:-adj)?(?:/|$)|"
-    r"(?:etf|fut)/daily(?:-adj)?(?:/|$))",
+    r"(?:etf|fut)/daily(?:-adj)?(?:/|$)|datasets/daily/rows(?:/|$))",
     re.IGNORECASE,
 )
 _KLINE_DATE_KEYS = ("trade_date", "date", "datetime", "trade_time")
@@ -418,18 +418,24 @@ def _compact_kline_response(path: str, data: Any, params: dict[str, Any]) -> str
         )
     )
 
+    keep_text = "datasets/daily/rows" in str(path or "")
+
+    def _price(value: Any) -> Any:
+        if keep_text:
+            return value
+        return _round_nums(_kline_float(value))
+
     def build_payload(recent_count: int) -> dict[str, Any]:
         recent = []
         for date_value, row in dated_rows[-recent_count:]:
             item: dict[str, Any] = {
                 "date": date_value,
-                "close": _round_nums(_kline_float(row.get("close"))),
+                "close": _price(row.get("close")),
             }
             volume = _kline_value(row, ("vol", "volume"))
             if volume not in (None, ""):
-                numeric_volume = _kline_float(volume)
-                item["volume"] = _round_nums(
-                    volume if numeric_volume is None else numeric_volume
+                item["volume"] = volume if keep_text else _round_nums(
+                    volume if _kline_float(volume) is None else _kline_float(volume)
                 )
             recent.append(item)
         return {
@@ -445,16 +451,17 @@ def _compact_kline_response(path: str, data: Any, params: dict[str, Any]) -> str
             "window": {"start": dated_rows[0][0], "end": latest_date},
             "latest": {
                 "date": latest_date,
-                "open": _round_nums(_kline_float(latest_row.get("open"))),
-                "high": _round_nums(_kline_float(latest_row.get("high"))),
-                "low": _round_nums(_kline_float(latest_row.get("low"))),
-                "close": _round_nums(_kline_float(latest_row.get("close"))),
+                "open": _price(latest_row.get("open")),
+                "high": _price(latest_row.get("high")),
+                "low": _price(latest_row.get("low")),
+                "close": _price(latest_row.get("close")),
             },
             "window_range": {
                 "high": _round_nums(max(highs)) if highs else None,
                 "low": _round_nums(min(lows)) if lows else None,
             },
             "moving_averages": {
+                **({"derived_from": "decimal strings"} if keep_text else {}),
                 "ma20": ma20,
                 "ma60": ma60,
                 "previous_ma20": previous_ma20,
@@ -886,6 +893,22 @@ def _month_window(months: int = 14) -> tuple[str, str]:
 # ---------------------------------------------------------------------------
 
 
+async def _fetch_a_share_realtime(symbols: list[str]) -> dict:
+    from .a_share_open import fetch_realtime_quotes
+
+    return await asyncio.to_thread(fetch_realtime_quotes, symbols)
+
+
+async def _fetch_a_share_daily(
+    symbol: str, start: str, end: str, limit: int
+) -> list:
+    from .a_share_open import fetch_daily_rows
+
+    return await asyncio.to_thread(
+        fetch_daily_rows, symbol, start=start, end=end, limit=limit
+    )
+
+
 async def _h_quote_a(args: dict) -> str:
     symbol = _str(args, "symbol") or _str(args, "symbols")
     if not symbol:
@@ -900,11 +923,11 @@ async def _h_quote_a(args: dict) -> str:
     )
     if blocked is not None:
         return blocked
-    return await _fin_text(
-        "/api/v1/realtime/quotes",
-        quote_params,
-        extra={"source": "/api/v1/realtime/quotes"},
-    )
+    try:
+        result = await _fetch_a_share_realtime(parts)
+    except Exception as exc:  # noqa: BLE001
+        return _err(f"查询失败: {_exc_text(exc)}")
+    return compact_json(result)
 
 
 async def _h_quote_hk(args: dict) -> str:
@@ -1122,8 +1145,13 @@ async def _kline_daily(args: dict, *, market: str) -> str:
         source_path = "/api/v1/findata/etf/daily"
         source_label = "tushare_etf_daily"
     elif identity.market == "CN" and identity.asset_kind == "equity":
-        source_path = "/api/v1/findata/stock/quote/daily"
-        source_label = "tushare_stock_daily"
+        if period == "1d":
+            source_path = "/v1/datasets/daily/rows"
+            source_label = "open_financedb:daily"
+        else:
+            # 周线、月线仍留在 fin-data，不在这一批切换。
+            source_path = "/api/v1/findata/stock/quote/daily"
+            source_label = "tushare_stock_daily"
     else:
         return _no_source()
 
@@ -1150,14 +1178,24 @@ async def _kline_daily(args: dict, *, market: str) -> str:
         "limit": limit_raw,
     }
     kline_tool = "kline_a_daily" if market == "a" else "kline_hk_daily"
-    blocked = _reject_param_contract(source_path, kline_params, tool=kline_tool)
+    contract_path = (
+        "/api/v1/findata/stock/quote/daily"
+        if source_label == "open_financedb:daily"
+        else source_path
+    )
+    blocked = _reject_param_contract(contract_path, kline_params, tool=kline_tool)
     if blocked is not None:
         return blocked
+    use_open_daily = source_label == "open_financedb:daily"
     try:
-        data = await _fin_get(source_path, kline_params)
+        if use_open_daily:
+            rows = await _fetch_a_share_daily(symbol, start_ymd, end_ymd, limit_raw)
+            data = {"items": rows, "rows": rows}
+        else:
+            data = await _fin_get(source_path, kline_params)
     except Exception as exc:  # noqa: BLE001 - upstream failure must not block
         reason = _exc_text(exc)
-        logger.warning("tushare daily failed for %s: %s", symbol, reason)
+        logger.warning("%s failed for %s: %s", source_label, symbol, reason)
         return compact_json(
             {
                 "available": False,
@@ -1190,6 +1228,14 @@ async def _kline_daily(args: dict, *, market: str) -> str:
             "count": len(rows),
             "rows": rows,
         }
+        if use_open_daily:
+            payload["decimal_json"] = "string"
+            payload["query"] = {"code": ts_code, "start": start_ymd, "end": end_ymd}
+            payload["not_aligned"] = [
+                "查询参数是 code、start、end，不是 ts_code、start_date、end_date",
+                "价格和成交量保持 JSON 字符串，没有转成 float",
+                "周线、月线、复权因子仍走 fin-data",
+            ]
         compact = _compact_kline_response(
             source_path,
             payload,

@@ -58,48 +58,42 @@ IFUND_UP = _probe("http://127.0.0.1:8003/api/health")
 
 class QuoteMappingTests(unittest.TestCase):
     def test_quote_a_maps_realtime_fields(self):
-        fake = FakeClient(
-            {
-                "/api/v1/realtime/quotes": {
-                    "source": "qt.gtimg.cn",
-                    "fetched_at": "2026-08-27T10:00:00+08:00",
-                    "items": [
+        class FakeOpen:
+            def __init__(self):
+                self.calls = []
+
+            def get_realtime(self, dataset_id, codes):
+                self.calls.append((dataset_id, list(codes)))
+                return {
+                    "dataset_id": dataset_id,
+                    "status": "complete",
+                    "missing_codes": [],
+                    "rows": [
                         {
-                            "symbol": "sh600519",
+                            "ts_code": "600519.SH",
                             "name": "贵州茅台",
-                            "last": 1500.1,
-                            "prev_close": 1490.0,
-                            "change": 10.1,
-                            "change_percent": 0.68,
-                            "time": "10:00:00",
+                            "close": 1500.1,
+                            "pre_close": 1490.0,
+                            "source_time": "2026-08-27T02:00:00Z",
+                            "stale": False,
                         }
                     ],
                 }
-            }
-        )
-        out = quote("600519", market="A", client=fake)
+
+        fake = FakeOpen()
+        out = quote("600519", market="A", open_client=fake)
         self.assertEqual(out["symbol"], "sh600519")
         self.assertEqual(out["name"], "贵州茅台")
         self.assertEqual(out["last"], 1500.1)
+        self.assertIs(out["last"], out["close"])
+        self.assertEqual(out["last_from"], "close")
         self.assertEqual(out["prev_close"], 1490.0)
-        self.assertEqual(out["change"], 10.1)
-        self.assertEqual(out["change_percent"], 0.68)
-        self.assertEqual(out["time"], "10:00:00")
-        self.assertEqual(out["source"], "qt.gtimg.cn")
-        self.assertEqual(
-            set(out),
-            {
-                "symbol",
-                "name",
-                "last",
-                "prev_close",
-                "change",
-                "change_percent",
-                "time",
-                "source",
-            },
-        )
-        self.assertEqual(fake.calls[0][1]["symbols"], "sh600519")
+        self.assertIsNone(out["change"])
+        self.assertIsNone(out["change_percent"])
+        self.assertEqual(out["time"], "2026-08-27T02:00:00Z")
+        self.assertEqual(out["source"], "open_financedb:rt_k")
+        self.assertIn("源没有该字段", out["unavailable_fields"]["change"])
+        self.assertEqual(fake.calls, [("rt_k", ["600519.SH"])])
 
     def test_quote_us_maps_web_quote(self):
         fake = FakeClient(
@@ -126,39 +120,52 @@ class QuoteMappingTests(unittest.TestCase):
 
 class KlineMappingTests(unittest.TestCase):
     def test_kline_maps_tushare_daily(self):
-        fake = FakeClient(
-            {
-                "/api/v1/findata/stock/quote/daily": {
-                    "count": 2,
-                    "items": [
+        from app.open_financedb import DatasetRows
+
+        class FakeOpen:
+            def __init__(self):
+                self.calls = []
+
+            def get_rows(self, dataset_id, **kwargs):
+                self.calls.append((dataset_id, kwargs))
+                return DatasetRows(
+                    dataset_id=dataset_id,
+                    rows=[
                         {
                             "trade_date": "20260826",
-                            "open": 10,
-                            "high": 11,
-                            "low": 9.5,
-                            "close": 10.5,
-                            "vol": 1000,
+                            "open": "10",
+                            "high": "11",
+                            "low": "9.5",
+                            "close": "10.5",
+                            "vol": "1000",
                         },
                         {
                             "trade_date": "20260825",
-                            "open": 9,
-                            "high": 10,
-                            "low": 8.8,
-                            "close": 9.9,
-                            "vol": 800,
+                            "open": "9",
+                            "high": "10",
+                            "low": "8.8",
+                            "close": "9.9",
+                            "vol": "800",
                         },
                     ],
-                }
-            }
-        )
-        rows = kline("000001", market="A", days=2, client=fake)
+                    fields=["close"],
+                    next_cursor=None,
+                    page_count=1,
+                    raw={},
+                )
+
+        fake = FakeOpen()
+        rows = kline("000001", market="A", days=2, open_client=fake)
         self.assertEqual(len(rows), 2)
         self.assertEqual(rows[0]["date"], "2026-08-25")
-        self.assertEqual(rows[1]["close"], 10.5)
+        self.assertEqual(rows[1]["close"], "10.5")
+        self.assertIsInstance(rows[1]["close"], str)
         self.assertEqual(
             set(rows[0]), {"date", "open", "high", "low", "close", "volume"}
         )
-        self.assertEqual(fake.calls[0][1]["ts_code"], "000001.SZ")
+        self.assertEqual(fake.calls[0][0], "daily")
+        self.assertEqual(fake.calls[0][1]["code"], "000001.SZ")
+        self.assertNotIn("ts_code", fake.calls[0][1])
 
 
 class GoldBondFundTests(unittest.TestCase):
