@@ -10,6 +10,8 @@ description: >-
 
 # fin-data-cb（可转债）
 
+基础信息、发行、赎回、转股价变动、日线和技术因子已改走开放库。价格是字符串。样本里 `exchange` 是 `SH`，`call_type` 是「强赎」。因子列名带 `_bfq`，例如 `macd_bfq`、`kdj_k_bfq`、`rsi_bfq_6`、`boll_mid_bfq`。票面利率没有 `rate1` 到 `rate6`，转股结果没有 `ann_date`、`convert_amt`、`convert_qty`，这两条仍走 fin-data。基础信息请求若带 `exchange=SSE` 也对不上行里的 `SH`，这种请求仍走 fin-data。
+
 ## 何时使用
 
 - 「目前在交易的可转债有哪些？」

@@ -10,6 +10,8 @@ description: >-
 
 # fin-data-stock-limit（A 股·涨跌停 / 连板 / 板块榜单）
 
+涨跌停价格、涨跌停列表、连板、最强板块和同花顺榜单已改走开放库 `stk_limit`、`limit_list_d`、`limit_step`、`limit_cpt_list`、`limit_list_ths`。价格是小数字符串。列表里的状态列是 `limit`（样本值为 U），不是查询参数 `limit_type`。同花顺的市场列是 `market_type`。`/limit/list` 没有 `exchange` 列，请求里带了 `exchange` 仍走 fin-data。
+
 ## 何时使用
 
 - 「20260430 涨停股有多少？分布在哪个板？」

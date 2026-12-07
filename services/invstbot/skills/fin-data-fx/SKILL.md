@@ -10,6 +10,8 @@ description: >-
 
 # fin-data-fx（海外外汇 / FXCM）
 
+外汇基础信息和日线已改走开放库 `fx_obasic`、`fx_daily`。买卖价是小数字符串。价位差列名是 `traget_spread`。`XAU`、`XAG`、`XPT`、`XPD` 以及 `classify=METAL` 仍走 fin-data。
+
 ## 何时使用
 
 用户提到 **外汇 / FX / 货币对 / FXCM / USDCNH / EURUSD / GBPUSD / 海外指数 / 现货白银 等**，例如：

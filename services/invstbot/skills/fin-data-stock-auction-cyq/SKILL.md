@@ -10,6 +10,8 @@ description: >-
 
 # fin-data-stock-auction-cyq（A 股·集合竞价 / 筹码）
 
+筹码分布和筹码胜率已改走开放库 `cyq_chips`、`cyq_perf`。`price`、`percent`、成本分位和 `winner_rate` 是小数字符串，必须带代码。开盘和收盘集合竞价的样本没有技能里的 `close_pre`、`q_change`、`q_amount`，这两条仍走 fin-data。
+
 ## 何时使用
 
 - 「茅台 20260430 开盘集合竞价的成交量？」

@@ -1633,22 +1633,27 @@ class FundDataClient:
         return data if isinstance(data, dict) else None
 
     async def tushare_nav(self, ts_code: str, limit: int = 400) -> dict | None:
-        data = await _soft_get(
-            f"{self.fin_base}/api/v1/findata/fund/nav",
-            {"ts_code": ts_code, "limit": limit},
-            timeout=12.0,
-        )
+        from .open_financedb import OpenFinanceDbError
+        from .open_masterdata import fetch_point
+
+        try:
+            data = await asyncio.to_thread(
+                fetch_point, "fund_nav", code=ts_code, limit=limit
+            )
+        except OpenFinanceDbError:
+            return None
         return data if isinstance(data, dict) else None
 
     async def fund_dividends(self, ts_code: str, limit: int = 100) -> list[dict]:
         """Tushare fund/div 分红记录（已实施）。返回 [{'ex_date': 'YYYYMMDD', 'div_cash': float}, ...]。"""
+        from .open_financedb import OpenFinanceDbError
+        from .open_masterdata import fetch_point
+
         try:
-            data = await _soft_get(
-                f"{self.fin_base}/api/v1/findata/fund/div",
-                {"ts_code": ts_code, "limit": limit},
-                timeout=12.0,
+            data = await asyncio.to_thread(
+                fetch_point, "fund_div", code=ts_code, limit=limit
             )
-        except Exception:  # noqa: BLE001
+        except (OpenFinanceDbError, Exception):  # noqa: BLE001
             return []
         items = []
         if isinstance(data, dict):
