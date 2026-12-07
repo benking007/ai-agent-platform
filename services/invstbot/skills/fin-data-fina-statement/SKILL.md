@@ -10,6 +10,8 @@ description: >-
 
 # fin-data-fina-statement（A 股·三大表 + 审计）
 
+利润表、资产负债表、现金流量表已改走开放库 `income`、`balancesheet`、`cashflow`。没有 `period` 查询参数，日期列是 `end_date`。金额保持整数字符串或 null。审计意见仍走 fin-data。
+
 ## 何时使用
 
 - 「贵州茅台 2025 年报营收 / 净利润是多少？」

@@ -13,8 +13,9 @@
 沪深京 etf 映射为 type=fund。不用名称猜类型。
 
 降级：只有主表 API 第一页就失败（网络，或 HTTP 401/403/404/408/429/5xx）才整段
-改走 ``/api/v1/findata/*/basic``。主表 200 且 items 为空视为空宇宙，不再灌
-Tushare，避免两套语义叠写。降级时基金仍用 fund/basic 的场内 E，并排除摘牌。
+改走基础列表。A 股 ``stock_basic`` 和基金 ``fund_basic`` 走开放库游标，
+不在 1000 行处截断。港股、美股仍走 fin-data。主表 200 且 items 为空视为空宇宙。
+场内基金在全量结果里本地保留 market=E，并排除摘牌。
 """
 
 from __future__ import annotations
@@ -33,6 +34,8 @@ from app import config
 from app.db import get_conn, init_db, table_columns
 from app.fin_data_token import fin_data_headers
 from app.instrument_sync import INSTRUMENTS_PATH, PAGE_LIMIT, catalog_row
+from app.open_financedb import OpenFinanceDbError
+from app.open_masterdata import fetch_all_rows
 
 BASE = os.getenv("FIN_DATA_BASE_URL", config.FIN_DATA_BASE_URL).rstrip("/")
 TIMEOUT = 60.0
@@ -203,29 +206,26 @@ def map_fund(row: dict) -> dict | None:
     }
 
 
-def _fetch_listed_funds(client: httpx.Client) -> list[dict]:
-    """Fetch every exchange-listed fund, continuing when a page hits the cap."""
-    rows: list[dict] = []
+def _fetch_listed_funds(client: httpx.Client | None = None) -> list[dict]:
+    """场内基金。开放库没有 market 查询参数，拉全表后保留 market=E。"""
+    _ = client
+    try:
+        rows = fetch_all_rows("fund_basic")
+    except OpenFinanceDbError as exc:
+        raise RuntimeError("fund_basic unavailable; catalog left unchanged") from exc
+    listed: list[dict] = []
     seen: set[str] = set()
-    offset = 0
-    while True:
-        params = {"source": "tushare", "market": "E", "limit": 15000}
-        if offset:
-            params["offset"] = offset
-        page = _fetch(client, "/api/v1/findata/fund/basic", params)
-        if page is None:
-            raise RuntimeError("fund/basic unavailable; catalog left unchanged")
-        keys = {str(row.get("ts_code") or "") for row in page}
-        if offset and page and not keys.difference(seen):
-            raise RuntimeError("fund/basic ignored pagination offset")
-        for row in page:
-            key = str(row.get("ts_code") or "")
-            if key and key not in seen:
-                seen.add(key)
-                rows.append(row)
-        if len(page) < 15000:
-            return rows
-        offset += len(page)
+    for row in rows:
+        if str(row.get("market") or "") != "E":
+            continue
+        if str(row.get("status") or "").upper() == "D":
+            continue
+        key = str(row.get("ts_code") or "")
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        listed.append(row)
+    return listed
 
 
 def _upsert_many(rows: list[dict], *, delisted_funds=()) -> None:
@@ -328,9 +328,14 @@ def _load_master_rows(client: httpx.Client) -> list[dict] | None:
 def _load_tushare_basic(client: httpx.Client) -> tuple[list[dict], list[dict]]:
     """整段降级。返回 (mapped, raw fund rows)。"""
     mapped: list[dict] = []
-    cn = _fetch(
-        client, "/api/v1/findata/stock/basic", {"limit": 6000, "list_status": "L"}
-    )
+    try:
+        cn = [
+            row
+            for row in fetch_all_rows("stock_basic")
+            if str(row.get("list_status") or "").upper() not in {"D", "P"}
+        ]
+    except OpenFinanceDbError as exc:
+        raise RuntimeError("stock_basic unavailable; catalog left unchanged") from exc
     if cn:
         for row in cn:
             item = map_cn(row)

@@ -343,10 +343,11 @@ def fundamentals(
     market: str = "A",
     *,
     client: FinDataClient | None = None,
+    open_client: Any = None,
 ) -> dict[str, Any]:
     """财务指标最新一期。
 
-    A：``GET /api/v1/findata/fina/indicator``（Tushare 积分；优先 mirror）。
+    A 股个股：开放库 ``fina_indicator``，小数保持原类型。
     港：``GET /api/v1/findata/hk/fina/indicator``。
     美：``GET /api/v1/findata/us/fina/indicator``。
     """
@@ -359,8 +360,52 @@ def fundamentals(
         path = "/api/v1/findata/us/fina/indicator"
         params = {"ts_code": ts_code(symbol, "US"), "limit": 4}
     else:
+        from ..a_share_open import a_share_equity_open_code
+        from ..open_financedb import OpenFinanceDbError
+        from ..open_masterdata import fetch_point
+
+        open_code = a_share_equity_open_code(symbol)
+        if open_code:
+            try:
+                payload = fetch_point(
+                    "fina_indicator", code=open_code, limit=4, client=open_client
+                )
+            except OpenFinanceDbError as exc:
+                raise DataError(str(exc), source="/v1/datasets/fina_indicator/rows") from exc
+            rows = payload.get("items") if isinstance(payload, dict) else None
+            item = rows[-1] if isinstance(rows, list) and rows else {}
+            if not isinstance(item, dict):
+                item = {}
+            return {
+                "symbol": item.get("ts_code") or open_code,
+                "end_date": _norm_date(item.get("end_date")),
+                "roe": item.get("roe"),
+                "roa": item.get("roa"),
+                "gross_margin": item.get("grossprofit_margin"),
+                "net_margin": item.get("netprofit_margin"),
+                "debt_to_assets": item.get("debt_to_assets"),
+                "source": "/v1/datasets/fina_indicator/rows",
+                "decimal_json": "passthrough",
+                "not_aligned": payload.get("not_aligned") if isinstance(payload, dict) else None,
+                "raw": item,
+            }
         path = "/api/v1/findata/fina/indicator"
         params = {"ts_code": ts_code(symbol, "A"), "limit": 4}
+        payload = http.get(path, params, source=path)
+        item = _first_item(payload, "items") or {}
+        return {
+            "symbol": item.get("ts_code") or ts_code(symbol, "A"),
+            "end_date": _norm_date(item.get("end_date") or item.get("period")),
+            "roe": _as_float(item.get("roe")),
+            "roa": _as_float(item.get("roa")),
+            "gross_margin": _as_float(
+                item.get("grossprofit_margin") or item.get("gross_margin")
+            ),
+            "net_margin": _as_float(item.get("netprofit_margin") or item.get("net_margin")),
+            "debt_to_assets": _as_float(item.get("debt_to_assets")),
+            "source": path,
+            "raw": item,
+        }
     payload = http.get(path, params, source=path)
     item = _first_item(payload, "items") or {}
     return {
@@ -608,43 +653,42 @@ def _fund_from_ifund(code: str, ifund: IfundClient) -> dict[str, Any] | None:
     }
 
 
-def _fund_from_tushare(code: str, http: FinDataClient) -> dict[str, Any]:
+def _fund_from_open(code: str, open_client: Any = None) -> dict[str, Any]:
+    """基金净值和名称。``unit_nav`` 保持上游类型，日期列是 ``nav_date``。"""
+    from ..open_financedb import OpenFinanceDbError
+    from ..open_masterdata import fetch_point
+
     ts = ts_code(code, "FUND")
-    path = "/api/v1/findata/fund/nav"
-    payload = http.get(path, {"ts_code": ts, "limit": 8}, source=path)
-    rows = _rows(payload, "items")
+    source = "/v1/datasets/fund_nav/rows"
+    try:
+        payload = fetch_point("fund_nav", code=ts, limit=8, client=open_client)
+    except OpenFinanceDbError as exc:
+        raise DataError(str(exc), source=source) from exc
+    rows = payload.get("items") if isinstance(payload, dict) else []
     newest = None
-    if rows:
-        newest = max(
-            rows,
-            key=lambda r: str(
-                r.get("nav_date") or r.get("end_date") or r.get("trade_date") or ""
-            ),
-        )
+    if isinstance(rows, list) and rows:
+        newest = max(rows, key=lambda r: str(r.get("nav_date") or ""))
     name = None
     try:
-        basic = http.get(
-            "/api/v1/findata/fund/basic",
-            {"ts_code": ts, "market": "O", "limit": 1},
-            source="/api/v1/findata/fund/basic",
-        )
-        bitem = _first_item(basic, "items")
-        if bitem:
-            name = bitem.get("name") or bitem.get("fund_name")
-    except DataError:
+        basic = fetch_point("fund_basic", code=ts, limit=1, client=open_client)
+        bitems = basic.get("items") if isinstance(basic, dict) else None
+        bitem = bitems[0] if isinstance(bitems, list) and bitems else None
+        if isinstance(bitem, dict):
+            name = bitem.get("name")
+    except OpenFinanceDbError:
         name = None
     if not newest and not name:
-        raise DataError("empty fund nav", source=path)
+        raise DataError("empty fund nav", source=source)
     newest = newest or {}
     return {
         "code": bare_code(code),
         "name": name,
-        "nav": _as_float(newest.get("unit_nav") or newest.get("nav")),
-        "acc_nav": _as_float(newest.get("accum_nav") or newest.get("acc_nav")),
-        "date": _norm_date(
-            newest.get("nav_date") or newest.get("end_date") or newest.get("trade_date")
-        ),
-        "source": path,
+        "nav": newest.get("unit_nav"),
+        "acc_nav": newest.get("accum_nav"),
+        "date": _norm_date(newest.get("nav_date")),
+        "source": source,
+        "decimal_json": "passthrough",
+        "not_aligned": "没有名为 nav 的字段；日期列是 nav_date",
     }
 
 
@@ -654,11 +698,12 @@ def fund(
     *,
     client: FinDataClient | None = None,
     ifund: IfundClient | None = None,
+    open_client: Any = None,
 ) -> dict[str, Any]:
     """基金净值。``fund(nav="000001")`` → ``{code,name,nav,acc_nav,date}``。
 
     优先 iFund ``GET /api/fund/{code}`` + ``/nav``（需 ``MYFUND_IFUND_TOKEN``）；
-    无 token / 失败则 ``GET /api/v1/findata/fund/nav`` + ``/basic``。
+    无 token / 失败则走开放库 ``fund_nav`` 和 ``fund_basic``。净值保持上游类型。
     """
     raw = (nav or code or "").strip()
     if not raw:
@@ -668,7 +713,8 @@ def fund(
     mapped = _fund_from_ifund(fund_code, ifund_client)
     if mapped and (mapped.get("nav") is not None or mapped.get("acc_nav") is not None):
         return mapped
-    return _fund_from_tushare(fund_code, _client(client))
+    _ = client
+    return _fund_from_open(fund_code, open_client)
 
 
 def _digits_or_code(symbol: str) -> str:
@@ -716,17 +762,27 @@ def fund_portfolio(
     code: str,
     *,
     client: FinDataClient | None = None,
+    open_client: Any = None,
 ) -> dict[str, Any]:
-    """全持仓。``GET /api/v1/findata/fund/portfolio``。"""
-    http = _client(client)
+    """全持仓。开放库 ``fund_portfolio``，金额保持上游字符串。"""
+    _ = client
+    from ..open_financedb import OpenFinanceDbError
+    from ..open_masterdata import fetch_point
+
     ts = ts_code(code, "FUND")
-    path = "/api/v1/findata/fund/portfolio"
-    payload = http.get(path, {"ts_code": ts, "limit": 80}, source=path)
+    source = "/v1/datasets/fund_portfolio/rows"
+    try:
+        payload = fetch_point("fund_portfolio", code=ts, limit=80, client=open_client)
+    except OpenFinanceDbError as exc:
+        raise DataError(str(exc), source=source) from exc
+    items = payload.get("items") if isinstance(payload, dict) else []
     return {
         "code": bare_code(code),
         "ts_code": ts,
-        "items": _rows(payload, "items"),
-        "source": path,
+        "items": items if isinstance(items, list) else [],
+        "source": source,
+        "decimal_json": "passthrough",
+        "not_aligned": payload.get("not_aligned") if isinstance(payload, dict) else None,
     }
 
 

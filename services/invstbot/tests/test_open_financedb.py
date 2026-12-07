@@ -292,11 +292,16 @@ class OpenFinanceDbTests(unittest.TestCase):
         adapter = (APP_DIR / "a_share_open.py").read_text(encoding="utf-8")
         self.assertNotIn("127.0.0.1", adapter)
         self.assertNotIn("8765", adapter)
+        master = (APP_DIR / "open_masterdata.py").read_text(encoding="utf-8")
+        self.assertNotIn("127.0.0.1", master)
+        self.assertNotIn("8765", master)
+        lookthrough = (APP_DIR / "fund_lookthrough.py").read_text(encoding="utf-8")
+        self.assertIn("fund_nav", lookthrough)
+        self.assertNotIn("a_share_open", lookthrough)
         stayed = (
             "holdings.py",
             "fund_estimate.py",
             "instrument_detail.py",
-            "fund_lookthrough.py",
             "factor_screen_tool.py",
         )
         for name in stayed:

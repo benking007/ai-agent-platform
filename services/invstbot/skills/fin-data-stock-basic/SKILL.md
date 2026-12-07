@@ -10,6 +10,8 @@ description: >-
 
 # fin-data-stock-basic（A 股·股票实体存在 / 历史曾用名 / ST / 交易日历）
 
+A 股 `stock_basic` 的精确代码和全量游标已改走开放库 `GET /v1/datasets/stock_basic/rows`。查询参数是 `code`，不是 `name` / `list_status` / `exchange`。名称搜索、曾用名、ST 和交易日历仍走 fin-data。
+
 ## 何时使用
 
 用户问 **A 股股票实体存在 / 历史曾用名 / 是否 ST / 交易日是否开市**，例如：

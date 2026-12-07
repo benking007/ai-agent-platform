@@ -9,6 +9,8 @@ description: >-
 
 # fin-data-etf-basic（ETF 基础数据）
 
+ETF 基础数据和 ETF 日线这一批仍走 fin-data，不改到开放库。
+
 ## 何时使用
 
 用户提到 **ETF 基础信息 / 列表 / 管理人 / 跟踪指数 / 份额规模 / 复权因子**，例如：
