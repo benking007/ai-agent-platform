@@ -47,6 +47,21 @@ class OpenCutoverTests(unittest.TestCase):
         self.assertEqual(payload["source"], "open:hk_daily")
         self.assertEqual(handler.paths, ["/v1/datasets/hk_daily/rows"])
 
+    def test_symbol_dataset_without_a_code_stays_on_fin_data(self) -> None:
+        handler = _Rows()
+        client = OpenFinanceDbClient(
+            api_key="fixture-key",
+            transport=httpx.MockTransport(handler),
+        )
+        self.assertIsNone(
+            try_read(
+                "/api/v1/sources/tushare_finance/stock-info",
+                {},
+                client=client,
+            )
+        )
+        self.assertEqual(handler.paths, [])
+
     def test_missing_dataset_stays_out_of_the_open_client(self) -> None:
         for path in (
             "/api/v1/composite/a-share-overview",

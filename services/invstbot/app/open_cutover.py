@@ -300,6 +300,26 @@ def _read_realtime_symbols(
     }
 
 
+def _open_dataset_id(path: str) -> str | None:
+    text = str(path or "").strip()
+    found = dataset_for_legacy(text)
+    if found:
+        return found
+    prefix = "/v1/datasets/"
+    suffix = "/rows"
+    if text.startswith(prefix) and text.endswith(suffix):
+        dataset_id = text[len(prefix) : -len(suffix)]
+        if dataset_id in _tables()[1]:
+            return dataset_id
+    return None
+
+
+def _requires_symbol(dataset_id: str) -> bool:
+    """按证券代码取数的表。没给代码时不拉一整页，留给原来的缺参推断。"""
+    meta = _tables()[1].get(dataset_id) or {}
+    return str(meta.get("code_field") or "") == "ts_code"
+
+
 def try_read(
     path: str,
     params: dict[str, Any] | None = None,
@@ -308,10 +328,14 @@ def try_read(
 ) -> dict[str, Any] | None:
     """对得上开放库就返回样本字段。没有对应数据集时返回 None，调用方临时仍读 fin-data。"""
     text = str(path or "").strip()
+    query = params if isinstance(params, dict) else {}
     if text in {"/api/v1/realtime/quotes", "/v1/realtime/quotes", "/api/v1/web/quote"}:
         return None
+    dataset_id = _open_dataset_id(text)
+    if dataset_id and _requires_symbol(dataset_id) and not _first(query, _CODE_KEYS):
+        return None
     if is_open_get_path(text) or dataset_for_legacy(text):
-        return read_legacy(text, params, client=client)
+        return read_legacy(text, query, client=client)
     return None
 
 
