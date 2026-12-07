@@ -40,8 +40,74 @@ function normalizedPath(text) {
 }
 
 /** 违规码或 null（放行）。与后端 fin_request_policy_violation 逐条同序。 */
+const OPEN_WORKFLOW_DATASETS = new Set([
+  'daily',
+  'balancesheet',
+  'block_trade',
+  'cashflow',
+  'cb_basic',
+  'cb_call',
+  'cb_daily',
+  'cb_factor_pro',
+  'cb_issue',
+  'cb_price_chg',
+  'cn_cpi',
+  'cn_gdp',
+  'cn_m',
+  'cn_pmi',
+  'cn_ppi',
+  'cyq_chips',
+  'cyq_perf',
+  'daily_basic',
+  'dividend',
+  'fina_indicator',
+  'ft_limit',
+  'fund_basic',
+  'fund_div',
+  'fund_nav',
+  'fund_portfolio',
+  'fut_basic',
+  'fut_daily',
+  'fut_holding',
+  'fut_mapping',
+  'fut_settle',
+  'fut_wsr',
+  'fx_daily',
+  'fx_obasic',
+  'income',
+  'limit_cpt_list',
+  'limit_list_d',
+  'limit_list_ths',
+  'limit_step',
+  'margin',
+  'margin_detail',
+  'margin_secs',
+  'opt_basic',
+  'repurchase',
+  'sf_month',
+  'share_float',
+  'shibor',
+  'shibor_lpr',
+  'stk_limit',
+  'stock_basic',
+  'stock_company',
+  'top_list',
+  'yc_cb',
+]);
+
+function isOpenDatasetPath(text) {
+  const prefix = '/v1/datasets/';
+  const suffix = '/rows';
+  if (!text.startsWith(prefix) || !text.endsWith(suffix)) return false;
+  return OPEN_WORKFLOW_DATASETS.has(text.slice(prefix.length, -suffix.length));
+}
+
 export function finRequestPolicyViolation(path, method = 'GET') {
   const text = String(path ?? '').trim();
+  if (text === '/v1/realtime/rt_k' || isOpenDatasetPath(text)) {
+    if (String(method || 'GET').toUpperCase() !== 'GET') return 'post';
+    return null;
+  }
   if (!text.startsWith(FIN_PATH_PREFIX)) return 'prefix';
   if (finPathHasTraversal(text)) return 'traversal';
   if (text.includes('{') || text.includes('}')) return 'template';

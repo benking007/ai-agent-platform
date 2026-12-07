@@ -61,6 +61,50 @@ def _month(dataset_id: str) -> _Route:
 
 
 ROUTES: dict[str, _Route] = {
+    "/api/v1/findata/stock/basic": _Route(
+        "stock_basic",
+        allowed=_names("ts_code", "start_date", "end_date"),
+        day=(),
+    ),
+    "/api/v1/findata/stock/company": _Route(
+        "stock_company",
+        allowed=_names("ts_code", "start_date", "end_date"),
+        day=(),
+    ),
+    "/api/v1/findata/stock/daily-basic": _trade("daily_basic"),
+    "/api/v1/findata/fina/indicator": _trade("fina_indicator"),
+    "/api/v1/findata/fina/income": _trade("income"),
+    "/api/v1/findata/fina/balancesheet": _trade("balancesheet"),
+    "/api/v1/findata/fina/cashflow": _trade("cashflow"),
+    "/api/v1/findata/fina/dividend": _Route(
+        "dividend",
+        allowed=_names("ts_code", "ann_date", "start_date", "end_date"),
+        day=("ann_date",),
+    ),
+    "/api/v1/findata/fina/share-float": _Route(
+        "share_float",
+        allowed=_names("ts_code", "ann_date", "start_date", "end_date"),
+        day=("ann_date",),
+    ),
+    "/api/v1/findata/fina/repurchase": _Route(
+        "repurchase",
+        allowed=_names("ts_code", "ann_date", "start_date", "end_date"),
+        day=("ann_date",),
+    ),
+    "/api/v1/findata/fund/basic": _Route(
+        "fund_basic",
+        allowed=_names("ts_code", "start_date", "end_date"),
+        day=(),
+    ),
+    "/api/v1/findata/fund/nav": _trade("fund_nav"),
+    "/api/v1/findata/fund/portfolio": _trade("fund_portfolio"),
+    "/api/v1/findata/fund/div": _Route(
+        "fund_div",
+        allowed=_names("ts_code", "ann_date", "start_date", "end_date"),
+        day=("ann_date",),
+    ),
+    "/api/v1/findata/flow/block-trade": _trade("block_trade"),
+    "/api/v1/findata/flow/top-list": _trade("top_list"),
     "/api/v1/findata/flow/margin": _Route(
         "margin",
         allowed=_names("trade_date", "start_date", "end_date", "exchange_id"),
@@ -156,6 +200,22 @@ ROUTES: dict[str, _Route] = {
     "/api/v1/findata/fx/daily": _trade(
         "fx_daily", extra=("exchange",), filters=(("exchange", "exchange"),), metal_guard=True
     ),
+    "/api/v1/findata/rate/shibor": _Route(
+        "shibor",
+        allowed=_names("date", "start_date", "end_date"),
+        code_param=None,
+        day=("date",),
+    ),
+    "/api/v1/findata/rate/lpr": _Route(
+        "shibor_lpr",
+        allowed=_names("start_date", "end_date"),
+        code_param=None,
+        day=(),
+    ),
+    "/api/v1/findata/rate/yc-cb": _trade(
+        "yc_cb", extra=("curve_term",), filters=(("curve_term", "curve_term"),)
+    ),
+    "/api/v1/findata/macro/pmi": _month("cn_pmi"),
     "/api/v1/findata/macro/gdp": _Route(
         "cn_gdp",
         allowed=_names("q", "start_q", "end_q"),
@@ -216,6 +276,60 @@ def _row_matches(row: dict[str, Any], filters: tuple[tuple[str, str], ...], para
     return True
 
 
+# 不带代码时，全量列表仍走 fin-data，避免把一页当成完整名录。
+_LIST_WITHOUT_CODE = frozenset(
+    {
+        "stock_basic",
+        "stock_company",
+        "fund_basic",
+        "fund_div",
+        "daily_basic",
+        "fina_indicator",
+        "income",
+        "balancesheet",
+        "cashflow",
+        "dividend",
+        "share_float",
+        "repurchase",
+        "fund_nav",
+        "fund_portfolio",
+    }
+)
+
+
+def route_for_path(path: str) -> _Route | None:
+    direct = ROUTES.get(path)
+    if direct is not None:
+        return direct
+    text = str(path or "").strip()
+    prefix = "/v1/datasets/"
+    suffix = "/rows"
+    if not (text.startswith(prefix) and text.endswith(suffix)):
+        return None
+    dataset_id = text[len(prefix) : -len(suffix)]
+    for route in ROUTES.values():
+        if route.dataset_id == dataset_id:
+            return route
+    return None
+
+
+def legacy_path_for(path: str) -> str | None:
+    """开放路径对应的旧 fin-data 路径。旧路径本身返回 None。"""
+    if path in ROUTES:
+        return None
+    route = route_for_path(path)
+    if route is None:
+        return None
+    for legacy, item in ROUTES.items():
+        if item.dataset_id == route.dataset_id:
+            return legacy
+    return None
+
+
+def open_dataset_ids() -> frozenset[str]:
+    return frozenset(route.dataset_id for route in ROUTES.values())
+
+
 def open_read_or_none(
     path: str,
     params: dict[str, Any] | None,
@@ -223,12 +337,19 @@ def open_read_or_none(
     client: OpenFinanceDbClient | None = None,
 ) -> dict[str, Any] | None:
     """读一条已核对的路径。返回 None 表示这次仍走 fin-data。"""
-    route = ROUTES.get(path)
+    route = route_for_path(path)
     if route is None or not isinstance(params, dict):
         return None
-    if any(key not in route.allowed for key in params):
+    aliases = {"code"} if route.code_param else set()
+    if route.start or route.day:
+        aliases.update(("start", "end"))
+    if any(key not in route.allowed and key not in aliases for key in params):
         return None
-    code = _first(params, (route.code_param,)) if route.code_param else ""
+    code = _first(params, ("code", route.code_param)) if route.code_param else ""
+    if route.code_param and not code and route.dataset_id in _LIST_WITHOUT_CODE:
+        return None
+    if not route.code_param and _text(params.get("code")):
+        return None
     if route.metal_guard and _is_metal(code or "", params.get("classify")):
         return None
     limit = _limit(params.get("limit"))
@@ -237,8 +358,8 @@ def open_read_or_none(
     fields = params.get("fields")
     if fields is not None and not isinstance(fields, str):
         return None
-    start = _first(params, route.start) or _first(params, route.day)
-    end = _first(params, route.end) or _first(params, route.day)
+    start = _first(params, ("start",) + route.start) or _first(params, route.day)
+    end = _first(params, ("end",) + route.end) or _first(params, route.day)
     match = None
     if any(_text(params.get(param)) for param, _field in route.filters):
         match = lambda row, _filters=route.filters, _params=params: _row_matches(row, _filters, _params)
