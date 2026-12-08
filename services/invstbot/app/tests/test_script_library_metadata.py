@@ -106,7 +106,7 @@ class ScriptLibraryMetadataTests(unittest.TestCase):
                     self.assertTrue(field["labelEn"].strip(), field["path"])
                     self.assertNotRegex(field["labelEn"], r"[\u4e00-\u9fff]")
                 total += len(metadata["outputs"])
-        self.assertEqual(total, 200)
+        self.assertEqual(total, 206)
 
     def test_all_fourteen_scripts_have_explicit_eligibility(self):
         self.assertEqual(set(RECORDS), INTERNAL | PUBLIC)
@@ -349,18 +349,37 @@ class ScriptLibraryMetadataTests(unittest.TestCase):
         data = RECORDS["fetch_industry"]["result"]["data"]
         requests = []
 
+        raw = data["fundamentals"]["raw"]
+        fina_row = {
+            key: (str(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else value)
+            for key, value in raw.items()
+        }
+
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self):
                 parsed = urlsplit(self.path)
                 requests.append((parsed.path, parse_qs(parsed.query)))
                 payloads = {
-                    "/api/v1/realtime/quotes": {
-                        "items": [data["quote"]],
-                        "source": data["quote"]["source"],
+                    "/v1/realtime/rt_k": {
+                        "dataset_id": "rt_k",
+                        "rows": [
+                            {
+                                "ts_code": "600519.SH",
+                                "name": data["quote"]["name"],
+                                "close": data["quote"]["last"],
+                                "pre_close": data["quote"]["prev_close"],
+                                "source_time": data["quote"]["time"],
+                            }
+                        ],
                     },
-                    "/api/v1/aspd/news/global": data["news"],
-                    "/api/v1/findata/fina/indicator": {
-                        "items": [data["fundamentals"]["raw"]],
+                    "/v1/datasets/news/rows": {
+                        "dataset_id": "news",
+                        "rows": data["news"]["records"],
+                        "page_count": data["news"]["count"],
+                    },
+                    "/v1/datasets/fina_indicator/rows": {
+                        "dataset_id": "fina_indicator",
+                        "rows": [fina_row],
                     },
                 }
                 payload = payloads.get(parsed.path)
@@ -380,6 +399,8 @@ class ScriptLibraryMetadataTests(unittest.TestCase):
                     os.environ,
                     {
                         "MYFUND_FIN_DATA_BASE": f"http://127.0.0.1:{server.server_port}",
+                        "FINANCEDB_BASE_URL": f"http://127.0.0.1:{server.server_port}",
+                        "FINANCEDB_API_KEY": "fixture-open-key",
                     },
                 ):
                     for key in PUBLIC:
@@ -412,6 +433,6 @@ class ScriptLibraryMetadataTests(unittest.TestCase):
             finally:
                 server.shutdown()
                 thread.join(timeout=5)
-        quotes = [params for path, params in requests if path.endswith("/quotes")]
-        self.assertEqual(quotes, [{"symbols": ["sh600519"]}] * 2)
-        self.assertIn(("/api/v1/aspd/news/global", {"page_size": ["10"]}), requests)
+        quotes = [params for path, params in requests if path == "/v1/realtime/rt_k"]
+        self.assertEqual(quotes, [{"codes": ["600519.SH"]}] * 2)
+        self.assertIn(("/v1/datasets/news/rows", {"limit": ["10"]}), requests)

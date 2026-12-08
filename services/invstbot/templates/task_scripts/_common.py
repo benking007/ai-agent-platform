@@ -179,14 +179,16 @@ def add_common_args(parser: argparse.ArgumentParser) -> argparse.ArgumentParser:
 
 
 def load_tasksdk():
+    # 先按包导入，开放库适配里的相对导入才能找到 app.*。
+    # app 目录也在 PYTHONPATH 上，顶层 import tasksdk 会把包截断。
     try:
-        import tasksdk  # type: ignore
+        from app import tasksdk  # type: ignore
 
         return tasksdk
     except ImportError:
         pass
     try:
-        from app import tasksdk  # type: ignore
+        import tasksdk  # type: ignore
 
         return tasksdk
     except ImportError:

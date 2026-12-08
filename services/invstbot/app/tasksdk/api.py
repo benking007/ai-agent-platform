@@ -376,9 +376,15 @@ def news(
     http = _client(client)
     path = "/api/v1/aspd/news/global"
     payload = http.get(path, {"page_size": page_size}, source=path)
+    records = _rows(payload, "records")
+    count = payload.get("count") if isinstance(payload, dict) else None
+    if count is None and isinstance(payload, dict):
+        count = payload.get("page_count")
+    if count is None:
+        count = len(records)
     return {
-        "count": (payload or {}).get("count") if isinstance(payload, dict) else None,
-        "records": _rows(payload, "records"),
+        "count": count,
+        "records": records,
         "source": (
             payload.get("source")
             if isinstance(payload, dict) and str(payload.get("source") or "").startswith("open:")

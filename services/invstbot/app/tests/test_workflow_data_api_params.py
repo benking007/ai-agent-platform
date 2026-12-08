@@ -71,7 +71,7 @@ class DataApiParameterTests(unittest.TestCase):
 
                 with (
                     self.subTest(code=code, params=params),
-                    patch("app.open_cutover.try_read", side_effect=open_read),
+                    patch("app.workflow.fin_client.try_read", side_effect=open_read),
                     patch(
                         "app.workflow.fin_client.httpx.AsyncClient", side_effect=client
                     ),

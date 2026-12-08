@@ -309,7 +309,8 @@ class OpenFinanceDbTests(unittest.TestCase):
             self.assertNotIn("a_share_open", text, name)
             self.assertNotIn("OpenFinanceDbClient", text, name)
         subprocess_env = (APP_DIR / "script_subprocess.py").read_text(encoding="utf-8")
-        self.assertNotIn("FINANCEDB_API_KEY", subprocess_env)
+        self.assertIn("FINANCEDB_API_KEY", subprocess_env)
+        self.assertIn("FINANCEDB_BASE_URL", subprocess_env)
 
 
 if __name__ == "__main__":
