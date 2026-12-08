@@ -158,7 +158,6 @@ SOURCE_COMMANDS = {
     "health_probe": [_PYTHON, "strategies/health_probe.py", "--tier", "safe"],
     # iFund 同步还写基金主档，不是只为 open_* 表存在的任务。
     "ifund_base_sync": [_PYTHON, "scripts/run_ifund_open_sync.py", "--kind", "base"],
-    "ifund_extended_products": [_PYTHON, "scripts/run_ifund_open_sync.py", "--kind", "extended"],
     "compat_diagnostics_prune": [
         _PYTHON, "../fin_data_compat/scripts/manage.py", "prune-diagnostics", "--days", "30",
     ],
@@ -510,11 +509,6 @@ BUILTIN_CRON_TASKS = {
     "ifund_base_sync": {
         "label": "开放平台-iFund公募基金基础表与水位日更（工作日 20:30）",
         "cron_expr": "30 20 * * 0-4",
-        "enabled": 1,
-    },
-    "ifund_extended_products": {
-        "label": "开放平台-iFund公募基金扩展产品批次日更（工作日 21:00）",
-        "cron_expr": "0 21 * * 0-4",
         "enabled": 1,
     },
     "compat_diagnostics_prune": {

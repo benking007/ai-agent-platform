@@ -64,6 +64,7 @@ OPEN_PLATFORM_REMOVED_BUILTINS = frozenset({
     "text_chain_and_proposals",
     "macro_economy_curves",
     "open_market_prune_daily",
+    "ifund_extended_products",
 })
 
 # D5: the A-share daily trio has one writer, ops_incremental_daily. These

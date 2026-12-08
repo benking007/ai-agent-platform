@@ -431,8 +431,9 @@ def test_openapi_cron_commands_do_not_hardcode_test_paths_or_single_stocks():
         "text_chain_and_proposals",
         "macro_economy_curves",
         "open_market_prune_daily",
+        "ifund_extended_products",
     )
-    kept_keys = ("ifund_base_sync", "ifund_extended_products", "compat_diagnostics_prune")
+    kept_keys = ("ifund_base_sync", "compat_diagnostics_prune")
     for key in removed_keys:
         assert key not in cron_store.BUILTIN_CRON_TASKS
         assert key not in cron_store.SOURCE_COMMANDS
