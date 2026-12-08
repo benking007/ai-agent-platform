@@ -38,6 +38,7 @@ from app.quotes import (  # noqa: E402
     _refresh_quotes_inner,
     clear_realtime_quote_memory,
     fetch_52w,
+    _change_text,
     fetch_realtime_map,
     is_52w_eligible,
     is_otc_fund,
@@ -102,6 +103,11 @@ class ExtremaTests(unittest.TestCase):
         self.assertEqual(_extrema_hl(rows), (1.5, 0.9))
 
 
+class _Page:
+    def __init__(self, rows):
+        self.rows = rows
+
+
 class Fetch52wFundTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         # 52w TTL 进程缓存会跨用例污染（前一个用例缓存同 symbol），每用例清空
@@ -109,21 +115,30 @@ class Fetch52wFundTests(unittest.IsolatedAsyncioTestCase):
 
         quotes_mod._52W_CACHE.clear()
 
-    async def test_fund_52w_uses_tushare_etf_daily(self):
-        async def fake_get(path, params, timeout=15):
-            if _branded_http_suffix(path, "etf/daily"):
-                self.assertEqual(params["ts_code"], "588200.SH")
-                return {
-                    "items": [
-                        {"high": 1.3, "low": 1.1},
-                        {"high": 1.8, "low": 1.0},
-                    ]
-                }
-            raise AssertionError(path)
+    async def test_fund_52w_reads_fund_daily_strings(self):
+        seen = []
 
-        with patch("app.quotes._proxy_get", new=AsyncMock(side_effect=fake_get)):
+        def fake_rows(self, dataset_id, *, code=None, start=None, end=None, limit=None, **kwargs):
+            seen.append((dataset_id, code, limit))
+            return _Page(
+                [
+                    {"high": "1.3", "low": "1.1", "trade_date": "20260101"},
+                    {"high": "1.8", "low": "1.0", "trade_date": "20260102"},
+                ]
+            )
+
+        with (
+            patch.dict(os.environ, {"FINANCEDB_API_KEY": "fixture-open-key"}),
+            patch("app.quotes.OpenFinanceDbClient.get_rows", new=fake_rows),
+            patch("app.quotes._proxy_get", new=AsyncMock()) as proxied,
+        ):
             hi, lo = await fetch_52w("588200", "fund")
-        self.assertEqual((hi, lo), (1.8, 1.0))
+        self.assertEqual(seen[0][0], "fund_daily")
+        self.assertEqual(seen[0][1], "588200.SH")
+        self.assertEqual((hi, lo), ("1.8", "1.0"))
+        self.assertIsInstance(hi, str)
+        self.assertIsInstance(lo, str)
+        proxied.assert_not_awaited()
 
     async def test_stock_52w_uses_tushare_stock_daily(self):
         def fake_daily(symbol, start, end, limit=250):
@@ -139,19 +154,47 @@ class Fetch52wFundTests(unittest.IsolatedAsyncioTestCase):
             patch("app.quotes._proxy_get", new=AsyncMock()) as proxied,
         ):
             hi, lo = await fetch_52w("600519", "stock")
-        self.assertEqual((hi, lo), (2.5, 1.2))
+        self.assertEqual((hi, lo), ("2.5", "1.2"))
         proxied.assert_not_awaited()
 
-    async def test_hk_52w_uses_tushare_hk_daily(self):
-        async def fake_get(path, params, timeout=15):
-            if _branded_http_suffix(path, "hk/quote/daily"):
-                self.assertEqual(params["ts_code"], "00700.HK")
-                return {"items": [{"high": 300.0, "low": 250.0}]}
-            raise AssertionError(path)
+    async def test_hk_52w_reads_hk_daily_strings(self):
+        seen = []
 
-        with patch("app.quotes._proxy_get", new=AsyncMock(side_effect=fake_get)):
+        def fake_rows(self, dataset_id, *, code=None, start=None, end=None, limit=None, **kwargs):
+            seen.append((dataset_id, code))
+            return _Page([{"high": "300.5", "low": "250.25", "trade_date": "20261208"}])
+
+        with (
+            patch.dict(os.environ, {"FINANCEDB_API_KEY": "fixture-open-key"}),
+            patch("app.quotes.OpenFinanceDbClient.get_rows", new=fake_rows),
+            patch("app.quotes._proxy_get", new=AsyncMock()) as proxied,
+        ):
             hi, lo = await fetch_52w("00700", "hk")
-        self.assertEqual((hi, lo), (300.0, 250.0))
+        self.assertEqual(seen, [("hk_daily", "00700.HK")])
+        self.assertEqual((hi, lo), ("300.5", "250.25"))
+        proxied.assert_not_awaited()
+
+    async def test_us_52w_reads_us_daily_not_web_history(self):
+        seen = []
+
+        def fake_rows(self, dataset_id, *, code=None, start=None, end=None, limit=None, **kwargs):
+            seen.append((dataset_id, code, limit))
+            return _Page(
+                [
+                    {"high": "190.10", "low": "180.00", "trade_date": "20261207"},
+                    {"high": "191.00", "low": "179.50", "trade_date": "20261208"},
+                ]
+            )
+
+        with (
+            patch.dict(os.environ, {"FINANCEDB_API_KEY": "fixture-open-key"}),
+            patch("app.quotes.OpenFinanceDbClient.get_rows", new=fake_rows),
+            patch("app.quotes._proxy_get", new=AsyncMock()) as proxied,
+        ):
+            hi, lo = await fetch_52w("AAPL", "us")
+        self.assertEqual(seen, [("us_daily", "AAPL", 250)])
+        self.assertEqual((hi, lo), ("191.00", "179.50"))
+        proxied.assert_not_awaited()
 
     async def test_empty_52w_warns_and_is_not_cached(self):
         empty = AsyncMock(return_value=(None, None))
@@ -410,6 +453,169 @@ class RealtimeQuoteRetryTests(unittest.IsolatedAsyncioTestCase):
             )
         self.assertEqual(stats, {"refreshed": 0, "failed": 1, "w52": 0})
         self.assertNotIn("degraded", stats)
+
+
+class OpenWatchlistQuoteTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        clear_realtime_quote_memory()
+
+    async def test_hk_and_etf_realtime_keep_decimal_strings(self):
+        calls = []
+
+        def fake_rt(self, dataset_id, codes):
+            calls.append((dataset_id, list(codes)))
+            if dataset_id == "rt_hk_k":
+                return {
+                    "rows": [
+                        {
+                            "ts_code": "00700.HK",
+                            "close": "320.50",
+                            "pre_close": "300.00",
+                            "high": "321.00",
+                            "low": "319.00",
+                            "stale": False,
+                        }
+                    ]
+                }
+            return {
+                "rows": [
+                    {
+                        "ts_code": "588200.SH",
+                        "close": "1.20",
+                        "pre_close": "1.00",
+                        "high": "1.21",
+                        "low": "1.19",
+                        "stale": False,
+                    }
+                ]
+            }
+
+        with (
+            patch.dict(os.environ, {"FINANCEDB_API_KEY": "fixture-open-key"}),
+            patch("app.quotes.OpenFinanceDbClient.get_realtime", new=fake_rt),
+            patch("app.quotes.OpenFinanceDbClient.get_rows", new=Mock(side_effect=AssertionError("daily"))),
+            patch("app.quotes._proxy_get", new=AsyncMock()) as proxied,
+        ):
+            got = await fetch_realtime_map(["hk00700", "sh588200"])
+        self.assertEqual(got["hk00700"]["last"], "320.50")
+        self.assertEqual(got["hk00700"]["change_percent"], _change_text("320.50", "300.00"))
+        self.assertIsInstance(got["hk00700"]["last"], str)
+        self.assertIsInstance(got["hk00700"]["change_percent"], str)
+        self.assertEqual(got["sh588200"]["quote_source"], "open_financedb:rt_etf_k")
+        self.assertEqual(got["sh588200"]["last"], "1.20")
+        self.assertIn(("rt_hk_k", ["00700.HK"]), calls)
+        self.assertIn(("rt_etf_k", ["588200.SH"]), calls)
+        proxied.assert_not_awaited()
+
+    async def test_stale_hk_quote_falls_back_to_hk_daily_string(self):
+        def fake_rt(self, dataset_id, codes):
+            return {
+                "rows": [
+                    {
+                        "ts_code": "00700.HK",
+                        "close": "1",
+                        "pre_close": "1",
+                        "stale": True,
+                    }
+                ],
+                "missing_codes": [],
+            }
+
+        seen = []
+
+        def fake_rows(self, dataset_id, *, code=None, start=None, end=None, limit=None, **kwargs):
+            seen.append((dataset_id, code, limit))
+            return _Page(
+                [
+                    {
+                        "close": "320",
+                        "pre_close": "300",
+                        "pct_chg": "6.666",
+                        "high": "321",
+                        "low": "299",
+                        "trade_date": "20261208",
+                    }
+                ]
+            )
+
+        with (
+            patch.dict(os.environ, {"FINANCEDB_API_KEY": "fixture-open-key"}),
+            patch("app.quotes.OpenFinanceDbClient.get_realtime", new=fake_rt),
+            patch("app.quotes.OpenFinanceDbClient.get_rows", new=fake_rows),
+        ):
+            got = await fetch_realtime_map(["hk00700"])
+        self.assertEqual(seen, [("hk_daily", "00700.HK", 1)])
+        self.assertEqual(got["hk00700"]["last"], "320")
+        self.assertEqual(got["hk00700"]["change_percent"], "6.666")
+        self.assertEqual(got["hk00700"]["quote_source"], "open_financedb:hk_daily")
+        self.assertIsInstance(got["hk00700"]["change_percent"], str)
+
+    async def test_us_last_reads_us_daily_and_fx_stays_on_fin_data(self):
+        seen = []
+
+        def fake_rows(self, dataset_id, *, code=None, start=None, end=None, limit=None, **kwargs):
+            seen.append((dataset_id, code, limit))
+            return _Page(
+                [
+                    {
+                        "close": "190.10",
+                        "pre_close": "188.00",
+                        "pct_change": "1.117",
+                        "high": "191.00",
+                        "low": "189.00",
+                        "trade_date": "20261208",
+                    }
+                ]
+            )
+
+        proxied = AsyncMock(return_value={"items": [{"symbol": "whUSDCNY", "last": "7.10"}]})
+        with (
+            patch.dict(os.environ, {"FINANCEDB_API_KEY": "fixture-open-key"}),
+            patch("app.quotes.OpenFinanceDbClient.get_rows", new=fake_rows),
+            patch("app.quotes.OpenFinanceDbClient.get_realtime", new=Mock(side_effect=AssertionError("rt"))),
+            patch("app.quotes._proxy_get", new=proxied),
+        ):
+            got = await fetch_realtime_map(["usAAPL", "whUSDCNY"])
+        self.assertEqual(seen, [("us_daily", "AAPL", 1)])
+        self.assertEqual(got["usaapl"]["last"], "190.10")
+        self.assertEqual(got["usaapl"]["change_percent"], "1.117")
+        self.assertEqual(got["usaapl"]["quote_source"], "open_financedb:us_daily")
+        self.assertIsInstance(got["usaapl"]["last"], str)
+        self.assertEqual(got["whusdcny"]["last"], "7.10")
+        proxied.assert_awaited()
+        self.assertEqual(proxied.await_args.args[0], "/api/v1/realtime/quotes")
+        self.assertEqual(proxied.await_args.args[1]["symbols"], "whUSDCNY")
+
+    async def test_quote_batch_splits_us_daily_from_fx(self):
+        from app.proxy import quote_batch
+
+        def fake_rows(self, dataset_id, *, code=None, start=None, end=None, limit=None, **kwargs):
+            return _Page(
+                [
+                    {
+                        "ts_code": "AAPL",
+                        "close": "190.10",
+                        "pre_close": "188.00",
+                        "pct_change": "1.117",
+                        "trade_date": "20261208",
+                    }
+                ]
+            )
+
+        fin = AsyncMock(return_value={"items": [{"symbol": "whUSDCNY", "last": "7.10"}]})
+        with (
+            patch.dict(os.environ, {"FINANCEDB_API_KEY": "fixture-open-key"}),
+            patch("app.quotes.OpenFinanceDbClient.get_rows", new=fake_rows),
+            patch("app.quotes.OpenFinanceDbClient.get_realtime", new=Mock(side_effect=AssertionError("rt"))),
+            patch("app.proxy._fin_data_get", new=fin),
+        ):
+            payload = await quote_batch(symbols="usAAPL,whUSDCNY")
+        self.assertEqual(payload["pending_finance_db"], ["whUSDCNY"])
+        self.assertEqual(payload["items"][0]["last"], "190.10")
+        self.assertEqual(payload["items"][0]["quote_source"], "open_financedb:us_daily")
+        self.assertEqual(payload["items"][1]["symbol"], "whUSDCNY")
+        self.assertEqual(payload["source"], "open:realtime")
+        fin.assert_awaited()
 
 
 if __name__ == "__main__":
