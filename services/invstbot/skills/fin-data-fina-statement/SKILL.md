@@ -7,6 +7,8 @@ description: >-
   需本机 fin-data 服务已启动。**API 根地址**：默认 http://localhost:8000，
   可通过环境变量 FIN_DATA_BASE_URL 配置。
 ---
+> 已对上的读请求按开放库在线样本字段返回，小数保持上游原类型。公开库还没有的路径临时仍读 fin-data，标成待金融库纳入，入口保留。
+
 
 # fin-data-fina-statement（A 股·三大表 + 审计）
 
@@ -31,7 +33,7 @@ description: >-
 
 四个端点都**强制 `ts_code`**（缺失返 422）；常用可选项为 `period`（报告期 YYYYMMDD）/ `ann_date` / `start_date` / `end_date`。
 
-### `GET /api/v1/findata/fina/income` — 利润表（income）
+### `GET /v1/datasets/income/rows` — 利润表（income）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `ts_code` | string | ✅ | A 股代码，如 `600519.SH` |
@@ -43,7 +45,7 @@ description: >-
 | `fields` / `limit` | string/int | ❌ | 字段投影 / 返回条数上限 |
 返回：`items[{ts_code, end_date, revenue, oper_cost, total_revenue, n_income, n_income_attr_p, ebit, ebitda, basic_eps, diluted_eps, ...}]`
 
-### `GET /api/v1/findata/fina/balancesheet` — 资产负债表（balancesheet）
+### `GET /v1/datasets/balancesheet/rows` — 资产负债表（balancesheet）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `ts_code` | string | ✅ | A 股代码，如 `600519.SH` |
@@ -54,7 +56,7 @@ description: >-
 | `fields` / `limit` | string/int | ❌ | 字段投影 / 返回条数上限 |
 返回：`items[{ts_code, end_date, total_assets, total_liab, total_hldr_eqy_inc_min_int, total_share, money_cap, accounts_receiv, inventories, ...}]`
 
-### `GET /api/v1/findata/fina/cashflow` — 现金流量表（cashflow）
+### `GET /v1/datasets/cashflow/rows` — 现金流量表（cashflow）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `ts_code` | string | ✅ | A 股代码，如 `600519.SH` |
@@ -66,7 +68,7 @@ description: >-
 | `fields` / `limit` | string/int | ❌ | 字段投影 / 返回条数上限 |
 返回：`items[{ts_code, end_date, n_cashflow_act(经营), n_cashflow_inv_act(投资), n_cash_flows_fnc_act(筹资), free_cashflow, ...}]`
 
-### `GET /api/v1/findata/fina/audit` — 审计意见（fina_audit）
+### `GET /v1/datasets/fina_audit/rows` — 审计意见（fina_audit）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `ts_code` | string | ✅ | A 股代码，如 `600519.SH` |
@@ -91,16 +93,16 @@ description: >-
 
 ```bash
 # 茅台 2025 年报利润表
-curl "http://localhost:8000/api/v1/findata/fina/income?ts_code=600519.SH&period=20251231"
+curl "http://localhost:8000/v1/datasets/income/rows?ts_code=600519.SH&period=20251231"
 
 # 招行（银行）资产负债表
-curl "http://localhost:8000/api/v1/findata/fina/balancesheet?ts_code=600036.SH&period=20251231&comp_type=2"
+curl "http://localhost:8000/v1/datasets/balancesheet/rows?ts_code=600036.SH&period=20251231&comp_type=2"
 
 # 茅台过去 3 年的现金流量表
-curl "http://localhost:8000/api/v1/findata/fina/cashflow?ts_code=600519.SH&start_date=20230101&end_date=20260430"
+curl "http://localhost:8000/v1/datasets/cashflow/rows?ts_code=600519.SH&start_date=20230101&end_date=20260430"
 
 # 审计意见历史
-curl "http://localhost:8000/api/v1/findata/fina/audit?ts_code=600519.SH"
+curl "http://localhost:8000/v1/datasets/fina_audit/rows?ts_code=600519.SH"
 ```
 
 ---

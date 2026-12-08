@@ -2,6 +2,8 @@
 name: fin-data-xtick-live
 description: 解释 XTick 第三方实时读穿兼容端点的退役与失败语义。仅当用户明确要求排查 /api/v1/xtick/deep、quote、minute-rt、kline-market、history、indicator 时使用；普通实时行情或技术指标查询不要优先选择本技能。
 ---
+> 已对上的读请求按开放库在线样本字段返回，小数保持上游原类型。公开库还没有的路径临时仍读 fin-data，标成待金融库纳入，入口保留。
+
 
 # fin-data-xtick-live（第三方读穿兼容）
 

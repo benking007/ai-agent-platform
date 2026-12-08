@@ -49,6 +49,10 @@ _REALTIME_PARAMS = frozenset(
 
 def is_open_workflow_path(path: str) -> bool:
     """画布可以选、运行期可以跑的开放库 GET 路径。"""
+    from ..open_cutover import is_open_get_path
+
+    if is_open_get_path(path):
+        return True
     text = str(path or "").strip()
     if text == REALTIME_PATH:
         return True

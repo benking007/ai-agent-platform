@@ -7,6 +7,8 @@ description: >-
   数据源：Tushare HTTP。需本机 fin-data 服务已启动。
   **API 根地址**：默认 http://localhost:8000，可通过环境变量 FIN_DATA_BASE_URL 配置。
 ---
+> 已对上的读请求按开放库在线样本字段返回，小数保持上游原类型。公开库还没有的路径临时仍读 fin-data，标成待金融库纳入，入口保留。
+
 
 # fin-data-cb（可转债）
 
@@ -33,35 +35,35 @@ description: >-
 
 ## API（Base 默认 http://localhost:8000）
 
-### `GET /api/v1/findata/cb/basic` — 可转债基础信息（cb_basic）
+### `GET /v1/datasets/cb_basic/rows` — 可转债基础信息（cb_basic）
 参数（全可选）：`ts_code` / `list_date` / `exchange`(SSE/SZSE) / `fields`
 返回：`items[{ts_code, bond_full_name, bond_short_name, cb_code, list_date, delist_date, exchange, value_date, maturity_date, par, issue_price, conv_price, conv_start_date, conv_end_date, ...}]`
 
-### `GET /api/v1/findata/cb/issue` — 可转债发行（cb_issue）
+### `GET /v1/datasets/cb_issue/rows` — 可转债发行（cb_issue）
 参数（**至少一个**）：`ts_code` / `ann_date` / `start_date` / `end_date`
 返回：发行规模 / 利率类型 / 资信评级 / 担保 / 中签率等。
 
-### `GET /api/v1/findata/cb/call` — 可转债赎回信息（cb_call）
+### `GET /v1/datasets/cb_call/rows` — 可转债赎回信息（cb_call）
 参数（**至少一个**）：`ts_code`(支持多值) / `ann_date` / `start_date` / `end_date`
 返回：`items[{ts_code, ann_date, call_type(提前赎回/到期赎回/不赎回), call_price, ...}]`
 
-### `GET /api/v1/findata/cb/price-chg` — 转股价变动（cb_price_chg）
+### `GET /v1/datasets/cb_price_chg/rows` — 转股价变动（cb_price_chg）
 参数：`ts_code`(**必填**，支持多值)
 返回：`items[{ts_code, bond_short_name, publish_date, change_date, convert_price_initial, convertprice_bef, convertprice_aft}]`
 
-### `GET /api/v1/findata/cb/share` — 转股结果（cb_share）
+### `GET /v1/datasets/cb_share/rows` — 转股结果（cb_share）
 参数：`ts_code`(**必填**) / `ann_date`(**必填**) + 可选 start/end
 返回：`items[{ts_code, ann_date, convert_amt, convert_qty, remain_size, ...}]`
 
-### `GET /api/v1/findata/cb/rate` — 票面利率（cb_rate）
+### `GET /v1/datasets/cb_rate/rows` — 票面利率（cb_rate）
 参数：`ts_code`(**必填**)
 返回：`items[{ts_code, rate_type(累进利率/固定利率), rate1...rate6}]`（6 年累进利率最常见）
 
-### `GET /api/v1/findata/cb/daily` — 日线（cb_daily）
+### `GET /v1/datasets/cb_daily/rows` — 日线（cb_daily）
 参数（**至少一个**）：`ts_code` / `trade_date` / `start_date` / `end_date`
 返回：`items[{ts_code, trade_date, open, high, low, close, vol, amount, change, pct_chg}]`
 
-### `GET /api/v1/findata/cb/factor` — 技术因子专业版（cb_factor_pro）
+### `GET /v1/datasets/cb_factor_pro/rows` — 技术因子专业版（cb_factor_pro）
 参数（**至少一个**）：`ts_code` / `trade_date` / `start_date` / `end_date`
 返回：MACD / KDJ / RSI / BOLL / 复权等。
 
@@ -98,26 +100,26 @@ description: >-
 
 ```bash
 # 找电建转债
-curl "http://localhost:8000/api/v1/findata/cb/basic?ts_code=113008.SH"
+curl "http://localhost:8000/v1/datasets/cb_basic/rows?ts_code=113008.SH"
 
 # 沪市当前所有转债（前 100）
-curl "http://localhost:8000/api/v1/findata/cb/basic?exchange=SSE&limit=100"
+curl "http://localhost:8000/v1/datasets/cb_basic/rows?exchange=SSE&limit=100"
 
 # 4 月有强赎公告的转债
-curl "http://localhost:8000/api/v1/findata/cb/call?start_date=20260401&end_date=20260430"
+curl "http://localhost:8000/v1/datasets/cb_call/rows?start_date=20260401&end_date=20260430"
 
 # 电建转债转股价变动历史
-curl "http://localhost:8000/api/v1/findata/cb/price-chg?ts_code=113008.SH"
+curl "http://localhost:8000/v1/datasets/cb_price_chg/rows?ts_code=113008.SH"
 
 # 电建转债某次转股结果
-curl "http://localhost:8000/api/v1/findata/cb/share?ts_code=113008.SH&ann_date=20260415"
+curl "http://localhost:8000/v1/datasets/cb_share/rows?ts_code=113008.SH&ann_date=20260415"
 
 # 电建转债票面利率
-curl "http://localhost:8000/api/v1/findata/cb/rate?ts_code=113008.SH"
+curl "http://localhost:8000/v1/datasets/cb_rate/rows?ts_code=113008.SH"
 
 # 电建转债 4 月日线
-curl "http://localhost:8000/api/v1/findata/cb/daily?ts_code=113008.SH&start_date=20260401&end_date=20260430"
+curl "http://localhost:8000/v1/datasets/cb_daily/rows?ts_code=113008.SH&start_date=20260401&end_date=20260430"
 
 # 电建转债 4 月技术指标
-curl "http://localhost:8000/api/v1/findata/cb/factor?ts_code=113008.SH&start_date=20260401&end_date=20260430"
+curl "http://localhost:8000/v1/datasets/cb_factor_pro/rows?ts_code=113008.SH&start_date=20260401&end_date=20260430"
 ```

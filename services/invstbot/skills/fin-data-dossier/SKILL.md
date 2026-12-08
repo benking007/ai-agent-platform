@@ -2,6 +2,8 @@
 name: fin-data-dossier
 description: 综述类查询的**统一入口**——"看看 X" / "X 怎么样" / "X 基本面" / "X 有什么信号" / "今天有什么机会" 这类问法一律走本 skill。一次调用拿全套（对标 mx_data 体验，但走本地 fin-data 数据栈：免 API 配额、字段稳定、可控）。**9 个端点全部上线**：基础面 7 个（stock / market / industry / commodity / hk-stock / us-stock / fund-dossier）+ 策略层 2 个（**stock-signals 单股多策略信号雷达** / **market-strategy 大盘策略综述含多池共振池**）。
 ---
+> 已对上的读请求按开放库在线样本字段返回，小数保持上游原类型。公开库还没有的路径临时仍读 fin-data，标成待金融库纳入，入口保留。
+
 
 # fin-data-dossier（综述类统一入口）
 

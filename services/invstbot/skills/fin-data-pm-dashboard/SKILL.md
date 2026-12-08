@@ -2,6 +2,8 @@
 name: fin-data-pm-dashboard
 description: 贵金属看板（composite 层 12 端点）——比价（金铜/金油/金银）、矿股背离、内外盘价差、市场全览（GLD/SLV/DXY/库存）、多空背景、新闻情绪、异动归因、ETF/CFTC/快照历史。当用户问「贵金属看板」「金银比/金铜比/金油比」「金矿股 vs 金价背离」「沪金 vs 伦敦金价差/溢价」「GLD 持仓/白银库存/美元指数」「黄金多空背景」「贵金属新闻情绪/异动归因」「黄金 ETF/CFTC/快照历史」时使用。需本机 fin-data 服务已启动。**API 根地址**：默认 http://localhost:8000，可通过环境变量 FIN_DATA_BASE_URL 配置。实时价格走三级降级（Yahoo→腾讯→DB 缓存）。
 ---
+> 已对上的读请求按开放库在线样本字段返回，小数保持上游原类型。公开库还没有的路径临时仍读 fin-data，标成待金融库纳入，入口保留。
+
 
 # fin-data-pm-dashboard（贵金属看板）
 

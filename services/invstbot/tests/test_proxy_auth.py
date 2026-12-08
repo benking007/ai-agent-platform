@@ -81,16 +81,35 @@ class ProxyAuthApiTest(unittest.TestCase):
         upstream.assert_not_awaited()
 
     def test_quote_batch_allows_authenticated_request(self):
-        with patch(
-            "app.proxy._proxy_get", new_callable=AsyncMock, return_value={"items": []}
-        ) as upstream:
+        with (
+            patch.dict(os.environ, {"FINANCEDB_API_KEY": "fixture-open-key"}),
+            patch(
+                "app.open_financedb.OpenFinanceDbClient.get_realtime",
+                return_value={"dataset_id": "rt_k", "rows": []},
+            ) as opened,
+            patch(
+                "app.proxy._proxy_get",
+                new_callable=AsyncMock,
+                return_value={"items": []},
+            ) as upstream,
+        ):
             res = self.client.get(
                 "/api/quote/batch?symbols=sh600519",
                 headers=self.headers,
             )
         self.assertEqual(res.status_code, 200, res.text)
-        self.assertEqual(res.json(), {"items": []})
-        upstream.assert_awaited_once()
+        self.assertEqual(
+            res.json(),
+            {
+                "rows": [],
+                "items": [],
+                "pending_finance_db": [],
+                "source": "fin-data",
+                "fin_data": None,
+            },
+        )
+        opened.assert_called_once()
+        upstream.assert_not_awaited()
 
     def test_kline_returns_explicit_unavailable_without_upstream(self):
         with patch("app.proxy._proxy_get", new_callable=AsyncMock) as upstream:

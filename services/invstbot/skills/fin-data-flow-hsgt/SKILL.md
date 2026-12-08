@@ -8,6 +8,8 @@ description: >-
   数据源：Tushare HTTP。需本机 fin-data 服务已启动。
   **API 根地址**：默认 http://localhost:8000，可通过环境变量 FIN_DATA_BASE_URL 配置。
 ---
+> 已对上的读请求按开放库在线样本字段返回，小数保持上游原类型。公开库还没有的路径临时仍读 fin-data，标成待金融库纳入，入口保留。
+
 
 # fin-data-flow-hsgt（沪深港通 + CCASS 持股）
 
@@ -29,7 +31,7 @@ description: >-
 
 ## API（Base 默认 http://localhost:8000）
 
-### `GET /api/v1/findata/flow/hsgt/list` — 沪深港通股票名单（stock_hsgt）
+### `GET /v1/datasets/stock_hsgt/rows` — 沪深港通股票名单（stock_hsgt）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `type` | string | ✅ | 1 沪股通 / 2 深股通 / 3 港股通 |
@@ -38,7 +40,7 @@ description: >-
 | `limit` | int | ❌ | 返回条数上限 |
 返回：`items[{ts_code, type, name, in_date(纳入日), out_date(剔除日)}]`
 
-### `GET /api/v1/findata/flow/hsgt/top10` — 沪深股通十大成交股（hsgt_top10）
+### `GET /v1/datasets/hsgt_top10/rows` — 沪深股通十大成交股（hsgt_top10）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `ts_code` | string | ❌ | A 股代码 |
@@ -119,7 +121,7 @@ description: >-
 curl "http://localhost:8000/api/v1/realtime/hsgt/intraday"
 
 # 20260430 沪市北向 top10
-curl "http://localhost:8000/api/v1/findata/flow/hsgt/top10?trade_date=20260430&market_type=1"
+curl "http://localhost:8000/v1/datasets/hsgt_top10/rows?trade_date=20260430&market_type=1"
 
 # 茅台北向持股最近一周
 curl "http://localhost:8000/api/v1/findata/flow/hsgt/hold?ts_code=600519.SH&start_date=20260424&end_date=20260430&exchange=SH"
@@ -131,5 +133,5 @@ curl "http://localhost:8000/api/v1/findata/flow/ccass/detail?ts_code=600519.SH&t
 curl "http://localhost:8000/api/v1/findata/flow/ccass/stat?ts_code=600519.SH&trade_date=20260430"
 
 # 当前沪股通标的列表
-curl "http://localhost:8000/api/v1/findata/flow/hsgt/list?type=1&trade_date=20260430"
+curl "http://localhost:8000/v1/datasets/stock_hsgt/rows?type=1&trade_date=20260430"
 ```

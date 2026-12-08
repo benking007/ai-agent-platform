@@ -59,8 +59,19 @@ class DataApiParameterTests(unittest.TestCase):
                 def client(**kwargs):
                     return client_type(transport=httpx.MockTransport(respond), **kwargs)
 
+                def open_read(path, query=None, client=None, name=name):
+                    supplied = str((query or {}).get("ts_code") or "").strip()
+                    if not supplied:
+                        return None
+                    return {
+                        "dataset_id": "stock_basic",
+                        "rows": [{"ts_code": supplied, "name": name, "industry": "行业"}],
+                        "source": "open:stock_basic",
+                    }
+
                 with (
                     self.subTest(code=code, params=params),
+                    patch("app.workflow.fin_client.try_read", side_effect=open_read),
                     patch(
                         "app.workflow.fin_client.httpx.AsyncClient", side_effect=client
                     ),
@@ -78,8 +89,8 @@ class DataApiParameterTests(unittest.TestCase):
                         deadline=float("inf"),
                         tool_timeout_sec=1,
                     )
-                self.assertEqual(len(requests), 2)
-                self.assertEqual(requests[1].url.params["ts_code"], ts_code)
+                self.assertEqual(len(requests), 1)
+                self.assertFalse(requests[0].url.params.get("ts_code"))
                 self.assertIn(f"参数由运行时推断：ts_code={ts_code}", material)
                 self.assertIn(f'"name":"{name}"', material)
                 self.assertNotIn('"item":{}', material)

@@ -2,6 +2,8 @@
 name: fin-data-org-trade
 description: 查询本地金融数据库中的机构买卖/龙虎榜机构席位（eastmoney_org_trade）。当用户问某日机构买卖明细、按股票或上榜原因搜索时使用。需本机 fin-data 服务已启动。**API 根地址**：默认 http://localhost:8000，可通过环境变量 FIN_DATA_BASE_URL 配置。
 ---
+> 已对上的读请求按开放库在线样本字段返回，小数保持上游原类型。公开库还没有的路径临时仍读 fin-data，标成待金融库纳入，入口保留。
+
 
 # fin-data-org-trade（机构买卖）
 

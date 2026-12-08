@@ -64,7 +64,7 @@
     {
       "path": "quote",
       "type": "object",
-      "example": "{\"symbol\": \"sh600519\", \"name\": \"贵州茅台\", \"last\": 1272.75, \"prev_close\": 1277.96, \"change\": -5.21, \"change_percent\": -0.41, \"time\": \"2026-09-15T15:06:49+08:00\", \"source\": \"qt.gtimg.cn\"}",
+      "example": "{\"symbol\": \"sh600519\", \"name\": \"贵州茅台\", \"last\": 1272.75, \"prev_close\": 1277.96, \"change\": null, \"change_percent\": null, \"time\": \"2026-09-15T15:06:49+08:00\", \"source\": \"open_financedb:rt_k\", \"close\": 12",
       "label": "行情快照",
       "unit": "",
       "labelEn": "Quote snapshot",
@@ -108,21 +108,21 @@
     },
     {
       "path": "quote.change",
-      "type": "number",
-      "example": "-5.21",
+      "type": "object",
+      "example": "null",
       "label": "行情快照 · 涨跌额",
       "unit": "报价币种（A股：元）",
       "labelEn": "Quote snapshot · Price change",
-      "role": "threshold"
+      "role": "meta"
     },
     {
       "path": "quote.change_percent",
-      "type": "number",
-      "example": "-0.41",
+      "type": "object",
+      "example": "null",
       "label": "行情快照 · 涨跌幅",
       "unit": "%",
       "labelEn": "Quote snapshot · Change %",
-      "role": "threshold"
+      "role": "meta"
     },
     {
       "path": "quote.time",
@@ -136,10 +136,46 @@
     {
       "path": "quote.source",
       "type": "string",
-      "example": "qt.gtimg.cn",
+      "example": "open_financedb:rt_k",
       "label": "行情快照 · 数据来源",
       "unit": "",
       "labelEn": "Quote snapshot · Data source",
+      "role": "meta"
+    },
+    {
+      "path": "quote.close",
+      "type": "number",
+      "example": "1272.75",
+      "label": "行情快照 · 最新价",
+      "unit": "报价币种（A股：元）",
+      "labelEn": "Quote snapshot · Close",
+      "role": "threshold"
+    },
+    {
+      "path": "quote.last_from",
+      "type": "string",
+      "example": "close",
+      "label": "行情快照 · 最新价来源字段",
+      "unit": "",
+      "labelEn": "Quote snapshot · Last price source field",
+      "role": "meta"
+    },
+    {
+      "path": "quote.stale",
+      "type": "object",
+      "example": "null",
+      "label": "行情快照 · 是否过期",
+      "unit": "",
+      "labelEn": "Quote snapshot · Stale",
+      "role": "meta"
+    },
+    {
+      "path": "quote.unavailable_fields",
+      "type": "object",
+      "example": "{\"last\": \"源没有 last，适配层把 close 的原值放到 last，没有改类型\", \"change\": \"源没有该字段\", \"change_percent\": \"源没有该字段\", \"market_cap\": \"源没有该字段\"}",
+      "label": "行情快照 · 源里没有的字段",
+      "unit": "",
+      "labelEn": "Quote snapshot · Unavailable fields",
       "role": "meta"
     },
     {
@@ -153,12 +189,12 @@
     },
     {
       "path": "change_percent",
-      "type": "number",
-      "example": "-0.41",
+      "type": "object",
+      "example": "null",
       "label": "涨跌幅",
       "unit": "%",
       "labelEn": "Change %",
-      "role": "threshold"
+      "role": "meta"
     },
     {
       "path": "news",
@@ -190,7 +226,7 @@
     {
       "path": "news.source",
       "type": "string",
-      "example": "aspd.news.global",
+      "example": "open:news",
       "label": "资讯 · 数据来源",
       "unit": "",
       "labelEn": "News items · Data source",
@@ -199,7 +235,7 @@
     {
       "path": "fundamentals",
       "type": "object",
-      "example": "{\"symbol\": \"600519.SH\", \"end_date\": \"2026-06-30\", \"roe\": 17.9543, \"roa\": 19.9688, \"gross_margin\": 89.5552, \"net_margin\": 50.7516, \"debt_to_assets\": 15.1931, \"source\": \"/api/v1/findata/fina/indicator\",",
+      "example": "{\"symbol\": \"600519.SH\", \"end_date\": \"2026-06-30\", \"roe\": \"17.9543\", \"roa\": \"19.9688\", \"gross_margin\": \"89.5552\", \"net_margin\": \"50.7516\", \"debt_to_assets\": \"15.1931\", \"source\": \"/v1/datasets/fina_indi",
       "label": "财务指标",
       "unit": "",
       "labelEn": "Financial indicators",
@@ -225,7 +261,7 @@
     },
     {
       "path": "fundamentals.roe",
-      "type": "number",
+      "type": "string",
       "example": "17.9543",
       "label": "财务指标 · 净资产收益率",
       "unit": "%",
@@ -234,7 +270,7 @@
     },
     {
       "path": "fundamentals.roa",
-      "type": "number",
+      "type": "string",
       "example": "19.9688",
       "label": "财务指标 · 总资产收益率",
       "unit": "%",
@@ -243,7 +279,7 @@
     },
     {
       "path": "fundamentals.gross_margin",
-      "type": "number",
+      "type": "string",
       "example": "89.5552",
       "label": "财务指标 · 毛利率",
       "unit": "%",
@@ -252,7 +288,7 @@
     },
     {
       "path": "fundamentals.net_margin",
-      "type": "number",
+      "type": "string",
       "example": "50.7516",
       "label": "财务指标 · 净利率",
       "unit": "%",
@@ -261,7 +297,7 @@
     },
     {
       "path": "fundamentals.debt_to_assets",
-      "type": "number",
+      "type": "string",
       "example": "15.1931",
       "label": "财务指标 · 资产负债率",
       "unit": "%",
@@ -271,16 +307,34 @@
     {
       "path": "fundamentals.source",
       "type": "string",
-      "example": "/api/v1/findata/fina/indicator",
+      "example": "/v1/datasets/fina_indicator/rows",
       "label": "财务指标 · 数据来源",
       "unit": "",
       "labelEn": "Financial indicators · Data source",
       "role": "meta"
     },
     {
+      "path": "fundamentals.decimal_json",
+      "type": "string",
+      "example": "passthrough",
+      "label": "财务指标 · 小数保留原类型",
+      "unit": "",
+      "labelEn": "Financial indicators · Decimal passthrough",
+      "role": "meta"
+    },
+    {
+      "path": "fundamentals.not_aligned",
+      "type": "string",
+      "example": "没有 period 查询参数。日期列是 end_date。eps、roe、netprofit_margin、debt_to_assets、netprofit_yoy 是字符串。roa、grossprofit_margin 字段在，样本可为 null，不用 0。",
+      "label": "财务指标 · 未对齐说明",
+      "unit": "",
+      "labelEn": "Financial indicators · Fields not aligned",
+      "role": "meta"
+    },
+    {
       "path": "fundamentals.raw",
       "type": "object",
-      "example": "{\"ts_code\": \"600519.SH\", \"end_date\": \"20260630\", \"ann_date\": \"20260815\", \"eps\": 35.57, \"dt_eps\": 35.57, \"basic_eps_yoy\": -1.686, \"bps\": 200.9898, \"ocfps\": 56.5489, \"cfps\": 46.7053, \"gross_margin\": 812",
+      "example": "{\"ts_code\": \"600519.SH\", \"end_date\": \"20260630\", \"ann_date\": \"20260815\", \"eps\": \"35.57\", \"dt_eps\": \"35.57\", \"basic_eps_yoy\": \"-1.686\", \"bps\": \"200.9898\", \"ocfps\": \"56.5489\", \"cfps\": \"46.7053\", \"gross_",
       "label": "财务指标 · 财务原始记录",
       "unit": "",
       "labelEn": "Financial indicators · Raw financial records",

@@ -6,6 +6,8 @@ description: >-
   数据源：Tushare（与开放式基金的 ttfund-* 系列互补）。需本机 fin-data 服务已启动。
   **API 根地址**：默认 http://localhost:8000，可通过环境变量 FIN_DATA_BASE_URL 配置。
 ---
+> 已对上的读请求按开放库在线样本字段返回，小数保持上游原类型。公开库还没有的路径临时仍读 fin-data，标成待金融库纳入，入口保留。
+
 
 # fin-data-etf-basic（ETF 基础数据）
 
@@ -27,7 +29,7 @@ ETF 基础数据和 ETF 日线这一批仍走 fin-data，不改到开放库。
 
 ## API（Base 默认 http://localhost:8000）
 
-### `GET /api/v1/findata/etf/basic` — ETF 基础信息（etf_basic）
+### `GET /v1/datasets/etf_basic/rows` — ETF 基础信息（etf_basic）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `ts_code` | string | ❌ | ETF 代码 |
@@ -39,7 +41,7 @@ ETF 基础数据和 ETF 日线这一批仍走 fin-data，不改到开放库。
 | `limit` | int | ❌ | 返回条数上限，≤5000 |
 返回：`{count, items[{ts_code, csname, extname, cname, index_code, index_name, setup_date, list_date, list_status, exchange, mgr_name, custod_name, mgt_fee, etf_type}]}`
 
-### `GET /api/v1/findata/etf/index` — ETF 跟踪基准指数（etf_index）
+### `GET /v1/datasets/etf_index/rows` — ETF 跟踪基准指数（etf_index）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `ts_code` | string | ❌ | ETF 代码 |
@@ -49,7 +51,7 @@ ETF 基础数据和 ETF 日线这一批仍走 fin-data，不改到开放库。
 | `limit` | int | ❌ | 返回条数上限 |
 返回：`items[{ts_code, indx_name, indx_csname, pub_party_name, pub_date, base_date, bp, adj_circle}]`
 
-### `GET /api/v1/findata/etf/share-size` — 每日份额规模（etf_share_size）
+### `GET /v1/datasets/etf_share_size/rows` — 每日份额规模（etf_share_size）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `ts_code` | string | ❌ | ETF 代码 |
@@ -60,7 +62,7 @@ ETF 基础数据和 ETF 日线这一批仍走 fin-data，不改到开放库。
 返回：`items[{trade_date, ts_code, etf_name, total_share(万份), total_size(万元), nav, close, exchange}]`
 注：单日全市场或单只历史，二选一。19:00 后入库。
 
-### `GET /api/v1/findata/etf/adj` — 复权因子（fund_adj）
+### `GET /v1/datasets/fund_adj/rows` — 复权因子（fund_adj）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `ts_code` | string | ❌ | ETF 代码 |

@@ -67,7 +67,7 @@ def iter_data_api_capabilities() -> list[Capability]:
                 )
             )
     from ..open_reads import DAILY_PATH, REALTIME_PATH, is_open_workflow_path
-    from ..open_same_name import ROUTES
+    from ...open_same_name import ROUTES
 
     open_paths = [DAILY_PATH, REALTIME_PATH]
     open_paths.extend(

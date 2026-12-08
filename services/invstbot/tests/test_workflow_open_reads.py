@@ -119,8 +119,10 @@ class WorkflowOpenReadTests(unittest.TestCase):
     def test_policy_allows_checked_open_gets_only(self):
         self.assertIsNone(fin_request_policy_violation("/v1/datasets/daily/rows"))
         self.assertIsNone(fin_request_policy_violation("/v1/realtime/rt_k"))
+        self.assertIsNone(fin_request_policy_violation("/v1/datasets/opt_daily/rows"))
         self.assertEqual(
-            fin_request_policy_violation("/v1/datasets/opt_daily/rows"), "prefix"
+            fin_request_policy_violation("/v1/datasets/not_a_real_dataset/rows"),
+            "prefix",
         )
         self.assertEqual(
             fin_request_policy_violation("/v1/datasets/daily/rows", "POST"), "post"

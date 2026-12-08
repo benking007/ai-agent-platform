@@ -2,6 +2,8 @@
 name: fin-data-paper-trade
 description: 查询与驱动「策略模拟盘（paper-trade）」。支持总览、交易日历、策略跑批执行、到期平仓、持仓列表/详情、持仓刷新、历史 run 列表、成交流水。当前默认挂载策略 low-position-pick v3.2.1。适用于用户问「模拟盘现在怎么样」「策略今天跑过没」「持仓有哪些」「总收益率是多少」「让策略跑一下昨天」等。需本机 fin-data 服务已启动。API 根地址默认 http://localhost:8000，可通过环境变量 FIN_DATA_BASE_URL 配置。
 ---
+> 已对上的读请求按开放库在线样本字段返回，小数保持上游原类型。公开库还没有的路径临时仍读 fin-data，标成待金融库纳入，入口保留。
+
 
 # fin-data-paper-trade（策略模拟盘）
 

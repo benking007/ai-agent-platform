@@ -51,6 +51,8 @@ INHERITED_SCRIPT_ENV = frozenset(
         "no_proxy",
         "MYFUND_FIN_DATA_BASE",
         "FIN_DATA_BASE_URL",
+        "FINANCEDB_API_KEY",
+        "FINANCEDB_BASE_URL",
         "MYFUND_IFUND_BASE",
         # iFund 的任务专用凭证是脚本调用该数据服务所必需的；其它服务密钥不继承。
         "MYFUND_IFUND_TOKEN",

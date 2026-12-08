@@ -7,6 +7,8 @@ description: >-
   数据源：Tushare HTTP。需本机 fin-data 服务已启动。
   **API 根地址**：默认 http://localhost:8000，可通过环境变量 FIN_DATA_BASE_URL 配置。
 ---
+> 已对上的读请求按开放库在线样本字段返回，小数保持上游原类型。公开库还没有的路径临时仍读 fin-data，标成待金融库纳入，入口保留。
+
 
 # fin-data-stock-factor（A 股·技术面因子 + 静态前复权）
 
@@ -27,7 +29,7 @@ description: >-
 
 ## API（Base 默认 http://localhost:8000）
 
-### `GET /api/v1/findata/stock/quote/factor` — 股票技术面因子（stk_factor）
+### `GET /v1/datasets/stk_factor/rows` — 股票技术面因子（stk_factor）
 参数（**至少一个**）：`ts_code` / `trade_date` / `start_date` / `end_date` / `limit`(≤6000)
 返回字段（实测）：
 - 行情：`open / high / low / close / pre_close / change / pct_change / vol / amount`
@@ -36,7 +38,7 @@ description: >-
 
 **关键**：`stk_factor` 标准版**直接含前后复权 OHLC**，可作为「A 股日复权行情」的现成替代（解决 `pro_bar` HTTP 不可调问题），不必非要专业版。
 
-### `GET /api/v1/findata/stock/quote/factor-pro` — 技术因子专业版（stk_factor_pro）
+### `GET /v1/datasets/stk_factor_pro/rows` — 技术因子专业版（stk_factor_pro）
 参数同上。
 专业版相比标准版：字段更全（含 ASI / ATR / BBI / BIAS / BRAR / CR / DFMA / DMI / EMA / EXPMA / MASS / MFI / MTM / OBV / PSY / ROC / TAQ / TRIX / VR / WR / XSII 等），三套复权（`_bfq` / `_qfq` / `_hfq`）齐全。
 权限：5000 积分起。仅在标准版字段不够用时再用 pro。
@@ -55,13 +57,13 @@ description: >-
 
 ```bash
 # 茅台 4 月 MACD/KDJ
-curl "http://localhost:8000/api/v1/findata/stock/quote/factor?ts_code=600519.SH&start_date=20260401&end_date=20260430"
+curl "http://localhost:8000/v1/datasets/stk_factor/rows?ts_code=600519.SH&start_date=20260401&end_date=20260430"
 
 # 茅台前复权 OHLC（pro_bar 替代）
-curl "http://localhost:8000/api/v1/findata/stock/quote/factor-pro?ts_code=600519.SH&start_date=20260401&end_date=20260430"
+curl "http://localhost:8000/v1/datasets/stk_factor_pro/rows?ts_code=600519.SH&start_date=20260401&end_date=20260430"
 
 # 单日全市场技术因子（取部分字段）
-curl "http://localhost:8000/api/v1/findata/stock/quote/factor?trade_date=20260430&limit=6000"
+curl "http://localhost:8000/v1/datasets/stk_factor/rows?trade_date=20260430&limit=6000"
 ```
 
 ---

@@ -328,7 +328,7 @@ class TestProxyGet(unittest.TestCase):
                 client_inst.get.return_value = mock_resp
                 mock_client.return_value = client_inst
                 with self.assertRaises(HTTPException) as ctx:
-                    await _proxy_get("/api/v1/findata/factor/value", {})
+                    await _proxy_get("/api/v1/composite/a-share-overview", {})
                 blob = ctx.exception.detail
                 self.assertEqual(ctx.exception.status_code, 400)
                 self.assertEqual(blob["error_code"], "event_factor_market_unsupported")

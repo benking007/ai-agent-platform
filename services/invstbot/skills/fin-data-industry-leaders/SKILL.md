@@ -2,6 +2,8 @@
 name: fin-data-industry-leaders
 description: 维护与查询「行业龙头池」。支持行业大类（IND_*）与个股龙头条目（tier/tag/score）的 CRUD、按股票反查所属行业池、导入导出、变更差异与历史轨迹、自动候选池推荐与龙头共识回测。适用于用户问「某行业的龙头有哪些」「某只股票是谁家的龙头」「龙头池最近怎么变的」「近期自动候选有哪些」「指定区间龙头池的共识/回测」等。需本机 fin-data 服务已启动。API 根地址默认 http://localhost:8000，可通过环境变量 FIN_DATA_BASE_URL 配置。
 ---
+> 已对上的读请求按开放库在线样本字段返回，小数保持上游原类型。公开库还没有的路径临时仍读 fin-data，标成待金融库纳入，入口保留。
+
 
 # fin-data-industry-leaders（行业龙头池）
 

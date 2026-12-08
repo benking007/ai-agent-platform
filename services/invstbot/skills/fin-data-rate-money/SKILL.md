@@ -7,6 +7,8 @@ description: >-
   数据源：Tushare HTTP。需本机 fin-data 服务已启动。
   **API 根地址**：默认 http://localhost:8000，可通过环境变量 FIN_DATA_BASE_URL 配置。
 ---
+> 已对上的读请求按开放库在线样本字段返回，小数保持上游原类型。公开库还没有的路径临时仍读 fin-data，标成待金融库纳入，入口保留。
+
 
 # fin-data-rate-money（货币市场 + 民间借贷利率）
 
@@ -29,7 +31,7 @@ Shibor 和 LPR 已改走开放库 `shibor`、`shibor_lpr`。没有 `date` 查询
 
 ## API（Base 默认 http://localhost:8000）
 
-### `GET /api/v1/findata/rate/shibor` — Shibor 利率（shibor）
+### `GET /v1/datasets/shibor/rows` — Shibor 利率（shibor）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `date` / `start_date` / `end_date` | string | ❌ | 日期或日期区间，格式 YYYYMMDD |
@@ -37,7 +39,7 @@ Shibor 和 LPR 已改走开放库 `shibor`、`shibor_lpr`。没有 `date` 查询
 | `_constraint` | - | ✅ | `date` / `start_date` / `end_date` 至少给一个 |
 返回：`items[{date, on, 1w, 2w, 1m, 3m, 6m, 9m, 1y}]`
 
-### `GET /api/v1/findata/rate/shibor-quote` — Shibor 报价（shibor_quote）
+### `GET /v1/datasets/shibor_quote/rows` — Shibor 报价（shibor_quote）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `date` / `start_date` / `end_date` | string | ❌ | 日期或日期区间，格式 YYYYMMDD |
@@ -46,7 +48,7 @@ Shibor 和 LPR 已改走开放库 `shibor`、`shibor_lpr`。没有 `date` 查询
 | `_constraint` | - | ✅ | `date` / `start_date` / `end_date` 至少给一个 |
 返回：18 家报价行的双边报价（_b 买价 / _a 卖价）
 
-### `GET /api/v1/findata/rate/libor` — Libor 利率（libor）
+### `GET /v1/datasets/libor/rows` — Libor 利率（libor）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `date` / `start_date` / `end_date` | string | ❌ | 日期或日期区间，格式 YYYYMMDD |
@@ -55,7 +57,7 @@ Shibor 和 LPR 已改走开放库 `shibor`、`shibor_lpr`。没有 `date` 查询
 | `_constraint` | - | ✅ | `date` / `start_date` / `end_date` 至少给一个 |
 返回：`items[{date, curr_type, on, 1w, 1m, 2m, 3m, 6m, 1y}]`
 
-### `GET /api/v1/findata/rate/hibor` — Hibor 利率（hibor）
+### `GET /v1/datasets/hibor/rows` — Hibor 利率（hibor）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `date` / `start_date` / `end_date` | string | ❌ | 日期或日期区间，格式 YYYYMMDD |
@@ -63,7 +65,7 @@ Shibor 和 LPR 已改走开放库 `shibor`、`shibor_lpr`。没有 `date` 查询
 | `_constraint` | - | ✅ | `date` / `start_date` / `end_date` 至少给一个 |
 香港同业拆借。
 
-### `GET /api/v1/findata/rate/lpr` — LPR 贷款基础利率（**shibor_lpr**，注意非 lpr）
+### `GET /v1/datasets/shibor_lpr/rows` — LPR 贷款基础利率（**shibor_lpr**，注意非 lpr）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `date` / `start_date` / `end_date` | string | ❌ | 日期或日期区间，格式 YYYYMMDD |
@@ -71,7 +73,7 @@ Shibor 和 LPR 已改走开放库 `shibor`、`shibor_lpr`。没有 `date` 查询
 | `_constraint` | - | ✅ | `date` / `start_date` / `end_date` 至少给一个 |
 返回：`items[{date, 1y, 5y}]`
 
-### `GET /api/v1/findata/rate/wenzhou` — 温州民间借贷利率（wz_index）
+### `GET /v1/datasets/wz_index/rows` — 温州民间借贷利率（wz_index）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `date` / `start_date` / `end_date` | string | ❌ | 日期或日期区间，格式 YYYYMMDD |
@@ -79,7 +81,7 @@ Shibor 和 LPR 已改走开放库 `shibor`、`shibor_lpr`。没有 `date` 查询
 | `_constraint` | - | ✅ | `date` / `start_date` / `end_date` 至少给一个 |
 返回：温州指数综合利率 + 各期限分项。
 
-### `GET /api/v1/findata/rate/guangzhou` — 广州民间借贷利率（gz_index）
+### `GET /v1/datasets/gz_index/rows` — 广州民间借贷利率（gz_index）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `date` / `start_date` / `end_date` | string | ❌ | 日期或日期区间，格式 YYYYMMDD |
@@ -118,17 +120,17 @@ Shibor 和 LPR 已改走开放库 `shibor`、`shibor_lpr`。没有 `date` 查询
 
 ```bash
 # Shibor 4 月数据
-curl "http://localhost:8000/api/v1/findata/rate/shibor?start_date=20260401&end_date=20260430"
+curl "http://localhost:8000/v1/datasets/shibor/rows?start_date=20260401&end_date=20260430"
 
 # 农业银行 Shibor 报价
-curl "http://localhost:8000/api/v1/findata/rate/shibor-quote?date=20260430&bank=农业银行"
+curl "http://localhost:8000/v1/datasets/shibor_quote/rows?date=20260430&bank=农业银行"
 
 # 美元 Libor 4 月
-curl "http://localhost:8000/api/v1/findata/rate/libor?start_date=20260401&end_date=20260430&curr_type=USD"
+curl "http://localhost:8000/v1/datasets/libor/rows?start_date=20260401&end_date=20260430&curr_type=USD"
 
 # LPR 最近一年
-curl "http://localhost:8000/api/v1/findata/rate/lpr?start_date=20250501&end_date=20260430"
+curl "http://localhost:8000/v1/datasets/shibor_lpr/rows?start_date=20250501&end_date=20260430"
 
 # 温州民间借贷
-curl "http://localhost:8000/api/v1/findata/rate/wenzhou?date=20260430"
+curl "http://localhost:8000/v1/datasets/wz_index/rows?date=20260430"
 ```

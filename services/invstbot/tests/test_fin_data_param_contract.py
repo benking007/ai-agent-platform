@@ -221,14 +221,20 @@ class TestFinDataParamContract(unittest.IsolatedAsyncioTestCase):
 
     async def test_level1_unknown_symbol_on_daily_basic(self):
         """与 fin-data 同源：唯一 code 族声明时 symbol → ts_code，不再当幻觉拦。"""
-        with patch.object(
-            at, "_proxy_get", new=AsyncMock(return_value={"ok": True})
-        ) as mocked:
+        with (
+            patch(
+                "app.open_same_name.open_read_or_none",
+                return_value={"ok": True, "dataset_id": "daily_basic"},
+            ) as opened,
+            patch.object(at, "_proxy_get", new=AsyncMock()) as proxied,
+        ):
             payload = await self._query(DAILY_BASIC, {"symbol": "600519"})
-        mocked.assert_awaited_once()
-        sent = mocked.call_args.args[1]
+        opened.assert_called_once()
+        proxied.assert_not_awaited()
+        sent = opened.call_args.args[1]
         self.assertEqual(sent["ts_code"], "600519")
         self.assertNotIn("symbol", sent)
+        self.assertEqual(payload.get("dataset_id"), "daily_basic")
         self.assertTrue(payload.get("ok"))
         self.assertNotIn("ignored_params", payload)
         self.assertNotIn("已忽略", json.dumps(payload, ensure_ascii=False))
@@ -346,13 +352,28 @@ class TestFinDataParamContract(unittest.IsolatedAsyncioTestCase):
             (INDUSTRY, {"keyword": "半导体"}),
             (INDUSTRY, {"ind": "801080.SI"}),
         )
+        from app.open_same_name import route_for_path
+
         for path, params in cases:
             with self.subTest(path=path, params=params):
-                with patch.object(
-                    at, "_proxy_get", new=AsyncMock(return_value={"ok": True})
-                ) as mocked:
-                    payload = await self._query(path, params)
-                mocked.assert_awaited_once()
+                if route_for_path(path) is not None:
+                    with (
+                        patch(
+                            "app.open_same_name.open_read_or_none",
+                            return_value={"ok": True, "dataset_id": "open"},
+                        ) as opened,
+                        patch.object(at, "_proxy_get", new=AsyncMock()) as proxied,
+                    ):
+                        payload = await self._query(path, params)
+                    opened.assert_called_once()
+                    proxied.assert_not_awaited()
+                    self.assertEqual(opened.call_args.args[0], path)
+                else:
+                    with patch.object(
+                        at, "_proxy_get", new=AsyncMock(return_value={"ok": True})
+                    ) as mocked:
+                        payload = await self._query(path, params)
+                    mocked.assert_awaited_once()
                 self.assertTrue(payload.get("ok"))
 
     async def test_openapi_unavailable_falls_back_without_blocking_known_params(self):
@@ -396,10 +417,27 @@ class TestFinDataParamContract(unittest.IsolatedAsyncioTestCase):
                 "message": "上游拒绝该请求（参数/路径不合法，请修正后重试，勿原样重复）：HTTP 404 标的未收录",
             },
         )
-        with patch.object(at, "_proxy_get", new=AsyncMock(side_effect=reject)):
+        from app.open_financedb import OpenFinanceDbError
+
+        opened_error = OpenFinanceDbError(
+            "HTTP 404 标的未收录",
+            status=404,
+            error_code="upstream_reject",
+        )
+        with (
+            patch(
+                "app.open_same_name.open_read_or_none",
+                side_effect=opened_error,
+            ) as opened,
+            patch.object(at, "_proxy_get", new=AsyncMock(side_effect=reject)) as proxied,
+        ):
             payload = await self._query(DAILY_BASIC, {"ts_code": "600519.SH"})
+        opened.assert_called_once()
+        proxied.assert_not_awaited()
         self.assertEqual(payload["status"], 404)
-        self.assertIn("请修正参数，不要原样重试", payload["hint"])
+        self.assertEqual(payload["error"], "open_financedb_error")
+        self.assertIn("404", payload["message"])
+        self.assertIn("没有退回 fin-data", payload["hint"])
 
     async def test_upstream_5xx_keeps_502_in_tool_payload(self):
         fault = HTTPException(
@@ -511,27 +549,32 @@ class TestFinDataParamContract(unittest.IsolatedAsyncioTestCase):
 
     async def test_code_suffix_uppercased_but_body_not_lowercased(self):
         """(d) 代码类不整体小写，仅后缀放大写。"""
-        with patch.object(
-            at, "_proxy_get", new=AsyncMock(return_value={"ok": True})
-        ) as mocked:
+        def _open_daily(**_kwargs):
+            return patch(
+                "app.open_same_name.open_read_or_none",
+                return_value={"ok": True, "dataset_id": "daily_basic"},
+            )
+
+        with _open_daily() as opened, patch.object(at, "_proxy_get", new=AsyncMock()) as proxied:
             payload = await self._query(
                 DAILY_BASIC, {"ts_code": "600519.sh"}
             )
-        mocked.assert_awaited_once()
-        self.assertEqual(mocked.call_args.args[1]["ts_code"], "600519.SH")
+        opened.assert_called_once()
+        proxied.assert_not_awaited()
+        self.assertEqual(opened.call_args.args[1]["ts_code"], "600519.SH")
         self.assertTrue(payload.get("ok"))
 
-        with patch.object(
-            at, "_proxy_get", new=AsyncMock(return_value={"ok": True})
-        ) as mocked:
+        with _open_daily() as opened, patch.object(at, "_proxy_get", new=AsyncMock()) as proxied:
             await self._query(DAILY_BASIC, {"ts_code": "AAPL"})
-        self.assertEqual(mocked.call_args.args[1]["ts_code"], "AAPL")
+        opened.assert_called_once()
+        proxied.assert_not_awaited()
+        self.assertEqual(opened.call_args.args[1]["ts_code"], "AAPL")
 
-        with patch.object(
-            at, "_proxy_get", new=AsyncMock(return_value={"ok": True})
-        ) as mocked:
+        with _open_daily() as opened, patch.object(at, "_proxy_get", new=AsyncMock()) as proxied:
             await self._query(DAILY_BASIC, {"ts_code": "xY.sz"})
-        self.assertEqual(mocked.call_args.args[1]["ts_code"], "xY.SZ")
+        opened.assert_called_once()
+        proxied.assert_not_awaited()
+        self.assertEqual(opened.call_args.args[1]["ts_code"], "xY.SZ")
 
     async def test_ignored_unknown_param_does_not_record_badcase(self):
         """(d) 被忽略参数不写 badcase。"""
@@ -919,11 +962,35 @@ class TestSharedParamContractAndDirectTools(unittest.IsolatedAsyncioTestCase):
             self.assertIn(name, payload["message"])
 
     async def test_rate_any_single_date_is_proxied(self):
+        from app.open_same_name import route_for_path
+
         for endpoint in self.RATE_DATE_ENDPOINTS:
             path = f"/api/v1/findata/rate/{endpoint}"
+            route = route_for_path(path)
             for name in ("date", "start_date", "end_date"):
                 params = {name: "20260911"}
                 with self.subTest(path=path, params=params):
+                    if route is not None and name in route.allowed:
+                        opened = {
+                            "dataset_id": route.dataset_id,
+                            "items": [{name: "20260911"}],
+                            "decimal_json": "passthrough",
+                        }
+                        with (
+                            patch(
+                                "app.open_same_name.fetch_point",
+                                return_value=opened,
+                            ) as opened_read,
+                            patch.object(at, "_proxy_get", new=AsyncMock()) as proxied,
+                        ):
+                            text = await invoke_tool(
+                                "fin_data_query", {"path": path, "params": params}
+                            )
+                        opened_read.assert_called_once()
+                        self.assertEqual(opened_read.call_args.args[0], route.dataset_id)
+                        proxied.assert_not_awaited()
+                        self.assertEqual(json.loads(text)["dataset_id"], route.dataset_id)
+                        continue
                     with patch.object(
                         at, "_proxy_get", new=AsyncMock(return_value={"ok": True})
                     ) as mocked:
@@ -989,8 +1056,37 @@ class TestSharedParamContractAndDirectTools(unittest.IsolatedAsyncioTestCase):
                 "/api/v1/aspd/announcements",
             ),
         )
+        open_cases = {
+            "flow_trade": ("app.open_masterdata.fetch_point", "top_list"),
+            "fin_data_query": ("app.open_same_name.fetch_point", "top_list"),
+            "quote_a_realtime": ("app.a_share_open.fetch_realtime_quotes", "rt_k"),
+        }
         for tool, args, expected_path in cases:
             with self.subTest(tool=tool):
+                if tool in open_cases:
+                    target, dataset_id = open_cases[tool]
+                    opened = (
+                        {"items": [{"close": 1.0}], "partial": False}
+                        if tool == "quote_a_realtime"
+                        else {
+                            "dataset_id": dataset_id,
+                            "items": [{"trade_date": "20260911"}],
+                            "decimal_json": "passthrough",
+                        }
+                    )
+                    with (
+                        patch(target, return_value=opened) as opened_read,
+                        patch.object(at, "_proxy_get", new=AsyncMock()) as proxied,
+                    ):
+                        text = await invoke_tool(tool, args)
+                    opened_read.assert_called_once()
+                    proxied.assert_not_awaited()
+                    payload = json.loads(text)
+                    if tool == "quote_a_realtime":
+                        self.assertEqual(payload["items"][0]["close"], 1.0)
+                    else:
+                        self.assertEqual(payload["dataset_id"], dataset_id)
+                    continue
                 with patch.object(
                     at, "_proxy_get", new=AsyncMock(return_value={"ok": True})
                 ) as mocked:

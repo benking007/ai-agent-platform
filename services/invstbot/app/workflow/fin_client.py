@@ -7,11 +7,13 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 import httpx
 
 from .. import config
+from ..open_cutover import try_read
 
 DEFAULT_TIMEOUT_SEC = 120.0
 
@@ -23,6 +25,7 @@ async def post_json(
     timeout: float = DEFAULT_TIMEOUT_SEC,
     query: dict[str, Any] | None = None,
 ) -> Any:
+    """待金融库纳入：开放库没有写入、筛选或模拟盘接口，临时仍提交 fin-data。"""
     url = f"{config.FIN_DATA_BASE_URL}{path}"
     async with httpx.AsyncClient(timeout=timeout or None) as client:
         kwargs = {"params": query} if query else {}
@@ -37,8 +40,13 @@ async def get_json(
     *,
     timeout: float = DEFAULT_TIMEOUT_SEC,
 ) -> Any:
+    """对得上的数据集走开放库。没有对应数据集时临时仍读 fin-data（待金融库纳入）。"""
+    query = params or {}
+    opened = await asyncio.to_thread(try_read, path, query)
+    if opened is not None:
+        return opened
     url = f"{config.FIN_DATA_BASE_URL}{path}"
     async with httpx.AsyncClient(timeout=timeout or None) as client:
-        response = await client.get(url, params=params or None)
+        response = await client.get(url, params=query or None)
         response.raise_for_status()
         return response.json()

@@ -7,6 +7,8 @@ description: >-
   需本机 fin-data 服务已启动。**API 根地址**：默认 http://localhost:8000，
   可通过环境变量 FIN_DATA_BASE_URL 配置。
 ---
+> 已对上的读请求按开放库在线样本字段返回，小数保持上游原类型。公开库还没有的路径临时仍读 fin-data，标成待金融库纳入，入口保留。
+
 
 # fin-data-index-quote（指数·行情 / 因子 / 国际指数）
 
@@ -28,7 +30,7 @@ description: >-
 
 ## API（Base 默认 http://localhost:8000）
 
-### `GET /api/v1/findata/index/quote/daily` — 指数日线（index_daily）
+### `GET /v1/datasets/index_daily/rows` — 指数日线（index_daily）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `ts_code` | string | ❌ | 指数代码，如 `000001.SH` |
@@ -37,7 +39,7 @@ description: >-
 | `_constraint` | - | ✅ | 上述过滤参数至少给一个 |
 返回：`items[{ts_code, trade_date, close, open, high, low, pre_close, change, pct_chg, vol, amount}]`
 
-### `GET /api/v1/findata/index/quote/weekly` — 指数周线（index_weekly）
+### `GET /v1/datasets/index_weekly/rows` — 指数周线（index_weekly）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `ts_code` | string | ❌ | 指数代码 |
@@ -45,7 +47,7 @@ description: >-
 | `limit` | int | ❌ | 返回条数上限 |
 | `_constraint` | - | ✅ | 上述过滤参数至少给一个 |
 
-### `GET /api/v1/findata/index/quote/monthly` — 指数月线（index_monthly）
+### `GET /v1/datasets/index_monthly/rows` — 指数月线（index_monthly）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `ts_code` | string | ❌ | 指数代码 |
@@ -53,13 +55,13 @@ description: >-
 | `limit` | int | ❌ | 返回条数上限 |
 | `_constraint` | - | ✅ | 上述过滤参数至少给一个 |
 
-### `GET /api/v1/findata/index/quote/realtime` — 指数实时日 K（rt_idx_k）
+### `GET /v1/realtime/rt_idx_k` — 指数实时日 K（rt_idx_k）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `ts_code` | string | ✅ | 指数代码，支持通配符 `0*.SH` / `000001.SH` |
 | `limit` | int | ❌ | 返回条数上限 |
 
-### `GET /api/v1/findata/index/quote/factor` — 指数技术因子专业版（idx_factor_pro）
+### `GET /v1/datasets/idx_factor_pro/rows` — 指数技术因子专业版（idx_factor_pro）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `ts_code` | string | ❌ | 指数代码 |
@@ -69,7 +71,7 @@ description: >-
 覆盖：大盘指数 + 申万指数 + 中信指数。
 返回：含 MACD / KDJ / RSI / BOLL / TRIX / DMI 等技术指标。
 
-### `GET /api/v1/findata/index/quote/global` — 国际主要指数（index_global）
+### `GET /v1/datasets/index_global/rows` — 国际主要指数（index_global）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `ts_code` | string | ❌ | 国际指数代码，如 `SPX` / `IXIC` |
@@ -113,17 +115,17 @@ description: >-
 
 ```bash
 # 上证综指 4 月日线
-curl "http://localhost:8000/api/v1/findata/index/quote/daily?ts_code=000001.SH&start_date=20260401&end_date=20260430"
+curl "http://localhost:8000/v1/datasets/index_daily/rows?ts_code=000001.SH&start_date=20260401&end_date=20260430"
 
 # 沪深300 过去一年周线
-curl "http://localhost:8000/api/v1/findata/index/quote/weekly?ts_code=000300.SH&start_date=20250501&end_date=20260430"
+curl "http://localhost:8000/v1/datasets/index_weekly/rows?ts_code=000300.SH&start_date=20250501&end_date=20260430"
 
 # 上证实时
-curl "http://localhost:8000/api/v1/findata/index/quote/realtime?ts_code=000001.SH"
+curl "http://localhost:8000/v1/realtime/rt_idx_k?ts_code=000001.SH"
 
 # 沪深300 技术指标
-curl "http://localhost:8000/api/v1/findata/index/quote/factor?ts_code=000300.SH&trade_date=20260430"
+curl "http://localhost:8000/v1/datasets/idx_factor_pro/rows?ts_code=000300.SH&trade_date=20260430"
 
 # 标普500 4 月日线
-curl "http://localhost:8000/api/v1/findata/index/quote/global?ts_code=SPX&start_date=20260401&end_date=20260430"
+curl "http://localhost:8000/v1/datasets/index_global/rows?ts_code=SPX&start_date=20260401&end_date=20260430"
 ```

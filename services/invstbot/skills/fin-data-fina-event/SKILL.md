@@ -8,6 +8,8 @@ description: >-
   需本机 fin-data 服务已启动。**API 根地址**：默认 http://localhost:8000，
   可通过环境变量 FIN_DATA_BASE_URL 配置。
 ---
+> 已对上的读请求按开放库在线样本字段返回，小数保持上游原类型。公开库还没有的路径临时仍读 fin-data，标成待金融库纳入，入口保留。
+
 
 # fin-data-fina-event（A 股·分红 / 限售解禁 / 回购 / 股权质押）
 
@@ -31,7 +33,7 @@ description: >-
 
 ## API（Base 默认 http://localhost:8000）
 
-### `GET /api/v1/findata/fina/dividend` — 分红送股（dividend）
+### `GET /v1/datasets/dividend/rows` — 分红送股（dividend）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `ts_code` | string | ❌ | A 股代码 |
@@ -43,7 +45,7 @@ description: >-
 | `_constraint` | - | ✅ | 上述过滤参数至少给一个 |
 返回：`items[{ts_code, end_date, ann_date, record_date, ex_date, pay_date, div_proc, stk_div(送股), stk_bo_rate, stk_co_rate, cash_div(每股派息), cash_div_tax(税后), ...}]`
 
-### `GET /api/v1/findata/fina/share-float` — 限售股解禁（share_float）
+### `GET /v1/datasets/share_float/rows` — 限售股解禁（share_float）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `ts_code` | string | ❌ | A 股代码 |
@@ -54,7 +56,7 @@ description: >-
 | `_constraint` | - | ✅ | 上述过滤参数至少给一个 |
 返回：`items[{ts_code, ann_date, float_date, float_share(解禁股数), float_ratio(解禁比例), holder_name, share_type}]`
 
-### `GET /api/v1/findata/fina/repurchase` — 股票回购（repurchase）
+### `GET /v1/datasets/repurchase/rows` — 股票回购（repurchase）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `ann_date` | string | ❌ | 公告日，格式 YYYYMMDD |
@@ -63,7 +65,7 @@ description: >-
 返回：`items[{ts_code, ann_date, end_date, proc, exp_date, vol(回购股数), amount(回购金额), high_limit, low_limit}]`
 **注**：Tushare 默认单次返 2000 条；空查询会返当前最新 2000 条。
 
-### `GET /api/v1/findata/fina/disclosure-date` — 财报披露日历（disclosure_date）
+### `GET /v1/datasets/disclosure_date/rows` — 财报披露日历（disclosure_date）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `ts_code` | string | ❌ | A 股代码 |
@@ -74,14 +76,14 @@ description: >-
 | `_constraint` | - | ✅ | `ts_code` 与 `end_date` 至少给一个 |
 返回：`items[{ts_code, ann_date, end_date, pre_date, actual_date, modify_date}]`
 
-### `GET /api/v1/findata/fina/pledge-detail` — 股权质押明细（pledge_detail）
+### `GET /v1/datasets/pledge_detail/rows` — 股权质押明细（pledge_detail）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `ts_code` | string | ✅ | A 股代码 |
 | `limit` | int | ❌ | 返回条数上限 |
 返回：`items[{ts_code, ann_date, holder_name(质押方), pledge_amount(质押股数), start_date, end_date, is_release(N 未解押 / Y 已解押), holding_amount(持股数), pledge_ratio}]`
 
-### `GET /api/v1/findata/fina/pledge-stat` — 股权质押统计（pledge_stat）
+### `GET /v1/datasets/pledge_stat/rows` — 股权质押统计（pledge_stat）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `ts_code` | string | ❌ | A 股代码 |
@@ -106,19 +108,19 @@ description: >-
 
 ```bash
 # 茅台分红历史
-curl "http://localhost:8000/api/v1/findata/fina/dividend?ts_code=600519.SH"
+curl "http://localhost:8000/v1/datasets/dividend/rows?ts_code=600519.SH"
 
 # 20260620 除权除息名单
-curl "http://localhost:8000/api/v1/findata/fina/dividend?ex_date=20260620"
+curl "http://localhost:8000/v1/datasets/dividend/rows?ex_date=20260620"
 
 # 2026 年 5 月限售解禁日历
-curl "http://localhost:8000/api/v1/findata/fina/share-float?start_date=20260501&end_date=20260531"
+curl "http://localhost:8000/v1/datasets/share_float/rows?start_date=20260501&end_date=20260531"
 
 # 2026 年 4 月以来的股票回购公告
-curl "http://localhost:8000/api/v1/findata/fina/repurchase?start_date=20260401&end_date=20260430"
+curl "http://localhost:8000/v1/datasets/repurchase/rows?start_date=20260401&end_date=20260430"
 
 # 2025 年年报披露日历
-curl "http://localhost:8000/api/v1/findata/fina/disclosure-date?end_date=20251231&limit=100"
+curl "http://localhost:8000/v1/datasets/disclosure_date/rows?end_date=20251231&limit=100"
 ```
 
 ---

@@ -2,6 +2,8 @@
 name: fin-data-aspd-research-pdf
 description: 下载 A 股研报 PDF 全文。先调 `fin-data-aspd-research` 拿研报列表 → 取 `infoCode` → 调本 skill 下载 PDF。fin-data 服务自动缓存到本地（默认 `~/.fin-data/aspd-cache/research/`，LRU 30 天，cap 5 GB），同 infoCode 二次请求秒回。数据源东财 pdf.dfcfw.com 公开 URL，已内置防封节流。**API 根地址**：默认 http://localhost:8000，可通过环境变量 FIN_DATA_BASE_URL 配置。
 ---
+> 已对上的读请求按开放库在线样本字段返回，小数保持上游原类型。公开库还没有的路径临时仍读 fin-data，标成待金融库纳入，入口保留。
+
 
 # fin-data-aspd-research-pdf（A 股研报 PDF 下载）
 

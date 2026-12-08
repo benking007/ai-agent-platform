@@ -1061,27 +1061,45 @@ class FinDataToolIntegrationTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_fina_indicator_symbol_is_normalized_before_proxy(self):
         path = "/api/v1/findata/fina/indicator"
-        with patch.object(
-            at, "_proxy_get", new=AsyncMock(return_value={"ok": True})
-        ) as mocked:
+        opened = {
+            "dataset_id": "fina_indicator",
+            "items": [{"ts_code": "600150", "roe": "1.2"}],
+            "decimal_json": "passthrough",
+        }
+        with (
+            patch("app.open_same_name.fetch_point", return_value=opened) as opened_read,
+            patch.object(at, "_proxy_get", new=AsyncMock()) as proxied,
+        ):
             text = await invoke_tool(
                 "fin_data_query",
                 {"path": path, "params": {"symbol": "600150"}},
             )
-        mocked.assert_awaited_once_with(path, {"ts_code": "600150"}, timeout=None)
-        self.assertTrue(json.loads(text)["ok"])
+        opened_read.assert_called_once()
+        self.assertEqual(opened_read.call_args.kwargs["code"], "600150")
+        proxied.assert_not_awaited()
+        payload = json.loads(text)
+        self.assertEqual(payload["dataset_id"], "fina_indicator")
+        self.assertEqual(payload["items"][0]["roe"], "1.2")
 
     async def test_fina_indicator_ts_code_is_proxied(self):
         path = "/api/v1/findata/fina/indicator"
-        with patch.object(
-            at, "_proxy_get", new=AsyncMock(return_value={"ok": True})
-        ) as mocked:
+        opened = {
+            "dataset_id": "fina_indicator",
+            "items": [{"ts_code": "600150.SH"}],
+            "decimal_json": "passthrough",
+        }
+        with (
+            patch("app.open_same_name.fetch_point", return_value=opened) as opened_read,
+            patch.object(at, "_proxy_get", new=AsyncMock()) as proxied,
+        ):
             text = await invoke_tool(
                 "fin_data_query",
                 {"path": path, "params": {"ts_code": "600150.SH"}},
             )
-        mocked.assert_awaited_once()
-        self.assertTrue(json.loads(text)["ok"])
+        opened_read.assert_called_once()
+        self.assertEqual(opened_read.call_args.kwargs["code"], "600150.SH")
+        proxied.assert_not_awaited()
+        self.assertEqual(json.loads(text)["dataset_id"], "fina_indicator")
 
     async def test_empty_key_parameters_skips_contract_and_proxies(self):
         path = "/api/v1/findata/raw/st"

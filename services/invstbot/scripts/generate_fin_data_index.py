@@ -1293,6 +1293,23 @@ def _capability_gaps(
     return gaps
 
 
+def _open_workflow_reads() -> list[str]:
+    """画布已经改走开放库的路径。顺序与 ``data_api`` 能力登记一致。"""
+    from app.open_same_name import ROUTES
+    from app.workflow.open_reads import DAILY_PATH, REALTIME_PATH
+
+    paths = [DAILY_PATH, REALTIME_PATH]
+    paths.extend(f"/v1/datasets/{route.dataset_id}/rows" for route in ROUTES.values())
+    seen: set[str] = set()
+    unique: list[str] = []
+    for path in paths:
+        if path in seen:
+            continue
+        seen.add(path)
+        unique.append(path)
+    return unique
+
+
 def build_catalog(
     entries: list[dict[str, Any]],
     verified: str,
@@ -1499,6 +1516,7 @@ def build_catalog(
         "generated_at": generated_at,
         "inventory_verified_at": verified,
         "inventory_hash": version_hash,
+        "open_workflow_reads": _open_workflow_reads(),
         "render_policy": {
             "catalog_response_max_bytes": CATALOG_RESPONSE_MAX_BYTES,
             "data_index_search_max_items": DATA_INDEX_SEARCH_MAX_ITEMS,
@@ -1643,6 +1661,10 @@ def render_index(catalog: dict[str, Any]) -> str:
 3. 需要浏览分类时调用 `fin_data_catalog`：无参数看分类；`group` 或 `keyword` 展开，单次返回不超过 2KB。
 4. 索引给出路径后才用 `fin_data_query`；它只允许本地索引中的 GET，并做 OpenAPI 成员校验。404/禁写/自动化开关拒绝均为结构化错误，禁止反复猜路径。
 5. 所有内部路径仅用于工具参数，不得在面向用户的答案中展示；不得调用 admin/任务触发/写入端点。
+
+## 工作流画布已改走开放库的读取
+
+画布里已经逐列核对过的只读条目，路径是 `GET /v1/datasets/{{id}}/rows`，A 股实时是 `GET /v1/realtime/rt_k`。小数保持上游原类型。不带代码的全量列表、指数、港股、美股、周线月线、ETF、贵金属、组合写入、筛选、模拟盘、转融资、集合竞价、转债利率和转股结果、期权日线和分钟、期货周月线、带 exchange 的涨跌停列表、带 SSE 的转债基础查询、hk_ggt 仍用下面的 fin-data 路径。`fin_data_query` 的索引仍保留这些旧路径。
 
 ## Tushare 覆盖（{counts['tushare_calls']} 调用名 / {counts['tushare_paths']} 路径）
 

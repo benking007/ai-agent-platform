@@ -6,6 +6,8 @@ description: >-
   「港股复权」时使用。数据源：Tushare HTTP。需本机 fin-data 服务已启动。
   **API 根地址**：默认 http://localhost:8000，可通过环境变量 FIN_DATA_BASE_URL 配置。
 ---
+> 已对上的读请求按开放库在线样本字段返回，小数保持上游原类型。公开库还没有的路径临时仍读 fin-data，标成待金融库纳入，入口保留。
+
 
 # fin-data-hk-quote（港股·日线 / 复权 / 分钟 / 实时）
 
@@ -30,7 +32,7 @@ description: >-
 - 盘中实时行情请用 `fin-data-realtime-quotes`（腾讯 qt 接口，无频次限制）。
 - 历史日线数据请合理控制调用频率。
 
-### `GET /api/v1/findata/hk/quote/daily` — 港股日线（hk_daily，不复权）
+### `GET /v1/datasets/hk_daily/rows` — 港股日线（hk_daily，不复权）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `ts_code` | string | ❌ | 港股代码，如 `00700.HK` |
@@ -39,7 +41,7 @@ description: >-
 | `_constraint` | - | ✅ | 上述过滤参数至少给一个 |
 返回：`items[{ts_code, trade_date, open, high, low, close, pre_close, change, pct_chg, vol, amount}]`
 
-### `GET /api/v1/findata/hk/quote/daily-adj` — 港股复权日线（hk_daily_adj）
+### `GET /v1/datasets/hk_daily_adj/rows` — 港股复权日线（hk_daily_adj）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `ts_code` | string | ❌ | 港股代码，如 `00700.HK` |
@@ -48,7 +50,7 @@ description: >-
 | `_constraint` | - | ✅ | 上述过滤参数至少给一个 |
 返回：前复权后的 OHLC。
 
-### `GET /api/v1/findata/hk/quote/adj-factor` — 港股复权因子（hk_adjfactor）
+### `GET /v1/datasets/hk_adjfactor/rows` — 港股复权因子（hk_adjfactor）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `ts_code` | string | ❌ | 港股代码，如 `00700.HK` |
@@ -67,7 +69,7 @@ description: >-
 **注意：日期格式带空格 + 冒号**，如 `2026-04-30 09:30:00`（与 A 股的 YYYYMMDD 不同）。
 返回：`items[{ts_code, trade_time, open, high, low, close, vol, amount}]`
 
-### `GET /api/v1/findata/hk/quote/realtime` — 港股实时日 K（rt_hk_k）
+### `GET /v1/realtime/rt_hk_k` — 港股实时日 K（rt_hk_k）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `ts_code` | string | ✅ | 港股代码，支持通配符 `02*.HK` |
@@ -102,14 +104,14 @@ description: >-
 
 ```bash
 # 腾讯 4 月日线
-curl "http://localhost:8000/api/v1/findata/hk/quote/daily?ts_code=00700.HK&start_date=20260401&end_date=20260430"
+curl "http://localhost:8000/v1/datasets/hk_daily/rows?ts_code=00700.HK&start_date=20260401&end_date=20260430"
 
 # 腾讯前复权 K 线
-curl "http://localhost:8000/api/v1/findata/hk/quote/daily-adj?ts_code=00700.HK&start_date=20260401"
+curl "http://localhost:8000/v1/datasets/hk_daily_adj/rows?ts_code=00700.HK&start_date=20260401"
 
 # 腾讯 5 分钟线（注意日期格式）
 curl "http://localhost:8000/api/v1/findata/hk/quote/mins?ts_code=00700.HK&freq=5min&start_date=2026-04-30%2009:30:00&end_date=2026-04-30%2016:00:00"
 
 # 腾讯实时
-curl "http://localhost:8000/api/v1/findata/hk/quote/realtime?ts_code=00700.HK"
+curl "http://localhost:8000/v1/realtime/rt_hk_k?ts_code=00700.HK"
 ```

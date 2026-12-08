@@ -6,6 +6,8 @@ description: >-
   需本机 fin-data 服务已启动。**API 根地址**：默认 http://localhost:8000，
   可通过环境变量 FIN_DATA_BASE_URL 配置。
 ---
+> 已对上的读请求按开放库在线样本字段返回，小数保持上游原类型。公开库还没有的路径临时仍读 fin-data，标成待金融库纳入，入口保留。
+
 
 # fin-data-fund-portfolio（基金持仓与因子）
 
@@ -25,13 +27,13 @@ description: >-
 
 ## API（Base 默认 http://localhost:8000）
 
-### `GET /api/v1/findata/fund/portfolio` — 基金持仓（fund_portfolio，季度更新）
+### `GET /v1/datasets/fund_portfolio/rows` — 基金持仓（fund_portfolio，季度更新）
 参数（`ts_code` / `ann_date` / `period` 至少一个）：
 - `ts_code`(基金代码) / `symbol`(股票代码，反查) / `ann_date`(公告日) / `period`(季度末日 e.g. 20251231) / `start_date` / `end_date` / `limit`(≤10000)
 
 返回：`items[{ts_code, ann_date, end_date, symbol, mkv(元), amount(股), stk_mkv_ratio(占股票市值比), stk_float_ratio, ...}]`
 
-### `GET /api/v1/findata/fund/factor` — 基金技术因子（fund_factor_pro）
+### `GET /v1/datasets/fund_factor_pro/rows` — 基金技术因子（fund_factor_pro）
 参数：`ts_code`(场内) / `trade_date` / `start_date` / `end_date` / `limit`(≤8000)
 返回：`items[{ts_code, trade_date, open, high, low, close, pre_close, ...及多个衍生因子}]`
 

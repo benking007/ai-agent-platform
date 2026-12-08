@@ -6,6 +6,8 @@ description: >-
   时使用。数据源：Tushare HTTP。需本机 fin-data 服务已启动。
   **API 根地址**：默认 http://localhost:8000，可通过环境变量 FIN_DATA_BASE_URL 配置。
 ---
+> 已对上的读请求按开放库在线样本字段返回，小数保持上游原类型。公开库还没有的路径临时仍读 fin-data，标成待金融库纳入，入口保留。
+
 
 # fin-data-flow-trade（A 股·大宗 / 龙虎榜 / 游资）
 
@@ -30,7 +32,7 @@ A 股大宗和龙虎榜已改走开放库 `block_trade`、`top_list`。没有 `t
 
 ## API（Base 默认 http://localhost:8000）
 
-### `GET /api/v1/findata/flow/block-trade` — A 股大宗交易（block_trade）
+### `GET /v1/datasets/block_trade/rows` — A 股大宗交易（block_trade）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `ts_code` | string | ❌ | A 股代码 |
@@ -40,7 +42,7 @@ A 股大宗和龙虎榜已改走开放库 `block_trade`、`top_list`。没有 `t
 返回：`items[{ts_code, trade_date, price, vol, amount, buyer, seller}]`
 注意：reference 文档里的"大宗交易"实为债券大宗（`bond_blk`）；本端点是 A 股专用。
 
-### `GET /api/v1/findata/flow/top-list` — 龙虎榜每日（top_list）
+### `GET /v1/datasets/top_list/rows` — 龙虎榜每日（top_list）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `trade_date` | string | ✅ | 交易日，格式 YYYYMMDD |
@@ -50,7 +52,7 @@ A 股大宗和龙虎榜已改走开放库 `block_trade`、`top_list`。没有 `t
 - `reason`：上榜原因（如"日涨幅偏离值达 7%"）
 - `l_buy / l_sell`：龙虎榜买 / 卖金额
 
-### `GET /api/v1/findata/flow/top-inst` — 龙虎榜机构席位（top_inst）
+### `GET /v1/datasets/top_inst/rows` — 龙虎榜机构席位（top_inst）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `trade_date` | string | ✅ | 交易日，格式 YYYYMMDD |
@@ -60,7 +62,7 @@ A 股大宗和龙虎榜已改走开放库 `block_trade`、`top_list`。没有 `t
 - `side`：0 买方 / 1 卖方
 - `exalter`：席位名（"机构专用" / 营业部名）
 
-### `GET /api/v1/findata/flow/hm-detail` — 游资交易明细（hm_detail）
+### `GET /v1/datasets/hm_detail/rows` — 游资交易明细（hm_detail）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `ts_code` | string | ❌ | A 股代码 |
@@ -86,14 +88,14 @@ A 股大宗和龙虎榜已改走开放库 `block_trade`、`top_list`。没有 `t
 
 ```bash
 # 茅台 20260430 大宗交易
-curl "http://localhost:8000/api/v1/findata/flow/block-trade?ts_code=600519.SH&trade_date=20260430"
+curl "http://localhost:8000/v1/datasets/block_trade/rows?ts_code=600519.SH&trade_date=20260430"
 
 # 20260430 龙虎榜全表
-curl "http://localhost:8000/api/v1/findata/flow/top-list?trade_date=20260430"
+curl "http://localhost:8000/v1/datasets/top_list/rows?trade_date=20260430"
 
 # 20260430 机构席位
-curl "http://localhost:8000/api/v1/findata/flow/top-inst?trade_date=20260430"
+curl "http://localhost:8000/v1/datasets/top_inst/rows?trade_date=20260430"
 
 # 章盟主最近一周交易
-curl "http://localhost:8000/api/v1/findata/flow/hm-detail?hm_name=章盟主&start_date=20260424&end_date=20260430"
+curl "http://localhost:8000/v1/datasets/hm_detail/rows?hm_name=章盟主&start_date=20260424&end_date=20260430"
 ```
