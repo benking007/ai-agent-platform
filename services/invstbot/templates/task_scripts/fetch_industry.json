@@ -113,7 +113,7 @@
       "label": "行情快照 · 涨跌额",
       "unit": "报价币种（A股：元）",
       "labelEn": "Quote snapshot · Price change",
-      "role": "threshold"
+      "role": "meta"
     },
     {
       "path": "quote.change_percent",
@@ -122,7 +122,7 @@
       "label": "行情快照 · 涨跌幅",
       "unit": "%",
       "labelEn": "Quote snapshot · Change %",
-      "role": "threshold"
+      "role": "meta"
     },
     {
       "path": "quote.time",
@@ -194,7 +194,7 @@
       "label": "涨跌幅",
       "unit": "%",
       "labelEn": "Change %",
-      "role": "threshold"
+      "role": "meta"
     },
     {
       "path": "news",
