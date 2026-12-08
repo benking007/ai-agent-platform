@@ -33,14 +33,12 @@ def test_catalog_covers_35_products_and_keeps_existing_tasks():
     assert covered == PRODUCTS
     assert set(EMPTY_WEEK_PRODUCTS) <= covered
     assert len({item["source_id"] for item in CATALOG}) == len(CATALOG)
-    rates = cron_store.SOURCE_COMMANDS["gov_margin_targets_esg"]
-    assert rates[-1] == "rates"
+    from cron.task_decisions import REMOVED_SOURCES
+    assert "gov_margin_targets_esg" not in cron_store.SOURCE_COMMANDS
     for item in CATALOG:
-        command = cron_store.SOURCE_COMMANDS[item["source_id"]]
-        task = cron_store.BUILTIN_CRON_TASKS[item["source_id"]]
-        assert command[-2:] == ["open_products.market_snapshot_schedule", item["dataset"]]
-        assert task["cron_expr"] == item["cron_expr"]
-        assert task["enabled"] == 0
+        assert item["source_id"] not in cron_store.SOURCE_COMMANDS
+        assert item["source_id"] not in cron_store.BUILTIN_CRON_TASKS
+        assert item["source_id"] in REMOVED_SOURCES
 
 
 def test_daily_gap_is_inside_prune_window_and_off_the_close_peak():
@@ -182,8 +180,9 @@ def test_mysql_seed_inserts_market_tasks_and_keeps_operator_cron(monkeypatch):
         finally:
             current.close()
 
-    assert query("SELECT cron_expr FROM cron_tasks WHERE source_id=?", ("gov_margin_targets_esg",))[0]["cron_expr"] == "35 19 * * 0-4"
-    sample = "mkt_market_daily"
+    assert query("SELECT id FROM cron_tasks WHERE source_id=?", ("gov_margin_targets_esg",)) == []
+    assert query("SELECT id FROM cron_tasks WHERE source_id=?", ("mkt_market_daily",)) == []
+    sample = "ths_flash"
     task_id = query("SELECT id FROM cron_tasks WHERE source_id=?", (sample,))[0]["id"]
     cron_store.update_task(task_id, cron_expr="15 1 * * *")
     spec = dict(cron_store.BUILTIN_CRON_TASKS[sample], cron_expr="45 1 * * *")

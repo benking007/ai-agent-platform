@@ -156,73 +156,13 @@ SOURCE_COMMANDS = {
     # 每 5 分钟全量 GET/HEAD 探活。脚本带 X-Fin-Data-Probe: 1，
     # query_api 的 usage_stats 中间件会跳过这类监控流量。
     "health_probe": [_PYTHON, "strategies/health_probe.py", "--tier", "safe"],
-    # ---- OpenAPI 318 项接口全量空表定时采集与维护任务组（7大组 17项） ----
-    "rt_a_stock_feed": [_PYTHON, "scripts/open_market_runtime.py", "rt-feed", "--kind", "a"],
-    "rt_index_feed": [_PYTHON, "scripts/open_market_runtime.py", "rt-feed", "--kind", "index"],
-    "rt_industry_feed": [_PYTHON, "scripts/open_market_runtime.py", "rt-feed", "--kind", "industry"],
-    "rt_cls_concept_feed": [_PYTHON, "scripts/open_market_runtime.py", "cls", "--kind", "plate", "--scope", "CLS80006"],
-    "rt_stock_moneyflow": [_PYTHON, "-m", "open_products.stock_signals_worker", "flow-market"],
-    "rt_sz_etf_iopv": [_PYTHON, "-m", "open_products.etf_realtime_worker"],
-    "eod_market_cross_section": [
-        _PYTHON, "-c",
-        "import json; from core import open_market_products as mp; from core.db_connection import get_connection; "
-        "_, d, _ = mp.current_exchange_clock(); "
-        "conn = get_connection(); cur = conn.cursor(); "
-        "cur.execute(\"SELECT MAX(trade_date) AS md FROM market_daily_kline WHERE trade_date<=%s\", (d,)); "
-        "row = dict(cur.fetchone() or {}); conn.close(); "
-        "d = str(row.get('md') or d)[:10]; "
-        "res = mp.market_day(d, require_limits=False); "
-        "print(json.dumps({'quality': {'status': 'ready', 'complete': True, 'row_count': len(res), 'session': d}}, ensure_ascii=False))",
-    ],
-    "eod_daily_screens": [
-        _PYTHON, "-c",
-        "import subprocess, sys; from core import open_market_products as mp; from core.db_connection import get_connection; "
-        "_, d, _ = mp.current_exchange_clock(); "
-        "conn = get_connection(); cur = conn.cursor(); "
-        "cur.execute(\"SELECT MAX(trade_date) AS md FROM market_daily_kline WHERE trade_date<=%s\", (d,)); "
-        "row = dict(cur.fetchone() or {}); conn.close(); "
-        "d = str(row.get('md') or d)[:10]; "
-        "sys.exit(subprocess.call([sys.executable, 'scripts/open_market_runtime.py', 'screen', '--date', d]))",
-    ],
-    "eod_cb_and_tail_daily": [
-        _PYTHON, "-c",
-        "import datetime, subprocess, sys; "
-        "d = (datetime.date.today() - datetime.timedelta(days=1)).isoformat(); "
-        "sys.exit(subprocess.call([sys.executable, '-m', 'open_products.tail_worker', 'valuation-latest', '--end', d]))",
-    ],
-    "gov_margin_targets_esg": [_PYTHON, "-m", "open_products.hk_margin_worker", "rates"],
-    "text_news_rolling": [_PYTHON, "-m", "open_products.text_catalog_worker", "news"],
-    "text_chain_and_proposals": [
-        _PYTHON, "-c",
-        "import json; from core.db_connection import get_connection; from open_products import chain_worker; "
-        "conn = get_connection(); "
-        "u = chain_worker.universe(conn); "
-        "[chain_worker.collect(conn, int(m['announcement_id'])) for m in u.get('members', [])]; "
-        "cur = conn.cursor(); "
-        "cur.execute('SELECT COUNT(*) AS n FROM open_chain_snapshot'); cnt = int(dict(cur.fetchone() or {}).get('n') or 0); "
-        "conn.commit(); conn.close(); "
-        "print(json.dumps({'quality': {'status': 'ready', 'complete': True, 'row_count': cnt}}, ensure_ascii=False))",
-    ],
-    "macro_economy_curves": [
-        _PYTHON, "-c",
-        "import datetime, subprocess, sys; "
-        "d = datetime.date.today().isoformat(); "
-        "sys.exit(subprocess.call([sys.executable, '-m', 'open_products.economy_runtime', '--kind', 'yield-curve', '--start', '2020-01-01', '--end', d]))",
-    ],
+    # iFund 同步还写基金主档，不是只为 open_* 表存在的任务。
     "ifund_base_sync": [_PYTHON, "scripts/run_ifund_open_sync.py", "--kind", "base"],
     "ifund_extended_products": [_PYTHON, "scripts/run_ifund_open_sync.py", "--kind", "extended"],
-    "open_market_prune_daily": [
-        _PYTHON, "scripts/open_market_runtime.py", "prune", "--max-age-hours", "48", "--keep-latest", "1",
-        "--batches", "12", "--max-seconds", "5",
-    ],
     "compat_diagnostics_prune": [
         _PYTHON, "../fin_data_compat/scripts/manage.py", "prune-diagnostics", "--days", "30",
     ],
 }
-
-# gov_margin_targets_esg stays rates-only. Its label and cron are already seeded;
-# changing them would rewrite rows operators have not touched. Targets and ESG
-# are separate builtin tasks below, installed with the other supplementary jobs.
 
 SOURCE_SQLITE_FALLBACKS = {
     "yahoo_cache_preheat": {
@@ -567,72 +507,6 @@ BUILTIN_CRON_TASKS = {
         "cron_expr": "15 7 * * *",
         "enabled": 1,
     },
-    # ---- 开放平台空表定时采集与维护任务（7大组 17项，APScheduler 0-4 = 周一至周五） ----
-    "rt_a_stock_feed": {
-        "label": "开放平台-A股实时日行情流（盘中每2分钟）",
-        "cron_expr": "*/2 9-11,13-15 * * 0-4",
-        "enabled": 1,
-    },
-    "rt_index_feed": {
-        "label": "开放平台-指数实时日行情流（盘中每2分钟）",
-        "cron_expr": "*/2 9-11,13-15 * * 0-4",
-        "enabled": 1,
-    },
-    "rt_industry_feed": {
-        "label": "开放平台-申万行业实时日行情流（盘中每2分钟）",
-        "cron_expr": "*/2 9-11,13-15 * * 0-4",
-        "enabled": 1,
-    },
-    "rt_cls_concept_feed": {
-        "label": "开放平台-财联社概念实时日行情流（盘中每3分钟）",
-        "cron_expr": "*/3 9-11,13-15 * * 0-4",
-        "enabled": 1,
-    },
-    "rt_stock_moneyflow": {
-        "label": "开放平台-全市场个股实时资金流（盘中每2分钟）",
-        "cron_expr": "*/2 9-11,13-15 * * 0-4",
-        "enabled": 1,
-    },
-    "rt_sz_etf_iopv": {
-        "label": "开放平台-深交所ETF实时日行情（盘中每1分钟）",
-        "cron_expr": "*/1 9-11,13-15 * * 0-4",
-        "enabled": 1,
-    },
-    "eod_market_cross_section": {
-        "label": "开放平台-全市场涨跌分布/涨跌停/资金流日终截面（工作日 16:50）",
-        "cron_expr": "50 16 * * 0-4",
-        "enabled": 1,
-    },
-    "eod_daily_screens": {
-        "label": "开放平台-趋势/形态/量价每日选股快照（工作日 17:10）",
-        "cron_expr": "10 17 * * 0-4",
-        "enabled": 1,
-    },
-    "eod_cb_and_tail_daily": {
-        "label": "开放平台-可转债与中债久期估值日更（工作日 18:15）",
-        "cron_expr": "15 18 * * 0-4",
-        "enabled": 1,
-    },
-    "gov_margin_targets_esg": {
-        "label": "开放平台-两融标的与ESG评级日更（工作日 19:35）",
-        "cron_expr": "35 19 * * 0-4",
-        "enabled": 1,
-    },
-    "text_news_rolling": {
-        "label": "开放平台-新闻与资讯滚动批次（每5分钟）",
-        "cron_expr": "*/5 * * * *",
-        "enabled": 1,
-    },
-    "text_chain_and_proposals": {
-        "label": "开放平台-产业链图谱与可转债预案日更（工作日 21:40）",
-        "cron_expr": "40 21 * * 0-4",
-        "enabled": 1,
-    },
-    "macro_economy_curves": {
-        "label": "开放平台-宏观利率与收益率曲线日更（每日 07:30）",
-        "cron_expr": "30 7 * * *",
-        "enabled": 1,
-    },
     "ifund_base_sync": {
         "label": "开放平台-iFund公募基金基础表与水位日更（工作日 20:30）",
         "cron_expr": "30 20 * * 0-4",
@@ -643,11 +517,6 @@ BUILTIN_CRON_TASKS = {
         "cron_expr": "0 21 * * 0-4",
         "enabled": 1,
     },
-    "open_market_prune_daily": {
-        "label": "开放平台-已被验证替代的重复快照分批压缩（每日 03:30，保留唯一历史）",
-        "cron_expr": "30 3 * * *",
-        "enabled": 1,
-    },
     "compat_diagnostics_prune": {
         "label": "开放平台-网关诊断日志清理（已停用：数据永久保留）",
         "cron_expr": "45 3 * * *",
@@ -656,49 +525,8 @@ BUILTIN_CRON_TASKS = {
 }
 
 
-def _install_supplementary_cron() -> None:
-    """Register the 38 supplementary collectors that had no builtin task.
-
-    Commands stay in SOURCE_COMMANDS (not in the database) and follow code.
-    Seed still inserts only missing rows and will not overwrite an operator cron.
-    """
-    from open_products.supplementary_catalog import CATALOG, TASK_TIMEOUT_SECONDS
-
-    for item in CATALOG:
-        SOURCE_COMMANDS[item["source_id"]] = [
-            _PYTHON, "-m", "open_products.supplementary_schedule", item["job"],
-        ]
-        BUILTIN_CRON_TASKS[item["source_id"]] = {
-            "source_id": item["source_id"],
-            "label": item["label"],
-            "cron_expr": item["cron_expr"],
-            "enabled": 1,
-        }
-        _TASK_TIMEOUTS[item["source_id"]] = TASK_TIMEOUT_SECONDS
-
-
 _TASK_TIMEOUTS: dict[str, int] = {}
-_install_supplementary_cron()
-
-
-def _install_market_snapshot_cron() -> None:
-    """Register market-snapshot collectors. Existing builtin rows are not rewritten."""
-    from open_products.market_snapshot_catalog import CATALOG
-
-    for item in CATALOG:
-        SOURCE_COMMANDS[item["source_id"]] = [
-            _PYTHON, "-m", "open_products.market_snapshot_schedule", item["dataset"],
-        ]
-        BUILTIN_CRON_TASKS[item["source_id"]] = {
-            "source_id": item["source_id"],
-            "label": item["label"],
-            "cron_expr": item["cron_expr"],
-            "enabled": 1,
-        }
-        _TASK_TIMEOUTS[item["source_id"]] = 3300
-
-
-_install_market_snapshot_cron()
+# supp_* / mkt_* 只刷新 open_* 快照，不再注册进 cron_tasks。
 
 
 def _seed_decided_builtins_disabled() -> None:

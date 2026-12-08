@@ -13,21 +13,9 @@ import secrets
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
+# /api/open-data and chain-native are not mounted. HK/US quote routes stay
+# because they also serve the shared fin-data reads.
 MODULES = (
-    "open_data_routes", "open_search_routes", "open_etf_directory_routes", "open_calendar_routes", "open_financial_routes", "open_fundamental_routes",
-    "open_product_routes", "open_economy_routes", "open_fund_market_routes", "open_text_product_routes",
-    "open_market_product_routes", "open_cb_product_routes", "open_supplementary_routes", "open_readiness_routes",
-    "open_remaining_macro_routes",
-    "open_remaining_text_routes",
-    "open_tail_routes",
-    "open_research_product_routes",
-    "open_market_disclosure_routes",
-    "open_chain_native_routes",
-    "open_market_consensus_routes",
-    "open_market_aggregate_routes",
-    "open_hk_margin_routes",
-    "open_stock_signals_routes",
-    "open_cls_market_routes",
     "tushare_us_routes",
     "tushare_hk_routes",
 )
