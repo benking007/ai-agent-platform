@@ -10,6 +10,7 @@ import operator
 import re
 import threading
 import time
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
@@ -320,11 +321,41 @@ def script_library() -> list[dict]:
     return items
 
 
+def _decimal_reading(value: Any) -> Decimal:
+    """Parse a reading without turning a decimal string into float."""
+    if isinstance(value, bool) or value is None:
+        raise TypeError("boolean is not a numeric reading")
+    if isinstance(value, int):
+        return Decimal(value)
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            raise ValueError("non-finite reading")
+        return Decimal(str(value))
+    if isinstance(value, str):
+        text = value.strip().replace(",", "")
+        if text.endswith(("%", "％")):
+            text = text[:-1].strip()
+        if not text:
+            raise ValueError("empty reading")
+        number = Decimal(text)
+        if not number.is_finite():
+            raise ValueError("non-finite reading")
+        return number
+    raise TypeError("not a numeric reading")
+
+
+def _optional_decimal(value: Any) -> Decimal | None:
+    try:
+        return _decimal_reading(value)
+    except (TypeError, ValueError, InvalidOperation, ArithmeticError):
+        return None
+
+
 def _compare_fields(data: Any, spec: dict) -> tuple[bool, bool, str]:
     field, op, other = spec["field"], spec["op"], spec["compareField"]
     prefix = f"{field} {op} {other}："
     suffix = "；compareField 优先，已忽略 value" if "value" in spec else ""
-    numbers = []
+    raw = []
     for path in (field, other):
         current = data
         for part in path.split("."):
@@ -333,15 +364,21 @@ def _compare_fields(data: Any, spec: dict) -> tuple[bool, bool, str]:
             current = current[part]
         if current is None or (isinstance(current, str) and not current.strip()):
             return False, False, f"{prefix}读数缺失（{path} 为空）{suffix}"
-        try:
-            if isinstance(current, bool):
-                raise TypeError("boolean is not a numeric reading")
-            number = float(current)
-            if not math.isfinite(number):
-                raise ValueError("non-finite reading")
-        except (TypeError, ValueError, OverflowError):
-            return False, False, f"{prefix}读数无效（{path} 不可转为有限数值）{suffix}"
-        numbers.append(number)
+        raw.append(current)
+    try:
+        if any(isinstance(item, str) for item in raw):
+            numbers = [_decimal_reading(item) for item in raw]
+        else:
+            numbers = []
+            for current in raw:
+                if isinstance(current, bool):
+                    raise TypeError("boolean is not a numeric reading")
+                number = float(current)
+                if not math.isfinite(number):
+                    raise ValueError("non-finite reading")
+                numbers.append(number)
+    except (TypeError, ValueError, InvalidOperation, OverflowError, ArithmeticError):
+        return False, False, f"{prefix}读数无效（不可转为有限数值）{suffix}"
     fn, symbol = NUMERIC_OPS[op]
     hit = fn(*numbers)
     left, right = (str(number).removesuffix(".0") for number in numbers)
@@ -385,6 +422,14 @@ def compare(data: Any, spec: dict) -> tuple[bool, bool, str]:
         op = spec["op"]
         if op == "truthy":
             hit = bool(current)
+        elif op in RANGE_OPS and isinstance(current, str):
+            cur = _optional_decimal(current)
+            lo = _optional_decimal(spec.get("value"))
+            hi = _optional_decimal(spec.get("value2"))
+            if cur is None or lo is None or hi is None or lo > hi:
+                return False, False, "区间读数或边界无效，无法判定"
+            hit = NUMERIC_OPS[op][0](cur, (lo, hi))
+            expected_text = f"[{spec.get('value')}, {spec.get('value2')}]"
         elif op in RANGE_OPS:
             bounds = (spec.get("value"), spec.get("value2"))
             if (
@@ -408,7 +453,20 @@ def compare(data: Any, spec: dict) -> tuple[bool, bool, str]:
                 "lt": operator.lt,
                 "lte": operator.le,
             }[op]
-            if isinstance(current, (int, float)) and not isinstance(current, bool):
+            if isinstance(current, str) and op in {"gt", "gte", "lt", "lte"}:
+                cur = _decimal_reading(current)
+                expected_num = _decimal_reading(expected)
+                hit = fn(cur, expected_num)
+                expected_text = str(expected_num)
+            elif isinstance(current, str) and op in {"eq", "ne"}:
+                cur = _optional_decimal(current)
+                expected_num = _optional_decimal(expected)
+                if cur is not None and expected_num is not None:
+                    hit = fn(cur, expected_num)
+                    expected_text = str(expected_num)
+                else:
+                    hit = fn(current, expected)
+            elif isinstance(current, (int, float)) and not isinstance(current, bool):
                 try:
                     expected = coerce_number_like(expected)
                 except (TypeError, ValueError, OverflowError):
@@ -418,8 +476,10 @@ def compare(data: Any, spec: dict) -> tuple[bool, bool, str]:
                         f"字段 {spec['field']} 的期望值 {expected!r} 不是有效数字，无法判定",
                     )
                 expected_text = repr(expected).removesuffix(".0")
-            hit = fn(current, expected)
-    except (TypeError, ValueError):
+                hit = fn(current, expected)
+            else:
+                hit = fn(current, expected)
+    except (TypeError, ValueError, InvalidOperation, ArithmeticError):
         return False, False, f"字段 {spec['field']} 类型不匹配，无法判定"
     return (
         True,

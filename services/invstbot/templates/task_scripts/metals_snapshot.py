@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Precious metal snapshot and optional threshold/watch condition, stdlib only."""
+"""贵金属快照。价格、分位、价差、持仓和六因子都读金融库，不在脚本里重算分位。"""
 
 from __future__ import annotations
 
@@ -7,15 +7,16 @@ import argparse
 import json
 import math
 import operator
-import os
 import sys
-from concurrent.futures import ThreadPoolExecutor
-from datetime import date, datetime, timedelta
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from urllib.request import urlopen
-from zoneinfo import ZoneInfo
 
-from _common import add_common_args, emit, load_params
+_APP = Path(__file__).resolve().parents[2] / "app"
+if str(_APP) not in sys.path:
+    sys.path.insert(0, str(_APP))
+
+from _common import add_common_args, emit, load_params  # noqa: E402
+from open_financedb import OpenFinanceDbClient, OpenFinanceDbError  # noqa: E402
 
 METALS = {"XAUUSD": ("伦敦金", "London Gold"), "XAGUSD": ("伦敦银", "London Silver")}
 FACTOR_KEYS = (
@@ -26,13 +27,7 @@ FACTOR_KEYS = (
     "gold_sge_premium",
     "gold_gsr",
 )
-ENDPOINTS = {
-    "quotes": "/api/v1/realtime/precious-metals",
-    "factors": "/api/v1/composite/gold-factors",
-    "spread": "/api/v1/composite/gold-spread",
-    "extra": "/api/v1/composite/gold-market-extra",
-    "history": "/api/v1/composite/gold-snapshot",
-}
+ISSUERS = {"gld": "GLD", "slv": "SLV"}
 
 
 def number(value):
@@ -45,137 +40,234 @@ def number(value):
         return None
 
 
-def fetch_json(path):
-    base = (
-        os.getenv("MYFUND_FIN_DATA_BASE")
-        or os.getenv("FIN_DATA_BASE_URL")
-        or "http://127.0.0.1:8000"
-    )
-    if path.endswith("/gold-snapshot"):
-        path += f"?start_date={datetime.now(ZoneInfo('Asia/Shanghai')).date() - timedelta(days=800)}&limit=500"
+def _given(value):
+    if value is None or isinstance(value, bool):
+        return False
+    if isinstance(value, str) and not value.strip():
+        return False
+    return True
+
+
+def _decimal(value):
+    if not _given(value):
+        return None
     try:
-        with urlopen(base.rstrip("/") + path, timeout=12) as response:
-            payload = json.load(response)
-        return (
-            payload
-            if isinstance(payload, dict) and payload.get("success") is True
-            else {}
-        )
-    except (OSError, ValueError) as exc:
-        print(
-            f"metals_snapshot: {path} unavailable ({type(exc).__name__})",
-            file=sys.stderr,
-        )
-        return {}
+        if isinstance(value, int):
+            number_value = Decimal(value)
+        elif isinstance(value, float):
+            number_value = Decimal(str(value))
+        elif isinstance(value, str):
+            number_value = Decimal(value.strip())
+        else:
+            return None
+    except (InvalidOperation, ValueError):
+        return None
+    return number_value if number_value.is_finite() else None
+
+
+def _plain(value):
+    text = format(value, "f")
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    return text or "0"
+
+
+def _fail(dataset_id, exc):
+    if exc.error_code == "missing_api_key":
+        raise ValueError("缺少 FINANCEDB_API_KEY") from None
+    status = exc.status if exc.status is not None else ""
+    code = exc.error_code or ""
+    raise ValueError(f"{dataset_id} 读取失败（HTTP {status} {code}）".strip()) from None
+
+
+def _rows(client, dataset_id, **kwargs):
+    try:
+        page = client.get_rows(dataset_id, **kwargs)
+    except OpenFinanceDbError as exc:
+        _fail(dataset_id, exc)
+    return [row for row in page.rows if isinstance(row, dict)]
+
+
+def _realtime(client, dataset_id, codes):
+    try:
+        body = client.get_realtime(dataset_id, codes)
+    except OpenFinanceDbError as exc:
+        if exc.status == 503 or exc.error_code == "realtime_unavailable":
+            return None
+        _fail(dataset_id, exc)
+    return body if isinstance(body, dict) else None
+
+
+def _positive(value):
+    number_value = _decimal(value)
+    return number_value is not None and number_value > 0
 
 
 def snapshot(symbol):
     symbol = str(symbol or "").strip().upper()
     if symbol not in METALS:
         raise ValueError("symbol must be XAUUSD or XAGUSD")
-    with ThreadPoolExecutor(max_workers=5) as pool:
-        payloads = dict(zip(ENDPOINTS, pool.map(fetch_json, ENDPOINTS.values())))
+    client = OpenFinanceDbClient()
     data = {"symbol": symbol, "name": METALS[symbol][0]}
-    notes = ["日频分位与六因子使用各自日期，不是实时分位。"]
+    notes = ["日频分位读 metal_indicator_daily，盘中不重算。"]
 
     def put(key, value):
-        value = number(value)
-        if value is not None:
+        if _given(value):
             data[key] = value
         else:
             notes.append(f"{key} 缺失，已省略")
 
-    quotes = payloads["quotes"]
-    data["as_of"] = quotes.get("timestamp")
-    rows = {
-        r.get("product_key"): r for r in quotes.get("items", []) if isinstance(r, dict)
+    quotes = _realtime(client, "rt_precious", ["XAUUSD", "XAGUSD"]) or {}
+    missing = {str(item).strip().upper() for item in quotes.get("missing_codes") or []}
+    by_code = {
+        str(row.get("ts_code") or "").upper(): row
+        for row in quotes.get("rows") or []
+        if isinstance(row, dict)
     }
-    for metal in ("xau", "xag"):
-        quote = rows.get("hf_" + metal.upper(), {})
-        trusted = (
-            quote.get("field_flags", {}).get("current_price", {}).get("trusted")
-            is not False
+    prices = {}
+    for metal, code in (("xau", "XAUUSD"), ("xag", "XAGUSD")):
+        row = {} if code in missing else by_code.get(code, {})
+        price = row.get("current_price")
+        if _positive(price):
+            data[metal + "_usd"] = price
+            prices[metal] = price
+        else:
+            notes.append(f"{metal}_usd 缺失，已省略")
+        change = row.get("change_percent")
+        if _given(change):
+            data[metal + "_change_percent"] = change
+        else:
+            notes.append(f"{metal}_change_percent 缺失，已省略")
+        stamp = " ".join(
+            part
+            for part in (str(row.get("date") or "").strip(), str(row.get("update_time") or "").strip())
+            if part
         )
-        price = number(quote.get("current_price")) if trusted else None
-        put(metal + "_usd", price if price and price > 0 else None)
-        put(metal + "_change_percent", quote.get("change_percent") if trusted else None)
-        if quote.get("date"):
-            data[metal + "_as_of"] = (
-                quote["date"] + " " + str(quote.get("update_time") or "")
-            ).strip()
-    if data.get("xau_usd") and data.get("xag_usd"):
-        data["gsr"] = data["xau_usd"] / data["xag_usd"]
-    else:
-        notes.append("gsr 缺失：实时金银报价不完整，未用日频读数替代")
-    history = {}
-    for row in payloads["history"].get("items", []):
-        try:
-            day = date.fromisoformat(row.get("trade_date", ""))
-        except (TypeError, ValueError):
-            continue
-        price = number(row.get("xau_usd"))
-        if (
-            price
-            and price > 0
-            and day <= datetime.now(ZoneInfo("Asia/Shanghai")).date()
+        if stamp:
+            data[metal + "_as_of"] = stamp
+        if metal == ("xau" if symbol == "XAUUSD" else "xag") and _given(
+            row.get("source_time") or row.get("collected_at")
         ):
-            history[day] = price
-    window = [history[day] for day in sorted(history)][-250:]
-    if len(window) == 250 and data.get("xau_usd"):
-        data["xau_percentile_250d"] = (
-            100 * sum(price <= data["xau_usd"] for price in window) / 250
-        )
-        notes.append(
-            "金价250日分位：实时金价相对最近250个有有效金价的不同快照日期（含上游周末报价）；≤现价样本数/250×100，非股票交易日历。"
-        )
+            data["as_of"] = row.get("source_time") or row.get("collected_at")
+    if "xau" in prices and "xag" in prices:
+        data["gsr"] = _plain(_decimal(prices["xau"]) / _decimal(prices["xag"]))
     else:
-        notes.append(
-            f"xau_percentile_250d 缺失：有效历史{len(window)}/250或实时金价缺失，已省略"
-        )
-    factors = payloads["factors"]
-    data["factors_as_of"] = factors.get("as_of")
-    rows = {r.get("key"): r for r in factors.get("items", []) if isinstance(r, dict)}
+        notes.append("实时金银报价不完整，金银比改读日频")
+
+    indicator_rows = _rows(
+        client,
+        "metal_indicator_daily",
+        fields="trade_date,gsr,xau_percentile_250d,gsr_percentile_250d",
+        limit=1,
+    )
+    indicator = indicator_rows[0] if indicator_rows else {}
+    if "gsr" not in data:
+        put("gsr", indicator.get("gsr"))
+    for key in ("xau_percentile_250d", "gsr_percentile_250d"):
+        put(key, indicator.get(key))
+
+    factor_dates = []
     for key in FACTOR_KEYS:
-        factor = rows.get(key, {})
-        put(key + "_value", factor.get("value"))
-        if factor.get("state"):
-            data[key + "_state"] = factor["state"]
-        if factor.get("note"):
-            notes.append(f"{key}: {factor['note']}")
-    put("gsr_percentile_250d", rows.get("gold_gsr", {}).get("percentile"))
-    if data.get("gsr_percentile_250d") is not None:
-        notes.append(
-            "金银比250日分位：日频序列滚动250、当前值不入窗、严格<占比；"
-            "与金价快照分位（含现价、≤比较）不可互换。"
+        rows = _rows(
+            client,
+            "gold_factor_daily",
+            code=key,
+            fields="date,value,state",
+            limit=1,
         )
-    spreads = payloads["spread"]
-    data["spread_as_of"] = spreads.get("as_of")
-    for key, part, source in (
-        ("sge_premium_pct", "spread", "spread_pct"),
-        ("au_comex_spread", "fut_spread_ref", "fut_spread_usd_per_oz"),
-    ):
-        item = spreads.get(part, {})
-        put(
-            key,
-            item.get(source)
-            if item.get("available") and not item.get("degraded")
-            else None,
+        row = rows[0] if rows else {}
+        put(key + "_value", row.get("value"))
+        if _given(row.get("state")):
+            data[key + "_state"] = row.get("state")
+        else:
+            notes.append(f"{key}_state 缺失，已省略")
+        if _given(row.get("date")):
+            factor_dates.append(str(row.get("date")))
+    if factor_dates:
+        data["factors_as_of"] = max(factor_dates)
+
+    spread_body = _realtime(client, "gold_cross_spread", ["AU9999-XAU"]) or {}
+    spread_rows = [
+        row for row in spread_body.get("rows") or [] if isinstance(row, dict)
+    ]
+    spread = spread_rows[0] if spread_rows else {}
+    if spread.get("available") is True:
+        put("sge_premium_pct", spread.get("spread_pct"))
+        if spread.get("fut_available") is False:
+            notes.append("au_comex_spread 缺失，已省略")
+        else:
+            put("au_comex_spread", spread.get("fut_spread_usd_per_oz"))
+    else:
+        notes.append("sge_premium_pct 缺失：available 不为 true，未用旧值")
+        notes.append("au_comex_spread 缺失：available 不为 true，未用旧值")
+    if _given(spread.get("as_of")):
+        data["spread_as_of"] = spread.get("as_of")
+
+    for key, code in ISSUERS.items():
+        holding_rows = _rows(
+            client,
+            "issuer_bullion_holding",
+            code=code,
+            fields="as_of,tons",
+            limit=1,
         )
-        if item.get("basis"):
-            notes.append(f"{key}: {item['basis']}")
-    for key in ("gld", "slv"):
-        item = payloads["extra"].get("etf", {}).get(key, {})
-        for suffix, source in (("tons", "tons"), ("change_tons", "change_tons")):
-            put(key + "_" + suffix, item.get(source) if item.get("available") else None)
-        data[key + "_as_of"] = item.get("date") or item.get("as_of")
-    for key, payload in payloads.items():
-        if not payload:
-            notes.append(f"{key} 接口不可用")
+        holding = holding_rows[0] if holding_rows else {}
+        put(key + "_tons", holding.get("tons"))
+        if _given(holding.get("as_of")):
+            data[key + "_as_of"] = holding.get("as_of")
+        change_rows = _rows(
+            client,
+            "bullion_holding_change",
+            code=code,
+            fields="as_of,change_tons",
+            limit=1,
+        )
+        change = change_rows[0] if change_rows else {}
+        put(key + "_change_tons", change.get("change_tons"))
+        if key == "slv" and not holding_rows:
+            notes.append("slv_tons 尚无发行商持仓，不视为整表失败")
+        if key == "slv" and not change_rows:
+            notes.append("slv_change_tons 在第二个发行商日期之前可以为空")
     data["note"] = "；".join(notes)
     required = "xau_usd" if symbol == "XAUUSD" else "xag_usd"
     if data.get(required) is None:
         raise ValueError(f"{METALS[symbol][0]}实时报价不可用")
     return {key: value for key, value in data.items() if value is not None}
+
+
+def _hit(current, op, expected, value2):
+    numeric = _decimal(current) if isinstance(current, str) else None
+    if isinstance(current, str) and op not in {"eq", "ne"}:
+        left = numeric if numeric is not None else Decimal(current.strip())
+        right = Decimal(str(expected))
+        if op in {"between", "not_between"}:
+            hi = Decimal(str(value2))
+            hit = right <= left <= hi
+            return (not hit) if op == "not_between" else hit
+        return {
+            "gt": operator.gt,
+            "gte": operator.ge,
+            "lt": operator.lt,
+            "lte": operator.le,
+            "eq": operator.eq,
+            "ne": operator.ne,
+        }[op](left, right)
+    if isinstance(current, str) and numeric is not None and _decimal(expected) is not None:
+        return {
+            "eq": operator.eq,
+            "ne": operator.ne,
+        }[op](numeric, _decimal(expected))
+    if op in {"between", "not_between"}:
+        hit = expected <= current <= value2
+        return (not hit) if op == "not_between" else hit
+    return {
+        "gt": operator.gt,
+        "gte": operator.ge,
+        "lt": operator.lt,
+        "lte": operator.le,
+        "eq": operator.eq,
+        "ne": operator.ne,
+    }[op](current, expected)
 
 
 def condition(data, params):
@@ -209,19 +301,7 @@ def condition(data, params):
         raise ValueError("state requires eq/ne and a nonempty string")
     if field not in data:
         return {"valid": False, "hit": False, "reason": f"{field} 缺失，无法判定"}
-    if op in {"between", "not_between"}:
-        hit = expected <= data[field] <= params["value2"]
-        if op == "not_between":
-            hit = not hit
-    else:
-        hit = {
-            "gt": operator.gt,
-            "gte": operator.ge,
-            "lt": operator.lt,
-            "lte": operator.le,
-            "eq": operator.eq,
-            "ne": operator.ne,
-        }[op](data[field], expected)
+    hit = _hit(data[field], op, expected, params.get("value2"))
     return {
         "valid": True,
         "hit": hit,

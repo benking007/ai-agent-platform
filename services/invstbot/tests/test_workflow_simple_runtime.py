@@ -33,7 +33,7 @@ from app.workflow.schedule import iter_runner_stages
 from app.workflow_runner import parse_workflow
 from app.workflow_sentinels import execute_script, workflow_graph
 from app.workflow_signals import _watch_tasks, list_signals, poll_watches
-from tests.test_tech_snapshot import BASIC, FIXED, QUOTE
+from tests.test_tech_snapshot import open_fixture
 from tests.test_workflow_lowering import definition
 
 
@@ -82,13 +82,7 @@ class SimpleRuntimeTests(unittest.TestCase):
             def do_GET(self):
                 parsed = urlsplit(self.path)
                 owner.http_calls.append((parsed.path, parse_qs(parsed.query)))
-                payload = (
-                    {"items": FIXED}
-                    if parsed.path.endswith("/quote/daily")
-                    else {"items": [BASIC]}
-                    if parsed.path.endswith("/daily-basic")
-                    else {"items": [{**QUOTE, "last": owner.last}]}
-                )
+                payload = open_fixture(parsed.path, owner.last)
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
                 self.end_headers()
@@ -112,8 +106,8 @@ class SimpleRuntimeTests(unittest.TestCase):
             patch.dict(
                 os.environ,
                 {
-                    "MYFUND_FIN_DATA_BASE": base,
-                    "FIN_DATA_BASE_URL": base,
+                    "FINANCEDB_BASE_URL": base,
+                    "FINANCEDB_API_KEY": "fixture-open-key",
                 },
             )
         )
@@ -268,7 +262,7 @@ class SimpleRuntimeTests(unittest.TestCase):
             [c.args[0]["id"] for c in self.scripts.call_args_list], ["product"]
         )
         self.assertIn(
-            ("/api/v1/realtime/quotes", {"symbols": ["sh600519"]}), self.http_calls
+            ("/v1/realtime/rt_k", {"codes": ["600519.SH"]}), self.http_calls
         )
         self.send.assert_called_once()
         self.assertEqual(self.send.call_args.args[1], "workflow_notify")
